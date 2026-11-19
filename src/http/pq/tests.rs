@@ -1,0 +1,443 @@
+use super::*;
+use ml_kem::Encapsulate as _;
+use proptest::prelude::*;
+use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use std::sync::Arc;
+
+fn hexa(texte: &str) -> Vec<u8> {
+    (0..texte.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&texte[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn empreinte(octets: &[u8]) -> String {
+    Sha256::digest(octets).iter().map(|o| format!("{o:02x}")).collect()
+}
+
+fn refusee<T>(r: Result<T, Error>) -> bool {
+    matches!(r, Err(Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare)))
+}
+
+/// La paire ML-KEM-768 de la graine 00 01 … 3f.
+fn cle_connue() -> DecapsulationKey<MlKem768> {
+    let graine: [u8; 64] = std::array::from_fn(|i| u8::try_from(i).unwrap());
+    DecapsulationKey::<MlKem768>::from_seed(Array::from(graine))
+}
+
+/// Vecteur connu de ML-KEM-768, calculé par une autre implémentation (OpenSSL 3.6.5, le 19 nov. 2026) :
+/// `openssl genpkey -algorithm ML-KEM-768 -pkeyopt hexseed:000102…3f`, puis
+/// `openssl pkeyutl -encap -pkeyopt hexikme:646566…83` (m = 100 à 131) et `-decap` ; les clé et chiffré de
+/// 1184 et 1088 octets sont comparés par leur SHA-256, le secret en entier. Le rejet implicite (premier octet du
+/// chiffré inversé) vient aussi d'OpenSSL.
+#[test]
+fn ml_kem_768_vecteur_connu() {
+    let dk = cle_connue();
+    let ek = dk.encapsulation_key().to_bytes();
+    assert_eq!(ek.len(), LONGUEUR_CLE_MLKEM);
+    assert_eq!(
+        empreinte(&ek),
+        "0b7934c83125c788995e2ba6bd761e33046b3e40571be53e023309a29f398cc9"
+    );
+    let m: [u8; 32] = std::array::from_fn(|i| u8::try_from(100 + i).unwrap());
+    let (chiffre, secret) = dk.encapsulation_key().encapsulate_deterministic(&Array::from(m));
+    assert_eq!(chiffre.len(), LONGUEUR_CHIFFRE_MLKEM);
+    assert_eq!(
+        empreinte(&chiffre),
+        "57fe559432dbb3c5547c73f155820622f7efdd532e4330360a36ebf7d2ddec55"
+    );
+    let attendu = hexa("c5a74110c158acbaf9c01deb86fa6cc10c14533feda54bec1fdd000d61f07e4e");
+    assert_eq!(secret.as_slice(), attendu.as_slice());
+    assert_eq!(dk.decapsulate(&chiffre).as_slice(), attendu.as_slice());
+    let mut trafique = chiffre.clone();
+    trafique[0] ^= 1;
+    assert_eq!(
+        dk.decapsulate(&trafique).as_slice(),
+        hexa("bb28c25ed3222c13ce49d65f663f1c9f148565a664747e142f1abe06f33f4826").as_slice()
+    );
+}
+
+/// Client et serveur de ce module s'entendent : mêmes 64 octets de secret, parts de la bonne longueur.
+#[test]
+fn client_et_serveur_s_entendent() {
+    let client = X25519MLKEM768.start().unwrap();
+    assert_eq!(client.pub_key().len(), PART_CLIENT);
+    assert_eq!(client.group(), NamedGroup::X25519MLKEM768);
+    let (nom, part_x25519) = client.hybrid_component().unwrap();
+    assert_eq!(nom, NamedGroup::X25519);
+    assert_eq!(part_x25519, &client.pub_key()[LONGUEUR_CLE_MLKEM..]);
+    let serveur = X25519MLKEM768.start_and_complete(client.pub_key()).unwrap();
+    assert_eq!(serveur.group, NamedGroup::X25519MLKEM768);
+    assert_eq!(serveur.pub_key.len(), PART_SERVEUR);
+    let secret = client.complete(&serveur.pub_key).unwrap();
+    assert_eq!(secret.secret_bytes().len(), 2 * LONGUEUR_SECRET);
+    assert_eq!(secret.secret_bytes(), serveur.secret.secret_bytes());
+    // Deux échanges ne donnent jamais le même secret.
+    let autre = X25519MLKEM768.start().unwrap();
+    let autre_serveur = X25519MLKEM768.start_and_complete(autre.pub_key()).unwrap();
+    assert_ne!(autre_serveur.secret.secret_bytes(), serveur.secret.secret_bytes());
+}
+
+/// L'ordre du brouillon de l'IETF, vérifié moitié par moitié : part du client = clé ML-KEM puis X25519 ; part du
+/// serveur = chiffré ML-KEM puis X25519 ; secret = ML-KEM puis X25519.
+#[test]
+fn ordre_ml_kem_puis_x25519() {
+    let dk = cle_connue();
+    let x25519 = X25519.start().unwrap();
+    let mut part = dk.encapsulation_key().to_bytes().to_vec();
+    part.extend_from_slice(x25519.pub_key());
+    let serveur = X25519MLKEM768.start_and_complete(&part).unwrap();
+    let (chiffre, x25519_serveur) = serveur.pub_key.split_at(LONGUEUR_CHIFFRE_MLKEM);
+    let chiffre = <&Array<u8, _>>::try_from(chiffre).unwrap();
+    let secret_mlkem = dk.decapsulate(chiffre);
+    let secret_x25519 = x25519.complete(x25519_serveur).unwrap();
+    let (premier, second) = serveur.secret.secret_bytes().split_at(LONGUEUR_SECRET);
+    assert_eq!(premier, secret_mlkem.as_slice());
+    assert_eq!(second, secret_x25519.secret_bytes());
+}
+
+/// Le repli : un serveur qui choisit X25519 seul reçoit la part X25519 déjà offerte, et le client complète avec
+/// elle.
+#[test]
+fn repli_sur_x25519() {
+    let client = X25519MLKEM768.start().unwrap();
+    let part_x25519 = client.hybrid_component().unwrap().1.to_vec();
+    let serveur = X25519.start_and_complete(&part_x25519).unwrap();
+    let secret = client.complete_hybrid_component(&serveur.pub_key).unwrap();
+    assert_eq!(secret.secret_bytes(), serveur.secret.secret_bytes());
+}
+
+/// Une part de la mauvaise longueur, d'un octet de trop ou de moins, est refusée des deux côtés.
+#[test]
+fn longueurs_exactes() {
+    let client = X25519MLKEM768.start().unwrap();
+    let bonne = client.pub_key().to_vec();
+    for n in [0, 1, 32, LONGUEUR_CLE_MLKEM, PART_CLIENT - 1, PART_SERVEUR, PART_CLIENT + 1, 4096] {
+        let mut part = bonne.clone();
+        part.resize(n, 7);
+        assert!(refusee(X25519MLKEM768.start_and_complete(&part)), "part du client de {n} octets");
+    }
+    let serveur = X25519MLKEM768.start_and_complete(&bonne).unwrap();
+    for n in [0, 32, LONGUEUR_CHIFFRE_MLKEM, PART_SERVEUR - 1, PART_SERVEUR + 1, PART_CLIENT] {
+        let mut part = serveur.pub_key.clone();
+        part.resize(n, 7);
+        let client = X25519MLKEM768.start().unwrap();
+        assert!(refusee(client.complete(&part)), "part du serveur de {n} octets");
+    }
+    for n in [0, 31, 33, PART_SERVEUR] {
+        let client = X25519MLKEM768.start().unwrap();
+        assert!(refusee(client.complete_hybrid_component(&vec![9; n])), "X25519 seul de {n} octets");
+    }
+}
+
+/// Une clé X25519 toute à zéro, ou d'ordre faible (secret nul), est refusée, dans la part hybride comme seule.
+#[test]
+fn x25519_nul_refuse() {
+    let dk = cle_connue();
+    // u = 0 et u = 1 : le premier est refusé par ce module, le second (point d'ordre faible, secret nul) par le
+    // contrôle du secret.
+    let mut un = [0u8; 32];
+    un[0] = 1;
+    for faible in [[0u8; 32], un] {
+        let mut part = dk.encapsulation_key().to_bytes().to_vec();
+        part.extend_from_slice(&faible);
+        assert!(refusee(X25519MLKEM768.start_and_complete(&part)), "client {faible:?}");
+
+        let client = X25519MLKEM768.start().unwrap();
+        let serveur = X25519MLKEM768.start_and_complete(client.pub_key()).unwrap();
+        let mut part = serveur.pub_key[..LONGUEUR_CHIFFRE_MLKEM].to_vec();
+        part.extend_from_slice(&faible);
+        assert!(refusee(client.complete(&part)), "serveur {faible:?}");
+
+        let client = X25519MLKEM768.start().unwrap();
+        assert!(refusee(client.complete_hybrid_component(&faible)), "seul {faible:?}");
+    }
+}
+
+/// Une clé ML-KEM hors de FIPS 203 §7.2 (un coefficient ≥ q = 3329) est refusée par le serveur.
+#[test]
+fn cle_ml_kem_invalide_refusee() {
+    let client = X25519MLKEM768.start().unwrap();
+    let mut part = client.pub_key().to_vec();
+    // Les 12 premiers bits : le premier coefficient, mis à 4095.
+    part[0] = 0xFF;
+    part[1] |= 0x0F;
+    assert!(refusee(X25519MLKEM768.start_and_complete(&part)));
+}
+
+/// Un chiffré trafiqué ne fait pas d'erreur (rejet implicite) mais donne un autre secret : la poignée de main
+/// échouera au message Finished.
+#[test]
+fn chiffre_trafique_autre_secret() {
+    let client = X25519MLKEM768.start().unwrap();
+    let mut serveur = X25519MLKEM768.start_and_complete(client.pub_key()).unwrap();
+    serveur.pub_key[5] ^= 0x40;
+    let secret = client.complete(&serveur.pub_key).unwrap();
+    assert_ne!(secret.secret_bytes(), serveur.secret.secret_bytes());
+    // La moitié X25519, elle, est la même : seul ML-KEM a changé.
+    assert_eq!(&secret.secret_bytes()[32..], &serveur.secret.secret_bytes()[32..]);
+}
+
+/// Le fournisseur de Vanguard : X25519MLKEM768 en tête, X25519 juste derrière, le reste de ring ensuite ; pour TLS
+/// 1.3 seulement.
+#[test]
+fn fournisseur_hybride_en_tete() {
+    let f = fournisseur();
+    let noms: Vec<NamedGroup> = f.kx_groups.iter().map(|g| g.name()).collect();
+    assert_eq!(
+        noms,
+        [
+            NamedGroup::X25519MLKEM768,
+            NamedGroup::X25519,
+            NamedGroup::secp256r1,
+            NamedGroup::secp384r1
+        ]
+    );
+    assert!(X25519MLKEM768.usable_for_version(ProtocolVersion::TLSv1_3));
+    assert!(!X25519MLKEM768.usable_for_version(ProtocolVersion::TLSv1_2));
+    assert_eq!(u16::from(NamedGroup::X25519MLKEM768), 0x11EC);
+    assert_eq!(
+        u16::from(NamedGroup::X25519MLKEM768),
+        crate::audit::tls_pq::GROUPE
+    );
+}
+
+proptest! {
+    /// Une part hostile, de n'importe quelle longueur et n'importe quel contenu : jamais de panique, et refusée dès
+    /// que la longueur n'est pas exacte.
+    #[test]
+    fn part_hostile_sans_panique(octets in proptest::collection::vec(any::<u8>(), 0..1400)) {
+        let serveur = X25519MLKEM768.start_and_complete(&octets);
+        if octets.len() != PART_CLIENT {
+            prop_assert!(refusee(serveur));
+        }
+        let client = X25519MLKEM768.start().unwrap();
+        let r = client.complete(&octets);
+        if octets.len() != PART_SERVEUR {
+            prop_assert!(refusee(r));
+        }
+        let client = X25519MLKEM768.start().unwrap();
+        let r = client.complete_hybrid_component(&octets);
+        if octets.len() != LONGUEUR_X25519 {
+            prop_assert!(refusee(r));
+        }
+    }
+
+    /// Une part de la longueur exacte mais au contenu tiré au hasard : jamais de panique.
+    #[test]
+    fn part_exacte_hostile_sans_panique(
+        client_hostile in proptest::collection::vec(any::<u8>(), PART_CLIENT..=PART_CLIENT),
+        serveur_hostile in proptest::collection::vec(any::<u8>(), PART_SERVEUR..=PART_SERVEUR),
+    ) {
+        let _ = X25519MLKEM768.start_and_complete(&client_hostile);
+        let client = X25519MLKEM768.start().unwrap();
+        let _ = client.complete(&serveur_hostile);
+    }
+}
+
+// ── Poignée de main TLS 1.3 complète, en mémoire (rustls des deux côtés) ──
+
+/// Un vérificateur d'essai qui accepte tout certificat : seul l'échange de clés est essayé ici.
+#[derive(Debug)]
+struct ToutAccepter;
+
+impl rustls::client::danger::ServerCertVerifier for ToutAccepter {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+    fn verify_tls13_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        vec![rustls::SignatureScheme::ED25519]
+    }
+}
+
+/// Le serveur d'essai présente un faux certificat et signe avec une clé Ed25519 inventée (graine de 32 × 7).
+#[derive(Debug)]
+struct CleInventee(Arc<rustls::sign::CertifiedKey>);
+
+impl rustls::server::ResolvesServerCert for CleInventee {
+    fn resolve(&self, _: rustls::server::ClientHello<'_>) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        Some(self.0.clone())
+    }
+}
+
+fn cle_inventee() -> Arc<CleInventee> {
+    // PKCS#8 v1 d'une clé Ed25519 (RFC 8410) : en-tête fixe, puis la graine.
+    let mut pkcs8 = vec![
+        0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+    ];
+    pkcs8.extend_from_slice(&[7u8; 32]);
+    let signature = rustls::crypto::ring::sign::any_eddsa_type(&PrivatePkcs8KeyDer::from(pkcs8)).unwrap();
+    let certificat = CertificateDer::from(b"certificat d'essai".to_vec());
+    Arc::new(CleInventee(Arc::new(rustls::sign::CertifiedKey::new(
+        vec![certificat],
+        signature,
+    ))))
+}
+
+/// Une poignée de main complète entre `client` et `serveur`, en mémoire : le groupe choisi, vu des deux côtés, et
+/// si le serveur a dû demander une autre part (HelloRetryRequest : un aller-retour de plus).
+fn poignee(client: CryptoProvider, serveur: CryptoProvider) -> Option<(NamedGroup, NamedGroup)> {
+    let config_client = rustls::ClientConfig::builder_with_provider(Arc::new(client))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(ToutAccepter))
+        .with_no_client_auth();
+    let config_serveur = rustls::ServerConfig::builder_with_provider(Arc::new(serveur))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(cle_inventee());
+    let mut c = rustls::ClientConnection::new(
+        Arc::new(config_client),
+        ServerName::try_from("salon.exemple").unwrap(),
+    )
+    .unwrap();
+    let mut s = rustls::ServerConnection::new(Arc::new(config_serveur)).unwrap();
+    for _ in 0..10 {
+        let mut tampon = Vec::new();
+        while c.wants_write() {
+            c.write_tls(&mut tampon).unwrap();
+        }
+        let mut lu = tampon.as_slice();
+        while !lu.is_empty() {
+            s.read_tls(&mut lu).unwrap();
+        }
+        s.process_new_packets().ok()?;
+        let mut tampon = Vec::new();
+        while s.wants_write() {
+            s.write_tls(&mut tampon).unwrap();
+        }
+        let mut lu = tampon.as_slice();
+        while !lu.is_empty() {
+            c.read_tls(&mut lu).unwrap();
+        }
+        c.process_new_packets().ok()?;
+        if !c.is_handshaking() && !s.is_handshaking() {
+            // Les données passent dans les deux sens : le secret est le même des deux côtés.
+            c.writer().write_all(b"bonjour").unwrap();
+            let mut tampon = Vec::new();
+            c.write_tls(&mut tampon).unwrap();
+            s.read_tls(&mut tampon.as_slice()).unwrap();
+            s.process_new_packets().unwrap();
+            let mut recu = [0u8; 7];
+            s.reader().read_exact(&mut recu).unwrap();
+            assert_eq!(&recu, b"bonjour");
+            return Some((
+                c.negotiated_key_exchange_group()?.name(),
+                s.negotiated_key_exchange_group()?.name(),
+            ));
+        }
+    }
+    None
+}
+
+/// Vanguard contre Vanguard : X25519MLKEM768. Vanguard contre un ring sans ML-KEM, dans les deux rôles : X25519.
+/// Un serveur qui n'a que l'hybride face à un client sans ML-KEM : pas de connexion.
+#[test]
+fn poignee_de_main_en_memoire() {
+    let ring = rustls::crypto::ring::default_provider;
+    assert_eq!(
+        poignee(fournisseur(), fournisseur()),
+        Some((NamedGroup::X25519MLKEM768, NamedGroup::X25519MLKEM768))
+    );
+    assert_eq!(
+        poignee(fournisseur(), ring()),
+        Some((NamedGroup::X25519, NamedGroup::X25519))
+    );
+    assert_eq!(
+        poignee(ring(), fournisseur()),
+        Some((NamedGroup::X25519, NamedGroup::X25519))
+    );
+    let mut seulement_pq = ring();
+    seulement_pq.kx_groups = vec![X25519MLKEM768];
+    assert_eq!(poignee(ring(), seulement_pq.clone()), None);
+    // Un client qui n'offre que P-256 : le serveur de Vanguard le prend encore (ring, derrière l'hybride).
+    let mut p256 = ring();
+    p256.kx_groups = vec![rustls::crypto::ring::kx_group::SECP256R1];
+    assert_eq!(
+        poignee(p256, fournisseur()),
+        Some((NamedGroup::secp256r1, NamedGroup::secp256r1))
+    );
+    // Un serveur qui n'a que l'hybride, face à Vanguard : hybride.
+    assert_eq!(
+        poignee(fournisseur(), seulement_pq),
+        Some((NamedGroup::X25519MLKEM768, NamedGroup::X25519MLKEM768))
+    );
+}
+
+/// Le groupe négocié avec un vrai serveur d'Internet, certificat vérifié par le système.
+fn groupe_reel(hote: &str) -> Result<NamedGroup, String> {
+    let fournisseur = Arc::new(fournisseur());
+    let verificateur = rustls_platform_verifier::Verifier::new(fournisseur.clone()).map_err(|e| e.to_string())?;
+    let config = rustls::ClientConfig::builder_with_provider(fournisseur)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| e.to_string())?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verificateur))
+        .with_no_client_auth();
+    let nom = ServerName::try_from(hote.to_string()).map_err(|e| e.to_string())?;
+    let mut connexion = rustls::ClientConnection::new(Arc::new(config), nom).map_err(|e| e.to_string())?;
+    let adresse = std::net::ToSocketAddrs::to_socket_addrs(&(hote, 443))
+        .map_err(|e| e.to_string())?
+        .next()
+        .ok_or("pas d'adresse")?;
+    let mut prise = std::net::TcpStream::connect_timeout(&adresse, std::time::Duration::from_secs(10))
+        .map_err(|e| e.to_string())?;
+    prise
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .map_err(|e| e.to_string())?;
+    while connexion.is_handshaking() {
+        connexion.complete_io(&mut prise).map_err(|e| e.to_string())?;
+    }
+    connexion
+        .negotiated_key_exchange_group()
+        .map(|g| g.name())
+        .ok_or_else(|| "aucun groupe".to_string())
+}
+
+/// Essai réseau réel, à la main (`cargo test --locked -- --ignored poignee_reelle`) : vers le serveur d'essai
+/// post-quantique de Cloudflare, X25519MLKEM768 doit être négocié ; vers github.com (sans ML-KEM le 19 nov. 2026),
+/// le repli X25519 doit passer.
+#[test]
+#[ignore = "réseau réel : à la main"]
+fn poignee_reelle() {
+    if crate::parametres::hors_ligne() {
+        return crate::essais::saute("hors ligne");
+    }
+    assert_eq!(
+        groupe_reel("pq.cloudflareresearch.com"),
+        Ok(NamedGroup::X25519MLKEM768)
+    );
+    let github = groupe_reel("github.com").unwrap();
+    assert!(
+        [NamedGroup::X25519MLKEM768, NamedGroup::X25519].contains(&github),
+        "{github:?}"
+    );
+    eprintln!("github.com : {github:?}");
+}
