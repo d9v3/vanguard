@@ -200,13 +200,14 @@ pub fn sonder(adresse: SocketAddr, hote: Option<&str>, delai: Duration) -> Resul
     const OU: &str = "audit/tls-pq";
     let muet = || Echec::new(OU, Raison::Delai);
     // Coupée juste après la sonde, sans un octet de réponse : un diagnostic seulement (aucune conclusion, et rien ne
-    // réessaie avec un message plus petit, ce qui serait une baisse qu'un intermédiaire pourrait provoquer).
+    // réessaie avec un message plus petit, ce qui serait une baisse qu'un intermédiaire pourrait provoquer). La cause
+    // n'est pas établie : rien ne dit qui a fermé, et la sonde de la box n'a souvent aucun intermédiaire devant elle.
     let coupee = || {
         Echec::echoue(
             OU,
             crate::trf!(
-                "connexion coupée sans réponse après un premier message de {} octets, la taille d'un message de connexion post-quantique : un intermédiaire du réseau qui coupe les grands messages ferait cela",
-                "connection cut without an answer after a first message of {} bytes, the size of a post-quantum connection message: a network middlebox that cuts large messages would do this",
+                "connexion coupée sans réponse après un premier message de {} octets, la taille d'un message de connexion post-quantique ; cause inconnue : le serveur peut fermer devant un message qu'il ne comprend pas, ou un intermédiaire du réseau couper les grands messages",
+                "connection cut without an answer after a first message of {} bytes, the size of a post-quantum connection message; cause unknown: the server may close on a message it does not understand, or a network middlebox may cut large messages",
                 TAILLE_SONDE
             ),
         )
@@ -436,8 +437,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Un intermédiaire qui lit la sonde puis coupe sans répondre : la cause probable est dite (les grands messages
-    /// coupés), jamais un délai ni une conclusion.
+    /// Un pair qui lit la sonde puis coupe sans répondre : la coupure est dite avec la taille du message, la cause
+    /// reste inconnue (le serveur lui-même, ou un intermédiaire), jamais un délai ni une conclusion.
     #[test]
     fn sonde_coupee_dite() {
         let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -449,7 +450,7 @@ mod tests {
         });
         let e = sonder(adresse, None, Duration::from_secs(5)).unwrap_err();
         fil.join().unwrap();
-        assert!(e.to_string().contains("grands messages"), "{e}");
+        assert!(e.to_string().contains("cause inconnue"), "{e}");
         assert!(e.to_string().contains("1600 octets"), "{e}");
     }
 }
