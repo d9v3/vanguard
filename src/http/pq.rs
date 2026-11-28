@@ -14,8 +14,12 @@
 //! - secret partagé : secret ML-KEM (32) puis secret X25519 (32).
 //!
 //! La part reçue est une donnée hostile : longueur exacte exigée, clé X25519 toute à zéro et secret X25519 nul
-//! refusés, aucune panique. Les secrets (clé de décapsulation, aléa, secret ML-KEM) sont effacés à leur libération ;
-//! le secret final est confié à rustls, qui l'efface lui aussi (`SharedSecret`).
+//! refusés, aucune panique. Les secrets (clé de décapsulation, aléa, secret ML-KEM) sont effacés au mieux à leur
+//! libération : la clé de décapsulation vit sur le tas dès sa création (fonction « alloc » de ml-kem : un
+//! déplacement ne copie qu'un pointeur), l'aléa de l'encapsulation est passé par référence, et le secret final est
+//! confié à rustls, qui l'efface lui aussi (`SharedSecret`). « Au mieux » : la graine passe par valeur à `from_seed`,
+//! ml-kem calcule ses valeurs internes sur la pile avant de les ranger, et l'X25519 de ring n'efface pas sa clé ;
+//! le compilateur ne garantit l'effacement d'aucune de ces copies-là. Ce n'est jamais moins que X25519 seul.
 
 // Ni débordement ni `as` : la part du pair est une donnée hostile.
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
@@ -24,7 +28,7 @@
 use std::sync::Arc;
 
 use ml_kem::array::Array;
-use ml_kem::{Decapsulate, DecapsulationKey, EncapsulationKey, KeyExport, MlKem768};
+use ml_kem::{ArraySize, Decapsulate, DecapsulationKey, EncapsulationKey, KeyExport, MlKem768};
 use rustls::crypto::ring::kx_group::X25519;
 use rustls::crypto::{ActiveKeyExchange, CompletedKeyExchange, CryptoProvider, SharedSecret, SupportedKxGroup};
 use rustls::ffdhe_groups::FfdheGroup;
@@ -279,10 +283,10 @@ fn verifier_secret(secret: &SharedSecret) -> Result<(), Error> {
     Ok(())
 }
 
-/// `N` octets tirés du générateur du système, effacés à leur libération. Une panne du générateur arrête la
-/// poignée de main, jamais une clé faible.
-fn alea<const N: usize>() -> Result<Zeroizing<[u8; N]>, Error> {
-    let mut octets = Zeroizing::new([0u8; N]);
+/// `N` octets tirés du générateur du système, écrits tout droit dans le tableau que ml-kem prend, effacés à leur
+/// libération. Une panne du générateur arrête la poignée de main, jamais une clé faible.
+fn alea<N: ArraySize>() -> Result<Zeroizing<Array<u8, N>>, Error> {
+    let mut octets = Zeroizing::new(Array::<u8, N>::default());
     getrandom::fill(octets.as_mut_slice()).map_err(|_| Error::FailedToGetRandomBytes)?;
     Ok(octets)
 }
@@ -304,10 +308,11 @@ impl SupportedKxGroup for Hybride {
     /// Le client : une paire ML-KEM-768 neuve (graine de 64 octets, FIPS 203 §6.1) et une paire X25519 de ring.
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
         let classique = X25519.start()?;
-        let graine = alea::<64>()?;
+        let graine = alea::<ml_kem::array::sizes::U64>()?;
         // `from_seed` est la génération de FIPS 203 (ML-KEM.KeyGen_internal) sur l'aléa du système ; la clé garde la
-        // graine et l'efface à sa libération (fonction « zeroize » de ml-kem).
-        let decapsulation = DecapsulationKey::<MlKem768>::from_seed(Array::from(*graine));
+        // graine et l'efface à sa libération (fonction « zeroize » de ml-kem). `from_seed` prend la graine par
+        // valeur : cette copie-là n'est effacée qu'au mieux (voir l'en-tête du module).
+        let decapsulation = DecapsulationKey::<MlKem768>::from_seed(*graine);
         let mut part = Vec::with_capacity(PART_CLIENT);
         part.extend_from_slice(&decapsulation.encapsulation_key().to_bytes());
         part.extend_from_slice(classique.pub_key());
@@ -335,10 +340,11 @@ impl SupportedKxGroup for Hybride {
         let cle_mlkem = <&Array<u8, _>>::try_from(cle_mlkem).map_err(|_| part_refusee())?;
         // La vérification de FIPS 203 §7.2 (chaque coefficient sous q) : une clé qui ne la passe pas est refusée.
         let encapsulation = EncapsulationKey::<MlKem768>::new(cle_mlkem).map_err(|_| part_refusee())?;
-        let m = alea::<32>()?;
+        let m = alea::<ml_kem::array::sizes::U32>()?;
         // L'encapsulation de FIPS 203 (ML-KEM.Encaps_internal) sur 32 octets du générateur du système : c'est ce que
-        // fait `encapsulate_with_rng`, sans faire passer le générateur par une autre version de rand_core.
-        let (chiffre, secret_mlkem) = encapsulation.encapsulate_deterministic(&Array::from(*m));
+        // fait `encapsulate_with_rng`, sans faire passer le générateur par une autre version de rand_core. L'aléa
+        // est prêté, jamais copié hors de son `Zeroizing`.
+        let (chiffre, secret_mlkem) = encapsulation.encapsulate_deterministic(&m);
         let secret_mlkem = Zeroizing::new(secret_mlkem);
         let classique = X25519.start_and_complete(cle_x25519)?;
         verifier_secret(&classique.secret)?;
