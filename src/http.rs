@@ -325,13 +325,19 @@ impl Panne {
 /// type. tokio-rustls la range dans une `io::Error`, que hyper range dans une autre ; `source()` d'une `io::Error`
 /// saute l'erreur qu'elle porte : celle-ci est lue par `get_ref`, à chaque niveau.
 fn panne_de(erreur: &(dyn std::error::Error + 'static)) -> Panne {
+    match erreur_rustls(erreur) {
+        Some(rustls::Error::InvalidCertificate(_)) => Panne::Certificat,
+        Some(rustls::Error::AlertReceived(_) | rustls::Error::PeerIncompatible(_)) => Panne::Poignee,
+        _ => Panne::Autre,
+    }
+}
+
+/// La première erreur de rustls de la chaîne des causes de `erreur` (voir `panne_de`).
+fn erreur_rustls<'a>(erreur: &'a (dyn std::error::Error + 'static)) -> Option<&'a rustls::Error> {
     let mut cause = Some(erreur);
     while let Some(e) = cause {
-        match e.downcast_ref::<rustls::Error>() {
-            Some(rustls::Error::InvalidCertificate(_)) => return Panne::Certificat,
-            Some(rustls::Error::AlertReceived(_) | rustls::Error::PeerIncompatible(_)) => return Panne::Poignee,
-            Some(_) => return Panne::Autre,
-            None => {}
+        if let Some(r) = e.downcast_ref::<rustls::Error>() {
+            return Some(r);
         }
         let portee = e.downcast_ref::<std::io::Error>().and_then(std::io::Error::get_ref);
         cause = match portee {
@@ -339,7 +345,7 @@ fn panne_de(erreur: &(dyn std::error::Error + 'static)) -> Panne {
             None => e.source(),
         };
     }
-    Panne::Autre
+    None
 }
 
 /// Envoie la demande et reçoit la réponse entière. `None` : adresse hors de `HOTES`, pas de réponse (hors ligne, délai
@@ -385,7 +391,8 @@ pub(crate) fn envoyer_ou_panne(demande: Demande) -> Result<Reponse, Panne> {
         // La place d'un coup quand la taille est annoncée (bornée), au lieu de doublements successifs.
         let annoncee = reponse.content_length().unwrap_or(0).min(taille_max);
         let mut recu = Vec::with_capacity(usize::try_from(annoncee).unwrap_or(0));
-        while let Some(morceau) = reponse.chunk().await.map_err(|e| panne_de(&e))? {
+        // Après la poignée, une erreur (même une alerte TLS) ne dit rien d'une poignée refusée : sans cause.
+        while let Some(morceau) = reponse.chunk().await.map_err(|_| Panne::Autre)? {
             recu.extend_from_slice(&morceau);
             if u64::try_from(recu.len()).unwrap_or(u64::MAX) > taille_max {
                 return Err(Panne::Autre);
@@ -469,18 +476,13 @@ pub(crate) struct Presente {
     pub certificat: Vec<u8>,
 }
 
-/// Dans la chaîne des causes d'une erreur de reqwest, celle qui parle du certificat, s'il y en a une.
-fn cause_certificat(erreur: &reqwest::Error) -> Option<String> {
-    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(erreur);
-    while let Some(e) = cause {
-        let texte = e.to_string();
-        let bas = texte.to_lowercase();
-        if bas.contains("certificate") || bas.contains("certificat") || bas.contains("unknownissuer") {
-            return Some(texte);
-        }
-        cause = e.source();
-    }
-    None
+/// Le refus du certificat dans la chaîne des causes d'une erreur de reqwest, reconnu par son type (comme `panne_de`),
+/// jamais par son texte : seul le texte de l'erreur de rustls est rendu, qui ne porte que la cause (celui de reqwest
+/// porterait l'adresse).
+fn cause_certificat(erreur: &(dyn std::error::Error + 'static)) -> Option<String> {
+    erreur_rustls(erreur)
+        .filter(|e| matches!(e, rustls::Error::InvalidCertificate(_)))
+        .map(ToString::to_string)
 }
 
 /// Demande `adresse` (HTTPS seulement, sans suivre de redirection vers un autre hôte : le certificat jugé est celui
@@ -626,6 +628,17 @@ mod tests {
         ));
         assert_eq!(panne_de(&version), Panne::Poignee);
         assert_eq!(panne_de(&porte(rustls::Error::DecryptError)), Panne::Autre);
+        // La lecture du certificat de l'audit : le refus du certificat par son type, avec le seul texte de rustls ;
+        // une alerte dont le nom parle de certificat n'est pas un certificat refusé.
+        assert_eq!(
+            cause_certificat(&certificat).as_deref(),
+            Some("invalid peer certificate: UnknownIssuer")
+        );
+        let alerte = porte(rustls::Error::AlertReceived(
+            rustls::AlertDescription::CertificateRequired,
+        ));
+        assert_eq!(cause_certificat(&alerte), None);
+        assert_eq!(panne_de(&alerte), Panne::Poignee);
         let delai = std::io::Error::new(std::io::ErrorKind::TimedOut, "délai inventé");
         assert_eq!(panne_de(&delai), Panne::Autre);
         assert!(Panne::Poignee.cause().is_some_and(|c| c.contains("TLS 1.2")));
