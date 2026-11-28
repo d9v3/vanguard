@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Vanguard 0.101</title>
+<title>Vanguard 0.102</title>
 <meta name="description" content="Vanguard : cyberdéfense portable des postes et des réseaux, depuis une clé USB. Un exécutable Rust par système (Linux, Windows), versions signées en Ed25519, une liste fermée d'hôtes joints en HTTPS ; bilan noté de A à F, audit du réseau, détection et blocage ; aucune protection baissée sans votre choix. Logiciel libre, GPL-3.0-or-later.">
 <meta name="theme-color" content="#f2f5f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Vanguard 0.101">
+<meta property="og:title" content="Vanguard 0.102">
 <meta property="og:description" content="Cyberdéfense portable des postes et des réseaux, depuis une clé USB : bilan noté de A à F, audit du réseau, détection et blocage ; aucune protection baissée sans votre choix. Logiciel libre, Rust.">
 <meta property="og:url" content="https://d9v3.github.io/vanguard-beta/">
 <meta name="claude:viewport-fit-sides" content="cover">
@@ -327,7 +327,7 @@ details > summary::after { display: none; }
 </header>
 <div class="console" role="note" aria-label="État de la version">
 <div class="cadre">
-<p class="console-etat"><span>Version <b>0.101.0</b></span><span>publiée le <b>28 novembre 2026</b></span><span><b>5 474</b> tests sous Linux · <b>4 194</b> sous Windows</span><span><b>28</b> hôtes joints, liste fermée</span></p>
+<p class="console-etat"><span>Version <b>0.102.0</b></span><span>publiée le <b>28 novembre 2026</b></span><span><b>5 481</b> tests sous Linux · <b>4 197</b> sous Windows</span><span><b>28</b> hôtes joints, liste fermée</span></p>
 <form class="invite recherche" id="recherche" role="search" hidden>
 <label for="cherche"><b>vanguard ›</b><span class="cache-lecteur"> Chercher dans la page / Search this page</span></label>
 <input id="cherche" type="search" placeholder="chercher : rançongiciel, Wi-Fi, clé…  ( / )" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-describedby="cherche-etat">
@@ -667,10 +667,10 @@ details > summary::after { display: none; }
 </details>
 <h3 class="sous-titre">Testé à chaque version</h3>
 <div class="chiffres">
-<div class="carte stat"><span class="valeur">≈ 487 100</span><span class="detail">lignes de code Rust</span></div>
-<div class="carte stat"><span class="valeur">5 474</span><span class="detail">tests sous Linux</span></div>
-<div class="carte stat"><span class="valeur">4 194</span><span class="detail">tests sous Windows (Wine)</span></div>
-<div class="carte stat"><span class="valeur">251</span><span class="detail">vérifications sur un vrai Windows</span></div>
+<div class="carte stat"><span class="valeur">≈ 487 500</span><span class="detail">lignes de code Rust</span></div>
+<div class="carte stat"><span class="valeur">5 481</span><span class="detail">tests sous Linux</span></div>
+<div class="carte stat"><span class="valeur">4 197</span><span class="detail">tests sous Windows (Wine)</span></div>
+<div class="carte stat"><span class="valeur">250</span><span class="detail">vérifications sur un vrai Windows</span></div>
 </div>
 <p class="note">Chaque version passe par <code>outils/verifier.sh</code> (formatage, clippy, tests Linux et sous Wine, fuzzing, preuves, liens), et par un vrai Windows qui se teste tout seul. Cette page est refaite par le script de publication à chaque version.</p>
 </section>
@@ -847,7 +847,7 @@ details > summary::after { display: none; }
 <p>Pour qui veut connaître le fonctionnement interne : les règles du bilan, les interfaces du système lues directement en Rust, les sources de menaces, et chaque commande.</p>
 </div>
 <dl class="specs">
-<div><dt>Langage</dt><dd>Rust, édition 2024 · ≈ 487 100 lignes ; aucun programme externe pour lire le système ; calculs vérifiés contre les dépassements dans la version publiée</dd></div>
+<div><dt>Langage</dt><dd>Rust, édition 2024 · ≈ 487 500 lignes ; aucun programme externe pour lire le système ; calculs vérifiés contre les dépassements dans la version publiée</dd></div>
 <div><dt>Programme</dt><dd>Un seul exécutable, rien à installer : Linux x86_64 (statique, musl), Windows x86_64 ; la fenêtre, facultative, à poser à côté (glibc sous Linux)</dd></div>
 <div><dt>Règles du bilan</dt><dd>140 règles à identifiant stable (<code>LNX-SSH-006</code>) : 96 sous Linux, 83 sous Windows, communes comprises ; 34 fiches d'audit du réseau</dd></div>
 <div><dt>Interface</dt><dd>Fenêtre egui sur un bureau graphique (lancée seulement si son empreinte est celle gravée dans le programme), sinon menu au clavier, ou 85 commandes en ligne ; sorties <code>--json</code>, rapport HTML ou Markdown</dd></div>
@@ -1075,14 +1075,15 @@ vanguard yara --complet</pre>
 </section>
 <section id="nouveautes">
 <div class="tete-section">
-<p class="surtitre">Nouveautés de la version 0.101</p>
+<p class="surtitre">Nouveautés de la version 0.102</p>
 <h2>Ce qui vient d'arriver</h2>
-<p>3 changements dans la version 0.101.0, tirés de son <a href="https://github.com/d9v3/vanguard-beta/blob/master/CHANGELOG.md">historique des versions</a>, où chacun se lit en entier.</p>
+<p>4 changements dans la version 0.102.0, tirés de son <a href="https://github.com/d9v3/vanguard-beta/blob/master/CHANGELOG.md">historique des versions</a>, où chacun se lit en entier.</p>
     </div>
     <ul class="nouveautes">
       <li><b>Vanguard offre l&#x27;échange de clés post-quantique à chaque connexion HTTPS</b><span>Chaque connexion HTTPS de Vanguard (mises à jour, listes de menaces, vérifications de mots de passe) offre en premier l&#x27;échange de clés hybride X25519MLKEM768, celui des navigateurs récents.</span></li>
       <li><b>TLS 1.3 seul vers les serveurs de Vanguard</b><span>Vanguard n&#x27;accepte plus TLS 1.2 vers GitHub, d&#x27;où viennent ses mises à jour, ni vers son relais quand il existera.</span></li>
       <li><b>Le bilan post-quantique se vérifie lui-même</b></li>
+      <li><b>« Pourquoi c&#x27;est lent ? » mesure l&#x27;attente et les tâches de fond lourdes (Linux)</b><span>Le diagnostic lit la pression du noyau (PSI) : la part du temps où des programmes attendent le processeur, la mémoire ou le disque, sur 10 secondes et sur 5 minutes.</span></li>
     </ul>
 </section>
 <section id="en-cours">
@@ -1251,7 +1252,7 @@ vanguard yara --complet</pre>
 </section>
 </main>
 <footer>
-<div class="cadre"><span>Vanguard 0.101.0 · 28 novembre 2026</span><span><a href="https://github.com/d9v3/vanguard-beta">Logiciel libre · GPL-3.0-or-later</a></span></div>
+<div class="cadre"><span>Vanguard 0.102.0 · 28 novembre 2026</span><span><a href="https://github.com/d9v3/vanguard-beta">Logiciel libre · GPL-3.0-or-later</a></span></div>
 </footer>
 <script>
 // Le bouton n'apparaît qu'avec le script : sans lui, la page suit l'appareil, comme avant.
