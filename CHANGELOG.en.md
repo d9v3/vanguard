@@ -11,19 +11,29 @@ example, finds it, to rebuild it if needed.
 
 ## In preparation
 
-- **Vanguard's HTTPS withstands a future quantum computer.** Every HTTPS connection Vanguard makes (updates, threat
-  lists, password checks, sending improvements) first offers the X25519MLKEM768 hybrid key exchange, the one recent
-  browsers use: traffic recorded today cannot be decrypted later by a quantum computer. The classical part (X25519) is
-  always there: if the post-quantum part had a flaw, the connection would stay as safe as before. A server that does not
-  know this exchange yet (github.com, on November 27, 2026) gets the classical exchange, with no extra wait.
-- **TLS 1.3 only towards Vanguard's servers.** Updates (GitHub) and the relay no longer accept TLS 1.2. TLS 1.2 is only
-  kept, as a fallback, for two third-party sources that speak nothing else, measured one by one: abuse.ch's public list
-  of malware command servers, and some of the registries consulted for a domain's age (8 out of 377, such as those of
-  .is or .ua). The intercepted-HTTPS audit keeps it too, to see the certificate of software that intercepts without
-  speaking TLS 1.3. Nothing secret goes out through these paths.
-- **The post-quantum check checks itself.** A new line of the check (COM-PQC-004) reads Vanguard's real first
-  connection message, in memory, without sending anything, and says whether the post-quantum exchange is indeed
-  offered first; if not, it reports it as a defect of Vanguard, not of the computer.
+- **Vanguard offers the post-quantum key exchange on every HTTPS connection.** Every HTTPS connection Vanguard makes
+  (updates, threat lists, password checks) first offers the X25519MLKEM768 hybrid key exchange, the one recent browsers
+  use. The server chooses: when it accepts it, traffic recorded today cannot be decrypted later by a quantum computer;
+  when it does not know it yet, it gets the classical exchange, with no extra wait, and that connection is not protected
+  against this risk. On November 27, 2026, Vanguard's release files (served by GitHub from objects and
+  release-assets.githubusercontent.com) and most of the measured sources accepted it; github.com, which Vanguard asks
+  for its latest version, did not know it yet. The classical part (X25519) is always there: if the post-quantum part had
+  a flaw, the connection would stay as safe as before.
+- **TLS 1.3 only towards Vanguard's servers.** Vanguard no longer accepts TLS 1.2 towards GitHub, where its updates come
+  from, nor towards its relay once it exists. TLS 1.2 is only kept, as a fallback, for two third-party sources:
+  abuse.ch's public list of malware command servers, which speaks nothing else, and rdap.org with the registry it points
+  to for a domain's age (on November 27, 2026, 8 registries out of 377, such as those of .is or .ua, spoke only TLS
+  1.2); a redirect from there to a host on Vanguard's list is refused. The intercepted-HTTPS audit keeps it too, towards
+  the one address it audits, to see the certificate of software that intercepts without speaking TLS 1.3. Through these
+  paths the exchange stays classical, and nothing secret goes out. When the connection fails during the TLS handshake (a
+  network or software that forces TLS 1.2, for example), updates say so instead of "no Internet", and Vanguard never
+  lowers its security to get through. The post-quantum TLS audit also says when a connection is cut right after a first
+  message the size of a post-quantum exchange.
+- **The post-quantum check checks itself.** A new line of the check (COM-PQC-004) builds, in memory and without sending
+  anything, Vanguard's first connection message with each of the two configurations of its connections (TLS 1.3 only,
+  and TLS 1.2 as fallback for the exceptions), and says whether the post-quantum exchange is indeed offered first; if
+  not, it names what is missing and reports it as a defect of Vanguard, not of the computer. It only judges what
+  Vanguard offers: what each server chooses is up to it.
 
 ## November 27, 2026: version 0.100.0
 
