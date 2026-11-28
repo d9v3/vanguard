@@ -895,7 +895,7 @@ const SCHEMA = {
         "correction-elevee", "powershell", "wmi", "origine-programme", "protection-cle", "windows-update",
         "taches-planifiees", "bitlocker", "pare-feu-windows", "reseaux", "echec/autre", "annulation/remettre",
         "annuler/remettre", "appliquer/poser", "audit/pq-box", "audit/tls-pq", "autotest/cache", "autotest/dernier",
-        "bilan/pqc-ssh", "bilan/pqc-sshd",
+        "bilan/pqc-ssh", "bilan/pqc-sshd", "bilan/pqc-vanguard",
         "bilan/sshd-config", "blocage/pare-feu", "blocage/preparer", "blocage/regler", "cameras/cible",
         "cameras/reseau", "canaux/lire", "certificats/retirer", "compte-rendu/lire", "compte-rendu/trier",
         "changements/noter", "dbus/actions", "dbus/etat_d_activite", "dbus/systeme",

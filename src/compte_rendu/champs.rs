@@ -358,6 +358,7 @@ pub(crate) const CONTEXTES_ECHEC: &[&str] = &[
     "autotest/dernier",
     "bilan/pqc-ssh",
     "bilan/pqc-sshd",
+    "bilan/pqc-vanguard",
     "bilan/sshd-config",
     "blocage/pare-feu",
     "blocage/preparer",

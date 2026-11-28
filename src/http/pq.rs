@@ -137,7 +137,7 @@ fn offre_de(config: rustls::ClientConfig) -> Result<Offre, Echec> {
 
 /// Un échec de l'auto-vérification, avec ce que rustls ou le système en a dit.
 fn echec(e: impl std::fmt::Display) -> Echec {
-    Echec::echoue("http/tls-pq", e.to_string())
+    Echec::echoue("bilan/pqc-vanguard", e.to_string())
 }
 
 /// Un échange X25519MLKEM768 complet entre le client et le serveur de ce module : même secret de 64 octets des
