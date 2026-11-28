@@ -354,6 +354,12 @@ pub(crate) fn envoyer(demande: Demande) -> Option<Reponse> {
     envoyer_ou_panne(demande).ok()
 }
 
+/// Le client d'une demande vers `adresse` : TLS 1.2 en repli seulement vers un hôte de `TLS12_PERMIS`, TLS 1.3 seul
+/// partout ailleurs. Une fonction à part pour qu'un essai fasse partir ce client-là (`pq::tests`).
+fn client_de_la_demande(adresse: &reqwest::Url, delai: Duration, meme_hote: bool) -> Option<reqwest::Client> {
+    client(delai, meme_hote, false, tls12_permis(adresse.host_str()))
+}
+
 /// `envoyer`, avec la panne quand il n'y a pas de réponse, pour la dire (mises à jour).
 pub(crate) fn envoyer_ou_panne(demande: Demande) -> Result<Reponse, Panne> {
     let Demande {
@@ -372,8 +378,7 @@ pub(crate) fn envoyer_ou_panne(demande: Demande) -> Result<Reponse, Panne> {
         // Un en-tête peut porter un secret (une clé d'API), que reqwest garderait sur un autre hôte ; « Accept » n'en
         // porte jamais, et rdap.org doit pouvoir renvoyer au registre une demande qui le porte.
         let secret = entetes.iter().any(|(n, _)| !n.eq_ignore_ascii_case("accept"));
-        let tls12 = tls12_permis(adresse.host_str());
-        let client = client(delai, meme_hote || secret, false, tls12).ok_or(Panne::Autre)?;
+        let client = client_de_la_demande(&adresse, delai, meme_hote || secret).ok_or(Panne::Autre)?;
         let mut requete = match corps {
             Some(corps) => client.post(adresse).body(corps),
             None => client.get(adresse),
@@ -411,17 +416,7 @@ pub(crate) fn envoyer_ou_panne(demande: Demande) -> Result<Reponse, Panne> {
 pub(crate) fn poster_sans_lire(adresse: &str, corps: Vec<u8>, connexion: Duration, delai: Duration) -> Option<u16> {
     let adresse = lire_permise(adresse)?;
     a_part(async move {
-        fournisseur();
-        // Vers le relais de Vanguard : TLS 1.3 seul, jamais d'exception.
-        let client = reqwest::Client::builder()
-            .tls_backend_preconfigured(pq::config_client(false).ok()?)
-            .user_agent(AGENT)
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(connexion.min(delai))
-            .timeout(delai)
-            .build()
-            .ok()?;
-        let reponse = client
+        let reponse = client_du_relais(connexion, delai)?
             .post(adresse)
             .header("content-type", "application/json")
             .body(corps)
@@ -431,6 +426,20 @@ pub(crate) fn poster_sans_lire(adresse: &str, corps: Vec<u8>, connexion: Duratio
         Some(reponse.status().as_u16())
     })
     .flatten()
+}
+
+/// Le client de `poster_sans_lire`, vers le relais de Vanguard : TLS 1.3 seul, jamais d'exception, aucune redirection
+/// suivie. Une fonction à part pour qu'un essai fasse partir ce client-là (`pq::tests`).
+fn client_du_relais(connexion: Duration, delai: Duration) -> Option<reqwest::Client> {
+    fournisseur();
+    reqwest::Client::builder()
+        .tls_backend_preconfigured(pq::config_client(false).ok()?)
+        .user_agent(AGENT)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(connexion.min(delai))
+        .timeout(delai)
+        .build()
+        .ok()
 }
 
 /// GET dont seule une réponse 200 compte (comme « curl -f ») : son texte.

@@ -862,3 +862,46 @@ fn demandes_reelles() {
     assert_eq!(rdap.map(|r| r.code), Some(200));
     assert!(crate::http::certificat_presente("https://1.1.1.1/", delai).is_ok());
 }
+
+/// Le premier message qu'un vrai client des demandes écrit, tel qu'un serveur local le reçoit, octet pour octet :
+/// l'en-tête de l'enregistrement TLS (5 octets) donne sa longueur, et le message, plus long que 1,4 Ko, peut arriver
+/// en plusieurs lectures. Le serveur ferme ensuite : l'erreur du client ne compte pas.
+fn premier_message_de(client: reqwest::Client) -> Offre {
+    let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let adresse = format!("https://{}/", ecoute.local_addr().unwrap());
+    let fil = std::thread::spawn(move || {
+        let (mut prise, _) = ecoute.accept().unwrap();
+        prise.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        let mut message = vec![0u8; 5];
+        prise.read_exact(&mut message).unwrap();
+        let longueur = usize::from(u16::from_be_bytes([message[3], message[4]]));
+        message.resize(5 + longueur, 0);
+        prise.read_exact(&mut message[5..]).unwrap();
+        message
+    });
+    let _ = crate::http::a_part(async move { client.get(adresse).send().await.is_ok() });
+    let message = fil.join().unwrap();
+    let mut offre = lire_client_hello(&message).expect("premier message illisible");
+    // L'échange complet est éprouvé ailleurs (`aller_retour`) : ici, seul le message écrit compte.
+    offre.aller_retour = true;
+    offre
+}
+
+/// Les clients que les demandes emploient vraiment (pas des configurations sœurs) écrivent l'hybride en tête : TLS 1.3
+/// seul vers chaque hôte de la liste hors de `TLS12_PERMIS` (GitHub compris) et vers le relais, TLS 1.3 puis TLS 1.2
+/// vers les seules exceptions.
+#[test]
+fn le_vrai_client_ecrit_l_offre() {
+    let delai = std::time::Duration::from_secs(5);
+    for hote in crate::http::HOTES {
+        let adresse = reqwest::Url::parse(&format!("https://{hote}/")).unwrap();
+        let tls12 = crate::http::TLS12_PERMIS.iter().any(|(h, _)| h == hote);
+        let client = crate::http::client_de_la_demande(&adresse, delai, false).unwrap();
+        assert_eq!(premier_message_de(client).ecart(tls12), None, "{hote}");
+    }
+    let relais = crate::http::client_du_relais(delai, delai).unwrap();
+    let offre = premier_message_de(relais);
+    assert_eq!(offre.ecart(false), None);
+    assert_eq!(offre.versions, [0x0304]);
+    assert_eq!(offre.parts.first(), Some(&(0x11EC, PART_CLIENT)));
+}
