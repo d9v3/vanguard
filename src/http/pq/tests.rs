@@ -249,12 +249,12 @@ impl ActiveKeyExchange for FauxClassique {
 }
 
 /// Un échange client en cours dont la moitié classique est le faux ci-dessus.
-fn en_cours_faux(secret: [u8; 32]) -> Box<EnCours> {
-    Box::new(EnCours {
+fn en_cours_faux(secret: [u8; 32]) -> EnCours {
+    EnCours {
         classique: Box::new(FauxClassique { secret }),
         decapsulation: cle_connue(),
         part: Vec::new(),
-    })
+    }
 }
 
 /// Les refus du zéro à chacun de leurs points d'appel (serveur, client hybride, client X25519 seul), la moitié
@@ -271,8 +271,16 @@ fn refus_du_zero_a_chaque_appel() {
     let part_serveur = |cle: &[u8; 32]| [vec![7u8; LONGUEUR_CHIFFRE_MLKEM].as_slice(), cle].concat();
 
     assert!(repondre(&FauxClassique { secret: non_nul }, &part_client(&PART_FAUSSE)).is_ok());
-    assert!(en_cours_faux(non_nul).complete(&part_serveur(&PART_FAUSSE)).is_ok());
-    assert!(en_cours_faux(non_nul).complete_hybrid_component(&PART_FAUSSE).is_ok());
+    assert!(
+        Box::new(en_cours_faux(non_nul))
+            .complete(&part_serveur(&PART_FAUSSE))
+            .is_ok()
+    );
+    assert!(
+        Box::new(en_cours_faux(non_nul))
+            .complete_hybrid_component(&PART_FAUSSE)
+            .is_ok()
+    );
 
     // Clé du pair toute à zéro, secret non nul : seul `verifier_x25519` peut refuser.
     assert!(
@@ -280,11 +288,11 @@ fn refus_du_zero_a_chaque_appel() {
         "serveur, clé nulle"
     );
     assert!(
-        refusee(&en_cours_faux(non_nul).complete(&part_serveur(&nul))),
+        refusee(&Box::new(en_cours_faux(non_nul)).complete(&part_serveur(&nul))),
         "client, clé nulle"
     );
     assert!(
-        refusee(&en_cours_faux(non_nul).complete_hybrid_component(&nul)),
+        refusee(&Box::new(en_cours_faux(non_nul)).complete_hybrid_component(&nul)),
         "X25519 seul, clé nulle"
     );
 
@@ -294,11 +302,11 @@ fn refus_du_zero_a_chaque_appel() {
         "serveur, secret nul"
     );
     assert!(
-        refusee(&en_cours_faux(nul).complete(&part_serveur(&PART_FAUSSE))),
+        refusee(&Box::new(en_cours_faux(nul)).complete(&part_serveur(&PART_FAUSSE))),
         "client, secret nul"
     );
     assert!(
-        refusee(&en_cours_faux(nul).complete_hybrid_component(&PART_FAUSSE)),
+        refusee(&Box::new(en_cours_faux(nul)).complete_hybrid_component(&PART_FAUSSE)),
         "X25519 seul, secret nul"
     );
 }
@@ -453,7 +461,7 @@ fn cle_inventee() -> Arc<CleInventee> {
 
 /// Une poignée de main complète entre `client` et `serveur`, en mémoire : le groupe choisi, vu des deux côtés, et
 /// si le serveur a dû demander une autre part (HelloRetryRequest : un aller-retour de plus).
-fn poignee(client: CryptoProvider, serveur: CryptoProvider) -> Option<(NamedGroup, NamedGroup)> {
+fn poignee(client: CryptoProvider, serveur: CryptoProvider) -> Option<(NamedGroup, NamedGroup, bool)> {
     let config_client = rustls::ClientConfig::builder_with_provider(Arc::new(client))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
@@ -500,29 +508,23 @@ fn poignee(client: CryptoProvider, serveur: CryptoProvider) -> Option<(NamedGrou
             return Some((
                 c.negotiated_key_exchange_group()?.name(),
                 s.negotiated_key_exchange_group()?.name(),
+                c.handshake_kind() == Some(rustls::HandshakeKind::FullWithHelloRetryRequest),
             ));
         }
     }
     None
 }
 
-/// Vanguard contre Vanguard : X25519MLKEM768. Vanguard contre un ring sans ML-KEM, dans les deux rôles : X25519.
-/// Un serveur qui n'a que l'hybride face à un client sans ML-KEM : pas de connexion.
+/// Vanguard contre Vanguard : X25519MLKEM768. Vanguard contre un ring sans ML-KEM, dans les deux rôles : X25519,
+/// sans HelloRetryRequest (la part X25519 est déjà dans le premier message). Un serveur qui n'a que l'hybride face à
+/// un client sans ML-KEM : pas de connexion. Un serveur P-256 seul : Vanguard y arrive par un HelloRetryRequest.
 #[test]
 fn poignee_de_main_en_memoire() {
+    use NamedGroup::{X25519, X25519MLKEM768 as HYBRIDE, secp256r1};
     let ring = rustls::crypto::ring::default_provider;
-    assert_eq!(
-        poignee(fournisseur(), fournisseur()),
-        Some((NamedGroup::X25519MLKEM768, NamedGroup::X25519MLKEM768))
-    );
-    assert_eq!(
-        poignee(fournisseur(), ring()),
-        Some((NamedGroup::X25519, NamedGroup::X25519))
-    );
-    assert_eq!(
-        poignee(ring(), fournisseur()),
-        Some((NamedGroup::X25519, NamedGroup::X25519))
-    );
+    assert_eq!(poignee(fournisseur(), fournisseur()), Some((HYBRIDE, HYBRIDE, false)));
+    assert_eq!(poignee(fournisseur(), ring()), Some((X25519, X25519, false)));
+    assert_eq!(poignee(ring(), fournisseur()), Some((X25519, X25519, false)));
     let mut seulement_pq = ring();
     seulement_pq.kx_groups = vec![X25519MLKEM768];
     assert_eq!(poignee(ring(), seulement_pq.clone()), None);
@@ -530,14 +532,13 @@ fn poignee_de_main_en_memoire() {
     let mut p256 = ring();
     p256.kx_groups = vec![rustls::crypto::ring::kx_group::SECP256R1];
     assert_eq!(
-        poignee(p256, fournisseur()),
-        Some((NamedGroup::secp256r1, NamedGroup::secp256r1))
+        poignee(p256.clone(), fournisseur()),
+        Some((secp256r1, secp256r1, false))
     );
+    // Un serveur P-256 seul : Vanguard n'en a pas offert la part, le serveur la demande (un aller-retour de plus).
+    assert_eq!(poignee(fournisseur(), p256), Some((secp256r1, secp256r1, true)));
     // Un serveur qui n'a que l'hybride, face à Vanguard : hybride.
-    assert_eq!(
-        poignee(fournisseur(), seulement_pq),
-        Some((NamedGroup::X25519MLKEM768, NamedGroup::X25519MLKEM768))
-    );
+    assert_eq!(poignee(fournisseur(), seulement_pq), Some((HYBRIDE, HYBRIDE, false)));
 }
 
 /// Un échec des essais réseau réels, avec le texte de la bibliothèque tel quel (imprimé seulement).
