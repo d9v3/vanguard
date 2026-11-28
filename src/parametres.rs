@@ -1030,14 +1030,16 @@ fn performance_dans(
     voulu: crate::discret::Mode,
     administrateur: bool,
     accord: impl FnOnce() -> bool,
-) -> Result<(crate::discret::Mode, crate::discret::Mode), String> {
+) -> Result<(crate::discret::Mode, crate::discret::Mode), crate::modele::Echec> {
     use crate::discret::Mode;
     if administrateur {
-        return Err(tr!(
-            "Vanguard tourne en administrateur : le mode discret ne se règle pas d'ici. Son réglage est celui de votre compte ; relancez Vanguard sans droits d'administrateur (sans sudo, ou pas « en tant qu'administrateur ») pour le changer.",
-            "Vanguard is running as administrator: quiet mode is not set from here. Its setting belongs to your account; start Vanguard again without administrator rights (no sudo, or not “as administrator”) to change it."
-        )
-        .to_string());
+        return Err(crate::modele::Echec::refuse(
+            "parametres/performance",
+            tr!(
+                "Vanguard tourne en administrateur : le mode discret ne se règle pas d'ici. Son réglage est celui de votre compte ; relancez Vanguard sans droits d'administrateur (sans sudo, ou pas « en tant qu'administrateur ») pour le changer.",
+                "Vanguard is running as administrator: quiet mode is not set from here. Its setting belongs to your account; start Vanguard again without administrator rights (no sudo, or not “as administrator”) to change it."
+            ),
+        ));
     }
     let lire = || Mode::lu(charger_de(chemin).ok().and_then(|f| f.performance).as_deref());
     let avant = lire();
@@ -1051,7 +1053,7 @@ fn performance_dans(
         f.performance.clone_from(&nouveau);
         change
     })
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| crate::modele::Echec::ecriture("parametres/performance", &e))?;
     Ok((avant, lire()))
 }
 
@@ -1095,7 +1097,7 @@ fn regler_performance(voulu: crate::discret::Mode) -> bool {
         Err(e) => {
             afficher_aligne(
                 &format!("  {}✖{RESET} ", couleur(crate::risk::Niveau::Eleve)),
-                &e,
+                &e.to_string(),
                 4,
                 "",
             );

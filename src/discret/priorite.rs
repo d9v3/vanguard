@@ -113,6 +113,7 @@ mod tests {
     /// Dans un fil à part (la priorité ne revient pas en arrière) : le fil passe en nice 19 et en classe « au
     /// repos » du disque, et un fil qu'il crée ensuite en hérite.
     #[test]
+    // FFI de libc : std ne sait pas relire la priorité d'un fil (getpriority, ioprio_get).
     #[allow(unsafe_code)]
     fn un_fil_passe_en_priorite_basse_et_ses_enfants_aussi() {
         std::thread::spawn(|| {
