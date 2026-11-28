@@ -1294,19 +1294,22 @@ alors celle de sa sortie.
 Chaque connexion HTTPS offre d'abord l'échange de clés hybride X25519MLKEM768 (ML-KEM-768 de FIPS 203 joint à X25519).
 Le serveur choisit : quand il l'accepte, un trafic enregistré aujourd'hui ne pourra pas être déchiffré par un futur
 ordinateur quantique ; un serveur qui ne le connaît pas encore reçoit l'échange classique (X25519), et cette
-connexion-là reste exposée à ce risque (github.com, à qui Vanguard demande sa dernière version, le 27 novembre 2026 ;
-les fichiers des versions, eux, venaient en hybride). Vanguard ne mesure pas le groupe que chaque serveur choisit. Si la
-partie post-quantique avait un défaut, la partie classique tiendrait encore : jamais moins sûr qu'avec X25519 seul. TLS
-1.3 seul, toujours vers les serveurs de Vanguard (GitHub, et le relais quand il existera) ; TLS 1.2 n'est permis, en
-repli, que pour deux sources tierces : la liste des serveurs de commande d'abuse.ch, mesurée sans TLS 1.3, et rdap.org
-avec le registre vers lequel il renvoie, quel qu'il soit hors des hôtes de la liste de Vanguard (8 des 377 registres ne
-parlaient que TLS 1.2 le 27 novembre 2026) ; et pour l'audit du HTTPS intercepté, vers la seule adresse qu'il audite,
-qui doit voir le certificat de ce qui répond. Sous TLS 1.2, l'échange reste classique, mais quelqu'un sur le chemin ne
-peut pas ramener à TLS 1.2 un serveur qui parle TLS 1.3 : TLS 1.3 le détecte et la connexion est coupée. Le bilan
-post-quantique (COM-PQC-004) construit en mémoire le premier message de connexion de Vanguard, avec chacune des deux
-configurations de ses connexions (TLS 1.3 seul, TLS 1.2 en repli), et dit si l'échange hybride y est offert en premier ;
-il juge l'offre, pas le choix des serveurs. Une poignée TLS refusée est dite comme telle par les mises à jour, sans
-aucun repli vers moins sûr (ni TLS 1.2, ni l'échange classique seul) : un intermédiaire pourrait le provoquer.
+connexion-là reste exposée à ce risque (mesuré le 27 novembre 2026 : github.com, à qui Vanguard demande sa dernière
+version, codeload.github.com, urlhaus-api.abuse.ch, aur.archlinux.org, endoflife.date et slack.com en X25519,
+clients.config.office.net en secp384r1 ; la clé abuse.ch de la personne part donc en échange classique vers
+urlhaus-api.abuse.ch, alors qu'elle va en hybride vers mb-api et threatfox-api ; les fichiers des versions, eux,
+venaient en hybride). Vanguard ne mesure pas le groupe que chaque serveur choisit. Si la partie post-quantique avait un
+défaut, la partie classique tiendrait encore : jamais moins sûr qu'avec X25519 seul. TLS 1.3 seul, toujours vers les
+serveurs de Vanguard (GitHub, et le relais quand il existera) ; TLS 1.2 n'est permis, en repli, que pour deux sources
+tierces : la liste des serveurs de commande d'abuse.ch, mesurée sans TLS 1.3, et rdap.org avec le registre vers lequel
+il renvoie, quel qu'il soit hors des hôtes de la liste de Vanguard (8 des 377 registres ne parlaient que TLS 1.2 le 27
+novembre 2026) ; et pour l'audit du HTTPS intercepté, vers la seule adresse qu'il audite, qui doit voir le certificat de
+ce qui répond. Sous TLS 1.2, l'échange reste classique, mais quelqu'un sur le chemin ne peut pas ramener à TLS 1.2 un
+serveur qui parle TLS 1.3 : TLS 1.3 le détecte et la connexion est coupée. Le bilan post-quantique (COM-PQC-004)
+construit en mémoire le premier message de connexion de Vanguard, avec chacune des deux configurations de ses connexions
+(TLS 1.3 seul, TLS 1.2 en repli), et dit si l'échange hybride y est offert en premier ; il juge l'offre, pas le choix
+des serveurs. Une poignée TLS refusée est dite comme telle par les mises à jour, sans aucun repli vers moins sûr (ni TLS
+1.2, ni l'échange classique seul) : un intermédiaire pourrait le provoquer.
 
 ### Sites joints en HTTPS
 

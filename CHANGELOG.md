@@ -18,19 +18,20 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   reçoit l'échange classique, sans attente de plus, et cette connexion-là n'est pas protégée contre ce risque. Le 27
   novembre 2026, les fichiers des versions de Vanguard (servis par GitHub depuis objects et
   release-assets.githubusercontent.com) et la plupart des sources mesurées l'acceptaient ; github.com, à qui Vanguard
-  demande sa dernière version, ne le connaissait pas encore. La partie classique (X25519) reste toujours présente : si
-  la partie post-quantique avait un défaut, la connexion resterait aussi sûre qu'avant.
+  demande sa dernière version, ne le connaissait pas encore, ni six autres sources, dont urlhaus-api.abuse.ch, qui
+  reçoit la clé abuse.ch de la personne (la liste mesurée est dans le modèle de menace). La partie classique (X25519)
+  reste toujours présente : si la partie post-quantique avait un défaut, la connexion resterait aussi sûre qu'avant.
 - **TLS 1.3 seul vers les serveurs de Vanguard.** Vanguard n'accepte plus TLS 1.2 vers GitHub, d'où viennent ses mises à
   jour, ni vers son relais quand il existera. TLS 1.2 n'est gardé, en repli, que pour deux sources tierces : la liste
   publique des serveurs de commande de logiciels malveillants d'abuse.ch, qui ne parle que lui, et rdap.org avec le
   registre vers lequel il renvoie pour l'âge d'un domaine (le 27 novembre 2026, 8 registres sur 377, comme ceux de .is
-  ou de .ua, ne parlaient que TLS 1.2) ; un renvoi de là vers un hôte de la liste de Vanguard est refusé. L'audit du
-  HTTPS intercepté le garde aussi, vers la seule adresse qu'il audite, pour voir le certificat d'un logiciel qui
-  intercepte sans parler TLS 1.3. Par ces chemins, l'échange reste classique, et rien de secret n'y part. Quand la
-  connexion échoue pendant la poignée TLS (un réseau ou un logiciel qui impose TLS 1.2, par exemple), les mises à jour
-  le disent au lieu de « pas d'Internet », et Vanguard ne baisse jamais sa sécurité pour passer. L'audit TLS
-  post-quantique dit aussi quand une connexion est coupée juste après un premier message de la taille d'un échange
-  post-quantique.
+  ou de .ua, ne parlaient que TLS 1.2) ; un renvoi de là vers un autre hôte de la liste de Vanguard, hors de ces
+  exceptions, est refusé. L'audit du HTTPS intercepté le garde aussi, vers la seule adresse qu'il audite, pour voir le
+  certificat d'un logiciel qui intercepte sans parler TLS 1.3. Par ces chemins, si le serveur ne parle que TLS 1.2,
+  l'échange reste classique, et rien de secret n'y part. Quand la connexion échoue pendant la poignée TLS (un réseau ou
+  un logiciel qui impose TLS 1.2, par exemple), les mises à jour le disent au lieu de « pas d'Internet », et Vanguard ne
+  baisse jamais sa sécurité pour passer. L'audit TLS post-quantique dit aussi quand une connexion est coupée juste après
+  un premier message de la taille d'un échange post-quantique.
 - **Le bilan post-quantique se vérifie lui-même.** Une nouvelle ligne du bilan (COM-PQC-004) construit, en mémoire et
   sans rien envoyer, le premier message de connexion de Vanguard avec chacune des deux configurations de ses connexions
   (TLS 1.3 seul, et TLS 1.2 en repli pour les exceptions), et dit si l'échange post-quantique y est bien offert en

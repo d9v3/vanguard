@@ -1227,20 +1227,22 @@ encryption stays end to end up to the site); the public address judged by the bl
 
 Every HTTPS connection first offers the X25519MLKEM768 hybrid key exchange (FIPS 203 ML-KEM-768 joined with X25519). The
 server chooses: when it accepts it, traffic recorded today cannot be decrypted by a future quantum computer; a server
-that does not know it yet gets the classical exchange (X25519), and that connection stays exposed to this risk
-(github.com, which Vanguard asks for its latest version, on November 27, 2026; the release files themselves came over
-the hybrid exchange). Vanguard does not measure the group each server chooses. If the post-quantum part had a flaw, the
-classical part would still hold: never less safe than X25519 alone. TLS 1.3 only, always towards Vanguard's servers
-(GitHub, and the relay once it exists); TLS 1.2 is only allowed, as a fallback, for two third-party sources: abuse.ch's
-list of command servers, measured without TLS 1.3, and rdap.org with the registry it points to, whichever it is outside
-Vanguard's host list (8 of the 377 registries spoke only TLS 1.2 on November 27, 2026); and for the intercepted-HTTPS
-audit, towards the one address it audits, which must see the certificate of whatever answers. Under TLS 1.2 the exchange
-stays classical, but someone on the path cannot bring a server that speaks TLS 1.3 down to TLS 1.2: TLS 1.3 detects it
-and the connection is cut. The post-quantum check (COM-PQC-004) builds Vanguard's first connection message in memory,
-with each of the two configurations of its connections (TLS 1.3 only, TLS 1.2 as fallback), and says whether the hybrid
-exchange is offered first; it judges the offer, not the servers' choice. A refused TLS handshake is reported as such by
-updates, with no fallback to anything less safe (neither TLS 1.2 nor the classical exchange alone): a middlebox could
-trigger it.
+that does not know it yet gets the classical exchange (X25519), and that connection stays exposed to this risk (measured
+on November 27, 2026: github.com, which Vanguard asks for its latest version, codeload.github.com, urlhaus-api.abuse.ch,
+aur.archlinux.org, endoflife.date and slack.com with X25519, clients.config.office.net with secp384r1; the person's
+abuse.ch key therefore goes over the classical exchange to urlhaus-api.abuse.ch, while it goes over the hybrid one to
+mb-api and threatfox-api; the release files themselves came over the hybrid exchange). Vanguard does not measure the
+group each server chooses. If the post-quantum part had a flaw, the classical part would still hold: never less safe
+than X25519 alone. TLS 1.3 only, always towards Vanguard's servers (GitHub, and the relay once it exists); TLS 1.2 is
+only allowed, as a fallback, for two third-party sources: abuse.ch's list of command servers, measured without TLS 1.3,
+and rdap.org with the registry it points to, whichever it is outside Vanguard's host list (8 of the 377 registries spoke
+only TLS 1.2 on November 27, 2026); and for the intercepted-HTTPS audit, towards the one address it audits, which must
+see the certificate of whatever answers. Under TLS 1.2 the exchange stays classical, but someone on the path cannot
+bring a server that speaks TLS 1.3 down to TLS 1.2: TLS 1.3 detects it and the connection is cut. The post-quantum check
+(COM-PQC-004) builds Vanguard's first connection message in memory, with each of the two configurations of its
+connections (TLS 1.3 only, TLS 1.2 as fallback), and says whether the hybrid exchange is offered first; it judges the
+offer, not the servers' choice. A refused TLS handshake is reported as such by updates, with no fallback to anything
+less safe (neither TLS 1.2 nor the classical exchange alone): a middlebox could trigger it.
 
 ### Sites reached over HTTPS
 
