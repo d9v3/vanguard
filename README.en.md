@@ -126,13 +126,13 @@ turn these downloads off). For Firefox and Edge, each exploited flaw in CISA's c
 installed version: a version older than the fix is critical. What has no reliable source is said not checked.
 Read-only; on Linux, the package manager takes care of it.
 
-**Post-quantum check** (in the check, read-only) — encrypted traffic recorded today can be kept and read once a
-quantum computer exists. The check says where post-quantum key exchange is missing: SSH server and client (from the
-OpenSSH version, read without running it, and the algorithms actually kept; the advice only names an algorithm that
-version knows and goes through `sshd -t`), browsers (X25519MLKEM768 turned off by a preference or a policy, or a
-version too old to offer it), WireGuard peers without a pre-shared key (counted without keeping any key). The network
-audit adds the router administration that offers none, and a path to the Internet that would remove it. Nothing is
-changed, and what could not be read is said not checked.
+**Post-quantum check** (in the check, read-only) — encrypted traffic recorded today can be kept and read once a quantum
+computer exists. The check says where post-quantum key exchange is missing: SSH server and client (from the OpenSSH
+version, read without running it, and the algorithms actually kept; the advice only names an algorithm that version
+knows and goes through `sshd -t`), browsers (X25519MLKEM768 turned off by a preference or a policy, or a version too old
+to offer it), WireGuard peers without a pre-shared key (counted without keeping any key), and Vanguard's own HTTPS (only
+its offer: the server chooses the exchange). The network audit adds the router administration that offers none, and a
+path to the Internet that would remove it. Nothing is changed, and what could not be read is said not checked.
 
 **Self-test** (`vanguard self-test`) — Vanguard checks its own readings on the computer where it works. Every check
 rule runs under a guard and a time limit, read only and proven so: any state write is refused, and BLAKE3 fingerprints

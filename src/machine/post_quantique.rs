@@ -1,8 +1,9 @@
-//! Bilan post-quantique, en lecture seule : le serveur SSH (COM-PQC-001), le client SSH (COM-PQC-002), les
-//! tunnels WireGuard (COM-PQC-003) et, soi-même compris, le HTTPS de Vanguard (COM-PQC-004). Un trafic chiffré capté aujourd'hui se garde et se lira le jour où un
-//! ordinateur quantique assez gros existera (« enregistrer maintenant, déchiffrer plus tard ») : seul un échange de
-//! clés post-quantique fait aujourd'hui le protège. Rien n'est changé ici : chaque constat dit ce qui manque et
-//! comment le corriger soi-même ; ce qui ne se lit pas est « non vérifié », avec sa raison, jamais « sain ».
+//! Bilan post-quantique, en lecture seule : le serveur SSH (COM-PQC-001), le client SSH (COM-PQC-002), les tunnels
+//! WireGuard (COM-PQC-003) et, soi-même compris, le HTTPS de Vanguard (COM-PQC-004). Un trafic chiffré capté
+//! aujourd'hui se garde et se lira le jour où un ordinateur quantique assez gros existera (« enregistrer maintenant,
+//! déchiffrer plus tard ») : seul un échange de clés post-quantique fait aujourd'hui le protège. Rien n'est changé
+//! ici : chaque constat dit ce qui manque et comment le corriger soi-même ; ce qui ne se lit pas est « non vérifié »,
+//! avec sa raison, jamais « sain ».
 //!
 //! Le jugement (fonctions `juger_*`, lecteurs de fichiers) est commun et se teste sur des valeurs inventées ; seule
 //! la lecture dépend du système. Aucun programme n'est lancé : ni « sshd -T », ni « wg show » (il afficherait les

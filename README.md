@@ -132,11 +132,12 @@ source fiable est dit non vérifié. Lecture seule ; sous Linux, le gestionnaire
 
 **Bilan post-quantique** (au bilan, en lecture seule) — un trafic chiffré capté aujourd'hui peut être gardé et lu le
 jour où un ordinateur quantique existera. Le bilan dit où l'échange de clés post-quantique manque : serveur et client
-SSH (d'après la version d'OpenSSH, lue sans la lancer, et les algorithmes réellement retenus ; le conseil ne nomme
-qu'un algorithme que cette version connaît et passe par `sshd -t`), navigateurs (X25519MLKEM768 coupé par une
-préférence ou une stratégie, ou version trop ancienne pour le proposer), pairs WireGuard sans clé pré-partagée
-(comptés sans garder aucune clé). L'audit du réseau y ajoute l'administration du routeur qui n'en propose pas et un
-chemin vers Internet qui le retirerait. Rien n'est changé, et ce qui n'a pas pu être lu est dit non vérifié.
+SSH (d'après la version d'OpenSSH, lue sans la lancer, et les algorithmes réellement retenus ; le conseil ne nomme qu'un
+algorithme que cette version connaît et passe par `sshd -t`), navigateurs (X25519MLKEM768 coupé par une préférence ou
+une stratégie, ou version trop ancienne pour le proposer), pairs WireGuard sans clé pré-partagée (comptés sans garder
+aucune clé), et le HTTPS de Vanguard lui-même (l'offre seulement : c'est le serveur qui choisit l'échange). L'audit du
+réseau y ajoute l'administration du routeur qui n'en propose pas et un chemin vers Internet qui le retirerait. Rien
+n'est changé, et ce qui n'a pas pu être lu est dit non vérifié.
 
 **Autodiagnostic** (`vanguard autotest`) — Vanguard vérifie ses propres lectures sur l'ordinateur où il travaille.
 Chaque règle du bilan tourne sous garde et délai, en lecture seule prouvée : toute écriture d'état est refusée, et des
