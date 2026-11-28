@@ -133,6 +133,15 @@ pub(crate) fn notifier(titre: &str, corps: &str) {
     }
 }
 
+/// Une notification d'information (ni alerte haute ou critique, ni geste à faire maintenant) : sous un jeu ou une
+/// fenêtre plein écran, gardée pour la fin de la charge et notée au journal tout de suite (`discret::garder_bulle`) ;
+/// sinon montrée.
+pub(crate) fn notifier_info(titre: &str, corps: &str) {
+    if !crate::discret::garder_bulle(titre, corps) {
+        notifier(titre, corps);
+    }
+}
+
 /// Une alerte de la surveillance : gardée au journal du tableau de bord, puis notifiée. Une notification disparaît
 /// en quelques secondes ; celle de la nuit se relit ainsi le matin (« vanguard tableau-de-bord »).
 pub(crate) fn alerter(genre: Genre, titre: &str, texte: &str) {
@@ -730,6 +739,18 @@ async fn attendre_reseau(
 }
 
 pub async fn surveiller() {
+    // Sous un jeu ou une charge, la passe attend sa fin (6 heures au plus), en priorité basse ; l'arrêt du malware
+    // connu, lui, se fait au début de l'attente puis chaque heure. Coupée, la protection en temps réel n'a rien à
+    // attendre : la passe s'arrête aussitôt (`passe`).
+    if crate::protection::temps_reel::coupure().is_none() {
+        let _ = tokio::task::spawn_blocking(|| {
+            crate::discret::avant_ou(
+                crate::discret::Tache::Passe,
+                &mut crate::protection::blocage::en_surveillance,
+            )
+        })
+        .await;
+    }
     // Les exemples du guide se renouvellent pendant la passe (au plus une fois par semaine), sans la retarder.
     // Refusé (dit par socle::fil) : pas renouvelés à cette passe.
     let exemples = crate::socle::fil::lancer("guide-exemples", crate::guide::renouveler_exemples).ok();
@@ -1712,8 +1733,8 @@ pub(crate) fn unites_systemd(exe: &str, r: Reglages) -> (String, &'static str) {
     // systemd).
     let exe = format!("\"{}\"", exe.replace('%', "%%").replace('"', "\\\""));
     let service = trf!(
-        "[Unit]\nDescription=Vanguard : surveillance du réseau local\n\n[Service]\nType=oneshot\nExecStart={exe} surveiller\nNice=10\n",
-        "[Unit]\nDescription=Vanguard: local network monitoring\n\n[Service]\nType=oneshot\nExecStart={exe} surveiller\nNice=10\n"
+        "[Unit]\nDescription=Vanguard : surveillance du réseau local\n\n[Service]\nType=oneshot\nExecStart={exe} surveiller\nNice=19\nCPUWeight=20\nIOSchedulingClass=idle\n",
+        "[Unit]\nDescription=Vanguard: local network monitoring\n\n[Service]\nType=oneshot\nExecStart={exe} surveiller\nNice=19\nCPUWeight=20\nIOSchedulingClass=idle\n"
     );
     let timer = match r {
         Reglages::Aujourdhui => tr!(

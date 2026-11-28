@@ -313,6 +313,13 @@ pub const PROGRAMMES: &[Programme] = &[
                 true,
             ),
             traduite(
+                "vanguard parametres performance",
+                "vanguard settings performance",
+                "Mode discret : automatique (attend la fin d'un jeu, 6 h au plus), normal ou toujours discret.",
+                "Quiet mode: automatic (waits for a game to end, 6 h at most), normal or always quiet.",
+                true,
+            ),
+            traduite(
                 "vanguard parametres partage",
                 "vanguard settings sharing",
                 "Partage avec l'auteur : oui, non (efface le relevé) ou voir ce qui serait envoyé.",

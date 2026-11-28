@@ -82,6 +82,10 @@ struct Fichier {
     /// Les couleurs de la fenêtre (`couleurs`), par thème ; absentes : celles de Vanguard.
     #[serde(default, skip_serializing_if = "couleurs::Reglees::est_vide")]
     couleurs: couleurs::Reglees,
+    /// Le mode discret (`discret::Mode::cle`) ; absent ou inconnu : automatique. « toujours-discret », une baisse
+    /// de protection, ne s'écrit que par `performance_dans`, après accord.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    performance: Option<String>,
 }
 
 /// Au-delà, ce n'est pas le fichier de Vanguard : il n'est pas lu (le processus élevé de Windows le lit aussi).
@@ -171,8 +175,19 @@ fn juger(chemin: &Path) -> Result<(Fichier, Juge), crate::modele::Echec> {
         return Ok((f, Juge::default()));
     }
     let oui_au_partage = f.partage == Some(partage::Choix::Oui) || f.avis_partage.is_some();
-    let coupait =
-        f.hors_ligne || f.sans_autotest || f.sans_versions || f.sans_second_avis || f.paquets_aur || oui_au_partage;
+    // « Toujours discret » reporte la passe horaire : forgé, il la ferait attendre 6 heures sans que personne l'ait
+    // choisi.
+    let discret = crate::discret::Mode::lu(f.performance.as_deref()) == crate::discret::Mode::ToujoursDiscret;
+    let coupait = f.hors_ligne
+        || f.sans_autotest
+        || f.sans_versions
+        || f.sans_second_avis
+        || f.paquets_aur
+        || oui_au_partage
+        || discret;
+    if discret {
+        f.performance = None;
+    }
     f.hors_ligne = false;
     f.sans_second_avis = false;
     f.sans_autotest = false;
@@ -417,6 +432,12 @@ pub(crate) fn pua() -> bool {
     charger_de(&fichier()).unwrap_or_default().pua
 }
 
+/// Le mode discret, tel qu'écrit (`discret::mode` le lit : absent, inconnu ou illisible vaut automatique). Lu à
+/// chaque usage : la passe horaire le relit à chaque heure.
+pub(crate) fn performance() -> Option<String> {
+    charger_de(&fichier()).unwrap_or_default().performance
+}
+
 /// L'autodiagnostic de la semaine, avec la surveillance ? Oui par défaut ; lu à chaque usage, comme les versions.
 pub(crate) fn autotest_hebdomadaire() -> bool {
     !charger_de(&fichier()).unwrap_or_default().sans_autotest
@@ -466,10 +487,11 @@ enum Reglage {
     Coulisses,
     SecondAvis,
     Pua,
+    Performance,
 }
 
 impl Reglage {
-    const TOUS: [Reglage; 18] = [
+    const TOUS: [Reglage; 19] = [
         Reglage::Langue,
         Reglage::Emojis,
         Reglage::HorsLigne,
@@ -488,6 +510,7 @@ impl Reglage {
         Reglage::Coulisses,
         Reglage::SecondAvis,
         Reglage::Pua,
+        Reglage::Performance,
     ];
 
     /// Le mot de la ligne de commande.
@@ -511,6 +534,7 @@ impl Reglage {
             Reglage::Coulisses => tr!("coulisses", "backstage"),
             Reglage::SecondAvis => tr!("second-avis", "second-opinion"),
             Reglage::Pua => "pua",
+            Reglage::Performance => "performance",
         }
     }
 
@@ -547,6 +571,7 @@ impl Reglage {
             "coulisses" | "backstage" | "behind-the-scenes" | "commandes" | "commands" => Some(Reglage::Coulisses),
             "second-avis" | "second-opinion" | "secondavis" | "clamav" | "clamscan" => Some(Reglage::SecondAvis),
             "pua" | "indesirables" | "indésirables" | "unwanted" | "pup" => Some(Reglage::Pua),
+            "performance" | "perf" | "mode-discret" | "discret" | "quiet-mode" | "quiet" => Some(Reglage::Performance),
             _ => None,
         }
     }
@@ -571,6 +596,7 @@ impl Reglage {
             Reglage::Coulisses => tr!("Coulisses (commandes lancées)", "Backstage (commands run)"),
             Reglage::SecondAvis => tr!("Second avis ClamAV (clamscan)", "ClamAV second opinion (clamscan)"),
             Reglage::Pua => tr!("Programmes indésirables (PUA)", "Unwanted programs (PUA)"),
+            Reglage::Performance => tr!("Performance (mode discret)", "Performance (quiet mode)"),
         }
     }
 
@@ -618,6 +644,8 @@ impl Reglage {
             | Reglage::Pua => &["oui", "non"],
             Reglage::Partage | Reglage::Coulisses if anglais => &["yes", "no", "see"],
             Reglage::Partage | Reglage::Coulisses => &["oui", "non", "voir"],
+            Reglage::Performance if anglais => &["automatic", "always-quiet", "normal"],
+            Reglage::Performance => &["automatique", "toujours-discret", "normal"],
             Reglage::Appris | Reglage::Blocage | Reglage::CleAbuseCh | Reglage::Vitesse => &[],
         }
     }
@@ -758,6 +786,14 @@ fn valeur(r: Reglage) -> String {
         Reglage::CleAbuseCh => crate::protection::abuse_ch::etat_court(),
         Reglage::Vitesse => crate::autotest::reglage::etat_court(),
         Reglage::Partage => partage::etat_court(),
+        Reglage::Performance => match crate::discret::Mode::lu(fichier.performance.as_deref()) {
+            crate::discret::Mode::ToujoursDiscret => trf!(
+                "{} (baisse de protection)",
+                "{} (protection decrease)",
+                crate::discret::Mode::ToujoursDiscret.mot()
+            ),
+            m => m.mot().to_string(),
+        },
     };
     if let Some(v) = r.variable().filter(|v| std::env::var_os(v).is_some()) {
         texte += &trf!(" ({v} l'emporte)", " ({v} wins)");
@@ -985,6 +1021,120 @@ fn regler_temps_reel(voulu: Option<crate::protection::temps_reel::Duree>) -> boo
     true
 }
 
+/// Le mode discret réglé dans `chemin`. « Toujours discret » est une baisse de protection, réglée comme la coupure
+/// de la protection en temps réel : refusée en administrateur (le réglage est celui du compte, lu par la passe
+/// horaire sans droits), puis seulement après `accord` (refusé : rien ne change). Revenir à Automatique ou à Normal
+/// ne demande rien. Rend (avant, après), relus du fichier.
+fn performance_dans(
+    chemin: &Path,
+    voulu: crate::discret::Mode,
+    administrateur: bool,
+    accord: impl FnOnce() -> bool,
+) -> Result<(crate::discret::Mode, crate::discret::Mode), String> {
+    use crate::discret::Mode;
+    if administrateur {
+        return Err(tr!(
+            "Vanguard tourne en administrateur : le mode discret ne se règle pas d'ici. Son réglage est celui de votre compte ; relancez Vanguard sans droits d'administrateur (sans sudo, ou pas « en tant qu'administrateur ») pour le changer.",
+            "Vanguard is running as administrator: quiet mode is not set from here. Its setting belongs to your account; start Vanguard again without administrator rights (no sudo, or not “as administrator”) to change it."
+        )
+        .to_string());
+    }
+    let lire = || Mode::lu(charger_de(chemin).ok().and_then(|f| f.performance).as_deref());
+    let avant = lire();
+    if voulu == Mode::ToujoursDiscret && avant != Mode::ToujoursDiscret && !accord() {
+        return Ok((avant, avant));
+    }
+    // Automatique, le défaut, ne s'écrit pas : le fichier reste tel qu'avant le réglage.
+    let nouveau = (voulu != Mode::Automatique).then(|| voulu.cle().to_string());
+    modifier_dans(chemin, |f| {
+        let change = f.performance != nouveau;
+        f.performance.clone_from(&nouveau);
+        change
+    })
+    .map_err(|e| e.to_string())?;
+    Ok((avant, lire()))
+}
+
+/// `vanguard parametres performance <mode>` : « Toujours discret » après la liste de ce qui change et un accord ;
+/// les deux autres sans rien demander. Au journal, avec de quoi revenir. `false` : rien changé.
+fn regler_performance(voulu: crate::discret::Mode) -> bool {
+    use crate::discret::Mode;
+    let r = Reglage::Performance;
+    let fait = performance_dans(
+        &fichier(),
+        voulu,
+        crate::protection::blocage::administrateur_ou_inconnu(),
+        || {
+            println!();
+            afficher_aligne(
+                "  ",
+                tr!(
+                    "« Toujours discret » est une baisse de protection : la passe horaire, l'entretien et les listes du garde attendent 6 heures avant de tourner, comme sous une charge qui ne finit pas, donc une passe toutes les 6 heures au plus (au lieu de chaque heure).",
+                    "“Always quiet” is a protection decrease: the hourly pass, the check-up and the guard lists wait 6 hours before running, as under a load that never ends, so one pass every 6 hours at most (instead of every hour)."
+                ),
+                2,
+                GRAS,
+            );
+            afficher_aligne(
+                "  ",
+                tr!(
+                    "Ne changent pas : le veilleur, le garde, le pare-feu, l'arrêt du malware connu (refait chaque heure de l'attente) et les alertes. Chaque attente va au journal ; le bilan le redit.",
+                    "Unchanged: the watcher, the guard, the firewall, stopping known malware (redone every hour of the wait) and alerts. Each wait goes to the log; the check says it again."
+                ),
+                4,
+                "",
+            );
+            demander(tr!(
+                "\n  Passer en « Toujours discret » ? [o/N] : ",
+                "\n  Switch to “Always quiet”? [y/N]: "
+            ))
+            .oui()
+        },
+    );
+    let (avant, apres) = match fait {
+        Err(e) => {
+            afficher_aligne(
+                &format!("  {}✖{RESET} ", couleur(crate::risk::Niveau::Eleve)),
+                &e,
+                4,
+                "",
+            );
+            return false;
+        }
+        Ok((_, apres)) if apres != voulu => {
+            trp!("  Rien n'a changé.", "  Nothing changed.");
+            return false;
+        }
+        Ok(etats) => etats,
+    };
+    trp!(
+        "  {VERT}✔{RESET} {} : {} → {}",
+        "  {VERT}✔{RESET} {}: {} → {}",
+        r.titre(),
+        avant.nom(),
+        apres.nom()
+    );
+    if avant != apres {
+        crate::discret::noter_changement(avant, apres);
+    }
+    if apres == Mode::ToujoursDiscret {
+        trp!(
+            "  {GRIS}Pour revenir : vanguard parametres {} {} (rien n'est demandé){RESET}",
+            "  {GRIS}To go back: vanguard settings {} {} (nothing is asked){RESET}",
+            r.mot(),
+            Mode::Automatique.mot()
+        );
+    } else if avant != apres {
+        trp!(
+            "  {GRIS}Pour revenir en arrière : vanguard parametres {} {}{RESET}",
+            "  {GRIS}To go back: vanguard settings {} {}{RESET}",
+            r.mot(),
+            avant.mot()
+        );
+    }
+    true
+}
+
 /// « retirer », dans les deux langues.
 fn est_retirer(mot: &str) -> bool {
     matches!(
@@ -1077,6 +1227,12 @@ fn changer(r: Reglage, saisie: &str) -> bool {
         }
         Reglage::TempsReel => return changer_temps_reel(saisie, &[]),
         Reglage::Partage => return partage::changer(saisie),
+        Reglage::Performance => {
+            let Some(voulu) = crate::discret::Mode::depuis_mot(saisie) else {
+                return inconnue();
+            };
+            return regler_performance(voulu);
+        }
         Reglage::Appris | Reglage::Blocage | Reglage::CleAbuseCh | Reglage::Vitesse => return false,
     };
     trp!(
@@ -1127,8 +1283,8 @@ fn afficher() {
         Ok((_, Some(douteux))) => afficher_aligne(
             &format!("  {}⚠{RESET} ", couleur(crate::risk::Niveau::Eleve)),
             &trf!(
-                "parametres.json {} : le travail sans Internet, l'autodiagnostic, les versions des logiciels et le second avis ClamAV qu'il coupait restent en marche, et un accord qu'il donnait (paquets de l'AUR, partage avec l'auteur) ne vaut pas. Réglez-les de nouveau ici s'ils sont bien de vous.",
-                "parametres.json {}: offline work, the self-test, software versions and the ClamAV second opinion it turned off stay on, and a consent it gave (AUR packages, sharing with the author) does not count. Set them again here if they really are yours.",
+                "parametres.json {} : le travail sans Internet, l'autodiagnostic, les versions des logiciels et le second avis ClamAV qu'il coupait restent en marche, le mode « Toujours discret » qu'il réglait revient à Automatique, et un accord qu'il donnait (paquets de l'AUR, partage avec l'auteur) ne vaut pas. Réglez-les de nouveau ici s'ils sont bien de vous.",
+                "parametres.json {}: offline work, the self-test, software versions and the ClamAV second opinion it turned off stay on, the “Always quiet” mode it set goes back to Automatic, and a consent it gave (AUR packages, sharing with the author) does not count. Set them again here if they really are yours.",
                 douteux.texte()
             ),
             4,
@@ -1239,6 +1395,7 @@ fn explication(r: Reglage) -> &'static str {
             "Oui : les analyses à la demande signalent aussi les programmes potentiellement indésirables (signatures PUA de ClamAV : outils d'administration à distance, publicitaires, générateurs de clés), qui visent beaucoup de logiciels légitimes. Jamais en continu : une PUA n'est jamais mise en quarantaine toute seule. Non (par défaut, comme clamscan) : elles sont sautées.",
             "Yes: on-demand scans also report potentially unwanted programs (ClamAV PUA signatures: remote administration tools, adware, key generators), which target many legitimate programs. Never in continuous mode: a PUA is never quarantined by itself. No (the default, like clamscan): they are skipped."
         ),
+        Reglage::Performance => crate::discret::explication(),
         Reglage::Appris | Reglage::Blocage | Reglage::CleAbuseCh => "",
     }
 }
@@ -1445,6 +1602,7 @@ mod tests {
             sans_second_avis: true,
             pua: true,
             couleurs: couleurs::Reglees::default(),
+            performance: Some("normal".into()),
         };
         enregistrer_dans(&voulu, &f).unwrap();
         assert_eq!(charger_de(&f).unwrap(), voulu);
@@ -1456,6 +1614,53 @@ mod tests {
         assert!(charger_de(&f).is_err());
         std::fs::write(&f, " ".repeat(usize::try_from(TAILLE_MAX).unwrap() + 1)).unwrap();
         assert!(charger_de(&f).is_err());
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    /// « Toujours discret », une baisse de protection, ne s'écrit que par son propre chemin : refusé en administrateur,
+    /// rien d'écrit sans accord, jamais par le chemin des réglages ordinaires (`changer_dans`), et forgé hors de
+    /// Vanguard il revient à Automatique. Revenir ne demande rien.
+    #[test]
+    fn toujours_discret_seulement_par_son_accord() {
+        use crate::discret::Mode;
+        let f = jetable("discret");
+        let jamais = || -> bool { panic!("rien ne se demande pour revenir") };
+        // Le chemin ordinaire ne le connaît pas.
+        assert!(changer_dans(&mut Fichier::default(), Reglage::Performance, "toujours-discret").is_err());
+        // En administrateur : refusé, avant même de demander.
+        assert!(performance_dans(&f, Mode::ToujoursDiscret, true, jamais).is_err());
+        assert!(!f.exists());
+        // Refusé : rien d'écrit.
+        assert_eq!(
+            performance_dans(&f, Mode::ToujoursDiscret, false, || false),
+            Ok((Mode::Automatique, Mode::Automatique))
+        );
+        assert!(!f.exists());
+        // Accepté : écrit, scellé, relu.
+        assert_eq!(
+            performance_dans(&f, Mode::ToujoursDiscret, false, || true),
+            Ok((Mode::Automatique, Mode::ToujoursDiscret))
+        );
+        assert_eq!(charger_de(&f).unwrap().performance.as_deref(), Some("toujours-discret"));
+        // Revenir : sans rien demander ; Automatique ne s'écrit pas.
+        assert_eq!(
+            performance_dans(&f, Mode::Normal, false, jamais),
+            Ok((Mode::ToujoursDiscret, Mode::Normal))
+        );
+        assert_eq!(
+            performance_dans(&f, Mode::Automatique, false, jamais),
+            Ok((Mode::Normal, Mode::Automatique))
+        );
+        assert_eq!(charger_de(&f).unwrap().performance, None);
+        // Forgé hors de Vanguard : il revient à Automatique, et c'est dit.
+        crate::sceau::ecrire_dans(f.parent().unwrap(), crate::sceau::APPRIS, b"{}").unwrap();
+        std::fs::write(&f, r#"{"performance":"toujours-discret"}"#).unwrap();
+        let (lu, raison) = charger_juge(&f).unwrap();
+        assert_eq!(raison, Some(Douteux::HorsVanguard));
+        assert_eq!(lu.performance, None);
+        // « normal » forgé ne baisse rien : gardé.
+        std::fs::write(&f, r#"{"performance":"normal"}"#).unwrap();
+        assert_eq!(charger_de(&f).unwrap().performance.as_deref(), Some("normal"));
         let _ = std::fs::remove_dir_all(f.parent().unwrap());
     }
 
@@ -1710,6 +1915,13 @@ mod tests {
                 assert!(fr.contains("clamscan") || fr.contains("PUA"), "{r:?} : {fr} / {en}");
                 continue;
             }
+            if r == Reglage::Performance {
+                // Sa propre ligne : les trois modes, et la limite des 6 heures.
+                let (fr, en) = crate::guide::explication_vanguard("vanguard parametres performance")
+                    .expect("performance au guide");
+                assert!(fr.contains("discret") && en.contains("quiet"), "{r:?} : {fr} / {en}");
+                continue;
+            }
             if r == Reglage::PaquetsAur {
                 // La ligne est pleine : celui-ci a sa propre ligne au guide, qui dit ce qu'il envoie et où.
                 let (fr, en) = crate::guide::explication_vanguard("vanguard parametres paquets-aur oui")
@@ -1736,7 +1948,8 @@ mod tests {
                 | Reglage::Partage
                 | Reglage::Coulisses
                 | Reglage::SecondAvis
-                | Reglage::Pua => {
+                | Reglage::Pua
+                | Reglage::Performance => {
                     unreachable!("vérifié plus haut")
                 }
             };
@@ -1781,6 +1994,9 @@ mod tests {
                         oui_non(v).is_some()
                     }
                     Reglage::Partage => partage::reponse_de(v).is_some(),
+                    // Son propre chemin (`performance_dans`), jamais `changer_dans` : voir
+                    // `toujours_discret_seulement_par_son_accord`.
+                    Reglage::Performance => crate::discret::Mode::depuis_mot(v).is_some(),
                     Reglage::Coulisses => est_voir(v) || changer_dans(&mut f, r, v).is_ok(),
                     _ => changer_dans(&mut f, r, v).is_ok(),
                 };

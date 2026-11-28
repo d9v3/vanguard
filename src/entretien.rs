@@ -49,6 +49,8 @@ struct Examen {
     /// La protection en temps réel de Vanguard coupée, telle qu'elle se dit : au bilan, ce n'est qu'une information,
     /// que les problèmes ci-dessus ne retiennent pas.
     coupure: Option<String>,
+    /// Un problème élevé ou critique : la notification se montre tout de suite, même sous une charge (`discret`).
+    grave: bool,
 }
 
 fn examiner() -> Examen {
@@ -64,6 +66,10 @@ fn examiner() -> Examen {
         place: crate::nettoyer::place_a_liberer(),
         alertes: autres.iter().filter(|c| probleme(c)).map(alerte).collect(),
         coupure: crate::protection::temps_reel::pour_entretien(),
+        grave: audit
+            .constats
+            .iter()
+            .any(|c| c.probleme.is_some_and(|n| n >= Niveau::Eleve)),
     }
 }
 
@@ -187,6 +193,8 @@ fn ligne_douteux(avant: Option<&Etat>) -> Option<String> {
 
 /// Appelé par le planificateur : examen silencieux, notification, puis l'état est gardé pour le mois suivant.
 pub fn entretenir() {
+    // Sous un jeu ou une charge, l'examen attend sa fin (6 heures au plus), en priorité basse.
+    let _ = crate::discret::avant(crate::discret::Tache::Entretien);
     let examen = examiner();
     let avant = lire_etat();
     let nouvelles = avant.as_ref().map(|a| nouvelles(a, &examen.alertes));
@@ -195,7 +203,13 @@ pub fn entretenir() {
     if let Some(l) = ligne_douteux(avant.as_ref()) {
         lignes.insert(0, l);
     }
-    crate::reseau::surveillance::notifier(titre, &lignes.join("\n"));
+    // Un problème grave, ou la protection en temps réel coupée (un rappel d'agir), se montre tout de suite ; le reste
+    // est une information, gardée pour la fin d'une charge.
+    if examen.grave || examen.coupure.is_some() {
+        crate::reseau::surveillance::notifier(titre, &lignes.join("\n"));
+    } else {
+        crate::reseau::surveillance::notifier_info(titre, &lignes.join("\n"));
+    }
     let etat = Etat {
         date: chrono::Local::now().format("%Y-%m-%d").to_string(),
         score: examen.score,
@@ -363,8 +377,8 @@ pub(crate) fn unites_systemd(exe: &str) -> (String, &'static str) {
     let exe = format!("\"{}\"", exe.replace('%', "%%").replace('"', "\\\""));
     (
         trf!(
-            "[Unit]\nDescription=Vanguard : entretien du mois\n\n[Service]\nType=oneshot\nExecStart={exe} entretenir\nNice=10\n",
-            "[Unit]\nDescription=Vanguard: monthly check-up\n\n[Service]\nType=oneshot\nExecStart={exe} entretenir\nNice=10\n"
+            "[Unit]\nDescription=Vanguard : entretien du mois\n\n[Service]\nType=oneshot\nExecStart={exe} entretenir\nNice=19\nCPUWeight=20\nIOSchedulingClass=idle\n",
+            "[Unit]\nDescription=Vanguard: monthly check-up\n\n[Service]\nType=oneshot\nExecStart={exe} entretenir\nNice=19\nCPUWeight=20\nIOSchedulingClass=idle\n"
         ),
         tr!(
             "[Unit]\nDescription=Vanguard : entretien une fois par mois\n\n[Timer]\nOnCalendar=*-*-01 12:00\nRandomizedDelaySec=15min\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n",
@@ -433,6 +447,7 @@ mod tests {
             place,
             alertes: Vec::new(),
             coupure: None,
+            grave: false,
         }
     }
 

@@ -49,6 +49,7 @@ mod deploiement;
 mod descriptions;
 mod desinstaller;
 mod diagnostic;
+mod discret;
 mod dns_rapide;
 mod donnees;
 mod entretien;

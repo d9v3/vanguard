@@ -130,6 +130,7 @@ pub(crate) const INVENTAIRE: &[FichierEtat] = &[
     local(crate::envoi::ETAT, "envoi"),
     local("envoi.lock", "envoi"),
     local(crate::apprentissage::VERROU, "apprentissage"),
+    local(crate::discret::VERROU, "discret"),
     // Le verrou des changements de la liste des alertes normales : deux déclarations ne s'effacent plus.
     local(crate::protection::normales::VERROU, "protection::normales"),
     // La marque d'un « non » au partage, hors de parametres.json : non scellée (voir NON_SCELLES).
@@ -225,6 +226,8 @@ pub(crate) const INVENTAIRE: &[FichierEtat] = &[
     // Les aperçus de corrections montrés, chacun consommé par le geste qui l'applique : forgé, il ferait passer un
     // geste jamais montré.
     scelle(sceau::APERCUS, "machine::carnet"),
+    // Les reports du mode discret : forgé, il aurait fait attendre la passe horaire au-delà de 6 heures.
+    scelle(sceau::DISCRET, "discret"),
     local("quarantaine", "protection::quarantaine"),
     // Vidée ou effacée, les fichiers-pièges n'étaient plus vérifiés.
     scelle(sceau::PIEGES, "protection::pieges"),
@@ -556,6 +559,7 @@ mod tests {
         ("envoi.lock", "verrou, sans contenu"),
         ("parametres.lock", "verrou, sans contenu"),
         (crate::apprentissage::VERROU, "verrou, sans contenu"),
+        (crate::discret::VERROU, "verrou, sans contenu"),
         (crate::changements::VERROU, "verrou, sans contenu"),
         (crate::protection::normales::VERROU, "verrou, sans contenu"),
         (

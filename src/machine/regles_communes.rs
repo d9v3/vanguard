@@ -286,7 +286,8 @@ regle!(
         "Vanguard's real-time protection"
     ),
     &["CIS Controls v8 10.7"],
-    || vec![crate::protection::temps_reel::constat()]
+    // Le mode discret avec elle : « Toujours discret », une baisse choisie, est redit à chaque bilan.
+    || vec![crate::protection::temps_reel::constat(), crate::discret::constat()]
 );
 
 regle!(
