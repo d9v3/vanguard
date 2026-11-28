@@ -7,6 +7,8 @@
 
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
+#[cfg(test)]
+use super::{Fond, Pression};
 use super::{Instantane, conseils, mesure_complete};
 use crate::machine::{Constat, alerte, impossible_par, ok};
 use crate::modele::resultat::{Couverture, Resultat};
@@ -58,6 +60,16 @@ pub(super) fn resultat(i: &Instantane, debut: Debut) -> Resultat {
         i.allume_depuis.is_some(),
         tr!("durée depuis le démarrage non lue", "time since startup not read"),
     );
+    // La pression n'existe que sous Linux : ailleurs elle n'est ni un point vérifié ni un manque.
+    if cfg!(target_os = "linux") {
+        point(
+            i.pression.is_some_and(|p| p.complete()),
+            tr!(
+                "attente (pression du noyau) non lue",
+                "waiting (kernel pressure) not read"
+            ),
+        );
+    }
     match &i.demarrage {
         Ok(_) => verifies = verifies.saturating_add(1),
         Err(raison) => non_verifies.push(trf!("durée du démarrage : {raison}", "startup duration: {raison}")),
@@ -122,6 +134,11 @@ mod tests {
             disque: Some(3.0),
             place: Some((200 << 30, 500 << 30)),
             allume_depuis: Some(3600),
+            pression: Some(Pression {
+                processeur: Some((0.0, 0.0)),
+                memoire: Some((0.0, 0.0)),
+                disque: Some((0.0, 0.0)),
+            }),
             demarrage: Ok(Demarrage {
                 total: 20.0,
                 etapes: String::new(),
@@ -134,8 +151,57 @@ mod tests {
     #[test]
     fn tout_mesure_rien_ne_force() {
         let r = resultat(&complet(), debut());
-        assert_eq!(r.couverture.verifies, 6);
+        assert_eq!(r.couverture.verifies, if cfg!(target_os = "linux") { 7 } else { 6 });
         assert_eq!(r.verdict(), "sain");
+    }
+
+    /// Sous Linux, une pression à moitié lue n'est pas « rien n'attend » : non vérifié.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pression_partielle_non_verifiee() {
+        let i = Instantane {
+            pression: Some(Pression {
+                disque: None,
+                ..complet().pression.unwrap()
+            }),
+            ..complet()
+        };
+        let r = resultat(&i, debut());
+        assert_eq!(r.verdict(), "non-verifie");
+        assert!(r.couverture.non_verifies.iter().any(|m| m.contains("pression")));
+    }
+
+    /// La mémoire qui fait attendre est un avertissement, même quand il en reste en apparence.
+    #[test]
+    fn attente_memoire_grave() {
+        let i = Instantane {
+            pression: Some(Pression {
+                memoire: Some((35.0, 12.0)),
+                ..complet().pression.unwrap()
+            }),
+            ..complet()
+        };
+        let r = resultat(&i, debut());
+        assert_eq!(r.verdict(), "probleme");
+        assert_eq!(r.constats[0].objet.as_deref(), Some("mesure:attente-memoire"));
+    }
+
+    /// Une tâche de fond lourde est un conseil, pas un problème : elle peut être voulue.
+    #[test]
+    fn tache_de_fond_conseil() {
+        let i = Instantane {
+            fonds: vec![Fond {
+                nom: "livraison.service".into(),
+                memoire: 15 << 30,
+                processeur: Some(90.0),
+            }],
+            fonds_lus: true,
+            ..complet()
+        };
+        let r = resultat(&i, debut());
+        assert_eq!(r.pire(), Some(Niveau::Info));
+        assert_eq!(r.constats[0].objet.as_deref(), Some("mesure:fond"));
+        assert!(r.constats[0].message.contains("livraison.service"));
     }
 
     /// La mémoire presque pleine est un avertissement à l'écran : un problème moyen, sur la mémoire.

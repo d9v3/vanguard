@@ -46,6 +46,34 @@ pub struct AuDemarrage {
     pub poids: Option<u64>,
 }
 
+/// La pression (PSI du noyau Linux) : la part du temps où au moins un programme attendait, en %, sur les 10 dernières
+/// secondes et sur les 5 dernières minutes. C'est l'attente qui se sent, pas l'occupation : un processeur occupé à
+/// 100 % par un seul calcul ne fait attendre personne ; une mémoire qui déborde fait attendre tout le monde.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Pression {
+    pub processeur: Option<(f64, f64)>,
+    pub memoire: Option<(f64, f64)>,
+    pub disque: Option<(f64, f64)>,
+}
+
+impl Pression {
+    /// Les trois ont été lues : sinon la pression n'est pas mesurée (jamais « rien n'attend »).
+    fn complete(&self) -> bool {
+        self.processeur.is_some() && self.memoire.is_some() && self.disque.is_some()
+    }
+}
+
+/// Un service (tâche de fond : ni une application ouverte, ni la session) qui pèse lourd en ce moment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fond {
+    /// Le nom de l'unité, prêt à montrer.
+    pub nom: String,
+    /// Mémoire qu'elle occupe (tous ses processus), en octets.
+    pub memoire: u64,
+    /// Processeur pendant la mesure, toute la machine, en % ; `None` : pas lu deux fois.
+    pub processeur: Option<f64>,
+}
+
 #[derive(Debug)]
 pub struct Instantane {
     /// Processeur occupé, toute la machine, en %.
@@ -71,6 +99,13 @@ pub struct Instantane {
     pub allume_depuis: Option<u64>,
     /// Disque du système : (libre, total).
     pub place: Option<(u64, u64)>,
+    /// Linux seulement ; `None` : pas lue (noyau sans PSI, autre système).
+    pub pression: Option<Pression>,
+    /// Tâches de fond au-dessus d'un seuil, la plus lourde d'abord. Comme les programmes lancés à l'ouverture, une
+    /// liste vide ne dit pas si elle a été lue : elle ne compte pas parmi les points vérifiés.
+    pub fonds: Vec<Fond>,
+    /// Les groupes de contrôle (cgroup v2) ont pu être parcourus : sans quoi « rien de notable » ne se dit pas.
+    pub fonds_lus: bool,
 }
 
 impl Default for Instantane {
@@ -88,6 +123,9 @@ impl Default for Instantane {
             au_demarrage_dossiers_pas_lus: 0,
             allume_depuis: None,
             place: None,
+            pression: None,
+            fonds: Vec::new(),
+            fonds_lus: false,
         }
     }
 }
@@ -464,6 +502,54 @@ pub fn conseils(i: &Instantane) -> Vec<Conseil> {
         };
         pousser(true, texte, None, "disque");
     }
+    let p = i.pression.unwrap_or_default();
+    let sur_cinq = |(_, cinq): (f64, f64)| {
+        if cinq >= 5.0 {
+            trf!(" ({cinq:.0} % sur 5 minutes)", " ({cinq:.0}% over 5 minutes)")
+        } else {
+            String::new()
+        }
+    };
+    if let Some(m) = p.memoire.filter(|&(dix, _)| dix >= 10.0) {
+        let texte = trf!(
+            "Des programmes attendent la mémoire {:.0} % du temps{} : elle ne suffit plus pour tout ce qui tourne, le système range et reprend sans arrêt. Fermer ce qui ne sert pas.",
+            "Programs are waiting for memory {:.0}% of the time{}: it is no longer enough for everything running, the system keeps putting away and taking back. Close what is not in use.",
+            m.0,
+            sur_cinq(m)
+        );
+        pousser(true, texte, Some(Outil::Demarrage), "attente-memoire");
+    }
+    if let Some(d) = p.disque.filter(|&(dix, _)| dix >= 25.0) {
+        let texte = trf!(
+            "Des programmes attendent le disque {:.0} % du temps{} : chaque ouverture de fichier fait la file.",
+            "Programs are waiting for the disk {:.0}% of the time{}: every file opened waits in line.",
+            d.0,
+            sur_cinq(d)
+        );
+        pousser(true, texte, None, "attente-disque");
+    }
+    // Un processeur déjà dit occupé n'est pas redit : la pression ajoute ce qu'on ne voit pas, des programmes qui
+    // attendent leur tour alors que la moyenne paraît raisonnable.
+    if let Some(c) = p
+        .processeur
+        .filter(|&(dix, _)| dix >= 50.0 && !i.processeur.is_some_and(|o| o >= 80.0))
+    {
+        let texte = trf!(
+            "Des programmes attendent leur tour au processeur {:.0} % du temps{} : trop de travail à la fois.",
+            "Programs are waiting for their turn on the processor {:.0}% of the time{}: too much work at once.",
+            c.0,
+            sur_cinq(c)
+        );
+        pousser(true, texte, None, "attente-processeur");
+    }
+    if !i.fonds.is_empty() {
+        let texte = trf!(
+            "Tâche de fond lourde : {}. Si elle peut attendre, la laisser finir avant un jeu ou un travail lourd.",
+            "Heavy background task: {}. If it can wait, let it finish before a game or heavy work.",
+            liste_fonds(&i.fonds)
+        );
+        pousser(false, texte, None, "fond");
+    }
     if let Some((libre, total)) = i.place.filter(|&(l, t)| pourcent(l, t) < 10.0) {
         let texte = trf!(
             "Disque du système presque plein ({} libres sur {}) : le système a besoin de place pour travailler.",
@@ -504,6 +590,20 @@ pub fn conseils(i: &Instantane) -> Vec<Conseil> {
         pousser(false, texte, Some(Outil::MisesAJour), "allume");
     }
     c
+}
+
+/// Les trois tâches de fond les plus lourdes, en texte : « nom 15,2 Gio, 80 % du processeur ».
+fn liste_fonds(fonds: &[Fond]) -> String {
+    let une = |f: &Fond| match f.processeur.filter(|&c| c >= 1.0) {
+        Some(c) => trf!(
+            "{} {}, {c:.0} % du processeur",
+            "{} {}, {c:.0}% of the processor",
+            f.nom,
+            taille(f.memoire)
+        ),
+        None => format!("{} {}", f.nom, taille(f.memoire)),
+    };
+    fonds.iter().take(3).map(une).collect::<Vec<_>>().join(" ; ")
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -592,6 +692,23 @@ fn afficher(i: &Instantane) {
         );
         ligne_mesure(tr!("Place", "Space"), &texte);
     }
+    // La pression n'existe que sous Linux : ailleurs, pas de ligne plutôt qu'une ligne qui ne dit rien.
+    if cfg!(target_os = "linux") {
+        let texte = match i.pression.filter(Pression::complete) {
+            Some(p) => {
+                let pct = |v: Option<(f64, f64)>| v.map_or(0.0, |(dix, _)| dix);
+                trf!(
+                    "processeur {:.0} %, mémoire {:.0} %, disque {:.0} % du temps (sur 10 s)",
+                    "processor {:.0}%, memory {:.0}%, disk {:.0}% of the time (over 10 s)",
+                    pct(p.processeur),
+                    pct(p.memoire),
+                    pct(p.disque)
+                )
+            }
+            None => tr!("non lue (noyau sans PSI)", "not read (kernel without PSI)").into(),
+        };
+        ligne_mesure(tr!("Attente", "Waiting"), &texte);
+    }
 
     section(tr!("CE QUI PÈSE LE PLUS", "WHAT WEIGHS THE MOST"));
     let rien = tr!("rien de notable", "nothing notable");
@@ -609,6 +726,18 @@ fn afficher(i: &Instantane) {
         let liste: Vec<String> = tries.iter().map(|p| format!("{} {}", p.nom, texte(p))).collect();
         let liste = liste.join(", ");
         ligne_mesure(libelle, if liste.is_empty() { rien } else { &liste });
+    }
+    if cfg!(target_os = "linux") {
+        let liste = liste_fonds(&i.fonds);
+        let texte = match (liste.is_empty(), i.fonds_lus) {
+            (false, _) => liste.as_str(),
+            (true, true) => rien,
+            (true, false) => tr!(
+                "non lu (groupes de contrôle illisibles)",
+                "not read (control groups unreadable)"
+            ),
+        };
+        ligne_mesure(tr!("En fond", "Background"), texte);
     }
 
     section(tr!("DÉMARRAGE", "STARTUP"));
@@ -1091,8 +1220,130 @@ mod systeme {
     }
 
     #[allow(clippy::cast_precision_loss)]
+    /// La ligne « some » d'un fichier de /proc/pressure : (moyenne sur 10 s, sur 5 min), en %. `None` si elle manque
+    /// ou ne se lit pas, ou une valeur hors de 0 à 100 : jamais lue comme « rien n'attend ».
+    pub(super) fn pression_de(texte: &str) -> Option<(f64, f64)> {
+        let ligne = texte.lines().find_map(|l| l.strip_prefix("some "))?;
+        let valeur = |cle: &str| {
+            ligne
+                .split_whitespace()
+                .find_map(|c| c.strip_prefix(cle)?.parse::<f64>().ok())
+                .filter(|v| (0.0..=100.0).contains(v))
+        };
+        valeur("avg10=").zip(valeur("avg300="))
+    }
+
+    fn pression() -> Option<Pression> {
+        let lire = |nom: &str| {
+            crate::socle::lire_texte(Path::new("/proc/pressure").join(nom))
+                .ok()
+                .and_then(|t| pression_de(&t))
+        };
+        let p = Pression {
+            processeur: lire("cpu"),
+            memoire: lire("memory"),
+            disque: lire("io"),
+        };
+        (p != Pression::default()).then_some(p)
+    }
+
+    /// Seuils d'une tâche de fond lourde : 2 Gio de mémoire, ou le quart de tout le processeur.
+    const FOND_MEMOIRE: u64 = 2 << 30;
+    const FOND_PROCESSEUR: f64 = 25.0;
+
+    /// Ce qu'un service occupe : (mémoire hors cache des fichiers, temps processeur en µs).
+    type Releve = HashMap<PathBuf, (String, u64, Option<u64>)>;
+
+    /// Les services (`*.service`) sous `racine` (cgroup v2), avec leur mémoire et leur temps processeur. Le
+    /// gestionnaire d'un compte (`user@…`) n'est pas un service lourd en soi : on regarde dedans. Un service n'est pas
+    /// fouillé plus bas. Borné en profondeur et en nombre de dossiers ; `None` : la racine ne se liste pas.
+    pub(super) fn services_dans(racine: &Path) -> Option<Releve> {
+        const PROFONDEUR: usize = 6;
+        const DOSSIERS: usize = 5000;
+        let mut releve = Releve::new();
+        let mut a_voir = vec![(racine.to_path_buf(), 0usize)];
+        let mut vus = 0usize;
+        // cgroup v2 seulement : la v1 n'a ni memory.current ni cpu.stat, et ne dirait jamais rien.
+        crate::socle::lire_texte(racine.join("cgroup.controllers")).ok()?;
+        let mut sans_memoire = 0usize;
+        let mut coupe = false;
+        while let Some((dossier, profondeur)) = a_voir.pop() {
+            vus = vus.saturating_add(1);
+            if vus > DOSSIERS {
+                coupe = true;
+                break;
+            }
+            let Ok(entrees) = read_dir(&dossier) else { continue };
+            for e in entrees.flatten() {
+                // Pas de lien suivi : cgroupfs n'en a pas, un dossier d'essai pourrait.
+                if !e.file_type().is_ok_and(|t| t.is_dir()) {
+                    continue;
+                }
+                let chemin = e.path();
+                let nom = e.file_name().to_string_lossy().into_owned();
+                if nom.ends_with(".service") && !nom.starts_with("user@") {
+                    let stat = crate::socle::lire_texte(chemin.join("memory.stat")).unwrap_or_default();
+                    let cle = |texte: &str, cle: &str| {
+                        texte
+                            .lines()
+                            .find_map(|l| l.strip_prefix(cle)?.trim().parse::<u64>().ok())
+                    };
+                    let Some(actuelle) = crate::socle::lire_texte(chemin.join("memory.current"))
+                        .ok()
+                        .and_then(|t| t.trim().parse::<u64>().ok())
+                    else {
+                        sans_memoire = sans_memoire.saturating_add(1);
+                        continue;
+                    };
+                    let memoire = actuelle.saturating_sub(cle(&stat, "file ").unwrap_or(0));
+                    let temps = crate::socle::lire_texte(chemin.join("cpu.stat"))
+                        .ok()
+                        .and_then(|t| cle(&t, "usage_usec "));
+                    releve.insert(chemin, (affichable(&nom), memoire, temps));
+                } else if profondeur < PROFONDEUR {
+                    a_voir.push((chemin, profondeur.saturating_add(1)));
+                }
+            }
+        }
+        // Des services, et pas un seul dont la mémoire se lit (contrôleur mémoire coupé), ou la borne atteinte sans
+        // rien trouver : pas lu, pas « rien ».
+        if releve.is_empty() && (sans_memoire > 0 || coupe) {
+            None
+        } else {
+            Some(releve)
+        }
+    }
+
+    /// Les tâches de fond au-dessus d'un seuil entre deux relevés espacés de `ecart_s` secondes, la plus lourde
+    /// d'abord. Le processeur se compte sur tous les `fils` de la machine ; un service apparu entre les deux n'a que
+    /// sa mémoire.
+    pub(super) fn fonds(a: &Releve, b: &Releve, ecart_s: f64, fils: usize) -> Vec<Fond> {
+        let mut fonds: Vec<Fond> = b
+            .iter()
+            .map(|(chemin, (nom, memoire, temps))| {
+                let avant = a.get(chemin).and_then(|(.., t)| *t);
+                let processeur = avant.zip(*temps).map(|(x, y)| {
+                    crate::socle::nombres::flottant(y.saturating_sub(x))
+                        / (ecart_s.max(0.001) * 1_000_000.0)
+                        / crate::socle::nombres::flottant(fils.max(1))
+                        * 100.0
+                });
+                Fond {
+                    nom: nom.clone(),
+                    memoire: *memoire,
+                    processeur: processeur.map(|c| c.clamp(0.0, 100.0)),
+                }
+            })
+            .filter(|f| f.memoire >= FOND_MEMOIRE || f.processeur.is_some_and(|c| c >= FOND_PROCESSEUR))
+            .collect();
+        fonds.sort_by(|x, y| y.memoire.cmp(&x.memoire).then_with(|| x.nom.cmp(&y.nom)));
+        fonds
+    }
+
     pub fn instantane() -> Instantane {
         let disques = disques();
+        let groupes = Path::new("/sys/fs/cgroup");
+        let services_a = services_dans(groupes);
         // sysconf, ce que getconf lisait lui-même.
         let horloge = natif::tics().max(1);
         let page = natif::taille_page();
@@ -1100,6 +1351,7 @@ mod systeme {
         let a = echantillon(&disques);
         std::thread::sleep(ECART);
         let b = echantillon(&disques);
+        let services_b = services_dans(groupes);
         let ecart_s = b.quand.duration_since(a.quand).as_secs_f64().max(0.001);
         let releves = a.processeur.zip(b.processeur).filter(|((_, ta), (_, tb))| tb > ta);
         let processeur = releves.map(|((oa, ta), (ob, tb))| {
@@ -1160,6 +1412,12 @@ mod systeme {
                 .ok()
                 .and_then(|t| t.split('.').next()?.parse().ok()),
             place: crate::socle::volume(Path::new("/")),
+            pression: pression(),
+            fonds: services_a
+                .as_ref()
+                .zip(services_b.as_ref())
+                .map_or_else(Vec::new, |(a, b)| fonds(a, b, ecart_s, fils)),
+            fonds_lus: services_a.is_some() && services_b.is_some(),
         }
     }
 }
@@ -1263,6 +1521,9 @@ fn instantane_windows(l: LectureWindows) -> Instantane {
         demarrage,
         allume_depuis: l.allume_s,
         place: Some((l.libre, l.total)).filter(|(_, t)| *t > 0),
+        pression: None,
+        fonds: Vec::new(),
+        fonds_lus: false,
     }
 }
 
@@ -2282,5 +2543,113 @@ mod tests {
         attendus.sort();
         let activee = |u: &str| crate::machine::linux::natif::unite_activee(u, true) == Some(true);
         assert_eq!(systeme::services_actives(&dossier, activee), attendus);
+    }
+
+    /// La ligne « some » de /proc/pressure : ses deux moyennes ; une valeur absente ou folle n'est pas un zéro.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pression_lue_ou_rien() {
+        let vrai =
+            "some avg10=12.50 avg60=3.00 avg300=1.25 total=123\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n";
+        assert_eq!(systeme::pression_de(vrai), Some((12.5, 1.25)));
+        assert_eq!(
+            systeme::pression_de("full avg10=1.00 avg60=0.00 avg300=0.00 total=0\n"),
+            None
+        );
+        assert_eq!(systeme::pression_de("some avg10=1.00 avg60=0.00 total=0\n"), None);
+        assert_eq!(
+            systeme::pression_de("some avg10=250.00 avg60=0 avg300=0 total=0\n"),
+            None
+        );
+        assert_eq!(systeme::pression_de("some avg10=NaN avg60=0 avg300=0 total=0\n"), None);
+        assert_eq!(systeme::pression_de(""), None);
+    }
+
+    /// Un faux arbre de groupes de contrôle : les services y sont trouvés à toute profondeur (système et compte),
+    /// le gestionnaire du compte est fouillé sans compter lui-même, le cache des fichiers n'est pas de la mémoire
+    /// occupée, et seul ce qui passe un seuil reste, le plus lourd d'abord.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn taches_de_fond_lourdes() {
+        let d = crate::essais::temporaire().join(format!("vanguard-lenteur-cgroup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let service = |chemin: &str, memoire: u64, fichiers: u64, usec: u64| {
+            let s = d.join(chemin);
+            std::fs::create_dir_all(&s).unwrap();
+            std::fs::write(s.join("memory.current"), format!("{memoire}\n")).unwrap();
+            std::fs::write(s.join("memory.stat"), format!("anon 1\nfile {fichiers}\n")).unwrap();
+            std::fs::write(s.join("cpu.stat"), format!("usage_usec {usec}\nuser_usec 0\n")).unwrap();
+        };
+        // Sans cgroup.controllers (cgroup v1, ou pas un cgroup) : pas lu.
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(systeme::services_dans(&d).is_none());
+        std::fs::write(d.join("cgroup.controllers"), "cpu memory io\n").unwrap();
+        let compte = "user.slice/user-1000.slice/user@1000.service";
+        service(compte, 30 << 30, 0, 0);
+        service(
+            &format!("{compte}/app.slice/livraison.service"),
+            16 << 30,
+            1 << 30,
+            1_000_000,
+        );
+        service(&format!("{compte}/app.slice/cache.service"), 9 << 30, 8 << 30, 0);
+        service("system.slice/calcul.service", 100 << 20, 0, 0);
+        service("system.slice/petit.service", 100 << 20, 0, 0);
+        let a = systeme::services_dans(&d).unwrap();
+        service(
+            &format!("{compte}/app.slice/livraison.service"),
+            16 << 30,
+            1 << 30,
+            9_000_000,
+        );
+        service("system.slice/calcul.service", 100 << 20, 0, 4_000_000);
+        service("system.slice/nouveau.service", 3 << 30, 0, 0);
+        let b = systeme::services_dans(&d).unwrap();
+        assert!(!b.values().any(|(n, ..)| n.starts_with("user@")));
+        // 2 s, 8 fils : 8 s de processeur = 50 % de la machine, 4 s = 25 %.
+        let f = systeme::fonds(&a, &b, 2.0, 8);
+        let noms: Vec<&str> = f.iter().map(|x| x.nom.as_str()).collect();
+        assert_eq!(noms, ["livraison.service", "nouveau.service", "calcul.service"]);
+        assert_eq!(f[0].memoire, 15 << 30);
+        assert_eq!(f[0].processeur, Some(50.0));
+        assert_eq!(f[1].processeur, None);
+        assert_eq!(f[2].processeur, Some(25.0));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Des services dont aucune mémoire ne se lit (contrôleur mémoire coupé) : pas lu, jamais « rien de lourd ».
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn taches_de_fond_illisibles() {
+        let d = crate::essais::temporaire().join(format!("vanguard-lenteur-cgroup-vide-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("system.slice/muet.service")).unwrap();
+        std::fs::write(d.join("cgroup.controllers"), "cpu\n").unwrap();
+        assert!(systeme::services_dans(&d).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// La pression qui fait attendre se dit ; celle du processeur n'est pas redite quand il est déjà dit occupé.
+    #[test]
+    fn attente_dite_sans_doublon() {
+        let pression = Pression {
+            processeur: Some((70.0, 40.0)),
+            memoire: Some((0.0, 0.0)),
+            disque: Some((30.0, 2.0)),
+        };
+        let i = Instantane {
+            processeur: Some(50.0),
+            pression: Some(pression),
+            ..Instantane::default()
+        };
+        let sujets: Vec<&str> = conseils(&i).iter().map(|k| k.sujet).collect();
+        assert_eq!(sujets, ["attente-disque", "attente-processeur"]);
+        let i = Instantane {
+            processeur: Some(95.0),
+            pression: Some(pression),
+            ..Instantane::default()
+        };
+        let sujets: Vec<&str> = conseils(&i).iter().map(|k| k.sujet).collect();
+        assert_eq!(sujets, ["processeur", "attente-disque"]);
     }
 }
