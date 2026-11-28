@@ -9,6 +9,22 @@ other in their day's paragraph. Only the latest version has its download page an
 Each version's commit carries its number at the end of its title: `git log --oneline -F --grep '(v0.62.0)'`, for
 example, finds it, to rebuild it if needed.
 
+## In preparation
+
+- **Vanguard's HTTPS withstands a future quantum computer.** Every HTTPS connection Vanguard makes (updates, threat
+  lists, password checks, sending improvements) first offers the X25519MLKEM768 hybrid key exchange, the one recent
+  browsers use: traffic recorded today cannot be decrypted later by a quantum computer. The classical part (X25519) is
+  always there: if the post-quantum part had a flaw, the connection would stay as safe as before. A server that does not
+  know this exchange yet (github.com, on November 27, 2026) gets the classical exchange, with no extra wait.
+- **TLS 1.3 only towards Vanguard's servers.** Updates (GitHub) and the relay no longer accept TLS 1.2. TLS 1.2 is only
+  kept, as a fallback, for two third-party sources that speak nothing else, measured one by one: abuse.ch's public list
+  of malware command servers, and some of the registries consulted for a domain's age (8 out of 377, such as those of
+  .is or .ua). The intercepted-HTTPS audit keeps it too, to see the certificate of software that intercepts without
+  speaking TLS 1.3. Nothing secret goes out through these paths.
+- **The post-quantum check checks itself.** A new line of the check (COM-PQC-004) reads Vanguard's real first
+  connection message, in memory, without sending anything, and says whether the post-quantum exchange is indeed
+  offered first; if not, it reports it as a defect of Vanguard, not of the computer.
+
 ## November 27, 2026: version 0.100.0
 
 - **Linux: thousands of identical units no longer make a giant check.** Failed systemd-run units left in the session

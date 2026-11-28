@@ -1291,6 +1291,17 @@ un tableau en nomme une que le code ne joint plus. Un proxy réglé dans le syst
 Vanguard (le chiffrement reste de bout en bout jusqu'au site) ; l'adresse publique jugée par les listes noires est
 alors celle de sa sortie.
 
+Chaque connexion HTTPS offre d'abord l'échange de clés hybride X25519MLKEM768 (ML-KEM-768 de FIPS 203 joint à
+X25519) : un trafic enregistré aujourd'hui ne pourra pas être déchiffré par un futur ordinateur quantique. Si la
+partie post-quantique avait un défaut, la partie classique tiendrait encore : jamais moins sûr qu'avec X25519 seul. Un
+serveur qui ne la connaît pas encore reçoit X25519 (github.com, le 27 novembre 2026). TLS 1.3 seul, toujours vers
+les serveurs de Vanguard (GitHub, le relais) ; TLS 1.2 n'est permis, en repli, que pour deux sources tierces mesurées
+sans TLS 1.3 (la liste des serveurs de commande d'abuse.ch, et 8 des 377 registres de l'âge d'un domaine), et pour
+l'audit du HTTPS intercepté, qui doit voir le certificat de ce qui répond. Sous TLS 1.2, l'échange reste classique,
+mais quelqu'un sur le chemin ne peut pas ramener à TLS 1.2 un serveur qui parle TLS 1.3 : TLS 1.3 le détecte et
+la connexion est coupée. Le bilan post-quantique (COM-PQC-004) relit le premier message de connexion de Vanguard et
+dit si l'échange hybride y est offert en premier.
+
 ### Sites joints en HTTPS
 
 | Site | Pour quoi | Ce qui part |

@@ -9,6 +9,23 @@ jour est permise ; elles se suivent dans le paragraphe de leur journée. Seule l
 téléchargement et garde son étiquette dans le dépôt. Le commit de chaque version porte son numéro à la fin de son
 titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pour la recompiler au besoin.
 
+## En préparation
+
+- **Le HTTPS de Vanguard résiste à un futur ordinateur quantique.** Chaque connexion HTTPS de Vanguard (mises à jour,
+  listes de menaces, vérifications de mots de passe, envoi des améliorations) offre en premier l'échange de clés
+  hybride X25519MLKEM768, celui des navigateurs récents : un trafic enregistré aujourd'hui ne pourra pas être déchiffré
+  plus tard par un ordinateur quantique. La partie classique (X25519) reste toujours présente : si la partie
+  post-quantique avait un défaut, la connexion resterait aussi sûre qu'avant. Un serveur qui ne connaît pas encore cet
+  échange (github.com, le 27 novembre 2026) reçoit l'échange classique, sans attente de plus.
+- **TLS 1.3 seul vers les serveurs de Vanguard.** Les mises à jour (GitHub) et le relais n'acceptent plus TLS 1.2.
+  TLS 1.2 n'est gardé, en repli, que pour deux sources tierces qui ne parlent que lui, mesurées une par une : la liste
+  publique des serveurs de commande de logiciels malveillants d'abuse.ch, et une partie des registres consultés pour
+  l'âge d'un domaine (8 sur 377, comme ceux de .is ou de .ua). L'audit du HTTPS intercepté le garde aussi, pour voir le
+  certificat d'un logiciel qui intercepte sans parler TLS 1.3. Rien de secret ne part par ces chemins.
+- **Le bilan post-quantique se vérifie lui-même.** Une nouvelle ligne du bilan (COM-PQC-004) relit le vrai premier
+  message de connexion de Vanguard, en mémoire, sans rien envoyer, et dit si l'échange post-quantique y est bien offert
+  en premier ; sinon, elle le signale comme un défaut de Vanguard, pas de l'ordinateur.
+
 ## 27 novembre 2026 : version 0.100.0
 
 - **Linux : des milliers d'unités identiques ne font plus un bilan géant.** Des unités échouées de systemd-run laissées

@@ -1225,6 +1225,16 @@ a redirect), and a test in the repository fails if the code names a destination 
 table names one the code no longer reaches. A proxy set in the system receives Vanguard's HTTPS connections (the
 encryption stays end to end up to the site); the public address judged by the blocklists is then that of its exit.
 
+Every HTTPS connection first offers the X25519MLKEM768 hybrid key exchange (FIPS 203 ML-KEM-768 joined with X25519):
+traffic recorded today cannot be decrypted by a future quantum computer. If the post-quantum part had a flaw, the
+classical part would still hold: never less safe than X25519 alone. A server that does not know it yet gets X25519
+(github.com, on November 27, 2026). TLS 1.3 only, always towards Vanguard's servers (GitHub, the relay); TLS 1.2 is
+only allowed, as a fallback, for two third-party sources measured without TLS 1.3 (abuse.ch's list of command
+servers, and 8 of the 377 registries for a domain's age), and for the intercepted-HTTPS audit, which must see the
+certificate of whatever answers. Under TLS 1.2 the exchange stays classical, but someone on the path cannot bring a
+server that speaks TLS 1.3 down to TLS 1.2: TLS 1.3 detects it and the connection is cut. The post-quantum check
+(COM-PQC-004) reads Vanguard's first connection message and says whether the hybrid exchange is offered first.
+
 ### Sites reached over HTTPS
 
 | Site | What for | What leaves |
