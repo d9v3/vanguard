@@ -5,9 +5,9 @@
 //! classe de priorité « inactive ».
 //!
 //! Un compte sans droits ne peut pas revenir en arrière : passée basse, la priorité le reste jusqu'à la fin du
-//! processus, ce qui est voulu pour une passe, un entretien ou une analyse. Le disque : l'ordonnanceur « kyber » (et
-//! « none ») ignore la classe « au repos » ; seuls « bfq » (et l'ancien « cfq ») la suivent. Rien ne promet donc un
-//! disque en priorité basse sans dire cette condition.
+//! processus, ce qui est voulu pour une passe, un entretien ou une analyse. Le disque : les ordonnanceurs « kyber » et
+//! « none » ignorent la classe « au repos » ; « bfq » et « mq-deadline » (depuis Linux 5.14) la suivent. Rien ne
+//! promet donc un disque en priorité basse sans dire cette condition.
 
 /// La politesse de Linux la plus grande : le processeur va d'abord à tous les autres.
 #[cfg(target_os = "linux")]

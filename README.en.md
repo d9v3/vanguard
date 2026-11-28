@@ -627,7 +627,7 @@ user account (under sudo, the one of the account that started it is read).
 **Performance (quiet mode)** (Settings › Performance, `vanguard settings performance automatic|normal|always-quiet`)
 — so that Vanguard does not get in the way of a game or a heavy application. Always, its heavy work (hourly run, monthly
 check-up, guard lists, file scans) runs at low priority: processor last (nice 19) and disk "idle", which only the bfq
-and cfq schedulers follow (kyber and none ignore it). In "Automatic" (the default), under a load (GameMode active, a
+and mq-deadline schedulers follow (kyber and none ignore it). In "Automatic" (the default), under a load (GameMode active, a
 full-screen window, or the processor above its number of cores for 2 minutes), the hourly run (and what it starts:
 updates, the weekly self-test), the monthly check-up and the guard lists wait for the load to end, 6 hours at most:
 after that, they run anyway, at low priority. Each postponement and each resumption goes to the log at once;

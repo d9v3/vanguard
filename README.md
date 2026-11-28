@@ -664,8 +664,8 @@ lu).
 **Performance (mode discret)** (Paramètres › Performance, `vanguard parametres performance
 automatique|normal|toujours-discret`) — pour que Vanguard ne gêne pas un jeu ni une application lourde. Toujours, son
 travail lourd (passe horaire, entretien du mois, listes du garde, analyses de fichiers) tourne en priorité basse :
-processeur en dernier (nice 19) et disque « au repos », que seuls les ordonnanceurs bfq et cfq suivent (kyber et none
-l'ignorent). En « Automatique » (le défaut), sous une charge (GameMode actif, une fenêtre en plein écran, ou le
+processeur en dernier (nice 19) et disque « au repos », que seuls les ordonnanceurs bfq et mq-deadline suivent (kyber et
+none l'ignorent). En « Automatique » (le défaut), sous une charge (GameMode actif, une fenêtre en plein écran, ou le
 processeur au-dessus de son nombre de cœurs pendant 2 minutes), la passe horaire (et ce qu'elle lance : mises à jour,
 autodiagnostic de la semaine), l'entretien du mois et les listes du garde attendent la fin de la charge, 6 heures au
 plus : au-delà, ils tournent quand même, en priorité basse. Chaque report et chaque reprise vont au journal sur le
