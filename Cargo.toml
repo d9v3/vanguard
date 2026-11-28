@@ -31,11 +31,15 @@ rustls-platform-verifier = "0.7.1"
 # ML-KEM-768 (FIPS 203) de RustCrypto, en Rust pur : la moitié post-quantique du groupe hybride X25519MLKEM768 de
 # TLS (src/http/pq.rs), que ring n'a pas. Épinglée au numéro exact (une crate de chiffrement neuve ne monte pas
 # seule) ; « zeroize » efface les clés secrètes à leur libération ; « hazmat » documente l'encapsulation sur un aléa
-# fourni (FIPS 203 ML-KEM.Encaps_internal), prise pour tirer cet aléa du système sans passer par rand_core ;
-# « alloc » range la clé de décapsulation sur le tas dès sa création : un déplacement ne laisse pas de copie de la
-# clé sur la pile (sans elle, `MaybeBox` de module-lattice la garde en ligne). L'effacement reste « au mieux » : voir
-# l'en-tête de src/http/pq.rs.
-ml-kem = { version = "=0.3.4", default-features = false, features = ["alloc", "hazmat", "zeroize"] }
+# fourni (FIPS 203 ML-KEM.Encaps_internal), prise pour tirer cet aléa du système sans passer par rand_core. Sa
+# fonction « alloc » n'est pas prise : elle ne fait que passer « alloc » à module-lattice (ci-dessous) et à pkcs8,
+# que cargo vet compterait alors comme une dépendance du programme (der, spki, pem-rfc7468 sans relecture).
+ml-kem = { version = "=0.3.4", default-features = false, features = ["hazmat", "zeroize"] }
+# L'arithmétique de ml-kem, nommée pour sa seule fonction « alloc » : `MaybeBox` range alors la clé de décapsulation
+# sur le tas dès sa création, et un déplacement ne laisse pas de copie de la clé sur la pile (sans elle, elle reste
+# en ligne). Même version que celle que ml-kem demande ; l'essai `cle_de_decapsulation_sur_le_tas` (src/http/pq)
+# échoue si la fonction se perd. L'effacement reste « au mieux » : voir l'en-tête de src/http/pq.rs.
+module-lattice = { version = "0.2.4", default-features = false, features = ["alloc"] }
 # Efface les secrets du groupe hybride (aléa, secret ML-KEM) à leur libération : déjà amenée par ml-kem, ed25519-dalek
 # et chacha20poly1305, prise ici pour `Zeroizing`.
 zeroize = { version = "1.9.1", default-features = false }
