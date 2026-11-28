@@ -330,37 +330,7 @@ impl SupportedKxGroup for Hybride {
 
     /// Le serveur : encapsule pour la clé ML-KEM du client et répond par sa propre part X25519.
     fn start_and_complete(&self, part_client: &[u8]) -> Result<CompletedKeyExchange, Error> {
-        if part_client.len() != PART_CLIENT {
-            return Err(part_refusee());
-        }
-        let (cle_mlkem, cle_x25519) = part_client
-            .split_at_checked(LONGUEUR_CLE_MLKEM)
-            .ok_or_else(part_refusee)?;
-        verifier_x25519(cle_x25519)?;
-        let cle_mlkem = <&Array<u8, _>>::try_from(cle_mlkem).map_err(|_| part_refusee())?;
-        // La vérification de FIPS 203 §7.2 (chaque coefficient sous q) : une clé qui ne la passe pas est refusée.
-        let encapsulation = EncapsulationKey::<MlKem768>::new(cle_mlkem).map_err(|_| part_refusee())?;
-        let m = alea::<ml_kem::array::sizes::U32>()?;
-        // L'encapsulation de FIPS 203 (ML-KEM.Encaps_internal) sur 32 octets du générateur du système : c'est ce que
-        // fait `encapsulate_with_rng`, sans faire passer le générateur par une autre version de rand_core. L'aléa
-        // est prêté, jamais copié hors de son `Zeroizing`.
-        let (chiffre, secret_mlkem) = encapsulation.encapsulate_deterministic(&m);
-        let secret_mlkem = Zeroizing::new(secret_mlkem);
-        let classique = X25519.start_and_complete(cle_x25519)?;
-        verifier_secret(&classique.secret)?;
-        let mut pub_key = Vec::with_capacity(PART_SERVEUR);
-        pub_key.extend_from_slice(&chiffre);
-        pub_key.extend_from_slice(&classique.pub_key);
-        if pub_key.len() != PART_SERVEUR {
-            return Err(Error::General(
-                "X25519MLKEM768 : part du serveur de mauvaise longueur".into(),
-            ));
-        }
-        Ok(CompletedKeyExchange {
-            group: NamedGroup::X25519MLKEM768,
-            pub_key,
-            secret: secret_hybride(secret_mlkem.as_slice(), classique.secret.secret_bytes()),
-        })
+        repondre(X25519, part_client)
     }
 
     fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
@@ -375,6 +345,42 @@ impl SupportedKxGroup for Hybride {
     fn usable_for_version(&self, version: ProtocolVersion) -> bool {
         version == ProtocolVersion::TLSv1_3
     }
+}
+
+/// Le côté serveur de l'échange hybride, sur la moitié classique `classique` (l'X25519 de ring ; un faux dans les
+/// essais, qui accepte tout, pour prouver que les contrôles d'ici tiennent sans ceux de ring).
+fn repondre(classique: &dyn SupportedKxGroup, part_client: &[u8]) -> Result<CompletedKeyExchange, Error> {
+    if part_client.len() != PART_CLIENT {
+        return Err(part_refusee());
+    }
+    let (cle_mlkem, cle_x25519) = part_client
+        .split_at_checked(LONGUEUR_CLE_MLKEM)
+        .ok_or_else(part_refusee)?;
+    verifier_x25519(cle_x25519)?;
+    let cle_mlkem = <&Array<u8, _>>::try_from(cle_mlkem).map_err(|_| part_refusee())?;
+    // La vérification de FIPS 203 §7.2 (chaque coefficient sous q) : une clé qui ne la passe pas est refusée.
+    let encapsulation = EncapsulationKey::<MlKem768>::new(cle_mlkem).map_err(|_| part_refusee())?;
+    let m = alea::<ml_kem::array::sizes::U32>()?;
+    // L'encapsulation de FIPS 203 (ML-KEM.Encaps_internal) sur 32 octets du générateur du système : c'est ce que
+    // fait `encapsulate_with_rng`, sans faire passer le générateur par une autre version de rand_core. L'aléa
+    // est prêté, jamais copié hors de son `Zeroizing`.
+    let (chiffre, secret_mlkem) = encapsulation.encapsulate_deterministic(&m);
+    let secret_mlkem = Zeroizing::new(secret_mlkem);
+    let classique = classique.start_and_complete(cle_x25519)?;
+    verifier_secret(&classique.secret)?;
+    let mut pub_key = Vec::with_capacity(PART_SERVEUR);
+    pub_key.extend_from_slice(&chiffre);
+    pub_key.extend_from_slice(&classique.pub_key);
+    if pub_key.len() != PART_SERVEUR {
+        return Err(Error::General(
+            "X25519MLKEM768 : part du serveur de mauvaise longueur".into(),
+        ));
+    }
+    Ok(CompletedKeyExchange {
+        group: NamedGroup::X25519MLKEM768,
+        pub_key,
+        secret: secret_hybride(secret_mlkem.as_slice(), classique.secret.secret_bytes()),
+    })
 }
 
 /// L'échange en cours côté client : la paire X25519 de ring, la clé de décapsulation (effacée à sa libération) et

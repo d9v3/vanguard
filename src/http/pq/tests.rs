@@ -198,6 +198,119 @@ fn refus_du_zero_sans_ring() {
     assert!(verifier_secret(&SharedSecret::from(&fin[..])).is_ok());
 }
 
+/// Une moitié classique d'essai qui accepte toute clé et rend toujours `secret` : à la place de l'X25519 de ring,
+/// elle montre que les contrôles de ce module tiennent à leur point d'appel, sans le refus de ring.
+#[derive(Debug, Clone, Copy)]
+struct FauxClassique {
+    secret: [u8; 32],
+}
+
+/// La part publique de la fausse moitié classique, jamais nulle.
+const PART_FAUSSE: [u8; 32] = [9; 32];
+
+impl SupportedKxGroup for FauxClassique {
+    fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
+        Ok(Box::new(*self))
+    }
+
+    fn start_and_complete(&self, _: &[u8]) -> Result<CompletedKeyExchange, Error> {
+        Ok(CompletedKeyExchange {
+            group: NamedGroup::X25519,
+            pub_key: PART_FAUSSE.to_vec(),
+            secret: SharedSecret::from(&self.secret[..]),
+        })
+    }
+
+    fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
+        None
+    }
+
+    fn name(&self) -> NamedGroup {
+        NamedGroup::X25519
+    }
+}
+
+impl ActiveKeyExchange for FauxClassique {
+    fn complete(self: Box<Self>, _: &[u8]) -> Result<SharedSecret, Error> {
+        Ok(SharedSecret::from(&self.secret[..]))
+    }
+
+    fn pub_key(&self) -> &[u8] {
+        &PART_FAUSSE
+    }
+
+    fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
+        None
+    }
+
+    fn group(&self) -> NamedGroup {
+        NamedGroup::X25519
+    }
+}
+
+/// Un échange client en cours dont la moitié classique est le faux ci-dessus.
+fn en_cours_faux(secret: [u8; 32]) -> Box<EnCours> {
+    Box::new(EnCours {
+        classique: Box::new(FauxClassique { secret }),
+        decapsulation: cle_connue(),
+        part: Vec::new(),
+    })
+}
+
+/// Les refus du zéro à chacun de leurs points d'appel (serveur, client hybride, client X25519 seul), la moitié
+/// classique de ring remplacée par un faux qui accepte tout : sans les contrôles de ce module, rien ne refuserait.
+/// Témoin d'abord : avec une clé et un secret non nuls, les trois chemins acceptent ; le refus vient donc bien du
+/// zéro.
+#[test]
+fn refus_du_zero_a_chaque_appel() {
+    let non_nul = [5u8; 32];
+    let nul = [0u8; 32];
+    let ek = cle_connue().encapsulation_key().to_bytes().to_vec();
+    let part_client = |cle: &[u8; 32]| [ek.as_slice(), cle].concat();
+    // Le chiffré : n'importe quels 1088 octets passent (rejet implicite).
+    let part_serveur = |cle: &[u8; 32]| [vec![7u8; LONGUEUR_CHIFFRE_MLKEM].as_slice(), cle].concat();
+
+    assert!(repondre(&FauxClassique { secret: non_nul }, &part_client(&PART_FAUSSE)).is_ok());
+    assert!(en_cours_faux(non_nul).complete(&part_serveur(&PART_FAUSSE)).is_ok());
+    assert!(en_cours_faux(non_nul).complete_hybrid_component(&PART_FAUSSE).is_ok());
+
+    // Clé du pair toute à zéro, secret non nul : seul `verifier_x25519` peut refuser.
+    assert!(
+        refusee(&repondre(&FauxClassique { secret: non_nul }, &part_client(&nul))),
+        "serveur, clé nulle"
+    );
+    assert!(
+        refusee(&en_cours_faux(non_nul).complete(&part_serveur(&nul))),
+        "client, clé nulle"
+    );
+    assert!(
+        refusee(&en_cours_faux(non_nul).complete_hybrid_component(&nul)),
+        "X25519 seul, clé nulle"
+    );
+
+    // Clé non nulle, secret nul : seul `verifier_secret` peut refuser.
+    assert!(
+        refusee(&repondre(&FauxClassique { secret: nul }, &part_client(&PART_FAUSSE))),
+        "serveur, secret nul"
+    );
+    assert!(
+        refusee(&en_cours_faux(nul).complete(&part_serveur(&PART_FAUSSE))),
+        "client, secret nul"
+    );
+    assert!(
+        refusee(&en_cours_faux(nul).complete_hybrid_component(&PART_FAUSSE)),
+        "X25519 seul, secret nul"
+    );
+}
+
+/// La clé de décapsulation vit sur le tas (fonction « alloc » de module-lattice, nommée dans Cargo.toml) : en ligne,
+/// elle pèserait plusieurs kilo-octets et chacun de ses déplacements pourrait laisser une copie sur la pile.
+#[test]
+fn cle_de_decapsulation_sur_le_tas() {
+    let taille = std::mem::size_of::<DecapsulationKey<MlKem768>>();
+    assert!(taille < 1024, "clé de décapsulation en ligne : {taille} octets");
+}
+
 /// Une clé ML-KEM hors de FIPS 203 §7.2 (un coefficient ≥ q = 3329) est refusée par le serveur.
 #[test]
 fn cle_ml_kem_invalide_refusee() {
