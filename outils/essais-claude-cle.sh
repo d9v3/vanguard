@@ -256,12 +256,15 @@ grep -q "changé sur la clé" "$ESSAI/notifications" 2>/dev/null && bon "changem
 # R6-CLE-2 : arrêté pendant la copie (le sync tué, comme un Ctrl+C ou une fenêtre fermée) : l'alerte d'un binaire
 # changé est déjà dite et notifiée. Avant, elle venait après la copie ; l'ancien binaire retiré, le dépôt suivant se
 # taisait (un binaire absent ne compte pas).
+# HUP remis par défaut (env --default-signal) : un signal ignoré au départ le reste dans bash, qui ne peut pas le
+# rétablir ; lancés sous nohup ou depuis une tâche de fond qui ignore HUP, ces essais voyaient le script finir (code
+# 2) au lieu de mourir (129). Ce n'était pas la charge (28 nov.).
 mkdir -p "$ESSAI/bin-tue"
 printf '#!/bin/sh\nkill -HUP "$PPID"\n' >"$ESSAI/bin-tue/sync"
 chmod +x "$ESSAI/bin-tue/sync"
 printf 'Y' | dd of="$CLE/Claude/Windows/claude.exe" bs=1 seek=4 conv=notrunc 2>/dev/null
 rm -f "$ESSAI/notifications"
-attendu "binaire changé, arrêté pendant la copie : tué (code 129)" 129 env PATH="$ESSAI/bin-tue:$PATH" bash outils/claude-cle.sh --cle "$CLE"
+attendu "binaire changé, arrêté pendant la copie : tué (code 129)" 129 env --default-signal=HUP PATH="$ESSAI/bin-tue:$PATH" bash outils/claude-cle.sh --cle "$CLE"
 grep -q "changé depuis le dernier dépôt" "$ESSAI/sortie" && grep -q "changé sur la clé" "$ESSAI/notifications" 2>/dev/null &&
   bon "arrêté pendant la copie : le changement déjà dit et notifié" ||
   rate "arrêté pendant la copie : pas dit ($(tail -2 "$ESSAI/sortie" | tr '\n' ' '))"
@@ -690,7 +693,7 @@ attendu "autre ordinateur : 2.0.9 posée (sans note de dépôt chez lui)" 2 r3b 
 cp -p "$R3J" "$ESSAI/r3-note.avant" 2>/dev/null || rm -f "$ESSAI/r3-note.avant"
 rm -f "$ESSAI/notifications"
 attendu "clé plus récente, pas posée d'ici, arrêté au sync : tué (code 129)" 129 \
-  r3 env PATH="$ESSAI/bin-tue:$PATH" bash outils/claude-cle.sh --cle "$R3K"
+  r3 env --default-signal=HUP PATH="$ESSAI/bin-tue:$PATH" bash outils/claude-cle.sh --cle "$R3K"
 grep -q "ne vient pas de cet ordinateur" "$ESSAI/sortie" && grep -q "changé sur la clé" "$ESSAI/notifications" 2>/dev/null &&
   bon "arrêté au sync : provenance déjà dite et notifiée" || rate "arrêté au sync : $(tail -2 "$ESSAI/sortie" | tr '\n' ' ')"
 if [[ -f $ESSAI/r3-note.avant ]]; then cp -p "$ESSAI/r3-note.avant" "$R3J"; else rm -f "$R3J"; fi
