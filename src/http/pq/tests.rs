@@ -870,7 +870,19 @@ fn premier_message_de(client: reqwest::Client) -> Offre {
     let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let adresse = format!("https://{}/", ecoute.local_addr().unwrap());
     let fil = std::thread::spawn(move || {
-        let (mut prise, _) = ecoute.accept().unwrap();
+        // Jamais d'attente sans fin : un client qui ne se connecte pas fait échouer l'essai au lieu de le figer.
+        ecoute.set_nonblocking(true).unwrap();
+        let echeance = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut prise = loop {
+            match ecoute.accept() {
+                Ok((prise, _)) => break prise,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < echeance => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(e) => panic!("aucun client venu : {e}"),
+            }
+        };
+        prise.set_nonblocking(false).unwrap();
         prise.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
         let mut message = vec![0u8; 5];
         prise.read_exact(&mut message).unwrap();

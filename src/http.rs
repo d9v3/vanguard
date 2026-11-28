@@ -71,8 +71,18 @@ fn vers_un_registre(depart: Option<&str>, sauts: usize, adresse: &reqwest::Url) 
         // Un nom de registre, jamais une adresse IP (écrite entre crochets en IPv6), ni un hôte de la liste, ni aucun
         // hôte de nos domaines : ce saut garde TLS 1.2 en repli, qui ne doit jamais mener à nos serveurs.
         && adresse.host_str().is_some_and(|h| {
-            !h.starts_with('[') && h.parse::<std::net::IpAddr>().is_err() && !HOTES.contains(&h) && !de_nos_domaines(h)
+            let nom = nom_dns(h);
+            !h.starts_with('[')
+                && nom.parse::<std::net::IpAddr>().is_err()
+                && !HOTES.contains(&nom.as_str())
+                && !de_nos_domaines(&nom)
         })
+}
+
+/// Le nom tel que le DNS le lit : points finaux retirés (« slack.com. » est « slack.com »), en minuscules. Toute
+/// comparaison à `HOTES` ou à nos domaines passe par lui, sinon une variante d'écriture passerait pour un autre hôte.
+fn nom_dns(hote: &str) -> String {
+    hote.trim_end_matches('.').to_ascii_lowercase()
 }
 
 /// Les domaines de nos serveurs (publication, mises à jour) ; celui du relais s'y ajoute quand il sera posé.
@@ -81,7 +91,7 @@ const NOS_DOMAINES: [&str; 2] = ["github.com", "githubusercontent.com"];
 /// Vrai pour un hôte égal à l'un de nos domaines ou placé sous lui (« api.github.com »), points finaux retirés : le
 /// DNS lit « github.com. » comme « github.com », la comparaison doit faire de même.
 fn de_nos_domaines(hote: &str) -> bool {
-    let hote = hote.trim_end_matches('.').to_ascii_lowercase();
+    let hote = nom_dns(hote);
     let relais = crate::envoi::RELAIS
         .and_then(|r| reqwest::Url::parse(r).ok())
         .and_then(|u| u.host_str().map(str::to_string));

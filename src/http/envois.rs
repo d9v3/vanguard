@@ -763,12 +763,22 @@ fn garde_de_http() {
         );
     }
     // Un registre n'est jamais un hôte de la liste : ce saut garde TLS 1.2 en repli.
+    // Ni sous une autre écriture du même nom (point final, majuscules) : le DNS les lit comme le nom de la liste.
     for hote in super::HOTES {
-        assert!(
-            !super::vers_un_registre(Some("rdap.org"), 1, &url(&format!("https://{hote}/x"))),
-            "{hote}"
-        );
+        for ecrit in [
+            format!("https://{hote}/x"),
+            format!("https://{hote}./x"),
+            format!("https://{hote}../x"),
+        ] {
+            assert!(!super::vers_un_registre(Some("rdap.org"), 1, &url(&ecrit)), "{ecrit}");
+        }
     }
+    assert!(!super::vers_un_registre(
+        Some("rdap.org"),
+        1,
+        &url("https://slack.com./x")
+    ));
+    assert_eq!(super::nom_dns("Slack.COM.."), "slack.com");
     assert!(
         super::envoyer(super::Demande::get(
             "https://exemple.org/",
