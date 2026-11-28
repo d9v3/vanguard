@@ -9,7 +9,7 @@ jour est permise ; elles se suivent dans le paragraphe de leur journée. Seule l
 téléchargement et garde son étiquette dans le dépôt. Le commit de chaque version porte son numéro à la fin de son
 titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pour la recompiler au besoin.
 
-## En préparation
+## 28 novembre 2026 : version 0.101.0
 
 - **Vanguard offre l'échange de clés post-quantique à chaque connexion HTTPS.** Chaque connexion HTTPS de Vanguard
   (mises à jour, listes de menaces, vérifications de mots de passe) offre en premier l'échange de clés hybride

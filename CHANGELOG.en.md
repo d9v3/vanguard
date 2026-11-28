@@ -9,7 +9,7 @@ other in their day's paragraph. Only the latest version has its download page an
 Each version's commit carries its number at the end of its title: `git log --oneline -F --grep '(v0.62.0)'`, for
 example, finds it, to rebuild it if needed.
 
-## In preparation
+## November 28, 2026: version 0.101.0
 
 - **Vanguard offers the post-quantum key exchange on every HTTPS connection.** Every HTTPS connection Vanguard makes
   (updates, threat lists, password checks) first offers the X25519MLKEM768 hybrid key exchange, the one recent browsers
