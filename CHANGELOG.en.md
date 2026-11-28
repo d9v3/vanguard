@@ -9,6 +9,19 @@ other in their day's paragraph. Only the latest version has its download page an
 Each version's commit carries its number at the end of its title: `git log --oneline -F --grep '(v0.62.0)'`, for
 example, finds it, to rebuild it if needed.
 
+## 0.103 (in preparation)
+
+- **Quiet mode: Vanguard no longer gets in the way of a game or a heavy application.** Its heavy work (hourly run,
+  monthly check-up, guard lists, file scans) always runs at low priority: processor last (nice 19) and disk "idle",
+  which only the bfq and mq-deadline schedulers follow. Under a load (GameMode active, a full-screen window under Hyprland or
+  on Windows, or the processor above its number of cores for 2 minutes), the hourly run, the check-up and the guard
+  lists wait for the load to end, 6 hours at most, counted by the boot clock and by the time of day: after that, they
+  run anyway. Each postponement and each resumption goes to the log at once; information bubbles wait too, a serious
+  alert never. Real-time file protection, the guard, the firewall and stopping known malware are never postponed.
+  Settings › Performance: "Automatic" (the default), "Normal", or "Always quiet", a protection decrease set only after
+  consent, noted in the log and said again in each check-up; an unknown setting, or one changed outside Vanguard,
+  counts as "Automatic". Under GNOME and Plasma, full screen is not seen (said in Settings).
+
 ## November 28, 2026: versions 0.101.0 and 0.102.0
 
 - **Vanguard offers the post-quantum key exchange on every HTTPS connection.** Every HTTPS connection Vanguard makes

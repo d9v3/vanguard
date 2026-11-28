@@ -9,6 +9,20 @@ jour est permise ; elles se suivent dans le paragraphe de leur journée. Seule l
 téléchargement et garde son étiquette dans le dépôt. Le commit de chaque version porte son numéro à la fin de son
 titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pour la recompiler au besoin.
 
+## 0.103 (en préparation)
+
+- **Mode discret : Vanguard ne gêne plus un jeu ni une application lourde.** Son travail lourd (passe horaire,
+  entretien du mois, listes du garde, analyses de fichiers) tourne toujours en priorité basse : le processeur en dernier
+  (nice 19) et le disque « au repos », que seuls les ordonnanceurs bfq et mq-deadline suivent. Sous une charge (GameMode actif,
+  une fenêtre en plein écran sous Hyprland ou Windows, ou le processeur au-dessus de son nombre de cœurs pendant 2
+  minutes), la passe horaire, l'entretien et les listes du garde attendent la fin de la charge, 6 heures au plus,
+  comptées par l'horloge du démarrage et par l'heure : au-delà, ils tournent quand même. Chaque report et chaque
+  reprise vont au journal sur le moment ; les bulles d'information attendent aussi, une alerte grave jamais. La
+  protection en temps réel des fichiers, le garde, le pare-feu et l'arrêt du malware connu ne sont jamais reportés.
+  Paramètres › Performance : « Automatique » (le défaut), « Normal », ou « Toujours discret », une baisse de protection
+  réglée seulement après accord, notée au journal et redite dans chaque bilan ; un réglage inconnu ou changé hors de
+  Vanguard vaut « Automatique ». Sous GNOME et Plasma, le plein écran ne se voit pas (dit dans Paramètres).
+
 ## 28 novembre 2026 : versions 0.101.0 et 0.102.0
 
 - **Vanguard offre l'échange de clés post-quantique à chaque connexion HTTPS.** Chaque connexion HTTPS de Vanguard
