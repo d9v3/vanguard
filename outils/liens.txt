@@ -93,6 +93,12 @@ ignorer https://github.com/libyal/libevtx/blob/main/documentation/
 # garde, jamais ouvertes.
 ignorer https://WWW.CISA.GOV/x
 ignorer https://github.com/alice/fuite
+# Celles du TLS post-quantique (0.101.0) : hôtes vrais, chemins inventés (404), ou nom qui n'existe pas exprès.
+ignorer http://objects.githubusercontent.com/x
+ignorer https://objects.githubusercontent.com/x
+ignorer https://api.github.com/x
+ignorer https://feodotracker.abuse.ch/autre
+ignorer https://rdap.notgithub.com/x
 ignorer https://raw.githubusercontent.com/alice/fuite
 ignorer https://codeload.github.com/alice/fuite
 
