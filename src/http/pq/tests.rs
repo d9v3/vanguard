@@ -1,5 +1,4 @@
 use super::*;
-use ml_kem::Encapsulate as _;
 use proptest::prelude::*;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use sha2::{Digest, Sha256};
@@ -14,10 +13,14 @@ fn hexa(texte: &str) -> Vec<u8> {
 }
 
 fn empreinte(octets: &[u8]) -> String {
-    Sha256::digest(octets).iter().map(|o| format!("{o:02x}")).collect()
+    Sha256::digest(octets).iter().fold(String::new(), |mut texte, o| {
+        use std::fmt::Write as _;
+        let _ = write!(texte, "{o:02x}");
+        texte
+    })
 }
 
-fn refusee<T>(r: Result<T, Error>) -> bool {
+fn refusee<T>(r: &Result<T, Error>) -> bool {
     matches!(r, Err(Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare)))
 }
 
@@ -51,7 +54,7 @@ fn ml_kem_768_vecteur_connu() {
     let attendu = hexa("c5a74110c158acbaf9c01deb86fa6cc10c14533feda54bec1fdd000d61f07e4e");
     assert_eq!(secret.as_slice(), attendu.as_slice());
     assert_eq!(dk.decapsulate(&chiffre).as_slice(), attendu.as_slice());
-    let mut trafique = chiffre.clone();
+    let mut trafique = chiffre;
     trafique[0] ^= 1;
     assert_eq!(
         dk.decapsulate(&trafique).as_slice(),
@@ -114,21 +117,43 @@ fn repli_sur_x25519() {
 fn longueurs_exactes() {
     let client = X25519MLKEM768.start().unwrap();
     let bonne = client.pub_key().to_vec();
-    for n in [0, 1, 32, LONGUEUR_CLE_MLKEM, PART_CLIENT - 1, PART_SERVEUR, PART_CLIENT + 1, 4096] {
+    for n in [
+        0,
+        1,
+        32,
+        LONGUEUR_CLE_MLKEM,
+        PART_CLIENT - 1,
+        PART_SERVEUR,
+        PART_CLIENT + 1,
+        4096,
+    ] {
         let mut part = bonne.clone();
         part.resize(n, 7);
-        assert!(refusee(X25519MLKEM768.start_and_complete(&part)), "part du client de {n} octets");
+        assert!(
+            refusee(&X25519MLKEM768.start_and_complete(&part)),
+            "part du client de {n} octets"
+        );
     }
     let serveur = X25519MLKEM768.start_and_complete(&bonne).unwrap();
-    for n in [0, 32, LONGUEUR_CHIFFRE_MLKEM, PART_SERVEUR - 1, PART_SERVEUR + 1, PART_CLIENT] {
+    for n in [
+        0,
+        32,
+        LONGUEUR_CHIFFRE_MLKEM,
+        PART_SERVEUR - 1,
+        PART_SERVEUR + 1,
+        PART_CLIENT,
+    ] {
         let mut part = serveur.pub_key.clone();
         part.resize(n, 7);
         let client = X25519MLKEM768.start().unwrap();
-        assert!(refusee(client.complete(&part)), "part du serveur de {n} octets");
+        assert!(refusee(&client.complete(&part)), "part du serveur de {n} octets");
     }
     for n in [0, 31, 33, PART_SERVEUR] {
         let client = X25519MLKEM768.start().unwrap();
-        assert!(refusee(client.complete_hybrid_component(&vec![9; n])), "X25519 seul de {n} octets");
+        assert!(
+            refusee(&client.complete_hybrid_component(&vec![9; n])),
+            "X25519 seul de {n} octets"
+        );
     }
 }
 
@@ -137,23 +162,40 @@ fn longueurs_exactes() {
 fn x25519_nul_refuse() {
     let dk = cle_connue();
     // u = 0 et u = 1 : le premier est refusé par ce module, le second (point d'ordre faible, secret nul) par le
-    // contrôle du secret.
+    // contrôle du secret ; ring refuse aussi ce secret nul (`refus_du_zero_sans_ring` prouve les nôtres seuls).
     let mut un = [0u8; 32];
     un[0] = 1;
     for faible in [[0u8; 32], un] {
         let mut part = dk.encapsulation_key().to_bytes().to_vec();
         part.extend_from_slice(&faible);
-        assert!(refusee(X25519MLKEM768.start_and_complete(&part)), "client {faible:?}");
+        assert!(refusee(&X25519MLKEM768.start_and_complete(&part)), "client {faible:?}");
 
         let client = X25519MLKEM768.start().unwrap();
         let serveur = X25519MLKEM768.start_and_complete(client.pub_key()).unwrap();
         let mut part = serveur.pub_key[..LONGUEUR_CHIFFRE_MLKEM].to_vec();
         part.extend_from_slice(&faible);
-        assert!(refusee(client.complete(&part)), "serveur {faible:?}");
+        assert!(refusee(&client.complete(&part)), "serveur {faible:?}");
 
         let client = X25519MLKEM768.start().unwrap();
-        assert!(refusee(client.complete_hybrid_component(&faible)), "seul {faible:?}");
+        assert!(refusee(&client.complete_hybrid_component(&faible)), "seul {faible:?}");
     }
+}
+
+/// Les deux refus du zéro, pris seuls. L'essai de bout en bout ci-dessus passe encore sans eux, car ring refuse
+/// aussi un secret nul (vu le 27 nov. 2026 en les retirant) : celui-ci prouve que les nôtres tiennent sans ring.
+#[test]
+fn refus_du_zero_sans_ring() {
+    let mut un = [0u8; 32];
+    un[0] = 1;
+    assert!(refusee(&verifier_x25519(&[0u8; 32])));
+    assert!(verifier_x25519(&un).is_ok());
+    assert!(refusee(&verifier_secret(&SharedSecret::from(&[0u8; 32][..]))));
+    assert!(verifier_secret(&SharedSecret::from(&un[..])).is_ok());
+    // Un seul octet non nul, à la fin : le cumul lit tout.
+    let mut fin = [0u8; 32];
+    fin[31] = 0x80;
+    assert!(verifier_x25519(&fin).is_ok());
+    assert!(verifier_secret(&SharedSecret::from(&fin[..])).is_ok());
 }
 
 /// Une clé ML-KEM hors de FIPS 203 §7.2 (un coefficient ≥ q = 3329) est refusée par le serveur.
@@ -164,7 +206,7 @@ fn cle_ml_kem_invalide_refusee() {
     // Les 12 premiers bits : le premier coefficient, mis à 4095.
     part[0] = 0xFF;
     part[1] |= 0x0F;
-    assert!(refusee(X25519MLKEM768.start_and_complete(&part)));
+    assert!(refusee(&X25519MLKEM768.start_and_complete(&part)));
 }
 
 /// Un chiffré trafiqué ne fait pas d'erreur (rejet implicite) mais donne un autre secret : la poignée de main
@@ -198,10 +240,7 @@ fn fournisseur_hybride_en_tete() {
     assert!(X25519MLKEM768.usable_for_version(ProtocolVersion::TLSv1_3));
     assert!(!X25519MLKEM768.usable_for_version(ProtocolVersion::TLSv1_2));
     assert_eq!(u16::from(NamedGroup::X25519MLKEM768), 0x11EC);
-    assert_eq!(
-        u16::from(NamedGroup::X25519MLKEM768),
-        crate::audit::tls_pq::GROUPE
-    );
+    assert_eq!(u16::from(NamedGroup::X25519MLKEM768), crate::audit::tls_pq::GROUPE);
 }
 
 proptest! {
@@ -211,17 +250,17 @@ proptest! {
     fn part_hostile_sans_panique(octets in proptest::collection::vec(any::<u8>(), 0..1400)) {
         let serveur = X25519MLKEM768.start_and_complete(&octets);
         if octets.len() != PART_CLIENT {
-            prop_assert!(refusee(serveur));
+            prop_assert!(refusee(&serveur));
         }
         let client = X25519MLKEM768.start().unwrap();
         let r = client.complete(&octets);
         if octets.len() != PART_SERVEUR {
-            prop_assert!(refusee(r));
+            prop_assert!(refusee(&r));
         }
         let client = X25519MLKEM768.start().unwrap();
         let r = client.complete_hybrid_component(&octets);
         if octets.len() != LONGUEUR_X25519 {
-            prop_assert!(refusee(r));
+            prop_assert!(refusee(&r));
         }
     }
 
@@ -313,11 +352,8 @@ fn poignee(client: CryptoProvider, serveur: CryptoProvider) -> Option<(NamedGrou
         .unwrap()
         .with_no_client_auth()
         .with_cert_resolver(cle_inventee());
-    let mut c = rustls::ClientConnection::new(
-        Arc::new(config_client),
-        ServerName::try_from("salon.exemple").unwrap(),
-    )
-    .unwrap();
+    let mut c =
+        rustls::ClientConnection::new(Arc::new(config_client), ServerName::try_from("salon.exemple").unwrap()).unwrap();
     let mut s = rustls::ServerConnection::new(Arc::new(config_serveur)).unwrap();
     for _ in 0..10 {
         let mut tampon = Vec::new();
@@ -391,16 +427,10 @@ fn poignee_de_main_en_memoire() {
     );
 }
 
-/// Le groupe négocié avec un vrai serveur d'Internet, certificat vérifié par le système.
-fn groupe_reel(hote: &str) -> Result<NamedGroup, String> {
-    let fournisseur = Arc::new(fournisseur());
-    let verificateur = rustls_platform_verifier::Verifier::new(fournisseur.clone()).map_err(|e| e.to_string())?;
-    let config = rustls::ClientConfig::builder_with_provider(fournisseur)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|e| e.to_string())?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verificateur))
-        .with_no_client_auth();
+/// La version et le groupe négociés avec un vrai serveur d'Internet, par la configuration même des demandes de
+/// Vanguard (`config_client`, certificat vérifié par le système). Poignée de main seulement : aucune demande HTTP.
+fn groupe_reel(hote: &str, tls12: bool) -> Result<(ProtocolVersion, NamedGroup), String> {
+    let config = config_client(tls12).map_err(|e| e.to_string())?;
     let nom = ServerName::try_from(hote.to_string()).map_err(|e| e.to_string())?;
     let mut connexion = rustls::ClientConnection::new(Arc::new(config), nom).map_err(|e| e.to_string())?;
     let adresse = std::net::ToSocketAddrs::to_socket_addrs(&(hote, 443))
@@ -415,29 +445,199 @@ fn groupe_reel(hote: &str) -> Result<NamedGroup, String> {
     while connexion.is_handshaking() {
         connexion.complete_io(&mut prise).map_err(|e| e.to_string())?;
     }
-    connexion
+    let version = connexion.protocol_version().ok_or("aucune version")?;
+    let groupe = connexion
         .negotiated_key_exchange_group()
-        .map(|g| g.name())
-        .ok_or_else(|| "aucun groupe".to_string())
+        .map(rustls::crypto::SupportedKxGroup::name)
+        .ok_or("aucun groupe")?;
+    Ok((version, groupe))
 }
 
-/// Essai réseau réel, à la main (`cargo test --locked -- --ignored poignee_reelle`) : vers le serveur d'essai
-/// post-quantique de Cloudflare, X25519MLKEM768 doit être négocié ; vers github.com (sans ML-KEM le 19 nov. 2026),
-/// le repli X25519 doit passer.
+/// Essai réseau réel, à la main (`cargo test --locked -- --ignored poignee_reelle --nocapture`), par la
+/// configuration même des demandes de Vanguard, poignée de main seulement : X25519MLKEM768 en TLS 1.3 vers les
+/// fichiers des mises à jour et vers le bord de Cloudflare du relais ; TLS 1.3 vers github.com. Puis chaque hôte de
+/// `HOTES` est mesuré (TLS 1.3 seul, et le groupe), pour fonder `TLS12_PERMIS` : imprimé seulement, un hôte tiers
+/// peut changer.
 #[test]
 #[ignore = "réseau réel : à la main"]
 fn poignee_reelle() {
     if crate::parametres::hors_ligne() {
         return crate::essais::saute("hors ligne");
     }
-    assert_eq!(
-        groupe_reel("pq.cloudflareresearch.com"),
-        Ok(NamedGroup::X25519MLKEM768)
-    );
-    let github = groupe_reel("github.com").unwrap();
+    // Les fichiers des mises à jour (GitHub) : l'hybride est négocié par la configuration même de Vanguard.
+    for hote in ["objects.githubusercontent.com", "release-assets.githubusercontent.com"] {
+        assert_eq!(
+            groupe_reel(hote, false),
+            Ok((ProtocolVersion::TLSv1_3, NamedGroup::X25519MLKEM768)),
+            "{hote}"
+        );
+    }
+    // github.com : TLS 1.3, mais X25519 seul le 27 nov. 2026 (OpenSSL 3.6.5 obtient le même groupe) ; le repli
+    // passe, et l'hybride sera pris dès que GitHub l'offrira.
+    let github = groupe_reel("github.com", false);
     assert!(
-        [NamedGroup::X25519MLKEM768, NamedGroup::X25519].contains(&github),
+        matches!(
+            github,
+            Ok((
+                ProtocolVersion::TLSv1_3,
+                NamedGroup::X25519MLKEM768 | NamedGroup::X25519
+            ))
+        ),
         "{github:?}"
     );
+    // Le relais n'est pas déployé (`envoi::RELAIS`) : workers.dev, le bord de Cloudflare qui le servirait.
+    assert_eq!(
+        groupe_reel("workers.dev", false),
+        Ok((ProtocolVersion::TLSv1_3, NamedGroup::X25519MLKEM768))
+    );
     eprintln!("github.com : {github:?}");
+    for hote in crate::http::HOTES {
+        let tls13 = groupe_reel(hote, false);
+        let repli = if tls13.is_err() {
+            format!(" ; avec TLS 1.2 : {:?}", groupe_reel(hote, true))
+        } else {
+            String::new()
+        };
+        eprintln!("{hote} : {tls13:?}{repli}");
+    }
+}
+
+/// L'auto-vérification lit le vrai ClientHello des demandes de Vanguard : X25519MLKEM768 en tête avec sa part de
+/// 1216 octets, X25519 en repli dans le même message, TLS 1.3 seul.
+#[test]
+fn vanguard_offre_l_hybride_en_tete() {
+    let offre = offre_de_vanguard().unwrap();
+    assert_eq!(
+        offre.groupes.first().copied(),
+        Some(u16::from(NamedGroup::X25519MLKEM768))
+    );
+    assert_eq!(offre.parts, [(0x11ec, PART_CLIENT), (0x001d, LONGUEUR_X25519)]);
+    assert_eq!(offre.versions, [0x0304]);
+    assert!(offre.aller_retour);
+    assert!(offre.hybride_en_tete());
+}
+
+/// Le juge de l'offre refuse chaque écart : un seul défaut suffit.
+#[test]
+fn offre_juge_chaque_ecart() {
+    let bonne = Offre {
+        groupes: vec![0x11ec, 0x001d, 0x0017],
+        parts: vec![(0x11ec, PART_CLIENT), (0x001d, LONGUEUR_X25519)],
+        versions: vec![0x0304],
+        aller_retour: true,
+    };
+    assert!(bonne.hybride_en_tete());
+    let ecarts = [
+        Offre {
+            groupes: vec![0x001d, 0x11ec],
+            ..bonne.clone()
+        },
+        Offre {
+            groupes: vec![0x11ec],
+            ..bonne.clone()
+        },
+        Offre {
+            parts: vec![(0x001d, LONGUEUR_X25519), (0x11ec, PART_CLIENT)],
+            ..bonne.clone()
+        },
+        Offre {
+            parts: vec![(0x11ec, PART_CLIENT - 1), (0x001d, LONGUEUR_X25519)],
+            ..bonne.clone()
+        },
+        Offre {
+            parts: vec![(0x11ec, PART_CLIENT)],
+            ..bonne.clone()
+        },
+        Offre {
+            versions: vec![0x0304, 0x0303],
+            ..bonne.clone()
+        },
+        Offre {
+            aller_retour: false,
+            ..bonne.clone()
+        },
+    ];
+    for ecart in ecarts {
+        assert!(!ecart.hybride_en_tete(), "{ecart:?}");
+    }
+}
+
+/// La configuration des demandes : TLS 1.3 seul par défaut ; TLS 1.2 seulement si demandé, et alors en repli.
+#[test]
+fn config_client_tls13_seul_par_defaut() {
+    let seule = config_client(false).unwrap();
+    assert_eq!(seule.alpn_protocols, [b"h2".to_vec(), b"http/1.1".to_vec()]);
+    assert_eq!(offre_de(seule).unwrap().versions, [0x0304]);
+    let repli = offre_de(config_client(true).unwrap()).unwrap();
+    assert_eq!(repli.versions, [0x0304, 0x0303]);
+    // L'hybride reste en tête même quand TLS 1.2 est permis en repli.
+    assert_eq!(repli.groupes.first().copied(), Some(0x11ec));
+}
+
+/// reqwest accepte la configuration (même version de rustls) : sinon chaque demande échouerait sans bruit.
+#[test]
+fn reqwest_prend_la_configuration() {
+    assert!(
+        reqwest::Client::builder()
+            .tls_backend_preconfigured(config_client(false).unwrap())
+            .build()
+            .is_ok()
+    );
+}
+
+proptest! {
+    /// Un message quelconque ne fait jamais paniquer la lecture du ClientHello.
+    #[test]
+    fn client_hello_hostile_sans_panique(octets in proptest::collection::vec(any::<u8>(), 0..600)) {
+        let _ = lire_client_hello(&octets);
+    }
+}
+
+/// TLS 1.2 n'est permis que vers des sites tiers de `HOTES`, jamais vers les serveurs de Vanguard (GitHub, le
+/// relais), et chaque exception dit sa raison.
+#[test]
+fn tls12_jamais_vers_nos_serveurs() {
+    let nos_serveurs = [
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "raw.githubusercontent.com",
+        "codeload.github.com",
+    ];
+    for (hote, raison) in crate::http::TLS12_PERMIS {
+        assert!(crate::http::HOTES.contains(hote), "{hote}");
+        assert!(!nos_serveurs.contains(hote), "{hote}");
+        assert!(!raison.trim().is_empty(), "{hote}");
+    }
+    for hote in nos_serveurs {
+        assert!(!crate::http::tls12_permis(Some(hote)), "{hote}");
+    }
+    assert!(!crate::http::tls12_permis(None));
+    if let Some(relais) = crate::envoi::RELAIS {
+        let hote = reqwest::Url::parse(relais)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string));
+        assert!(!crate::http::tls12_permis(hote.as_deref()), "{relais}");
+    }
+}
+
+/// Essai réseau réel, à la main (`cargo test --locked -- --ignored demandes_reelles`) : de vraies demandes par
+/// `http::envoyer`, donc par reqwest et la configuration commune. Vers chaque exception de `TLS12_PERMIS` (un site
+/// en TLS 1.2 seul, un registre en TLS 1.2 seul derrière rdap.org), et l'audit du certificat présenté.
+#[test]
+#[ignore = "réseau réel : à la main"]
+fn demandes_reelles() {
+    if crate::parametres::hors_ligne() {
+        return crate::essais::saute("hors ligne");
+    }
+    let delai = std::time::Duration::from_secs(20);
+    let liste = crate::http::envoyer(crate::http::Demande::get(
+        "https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt",
+        delai,
+    ));
+    assert_eq!(liste.map(|r| r.code), Some(200));
+    // isnic.is : rdap.org renvoie à rdap.isnic.is, qui ne parle que TLS 1.2.
+    let rdap = crate::http::envoyer(crate::http::Demande::get("https://rdap.org/domain/isnic.is", delai));
+    assert_eq!(rdap.map(|r| r.code), Some(200));
+    assert!(crate::http::certificat_presente("https://1.1.1.1/", delai).is_ok());
 }

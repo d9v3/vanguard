@@ -21,6 +21,8 @@
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 #![forbid(unsafe_code)]
 
+use std::sync::Arc;
+
 use ml_kem::array::Array;
 use ml_kem::{Decapsulate, DecapsulationKey, EncapsulationKey, KeyExport, MlKem768};
 use rustls::crypto::ring::kx_group::X25519;
@@ -53,6 +55,192 @@ pub(crate) fn fournisseur() -> CryptoProvider {
     let mut fournisseur = rustls::crypto::ring::default_provider();
     fournisseur.kx_groups.insert(0, X25519MLKEM768);
     fournisseur
+}
+
+/// Les protocoles d'application offerts, comme reqwest les offre de lui-même avec HTTP/2.
+const ALPN: [&[u8]; 2] = [b"h2", b"http/1.1"];
+
+/// La configuration TLS de chaque connexion HTTPS de Vanguard (`http::client`, `http::poster_sans_lire`) : le
+/// fournisseur ci-dessus, et les certificats vérifiés par le système, comme reqwest le fait quand on ne lui donne
+/// rien (`dangerous()` n'est que le nom de l'API qui accepte un vérificateur choisi : c'est celui du système, pas un
+/// vérificateur qui accepte tout). TLS 1.3 seul, sauf `tls12` : TLS 1.3 d'abord, TLS 1.2 en repli, seulement vers
+/// un hôte de `http::TLS12_PERMIS`. Sous TLS 1.2, l'hybride n'est pas offert (`usable_for_version`) : X25519 reste.
+pub(crate) fn config_client(tls12: bool) -> Result<rustls::ClientConfig, Error> {
+    let fournisseur = Arc::new(fournisseur());
+    let versions: &[&'static rustls::SupportedProtocolVersion] = if tls12 {
+        &[&rustls::version::TLS13, &rustls::version::TLS12]
+    } else {
+        &[&rustls::version::TLS13]
+    };
+    let verificateur = rustls_platform_verifier::Verifier::new(Arc::clone(&fournisseur))?;
+    let mut config = rustls::ClientConfig::builder_with_provider(fournisseur)
+        .with_protocol_versions(versions)?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verificateur))
+        .with_no_client_auth();
+    config.alpn_protocols = ALPN.iter().map(|p| p.to_vec()).collect();
+    Ok(config)
+}
+
+/// Ce que le TLS de Vanguard offre vraiment, lu dans le ClientHello que sa configuration écrit (`offre_de_vanguard`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Offre {
+    /// Les groupes de supported_groups, dans l'ordre offert.
+    pub groupes: Vec<u16>,
+    /// Les parts de clé de key_share : groupe et longueur.
+    pub parts: Vec<(u16, usize)>,
+    /// Les versions de supported_versions.
+    pub versions: Vec<u16>,
+    /// Un échange hybride complet, client et serveur de ce module, a donné le même secret des deux côtés.
+    pub aller_retour: bool,
+}
+
+impl Offre {
+    /// X25519MLKEM768 offert en premier, avec sa part de la bonne longueur, X25519 offert en repli dans le même
+    /// message, TLS 1.3 seul, et l'échange qui marche.
+    pub(crate) fn hybride_en_tete(&self) -> bool {
+        let hybride = u16::from(NamedGroup::X25519MLKEM768);
+        let x25519 = u16::from(NamedGroup::X25519);
+        self.groupes.first() == Some(&hybride)
+            && self.groupes.contains(&x25519)
+            && self.parts.first() == Some(&(hybride, PART_CLIENT))
+            && self.parts.contains(&(x25519, LONGUEUR_X25519))
+            && self.versions == [u16::from(ProtocolVersion::TLSv1_3)]
+            && self.aller_retour
+    }
+}
+
+/// L'auto-vérification du TLS de Vanguard (bilan post-quantique, « soi-même compris ») : la configuration de ses
+/// demandes HTTPS écrit un vrai ClientHello, en mémoire (rien ne part sur le réseau), et ce qu'il offre est relu
+/// octet par octet ; puis un échange hybride complet tourne entre les deux moitiés de ce module. `Err` : la
+/// configuration n'a pas pu être bâtie, ou le message ne se lit pas.
+pub(crate) fn offre_de_vanguard() -> Result<Offre, String> {
+    let mut offre = offre_de(config_client(false).map_err(|e| e.to_string())?)?;
+    offre.aller_retour = aller_retour().is_ok();
+    Ok(offre)
+}
+
+/// Ce que `config` offre dans son premier message, écrit en mémoire.
+fn offre_de(config: rustls::ClientConfig) -> Result<Offre, String> {
+    // Un nom réservé (RFC 6761) : la connexion n'est jamais ouverte, seul le premier message est écrit.
+    let nom = rustls::pki_types::ServerName::try_from("vanguard.invalid").map_err(|e| e.to_string())?;
+    let mut connexion = rustls::ClientConnection::new(Arc::new(config), nom).map_err(|e| e.to_string())?;
+    let mut message = Vec::new();
+    while connexion.wants_write() {
+        connexion.write_tls(&mut message).map_err(|e| e.to_string())?;
+    }
+    lire_client_hello(&message).ok_or_else(|| "ClientHello illisible".to_string())
+}
+
+/// Un échange X25519MLKEM768 complet entre le client et le serveur de ce module : même secret de 64 octets des
+/// deux côtés.
+fn aller_retour() -> Result<(), Error> {
+    let client = X25519MLKEM768.start()?;
+    let serveur = X25519MLKEM768.start_and_complete(client.pub_key())?;
+    let secret = client.complete(&serveur.pub_key)?;
+    let attendu = LONGUEUR_SECRET.saturating_mul(2);
+    if secret.secret_bytes().len() == attendu && secret.secret_bytes() == serveur.secret.secret_bytes() {
+        Ok(())
+    } else {
+        Err(Error::General("X25519MLKEM768 : secrets différents".into()))
+    }
+}
+
+/// `n` octets lus à partir de `*i`, sans jamais déborder.
+fn prendre<'a>(o: &'a [u8], i: &mut usize, n: usize) -> Option<&'a [u8]> {
+    let fin = i.checked_add(n)?;
+    let morceau = o.get(*i..fin)?;
+    *i = fin;
+    Some(morceau)
+}
+
+fn u16_lu(o: &[u8], i: &mut usize) -> Option<u16> {
+    let &[a, b] = prendre(o, i, 2)? else { return None };
+    Some(u16::from_be_bytes([a, b]))
+}
+
+/// Une liste de `u16` précédée de sa longueur en octets (sur `entete` octets).
+fn liste_u16(contenu: &[u8], entete: usize) -> Option<Vec<u16>> {
+    let mut pos = 0;
+    let longueur = match prendre(contenu, &mut pos, entete)? {
+        [court] => usize::from(*court),
+        [haut, bas] => usize::from(u16::from_be_bytes([*haut, *bas])),
+        _ => return None,
+    };
+    let liste = prendre(contenu, &mut pos, longueur)?;
+    let (paires, reste) = liste.as_chunks::<2>();
+    if pos != contenu.len() || !reste.is_empty() {
+        return None;
+    }
+    Some(paires.iter().map(|p| u16::from_be_bytes(*p)).collect())
+}
+
+/// Le premier ClientHello écrit par rustls (un seul enregistrement TLS) : supported_groups, key_share et
+/// supported_versions. `None` : autre chose, ou une longueur qui ne tombe pas juste.
+fn lire_client_hello(message: &[u8]) -> Option<Offre> {
+    let mut pos = 0;
+    let &[0x16, 0x03, _] = prendre(message, &mut pos, 3)? else {
+        return None;
+    };
+    let longueur = usize::from(u16_lu(message, &mut pos)?);
+    let enregistrement = prendre(message, &mut pos, longueur)?;
+    let mut pos = 0;
+    // Type 1 (ClientHello), puis sa longueur sur 3 octets.
+    let &[1, haut, milieu, bas] = prendre(enregistrement, &mut pos, 4)? else {
+        return None;
+    };
+    let longueur = usize::try_from(u32::from_be_bytes([0, haut, milieu, bas])).ok()?;
+    let corps = prendre(enregistrement, &mut pos, longueur)?;
+    let mut pos = 0;
+    // Version héritée (2 octets) et aléa du client (32).
+    prendre(corps, &mut pos, 34)?;
+    let &[session] = prendre(corps, &mut pos, 1)? else {
+        return None;
+    };
+    prendre(corps, &mut pos, usize::from(session))?;
+    let suites = usize::from(u16_lu(corps, &mut pos)?);
+    prendre(corps, &mut pos, suites)?;
+    let &[compression] = prendre(corps, &mut pos, 1)? else {
+        return None;
+    };
+    prendre(corps, &mut pos, usize::from(compression))?;
+    let total = usize::from(u16_lu(corps, &mut pos)?);
+    let extensions = prendre(corps, &mut pos, total)?;
+    let mut offre = Offre {
+        groupes: Vec::new(),
+        parts: Vec::new(),
+        versions: Vec::new(),
+        aller_retour: false,
+    };
+    let mut pos = 0;
+    while pos < extensions.len() {
+        let genre = u16_lu(extensions, &mut pos)?;
+        let taille = usize::from(u16_lu(extensions, &mut pos)?);
+        let contenu = prendre(extensions, &mut pos, taille)?;
+        match genre {
+            10 => offre.groupes = liste_u16(contenu, 2)?,
+            43 => offre.versions = liste_u16(contenu, 1)?,
+            51 => offre.parts = parts_de_cle(contenu)?,
+            _ => {}
+        }
+    }
+    Some(offre)
+}
+
+/// Les parts de l'extension key_share : (groupe, longueur de la part), dans l'ordre offert.
+fn parts_de_cle(contenu: &[u8]) -> Option<Vec<(u16, usize)>> {
+    let mut pos = 0;
+    let taille = usize::from(u16_lu(contenu, &mut pos)?);
+    let entrees = prendre(contenu, &mut pos, taille)?;
+    let mut parts = Vec::new();
+    let mut pos = 0;
+    while pos < entrees.len() {
+        let groupe = u16_lu(entrees, &mut pos)?;
+        let longueur = usize::from(u16_lu(entrees, &mut pos)?);
+        prendre(entrees, &mut pos, longueur)?;
+        parts.push((groupe, longueur));
+    }
+    Some(parts)
 }
 
 /// Le refus d'une part reçue : rustls coupe la poignée de main avec l'alerte qui convient.
@@ -116,7 +304,9 @@ impl SupportedKxGroup for Hybride {
         part.extend_from_slice(&decapsulation.encapsulation_key().to_bytes());
         part.extend_from_slice(classique.pub_key());
         if part.len() != PART_CLIENT {
-            return Err(Error::General("X25519MLKEM768 : part du client de mauvaise longueur".into()));
+            return Err(Error::General(
+                "X25519MLKEM768 : part du client de mauvaise longueur".into(),
+            ));
         }
         Ok(Box::new(EnCours {
             classique,
@@ -148,7 +338,9 @@ impl SupportedKxGroup for Hybride {
         pub_key.extend_from_slice(&chiffre);
         pub_key.extend_from_slice(&classique.pub_key);
         if pub_key.len() != PART_SERVEUR {
-            return Err(Error::General("X25519MLKEM768 : part du serveur de mauvaise longueur".into()));
+            return Err(Error::General(
+                "X25519MLKEM768 : part du serveur de mauvaise longueur".into(),
+            ));
         }
         Ok(CompletedKeyExchange {
             group: NamedGroup::X25519MLKEM768,

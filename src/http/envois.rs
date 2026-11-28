@@ -607,7 +607,14 @@ fn prises_reseau_en_liste_fermee() {
     let sources = sources();
     let avec_prise: BTreeSet<&str> = sources
         .iter()
-        .filter(|(fichier, code)| fichier != "http.rs" && MARQUES_DE_PRISE.iter().any(|m| code.contains(m)))
+        // http/pq.rs a seulement droit à « rustls:: », sans prise : il bâtit la configuration TLS que seul http.rs
+        // emploie, et n'écrit son ClientHello d'auto-vérification qu'en mémoire. Toute autre marque y compte.
+        .filter(|(fichier, code)| {
+            fichier != "http.rs"
+                && MARQUES_DE_PRISE
+                    .iter()
+                    .any(|m| code.contains(m) && !(fichier == "http/pq.rs" && *m == "rustls::"))
+        })
         .map(|(fichier, _)| fichier.as_str())
         .collect();
     let listes: BTreeSet<&str> = PRISES.iter().map(|(f, _, _)| *f).collect();

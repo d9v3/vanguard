@@ -180,31 +180,67 @@ fn a_part<T: Send + 'static>(travail: impl Future<Output = T> + Send + 'static) 
     .flatten()
 }
 
-/// Le chiffrement de TLS : ring, installé une fois pour tout le programme (reqwest est pris sans fournisseur).
+/// Le chiffrement de TLS : celui de `pq` (ring et X25519MLKEM768 en tête), installé une fois pour tout le programme
+/// comme fournisseur par défaut de rustls. Chaque client le reçoit déjà par `pq::config_client` ; l'installer aussi
+/// par défaut garantit qu'aucun chemin de rustls (reqwest est pris sans fournisseur) ne parte sans lui.
 fn fournisseur() {
     static FAIT: std::sync::Once = std::sync::Once::new();
     FAIT.call_once(|| {
         // Déjà installé (par un autre appel) : rien à faire, l'erreur le dit seulement.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = pq::fournisseur().install_default();
     });
+}
+
+/// Les seules demandes où TLS 1.2 reste permis, en repli derrière TLS 1.3 : des sites tiers qui ne parlent que lui,
+/// mesurés le 27 nov. 2026 (essai `http::pq::tests::poignee_reelle`). Partout ailleurs, et toujours vers les
+/// serveurs de Vanguard (GitHub, le relais), TLS 1.3 seul. Sous TLS 1.2, l'échange de clés reste classique
+/// (X25519) : pas de protection post-quantique pour ces demandes-là. Un serveur qui parle TLS 1.3 ne peut pas être
+/// ramené à TLS 1.2 par quelqu'un sur le chemin : TLS 1.3 le détecte (RFC 8446 §4.1.3) et rustls coupe.
+pub(crate) const TLS12_PERMIS: &[(&str, &str)] = &[
+    (
+        "feodotracker.abuse.ch",
+        "liste publique des serveurs de commande de logiciels malveillants (abuse.ch) : TLS 1.2 seul, rien de secret \
+         n'y part",
+    ),
+    (
+        RDAP,
+        "âge d'un domaine : rdap.org renvoie au registre de l'extension, et 8 registres sur 377 ne parlent que TLS 1.2 \
+         (.is, .ua, .nyc, .amsterdam, .dubai…) ; ce qui part est le nom de domaine, déjà public",
+    ),
+];
+
+/// TLS 1.2 est-il permis, en repli, pour une demande qui part vers `hote` ?
+fn tls12_permis(hote: Option<&str>) -> bool {
+    TLS12_PERMIS.iter().any(|(h, _)| Some(*h) == hote)
 }
 
 /// Une redirection ne quitte jamais HTTPS : sinon quelqu'un sur le chemin pourrait répondre à la place du service (le
 /// registre d'un domaine, une liste d'abuse.ch). Dix au plus. Avec `meme_hote`, jamais vers un autre hôte : reqwest n'y
 /// retire que les en-têtes d'authentification qu'il connaît, une clé d'API (« Auth-Key », « hibp-api-key ») suivrait.
-fn client(delai: Duration, meme_hote: bool, certificat: bool) -> Option<reqwest::Client> {
+/// Avec `tls12` (une demande de `TLS12_PERMIS`), TLS 1.2 est permis en repli pour toute la chaîne : une redirection
+/// ne mène alors qu'à un autre hôte de `TLS12_PERMIS` ou au registre de rdap.org, pour que l'exception ne suive pas
+/// la demande ailleurs.
+fn client(delai: Duration, meme_hote: bool, certificat: bool, tls12: bool) -> Option<reqwest::Client> {
     fournisseur();
     let redirections = reqwest::redirect::Policy::custom(move |essai| {
         let depart = essai.previous().first().and_then(|u| u.host_str());
         let autre_hote = depart != essai.url().host_str();
-        let hors_liste = !permise(essai.url()) && !vers_un_registre(depart, essai.previous().len(), essai.url());
-        if essai.previous().len() >= 10 || essai.url().scheme() != "https" || hors_liste || (meme_hote && autre_hote) {
+        let registre = vers_un_registre(depart, essai.previous().len(), essai.url());
+        let hors_liste = !permise(essai.url()) && !registre;
+        let hors_exception = tls12 && autre_hote && !registre && !tls12_permis(essai.url().host_str());
+        if essai.previous().len() >= 10
+            || essai.url().scheme() != "https"
+            || hors_liste
+            || hors_exception
+            || (meme_hote && autre_hote)
+        {
             essai.stop()
         } else {
             essai.follow()
         }
     });
     reqwest::Client::builder()
+        .tls_backend_preconfigured(pq::config_client(tls12).ok()?)
         .user_agent(AGENT)
         .redirect(redirections)
         .connect_timeout(delai.min(Duration::from_secs(15)))
@@ -234,7 +270,8 @@ pub(crate) fn envoyer(demande: Demande) -> Option<Reponse> {
         // Un en-tête peut porter un secret (une clé d'API), que reqwest garderait sur un autre hôte ; « Accept » n'en
         // porte jamais, et rdap.org doit pouvoir renvoyer au registre une demande qui le porte.
         let secret = entetes.iter().any(|(n, _)| !n.eq_ignore_ascii_case("accept"));
-        let client = client(delai, meme_hote || secret, false)?;
+        let tls12 = tls12_permis(adresse.host_str());
+        let client = client(delai, meme_hote || secret, false, tls12)?;
         let mut requete = match corps {
             Some(corps) => client.post(adresse).body(corps),
             None => client.get(adresse),
@@ -272,7 +309,9 @@ pub(crate) fn poster_sans_lire(adresse: &str, corps: Vec<u8>, connexion: Duratio
     let adresse = lire_permise(adresse)?;
     a_part(async move {
         fournisseur();
+        // Vers le relais de Vanguard : TLS 1.3 seul, jamais d'exception.
         let client = reqwest::Client::builder()
+            .tls_backend_preconfigured(pq::config_client(false).ok()?)
             .user_agent(AGENT)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(connexion.min(delai))
@@ -356,7 +395,10 @@ pub(crate) fn certificat_presente(adresse: &str, delai: Duration) -> Result<Pres
         return Err(Refus::Reseau);
     };
     a_part(async move {
-        let client = client(delai, true, true)?;
+        // TLS 1.2 permis en repli : l'audit doit voir le certificat de ce qui répond, même d'un logiciel qui
+        // intercepte le HTTPS sans parler TLS 1.3 (sinon l'interception passerait pour « pas de réponse »). Rien de
+        // secret ne part : une demande sans en-tête ni corps, dont le corps de la réponse n'est pas lu.
+        let client = client(delai, true, true, true)?;
         let reponse = match client.get(adresse).send().await {
             Ok(r) => r,
             Err(e) => return Some(Err(cause_certificat(&e).map_or(Refus::Reseau, Refus::Certificat))),
@@ -392,7 +434,11 @@ pub(crate) fn recevoir_en_comptant(adresse: &str, fin: Instant, octets: &AtomicU
                 .build()
                 .ok()?;
             let resultat = moteur.block_on(async {
-                let mut reponse = client(reste, false, false)?.get(adresse.clone()).send().await.ok()?;
+                let mut reponse = client(reste, false, false, false)?
+                    .get(adresse.clone())
+                    .send()
+                    .await
+                    .ok()?;
                 let mut recus = 0u64;
                 while Instant::now() < fin && !arret.load(Ordering::Relaxed) {
                     let Ok(Some(morceau)) = reponse.chunk().await else {
@@ -412,6 +458,9 @@ pub(crate) fn recevoir_en_comptant(adresse: &str, fin: Instant, octets: &AtomicU
         .unwrap_or(false)
     })
 }
+
+mod pq;
+pub(crate) use pq::{Offre, offre_de_vanguard};
 
 #[allow(
     clippy::arithmetic_side_effects,
