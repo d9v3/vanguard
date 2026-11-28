@@ -199,6 +199,26 @@ fn lire_server_hello(o: &[u8]) -> Option<ReponsePq> {
 pub fn sonder(adresse: SocketAddr, hote: Option<&str>, delai: Duration) -> Result<ReponsePq, Echec> {
     const OU: &str = "audit/tls-pq";
     let muet = || Echec::new(OU, Raison::Delai);
+    // Coupée juste après la sonde, sans un octet de réponse : un diagnostic seulement (aucune conclusion, et rien ne
+    // réessaie avec un message plus petit, ce qui serait une baisse qu'un intermédiaire pourrait provoquer).
+    let coupee = || {
+        Echec::echoue(
+            OU,
+            crate::trf!(
+                "connexion coupée sans réponse après un premier message de {} octets, la taille d'un message de connexion post-quantique : un intermédiaire du réseau qui coupe les grands messages ferait cela",
+                "connection cut without an answer after a first message of {} bytes, the size of a post-quantum connection message: a network middlebox that cuts large messages would do this",
+                TAILLE_SONDE
+            ),
+        )
+    };
+    let coupure = |e: &std::io::Error| {
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::BrokenPipe
+        )
+    };
     // Un délai qui ferait sortir l'instant limite des bornes d'Instant : aucune réponse ne l'attendra.
     let fin = Instant::now().checked_add(delai).ok_or_else(muet)?;
     let mut flux = TcpStream::connect_timeout(&adresse, delai).map_err(|e| {
@@ -211,7 +231,8 @@ pub fn sonder(adresse: SocketAddr, hote: Option<&str>, delai: Duration) -> Resul
         )
     })?;
     flux.set_write_timeout(Some(delai)).map_err(|e| Echec::io(OU, &e))?;
-    flux.write_all(&client_hello(hote)).map_err(|e| Echec::io(OU, &e))?;
+    flux.write_all(&client_hello(hote))
+        .map_err(|e| if coupure(&e) { coupee() } else { Echec::io(OU, &e) })?;
     let mut recu = Vec::new();
     let mut tampon = [0u8; 2048];
     loop {
@@ -224,7 +245,10 @@ pub fn sonder(adresse: SocketAddr, hote: Option<&str>, delai: Duration) -> Resul
         }
         flux.set_read_timeout(Some(reste)).map_err(|e| Echec::io(OU, &e))?;
         match flux.read(&mut tampon) {
-            // Fermé sans rien dire : un intermédiaire qui coupe ce qu'il ne comprend pas, sans conclusion possible.
+            Ok(0) if recu.is_empty() => return Err(coupee()),
+            Err(e) if recu.is_empty() && coupure(&e) => return Err(coupee()),
+            // Fermé au milieu d'une réponse : un intermédiaire qui coupe ce qu'il ne comprend pas, sans conclusion
+            // possible.
             Ok(0) => {
                 return Err(Echec::echoue(
                     OU,
@@ -410,5 +434,22 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Un intermédiaire qui lit la sonde puis coupe sans répondre : la cause probable est dite (les grands messages
+    /// coupés), jamais un délai ni une conclusion.
+    #[test]
+    fn sonde_coupee_dite() {
+        let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let adresse = ecoute.local_addr().unwrap();
+        let fil = std::thread::spawn(move || {
+            let (mut prise, _) = ecoute.accept().unwrap();
+            let mut lu = vec![0u8; TAILLE_SONDE];
+            let _ = std::io::Read::read_exact(&mut prise, &mut lu);
+        });
+        let e = sonder(adresse, None, Duration::from_secs(5)).unwrap_err();
+        fil.join().unwrap();
+        assert!(e.to_string().contains("grands messages"), "{e}");
+        assert!(e.to_string().contains("1600 octets"), "{e}");
     }
 }
