@@ -617,6 +617,16 @@ criteria = "safe-to-deploy"
 version = "0.3.106"
 criteria = "safe-to-deploy"
 
+[[exemptions.keccak]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+notes = "Amenée par sha3 et shake (permutation Keccak), RustCrypto/sponges ; unsafe seulement dans la voie aarch64 (instructions SHA3), absente des cibles x86_64 de Vanguard ; sans E/S ; aucune relecture publiée chez Mozilla, Google, Bytecode Alliance, ISRG ou Zcash (imports) pour 0.2 (seule la 0.1 l'est)."
+
+[[exemptions.kem]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+notes = "Amenée par ml-kem 0.3.4 : traits seulement (RustCrypto/traits), forbid(unsafe_code), sans E/S ; aucune relecture publiée chez Mozilla, Google, Bytecode Alliance, ISRG ou Zcash (imports)."
+
 [[exemptions.kqueue]]
 version = "1.2.1"
 criteria = "safe-to-deploy"
@@ -708,6 +718,16 @@ criteria = "safe-to-deploy"
 [[exemptions.mio]]
 version = "1.2.4"
 criteria = "safe-to-deploy"
+
+[[exemptions.ml-kem]]
+version = "0.3.4"
+criteria = "safe-to-deploy"
+notes = "Moitié post-quantique du TLS (src/http/pq.rs), RustCrypto/KEMs, épinglée (outils/versions-gardees.toml) ; sans unsafe ni E/S ; API relue (from_seed, EncapsulationKey::new avec le contrôle du module de FIPS 203 §7.2, décapsulation à rejet implicite, effacement par zeroize) et vecteurs comparés à OpenSSL 3.6.5 ; code non relu ligne à ligne ; aucune relecture publiée chez Mozilla, Google, Bytecode Alliance, ISRG ou Zcash (imports)."
+
+[[exemptions.module-lattice]]
+version = "0.2.4"
+criteria = "safe-to-deploy"
+notes = "Amenée par ml-kem 0.3.4 (même dépôt RustCrypto/KEMs, même jour) : arithmétique des réseaux euclidiens ; sans unsafe ni E/S ; non relue ligne à ligne ; aucune relecture publiée chez Mozilla, Google, Bytecode Alliance, ISRG ou Zcash (imports)."
 
 [[exemptions.munge]]
 version = "0.4.7"
@@ -1042,6 +1062,16 @@ criteria = "safe-to-deploy"
 version = "0.11.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.sha3]]
+version = "0.12.0"
+criteria = "safe-to-deploy"
+notes = "Amenée par ml-kem 0.3.4 (SHA3 de FIPS 203), RustCrypto/hashes comme sha2 déjà exemptée ; forbid(unsafe_code), sans E/S ; aucune relecture publiée chez Mozilla, Google, Bytecode Alliance, ISRG ou Zcash (imports) pour 0.12 (seule la 0.10 l'est)."
+
+[[exemptions.shake]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "Amenée par ml-kem 0.3.4 (SHAKE de FIPS 203), RustCrypto/XOFs ; forbid(unsafe_code), sans E/S ; aucune relecture publiée chez Mozilla, Google, Bytecode Alliance, ISRG ou Zcash (imports)."
+
 [[exemptions.signal-hook]]
 version = "0.3.18"
 criteria = "safe-to-deploy"
@@ -1089,6 +1119,11 @@ criteria = "safe-to-run"
 [[exemptions.spki]]
 version = "0.8.1"
 criteria = "safe-to-run"
+
+[[exemptions.sponge-cursor]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "Amenée par sha3 et shake, RustCrypto/utils ; 5 unsafe relus : vues [u64; N] vers [u8; RATE] bornées par des assertions const, et unreachable_unchecked sur pos < RATE, invariant tenu par new() et set_pos() (assert) ; sans E/S ; aucune relecture publiée chez Mozilla, Google, Bytecode Alliance, ISRG ou Zcash (imports)."
 
 [[exemptions.stable_deref_trait]]
 version = "1.2.1"

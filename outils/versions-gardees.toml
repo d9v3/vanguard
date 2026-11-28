@@ -51,3 +51,9 @@ nom = "unicode-general-category"
 version = "1.1.0"
 comme = "fenetre/Cargo.lock"
 raison = "oracle de fenetre_donnees, la version de la fenêtre"
+
+[[gardee]]
+manifeste = "Cargo.toml"
+nom = "ml-kem"
+version = "0.3.4"
+raison = "moitié post-quantique du TLS (src/http/pq.rs) : une crate de chiffrement neuve ne monte qu'après relecture"

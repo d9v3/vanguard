@@ -4022,6 +4022,7 @@ dependencies = [
  "reqwest",
  "rpassword",
  "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "sha1",
@@ -4032,6 +4033,7 @@ dependencies = [
  "winreg",
  "winresource",
  "yara-x",
+ "zeroize",
 ]
 
 [[package]]

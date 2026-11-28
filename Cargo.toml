@@ -25,10 +25,18 @@ quick-xml = { version = "0.42.0", features = ["serialize"] }
 # Vanguard.
 reqwest = { version = "0.13.5", default-features = false, features = ["http2", "system-proxy", "rustls-no-provider"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# Le vérificateur de certificats du système, celui que reqwest prend de lui-même : Vanguard lui donne sa propre
+# configuration TLS (src/http/pq.rs), il faut donc le nommer. Déjà dans l'arbre (par reqwest), même version.
+rustls-platform-verifier = "0.7.1"
 # ML-KEM-768 (FIPS 203) de RustCrypto, en Rust pur : la moitié post-quantique du groupe hybride X25519MLKEM768 de
 # TLS (src/http/pq.rs), que ring n'a pas. Épinglée au numéro exact (une crate de chiffrement neuve ne monte pas
-# seule) ; « zeroize » efface les clés secrètes à leur libération. Sans « alloc » : rien à allouer.
-ml-kem = { version = "=0.3.4", default-features = false, features = ["zeroize"] }
+# seule) ; « zeroize » efface les clés secrètes à leur libération ; « hazmat » documente l'encapsulation sur un aléa
+# fourni (FIPS 203 ML-KEM.Encaps_internal), prise pour tirer cet aléa du système sans passer par rand_core. Sans
+# « alloc » : rien à allouer.
+ml-kem = { version = "=0.3.4", default-features = false, features = ["hazmat", "zeroize"] }
+# Efface les secrets du groupe hybride (aléa, secret ML-KEM) à leur libération : déjà amenée par ml-kem, ed25519-dalek
+# et chacha20poly1305, prise ici pour `Zeroizing`.
+zeroize = { version = "1.9.1", default-features = false }
 notify = { version = "8.2.0", default-features = false }
 rpassword = "7.5.4"
 serde = { version = "1.0.229", features = ["derive"] }
