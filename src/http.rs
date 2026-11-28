@@ -68,10 +68,28 @@ fn vers_un_registre(depart: Option<&str>, sauts: usize, adresse: &reqwest::Url) 
         && adresse.port().is_none()
         && adresse.username().is_empty()
         && adresse.password().is_none()
-        // Un nom de registre, jamais une adresse IP (écrite entre crochets en IPv6), ni un hôte de la liste.
-        && adresse
-            .host_str()
-            .is_some_and(|h| !h.starts_with('[') && h.parse::<std::net::IpAddr>().is_err() && !HOTES.contains(&h))
+        // Un nom de registre, jamais une adresse IP (écrite entre crochets en IPv6), ni un hôte de la liste, ni aucun
+        // hôte de nos domaines : ce saut garde TLS 1.2 en repli, qui ne doit jamais mener à nos serveurs.
+        && adresse.host_str().is_some_and(|h| {
+            !h.starts_with('[') && h.parse::<std::net::IpAddr>().is_err() && !HOTES.contains(&h) && !de_nos_domaines(h)
+        })
+}
+
+/// Les domaines de nos serveurs (publication, mises à jour) ; celui du relais s'y ajoute quand il sera posé.
+const NOS_DOMAINES: [&str; 2] = ["github.com", "githubusercontent.com"];
+
+/// Vrai pour un hôte égal à l'un de nos domaines ou placé sous lui (« api.github.com »), points finaux retirés : le
+/// DNS lit « github.com. » comme « github.com », la comparaison doit faire de même.
+fn de_nos_domaines(hote: &str) -> bool {
+    let hote = hote.trim_end_matches('.').to_ascii_lowercase();
+    let relais = crate::envoi::RELAIS
+        .and_then(|r| reqwest::Url::parse(r).ok())
+        .and_then(|u| u.host_str().map(str::to_string));
+    NOS_DOMAINES
+        .iter()
+        .copied()
+        .chain(relais.as_deref())
+        .any(|d| hote == d || hote.strip_suffix(d).is_some_and(|tete| tete.ends_with('.')))
 }
 
 /// Les hôtes de `HOTES` qui servent les fichiers de n'importe qui (GitHub) : seuls les dépôts lus par Vanguard y sont

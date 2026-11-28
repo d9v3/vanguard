@@ -727,6 +727,15 @@ fn garde_de_http() {
         1,
         &url("https://rdap.verisign.com/com/v1/domain/x.com")
     ));
+    // Un nom qui finit comme l'un de nos domaines sans en être un sous-domaine reste un registre possible.
+    assert!(super::vers_un_registre(
+        Some("rdap.org"),
+        1,
+        &url("https://rdap.notgithub.com/x")
+    ));
+    // Le nom d'hôte est déjà en minuscules dans une adresse lue ; la comparaison ne compte pas dessus.
+    assert!(super::de_nos_domaines("API.GitHub.COM."));
+    assert!(!super::de_nos_domaines("githubusercontent.com.exemple.org"));
     for (depart, sauts, refusee) in [
         (Some("github.com"), 1, "https://rdap.verisign.com/"),
         (Some("rdap.org"), 2, "https://rdap.verisign.com/"),
@@ -741,6 +750,12 @@ fn garde_de_http() {
             "https://github.com/d9v3/vanguard-update/releases/download/v1/x",
         ),
         (Some("rdap.org"), 1, "https://objects.githubusercontent.com/x"),
+        // Nos domaines entiers, points finaux compris, et tout hôte placé sous eux.
+        (Some("rdap.org"), 1, "https://github.com./x"),
+        (Some("rdap.org"), 1, "https://GitHub.com../x"),
+        (Some("rdap.org"), 1, "https://api.github.com/x"),
+        (Some("rdap.org"), 1, "https://x.githubusercontent.com/x"),
+        (Some("rdap.org"), 1, "https://x.githubusercontent.com./x"),
     ] {
         assert!(
             !super::vers_un_registre(depart, sauts, &url(refusee)),
