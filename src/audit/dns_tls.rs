@@ -74,7 +74,7 @@ fn etiquette_au_hasard() -> String {
 /// La question de DDR (RFC 9462) : le résolveur annonce-t-il du DNS chiffré ?
 const NOM_DDR: &str = "_dns.resolver.arpa";
 /// Site de référence pour le certificat présenté (une page de diagnostic sans contenu personnel).
-const SITE_TLS: &str = "https://1.1.1.1/cdn-cgi/trace";
+pub(crate) const SITE_TLS: &str = "https://1.1.1.1/cdn-cgi/trace";
 const DELAI_TLS: Duration = Duration::from_secs(12);
 /// Le site de référence pour la sonde post-quantique : le même que ci-dessus (Cloudflare accepte X25519MLKEM768).
 /// Un second site, d'un autre opérateur, départagerait le site et le chemin ; il serait contacté en plus : pas sans

@@ -731,7 +731,18 @@ fn tls12_jamais_vers_nos_serveurs() {
             .ok()
             .and_then(|u| u.host_str().map(str::to_string));
         assert!(!crate::http::tls12_permis(hote.as_deref()), "{relais}");
+        assert!(!crate::http::tls12_pour_le_certificat(hote.as_deref()), "{relais}");
     }
+    // La lecture du certificat (`certificat_presente`) : TLS 1.2 vers l'hôte de l'audit seulement, celui que l'audit
+    // demande vraiment, jamais vers un autre hôte de la liste.
+    assert!(!nos_serveurs.contains(&crate::http::AUDIT_TLS12));
+    let audit = reqwest::Url::parse(crate::audit::dns_tls::SITE_TLS).unwrap();
+    assert_eq!(audit.host_str(), Some(crate::http::AUDIT_TLS12));
+    assert!(crate::http::tls12_pour_le_certificat(audit.host_str()));
+    for hote in crate::http::HOTES.iter().filter(|h| **h != crate::http::AUDIT_TLS12) {
+        assert!(!crate::http::tls12_pour_le_certificat(Some(hote)), "{hote}");
+    }
+    assert!(!crate::http::tls12_pour_le_certificat(None));
 }
 
 /// Essai réseau réel, à la main (`cargo test --locked -- --ignored demandes_reelles`) : de vraies demandes par

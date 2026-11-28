@@ -735,10 +735,23 @@ fn garde_de_http() {
         (Some("rdap.org"), 1, "https://alice:@rdap.verisign.com/"),
         (Some("rdap.org"), 1, "https://203.0.113.7/"),
         (Some("rdap.org"), 1, "https://[2001:db8::1]/"),
+        (
+            Some("rdap.org"),
+            1,
+            "https://github.com/d9v3/vanguard-update/releases/download/v1/x",
+        ),
+        (Some("rdap.org"), 1, "https://objects.githubusercontent.com/x"),
     ] {
         assert!(
             !super::vers_un_registre(depart, sauts, &url(refusee)),
             "{depart:?} {sauts} {refusee}"
+        );
+    }
+    // Un registre n'est jamais un hôte de la liste : ce saut garde TLS 1.2 en repli.
+    for hote in super::HOTES {
+        assert!(
+            !super::vers_un_registre(Some("rdap.org"), 1, &url(&format!("https://{hote}/x"))),
+            "{hote}"
         );
     }
     assert!(
@@ -773,4 +786,84 @@ fn redirections_hors_liste_arretees() {
     }
     // Le témoin n'a jamais été joint : sa connexion attend encore.
     assert!(!attente.is_finished());
+}
+
+/// La décision de redirection de `http::client`, cas par cas : l'exception TLS 1.2 ne suit pas la demande vers un
+/// autre hôte, sauf le registre de rdap.org, qui n'est jamais un hôte de `HOTES`.
+#[test]
+fn redirections_jugees_cas_par_cas() {
+    let url = |a: &str| reqwest::Url::parse(a).unwrap();
+    let mise_a_jour = "https://github.com/d9v3/vanguard-update/releases/download/v1/derniere.txt";
+    // (départ, adresses déjà vues, vers, tls12, meme_hote, refusée)
+    for (depart, vues, vers, tls12, meme_hote, refusee) in [
+        // TLS 1.2 permis : jamais vers un autre hôte hors de l'exception, même permis.
+        (Some("feodotracker.abuse.ch"), 1, mise_a_jour, true, false, true),
+        (
+            Some("feodotracker.abuse.ch"),
+            1,
+            "https://feodotracker.abuse.ch/autre",
+            true,
+            false,
+            false,
+        ),
+        // rdap.org : son registre, oui ; un hôte de `HOTES`, jamais.
+        (
+            Some("rdap.org"),
+            1,
+            "https://rdap.verisign.com/com/v1/domain/x.com",
+            true,
+            false,
+            false,
+        ),
+        (Some("rdap.org"), 1, mise_a_jour, true, false, true),
+        (
+            Some("rdap.org"),
+            1,
+            "https://objects.githubusercontent.com/x",
+            true,
+            false,
+            true,
+        ),
+        (Some("rdap.org"), 2, "https://rdap.verisign.com/", true, false, true),
+        // Sans exception : la liste fermée, HTTPS seulement, dix sauts au plus, et `meme_hote`.
+        (
+            Some("github.com"),
+            1,
+            "https://objects.githubusercontent.com/x",
+            false,
+            false,
+            false,
+        ),
+        (
+            Some("github.com"),
+            1,
+            "https://objects.githubusercontent.com/x",
+            false,
+            true,
+            true,
+        ),
+        (Some("github.com"), 1, "https://exemple.org/", false, false, true),
+        (
+            Some("github.com"),
+            1,
+            "http://objects.githubusercontent.com/x",
+            false,
+            false,
+            true,
+        ),
+        (
+            Some("github.com"),
+            10,
+            "https://objects.githubusercontent.com/x",
+            false,
+            false,
+            true,
+        ),
+    ] {
+        assert_eq!(
+            super::redirection_refusee(depart, vues, &url(vers), tls12, meme_hote),
+            refusee,
+            "{depart:?} {vues} {vers} tls12={tls12} meme_hote={meme_hote}"
+        );
+    }
 }

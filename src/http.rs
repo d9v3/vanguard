@@ -58,7 +58,9 @@ pub(crate) const HOTES: &[&str] = &[
 /// à rdap.org.
 const RDAP: &str = "rdap.org";
 
-/// Le saut de rdap.org vers un registre : le premier, en HTTPS, sur le port habituel, sans nom de compte.
+/// Le saut de rdap.org vers un registre : le premier, en HTTPS, sur le port habituel, sans nom de compte, et jamais
+/// vers un hôte de `HOTES` : un registre n'est pas un serveur de Vanguard, et ce saut garde TLS 1.2 en repli (la
+/// demande part de rdap.org, une exception de `TLS12_PERMIS`), que GitHub ou le relais ne doivent jamais recevoir.
 fn vers_un_registre(depart: Option<&str>, sauts: usize, adresse: &reqwest::Url) -> bool {
     depart == Some(RDAP)
         && sauts == 1
@@ -66,10 +68,10 @@ fn vers_un_registre(depart: Option<&str>, sauts: usize, adresse: &reqwest::Url) 
         && adresse.port().is_none()
         && adresse.username().is_empty()
         && adresse.password().is_none()
-        // Un nom de registre, jamais une adresse IP (écrite entre crochets en IPv6).
+        // Un nom de registre, jamais une adresse IP (écrite entre crochets en IPv6), ni un hôte de la liste.
         && adresse
             .host_str()
-            .is_some_and(|h| !h.starts_with('[') && h.parse::<std::net::IpAddr>().is_err())
+            .is_some_and(|h| !h.starts_with('[') && h.parse::<std::net::IpAddr>().is_err() && !HOTES.contains(&h))
 }
 
 /// Les hôtes de `HOTES` qui servent les fichiers de n'importe qui (GitHub) : seuls les dépôts lus par Vanguard y sont
@@ -204,8 +206,9 @@ pub(crate) const TLS12_PERMIS: &[(&str, &str)] = &[
     ),
     (
         RDAP,
-        "âge d'un domaine : rdap.org renvoie au registre de l'extension, et 8 registres sur 377 ne parlent que TLS 1.2 \
-         (.is, .ua, .nyc, .amsterdam, .dubai…) ; ce qui part est le nom de domaine, déjà public",
+        "âge d'un domaine : rdap.org, et le registre vers lequel il renvoie, quel qu'il soit hors de `HOTES` (8 \
+         registres sur 377 ne parlaient que TLS 1.2 le 27 nov. 2026 : .is, .ua, .nyc, .amsterdam, .dubai…) ; un \
+         registre qui parle TLS 1.3 y reste ; ce qui part est le nom de domaine, déjà public",
     ),
 ];
 
@@ -214,26 +217,43 @@ fn tls12_permis(hote: Option<&str>) -> bool {
     TLS12_PERMIS.iter().any(|(h, _)| Some(*h) == hote)
 }
 
+/// Le seul hôte vers lequel `certificat_presente` garde TLS 1.2 en repli : celui de l'audit du HTTPS intercepté
+/// (`audit::dns_tls`, une adresse de Cloudflare). Lié à l'hôte pour qu'un autre appel, vers GitHub par exemple, reste
+/// en TLS 1.3 seul.
+pub(crate) const AUDIT_TLS12: &str = "1.1.1.1";
+
+/// TLS 1.2 est-il permis, en repli, pour la lecture du certificat de `hote` (`certificat_presente`) ?
+fn tls12_pour_le_certificat(hote: Option<&str>) -> bool {
+    hote == Some(AUDIT_TLS12)
+}
+
+/// La décision de `client` pour une redirection vers `url`, après `precedentes` adresses (la demande de départ
+/// comprise ; `depart` est son hôte). Hors de la fermeture de reqwest pour être essayée cas par cas.
+fn redirection_refusee(
+    depart: Option<&str>,
+    precedentes: usize,
+    url: &reqwest::Url,
+    tls12: bool,
+    meme_hote: bool,
+) -> bool {
+    let autre_hote = depart != url.host_str();
+    let registre = vers_un_registre(depart, precedentes, url);
+    let hors_liste = !permise(url) && !registre;
+    let hors_exception = tls12 && autre_hote && !registre && !tls12_permis(url.host_str());
+    precedentes >= 10 || url.scheme() != "https" || hors_liste || hors_exception || (meme_hote && autre_hote)
+}
+
 /// Une redirection ne quitte jamais HTTPS : sinon quelqu'un sur le chemin pourrait répondre à la place du service (le
 /// registre d'un domaine, une liste d'abuse.ch). Dix au plus. Avec `meme_hote`, jamais vers un autre hôte : reqwest n'y
 /// retire que les en-têtes d'authentification qu'il connaît, une clé d'API (« Auth-Key », « hibp-api-key ») suivrait.
-/// Avec `tls12` (une demande de `TLS12_PERMIS`), TLS 1.2 est permis en repli pour toute la chaîne : une redirection
-/// ne mène alors qu'à un autre hôte de `TLS12_PERMIS` ou au registre de rdap.org, pour que l'exception ne suive pas
-/// la demande ailleurs.
+/// Avec `tls12` (une demande de `TLS12_PERMIS`, ou le certificat de `AUDIT_TLS12`), TLS 1.2 est permis en repli pour
+/// toute la chaîne : une redirection ne mène alors qu'à un autre hôte de `TLS12_PERMIS` ou au registre de rdap.org
+/// (jamais un hôte de `HOTES`), pour que l'exception ne suive pas la demande ailleurs (`redirection_refusee`).
 fn client(delai: Duration, meme_hote: bool, certificat: bool, tls12: bool) -> Option<reqwest::Client> {
     fournisseur();
     let redirections = reqwest::redirect::Policy::custom(move |essai| {
         let depart = essai.previous().first().and_then(|u| u.host_str());
-        let autre_hote = depart != essai.url().host_str();
-        let registre = vers_un_registre(depart, essai.previous().len(), essai.url());
-        let hors_liste = !permise(essai.url()) && !registre;
-        let hors_exception = tls12 && autre_hote && !registre && !tls12_permis(essai.url().host_str());
-        if essai.previous().len() >= 10
-            || essai.url().scheme() != "https"
-            || hors_liste
-            || hors_exception
-            || (meme_hote && autre_hote)
-        {
+        if redirection_refusee(depart, essai.previous().len(), essai.url(), tls12, meme_hote) {
             essai.stop()
         } else {
             essai.follow()
@@ -395,10 +415,12 @@ pub(crate) fn certificat_presente(adresse: &str, delai: Duration) -> Result<Pres
         return Err(Refus::Reseau);
     };
     a_part(async move {
-        // TLS 1.2 permis en repli : l'audit doit voir le certificat de ce qui répond, même d'un logiciel qui
-        // intercepte le HTTPS sans parler TLS 1.3 (sinon l'interception passerait pour « pas de réponse »). Rien de
-        // secret ne part : une demande sans en-tête ni corps, dont le corps de la réponse n'est pas lu.
-        let client = client(delai, true, true, true)?;
+        // TLS 1.2 permis en repli vers l'hôte de l'audit seulement : l'audit doit voir le certificat de ce qui
+        // répond, même d'un logiciel qui intercepte le HTTPS sans parler TLS 1.3 (sinon l'interception passerait pour
+        // « pas de réponse »). Rien de secret ne part : une demande sans en-tête ni corps, dont le corps de la réponse
+        // n'est pas lu.
+        let tls12 = tls12_pour_le_certificat(adresse.host_str());
+        let client = client(delai, true, true, tls12)?;
         let reponse = match client.get(adresse).send().await {
             Ok(r) => r,
             Err(e) => return Some(Err(cause_certificat(&e).map_or(Refus::Reseau, Refus::Certificat))),
