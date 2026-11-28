@@ -15,7 +15,7 @@
 //!
 //! La part reçue est une donnée hostile : longueur exacte exigée, clé X25519 toute à zéro et secret X25519 nul
 //! refusés, aucune panique. Les secrets (clé de décapsulation, aléa, secret ML-KEM) sont effacés au mieux à leur
-//! libération : la clé de décapsulation vit sur le tas dès sa création (fonction « alloc » de ml-kem : un
+//! libération : la clé de décapsulation est rangée sur le tas (fonction « alloc » de ml-kem : une fois rangée, un
 //! déplacement ne copie qu'un pointeur), l'aléa de l'encapsulation est passé par référence, et le secret final est
 //! confié à rustls, qui l'efface lui aussi (`SharedSecret`). « Au mieux » : la graine passe par valeur à `from_seed`,
 //! ml-kem calcule ses valeurs internes sur la pile avant de les ranger, et l'X25519 de ring n'efface pas sa clé ;

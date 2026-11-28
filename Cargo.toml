@@ -36,9 +36,10 @@ rustls-platform-verifier = "0.7.1"
 # que cargo vet compterait alors comme une dépendance du programme (der, spki, pem-rfc7468 sans relecture).
 ml-kem = { version = "=0.3.4", default-features = false, features = ["hazmat", "zeroize"] }
 # L'arithmétique de ml-kem, nommée pour sa seule fonction « alloc » : `MaybeBox` range alors la clé de décapsulation
-# sur le tas dès sa création, et un déplacement ne laisse pas de copie de la clé sur la pile (sans elle, elle reste
-# en ligne). Même version que celle que ml-kem demande ; l'essai `cle_de_decapsulation_sur_le_tas` (src/http/pq)
-# échoue si la fonction se perd. L'effacement reste « au mieux » : voir l'en-tête de src/http/pq.rs.
+# sur le tas, et une fois rangée, un déplacement ne copie qu'un pointeur (sans elle, la clé reste en ligne et chaque
+# déplacement la recopie). La création, elle, passe par la pile : ml-kem y calcule la clé avant de la ranger, et rien
+# n'efface cette copie-là. Même version que celle que ml-kem demande ; l'essai `cle_de_decapsulation_sur_le_tas`
+# (src/http/pq) échoue si la fonction se perd. L'effacement reste « au mieux » : voir l'en-tête de src/http/pq.rs.
 module-lattice = { version = "0.2.4", default-features = false, features = ["alloc"] }
 # Efface les secrets du groupe hybride (aléa, secret ML-KEM) à leur libération : déjà amenée par ml-kem, ed25519-dalek
 # et chacha20poly1305, prise ici pour `Zeroizing`.
