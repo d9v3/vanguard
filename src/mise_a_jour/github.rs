@@ -326,8 +326,9 @@ pub(super) fn dans_l_historique(sha256: &[u8; 32]) -> Result<Option<(Version, St
     if crate::parametres::hors_ligne() {
         return Err(crate::parametres::raison_hors_ligne().into());
     }
-    let historique = recevoir("historique.txt", HISTORIQUE_MAX, 30).ok_or_else(pas_de_reponse)?;
-    let signature = recevoir("historique.txt.sig", 64, 20).ok_or_else(pas_de_reponse)?;
+    let pourquoi = |p: crate::http::Panne| p.cause().map_or_else(pas_de_reponse, str::to_string);
+    let historique = recevoir("historique.txt", HISTORIQUE_MAX, 30).map_err(pourquoi)?;
+    let signature = recevoir("historique.txt.sig", 64, 20).map_err(pourquoi)?;
     chercher_avec(cles_acceptees(principale_revoquee()), &historique, &signature, sha256)
 }
 
@@ -578,19 +579,24 @@ pub(super) fn dossier_sur() -> bool {
 
 /// Un fichier de la dernière version, reçu en mémoire par le client HTTPS de Vanguard (`http`) : en HTTPS seulement,
 /// redirections comprises ; le transfert est coupé au-delà de `max` octets ou de `secondes`. Rien ne passe par le
-/// disque ni par un autre programme : ce qui est vérifié est ce qui s'installe. `None` : pas de réponse 200.
-fn recevoir(nom: &str, max: u64, secondes: u64) -> Option<Vec<u8>> {
+/// disque ni par un autre programme : ce qui est vérifié est ce qui s'installe. `Err` : pas de réponse 200, avec la
+/// panne quand elle est connue (une poignée TLS refusée, par exemple : un réseau qui impose TLS 1.2), pour la dire au
+/// lieu de « pas d'Internet ». Rien ne réessaie avec moins.
+fn recevoir(nom: &str, max: u64, secondes: u64) -> Result<Vec<u8>, crate::http::Panne> {
     let adresse = format!("{ADRESSE}{nom}");
-    crate::http::envoyer(crate::http::Demande {
+    let reponse = crate::http::envoyer_ou_panne(crate::http::Demande {
         adresse: &adresse,
         entetes: Vec::new(),
         corps: None,
         delai: Duration::from_secs(secondes),
         taille_max: max,
         meme_hote: false,
-    })
-    .filter(|r| r.code == 200)
-    .map(|r| r.corps)
+    })?;
+    if reponse.code == 200 {
+        Ok(reponse.corps)
+    } else {
+        Err(crate::http::Panne::Autre)
+    }
 }
 
 /// Le nom de ce système dans le manifeste et l'historique (« linux-x86_64 ») ; `None` : rien n'y est publié pour lui.
@@ -713,20 +719,25 @@ pub(super) fn derniere_recue() -> Result<Publiee, Echec> {
             crate::parametres::raison_hors_ligne(),
         ));
     }
-    let manifeste = recevoir("derniere.txt", MANIFESTE_MAX, 20).ok_or_else(pas_de_reponse)?;
-    let signature = recevoir("derniere.txt.sig", 64, 20).ok_or_else(pas_de_reponse)?;
+    let pourquoi = |p: crate::http::Panne| {
+        p.cause()
+            .map_or_else(pas_de_reponse, |c| Echec::echoue("mise_a_jour/remise", c))
+    };
+    let manifeste = recevoir("derniere.txt", MANIFESTE_MAX, 20).map_err(pourquoi)?;
+    let signature = recevoir("derniere.txt.sig", 64, 20).map_err(pourquoi)?;
     juger(&manifeste, &signature, systeme, fichier)
 }
 
 /// Télécharge le programme de `p` et rend ses octets, seulement si leur taille et leur empreinte sont celles signées.
 /// Ce sont ces octets-là, gardés en mémoire, qui s'installent (`installer`, qui vérifie encore la version gravée).
 pub(super) fn programme_verifie(p: &Publiee) -> Result<Vec<u8>, Echec> {
-    let Some(recus) = recevoir(p.fichier, p.taille, 900) else {
-        return Err(Echec::echoue(
+    let recus = recevoir(p.fichier, p.taille, 900).map_err(|panne| {
+        Echec::echoue(
             "mise_a_jour/remise",
             tr!("téléchargement interrompu", "download interrupted"),
-        ));
-    };
+        )
+        .detail(panne.cause().unwrap_or_default())
+    })?;
     if p.est(&recus) {
         return Ok(recus);
     }
@@ -753,7 +764,7 @@ pub(super) fn fenetre_recue() -> Result<Vec<u8>, Echec> {
             ),
         ));
     }
-    recevoir(NOM_PAGE, TAILLE_MAX, 900).ok_or_else(|| {
+    recevoir(NOM_PAGE, TAILLE_MAX, 900).map_err(|panne| {
         Echec::echoue(
             "fenetre/recevoir",
             tr!(
@@ -761,6 +772,7 @@ pub(super) fn fenetre_recue() -> Result<Vec<u8>, Echec> {
                 "the new version's window could not be downloaded: nothing is replaced"
             ),
         )
+        .detail(panne.cause().unwrap_or_default())
     })
 }
 

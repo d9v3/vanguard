@@ -271,9 +271,67 @@ fn client(delai: Duration, meme_hote: bool, certificat: bool, tls12: bool) -> Op
         .ok()
 }
 
+/// Pourquoi une demande n'a pas eu de réponse, pour le dire (`envoyer_ou_panne`) : seule une erreur de la poignée TLS
+/// est reconnue, par son type, sans lire son texte (il contient l'adresse, et avec elle une clé d'API). Un diagnostic
+/// seulement : rien ne réessaie avec moins (ni TLS 1.2, ni l'échange classique seul), ce qui serait une baisse qu'un
+/// intermédiaire pourrait provoquer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Panne {
+    /// Le serveur, ou ce qui répond à sa place, a refusé la poignée TLS : une alerte, ou une version ou un échange de
+    /// clés que Vanguard n'accepte pas (un intercepteur limité à TLS 1.2, par exemple).
+    Poignee,
+    /// Le certificat présenté a été refusé par le vérificateur du système.
+    Certificat,
+    /// Tout le reste : adresse hors de `HOTES`, hors ligne, délai, connexion coupée, réponse trop grosse.
+    Autre,
+}
+
+impl Panne {
+    /// La cause, dite dans la langue de l'interface, quand elle est connue.
+    pub(crate) fn cause(self) -> Option<&'static str> {
+        match self {
+            Panne::Poignee => Some(crate::tr!(
+                "connexion HTTPS refusée pendant la poignée TLS : le réseau, ou un logiciel qui inspecte le HTTPS, impose peut-être TLS 1.2 ou refuse l'échange de clés post-quantique ; Vanguard ne baisse pas sa sécurité pour passer",
+                "HTTPS connection refused during the TLS handshake: the network, or software that inspects HTTPS, may require TLS 1.2 or refuse post-quantum key exchange; Vanguard does not lower its security to get through"
+            )),
+            Panne::Certificat => Some(crate::tr!(
+                "certificat du serveur refusé par le système : un logiciel intercepte peut-être le HTTPS (voir l'audit du HTTPS intercepté)",
+                "server certificate refused by the system: software may be intercepting HTTPS (see the intercepted HTTPS audit)"
+            )),
+            Panne::Autre => None,
+        }
+    }
+}
+
+/// La panne qu'une erreur de reqwest décrit : la première erreur de rustls de sa chaîne des causes, trouvée par son
+/// type. tokio-rustls la range dans une `io::Error`, que hyper range dans une autre ; `source()` d'une `io::Error`
+/// saute l'erreur qu'elle porte : celle-ci est lue par `get_ref`, à chaque niveau.
+fn panne_de(erreur: &(dyn std::error::Error + 'static)) -> Panne {
+    let mut cause = Some(erreur);
+    while let Some(e) = cause {
+        match e.downcast_ref::<rustls::Error>() {
+            Some(rustls::Error::InvalidCertificate(_)) => return Panne::Certificat,
+            Some(rustls::Error::AlertReceived(_) | rustls::Error::PeerIncompatible(_)) => return Panne::Poignee,
+            Some(_) => return Panne::Autre,
+            None => {}
+        }
+        let portee = e.downcast_ref::<std::io::Error>().and_then(std::io::Error::get_ref);
+        cause = match portee {
+            Some(portee) => Some(portee),
+            None => e.source(),
+        };
+    }
+    Panne::Autre
+}
+
 /// Envoie la demande et reçoit la réponse entière. `None` : adresse hors de `HOTES`, pas de réponse (hors ligne, délai
 /// dépassé, certificat refusé) ou réponse trop grosse.
 pub(crate) fn envoyer(demande: Demande) -> Option<Reponse> {
+    envoyer_ou_panne(demande).ok()
+}
+
+/// `envoyer`, avec la panne quand il n'y a pas de réponse, pour la dire (mises à jour).
+pub(crate) fn envoyer_ou_panne(demande: Demande) -> Result<Reponse, Panne> {
     let Demande {
         adresse,
         entetes,
@@ -284,14 +342,14 @@ pub(crate) fn envoyer(demande: Demande) -> Option<Reponse> {
     } = demande;
     // HTTPS seulement, vers un hôte de la liste, dès l'adresse de départ ; en clair, seulement vers cette machine (les
     // tests).
-    let adresse = lire_permise(adresse)?;
+    let adresse = lire_permise(adresse).ok_or(Panne::Autre)?;
     let entetes: Vec<(String, String)> = entetes.into_iter().map(|(n, v)| (n.to_string(), v)).collect();
     a_part(async move {
         // Un en-tête peut porter un secret (une clé d'API), que reqwest garderait sur un autre hôte ; « Accept » n'en
         // porte jamais, et rdap.org doit pouvoir renvoyer au registre une demande qui le porte.
         let secret = entetes.iter().any(|(n, _)| !n.eq_ignore_ascii_case("accept"));
         let tls12 = tls12_permis(adresse.host_str());
-        let client = client(delai, meme_hote || secret, false, tls12)?;
+        let client = client(delai, meme_hote || secret, false, tls12).ok_or(Panne::Autre)?;
         let mut requete = match corps {
             Some(corps) => client.post(adresse).body(corps),
             None => client.get(adresse),
@@ -299,25 +357,25 @@ pub(crate) fn envoyer(demande: Demande) -> Option<Reponse> {
         for (nom, valeur) in &entetes {
             requete = requete.header(nom.as_str(), valeur.as_str());
         }
-        // L'erreur de reqwest est jetée sans être lue ni gardée : son texte contient l'adresse, et avec elle la clé
-        // d'abuse.ch quand elle est dans le chemin.
-        let mut reponse = requete.send().await.ok()?;
+        // L'erreur de reqwest n'est lue que par son type (`panne_de`), jamais par son texte ni gardée : son texte
+        // contient l'adresse, et avec elle la clé d'abuse.ch quand elle est dans le chemin.
+        let mut reponse = requete.send().await.map_err(|e| panne_de(&e))?;
         let code = reponse.status().as_u16();
         if reponse.content_length().is_some_and(|t| t > taille_max) {
-            return None;
+            return Err(Panne::Autre);
         }
         // La place d'un coup quand la taille est annoncée (bornée), au lieu de doublements successifs.
         let annoncee = reponse.content_length().unwrap_or(0).min(taille_max);
         let mut recu = Vec::with_capacity(usize::try_from(annoncee).unwrap_or(0));
-        while let Some(morceau) = reponse.chunk().await.ok()? {
+        while let Some(morceau) = reponse.chunk().await.map_err(|e| panne_de(&e))? {
             recu.extend_from_slice(&morceau);
             if u64::try_from(recu.len()).unwrap_or(u64::MAX) > taille_max {
-                return None;
+                return Err(Panne::Autre);
             }
         }
-        Some(Reponse { code, corps: recu })
+        Ok(Reponse { code, corps: recu })
     })
-    .flatten()
+    .unwrap_or(Err(Panne::Autre))
 }
 
 /// Un POST de JSON dont seul le code de réponse compte (les lots de l'amélioration, `envoi`) : le corps de la
@@ -482,7 +540,10 @@ pub(crate) fn recevoir_en_comptant(adresse: &str, fin: Instant, octets: &AtomicU
 }
 
 mod pq;
-pub(crate) use pq::{Offre, Offres, offre_de_vanguard};
+pub(crate) use pq::{Offres, offre_de_vanguard};
+// Les essais du bilan (machine::post_quantique) bâtissent des offres inventées.
+#[cfg(test)]
+pub(crate) use pq::Offre;
 
 #[allow(
     clippy::arithmetic_side_effects,
@@ -516,6 +577,42 @@ mod tests {
             String::from_utf8_lossy(&recu[..n]).into_owned()
         });
         (adresse, fil.unwrap())
+    }
+
+    /// Une alerte TLS en réponse à la poignée est reconnue par son type (`Panne::Poignee`) et dite ; une connexion
+    /// fermée sans rien, ou une autre erreur, reste `Autre`, sans cause inventée.
+    #[test]
+    fn panne_de_la_poignee_reconnue() {
+        let panne_vers = |adresse: String| {
+            let adresse = adresse.replacen("http://", "https://", 1);
+            a_part(async move {
+                let client = client(Duration::from_secs(5), false, false, false)?;
+                Some(client.get(adresse).send().await.map(|_| ()).map_err(|e| panne_de(&e)))
+            })
+            .flatten()
+        };
+        // Alerte fatale « protocol_version » (70) en TLS 1.2 : la réponse d'un intercepteur qui refuse TLS 1.3.
+        let (adresse, fil) = serveur(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46]);
+        assert_eq!(panne_vers(adresse), Some(Err(Panne::Poignee)));
+        let _ = fil.join();
+        let (adresse, fil) = serveur(b"");
+        assert_eq!(panne_vers(adresse), Some(Err(Panne::Autre)));
+        let _ = fil.join();
+        let porte = |e: rustls::Error| std::io::Error::new(std::io::ErrorKind::InvalidData, e);
+        let certificat = porte(rustls::Error::InvalidCertificate(
+            rustls::CertificateError::UnknownIssuer,
+        ));
+        assert_eq!(panne_de(&certificat), Panne::Certificat);
+        let version = porte(rustls::Error::PeerIncompatible(
+            rustls::PeerIncompatible::SupportedVersionsExtensionRequired,
+        ));
+        assert_eq!(panne_de(&version), Panne::Poignee);
+        assert_eq!(panne_de(&porte(rustls::Error::DecryptError)), Panne::Autre);
+        let delai = std::io::Error::new(std::io::ErrorKind::TimedOut, "délai inventé");
+        assert_eq!(panne_de(&delai), Panne::Autre);
+        assert!(Panne::Poignee.cause().is_some_and(|c| c.contains("TLS 1.2")));
+        assert!(Panne::Certificat.cause().is_some_and(|c| c.contains("certificat")));
+        assert_eq!(Panne::Autre.cause(), None);
     }
 
     #[test]
