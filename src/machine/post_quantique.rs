@@ -1,5 +1,5 @@
-//! Bilan post-quantique, en lecture seule : le serveur SSH (COM-PQC-001), le client SSH (COM-PQC-002) et les
-//! tunnels WireGuard (COM-PQC-003). Un trafic chiffré capté aujourd'hui se garde et se lira le jour où un
+//! Bilan post-quantique, en lecture seule : le serveur SSH (COM-PQC-001), le client SSH (COM-PQC-002), les
+//! tunnels WireGuard (COM-PQC-003) et, soi-même compris, le HTTPS de Vanguard (COM-PQC-004). Un trafic chiffré capté aujourd'hui se garde et se lira le jour où un
 //! ordinateur quantique assez gros existera (« enregistrer maintenant, déchiffrer plus tard ») : seul un échange de
 //! clés post-quantique fait aujourd'hui le protège. Rien n'est changé ici : chaque constat dit ce qui manque et
 //! comment le corriger soi-même ; ce qui ne se lit pas est « non vérifié », avec sa raison, jamais « sain ».
@@ -66,6 +66,74 @@ regle!(
     ],
     || juger_wireguard(&lire_wireguard())
 );
+
+regle!(
+    "COM-PQC-004",
+    Os::Tous,
+    753,
+    (
+        "échange de clés post-quantique du HTTPS de Vanguard",
+        "post-quantum key exchange of Vanguard's HTTPS"
+    ),
+    &[
+        "IETF draft-ietf-tls-ecdhe-mlkem (X25519MLKEM768)",
+        "NIST FIPS 203 (ML-KEM)"
+    ],
+    || vec![juger_vanguard(&crate::http::offre_de_vanguard())]
+);
+
+/// Le HTTPS de Vanguard lui-même : ce que sa configuration écrit dans un vrai ClientHello, relu en mémoire (rien ne
+/// part), et un échange hybride complet (`http::offre_de_vanguard`). Qu'un serveur donné accepte l'hybride dépend
+/// de lui : ce constat ne juge que l'offre de Vanguard.
+pub(crate) fn juger_vanguard(offre: &Result<crate::http::Offre, String>) -> Constat {
+    let objet = Objet::Seul;
+    let o = match offre {
+        Ok(o) => o,
+        Err(e) => {
+            return impossible_par(
+                CAT,
+                Raison::Echoue(e.clone()),
+                trf!(
+                    "HTTPS de Vanguard : échange de clés post-quantique non vérifié ({}).",
+                    "Vanguard's HTTPS: post-quantum key exchange not checked ({}).",
+                    e
+                ),
+            )
+            .avec_objet(objet);
+        }
+    };
+    if o.hybride_en_tete() {
+        return ok(
+            CAT,
+            tr!(
+                "HTTPS de Vanguard : l'échange de clés post-quantique X25519MLKEM768 est offert en premier (X25519 en repli), en TLS 1.3 ; vérifié sur le vrai message de connexion.",
+                "Vanguard's HTTPS: the X25519MLKEM768 post-quantum key exchange is offered first (X25519 as fallback), over TLS 1.3; checked on the real connection message."
+            ),
+        )
+        .avec_objet(objet);
+    }
+    let premier = o
+        .groupes
+        .first()
+        .map_or_else(|| "-".to_string(), |g| format!("0x{g:04x}"));
+    alerte(
+        CAT,
+        Niveau::Moyen,
+        trf!(
+            "HTTPS de Vanguard : l'échange de clés post-quantique n'est pas offert comme prévu (premier groupe offert : {}) ; ce que Vanguard reçoit et envoie pourrait être enregistré puis déchiffré plus tard.",
+            "Vanguard's HTTPS: the post-quantum key exchange is not offered as expected (first group offered: {}); what Vanguard receives and sends could be recorded and decrypted later.",
+            premier
+        ),
+    )
+    .avec_objet(objet)
+    .manuel(
+        tr!(
+            "Mettre Vanguard à jour, ou signaler ce constat : c'est un défaut de Vanguard, pas de l'ordinateur",
+            "Update Vanguard, or report this finding: it is a defect of Vanguard, not of the computer"
+        ),
+        &[],
+    )
+}
 
 /// Ce qu'une lecture a donné : rien à juger (absence prouvée), illisible (avec sa raison), ou lu.
 #[derive(Debug)]
@@ -1548,7 +1616,7 @@ mod tests {
     /// Les trois règles sur cet ordinateur, en lecture seule : un constat au moins chacune, cohérent, avec sa règle.
     #[test]
     fn regles_reelles_bornees() {
-        for id in ["COM-PQC-001", "COM-PQC-002", "COM-PQC-003"] {
+        for id in ["COM-PQC-001", "COM-PQC-002", "COM-PQC-003", "COM-PQC-004"] {
             let r = crate::machine::regles::regles(Os::actuel())
                 .into_iter()
                 .find(|r| r.id == id)
@@ -1575,5 +1643,44 @@ mod tests {
                 && (r.contains("refusé par SSH") || r.contains("refused by SSH"))),
             "{lus:?}"
         );
+    }
+
+    /// Le HTTPS de Vanguard : protégé seulement si l'offre est complète ; un défaut d'offre est une alerte, une
+    /// configuration qui ne se bâtit pas est « non vérifié », jamais « sain ». Valeurs inventées.
+    #[test]
+    fn vanguard_juge_son_offre() {
+        let bonne = crate::http::Offre {
+            groupes: vec![0x11ec, 0x001d],
+            parts: vec![(0x11ec, 1216), (0x001d, 32)],
+            versions: vec![0x0304],
+            aller_retour: true,
+        };
+        let c = juger_vanguard(&Ok(bonne.clone()));
+        assert_eq!(c.etat(), Etat::Sain);
+        assert!(c.coherent());
+        let sans = juger_vanguard(&Ok(crate::http::Offre {
+            groupes: vec![0x001d, 0x11ec],
+            ..bonne
+        }));
+        assert_eq!(sans.probleme, Some(Niveau::Moyen));
+        assert!(sans.message.contains("0x001d"), "{}", sans.message);
+        assert!(sans.coherent());
+        let k = sans.correctif.as_ref().unwrap();
+        assert!(!k.automatique && k.commandes.is_empty());
+        let rate = juger_vanguard(&Err("panne inventée".into()));
+        assert!(
+            !rate.verifie && matches!(rate.etat(), Etat::NonVerifie(_)),
+            "{:?}",
+            rate.etat()
+        );
+        assert!(rate.coherent());
+    }
+
+    /// Sur cette machine même, l'offre réelle de Vanguard est jugée protégée.
+    #[test]
+    fn vanguard_offre_reelle_protegee() {
+        let c = juger_vanguard(&crate::http::offre_de_vanguard());
+        assert_eq!(c.probleme, None, "{}", c.message);
+        assert!(matches!(c.etat(), Etat::Sain), "{:?}", c.etat());
     }
 }
