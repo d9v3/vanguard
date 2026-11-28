@@ -76,6 +76,8 @@ regle!(
         "post-quantum key exchange of Vanguard's HTTPS"
     ),
     &[
+        "CIS Controls v8 3.10",
+        "ANSSI, Avis sur la migration vers la cryptographie post-quantique (hybridation)",
         "IETF draft-ietf-tls-ecdhe-mlkem (X25519MLKEM768)",
         "NIST FIPS 203 (ML-KEM)"
     ],
@@ -85,14 +87,14 @@ regle!(
 /// Le HTTPS de Vanguard lui-même : ce que sa configuration écrit dans un vrai ClientHello, relu en mémoire (rien ne
 /// part), et un échange hybride complet (`http::offre_de_vanguard`). Qu'un serveur donné accepte l'hybride dépend
 /// de lui : ce constat ne juge que l'offre de Vanguard.
-pub(crate) fn juger_vanguard(offre: &Result<crate::http::Offre, String>) -> Constat {
+pub(crate) fn juger_vanguard(offre: &Result<crate::http::Offre, crate::modele::Echec>) -> Constat {
     let objet = Objet::Seul;
     let o = match offre {
         Ok(o) => o,
         Err(e) => {
             return impossible_par(
                 CAT,
-                Raison::Echoue(e.clone()),
+                e.raison.clone(),
                 trf!(
                     "HTTPS de Vanguard : échange de clés post-quantique non vérifié ({}).",
                     "Vanguard's HTTPS: post-quantum key exchange not checked ({}).",
@@ -1667,7 +1669,7 @@ mod tests {
         assert!(sans.coherent());
         let k = sans.correctif.as_ref().unwrap();
         assert!(!k.automatique && k.commandes.is_empty());
-        let rate = juger_vanguard(&Err("panne inventée".into()));
+        let rate = juger_vanguard(&Err(crate::modele::Echec::echoue("essai", "panne inventée")));
         assert!(
             !rate.verifie && matches!(rate.etat(), Etat::NonVerifie(_)),
             "{:?}",

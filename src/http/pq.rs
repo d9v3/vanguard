@@ -31,6 +31,9 @@ use rustls::ffdhe_groups::FfdheGroup;
 use rustls::{Error, NamedGroup, PeerMisbehaved, ProtocolVersion};
 use zeroize::Zeroizing;
 
+use crate::modele::Echec;
+use crate::tr;
+
 /// Une clé publique X25519 (RFC 7748).
 pub(crate) const LONGUEUR_X25519: usize = 32;
 /// La clé d'encapsulation ML-KEM-768 (FIPS 203, 384 × 3 + 32).
@@ -114,22 +117,27 @@ impl Offre {
 /// demandes HTTPS écrit un vrai ClientHello, en mémoire (rien ne part sur le réseau), et ce qu'il offre est relu
 /// octet par octet ; puis un échange hybride complet tourne entre les deux moitiés de ce module. `Err` : la
 /// configuration n'a pas pu être bâtie, ou le message ne se lit pas.
-pub(crate) fn offre_de_vanguard() -> Result<Offre, String> {
-    let mut offre = offre_de(config_client(false).map_err(|e| e.to_string())?)?;
+pub(crate) fn offre_de_vanguard() -> Result<Offre, Echec> {
+    let mut offre = offre_de(config_client(false).map_err(echec)?)?;
     offre.aller_retour = aller_retour().is_ok();
     Ok(offre)
 }
 
 /// Ce que `config` offre dans son premier message, écrit en mémoire.
-fn offre_de(config: rustls::ClientConfig) -> Result<Offre, String> {
+fn offre_de(config: rustls::ClientConfig) -> Result<Offre, Echec> {
     // Un nom réservé (RFC 6761) : la connexion n'est jamais ouverte, seul le premier message est écrit.
-    let nom = rustls::pki_types::ServerName::try_from("vanguard.invalid").map_err(|e| e.to_string())?;
-    let mut connexion = rustls::ClientConnection::new(Arc::new(config), nom).map_err(|e| e.to_string())?;
+    let nom = rustls::pki_types::ServerName::try_from("vanguard.invalid").map_err(echec)?;
+    let mut connexion = rustls::ClientConnection::new(Arc::new(config), nom).map_err(echec)?;
     let mut message = Vec::new();
     while connexion.wants_write() {
-        connexion.write_tls(&mut message).map_err(|e| e.to_string())?;
+        connexion.write_tls(&mut message).map_err(echec)?;
     }
-    lire_client_hello(&message).ok_or_else(|| "ClientHello illisible".to_string())
+    lire_client_hello(&message).ok_or_else(|| echec(tr!("ClientHello illisible", "unreadable ClientHello")))
+}
+
+/// Un échec de l'auto-vérification, avec ce que rustls ou le système en a dit.
+fn echec(e: impl std::fmt::Display) -> Echec {
+    Echec::echoue("http/tls-pq", e.to_string())
 }
 
 /// Un échange X25519MLKEM768 complet entre le client et le serveur de ce module : même secret de 64 octets des

@@ -429,27 +429,27 @@ fn poignee_de_main_en_memoire() {
 
 /// La version et le groupe négociés avec un vrai serveur d'Internet, par la configuration même des demandes de
 /// Vanguard (`config_client`, certificat vérifié par le système). Poignée de main seulement : aucune demande HTTP.
-fn groupe_reel(hote: &str, tls12: bool) -> Result<(ProtocolVersion, NamedGroup), String> {
-    let config = config_client(tls12).map_err(|e| e.to_string())?;
-    let nom = ServerName::try_from(hote.to_string()).map_err(|e| e.to_string())?;
-    let mut connexion = rustls::ClientConnection::new(Arc::new(config), nom).map_err(|e| e.to_string())?;
+fn groupe_reel(hote: &str, tls12: bool) -> Result<(ProtocolVersion, NamedGroup), Echec> {
+    let config = config_client(tls12).map_err(echec)?;
+    let nom = ServerName::try_from(hote.to_string()).map_err(echec)?;
+    let mut connexion = rustls::ClientConnection::new(Arc::new(config), nom).map_err(echec)?;
     let adresse = std::net::ToSocketAddrs::to_socket_addrs(&(hote, 443))
-        .map_err(|e| e.to_string())?
+        .map_err(echec)?
         .next()
-        .ok_or("pas d'adresse")?;
-    let mut prise = std::net::TcpStream::connect_timeout(&adresse, std::time::Duration::from_secs(10))
-        .map_err(|e| e.to_string())?;
+        .ok_or_else(|| echec("pas d'adresse"))?;
+    let mut prise =
+        std::net::TcpStream::connect_timeout(&adresse, std::time::Duration::from_secs(10)).map_err(echec)?;
     prise
         .set_read_timeout(Some(std::time::Duration::from_secs(10)))
-        .map_err(|e| e.to_string())?;
+        .map_err(echec)?;
     while connexion.is_handshaking() {
-        connexion.complete_io(&mut prise).map_err(|e| e.to_string())?;
+        connexion.complete_io(&mut prise).map_err(echec)?;
     }
-    let version = connexion.protocol_version().ok_or("aucune version")?;
+    let version = connexion.protocol_version().ok_or_else(|| echec("aucune version"))?;
     let groupe = connexion
         .negotiated_key_exchange_group()
         .map(rustls::crypto::SupportedKxGroup::name)
-        .ok_or("aucun groupe")?;
+        .ok_or_else(|| echec("aucun groupe"))?;
     Ok((version, groupe))
 }
 
