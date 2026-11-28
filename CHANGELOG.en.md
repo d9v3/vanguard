@@ -9,18 +9,7 @@ other in their day's paragraph. Only the latest version has its download page an
 Each version's commit carries its number at the end of its title: `git log --oneline -F --grep '(v0.62.0)'`, for
 example, finds it, to rebuild it if needed.
 
-## 0.102 (in preparation)
-
-- **"Why is it slow?" measures waiting and heavy background tasks (Linux).** The diagnosis reads the kernel's pressure
-  (PSI): the share of time programs wait for the processor, memory or disk, over 10 seconds and over 5 minutes. Waiting
-  is what you feel, not how busy things are: a single heavy computation at 100% makes nobody wait, memory that overflows
-  makes everyone wait. Above a threshold (memory 10%, disk 25%, processor 50%), a warning says so; pressure that cannot
-  be read is shown as "not read" and the result stays not verified, never "nothing is straining". The diagnosis also
-  names the services weighing heavily right now (over 2 GB of memory outside the file cache, or a quarter of the whole
-  processor), such as a build or a backup running in the background, with the advice to let it finish before a game;
-  when the control groups cannot be read, the line says so instead of "nothing notable".
-
-## November 28, 2026: version 0.101.0
+## November 28, 2026: versions 0.101.0 and 0.102.0
 
 - **Vanguard offers the post-quantum key exchange on every HTTPS connection.** Every HTTPS connection Vanguard makes
   (updates, threat lists, password checks) first offers the X25519MLKEM768 hybrid key exchange, the one recent browsers
@@ -47,6 +36,14 @@ example, finds it, to rebuild it if needed.
   and TLS 1.2 as fallback for the exceptions), and says whether the post-quantum exchange is indeed offered first; if
   not, it names what is missing and reports it as a defect of Vanguard, not of the computer. It only judges what
   Vanguard offers: what each server chooses is up to it.
+- **"Why is it slow?" measures waiting and heavy background tasks (Linux).** The diagnosis reads the kernel's pressure
+  (PSI): the share of time programs wait for the processor, memory or disk, over 10 seconds and over 5 minutes. Waiting
+  is what you feel, not how busy things are: a single heavy computation at 100% makes nobody wait, memory that overflows
+  makes everyone wait. Above a threshold (memory 10%, disk 25%, processor 50%), a warning says so; pressure that cannot
+  be read is shown as "not read" and the result stays not verified, never "nothing is straining". The diagnosis also
+  names the services weighing heavily right now (over 2 GB of memory outside the file cache, or a quarter of the whole
+  processor), such as a build or a backup running in the background, with the advice to let it finish before a game;
+  when the control groups cannot be read, the line says so instead of "nothing notable".
 
 ## November 27, 2026: version 0.100.0
 

@@ -9,19 +9,7 @@ jour est permise ; elles se suivent dans le paragraphe de leur journée. Seule l
 téléchargement et garde son étiquette dans le dépôt. Le commit de chaque version porte son numéro à la fin de son
 titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pour la recompiler au besoin.
 
-## 0.102 (en préparation)
-
-- **« Pourquoi c'est lent ? » mesure l'attente et les tâches de fond lourdes (Linux).** Le diagnostic lit la pression du
-  noyau (PSI) : la part du temps où des programmes attendent le processeur, la mémoire ou le disque, sur 10 secondes et
-  sur 5 minutes. C'est l'attente qui se sent, pas l'occupation : un seul gros calcul à 100 % ne fait attendre personne,
-  une mémoire qui déborde fait attendre tout le monde. Au-delà d'un seuil (mémoire 10 %, disque 25 %, processeur 50 %),
-  un avertissement le dit ; une pression qui ne se lit pas est dite « non lue » et le résultat reste non vérifié, jamais
-  « rien ne force ». Le diagnostic nomme aussi les services qui pèsent lourd en ce moment (plus de 2 Go de mémoire hors
-  cache des fichiers, ou le quart de tout le processeur), comme une compilation ou une sauvegarde lancée en fond, avec
-  le conseil de la laisser finir avant un jeu ; quand les groupes de contrôle ne se lisent pas, la ligne le dit au lieu
-  de « rien de notable ».
-
-## 28 novembre 2026 : version 0.101.0
+## 28 novembre 2026 : versions 0.101.0 et 0.102.0
 
 - **Vanguard offre l'échange de clés post-quantique à chaque connexion HTTPS.** Chaque connexion HTTPS de Vanguard
   (mises à jour, listes de menaces, vérifications de mots de passe) offre en premier l'échange de clés hybride
@@ -49,6 +37,15 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   (TLS 1.3 seul, et TLS 1.2 en repli pour les exceptions), et dit si l'échange post-quantique y est bien offert en
   premier ; sinon, elle nomme ce qui manque et le signale comme un défaut de Vanguard, pas de l'ordinateur. Elle ne juge
   que ce que Vanguard offre : ce que chaque serveur choisit dépend de lui.
+- **« Pourquoi c'est lent ? » mesure l'attente et les tâches de fond lourdes (Linux).** Le diagnostic lit la pression du
+  noyau (PSI) : la part du temps où des programmes attendent le processeur, la mémoire ou le disque, sur 10 secondes et
+  sur 5 minutes. C'est l'attente qui se sent, pas l'occupation : un seul gros calcul à 100 % ne fait attendre personne,
+  une mémoire qui déborde fait attendre tout le monde. Au-delà d'un seuil (mémoire 10 %, disque 25 %, processeur 50 %),
+  un avertissement le dit ; une pression qui ne se lit pas est dite « non lue » et le résultat reste non vérifié, jamais
+  « rien ne force ». Le diagnostic nomme aussi les services qui pèsent lourd en ce moment (plus de 2 Go de mémoire hors
+  cache des fichiers, ou le quart de tout le processeur), comme une compilation ou une sauvegarde lancée en fond, avec
+  le conseil de la laisser finir avant un jeu ; quand les groupes de contrôle ne se lisent pas, la ligne le dit au lieu
+  de « rien de notable ».
 
 ## 27 novembre 2026 : version 0.100.0
 
