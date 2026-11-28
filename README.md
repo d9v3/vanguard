@@ -637,7 +637,7 @@ endroit : langue, emojis, travail sans Internet, protection en temps réel, surv
 alertes apprises, blocage des menaces, restrictions des extensions, clé abuse.ch, versions des logiciels, autodiagnostic
 de la semaine, paquets de l'AUR (Arch Linux : coupé par défaut, aucun nom de paquet n'est envoyé à l'AUR sans lui),
 second avis de ClamAV (clamscan, Linux), programmes indésirables (PUA, analyses à la demande seulement), coulisses,
-Agent Vanguard et partage avec l'auteur. Chaque changement montre la valeur d'avant et la commande pour la remettre ;
+performance (mode discret), Agent Vanguard et partage avec l'auteur. Chaque changement montre la valeur d'avant et la commande pour la remettre ;
 les alertes apprises et le blocage ouvrent leur propre écran (« Ce que Vanguard a appris », Blocage des menaces). La
 langue, les emojis et le travail sans Internet restent choisis d'un lancement à l'autre (VANGUARD_LANG, VANGUARD_EMOJI
 et VANGUARD_HORS_LIGNE l'emportent toujours).
@@ -660,6 +660,22 @@ Defender, le pare-feu et l'UAC ne sont jamais touchés, et un blocage déjà fai
 marche sans rien noter ; les fichiers arrivés pendant la coupure sont comptés non vérifiés, puis relus à la reprise. En
 administrateur, elle ne se règle pas : son réglage est celui du compte (sous sudo, celui du compte qui l'a lancé est
 lu).
+
+**Performance (mode discret)** (Paramètres › Performance, `vanguard parametres performance
+automatique|normal|toujours-discret`) — pour que Vanguard ne gêne pas un jeu ni une application lourde. Toujours, son
+travail lourd (passe horaire, entretien du mois, listes du garde, analyses de fichiers) tourne en priorité basse :
+processeur en dernier (nice 19) et disque « au repos », que seuls les ordonnanceurs bfq et cfq suivent (kyber et none
+l'ignorent). En « Automatique » (le défaut), sous une charge (GameMode actif, une fenêtre en plein écran, ou le
+processeur au-dessus de son nombre de cœurs pendant 2 minutes), la passe horaire (et ce qu'elle lance : mises à jour,
+autodiagnostic de la semaine), l'entretien du mois et les listes du garde attendent la fin de la charge, 6 heures au
+plus : au-delà, ils tournent quand même, en priorité basse. Chaque report et chaque reprise vont au journal sur le
+moment ; les bulles d'information attendent aussi, mais une alerte grave, ou qui demande d'agir, s'affiche tout de
+suite. Jamais reportés : la protection en temps réel des fichiers (veilleur), le garde, le pare-feu et l'arrêt du
+malware connu, refait pendant l'attente. Le plein écran se lit sous Hyprland et sous Windows ; sous GNOME et Plasma,
+seuls GameMode et la charge du processeur comptent (Paramètres le dit), et sous Windows seul le plein écran compte.
+« Toujours discret » fait attendre ces tâches même sans charge : c'est une baisse de protection, réglée seulement après
+la liste de ce qui change et votre accord, notée au journal et redite dans chaque bilan ; revenir à « Automatique » ne
+demande rien. Un réglage illisible, inconnu ou changé hors de Vanguard vaut « Automatique ».
 
 **Agent Vanguard (sans IA)** (Paramètres › Agent Vanguard, `vanguard parametres auto-reglage`, `vanguard agent
 [--json]`) — un petit agent intégré, sans modèle d'IA, qui règle Vanguard lui-même sur cet ordinateur, entre des

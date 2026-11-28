@@ -600,7 +600,8 @@ lets you forget.
 emojis, working without the Internet, real-time protection, hourly monitoring, monthly check-up, learned alerts, threat
 blocking, extension restrictions, the abuse.ch key, software versions, the weekly self-test, AUR packages (Arch Linux:
 off by default, no package name is sent to the AUR without it), the ClamAV second opinion (clamscan, Linux), unwanted
-programs (PUA, on-demand scans only), backstage, the Vanguard Agent and sharing with the author. Each change shows the
+programs (PUA, on-demand scans only), backstage, performance (quiet mode), the Vanguard Agent and sharing with the
+author. Each change shows the
 previous value and the command to put it back; learned alerts and blocking open their own screen ("What Vanguard has
 learned", Threat blocking). Language, emojis and working without the Internet stay chosen from one launch to the next
 (VANGUARD_LANG, VANGUARD_EMOJI and VANGUARD_HORS_LIGNE always win).
@@ -622,6 +623,21 @@ quietly does not go unnoticed. It only concerns Vanguard: Defender, the firewall
 already made stays in place. The watcher keeps running without noting anything; files that arrive while it is off are
 counted as not verified, then read again when it comes back. As administrator, it is not set: its setting belongs to the
 user account (under sudo, the one of the account that started it is read).
+
+**Performance (quiet mode)** (Settings › Performance, `vanguard settings performance automatic|normal|always-quiet`)
+— so that Vanguard does not get in the way of a game or a heavy application. Always, its heavy work (hourly run, monthly
+check-up, guard lists, file scans) runs at low priority: processor last (nice 19) and disk "idle", which only the bfq
+and cfq schedulers follow (kyber and none ignore it). In "Automatic" (the default), under a load (GameMode active, a
+full-screen window, or the processor above its number of cores for 2 minutes), the hourly run (and what it starts:
+updates, the weekly self-test), the monthly check-up and the guard lists wait for the load to end, 6 hours at most:
+after that, they run anyway, at low priority. Each postponement and each resumption goes to the log at once;
+information bubbles wait too, but a serious alert, or one that asks for action, shows right away. Never postponed:
+real-time file protection (the watcher), the guard, the firewall and stopping known malware, done again during the wait.
+Full screen is read under Hyprland and on Windows; under GNOME and Plasma, only GameMode and the processor load count
+(Settings says so), and on Windows only full screen counts. "Always quiet" makes these tasks wait even without a load:
+it is a protection decrease, set only after the list of what changes and your consent, noted in the log and said again
+in each check-up; going back to "Automatic" asks nothing. A setting that is unreadable, unknown or changed outside
+Vanguard counts as "Automatic".
 
 **Vanguard Agent (no AI)** (Settings › Vanguard Agent, `vanguard settings auto-tuning`, `vanguard agent [--json]`) — a
 small built-in agent, with no AI model, that tunes Vanguard itself on this computer, within bounds written in the
