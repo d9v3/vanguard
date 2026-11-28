@@ -482,7 +482,7 @@ pub(crate) fn recevoir_en_comptant(adresse: &str, fin: Instant, octets: &AtomicU
 }
 
 mod pq;
-pub(crate) use pq::{Offre, offre_de_vanguard};
+pub(crate) use pq::{Offre, Offres, offre_de_vanguard};
 
 #[allow(
     clippy::arithmetic_side_effects,

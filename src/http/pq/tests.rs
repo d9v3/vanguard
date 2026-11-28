@@ -540,6 +540,11 @@ fn poignee_de_main_en_memoire() {
     );
 }
 
+/// Un échec des essais réseau réels, avec le texte de la bibliothèque tel quel (imprimé seulement).
+fn echec(e: impl std::fmt::Display) -> Echec {
+    Echec::echoue("essai", e.to_string())
+}
+
 /// La version et le groupe négociés avec un vrai serveur d'Internet, par la configuration même des demandes de
 /// Vanguard (`config_client`, certificat vérifié par le système). Poignée de main seulement : aucune demande HTTP.
 fn groupe_reel(hote: &str, tls12: bool) -> Result<(ProtocolVersion, NamedGroup), Echec> {
@@ -615,11 +620,13 @@ fn poignee_reelle() {
     }
 }
 
-/// L'auto-vérification lit le vrai ClientHello des demandes de Vanguard : X25519MLKEM768 en tête avec sa part de
-/// 1216 octets, X25519 en repli dans le même message, TLS 1.3 seul.
+/// L'auto-vérification lit le vrai ClientHello de chacune des deux configurations des demandes de Vanguard :
+/// X25519MLKEM768 en tête avec sa part de 1216 octets, X25519 en repli dans le même message ; TLS 1.3 seul, ou
+/// TLS 1.3 puis TLS 1.2 pour les exceptions.
 #[test]
 fn vanguard_offre_l_hybride_en_tete() {
-    let offre = offre_de_vanguard().unwrap();
+    let offres = offre_de_vanguard().unwrap();
+    let offre = &offres.tls13_seul;
     assert_eq!(
         offre.groupes.first().copied(),
         Some(u16::from(NamedGroup::X25519MLKEM768))
@@ -627,10 +634,26 @@ fn vanguard_offre_l_hybride_en_tete() {
     assert_eq!(offre.parts, [(0x11ec, PART_CLIENT), (0x001d, LONGUEUR_X25519)]);
     assert_eq!(offre.versions, [0x0304]);
     assert!(offre.aller_retour);
-    assert!(offre.hybride_en_tete());
+    assert_eq!(offre.ecart(false), None);
+    let repli = &offres.repli_tls12;
+    assert_eq!(repli.groupes, offre.groupes);
+    assert_eq!(repli.parts, offre.parts);
+    assert_eq!(repli.versions, [0x0304, 0x0303]);
+    assert_eq!(repli.ecart(true), None);
+    assert_eq!(offres.ecart(), None);
 }
 
-/// Le juge de l'offre refuse chaque écart : un seul défaut suffit.
+/// Un échec de l'auto-vérification se dit dans la langue de l'interface (la phrase) ; le texte de la bibliothèque,
+/// en anglais, n'en est qu'un détail technique, borné.
+#[test]
+fn echec_dit_dans_la_langue_de_l_interface() {
+    let e = super::echec("phrase inventée", "y".repeat(500));
+    assert_eq!(e.contexte, "bilan/pqc-vanguard");
+    assert_eq!(e.detail.chars().count(), 200);
+    assert!(e.to_string().starts_with("phrase inventée ("), "{e}");
+}
+
+/// Le juge de l'offre refuse chaque écart, un seul défaut suffit, et nomme le critère qui manque.
 #[test]
 fn offre_juge_chaque_ecart() {
     let bonne = Offre {
@@ -639,40 +662,113 @@ fn offre_juge_chaque_ecart() {
         versions: vec![0x0304],
         aller_retour: true,
     };
-    assert!(bonne.hybride_en_tete());
+    assert_eq!(bonne.ecart(false), None);
     let ecarts = [
-        Offre {
-            groupes: vec![0x001d, 0x11ec],
+        (
+            Offre {
+                groupes: vec![0x001d, 0x11ec],
+                ..bonne.clone()
+            },
+            "premier : 0x001d",
+        ),
+        (
+            Offre {
+                groupes: vec![],
+                ..bonne.clone()
+            },
+            "premier : -",
+        ),
+        (
+            Offre {
+                groupes: vec![0x11ec],
+                ..bonne.clone()
+            },
+            "X25519 n'est pas offert en repli",
+        ),
+        (
+            Offre {
+                parts: vec![(0x001d, LONGUEUR_X25519), (0x11ec, PART_CLIENT)],
+                ..bonne.clone()
+            },
+            "part de clé X25519MLKEM768",
+        ),
+        (
+            Offre {
+                parts: vec![(0x11ec, PART_CLIENT - 1), (0x001d, LONGUEUR_X25519)],
+                ..bonne.clone()
+            },
+            "part de clé X25519MLKEM768",
+        ),
+        (
+            Offre {
+                parts: vec![(0x11ec, PART_CLIENT)],
+                ..bonne.clone()
+            },
+            "part de clé X25519 manque",
+        ),
+        (
+            Offre {
+                versions: vec![0x0304, 0x0303],
+                ..bonne.clone()
+            },
+            "versions de TLS offertes inattendues (0x0304, 0x0303)",
+        ),
+        (
+            Offre {
+                aller_retour: false,
+                ..bonne.clone()
+            },
+            "échange hybride complet",
+        ),
+    ];
+    for (ecart, attendu) in ecarts {
+        let dit = ecart.ecart(false).unwrap_or_default();
+        assert!(dit.contains(attendu), "{ecart:?} : {dit}");
+    }
+    // Avec TLS 1.2 en repli, les versions attendues changent : TLS 1.3 d'abord, puis TLS 1.2, rien d'autre.
+    let repli = Offre {
+        versions: vec![0x0304, 0x0303],
+        ..bonne.clone()
+    };
+    assert_eq!(repli.ecart(true), None);
+    for versions in [vec![0x0304], vec![0x0303, 0x0304], vec![0x0304, 0x0303, 0x0302]] {
+        let o = Offre {
+            versions,
             ..bonne.clone()
-        },
-        Offre {
-            groupes: vec![0x11ec],
-            ..bonne.clone()
-        },
-        Offre {
-            parts: vec![(0x001d, LONGUEUR_X25519), (0x11ec, PART_CLIENT)],
-            ..bonne.clone()
-        },
-        Offre {
-            parts: vec![(0x11ec, PART_CLIENT - 1), (0x001d, LONGUEUR_X25519)],
-            ..bonne.clone()
-        },
-        Offre {
-            parts: vec![(0x11ec, PART_CLIENT)],
-            ..bonne.clone()
-        },
-        Offre {
+        };
+        assert!(o.ecart(true).is_some_and(|e| e.contains("versions")), "{o:?}");
+    }
+    // Les deux configurations : l'écart est nommé avec celle où il est.
+    let offres = Offres {
+        tls13_seul: bonne.clone(),
+        repli_tls12: repli,
+    };
+    assert_eq!(offres.ecart(), None);
+    let a_repli = Offres {
+        tls13_seul: Offre {
             versions: vec![0x0304, 0x0303],
             ..bonne.clone()
         },
-        Offre {
-            aller_retour: false,
-            ..bonne.clone()
+        ..offres.clone()
+    };
+    assert!(
+        a_repli
+            .ecart()
+            .is_some_and(|e| e.starts_with("connexions en TLS 1.3 seul"))
+    );
+    let sans_hybride = Offres {
+        repli_tls12: Offre {
+            groupes: vec![0x001d],
+            versions: vec![0x0304, 0x0303],
+            ..bonne
         },
-    ];
-    for ecart in ecarts {
-        assert!(!ecart.hybride_en_tete(), "{ecart:?}");
-    }
+        ..offres
+    };
+    assert!(
+        sans_hybride
+            .ecart()
+            .is_some_and(|e| e.starts_with("connexions avec TLS 1.2 en repli") && e.contains("0x001d"))
+    );
 }
 
 /// La configuration des demandes : TLS 1.3 seul par défaut ; TLS 1.2 seulement si demandé, et alors en repli.

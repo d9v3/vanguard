@@ -84,10 +84,11 @@ regle!(
     || vec![juger_vanguard(&crate::http::offre_de_vanguard())]
 );
 
-/// Le HTTPS de Vanguard lui-même : ce que sa configuration écrit dans un vrai ClientHello, relu en mémoire (rien ne
-/// part), et un échange hybride complet (`http::offre_de_vanguard`). Qu'un serveur donné accepte l'hybride dépend
-/// de lui : ce constat ne juge que l'offre de Vanguard.
-pub(crate) fn juger_vanguard(offre: &Result<crate::http::Offre, crate::modele::Echec>) -> Constat {
+/// Le HTTPS de Vanguard lui-même : ce que chacune de ses deux configurations (TLS 1.3 seul, TLS 1.2 en repli) écrit
+/// dans un vrai ClientHello, relu en mémoire (rien ne part), et un échange hybride complet
+/// (`http::offre_de_vanguard`). Qu'un serveur donné accepte l'hybride dépend de lui : ce constat ne juge que l'offre
+/// de Vanguard, et son texte le dit, avec les exceptions TLS 1.2 nommées.
+pub(crate) fn juger_vanguard(offre: &Result<crate::http::Offres, crate::modele::Echec>) -> Constat {
     let objet = Objet::Seul;
     let o = match offre {
         Ok(o) => o,
@@ -104,27 +105,26 @@ pub(crate) fn juger_vanguard(offre: &Result<crate::http::Offre, crate::modele::E
             .avec_objet(objet);
         }
     };
-    if o.hybride_en_tete() {
+    let Some(ecart) = o.ecart() else {
+        let exceptions: Vec<&str> = crate::http::TLS12_PERMIS.iter().map(|(h, _)| *h).collect();
         return ok(
             CAT,
-            tr!(
-                "HTTPS de Vanguard : l'échange de clés post-quantique X25519MLKEM768 est offert en premier (X25519 en repli), en TLS 1.3 ; vérifié sur le vrai message de connexion.",
-                "Vanguard's HTTPS: the X25519MLKEM768 post-quantum key exchange is offered first (X25519 as fallback), over TLS 1.3; checked on the real connection message."
+            trf!(
+                "HTTPS de Vanguard : l'échange de clés post-quantique X25519MLKEM768 est offert en premier, l'échange classique en repli (X25519 d'abord) ; TLS 1.3 seul, sauf vers {}, le registre où renvoie rdap.org et {} (audit du HTTPS intercepté), où TLS 1.2 reste en repli avec l'échange classique ; vérifié sur le premier message que Vanguard construit avec la même configuration que ses connexions. Le serveur choisit : la protection dépend de lui.",
+                "Vanguard's HTTPS: the X25519MLKEM768 post-quantum key exchange is offered first, the classical exchange as fallback (X25519 first); TLS 1.3 only, except towards {}, the registry rdap.org points to and {} (intercepted-HTTPS audit), where TLS 1.2 stays as fallback with the classical exchange; checked on the first message Vanguard builds with the same configuration as its connections. The server chooses: the protection depends on it.",
+                exceptions.join(", "),
+                crate::http::AUDIT_TLS12
             ),
         )
         .avec_objet(objet);
-    }
-    let premier = o
-        .groupes
-        .first()
-        .map_or_else(|| "-".to_string(), |g| format!("0x{g:04x}"));
+    };
     alerte(
         CAT,
         Niveau::Moyen,
         trf!(
-            "HTTPS de Vanguard : l'échange de clés post-quantique n'est pas offert comme prévu (premier groupe offert : {}) ; ce que Vanguard reçoit et envoie pourrait être enregistré puis déchiffré plus tard.",
-            "Vanguard's HTTPS: the post-quantum key exchange is not offered as expected (first group offered: {}); what Vanguard receives and sends could be recorded and decrypted later.",
-            premier
+            "HTTPS de Vanguard : l'échange de clés post-quantique n'est pas offert comme prévu ({}) ; ce que Vanguard reçoit et envoie pourrait être enregistré puis déchiffré plus tard.",
+            "Vanguard's HTTPS: the post-quantum key exchange is not offered as expected ({}); what Vanguard receives and sends could be recorded and decrypted later.",
+            ecart
         ),
     )
     .avec_objet(objet)
@@ -1657,18 +1657,47 @@ mod tests {
             versions: vec![0x0304],
             aller_retour: true,
         };
-        let c = juger_vanguard(&Ok(bonne.clone()));
+        let offres = crate::http::Offres {
+            tls13_seul: bonne.clone(),
+            repli_tls12: crate::http::Offre {
+                versions: vec![0x0304, 0x0303],
+                ..bonne.clone()
+            },
+        };
+        let c = juger_vanguard(&Ok(offres.clone()));
         assert_eq!(c.etat(), Etat::Sain);
         assert!(c.coherent());
-        let sans = juger_vanguard(&Ok(crate::http::Offre {
-            groupes: vec![0x001d, 0x11ec],
-            ..bonne
+        // Le texte nomme les exceptions TLS 1.2 et dit que le serveur choisit.
+        for attendu in [
+            "feodotracker.abuse.ch",
+            "rdap.org",
+            "1.1.1.1",
+            "TLS 1.2",
+            "serveur choisit",
+        ] {
+            assert!(c.message.contains(attendu), "{attendu} : {}", c.message);
+        }
+        let sans = juger_vanguard(&Ok(crate::http::Offres {
+            tls13_seul: crate::http::Offre {
+                groupes: vec![0x001d, 0x11ec],
+                ..bonne.clone()
+            },
+            ..offres.clone()
         }));
         assert_eq!(sans.probleme, Some(Niveau::Moyen));
         assert!(sans.message.contains("0x001d"), "{}", sans.message);
+        assert!(sans.message.contains("TLS 1.3 seul"), "{}", sans.message);
         assert!(sans.coherent());
         let k = sans.correctif.as_ref().unwrap();
         assert!(!k.automatique && k.commandes.is_empty());
+        // Un écart de la seule configuration à repli TLS 1.2 est vu aussi, et nommé.
+        let repli = juger_vanguard(&Ok(crate::http::Offres {
+            repli_tls12: bonne.clone(),
+            ..offres
+        }));
+        assert_eq!(repli.probleme, Some(Niveau::Moyen));
+        assert!(repli.message.contains("TLS 1.2 en repli"), "{}", repli.message);
+        assert!(repli.message.contains("0x0304"), "{}", repli.message);
         let rate = juger_vanguard(&Err(crate::modele::Echec::echoue("essai", "panne inventée")));
         assert!(
             !rate.verifie && matches!(rate.etat(), Etat::NonVerifie(_)),

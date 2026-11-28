@@ -36,7 +36,7 @@ use rustls::{Error, NamedGroup, PeerMisbehaved, ProtocolVersion};
 use zeroize::Zeroizing;
 
 use crate::modele::Echec;
-use crate::tr;
+use crate::{tr, trf};
 
 /// Une clé publique X25519 (RFC 7748).
 pub(crate) const LONGUEUR_X25519: usize = 32;
@@ -103,45 +103,159 @@ pub(crate) struct Offre {
 }
 
 impl Offre {
-    /// X25519MLKEM768 offert en premier, avec sa part de la bonne longueur, X25519 offert en repli dans le même
-    /// message, TLS 1.3 seul, et l'échange qui marche.
-    pub(crate) fn hybride_en_tete(&self) -> bool {
+    /// Le premier écart avec l'offre voulue, dit dans la langue de l'interface ; `None` : X25519MLKEM768 offert en
+    /// premier avec sa part de la bonne longueur, X25519 offert en repli dans le même message, les versions voulues
+    /// (`tls12` : TLS 1.3 puis TLS 1.2 ; sinon TLS 1.3 seul), et l'échange qui marche.
+    pub(crate) fn ecart(&self, tls12: bool) -> Option<String> {
         let hybride = u16::from(NamedGroup::X25519MLKEM768);
         let x25519 = u16::from(NamedGroup::X25519);
-        self.groupes.first() == Some(&hybride)
-            && self.groupes.contains(&x25519)
-            && self.parts.first() == Some(&(hybride, PART_CLIENT))
-            && self.parts.contains(&(x25519, LONGUEUR_X25519))
-            && self.versions == [u16::from(ProtocolVersion::TLSv1_3)]
-            && self.aller_retour
+        let tls13 = u16::from(ProtocolVersion::TLSv1_3);
+        let versions: &[u16] = if tls12 {
+            &[tls13, u16::from(ProtocolVersion::TLSv1_2)]
+        } else {
+            &[tls13]
+        };
+        if self.groupes.first() != Some(&hybride) {
+            let premier = self
+                .groupes
+                .first()
+                .map_or_else(|| "-".to_string(), |g| format!("0x{g:04x}"));
+            return Some(trf!(
+                "X25519MLKEM768 n'est pas le premier groupe offert (premier : {})",
+                "X25519MLKEM768 is not the first group offered (first: {})",
+                premier
+            ));
+        }
+        if !self.groupes.contains(&x25519) {
+            return Some(tr!("X25519 n'est pas offert en repli", "X25519 is not offered as fallback").to_string());
+        }
+        if self.parts.first() != Some(&(hybride, PART_CLIENT)) {
+            return Some(
+                tr!(
+                    "la part de clé X25519MLKEM768 manque, n'est pas la première ou n'a pas 1216 octets",
+                    "the X25519MLKEM768 key share is missing, not first or not 1216 bytes long"
+                )
+                .to_string(),
+            );
+        }
+        if !self.parts.contains(&(x25519, LONGUEUR_X25519)) {
+            return Some(
+                tr!(
+                    "la part de clé X25519 manque ou n'a pas 32 octets",
+                    "the X25519 key share is missing or not 32 bytes long"
+                )
+                .to_string(),
+            );
+        }
+        if self.versions != versions {
+            let lues: Vec<String> = self.versions.iter().map(|v| format!("0x{v:04x}")).collect();
+            return Some(trf!(
+                "versions de TLS offertes inattendues ({})",
+                "unexpected TLS versions offered ({})",
+                lues.join(", ")
+            ));
+        }
+        if !self.aller_retour {
+            return Some(
+                tr!(
+                    "l'échange hybride complet entre les deux moitiés de Vanguard a échoué",
+                    "the full hybrid exchange between Vanguard's two halves failed"
+                )
+                .to_string(),
+            );
+        }
+        None
     }
 }
 
-/// L'auto-vérification du TLS de Vanguard (bilan post-quantique, « soi-même compris ») : la configuration de ses
-/// demandes HTTPS écrit un vrai ClientHello, en mémoire (rien ne part sur le réseau), et ce qu'il offre est relu
-/// octet par octet ; puis un échange hybride complet tourne entre les deux moitiés de ce module. `Err` : la
-/// configuration n'a pas pu être bâtie, ou le message ne se lit pas.
-pub(crate) fn offre_de_vanguard() -> Result<Offre, Echec> {
-    let mut offre = offre_de(config_client(false).map_err(echec)?)?;
-    offre.aller_retour = aller_retour().is_ok();
-    Ok(offre)
+/// Les deux configurations des demandes de Vanguard, relues chacune (`offre_de_vanguard`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Offres {
+    /// TLS 1.3 seul : toutes les demandes, GitHub et le relais compris.
+    pub tls13_seul: Offre,
+    /// TLS 1.2 en repli : les exceptions de `http::TLS12_PERMIS` et la lecture du certificat de l'audit.
+    pub repli_tls12: Offre,
+}
+
+impl Offres {
+    /// Le premier écart, avec la configuration où il est ; `None` : les deux offrent ce qui est voulu.
+    pub(crate) fn ecart(&self) -> Option<String> {
+        if let Some(e) = self.tls13_seul.ecart(false) {
+            return Some(trf!(
+                "connexions en TLS 1.3 seul : {}",
+                "TLS 1.3-only connections: {}",
+                e
+            ));
+        }
+        self.repli_tls12.ecart(true).map(|e| {
+            trf!(
+                "connexions avec TLS 1.2 en repli : {}",
+                "connections with TLS 1.2 fallback: {}",
+                e
+            )
+        })
+    }
+}
+
+/// L'auto-vérification du TLS de Vanguard (bilan post-quantique, « soi-même compris ») : chacune des deux
+/// configurations de ses demandes HTTPS écrit un vrai ClientHello, en mémoire (rien ne part sur le réseau), et ce
+/// qu'il offre est relu octet par octet ; puis un échange hybride complet tourne entre les deux moitiés de ce module.
+/// Les configurations relues sont neuves, sœurs de celles des demandes : `config_client` est la seule source des
+/// unes et des autres ; une configuration un jour gardée d'une demande à l'autre devrait être relue elle-même ici.
+/// `Err` : une configuration n'a pas pu être construite, ou un message ne se lit pas.
+pub(crate) fn offre_de_vanguard() -> Result<Offres, Echec> {
+    let construite = |tls12| {
+        config_client(tls12).map_err(|e| {
+            echec(
+                tr!(
+                    "la configuration TLS de Vanguard n'a pas pu être construite",
+                    "Vanguard's TLS configuration could not be built"
+                ),
+                e,
+            )
+        })
+    };
+    let mut tls13_seul = offre_de(construite(false)?)?;
+    let mut repli_tls12 = offre_de(construite(true)?)?;
+    let marche = aller_retour().is_ok();
+    tls13_seul.aller_retour = marche;
+    repli_tls12.aller_retour = marche;
+    Ok(Offres {
+        tls13_seul,
+        repli_tls12,
+    })
 }
 
 /// Ce que `config` offre dans son premier message, écrit en mémoire.
 fn offre_de(config: rustls::ClientConfig) -> Result<Offre, Echec> {
     // Un nom réservé (RFC 6761) : la connexion n'est jamais ouverte, seul le premier message est écrit.
-    let nom = rustls::pki_types::ServerName::try_from("vanguard.invalid").map_err(echec)?;
-    let mut connexion = rustls::ClientConnection::new(Arc::new(config), nom).map_err(echec)?;
+    let pas_ecrit = |e: &dyn std::fmt::Display| {
+        echec(
+            tr!(
+                "le premier message de connexion n'a pas pu être écrit en mémoire",
+                "the first connection message could not be written in memory"
+            ),
+            e,
+        )
+    };
+    let nom = rustls::pki_types::ServerName::try_from("vanguard.invalid").map_err(|e| pas_ecrit(&e))?;
+    let mut connexion = rustls::ClientConnection::new(Arc::new(config), nom).map_err(|e| pas_ecrit(&e))?;
     let mut message = Vec::new();
     while connexion.wants_write() {
-        connexion.write_tls(&mut message).map_err(echec)?;
+        connexion.write_tls(&mut message).map_err(|e| pas_ecrit(&e))?;
     }
-    lire_client_hello(&message).ok_or_else(|| echec(tr!("ClientHello illisible", "unreadable ClientHello")))
+    lire_client_hello(&message).ok_or_else(|| {
+        Echec::echoue(
+            "bilan/pqc-vanguard",
+            tr!("ClientHello illisible", "unreadable ClientHello"),
+        )
+    })
 }
 
-/// Un échec de l'auto-vérification, avec ce que rustls ou le système en a dit.
-fn echec(e: impl std::fmt::Display) -> Echec {
-    Echec::echoue("bilan/pqc-vanguard", e.to_string())
+/// Un échec de l'auto-vérification : la phrase, dans la langue de l'interface, et ce que rustls ou le système en a
+/// dit (en anglais), en détail technique borné.
+fn echec(phrase: &str, e: impl std::fmt::Display) -> Echec {
+    Echec::echoue("bilan/pqc-vanguard", phrase).detail(e.to_string().chars().take(200).collect::<String>())
 }
 
 /// Un échange X25519MLKEM768 complet entre le client et le serveur de ce module : même secret de 64 octets des
