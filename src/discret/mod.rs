@@ -656,7 +656,7 @@ mod tests {
             // Une attente sans fin échoue au lieu de bloquer l'essai : rien n'attend plus de 6 heures, deux jours
             // simulés sont déjà une faute.
             assert!(
-                self.t < Duration::from_secs(48 * 3600),
+                self.t < Duration::from_hours(48),
                 "attente sans fin : {:?} simulées",
                 self.t
             );
