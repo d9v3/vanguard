@@ -1707,6 +1707,14 @@ pub(crate) fn confirmer(console: bool, question: &str, demander: impl FnOnce(&st
 }
 
 /// L'entrée de ce Vanguard est-elle une vraie console (sous Windows, GetConsoleMode : pas un tube, pas un fichier) ?
+///
+/// Limite dite, pas réglée : une vraie console n'est pas une personne. Un programme du compte peut ouvrir un
+/// pseudo-terminal (script, expect) et y taper « o » ; l'accord d'une baisse (« Toujours discret », `temps-reel non`)
+/// arrête ainsi un tube ou un script naïf, pas un programme hostile qui tourne déjà sous le compte, lequel pourrait
+/// aussi réécrire parametres.json et discret.json, scellés sans clé (une barrière, pas un coffre). L'accord fort
+/// serait polkit : une action propre à Vanguard (un fichier .policy posé par root dans /usr/share/polkit-1/actions/,
+/// `auth_admin` sans « keep »), demandée par CheckAuthorization avec interaction, la console restant exigée en plus.
+/// Le projet n'en installe aucune aujourd'hui ; sous Windows, l'équivalent serait une invite UAC, non faite non plus.
 pub(crate) fn console_reelle() -> bool {
     #[cfg(windows)]
     {
