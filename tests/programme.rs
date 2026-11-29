@@ -8545,7 +8545,7 @@ fn espaces_unis(t: &str) -> String {
 /// allumé ou pas, et rien ne refuse alors. Illisible : compté avec jeton ordinaire, comme le refus, qui échoue fermé.
 #[cfg(windows)]
 fn jeton_ordinaire_a_cote() -> bool {
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Security::{
         GetTokenInformation, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType, TokenElevationTypeDefault,
     };
@@ -8553,21 +8553,23 @@ fn jeton_ordinaire_a_cote() -> bool {
     let mut poignee = HANDLE::default();
     let mut genre = TOKEN_ELEVATION_TYPE::default();
     let mut taille = 0u32;
-    // SAFETY: GetCurrentProcess rend une pseudo-poignée ; le jeton ouvert est fermé une seule fois. Windows écrit au
-    // plus 4 octets, la taille exacte de TOKEN_ELEVATION_TYPE (il refuse un tampon plus grand), dans `genre`.
+    // SAFETY: GetCurrentProcess rend une pseudo-poignée ; le jeton ouvert est fermé une seule fois, par son
+    // propriétaire (`Owned`). Windows écrit au plus 4 octets, la taille exacte de TOKEN_ELEVATION_TYPE (il refuse un
+    // tampon plus grand), dans `genre`.
     unsafe {
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut poignee).is_err() {
             return true;
         }
+        let poignee = windows::core::Owned::new(poignee);
         let lu = GetTokenInformation(
-            poignee,
+            *poignee,
             TokenElevationType,
             Some((&raw mut genre).cast()),
             u32::try_from(size_of::<TOKEN_ELEVATION_TYPE>()).unwrap(),
             &raw mut taille,
         )
         .is_ok();
-        let _ = CloseHandle(poignee);
+        drop(poignee);
         !lu || genre != TokenElevationTypeDefault
     }
 }

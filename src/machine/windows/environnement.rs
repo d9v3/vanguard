@@ -416,6 +416,8 @@ fn dossier_connu_avec(id: &GUID, drapeaux: u32) -> Option<PathBuf> {
     let r = unsafe { SHGetKnownFolderPath(id, drapeaux, std::ptr::null_mut(), &raw mut chemin) };
     // SAFETY: en cas de succès, `chemin` est une chaîne terminée par un zéro, lue avant d'être libérée.
     let lu = (r >= 0 && !chemin.is_null()).then(|| PathBuf::from(OsString::from_wide(unsafe { chemin.as_wide() })));
+    // Rendue à la main : le crate `windows` n'a pas de propriétaire pour une chaîne de CoTaskMemAlloc, et elle se
+    // rend même quand l'appel échoue.
     // SAFETY: CoTaskMemFree accepte un pointeur nul ; sinon c'est la chaîne rendue par SHGetKnownFolderPath, libérée
     // une seule fois, après sa dernière lecture.
     unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(chemin.0.cast_const().cast())) };
