@@ -123,8 +123,11 @@ pub fn arrivee(ctx: &Context, ecran: Ecran) -> Arrivee {
 /// ce temps, un voile transparent posé au-dessus prend les clics : rien ne se clique sur un écran encore à peine
 /// visible (un double-clic sur le rail n'atteint pas le bouton qui arrive dessous).
 pub fn montrer_en_arrivant<R>(ui: &mut Ui, a: Arrivee, contenu: impl FnOnce(&mut Ui) -> R) -> R {
+    // Arrivé, le contenu passe par le même niveau d'`Ui` que pendant le fondu (`with_visual_transform` ouvre un
+    // `scope`) : sinon ses identifiants changeaient à la fin du fondu, et le défilement de l'écran reprenait l'état
+    // gardé sous l'autre identifiant (la hauteur de l'écran d'avant, à 0,2 s de l'arrivée).
     if a.part >= 1.0 {
-        return contenu(ui);
+        return ui.scope(contenu).inner;
     }
     let s = sortie(a.part);
     let zone = ui.max_rect();

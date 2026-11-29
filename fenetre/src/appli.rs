@@ -200,7 +200,13 @@ pub enum EtatFeuille {
 pub struct Appli {
     pub ecran: Ecran,
     /// Les écrans d'avant, le plus récent à la fin (« Retour », Alt+←, le bouton Précédent de la souris, Échap).
-    retours: Vec<Ecran>,
+    retours: Vec<Pas>,
+    /// La hauteur de défilement de l'écran montré, lue par le dessin à la dernière image (`defilement_lu`) : celle
+    /// qu'un pas de « Retour » retient en quittant l'écran.
+    defilement: f32,
+    /// L'écran où `revenir` vient de ramener et la hauteur à lui rendre, prise une fois par le dessin à son arrivée
+    /// (`hauteur_rendue`). Toute autre arrivée l'oublie : elle part du haut.
+    a_rendre: Option<(Ecran, f32)>,
     pub sombre: bool,
     /// « Réduire les animations » : plus de fondu d'écran, de chiffres qui montent, de pouls ni d'ouverture ; l'état
     /// final s'affiche tout de suite. Gardé par `vanguard` (`regler_animations`), relu au lancement.
@@ -255,6 +261,13 @@ enum Relecture {
     Jamais,
 }
 
+/// Un pas de « Retour » : l'écran quitté et la hauteur où on l'avait laissé, pour y revenir au même endroit.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Pas {
+    ecran: Ecran,
+    hauteur: f32,
+}
+
 /// La largeur de la dernière image : assez pour une liste et sa page, ou pas.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Largeur {
@@ -283,6 +296,7 @@ impl Appli {
         }
         self.annuler();
         self.abandonner_brouillon();
+        self.a_rendre = None;
         // Une rubrique dans une fenêtre large montre une page à côté de sa liste (`page`, dite par le dessin) : c'est
         // elle que « Retour » doit rendre. Retenir la rubrique ferait un pas pour rien, si la page qu'elle montre
         // ensuite est celle où l'on va (le Bilan tapé dans la console, retenu par sa rubrique).
@@ -300,7 +314,10 @@ impl Appli {
             if self.retours.len() >= RETOURS_MAX {
                 self.retours.remove(0);
             }
-            self.retours.push(quitte);
+            self.retours.push(Pas {
+                ecran: quitte,
+                hauteur: self.defilement,
+            });
         }
         self.ecran = vers;
     }
@@ -397,7 +414,25 @@ impl Appli {
 
     /// L'écran où « Retour » mènerait.
     pub fn retour(&self) -> Option<Ecran> {
-        self.retours.last().copied()
+        self.retours.last().map(|p| p.ecran)
+    }
+
+    /// La hauteur de défilement de l'écran montré, dite par le dessin à chaque image (lue sur son défilement).
+    pub fn defilement_lu(&mut self, hauteur: f32) {
+        self.defilement = hauteur;
+    }
+
+    #[cfg(test)]
+    pub fn defilement_pour_essai(&self) -> f32 {
+        self.defilement
+    }
+
+    /// La hauteur à rendre à l'écran qui arrive, une seule fois : celle où on l'avait quitté, s'il arrive par
+    /// `revenir` ; sinon aucune, et il part du haut. Une hauteur devenue trop grande (une page plus courte) est
+    /// ramenée à son bas par le dessin (`cadre`).
+    pub fn hauteur_rendue(&mut self) -> Option<f32> {
+        let ecran = self.ecran;
+        self.a_rendre.take().filter(|(e, _)| *e == ecran).map(|(_, h)| h)
     }
 
     /// Revient à l'écran d'avant (une confirmation ouverte se ferme, comme avec `aller`) ; sans écran d'avant, rien.
@@ -408,10 +443,11 @@ impl Appli {
             self.annuler();
             return;
         }
-        if let Some(e) = self.retours.pop() {
+        if let Some(p) = self.retours.pop() {
             self.annuler();
             self.abandonner_brouillon();
-            self.ecran = e;
+            self.ecran = p.ecran;
+            self.a_rendre = Some((p.ecran, p.hauteur));
         }
     }
 
@@ -419,6 +455,8 @@ impl Appli {
         let mut a = Appli {
             ecran: Ecran::Accueil,
             retours: Vec::new(),
+            defilement: 0.0,
+            a_rendre: None,
             sombre: true,
             animations_reduites: false,
             animations_choisies: false,

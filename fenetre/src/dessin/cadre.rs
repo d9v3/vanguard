@@ -70,23 +70,43 @@ pub fn tout(appli: &mut Appli, ui: &mut Ui) {
     // Après la liste : un clic ou une touche y a peut-être choisi une autre page.
     let detail = if large { appli.detail() } else { None };
     appli.page_montree(detail.or_else(|| commande_de(appli.ecran)));
-    // L'écran arrive en fondu ; un écran nouveau part du haut (sinon il s'ouvrait à la hauteur où était l'autre). À
-    // côté de la liste, c'est la page qui compte : une autre page arrive comme un autre écran, la liste ne bouge pas.
+    // L'écran arrive en fondu ; un écran nouveau part du haut (sinon il s'ouvrait à la hauteur où était l'autre), sauf
+    // celui où ramène « Retour », rendu à la hauteur où on l'avait laissé. À côté de la liste, c'est la page qui
+    // compte : une autre page arrive comme un autre écran, la liste ne bouge pas.
     let arrivee = super::mouvement::arrivee(ui.ctx(), detail.map_or(appli.ecran, Ecran::Commande));
     egui::CentralPanel::default()
         .frame(Frame::new().fill(p.fond))
         .show(ui, |ui| {
+            let bande = appli.retour().is_some();
+            if bande && bande_retour(ui) {
+                // L'écran a changé pendant l'image, après la liste et l'arrivée : rien de l'ancien n'est dessiné, le
+                // nouveau arrive à l'image suivante (à sa hauteur).
+                appli.revenir();
+                ui.ctx().request_repaint();
+                return;
+            }
             super::mouvement::montrer_en_arrivant(ui, arrivee, |ui| {
+                // La hauteur rendue se pose à la deuxième image, pas à l'arrivée : egui borne un défilement par la
+                // page de l'image d'avant, et une hauteur plus grande que l'écran quitté passait pour un défilement
+                // au-delà du bas, qu'il ramenait en ressort (1 500 rendus finissaient vers 1 100). La première image,
+                // du haut et presque transparente, mesure la page ; la suivante y pose la hauteur, bornée à son bas.
+                let id_rendue = egui::Id::unique("centre-hauteur-rendue");
+                let prete = ui.ctx().data_mut(|d| d.remove_temp::<f32>(id_rendue));
                 let mut defile = egui::ScrollArea::vertical().auto_shrink(false);
+                let mut a_rendre = None;
                 if arrivee.nouvel_ecran {
                     defile = defile.vertical_scroll_offset(0.0);
+                    a_rendre = appli.hauteur_rendue();
+                } else if let Some(h) = prete {
+                    defile = defile.vertical_scroll_offset(h);
                 }
-                defile.show(ui, |ui| {
+                let sortie = defile.show(ui, |ui| {
                     Frame::new()
                         .inner_margin(Margin {
                             left: 32,
                             right: 32,
-                            top: 32,
+                            // La bande de « Retour » garde déjà l'air du haut.
+                            top: if bande { 0 } else { 32 },
                             bottom: 64,
                         })
                         .show(ui, |ui| {
@@ -96,6 +116,12 @@ pub fn tout(appli: &mut Appli, ui: &mut Ui) {
                             super::ecrans::montrer(appli, ui, detail);
                         });
                 });
+                if let Some(h) = a_rendre {
+                    let bas = (sortie.content_size.y - sortie.inner_rect.height()).max(0.0);
+                    ui.ctx().data_mut(|d| d.insert_temp(id_rendue, h.min(bas)));
+                }
+                // Bornée par egui à la page de cette image : c'est elle qu'un pas de « Retour » retiendra.
+                appli.defilement_lu(sortie.state.clamped_offset().y);
             });
         });
     // La feuille « Voir la correction » ou « Remettre comme avant », au-dessus de tout l'écran, quel qu'il soit.
@@ -107,6 +133,28 @@ pub fn tout(appli: &mut Appli, ui: &mut Ui) {
     let pixel = 1.0 / peintre.pixels_per_point();
     let x = peintre.round_to_pixel_center(rail_rect.right() - pixel);
     peintre.vline(x, rail_rect.y_range(), Stroke::new(pixel, p.trait_));
+}
+
+/// « ← Retour », dans une bande fixe en haut du centre, hors du défilement : il reste en vue quand l'écran défile. Le
+/// même air qu'avant au-dessus (32) et dessous (12) ; rien du tout sans écran d'avant. Rend le clic.
+fn bande_retour(ui: &mut Ui) -> bool {
+    Frame::new()
+        .inner_margin(Margin {
+            left: 32,
+            right: 32,
+            top: 32,
+            bottom: 12,
+        })
+        .show(ui, |ui| {
+            super::petit(ui, crate::tr!("← Retour", "← Back"), true)
+                .on_hover_text(crate::tr!(
+                    "L'écran d'avant (Alt+←, Échap, ou le bouton Précédent de la souris)",
+                    "The previous screen (Alt+←, Esc, or the mouse Back button)"
+                ))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+        })
+        .inner
 }
 
 /// La rubrique allumée dans le rail pour l'écran montré.
@@ -420,8 +468,8 @@ mod tests {
     use super::*;
     use eframe::egui;
 
-    use crate::appli::Appli;
-    use crate::commandes::Rubrique;
+    use crate::appli::{Appli, Ecran};
+    use crate::commandes::{Commande, Rubrique};
 
     /// Une image de la fenêtre entière, la souris posée en `souris` (un mouvement à la première image seulement : egui
     /// compte le délai d'une bulle depuis le dernier) ; rend le cadre de l'infobulle qui dit `texte`, s'il y en a une.
@@ -490,6 +538,251 @@ mod tests {
             bulle = bulle.or(image(&ctx, &mut appli, 1.2 + 0.05 * f64::from(k), souris, nom));
         }
         assert!(bulle.is_some(), "pas de bulle en une demi-seconde");
+    }
+
+    /// La fenêtre entière, image par image, sans carte graphique : la souris et la molette passent par `RawInput`,
+    /// comme d'un vrai bureau (jamais de touches simulées).
+    struct Banc {
+        ctx: egui::Context,
+        appli: Appli,
+        temps: f64,
+        taille: egui::Vec2,
+    }
+
+    impl Banc {
+        fn nouveau(largeur: f32, hauteur: f32) -> Banc {
+            let ctx = egui::Context::default();
+            super::super::polices(&ctx);
+            super::super::appliquer_theme(&ctx, true);
+            let mut b = Banc {
+                ctx,
+                appli: Appli::pour_captures(),
+                temps: 1.0,
+                taille: egui::vec2(largeur, hauteur),
+            };
+            b.attendre();
+            b
+        }
+
+        /// Une image, avec ces événements ; rend ce qu'elle peint.
+        fn image(&mut self, evenements: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
+            self.temps += 0.05;
+            let entree = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.taille)),
+                time: Some(self.temps),
+                events: evenements,
+                ..Default::default()
+            };
+            let appli = &mut self.appli;
+            let mut sortie = self.ctx.run_ui(entree, |ui| super::tout(appli, ui));
+            sortie.textures_delta.clear();
+            sortie.shapes
+        }
+
+        /// Le temps qu'un écran arrive et qu'un défilement se pose ; rend la dernière image.
+        fn attendre(&mut self) -> Vec<egui::epaint::ClippedShape> {
+            let mut formes = Vec::new();
+            for _ in 0..30 {
+                formes = self.image(Vec::new());
+            }
+            formes
+        }
+
+        /// Un point du centre, sous la barre et la console.
+        fn centre(&self) -> egui::Pos2 {
+            egui::pos2(self.taille.x - 200.0, self.taille.y * 0.7)
+        }
+
+        /// `points` de molette vers le bas, sur le centre.
+        fn defiler(&mut self, points: f32) {
+            let ou = self.centre();
+            self.image(vec![
+                egui::Event::PointerMoved(ou),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -points),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            self.attendre();
+        }
+
+        fn cliquer(&mut self, ou: egui::Pos2) {
+            let bouton = |pressed| egui::Event::PointerButton {
+                pos: ou,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.image(vec![egui::Event::PointerMoved(ou)]);
+            self.image(vec![bouton(true)]);
+            self.image(vec![bouton(false)]);
+            self.attendre();
+        }
+    }
+
+    /// Où `texte` est peint en entier dans sa zone visible (pas coupé par un défilement), s'il l'est.
+    fn vu(formes: &[egui::epaint::ClippedShape], texte: &str) -> Option<egui::Rect> {
+        formes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == texte => {
+                let r = t.galley.rect.translate(t.pos.to_vec2());
+                c.clip_rect.contains_rect(r).then_some(r)
+            }
+            _ => None,
+        })
+    }
+
+    /// Un démarrage inventé de `n` programmes : à cent, une page bien plus haute que la fenêtre.
+    fn demarrage_long(n: u32) -> Vec<u8> {
+        let constats: Vec<serde_json::Value> = (1..=n)
+            .map(|k| {
+                serde_json::json!({"categorie": "Démarrage", "etat": "sain", "objet": format!("demarrage:Prog{k}"),
+                    "message": format!("Prog{k} — se lance · /usr/bin/prog{k}")})
+            })
+            .collect();
+        serde_json::json!({"outil": "PRO-DEM-001", "constats": constats})
+            .to_string()
+            .into_bytes()
+    }
+
+    /// Les deux vues : une liste et sa page (large), la page seule (étroite).
+    const TAILLES: [(f32, f32); 2] = [(1280.0, 800.0), (960.0, 800.0)];
+
+    /// Une fenêtre ouverte sur la page d'un long démarrage, depuis l'accueil (« Retour » y mène).
+    fn sur_le_demarrage(largeur: f32, hauteur: f32) -> Banc {
+        let mut b = Banc::nouveau(largeur, hauteur);
+        b.appli.poser(Commande::Demarrage, &demarrage_long(100));
+        b.appli.aller(Ecran::Commande(Commande::Demarrage));
+        b.attendre();
+        b
+    }
+
+    fn retour() -> &'static str {
+        crate::tr!("← Retour", "← Back")
+    }
+
+    /// « ← Retour » suit le défilement : après 2 000 points de molette, il est toujours en vue, à la même place, et
+    /// il ramène à l'écran d'avant d'un clic ; sans écran d'avant, il n'y a ni bouton ni bande.
+    #[test]
+    fn retour_reste_en_vue_quand_l_ecran_defile() {
+        for (l, h) in TAILLES {
+            let mut b = Banc::nouveau(l, h);
+            assert!(vu(&b.attendre(), retour()).is_none(), "« Retour » sans écran d'avant");
+            let mut b = sur_le_demarrage(l, h);
+            let avant = vu(&b.attendre(), retour()).expect("« Retour » absent");
+            b.defiler(2000.0);
+            let hauteur = b.appli.defilement_pour_essai();
+            assert!(hauteur > 1999.0, "{l} : la page n'a pas défilé ({hauteur})");
+            let apres = vu(&b.attendre(), retour());
+            assert_eq!(apres, Some(avant), "{l} : « Retour » est parti avec le défilement");
+            assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, b.taille).contains_rect(avant));
+            b.cliquer(avant.center());
+            assert_eq!(
+                b.appli.ecran,
+                Ecran::Accueil,
+                "{l} : le clic n'a pas ramené à l'écran d'avant"
+            );
+        }
+    }
+
+    /// Défiler un écran, aller ailleurs (y défiler aussi), revenir par « Retour » : l'écran revient à la hauteur où on
+    /// l'avait laissé, dans les deux vues ; en large, aussi pour une page ouverte à côté de la liste de sa rubrique.
+    #[test]
+    fn retour_rend_la_hauteur_de_l_ecran_quitte() {
+        for (l, h) in TAILLES {
+            let mut b = sur_le_demarrage(l, h);
+            b.defiler(1500.0);
+            let laissee = b.appli.defilement_pour_essai();
+            assert!(laissee > 1000.0, "{l} : la page n'a pas défilé ({laissee})");
+            b.appli.aller(Ecran::Guide);
+            b.attendre();
+            b.defiler(300.0);
+            assert!(b.appli.defilement_pour_essai() > 100.0);
+            let bouton = vu(&b.attendre(), retour()).expect("« Retour » absent");
+            b.cliquer(bouton.center());
+            assert_eq!(b.appli.ecran, Ecran::Commande(Commande::Demarrage));
+            let rendue = b.appli.defilement_pour_essai();
+            assert!(
+                (rendue - laissee).abs() < 1.0,
+                "{l} : laissée à {laissee}, rendue à {rendue}"
+            );
+        }
+        // En large, la page du démarrage montrée à côté de la liste de sa rubrique.
+        let mut b = sur_le_demarrage(1280.0, 800.0);
+        b.appli.aller(Ecran::Rubrique(Commande::Demarrage.rubrique()));
+        b.attendre();
+        assert_eq!(b.appli.detail(), Some(Commande::Demarrage));
+        b.defiler(1200.0);
+        let laissee = b.appli.defilement_pour_essai();
+        assert!(laissee > 1000.0, "la page n'a pas défilé ({laissee})");
+        b.appli.aller(Ecran::Guide);
+        b.attendre();
+        b.appli.revenir();
+        b.attendre();
+        assert_eq!(b.appli.detail(), Some(Commande::Demarrage));
+        let rendue = b.appli.defilement_pour_essai();
+        assert!((rendue - laissee).abs() < 1.0, "laissée à {laissee}, rendue à {rendue}");
+    }
+
+    /// Une hauteur retenue plus grande que la page d'à présent (elle a raccourci entre-temps) est ramenée à son bas,
+    /// dès l'image où elle est posée : sans un bond au-delà du bas, qu'egui ramènerait ensuite en ressort.
+    #[test]
+    fn une_hauteur_trop_grande_est_ramenee_au_bas() {
+        let mut b = sur_le_demarrage(960.0, 800.0);
+        b.defiler(4000.0);
+        let laissee = b.appli.defilement_pour_essai();
+        assert!(laissee > 3999.0, "la page n'a pas défilé ({laissee})");
+        b.appli.aller(Ecran::Guide);
+        b.attendre();
+        b.appli.poser(Commande::Demarrage, &demarrage_long(40));
+        b.appli.revenir();
+        // La première image mesure la page, la deuxième pose la hauteur : le dernier programme y est déjà en vue.
+        b.image(Vec::new());
+        let formes = b.image(Vec::new());
+        assert!(
+            formes.iter().any(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("Prog40") => {
+                    c.clip_rect.contains_rect(t.galley.rect.translate(t.pos.to_vec2()))
+                }
+                _ => false,
+            }),
+            "le bas de la page n'est pas en vue à l'image où la hauteur est rendue"
+        );
+        b.attendre();
+        let rendue = b.appli.defilement_pour_essai();
+        b.defiler(100_000.0);
+        let bas = b.appli.defilement_pour_essai();
+        assert!(bas > 0.0 && bas < laissee, "la page n'a pas raccourci ({bas})");
+        assert!((rendue - bas).abs() < 1.0, "rendue à {rendue}, le bas est à {bas}");
+    }
+
+    /// Un clic du rail (ni « Retour » ni Échap) ouvre un écran du haut, même un écran défilé plus tôt dont un pas de
+    /// « Retour » garde la hauteur.
+    #[test]
+    fn aller_par_un_clic_part_du_haut() {
+        let mut b = sur_le_demarrage(1280.0, 800.0);
+        b.defiler(1500.0);
+        assert!(b.appli.defilement_pour_essai() > 1000.0);
+        let formes = b.attendre();
+        let guide = vu(&formes, Rubrique::Guide.nom_court()).expect("le Guide absent du rail");
+        b.cliquer(guide.center());
+        assert_eq!(b.appli.ecran, Ecran::Guide, "le clic n'a pas touché le rail");
+        let haut = b.appli.defilement_pour_essai();
+        assert!(haut.abs() < f32::EPSILON, "le Guide s'ouvre à {haut}");
+        b.defiler(500.0);
+        let rubrique = Commande::Demarrage.rubrique();
+        let formes = b.attendre();
+        let ou = vu(&formes, rubrique.nom_court()).expect("la rubrique absente du rail");
+        b.cliquer(ou.center());
+        assert_eq!(
+            b.appli.detail(),
+            Some(Commande::Demarrage),
+            "la rubrique ne montre pas sa page"
+        );
+        let haut = b.appli.defilement_pour_essai();
+        assert!(haut.abs() < f32::EPSILON, "la page du démarrage s'ouvre à {haut}");
     }
 
     /// À 800 px de haut, les onze rubriques tiennent sans défiler ; à 1080, le rail est à l'aise ; plus bas que le

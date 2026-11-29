@@ -33,20 +33,8 @@ pub const LARGEUR_LISTE_ET_PAGE: f32 = 900.0;
 pub const LARGEUR_LISTE: f32 = 260.0;
 
 /// L'écran montré ; `detail` : la page d'une commande à côté de la liste de sa rubrique (fenêtre large).
+/// « ← Retour » n'y est pas : il est dans une bande fixe au-dessus du défilement (`cadre`), toujours sous la main.
 pub fn montrer(appli: &mut Appli, ui: &mut Ui, detail: Option<Commande>) {
-    if appli.retour().is_some() {
-        let rep = petit(ui, crate::tr!("← Retour", "← Back"), true)
-            .on_hover_text(crate::tr!(
-                "L'écran d'avant (Alt+←, Échap, ou le bouton Précédent de la souris)",
-                "The previous screen (Alt+←, Esc, or the mouse Back button)"
-            ))
-            .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
-        if rep.clicked() {
-            appli.revenir();
-            return;
-        }
-        ui.add_space(12.0);
-    }
     if let Some(c) = detail {
         return page(appli, ui, c);
     }
