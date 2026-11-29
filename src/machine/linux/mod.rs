@@ -2582,17 +2582,23 @@ fn chiffrement_disque() -> Constat {
 /// Le dossier des variables UEFI (efivarfs) : absent sans UEFI.
 pub(super) const EFIVARS: &str = "/sys/firmware/efi/efivars";
 
-/// Secure Boot est-il actif, d'après la variable SecureBoot du dossier `efivars` ? `None` : variable absente ou
-/// illisible (pas d'UEFI, dossier fermé). Lue aussi par les certificats de démarrage (`uefi_ca`).
+/// Secure Boot est-il actif, d'après la variable SecureBoot du dossier `efivars` ? `None` : variable absente,
+/// illisible ou d'une forme inattendue (pas d'UEFI, dossier fermé). Lue aussi par les certificats de démarrage
+/// (`uefi_ca`).
 pub(super) fn secure_boot_dans(efivars: &Path) -> Option<bool> {
-    std::fs::read_dir(efivars)
-        .ok()
-        .and_then(|d| {
-            d.flatten()
-                .find(|f| f.file_name().to_string_lossy().starts_with("SecureBoot-"))
-        })
-        .and_then(|f| std::fs::read(f.path()).ok())
-        .map(|o| o.last() == Some(&1))
+    // Seule la variable globale de l'UEFI (EFI_GLOBAL_VARIABLE, efivar -L) dit l'état : une « SecureBoot-… » d'un
+    // autre GUID peut être écrite par n'importe quel programme qui a le droit d'écrire des variables. Son contenu :
+    // 4 octets d'attributs puis un seul octet, 0 ou 1.
+    let lu = crate::machine::temoins::lire_borne(&efivars.join("SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"), 16)
+        .ok()?;
+    if !lu.entier {
+        return None;
+    }
+    match lu.octets.as_slice() {
+        [_, _, _, _, 0] => Some(false),
+        [_, _, _, _, 1] => Some(true),
+        _ => None,
+    }
 }
 
 fn demarrage_securise() -> Constat {

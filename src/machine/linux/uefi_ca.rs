@@ -36,6 +36,36 @@ const GUID_BASES: &str = "d719b2cb-3d3a-4596-a3bc-dad00e67656f";
 const GUID_X509: [u8; 16] = [
     0xa1, 0x59, 0xc0, 0xa5, 0xe4, 0x94, 0xa7, 0x4a, 0x87, 0xb5, 0xab, 0x15, 0x5c, 0x2b, 0xf0, 0x72,
 ];
+/// Les types d'empreintes que dbx peut révoquer, tels qu'écrits en mémoire, et la longueur de l'empreinte en tête de
+/// chaque entrée (efivar -L ; efisec-types.h : l'empreinte de la partie signée, puis la date de révocation) :
+/// EFI_CERT_SHA256 (c1c41626-…), EFI_CERT_X509_SHA256 (3bd2a492-…), X509_SHA384 (7076876e-…), X509_SHA512
+/// (446dbf63-…).
+const EMPREINTES: [([u8; 16], usize); 4] = [
+    (
+        [
+            0x26, 0x16, 0xc4, 0xc1, 0x4c, 0x50, 0x92, 0x40, 0xac, 0xa9, 0x41, 0xf9, 0x36, 0x93, 0x43, 0x28,
+        ],
+        32,
+    ),
+    (
+        [
+            0x92, 0xa4, 0xd2, 0x3b, 0xc0, 0x96, 0x79, 0x40, 0xb4, 0x20, 0xfc, 0xf9, 0x8e, 0xf1, 0x03, 0xed,
+        ],
+        32,
+    ),
+    (
+        [
+            0x6e, 0x87, 0x76, 0x70, 0xc2, 0x80, 0xe6, 0x4e, 0xaa, 0xd2, 0x28, 0xb3, 0x49, 0xa6, 0x86, 0x5b,
+        ],
+        48,
+    ),
+    (
+        [
+            0x63, 0xbf, 0x6d, 0x44, 0x02, 0x25, 0xda, 0x4c, 0xbc, 0xfa, 0x24, 0x65, 0xd2, 0xb0, 0xfe, 0x9d,
+        ],
+        64,
+    ),
+];
 
 /// Bornes : une base db tient en quelques dizaines de kilo-octets ; dbx en quelques centaines.
 const TAILLE_MAX: u64 = 4 * 1024 * 1024;
@@ -47,12 +77,14 @@ const UEFI_CA_2011: &str = "Microsoft Corporation UEFI CA 2011";
 const PCA_2011: &str = "Microsoft Windows Production PCA 2011";
 
 /// Une base de signatures lue : les noms des certificats X.509, le nombre total d'entrées et celui des certificats
-/// X.509 dont le nom ne se lit pas.
+/// X.509 dont le nom ne se lit pas ; pour recouper db avec dbx, chaque certificat nommé (nom, DER) et les empreintes.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Base {
     pub noms: Vec<String>,
     pub entrees: usize,
     pub sans_nom: usize,
+    pub certificats: Vec<(String, Vec<u8>)>,
+    pub empreintes: Vec<Vec<u8>>,
 }
 
 fn u32_le(b: &[u8], a: usize) -> Option<usize> {
@@ -79,11 +111,18 @@ pub(super) fn lire_base(variable: &[u8]) -> Option<Base> {
             if base.entrees > ENTREES_MAX {
                 return None;
             }
+            let donnees = entree.get(16..)?;
             if genre == GUID_X509 {
-                match entree.get(16..).and_then(nom_du_sujet) {
-                    Some(nom) => base.noms.push(nom),
+                match nom_du_sujet(donnees) {
+                    Some(nom) => {
+                        base.noms.push(nom.clone());
+                        base.certificats.push((nom, donnees.to_vec()));
+                    }
                     None => base.sans_nom = base.sans_nom.saturating_add(1),
                 }
+            } else if let Some((_, n)) = EMPREINTES.iter().find(|(g, _)| genre == g.as_slice()) {
+                // Une entrée trop courte pour son empreinte : donnée abîmée.
+                base.empreintes.push(donnees.get(..*n)?.to_vec());
             }
         }
         reste = reste.get(taille..)?;
@@ -126,9 +165,14 @@ pub(super) fn nom_du_sujet(der: &[u8]) -> Option<String> {
     if champs.first() == Some(&0xa0) {
         champs = element(champs)?.2;
     }
-    // Série, algorithme, émetteur, validité.
-    for _ in 0..4 {
-        champs = element(champs)?.2;
+    // Série (INTEGER), algorithme, émetteur, validité (SEQUENCE) : chacun de son type. Sans cela, un champ manquant
+    // décale la marche, et un autre nom du certificat serait lu comme son sujet.
+    for attendu in [0x02, 0x30, 0x30, 0x30] {
+        let (etiquette, _, suite) = element(champs)?;
+        if etiquette != attendu {
+            return None;
+        }
+        champs = suite;
     }
     let (0x30, mut sujet, _) = element(champs)? else {
         return None;
@@ -164,6 +208,46 @@ pub(super) fn nom_du_sujet(der: &[u8]) -> Option<String> {
     nom
 }
 
+/// La partie signée d'un certificat (tbsCertificate), avec son en-tête DER puis sans.
+fn partie_signee(der: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (0x30, certificat, _) = element(der)? else {
+        return None;
+    };
+    let (0x30, tbs, suite) = element(certificat)? else {
+        return None;
+    };
+    Some((certificat.get(..certificat.len().checked_sub(suite.len())?)?, tbs))
+}
+
+/// Un certificat que dbx révoque : le même certificat X.509, ou une empreinte (SHA-256, SHA-384, SHA-512) de sa partie
+/// signée. efivar dit « hash of the TBSData » sans dire si l'en-tête DER en est, et la spécification n'est pas sur la
+/// machine : les deux formes se comparent, et le certificat entier aussi (EFI_CERT_SHA256). Une empreinte de trop ne
+/// fait que retirer un certificat ; une de moins dirait présent un certificat révoqué.
+fn revoque(der: &[u8], dbx: &Base) -> bool {
+    use sha2::Digest as _;
+    if dbx.certificats.iter().any(|(_, d)| d.as_slice() == der) {
+        return true;
+    }
+    if dbx.empreintes.is_empty() {
+        return false;
+    }
+    let mut parties = vec![der];
+    if let Some((avec, sans)) = partie_signee(der) {
+        parties.extend([avec, sans]);
+    }
+    let calculees: Vec<Vec<u8>> = parties
+        .iter()
+        .flat_map(|p| {
+            [
+                sha2::Sha256::digest(p).to_vec(),
+                sha2::Sha384::digest(p).to_vec(),
+                sha2::Sha512::digest(p).to_vec(),
+            ]
+        })
+        .collect();
+    dbx.empreintes.iter().any(|e| calculees.contains(e))
+}
+
 /// Une variable lue : son contenu, ou la raison d'un échec.
 fn lire_variable(efivars: &Path, nom: &str) -> Result<Vec<u8>, Raison> {
     let chemin = efivars.join(format!("{nom}-{GUID_BASES}"));
@@ -171,6 +255,7 @@ fn lire_variable(efivars: &Path, nom: &str) -> Result<Vec<u8>, Raison> {
         Ok(lu) if lu.entier => Ok(lu.octets),
         Ok(_) => Err(Raison::Refuse(tr!("trop grosse", "too big").into())),
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(Raison::Droits),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Raison::Introuvable),
         Err(e) => Err(Raison::Illisible(e.to_string())),
     }
 }
@@ -237,14 +322,45 @@ fn juger(efi: &Path, efivars: &Path) -> Constat {
             ),
         );
     };
-    let revoques = match lire_variable(efivars, "dbx").ok().as_deref().map(lire_base) {
-        Some(Some(b)) => {
+    // dbx, ce que le micrologiciel révoque : absente, rien n'est révoqué ; illisible ou abîmée, on ne sait pas.
+    let (dbx, revoques) = match lire_variable(efivars, "dbx").map(|o| lire_base(&o)) {
+        Ok(Some(b)) => {
             let n = b.entrees;
-            trf!("dbx : {n} révocations", "dbx: {n} revocations")
+            (Some(b), trf!("dbx : {n} révocations", "dbx: {n} revocations"))
         }
-        _ => tr!("dbx non lue", "dbx not read").to_string(),
+        Err(Raison::Introuvable) => (
+            Some(Base::default()),
+            tr!("pas de dbx : aucune révocation", "no dbx: no revocation").to_string(),
+        ),
+        _ => (None, tr!("dbx non lue", "dbx not read").to_string()),
     };
-    let a = |n: &str| db.noms.iter().any(|x| x == n);
+    // Un certificat de db révoqué par dbx n'est pas présent : le micrologiciel refuse ce qu'il signe.
+    let presents: Vec<&str> = db
+        .certificats
+        .iter()
+        .filter(|(_, d)| dbx.as_ref().is_none_or(|x| !revoque(d, x)))
+        .map(|(n, _)| n.as_str())
+        .collect();
+    let retires = db.certificats.len().saturating_sub(presents.len());
+    let revoques = if retires > 0 {
+        trf!(
+            "{revoques}, dont {retires} certificat(s) de db",
+            "{revoques}, {retires} of them db certificate(s)"
+        )
+    } else {
+        revoques
+    };
+    let a = |n: &str| presents.contains(&n);
+    if dbx.is_none() && (a(UEFI_CA_2023) || a(WINDOWS_CA_2023)) {
+        return crate::machine::impossible_par(
+            CAT,
+            Raison::Illisible(tr!("dbx illisible ou abîmée", "dbx unreadable or damaged").into()),
+            tr!(
+                "Certificats de démarrage non vérifiés : dbx ne se lit pas, et le certificat de 2023 de la base db pourrait y être révoqué.",
+                "Boot certificates not checked: dbx cannot be read, and the 2023 certificate of the db database could be revoked there."
+            ),
+        );
+    }
     if a(UEFI_CA_2023) {
         return ok(
             CAT,
@@ -299,7 +415,17 @@ fn juger(efi: &Path, efivars: &Path) -> Constat {
             ),
         );
     }
-    let nombre = db.noms.len();
+    let nombre = presents.len();
+    if nombre == 0 {
+        return crate::machine::impossible_par(
+            CAT,
+            Raison::Illisible(tr!("aucun certificat dans db", "no certificate in db").into()),
+            trf!(
+                "Certificats de démarrage non vérifiés : la base db n'a aucun certificat X.509 en vigueur, rien ne dit par quelles clés cet ordinateur démarre ({revoques}).",
+                "Boot certificates not checked: the db database has no X.509 certificate in force, nothing tells which keys this computer boots with ({revoques})."
+            ),
+        );
+    }
     if a(PCA_2011) {
         return ok(
             CAT,
@@ -527,7 +653,10 @@ mod tests {
         let vieille = x509(&[PCA_2011, UEFI_CA_2011]);
         let c = constat(&machine("uefi-vieille", Some(1), Some(&vieille), None));
         assert_eq!(c.probleme, Some(Niveau::Moyen), "{}", c.message);
-        assert!(c.message.contains(tr!("dbx non lue", "dbx not read")));
+        assert!(
+            c.message.contains(tr!("pas de dbx", "no dbx")),
+            "dbx absente : rien de révoqué"
+        );
 
         let windows = x509(&[PCA_2011, "Cle Maison"]);
         let c = constat(&machine("uefi-windows", Some(1), Some(&windows), None));
@@ -591,6 +720,123 @@ mod tests {
         ]);
         let c = constat(&machine("uefi-2023-et-sans-nom", Some(1), Some(&db), None));
         assert!(c.verifie && c.probleme.is_none(), "{}", c.message);
+    }
+
+    /// Les GUID d'empreintes de dbx, tels qu'écrits en mémoire (efivar -L : x509_sha256 3bd2a492-…, x509_sha384
+    /// 7076876e-…).
+    const X509_SHA256: [u8; 16] = [
+        0x92, 0xa4, 0xd2, 0x3b, 0xc0, 0x96, 0x79, 0x40, 0xb4, 0x20, 0xfc, 0xf9, 0x8e, 0xf1, 0x03, 0xed,
+    ];
+    const X509_SHA384: [u8; 16] = [
+        0x6e, 0x87, 0x76, 0x70, 0xc2, 0x80, 0xe6, 0x4e, 0xaa, 0xd2, 0x28, 0xb3, 0x49, 0xa6, 0x86, 0x5b,
+    ];
+
+    #[test]
+    fn db_sans_certificat_non_verifiee() {
+        let seulement_des_empreintes = variable(&[liste(SHA256, &[vec![0xaa; 32]])]);
+        for (nom, db) in [
+            ("uefi-db-empreintes", seulement_des_empreintes),
+            ("uefi-db-vide", variable(&[])),
+        ] {
+            let c = constat(&machine(nom, Some(1), Some(&db), Some(&variable(&[]))));
+            assert!(!c.verifie, "{nom} : {}", c.message);
+        }
+    }
+
+    #[test]
+    fn secure_boot_lu_dans_sa_seule_variable() {
+        let d = crate::essais::Jetable::nouveau("uefi-sb-variable");
+        let vars = d.join("efivars");
+        std::fs::create_dir_all(&vars).unwrap();
+        let globale = vars.join("SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c");
+        // Une variable du même nom sous un autre GUID n'est pas celle de l'UEFI.
+        std::fs::write(
+            vars.join("SecureBoot-00000000-1111-2222-3333-444444444444"),
+            [6, 0, 0, 0, 1],
+        )
+        .unwrap();
+        assert_eq!(secure_boot_dans(&vars), None, "pas la variable de l'UEFI");
+        for (octets, attendu) in [
+            (&[6u8, 0, 0, 0, 1][..], Some(true)),
+            (&[6, 0, 0, 0, 0][..], Some(false)),
+            (&[][..], None),
+            (&[6, 0, 0, 0][..], None),
+            (&[6, 0, 0, 0, 2][..], None),
+            (&[6, 0, 0, 0, 0, 1][..], None),
+        ] {
+            std::fs::write(&globale, octets).unwrap();
+            assert_eq!(secure_boot_dans(&vars), attendu, "{octets:?}");
+        }
+    }
+
+    #[test]
+    fn certificat_revoque_par_dbx_pas_present() {
+        use sha2::Digest as _;
+        let c2023 = certificat("R", UEFI_CA_2023, 0x0c);
+        let db = x509(&[UEFI_CA_2011, UEFI_CA_2023]);
+        let (avec_entete, sans_entete) = {
+            let (_, cert, _) = element(&c2023).unwrap();
+            let (_, tbs, suite) = element(cert).unwrap();
+            (cert[..cert.len() - suite.len()].to_vec(), tbs.to_vec())
+        };
+        let date = [0u8; 16];
+        let revocations = [
+            ("x509", variable(&[liste(GUID_X509, std::slice::from_ref(&c2023))])),
+            (
+                "x509-sha256",
+                variable(&[liste(
+                    X509_SHA256,
+                    &[[sha2::Sha256::digest(&avec_entete).to_vec(), date.to_vec()].concat()],
+                )]),
+            ),
+            (
+                "x509-sha384",
+                variable(&[liste(
+                    X509_SHA384,
+                    &[[sha2::Sha384::digest(&sans_entete).to_vec(), date.to_vec()].concat()],
+                )]),
+            ),
+            (
+                "sha256",
+                variable(&[liste(SHA256, &[sha2::Sha256::digest(&c2023).to_vec()])]),
+            ),
+        ];
+        for (nom, dbx) in revocations {
+            let c = constat(&machine(&format!("uefi-revoque-{nom}"), Some(1), Some(&db), Some(&dbx)));
+            assert_eq!(c.probleme, Some(Niveau::Moyen), "{nom} : {}", c.message);
+        }
+        // Une autre révocation ne le retire pas.
+        let autre = variable(&[liste(SHA256, &[vec![7; 32]])]);
+        let c = constat(&machine("uefi-revoque-autre", Some(1), Some(&db), Some(&autre)));
+        assert!(c.verifie && c.probleme.is_none(), "{}", c.message);
+        // dbx illisible ou abîmée : le certificat de 2023 pourrait y être révoqué, rien n'est dit présent.
+        let abimee = [0x27, 0, 0, 0, 1, 2, 3];
+        let c = constat(&machine("uefi-dbx-abimee", Some(1), Some(&db), Some(&abimee)));
+        assert!(!c.verifie, "{}", c.message);
+    }
+
+    #[test]
+    fn champs_du_certificat_de_leur_type() {
+        // Sans numéro de série, la marche décalée lirait le nom suivant comme sujet.
+        let tbs = [
+            der(0xa0, &der(0x02, &[2])),
+            der(0x30, &der(0x06, &[0x2a, 0x86, 0x48])),
+            nom_der("R", 0x0c),
+            der(
+                0x30,
+                &[der(0x17, b"110101000000Z"), der(0x17, b"360101000000Z")].concat(),
+            ),
+            nom_der("Cle Maison", 0x0c),
+            nom_der(UEFI_CA_2023, 0x0c),
+        ]
+        .concat();
+        let decale = der(0x30, &[der(0x30, &tbs), der(0x03, &[0; 8])].concat());
+        assert_eq!(nom_du_sujet(&decale), None);
+        // Un numéro de série d'un autre type.
+        let mut c = certificat("R", UEFI_CA_2023, 0x0c);
+        let i = c.windows(5).position(|w| w == [0x02, 0x03, 0x01, 0x02, 0x03]).unwrap();
+        c[i] = 0x04;
+        assert_eq!(nom_du_sujet(&c), None);
     }
 
     #[test]
