@@ -126,12 +126,8 @@ mod natif {
         fn GetIpInterfaceEntry(ligne: *mut c_void) -> u32;
         /// netioapi.h : NETIO_STATUS GetIpNetTable2(ADDRESS_FAMILY, PMIB_IPNET_TABLE2 *).
         fn GetIpNetTable2(famille: u16, table: *mut *mut c_void) -> u32;
-        /// netioapi.h : VOID FreeMibTable(PVOID), pour les tables des deux fonctions précédentes.
-        fn FreeMibTable(table: *mut c_void);
         /// icmpapi.h : HANDLE IcmpCreateFile(VOID) ; INVALID_HANDLE_VALUE en cas d'échec.
         fn IcmpCreateFile() -> *mut c_void;
-        /// icmpapi.h : BOOL IcmpCloseHandle(HANDLE).
-        fn IcmpCloseHandle(poignee: *mut c_void) -> i32;
         /// icmpapi.h : DWORD IcmpSendEcho(HANDLE, IPAddr, LPVOID, WORD, PIP_OPTION_INFORMATION, LPVOID, DWORD,
         /// DWORD).
         fn IcmpSendEcho(
@@ -145,29 +141,29 @@ mod natif {
             delai: u32,
         ) -> u32;
     }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetLastError() -> u32;
-    }
+
+    use crate::machine::windows::poignees::{PoigneeIcmp, TableMib};
 
     /// Une table MIB_*_TABLE2 de `taille_ligne` octets par ligne, copiée, puis rendue à Windows.
     fn table(lire: unsafe extern "system" fn(u16, *mut *mut c_void) -> u32, taille_ligne: usize) -> Option<Vec<u8>> {
         let mut table: *mut c_void = std::ptr::null_mut();
         // SAFETY: la fonction écrit un pointeur vers une table qu'elle alloue ; rien n'est lu si elle échoue.
-        if unsafe { lire(super::IPV4, &raw mut table) } != 0 || table.is_null() {
+        if unsafe { lire(super::IPV4, &raw mut table) } != 0 {
             return None;
         }
+        // SAFETY: une table allouée par GetIpForwardTable2 ou GetIpNetTable2, à rendre par FreeMibTable.
+        let tenue = unsafe { TableMib::de(table) }?;
         // SAFETY: la table commence par son nombre de lignes (ULONG) et en contient autant, chacune de
         // `taille_ligne` octets à partir de l'octet 8 (netioapi.h) : ces octets sont à Windows et vivants jusqu'à
-        // FreeMibTable, appelé une seule fois, après la copie.
+        // FreeMibTable, appelé une seule fois par son propriétaire, après la copie.
         unsafe {
             let n = usize::try_from(std::ptr::read_unaligned(table.cast::<u32>())).unwrap_or(0);
             let total = n
                 .checked_mul(taille_ligne)
                 .and_then(|t| t.checked_add(super::DEBUT_TABLE))
                 .filter(|&t| t <= 64 << 20);
-            let copie = total.map(|t| std::slice::from_raw_parts(table.cast::<u8>(), t).to_vec());
-            FreeMibTable(table);
+            let copie = total.map(|t| std::slice::from_raw_parts(tenue.brute().cast::<u8>(), t).to_vec());
+            drop(tenue);
             copie
         }
     }
@@ -204,12 +200,9 @@ mod natif {
 
     /// Un écho ICMP vers `cible`, comme `ping -n 1` ; voir `echo_de`.
     pub(crate) fn echo(cible: Ipv4Addr, delai: Duration) -> Option<bool> {
-        const INVALIDE: isize = -1;
-        // SAFETY: sans argument ; le résultat est vérifié avant tout usage.
-        let poignee = unsafe { IcmpCreateFile() };
-        if poignee.is_null() || poignee as isize == INVALIDE {
-            return None;
-        }
+        // SAFETY: sans argument ; le résultat (nul ou INVALID_HANDLE_VALUE : refus) est vérifié avant tout usage,
+        // puis la poignée est fermée une seule fois par son propriétaire, même par le `?` plus bas.
+        let poignee = unsafe { PoigneeIcmp::de(IcmpCreateFile()) }?;
         let donnees = *b"Vanguard : la box repond-elle ?\0";
         // Au moins un ICMP_ECHO_REPLY (40 octets), les données et 8 octets d'un message d'erreur ICMP ; en mots de
         // 64 bits pour l'alignement du pointeur qu'il contient.
@@ -220,7 +213,7 @@ mod natif {
         // vivants pendant l'appel (synchrone) ; IPAddr est l'adresse dans l'ordre du réseau, telle qu'en mémoire.
         let (n, erreur) = unsafe {
             let n = IcmpSendEcho(
-                poignee,
+                poignee.brute(),
                 u32::from_ne_bytes(cible.octets()),
                 donnees.as_ptr().cast(),
                 u16::try_from(donnees.len()).unwrap_or(0),
@@ -229,8 +222,13 @@ mod natif {
                 taille_reponse,
                 delai,
             );
-            let erreur = if n == 0 { GetLastError() } else { 0 };
-            IcmpCloseHandle(poignee);
+            // Lue avant la fermeture de la poignée, qui pourrait la changer.
+            let erreur = if n == 0 {
+                windows::Win32::Foundation::GetLastError().0
+            } else {
+                0
+            };
+            drop(poignee);
             (n, erreur)
         };
         let octets: Vec<u8> = reponse.iter().flat_map(|m| m.to_ne_bytes()).collect();

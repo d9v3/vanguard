@@ -20,7 +20,7 @@ use windows::Win32::System::Services::SC_HANDLE;
 use windows::core::Owned;
 
 // Les fonctions de libération que le crate `windows` ne donne pas avec les modules déjà choisis : les prendre de
-// lui demanderait un module de plus pour chacune (NetManagement, RemoteDesktop, Security_Cryptography…, des dizaines de milliers de lignes de
+// lui demanderait un module de plus pour chacune (NetManagement, RemoteDesktop, Security_Cryptography, IpHelper…, des dizaines de milliers de lignes de
 // déclarations pour une fonction ; voir le rapport du lot FFI). Leurs formes sont celles des en-têtes du SDK, citées
 // sur chacune.
 #[link(name = "netapi32")]
@@ -34,6 +34,13 @@ unsafe extern "system" {
     fn WTSFreeMemory(memoire: *mut c_void);
     /// wtsapi32.h : BOOL WTSFreeMemoryExW(WTS_TYPE_CLASS, PVOID pMemory, ULONG NumberOfEntries).
     fn WTSFreeMemoryExW(genre: u32, memoire: *mut c_void, nombre: u32) -> i32;
+}
+#[link(name = "iphlpapi")]
+unsafe extern "system" {
+    /// netioapi.h : VOID FreeMibTable(PVOID Memory).
+    fn FreeMibTable(table: *mut c_void);
+    /// icmpapi.h : BOOL IcmpCloseHandle(HANDLE).
+    fn IcmpCloseHandle(poignee: *mut c_void) -> i32;
 }
 #[link(name = "bcrypt")]
 unsafe extern "system" {
@@ -159,6 +166,12 @@ proprietaire!(
 );
 
 proprietaire!(
+    /// Une table MIB_*_TABLE2 (GetIpForwardTable2, GetIpNetTable2), rendue par FreeMibTable.
+    TableMib,
+    *mut c_void,
+    |p| FreeMibTable(p)
+);
+proprietaire!(
     /// Un fournisseur d'algorithme de BCryptOpenAlgorithmProvider, fermé par BCryptCloseAlgorithmProvider.
     Algorithme,
     *mut c_void,
@@ -191,6 +204,30 @@ impl Drop for SourceJournal {
     fn drop(&mut self) {
         // SAFETY: valide (vérifiée à la création), à nous, rendue ici seulement, une fois.
         let _ = unsafe { DeregisterEventSource(self.0) };
+    }
+}
+
+/// Une poignée d'IcmpCreateFile, fermée par IcmpCloseHandle ; `None` pour une poignée nulle ou
+/// INVALID_HANDLE_VALUE, les deux formes de l'échec.
+pub(crate) struct PoigneeIcmp(*mut c_void);
+
+impl PoigneeIcmp {
+    /// # Safety
+    /// `brute` vient d'IcmpCreateFile, et rien d'autre ne la fermera.
+    pub(crate) unsafe fn de(brute: *mut c_void) -> Option<Self> {
+        const INVALIDE: isize = -1;
+        (!brute.is_null() && brute as isize != INVALIDE).then_some(Self(brute))
+    }
+
+    pub(crate) fn brute(&self) -> *mut c_void {
+        self.0
+    }
+}
+
+impl Drop for PoigneeIcmp {
+    fn drop(&mut self) {
+        // SAFETY: valide (vérifié à la création), à nous, fermée ici seulement, une fois.
+        unsafe { IcmpCloseHandle(self.0) };
     }
 }
 
@@ -257,6 +294,7 @@ mod tests {
             assert!(Poignee::de(std::ptr::without_provenance_mut(usize::MAX)).is_none());
             assert!(Locale::de(std::ptr::null_mut()).is_none());
             assert!(TamponNet::de(std::ptr::null_mut()).is_none());
+            assert!(PoigneeIcmp::de(std::ptr::without_provenance_mut(usize::MAX)).is_none());
             assert!(Service::de(SC_HANDLE::default()).is_none());
             assert!(Evt::de(EVT_HANDLE::default()).is_none());
         }
