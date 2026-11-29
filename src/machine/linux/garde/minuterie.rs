@@ -21,8 +21,8 @@ pub(crate) fn unites(exe: &str) -> (String, String) {
     let garde = super::FICHIER_UNITE;
     (
         trf!(
-            "[Unit]\nDescription=Vanguard : listes du garde des lancements\nConditionPathExists={garde}\n\n[Service]\nType=oneshot\nExecStart={exe} garde maj\nNice=19\nCPUWeight=20\nIOSchedulingClass=idle\n",
-            "[Unit]\nDescription=Vanguard: launch guard lists\nConditionPathExists={garde}\n\n[Service]\nType=oneshot\nExecStart={exe} garde maj\nNice=19\nCPUWeight=20\nIOSchedulingClass=idle\n"
+            "[Unit]\nDescription=Vanguard : listes du garde des lancements\nConditionPathExists={garde}\n\n[Service]\nType=oneshot\nExecStart={exe} garde maj\nNice=10\n",
+            "[Unit]\nDescription=Vanguard: launch guard lists\nConditionPathExists={garde}\n\n[Service]\nType=oneshot\nExecStart={exe} garde maj\nNice=10\n"
         ),
         trf!(
             "[Unit]\nDescription=Vanguard : listes du garde, une fois par jour\n\n[Timer]\nOnCalendar=daily\nRandomizedDelaySec=1h\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n",

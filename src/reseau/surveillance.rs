@@ -1733,8 +1733,8 @@ pub(crate) fn unites_systemd(exe: &str, r: Reglages) -> (String, &'static str) {
     // systemd).
     let exe = format!("\"{}\"", exe.replace('%', "%%").replace('"', "\\\""));
     let service = trf!(
-        "[Unit]\nDescription=Vanguard : surveillance du réseau local\n\n[Service]\nType=oneshot\nExecStart={exe} surveiller\nNice=19\nCPUWeight=20\nIOSchedulingClass=idle\n",
-        "[Unit]\nDescription=Vanguard: local network monitoring\n\n[Service]\nType=oneshot\nExecStart={exe} surveiller\nNice=19\nCPUWeight=20\nIOSchedulingClass=idle\n"
+        "[Unit]\nDescription=Vanguard : surveillance du réseau local\n\n[Service]\nType=oneshot\nExecStart={exe} surveiller\nNice=10\n",
+        "[Unit]\nDescription=Vanguard: local network monitoring\n\n[Service]\nType=oneshot\nExecStart={exe} surveiller\nNice=10\n"
     );
     let timer = match r {
         Reglages::Aujourdhui => tr!(

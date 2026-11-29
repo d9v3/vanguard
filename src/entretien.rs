@@ -377,8 +377,8 @@ pub(crate) fn unites_systemd(exe: &str) -> (String, &'static str) {
     let exe = format!("\"{}\"", exe.replace('%', "%%").replace('"', "\\\""));
     (
         trf!(
-            "[Unit]\nDescription=Vanguard : entretien du mois\n\n[Service]\nType=oneshot\nExecStart={exe} entretenir\nNice=19\nCPUWeight=20\nIOSchedulingClass=idle\n",
-            "[Unit]\nDescription=Vanguard: monthly check-up\n\n[Service]\nType=oneshot\nExecStart={exe} entretenir\nNice=19\nCPUWeight=20\nIOSchedulingClass=idle\n"
+            "[Unit]\nDescription=Vanguard : entretien du mois\n\n[Service]\nType=oneshot\nExecStart={exe} entretenir\nNice=10\n",
+            "[Unit]\nDescription=Vanguard: monthly check-up\n\n[Service]\nType=oneshot\nExecStart={exe} entretenir\nNice=10\n"
         ),
         tr!(
             "[Unit]\nDescription=Vanguard : entretien une fois par mois\n\n[Timer]\nOnCalendar=*-*-01 12:00\nRandomizedDelaySec=15min\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n",
