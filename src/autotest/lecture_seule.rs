@@ -594,7 +594,7 @@ mod tests {
             ),
             (
                 "machine/linux/garde/tenir.rs",
-                3,
+                4,
                 "programme root de l'état tenu par root (Linux, lancé par pkexec) : son verrou (0600, sans suivre de lien), son journal ouvert en ajout sans suivre de lien et sa rotation par renommage, dans /var/lib/vanguard/etat, dossier de root fermé aux autres comptes ; l'état lui-même passe par l'écriture du garde (garde/poser.rs) ; jamais sous les essais, hors bilan",
             ),
             (

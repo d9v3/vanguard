@@ -5,7 +5,12 @@
 //! Il exige euid 0, l'appelant posé par pkexec (PKEXEC_UID, l'uid réel de son parent), un compte non root égal à celui
 //! que sert le garde (/etc/vanguard/garde.json), et des arguments exacts. L'argv1 de la remontée (l'action qui ne
 //! demande rien) ne fait que remonter la protection ou consommer le budget : une baisse sous lui est refusée.
-//! Chaque ordre va au journal root (`<uid>.journal`) avant son effet ; non noté, rien ne change.
+//! Une baisse va au journal des baisses (`<uid>.baisses`, que seules les baisses font tourner) avant son effet ; non
+//! notée, rien ne change. Une remontée, elle, ne dépend de rien que l'appelant contrôle : son effet est écrit d'abord,
+//! la note au journal (`<uid>.journal`) ensuite, même si elle échoue ; un ordre sans effet n'y va pas.
+//!
+//! Chaque baisse tenue a une échéance chez root (`etat_root::TOUJOURS_DISCRET_MAX`, `COUPURE_REPRISE_MAX`), retirée
+//! seule au prochain ordre : une remontée empêchée ne laisse pas une baisse sans fin.
 
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
@@ -21,6 +26,8 @@ use crate::tr;
 
 /// Le journal root, au plus, avant d'être gardé à côté (`.1`).
 const JOURNAL_TAILLE_MAX: u64 = 256 << 10;
+/// Le verrou de l'état attendu, au plus : au-delà, un refus net (un ordre gelé ne bloque pas les suivants sans fin).
+pub(crate) const VERROU_DELAI: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Un ordre du compte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,7 +93,8 @@ pub(crate) fn lire_ordre(argv1: &str, reste: &[&str]) -> Option<Ordre> {
 }
 
 /// L'effet d'un ordre sur l'état tenu (`maintenant` : l'heure de root ; `moment` : ses horloges). Rend le code de
-/// sortie. Une coupure échue est retirée à chaque ordre.
+/// sortie. Une baisse échue (coupure, « Toujours discret ») est retirée à chaque ordre ; une baisse redonnée repart
+/// de son nouvel accord.
 pub(crate) fn appliquer(
     t: &mut Tenu,
     o: Ordre,
@@ -94,13 +102,9 @@ pub(crate) fn appliquer(
     moment: Option<&crate::autotest::cache::Moment>,
 ) -> i32 {
     t.v = FORME;
-    if t.coupure.is_some_and(|c| !c.tient(maintenant) && c.jusqu_a.is_some()) {
-        t.coupure = None;
-    }
+    t.retirer_echu(maintenant);
     match o {
-        Ordre::BaisserDiscret => {
-            t.toujours_discret.get_or_insert(maintenant);
-        }
+        Ordre::BaisserDiscret => t.toujours_discret = Some(maintenant),
         Ordre::BaisserTempsReel(s) => {
             t.coupure = Some(CoupureTenue {
                 depuis: maintenant,
@@ -132,8 +136,13 @@ fn appelant() -> Option<u32> {
     (uid != 0 && super::poser::uid_reel(&status) == Some(uid)).then_some(uid)
 }
 
+/// Dit sur la sortie d'erreur, sans paniquer si l'appelant l'a fermée.
+fn dire(texte: &str) {
+    let _ = writeln!(std::io::stderr(), "vanguard: {texte}");
+}
+
 fn refuser(pourquoi: &str) -> i32 {
-    eprintln!("vanguard: {pourquoi}");
+    dire(pourquoi);
     code::REFUS
 }
 
@@ -142,6 +151,8 @@ pub(crate) fn servir(argv1: &str, reste: &[OsString]) -> i32 {
     if crate::socle::euid() != 0 {
         return refuser(tr!("root seulement", "root only"));
     }
+    // Avant tout : plus de terminal, ni masque, ni plafonds de l'appelant.
+    let abri = crate::socle::a_l_abri_de_l_appelant();
     let Some(uid) = appelant() else {
         return refuser(tr!(
             "appelant inconnu (pkexec seulement)",
@@ -152,6 +163,18 @@ pub(crate) fn servir(argv1: &str, reste: &[OsString]) -> i32 {
     let Some(ordre) = reste.and_then(|r| lire_ordre(argv1, &r)) else {
         return refuser(tr!("ordre inconnu", "unknown order"));
     };
+    // Une baisse ne se fait que dans un processus remis à l'abri ; une remontée se fait quoi qu'il en soit.
+    if let Err(quoi) = abri
+        && ordre.baisse()
+    {
+        return refuser(&format!(
+            "{} ({quoi})",
+            tr!(
+                "le programme root n'a pas pu se remettre à l'abri de l'appelant",
+                "the root program could not shield itself from the caller"
+            )
+        ));
+    }
     let sert = crate::socle::lire_ordinaire(Path::new(super::REGLAGES), super::REGLAGES_TAILLE_MAX)
         .ok()
         .and_then(|o| super::Reglages::lire(&String::from_utf8_lossy(&o)))
@@ -162,22 +185,41 @@ pub(crate) fn servir(argv1: &str, reste: &[OsString]) -> i32 {
             "the guard does not serve this account"
         ));
     }
-    match tenir(Path::new(DOSSIER), uid, ordre, 0) {
+    let lieu = Lieu {
+        dossier: Path::new(DOSSIER),
+        proprietaire: 0,
+        groupe: crate::socle::personnel::groupe_de(uid),
+        delai: VERROU_DELAI,
+    };
+    match tenir(&lieu, uid, ordre) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("vanguard: {e}");
+            dire(&e.to_string());
             code::ECHEC
         }
     }
 }
 
-/// L'ordre fait sous le verrou du compte, dans `dossier` (à `proprietaire` seul : root, ou le compte des essais) :
-/// l'état relu (douteux : refait au plus protecteur), l'ordre au journal, puis l'effet écrit.
-pub(crate) fn tenir(dossier: &Path, uid: u32, ordre: Ordre, proprietaire: u32) -> Result<i32, Echec> {
+/// Où et comment root tient l'état.
+pub(crate) struct Lieu<'a> {
+    pub dossier: &'a Path,
+    /// Root (0), ou le compte des essais.
+    pub proprietaire: u32,
+    /// Le groupe principal du compte servi : il lit son état (0640), sans plus. `None` (compte inconnu) : 0600, le
+    /// compte ne lit rien et n'a donc aucune baisse (« non vérifié »).
+    pub groupe: Option<u32>,
+    /// Le verrou attendu au plus (`VERROU_DELAI`).
+    pub delai: std::time::Duration,
+}
+
+/// L'ordre fait sous le verrou du compte, dans `lieu.dossier` (à `lieu.proprietaire` seul) : l'état relu (douteux :
+/// refait au plus protecteur, sans baisse), une baisse notée avant son effet, l'effet écrit, puis une remontée notée.
+pub(crate) fn tenir(lieu: &Lieu<'_>, uid: u32, ordre: Ordre) -> Result<i32, Echec> {
     const ICI: &str = "etat-root/tenir";
-    if proprietaire == 0 {
+    let dossier = lieu.dossier;
+    if lieu.proprietaire == 0 {
         super::poser::dossier_root(dossier)?;
-    } else if crate::etat_root::linux::a_lui_seul(dossier, proprietaire, dossier.parent().unwrap_or(dossier))
+    } else if crate::etat_root::linux::a_lui_seul(dossier, lieu.proprietaire, dossier.parent().unwrap_or(dossier))
         != Some(true)
     {
         return Err(Echec::refuse(
@@ -197,11 +239,12 @@ pub(crate) fn tenir(dossier: &Path, uid: u32, ordre: Ordre, proprietaire: u32) -
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(dossier.join(format!("{uid}.lock")))
         .map_err(|e| Echec::ecriture(ICI, &e))?;
-    verrou.lock().map_err(|e| Echec::ecriture(ICI, &e))?;
+    prendre(&verrou, lieu.delai)?;
+    effacer_restes(dossier, uid);
     let chemin = dossier.join(format!("{uid}.json"));
     let maintenant = super::maintenant();
     let maintenant = i64::try_from(maintenant).unwrap_or(i64::MAX);
-    let (mut t, refait) = match crate::etat_root::linux::lire_tenu(&chemin, proprietaire) {
+    let (mut t, refait) = match crate::etat_root::linux::lire_tenu(&chemin, lieu.proprietaire) {
         Ok(Some(t)) => (t, None),
         Ok(None) => (
             Tenu {
@@ -226,28 +269,86 @@ pub(crate) fn tenir(dossier: &Path, uid: u32, ordre: Ordre, proprietaire: u32) -
         "ordre": ordre.texte(),
         "parent": std::os::unix::process::parent_id(),
         "refait": refait,
-    });
-    noter(&dossier.join(format!("{uid}.journal")), &ligne.to_string()).map_err(|e| Echec::ecriture(ICI, &e))?;
+    })
+    .to_string();
+    if ordre.baisse() {
+        noter(&dossier.join(format!("{uid}.baisses")), &ligne).map_err(|e| Echec::ecriture(ICI, &e))?;
+    }
+    let avant = t.clone();
     let c = appliquer(
         &mut t,
         ordre,
         maintenant,
         crate::autotest::cache::Moment::maintenant().as_ref(),
     );
-    let texte = serde_json::to_string_pretty(&t).map_err(|e| Echec::echoue(ICI, e.to_string()))?;
-    super::poser::ecrire_root(&chemin, texte.as_bytes(), 0o644)?;
+    let change = t != avant || refait.is_some();
+    if change {
+        let texte = serde_json::to_string_pretty(&t).map_err(|e| Echec::echoue(ICI, e.to_string()))?;
+        let mode = if lieu.groupe.is_some() { 0o640 } else { 0o600 };
+        super::poser::ecrire_root_pour(&chemin, texte.as_bytes(), mode, lieu.groupe)?;
+    }
+    if !ordre.baisse()
+        && change
+        && let Err(e) = noter(&dossier.join(format!("{uid}.journal")), &ligne)
+    {
+        // L'effet est écrit : la note manquée est dite, sans rien défaire.
+        dire(&format!(
+            "{} ({e})",
+            tr!("non noté au journal root", "not noted in the root journal")
+        ));
+    }
     Ok(c)
 }
 
-/// Une ligne au journal root, vraiment écrite (sync) ; au-delà de `JOURNAL_TAILLE_MAX`, l'ancien est gardé à côté.
+/// Le verrou, attendu `delai` au plus : un ordre gelé (arrêté, ralenti) ne bloque pas les suivants sans fin.
+fn prendre(verrou: &std::fs::File, delai: std::time::Duration) -> Result<(), Echec> {
+    const ICI: &str = "etat-root/tenir";
+    let fin = std::time::Instant::now().checked_add(delai);
+    loop {
+        match verrou.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) if fin.is_some_and(|f| std::time::Instant::now() < f) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(Echec::refuse(
+                    ICI,
+                    tr!(
+                        "l'état est tenu par un autre ordre qui ne finit pas : rien n'a changé",
+                        "the state is held by another order that does not finish: nothing changed"
+                    ),
+                ));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(Echec::ecriture(ICI, &e)),
+        }
+    }
+}
+
+/// Les fichiers temporaires qu'un ordre interrompu a laissés (`<uid>.tmp-<pid>`), effacés sous le verrou.
+fn effacer_restes(dossier: &Path, uid: u32) {
+    let prefixe = format!("{uid}.tmp-");
+    let Ok(liste) = std::fs::read_dir(dossier) else {
+        return;
+    };
+    for e in liste.flatten() {
+        if e.file_name().to_str().is_some_and(|n| n.starts_with(&prefixe)) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Une ligne au journal root (0600 : root seul le lit), vraiment écrite (sync) ; au-delà de `JOURNAL_TAILLE_MAX`,
+/// l'ancien est gardé à côté (`.1`).
 fn noter(chemin: &Path, ligne: &str) -> std::io::Result<()> {
     if std::fs::symlink_metadata(chemin).is_ok_and(|m| m.is_file() && m.len() > JOURNAL_TAILLE_MAX) {
-        std::fs::rename(chemin, chemin.with_extension("journal.1"))?;
+        let mut ancien = chemin.as_os_str().to_owned();
+        ancien.push(".1");
+        std::fs::rename(chemin, ancien)?;
     }
     let mut f = std::fs::OpenOptions::new()
         .append(true)
         .create(true)
-        .mode(0o644)
+        .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(chemin)?;
     let m = f.metadata()?;
@@ -257,7 +358,7 @@ fn noter(chemin: &Path, ligne: &str) -> std::io::Result<()> {
             "journal owned by someone else"
         )));
     }
-    f.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+    f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     writeln!(f, "{ligne}")?;
     f.sync_all()
 }
@@ -320,13 +421,18 @@ mod tests {
         }
     }
 
-    /// Les effets : baisser, remonter ; une coupure échue retirée ; « Toujours discret » garde son premier accord.
+    /// Les effets : baisser, remonter ; une coupure échue retirée, « jusqu'à reprise » comprise après
+    /// `COUPURE_REPRISE_MAX` ; « Toujours discret » échu après `TOUJOURS_DISCRET_MAX`, retiré au prochain ordre.
     #[test]
     fn effets_des_ordres() {
         let mut t = Tenu::default();
         assert_eq!(appliquer(&mut t, Ordre::BaisserDiscret, T0, None), code::FAIT);
         assert_eq!(appliquer(&mut t, Ordre::BaisserDiscret, T0 + 5, None), code::FAIT);
-        assert_eq!(t.toujours_discret, Some(T0));
+        assert_eq!(
+            t.toujours_discret,
+            Some(T0 + 5),
+            "redonnée : repart de son nouvel accord"
+        );
         assert_eq!(t.v, FORME);
         appliquer(&mut t, Ordre::BaisserTempsReel(Some(3600)), T0, None);
         assert_eq!(
@@ -342,6 +448,24 @@ mod tests {
         appliquer(&mut t, Ordre::BaisserTempsReel(None), T0, None);
         appliquer(&mut t, Ordre::RemonterTempsReel, T0, None);
         assert_eq!(t.coupure, None);
+        // « Jusqu'à reprise » : tenue 24 heures au plus chez root.
+        let max = crate::etat_root::COUPURE_REPRISE_MAX;
+        appliquer(&mut t, Ordre::BaisserTempsReel(None), T0, None);
+        appliquer(&mut t, Ordre::Finir(Tache::Passe), T0 + max - 1, None);
+        assert!(t.coupure.is_some());
+        appliquer(&mut t, Ordre::Finir(Tache::Passe), T0 + max, None);
+        assert_eq!(t.coupure, None, "jusqu'à reprise : bornée");
+        // « Toujours discret » : 7 jours au plus.
+        let max = crate::etat_root::TOUJOURS_DISCRET_MAX;
+        appliquer(&mut t, Ordre::BaisserDiscret, T0, None);
+        appliquer(&mut t, Ordre::Finir(Tache::Passe), T0 + max - 1, None);
+        assert_eq!(t.toujours_discret, Some(T0));
+        appliquer(&mut t, Ordre::Finir(Tache::Passe), T0 + max, None);
+        assert_eq!(t.toujours_discret, None, "échu");
+        // Une horloge reculée bien avant l'accord : rien ne tient.
+        appliquer(&mut t, Ordre::BaisserDiscret, T0, None);
+        appliquer(&mut t, Ordre::Finir(Tache::Passe), T0 - 3600, None);
+        assert_eq!(t.toujours_discret, None);
     }
 
     /// Le budget tenu par root : 6 heures par jour, que le compte efface ou non ses propres fichiers ; sans horloges,
@@ -393,47 +517,123 @@ mod tests {
         );
     }
 
-    /// Dans un dossier jetable : l'ordre noté au journal avant son effet ; un état douteux refait au plus protecteur
-    /// (aucune baisse, le budget du jour pris) ; un journal qui ne s'écrit pas, rien ne change.
+    /// Dans un dossier jetable : une baisse notée à part avant son effet ; un état douteux refait au plus protecteur
+    /// (aucune baisse, le budget du jour pris) ; un journal des baisses qui ne s'écrit pas, rien ne change ; une
+    /// remontée écrite même si sa note échoue ; un ordre sans effet pas noté ; l'état lisible par le groupe du compte
+    /// seul, les journaux par root seul ; les restes d'un ordre interrompu effacés.
     #[test]
     fn tenir_dans_un_dossier_jetable() {
         let d = crate::essais::Jetable::nouveau("etat-root-tenir");
-        let moi = std::fs::metadata(&*d).unwrap().uid();
+        let m = std::fs::metadata(&*d).unwrap();
+        let moi = m.uid();
         if moi == 0 {
             return crate::essais::saute("lancé en root : le dossier jetable serait à root");
         }
+        // Un autre groupe que celui que le fichier aurait de lui-même (le principal), s'il y en a un : l'état lui est
+        // vraiment donné.
+        let groupe = crate::socle::lire_texte("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines().find_map(|l| l.strip_prefix("Groups:")).and_then(|g| {
+                    g.split_whitespace()
+                        .filter_map(|n| n.parse::<u32>().ok())
+                        .find(|&n| n != m.gid())
+                })
+            })
+            .unwrap_or(m.gid());
         let dossier = d.join("etat");
         std::fs::create_dir(&dossier).unwrap();
         std::fs::set_permissions(&dossier, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(tenir(&dossier, 4242, Ordre::BaisserDiscret, moi), Ok(code::FAIT));
-        let lu = crate::etat_root::linux::lire_tenu(&dossier.join("4242.json"), moi)
-            .unwrap()
-            .unwrap();
-        assert!(lu.toujours_discret.is_some());
-        let journal = std::fs::read_to_string(dossier.join("4242.journal")).unwrap();
-        assert!(journal.contains("baisser discret"), "{journal}");
-        let m = std::fs::metadata(dossier.join("4242.lock")).unwrap();
-        assert_eq!(m.mode() & 0o777, 0o600);
+        let lieu = Lieu {
+            dossier: &dossier,
+            proprietaire: moi,
+            groupe: Some(groupe),
+            delai: std::time::Duration::from_millis(200),
+        };
+        let mode = |n: &str| std::fs::metadata(dossier.join(n)).unwrap().mode() & 0o777;
+        let lire = || {
+            crate::etat_root::linux::lire_tenu(&dossier.join("4242.json"), moi)
+                .unwrap()
+                .unwrap()
+        };
+        // Une remontée sans rien à remonter : aucun effet, rien de noté ni d'écrit.
+        assert_eq!(tenir(&lieu, 4242, Ordre::RemonterDiscret), Ok(code::FAIT));
+        assert!(!dossier.join("4242.journal").exists() && !dossier.join("4242.json").exists());
+        std::fs::write(dossier.join("4242.tmp-99999"), "reste").unwrap();
+        assert_eq!(tenir(&lieu, 4242, Ordre::BaisserDiscret), Ok(code::FAIT));
+        assert!(!dossier.join("4242.tmp-99999").exists(), "reste effacé");
+        assert!(lire().toujours_discret.is_some());
+        let baisses = std::fs::read_to_string(dossier.join("4242.baisses")).unwrap();
+        assert!(baisses.contains("baisser discret"), "{baisses}");
+        assert!(
+            !dossier.join("4242.journal").exists(),
+            "une baisse ne va qu'au journal des baisses"
+        );
+        assert_eq!(mode("4242.lock"), 0o600);
+        assert_eq!(mode("4242.baisses"), 0o600);
+        assert_eq!(mode("4242.json"), 0o640);
+        assert_eq!(std::fs::metadata(dossier.join("4242.json")).unwrap().gid(), groupe);
+        // Une remontée : au journal, jamais à celui des baisses (qu'elle ne fait donc pas tourner).
+        assert_eq!(tenir(&lieu, 4242, Ordre::RemonterDiscret), Ok(code::FAIT));
+        assert!(
+            std::fs::read_to_string(dossier.join("4242.journal"))
+                .unwrap()
+                .contains("remonter discret")
+        );
+        assert_eq!(std::fs::read_to_string(dossier.join("4242.baisses")).unwrap(), baisses);
+        assert_eq!(mode("4242.journal"), 0o600);
         // Douteux : refait, sans la baisse, et dit au journal.
         std::fs::write(dossier.join("4242.json"), "{").unwrap();
-        assert_eq!(tenir(&dossier, 4242, Ordre::RemonterTempsReel, moi), Ok(code::FAIT));
-        let lu = crate::etat_root::linux::lire_tenu(&dossier.join("4242.json"), moi)
-            .unwrap()
-            .unwrap();
-        assert_eq!(lu.toujours_discret, None);
+        assert_eq!(tenir(&lieu, 4242, Ordre::RemonterTempsReel), Ok(code::FAIT));
+        assert_eq!(lire().toujours_discret, None);
         assert!(
             std::fs::read_to_string(dossier.join("4242.journal"))
                 .unwrap()
                 .contains("refait")
         );
-        // Le journal n'est pas un fichier : rien ne change.
+        // Le journal des baisses n'est pas un fichier : la baisse ne se fait pas.
+        std::fs::remove_file(dossier.join("4242.baisses")).unwrap();
+        std::fs::create_dir(dossier.join("4242.baisses")).unwrap();
+        let avant = std::fs::read(dossier.join("4242.json")).unwrap();
+        assert!(tenir(&lieu, 4242, Ordre::BaisserDiscret).is_err());
+        assert_eq!(std::fs::read(dossier.join("4242.json")).unwrap(), avant);
+        // Le journal des remontées n'est pas un fichier : la remontée se fait quand même.
+        std::fs::remove_dir(dossier.join("4242.baisses")).unwrap();
+        assert_eq!(tenir(&lieu, 4242, Ordre::BaisserTempsReel(None)), Ok(code::FAIT));
         std::fs::remove_file(dossier.join("4242.journal")).unwrap();
         std::fs::create_dir(dossier.join("4242.journal")).unwrap();
-        let avant = std::fs::read(dossier.join("4242.json")).unwrap();
-        assert!(tenir(&dossier, 4242, Ordre::BaisserDiscret, moi).is_err());
-        assert_eq!(std::fs::read(dossier.join("4242.json")).unwrap(), avant);
+        assert_eq!(tenir(&lieu, 4242, Ordre::RemonterTempsReel), Ok(code::FAIT));
+        assert_eq!(lire().coupure, None, "remontée écrite malgré la note manquée");
+        // Un compte sans groupe connu : son état reste à root seul.
+        let sans_groupe = Lieu { groupe: None, ..lieu };
+        assert_eq!(
+            tenir(&sans_groupe, 4244, Ordre::BaisserTempsReel(Some(3600))),
+            Ok(code::FAIT)
+        );
+        assert_eq!(mode("4244.json"), 0o600);
+        // Un « Toujours discret » échu : retiré au prochain ordre, quel qu'il soit.
+        let vieux = super::super::maintenant().cast_signed() - crate::etat_root::TOUJOURS_DISCRET_MAX - 1;
+        std::fs::write(
+            dossier.join("4242.json"),
+            format!(r#"{{"v":1,"toujours_discret":{vieux}}}"#),
+        )
+        .unwrap();
+        std::fs::set_permissions(dossier.join("4242.json"), std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert_eq!(tenir(&sans_groupe, 4242, Ordre::Finir(Tache::Passe)), Ok(code::FAIT));
+        assert_eq!(lire().toujours_discret, None, "échu : retiré");
+        // Le verrou tenu ailleurs (un ordre gelé) : refus net après le délai, rien n'attend sans fin.
+        let autre = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dossier.join("4242.lock"))
+            .unwrap();
+        autre.lock().unwrap();
+        let debut = std::time::Instant::now();
+        assert!(tenir(&sans_groupe, 4242, Ordre::RemonterDiscret).is_err());
+        assert!(debut.elapsed() < std::time::Duration::from_secs(5));
+        drop(autre);
         // Un dossier que d'autres peuvent écrire : refusé.
         std::fs::set_permissions(&dossier, std::fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(tenir(&dossier, 4243, Ordre::RemonterDiscret, moi).is_err());
+        assert!(tenir(&sans_groupe, 4243, Ordre::RemonterDiscret).is_err());
     }
 }

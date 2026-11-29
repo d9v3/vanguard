@@ -44,6 +44,12 @@ pub(crate) const DOSSIER: &str = "/var/lib/vanguard/etat";
 pub(crate) const TAILLE_MAX: u64 = 64 << 10;
 /// La forme de l'état : une autre ne se lit pas (« non vérifié »).
 pub(crate) const FORME: u16 = 1;
+/// « Toujours discret » tenu par root, au plus : passé ce délai depuis l'accord, root le retire seul (au prochain ordre)
+/// et le compte ne le lit plus. Le pourquoi : une remontée peut être empêchée par un programme du compte (pkexec tué,
+/// note qui échoue) ; une baisse sans fin resservirait alors sans mot de passe.
+pub(crate) const TOUJOURS_DISCRET_MAX: i64 = 7 * 24 * 3600;
+/// Une coupure du temps réel « jusqu'à reprise » tenue par root, au plus (le même pourquoi).
+pub(crate) const COUPURE_REPRISE_MAX: i64 = 24 * 3600;
 
 /// Les codes de sortie du programme root.
 pub(crate) mod code {
@@ -55,6 +61,27 @@ pub(crate) mod code {
     pub(crate) const REFUS: i32 = 2;
     /// Le budget est épuisé : la tâche tourne.
     pub(crate) const LIMITE: i32 = 3;
+}
+
+impl Tenu {
+    /// « Toujours discret » tient-il à cet instant ? Pas avant son accord (une horloge retardée bien avant : non),
+    /// pas au-delà de `TOUJOURS_DISCRET_MAX`.
+    pub(crate) fn discret_tient(&self, maintenant: i64) -> bool {
+        self.toujours_discret.is_some_and(|d| {
+            maintenant >= d.saturating_sub(crate::protection::temps_reel::RETARD_TOLERE)
+                && maintenant < d.saturating_add(TOUJOURS_DISCRET_MAX)
+        })
+    }
+
+    /// Retire ce qui ne tient plus (échu, ou d'avant une horloge reculée) : la remontée que root fait seul.
+    pub(crate) fn retirer_echu(&mut self, maintenant: i64) {
+        if !self.discret_tient(maintenant) {
+            self.toujours_discret = None;
+        }
+        if self.coupure.is_some_and(|c| !c.tient(maintenant)) {
+            self.coupure = None;
+        }
+    }
 }
 
 /// Ce que root tient pour un compte, dans `<uid>.json`.
@@ -83,10 +110,16 @@ pub(crate) struct CoupureTenue {
 }
 
 impl CoupureTenue {
+    /// Son échéance chez root : la sienne, ou `COUPURE_REPRISE_MAX` après son début (« jusqu'à reprise » compris).
+    pub(crate) fn echeance(&self) -> i64 {
+        let borne = self.depuis.saturating_add(COUPURE_REPRISE_MAX);
+        self.jusqu_a.map_or(borne, |f| f.min(borne))
+    }
+
     /// Tient-elle à cet instant ? Pas avant son début (une horloge retardée bien avant : non), pas après son échéance.
     pub(crate) fn tient(&self, maintenant: i64) -> bool {
         maintenant >= self.depuis.saturating_sub(crate::protection::temps_reel::RETARD_TOLERE)
-            && self.jusqu_a.is_none_or(|f| maintenant < f)
+            && maintenant < self.echeance()
     }
 }
 
@@ -120,22 +153,36 @@ pub(crate) enum Sans {
 
 /// Le mode qui vaut : « Toujours discret » seulement si root le tient aussi (ou s'il n'y a pas de root pour le tenir).
 pub(crate) fn mode_effectif(compte: Mode, tenue: &Tenue) -> Mode {
+    mode_effectif_a(compte, tenue, horloge())
+}
+
+/// L'heure du compte (secondes depuis 1970), pour lire les échéances de root.
+fn horloge() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(i64::MAX)
+}
+
+/// `mode_effectif` à cet instant : « Toujours discret » tenu par root mais échu (`TOUJOURS_DISCRET_MAX`) ne vaut plus.
+pub(crate) fn mode_effectif_a(compte: Mode, tenue: &Tenue, maintenant: i64) -> Mode {
     match (compte, tenue) {
-        (Mode::ToujoursDiscret, Tenue::Root(t)) if t.toujours_discret.is_none() => Mode::Automatique,
+        (Mode::ToujoursDiscret, Tenue::Root(t)) if !t.discret_tient(maintenant) => Mode::Automatique,
         (Mode::ToujoursDiscret, Tenue::NonVerifie(_)) => Mode::Automatique,
         _ => compte,
     }
 }
 
 /// L'état du temps réel qui vaut, celui du compte combiné à ce que root tient : coupée seulement si root la tient
-/// aussi, jusqu'à la plus proche des deux échéances ; sinon échue (la passe retire alors le fichier du compte). Un état
+/// aussi, jusqu'à la plus proche des deux échéances (celle de root est bornée : `COUPURE_REPRISE_MAX`) ; sinon échue (la passe retire alors le fichier du compte). Un état
 /// root qui ne se vérifie pas ne coupe rien.
 pub(crate) fn coupure_effective(compte: Etat, tenue: &Tenue, maintenant: i64) -> Etat {
     match (compte, tenue) {
         (Etat::Coupee(c), Tenue::Root(t)) => match t.coupure.filter(|k| k.tient(maintenant)) {
             Some(k) => Etat::Coupee(Coupure {
                 depuis: c.depuis,
-                jusqu_a: plus_proche(c.jusqu_a, k.jusqu_a),
+                jusqu_a: plus_proche(c.jusqu_a, Some(k.echeance())),
             }),
             None => Etat::Echue(c),
         },
@@ -655,17 +702,25 @@ mod tests {
         })
     }
 
-    /// « Toujours discret » écrit par le compte ne vaut que si root le tient aussi ; sans root, comme avant.
+    /// « Toujours discret » écrit par le compte ne vaut que si root le tient aussi, et pas au-delà de son échéance
+    /// (`TOUJOURS_DISCRET_MAX`) ; sans root, comme avant.
     #[test]
     fn toujours_discret_seulement_tenu_par_root() {
         let td = Mode::ToujoursDiscret;
-        assert_eq!(mode_effectif(td, &root(false, None)), Mode::Automatique);
-        assert_eq!(mode_effectif(td, &root(true, None)), td);
-        assert_eq!(mode_effectif(td, &Tenue::NonVerifie("x".into())), Mode::Automatique);
-        assert_eq!(mode_effectif(td, &Tenue::Compte(Sans::GardeAbsent)), td);
+        let t0 = 1_800_000_000;
+        let a = |c, t: &Tenue| mode_effectif_a(c, t, t0 + 10);
+        assert_eq!(a(td, &root(false, None)), Mode::Automatique);
+        assert_eq!(a(td, &root(true, None)), td);
+        assert_eq!(a(td, &Tenue::NonVerifie("x".into())), Mode::Automatique);
+        assert_eq!(a(td, &Tenue::Compte(Sans::GardeAbsent)), td);
         // Le plus protecteur gagne : root qui tient encore une baisse ne fait pas baisser le compte.
-        assert_eq!(mode_effectif(Mode::Normal, &root(true, None)), Mode::Normal);
-        assert_eq!(mode_effectif(Mode::Automatique, &root(true, None)), Mode::Automatique);
+        assert_eq!(a(Mode::Normal, &root(true, None)), Mode::Normal);
+        assert_eq!(a(Mode::Automatique, &root(true, None)), Mode::Automatique);
+        // L'échéance de root, lue par le compte : au-delà, plus rien ne vaut ; une horloge reculée non plus.
+        let fin = t0 + TOUJOURS_DISCRET_MAX;
+        assert_eq!(mode_effectif_a(td, &root(true, None), fin - 1), td);
+        assert_eq!(mode_effectif_a(td, &root(true, None), fin), Mode::Automatique);
+        assert_eq!(mode_effectif_a(td, &root(true, None), t0 - 3600), Mode::Automatique);
     }
 
     /// Une coupure écrite par le compte ne vaut que si root la tient aussi, jusqu'à la plus proche échéance.
@@ -705,6 +760,23 @@ mod tests {
             coupure_effective(Etat::Coupee(c), &Tenue::NonVerifie("x".into()), t0),
             Etat::Illisible(_)
         ));
+        // « Jusqu'à reprise » chez les deux : root la borne (`COUPURE_REPRISE_MAX`), le compte lit son échéance.
+        let reprise = CoupureTenue {
+            depuis: t0,
+            jusqu_a: None,
+        };
+        let fin = t0 + COUPURE_REPRISE_MAX;
+        assert_eq!(
+            coupure_effective(Etat::Coupee(c), &root(false, Some(reprise)), t0 + 10),
+            Etat::Coupee(Coupure {
+                depuis: t0,
+                jusqu_a: Some(fin)
+            })
+        );
+        assert_eq!(
+            coupure_effective(Etat::Coupee(c), &root(false, Some(reprise)), fin),
+            Etat::Echue(c)
+        );
         // Root qui tient une coupure ne coupe rien seul.
         assert_eq!(
             coupure_effective(Etat::EnMarche, &root(false, Some(k)), t0),

@@ -3,8 +3,8 @@
 //! SCM_PIDFD) : quelques appels à libc, une fois ici, pour que les modules qui s'en servent (dont le client D-Bus que
 //! lit le banc de fuzzing) restent sans `unsafe`.
 
-// FFI de libc : getuid, geteuid, faccessat, getsockopt, socket, connect et recvmsg n'ont pas d'équivalent sûr dans
-// std.
+// FFI de libc : getuid, geteuid, faccessat, getsockopt, socket, connect, recvmsg, setsid, sigaction, umask et
+// setrlimit n'ont pas d'équivalent sûr dans std.
 #![allow(unsafe_code)]
 
 /// Le compte réel du processus.
@@ -305,6 +305,64 @@ pub(crate) fn pidfd_vivant(pidfd: &std::os::fd::OwnedFd) -> bool {
     r == 0
 }
 
+/// Le programme root du garde (`garde::tenir`), lancé par pkexec, hérite de ce que l'appelant a réglé avant : son
+/// terminal (un Ctrl+Z dans un pseudo-terminal gèlerait le verrou de l'état), son masque de création, ses plafonds
+/// (RLIMIT_FSIZE à zéro ferait échouer chaque écriture) et ses minuteries (SIGALRM survit à exec). Tout ça est remis
+/// ici, au début : une remontée ne doit dépendre de rien que l'appelant contrôle. Rend ce qui n'a pas pu l'être.
+#[cfg(target_os = "linux")]
+pub(crate) fn a_l_abri_de_l_appelant() -> Result<(), &'static str> {
+    let mut rate = Ok(());
+    // Une session à lui : plus de terminal de contrôle, donc plus aucun signal de terminal. Échoue s'il est déjà chef
+    // de groupe (pkexec lancé ainsi) : les signaux du terminal sont alors ignorés, ci-dessous.
+    // SAFETY: setsid ne prend aucun argument et ne touche aucune mémoire du processus.
+    let _ = unsafe { libc::setsid() };
+    // SAFETY: sigaction est une structure C sans invariant : tout à zéro est valide (masque vide, aucun drapeau).
+    let mut ignore: libc::sigaction = unsafe { std::mem::zeroed() };
+    ignore.sa_sigaction = libc::SIG_IGN;
+    for s in [
+        libc::SIGTSTP,
+        libc::SIGTTIN,
+        libc::SIGTTOU,
+        libc::SIGHUP,
+        libc::SIGINT,
+        libc::SIGQUIT,
+        libc::SIGXFSZ,
+        libc::SIGPIPE,
+        libc::SIGALRM,
+        libc::SIGVTALRM,
+        libc::SIGPROF,
+    ] {
+        // SAFETY: un pointeur vers une structure vivante de la pile, le temps de l'appel ; l'ancienne action n'est
+        // pas demandée (null) ; SIG_IGN ne fait tourner aucun code dans un gestionnaire.
+        if unsafe { libc::sigaction(s, &raw const ignore, std::ptr::null_mut()) } != 0 {
+            rate = Err("sigaction");
+        }
+    }
+    // SAFETY: umask ne fait que changer le masque de création du processus ; il ne peut pas échouer.
+    let _ = unsafe { libc::umask(0o022) };
+    let infini = libc::rlimit {
+        rlim_cur: libc::RLIM_INFINITY,
+        rlim_max: libc::RLIM_INFINITY,
+    };
+    let fichiers = libc::rlimit {
+        rlim_cur: 1024,
+        rlim_max: 1024,
+    };
+    for (r, valeur) in [
+        (libc::RLIMIT_FSIZE, &infini),
+        (libc::RLIMIT_CPU, &infini),
+        (libc::RLIMIT_AS, &infini),
+        (libc::RLIMIT_DATA, &infini),
+        (libc::RLIMIT_NOFILE, &fichiers),
+    ] {
+        // SAFETY: un pointeur vers une structure vivante de la pile, que setrlimit ne fait que lire.
+        if unsafe { libc::setrlimit(r, valeur) } != 0 {
+            rate = Err("setrlimit");
+        }
+    }
+    rate
+}
+
 #[cfg(test)]
 mod tests {
     /// Le compte effectif et le compte réel sont ceux que le système donne au processus des essais : les mêmes que
@@ -347,5 +405,76 @@ mod tests {
         let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
         assert_eq!(super::compte_d_en_face(&a), Some(super::euid()));
         assert_eq!(super::compte_d_en_face(&b), Some(super::euid()));
+    }
+
+    /// Le programme root, relancé ici avec un masque 077, un plafond de taille de fichier à 4 Kio et Ctrl+Z par
+    /// défaut : le dossier d'état créé garde 0755, puis tout ce que l'appelant avait réglé est remis (masque 022,
+    /// plafond levé, signaux du terminal et des minuteries ignorés). Dans un processus à part : le masque, les
+    /// plafonds et les signaux valent pour tout le processus des essais.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn programme_root_a_l_abri_de_l_appelant() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if std::env::var_os("VANGUARD_ESSAI_ABRI").is_some() {
+            let d = crate::essais::Jetable::nouveau("abri");
+            // SAFETY: getrlimit et setrlimit lisent ou écrivent une structure vivante de la pile ; umask ne touche
+            // que le masque du processus relancé.
+            let ancien = unsafe {
+                libc::umask(0o077);
+                let mut r = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut r), 0);
+                r.rlim_cur = 4096;
+                assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &raw const r), 0);
+                r.rlim_max
+            };
+            let etat = d.join("etat");
+            let _ = crate::machine::linux::garde::poser::dossier_root(&etat);
+            let m = std::fs::metadata(&etat).unwrap();
+            assert_eq!(m.permissions().mode() & 0o777, 0o755, "masque de l'appelant gardé");
+            let r = super::a_l_abri_de_l_appelant();
+            if ancien != libc::RLIM_INFINITY {
+                return crate::essais::saute("plafond dur de taille de fichier déjà posé : il ne se lève qu'en root");
+            }
+            assert!(r.is_ok() || crate::socle::euid() != 0, "{r:?}");
+            // SAFETY: comme plus haut ; sigaction ne fait que lire la disposition (aucune nouvelle).
+            unsafe {
+                assert_eq!(libc::umask(0o022), 0o022);
+                let mut f = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut f), 0);
+                assert_eq!(f.rlim_cur, libc::RLIM_INFINITY, "plafond de taille");
+                for s in [libc::SIGTSTP, libc::SIGTTOU, libc::SIGHUP, libc::SIGALRM, libc::SIGXFSZ] {
+                    let mut vue: libc::sigaction = std::mem::zeroed();
+                    assert_eq!(libc::sigaction(s, std::ptr::null(), &raw mut vue), 0);
+                    assert_eq!(vue.sa_sigaction, libc::SIG_IGN, "signal {s}");
+                }
+            }
+            println!("abri vérifié");
+            return;
+        }
+        let sortie = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "socle::identite::tests::programme_root_a_l_abri_de_l_appelant",
+                "--nocapture",
+            ])
+            .env("VANGUARD_ESSAI_ABRI", "1")
+            .env_remove("VANGUARD_TESTS_SAUTES")
+            .output()
+            .unwrap();
+        let texte = String::from_utf8_lossy(&sortie.stdout);
+        if String::from_utf8_lossy(&sortie.stderr).contains("essai SAUTÉ") {
+            return crate::essais::saute("plafond dur déjà posé dans le processus relancé");
+        }
+        assert!(
+            sortie.status.success() && texte.contains("1 passed") && texte.contains("abri vérifié"),
+            "{texte}\n{}",
+            String::from_utf8_lossy(&sortie.stderr)
+        );
     }
 }

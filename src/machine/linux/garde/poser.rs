@@ -164,7 +164,10 @@ pub(crate) fn dossier_root(chemin: &Path) -> Result<(), Echec> {
         dossier_root(parent)?;
     }
     match std::fs::DirBuilder::new().mode(0o755).create(chemin) {
-        Ok(()) => {}
+        // Le masque de création de l'appelant a pu retirer des droits (0700 : le compte ne lirait plus rien
+        // dessous) : ceux voulus, exactement.
+        Ok(()) => std::fs::set_permissions(chemin, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| Echec::ecriture("garde/poser", &e).detail(chemin.display().to_string()))?,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(Echec::ecriture("garde/poser", &e).detail(chemin.display().to_string())),
     }
@@ -185,6 +188,11 @@ pub(crate) fn dossier_root(chemin: &Path) -> Result<(), Echec> {
 
 /// Écrit `contenu` dans `chemin` d'un coup (fichier temporaire à côté, puis renommage), avec ces droits.
 pub(crate) fn ecrire_root(chemin: &Path, contenu: &[u8], mode: u32) -> Result<(), Echec> {
+    ecrire_root_pour(chemin, contenu, mode, None)
+}
+
+/// Comme `ecrire_root`, le fichier donné à ce groupe (`Some`) : il le lit, sans plus.
+pub(crate) fn ecrire_root_pour(chemin: &Path, contenu: &[u8], mode: u32, groupe: Option<u32>) -> Result<(), Echec> {
     let temporaire = chemin.with_extension(format!("tmp-{}", std::process::id()));
     let _ = std::fs::remove_file(&temporaire);
     let ecrit = (|| {
@@ -194,6 +202,9 @@ pub(crate) fn ecrire_root(chemin: &Path, contenu: &[u8], mode: u32) -> Result<()
             .mode(mode)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&temporaire)?;
+        if groupe.is_some() {
+            std::os::unix::fs::fchown(&f, None, groupe)?;
+        }
         f.write_all(contenu)?;
         // Le masque de création a pu retirer des droits : ceux voulus, exactement.
         f.set_permissions(std::fs::Permissions::from_mode(mode))?;
@@ -268,7 +279,8 @@ fn poser(compte: u32, dossier: &str) -> Result<Option<String>, Echec> {
     };
     garder_empreinte(&mut r, empreinte);
     ecrire_reglages(&r)?;
-    // Les actions polkit de l'état tenu par root, une fois le programme et le compte servi en place.
+    // Le dossier de l'état tenu par root et ses actions polkit, une fois le programme et le compte servi en place.
+    dossier_root(Path::new(crate::etat_root::DOSSIER))?;
     super::politique::poser()?;
     ecrire_root(Path::new(FICHIER_UNITE), super::unite::texte().as_bytes(), 0o644)?;
     effacer_union()?;
@@ -289,6 +301,7 @@ fn mettre_a_jour() -> Result<Option<String>, Echec> {
     let empreinte = installer_programme()?;
     garder_empreinte(&mut r, empreinte);
     ecrire_reglages(&r)?;
+    dossier_root(Path::new(crate::etat_root::DOSSIER))?;
     super::politique::poser()?;
     ecrire_root(Path::new(FICHIER_UNITE), super::unite::texte().as_bytes(), 0o644)?;
     agir(ActionUnite::ActiverSansDemarrer, &["enable"])?;

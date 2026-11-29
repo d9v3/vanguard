@@ -163,6 +163,20 @@ pub(crate) fn compte_de(uid: libc::uid_t) -> Option<(std::ffi::OsString, PathBuf
     ))
 }
 
+/// Le groupe principal du compte `uid`, d'après la base des comptes du système (getpwuid_r) : celui à qui root
+/// laisse lire l'état qu'il tient pour ce compte (`garde::tenir`).
+#[cfg(unix)]
+pub(crate) fn groupe_de(uid: libc::uid_t) -> Option<u32> {
+    let mut tampon: Vec<libc::c_char> = vec![0; 16 << 10];
+    // SAFETY: passwd n'a que des entiers et des pointeurs, valides à zéro ; getpwuid_r les remplit.
+    let mut compte: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut trouve: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: `compte`, `tampon` (avec sa vraie longueur) et `trouve` vivent jusqu'à la fin de la fonction ;
+    // getpwuid_r n'écrit que dans eux.
+    let r = unsafe { libc::getpwuid_r(uid, &raw mut compte, tampon.as_mut_ptr(), tampon.len(), &raw mut trouve) };
+    (r == 0 && !trouve.is_null()).then_some(compte.pw_gid)
+}
+
 /// « 1.2 Go », « 340 Mo ».
 pub fn taille_lisible(octets: u64) -> String {
     #[allow(clippy::cast_precision_loss)] // une taille affichée à un chiffre après la virgule
