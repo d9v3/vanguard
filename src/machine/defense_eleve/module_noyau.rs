@@ -88,7 +88,7 @@ fn ce_qui_casse(m: ModuleNoyau) -> &'static str {
             "le Wi-Fi d'iwd et l'ouverture d'un disque BitLocker par cryptsetup",
             "iwd's Wi-Fi and opening a BitLocker disk with cryptsetup"
         ),
-        ModuleNoyau::Esp4 | ModuleNoyau::Esp6 | ModuleNoyau::Espintcp => tr!(
+        ModuleNoyau::Esp4 | ModuleNoyau::Esp6 => tr!(
             "un VPN IPsec (strongSwan, Libreswan, ip xfrm)",
             "an IPsec VPN (strongSwan, Libreswan, ip xfrm)"
         ),

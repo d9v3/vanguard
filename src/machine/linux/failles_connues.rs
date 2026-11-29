@@ -107,7 +107,7 @@ pub(super) static NOYAU: &[FailleNoyau] = &[
         ],
         rc: &[("7.1", 4)],
         doutes: &[],
-        modules: &["esp4", "esp6", "espintcp"],
+        modules: &["esp4", "esp6"],
         bloquable: true,
         source: "NVD CVE-2026-46300",
     },

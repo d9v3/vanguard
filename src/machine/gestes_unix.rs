@@ -535,24 +535,24 @@ impl ReglageSsh {
 }
 
 /// Le module du noyau qu'un geste de défense empêche de charger (lot « failles du moment ») : une liste fermée, celle
-/// des modules de `linux::failles_connues::NOYAU` dont une faille exploitée se ferme en les bloquant. Le fichier
+/// des modules de `linux::failles_connues::NOYAU` dont une faille exploitée se ferme en les bloquant. espintcp n'y est
+/// pas : ce n'est pas un module, son code est compilé dans le noyau (CONFIG_INET_ESPINTCP=y), modprobe.d n'y peut
+/// rien. Le fichier
 /// posé est `/etc/modprobe.d/vanguard-<module>.conf` ; aucun autre nom n'arrive jusqu'à root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ModuleNoyau {
     AlgifAead,
     Esp4,
     Esp6,
-    Espintcp,
     Tls,
     EbtSnat,
 }
 
 impl ModuleNoyau {
-    pub(crate) const TOUS: [ModuleNoyau; 6] = [
+    pub(crate) const TOUS: [ModuleNoyau; 5] = [
         ModuleNoyau::AlgifAead,
         ModuleNoyau::Esp4,
         ModuleNoyau::Esp6,
-        ModuleNoyau::Espintcp,
         ModuleNoyau::Tls,
         ModuleNoyau::EbtSnat,
     ];
@@ -563,7 +563,6 @@ impl ModuleNoyau {
             ModuleNoyau::AlgifAead => "algif_aead",
             ModuleNoyau::Esp4 => "esp4",
             ModuleNoyau::Esp6 => "esp6",
-            ModuleNoyau::Espintcp => "espintcp",
             ModuleNoyau::Tls => "tls",
             ModuleNoyau::EbtSnat => "ebt_snat",
         }
@@ -587,9 +586,356 @@ impl ModuleNoyau {
         );
         match self {
             ModuleNoyau::AlgifAead => (&["iwctl"], &["/usr/lib/iwd/iwd", "/usr/libexec/iwd"]),
-            ModuleNoyau::Esp4 | ModuleNoyau::Esp6 | ModuleNoyau::Espintcp => IPSEC,
+            ModuleNoyau::Esp4 | ModuleNoyau::Esp6 => IPSEC,
             ModuleNoyau::Tls => (&["tlshd"], &[]),
             ModuleNoyau::EbtSnat => (&["libvirtd", "virtqemud", "ebtables-legacy"], &[]),
+        }
+    }
+}
+
+/// Ce que modprobe lit vraiment de modprobe.d (`man 5 modprobe.d`, kmod 34), pour juger qu'un module est bloqué : le
+/// bilan (`linux::failles_noyau`) et l'enfant root (`defense_eleve::module_noyau`) passent par ces mêmes fonctions,
+/// sans rien lire eux-mêmes ici. Un fichier d'un dossier passe avant le fichier de même nom d'un dossier qui le suit
+/// (/etc masque /usr/lib) ; les fichiers retenus se lisent tous, triés par nom. Ce que Vanguard ne sait pas trancher
+/// (plusieurs `install`, un `softdep`, un fichier illisible, une ligne continuée, un nom à motif) laisse le module
+/// « non vérifié », jamais bloqué : le jugement ne dépend pas de la commande que kmod retiendrait entre deux.
+pub(crate) mod modprobe {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// Les dossiers de modprobe, du plus fort au plus faible.
+    pub(crate) const DOSSIERS: [&str; 5] = [
+        "/etc/modprobe.d",
+        "/run/modprobe.d",
+        "/usr/local/lib/modprobe.d",
+        "/usr/lib/modprobe.d",
+        "/lib/modprobe.d",
+    ];
+    /// Au-delà, un dossier n'est pas lu en entier : la configuration est illisible.
+    pub(crate) const ENTREES_MAX: usize = 1024;
+    /// Un fichier de modprobe.d tient en quelques Kio.
+    pub(crate) const FICHIER_MAX: usize = 256 * 1024;
+    /// Les commandes `install` qui remplacent le chargement par rien.
+    const BLOQUANTES: [&str; 4] = ["/bin/false", "/bin/true", "/usr/bin/false", "/usr/bin/true"];
+
+    /// Un fichier retenu, tel qu'il a été lu.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(crate) enum Lu {
+        /// Son texte (vide pour un lien vers /dev/null, qui masque le fichier de même nom).
+        Texte(String),
+        /// Il ne se lit pas : ce qu'il dit reste inconnu.
+        Illisible,
+    }
+
+    /// Pourquoi le blocage d'un module ne se vérifie pas.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(crate) enum Doute {
+        /// Un fichier (ou un dossier) ne se lit pas : son nom.
+        Illisible(String),
+        /// Plusieurs commandes `install` pour le module.
+        Plusieurs,
+        /// Une commande `install` qui ne bloque pas (elle peut charger le module).
+        Commande,
+        /// Un `softdep` pour le module : il passe avant `install` (`man 5 modprobe.d`).
+        Softdep,
+        /// Une ligne que Vanguard ne sait pas lire comme kmod (continuée par « \ », un motif, un fichier caché ou en
+        /// .alias, un `install` sans commande).
+        Douteux,
+    }
+
+    /// Le blocage d'un module par la configuration de modprobe.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(crate) enum Blocage {
+        /// Une seule commande `install`, qui ne charge rien, et aucun `softdep`.
+        Bloque,
+        /// Rien ne le concerne.
+        Libre,
+        NonVerifie(Doute),
+    }
+
+    /// La configuration lue : ce qui concerne chaque module.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub(crate) struct Config {
+        installs: BTreeMap<String, Vec<String>>,
+        softdeps: BTreeSet<String>,
+        douteux: BTreeSet<String>,
+        /// Une ligne qui peut concerner n'importe quel module.
+        douteux_partout: bool,
+        illisible: Option<String>,
+    }
+
+    fn normal(m: &str) -> String {
+        m.replace('-', "_")
+    }
+
+    /// Un nom que kmod peut lire comme fichier de configuration.
+    #[expect(
+        clippy::case_sensitive_file_extension_comparisons,
+        reason = "kmod compare le suffixe au caractère près : « A.CONF » n'est pas lu"
+    )]
+    fn candidat(nom: &str) -> bool {
+        nom.ends_with(".conf") || nom.ends_with(".alias")
+    }
+
+    /// Un nom que kmod lit sûrement : en .conf, pas caché.
+    #[expect(
+        clippy::case_sensitive_file_extension_comparisons,
+        reason = "kmod compare le suffixe au caractère près"
+    )]
+    fn sur(nom: &str) -> bool {
+        !nom.starts_with('.') && nom.ends_with(".conf")
+    }
+
+    /// Les fichiers que modprobe lit : `noms[i]` est le contenu du dossier `i` (dans l'ordre de `DOSSIERS`). Rendus
+    /// triés par nom, chacun avec le dossier qui le donne : le premier qui porte ce nom.
+    pub(crate) fn retenus(noms: &[Vec<String>]) -> Vec<(usize, String)> {
+        let mut vus: BTreeMap<&str, usize> = BTreeMap::new();
+        for (i, liste) in noms.iter().enumerate() {
+            for n in liste.iter().filter(|n| candidat(n)) {
+                vus.entry(n.as_str()).or_insert(i);
+            }
+        }
+        vus.into_iter().map(|(n, i)| (i, n.to_string())).collect()
+    }
+
+    impl Config {
+        /// Les fichiers retenus, lus (nom, contenu), puis `modules.softdep` du noyau quand il existe.
+        pub(crate) fn lire(fichiers: &[(String, Lu)], softdep_noyau: Option<&Lu>) -> Config {
+            let mut c = Config::default();
+            for (nom, lu) in fichiers {
+                // kmod écarte peut-être un nom caché, ou lit un .alias : Vanguard ne parie pas, ce qu'ils disent
+                // laisse le module non vérifié.
+                let doute = !sur(nom.rsplit('/').next().unwrap_or(nom));
+                c.ajouter(nom, lu, doute);
+            }
+            if let Some(lu) = softdep_noyau {
+                c.ajouter("modules.softdep", lu, false);
+            }
+            c
+        }
+
+        fn ajouter(&mut self, nom: &str, lu: &Lu, doute: bool) {
+            let texte = match lu {
+                Lu::Texte(t) => t,
+                Lu::Illisible => {
+                    self.illisible.get_or_insert_with(|| nom.to_string());
+                    return;
+                }
+            };
+            let mut logique = String::new();
+            let mut continuee = false;
+            for physique in texte.lines() {
+                if let Some(debut) = physique.strip_suffix('\\') {
+                    logique.push_str(debut);
+                    logique.push(' ');
+                    continuee = true;
+                    continue;
+                }
+                logique.push_str(physique);
+                self.ligne(&logique, continuee, doute);
+                logique.clear();
+                continuee = false;
+            }
+            if !logique.is_empty() {
+                self.ligne(&logique, continuee, doute);
+            }
+        }
+
+        fn ligne(&mut self, ligne: &str, continuee: bool, doute: bool) {
+            let mut mots = ligne.split_whitespace();
+            let Some(directive) = mots.next() else {
+                return;
+            };
+            let concerne = ligne.contains("install") || ligne.contains("softdep");
+            if continuee && concerne {
+                // Une ligne continuée (un commentaire compris) : kmod la recolle à sa façon, que Vanguard ne refait
+                // pas ; le module qu'elle nomme pourrait être n'importe lequel.
+                self.douteux_partout = true;
+                return;
+            }
+            if directive.starts_with('#') || !matches!(directive, "install" | "softdep") {
+                return;
+            }
+            let Some(module) = mots.next() else {
+                return;
+            };
+            if module.contains(['*', '?', '[']) {
+                self.douteux_partout = true;
+                return;
+            }
+            let module = normal(module);
+            let commande: Vec<&str> = mots.collect();
+            if doute || (directive == "install" && commande.is_empty()) {
+                self.douteux.insert(module);
+            } else if directive == "softdep" {
+                self.softdeps.insert(module);
+            } else {
+                self.installs.entry(module).or_default().push(commande.join(" "));
+            }
+        }
+
+        /// Le module est-il bloqué par cette configuration ?
+        pub(crate) fn blocage(&self, m: &str) -> Blocage {
+            let m = normal(m);
+            if let Some(nom) = &self.illisible {
+                return Blocage::NonVerifie(Doute::Illisible(nom.clone()));
+            }
+            if self.douteux_partout || self.douteux.contains(&m) {
+                return Blocage::NonVerifie(Doute::Douteux);
+            }
+            if self.softdeps.contains(&m) {
+                return Blocage::NonVerifie(Doute::Softdep);
+            }
+            match self.installs.get(&m).map(Vec::as_slice) {
+                None | Some([]) => Blocage::Libre,
+                Some([une]) if bloquante(une) => Blocage::Bloque,
+                Some([_]) => Blocage::NonVerifie(Doute::Commande),
+                Some(_) => Blocage::NonVerifie(Doute::Plusieurs),
+            }
+        }
+    }
+
+    /// La commande ne charge rien : /bin/false ou /bin/true, seuls ou suivis d'un commentaire du shell.
+    fn bloquante(commande: &str) -> bool {
+        let mut mots = commande.split_whitespace();
+        mots.next().is_some_and(|p| BLOQUANTES.contains(&p)) && mots.next().is_none_or(|m| m.starts_with('#'))
+    }
+
+    /// Le nom d'un module d'après le chemin de son fichier .ko (compressé ou non).
+    pub(crate) fn nom_module(chemin: &str) -> Option<String> {
+        let base = chemin.trim().rsplit('/').next()?;
+        let nom = [".ko.zst", ".ko.xz", ".ko.gz", ".ko"]
+            .iter()
+            .find_map(|ext| base.strip_suffix(ext))?;
+        (!nom.is_empty()).then(|| normal(nom))
+    }
+
+    /// Les modules qui dépendent de `m` d'après modules.dep (la partie droite de chaque ligne, déjà transitive), triés.
+    pub(crate) fn dependants(dep: &str, m: &str) -> Vec<String> {
+        let m = normal(m);
+        dep.lines()
+            .filter_map(|l| l.split_once(':'))
+            .filter(|(_, droite)| {
+                droite
+                    .split_whitespace()
+                    .any(|d| nom_module(d).as_deref() == Some(m.as_str()))
+            })
+            .filter_map(|(gauche, _)| nom_module(gauche))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// Les premiers noms d'une liste, et combien en restent : une question ou un constat garde une longueur lisible.
+    pub(crate) fn premiers(liste: &[String], n: usize) -> (String, usize) {
+        let vus: Vec<&str> = liste.iter().take(n).map(String::as_str).collect();
+        (vus.join(", "), liste.len().saturating_sub(n))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn config(fichiers: &[(&str, &str)]) -> Config {
+            let lus: Vec<(String, Lu)> = fichiers
+                .iter()
+                .map(|(n, t)| ((*n).to_string(), Lu::Texte((*t).to_string())))
+                .collect();
+            Config::lire(&lus, None)
+        }
+
+        fn noms(l: &[&str]) -> Vec<String> {
+            l.iter().map(|n| (*n).to_string()).collect()
+        }
+
+        #[test]
+        fn masque_par_le_nom_et_trie() {
+            let r = retenus(&[
+                noms(&["b.conf", "z.txt"]),
+                noms(&["a.conf", "b.conf", "c.alias"]),
+                Vec::new(),
+                noms(&["0.conf", "b.conf"]),
+            ]);
+            assert_eq!(
+                r,
+                [(3, "0.conf"), (1, "a.conf"), (0, "b.conf"), (1, "c.alias")].map(|(i, n)| (i, n.to_string()))
+            );
+        }
+
+        #[test]
+        fn un_seul_install_bloquant() {
+            let c = config(&[(
+                "a.conf",
+                "# install tls /bin/false\ninstall algif-aead /bin/false\n  install tls /usr/bin/true # fin\nblacklist ebt_snat\n",
+            )]);
+            assert_eq!(c.blocage("algif_aead"), Blocage::Bloque);
+            assert_eq!(c.blocage("tls"), Blocage::Bloque);
+            // « blacklist » seul n'empêche pas un chargement par le nom, celui que le noyau demande.
+            assert_eq!(c.blocage("ebt_snat"), Blocage::Libre);
+            assert_eq!(c.blocage("esp4"), Blocage::Libre);
+        }
+
+        #[test]
+        fn ce_qui_ne_se_tranche_pas_reste_non_verifie() {
+            let nv = |c: &Config, m: &str| matches!(c.blocage(m), Blocage::NonVerifie(_));
+            let c = config(&[
+                ("a.conf", "install esp4 /sbin/modprobe --ignore-install esp4\n"),
+                (
+                    "b.conf",
+                    "install esp4 /bin/false\ninstall esp6 /bin/false\nsoftdep esp6 pre: esp4\n",
+                ),
+                (
+                    "c.conf",
+                    "install tls /bin/false; /sbin/modprobe --ignore-install tls\ninstall ebt_snat\n",
+                ),
+            ]);
+            assert_eq!(c.blocage("esp4"), Blocage::NonVerifie(Doute::Plusieurs));
+            assert_eq!(c.blocage("esp6"), Blocage::NonVerifie(Doute::Softdep));
+            assert_eq!(c.blocage("tls"), Blocage::NonVerifie(Doute::Commande));
+            assert_eq!(c.blocage("ebt_snat"), Blocage::NonVerifie(Doute::Douteux));
+            // Une ligne continuée, un motif, un fichier caché ou en .alias : jamais bloqué.
+            for f in [
+                ("a.conf", "install algif_aead \\\n/bin/false\n"),
+                ("a.conf", "# note \\\ninstall algif_aead /bin/false\n"),
+                ("a.conf", "install algif* /bin/false\n"),
+                (".a.conf", "install algif_aead /bin/false\n"),
+                ("a.alias", "install algif_aead /bin/false\n"),
+            ] {
+                assert!(nv(&config(&[f]), "algif_aead"), "{f:?}");
+            }
+            // Un fichier illisible : rien n'est sûr, pour aucun module.
+            let c = Config::lire(
+                &[
+                    ("a.conf".into(), Lu::Texte("install tls /bin/false\n".into())),
+                    ("b.conf".into(), Lu::Illisible),
+                ],
+                None,
+            );
+            assert_eq!(c.blocage("tls"), Blocage::NonVerifie(Doute::Illisible("b.conf".into())));
+            // Le softdep du noyau (modules.softdep) compte comme celui d'un fichier.
+            let s = Lu::Texte("softdep tls pre: crypto\n".into());
+            let c = Config::lire(
+                &[("a.conf".into(), Lu::Texte("install tls /bin/false\n".into()))],
+                Some(&s),
+            );
+            assert_eq!(c.blocage("tls"), Blocage::NonVerifie(Doute::Softdep));
+            let c = Config::lire(&[], Some(&Lu::Illisible));
+            assert!(nv(&c, "tls"));
+        }
+
+        #[test]
+        fn dependants_de_modules_dep() {
+            let dep = "kernel/drivers/net/bonding/bonding.ko.zst: kernel/net/tls/tls.ko.zst\nkernel/net/tls/tls.ko.zst:\nkernel/x/mlx5_core.ko.xz: kernel/a/b.ko kernel/net/tls/tls.ko.xz\nkernel/net/ipv4/esp4_offload.ko: kernel/net/ipv4/esp4.ko\n";
+            assert_eq!(dependants(dep, "tls"), noms(&["bonding", "mlx5_core"]));
+            assert_eq!(dependants(dep, "esp4"), noms(&["esp4_offload"]));
+            assert_eq!(dependants(dep, "esp6"), Vec::<String>::new());
+            assert_eq!(
+                nom_module("kernel/crypto/algif-aead.ko.zst").as_deref(),
+                Some("algif_aead")
+            );
+            assert_eq!(nom_module(".ko"), None);
+            let l = noms(&["a", "b", "c"]);
+            assert_eq!(premiers(&l, 2), ("a, b".to_string(), 1));
+            assert_eq!(premiers(&l, 8), ("a, b, c".to_string(), 0));
         }
     }
 }

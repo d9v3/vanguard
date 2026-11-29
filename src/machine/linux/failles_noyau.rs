@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::failles_connues::{FailleNoyau, NOYAU, Verdict, au_dela_des_plages, juger, lire_texte};
 use super::*;
-use crate::machine::gestes_unix::{Defense, ModuleNoyau};
+use crate::machine::gestes_unix::{Defense, ModuleNoyau, modprobe};
 use crate::machine::regles::{Os, regle};
 use crate::modele::{Objet, Raison};
 
@@ -39,14 +39,13 @@ const CAT: &str = "Noyau";
 /// Le dossier où Vanguard pose ses blocages de modules.
 const MODPROBE_VANGUARD: &str = "/etc/modprobe.d/vanguard-";
 
-/// Les dossiers de modprobe, dans l'ordre où kmod les lit.
-const DOSSIERS_MODPROBE: &[&str] = &[
-    "/etc/modprobe.d",
-    "/run/modprobe.d",
-    "/usr/local/lib/modprobe.d",
-    "/usr/lib/modprobe.d",
-    "/lib/modprobe.d",
-];
+/// Les failles dont les modules ne sont qu'un chemin parmi d'autres possibles : la source nomme le chemin (Fragnesia :
+/// l'entrée ESP, esp4 et esp6), mais le code fautif est au cœur du noyau (la fusion des tampons réseau) et rien ne
+/// dit qu'il ne s'atteint que par eux. Leurs modules bloqués ne la font jamais compter atténuée.
+const BLOCAGE_PARTIEL: &[&str] = &["CVE-2026-46300"];
+
+/// Une liste de modules nommée dans un texte : les premiers, puis combien d'autres.
+const NOMMES_MAX: usize = 8;
 
 /// Ce qui a été lu de l'ordinateur ; `None` quand la lecture a échoué.
 pub(super) struct Lecture {
@@ -58,10 +57,12 @@ pub(super) struct Lecture {
     pub(super) charges: Option<HashSet<String>>,
     /// Les modules intégrés au noyau (modules.builtin).
     pub(super) integres: Option<HashSet<String>>,
-    /// Les modules installés pour ce noyau (modules.dep).
+    /// Les modules installés pour ce noyau (modules.dep) ; `None` aussi pour une liste vide, qui ne prouve rien.
     pub(super) presents: Option<HashSet<String>>,
-    /// Les modules bloqués par modprobe.
-    pub(super) bloques: HashSet<String>,
+    /// La configuration de modprobe (modprobe.d, modules.softdep du noyau).
+    pub(super) config: modprobe::Config,
+    /// Pour chaque module de `ModuleNoyau`, ceux qui en dépendent (modules.dep).
+    pub(super) dependants: HashMap<String, Vec<String>>,
     /// Pour chaque module, ce qui s'en sert sur cet ordinateur.
     pub(super) utilisateurs: HashMap<String, Vec<String>>,
 }
@@ -85,33 +86,13 @@ pub(crate) fn modules_des_fichiers(texte: &str) -> HashSet<String> {
     texte
         .lines()
         .filter_map(|l| l.split(':').next())
-        .filter_map(|chemin| {
-            let base = chemin.trim().rsplit('/').next()?;
-            let nom = [".ko.zst", ".ko.xz", ".ko.gz", ".ko"]
-                .iter()
-                .find_map(|ext| base.strip_suffix(ext))?;
-            (!nom.is_empty()).then(|| module_normal(nom))
-        })
+        .filter_map(modprobe::nom_module)
         .collect()
 }
 
-/// Les modules qu'un fichier de modprobe bloque : « install m /bin/false » (ou /bin/true), qui remplace tout
-/// chargement. « blacklist m » seul ne compte pas : il n'écarte que les alias internes du module, et le noyau
-/// demande ces modules par leur nom (modprobe sans -b), que blacklist laisse charger.
-pub(super) fn modules_bloques(texte: &str) -> HashSet<String> {
-    texte
-        .lines()
-        .filter_map(|l| {
-            let mots: Vec<&str> = l.split('#').next()?.split_whitespace().collect();
-            match mots.as_slice() {
-                ["install", m, commande] => {
-                    let base = commande.rsplit('/').next().unwrap_or(commande);
-                    matches!(base, "false" | "true").then(|| module_normal(m))
-                }
-                _ => None,
-            }
-        })
-        .collect()
+/// Les modules présents d'après modules.dep. Un modules.dep vide ou sans module ne prouve aucune absence : inconnu.
+fn presents(dep: Option<&str>) -> Option<HashSet<String>> {
+    dep.map(modules_des_fichiers).filter(|p| !p.is_empty())
 }
 
 /// Un nom de version sûr dans un chemin (`/lib/modules/<release>`).
@@ -124,22 +105,77 @@ pub(crate) fn release_sure(release: &str) -> bool {
             .all(|o| o.is_ascii_alphanumeric() || b"._+-~".contains(&o))
 }
 
-fn lire_modprobe(dossiers: &[&Path]) -> HashSet<String> {
-    let mut bloques = HashSet::new();
-    for d in dossiers {
-        let Ok(entrees) = std::fs::read_dir(d) else {
-            continue;
-        };
-        for e in entrees.flatten().take(1024) {
-            let p = e.path();
-            if p.extension().is_some_and(|x| x == "conf")
-                && let Some(texte) = lire_texte(&p, 256 * 1024).ok()
-            {
-                bloques.extend(modules_bloques(&texte));
+/// Les noms d'un dossier de modprobe : vide s'il n'existe pas ; `Err` s'il ne se lit pas en entier (droits, trop
+/// d'entrées, un nom de configuration qui n'est pas en UTF-8).
+fn noms_du_dossier(d: &Path) -> Result<Vec<String>, ()> {
+    let entrees = match std::fs::read_dir(d) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(()),
+    };
+    let mut noms = Vec::new();
+    for e in entrees {
+        let nom = e.map_err(|_| ())?.file_name();
+        if noms.len() >= modprobe::ENTREES_MAX {
+            return Err(());
+        }
+        match nom.into_string() {
+            Ok(n) => noms.push(n),
+            Err(brut) => {
+                let o = brut.as_encoded_bytes();
+                if o.ends_with(b".conf") || o.ends_with(b".alias") {
+                    return Err(());
+                }
             }
         }
     }
-    bloques
+    Ok(noms)
+}
+
+/// Un fichier retenu de modprobe.d : un lien vers /dev/null le masque (vide) ; un dossier, un lien cassé ou un fichier
+/// qui ne se lit pas reste inconnu.
+fn lire_conf(p: &Path) -> modprobe::Lu {
+    let Ok(m) = std::fs::symlink_metadata(p) else {
+        return modprobe::Lu::Illisible;
+    };
+    let cible = if m.file_type().is_symlink() {
+        match std::fs::canonicalize(p) {
+            Ok(c) => c,
+            Err(_) => return modprobe::Lu::Illisible,
+        }
+    } else {
+        p.to_path_buf()
+    };
+    if cible == Path::new("/dev/null") {
+        return modprobe::Lu::Texte(String::new());
+    }
+    lire_texte(&cible, u64::try_from(modprobe::FICHIER_MAX).unwrap_or(u64::MAX))
+        .map_or(modprobe::Lu::Illisible, modprobe::Lu::Texte)
+}
+
+/// La configuration de modprobe que kmod lirait : ces dossiers (du plus fort au plus faible), puis `modules.softdep`
+/// du noyau quand il existe.
+fn lire_modprobe(dossiers: &[&Path], softdep: Option<&Path>) -> modprobe::Config {
+    let mut lus = Vec::new();
+    let mut noms = Vec::new();
+    for d in dossiers {
+        noms.push(noms_du_dossier(d).unwrap_or_else(|()| {
+            lus.push((d.display().to_string(), modprobe::Lu::Illisible));
+            Vec::new()
+        }));
+    }
+    for (i, nom) in modprobe::retenus(&noms) {
+        if let Some(d) = dossiers.get(i) {
+            let p = d.join(&nom);
+            lus.push((p.display().to_string(), lire_conf(&p)));
+        }
+    }
+    let noyau = softdep.and_then(|p| match lire_texte(p, 16 * 1024 * 1024) {
+        Ok(t) => Some(modprobe::Lu::Texte(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some(modprobe::Lu::Illisible),
+    });
+    modprobe::Config::lire(&lus, noyau.as_ref())
 }
 
 fn lire() -> Lecture {
@@ -151,13 +187,14 @@ fn lire() -> Lecture {
         .as_deref()
         .filter(|r| release_sure(r))
         .map(|r| PathBuf::from("/lib/modules").join(r));
-    let liste = |nom: &str| {
+    let texte = |nom: &str| {
         dossier
             .as_ref()
             .and_then(|d| lire_texte(&d.join(nom), 16 * 1024 * 1024).ok())
-            .map(|t| modules_des_fichiers(&t))
     };
-    let dossiers: Vec<&Path> = DOSSIERS_MODPROBE.iter().map(Path::new).collect();
+    let dep = texte("modules.dep");
+    let dossiers: Vec<&Path> = modprobe::DOSSIERS.iter().map(Path::new).collect();
+    let softdep = dossier.as_ref().map(|d| d.join("modules.softdep"));
     let utilisateurs = ModuleNoyau::TOUS
         .iter()
         .map(|m| {
@@ -176,15 +213,25 @@ fn lire() -> Lecture {
             (m.mot().to_string(), presents)
         })
         .collect();
+    let dependants = ModuleNoyau::TOUS
+        .iter()
+        .map(|m| {
+            let d = dep
+                .as_deref()
+                .map_or_else(Vec::new, |t| modprobe::dependants(t, m.mot()));
+            (m.mot().to_string(), d)
+        })
+        .collect();
     Lecture {
         release,
         arch: famille(crate::socle::systeme::os_release()) == Some(Paquets::Pacman),
         charges: lire_texte(Path::new("/proc/modules"), 4 * 1024 * 1024)
             .ok()
             .map(|t| modules_charges(&t)),
-        integres: liste("modules.builtin"),
-        presents: liste("modules.dep"),
-        bloques: lire_modprobe(&dossiers),
+        integres: texte("modules.builtin").map(|t| modules_des_fichiers(&t)),
+        presents: presents(dep.as_deref()),
+        config: lire_modprobe(&dossiers, softdep.as_deref()),
+        dependants,
         utilisateurs,
     }
 }
@@ -319,6 +366,8 @@ pub(super) enum EtatModule {
     Absent,
     Chargeable,
     Inconnu,
+    /// modprobe.d le vise d'une façon que Vanguard ne tranche pas (`modprobe::Blocage::NonVerifie`).
+    NonVerifie,
 }
 
 pub(super) fn etat_module(l: &Lecture, m: &str) -> EtatModule {
@@ -334,12 +383,50 @@ pub(super) fn etat_module(l: &Lecture, m: &str) -> EtatModule {
     if integres.contains(m) {
         return EtatModule::Integre;
     }
-    if l.bloques.contains(m) {
-        return EtatModule::Bloque;
+    if l.presents.as_ref().is_some_and(|p| !p.contains(m)) {
+        return EtatModule::Absent;
     }
-    match &l.presents {
-        Some(p) if !p.contains(m) => EtatModule::Absent,
-        _ => EtatModule::Chargeable,
+    match l.config.blocage(m) {
+        modprobe::Blocage::Bloque => EtatModule::Bloque,
+        modprobe::Blocage::NonVerifie(_) => EtatModule::NonVerifie,
+        modprobe::Blocage::Libre => EtatModule::Chargeable,
+    }
+}
+
+/// Pourquoi un blocage ne se vérifie pas, dans la langue de l'interface.
+fn doute(d: &modprobe::Doute) -> String {
+    match d {
+        modprobe::Doute::Illisible(nom) => trf!("{nom} ne se lit pas", "{nom} cannot be read"),
+        modprobe::Doute::Plusieurs => tr!(
+            "plusieurs commandes install le visent",
+            "several install commands target it"
+        )
+        .to_string(),
+        modprobe::Doute::Commande => tr!(
+            "une commande install qui peut le charger le vise",
+            "an install command that may load it targets it"
+        )
+        .to_string(),
+        modprobe::Doute::Softdep => tr!(
+            "un softdep le vise, et passe avant install",
+            "a softdep targets it, and takes precedence over install"
+        )
+        .to_string(),
+        modprobe::Doute::Douteux => tr!(
+            "une ligne de modprobe.d que Vanguard ne sait pas lire comme modprobe",
+            "a modprobe.d line Vanguard cannot read the way modprobe does"
+        )
+        .to_string(),
+    }
+}
+
+/// Les premiers noms d'une liste, et « et N autres ».
+fn nommes(liste: &[String]) -> String {
+    let (vus, reste) = modprobe::premiers(liste, NOMMES_MAX);
+    if reste == 0 {
+        vus
+    } else {
+        trf!("{vus} et {reste} autres", "{vus} and {reste} others")
     }
 }
 
@@ -435,6 +522,42 @@ fn juger_touchee(f: &FailleNoyau, l: &Lecture, release: &str) -> Constat {
         .manuel(mettre_a_jour(), &[])
         .avec_objet(objet);
     }
+    let douteux: Vec<&str> = avec(EtatModule::NonVerifie);
+    if !douteux.is_empty() {
+        let liste = douteux.join(", ");
+        let raisons: Vec<String> = douteux
+            .iter()
+            .filter_map(|m| match l.config.blocage(m) {
+                modprobe::Blocage::NonVerifie(d) => Some(format!("{m} : {}", doute(&d))),
+                _ => None,
+            })
+            .collect();
+        let raisons = raisons.join(" ; ");
+        return alerte(
+            CAT,
+            Niveau::Eleve,
+            trf!(
+                "{tete} Le blocage de {liste} par modprobe.d ne se vérifie pas ({raisons}) : Vanguard ne le compte pas comme bloqué, et ne pose pas le sien par-dessus.",
+                "{tete} Blocking {liste} through modprobe.d cannot be checked ({raisons}): Vanguard does not count it as blocked, and does not add its own on top."
+            ),
+        )
+        .manuel(mettre_a_jour(), &[])
+        .avec_objet(objet);
+    }
+    let partiel = BLOCAGE_PARTIEL.contains(&f.cve);
+    if chargeables.is_empty() && partiel {
+        let liste = f.modules.join(", ");
+        return alerte(
+            CAT,
+            Niveau::Eleve,
+            trf!(
+                "{tete} Ses modules sont bloqués ou absents ({liste}), mais rien ne montre que la faille ne passe que par eux : elle n'est pas comptée atténuée ; le noyau corrigé reste à installer.",
+                "{tete} Its modules are blocked or missing ({liste}), but nothing shows the flaw only goes through them: it is not counted as mitigated; the fixed kernel still needs installing."
+            ),
+        )
+        .manuel(mettre_a_jour(), &[])
+        .avec_objet(objet);
+    }
     if chargeables.is_empty() {
         let liste = f.modules.join(", ");
         return alerte(
@@ -489,12 +612,35 @@ fn juger_touchee(f: &FailleNoyau, l: &Lecture, release: &str) -> Constat {
     } else {
         ""
     };
+    let dependants: Vec<String> = chargeables
+        .iter()
+        .flat_map(|m| l.dependants.get(*m).cloned().unwrap_or_default())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let suite = if dependants.is_empty() {
+        String::new()
+    } else {
+        let qui = nommes(&dependants);
+        trf!(
+            " Ce qui en dépend ne se chargera plus non plus : {qui}.",
+            " What depends on it will no longer load either: {qui}."
+        )
+    };
+    let reserve = if partiel {
+        tr!(
+            " Le blocage ferme le chemin que la source nomme, sans garantir que la faille n'en a pas d'autre : elle restera comptée non atténuée.",
+            " Blocking closes the path the source names, without guaranteeing the flaw has no other: it will still be counted as not mitigated."
+        )
+    } else {
+        ""
+    };
     let c = alerte(
         CAT,
         Niveau::Eleve,
         trf!(
-            "{tete} Le module {liste} n'est pas chargé, sans usage que Vanguard connaisse ici : Vanguard peut le bloquer, après votre accord, en attendant le noyau corrigé.{effet}",
-            "{tete} Module {liste} is not loaded, with no use Vanguard knows of here: Vanguard can block it, with your consent, until the fixed kernel is installed.{effet}"
+            "{tete} Le module {liste} n'est pas chargé, sans usage que Vanguard connaisse ici : Vanguard peut le bloquer, après votre accord, en attendant le noyau corrigé.{effet}{suite}{reserve}",
+            "{tete} Module {liste} is not loaded, with no use Vanguard knows of here: Vanguard can block it, with your consent, until the fixed kernel is installed.{effet}{suite}{reserve}"
         ),
     )
     // Sans le hasard d'une note, la correction reste à la main : le fichier dit, sans rien lancer.
@@ -511,8 +657,8 @@ fn juger_touchee(f: &FailleNoyau, l: &Lecture, release: &str) -> Constat {
     crate::machine::defense::corriger(
         c,
         trf!(
-            "Bloquer {liste} (fichier {MODPROBE_VANGUARD}<module>.conf, retiré par Défaire), puis installer le noyau corrigé",
-            "Block {liste} (file {MODPROBE_VANGUARD}<module>.conf, removed by Undo), then install the fixed kernel"
+            "Bloquer {liste} (fichier {MODPROBE_VANGUARD}<module>.conf, retiré par Défaire), puis installer le noyau corrigé.{suite}",
+            "Block {liste} (file {MODPROBE_VANGUARD}<module>.conf, removed by Undo), then install the fixed kernel.{suite}"
         ),
         &gestes,
     )
@@ -618,13 +764,18 @@ mod tests {
             charges: Some(HashSet::new()),
             integres: Some(HashSet::new()),
             presents: Some(
-                ["algif_aead", "esp4", "esp6", "espintcp", "tls", "ebt_snat", "af_alg"]
+                ["algif_aead", "esp4", "esp6", "tls", "ebt_snat", "af_alg"]
                     .map(String::from)
                     .into(),
             ),
-            bloques: HashSet::new(),
+            config: modprobe::Config::default(),
+            dependants: HashMap::new(),
             utilisateurs: HashMap::new(),
         }
+    }
+
+    fn conf(texte: &str) -> modprobe::Config {
+        modprobe::Config::lire(&[("a.conf".into(), modprobe::Lu::Texte(texte.into()))], None)
     }
 
     fn du_cve<'a>(c: &'a [Constat], cve: &str) -> Option<&'a Constat> {
@@ -765,10 +916,10 @@ mod tests {
             ),
             "{ligne}"
         );
-        // Fragnesia : trois modules, trois gestes.
+        // Fragnesia : deux modules (esp4, esp6), deux gestes.
         let a = du_cve(&c, "CVE-2026-46300").expect("Fragnesia");
         let lignes = &a.correctif.as_ref().unwrap().commandes;
-        assert_eq!(lignes.len(), 3, "{lignes:?}");
+        assert_eq!(lignes.len(), 2, "{lignes:?}");
         assert!(lignes.iter().all(|l| gestes_unix::analyser(l).is_some()));
     }
 
@@ -832,17 +983,17 @@ mod tests {
     #[test]
     fn modules_bloques_attenuee() {
         let mut l = lecture("6.12.80-1-lts");
-        l.bloques = modules_bloques("install algif_aead /bin/false\n");
+        l.config = conf("install algif_aead /bin/false\n");
         let a = du_cve(&failles_du_noyau(&l), "CVE-2026-31431").unwrap().clone();
         assert_eq!(a.probleme, Some(Niveau::Info));
         // « blacklist » seul : la faille reste élevée, le blocage reste proposé.
         let mut l = lecture("6.12.80-1-lts");
-        l.bloques = modules_bloques("blacklist algif_aead\n");
+        l.config = conf("blacklist algif_aead\n");
         let a = du_cve(&failles_du_noyau(&l), "CVE-2026-31431").unwrap().clone();
         assert_eq!(a.probleme, Some(Niveau::Eleve), "{}", a.message);
         assert!(a.correctif.as_ref().is_some_and(|x| x.automatique));
         let mut l = lecture("6.12.80-1-lts");
-        l.presents = Some(HashSet::new());
+        l.presents = Some(["tls".to_string()].into());
         let a = du_cve(&failles_du_noyau(&l), "CVE-2026-31431").unwrap().clone();
         assert_eq!(a.probleme, Some(Niveau::Info), "module absent");
     }
@@ -925,22 +1076,42 @@ mod tests {
             modules_des_fichiers(dep),
             ["algif_aead".to_string(), "tls".to_string()].into()
         );
-        let conf = "# install tls /bin/false\ninstall algif-aead /bin/false\ninstall esp4 /bin/false\ninstall esp6 /sbin/modprobe --ignore-install esp6\ninstall tls /usr/bin/true # fin\ninstall\n";
-        assert_eq!(
-            modules_bloques(conf),
-            ["algif_aead".to_string(), "esp4".to_string(), "tls".to_string()].into()
-        );
-        // « blacklist » seul n'empêche pas un chargement par le nom, celui que le noyau demande.
-        assert!(modules_bloques("blacklist algif_aead\nblacklist ebt_snat\n").is_empty());
     }
 
     #[test]
     fn modprobe_lu_dans_les_dossiers() {
         let d = crate::essais::Jetable::nouveau("modprobe-failles");
-        std::fs::write(d.join("a.conf"), "install ebt_snat /bin/false\n").unwrap();
-        std::fs::write(d.join("b.txt"), "install tls /bin/false\n").unwrap();
-        let bloques = lire_modprobe(&[&d, Path::new("/introuvable-vanguard")]);
-        assert_eq!(bloques, ["ebt_snat".to_string()].into(), "seuls les .conf comptent");
+        let (etc, usr) = (d.join("etc"), d.join("usr"));
+        std::fs::create_dir_all(&etc).unwrap();
+        std::fs::create_dir_all(usr.join("dossier.conf")).unwrap();
+        std::fs::write(usr.join("a.conf"), "install ebt_snat /bin/false\n").unwrap();
+        std::fs::write(usr.join("b.txt"), "install tls /bin/false\n").unwrap();
+        let config = |dossiers: &[&Path]| lire_modprobe(dossiers, None);
+        let introuvable = d.join("introuvable");
+        // Le dossier « dossier.conf » : kmod ne le lit pas ; Vanguard ne sait pas ce qu'il masquerait.
+        assert!(matches!(
+            config(&[&etc, &usr, &introuvable]).blocage("ebt_snat"),
+            modprobe::Blocage::NonVerifie(modprobe::Doute::Illisible(_))
+        ));
+        std::fs::remove_dir(usr.join("dossier.conf")).unwrap();
+        let c = config(&[&etc, &usr, &introuvable]);
+        assert_eq!(c.blocage("ebt_snat"), modprobe::Blocage::Bloque);
+        assert_eq!(c.blocage("tls"), modprobe::Blocage::Libre, "seuls les .conf comptent");
+        // Un lien vers /dev/null dans /etc masque le fichier de même nom : vide.
+        std::os::unix::fs::symlink("/dev/null", etc.join("a.conf")).unwrap();
+        assert_eq!(config(&[&etc, &usr]).blocage("ebt_snat"), modprobe::Blocage::Libre);
+        // modules.softdep du noyau : absent, rien ; présent, lu.
+        let softdep = d.join("modules.softdep");
+        std::fs::remove_file(etc.join("a.conf")).unwrap();
+        assert_eq!(
+            lire_modprobe(&[&usr], Some(&softdep)).blocage("ebt_snat"),
+            modprobe::Blocage::Bloque
+        );
+        std::fs::write(&softdep, "softdep ebt_snat pre: x_tables\n").unwrap();
+        assert_eq!(
+            lire_modprobe(&[&usr], Some(&softdep)).blocage("ebt_snat"),
+            modprobe::Blocage::NonVerifie(modprobe::Doute::Softdep)
+        );
     }
 
     #[test]
@@ -963,6 +1134,124 @@ mod tests {
                     f.cve
                 );
             }
+        }
+    }
+
+    // --- Campagne des failles du moment, groupe G1 (modules du noyau) : essais ajoutés par ses corrections. ---
+
+    /// Un fichier de /etc masque par son nom celui de /usr/lib : le blocage de /usr/lib ne compte plus.
+    #[test]
+    fn g1_masque_par_le_nom_de_fichier() {
+        let d = crate::essais::Jetable::nouveau("modprobe-masque");
+        let (etc, usr) = (d.join("etc"), d.join("usr"));
+        std::fs::create_dir_all(&etc).unwrap();
+        std::fs::create_dir_all(&usr).unwrap();
+        std::fs::write(usr.join("bloque.conf"), "install algif_aead /bin/false\n").unwrap();
+        assert_eq!(
+            lire_modprobe(&[&etc, &usr], None).blocage("algif_aead"),
+            modprobe::Blocage::Bloque
+        );
+        std::fs::write(etc.join("bloque.conf"), "").unwrap();
+        let mut l = lecture("6.12.80-1-lts");
+        l.config = lire_modprobe(&[&etc, &usr], None);
+        assert_eq!(etat_module(&l, "algif_aead"), EtatModule::Chargeable, "masqué par /etc");
+    }
+
+    /// Deux install, ou un softdep : jamais « Atténuée », et aucun blocage proposé par-dessus.
+    #[test]
+    fn g1_install_non_gagnant_jamais_attenuee() {
+        for texte in [
+            "install algif_aead /sbin/modprobe --ignore-install algif_aead\ninstall algif_aead /bin/false\n",
+            "install algif_aead /bin/false\nsoftdep algif_aead pre: af_alg\n",
+        ] {
+            let mut l = lecture("6.12.80-1-lts");
+            l.config = conf(texte);
+            let a = du_cve(&failles_du_noyau(&l), "CVE-2026-31431").unwrap().clone();
+            assert_eq!(a.probleme, Some(Niveau::Eleve), "{}", a.message);
+            assert!(a.message.contains("ne se vérifie pas") || a.message.contains("cannot be checked"));
+            assert!(a.correctif.as_ref().is_some_and(|x| !x.automatique), "{}", a.message);
+        }
+    }
+
+    /// espintcp n'est pas un module : hors de la liste des gestes. esp4 et esp6 bloqués ne suffisent pas à dire
+    /// Fragnesia atténuée.
+    #[test]
+    fn g1_fragnesia_jamais_attenuee_par_esp4_esp6() {
+        assert!(ModuleNoyau::depuis_mot("espintcp").is_none());
+        let f = NOYAU.iter().find(|f| f.cve == "CVE-2026-46300").unwrap();
+        assert_eq!(f.modules, ["esp4", "esp6"]);
+        let mut l = lecture("6.12.80-1-lts");
+        l.config = conf("install esp4 /bin/false\ninstall esp6 /bin/false\n");
+        let a = du_cve(&failles_du_noyau(&l), "CVE-2026-46300").unwrap().clone();
+        assert_eq!(a.probleme, Some(Niveau::Eleve), "{}", a.message);
+        l.presents = Some(["tls".to_string()].into());
+        let a = du_cve(&failles_du_noyau(&l), "CVE-2026-46300").unwrap().clone();
+        assert_eq!(a.probleme, Some(Niveau::Eleve), "absents aussi : {}", a.message);
+        // Proposé quand même, avec sa réserve.
+        let a = du_cve(&failles_du_noyau(&lecture("6.12.80-1-lts")), "CVE-2026-46300")
+            .unwrap()
+            .clone();
+        assert!(
+            a.message.contains("sans garantir") || a.message.contains("without guaranteeing"),
+            "{}",
+            a.message
+        );
+        // Chaque faille à blocage partiel est dans la table, avec des modules.
+        for cve in BLOCAGE_PARTIEL {
+            assert!(NOYAU.iter().any(|f| f.cve == *cve && !f.modules.is_empty()), "{cve}");
+        }
+    }
+
+    /// Un modules.dep vide ne prouve aucune absence.
+    #[test]
+    fn g1_modules_dep_vide_jamais_absent() {
+        let mut l = lecture("6.12.80-1-lts");
+        l.presents = None;
+        assert_eq!(etat_module(&l, "algif_aead"), EtatModule::Chargeable);
+        let a = du_cve(&failles_du_noyau(&l), "CVE-2026-31431").unwrap().clone();
+        assert_eq!(a.probleme, Some(Niveau::Eleve), "{}", a.message);
+        for vide in ["", "\n", "# rien\n"] {
+            assert_eq!(presents(Some(vide)), None, "{vide:?}");
+        }
+        assert_eq!(presents(None), None);
+        assert!(presents(Some("kernel/net/tls/tls.ko.zst:\n")).is_some_and(|p| p.contains("tls")));
+    }
+
+    /// Ce qui dépend du module est nommé dans la proposition, borné.
+    #[test]
+    fn g1_dependants_nommes() {
+        let mut l = lecture("6.12.40-1-lts");
+        let dix: Vec<String> = (0..10).map(|i| format!("pilote{i}")).collect();
+        l.dependants.insert("tls".into(), dix);
+        let c = failles_du_noyau(&l);
+        let tls = NOYAU.iter().find(|f| f.modules == ["tls"]).expect("une faille par tls");
+        let a = du_cve(&c, tls.cve).unwrap();
+        assert!(
+            a.message.contains("pilote0") && a.message.contains("pilote7"),
+            "{}",
+            a.message
+        );
+        assert!(!a.message.contains("pilote8"), "{}", a.message);
+        assert!(
+            a.message.contains("et 2 autres") || a.message.contains("and 2 others"),
+            "{}",
+            a.message
+        );
+    }
+
+    /// Chaque module de la liste fermée est un vrai module : son nom est dans un modules.dep, jamais intégré
+    /// (l'essai sur une copie des noms de ce noyau-ci, réduite).
+    #[test]
+    fn g1_chaque_module_des_gestes_est_un_module() {
+        let dep = "kernel/crypto/algif_aead.ko.zst: kernel/crypto/af_alg.ko.zst\nkernel/net/ipv4/esp4.ko.zst:\nkernel/net/ipv6/esp6.ko.zst:\nkernel/net/tls/tls.ko.zst:\nkernel/net/bridge/netfilter/ebt_snat.ko.zst: kernel/net/netfilter/x_tables.ko.zst\n";
+        let presents = modules_des_fichiers(dep);
+        for m in ModuleNoyau::TOUS {
+            assert!(presents.contains(m.mot()), "{} absent de modules.dep", m.mot());
+            assert!(
+                NOYAU.iter().any(|f| f.bloquable && f.modules.contains(&m.mot())),
+                "{} sans faille bloquable",
+                m.mot()
+            );
         }
     }
 }
