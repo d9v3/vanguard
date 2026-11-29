@@ -108,8 +108,9 @@ pub enum Portee {
 }
 
 /// Une analyse est du travail lourd : dans un fil à elle, en priorité basse sous une charge (ou en « Toujours
-/// discret »), avec ce qu'elle lance (clamscan compris), pour ne pas gêner un jeu ou une application lourde ; le menu qui l'a lancée garde sa priorité. Elle n'attend
-/// jamais : la personne l'a demandée.
+/// discret »), avec ce qu'elle lance (clamscan compris), pour ne pas gêner un jeu ou une application lourde ; le menu
+/// qui l'a lancée garde sa priorité. Elle n'attend jamais la fin d'une charge, la personne l'a demandée : seulement la
+/// sonde du bureau, 2 secondes au plus (sans réponse : pas de charge, priorité normale).
 pub fn analyser(portee: Portee) {
     crate::discret::en_priorite_basse(move || analyser_ici(portee));
 }

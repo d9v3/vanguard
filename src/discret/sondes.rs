@@ -125,23 +125,32 @@ impl Sondes for Reelles {
 
 /// Une charge là, maintenant : GameMode, plein écran, ou le processeur saturé (sur la dernière minute, sans attendre
 /// les 2 minutes de `Prolongee` : une analyse à la main ne patiente pas pour savoir). Sous les essais, jamais.
+/// Les sondes du bureau n'y ont que `DELAI_A_LA_MAIN` : la personne attend son analyse, et une sonde qui ne répond
+/// pas vaut « pas de charge » (priorité normale).
 pub(crate) fn charge_presente() -> bool {
-    instantanee().is_some() || processeur_sature()
+    instantanee_dans(DELAI_A_LA_MAIN).is_some() || processeur_sature()
 }
 
-/// Le temps laissé aux sondes du bureau (GameMode, plein écran) : au-delà, pas de charge.
-#[cfg(all(any(target_os = "linux", windows), not(test)))]
+/// Le temps laissé aux sondes du bureau (GameMode, plein écran) dans une attente planifiée : au-delà, pas de charge.
 const DELAI_SONDES: Duration = Duration::from_secs(12);
+/// Le même, pour une analyse lancée à la main (`charge_presente`).
+const DELAI_A_LA_MAIN: Duration = Duration::from_secs(2);
 
 /// Une charge qui se voit d'un coup : GameMode ou une fenêtre en plein écran. Sous les essais, jamais : un essai ne
 /// dépend pas du bureau de la personne qui le lance.
 pub(crate) fn instantanee() -> Option<Raison> {
+    instantanee_dans(DELAI_SONDES)
+}
+
+/// `instantanee`, la sonde attendue au plus `delai`.
+fn instantanee_dans(delai: Duration) -> Option<Raison> {
     #[cfg(all(any(target_os = "linux", windows), not(test)))]
     {
-        borne(DELAI_SONDES, sondes_du_bureau).flatten()
+        borne(delai, sondes_du_bureau).flatten()
     }
     #[cfg(not(all(any(target_os = "linux", windows), not(test))))]
     {
+        let _ = delai;
         None
     }
 }
