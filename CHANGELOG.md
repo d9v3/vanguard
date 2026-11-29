@@ -9,6 +9,16 @@ jour est permise ; elles se suivent dans le paragraphe de leur journée. Seule l
 téléchargement et garde son étiquette dans le dépôt. Le commit de chaque version porte son numéro à la fin de son
 titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pour la recompiler au besoin.
 
+## 0.104 (en préparation)
+
+- **Interne : ressources de Windows rendues par leur propriétaire.** Sans changement visible : chaque poignée,
+  mémoire ou table que Windows confie à Vanguard est tenue par un propriétaire qui la rend à sa chute
+  (`src/machine/windows/poignees.rs`, `Owned` du crate `windows` quand il sait la rendre), les prises de Linux par
+  `OwnedFd`, et la taille des structures déclarées à la main est vérifiée à la compilation (règles FFI-MEM-WRAPPING,
+  FFI-TCONS et FFI-AUTOMATE du guide Rust sécurisé de l'ANSSI). Deux petites fuites en chemin d'erreur sont
+  corrigées : la poignée ICMP de la lecture des routes, le descripteur de sécurité du tube de la fenêtre élevée quand
+  sa lecture échoue.
+
 ## 29 novembre 2026 : versions 0.103.0 et 0.103.1
 
 - **Mode discret : Vanguard ne gêne plus un jeu ni une application lourde.** Sous une charge (GameMode actif, une
@@ -45,13 +55,6 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   Sous Windows, les tâches planifiées de la passe et de l'entretien tournent aussi sur batterie, tiennent 8 heures et ne
   se lancent pas deux fois en même temps ; posées par une version d'avant, elles sont jugées pas à jour et reposées
   seules à la première passe, noté au journal.
-- **Interne : ressources de Windows rendues par leur propriétaire.** Sans changement visible : chaque poignée,
-  mémoire ou table que Windows confie à Vanguard est tenue par un propriétaire qui la rend à sa chute
-  (`src/machine/windows/poignees.rs`, `Owned` du crate `windows` quand il sait la rendre), les prises de Linux par
-  `OwnedFd`, et la taille des structures déclarées à la main est vérifiée à la compilation (règles FFI-MEM-WRAPPING,
-  FFI-TCONS et FFI-AUTOMATE du guide Rust sécurisé de l'ANSSI). Deux petites fuites en chemin d'erreur sont
-  corrigées : la poignée ICMP de la lecture des routes, le descripteur de sécurité du tube de la fenêtre élevée quand
-  sa lecture échoue.
 
 - **Le noyau face aux failles exploitées (Linux).** Le bilan compare le noyau qui tourne, lu dans
   /proc/sys/kernel/osrelease sans lancer de programme, à neuf failles du catalogue KEV de la CISA qui donnent les droits

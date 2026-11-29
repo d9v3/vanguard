@@ -9,6 +9,15 @@ other in their day's paragraph. Only the latest version has its download page an
 Each version's commit carries its number at the end of its title: `git log --oneline -F --grep '(v0.62.0)'`, for
 example, finds it, to rebuild it if needed.
 
+## 0.104 (in preparation)
+
+- **Internal: Windows resources returned by their owner.** With no visible change: each handle, memory block or
+  table that Windows hands to Vanguard is held by an owner that returns it when dropped
+  (`src/machine/windows/poignees.rs`, the `windows` crate's `Owned` when it knows how), Linux sockets by `OwnedFd`,
+  and the size of hand-declared structures is checked at compile time (rules FFI-MEM-WRAPPING, FFI-TCONS and
+  FFI-AUTOMATE of ANSSI's secure Rust guide). Two small leaks on error paths are fixed: the ICMP handle of the route
+  reading, the security descriptor of the elevated window's pipe when reading it fails.
+
 ## November 29, 2026: versions 0.103.0 and 0.103.1
 
 - **Quiet mode: Vanguard no longer gets in the way of a game or a heavy application.** Under a load (GameMode active, a
@@ -41,12 +50,6 @@ example, finds it, to rebuild it if needed.
   Settings). On Windows, the scheduled tasks of the pass and the monthly check-up also run on battery, last 8 hours and never
   start twice at once; set by an older version, they are judged out of date and set again on their own at the first
   pass, noted in the log.
-- **Internal: Windows resources returned by their owner.** With no visible change: each handle, memory block or
-  table that Windows hands to Vanguard is held by an owner that returns it when dropped
-  (`src/machine/windows/poignees.rs`, the `windows` crate's `Owned` when it knows how), Linux sockets by `OwnedFd`,
-  and the size of hand-declared structures is checked at compile time (rules FFI-MEM-WRAPPING, FFI-TCONS and
-  FFI-AUTOMATE of ANSSI's secure Rust guide). Two small leaks on error paths are fixed: the ICMP handle of the route reading, the
-  security descriptor of the elevated window's pipe when reading it fails.
 
 - **The kernel against exploited flaws (Linux).** The checkup compares the running kernel, read from
   /proc/sys/kernel/osrelease without launching any program, with nine flaws from CISA's KEV catalog that give
