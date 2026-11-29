@@ -36,6 +36,7 @@ use crate::modele::Echec;
 use crate::protection::blocage::ordres::Resultat;
 use crate::{tr, trf};
 
+mod module_noyau;
 mod pare_feu;
 mod pose;
 mod programme;
@@ -546,6 +547,7 @@ fn juger(d: Defense, a: &mut dyn Acces, s: &mut dyn Services) -> Jugement {
         Defense::DesactiverService(u) => juger_service(u, a, s),
         Defense::RetirerLigne(e, c) => juger_ligne(e, &c, a),
         Defense::DurcirSsh(r) => systeme::juger_ssh(r, a, s),
+        Defense::BloquerModule(m) => module_noyau::juger_module(m, a),
         Defense::ReserverBpf => systeme::juger_bpf(a),
         Defense::GarderJournal => systeme::juger_journal(a),
         Defense::RetirerAncre(c) => systeme::juger_ancre(&c, a),
@@ -2215,6 +2217,7 @@ fn remettre_juger(d: Defense, note: &Note, a: &mut dyn Acces, s: &mut dyn Servic
         Defense::DesactiverService(u) => remettre_service(u, note, a, s),
         Defense::RetirerLigne(_, c) => remettre_ligne(&c, note, a),
         Defense::DurcirSsh(r) => systeme::remettre_ssh(r, a, s),
+        Defense::BloquerModule(m) => module_noyau::remettre_module(m, note, a),
         Defense::ReserverBpf => systeme::remettre_bpf(note, a),
         Defense::CouperPareFeu(p) => pare_feu::remettre(p, note, a, s),
         Defense::RallumerPareFeu(_) => Err(refus(tr!(
@@ -4991,4 +4994,5 @@ mod tests {
 
     mod d7b;
     mod d7c;
+    mod failles;
 }

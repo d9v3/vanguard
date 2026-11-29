@@ -1,0 +1,212 @@
+//! Essais du lot « failles du moment » : un module du noyau bloqué par un fichier de /etc/modprobe.d, puis défait.
+
+use super::*;
+use crate::machine::gestes_unix::ModuleNoyau;
+
+const ESP4: &str = "/etc/modprobe.d/vanguard-esp4.conf";
+const CONTENU_ESP4: &str = "# Vanguard : geste de defense / defense step. Defaire (Undo) le retire.\ninstall esp4 /bin/false\nblacklist esp4\n";
+
+/// Un ordinateur où esp4 n'est ni chargé ni intégré, /etc/modprobe.d à root.
+fn faux_modules(charges: &str) -> Faux {
+    let mut a = Faux::nouveau();
+    a.dossier("/etc/modprobe.d", 0o755, 0);
+    a.poser("/proc/modules", charges.as_bytes(), 0o444);
+    a
+}
+
+const CHARGES: &str = "esp6 20480 0 - Live 0x0000000000000000\nnf_tables 376832 1 - Live 0x0000000000000000\n";
+
+#[test]
+fn module_bloque_puis_defait_exactement() {
+    let mut a = faux_modules(CHARGES).repondre("o");
+    let mut s = FauxServices::nouveau();
+    let avant = a.fichiers.clone();
+    let r = faire_avec(Defense::BloquerModule(ModuleNoyau::Esp4), &mut a, &mut s);
+    assert!(r.reussi, "{}", r.raison);
+    assert_eq!(a.questions.len(), 1);
+    assert!(a.questions[0].contains(ESP4), "{}", a.questions[0]);
+    assert_eq!(a.texte(ESP4), CONTENU_ESP4);
+    assert_eq!(a.mode(ESP4), 0o644);
+    assert_eq!(a.notes.len(), 1, "note d'avant écrite");
+    // Défaire : le fichier part, rien d'autre ne change, la note est retirée.
+    let mut a = a.repondre("o");
+    let r = defaire(&mut a, &mut s);
+    assert!(r.reussi, "{}", r.raison);
+    assert!(!a.fichiers.contains_key(Path::new(ESP4)));
+    assert!(a.notes.is_empty());
+    // Seul reste le dossier des notes de Vanguard (/var/lib/vanguard), que tout geste crée.
+    let nouveaux: Vec<_> = a
+        .fichiers
+        .keys()
+        .filter(|p| !avant.contains_key(*p) && !p.starts_with("/var/lib/vanguard"))
+        .collect();
+    assert!(nouveaux.is_empty(), "{nouveaux:?}");
+    for (p, f) in &avant {
+        assert_eq!(a.fichiers[p].contenu, f.contenu, "{}", p.display());
+    }
+}
+
+#[test]
+fn jamais_sur_un_fichier_qui_existe() {
+    let mut a = faux_modules(CHARGES).repondre("o");
+    a.poser(ESP4, b"options esp4 x=1\n", 0o644);
+    let avant = a.fichiers.clone();
+    let r = faire_avec(
+        Defense::BloquerModule(ModuleNoyau::Esp4),
+        &mut a,
+        &mut FauxServices::nouveau(),
+    );
+    assert!(!r.reussi);
+    assert!(
+        r.raison.contains("existe déjà") || r.raison.contains("already exists"),
+        "{}",
+        r.raison
+    );
+    rien_ecrit(&a, &avant);
+    assert_eq!(a.texte(ESP4), "options esp4 x=1\n");
+}
+
+#[test]
+fn deja_pose_rien_a_faire() {
+    let mut a = faux_modules(CHARGES);
+    a.poser(ESP4, CONTENU_ESP4.as_bytes(), 0o644);
+    let r = faire_avec(
+        Defense::BloquerModule(ModuleNoyau::Esp4),
+        &mut a,
+        &mut FauxServices::nouveau(),
+    );
+    assert!(r.reussi && a.questions.is_empty(), "{}", r.raison);
+}
+
+#[test]
+fn module_charge_integre_ou_illisible_refuse() {
+    // Chargé : le parent l'aurait vu, l'enfant le revoit lui-même.
+    let mut a = faux_modules("esp4 24576 2 xfrm_user, Live 0x0\n").repondre("o");
+    let avant = a.fichiers.clone();
+    let r = faire_avec(
+        Defense::BloquerModule(ModuleNoyau::Esp4),
+        &mut a,
+        &mut FauxServices::nouveau(),
+    );
+    assert!(
+        !r.reussi && (r.raison.contains("chargé") || r.raison.contains("loaded")),
+        "{}",
+        r.raison
+    );
+    rien_ecrit(&a, &avant);
+    // Un nom qui commence pareil n'est pas le module.
+    let mut a = faux_modules("esp4_offload 16384 0 - Live 0x0\n").repondre("o");
+    assert!(
+        faire_avec(
+            Defense::BloquerModule(ModuleNoyau::Esp4),
+            &mut a,
+            &mut FauxServices::nouveau()
+        )
+        .reussi
+    );
+    // Intégré : son dossier existe dans /sys/module.
+    let mut a = faux_modules(CHARGES).repondre("o");
+    a.dossier("/sys/module/esp4", 0o755, 0);
+    let avant = a.fichiers.clone();
+    let r = faire_avec(
+        Defense::BloquerModule(ModuleNoyau::Esp4),
+        &mut a,
+        &mut FauxServices::nouveau(),
+    );
+    assert!(!r.reussi, "{}", r.raison);
+    rien_ecrit(&a, &avant);
+    // /proc/modules illisible : jamais « rien ne s'en sert » par défaut.
+    let mut a = Faux::nouveau().repondre("o");
+    a.dossier("/etc/modprobe.d", 0o755, 0);
+    let avant = a.fichiers.clone();
+    let r = faire_avec(
+        Defense::BloquerModule(ModuleNoyau::Esp4),
+        &mut a,
+        &mut FauxServices::nouveau(),
+    );
+    assert!(!r.reussi, "{}", r.raison);
+    rien_ecrit(&a, &avant);
+}
+
+#[test]
+fn dossier_absent_ou_ouvert_refuse() {
+    let mut a = Faux::nouveau().repondre("o");
+    a.poser("/proc/modules", CHARGES.as_bytes(), 0o444);
+    let avant = a.fichiers.clone();
+    let r = faire_avec(
+        Defense::BloquerModule(ModuleNoyau::Tls),
+        &mut a,
+        &mut FauxServices::nouveau(),
+    );
+    assert!(!r.reussi, "{}", r.raison);
+    rien_ecrit(&a, &avant);
+    let mut a = faux_modules(CHARGES).repondre("o");
+    a.dossier("/etc/modprobe.d", 0o777, 0);
+    let r = faire_avec(
+        Defense::BloquerModule(ModuleNoyau::Tls),
+        &mut a,
+        &mut FauxServices::nouveau(),
+    );
+    assert!(!r.reussi, "{}", r.raison);
+    let mut a = faux_modules(CHARGES).repondre("o");
+    a.dossier("/etc/modprobe.d", 0o755, 1000);
+    let r = faire_avec(
+        Defense::BloquerModule(ModuleNoyau::Tls),
+        &mut a,
+        &mut FauxServices::nouveau(),
+    );
+    assert!(!r.reussi, "{}", r.raison);
+}
+
+#[test]
+fn pas_dit_oui_rien_ecrit() {
+    let mut a = faux_modules(CHARGES).repondre("");
+    let avant = a.fichiers.clone();
+    let r = faire_avec(
+        Defense::BloquerModule(ModuleNoyau::EbtSnat),
+        &mut a,
+        &mut FauxServices::nouveau(),
+    );
+    assert!(!r.reussi);
+    rien_ecrit(&a, &avant);
+}
+
+#[test]
+fn defaire_refuse_un_fichier_change() {
+    let mut a = faux_modules(CHARGES).repondre("o");
+    let mut s = FauxServices::nouveau();
+    assert!(faire_avec(Defense::BloquerModule(ModuleNoyau::Esp4), &mut a, &mut s).reussi);
+    // Quelqu'un a changé le fichier depuis : Défaire ne le retire pas.
+    a.fichiers.get_mut(Path::new(ESP4)).unwrap().contenu = b"install esp4 /bin/true\n".to_vec();
+    let mut a = a.repondre("o");
+    let questions = a.questions.len();
+    let r = defaire(&mut a, &mut s);
+    assert!(!r.reussi, "{}", r.raison);
+    // Refusé au jugement, avant toute question (pas seulement par le contrôle de l'écriture, après le oui).
+    assert!(
+        r.raison.contains("a changé depuis le geste") || r.raison.contains("changed since the step"),
+        "{}",
+        r.raison
+    );
+    assert_eq!(a.questions.len(), questions, "{:?}", a.questions);
+    assert_eq!(a.texte(ESP4), "install esp4 /bin/true\n");
+    // Plus à root : refusé aussi.
+    let mut b = faux_modules(CHARGES).repondre("o");
+    assert!(faire_avec(Defense::BloquerModule(ModuleNoyau::Esp4), &mut b, &mut s).reussi);
+    b.fichiers.get_mut(Path::new(ESP4)).unwrap().fiche.uid = 1000;
+    let mut b = b.repondre("o");
+    assert!(!defaire(&mut b, &mut s).reussi);
+    assert!(b.fichiers.contains_key(Path::new(ESP4)));
+}
+
+/// Chaque module de la liste fermée a son fichier à lui, dans /etc/modprobe.d, au contenu qui le nomme seul.
+#[test]
+fn chaque_module_son_fichier() {
+    for m in ModuleNoyau::TOUS {
+        let p = module_noyau::fichier_module(m);
+        assert_eq!(p.parent(), Some(Path::new("/etc/modprobe.d")));
+        let c = String::from_utf8(module_noyau::contenu_module(m)).unwrap();
+        assert!(c.is_ascii());
+        assert!(c.contains(&format!("\ninstall {} /bin/false\nblacklist {}\n", m.mot(), m.mot())));
+    }
+}

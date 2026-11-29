@@ -534,6 +534,46 @@ impl ReglageSsh {
     }
 }
 
+/// Le module du noyau qu'un geste de défense empêche de charger (lot « failles du moment ») : une liste fermée, celle
+/// des modules de `linux::failles_connues::NOYAU` dont une faille exploitée se ferme en les bloquant. Le fichier
+/// posé est `/etc/modprobe.d/vanguard-<module>.conf` ; aucun autre nom n'arrive jusqu'à root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModuleNoyau {
+    AlgifAead,
+    Esp4,
+    Esp6,
+    Espintcp,
+    Tls,
+    EbtSnat,
+}
+
+impl ModuleNoyau {
+    pub(crate) const TOUS: [ModuleNoyau; 6] = [
+        ModuleNoyau::AlgifAead,
+        ModuleNoyau::Esp4,
+        ModuleNoyau::Esp6,
+        ModuleNoyau::Espintcp,
+        ModuleNoyau::Tls,
+        ModuleNoyau::EbtSnat,
+    ];
+
+    /// Le nom du module, tel que modprobe le lit (et le mot de la ligne du geste).
+    pub(crate) fn mot(self) -> &'static str {
+        match self {
+            ModuleNoyau::AlgifAead => "algif_aead",
+            ModuleNoyau::Esp4 => "esp4",
+            ModuleNoyau::Esp6 => "esp6",
+            ModuleNoyau::Espintcp => "espintcp",
+            ModuleNoyau::Tls => "tls",
+            ModuleNoyau::EbtSnat => "ebt_snat",
+        }
+    }
+
+    pub(crate) fn depuis_mot(m: &str) -> Option<Self> {
+        Self::TOUS.into_iter().find(|r| r.mot() == m)
+    }
+}
+
 /// Le pare-feu de Linux qu'un geste de défense coupe ou rallume (lot D7c), sur le choix de la personne seulement
 /// (Options de défense) : ufw, firewalld, ou les règles de nftables quand aucun des deux ne les gère.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -856,6 +896,9 @@ pub(crate) enum Defense {
     /// Lot D7b. Un réglage du serveur SSH fermé par un fichier de sshd_config.d, validé (`sshd -t`), puis sshd
     /// rechargé : les sessions ouvertes restent.
     DurcirSsh(ReglageSsh),
+    /// Lot « failles du moment ». Un fichier `/etc/modprobe.d/vanguard-<module>.conf` (`install <m> /bin/false`,
+    /// `blacklist <m>`) qui empêche de charger ce module du noyau ; jamais posé sur un fichier qui existe déjà.
+    BloquerModule(ModuleNoyau),
     /// `kernel.unprivileged_bpf_disabled=2` (et, si la personne le veut, un fichier de /etc/sysctl.d pour que ça dure).
     ReserverBpf,
     /// `Storage=persistent` pour journald, par un fichier de journald.conf.d.
@@ -896,6 +939,7 @@ impl Defense {
             Defense::DesactiverService(_) => "desactiver-service",
             Defense::RetirerLigne(..) => "retirer-ligne",
             Defense::DurcirSsh(_) => "durcir-ssh",
+            Defense::BloquerModule(_) => "bloquer-module",
             Defense::ReserverBpf => "reserver-bpf",
             Defense::GarderJournal => "garder-journal",
             Defense::RetirerAncre(_) => "retirer-ancre",
@@ -926,6 +970,7 @@ impl Defense {
                 format!(" {} {}", hex(&e.0), hex(c.octets()))
             }
             Defense::DurcirSsh(r) => format!(" {}", r.mot()),
+            Defense::BloquerModule(m) => format!(" {}", m.mot()),
             Defense::CouperPareFeu(p) | Defense::RallumerPareFeu(p) => format!(" {}", p.mot()),
             Defense::OublierBluetooth(b) => format!(" {}", hex(&b.0)),
             Defense::ArreterProgramme(pid, debut) => format!(" {pid} {debut}"),
@@ -1029,6 +1074,16 @@ impl Defense {
             Defense::DurcirSsh(ReglageSsh::MotsDePasse) => (
                 "N'accepter que les clés en SSH, plus les mots de passe (PasswordAuthentication no)".to_string(),
                 "Accept only keys over SSH, no more passwords (PasswordAuthentication no)".to_string(),
+            ),
+            Defense::BloquerModule(m) => (
+                format!(
+                    "Empêcher de charger le module du noyau {} (fichier de /etc/modprobe.d, retiré par Défaire)",
+                    m.mot()
+                ),
+                format!(
+                    "Stop the kernel module {} from loading (a file in /etc/modprobe.d, removed by Undo)",
+                    m.mot()
+                ),
             ),
             Defense::ReserverBpf => (
                 "Réserver BPF aux administrateurs (kernel.unprivileged_bpf_disabled=2)".to_string(),
@@ -1479,6 +1534,7 @@ fn defense(mot: &str, champs: &[&str]) -> Option<Defense> {
         ("desactiver-service", [u]) => Defense::DesactiverService(NomUnite::nouveau(u)?),
         ("retirer-ligne", [e, c]) => Defense::RetirerLigne(Empreinte(depuis_hex(e, 32)?.try_into().ok()?), chemin(c)?),
         ("durcir-ssh", [r]) => Defense::DurcirSsh(ReglageSsh::depuis_mot(r)?),
+        ("bloquer-module", [m]) => Defense::BloquerModule(ModuleNoyau::depuis_mot(m)?),
         ("reserver-bpf", []) => Defense::ReserverBpf,
         ("garder-journal", []) => Defense::GarderJournal,
         ("retirer-ancre", [c]) => Defense::RetirerAncre(chemin(c)?),
@@ -1903,6 +1959,7 @@ mod tests {
         ];
         v.extend(GroupeSensible::TOUS.map(|g| Defense::RetirerDuGroupe(g, n)));
         v.extend(ReglageSsh::TOUS.map(Defense::DurcirSsh));
+        v.extend(ModuleNoyau::TOUS.map(Defense::BloquerModule));
         v.extend(PareFeu::TOUS.map(Defense::CouperPareFeu));
         v.extend(PareFeu::TOUS.map(Defense::RallumerPareFeu));
         v
@@ -2108,6 +2165,12 @@ mod tests {
             "vanguard:geste defense durcir-ssh tout 0123456789abcdef".to_string(),
             "vanguard:geste defense durcir-ssh root root 0123456789abcdef".to_string(),
             "vanguard:geste defense durcir-ssh 0123456789abcdef".to_string(),
+            // Lot « failles du moment » : un module hors de la liste fermée, un nom de chemin, deux modules, aucun.
+            "vanguard:geste defense bloquer-module ext4 0123456789abcdef".to_string(),
+            "vanguard:geste defense bloquer-module ..%2falgif_aead 0123456789abcdef".to_string(),
+            "vanguard:geste defense bloquer-module ALGIF_AEAD 0123456789abcdef".to_string(),
+            "vanguard:geste defense bloquer-module esp4 esp6 0123456789abcdef".to_string(),
+            "vanguard:geste defense bloquer-module 0123456789abcdef".to_string(),
             "vanguard:geste defense reserver-bpf 2 0123456789abcdef".to_string(),
             "vanguard:geste defense garder-journal volatile 0123456789abcdef".to_string(),
             "vanguard:geste defense arreter-programme 1 5 0123456789abcdef".to_string(),

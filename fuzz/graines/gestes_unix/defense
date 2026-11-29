@@ -7,6 +7,7 @@ vanguard:geste defense retirer-ligne abababababababababababababababababababababa
 vanguard:geste defense remettre 0123456789abcdef
 vanguard:geste defense durcir-ssh mots-de-passe 0123456789abcdef
 vanguard:geste defense durcir-ssh root 0123456789abcdef
+vanguard:geste defense bloquer-module algif_aead 0123456789abcdef
 vanguard:geste defense reserver-bpf 0123456789abcdef
 vanguard:geste defense garder-journal 0123456789abcdef
 vanguard:geste defense retirer-ancre 2f7573722f6c6f63616c2f73686172652f63612d6365727469666963617465732f782e637274 0123456789abcdef
