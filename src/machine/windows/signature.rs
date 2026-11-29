@@ -54,8 +54,9 @@ unsafe extern "system" {
         precedent: *mut *mut c_void,
     ) -> *mut c_void;
     fn CryptCATCatalogInfoFromContext(catalogue: *mut c_void, info: *mut InfoCatalogue, drapeaux: u32) -> i32;
+    // Le contexte d'un catalogue reste rendu à la main : l'énumération relâche elle-même le précédent en rendant le
+    // suivant (la propriété passe de Windows à nous à chaque tour), et il ne se rend qu'avec le contexte des catalogues.
     fn CryptCATAdminReleaseCatalogContext(admin: *mut c_void, catalogue: *mut c_void, drapeaux: u32) -> i32;
-    fn CryptCATAdminReleaseContext(admin: *mut c_void, drapeaux: u32) -> i32;
 }
 
 #[link(name = "crypt32")]
@@ -217,7 +218,8 @@ fn catalogue_microsoft(fichier: &mut std::fs::File) -> Result<bool, Illisibilite
         let algorithme = large(std::ffi::OsStr::new(algorithme));
         let mut admin: *mut c_void = std::ptr::null_mut();
         // SAFETY: `admin` est à nous ; l'algorithme est une chaîne terminée par un zéro, vivante pendant l'appel ;
-        // sous-système et politique nuls (ceux par défaut). Un contexte rendu est relâché une seule fois plus bas.
+        // sous-système et politique nuls (ceux par défaut). Un contexte rendu est relâché une seule fois, par son
+        // propriétaire.
         if unsafe {
             CryptCATAdminAcquireContext2(
                 &raw mut admin,
@@ -230,9 +232,12 @@ fn catalogue_microsoft(fichier: &mut std::fs::File) -> Result<bool, Illisibilite
         {
             return Err(raison_catalogue());
         }
-        let trouve = dans_un_catalogue(admin, fichier);
-        // SAFETY: le contexte acquis juste au-dessus, relâché une seule fois.
-        unsafe { CryptCATAdminReleaseContext(admin, 0) };
+        // SAFETY: le contexte acquis juste au-dessus, à nous seuls.
+        let Some(tenu) = (unsafe { super::poignees::AdminCatalogues::de(admin) }) else {
+            return Err(Illisibilite::Catalogues);
+        };
+        let trouve = dans_un_catalogue(tenu.brute(), fichier);
+        drop(tenu);
         if trouve? {
             return Ok(true);
         }

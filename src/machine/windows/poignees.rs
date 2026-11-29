@@ -62,6 +62,11 @@ unsafe extern "system" {
     /// bcrypt.h : NTSTATUS BCryptDestroyHash(BCRYPT_HASH_HANDLE).
     fn BCryptDestroyHash(calcul: *mut c_void) -> i32;
 }
+#[link(name = "wintrust")]
+unsafe extern "system" {
+    /// mscat.h : BOOL CryptCATAdminReleaseContext(HCATADMIN, DWORD dwFlags).
+    fn CryptCATAdminReleaseContext(admin: *mut c_void, drapeaux: u32) -> i32;
+}
 
 /// Une poignée du noyau (processus, fil, fichier, tube, instantané…), fermée par CloseHandle.
 pub(crate) struct Poignee(Owned<HANDLE>);
@@ -232,6 +237,12 @@ proprietaire!(
     CalculBcrypt,
     *mut c_void,
     |p| BCryptDestroyHash(p)
+);
+proprietaire!(
+    /// Un contexte des catalogues de CryptCATAdminAcquireContext2, relâché par CryptCATAdminReleaseContext.
+    AdminCatalogues,
+    *mut c_void,
+    |p| CryptCATAdminReleaseContext(p, 0)
 );
 
 impl Certificat {

@@ -121,6 +121,8 @@ fn lire() -> Result<Vec<String>, String> {
         fn DnsGetCacheDataTable(table: *mut *mut Entree) -> i32;
         fn DnsFree(donnees: *mut c_void, genre: u32);
     }
+    // DnsFree reste appelé à la main : chaque maillon est rendu pendant le parcours, après la lecture du suivant, et le
+    // reste de la liste peut être laissé à Windows (borne, boucle) ; un propriétaire par maillon n'y ajouterait rien.
 
     const A_PLAT: u32 = 0;
     // Bien au-delà de ce que garde d'ordinaire la mémoire DNS de Windows : une borne de durée, pas un tri.
