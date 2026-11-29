@@ -1715,6 +1715,8 @@ pub(crate) fn confirmer(console: bool, question: &str, demander: impl FnOnce(&st
 /// serait polkit : une action propre à Vanguard (un fichier .policy posé par root dans /usr/share/polkit-1/actions/,
 /// `auth_admin` sans « keep »), demandée par CheckAuthorization avec interaction, la console restant exigée en plus.
 /// Le projet n'en installe aucune aujourd'hui ; sous Windows, l'équivalent serait une invite UAC, non faite non plus.
+/// Polkit seul ne suffirait pas : tant que l'état et ses sceaux appartiennent au compte, un programme du compte écrit
+/// la baisse sans passer par la question ; il faut aussi un état tenu par root (lot à part).
 pub(crate) fn console_reelle() -> bool {
     #[cfg(windows)]
     {

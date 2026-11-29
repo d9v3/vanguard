@@ -626,13 +626,14 @@ user account (under sudo, the one of the account that started it is read).
 
 **Performance (quiet mode)** (Settings › Performance, `vanguard settings performance automatic|normal|always-quiet`)
 — so that Vanguard does not get in the way of a game or a heavy application. In "Automatic" (the default), under a load
-(GameMode active, a full-screen window, or the processor above its number of cores for 2 minutes), the hourly run (and
+(GameMode active, a full-screen window, or the processor above its number of cores for 2 minutes), the hourly pass (and
 what it starts: updates, the weekly self-test), the monthly check-up and the guard lists wait for the load to end, 6
 hours at most per 24-hour window and per task: after that, they run anyway, and nothing waits again until a real end
-of load has been seen; three limits in a row are notified and said again in the check-up. Never postponed or lowered:
-the run's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware), done
+of load has been seen; the limit reached, then two launches in a row that run without waiting because the load still lasts, are notified
+and said again in the check; the notification comes back at most once every 24 hours and per task while it lasts. Never postponed or lowered:
+the pass's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware), done
 before the wait then every hour, real-time file protection (the watcher), the guard and the firewall. The machine audit
-and the network scan wait with the run: their alerts (impersonated router, name poisoner, machine findings) can come up
+and the network scan wait with the pass: their alerts (unknown device, open port, impersonated router, name poisoner, machine findings) can come up
 to 6 hours later under a load. Only then, and only if a load was seen, does the heavy work run at low priority:
 processor last (nice 19) and disk "idle", which only the bfq and mq-deadline schedulers follow (kyber and none ignore
 it); a scan started by hand, under a load present when it starts, in a thread of its own that ends with it. Without a
@@ -642,8 +643,10 @@ raised or one that asks for action shows right away. "Normal": as before quiet m
 screen is read under Hyprland (the real one, installed by the system) and on Windows; under GNOME and Plasma, only
 GameMode and the processor load count (Settings says so), and on Windows only full screen counts. "Always quiet" makes
 these tasks wait even without a load: it is a protection decrease, accepted only at a real console after the list of
-what changes (never through a pipe or a script), noted in the log before it takes effect, said again by a notification
-every day and in each check-up; going back to "Automatic" asks nothing. A setting that is unreadable, unknown, changed
+what changes (a pipe or a naive script is refused; a program of the account that opens a pseudo-terminal can still
+answer: a known limit, strong consent through polkit is planned in a separate batch), noted in the log before it takes
+effect (really written: with the log held elsewhere, nothing changes), said again by a notification every day and in
+each check; going back to "Automatic" asks nothing. A setting that is unreadable, unknown, changed
 outside Vanguard or carried over from an older version counts as "Automatic".
 
 **Vanguard Agent (no AI)** (Settings › Vanguard Agent, `vanguard settings auto-tuning`, `vanguard agent [--json]`) — a

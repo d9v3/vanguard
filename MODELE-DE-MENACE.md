@@ -1081,7 +1081,7 @@ pour qu'un autre programme ne puisse pas le faire à sa place.
   (`--remettre`) ;
 - sous Linux, le pare-feu (ufw, firewalld ou nftables), coupé ou rallumé.
 
-Ailleurs, deux baisses seulement, chacune seule et avec la même question : à la sortie du mode Wi-Fi public, chaque
+Ailleurs, en administrateur, deux baisses seulement, chacune seule et avec la même question : à la sortie du mode Wi-Fi public, chaque
 remise qui rend le profil Public moins bloqué (entrées permises, règles entrantes de nouveau suivies) ou remet le
 réseau en Privé, dans sa propre fenêtre administrateur (un pare-feu Public trouvé coupé à l'entrée est allumé,
 même s'il l'était par choix, et recoupé seulement si la personne le demande, par une question à part) ; sous Linux,
@@ -1089,6 +1089,16 @@ retirer un pare-feu (reconnu par son paquet) des programmes au démarrage. Un se
 programme de pare-feu (nft, iptables, ufw, firewall-cmd…), directement ou par un script qu'il nomme (un niveau), ou
 qui en pilote un par `systemctl` ou `service`, ne se désactive pas depuis le bilan : un pare-feu se coupe par les
 Options de défense.
+
+Sans droits, dans les Paramètres du compte, deux baisses de plus : « Toujours discret » (Paramètres › Performance : la
+passe horaire, l'entretien et les listes du garde attendent 6 heures même sans charge) et la coupure de la protection
+en temps réel (1 heure, 4 heures ou jusqu'à reprise). Chacune est refusée en administrateur (le réglage est celui du
+compte), montrée (ce qui change), acceptée seulement à une vraie console, puis notée au journal avant de prendre effet :
+la note doit être vraiment écrite (journal tenu par un autre Vanguard : rien ne change). Revenir ne demande rien.
+**Limite connue** : un tube ou un script naïf est refusé, mais un programme du compte qui ouvre un pseudo-terminal peut
+encore répondre à la question ; et ces réglages, scellés sans clé dans le dossier du compte, un programme du compte peut
+aussi les réécrire. Un accord fort par polkit, avec un état tenu par root, est prévu dans un lot à part : polkit seul ne
+suffirait pas tant que l'état appartient au compte.
 
 **Pourquoi c'est permis, et comment.**
 

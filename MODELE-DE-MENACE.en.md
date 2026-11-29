@@ -1024,7 +1024,7 @@ program cannot make it in their place.
   Vanguard fix had changed (`--put-back`);
 - on Linux, the firewall (ufw, firewalld or nftables), turned off or back on.
 
-Elsewhere, only two lowerings, each on its own and with the same question: when leaving public Wi-Fi mode, each
+Elsewhere, as administrator, only two lowerings, each on its own and with the same question: when leaving public Wi-Fi mode, each
 restore that makes the Public profile less blocked (incoming allowed, inbound rules followed again) or puts the
 network back to Private, in its own administrator window (a Public firewall found off on entry is turned on, even
 if it was off by choice, and turned back off only if the person asks, through a separate question); on Linux,
@@ -1032,6 +1032,16 @@ removing a firewall (recognized by its package) from the programs at startup. A 
 firewall program (nft, iptables, ufw, firewall-cmd…), directly or through a script it names (one level), or that
 drives one through `systemctl` or `service`, is not disabled from the check: a firewall is turned off through the
 Defense options.
+
+Without rights, in the account's Settings, two more lowerings: "Always quiet" (Settings › Performance: the hourly
+pass, the monthly check-up and the guard lists wait 6 hours even without a load) and turning real-time protection off
+(1 hour, 4 hours or until turned back on). Each is refused as administrator (the setting belongs to the account),
+shown (what changes), accepted only at a real console, then noted in the log before it takes effect: the note must
+really be written (log held by another Vanguard: nothing changes). Going back asks nothing. **Known limit**: a pipe or
+a naive script is refused, but a program of the account that opens a pseudo-terminal can still answer the question;
+and these settings, sealed without a key in the account's folder, can also be rewritten by a program of the account.
+Strong consent through polkit, with a state held by root, is planned in a separate batch: polkit alone would not be
+enough while the state belongs to the account.
 
 **Why it is allowed, and how.**
 

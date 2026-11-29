@@ -667,11 +667,13 @@ automatique|normal|toujours-discret`) — pour que Vanguard ne gêne pas un jeu 
 cœurs pendant 2 minutes), la passe horaire (et ce qu'elle lance : mises à jour, autodiagnostic de la semaine),
 l'entretien du mois et les listes du garde attendent la fin de la charge, 6 heures au plus par tranche de 24 heures et
 par tâche : au-delà, ils tournent quand même, et plus rien n'attend tant qu'une vraie fin de charge n'a pas été vue ;
-trois limites de suite sont notifiées et redites dans le bilan. Jamais reportés ni abaissés : les contrôles légers de la
+la limite atteinte, puis deux lancements de suite qui tournent sans attendre parce que la charge dure encore, sont
+notifiés et redits dans le bilan ; la notification revient au plus une fois par 24 heures et par tâche tant que ça
+dure. Jamais reportés ni abaissés : les contrôles légers de la
 passe (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu), faits avant
 l'attente puis chaque heure, la protection en temps réel des fichiers (veilleur), le garde et le pare-feu. L'audit de la
-machine et le scan du réseau, eux, attendent avec la passe : leurs alertes (routeur usurpé, empoisonneur de noms,
-constats de la machine) peuvent venir jusqu'à 6 heures plus tard sous une charge. Ensuite seulement, et seulement si une
+machine et le scan du réseau, eux, attendent avec la passe : leurs alertes (appareil inconnu, port ouvert, routeur usurpé,
+empoisonneur de noms, constats de la machine) peuvent venir jusqu'à 6 heures plus tard sous une charge. Ensuite seulement, et seulement si une
 charge a été vue, le travail lourd tourne en priorité basse : processeur en dernier (nice 19) et disque « au repos »,
 que seuls les ordonnanceurs bfq et mq-deadline suivent (kyber et none l'ignorent) ; une analyse lancée à la main, sous
 une charge présente à son lancement, dans un fil à elle qui se termine avec elle. Sans charge, tout tourne à sa priorité
@@ -681,7 +683,9 @@ d'agir s'affiche tout de suite. « Normal » : comme avant le mode discret, rien
 se lit sous Hyprland (le vrai, installé par le système) et sous Windows ; sous GNOME et Plasma, seuls GameMode et la
 charge du processeur comptent (Paramètres le dit), et sous Windows seul le plein écran compte. « Toujours discret » fait
 attendre ces tâches même sans charge : c'est une baisse de protection, acceptée seulement à une vraie console après la
-liste de ce qui change (jamais par un tube ni un script), notée au journal avant de prendre effet, redite par une
+liste de ce qui change (un tube ou un script naïf est refusé ; un programme du compte qui ouvre un pseudo-terminal
+peut encore répondre : limite connue, un accord fort par polkit est prévu dans un lot à part), notée au journal avant
+de prendre effet (vraiment écrite : journal tenu ailleurs, rien ne change), redite par une
 notification chaque jour et dans chaque bilan ; revenir à « Automatique » ne demande rien. Un réglage illisible,
 inconnu, changé hors de Vanguard ou repris d'une version d'avant vaut « Automatique ».
 
