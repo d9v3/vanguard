@@ -810,17 +810,32 @@ fn valeur(r: Reglage) -> String {
         Reglage::CleAbuseCh => crate::protection::abuse_ch::etat_court(),
         Reglage::Vitesse => crate::autotest::reglage::etat_court(),
         Reglage::Partage => partage::etat_court(),
-        Reglage::Performance => match crate::discret::Mode::lu(fichier.performance.as_deref()) {
-            crate::discret::Mode::ToujoursDiscret => trf!(
-                "{} (baisse de protection)",
-                "{} (protection decrease)",
-                crate::discret::Mode::ToujoursDiscret.mot()
-            ),
-            m => m.mot().to_string(),
-        },
+        Reglage::Performance => texte_performance(
+            crate::discret::mode(),
+            crate::discret::Mode::lu(fichier.performance.as_deref()),
+        ),
     };
     if let Some(v) = r.variable().filter(|v| std::env::var_os(v).is_some()) {
         texte += &trf!(" ({v} l'emporte)", " ({v} wins)");
+    }
+    texte
+}
+
+/// Le mode discret affiché : celui qui vaut (`effectif`, le plus protecteur du compte et de root), et ce que le
+/// compte a choisi (`compte`) quand root ne le tient pas : l'écran ne montre jamais une baisse qui ne vaut pas.
+fn texte_performance(effectif: crate::discret::Mode, compte: crate::discret::Mode) -> String {
+    use crate::discret::Mode;
+    let mut texte = if effectif == Mode::ToujoursDiscret {
+        trf!("{} (baisse de protection)", "{} (protection decrease)", effectif.mot())
+    } else {
+        effectif.mot().to_string()
+    };
+    if compte != effectif {
+        texte += &trf!(
+            " ({} choisi par le compte, pas tenu par root)",
+            " ({} chosen by the account, not held by root)",
+            compte.mot()
+        );
     }
     texte
 }
@@ -982,19 +997,97 @@ fn accord_de_baisse(question: &str, root: impl FnOnce() -> crate::etat_root::Rep
     )
 }
 
-/// Une remontée dite à root (rien n'est demandé) ; pas faite, elle est dite, et la passe horaire la redemande.
-fn remonter_chez_root(remonter: impl FnOnce() -> crate::etat_root::Reponse) {
-    if let crate::etat_root::Reponse::Refuse(pourquoi) = remonter() {
+/// Root autour de l'écriture du compte (`faire`). Une remontée lui est dite d'abord (rien n'est demandé) : elle ne
+/// dépend pas de l'écriture du compte, qu'un programme du compte peut faire échouer (dossier bloqué, journal plein),
+/// et elle vaut seule, puisque le plus protecteur des deux gagne. Une baisse que root a accordée (`accordee`, marquée
+/// par `faire`) mais que le compte n'a pas finie (`fini` faux : note ou fichier pas écrits, réglage changé pendant la
+/// question) est reprise chez root tout de suite : sinon root la tiendrait, prête à resservir, sous un « Rien n'a
+/// changé ». Rend le résultat du compte et la réponse de root à la remontée, s'il y en a eu une.
+fn autour_de_root<T>(
+    avant: bool,
+    remonter: impl Fn() -> crate::etat_root::Reponse,
+    accordee: &std::cell::Cell<bool>,
+    faire: impl FnOnce() -> T,
+    fini: impl FnOnce(&T) -> bool,
+) -> (T, Option<crate::etat_root::Reponse>) {
+    let d_abord = avant.then(&remonter);
+    let fait = faire();
+    let reprise = (accordee.get() && !fini(&fait)).then(&remonter);
+    (fait, d_abord.or(reprise))
+}
+
+/// La réponse de root à une remontée (`autour_de_root`) : faite, rien à dire ; pas faite, la baisse qu'il tient
+/// finit d'elle-même à son échéance (`echeance`), et la passe de la surveillance la lui redemande.
+fn dire_remontee(reponse: Option<&crate::etat_root::Reponse>, echeance: &str) {
+    use crate::etat_root::Reponse;
+    let pourquoi = match reponse {
+        None | Some(Reponse::Fait | Reponse::SansCanal) => return,
+        Some(Reponse::Refuse(p)) => p.as_str(),
+        Some(Reponse::Limite) => tr!("une limite, inattendue ici", "a limit, unexpected here"),
+    };
+    afficher_aligne(
+        &format!("  {}⚠{RESET} ", couleur(crate::risk::Niveau::Moyen)),
+        &trf!(
+            "Root n'a pas reçu la remontée ({}) : la baisse qu'il tient finit d'elle-même {}, et la passe de la surveillance la lui redemande quand votre compte ne la tient plus.",
+            "Root did not get the raise ({}): the decrease it holds ends by itself {}, and the monitoring pass asks it again once your account no longer holds it.",
+            pourquoi,
+            echeance
+        ),
+        4,
+        "",
+    );
+}
+
+/// L'échéance chez root d'une coupure du temps réel, dite.
+fn echeance_coupure() -> String {
+    trf!(
+        "{} heures au plus après la coupure",
+        "{} hours at most after the pause",
+        crate::etat_root::COUPURE_REPRISE_MAX / 3600
+    )
+}
+
+/// L'échéance chez root de « Toujours discret », dite.
+fn echeance_discret() -> String {
+    trf!(
+        "{} jours au plus après la baisse",
+        "{} days at most after the decrease",
+        crate::etat_root::TOUJOURS_DISCRET_MAX / 86_400
+    )
+}
+
+/// Après un échec du compte, une remontée faite chez root le dit : elle vaut déjà.
+fn dire_remise_chez_root(reponse: Option<&crate::etat_root::Reponse>) {
+    if matches!(reponse, Some(crate::etat_root::Reponse::Fait)) {
         afficher_aligne(
-            &format!("  {}⚠{RESET} ", couleur(crate::risk::Niveau::Moyen)),
-            &trf!(
-                "Remis pour votre compte, mais root n'a pas pu le noter ({}) ; la passe horaire le lui redira.",
-                "Turned back on for your account, but root could not note it ({}); the hourly pass will tell it again.",
-                pourquoi
+            &format!("  {VERT}✔{RESET} "),
+            tr!(
+                "Root l'a remise quand même : elle vaut déjà, puisque le plus protecteur des deux gagne.",
+                "Root turned it back on anyway: it already applies, since the more protective of the two wins."
             ),
             4,
             "",
         );
+    }
+}
+
+/// La note au journal du compte, puis la baisse chez root (`baisser`) : une baisse ne se fait pas sans y être
+/// notée, écrite avant l'effet. Pas écrite : root n'est pas appelé, et c'est un refus.
+fn noter_puis(
+    avant: crate::discret::Mode,
+    noter: impl FnOnce(crate::discret::Mode, crate::discret::Mode) -> bool,
+    baisser: impl FnOnce() -> crate::etat_root::Reponse,
+) -> crate::etat_root::Reponse {
+    if noter(avant, crate::discret::Mode::ToujoursDiscret) {
+        baisser()
+    } else {
+        crate::etat_root::Reponse::Refuse(
+            tr!(
+                "Le journal ne s'écrit pas : une baisse de protection ne se fait pas sans y être notée.",
+                "The log cannot be written: a protection decrease is not made without being noted there."
+            )
+            .to_string(),
+        )
     }
 }
 
@@ -1008,36 +1101,45 @@ fn dire_qui_tient() {
 fn regler_temps_reel(voulu: Option<crate::protection::temps_reel::Duree>) -> bool {
     use crate::protection::temps_reel;
     let r = Reglage::TempsReel;
-    let mut accepte = false;
-    let fait = temps_reel::regler(voulu, |d| {
-        println!();
-        afficher_aligne(
-            "  ",
-            &trf!(
-                "Couper la protection en temps réel {} arrête :",
-                "Turning real-time protection off {} stops:",
-                d.libelle()
-            ),
-            2,
-            GRAS,
-        );
-        let lignes = temps_reel::ce_qui_s_arrete(
-            crate::reseau::surveillance::active(),
-            crate::protection::blocage::protection_active(),
-        );
-        for l in &lignes {
-            afficher_aligne("  ", l, 4, "");
-        }
-        accepte = accord_de_baisse(
-            &trf!(
-                "\n  Couper la protection en temps réel {} ? [o/N] : ",
-                "\n  Turn real-time protection off {}? [y/N]: ",
-                d.libelle()
-            ),
-            || crate::etat_root::baisser_temps_reel(d),
-        );
-        accepte
-    });
+    let accepte = std::cell::Cell::new(false);
+    let (fait, root) = autour_de_root(
+        voulu.is_none() && !crate::protection::blocage::administrateur_ou_inconnu(),
+        crate::etat_root::remonter_temps_reel,
+        &accepte,
+        || {
+            temps_reel::regler(voulu, |d| {
+                println!();
+                afficher_aligne(
+                    "  ",
+                    &trf!(
+                        "Couper la protection en temps réel {} arrête :",
+                        "Turning real-time protection off {} stops:",
+                        d.libelle()
+                    ),
+                    2,
+                    GRAS,
+                );
+                let lignes = temps_reel::ce_qui_s_arrete(
+                    crate::reseau::surveillance::active(),
+                    crate::protection::blocage::protection_active(),
+                );
+                for l in &lignes {
+                    afficher_aligne("  ", l, 4, "");
+                }
+                let oui = accord_de_baisse(
+                    &trf!(
+                        "\n  Couper la protection en temps réel {} ? [o/N] : ",
+                        "\n  Turn real-time protection off {}? [y/N]: ",
+                        d.libelle()
+                    ),
+                    || crate::etat_root::baisser_temps_reel(d),
+                );
+                accepte.set(oui);
+                oui
+            })
+        },
+        Result::is_ok,
+    );
     let (avant, apres) = match fait {
         Err(e) => {
             afficher_aligne(
@@ -1046,18 +1148,17 @@ fn regler_temps_reel(voulu: Option<crate::protection::temps_reel::Duree>) -> boo
                 4,
                 "",
             );
+            dire_remise_chez_root(root.as_ref());
+            dire_remontee(root.as_ref(), &echeance_coupure());
             return false;
         }
-        Ok(_) if voulu.is_some() && !accepte => {
+        Ok(_) if voulu.is_some() && !accepte.get() => {
             trp!("  Rien n'a changé.", "  Nothing changed.");
             return false;
         }
         Ok(etats) => etats,
     };
-    // Remise : elle vaut dès l'écriture du compte ; root en est averti, sans rien demander.
-    if voulu.is_none() {
-        remonter_chez_root(crate::etat_root::remonter_temps_reel);
-    }
+    dire_remontee(root.as_ref(), &echeance_coupure());
     trp!(
         "  {VERT}✔{RESET} {} : {} → {}",
         "  {VERT}✔{RESET} {}: {} → {}",
@@ -1168,12 +1269,21 @@ fn regler_performance(voulu: crate::discret::Mode) -> bool {
         && crate::discret::mode() != Mode::ToujoursDiscret
         && !crate::protection::blocage::administrateur_ou_inconnu()
     {
+        // La même liste et la même note que la baisse d'Automatique : c'en est une, puisqu'il ne vaut pas encore.
+        let avant = crate::discret::mode();
+        expliquer_toujours_discret();
         let tenu = accord_de_baisse(
             tr!(
                 "\n  « Toujours discret » est choisi par votre compte mais pas tenu par root : le faire tenir ? [o/N] : ",
                 "\n  “Always quiet” is chosen by your account but not held by root: have root hold it? [y/N]: "
             ),
-            crate::etat_root::baisser_discret,
+            || {
+                noter_puis(
+                    avant,
+                    crate::discret::noter_changement,
+                    crate::etat_root::baisser_discret,
+                )
+            },
         );
         if !tenu {
             trp!("  Rien n'a changé.", "  Nothing changed.");
@@ -1188,39 +1298,26 @@ fn regler_performance(voulu: crate::discret::Mode) -> bool {
         dire_qui_tient();
         return true;
     }
-    let fait = performance_dans(
-        &fichier(),
-        voulu,
-        crate::protection::blocage::administrateur_ou_inconnu(),
+    let administrateur = crate::protection::blocage::administrateur_ou_inconnu();
+    let accordee = std::cell::Cell::new(false);
+    let (fait, root) = autour_de_root(
+        voulu != Mode::ToujoursDiscret && !administrateur,
+        crate::etat_root::remonter_discret,
+        &accordee,
         || {
-            println!();
-            afficher_aligne(
-                "  ",
-                tr!(
-                    "« Toujours discret » est une baisse de protection : la passe horaire, l'entretien et les listes du garde attendent 6 heures avant de tourner, comme sous une charge qui ne finit pas, donc une passe toutes les 6 heures au plus (au lieu de chaque heure).",
-                    "“Always quiet” is a protection decrease: the hourly pass, the monthly check-up and the guard lists wait 6 hours before running, as under a load that never ends, so one pass every 6 hours at most (instead of every hour)."
-                ),
-                2,
-                GRAS,
-            );
-            afficher_aligne(
-                "  ",
-                tr!(
-                    "Ne changent pas : le veilleur, le garde, le pare-feu, et les contrôles légers de la passe (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu), faits avant l'attente puis chaque heure. L'audit de la machine et les alertes du scan du réseau (appareil inconnu, port ouvert, routeur usurpé, empoisonneur de noms) attendent avec la passe. Chaque attente va au journal ; une notification le redit chaque jour, et le bilan et l'entretien du mois aussi.",
-                    "Unchanged: the watcher, the guard, the firewall, and the pass's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware), done before the wait and then every hour. The machine audit and the network scan alerts (unknown device, open port, impersonated router, name poisoner) wait with the pass. Each wait goes to the log; a notification says it again every day, and so do the check and the monthly check-up."
-                ),
-                4,
-                "",
-            );
-            accord_de_baisse(
-                tr!(
-                    "\n  Passer en « Toujours discret » ? [o/N] : ",
-                    "\n  Switch to “Always quiet”? [y/N]: "
-                ),
-                crate::etat_root::baisser_discret,
+            performance_dans(
+                &fichier(),
+                voulu,
+                administrateur,
+                || {
+                    let oui = demander_toujours_discret();
+                    accordee.set(oui);
+                    oui
+                },
+                crate::discret::noter_changement,
             )
         },
-        crate::discret::noter_changement,
+        |f| matches!(f, Ok((_, apres)) if *apres == voulu),
     );
     let (avant, apres) = match fait {
         Err(e) => {
@@ -1230,10 +1327,13 @@ fn regler_performance(voulu: crate::discret::Mode) -> bool {
                 4,
                 "",
             );
+            dire_remise_chez_root(root.as_ref());
+            dire_remontee(root.as_ref(), &echeance_discret());
             return false;
         }
         Ok((_, apres)) if apres != voulu => {
             trp!("  Rien n'a changé.", "  Nothing changed.");
+            dire_remontee(root.as_ref(), &echeance_discret());
             return false;
         }
         Ok(etats) => etats,
@@ -1245,10 +1345,7 @@ fn regler_performance(voulu: crate::discret::Mode) -> bool {
         avant.nom(),
         apres.nom()
     );
-    // Une remontée vaut dès l'écriture du compte (le plus protecteur gagne) ; root en est averti, sans rien demander.
-    if apres != Mode::ToujoursDiscret {
-        remonter_chez_root(crate::etat_root::remonter_discret);
-    }
+    dire_remontee(root.as_ref(), &echeance_discret());
     dire_qui_tient();
     if apres == Mode::ToujoursDiscret {
         trp!(
@@ -1266,6 +1363,41 @@ fn regler_performance(voulu: crate::discret::Mode) -> bool {
         );
     }
     true
+}
+
+/// Ce que « Toujours discret » change, montré avant son accord.
+fn expliquer_toujours_discret() {
+    println!();
+    afficher_aligne(
+        "  ",
+        tr!(
+            "« Toujours discret » est une baisse de protection : la passe horaire, l'entretien et les listes du garde attendent 6 heures avant de tourner, comme sous une charge qui ne finit pas, donc une passe toutes les 6 heures au plus (au lieu de chaque heure).",
+            "“Always quiet” is a protection decrease: the hourly pass, the monthly check-up and the guard lists wait 6 hours before running, as under a load that never ends, so one pass every 6 hours at most (instead of every hour)."
+        ),
+        2,
+        GRAS,
+    );
+    afficher_aligne(
+        "  ",
+        tr!(
+            "Ne changent pas : le veilleur, le garde, le pare-feu, et les contrôles légers de la passe (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu), faits avant l'attente puis chaque heure. L'audit de la machine et les alertes du scan du réseau (appareil inconnu, port ouvert, routeur usurpé, empoisonneur de noms) attendent avec la passe. Chaque attente va au journal ; une notification le redit chaque jour, et le bilan et l'entretien du mois aussi.",
+            "Unchanged: the watcher, the guard, the firewall, and the pass's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware), done before the wait and then every hour. The machine audit and the network scan alerts (unknown device, open port, impersonated router, name poisoner) wait with the pass. Each wait goes to the log; a notification says it again every day, and so do the check and the monthly check-up."
+        ),
+        4,
+        "",
+    );
+}
+
+/// La liste de ce qui change, puis l'accord fort de « Toujours discret ».
+fn demander_toujours_discret() -> bool {
+    expliquer_toujours_discret();
+    accord_de_baisse(
+        tr!(
+            "\n  Passer en « Toujours discret » ? [o/N] : ",
+            "\n  Switch to “Always quiet”? [y/N]: "
+        ),
+        crate::etat_root::baisser_discret,
+    )
 }
 
 /// « retirer », dans les deux langues.
@@ -2353,5 +2485,111 @@ mod tests {
             assert_eq!(Reglage::depuis_mot(mot), Some(Reglage::VersionsLogiciels), "{mot}");
         }
         assert!(est_retirer("Retirer") && est_retirer("remove") && !est_retirer("a1B2c3D4e5F6g7H8i9J0k1L2"));
+    }
+
+    /// Root autour de l'écriture du compte : une remontée lui est dite d'abord, même si le compte échoue ensuite ; une
+    /// baisse accordée que le compte n'a pas finie lui est reprise ; rien d'autre ne l'appelle.
+    #[test]
+    fn root_avant_et_apres_le_compte() {
+        use crate::etat_root::Reponse;
+        use std::cell::{Cell, RefCell};
+        let ordre = RefCell::new(Vec::new());
+        let remonter = || {
+            ordre.borrow_mut().push("root");
+            Reponse::Fait
+        };
+        // Remontée : root d'abord, puis le compte, qui échoue ; root ne la redemande pas.
+        let accordee = Cell::new(false);
+        let (fait, root) = autour_de_root(
+            true,
+            remonter,
+            &accordee,
+            || {
+                ordre.borrow_mut().push("compte");
+                Err::<(), _>("dossier bloqué")
+            },
+            Result::is_ok,
+        );
+        assert_eq!((fait, root), (Err("dossier bloqué"), Some(Reponse::Fait)));
+        assert_eq!(ordre.take(), ["root", "compte"]);
+        // Baisse accordée, puis le compte échoue (note, fichier, réglage changé) : reprise chez root.
+        let (fait, root) = autour_de_root(
+            false,
+            remonter,
+            &accordee,
+            || {
+                ordre.borrow_mut().push("compte");
+                accordee.set(true);
+                Err::<(), _>("note pas écrite")
+            },
+            Result::is_ok,
+        );
+        assert_eq!((fait, root), (Err("note pas écrite"), Some(Reponse::Fait)));
+        assert_eq!(ordre.take(), ["compte", "root"]);
+        // Baisse accordée et finie, ou pas accordée du tout : root n'est pas rappelé.
+        for (accord, resultat) in [(true, Ok(())), (false, Err("refusée")), (false, Ok(()))] {
+            accordee.set(false);
+            let (fait, root) = autour_de_root(
+                false,
+                remonter,
+                &accordee,
+                || {
+                    accordee.set(accord);
+                    resultat
+                },
+                Result::is_ok,
+            );
+            assert_eq!((fait, root), (resultat, None), "{accord}");
+        }
+        assert_eq!(ordre.take(), Vec::<&str>::new());
+    }
+
+    /// La reprise d'un « Toujours discret » que root ne tient pas : notée d'abord ; pas notée, root n'est pas appelé.
+    #[test]
+    fn reprise_non_tenue_notee_avant_root() {
+        use crate::discret::Mode;
+        use crate::etat_root::Reponse;
+        use std::cell::Cell;
+        let appele = Cell::new(false);
+        let r = noter_puis(
+            Mode::Automatique,
+            |_, _| false,
+            || {
+                appele.set(true);
+                Reponse::Fait
+            },
+        );
+        assert!(matches!(r, Reponse::Refuse(_)) && !appele.get());
+        let note = Cell::new(None);
+        let r = noter_puis(
+            Mode::Normal,
+            |a, b| {
+                note.set(Some((a, b)));
+                true
+            },
+            || {
+                appele.set(true);
+                Reponse::Fait
+            },
+        );
+        assert!(r == Reponse::Fait && appele.get());
+        assert_eq!(note.get(), Some((Mode::Normal, Mode::ToujoursDiscret)));
+    }
+
+    /// L'écran montre le mode qui vaut ; un « Toujours discret » choisi par le compte, que root ne tient pas, est dit.
+    #[test]
+    fn performance_affichee_effective() {
+        use crate::discret::Mode;
+        let t = texte_performance(Mode::Automatique, Mode::ToujoursDiscret);
+        assert!(t.starts_with("automatique ("), "{t}");
+        assert!(
+            t.contains("toujours-discret choisi par le compte, pas tenu par root"),
+            "{t}"
+        );
+        assert_eq!(texte_performance(Mode::Normal, Mode::Normal), "normal");
+        assert_eq!(
+            texte_performance(Mode::ToujoursDiscret, Mode::ToujoursDiscret),
+            "toujours-discret (baisse de protection)"
+        );
     }
 }

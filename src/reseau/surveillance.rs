@@ -763,6 +763,9 @@ pub async fn surveiller() {
 /// dangereux, extensions, et la protection active (le certain bloqué tout seul). Jamais reportés ni abaissés par le
 /// mode discret : faits avant toute attente, chaque heure d'une attente, et avant le travail lourd.
 fn controles_legers() {
+    // Une baisse que root tient encore sans le compte : remontée chez lui ici aussi, donc avant l'attente de la passe
+    // et chaque heure de celle-ci, pas seulement après (jusqu'à 6 heures plus tard sous une charge).
+    crate::etat_root::a_la_passe();
     if let Some(fichiers) = crate::protection::integrite::changements_a_signaler() {
         alerter(
             Genre::Fichiers,
@@ -2258,6 +2261,18 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::process::Command;
+
+    /// Une baisse périmée chez root se remonte dans les contrôles légers (avant l'attente et chaque heure de
+    /// celle-ci), et encore au début de la passe, que l'attente peut sauter (protection coupée, contrôles récents).
+    #[test]
+    fn baisse_perimee_remontee_avant_l_attente() {
+        let source = include_str!("surveillance.rs");
+        for debut in ["fn controles_legers() {", "async fn passe() {"] {
+            let corps = &source[source.find(debut).unwrap()..];
+            let corps = &corps[..corps.find("\n}\n").unwrap()];
+            assert!(corps.contains("crate::etat_root::a_la_passe();"), "{debut}");
+        }
+    }
 
     /// HAUTE (relecture) : clé retirée pendant la session, son programme n'est jamais rendu comme programme à poser
     /// (minuteries, garde, veilleur, raccourci, reprise) : la clé du lancement, fixée au démarrage, le dit encore sur
