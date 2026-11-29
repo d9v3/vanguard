@@ -58,6 +58,9 @@ const PROFONDEUR_MAX: usize = 256;
 const FICHIERS_MAX: usize = 512;
 /// Borne du jugement : chaque jeton visité, chaque condition jugée et chaque cadre relu compte un pas.
 const PAS_MAX: usize = 20_000_000;
+/// Le budget de l'ensemble des fichiers (octets lus et pas d'analyse) : 4 dossiers de 512 fichiers au pire de
+/// `PAS_MAX` chacun prendraient des heures. Au-delà, les fichiers restants sont dits non vérifiés.
+const PAS_TOTAL: usize = 64_000_000;
 /// Au-delà, une condition est « douteuse » plutôt que suivie plus loin.
 const IMBRICATION_MAX: usize = 64;
 /// Lignes nommées au plus dans un message.
@@ -743,6 +746,8 @@ struct Analyseur<'a> {
     l: &'a [Lu],
     paire: &'a [usize],
     pas: usize,
+    /// Les pas permis à cette analyse : `PAS_MAX`, ou moins quand le budget de l'ensemble s'épuise.
+    max: usize,
     trop: bool,
     compte: Vec<bool>,
     larges: Vec<u32>,
@@ -757,6 +762,7 @@ impl<'a> Analyseur<'a> {
             l,
             paire,
             pas: 0,
+            max: PAS_MAX,
             trop: false,
             compte: vec![false; l.len()],
             larges: Vec::new(),
@@ -767,7 +773,7 @@ impl<'a> Analyseur<'a> {
 
     fn compter(&mut self, n: usize) {
         self.pas = self.pas.saturating_add(n);
-        if self.pas > PAS_MAX {
+        if self.pas > self.max {
             self.trop = true;
         }
     }
@@ -1026,6 +1032,14 @@ impl<'a> Analyseur<'a> {
         {
             let prefixe =
                 |k: usize| self.signe(k, '(') && self.texte(k.saturating_add(1)).is_some_and(|t| !t.is_empty());
+            // Un préfixe plus court qu'un espace complet (« o », « org. ») laisse passer presque toutes les actions.
+            if (n == 10 || n == 8)
+                && matches!(self.mot(a.saturating_add(4)), Some("indexOf" | "startsWith"))
+                && prefixe(a.saturating_add(5))
+                && !self.texte(a.saturating_add(6)).is_some_and(espace_complet)
+            {
+                return if sens { Qual::Non } else { Qual::Doute };
+            }
             if n == 10
                 && self.est_mot(a.saturating_add(4), "indexOf")
                 && prefixe(a.saturating_add(5))
@@ -1648,6 +1662,13 @@ impl<'a> Analyseur<'a> {
     }
 }
 
+/// Un préfixe d'action qui nomme au moins un espace complet : deux morceaux non vides, chacun suivi d'un point
+/// (« org.x. », « org.freedesktop.udisks2.mount »).
+fn espace_complet(t: &str) -> bool {
+    let mut morceaux = t.split('.');
+    matches!((morceaux.next(), morceaux.next(), morceaux.next()), (Some(a), Some(b), Some(_)) if !a.is_empty() && !b.is_empty())
+}
+
 fn egalite(op: &str, sens: bool) -> Qual {
     let egal = op == "==" || op == "===";
     if egal == sens { Qual::Oui } else { Qual::Non }
@@ -1655,21 +1676,44 @@ fn egalite(op: &str, sens: bool) -> Qual {
 
 /// Les lignes des oui qu'aucune condition sur l'action, le groupe ou le compte ne restreint, et celles d'une forme
 /// que l'analyse ne suit pas ; une faute si le texte ne se découpe pas.
+#[cfg(test)]
 pub(super) fn oui_sans_condition(texte: &str) -> Result<Analyse, Faute> {
-    let l = decouper(texte)?;
-    let paire = apparier(&l)?;
+    analyser(texte, PAS_MAX).0
+}
+
+/// `oui_sans_condition` en au plus `max` pas, et les pas pris (comptés même quand l'analyse s'arrête).
+fn analyser(texte: &str, max: usize) -> (Result<Analyse, Faute>, usize) {
+    let l = match decouper(texte) {
+        Ok(l) => l,
+        Err(f) => return (Err(f), 0),
+    };
+    let paire = match apparier(&l) {
+        Ok(p) => p,
+        Err(f) => return (Err(f), 0),
+    };
     let mut a = Analyseur::nouveau(&l, &paire);
-    a.parcourir()?;
+    a.max = max;
+    if let Err(f) = a.parcourir() {
+        return (Err(f), a.pas);
+    }
     a.egares();
     if a.trop {
-        return Err(Faute::TropLong);
+        return (Err(Faute::TropLong), a.pas);
     }
-    let (mut larges, mut doutes) = (a.larges, a.doutes);
-    larges.sort_unstable();
-    larges.dedup();
-    doutes.sort_unstable();
-    doutes.dedup();
-    Ok(Analyse { larges, doutes })
+    let pas = a.pas;
+    (Ok(a.fini()), pas)
+}
+
+impl Analyseur<'_> {
+    /// Les lignes trouvées, triées, sans doublon.
+    fn fini(self) -> Analyse {
+        let (mut larges, mut doutes) = (self.larges, self.doutes);
+        larges.sort_unstable();
+        larges.dedup();
+        doutes.sort_unstable();
+        doutes.dedup();
+        Analyse { larges, doutes }
+    }
 }
 
 /// « 3, 7, 12 », dix lignes au plus.
@@ -1690,7 +1734,7 @@ pub(super) enum Jugement {
     NonLu(String, Raison),
 }
 
-fn juger_dossier(dossier: &Path, jugements: &mut Vec<Jugement>, lus: &mut usize) -> bool {
+fn juger_dossier(dossier: &Path, jugements: &mut Vec<Jugement>, lus: &mut usize, reste: &mut usize) -> bool {
     let entrees = match std::fs::read_dir(dossier) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
@@ -1720,6 +1764,10 @@ fn juger_dossier(dossier: &Path, jugements: &mut Vec<Jugement>, lus: &mut usize)
     }
     for f in fichiers {
         let nom = f.display().to_string();
+        if *reste == 0 {
+            jugements.push(Jugement::NonLu(nom, epuise()));
+            continue;
+        }
         if std::fs::metadata(&f).is_ok_and(|m| m.len() > TAILLE_MAX) {
             jugements.push(Jugement::NonLu(nom, Raison::Refuse(tr!("trop gros", "too big").into())));
             continue;
@@ -1737,16 +1785,33 @@ fn juger_dossier(dossier: &Path, jugements: &mut Vec<Jugement>, lus: &mut usize)
             }
         };
         *lus = lus.saturating_add(1);
-        jugements.extend(juger_source(f, &texte));
+        jugements.extend(juger_source(f, &texte, reste));
     }
     true
 }
 
 /// Le jugement du texte d'un fichier de règles déjà lu : rien s'il n'accorde rien sans condition et que tout s'y
-/// suit. Le corpus de détection (`linux/corpus.rs`) l'appelle avec des règles fabriquées.
-pub(super) fn juger_source(fichier: PathBuf, texte: &str) -> Vec<Jugement> {
+/// suit. `reste` : le budget de l'ensemble des fichiers, diminué des octets et des pas de celui-ci. Le corpus de
+/// détection (`linux/corpus.rs`) l'appelle avec des règles fabriquées.
+pub(super) fn juger_source(fichier: PathBuf, texte: &str, reste: &mut usize) -> Vec<Jugement> {
+    *reste = reste.saturating_sub(texte.len());
+    let borne = (*reste).min(PAS_MAX);
+    let (r, pas) = analyser(texte, borne);
+    *reste = reste.saturating_sub(pas);
+    if borne < PAS_MAX && matches!(r, Err(Faute::TropLong)) {
+        return vec![Jugement::NonLu(fichier.display().to_string(), epuise())];
+    }
+    juger_analyse(fichier, r)
+}
+
+/// Un fichier laissé de côté : le budget de l'ensemble des règles est épuisé.
+fn epuise() -> Raison {
+    Raison::Refuse(tr!("budget de l'analyse épuisé", "analysis budget exhausted").into())
+}
+
+fn juger_analyse(fichier: PathBuf, analyse: Result<Analyse, Faute>) -> Vec<Jugement> {
     let nom = fichier.display().to_string();
-    match oui_sans_condition(texte) {
+    match analyse {
         Ok(a) => {
             let mut v = Vec::new();
             if !a.doutes.is_empty() {
@@ -1770,11 +1835,18 @@ pub(super) fn juger_source(fichier: PathBuf, texte: &str) -> Vec<Jugement> {
 
 /// Les constats des règles de polkit de ces dossiers.
 pub(super) fn regles_polkit(dossiers: &[&str]) -> Vec<Constat> {
+    // Un seul budget pour tous les dossiers : ce que coûtent la lecture et l'analyse de tous les fichiers, ensemble.
+    let mut reste = PAS_TOTAL;
     let mut jugements = Vec::new();
     let mut lus = 0usize;
     let mut existants = 0usize;
     for d in dossiers {
-        existants = existants.saturating_add(usize::from(juger_dossier(Path::new(d), &mut jugements, &mut lus)));
+        existants = existants.saturating_add(usize::from(juger_dossier(
+            Path::new(d),
+            &mut jugements,
+            &mut lus,
+            &mut reste,
+        )));
     }
     if existants == 0 {
         return vec![sans_objet_polkit()];
@@ -2027,11 +2099,74 @@ mod tests {
             let a = oui_sans_condition(r).unwrap();
             assert!(!a.doutes.is_empty(), "{r}");
         }
+        let mut reste = usize::MAX;
         let v = juger_source(
             PathBuf::from("/x/10-y.rules"),
             "polkit.addRule(function(a, s) { return (\"yes\"); });",
+            &mut reste,
         );
         assert!(matches!(v.as_slice(), [Jugement::NonLu(..)]));
+    }
+
+    #[test]
+    fn prefixe_trop_court_ne_restreint_pas() {
+        // Un préfixe d'action qui ne nomme pas un espace complet (« org.x. ») laisse passer presque tout.
+        for prefixe in ["o", "org", "org.", "org.x", ".x.", "x..y"] {
+            for r in [
+                format!(
+                    "polkit.addRule(function(a, s) {{ if (a.id.indexOf(\"{prefixe}\") === 0) return polkit.Result.YES; }});"
+                ),
+                format!(
+                    "polkit.addRule(function(a, s) {{ if (a.id.startsWith(\"{prefixe}\")) return polkit.Result.YES; }});"
+                ),
+            ] {
+                assert_eq!(larges(&r), vec![1], "{r}");
+            }
+        }
+        let r = "polkit.addRule(function(a, s) { if (a.id.indexOf(\"org.x.\") === 0) return polkit.Result.YES; });";
+        assert_eq!(larges(r), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn budget_de_l_ensemble_borne() {
+        let d = crate::essais::Jetable::nouveau("polkit-budget");
+        for n in 0..3 {
+            std::fs::write(
+                d.join(format!("{n}0-a.rules")),
+                "polkit.addRule(function(a, s) { if (s.isInGroup(\"wheel\")) return polkit.Result.YES; });",
+            )
+            .unwrap();
+        }
+        let dossier = d.as_ref().display().to_string();
+        let c = regles_polkit(&[&dossier]);
+        assert!(
+            c.len() == 1 && c[0].verifie && c[0].probleme.is_none(),
+            "{}",
+            c[0].message
+        );
+        // Budget épuisé : les fichiers restants ne sont pas dits sains, et ne sont même plus lus ni découpés (le
+        // dernier ne se découpe pas : il dirait sa propre faute).
+        std::fs::write(
+            d.join("90-z.rules"),
+            "polkit.addRule(function(a, s) { return \"yes; });",
+        )
+        .unwrap();
+        let mut jugements = Vec::new();
+        let (mut lus, mut reste) = (0usize, 1usize);
+        juger_dossier(d.as_ref(), &mut jugements, &mut lus, &mut reste);
+        assert_eq!(jugements.len(), 4, "chaque fichier non vérifié");
+        assert!(
+            jugements
+                .iter()
+                .all(|j| matches!(j, Jugement::NonLu(_, r) if *r == epuise())),
+            "budget épuisé pour chacun"
+        );
+        let c = constats_polkit(jugements, lus);
+        assert!(
+            c.iter().all(|c| !c.verifie || c.probleme.is_some()),
+            "{:?}",
+            c.iter().map(|c| &c.message).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -2288,9 +2423,11 @@ polkit.addRule(function(action, subject) {
 
     #[test]
     fn forme_non_suivie_dite_non_verifiee() {
+        let mut reste = usize::MAX;
         let v = juger_source(
             PathBuf::from("/x/10-y.rules"),
             "polkit.addRule(function(a, s) {\n if (f(s)) return polkit.Result.YES;\n});",
+            &mut reste,
         );
         let c = constats_polkit(v, 1);
         assert!(c.len() == 1 && !c[0].verifie, "{}", c[0].message);

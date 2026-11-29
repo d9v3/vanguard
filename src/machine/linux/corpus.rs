@@ -168,6 +168,7 @@ fn sudo(e: &Entree) -> Vec<Constat> {
 /// s'il était /etc/polkit-1/rules.d/50-corpus.rules. La lecture des dossiers reste hors du corpus.
 fn polkit(e: &Entree) -> Vec<Constat> {
     let fichier = std::path::PathBuf::from("/etc/polkit-1/rules.d/50-corpus.rules");
-    let jugements = super::polkit_regles::juger_source(fichier, &e.lignes().join("\n"));
+    let mut reste = usize::MAX;
+    let jugements = super::polkit_regles::juger_source(fichier, &e.lignes().join("\n"), &mut reste);
     super::polkit_regles::constats_polkit(jugements.into_iter().collect(), 1)
 }
