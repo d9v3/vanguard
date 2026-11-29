@@ -574,7 +574,7 @@ fn finir(
 }
 
 /// La fin de l'attente : l'état mis à jour (`finir`), seulement s'il change ; au journal si la tâche attendait (ici ou
-/// dans un lancement d'avant) ; à la 3e limite de suite en Automatique, une notification.
+/// dans un lancement d'avant) ; à la 3e limite de suite en Automatique (puis toutes les 3), une notification.
 fn reprendre(
     dossier: &Path,
     tache: Tache,
@@ -605,20 +605,26 @@ fn reprendre(
     if attendait || note {
         noter_reprise(tache, issue);
     }
-    if issue == Issue::Limite && mode == Mode::Automatique && de_suite == DE_SUITE_ALERTE {
-        signaler_de_suite(tache);
+    if issue == Issue::Limite && mode == Mode::Automatique && redire_de_suite(de_suite) {
+        signaler_de_suite(tache, de_suite);
     }
 }
 
-/// La limite atteinte 3 fois de suite : au journal et notifié.
-fn signaler_de_suite(tache: Tache) {
+/// La limite atteinte de suite se redit à la 3e fois, puis toutes les 3 fois (6e, 9e…) : une charge qui retient la
+/// surveillance des jours durant ne se tait pas après une seule notification.
+fn redire_de_suite(de_suite: u32) -> bool {
+    de_suite >= DE_SUITE_ALERTE && de_suite.is_multiple_of(DE_SUITE_ALERTE)
+}
+
+/// La limite atteinte 3 fois de suite (puis 6, 9…) : au journal et notifié.
+fn signaler_de_suite(tache: Tache, de_suite: u32) {
     let titre = tr!(
         "Vanguard : une charge retient la surveillance",
         "Vanguard: a load is holding back monitoring"
     );
     let corps = trf!(
-        "{} a atteint {DE_SUITE_ALERTE} fois de suite la limite de 6 heures d'attente : une charge dure depuis longtemps, ou un programme la fait croire. Elle ne reporte plus jusqu'à une vraie fin de charge ; les alertes graves n'ont jamais attendu. Si rien de lourd ne tourne, lancez une analyse.",
-        "{} has reached the 6-hour wait limit {DE_SUITE_ALERTE} times in a row: a load has lasted a long time, or a program fakes one. It no longer postpones until a real end of load; serious alerts never waited. If nothing heavy is running, start a scan.",
+        "{} a atteint {de_suite} fois de suite la limite de 6 heures d'attente : une charge dure depuis longtemps, ou un programme la fait croire. Elle ne reporte plus jusqu'à une vraie fin de charge ; les alertes graves n'ont jamais attendu. Si rien de lourd ne tourne, lancez une analyse.",
+        "{} has reached the 6-hour wait limit {de_suite} times in a row: a load has lasted a long time, or a program fakes one. It no longer postpones until a real end of load; serious alerts never waited. If nothing heavy is running, start a scan.",
         tache.nom()
     );
     crate::modele::journal::noter(

@@ -220,12 +220,15 @@ fn trois_limites_de_suite_avertissent() {
     assert_eq!(cru(&d).de_suite.get("passe"), Some(&3));
     let c = constat_de(Ok(Mode::Automatique), &lire_dans(&d));
     assert_eq!(c.probleme, Some(Niveau::Info));
-    // La quatrième ne redit rien.
-    let mut s = Simulees::a(MUR + 40_000, toujours(Observation::Charge(Raison::GameMode)));
-    assert_eq!(attendre(&d, Mode::Automatique, &mut s).0, Issue::Limite);
-    assert_eq!(avertis(), 1);
+    // La quatrième et la cinquième ne redisent rien ; la sixième, si : une charge sans fin ne se tait pas.
+    for (i, dits) in [(4, 1), (5, 1), (6, 2)] {
+        let mut s = Simulees::a(MUR + i * 22_000, toujours(Observation::Charge(Raison::GameMode)));
+        assert_eq!(attendre(&d, Mode::Automatique, &mut s).0, Issue::Limite);
+        assert_eq!(avertis(), dits, "limite {i}");
+    }
+    assert_eq!(cru(&d).de_suite.get("passe"), Some(&6));
     // Une vraie fin de charge remet le compte à zéro.
-    let mut s = Simulees::a(MUR + 40_100, toujours(Observation::Libre));
+    let mut s = Simulees::a(MUR + 7 * 22_000, toujours(Observation::Libre));
     assert_eq!(attendre(&d, Mode::Automatique, &mut s).0, Issue::Tourne);
     assert!(cru(&d).de_suite.is_empty());
     assert!(constat_de(Ok(Mode::Automatique), &lire_dans(&d)).probleme.is_none());
