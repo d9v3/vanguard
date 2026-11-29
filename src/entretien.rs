@@ -435,19 +435,20 @@ fn installer(exe: &str) -> bool {
 }
 
 /// Tâche du Planificateur : toutes les quatre semaines, le samedi à midi, et dès que possible si l'ordinateur était
-/// éteint (New-ScheduledTaskTrigger ne sait pas faire « chaque mois »).
+/// éteint (New-ScheduledTaskTrigger ne sait pas faire « chaque mois »). Il peut attendre 6 heures une fin de charge :
+/// sur batterie aussi, pas arrêté quand le secteur part, 8 heures au plus, jamais deux à la fois.
 #[cfg(any(windows, test))]
 fn script_tache(exe: &str, nom: &str) -> String {
     let exe = crate::commande::ps_texte(exe);
     trf!(
         "$a = New-ScheduledTaskAction -Execute '{exe}' -Argument 'entretenir'; \
          $t = New-ScheduledTaskTrigger -Weekly -WeeksInterval 4 -DaysOfWeek Saturday -At '12:00'; \
-         $s = New-ScheduledTaskSettingsSet -StartWhenAvailable; \
+         $s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 8) -MultipleInstances IgnoreNew; \
          Register-ScheduledTask -TaskName '{nom}' -Action $a -Trigger $t -Settings $s -Force \
            -Description 'Entretien de Vanguard toutes les quatre semaines : une notification (note, mises à jour, place, problèmes nouveaux), rien n''est changé. Pour arrêter : vanguard entretien off' | Out-Null",
         "$a = New-ScheduledTaskAction -Execute '{exe}' -Argument 'entretenir'; \
          $t = New-ScheduledTaskTrigger -Weekly -WeeksInterval 4 -DaysOfWeek Saturday -At '12:00'; \
-         $s = New-ScheduledTaskSettingsSet -StartWhenAvailable; \
+         $s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 8) -MultipleInstances IgnoreNew; \
          Register-ScheduledTask -TaskName '{nom}' -Action $a -Trigger $t -Settings $s -Force \
            -Description 'Vanguard check-up every four weeks: one notification (grade, updates, space, new problems), nothing is changed. To stop it: vanguard maintenance off' | Out-Null"
     )
@@ -690,6 +691,15 @@ mod tests {
         let s2 = script_tache("C:\\Users\\Zoé\\L’outil\\vanguard.exe", "vanguard - entretien du mois");
         assert!(s2.contains("-Execute 'C:\\Users\\Zoé\\L’’outil\\vanguard.exe'"));
         assert!(s.contains("-WeeksInterval 4") && s.contains("-StartWhenAvailable"));
+        // L'entretien peut attendre 6 heures une fin de charge : ni la batterie ni la limite de durée ne le coupent.
+        for reglage in [
+            "-AllowStartIfOnBatteries",
+            "-DontStopIfGoingOnBatteries",
+            "-ExecutionTimeLimit (New-TimeSpan -Hours 8)",
+            "-MultipleInstances IgnoreNew",
+        ] {
+            assert!(s.contains(reglage), "{reglage} absent : {s}");
+        }
         assert!(s.contains("'entretenir'"));
     }
 }

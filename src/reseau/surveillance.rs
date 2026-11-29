@@ -1948,7 +1948,10 @@ pub(crate) fn lire_definitions_ps(sortie: &str) -> Vec<(String, Definition)> {
 /// Le script qui pose la tâche. Aujourd'hui : rattrapée dès que possible après une heure manquée (ordinateur éteint
 /// ou en veille), et une passe cinq minutes après l'ouverture de session. Le déclencheur d'ouverture nomme le compte :
 /// sans lui, Windows demanderait l'administrateur ; s'il refuse quand même, la tâche est posée sans ce déclencheur, et
-/// le script le dit (« sans-ouverture »). Les réglages d'avant restent pour une tâche reprise telle qu'acceptée.
+/// le script le dit (« sans-ouverture »). La passe peut attendre 6 heures une fin de charge (le mode discret) : elle
+/// tourne sur batterie et n'est pas arrêtée quand le secteur part (les défauts du Planificateur font l'inverse),
+/// 8 heures au plus (le défaut : 72), et une heure qui sonne pendant qu'elle tourne n'en lance pas une seconde. Les
+/// réglages d'avant restent pour une tâche reprise telle qu'acceptée.
 #[cfg(any(windows, test))]
 fn script_tache(exe: &str, nom: &str, r: Reglages) -> String {
     let exe = crate::commande::ps_texte(exe);
@@ -1973,7 +1976,7 @@ fn script_tache(exe: &str, nom: &str, r: Reglages) -> String {
                 "$a = New-ScheduledTaskAction -Execute '{exe}' -Argument 'surveiller'; \
                  $t = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Hours 1); \
                  $o = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name); $o.Delay = 'PT5M'; \
-                 $s = New-ScheduledTaskSettingsSet -StartWhenAvailable; \
+                 $s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 8) -MultipleInstances IgnoreNew; \
                  try {{ Register-ScheduledTask -TaskName '{nom}' -Action $a -Trigger @($t, $o) -Settings $s -Force -Description '{description}' -ErrorAction Stop | Out-Null }} \
                  catch {{ Register-ScheduledTask -TaskName '{nom}' -Action $a -Trigger $t -Settings $s -Force -Description '{description}' | Out-Null; 'sans-ouverture' }}"
             )
@@ -2233,6 +2236,12 @@ mod tests {
         );
         for attendu in [
             "-StartWhenAvailable",
+            // La passe peut attendre 6 heures une fin de charge : ni la batterie ni la limite de durée ne la coupent,
+            // et une heure suivante ne lance pas une seconde passe à côté.
+            "-AllowStartIfOnBatteries",
+            "-DontStopIfGoingOnBatteries",
+            "-ExecutionTimeLimit (New-TimeSpan -Hours 8)",
+            "-MultipleInstances IgnoreNew",
             "-AtLogOn -User",
             "PT5M",
             "-Trigger @($t, $o)",
