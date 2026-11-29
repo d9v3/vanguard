@@ -51,11 +51,14 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
 - **Le noyau face aux failles exploitées (Linux).** Le bilan compare le noyau qui tourne, lu dans
   /proc/sys/kernel/osrelease sans lancer de programme, à neuf failles du catalogue KEV de la CISA qui donnent les droits
   d'administrateur à un programme du compte, dont Copy Fail (CVE-2026-31431) et Fragnesia (CVE-2026-46300), avec les
-  versions corrigées de chaque branche stable relevées à la NVD. Seul un noyau qui suit les numéros de Linux (Arch,
-  Fedora, un noyau compilé à la main) se juge par son numéro ; sous Debian, Ubuntu ou Red Hat, qui reportent leurs
-  correctifs sans changer le numéro, le constat reste « non vérifié » et dit pourquoi, jamais « vulnérable » ni « sain »
-  à tort. Quand la faille passe par un module que rien ne charge ni n'emploie, Vanguard propose de le bloquer en
-  attendant le noyau corrigé, après votre accord : un fichier neuf /etc/modprobe.d/vanguard-<module>.conf, posé par un
+  versions corrigées de chaque branche stable relevées à la NVD. Seul un noyau dont le numéro suit celui de Linux se
+  juge par son numéro : un noyau d'Arch reconnu à son suffixe (-arch, -lts, -zen, -hardened, -rt, -mainline), de
+  Fedora, ou compilé à la main sans suffixe. Ailleurs (Debian, Ubuntu, Red Hat, un noyau dérivé d'Arch sous un autre
+  nom), un correctif peut être reporté sans changer le numéro : le constat reste « non vérifié » et dit pourquoi, sauf
+  pour un numéro plus récent que toutes les versions touchées, jamais « vulnérable » ni « sain » à tort. Une ligne
+  « blacklist » seule ne compte pas comme un blocage : elle n'empêche pas de charger le module par son nom. Quand la
+  faille passe par un module qui n'est pas chargé, sans usage que Vanguard connaisse ici, Vanguard propose de le
+  bloquer en attendant le noyau corrigé, après votre accord : un fichier neuf /etc/modprobe.d/vanguard-<module>.conf, posé par un
   geste de défense que la partie administrateur de Vanguard rejuge elle-même (module ni chargé ni intégré, aucun
   fichier existant remplacé), noté avant, et retiré exactement par Défaire.
 - **Les logiciels qui donnent les droits d'administrateur (Linux).** udisks2, flatpak et OpenSSH installés sont

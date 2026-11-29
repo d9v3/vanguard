@@ -47,11 +47,14 @@ example, finds it, to rebuild it if needed.
 - **The kernel against exploited flaws (Linux).** The checkup compares the running kernel, read from
   /proc/sys/kernel/osrelease without launching any program, with nine flaws from CISA's KEV catalog that give
   administrator rights to a program of the account, including Copy Fail (CVE-2026-31431) and Fragnesia
-  (CVE-2026-46300), with the fixed versions of each stable branch taken from the NVD. Only a kernel that follows Linux's
-  own numbers (Arch, Fedora, a hand-built kernel) is judged by its number; on Debian, Ubuntu or Red Hat, which backport
-  their fixes without changing the number, the finding stays "not verified" and says why, never wrongly "vulnerable"
-  nor "safe". When the flaw goes through a module that nothing loads or uses, Vanguard offers to block it until the
-  fixed kernel is installed, with your consent: a new file /etc/modprobe.d/vanguard-<module>.conf, put in place by a
+  (CVE-2026-46300), with the fixed versions of each stable branch taken from the NVD. Only a kernel whose number follows
+  Linux's own is judged by its number: an Arch kernel recognized by its suffix (-arch, -lts, -zen, -hardened, -rt,
+  -mainline), a Fedora kernel, or a hand-built kernel without a suffix. Elsewhere (Debian, Ubuntu, Red Hat, a kernel
+  derived from Arch's under another name), a fix may be backported without changing the number: the finding stays "not
+  verified" and says why, except for a number newer than every affected version, never wrongly "vulnerable" nor
+  "safe". A "blacklist" line alone does not count as a block: it does not stop the module from being loaded by its
+  name. When the flaw goes through a module that is not loaded, with no use Vanguard knows of here, Vanguard offers to
+  block it until the fixed kernel is installed, with your consent: a new file /etc/modprobe.d/vanguard-<module>.conf, put in place by a
   defense step that Vanguard's administrator side judges again by itself (module neither loaded nor built in, no
   existing file replaced), noted beforehand, and removed exactly by Undo.
 - **Software that grants administrator rights (Linux).** Installed udisks2, flatpak and OpenSSH are compared with their

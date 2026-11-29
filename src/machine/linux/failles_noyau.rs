@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::failles_connues::{FailleNoyau, NOYAU, Verdict, juger, lire_texte};
+use super::failles_connues::{FailleNoyau, NOYAU, Verdict, au_dela_des_plages, juger, lire_texte};
 use super::*;
 use crate::machine::gestes_unix::{Defense, ModuleNoyau};
 use crate::machine::regles::{Os, regle};
@@ -132,15 +132,15 @@ pub(super) fn modules_des_fichiers(texte: &str) -> HashSet<String> {
         .collect()
 }
 
-/// Les modules qu'un fichier de modprobe bloque : « blacklist m » (le chargement par alias, celui qu'un programme
-/// sans droits provoque), ou « install m /bin/false » (tout chargement).
+/// Les modules qu'un fichier de modprobe bloque : « install m /bin/false » (ou /bin/true), qui remplace tout
+/// chargement. « blacklist m » seul ne compte pas : il n'écarte que les alias internes du module, et le noyau
+/// demande ces modules par leur nom (modprobe sans -b), que blacklist laisse charger.
 pub(super) fn modules_bloques(texte: &str) -> HashSet<String> {
     texte
         .lines()
         .filter_map(|l| {
             let mots: Vec<&str> = l.split('#').next()?.split_whitespace().collect();
             match mots.as_slice() {
-                ["blacklist", m] => Some(module_normal(m)),
                 ["install", m, commande] => {
                     let base = commande.rsplit('/').next().unwrap_or(commande);
                     matches!(base, "false" | "true").then(|| module_normal(m))
@@ -253,35 +253,95 @@ pub(super) fn analyser(release: &str) -> Option<VersionNoyau> {
     })
 }
 
-/// Le numéro dit-il le code ? Oui pour un noyau qui suit l'amont : Arch et ses dérivées, Fedora (« .fc43 »), un noyau
-/// compilé sans suffixe. Les autres distributions reportent leurs correctifs sous un numéro figé.
+/// Un morceau d'un suffixe de noyau d'Arch : un nombre, un mot exact, ou un mot suivi d'un nombre (« arch1 »).
+#[derive(Clone, Copy)]
+enum Morceau {
+    Nombre,
+    Mot(&'static str),
+    MotNombre(&'static str),
+}
+
+/// Les suffixes des noyaux d'Arch (PKGBUILD : la balise amont « -arch1 », puis « -<pkgrel> » et le nom du paquet
+/// sans « linux ») : linux, linux-lts, linux-zen, linux-hardened, linux-rt, linux-rt-lts, linux-mainline. Tout
+/// autre noyau sous une distribution de la famille d'Arch (un noyau maison, celui d'un dérivé, un conteneur sur un
+/// autre noyau) n'est pas cru sur son numéro.
+const SUFFIXES_ARCH: &[&[Morceau]] = {
+    use Morceau::{Mot, MotNombre, Nombre};
+    &[
+        &[MotNombre("arch"), Nombre],
+        &[Nombre, Mot("lts")],
+        &[MotNombre("zen"), Nombre, Mot("zen")],
+        &[MotNombre("hardened"), Nombre, Mot("hardened")],
+        &[MotNombre("rt"), MotNombre("arch"), Nombre, Mot("rt")],
+        &[MotNombre("rt"), MotNombre("arch"), Nombre, Mot("rt"), Mot("lts")],
+        &[Nombre, Mot("mainline")],
+    ]
+};
+
+fn nombre(t: &str) -> bool {
+    !t.is_empty() && t.bytes().all(|o| o.is_ascii_digit())
+}
+
+fn suffixe_arch(suffixe: &str) -> bool {
+    let Some(reste) = suffixe.strip_prefix('-') else {
+        return false;
+    };
+    let parts: Vec<&str> = reste.split('-').collect();
+    SUFFIXES_ARCH.iter().any(|motif| {
+        motif.len() == parts.len()
+            && motif.iter().zip(&parts).all(|(m, t)| match m {
+                Morceau::Nombre => nombre(t),
+                Morceau::Mot(w) => t == w,
+                Morceau::MotNombre(w) => t.strip_prefix(w).is_some_and(nombre),
+            })
+    })
+}
+
+/// Le numéro dit-il le code ? Oui pour un noyau qui suit l'amont : un noyau d'Arch connu à son suffixe (sous une
+/// distribution de la famille d'Arch), Fedora (« .fc43 »), un noyau compilé sans suffixe. Les autres reportent
+/// leurs correctifs sous un numéro figé, ou ne sont pas connus.
 pub(super) fn numero_fiable(v: &VersionNoyau, arch: bool) -> bool {
     let fedora = v.suffixe.match_indices(".fc").any(|(i, _)| {
         v.suffixe
             .get(i.saturating_add(3)..)
             .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()))
     });
-    arch || fedora || v.suffixe.is_empty()
+    // « -rcN » vient de l'amont ; ce qui le suit dit la distribution.
+    let apres_rc = match v.suffixe.strip_prefix("-rc") {
+        Some(r) => r.trim_start_matches(|c: char| c.is_ascii_digit()),
+        None => v.suffixe.as_str(),
+    };
+    (arch && suffixe_arch(apres_rc)) || fedora || apres_rc.is_empty()
 }
 
 /// Ce que la table dit de ce noyau pour une faille.
 pub(super) fn verdict(f: &FailleNoyau, v: &VersionNoyau, fiable: bool) -> Verdict {
-    let brut = match v.rc {
-        Some(n) => {
-            let branche: String = v.amont.split('.').take(2).collect::<Vec<_>>().join(".");
-            match f.rc.iter().find(|(b, _)| *b == branche) {
-                Some((_, dernier)) if n <= *dernier => Verdict::Touchee,
-                Some(_) => Verdict::Corrigee,
-                None => juger(&format!("{branche}.0"), f.plages, f.doutes),
-            }
+    let branche: String = v.amont.split('.').take(2).collect::<Vec<_>>().join(".");
+    let lue = match v.rc {
+        // Un -rc d'une version stable (« 6.12.90-rc1 ») : la table ne nomme que les -rc d'une branche neuve.
+        Some(_)
+            if v.amont
+                .split('.')
+                .nth(2)
+                .is_some_and(|z| !z.trim_start_matches('0').is_empty()) =>
+        {
+            return Verdict::Douteuse;
         }
-        None => juger(&v.amont, f.plages, f.doutes),
+        Some(_) => format!("{branche}.0"),
+        None => v.amont.clone(),
+    };
+    let brut = match (v.rc, f.rc.iter().find(|(b, _)| *b == branche)) {
+        (Some(n), Some((_, dernier))) if n <= *dernier => Verdict::Touchee,
+        (Some(_), Some(_)) => Verdict::Corrigee,
+        _ => juger(&lue, f.plages, f.doutes),
     };
     match brut {
         // Une distribution qui reporte ses correctifs garde un numéro ancien : touché ou antérieur selon la table,
-        // le code peut être corrigé ou le code en cause reporté. Un numéro plus récent que la correction, lui, dit
-        // vrai : une distribution n'avance jamais son numéro au-delà de son code.
+        // le code peut être corrigé ou le code en cause reporté. Entre deux plages aussi, le code en cause a pu être
+        // reporté. Seul un numéro plus récent que toutes les plages dit vrai : une distribution n'avance jamais
+        // son numéro au-delà de son code.
         Verdict::Touchee | Verdict::Anterieure if !fiable => Verdict::Douteuse,
+        Verdict::Corrigee if !fiable && !au_dela_des_plages(&lue, f.plages) => Verdict::Douteuse,
         autre => autre,
     }
 }
@@ -469,8 +529,8 @@ fn juger_touchee(f: &FailleNoyau, l: &Lecture, release: &str) -> Constat {
         CAT,
         Niveau::Eleve,
         trf!(
-            "{tete} Le module {liste} n'est pas chargé et rien ne s'en sert : Vanguard peut le bloquer, après votre accord, en attendant le noyau corrigé.{effet}",
-            "{tete} Module {liste} is not loaded and nothing uses it: Vanguard can block it, with your consent, until the fixed kernel is installed.{effet}"
+            "{tete} Le module {liste} n'est pas chargé, sans usage que Vanguard connaisse ici : Vanguard peut le bloquer, après votre accord, en attendant le noyau corrigé.{effet}",
+            "{tete} Module {liste} is not loaded, with no use Vanguard knows of here: Vanguard can block it, with your consent, until the fixed kernel is installed.{effet}"
         ),
     )
     // Sans le hasard d'une note, la correction reste à la main : le fichier dit, sans rien lancer.
@@ -529,15 +589,27 @@ pub(super) fn failles_du_noyau(l: &Lecture) -> Vec<Constat> {
     }
     if !douteuses.is_empty() {
         let liste = douteuses.join(", ");
-        let raison = if fiable {
-            tr!(
-                "la source ne nomme aucune correction pour cette branche",
-                "the source names no fix for this branch"
+        let (raison, suite) = if fiable {
+            (
+                tr!(
+                    "la source ne nomme aucune correction pour cette branche",
+                    "the source names no fix for this branch"
+                ),
+                tr!(
+                    "Passer à une branche du noyau encore entretenue tranche la question.",
+                    "Moving to a kernel branch that is still maintained settles the question."
+                ),
             )
         } else {
-            tr!(
-                "noyau de distribution : ses correctifs reportés ne changent pas son numéro",
-                "distribution kernel: its backported fixes do not change its number"
+            (
+                tr!(
+                    "noyau de distribution, ou inconnu : ses correctifs reportés ne changent pas son numéro",
+                    "distribution or unknown kernel: its backported fixes do not change its number"
+                ),
+                tr!(
+                    "Seuls les avis de sécurité de qui fournit ce noyau tranchent.",
+                    "Only the security notices of whoever ships this kernel settle it."
+                ),
             )
         };
         constats.push(
@@ -545,11 +617,14 @@ pub(super) fn failles_du_noyau(l: &Lecture) -> Vec<Constat> {
                 CAT,
                 Raison::AuditCoupe(raison.to_string()),
                 trf!(
-                    "Failles exploitées du noyau {release} non vérifiées ({raison}) : {liste}. Les mises à jour de la distribution les corrigent.",
-                    "Exploited flaws of kernel {release} not checked ({raison}): {liste}. The distribution's updates fix them."
+                    "Failles exploitées du noyau {release} non vérifiées ({raison}) : {liste}. {suite}",
+                    "Exploited flaws of kernel {release} not checked ({raison}): {liste}. {suite}"
                 ),
             )
-            .avec_objet(Objet::de("verification", if fiable { "source" } else { "distribution" })),
+            .avec_objet(Objet::de(
+                "verification",
+                if fiable { "source" } else { "distribution" },
+            )),
         );
     }
     if constats.is_empty() {
@@ -615,6 +690,75 @@ mod tests {
         assert!(!n("6.8.0-48-generic", false), "Ubuntu");
         assert!(!n("6.1.0-27-amd64", false), "Debian");
         assert!(!n("4.18.0-553.el8_10.x86_64", false), "Red Hat");
+        // Sous une distribution de la famille d'Arch, seuls les noyaux d'Arch connus à leur suffixe.
+        for r in [
+            "7.3.6-arch1-1",
+            "6.18.65-1-lts",
+            "7.3.6-zen1-1-zen",
+            "7.3.6-hardened1-1-hardened",
+            "7.2.15-rt3-arch1-1-rt",
+            "6.18.58-rt9-arch1-1-rt-lts",
+            "7.0.0-rc3-1-mainline",
+            "7.1-rc2",
+        ] {
+            assert!(n(r, true), "{r}");
+        }
+        for r in [
+            "6.8.0-48-generic",
+            "5.14.0-427.el9.x86_64",
+            "6.11.11-valve27-1-neptune-611",
+            "7.2.15-4-omarchy",
+            "6.12.1-arch1-1-x",
+            "6.12.1-arch-1",
+        ] {
+            assert!(!n(r, true), "{r}");
+        }
+    }
+
+    /// Un noyau de distribution entre deux plages touchées : le code en cause a pu y être reporté.
+    #[test]
+    fn trou_entre_plages_non_cru_sans_numero_fiable() {
+        let f = NOYAU.iter().find(|f| f.cve == "CVE-2026-53266").unwrap();
+        let v = analyser("5.8.0-63-generic").unwrap();
+        assert_eq!(verdict(f, &v, false), Verdict::Douteuse);
+        assert_eq!(
+            verdict(f, &v, true),
+            Verdict::Corrigee,
+            "le même numéro, cru, est hors des plages"
+        );
+        assert_eq!(
+            verdict(f, &analyser("7.3.1-1-generic").unwrap(), false),
+            Verdict::Corrigee
+        );
+    }
+
+    /// Un -rc d'une version stable n'est jamais jugé comme la branche neuve.
+    #[test]
+    fn rc_d_une_version_stable_douteux() {
+        let c = failles_du_noyau(&lecture("6.12.90-rc1"));
+        assert!(
+            !c.iter()
+                .any(|c| c.verifie && c.probleme == Some(Niveau::Eleve) && c.message.contains("CVE-2026-31431")),
+            "jamais élevée sur un -rc stable"
+        );
+        assert!(
+            c.iter().any(|c| !c.verifie && c.message.contains("CVE-2026-31431")),
+            "non vérifiée"
+        );
+        let f = NOYAU.iter().find(|f| f.cve == "CVE-2026-31431").unwrap();
+        assert_eq!(verdict(f, &analyser("6.12.90-rc1").unwrap(), true), Verdict::Douteuse);
+    }
+
+    /// La fin 5.16 de CVE-2022-0995 vient du ChangeLog de kernel.org (5.16.15), pas de la NVD (5.16.5).
+    #[test]
+    fn watch_queue_corrige_en_5_16_15() {
+        let f = NOYAU.iter().find(|f| f.cve == "CVE-2022-0995").unwrap();
+        let v = analyser("5.16.10-arch1-1").unwrap();
+        assert_eq!(verdict(f, &v, true), Verdict::Touchee);
+        assert_eq!(
+            verdict(f, &analyser("5.16.15-arch1-1").unwrap(), true),
+            Verdict::Corrigee
+        );
     }
 
     #[test]
@@ -635,6 +779,12 @@ mod tests {
         let a = du_cve(&c, "CVE-2026-31431").expect("Copy Fail");
         let corr = a.correctif.as_ref().expect("correction proposée");
         assert!(corr.automatique);
+        // Vanguard ne connaît qu'une liste d'usages : il ne dit jamais que rien ne se sert du module.
+        assert!(
+            !a.message.contains("rien ne s'en sert") && !a.message.contains("nothing uses it"),
+            "{}",
+            a.message
+        );
         assert!(a.message.contains("après votre accord") || a.message.contains("with your consent"));
         assert!(
             matches!(corr.defaire, crate::machine::Defaire::Gestes(_)),
@@ -718,9 +868,15 @@ mod tests {
     #[test]
     fn modules_bloques_attenuee() {
         let mut l = lecture("6.12.80-1-lts");
-        l.bloques = ["algif_aead".to_string()].into();
+        l.bloques = modules_bloques("install algif_aead /bin/false\n");
         let a = du_cve(&failles_du_noyau(&l), "CVE-2026-31431").unwrap().clone();
         assert_eq!(a.probleme, Some(Niveau::Info));
+        // « blacklist » seul : la faille reste élevée, le blocage reste proposé.
+        let mut l = lecture("6.12.80-1-lts");
+        l.bloques = modules_bloques("blacklist algif_aead\n");
+        let a = du_cve(&failles_du_noyau(&l), "CVE-2026-31431").unwrap().clone();
+        assert_eq!(a.probleme, Some(Niveau::Eleve), "{}", a.message);
+        assert!(a.correctif.as_ref().is_some_and(|x| x.automatique));
         let mut l = lecture("6.12.80-1-lts");
         l.presents = Some(HashSet::new());
         let a = du_cve(&failles_du_noyau(&l), "CVE-2026-31431").unwrap().clone();
@@ -765,6 +921,9 @@ mod tests {
         let nv: Vec<_> = c.iter().filter(|c| !c.verifie).collect();
         assert_eq!(nv.len(), 1);
         assert!(nv[0].message.contains("CVE-2026-46300"));
+        // Rien ne dit que la distribution corrige une branche que l'amont n'entretient plus.
+        let m = &nv[0].message;
+        assert!(!m.contains("corrigent") && !m.contains("fix them"), "{m}");
     }
 
     #[test]
@@ -802,18 +961,20 @@ mod tests {
             modules_des_fichiers(dep),
             ["algif_aead".to_string(), "tls".to_string()].into()
         );
-        let conf = "# blacklist tls\nblacklist algif-aead\ninstall esp4 /bin/false\ninstall esp6 /sbin/modprobe --ignore-install esp6\ninstall tls /usr/bin/true # fin\nblacklist\n";
+        let conf = "# install tls /bin/false\ninstall algif-aead /bin/false\ninstall esp4 /bin/false\ninstall esp6 /sbin/modprobe --ignore-install esp6\ninstall tls /usr/bin/true # fin\ninstall\n";
         assert_eq!(
             modules_bloques(conf),
             ["algif_aead".to_string(), "esp4".to_string(), "tls".to_string()].into()
         );
+        // « blacklist » seul n'empêche pas un chargement par le nom, celui que le noyau demande.
+        assert!(modules_bloques("blacklist algif_aead\nblacklist ebt_snat\n").is_empty());
     }
 
     #[test]
     fn modprobe_lu_dans_les_dossiers() {
         let d = crate::essais::Jetable::nouveau("modprobe-failles");
-        std::fs::write(d.join("a.conf"), "blacklist ebt_snat\n").unwrap();
-        std::fs::write(d.join("b.txt"), "blacklist tls\n").unwrap();
+        std::fs::write(d.join("a.conf"), "install ebt_snat /bin/false\n").unwrap();
+        std::fs::write(d.join("b.txt"), "install tls /bin/false\n").unwrap();
         let bloques = lire_modprobe(&[&d, Path::new("/introuvable-vanguard")]);
         assert_eq!(bloques, ["ebt_snat".to_string()].into(), "seuls les .conf comptent");
     }

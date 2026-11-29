@@ -251,13 +251,15 @@ pub(super) static NOYAU: &[FailleNoyau] = &[
         plages: &[
             avant("5.8", "5.10.106"),
             avant("5.11", "5.15.29"),
-            avant("5.16", "5.16.5"),
+            avant("5.16", "5.16.15"),
         ],
         rc: &[("5.17", 7)],
         doutes: &[],
         modules: &[],
         bloquable: false,
-        source: "NVD CVE-2022-0995",
+        // La NVD dit 5.16.5 : le correctif (« watch_queue: Fix filter limit check ») est dans le ChangeLog-5.16.15 de
+        // kernel.org, absent des ChangeLog 5.16.5 à 5.16.14.
+        source: "NVD CVE-2022-0995 ; kernel.org ChangeLog-5.16.15",
     },
 ];
 
@@ -383,6 +385,16 @@ pub(super) fn comparer(a: &str, b: &str) -> Ordering {
 /// La branche « x.y » d'une version.
 fn branche(version: &str) -> String {
     version.split('.').take(2).collect::<Vec<_>>().join(".")
+}
+
+/// La version `v` est-elle au-delà de toutes les plages touchées (plus récente que chaque fin) ? Seul ce cas se
+/// croit sur le numéro d'un noyau de distribution : un trou entre deux plages peut avoir reçu le code en cause par
+/// un report, comme les branches stables l'ont reçu.
+pub(super) fn au_dela_des_plages(v: &str, plages: &[Plage]) -> bool {
+    plages.iter().all(|p| match p.fin {
+        Fin::Avant(f) => comparer(v, f) != Ordering::Less,
+        Fin::JusquA(f) => comparer(v, f) == Ordering::Greater,
+    })
 }
 
 /// Ce que la table dit d'une version.
