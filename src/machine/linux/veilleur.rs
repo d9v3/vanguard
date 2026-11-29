@@ -6572,10 +6572,18 @@ mod tests {
         let prog = d.join("vanguard");
         std::fs::copy("/bin/sh", &prog).unwrap();
         // « ; : » : le shell ne remplace pas son image par sleep.
-        let mut enfant = std::process::Command::new(&prog)
-            .args(["-c", "sleep 30; :", "veilleur", "--servir"])
-            .spawn()
-            .unwrap();
+        let mut commande = std::process::Command::new(&prog);
+        commande.args(["-c", "sleep 30; :", "veilleur", "--servir"]);
+        // ETXTBSY : un autre essai lançait un programme pendant la copie (son fork tenait encore le fichier ouvert).
+        let mut enfant = (0..50)
+            .find_map(|_| match commande.spawn() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    None
+                }
+                r => Some(r.unwrap()),
+            })
+            .expect("copie toujours occupée");
         let etat = Etat {
             pid: enfant.id(),
             battement: maintenant(),
