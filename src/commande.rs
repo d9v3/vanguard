@@ -111,15 +111,11 @@ fn lancer_entree(commande: &mut Command, entree: Option<Vec<u8>>, secondes: u64)
 pub(crate) fn dossier_systeme() -> &'static std::path::Path {
     use std::os::windows::ffi::OsStringExt;
     static DOSSIER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetSystemDirectoryW(tampon: *mut u16, taille: u32) -> u32;
-    }
     DOSSIER.get_or_init(|| {
         let mut tampon = [0u16; 1024];
-        // SAFETY: la taille passée est celle du tampon (1024 < u32::MAX) ; Windows y écrit au plus autant de
+        // SAFETY: le crate passe la taille du tampon (1024 < u32::MAX) ; Windows y écrit au plus autant de
         // caractères et rend leur nombre, ou la taille qu'il faudrait (plus grande que le tampon), ou 0.
-        let n = unsafe { GetSystemDirectoryW(tampon.as_mut_ptr(), 1024) } as usize;
+        let n = unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut tampon)) } as usize;
         match tampon.get(..n) {
             Some(nom) if n > 0 => std::path::PathBuf::from(std::ffi::OsString::from_wide(nom)),
             // Jamais vu : un chemin écrit plutôt qu'un nom nu, que Windows chercherait d'abord à côté de Vanguard.

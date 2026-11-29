@@ -44,11 +44,6 @@ unsafe extern "system" {
     fn ConvertSidToStringSidW(sid: *mut c_void, texte: *mut *mut u16) -> i32;
 }
 
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn AllowSetForegroundWindow(pid: u32) -> i32;
-}
-
 /// ERROR_PIPE_BUSY : le tube existe, son unique instance est occupée par un autre client.
 pub(crate) const TUBE_OCCUPE: i32 = 231;
 /// ERROR_ACCESS_DENIED à l'ouverture : le tube existe, mais sa liste d'accès n'est pas pour ce compte (un autre
@@ -94,10 +89,9 @@ pub(crate) fn session_de(pid: u32) -> Option<u32> {
 
 /// Permet au processus `pid` de passer au premier plan (effet seulement si ce programme-ci en a le droit).
 pub(crate) fn permettre_premier_plan(pid: u32) {
+    // Un refus ne change rien : la fenêtre s'ouvre seulement derrière.
     // SAFETY: AllowSetForegroundWindow ne prend qu'un numéro et ne touche aucune mémoire à nous.
-    unsafe {
-        AllowSetForegroundWindow(pid);
-    }
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid) };
 }
 
 /// Le bout client du tube.

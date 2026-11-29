@@ -1348,20 +1348,13 @@ pub(super) fn bureau_distance() -> Constat {
     }
 }
 
-// FFI de user32 : GetSystemMetrics.
-#[allow(unsafe_code)]
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn GetSystemMetrics(index: i32) -> i32;
-}
-
 /// Cette session Windows est-elle affichée à travers le Bureau à distance, en ce moment ?
 /// On interroge Windows directement : la variable SESSIONNAME est figée à l'ouverture de session et
 /// reste « Console » quand le Bureau à distance reprend une session ouverte sur l'écran (vu en test réel).
 // FFI de user32 : GetSystemMetrics.
 #[allow(unsafe_code)]
 pub fn session_a_distance() -> bool {
-    const SM_REMOTESESSION: i32 = 0x1000;
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
     // SAFETY: GetSystemMetrics n'a ni pointeur ni effet de bord.
     let distante = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
     // SESSIONNAME vient de l'environnement, que le compte peut poser (HKCU\Environment) : il ne fait qu'ajouter des
