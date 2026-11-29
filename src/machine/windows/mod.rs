@@ -57,6 +57,7 @@ pub(crate) mod peripheriques;
 pub(crate) mod persistance;
 mod pilotes;
 pub(crate) mod planificateur;
+pub(crate) mod poignees;
 mod portes;
 pub(crate) mod processus;
 mod protege;

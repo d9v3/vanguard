@@ -4,41 +4,29 @@
 // FFI d'advapi32 : le gestionnaire de services (OpenSCManagerW, QueryServiceConfigW…).
 #![allow(unsafe_code)]
 
-use std::ffi::c_void;
+use windows::Win32::System::Services::{
+    OpenSCManagerW, OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfigW, QueryServiceStatus, SC_HANDLE,
+    SERVICE_STATUS,
+};
+use windows::core::PCWSTR;
 
-#[repr(C)]
-#[derive(Default)]
-struct EtatDuService {
-    sorte: u32,
-    etat: u32,
-    acceptes: u32,
-    code: u32,
-    code_du_service: u32,
-    etape: u32,
-    attente: u32,
+use super::poignees::{Service as Poignee, code_win32};
+
+/// Le gestionnaire de services de cette machine (base active), avec ces seuls droits ; `None` s'il refuse.
+fn gestionnaire(droits: u32) -> Option<Poignee> {
+    // SAFETY: deux noms nuls (cette machine, la base active) : rien d'autre n'est lu.
+    let g = unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), droits) }.ok()?;
+    // SAFETY: la poignée vient d'OpenSCManagerW ; seul son propriétaire la fermera.
+    unsafe { Poignee::de(g) }
 }
 
-/// La forme de QUERY_SERVICE_CONFIGW ; les textes sont rangés dans le même tampon, après elle.
-#[repr(C)]
-struct ConfigDuService {
-    sorte: u32,
-    demarrage: u32,
-    erreurs: u32,
-    programme: *const u16,
-    groupe: *const u16,
-    etiquette: u32,
-    dependances: *const u16,
-    compte: *const u16,
-    nom_affiche: *const u16,
-}
-
-#[link(name = "advapi32")]
-unsafe extern "system" {
-    fn OpenSCManagerW(machine: *const u16, base: *const u16, acces: u32) -> *mut c_void;
-    fn OpenServiceW(gestionnaire: *mut c_void, nom: *const u16, acces: u32) -> *mut c_void;
-    fn QueryServiceStatus(service: *mut c_void, etat: *mut EtatDuService) -> i32;
-    fn QueryServiceConfigW(service: *mut c_void, config: *mut c_void, taille: u32, besoin: *mut u32) -> i32;
-    fn CloseServiceHandle(objet: *mut c_void) -> i32;
+/// Le service, ouvert avec ces seuls droits ; l'erreur porte le code Win32 du refus.
+fn ouvrir(g: &Poignee, large: &[u16], droits: u32) -> Result<Poignee, i32> {
+    // SAFETY: la poignée du gestionnaire est valide pendant l'appel ; le nom est terminé par un zéro et vit pendant
+    // l'appel.
+    let s = unsafe { OpenServiceW(g.sc(), PCWSTR(large.as_ptr()), droits) }.map_err(|e| code_win32(&e))?;
+    // SAFETY: la poignée vient d'OpenServiceW ; seul son propriétaire la fermera.
+    unsafe { Poignee::de(s) }.ok_or(0)
 }
 
 /// Ce qu'un service répond.
@@ -56,24 +44,17 @@ pub(crate) fn etat(nom: &str) -> Option<Service> {
     const LIRE_L_ETAT: u32 = 0x4;
     const INTROUVABLE: i32 = 1060;
     let large: Vec<u16> = nom.encode_utf16().chain([0]).collect();
-    // SAFETY: le nom est terminé par un zéro et vit pendant l'appel ; chaque poignée obtenue (nulle : refus, vérifié)
-    // est fermée une seule fois ; la structure a la forme de SERVICE_STATUS (sept u32).
-    unsafe {
-        let gestionnaire = OpenSCManagerW(std::ptr::null(), std::ptr::null(), CONNEXION);
-        if gestionnaire.is_null() {
-            return None;
+    // Le service est fermé avant le gestionnaire, comme avant : `s` tombe à la fin de son bras.
+    let g = gestionnaire(CONNEXION)?;
+    match ouvrir(&g, &large, LIRE_L_ETAT) {
+        Err(code) => (code == INTROUVABLE).then_some(Service::Absent),
+        Ok(s) => {
+            let mut e = SERVICE_STATUS::default();
+            // SAFETY: la poignée a le droit SERVICE_QUERY_STATUS ; `e` est un SERVICE_STATUS à nous, vivant pendant
+            // l'appel.
+            let lu = unsafe { QueryServiceStatus(s.sc(), &raw mut e) }.is_ok();
+            lu.then(|| Service::Etat(mot(e.dwCurrentState.0)))
         }
-        let service = OpenServiceW(gestionnaire, large.as_ptr(), LIRE_L_ETAT);
-        let reponse = if service.is_null() {
-            (std::io::Error::last_os_error().raw_os_error() == Some(INTROUVABLE)).then_some(Service::Absent)
-        } else {
-            let mut e = EtatDuService::default();
-            let lu = QueryServiceStatus(service, &raw mut e) != 0;
-            CloseServiceHandle(service);
-            lu.then(|| Service::Etat(mot(e.etat)))
-        };
-        CloseServiceHandle(gestionnaire);
-        reponse
     }
 }
 
@@ -119,63 +100,42 @@ fn config(nom: &str) -> Option<Config> {
     const CONNEXION: u32 = 0x1;
     const LIRE_LA_CONFIG: u32 = 0x1;
     let large: Vec<u16> = nom.encode_utf16().chain([0]).collect();
-    // SAFETY: le nom est terminé par un zéro et vit pendant l'appel ; chaque poignée obtenue (nulle : refus, vérifié)
-    // est fermée une seule fois, après la lecture.
-    unsafe {
-        let gestionnaire = OpenSCManagerW(std::ptr::null(), std::ptr::null(), CONNEXION);
-        if gestionnaire.is_null() {
-            return None;
-        }
-        let service = OpenServiceW(gestionnaire, large.as_ptr(), LIRE_LA_CONFIG);
-        let config = if service.is_null() {
-            None
-        } else {
-            let config = lire_config(service);
-            CloseServiceHandle(service);
-            config
-        };
-        CloseServiceHandle(gestionnaire);
-        config
-    }
+    let g = gestionnaire(CONNEXION)?;
+    let s = ouvrir(&g, &large, LIRE_LA_CONFIG).ok()?;
+    // SAFETY: la poignée vient d'être ouverte avec SERVICE_QUERY_CONFIG et vit jusqu'à la fin de la fonction.
+    unsafe { lire_config(s.sc()) }
 }
 
 /// QueryServiceConfigW sur une poignée ouverte avec SERVICE_QUERY_CONFIG.
 ///
 /// # Safety
 /// `service` doit être une poignée de service valide, ouverte avec ce droit.
-unsafe fn lire_config(service: *mut c_void) -> Option<Config> {
+unsafe fn lire_config(service: SC_HANDLE) -> Option<Config> {
     // La documentation borne le tampon à 8 Ko ; au-delà, la réponse n'est pas crue.
     const TAMPON_MAX: usize = 64 * 1024;
     let mut besoin = 0u32;
     // SAFETY: premier appel sans tampon (taille 0), qui ne rend que la taille nécessaire dans `besoin`.
-    unsafe { QueryServiceConfigW(service, std::ptr::null_mut(), 0, &raw mut besoin) };
+    let _ = unsafe { QueryServiceConfigW(service, None, 0, &raw mut besoin) };
     let besoin = usize::try_from(besoin).ok()?;
-    if besoin < size_of::<ConfigDuService>() || besoin > TAMPON_MAX {
+    if besoin < size_of::<QUERY_SERVICE_CONFIGW>() || besoin > TAMPON_MAX {
         return None;
     }
     // Des u64 : le tampon est aligné pour la structure et ses pointeurs.
     let mut tampon = vec![0u64; besoin.div_ceil(8)];
     let octets = tampon.len() * 8;
     let mut rendu = 0u32;
+    let taille = u32::try_from(octets).ok()?;
     // SAFETY: le tampon fait `octets` octets, la taille annoncée, et vit pendant l'appel.
-    if unsafe {
-        QueryServiceConfigW(
-            service,
-            tampon.as_mut_ptr().cast(),
-            u32::try_from(octets).ok()?,
-            &raw mut rendu,
-        )
-    } == 0
-    {
+    if unsafe { QueryServiceConfigW(service, Some(tampon.as_mut_ptr().cast()), taille, &raw mut rendu) }.is_err() {
         return None;
     }
     let debut = tampon.as_ptr().addr();
     let fin = debut + octets;
     // SAFETY: l'appel a réussi, le tampon (aligné sur 8, vérifié plus grand que la structure) commence par elle.
-    let c = unsafe { &*tampon.as_ptr().cast::<ConfigDuService>() };
+    let c = unsafe { &*tampon.as_ptr().cast::<QUERY_SERVICE_CONFIGW>() };
     // Un texte de la réponse : son pointeur doit tomber dans le tampon, aligné, et la lecture s'arrête au premier
     // zéro ou à la fin du tampon, jamais au-delà.
-    let texte = |p: *const u16| -> String {
+    let texte = |p: *mut u16| -> String {
         let a = p.addr();
         if p.is_null() || a < debut || a >= fin || !a.is_multiple_of(2) {
             return String::new();
@@ -186,10 +146,10 @@ unsafe fn lire_config(service: *mut c_void) -> Option<Config> {
         String::from_utf16_lossy(mots.split(|&m| m == 0).next().unwrap_or(mots))
     };
     Some(Config {
-        sorte: c.sorte,
-        demarrage: c.demarrage,
-        programme: texte(c.programme),
-        compte: texte(c.compte),
+        sorte: c.dwServiceType.0,
+        demarrage: c.dwStartType.0,
+        programme: texte(c.lpBinaryPathName.0),
+        compte: texte(c.lpServiceStartName.0),
     })
 }
 

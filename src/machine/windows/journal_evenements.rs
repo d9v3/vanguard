@@ -5,36 +5,22 @@
 //!
 //! Au mieux : un journal qui refuse n'empêche ni ne défait le geste, déjà relu et noté (`choix_avant`).
 
-// FFI de Windows (advapi32) : RegisterEventSourceW, ReportEventW, DeregisterEventSource.
+// FFI de Windows (advapi32, par le crate `windows`) : RegisterEventSourceW, ReportEventW ; DeregisterEventSource
+// par le propriétaire `poignees::SourceJournal`.
 #![allow(unsafe_code)]
 
-use std::ffi::c_void;
-
+use windows::Win32::System::EventLog::{EVENTLOG_WARNING_TYPE, RegisterEventSourceW, ReportEventW};
+use windows::core::PCWSTR;
 use winreg::RegKey;
 use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, KEY_WOW64_64KEY};
 
-#[link(name = "advapi32")]
-unsafe extern "system" {
-    fn RegisterEventSourceW(serveur: *const u16, source: *const u16) -> *mut c_void;
-    fn ReportEventW(
-        journal: *mut c_void,
-        genre: u16,
-        categorie: u16,
-        evenement: u32,
-        sid: *mut c_void,
-        nombre: u16,
-        taille: u32,
-        textes: *const *const u16,
-        donnees: *const c_void,
-    ) -> i32;
-    fn DeregisterEventSource(journal: *mut c_void) -> i32;
-}
+use super::poignees::SourceJournal;
 
 /// La source, sous Application.
 const SOURCE: &str = "Vanguard";
 const CLE_SOURCE: &str = r"SYSTEM\CurrentControlSet\Services\EventLog\Application\Vanguard";
-/// EVENTLOG_WARNING_TYPE : une baisse de protection voulue, à voir, sans être une erreur.
-const AVERTISSEMENT: u16 = 2;
+/// Une baisse de protection voulue, à voir, sans être une erreur.
+const AVERTISSEMENT: windows::Win32::System::EventLog::REPORT_EVENT_TYPE = EVENTLOG_WARNING_TYPE;
 /// L'identifiant de l'entrée : EventCreate.exe porte les messages 1 à 1000 au texte « %1 », si bien que
 /// l'Observateur d'événements montre le texte tel quel, sans fichier de messages propre à Vanguard.
 const EVENEMENT: u32 = 1;
@@ -76,29 +62,30 @@ pub(crate) fn avertir(texte: &str) -> bool {
     inscrire();
     let texte: String = texte.chars().filter(|c| !c.is_control()).take(TEXTE_MAX).collect();
     let (source, texte) = (large(SOURCE), large(&texte));
-    let textes = [texte.as_ptr()];
+    let textes = [PCWSTR(texte.as_ptr())];
     // SAFETY: `source` est une chaîne large terminée par un zéro, vivante pendant l'appel ; un serveur nul désigne cet
     // ordinateur.
-    let journal = unsafe { RegisterEventSourceW(std::ptr::null(), source.as_ptr()) };
-    if journal.is_null() {
+    let Ok(brute) = (unsafe { RegisterEventSourceW(PCWSTR::null(), PCWSTR(source.as_ptr())) }) else {
         return false;
-    }
-    // SAFETY: `journal` vient de RegisterEventSourceW et n'est pas nul ; `textes` tient un pointeur vers `texte`,
-    // chaîne large terminée par un zéro, tous deux vivants pendant l'appel ; aucun SID ni donnée brute.
-    let ecrit = unsafe {
+    };
+    // SAFETY: la source vient de RegisterEventSourceW ; seul son propriétaire la rendra.
+    let Some(journal) = (unsafe { SourceJournal::de(brute) }) else {
+        return false;
+    };
+    // SAFETY: la source est ouverte ; `textes` tient un pointeur vers `texte`, chaîne large terminée par un zéro,
+    // tous deux vivants pendant l'appel ; aucun SID ni donnée brute. La source est rendue juste après, à la chute de
+    // son propriétaire.
+    unsafe {
         ReportEventW(
-            journal,
+            journal.handle(),
             AVERTISSEMENT,
             0,
             EVENEMENT,
-            std::ptr::null_mut(),
-            1,
+            None,
             0,
-            textes.as_ptr(),
-            std::ptr::null(),
+            Some(&textes),
+            None,
         )
-    } != 0;
-    // SAFETY: `journal` vient de RegisterEventSourceW, fermé une seule fois, ici.
-    unsafe { DeregisterEventSource(journal) };
-    ecrit
+    }
+    .is_ok()
 }

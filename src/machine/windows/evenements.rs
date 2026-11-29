@@ -157,62 +157,51 @@ pub(crate) fn date_locale(systeme: &str) -> Option<String> {
     Some(utc.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
 }
 
+// EvtQuery et EvtNext restent déclarés ici, à la main : leur refus se relit par GetLastError après le retour
+// (`traces::windows`, « le code d'EvtQuery, lu aussitôt »), et le crate `windows` appelle GetErrorInfo entre l'échec
+// et ce retour, ce qui pourrait changer ce code. EvtRender (sans code relu) et EvtClose (le propriétaire `Evt`)
+// viennent du crate (règle FFI-AUTOMATE du guide de l'ANSSI).
 #[link(name = "wevtapi")]
 unsafe extern "system" {
-    fn EvtQuery(session: *mut c_void, chemin: *const u16, requete: *const u16, drapeaux: u32) -> *mut c_void;
+    /// winevt.h : EVT_HANDLE EvtQuery(EVT_HANDLE Session, LPCWSTR Path, LPCWSTR Query, DWORD Flags).
+    fn EvtQuery(session: isize, chemin: *const u16, requete: *const u16, drapeaux: u32) -> isize;
+    /// winevt.h : BOOL EvtNext(EVT_HANDLE ResultSet, DWORD EventsSize, PEVT_HANDLE Events, DWORD Timeout, DWORD
+    /// Flags, PDWORD Returned).
     fn EvtNext(
-        resultats: *mut c_void,
+        resultats: isize,
         taille: u32,
-        evenements: *mut *mut c_void,
+        evenements: *mut isize,
         delai: u32,
         drapeaux: u32,
         rendus: *mut u32,
     ) -> i32;
-    fn EvtRender(
-        contexte: *mut c_void,
-        fragment: *mut c_void,
-        drapeaux: u32,
-        taille: u32,
-        tampon: *mut c_void,
-        utilise: *mut u32,
-        proprietes: *mut u32,
-    ) -> i32;
-    fn EvtClose(objet: *mut c_void) -> i32;
 }
 
-use std::ffi::c_void;
+use windows::Win32::System::EventLog::{EVT_HANDLE, EvtRender};
+
+use super::poignees::Evt;
 
 /// Le XML d'un événement ; `None` s'il ne se rend pas.
-fn rendre(evenement: *mut c_void) -> Option<String> {
+fn rendre(evenement: EVT_HANDLE) -> Option<String> {
     const XML: u32 = 1;
     let mut utilise = 0u32;
     let mut proprietes = 0u32;
     // SAFETY: un premier appel sans tampon donne la taille en octets (refus attendu) ; le second écrit au plus
     // `taille` octets dans `tampon`, qui les a, alignés pour des caractères UTF-16.
     unsafe {
-        EvtRender(
-            std::ptr::null_mut(),
-            evenement,
-            XML,
-            0,
-            std::ptr::null_mut(),
-            &raw mut utilise,
-            &raw mut proprietes,
-        );
+        let _ = EvtRender(None, evenement, XML, 0, None, &raw mut utilise, &raw mut proprietes);
         let mut tampon = vec![0u16; usize::try_from(utilise.div_ceil(2)).ok()?];
         let taille = u32::try_from(tampon.len() * 2).ok()?;
-        if EvtRender(
-            std::ptr::null_mut(),
+        EvtRender(
+            None,
             evenement,
             XML,
             taille,
-            tampon.as_mut_ptr().cast(),
+            Some(tampon.as_mut_ptr().cast()),
             &raw mut utilise,
             &raw mut proprietes,
-        ) == 0
-        {
-            return None;
-        }
+        )
+        .ok()?;
         // Jusqu'au premier zéro, ou tout le tampon s'il n'y en a pas.
         Some(String::from_utf16_lossy(
             tampon.split(|&c| c == 0).next().unwrap_or(&tampon),
@@ -341,18 +330,19 @@ pub(crate) fn lire_rendus(
     let (journal, requete) = (large(journal), large(requete));
     let mut encore = !assez;
     // SAFETY: les chaînes sont terminées par un zéro et vivent pendant l'appel ; la requête (nulle : refus, vérifié) et
-    // chaque événement rendu par EvtNext sont fermés une seule fois, ici. EvtNext écrit au plus `lot.len()` poignées.
+    // chaque événement rendu par EvtNext sont pris par un propriétaire qui les ferme une seule fois : chaque
+    // événement à la fin de son tour, la requête en dernier, comme avant. EvtNext écrit au plus `lot.len()` poignées.
     unsafe {
-        let resultats = EvtQuery(
-            std::ptr::null_mut(),
+        let brute = EvtQuery(
+            0,
             journal.as_ptr(),
             requete.as_ptr(),
             CHEMIN_DU_JOURNAL | PLUS_RECENTS_D_ABORD,
         );
-        if resultats.is_null() {
+        let Some(resultats) = Evt::de(EVT_HANDLE(brute)) else {
             return FinLecture::Refus(std::io::Error::last_os_error().raw_os_error());
-        }
-        let mut lot = [std::ptr::null_mut::<c_void>(); 64];
+        };
+        let mut lot = [0isize; 64];
         // `Complete` : lu jusqu'au bout ou jusqu'à ce que `voir` n'en veuille plus.
         let mut arret = FinLecture::Complete;
         while encore {
@@ -363,7 +353,7 @@ pub(crate) fn lire_rendus(
             }
             let mut rendus = 0u32;
             let delai = u32::try_from(reste.as_millis()).unwrap_or(u32::MAX);
-            if EvtNext(resultats, 64, lot.as_mut_ptr(), delai, 0, &raw mut rendus) == 0 {
+            if EvtNext(resultats.evt().0, 64, lot.as_mut_ptr(), delai, 0, &raw mut rendus) == 0 {
                 let code = std::io::Error::last_os_error().raw_os_error();
                 arret = match code {
                     Some(PLUS_RIEN) => FinLecture::Complete,
@@ -373,14 +363,16 @@ pub(crate) fn lire_rendus(
                 };
                 break;
             }
-            for &evenement in lot.iter().take(usize::try_from(rendus).unwrap_or(0)) {
+            for &brute in lot.iter().take(usize::try_from(rendus).unwrap_or(0)) {
+                let Some(evenement) = Evt::de(EVT_HANDLE(brute)) else {
+                    continue;
+                };
                 if encore {
-                    encore = voir(rendre(evenement).as_deref());
+                    encore = voir(rendre(evenement.evt()).as_deref());
                 }
-                EvtClose(evenement);
             }
         }
-        EvtClose(resultats);
+        drop(resultats);
         arret
     }
 }

@@ -11,7 +11,6 @@
 // QueryServiceStatusEx, EnumDependentServicesW).
 #![allow(unsafe_code)]
 
-use std::ffi::c_void;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -20,6 +19,15 @@ use crate::machine::gestes::{Acte, Action, GesteService};
 use crate::machine::vidage;
 use crate::modele::Echec;
 use crate::ui::{tr, trf};
+
+use windows::Win32::System::Services::{
+    ChangeServiceConfigW, ControlService, ENUM_SERVICE_STATE, ENUM_SERVICE_STATUSW, ENUM_SERVICE_TYPE,
+    EnumDependentServicesW, OpenSCManagerW, OpenServiceW, QueryServiceStatusEx, SC_STATUS_TYPE, SERVICE_ERROR,
+    SERVICE_START_TYPE, SERVICE_STATUS, SERVICE_STATUS_PROCESS, StartServiceW,
+};
+use windows::core::PCWSTR;
+
+use super::poignees::{Service as Poignee, code_win32};
 
 /// Le contexte des échecs, au journal.
 const CONTEXTE: &str = "services";
@@ -60,36 +68,13 @@ struct Dependant {
     etat: EtatDuService,
 }
 
-#[link(name = "advapi32")]
-unsafe extern "system" {
-    fn OpenSCManagerW(machine: *const u16, base: *const u16, acces: u32) -> *mut c_void;
-    fn OpenServiceW(gestionnaire: *mut c_void, nom: *const u16, acces: u32) -> *mut c_void;
-    fn CloseServiceHandle(objet: *mut c_void) -> i32;
-    fn ChangeServiceConfigW(
-        service: *mut c_void,
-        sorte: u32,
-        demarrage: u32,
-        erreurs: u32,
-        programme: *const u16,
-        groupe: *const u16,
-        etiquette: *mut u32,
-        dependances: *const u16,
-        compte: *const u16,
-        mot_de_passe: *const u16,
-        nom_affiche: *const u16,
-    ) -> i32;
-    fn ControlService(service: *mut c_void, ordre: u32, etat: *mut EtatDuService) -> i32;
-    fn StartServiceW(service: *mut c_void, nombre: u32, arguments: *const *const u16) -> i32;
-    fn QueryServiceStatusEx(service: *mut c_void, niveau: u32, tampon: *mut u8, taille: u32, besoin: *mut u32) -> i32;
-    fn EnumDependentServicesW(
-        service: *mut c_void,
-        etat: u32,
-        tampon: *mut Dependant,
-        taille: u32,
-        besoin: *mut u32,
-        rendus: *mut u32,
-    ) -> i32;
-}
+// Les structures d'ici gardent leurs noms français (lus partout plus bas) ; elles ont la forme de celles du crate
+// `windows`, vérifiée à la compilation (règle FFI-TCONS du guide de l'ANSSI).
+const _: () = assert!(size_of::<EtatDuService>() == size_of::<SERVICE_STATUS>());
+const _: () = assert!(align_of::<EtatDuService>() == align_of::<SERVICE_STATUS>());
+const _: () = assert!(size_of::<EtatDuProcessus>() == size_of::<SERVICE_STATUS_PROCESS>());
+const _: () = assert!(size_of::<Dependant>() == size_of::<ENUM_SERVICE_STATUSW>());
+const _: () = assert!(align_of::<Dependant>() == align_of::<ENUM_SERVICE_STATUSW>());
 
 // Les droits demandés, au plus juste pour chaque acte.
 const CONNEXION: u32 = 0x1;
@@ -105,8 +90,8 @@ const SANS_CHANGEMENT: u32 = 0xFFFF_FFFF;
 const ORDRE_D_ARRET: u32 = 1;
 /// SERVICE_ACTIVE : seuls les dépendants qui tournent sont à arrêter.
 const ACTIFS: u32 = 1;
-const NIVEAU_PROCESSUS: u32 = 0;
-const TAILLE_ETAT: u32 = 36;
+const NIVEAU_PROCESSUS: i32 = 0;
+const TAILLE_ETAT: usize = 36;
 const _: () = assert!(size_of::<EtatDuProcessus>() == 36);
 
 const ARRETE: u32 = 1;
@@ -123,32 +108,23 @@ const PLUS_DE_DONNEES: i32 = 234;
 /// Au-delà, un service ne s'est pas arrêté ou démarré : échec lisible, plutôt qu'une fenêtre figée.
 const DELAI: Duration = Duration::from_secs(30);
 
-/// Une poignée du gestionnaire de services, fermée une seule fois, à la fin de sa portée.
-struct Poignee(*mut c_void);
-
-impl Drop for Poignee {
-    fn drop(&mut self) {
-        // SAFETY: la poignée vient d'OpenSCManagerW ou d'OpenServiceW, non nulle (vérifié à sa création), et n'est
-        // fermée qu'ici, une fois.
-        unsafe { CloseServiceHandle(self.0) };
-    }
-}
-
-fn derniere_erreur() -> i32 {
-    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+/// Le code Win32 d'un refus du crate `windows`, comme GetLastError le donnait juste après l'appel.
+fn refus(r: windows::core::Result<()>) -> Result<(), i32> {
+    r.map_err(|e| code_win32(&e))
 }
 
 fn gestionnaire() -> Result<Poignee, Echec> {
-    // SAFETY: deux pointeurs nuls (cette machine, la base active) : rien d'autre n'est lu.
-    let g = unsafe { OpenSCManagerW(std::ptr::null(), std::ptr::null(), CONNEXION) };
-    if g.is_null() {
-        return Err(echoue(trf!(
+    let refuse = |code: i32| {
+        echoue(trf!(
             "le gestionnaire de services ne répond pas (code {})",
             "the service manager does not answer (code {})",
-            derniere_erreur()
-        )));
-    }
-    Ok(Poignee(g))
+            code
+        ))
+    };
+    // SAFETY: deux noms nuls (cette machine, la base active) : rien d'autre n'est lu.
+    let g = unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), CONNEXION) }.map_err(|e| refuse(code_win32(&e)))?;
+    // SAFETY: la poignée vient d'OpenSCManagerW ; seul son propriétaire la fermera.
+    unsafe { Poignee::de(g) }.ok_or_else(|| refuse(0))
 }
 
 /// Le service, ouvert avec ces seuls droits ; `Ok(None)` : il n'existe pas sur ce PC.
@@ -156,11 +132,15 @@ fn ouvrir(g: &Poignee, nom: &str, droits: u32) -> Result<Option<Poignee>, Echec>
     let large: Vec<u16> = nom.encode_utf16().chain([0]).collect();
     // SAFETY: la poignée du gestionnaire est valide pendant l'appel ; le nom est terminé par un zéro et vit pendant
     // l'appel.
-    let s = unsafe { OpenServiceW(g.0, large.as_ptr(), droits) };
-    if !s.is_null() {
-        return Ok(Some(Poignee(s)));
-    }
-    match derniere_erreur() {
+    let code = match unsafe { OpenServiceW(g.sc(), PCWSTR(large.as_ptr()), droits) } {
+        // SAFETY: la poignée vient d'OpenServiceW ; seul son propriétaire la fermera.
+        Ok(s) => match unsafe { Poignee::de(s) } {
+            Some(s) => return Ok(Some(s)),
+            None => 0,
+        },
+        Err(e) => code_win32(&e),
+    };
+    match code {
         INTROUVABLE => Ok(None),
         code => Err(echoue(trf!(
             "le service {nom} ne s'ouvre pas (code {code})",
@@ -174,12 +154,20 @@ fn etat(s: &Poignee, nom: &str) -> Result<EtatDuProcessus, Echec> {
     let mut besoin = 0u32;
     // SAFETY: `e` a la forme de SERVICE_STATUS_PROCESS (neuf u32, taille vérifiée à la compilation), vit pendant
     // l'appel, et la taille passée est la sienne ; la poignée a le droit SERVICE_QUERY_STATUS.
-    let lu = unsafe { QueryServiceStatusEx(s.0, NIVEAU_PROCESSUS, (&raw mut e).cast(), TAILLE_ETAT, &raw mut besoin) };
-    if lu == 0 {
+    let lu = unsafe {
+        let octets = std::slice::from_raw_parts_mut((&raw mut e).cast::<u8>(), TAILLE_ETAT);
+        refus(QueryServiceStatusEx(
+            s.sc(),
+            SC_STATUS_TYPE(NIVEAU_PROCESSUS),
+            Some(octets),
+            &raw mut besoin,
+        ))
+    };
+    if let Err(code) = lu {
         return Err(echoue(trf!(
             "l'état du service {nom} ne se lit pas (code {})",
             "the state of the {nom} service cannot be read (code {})",
-            derniere_erreur()
+            code
         )));
     }
     Ok(e)
@@ -239,13 +227,20 @@ fn dependants_actifs(s: &Poignee, nom: &str) -> Result<Vec<String>, Echec> {
     let mut rendus = 0u32;
     // SAFETY: premier appel sans tampon (taille 0) : seule la taille nécessaire est écrite, dans `besoin` ; la
     // poignée a le droit SERVICE_ENUMERATE_DEPENDENTS.
-    let fait =
-        unsafe { EnumDependentServicesW(s.0, ACTIFS, std::ptr::null_mut(), 0, &raw mut besoin, &raw mut rendus) };
-    if fait != 0 {
+    let fait = refus(unsafe {
+        EnumDependentServicesW(
+            s.sc(),
+            ENUM_SERVICE_STATE(ACTIFS),
+            None,
+            0,
+            &raw mut besoin,
+            &raw mut rendus,
+        )
+    });
+    let Err(code) = fait else {
         // Réussi sans tampon : aucun dépendant actif.
         return Ok(Vec::new());
-    }
-    let code = derniere_erreur();
+    };
     if code != PLUS_DE_DONNEES {
         return Err(echec(code));
     }
@@ -258,18 +253,18 @@ fn dependants_actifs(s: &Poignee, nom: &str) -> Result<Vec<String>, Echec> {
     let octets = tampon.len() * 8;
     let taille = u32::try_from(octets).map_err(|_| echec(code))?;
     // SAFETY: le tampon fait `octets` octets, la taille passée, aligné sur 8, et vit pendant l'appel.
-    let fait = unsafe {
+    let fait = refus(unsafe {
         EnumDependentServicesW(
-            s.0,
-            ACTIFS,
-            tampon.as_mut_ptr().cast(),
+            s.sc(),
+            ENUM_SERVICE_STATE(ACTIFS),
+            Some(tampon.as_mut_ptr().cast()),
             taille,
             &raw mut besoin,
             &raw mut rendus,
         )
-    };
-    if fait == 0 {
-        return Err(echec(derniere_erreur()));
+    });
+    if let Err(code) = fait {
+        return Err(echec(code));
     }
     let rendus = usize::try_from(rendus).map_err(|_| echec(0))?;
     if rendus.checked_mul(size_of::<Dependant>()).is_none_or(|t| t > octets) {
@@ -299,10 +294,10 @@ fn dependants_actifs(s: &Poignee, nom: &str) -> Result<Vec<String>, Echec> {
 fn envoyer_l_arret(s: &Poignee, nom: &str) -> Result<bool, Echec> {
     let mut e = EtatDuService::default();
     // SAFETY: la poignée a le droit SERVICE_STOP ; `e` a la forme de SERVICE_STATUS et vit pendant l'appel.
-    if unsafe { ControlService(s.0, ORDRE_D_ARRET, &raw mut e) } != 0 {
+    let Err(code) = refus(unsafe { ControlService(s.sc(), ORDRE_D_ARRET, (&raw mut e).cast()) }) else {
         return Ok(true);
-    }
-    match derniere_erreur() {
+    };
+    match code {
         PAS_ACTIF => Ok(false),
         // Déjà en train de s'arrêter : il n'y a plus qu'à attendre.
         NE_PEUT_PAS_MAINTENANT if etat(s, nom)?.etat != EN_MARCHE => Ok(true),
@@ -359,8 +354,8 @@ fn demarrer(g: &Poignee, nom: &str) -> Result<Demarrage, Echec> {
         return Ok(Demarrage::DejaEnMarche);
     }
     // SAFETY: la poignée a le droit SERVICE_START ; aucun argument (0, pointeur nul).
-    if unsafe { StartServiceW(s.0, 0, std::ptr::null()) } == 0 {
-        return match derniere_erreur() {
+    if let Err(code) = refus(unsafe { StartServiceW(s.sc(), None) }) {
+        return match code {
             DEJA_EN_MARCHE => Ok(Demarrage::DejaEnMarche),
             DESACTIVE => Err(echoue(trf!(
                 "le service {nom} est désactivé : il ne peut pas démarrer (code {DESACTIVE})",
@@ -404,26 +399,26 @@ fn regler(g: &Poignee, nom: &str, demarrage: u32) -> Result<Reglage, Echec> {
     // SAFETY: la poignée a le droit SERVICE_CHANGE_CONFIG ; SERVICE_NO_CHANGE pour la sorte et les erreurs, et des
     // pointeurs nuls pour le reste : ni programme, ni groupe, ni étiquette, ni dépendances, ni compte, ni mot de
     // passe, ni nom affiché ne changent.
-    let fait = unsafe {
+    let fait = refus(unsafe {
         ChangeServiceConfigW(
-            s.0,
-            SANS_CHANGEMENT,
-            demarrage,
-            SANS_CHANGEMENT,
-            std::ptr::null(),
-            std::ptr::null(),
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            std::ptr::null(),
-            std::ptr::null(),
-            std::ptr::null(),
+            s.sc(),
+            ENUM_SERVICE_TYPE(SANS_CHANGEMENT),
+            SERVICE_START_TYPE(demarrage),
+            SERVICE_ERROR(SANS_CHANGEMENT),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            None,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            PCWSTR::null(),
         )
-    };
-    if fait == 0 {
+    });
+    if let Err(code) = fait {
         return Err(echoue(trf!(
             "le type de démarrage du service {nom} n'a pas changé (code {})",
             "the startup type of the {nom} service did not change (code {})",
-            derniere_erreur()
+            code
         )));
     }
     Ok(Reglage::Change)
@@ -449,26 +444,26 @@ pub(super) fn changer_le_chemin(nom: &str, chemin: &str) -> Result<bool, Echec> 
     // plus haut), et vit pendant l'appel ; SERVICE_NO_CHANGE pour la sorte, le démarrage et les erreurs, et des
     // pointeurs nuls pour le reste : ni groupe, ni étiquette, ni dépendances, ni compte, ni mot de passe, ni nom
     // affiché ne changent.
-    let fait = unsafe {
+    let fait = refus(unsafe {
         ChangeServiceConfigW(
-            s.0,
-            SANS_CHANGEMENT,
-            SANS_CHANGEMENT,
-            SANS_CHANGEMENT,
-            large.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            std::ptr::null(),
-            std::ptr::null(),
-            std::ptr::null(),
+            s.sc(),
+            ENUM_SERVICE_TYPE(SANS_CHANGEMENT),
+            SERVICE_START_TYPE(SANS_CHANGEMENT),
+            SERVICE_ERROR(SANS_CHANGEMENT),
+            PCWSTR(large.as_ptr()),
+            PCWSTR::null(),
+            None,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            PCWSTR::null(),
         )
-    };
-    if fait == 0 {
+    });
+    if let Err(code) = fait {
         return Err(echoue(trf!(
             "le chemin du service {nom} n'a pas changé (code {})",
             "the path of the {nom} service did not change (code {})",
-            derniere_erreur()
+            code
         )));
     }
     Ok(true)

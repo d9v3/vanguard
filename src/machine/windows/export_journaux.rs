@@ -3,40 +3,21 @@
 //! (EvtLogFileSize) disent la taille, sans texte traduit à lire ni page de code de la console. Un fichier à part,
 //! avec ses propres déclarations : la lecture vivante des journaux (`evenements.rs`) suit son propre chemin.
 
-// FFI de wevtapi : EvtExportLog, EvtOpenLog, EvtGetLogInfo.
+// FFI de wevtapi (par le crate `windows`) : EvtExportLog, EvtOpenLog, EvtGetLogInfo.
 #![allow(unsafe_code)]
 
-use std::ffi::c_void;
 use std::path::Path;
 use std::time::Duration;
 
-#[link(name = "wevtapi")]
-unsafe extern "system" {
-    /// winevt.h : BOOL EvtExportLog(EVT_HANDLE Session, LPCWSTR Path, LPCWSTR Query, LPCWSTR TargetFilePath, DWORD).
-    fn EvtExportLog(
-        session: *mut c_void,
-        chemin: *const u16,
-        requete: *const u16,
-        fichier: *const u16,
-        drapeaux: u32,
-    ) -> i32;
-    /// winevt.h : EVT_HANDLE EvtOpenLog(EVT_HANDLE Session, LPCWSTR Path, DWORD Flags).
-    fn EvtOpenLog(session: *mut c_void, chemin: *const u16, drapeaux: u32) -> *mut c_void;
-    /// winevt.h : BOOL EvtGetLogInfo(EVT_HANDLE, EVT_LOG_PROPERTY_ID, DWORD, PEVT_VARIANT, PDWORD).
-    fn EvtGetLogInfo(journal: *mut c_void, propriete: u32, taille: u32, valeur: *mut c_void, utilise: *mut u32) -> i32;
-    /// winevt.h : BOOL EvtClose(EVT_HANDLE).
-    fn EvtClose(objet: *mut c_void) -> i32;
-}
+use windows::Win32::System::EventLog::{EVT_LOG_PROPERTY_ID, EVT_VARIANT, EvtExportLog, EvtGetLogInfo, EvtOpenLog};
+use windows::core::PCWSTR;
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn GetLastError() -> u32;
-}
+use super::poignees::{Evt, code_win32};
 
 /// EvtExportLogChannelPath et EvtOpenChannelPath : `chemin` nomme un canal (« Security »), pas un fichier.
 const CANAL: u32 = 1;
 /// EvtLogFileSize (EVT_LOG_PROPERTY_ID).
-const TAILLE_DU_FICHIER: u32 = 3;
+const TAILLE_DU_FICHIER: i32 = 3;
 /// EvtVarTypeUInt64.
 const ENTIER_64: u32 = 10;
 
@@ -48,6 +29,10 @@ struct Variante {
     _nombre: u32,
     genre: u32,
 }
+
+// La même forme qu'EVT_VARIANT du crate `windows` (règle FFI-TCONS du guide de l'ANSSI).
+const _: () = assert!(size_of::<Variante>() == size_of::<EVT_VARIANT>());
+const _: () = assert!(align_of::<Variante>() == align_of::<EVT_VARIANT>());
 
 fn large(texte: &str) -> Option<Vec<u16>> {
     (!texte.contains('\0')).then(|| texte.encode_utf16().chain(Some(0)).collect())
@@ -79,21 +64,18 @@ pub(crate) fn exporter(journal: &str, requete: &str, fichier: &Path, delai: Dura
         .name("export-journal".into())
         .spawn(move || {
             // SAFETY: session nulle (cet ordinateur) ; les trois textes sont à ce fil, terminés par un zéro et
-            // vivants pendant l'appel, synchrone ; GetLastError est lu juste après, dans le même fil.
-            let code = unsafe {
-                if EvtExportLog(
-                    std::ptr::null_mut(),
-                    canal.as_ptr(),
-                    requete.as_ptr(),
-                    cible.as_ptr(),
+            // vivants pendant l'appel, synchrone ; le code du refus est celui de GetLastError, lu par le crate juste
+            // après, dans le même fil.
+            let fait = unsafe {
+                EvtExportLog(
+                    None,
+                    PCWSTR(canal.as_ptr()),
+                    PCWSTR(requete.as_ptr()),
+                    PCWSTR(cible.as_ptr()),
                     CANAL,
-                ) != 0
-                {
-                    0
-                } else {
-                    GetLastError()
-                }
+                )
             };
+            let code = fait.err().map_or(0, |e| code_win32(&e).cast_unsigned());
             let _ = envoi.send(code);
         })
         .map_err(|_| Refus::Code(0))?;
@@ -108,25 +90,25 @@ pub(crate) fn exporter(journal: &str, requete: &str, fichier: &Path, delai: Dura
 /// accès refusé, ou une réponse d'un autre genre.
 pub(crate) fn taille(journal: &str) -> Option<u64> {
     let canal = large(journal)?;
-    // SAFETY: session nulle ; le nom est à nous, terminé par un zéro. La poignée rendue est vérifiée non nulle et
-    // fermée une fois, après la dernière lecture.
-    unsafe {
-        let poignee = EvtOpenLog(std::ptr::null_mut(), canal.as_ptr(), CANAL);
-        if poignee.is_null() {
-            return None;
-        }
-        let mut v = Variante::default();
-        let mut utilise = 0u32;
-        let lu = EvtGetLogInfo(
-            poignee,
-            TAILLE_DU_FICHIER,
+    // SAFETY: session nulle ; le nom est à nous, terminé par un zéro. La poignée rendue est prise par son
+    // propriétaire, qui la ferme une fois, après la dernière lecture.
+    let poignee = unsafe { Evt::de(EvtOpenLog(None, PCWSTR(canal.as_ptr()), CANAL).ok()?)? };
+    let mut v = Variante::default();
+    let mut utilise = 0u32;
+    // SAFETY: la poignée est ouverte ; `v` a la forme d'EVT_VARIANT (vérifiée à la compilation), la taille passée
+    // est la sienne et elle vit pendant l'appel.
+    let lu = unsafe {
+        EvtGetLogInfo(
+            poignee.evt(),
+            EVT_LOG_PROPERTY_ID(TAILLE_DU_FICHIER),
             u32::try_from(std::mem::size_of::<Variante>()).unwrap_or(0),
-            (&raw mut v).cast(),
+            Some((&raw mut v).cast()),
             &raw mut utilise,
-        ) != 0;
-        EvtClose(poignee);
-        (lu && v.genre == ENTIER_64).then_some(v.valeur)
+        )
     }
+    .is_ok();
+    drop(poignee);
+    (lu && v.genre == ENTIER_64).then_some(v.valeur)
 }
 
 #[cfg(test)]

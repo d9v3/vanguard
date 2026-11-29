@@ -1,0 +1,180 @@
+//! Les ressources que Windows confie à Vanguard (poignées, mémoire, tables, magasins…), chacune tenue par un
+//! propriétaire qui la rend à sa chute : un `?` ou un retour anticipé posé plus tard ne la perd plus, une panique
+//! non plus (règle FFI-MEM-WRAPPING du guide Rust sécurisé de l'ANSSI). Un seul module pour toutes les sortes :
+//! chaque fonction de libération n'est déclarée qu'ici.
+//!
+//! Quand le crate `windows` sait rendre la sorte (`windows::core::Free`), son `Owned` fait le travail ; sinon un
+//! `Drop` d'ici appelle la fonction de libération. Chaque constructeur est `unsafe` : prendre une valeur brute, c'est
+//! promettre qu'elle vient de la bonne fonction et que personne d'autre ne la rendra. Une valeur nulle (ou
+//! INVALID_HANDLE_VALUE pour une poignée du noyau) donne `None` : l'échec se lit à l'appelant, rien n'est rendu.
+//! `into_raw` rend la valeur sans la libérer, quand Windows en devient le propriétaire.
+
+// FFI de Windows : rendre ce que Windows a alloué pour Vanguard (CloseHandle, LocalFree, CloseServiceHandle…).
+#![allow(unsafe_code)]
+
+use std::ffi::c_void;
+
+use windows::Win32::Foundation::{HANDLE, HLOCAL};
+use windows::Win32::System::EventLog::{DeregisterEventSource, EVT_HANDLE};
+use windows::Win32::System::Services::SC_HANDLE;
+use windows::core::Owned;
+
+/// Une poignée du noyau (processus, fil, fichier, tube, instantané…), fermée par CloseHandle.
+pub(crate) struct Poignee(Owned<HANDLE>);
+
+impl Poignee {
+    /// # Safety
+    /// `brute` est une poignée du noyau ouverte pour Vanguard, que rien d'autre ne fermera.
+    pub(crate) unsafe fn de(brute: *mut c_void) -> Option<Self> {
+        let h = HANDLE(brute);
+        // SAFETY: valide et à nous (promesse de l'appelant), jamais nulle ni INVALID_HANDLE_VALUE (vérifié).
+        (!h.is_invalid()).then(|| Self(unsafe { Owned::new(h) }))
+    }
+
+    pub(crate) fn brute(&self) -> *mut c_void {
+        self.0.0
+    }
+
+    /// La même poignée, pour les fonctions du crate `windows`.
+    pub(crate) fn handle(&self) -> HANDLE {
+        *self.0
+    }
+}
+
+/// Une mémoire allouée par LocalAlloc pour Vanguard (un SID ou un descripteur en texte, un SID binaire…), rendue par
+/// LocalFree.
+pub(crate) struct Locale(Owned<HLOCAL>);
+
+impl Locale {
+    /// # Safety
+    /// `brute` vient d'une fonction qui la donne à rendre par LocalFree, et rien d'autre ne la rendra.
+    pub(crate) unsafe fn de(brute: *mut c_void) -> Option<Self> {
+        let h = HLOCAL(brute);
+        // SAFETY: à nous (promesse de l'appelant), non nulle (vérifié).
+        (!h.is_invalid()).then(|| Self(unsafe { Owned::new(h) }))
+    }
+
+    pub(crate) fn brute(&self) -> *mut c_void {
+        self.0.0
+    }
+}
+
+/// Une poignée du gestionnaire de services (le gestionnaire ou un service), fermée par CloseServiceHandle.
+pub(crate) struct Service(Owned<SC_HANDLE>);
+
+impl Service {
+    /// # Safety
+    /// `h` vient d'OpenSCManagerW ou d'OpenServiceW, et rien d'autre ne la fermera.
+    pub(crate) unsafe fn de(h: SC_HANDLE) -> Option<Self> {
+        // SAFETY: à nous (promesse de l'appelant), non nulle (vérifié).
+        (!h.is_invalid()).then(|| Self(unsafe { Owned::new(h) }))
+    }
+
+    pub(crate) fn sc(&self) -> SC_HANDLE {
+        *self.0
+    }
+}
+
+/// Une poignée de l'API des journaux (requête, événement, journal ouvert), fermée par EvtClose.
+pub(crate) struct Evt(Owned<EVT_HANDLE>);
+
+impl Evt {
+    /// # Safety
+    /// `h` vient d'une fonction Evt* qui la donne à fermer par EvtClose, et rien d'autre ne la fermera.
+    pub(crate) unsafe fn de(h: EVT_HANDLE) -> Option<Self> {
+        // SAFETY: à nous (promesse de l'appelant), non nulle (vérifié).
+        (!h.is_invalid()).then(|| Self(unsafe { Owned::new(h) }))
+    }
+
+    pub(crate) fn evt(&self) -> EVT_HANDLE {
+        *self.0
+    }
+}
+
+/// Une source du journal d'événements de RegisterEventSourceW, rendue par DeregisterEventSource (pas par
+/// CloseHandle : ce n'est pas une poignée du noyau, d'où ce type à part de `Poignee`).
+pub(crate) struct SourceJournal(HANDLE);
+
+impl SourceJournal {
+    /// # Safety
+    /// `h` vient de RegisterEventSourceW, et rien d'autre ne la rendra.
+    pub(crate) unsafe fn de(h: HANDLE) -> Option<Self> {
+        (!h.is_invalid()).then_some(Self(h))
+    }
+
+    pub(crate) fn handle(&self) -> HANDLE {
+        self.0
+    }
+}
+
+impl Drop for SourceJournal {
+    fn drop(&mut self) {
+        // SAFETY: valide (vérifiée à la création), à nous, rendue ici seulement, une fois.
+        let _ = unsafe { DeregisterEventSource(self.0) };
+    }
+}
+
+/// Le code Win32 d'une erreur du crate `windows` (HRESULT_FROM_WIN32 défait), comme `GetLastError` l'aurait dit
+/// juste après l'appel ; un HRESULT d'une autre famille est rendu tel quel.
+pub(crate) fn code_win32(e: &windows::core::Error) -> i32 {
+    let h = e.code().0;
+    if h.cast_unsigned() & 0xFFFF_0000 == 0x8007_0000 {
+        h & 0xFFFF
+    } else {
+        h
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Les propriétaires gardent la taille de la valeur brute : rien n'est ajouté entre Vanguard et Windows.
+    #[test]
+    fn meme_taille_que_la_valeur_brute() {
+        assert_eq!(size_of::<Poignee>(), size_of::<*mut c_void>());
+        assert_eq!(size_of::<Locale>(), size_of::<*mut c_void>());
+        assert_eq!(size_of::<Service>(), size_of::<*mut c_void>());
+        assert_eq!(size_of::<Evt>(), size_of::<isize>());
+    }
+
+    /// Nulle ou INVALID_HANDLE_VALUE : pas de propriétaire, donc rien à rendre.
+    #[test]
+    fn nul_ou_invalide_refuse() {
+        // SAFETY: des valeurs nulles ou invalides, refusées avant toute prise.
+        unsafe {
+            assert!(Poignee::de(std::ptr::null_mut()).is_none());
+            assert!(Poignee::de(std::ptr::without_provenance_mut(usize::MAX)).is_none());
+            assert!(Locale::de(std::ptr::null_mut()).is_none());
+            assert!(Service::de(SC_HANDLE::default()).is_none());
+            assert!(Evt::de(EVT_HANDLE::default()).is_none());
+        }
+    }
+
+    /// Le code Win32 sort du HRESULT comme GetLastError le donnait ; zéro reste zéro.
+    #[test]
+    fn code_win32_defait_le_hresult() {
+        let e = windows::core::Error::from_hresult(windows::core::HRESULT::from_win32(1060));
+        assert_eq!(code_win32(&e), 1060);
+        let e = windows::core::Error::from_hresult(windows::core::HRESULT::from_win32(0));
+        assert_eq!(code_win32(&e), 0);
+        let e = windows::core::Error::from_hresult(windows::core::HRESULT(0x8000_4005_u32.cast_signed()));
+        assert_eq!(code_win32(&e), 0x8000_4005_u32.cast_signed());
+    }
+
+    /// Une vraie poignée (un événement du noyau, sous Wine ici) est prise puis rendue à la chute de son propriétaire.
+    #[test]
+    fn poignee_fermee_a_la_chute() {
+        use windows::Win32::System::Threading::CreateEventW;
+        // SAFETY: un événement anonyme, sans attributs, à nous seuls.
+        let Ok(h) = (unsafe { CreateEventW(None, true, false, None) }) else {
+            return crate::essais::saute("CreateEventW refusé");
+        };
+        // SAFETY: la poignée vient d'être ouverte pour nous ; seul le propriétaire la ferme.
+        let p = unsafe { Poignee::de(h.0) };
+        assert!(p.as_ref().is_some_and(|p| p.handle() == h));
+        // Pas de seconde fermeture pour le prouver : les essais tournent en parallèle, la valeur peut déjà être
+        // celle d'une poignée d'un autre essai. La fermeture elle-même est celle d'`Owned` (windows-core).
+        drop(p);
+    }
+}
