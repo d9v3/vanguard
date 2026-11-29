@@ -107,8 +107,8 @@ pub enum Portee {
     Dossier(PathBuf),
 }
 
-/// Une analyse est du travail lourd : dans un fil à elle en priorité basse, avec ce qu'elle lance (clamscan compris),
-/// pour ne pas gêner un jeu ou une application lourde ; le menu qui l'a lancée garde sa priorité. Elle n'attend
+/// Une analyse est du travail lourd : dans un fil à elle, en priorité basse sous une charge (ou en « Toujours
+/// discret »), avec ce qu'elle lance (clamscan compris), pour ne pas gêner un jeu ou une application lourde ; le menu qui l'a lancée garde sa priorité. Elle n'attend
 /// jamais : la personne l'a demandée.
 pub fn analyser(portee: Portee) {
     crate::discret::en_priorite_basse(move || analyser_ici(portee));

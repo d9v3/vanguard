@@ -828,7 +828,7 @@ async fn passe() {
     }
     tableau::noter_passe();
     // Les contrôles légers, à alerte grave, à la priorité normale et jamais reportés : faits ici, sauf s'ils viennent
-    // de l'être pendant l'attente (`avant_ou`). Ensuite seulement, le travail lourd en priorité basse.
+    // de l'être pendant l'attente (`avant_ou`). Ensuite seulement, le travail lourd, en priorité basse si une charge a été vue.
     if !legers_recents() {
         controles_legers();
     }

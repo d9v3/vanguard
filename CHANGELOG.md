@@ -21,9 +21,10 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   dangereux, extensions, arrêt du malware connu), la protection en temps réel des fichiers, le garde et le pare-feu ne
   sont jamais reportés ni abaissés : les contrôles légers se font avant l'attente, puis chaque heure. Chaque report et
   chaque reprise vont au journal sur le moment ; seule la bulle de l'entretien qui n'a rien à faire faire attend la fin
-  d'une charge (6 heures au plus), une alerte grave jamais. Ensuite seulement, le travail lourd tourne en priorité
-  basse : le processeur en dernier (nice 19) et le disque « au repos », que seuls les ordonnanceurs bfq et mq-deadline
-  suivent ; une analyse lancée à la main, dans un fil à elle qui se termine avec elle. Un état des reports changé hors
+  d'une charge (6 heures au plus), une alerte grave jamais. Ensuite seulement, et seulement si une charge a été vue,
+  le travail lourd tourne en priorité basse : le processeur en dernier (nice 19) et le disque « au repos », que seuls
+  les ordonnanceurs bfq et mq-deadline suivent ; une analyse lancée à la main, sous une charge présente à son lancement,
+  dans un fil à elle qui se termine avec elle. Sans charge, tout tourne à sa priorité d'avant. Un état des reports changé hors
   de Vanguard est refait (rien n'attend pendant 24 heures), noté au journal et notifié. Paramètres › Performance :
   « Automatique » (le défaut), « Normal » (comme avant : rien n'attend ni ne s'abaisse), ou « Toujours discret », une
   baisse de protection acceptée seulement à une vraie console (jamais par un tube ni un script), notée au journal avant

@@ -143,30 +143,36 @@ fn fil_en_arriere_plan() -> bool {
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN).is_ok() }
 }
 
+/// La politesse (nice) et la classe du disque (3 : « au repos ») du fil appelant, relues pour les essais.
 #[cfg(all(test, target_os = "linux"))]
-#[allow(clippy::as_conversions)]
+// FFI de libc : std ne sait pas relire la priorité d'un fil (getpriority, ioprio_get).
+#[allow(unsafe_code)]
+pub(crate) fn du_fil() -> (i32, libc::c_long) {
+    // SAFETY: getpriority et ioprio_get ne prennent que des entiers.
+    let nice = unsafe {
+        *libc::__errno_location() = 0;
+        libc::getpriority(libc::PRIO_PROCESS, 0)
+    };
+    // SAFETY: idem.
+    let io = unsafe { libc::syscall(libc::SYS_ioprio_get, libc::c_long::from(1), libc::c_long::from(0)) };
+    (nice, io >> 13)
+}
+
+/// La classe « au repos » du disque, telle que `du_fil` la rend.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) const DISQUE_AU_REPOS: libc::c_long = 3;
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     /// Dans un fil à part (la priorité ne revient pas en arrière) : le fil passe en nice 19 et en classe « au
     /// repos » du disque, et un fil qu'il crée ensuite en hérite.
     #[test]
-    // FFI de libc : std ne sait pas relire la priorité d'un fil (getpriority, ioprio_get).
-    #[allow(unsafe_code)]
     fn un_fil_passe_en_priorite_basse_et_ses_enfants_aussi() {
         std::thread::spawn(|| {
             let _bas = super::FilBas::prendre();
-            let lire = || {
-                // SAFETY: getpriority et ioprio_get ne prennent que des entiers.
-                let nice = unsafe {
-                    *libc::__errno_location() = 0;
-                    libc::getpriority(libc::PRIO_PROCESS, 0)
-                };
-                // SAFETY: idem.
-                let io = unsafe { libc::syscall(libc::SYS_ioprio_get, 1 as libc::c_long, 0 as libc::c_long) };
-                (nice, io >> 13)
-            };
-            assert_eq!(lire(), (super::NICE, 3));
-            let enfant = std::thread::spawn(lire).join().unwrap();
-            assert_eq!(enfant, (super::NICE, 3));
+            assert_eq!(super::du_fil(), (super::NICE, super::DISQUE_AU_REPOS));
+            let enfant = std::thread::spawn(super::du_fil).join().unwrap();
+            assert_eq!(enfant, (super::NICE, super::DISQUE_AU_REPOS));
         })
         .join()
         .unwrap();

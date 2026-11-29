@@ -670,9 +670,10 @@ heures et par tâche : au-delà, ils tournent quand même, et plus rien n'attend
 été vue ; trois limites de suite sont notifiées et redites dans le bilan. Jamais reportés ni abaissés : les contrôles
 légers de la passe (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu),
 faits avant l'attente puis chaque heure, la protection en temps réel des fichiers (veilleur), le garde et le pare-feu.
-Ensuite seulement, le travail lourd tourne en priorité basse : processeur en dernier (nice 19) et disque « au repos »,
-que seuls les ordonnanceurs bfq et mq-deadline suivent (kyber et none l'ignorent) ; une analyse lancée à la main, dans
-un fil à elle qui se termine avec elle. Chaque report et chaque reprise vont au journal sur le moment ; seule la bulle
+Ensuite seulement, et seulement si une charge a été vue, le travail lourd tourne en priorité basse : processeur en
+dernier (nice 19) et disque « au repos », que seuls les ordonnanceurs bfq et mq-deadline suivent (kyber et none
+l'ignorent) ; une analyse lancée à la main, sous une charge présente à son lancement, dans un fil à elle qui se termine
+avec elle. Sans charge, tout tourne à sa priorité d'avant le mode discret. Chaque report et chaque reprise vont au journal sur le moment ; seule la bulle
 de l'entretien qui n'a rien à faire faire attend la fin d'une charge (6 heures au plus), une alerte grave ou qui demande
 d'agir s'affiche tout de suite. « Normal » : comme avant le mode discret, rien n'attend ni ne s'abaisse. Le plein écran
 se lit sous Hyprland (le vrai, installé par le système) et sous Windows ; sous GNOME et Plasma, seuls GameMode et la

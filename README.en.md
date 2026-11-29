@@ -631,9 +631,11 @@ what it starts: updates, the weekly self-test), the monthly check-up and the gua
 hours at most per 24-hour window and per task: after that, they run anyway, and nothing waits again until a real end
 of load has been seen; three limits in a row are notified and said again in the check-up. Never postponed or lowered:
 the run's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware), done
-before the wait then every hour, real-time file protection (the watcher), the guard and the firewall. Only then does
-the heavy work run at low priority: processor last (nice 19) and disk "idle", which only the bfq and mq-deadline
-schedulers follow (kyber and none ignore it); a scan started by hand, in a thread of its own that ends with it. Each
+before the wait then every hour, real-time file protection (the watcher), the guard and the firewall. Only then, and
+only if a load was seen, does the heavy work run at low priority: processor last (nice 19) and disk "idle", which only
+the bfq and mq-deadline schedulers follow (kyber and none ignore it); a scan started by hand, under a load present when
+it starts, in a thread of its own that ends with it. Without a load, everything runs at its priority from before quiet
+mode. Each
 postponement and each resumption goes to the log at once; only the check-up bubble with nothing to act on waits for a
 load to end (6 hours at most), a serious alert or one that asks for action shows right away. "Normal": as before quiet
 mode, nothing waits or is lowered. Full screen is read under Hyprland (the real one, installed by the system) and on

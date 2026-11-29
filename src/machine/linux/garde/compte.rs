@@ -771,8 +771,8 @@ fn empreinte_de_fichier(chemin: &Path) -> Option<[u8; 32]> {
 }
 
 fn mettre_a_jour() {
-    // Lancée par sa minuterie sous un jeu ou une charge, la mise à jour des listes attend sa fin (6 heures au plus), en
-    // priorité basse ; le garde, lui, garde ses listes et ne s'arrête jamais.
+    // Lancée par sa minuterie sous un jeu ou une charge, la mise à jour des listes attend sa fin (6 heures au plus), puis
+    // tourne en priorité basse si une charge a été vue ; le garde, lui, garde ses listes et ne s'arrête jamais.
     let _ = crate::discret::avant(crate::discret::Tache::Listes);
     match preparer_listes() {
         Ok(p) => dire_preparees(&p),

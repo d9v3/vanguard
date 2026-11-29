@@ -221,7 +221,7 @@ fn tout_de_suite(e: &Examen, nouvelles: Option<&[String]>, douteux: bool) -> boo
 /// Appelé par le planificateur : examen silencieux, notification, puis l'état est gardé pour le mois suivant.
 pub fn entretenir() {
     // Sous un jeu ou une charge, l'examen attend sa fin (6 heures au plus par jour), puis tourne en priorité basse
-    // (sauf en « Normal »).
+    // (en Automatique seulement si une charge a été vue ; en « Toujours discret » toujours ; en « Normal » jamais).
     let _ = crate::discret::avant(crate::discret::Tache::Entretien);
     let examen = examiner();
     let avant = lire_etat();

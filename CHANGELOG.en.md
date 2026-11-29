@@ -20,9 +20,10 @@ example, finds it, to rebuild it if needed.
   files, downloads, botnets, dangerous sites, extensions, stopping known malware), real-time file protection, the guard
   and the firewall are never postponed or lowered: the light checks run before the wait, then every hour. Each
   postponement and each resumption goes to the log at once; only the check-up bubble with nothing to act on waits for
-  a load to end (6 hours at most), a serious alert never. Only then does the heavy work run at low priority: processor
-  last (nice 19) and disk "idle", which only the bfq and mq-deadline schedulers follow; a scan started by hand, in a
-  thread of its own that ends with it. A postponement state changed outside Vanguard is rebuilt (nothing waits for 24
+  a load to end (6 hours at most), a serious alert never. Only then, and only if a load was seen, does the heavy work run
+  at low priority: processor last (nice 19) and disk "idle", which only the bfq and mq-deadline schedulers follow; a
+  scan started by hand, under a load present when it starts, in a thread of its own that ends with it. Without a load,
+  everything runs at its earlier priority. A postponement state changed outside Vanguard is rebuilt (nothing waits for 24
   hours), noted in the log and notified. Settings › Performance: "Automatic" (the default), "Normal" (as before:
   nothing waits or is lowered), or "Always quiet", a protection decrease accepted only at a real console (never through
   a pipe or a script), noted in the log before it takes effect (without the log, nothing changes), said again by a

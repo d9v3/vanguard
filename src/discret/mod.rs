@@ -67,10 +67,17 @@ const TAILLE_MAX: usize = 64 << 10;
 /// La forme de l'état ; une autre ne se lit pas.
 const FORME: u16 = 1;
 
+/// Une attente de ce processus a vu une charge en Automatique (report accordé, ou limite atteinte sous elle) : le
+/// travail lourd qui suit passe alors en priorité basse. Sans charge vue, il tourne à la priorité de l'unité (Nice=10),
+/// comme avant le mode discret : un processus abaissé ne remonte plus, et rien ne justifie de ralentir une passe
+/// quand personne n'est gêné.
+static CHARGE_VUE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Le réglage Paramètres › Performance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
-    /// Par défaut : reports sous une charge, 6 heures au plus par jour ; le travail lourd en priorité basse.
+    /// Par défaut : reports sous une charge, 6 heures au plus par jour ; le travail lourd en priorité basse seulement
+    /// après une charge vue.
     Automatique,
     /// Une baisse de protection : reporte comme si une charge était toujours là, donc une passe toutes les 6 heures
     /// au plus. Seulement par le choix de la personne (`parametres`), redit chaque jour et à chaque bilan.
@@ -490,6 +497,9 @@ fn attendre_dans(
             },
         };
         let moment = sondes.moment();
+        if raison.is_some() && m == Mode::Automatique {
+            CHARGE_VUE.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let Some(raison) = raison else {
             let issue = if reporte.is_some() {
                 Issue::FinCharge
@@ -671,7 +681,8 @@ fn noter_reprise(tache: Tache, issue: Issue) {
 }
 
 /// Avant une tâche lourde lancée par le planificateur (l'entretien, les listes du garde) : sous une charge, l'attente
-/// de sa fin (6 heures au plus par jour), puis tout le processus en priorité basse (`abaisser`).
+/// de sa fin (6 heures au plus par jour), puis tout le processus en priorité basse si une charge a été vue
+/// (`abaisser`).
 pub(crate) fn avant(tache: Tache) -> Issue {
     let issue = avant_ou(tache, &mut || {});
     abaisser();
@@ -691,20 +702,39 @@ pub(crate) fn avant_ou(tache: Tache, pendant: &mut dyn FnMut()) -> Issue {
 }
 
 /// Au moment du travail lourd planifié : tout le processus en priorité basse (chaque fil, et ceux qu'ils créeront),
-/// sauf en « Normal ». Le processus ne remonte plus : rien de ce qui protège ne doit venir après (`surveillance::passe`
-/// fait ses contrôles légers avant).
+/// toujours en « Toujours discret », jamais en « Normal », et en Automatique seulement si l'attente qui précède a vu une
+/// charge (`CHARGE_VUE`). Le processus ne remonte plus : rien de ce qui protège ne doit venir après
+/// (`surveillance::passe` fait ses contrôles légers avant).
 pub(crate) fn abaisser() {
-    if mode() != Mode::Normal {
+    if doit_abaisser(mode(), || CHARGE_VUE.load(std::sync::atomic::Ordering::Relaxed)) {
         let _ = basse();
     }
 }
 
-/// Une analyse lancée à la main (menu, Dépanner, `--json`) : `f` dans un fil à elle, en priorité basse (sauf en
-/// « Normal »), qui se termine avec elle. Le fil appelant, et ceux qu'il créera ensuite, gardent leur priorité. Le fil
-/// refusé : `f` tourne dans l'appelant, à sa priorité. Une panique de `f` revient à l'appelant, rattrapée comme
-/// avant si l'appelant était sous une garde (`journal::rattraper`).
+/// Faut-il passer en priorité basse ? `charge` n'est demandée qu'en Automatique (une sonde peut prendre du temps).
+fn doit_abaisser(mode: Mode, charge: impl FnOnce() -> bool) -> bool {
+    match mode {
+        Mode::Normal => false,
+        Mode::ToujoursDiscret => true,
+        Mode::Automatique => charge(),
+    }
+}
+
+/// Une analyse lancée à la main (menu, Dépanner, `--json`) : `f` dans un fil à elle, qui se termine avec elle, en
+/// priorité basse en « Toujours discret », et en Automatique seulement sous une charge (vue par une attente de ce
+/// processus, ou présente au lancement : GameMode, plein écran, processeur saturé) ; jamais en « Normal ». Le fil
+/// appelant, et ceux qu'il créera ensuite, gardent leur priorité. Le fil refusé : `f` tourne dans l'appelant, à sa
+/// priorité. Une panique de `f` revient à l'appelant, rattrapée comme avant si l'appelant était sous une garde
+/// (`journal::rattraper`).
 pub(crate) fn en_priorite_basse(f: impl FnOnce() + Send) {
-    let bas = mode() != Mode::Normal;
+    let bas = doit_abaisser(mode(), || {
+        CHARGE_VUE.load(std::sync::atomic::Ordering::Relaxed) || sondes::charge_presente()
+    });
+    en_priorite_basse_si(bas, f);
+}
+
+/// `en_priorite_basse`, la décision prise : `bas`, le fil de `f` passe en priorité basse.
+fn en_priorite_basse_si(bas: bool, f: impl FnOnce() + Send) {
     let sous_garde = crate::journal::sous_garde();
     let place = std::sync::Mutex::new(Some(f));
     let prendre = || place.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
@@ -929,8 +959,8 @@ pub(crate) fn pour_entretien() -> Option<String> {
 #[cfg(target_os = "linux")]
 pub(crate) fn explication() -> &'static str {
     tr!(
-        "Automatique : sous une charge, la passe horaire, l'entretien et les listes du garde attendent sa fin, 6 heures au plus par jour ; après une limite, plus rien n'attend avant une vraie fin de charge. Normal : comme avant le mode discret, rien n'attend ni ne passe en priorité basse. Toujours discret : tout attend 6 heures, une baisse de protection, demandée et redite chaque jour. Jamais en attente : le veilleur, le garde, le pare-feu, les contrôles légers de la passe (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu) et toute alerte grave ; seule la bulle de l'entretien qui n'a rien à faire faire attend la fin d'une charge, 6 heures au plus. Charge reconnue : GameMode, une fenêtre plein écran sous Hyprland, le processeur saturé 2 minutes ; le plein écran de GNOME et de Plasma ne se voit pas (pas de moyen simple et sûr). Hors de Normal, le travail lourd tourne en priorité basse pour le processeur ; pour le disque, seulement sous les ordonnanceurs bfq et mq-deadline (kyber et none l'ignorent).",
-        "Automatic: under load, the hourly pass, the check-up and the guard lists wait for it to end, 6 hours a day at most; after a limit, nothing waits again before a real end of load. Normal: as before quiet mode, nothing waits or goes to low priority. Always quiet: everything waits 6 hours, a protection decrease, asked first and said again every day. Never waiting: the watcher, the guard, the firewall, the pass's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware) and any serious alert; only the check-up bubble with nothing to act on waits for a load to end, 6 hours at most. Load recognized: GameMode, a full-screen window under Hyprland, the processor saturated for 2 minutes; GNOME and Plasma full screen is not seen (no simple and safe way). Outside Normal, heavy work runs at low processor priority; for the disk, only under the bfq and mq-deadline schedulers (kyber and none ignore it)."
+        "Automatique : sous une charge, la passe horaire, l'entretien et les listes du garde attendent sa fin, 6 heures au plus par jour ; après une limite, plus rien n'attend avant une vraie fin de charge. Normal : comme avant le mode discret, rien n'attend ni ne passe en priorité basse. Toujours discret : tout attend 6 heures, une baisse de protection, demandée et redite chaque jour. Jamais en attente : le veilleur, le garde, le pare-feu, les contrôles légers de la passe (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu) et toute alerte grave ; seule la bulle de l'entretien qui n'a rien à faire faire attend la fin d'une charge, 6 heures au plus. Charge reconnue : GameMode, une fenêtre plein écran sous Hyprland, le processeur saturé 2 minutes ; le plein écran de GNOME et de Plasma ne se voit pas (pas de moyen simple et sûr). Après une charge vue (en Toujours discret, toujours), le travail lourd tourne en priorité basse pour le processeur ; pour le disque, seulement sous les ordonnanceurs bfq et mq-deadline (kyber et none l'ignorent). Sans charge, il garde sa priorité d'avant.",
+        "Automatic: under load, the hourly pass, the check-up and the guard lists wait for it to end, 6 hours a day at most; after a limit, nothing waits again before a real end of load. Normal: as before quiet mode, nothing waits or goes to low priority. Always quiet: everything waits 6 hours, a protection decrease, asked first and said again every day. Never waiting: the watcher, the guard, the firewall, the pass's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware) and any serious alert; only the check-up bubble with nothing to act on waits for a load to end, 6 hours at most. Load recognized: GameMode, a full-screen window under Hyprland, the processor saturated for 2 minutes; GNOME and Plasma full screen is not seen (no simple and safe way). After a load was seen (in Always quiet, always), heavy work runs at low processor priority; for the disk, only under the bfq and mq-deadline schedulers (kyber and none ignore it). Without a load, it keeps its earlier priority."
     )
 }
 
@@ -938,8 +968,8 @@ pub(crate) fn explication() -> &'static str {
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn explication() -> &'static str {
     tr!(
-        "Automatique : sous une charge, la passe horaire et l'entretien attendent sa fin, 6 heures au plus par jour ; après une limite, plus rien n'attend avant une vraie fin de charge. Normal : comme avant le mode discret, rien n'attend ni ne passe en priorité basse. Toujours discret : tout attend 6 heures, une baisse de protection, demandée et redite chaque jour. Jamais en attente : le blocage, le pare-feu, les contrôles légers de la passe (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu) et toute alerte grave ; seule la bulle de l'entretien qui n'a rien à faire faire attend la fin d'une charge, 6 heures au plus. Charge reconnue : ce que Windows dit (jeu plein écran, présentation, « occupé ») ; la charge du processeur ne se lit pas ici. Hors de Normal, le travail lourd tourne en priorité basse (mode arrière-plan de Windows).",
-        "Automatic: under load, the hourly pass and the check-up wait for it to end, 6 hours a day at most; after a limit, nothing waits again before a real end of load. Normal: as before quiet mode, nothing waits or goes to low priority. Always quiet: everything waits 6 hours, a protection decrease, asked first and said again every day. Never waiting: blocking, the firewall, the pass's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware) and any serious alert; only the check-up bubble with nothing to act on waits for a load to end, 6 hours at most. Load recognized: what Windows says (full-screen game, presentation, “busy”); processor load is not read here. Outside Normal, heavy work runs at low priority (Windows background mode)."
+        "Automatique : sous une charge, la passe horaire et l'entretien attendent sa fin, 6 heures au plus par jour ; après une limite, plus rien n'attend avant une vraie fin de charge. Normal : comme avant le mode discret, rien n'attend ni ne passe en priorité basse. Toujours discret : tout attend 6 heures, une baisse de protection, demandée et redite chaque jour. Jamais en attente : le blocage, le pare-feu, les contrôles légers de la passe (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu) et toute alerte grave ; seule la bulle de l'entretien qui n'a rien à faire faire attend la fin d'une charge, 6 heures au plus. Charge reconnue : ce que Windows dit (jeu plein écran, présentation, « occupé ») ; la charge du processeur ne se lit pas ici. Après une charge vue (en Toujours discret, toujours), le travail lourd tourne en priorité basse (mode arrière-plan de Windows) ; sans charge, il garde sa priorité d'avant.",
+        "Automatic: under load, the hourly pass and the check-up wait for it to end, 6 hours a day at most; after a limit, nothing waits again before a real end of load. Normal: as before quiet mode, nothing waits or goes to low priority. Always quiet: everything waits 6 hours, a protection decrease, asked first and said again every day. Never waiting: blocking, the firewall, the pass's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware) and any serious alert; only the check-up bubble with nothing to act on waits for a load to end, 6 hours at most. Load recognized: what Windows says (full-screen game, presentation, “busy”); processor load is not read here. After a load was seen (in Always quiet, always), heavy work runs at low priority (Windows background mode); without a load, it keeps its earlier priority."
     )
 }
 

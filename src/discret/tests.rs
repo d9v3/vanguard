@@ -716,39 +716,60 @@ fn toujours_discret_se_redit_chaque_jour() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// La politesse (nice) du fil appelant, lue dans /proc (champ 19 de stat), sans FFI.
-#[cfg(target_os = "linux")]
-fn nice_du_fil() -> i32 {
-    let stat = crate::socle::lire_texte("/proc/thread-self/stat").unwrap();
-    let apres = &stat[stat.rfind(')').unwrap() + 2..];
-    // Après la parenthèse : l'état est le champ 3 ; nice, le champ 19.
-    apres.split(' ').nth(16).unwrap().parse().unwrap()
-}
-
 /// L'analyse lancée à la main : abaissée dans un fil à elle, qui se termine. Le fil appelant, et un fil qu'il crée
 /// ensuite, gardent leur priorité (la faille d'avant : la passe d'après, dans le même service, restait en nice 19).
+/// La classe du disque le prouve même quand l'essai tourne déjà en nice 19 (verifier.sh, sous `Nice=19`) : seule la
+/// garde de l'analyse la met « au repos ». Le nice n'est comparé que s'il peut encore baisser.
 #[cfg(target_os = "linux")]
 #[test]
 fn l_analyse_a_la_main_n_abaisse_pas_l_appelant() {
     std::thread::spawn(|| {
-        let avant = nice_du_fil();
-        if avant >= priorite::NICE {
-            return crate::essais::saute("le processus d'essai est déjà en nice 19 : rien ne se distingue");
+        let avant = priorite::du_fil();
+        if avant.1 < 0 || avant.1 == priorite::DISQUE_AU_REPOS {
+            return crate::essais::saute(
+                "la classe du disque ne se lit pas, ou le processus d'essai est déjà au repos",
+            );
         }
         let mut dedans = None;
-        en_priorite_basse(|| dedans = Some(nice_du_fil()));
-        assert_eq!(dedans, Some(priorite::NICE), "l'analyse est abaissée");
-        assert_eq!(nice_du_fil(), avant, "le fil appelant garde sa priorité");
-        let enfant = std::thread::spawn(nice_du_fil).join().unwrap();
+        en_priorite_basse_si(true, || dedans = Some(priorite::du_fil()));
+        let dedans = dedans.unwrap();
+        assert_eq!(dedans.1, priorite::DISQUE_AU_REPOS, "l'analyse est abaissée (disque)");
+        if avant.0 < priorite::NICE {
+            assert_eq!(dedans.0, priorite::NICE, "l'analyse est abaissée (processeur)");
+        }
+        assert_eq!(priorite::du_fil(), avant, "le fil appelant garde sa priorité");
+        let enfant = std::thread::spawn(priorite::du_fil).join().unwrap();
         assert_eq!(enfant, avant, "un fil créé ensuite aussi");
+        // Sans charge en Automatique (`bas` faux) : l'analyse garde la priorité de l'appelant.
+        let mut sans = None;
+        en_priorite_basse_si(false, || sans = Some(priorite::du_fil()));
+        assert_eq!(sans, Some(avant), "rien n'abaisse l'analyse sans raison");
         // Le fil refusé (limite de processus) : l'analyse tourne ici, sans abaisser l'appelant.
         let mut ici = None;
-        crate::socle::fil::refuser_les_fils(|| en_priorite_basse(|| ici = Some(nice_du_fil())));
+        crate::socle::fil::refuser_les_fils(|| en_priorite_basse_si(true, || ici = Some(priorite::du_fil())));
         assert_eq!(ici, Some(avant));
-        assert_eq!(nice_du_fil(), avant);
+        assert_eq!(priorite::du_fil(), avant);
     })
     .join()
     .unwrap();
+}
+
+/// En Automatique, le travail lourd ne s'abaisse qu'après une charge vue ; « Toujours discret » toujours, « Normal »
+/// jamais (et la sonde n'est pas lancée hors d'Automatique). Une attente sous charge le note pour le processus.
+#[test]
+fn seule_une_charge_vue_abaisse_en_automatique() {
+    assert!(!doit_abaisser(Mode::Automatique, || false));
+    assert!(doit_abaisser(Mode::Automatique, || true));
+    assert!(doit_abaisser(Mode::ToujoursDiscret, || unreachable!()));
+    assert!(!doit_abaisser(Mode::Normal, || unreachable!()));
+    let d = jetable("charge-vue");
+    let mut s = Simulees::new(toujours(Observation::Charge(Raison::PleinEcran)));
+    attendre(&d, Mode::Automatique, &mut s);
+    assert!(
+        CHARGE_VUE.load(std::sync::atomic::Ordering::Relaxed),
+        "la charge vue est notée"
+    );
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// Une panique de l'analyse revient à l'appelant, comme avant le fil.

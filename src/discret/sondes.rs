@@ -123,6 +123,12 @@ impl Sondes for Reelles {
     }
 }
 
+/// Une charge là, maintenant : GameMode, plein écran, ou le processeur saturé (sur la dernière minute, sans attendre
+/// les 2 minutes de `Prolongee` : une analyse à la main ne patiente pas pour savoir). Sous les essais, jamais.
+pub(crate) fn charge_presente() -> bool {
+    instantanee().is_some() || processeur_sature()
+}
+
 /// Le temps laissé aux sondes du bureau (GameMode, plein écran) : au-delà, pas de charge.
 #[cfg(all(any(target_os = "linux", windows), not(test)))]
 const DELAI_SONDES: Duration = Duration::from_secs(12);
