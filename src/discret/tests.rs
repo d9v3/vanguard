@@ -944,14 +944,26 @@ fn le_temps_reel_ne_passe_jamais_par_le_mode_discret() {
     assert!(surveillance.contains("crate::discret::avant_ou(crate::discret::Tache::Passe,&mutcontroles_legers)"));
     let legers = surveillance.split("fncontroles_legers(){").nth(1).unwrap();
     let legers = &legers[..legers.find("fnlegers_recents").unwrap()];
-    assert!(legers.contains("crate::protection::blocage::en_surveillance();"));
+    // Chaque contrôle léger que les textes nomment (fichiers critiques, téléchargements, botnets, sites dangereux,
+    // extensions, arrêt du malware connu) : en retirer un des contrôles légers le fait échouer.
+    for leger in [
+        "crate::protection::integrite::changements_a_signaler()",
+        "crate::protection::telechargement::nouveaux_a_signaler()",
+        "crate::protection::sortantes::botnets_a_signaler()",
+        "crate::protection::sortantes::sites_dangereux_a_signaler()",
+        "crate::plugins::a_signaler()",
+        "crate::protection::blocage::en_surveillance();",
+    ] {
+        assert!(legers.contains(leger), "{leger} n'est plus dans les contrôles légers");
+    }
     // Dans la passe, les contrôles légers avant de s'abaisser.
     let passe = surveillance.split("fnpasse(").nth(1).unwrap();
     let legers_ici = passe.find("controles_legers();").unwrap();
     let bas = passe.find("crate::discret::abaisser();").unwrap();
     assert!(legers_ici < bas, "la passe s'abaisse avant ses contrôles légers");
     // Le travail lourd, dont les textes disent qu'il attend avec la passe (6 heures au plus) : l'audit de la machine et
-    // le scan du réseau, avec leurs alertes (routeur usurpé, empoisonneur de noms). Jamais dans les contrôles légers,
+    // le scan du réseau, avec leurs alertes (appareil inconnu, port ouvert, routeur usurpé, empoisonneur de noms). Jamais
+    // dans les contrôles légers,
     // et dans la passe après l'abaissement ; s'il change de côté, les textes (`explication`, Paramètres, la limite de
     // suite, README, CHANGELOG) changent avec lui.
     let passe = &passe[..passe.find("fnalertes_du_scan(").unwrap()];

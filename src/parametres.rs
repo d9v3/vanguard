@@ -1831,31 +1831,43 @@ mod tests {
         assert!(!notee);
         assert_eq!(lu(), Mode::Normal);
         // Entrelacement de fils : déjà « Toujours discret » (rien n'est demandé), un autre fil tient le verrou et
-        // revient à Automatique pendant que la commande attend. Elle ne remet pas la baisse sans accord.
+        // revient à Automatique pendant que la commande attend. Elle ne remet pas la baisse sans accord : le réglage
+        // relu sous le verrou n'est plus celui d'avant, refus. Le chemin visé se prouve : jamais d'accord demandé (la
+        // commande a lu « Toujours discret » avant le retour), et un refus ; un fil parti trop tard (il lirait
+        // Automatique et demanderait l'accord) fait échouer l'essai au lieu de le laisser passer sans rien prouver.
         pose(Mode::ToujoursDiscret);
         let tenu = tenir(&f).unwrap();
         let chemin = f.clone();
+        let depart = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let depart_fil = std::sync::Arc::clone(&depart);
         let commande = std::thread::spawn(move || {
-            let mut notee = false;
+            let (mut notee, mut demandee) = (false, false);
+            depart_fil.wait();
             let r = performance_dans(
                 &chemin,
                 Mode::ToujoursDiscret,
                 false,
-                || false,
+                || {
+                    demandee = true;
+                    false
+                },
                 |_, _| {
                     notee = true;
                     true
                 },
             );
-            (r, notee)
+            (r, notee, demandee)
         });
+        depart.wait();
         std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!commande.is_finished(), "la commande n'attend pas le verrou");
         let mut x = charger_de(&f).unwrap();
         x.performance = None;
         enregistrer_dans(&x, &f).unwrap();
         drop(tenu);
-        let (r, notee) = commande.join().unwrap();
-        assert!(!notee, "{r:?}");
+        let (r, notee, demandee) = commande.join().unwrap();
+        assert!(r.is_err(), "{r:?}");
+        assert!(!demandee && !notee, "{r:?}");
         assert_eq!(lu(), Mode::Automatique, "{r:?}");
         let _ = std::fs::remove_dir_all(f.parent().unwrap());
     }
