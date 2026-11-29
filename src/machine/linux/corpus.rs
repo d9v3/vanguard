@@ -20,6 +20,7 @@ pub(crate) const CAS: &[(&str, Juge)] = &[
     ("LNX-CPT-001", comptes),
     ("LNX-SSH-002", echecs_ssh),
     ("LNX-PRV-003", sudo),
+    ("LNX-PRV-005", polkit),
 ];
 
 /// LNX-PRS-003 : `liste|pid,pid…` (ce que montre /proc) et `fiche|pid|nom|tgid` (ce qui répond au noyau).
@@ -161,4 +162,12 @@ fn echecs_ssh(e: &Entree) -> Vec<Constat> {
 /// LNX-PRV-003 : la sortie de « sudo -n -l ».
 fn sudo(e: &Entree) -> Vec<Constat> {
     crate::machine::unix::juger_sudo(&e.texte, super::privileges::tout_permis())
+}
+
+/// LNX-PRV-005 : le texte d'un fichier de règles de polkit (JavaScript, lignes « # » du corpus retirées), jugé comme
+/// s'il était /etc/polkit-1/rules.d/50-corpus.rules. La lecture des dossiers reste hors du corpus.
+fn polkit(e: &Entree) -> Vec<Constat> {
+    let fichier = std::path::PathBuf::from("/etc/polkit-1/rules.d/50-corpus.rules");
+    let jugements = super::polkit_regles::juger_source(fichier, &e.lignes().join("\n"));
+    super::polkit_regles::constats_polkit(jugements.into_iter().collect(), 1)
 }

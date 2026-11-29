@@ -1,0 +1,5 @@
+# LNX-PRV-005 : données fabriquées et inoffensives, jugées par la fonction de jugement de la règle (src/modele/corpus.rs).
+gravite = "eleve"
+mots = ["50-corpus.rules"]
+propre = "aucun"
+systemes = ["linux"]

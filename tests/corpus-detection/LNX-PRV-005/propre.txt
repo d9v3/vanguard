@@ -1,0 +1,6 @@
+# La même règle, réservée à une action et à un groupe.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.udisks2.filesystem-mount" && subject.isInGroup("storage")) {
+        return polkit.Result.YES;
+    }
+});

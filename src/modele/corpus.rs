@@ -540,6 +540,14 @@ const FILS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "LNX-PRV-005",
+        &[
+            ("machine/linux/polkit_regles.rs", "regles_polkit"),
+            ("machine/linux/polkit_regles.rs", "juger_dossier"),
+            ("machine/linux/polkit_regles.rs", "juger_source"),
+        ],
+    ),
+    (
         "COM-INT-001",
         &[
             ("protection/integrite.rs", "constat"),

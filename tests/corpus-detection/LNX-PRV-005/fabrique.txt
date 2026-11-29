@@ -1,0 +1,6 @@
+# Une règle qui accorde tout, à tout programme local, sans mot de passe.
+polkit.addRule(function(action, subject) {
+    if (subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});

@@ -36,6 +36,9 @@ pub(crate) mod docker_api;
 mod dpkg_verifier;
 mod durcissement;
 pub(crate) mod ecoute;
+mod elevation;
+mod failles_connues;
+mod failles_noyau;
 pub(crate) mod fanotify;
 pub(crate) mod garde;
 pub(crate) mod gvdb;
@@ -50,11 +53,13 @@ pub(crate) mod nftables;
 pub(crate) mod paquets;
 mod persistance;
 mod plateforme;
+mod polkit_regles;
 mod privileges;
 // Partagé avec les gestes de défense de l'assistant élevé (`machine::defense_eleve`).
 pub(crate) use privileges::DOSSIERS_DE_ROOT;
 mod regles;
 pub(crate) mod reseau_natif;
+mod uefi_ca;
 pub(crate) mod unites;
 pub(crate) mod veilleur;
 // Le temps réel des fichiers du veilleur, hors de veilleur.rs : il refuse l'`unsafe`, que veilleur.rs lève.
@@ -2572,15 +2577,24 @@ fn chiffrement_disque() -> Constat {
     }
 }
 
-fn demarrage_securise() -> Constat {
-    let actif = std::fs::read_dir("/sys/firmware/efi/efivars")
+/// Le dossier des variables UEFI (efivarfs) : absent sans UEFI.
+pub(super) const EFIVARS: &str = "/sys/firmware/efi/efivars";
+
+/// Secure Boot est-il actif, d'après la variable SecureBoot du dossier `efivars` ? `None` : variable absente ou
+/// illisible (pas d'UEFI, dossier fermé). Lue aussi par les certificats de démarrage (`uefi_ca`).
+pub(super) fn secure_boot_dans(efivars: &Path) -> Option<bool> {
+    std::fs::read_dir(efivars)
         .ok()
         .and_then(|d| {
             d.flatten()
                 .find(|f| f.file_name().to_string_lossy().starts_with("SecureBoot-"))
         })
         .and_then(|f| std::fs::read(f.path()).ok())
-        .is_some_and(|o| o.last() == Some(&1));
+        .map(|o| o.last() == Some(&1))
+}
+
+fn demarrage_securise() -> Constat {
+    let actif = secure_boot_dans(Path::new(EFIVARS)) == Some(true);
     if actif {
         ok("Secure Boot", tr!("Démarrage sécurisé actif.", "Secure Boot on."))
     } else {
