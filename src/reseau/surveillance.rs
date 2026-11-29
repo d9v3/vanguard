@@ -840,6 +840,10 @@ async fn passe() {
     if !repris {
         crate::autotest::hebdomadaire_en_fond(&machine.constats);
     }
+    // Les tâches de Windows d'une version d'avant ce lot : reposées avec les réglages du mode discret (un renforcement,
+    // noté au journal), après le travail de la machine.
+    #[cfg(windows)]
+    reposer_les_taches_d_avant();
     // L'Agent Vanguard (sans IA) : les missions de la passe horaire, s'il y en a ; un tour ne fait jamais attendre.
     crate::agent::tic(crate::agent::Moment::PasseHoraire);
     // La passe est déjà notée (début) et les contrôles de la machine faits : un scan du réseau qui ne peut pas se
@@ -1277,12 +1281,70 @@ fn lire_unites(dossier: &Path, nom: &str, juger_minuterie: bool) -> Lecture {
     Lecture::Lue { programme, a_jour }
 }
 
-/// Une tâche de Windows est-elle d'aujourd'hui ? Jugé sur « dès que possible » seul : les tâches d'avant ne l'ont
-/// jamais eu, celles d'aujourd'hui toujours, même quand Windows refuse le déclencheur d'ouverture de session (la tâche
-/// est alors posée sans lui, et ce n'est pas une version d'avant : la refaire retomberait sur le même refus).
+/// Une tâche de Windows est-elle d'aujourd'hui ? Jugé sur « dès que possible » et les réglages du mode discret (sur
+/// batterie, 8 heures au plus, une seule à la fois) : les tâches d'avant n'ont pas les uns ou les autres, celles
+/// d'aujourd'hui toujours, même quand Windows refuse le déclencheur d'ouverture de session (la tâche est alors posée
+/// sans lui, et ce n'est pas une version d'avant : la refaire retomberait sur le même refus).
 #[cfg(any(windows, test))]
 fn a_jour_windows(d: &Definition) -> bool {
-    d.des_que_possible
+    d.des_que_possible && d.sur_batterie && d.limite == "PT8H" && d.une_a_la_fois
+}
+
+/// Une tâche à reposer seule : active, qui rattrape déjà (« dès que possible »), mais sans les réglages du mode
+/// discret (posée par une version d'avant ce lot). La reposer ne fait que la renforcer : le même programme, les
+/// réglages d'aujourd'hui. Une tâche sans rattrapage (plus ancienne, ou reprise telle qu'acceptée) garde son accord :
+/// le bilan la dit et propose de la refaire ; une tâche désactivée le reste.
+#[cfg(any(windows, test))]
+fn a_reposer(d: &Definition) -> bool {
+    d.active && d.des_que_possible && !a_jour_windows(d)
+}
+
+/// Les tâches de la passe et de l'entretien d'une version d'avant (`a_reposer`) : reposées à la passe, avec le
+/// programme qu'elles lancent déjà, chacune notée au journal (reposée, ou pas pu l'être). Rien à reposer : une
+/// lecture du planificateur, rien d'autre.
+#[cfg(windows)]
+fn reposer_les_taches_d_avant() {
+    let quoi = [Planifie::Surveillance, Planifie::Entretien];
+    let Some(lues) = definitions_windows(&quoi.map(|q| q.noms().1)) else {
+        return;
+    };
+    for q in quoi {
+        let Some((_, d)) = lues.iter().find(|(n, _)| n.eq_ignore_ascii_case(q.noms().1)) else {
+            continue;
+        };
+        if !a_reposer(d) {
+            continue;
+        }
+        let exe = d.programme.trim().trim_matches('"');
+        let ok = match q {
+            Planifie::Surveillance => installer(exe, Reglages::Aujourdhui),
+            Planifie::Entretien => crate::entretien::reposer(exe),
+        };
+        noter_repose(q, ok);
+    }
+}
+
+/// La note au journal d'une tâche d'avant reposée (ou pas) par la passe.
+#[cfg(windows)]
+fn noter_repose(q: Planifie, ok: bool) {
+    use crate::modele::evenement::{Evenement, Source};
+    let tache = q.dans_une_phrase();
+    let quoi = if ok {
+        trf!(
+            "Tâche planifiée de {tache}, d'une version d'avant : reposée avec les réglages d'aujourd'hui (sur batterie aussi, 8 heures au plus, jamais deux à la fois), le même programme",
+            "Scheduled task of {tache}, from an earlier version: set again with today's settings (on battery too, 8 hours at most, never two at once), the same program"
+        )
+    } else {
+        trf!(
+            "Tâche planifiée de {tache}, d'une version d'avant : pas pu être reposée avec les réglages d'aujourd'hui ; le bilan le dit",
+            "Scheduled task of {tache}, from an earlier version: could not be set again with today's settings; the check says so"
+        )
+    };
+    let cle = match q {
+        Planifie::Surveillance => "planifie|repose|surveillance",
+        Planifie::Entretien => "planifie|repose|entretien",
+    };
+    crate::modele::journal::noter(Evenement::action(Source::Vanguard, &quoi, ok, &[]).cle(Some(cle)));
 }
 
 /// Le programme absent est-il sur un lecteur débranché, ou sur la clé branchée à une autre place ? La tâche lance
@@ -1429,9 +1491,26 @@ pub(crate) fn juger_tache(
         });
     }
     // L'entretien a déjà son rattrapage (-StartWhenAvailable) ; et pas de RunAtLoad pour lui : il notifierait à
-    // chaque ouverture de session.
+    // chaque ouverture de session. Sous Windows, sans les réglages du mode discret (une version d'avant que la passe
+    // n'a pas pu reposer) : dit, en information.
     if quoi == Planifie::Entretien {
-        return None;
+        return matches!(a_jour, Ok(false)).then(|| {
+            crate::machine::alerte(
+                "Surveillance",
+                Niveau::Info,
+                tr!(
+                    "L'entretien du mois a été planifié par une version d'avant : il ne part pas sur batterie, s'arrête quand le secteur part et après 72 heures.",
+                    "The monthly check-up was scheduled by an earlier version: it does not start on battery, stops when the power is unplugged and after 72 hours."
+                ),
+            )
+            .manuel(
+                tr!(
+                    "Le mettre à jour : « vanguard entretien on » refait la tâche avec les réglages d'aujourd'hui ; rien d'autre ne change",
+                    "Update it: “vanguard maintenance on” redoes the task with today's settings; nothing else changes"
+                ),
+                &[],
+            )
+        });
     }
     match a_jour {
         Ok(true) => return None,
@@ -1455,8 +1534,8 @@ pub(crate) fn juger_tache(
         )
     } else {
         tr!(
-            "La surveillance horaire a été planifiée par une version d'avant : elle ne rattrape pas une heure manquée (ordinateur éteint ou en veille) et ne passe pas à l'ouverture de session.",
-            "The hourly monitoring was scheduled by an earlier version: it does not catch up a missed hour (computer off or asleep) and does not run at sign-in."
+            "La surveillance horaire a été planifiée par une version d'avant, sans tous les réglages d'aujourd'hui : rattraper une heure manquée (ordinateur éteint ou en veille), passer à l'ouverture de session, tourner sur batterie aussi, 8 heures au plus, jamais deux à la fois.",
+            "The hourly monitoring was scheduled by an earlier version, without all of today's settings: catching up a missed hour (computer off or asleep), running at sign-in, running on battery too, 8 hours at most, never two at once."
         )
     };
     Some(
@@ -1893,15 +1972,20 @@ pub(crate) fn tache_existe(noms: &[&str]) -> bool {
 }
 
 /// Ce que le Planificateur de Windows dit d'une tâche : le programme de sa première action, ses deux réglages de
-/// rattrapage (« dès que possible » après une heure manquée, un déclencheur à l'ouverture de session) et si elle est
-/// active.
+/// rattrapage (« dès que possible » après une heure manquée, un déclencheur à l'ouverture de session), si elle est
+/// active, et les réglages que le mode discret lui demande : sur batterie (ni empêchée au départ ni arrêtée quand le
+/// secteur part), sa durée au plus (« PT8H » : 8 heures) et une seule à la fois (IgnoreNew).
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // des réglages lus du Planificateur, chacun pour lui-même
 pub(crate) struct Definition {
     pub programme: String,
     pub des_que_possible: bool,
     pub a_l_ouverture: bool,
     pub active: bool,
+    pub sur_batterie: bool,
+    pub limite: String,
+    pub une_a_la_fois: bool,
 }
 
 /// Les tâches nommées `noms` : le planificateur d'abord, PowerShell en secours ; `None` si aucun des deux ne répond.
@@ -1919,13 +2003,14 @@ pub(crate) fn definitions_windows(noms: &[&str]) -> Option<Vec<(String, Definiti
     Some(lire_definitions_ps(&sortie))
 }
 
-/// Le script de secours : une ligne « nom|programme|StartWhenAvailable|déclencheurs à l'ouverture|état » par tâche.
+/// Le script de secours : une ligne « nom|programme|StartWhenAvailable|déclencheurs à l'ouverture|état|
+/// DisallowStartIfOnBatteries|StopIfGoingOnBatteries|ExecutionTimeLimit|MultipleInstances » par tâche.
 #[cfg(any(windows, test))]
 fn script_definitions(liste: &str) -> String {
     format!(
         "Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {{ $_.TaskName -in @({liste}) }} | ForEach-Object {{ \
-         $o = @($_.Triggers | Where-Object {{ $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' }}).Count; \
-         \"$($_.TaskName)|$($_.Actions[0].Execute)|$($_.Settings.StartWhenAvailable)|$o|$($_.State)\" }}"
+         $o = @($_.Triggers | Where-Object {{ $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' }}).Count; $r = $_.Settings; \
+         \"$($_.TaskName)|$($_.Actions[0].Execute)|$($r.StartWhenAvailable)|$o|$($_.State)|$($r.DisallowStartIfOnBatteries)|$($r.StopIfGoingOnBatteries)|$($r.ExecutionTimeLimit)|$($r.MultipleInstances)\" }}"
     )
 }
 
@@ -1936,14 +2021,29 @@ pub(crate) fn lire_definitions_ps(sortie: &str) -> Vec<(String, Definition)> {
         .lines()
         .filter_map(|l| {
             let champs: Vec<&str> = l.trim().split('|').collect();
-            let [nom, programme, des_que_possible, ouverture, etat] = champs[..] else {
+            let [
+                nom,
+                programme,
+                des_que_possible,
+                ouverture,
+                etat,
+                empechee,
+                arretee,
+                limite,
+                instances,
+            ] = champs[..]
+            else {
                 return None;
             };
-            let des_que_possible = match des_que_possible {
-                "True" => true,
-                "False" => false,
-                _ => return None,
+            let oui = |v: &str| match v {
+                "True" => Some(true),
+                "False" => Some(false),
+                _ => None,
             };
+            let des_que_possible = oui(des_que_possible)?;
+            let sur_batterie = !oui(empechee)? && !oui(arretee)?;
+            // Le nom de l'énumération, ou son nombre (TASK_INSTANCES_IGNORE_NEW = 2) selon ce que rend PowerShell.
+            let une_a_la_fois = matches!(instances, "IgnoreNew" | "2");
             let ouverture = ouverture.parse::<u32>().ok()?;
             (!nom.is_empty() && !etat.is_empty()).then(|| {
                 (
@@ -1953,6 +2053,9 @@ pub(crate) fn lire_definitions_ps(sortie: &str) -> Vec<(String, Definition)> {
                         des_que_possible,
                         a_l_ouverture: ouverture > 0,
                         active: etat != "Disabled",
+                        sur_batterie,
+                        limite: limite.to_string(),
+                        une_a_la_fois,
                     },
                 )
             })
@@ -2512,13 +2615,18 @@ mod tests {
         let c = juger_tache(Planifie::Entretien, &lue(true), None, parti).expect("constat");
         assert_eq!(c.probleme, Some(Niveau::Moyen));
         assert!(c.message.contains("entretien") || c.message.contains("check-up"));
-        assert!(juger_tache(Planifie::Entretien, &lue(false), None, |_| true).is_none());
+        // L'entretien d'une version d'avant (sous Windows, sans les réglages du mode discret) : dit, en information.
+        let c = juger_tache(Planifie::Entretien, &lue(false), None, |_| true).expect("entretien d'avant");
+        assert_eq!(c.probleme, Some(Niveau::Info));
+        assert!(juger_tache(Planifie::Entretien, &lue(true), None, |_| true).is_none());
     }
 
     #[test]
     fn tache_sans_declencheur_d_ouverture_reste_d_aujourd_hui() {
         // Windows a refusé -AtLogOn : la tâche d'aujourd'hui est posée avec StartWhenAvailable seul.
-        let lues = lire_definitions_ps("vanguard - surveillance du reseau|C:\\vanguard.exe|True|0|Ready\n");
+        let lues = lire_definitions_ps(
+            "vanguard - surveillance du reseau|C:\\vanguard.exe|True|0|Ready|False|False|PT8H|IgnoreNew\n",
+        );
         let d = &lues[0].1;
         assert!(d.des_que_possible && !d.a_l_ouverture);
         assert!(a_jour_windows(d));
@@ -2532,8 +2640,59 @@ mod tests {
         };
         assert!(juger_tache(Planifie::Surveillance, &l, None, |_| true).is_none());
         // Une tâche d'avant n'a jamais eu StartWhenAvailable.
-        let avant = lire_definitions_ps("x|C:\\vanguard.exe|False|0|Ready\n");
+        let avant = lire_definitions_ps("x|C:\\vanguard.exe|False|0|Ready|True|True|PT72H|IgnoreNew\n");
         assert!(!a_jour_windows(&avant[0].1));
+    }
+
+    /// Une tâche posée avant le mode discret (le rattrapage, mais les défauts du Planificateur : pas sur batterie,
+    /// 72 heures, une nouvelle en file) n'est pas à jour : chaque réglage manquant seul suffit ; la passe la repose
+    /// seule si elle est active et rattrape déjà, jamais une plus ancienne (son accord) ni une désactivée.
+    #[test]
+    fn tache_d_avant_le_mode_discret_pas_a_jour() {
+        let aujourdhui = Definition {
+            programme: "C:\\vanguard.exe".into(),
+            des_que_possible: true,
+            a_l_ouverture: true,
+            active: true,
+            sur_batterie: true,
+            limite: "PT8H".into(),
+            une_a_la_fois: true,
+        };
+        assert!(a_jour_windows(&aujourdhui) && !a_reposer(&aujourdhui));
+        let manque = |f: &dyn Fn(&mut Definition)| {
+            let mut d = aujourdhui.clone();
+            f(&mut d);
+            d
+        };
+        for d in [
+            manque(&|d| d.sur_batterie = false),
+            manque(&|d| d.limite = "PT72H".into()),
+            manque(&|d| d.limite = String::new()),
+            manque(&|d| d.une_a_la_fois = false),
+        ] {
+            assert!(!a_jour_windows(&d), "{d:?}");
+            assert!(a_reposer(&d), "{d:?}");
+        }
+        let plus_ancienne = manque(&|d| {
+            d.des_que_possible = false;
+            d.sur_batterie = false;
+        });
+        assert!(!a_jour_windows(&plus_ancienne) && !a_reposer(&plus_ancienne));
+        let coupee = manque(&|d| {
+            d.active = false;
+            d.sur_batterie = false;
+        });
+        assert!(!a_reposer(&coupee));
+        // Par PowerShell : empêchée au départ sur batterie, ou arrêtée quand le secteur part, ce n'est pas « sur
+        // batterie » ; MultipleInstances lu par son nom ou son nombre.
+        let lues = lire_definitions_ps(
+            "a|C:\\v.exe|True|1|Ready|True|False|PT8H|IgnoreNew\n\
+             b|C:\\v.exe|True|1|Ready|False|True|PT8H|2\n\
+             c|C:\\v.exe|True|1|Ready|False|False|PT8H|Queue\n\
+             d|C:\\v.exe|True|1|Ready|False|False|PT8H|2\n",
+        );
+        let a_jour: Vec<bool> = lues.iter().map(|(_, d)| a_jour_windows(d)).collect();
+        assert_eq!(a_jour, [false, false, false, true], "{lues:?}");
     }
 
     #[test]
@@ -2718,10 +2877,12 @@ mod tests {
 
     #[test]
     fn definitions_lues_par_powershell() {
-        let sortie = "vanguard - surveillance du reseau|C:\\Users\\alice\\vanguard.exe|True|1|Ready\n\
-                      vanguard - entretien du mois|C:\\vanguard.exe|False|0|Disabled\n\
+        let sortie = "vanguard - surveillance du reseau|C:\\Users\\alice\\vanguard.exe|True|1|Ready|False|False|PT8H|IgnoreNew\n\
+                      vanguard - entretien du mois|C:\\vanguard.exe|False|0|Disabled|True|True|PT72H|Parallel\n\
                       abîmée|sans|champs\n\
-                      x|y|Peut-être|1|Ready\n";
+                      d'avant|C:\\vanguard.exe|True|1|Ready\n\
+                      x|y|Peut-être|1|Ready|False|False|PT8H|IgnoreNew\n\
+                      z|y|True|1|Ready|Peut-être|False|PT8H|IgnoreNew\n";
         let lues = lire_definitions_ps(sortie);
         assert_eq!(lues.len(), 2, "{lues:?}");
         assert_eq!(
@@ -2733,16 +2894,21 @@ mod tests {
                     des_que_possible: true,
                     a_l_ouverture: true,
                     active: true,
+                    sur_batterie: true,
+                    limite: "PT8H".into(),
+                    une_a_la_fois: true,
                 }
             )
         );
-        assert!(!lues[1].1.des_que_possible && !lues[1].1.a_l_ouverture && !lues[1].1.active);
-        // Le script de secours nomme les tâches et rend ces cinq champs.
+        let l = &lues[1].1;
+        assert!(!l.des_que_possible && !l.a_l_ouverture && !l.active && !l.sur_batterie && !l.une_a_la_fois);
+        assert_eq!(l.limite, "PT72H");
+        // Le script de secours nomme les tâches et rend ces neuf champs.
         let script = script_definitions("'a','b'");
         assert!(script.contains("-in @('a','b')") && script.contains("MSFT_TaskLogonTrigger"));
-        assert!(
-            script.contains("$($_.TaskName)|$($_.Actions[0].Execute)|$($_.Settings.StartWhenAvailable)|$o|$($_.State)")
-        );
+        assert!(script.contains(
+            "$($_.TaskName)|$($_.Actions[0].Execute)|$($r.StartWhenAvailable)|$o|$($_.State)|$($r.DisallowStartIfOnBatteries)|$($r.StopIfGoingOnBatteries)|$($r.ExecutionTimeLimit)|$($r.MultipleInstances)"
+        ));
     }
 
     fn etat(score: u32, alertes: &[&str]) -> EtatMachine {

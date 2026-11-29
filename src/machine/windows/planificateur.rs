@@ -8,8 +8,8 @@ use windows::Win32::Foundation::VARIANT_BOOL;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::TaskScheduler::{
     IComHandlerAction, IExecAction, IRegisteredTask, ITaskFolder, ITaskService, TASK_ACTION_COM_HANDLER,
-    TASK_ACTION_EXEC, TASK_ACTION_TYPE, TASK_ENUM_HIDDEN, TASK_STATE_DISABLED, TASK_TRIGGER_LOGON, TASK_TRIGGER_TYPE2,
-    TaskScheduler,
+    TASK_ACTION_EXEC, TASK_ACTION_TYPE, TASK_ENUM_HIDDEN, TASK_INSTANCES_IGNORE_NEW, TASK_INSTANCES_POLICY,
+    TASK_STATE_DISABLED, TASK_TRIGGER_LOGON, TASK_TRIGGER_TYPE2, TaskScheduler,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BSTR, Interface};
@@ -248,15 +248,24 @@ pub(crate) fn xml(nom: &str) -> Option<String> {
 }
 
 /// Ce que lance une tâche (sa première action qui lance un programme), si elle part dès que possible après un
-/// passage manqué, si elle a un déclencheur à l'ouverture de session, et si elle est active.
+/// passage manqué, si elle a un déclencheur à l'ouverture de session, si elle est active, et les réglages du mode
+/// discret (sur batterie, durée au plus, une seule à la fois).
 fn definition(tache: &IRegisteredTask) -> windows::core::Result<Definition> {
     // SAFETY: tâche vivante ; chaque sortie est une variable locale valide pendant l'appel ; les collections sont
     // indexées de 1 à Count, bornes lues avant chaque accès.
     unsafe {
         let active = tache.State()? != TASK_STATE_DISABLED;
         let def = tache.Definition()?;
+        let reglages = def.Settings()?;
         let mut des_que_possible = VARIANT_BOOL::default();
-        def.Settings()?.StartWhenAvailable(&raw mut des_que_possible)?;
+        reglages.StartWhenAvailable(&raw mut des_que_possible)?;
+        let (mut empechee, mut arretee) = (VARIANT_BOOL::default(), VARIANT_BOOL::default());
+        reglages.DisallowStartIfOnBatteries(&raw mut empechee)?;
+        reglages.StopIfGoingOnBatteries(&raw mut arretee)?;
+        let mut limite = BSTR::new();
+        reglages.ExecutionTimeLimit(&raw mut limite)?;
+        let mut instances = TASK_INSTANCES_POLICY::default();
+        reglages.MultipleInstances(&raw mut instances)?;
         let declencheurs = def.Triggers()?;
         let mut nombre = 0;
         declencheurs.Count(&raw mut nombre)?;
@@ -287,6 +296,9 @@ fn definition(tache: &IRegisteredTask) -> windows::core::Result<Definition> {
             des_que_possible: des_que_possible.as_bool(),
             a_l_ouverture,
             active,
+            sur_batterie: !empechee.as_bool() && !arretee.as_bool(),
+            limite: limite.to_string(),
+            une_a_la_fois: instances == TASK_INSTANCES_IGNORE_NEW,
         })
     }
 }

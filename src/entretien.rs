@@ -459,6 +459,13 @@ fn installer(exe: &str) -> bool {
     crate::machine::windows::ps(&script_tache(exe, TACHE_WINDOWS)).is_some()
 }
 
+/// La tâche d'une version d'avant reposée par la passe (`surveillance::reposer_les_taches_d_avant`) avec le programme
+/// qu'elle lance déjà : seulement les réglages d'aujourd'hui en plus.
+#[cfg(windows)]
+pub(crate) fn reposer(exe: &str) -> bool {
+    installer(exe)
+}
+
 #[allow(
     clippy::arithmetic_side_effects,
     clippy::as_conversions,
