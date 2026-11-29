@@ -76,7 +76,7 @@ fn famille(nom: &str) -> &'static str {
 }
 
 /// Les codes de `Raison::code` (`modele::raison`) : un essai les compare aux variantes.
-pub(crate) const RAISONS: [&str; 15] = [
+pub(crate) const RAISONS: [&str; 16] = [
     "droits",
     "absente",
     "illisible",
@@ -92,6 +92,7 @@ pub(crate) const RAISONS: [&str; 15] = [
     "sans-accord",
     "audit-coupe",
     "en-cours",
+    "autre-compte",
 ];
 
 /// Le code d'une raison, pris dans la liste ; rien sinon.
@@ -883,6 +884,7 @@ mod tests {
             Raison::SansAccord,
             Raison::AuditCoupe(x()),
             Raison::EnCours(x()),
+            Raison::AutreCompte,
         ];
         assert_eq!(toutes.len(), RAISONS.len());
         for r in &toutes {

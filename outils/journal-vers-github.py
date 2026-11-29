@@ -81,7 +81,8 @@ LIGNE_CHAMPS = re.compile(
 # Les codes de raison (modele::Raison) d'une vérification impossible attendue : l'état de l'ordinateur ou un choix de
 # la personne, jamais un défaut du code. « droits » n'y est PAS : depuis le lot J1, le programme ne note un refus faute
 # de droits que s'il tourne élevé (administrateur, root), et ce refus-là est un vrai défaut, à rapporter.
-CODES_ATTENDUS = {"sans-accord", "audit-coupe", "en-cours"}
+# « autre-compte » (0.103) : élevé sans compte appelant connu, ce qui est au compte de la personne ne se lit pas.
+CODES_ATTENDUS = {"sans-accord", "audit-coupe", "en-cours", "autre-compte"}
 # Avant le code dans la ligne de champs (0.88 à 0.91) : chaque raison du message, reconnue en entier. Les textes sont
 # ceux du programme (src/journaux_windows/regles/resultat.rs `manque`, machine/windows/ssh.rs et evenements.rs,
 # machine/linux/maj.rs `sans_accord_aur`, protection/perimes/verdicts.rs), en français et en anglais ; les premiers

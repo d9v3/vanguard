@@ -35,7 +35,7 @@ example, finds it, to rebuild it if needed.
   strong consent through polkit will come in a separate batch), noted in the log before it takes effect (log busy or
   unreadable: nothing changes), said again by a notification every day and in each check; an unknown setting, one changed outside Vanguard or carried over from an
   older version counts as "Automatic". The check run under sudo reads the setting of the account that started it, or says
-  “not checked”; so it does as administrator with no known calling account (su, doas, elevated Windows) and for an
+  “not checked”; so it does as administrator with no known calling account (su, doas, elevated Windows: a state of the launch, which the error log does not record) and for an
   unreadable wait state, in "Always quiet" too. Turning off real-time protection ("settings real-time no", menu) is also noted
   in the log before it takes effect: the note not written, nothing changes. Under GNOME and Plasma, full screen is not seen (said in
   Settings). On Windows, the scheduled tasks of the pass and the monthly check-up also run on battery, last 8 hours and never

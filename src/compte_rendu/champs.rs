@@ -157,6 +157,7 @@ pub(crate) const CODES: &[&str] = &[
     "sans-accord",
     "audit-coupe",
     "en-cours",
+    "autre-compte",
     // invariants de l'autotest
     "sans-regle",
     "etat-incoherent",

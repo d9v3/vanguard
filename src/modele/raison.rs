@@ -48,6 +48,10 @@ pub(crate) enum Raison {
     /// Un état passager qui se règle seul (une nouvelle version en cours de déploiement) : la phrase dit lequel.
     #[cfg_attr(not(any(test, windows)), allow(dead_code))] // posée par les logiciels périmés, jugés sous Windows
     EnCours(String),
+    /// Vanguard tourne en administrateur ou en root sans savoir quel compte l'a lancé (root par su ou doas, Windows
+    /// élevé) : ce qui est au compte de la personne (son réglage Performance) ne se lit pas d'ici. Son état, pas un
+    /// défaut du code ; toujours « non vérifié ».
+    AutreCompte,
 }
 
 impl Raison {
@@ -69,6 +73,7 @@ impl Raison {
             Raison::SansAccord => "sans-accord",
             Raison::AuditCoupe(_) => "audit-coupe",
             Raison::EnCours(_) => "en-cours",
+            Raison::AutreCompte => "autre-compte",
         }
     }
 
@@ -79,7 +84,7 @@ impl Raison {
     pub(crate) fn attendue(&self, eleve: bool) -> bool {
         match self {
             Raison::Droits => !eleve,
-            Raison::SansAccord | Raison::AuditCoupe(_) | Raison::EnCours(_) => true,
+            Raison::SansAccord | Raison::AuditCoupe(_) | Raison::EnCours(_) | Raison::AutreCompte => true,
             Raison::Absente(_)
             | Raison::Illisible(_)
             | Raison::Muette
@@ -128,6 +133,10 @@ impl Raison {
             Raison::Introuvable => ("introuvable".into(), "not found".into()),
             Raison::Falsifie => ("changé hors de Vanguard".into(), "changed outside Vanguard".into()),
             Raison::SansAccord => ("sans votre accord".into(), "without your consent".into()),
+            Raison::AutreCompte => (
+                "pas lancé par un compte connu".into(),
+                "not started by a known account".into(),
+            ),
             Raison::Refuse(p) | Raison::Echoue(p) | Raison::AuditCoupe(p) | Raison::EnCours(p) => {
                 (p.clone(), p.clone())
             }
@@ -262,6 +271,7 @@ mod tests {
             Raison::SansAccord,
             Raison::AuditCoupe("journal désactivé".into()),
             Raison::EnCours("déploiement de la 156.0.4314.50 en cours".into()),
+            Raison::AutreCompte,
         ];
         let mut codes = std::collections::HashSet::new();
         for r in &toutes {
@@ -279,9 +289,12 @@ mod tests {
         // Attendues (le journal des erreurs se tait) : seulement l'état de l'ordinateur et les choix de la personne,
         // et les droits seulement sans élévation. Tout le reste est un défaut possible du code, noté.
         let attendues: Vec<&str> = toutes.iter().filter(|r| r.attendue(false)).map(Raison::code).collect();
-        assert_eq!(attendues, ["droits", "sans-accord", "audit-coupe", "en-cours"]);
+        assert_eq!(
+            attendues,
+            ["droits", "sans-accord", "audit-coupe", "en-cours", "autre-compte"]
+        );
         let eleve: Vec<&str> = toutes.iter().filter(|r| r.attendue(true)).map(Raison::code).collect();
-        assert_eq!(eleve, ["sans-accord", "audit-coupe", "en-cours"]);
+        assert_eq!(eleve, ["sans-accord", "audit-coupe", "en-cours", "autre-compte"]);
     }
 
     /// Une écriture qui échoue (disque plein, fichier en lecture seule ou tenu par un autre programme) : jamais dite

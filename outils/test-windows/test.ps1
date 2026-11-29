@@ -540,11 +540,13 @@ try {
     #  - audit-coupe : l'ordinateur n'écrit pas ce qu'il faudrait lire (audit éteint, journal désactivé, vide, absent
     #    ici, historique court, politique d'audit réduite) ; un groupe de raisons ne l'a que si toutes en sont ;
     #  - en-cours : déploiement d'une nouvelle version d'Edge (3 jours) ou d'Office (7 jours), seul non vérifié ;
-    #  - sans-accord : un accord que la personne n'a pas donné (AUR, sous Linux seulement).
+    #  - sans-accord : un accord que la personne n'a pas donné (AUR, sous Linux seulement) ;
+    #  - autre-compte : élevé sans compte appelant connu, le réglage du compte de la personne ne se lit pas (mode
+    #    discret) ; attendu seulement en administrateur, un défaut sinon.
     # Toute autre raison (illisible, echoue, muette, panique, non-precisee…) ou une raison absente reste un défaut.
     $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     $raisonsAttendues = @('audit-coupe', 'en-cours', 'sans-accord')
-    if (-not $admin) { $raisonsAttendues += 'droits' }
+    if (-not $admin) { $raisonsAttendues += 'droits' } else { $raisonsAttendues += 'autre-compte' }
     $attendus = @($impossibles | Where-Object { $_.raison -and $raisonsAttendues -contains $_.raison })
     $attendus | ForEach-Object { Info "Non vérifié, état de cette machine (attendu, raison $($_.raison)) : $($_.categorie) — $($_.message)" }
     $impossibles = @($impossibles | Where-Object { $attendus -notcontains $_ })

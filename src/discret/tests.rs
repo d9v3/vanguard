@@ -707,7 +707,10 @@ fn le_constat_dit_la_baisse_et_ce_qui_ne_se_lit_pas() {
     );
     assert!(constat_de(Ok(Mode::Automatique), &vide).probleme.is_none());
     assert!(constat_de(Ok(Mode::Normal), &vide).probleme.is_none());
-    let refuse = constat_de(Err("refusé".into()), &vide);
+    let refuse = constat_de(
+        Err((crate::modele::Raison::Illisible("refusé".into()), "refusé".into())),
+        &vide,
+    );
     assert_eq!(refuse.probleme, Some(Niveau::Info));
     assert!(!refuse.verifie, "un réglage illisible n'est jamais vérifié");
     // Un état douteux : jamais « ok », en Automatique comme en Normal ; « Toujours discret » se dit d'abord.
@@ -725,13 +728,25 @@ fn le_constat_dit_la_baisse_et_ce_qui_ne_se_lit_pas() {
     assert!(compte_introuvable(Droits::Appelant, true, false).is_some());
     assert!(compte_introuvable(Droits::Appelant, true, true).is_none());
     assert!(compte_introuvable(Droits::Compte, false, false).is_none());
-    // En administrateur sans compte appelant connu (su, doas ; Windows élevé) : non vérifié, même un dossier là.
+    // Sous sudo sans le dossier : le compte est connu, son dossier devrait se trouver : une raison notée au journal.
+    let (code, _) = compte_introuvable(Droits::Appelant, true, false).unwrap_or_else(|| unreachable!());
+    assert_eq!(code.code(), "illisible");
+    assert!(!code.attendue(true));
+    // En administrateur sans compte appelant connu (su, doas ; Windows élevé) : non vérifié, même un dossier là, avec
+    // une raison typée attendue (l'état du lancement : ni Bug de l'essai Windows, ni ligne au journal des erreurs).
     for (appelant, existe) in [(false, false), (false, true), (true, true)] {
         let r = compte_introuvable(Droits::SansAppelant, appelant, existe);
         assert!(
-            r.as_deref()
-                .is_some_and(|r| r.contains("pas lu d'ici") || r.contains("not read from here")),
+            r.as_ref()
+                .is_some_and(|(code, r)| *code == crate::modele::Raison::AutreCompte
+                    && (r.contains("pas lu d'ici") || r.contains("not read from here"))),
             "{r:?}"
+        );
+        let c = constat_de(Err(r.unwrap_or_else(|| unreachable!())), &Etat::Vide);
+        assert!(!c.verifie && c.probleme.is_some(), "{}", c.message);
+        assert_eq!(
+            c.precision,
+            crate::modele::Precision::NonVerifie(crate::modele::Raison::AutreCompte)
         );
     }
     let mut f = Fichier {

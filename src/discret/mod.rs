@@ -931,7 +931,10 @@ pub(crate) fn constat() -> crate::machine::Constat {
         Some(raison) => Err(raison),
         None => crate::parametres::performance_du_compte(&dossier)
             .map(|p| Mode::lu(p.as_deref()))
-            .map_err(|e| e.to_string()),
+            .map_err(|e| {
+                let texte = e.to_string();
+                (crate::modele::Raison::Illisible(texte.clone()), texte)
+            }),
     };
     let etat = lire_juge(crate::sceau::juge_sans_ecrire_dans(&dossier, crate::sceau::DISCRET));
     constat_de(reglage, &etat)
@@ -948,34 +951,38 @@ enum Droits {
     SansAppelant,
 }
 
-/// La raison de dire « non vérifié » au lieu du défaut lu dans un dossier vide ou dans celui de root :
-/// - `Droits::SansAppelant` : le réglage lu serait celui de root ou de l'administrateur, pas celui de la personne ;
+/// La raison de dire « non vérifié » au lieu du défaut lu dans un dossier vide ou dans celui de root, typée et dite :
+/// - `Droits::SansAppelant` : le réglage lu serait celui de root ou de l'administrateur, pas celui de la personne.
+///   `AutreCompte`, attendue : l'état du lancement, pas un défaut du code (le journal des erreurs ne la note pas) ;
 /// - `Droits::Appelant` (sudo, pkexec) : le dossier du compte qui a lancé Vanguard introuvable (compte inconnu, ou
-///   dossier absent : peut-être ailleurs, par un XDG_DATA_HOME qui ne se lit pas d'ici).
+///   dossier absent : peut-être ailleurs, par un XDG_DATA_HOME qui ne se lit pas d'ici). `Illisible`, notée : le
+///   compte est connu, son dossier devrait se trouver.
 ///
 /// Limite dite : sous sudo, le dossier de l'appelant est pris à son chemin par défaut (~/.local/share/vanguard,
 /// `temps_reel::dossier_appelant`). Si un vieux dossier y reste alors que ses vraies données sont sous un
 /// XDG_DATA_HOME à lui, c'est le vieux qui est lu, sans que rien d'ici ne puisse le savoir.
-fn compte_introuvable(droits: Droits, appelant: bool, existe: bool) -> Option<String> {
+fn compte_introuvable(droits: Droits, appelant: bool, existe: bool) -> Option<(crate::modele::Raison, String)> {
     if droits == Droits::SansAppelant {
-        return Some(
+        return Some((
+            crate::modele::Raison::AutreCompte,
             tr!(
                 "Vanguard tourne en administrateur sans compte appelant connu : réglage du compte de la personne pas lu d'ici",
                 "Vanguard runs as administrator with no known calling account: the person's account setting is not read from here"
             )
             .to_string(),
-        );
+        ));
     }
     (droits == Droits::Appelant && !(appelant && existe)).then(|| {
-        tr!(
+        let texte = tr!(
             "dossier de données du compte introuvable d'ici",
             "the account's data folder cannot be found from here"
         )
-        .to_string()
+        .to_string();
+        (crate::modele::Raison::Illisible(texte.clone()), texte)
     })
 }
 
-fn constat_de(reglage: Result<Mode, String>, etat: &Etat) -> crate::machine::Constat {
+fn constat_de(reglage: Result<Mode, (crate::modele::Raison, String)>, etat: &Etat) -> crate::machine::Constat {
     use crate::modele::Raison;
     const CAT: &str = "Surveillance";
     // La tâche la plus de suite à la limite (la première dans l'ordre des tâches, à égalité).
@@ -990,9 +997,9 @@ fn constat_de(reglage: Result<Mode, String>, etat: &Etat) -> crate::machine::Con
         Etat::Vide | Etat::Douteux(_) => None,
     };
     match reglage {
-        Err(raison) => crate::machine::impossible_par(
+        Err((code, raison)) => crate::machine::impossible_par(
             CAT,
-            Raison::Illisible(raison.clone()),
+            code,
             trf!(
                 "Le réglage Performance du compte ne se lit pas d'ici ({raison}) : le mode discret n'est pas vérifié.",
                 "The account's Performance setting cannot be read from here ({raison}): quiet mode is not checked."

@@ -39,7 +39,7 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   illisible : rien ne change), redite par une
   notification chaque jour et dans chaque bilan ; un réglage inconnu, changé hors de Vanguard ou repris d'une version
   d'avant vaut « Automatique ». Le bilan lancé sous sudo lit le réglage du compte qui l'a lancé, ou dit « non vérifié »
-  ; de même en administrateur sans compte appelant connu (su, doas, Windows élevé) et pour un état des attentes
+  ; de même en administrateur sans compte appelant connu (su, doas, Windows élevé : un état du lancement, que le journal des erreurs ne note pas) et pour un état des attentes
   illisible, en « Toujours discret » aussi. La coupure de la protection en temps réel (« parametres temps-reel non », menu) est
   elle aussi notée au journal avant l'effet : la note pas écrite, rien ne change. Sous GNOME et Plasma, le plein écran ne se voit pas (dit dans Paramètres).
   Sous Windows, les tâches planifiées de la passe et de l'entretien tournent aussi sur batterie, tiennent 8 heures et ne
