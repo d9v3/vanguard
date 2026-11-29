@@ -1077,24 +1077,39 @@ fn performance_dans(
     if baisse && !accord() {
         return Ok((avant, avant));
     }
-    if avant != voulu && !noter(avant, voulu) && baisse {
-        return Err(crate::modele::Echec::refuse(
-            "parametres/performance",
-            tr!(
-                "Le journal ne s'écrit pas : une baisse de protection ne se fait pas sans y être notée. Rien n'a changé.",
-                "The log cannot be written: a protection decrease is not made without being noted there. Nothing changed."
-            ),
-        ));
-    }
+    // L'accord a été donné sur `avant`, lu hors du verrou. Sous le verrou, la décision se rejuge sur le fichier relu :
+    // changé entre-temps (un autre Vanguard, ou la personne revenue à Automatique), une montée en « Toujours
+    // discret » ne s'écrit pas, puisque l'accord (ou son absence, quand il était déjà réglé) portait sur un autre état.
+    // La note au journal se prend aussi sous le verrou, sur l'état relu : elle dit ce qui s'écrit vraiment.
+    let mut refus = None;
+    let mut relu = avant;
     // Automatique, le défaut, ne s'écrit pas : le fichier reste tel qu'avant le réglage.
     let nouveau = (voulu != Mode::Automatique).then(|| voulu.cle().to_string());
     modifier_dans(chemin, |f| {
+        relu = Mode::lu(f.performance.as_deref());
+        if voulu == Mode::ToujoursDiscret && relu != avant {
+            refus = Some(tr!(
+                "Le mode discret a changé pendant la question : rien n'a changé. Relancez la commande pour décider sur le réglage d'aujourd'hui.",
+                "Quiet mode changed while the question was asked: nothing changed. Run the command again to decide on the current setting."
+            ));
+            return false;
+        }
+        if relu != voulu && !noter(relu, voulu) && baisse {
+            refus = Some(tr!(
+                "Le journal ne s'écrit pas : une baisse de protection ne se fait pas sans y être notée. Rien n'a changé.",
+                "The log cannot be written: a protection decrease is not made without being noted there. Nothing changed."
+            ));
+            return false;
+        }
         let change = f.performance != nouveau;
         f.performance.clone_from(&nouveau);
         change
     })
     .map_err(|e| crate::modele::Echec::ecriture("parametres/performance", &e))?;
-    Ok((avant, lire()))
+    if let Some(raison) = refus {
+        return Err(crate::modele::Echec::refuse("parametres/performance", raison));
+    }
+    Ok((relu, lire()))
 }
 
 /// `vanguard parametres performance <mode>` : « Toujours discret » après la liste de ce qui change et un accord ;
@@ -1721,6 +1736,69 @@ mod tests {
         // « normal » forgé ne baisse rien : gardé.
         std::fs::write(&f, r#"{"performance":"normal"}"#).unwrap();
         assert_eq!(charger_de(&f).unwrap().performance.as_deref(), Some("normal"));
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    /// La baisse se rejuge sous le verrou : un réglage changé entre la question et l'écriture (un autre Vanguard, ou
+    /// la personne revenue à Automatique) ne voit jamais « Toujours discret » posé sur un état que l'accord n'a pas
+    /// vu, ni noté au journal.
+    #[test]
+    fn toujours_discret_se_rejuge_sous_le_verrou() {
+        use crate::discret::Mode;
+        let f = jetable("rejuge");
+        let pose = |m: Mode| {
+            modifier_dans(&f, |x| {
+                x.performance = (m != Mode::Automatique).then(|| m.cle().to_string());
+                true
+            })
+            .unwrap();
+        };
+        let lu = || Mode::lu(charger_de(&f).ok().and_then(|x| x.performance).as_deref());
+        // L'accord donné sur Automatique ; pendant la question, le réglage passe à Normal : rien n'est écrit ni noté.
+        let mut notee = false;
+        let r = performance_dans(
+            &f,
+            Mode::ToujoursDiscret,
+            false,
+            || {
+                pose(Mode::Normal);
+                true
+            },
+            |_, _| {
+                notee = true;
+                true
+            },
+        );
+        assert!(r.is_err(), "{r:?}");
+        assert!(!notee);
+        assert_eq!(lu(), Mode::Normal);
+        // Entrelacement de fils : déjà « Toujours discret » (rien n'est demandé), un autre fil tient le verrou et
+        // revient à Automatique pendant que la commande attend. Elle ne remet pas la baisse sans accord.
+        pose(Mode::ToujoursDiscret);
+        let tenu = tenir(&f).unwrap();
+        let chemin = f.clone();
+        let commande = std::thread::spawn(move || {
+            let mut notee = false;
+            let r = performance_dans(
+                &chemin,
+                Mode::ToujoursDiscret,
+                false,
+                || false,
+                |_, _| {
+                    notee = true;
+                    true
+                },
+            );
+            (r, notee)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let mut x = charger_de(&f).unwrap();
+        x.performance = None;
+        enregistrer_dans(&x, &f).unwrap();
+        drop(tenu);
+        let (r, notee) = commande.join().unwrap();
+        assert!(!notee, "{r:?}");
+        assert_eq!(lu(), Mode::Automatique, "{r:?}");
         let _ = std::fs::remove_dir_all(f.parent().unwrap());
     }
 
