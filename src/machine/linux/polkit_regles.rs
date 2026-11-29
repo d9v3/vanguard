@@ -1635,9 +1635,11 @@ impl<'a> Analyseur<'a> {
                                 && !self.apres_point(k.saturating_sub(2))
                                 && self.signe(k.saturating_add(1), '.')
                                 && self.mot(k.saturating_add(2)).is_some_and(|x| RESULTATS.contains(&x))))
+                        // polkit n'est suivi que sous son nom nu : « this.polkit » ou « x.polkit » l'atteint autrement.
                         || (m == "polkit"
-                            && !apres_point
-                            && (!self.signe(k.saturating_add(1), '.') || self.membre_douteux(k.saturating_add(2))))
+                            && (apres_point
+                                || !self.signe(k.saturating_add(1), '.')
+                                || self.membre_douteux(k.saturating_add(2))))
                         || INTERDITS.contains(&m)
                         || (!apres_point
                             && self.noms.contains(m)
@@ -1662,11 +1664,22 @@ impl<'a> Analyseur<'a> {
     }
 }
 
+/// Les espaces d'actions que partagent plusieurs logiciels : « org.freedesktop. » couvre pkexec, systemd, udisks2 et
+/// logind. Un préfixe y doit nommer un morceau de plus.
+const ESPACES_PARTAGES: &[(&str, &str)] = &[("org", "freedesktop"), ("org", "gnome"), ("org", "kde")];
+
 /// Un préfixe d'action qui nomme au moins un espace complet : deux morceaux non vides, chacun suivi d'un point
-/// (« org.x. », « org.freedesktop.udisks2.mount »).
+/// (« org.x. », « org.freedesktop.udisks2.mount »), trois dans un espace partagé.
 fn espace_complet(t: &str) -> bool {
-    let mut morceaux = t.split('.');
-    matches!((morceaux.next(), morceaux.next(), morceaux.next()), (Some(a), Some(b), Some(_)) if !a.is_empty() && !b.is_empty())
+    let morceaux: Vec<&str> = t.split('.').collect();
+    // Les morceaux suivis d'un point, non vides, depuis le début.
+    let complets = morceaux
+        .iter()
+        .take(morceaux.len().saturating_sub(1))
+        .take_while(|m| !m.is_empty())
+        .count();
+    let partage = matches!(morceaux.as_slice(), [a, b, ..] if ESPACES_PARTAGES.contains(&(*a, *b)));
+    complets >= if partage { 3 } else { 2 }
 }
 
 fn egalite(op: &str, sens: bool) -> Qual {
@@ -2125,6 +2138,31 @@ mod tests {
         }
         let r = "polkit.addRule(function(a, s) { if (a.id.indexOf(\"org.x.\") === 0) return polkit.Result.YES; });";
         assert_eq!(larges(r), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn espace_partage_demande_un_morceau_de_plus() {
+        // « org.freedesktop. » couvre pkexec, systemd, udisks2 et logind : ce n'est pas l'espace d'un seul logiciel.
+        for prefixe in ["org.freedesktop.", "org.freedesktop.x", "org.gnome.", "org.kde."] {
+            let r = format!(
+                "polkit.addRule(function(a, s) {{ if (a.id.indexOf(\"{prefixe}\") === 0) return polkit.Result.YES; }});"
+            );
+            assert_eq!(larges(&r), vec![1], "{r}");
+        }
+        let r = "polkit.addRule(function(a, s) { if (a.id.startsWith(\"org.freedesktop.udisks2.\")) return polkit.Result.YES; });";
+        assert_eq!(larges(r), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn polkit_atteint_par_un_membre_non_suivi() {
+        // « this.polkit » est le même objet que « polkit » : la règle passée là n'est pas celle que l'analyse suit.
+        for r in [
+            "var g = function(a, s) { return polkit.Result.YES; };\nthis.polkit.addRule(g);",
+            "this.polkit.addRule(function(a, s) { return 1; });",
+            "x.polkit = 1;",
+        ] {
+            assert!(!doutes(r).is_empty(), "{r}");
+        }
     }
 
     #[test]
