@@ -409,6 +409,10 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let copie = d.join("Hyprland");
         std::fs::write(&copie, b"faux").unwrap();
+        if std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&copie).unwrap()) == 0 {
+            let _ = std::fs::remove_dir_all(&d);
+            return crate::essais::saute("en root (ou sous unshare -r) : la copie de l'essai est à root");
+        }
         std::os::unix::fs::symlink(&copie, d.join("exe-copie")).unwrap();
         let noms = ["Hyprland", "hyprland"];
         assert!(!crate::machine::linux::dbus::programme_du_systeme(
