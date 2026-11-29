@@ -16,26 +16,35 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   la passe horaire, l'entretien du mois et les listes du garde attendent la fin de la charge, 6 heures au plus par
   tranche de 24 heures et par tâche, comptées par l'horloge du démarrage (veille de l'ordinateur comprise) et par
   l'heure. Après une limite atteinte, plus rien n'attend tant qu'une vraie fin de charge n'a pas été vue : une charge
-  sans fin, vraie ou faite exprès par un programme, ne retient plus la surveillance 6 heures à chaque lancement ; trois
-  limites de suite sont notifiées (puis 6, 9…) et redites dans le bilan. Les contrôles légers de la passe
+  sans fin, vraie ou faite exprès par un programme, ne retient plus la surveillance 6 heures à chaque lancement. La
+  limite atteinte, puis deux lancements de suite qui tournent sans attendre : une notification le dit (« la limite de 6
+  heures a été atteinte ; les N lancements suivants ont tourné sans attendre, la charge dure encore »), avec ce qui a
+  attendu pour cette tâche, puis revient au plus une fois par 24 heures et par tâche tant que ça dure ; le bilan le
+  redit. Les contrôles légers de la passe
   (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu), la protection en
   temps réel des fichiers, le garde et le pare-feu ne sont jamais reportés ni abaissés : les contrôles légers se font
   avant l'attente, puis chaque heure. L'audit de la machine et le scan du réseau attendent avec la passe : leurs alertes
-  (routeur usurpé, empoisonneur de noms, constats de la machine) peuvent venir jusqu'à 6 heures plus tard sous une
+  (appareil inconnu, port ouvert, routeur usurpé, empoisonneur de noms, constats de la machine) peuvent venir jusqu'à 6 heures plus tard sous une
   charge. Chaque report et chaque reprise vont au journal sur le moment ; seule la bulle de l'entretien qui n'a rien à
   faire faire attend la fin d'une charge (6 heures au plus), une alerte grave déjà levée jamais. Ensuite seulement, et
   seulement si une charge a été vue, le travail lourd tourne en priorité basse : le processeur en dernier (nice 19) et
   le disque « au repos », que seuls les ordonnanceurs bfq et mq-deadline suivent ; une analyse lancée à la main, sous
-  une charge présente à son lancement, dans un fil à elle qui se termine avec elle. Sans charge, tout tourne à sa
+  une charge présente à son lancement, dans un fil à elle qui se termine avec elle (elle n'attend jamais : la sonde du
+  bureau a 2 secondes pour répondre, sinon pas de charge). Sans charge, tout tourne à sa
   priorité d'avant. Un état des reports changé hors de Vanguard est refait (rien n'attend pendant 24 heures), noté au
   journal et notifié. Paramètres › Performance : « Automatique » (le défaut), « Normal » (comme avant : rien n'attend ni
-  ne s'abaisse), ou « Toujours discret », une baisse de protection acceptée seulement à une vraie console (jamais par un
-  tube ni un script), notée au journal avant de prendre effet (sans journal, rien ne change), redite par une
+  ne s'abaisse), ou « Toujours discret », une baisse de protection acceptée seulement à une vraie console (un tube ou un
+  script naïf est refusé ; un programme du compte qui ouvre un pseudo-terminal peut encore répondre : limite connue, un
+  accord fort par polkit viendra dans un lot à part), notée au journal avant de prendre effet (journal occupé ou
+  illisible : rien ne change), redite par une
   notification chaque jour et dans chaque bilan ; un réglage inconnu, changé hors de Vanguard ou repris d'une version
   d'avant vaut « Automatique ». Le bilan lancé sous sudo lit le réglage du compte qui l'a lancé, ou dit « non vérifié »
-  ; un état des attentes illisible aussi. Sous GNOME et Plasma, le plein écran ne se voit pas (dit dans Paramètres).
-  Sous Windows, les tâches planifiées de la passe et de l'entretien, posées ou reposées par cette version, tournent
-  aussi sur batterie, tiennent 8 heures et ne se lancent pas deux fois en même temps.
+  ; de même en administrateur sans compte appelant connu (su, doas, Windows élevé) et pour un état des attentes
+  illisible, en « Toujours discret » aussi. La coupure de la protection en temps réel (« parametres temps-reel non », menu) est
+  elle aussi notée au journal avant l'effet : la note pas écrite, rien ne change. Sous GNOME et Plasma, le plein écran ne se voit pas (dit dans Paramètres).
+  Sous Windows, les tâches planifiées de la passe et de l'entretien tournent aussi sur batterie, tiennent 8 heures et ne
+  se lancent pas deux fois en même temps ; posées par une version d'avant, elles sont jugées pas à jour et reposées
+  seules à la première passe, noté au journal.
 
 ## 28 novembre 2026 : versions 0.101.0 et 0.102.0
 

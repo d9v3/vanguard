@@ -649,7 +649,8 @@ secret annoncé caché, durée et issue), sur la sortie d'erreur et seulement da
 
 **Protection en temps réel** (Paramètres, `vanguard parametres temps-reel non [--pendant 1h|4h]`) — coupe d'un coup,
 après accord et la liste de ce qui s'arrête, ce que Vanguard fait tout seul en continu : la surveillance horaire (et
-tout ce qu'elle regarde et notifie) et la protection active du blocage, qui ne bloque plus rien toute seule. Pendant 1
+tout ce qu'elle regarde et notifie) et la protection active du blocage, qui ne bloque plus rien toute seule. La coupure est notée au journal avant
+l'effet : si la note ne s'écrit pas (journal occupé ou illisible), rien ne change. Pendant 1
 heure, 4 heures ou jusqu'à sa remise en marche (`vanguard parametres temps-reel oui`) ; la reprise est automatique à
 l'échéance, et la surveillance la constate elle-même. Les réglages de chacun ne changent pas : à la reprise, chacun
 retrouve son état d'avant. Tant qu'elle est coupée, c'est redit en tête du menu principal et sur ses lignes Surveillance

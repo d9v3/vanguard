@@ -613,7 +613,8 @@ last 200 stay in memory (`show`), never on disk or in the log.
 
 **Real-time protection** (Settings, `vanguard settings real-time no [--for 1h|4h]`) — turns off at once, after consent
 and the list of what stops, what Vanguard does by itself all the time: the hourly monitoring (and everything it watches
-and notifies) and the active protection of blocking, which no longer blocks anything by itself. For 1 hour, 4 hours or
+and notifies) and the active protection of blocking, which no longer blocks anything by itself. The cut is noted in the log before it
+takes effect: if the note cannot be written (log busy or unreadable), nothing changes. For 1 hour, 4 hours or
 until it is turned back on (`vanguard settings real-time yes`); it comes back by itself when the time is up, and the
 monitoring checks that itself. Each part's settings do not change: when it comes back, each one is as it was. While it
 is off, this is said again at the top of the main menu and on its Monitoring and Blocking lines, in each check-up (a

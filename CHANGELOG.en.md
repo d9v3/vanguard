@@ -13,27 +13,34 @@ example, finds it, to rebuild it if needed.
 
 - **Quiet mode: Vanguard no longer gets in the way of a game or a heavy application.** Under a load (GameMode active, a
   full-screen window under Hyprland or on Windows, or the processor above its number of cores for 2 minutes), the hourly
-  run, the monthly check-up and the guard lists wait for the load to end, 6 hours at most per 24-hour window and per
+  pass, the monthly check-up and the guard lists wait for the load to end, 6 hours at most per 24-hour window and per
   task, counted by the boot clock (computer sleep included) and by the time of day. After a limit is reached, nothing
   waits again until a real end of load has been seen: an endless load, real or faked by a program, no longer holds
-  monitoring back 6 hours on every start; three limits in a row are notified (then 6, 9…) and said again in the
-  check-up. The run's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known
+  monitoring back 6 hours on every start. The limit reached, then two launches in a row that run without waiting: a
+  notification says so ("the 6-hour limit has been reached; the next N launches ran without waiting, the load still
+  lasts"), with what waited for that task, then comes back at most once per 24 hours and per task while it lasts; the
+  check says it again. The pass's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known
   malware), real-time file protection, the guard and the firewall are never postponed or lowered: the light checks run
-  before the wait, then every hour. The machine audit and the network scan wait with the run: their alerts (impersonated
-  router, name poisoner, machine findings) can come up to 6 hours later under a load. Each postponement and each
-  resumption goes to the log at once; only the check-up bubble with nothing to act on waits for a load to end (6 hours
+  before the wait, then every hour. The machine audit and the network scan wait with the pass: their alerts (unknown
+  device, open port, impersonated router, name poisoner, machine findings) can come up to 6 hours later under a load. Each postponement and each
+  resumption goes to the log at once; only the monthly check-up bubble with nothing to act on waits for a load to end (6 hours
   at most), a serious alert already raised never. Only then, and only if a load was seen, does the heavy work run at low
   priority: processor last (nice 19) and disk "idle", which only the bfq and mq-deadline schedulers follow; a scan
-  started by hand, under a load present when it starts, in a thread of its own that ends with it. Without a load,
+  started by hand, under a load present when it starts, in a thread of its own that ends with it (it never waits: the desktop probe has 2 seconds to answer, otherwise no
+  load). Without a load,
   everything runs at its earlier priority. A postponement state changed outside Vanguard is rebuilt (nothing waits for
   24 hours), noted in the log and notified. Settings › Performance: "Automatic" (the default), "Normal" (as before:
-  nothing waits or is lowered), or "Always quiet", a protection decrease accepted only at a real console (never through
-  a pipe or a script), noted in the log before it takes effect (without the log, nothing changes), said again by a
-  notification every day and in each check-up; an unknown setting, one changed outside Vanguard or carried over from an
-  older version counts as "Automatic". The check-up run under sudo reads the setting of the account that started it, or
-  says “not checked”; so does an unreadable wait state. Under GNOME and Plasma, full screen is not seen (said in
-  Settings). On Windows, the scheduled tasks of the run and the check-up, set or set again by this version, also run on
-  battery, last 8 hours and never start twice at once.
+  nothing waits or is lowered), or "Always quiet", a protection decrease accepted only at a real console (a pipe or a
+  naive script is refused; a program of the account that opens a pseudo-terminal can still answer: a known limit, a
+  strong consent through polkit will come in a separate batch), noted in the log before it takes effect (log busy or
+  unreadable: nothing changes), said again by a notification every day and in each check; an unknown setting, one changed outside Vanguard or carried over from an
+  older version counts as "Automatic". The check run under sudo reads the setting of the account that started it, or says
+  “not checked”; so it does as administrator with no known calling account (su, doas, elevated Windows) and for an
+  unreadable wait state, in "Always quiet" too. Turning off real-time protection ("settings real-time no", menu) is also noted
+  in the log before it takes effect: the note not written, nothing changes. Under GNOME and Plasma, full screen is not seen (said in
+  Settings). On Windows, the scheduled tasks of the pass and the monthly check-up also run on battery, last 8 hours and never
+  start twice at once; set by an older version, they are judged out of date and set again on their own at the first
+  pass, noted in the log.
 
 ## November 28, 2026: versions 0.101.0 and 0.102.0
 
