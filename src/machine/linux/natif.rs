@@ -308,21 +308,43 @@ pub(crate) fn paquets_pacman() -> Option<Vec<(String, String)>> {
     paquets_pacman_sous(Path::new(RACINE))
 }
 
-/// Le nom vient de « %NAME% » : le couper dans le nom du dossier se tromperait, un nom de paquet peut contenir des
-/// tirets et des chiffres (« python-3to2-1.1.1-1 »).
+/// Les paquets lus (nom, version), puis les dossiers de la base dont la fiche ne se lit pas.
+pub(crate) type PacmanLu = (Vec<(String, String)>, Vec<String>);
+
+/// Les paquets installés, et les dossiers dont la fiche ne se lit pas : un appelant qui juge un paquet ne doit pas le
+/// croire absent quand sa fiche manque.
+pub(crate) fn paquets_pacman_et_rates() -> Option<PacmanLu> {
+    paquets_pacman_et_rates_sous(Path::new(RACINE))
+}
+
 fn paquets_pacman_sous(racine: &Path) -> Option<Vec<(String, String)>> {
-    let mut paquets: Vec<(String, String)> = dossiers_pacman(racine)?
-        .iter()
-        .filter_map(|d| {
-            let champs = champs_pacman(&std::fs::read_to_string(d.join("desc")).ok()?);
+    paquets_pacman_et_rates_sous(racine).map(|(p, _)| p)
+}
+
+/// Le nom vient de « %NAME% » : le couper dans le nom du dossier se tromperait, un nom de paquet peut contenir des
+/// tirets et des chiffres (« python-3to2-1.1.1-1 »). Un dossier dont « desc » ne se lit pas, n'est pas en UTF-8 ou
+/// n'a pas %NAME% et %VERSION% est rendu à part, par son nom.
+pub(super) fn paquets_pacman_et_rates_sous(racine: &Path) -> Option<PacmanLu> {
+    let mut paquets = Vec::new();
+    let mut rates = Vec::new();
+    for d in dossiers_pacman(racine)? {
+        let lu = std::fs::read_to_string(d.join("desc")).ok().and_then(|texte| {
+            let champs = champs_pacman(&texte);
             Some((
                 premier(&champs, "NAME")?.to_string(),
                 premier(&champs, "VERSION")?.to_string(),
             ))
-        })
-        .collect();
+        });
+        match lu {
+            Some(p) => paquets.push(p),
+            None => rates.push(
+                d.file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+            ),
+        }
+    }
     paquets.sort();
-    Some(paquets)
+    Some((paquets, rates))
 }
 
 /// Le dossier d'un paquet installé : seuls ceux qui commencent par « `<nom>-` » sont ouverts, puis le nom est vérifié
