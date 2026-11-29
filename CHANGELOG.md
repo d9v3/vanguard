@@ -82,6 +82,20 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   « Windows UEFI CA 2023 », reçoit une information. Les certificats des cartes (option ROM) ne sont pas jugés. Sans
   UEFI ou sans Secure Boot, le bilan le dit aussi ; une base illisible ou abîmée reste non vérifiée, comme une base
   dont un certificat ne se lit pas quand aucun certificat reconnu ne tranche.
+- **Ces quatre règles, durcies après une relecture adverse et une campagne d'attaque (Linux).** La configuration de modprobe
+  se lit comme modprobe la lit : un fichier de /etc masque celui du même nom plus loin, et un module que visent
+  plusieurs commandes install, une commande install qui peut le charger ou un softdep reste « non vérifié » ; Vanguard
+  ne pose pas son blocage par-dessus, et sa partie administrateur refuse aussi. Ce qui dépend du module (modules.dep)
+  est nommé dans la question, et un dépendant chargé fait refuser le blocage. Fragnesia n'est jamais dite atténuée par le blocage d'esp4 et d'esp6, rien ne
+  montrant que la faille ne passe que par eux. Un noyau dont la marque « rc » est ailleurs qu'au bout du numéro, un
+  noyau « .fc » hors de Fedora et une préversion d'une branche que la table ne nomme pas restent non vérifiés. Pour
+  udisks2, flatpak et OpenSSH : la base de paquets lue est celle de la famille de la distribution, une variante qui
+  fournit le logiciel sous un autre nom (provides, replaces) reste non vérifiée, aucune version n'est dite saine sous
+  Debian, et les fichiers lus sont bornés. Les règles polkit enregistrées autrement que par une fonction écrite sur
+  place, un texte rendu avec un caractère de contrôle et un préfixe d'action trop court restent non vérifiés, sous un
+  budget d'analyse commun à tous les dossiers. Secure Boot se lit dans sa seule variable globale ; une db sans
+  certificat, une dbx illisible et un certificat de 2023 révoqué par dbx ne comptent plus comme présents. Les
+  lignes alignées du bilan sont nettoyées des codes de terminal, comme les autres.
 
 ## 28 novembre 2026 : versions 0.101.0 et 0.102.0
 

@@ -78,6 +78,19 @@ example, finds it, to rebuild it if needed.
   Card certificates (option ROM) are not judged. Without UEFI or without Secure Boot, the checkup says so too; a
   database that cannot be read or is damaged stays not verified, as does a database with a certificate that cannot be
   read when no recognized certificate decides.
+- **These four rules, hardened after an adversarial review and an attack campaign (Linux).** The modprobe configuration is read the
+  way modprobe reads it: a file in /etc hides the one of the same name further on, and a module targeted by several
+  install commands, by an install command that may load it, or by a softdep stays "not checked"; Vanguard does not lay
+  its own block over it, and its administrator part refuses too. What depends on the module (modules.dep) is named in
+  the question, and a loaded dependent makes the block refused. Fragnesia is never called mitigated by blocking esp4 and esp6, since nothing shows the flaw
+  only goes through them. A kernel whose "rc" mark is anywhere but at the end of the number, an ".fc" kernel outside
+  Fedora and a prerelease of a branch the table does not name stay not checked. For udisks2, flatpak and OpenSSH: the
+  package database read is the one of the distribution's family, a variant that provides the software under another
+  name (provides, replaces) stays not checked, no version is called safe under Debian, and the files read are bounded.
+  polkit rules registered other than through a function written in place, a returned text with a control character
+  and a too-short action prefix stay not checked, under one analysis budget shared by all folders. Secure Boot is read
+  from its global variable only; a db without certificates, an unreadable dbx and a 2023 certificate revoked by dbx no
+  longer count as present. Aligned lines of the checkup are cleaned of terminal codes, like the others.
 
 ## November 28, 2026: versions 0.101.0 and 0.102.0
 

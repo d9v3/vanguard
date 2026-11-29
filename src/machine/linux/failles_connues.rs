@@ -94,7 +94,10 @@ pub(super) static NOYAU: &[FailleNoyau] = &[
     FailleNoyau {
         cve: "CVE-2026-46300",
         surnom: Some("Fragnesia"),
-        partie: ("IPsec ESP (esp4, esp6, espintcp)", "IPsec ESP (esp4, esp6, espintcp)"),
+        partie: (
+            "IPsec ESP (esp4, esp6, ESP sur TCP du noyau)",
+            "IPsec ESP (esp4, esp6, ESP-in-TCP in the kernel)",
+        ),
         kev: "2026-10-28",
         plages: &[
             jusqu_a("3.9", "5.10.257"),
