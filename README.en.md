@@ -625,7 +625,11 @@ dashboard, by a notification at the first run then once a day, and in the monthl
 quietly does not go unnoticed. It only concerns Vanguard: Defender, the firewall and UAC are never touched, and a block
 already made stays in place. The watcher keeps running without noting anything; files that arrive while it is off are
 counted as not verified, then read again when it comes back. As administrator, it is not set: its setting belongs to the
-user account (under sudo, the one of the account that started it is read).
+user account (under sudo, the one of the account that started it is read). On Linux, with the guard installed, root
+also holds the pause (`/var/lib/vanguard/etat`): it only counts if root holds it, after the administrator password
+asked by polkit (never kept from one time to the next), and a program of the account that wrote the account's file no
+longer turns anything off; turning it back on asks nothing. Without the guard, and on Windows, the pause stays held by
+the account: a barrier, not a safe, and Settings says so.
 
 **Performance (quiet mode)** (Settings › Performance, `vanguard settings performance automatic|normal|always-quiet`)
 — so that Vanguard does not get in the way of a game or a heavy application. In "Automatic" (the default), under a load
@@ -646,8 +650,10 @@ raised or one that asks for action shows right away. "Normal": as before quiet m
 screen is read under Hyprland (the real one, installed by the system) and on Windows; under GNOME and Plasma, only
 GameMode and the processor load count (Settings says so), and on Windows only full screen counts. "Always quiet" makes
 these tasks wait even without a load: it is a protection decrease, accepted only at a real console after the list of
-what changes (a pipe or a naive script is refused; a program of the account that opens a pseudo-terminal can still
-answer: a known limit, strong consent through polkit is planned in a separate batch), noted in the log before it takes
+what changes (a pipe or a naive script is refused), then, on Linux with the guard installed, after the administrator
+password asked by polkit: root then holds the setting, and the count of 6 hours per 24 hours, which a program of the
+account can no longer reset by erasing its state (without the guard, and on Windows, a program of the account that
+opens a pseudo-terminal can still answer: a known limit, said in Settings), noted in the log before it takes
 effect (really written: with the log held elsewhere, nothing changes), said again by a notification every day and in
 each check; going back to "Automatic" asks nothing. A setting that is unreadable, unknown, changed
 outside Vanguard or carried over from an older version counts as "Automatic".

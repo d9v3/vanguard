@@ -663,7 +663,10 @@ l'entretien du mois : un programme qui la couperait en douce ne passe pas inaper
 Defender, le pare-feu et l'UAC ne sont jamais touchés, et un blocage déjà fait reste en place. Le veilleur reste en
 marche sans rien noter ; les fichiers arrivés pendant la coupure sont comptés non vérifiés, puis relus à la reprise. En
 administrateur, elle ne se règle pas : son réglage est celui du compte (sous sudo, celui du compte qui l'a lancé est
-lu).
+lu). Sous Linux, avec le garde posé, root tient aussi la coupure (`/var/lib/vanguard/etat`) : elle ne vaut que si root
+la tient, après le mot de passe d'administrateur demandé par polkit (jamais gardé d'une fois à l'autre), et un
+programme du compte qui écrirait le fichier du compte ne coupe plus rien ; la remise en marche ne demande rien. Sans
+garde, et sous Windows, la coupure reste tenue par le compte : une barrière, pas un coffre, et Paramètres le dit.
 
 **Performance (mode discret)** (Paramètres › Performance, `vanguard parametres performance
 automatique|normal|toujours-discret`) — pour que Vanguard ne gêne pas un jeu ni une application lourde. En « Automatique
@@ -687,8 +690,10 @@ d'agir s'affiche tout de suite. « Normal » : comme avant le mode discret, rien
 se lit sous Hyprland (le vrai, installé par le système) et sous Windows ; sous GNOME et Plasma, seuls GameMode et la
 charge du processeur comptent (Paramètres le dit), et sous Windows seul le plein écran compte. « Toujours discret » fait
 attendre ces tâches même sans charge : c'est une baisse de protection, acceptée seulement à une vraie console après la
-liste de ce qui change (un tube ou un script naïf est refusé ; un programme du compte qui ouvre un pseudo-terminal
-peut encore répondre : limite connue, un accord fort par polkit est prévu dans un lot à part), notée au journal avant
+liste de ce qui change (un tube ou un script naïf est refusé), puis, sous Linux avec le garde posé, après le mot de
+passe d'administrateur demandé par polkit : root tient alors le réglage, et le compte des 6 heures par 24 heures, qu'un
+programme du compte ne remet plus à zéro en effaçant son état (sans garde, et sous Windows, un programme du compte qui
+ouvre un pseudo-terminal peut encore répondre : limite connue, dite dans Paramètres), notée au journal avant
 de prendre effet (vraiment écrite : journal tenu ailleurs, rien ne change), redite par une
 notification chaque jour et dans chaque bilan ; revenir à « Automatique » ne demande rien. Un réglage illisible,
 inconnu, changé hors de Vanguard ou repris d'une version d'avant vaut « Automatique ».

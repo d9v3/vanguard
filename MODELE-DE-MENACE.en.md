@@ -1037,11 +1037,23 @@ Without rights, in the account's Settings, two more lowerings: "Always quiet" (S
 pass, the monthly check-up and the guard lists wait 6 hours even without a load) and turning real-time protection off
 (1 hour, 4 hours or until turned back on). Each is refused as administrator (the setting belongs to the account),
 shown (what changes), accepted only at a real console, then noted in the log before it takes effect: the note must
-really be written (log held by another Vanguard: nothing changes). Going back asks nothing. **Known limit**: a pipe or
-a naive script is refused, but a program of the account that opens a pseudo-terminal can still answer the question;
-and these settings, sealed without a key in the account's folder, can also be rewritten by a program of the account.
-Strong consent through polkit, with a state held by root, is planned in a separate batch: polkit alone would not be
-enough while the state belongs to the account.
+really be written (log held by another Vanguard: nothing changes). Going back asks nothing. **With the guard set up (Linux, 0.104)**, these two settings and the budget of 6 hours of postponement a day are
+held by root, in `/var/lib/vanguard/etat/<uid>.json` (root:root 0644, under a root lock, each order noted in
+`<uid>.journal` before it takes effect). The account only asks and reads: the value that applies is the more
+protective of the two. Lowering asks, on top of the real console, for the administrator password through the polkit
+action `io.github.d9v3.vanguard.etat.baisser` (`auth_admin` everywhere, never “keep”); raising, and counting the
+budget, go through the `…etat.remonter` action, which asks nothing, and whose root program refuses any lowering. A
+root file that cannot be read, owned by someone else, writable by others or of another form grants nothing and is
+said “not checked”. A postponement waits only if root counted it; a postponement left open (account stopped) is
+counted up to its limit. **What remains**: a program of the account can still stop the account's processes (hourly
+pass, watcher), and call the end of a postponement early, which makes the task run: root holds the setting, not
+their running. A raise that root could not note leaves its lowering with root until the next hourly pass, which tells
+it again by itself; until then, the lowering only applies if the account writes it again too. The real console is
+still a console, not a person: the administrator password is what makes the strong consent.
+**Without the guard, and on Windows** (no Vanguard SYSTEM service to hold the state), the earlier limit remains, and
+the check and the Performance screen say so (“held by your account: a barrier, not a safe”): a pipe or a naive script
+is refused, but a program of the account that opens a pseudo-terminal can still answer the question, and these
+settings, sealed without a key in the account's folder, it can also rewrite.
 
 **Why it is allowed, and how.**
 

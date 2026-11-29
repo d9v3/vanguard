@@ -11,6 +11,18 @@ example, finds it, to rebuild it if needed.
 
 ## 0.104 (in preparation)
 
+- **Linux: "Always quiet", the real-time pause and the quiet-mode budget held by root.** With the guard installed,
+  these three settings are no longer just files of the account, which a program of the account could write or erase:
+  root holds them (`/var/lib/vanguard/etat`), and the most protective value wins. A decrease ("Always quiet",
+  `vanguard settings real-time no`) asks, after consent at a real console, for the administrator password through
+  polkit (an action of its own, `auth_admin` everywhere, never kept from one time to the next); root notes it in its
+  log before it takes effect. Raising asks nothing, and a raise root did not receive is asked again by the hourly pass.
+  A quiet-mode wait only happens if root counted it: erasing the account's state no longer gives 6 more hours the same
+  day. A root state that does not check out (owner, permissions, form) lowers nothing and is said "not verified"; the
+  Performance screen and real-time protection say who holds the setting. Without the guard, and on Windows: as before,
+  the account's barrier, and it is said. After `vanguard guard update`, an "Always quiet" or a pause chosen before no
+  longer counts until it is asked again with the password (the safe direction).
+
 - **Internal: Windows resources returned by their owner.** With no visible change: each handle, memory block or
   table that Windows hands to Vanguard is held by an owner that returns it when dropped
   (`src/machine/windows/poignees.rs`, the `windows` crate's `Owned` when it knows how), Linux sockets by `OwnedFd`,

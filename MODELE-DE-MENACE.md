@@ -1095,10 +1095,23 @@ passe horaire, l'entretien et les listes du garde attendent 6 heures même sans 
 en temps réel (1 heure, 4 heures ou jusqu'à reprise). Chacune est refusée en administrateur (le réglage est celui du
 compte), montrée (ce qui change), acceptée seulement à une vraie console, puis notée au journal avant de prendre effet :
 la note doit être vraiment écrite (journal tenu par un autre Vanguard : rien ne change). Revenir ne demande rien.
-**Limite connue** : un tube ou un script naïf est refusé, mais un programme du compte qui ouvre un pseudo-terminal peut
-encore répondre à la question ; et ces réglages, scellés sans clé dans le dossier du compte, un programme du compte peut
-aussi les réécrire. Un accord fort par polkit, avec un état tenu par root, est prévu dans un lot à part : polkit seul ne
-suffirait pas tant que l'état appartient au compte.
+**Avec le garde posé (Linux, 0.104)**, ces deux réglages et le budget des reports de 6 heures par jour sont tenus
+par root, dans `/var/lib/vanguard/etat/<uid>.json` (root:root 0644, sous un verrou root, chaque ordre noté à
+`<uid>.journal` avant son effet). Le compte ne fait que demander et lire : la valeur qui vaut est la plus
+protectrice des deux. Baisser demande, en plus de la vraie console, le mot de passe d'administrateur par l'action
+polkit `io.github.d9v3.vanguard.etat.baisser` (`auth_admin` partout, jamais « keep ») ; remonter, et compter le budget,
+passent par l'action `…etat.remonter`, qui ne demande rien, et dont le programme root refuse toute baisse. Un fichier
+root illisible, d'un autre propriétaire, inscriptible par d'autres ou d'une autre forme n'accorde rien et se dit
+« non vérifié ». Un report n'attend que si root l'a compté ; un report laissé ouvert (compte arrêté) est compté
+jusqu'à sa limite. **Ce qui reste** : un programme du compte peut toujours arrêter les processus du compte (passe
+horaire, veilleur), et appeler la fin d'un report tôt, ce qui fait tourner la tâche : root tient le réglage, pas leur
+marche. Une remontée que root n'a pas pu noter laisse sa baisse chez lui jusqu'à la passe horaire suivante, qui la
+lui redit d'elle-même ; d'ici là, la baisse ne vaut que si le compte la réécrit aussi. La vraie console reste une
+console, pas une personne : c'est le mot de passe d'administrateur qui fait l'accord fort.
+**Sans garde, et sous Windows** (aucun service SYSTEM de Vanguard pour tenir l'état), c'est la limite d'avant, et le
+bilan et l'écran Performance la disent (« tenu par votre compte : une barrière, pas un coffre ») : un tube ou un
+script naïf est refusé, mais un programme du compte qui ouvre un pseudo-terminal peut encore répondre à la question,
+et ces réglages, scellés sans clé dans le dossier du compte, il peut aussi les réécrire.
 
 **Pourquoi c'est permis, et comment.**
 
