@@ -1128,7 +1128,7 @@ fn regler_performance(voulu: crate::discret::Mode) -> bool {
                 "  ",
                 tr!(
                     "« Toujours discret » est une baisse de protection : la passe horaire, l'entretien et les listes du garde attendent 6 heures avant de tourner, comme sous une charge qui ne finit pas, donc une passe toutes les 6 heures au plus (au lieu de chaque heure).",
-                    "“Always quiet” is a protection decrease: the hourly pass, the check-up and the guard lists wait 6 hours before running, as under a load that never ends, so one pass every 6 hours at most (instead of every hour)."
+                    "“Always quiet” is a protection decrease: the hourly pass, the monthly check-up and the guard lists wait 6 hours before running, as under a load that never ends, so one pass every 6 hours at most (instead of every hour)."
                 ),
                 2,
                 GRAS,
@@ -1136,8 +1136,8 @@ fn regler_performance(voulu: crate::discret::Mode) -> bool {
             afficher_aligne(
                 "  ",
                 tr!(
-                    "Ne changent pas : le veilleur, le garde, le pare-feu, et les contrôles légers de la passe (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu), faits avant l'attente puis chaque heure. L'audit de la machine et le scan du réseau (routeur usurpé, empoisonneur de noms) attendent avec la passe. Chaque attente va au journal ; une notification le redit chaque jour, et le bilan et l'entretien du mois aussi.",
-                    "Unchanged: the watcher, the guard, the firewall, and the pass's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware), done before the wait and then every hour. The machine audit and the network scan (impersonated router, name poisoner) wait with the pass. Each wait goes to the log; a notification says it again every day, and so do the check and the monthly check-up."
+                    "Ne changent pas : le veilleur, le garde, le pare-feu, et les contrôles légers de la passe (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu), faits avant l'attente puis chaque heure. L'audit de la machine et les alertes du scan du réseau (appareil inconnu, port ouvert, routeur usurpé, empoisonneur de noms) attendent avec la passe. Chaque attente va au journal ; une notification le redit chaque jour, et le bilan et l'entretien du mois aussi.",
+                    "Unchanged: the watcher, the guard, the firewall, and the pass's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware), done before the wait and then every hour. The machine audit and the network scan alerts (unknown device, open port, impersonated router, name poisoner) wait with the pass. Each wait goes to the log; a notification says it again every day, and so do the check and the monthly check-up."
                 ),
                 4,
                 "",

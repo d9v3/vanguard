@@ -7,15 +7,16 @@
 //!   de charge n'a été vue. Chaque report et chaque reprise vont au journal sur le moment. Seule la bulle de
 //!   l'entretien qui n'a rien à faire faire attend aussi (`montrer_info`), dans son processus, 6 heures au plus ; une
 //!   alerte, jamais.
-//! - Le travail lourd planifié s'abaisse (`abaisser`) au moment de s'y mettre ; l'analyse lancée à la main, dans un fil
-//!   à elle qui se termine avec elle (`en_priorite_basse`). En « Normal », rien ne s'abaisse, comme avant le mode
-//!   discret.
+//! - Le travail lourd planifié s'abaisse (`abaisser`) au moment de s'y mettre, après une charge vue en Automatique
+//!   (toujours en « Toujours discret ») ; l'analyse lancée à la main, dans un fil à elle qui se termine avec elle
+//!   (`en_priorite_basse`). En « Normal », rien ne s'abaisse, comme avant le mode discret.
 //! - Jamais reportés ni abaissés : le veilleur, le garde, le pare-feu (leurs propres services, que rien ici ne touche),
 //!   et les contrôles légers de la passe horaire (fichiers critiques, téléchargements, botnets, sites dangereux,
 //!   extensions, arrêt du malware connu), faits avant d'attendre puis chaque heure de l'attente (`avant_ou`).
 //!
 //! La frontière : un programme du compte peut faire croire à une charge. Dans un processus, la limite des 6 heures est
-//! ferme : l'horloge monotone, qu'aucun fichier ne remet à zéro. D'un lancement à l'autre, l'état scellé
+//! ferme : le temps de ce processus, veille comprise (`ecoule_reel`), jamais moins que l'horloge monotone, qu'aucun
+//! fichier ne remet à zéro. D'un lancement à l'autre, l'état scellé
 //! (`sceau::DISCRET`, dans le dossier du compte, jamais écrit en administrateur) n'est qu'une barrière, plus le
 //! budget : il porte le début du report (l'heure et le compteur du démarrage, le plus grand des deux âges), le temps
 //! déjà attendu sur 24 heures et la marque d'une limite atteinte. Changé hors de Vanguard, il est refait comme si les
@@ -47,14 +48,15 @@ pub(crate) const VERROU: &str = "discret.lock";
 /// La limite d'un report, en secondes : 6 heures, par tâche et par tranche de 24 heures. Au-delà, la tâche tourne,
 /// charge ou non.
 const LIMITE_S: u64 = 21_600;
-/// La même, pour l'horloge monotone.
+/// La même, pour le temps de ce processus, veille comprise (`ecoule_reel`).
 const LIMITE: Duration = Duration::from_secs(LIMITE_S);
 /// La tranche glissante du budget, et l'écart entre deux rappels de « Toujours discret », en secondes.
 const JOUR_S: i64 = 86_400;
 /// Les attentes passées gardées par tâche ; au-delà, les plus vieilles se fondent en une (comptée trop large : le
 /// sens sûr).
 const TRANCHES_MAX: usize = 32;
-/// Tant de limites de suite en Automatique : une notification, et le bilan le dit.
+/// Tant de limites de suite en Automatique (la limite, puis deux lancements qui tournent sans attendre) : une
+/// notification, redite au plus une fois par 24 heures tant que ça dure, et le bilan le dit.
 const DE_SUITE_ALERTE: u32 = 3;
 /// Le temps entre deux regards, sous une charge.
 const PAS_ATTENTE: Duration = Duration::from_secs(30);
@@ -67,8 +69,8 @@ const TAILLE_MAX: usize = 64 << 10;
 /// La forme de l'état ; une autre ne se lit pas.
 const FORME: u16 = 1;
 
-/// Une attente de ce processus a vu une charge en Automatique (report accordé, ou limite atteinte sous elle) : le
-/// travail lourd qui suit passe alors en priorité basse. Sans charge vue, il tourne à la priorité de l'unité (Nice=10),
+/// Une attente de ce processus a vu une charge en Automatique (report accordé, ou limite atteinte sous elle : ce que
+/// rend `attendre_dans`, posé ici par `avant_ou`) : le travail lourd qui suit passe alors en priorité basse. Sans charge vue, il tourne à la priorité de l'unité (Nice=10),
 /// comme avant le mode discret : un processus abaissé ne remonte plus, et rien ne justifie de ralentir une passe
 /// quand personne n'est gêné.
 static CHARGE_VUE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -223,6 +225,10 @@ struct Fichier {
     /// Le dernier rappel de « Toujours discret » (secondes depuis 1970).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rappel: Option<i64>,
+    /// La dernière notification des limites de suite, par tâche (secondes depuis 1970) : redite au plus une fois par
+    /// 24 heures tant que la charge dure.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    redit: BTreeMap<String, i64>,
 }
 
 impl Fichier {
@@ -394,8 +400,7 @@ fn signaler_douteux(raison: &str) {
 fn avertir(titre: &str, corps: &str) {
     #[cfg(test)]
     {
-        let _ = corps;
-        tests::AVERTIS.with(|a| a.borrow_mut().push(titre.to_string()));
+        tests::AVERTIS.with(|a| a.borrow_mut().push((titre.to_string(), corps.to_string())));
     }
     #[cfg(not(test))]
     crate::reseau::surveillance::notifier(titre, corps);
@@ -421,7 +426,8 @@ enum Decision {
     Limite,
 }
 
-/// La règle des 6 heures, sans effet de bord. `ecoule_ici` : le temps monotone de ce processus, la limite ferme.
+/// La règle des 6 heures, sans effet de bord. `ecoule_ici` : le temps de ce processus, veille comprise
+/// (`ecoule_reel`), jamais moins que l'horloge monotone ; la limite ferme.
 /// Tourne tout de suite sur tout ce qui ne se compte pas (l'heure ou le compteur illisible, un report daté dans
 /// l'avenir, un état douteux) et, en Automatique, après une limite sans vraie fin de charge vue depuis, ou quand les
 /// attentes des dernières 24 heures font déjà 6 heures. « Toujours discret », la baisse choisie, ne compte que le
@@ -467,15 +473,16 @@ pub(crate) enum Issue {
 
 /// Attend que la tâche puisse tourner. `mode` est relu à chaque tour : un retour à Automatique ou à Normal vaut tout
 /// de suite. `pendant` : ce qui ne s'arrête jamais (les contrôles légers), refait au premier report puis chaque heure
-/// de l'attente.
+/// de l'attente. Rend l'issue, et si une charge a été vue en Automatique (le travail lourd qui suit s'abaisse alors).
 fn attendre_dans(
     dossier: &Path,
     tache: Tache,
     mode: &mut dyn FnMut() -> Mode,
     sondes: &mut dyn Sondes,
     pendant: &mut dyn FnMut(),
-) -> Issue {
+) -> (Issue, bool) {
     let mut reporte: Option<Raison> = None;
+    let mut charge_vue = false;
     let mut dernier_rappel = Duration::ZERO;
     loop {
         let m = mode();
@@ -498,7 +505,7 @@ fn attendre_dans(
         };
         let moment = sondes.moment();
         if raison.is_some() && m == Mode::Automatique {
-            CHARGE_VUE.store(true, std::sync::atomic::Ordering::Relaxed);
+            charge_vue = true;
         }
         let Some(raison) = raison else {
             let issue = if reporte.is_some() {
@@ -507,7 +514,7 @@ fn attendre_dans(
                 Issue::Tourne
             };
             reprendre(dossier, tache, issue, reporte.is_some(), libre_vu, m, moment.as_ref());
-            return issue;
+            return (issue, charge_vue);
         };
         let etat = lire_dans(dossier);
         match decider(&etat, tache, m, moment.as_ref(), sondes.ecoule()) {
@@ -521,7 +528,7 @@ fn attendre_dans(
                     m,
                     moment.as_ref(),
                 );
-                return Issue::Limite;
+                return (Issue::Limite, charge_vue);
             }
             Decision::Reporter { nouveau } => {
                 if nouveau
@@ -532,7 +539,7 @@ fn attendre_dans(
                 {
                     // Sans report noté, rien ne compterait ses 6 heures d'un lancement à l'autre : la tâche tourne.
                     crate::modele::Echec::echoue("discret/report", e.to_string()).journaliser();
-                    return Issue::Tourne;
+                    return (Issue::Tourne, charge_vue);
                 }
                 if reporte.is_none() {
                     noter_report(tache, raison);
@@ -580,12 +587,14 @@ fn finir(
     } else if libre_vu {
         f.limites.remove(cle);
         f.de_suite.remove(cle);
+        f.redit.remove(cle);
     }
     (note, f.de_suite.get(cle).copied().unwrap_or(0))
 }
 
 /// La fin de l'attente : l'état mis à jour (`finir`), seulement s'il change ; au journal si la tâche attendait (ici ou
-/// dans un lancement d'avant) ; à la 3e limite de suite en Automatique (puis toutes les 3), une notification.
+/// dans un lancement d'avant) ; à la 3e limite de suite en Automatique, une notification, redite au plus une fois par
+/// 24 heures tant que ça dure (`redire`).
 fn reprendre(
     dossier: &Path,
     tache: Tache,
@@ -605,39 +614,74 @@ fn reprendre(
         Etat::Vide => issue == Issue::Limite,
         Etat::Douteux(_) => true,
     };
-    let (note, de_suite) = if a_ecrire {
-        modifier_dans(dossier, mur, |f| finir(f, tache, issue, libre_vu, mode, moment, mur)).unwrap_or_else(|e| {
+    let (note, de_suite, redit) = if a_ecrire {
+        modifier_dans(dossier, mur, |f| {
+            let (note, de_suite) = finir(f, tache, issue, libre_vu, mode, moment, mur);
+            let redit = issue == Issue::Limite && mode == Mode::Automatique && redire(f, tache, de_suite, mur);
+            (note, de_suite, redit)
+        })
+        .unwrap_or_else(|e| {
             crate::modele::Echec::echoue("discret/reprise", e.to_string()).journaliser();
-            (false, 0)
+            (false, 0, false)
         })
     } else {
-        (false, 0)
+        (false, 0, false)
     };
     if attendait || note {
         noter_reprise(tache, issue);
     }
-    if issue == Issue::Limite && mode == Mode::Automatique && redire_de_suite(de_suite) {
+    if redit {
         signaler_de_suite(tache, de_suite);
     }
 }
 
-/// La limite atteinte de suite se redit à la 3e fois, puis toutes les 3 fois (6e, 9e…) : une charge qui retient la
-/// surveillance des jours durant ne se tait pas après une seule notification.
-fn redire_de_suite(de_suite: u32) -> bool {
-    de_suite >= DE_SUITE_ALERTE && de_suite.is_multiple_of(DE_SUITE_ALERTE)
+/// Les limites de suite se disent à la 3e (la limite, puis deux lancements qui tournent sans attendre), puis au plus
+/// une fois par 24 heures et par tâche tant que la charge dure (comme le rappel de « Toujours discret », `rappel_du`) :
+/// une charge sans fin ne se tait pas, et la passe horaire ne notifie pas toutes les 3 heures. Le moment est noté.
+fn redire(f: &mut Fichier, tache: Tache, de_suite: u32, mur: i64) -> bool {
+    if de_suite < DE_SUITE_ALERTE || !rappel_du(f.redit.get(tache.cle()).copied(), mur) {
+        return false;
+    }
+    f.redit.insert(tache.cle().to_string(), mur);
+    true
 }
 
-/// La limite atteinte 3 fois de suite (puis 6, 9…) : au journal et notifié.
+/// « La limite de 6 heures a été atteinte ; les N lancements suivants ont tourné sans attendre, la charge dure
+/// encore » : ce que disent la notification et le bilan (`de_suite` compte la limite et les lancements qui ont suivi).
+fn texte_de_suite(tache: Tache, de_suite: u32) -> String {
+    trf!(
+        "{} : la limite de 6 heures a été atteinte ; les {} lancements suivants ont tourné sans attendre, la charge dure encore (une vraie, ou un programme la fait croire). Rien ne reporte plus jusqu'à une vraie fin de charge.",
+        "{}: the 6-hour limit has been reached; the next {} launches ran without waiting, the load still lasts (a real one, or a program fakes it). Nothing postpones any more until a real end of load.",
+        tache.nom(),
+        de_suite.saturating_sub(1)
+    )
+}
+
+/// Ce qui a attendu, pour cette tâche : seule la passe fait les contrôles légers pendant son attente.
+fn ce_qui_a_attendu(tache: Tache) -> &'static str {
+    match tache {
+        Tache::Passe => tr!(
+            "Les contrôles légers ont tourné chaque heure ; l'audit de la machine et les alertes du scan du réseau (appareil inconnu, port ouvert, routeur usurpé, empoisonneur de noms) ont attendu 6 heures une fois, puis tournent à chaque passe. Si rien de lourd ne tourne, lancez une analyse.",
+            "The light checks ran every hour; the machine audit and the network scan alerts (unknown device, open port, impersonated router, name poisoner) waited 6 hours once, then run on every pass. If nothing heavy is running, start a scan."
+        ),
+        Tache::Entretien => tr!(
+            "L'examen du mois a attendu 6 heures une fois, puis a tourné sans attendre. Si rien de lourd ne tourne, lancez un bilan.",
+            "The monthly review waited 6 hours once, then ran without waiting. If nothing heavy is running, start a check."
+        ),
+        Tache::Listes => tr!(
+            "La mise à jour des listes du garde a attendu 6 heures une fois, puis a tourné sans attendre ; pendant l'attente, le garde gardait ses listes d'avant.",
+            "The guard list update waited 6 hours once, then ran without waiting; during the wait, the guard kept its earlier lists."
+        ),
+    }
+}
+
+/// Les limites de suite (`redire`) : au journal et notifié.
 fn signaler_de_suite(tache: Tache, de_suite: u32) {
     let titre = tr!(
         "Vanguard : une charge retient la surveillance",
         "Vanguard: a load is holding back monitoring"
     );
-    let corps = trf!(
-        "{} a atteint {de_suite} fois de suite la limite de 6 heures d'attente : une charge dure depuis longtemps, ou un programme la fait croire. Elle ne reporte plus jusqu'à une vraie fin de charge. Les contrôles légers ont tourné chaque heure ; l'audit de la machine et le scan du réseau (routeur usurpé, empoisonneur de noms) ont attendu. Si rien de lourd ne tourne, lancez une analyse.",
-        "{} has reached the 6-hour wait limit {de_suite} times in a row: a load has lasted a long time, or a program fakes one. It no longer postpones until a real end of load. The light checks ran every hour; the machine audit and the network scan (impersonated router, name poisoner) waited. If nothing heavy is running, start a scan.",
-        tache.nom()
-    );
+    let corps = format!("{} {}", texte_de_suite(tache, de_suite), ce_qui_a_attendu(tache));
     crate::modele::journal::noter(
         Evenement::action(Source::Vanguard, &format!("{titre}. {corps}"), true, &[])
             .cle(Some(&format!("discret|de-suite|{}", tache.cle())))
@@ -698,7 +742,11 @@ pub(crate) fn avant_ou(tache: Tache, pendant: &mut dyn FnMut()) -> Issue {
     }
     let dossier = crate::socle::dossier_local();
     rappel_dans(&dossier, mode(), maintenant_mur(), &mut avertir);
-    attendre_dans(&dossier, tache, &mut mode, &mut sondes::Reelles::nouvelles(), pendant)
+    let (issue, charge_vue) = attendre_dans(&dossier, tache, &mut mode, &mut sondes::Reelles::nouvelles(), pendant);
+    if charge_vue {
+        CHARGE_VUE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    issue
 }
 
 /// Au moment du travail lourd planifié : tout le processus en priorité basse (chaque fil, et ceux qu'ils créeront),
@@ -794,8 +842,8 @@ fn rappel_dans(dossier: &Path, m: Mode, maintenant: i64, avertir: &mut dyn FnMut
             "Vanguard: “Always quiet” mode chosen"
         ),
         tr!(
-            "Une baisse de protection : la passe horaire, l'entretien et les listes du garde ne tournent qu'une fois toutes les 6 heures au plus. Le veilleur, le garde, le pare-feu et les contrôles légers de la passe ne changent pas ; l'audit de la machine et le scan du réseau (routeur usurpé, empoisonneur de noms) attendent avec la passe. La remettre : vanguard parametres performance automatique.",
-            "A protection decrease: the hourly pass, the check-up and the guard lists run only once every 6 hours at most. The watcher, the guard, the firewall and the pass's light checks do not change; the machine audit and the network scan (impersonated router, name poisoner) wait with the pass. Turn it back: vanguard settings performance automatic."
+            "Une baisse de protection : la passe horaire, l'entretien et les listes du garde ne tournent qu'une fois toutes les 6 heures au plus. Le veilleur, le garde, le pare-feu et les contrôles légers de la passe ne changent pas ; l'audit de la machine et les alertes du scan du réseau (appareil inconnu, port ouvert, routeur usurpé, empoisonneur de noms) attendent avec la passe. La remettre : vanguard parametres performance automatique.",
+            "A protection decrease: the hourly pass, the monthly check-up and the guard lists run only once every 6 hours at most. The watcher, the guard, the firewall and the pass's light checks do not change; the machine audit and the network scan alerts (unknown device, open port, impersonated router, name poisoner) wait with the pass. Turn it back: vanguard settings performance automatic."
         ),
     );
     // Non noté (disque plein, dossier refusé) : le lancement suivant le redit, plutôt que de se taire.
@@ -804,7 +852,7 @@ fn rappel_dans(dossier: &Path, m: Mode, maintenant: i64, avertir: &mut dyn FnMut
 
 /// Une bulle d'information (l'entretien du mois quand il n'a rien à faire faire) : montrée tout de suite à une vraie
 /// console, en « Normal » ou sans charge. Sous une charge, notée au journal tout de suite, puis montrée par ce
-/// processus à la fin de la charge, 6 heures au plus (l'horloge monotone).
+/// processus à la fin de la charge, 6 heures au plus (le temps de ce processus, veille comprise).
 pub(crate) fn montrer_info(titre: &str, corps: &str, montrer: &mut dyn FnMut(&str, &str)) {
     if crate::protection::blocage::gardes::console_reelle() {
         montrer(titre, corps);
@@ -858,14 +906,21 @@ fn noter_bulle(titre: &str, corps: &str, raison: Raison) {
 pub(crate) fn constat() -> crate::machine::Constat {
     let (dossier, appelant) = crate::protection::temps_reel::dossier_local_appelant();
     #[cfg(unix)]
-    let sous_droits = crate::socle::euid() == 0
-        && ["SUDO_UID", "PKEXEC_UID"]
+    let (sous_droits, sans_appelant) = {
+        let root = crate::socle::euid() == 0;
+        let appelant_connu = ["SUDO_UID", "PKEXEC_UID"]
             .iter()
             .filter_map(|v| std::env::var(v).ok())
             .any(|u| u.trim().parse::<u32>().is_ok_and(|u| u != 0));
-    #[cfg(not(unix))]
-    let sous_droits = false;
-    let reglage = match compte_introuvable(sous_droits, appelant, dossier.is_dir()) {
+        (root && appelant_connu, root && !appelant_connu)
+    };
+    // Élevé (ou le jeton illisible), le profil lu peut être celui d'un autre compte (identifiants d'un administrateur
+    // tapés à l'invite UAC) : rien ici ne dit lequel a lancé Vanguard.
+    #[cfg(windows)]
+    let (sous_droits, sans_appelant) = (false, crate::machine::windows::processus::eleve_ou_inconnu());
+    #[cfg(not(any(unix, windows)))]
+    let (sous_droits, sans_appelant) = (false, false);
+    let reglage = match compte_introuvable(sans_appelant, sous_droits, appelant, dossier.is_dir()) {
         Some(raison) => Err(raison),
         None => crate::parametres::performance_du_compte(&dossier)
             .map(|p| Mode::lu(p.as_deref()))
@@ -875,10 +930,25 @@ pub(crate) fn constat() -> crate::machine::Constat {
     constat_de(reglage, &etat)
 }
 
-/// Sous sudo ou pkexec, le dossier du compte qui a lancé Vanguard introuvable (compte inconnu, ou dossier absent :
-/// peut-être ailleurs, par un XDG_DATA_HOME qui ne se lit pas d'ici) : la raison, pour dire « non vérifié » au lieu
-/// du défaut lu dans un dossier vide ou dans celui de root.
-fn compte_introuvable(sous_droits: bool, appelant: bool, existe: bool) -> Option<String> {
+/// La raison de dire « non vérifié » au lieu du défaut lu dans un dossier vide ou dans celui de root :
+/// - `sans_appelant` : en administrateur sans compte appelant connu (root sans SUDO_UID ni PKEXEC_UID, par su ou doas ;
+///   Windows élevé), le réglage lu serait celui de root ou de l'administrateur, pas celui de la personne ;
+/// - `sous_droits` (sudo, pkexec) : le dossier du compte qui a lancé Vanguard introuvable (compte inconnu, ou dossier
+///   absent : peut-être ailleurs, par un XDG_DATA_HOME qui ne se lit pas d'ici).
+///
+/// Limite dite : sous sudo, le dossier de l'appelant est pris à son chemin par défaut (~/.local/share/vanguard,
+/// `temps_reel::dossier_appelant`). Si un vieux dossier y reste alors que ses vraies données sont sous un
+/// XDG_DATA_HOME à lui, c'est le vieux qui est lu, sans que rien d'ici ne puisse le savoir.
+fn compte_introuvable(sans_appelant: bool, sous_droits: bool, appelant: bool, existe: bool) -> Option<String> {
+    if sans_appelant {
+        return Some(
+            tr!(
+                "Vanguard tourne en administrateur sans compte appelant connu : réglage du compte de la personne pas lu d'ici",
+                "Vanguard runs as administrator with no known calling account: the person's account setting is not read from here"
+            )
+            .to_string(),
+        );
+    }
     (sous_droits && !(appelant && existe)).then(|| {
         tr!(
             "dossier de données du compte introuvable d'ici",
@@ -891,9 +961,16 @@ fn compte_introuvable(sous_droits: bool, appelant: bool, existe: bool) -> Option
 fn constat_de(reglage: Result<Mode, String>, etat: &Etat) -> crate::machine::Constat {
     use crate::modele::Raison;
     const CAT: &str = "Surveillance";
+    // La tâche la plus de suite à la limite (la première dans l'ordre des tâches, à égalité).
     let de_suite = match etat {
-        Etat::Cru(f) => f.de_suite.values().copied().max().unwrap_or(0),
-        Etat::Vide | Etat::Douteux(_) => 0,
+        Etat::Cru(f) => Tache::TOUTES
+            .iter()
+            .filter_map(|&t| f.de_suite.get(t.cle()).map(|&n| (t, n)))
+            .fold(None, |plus: Option<(Tache, u32)>, (t, n)| match plus {
+                Some((_, m)) if m >= n => plus,
+                _ => Some((t, n)),
+            }),
+        Etat::Vide | Etat::Douteux(_) => None,
     };
     match reglage {
         Err(raison) => crate::machine::impossible_par(
@@ -904,16 +981,9 @@ fn constat_de(reglage: Result<Mode, String>, etat: &Etat) -> crate::machine::Con
                 "The account's Performance setting cannot be read from here ({raison}): quiet mode is not checked."
             ),
         ),
-        Ok(Mode::ToujoursDiscret) => crate::machine::alerte(
-            CAT,
-            Niveau::Info,
-            tr!(
-                "Mode « Toujours discret » choisi : la passe horaire, l'entretien et les listes du garde ne tournent qu'une fois toutes les 6 heures au plus. Le veilleur, le garde, le pare-feu et les contrôles légers de la passe ne changent pas ; l'audit de la machine et le scan du réseau (routeur usurpé, empoisonneur de noms) attendent avec la passe. « vanguard parametres performance automatique » le remet.",
-                "“Always quiet” mode chosen: the hourly pass, the check-up and the guard lists run only once every 6 hours at most. The watcher, the guard, the firewall and the pass's light checks do not change; the machine audit and the network scan (impersonated router, name poisoner) wait with the pass. “vanguard settings performance automatic” turns it back."
-            ),
-        ),
         // L'état des attentes changé hors de Vanguard, ou qui ne se lit pas : ni les limites ni les attentes ne se
-        // savent, jamais « ok ». (Il est refait comme si les 6 heures étaient prises : rien n'attend plus.)
+        // savent, jamais « ok » ni compté vérifié, en « Toujours discret » aussi (la baisse reste dite par le
+        // rappel). (Il est refait comme si les 6 heures étaient prises : rien n'attend plus.)
         Ok(m) if let Etat::Douteux(raison) = etat => crate::machine::impossible_par(
             CAT,
             Raison::Illisible(raison.clone()),
@@ -923,14 +993,24 @@ fn constat_de(reglage: Result<Mode, String>, etat: &Etat) -> crate::machine::Con
                 m.nom()
             ),
         ),
-        Ok(Mode::Automatique) if de_suite >= DE_SUITE_ALERTE => crate::machine::alerte(
+        Ok(Mode::ToujoursDiscret) => crate::machine::alerte(
             CAT,
             Niveau::Info,
-            trf!(
-                "Mode discret : la limite de 6 heures d'attente a été atteinte {de_suite} fois de suite. Une charge dure depuis longtemps, ou un programme la fait croire ; rien ne reporte plus jusqu'à une vraie fin de charge.",
-                "Quiet mode: the 6-hour wait limit has been reached {de_suite} times in a row. A load has lasted a long time, or a program fakes one; nothing postpones any more until a real end of load."
+            tr!(
+                "Mode « Toujours discret » choisi : la passe horaire, l'entretien et les listes du garde ne tournent qu'une fois toutes les 6 heures au plus. Le veilleur, le garde, le pare-feu et les contrôles légers de la passe ne changent pas ; l'audit de la machine et les alertes du scan du réseau (appareil inconnu, port ouvert, routeur usurpé, empoisonneur de noms) attendent avec la passe. « vanguard parametres performance automatique » le remet.",
+                "“Always quiet” mode chosen: the hourly pass, the monthly check-up and the guard lists run only once every 6 hours at most. The watcher, the guard, the firewall and the pass's light checks do not change; the machine audit and the network scan alerts (unknown device, open port, impersonated router, name poisoner) wait with the pass. “vanguard settings performance automatic” turns it back."
             ),
         ),
+        Ok(Mode::Automatique)
+            if let Some((tache, n)) = de_suite
+                && n >= DE_SUITE_ALERTE =>
+        {
+            crate::machine::alerte(
+                CAT,
+                Niveau::Info,
+                trf!("Mode discret : {}", "Quiet mode: {}", texte_de_suite(tache, n)),
+            )
+        }
         Ok(m) => crate::machine::ok(
             CAT,
             trf!(
@@ -959,8 +1039,8 @@ pub(crate) fn pour_entretien() -> Option<String> {
 #[cfg(target_os = "linux")]
 pub(crate) fn explication() -> &'static str {
     tr!(
-        "Automatique : sous une charge, la passe horaire, l'entretien et les listes du garde attendent sa fin, 6 heures au plus par jour ; après une limite, plus rien n'attend avant une vraie fin de charge. Normal : comme avant le mode discret, rien n'attend ni ne passe en priorité basse. Toujours discret : tout attend 6 heures, une baisse de protection, demandée et redite chaque jour. Jamais en attente : le veilleur, le garde, le pare-feu et les contrôles légers de la passe (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu). Le reste de la passe attend avec elle, 6 heures au plus : l'audit de la machine (persistance, comptes, sudo, clés SSH…) et le scan du réseau, donc les alertes « routeur usurpé » et « empoisonneur de noms » ; seule la bulle de l'entretien qui n'a rien à faire faire attend la fin d'une charge, 6 heures au plus. Charge reconnue : GameMode, une fenêtre plein écran sous Hyprland, le processeur saturé 2 minutes ; le plein écran de GNOME et de Plasma ne se voit pas (pas de moyen simple et sûr). Après une charge vue (en Toujours discret, toujours), le travail lourd tourne en priorité basse pour le processeur, et pour le disque seulement sous les ordonnanceurs bfq et mq-deadline (kyber et none l'ignorent). Sans charge, il garde sa priorité d'avant.",
-        "Automatic: under load, the hourly pass, the check-up and the guard lists wait for it to end, 6 hours a day at most; after a limit, nothing waits again before a real end of load. Normal: as before quiet mode, nothing waits or goes to low priority. Always quiet: everything waits 6 hours, a protection decrease, asked first and said again every day. Never waiting: the watcher, the guard, the firewall and the pass's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware). The rest of the pass waits with it, 6 hours at most: the machine audit (persistence, accounts, sudo, SSH keys…) and the network scan, so the “impersonated router” and “name poisoner” alerts; only the check-up bubble with nothing to act on waits for a load to end, 6 hours at most. Load recognized: GameMode, a full-screen window under Hyprland, the processor saturated for 2 minutes; GNOME and Plasma full screen is not seen (no simple and safe way). After a load was seen (in Always quiet, always), heavy work runs at low processor priority, and for the disk only under the bfq and mq-deadline schedulers (kyber and none ignore it). Without a load, it keeps its earlier priority."
+        "Automatique : sous une charge, la passe horaire, l'entretien et les listes du garde attendent sa fin, 6 heures au plus par jour ; après une limite, plus rien n'attend avant une vraie fin de charge. Normal : comme avant le mode discret, rien n'attend ni ne passe en priorité basse. Toujours discret : tout attend 6 heures, une baisse de protection, demandée et redite chaque jour. Jamais en attente : le veilleur, le garde, le pare-feu et les contrôles légers de la passe (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu). Le reste de la passe attend avec elle, 6 heures au plus : l'audit de la machine (persistance, comptes, sudo, clés SSH…) et le scan du réseau, donc ses alertes (appareil inconnu, port ouvert, routeur usurpé, empoisonneur de noms) ; seule la bulle de l'entretien qui n'a rien à faire faire attend la fin d'une charge, 6 heures au plus. Charge reconnue : GameMode, une fenêtre plein écran sous Hyprland, le processeur saturé 2 minutes ; le plein écran de GNOME et de Plasma ne se voit pas (pas de moyen simple et sûr). Après une charge vue (en Toujours discret, toujours), le travail lourd tourne en priorité basse pour le processeur, et pour le disque seulement sous les ordonnanceurs bfq et mq-deadline (kyber et none l'ignorent). Sans charge, il garde sa priorité d'avant.",
+        "Automatic: under load, the hourly pass, the monthly check-up and the guard lists wait for it to end, 6 hours a day at most; after a limit, nothing waits again before a real end of load. Normal: as before quiet mode, nothing waits or goes to low priority. Always quiet: everything waits 6 hours, a protection decrease, asked first and said again every day. Never waiting: the watcher, the guard, the firewall and the pass's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware). The rest of the pass waits with it, 6 hours at most: the machine audit (persistence, accounts, sudo, SSH keys…) and the network scan, so its alerts (unknown device, open port, impersonated router, name poisoner); only the monthly check-up bubble with nothing to act on waits for a load to end, 6 hours at most. Load recognized: GameMode, a full-screen window under Hyprland, the processor saturated for 2 minutes; GNOME and Plasma full screen is not seen (no simple and safe way). After a load was seen (in Always quiet, always), heavy work runs at low processor priority, and for the disk only under the bfq and mq-deadline schedulers (kyber and none ignore it). Without a load, it keeps its earlier priority."
     )
 }
 
@@ -968,8 +1048,8 @@ pub(crate) fn explication() -> &'static str {
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn explication() -> &'static str {
     tr!(
-        "Automatique : sous une charge, la passe horaire et l'entretien attendent sa fin, 6 heures au plus par jour ; après une limite, plus rien n'attend avant une vraie fin de charge. Normal : comme avant le mode discret, rien n'attend ni ne passe en priorité basse. Toujours discret : tout attend 6 heures, une baisse de protection, demandée et redite chaque jour. Jamais en attente : le blocage, le pare-feu et les contrôles légers de la passe (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu). Le reste de la passe attend avec elle, 6 heures au plus : l'audit de la machine (persistance, comptes, antivirus…) et le scan du réseau, donc les alertes « routeur usurpé » et « empoisonneur de noms » ; seule la bulle de l'entretien qui n'a rien à faire faire attend la fin d'une charge, 6 heures au plus. Charge reconnue : ce que Windows dit (jeu plein écran, présentation, « occupé ») ; la charge du processeur ne se lit pas ici. Après une charge vue (en Toujours discret, toujours), le travail lourd tourne en priorité basse (mode arrière-plan de Windows) ; sans charge, il garde sa priorité d'avant.",
-        "Automatic: under load, the hourly pass and the check-up wait for it to end, 6 hours a day at most; after a limit, nothing waits again before a real end of load. Normal: as before quiet mode, nothing waits or goes to low priority. Always quiet: everything waits 6 hours, a protection decrease, asked first and said again every day. Never waiting: blocking, the firewall and the pass's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware). The rest of the pass waits with it, 6 hours at most: the machine audit (persistence, accounts, antivirus…) and the network scan, so the “impersonated router” and “name poisoner” alerts; only the check-up bubble with nothing to act on waits for a load to end, 6 hours at most. Load recognized: what Windows says (full-screen game, presentation, “busy”); processor load is not read here. After a load was seen (in Always quiet, always), heavy work runs at low priority (Windows background mode); without a load, it keeps its earlier priority."
+        "Automatique : sous une charge, la passe horaire et l'entretien attendent sa fin, 6 heures au plus par jour ; après une limite, plus rien n'attend avant une vraie fin de charge. Normal : comme avant le mode discret, rien n'attend ni ne passe en priorité basse. Toujours discret : tout attend 6 heures, une baisse de protection, demandée et redite chaque jour. Jamais en attente : le blocage, le pare-feu et les contrôles légers de la passe (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu). Le reste de la passe attend avec elle, 6 heures au plus : l'audit de la machine (persistance, comptes, antivirus…) et le scan du réseau, donc ses alertes (appareil inconnu, port ouvert, routeur usurpé, empoisonneur de noms) ; seule la bulle de l'entretien qui n'a rien à faire faire attend la fin d'une charge, 6 heures au plus. Charge reconnue : ce que Windows dit (jeu plein écran, présentation, « occupé ») ; la charge du processeur ne se lit pas ici. Après une charge vue (en Toujours discret, toujours), le travail lourd tourne en priorité basse (mode arrière-plan de Windows) ; sans charge, il garde sa priorité d'avant.",
+        "Automatic: under load, the hourly pass and the monthly check-up wait for it to end, 6 hours a day at most; after a limit, nothing waits again before a real end of load. Normal: as before quiet mode, nothing waits or goes to low priority. Always quiet: everything waits 6 hours, a protection decrease, asked first and said again every day. Never waiting: blocking, the firewall and the pass's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware). The rest of the pass waits with it, 6 hours at most: the machine audit (persistence, accounts, antivirus…) and the network scan, so its alerts (unknown device, open port, impersonated router, name poisoner); only the monthly check-up bubble with nothing to act on waits for a load to end, 6 hours at most. Load recognized: what Windows says (full-screen game, presentation, “busy”); processor load is not read here. After a load was seen (in Always quiet, always), heavy work runs at low priority (Windows background mode); without a load, it keeps its earlier priority."
     )
 }
 

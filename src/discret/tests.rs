@@ -3,12 +3,17 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 
 thread_local! {
-    /// Les titres des notifications de ce fil (`avertir`), pour les essais.
-    pub(super) static AVERTIS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Les notifications de ce fil (`avertir`), titre et corps, pour les essais.
+    pub(super) static AVERTIS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
 }
 
 fn avertis() -> usize {
     AVERTIS.with(|a| a.borrow().len())
+}
+
+/// Le corps de la dernière notification de ce fil.
+fn dernier_corps() -> String {
+    AVERTIS.with(|a| a.borrow().last().map(|(_, c)| c.clone()).unwrap_or_default())
 }
 
 fn jetable(nom: &str) -> PathBuf {
@@ -103,7 +108,7 @@ fn toujours(o: Observation) -> impl FnMut(Duration) -> Observation {
 
 fn attendre(d: &Path, mode: Mode, s: &mut Simulees) -> (Issue, u32) {
     let mut rappels = 0;
-    let issue = attendre_dans(d, Tache::Passe, &mut || mode, s, &mut || rappels += 1);
+    let (issue, _) = attendre_dans(d, Tache::Passe, &mut || mode, s, &mut || rappels += 1);
     (issue, rappels)
 }
 
@@ -249,44 +254,81 @@ fn le_budget_est_de_6_heures_sur_24_heures() {
     assert!(s.t >= H6, "{:?}", s.t);
     // Les autres tâches ont leur propre budget.
     let mut s = Simulees::a(MUR + 21_700, toujours(Observation::Charge(Raison::Charge)));
-    let issue = attendre_dans(&d2, Tache::Entretien, &mut || Mode::Automatique, &mut s, &mut || {});
+    let (issue, _) = attendre_dans(&d2, Tache::Entretien, &mut || Mode::Automatique, &mut s, &mut || {});
     assert_eq!(issue, Issue::Limite);
     assert!(s.t >= H6, "{:?}", s.t);
     let _ = std::fs::remove_dir_all(&d);
     let _ = std::fs::remove_dir_all(&d2);
 }
 
-/// Trois limites de suite en Automatique : une notification (une seule), et le bilan le dit.
+/// Sous une charge sans fin en Automatique, la passe horaire : la limite à 6 heures, puis une passe par heure qui
+/// tourne sans attendre. La notification vient à la 3e (la limite et deux passes), dit ce qui s'est passé, puis au plus
+/// une fois par 24 heures, pas toutes les 3 heures ; le bilan le dit. Une vraie fin de charge remet tout à zéro.
 #[test]
 fn trois_limites_de_suite_avertissent() {
     let d = jetable("de-suite");
     AVERTIS.with(|a| a.borrow_mut().clear());
     let mut s = Simulees::new(toujours(Observation::Charge(Raison::GameMode)));
     assert_eq!(attendre(&d, Mode::Automatique, &mut s).0, Issue::Limite);
-    for i in 1..=2 {
-        let mut s = Simulees::a(MUR + 21_600 + i * 3600, toujours(Observation::Charge(Raison::GameMode)));
-        assert_eq!(attendre(&d, Mode::Automatique, &mut s).0, Issue::Limite);
-        if i == 1 {
-            assert_eq!(avertis(), 0, "deux limites : pas encore");
-        }
-    }
+    let passe = |h: i64| {
+        let mut s = Simulees::a(MUR + 21_600 + h * 3600, toujours(Observation::Charge(Raison::GameMode)));
+        let issue = attendre(&d, Mode::Automatique, &mut s).0;
+        assert_eq!(issue, Issue::Limite, "passe {h}");
+        assert_eq!(s.t, Duration::ZERO, "passe {h} : sans attendre");
+    };
+    passe(1);
+    assert_eq!(avertis(), 0, "la limite et une passe : pas encore");
+    passe(2);
     assert_eq!(avertis(), 1);
+    let corps = dernier_corps();
+    assert!(
+        corps.contains("la limite de 6 heures a été atteinte ; les 2 lancements suivants ont tourné sans attendre, la charge dure encore")
+            || corps.contains("the 6-hour limit has been reached; the next 2 launches ran without waiting, the load still lasts"),
+        "{corps}"
+    );
     assert_eq!(cru(&d).de_suite.get("passe"), Some(&3));
     let c = constat_de(Ok(Mode::Automatique), &lire_dans(&d));
     assert_eq!(c.probleme, Some(Niveau::Info));
-    // La quatrième et la cinquième ne redisent rien ; la sixième, si : une charge sans fin ne se tait pas.
-    for (i, dits) in [(4, 1), (5, 1), (6, 2)] {
-        let mut s = Simulees::a(MUR + i * 22_000, toujours(Observation::Charge(Raison::GameMode)));
-        assert_eq!(attendre(&d, Mode::Automatique, &mut s).0, Issue::Limite);
-        assert_eq!(avertis(), dits, "limite {i}");
+    assert!(c.message.contains("2 "), "{}", c.message);
+    // Chaque heure de la journée qui suit : rien de plus (avant, toutes les 3 passes).
+    for h in 3..=25 {
+        passe(h);
+        assert_eq!(avertis(), 1, "passe {h}");
     }
-    assert_eq!(cru(&d).de_suite.get("passe"), Some(&6));
-    // Une vraie fin de charge remet le compte à zéro.
-    let mut s = Simulees::a(MUR + 7 * 22_000, toujours(Observation::Libre));
+    // 24 heures après la première notification : redite, avec le compte du moment.
+    passe(26);
+    assert_eq!(avertis(), 2);
+    assert!(dernier_corps().contains(" 26 "), "{}", dernier_corps());
+    // Une vraie fin de charge remet le compte à zéro, et la prochaine série se dit de nouveau à la 3e.
+    let mut s = Simulees::a(MUR + 21_600 + 27 * 3600, toujours(Observation::Libre));
     assert_eq!(attendre(&d, Mode::Automatique, &mut s).0, Issue::Tourne);
-    assert!(cru(&d).de_suite.is_empty());
+    let f = cru(&d);
+    assert!(f.de_suite.is_empty() && f.redit.is_empty(), "{f:?}");
     assert!(constat_de(Ok(Mode::Automatique), &lire_dans(&d)).probleme.is_none());
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// La notification des limites de suite dit, pour chaque tâche, ce qui a vraiment attendu : seule la passe parle des
+/// contrôles légers ; l'entretien et les listes n'en font pas.
+#[test]
+fn chaque_tache_dit_ce_qui_a_attendu() {
+    for (t, attendu) in [
+        (Tache::Passe, ["contrôles légers", "light checks"]),
+        (Tache::Entretien, ["examen du mois", "monthly review"]),
+        (Tache::Listes, ["listes d'avant", "earlier lists"]),
+    ] {
+        AVERTIS.with(|a| a.borrow_mut().clear());
+        signaler_de_suite(t, 3);
+        let corps = dernier_corps();
+        assert!(attendu.iter().any(|a| corps.contains(a)), "{t:?} : {corps}");
+        assert!(corps.contains(t.nom()), "{t:?} : {corps}");
+        if t != Tache::Passe {
+            assert!(
+                !corps.contains("contrôles légers") && !corps.contains("light checks"),
+                "{t:?} ne fait pas de contrôles légers : {corps}"
+            );
+        }
+    }
 }
 
 /// Un programme qui efface l'état à chaque instant (pour remettre le compte à zéro) ne prolonge rien : l'horloge
@@ -316,7 +358,7 @@ fn le_mode_est_relu_pendant_l_attente() {
         tours += 1;
         if tours <= 3 { Mode::Automatique } else { Mode::Normal }
     };
-    let issue = attendre_dans(&d, Tache::Passe, &mut mode, &mut s, &mut || {});
+    let (issue, _) = attendre_dans(&d, Tache::Passe, &mut mode, &mut s, &mut || {});
     assert_eq!(issue, Issue::FinCharge);
     assert!(s.t <= PAS_ATTENTE * 3, "{:?}", s.t);
     // Toujours discret puis Automatique sans charge.
@@ -330,7 +372,7 @@ fn le_mode_est_relu_pendant_l_attente() {
             Mode::Automatique
         }
     };
-    let issue = attendre_dans(&d, Tache::Passe, &mut mode, &mut s, &mut || {});
+    let (issue, _) = attendre_dans(&d, Tache::Passe, &mut mode, &mut s, &mut || {});
     assert_eq!(issue, Issue::FinCharge);
     assert!(s.t <= PAS_ATTENTE * 2, "{:?}", s.t);
     assert!(cru(&d).reports.is_empty());
@@ -674,12 +716,24 @@ fn le_constat_dit_la_baisse_et_ce_qui_ne_se_lit_pas() {
         let c = constat_de(Ok(m), &douteux);
         assert!(!c.verifie && c.probleme.is_some(), "{m:?} : {}", c.message);
     }
-    assert!(constat_de(Ok(Mode::ToujoursDiscret), &douteux).verifie);
+    // En « Toujours discret » aussi : l'état douteux est dit, pas compté vérifié.
+    let c = constat_de(Ok(Mode::ToujoursDiscret), &douteux);
+    assert!(!c.verifie && c.probleme.is_some(), "{}", c.message);
+    assert!(c.message.contains(Mode::ToujoursDiscret.nom()), "{}", c.message);
     // Sous sudo ou pkexec, sans le dossier du compte : non vérifié, jamais le défaut d'un dossier vide.
-    assert!(compte_introuvable(true, false, false).is_some());
-    assert!(compte_introuvable(true, true, false).is_some());
-    assert!(compte_introuvable(true, true, true).is_none());
-    assert!(compte_introuvable(false, false, false).is_none());
+    assert!(compte_introuvable(false, true, false, false).is_some());
+    assert!(compte_introuvable(false, true, true, false).is_some());
+    assert!(compte_introuvable(false, true, true, true).is_none());
+    assert!(compte_introuvable(false, false, false, false).is_none());
+    // En administrateur sans compte appelant connu (su, doas ; Windows élevé) : non vérifié, même un dossier là.
+    for (appelant, existe) in [(false, false), (false, true), (true, true)] {
+        let r = compte_introuvable(true, false, appelant, existe);
+        assert!(
+            r.as_deref()
+                .is_some_and(|r| r.contains("pas lu d'ici") || r.contains("not read from here")),
+            "{r:?}"
+        );
+    }
     let mut f = Fichier {
         v: FORME,
         ..Fichier::default()
@@ -762,14 +816,44 @@ fn seule_une_charge_vue_abaisse_en_automatique() {
     assert!(doit_abaisser(Mode::Automatique, || true));
     assert!(doit_abaisser(Mode::ToujoursDiscret, || unreachable!()));
     assert!(!doit_abaisser(Mode::Normal, || unreachable!()));
-    let d = jetable("charge-vue");
-    let mut s = Simulees::new(toujours(Observation::Charge(Raison::PleinEcran)));
-    attendre(&d, Mode::Automatique, &mut s);
-    assert!(
-        CHARGE_VUE.load(std::sync::atomic::Ordering::Relaxed),
-        "la charge vue est notée"
-    );
-    let _ = std::fs::remove_dir_all(&d);
+    // Ce que rend l'attente, par cas (chacun dans son dossier) : seule une charge vue en Automatique compte.
+    let vue = |nom: &str, mode: Mode, charge: Box<dyn FnMut(Duration) -> Observation>| {
+        let d = jetable(nom);
+        let mut s = Simulees::new(charge);
+        let (_, vu) = attendre_dans(&d, Tache::Passe, &mut || mode, &mut s, &mut || {});
+        let _ = std::fs::remove_dir_all(&d);
+        vu
+    };
+    assert!(!vue(
+        "vue-libre",
+        Mode::Automatique,
+        Box::new(toujours(Observation::Libre))
+    ));
+    assert!(!vue(
+        "vue-toujours",
+        Mode::ToujoursDiscret,
+        Box::new(toujours(Observation::Libre))
+    ));
+    assert!(!vue(
+        "vue-normal",
+        Mode::Normal,
+        Box::new(toujours(Observation::Charge(Raison::GameMode)))
+    ));
+    // À confirmer (le processeur saturé depuis moins de 2 minutes), puis libre : pas une charge.
+    assert!(!vue(
+        "vue-a-confirmer",
+        Mode::Automatique,
+        Box::new(|t| if t < Duration::from_secs(60) {
+            Observation::AConfirmer
+        } else {
+            Observation::Libre
+        })
+    ));
+    assert!(vue(
+        "vue-charge",
+        Mode::Automatique,
+        Box::new(toujours(Observation::Charge(Raison::PleinEcran)))
+    ));
 }
 
 /// Une panique de l'analyse revient à l'appelant, comme avant le fil.
