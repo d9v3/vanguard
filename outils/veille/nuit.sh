@@ -3,10 +3,10 @@
 # master, verifier.sh complet, proptest à la graine du jour, l'autotest, le journal des erreurs rapatrié trié par le
 # programme, les envois des ordinateurs relevés au relais et comptés par le programme, le jeudi Miri et Kani
 # (outils/preuves.sh), cargo audit sur chaque Cargo.lock (exceptions de son deny.toml) avec la base RUSTSEC fraîche,
-# canaris des vraies sources lues par le programme, liens.py, la CI de nuit, la VM par vm-tester.sh s'il existe, et en
-# DERNIER le fuzz de chaque cible (le corpus grandit : c'est l'adaptation), dans le temps qui reste : c'est la seule
-# étape qui s'allonge à chaque cible ajoutée (nov. 2026 : 47 cibles × 5 min, la nuit coupée par systemd avant les
-# failles, les canaris et les liens, plusieurs nuits de suite).
+# canaris des vraies sources lues par le programme, liens.py, la CI de nuit, le témoin du guide SCRC, la VM par
+# vm-tester.sh s'il existe, et en DERNIER le fuzz de chaque cible (le corpus grandit : c'est l'adaptation), dans le
+# temps qui reste : c'est la seule étape qui s'allonge à chaque cible ajoutée (nov. 2026 : 47 cibles × 5 min, la nuit
+# coupée par systemd avant les failles, les canaris et les liens, plusieurs nuits de suite).
 # Puis le rapport (JSON et Markdown), une seule notification si quelque chose ne va pas, et, sur alerte et dans le
 # budget, une correction proposée par alerte.sh.
 #   nuit.sh                       la nuit entière (minuterie vanguard-veille-nuit.timer)
@@ -387,6 +387,52 @@ if [[ -n $ARBRE_OK ]]; then
       esac
     }
     etape ci-github "$TRAVAIL/ci-github.log" ci_github
+  fi
+
+  # ── 7 ter. Le témoin du guide SCRC (Safety-Critical Rust Consortium), en lecture seule. ──
+  # Au 28 nov. 2026, ses chapitres unsafety, ffi et concurrency n'ont que leur index.rst ; ce qui est écrit ailleurs,
+  # Vanguard l'a déjà. Chaque règle est un fichier gui_*.rst : le témoin compte, par chapitre, les .rst hors
+  # index.rst, et échoue (notifié, jamais une alerte pour l'IA) quand un chapitre en a plus que ce qui est noté vu dans
+  # $VEILLE/scrc-vu (« chapitre nombre » par ligne, 0 si absent). Alors : comparer ses règles aux unsafe de Vanguard,
+  # ne garder que ce que clippy vérifie seul, puis noter le nouveau nombre. Ce que GitHub rend est une donnée : seuls
+  # des nombres en sortent, et un arbre tronqué, illisible ou sans l'un des chapitres rend l'étape sautée.
+  if [[ -n $SANS_RESEAU ]]; then
+    sauter scrc "--sans-reseau"
+  elif ! command -v "$GH" >/dev/null; then
+    sauter scrc "gh absent : guide SCRC pas lu"
+  else
+    scrc() {
+      local chapitre n vu alerte=""
+      if ! timeout 60 "$GH" api \
+        'repos/Safety-Critical-Rust-Consortium/safety-critical-rust-coding-guidelines/git/trees/main?recursive=1' \
+        >"$TRAVAIL/scrc.json" 2>"$TRAVAIL/scrc.err"; then
+        echo "gh n'a pas pu lire l'arbre du guide SCRC (hors ligne ou jeton)"
+        tail -n 5 "$TRAVAIL/scrc.err"
+        return 77
+      fi
+      for chapitre in unsafety ffi concurrency; do
+        # Le chapitre doit exister (son index.rst) : sinon le guide a changé de forme, et zéro règle ne prouve rien.
+        n=$(jq -r --arg c "src/coding-guidelines/$chapitre/" '
+          if type == "object" and .truncated == false and (.tree | type) == "array"
+             and any(.tree[]; .type == "blob" and .path == ($c + "index.rst"))
+          then [.tree[] | select(.type == "blob" and (.path | type) == "string" and (.path | startswith($c))
+                  and (.path | endswith(".rst")) and .path != ($c + "index.rst"))] | length
+          else "illisible" end' "$TRAVAIL/scrc.json" 2>/dev/null) || n=illisible
+        if ! [[ $n =~ ^[0-9]{1,6}$ ]]; then
+          echo "arbre du guide SCRC tronqué, illisible ou sans le chapitre $chapitre"
+          return 77
+        fi
+        vu=$(sed -n "s/^$chapitre \([0-9]\{1,6\}\)\$/\1/p" "$VEILLE/scrc-vu" 2>/dev/null | tail -n 1)
+        vu=${vu:-0}
+        echo "guide SCRC, chapitre $chapitre : $n règle(s), $vu notée(s) vue(s)"
+        ((10#$n > 10#$vu)) && alerte+=" $chapitre"
+      done
+      if [[ -n $alerte ]]; then
+        echo "guide SCRC : nouvelles règles dans${alerte} ; les comparer aux unsafe de Vanguard, puis noter « chapitre nombre » dans ${VEILLE/#"$HOME"/\~}/scrc-vu"
+        return 1
+      fi
+    }
+    etape scrc "$TRAVAIL/scrc.log" scrc
   fi
 
   # ── 8. La VM, par vm-tester.sh s'il existe (il respecte la réservation ; jamais xfreerdp3 tué). ──

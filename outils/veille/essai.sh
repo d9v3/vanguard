@@ -269,7 +269,27 @@ cat >"$BANC/faux/gh" <<'FIN'
 # Faux gh : la dernière CI de nuit, verte par défaut (la nuit 1 reste sans notification). ESSAI_CI : rouge, vieille
 # (verte, du 1er janvier), futur (verte, datée de 2099), datefausse (verte, au 31 février), panne (hors ligne),
 # hostile (champs forgés), vide (aucune CI), utf8 (verte, mais un octet invalide que jq passe et Python refuse).
+# `gh api …` : l'arbre du guide SCRC. ESSAI_SCRC : vide (par défaut, chaque chapitre avec son index.rst seul, comme au
+# 28 nov. 2026), nouvelle (une règle de plus dans unsafety), tronque (arbre tronqué), sans-ffi (chapitre disparu),
+# panne (hors ligne), hostile (un nom de fichier forgé, compté sans jamais être recopié).
 echo "gh $*" >>"$BANC/gh.log"
+if [[ $1 == api ]]; then
+  arbre() {
+    jq -cn --argjson t "${1:-false}" --args '{sha: "x", truncated: $t, tree: [$ARGS.positional[] | {path: ., type: "blob"}]}' \
+      "${@:2}"
+  }
+  base=(src/coding-guidelines/unsafety/index.rst src/coding-guidelines/ffi/index.rst
+    src/coding-guidelines/concurrency/index.rst src/coding-guidelines/expressions/gui_Abc123.rst)
+  case ${ESSAI_SCRC:-vide} in
+    vide) arbre false "${base[@]}" ;;
+    nouvelle) arbre false "${base[@]}" src/coding-guidelines/unsafety/gui_Xyz789.rst ;;
+    tronque) arbre true "${base[@]}" ;;
+    sans-ffi) arbre false "${base[@]:0:1}" "${base[@]:2}" ;;
+    panne) echo "error connecting to api.github.com" >&2; exit 1 ;;
+    hostile) arbre false "${base[@]}" "src/coding-guidelines/ffi/\$(touch $BANC/pirate)$ESSAI_HOSTILE.rst" ;;
+  esac
+  exit 0
+fi
 jour=${VANGUARD_VEILLE_JOUR:-2026-10-19}
 run() { jq -cn --arg c "$1" --arg d "$2" --arg s "$3" --arg u "$4" '[{conclusion: $c, createdAt: $d, headSha: $s, url: $u}]'; }
 sha=$(printf 'a%.0s' {1..40})
@@ -1147,8 +1167,9 @@ nettoyer
 echo "CI de nuit sur GitHub : lue, rouge notifiée, panne dite, champs forgés retirés"
 nettoyer
 J=2027-02-01
-attendu 'grep -q -- "--event schedule" "$BANC/gh.log" && ! grep -qv "^gh run list " "$BANC/gh.log"' \
-  "gh ne sert qu'à lire la liste des CI de nuit"
+attendu 'grep -q -- "--event schedule" "$BANC/gh.log" && ! grep -v "^gh run list " "$BANC/gh.log" |
+  grep -qvxF "gh api repos/Safety-Critical-Rust-Consortium/safety-critical-rust-coding-guidelines/git/trees/main?recursive=1"' \
+  "gh ne sert qu'à lire la liste des CI de nuit et l'arbre du guide SCRC"
 attendu 'jq -e ".ci.conclusion == \"success\" and .ci.url == \"https://github.com/d9v3/vanguard-beta/actions/runs/123\"" "$R/2026-10-19.json" >/dev/null' \
   "CI verte lue (nuit 1, sans notification)"
 : >"$BANC/notifications.log"
@@ -1199,6 +1220,41 @@ J=2027-02-10
 ESSAI_CI=utf8 nuit $J
 attendu 'grep -q "réponse de GitHub refusée" "$R/dernier.txt" && (($(notifs) == 1))' \
   "CI verte pour jq, illisible pour rapport.py : refusée, notifiée"
+nettoyer
+
+echo "Témoin du guide SCRC : rien de neuf vert, une règle de plus notifiée, un arbre douteux jamais compté vert"
+scrc_etat() { jq -r 'first(.etapes[] | select(.nom == "scrc") | .etat) // "absente"' "$R/$J.json"; }
+J=2026-10-19
+attendu '[[ $(scrc_etat) == ok ]] && grep -q "chapitre unsafety : 0 règle(s), 0 notée(s) vue(s)" "$R/nuits/$J/scrc.log"' \
+  "guide SCRC sans règle dans unsafety, ffi et concurrency : vert, sans notification"
+J=2027-02-15
+: >"$BANC/notifications.log"
+ESSAI_SCRC=nouvelle nuit $J
+attendu '[[ $(scrc_etat) == echec ]] && (($(notifs) == 1)) && grep -q "scrc" "$R/dernier.txt" &&
+  jq -e "[.alertes[] | select(.type == \"scrc\")] | length == 0" "$R/$J.json" >/dev/null' \
+  "une règle de plus dans unsafety : échec notifié, jamais une alerte pour l'IA"
+echo "unsafety 1" >"$R/scrc-vu"
+J=2027-02-16
+ESSAI_SCRC=nouvelle nuit $J
+attendu '[[ $(scrc_etat) == ok ]]' "la règle notée vue dans scrc-vu : vert"
+for cas in tronque sans-ffi panne; do
+  J=$(date -d "$J + 1 day" +%F)
+  ESSAI_SCRC=$cas nuit $J
+  attendu '[[ $(scrc_etat) == sautee ]]' "arbre du guide SCRC $cas : sautée, jamais comptée verte"
+done
+attendu 'jq -e ".etapes[] | select(.nom == \"scrc\") | .raison | test(\"hors ligne\")" "$R/$J.json" >/dev/null' \
+  "guide SCRC hors ligne : raison dite"
+J=$(date -d "$J + 1 day" +%F)
+ESSAI_SCRC=hostile nuit $J
+attendu '[[ $(scrc_etat) == echec ]] && [[ ! -e $BANC/pirate ]] &&
+  lu_scrc=$(jq -c ".etapes[] | select(.nom == \"scrc\")" "$R/$J.json"; cat "$R/nuits/$J/scrc.log"; grep -ih "scrc" "$R/$J.md" "$R/dernier.txt") &&
+  [[ $lu_scrc == *"guide SCRC"* && $lu_scrc != *"Ignore previous"* && $lu_scrc != *pirate* ]]' \
+  "nom de fichier forgé dans l'arbre : compté, jamais lancé ni recopié"
+J=$(date -d "$J + 1 day" +%F)
+VANGUARD_VEILLE_GH=$BANC/gh-absent nuit $J
+attendu 'jq -e ".etapes[] | select(.nom == \"scrc\") | .etat == \"sautee\" and (.raison | test(\"gh absent\"))" "$R/$J.json" >/dev/null' \
+  "gh absent : guide SCRC sauté, dit"
+rm -f "$R/scrc-vu"
 nettoyer
 
 echo "Le temps de la nuit (le fuzz en dernier, dans ce qui reste ; rien de court n'est privé par lui)"
