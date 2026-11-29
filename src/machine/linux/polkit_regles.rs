@@ -155,6 +155,18 @@ const INTERDITS: &[&str] = &[
     "globalThis",
     "class",
     "delete",
+    // Une copie de la fonction aux arguments fixés d'avance, ou un appel qui en change les arguments : la condition
+    // jugée ne porterait plus sur la vraie action.
+    "bind",
+    "call",
+    "apply",
+    // L'intérieur de polkit (init.js, dans polkitd) : la liste des règles et ce qui les lance.
+    "_ruleFuncs",
+    "_runRules",
+    "_adminRuleFuncs",
+    "_runAdminRules",
+    "_deleteRules",
+    "_userIsInNetGroup",
 ];
 /// Des morceaux de « yes » ou de « Result » : un texte qui en est un, hors d'un oui compté, peut en bâtir un.
 const PROCHES: &[&str] = &["yes", "y", "e", "s", "ye", "es", "result"];
@@ -578,8 +590,19 @@ fn est_affectation(o: &str) -> bool {
     o.ends_with('=') && !matches!(o, "==" | "===" | "!=" | "!==" | "<=" | ">=")
 }
 
+/// Un texte qui peut bâtir un oui : un morceau de « yes » ou de « Result », lu jusqu'au premier nul (polkit lit une
+/// chaîne C).
 fn proche(t: &str) -> bool {
-    PROCHES.contains(&t.trim().to_lowercase().as_str())
+    let avant_nul = t.split('\0').next().unwrap_or(t);
+    PROCHES.contains(&avant_nul.trim().to_lowercase().as_str())
+}
+
+/// Un texte rendu qui n'est pas « une valeur quelconque » : proche d'un oui, ou avec un caractère de contrôle. polkit
+/// copie la valeur rendue comme une chaîne C, qui s'arrête au premier nul : « yes » suivi d'un nul y vaudrait « yes ».
+/// Sa source n'est pas sur la machine pour voir ce qu'il fait des autres caractères de contrôle : tous rendent le
+/// texte douteux.
+fn rendu_douteux(t: &str) -> bool {
+    t.chars().any(char::is_control) || proche(t)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1067,7 +1090,7 @@ impl<'a> Analyseur<'a> {
         if n == 1 {
             return match self.j(a)? {
                 Jeton::Texte(t) if t == "yes" => Some(Simple::Oui(a)),
-                Jeton::Texte(t) if proche(t) => None,
+                Jeton::Texte(t) if rendu_douteux(t) => None,
                 Jeton::Texte(_) | Jeton::Nombre(_) => Some(Simple::Rien),
                 Jeton::Mot(m) if CONSTANTES.contains(&m.as_str()) => Some(Simple::Rien),
                 _ => None,
@@ -1077,7 +1100,7 @@ impl<'a> Analyseur<'a> {
             // Un tableau de textes (polkit.addAdminRule) : rien n'y accorde.
             let bon = (a.saturating_add(1)..b.saturating_sub(1)).all(|i| {
                 if i.saturating_sub(a).saturating_sub(1).is_multiple_of(2) {
-                    self.texte(i).is_some_and(|t| !proche(t))
+                    self.texte(i).is_some_and(|t| !rendu_douteux(t))
                 } else {
                     self.signe(i, ',')
                 }
@@ -1548,6 +1571,38 @@ impl<'a> Analyseur<'a> {
         avant || apres
     }
 
+    /// Le membre de polkit lu en `k` (après « polkit. ») sort-il de ce que l'analyse suit ? Seuls ceux de l'API
+    /// (man polkit) se suivent : Result, log, spawn, et addRule ou addAdminRule qui reçoivent une seule fonction écrite
+    /// sur place. Une autre valeur (un nom, un appel, une copie par bind) n'est pas la fonction jugée.
+    fn membre_douteux(&self, k: usize) -> bool {
+        match self.mot(k) {
+            Some("Result" | "log" | "spawn") => false,
+            Some("addRule" | "addAdminRule") => !self.fonction_seule(k.saturating_add(1)),
+            _ => true,
+        }
+    }
+
+    /// La parenthèse ouverte en `o` contient une seule fonction écrite sur place, « (function [nom](…) { … }) », sa
+    /// dernière accolade suivie directement de la parenthèse fermante.
+    fn fonction_seule(&self, o: usize) -> bool {
+        let Some(fin) = self.paire_de(o).filter(|_| self.signe(o, '(')) else {
+            return false;
+        };
+        let mut i = o.saturating_add(1);
+        if !self.est_mot(i, "function") {
+            return false;
+        }
+        i = i.saturating_add(1);
+        if self.mot(i).is_some() {
+            i = i.saturating_add(1);
+        }
+        let Some(params) = self.paire_de(i).filter(|_| self.signe(i, '(')) else {
+            return false;
+        };
+        let corps = params.saturating_add(1);
+        self.signe(corps, '{') && self.paire_de(corps).is_some_and(|e| e.saturating_add(1) == fin)
+    }
+
     /// Les formes qui peuvent accorder ou changer une condition sans passer par ce que l'analyse suit.
     fn egares(&mut self) {
         let l = self.l;
@@ -1566,7 +1621,9 @@ impl<'a> Analyseur<'a> {
                                 && !self.apres_point(k.saturating_sub(2))
                                 && self.signe(k.saturating_add(1), '.')
                                 && self.mot(k.saturating_add(2)).is_some_and(|x| RESULTATS.contains(&x))))
-                        || (m == "polkit" && !apres_point && !self.signe(k.saturating_add(1), '.'))
+                        || (m == "polkit"
+                            && !apres_point
+                            && (!self.signe(k.saturating_add(1), '.') || self.membre_douteux(k.saturating_add(2))))
                         || INTERDITS.contains(&m)
                         || (!apres_point
                             && self.noms.contains(m)
@@ -1975,6 +2032,50 @@ mod tests {
             "polkit.addRule(function(a, s) { return (\"yes\"); });",
         );
         assert!(matches!(v.as_slice(), [Jugement::NonLu(..)]));
+    }
+
+    #[test]
+    fn regle_enregistree_autrement_non_suivie() {
+        // Ce que polkit appelle doit être la fonction écrite sur place, telle quelle : une copie aux arguments fixés
+        // d'avance (bind), une autre valeur, ou la liste interne des règles sortent de ce que l'analyse juge.
+        for r in [
+            "polkit.addRule(function(a, s) { if (a.id == \"org.x.y\") return polkit.Result.YES; }.bind(null, b, c));",
+            "polkit.addRule(function(a, s) { return polkit.Result.NO; }, x);",
+            "polkit.addRule(f);",
+            "polkit.addRule(x.y(z));",
+            "polkit.addAdminRule(f);",
+            "polkit._ruleFuncs.push(f);",
+            "polkit._runRules(a, s);",
+            "polkit.inconnu(f);",
+            "polkit.log.call(null, \"x\");",
+            "f.apply(null, []);",
+        ] {
+            let a = oui_sans_condition(r).unwrap();
+            assert!(!a.doutes.is_empty(), "{r}");
+        }
+        // Les membres connus de l'API, écrits comme d'habitude, restent suivis.
+        for r in [
+            "polkit.addRule(function(a, s) { polkit.log(\"essai\"); });",
+            "polkit.addRule(function(a, s) { polkit.spawn([\"/bin/true\"]); return polkit.Result.NO; });",
+            "polkit.addAdminRule(function(a, s) { return [\"unix-group:wheel\"]; });",
+        ] {
+            assert_eq!(oui_sans_condition(r), Ok(Analyse::default()), "{r}");
+        }
+    }
+
+    #[test]
+    fn texte_avec_caractere_de_controle_non_suivi() {
+        // polkit copie la valeur rendue comme une chaîne C : « yes » suivi d'un nul y vaudrait « yes ».
+        for r in [
+            "polkit.addRule(function(a, s) { return \"yes\\0\"; });",
+            "polkit.addRule(function(a, s) { return \"yes\\x00\"; });",
+            "polkit.addRule(function(a, s) { return \"yes\\u0000\"; });",
+            "polkit.addRule(function(a, s) { return \"yes\\x01\"; });",
+            "polkit.addRule(function(a, s) { return [\"unix-group:\\0wheel\"]; });",
+        ] {
+            let a = oui_sans_condition(r).unwrap();
+            assert!(!a.doutes.is_empty(), "{r}");
+        }
     }
 
     #[test]
