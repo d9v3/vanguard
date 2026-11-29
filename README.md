@@ -662,19 +662,21 @@ administrateur, elle ne se règle pas : son réglage est celui du compte (sous s
 lu).
 
 **Performance (mode discret)** (Paramètres › Performance, `vanguard parametres performance
-automatique|normal|toujours-discret`) — pour que Vanguard ne gêne pas un jeu ni une application lourde. En
-« Automatique » (le défaut), sous une charge (GameMode actif, une fenêtre en plein écran, ou le processeur au-dessus de
-son nombre de cœurs pendant 2 minutes), la passe horaire (et ce qu'elle lance : mises à jour, autodiagnostic de la
-semaine), l'entretien du mois et les listes du garde attendent la fin de la charge, 6 heures au plus par tranche de 24
-heures et par tâche : au-delà, ils tournent quand même, et plus rien n'attend tant qu'une vraie fin de charge n'a pas
-été vue ; trois limites de suite sont notifiées et redites dans le bilan. Jamais reportés ni abaissés : les contrôles
-légers de la passe (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu),
-faits avant l'attente puis chaque heure, la protection en temps réel des fichiers (veilleur), le garde et le pare-feu.
-Ensuite seulement, et seulement si une charge a été vue, le travail lourd tourne en priorité basse : processeur en
-dernier (nice 19) et disque « au repos », que seuls les ordonnanceurs bfq et mq-deadline suivent (kyber et none
-l'ignorent) ; une analyse lancée à la main, sous une charge présente à son lancement, dans un fil à elle qui se termine
-avec elle. Sans charge, tout tourne à sa priorité d'avant le mode discret. Chaque report et chaque reprise vont au journal sur le moment ; seule la bulle
-de l'entretien qui n'a rien à faire faire attend la fin d'une charge (6 heures au plus), une alerte grave ou qui demande
+automatique|normal|toujours-discret`) — pour que Vanguard ne gêne pas un jeu ni une application lourde. En « Automatique
+» (le défaut), sous une charge (GameMode actif, une fenêtre en plein écran, ou le processeur au-dessus de son nombre de
+cœurs pendant 2 minutes), la passe horaire (et ce qu'elle lance : mises à jour, autodiagnostic de la semaine),
+l'entretien du mois et les listes du garde attendent la fin de la charge, 6 heures au plus par tranche de 24 heures et
+par tâche : au-delà, ils tournent quand même, et plus rien n'attend tant qu'une vraie fin de charge n'a pas été vue ;
+trois limites de suite sont notifiées et redites dans le bilan. Jamais reportés ni abaissés : les contrôles légers de la
+passe (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu), faits avant
+l'attente puis chaque heure, la protection en temps réel des fichiers (veilleur), le garde et le pare-feu. L'audit de la
+machine et le scan du réseau, eux, attendent avec la passe : leurs alertes (routeur usurpé, empoisonneur de noms,
+constats de la machine) peuvent venir jusqu'à 6 heures plus tard sous une charge. Ensuite seulement, et seulement si une
+charge a été vue, le travail lourd tourne en priorité basse : processeur en dernier (nice 19) et disque « au repos »,
+que seuls les ordonnanceurs bfq et mq-deadline suivent (kyber et none l'ignorent) ; une analyse lancée à la main, sous
+une charge présente à son lancement, dans un fil à elle qui se termine avec elle. Sans charge, tout tourne à sa priorité
+d'avant le mode discret. Chaque report et chaque reprise vont au journal sur le moment ; seule la bulle de l'entretien
+qui n'a rien à faire faire attend la fin d'une charge (6 heures au plus), une alerte grave déjà levée ou qui demande
 d'agir s'affiche tout de suite. « Normal » : comme avant le mode discret, rien n'attend ni ne s'abaisse. Le plein écran
 se lit sous Hyprland (le vrai, installé par le système) et sous Windows ; sous GNOME et Plasma, seuls GameMode et la
 charge du processeur comptent (Paramètres le dit), et sous Windows seul le plein écran compte. « Toujours discret » fait

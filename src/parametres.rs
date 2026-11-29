@@ -1135,8 +1135,8 @@ fn regler_performance(voulu: crate::discret::Mode) -> bool {
             afficher_aligne(
                 "  ",
                 tr!(
-                    "Ne changent pas : le veilleur, le garde, le pare-feu, et les contrôles légers de la passe à alerte grave (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu), faits avant l'attente puis chaque heure. Aucune alerte grave n'attend. Chaque attente va au journal ; une notification le redit chaque jour, et le bilan et l'entretien du mois aussi.",
-                    "Unchanged: the watcher, the guard, the firewall, and the pass's light checks with serious alerts (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware), done before the wait and then every hour. No serious alert waits. Each wait goes to the log; a notification says it again every day, and so do the check and the monthly check-up."
+                    "Ne changent pas : le veilleur, le garde, le pare-feu, et les contrôles légers de la passe (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu), faits avant l'attente puis chaque heure. L'audit de la machine et le scan du réseau (routeur usurpé, empoisonneur de noms) attendent avec la passe. Chaque attente va au journal ; une notification le redit chaque jour, et le bilan et l'entretien du mois aussi.",
+                    "Unchanged: the watcher, the guard, the firewall, and the pass's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware), done before the wait and then every hour. The machine audit and the network scan (impersonated router, name poisoner) wait with the pass. Each wait goes to the log; a notification says it again every day, and so do the check and the monthly check-up."
                 ),
                 4,
                 "",

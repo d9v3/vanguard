@@ -866,4 +866,24 @@ fn le_temps_reel_ne_passe_jamais_par_le_mode_discret() {
     let legers_ici = passe.find("controles_legers();").unwrap();
     let bas = passe.find("crate::discret::abaisser();").unwrap();
     assert!(legers_ici < bas, "la passe s'abaisse avant ses contrôles légers");
+    // Le travail lourd, dont les textes disent qu'il attend avec la passe (6 heures au plus) : l'audit de la machine et
+    // le scan du réseau, avec leurs alertes (routeur usurpé, empoisonneur de noms). Jamais dans les contrôles légers,
+    // et dans la passe après l'abaissement ; s'il change de côté, les textes (`explication`, Paramètres, la limite de
+    // suite, README, CHANGELOG) changent avec lui.
+    let passe = &passe[..passe.find("fnalertes_du_scan(").unwrap()];
+    for lourd in [
+        "veiller_machine(",
+        "veiller_passerelle(",
+        "veiller_audit(",
+        "alertes_du_scan(",
+    ] {
+        assert!(
+            !legers.contains(lourd),
+            "{lourd} dans les contrôles légers : les textes disent qu'il attend"
+        );
+        let ici = passe
+            .find(lourd)
+            .unwrap_or_else(|| panic!("{lourd} n'est plus dans la passe"));
+        assert!(bas < ici, "{lourd} avant l'abaissement de la passe");
+    }
 }
