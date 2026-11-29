@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::failles_connues::{FailleNoyau, NOYAU, Verdict, au_dela_des_plages, juger, lire_texte};
+use super::failles_connues::{FailleNoyau, NOYAU, Verdict, au_dela_des_plages, juger, lire_texte, rc_sans_source};
 use super::*;
 use crate::machine::gestes_unix::{Defense, ModuleNoyau, modprobe};
 use crate::machine::regles::{Os, regle};
@@ -53,6 +53,8 @@ pub(super) struct Lecture {
     pub(super) release: Option<String>,
     /// La distribution est de la famille d'Arch (ses noyaux suivent les versions amont).
     pub(super) arch: bool,
+    /// os-release dit ID=fedora (`fedora_meme`).
+    pub(super) fedora: bool,
     /// Les modules chargés (/proc/modules).
     pub(super) charges: Option<HashSet<String>>,
     /// Les modules intégrés au noyau (modules.builtin).
@@ -225,6 +227,7 @@ fn lire() -> Lecture {
     Lecture {
         release,
         arch: famille(crate::socle::systeme::os_release()) == Some(Paquets::Pacman),
+        fedora: fedora_meme(crate::socle::systeme::os_release()),
         charges: lire_texte(Path::new("/proc/modules"), 4 * 1024 * 1024)
             .ok()
             .map(|t| modules_charges(&t)),
@@ -257,11 +260,39 @@ pub(super) fn analyser(release: &str) -> Option<VersionNoyau> {
         let chiffres: String = r.chars().take_while(char::is_ascii_digit).collect();
         chiffres.parse().ok()
     });
+    // Une marque « rc » suivie d'un chiffre ailleurs que juste après le numéro (« 7.1.0-0.rc3….fc45 »,
+    // « 7.1.0-070100rc3-generic », une seconde marque) : une forme que Vanguard ne connaît pas, peut-être un -rc.
+    // Jugée comme la version finale, elle ferait disparaître les failles que la table dit touchées pour ses -rc :
+    // la version n'est pas reconnue.
+    let hors_rc = match rc {
+        Some(_) => reste
+            .get(3..)
+            .map_or("", |r| r.trim_start_matches(|c: char| c.is_ascii_digit())),
+        None => reste,
+    };
+    if marque_rc(hors_rc) {
+        return None;
+    }
     Some(VersionNoyau {
         amont: amont.to_string(),
         rc,
         suffixe: reste.to_string(),
     })
+}
+
+/// « rc » (sans égard à la casse) suivi d'un chiffre, n'importe où.
+fn marque_rc(texte: &str) -> bool {
+    let o = texte.as_bytes();
+    o.windows(3).any(|w| match w {
+        [r, c, n] => r.eq_ignore_ascii_case(&b'r') && c.eq_ignore_ascii_case(&b'c') && n.is_ascii_digit(),
+        _ => false,
+    })
+}
+
+/// La distribution est Fedora même (ID=fedora), pas une dérivée qui garde sa marque « .fc » avec ses propres
+/// noyaux (Nobara, Bazzite, Qubes, qui ne la disent que dans ID_LIKE).
+pub(super) fn fedora_meme(os_release: &str) -> bool {
+    crate::socle::systeme::valeur(os_release, "ID") == Some("fedora")
 }
 
 /// Un morceau d'un suffixe de noyau d'Arch : un nombre, un mot exact, ou un mot suivi d'un nombre (« arch1 »).
@@ -309,10 +340,10 @@ fn suffixe_arch(suffixe: &str) -> bool {
 }
 
 /// Le numéro dit-il le code ? Oui pour un noyau qui suit l'amont : un noyau d'Arch connu à son suffixe (sous une
-/// distribution de la famille d'Arch), Fedora (« .fc43 »), un noyau compilé sans suffixe. Les autres reportent
-/// leurs correctifs sous un numéro figé, ou ne sont pas connus.
-pub(super) fn numero_fiable(v: &VersionNoyau, arch: bool) -> bool {
-    let fedora = v.suffixe.match_indices(".fc").any(|(i, _)| {
+/// distribution de la famille d'Arch), Fedora (« .fc43 », sous Fedora même : `fedora`), un noyau compilé sans
+/// suffixe. Les autres reportent leurs correctifs sous un numéro figé, ou ne sont pas connus.
+pub(super) fn numero_fiable(v: &VersionNoyau, arch: bool, fedora: bool) -> bool {
+    let marque_fedora = v.suffixe.match_indices(".fc").any(|(i, _)| {
         v.suffixe
             .get(i.saturating_add(3)..)
             .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()))
@@ -322,7 +353,7 @@ pub(super) fn numero_fiable(v: &VersionNoyau, arch: bool) -> bool {
         Some(r) => r.trim_start_matches(|c: char| c.is_ascii_digit()),
         None => v.suffixe.as_str(),
     };
-    (arch && suffixe_arch(apres_rc)) || fedora || apres_rc.is_empty()
+    (arch && suffixe_arch(apres_rc)) || (fedora && marque_fedora) || apres_rc.is_empty()
 }
 
 /// Ce que la table dit de ce noyau pour une faille.
@@ -344,6 +375,7 @@ pub(super) fn verdict(f: &FailleNoyau, v: &VersionNoyau, fiable: bool) -> Verdic
     let brut = match (v.rc, f.rc.iter().find(|(b, _)| *b == branche)) {
         (Some(n), Some((_, dernier))) if n <= *dernier => Verdict::Touchee,
         (Some(_), Some(_)) => Verdict::Corrigee,
+        (Some(_), None) if rc_sans_source(&branche, f.plages, f.rc) => Verdict::Douteuse,
         _ => juger(&lue, f.plages, f.doutes),
     };
     match brut {
@@ -687,7 +719,7 @@ pub(super) fn failles_du_noyau(l: &Lecture) -> Vec<Constat> {
             ),
         )];
     };
-    let fiable = numero_fiable(&v, l.arch);
+    let fiable = numero_fiable(&v, l.arch, l.fedora);
     let mut constats = Vec::new();
     let mut douteuses = Vec::new();
     for f in NOYAU {
@@ -761,6 +793,7 @@ mod tests {
         Lecture {
             release: Some(release.to_string()),
             arch: true,
+            fedora: false,
             charges: Some(HashSet::new()),
             integres: Some(HashSet::new()),
             presents: Some(
@@ -798,9 +831,9 @@ mod tests {
 
     #[test]
     fn numero_fiable_selon_la_distribution() {
-        let n = |r: &str, arch| numero_fiable(&analyser(r).unwrap(), arch);
+        let n = |r: &str, arch| numero_fiable(&analyser(r).unwrap(), arch, false);
         assert!(n("6.12.84-1-lts", true));
-        assert!(n("6.17.7-300.fc43.x86_64", false));
+        assert!(numero_fiable(&analyser("6.17.7-300.fc43.x86_64").unwrap(), false, true));
         assert!(n("6.12.84", false), "noyau compilé sans suffixe");
         assert!(!n("6.8.0-48-generic", false), "Ubuntu");
         assert!(!n("6.1.0-27-amd64", false), "Debian");
@@ -1252,6 +1285,113 @@ mod tests {
                 "{} sans faille bloquable",
                 m.mot()
             );
+        }
+    }
+
+    /// Essais du groupe G2 (versions) : marque rc hors du préfixe, marque Fedora, -rc d'une branche que la table ne
+    /// nomme pas. À part pour la fusion avec les essais du groupe G1.
+    mod versions_g2 {
+        use super::*;
+
+        const RC_FEDORA_7_1: &str = "7.1.0-0.rc3.20260301gitabc1234.25.fc45.x86_64";
+        const RC_UBUNTU_7_1: &str = "7.1.0-070100rc3-generic";
+
+        #[test]
+        fn rc_hors_prefixe_jamais_version_finale() {
+            for r in [
+                RC_FEDORA_7_1,
+                RC_UBUNTU_7_1,
+                "7.0.0-070000rc3-generic",
+                "6.17.0-0.rc2.20250801gitabc1234.25.fc43.x86_64",
+                "7.1rc2",
+                "7.1.0-1-RC2",
+                "7.0.0-rc3-1-rc4",
+            ] {
+                // La lecture la plus confiante (Arch et Fedora crus) : seule la garde d'`analyser` protège.
+                let mut l = lecture(r);
+                l.arch = true;
+                l.fedora = true;
+                let c = failles_du_noyau(&l);
+                assert!(
+                    c.iter().all(|c| !c.verifie),
+                    "{r} : {:?}",
+                    c.iter().map(|c| &c.message).collect::<Vec<_>>()
+                );
+            }
+        }
+
+        #[test]
+        fn rc_reconnu_garde() {
+            assert_eq!(analyser("7.0.0-rc3-1-mainline").map(|v| v.rc), Some(Some(3)));
+            assert_eq!(analyser("7.1-rc2").map(|v| v.rc), Some(Some(2)));
+            assert_eq!(analyser("6.8.0-48-generic").map(|v| v.rc), Some(None));
+            assert_eq!(analyser("6.1.0-27-amd64").map(|v| v.rc), Some(None));
+            assert_eq!(analyser("6.17.7-300.fc43.x86_64").map(|v| v.rc), Some(None));
+        }
+
+        /// La marque « .fc » n'est crue que sous Fedora même : ses dérivées la gardent avec leurs propres noyaux.
+        #[test]
+        fn marque_fedora_crue_sous_fedora_seulement() {
+            let v = analyser("6.17.7-300.fc43.x86_64").unwrap();
+            assert!(numero_fiable(&v, false, true));
+            assert!(!numero_fiable(&v, false, false));
+            assert!(!numero_fiable(&v, true, false), "famille d'Arch, pas un suffixe d'Arch");
+            assert!(fedora_meme("NAME=\"Fedora Linux\"\nID=fedora\nVERSION_ID=43\n"));
+            assert!(fedora_meme("ID=\"fedora\"\n"));
+            for autre in [
+                "ID=nobara\nID_LIKE=\"rhel centos fedora\"\n",
+                "ID=bazzite\nID_LIKE=\"fedora\"\n",
+                "ID=qubes\nID_LIKE=fedora\n",
+                "ID_LIKE=fedora\n",
+                "ID=fedora-remix\n",
+                "",
+            ] {
+                assert!(!fedora_meme(autre), "{autre}");
+            }
+            let mut l = lecture("6.17.7-300.fc43.x86_64");
+            l.arch = false;
+            assert!(
+                failles_du_noyau(&l).iter().all(|c| !c.verifie),
+                "dérivée de Fedora : non vérifié"
+            );
+        }
+
+        /// Un -rc d'une branche que la table ne nomme pas, juste après la dernière branche touchée : la source ne
+        /// dit pas quel -rc a reçu la correction.
+        #[test]
+        fn rc_d_une_branche_neuve_sans_liste_rc_douteux() {
+            let f = |cve| NOYAU.iter().find(|f| f.cve == cve).unwrap();
+            let v = |r| analyser(r).unwrap();
+            assert_eq!(verdict(f("CVE-2026-53362"), &v("7.2.0-rc1"), true), Verdict::Douteuse);
+            assert_eq!(
+                verdict(f("CVE-2026-53362"), &v("7.2.0-rc7-1-mainline"), true),
+                Verdict::Douteuse
+            );
+            assert_eq!(verdict(f("CVE-2018-14634"), &v("4.15.0-rc1"), true), Verdict::Douteuse);
+        }
+
+        /// Une branche plus loin, ou un -rc nommé plus tôt : la correction est dans la branche principale.
+        #[test]
+        fn rc_apres_la_correction_corrige() {
+            let f = |cve| NOYAU.iter().find(|f| f.cve == cve).unwrap();
+            let v = |r| analyser(r).unwrap();
+            assert_eq!(verdict(f("CVE-2026-53362"), &v("7.3.0-rc1"), true), Verdict::Corrigee);
+            assert_eq!(verdict(f("CVE-2018-14634"), &v("4.16.0-rc1"), true), Verdict::Corrigee);
+            assert_eq!(verdict(f("CVE-2026-31431"), &v("7.1.0-rc1"), true), Verdict::Corrigee);
+            assert_eq!(verdict(f("CVE-2026-31431"), &v("7.0.0-rc7"), true), Verdict::Corrigee);
+            assert_eq!(verdict(f("CVE-2026-31431"), &v("7.0.0-rc6"), true), Verdict::Touchee);
+        }
+
+        /// CVE-2018-14634 : la NVD ne nomme pas 3.0 à 3.9, ni 3.11 à 4.12 ; la table les dit douteuses, et tient 4.13
+        /// pour corrigée.
+        #[test]
+        fn mutagen_astronomy_bornes_des_doutes() {
+            let f = NOYAU.iter().find(|f| f.cve == "CVE-2018-14634").unwrap();
+            let j = |v| juger(v, f.plages, f.doutes);
+            assert_eq!(j("3.2.0"), Verdict::Douteuse);
+            assert_eq!(j("3.10.103"), Verdict::Douteuse);
+            assert_eq!(j("4.12.14"), Verdict::Douteuse);
+            assert_eq!(j("4.13.0"), Verdict::Corrigee);
         }
     }
 }

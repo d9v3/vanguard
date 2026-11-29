@@ -211,7 +211,10 @@ pub(super) static NOYAU: &[FailleNoyau] = &[
             jusqu_a("4.14", "4.14.54"),
         ],
         rc: &[],
-        // La NVD ne nomme pas les branches 3.11 à 4.13, où le code en cause était encore : jamais dites saines.
+        // La NVD ne nomme ni les branches 3.0 à 3.9, ni la suite de 3.10.102, ni 3.11 à 4.12, où le code en cause
+        // était encore : jamais dites saines (de 2.6.0 à 4.13 exclue). 4.13 n'y est pas : la table la tient pour
+        // corrigée, la NVD ne la nommant pas parmi les touchées ; la date de la correction amont n'est pas
+        // recoupée hors réseau.
         doutes: &[avant("2.6.0", "4.13")],
         modules: &[],
         bloquable: false,
@@ -410,8 +413,49 @@ pub(super) enum Verdict {
     Douteuse,
 }
 
-/// La version `v` (déjà réduite à sa version amont) dans les plages d'une faille.
+/// Un -rc de `branche_rc` que la liste rc de la faille ne nomme pas : la source ne dit pas quel -rc a reçu la
+/// correction. C'est le cas de la branche où la correction est entrée dans la branche principale : la branche qui
+/// suit la dernière fin des plages (une correction de branche stable y entre d'abord, pendant ses -rc), ou la branche
+/// de cette fin quand elle est sa première version (« 5.17 »). Un -rc nommé dans une branche plus ancienne date la
+/// correction, et une branche plus loin l'a reçue avec la version finale d'avant. Une branche qui ne se lit pas comme
+/// « x.y » est douteuse.
+pub(super) fn rc_sans_source(branche_rc: &str, plages: &[Plage], rc: &[(&str, u32)]) -> bool {
+    if rc.iter().any(|(b, _)| comparer(b, branche_rc) == Ordering::Less) {
+        return false;
+    }
+    let fins = plages.iter().map(|p| match p.fin {
+        Fin::Avant(f) => (f, true),
+        Fin::JusquA(f) => (f, false),
+    });
+    let Some((fin, corrigee)) = fins.max_by(|a, b| comparer(a.0, b.0)) else {
+        return false;
+    };
+    let premiere_de_branche = corrigee
+        && fin
+            .split('.')
+            .nth(2)
+            .is_none_or(|z| z.trim_start_matches('0').is_empty());
+    if premiere_de_branche {
+        return branche(fin) == branche_rc;
+    }
+    let lire = |b: &str| -> Option<(u32, u32)> {
+        let (x, y) = b.split_once('.')?;
+        Some((x.parse().ok()?, y.parse().ok()?))
+    };
+    match (lire(&branche(fin)), lire(branche_rc)) {
+        (Some((x, y)), Some(rc)) => {
+            Some(rc) == y.checked_add(1).map(|y| (x, y)) || Some(rc) == x.checked_add(1).map(|x| (x, 0))
+        }
+        _ => true,
+    }
+}
+
+/// La version `v` (déjà réduite à sa version amont) dans les plages d'une faille. Une version vide ou qui ne commence
+/// pas par un chiffre ne se place pas face aux plages : douteuse, jamais antérieure ni corrigée.
 pub(super) fn juger(v: &str, plages: &[Plage], doutes: &[Plage]) -> Verdict {
+    if !v.starts_with(|c: char| c.is_ascii_digit()) {
+        return Verdict::Douteuse;
+    }
     let dedans = |p: &Plage| {
         comparer(v, p.debut) != Ordering::Less
             && match p.fin {
@@ -515,6 +559,32 @@ mod tests {
                 p.logiciel
             );
         }
+    }
+
+    #[test]
+    fn version_non_numerique_douteuse() {
+        let f = PAQUETS.iter().find(|p| p.cves.contains(&"CVE-2026-34078")).unwrap();
+        for v in ["", "abc", "-1", "~1.0", "git"] {
+            assert_eq!(juger(v, f.plages, &[]), Verdict::Douteuse, "« {v} »");
+        }
+        assert_eq!(juger("1.16.4", f.plages, &[]), Verdict::Corrigee);
+    }
+
+    #[test]
+    fn rc_sans_source_branche_de_la_correction() {
+        let plages = &[avant("6.0", "6.1.10"), avant("6.2", "7.1.3")];
+        assert!(rc_sans_source("7.2", plages, &[]));
+        assert!(!rc_sans_source("7.3", plages, &[]));
+        assert!(!rc_sans_source("7.2", plages, &[("6.2", 3)]), "-rc nommé plus tôt");
+        assert!(rc_sans_source("8.0", &[avant("7.0", "7.19.4")], &[]));
+        assert!(rc_sans_source("7.20", &[avant("7.0", "7.19.4")], &[]));
+        assert!(
+            rc_sans_source("5.17", &[avant("5.16", "5.17")], &[]),
+            "corrigée en 5.17.0"
+        );
+        assert!(!rc_sans_source("5.18", &[avant("5.16", "5.17")], &[]));
+        assert!(rc_sans_source("4.15", &[jusqu_a("4.14", "4.14.54")], &[]));
+        assert!(rc_sans_source("x", plages, &[]), "branche illisible");
     }
 
     #[test]
