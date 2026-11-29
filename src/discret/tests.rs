@@ -116,26 +116,43 @@ impl Sondes for Simulees {
         );
         (self.en_dormant)();
     }
-    /// Comme le programme root : son budget, sur ses horloges ; un refus (ou pas de réponse) : la limite.
-    fn racine_commencer(&mut self, tache: Tache, mode: Mode) -> Option<bool> {
-        let r = self.racine.clone()?;
+    /// Comme le programme root : son budget, sur ses horloges (sans elles, la limite) ; un refus : pas de réponse.
+    fn racine_commencer(&mut self, tache: Tache, mode: Mode) -> AvisRoot {
+        let Some(r) = self.racine.clone() else {
+            return AvisRoot::Sans;
+        };
         let mut r = r.borrow_mut();
         r.commences += 1;
-        let Some(m) = self.moment().filter(|_| !r.refuse) else {
-            return Some(false);
+        if r.refuse {
+            return AvisRoot::SansReponse("refus".into());
+        }
+        let Some(m) = self.moment() else {
+            return AvisRoot::Limite;
         };
         let toujours = mode == Mode::ToujoursDiscret && r.toujours;
-        Some(racine_commencer(&mut r.budget, tache, toujours, &m))
+        if racine_commencer(&mut r.budget, tache, toujours, &m) {
+            AvisRoot::Compte
+        } else {
+            AvisRoot::Limite
+        }
     }
-    fn racine_tient(&mut self, tache: Tache, mode: Mode, m: Option<&Moment>) -> Option<bool> {
-        let r = self.racine.clone()?;
+    fn racine_tient(&mut self, tache: Tache, mode: Mode, m: Option<&Moment>) -> AvisRoot {
+        let Some(r) = self.racine.clone() else {
+            return AvisRoot::Sans;
+        };
         let r = r.borrow();
         let mode = if mode == Mode::ToujoursDiscret && !r.toujours {
             Mode::Automatique
         } else {
             mode
         };
-        Some(!r.refuse && racine_tient(&r.budget, tache, mode, m))
+        if r.refuse {
+            AvisRoot::SansReponse("refus".into())
+        } else if racine_tient(&r.budget, tache, mode, m) {
+            AvisRoot::Compte
+        } else {
+            AvisRoot::Limite
+        }
     }
     fn racine_finir(&mut self, tache: Tache) {
         let Some(r) = self.racine.clone() else {
@@ -1113,11 +1130,20 @@ fn un_refus_de_root_fait_tourner() {
     let d = jetable("racine-refus");
     let r = racine();
     r.borrow_mut().refuse = true;
-    let mut s = Simulees::new(toujours(Observation::Charge(Raison::GameMode)));
-    s.racine = Some(r.clone());
-    assert_eq!(attendre(&d, Mode::Automatique, &mut s).0, Issue::Limite);
-    assert_eq!(s.t, Duration::ZERO);
-    assert_eq!(r.borrow().commences, 1);
+    // Trois lancements de suite sous la charge, root refusant chaque fois : ce n'est pas une limite de 6 heures.
+    for n in 1..=3 {
+        let mut s = Simulees::new(toujours(Observation::Charge(Raison::GameMode)));
+        s.racine = Some(r.clone());
+        assert_eq!(attendre(&d, Mode::Automatique, &mut s).0, Issue::RootSansReponse);
+        assert_eq!(s.t, Duration::ZERO);
+        assert_eq!(r.borrow().commences, n);
+        // Ni marque « limite », ni limite de suite (donc jamais l'alerte de la 3e) : rien n'a attendu.
+        let Etat::Cru(f) = lire_dans(&d) else {
+            panic!("état du compte illisible")
+        };
+        assert!(f.limites.is_empty(), "{:?}", f.limites);
+        assert!(f.de_suite.is_empty(), "{:?}", f.de_suite);
+    }
     // Rien n'a été compté chez root : aucune fin à lui dire.
     assert_eq!(r.borrow().finis, 0);
     // Sans horloges lisibles, pareil.

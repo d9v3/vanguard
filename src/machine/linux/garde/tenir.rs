@@ -1,6 +1,7 @@
-//! Le programme root qui tient l'état du compte (`etat_root`) : `/opt/vanguard/garde/vanguard etat-root-baisser|
-//! etat-root-remonter <ordre> …`, lancé par pkexec sous l'action polkit de Vanguard (`garde::politique`), aiguillé tout
-//! au début de `main`, avant journal, passage et réglages du compte.
+//! Le programme root qui tient l'état du compte (`etat_root`) : `/opt/vanguard/garde/vanguard etat-root-discret|
+//! etat-root-temps-reel|etat-root-remonter <ordre> …`, lancé par pkexec sous l'action polkit de son argv1
+//! (`garde::politique` : une par baisse, une pour remonter), aiguillé tout au début de `main`, avant journal, passage
+//! et réglages du compte. Un ordre qui n'est pas celui de son argv1 est refusé.
 //!
 //! Il exige euid 0, l'appelant posé par pkexec (PKEXEC_UID, l'uid réel de son parent), un compte non root égal à celui
 //! que sert le garde (/etc/vanguard/garde.json), et des arguments exacts. L'argv1 de la remontée (l'action qui ne
@@ -20,7 +21,7 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as
 use std::path::Path;
 
 use crate::discret::Tache;
-use crate::etat_root::{ARGV_BAISSER, ARGV_REMONTER, CoupureTenue, DOSSIER, FORME, Tenu, code};
+use crate::etat_root::{ARGV_DISCRET, ARGV_REMONTER, ARGV_TEMPS_REEL, CoupureTenue, DOSSIER, FORME, Tenu, code};
 use crate::modele::Echec;
 use crate::tr;
 
@@ -43,9 +44,19 @@ pub(crate) enum Ordre {
 }
 
 impl Ordre {
-    /// Une baisse de protection : seulement sous l'argv1 de l'action `auth_admin`.
+    /// Une baisse de protection : seulement sous l'argv1 de son action `auth_admin`.
     fn baisse(self) -> bool {
         matches!(self, Ordre::BaisserDiscret | Ordre::BaisserTempsReel(_))
+    }
+
+    /// Le seul argv1 sous lequel l'ordre se reçoit : chaque baisse le sien (la fenêtre du mot de passe a dit
+    /// laquelle), la remontée et le budget celui de l'action qui ne demande rien.
+    fn argv1(self) -> &'static str {
+        match self {
+            Ordre::BaisserDiscret => ARGV_DISCRET,
+            Ordre::BaisserTempsReel(_) => ARGV_TEMPS_REEL,
+            _ => ARGV_REMONTER,
+        }
     }
 
     /// Tel qu'il va au journal.
@@ -67,11 +78,12 @@ impl Ordre {
     }
 }
 
-/// Lit l'ordre, exactement : un argument de trop, une tâche, une durée ou un mode inconnus, une baisse sous l'argv1
-/// de la remontée (ou une remontée sous celui de la baisse) : refusé.
+/// Lit l'ordre, exactement : un argument de trop, une tâche, une durée ou un mode inconnus, un ordre sous un autre
+/// argv1 que le sien (une baisse sous celui de la remontée ou de l'autre baisse, une remontée sous celui d'une
+/// baisse) : refusé.
 pub(crate) fn lire_ordre(argv1: &str, reste: &[&str]) -> Option<Ordre> {
     let o = match reste {
-        ["discret"] if argv1 == ARGV_BAISSER => Ordre::BaisserDiscret,
+        ["discret"] if argv1 == ARGV_DISCRET => Ordre::BaisserDiscret,
         ["temps-reel", "3600"] => Ordre::BaisserTempsReel(Some(3600)),
         ["temps-reel", "14400"] => Ordre::BaisserTempsReel(Some(14_400)),
         ["temps-reel", "reprise"] => Ordre::BaisserTempsReel(None),
@@ -88,8 +100,7 @@ pub(crate) fn lire_ordre(argv1: &str, reste: &[&str]) -> Option<Ordre> {
         ["finir", t] => Ordre::Finir(Tache::depuis_cle(t)?),
         _ => return None,
     };
-    let attendu = if o.baisse() { ARGV_BAISSER } else { ARGV_REMONTER };
-    (argv1 == attendu).then_some(o)
+    (argv1 == o.argv1()).then_some(o)
 }
 
 /// L'effet d'un ordre sur l'état tenu (`maintenant` : l'heure de root ; `moment` : ses horloges). Rend le code de
@@ -381,9 +392,10 @@ mod tests {
     /// Les ordres se lisent exactement ; une baisse n'arrive que sous l'argv1 de l'action `auth_admin`.
     #[test]
     fn ordres_lus_exactement() {
-        let b = ARGV_BAISSER;
+        let d = ARGV_DISCRET;
+        let b = ARGV_TEMPS_REEL;
         let r = ARGV_REMONTER;
-        assert_eq!(lire_ordre(b, &["discret"]), Some(Ordre::BaisserDiscret));
+        assert_eq!(lire_ordre(d, &["discret"]), Some(Ordre::BaisserDiscret));
         assert_eq!(
             lire_ordre(b, &["temps-reel", "3600"]),
             Some(Ordre::BaisserTempsReel(Some(3600)))
@@ -392,6 +404,10 @@ mod tests {
             lire_ordre(b, &["temps-reel", "reprise"]),
             Some(Ordre::BaisserTempsReel(None))
         );
+        // Une baisse sous l'action de l'autre baisse : refusée (la fenêtre du mot de passe disait l'autre).
+        assert_eq!(lire_ordre(d, &["temps-reel", "reprise"]), None);
+        assert_eq!(lire_ordre(d, &["temps-reel", "3600"]), None);
+        assert_eq!(lire_ordre(b, &["discret"]), None);
         assert_eq!(lire_ordre(r, &["discret"]), Some(Ordre::RemonterDiscret));
         assert_eq!(lire_ordre(r, &["temps-reel"]), Some(Ordre::RemonterTempsReel));
         assert_eq!(
@@ -402,14 +418,17 @@ mod tests {
         // Une baisse sous l'action qui ne demande rien : refusée.
         assert_eq!(lire_ordre(r, &["temps-reel", "3600"]), None);
         assert_eq!(lire_ordre(r, &["temps-reel", "reprise"]), None);
-        // Une remontée ou le budget sous l'action de la baisse : refusés aussi (une action, un sens).
+        // Une remontée ou le budget sous l'action d'une baisse : refusés aussi (une action, un sens).
         assert_eq!(lire_ordre(b, &["temps-reel"]), None);
         assert_eq!(lire_ordre(b, &["commencer", "passe", "automatique"]), None);
+        assert_eq!(lire_ordre(d, &["commencer", "passe", "automatique"]), None);
+        assert_eq!(lire_ordre(d, &["finir", "listes"]), None);
         // Durée, tâche, mode inconnus, un argument de trop, un argv1 inconnu.
         for (a, reste) in [
             (b, &["temps-reel", "7200"][..]),
             (b, &["temps-reel", "3600", "x"][..]),
-            (b, &["discret", "x"][..]),
+            (d, &["discret", "x"][..]),
+            ("etat-root-baisser", &["discret"][..]),
             (r, &["commencer", "autre", "automatique"][..]),
             (r, &["commencer", "passe", "normal"][..]),
             (r, &["commencer", "passe"][..]),

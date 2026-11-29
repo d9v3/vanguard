@@ -557,6 +557,22 @@ pub(crate) enum Issue {
     FinCharge,
     /// 6 heures passées (ou rien pour les compter) : la tâche tourne quand même.
     Limite,
+    /// Root, qui tient le budget, n'a pas répondu (refus, panne, état qui ne se vérifie pas) : la tâche tourne sans
+    /// attendre, sans marque ni limite de suite (ce n'est pas une limite de 6 heures).
+    RootSansReponse,
+}
+
+/// Ce que dit root du budget des attentes (`etat_root`), au premier report puis à chaque tour.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AvisRoot {
+    /// Root ne tient pas le budget : le compte seul, comme avant.
+    Sans,
+    /// Root a compté ce report (ou le tient encore sous la limite).
+    Compte,
+    /// La limite chez root : la tâche tourne, comme une limite du compte.
+    Limite,
+    /// Pas de réponse qui compte (refus, panne, état non vérifié) : pourquoi.
+    SansReponse(String),
 }
 
 /// Attend que la tâche puisse tourner. `mode` est relu à chaque tour : un retour à Automatique ou à Normal vaut tout
@@ -627,7 +643,9 @@ fn attendre_dans(
             }
         }
         // Le budget tenu par root (`etat_root`), s'il y en a un : la tâche n'attend que si root l'a compté, au premier
-        // report, puis tant que son état relu le montre sous la limite. Un refus, ou pas de réponse : elle tourne.
+        // report, puis tant que son état relu le montre sous la limite. Sa limite : celle du compte. Un refus, ou pas
+        // de réponse : elle tourne aussi, mais sans marque ni limite de suite (rien n'a attendu 6 heures ; un
+        // programme du compte qui ferait échouer root ne fabrique pas de fausse alerte).
         if decision != Decision::Limite {
             let root = if compte_par_root {
                 sondes.racine_tient(tache, m, moment.as_ref())
@@ -635,9 +653,17 @@ fn attendre_dans(
                 sondes.racine_commencer(tache, m)
             };
             match root {
-                None => {}
-                Some(true) => compte_par_root = true,
-                Some(false) => decision = Decision::Limite,
+                AvisRoot::Sans => {}
+                AvisRoot::Compte => compte_par_root = true,
+                AvisRoot::Limite => decision = Decision::Limite,
+                AvisRoot::SansReponse(_) => {
+                    let issue = Issue::RootSansReponse;
+                    reprendre(dossier, tache, issue, reporte.is_some(), false, m, moment.as_ref());
+                    if compte_par_root {
+                        sondes.racine_finir(tache);
+                    }
+                    return (issue, charge_vue);
+                }
             }
         }
         match decision {
@@ -825,6 +851,11 @@ fn noter_reprise(tache: Tache, issue: Issue) {
         Issue::Limite => trf!(
             "{} tourne : 6 heures d'attente sur la journée, ou rien pour les compter ; elle tourne quand même, et ne reporte plus avant une vraie fin de charge.",
             "{} runs: 6 hours of waiting over the day, or nothing to count them; it runs anyway, and does not postpone again before a real end of load.",
+            tache.nom()
+        ),
+        Issue::RootSansReponse => trf!(
+            "{} tourne : root, qui tient le budget des attentes, n'a pas répondu (ou son état ne se vérifie pas) ; elle tourne sans attendre.",
+            "{} runs: root, which holds the waiting budget, did not answer (or its state cannot be checked); it runs without waiting.",
             tache.nom()
         ),
         Issue::Tourne | Issue::FinCharge => trf!(

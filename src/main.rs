@@ -379,9 +379,7 @@ async fn main() {
     {
         let mut args = std::env::args_os().skip(1);
         if let Some(a) = args.next()
-            && let Some(argv1) = [etat_root::ARGV_BAISSER, etat_root::ARGV_REMONTER]
-                .into_iter()
-                .find(|v| a == *v)
+            && let Some(argv1) = etat_root::ARGVS.into_iter().find(|v| a == *v)
         {
             #[cfg(target_os = "linux")]
             std::process::exit(machine::linux::garde::tenir::servir(argv1, &args.collect::<Vec<_>>()));

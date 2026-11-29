@@ -1,18 +1,75 @@
-//! Les deux actions polkit de l'état tenu par root (`etat_root`), posées par la pose du garde et sa mise à jour,
+//! Les trois actions polkit de l'état tenu par root (`etat_root`), posées par la pose du garde et sa mise à jour,
 //! retirées par son retrait. pkexec choisit l'action dont `exec.path` et `exec.argv1` correspondent à la commande :
-//! la baisse (`auth_admin` partout, jamais « keep ») ou la remontée et le budget (`yes` : rien n'est demandé, le
-//! programme root n'y fait que remonter la protection ou consommer le budget).
+//! une par baisse (`auth_admin` partout, jamais « keep »), dont la fenêtre dit laquelle et sa durée au plus, et la
+//! remontée et le budget (`yes` : rien n'est demandé, le programme root n'y fait que remonter la protection ou
+//! consommer le budget).
 
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
 use std::path::Path;
 
-use crate::etat_root::{ACTION_BAISSER, ACTION_REMONTER, ARGV_BAISSER, ARGV_REMONTER};
+use crate::etat_root::{
+    ACTION_DISCRET, ACTION_REMONTER, ACTION_TEMPS_REEL, ARGV_DISCRET, ARGV_REMONTER, ARGV_TEMPS_REEL,
+    COUPURE_REPRISE_MAX, TOUJOURS_DISCRET_MAX,
+};
 use crate::modele::Echec;
 
-/// Le fichier .policy, tel qu'il est posé.
+/// Une action `auth_admin` (une baisse) : sa description et son message, en anglais puis en français.
+fn baisse(id: &str, argv1: &str, programme: &str, textes: [&str; 4]) -> String {
+    let [description, description_fr, message, message_fr] = textes;
+    format!(
+        r#"  <action id="{id}">
+    <description>{description}</description>
+    <description xml:lang="fr">{description_fr}</description>
+    <message>{message}</message>
+    <message xml:lang="fr">{message_fr}</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">{programme}</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">{argv1}</annotate>
+  </action>
+"#
+    )
+}
+
+/// Le fichier .policy, tel qu'il est posé. Les durées viennent des échéances que root tient (`etat_root`).
 pub(crate) fn texte() -> String {
     let programme = super::PROGRAMME;
+    let jours = TOUJOURS_DISCRET_MAX / (24 * 3600);
+    let heures = COUPURE_REPRISE_MAX / 3600;
+    let discret = baisse(
+        ACTION_DISCRET,
+        ARGV_DISCRET,
+        programme,
+        [
+            "Switch Vanguard to “Always quiet”",
+            "Passer Vanguard en « Toujours discret »",
+            &format!(
+                "Vanguard asks for the administrator password to switch this account to “Always quiet” (the hourly pass waits up to 6 hours), for {jours} days at most"
+            ),
+            &format!(
+                "Vanguard demande le mot de passe d'administrateur pour passer ce compte en « Toujours discret » (la passe horaire attend jusqu'à 6 heures), {jours} jours au plus"
+            ),
+        ],
+    );
+    let temps_reel = baisse(
+        ACTION_TEMPS_REEL,
+        ARGV_TEMPS_REEL,
+        programme,
+        [
+            "Pause Vanguard's real-time protection",
+            "Couper la protection en temps réel de Vanguard",
+            &format!(
+                "Vanguard asks for the administrator password to pause the real-time protection of this account, for {heures} hours at most"
+            ),
+            &format!(
+                "Vanguard demande le mot de passe d'administrateur pour couper la protection en temps réel de ce compte, {heures} heures au plus"
+            ),
+        ],
+    );
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE policyconfig PUBLIC
@@ -22,20 +79,7 @@ pub(crate) fn texte() -> String {
 <policyconfig>
   <vendor>Vanguard</vendor>
   <vendor_url>https://github.com/d9v3</vendor_url>
-  <action id="{ACTION_BAISSER}">
-    <description>Lower a Vanguard protection setting</description>
-    <description xml:lang="fr">Baisser un réglage de protection de Vanguard</description>
-    <message>Vanguard asks for the administrator password to lower a protection setting of this account</message>
-    <message xml:lang="fr">Vanguard demande le mot de passe d'administrateur pour baisser un réglage de protection de ce compte</message>
-    <defaults>
-      <allow_any>auth_admin</allow_any>
-      <allow_inactive>auth_admin</allow_inactive>
-      <allow_active>auth_admin</allow_active>
-    </defaults>
-    <annotate key="org.freedesktop.policykit.exec.path">{programme}</annotate>
-    <annotate key="org.freedesktop.policykit.exec.argv1">{ARGV_BAISSER}</annotate>
-  </action>
-  <action id="{ACTION_REMONTER}">
+{discret}{temps_reel}  <action id="{ACTION_REMONTER}">
     <description>Raise a Vanguard protection setting</description>
     <description xml:lang="fr">Remonter un réglage de protection de Vanguard</description>
     <message>Vanguard raises a protection setting of this account</message>
@@ -89,22 +133,52 @@ mod tests {
         &t[debut..][..fin]
     }
 
-    /// La baisse demande le mot de passe d'administrateur partout, sans « keep » ; la remontée ne demande rien ;
-    /// chacune est liée au programme root et à son seul argv1.
+    /// Chaque baisse a son action, qui demande le mot de passe d'administrateur partout, sans « keep », et dit
+    /// laquelle et sa durée au plus ; la remontée ne demande rien ; chacune est liée au programme root et à son
+    /// seul argv1.
     #[test]
     fn actions_et_accords() {
         let t = texte();
-        let b = action(&t, ACTION_BAISSER);
-        for cle in ["allow_any", "allow_inactive", "allow_active"] {
-            assert!(b.contains(&format!("<{cle}>auth_admin</{cle}>")), "{cle}");
-        }
         assert!(!t.contains("auth_admin_keep"));
         assert!(!t.contains("auth_self"));
-        assert_eq!(b.matches("auth_admin").count(), 3);
-        assert!(b.contains(&format!(">{}</annotate>", super::super::PROGRAMME)));
-        assert!(b.contains(&format!(
-            "<annotate key=\"org.freedesktop.policykit.exec.argv1\">{ARGV_BAISSER}</annotate>"
-        )));
+        for (id, argv1, mots) in [
+            (
+                ACTION_DISCRET,
+                ARGV_DISCRET,
+                [
+                    "“Always quiet”",
+                    "« Toujours discret »",
+                    "7 days at most",
+                    "7 jours au plus",
+                ],
+            ),
+            (
+                ACTION_TEMPS_REEL,
+                ARGV_TEMPS_REEL,
+                [
+                    "pause the real-time protection",
+                    "couper la protection en temps réel",
+                    "24 hours at most",
+                    "24 heures au plus",
+                ],
+            ),
+        ] {
+            let b = action(&t, id);
+            for cle in ["allow_any", "allow_inactive", "allow_active"] {
+                assert!(b.contains(&format!("<{cle}>auth_admin</{cle}>")), "{id} {cle}");
+            }
+            assert_eq!(b.matches("auth_admin").count(), 3, "{id}");
+            assert!(b.contains(&format!(">{}</annotate>", super::super::PROGRAMME)));
+            assert!(b.contains(&format!(
+                "<annotate key=\"org.freedesktop.policykit.exec.argv1\">{argv1}</annotate>"
+            )));
+            assert_eq!(b.matches("exec.argv1").count(), 1, "{id}");
+            // Le message, dans les deux langues, dit QUELLE baisse et sa durée au plus.
+            let messages: String = b.lines().filter(|l| l.contains("<message")).collect();
+            for mot in mots {
+                assert!(messages.contains(mot), "{id} : {mot}");
+            }
+        }
         let r = action(&t, ACTION_REMONTER);
         assert_eq!(r.matches(">yes<").count(), 3);
         assert!(!r.contains("auth_"));
@@ -112,7 +186,9 @@ mod tests {
             "<annotate key=\"org.freedesktop.policykit.exec.argv1\">{ARGV_REMONTER}</annotate>"
         )));
         assert!(r.contains(&format!(">{}</annotate>", super::super::PROGRAMME)));
-        assert_eq!(t.matches("<action ").count(), 2);
+        assert_eq!(t.matches("<action ").count(), 3);
+        assert_eq!(t.matches("auth_admin").count(), 6);
+        assert_eq!(t.matches(">yes<").count(), 3);
     }
 
     /// Valide contre la DTD de polkit quand elle est là (xmllint, hors ligne).

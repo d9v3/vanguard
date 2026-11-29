@@ -6,9 +6,12 @@
 //! et réécrire parametres.json ou temps-reel.json donnait une baisse sans accord.
 //!
 //! Le compte ne fait plus que demander, et lire ce que root tient :
-//! - une baisse (« Toujours discret », `temps-reel non`) passe par pkexec sous une action polkit propre
-//!   (`ACTION_BAISSER`, `auth_admin` partout, sans « keep ») : le mot de passe d'administrateur est l'accord fort, la
-//!   vraie console reste exigée en plus ;
+//! - une baisse passe par pkexec sous son action polkit propre (`ACTION_DISCRET` pour « Toujours discret »,
+//!   `ACTION_TEMPS_REEL` pour `temps-reel non` ; `auth_admin` partout, sans « keep ») : la fenêtre dit laquelle et sa
+//!   durée au plus ; le mot de passe d'administrateur est l'accord fort, la vraie console reste exigée en plus (elle
+//!   ne lie pas root : un programme du compte peut appeler pkexec lui-même, mais pas sans le mot de passe) ;
+//! - chaque baisse a son échéance chez root (`TOUJOURS_DISCRET_MAX`, `COUPURE_REPRISE_MAX`) : une remontée qu'un
+//!   programme du compte empêcherait n'en ferait pas une baisse sans fin ;
 //! - une remontée et le compte du budget passent par l'autre action (`ACTION_REMONTER`), qui ne demande rien : elle ne
 //!   sait que remonter la protection ou consommer le budget ;
 //! - la valeur qui vaut est la plus protectrice des deux (`mode_effectif`, `coupure_effective`) ; un état root qui ne
@@ -24,21 +27,29 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::discret::{Fichier as Budget, Mode, Tache};
+use crate::discret::{AvisRoot, Fichier as Budget, Mode, Tache};
 use crate::protection::temps_reel::{Coupure, Duree, Etat};
 use crate::{tr, trf};
 
-/// Le premier argument du programme root pour une baisse (action `ACTION_BAISSER`).
-pub(crate) const ARGV_BAISSER: &str = "etat-root-baisser";
+/// Le premier argument du programme root pour « Toujours discret » (action `ACTION_DISCRET`). Une action, et un
+/// argument, par baisse : la fenêtre du mot de passe dit laquelle est accordée, et root refuse l'autre sous elle.
+pub(crate) const ARGV_DISCRET: &str = "etat-root-discret";
+/// Le premier argument du programme root pour la coupure du temps réel (action `ACTION_TEMPS_REEL`).
+pub(crate) const ARGV_TEMPS_REEL: &str = "etat-root-temps-reel";
 /// Le premier argument du programme root pour une remontée ou le budget (action `ACTION_REMONTER`).
 pub(crate) const ARGV_REMONTER: &str = "etat-root-remonter";
-/// Les deux actions polkit, posées avec le garde (`garde::politique`).
-pub(crate) const ACTION_BAISSER: &str = "io.github.d9v3.vanguard.etat.baisser";
+/// Les premiers arguments que le programme root reconnaît (`main`).
+pub(crate) const ARGVS: [&str; 3] = [ARGV_DISCRET, ARGV_TEMPS_REEL, ARGV_REMONTER];
+/// Les trois actions polkit, posées avec le garde (`garde::politique`).
+pub(crate) const ACTION_DISCRET: &str = "io.github.d9v3.vanguard.etat.discret";
+pub(crate) const ACTION_TEMPS_REEL: &str = "io.github.d9v3.vanguard.etat.temps-reel";
 pub(crate) const ACTION_REMONTER: &str = "io.github.d9v3.vanguard.etat.remonter";
-/// Le dossier des actions de polkit, et le fichier qui y déclare les deux de Vanguard.
+/// Le dossier des actions de polkit, et le fichier qui y déclare celles de Vanguard.
 pub(crate) const DOSSIER_POLITIQUES: &str = "/usr/share/polkit-1/actions";
 pub(crate) const POLITIQUE: &str = "/usr/share/polkit-1/actions/io.github.d9v3.vanguard.policy";
-/// Le dossier de l'état tenu par root (root:root 0755) : `<uid>.json` (0644), `<uid>.lock` et `<uid>.journal`.
+/// Le dossier de l'état tenu par root (root:root 0755, créé à la pose) : `<uid>.json` (0640, root et le groupe
+/// principal du compte, qui le lit ; 0600 si ce groupe ne se lit pas, et le compte lit alors « non vérifié »),
+/// `<uid>.lock`, `<uid>.baisses` (les baisses, notées avant leur effet) et `<uid>.journal` (le reste), à root seul.
 pub(crate) const DOSSIER: &str = "/var/lib/vanguard/etat";
 /// La taille de l'état relu, au plus.
 pub(crate) const TAILLE_MAX: u64 = 64 << 10;
@@ -270,6 +281,8 @@ pub(crate) enum Reponse {
     Fait,
     /// Pas fait : pourquoi, à dire.
     Refuse(String),
+    /// Le budget du jour est épuisé chez root (une vraie limite, pas un refus).
+    Limite,
 }
 
 /// La réponse d'une demande d'après le code de sortie de pkexec (ou du programme root).
@@ -302,13 +315,7 @@ fn reponse_du_code(code: Option<i32>, erreurs: &str) -> Reponse {
             "Root refused the request ({}): nothing changed.",
             detail
         )),
-        Some(code::LIMITE) => Reponse::Refuse(
-            tr!(
-                "Le budget du jour est épuisé chez root.",
-                "Today's budget is used up at root."
-            )
-            .to_string(),
-        ),
+        Some(code::LIMITE) => Reponse::Limite,
         _ => Reponse::Refuse(trf!(
             "La demande à root n'a pas abouti ({}) : rien n'a changé.",
             "The request to root did not succeed ({}): nothing changed.",
@@ -317,42 +324,43 @@ fn reponse_du_code(code: Option<i32>, erreurs: &str) -> Reponse {
     }
 }
 
-/// Une demande au programme root, par pkexec (jamais sous les essais). `baisse` : l'action `auth_admin`, avec l'agent
-/// de pkexec permis (dans le terminal, s'il n'y a pas d'agent graphique) ; sinon l'action qui ne demande rien.
-fn demander(baisse: bool, args: &[&str]) -> Reponse {
+/// Une demande au programme root, par pkexec (jamais sous les essais). `argv1` choisit l'action : une baisse
+/// (`auth_admin`, avec l'agent de pkexec permis, dans le terminal s'il n'y a pas d'agent graphique), ou la remontée
+/// qui ne demande rien.
+fn demander(argv1: &'static str, args: &[&str]) -> Reponse {
     if matches!(tenue(), Tenue::Compte(_)) {
         return Reponse::SansCanal;
     }
     #[cfg(all(target_os = "linux", not(test)))]
     {
-        linux::pkexec(baisse, args)
+        linux::pkexec(argv1, args)
     }
     #[cfg(any(not(target_os = "linux"), test))]
     {
-        let _ = (baisse, args);
+        let _ = (argv1, args);
         Reponse::Refuse(tr!("aucune action réelle sous les essais", "no real action under tests").to_string())
     }
 }
 
 /// « Toujours discret », demandé à root (le mot de passe d'administrateur).
 pub(crate) fn baisser_discret() -> Reponse {
-    demander(true, &["discret"])
+    demander(ARGV_DISCRET, &["discret"])
 }
 
 /// La coupure du temps réel, demandée à root (le mot de passe d'administrateur).
 pub(crate) fn baisser_temps_reel(d: Duree) -> Reponse {
     let s = d.secondes().map(|s| s.to_string());
-    demander(true, &["temps-reel", s.as_deref().unwrap_or("reprise")])
+    demander(ARGV_TEMPS_REEL, &["temps-reel", s.as_deref().unwrap_or("reprise")])
 }
 
 /// La fin de « Toujours discret », dite à root (rien n'est demandé).
 pub(crate) fn remonter_discret() -> Reponse {
-    demander(false, &["discret"])
+    demander(ARGV_REMONTER, &["discret"])
 }
 
 /// La reprise du temps réel, dite à root (rien n'est demandé).
 pub(crate) fn remonter_temps_reel() -> Reponse {
-    demander(false, &["temps-reel"])
+    demander(ARGV_REMONTER, &["temps-reel"])
 }
 
 /// L'accord fort d'une baisse : la vraie console (`console`, déjà demandée), puis root (`root`, le mot de passe
@@ -367,6 +375,13 @@ pub(crate) fn accord_fort(console: bool, root: impl FnOnce() -> Reponse, dire: i
             dire(&pourquoi);
             false
         }
+        Reponse::Limite => {
+            dire(tr!(
+                "Root a répondu par une limite à une baisse : rien n'a changé.",
+                "Root answered a decrease with a limit: nothing changed."
+            ));
+            false
+        }
     }
 }
 
@@ -379,40 +394,44 @@ fn mot_du_mode(mode: Mode) -> &'static str {
     }
 }
 
-/// Le premier report d'une tâche, compté par root (`Sondes::racine_commencer`) : `None` sans root ; `Some(true)`,
-/// compté ; `Some(false)`, la limite chez root, ou pas de réponse : la tâche tourne.
-pub(crate) fn budget_commencer(tache: Tache, mode: Mode) -> Option<bool> {
-    match demander(false, &["commencer", tache.cle(), mot_du_mode(mode)]) {
-        Reponse::SansCanal => None,
-        Reponse::Fait => Some(true),
+/// Le premier report d'une tâche, compté par root (`Sondes::racine_commencer`). Seul un refus ou une panne va au
+/// journal des erreurs : la limite chez root est une issue normale.
+pub(crate) fn budget_commencer(tache: Tache, mode: Mode) -> AvisRoot {
+    avis(demander(ARGV_REMONTER, &["commencer", tache.cle(), mot_du_mode(mode)]))
+}
+
+/// L'avis sur le budget d'après la réponse de root.
+fn avis(r: Reponse) -> AvisRoot {
+    match r {
+        Reponse::SansCanal => AvisRoot::Sans,
+        Reponse::Fait => AvisRoot::Compte,
+        Reponse::Limite => AvisRoot::Limite,
         Reponse::Refuse(pourquoi) => {
-            crate::modele::Echec::echoue("discret/root", pourquoi).journaliser();
-            Some(false)
+            crate::modele::Echec::echoue("discret/root", pourquoi.clone()).journaliser();
+            AvisRoot::SansReponse(pourquoi)
         }
     }
 }
 
 /// Le report tient-il encore chez root, son état relu ? Mêmes réponses que `budget_commencer`.
-pub(crate) fn budget_tient(tache: Tache, mode: Mode, m: Option<&crate::autotest::cache::Moment>) -> Option<bool> {
+pub(crate) fn budget_tient(tache: Tache, mode: Mode, m: Option<&crate::autotest::cache::Moment>) -> AvisRoot {
     tient_dans(&tenue(), tache, mode, m)
 }
 
-fn tient_dans(tenue: &Tenue, tache: Tache, mode: Mode, m: Option<&crate::autotest::cache::Moment>) -> Option<bool> {
+fn tient_dans(tenue: &Tenue, tache: Tache, mode: Mode, m: Option<&crate::autotest::cache::Moment>) -> AvisRoot {
     match tenue {
-        Tenue::Compte(_) => None,
-        Tenue::NonVerifie(_) => Some(false),
-        Tenue::Root(t) => Some(crate::discret::racine_tient(
-            &t.budget,
-            tache,
-            mode_effectif(mode, tenue),
-            m,
-        )),
+        Tenue::Compte(_) => AvisRoot::Sans,
+        Tenue::NonVerifie(pourquoi) => AvisRoot::SansReponse(pourquoi.clone()),
+        Tenue::Root(t) if crate::discret::racine_tient(&t.budget, tache, mode_effectif(mode, tenue), m) => {
+            AvisRoot::Compte
+        }
+        Tenue::Root(_) => AvisRoot::Limite,
     }
 }
 
 /// La fin de l'attente, dite à root.
 pub(crate) fn budget_finir(tache: Tache) {
-    let _ = demander(false, &["finir", tache.cle()]);
+    let _ = demander(ARGV_REMONTER, &["finir", tache.cle()]);
 }
 
 /// Ce que la passe horaire remet d'elle-même (sans rien demander) : une baisse que root tient encore alors que le
@@ -425,6 +444,7 @@ pub(crate) fn a_la_passe() {
         &t,
         crate::discret::mode_du_compte(),
         &crate::protection::temps_reel::etat_du_compte(),
+        horloge(),
     );
     for (quoi, fait) in [
         (
@@ -451,11 +471,17 @@ pub(crate) fn a_la_passe() {
     }
 }
 
-/// (discret, temps réel) : ce que root tient encore sans le compte.
-fn a_remettre(t: &Tenu, mode_du_compte: Mode, temps_reel_du_compte: &Etat) -> (bool, bool) {
+/// Une baisse que root vient d'accorder n'est pas remontée par la passe avant ce délai : entre le « fait » de root et
+/// l'écriture du compte, une passe qui tomberait là remonterait la baisse que la personne vient d'accorder (son mot de
+/// passe donné pour rien). Le sens reste sûr : sans le compte, la baisse ne vaut pas (le plus protecteur gagne).
+const DELAI_ACCORD: i64 = 5 * 60;
+
+/// (discret, temps réel) : ce que root tient encore sans le compte, accordé depuis plus de `DELAI_ACCORD`.
+fn a_remettre(t: &Tenu, mode_du_compte: Mode, temps_reel_du_compte: &Etat, maintenant: i64) -> (bool, bool) {
+    let ancien = |depuis: i64| maintenant.saturating_sub(depuis) >= DELAI_ACCORD;
     (
-        t.toujours_discret.is_some() && mode_du_compte != Mode::ToujoursDiscret,
-        t.coupure.is_some() && !matches!(temps_reel_du_compte, Etat::Coupee(_)),
+        t.toujours_discret.is_some_and(ancien) && mode_du_compte != Mode::ToujoursDiscret,
+        t.coupure.is_some_and(|c| ancien(c.depuis)) && !matches!(temps_reel_du_compte, Etat::Coupee(_)),
     )
 }
 
@@ -468,7 +494,7 @@ pub(crate) mod linux {
 
     use super::{FORME, Sans, TAILLE_MAX, Tenu, Tenue};
     use crate::modele::{Echec, Raison};
-    use crate::tr;
+    use crate::{tr, trf};
 
     /// Le compte dont l'état se lit : ce compte, ou sous sudo et pkexec, celui qui a lancé Vanguard.
     #[cfg(all(target_os = "linux", not(test)))]
@@ -509,9 +535,14 @@ pub(crate) mod linux {
     }
 
     /// Le chemin et ses dossiers, jusqu'à `borne` (exclue ; `""` : jusqu'à la racine comprise), appartiennent-ils à
-    /// `proprietaire`, sans écriture pour le groupe ni les autres ? `None` : le chemin n'existe pas.
+    /// `proprietaire`, sans écriture pour le groupe ni les autres ? `None` : le chemin n'existe pas (une autre erreur,
+    /// droits ou trop de fichiers ouverts, n'en fait pas un absent : `Some(false)`).
     pub(crate) fn a_lui_seul(chemin: &Path, proprietaire: u32, borne: &Path) -> Option<bool> {
-        let m = std::fs::symlink_metadata(chemin).ok()?;
+        let m = match std::fs::symlink_metadata(chemin) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) => return Some(false),
+        };
         if m.file_type().is_symlink() {
             return Some(false);
         }
@@ -528,13 +559,30 @@ pub(crate) mod linux {
         Some(true)
     }
 
+    /// Le chemin est-il là (ou ne se lit-il pas : pas un absent) ?
+    fn present(chemin: &Path) -> bool {
+        std::fs::symlink_metadata(chemin).map_or_else(|e| e.kind() != std::io::ErrorKind::NotFound, |_| true)
+    }
+
     /// Qui tient l'état du compte `uid`. `proprietaire` : root (0), ou le compte des essais ; `borne` : comme
-    /// `a_lui_seul`.
+    /// `a_lui_seul`. « Pas de canal » (l'ancienne barrière du compte) seulement quand rien du garde n'est là : un
+    /// programme du compte qui cacherait le programme root ou l'action polkit à un Vanguard qu'il lance (un espace
+    /// de montage à lui), alors que les réglages ou le dossier d'état du garde restent, n'en fait qu'un « non vérifié ».
     pub(crate) fn tenue_pour(uid: Option<u32>, lieux: &Lieux<'_>, proprietaire: u32, borne: &Path) -> Tenue {
         let Some(uid) = uid.filter(|&u| u != 0) else {
             return Tenue::Compte(Sans::AutreCompte);
         };
+        let manque = |quoi: &str| {
+            Tenue::NonVerifie(trf!(
+                "le garde est posé (ses réglages ou son dossier d'état sont là), mais {} ne se voit pas",
+                "the guard is set up (its settings or state folder are there), but {} cannot be seen",
+                quoi
+            ))
+        };
         match a_lui_seul(lieux.programme, proprietaire, borne) {
+            None if present(lieux.reglages) || present(lieux.dossier) || present(lieux.politique) => {
+                return manque(tr!("son programme", "its program"));
+            }
             None => return Tenue::Compte(Sans::GardeAbsent),
             Some(false) => {
                 return Tenue::NonVerifie(
@@ -548,6 +596,8 @@ pub(crate) mod linux {
             Some(true) => {}
         }
         match a_lui_seul(lieux.politique, proprietaire, borne) {
+            // Le dossier d'état se crée avec l'action polkit, à la pose : sans elle, un garde d'avant.
+            None if present(lieux.dossier) => return manque(tr!("son action polkit", "its polkit action")),
             None => return Tenue::Compte(Sans::PolitiqueAbsente),
             Some(false) => {
                 return Tenue::NonVerifie(
@@ -656,8 +706,9 @@ pub(crate) mod linux {
     /// La demande au programme root du garde, par pkexec et l'action propre à Vanguard (`exec.path`, `exec.argv1`) :
     /// jamais par run0 ni sudo, qui ne passeraient pas par elle.
     #[cfg(all(target_os = "linux", not(test)))]
-    pub(super) fn pkexec(baisse: bool, args: &[&str]) -> super::Reponse {
+    pub(super) fn pkexec(argv1: &'static str, args: &[&str]) -> super::Reponse {
         use crate::machine::linux::garde::PROGRAMME;
+        let baisse = argv1 != super::ARGV_REMONTER;
         let Some(pkexec) = chemin_pkexec() else {
             return super::Reponse::Refuse(
                 tr!(
@@ -674,11 +725,7 @@ pub(crate) mod linux {
             c.arg("--disable-internal-agent");
         }
         c.arg(PROGRAMME);
-        c.arg(if baisse {
-            super::ARGV_BAISSER
-        } else {
-            super::ARGV_REMONTER
-        });
+        c.arg(argv1);
         c.args(args);
         // Le temps de taper le mot de passe pour une baisse ; quelques secondes sinon.
         let secondes = if baisse { 300 } else { 30 };
@@ -807,9 +854,15 @@ mod tests {
     #[test]
     fn codes_de_sortie() {
         assert_eq!(reponse_du_code(Some(0), ""), Reponse::Fait);
-        for c in [None, Some(1), Some(2), Some(3), Some(126), Some(127), Some(-1)] {
+        for c in [None, Some(1), Some(2), Some(126), Some(127), Some(-1)] {
             assert!(matches!(reponse_du_code(c, "x\u{1b}[31m"), Reponse::Refuse(_)), "{c:?}");
         }
+        // La limite chez root est une issue à part, pas un refus (ni une panne au journal des erreurs).
+        assert_eq!(reponse_du_code(Some(code::LIMITE), "x"), Reponse::Limite);
+        assert_eq!(avis(Reponse::Limite), AvisRoot::Limite);
+        assert_eq!(avis(Reponse::Fait), AvisRoot::Compte);
+        assert_eq!(avis(Reponse::SansCanal), AvisRoot::Sans);
+        assert!(matches!(avis(Reponse::Refuse("x".into())), AvisRoot::SansReponse(_)));
         let Reponse::Refuse(t) = reponse_du_code(Some(code::REFUS), "\n  pourquoi\u{7}\n") else {
             panic!()
         };
@@ -821,8 +874,8 @@ mod tests {
     fn rien_vers_root_sous_les_essais() {
         assert_eq!(tenue(), Tenue::Compte(Sans::Essais));
         assert_eq!(baisser_discret(), Reponse::SansCanal);
-        assert_eq!(budget_commencer(Tache::Passe, Mode::Automatique), None);
-        assert_eq!(budget_tient(Tache::Passe, Mode::Automatique, None), None);
+        assert_eq!(budget_commencer(Tache::Passe, Mode::Automatique), AvisRoot::Sans);
+        assert_eq!(budget_tient(Tache::Passe, Mode::Automatique, None), AvisRoot::Sans);
     }
 
     /// Le budget relu chez root : non vérifié, la tâche tourne ; pas de report noté chez root, elle tourne aussi.
@@ -833,18 +886,19 @@ mod tests {
             demarrage: "d".into(),
             ms: 1_000_000,
         };
-        assert_eq!(
+        // Non vérifié : pas de réponse qui compte (la tâche tourne, sans fausse limite) ; rien de compté : la limite.
+        assert!(matches!(
             tient_dans(
                 &Tenue::NonVerifie("x".into()),
                 Tache::Passe,
                 Mode::Automatique,
                 Some(&m)
             ),
-            Some(false)
-        );
+            AvisRoot::SansReponse(_)
+        ));
         assert_eq!(
             tient_dans(&root(false, None), Tache::Passe, Mode::Automatique, Some(&m)),
-            Some(false)
+            AvisRoot::Limite
         );
         let mut t = Tenu {
             v: FORME,
@@ -853,7 +907,7 @@ mod tests {
         assert!(crate::discret::racine_commencer(&mut t.budget, Tache::Passe, false, &m));
         assert_eq!(
             tient_dans(&Tenue::Root(t), Tache::Passe, Mode::Automatique, Some(&m)),
-            Some(true)
+            AvisRoot::Compte
         );
     }
 
@@ -864,16 +918,36 @@ mod tests {
             depuis: 1,
             jusqu_a: None,
         };
-        let Tenue::Root(t) = root(true, Some(k)) else { panic!() };
-        assert_eq!(a_remettre(&t, Mode::Automatique, &Etat::EnMarche), (true, true));
+        let Tenue::Root(mut t) = root(true, Some(k)) else {
+            panic!()
+        };
+        let tard = 1_800_000_000 + DELAI_ACCORD;
+        assert_eq!(a_remettre(&t, Mode::Automatique, &Etat::EnMarche, tard), (true, true));
         let c = Coupure {
             depuis: 1,
             jusqu_a: None,
         };
-        assert_eq!(a_remettre(&t, Mode::ToujoursDiscret, &Etat::Coupee(c)), (false, false));
         assert_eq!(
-            a_remettre(&Tenu::default(), Mode::Automatique, &Etat::EnMarche),
+            a_remettre(&t, Mode::ToujoursDiscret, &Etat::Coupee(c), tard),
             (false, false)
+        );
+        assert_eq!(
+            a_remettre(&Tenu::default(), Mode::Automatique, &Etat::EnMarche, tard),
+            (false, false)
+        );
+        // Accordées à l'instant (le compte pas encore écrit) : la passe les laisse, le temps que le compte s'écrive.
+        t.coupure = Some(CoupureTenue {
+            depuis: tard,
+            jusqu_a: None,
+        });
+        t.toujours_discret = Some(tard);
+        assert_eq!(
+            a_remettre(&t, Mode::Automatique, &Etat::EnMarche, tard + DELAI_ACCORD - 1),
+            (false, false)
+        );
+        assert_eq!(
+            a_remettre(&t, Mode::Automatique, &Etat::EnMarche, tard + DELAI_ACCORD),
+            (true, true)
         );
     }
 
@@ -918,8 +992,29 @@ mod tests {
             std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
         };
         assert_eq!(lire(), Tenue::Compte(Sans::GardeAbsent));
+        // Le programme root caché (ou retiré à moitié) alors que les réglages, l'action polkit ou le dossier d'état
+        // du garde restent : jamais l'ancienne barrière, « non vérifié ».
+        for reste in [&reglages, &politique] {
+            ecrire(reste, "x", 0o644);
+            assert!(matches!(lire(), Tenue::NonVerifie(_)), "{}", reste.display());
+            std::fs::remove_file(reste).unwrap();
+        }
+        std::fs::create_dir(&dossier).unwrap();
+        assert!(matches!(lire(), Tenue::NonVerifie(_)), "dossier sans programme");
         ecrire(&programme, "x", 0o755);
+        // L'action polkit cachée, le dossier d'état (créé avec elle) là : « non vérifié » aussi.
+        assert!(matches!(lire(), Tenue::NonVerifie(_)), "dossier sans politique");
+        std::fs::remove_dir(&dossier).unwrap();
+        // Un garde d'avant l'état tenu par root : ni action, ni dossier.
         assert_eq!(lire(), Tenue::Compte(Sans::PolitiqueAbsente));
+        // Un chemin qui ne se lit pas n'est pas un absent.
+        if moi != 0 {
+            let ferme = racine.join("ferme");
+            std::fs::create_dir(&ferme).unwrap();
+            std::fs::set_permissions(&ferme, std::fs::Permissions::from_mode(0o000)).unwrap();
+            assert_eq!(linux::a_lui_seul(&ferme.join("x"), moi, &borne), Some(false));
+            std::fs::set_permissions(&ferme, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         ecrire(&politique, "x", 0o644);
         assert!(matches!(lire(), Tenue::NonVerifie(_)), "réglages absents");
         let r = |compte: u32| {
