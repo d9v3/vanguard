@@ -899,7 +899,7 @@ const SCHEMA = {
         "bilan/sshd-config", "blocage/pare-feu", "blocage/preparer", "blocage/regler", "cameras/cible",
         "cameras/reseau", "canaux/lire", "certificats/retirer", "compte-rendu/lire", "compte-rendu/trier",
         "changements/noter", "dbus/actions", "dbus/etat_d_activite", "dbus/systeme",
-        "demarrage/ecrire", "discret/bulle", "discret/report", "discret/reprise", "dns/resolved", "docker",
+        "demarrage/ecrire", "discret/report", "discret/reprise", "dns/resolved", "docker",
         "droits/lire", "droits/poser", "eleve/hosts", "eleve/montrer", "entretien/etat", "essai", "essai/lecture",
         "evenements/noter", "evenements/perdus", "evenements/version", "examens/ecrire", "fenetre/apercu",
         "fenetre/juger", "fenetre/poser", "fenetre/recevoir", "fenetre/sceller", "fenetre/verifier", "garde/poser",

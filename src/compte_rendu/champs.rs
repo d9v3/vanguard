@@ -374,7 +374,6 @@ pub(crate) const CONTEXTES_ECHEC: &[&str] = &[
     "dbus/etat_d_activite",
     "dbus/systeme",
     "demarrage/ecrire",
-    "discret/bulle",
     "discret/report",
     "discret/reprise",
     "dns/resolved",
