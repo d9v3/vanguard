@@ -20,7 +20,7 @@ use windows::Win32::System::Services::SC_HANDLE;
 use windows::core::Owned;
 
 // Les fonctions de libération que le crate `windows` ne donne pas avec les modules déjà choisis : les prendre de
-// lui demanderait un module de plus pour chacune (NetManagement, RemoteDesktop…, des dizaines de milliers de lignes de
+// lui demanderait un module de plus pour chacune (NetManagement, RemoteDesktop, Security_Cryptography…, des dizaines de milliers de lignes de
 // déclarations pour une fonction ; voir le rapport du lot FFI). Leurs formes sont celles des en-têtes du SDK, citées
 // sur chacune.
 #[link(name = "netapi32")]
@@ -34,6 +34,13 @@ unsafe extern "system" {
     fn WTSFreeMemory(memoire: *mut c_void);
     /// wtsapi32.h : BOOL WTSFreeMemoryExW(WTS_TYPE_CLASS, PVOID pMemory, ULONG NumberOfEntries).
     fn WTSFreeMemoryExW(genre: u32, memoire: *mut c_void, nombre: u32) -> i32;
+}
+#[link(name = "bcrypt")]
+unsafe extern "system" {
+    /// bcrypt.h : NTSTATUS BCryptCloseAlgorithmProvider(BCRYPT_ALG_HANDLE, ULONG dwFlags).
+    fn BCryptCloseAlgorithmProvider(algo: *mut c_void, drapeaux: u32) -> i32;
+    /// bcrypt.h : NTSTATUS BCryptDestroyHash(BCRYPT_HASH_HANDLE).
+    fn BCryptDestroyHash(calcul: *mut c_void) -> i32;
 }
 
 /// Une poignée du noyau (processus, fil, fichier, tube, instantané…), fermée par CloseHandle.
@@ -149,6 +156,19 @@ proprietaire!(
     MemoireWts,
     *mut c_void,
     |p| WTSFreeMemory(p)
+);
+
+proprietaire!(
+    /// Un fournisseur d'algorithme de BCryptOpenAlgorithmProvider, fermé par BCryptCloseAlgorithmProvider.
+    Algorithme,
+    *mut c_void,
+    |p| BCryptCloseAlgorithmProvider(p, 0)
+);
+proprietaire!(
+    /// Un calcul d'empreinte de BCryptCreateHash, détruit par BCryptDestroyHash.
+    CalculBcrypt,
+    *mut c_void,
+    |p| BCryptDestroyHash(p)
 );
 
 /// Une source du journal d'événements de RegisterEventSourceW, rendue par DeregisterEventSource (pas par

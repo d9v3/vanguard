@@ -7,6 +7,8 @@
 use std::ffi::c_void;
 use std::fmt::Write as _;
 
+use super::poignees::{Algorithme, CalculBcrypt};
+
 #[link(name = "bcrypt")]
 unsafe extern "system" {
     fn BCryptOpenAlgorithmProvider(
@@ -26,8 +28,6 @@ unsafe extern "system" {
     ) -> i32;
     fn BCryptHashData(calcul: *mut c_void, donnees: *const u8, taille: u32, drapeaux: u32) -> i32;
     fn BCryptFinishHash(calcul: *mut c_void, sortie: *mut u8, taille: u32, drapeaux: u32) -> i32;
-    fn BCryptDestroyHash(calcul: *mut c_void) -> i32;
-    fn BCryptCloseAlgorithmProvider(algo: *mut c_void, drapeaux: u32) -> i32;
 }
 
 /// L'empreinte en hexadécimal minuscule ; `algo` est le nom de BCrypt (« MD5 », « SHA1 », « SHA256 », « SHA512 »)
@@ -44,15 +44,19 @@ pub(crate) fn empreinte(
     let mut resultat = vec![0u8; taille];
     let mut refuse_par_bcrypt = false;
     // SAFETY: le nom est terminé par un zéro et vit pendant l'appel ; le fournisseur et le calcul (refus : code non
-    // nul, vérifié avant tout usage) sont rendus une seule fois, à la fin. BCrypt lit les octets d'un morceau, qui
+    // nul, vérifié avant tout usage) sont rendus une seule fois par leurs propriétaires, à la fin, même si `lire`
+    // panique. BCrypt lit les octets d'un morceau, qui
     // les a (sa longueur, pas plus), et écrit `taille` octets dans `resultat`, qui les a (BCrypt refuse une taille
     // qui n'est pas celle de l'algorithme).
     unsafe {
         if BCryptOpenAlgorithmProvider(&raw mut fournisseur, nom.as_ptr(), std::ptr::null(), 0) != 0 {
             return Ok(None);
         }
+        let Some(algorithme) = Algorithme::de(fournisseur) else {
+            return Ok(None);
+        };
         let cree = BCryptCreateHash(
-            fournisseur,
+            algorithme.brute(),
             &raw mut calcul,
             std::ptr::null_mut(),
             0,
@@ -60,6 +64,7 @@ pub(crate) fn empreinte(
             0,
             0,
         ) == 0;
+        let calcul_tenu = CalculBcrypt::de(calcul);
         let lu = if cree {
             lire(&mut |morceau: &[u8]| {
                 let accepte =
@@ -75,14 +80,14 @@ pub(crate) fn empreinte(
             refuse_par_bcrypt = true;
             Ok(())
         };
-        // Pas de `?` ici : le fournisseur et le calcul doivent encore être rendus.
         let fini = lu.is_ok()
             && !refuse_par_bcrypt
-            && u32::try_from(taille).is_ok_and(|t| BCryptFinishHash(calcul, resultat.as_mut_ptr(), t, 0) == 0);
-        if !calcul.is_null() {
-            BCryptDestroyHash(calcul);
-        }
-        BCryptCloseAlgorithmProvider(fournisseur, 0);
+            && calcul_tenu.as_ref().is_some_and(|c| {
+                u32::try_from(taille).is_ok_and(|t| BCryptFinishHash(c.brute(), resultat.as_mut_ptr(), t, 0) == 0)
+            });
+        // Le calcul, puis le fournisseur, rendus ici comme avant : avant de lire le résultat.
+        drop(calcul_tenu);
+        drop(algorithme);
         match lu {
             Err(e) if !refuse_par_bcrypt => Err(e),
             _ => Ok(fini.then(|| {
