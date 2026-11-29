@@ -42,8 +42,6 @@ example, finds it, to rebuild it if needed.
   start twice at once; set by an older version, they are judged out of date and set again on their own at the first
   pass, noted in the log.
 
-## 0.103 (in preparation)
-
 - **The kernel against exploited flaws (Linux).** The checkup compares the running kernel, read from
   /proc/sys/kernel/osrelease without launching any program, with nine flaws from CISA's KEV catalog that give
   administrator rights to a program of the account, including Copy Fail (CVE-2026-31431) and Fragnesia

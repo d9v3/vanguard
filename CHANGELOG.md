@@ -46,8 +46,6 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   se lancent pas deux fois en même temps ; posées par une version d'avant, elles sont jugées pas à jour et reposées
   seules à la première passe, noté au journal.
 
-## 0.103 (en préparation)
-
 - **Le noyau face aux failles exploitées (Linux).** Le bilan compare le noyau qui tourne, lu dans
   /proc/sys/kernel/osrelease sans lancer de programme, à neuf failles du catalogue KEV de la CISA qui donnent les droits
   d'administrateur à un programme du compte, dont Copy Fail (CVE-2026-31431) et Fragnesia (CVE-2026-46300), avec les
