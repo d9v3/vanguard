@@ -61,16 +61,23 @@ example, finds it, to rebuild it if needed.
   IPsec VPN, iwd's Wi-Fi, kernel TLS, ebtables rules): a use Vanguard does not know of remains possible.
 - **Software that grants administrator rights (Linux).** Installed udisks2, flatpak and OpenSSH are compared with their
   known flaws, cross-checked on each project's own source; on Debian and its derivatives, a version older than the fix
-  stays "not verified", because a backported fix does not change the version. sudo is not judged by its version: its
-  2026 flaws affect its latest published version and are fixed only by the distributions; neither is polkit, since no
-  flaw of its version could be cross-checked. Its rules, however, are read: a polkit rule (its rules.d folders, from
-  /etc to /usr/share) that answers yes without looking at the requested action, nor at the group or account, is
-  reported; a file that cannot be read, or is too malformed to follow, stays not verified.
+  stays "not verified", because a backported fix does not change the version. A pre-release ("~" in the version) and a
+  pacman package record that cannot be read stay "not verified" too. sudo is not judged by its version: its 2026 flaws
+  affect its latest published version and are fixed only by the distributions; neither is polkit, since no flaw of its
+  version could be cross-checked. Its rules, however, are read: in its rules.d folders, from /etc to /usr/share, every
+  .rules file (hidden ones included) that answers yes (polkit.Result.YES or "yes") without a recognized condition on
+  the requested action, the group or the account is reported; being local or in an active session (subject.local,
+  subject.active) does not count as a condition. A file that cannot be read, is malformed, or is written in a way the
+  analysis does not follow (a yes returned another way, a condition of another form) stays not verified, and the
+  checkup says why.
 - **The 2023 Secure Boot certificates (Linux).** Vanguard reads, without changing anything, the firmware's db and dbx
-  databases: Microsoft's 2011 certificates expire in 2026, and a computer whose db does not yet have "Microsoft UEFI CA
-  2023" or "Windows UEFI CA 2023" will no longer receive some boot fixes. The checkup says so (medium for Linux's boot
-  programs, information for Windows) and offers the firmware update through fwupdmgr; without UEFI or without Secure
-  Boot, it says so too, and a database that cannot be read or is damaged stays not verified.
+  databases: Microsoft's 2011 certificates expired in 2026 (in June the one for boot programs such as shim, which opens
+  Linux, in October Windows's). A db that has "Microsoft Corporation UEFI CA 2011" without "Microsoft UEFI CA 2023"
+  will not boot a shim signed later: the checkup says so (medium) and offers the firmware update through fwupdmgr. A db
+  with neither, which only has Windows's 2011 certificate without "Windows UEFI CA 2023", gets an information notice.
+  Card certificates (option ROM) are not judged. Without UEFI or without Secure Boot, the checkup says so too; a
+  database that cannot be read or is damaged stays not verified, as does a database with a certificate that cannot be
+  read when no recognized certificate decides.
 
 ## November 28, 2026: versions 0.101.0 and 0.102.0
 

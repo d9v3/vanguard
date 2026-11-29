@@ -65,17 +65,23 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   le Wi-Fi d'iwd, le TLS du noyau, les règles ebtables) : un usage que Vanguard ne connaît pas reste possible.
 - **Les logiciels qui donnent les droits d'administrateur (Linux).** udisks2, flatpak et OpenSSH installés sont
   comparés à leurs failles connues, recoupées sur la source de chaque projet ; sous Debian et ses dérivées, une version
-  plus ancienne que la correction reste « non vérifiée », parce qu'un correctif reporté ne change pas la version. sudo
-  n'est pas jugé par sa version : ses failles de 2026 touchent sa dernière version publiée et ne se corrigent que par
-  les distributions ; polkit non plus, aucune faille de sa version n'ayant été recoupée. Ses règles, elles, sont lues :
-  une règle de polkit (ses dossiers rules.d, de /etc à /usr/share) qui répond oui sans regarder l'action demandée, ni
-  le groupe ou le compte, est signalée ; un fichier illisible ou trop mal formé pour être suivi reste non vérifié.
+  plus ancienne que la correction reste « non vérifiée », parce qu'un correctif reporté ne change pas la version. Une
+  préversion (« ~ » dans la version) et une fiche de paquet de pacman qui ne se lit pas restent aussi « non vérifiées ».
+  sudo n'est pas jugé par sa version : ses failles de 2026 touchent sa dernière version publiée et ne se corrigent que
+  par les distributions ; polkit non plus, aucune faille de sa version n'ayant été recoupée. Ses règles, elles, sont
+  lues : dans ses dossiers rules.d, de /etc à /usr/share, chaque fichier en .rules (même caché) qui répond oui
+  (polkit.Result.YES ou « yes ») sans une condition reconnue sur l'action demandée, le groupe ou le compte est signalé ;
+  être sur place ou en session active (subject.local, subject.active) ne compte pas comme une condition. Un fichier
+  illisible, mal formé, ou écrit d'une façon que l'analyse ne suit pas (un oui rendu par un autre chemin, une condition
+  d'une autre forme) reste non vérifié, et le bilan dit pourquoi.
 - **Les certificats Secure Boot de 2023 (Linux).** Vanguard lit, sans rien y changer, les bases db et dbx du
-  micrologiciel : les certificats de Microsoft de 2011 expirent en 2026, et un ordinateur dont la db n'a pas encore
-  « Microsoft UEFI CA 2023 » ou « Windows UEFI CA 2023 » ne pourra plus recevoir certains correctifs de démarrage. Le
-  bilan le dit (moyen pour les programmes de démarrage de Linux, information pour Windows) et propose la mise à jour
-  du micrologiciel par fwupdmgr ; sans UEFI ou sans Secure Boot, il le dit aussi, et une base illisible ou abîmée reste
-  non vérifiée.
+  micrologiciel : les certificats de Microsoft de 2011 ont expiré en 2026 (en juin celui des programmes de démarrage
+  comme shim, qui ouvre Linux, en octobre celui de Windows). Une db qui a « Microsoft Corporation UEFI CA 2011 » sans
+  « Microsoft UEFI CA 2023 » ne démarrera pas un shim signé plus tard : le bilan le dit (moyen) et propose la mise à
+  jour du micrologiciel par fwupdmgr. Une db sans aucun des deux, qui n'a que le certificat de Windows de 2011 sans
+  « Windows UEFI CA 2023 », reçoit une information. Les certificats des cartes (option ROM) ne sont pas jugés. Sans
+  UEFI ou sans Secure Boot, le bilan le dit aussi ; une base illisible ou abîmée reste non vérifiée, comme une base
+  dont un certificat ne se lit pas quand aucun certificat reconnu ne tranche.
 
 ## 28 novembre 2026 : versions 0.101.0 et 0.102.0
 

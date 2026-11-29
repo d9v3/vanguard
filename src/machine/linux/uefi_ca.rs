@@ -1,13 +1,15 @@
-//! Les certificats de démarrage de Microsoft de 2011 expirent en 2026 (Microsoft Corporation UEFI CA 2011 et KEK CA
+//! Les certificats de démarrage de Microsoft de 2011 ont expiré en 2026 (Microsoft Corporation UEFI CA 2011 et KEK CA
 //! 2011 en juin, Windows Production PCA 2011 en octobre). Le micrologiciel ne regarde pas la date : ce qui est déjà
-//! signé démarre encore. Mais les nouveaux chargeurs (shim, qui ouvre Linux sous Secure Boot) et les nouvelles cartes
-//! (pilotes de carte graphique, option ROM) ne sont plus signés que par les certificats de 2023 : sans « Microsoft
-//! UEFI CA 2023 » dans la base db, une mise à jour de shim ou une carte neuve ne démarre plus.
+//! signé démarre encore. Mais les nouveaux chargeurs (shim, qui ouvre Linux sous Secure Boot) ne sont plus signés que
+//! par « Microsoft UEFI CA 2023 » : sans lui dans la base db, une mise à jour de shim ne démarre plus. Les cartes
+//! (option ROM) ont leur propre certificat de 2023, « Microsoft Option ROM UEFI CA 2023 », que la règle ne juge pas.
 //!
 //! La règle lit db et dbx dans efivarfs, en lecture seule : une suite de listes EFI_SIGNATURE_LIST (UEFI 2.10,
 //! §32.4.1), chacune avec son type (GUID), sa taille, la taille de ses entrées, puis les entrées (16 octets du
 //! propriétaire, puis la signature : un certificat X.509 en DER pour le type X509). Le nom de chaque certificat est le
-//! CN de son sujet, trouvé par une marche DER bornée. Toute taille incohérente : donnée abîmée, non vérifié.
+//! CN de son sujet, trouvé par une marche DER bornée. Toute taille incohérente : donnée abîmée, non vérifié. Un
+//! certificat dont le nom ne se lit pas est compté : quand aucun certificat reconnu ne tranche, la base reste non
+//! vérifiée.
 
 use super::*;
 use crate::machine::regles::{Os, regle};
@@ -44,11 +46,13 @@ const WINDOWS_CA_2023: &str = "Windows UEFI CA 2023";
 const UEFI_CA_2011: &str = "Microsoft Corporation UEFI CA 2011";
 const PCA_2011: &str = "Microsoft Windows Production PCA 2011";
 
-/// Une base de signatures lue : les noms des certificats X.509 et le nombre total d'entrées.
+/// Une base de signatures lue : les noms des certificats X.509, le nombre total d'entrées et celui des certificats
+/// X.509 dont le nom ne se lit pas.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Base {
     pub noms: Vec<String>,
     pub entrees: usize,
+    pub sans_nom: usize,
 }
 
 fn u32_le(b: &[u8], a: usize) -> Option<usize> {
@@ -75,10 +79,11 @@ pub(super) fn lire_base(variable: &[u8]) -> Option<Base> {
             if base.entrees > ENTREES_MAX {
                 return None;
             }
-            if genre == GUID_X509
-                && let Some(nom) = entree.get(16..).and_then(nom_du_sujet)
-            {
-                base.noms.push(nom);
+            if genre == GUID_X509 {
+                match entree.get(16..).and_then(nom_du_sujet) {
+                    Some(nom) => base.noms.push(nom),
+                    None => base.sans_nom = base.sans_nom.saturating_add(1),
+                }
             }
         }
         reste = reste.get(taille..)?;
@@ -108,7 +113,8 @@ fn element(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
 }
 
 /// Le CN du sujet d'un certificat X.509 (Certificate → tbsCertificate → version?, série, algorithme, émetteur,
-/// validité, sujet). `None` : pas un certificat lisible.
+/// validité, sujet). `None` : pas un certificat lisible, ou un CN d'un type de texte inconnu ou mal encodé (jamais un
+/// autre nom à sa place).
 pub(super) fn nom_du_sujet(der: &[u8]) -> Option<String> {
     let (0x30, certificat, _) = element(der)? else {
         return None;
@@ -139,17 +145,17 @@ pub(super) fn nom_du_sujet(der: &[u8]) -> Option<String> {
             };
             if oid == [0x55, 0x04, 0x03] {
                 let (genre, texte, _) = element(valeur)?;
-                nom = match genre {
-                    0x0c | 0x13 | 0x16 => std::str::from_utf8(texte).ok().map(str::to_string),
+                nom = Some(match genre {
+                    0x0c | 0x13 | 0x16 => std::str::from_utf8(texte).ok()?.to_string(),
                     0x1e => {
                         let unites: Option<Vec<u16>> = texte
                             .chunks(2)
                             .map(|c| <[u8; 2]>::try_from(c).ok().map(u16::from_be_bytes))
                             .collect();
-                        unites.and_then(|u| String::from_utf16(&u).ok())
+                        String::from_utf16(&unites?).ok()?
                     }
-                    _ => nom,
-                };
+                    _ => return None,
+                });
             }
             attributs = apres;
         }
@@ -243,8 +249,8 @@ fn juger(efi: &Path, efivars: &Path) -> Constat {
         return ok(
             CAT,
             trf!(
-                "La base db porte « Microsoft UEFI CA 2023 » : les chargeurs (shim) et cartes signés après 2026 démarrent ({revoques}).",
-                "The db database holds “Microsoft UEFI CA 2023”: loaders (shim) and cards signed after 2026 boot ({revoques})."
+                "La base db porte « Microsoft UEFI CA 2023 » : les chargeurs (shim) signés après 2026 démarrent ; les cartes (option ROM) ne sont pas jugées ({revoques}).",
+                "The db database holds “Microsoft UEFI CA 2023”: loaders (shim) signed after 2026 boot; cards (option ROM) are not judged ({revoques})."
             ),
         );
     }
@@ -253,8 +259,8 @@ fn juger(efi: &Path, efivars: &Path) -> Constat {
             CAT,
             Niveau::Moyen,
             trf!(
-                "La base db n'a que « Microsoft Corporation UEFI CA 2011 », expiré en juin 2026 : un shim ou une carte signés après ne démarreront plus sous Secure Boot ({revoques}).",
-                "The db database only has “Microsoft Corporation UEFI CA 2011”, expired in June 2026: a shim or card signed later will no longer boot under Secure Boot ({revoques})."
+                "La base db n'a que « Microsoft Corporation UEFI CA 2011 », expiré en juin 2026 : un shim signé après ne démarrera plus sous Secure Boot ({revoques}).",
+                "The db database only has “Microsoft Corporation UEFI CA 2011”, expired in June 2026: a shim signed later will no longer boot under Secure Boot ({revoques})."
             ),
         )
         .manuel(
@@ -270,8 +276,8 @@ fn juger(efi: &Path, efivars: &Path) -> Constat {
             CAT,
             Niveau::Info,
             trf!(
-                "La base db n'a que « Microsoft Windows Production PCA 2011 », qui expire en octobre 2026 : Windows Update ajoute « Windows UEFI CA 2023 » ; Linux démarre ici par d'autres clés ({revoques}).",
-                "The db database only has “Microsoft Windows Production PCA 2011”, which expires in October 2026: Windows Update adds “Windows UEFI CA 2023”; Linux boots here with other keys ({revoques})."
+                "La base db n'a que « Microsoft Windows Production PCA 2011 », expiré en octobre 2026 : Windows Update ajoute « Windows UEFI CA 2023 » ; Linux démarre ici par d'autres clés ({revoques}).",
+                "The db database only has “Microsoft Windows Production PCA 2011”, expired in October 2026: Windows Update adds “Windows UEFI CA 2023”; Linux boots here with other keys ({revoques})."
             ),
         )
         .manuel(
@@ -282,7 +288,27 @@ fn juger(efi: &Path, efivars: &Path) -> Constat {
             &["fwupdmgr refresh", "fwupdmgr update"],
         );
     }
+    if db.sans_nom > 0 {
+        let n = db.sans_nom;
+        return crate::machine::impossible_par(
+            CAT,
+            Raison::Illisible(tr!("certificat sans nom lisible", "certificate without a readable name").into()),
+            trf!(
+                "Certificats de démarrage non vérifiés : {n} certificat(s) de la base db n'ont pas de nom lisible, et aucun certificat reconnu ne tranche ({revoques}).",
+                "Boot certificates not checked: {n} certificate(s) of the db database have no readable name, and no recognized certificate decides ({revoques})."
+            ),
+        );
+    }
     let nombre = db.noms.len();
+    if a(PCA_2011) {
+        return ok(
+            CAT,
+            trf!(
+                "La base db a « Windows UEFI CA 2023 » à côté de « Microsoft Windows Production PCA 2011 » ; Linux démarre ici par d'autres clés ({nombre} certificats ; {revoques}).",
+                "The db database has “Windows UEFI CA 2023” next to “Microsoft Windows Production PCA 2011”; Linux boots here with other keys ({nombre} certificates; {revoques})."
+            ),
+        );
+    }
     ok(
         CAT,
         trf!(
@@ -328,6 +354,11 @@ mod tests {
 
     /// Un faux certificat : seuls l'émetteur et le sujet comptent ; la signature est du remplissage.
     fn certificat(emetteur: &str, sujet: &str, genre: u8) -> Vec<u8> {
+        certificat_de(emetteur, nom_der(sujet, genre))
+    }
+
+    /// Un faux certificat dont le sujet est donné tel quel (en DER).
+    fn certificat_de(emetteur: &str, sujet: Vec<u8>) -> Vec<u8> {
         let tbs = [
             der(0xa0, &der(0x02, &[2])),
             der(0x02, &[0x01, 0x02, 0x03]),
@@ -337,7 +368,7 @@ mod tests {
                 0x30,
                 &[der(0x17, b"110101000000Z"), der(0x17, b"360101000000Z")].concat(),
             ),
-            nom_der(sujet, genre),
+            sujet,
             der(0x30, &[0u8; 140]),
         ]
         .concat();
@@ -449,7 +480,7 @@ mod tests {
             &[vec![0x30, 0x84, 0xff, 0xff, 0xff, 0xff]],
         )]))
         .unwrap();
-        assert!(b.noms.is_empty() && b.entrees == 1);
+        assert!(b.noms.is_empty() && b.entrees == 1 && b.sans_nom == 1);
         for o in 0..=255u8 {
             let _ = nom_du_sujet(&[0x30, o, 0x30, o, 0xa0]);
         }
@@ -528,5 +559,67 @@ mod tests {
             None,
         ));
         assert!(!c.verifie, "{}", c.message);
+    }
+
+    #[test]
+    fn certificat_sans_nom_lisible_non_verifie() {
+        // Un CN en TeletexString (0x14), puis un corps qui n'est pas un certificat : aucun nom.
+        for illisible in [certificat("R", UEFI_CA_2011, 0x14), vec![0x30, 0x03, 1, 2, 3]] {
+            assert_eq!(nom_du_sujet(&illisible), None);
+            let db = variable(&[liste(GUID_X509, &[illisible])]);
+            let c = constat(&machine("uefi-sans-nom", Some(1), Some(&db), None));
+            assert!(!c.verifie, "{}", c.message);
+        }
+        // Un CN illisible ne laisse jamais un autre CN, lu avant lui, à sa place.
+        let cn = |texte: &[u8], genre: u8| {
+            der(
+                0x31,
+                &der(0x30, &[der(0x06, &[0x55, 0x04, 0x03]), der(genre, texte)].concat()),
+            )
+        };
+        let deux = certificat_de("R", der(0x30, &[cn(b"Cle Maison", 0x0c), cn(b"Autre", 0x14)].concat()));
+        assert_eq!(nom_du_sujet(&deux), None);
+        let utf8 = certificat_de(
+            "R",
+            der(0x30, &[cn(b"Cle Maison", 0x0c), cn(&[0xff, 0xfe], 0x0c)].concat()),
+        );
+        assert_eq!(nom_du_sujet(&utf8), None, "UTF-8 invalide");
+        // « Microsoft UEFI CA 2023 » tranche, même à côté d'un certificat illisible.
+        let db = variable(&[
+            liste(GUID_X509, &[certificat("R", UEFI_CA_2023, 0x0c)]),
+            liste(GUID_X509, &[certificat("R", "X", 0x14)]),
+        ]);
+        let c = constat(&machine("uefi-2023-et-sans-nom", Some(1), Some(&db), None));
+        assert!(c.verifie && c.probleme.is_none(), "{}", c.message);
+    }
+
+    #[test]
+    fn textes_fideles_au_code() {
+        let c = constat(&machine("uefi-texte-2023", Some(1), Some(&x509(&[UEFI_CA_2023])), None));
+        assert!(
+            !c.message.contains(tr!("et cartes", "and cards")) && c.message.contains("option ROM"),
+            "{}",
+            c.message
+        );
+        let c = constat(&machine(
+            "uefi-texte-windows",
+            Some(1),
+            Some(&x509(&[PCA_2011, WINDOWS_CA_2023])),
+            None,
+        ));
+        assert!(
+            c.verifie
+                && c.message.contains(WINDOWS_CA_2023)
+                && !c.message.contains(tr!("aucun certificat", "any 2011")),
+            "{}",
+            c.message
+        );
+        let c = constat(&machine("uefi-texte-pca", Some(1), Some(&x509(&[PCA_2011])), None));
+        assert!(
+            c.message
+                .contains(tr!("expiré en octobre 2026", "expired in October 2026")),
+            "{}",
+            c.message
+        );
     }
 }
