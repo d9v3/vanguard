@@ -609,7 +609,21 @@ fn le_constat_dit_la_baisse_et_ce_qui_ne_se_lit_pas() {
     );
     assert!(constat_de(Ok(Mode::Automatique), &vide).probleme.is_none());
     assert!(constat_de(Ok(Mode::Normal), &vide).probleme.is_none());
-    assert_eq!(constat_de(Err("refusé".into()), &vide).probleme, Some(Niveau::Info));
+    let refuse = constat_de(Err("refusé".into()), &vide);
+    assert_eq!(refuse.probleme, Some(Niveau::Info));
+    assert!(!refuse.verifie, "un réglage illisible n'est jamais vérifié");
+    // Un état douteux : jamais « ok », en Automatique comme en Normal ; « Toujours discret » se dit d'abord.
+    let douteux = Etat::Douteux("changé hors de Vanguard".into());
+    for m in [Mode::Automatique, Mode::Normal] {
+        let c = constat_de(Ok(m), &douteux);
+        assert!(!c.verifie && c.probleme.is_some(), "{m:?} : {}", c.message);
+    }
+    assert!(constat_de(Ok(Mode::ToujoursDiscret), &douteux).verifie);
+    // Sous sudo ou pkexec, sans le dossier du compte : non vérifié, jamais le défaut d'un dossier vide.
+    assert!(compte_introuvable(true, false, false).is_some());
+    assert!(compte_introuvable(true, true, false).is_some());
+    assert!(compte_introuvable(true, true, true).is_none());
+    assert!(compte_introuvable(false, false, false).is_none());
     let mut f = Fichier {
         v: FORME,
         ..Fichier::default()

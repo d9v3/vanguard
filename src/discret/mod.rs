@@ -825,24 +825,49 @@ fn noter_bulle(titre: &str, corps: &str, raison: Raison) {
 /// lus sont ceux du compte qui a lancé Vanguard, même sous sudo ou pkexec. « Toujours discret », une limite atteinte
 /// 3 fois de suite, ou un réglage qui ne se lit pas : une information, comme la protection en temps réel coupée.
 pub(crate) fn constat() -> crate::machine::Constat {
-    let (dossier, _) = crate::protection::temps_reel::dossier_local_appelant();
-    let reglage = crate::parametres::performance_du_compte(&dossier)
-        .map(|p| Mode::lu(p.as_deref()))
-        .map_err(|e| e.to_string());
+    let (dossier, appelant) = crate::protection::temps_reel::dossier_local_appelant();
+    #[cfg(unix)]
+    let sous_droits = crate::socle::euid() == 0
+        && ["SUDO_UID", "PKEXEC_UID"]
+            .iter()
+            .filter_map(|v| std::env::var(v).ok())
+            .any(|u| u.trim().parse::<u32>().is_ok_and(|u| u != 0));
+    #[cfg(not(unix))]
+    let sous_droits = false;
+    let reglage = match compte_introuvable(sous_droits, appelant, dossier.is_dir()) {
+        Some(raison) => Err(raison),
+        None => crate::parametres::performance_du_compte(&dossier)
+            .map(|p| Mode::lu(p.as_deref()))
+            .map_err(|e| e.to_string()),
+    };
     let etat = lire_juge(crate::sceau::juge_sans_ecrire_dans(&dossier, crate::sceau::DISCRET));
     constat_de(reglage, &etat)
 }
 
+/// Sous sudo ou pkexec, le dossier du compte qui a lancé Vanguard introuvable (compte inconnu, ou dossier absent :
+/// peut-être ailleurs, par un XDG_DATA_HOME qui ne se lit pas d'ici) : la raison, pour dire « non vérifié » au lieu
+/// du défaut lu dans un dossier vide ou dans celui de root.
+fn compte_introuvable(sous_droits: bool, appelant: bool, existe: bool) -> Option<String> {
+    (sous_droits && !(appelant && existe)).then(|| {
+        tr!(
+            "dossier de données du compte introuvable d'ici",
+            "the account's data folder cannot be found from here"
+        )
+        .to_string()
+    })
+}
+
 fn constat_de(reglage: Result<Mode, String>, etat: &Etat) -> crate::machine::Constat {
+    use crate::modele::Raison;
     const CAT: &str = "Surveillance";
     let de_suite = match etat {
         Etat::Cru(f) => f.de_suite.values().copied().max().unwrap_or(0),
         Etat::Vide | Etat::Douteux(_) => 0,
     };
     match reglage {
-        Err(raison) => crate::machine::alerte(
+        Err(raison) => crate::machine::impossible_par(
             CAT,
-            Niveau::Info,
+            Raison::Illisible(raison.clone()),
             trf!(
                 "Le réglage Performance du compte ne se lit pas d'ici ({raison}) : le mode discret n'est pas vérifié.",
                 "The account's Performance setting cannot be read from here ({raison}): quiet mode is not checked."
@@ -854,6 +879,17 @@ fn constat_de(reglage: Result<Mode, String>, etat: &Etat) -> crate::machine::Con
             tr!(
                 "Mode « Toujours discret » choisi : la passe horaire, l'entretien et les listes du garde ne tournent qu'une fois toutes les 6 heures au plus. Les alertes graves, le veilleur, le garde et le pare-feu ne changent pas. « vanguard parametres performance automatique » le remet.",
                 "“Always quiet” mode chosen: the hourly pass, the check-up and the guard lists run only once every 6 hours at most. Serious alerts, the watcher, the guard and the firewall do not change. “vanguard settings performance automatic” turns it back."
+            ),
+        ),
+        // L'état des attentes changé hors de Vanguard, ou qui ne se lit pas : ni les limites ni les attentes ne se
+        // savent, jamais « ok ». (Il est refait comme si les 6 heures étaient prises : rien n'attend plus.)
+        Ok(m) if let Etat::Douteux(raison) = etat => crate::machine::impossible_par(
+            CAT,
+            Raison::Illisible(raison.clone()),
+            trf!(
+                "Mode discret : {} ; l'état de ses attentes ne se lit pas ({raison}) : non vérifié.",
+                "Quiet mode: {}; the state of its waits cannot be read ({raison}): not checked.",
+                m.nom()
             ),
         ),
         Ok(Mode::Automatique) if de_suite >= DE_SUITE_ALERTE => crate::machine::alerte(
