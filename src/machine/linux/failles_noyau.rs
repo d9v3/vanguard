@@ -225,7 +225,7 @@ enum Morceau {
     MotNombre(&'static str),
 }
 
-/// Les suffixes des noyaux d'Arch (PKGBUILD : la balise amont « -arch1 », puis « -<pkgrel> » et le nom du paquet
+/// Les suffixes des noyaux d'Arch (PKGBUILD : la balise amont « -arch1 », puis « `-<pkgrel>` » et le nom du paquet
 /// sans « linux ») : linux, linux-lts, linux-zen, linux-hardened, linux-rt, linux-rt-lts, linux-mainline. Tout
 /// autre noyau sous une distribution de la famille d'Arch (un noyau maison, celui d'un dérivé, un conteneur sur un
 /// autre noyau) n'est pas cru sur son numéro.

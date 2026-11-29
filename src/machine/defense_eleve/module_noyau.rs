@@ -52,7 +52,7 @@ fn employe_par(m: ModuleNoyau, a: &dyn Acces) -> Vec<String> {
         .collect()
 }
 
-/// Le module est-il intégré au noyau qui tourne, d'après /lib/modules/<version>/modules.builtin ? `Err` : on ne sait
+/// Le module est-il intégré au noyau qui tourne, d'après `/lib/modules/<version>/modules.builtin` ? `Err` : on ne sait
 /// pas (le refus à montrer).
 fn integre(m: ModuleNoyau, a: &dyn Acces) -> Result<bool, Echec> {
     let nom = m.mot();
