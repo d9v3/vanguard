@@ -277,7 +277,6 @@ fn vider_cache_dns() {
     unsafe extern "system" {
         fn LoadLibraryExW(nom: *const u16, fichier: *mut c_void, drapeaux: u32) -> *mut c_void;
         fn GetProcAddress(module: *mut c_void, nom: *const u8) -> *mut c_void;
-        fn FreeLibrary(module: *mut c_void) -> i32;
     }
     type Vider = unsafe extern "system" fn() -> i32;
     const CHERCHER_DANS_SYSTEM32: u32 = 0x800;
@@ -287,18 +286,21 @@ fn vider_cache_dns() {
     let nom: Vec<u16> = "dnsapi.dll\0".encode_utf16().collect();
     // SAFETY: le nom de la DLL et celui de la fonction sont terminés par un zéro ; le pointeur rendu est vérifié non
     // nul avant d'être converti à la signature de DnsFlushResolverCache (aucun paramètre, BOOL rendu) ; le module
-    // n'est libéré qu'une fois, après l'appel.
+    // est libéré une fois, par son propriétaire, après l'appel.
     unsafe {
-        let module = LoadLibraryExW(nom.as_ptr(), std::ptr::null_mut(), CHERCHER_DANS_SYSTEM32);
-        if module.is_null() {
+        let Some(module) = super::poignees::Bibliotheque::de(LoadLibraryExW(
+            nom.as_ptr(),
+            std::ptr::null_mut(),
+            CHERCHER_DANS_SYSTEM32,
+        )) else {
             return;
-        }
-        let fonction = GetProcAddress(module, c"DnsFlushResolverCache".as_ptr().cast());
+        };
+        let fonction = GetProcAddress(module.brute(), c"DnsFlushResolverCache".as_ptr().cast());
         if !fonction.is_null() {
             let vider = std::mem::transmute::<*mut c_void, Vider>(fonction);
             vider();
         }
-        FreeLibrary(module);
+        drop(module);
     }
 }
 
@@ -591,7 +593,6 @@ fn poser(guid: GuidReseau, v6: bool, valeur: &str) -> Result<(), Echec> {
     unsafe extern "system" {
         fn LoadLibraryExW(nom: *const u16, fichier: *mut c_void, drapeaux: u32) -> *mut c_void;
         fn GetProcAddress(module: *mut c_void, nom: *const u8) -> *mut c_void;
-        fn FreeLibrary(module: *mut c_void) -> i32;
     }
     type Poser = unsafe extern "system" fn(Guid, *const ReglagesDns) -> u32;
     const CHERCHER_DANS_SYSTEM32: u32 = 0x800;
@@ -619,21 +620,26 @@ fn poser(guid: GuidReseau, v6: bool, valeur: &str) -> Result<(), Echec> {
         // SAFETY: le nom de la DLL et celui de la fonction sont terminés par un zéro ; le pointeur rendu est vérifié
         // non nul avant d'être converti à la signature de netioapi.h (GUID par valeur, structure constante → DWORD) ;
         // la structure, de la disposition de DNS_INTERFACE_SETTINGS (test de taille), et la chaîne qu'elle désigne
-        // vivent pendant l'appel, qui ne garde aucun pointeur ; le module n'est libéré qu'une fois, après l'appel.
+        // vivent pendant l'appel, qui ne garde aucun pointeur ; le module est libéré une fois, par son propriétaire, après
+        // l'appel.
         unsafe {
-            let module = LoadLibraryExW(nom.as_ptr(), std::ptr::null_mut(), CHERCHER_DANS_SYSTEM32);
-            if module.is_null() {
-                None
-            } else {
-                let fonction = GetProcAddress(module, c"SetInterfaceDnsSettings".as_ptr().cast());
+            let module = super::poignees::Bibliotheque::de(LoadLibraryExW(
+                nom.as_ptr(),
+                std::ptr::null_mut(),
+                CHERCHER_DANS_SYSTEM32,
+            ));
+            if let Some(module) = module {
+                let fonction = GetProcAddress(module.brute(), c"SetInterfaceDnsSettings".as_ptr().cast());
                 let code = if fonction.is_null() {
                     None
                 } else {
                     let poser = std::mem::transmute::<*mut c_void, Poser>(fonction);
                     Some(poser(guid_windows(guid), &raw const reglages))
                 };
-                FreeLibrary(module);
+                drop(module);
                 code
+            } else {
+                None
             }
         }
     };

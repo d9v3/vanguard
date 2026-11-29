@@ -15,7 +15,7 @@
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 
-use windows::Win32::Foundation::{HANDLE, HLOCAL};
+use windows::Win32::Foundation::{HANDLE, HLOCAL, HMODULE};
 use windows::Win32::System::EventLog::{DeregisterEventSource, EVT_HANDLE};
 use windows::Win32::System::Services::SC_HANDLE;
 use windows::core::Owned;
@@ -94,6 +94,23 @@ impl Locale {
     /// `brute` vient d'une fonction qui la donne à rendre par LocalFree, et rien d'autre ne la rendra.
     pub(crate) unsafe fn de(brute: *mut c_void) -> Option<Self> {
         let h = HLOCAL(brute);
+        // SAFETY: à nous (promesse de l'appelant), non nulle (vérifié).
+        (!h.is_invalid()).then(|| Self(unsafe { Owned::new(h) }))
+    }
+
+    pub(crate) fn brute(&self) -> *mut c_void {
+        self.0.0
+    }
+}
+
+/// Une bibliothèque chargée par LoadLibraryExW, déchargée par FreeLibrary.
+pub(crate) struct Bibliotheque(Owned<HMODULE>);
+
+impl Bibliotheque {
+    /// # Safety
+    /// `brute` vient de LoadLibraryExW, et rien d'autre ne la déchargera.
+    pub(crate) unsafe fn de(brute: *mut c_void) -> Option<Self> {
+        let h = HMODULE(brute);
         // SAFETY: à nous (promesse de l'appelant), non nulle (vérifié).
         (!h.is_invalid()).then(|| Self(unsafe { Owned::new(h) }))
     }

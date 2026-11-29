@@ -377,7 +377,6 @@ mod natif {
     unsafe extern "system" {
         fn LoadLibraryExW(nom: *const u16, fichier: *mut c_void, drapeaux: u32) -> *mut c_void;
         fn GetProcAddress(module: *mut c_void, nom: *const u8) -> *mut c_void;
-        fn FreeLibrary(module: *mut c_void) -> i32;
     }
 
     type Ouvrir = unsafe extern "system" fn(u32, *mut c_void, *mut u32, *mut *mut c_void) -> u32;
@@ -425,7 +424,8 @@ mod natif {
 
     /// Les fonctions de wlanapi.dll, chargées à la demande.
     struct Api {
-        module: *mut c_void,
+        /// Le module, libéré par son propriétaire une fois l'`Api` lâchée (plus aucune fonction appelée).
+        _module: crate::machine::windows::poignees::Bibliotheque,
         ouvrir: Ouvrir,
         fermer: Fermer,
         enumerer: Enumerer,
@@ -434,16 +434,6 @@ mod natif {
         liste_profils: ListeProfils,
         profil: Profil,
         liberer: Liberer,
-    }
-
-    impl Drop for Api {
-        fn drop(&mut self) {
-            // SAFETY: le module vient de LoadLibraryExW et n'est libéré qu'ici, une fois ; plus aucun pointeur de
-            // fonction n'est appelé après.
-            unsafe {
-                FreeLibrary(self.module);
-            }
-        }
     }
 
     /// Sous Wine, les fonctions WLAN sont des coquilles qui lèvent une exception : on ne les appelle pas. Wine
@@ -463,35 +453,30 @@ mod natif {
             // poser une fausse DLL qui s'exécuterait dans Vanguard.
             // SAFETY: le nom est terminé par un zéro ; chaque nom de fonction aussi ; aucun fichier n'est passé
             // (pointeur nul permis). Un pointeur nul est vérifié avant d'être converti ; les signatures sont celles
-            // de wlanapi.h. Le module est libéré par Drop.
+            // de wlanapi.h. Le module est libéré par son propriétaire, une fois.
             unsafe {
-                let module = LoadLibraryExW(nom.as_ptr(), std::ptr::null_mut(), CHERCHER_DANS_SYSTEM32);
-                if module.is_null() {
-                    return None;
-                }
+                let module = crate::machine::windows::poignees::Bibliotheque::de(LoadLibraryExW(
+                    nom.as_ptr(),
+                    std::ptr::null_mut(),
+                    CHERCHER_DANS_SYSTEM32,
+                ))?;
+                let brute = module.brute();
                 let fonction = |nom: &[u8]| {
-                    let p = GetProcAddress(module, nom.as_ptr());
+                    let p = GetProcAddress(brute, nom.as_ptr());
                     (!p.is_null()).then_some(p)
                 };
-                let charge = (|| {
-                    Some(Api {
-                        module,
-                        ouvrir: std::mem::transmute::<*mut c_void, Ouvrir>(fonction(b"WlanOpenHandle\0")?),
-                        fermer: std::mem::transmute::<*mut c_void, Fermer>(fonction(b"WlanCloseHandle\0")?),
-                        enumerer: std::mem::transmute::<*mut c_void, Enumerer>(fonction(b"WlanEnumInterfaces\0")?),
-                        interroger: std::mem::transmute::<*mut c_void, Interroger>(fonction(b"WlanQueryInterface\0")?),
-                        liste_bss: std::mem::transmute::<*mut c_void, ListeBss>(fonction(b"WlanGetNetworkBssList\0")?),
-                        liste_profils: std::mem::transmute::<*mut c_void, ListeProfils>(fonction(
-                            b"WlanGetProfileList\0",
-                        )?),
-                        profil: std::mem::transmute::<*mut c_void, Profil>(fonction(b"WlanGetProfile\0")?),
-                        liberer: std::mem::transmute::<*mut c_void, Liberer>(fonction(b"WlanFreeMemory\0")?),
-                    })
-                })();
-                if charge.is_none() {
-                    FreeLibrary(module);
-                }
-                charge
+                // Une fonction manque : le module est libéré à la sortie, par son propriétaire.
+                Some(Api {
+                    _module: module,
+                    ouvrir: std::mem::transmute::<*mut c_void, Ouvrir>(fonction(b"WlanOpenHandle\0")?),
+                    fermer: std::mem::transmute::<*mut c_void, Fermer>(fonction(b"WlanCloseHandle\0")?),
+                    enumerer: std::mem::transmute::<*mut c_void, Enumerer>(fonction(b"WlanEnumInterfaces\0")?),
+                    interroger: std::mem::transmute::<*mut c_void, Interroger>(fonction(b"WlanQueryInterface\0")?),
+                    liste_bss: std::mem::transmute::<*mut c_void, ListeBss>(fonction(b"WlanGetNetworkBssList\0")?),
+                    liste_profils: std::mem::transmute::<*mut c_void, ListeProfils>(fonction(b"WlanGetProfileList\0")?),
+                    profil: std::mem::transmute::<*mut c_void, Profil>(fonction(b"WlanGetProfile\0")?),
+                    liberer: std::mem::transmute::<*mut c_void, Liberer>(fonction(b"WlanFreeMemory\0")?),
+                })
             }
         }
     }

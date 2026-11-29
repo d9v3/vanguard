@@ -76,7 +76,6 @@ fn tpm_tbs() -> Option<bool> {
     unsafe extern "system" {
         fn LoadLibraryExW(nom: *const u16, fichier: *mut c_void, drapeaux: u32) -> *mut c_void;
         fn GetProcAddress(module: *mut c_void, nom: *const u8) -> *mut c_void;
-        fn FreeLibrary(module: *mut c_void) -> i32;
     }
     type LireInfo = unsafe extern "system" fn(u32, *mut c_void) -> u32;
     /// LOAD_LIBRARY_SEARCH_SYSTEM32.
@@ -92,20 +91,22 @@ fn tpm_tbs() -> Option<bool> {
     let taille = u32::try_from(std::mem::size_of_val(&info)).ok()?;
     // SAFETY: le nom de la DLL et celui de la fonction sont terminés par un zéro ; le pointeur rendu est vérifié non
     // nul avant d'être converti à la signature de tbs.h (UINT32, PVOID → TBS_RESULT) ; la structure est à nous, de la
-    // taille annoncée, vivante pendant l'appel ; le module n'est libéré qu'une fois, après le dernier appel.
+    // taille annoncée, vivante pendant l'appel ; le module est libéré une fois, par son propriétaire, après le dernier
+    // appel.
     unsafe {
-        let module = LoadLibraryExW(nom.as_ptr(), std::ptr::null_mut(), CHERCHER_DANS_SYSTEM32);
-        if module.is_null() {
-            return None;
-        }
-        let fonction = GetProcAddress(module, c"Tbsi_GetDeviceInfo".as_ptr().cast());
+        let module = crate::machine::windows::poignees::Bibliotheque::de(LoadLibraryExW(
+            nom.as_ptr(),
+            std::ptr::null_mut(),
+            CHERCHER_DANS_SYSTEM32,
+        ))?;
+        let fonction = GetProcAddress(module.brute(), c"Tbsi_GetDeviceInfo".as_ptr().cast());
         let resultat = if fonction.is_null() {
             None
         } else {
             let lire = std::mem::transmute::<*mut c_void, LireInfo>(fonction);
             tpm_de_tbs(lire(taille, (&raw mut info).cast()))
         };
-        FreeLibrary(module);
+        drop(module);
         resultat
     }
 }
