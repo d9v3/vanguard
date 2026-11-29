@@ -19,8 +19,9 @@
 // WTSQuerySessionInformationW, ReadConsoleW.
 #![allow(unsafe_code)]
 
-use super::comptes::{self, NetApiBufferFree, NetUserGetInfo, NetUserSetInfo, large, sid_texte};
+use super::comptes::{self, NetUserGetInfo, NetUserSetInfo, large, sid_texte};
 use super::corrections::{Resultat, avant_notable};
+use super::poignees::TamponNet;
 use crate::machine::gestes::{self, EtatCompte, RefusCompte, RefusGenreCompte, RefusSessionMdp};
 use crate::ui::{tr, trf, trp};
 
@@ -307,14 +308,13 @@ fn compte_microsoft(nom: &[u16]) -> Option<bool> {
     // tant qu'il vit puis rendu une seule fois.
     unsafe {
         let code = NetUserGetInfo(std::ptr::null(), nom.as_ptr(), 24, &raw mut info);
-        if code != 0 || info.is_null() {
-            if !info.is_null() {
-                NetApiBufferFree(info);
-            }
+        let tenu = TamponNet::de(info.cast());
+        if code != 0 || tenu.is_none() {
+            drop(tenu);
             return None;
         }
         let u = info.cast::<Utilisateur24>().read_unaligned();
-        NetApiBufferFree(info);
+        drop(tenu);
         Some(u.identite_en_ligne != 0)
     }
 }
@@ -618,14 +618,13 @@ fn drapeaux(nom: &[u16], rid: u32) -> Option<u32> {
     // tant qu'il vit puis rendu une seule fois.
     unsafe {
         let code = NetUserGetInfo(std::ptr::null(), nom.as_ptr(), 20, &raw mut info);
-        if code != 0 || info.is_null() {
-            if !info.is_null() {
-                NetApiBufferFree(info);
-            }
+        let tenu = TamponNet::de(info.cast());
+        if code != 0 || tenu.is_none() {
+            drop(tenu);
             return None;
         }
         let u = info.cast::<Utilisateur20>().read_unaligned();
-        NetApiBufferFree(info);
+        drop(tenu);
         (u.rid == rid).then_some(u.drapeaux)
     }
 }

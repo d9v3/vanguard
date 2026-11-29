@@ -13,9 +13,9 @@
 
 use std::ffi::c_void;
 
-use super::comptes::NetApiBufferFree;
 use super::corrections::{Resultat, avant_notable};
 use super::partages::{NetShareGetInfo, NetShareSetInfo, Partage502, SPECIAL};
+use super::poignees::TamponNet;
 use super::securite;
 use crate::machine::gestes::AccesPartage;
 use crate::modele::Echec;
@@ -39,10 +39,9 @@ fn descripteur(nom: &[u16]) -> Result<Vec<u8>, Echec> {
     // n'a été alloué ou le tampon est rendu quand même s'il ne l'est pas.
     unsafe {
         let code = NetShareGetInfo(std::ptr::null(), nom.as_ptr(), 502, &raw mut tampon);
-        if code != 0 || tampon.is_null() {
-            if !tampon.is_null() {
-                NetApiBufferFree(tampon);
-            }
+        let tenu = TamponNet::de(tampon.cast());
+        if code != 0 || tenu.is_none() {
+            drop(tenu);
             return Err(Echec::echoue(
                 "partages/retirer",
                 trf!(
@@ -79,7 +78,7 @@ fn descripteur(nom: &[u16]) -> Result<Vec<u8>, Echec> {
                 )
             })
         };
-        NetApiBufferFree(tampon);
+        drop(tenu);
         lu
     }
 }

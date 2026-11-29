@@ -19,6 +19,16 @@ use windows::Win32::System::EventLog::{DeregisterEventSource, EVT_HANDLE};
 use windows::Win32::System::Services::SC_HANDLE;
 use windows::core::Owned;
 
+// Les fonctions de libération que le crate `windows` ne donne pas avec les modules déjà choisis : les prendre de
+// lui demanderait un module de plus pour chacune (NetManagement ici, des dizaines de milliers de lignes de
+// déclarations pour une fonction ; voir le rapport du lot FFI). Leurs formes sont celles des en-têtes du SDK, citées
+// sur chacune.
+#[link(name = "netapi32")]
+unsafe extern "system" {
+    /// lmapibuf.h : NET_API_STATUS NetApiBufferFree(LPVOID Buffer).
+    fn NetApiBufferFree(tampon: *mut c_void) -> u32;
+}
+
 /// Une poignée du noyau (processus, fil, fichier, tube, instantané…), fermée par CloseHandle.
 pub(crate) struct Poignee(Owned<HANDLE>);
 
@@ -91,6 +101,43 @@ impl Evt {
     }
 }
 
+/// Un propriétaire à `Drop` propre, pour une sorte que le crate `windows` ne sait pas rendre avec nos modules : la
+/// valeur brute, jamais nulle, et la fonction qui la rend.
+macro_rules! proprietaire {
+    ($(#[$doc:meta])* $nom:ident, $brute:ty, |$v:ident| $rendre:expr) => {
+        $(#[$doc])*
+        pub(crate) struct $nom($brute);
+
+        impl $nom {
+            /// # Safety
+            /// `brute` vient de la fonction qui la donne à rendre ainsi, et rien d'autre ne la rendra.
+            pub(crate) unsafe fn de(brute: $brute) -> Option<Self> {
+                (!brute.is_null()).then_some(Self(brute))
+            }
+
+            pub(crate) fn brute(&self) -> $brute {
+                self.0
+            }
+        }
+
+        impl Drop for $nom {
+            fn drop(&mut self) {
+                let $v = self.0;
+                // SAFETY: non nulle (vérifié à la création), à nous (promesse du constructeur), rendue ici seulement,
+                // une fois.
+                unsafe { $rendre };
+            }
+        }
+    };
+}
+
+proprietaire!(
+    /// Un tampon alloué par netapi32 (NetUserEnum, NetUserGetInfo, NetShareEnum…), rendu par NetApiBufferFree.
+    TamponNet,
+    *mut c_void,
+    |p| NetApiBufferFree(p)
+);
+
 /// Une source du journal d'événements de RegisterEventSourceW, rendue par DeregisterEventSource (pas par
 /// CloseHandle : ce n'est pas une poignée du noyau, d'où ce type à part de `Poignee`).
 pub(crate) struct SourceJournal(HANDLE);
@@ -136,6 +183,7 @@ mod tests {
         assert_eq!(size_of::<Locale>(), size_of::<*mut c_void>());
         assert_eq!(size_of::<Service>(), size_of::<*mut c_void>());
         assert_eq!(size_of::<Evt>(), size_of::<isize>());
+        assert_eq!(size_of::<TamponNet>(), size_of::<*mut c_void>());
     }
 
     /// Nulle ou INVALID_HANDLE_VALUE : pas de propriétaire, donc rien à rendre.
@@ -146,6 +194,7 @@ mod tests {
             assert!(Poignee::de(std::ptr::null_mut()).is_none());
             assert!(Poignee::de(std::ptr::without_provenance_mut(usize::MAX)).is_none());
             assert!(Locale::de(std::ptr::null_mut()).is_none());
+            assert!(TamponNet::de(std::ptr::null_mut()).is_none());
             assert!(Service::de(SC_HANDLE::default()).is_none());
             assert!(Evt::de(EVT_HANDLE::default()).is_none());
         }

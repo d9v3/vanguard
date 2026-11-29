@@ -184,7 +184,6 @@ struct Modales3 {
 #[link(name = "netapi32")]
 unsafe extern "system" {
     fn NetUserModalsGet(serveur: *const u16, niveau: u32, tampon: *mut *mut u8) -> u32;
-    pub(super) fn NetApiBufferFree(tampon: *mut std::ffi::c_void) -> u32;
     fn NetUserEnum(
         serveur: *const u16,
         niveau: u32,
@@ -224,7 +223,7 @@ unsafe extern "system" {
 
 // ConvertSidToStringSidW est déclaré une seule fois, dans `processus` : deux déclarations du même import, un futur
 // changement de signature n'en corrigerait qu'une. La mémoire qu'il alloue est rendue par son propriétaire (`Locale`).
-use super::poignees::Locale;
+use super::poignees::{Locale, TamponNet};
 use super::processus::ConvertSidToStringSidW;
 
 #[link(name = "advapi32")]
@@ -355,16 +354,15 @@ pub(super) fn comptes_natifs() -> Option<Vec<Compte>> {
             &raw mut total,
             &raw mut reprise,
         );
-        if code != 0 || tampon.is_null() {
-            if !tampon.is_null() {
-                NetApiBufferFree(tampon.cast());
-            }
+        let tenu = TamponNet::de(tampon.cast());
+        if code != 0 || tenu.is_none() {
+            drop(tenu);
             return None;
         }
         let noms = (0..lus as usize)
             .map(|i| texte_large(tampon.cast::<*const u16>().add(i).read_unaligned(), 256))
             .collect();
-        NetApiBufferFree(tampon.cast());
+        drop(tenu);
         noms
     };
     let mut comptes = Vec::new();
@@ -377,10 +375,9 @@ pub(super) fn comptes_natifs() -> Option<Vec<Compte>> {
             let code = NetUserGetInfo(std::ptr::null(), nom_large.as_ptr(), 4, &raw mut info);
             // Windows ne remplit normalement pas le tampon quand il refuse ; s'il l'a fait, il est rendu quand même,
             // comme pour les deux autres appels.
-            if code != 0 || info.is_null() {
-                if !info.is_null() {
-                    NetApiBufferFree(info.cast());
-                }
+            let tenu = TamponNet::de(info.cast());
+            if code != 0 || tenu.is_none() {
+                drop(tenu);
                 if code == COMPTE_DISPARU {
                     continue;
                 }
@@ -398,7 +395,7 @@ pub(super) fn comptes_natifs() -> Option<Vec<Compte>> {
                 age_mot_de_passe: (u.mot_de_passe_expire == 0).then_some(u.age_mot_de_passe),
                 description: texte_large(u.commentaire, 1024),
             });
-            NetApiBufferFree(info.cast());
+            drop(tenu);
             compte
         };
         // Un compte sans SID lisible manquerait au bilan sans que rien ne le dise : toute la lecture passe alors à
@@ -453,16 +450,15 @@ fn administrateurs_natifs() -> Option<Vec<String>> {
             &raw mut total,
             &raw mut reprise,
         );
-        if code != 0 || tampon.is_null() {
-            if !tampon.is_null() {
-                NetApiBufferFree(tampon.cast());
-            }
+        let tenu = TamponNet::de(tampon.cast());
+        if code != 0 || tenu.is_none() {
+            drop(tenu);
             return None;
         }
         let membres = (0..lus as usize)
             .map(|i| texte_large(tampon.cast::<*const u16>().add(i).read_unaligned(), 512))
             .collect();
-        NetApiBufferFree(tampon.cast());
+        drop(tenu);
         Some(membres)
     }
 }
@@ -492,16 +488,15 @@ pub(super) fn administrateurs_sid() -> Option<Vec<String>> {
             &raw mut total,
             &raw mut reprise,
         );
-        if code != 0 || tampon.is_null() {
-            if !tampon.is_null() {
-                NetApiBufferFree(tampon.cast());
-            }
+        let tenu = TamponNet::de(tampon.cast());
+        if code != 0 || tenu.is_none() {
+            drop(tenu);
             return None;
         }
         let membres: Option<Vec<String>> = (0..lus as usize)
             .map(|i| sid_texte(tampon.cast::<Membre0>().add(i).read_unaligned().sid))
             .collect();
-        NetApiBufferFree(tampon.cast());
+        drop(tenu);
         membres
     }
 }
@@ -618,10 +613,9 @@ pub(crate) fn administrateurs_des_traces(separateur: char) -> Option<Vec<String>
             &raw mut total,
             &raw mut reprise,
         );
-        if code != 0 || tampon.is_null() {
-            if !tampon.is_null() {
-                NetApiBufferFree(tampon.cast());
-            }
+        let tenu = TamponNet::de(tampon.cast());
+        if code != 0 || tenu.is_none() {
+            drop(tenu);
             return None;
         }
         let membres = (0..lus as usize)
@@ -636,7 +630,7 @@ pub(crate) fn administrateurs_des_traces(separateur: char) -> Option<Vec<String>
                 .join(&separateur.to_string())
             })
             .collect();
-        NetApiBufferFree(tampon.cast());
+        drop(tenu);
         Some(membres)
     }
 }
@@ -738,13 +732,14 @@ fn modales<T: NiveauModales>() -> Option<T> {
     let mut tampon: *mut u8 = std::ptr::null_mut();
     // SAFETY: NetUserModalsGet (serveur nul : cet ordinateur) écrit dans `tampon` un bloc alloué par Windows au format
     // du niveau `T::NIVEAU`, que `T` reproduit (contrat de `unsafe trait NiveauModales`) ; il est copié tant qu'il vit,
-    // puis rendu une seule fois par NetApiBufferFree. Code non nul : rien n'a été alloué.
+    // puis rendu une seule fois par NetApiBufferFree (son propriétaire). Code non nul : rien n'a été alloué.
     unsafe {
-        if NetUserModalsGet(std::ptr::null(), T::NIVEAU, &raw mut tampon) != 0 || tampon.is_null() {
+        if NetUserModalsGet(std::ptr::null(), T::NIVEAU, &raw mut tampon) != 0 {
             return None;
         }
-        let valeur = std::ptr::read_unaligned(tampon.cast::<T>());
-        NetApiBufferFree(tampon.cast());
+        let tenu = TamponNet::de(tampon.cast())?;
+        let valeur = std::ptr::read_unaligned(tenu.brute().cast::<T>());
+        drop(tenu);
         Some(valeur)
     }
 }

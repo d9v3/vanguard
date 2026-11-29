@@ -8,6 +8,7 @@
 
 use std::ffi::c_void;
 
+use super::poignees::TamponNet;
 use super::securite::sid_en_texte;
 
 /// SHARE_INFO_502 de lmshare.h ; lu aussi par `partages_ecriture`.
@@ -64,7 +65,6 @@ unsafe extern "system" {
         total: *mut u32,
         reprise: *mut u32,
     ) -> u32;
-    fn NetApiBufferFree(tampon: *mut c_void) -> u32;
     /// Un seul partage (niveau 502) : `partages_ecriture` le relit avant et après le geste.
     pub(super) fn NetShareGetInfo(serveur: *const u16, nom: *const u16, niveau: u32, tampon: *mut *mut c_void) -> u32;
     /// Niveau 1501 : le seul descripteur de sécurité du partage.
@@ -135,6 +135,7 @@ fn acces() -> Option<Vec<String>> {
         ) == 0
             && !tampon.is_null()
         {
+            let tenu = TamponNet::de(tampon);
             // u32 → usize n'échoue pas sous Windows (usize de 64 bits) : `unwrap_or(0)` n'y est jamais pris.
             let liste = std::slice::from_raw_parts(tampon.cast::<Partage502>(), usize::try_from(lus).unwrap_or(0));
             for p in liste.iter().filter(|p| p.sorte & SPECIAL == 0) {
@@ -144,7 +145,7 @@ fn acces() -> Option<Vec<String>> {
                     None => lignes.push(format!("ACC|{nom}|{chemin}|?|?|?|?")),
                 }
             }
-            NetApiBufferFree(tampon);
+            drop(tenu);
         // Un code d'erreur (ERROR_MORE_DATA…) peut venir avec un tampon alloué : rendu avant le second essai.
         } else if rendre(&mut tampon)
             && NetShareEnum(
@@ -158,11 +159,12 @@ fn acces() -> Option<Vec<String>> {
             ) == 0
             && !tampon.is_null()
         {
+            let tenu = TamponNet::de(tampon);
             let liste = std::slice::from_raw_parts(tampon.cast::<Partage1>(), usize::try_from(lus).unwrap_or(0));
             for p in liste.iter().filter(|p| p.sorte & SPECIAL == 0) {
                 lignes.push(format!("ACC|{}||?|?|?|?", texte(p.nom)));
             }
-            NetApiBufferFree(tampon);
+            drop(tenu);
         } else {
             rendre(&mut tampon);
             return None;
@@ -291,11 +293,10 @@ const ERROR_MORE_DATA: u32 = 234;
 /// # Safety
 /// `tampon` est nul, ou un tampon alloué par une fonction Net* et pas encore rendu.
 unsafe fn rendre(tampon: &mut *mut c_void) -> bool {
-    if !tampon.is_null() {
-        // SAFETY: tampon alloué par Windows, rendu une seule fois (remis à nul aussitôt).
-        unsafe { NetApiBufferFree(*tampon) };
-        *tampon = std::ptr::null_mut();
-    }
+    // SAFETY: tampon nul (rien à rendre) ou alloué par Windows, rendu une seule fois par son propriétaire (remis à
+    // nul aussitôt).
+    drop(unsafe { TamponNet::de(*tampon) });
+    *tampon = std::ptr::null_mut();
     true
 }
 
@@ -318,9 +319,7 @@ fn invite() -> Option<String> {
             &raw mut total,
             &raw mut reprise,
         );
-        if tampon.is_null() {
-            return None;
-        }
+        let tenu = TamponNet::de(tampon)?;
         // ERROR_MORE_DATA : un premier lot est lu (beaucoup de comptes). L'Invité y est presque toujours ; absent de
         // ce lot, il n'est pas pour autant absent de l'ordinateur : non lu.
         let etat = if code == 0 || code == ERROR_MORE_DATA {
@@ -333,7 +332,7 @@ fn invite() -> Option<String> {
             None
         };
         // Rendu dans tous les cas où Windows l'a alloué, code d'erreur compris.
-        NetApiBufferFree(tampon);
+        drop(tenu);
         etat.map(|e| format!("INV|{e}"))
     }
 }
