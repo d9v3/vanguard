@@ -42,6 +42,31 @@ example, finds it, to rebuild it if needed.
   start twice at once; set by an older version, they are judged out of date and set again on their own at the first
   pass, noted in the log.
 
+## 0.103 (in preparation)
+
+- **The kernel against exploited flaws (Linux).** The checkup compares the running kernel, read from
+  /proc/sys/kernel/osrelease without launching any program, with nine flaws from CISA's KEV catalog that give
+  administrator rights to a program of the account, including Copy Fail (CVE-2026-31431) and Fragnesia
+  (CVE-2026-46300), with the fixed versions of each stable branch taken from the NVD. Only a kernel that follows Linux's
+  own numbers (Arch, Fedora, a hand-built kernel) is judged by its number; on Debian, Ubuntu or Red Hat, which backport
+  their fixes without changing the number, the finding stays "not verified" and says why, never wrongly "vulnerable"
+  nor "safe". When the flaw goes through a module that nothing loads or uses, Vanguard offers to block it until the
+  fixed kernel is installed, with your consent: a new file /etc/modprobe.d/vanguard-<module>.conf, put in place by a
+  defense step that Vanguard's administrator side judges again by itself (module neither loaded nor built in, no
+  existing file replaced), noted beforehand, and removed exactly by Undo.
+- **Software that grants administrator rights (Linux).** Installed udisks2, flatpak and OpenSSH are compared with their
+  known flaws, cross-checked on each project's own source; on Debian and its derivatives, a version older than the fix
+  stays "not verified", because a backported fix does not change the version. sudo is not judged by its version: its
+  2026 flaws affect its latest published version and are fixed only by the distributions; neither is polkit, since no
+  flaw of its version could be cross-checked. Its rules, however, are read: a polkit rule (its rules.d folders, from
+  /etc to /usr/share) that answers yes without looking at the requested action, nor at the group or account, is
+  reported; a file that cannot be read, or is too malformed to follow, stays not verified.
+- **The 2023 Secure Boot certificates (Linux).** Vanguard reads, without changing anything, the firmware's db and dbx
+  databases: Microsoft's 2011 certificates expire in 2026, and a computer whose db does not yet have "Microsoft UEFI CA
+  2023" or "Windows UEFI CA 2023" will no longer receive some boot fixes. The checkup says so (medium for Linux's boot
+  programs, information for Windows) and offers the firmware update through fwupdmgr; without UEFI or without Secure
+  Boot, it says so too, and a database that cannot be read or is damaged stays not verified.
+
 ## November 28, 2026: versions 0.101.0 and 0.102.0
 
 - **Vanguard offers the post-quantum key exchange on every HTTPS connection.** Every HTTPS connection Vanguard makes

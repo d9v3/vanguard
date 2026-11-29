@@ -244,7 +244,7 @@ Citing a technique does not mean seeing all of it: a rule may see only some of t
 | ↳ T1547.010 | Port Monitors | `WIN-PRS-009` |
 | ↳ T1547.013 | XDG Autostart Entries | `LNX-PRS-002` |
 | | *8 of 14 sub-techniques cited* | |
-| T1548 | Abuse Elevation Control Mechanism | — |
+| T1548 | Abuse Elevation Control Mechanism | `LNX-PRV-005` |
 | ↳ T1548.001 | Setuid and Setgid | `LNX-PRS-001` |
 | ↳ T1548.003 | Sudo and Sudo Caching | `LNX-PRV-003` |
 | | *2 of 6 sub-techniques cited* | |
@@ -569,7 +569,7 @@ The ATT&CK mitigations that the hardening rules apply or check.
 |---|---|---|
 | M1013 | Application Developer Guidance | — |
 | M1015 | Active Directory Configuration | — |
-| M1016 | Vulnerability Scanning | `LNX-MAJ-003` |
+| M1016 | Vulnerability Scanning | `LNX-MAJ-003`, `LNX-MAJ-007`, `LNX-NOY-008` |
 | M1017 | User Training | — |
 | M1018 | User Account Management | `COM-CPT-002` |
 | M1019 | Threat Intelligence Program | — |
@@ -578,7 +578,7 @@ The ATT&CK mitigations that the hardening rules apply or check.
 | M1022 | Restrict File and Directory Permissions | `LNX-PRV-001`, `LNX-PRV-004`, `LNX-SSH-003`, `WIN-SSH-002` |
 | M1024 | Restrict Registry Permissions | — |
 | M1025 | Privileged Process Integrity | `WIN-DUR-001` |
-| M1026 | Privileged Account Management | `LNX-PRV-002`, `LNX-PRV-003`, `WIN-CPT-001` |
+| M1026 | Privileged Account Management | `LNX-PRV-002`, `LNX-PRV-003`, `LNX-PRV-005`, `WIN-CPT-001` |
 | M1027 | Password Policies | `COM-APP-004`, `COM-MDP-001`, `LNX-CPT-002`, `LNX-SSH-003`, `WIN-CPT-002`, `WIN-SSH-002` |
 | M1028 | Operating System Configuration | `LNX-NOY-002`, `LNX-NOY-003`, `LNX-NOY-005`, `LNX-NOY-007`, `LNX-RES-003`, `WIN-DUR-002` |
 | M1029 | Remote Data Storage | — |
@@ -598,12 +598,12 @@ The ATT&CK mitigations that the hardening rules apply or check.
 | M1043 | Credential Access Protection | `WIN-DUR-001` |
 | M1044 | Restrict Library Loading | — |
 | M1045 | Code Signing | `LNX-NOY-001` |
-| M1046 | Boot Integrity | `LNX-DEM-001`, `LNX-PLT-001`, `WIN-DEM-001` |
+| M1046 | Boot Integrity | `LNX-DEM-001`, `LNX-DEM-002`, `LNX-PLT-001`, `WIN-DEM-001` |
 | M1047 | Audit | `COM-FIC-001`, `LNX-JRN-001`, `WIN-JRN-001`, `WIN-JRN-002` |
 | M1048 | Application Isolation and Sandboxing | `LNX-NOY-004` |
 | M1049 | Antivirus/Antimalware | `WIN-ANV-001` |
 | M1050 | Exploit Protection | `LNX-NOY-003`, `WIN-DUR-001` |
-| M1051 | Update Software | `COM-APP-004`, `COM-MAJ-001`, `LNX-MAJ-001`, `LNX-MAJ-002`, `LNX-MAJ-003`, `LNX-MAJ-004`, `LNX-MAJ-005`, `WIN-MAJ-001`, `WIN-MAJ-002`, `WIN-MAJ-003` |
+| M1051 | Update Software | `COM-APP-004`, `COM-MAJ-001`, `LNX-MAJ-001`, `LNX-MAJ-002`, `LNX-MAJ-003`, `LNX-MAJ-004`, `LNX-MAJ-005`, `LNX-MAJ-007`, `LNX-NOY-008`, `WIN-MAJ-001`, `WIN-MAJ-002`, `WIN-MAJ-003` |
 | M1052 | User Account Control | `WIN-PRV-001` |
 | M1053 | Data Backup | `COM-SAV-001`, `LNX-SAV-001` |
 | M1054 | Software Configuration | `COM-AGT-002`, `COM-NAV-002`, `COM-WIF-004`, `LNX-SSH-001`, `LNX-SSH-004`, `LNX-SSH-005`, `LNX-SSH-006` |
@@ -614,7 +614,7 @@ The ATT&CK mitigations that the hardening rules apply or check.
 
 ## Rules without an ATT&CK identifier
 
-41 rules out of 175 cite neither a technique nor a mitigation yet (this is not required: a check of the computer's state does not always have a technique). The rules by family:
+41 rules out of 179 cite neither a technique nor a mitigation yet (this is not required: a check of the computer's state does not always have a technique). The rules by family:
 
 - **common and network audit** (31): COM-APP-003, COM-APP-005, COM-ARP-003, COM-CLE-001, COM-CLE-003, COM-DNS-001, COM-DNS-002, COM-DNS-003, COM-DNS-005, COM-ESP-001, COM-ETA-001, COM-EXP-002, COM-HEU-001, COM-HIS-001, COM-LOG-001, COM-MAT-001, COM-NAV-003, COM-NAV-004, COM-PQC-001, COM-PQC-002, COM-PQC-003, COM-PQC-004, COM-PUB-001, COM-SUR-001, COM-SUR-002, COM-SUR-003, COM-TLS-002, COM-TLS-004, COM-TLS-005, COM-WIF-001, COM-WIF-005
 - **Linux** (7): LNX-MAJ-006, LNX-MAT-001, LNX-SES-001, LNX-SES-002, LNX-SRV-001, LNX-SUR-001, LNX-WIF-001

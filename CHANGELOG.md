@@ -46,6 +46,32 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   se lancent pas deux fois en même temps ; posées par une version d'avant, elles sont jugées pas à jour et reposées
   seules à la première passe, noté au journal.
 
+## 0.103 (en préparation)
+
+- **Le noyau face aux failles exploitées (Linux).** Le bilan compare le noyau qui tourne, lu dans
+  /proc/sys/kernel/osrelease sans lancer de programme, à neuf failles du catalogue KEV de la CISA qui donnent les droits
+  d'administrateur à un programme du compte, dont Copy Fail (CVE-2026-31431) et Fragnesia (CVE-2026-46300), avec les
+  versions corrigées de chaque branche stable relevées à la NVD. Seul un noyau qui suit les numéros de Linux (Arch,
+  Fedora, un noyau compilé à la main) se juge par son numéro ; sous Debian, Ubuntu ou Red Hat, qui reportent leurs
+  correctifs sans changer le numéro, le constat reste « non vérifié » et dit pourquoi, jamais « vulnérable » ni « sain »
+  à tort. Quand la faille passe par un module que rien ne charge ni n'emploie, Vanguard propose de le bloquer en
+  attendant le noyau corrigé, après votre accord : un fichier neuf /etc/modprobe.d/vanguard-<module>.conf, posé par un
+  geste de défense que la partie administrateur de Vanguard rejuge elle-même (module ni chargé ni intégré, aucun
+  fichier existant remplacé), noté avant, et retiré exactement par Défaire.
+- **Les logiciels qui donnent les droits d'administrateur (Linux).** udisks2, flatpak et OpenSSH installés sont
+  comparés à leurs failles connues, recoupées sur la source de chaque projet ; sous Debian et ses dérivées, une version
+  plus ancienne que la correction reste « non vérifiée », parce qu'un correctif reporté ne change pas la version. sudo
+  n'est pas jugé par sa version : ses failles de 2026 touchent sa dernière version publiée et ne se corrigent que par
+  les distributions ; polkit non plus, aucune faille de sa version n'ayant été recoupée. Ses règles, elles, sont lues :
+  une règle de polkit (ses dossiers rules.d, de /etc à /usr/share) qui répond oui sans regarder l'action demandée, ni
+  le groupe ou le compte, est signalée ; un fichier illisible ou trop mal formé pour être suivi reste non vérifié.
+- **Les certificats Secure Boot de 2023 (Linux).** Vanguard lit, sans rien y changer, les bases db et dbx du
+  micrologiciel : les certificats de Microsoft de 2011 expirent en 2026, et un ordinateur dont la db n'a pas encore
+  « Microsoft UEFI CA 2023 » ou « Windows UEFI CA 2023 » ne pourra plus recevoir certains correctifs de démarrage. Le
+  bilan le dit (moyen pour les programmes de démarrage de Linux, information pour Windows) et propose la mise à jour
+  du micrologiciel par fwupdmgr ; sans UEFI ou sans Secure Boot, il le dit aussi, et une base illisible ou abîmée reste
+  non vérifiée.
+
 ## 28 novembre 2026 : versions 0.101.0 et 0.102.0
 
 - **Vanguard offre l'échange de clés post-quantique à chaque connexion HTTPS.** Chaque connexion HTTPS de Vanguard
