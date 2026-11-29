@@ -149,6 +149,8 @@ fn numero_du_disque(lettre: char) -> Option<u32> {
         disque: u32,
         partition: u32,
     }
+    // FFI-TCONS : disposition de STORAGE_DEVICE_NUMBER en 64 bits (mingw-w64).
+    const _: () = assert!(std::mem::size_of::<Numero>() == 12 && std::mem::align_of::<Numero>() == 4);
     let nom = large(&format!(r"\\.\{lettre}:"));
     let mut n = Numero::default();
     let mut rendus = 0u32;

@@ -54,6 +54,8 @@ struct PageEx {
     adresse: *mut c_void,
     attributs: usize,
 }
+// FFI-TCONS : disposition de PSAPI_WORKING_SET_EX_INFORMATION en 64 bits (mingw-w64).
+const _: () = assert!(std::mem::size_of::<PageEx>() == 16 && std::mem::align_of::<PageEx>() == 8);
 
 /// BY_HANDLE_FILE_INFORMATION (fileapi.h) : treize ULONG, les dates (FILETIME) en deux moitiés.
 /// Partagée avec `demarrage_ecriture` (même déclaration de GetFileInformationByHandle).
@@ -70,6 +72,9 @@ pub(super) struct InformationFichier {
     index_haut: u32,
     index_bas: u32,
 }
+// FFI-TCONS : disposition de BY_HANDLE_FILE_INFORMATION en 64 bits (mingw-w64).
+const _: () =
+    assert!(std::mem::size_of::<InformationFichier>() == 52 && std::mem::align_of::<InformationFichier>() == 4);
 
 const MEM_IMAGE: u32 = 0x100_0000;
 const PAGE: usize = 4096;

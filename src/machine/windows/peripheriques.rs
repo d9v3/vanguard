@@ -17,6 +17,8 @@ pub(crate) struct Guid {
     pub data3: u16,
     pub data4: [u8; 8],
 }
+// FFI-TCONS : disposition de GUID en 64 bits (mingw-w64).
+const _: () = assert!(std::mem::size_of::<Guid>() == 16 && std::mem::align_of::<Guid>() == 4);
 
 /// Cartes graphiques : {4d36e968-e325-11ce-bfc1-08002be10318}.
 pub(crate) const AFFICHAGE: Guid = Guid {
@@ -39,6 +41,8 @@ struct InfoAppareil {
     instance: u32,
     reserve: usize,
 }
+// FFI-TCONS : disposition de SP_DEVINFO_DATA en 64 bits (mingw-w64).
+const _: () = assert!(std::mem::size_of::<InfoAppareil>() == 32 && std::mem::align_of::<InfoAppareil>() == 8);
 
 #[link(name = "setupapi")]
 unsafe extern "system" {

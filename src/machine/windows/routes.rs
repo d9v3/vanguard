@@ -171,6 +171,8 @@ mod natif {
     /// MIB_IPINTERFACE_ROW : 168 octets, alignés comme son NET_LUID (8).
     #[repr(C, align(8))]
     struct LigneInterface([u8; 168]);
+    // FFI-TCONS : disposition de MIB_IPINTERFACE_ROW en 64 bits (mingw-w64).
+    const _: () = assert!(std::mem::size_of::<LigneInterface>() == 168 && std::mem::align_of::<LigneInterface>() == 8);
 
     /// La métrique d'une interface IPv4 (MIB_IPINTERFACE_ROW.Metric, à l'octet 148).
     fn metrique_interface(luid: u64, index: u32) -> Option<u32> {

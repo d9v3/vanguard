@@ -468,6 +468,8 @@ fn administrateurs_natifs() -> Option<Vec<String>> {
 struct Membre0 {
     sid: *mut std::ffi::c_void,
 }
+// FFI-TCONS : disposition de LOCALGROUP_MEMBERS_INFO_0 en 64 bits (mingw-w64).
+const _: () = assert!(std::mem::size_of::<Membre0>() == 8 && std::mem::align_of::<Membre0>() == 8);
 
 /// Les SID des membres du groupe des administrateurs (comptes, groupes, comptes de domaine), lus par
 /// NetLocalGroupGetMembers niveau 0 ; `None` si le groupe ne se lit pas ou qu'un SID ne se convertit pas.

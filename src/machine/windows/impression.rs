@@ -43,6 +43,8 @@ struct Info2 {
     travaux: u32,
     pages_par_minute: u32,
 }
+// FFI-TCONS : disposition de PRINTER_INFO_2W en 64 bits (mingw-w64).
+const _: () = assert!(std::mem::size_of::<Info2>() == 136 && std::mem::align_of::<Info2>() == 8);
 
 #[link(name = "winspool")]
 unsafe extern "system" {

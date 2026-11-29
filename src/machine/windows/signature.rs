@@ -100,6 +100,8 @@ struct InfoFichier {
     fichier: *mut c_void,
     sujet_connu: *const GUID,
 }
+// FFI-TCONS : disposition de WINTRUST_FILE_INFO en 64 bits (mingw-w64).
+const _: () = assert!(std::mem::size_of::<InfoFichier>() == 32 && std::mem::align_of::<InfoFichier>() == 8);
 
 /// WINTRUST_DATA (wintrust.h), sans les champs ajoutés après Windows 8 (la taille annoncée le dit).
 #[repr(C)]
@@ -118,6 +120,12 @@ struct Confiance {
     contexte: u32,
     reglages: *mut c_void,
 }
+// FFI-TCONS : disposition de WINTRUST_DATA en 64 bits (mingw-w64).
+const _: () = assert!(
+    std::mem::size_of::<Confiance>() == 88
+        && std::mem::align_of::<Confiance>() == 8
+        && std::mem::offset_of!(Confiance, reglages) == 80
+);
 
 /// CRYPT_PROVIDER_SGNR, jusqu'à la chaîne construite par la vérification (pChainContext).
 #[repr(C)]
@@ -133,6 +141,12 @@ struct Signataire {
     contre: *const c_void,
     contexte_chaine: *const c_void,
 }
+// FFI-TCONS : disposition de CRYPT_PROVIDER_SGNR en 64 bits (mingw-w64).
+const _: () = assert!(
+    std::mem::size_of::<Signataire>() == 64
+        && std::mem::align_of::<Signataire>() == 8
+        && std::mem::offset_of!(Signataire, contexte_chaine) == 56
+);
 
 /// CERT_CHAIN_POLICY_PARA.
 #[repr(C)]
@@ -141,6 +155,8 @@ struct ParaPolitique {
     drapeaux: u32,
     extra: *mut c_void,
 }
+// FFI-TCONS : disposition de CERT_CHAIN_POLICY_PARA en 64 bits (mingw-w64).
+const _: () = assert!(std::mem::size_of::<ParaPolitique>() == 16 && std::mem::align_of::<ParaPolitique>() == 8);
 
 /// CERT_CHAIN_POLICY_STATUS.
 #[repr(C)]
@@ -151,6 +167,8 @@ struct EtatPolitique {
     element: i32,
     extra: *mut c_void,
 }
+// FFI-TCONS : disposition de CERT_CHAIN_POLICY_STATUS en 64 bits (mingw-w64).
+const _: () = assert!(std::mem::size_of::<EtatPolitique>() == 24 && std::mem::align_of::<EtatPolitique>() == 8);
 
 /// CERT_ENHKEY_USAGE : les identifiants (OID) des usages, chaînes ASCII terminées par un zéro.
 #[repr(C)]
@@ -158,6 +176,8 @@ struct Usages {
     nombre: u32,
     identifiants: *const *const std::ffi::c_char,
 }
+// FFI-TCONS : disposition de CERT_ENHKEY_USAGE en 64 bits (mingw-w64).
+const _: () = assert!(std::mem::size_of::<Usages>() == 16 && std::mem::align_of::<Usages>() == 8);
 
 /// Le début de CRYPT_PROVIDER_CERT : le certificat (PCCERT_CONTEXT).
 #[repr(C)]
@@ -165,6 +185,8 @@ struct CertificatFournisseur {
     taille: u32,
     certificat: *const c_void,
 }
+// FFI-TCONS : disposition de CRYPT_PROVIDER_CERT (pCert) en 64 bits (mingw-w64).
+const _: () = assert!(std::mem::offset_of!(CertificatFournisseur, certificat) == 8);
 
 /// CATALOG_INFO.
 #[repr(C)]
@@ -172,6 +194,8 @@ struct InfoCatalogue {
     taille: u32,
     chemin: [u16; 260],
 }
+// FFI-TCONS : disposition de CATALOG_INFO en 64 bits (mingw-w64).
+const _: () = assert!(std::mem::size_of::<InfoCatalogue>() == 524 && std::mem::align_of::<InfoCatalogue>() == 4);
 
 fn large(texte: &std::ffi::OsStr) -> Vec<u16> {
     texte.encode_wide().chain(std::iter::once(0)).collect()

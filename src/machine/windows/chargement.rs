@@ -27,6 +27,11 @@ pub(crate) struct ConfigurationDeChargement {
     pointeurs: [u64; 8],
     drapeaux_de_garde: u32,
 }
+// FFI-TCONS : disposition de IMAGE_LOAD_CONFIG_DIRECTORY64 (DependentLoadFlags, GuardFlags) en 64 bits (mingw-w64).
+const _: () = assert!(
+    std::mem::offset_of!(ConfigurationDeChargement, drapeaux_des_dependances) == 78
+        && std::mem::offset_of!(ConfigurationDeChargement, drapeaux_de_garde) == 144
+);
 
 // La valeur vient du module commun, celui que le déploiement relit sous Linux : les deux ne peuvent pas diverger.
 use crate::pe::SYSTEM32_SEULEMENT;

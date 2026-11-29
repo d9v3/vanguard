@@ -125,6 +125,8 @@ struct Renommage {
     longueur: u32,
     nom: [u16; RENOMMAGE_MAX],
 }
+// FFI-TCONS : disposition de FILE_RENAME_INFO (FileName) en 64 bits (mingw-w64).
+const _: () = assert!(std::mem::offset_of!(Renommage, nom) == 20 && std::mem::align_of::<Renommage>() == 8);
 
 /// Renomme le fichier ouvert (avec le droit DELETE) vers `vers`, chemin complet, jamais par-dessus un fichier qui
 /// existe : le fichier déplacé est celui qui a été relu et jugé. Un autre disque refuse (`AUTRE_DISQUE`).

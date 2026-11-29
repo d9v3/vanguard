@@ -32,6 +32,11 @@ pub(crate) struct ConfigurationDeChargement {
     pointeurs: [u64; 8],
     drapeaux_de_garde: u32,
 }
+// FFI-TCONS : disposition de IMAGE_LOAD_CONFIG_DIRECTORY64 (DependentLoadFlags, GuardFlags) en 64 bits (mingw-w64).
+const _: () = assert!(
+    std::mem::offset_of!(ConfigurationDeChargement, drapeaux_des_dependances) == 78
+        && std::mem::offset_of!(ConfigurationDeChargement, drapeaux_de_garde) == 144
+);
 
 /// Taille annoncée : jusqu'à GuardFlags compris (sans le bourrage final de la structure Rust).
 const TAILLE: u32 = 148;

@@ -1689,6 +1689,8 @@ mod essais_windows {
             descripteur: *mut c_void,
             heritable: i32,
         }
+        // FFI-TCONS : disposition de SECURITY_ATTRIBUTES en 64 bits (mingw-w64).
+        const _: () = assert!(std::mem::size_of::<Securite>() == 24 && std::mem::align_of::<Securite>() == 8);
 
         fn large(s: &str) -> Vec<u16> {
             s.encode_utf16().chain(std::iter::once(0)).collect()

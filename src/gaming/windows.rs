@@ -147,6 +147,8 @@ fn batterie() -> bool {
         restant: u32,
         complet: u32,
     }
+    // FFI-TCONS : disposition de SYSTEM_POWER_STATUS en 64 bits (mingw-w64).
+    const _: () = assert!(std::mem::size_of::<Alimentation>() == 12 && std::mem::align_of::<Alimentation>() == 4);
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetSystemPowerStatus(etat: *mut Alimentation) -> i32;

@@ -25,6 +25,8 @@ pub(super) struct Partage502 {
     reserve: u32,
     pub(super) securite: *const c_void,
 }
+// FFI-TCONS : disposition de SHARE_INFO_502 en 64 bits (mingw-w64).
+const _: () = assert!(std::mem::size_of::<Partage502>() == 72 && std::mem::align_of::<Partage502>() == 8);
 
 /// SHARE_INFO_1 de lmshare.h : sans chemin ni droits, lisible sans être administrateur.
 #[repr(C)]
@@ -33,6 +35,8 @@ struct Partage1 {
     sorte: u32,
     remarque: *const u16,
 }
+// FFI-TCONS : disposition de SHARE_INFO_1 en 64 bits (mingw-w64).
+const _: () = assert!(std::mem::size_of::<Partage1>() == 24 && std::mem::align_of::<Partage1>() == 8);
 
 /// USER_INFO_20 de lmaccess.h : `rid` est le dernier nombre du SID du compte (501 : Invité).
 #[repr(C)]
@@ -43,6 +47,8 @@ struct Compte20 {
     drapeaux: u32,
     rid: u32,
 }
+// FFI-TCONS : disposition de USER_INFO_20 en 64 bits (mingw-w64).
+const _: () = assert!(std::mem::size_of::<Compte20>() == 32 && std::mem::align_of::<Compte20>() == 8);
 
 #[link(name = "netapi32")]
 unsafe extern "system" {

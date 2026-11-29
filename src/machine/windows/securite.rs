@@ -71,6 +71,8 @@ pub(super) struct Securite {
     pub(super) descripteur: *mut c_void,
     pub(super) heritable: i32,
 }
+// FFI-TCONS : disposition de SECURITY_ATTRIBUTES en 64 bits (mingw-w64).
+const _: () = assert!(std::mem::size_of::<Securite>() == 24 && std::mem::align_of::<Securite>() == 8);
 
 /// Les SID qui peuvent écrire dans un dossier de Vanguard administrateur : SYSTEM, les Administrateurs, le
 /// propriétaire créateur (les administrateurs, qui créent) et TrustedInstaller.

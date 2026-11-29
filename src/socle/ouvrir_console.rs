@@ -299,6 +299,9 @@ mod systeme {
         attributs: u32,
         etiquette: u32,
     }
+    // FFI-TCONS : disposition de FILE_ATTRIBUTE_TAG_INFO en 64 bits (mingw-w64).
+    const _: () =
+        assert!(std::mem::size_of::<AttributsEtiquette>() == 8 && std::mem::align_of::<AttributsEtiquette>() == 4);
 
     /// FileAttributeTagInfo, dans FILE_INFO_BY_HANDLE_CLASS.
     const ATTRIBUTS_ETIQUETTE: u32 = 9;
@@ -310,6 +313,8 @@ mod systeme {
         maximum: u16,
         tampon: *mut u16,
     }
+    // FFI-TCONS : disposition de UNICODE_STRING en 64 bits (mingw-w64).
+    const _: () = assert!(std::mem::size_of::<TexteNt>() == 16 && std::mem::align_of::<TexteNt>() == 8);
 
     /// OBJECT_ATTRIBUTES : le nom, relatif au dossier `racine` (une poignée ouverte).
     #[repr(C)]
@@ -321,6 +326,8 @@ mod systeme {
         descripteur: *mut c_void,
         qualite: *mut c_void,
     }
+    // FFI-TCONS : disposition de OBJECT_ATTRIBUTES en 64 bits (mingw-w64).
+    const _: () = assert!(std::mem::size_of::<AttributsObjet>() == 48 && std::mem::align_of::<AttributsObjet>() == 8);
 
     /// IO_STATUS_BLOCK.
     #[repr(C)]
@@ -328,6 +335,8 @@ mod systeme {
         etat: isize,
         information: usize,
     }
+    // FFI-TCONS : disposition de IO_STATUS_BLOCK en 64 bits (mingw-w64).
+    const _: () = assert!(std::mem::size_of::<EtatEs>() == 16 && std::mem::align_of::<EtatEs>() == 8);
 
     // FFI de kernel32 : les attributs et l'étiquette de point d'analyse d'une poignée ouverte.
     #[allow(unsafe_code)]

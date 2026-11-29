@@ -46,6 +46,9 @@ struct WlanRateSet {
     longueur: u32,
     debits: [u16; 126],
 }
+// FFI-TCONS : disposition de WLAN_RATE_SET en 64 bits (mingw-w64).
+#[cfg(any(windows, test))]
+const _: () = assert!(std::mem::size_of::<WlanRateSet>() == 256 && std::mem::align_of::<WlanRateSet>() == 4);
 
 /// WLAN_BSS_ENTRY : une borne, et où trouver ses éléments d'information (décalage depuis le début de l'entrée).
 #[cfg(any(windows, test))]

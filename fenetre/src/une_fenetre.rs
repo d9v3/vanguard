@@ -633,6 +633,8 @@ mod windows {
             descripteur: *mut c_void,
             heritable: i32,
         }
+        // FFI-TCONS : disposition de SECURITY_ATTRIBUTES en 64 bits (mingw-w64).
+        const _: () = assert!(std::mem::size_of::<Securite>() == 24 && std::mem::align_of::<Securite>() == 8);
 
         /// PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE.
         const OUVERTURE: u32 = 0x3 | 0x0008_0000;
