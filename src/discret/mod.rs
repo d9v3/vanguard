@@ -906,21 +906,28 @@ fn noter_bulle(titre: &str, corps: &str, raison: Raison) {
 pub(crate) fn constat() -> crate::machine::Constat {
     let (dossier, appelant) = crate::protection::temps_reel::dossier_local_appelant();
     #[cfg(unix)]
-    let (sous_droits, sans_appelant) = {
-        let root = crate::socle::euid() == 0;
+    let droits = {
         let appelant_connu = ["SUDO_UID", "PKEXEC_UID"]
             .iter()
             .filter_map(|v| std::env::var(v).ok())
             .any(|u| u.trim().parse::<u32>().is_ok_and(|u| u != 0));
-        (root && appelant_connu, root && !appelant_connu)
+        match (crate::socle::euid() == 0, appelant_connu) {
+            (false, _) => Droits::Compte,
+            (true, true) => Droits::Appelant,
+            (true, false) => Droits::SansAppelant,
+        }
     };
     // Élevé (ou le jeton illisible), le profil lu peut être celui d'un autre compte (identifiants d'un administrateur
     // tapés à l'invite UAC) : rien ici ne dit lequel a lancé Vanguard.
     #[cfg(windows)]
-    let (sous_droits, sans_appelant) = (false, crate::machine::windows::processus::eleve_ou_inconnu());
+    let droits = if crate::machine::windows::processus::eleve_ou_inconnu() {
+        Droits::SansAppelant
+    } else {
+        Droits::Compte
+    };
     #[cfg(not(any(unix, windows)))]
-    let (sous_droits, sans_appelant) = (false, false);
-    let reglage = match compte_introuvable(sans_appelant, sous_droits, appelant, dossier.is_dir()) {
+    let droits = Droits::Compte;
+    let reglage = match compte_introuvable(droits, appelant, dossier.is_dir()) {
         Some(raison) => Err(raison),
         None => crate::parametres::performance_du_compte(&dossier)
             .map(|p| Mode::lu(p.as_deref()))
@@ -930,17 +937,27 @@ pub(crate) fn constat() -> crate::machine::Constat {
     constat_de(reglage, &etat)
 }
 
+/// Sous quels droits le bilan lit le réglage du compte.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Droits {
+    /// Ceux du compte lui-même.
+    Compte,
+    /// En administrateur, lancé par un compte connu (sudo, pkexec : SUDO_UID, PKEXEC_UID).
+    Appelant,
+    /// En administrateur sans compte appelant connu (root par su ou doas ; Windows élevé, ou le jeton illisible).
+    SansAppelant,
+}
+
 /// La raison de dire « non vérifié » au lieu du défaut lu dans un dossier vide ou dans celui de root :
-/// - `sans_appelant` : en administrateur sans compte appelant connu (root sans SUDO_UID ni PKEXEC_UID, par su ou doas ;
-///   Windows élevé), le réglage lu serait celui de root ou de l'administrateur, pas celui de la personne ;
-/// - `sous_droits` (sudo, pkexec) : le dossier du compte qui a lancé Vanguard introuvable (compte inconnu, ou dossier
-///   absent : peut-être ailleurs, par un XDG_DATA_HOME qui ne se lit pas d'ici).
+/// - `Droits::SansAppelant` : le réglage lu serait celui de root ou de l'administrateur, pas celui de la personne ;
+/// - `Droits::Appelant` (sudo, pkexec) : le dossier du compte qui a lancé Vanguard introuvable (compte inconnu, ou
+///   dossier absent : peut-être ailleurs, par un XDG_DATA_HOME qui ne se lit pas d'ici).
 ///
 /// Limite dite : sous sudo, le dossier de l'appelant est pris à son chemin par défaut (~/.local/share/vanguard,
 /// `temps_reel::dossier_appelant`). Si un vieux dossier y reste alors que ses vraies données sont sous un
 /// XDG_DATA_HOME à lui, c'est le vieux qui est lu, sans que rien d'ici ne puisse le savoir.
-fn compte_introuvable(sans_appelant: bool, sous_droits: bool, appelant: bool, existe: bool) -> Option<String> {
-    if sans_appelant {
+fn compte_introuvable(droits: Droits, appelant: bool, existe: bool) -> Option<String> {
+    if droits == Droits::SansAppelant {
         return Some(
             tr!(
                 "Vanguard tourne en administrateur sans compte appelant connu : réglage du compte de la personne pas lu d'ici",
@@ -949,7 +966,7 @@ fn compte_introuvable(sans_appelant: bool, sous_droits: bool, appelant: bool, ex
             .to_string(),
         );
     }
-    (sous_droits && !(appelant && existe)).then(|| {
+    (droits == Droits::Appelant && !(appelant && existe)).then(|| {
         tr!(
             "dossier de données du compte introuvable d'ici",
             "the account's data folder cannot be found from here"

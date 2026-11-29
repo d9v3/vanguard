@@ -13,7 +13,7 @@ fn avertis() -> usize {
 
 /// Le corps de la dernière notification de ce fil.
 fn dernier_corps() -> String {
-    AVERTIS.with(|a| a.borrow().last().map(|(_, c)| c.clone()).unwrap_or_default())
+    AVERTIS.with(|a| a.borrow().last().map_or_else(String::new, |(_, c)| c.clone()))
 }
 
 fn jetable(nom: &str) -> PathBuf {
@@ -721,13 +721,13 @@ fn le_constat_dit_la_baisse_et_ce_qui_ne_se_lit_pas() {
     assert!(!c.verifie && c.probleme.is_some(), "{}", c.message);
     assert!(c.message.contains(Mode::ToujoursDiscret.nom()), "{}", c.message);
     // Sous sudo ou pkexec, sans le dossier du compte : non vérifié, jamais le défaut d'un dossier vide.
-    assert!(compte_introuvable(false, true, false, false).is_some());
-    assert!(compte_introuvable(false, true, true, false).is_some());
-    assert!(compte_introuvable(false, true, true, true).is_none());
-    assert!(compte_introuvable(false, false, false, false).is_none());
+    assert!(compte_introuvable(Droits::Appelant, false, false).is_some());
+    assert!(compte_introuvable(Droits::Appelant, true, false).is_some());
+    assert!(compte_introuvable(Droits::Appelant, true, true).is_none());
+    assert!(compte_introuvable(Droits::Compte, false, false).is_none());
     // En administrateur sans compte appelant connu (su, doas ; Windows élevé) : non vérifié, même un dossier là.
     for (appelant, existe) in [(false, false), (false, true), (true, true)] {
-        let r = compte_introuvable(true, false, appelant, existe);
+        let r = compte_introuvable(Droits::SansAppelant, appelant, existe);
         assert!(
             r.as_deref()
                 .is_some_and(|r| r.contains("pas lu d'ici") || r.contains("not read from here")),
