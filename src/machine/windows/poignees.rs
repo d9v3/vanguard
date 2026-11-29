@@ -157,93 +157,193 @@ impl Evt {
     }
 }
 
-/// Un propriétaire à `Drop` propre, pour une sorte que le crate `windows` ne sait pas rendre avec nos modules : la
-/// valeur brute, jamais nulle, et la fonction qui la rend.
-macro_rules! proprietaire {
-    ($(#[$doc:meta])* $nom:ident, $brute:ty, |$v:ident| $rendre:expr) => {
-        $(#[$doc])*
-        pub(crate) struct $nom($brute);
-
-        impl $nom {
-            /// # Safety
-            /// `brute` vient de la fonction qui la donne à rendre ainsi, et rien d'autre ne la rendra.
-            pub(crate) unsafe fn de(brute: $brute) -> Option<Self> {
-                (!brute.is_null()).then_some(Self(brute))
-            }
-
-            pub(crate) fn brute(&self) -> $brute {
-                self.0
-            }
-        }
-
-        impl Drop for $nom {
-            fn drop(&mut self) {
-                let $v = self.0;
-                // SAFETY: non nulle (vérifié à la création), à nous (promesse du constructeur), rendue ici seulement,
-                // une fois.
-                unsafe { $rendre };
-            }
-        }
-    };
+/// Une valeur brute de Windows, nulle quand l'appel qui la donne a échoué.
+pub(crate) trait Brute: Copy {
+    fn nulle(self) -> bool;
 }
 
-proprietaire!(
-    /// Un tampon alloué par netapi32 (NetUserEnum, NetUserGetInfo, NetShareEnum…), rendu par NetApiBufferFree.
-    TamponNet,
-    *mut c_void,
-    |p| NetApiBufferFree(p)
-);
-proprietaire!(
-    /// Une mémoire rendue par WTSQuerySessionInformationW, libérée par WTSFreeMemory.
-    MemoireWts,
-    *mut c_void,
-    |p| WTSFreeMemory(p)
-);
+impl<T> Brute for *mut T {
+    fn nulle(self) -> bool {
+        self.is_null()
+    }
+}
 
-proprietaire!(
-    /// Un magasin de certificats ouvert par CertOpenStore, fermé par CertCloseStore (sans forcer : les certificats
-    /// encore tenus le gardent vivant).
-    Magasin,
-    *mut c_void,
-    |p| CertCloseStore(p, 0)
-);
-proprietaire!(
-    /// Un certificat tenu (CertFindCertificateInStore, CertEnumCertificatesInStore…), rendu par
-    /// CertFreeCertificateContext.
-    Certificat,
-    *const c_void,
-    |p| CertFreeCertificateContext(p)
-);
-proprietaire!(
-    /// Une liste de périphériques de SetupDiGetClassDevsW, détruite par SetupDiDestroyDeviceInfoList.
-    ListePeripheriques,
-    *mut c_void,
-    |p| SetupDiDestroyDeviceInfoList(p)
-);
-proprietaire!(
-    /// Une table MIB_*_TABLE2 (GetIpForwardTable2, GetIpNetTable2), rendue par FreeMibTable.
-    TableMib,
-    *mut c_void,
-    |p| FreeMibTable(p)
-);
-proprietaire!(
-    /// Un fournisseur d'algorithme de BCryptOpenAlgorithmProvider, fermé par BCryptCloseAlgorithmProvider.
-    Algorithme,
-    *mut c_void,
-    |p| BCryptCloseAlgorithmProvider(p, 0)
-);
-proprietaire!(
-    /// Un calcul d'empreinte de BCryptCreateHash, détruit par BCryptDestroyHash.
-    CalculBcrypt,
-    *mut c_void,
-    |p| BCryptDestroyHash(p)
-);
-proprietaire!(
-    /// Un contexte des catalogues de CryptCATAdminAcquireContext2, relâché par CryptCATAdminReleaseContext.
-    AdminCatalogues,
-    *mut c_void,
-    |p| CryptCATAdminReleaseContext(p, 0)
-);
+impl<T> Brute for *const T {
+    fn nulle(self) -> bool {
+        self.is_null()
+    }
+}
+
+/// Une sorte de ressource que le crate `windows` ne sait pas rendre avec nos modules : sa valeur brute et la
+/// fonction qui la rend. Un type sans valeur (`enum` vide) par sorte, pour que `Tenue` de l'une ne se confonde pas
+/// avec celle d'une autre.
+pub(crate) trait Sorte {
+    type Brute: Brute;
+
+    /// # Safety
+    /// `brute` est non nulle, vient de la fonction qui la donne à rendre ainsi, et n'est rendue qu'une fois.
+    unsafe fn rendre(brute: Self::Brute);
+}
+
+/// Le propriétaire d'une ressource de sorte `S` : la valeur brute, jamais nulle, rendue à sa chute.
+pub(crate) struct Tenue<S: Sorte>(S::Brute);
+
+impl<S: Sorte> Tenue<S> {
+    /// # Safety
+    /// `brute` vient de la fonction qui la donne à rendre ainsi, et rien d'autre ne la rendra.
+    pub(crate) unsafe fn de(brute: S::Brute) -> Option<Self> {
+        (!brute.nulle()).then_some(Self(brute))
+    }
+
+    pub(crate) fn brute(&self) -> S::Brute {
+        self.0
+    }
+}
+
+impl<S: Sorte> Drop for Tenue<S> {
+    fn drop(&mut self) {
+        // SAFETY: non nulle (vérifié à la création), à nous (promesse du constructeur), rendue ici seulement, une
+        // fois.
+        unsafe { S::rendre(self.0) };
+    }
+}
+
+/// Un tampon alloué par netapi32 (NetUserEnum, NetUserGetInfo, NetShareEnum…), rendu par NetApiBufferFree.
+pub(crate) type TamponNet = Tenue<SorteNet>;
+
+/// La sorte de [`TamponNet`].
+pub(crate) enum SorteNet {}
+
+impl Sorte for SorteNet {
+    type Brute = *mut c_void;
+
+    unsafe fn rendre(brute: *mut c_void) {
+        // SAFETY: les conditions de `Sorte::rendre`, promises par l'appelant.
+        unsafe { NetApiBufferFree(brute) };
+    }
+}
+
+/// Une mémoire rendue par WTSQuerySessionInformationW, libérée par WTSFreeMemory.
+pub(crate) type MemoireWts = Tenue<SorteWts>;
+
+/// La sorte de [`MemoireWts`].
+pub(crate) enum SorteWts {}
+
+impl Sorte for SorteWts {
+    type Brute = *mut c_void;
+
+    unsafe fn rendre(brute: *mut c_void) {
+        // SAFETY: les conditions de `Sorte::rendre`, promises par l'appelant.
+        unsafe { WTSFreeMemory(brute) };
+    }
+}
+
+/// Un magasin de certificats ouvert par CertOpenStore, fermé par CertCloseStore (sans forcer : les certificats
+/// encore tenus le gardent vivant).
+pub(crate) type Magasin = Tenue<SorteMagasin>;
+
+/// La sorte de [`Magasin`].
+pub(crate) enum SorteMagasin {}
+
+impl Sorte for SorteMagasin {
+    type Brute = *mut c_void;
+
+    unsafe fn rendre(brute: *mut c_void) {
+        // SAFETY: les conditions de `Sorte::rendre`, promises par l'appelant.
+        unsafe { CertCloseStore(brute, 0) };
+    }
+}
+
+/// Un certificat tenu (CertFindCertificateInStore, CertEnumCertificatesInStore…), rendu par
+/// CertFreeCertificateContext.
+pub(crate) type Certificat = Tenue<SorteCertificat>;
+
+/// La sorte de [`Certificat`].
+pub(crate) enum SorteCertificat {}
+
+impl Sorte for SorteCertificat {
+    type Brute = *const c_void;
+
+    unsafe fn rendre(brute: *const c_void) {
+        // SAFETY: les conditions de `Sorte::rendre`, promises par l'appelant.
+        unsafe { CertFreeCertificateContext(brute) };
+    }
+}
+
+/// Une liste de périphériques de SetupDiGetClassDevsW, détruite par SetupDiDestroyDeviceInfoList.
+pub(crate) type ListePeripheriques = Tenue<SortePeripheriques>;
+
+/// La sorte de [`ListePeripheriques`].
+pub(crate) enum SortePeripheriques {}
+
+impl Sorte for SortePeripheriques {
+    type Brute = *mut c_void;
+
+    unsafe fn rendre(brute: *mut c_void) {
+        // SAFETY: les conditions de `Sorte::rendre`, promises par l'appelant.
+        unsafe { SetupDiDestroyDeviceInfoList(brute) };
+    }
+}
+
+/// Une table MIB_*_TABLE2 (GetIpForwardTable2, GetIpNetTable2), rendue par FreeMibTable.
+pub(crate) type TableMib = Tenue<SorteMib>;
+
+/// La sorte de [`TableMib`].
+pub(crate) enum SorteMib {}
+
+impl Sorte for SorteMib {
+    type Brute = *mut c_void;
+
+    unsafe fn rendre(brute: *mut c_void) {
+        // SAFETY: les conditions de `Sorte::rendre`, promises par l'appelant.
+        unsafe { FreeMibTable(brute) };
+    }
+}
+
+/// Un fournisseur d'algorithme de BCryptOpenAlgorithmProvider, fermé par BCryptCloseAlgorithmProvider.
+pub(crate) type Algorithme = Tenue<SorteAlgorithme>;
+
+/// La sorte de [`Algorithme`].
+pub(crate) enum SorteAlgorithme {}
+
+impl Sorte for SorteAlgorithme {
+    type Brute = *mut c_void;
+
+    unsafe fn rendre(brute: *mut c_void) {
+        // SAFETY: les conditions de `Sorte::rendre`, promises par l'appelant.
+        unsafe { BCryptCloseAlgorithmProvider(brute, 0) };
+    }
+}
+
+/// Un calcul d'empreinte de BCryptCreateHash, détruit par BCryptDestroyHash.
+pub(crate) type CalculBcrypt = Tenue<SorteCalcul>;
+
+/// La sorte de [`CalculBcrypt`].
+pub(crate) enum SorteCalcul {}
+
+impl Sorte for SorteCalcul {
+    type Brute = *mut c_void;
+
+    unsafe fn rendre(brute: *mut c_void) {
+        // SAFETY: les conditions de `Sorte::rendre`, promises par l'appelant.
+        unsafe { BCryptDestroyHash(brute) };
+    }
+}
+
+/// Un contexte des catalogues de CryptCATAdminAcquireContext2, relâché par CryptCATAdminReleaseContext.
+pub(crate) type AdminCatalogues = Tenue<SorteCatalogues>;
+
+/// La sorte de [`AdminCatalogues`].
+pub(crate) enum SorteCatalogues {}
+
+impl Sorte for SorteCatalogues {
+    type Brute = *mut c_void;
+
+    unsafe fn rendre(brute: *mut c_void) {
+        // SAFETY: les conditions de `Sorte::rendre`, promises par l'appelant.
+        unsafe { CryptCATAdminReleaseContext(brute, 0) };
+    }
+}
 
 impl Certificat {
     /// Le certificat sans le rendre, quand une fonction de Windows le prend (CertDeleteCertificateFromStore le
