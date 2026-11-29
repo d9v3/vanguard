@@ -38,6 +38,7 @@ use crate::modele::evenement::{Evenement, Source};
 use crate::risk::Niveau;
 use crate::{tr, trf};
 pub(crate) use priorite::basse;
+pub(crate) use sondes::ecoule_reel;
 use sondes::{Observation, Sondes};
 
 /// Le verrou des changements de l'état des reports : tenu de la relecture jusqu'à l'écriture.

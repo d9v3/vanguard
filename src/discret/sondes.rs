@@ -33,7 +33,7 @@ pub(crate) trait Sondes {
     fn observer(&mut self) -> Observation;
     /// L'heure et le compteur du démarrage ; `None` : le compteur ne se lit pas.
     fn moment(&self) -> Option<Moment>;
-    /// Le temps écoulé depuis la création des sondes, par l'horloge monotone de ce processus.
+    /// Le temps écoulé depuis la création des sondes, veille de l'ordinateur comprise (`ecoule_reel`).
     fn ecoule(&self) -> Duration;
     fn dormir(&mut self, d: Duration);
 }
@@ -60,9 +60,28 @@ impl Prolongee {
     }
 }
 
+/// Le temps écoulé entre deux lectures, veille de l'ordinateur comprise : le plus grand de l'horloge monotone du
+/// processus (`monotone`) et du compteur du démarrage (`debut` → `maintenant`, s'ils sont du même démarrage).
+/// Sous Linux, `Instant` suit CLOCK_MONOTONIC, arrêtée pendant la veille : une attente de 6 heures, un rappel des
+/// contrôles légers chaque heure ou la bulle gardée compteraient sinon des heures de veille pour rien, et des
+/// contrôles légers faits avant une nuit de veille sembleraient faits à l'instant. Le compteur du démarrage
+/// (/proc/uptime, CLOCK_BOOTTIME), lui, compte la veille. Sous Windows, `Instant` suit QueryPerformanceCounter, qui
+/// selon sa documentation compte la veille ; GetTickCount64, le compteur pris ici, la compte aussi : le plus grand des
+/// deux couvre le cas où ce ne serait pas vrai sur une machine. Le plus grand, jamais le plus petit : un compteur qui
+/// ne se lit pas, ou qui recule, ne raccourcit rien de ce que l'horloge monotone a déjà compté.
+pub(crate) fn ecoule_reel(monotone: Duration, debut: Option<&Moment>, maintenant: Option<&Moment>) -> Duration {
+    let compteur = match (debut, maintenant) {
+        (Some(d), Some(m)) if d.demarrage == m.demarrage => Duration::from_millis(m.ms.saturating_sub(d.ms)),
+        _ => Duration::ZERO,
+    };
+    monotone.max(compteur)
+}
+
 /// Les vraies sondes de cet ordinateur.
 pub(crate) struct Reelles {
     debut: std::time::Instant,
+    /// Le compteur du démarrage à la création : `ecoule` compte la veille.
+    debut_compteur: Option<Moment>,
     prolongee: Prolongee,
 }
 
@@ -70,6 +89,7 @@ impl Reelles {
     pub(crate) fn nouvelles() -> Reelles {
         Reelles {
             debut: std::time::Instant::now(),
+            debut_compteur: Moment::maintenant(),
             prolongee: Prolongee::default(),
         }
     }
@@ -80,7 +100,9 @@ impl Sondes for Reelles {
         if let Some(r) = instantanee() {
             return Observation::Charge(r);
         }
-        let t = self.ecoule();
+        // La charge prolongée, sur l'horloge monotone seule : une veille au milieu n'est pas 2 minutes de processeur
+        // saturé.
+        let t = self.debut.elapsed();
         self.prolongee.observer(processeur_sature(), t)
     }
 
@@ -89,7 +111,11 @@ impl Sondes for Reelles {
     }
 
     fn ecoule(&self) -> Duration {
-        self.debut.elapsed()
+        ecoule_reel(
+            self.debut.elapsed(),
+            self.debut_compteur.as_ref(),
+            Moment::maintenant().as_ref(),
+        )
     }
 
     fn dormir(&mut self, d: Duration) {

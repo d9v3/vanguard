@@ -789,20 +789,35 @@ fn controles_legers() {
     // La protection active, si elle a été activée : le certain bloqué tout seul, chaque blocage notifié.
     crate::protection::blocage::en_surveillance();
     if let Ok(mut d) = LEGERS.lock() {
-        *d = Some(std::time::Instant::now());
+        *d = Some((std::time::Instant::now(), crate::autotest::cache::Moment::maintenant()));
     }
 }
 
-/// Le dernier passage des contrôles légers dans ce processus.
-static LEGERS: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// Le dernier passage des contrôles légers dans ce processus : l'horloge monotone et le compteur du démarrage.
+#[allow(clippy::type_complexity)]
+static LEGERS: std::sync::Mutex<Option<(std::time::Instant, Option<crate::autotest::cache::Moment>)>> =
+    std::sync::Mutex::new(None);
 
 /// Faits il y a moins de 10 minutes (pendant l'attente de la passe) : pas deux fois de suite.
 fn legers_recents() -> bool {
-    LEGERS
-        .lock()
-        .ok()
-        .and_then(|d| *d)
-        .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(600))
+    let Some((t, compteur)) = LEGERS.lock().ok().and_then(|d| d.clone()) else {
+        return false;
+    };
+    recents_selon(
+        t.elapsed(),
+        compteur.as_ref(),
+        crate::autotest::cache::Moment::maintenant().as_ref(),
+    )
+}
+
+/// Moins de 10 minutes, veille comprise (`discret::ecoule_reel`) : des contrôles faits avant une nuit de
+/// veille ne passent pas pour faits à l'instant.
+fn recents_selon(
+    monotone: std::time::Duration,
+    fait: Option<&crate::autotest::cache::Moment>,
+    maintenant: Option<&crate::autotest::cache::Moment>,
+) -> bool {
+    crate::discret::ecoule_reel(monotone, fait, maintenant) < std::time::Duration::from_secs(600)
 }
 
 async fn passe() {
@@ -2225,6 +2240,29 @@ mod tests {
                 assert_eq!(minuterie_activee(nom), etat == "enabled", "{ligne}");
             }
         }
+    }
+
+    /// Les contrôles légers faits juste avant une veille de l'ordinateur ne passent pas pour faits à l'instant au
+    /// réveil : la veille compte (le compteur du démarrage), pas seulement l'horloge monotone.
+    #[test]
+    fn des_controles_legers_d_avant_une_veille_ne_sont_pas_recents() {
+        use crate::autotest::cache::Moment;
+        let m = |ms: u64| Moment {
+            mur: 1_800_000_000,
+            demarrage: "essai".into(),
+            ms,
+        };
+        let cinq = std::time::Duration::from_secs(5);
+        assert!(recents_selon(cinq, Some(&m(1_000)), Some(&m(6_000))));
+        assert!(
+            !recents_selon(cinq, Some(&m(1_000)), Some(&m(7_201_000))),
+            "deux heures de veille"
+        );
+        assert!(
+            recents_selon(cinq, None, Some(&m(7_201_000))),
+            "sans compteur : l'horloge monotone"
+        );
+        assert!(!recents_selon(std::time::Duration::from_secs(601), None, None));
     }
 
     #[test]

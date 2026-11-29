@@ -30,6 +30,11 @@ struct Simulees {
     debut: Option<(i64, u64)>,
     /// Appelé à chaque sommeil (un programme qui efface l'état, par exemple).
     en_dormant: Box<dyn FnMut()>,
+    /// Une veille de l'ordinateur : passé l'instant `.0` (horloge monotone), `.1` de veille, que l'heure et le compteur
+    /// du démarrage comptent, et l'horloge monotone non (CLOCK_MONOTONIC sous Linux).
+    veille: Option<(Duration, Duration)>,
+    /// La veille déjà passée.
+    endormi: Duration,
 }
 
 impl Simulees {
@@ -44,6 +49,8 @@ impl Simulees {
             charge: Box::new(charge),
             debut: Some((mur, 3_600_000 + u64::try_from(mur - MUR).unwrap_or(0) * 1000)),
             en_dormant: Box::new(|| {}),
+            veille: None,
+            endormi: Duration::ZERO,
         }
     }
 }
@@ -54,18 +61,31 @@ impl Sondes for Simulees {
     }
     fn moment(&self) -> Option<Moment> {
         let (mur, ms) = self.debut?;
-        let s = i64::try_from(self.t.as_secs()).unwrap();
+        let reel = self.t + self.endormi;
+        let s = i64::try_from(reel.as_secs()).unwrap();
         Some(Moment {
             mur: mur + s,
             demarrage: BOOT.into(),
-            ms: ms + u64::try_from(self.t.as_millis()).unwrap(),
+            ms: ms + u64::try_from(reel.as_millis()).unwrap(),
         })
     }
+    /// Comme les vraies sondes : l'horloge monotone et le compteur du démarrage, le plus grand des deux.
     fn ecoule(&self) -> Duration {
-        self.t
+        let debut = self.debut.map(|(mur, ms)| Moment {
+            mur,
+            demarrage: BOOT.into(),
+            ms,
+        });
+        super::sondes::ecoule_reel(self.t, debut.as_ref(), self.moment().as_ref())
     }
     fn dormir(&mut self, d: Duration) {
         self.t += d;
+        if let Some((apres, duree)) = self.veille
+            && self.t >= apres
+        {
+            self.veille = None;
+            self.endormi += duree;
+        }
         // Une attente sans fin échoue au lieu de bloquer l'essai : rien n'attend plus de 6 heures, deux jours
         // simulés sont déjà une faute.
         assert!(
@@ -108,6 +128,40 @@ fn une_charge_sans_fin_ne_retient_pas_plus_de_6_heures() {
     let f = cru(&d);
     assert!(f.reports.is_empty(), "le report est retiré à la reprise");
     assert!(f.limites.contains("passe"), "la limite est marquée");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// L'ordinateur en veille 5 heures pendant l'attente : la veille compte (CLOCK_BOOTTIME, pas CLOCK_MONOTONIC). Les
+/// contrôles légers refont leur rappel au réveil (plus d'une heure a passé), et l'attente finit à 6 heures de temps
+/// réel, pas à 6 heures d'éveil.
+#[test]
+fn la_veille_de_l_ordinateur_compte_dans_l_attente() {
+    let d = jetable("veille");
+    let mut s = Simulees::new(toujours(Observation::Charge(Raison::GameMode)));
+    s.veille = Some((Duration::from_mins(10), Duration::from_hours(5)));
+    let (issue, rappels) = attendre(&d, Mode::Automatique, &mut s);
+    assert_eq!(issue, Issue::Limite);
+    assert!(s.t <= Duration::from_hours(1), "6 heures d'éveil : {:?}", s.t);
+    // Au premier report, puis au réveil.
+    assert_eq!(rappels, 2);
+    // L'outil pur : la veille comptée sur un même démarrage, jamais sur un autre ; jamais moins que le monotone.
+    let m = |demarrage: &str, ms: u64| Moment {
+        mur: MUR,
+        demarrage: demarrage.into(),
+        ms,
+    };
+    let dix = Duration::from_secs(10);
+    let (a, b) = (m(BOOT, 1_000), m(BOOT, 7_201_000));
+    assert_eq!(
+        super::sondes::ecoule_reel(dix, Some(&a), Some(&b)),
+        Duration::from_hours(2)
+    );
+    assert_eq!(
+        super::sondes::ecoule_reel(dix, Some(&a), Some(&m("autre", 7_201_000))),
+        dix
+    );
+    assert_eq!(super::sondes::ecoule_reel(dix, Some(&b), Some(&a)), dix);
+    assert_eq!(super::sondes::ecoule_reel(dix, None, Some(&b)), dix);
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -566,6 +620,8 @@ fn la_bulle_attend_la_fin_de_la_charge_6_heures_au_plus() {
             charge,
             debut: Some((MUR, 0)),
             en_dormant: Box::new(|| {}),
+            veille: None,
+            endormi: Duration::ZERO,
         };
         let mut montrees = Vec::new();
         montrer_info_avec("titre", "corps", &mut || mode, &mut s, &mut |t, _| {
