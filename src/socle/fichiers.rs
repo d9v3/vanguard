@@ -706,8 +706,10 @@ fn dossier_des_tests() -> PathBuf {
         unsafe extern "C" {
             fn atexit(f: extern "C" fn()) -> std::ffi::c_int;
         }
+        /// Appelée par la bibliothèque C à la sortie : aucune panique ne doit la traverser (FFI-NOPANIC de l'ANSSI).
+        /// `catch_unwind` seul, sans `journal::rattraper` : à la sortie, les variables de fil peuvent être parties.
         extern "C" fn retirer() {
-            let _ = std::fs::remove_dir_all(dossier());
+            let _ = std::panic::catch_unwind(|| std::fs::remove_dir_all(dossier()));
         }
         // SAFETY: atexit de la bibliothèque C, présent sous Linux et Windows (msvcrt) ; il reçoit une
         // fonction sans argument qui vit tout le programme, appelée une fois à la sortie normale du processus.

@@ -1071,11 +1071,14 @@ fn attendre_sans_bruit() {
     }
     /// Ctrl+C (0) et Ctrl+Pause (1) : gardés ; fermeture de la console, fin de session, arrêt : la copie effacée
     /// une fois finie, puis le traitement de Windows (fin du processus).
+    ///
+    /// Appelée par Windows, dans un fil à lui : aucune panique ne doit traverser la frontière (FFI-NOPANIC du guide
+    /// Rust sécurisé de l'ANSSI). Une panique de l'effacement est rattrapée et notée ; le traitement de Windows suit.
     unsafe extern "system" fn ignorer(evenement: u32) -> i32 {
         if evenement <= 1 {
             return 1;
         }
-        effacer_a_la_fermeture();
+        let _ = crate::journal::rattraper(effacer_a_la_fermeture);
         0
     }
     // SAFETY: SetErrorMode ne prend qu'un entier et ne touche à aucune mémoire de Vanguard.
