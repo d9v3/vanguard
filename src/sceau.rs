@@ -149,8 +149,9 @@ pub(crate) const SURVEILLES: &str = "surveillance-rapprochee.json";
 /// Le carnet des aperçus de corrections montrés (`machine::carnet`) : forgé, il ferait passer pour montré un geste que
 /// personne n'a vu ; changé hors de Vanguard, plus aucun geste ne passe jusqu'au prochain aperçu.
 pub(crate) const APERCUS: &str = "apercus.json";
-/// Les tâches lourdes qui attendent la fin d'une charge, et les bulles gardées (`discret`) : forgé, il aurait fait
-/// attendre la passe horaire plus de 6 heures ; changé hors de Vanguard, rien n'attend.
+/// L'état des reports du mode discret (`discret`) : le report en cours, le budget de 6 heures sur 24 heures, la marque
+/// d'une limite atteinte. Forgé, il ferait attendre la passe horaire plus longtemps ; changé hors de Vanguard, il est
+/// refait comme si les 6 heures du jour étaient prises (rien n'attend pendant 24 heures), noté au journal et notifié.
 pub(crate) const DISCRET: &str = "discret.json";
 
 /// Au-delà, ce n'est pas un fichier d'état de Vanguard (le plus gros fait quelques dizaines de Kio) : il n'est pas

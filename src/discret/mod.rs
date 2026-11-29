@@ -1,27 +1,33 @@
-//! Le mode discret : Vanguard ne gêne pas un jeu ni une application lourde, sans jamais couper une défense en temps
-//! réel.
+//! Le mode discret : Vanguard ne gêne pas un jeu ni une application lourde, sans jamais couper ni ralentir une
+//! défense.
 //!
-//! - Toujours : le travail lourd (passe horaire, entretien du mois, listes du garde, analyses de fichiers) tourne en
-//!   priorité basse (`priorite`).
 //! - Sous une charge (GameMode, fenêtre plein écran, processeur saturé 2 minutes : `sondes`), la passe horaire,
-//!   l'entretien et les listes du garde attendent la fin de la charge (`avant`), 6 heures au plus : au-delà, ils
-//!   tournent quand même. Chaque report et chaque reprise vont au journal sur le moment. Les bulles d'information
-//!   attendent aussi (`garder_bulle`) ; une alerte, jamais.
-//! - Jamais reportés : le veilleur, le garde, le pare-feu (leurs propres services, que rien ici ne touche), et l'arrêt
-//!   du malware connu, que la passe fait avant d'attendre puis chaque heure de l'attente (`avant_ou`).
+//!   l'entretien et les listes du garde attendent la fin de la charge (`avant`), 6 heures au plus par tranche de 24
+//!   heures : au-delà, ils tournent quand même, et les lancements suivants ne reportent plus tant qu'aucune vraie fin
+//!   de charge n'a été vue. Chaque report et chaque reprise vont au journal sur le moment. Seule la bulle de
+//!   l'entretien qui n'a rien à faire faire attend aussi (`montrer_info`), dans son processus, 6 heures au plus ; une
+//!   alerte, jamais.
+//! - Le travail lourd planifié s'abaisse (`abaisser`) au moment de s'y mettre ; l'analyse lancée à la main, dans un fil
+//!   à elle qui se termine avec elle (`en_priorite_basse`). En « Normal », rien ne s'abaisse, comme avant le mode
+//!   discret.
+//! - Jamais reportés ni abaissés : le veilleur, le garde, le pare-feu (leurs propres services, que rien ici ne touche),
+//!   et les contrôles légers de la passe horaire (fichiers critiques, téléchargements, botnets, sites dangereux,
+//!   extensions, arrêt du malware connu), faits avant d'attendre puis chaque heure de l'attente (`avant_ou`).
 //!
-//! La frontière : un programme du compte peut faire croire à une charge. La limite des 6 heures se compte par l'horloge
-//! monotone du processus (qu'aucun fichier ne remet à zéro) et, d'un lancement à l'autre, par l'heure et le compteur
-//! du démarrage notés au premier report (le plus grand des deux âges ; une heure reculée, un état changé hors de
-//! Vanguard, un compteur illisible : la tâche tourne tout de suite). L'état des reports est scellé dans le dossier du
-//! compte (`sceau::DISCRET`), jamais écrit en administrateur. Une sonde qui ne répond pas vaut « pas de charge ».
+//! La frontière : un programme du compte peut faire croire à une charge. Dans un processus, la limite des 6 heures est
+//! ferme : l'horloge monotone, qu'aucun fichier ne remet à zéro. D'un lancement à l'autre, l'état scellé
+//! (`sceau::DISCRET`, dans le dossier du compte, jamais écrit en administrateur) n'est qu'une barrière, plus le
+//! budget : il porte le début du report (l'heure et le compteur du démarrage, le plus grand des deux âges), le temps
+//! déjà attendu sur 24 heures et la marque d'une limite atteinte. Changé hors de Vanguard, il est refait comme si les
+//! 6 heures du jour étaient prises, et c'est noté au journal et notifié. Une heure reculée, un compteur illisible : la
+//! tâche tourne tout de suite. Une sonde qui ne répond pas vaut « pas de charge ».
 
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
 mod priorite;
 mod sondes;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -31,27 +37,31 @@ use crate::autotest::cache::Moment;
 use crate::modele::evenement::{Evenement, Source};
 use crate::risk::Niveau;
 use crate::{tr, trf};
-pub(crate) use priorite::{basse, basse_pour_ce_fil};
+pub(crate) use priorite::basse;
 use sondes::{Observation, Sondes};
 
 /// Le verrou des changements de l'état des reports : tenu de la relecture jusqu'à l'écriture.
 pub(crate) const VERROU: &str = "discret.lock";
 
-/// La limite d'un report, en secondes : 6 heures. Au-delà, la tâche tourne, charge ou non.
+/// La limite d'un report, en secondes : 6 heures, par tâche et par tranche de 24 heures. Au-delà, la tâche tourne,
+/// charge ou non.
 const LIMITE_S: u64 = 21_600;
 /// La même, pour l'horloge monotone.
 const LIMITE: Duration = Duration::from_secs(LIMITE_S);
+/// La tranche glissante du budget, et l'écart entre deux rappels de « Toujours discret », en secondes.
+const JOUR_S: i64 = 86_400;
+/// Les attentes passées gardées par tâche ; au-delà, les plus vieilles se fondent en une (comptée trop large : le
+/// sens sûr).
+const TRANCHES_MAX: usize = 32;
+/// Tant de limites de suite en Automatique : une notification, et le bilan le dit.
+const DE_SUITE_ALERTE: u32 = 3;
 /// Le temps entre deux regards, sous une charge.
 const PAS_ATTENTE: Duration = Duration::from_secs(30);
 /// Le temps entre deux regards, quand le processeur est saturé depuis moins de 2 minutes.
 const PAS_OBSERVATION: Duration = Duration::from_secs(10);
-/// Pendant un report, ce qui ne s'arrête jamais (l'arrêt du malware connu) se refait à ce rythme.
+/// Pendant un report, ce qui ne s'arrête jamais (les contrôles légers) se refait à ce rythme.
 const RAPPEL: Duration = Duration::from_secs(3_600);
-/// Les bulles gardées pour la fin de la charge : au plus tant, les plus anciennes laissées sinon.
-const BULLES_MAX: usize = 20;
-/// Le texte d'une bulle gardée, en caractères.
-const CORPS_MAX: usize = 2_000;
-/// Au-delà, ce n'est pas l'état de Vanguard : il ne se lit pas.
+/// Au-delà, ce n'est pas l'état de Vanguard : il ne se lit pas (le plus gros fait quelques Kio).
 const TAILLE_MAX: usize = 64 << 10;
 /// La forme de l'état ; une autre ne se lit pas.
 const FORME: u16 = 1;
@@ -59,12 +69,12 @@ const FORME: u16 = 1;
 /// Le réglage Paramètres › Performance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
-    /// Par défaut : reports sous une charge, 6 heures au plus.
+    /// Par défaut : reports sous une charge, 6 heures au plus par jour ; le travail lourd en priorité basse.
     Automatique,
     /// Une baisse de protection : reporte comme si une charge était toujours là, donc une passe toutes les 6 heures
-    /// au plus. Seulement par le choix de la personne (`parametres`).
+    /// au plus. Seulement par le choix de la personne (`parametres`), redit chaque jour et à chaque bilan.
     ToujoursDiscret,
-    /// Rien n'est reporté ; la priorité basse reste.
+    /// Comme avant le mode discret : rien n'attend, rien ne s'abaisse.
     Normal,
 }
 
@@ -87,12 +97,13 @@ impl Mode {
         }
     }
 
-    /// Un mot tapé, dans les deux langues ; `None` : inconnu.
+    /// Un mot tapé, dans les deux langues ; `None` : inconnu. La baisse ne se nomme que par son nom entier : « discret »
+    /// ou « quiet », qui nomment aussi le réglage, n'en sont pas.
     pub(crate) fn depuis_mot(mot: &str) -> Option<Mode> {
         match mot.trim().to_lowercase().as_str() {
             "automatique" | "auto" | "automatic" | "defaut" | "défaut" | "default" => Some(Mode::Automatique),
-            "toujours-discret" | "toujours_discret" | "toujoursdiscret" | "discret" | "always-quiet"
-            | "always_quiet" | "quiet" => Some(Mode::ToujoursDiscret),
+            "toujours-discret" | "toujours_discret" | "toujoursdiscret" | "always-quiet" | "always_quiet"
+            | "alwaysquiet" => Some(Mode::ToujoursDiscret),
             "normal" | "normale" => Some(Mode::Normal),
             _ => None,
         }
@@ -116,7 +127,7 @@ impl Mode {
     }
 }
 
-/// Le mode réglé ; un fichier illisible ou douteux vaut Automatique (`parametres::performance`).
+/// Le mode réglé, relu à chaque appel ; un fichier illisible ou douteux vaut Automatique (`parametres::performance`).
 pub(crate) fn mode() -> Mode {
     Mode::lu(crate::parametres::performance().as_deref())
 }
@@ -163,6 +174,8 @@ pub(crate) enum Tache {
 }
 
 impl Tache {
+    const TOUTES: [Tache; 3] = [Tache::Passe, Tache::Entretien, Tache::Listes];
+
     /// Sa clé dans l'état et au journal : stable, jamais traduite.
     fn cle(self) -> &'static str {
         match self {
@@ -181,15 +194,47 @@ impl Tache {
     }
 }
 
-/// L'état scellé des reports : quand chaque tâche a commencé d'attendre, et les bulles gardées.
+/// L'état scellé des reports, par tâche : le report en cours, le temps déjà attendu sur 24 heures, la marque d'une
+/// limite atteinte, les limites de suite ; et le dernier rappel de « Toujours discret ».
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Fichier {
     v: u16,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     reports: BTreeMap<String, Debut>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    bulles: Vec<Bulle>,
+    /// Les attentes finies des dernières 24 heures.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    attentes: BTreeMap<String, Vec<Tranche>>,
+    /// Les tâches dont une attente a fini à la limite, sans vraie fin de charge vue depuis : elles ne reportent plus
+    /// (en Automatique).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    limites: BTreeSet<String>,
+    /// Les limites atteintes de suite, en Automatique.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    de_suite: BTreeMap<String, u32>,
+    /// Le dernier rappel de « Toujours discret » (secondes depuis 1970).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rappel: Option<i64>,
+}
+
+impl Fichier {
+    /// L'état refait après un état douteux : comme si chaque tâche avait déjà attendu ses 6 heures du jour, et à la
+    /// limite. Rien n'attend avant 24 heures, puis une vraie fin de charge.
+    fn refait(mur: i64) -> Fichier {
+        let mut f = Fichier {
+            v: FORME,
+            ..Fichier::default()
+        };
+        let pris = Tranche {
+            mur: mur.saturating_sub(i64::try_from(LIMITE_S).unwrap_or(i64::MAX)),
+            s: LIMITE_S,
+        };
+        for t in Tache::TOUTES {
+            f.limites.insert(t.cle().to_string());
+            f.attentes.insert(t.cle().to_string(), vec![pris.clone()]);
+        }
+        f
+    }
 }
 
 /// Le premier report d'une tâche : l'heure et le compteur du démarrage (`Moment`).
@@ -211,14 +256,49 @@ impl From<&Moment> for Debut {
     }
 }
 
-/// Une bulle d'information gardée pour la fin de la charge.
+/// Une attente finie : son début (secondes depuis 1970) et sa durée (secondes).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Bulle {
-    titre: String,
-    corps: String,
-    /// L'heure où elle a été gardée (secondes depuis 1970).
+struct Tranche {
     mur: i64,
+    s: u64,
+}
+
+impl Tranche {
+    fn fin(&self) -> i64 {
+        self.mur.saturating_add(i64::try_from(self.s).unwrap_or(i64::MAX))
+    }
+
+    /// Finie dans les 24 dernières heures, ou dans l'avenir (l'heure a reculé : comptée, le sens sûr).
+    fn recente(&self, mur: i64) -> bool {
+        self.fin() >= mur.saturating_sub(JOUR_S)
+    }
+}
+
+/// Le temps déjà attendu par `tache` sur les 24 dernières heures (secondes).
+fn deja_attendu(f: &Fichier, tache: Tache, mur: i64) -> u64 {
+    f.attentes.get(tache.cle()).map_or(0, |v| {
+        v.iter()
+            .filter(|t| t.recente(mur))
+            .fold(0, |somme: u64, t| somme.saturating_add(t.s))
+    })
+}
+
+/// Une attente finie, ajoutée au budget de `tache` ; les plus vieilles hors des 24 heures retirées. Au-delà de
+/// `TRANCHES_MAX`, les deux plus vieilles se fondent en une qui couvre les deux et l'écart entre elles.
+fn ajouter_tranche(f: &mut Fichier, tache: Tache, t: Tranche, mur: i64) {
+    let v = f.attentes.entry(tache.cle().to_string()).or_default();
+    v.retain(|x| x.recente(mur));
+    v.push(t);
+    v.sort_by_key(|x| x.mur);
+    while v.len() > TRANCHES_MAX {
+        let a = v.remove(0);
+        if let Some(b) = v.first_mut() {
+            let fin = a.fin().max(b.fin());
+            b.mur = a.mur.min(b.mur);
+            b.s = u64::try_from(fin.saturating_sub(b.mur)).unwrap_or(0);
+        }
+    }
 }
 
 /// L'état lu.
@@ -227,13 +307,18 @@ enum Etat {
     /// Jamais écrit.
     Vide,
     Cru(Fichier),
-    /// Changé hors de Vanguard, adopté, illisible ou d'une autre forme : rien de ce qu'il dit ne fait attendre.
+    /// Changé hors de Vanguard, adopté, illisible ou d'une autre forme : rien de ce qu'il dit ne fait attendre, et le
+    /// prochain changement le refait (`modifier_dans`), noté et notifié.
     Douteux(String),
 }
 
 fn lire_dans(dossier: &Path) -> Etat {
+    lire_juge(crate::sceau::juge_dans(dossier, crate::sceau::DISCRET))
+}
+
+fn lire_juge(j: crate::sceau::Juge) -> Etat {
     use crate::sceau::Juge;
-    match crate::sceau::juge_dans(dossier, crate::sceau::DISCRET) {
+    match j {
         Juge::Absent => Etat::Vide,
         Juge::Cru(o) if o.len() <= TAILLE_MAX => match serde_json::from_slice::<Fichier>(&o) {
             Ok(f) if f.v == FORME => Etat::Cru(f),
@@ -246,24 +331,66 @@ fn lire_dans(dossier: &Path) -> Etat {
     }
 }
 
-/// Relit l'état sous son verrou, le change par `change`, l'écrit scellé. Un état douteux repart de rien. Rend ce que
-/// `change` rend. En administrateur dans le dossier d'un autre compte, rien n'est créé ni écrit.
-fn modifier_dans<T>(dossier: &Path, change: impl FnOnce(&mut Fichier) -> T) -> std::io::Result<T> {
+/// Relit l'état sous son verrou, le change par `change`, l'écrit scellé. Rend ce que `change` rend. Un état douteux
+/// n'est jamais blanchi en silence : il est refait (`Fichier::refait` : rien n'attend pendant 24 heures), puis noté au
+/// journal et notifié. `mur` : l'heure de ce changement. En administrateur dans le dossier d'un autre compte, rien
+/// n'est créé ni écrit.
+fn modifier_dans<T>(dossier: &Path, mur: i64, change: impl FnOnce(&mut Fichier) -> T) -> std::io::Result<T> {
     if !crate::socle::ecriture_sure(dossier) {
         return Err(crate::sceau::dossier_d_un_autre());
     }
     std::fs::create_dir_all(dossier)?;
-    let _tenu = crate::socle::Verrou::prendre(dossier, VERROU, false, crate::socle::ATTENTE_ECRITURE)
-        .map_err(|e| e.erreur(VERROU))?;
-    let mut f = match lire_dans(dossier) {
-        Etat::Cru(f) => f,
-        Etat::Vide | Etat::Douteux(_) => Fichier::default(),
+    let (rendu, douteux) = {
+        let _tenu = crate::socle::Verrou::prendre(dossier, VERROU, false, crate::socle::ATTENTE_ECRITURE)
+            .map_err(|e| e.erreur(VERROU))?;
+        let (mut f, douteux) = match lire_dans(dossier) {
+            Etat::Cru(f) => (f, None),
+            Etat::Vide => (Fichier::default(), None),
+            Etat::Douteux(r) => (Fichier::refait(mur), Some(r)),
+        };
+        f.v = FORME;
+        let rendu = change(&mut f);
+        let octets = serde_json::to_vec(&f).map_err(std::io::Error::other)?;
+        crate::sceau::ecrire_dans(dossier, crate::sceau::DISCRET, &octets)?;
+        (rendu, douteux)
     };
-    f.v = FORME;
-    let rendu = change(&mut f);
-    let octets = serde_json::to_vec(&f).map_err(std::io::Error::other)?;
-    crate::sceau::ecrire_dans(dossier, crate::sceau::DISCRET, &octets)?;
+    if let Some(r) = douteux {
+        signaler_douteux(&r);
+    }
     Ok(rendu)
+}
+
+fn maintenant_mur() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// Un état des reports changé hors de Vanguard : au journal (un niveau au-dessus d'une information) et notifié.
+fn signaler_douteux(raison: &str) {
+    let titre = tr!(
+        "Vanguard : état du mode discret changé hors de Vanguard",
+        "Vanguard: quiet mode state changed outside Vanguard"
+    );
+    let corps = trf!(
+        "L'état des reports ne peut pas être cru ({raison}) : il est refait, et pendant 24 heures, rien n'attend plus la fin d'une charge. Si vous n'avez pas remis Vanguard à zéro, un programme a peut-être voulu retenir la surveillance.",
+        "The postponement state cannot be trusted ({raison}): it is rebuilt, and for 24 hours nothing waits for a load to end any more. If you did not reset Vanguard, a program may have tried to hold back monitoring."
+    );
+    crate::modele::journal::noter(
+        Evenement::action(Source::Vanguard, &format!("{titre}. {corps}"), true, &[])
+            .cle(Some("discret|douteux"))
+            .gravite(Niveau::Moyen),
+    );
+    avertir(titre, &corps);
+}
+
+/// Une notification visible (jamais gardée) ; sous les essais, seulement comptée.
+fn avertir(titre: &str, corps: &str) {
+    #[cfg(test)]
+    {
+        let _ = corps;
+        tests::AVERTIS.with(|a| a.borrow_mut().push(titre.to_string()));
+    }
+    #[cfg(not(test))]
+    crate::reseau::surveillance::notifier(titre, corps);
 }
 
 /// L'âge d'un report (secondes) : le plus grand de l'âge selon l'heure et selon le compteur du démarrage (le même
@@ -286,24 +413,36 @@ enum Decision {
     Limite,
 }
 
-/// La règle des 6 heures, sans effet de bord. `ecoule_ici` : le temps monotone de ce processus. Tourne tout de suite
-/// sur tout ce qui ne se compte pas : l'heure ou le compteur illisible, un report daté dans l'avenir, un état douteux.
-fn decider(etat: &Etat, tache: Tache, maintenant: Option<&Moment>, ecoule_ici: Duration) -> Decision {
+/// La règle des 6 heures, sans effet de bord. `ecoule_ici` : le temps monotone de ce processus, la limite ferme.
+/// Tourne tout de suite sur tout ce qui ne se compte pas (l'heure ou le compteur illisible, un report daté dans
+/// l'avenir, un état douteux) et, en Automatique, après une limite sans vraie fin de charge vue depuis, ou quand les
+/// attentes des dernières 24 heures font déjà 6 heures. « Toujours discret », la baisse choisie, ne compte que le
+/// report en cours.
+fn decider(etat: &Etat, tache: Tache, mode: Mode, maintenant: Option<&Moment>, ecoule_ici: Duration) -> Decision {
     if ecoule_ici >= LIMITE {
         return Decision::Limite;
     }
     let Some(m) = maintenant else {
         return Decision::Limite;
     };
-    let debut = match etat {
+    let f = match etat {
         Etat::Vide => None,
-        Etat::Cru(f) => f.reports.get(tache.cle()),
+        Etat::Cru(f) => Some(f),
         Etat::Douteux(_) => return Decision::Limite,
     };
-    match debut.map(|d| age(d, m)) {
-        None => Decision::Reporter { nouveau: true },
-        Some(Some(a)) if a < LIMITE_S => Decision::Reporter { nouveau: false },
-        Some(_) => Decision::Limite,
+    let automatique = mode == Mode::Automatique;
+    if automatique && f.is_some_and(|f| f.limites.contains(tache.cle())) {
+        return Decision::Limite;
+    }
+    let deja = if automatique {
+        f.map_or(0, |f| deja_attendu(f, tache, m.mur))
+    } else {
+        0
+    };
+    match f.and_then(|f| f.reports.get(tache.cle())).map(|d| age(d, m)) {
+        None if deja < LIMITE_S => Decision::Reporter { nouveau: true },
+        Some(Some(a)) if a.saturating_add(deja) < LIMITE_S => Decision::Reporter { nouveau: false },
+        _ => Decision::Limite,
     }
 }
 
@@ -312,29 +451,35 @@ fn decider(etat: &Etat, tache: Tache, maintenant: Option<&Moment>, ecoule_ici: D
 pub(crate) enum Issue {
     /// Pas de charge : rien n'a attendu.
     Tourne,
-    /// La charge a fini.
+    /// La charge a fini (ou le mode a changé pendant l'attente).
     FinCharge,
     /// 6 heures passées (ou rien pour les compter) : la tâche tourne quand même.
     Limite,
 }
 
-/// Attend que la tâche puisse tourner. `pendant` : ce qui ne s'arrête jamais (l'arrêt du malware connu), refait au
-/// premier report puis chaque heure de l'attente.
+/// Attend que la tâche puisse tourner. `mode` est relu à chaque tour : un retour à Automatique ou à Normal vaut tout
+/// de suite. `pendant` : ce qui ne s'arrête jamais (les contrôles légers), refait au premier report puis chaque heure
+/// de l'attente.
 fn attendre_dans(
     dossier: &Path,
     tache: Tache,
-    mode: Mode,
+    mode: &mut dyn FnMut() -> Mode,
     sondes: &mut dyn Sondes,
     pendant: &mut dyn FnMut(),
 ) -> Issue {
     let mut reporte: Option<Raison> = None;
     let mut dernier_rappel = Duration::ZERO;
     loop {
-        let raison = match mode {
+        let m = mode();
+        let mut libre_vu = false;
+        let raison = match m {
             Mode::Normal => None,
             Mode::ToujoursDiscret => Some(Raison::Toujours),
             Mode::Automatique => match sondes.observer() {
-                Observation::Libre => None,
+                Observation::Libre => {
+                    libre_vu = true;
+                    None
+                }
                 Observation::AConfirmer if sondes.ecoule() < LIMITE => {
                     sondes.dormir(PAS_OBSERVATION);
                     continue;
@@ -343,26 +488,35 @@ fn attendre_dans(
                 Observation::Charge(r) => Some(r),
             },
         };
+        let moment = sondes.moment();
         let Some(raison) = raison else {
             let issue = if reporte.is_some() {
                 Issue::FinCharge
             } else {
                 Issue::Tourne
             };
-            reprendre(dossier, tache, issue, reporte.is_some());
+            reprendre(dossier, tache, issue, reporte.is_some(), libre_vu, m, moment.as_ref());
             return issue;
         };
-        let moment = sondes.moment();
-        match decider(&lire_dans(dossier), tache, moment.as_ref(), sondes.ecoule()) {
+        let etat = lire_dans(dossier);
+        match decider(&etat, tache, m, moment.as_ref(), sondes.ecoule()) {
             Decision::Limite => {
-                reprendre(dossier, tache, Issue::Limite, true);
+                reprendre(
+                    dossier,
+                    tache,
+                    Issue::Limite,
+                    reporte.is_some(),
+                    false,
+                    m,
+                    moment.as_ref(),
+                );
                 return Issue::Limite;
             }
             Decision::Reporter { nouveau } => {
                 if nouveau
-                    && let Some(m) = &moment
-                    && let Err(e) = modifier_dans(dossier, |f| {
-                        f.reports.insert(tache.cle().to_string(), Debut::from(m));
+                    && let Some(mo) = &moment
+                    && let Err(e) = modifier_dans(dossier, mo.mur, |f| {
+                        f.reports.insert(tache.cle().to_string(), Debut::from(mo));
                     })
                 {
                     // Sans report noté, rien ne compterait ses 6 heures d'un lancement à l'autre : la tâche tourne.
@@ -384,25 +538,101 @@ fn attendre_dans(
     }
 }
 
-/// Le report de la tâche retiré de l'état ; au journal si elle attendait (ici ou dans un lancement d'avant).
-fn reprendre(dossier: &Path, tache: Tache, issue: Issue, attendait: bool) {
-    let note = matches!(lire_dans(dossier), Etat::Cru(ref f) if f.reports.contains_key(tache.cle()));
-    if note
-        && let Err(e) = modifier_dans(dossier, |f| {
-            f.reports.remove(tache.cle());
-        })
-    {
-        crate::modele::Echec::echoue("discret/reprise", e.to_string()).journaliser();
+/// La fin d'une attente dans l'état, sans effet de bord : le report retiré et compté dans les 24 heures ; à la limite,
+/// la marque posée (et, en Automatique, une limite de suite de plus) ; une vraie fin de charge vue (`libre_vu`) ôte la
+/// marque et remet les limites de suite à zéro. Rend : un report était-il noté, et les limites de suite.
+fn finir(
+    f: &mut Fichier,
+    tache: Tache,
+    issue: Issue,
+    libre_vu: bool,
+    mode: Mode,
+    moment: Option<&Moment>,
+    mur: i64,
+) -> (bool, u32) {
+    let cle = tache.cle();
+    let note = match f.reports.remove(cle) {
+        Some(d) => {
+            // Un âge qui ne se compte pas : la tranche pleine, le sens sûr.
+            let s = moment.and_then(|m| age(&d, m)).unwrap_or(LIMITE_S);
+            ajouter_tranche(f, tache, Tranche { mur: d.mur.min(mur), s }, mur);
+            true
+        }
+        None => false,
+    };
+    if issue == Issue::Limite {
+        f.limites.insert(cle.to_string());
+        if mode == Mode::Automatique {
+            let n = f.de_suite.entry(cle.to_string()).or_insert(0);
+            *n = n.saturating_add(1);
+        }
+    } else if libre_vu {
+        f.limites.remove(cle);
+        f.de_suite.remove(cle);
     }
+    (note, f.de_suite.get(cle).copied().unwrap_or(0))
+}
+
+/// La fin de l'attente : l'état mis à jour (`finir`), seulement s'il change ; au journal si la tâche attendait (ici ou
+/// dans un lancement d'avant) ; à la 3e limite de suite en Automatique, une notification.
+fn reprendre(
+    dossier: &Path,
+    tache: Tache,
+    issue: Issue,
+    attendait: bool,
+    libre_vu: bool,
+    mode: Mode,
+    moment: Option<&Moment>,
+) {
+    let mur = moment.map_or_else(maintenant_mur, |m| m.mur);
+    let a_ecrire = match lire_dans(dossier) {
+        Etat::Cru(f) => {
+            let mut apres = f.clone();
+            finir(&mut apres, tache, issue, libre_vu, mode, moment, mur);
+            apres != f
+        }
+        Etat::Vide => issue == Issue::Limite,
+        Etat::Douteux(_) => true,
+    };
+    let (note, de_suite) = if a_ecrire {
+        modifier_dans(dossier, mur, |f| finir(f, tache, issue, libre_vu, mode, moment, mur)).unwrap_or_else(|e| {
+            crate::modele::Echec::echoue("discret/reprise", e.to_string()).journaliser();
+            (false, 0)
+        })
+    } else {
+        (false, 0)
+    };
     if attendait || note {
         noter_reprise(tache, issue);
     }
+    if issue == Issue::Limite && mode == Mode::Automatique && de_suite == DE_SUITE_ALERTE {
+        signaler_de_suite(tache);
+    }
+}
+
+/// La limite atteinte 3 fois de suite : au journal et notifié.
+fn signaler_de_suite(tache: Tache) {
+    let titre = tr!(
+        "Vanguard : une charge retient la surveillance",
+        "Vanguard: a load is holding back monitoring"
+    );
+    let corps = trf!(
+        "{} a atteint {DE_SUITE_ALERTE} fois de suite la limite de 6 heures d'attente : une charge dure depuis longtemps, ou un programme la fait croire. Elle ne reporte plus jusqu'à une vraie fin de charge ; les alertes graves n'ont jamais attendu. Si rien de lourd ne tourne, lancez une analyse.",
+        "{} has reached the 6-hour wait limit {DE_SUITE_ALERTE} times in a row: a load has lasted a long time, or a program fakes one. It no longer postpones until a real end of load; serious alerts never waited. If nothing heavy is running, start a scan.",
+        tache.nom()
+    );
+    crate::modele::journal::noter(
+        Evenement::action(Source::Vanguard, &format!("{titre}. {corps}"), true, &[])
+            .cle(Some(&format!("discret|de-suite|{}", tache.cle())))
+            .gravite(Niveau::Moyen),
+    );
+    avertir(titre, &corps);
 }
 
 fn noter_report(tache: Tache, raison: Raison) {
     let quoi = trf!(
-        "{} attend la fin de la charge ({}) : 6 heures au plus, puis elle tourne quand même, en priorité basse. Le veilleur, le garde, le pare-feu et l'arrêt du malware connu ne s'arrêtent pas.",
-        "{} waits for the load to end ({}): 6 hours at most, then it runs anyway, at low priority. The watcher, the guard, the firewall and stopping known malware do not stop.",
+        "{} attend la fin de la charge ({}) : 6 heures au plus par jour, puis elle tourne quand même. Le veilleur, le garde, le pare-feu et les contrôles légers (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu) ne s'arrêtent pas.",
+        "{} waits for the load to end ({}): 6 hours a day at most, then it runs anyway. The watcher, the guard, the firewall and the light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware) do not stop.",
         tache.nom(),
         raison.texte()
     );
@@ -416,8 +646,8 @@ fn noter_report(tache: Tache, raison: Raison) {
 fn noter_reprise(tache: Tache, issue: Issue) {
     let quoi = match issue {
         Issue::Limite => trf!(
-            "{} tourne : 6 heures d'attente, ou rien pour les compter ; elle tourne quand même, en priorité basse.",
-            "{} runs: 6 hours of waiting, or nothing to count them; it runs anyway, at low priority.",
+            "{} tourne : 6 heures d'attente sur la journée, ou rien pour les compter ; elle tourne quand même, et ne reporte plus avant une vraie fin de charge.",
+            "{} runs: 6 hours of waiting over the day, or nothing to count them; it runs anyway, and does not postpone again before a real end of load.",
             tache.nom()
         ),
         Issue::Tourne | Issue::FinCharge => trf!(
@@ -433,130 +663,220 @@ fn noter_reprise(tache: Tache, issue: Issue) {
     );
 }
 
-/// Avant une tâche lourde lancée par le planificateur : tout le processus en priorité basse, puis, sous une charge,
-/// l'attente de sa fin (6 heures au plus). Lancée à la main dans un terminal, la tâche n'attend pas : la personne est
-/// là. Les bulles gardées sont montrées ensuite (toutes à la fin d'une charge, celles de plus de 6 heures sinon).
+/// Avant une tâche lourde lancée par le planificateur (l'entretien, les listes du garde) : sous une charge, l'attente
+/// de sa fin (6 heures au plus par jour), puis tout le processus en priorité basse (`abaisser`).
 pub(crate) fn avant(tache: Tache) -> Issue {
-    avant_ou(tache, &mut || {})
+    let issue = avant_ou(tache, &mut || {});
+    abaisser();
+    issue
 }
 
-/// `avant`, et `pendant` (ce qui ne s'arrête jamais) refait au premier report, puis chaque heure de l'attente.
+/// L'attente seule, à la priorité de l'appelant, et `pendant` (ce qui ne s'arrête jamais) refait au premier report,
+/// puis chaque heure de l'attente. Lancée à la main dans un terminal, la tâche n'attend pas : la personne est là. En
+/// « Toujours discret », la baisse est redite par une notification au premier lancement, puis une fois par jour.
 pub(crate) fn avant_ou(tache: Tache, pendant: &mut dyn FnMut()) -> Issue {
-    let _ = basse();
     if crate::protection::blocage::gardes::console_reelle() {
         return Issue::Tourne;
     }
     let dossier = crate::socle::dossier_local();
-    let issue = attendre_dans(&dossier, tache, mode(), &mut sondes::Reelles::nouvelles(), pendant);
-    let maintenant = chrono::Utc::now().timestamp();
-    for (titre, corps) in bulles_a_rendre(&dossier, issue, maintenant) {
-        crate::reseau::surveillance::notifier(&titre, &corps);
-    }
-    issue
+    rappel_dans(&dossier, mode(), maintenant_mur(), &mut avertir);
+    attendre_dans(&dossier, tache, &mut mode, &mut sondes::Reelles::nouvelles(), pendant)
 }
 
-/// Une bulle d'information (ni alerte haute ou critique, ni geste à faire maintenant) : sous une charge qui se voit
-/// d'un coup (GameMode, plein écran) ou en « Toujours discret », gardée pour la fin de la charge et notée au journal
-/// tout de suite. `false` : à montrer maintenant.
-pub(crate) fn garder_bulle(titre: &str, corps: &str) -> bool {
-    let raison = match mode() {
-        Mode::Normal => None,
-        Mode::ToujoursDiscret => Some(Raison::Toujours),
-        Mode::Automatique => sondes::instantanee(),
-    };
-    let Some(raison) = raison else {
-        return false;
-    };
-    let garde = garder_bulle_dans(
-        &crate::socle::dossier_local(),
-        titre,
-        corps,
-        chrono::Utc::now().timestamp(),
-    );
-    if let Err(e) = &garde {
-        crate::modele::Echec::echoue("discret/bulle", e.to_string()).journaliser();
+/// Au moment du travail lourd planifié : tout le processus en priorité basse (chaque fil, et ceux qu'ils créeront),
+/// sauf en « Normal ». Le processus ne remonte plus : rien de ce qui protège ne doit venir après (`surveillance::passe`
+/// fait ses contrôles légers avant).
+pub(crate) fn abaisser() {
+    if mode() != Mode::Normal {
+        let _ = basse();
     }
-    let quoi = if garde.is_ok() {
-        trf!(
-            "Notification gardée pour la fin de la charge ({}) : {titre}. {corps}",
-            "Notification kept for the end of the load ({}): {titre}. {corps}",
-            raison.texte()
-        )
-    } else {
-        trf!("Notification : {titre}. {corps}", "Notification: {titre}. {corps}")
+}
+
+/// Une analyse lancée à la main (menu, Dépanner, `--json`) : `f` dans un fil à elle, en priorité basse (sauf en
+/// « Normal »), qui se termine avec elle. Le fil appelant, et ceux qu'il créera ensuite, gardent leur priorité. Le fil
+/// refusé : `f` tourne dans l'appelant, à sa priorité. Une panique de `f` revient à l'appelant, rattrapée comme
+/// avant si l'appelant était sous une garde (`journal::rattraper`).
+pub(crate) fn en_priorite_basse(f: impl FnOnce() + Send) {
+    let bas = mode() != Mode::Normal;
+    let sous_garde = crate::journal::sous_garde();
+    let place = std::sync::Mutex::new(Some(f));
+    let prendre = || place.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    let fait = std::thread::scope(|s| {
+        let fil = crate::socle::fil::dans(s, "discret-analyse", || -> std::thread::Result<()> {
+            let _bas = bas.then(priorite::FilBas::prendre);
+            let Some(f) = prendre() else {
+                return Ok(());
+            };
+            if sous_garde {
+                crate::journal::rattraper(std::panic::AssertUnwindSafe(f))
+            } else {
+                f();
+                Ok(())
+            }
+        });
+        match fil {
+            Ok(h) => {
+                if let Err(p) = h.join().and_then(|r| r) {
+                    std::panic::resume_unwind(p);
+                }
+                true
+            }
+            Err(_) => false,
+        }
+    });
+    if !fait && let Some(f) = prendre() {
+        f();
+    }
+}
+
+/// Faut-il redire « Toujours discret », le dernier rappel datant de `dernier` ? Au premier lancement, puis une fois par
+/// jour (et si l'heure a reculé depuis).
+fn rappel_du(dernier: Option<i64>, maintenant: i64) -> bool {
+    dernier.is_none_or(|d| maintenant < d || maintenant.saturating_sub(d) >= JOUR_S)
+}
+
+/// En « Toujours discret », la baisse redite par `avertir` si c'est le moment, et le moment noté ; dans un autre mode,
+/// le dernier rappel oublié, pour que le prochain « Toujours discret » se redise tout de suite.
+fn rappel_dans(dossier: &Path, m: Mode, maintenant: i64, avertir: &mut dyn FnMut(&str, &str)) {
+    let dernier = match lire_dans(dossier) {
+        Etat::Cru(f) => f.rappel,
+        Etat::Vide | Etat::Douteux(_) => None,
     };
+    if m != Mode::ToujoursDiscret {
+        if dernier.is_some() {
+            let _ = modifier_dans(dossier, maintenant, |f| f.rappel = None);
+        }
+        return;
+    }
+    if !rappel_du(dernier, maintenant) {
+        return;
+    }
+    avertir(
+        tr!(
+            "Vanguard : mode « Toujours discret » choisi",
+            "Vanguard: “Always quiet” mode chosen"
+        ),
+        tr!(
+            "Une baisse de protection : la passe horaire, l'entretien et les listes du garde ne tournent qu'une fois toutes les 6 heures au plus. Les alertes graves, le veilleur, le garde et le pare-feu ne changent pas. La remettre : vanguard parametres performance automatique.",
+            "A protection decrease: the hourly pass, the check-up and the guard lists run only once every 6 hours at most. Serious alerts, the watcher, the guard and the firewall do not change. Turn it back: vanguard settings performance automatic."
+        ),
+    );
+    // Non noté (disque plein, dossier refusé) : le lancement suivant le redit, plutôt que de se taire.
+    let _ = modifier_dans(dossier, maintenant, |f| f.rappel = Some(maintenant));
+}
+
+/// Une bulle d'information (l'entretien du mois quand il n'a rien à faire faire) : montrée tout de suite à une vraie
+/// console, en « Normal » ou sans charge. Sous une charge, notée au journal tout de suite, puis montrée par ce
+/// processus à la fin de la charge, 6 heures au plus (l'horloge monotone).
+pub(crate) fn montrer_info(titre: &str, corps: &str, montrer: &mut dyn FnMut(&str, &str)) {
+    if crate::protection::blocage::gardes::console_reelle() {
+        montrer(titre, corps);
+        return;
+    }
+    montrer_info_avec(titre, corps, &mut mode, &mut sondes::Reelles::nouvelles(), montrer);
+}
+
+fn montrer_info_avec(
+    titre: &str,
+    corps: &str,
+    mode: &mut dyn FnMut() -> Mode,
+    sondes: &mut dyn Sondes,
+    montrer: &mut dyn FnMut(&str, &str),
+) {
+    let mut gardee = false;
+    while sondes.ecoule() < LIMITE && mode() != Mode::Normal {
+        let raison = match sondes.observer() {
+            Observation::Libre => break,
+            Observation::AConfirmer => {
+                sondes.dormir(PAS_OBSERVATION);
+                continue;
+            }
+            Observation::Charge(r) => r,
+        };
+        if !gardee {
+            gardee = true;
+            noter_bulle(titre, corps, raison);
+        }
+        sondes.dormir(PAS_ATTENTE);
+    }
+    montrer(titre, corps);
+}
+
+fn noter_bulle(titre: &str, corps: &str, raison: Raison) {
+    let quoi = trf!(
+        "Notification gardée pour la fin de la charge ({}), 6 heures au plus : {titre}. {corps}",
+        "Notification kept for the end of the load ({}), 6 hours at most: {titre}. {corps}",
+        raison.texte()
+    );
     crate::modele::journal::noter(
         Evenement::action(Source::Vanguard, &quoi, true, &[])
             .cle(Some("discret|bulle"))
             .gravite(Niveau::Info),
     );
-    garde.is_ok()
 }
 
-fn garder_bulle_dans(dossier: &Path, titre: &str, corps: &str, mur: i64) -> std::io::Result<()> {
-    modifier_dans(dossier, |f| {
-        if f.bulles.len() >= BULLES_MAX {
-            f.bulles.remove(0);
-        }
-        f.bulles.push(Bulle {
-            titre: titre.chars().take(CORPS_MAX).collect(),
-            corps: corps.chars().take(CORPS_MAX).collect(),
-            mur,
-        });
-    })
-}
-
-/// Les bulles à montrer maintenant, retirées de l'état avant d'être montrées (au plus une fois) : toutes quand rien
-/// ne retient plus ; à la limite, celles gardées depuis 6 heures (ou datées dans l'avenir : l'heure a reculé).
-fn bulles_a_rendre(dossier: &Path, issue: Issue, maintenant: i64) -> Vec<(String, String)> {
-    let Etat::Cru(f) = lire_dans(dossier) else {
-        return Vec::new();
-    };
-    if f.bulles.is_empty() {
-        return Vec::new();
-    }
-    let a_rendre = |b: &Bulle| {
-        issue != Issue::Limite
-            || maintenant
-                .checked_sub(b.mur)
-                .and_then(|a| u64::try_from(a).ok())
-                .is_none_or(|a| a >= LIMITE_S)
-    };
-    modifier_dans(dossier, |f| {
-        let (rendues, gardees): (Vec<Bulle>, Vec<Bulle>) =
-            std::mem::take(&mut f.bulles).into_iter().partition(a_rendre);
-        f.bulles = gardees;
-        rendues.into_iter().map(|b| (b.titre, b.corps)).collect()
-    })
-    .unwrap_or_default()
-}
-
-/// Le constat du bilan : toujours un (le nombre de vérifications ne change pas avec le réglage). « Toujours discret »
-/// est une information, comme la protection en temps réel coupée.
+/// Le constat du bilan : toujours un (le nombre de vérifications ne change pas avec le réglage). Le réglage et l'état
+/// lus sont ceux du compte qui a lancé Vanguard, même sous sudo ou pkexec. « Toujours discret », une limite atteinte
+/// 3 fois de suite, ou un réglage qui ne se lit pas : une information, comme la protection en temps réel coupée.
 pub(crate) fn constat() -> crate::machine::Constat {
-    constat_de(mode())
+    let (dossier, _) = crate::protection::temps_reel::dossier_local_appelant();
+    let reglage = crate::parametres::performance_du_compte(&dossier).map(|p| Mode::lu(p.as_deref()));
+    let etat = lire_juge(crate::sceau::juge_sans_ecrire_dans(&dossier, crate::sceau::DISCRET));
+    constat_de(reglage, &etat)
 }
 
-fn constat_de(m: Mode) -> crate::machine::Constat {
+fn constat_de(reglage: Result<Mode, String>, etat: &Etat) -> crate::machine::Constat {
     const CAT: &str = "Surveillance";
-    match m {
-        Mode::ToujoursDiscret => crate::machine::alerte(
+    let de_suite = match etat {
+        Etat::Cru(f) => f.de_suite.values().copied().max().unwrap_or(0),
+        Etat::Vide | Etat::Douteux(_) => 0,
+    };
+    match reglage {
+        Err(raison) => crate::machine::alerte(
+            CAT,
+            Niveau::Info,
+            trf!(
+                "Le réglage Performance du compte ne se lit pas d'ici ({raison}) : le mode discret n'est pas vérifié.",
+                "The account's Performance setting cannot be read from here ({raison}): quiet mode is not checked."
+            ),
+        ),
+        Ok(Mode::ToujoursDiscret) => crate::machine::alerte(
             CAT,
             Niveau::Info,
             tr!(
-                "Mode « Toujours discret » choisi : la passe horaire, l'entretien et les listes du garde ne tournent qu'une fois toutes les 6 heures au plus. Le veilleur, le garde, le pare-feu et l'arrêt du malware connu ne changent pas. « vanguard parametres performance automatique » le remet.",
-                "“Always quiet” mode chosen: the hourly pass, the check-up and the guard lists run only once every 6 hours at most. The watcher, the guard, the firewall and stopping known malware do not change. “vanguard settings performance automatic” turns it back."
+                "Mode « Toujours discret » choisi : la passe horaire, l'entretien et les listes du garde ne tournent qu'une fois toutes les 6 heures au plus. Les alertes graves, le veilleur, le garde et le pare-feu ne changent pas. « vanguard parametres performance automatique » le remet.",
+                "“Always quiet” mode chosen: the hourly pass, the check-up and the guard lists run only once every 6 hours at most. Serious alerts, the watcher, the guard and the firewall do not change. “vanguard settings performance automatic” turns it back."
             ),
         ),
-        Mode::Automatique | Mode::Normal => crate::machine::ok(
+        Ok(Mode::Automatique) if de_suite >= DE_SUITE_ALERTE => crate::machine::alerte(
+            CAT,
+            Niveau::Info,
+            trf!(
+                "Mode discret : la limite de 6 heures d'attente a été atteinte {de_suite} fois de suite. Une charge dure depuis longtemps, ou un programme la fait croire ; rien ne reporte plus jusqu'à une vraie fin de charge.",
+                "Quiet mode: the 6-hour wait limit has been reached {de_suite} times in a row. A load has lasted a long time, or a program fakes one; nothing postpones any more until a real end of load."
+            ),
+        ),
+        Ok(m) => crate::machine::ok(
             CAT,
             trf!(
-                "Mode discret : {} (6 heures d'attente au plus sous une charge).",
-                "Quiet mode: {} (6 hours of waiting at most under load).",
+                "Mode discret : {} (6 heures d'attente au plus par jour sous une charge).",
+                "Quiet mode: {} (6 hours of waiting a day at most under load).",
                 m.nom()
             ),
         ),
     }
+}
+
+/// La ligne de l'entretien du mois en « Toujours discret » : la baisse redite, et la notification montrée tout de
+/// suite (`entretien`).
+pub(crate) fn pour_entretien() -> Option<String> {
+    (mode() == Mode::ToujoursDiscret).then(|| {
+        tr!(
+            "Mode « Toujours discret » choisi : la passe horaire ne tourne qu'une fois toutes les 6 heures au plus. vanguard parametres performance automatique le remet.",
+            "“Always quiet” mode chosen: the hourly pass runs only once every 6 hours at most. vanguard settings performance automatic turns it back."
+        )
+        .to_string()
+    })
 }
 
 /// Ce que l'écran des Paramètres dit du mode : les trois modes, ce qui n'attend jamais, ce qui se détecte ici, et ce
@@ -564,8 +884,8 @@ fn constat_de(m: Mode) -> crate::machine::Constat {
 #[cfg(target_os = "linux")]
 pub(crate) fn explication() -> &'static str {
     tr!(
-        "Automatique : sous une charge, la passe horaire, l'entretien et les listes du garde attendent sa fin, 6 heures au plus, et les bulles d'information aussi. Normal : rien n'attend. Toujours discret : tout attend 6 heures, une baisse de protection, demandée. Jamais en attente : le veilleur, le garde, le pare-feu, l'arrêt du malware connu et les alertes. Charge reconnue : GameMode, une fenêtre plein écran sous Hyprland, le processeur saturé 2 minutes ; le plein écran de GNOME et de Plasma ne se voit pas (pas de moyen simple et sûr). Le travail lourd tourne toujours en priorité basse pour le processeur ; pour le disque, seulement sous les ordonnanceurs bfq et mq-deadline (kyber et none l'ignorent).",
-        "Automatic: under load, the hourly pass, the check-up and the guard lists wait for it to end, 6 hours at most, and information bubbles too. Normal: nothing waits. Always quiet: everything waits 6 hours, a protection decrease, asked first. Never waiting: the watcher, the guard, the firewall, stopping known malware and alerts. Load recognized: GameMode, a full-screen window under Hyprland, the processor saturated for 2 minutes; GNOME and Plasma full screen is not seen (no simple and safe way). Heavy work always runs at low processor priority; for the disk, only under the bfq and mq-deadline schedulers (kyber and none ignore it)."
+        "Automatique : sous une charge, la passe horaire, l'entretien et les listes du garde attendent sa fin, 6 heures au plus par jour ; après une limite, plus rien n'attend avant une vraie fin de charge. Normal : comme avant le mode discret, rien n'attend ni ne passe en priorité basse. Toujours discret : tout attend 6 heures, une baisse de protection, demandée et redite chaque jour. Jamais en attente : le veilleur, le garde, le pare-feu, les contrôles légers de la passe (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu) et toute alerte grave ; seule la bulle de l'entretien qui n'a rien à faire faire attend la fin d'une charge, 6 heures au plus. Charge reconnue : GameMode, une fenêtre plein écran sous Hyprland, le processeur saturé 2 minutes ; le plein écran de GNOME et de Plasma ne se voit pas (pas de moyen simple et sûr). Hors de Normal, le travail lourd tourne en priorité basse pour le processeur ; pour le disque, seulement sous les ordonnanceurs bfq et mq-deadline (kyber et none l'ignorent).",
+        "Automatic: under load, the hourly pass, the check-up and the guard lists wait for it to end, 6 hours a day at most; after a limit, nothing waits again before a real end of load. Normal: as before quiet mode, nothing waits or goes to low priority. Always quiet: everything waits 6 hours, a protection decrease, asked first and said again every day. Never waiting: the watcher, the guard, the firewall, the pass's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware) and any serious alert; only the check-up bubble with nothing to act on waits for a load to end, 6 hours at most. Load recognized: GameMode, a full-screen window under Hyprland, the processor saturated for 2 minutes; GNOME and Plasma full screen is not seen (no simple and safe way). Outside Normal, heavy work runs at low processor priority; for the disk, only under the bfq and mq-deadline schedulers (kyber and none ignore it)."
     )
 }
 
@@ -573,13 +893,14 @@ pub(crate) fn explication() -> &'static str {
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn explication() -> &'static str {
     tr!(
-        "Automatique : sous une charge, la passe horaire et l'entretien attendent sa fin, 6 heures au plus, et les bulles d'information aussi. Normal : rien n'attend. Toujours discret : tout attend 6 heures, une baisse de protection, demandée. Jamais en attente : le blocage, le pare-feu, l'arrêt du malware connu et les alertes. Charge reconnue : ce que Windows dit (jeu plein écran, présentation, « occupé ») ; la charge du processeur ne se lit pas ici. Le travail lourd tourne toujours en priorité basse (mode arrière-plan de Windows).",
-        "Automatic: under load, the hourly pass and the check-up wait for it to end, 6 hours at most, and information bubbles too. Normal: nothing waits. Always quiet: everything waits 6 hours, a protection decrease, asked first. Never waiting: blocking, the firewall, stopping known malware and alerts. Load recognized: what Windows says (full-screen game, presentation, “busy”); processor load is not read here. Heavy work always runs at low priority (Windows background mode)."
+        "Automatique : sous une charge, la passe horaire et l'entretien attendent sa fin, 6 heures au plus par jour ; après une limite, plus rien n'attend avant une vraie fin de charge. Normal : comme avant le mode discret, rien n'attend ni ne passe en priorité basse. Toujours discret : tout attend 6 heures, une baisse de protection, demandée et redite chaque jour. Jamais en attente : le blocage, le pare-feu, les contrôles légers de la passe (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu) et toute alerte grave ; seule la bulle de l'entretien qui n'a rien à faire faire attend la fin d'une charge, 6 heures au plus. Charge reconnue : ce que Windows dit (jeu plein écran, présentation, « occupé ») ; la charge du processeur ne se lit pas ici. Hors de Normal, le travail lourd tourne en priorité basse (mode arrière-plan de Windows).",
+        "Automatic: under load, the hourly pass and the check-up wait for it to end, 6 hours a day at most; after a limit, nothing waits again before a real end of load. Normal: as before quiet mode, nothing waits or goes to low priority. Always quiet: everything waits 6 hours, a protection decrease, asked first and said again every day. Never waiting: blocking, the firewall, the pass's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware) and any serious alert; only the check-up bubble with nothing to act on waits for a load to end, 6 hours at most. Load recognized: what Windows says (full-screen game, presentation, “busy”); processor load is not read here. Outside Normal, heavy work runs at low priority (Windows background mode)."
     )
 }
 
-/// Le changement de mode, au journal : daté, à côté des reports qu'il entraîne.
-pub(crate) fn noter_changement(avant: Mode, apres: Mode) {
+/// Le changement de mode, au journal : daté, à côté des reports qu'il entraîne. `false` : la note n'a pas pu
+/// s'écrire (une baisse ne se fait pas sans elle, `parametres::regler_performance`).
+pub(crate) fn noter_changement(avant: Mode, apres: Mode) -> bool {
     let quoi = trf!(
         "Paramètres › Performance : {} → {}",
         "Settings › Performance: {} → {}",
@@ -595,404 +916,10 @@ pub(crate) fn noter_changement(avant: Mode, apres: Mode) {
         Evenement::action(Source::Utilisateur, &quoi, true, &[])
             .cle(Some(&format!("discret|mode|{}", apres.cle())))
             .gravite(gravite),
-    );
+    )
+    .is_some()
 }
 
 #[cfg(test)]
 #[allow(clippy::arithmetic_side_effects)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    fn jetable(nom: &str) -> PathBuf {
-        let d = crate::essais::temporaire().join(format!("vanguard-discret-{nom}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
-
-    const MUR: i64 = 1_800_000_000;
-    const BOOT: &str = "1f0e2d3c-0000-4000-8000-00000000abcd";
-
-    /// Des sondes au temps simulé : `charge(t)` dit l'observation à l'instant `t` ; dormir avance le temps.
-    struct Simulees {
-        t: Duration,
-        charge: Box<dyn FnMut(Duration) -> Observation>,
-        /// L'heure et le compteur au début ; `None` : le compteur ne se lit pas.
-        debut: Option<(i64, u64)>,
-        /// Appelé à chaque sommeil (un programme qui efface l'état, par exemple).
-        en_dormant: Box<dyn FnMut()>,
-    }
-
-    impl Simulees {
-        fn new(charge: impl FnMut(Duration) -> Observation + 'static) -> Simulees {
-            Simulees {
-                t: Duration::ZERO,
-                charge: Box::new(charge),
-                debut: Some((MUR, 3_600_000)),
-                en_dormant: Box::new(|| {}),
-            }
-        }
-    }
-
-    impl Sondes for Simulees {
-        fn observer(&mut self) -> Observation {
-            (self.charge)(self.t)
-        }
-        fn moment(&self) -> Option<Moment> {
-            let (mur, ms) = self.debut?;
-            let s = i64::try_from(self.t.as_secs()).unwrap();
-            Some(Moment {
-                mur: mur + s,
-                demarrage: BOOT.into(),
-                ms: ms + u64::try_from(self.t.as_millis()).unwrap(),
-            })
-        }
-        fn ecoule(&self) -> Duration {
-            self.t
-        }
-        fn dormir(&mut self, d: Duration) {
-            self.t += d;
-            // Une attente sans fin échoue au lieu de bloquer l'essai : rien n'attend plus de 6 heures, deux jours
-            // simulés sont déjà une faute.
-            assert!(
-                self.t < Duration::from_hours(48),
-                "attente sans fin : {:?} simulées",
-                self.t
-            );
-            (self.en_dormant)();
-        }
-    }
-
-    fn toujours(o: Observation) -> impl FnMut(Duration) -> Observation {
-        move |_| o
-    }
-
-    fn attendre(d: &Path, mode: Mode, s: &mut Simulees) -> (Issue, u32) {
-        let mut rappels = 0;
-        let issue = attendre_dans(d, Tache::Passe, mode, s, &mut || rappels += 1);
-        (issue, rappels)
-    }
-
-    fn reports(d: &Path) -> BTreeMap<String, Debut> {
-        match lire_dans(d) {
-            Etat::Cru(f) => f.reports,
-            Etat::Vide => BTreeMap::new(),
-            Etat::Douteux(e) => panic!("douteux : {e}"),
-        }
-    }
-
-    const H6: Duration = Duration::from_secs(21_600);
-
-    /// Une charge qui ne finit jamais : la tâche tourne au bout de 6 heures, pas avant, pas beaucoup après.
-    #[test]
-    fn une_charge_sans_fin_ne_retient_pas_plus_de_6_heures() {
-        let d = jetable("sans-fin");
-        let mut s = Simulees::new(toujours(Observation::Charge(Raison::GameMode)));
-        let (issue, rappels) = attendre(&d, Mode::Automatique, &mut s);
-        assert_eq!(issue, Issue::Limite);
-        assert!(s.t >= H6 && s.t <= H6 + PAS_ATTENTE, "{:?}", s.t);
-        // Au premier report, puis chaque heure : l'arrêt du malware connu ne s'arrête pas.
-        assert_eq!(rappels, 6);
-        assert!(reports(&d).is_empty(), "le report est retiré à la reprise");
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    /// Un programme qui efface l'état à chaque instant (pour remettre le compte à zéro) ne prolonge rien : l'horloge
-    /// monotone du processus tient la limite.
-    #[test]
-    fn l_etat_efface_sans_cesse_ne_prolonge_pas_l_attente() {
-        let d = jetable("efface");
-        let chemin = d.clone();
-        let mut s = Simulees::new(toujours(Observation::Charge(Raison::PleinEcran)));
-        s.en_dormant = Box::new(move || {
-            let _ = std::fs::remove_file(chemin.join(crate::sceau::DISCRET));
-        });
-        let (issue, _) = attendre(&d, Mode::Automatique, &mut s);
-        assert_eq!(issue, Issue::Limite);
-        assert!(s.t <= H6 + PAS_ATTENTE, "{:?}", s.t);
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    /// Un lancement d'avant a déjà attendu 5 heures (noté) : celui-ci n'attend que l'heure qui reste.
-    #[test]
-    fn un_report_d_un_lancement_d_avant_compte() {
-        let d = jetable("avant");
-        modifier_dans(&d, |f| {
-            f.reports.insert(
-                "passe".into(),
-                Debut {
-                    mur: MUR - 5 * 3600,
-                    demarrage: BOOT.into(),
-                    ms: 3_600_000,
-                },
-            );
-        })
-        .unwrap();
-        let mut s = Simulees::new(toujours(Observation::Charge(Raison::Charge)));
-        // Le compteur du démarrage a avancé de 5 h depuis le report, comme l'heure.
-        s.debut = Some((MUR, 3_600_000 + 18_000_000));
-        let (issue, _) = attendre(&d, Mode::Automatique, &mut s);
-        assert_eq!(issue, Issue::Limite);
-        let reste = Duration::from_secs(3600);
-        assert!(s.t >= reste && s.t <= reste + PAS_ATTENTE, "{:?}", s.t);
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    /// L'heure remise en arrière (le report daté dans l'avenir), ou le compteur du démarrage plus vieux que l'heure ne
-    /// le dit : la tâche tourne tout de suite.
-    #[test]
-    fn une_heure_qui_ment_fait_tourner_tout_de_suite() {
-        let m = Moment {
-            mur: MUR,
-            demarrage: BOOT.into(),
-            ms: 30_000_000,
-        };
-        let etat = |mur, ms| {
-            let mut f = Fichier {
-                v: FORME,
-                ..Fichier::default()
-            };
-            f.reports.insert(
-                "passe".into(),
-                Debut {
-                    mur,
-                    demarrage: BOOT.into(),
-                    ms,
-                },
-            );
-            Etat::Cru(f)
-        };
-        let ici = Duration::ZERO;
-        // Daté dans l'avenir.
-        assert_eq!(
-            decider(&etat(MUR + 60, 29_000_000), Tache::Passe, Some(&m), ici),
-            Decision::Limite
-        );
-        // L'heure dit 1 h, le compteur 7 h : le plus grand compte.
-        assert_eq!(
-            decider(&etat(MUR - 3600, 30_000_000 - 25_200_000), Tache::Passe, Some(&m), ici),
-            Decision::Limite
-        );
-        // Compteur revenu en arrière dans le même démarrage.
-        assert_eq!(
-            decider(&etat(MUR - 60, 31_000_000), Tache::Passe, Some(&m), ici),
-            Decision::Limite
-        );
-        // Tout s'accorde, 1 h : attendre encore.
-        assert_eq!(
-            decider(&etat(MUR - 3600, 30_000_000 - 3_600_000), Tache::Passe, Some(&m), ici),
-            Decision::Reporter { nouveau: false }
-        );
-        // Un autre démarrage : l'heure seule.
-        let autre = Moment {
-            demarrage: "autre".into(),
-            ..m.clone()
-        };
-        assert_eq!(
-            decider(&etat(MUR - 3600, 99_000_000), Tache::Passe, Some(&autre), ici),
-            Decision::Reporter { nouveau: false }
-        );
-        assert_eq!(
-            decider(&etat(MUR - 21_600, 0), Tache::Passe, Some(&autre), ici),
-            Decision::Limite
-        );
-        // Rien pour compter, un état douteux : tout de suite.
-        assert_eq!(decider(&Etat::Vide, Tache::Passe, None, ici), Decision::Limite);
-        assert_eq!(
-            decider(&Etat::Douteux("x".into()), Tache::Passe, Some(&m), ici),
-            Decision::Limite
-        );
-        assert_eq!(decider(&Etat::Vide, Tache::Passe, Some(&m), H6), Decision::Limite);
-        assert_eq!(
-            decider(&Etat::Vide, Tache::Passe, Some(&m), ici),
-            Decision::Reporter { nouveau: true }
-        );
-    }
-
-    /// Un état changé hors de Vanguard (un report forgé « tout neuf ») ne fait pas attendre.
-    #[test]
-    fn un_etat_forge_ne_fait_pas_attendre() {
-        let d = jetable("forge");
-        modifier_dans(&d, |_| {}).unwrap();
-        std::fs::write(
-            d.join(crate::sceau::DISCRET),
-            format!(r#"{{"v":1,"reports":{{"passe":{{"mur":{MUR},"demarrage":"{BOOT}","ms":3600000}}}}}}"#),
-        )
-        .unwrap();
-        let mut s = Simulees::new(toujours(Observation::Charge(Raison::GameMode)));
-        assert_eq!(attendre(&d, Mode::Automatique, &mut s).0, Issue::Limite);
-        assert_eq!(s.t, Duration::ZERO);
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    /// Le compteur du démarrage illisible : rien pour compter les 6 heures, la tâche tourne.
-    #[test]
-    fn sans_horloge_rien_n_attend() {
-        let d = jetable("sans-horloge");
-        let mut s = Simulees::new(toujours(Observation::Charge(Raison::GameMode)));
-        s.debut = None;
-        assert_eq!(attendre(&d, Mode::Automatique, &mut s).0, Issue::Limite);
-        assert_eq!(s.t, Duration::ZERO);
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    /// La charge finit au bout d'une heure : la tâche tourne aussitôt, le report retiré.
-    #[test]
-    fn la_fin_de_la_charge_fait_tourner() {
-        let d = jetable("fin");
-        let fin = Duration::from_secs(3600);
-        let mut s = Simulees::new(move |t| {
-            if t < fin {
-                Observation::Charge(Raison::PleinEcran)
-            } else {
-                Observation::Libre
-            }
-        });
-        let (issue, rappels) = attendre(&d, Mode::Automatique, &mut s);
-        assert_eq!(issue, Issue::FinCharge);
-        assert!(s.t >= fin && s.t <= fin + PAS_ATTENTE);
-        assert_eq!(rappels, 1);
-        assert!(reports(&d).is_empty());
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    /// Le processeur saturé moins de 2 minutes ne reporte rien ; plus longtemps, oui.
-    #[test]
-    fn la_charge_du_processeur_doit_durer_2_minutes() {
-        let d = jetable("processeur");
-        let mut p = sondes::Prolongee::default();
-        let mut s = Simulees::new(move |t| p.observer(t < Duration::from_secs(90), t));
-        assert_eq!(attendre(&d, Mode::Automatique, &mut s).0, Issue::Tourne);
-        assert_eq!(s.t, Duration::from_secs(90));
-        let mut p = sondes::Prolongee::default();
-        let mut s = Simulees::new(move |t| p.observer(t < Duration::from_secs(600), t));
-        assert_eq!(attendre(&d, Mode::Automatique, &mut s).0, Issue::FinCharge);
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    /// Normal : rien n'attend, même sous une charge. Toujours discret : 6 heures, même sans charge.
-    #[test]
-    fn les_modes_normal_et_toujours_discret() {
-        let d = jetable("modes");
-        let mut s = Simulees::new(toujours(Observation::Charge(Raison::GameMode)));
-        assert_eq!(attendre(&d, Mode::Normal, &mut s), (Issue::Tourne, 0));
-        assert_eq!(s.t, Duration::ZERO);
-        let mut s = Simulees::new(toujours(Observation::Libre));
-        assert_eq!(attendre(&d, Mode::ToujoursDiscret, &mut s).0, Issue::Limite);
-        assert!(s.t >= H6 && s.t <= H6 + PAS_ATTENTE);
-        let mut s = Simulees::new(toujours(Observation::Libre));
-        assert_eq!(attendre(&d, Mode::Automatique, &mut s), (Issue::Tourne, 0));
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    /// Un réglage absent, inconnu ou mal écrit vaut Automatique, jamais Toujours discret.
-    #[test]
-    fn un_reglage_inconnu_vaut_automatique() {
-        for v in [
-            None,
-            Some(""),
-            Some("Toujours-Discret"),
-            Some("toujours discret"),
-            Some("oui"),
-            Some("x"),
-        ] {
-            assert_eq!(Mode::lu(v), Mode::Automatique, "{v:?}");
-        }
-        assert_eq!(Mode::lu(Some("toujours-discret")), Mode::ToujoursDiscret);
-        assert_eq!(Mode::lu(Some("normal")), Mode::Normal);
-        for m in [Mode::Automatique, Mode::ToujoursDiscret, Mode::Normal] {
-            assert_eq!(Mode::lu(Some(m.cle())), m);
-            assert_eq!(Mode::depuis_mot(m.mot()), Some(m));
-        }
-        assert_eq!(Mode::depuis_mot("n'importe"), None);
-    }
-
-    /// Les bulles gardées : toutes rendues à la fin d'une charge ; à la limite, seulement celles de plus de 6 heures ;
-    /// au plus 20, les plus anciennes laissées.
-    #[test]
-    fn les_bulles_gardees_sont_rendues_une_fois() {
-        let d = jetable("bulles");
-        garder_bulle_dans(&d, "Vieille", "texte", MUR - 21_600).unwrap();
-        garder_bulle_dans(&d, "Récente", "texte", MUR - 60).unwrap();
-        assert_eq!(
-            bulles_a_rendre(&d, Issue::Limite, MUR),
-            vec![("Vieille".to_string(), "texte".to_string())]
-        );
-        assert_eq!(
-            bulles_a_rendre(&d, Issue::FinCharge, MUR),
-            vec![("Récente".to_string(), "texte".to_string())]
-        );
-        assert_eq!(bulles_a_rendre(&d, Issue::Tourne, MUR).len(), 0);
-        for i in 0..25 {
-            garder_bulle_dans(&d, &format!("n{i}"), &"x".repeat(5_000), MUR).unwrap();
-        }
-        let rendues = bulles_a_rendre(&d, Issue::Tourne, MUR);
-        assert_eq!(rendues.len(), BULLES_MAX);
-        assert_eq!(rendues[0].0, "n5");
-        assert_eq!(rendues[0].1.chars().count(), CORPS_MAX);
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    /// Le bilan : toujours un constat, une information en « Toujours discret », jamais un problème qui compte.
-    #[test]
-    fn le_constat_dit_toujours_discret() {
-        let c = constat_de(Mode::ToujoursDiscret);
-        assert_eq!(c.probleme, Some(Niveau::Info));
-        assert!(constat_de(Mode::Automatique).probleme.is_none());
-        assert!(constat_de(Mode::Normal).probleme.is_none());
-    }
-
-    /// La garde du temps réel : la protection des fichiers, le veilleur, le garde root, le pare-feu et l'arrêt du
-    /// malware connu ne passent jamais par le mode discret (rien n'y attend une charge). Seule la mise à jour des
-    /// listes, côté compte (`garde/compte.rs`), attend ; le garde garde les siennes. Et la passe horaire qui attend
-    /// arrête toujours le malware connu pendant qu'elle attend.
-    #[test]
-    fn le_temps_reel_ne_passe_jamais_par_le_mode_discret() {
-        fn lire_tout(chemin: &Path, sortie: &mut Vec<(PathBuf, String)>) {
-            if chemin.is_dir() {
-                let mut entrees: Vec<_> = std::fs::read_dir(chemin).unwrap().map(|e| e.unwrap().path()).collect();
-                entrees.sort();
-                for e in entrees {
-                    lire_tout(&e, sortie);
-                }
-            } else if chemin.extension().is_some_and(|x| x == "rs") {
-                sortie.push((chemin.to_path_buf(), std::fs::read_to_string(chemin).unwrap()));
-            }
-        }
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut fichiers = Vec::new();
-        for p in [
-            "protection/temps_reel.rs",
-            "protection/blocage",
-            "machine/linux/veilleur.rs",
-            "machine/linux/veilleur_fichiers.rs",
-            "machine/linux/garde",
-        ] {
-            assert!(src.join(p).exists(), "{p} introuvable");
-            lire_tout(&src.join(p), &mut fichiers);
-        }
-        assert!(fichiers.len() > 15);
-        for (chemin, texte) in &fichiers {
-            if chemin.ends_with("garde/compte.rs") {
-                // Côté compte : un seul appel, celui de la mise à jour des listes.
-                assert_eq!(texte.matches("discret::").count(), 2, "{}", chemin.display());
-                assert!(texte.contains("crate::discret::avant(crate::discret::Tache::Listes)"));
-                continue;
-            }
-            assert!(
-                !texte.contains("discret::"),
-                "{} passe par le mode discret",
-                chemin.display()
-            );
-        }
-        // Comparé sans les blancs : rustfmt coupe l'appel sur plusieurs lignes.
-        let surveillance: String = std::fs::read_to_string(src.join("reseau/surveillance.rs"))
-            .unwrap()
-            .split_whitespace()
-            .collect();
-        assert!(surveillance.contains(
-            "crate::discret::avant_ou(crate::discret::Tache::Passe,&mutcrate::protection::blocage::en_surveillance"
-        ));
-    }
-}
+mod tests;

@@ -4,8 +4,10 @@
 //! clamscan compris). Sous Windows, le mode « arrière-plan » du processus (processeur, disque et mémoire), sinon la
 //! classe de priorité « inactive ».
 //!
-//! Un compte sans droits ne peut pas revenir en arrière : passée basse, la priorité le reste jusqu'à la fin du
-//! processus, ce qui est voulu pour une passe, un entretien ou une analyse. Le disque : les ordonnanceurs « kyber » et
+//! Un compte sans droits ne peut pas revenir en arrière : sous Linux, un fil passé bas le reste jusqu'à sa fin. D'où
+//! deux usages seulement : tout le processus (`basse`), au moment du travail lourd planifié, quand rien de ce qui
+//! protège ne vient plus après ; ou un fil à lui seul (`FilBas`), qui se termine avec l'analyse lancée à la main. Le
+//! disque : les ordonnanceurs « kyber » et
 //! « none » ignorent la classe « au repos » ; « bfq » et « mq-deadline » (depuis Linux 5.14) la suivent. Rien ne
 //! promet donc un disque en priorité basse sans dire cette condition.
 
@@ -36,20 +38,54 @@ pub(crate) fn basse() -> usize {
     }
 }
 
-/// Seulement le fil appelant, et ceux qu'il crée ensuite (une analyse lancée du menu : le menu lui-même, ses autres
-/// fils, ne changent pas). Sous Windows, le mode arrière-plan de ce fil.
-pub(crate) fn basse_pour_ce_fil() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        fil_en_basse(0)
-    }
+/// Le fil appelant en priorité basse, tant que la garde vit : pour une analyse lancée à la main, dans un fil à elle
+/// (`super::en_priorite_basse`) qui se termine avec elle. Sous Linux, le fil ne remonte pas (sans droits, rien ne le
+/// permet) : il doit donc finir avec l'analyse, et les fils qu'il crée en héritent. Sous Windows, le mode arrière-plan
+/// du fil, quitté au Drop (THREAD_MODE_BACKGROUND_END) : un fil sorti du mode arrière-plan ne garde rien.
+pub(crate) struct FilBas {
     #[cfg(windows)]
-    {
-        fil_en_arriere_plan()
+    pris: bool,
+    /// Ni Send ni Sync : la garde meurt dans le fil qu'elle a abaissé.
+    _ce_fil: std::marker::PhantomData<*const ()>,
+}
+
+impl FilBas {
+    pub(crate) fn prendre() -> FilBas {
+        #[cfg(target_os = "linux")]
+        {
+            let _ = fil_en_basse(0);
+            FilBas {
+                _ce_fil: std::marker::PhantomData,
+            }
+        }
+        #[cfg(windows)]
+        {
+            FilBas {
+                pris: fil_en_arriere_plan(),
+                _ce_fil: std::marker::PhantomData,
+            }
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            FilBas {
+                _ce_fil: std::marker::PhantomData,
+            }
+        }
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
-    {
-        false
+}
+
+#[cfg(windows)]
+impl Drop for FilBas {
+    // FFI de Windows : SetThreadPriority n'a pas d'équivalent sûr.
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_END};
+        if self.pris {
+            // SAFETY: GetCurrentThread rend une pseudo-poignée du fil, toujours valable et sans rien à fermer ;
+            // SetThreadPriority ne fait que régler sa priorité. La garde n'est pas Send (`_ce_fil`) : c'est bien le fil
+            // qu'elle a mis en arrière-plan qui en sort.
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END) };
+        }
     }
 }
 
@@ -117,7 +153,7 @@ mod tests {
     #[allow(unsafe_code)]
     fn un_fil_passe_en_priorite_basse_et_ses_enfants_aussi() {
         std::thread::spawn(|| {
-            assert!(super::basse_pour_ce_fil());
+            let _bas = super::FilBas::prendre();
             let lire = || {
                 // SAFETY: getpriority et ioprio_get ne prennent que des entiers.
                 let nice = unsafe {

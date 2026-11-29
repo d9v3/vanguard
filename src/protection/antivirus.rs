@@ -107,10 +107,14 @@ pub enum Portee {
     Dossier(PathBuf),
 }
 
+/// Une analyse est du travail lourd : dans un fil à elle en priorité basse, avec ce qu'elle lance (clamscan compris),
+/// pour ne pas gêner un jeu ou une application lourde ; le menu qui l'a lancée garde sa priorité. Elle n'attend
+/// jamais : la personne l'a demandée.
 pub fn analyser(portee: Portee) {
-    // Une analyse est du travail lourd : en priorité basse, ce fil et ceux qu'il lance (clamscan compris), pour ne
-    // pas gêner un jeu ou une application lourde. Elle n'attend jamais : la personne l'a demandée.
-    let _ = crate::discret::basse_pour_ce_fil();
+    crate::discret::en_priorite_basse(move || analyser_ici(portee));
+}
+
+fn analyser_ici(portee: Portee) {
     titre(match portee {
         Portee::Rapide => tr!("Analyse antivirus rapide", "Quick antivirus scan"),
         Portee::Complete => tr!("Analyse antivirus complète", "Full antivirus scan"),
@@ -172,7 +176,10 @@ pub fn analyser(portee: Portee) {
 /// téléchargement de signatures, ni Defender, qui retire de lui-même ce qu'il trouve) ; le résultat commun sur la
 /// sortie, versé au rapport. Ce qui est trouvé est à isoler depuis le menu.
 pub(crate) fn json() {
-    let _ = crate::discret::basse_pour_ce_fil();
+    crate::discret::en_priorite_basse(json_ici);
+}
+
+fn json_ici() {
     let debut = (chrono::Utc::now(), std::time::Instant::now());
     let mut r = crate::protection::yara::releve_rapide();
     #[cfg(unix)]

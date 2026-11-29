@@ -956,8 +956,9 @@ mod tests {
         (
             "parametres.rs",
             "parametres.json",
-            3,
-            "chemin passé à charger_juge, qui en tire dossier et nom pour le sceau",
+            4,
+            "chemin passé à charger_juge (et à juger, pour le réglage du compte lu sous sudo), qui en tirent dossier et \
+             nom pour le sceau",
         ),
         (
             "parametres/partage.rs",

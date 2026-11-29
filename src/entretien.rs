@@ -49,6 +49,8 @@ struct Examen {
     /// La protection en temps réel de Vanguard coupée, telle qu'elle se dit : au bilan, ce n'est qu'une information,
     /// que les problèmes ci-dessus ne retiennent pas.
     coupure: Option<String>,
+    /// Le mode « Toujours discret » choisi, une baisse de protection : redite chaque mois, comme la coupure.
+    discret: Option<String>,
     /// Un problème élevé ou critique : la notification se montre tout de suite, même sous une charge (`discret`).
     grave: bool,
 }
@@ -66,6 +68,7 @@ fn examiner() -> Examen {
         place: crate::nettoyer::place_a_liberer(),
         alertes: autres.iter().filter(|c| probleme(c)).map(alerte).collect(),
         coupure: crate::protection::temps_reel::pour_entretien(),
+        discret: crate::discret::pour_entretien(),
         grave: audit
             .constats
             .iter()
@@ -133,7 +136,15 @@ fn rediger(e: &Examen, nouvelles: Option<&[String]>) -> (&'static str, Vec<Strin
     if let Some(c) = &e.coupure {
         lignes.push(c.clone());
     }
-    if !e.maj.is_empty() || place.is_some() || nouvelles.is_some_and(|n| !n.is_empty()) || e.coupure.is_some() {
+    if let Some(d) = &e.discret {
+        lignes.push(d.clone());
+    }
+    if !e.maj.is_empty()
+        || place.is_some()
+        || nouvelles.is_some_and(|n| !n.is_empty())
+        || e.coupure.is_some()
+        || e.discret.is_some()
+    {
         lignes.push(String::from(tr!(
             "Ouvrez Vanguard pour vous en occuper : rien n'a été changé.",
             "Open Vanguard to deal with it: nothing was changed."
@@ -191,21 +202,38 @@ fn ligne_douteux(avant: Option<&Etat>) -> Option<String> {
     ))
 }
 
+/// La notification se montre-t-elle tout de suite, même sous une charge ? Oui dès qu'elle dit quelque chose à faire
+/// ou à savoir : un problème grave, la protection coupée ou baissée, des mises à jour en attente ou pas vérifiées, une
+/// note qui manque, de la place à libérer, un problème nouveau, ou l'état d'avant qui ne peut pas être cru. Seule celle
+/// qui n'a rien à faire faire attend la fin d'une charge (`discret::montrer_info`, 6 heures au plus).
+fn tout_de_suite(e: &Examen, nouvelles: Option<&[String]>, douteux: bool) -> bool {
+    e.grave
+        || e.coupure.is_some()
+        || e.discret.is_some()
+        || douteux
+        || !e.maj.is_empty()
+        || !e.maj_inconnues.is_empty()
+        || e.score.is_none()
+        || e.place >= 1 << 30
+        || nouvelles.is_some_and(|n| !n.is_empty())
+}
+
 /// Appelé par le planificateur : examen silencieux, notification, puis l'état est gardé pour le mois suivant.
 pub fn entretenir() {
-    // Sous un jeu ou une charge, l'examen attend sa fin (6 heures au plus), en priorité basse.
+    // Sous un jeu ou une charge, l'examen attend sa fin (6 heures au plus par jour), puis tourne en priorité basse
+    // (sauf en « Normal »).
     let _ = crate::discret::avant(crate::discret::Tache::Entretien);
     let examen = examiner();
     let avant = lire_etat();
     let nouvelles = avant.as_ref().map(|a| nouvelles(a, &examen.alertes));
     let (titre, mut lignes) = rediger(&examen, nouvelles.as_deref());
     // En tête : une notification longue est coupée par le bureau.
-    if let Some(l) = ligne_douteux(avant.as_ref()) {
+    let douteux = ligne_douteux(avant.as_ref());
+    let urgent = tout_de_suite(&examen, nouvelles.as_deref(), douteux.is_some());
+    if let Some(l) = douteux {
         lignes.insert(0, l);
     }
-    // Un problème grave, ou la protection en temps réel coupée (un rappel d'agir), se montre tout de suite ; le reste
-    // est une information, gardée pour la fin d'une charge.
-    if examen.grave || examen.coupure.is_some() {
+    if urgent {
         crate::reseau::surveillance::notifier(titre, &lignes.join("\n"));
     } else {
         crate::reseau::surveillance::notifier_info(titre, &lignes.join("\n"));
@@ -447,8 +475,80 @@ mod tests {
             place,
             alertes: Vec::new(),
             coupure: None,
+            discret: None,
             grave: false,
         }
+    }
+
+    /// Seul l'entretien qui n'a rien à faire faire attend la fin d'une charge : tout le reste (et d'abord la baisse
+    /// « Toujours discret ») se montre tout de suite.
+    #[test]
+    fn seul_l_entretien_sans_rien_a_faire_attend() {
+        let calme = examen(Some(95), &[], 200 << 20);
+        assert!(!tout_de_suite(&calme, Some(&[]), false));
+        let cas: Vec<(&str, Examen, Option<Vec<String>>, bool)> = vec![
+            (
+                "grave",
+                Examen {
+                    grave: true,
+                    ..examen(Some(95), &[], 0)
+                },
+                Some(vec![]),
+                false,
+            ),
+            (
+                "coupure",
+                Examen {
+                    coupure: Some("c".into()),
+                    ..examen(Some(95), &[], 0)
+                },
+                Some(vec![]),
+                false,
+            ),
+            (
+                "discret",
+                Examen {
+                    discret: Some("d".into()),
+                    ..examen(Some(95), &[], 0)
+                },
+                Some(vec![]),
+                false,
+            ),
+            ("douteux", examen(Some(95), &[], 0), Some(vec![]), true),
+            ("maj", examen(Some(95), &["Mises à jour"], 0), Some(vec![]), false),
+            (
+                "maj inconnues",
+                Examen {
+                    maj_inconnues: vec!["Mises à jour"],
+                    ..examen(Some(95), &[], 0)
+                },
+                Some(vec![]),
+                false,
+            ),
+            ("sans note", examen(None, &[], 0), Some(vec![]), false),
+            ("place", examen(Some(95), &[], 2 << 30), Some(vec![]), false),
+            (
+                "nouvelles",
+                examen(Some(95), &[], 0),
+                Some(vec!["Pare-feu : a".into()]),
+                false,
+            ),
+        ];
+        for (nom, e, n, douteux) in cas {
+            assert!(tout_de_suite(&e, n.as_deref(), douteux), "{nom}");
+        }
+        // Le premier passage, sans rien d'autre : rien à faire, il peut attendre.
+        assert!(!tout_de_suite(&calme, None, false));
+        // « Toujours discret » est redit dans la notification, avec le rappel d'agir.
+        let (_, l) = rediger(
+            &Examen {
+                discret: Some("Mode « Toujours discret » choisi".into()),
+                ..examen(Some(95), &[], 0)
+            },
+            Some(&[]),
+        );
+        assert!(l.iter().any(|t| t.contains("Toujours discret")), "{l:?}");
+        assert!(l.last().unwrap().contains("rien n'a été changé") || l.last().unwrap().contains("nothing was changed"));
     }
 
     /// S2c : une alerte inscrite d'avance dans l'état du mois d'avant (ou cet état effacé) ne fait jamais dire « aucun

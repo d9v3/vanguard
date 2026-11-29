@@ -1686,8 +1686,9 @@ pub(crate) fn decider_signature(s: Signature, autre_garde: Option<&str>, demande
     }
 }
 
-/// La question [o/N] (même règle que les baisses de D2) : seul « o » (« y ») vaut oui ; Entrée, la fin de l'entrée,
-/// une erreur de lecture (`demander` rend alors une réponse vide) et tout le reste valent non. Sans vraie console, la
+/// La question [o/N] (même règle que les baisses de D2) : seuls « o », « oui », « y » et « yes » valent oui
+/// (`langue::oui`) ; Entrée, la fin de l'entrée, une erreur de lecture (`demander` rend alors une réponse vide) et tout
+/// le reste valent non. Sans vraie console, la
 /// question n'est même pas posée : une réponse arrivée par un tube n'a pas été tapée par la personne.
 pub(crate) fn confirmer(console: bool, question: &str, demander: impl FnOnce(&str) -> String) -> bool {
     if !console {

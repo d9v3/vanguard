@@ -134,12 +134,10 @@ pub(crate) fn notifier(titre: &str, corps: &str) {
 }
 
 /// Une notification d'information (ni alerte haute ou critique, ni geste à faire maintenant) : sous un jeu ou une
-/// fenêtre plein écran, gardée pour la fin de la charge et notée au journal tout de suite (`discret::garder_bulle`) ;
-/// sinon montrée.
+/// fenêtre plein écran, notée au journal tout de suite et montrée par ce processus à la fin de la charge, 6 heures au
+/// plus (`discret::montrer_info`) ; sinon montrée tout de suite.
 pub(crate) fn notifier_info(titre: &str, corps: &str) {
-    if !crate::discret::garder_bulle(titre, corps) {
-        notifier(titre, corps);
-    }
+    crate::discret::montrer_info(titre, corps, &mut |t, c| notifier(t, c));
 }
 
 /// Une alerte de la surveillance : gardée au journal du tableau de bord, puis notifiée. Une notification disparaît
@@ -739,15 +737,12 @@ async fn attendre_reseau(
 }
 
 pub async fn surveiller() {
-    // Sous un jeu ou une charge, la passe attend sa fin (6 heures au plus), en priorité basse ; l'arrêt du malware
-    // connu, lui, se fait au début de l'attente puis chaque heure. Coupée, la protection en temps réel n'a rien à
-    // attendre : la passe s'arrête aussitôt (`passe`).
+    // Sous un jeu ou une charge, la passe attend sa fin (6 heures au plus par jour), à la priorité normale ; les
+    // contrôles légers, eux, se font au début de l'attente puis chaque heure. Coupée, la protection en temps réel n'a
+    // rien à attendre : la passe s'arrête aussitôt (`passe`).
     if crate::protection::temps_reel::coupure().is_none() {
         let _ = tokio::task::spawn_blocking(|| {
-            crate::discret::avant_ou(
-                crate::discret::Tache::Passe,
-                &mut crate::protection::blocage::en_surveillance,
-            )
+            crate::discret::avant_ou(crate::discret::Tache::Passe, &mut controles_legers)
         })
         .await;
     }
@@ -764,22 +759,10 @@ pub async fn surveiller() {
     crate::envoi::attendre();
 }
 
-async fn passe() {
-    // Coupée : rien ne se regarde ni ne se notifie, et la dernière passe notée reste la dernière vraie. Échue : la
-    // protection est remise, et la passe se fait.
-    if crate::protection::temps_reel::a_la_passe() {
-        return;
-    }
-    tableau::noter_passe();
-    let (machine, repris) = veiller_machine();
-    // L'autotest de la semaine (au plus une fois tous les 7 jours) reprend le bilan de cette passe, sans le relancer,
-    // dans un fil à part : la passe ne l'attend qu'à la fin. Pas sur un bilan qui a repris des résultats : il juge des
-    // lectures de ce passage ; dû, il empêche toute reprise au suivant (`autotest::hebdomadaire_du`), qui le fera.
-    if !repris {
-        crate::autotest::hebdomadaire_en_fond(&machine.constats);
-    }
-    // L'Agent Vanguard (sans IA) : les missions de la passe horaire, s'il y en a ; un tour ne fait jamais attendre.
-    crate::agent::tic(crate::agent::Moment::PasseHoraire);
+/// Les contrôles légers de la passe, dont les alertes sont graves : fichiers critiques, téléchargements, botnets, sites
+/// dangereux, extensions, et la protection active (le certain bloqué tout seul). Jamais reportés ni abaissés par le
+/// mode discret : faits avant toute attente, chaque heure d'une attente, et avant le travail lourd.
+fn controles_legers() {
     if let Some(fichiers) = crate::protection::integrite::changements_a_signaler() {
         alerter(
             Genre::Fichiers,
@@ -805,6 +788,45 @@ async fn passe() {
     }
     // La protection active, si elle a été activée : le certain bloqué tout seul, chaque blocage notifié.
     crate::protection::blocage::en_surveillance();
+    if let Ok(mut d) = LEGERS.lock() {
+        *d = Some(std::time::Instant::now());
+    }
+}
+
+/// Le dernier passage des contrôles légers dans ce processus.
+static LEGERS: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Faits il y a moins de 10 minutes (pendant l'attente de la passe) : pas deux fois de suite.
+fn legers_recents() -> bool {
+    LEGERS
+        .lock()
+        .ok()
+        .and_then(|d| *d)
+        .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(600))
+}
+
+async fn passe() {
+    // Coupée : rien ne se regarde ni ne se notifie, et la dernière passe notée reste la dernière vraie. Échue : la
+    // protection est remise, et la passe se fait.
+    if crate::protection::temps_reel::a_la_passe() {
+        return;
+    }
+    tableau::noter_passe();
+    // Les contrôles légers, à alerte grave, à la priorité normale et jamais reportés : faits ici, sauf s'ils viennent
+    // de l'être pendant l'attente (`avant_ou`). Ensuite seulement, le travail lourd en priorité basse.
+    if !legers_recents() {
+        controles_legers();
+    }
+    crate::discret::abaisser();
+    let (machine, repris) = veiller_machine();
+    // L'autotest de la semaine (au plus une fois tous les 7 jours) reprend le bilan de cette passe, sans le relancer,
+    // dans un fil à part : la passe ne l'attend qu'à la fin. Pas sur un bilan qui a repris des résultats : il juge des
+    // lectures de ce passage ; dû, il empêche toute reprise au suivant (`autotest::hebdomadaire_du`), qui le fera.
+    if !repris {
+        crate::autotest::hebdomadaire_en_fond(&machine.constats);
+    }
+    // L'Agent Vanguard (sans IA) : les missions de la passe horaire, s'il y en a ; un tour ne fait jamais attendre.
+    crate::agent::tic(crate::agent::Moment::PasseHoraire);
     // La passe est déjà notée (début) et les contrôles de la machine faits : un scan du réseau qui ne peut pas se
     // faire est noté à part, non vérifié, pour que le tableau ne montre pas une passe saine.
     if !attendre_reseau(|| reseau::scan::passerelle().is_some(), PAS_RESEAU, ATTENTE_RESEAU).await {

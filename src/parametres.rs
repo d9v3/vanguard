@@ -140,6 +140,7 @@ fn juger(chemin: &Path) -> Result<(Fichier, Juge), crate::modele::Echec> {
     let illisible = |e: String| Echec::new(OU, Raison::Illisible(e));
     let dossier = chemin.parent().unwrap_or_else(|| Path::new("."));
     let nom = chemin.file_name().and_then(|n| n.to_str()).unwrap_or(PARAMETRES);
+    let mut repris = false;
     let (octets, douteux) = match crate::sceau::lire_sans_ecrire(dossier, nom) {
         Lecture::Absent => return Ok((Fichier::default(), Juge::default())),
         // Les défauts aussi, mais dit là où un réglage en dépend (les couleurs) : peut-être effacé.
@@ -161,7 +162,10 @@ fn juger(chemin: &Path) -> Result<(Fichier, Juge), crate::modele::Echec> {
         Lecture::Intact(o) => (o, None),
         // Accepté tel quel lors de la mise à jour d'une version d'avant le sceau : les réglages de la personne,
         // gardés. Accepté parce que les sceaux ont été refaits : rien ne prouve qui l'a écrit.
-        Lecture::Adopte(o) if crate::sceau::repris_dans(dossier, nom) => (o, None),
+        Lecture::Adopte(o) if crate::sceau::repris_dans(dossier, nom) => {
+            repris = true;
+            (o, None)
+        }
         Lecture::Adopte(o) => (o, Some(Douteux::Adopte)),
         Lecture::Falsifie(Some(o)) => (o, Some(Douteux::HorsVanguard)),
     };
@@ -171,13 +175,17 @@ fn juger(chemin: &Path) -> Result<(Fichier, Juge), crate::modele::Echec> {
     let texte = String::from_utf8(octets).map_err(|e| illisible(e.to_string()))?;
     let mut f: Fichier =
         serde_json::from_str(texte.trim_start_matches('\u{feff}')).map_err(|e| illisible(e.to_string()))?;
+    // Aucune version d'avant le sceau ne connaissait « Toujours discret » : repris d'elle, il n'a pas été choisi.
+    if repris && toujours_discret(&f) {
+        f.performance = None;
+    }
     if douteux.is_none() {
         return Ok((f, Juge::default()));
     }
     let oui_au_partage = f.partage == Some(partage::Choix::Oui) || f.avis_partage.is_some();
     // « Toujours discret » reporte la passe horaire : forgé, il la ferait attendre 6 heures sans que personne l'ait
     // choisi.
-    let discret = crate::discret::Mode::lu(f.performance.as_deref()) == crate::discret::Mode::ToujoursDiscret;
+    let discret = toujours_discret(&f);
     let coupait = f.hors_ligne
         || f.sans_autotest
         || f.sans_versions
@@ -215,9 +223,18 @@ fn juger(chemin: &Path) -> Result<(Fichier, Juge), crate::modele::Echec> {
     ))
 }
 
-/// parametres.json d'une version d'avant, accepté tel quel à la mise à jour : rescellé (`sceau::resceller_si`).
+fn toujours_discret(f: &Fichier) -> bool {
+    crate::discret::Mode::lu(f.performance.as_deref()) == crate::discret::Mode::ToujoursDiscret
+}
+
+/// parametres.json d'une version d'avant, accepté tel quel à la mise à jour : rescellé (`sceau::resceller_si`), sauf
+/// s'il dit « Toujours discret », qu'aucune version d'avant n'a pu écrire.
 pub(crate) fn resceller_d_avant() {
-    crate::sceau::resceller_si(PARAMETRES, |o| serde_json::from_slice::<Fichier>(o).is_ok());
+    crate::sceau::resceller_si(PARAMETRES, sans_risque_d_avant);
+}
+
+fn sans_risque_d_avant(o: &[u8]) -> bool {
+    serde_json::from_slice::<Fichier>(o).is_ok_and(|f| !toujours_discret(&f))
 }
 
 /// Pourquoi des réglages qui coupaient une défense ont été ignorés.
@@ -436,6 +453,15 @@ pub(crate) fn pua() -> bool {
 /// chaque usage : la passe horaire le relit à chaque heure.
 pub(crate) fn performance() -> Option<String> {
     charger_de(&fichier()).unwrap_or_default().performance
+}
+
+/// Le mode discret du compte dont `dossier` est le dossier de données (celui qui a lancé Vanguard, même sous sudo ou
+/// pkexec : `temps_reel::dossier_local_appelant`), lu sans rien écrire et jugé comme le reste. `Err` : il ne se lit
+/// pas d'ici (le bilan le dit, jamais « Automatique » par défaut).
+pub(crate) fn performance_du_compte(dossier: &Path) -> Result<Option<String>, String> {
+    juger(&dossier.join(PARAMETRES))
+        .map(|(f, _)| f.performance)
+        .map_err(|e| e.to_string())
 }
 
 /// L'autodiagnostic de la semaine, avec la surveillance ? Oui par défaut ; lu à chaque usage, comme les versions.
@@ -964,12 +990,16 @@ fn regler_temps_reel(voulu: Option<crate::protection::temps_reel::Duree>) -> boo
         for l in &lignes {
             afficher_aligne("  ", l, 4, "");
         }
-        accepte = demander(&trf!(
-            "\n  Couper la protection en temps réel {} ? [o/N] : ",
-            "\n  Turn real-time protection off {}? [y/N]: ",
-            d.libelle()
-        ))
-        .oui();
+        // Une baisse : la réponse ne compte que tapée à une vraie console, jamais arrivée par un tube.
+        accepte = crate::protection::blocage::gardes::confirmer(
+            crate::protection::blocage::gardes::console_reelle(),
+            &trf!(
+                "\n  Couper la protection en temps réel {} ? [o/N] : ",
+                "\n  Turn real-time protection off {}? [y/N]: ",
+                d.libelle()
+            ),
+            crate::ui::demander,
+        );
         accepte
     });
     let (avant, apres) = match fait {
@@ -1023,13 +1053,15 @@ fn regler_temps_reel(voulu: Option<crate::protection::temps_reel::Duree>) -> boo
 
 /// Le mode discret réglé dans `chemin`. « Toujours discret » est une baisse de protection, réglée comme la coupure
 /// de la protection en temps réel : refusée en administrateur (le réglage est celui du compte, lu par la passe
-/// horaire sans droits), puis seulement après `accord` (refusé : rien ne change). Revenir à Automatique ou à Normal
-/// ne demande rien. Rend (avant, après), relus du fichier.
+/// horaire sans droits), puis seulement après `accord` (refusé : rien ne change) et sa note au journal (`noter`,
+/// écrite avant l'effet ; pas écrite : rien ne change). Revenir à Automatique ou à Normal ne demande rien, et se fait
+/// même si la note ne s'écrit pas. Rend (avant, après), relus du fichier.
 fn performance_dans(
     chemin: &Path,
     voulu: crate::discret::Mode,
     administrateur: bool,
     accord: impl FnOnce() -> bool,
+    noter: impl FnOnce(crate::discret::Mode, crate::discret::Mode) -> bool,
 ) -> Result<(crate::discret::Mode, crate::discret::Mode), crate::modele::Echec> {
     use crate::discret::Mode;
     if administrateur {
@@ -1043,8 +1075,18 @@ fn performance_dans(
     }
     let lire = || Mode::lu(charger_de(chemin).ok().and_then(|f| f.performance).as_deref());
     let avant = lire();
-    if voulu == Mode::ToujoursDiscret && avant != Mode::ToujoursDiscret && !accord() {
+    let baisse = voulu == Mode::ToujoursDiscret && avant != Mode::ToujoursDiscret;
+    if baisse && !accord() {
         return Ok((avant, avant));
+    }
+    if avant != voulu && !noter(avant, voulu) && baisse {
+        return Err(crate::modele::Echec::refuse(
+            "parametres/performance",
+            tr!(
+                "Le journal ne s'écrit pas : une baisse de protection ne se fait pas sans y être notée. Rien n'a changé.",
+                "The log cannot be written: a protection decrease is not made without being noted there. Nothing changed."
+            ),
+        ));
     }
     // Automatique, le défaut, ne s'écrit pas : le fichier reste tel qu'avant le réglage.
     let nouveau = (voulu != Mode::Automatique).then(|| voulu.cle().to_string());
@@ -1080,18 +1122,23 @@ fn regler_performance(voulu: crate::discret::Mode) -> bool {
             afficher_aligne(
                 "  ",
                 tr!(
-                    "Ne changent pas : le veilleur, le garde, le pare-feu, l'arrêt du malware connu (refait chaque heure de l'attente) et les alertes. Chaque attente va au journal ; le bilan le redit.",
-                    "Unchanged: the watcher, the guard, the firewall, stopping known malware (redone every hour of the wait) and alerts. Each wait goes to the log; the check says it again."
+                    "Ne changent pas : le veilleur, le garde, le pare-feu, et les contrôles légers de la passe à alerte grave (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu), faits avant l'attente puis chaque heure. Aucune alerte grave n'attend. Chaque attente va au journal ; une notification le redit chaque jour, et le bilan et l'entretien du mois aussi.",
+                    "Unchanged: the watcher, the guard, the firewall, and the pass's light checks with serious alerts (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware), done before the wait and then every hour. No serious alert waits. Each wait goes to the log; a notification says it again every day, and so do the check and the monthly check-up."
                 ),
                 4,
                 "",
             );
-            demander(tr!(
-                "\n  Passer en « Toujours discret » ? [o/N] : ",
-                "\n  Switch to “Always quiet”? [y/N]: "
-            ))
-            .oui()
+            // Une baisse : la réponse ne compte que tapée à une vraie console, jamais arrivée par un tube.
+            crate::protection::blocage::gardes::confirmer(
+                crate::protection::blocage::gardes::console_reelle(),
+                tr!(
+                    "\n  Passer en « Toujours discret » ? [o/N] : ",
+                    "\n  Switch to “Always quiet”? [y/N]: "
+                ),
+                crate::ui::demander,
+            )
         },
+        crate::discret::noter_changement,
     );
     let (avant, apres) = match fait {
         Err(e) => {
@@ -1116,9 +1163,6 @@ fn regler_performance(voulu: crate::discret::Mode) -> bool {
         avant.nom(),
         apres.nom()
     );
-    if avant != apres {
-        crate::discret::noter_changement(avant, apres);
-    }
     if apres == Mode::ToujoursDiscret {
         trp!(
             "  {GRIS}Pour revenir : vanguard parametres {} {} (rien n'est demandé){RESET}",
@@ -1630,27 +1674,43 @@ mod tests {
         // Le chemin ordinaire ne le connaît pas.
         assert!(changer_dans(&mut Fichier::default(), Reglage::Performance, "toujours-discret").is_err());
         // En administrateur : refusé, avant même de demander.
-        assert!(performance_dans(&f, Mode::ToujoursDiscret, true, jamais).is_err());
+        let note = |_: Mode, _: Mode| true;
+        assert!(performance_dans(&f, Mode::ToujoursDiscret, true, jamais, note).is_err());
         assert!(!f.exists());
         // Refusé : rien d'écrit.
         assert_eq!(
-            performance_dans(&f, Mode::ToujoursDiscret, false, || false),
+            performance_dans(&f, Mode::ToujoursDiscret, false, || false, note),
             Ok((Mode::Automatique, Mode::Automatique))
         );
         assert!(!f.exists());
-        // Accepté : écrit, scellé, relu.
+        // Accepté, mais la note au journal ne s'écrit pas : la baisse ne se fait pas.
+        assert!(performance_dans(&f, Mode::ToujoursDiscret, false, || true, |_, _| false).is_err());
+        assert!(!f.exists());
+        // Accepté : la note d'abord (le fichier ne dit pas encore la baisse), puis écrit, scellé, relu.
+        let chemin = f.clone();
+        let mut notee = None;
         assert_eq!(
-            performance_dans(&f, Mode::ToujoursDiscret, false, || true),
+            performance_dans(
+                &f,
+                Mode::ToujoursDiscret,
+                false,
+                || true,
+                |a, b| {
+                    notee = Some((a, b, charger_de(&chemin).ok().and_then(|x| x.performance)));
+                    true
+                }
+            ),
             Ok((Mode::Automatique, Mode::ToujoursDiscret))
         );
+        assert_eq!(notee, Some((Mode::Automatique, Mode::ToujoursDiscret, None)));
         assert_eq!(charger_de(&f).unwrap().performance.as_deref(), Some("toujours-discret"));
-        // Revenir : sans rien demander ; Automatique ne s'écrit pas.
+        // Revenir : sans rien demander, même si le journal ne s'écrit pas ; Automatique ne s'écrit pas.
         assert_eq!(
-            performance_dans(&f, Mode::Normal, false, jamais),
+            performance_dans(&f, Mode::Normal, false, jamais, |_, _| false),
             Ok((Mode::ToujoursDiscret, Mode::Normal))
         );
         assert_eq!(
-            performance_dans(&f, Mode::Automatique, false, jamais),
+            performance_dans(&f, Mode::Automatique, false, jamais, note),
             Ok((Mode::Normal, Mode::Automatique))
         );
         assert_eq!(charger_de(&f).unwrap().performance, None);
@@ -1732,6 +1792,46 @@ mod tests {
         assert_eq!(raison, Some(Douteux::Adopte));
         assert!(!lu.hors_ligne);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Aucune version d'avant le sceau ne connaissait « Toujours discret » : repris d'elle à la mise à jour, il vaut
+    /// Automatique (le reste du fichier vaut tel quel), et le fichier n'est pas rescellé avec lui.
+    #[test]
+    fn toujours_discret_repris_d_une_version_d_avant_ne_vaut_pas() {
+        let f = jetable("adopte-discret");
+        crate::sceau::sceaux_d_une_version_d_avant(f.parent().unwrap());
+        std::fs::write(&f, r#"{"hors_ligne":true,"performance":"toujours-discret"}"#).unwrap();
+        let (lu, raison) = charger_juge(&f).unwrap();
+        assert!(lu.hors_ligne && raison.is_none(), "{lu:?} {raison:?}");
+        assert_eq!(lu.performance, None);
+        assert_eq!(
+            performance_du_compte(f.parent().unwrap()),
+            Ok(None),
+            "le bilan lit le même jugement"
+        );
+        assert!(!sans_risque_d_avant(br#"{"performance":"toujours-discret"}"#));
+        assert!(sans_risque_d_avant(br#"{"performance":"normal","hors_ligne":true}"#));
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    /// Le bilan lit le réglage du compte dans son propre dossier : « Toujours discret » réglé là se voit, un fichier
+    /// illisible se dit (jamais « Automatique » par défaut).
+    #[test]
+    fn le_reglage_du_compte_se_lit_dans_son_dossier() {
+        use crate::discret::Mode;
+        let f = jetable("compte");
+        assert_eq!(performance_du_compte(f.parent().unwrap()), Ok(None));
+        assert_eq!(
+            performance_dans(&f, Mode::ToujoursDiscret, false, || true, |_, _| true),
+            Ok((Mode::Automatique, Mode::ToujoursDiscret))
+        );
+        assert_eq!(
+            performance_du_compte(f.parent().unwrap()),
+            Ok(Some("toujours-discret".to_string()))
+        );
+        std::fs::write(&f, "{pas du json").unwrap();
+        assert!(performance_du_compte(f.parent().unwrap()).is_err());
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
     }
 
     /// Un tube nommé ou un lien vers /dev/zero à la place de parametres.json : refusé tout de suite, jamais une
