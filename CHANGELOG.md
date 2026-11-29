@@ -59,8 +59,10 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   « blacklist » seule ne compte pas comme un blocage : elle n'empêche pas de charger le module par son nom. Quand la
   faille passe par un module qui n'est pas chargé, sans usage que Vanguard connaisse ici, Vanguard propose de le
   bloquer en attendant le noyau corrigé, après votre accord : un fichier neuf /etc/modprobe.d/vanguard-<module>.conf, posé par un
-  geste de défense que la partie administrateur de Vanguard rejuge elle-même (module ni chargé ni intégré, aucun
-  fichier existant remplacé), noté avant, et retiré exactement par Défaire.
+  geste de défense que la partie administrateur de Vanguard rejuge elle-même (module ni chargé, ni intégré au noyau
+  d'après modules.builtin, ni employé par un programme qu'elle connaît, aucun fichier existant remplacé), noté avant,
+  et retiré exactement par Défaire. La question dit ce qui ne marchera plus une fois le module bloqué (un VPN IPsec,
+  le Wi-Fi d'iwd, le TLS du noyau, les règles ebtables) : un usage que Vanguard ne connaît pas reste possible.
 - **Les logiciels qui donnent les droits d'administrateur (Linux).** udisks2, flatpak et OpenSSH installés sont
   comparés à leurs failles connues, recoupées sur la source de chaque projet ; sous Debian et ses dérivées, une version
   plus ancienne que la correction reste « non vérifiée », parce qu'un correctif reporté ne change pas la version. sudo

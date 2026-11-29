@@ -1,8 +1,10 @@
 //! Lot « failles du moment » : un module du noyau empêché de se charger, en attendant le noyau corrigé. Le fichier
 //! `/etc/modprobe.d/vanguard-<module>.conf` est neuf (jamais posé sur un fichier qui existe), son contenu entier est
 //! gardé dans la note, et Défaire le retire seulement s'il est encore à root et identique : l'état d'avant revient
-//! exactement. L'enfant root revoit lui-même que le module n'est ni chargé ni intégré au noyau : bloquer un module
-//! en service casserait ce qui s'en sert au prochain démarrage (un VPN IPsec, le TLS du noyau).
+//! exactement. L'enfant root revoit lui-même que le module n'est ni chargé, ni intégré au noyau (modules.builtin),
+//! ni employé par un programme qu'il connaît (`ModuleNoyau::utilisateurs`) : bloquer un module en service casserait
+//! ce qui s'en sert au prochain démarrage (un VPN IPsec, le TLS du noyau). La question dit aussi ce qui ne marchera
+//! plus, un usage que Vanguard ne connaît pas restant possible.
 
 use super::*;
 use crate::machine::gestes_unix::ModuleNoyau;
@@ -11,6 +13,9 @@ const MODPROBE_D: &str = "/etc/modprobe.d";
 const MODULES: &str = "/proc/modules";
 /// /proc/modules tient en quelques dizaines de Kio ; au-delà, la lecture est refusée.
 const MODULES_MAX: usize = 4 * 1024 * 1024;
+const OSRELEASE: &str = "/proc/sys/kernel/osrelease";
+/// modules.builtin d'un noyau tient en quelques dizaines de Kio.
+const INTEGRES_MAX: usize = 16 * 1024 * 1024;
 
 pub(super) fn fichier_module(m: ModuleNoyau) -> PathBuf {
     PathBuf::from(format!("{MODPROBE_D}/vanguard-{}.conf", m.mot()))
@@ -34,6 +39,68 @@ fn charge(m: ModuleNoyau, a: &dyn Acces) -> Option<bool> {
             .split(|o| *o == b'\n')
             .any(|l| l.split(|o| *o == b' ').next() == Some(m.mot().as_bytes())),
     )
+}
+
+/// Ce qui, de la liste du module, est sur cet ordinateur : un programme des dossiers du système, ou un fichier.
+fn employe_par(m: ModuleNoyau, a: &dyn Acces) -> Vec<String> {
+    let (commandes, fichiers) = m.utilisateurs();
+    commandes
+        .iter()
+        .filter(|c| a.outil(c))
+        .chain(fichiers.iter().filter(|f| a.fiche(Path::new(f)).is_some()))
+        .map(|c| (*c).to_string())
+        .collect()
+}
+
+/// Le module est-il intégré au noyau qui tourne, d'après /lib/modules/<version>/modules.builtin ? `Err` : on ne sait
+/// pas (le refus à montrer).
+fn integre(m: ModuleNoyau, a: &dyn Acces) -> Result<bool, Echec> {
+    let nom = m.mot();
+    let version = a
+        .lire(Path::new(OSRELEASE), 256)
+        .and_then(|o| String::from_utf8(o).ok())
+        .map(|t| t.trim().to_string())
+        .filter(|r| crate::machine::linux::release_sure(r))
+        .ok_or_else(|| {
+            refus(trf!(
+                "{OSRELEASE} ne se lit pas : Vanguard ne sait pas si {nom} est intégré au noyau. Rien n'est fait",
+                "{OSRELEASE} cannot be read: Vanguard does not know whether {nom} is built into the kernel. Nothing is done"
+            ))
+        })?;
+    let liste = Path::new("/lib/modules").join(&version).join("modules.builtin");
+    let vu = lisible(&liste);
+    let texte = a
+        .lire(&liste, INTEGRES_MAX)
+        .and_then(|o| String::from_utf8(o).ok())
+        .ok_or_else(|| {
+            refus(trf!(
+                "{vu} ne se lit pas : Vanguard ne sait pas si {nom} est intégré au noyau. Rien n'est fait",
+                "{vu} cannot be read: Vanguard does not know whether {nom} is built into the kernel. Nothing is done"
+            ))
+        })?;
+    Ok(crate::machine::linux::modules_des_fichiers(&texte).contains(nom))
+}
+
+/// Ce qui ne marchera plus, le module bloqué.
+fn ce_qui_casse(m: ModuleNoyau) -> &'static str {
+    match m {
+        ModuleNoyau::AlgifAead => tr!(
+            "le Wi-Fi d'iwd et l'ouverture d'un disque BitLocker par cryptsetup",
+            "iwd's Wi-Fi and opening a BitLocker disk with cryptsetup"
+        ),
+        ModuleNoyau::Esp4 | ModuleNoyau::Esp6 | ModuleNoyau::Espintcp => tr!(
+            "un VPN IPsec (strongSwan, Libreswan, ip xfrm)",
+            "an IPsec VPN (strongSwan, Libreswan, ip xfrm)"
+        ),
+        ModuleNoyau::Tls => tr!(
+            "le TLS du noyau (tlshd, NFS sur TLS, un serveur web qui s'en sert)",
+            "kernel TLS (tlshd, NFS over TLS, a web server that uses it)"
+        ),
+        ModuleNoyau::EbtSnat => tr!(
+            "les règles réseau ebtables (libvirt)",
+            "ebtables network rules (libvirt)"
+        ),
+    }
 }
 
 pub(super) fn juger_module(m: ModuleNoyau, a: &mut dyn Acces) -> Jugement {
@@ -67,6 +134,20 @@ pub(super) fn juger_module(m: ModuleNoyau, a: &mut dyn Acces) -> Jugement {
         }
         Some(false) => {}
     }
+    let employe = employe_par(m, a);
+    if !employe.is_empty() {
+        let qui = employe.join(", ");
+        return Err(refus(trf!(
+            "le module {nom} sert ici ({qui}) : le bloquer casserait ce programme au prochain démarrage. Rien n'est fait (installez le noyau corrigé)",
+            "the module {nom} is used here ({qui}): blocking it would break that program at the next startup. Nothing is done (install the fixed kernel)"
+        )));
+    }
+    if integre(m, a)? {
+        return Err(refus(trf!(
+            "le module {nom} est intégré au noyau (modules.builtin) : un fichier de modprobe.d n'y changerait rien. Rien n'est fait",
+            "the module {nom} is built into the kernel (modules.builtin): a modprobe.d file would change nothing. Nothing is done"
+        )));
+    }
     // Un module intégré au noyau a son dossier dans /sys/module sans être dans /proc/modules : modprobe.d n'y peut
     // rien, le fichier serait sans effet.
     if a.fiche(&Path::new("/sys/module").join(nom)).is_some() {
@@ -84,10 +165,14 @@ pub(super) fn juger_module(m: ModuleNoyau, a: &mut dyn Acces) -> Jugement {
     }
     Ok(Some(Plan {
         texte: trf!(
-            "Module du noyau {nom} : ni chargé ni intégré ; une faille exploitée y passe tant que le noyau corrigé n'est pas installé.\nFichier posé : {vu} (« install {nom} /bin/false », « blacklist {nom} ») : le module ne se charge plus. Défaire retire le fichier.",
-            "Kernel module {nom}: neither loaded nor built in; an exploited flaw goes through it until the fixed kernel is installed.\nFile added: {vu} (\"install {nom} /bin/false\", \"blacklist {nom}\"): the module no longer loads. Undo removes the file."
+            "Module du noyau {nom} : ni chargé ni intégré, sans usage que Vanguard connaisse ici ; une faille exploitée y passe tant que le noyau corrigé n'est pas installé.\nFichier posé : {vu} (« install {nom} /bin/false », « blacklist {nom} ») : le module ne se charge plus. Défaire retire le fichier.",
+            "Kernel module {nom}: neither loaded nor built in, with no use Vanguard knows of here; an exploited flaw goes through it until the fixed kernel is installed.\nFile added: {vu} (\"install {nom} /bin/false\", \"blacklist {nom}\"): the module no longer loads. Undo removes the file."
         ),
-        avertissement: None,
+        avertissement: Some(trf!(
+            "bloqué, ce module ne sert plus à {}, jusqu'à Défaire.",
+            "once blocked, this module can no longer serve {}, until Undo.",
+            ce_qui_casse(m)
+        )),
         non_annulable: false,
         seconde: None,
         champs: vec![("contenu".into(), contenu.clone())],

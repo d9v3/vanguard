@@ -572,6 +572,26 @@ impl ModuleNoyau {
     pub(crate) fn depuis_mot(m: &str) -> Option<Self> {
         Self::TOUS.into_iter().find(|r| r.mot() == m)
     }
+
+    /// Ce qui se sert du module, et que son blocage casserait : (programmes du système, fichiers). Le bilan les
+    /// cherche avant de proposer le geste, et la partie administrateur les recherche elle-même avant de le faire.
+    pub(crate) fn utilisateurs(self) -> (&'static [&'static str], &'static [&'static str]) {
+        const IPSEC: (&[&str], &[&str]) = (
+            &["ipsec", "swanctl", "charon-systemd"],
+            &[
+                "/etc/ipsec.conf",
+                "/etc/swanctl/swanctl.conf",
+                "/usr/lib/strongswan/charon",
+                "/usr/libexec/ipsec/pluto",
+            ],
+        );
+        match self {
+            ModuleNoyau::AlgifAead => (&["iwctl"], &["/usr/lib/iwd/iwd", "/usr/libexec/iwd"]),
+            ModuleNoyau::Esp4 | ModuleNoyau::Esp6 | ModuleNoyau::Espintcp => IPSEC,
+            ModuleNoyau::Tls => (&["tlshd"], &[]),
+            ModuleNoyau::EbtSnat => (&["libvirtd", "virtqemud", "ebtables-legacy"], &[]),
+        }
+    }
 }
 
 /// Le pare-feu de Linux qu'un geste de défense coupe ou rallume (lot D7c), sur le choix de la personne seulement

@@ -11,8 +11,16 @@ fn faux_modules(charges: &str) -> Faux {
     let mut a = Faux::nouveau();
     a.dossier("/etc/modprobe.d", 0o755, 0);
     a.poser("/proc/modules", charges.as_bytes(), 0o444);
+    a.poser("/proc/sys/kernel/osrelease", b"6.12.1\n", 0o444);
+    a.poser(
+        INTEGRES,
+        b"kernel/fs/ext4/ext4.ko\nkernel/net/ipv4/esp4_offload.ko\n",
+        0o644,
+    );
     a
 }
+
+const INTEGRES: &str = "/lib/modules/6.12.1/modules.builtin";
 
 const CHARGES: &str = "esp6 20480 0 - Live 0x0000000000000000\nnf_tables 376832 1 - Live 0x0000000000000000\n";
 
@@ -126,6 +134,56 @@ fn module_charge_integre_ou_illisible_refuse() {
     );
     assert!(!r.reussi, "{}", r.raison);
     rien_ecrit(&a, &avant);
+}
+
+fn refuse_sans_question(a: &mut Faux, m: ModuleNoyau) -> String {
+    let avant = a.fichiers.clone();
+    let r = faire_avec(Defense::BloquerModule(m), a, &mut FauxServices::nouveau());
+    assert!(!r.reussi, "{}", r.raison);
+    assert!(a.questions.is_empty(), "{:?}", a.questions);
+    rien_ecrit(a, &avant);
+    r.raison
+}
+
+#[test]
+fn module_employe_ici_refuse() {
+    // Un fichier de configuration de strongSwan : un VPN IPsec se sert d'esp4.
+    let mut a = faux_modules(CHARGES).repondre("o");
+    a.poser("/etc/swanctl/swanctl.conf", b"connections {}\n", 0o600);
+    let raison = refuse_sans_question(&mut a, ModuleNoyau::Esp4);
+    assert!(raison.contains("swanctl.conf"), "{raison}");
+    // Un programme du système : iwd se sert d'algif_aead.
+    let mut a = faux_modules(CHARGES).repondre("o");
+    a.outils.push("iwctl");
+    let raison = refuse_sans_question(&mut a, ModuleNoyau::AlgifAead);
+    assert!(raison.contains("iwctl"), "{raison}");
+}
+
+#[test]
+fn module_integre_d_apres_modules_builtin_refuse() {
+    let mut a = faux_modules(CHARGES).repondre("o");
+    a.poser(INTEGRES, b"kernel/net/ipv4/esp4.ko\n", 0o644);
+    let raison = refuse_sans_question(&mut a, ModuleNoyau::Esp4);
+    assert!(raison.contains("modules.builtin"), "{raison}");
+    // Liste ou version illisible : on ne sait pas, donc rien n'est fait.
+    let mut a = faux_modules(CHARGES).repondre("o");
+    a.fichiers.remove(Path::new(INTEGRES));
+    refuse_sans_question(&mut a, ModuleNoyau::Esp4);
+    let mut a = faux_modules(CHARGES).repondre("o");
+    a.fichiers.remove(Path::new("/proc/sys/kernel/osrelease"));
+    refuse_sans_question(&mut a, ModuleNoyau::Esp4);
+}
+
+#[test]
+fn question_dit_ce_qui_casse() {
+    let mut a = faux_modules(CHARGES).repondre("o");
+    let r = faire_avec(
+        Defense::BloquerModule(ModuleNoyau::Esp4),
+        &mut a,
+        &mut FauxServices::nouveau(),
+    );
+    assert!(r.reussi, "{}", r.raison);
+    assert!(a.questions[0].contains("IPsec"), "{}", a.questions[0]);
 }
 
 #[test]

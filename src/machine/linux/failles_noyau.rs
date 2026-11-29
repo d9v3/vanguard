@@ -48,43 +48,6 @@ const DOSSIERS_MODPROBE: &[&str] = &[
     "/lib/modprobe.d",
 ];
 
-/// Ce qui se sert d'un module : bloquer celui-ci le casserait. (module, programmes du système, fichiers).
-const UTILISATEURS: &[(&str, &[&str], &[&str])] = &[
-    ("algif_aead", &["iwctl"], &["/usr/lib/iwd/iwd", "/usr/libexec/iwd"]),
-    (
-        "esp4",
-        &["ipsec", "swanctl", "charon-systemd"],
-        &[
-            "/etc/ipsec.conf",
-            "/etc/swanctl/swanctl.conf",
-            "/usr/lib/strongswan/charon",
-            "/usr/libexec/ipsec/pluto",
-        ],
-    ),
-    (
-        "esp6",
-        &["ipsec", "swanctl", "charon-systemd"],
-        &[
-            "/etc/ipsec.conf",
-            "/etc/swanctl/swanctl.conf",
-            "/usr/lib/strongswan/charon",
-            "/usr/libexec/ipsec/pluto",
-        ],
-    ),
-    (
-        "espintcp",
-        &["ipsec", "swanctl", "charon-systemd"],
-        &[
-            "/etc/ipsec.conf",
-            "/etc/swanctl/swanctl.conf",
-            "/usr/lib/strongswan/charon",
-            "/usr/libexec/ipsec/pluto",
-        ],
-    ),
-    ("tls", &["tlshd"], &[]),
-    ("ebt_snat", &["libvirtd", "virtqemud", "ebtables-legacy"], &[]),
-];
-
 /// Ce qui a été lu de l'ordinateur ; `None` quand la lecture a échoué.
 pub(super) struct Lecture {
     /// /proc/sys/kernel/osrelease.
@@ -118,7 +81,7 @@ pub(super) fn modules_charges(texte: &str) -> HashSet<String> {
 }
 
 /// Les noms de modules d'une liste de fichiers .ko (modules.builtin, ou la partie avant « : » de modules.dep).
-pub(super) fn modules_des_fichiers(texte: &str) -> HashSet<String> {
+pub(crate) fn modules_des_fichiers(texte: &str) -> HashSet<String> {
     texte
         .lines()
         .filter_map(|l| l.split(':').next())
@@ -152,7 +115,7 @@ pub(super) fn modules_bloques(texte: &str) -> HashSet<String> {
 }
 
 /// Un nom de version sûr dans un chemin (`/lib/modules/<release>`).
-fn release_sure(release: &str) -> bool {
+pub(crate) fn release_sure(release: &str) -> bool {
     !release.is_empty()
         && release != "."
         && release != ".."
@@ -195,9 +158,10 @@ fn lire() -> Lecture {
             .map(|t| modules_des_fichiers(&t))
     };
     let dossiers: Vec<&Path> = DOSSIERS_MODPROBE.iter().map(Path::new).collect();
-    let utilisateurs = UTILISATEURS
+    let utilisateurs = ModuleNoyau::TOUS
         .iter()
-        .map(|(m, commandes, chemins)| {
+        .map(|m| {
+            let (commandes, chemins) = m.utilisateurs();
             let presents: Vec<String> = commandes
                 .iter()
                 .filter(|c| natif::present_systeme(c))
@@ -209,7 +173,7 @@ fn lire() -> Lecture {
                         .map(|c| (*c).to_string()),
                 )
                 .collect();
-            ((*m).to_string(), presents)
+            (m.mot().to_string(), presents)
         })
         .collect();
     Lecture {
@@ -990,7 +954,11 @@ mod tests {
         for f in NOYAU {
             for m in f.modules {
                 assert!(
-                    !f.bloquable || UTILISATEURS.iter().any(|(u, _, _)| u == m),
+                    !f.bloquable
+                        || ModuleNoyau::depuis_mot(m).is_some_and(|x| {
+                            let (commandes, fichiers) = x.utilisateurs();
+                            !commandes.is_empty() || !fichiers.is_empty()
+                        }),
                     "{} : le module bloquable {m} n'a pas de liste de ce qui s'en sert",
                     f.cve
                 );

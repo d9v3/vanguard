@@ -39,6 +39,8 @@ pub(crate) mod ecoute;
 mod elevation;
 mod failles_connues;
 mod failles_noyau;
+// Partagé avec le geste qui bloque un module (`machine::defense_eleve::module_noyau`).
+pub(crate) use failles_noyau::{modules_des_fichiers, release_sure};
 pub(crate) mod fanotify;
 pub(crate) mod garde;
 pub(crate) mod gvdb;

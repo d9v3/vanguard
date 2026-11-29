@@ -55,8 +55,10 @@ example, finds it, to rebuild it if needed.
   "safe". A "blacklist" line alone does not count as a block: it does not stop the module from being loaded by its
   name. When the flaw goes through a module that is not loaded, with no use Vanguard knows of here, Vanguard offers to
   block it until the fixed kernel is installed, with your consent: a new file /etc/modprobe.d/vanguard-<module>.conf, put in place by a
-  defense step that Vanguard's administrator side judges again by itself (module neither loaded nor built in, no
-  existing file replaced), noted beforehand, and removed exactly by Undo.
+  defense step that Vanguard's administrator side judges again by itself (module neither loaded, nor built into the
+  kernel according to modules.builtin, nor used by a program it knows of, no existing file replaced), noted
+  beforehand, and removed exactly by Undo. The question says what will stop working once the module is blocked (an
+  IPsec VPN, iwd's Wi-Fi, kernel TLS, ebtables rules): a use Vanguard does not know of remains possible.
 - **Software that grants administrator rights (Linux).** Installed udisks2, flatpak and OpenSSH are compared with their
   known flaws, cross-checked on each project's own source; on Debian and its derivatives, a version older than the fix
   stays "not verified", because a backported fix does not change the version. sudo is not judged by its version: its
