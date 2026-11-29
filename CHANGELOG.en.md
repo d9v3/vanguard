@@ -9,7 +9,7 @@ other in their day's paragraph. Only the latest version has its download page an
 Each version's commit carries its number at the end of its title: `git log --oneline -F --grep '(v0.62.0)'`, for
 example, finds it, to rebuild it if needed.
 
-## November 29, 2026: version 0.103.0
+## November 29, 2026: versions 0.103.0 and 0.103.1
 
 - **Quiet mode: Vanguard no longer gets in the way of a game or a heavy application.** Under a load (GameMode active, a
   full-screen window under Hyprland or on Windows, or the processor above its number of cores for 2 minutes), the hourly
@@ -93,6 +93,9 @@ example, finds it, to rebuild it if needed.
   must name one more part. Secure Boot is read from its global variable only; a db without certificates, an unreadable
   dbx and a 2023 certificate revoked by dbx no longer count as present. Aligned lines of the checkup are cleaned of
   terminal codes, like the others.
+- **Dependency security.** curve25519-dalek 5.1.0 (advisory RUSTSEC-2026-0620, published the same day: its AVX-512
+  IFMA arithmetic returned an invalid point for some valid inputs), brought in by ed25519-dalek, which checks the
+  signature of Vanguard releases. Version 0.103.0 had no page of its own: 0.103.1 covers it.
 
 ## November 28, 2026: versions 0.101.0 and 0.102.0
 

@@ -9,7 +9,7 @@ jour est permise ; elles se suivent dans le paragraphe de leur journée. Seule l
 téléchargement et garde son étiquette dans le dépôt. Le commit de chaque version porte son numéro à la fin de son
 titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pour la recompiler au besoin.
 
-## 29 novembre 2026 : version 0.103.0
+## 29 novembre 2026 : versions 0.103.0 et 0.103.1
 
 - **Mode discret : Vanguard ne gêne plus un jeu ni une application lourde.** Sous une charge (GameMode actif, une
   fenêtre en plein écran sous Hyprland ou Windows, ou le processeur au-dessus de son nombre de cœurs pendant 2 minutes),
@@ -98,6 +98,9 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   se lit dans sa seule variable globale ; une db sans certificat, une dbx illisible et un certificat de 2023 révoqué par
   dbx ne comptent plus comme présents. Les lignes alignées du bilan sont nettoyées des codes de terminal, comme les
   autres.
+- **Sécurité des dépendances.** curve25519-dalek 5.1.0 (avis RUSTSEC-2026-0620, publié le jour même : son calcul
+  AVX-512 IFMA rendait un point invalide pour certaines entrées valides), amené par ed25519-dalek, qui vérifie la
+  signature des versions de Vanguard. La 0.103.0 n'a pas eu de page à elle : la 0.103.1 la reprend.
 
 ## 28 novembre 2026 : versions 0.101.0 et 0.102.0
 
