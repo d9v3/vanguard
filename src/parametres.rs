@@ -1052,7 +1052,8 @@ fn regler_temps_reel(voulu: Option<crate::protection::temps_reel::Duree>) -> boo
 /// Le mode discret réglé dans `chemin`. « Toujours discret » est une baisse de protection, réglée comme la coupure
 /// de la protection en temps réel : refusée en administrateur (le réglage est celui du compte, lu par la passe
 /// horaire sans droits), puis seulement après `accord` (refusé : rien ne change) et sa note au journal (`noter`,
-/// écrite avant l'effet ; pas écrite : rien ne change). Revenir à Automatique ou à Normal ne demande rien, et se fait
+/// écrite avant l'effet, vraiment, jamais remise à plus tard : `discret::noter_changement` passe par
+/// `journal::noter_ecrit` ; pas écrite : rien ne change). Revenir à Automatique ou à Normal ne demande rien, et se fait
 /// même si la note ne s'écrit pas. Rend (avant, après), relus du fichier.
 fn performance_dans(
     chemin: &Path,

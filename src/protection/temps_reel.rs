@@ -309,12 +309,14 @@ fn reprendre_dans(chemin: &Path, maintenant: i64) -> Result<(), String> {
 }
 
 /// Le changement voulu : `None` remet la protection, `Some(durée)` la coupe, après `accord` (refusé : rien ne
-/// change). Rend (avant, après).
+/// change) puis sa note au journal (`noter`, écrite avant l'effet ; pas écrite : rien ne change, c'est une baisse de
+/// protection). Rend (avant, après).
 fn regler_dans(
     chemin: &Path,
     voulu: Option<Duree>,
     maintenant: i64,
     accord: impl FnOnce(Duree) -> bool,
+    noter: impl FnOnce(Duree) -> bool,
 ) -> Result<(Etat, Etat), String> {
     let avant = lire_de(chemin, maintenant);
     match voulu {
@@ -323,10 +325,34 @@ fn regler_dans(
             if !accord(d) {
                 return Ok((avant.clone(), avant));
             }
+            if !noter(d) {
+                return Err(tr!(
+                    "Le journal ne s'écrit pas : une baisse de protection ne se fait pas sans y être notée. Rien n'a changé.",
+                    "The log cannot be written: a protection decrease is not made without being noted there. Nothing changed."
+                )
+                .to_string());
+            }
             couper_dans(chemin, d, maintenant)?;
         }
     }
     Ok((avant, lire_de(chemin, maintenant)))
+}
+
+/// La coupure au journal, avant qu'elle n'ait lieu : vraiment écrite, jamais remise à plus tard
+/// (`journal::noter_ecrit`). `false` : pas écrite, la coupure ne se fait pas.
+fn noter_coupure(d: Duree) -> bool {
+    use crate::modele::evenement::{Evenement, Source};
+    let quoi = trf!(
+        "Paramètres › Protection en temps réel : coupée {}",
+        "Settings › Real-time protection: turned off {}",
+        d.libelle()
+    );
+    crate::modele::journal::noter_ecrit(
+        Evenement::action(Source::Utilisateur, &quoi, true, &[])
+            .cle(Some("temps-reel|coupure"))
+            .gravite(Niveau::Moyen),
+    )
+    .is_some()
 }
 
 /// Vanguard tourne-t-il en administrateur (ou ne peut-il pas le savoir) ?
@@ -347,7 +373,7 @@ pub(crate) fn regler(voulu: Option<Duree>, accord: impl FnOnce(Duree) -> bool) -
     if administrateur() {
         return Err(refus_administrateur());
     }
-    regler_dans(&fichier(), voulu, maintenant(), accord)
+    regler_dans(&fichier(), voulu, maintenant(), accord, noter_coupure)
 }
 
 /// Une heure montrée : « 17:30 » le jour même, avec la date sinon.
@@ -735,24 +761,57 @@ mod tests {
     #[test]
     fn refus_qui_ne_change_rien() {
         let f = jetable("refus");
-        let (avant, apres) = regler_dans(&f, Some(Duree::UneHeure), MIDI, |_| false).unwrap();
+        let (avant, apres) = regler_dans(&f, Some(Duree::UneHeure), MIDI, |_| false, |_| true).unwrap();
         assert_eq!((avant, apres), (Etat::EnMarche, Etat::EnMarche));
         assert!(!f.exists());
         let mut demandee = None;
-        let (_, apres) = regler_dans(&f, Some(Duree::QuatreHeures), MIDI, |d| {
-            demandee = Some(d);
-            true
-        })
+        let (_, apres) = regler_dans(
+            &f,
+            Some(Duree::QuatreHeures),
+            MIDI,
+            |d| {
+                demandee = Some(d);
+                true
+            },
+            |_| true,
+        )
         .unwrap();
         assert_eq!(demandee, Some(Duree::QuatreHeures));
         assert!(apres.coupure().is_some());
         // Déjà coupée, un refus garde la coupure telle quelle.
-        let (avant, apres) = regler_dans(&f, Some(Duree::UneHeure), MIDI + 10, |_| false).unwrap();
+        let (avant, apres) = regler_dans(&f, Some(Duree::UneHeure), MIDI + 10, |_| false, |_| true).unwrap();
         assert_eq!(avant, apres);
         assert_eq!(apres.coupure().unwrap().jusqu_a, Some(MIDI + 4 * 3600));
-        let (avant, apres) = regler_dans(&f, None, MIDI, |_| panic!("remettre ne demande rien")).unwrap();
+        let (avant, apres) = regler_dans(
+            &f,
+            None,
+            MIDI,
+            |_| panic!("remettre ne demande rien"),
+            |_| panic!("remettre ne se note pas comme une baisse"),
+        )
+        .unwrap();
         assert!(avant.coupure().is_some());
         assert_eq!(apres, Etat::EnMarche);
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    /// La coupure n'a lieu que notée au journal, vraiment écrite : le vrai journal (celui de ce fil) tenu par un
+    /// autre Vanguard, elle est refusée et rien ne s'écrit ; libre, elle passe et s'y lit.
+    #[test]
+    fn coupure_seulement_notee() {
+        let f = jetable("note");
+        let note = |e: &crate::modele::evenement::Evenement| e.cle.as_deref() == Some("temps-reel|coupure");
+        {
+            let _tenu = crate::modele::journal::tenir_le_journal();
+            let r = regler_dans(&f, Some(Duree::UneHeure), MIDI, |_| true, noter_coupure);
+            assert!(r.is_err(), "{r:?}");
+        }
+        assert!(!f.exists());
+        crate::modele::journal::ecrire_differes();
+        assert!(!crate::modele::journal::ecrits_du_fil().iter().any(note));
+        let (_, apres) = regler_dans(&f, Some(Duree::UneHeure), MIDI, |_| true, noter_coupure).unwrap();
+        assert!(apres.coupure().is_some());
+        assert!(crate::modele::journal::ecrits_du_fil().iter().any(note));
         let _ = std::fs::remove_dir_all(f.parent().unwrap());
     }
 
