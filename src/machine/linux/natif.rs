@@ -308,33 +308,77 @@ pub(crate) fn paquets_pacman() -> Option<Vec<(String, String)>> {
     paquets_pacman_sous(Path::new(RACINE))
 }
 
-/// Les paquets lus (nom, version), puis les dossiers de la base dont la fiche ne se lit pas.
-pub(crate) type PacmanLu = (Vec<(String, String)>, Vec<String>);
+/// Un paquet lu pour juger ses failles : son nom, sa version, et les noms qu'il dit fournir ou remplacer
+/// (%PROVIDES% et %REPLACES% de pacman, Provides de dpkg), sans leur version. Une variante (« openssh-hpn »,
+/// « udisks2-git ») porte un autre nom mais fournit le logiciel : la juger par son seul nom la dirait absente.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct PaquetLu {
+    pub nom: String,
+    pub version: String,
+    pub fournit: Vec<String>,
+}
+
+/// Les paquets lus, puis les dossiers de la base dont la fiche ne se lit pas.
+pub(crate) type PacmanLu = (Vec<PaquetLu>, Vec<String>);
+
+/// La taille la plus grande d'une fiche « desc » de pacman : les plus grosses font quelques Kio. Une fiche plus
+/// grosse n'est pas coupée en silence : elle est rendue à part, comme illisible.
+pub(crate) const DESC_MAX: u64 = 1024 * 1024;
 
 /// Les paquets installés, et les dossiers dont la fiche ne se lit pas : un appelant qui juge un paquet ne doit pas le
 /// croire absent quand sa fiche manque.
 pub(crate) fn paquets_pacman_et_rates() -> Option<PacmanLu> {
-    paquets_pacman_et_rates_sous(Path::new(RACINE))
+    paquets_pacman_et_rates_sous(Path::new(RACINE), DESC_MAX)
 }
 
 fn paquets_pacman_sous(racine: &Path) -> Option<Vec<(String, String)>> {
-    paquets_pacman_et_rates_sous(racine).map(|(p, _)| p)
-}
-
-/// Le nom vient de « %NAME% » : le couper dans le nom du dossier se tromperait, un nom de paquet peut contenir des
-/// tirets et des chiffres (« python-3to2-1.1.1-1 »). Un dossier dont « desc » ne se lit pas, n'est pas en UTF-8 ou
-/// n'a pas %NAME% et %VERSION% est rendu à part, par son nom.
-pub(super) fn paquets_pacman_et_rates_sous(racine: &Path) -> Option<PacmanLu> {
-    let mut paquets = Vec::new();
-    let mut rates = Vec::new();
-    for d in dossiers_pacman(racine)? {
-        let lu = std::fs::read_to_string(d.join("desc")).ok().and_then(|texte| {
-            let champs = champs_pacman(&texte);
+    let mut paquets: Vec<(String, String)> = dossiers_pacman(racine)?
+        .into_iter()
+        .filter_map(|d| {
+            let champs = champs_pacman(&std::fs::read_to_string(d.join("desc")).ok()?);
             Some((
                 premier(&champs, "NAME")?.to_string(),
                 premier(&champs, "VERSION")?.to_string(),
             ))
-        });
+        })
+        .collect();
+    paquets.sort();
+    Some(paquets)
+}
+
+/// Un nom de %PROVIDES% ou de %REPLACES% sans sa version (« openssh=10.2p1 », « udisks2<3 »).
+fn nom_sans_version(entree: &str) -> &str {
+    entree.split(['=', '<', '>']).next().unwrap_or_default().trim()
+}
+
+/// Le nom vient de « %NAME% » : le couper dans le nom du dossier se tromperait, un nom de paquet peut contenir des
+/// tirets et des chiffres (« python-3to2-1.1.1-1 »). Un dossier dont « desc » ne se lit pas, dépasse `max` octets,
+/// n'est pas en UTF-8 ou n'a pas %NAME% et %VERSION% est rendu à part, par son nom.
+pub(super) fn paquets_pacman_et_rates_sous(racine: &Path, max: u64) -> Option<PacmanLu> {
+    let mut paquets = Vec::new();
+    let mut rates = Vec::new();
+    for d in dossiers_pacman(racine)? {
+        let lu = crate::machine::temoins::lire_borne(&d.join("desc"), max)
+            .ok()
+            .filter(|lu| lu.entier)
+            .and_then(|lu| String::from_utf8(lu.octets).ok())
+            .and_then(|texte| {
+                let champs = champs_pacman(&texte);
+                let mut fournit: Vec<String> = ["PROVIDES", "REPLACES"]
+                    .iter()
+                    .filter_map(|cle| champs.get(*cle))
+                    .flatten()
+                    .map(|e| nom_sans_version(e).to_string())
+                    .filter(|n| !n.is_empty())
+                    .collect();
+                fournit.sort();
+                fournit.dedup();
+                Some(PaquetLu {
+                    nom: premier(&champs, "NAME")?.to_string(),
+                    version: premier(&champs, "VERSION")?.to_string(),
+                    fournit,
+                })
+            });
         match lu {
             Some(p) => paquets.push(p),
             None => rates.push(
@@ -497,6 +541,66 @@ fn paquets_dpkg_sous(racine: &Path) -> Option<Vec<(String, String)>> {
     Some(paquets_dpkg_selon(
         &std::fs::read_to_string(sous(racine, DPKG_STATUS)).ok()?,
     ))
+}
+
+/// La taille la plus grande du fichier status de dpkg lu pour juger des failles : quelques Mio sur un poste chargé.
+/// Plus gros, il n'est pas coupé en silence : la base est dite illisible.
+pub(crate) const DPKG_STATUS_MAX: u64 = 64 * 1024 * 1024;
+
+/// Compte comme installé pour juger une faille : tout état sauf « not-installed » et « config-files ». Un paquet
+/// « unpacked », « half-configured », « half-installed » ou « triggers-pending » a ses fichiers sur le disque ; le
+/// dire absent cacherait un programme vulnérable. Ce n'est pas la règle de `installe_selon_dpkg`, faite pour dire
+/// ce qui est prêt à servir.
+fn present_selon_dpkg(statut: &str) -> bool {
+    statut
+        .split_whitespace()
+        .last()
+        .is_some_and(|etat| etat != "not-installed" && etat != "config-files")
+}
+
+/// Les paquets de dpkg pour juger des failles, d'après le texte du fichier status : tout paquet présent (voir
+/// `present_selon_dpkg`), avec les noms de son champ Provides (« openssh-server (= 1:9.6p1-3), ssh-server »), sans
+/// version ni architecture.
+pub(crate) fn paquets_dpkg_pour_failles_selon(status: &str) -> Vec<PaquetLu> {
+    let mut paquets: Vec<PaquetLu> = paragraphes_dpkg(status)
+        .into_iter()
+        .filter(|p| p.get("Status").is_some_and(|s| present_selon_dpkg(s)))
+        .filter_map(|p| {
+            let mut fournit: Vec<String> = p.get("Provides").map_or_default(|v| {
+                v.split(',')
+                    .map(|e| {
+                        let sans_version = e.split('(').next().unwrap_or_default();
+                        sans_version.split(':').next().unwrap_or_default().trim().to_string()
+                    })
+                    .filter(|n| !n.is_empty())
+                    .collect()
+            });
+            fournit.sort();
+            fournit.dedup();
+            Some(PaquetLu {
+                nom: p.get("Package")?.to_string(),
+                version: p.get("Version")?.to_string(),
+                fournit,
+            })
+        })
+        .collect();
+    paquets.sort();
+    paquets.dedup();
+    paquets
+}
+
+/// Les paquets de dpkg pour juger des failles ; `None` sans base, quand elle ne se lit pas, dépasse sa borne ou
+/// n'est pas en UTF-8 : jamais un texte coupé.
+pub(crate) fn paquets_dpkg_pour_failles() -> Option<Vec<PaquetLu>> {
+    paquets_dpkg_pour_failles_sous(Path::new(RACINE), DPKG_STATUS_MAX)
+}
+
+pub(super) fn paquets_dpkg_pour_failles_sous(racine: &Path, max: u64) -> Option<Vec<PaquetLu>> {
+    let lu = crate::machine::temoins::lire_borne(&sous(racine, DPKG_STATUS), max).ok()?;
+    if !lu.entier {
+        return None;
+    }
+    Some(paquets_dpkg_pour_failles_selon(&String::from_utf8(lu.octets).ok()?))
 }
 
 /// Les architectures connues de dpkg (/var/lib/dpkg/arch, une par ligne), la native comprise quand dpkg l'y a
