@@ -56,6 +56,7 @@ mod entretien;
 mod envoi;
 #[cfg(test)]
 mod essais;
+mod etat_root;
 mod evenements;
 mod fenetre;
 mod fiche;
@@ -372,6 +373,24 @@ async fn main() {
     #[cfg(target_os = "linux")]
     if std::env::args_os().skip(1).eq(["garde-servir"]) {
         std::process::exit(machine::linux::garde::servir::servir());
+    }
+    // Le programme root de l'état tenu par root, lancé par pkexec sous les actions polkit de Vanguard : rien d'autre
+    // ne tourne avant lui non plus. Hors Linux, ces mots ne veulent rien dire : refusés.
+    {
+        let mut args = std::env::args_os().skip(1);
+        if let Some(a) = args.next()
+            && let Some(argv1) = [etat_root::ARGV_BAISSER, etat_root::ARGV_REMONTER]
+                .into_iter()
+                .find(|v| a == *v)
+        {
+            #[cfg(target_os = "linux")]
+            std::process::exit(machine::linux::garde::tenir::servir(argv1, &args.collect::<Vec<_>>()));
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (argv1, args);
+                std::process::exit(etat_root::code::REFUS);
+            }
+        }
     }
     // L'isolement remis au démarrage (Défense R4), root, lancé par son unité avant le réseau : rien d'autre non plus.
     #[cfg(target_os = "linux")]

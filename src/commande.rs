@@ -1606,6 +1606,9 @@ pub(crate) mod tests_sh_chaine {
         // « relancez sans sudo » : l'avertissement du démarrage en root, sans appel.
         ("demarrage/droits.rs", 2),
         ("depanner/imprimante.rs", 1),
+        // L'état tenu par root (0.104) : pkexec lance le seul programme root de Vanguard, argv1 fixé par son action
+        // polkit (`exec.path`, `exec.argv1`), jamais une commande du shell ; ses textes nomment l'outil.
+        ("etat_root.rs", 8),
         ("gaming/linux.rs", 8),
         ("machine/administrateurs.rs", 3),
         // Une liste de refus : les commandes d'arrêt qui passeraient par un outil d'élévation ne sont pas lancées.
@@ -1628,6 +1631,8 @@ pub(crate) mod tests_sh_chaine {
         ("machine/linux/designes.rs", 3),
         ("machine/linux/dissimulation.rs", 3),
         ("machine/linux/durcissement.rs", 4),
+        // Le programme root de l'état tenu par root : le refus d'un appelant qui n'est pas pkexec (texte FR/EN).
+        ("machine/linux/garde/tenir.rs", 2),
         ("machine/linux/maj.rs", 5),
         ("machine/linux/mod.rs", 42),
         ("machine/linux/persistance.rs", 1),

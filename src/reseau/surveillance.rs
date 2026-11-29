@@ -821,6 +821,8 @@ fn recents_selon(
 }
 
 async fn passe() {
+    // Une baisse que root tient encore sans le compte (une remontée dont il n'a pas été averti) : remontée chez lui.
+    crate::etat_root::a_la_passe();
     // Coupée : rien ne se regarde ni ne se notifie, et la dernière passe notée reste la dernière vraie. Échue : la
     // protection est remise, et la passe se fait.
     if crate::protection::temps_reel::a_la_passe() {

@@ -337,6 +337,10 @@ const MONTRES: &[(&str, &str)] = &[
         "portail du Wi-Fi public, ouvert dans le navigateur après accord",
     ),
     ("www.nvidia.com", "page des pilotes, montrée"),
+    (
+        "www.freedesktop.org",
+        "identifiant de la DTD de polkit dans le .policy posé, jamais téléchargé",
+    ),
     ("www.onvif.org", "espace de noms XML, jamais téléchargé"),
     ("www.w3.org", "espace de noms XML, jamais téléchargé"),
 ];

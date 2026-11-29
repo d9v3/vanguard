@@ -138,7 +138,17 @@ impl Mode {
 }
 
 /// Le mode réglé, relu à chaque appel ; un fichier illisible ou douteux vaut Automatique (`parametres::performance`).
+/// Avec un état tenu par root (`etat_root`), « Toujours discret » ne vaut que si root le tient aussi : le plus
+/// protecteur des deux.
 pub(crate) fn mode() -> Mode {
+    crate::etat_root::mode_effectif(
+        Mode::lu(crate::parametres::performance().as_deref()),
+        &crate::etat_root::tenue(),
+    )
+}
+
+/// Le mode écrit par le compte seul, sans l'état de root : ce que la personne a réglé de ce compte.
+pub(crate) fn mode_du_compte() -> Mode {
     Mode::lu(crate::parametres::performance().as_deref())
 }
 
@@ -187,12 +197,18 @@ impl Tache {
     const TOUTES: [Tache; 3] = [Tache::Passe, Tache::Entretien, Tache::Listes];
 
     /// Sa clé dans l'état et au journal : stable, jamais traduite.
-    fn cle(self) -> &'static str {
+    pub(crate) fn cle(self) -> &'static str {
         match self {
             Tache::Passe => "passe",
             Tache::Entretien => "entretien",
             Tache::Listes => "listes",
         }
+    }
+
+    /// La tâche d'une clé (`cle`) ; `None` : inconnue.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn depuis_cle(cle: &str) -> Option<Tache> {
+        Tache::TOUTES.into_iter().find(|t| t.cle() == cle)
     }
 
     fn nom(self) -> &'static str {
@@ -208,7 +224,7 @@ impl Tache {
 /// limite atteinte, les limites de suite ; et le dernier rappel de « Toujours discret ».
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Fichier {
+pub(crate) struct Fichier {
     v: u16,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     reports: BTreeMap<String, Debut>,
@@ -460,6 +476,78 @@ fn decider(etat: &Etat, tache: Tache, mode: Mode, maintenant: Option<&Moment>, e
     }
 }
 
+/// Le premier report noté, la décision reprise sous le verrou sur l'état relu (campagne 4c) : un autre Vanguard a pu
+/// noter le sien entre la lecture et le verrou. Un report déjà noté n'est jamais écrasé (son âge repartirait de zéro,
+/// et l'attente avec) ; la décision rendue est celle de l'état relu.
+fn noter_report_dans(
+    dossier: &Path,
+    tache: Tache,
+    mode: Mode,
+    mo: &Moment,
+    ecoule_ici: Duration,
+) -> std::io::Result<Decision> {
+    modifier_dans(dossier, mo.mur, |f| {
+        let d = decider(&Etat::Cru(f.clone()), tache, mode, Some(mo), ecoule_ici);
+        if d != Decision::Limite {
+            f.reports
+                .entry(tache.cle().to_string())
+                .or_insert_with(|| Debut::from(mo));
+        }
+        d
+    })
+}
+
+/// Le budget tenu par root (`etat_root`, dans le programme root seulement), refait après un état douteux : comme
+/// `Fichier::refait`, chaque tâche a déjà attendu ses 6 heures du jour ; sans les marques de limite, que root ne
+/// tient pas (elles restent au compte : elles ne font que raccourcir les attentes).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn racine_refait(mur: i64) -> Fichier {
+    let mut f = Fichier::refait(mur);
+    f.limites.clear();
+    f
+}
+
+/// Root compte un report dans son budget, sur ses propres horloges (`m`) : la règle des 6 heures (`decider`), en
+/// « Toujours discret » seulement si root le tient (`toujours`). Vrai : la tâche peut attendre (le report est noté,
+/// ou l'était déjà, jamais écrasé). Faux : la limite ; un report resté ouvert au-delà (un compte arrêté sans dire la
+/// fin) est fini là, compté entier dans les 24 heures, le sens sûr.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn racine_commencer(b: &mut Fichier, tache: Tache, toujours: bool, m: &Moment) -> bool {
+    let mode = if toujours {
+        Mode::ToujoursDiscret
+    } else {
+        Mode::Automatique
+    };
+    b.v = FORME;
+    b.limites.clear();
+    match decider(&Etat::Cru(b.clone()), tache, mode, Some(m), Duration::ZERO) {
+        Decision::Reporter { .. } => {
+            b.reports
+                .entry(tache.cle().to_string())
+                .or_insert_with(|| Debut::from(m));
+            true
+        }
+        Decision::Limite => {
+            racine_finir(b, tache, Some(m), m.mur);
+            false
+        }
+    }
+}
+
+/// Le report de `tache` tient-il encore dans le budget de root, lu par le compte ? Noté, et sous la limite.
+pub(crate) fn racine_tient(b: &Fichier, tache: Tache, mode: Mode, m: Option<&Moment>) -> bool {
+    let mut sans_marques = b.clone();
+    sans_marques.limites.clear();
+    decider(&Etat::Cru(sans_marques), tache, mode, m, Duration::ZERO) == (Decision::Reporter { nouveau: false })
+}
+
+/// La fin d'un report chez root : retiré, compté dans les 24 heures (un âge qui ne se compte pas : 6 heures).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn racine_finir(b: &mut Fichier, tache: Tache, m: Option<&Moment>, mur: i64) {
+    b.v = FORME;
+    finir(b, tache, Issue::FinCharge, false, Mode::Normal, m, mur);
+}
+
 /// Comment l'attente a fini.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Issue {
@@ -484,6 +572,8 @@ fn attendre_dans(
     let mut reporte: Option<Raison> = None;
     let mut charge_vue = false;
     let mut dernier_rappel = Duration::ZERO;
+    // Root a compté ce report (`Sondes::racine_commencer`) : sa fin lui est dite, quelle que soit l'issue.
+    let mut compte_par_root = false;
     loop {
         let m = mode();
         let mut libre_vu = false;
@@ -514,10 +604,43 @@ fn attendre_dans(
                 Issue::Tourne
             };
             reprendre(dossier, tache, issue, reporte.is_some(), libre_vu, m, moment.as_ref());
+            if compte_par_root {
+                sondes.racine_finir(tache);
+            }
             return (issue, charge_vue);
         };
         let etat = lire_dans(dossier);
-        match decider(&etat, tache, m, moment.as_ref(), sondes.ecoule()) {
+        let mut decision = decider(&etat, tache, m, moment.as_ref(), sondes.ecoule());
+        if decision == (Decision::Reporter { nouveau: true })
+            && let Some(mo) = &moment
+        {
+            match noter_report_dans(dossier, tache, m, mo, sondes.ecoule()) {
+                Ok(d) => decision = d,
+                Err(e) => {
+                    // Sans report noté, rien ne compterait ses 6 heures d'un lancement à l'autre : la tâche tourne.
+                    crate::modele::Echec::echoue("discret/report", e.to_string()).journaliser();
+                    if compte_par_root {
+                        sondes.racine_finir(tache);
+                    }
+                    return (Issue::Tourne, charge_vue);
+                }
+            }
+        }
+        // Le budget tenu par root (`etat_root`), s'il y en a un : la tâche n'attend que si root l'a compté, au premier
+        // report, puis tant que son état relu le montre sous la limite. Un refus, ou pas de réponse : elle tourne.
+        if decision != Decision::Limite {
+            let root = if compte_par_root {
+                sondes.racine_tient(tache, m, moment.as_ref())
+            } else {
+                sondes.racine_commencer(tache, m)
+            };
+            match root {
+                None => {}
+                Some(true) => compte_par_root = true,
+                Some(false) => decision = Decision::Limite,
+            }
+        }
+        match decision {
             Decision::Limite => {
                 reprendre(
                     dossier,
@@ -528,19 +651,12 @@ fn attendre_dans(
                     m,
                     moment.as_ref(),
                 );
+                if compte_par_root {
+                    sondes.racine_finir(tache);
+                }
                 return (Issue::Limite, charge_vue);
             }
-            Decision::Reporter { nouveau } => {
-                if nouveau
-                    && let Some(mo) = &moment
-                    && let Err(e) = modifier_dans(dossier, mo.mur, |f| {
-                        f.reports.insert(tache.cle().to_string(), Debut::from(mo));
-                    })
-                {
-                    // Sans report noté, rien ne compterait ses 6 heures d'un lancement à l'autre : la tâche tourne.
-                    crate::modele::Echec::echoue("discret/report", e.to_string()).journaliser();
-                    return (Issue::Tourne, charge_vue);
-                }
+            Decision::Reporter { .. } => {
                 if reporte.is_none() {
                     noter_report(tache, raison);
                     pendant();
@@ -937,7 +1053,7 @@ pub(crate) fn constat() -> crate::machine::Constat {
             }),
     };
     let etat = lire_juge(crate::sceau::juge_sans_ecrire_dans(&dossier, crate::sceau::DISCRET));
-    constat_de(reglage, &etat)
+    constat_de(reglage, &etat, &crate::etat_root::tenue())
 }
 
 /// Sous quels droits le bilan lit le réglage du compte.
@@ -982,7 +1098,22 @@ fn compte_introuvable(droits: Droits, appelant: bool, existe: bool) -> Option<(c
     })
 }
 
-fn constat_de(reglage: Result<Mode, (crate::modele::Raison, String)>, etat: &Etat) -> crate::machine::Constat {
+fn constat_de(
+    reglage: Result<Mode, (crate::modele::Raison, String)>,
+    etat: &Etat,
+    tenue: &crate::etat_root::Tenue,
+) -> crate::machine::Constat {
+    let mut c = constat_du_mode(reglage.map(|m| crate::etat_root::mode_effectif(m, tenue)), etat, tenue);
+    // Qui tient le réglage, dit à chaque bilan : root, ou le compte (une barrière, pas un coffre).
+    c.message = format!("{} {}", c.message, crate::etat_root::qui_tient(tenue));
+    c
+}
+
+fn constat_du_mode(
+    reglage: Result<Mode, (crate::modele::Raison, String)>,
+    etat: &Etat,
+    tenue: &crate::etat_root::Tenue,
+) -> crate::machine::Constat {
     use crate::modele::Raison;
     const CAT: &str = "Surveillance";
     // La tâche la plus de suite à la limite (la première dans l'ordre des tâches, à égalité).
@@ -1003,6 +1134,16 @@ fn constat_de(reglage: Result<Mode, (crate::modele::Raison, String)>, etat: &Eta
             trf!(
                 "Le réglage Performance du compte ne se lit pas d'ici ({raison}) : le mode discret n'est pas vérifié.",
                 "The account's Performance setting cannot be read from here ({raison}): quiet mode is not checked."
+            ),
+        ),
+        // L'état tenu par root ne se vérifie pas : aucune baisse ne vaut, et rien n'est compté vérifié.
+        Ok(m) if let crate::etat_root::Tenue::NonVerifie(raison) = tenue => crate::machine::impossible_par(
+            CAT,
+            Raison::Illisible(raison.clone()),
+            trf!(
+                "Mode discret : {} ; l'état tenu par root ne se vérifie pas ({raison}) : non vérifié.",
+                "Quiet mode: {}; the state held by root cannot be checked ({raison}): not checked.",
+                m.nom()
             ),
         ),
         // L'état des attentes changé hors de Vanguard, ou qui ne se lit pas : ni les limites ni les attentes ne se

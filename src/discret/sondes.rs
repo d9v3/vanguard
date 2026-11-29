@@ -36,6 +36,17 @@ pub(crate) trait Sondes {
     /// Le temps écoulé depuis la création des sondes, veille de l'ordinateur comprise (`ecoule_reel`).
     fn ecoule(&self) -> Duration;
     fn dormir(&mut self, d: Duration);
+    /// Le budget tenu par root (`etat_root`), au premier report : `None`, root ne le tient pas (le compte seul, comme
+    /// avant) ; `Some(true)`, root l'a compté ; `Some(false)`, refusé (la limite) ou pas de réponse : la tâche tourne.
+    fn racine_commencer(&mut self, _tache: super::Tache, _mode: super::Mode) -> Option<bool> {
+        None
+    }
+    /// Le report tient-il encore chez root, son état relu ? Mêmes réponses.
+    fn racine_tient(&mut self, _tache: super::Tache, _mode: super::Mode, _m: Option<&Moment>) -> Option<bool> {
+        None
+    }
+    /// La fin de l'attente, dite à root (seulement s'il l'a comptée).
+    fn racine_finir(&mut self, _tache: super::Tache) {}
 }
 
 /// Le suivi de la charge prolongée : haute sans interruption depuis `PROLONGEE`.
@@ -120,6 +131,18 @@ impl Sondes for Reelles {
 
     fn dormir(&mut self, d: Duration) {
         std::thread::sleep(d);
+    }
+
+    fn racine_commencer(&mut self, tache: super::Tache, mode: super::Mode) -> Option<bool> {
+        crate::etat_root::budget_commencer(tache, mode)
+    }
+
+    fn racine_tient(&mut self, tache: super::Tache, mode: super::Mode, m: Option<&Moment>) -> Option<bool> {
+        crate::etat_root::budget_tient(tache, mode, m)
+    }
+
+    fn racine_finir(&mut self, tache: super::Tache) {
+        crate::etat_root::budget_finir(tache);
     }
 }
 

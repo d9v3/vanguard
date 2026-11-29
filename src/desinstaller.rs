@@ -1845,8 +1845,8 @@ fn changements_restants(a: &Annulables, donnees_effacees: bool) -> Vec<String> {
     if a.garde {
         l.push(
             tr!(
-                "Le garde des lancements reste posé : « vanguard garde off » le retire ; sans Vanguard, en administrateur : systemctl disable --now vanguard-garde, puis effacer /etc/systemd/system/vanguard-garde.service, /etc/vanguard/garde.json, /opt/vanguard/garde et /var/lib/vanguard/garde.",
-                "The launch guard stays installed: “vanguard guard off” removes it; without Vanguard, as administrator: systemctl disable --now vanguard-garde, then delete /etc/systemd/system/vanguard-garde.service, /etc/vanguard/garde.json, /opt/vanguard/garde and /var/lib/vanguard/garde."
+                "Le garde des lancements reste posé : « vanguard garde off » le retire ; sans Vanguard, en administrateur : systemctl disable --now vanguard-garde, puis effacer /etc/systemd/system/vanguard-garde.service, /etc/vanguard/garde.json, /opt/vanguard/garde, /var/lib/vanguard/garde, /var/lib/vanguard/etat et /usr/share/polkit-1/actions/io.github.d9v3.vanguard.policy.",
+                "The launch guard stays installed: “vanguard guard off” removes it; without Vanguard, as administrator: systemctl disable --now vanguard-garde, then delete /etc/systemd/system/vanguard-garde.service, /etc/vanguard/garde.json, /opt/vanguard/garde, /var/lib/vanguard/garde, /var/lib/vanguard/etat and /usr/share/polkit-1/actions/io.github.d9v3.vanguard.policy."
             )
             .to_string(),
         );

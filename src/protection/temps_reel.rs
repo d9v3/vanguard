@@ -35,7 +35,7 @@ const TAILLE_MAX: u64 = 4 << 10;
 
 /// Une horloge retardée de plus que cela depuis la coupure (changement d'heure à la main, pile de la carte mère) : une
 /// coupure à durée ne se croit plus sur parole, et la protection reprend.
-const RETARD_TOLERE: i64 = 5 * 60;
+pub(crate) const RETARD_TOLERE: i64 = 5 * 60;
 
 /// Avant le 1er janvier 2026, Vanguard n'avait pas ce réglage : une coupure plus ancienne n'est pas la sienne (un
 /// « coupee_le » à 0 ou à i64::MIN ne coupe rien).
@@ -56,7 +56,7 @@ pub(crate) enum Duree {
 impl Duree {
     pub(crate) const TOUTES: [Duree; 3] = [Duree::UneHeure, Duree::QuatreHeures, Duree::JusquaReprise];
 
-    fn secondes(self) -> Option<i64> {
+    pub(crate) fn secondes(self) -> Option<i64> {
         match self {
             Duree::UneHeure => Some(3600),
             Duree::QuatreHeures => Some(4 * 3600),
@@ -204,7 +204,12 @@ fn lire_de(chemin: &Path, maintenant: i64) -> Etat {
 /// L'état de la protection en temps réel, lu sans rien écrire (ni sceau rattrapé ni adopté) : pour la porte de
 /// lecture des assistants d'IA (`porte_mcp`).
 pub(crate) fn etat_sans_ecrire() -> Etat {
-    lire_de_par(&fichier(), maintenant(), crate::sceau::lire_sans_ecrire)
+    let m = maintenant();
+    crate::etat_root::coupure_effective(
+        lire_de_par(&fichier(), m, crate::sceau::lire_sans_ecrire),
+        &crate::etat_root::tenue(),
+        m,
+    )
 }
 
 fn lire_de_par(chemin: &Path, maintenant: i64, lire_scelle: fn(&Path, &str) -> crate::sceau::Lecture) -> Etat {
@@ -250,9 +255,20 @@ fn lire_de_par(chemin: &Path, maintenant: i64, lire_scelle: fn(&Path, &str) -> c
     }
 }
 
-/// L'état de la protection en temps réel, maintenant.
+/// L'état de la protection en temps réel qui vaut, maintenant : celui du compte, combiné à ce que root tient
+/// (`etat_root` : coupée seulement si root la tient aussi).
 pub(crate) fn etat() -> Etat {
-    lire_de(&fichier(), maintenant())
+    let m = maintenant();
+    crate::etat_root::coupure_effective(etat_du_compte_a(m), &crate::etat_root::tenue(), m)
+}
+
+/// L'état écrit par le compte seul, sans ce que root tient (`etat_root::a_la_passe` les compare).
+pub(crate) fn etat_du_compte() -> Etat {
+    etat_du_compte_a(maintenant())
+}
+
+fn etat_du_compte_a(maintenant: i64) -> Etat {
+    lire_de(&fichier(), maintenant)
 }
 
 /// La coupure en cours, s'il y en a une : ce que la surveillance et le blocage consultent.
@@ -373,7 +389,14 @@ pub(crate) fn regler(voulu: Option<Duree>, accord: impl FnOnce(Duree) -> bool) -
     if administrateur() {
         return Err(refus_administrateur());
     }
-    regler_dans(&fichier(), voulu, maintenant(), accord, noter_coupure)
+    let m = maintenant();
+    let (avant, apres) = regler_dans(&fichier(), voulu, m, accord, noter_coupure)?;
+    // Ce qui vaut, avant et après : la baisse demandée à root (dans `accord`) a pu être refusée.
+    let avant = crate::etat_root::coupure_effective(avant, &crate::etat_root::tenue(), m);
+    Ok((
+        avant,
+        crate::etat_root::coupure_effective(apres, &crate::etat_root::tenue(), m),
+    ))
 }
 
 /// Une heure montrée : « 17:30 » le jour même, avec la date sinon.
@@ -510,7 +533,16 @@ pub(crate) fn dire_si_coupee(ou: Ou) -> bool {
 /// Le constat du bilan : toujours un, en marche ou coupée, pour que la coupure ne change jamais la note ni ce qui
 /// la rend possible (le nombre de vérifications) ; coupée, une information, jamais une alerte.
 pub(crate) fn constat() -> Constat {
-    constat_de(&etat(), maintenant())
+    let mut c = constat_de(&etat(), maintenant());
+    // Coupée : qui tient la coupure (root, ou le compte : une barrière, pas un coffre).
+    if matches!(etat(), Etat::Coupee(_)) {
+        c.message = format!(
+            "{} {}",
+            c.message,
+            crate::etat_root::qui_tient(&crate::etat_root::tenue())
+        );
+    }
+    c
 }
 
 fn constat_de(e: &Etat, maintenant: i64) -> Constat {

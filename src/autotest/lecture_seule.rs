@@ -593,6 +593,11 @@ mod tests {
                 "isolement du réseau (root, Linux) : retrait de ses propres fichiers dans des dossiers de root (état durable d'une persistance à moitié faite, état de /run remplacé par l'état durable, lien d'activation laissé par systemctl, unité et programme à la levée) ; les écritures passent par l'assistant root du garde (garde/poser.rs), jamais sous les essais, hors bilan",
             ),
             (
+                "machine/linux/garde/tenir.rs",
+                3,
+                "programme root de l'état tenu par root (Linux, lancé par pkexec) : son verrou (0600, sans suivre de lien), son journal ouvert en ajout sans suivre de lien et sa rotation par renommage, dans /var/lib/vanguard/etat, dossier de root fermé aux autres comptes ; l'état lui-même passe par l'écriture du garde (garde/poser.rs) ; jamais sous les essais, hors bilan",
+            ),
+            (
                 "machine/linux/garde/sortie.rs",
                 2,
                 "garde des lancements (root) : son journal d'événements, ouvert en ajout sans suivre de lien dans /run/vanguard/garde, et sa rotation par renommage, hors bilan",

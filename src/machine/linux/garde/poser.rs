@@ -92,7 +92,7 @@ fn juger_pose_avec(
 }
 
 /// L'uid réel d'un `/proc/<pid>/status`.
-fn uid_reel(status: &str) -> Option<u32> {
+pub(crate) fn uid_reel(status: &str) -> Option<u32> {
     status
         .lines()
         .find_map(|l| l.strip_prefix("Uid:"))?
@@ -268,6 +268,8 @@ fn poser(compte: u32, dossier: &str) -> Result<Option<String>, Echec> {
     };
     garder_empreinte(&mut r, empreinte);
     ecrire_reglages(&r)?;
+    // Les actions polkit de l'état tenu par root, une fois le programme et le compte servi en place.
+    super::politique::poser()?;
     ecrire_root(Path::new(FICHIER_UNITE), super::unite::texte().as_bytes(), 0o644)?;
     effacer_union()?;
     agir(ActionUnite::Activer, &["enable", "--now"])?;
@@ -287,6 +289,7 @@ fn mettre_a_jour() -> Result<Option<String>, Echec> {
     let empreinte = installer_programme()?;
     garder_empreinte(&mut r, empreinte);
     ecrire_reglages(&r)?;
+    super::politique::poser()?;
     ecrire_root(Path::new(FICHIER_UNITE), super::unite::texte().as_bytes(), 0o644)?;
     agir(ActionUnite::ActiverSansDemarrer, &["enable"])?;
     effacer_union()?;
@@ -325,7 +328,8 @@ fn retirer() -> Result<Option<String>, Echec> {
     if Path::new(FICHIER_UNITE).exists() {
         agir(ActionUnite::Desactiver, &["disable", "--now"])?;
     }
-    for f in [FICHIER_UNITE, PROGRAMME, REGLAGES] {
+    // Les actions polkit d'abord : plus aucun chemin vers le programme root qui va partir.
+    for f in [crate::etat_root::POLITIQUE, FICHIER_UNITE, PROGRAMME, REGLAGES] {
         match std::fs::remove_file(f) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -335,10 +339,12 @@ fn retirer() -> Result<Option<String>, Echec> {
     if let Err(e) = recharger() {
         notes.push(e.to_string());
     }
-    match std::fs::remove_dir_all(DOSSIER_ETAT) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => notes.push(format!("{DOSSIER_ETAT}: {e}")),
+    for d in [DOSSIER_ETAT, crate::etat_root::DOSSIER] {
+        match std::fs::remove_dir_all(d) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => notes.push(format!("{d}: {e}")),
+        }
     }
     // Les dossiers de Vanguard, s'ils sont vides (remove_dir refuse un dossier qui ne l'est pas).
     for d in [

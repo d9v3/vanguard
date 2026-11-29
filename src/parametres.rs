@@ -963,6 +963,46 @@ fn changer_temps_reel(saisie: &str, options: &[String]) -> bool {
     }
 }
 
+/// L'accord d'une baisse de protection : la réponse tapée à une vraie console (jamais arrivée par un tube), puis, si
+/// root tient l'état (`etat_root`), le mot de passe d'administrateur (`root`, son journal avant l'effet). Refusé :
+/// pourquoi, dit.
+fn accord_de_baisse(question: &str, root: impl FnOnce() -> crate::etat_root::Reponse) -> bool {
+    use crate::protection::blocage::gardes;
+    crate::etat_root::accord_fort(
+        gardes::confirmer(gardes::console_reelle(), question, crate::ui::demander),
+        root,
+        |pourquoi| {
+            afficher_aligne(
+                &format!("  {}✖{RESET} ", couleur(crate::risk::Niveau::Eleve)),
+                pourquoi,
+                4,
+                "",
+            );
+        },
+    )
+}
+
+/// Une remontée dite à root (rien n'est demandé) ; pas faite, elle est dite, et la passe horaire la redemande.
+fn remonter_chez_root(remonter: impl FnOnce() -> crate::etat_root::Reponse) {
+    if let crate::etat_root::Reponse::Refuse(pourquoi) = remonter() {
+        afficher_aligne(
+            &format!("  {}⚠{RESET} ", couleur(crate::risk::Niveau::Moyen)),
+            &trf!(
+                "Remis pour votre compte, mais root n'a pas pu le noter ({}) ; la passe horaire le lui redira.",
+                "Turned back on for your account, but root could not note it ({}); the hourly pass will tell it again.",
+                pourquoi
+            ),
+            4,
+            "",
+        );
+    }
+}
+
+/// Qui tient ces réglages : root, ou le compte (une barrière, pas un coffre).
+fn dire_qui_tient() {
+    afficher_aligne("  ", &crate::etat_root::qui_tient(&crate::etat_root::tenue()), 2, GRIS);
+}
+
 /// Coupe (`Some(durée)`, après la liste de ce qui s'arrête et un accord) ou remet (`None`, sans rien demander) la
 /// protection en temps réel. `false` : rien changé.
 fn regler_temps_reel(voulu: Option<crate::protection::temps_reel::Duree>) -> bool {
@@ -988,15 +1028,13 @@ fn regler_temps_reel(voulu: Option<crate::protection::temps_reel::Duree>) -> boo
         for l in &lignes {
             afficher_aligne("  ", l, 4, "");
         }
-        // Une baisse : la réponse ne compte que tapée à une vraie console, jamais arrivée par un tube.
-        accepte = crate::protection::blocage::gardes::confirmer(
-            crate::protection::blocage::gardes::console_reelle(),
+        accepte = accord_de_baisse(
             &trf!(
                 "\n  Couper la protection en temps réel {} ? [o/N] : ",
                 "\n  Turn real-time protection off {}? [y/N]: ",
                 d.libelle()
             ),
-            crate::ui::demander,
+            || crate::etat_root::baisser_temps_reel(d),
         );
         accepte
     });
@@ -1016,6 +1054,10 @@ fn regler_temps_reel(voulu: Option<crate::protection::temps_reel::Duree>) -> boo
         }
         Ok(etats) => etats,
     };
+    // Remise : elle vaut dès l'écriture du compte ; root en est averti, sans rien demander.
+    if voulu.is_none() {
+        remonter_chez_root(crate::etat_root::remonter_temps_reel);
+    }
     trp!(
         "  {VERT}✔{RESET} {} : {} → {}",
         "  {VERT}✔{RESET} {}: {} → {}",
@@ -1023,6 +1065,7 @@ fn regler_temps_reel(voulu: Option<crate::protection::temps_reel::Duree>) -> boo
         temps_reel::montrer(&avant),
         temps_reel::montrer(&apres)
     );
+    dire_qui_tient();
     match apres.coupure() {
         Some(c) => {
             if let Some(h) = temps_reel::heure_de_reprise(&c) {
@@ -1118,6 +1161,33 @@ fn performance_dans(
 fn regler_performance(voulu: crate::discret::Mode) -> bool {
     use crate::discret::Mode;
     let r = Reglage::Performance;
+    // « Toujours discret » déjà choisi par le compte, mais pas tenu par root (posé avant le garde ou son action
+    // polkit, ou une remontée faite chez root seul) : il ne vaut pas ; le reprendre demande l'accord fort.
+    if voulu == Mode::ToujoursDiscret
+        && crate::discret::mode_du_compte() == Mode::ToujoursDiscret
+        && crate::discret::mode() != Mode::ToujoursDiscret
+        && !crate::protection::blocage::administrateur_ou_inconnu()
+    {
+        let tenu = accord_de_baisse(
+            tr!(
+                "\n  « Toujours discret » est choisi par votre compte mais pas tenu par root : le faire tenir ? [o/N] : ",
+                "\n  “Always quiet” is chosen by your account but not held by root: have root hold it? [y/N]: "
+            ),
+            crate::etat_root::baisser_discret,
+        );
+        if !tenu {
+            trp!("  Rien n'a changé.", "  Nothing changed.");
+            return false;
+        }
+        trp!(
+            "  {VERT}✔{RESET} {} : {}",
+            "  {VERT}✔{RESET} {}: {}",
+            r.titre(),
+            crate::discret::mode().nom()
+        );
+        dire_qui_tient();
+        return true;
+    }
     let fait = performance_dans(
         &fichier(),
         voulu,
@@ -1142,14 +1212,12 @@ fn regler_performance(voulu: crate::discret::Mode) -> bool {
                 4,
                 "",
             );
-            // Une baisse : la réponse ne compte que tapée à une vraie console, jamais arrivée par un tube.
-            crate::protection::blocage::gardes::confirmer(
-                crate::protection::blocage::gardes::console_reelle(),
+            accord_de_baisse(
                 tr!(
                     "\n  Passer en « Toujours discret » ? [o/N] : ",
                     "\n  Switch to “Always quiet”? [y/N]: "
                 ),
-                crate::ui::demander,
+                crate::etat_root::baisser_discret,
             )
         },
         crate::discret::noter_changement,
@@ -1177,6 +1245,11 @@ fn regler_performance(voulu: crate::discret::Mode) -> bool {
         avant.nom(),
         apres.nom()
     );
+    // Une remontée vaut dès l'écriture du compte (le plus protecteur gagne) ; root en est averti, sans rien demander.
+    if apres != Mode::ToujoursDiscret {
+        remonter_chez_root(crate::etat_root::remonter_discret);
+    }
+    dire_qui_tient();
     if apres == Mode::ToujoursDiscret {
         trp!(
             "  {GRIS}Pour revenir : vanguard parametres {} {} (rien n'est demandé){RESET}",
@@ -1537,6 +1610,11 @@ fn choisir_temps_reel() {
             .into_iter()
             .map(|l| Ligne::Texte(format!("  {GRIS}{l}{RESET}"))),
     );
+    lignes.extend(
+        envelopper(&crate::etat_root::qui_tient(&crate::etat_root::tenue()), LARGEUR - 4)
+            .into_iter()
+            .map(|l| Ligne::Texte(format!("  {GRIS}{l}{RESET}"))),
+    );
     lignes.push(Ligne::Texte(String::new()));
     let en_ce_moment = tr!("← en ce moment", "← now");
     lignes.push(Ligne::choix(
@@ -1587,6 +1665,14 @@ fn choisir_valeur(r: Reglage) -> bool {
             .into_iter()
             .map(|l| Ligne::Texte(format!("  {GRIS}{l}{RESET}"))),
     );
+    // Le mode discret : qui le tient (root, ou le compte : une barrière, pas un coffre).
+    if r == Reglage::Performance {
+        lignes.extend(
+            envelopper(&crate::etat_root::qui_tient(&crate::etat_root::tenue()), LARGEUR - 4)
+                .into_iter()
+                .map(|l| Ligne::Texte(format!("  {GRIS}{l}{RESET}"))),
+        );
+    }
     if r == Reglage::Restrictions {
         lignes.extend(
             envelopper(crate::plugins::reglages::ce_qui_reste(), LARGEUR - 4)

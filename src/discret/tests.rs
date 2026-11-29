@@ -2,6 +2,9 @@ use super::*;
 use std::cell::RefCell;
 use std::path::PathBuf;
 
+/// Sous les essais, l'état n'est tenu que par le compte (`etat_root::tenue`).
+const ESSAIS: crate::etat_root::Tenue = crate::etat_root::Tenue::Compte(crate::etat_root::Sans::Essais);
+
 thread_local! {
     /// Les notifications de ce fil (`avertir`), titre et corps, pour les essais.
     pub(super) static AVERTIS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
@@ -40,6 +43,18 @@ struct Simulees {
     veille: Option<(Duration, Duration)>,
     /// La veille déjà passée.
     endormi: Duration,
+    /// Le budget tenu par root, simulé (`etat_root`) : `None`, pas de root (le comportement d'avant).
+    racine: Option<std::rc::Rc<RefCell<Racine>>>,
+}
+
+/// Root simulé : son budget, « Toujours discret » tenu ou non, un refus, et les fins qui lui ont été dites.
+#[derive(Default)]
+struct Racine {
+    budget: Fichier,
+    toujours: bool,
+    refuse: bool,
+    commences: u32,
+    finis: u32,
 }
 
 impl Simulees {
@@ -56,6 +71,7 @@ impl Simulees {
             en_dormant: Box::new(|| {}),
             veille: None,
             endormi: Duration::ZERO,
+            racine: None,
         }
     }
 }
@@ -99,6 +115,36 @@ impl Sondes for Simulees {
             self.t
         );
         (self.en_dormant)();
+    }
+    /// Comme le programme root : son budget, sur ses horloges ; un refus (ou pas de réponse) : la limite.
+    fn racine_commencer(&mut self, tache: Tache, mode: Mode) -> Option<bool> {
+        let r = self.racine.clone()?;
+        let mut r = r.borrow_mut();
+        r.commences += 1;
+        let Some(m) = self.moment().filter(|_| !r.refuse) else {
+            return Some(false);
+        };
+        let toujours = mode == Mode::ToujoursDiscret && r.toujours;
+        Some(racine_commencer(&mut r.budget, tache, toujours, &m))
+    }
+    fn racine_tient(&mut self, tache: Tache, mode: Mode, m: Option<&Moment>) -> Option<bool> {
+        let r = self.racine.clone()?;
+        let r = r.borrow();
+        let mode = if mode == Mode::ToujoursDiscret && !r.toujours {
+            Mode::Automatique
+        } else {
+            mode
+        };
+        Some(!r.refuse && racine_tient(&r.budget, tache, mode, m))
+    }
+    fn racine_finir(&mut self, tache: Tache) {
+        let Some(r) = self.racine.clone() else {
+            return;
+        };
+        let mut r = r.borrow_mut();
+        let m = self.moment();
+        racine_finir(&mut r.budget, tache, m.as_ref(), m.as_ref().map_or(MUR, |m| m.mur));
+        r.finis += 1;
     }
 }
 
@@ -287,7 +333,7 @@ fn trois_limites_de_suite_avertissent() {
         "{corps}"
     );
     assert_eq!(cru(&d).de_suite.get("passe"), Some(&3));
-    let c = constat_de(Ok(Mode::Automatique), &lire_dans(&d));
+    let c = constat_de(Ok(Mode::Automatique), &lire_dans(&d), &ESSAIS);
     assert_eq!(c.probleme, Some(Niveau::Info));
     assert!(c.message.contains("2 "), "{}", c.message);
     // Chaque heure de la journée qui suit : rien de plus (avant, toutes les 3 passes).
@@ -304,7 +350,11 @@ fn trois_limites_de_suite_avertissent() {
     assert_eq!(attendre(&d, Mode::Automatique, &mut s).0, Issue::Tourne);
     let f = cru(&d);
     assert!(f.de_suite.is_empty() && f.redit.is_empty(), "{f:?}");
-    assert!(constat_de(Ok(Mode::Automatique), &lire_dans(&d)).probleme.is_none());
+    assert!(
+        constat_de(Ok(Mode::Automatique), &lire_dans(&d), &ESSAIS)
+            .probleme
+            .is_none()
+    );
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -664,6 +714,7 @@ fn la_bulle_attend_la_fin_de_la_charge_6_heures_au_plus() {
             en_dormant: Box::new(|| {}),
             veille: None,
             endormi: Duration::ZERO,
+            racine: None,
         };
         let mut montrees = Vec::new();
         montrer_info_avec("titre", "corps", &mut || mode, &mut s, &mut |t, _| {
@@ -702,25 +753,26 @@ fn la_bulle_attend_la_fin_de_la_charge_6_heures_au_plus() {
 fn le_constat_dit_la_baisse_et_ce_qui_ne_se_lit_pas() {
     let vide = Etat::Vide;
     assert_eq!(
-        constat_de(Ok(Mode::ToujoursDiscret), &vide).probleme,
+        constat_de(Ok(Mode::ToujoursDiscret), &vide, &ESSAIS).probleme,
         Some(Niveau::Info)
     );
-    assert!(constat_de(Ok(Mode::Automatique), &vide).probleme.is_none());
-    assert!(constat_de(Ok(Mode::Normal), &vide).probleme.is_none());
+    assert!(constat_de(Ok(Mode::Automatique), &vide, &ESSAIS).probleme.is_none());
+    assert!(constat_de(Ok(Mode::Normal), &vide, &ESSAIS).probleme.is_none());
     let refuse = constat_de(
         Err((crate::modele::Raison::Illisible("refusé".into()), "refusé".into())),
         &vide,
+        &ESSAIS,
     );
     assert_eq!(refuse.probleme, Some(Niveau::Info));
     assert!(!refuse.verifie, "un réglage illisible n'est jamais vérifié");
     // Un état douteux : jamais « ok », en Automatique comme en Normal ; « Toujours discret » se dit d'abord.
     let douteux = Etat::Douteux("changé hors de Vanguard".into());
     for m in [Mode::Automatique, Mode::Normal] {
-        let c = constat_de(Ok(m), &douteux);
+        let c = constat_de(Ok(m), &douteux, &ESSAIS);
         assert!(!c.verifie && c.probleme.is_some(), "{m:?} : {}", c.message);
     }
     // En « Toujours discret » aussi : l'état douteux est dit, pas compté vérifié.
-    let c = constat_de(Ok(Mode::ToujoursDiscret), &douteux);
+    let c = constat_de(Ok(Mode::ToujoursDiscret), &douteux, &ESSAIS);
     assert!(!c.verifie && c.probleme.is_some(), "{}", c.message);
     assert!(c.message.contains(Mode::ToujoursDiscret.nom()), "{}", c.message);
     // Sous sudo ou pkexec, sans le dossier du compte : non vérifié, jamais le défaut d'un dossier vide.
@@ -742,7 +794,7 @@ fn le_constat_dit_la_baisse_et_ce_qui_ne_se_lit_pas() {
                     && (r.contains("pas lu d'ici") || r.contains("not read from here"))),
             "{r:?}"
         );
-        let c = constat_de(Err(r.unwrap_or_else(|| unreachable!())), &Etat::Vide);
+        let c = constat_de(Err(r.unwrap_or_else(|| unreachable!())), &Etat::Vide, &ESSAIS);
         assert!(!c.verifie && c.probleme.is_some(), "{}", c.message);
         assert_eq!(
             c.precision,
@@ -755,7 +807,7 @@ fn le_constat_dit_la_baisse_et_ce_qui_ne_se_lit_pas() {
     };
     f.de_suite.insert("listes".into(), DE_SUITE_ALERTE);
     assert_eq!(
-        constat_de(Ok(Mode::Automatique), &Etat::Cru(f)).probleme,
+        constat_de(Ok(Mode::Automatique), &Etat::Cru(f), &ESSAIS).probleme,
         Some(Niveau::Info)
     );
 }
@@ -909,6 +961,8 @@ fn le_temps_reel_ne_passe_jamais_par_le_mode_discret() {
         "machine/linux/garde/compte.rs",
         "protection/antivirus.rs",
         "reseau/surveillance.rs",
+        "etat_root.rs",
+        "machine/linux/garde/tenir.rs",
     ];
     for (chemin, texte) in &tous {
         let r = relatif(chemin);
@@ -943,6 +997,19 @@ fn le_temps_reel_ne_passe_jamais_par_le_mode_discret() {
             // Côté compte : un seul appel, celui de la mise à jour des listes.
             assert_eq!(texte.matches("discret::").count(), 2, "{}", chemin.display());
             assert!(texte.contains("crate::discret::avant(crate::discret::Tache::Listes)"));
+            continue;
+        }
+        if chemin.ends_with("garde/tenir.rs") {
+            // Le programme root tient le budget : il le calcule (`racine_*`), il n'attend jamais.
+            for (i, _) in texte.match_indices("discret::") {
+                let suite = &texte[i + "discret::".len()..];
+                assert!(
+                    ["racine_", "Tache", "Mode::"].iter().any(|p| suite.starts_with(p)),
+                    "{} attend : {}",
+                    chemin.display(),
+                    &suite[..suite.len().min(30)]
+                );
+            }
             continue;
         }
         assert!(
@@ -997,4 +1064,153 @@ fn le_temps_reel_ne_passe_jamais_par_le_mode_discret() {
             .unwrap_or_else(|| panic!("{lourd} n'est plus dans la passe"));
         assert!(bas < ici, "{lourd} avant l'abaissement de la passe");
     }
+}
+
+/// Tout l'état du compte effacé, sceaux compris (un programme du compte le peut) : vide, et non douteux.
+fn effacer_tout(d: &Path) {
+    let _ = std::fs::remove_dir_all(d);
+    std::fs::create_dir_all(d).unwrap();
+}
+
+/// Root simulé partagé par plusieurs attentes.
+fn racine() -> std::rc::Rc<RefCell<Racine>> {
+    std::rc::Rc::new(RefCell::new(Racine::default()))
+}
+
+/// Le budget tenu par root survit à l'effacement de l'état du compte : après 6 heures d'attente, effacer discret.json
+/// et ses sceaux ne rend pas 6 heures de plus le même jour ; sans root, le compte repartirait de zéro (la barrière d'avant).
+#[test]
+fn le_budget_de_root_survit_a_l_etat_efface() {
+    let d = jetable("racine-efface");
+    let r = racine();
+    let mut s = Simulees::new(toujours(Observation::Charge(Raison::GameMode)));
+    s.racine = Some(r.clone());
+    assert_eq!(attendre(&d, Mode::Automatique, &mut s).0, Issue::Limite);
+    assert!(s.t >= H6.saturating_sub(PAS_ATTENTE), "{:?}", s.t);
+    assert_eq!(r.borrow().finis, 1, "la fin dite à root");
+    // L'état du compte effacé, sceaux compris (un programme du compte), puis une nouvelle charge une heure plus tard.
+    effacer_tout(&d);
+    let apres = MUR + 7 * 3600;
+    let mut s = Simulees::a(apres, toujours(Observation::Charge(Raison::GameMode)));
+    s.racine = Some(r.clone());
+    assert_eq!(attendre(&d, Mode::Automatique, &mut s).0, Issue::Limite);
+    assert_eq!(
+        s.t,
+        Duration::ZERO,
+        "root a déjà compté les 6 heures du jour : rien n'attend"
+    );
+    // Sans root, le même effacement rend une attente (la limite connue d'avant).
+    effacer_tout(&d);
+    let mut s = Simulees::a(apres, toujours(Observation::Charge(Raison::GameMode)));
+    assert_eq!(attendre(&d, Mode::Automatique, &mut s).0, Issue::Limite);
+    assert!(s.t > Duration::ZERO);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Root qui refuse (ou ne répond pas) : la tâche tourne tout de suite, jamais d'attente que root n'a pas comptée.
+#[test]
+fn un_refus_de_root_fait_tourner() {
+    let d = jetable("racine-refus");
+    let r = racine();
+    r.borrow_mut().refuse = true;
+    let mut s = Simulees::new(toujours(Observation::Charge(Raison::GameMode)));
+    s.racine = Some(r.clone());
+    assert_eq!(attendre(&d, Mode::Automatique, &mut s).0, Issue::Limite);
+    assert_eq!(s.t, Duration::ZERO);
+    assert_eq!(r.borrow().commences, 1);
+    // Rien n'a été compté chez root : aucune fin à lui dire.
+    assert_eq!(r.borrow().finis, 0);
+    // Sans horloges lisibles, pareil.
+    let r = racine();
+    let mut s = Simulees::new(toujours(Observation::Charge(Raison::GameMode)));
+    s.debut = None;
+    s.racine = Some(r.clone());
+    effacer_tout(&d);
+    assert_ne!(attendre(&d, Mode::Automatique, &mut s).0, Issue::FinCharge);
+    assert_eq!(r.borrow().budget.reports.len(), 0);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// « Toujours discret » écrit par le compte sans que root le tienne : root garde la règle des 24 heures ; et chaque
+/// issue (fin de charge, limite) dit la fin à root.
+#[test]
+fn root_tient_toujours_discret_et_chaque_fin() {
+    let d = jetable("racine-toujours");
+    let r = racine();
+    let mut s = Simulees::new(toujours(Observation::Libre));
+    s.racine = Some(r.clone());
+    assert_eq!(attendre(&d, Mode::ToujoursDiscret, &mut s).0, Issue::Limite);
+    assert_eq!(r.borrow().finis, 1);
+    // Le lendemain, les 6 heures de la veille sorties des 24 heures ; root ne tient pas « Toujours discret » : après
+    // 6 heures, la limite des 24 heures arrête un second report le même jour.
+    let jour = MUR + 31 * 3600;
+    effacer_tout(&d);
+    let mut s = Simulees::a(jour, toujours(Observation::Libre));
+    s.racine = Some(r.clone());
+    assert_eq!(attendre(&d, Mode::ToujoursDiscret, &mut s).0, Issue::Limite);
+    assert!(s.t >= H6.saturating_sub(PAS_ATTENTE), "{:?}", s.t);
+    effacer_tout(&d);
+    let mut s = Simulees::a(jour + 7 * 3600, toujours(Observation::Libre));
+    s.racine = Some(r.clone());
+    assert_eq!(attendre(&d, Mode::ToujoursDiscret, &mut s).0, Issue::Limite);
+    assert_eq!(
+        s.t,
+        Duration::ZERO,
+        "sans « Toujours discret » chez root, les 24 heures comptent"
+    );
+    // Tenu par root : seul le report en cours compte, une nouvelle attente de 6 heures.
+    r.borrow_mut().toujours = true;
+    effacer_tout(&d);
+    let mut s = Simulees::a(jour + 14 * 3600, toujours(Observation::Libre));
+    s.racine = Some(r.clone());
+    assert_eq!(attendre(&d, Mode::ToujoursDiscret, &mut s).0, Issue::Limite);
+    assert!(s.t >= H6.saturating_sub(PAS_ATTENTE), "{:?}", s.t);
+    // Une fin de charge : la fin est dite aussi.
+    let avant = r.borrow().finis;
+    let mut charge = true;
+    let mut s = Simulees::a(jour + 50 * 3600, move |t| {
+        if t > Duration::from_secs(3600) {
+            charge = false;
+        }
+        if charge {
+            Observation::Charge(Raison::GameMode)
+        } else {
+            Observation::Libre
+        }
+    });
+    s.racine = Some(r.clone());
+    effacer_tout(&d);
+    assert_eq!(attendre(&d, Mode::Automatique, &mut s).0, Issue::FinCharge);
+    assert_eq!(r.borrow().finis, avant + 1);
+    assert!(
+        r.borrow().budget.reports.is_empty(),
+        "plus aucun report ouvert chez root"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Un report déjà noté n'est jamais écrasé (campagne 4c) : un second Vanguard qui note le sien après garde le début
+/// du premier, donc son âge.
+#[test]
+fn un_report_note_n_est_jamais_ecrase() {
+    let d = jetable("report-garde");
+    let m1 = Moment {
+        mur: MUR,
+        demarrage: BOOT.into(),
+        ms: 1_000_000,
+    };
+    let m2 = Moment {
+        mur: MUR + 3600,
+        demarrage: BOOT.into(),
+        ms: 1_000_000 + 3_600_000,
+    };
+    noter_report_dans(&d, Tache::Passe, Mode::Automatique, &m1, Duration::ZERO).unwrap();
+    noter_report_dans(&d, Tache::Passe, Mode::Automatique, &m2, Duration::ZERO).unwrap();
+    assert_eq!(cru(&d).reports.get("passe").map(|r| r.mur), Some(MUR));
+    // Chez root aussi.
+    let mut b = Fichier::default();
+    assert!(racine_commencer(&mut b, Tache::Passe, false, &m1));
+    assert!(racine_commencer(&mut b, Tache::Passe, false, &m2));
+    assert_eq!(b.reports.get("passe").map(|r| r.mur), Some(MUR));
+    let _ = std::fs::remove_dir_all(&d);
 }

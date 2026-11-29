@@ -26,9 +26,11 @@ pub(crate) mod listes;
 mod minuterie;
 mod notifier;
 pub(crate) mod ouvrir;
+pub(crate) mod politique;
 pub(crate) mod poser;
 pub(crate) mod servir;
 pub(crate) mod sortie;
+pub(crate) mod tenir;
 pub(crate) mod unite;
 
 use serde::{Deserialize, Serialize};
