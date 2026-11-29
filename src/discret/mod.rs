@@ -820,7 +820,9 @@ fn noter_bulle(titre: &str, corps: &str, raison: Raison) {
 /// 3 fois de suite, ou un réglage qui ne se lit pas : une information, comme la protection en temps réel coupée.
 pub(crate) fn constat() -> crate::machine::Constat {
     let (dossier, _) = crate::protection::temps_reel::dossier_local_appelant();
-    let reglage = crate::parametres::performance_du_compte(&dossier).map(|p| Mode::lu(p.as_deref()));
+    let reglage = crate::parametres::performance_du_compte(&dossier)
+        .map(|p| Mode::lu(p.as_deref()))
+        .map_err(|e| e.to_string());
     let etat = lire_juge(crate::sceau::juge_sans_ecrire_dans(&dossier, crate::sceau::DISCRET));
     constat_de(reglage, &etat)
 }

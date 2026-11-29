@@ -646,7 +646,7 @@ fn toujours_discret_se_redit_chaque_jour() {
 /// La politesse (nice) du fil appelant, lue dans /proc (champ 19 de stat), sans FFI.
 #[cfg(target_os = "linux")]
 fn nice_du_fil() -> i32 {
-    let stat = std::fs::read_to_string("/proc/thread-self/stat").unwrap();
+    let stat = crate::socle::lire_texte("/proc/thread-self/stat").unwrap();
     let apres = &stat[stat.rfind(')').unwrap() + 2..];
     // Après la parenthèse : l'état est le champ 3 ; nice, le champ 19.
     apres.split(' ').nth(16).unwrap().parse().unwrap()

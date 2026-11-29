@@ -458,10 +458,8 @@ pub(crate) fn performance() -> Option<String> {
 /// Le mode discret du compte dont `dossier` est le dossier de données (celui qui a lancé Vanguard, même sous sudo ou
 /// pkexec : `temps_reel::dossier_local_appelant`), lu sans rien écrire et jugé comme le reste. `Err` : il ne se lit
 /// pas d'ici (le bilan le dit, jamais « Automatique » par défaut).
-pub(crate) fn performance_du_compte(dossier: &Path) -> Result<Option<String>, String> {
-    juger(&dossier.join(PARAMETRES))
-        .map(|(f, _)| f.performance)
-        .map_err(|e| e.to_string())
+pub(crate) fn performance_du_compte(dossier: &Path) -> Result<Option<String>, crate::modele::Echec> {
+    juger(&dossier.join(PARAMETRES)).map(|(f, _)| f.performance)
 }
 
 /// L'autodiagnostic de la semaine, avec la surveillance ? Oui par défaut ; lu à chaque usage, comme les versions.
