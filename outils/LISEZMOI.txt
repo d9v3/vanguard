@@ -245,11 +245,13 @@ Au menu principal, elle trouve aussi chaque outil des sous-menus (« 6.1.3 » : 
          pour les alertes apprises et le blocage, qui ouvrent leur propre écran (vanguard parametres). Protection en temps réel : la surveillance horaire et la protection
          active du blocage coupées d'un coup, après accord, pendant 1 h, 4 h ou jusqu'à reprise ; jamais Defender,
          le pare-feu ni l'UAC, et un blocage déjà fait reste en place (vanguard parametres temps-reel non --pendant 1h).
-         Performance (mode discret) : en « Automatique » (le défaut), sous un jeu ou une application lourde (GameMode,
-         plein écran, processeur chargé), la passe horaire et l'entretien attendent la fin de la charge, 6 heures au
-         plus par 24 heures, puis tournent en priorité basse ; les contrôles légers, la protection en temps réel des
-         fichiers, le garde et le pare-feu n'attendent jamais. « Toujours discret » est une baisse, acceptée seulement
-         à une vraie console et notée au journal (vanguard parametres performance automatique|normal|toujours-discret).
+         Performance (mode discret) : en « Automatique » (le défaut), sous un jeu ou une application lourde (Linux :
+         GameMode, plein écran, processeur chargé ; Windows : plein écran ou mode présentation), la passe horaire (avec
+         l'audit de la machine et les alertes du scan du réseau), l'entretien et les listes du garde attendent la fin
+         de la charge, 6 heures au plus par 24 heures, puis tournent en priorité basse ; les contrôles légers, la
+         protection en temps réel des fichiers, le service du garde et le pare-feu n'attendent jamais. « Toujours
+         discret » est une baisse, acceptée seulement à une vraie console et notée au journal
+         (vanguard parametres performance automatique|normal|toujours-discret).
          Agent Vanguard (sans IA) : quatre missions qui règlent Vanguard lui-même, dans le sens sûr seulement, un
          interrupteur chacune, tout s'annule ; aucune vérification n'est retirée (vanguard agent). Partage avec
          l'auteur : un relevé local, lisible tel quel, effacé par « Non » ; rien ne part dans cette version.

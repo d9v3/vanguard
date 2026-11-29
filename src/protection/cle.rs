@@ -1083,7 +1083,8 @@ fn attendre_sans_bruit() {
     }
     // SAFETY: SetErrorMode ne prend qu'un entier et ne touche à aucune mémoire de Vanguard.
     unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX) };
-    // SAFETY: `ignorer` est une fonction `extern "system"` qui vit tout le programme et ne lit que son argument.
+    // SAFETY: `ignorer` est une fonction `extern "system"` qui vit tout le programme ; Windows l'appelle dans un fil à
+    // lui, et elle ne touche qu'à des données partagées sous verrou (l'effacement), sans laisser sortir de panique.
     unsafe { SetConsoleCtrlHandler(Some(ignorer), 1) };
 }
 

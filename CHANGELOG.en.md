@@ -34,10 +34,10 @@ example, finds it, to rebuild it if needed.
   reading, the security descriptor of the elevated window's pipe when reading it fails.
 - **Internal: no panic crosses a C boundary, and the nightly watch follows the SCRC guidelines.** The last two
   functions called by C code or by Windows (the wipe when the console closes, the cleanup of test folders) catch a
-  panic instead of killing the process outright (rule FFI-NOPANIC of ANSSI's secure Rust guide). Each night, the watch
-  counts the rules in the unsafety, ffi and concurrency chapters of the Safety-Critical Rust Consortium guidelines,
-  still empty, and says when one appears. The feature lists (`outils/LISEZMOI.txt`, `outils/README.txt`) now
-  describe quiet mode.
+  panic, written to the log, instead of aborting the process (rule FFI-NOPANIC of ANSSI's secure Rust guide). Each
+  night, the watch reads the unsafety, ffi and concurrency chapters of the Safety-Critical Rust Consortium
+  guidelines, still empty, and says when a rule appears, changes or disappears there. The feature lists
+  (`outils/LISEZMOI.txt`, `outils/README.txt`) now describe quiet mode.
 
 ## November 29, 2026: versions 0.103.0 and 0.103.1
 
