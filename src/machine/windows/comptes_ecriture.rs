@@ -21,7 +21,7 @@
 
 use super::comptes::{self, NetUserGetInfo, NetUserSetInfo, large, sid_texte};
 use super::corrections::{Resultat, avant_notable};
-use super::poignees::TamponNet;
+use super::poignees::{ListeWts, MemoireWts, TamponNet};
 use crate::machine::gestes::{self, EtatCompte, RefusCompte, RefusGenreCompte, RefusSessionMdp};
 use crate::ui::{tr, trf, trp};
 
@@ -69,7 +69,6 @@ unsafe extern "system" {
         programmes: *mut *mut u16,
         nombre: *mut u32,
     ) -> i32;
-    fn WTSFreeMemoryExW(genre: u32, memoire: *mut std::ffi::c_void, nombre: u32) -> i32;
     fn WTSQuerySessionInformationW(
         serveur: *mut std::ffi::c_void,
         session: u32,
@@ -77,7 +76,6 @@ unsafe extern "system" {
         tampon: *mut *mut u16,
         octets: *mut u32,
     ) -> i32;
-    fn WTSFreeMemory(memoire: *mut std::ffi::c_void);
 }
 
 #[link(name = "kernel32")]
@@ -328,15 +326,16 @@ unsafe fn info_session<T: Copy>(session: u32, classe: u32) -> Option<T> {
     let mut octets = 0u32;
     // SAFETY: le serveur nul est cet ordinateur ; Windows alloue la valeur dans `tampon` (`octets` en dit la taille),
     // lue s'il en a au moins la taille de `T` (un entier, voir la fonction), puis rendue une seule fois par
-    // WTSFreeMemory.
+    // WTSFreeMemory (son propriétaire).
     unsafe {
         let ok =
             WTSQuerySessionInformationW(std::ptr::null_mut(), session, classe, &raw mut tampon, &raw mut octets) != 0;
-        if !ok || tampon.is_null() {
+        if !ok {
             return None;
         }
-        let v = (octets as usize >= std::mem::size_of::<T>()).then(|| tampon.cast::<T>().read_unaligned());
-        WTSFreeMemory(tampon.cast());
+        let tenu = MemoireWts::de(tampon.cast())?;
+        let v = (octets as usize >= std::mem::size_of::<T>()).then(|| tenu.brute().cast::<T>().read_unaligned());
+        drop(tenu);
         v
     }
 }
@@ -717,7 +716,8 @@ fn programmes_lus() -> Option<Vec<(u32, Option<String>, String)>> {
     let mut nombre = 0u32;
     // SAFETY: le serveur nul est cet ordinateur ; au niveau 1, Windows écrit un tableau de `nombre`
     // WTS_PROCESS_INFO_EXW (que `ProgrammeWts` reproduit), lu tant qu'il vit, SID et nom (chaîne terminée par un zéro,
-    // ou nulle) compris, puis rendu une seule fois par WTSFreeMemoryExW avec le même genre et le même nombre.
+    // ou nulle) compris, puis rendu une seule fois par WTSFreeMemoryExW (son propriétaire) avec le même genre et le
+    // même nombre.
     unsafe {
         let lu = WTSEnumerateProcessesExW(
             std::ptr::null_mut(),
@@ -726,18 +726,15 @@ fn programmes_lus() -> Option<Vec<(u32, Option<String>, String)>> {
             &raw mut tampon,
             &raw mut nombre,
         ) != 0;
-        if !lu || tampon.is_null() {
+        if !lu {
             return None;
         }
+        let tenu = ListeWts::de(tampon.cast(), NIVEAU_1, nombre)?;
         let mut liste = Vec::with_capacity(nombre as usize);
         let mut lisible = niveau == NIVEAU_1;
         if lisible {
             for i in 0..nombre as usize {
-                let p = tampon
-                    .cast::<std::ffi::c_void>()
-                    .cast::<ProgrammeWts>()
-                    .add(i)
-                    .read_unaligned();
+                let p = tenu.brute().cast::<ProgrammeWts>().add(i).read_unaligned();
                 let sid = if p.sid.is_null() { None } else { sid_texte(p.sid) };
                 // Un SID présent qui ne se convertit pas : la liste n'est pas sûre.
                 if !p.sid.is_null() && sid.is_none() {
@@ -749,7 +746,7 @@ fn programmes_lus() -> Option<Vec<(u32, Option<String>, String)>> {
                 }
             }
         }
-        WTSFreeMemoryExW(NIVEAU_1, tampon.cast(), nombre);
+        drop(tenu);
         lisible.then_some(liste)
     }
 }

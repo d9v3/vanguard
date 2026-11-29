@@ -20,13 +20,20 @@ use windows::Win32::System::Services::SC_HANDLE;
 use windows::core::Owned;
 
 // Les fonctions de libération que le crate `windows` ne donne pas avec les modules déjà choisis : les prendre de
-// lui demanderait un module de plus pour chacune (NetManagement ici, des dizaines de milliers de lignes de
+// lui demanderait un module de plus pour chacune (NetManagement, RemoteDesktop…, des dizaines de milliers de lignes de
 // déclarations pour une fonction ; voir le rapport du lot FFI). Leurs formes sont celles des en-têtes du SDK, citées
 // sur chacune.
 #[link(name = "netapi32")]
 unsafe extern "system" {
     /// lmapibuf.h : NET_API_STATUS NetApiBufferFree(LPVOID Buffer).
     fn NetApiBufferFree(tampon: *mut c_void) -> u32;
+}
+#[link(name = "wtsapi32")]
+unsafe extern "system" {
+    /// wtsapi32.h : VOID WTSFreeMemory(PVOID pMemory).
+    fn WTSFreeMemory(memoire: *mut c_void);
+    /// wtsapi32.h : BOOL WTSFreeMemoryExW(WTS_TYPE_CLASS, PVOID pMemory, ULONG NumberOfEntries).
+    fn WTSFreeMemoryExW(genre: u32, memoire: *mut c_void, nombre: u32) -> i32;
 }
 
 /// Une poignée du noyau (processus, fil, fichier, tube, instantané…), fermée par CloseHandle.
@@ -137,6 +144,12 @@ proprietaire!(
     *mut c_void,
     |p| NetApiBufferFree(p)
 );
+proprietaire!(
+    /// Une mémoire rendue par WTSQuerySessionInformationW, libérée par WTSFreeMemory.
+    MemoireWts,
+    *mut c_void,
+    |p| WTSFreeMemory(p)
+);
 
 /// Une source du journal d'événements de RegisterEventSourceW, rendue par DeregisterEventSource (pas par
 /// CloseHandle : ce n'est pas une poignée du noyau, d'où ce type à part de `Poignee`).
@@ -158,6 +171,35 @@ impl Drop for SourceJournal {
     fn drop(&mut self) {
         // SAFETY: valide (vérifiée à la création), à nous, rendue ici seulement, une fois.
         let _ = unsafe { DeregisterEventSource(self.0) };
+    }
+}
+
+/// La liste de processus de WTSEnumerateProcessesExW, rendue par WTSFreeMemoryExW avec sa classe et son nombre
+/// d'entrées (la fonction rend aussi les SID que la liste porte).
+pub(crate) struct ListeWts {
+    tampon: *mut c_void,
+    genre: u32,
+    nombre: u32,
+}
+
+impl ListeWts {
+    /// # Safety
+    /// `tampon` vient de WTSEnumerateProcessesExW au niveau `genre`, avec `nombre` entrées, et rien d'autre ne le
+    /// rendra.
+    pub(crate) unsafe fn de(tampon: *mut c_void, genre: u32, nombre: u32) -> Option<Self> {
+        (!tampon.is_null()).then_some(Self { tampon, genre, nombre })
+    }
+
+    pub(crate) fn brute(&self) -> *mut c_void {
+        self.tampon
+    }
+}
+
+impl Drop for ListeWts {
+    fn drop(&mut self) {
+        // SAFETY: non nul, à nous, avec la classe et le nombre que WTSEnumerateProcessesExW a donnés ; rendu ici
+        // seulement, une fois.
+        unsafe { WTSFreeMemoryExW(self.genre, self.tampon, self.nombre) };
     }
 }
 
