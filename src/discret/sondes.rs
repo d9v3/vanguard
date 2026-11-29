@@ -280,20 +280,47 @@ pub(crate) mod hyprland {
         })
     }
 
-    /// « j/activewindow » : la fenêtre active, en JSON. Une seconde au plus pour écrire comme pour lire.
+    /// « j/activewindow » : la fenêtre active, en JSON, demandée seulement au vrai Hyprland (`pair_hyprland`). Deux
+    /// secondes au plus en tout : une réponse au compte-gouttes est coupée, et ne garde pas le fil des sondes.
     #[cfg(all(target_os = "linux", not(test)))]
     fn interroger(prise: &Path) -> Option<String> {
         use std::io::{Read as _, Write as _};
+        use std::time::{Duration, Instant};
+        let echeance = Instant::now().checked_add(Duration::from_secs(2))?;
+        let reste = || echeance.checked_duration_since(Instant::now()).filter(|d| !d.is_zero());
         let mut p = std::os::unix::net::UnixStream::connect(prise).ok()?;
-        p.set_read_timeout(Some(std::time::Duration::from_secs(1))).ok()?;
-        p.set_write_timeout(Some(std::time::Duration::from_secs(1))).ok()?;
-        p.write_all(b"j/activewindow").ok()?;
-        let mut octets = Vec::new();
-        p.take(REPONSE_MAX.saturating_add(1)).read_to_end(&mut octets).ok()?;
-        if u64::try_from(octets.len()).unwrap_or(u64::MAX) > REPONSE_MAX {
+        if !pair_hyprland(&p) {
             return None;
         }
+        p.set_write_timeout(reste()).ok()?;
+        p.write_all(b"j/activewindow").ok()?;
+        let mut octets = Vec::new();
+        let mut morceau = [0_u8; 8192];
+        loop {
+            p.set_read_timeout(Some(reste()?)).ok()?;
+            let n = p.read(&mut morceau).ok()?;
+            if n == 0 {
+                break;
+            }
+            octets.extend_from_slice(morceau.get(..n)?);
+            if u64::try_from(octets.len()).unwrap_or(u64::MAX) > REPONSE_MAX {
+                return None;
+            }
+        }
         String::from_utf8(octets).ok()
+    }
+
+    /// La prise est-elle tenue par Hyprland installé par le système (SO_PEERCRED, puis `/proc/<pid>/exe` : nommé
+    /// Hyprland, à root, que personne d'autre ne réécrit) ? Un programme du compte qui pose une fausse prise ne fait
+    /// pas croire à un plein écran.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn pair_hyprland(p: &std::os::unix::net::UnixStream) -> bool {
+        crate::socle::processus_d_en_face(p).is_some_and(|pid| {
+            crate::machine::linux::dbus::programme_du_systeme(
+                std::path::Path::new(&format!("/proc/{pid}/exe")),
+                &["Hyprland", "hyprland"],
+            )
+        })
     }
 
     /// La réponse dit-elle une fenêtre en plein écran ? Hyprland d'aujourd'hui : « fullscreen » vaut 2 (plein écran)
@@ -365,5 +392,37 @@ mod tests {
         assert!(!hyprland::signature_valide("../x"));
         assert!(!hyprland::signature_valide(""));
         assert!(!hyprland::signature_valide("a/b"));
+    }
+
+    /// Une prise tenue par un programme du compte (ici, l'essai lui-même) ne vaut pas Hyprland ; ni une copie
+    /// d'Hyprland à ce compte. Seul le programme du système, à root et que personne d'autre ne réécrit, vaut.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn seul_le_vrai_hyprland_repond_du_plein_ecran() {
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert!(
+            !hyprland::pair_hyprland(&a),
+            "un programme du compte n'est pas Hyprland"
+        );
+        let d = crate::essais::temporaire().join(format!("vanguard-hyprland-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let copie = d.join("Hyprland");
+        std::fs::write(&copie, b"faux").unwrap();
+        std::os::unix::fs::symlink(&copie, d.join("exe-copie")).unwrap();
+        let noms = ["Hyprland", "hyprland"];
+        assert!(!crate::machine::linux::dbus::programme_du_systeme(
+            &d.join("exe-copie"),
+            &noms
+        ));
+        let vrai = std::path::Path::new("/usr/bin/Hyprland");
+        if vrai.is_file() {
+            std::os::unix::fs::symlink(vrai, d.join("exe-vrai")).unwrap();
+            assert!(crate::machine::linux::dbus::programme_du_systeme(
+                &d.join("exe-vrai"),
+                &noms
+            ));
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

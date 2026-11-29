@@ -1073,15 +1073,20 @@ pub(crate) fn gamemode_actif() -> Option<bool> {
         .map(|n| n > 0)
 }
 
-/// Le programme désigné (le lien `/proc/<pid>/exe` d'un processus) est-il gamemoded installé par le système : nommé
-/// ainsi, à root, que personne d'autre ne peut réécrire ? Un faux service est lancé par le compte, depuis un fichier
-/// du compte (ou par un interpréteur, qui ne s'appelle pas gamemoded).
+/// Le programme désigné (le lien `/proc/<pid>/exe` d'un processus) est-il gamemoded installé par le système ?
 fn programme_gamemoded(exe: &std::path::Path) -> bool {
+    programme_du_systeme(exe, &["gamemoded"])
+}
+
+/// Le programme désigné (le lien `/proc/<pid>/exe` d'un processus) est-il installé par le système sous l'un de ces
+/// `noms` : nommé ainsi, à root, que personne d'autre ne peut réécrire ? Un faux service est lancé par le compte,
+/// depuis un fichier du compte (ou par un interpréteur, qui ne porte pas ce nom).
+pub(crate) fn programme_du_systeme(exe: &std::path::Path, noms: &[&str]) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Ok(cible) = std::fs::read_link(exe) else {
         return false;
     };
-    cible.file_name().is_some_and(|n| n == "gamemoded")
+    cible.file_name().is_some_and(|n| noms.iter().any(|v| n == *v))
         && std::fs::metadata(&cible).is_ok_and(|m| m.is_file() && m.uid() == 0 && m.mode() & 0o022 == 0)
 }
 

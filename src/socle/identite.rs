@@ -41,6 +41,18 @@ pub(crate) fn ecrivable(chemin: &std::path::Path) -> bool {
 /// question échoue.
 #[cfg(target_os = "linux")]
 pub(crate) fn compte_d_en_face(s: &std::os::unix::net::UnixStream) -> Option<u32> {
+    d_en_face(s).map(|c| c.uid)
+}
+
+/// Le processus à l'autre bout de la prise (SO_PEERCRED : celui qui l'a ouverte en écoute, ou s'y est branché) ;
+/// `None` si la question échoue ou si le noyau ne le nomme pas (un autre espace de noms de processus).
+#[cfg(target_os = "linux")]
+pub(crate) fn processus_d_en_face(s: &std::os::unix::net::UnixStream) -> Option<u32> {
+    d_en_face(s).and_then(|c| u32::try_from(c.pid).ok()).filter(|&p| p > 0)
+}
+
+#[cfg(target_os = "linux")]
+fn d_en_face(s: &std::os::unix::net::UnixStream) -> Option<libc::ucred> {
     use std::os::fd::AsRawFd;
     let mut cred = libc::ucred {
         pid: 0,
@@ -59,7 +71,7 @@ pub(crate) fn compte_d_en_face(s: &std::os::unix::net::UnixStream) -> Option<u32
             &raw mut taille,
         )
     };
-    (r == 0).then_some(cred.uid)
+    (r == 0).then_some(cred)
 }
 
 /// SO_PASSPIDFD et SCM_PIDFD (include/uapi/asm-generic/socket.h, Linux 6.5) : la caisse libc ne les exporte pas
