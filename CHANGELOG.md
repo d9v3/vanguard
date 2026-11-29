@@ -34,6 +34,12 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   FFI-TCONS et FFI-AUTOMATE du guide Rust sécurisé de l'ANSSI). Deux petites fuites en chemin d'erreur sont
   corrigées : la poignée ICMP de la lecture des routes, le descripteur de sécurité du tube de la fenêtre élevée quand
   sa lecture échoue.
+- **Interne : aucune panique ne traverse une frontière C, et la veille suit le guide SCRC.** Les deux dernières
+  fonctions appelées par du code C ou par Windows (l'effacement à la fermeture de la console, le ménage des dossiers
+  d'essai) rattrapent une panique au lieu d'arrêter net le processus (règle FFI-NOPANIC du guide Rust sécurisé de
+  l'ANSSI). Chaque nuit, la veille compte les règles des chapitres unsafety, ffi et concurrency du guide du
+  Safety-Critical Rust Consortium, encore vides, et dit quand il en paraît une. Les listes de fonctions
+  (`outils/LISEZMOI.txt`, `outils/README.txt`) décrivent enfin le mode discret.
 
 ## 29 novembre 2026 : versions 0.103.0 et 0.103.1
 
