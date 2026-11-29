@@ -540,7 +540,7 @@ fn frequence_wifi(carte: &str) -> Option<u32> {
             *case = libc::c_char::from_ne_bytes([*octet]);
         }
     }
-    // SAFETY: une socket ouverte ici et refermée une seule fois ; ioctl reçoit un pointeur vers la demande, à
+    // SAFETY: une socket ouverte ici et refermée par son OwnedFd ; ioctl reçoit un pointeur vers la demande, à
     // nous et vivante pendant l'appel, de la taille qu'attend SIOCGIWFREQ. Lire le champ freq après coup est
     // sûr : l'union ne contient que des nombres.
     unsafe {
@@ -548,8 +548,10 @@ fn frequence_wifi(carte: &str) -> Option<u32> {
         if s < 0 {
             return None;
         }
+        // Fermée une seule fois, par son propriétaire.
+        let tenue: std::os::fd::OwnedFd = std::os::fd::FromRawFd::from_raw_fd(s);
         let r = libc::ioctl(s, SIOCGIWFREQ, &raw mut demande);
-        libc::close(s);
+        drop(tenue);
         if r < 0 {
             return None;
         }

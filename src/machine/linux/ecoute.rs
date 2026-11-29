@@ -191,7 +191,7 @@ fn lire_sock_diag(octets: &[u8], udp: bool) -> Vec<(Ecoute, Option<u64>)> {
 // FFI de libc : prise netlink (socket, sendto, recv) des connexions en écoute.
 #[allow(unsafe_code)]
 pub(crate) fn demander_netlink(protocole: i32, demande: &[u8]) -> Option<Vec<u8>> {
-    // SAFETY: une socket netlink ouverte ici et refermée une seule fois à la sortie ; chaque appel reçoit un pointeur
+    // SAFETY: une socket netlink ouverte ici et refermée une fois par son OwnedFd ; chaque appel reçoit un pointeur
     // et la taille exacte d'un objet à nous, vivant pendant l'appel (demande, adresse, délai, tampon). Le délai de
     // réception (2 s) empêche recv de bloquer sans fin si le noyau ne répondait pas.
     unsafe {
@@ -199,6 +199,8 @@ pub(crate) fn demander_netlink(protocole: i32, demande: &[u8]) -> Option<Vec<u8>
         if s < 0 {
             return None;
         }
+        // Fermée une seule fois, par son propriétaire.
+        let tenue: std::os::fd::OwnedFd = std::os::fd::FromRawFd::from_raw_fd(s);
         let delai = libc::timeval { tv_sec: 2, tv_usec: 0 };
         let taille = |t: usize| libc::socklen_t::try_from(t).unwrap_or(0);
         libc::setsockopt(
@@ -245,7 +247,7 @@ pub(crate) fn demander_netlink(protocole: i32, demande: &[u8]) -> Option<Vec<u8>
                 }
             }
         }
-        libc::close(s);
+        drop(tenue);
         resultat
     }
 }

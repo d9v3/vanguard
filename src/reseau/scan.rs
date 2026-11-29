@@ -309,7 +309,7 @@ pub(crate) fn demander_voisins(famille: libc::c_int) -> Option<Vec<u8>> {
     demande[8..12].copy_from_slice(&1u32.to_ne_bytes());
     // AF_INET (2) ou AF_INET6 (10) : un octet ; sinon 0 (AF_UNSPEC), que le noyau prend pour toutes.
     demande[16] = u8::try_from(famille).unwrap_or(0);
-    // SAFETY: une socket netlink ouverte ici et refermée une seule fois à la sortie ; chaque appel reçoit un pointeur
+    // SAFETY: une socket netlink ouverte ici et refermée une fois par son OwnedFd ; chaque appel reçoit un pointeur
     // et la taille exacte d'un objet à nous, vivant pendant l'appel (demande, adresse, délai, tampon) ; recv écrit au
     // plus `tampon.len()` octets dans le tampon, et seuls les `n` reçus sont lus. Le délai de réception (2 s) empêche
     // recv de bloquer sans fin si le noyau ne répondait pas.
@@ -322,6 +322,8 @@ pub(crate) fn demander_voisins(famille: libc::c_int) -> Option<Vec<u8>> {
         if s < 0 {
             return None;
         }
+        // Fermée une seule fois, par son propriétaire.
+        let tenue: std::os::fd::OwnedFd = std::os::fd::FromRawFd::from_raw_fd(s);
         let delai = libc::timeval { tv_sec: 2, tv_usec: 0 };
         let taille = |t: usize| libc::socklen_t::try_from(t).unwrap_or(0);
         libc::setsockopt(
@@ -368,7 +370,7 @@ pub(crate) fn demander_voisins(famille: libc::c_int) -> Option<Vec<u8>> {
                 }
             }
         }
-        libc::close(s);
+        drop(tenue);
         resultat
     }
 }

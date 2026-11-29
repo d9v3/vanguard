@@ -319,7 +319,7 @@ fn fin(morceau: &[u8]) -> Option<bool> {
 /// noyau refuse la socket, la demande, ou ne répond pas en 3 s.
 #[cfg(target_os = "linux")]
 fn echanger(demande: &[u8]) -> Option<Vec<u8>> {
-    // SAFETY: une socket netlink ouverte ici et refermée une seule fois à la sortie ; chaque appel reçoit un pointeur
+    // SAFETY: une socket netlink ouverte ici et refermée une fois par son OwnedFd ; chaque appel reçoit un pointeur
     // et la taille exacte d'un objet à nous, vivant pendant l'appel (demande, adresse, délai, tampon). Le délai de
     // réception (3 s) empêche recv de bloquer sans fin si le noyau ne répondait pas.
     unsafe {
@@ -331,6 +331,8 @@ fn echanger(demande: &[u8]) -> Option<Vec<u8>> {
         if s < 0 {
             return None;
         }
+        // Fermée une seule fois, par son propriétaire.
+        let tenue: std::os::fd::OwnedFd = std::os::fd::FromRawFd::from_raw_fd(s);
         let delai = libc::timeval { tv_sec: 3, tv_usec: 0 };
         let taille = |t: usize| libc::socklen_t::try_from(t).unwrap_or(0);
         libc::setsockopt(
@@ -377,7 +379,7 @@ fn echanger(demande: &[u8]) -> Option<Vec<u8>> {
                 }
             }
         }
-        libc::close(s);
+        drop(tenue);
         resultat
     }
 }
