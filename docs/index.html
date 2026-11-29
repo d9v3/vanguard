@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Vanguard 0.102</title>
+<title>Vanguard 0.103</title>
 <meta name="description" content="Vanguard : cyberdéfense portable des postes et des réseaux, depuis une clé USB. Un exécutable Rust par système (Linux, Windows), versions signées en Ed25519, une liste fermée d'hôtes joints en HTTPS ; bilan noté de A à F, audit du réseau, détection et blocage ; aucune protection baissée sans votre choix. Logiciel libre, GPL-3.0-or-later.">
 <meta name="theme-color" content="#f2f5f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Vanguard 0.102">
+<meta property="og:title" content="Vanguard 0.103">
 <meta property="og:description" content="Cyberdéfense portable des postes et des réseaux, depuis une clé USB : bilan noté de A à F, audit du réseau, détection et blocage ; aucune protection baissée sans votre choix. Logiciel libre, Rust.">
 <meta property="og:url" content="https://d9v3.github.io/vanguard-beta/">
 <meta name="claude:viewport-fit-sides" content="cover">
@@ -327,7 +327,7 @@ details > summary::after { display: none; }
 </header>
 <div class="console" role="note" aria-label="État de la version">
 <div class="cadre">
-<p class="console-etat"><span>Version <b>0.102.0</b></span><span>publiée le <b>28 novembre 2026</b></span><span><b>5 481</b> tests sous Linux · <b>4 197</b> sous Windows</span><span><b>28</b> hôtes joints, liste fermée</span></p>
+<p class="console-etat"><span>Version <b>0.103.1</b></span><span>publiée le <b>29 novembre 2026</b></span><span><b>5 638</b> tests sous Linux · <b>4 234</b> sous Windows</span><span><b>28</b> hôtes joints, liste fermée</span></p>
 <form class="invite recherche" id="recherche" role="search" hidden>
 <label for="cherche"><b>vanguard ›</b><span class="cache-lecteur"> Chercher dans la page / Search this page</span></label>
 <input id="cherche" type="search" placeholder="chercher : rançongiciel, Wi-Fi, clé…  ( / )" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-describedby="cherche-etat">
@@ -350,11 +350,11 @@ details > summary::after { display: none; }
 </div>
 <div class="stats">
 <div class="carte stat"><span class="etiquette">Bilan de l'ordinateur</span><span class="valeur">A → F</span><span class="detail">une note pour l'ordinateur, une par domaine du réseau</span><a class="ouvrir" href="#bilan">Ouvrir →</a></div>
-<div class="carte stat"><span class="etiquette">Règles du bilan</span><span class="valeur">140</span><span class="detail">règles à identifiant stable, 34 fiches d'audit du réseau</span><a class="ouvrir" href="#audit">Ouvrir →</a></div>
+<div class="carte stat"><span class="etiquette">Règles du bilan</span><span class="valeur">144</span><span class="detail">règles à identifiant stable, 34 fiches d'audit du réseau</span><a class="ouvrir" href="#audit">Ouvrir →</a></div>
 <div class="carte stat"><span class="etiquette">Ce qui sort de l'ordinateur</span><span class="valeur">28 hôtes</span><span class="detail">joints en HTTPS, une liste fermée</span><a class="ouvrir" href="#securite">Ouvrir →</a></div>
 </div>
 <ol class="points">
-<li class="carte"><b>Il fait le bilan.</b> 140 règles à identifiant stable, chacune avec sa référence (CIS, Microsoft ou ANSSI ; MITRE ATT&amp;CK), une note de A à F pour l'ordinateur ; 34 fiches pour le réseau, en six notes.</li>
+<li class="carte"><b>Il fait le bilan.</b> 144 règles à identifiant stable, chacune avec sa référence (CIS, Microsoft ou ANSSI ; MITRE ATT&amp;CK), une note de A à F pour l'ordinateur ; 34 fiches pour le réseau, en six notes.</li>
 <li class="carte"><b>Il cherche ce qui ne devrait pas être là.</b> Logiciels espions, programmes lancés en cachette, traces d'intrusion, rançongiciels ; un courriel ou un lien douteux examiné sans être ouvert.</li>
 <li class="carte"><b>Il corrige et bloque.</b> Pour l'instant, chaque correction attend votre accord : montrée avant d'être faite, notée avec l'état d'avant et annulable. Une menace trouvée se bloque d'un clic, la preuve relevée avant le geste.</li>
 <li class="carte"><b>Il dépanne.</b> Pas à pas quand Internet, le son ou l'ordinateur ne marchent plus comme avant ; les sauvegardes et le ménage en plus.</li>
@@ -643,7 +643,7 @@ details > summary::after { display: none; }
 <tr><th scope="row">Le programme publié</th><td data-col="Ce qui est fait">Ses protections sont relues dans ses en-têtes avant chaque publication (<code>vanguard deploiement verifier-binaire</code>), et un programme qui en manque une ne part pas. Linux : ELF static-pie, marque du RELRO complet (BIND_NOW, appliqué par Vanguard lui-même au démarrage, car le démarrage de musl ne le fait pas), pile non exécutable, aucun segment à la fois écrivable et exécutable. Windows : ASLR (DYNAMIC_BASE, HIGH_ENTROPY_VA), DEP (NX_COMPAT), relocalisations présentes, DLL importées depuis System32 seulement, manifeste <code>asInvoker</code>. CFG et CET sont affichés, pas exigés. Compilé avec LTO et <code>overflow-checks = true</code> : un calcul qui déborde sur une donnée hostile s'arrête au lieu de repartir à zéro.</td><td data-col="Pour le vérifier"><code>vanguard deploiement verifier-binaire &lt;programme&gt;</code></td></tr>
 <tr><th scope="row">Le code</th><td data-col="Ce qui est fait"><code>#![deny(unsafe_code)]</code> à la racine ; l'unsafe n'est permis que module par module, chaque bloc avec son <code>// SAFETY:</code> exigé par clippy, et il est refusé sans recours (<code>forbid</code>) dans 93 modules. Compté à chaque passe de <code>outils/verifier.sh</code>. Clippy en mode pédant, avertissements traités comme des erreurs ; <code>unwrap</code>, <code>expect</code>, <code>panic!</code> et l'accès direct par indice refusés hors des tests. Le code est relu selon le <a href="https://github.com/d9v3/vanguard-beta/blob/master/CONFORMITE-ANSSI.md">guide Rust sécurisé de l'ANSSI</a>.</td><td data-col="Pour le vérifier"><code>outils/verifier.sh</code> (résumé de l'unsafe en fin de passe)</td></tr>
 <tr><th scope="row">Lecteurs de données hostiles</th><td data-col="Ce qui est fait">47 cibles de fuzzing (journaux .evtx et BinXML, en-têtes PE, SQLite, zip, tar, zstd, gzip, client DNS, réponse TLS, D-Bus, journal de systemd, règles YARA, courriel MIME…) : quelques secondes par cible à chaque passe de <code>verifier.sh</code>, cinq minutes par cible chaque nuit dans la CI. 6 preuves de Kani sur des lecteurs bornés (DNS, SQLite, zstd), compilées à chaque passe.</td><td data-col="Pour le vérifier"><code>fuzz/</code>, <code>outils/fuzz.sh</code>, <code>outils/preuves.sh</code></td></tr>
-<tr><th scope="row">Régression de détection</th><td data-col="Ce qui est fait">74 cas fabriqués et inoffensifs (<code>tests/corpus-detection</code>) : chaque cas donne au jugement de sa règle des données fabriquées et exige un constat d'au moins la gravité attendue ; le même cas propre exige qu'elle se taise. Chaque règle qui cite une technique d'ATT&amp;CK, et chaque outil qui détecte, a son cas ou une raison d'exemption écrite.</td><td data-col="Pour le vérifier"><code>cargo test</code> (<code>src/modele/corpus.rs</code>)</td></tr>
+<tr><th scope="row">Régression de détection</th><td data-col="Ce qui est fait">75 cas fabriqués et inoffensifs (<code>tests/corpus-detection</code>) : chaque cas donne au jugement de sa règle des données fabriquées et exige un constat d'au moins la gravité attendue ; le même cas propre exige qu'elle se taise. Chaque règle qui cite une technique d'ATT&amp;CK, et chaque outil qui détecte, a son cas ou une raison d'exemption écrite.</td><td data-col="Pour le vérifier"><code>cargo test</code> (<code>src/modele/corpus.rs</code>)</td></tr>
 <tr><th scope="row">Dépendances</th><td data-col="Ce qui est fait">cargo deny (failles connues, licences, provenance), cargo audit, cargo vet (chaque bibliothèque relue par un tiers, ou exemptée). Chaque programme porte la liste de ses dépendances (cargo auditable). Nomenclature logicielle (SBOM) CycloneDX 1.5 à chaque version. Workflows de GitHub analysés par zizmor, actions épinglées par commit.</td><td data-col="Pour le vérifier"><code>cargo audit bin &lt;programme&gt;</code>, <a href="https://github.com/d9v3/vanguard-beta/blob/master/SECURITY.md">SECURITY.md</a></td></tr>
 <tr><th scope="row">Compilation reproductible</th><td data-col="Ce qui est fait">Une seule recette (<code>outils/compiler-version.sh</code>) : chaîne de <code>rust-toolchain.toml</code>, Cargo.lock tel quel, date du commit, chemins retirés. La chaîne C est la même partout : zig, vérifiée par son empreinte et sa signature. La CI recompile le même code et écrit ses empreintes dans son journal : un programme publié doit être identique, octet pour octet, à celui de la CI, sinon la publication s'arrête (passe-droit <code>VANGUARD_PUBLIER_SANS_EMPREINTES_CI=1</code>, dit dans les notes de la version et dans l'historique signé).</td><td data-col="Pour le vérifier"><a href="https://github.com/d9v3/vanguard-beta/blob/master/CONTRIBUTING.md">CONTRIBUTING.md</a> (« Compilation reproductible »)</td></tr>
 <tr><th scope="row">Secrets</th><td data-col="Ce qui est fait">Ni clé privée ni clé d'API dans le programme : les seules clés gravées sont les deux clés publiques de signature, et la clé privée ne quitte pas l'ordinateur de publication. Les clés d'API sont celles de la personne : abuse.ch, gardée dans le dossier de Vanguard du compte, lisible par lui seul, jamais sur la clé USB, et l'adresse qui la porte n'apparaît dans aucun message, journal, rapport ni JSON ; Have I Been Pwned par <code>VANGUARD_HIBP_CLE</code>, envoyée dans un en-tête, jamais sur la ligne de commande d'un programme.</td><td data-col="Pour le vérifier"><code>src/mise_a_jour/github.rs</code>, <code>src/protection/abuse_ch.rs</code></td></tr>
@@ -667,10 +667,10 @@ details > summary::after { display: none; }
 </details>
 <h3 class="sous-titre">Testé à chaque version</h3>
 <div class="chiffres">
-<div class="carte stat"><span class="valeur">≈ 487 500</span><span class="detail">lignes de code Rust</span></div>
-<div class="carte stat"><span class="valeur">5 481</span><span class="detail">tests sous Linux</span></div>
-<div class="carte stat"><span class="valeur">4 197</span><span class="detail">tests sous Windows (Wine)</span></div>
-<div class="carte stat"><span class="valeur">251</span><span class="detail">vérifications sur un vrai Windows</span></div>
+<div class="carte stat"><span class="valeur">≈ 497 100</span><span class="detail">lignes de code Rust</span></div>
+<div class="carte stat"><span class="valeur">5 638</span><span class="detail">tests sous Linux</span></div>
+<div class="carte stat"><span class="valeur">4 234</span><span class="detail">tests sous Windows (Wine)</span></div>
+<div class="carte stat"><span class="valeur">254</span><span class="detail">vérifications sur un vrai Windows</span></div>
 </div>
 <p class="note">Chaque version passe par <code>outils/verifier.sh</code> (formatage, clippy, tests Linux et sous Wine, fuzzing, preuves, liens), et par un vrai Windows qui se teste tout seul. Cette page est refaite par le script de publication à chaque version.</p>
 </section>
@@ -683,7 +683,7 @@ details > summary::after { display: none; }
 <div class="tableau"><table class="menaces">
 <thead><tr><th scope="col">Menace</th><th scope="col">Ce qu'il lit</th><th scope="col">Ce qu'il juge</th><th scope="col">Ce qu'il peut faire</th></tr></thead>
 <tbody>
-<tr><th scope="row">Le bilan, noté de A à F</th><td data-col="Ce qu'il lit">Linux : sysctl, <code>sshd_config</code> dans l'ordre de ses <code>Include</code>, version d'OpenSSH lue sans la lancer, horloge par <code>adjtimex</code>. Windows : registre, WMI et COM (Defender, BitLocker, Windows Update, disque), <code>NetUserEnum</code>, <code>NetShareEnum</code> ; PowerShell en secours seulement</td><td data-col="Ce qu'il juge">140 règles à identifiant stable (<code>LNX-SSH-006</code>) : 96 sous Linux, 83 sous Windows, communes comprises. Chacune cite sa référence (CIS, Microsoft ou ANSSI ; ATT&amp;CK, T… pour ce qu'elle détecte, M… pour ce qu'elle durcit) et a son délai. Ce qui n'a pas pu être vérifié est dit, jamais compté comme sain</td><td data-col="Ce qu'il peut faire">Correction après accord, précédée d'un point de restauration quand le système en a un (snapper ou timeshift, Windows). Sous Windows, quatorze réglages d'une liste fermée appliqués par Vanguard lui-même, relancé en administrateur (une demande UAC, tube nommé vérifié des deux côtés) ; le reste par un script lisible. Correction de sshd validée par <code>sshd -t</code></td></tr>
+<tr><th scope="row">Le bilan, noté de A à F</th><td data-col="Ce qu'il lit">Linux : sysctl, <code>sshd_config</code> dans l'ordre de ses <code>Include</code>, version d'OpenSSH lue sans la lancer, horloge par <code>adjtimex</code>. Windows : registre, WMI et COM (Defender, BitLocker, Windows Update, disque), <code>NetUserEnum</code>, <code>NetShareEnum</code> ; PowerShell en secours seulement</td><td data-col="Ce qu'il juge">144 règles à identifiant stable (<code>LNX-SSH-006</code>) : 100 sous Linux, 83 sous Windows, communes comprises. Chacune cite sa référence (CIS, Microsoft ou ANSSI ; ATT&amp;CK, T… pour ce qu'elle détecte, M… pour ce qu'elle durcit) et a son délai. Ce qui n'a pas pu être vérifié est dit, jamais compté comme sain</td><td data-col="Ce qu'il peut faire">Correction après accord, précédée d'un point de restauration quand le système en a un (snapper ou timeshift, Windows). Sous Windows, quatorze réglages d'une liste fermée appliqués par Vanguard lui-même, relancé en administrateur (une demande UAC, tube nommé vérifié des deux côtés) ; le reste par un script lisible. Correction de sshd validée par <code>sshd -t</code></td></tr>
 <tr><th scope="row">Exposition vers Internet</th><td data-col="Ce qu'il lit">Le routeur par UPnP IGD (client Rust : SSDP, SOAP en lecture seule), les ports en écoute (netlink sous Linux, <code>GetExtendedTcpTable</code> sous Windows), l'IPv6 publique, la page d'administration du routeur</td><td data-col="Ce qu'il juge">L'audit du réseau : 34 fiches en six notes (exposition, Wi-Fi, séparation des appareils, DNS et certificats, objets connectés, ordinateurs) ; après accord, l'adresse publique dans quatre listes noires</td><td data-col="Ce qu'il peut faire">Signale ; rien n'est attaqué, aucun mot de passe essayé (seule exception, annoncée : une demande SNMP en lecture avec le mot de passe d'usine « public »)</td></tr>
 <tr><th scope="row">Intrus sur le Wi-Fi et le réseau local</th><td data-col="Ce qu'il lit">Wi-Fi par nl80211 (Linux) ou la WLAN API (Windows), voisins par netlink ; scan TCP « connect » sans root, mDNS, SSDP ; noms tirés au hasard demandés en LLMNR, NBT-NS et mDNS</td><td data-col="Ce qu'il juge">Chiffrement (WEP, WPA2, WPA3), WPS, faux point d'accès qui copie le nom, serveur DHCP qui n'est pas le routeur, ARP, empoisonneur comme Responder (qui répond à un nom qui n'existe pas), nouveaux venus</td><td data-col="Ce qu'il peut faire">Signale, et toutes les heures avec la surveillance ; le mode Wi-Fi public ferme l'ordinateur au réseau et le remet comme avant</td></tr>
 <tr><th scope="row">Objets connectés</th><td data-col="Ce qu'il lit">Fabricant, ports ouverts (TCP et UDP), annonces mDNS et SSDP</td><td data-col="Ce qu'il juge">Routeur, caméras, imprimantes, NAS, télés, domotique ; mot de passe d'origine à changer, caméras cachées</td><td data-col="Ce qu'il peut faire">Signale, avec ce qu'il faut changer</td></tr>
@@ -847,9 +847,9 @@ details > summary::after { display: none; }
 <p>Pour qui veut connaître le fonctionnement interne : les règles du bilan, les interfaces du système lues directement en Rust, les sources de menaces, et chaque commande.</p>
 </div>
 <dl class="specs">
-<div><dt>Langage</dt><dd>Rust, édition 2024 · ≈ 487 500 lignes ; aucun programme externe pour lire le système ; calculs vérifiés contre les dépassements dans la version publiée</dd></div>
+<div><dt>Langage</dt><dd>Rust, édition 2024 · ≈ 497 100 lignes ; aucun programme externe pour lire le système ; calculs vérifiés contre les dépassements dans la version publiée</dd></div>
 <div><dt>Programme</dt><dd>Un seul exécutable, rien à installer : Linux x86_64 (statique, musl), Windows x86_64 ; la fenêtre, facultative, à poser à côté (glibc sous Linux)</dd></div>
-<div><dt>Règles du bilan</dt><dd>140 règles à identifiant stable (<code>LNX-SSH-006</code>) : 96 sous Linux, 83 sous Windows, communes comprises ; 34 fiches d'audit du réseau</dd></div>
+<div><dt>Règles du bilan</dt><dd>144 règles à identifiant stable (<code>LNX-SSH-006</code>) : 100 sous Linux, 83 sous Windows, communes comprises ; 34 fiches d'audit du réseau</dd></div>
 <div><dt>Interface</dt><dd>Fenêtre egui sur un bureau graphique (lancée seulement si son empreinte est celle gravée dans le programme), sinon menu au clavier, ou 85 commandes en ligne ; sorties <code>--json</code>, rapport HTML ou Markdown</dd></div>
 <div><dt>Moteurs intégrés</dt><dd>moteur YARA maison (règles YARA, YARA-X en oracle des tests), reqwest + rustls/ring (HTTPS sans OpenSSL), tokio (scan asynchrone), client UPnP maison ; chaque bibliothèque vérifiée par cargo deny (failles connues, licences, provenance)</dd></div>
 <div><dt>Cryptographie</dt><dd>Ed25519 (versions signées, clé principale et clé de secours), SHA-256, BLAKE3 (intégrité, état de Vanguard et journal des événements scellés), XChaCha20-Poly1305 + Argon2 (carnet chiffré)</dd></div>
@@ -861,7 +861,7 @@ details > summary::after { display: none; }
 <summary><span><h3>Lu directement dans le système, en Rust</h3><span class="resume">Ce que Vanguard lit sous Linux et sous Windows, sans lancer de programme.</span></span></summary>
 <div class="os">
 <article>
-<h4>Linux <span>57 + 39 communes</span></h4>
+<h4>Linux <span>61 + 39 communes</span></h4>
 <ul>
 <li><b>Noyau (sysctl)</b> : redirections ICMP, <code>rp_filter</code>, BPF non privilégié, espaces de noms utilisateur, lockdown et signature des modules, attributs HSI de fwupd.</li>
 <li><b>SSH</b> : <code>sshd_config</code> lu dans l'ordre exact des <code>Include</code>, algorithmes cassés (SHA-1, CBC, 3DES, arcfour, DSA), <code>GatewayPorts</code>, X11, échange de clés post-quantique selon la version d'OpenSSH lue sans la lancer ; correction validée par <code>sshd -t</code>.</li>
@@ -1065,7 +1065,7 @@ vanguard yara --complet</pre>
 <li><b>Partage avec l'auteur</b> : un relevé local des erreurs, lenteurs et corrections de Vanguard, en comptes agrégés, sans mot de passe, contenu de fichier, site visité ni inventaire des logiciels ; « Voir ce qui serait envoyé » montre le lot exact, « Non » l'efface. Dans cette version, rien ne part : le relais de l'auteur n'est pas en service.</li>
 <li><b>Extensions personnelles</b> dans Vanguard, sans toucher à son code : un plugin (un dossier avec <code>plugin.toml</code>, ajouté depuis un dossier ou une archive .zip) ou un script du labo posé tel quel ; leurs constats à part, hors de la note.</li>
 <li><b>Vérifiées avant de tourner</b> : tout le dossier analysé (YARA, MalwareBazaar) et approuvé par ses empreintes SHA-256 ; c'est la copie vérifiée qui tourne, sans terminal, bornée, jamais toute seule en administrateur ; un plugin en Rust s'écrit avec la bibliothèque <code>extensions/sdk</code>.</li>
-<li><b>1 054 commandes expliquées</b> pour Omarchy, Arch, Fedora, Debian, Ubuntu et Windows, plus de 30 000 exemples.</li>
+<li><b>1 055 commandes expliquées</b> pour Omarchy, Arch, Fedora, Debian, Ubuntu et Windows, plus de 30 000 exemples.</li>
 <li><b>La clé USB</b> : protégée en écriture ailleurs que sur l'ordinateur du propriétaire ; Vanguard mis à jour depuis la clé ou depuis GitHub (versions signées par l'auteur, avec une seconde clé de signature, gardée hors ligne, qui peut révoquer la principale, et jamais de retour à une version plus ancienne). Une clé qui démarre aussi les ordinateurs en panne (Omarchy, SystemRescue, Windows 11…) est en développement.</li>
 <li><b>Retirer Vanguard</b> de cet ordinateur : tout ce qu'il a posé, retrouvé, montré puis coché ; les données gardées sauf accord à part, la clé jamais touchée.</li>
 </ul>
@@ -1075,15 +1075,17 @@ vanguard yara --complet</pre>
 </section>
 <section id="nouveautes">
 <div class="tete-section">
-<p class="surtitre">Nouveautés de la version 0.102</p>
+<p class="surtitre">Nouveautés de la version 0.103</p>
 <h2>Ce qui vient d'arriver</h2>
-<p>4 changements dans la version 0.102.0, tirés de son <a href="https://github.com/d9v3/vanguard-beta/blob/master/CHANGELOG.md">historique des versions</a>, où chacun se lit en entier.</p>
+<p>6 changements dans la version 0.103.1, tirés de son <a href="https://github.com/d9v3/vanguard-beta/blob/master/CHANGELOG.md">historique des versions</a>, où chacun se lit en entier.</p>
     </div>
     <ul class="nouveautes">
-      <li><b>Vanguard offre l&#x27;échange de clés post-quantique à chaque connexion HTTPS</b><span>Chaque connexion HTTPS de Vanguard (mises à jour, listes de menaces, vérifications de mots de passe) offre en premier l&#x27;échange de clés hybride X25519MLKEM768, celui des navigateurs récents.</span></li>
-      <li><b>TLS 1.3 seul vers les serveurs de Vanguard</b><span>Vanguard n&#x27;accepte plus TLS 1.2 vers GitHub, d&#x27;où viennent ses mises à jour, ni vers son relais quand il existera.</span></li>
-      <li><b>Le bilan post-quantique se vérifie lui-même</b></li>
-      <li><b>« Pourquoi c&#x27;est lent ? » mesure l&#x27;attente et les tâches de fond lourdes (Linux)</b><span>Le diagnostic lit la pression du noyau (PSI) : la part du temps où des programmes attendent le processeur, la mémoire ou le disque, sur 10 secondes et sur 5 minutes.</span></li>
+      <li><b>Mode discret : Vanguard ne gêne plus un jeu ni une application lourde</b></li>
+      <li><b>Le noyau face aux failles exploitées (Linux)</b></li>
+      <li><b>Les logiciels qui donnent les droits d&#x27;administrateur (Linux)</b></li>
+      <li><b>Les certificats Secure Boot de 2023 (Linux)</b></li>
+      <li><b>Ces quatre règles, durcies après une relecture adverse et une campagne d&#x27;attaque (Linux)</b></li>
+      <li><b>Sécurité des dépendances</b></li>
     </ul>
 </section>
 <section id="en-cours">
@@ -1252,7 +1254,7 @@ vanguard yara --complet</pre>
 </section>
 </main>
 <footer>
-<div class="cadre"><span>Vanguard 0.102.0 · 28 novembre 2026</span><span><a href="https://github.com/d9v3/vanguard-beta">Logiciel libre · GPL-3.0-or-later</a></span></div>
+<div class="cadre"><span>Vanguard 0.103.1 · 29 novembre 2026</span><span><a href="https://github.com/d9v3/vanguard-beta">Logiciel libre · GPL-3.0-or-later</a></span></div>
 </footer>
 <script>
 // Le bouton n'apparaît qu'avec le script : sans lui, la page suit l'appareil, comme avant.
