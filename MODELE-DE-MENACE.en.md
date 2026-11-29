@@ -1038,18 +1038,33 @@ pass, the monthly check-up and the guard lists wait 6 hours even without a load)
 (1 hour, 4 hours or until turned back on). Each is refused as administrator (the setting belongs to the account),
 shown (what changes), accepted only at a real console, then noted in the log before it takes effect: the note must
 really be written (log held by another Vanguard: nothing changes). Going back asks nothing. **With the guard set up (Linux, 0.104)**, these two settings and the budget of 6 hours of postponement a day are
-held by root, in `/var/lib/vanguard/etat/<uid>.json` (root:root 0644, under a root lock, each order noted in
-`<uid>.journal` before it takes effect). The account only asks and reads: the value that applies is the more
-protective of the two. Lowering asks, on top of the real console, for the administrator password through the polkit
-action `io.github.d9v3.vanguard.etat.baisser` (`auth_admin` everywhere, never “keep”); raising, and counting the
-budget, go through the `…etat.remonter` action, which asks nothing, and whose root program refuses any lowering. A
-root file that cannot be read, owned by someone else, writable by others or of another form grants nothing and is
-said “not checked”. A postponement waits only if root counted it; a postponement left open (account stopped) is
-counted up to its limit. **What remains**: a program of the account can still stop the account's processes (hourly
-pass, watcher), and call the end of a postponement early, which makes the task run: root holds the setting, not
-their running. A raise that root could not note leaves its lowering with root until the next hourly pass, which tells
-it again by itself; until then, the lowering only applies if the account writes it again too. The real console is
-still a console, not a person: the administrator password is what makes the strong consent.
+held by root, in `/var/lib/vanguard/etat/<uid>.json` (owned by root, 0640 with the account's primary group, which
+reads it but cannot write it; 0600 if that group cannot be read, and the account then says “not checked”). Root
+changes it under its lock, awaited 10 seconds at most; each lowering is noted in `<uid>.baisses` before it takes
+effect, apart from the other orders (`<uid>.journal`), which therefore never rotate it; both 0600. The account only
+asks and reads: the value that applies is the more protective of the two. Each lowering has its own polkit action,
+whose prompt says which one and its longest duration: `io.github.d9v3.vanguard.etat.discret` (“Always quiet”) and
+`…etat.temps-reel` (the pause), each with its own `exec.argv1`, which the root program requires (`auth_admin`
+everywhere, never “keep”); the account also asks for the real console. Each lowering also has its expiry at root,
+on root's clocks: 7 days at most for “Always quiet” (`TOUJOURS_DISCRET_MAX`), 24 hours at most for the pause “until
+turned back on” (`COUPURE_REPRISE_MAX`); past it, root removes it by itself, and the account reads it as expired.
+Raising, and counting the budget, go through the `…etat.remonter` action, which asks nothing, and whose root program
+refuses any lowering; a raise is told to root before the account's file is written, and applies even if that write
+fails or its note cannot be written. A lowering root has just granted, but that the account could not finish (note,
+file, setting changed during the question), is taken back from root at once. The root program shields itself from
+its caller (new session, terminal signals ignored, umask 022, size and time limits reset). A root file that cannot
+be read, owned by someone else, writable by others or of another form grants nothing and is said “not checked”; so
+does a set-up guard whose program or polkit action can no longer be seen, never the earlier barrier. A postponement
+waits only if root counted it; a refusal or failure of root is never taken for a limit: the task runs. A
+postponement left open (account stopped) is counted up to its limit. **What remains**: a program of the account can
+still stop the account's processes (hourly pass, watcher), and call the end of a postponement early, which makes the
+task run: root holds the setting, not their running. It can also open a lowering's prompt itself: the real console
+does not bind root, the administrator password is what makes the strong consent, typed at a prompt that names the
+lowering. A raise root did not get (a program of the account can block it) leaves its lowering with root until its
+expiry at most; the monitoring pass, if it is turned on, tells it again (before its wait, every hour of that wait,
+then at the start of the pass) as soon as the account no longer holds it; until then, the lowering only applies if
+the account writes it again too. A program that controls the account's whole mount namespace can hide the whole
+guard: the effect is that of stopping it.
 **Without the guard, and on Windows** (no Vanguard SYSTEM service to hold the state), the earlier limit remains, and
 the check and the Performance screen say so (“held by your account: a barrier, not a safe”): a pipe or a naive script
 is refused, but a program of the account that opens a pseudo-terminal can still answer the question, and these

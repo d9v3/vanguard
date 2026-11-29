@@ -1096,18 +1096,33 @@ en temps réel (1 heure, 4 heures ou jusqu'à reprise). Chacune est refusée en 
 compte), montrée (ce qui change), acceptée seulement à une vraie console, puis notée au journal avant de prendre effet :
 la note doit être vraiment écrite (journal tenu par un autre Vanguard : rien ne change). Revenir ne demande rien.
 **Avec le garde posé (Linux, 0.104)**, ces deux réglages et le budget des reports de 6 heures par jour sont tenus
-par root, dans `/var/lib/vanguard/etat/<uid>.json` (root:root 0644, sous un verrou root, chaque ordre noté à
-`<uid>.journal` avant son effet). Le compte ne fait que demander et lire : la valeur qui vaut est la plus
-protectrice des deux. Baisser demande, en plus de la vraie console, le mot de passe d'administrateur par l'action
-polkit `io.github.d9v3.vanguard.etat.baisser` (`auth_admin` partout, jamais « keep ») ; remonter, et compter le budget,
-passent par l'action `…etat.remonter`, qui ne demande rien, et dont le programme root refuse toute baisse. Un fichier
-root illisible, d'un autre propriétaire, inscriptible par d'autres ou d'une autre forme n'accorde rien et se dit
-« non vérifié ». Un report n'attend que si root l'a compté ; un report laissé ouvert (compte arrêté) est compté
-jusqu'à sa limite. **Ce qui reste** : un programme du compte peut toujours arrêter les processus du compte (passe
-horaire, veilleur), et appeler la fin d'un report tôt, ce qui fait tourner la tâche : root tient le réglage, pas leur
-marche. Une remontée que root n'a pas pu noter laisse sa baisse chez lui jusqu'à la passe horaire suivante, qui la
-lui redit d'elle-même ; d'ici là, la baisse ne vaut que si le compte la réécrit aussi. La vraie console reste une
-console, pas une personne : c'est le mot de passe d'administrateur qui fait l'accord fort.
+par root, dans `/var/lib/vanguard/etat/<uid>.json` (à root, en 0640 avec le groupe principal du compte, qui le lit
+sans pouvoir l'écrire ; en 0600 si ce groupe ne se lit pas, et le compte le dit alors « non vérifié »). Root le change
+sous son verrou, attendu 10 secondes au plus ; chaque baisse est notée à `<uid>.baisses` avant son effet, à part des
+autres ordres (`<uid>.journal`), qui ne la font donc jamais tourner ; les deux en 0600. Le compte ne fait que
+demander et lire : la valeur qui vaut est la plus protectrice des deux. Chaque baisse a son action polkit, dont
+l'invite dit laquelle et sa durée la plus longue : `io.github.d9v3.vanguard.etat.discret` (« Toujours discret ») et
+`…etat.temps-reel` (la coupure), chacune avec son propre `exec.argv1`, que le programme root exige (`auth_admin`
+partout, jamais « keep ») ; le compte demande en plus la vraie console. Chaque baisse a aussi son échéance chez root,
+sur ses horloges : 7 jours au plus pour « Toujours discret » (`TOUJOURS_DISCRET_MAX`), 24 heures au plus pour la
+coupure « jusqu'à reprise » (`COUPURE_REPRISE_MAX`) ; passée, root la retire seul, et le compte la lit échue.
+Remonter, et compter le budget, passent par l'action `…etat.remonter`, qui ne demande rien, et dont le programme
+root refuse toute baisse ; une remontée est dite à root avant l'écriture du compte, et vaut même si celle-ci échoue
+ou si sa note ne s'écrit pas. Une baisse que root vient d'accorder, mais que le compte n'a pas pu finir (note,
+fichier, réglage changé pendant la question), lui est reprise aussitôt. Le programme root se met à l'abri de son
+appelant (nouvelle session, signaux du terminal ignorés, umask 022, limites de taille et de temps remises). Un
+fichier root illisible, d'un autre propriétaire, inscriptible par d'autres ou d'une autre forme n'accorde rien et se
+dit « non vérifié » ; un garde posé dont le programme ou l'action polkit ne se voit plus aussi, jamais la barrière
+d'avant. Un report n'attend que si root l'a compté ; un refus ou une panne de root n'est jamais pris pour une
+limite : la tâche tourne. Un report laissé ouvert (compte arrêté) est compté jusqu'à sa limite. **Ce qui reste** :
+un programme du compte peut toujours arrêter les processus du compte (passe horaire, veilleur), et appeler la fin
+d'un report tôt, ce qui fait tourner la tâche : root tient le réglage, pas leur marche. Il peut aussi ouvrir lui-même
+l'invite d'une baisse : la vraie console ne lie pas root, c'est le mot de passe d'administrateur qui fait l'accord
+fort, tapé à une invite qui nomme la baisse. Une remontée que root n'a pas reçue (un programme du compte peut la
+bloquer) laisse sa baisse chez lui jusqu'à son échéance au plus ; la passe de la surveillance, si elle est activée,
+la lui redit (avant son attente, chaque heure de celle-ci, puis au début de la passe) dès que le compte ne la tient
+plus ; d'ici là, la baisse ne vaut que si le compte la réécrit aussi. Un programme qui tient tout l'espace de
+montage du compte peut cacher le garde entier : c'est l'effet de l'arrêter.
 **Sans garde, et sous Windows** (aucun service SYSTEM de Vanguard pour tenir l'état), c'est la limite d'avant, et le
 bilan et l'écran Performance la disent (« tenu par votre compte : une barrière, pas un coffre ») : un tube ou un
 script naïf est refusé, mais un programme du compte qui ouvre un pseudo-terminal peut encore répondre à la question,

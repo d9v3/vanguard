@@ -15,8 +15,11 @@ example, finds it, to rebuild it if needed.
   these three settings are no longer just files of the account, which a program of the account could write or erase:
   root holds them (`/var/lib/vanguard/etat`), and the most protective value wins. A decrease ("Always quiet",
   `vanguard settings real-time no`) asks, after consent at a real console, for the administrator password through
-  polkit (an action of its own, `auth_admin` everywhere, never kept from one time to the next); root notes it in its
-  log before it takes effect. Raising asks nothing, and a raise root did not receive is asked again by the hourly pass.
+  polkit (one action per decrease, whose prompt says which one and its longest duration, `auth_admin` everywhere,
+  never kept from one time to the next); root notes it in its decrease log before it takes effect, and gives it an
+  expiry on its own clocks: 7 days at most for "Always quiet", 24 hours at most for the pause "until turned back on".
+  Raising asks nothing and goes to root first: it applies even if the account's write fails; a raise root did not
+  receive is asked again by the monitoring pass, and the decrease ends at its expiry anyway.
   A quiet-mode wait only happens if root counted it: erasing the account's state no longer gives 6 more hours the same
   day. A root state that does not check out (owner, permissions, form) lowers nothing and is said "not verified"; the
   Performance screen and real-time protection say who holds the setting. Without the guard, and on Windows: as before,
