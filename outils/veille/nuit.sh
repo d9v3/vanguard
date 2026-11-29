@@ -391,18 +391,20 @@ if [[ -n $ARBRE_OK ]]; then
 
   # ── 7 ter. Le témoin du guide SCRC (Safety-Critical Rust Consortium), en lecture seule. ──
   # Au 28 nov. 2026, ses chapitres unsafety, ffi et concurrency n'ont que leur index.rst ; ce qui est écrit ailleurs,
-  # Vanguard l'a déjà. Chaque règle est un fichier gui_*.rst : le témoin compte, par chapitre, les .rst hors
-  # index.rst, et échoue (notifié, jamais une alerte pour l'IA) quand un chapitre en a plus que ce qui est noté vu dans
-  # $VEILLE/scrc-vu (« chapitre nombre » par ligne, 0 si absent). Alors : comparer ses règles aux unsafe de Vanguard,
-  # ne garder que ce que clippy vérifie seul, puis noter le nouveau nombre. Ce que GitHub rend est une donnée : seuls
-  # des nombres en sortent, et un arbre tronqué, illisible ou sans l'un des chapitres rend l'étape sautée.
+  # Vanguard l'a déjà. Chaque règle est un fichier gui_*.rst : le témoin prend, par chapitre, la liste triée des .rst
+  # hors index.rst, son nombre et son empreinte (sha256), et échoue (notifié, jamais une alerte pour l'IA) quand elle
+  # n'est plus celle notée vue dans $VEILLE/scrc-vu (« chapitre nombre empreinte » par ligne ; sans ligne, seul un
+  # chapitre vide passe) : une règle remplacée ou retirée se voit aussi. Alors : comparer ses règles aux unsafe de
+  # Vanguard, ne garder que ce que clippy vérifie seul, puis recopier la ligne donnée. Ce que GitHub rend est une
+  # donnée : seuls des nombres et des empreintes en sortent, jamais un nom ; un arbre tronqué, illisible ou sans l'un
+  # des chapitres rend l'étape sautée.
   if [[ -n $SANS_RESEAU ]]; then
     sauter scrc "--sans-reseau"
   elif ! command -v "$GH" >/dev/null; then
     sauter scrc "gh absent : guide SCRC pas lu"
   else
     scrc() {
-      local chapitre n vu alerte=""
+      local chapitre liste n empreinte vu comptes="" a_noter=""
       if ! timeout 60 "$GH" api \
         'repos/Safety-Critical-Rust-Consortium/safety-critical-rust-coding-guidelines/git/trees/main?recursive=1' \
         >"$TRAVAIL/scrc.json" 2>"$TRAVAIL/scrc.err"; then
@@ -412,25 +414,31 @@ if [[ -n $ARBRE_OK ]]; then
       fi
       for chapitre in unsafety ffi concurrency; do
         # Le chapitre doit exister (son index.rst) : sinon le guide a changé de forme, et zéro règle ne prouve rien.
-        n=$(jq -r --arg c "src/coding-guidelines/$chapitre/" '
+        liste=$(jq -c --arg c "src/coding-guidelines/$chapitre/" '
           if type == "object" and .truncated == false and (.tree | type) == "array"
              and any(.tree[]; .type == "blob" and .path == ($c + "index.rst"))
           then [.tree[] | select(.type == "blob" and (.path | type) == "string" and (.path | startswith($c))
-                  and (.path | endswith(".rst")) and .path != ($c + "index.rst"))] | length
-          else "illisible" end' "$TRAVAIL/scrc.json" 2>/dev/null) || n=illisible
+                  and (.path | endswith(".rst")) and .path != ($c + "index.rst")) | .path] | sort
+          else "illisible" end' "$TRAVAIL/scrc.json" 2>/dev/null) || liste=illisible
+        n=$(jq -r 'if type == "array" then length else "illisible" end' <<<"$liste" 2>/dev/null)
+        # La première ligne du journal est la raison d'une étape sautée : les comptes ne s'écrivent qu'à la fin.
         if ! [[ $n =~ ^[0-9]{1,6}$ ]]; then
           echo "arbre du guide SCRC tronqué, illisible ou sans le chapitre $chapitre"
           return 77
         fi
-        vu=$(sed -n "s/^$chapitre \([0-9]\{1,6\}\)\$/\1/p" "$VEILLE/scrc-vu" 2>/dev/null | tail -n 1)
-        vu=${vu:-0}
-        echo "guide SCRC, chapitre $chapitre : $n règle(s), $vu notée(s) vue(s)"
-        ((10#$n > 10#$vu)) && alerte+=" $chapitre"
+        empreinte=$(printf '%s' "$liste" | sha256sum | cut -c1-64)
+        vu=$(grep -E "^$chapitre [0-9]{1,6} [0-9a-f]{64}\$" "$VEILLE/scrc-vu" 2>/dev/null | tail -n 1)
+        comptes+="guide SCRC, chapitre $chapitre : $n règle(s), ${vu:+notée vue : ${vu#"$chapitre "}}${vu:-rien de noté vu}"$'\n'
+        if [[ $vu != "$chapitre $n $empreinte" ]] && { [[ -n $vu ]] || ((10#$n > 0)); }; then
+          a_noter+="  $chapitre $n $empreinte"$'\n'
+        fi
       done
-      if [[ -n $alerte ]]; then
-        echo "guide SCRC : nouvelles règles dans${alerte} ; les comparer aux unsafe de Vanguard, puis noter « chapitre nombre » dans ${VEILLE/#"$HOME"/\~}/scrc-vu"
+      if [[ -n $a_noter ]]; then
+        echo "guide SCRC : règles nouvelles, remplacées ou retirées ; les comparer aux unsafe de Vanguard, puis noter dans ${VEILLE/#"$HOME"/\~}/scrc-vu :"
+        printf '%s' "$a_noter" "$comptes"
         return 1
       fi
+      printf '%s' "$comptes"
     }
     etape scrc "$TRAVAIL/scrc.log" scrc
   fi

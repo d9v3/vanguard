@@ -57,11 +57,13 @@ manquée (ordinateur éteint) n'est pas rattrapée en journée (`Persistent=fals
    Puis la dernière CI de nuit terminée sur GitHub (`gh run list`, lecture seule) : rouge, l'étape `ci-github` est
    en échec et notifiée, avec son lien ; sans gh, sans Internet ou sans jeton, sautée et dite ; verte mais vieille de
    plus de deux jours, « muette », notifiée. Ses champs sont revalidés (liste fermée), jamais donnés à l'IA.
-   Puis le témoin du guide SCRC (Safety-Critical Rust Consortium, `gh api` de son arbre, lecture seule) : il compte
-   les règles (`.rst` hors `index.rst`) des chapitres unsafety, ffi et concurrency, vides au 28 nov. 2026. Un nombre
-   plus grand que celui noté dans `scrc-vu` (« chapitre nombre » par ligne) met l'étape `scrc` en échec, notifiée,
-   jamais une alerte pour l'IA : comparer ces règles aux `unsafe` de Vanguard, ne garder que ce que clippy vérifie
-   seul, puis noter le nouveau nombre. Un arbre tronqué, illisible ou sans l'un des chapitres : sautée, dite.
+   Puis le témoin du guide SCRC (Safety-Critical Rust Consortium, `gh api` de son arbre, lecture seule) : il prend
+   la liste des règles (`.rst` hors `index.rst`) des chapitres unsafety, ffi et concurrency, vides au 28 nov. 2026,
+   son nombre et son empreinte. Une liste autre que celle notée dans `scrc-vu` (« chapitre nombre empreinte » par
+   ligne ; sans ligne, seul un chapitre vide passe) met l'étape `scrc` en échec, notifiée, jamais une alerte pour
+   l'IA : comparer ces règles aux `unsafe` de Vanguard, ne garder que ce que clippy vérifie seul, puis recopier dans
+   `scrc-vu` la ligne que donne `nuits/<jour>/scrc.log`. Un arbre tronqué, illisible ou sans l'un des chapitres :
+   sautée, dite. Seuls des nombres et des empreintes sortent de la réponse de GitHub, jamais un nom de fichier.
 8. `outils/vm-tester.sh --delai 30` s'il existe (sinon « sautée »), borné à 50 min : au-delà, le travail reste dans la
    file de la VM (`vm-tester.sh --attendre <id>`) et la nuit écrit quand même son rapport.
    Puis le **fuzz, en dernier** (`outils/fuzz.sh tout N`) : corpus suivi avant/après (il grandit : c'est l'adaptation),
