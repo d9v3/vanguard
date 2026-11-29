@@ -25,7 +25,7 @@ dans cette version, et comment le vérifier :
 |---|---|---|
 | **Versions signées** | La dernière version est décrite par un manifeste (version, taille et SHA-256 du programme de chaque système) signé en Ed25519 hors de GitHub. Deux clés publiques sont gravées dans le programme : la principale, et une clé de secours gardée hors ligne qui peut révoquer la principale (révocation retenue dans l'état scellé, la principale n'est plus jamais acceptée). Vérification stricte (`verify_strict`) sous un domaine de signature (`vanguard-versions 1`, et `vanguard-historique 1` pour l'historique des versions : une signature ne vaut jamais pour l'autre fichier). Refusés : un manifeste mal signé, une version pas plus récente que la plus haute déjà vue (retenue, scellée), un programme dont la taille, l'empreinte ou la version gravée ne sont pas celles signées. Un manifeste de plus de 45 jours donne « non vérifié », jamais « à jour ». Rien ne s'installe sans accord. | `vanguard verifier-moi` : version, date du dernier commit, empreinte SHA-256, comparée à l'historique signé des versions ; programmes publiés à part, dans [vanguard-update](https://github.com/d9v3/vanguard-update) |
 | **Le programme publié** | Ses protections sont relues dans ses en-têtes avant chaque publication (`vanguard deploiement verifier-binaire`), et un programme qui en manque une ne part pas. Linux : ELF static-pie, marque du RELRO complet (BIND_NOW, appliqué par Vanguard lui-même au démarrage, car le démarrage de musl ne le fait pas), pile non exécutable, aucun segment à la fois écrivable et exécutable. Windows : ASLR (DYNAMIC_BASE, HIGH_ENTROPY_VA), DEP (NX_COMPAT), relocalisations présentes, DLL importées depuis System32 seulement, manifeste `asInvoker`. CFG et CET sont affichés, pas exigés. Compilé avec LTO et `overflow-checks = true` : un calcul qui déborde sur une donnée hostile s'arrête au lieu de repartir à zéro. | `vanguard deploiement verifier-binaire <programme>` |
-| **Le code** | `#![deny(unsafe_code)]` à la racine ; l'unsafe n'est permis que module par module, chaque bloc avec son `// SAFETY:` exigé par clippy, et il est refusé sans recours (`forbid`) dans 93 modules. Compté à chaque passe de `outils/verifier.sh` (dans cette version : 541 blocs `unsafe`, 78 blocs `unsafe extern`, 24 fonctions, 3 `impl` et 1 attribut `#[unsafe(…)]`). Clippy en mode pédant, avertissements traités comme des erreurs ; `unwrap`, `expect`, `panic!` et l'accès direct par indice refusés hors des tests. Le code est relu selon le [guide Rust sécurisé de l'ANSSI](CONFORMITE-ANSSI.md). | `outils/verifier.sh` (résumé de l'unsafe en fin de passe) |
+| **Le code** | `#![deny(unsafe_code)]` à la racine ; l'unsafe n'est permis que module par module, chaque bloc avec son `// SAFETY:` exigé par clippy, et il est refusé sans recours (`forbid`) dans 93 modules. Compté à chaque passe de `outils/verifier.sh` (dans cette version : 542 blocs `unsafe`, 78 blocs `unsafe extern`, 24 fonctions, 3 `impl` et 1 attribut `#[unsafe(…)]`). Clippy en mode pédant, avertissements traités comme des erreurs ; `unwrap`, `expect`, `panic!` et l'accès direct par indice refusés hors des tests. Le code est relu selon le [guide Rust sécurisé de l'ANSSI](CONFORMITE-ANSSI.md). | `outils/verifier.sh` (résumé de l'unsafe en fin de passe) |
 | **Lecteurs de données hostiles** | 47 cibles de fuzzing (journaux .evtx et BinXML, en-têtes PE, SQLite, zip, tar, zstd, gzip, client DNS, réponse TLS, D-Bus, journal de systemd, règles YARA, courriel MIME…) : quelques secondes par cible à chaque passe de `verifier.sh`, cinq minutes par cible chaque nuit dans la CI. 6 preuves de Kani sur des lecteurs bornés (DNS, SQLite, zstd), compilées à chaque passe. | `fuzz/`, `outils/fuzz.sh`, `outils/preuves.sh` |
 | **Régression de détection** | 74 cas fabriqués et inoffensifs (`tests/corpus-detection`) : chaque cas donne au jugement de sa règle des données fabriquées et exige un constat d'au moins la gravité attendue ; le même cas propre exige qu'elle se taise. Chaque règle qui cite une technique d'ATT&CK, et chaque outil qui détecte, a son cas ou une raison d'exemption écrite. | `cargo test` (`src/modele/corpus.rs`) |
 | **Dépendances** | cargo deny (failles connues, licences, provenance), cargo audit, cargo vet (chaque bibliothèque relue par un tiers, ou exemptée). Chaque programme porte la liste de ses dépendances (cargo auditable). Nomenclature logicielle (SBOM) CycloneDX 1.5 à chaque version. Workflows de GitHub analysés par zizmor, actions épinglées par commit. | `cargo audit bin <programme>`, [SECURITY.md](SECURITY.md) |
@@ -662,20 +662,25 @@ administrateur, elle ne se règle pas : son réglage est celui du compte (sous s
 lu).
 
 **Performance (mode discret)** (Paramètres › Performance, `vanguard parametres performance
-automatique|normal|toujours-discret`) — pour que Vanguard ne gêne pas un jeu ni une application lourde. Toujours, son
-travail lourd (passe horaire, entretien du mois, listes du garde, analyses de fichiers) tourne en priorité basse :
-processeur en dernier (nice 19) et disque « au repos », que seuls les ordonnanceurs bfq et mq-deadline suivent (kyber et
-none l'ignorent). En « Automatique » (le défaut), sous une charge (GameMode actif, une fenêtre en plein écran, ou le
-processeur au-dessus de son nombre de cœurs pendant 2 minutes), la passe horaire (et ce qu'elle lance : mises à jour,
-autodiagnostic de la semaine), l'entretien du mois et les listes du garde attendent la fin de la charge, 6 heures au
-plus : au-delà, ils tournent quand même, en priorité basse. Chaque report et chaque reprise vont au journal sur le
-moment ; les bulles d'information attendent aussi, mais une alerte grave, ou qui demande d'agir, s'affiche tout de
-suite. Jamais reportés : la protection en temps réel des fichiers (veilleur), le garde, le pare-feu et l'arrêt du
-malware connu, refait pendant l'attente. Le plein écran se lit sous Hyprland et sous Windows ; sous GNOME et Plasma,
-seuls GameMode et la charge du processeur comptent (Paramètres le dit), et sous Windows seul le plein écran compte.
-« Toujours discret » fait attendre ces tâches même sans charge : c'est une baisse de protection, réglée seulement après
-la liste de ce qui change et votre accord, notée au journal et redite dans chaque bilan ; revenir à « Automatique » ne
-demande rien. Un réglage illisible, inconnu ou changé hors de Vanguard vaut « Automatique ».
+automatique|normal|toujours-discret`) — pour que Vanguard ne gêne pas un jeu ni une application lourde. En
+« Automatique » (le défaut), sous une charge (GameMode actif, une fenêtre en plein écran, ou le processeur au-dessus de
+son nombre de cœurs pendant 2 minutes), la passe horaire (et ce qu'elle lance : mises à jour, autodiagnostic de la
+semaine), l'entretien du mois et les listes du garde attendent la fin de la charge, 6 heures au plus par tranche de 24
+heures et par tâche : au-delà, ils tournent quand même, et plus rien n'attend tant qu'une vraie fin de charge n'a pas
+été vue ; trois limites de suite sont notifiées et redites dans le bilan. Jamais reportés ni abaissés : les contrôles
+légers de la passe (fichiers critiques, téléchargements, botnets, sites dangereux, extensions, arrêt du malware connu),
+faits avant l'attente puis chaque heure, la protection en temps réel des fichiers (veilleur), le garde et le pare-feu.
+Ensuite seulement, le travail lourd tourne en priorité basse : processeur en dernier (nice 19) et disque « au repos »,
+que seuls les ordonnanceurs bfq et mq-deadline suivent (kyber et none l'ignorent) ; une analyse lancée à la main, dans
+un fil à elle qui se termine avec elle. Chaque report et chaque reprise vont au journal sur le moment ; seule la bulle
+de l'entretien qui n'a rien à faire faire attend la fin d'une charge (6 heures au plus), une alerte grave ou qui demande
+d'agir s'affiche tout de suite. « Normal » : comme avant le mode discret, rien n'attend ni ne s'abaisse. Le plein écran
+se lit sous Hyprland (le vrai, installé par le système) et sous Windows ; sous GNOME et Plasma, seuls GameMode et la
+charge du processeur comptent (Paramètres le dit), et sous Windows seul le plein écran compte. « Toujours discret » fait
+attendre ces tâches même sans charge : c'est une baisse de protection, acceptée seulement à une vraie console après la
+liste de ce qui change (jamais par un tube ni un script), notée au journal avant de prendre effet, redite par une
+notification chaque jour et dans chaque bilan ; revenir à « Automatique » ne demande rien. Un réglage illisible,
+inconnu, changé hors de Vanguard ou repris d'une version d'avant vaut « Automatique ».
 
 **Agent Vanguard (sans IA)** (Paramètres › Agent Vanguard, `vanguard parametres auto-reglage`, `vanguard agent
 [--json]`) — un petit agent intégré, sans modèle d'IA, qui règle Vanguard lui-même sur cet ordinateur, entre des

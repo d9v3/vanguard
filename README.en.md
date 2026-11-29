@@ -25,7 +25,7 @@ and how to check it:
 |---|---|---|
 | **Signed versions** | The latest version is described by a manifest (version, size and SHA-256 of each system's program) signed with Ed25519 outside GitHub. Two public keys are built into the program: the main one, and a backup key kept offline that can revoke the main one (the revocation is kept in the sealed state, and the main key is never accepted again). Strict verification (`verify_strict`) under a signature domain (`vanguard-versions 1`, and `vanguard-historique 1` for the version history: a signature never counts for the other file). Refused: a badly signed manifest, a version no newer than the highest already seen (kept, sealed), a program whose size, fingerprint or built-in version is not the signed one. A manifest older than 45 days gives “not verified”, never “up to date”. Nothing is installed without consent. | `vanguard self-check`: version, date of the last commit, SHA-256 fingerprint, compared with the signed version history; published programs kept apart, in [vanguard-update](https://github.com/d9v3/vanguard-update) |
 | **The published program** | Its protections are read back from its headers before each release (`vanguard deploiement verifier-binaire`), and a program missing one is not released. Linux: static-pie ELF, full RELRO marking (BIND_NOW, applied by Vanguard itself at startup, since musl's startup does not do it), non-executable stack, no segment both writable and executable. Windows: ASLR (DYNAMIC_BASE, HIGH_ENTROPY_VA), DEP (NX_COMPAT), relocations present, DLLs imported from System32 only, `asInvoker` manifest. CFG and CET are shown, not required. Built with LTO and `overflow-checks = true`: a calculation that overflows on hostile data stops instead of wrapping around to zero. | `vanguard deploiement verifier-binaire <program>` |
-| **The code** | `#![deny(unsafe_code)]` at the root; unsafe is only allowed module by module, each block with the `// SAFETY:` comment clippy requires, and it is refused with no way back (`forbid`) in 93 modules. Counted on each pass of `outils/verifier.sh` (in this version: 541 `unsafe` blocks, 78 `unsafe extern` blocks, 24 functions, 3 `impl` and 1 `#[unsafe(…)]` attribute). Clippy in pedantic mode, warnings treated as errors; `unwrap`, `expect`, `panic!` and direct indexing refused outside tests. The code is reviewed against [ANSSI's Secure Rust Guidelines](CONFORMITE-ANSSI.en.md). | `outils/verifier.sh` (unsafe summary at the end of the pass) |
+| **The code** | `#![deny(unsafe_code)]` at the root; unsafe is only allowed module by module, each block with the `// SAFETY:` comment clippy requires, and it is refused with no way back (`forbid`) in 93 modules. Counted on each pass of `outils/verifier.sh` (in this version: 542 `unsafe` blocks, 78 `unsafe extern` blocks, 24 functions, 3 `impl` and 1 `#[unsafe(…)]` attribute). Clippy in pedantic mode, warnings treated as errors; `unwrap`, `expect`, `panic!` and direct indexing refused outside tests. The code is reviewed against [ANSSI's Secure Rust Guidelines](CONFORMITE-ANSSI.en.md). | `outils/verifier.sh` (unsafe summary at the end of the pass) |
 | **Readers of hostile data** | 47 fuzzing targets (.evtx logs and BinXML, PE headers, SQLite, zip, tar, zstd, gzip, DNS client, TLS reply, D-Bus, systemd journal, YARA rules, MIME email…): a few seconds per target on each `verifier.sh` pass, five minutes per target every night in CI. 6 Kani proofs on bounded readers (DNS, SQLite, zstd), compiled on each pass. | `fuzz/`, `outils/fuzz.sh`, `outils/preuves.sh` |
 | **Detection regression** | 74 made-up, harmless cases (`tests/corpus-detection`): each case gives its rule's judgment made-up data and requires a finding of at least the expected severity; the same clean case requires it to stay silent. Each rule that cites an ATT&CK technique, and each tool that detects, has its case or a written reason for exemption. | `cargo test` (`src/modele/corpus.rs`) |
 | **Dependencies** | cargo deny (known vulnerabilities, licenses, origin), cargo audit, cargo vet (each library reviewed by a third party, or exempted). Each program carries the list of its dependencies (cargo auditable). CycloneDX 1.5 software bill of materials (SBOM) with each version. GitHub workflows analyzed by zizmor, actions pinned by commit. | `cargo audit bin <program>`, [SECURITY.md](SECURITY.md) |
@@ -625,19 +625,24 @@ counted as not verified, then read again when it comes back. As administrator, i
 user account (under sudo, the one of the account that started it is read).
 
 **Performance (quiet mode)** (Settings › Performance, `vanguard settings performance automatic|normal|always-quiet`)
-— so that Vanguard does not get in the way of a game or a heavy application. Always, its heavy work (hourly run, monthly
-check-up, guard lists, file scans) runs at low priority: processor last (nice 19) and disk "idle", which only the bfq
-and mq-deadline schedulers follow (kyber and none ignore it). In "Automatic" (the default), under a load (GameMode active, a
-full-screen window, or the processor above its number of cores for 2 minutes), the hourly run (and what it starts:
-updates, the weekly self-test), the monthly check-up and the guard lists wait for the load to end, 6 hours at most:
-after that, they run anyway, at low priority. Each postponement and each resumption goes to the log at once;
-information bubbles wait too, but a serious alert, or one that asks for action, shows right away. Never postponed:
-real-time file protection (the watcher), the guard, the firewall and stopping known malware, done again during the wait.
-Full screen is read under Hyprland and on Windows; under GNOME and Plasma, only GameMode and the processor load count
-(Settings says so), and on Windows only full screen counts. "Always quiet" makes these tasks wait even without a load:
-it is a protection decrease, set only after the list of what changes and your consent, noted in the log and said again
-in each check-up; going back to "Automatic" asks nothing. A setting that is unreadable, unknown or changed outside
-Vanguard counts as "Automatic".
+— so that Vanguard does not get in the way of a game or a heavy application. In "Automatic" (the default), under a load
+(GameMode active, a full-screen window, or the processor above its number of cores for 2 minutes), the hourly run (and
+what it starts: updates, the weekly self-test), the monthly check-up and the guard lists wait for the load to end, 6
+hours at most per 24-hour window and per task: after that, they run anyway, and nothing waits again until a real end
+of load has been seen; three limits in a row are notified and said again in the check-up. Never postponed or lowered:
+the run's light checks (critical files, downloads, botnets, dangerous sites, extensions, stopping known malware), done
+before the wait then every hour, real-time file protection (the watcher), the guard and the firewall. Only then does
+the heavy work run at low priority: processor last (nice 19) and disk "idle", which only the bfq and mq-deadline
+schedulers follow (kyber and none ignore it); a scan started by hand, in a thread of its own that ends with it. Each
+postponement and each resumption goes to the log at once; only the check-up bubble with nothing to act on waits for a
+load to end (6 hours at most), a serious alert or one that asks for action shows right away. "Normal": as before quiet
+mode, nothing waits or is lowered. Full screen is read under Hyprland (the real one, installed by the system) and on
+Windows; under GNOME and Plasma, only GameMode and the processor load count (Settings says so), and on Windows only
+full screen counts. "Always quiet" makes these tasks wait even without a load: it is a protection decrease, accepted
+only at a real console after the list of what changes (never through a pipe or a script), noted in the log before it
+takes effect, said again by a notification every day and in each check-up; going back to "Automatic" asks nothing. A
+setting that is unreadable, unknown, changed outside Vanguard or carried over from an older version counts as
+"Automatic".
 
 **Vanguard Agent (no AI)** (Settings › Vanguard Agent, `vanguard settings auto-tuning`, `vanguard agent [--json]`) — a
 small built-in agent, with no AI model, that tunes Vanguard itself on this computer, within bounds written in the
