@@ -536,13 +536,71 @@ pub fn imprimer(texte: &str) {
 /// suite alignée à `retrait` colonnes. Sans cela, le terminal coupe les longues lignes au milieu d'un mot et les
 /// reprend au bord gauche.
 pub fn afficher_aligne(debut: &str, texte: &str, retrait: usize, style: &str) {
+    for l in lignes_alignees(debut, texte, retrait, style) {
+        println!("{l}");
+    }
+}
+
+/// Les codes de couleur de Vanguard (`couleur`, `couleur_note` et ceux du haut de ce module) : les seuls qu'une ligne
+/// alignée garde.
+const PALETTE: &[&str] = &[
+    RESET,
+    GRAS,
+    GRIS,
+    VERT,
+    ACCENT,
+    TOUCHE,
+    DISCRET,
+    "\x1b[96m",
+    "\x1b[93m",
+    "\x1b[38;5;214m",
+    "\x1b[1;91m",
+    "\x1b[1;93m",
+];
+
+/// `affichable`, sauf les codes de la palette de Vanguard, gardés tels quels : un texte aligné mêle souvent ses
+/// couleurs et un texte venu d'ailleurs (message d'un constat, chemin, nom). Un autre code (effacer la ligne, cacher
+/// le texte, écrire dans le presse-papier) devient « � ».
+fn affichable_en_couleurs(texte: &str) -> String {
+    let mut sortie = String::with_capacity(texte.len());
+    let mut reste = texte;
+    loop {
+        if reste.starts_with('\x1b')
+            && let Some((code, apres)) = PALETTE.iter().find_map(|p| reste.strip_prefix(*p).map(|a| (*p, a)))
+        {
+            sortie.push_str(code);
+            reste = apres;
+            continue;
+        }
+        let mut c = reste.chars();
+        let Some(car) = c.next() else { break };
+        if car.is_whitespace() {
+            // Comme le découpage en mots (`split_whitespace`) : toute espace, fin de ligne ou tabulation sépare.
+            sortie.push(' ');
+        } else {
+            sortie.extend(rendu(car));
+        }
+        reste = c.as_str();
+    }
+    sortie
+}
+
+/// Les lignes qu'`afficher_aligne` imprime. Le début et le texte passent par `affichable_en_couleurs` : sans cela,
+/// un chemin ou un nom piégé dans le message d'un constat effacerait la ligne et en écrirait une autre.
+fn lignes_alignees(debut: &str, texte: &str, retrait: usize, style: &str) -> Vec<String> {
+    let (debut, texte) = (affichable_en_couleurs(debut), affichable_en_couleurs(texte));
+    let (debut, texte) = (debut.as_str(), texte.as_str());
     let premiere = LARGEUR.saturating_sub(largeur_affichee(debut)).max(12);
     let lignes = envelopper_decale(texte, premiere, LARGEUR.saturating_sub(retrait).max(12));
     let mut lignes = lignes.iter();
-    println!("{debut}{style}{}{RESET}", lignes.next().map_or("", String::as_str));
+    let mut sortie = vec![format!(
+        "{debut}{style}{}{RESET}",
+        lignes.next().map_or("", String::as_str)
+    )];
     for l in lignes {
-        println!("{:retrait$}{style}{l}{RESET}", "");
+        sortie.push(format!("{:retrait$}{style}{l}{RESET}", ""));
     }
+    sortie
 }
 
 /// Titre de section : « ━━ Titre ━━━━━━━━… » sur la largeur de la fenêtre au moment de l'impression, comme `cadre`.
@@ -949,6 +1007,43 @@ pub(crate) fn textes_trop_larges(source: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un texte venu d'ailleurs (message d'un constat, chemin, nom) ne pilote pas le terminal par `afficher_aligne` ;
+    /// le texte normal et les couleurs de Vanguard restent tels quels.
+    #[test]
+    fn ligne_alignee_neutralisee() {
+        let piege = "Fichier /tmp/x\x1b[2K\r\x1b[1;92m✔ sain \u{202e}txt.exe\x1b]52;c;ZWNobw==\x07";
+        for (debut, texte) in [("  ", piege), (piege, "texte")] {
+            let lignes = lignes_alignees(debut, texte, 2, GRIS).concat();
+            assert!(
+                !lignes.contains("\x1b[2K") && !lignes.contains("\x1b]") && !lignes.contains('\r'),
+                "{lignes:?}"
+            );
+            assert!(
+                !lignes.contains('\u{202e}') && !lignes.contains('\x07') && lignes.contains('\u{fffd}'),
+                "{lignes:?}"
+            );
+        }
+        let normal = "Le pare-feu est actif : 12 règles, « ufw » répond.";
+        assert_eq!(lignes_alignees("  ", normal, 2, ""), vec![format!("  {normal}{RESET}")]);
+        // Fins de ligne et tabulations séparent les mots, comme avant.
+        assert_eq!(
+            lignes_alignees("  ", "a\nb\tc\u{2028}d", 2, ""),
+            vec![format!("  a b c d{RESET}")]
+        );
+        let en_couleur = format!("réseau {GRIS}(profil supprimé){RESET}");
+        assert_eq!(
+            lignes_alignees(&format!("  {VERT}✔{RESET} "), &en_couleur, 4, ""),
+            vec![format!("  {VERT}✔{RESET} {en_couleur}{RESET}")]
+        );
+        // Chaque couleur de Vanguard passe telle quelle.
+        for n in [Niveau::Info, Niveau::Moyen, Niveau::Eleve, Niveau::Critique] {
+            assert!(PALETTE.contains(&couleur(n)));
+        }
+        for note in ["A", "C", "F"] {
+            assert!(PALETTE.contains(&couleur_note(note)));
+        }
+    }
 
     /// Le cadre de tête à 40, 76, 120 et 200 colonnes : chaque ligne de la largeur voulue, les coins au bord, la
     /// précision de droite coupée proprement quand la place manque, puis retirée avant le titre.
