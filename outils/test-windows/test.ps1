@@ -1878,6 +1878,50 @@ Lancer 'surveillance-on' @('surveillance', 'on')
 $tache = 'vanguard - surveillance du reseau'
 if (Get-ScheduledTask -TaskName $tache -ErrorAction SilentlyContinue) { Ok 'Tâche planifiée créée' } else { Bug 'Tâche planifiée NON créée' }
 Ref 'Tâche planifiée après activation' { Get-ScheduledTask -TaskName $tache | Select-Object TaskName, State, Description | Format-List; (Get-ScheduledTask -TaskName $tache).Actions | Format-List Execute, Arguments }
+# Mode discret (0.103) : la tâche part sur batterie aussi, 8 heures au plus, jamais deux à la fois.
+function ReglagesDiscrets($nom) {
+    $r = (Get-ScheduledTask -TaskName $nom -ErrorAction SilentlyContinue).Settings
+    if (-not $r) { return $null }
+    "$($r.DisallowStartIfOnBatteries)|$($r.StopIfGoingOnBatteries)|$($r.ExecutionTimeLimit)|$($r.MultipleInstances)"
+}
+$attendus = 'False|False|PT8H|IgnoreNew'
+$lus = ReglagesDiscrets $tache
+if ($lus -eq $attendus) { Ok "Tâche : réglages du mode discret posés ($lus)" } else { Bug "Tâche : réglages du mode discret FAUX ($lus au lieu de $attendus)" }
+# Une tâche d'une version d'avant (réglages par défaut de Windows) est reposée seule à la passe suivante, notée.
+try {
+    Set-ScheduledTask -TaskName $tache -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable) -ErrorAction Stop | Out-Null
+    $avant = ReglagesDiscrets $tache
+    Info "Tâche remise comme une version d'avant : $avant"
+    $debut = Get-Date
+    $p = Start-Process -FilePath $exe -ArgumentList @('surveiller') -NoNewWindow -PassThru `
+        -RedirectStandardOutput (Join-Path $res 'surveiller-repose.out.txt') -RedirectStandardError (Join-Path $res 'surveiller-repose.err.txt')
+    if (-not $p.WaitForExit(600000)) {
+        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+        Sautee 'Repose de la tâche d''avant : la passe attend encore après 10 min (charge vue ?), PAS vérifiée'
+    } else {
+        Journal ("vanguard surveiller (repose) -> code {0}, {1:N1} s" -f $p.ExitCode, ((Get-Date) - $debut).TotalSeconds)
+        $apres = ReglagesDiscrets $tache
+        if ($apres -eq $attendus) { Ok "Tâche d'avant reposée seule par la passe ($apres)" } else { Bug "Tâche d'avant PAS reposée par la passe ($apres)" }
+        Ref 'Tâche planifiée après la repose' { Get-ScheduledTask -TaskName $tache | Select-Object TaskName, State | Format-List; (Get-ScheduledTask -TaskName $tache).Settings | Format-List DisallowStartIfOnBatteries, StopIfGoingOnBatteries, ExecutionTimeLimit, MultipleInstances, StartWhenAvailable; (Get-ScheduledTask -TaskName $tache).Actions | Format-List Execute, Arguments }
+    }
+    # Repose pendant une passe en cours : la tâche tourne, on la remet « d'avant » et une 2e passe la repose. Ce que
+    # Register-ScheduledTask -Force fait de l'instance en cours est seulement noté (Info), jamais compté sain.
+    Set-ScheduledTask -TaskName $tache -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable) -ErrorAction Stop | Out-Null
+    Start-ScheduledTask -TaskName $tache -ErrorAction Stop
+    Start-Sleep -Seconds 5
+    $enCours = (Get-ScheduledTask -TaskName $tache).State
+    $p = Start-Process -FilePath $exe -ArgumentList @('surveiller') -NoNewWindow -PassThru `
+        -RedirectStandardOutput (Join-Path $res 'surveiller-repose-2.out.txt') -RedirectStandardError (Join-Path $res 'surveiller-repose-2.err.txt')
+    if ($p.WaitForExit(600000)) {
+        $apres = ReglagesDiscrets $tache
+        if ($apres -eq $attendus) { Ok "Tâche reposée aussi pendant qu'elle tournait (état avant : $enCours)" } else { Bug "Tâche PAS reposée pendant qu'elle tournait ($apres ; état avant : $enCours)" }
+        Info "Après la repose, la tâche lancée est : $((Get-ScheduledTask -TaskName $tache).State) (Running = instance gardée ; Ready = coupée ou finie)"
+    } else {
+        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+        Sautee 'Repose pendant une passe en cours : la 2e passe attend encore après 10 min, PAS vérifiée'
+    }
+    Stop-ScheduledTask -TaskName $tache -ErrorAction SilentlyContinue
+} catch { Bug "Repose de la tâche d'avant : essai impossible ($($_.Exception.Message))" }
 Lancer 'surveillance-off' @('surveillance', 'off')
 if (Get-ScheduledTask -TaskName $tache -ErrorAction SilentlyContinue) { Bug 'Tâche planifiée ENCORE PRÉSENTE' } else { Ok 'Tâche planifiée retirée' }
 
