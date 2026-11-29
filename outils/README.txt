@@ -235,6 +235,11 @@ highlighted one, Esc clears it. In the main menu, it also finds each tool of the
          learned alerts and blocking, which open their own screen (vanguard settings). Real-time protection: the hourly monitoring and the active protection of
          blocking turned off at once, after your consent, for 1 h, 4 h or until turned back on; never Defender,
          the firewall or UAC, and a block already made stays in place (vanguard settings real-time no --for 1h).
+         Performance (quiet mode): in "Automatic" (the default), under a game or a heavy application (GameMode,
+         full screen, busy processor), the hourly pass and the maintenance wait for the load to end, 6 hours at
+         most per 24 hours, then run at low priority; the light checks, real-time file protection, the guard and
+         the firewall never wait. "Always quiet" is a lowering, accepted only at a real console and written to the
+         log (vanguard settings performance automatic|normal|always-quiet).
          Vanguard Agent (no AI): four missions that tune Vanguard itself, in the safe direction only, a switch
          each, everything can be undone; no check is removed (vanguard agent). Sharing with the author: a local
          record, readable as is, erased by "No"; nothing leaves in this version.
