@@ -643,6 +643,32 @@ mod windows {
         /// SW_RESTORE.
         const RESTAURER: i32 = 9;
 
+        /// Une poignée du noyau à nous, refermée par CloseHandle une seule fois, quand elle disparaît. Ce crate ne
+        /// dépend pas du crate `windows` (fenêtre légère) : propriétaire local, sans `windows::core::Owned`.
+        struct PoigneeTenue(Poignee);
+
+        impl Drop for PoigneeTenue {
+            fn drop(&mut self) {
+                // SAFETY: non nulle (vérifié à la création), à nous, refermée ici seulement, une fois.
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+
+        /// Une mémoire allouée par Windows pour nous (LocalAlloc), rendue par LocalFree une seule fois, quand elle
+        /// disparaît.
+        struct Locale(*mut c_void);
+
+        impl Drop for Locale {
+            fn drop(&mut self) {
+                // SAFETY: non nulle (vérifié à la création), à nous, rendue ici seulement, une fois.
+                unsafe {
+                    LocalFree(self.0);
+                }
+            }
+        }
+
         /// La session Windows du processus `pid`.
         pub(crate) fn session_de(pid: u32) -> Option<u32> {
             let mut session = u32::MAX;
@@ -657,38 +683,46 @@ mod windows {
             const UTILISATEUR: u32 = 1;
             let mut jeton: Poignee = std::ptr::null_mut();
             // SAFETY: GetCurrentProcess rend une pseudo-poignée ; OpenProcessToken écrit une poignée dans `jeton`, à
-            // nous, refermée plus bas une seule fois.
+            // nous, refermée plus bas une seule fois, par son propriétaire.
             if unsafe { OpenProcessToken(GetCurrentProcess(), REQUETE, &raw mut jeton) } == 0 || jeton.is_null() {
                 return None;
             }
+            let jeton = PoigneeTenue(jeton);
             // u64 : TOKEN_USER commence par un pointeur, aligné sur 8.
             let mut tampon = vec![0u64; 64];
             let mut rendue = 0u32;
             let taille = u32::try_from(tampon.len() * 8).ok()?;
             // SAFETY: GetTokenInformation écrit au plus `taille` octets dans `tampon`, à nous et vivant ; la poignée
-            // du jeton est ouverte, et refermée juste après, une seule fois.
+            // du jeton est ouverte, et refermée juste après, une seule fois, par son propriétaire.
             let lu = unsafe {
-                let lu = GetTokenInformation(jeton, UTILISATEUR, tampon.as_mut_ptr().cast(), taille, &raw mut rendue);
-                CloseHandle(jeton);
-                lu
+                GetTokenInformation(
+                    jeton.0,
+                    UTILISATEUR,
+                    tampon.as_mut_ptr().cast(),
+                    taille,
+                    &raw mut rendue,
+                )
             };
+            drop(jeton);
             if lu == 0 {
                 return None;
             }
             let mut texte: *mut u16 = std::ptr::null_mut();
             // SAFETY: TOKEN_USER commence par le pointeur du SID, dans le même tampon (vivant). ConvertSidToStringSidW
-            // alloue la chaîne (terminée par un zéro), lue au plus 256 caractères, rendue une fois par LocalFree.
+            // alloue la chaîne (terminée par un zéro), lue au plus 256 caractères, rendue une fois par son
+            // propriétaire.
             let sid = unsafe {
                 let pointeur = tampon.as_ptr().cast::<*mut c_void>().read();
                 if pointeur.is_null() || ConvertSidToStringSidW(pointeur, &raw mut texte) == 0 || texte.is_null() {
                     return None;
                 }
+                let tenu = Locale(texte.cast());
                 let mut fin = 0;
                 while fin < 256 && *texte.add(fin) != 0 {
                     fin += 1;
                 }
                 let sid = String::from_utf16_lossy(std::slice::from_raw_parts(texte, fin));
-                LocalFree(texte.cast());
+                drop(tenu);
                 sid
             };
             super::regle::sid_valide(&sid).then_some(sid)
@@ -712,7 +746,7 @@ mod windows {
                 let mut descripteur: *mut c_void = std::ptr::null_mut();
                 let texte = large(sddl);
                 // SAFETY: `texte` est terminé par un zéro et vit pendant l'appel ; le descripteur alloué est rendu
-                // plus bas par LocalFree, une seule fois.
+                // plus bas par son propriétaire, une seule fois.
                 let ok = unsafe {
                     ConvertStringSecurityDescriptorToSecurityDescriptorW(
                         texte.as_ptr(),
@@ -724,6 +758,7 @@ mod windows {
                 if !ok || descripteur.is_null() {
                     return None;
                 }
+                let tenu = Locale(descripteur);
                 let securite = Securite {
                     taille: u32::try_from(std::mem::size_of::<Securite>()).unwrap_or(0),
                     descripteur,
@@ -735,7 +770,7 @@ mod windows {
                 // après : CreateNamedPipeW en a fait sa copie.
                 let poignee = unsafe {
                     let p = CreateNamedPipeW(nom.as_ptr(), OUVERTURE, MODE, 1, 64, 64, 0, &raw const securite);
-                    LocalFree(descripteur);
+                    drop(tenu);
                     p
                 };
                 (!poignee.is_null() && poignee != INVALIDE).then_some(Tube(poignee))
