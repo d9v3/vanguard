@@ -6,6 +6,8 @@
 
 use std::ffi::c_void;
 
+use super::poignees::{Locale, Poignee};
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn CreateToolhelp32Snapshot(drapeaux: u32, processus: u32) -> *mut c_void;
@@ -22,15 +24,12 @@ unsafe extern "system" {
         utilisateur: *mut [u32; 2],
     ) -> i32;
     fn GetCurrentProcess() -> *mut c_void;
-    fn CloseHandle(objet: *mut c_void) -> i32;
     fn Thread32First(instantane: *mut c_void, entree: *mut EntreeFil) -> i32;
     fn Thread32Next(instantane: *mut c_void, entree: *mut EntreeFil) -> i32;
     fn OpenThread(acces: u32, heriter: i32, fil: u32) -> *mut c_void;
     fn SuspendThread(fil: *mut c_void) -> u32;
     fn ResumeThread(fil: *mut c_void) -> u32;
     fn GetProcessIdOfThread(fil: *mut c_void) -> u32;
-    /// Partagé avec `comptes` : une seule déclaration de chaque import.
-    pub(super) fn LocalFree(memoire: *mut c_void) -> *mut c_void;
 }
 
 // Suspendre et reprendre tous les fils d'un processus d'un seul appel : non documentées, mais stables depuis Windows XP
@@ -107,26 +106,24 @@ pub(crate) fn nom_du_fichier(pid: u32, fichier: &[u16]) -> String {
 pub(crate) fn liste() -> Vec<Processus> {
     const INSTANTANE_PROCESSUS: u32 = 2;
     let mut liste = Vec::new();
-    // SAFETY: CreateToolhelp32Snapshot rend un instantané (ou INVALID_HANDLE_VALUE, -1, vérifié), refermé une seule
-    // fois plus bas. `entree` est une PROCESSENTRY32W dont le champ de taille est rempli, comme Windows l'exige ; il la
+    // SAFETY: CreateToolhelp32Snapshot rend un instantané (ou INVALID_HANDLE_VALUE, -1, refusé par `Poignee::de`),
+    // refermé une seule fois par son propriétaire. `entree` est une PROCESSENTRY32W dont le champ de taille est rempli, comme Windows l'exige ; il la
     // remplit à chaque appel, sans rien garder.
     unsafe {
-        let instantane = CreateToolhelp32Snapshot(INSTANTANE_PROCESSUS, 0);
-        if instantane as isize == -1 {
+        let Some(instantane) = Poignee::de(CreateToolhelp32Snapshot(INSTANTANE_PROCESSUS, 0)) else {
             return liste;
-        }
+        };
         let mut entree: Entree = std::mem::zeroed();
         entree.taille = u32::try_from(std::mem::size_of::<Entree>()).unwrap_or(0);
-        let mut suivant = Process32FirstW(instantane, &raw mut entree) != 0;
+        let mut suivant = Process32FirstW(instantane.brute(), &raw mut entree) != 0;
         while suivant {
             liste.push(Processus {
                 pid: entree.processus,
                 parent: entree.parent,
                 nom: nom_du_fichier(entree.processus, &entree.fichier),
             });
-            suivant = Process32NextW(instantane, &raw mut entree) != 0;
+            suivant = Process32NextW(instantane.brute(), &raw mut entree) != 0;
         }
-        CloseHandle(instantane);
     }
     liste
 }
@@ -146,7 +143,7 @@ pub(crate) fn creation(processus: u32) -> Option<u64> {
 /// Un processus tenu par une poignée de lecture limitée (PROCESS_QUERY_LIMITED_INFORMATION) : tant qu'elle vit,
 /// Windows ne redonne pas son numéro à un autre processus, et ce qui est lu par elle (programme, compte) est celui de
 /// ce processus-là, même s'il a fini entre-temps. Le processus élevé tient ainsi le Vanguard qui l'a lancé.
-pub(crate) struct Tenu(*mut c_void);
+pub(crate) struct Tenu(Poignee);
 
 impl Tenu {
     /// Ouvre le processus `pid` ; l'erreur de Windows s'il refuse (processus fini, protégé).
@@ -161,12 +158,12 @@ impl Tenu {
     #[allow(unsafe_code)]
     fn ouvrir_avec(pid: u32, acces: u32) -> std::io::Result<Tenu> {
         // SAFETY: OpenProcess ne lit rien de notre mémoire ; une poignée nulle (refus) n'est jamais gardée, une autre
-        // l'est par `Tenu`, qui la referme une seule fois (Drop).
+        // l'est par son propriétaire, qui la referme une seule fois (Drop).
         let poignee = unsafe { OpenProcess(acces, 0, pid) };
-        if poignee.is_null() {
-            Err(std::io::Error::last_os_error())
-        } else {
-            Ok(Tenu(poignee))
+        // SAFETY: une poignée d'OpenProcess, à nous seuls.
+        match unsafe { Poignee::de(poignee) } {
+            None => Err(std::io::Error::last_os_error()),
+            Some(p) => Ok(Tenu(p)),
         }
     }
 
@@ -179,7 +176,7 @@ impl Tenu {
         // faible d'abord) dans chacun des quatre tableaux, à nous et vivants pendant l'appel.
         let lu = unsafe {
             GetProcessTimes(
-                self.0,
+                self.0.brute(),
                 &raw mut creation,
                 &raw mut fin,
                 &raw mut noyau,
@@ -197,7 +194,7 @@ impl Tenu {
         let mut taille = u32::try_from(tampon.len()).ok()?;
         // SAFETY: la poignée est ouverte tant que `self` vit. QueryFullProcessImageNameW écrit au plus `taille`
         // caractères dans `tampon`, puis le nombre écrit dans `taille`.
-        let lu = unsafe { QueryFullProcessImageNameW(self.0, 0, tampon.as_mut_ptr(), &raw mut taille) } != 0;
+        let lu = unsafe { QueryFullProcessImageNameW(self.0.brute(), 0, tampon.as_mut_ptr(), &raw mut taille) } != 0;
         // Les `taille` caractères écrits, jamais au-delà du tampon.
         lu.then(|| String::from_utf16_lossy(tampon.get(..usize::try_from(taille).unwrap_or(0)).unwrap_or(&tampon)))
     }
@@ -244,30 +241,17 @@ pub(crate) fn niveau_du_sid(sid: &str) -> Option<u32> {
         .and_then(|n| n.parse().ok())
 }
 
-impl Drop for Tenu {
-    // FFI : CloseHandle de la poignée tenue.
-    #[allow(unsafe_code)]
-    fn drop(&mut self) {
-        // SAFETY: la poignée vient d'OpenProcess (non nulle, vérifié par `ouvrir`) et n'est refermée qu'ici, une fois.
-        unsafe {
-            CloseHandle(self.0);
-        }
-    }
-}
-
 /// Arrête un processus tout de suite (comme taskkill /f). Réservé à ce que la personne a accepté, ou aux commandes
 /// que Vanguard a lui-même lancées. `false` : refusé ou déjà fini.
 pub(crate) fn terminer(processus: u32) -> bool {
     const ARRET: u32 = 0x0001;
-    // SAFETY: la poignée vient d'OpenProcess (nulle : refus, vérifié) et n'est refermée qu'une fois.
+    // SAFETY: la poignée vient d'OpenProcess (nulle : refus, vérifié) et n'est refermée qu'une fois, par son
+    // propriétaire.
     unsafe {
-        let poignee = OpenProcess(ARRET, 0, processus);
-        if poignee.is_null() {
+        let Some(poignee) = Poignee::de(OpenProcess(ARRET, 0, processus)) else {
             return false;
-        }
-        let arrete = TerminateProcess(poignee, 1) != 0;
-        CloseHandle(poignee);
-        arrete
+        };
+        TerminateProcess(poignee.brute(), 1) != 0
     }
 }
 
@@ -288,19 +272,16 @@ pub(crate) fn terminer_si(processus: u32, attendu: &str) -> bool {
     const ARRET_ET_LECTURE: u32 = 0x0001 | 0x1000;
     let mut tampon = vec![0u16; 32_768];
     let mut taille = u32::try_from(tampon.len()).unwrap_or(0);
-    // SAFETY: la poignée vient d'OpenProcess (nulle : refus, vérifié) et n'est refermée qu'une fois.
-    // QueryFullProcessImageNameW écrit au plus `taille` caractères dans `tampon`, puis le nombre écrit dans `taille`.
+    // SAFETY: la poignée vient d'OpenProcess (nulle : refus, vérifié) et n'est refermée qu'une fois, par son
+    // propriétaire. QueryFullProcessImageNameW écrit au plus `taille` caractères dans `tampon`, puis le nombre écrit dans `taille`.
     unsafe {
-        let poignee = OpenProcess(ARRET_ET_LECTURE, 0, processus);
-        if poignee.is_null() {
+        let Some(poignee) = Poignee::de(OpenProcess(ARRET_ET_LECTURE, 0, processus)) else {
             return false;
-        }
-        let lu = QueryFullProcessImageNameW(poignee, 0, tampon.as_mut_ptr(), &raw mut taille) != 0;
+        };
+        let lu = QueryFullProcessImageNameW(poignee.brute(), 0, tampon.as_mut_ptr(), &raw mut taille) != 0;
         // Les `taille` caractères écrits, jamais au-delà du tampon.
         let chemin = String::from_utf16_lossy(tampon.get(..usize::try_from(taille).unwrap_or(0)).unwrap_or(&tampon));
-        let arrete = lu && chemin.eq_ignore_ascii_case(attendu) && TerminateProcess(poignee, 1) != 0;
-        CloseHandle(poignee);
-        arrete
+        lu && chemin.eq_ignore_ascii_case(attendu) && TerminateProcess(poignee.brute(), 1) != 0
     }
 }
 
@@ -331,23 +312,21 @@ fn suspensible(processus: u32, attendu: &str, creation: Option<u64>) -> Option<T
 fn fils(processus: u32) -> Vec<u32> {
     const INSTANTANE_FILS: u32 = 4;
     let mut liste = Vec::new();
-    // SAFETY: CreateToolhelp32Snapshot rend un instantané (ou INVALID_HANDLE_VALUE, -1, vérifié), refermé une seule
-    // fois plus bas. `entree` est une THREADENTRY32 dont le champ de taille est rempli, comme Windows l'exige.
+    // SAFETY: CreateToolhelp32Snapshot rend un instantané (ou INVALID_HANDLE_VALUE, -1, refusé par `Poignee::de`),
+    // refermé une seule fois par son propriétaire. `entree` est une THREADENTRY32 dont le champ de taille est rempli, comme Windows l'exige.
     unsafe {
-        let instantane = CreateToolhelp32Snapshot(INSTANTANE_FILS, 0);
-        if instantane as isize == -1 {
+        let Some(instantane) = Poignee::de(CreateToolhelp32Snapshot(INSTANTANE_FILS, 0)) else {
             return liste;
-        }
+        };
         let mut entree: EntreeFil = std::mem::zeroed();
         entree.taille = u32::try_from(std::mem::size_of::<EntreeFil>()).unwrap_or(0);
-        let mut suivant = Thread32First(instantane, &raw mut entree) != 0;
+        let mut suivant = Thread32First(instantane.brute(), &raw mut entree) != 0;
         while suivant {
             if entree.processus == processus {
                 liste.push(entree.fil);
             }
-            suivant = Thread32Next(instantane, &raw mut entree) != 0;
+            suivant = Thread32Next(instantane.brute(), &raw mut entree) != 0;
         }
-        CloseHandle(instantane);
     }
     liste
 }
@@ -355,28 +334,23 @@ fn fils(processus: u32) -> Vec<u32> {
 /// Le compte de suspension du fil `fil` du processus `processus` (0 : il tourne), lu en le suspendant puis en le
 /// reprenant aussitôt (Windows ne le donne pas autrement) ; s'il tournait et que `suspendre` est vrai, il reste
 /// suspendu. `None` : fil fini, d'un autre processus (numéro repris), ou refusé.
-// FFI : OpenThread, GetProcessIdOfThread, SuspendThread, ResumeThread et CloseHandle.
+// FFI : OpenThread, GetProcessIdOfThread, SuspendThread et ResumeThread.
 #[allow(unsafe_code)]
 fn compte_du_fil(processus: u32, fil: u32, suspendre: bool) -> Option<u32> {
     // SAFETY: OpenThread ne lit rien de notre mémoire ; une poignée nulle (refus) n'est pas utilisée, une autre est
-    // refermée une seule fois avant de rendre. Les appels sur la poignée n'écrivent rien chez nous.
+    // refermée une seule fois par son propriétaire avant de rendre. Les appels sur la poignée n'écrivent rien chez nous.
     unsafe {
-        let poignee = OpenThread(FIL_SUSPENSION, 0, fil);
-        if poignee.is_null() {
-            return None;
-        }
-        let compte = if GetProcessIdOfThread(poignee) == processus {
-            let avant = SuspendThread(poignee);
+        let poignee = Poignee::de(OpenThread(FIL_SUSPENSION, 0, fil))?;
+        if GetProcessIdOfThread(poignee.brute()) == processus {
+            let avant = SuspendThread(poignee.brute());
             if avant != ECHEC_FIL && !crate::protection::blocage::suspension::comptes::reste_suspendu(avant, suspendre)
             {
-                ResumeThread(poignee);
+                ResumeThread(poignee.brute());
             }
             (avant != ECHEC_FIL).then_some(avant)
         } else {
             None
-        };
-        CloseHandle(poignee);
-        compte
+        }
     }
 }
 
@@ -408,7 +382,7 @@ pub(crate) fn suspendre_si(processus: u32, attendu: &str, creation: Option<u64>)
     // Sans heure de création, le bilan ne saurait pas reconnaître ce processus : rien n'est suspendu.
     let lue = tenu.creation()?;
     // SAFETY: la poignée est ouverte, avec le droit de suspendre, tant que `tenu` vit ; l'appel ne lit rien chez nous.
-    if unsafe { NtSuspendProcess(tenu.0) } < 0 {
+    if unsafe { NtSuspendProcess(tenu.0.brute()) } < 0 {
         return None;
     }
     rattraper(processus).then_some(lue)
@@ -444,7 +418,7 @@ pub(crate) fn reprendre_si(processus: u32, attendu: &str, creation: Option<u64>)
         return false;
     };
     // SAFETY: la poignée est ouverte, avec le droit de reprendre, tant que `tenu` vit ; l'appel ne lit rien chez nous.
-    unsafe { NtResumeProcess(tenu.0) >= 0 }
+    unsafe { NtResumeProcess(tenu.0.brute()) >= 0 }
 }
 
 /// Ce qu'on lit du processus `processus` noté avec `attendu` et `creation` (voir `suspension::Lu`). La poignée tenue
@@ -511,30 +485,18 @@ pub(crate) fn etat_si(
 /// Ce compte a-t-il le droit de suspendre ce processus ? La poignée de suspension est demandée puis refermée aussitôt.
 pub(crate) fn peut_suspendre(processus: u32) -> bool {
     const SUSPENSION: u32 = 0x0800;
-    // SAFETY: la poignée vient d'OpenProcess (nulle : refus, vérifié) et n'est refermée qu'une fois.
-    unsafe {
-        let poignee = OpenProcess(SUSPENSION, 0, processus);
-        if poignee.is_null() {
-            return false;
-        }
-        CloseHandle(poignee);
-        true
-    }
+    // SAFETY: la poignée vient d'OpenProcess (nulle : refus, vérifié) et n'est refermée qu'une fois, par son
+    // propriétaire, aussitôt.
+    unsafe { Poignee::de(OpenProcess(SUSPENSION, 0, processus)) }.is_some()
 }
 
 /// Ce compte a-t-il le droit d'arrêter ce processus ? La poignée d'arrêt est demandée puis refermée aussitôt, sans
 /// rien arrêter : le blocage le sait avant de commencer, pour ne rien faire à moitié.
 pub(crate) fn peut_terminer(processus: u32) -> bool {
     const ARRET: u32 = 0x0001;
-    // SAFETY: la poignée vient d'OpenProcess (nulle : refus, vérifié) et n'est refermée qu'une fois.
-    unsafe {
-        let poignee = OpenProcess(ARRET, 0, processus);
-        if poignee.is_null() {
-            return false;
-        }
-        CloseHandle(poignee);
-        true
-    }
+    // SAFETY: la poignée vient d'OpenProcess (nulle : refus, vérifié) et n'est refermée qu'une fois, par son
+    // propriétaire, aussitôt.
+    unsafe { Poignee::de(OpenProcess(ARRET, 0, processus)) }.is_some()
 }
 
 /// Une information du jeton de ce processus (GetTokenInformation), dans un tampon aligné ; `None` si Windows refuse.
@@ -550,23 +512,34 @@ fn jeton_de(processus: Option<&Tenu>, classe: u32) -> std::io::Result<Vec<u64>> 
     const LECTURE: u32 = 0x0008;
     let mut poignee = std::ptr::null_mut();
     // SAFETY: GetCurrentProcess rend une pseudo-poignée, sans rien à fermer ; celle d'un `Tenu` reste ouverte tant
-    // qu'il vit (emprunté ici). Le jeton ouvert (vérifié) est fermé une seule fois. Le premier appel donne la taille ;
+    // qu'il vit (emprunté ici). Le jeton ouvert (vérifié) est fermé une seule fois, par son propriétaire, après la
+    // lecture de l'erreur. Le premier appel donne la taille ;
     // le second écrit au plus `place` octets (la taille annoncée) dans `tampon`, qui en a au moins autant, aligné sur
     // 8 octets pour les structures qu'il contient.
     unsafe {
         let processus = match processus {
             None => GetCurrentProcess(),
-            Some(t) => t.0,
+            Some(t) => t.0.brute(),
         };
         if OpenProcessToken(processus, LECTURE, &raw mut poignee) == 0 {
             return Err(std::io::Error::last_os_error());
         }
+        let Some(jeton) = Poignee::de(poignee) else {
+            return Err(std::io::Error::last_os_error());
+        };
         let mut taille = 0u32;
-        GetTokenInformation(poignee, classe, std::ptr::null_mut(), 0, &raw mut taille);
+        GetTokenInformation(jeton.brute(), classe, std::ptr::null_mut(), 0, &raw mut taille);
         let (mut tampon, place) = tampon_du_jeton(taille);
-        let lu = GetTokenInformation(poignee, classe, tampon.as_mut_ptr().cast(), place, &raw mut taille) != 0;
+        let lu = GetTokenInformation(
+            jeton.brute(),
+            classe,
+            tampon.as_mut_ptr().cast(),
+            place,
+            &raw mut taille,
+        ) != 0;
+        // L'erreur est lue avant la fermeture du jeton, qui pourrait la changer.
         let refus = std::io::Error::last_os_error();
-        CloseHandle(poignee);
+        drop(jeton);
         if lu { Ok(tampon) } else { Err(refus) }
     }
 }
@@ -609,18 +582,19 @@ fn sid_du_jeton(tampon: &[u64]) -> Option<String> {
     let mut texte: *mut u16 = std::ptr::null_mut();
     // SAFETY: TOKEN_USER commence par un SID_AND_ATTRIBUTES, dont le premier champ est le pointeur vers le SID, dans le
     // même tampon (vivant pendant l'appel). ConvertSidToStringSidW alloue la chaîne (terminée par un zéro), lue puis
-    // rendue une seule fois par LocalFree.
+    // rendue une seule fois par LocalFree (son propriétaire).
     let sid = unsafe {
         let pointeur = tampon.as_ptr().cast::<*mut c_void>().read();
-        if pointeur.is_null() || ConvertSidToStringSidW(pointeur, &raw mut texte) == 0 || texte.is_null() {
+        if pointeur.is_null() || ConvertSidToStringSidW(pointeur, &raw mut texte) == 0 {
             return None;
         }
+        let memoire = Locale::de(texte.cast())?;
         let mut fin = 0;
         while fin < 256 && *texte.add(fin) != 0 {
             fin += 1;
         }
         let sid = String::from_utf16_lossy(std::slice::from_raw_parts(texte, fin));
-        LocalFree(texte.cast());
+        drop(memoire);
         sid
     };
     sid_valide(&sid).then_some(sid)
@@ -629,34 +603,37 @@ fn sid_du_jeton(tampon: &[u64]) -> Option<String> {
 /// Le compte d'un processus (« DOMAINE\\nom »), lu dans son jeton, comme Get-Process -IncludeUserName ; vide si son
 /// jeton ne s'ouvre pas (processus d'un autre compte sans droits administrateur, processus protégé).
 pub(crate) fn compte_de(pid: u32) -> String {
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Security::{
         GetTokenInformation, LookupAccountSidW, SID_NAME_USE, TOKEN_QUERY, TOKEN_USER, TokenUser,
     };
     use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
-    // SAFETY: chaque poignée ouverte est fermée une fois ; le tampon du jeton est aligné (u64) et sa taille rendue
+    // SAFETY: chaque poignée ouverte est fermée une fois, par son propriétaire ; le tampon du jeton est aligné (u64) et sa taille rendue
     // par Windows est vérifiée AVANT d'y lire le TOKEN_USER ; les tampons des noms ont la taille annoncée à Windows.
     unsafe {
-        let Ok(processus) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+        let Some(processus) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+            .ok()
+            .and_then(|p| Poignee::de(p.0))
+        else {
             return String::new();
         };
-        let mut jeton = HANDLE::default();
-        let ouvert = OpenProcessToken(processus, TOKEN_QUERY, &raw mut jeton).is_ok();
-        let _ = CloseHandle(processus);
-        if !ouvert {
+        let mut brut = HANDLE::default();
+        let ouvert = OpenProcessToken(processus.handle(), TOKEN_QUERY, &raw mut brut).is_ok();
+        drop(processus);
+        let Some(jeton) = ouvert.then(|| Poignee::de(brut.0)).flatten() else {
             return String::new();
-        }
+        };
         let mut tampon = [0u64; 64];
         let mut taille = 0u32;
         let lu = GetTokenInformation(
-            jeton,
+            jeton.handle(),
             TokenUser,
             Some(tampon.as_mut_ptr().cast()),
             u32::try_from(size_of_val(&tampon)).unwrap_or(0),
             &raw mut taille,
         )
         .is_ok();
-        let _ = CloseHandle(jeton);
+        drop(jeton);
         if !lu || (taille as usize) < size_of::<TOKEN_USER>() {
             return String::new();
         }

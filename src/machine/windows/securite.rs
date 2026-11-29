@@ -7,6 +7,8 @@
 use std::ffi::c_void;
 use std::path::Path;
 
+use super::poignees::Locale;
+
 #[link(name = "advapi32")]
 unsafe extern "system" {
     fn IsValidSecurityDescriptor(descripteur: *const c_void) -> i32;
@@ -60,11 +62,6 @@ unsafe extern "system" {
         liste: *mut *mut c_void,
         par_defaut: *mut i32,
     ) -> i32;
-}
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn LocalFree(memoire: *mut c_void) -> *mut c_void;
 }
 
 /// SECURITY_ATTRIBUTES.
@@ -142,7 +139,7 @@ fn lire_fichier(chemin: &Path, quoi: u32) -> Option<Vec<u8>> {
     let mut descripteur = std::ptr::null_mut();
     let mut liste = std::ptr::null_mut();
     // SAFETY: le nom est terminé par un zéro et vit pendant l'appel ; le descripteur alloué par Windows (code non nul :
-    // rien n'est alloué) est copié puis rendu une seule fois par LocalFree.
+    // rien n'est alloué) est copié puis rendu une seule fois par LocalFree (son propriétaire, `Locale`).
     unsafe {
         let mut proprietaire = std::ptr::null_mut();
         if GetNamedSecurityInfoW(
@@ -158,8 +155,9 @@ fn lire_fichier(chemin: &Path, quoi: u32) -> Option<Vec<u8>> {
         {
             return None;
         }
+        let memoire = Locale::de(descripteur);
         let copie = copier(descripteur);
-        LocalFree(descripteur);
+        drop(memoire);
         copie
     }
 }
@@ -350,17 +348,18 @@ pub(crate) unsafe fn en_sddl(descripteur: *const c_void) -> Option<String> {
 unsafe fn en_texte(descripteur: *const c_void, quoi: u32) -> Option<String> {
     let mut texte: *mut u16 = std::ptr::null_mut();
     let mut taille = 0u32;
-    // SAFETY: Windows alloue le texte (terminé par un zéro, `taille` caractères), lu puis rendu une seule fois.
+    // SAFETY: Windows alloue le texte (terminé par un zéro, `taille` caractères), lu puis rendu une seule fois par
+    // son propriétaire.
     unsafe {
         if ConvertSecurityDescriptorToStringSecurityDescriptorW(descripteur, 1, quoi, &raw mut texte, &raw mut taille)
             == 0
-            || texte.is_null()
         {
             return None;
         }
+        let memoire = Locale::de(texte.cast())?;
         let n = usize::try_from(taille).unwrap_or(0).min(64 * 1024);
         let t = String::from_utf16_lossy(std::slice::from_raw_parts(texte, n));
-        LocalFree(texte.cast());
+        drop(memoire);
         Some(t.trim_end_matches('\0').to_string())
     }
 }
@@ -377,7 +376,7 @@ pub(crate) fn droits_poignee(f: &std::fs::File) -> Option<(Vec<u8>, String)> {
     let mut descripteur = std::ptr::null_mut();
     let mut liste = std::ptr::null_mut();
     // SAFETY: la poignée vient d'un fichier ouvert qui vit pendant l'appel ; le descripteur alloué par Windows (code non
-    // nul : rien n'est alloué) est copié et mis en texte, puis rendu une seule fois par LocalFree.
+    // nul : rien n'est alloué) est copié et mis en texte, puis rendu une seule fois par LocalFree (son propriétaire, `Locale`).
     unsafe {
         if GetSecurityInfo(
             f.as_raw_handle(),
@@ -389,17 +388,17 @@ pub(crate) fn droits_poignee(f: &std::fs::File) -> Option<(Vec<u8>, String)> {
             std::ptr::null_mut(),
             &raw mut descripteur,
         ) != 0
-            || descripteur.is_null()
         {
             return None;
         }
-        let octets = copier(descripteur);
+        let memoire = Locale::de(descripteur)?;
+        let octets = copier(memoire.brute());
         let texte = if octets.is_some() {
-            en_texte(descripteur, LISTE_DES_DROITS)
+            en_texte(memoire.brute(), LISTE_DES_DROITS)
         } else {
             None
         };
-        LocalFree(descripteur);
+        drop(memoire);
         Some((octets?, texte?))
     }
 }
@@ -413,7 +412,7 @@ pub(crate) fn sddl_canonique(sddl: &str) -> Option<String> {
     let large: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
     let mut descripteur = std::ptr::null_mut();
     // SAFETY: le texte est terminé par un zéro et vit pendant l'appel ; le descripteur alloué par Windows (code nul :
-    // rien n'est alloué) est mis en texte puis rendu une seule fois par LocalFree.
+    // rien n'est alloué) est mis en texte puis rendu une seule fois par LocalFree (son propriétaire, `Locale`).
     unsafe {
         if ConvertStringSecurityDescriptorToSecurityDescriptorW(
             large.as_ptr(),
@@ -421,12 +420,12 @@ pub(crate) fn sddl_canonique(sddl: &str) -> Option<String> {
             &raw mut descripteur,
             std::ptr::null_mut(),
         ) == 0
-            || descripteur.is_null()
         {
             return None;
         }
-        let texte = en_texte(descripteur, LISTE_DES_DROITS);
-        LocalFree(descripteur);
+        let memoire = Locale::de(descripteur)?;
+        let texte = en_texte(memoire.brute(), LISTE_DES_DROITS);
+        drop(memoire);
         texte.filter(|t| t.starts_with("D:"))
     }
 }
@@ -442,7 +441,7 @@ pub(crate) fn poser_droits(f: &std::fs::File, sddl: &str, protegee: bool) -> Res
     let large: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
     let mut descripteur = std::ptr::null_mut();
     // SAFETY: le texte est terminé par un zéro et vit pendant l'appel ; la liste désignée vit dans le descripteur alloué
-    // par Windows, rendu une seule fois par LocalFree après SetSecurityInfo ; la poignée vient d'un fichier ouvert qui
+    // par Windows, rendu une seule fois par LocalFree (son propriétaire, `Locale`) après SetSecurityInfo ; la poignée vient d'un fichier ouvert qui
     // vit pendant l'appel.
     unsafe {
         if ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -451,16 +450,18 @@ pub(crate) fn poser_droits(f: &std::fs::File, sddl: &str, protegee: bool) -> Res
             &raw mut descripteur,
             std::ptr::null_mut(),
         ) == 0
-            || descripteur.is_null()
         {
             return Err(Echec::ecriture("droits/poser", &std::io::Error::last_os_error()));
         }
+        let Some(memoire) = Locale::de(descripteur) else {
+            return Err(Echec::ecriture("droits/poser", &std::io::Error::last_os_error()));
+        };
         let (mut presente, mut par_defaut) = (0i32, 0i32);
         let mut liste = std::ptr::null_mut();
-        if GetSecurityDescriptorDacl(descripteur, &raw mut presente, &raw mut liste, &raw mut par_defaut) == 0
+        if GetSecurityDescriptorDacl(memoire.brute(), &raw mut presente, &raw mut liste, &raw mut par_defaut) == 0
             || presente == 0
         {
-            LocalFree(descripteur);
+            drop(memoire);
             return Err(Echec::refuse("droits/poser", "SDDL"));
         }
         let code = SetSecurityInfo(
@@ -472,7 +473,7 @@ pub(crate) fn poser_droits(f: &std::fs::File, sddl: &str, protegee: bool) -> Res
             liste,
             std::ptr::null(),
         );
-        LocalFree(descripteur);
+        drop(memoire);
         if code == 0 {
             Ok(())
         } else {

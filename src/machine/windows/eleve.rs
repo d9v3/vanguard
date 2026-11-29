@@ -1561,11 +1561,11 @@ impl Serveur {
         let sid = super::processus::sid()?;
         let sddl = large(&format!("D:P(A;;GA;;;{sid})(A;;GA;;;SY)(A;;GA;;;BA)"));
         let nom = large(&nom_du_tube(canal));
-        // Avant l'allocation du descripteur : un `?` plus bas le laisserait à Windows.
+        // Avant l'allocation du descripteur (son propriétaire le rendrait quand même).
         let taille = u32::try_from(std::mem::size_of::<Securite>()).ok()?;
         let mut descripteur: *mut c_void = std::ptr::null_mut();
         // SAFETY: le descripteur alloué par Windows (vérifié non nul) vit pendant CreateNamedPipeW, puis est rendu
-        // une seule fois par LocalFree. La poignée du tube (vérifiée) est fermée une seule fois, par OwnedHandle.
+        // une seule fois par LocalFree (son propriétaire, `Locale`). La poignée du tube (vérifiée) est fermée une seule fois, par OwnedHandle.
         unsafe {
             if ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 sddl.as_ptr(),
@@ -1573,10 +1573,10 @@ impl Serveur {
                 &raw mut descripteur,
                 std::ptr::null_mut(),
             ) == 0
-                || descripteur.is_null()
             {
                 return None;
             }
+            let memoire = super::poignees::Locale::de(descripteur)?;
             let securite = Securite {
                 taille,
                 descripteur,
@@ -1592,7 +1592,7 @@ impl Serveur {
                 0,
                 &raw const securite,
             );
-            super::processus::LocalFree(descripteur);
+            drop(memoire);
             if tube.is_null() || tube == POIGNEE_INVALIDE {
                 return None;
             }

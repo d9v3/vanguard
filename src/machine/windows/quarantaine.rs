@@ -35,7 +35,8 @@ fn creer(chemin: &Path) -> std::io::Result<()> {
     let taille = u32::try_from(std::mem::size_of::<Securite>()).map_err(std::io::Error::other)?;
     let mut descripteur: *mut c_void = std::ptr::null_mut();
     // SAFETY: le texte SDDL et le nom sont terminés par un zéro et vivent pendant les appels ; le descripteur alloué
-    // par Windows (vérifié non nul) vit pendant CreateDirectoryW, puis est rendu une seule fois par LocalFree.
+    // par Windows (vérifié non nul) vit pendant CreateDirectoryW, puis est rendu une seule fois par LocalFree (son
+    // propriétaire, `Locale`).
     unsafe {
         if ConvertStringSecurityDescriptorToSecurityDescriptorW(
             sddl.as_ptr(),
@@ -43,18 +44,21 @@ fn creer(chemin: &Path) -> std::io::Result<()> {
             &raw mut descripteur,
             std::ptr::null_mut(),
         ) == 0
-            || descripteur.is_null()
         {
             return Err(std::io::Error::last_os_error());
         }
+        let Some(memoire) = super::poignees::Locale::de(descripteur) else {
+            return Err(std::io::Error::last_os_error());
+        };
         let attributs = Securite {
             taille,
             descripteur,
             heritable: 0,
         };
         let cree = CreateDirectoryW(nom.as_ptr(), &raw const attributs) != 0;
+        // L'erreur est lue avant de rendre le descripteur, qui pourrait la changer.
         let erreur = std::io::Error::last_os_error();
-        super::processus::LocalFree(descripteur);
+        drop(memoire);
         if cree || erreur.raw_os_error() == Some(DEJA_LA) {
             Ok(())
         } else {

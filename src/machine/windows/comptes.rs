@@ -222,9 +222,10 @@ unsafe extern "system" {
     ) -> u32;
 }
 
-// ConvertSidToStringSidW et LocalFree sont déclarés une seule fois, dans `processus` : deux déclarations du même
-// import, un futur changement de signature n'en corrigerait qu'une.
-use super::processus::{ConvertSidToStringSidW, LocalFree};
+// ConvertSidToStringSidW est déclaré une seule fois, dans `processus` : deux déclarations du même import, un futur
+// changement de signature n'en corrigerait qu'une. La mémoire qu'il alloue est rendue par son propriétaire (`Locale`).
+use super::poignees::Locale;
+use super::processus::ConvertSidToStringSidW;
 
 #[link(name = "advapi32")]
 unsafe extern "system" {
@@ -302,13 +303,15 @@ pub(super) fn large(texte: &str) -> Vec<u16> {
 /// `sid` est nul ou pointe vers un SID valide.
 pub(super) unsafe fn sid_texte(sid: *mut std::ffi::c_void) -> Option<String> {
     let mut texte: *mut u16 = std::ptr::null_mut();
-    // SAFETY: ConvertSidToStringSidW alloue une chaîne terminée par un zéro, lue puis rendue une seule fois.
+    // SAFETY: ConvertSidToStringSidW alloue une chaîne terminée par un zéro, lue puis rendue une seule fois par son
+    // propriétaire.
     unsafe {
-        if sid.is_null() || ConvertSidToStringSidW(sid, &raw mut texte) == 0 || texte.is_null() {
+        if sid.is_null() || ConvertSidToStringSidW(sid, &raw mut texte) == 0 {
             return None;
         }
+        let memoire = Locale::de(texte.cast())?;
         let t = texte_large(texte, 256);
-        LocalFree(texte.cast());
+        drop(memoire);
         Some(t)
     }
 }
@@ -410,12 +413,13 @@ fn nom_du_groupe_des_administrateurs() -> Option<String> {
     let mut sid: *mut std::ffi::c_void = std::ptr::null_mut();
     let (mut nom, mut domaine) = (vec![0u16; 256], vec![0u16; 256]);
     let (mut taille_nom, mut taille_domaine, mut genre) = (256u32, 256u32, 0u32);
-    // SAFETY: ConvertStringSidToSidW alloue le SID (rendu par LocalFree) ; LookupAccountSidW écrit au plus les tailles
+    // SAFETY: ConvertStringSidToSidW alloue le SID (rendu par LocalFree, son propriétaire) ; LookupAccountSidW écrit au plus les tailles
     // données dans les deux tampons, qui les ont.
     unsafe {
-        if ConvertStringSidToSidW(large("S-1-5-32-544").as_ptr(), &raw mut sid) == 0 || sid.is_null() {
+        if ConvertStringSidToSidW(large("S-1-5-32-544").as_ptr(), &raw mut sid) == 0 {
             return None;
         }
+        let memoire = Locale::de(sid)?;
         let trouve = LookupAccountSidW(
             std::ptr::null(),
             sid,
@@ -425,7 +429,7 @@ fn nom_du_groupe_des_administrateurs() -> Option<String> {
             &raw mut taille_domaine,
             &raw mut genre,
         ) != 0;
-        LocalFree(sid);
+        drop(memoire);
         trouve.then(|| texte_large(nom.as_ptr(), 256))
     }
 }
