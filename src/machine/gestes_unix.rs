@@ -721,37 +721,28 @@ pub(crate) mod modprobe {
                     return;
                 }
             };
-            let mut logique = String::new();
-            let mut continuee = false;
-            for physique in texte.lines() {
-                if let Some(debut) = physique.strip_suffix('\\') {
-                    logique.push_str(debut);
-                    logique.push(' ');
-                    continuee = true;
-                    continue;
-                }
-                logique.push_str(physique);
-                self.ligne(&logique, continuee, doute);
-                logique.clear();
-                continuee = false;
+            // kmod retire chaque « \ », même au milieu d'un mot, et ne coupe que sur l'espace et la tabulation : un
+            // « \ », un retour chariot, une autre espace ou un caractère de contrôle ferait lire à Vanguard une autre
+            // ligne que celle que kmod suit. Rien de la configuration ne se tranche alors, pour aucun module.
+            if texte
+                .chars()
+                .any(|c| c == '\\' || (c != '\n' && c != '\t' && (c.is_control() || (c.is_whitespace() && c != ' '))))
+            {
+                self.douteux_partout = true;
+                return;
             }
-            if !logique.is_empty() {
-                self.ligne(&logique, continuee, doute);
+            for ligne in texte.lines() {
+                self.ligne(ligne, doute);
             }
         }
 
-        fn ligne(&mut self, ligne: &str, continuee: bool, doute: bool) {
+        /// Une ligne sans « \ » ni autre espace que l'espace et la tabulation (vu par `ajouter`) : `split_whitespace`
+        /// y coupe comme kmod.
+        fn ligne(&mut self, ligne: &str, doute: bool) {
             let mut mots = ligne.split_whitespace();
             let Some(directive) = mots.next() else {
                 return;
             };
-            let concerne = ligne.contains("install") || ligne.contains("softdep");
-            if continuee && concerne {
-                // Une ligne continuée (un commentaire compris) : kmod la recolle à sa façon, que Vanguard ne refait
-                // pas ; le module qu'elle nomme pourrait être n'importe lequel.
-                self.douteux_partout = true;
-                return;
-            }
             if directive.starts_with('#') || !matches!(directive, "install" | "softdep") {
                 return;
             }
@@ -920,6 +911,39 @@ pub(crate) mod modprobe {
             assert_eq!(c.blocage("tls"), Blocage::NonVerifie(Doute::Softdep));
             let c = Config::lire(&[], Some(&Lu::Illisible));
             assert!(nv(&c, "tls"));
+        }
+
+        /// kmod retire chaque « \ » d'une ligne et ne coupe que sur l'espace et la tabulation : un « \ » au milieu d'un
+        /// mot cache un install à la lecture de Vanguard, une autre espace en fait voir un que kmod ne lit pas.
+        #[test]
+        fn ecritures_que_kmod_lit_autrement() {
+            let nv = |t: &str, m: &str| matches!(config(&[("a.conf", t)]).blocage(m), Blocage::NonVerifie(_));
+            let charge = "/sbin/modprobe --ignore-install tls\ninstall tls /bin/false\n";
+            for t in [
+                format!("inst\\all tls {charge}"),
+                format!("install t\\ls {charge}"),
+                format!("inst\\\nall tls {charge}"),
+                "soft\\\ndep tls pre: crypto\ninstall tls /bin/false\n".to_string(),
+            ] {
+                assert!(nv(&t, "tls"), "{t:?}");
+            }
+            for (t, m) in [
+                ("install\u{a0}esp6 /bin/false\n", "esp6"),
+                ("install ebt_snat\x0c/bin/false\n", "ebt_snat"),
+                ("install algif_aead\r/bin/false\n", "algif_aead"),
+                ("install algif_aead /bin/false\r\n", "algif_aead"),
+                ("install tls\u{85}/bin/false\n", "tls"),
+                // kmod, en C, arrête la ligne au premier octet nul : la suite ne compte plus pour lui.
+                ("install tls\0 /bin/false\n", "tls"),
+                ("install tls /bin/false\x7f\n", "tls"),
+            ] {
+                assert!(nv(t, m), "{t:?}");
+            }
+            // La forme simple, elle, reste lue.
+            assert_eq!(
+                config(&[("a.conf", "install tls\t/bin/false\n")]).blocage("tls"),
+                Blocage::Bloque
+            );
         }
 
         #[test]
