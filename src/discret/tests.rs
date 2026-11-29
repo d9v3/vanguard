@@ -136,33 +136,33 @@ fn une_charge_sans_fin_ne_retient_pas_plus_de_6_heures() {
 /// réel, pas à 6 heures d'éveil.
 #[test]
 fn la_veille_de_l_ordinateur_compte_dans_l_attente() {
-    let d = jetable("veille");
-    let mut s = Simulees::new(toujours(Observation::Charge(Raison::GameMode)));
-    s.veille = Some((Duration::from_mins(10), Duration::from_hours(5)));
-    let (issue, rappels) = attendre(&d, Mode::Automatique, &mut s);
+    let dossier = jetable("veille");
+    let mut sondes = Simulees::new(toujours(Observation::Charge(Raison::GameMode)));
+    sondes.veille = Some((Duration::from_mins(10), Duration::from_hours(5)));
+    let (issue, rappels) = attendre(&dossier, Mode::Automatique, &mut sondes);
     assert_eq!(issue, Issue::Limite);
-    assert!(s.t <= Duration::from_hours(1), "6 heures d'éveil : {:?}", s.t);
+    assert!(sondes.t <= Duration::from_hours(1), "6 heures d'éveil : {:?}", sondes.t);
     // Au premier report, puis au réveil.
     assert_eq!(rappels, 2);
     // L'outil pur : la veille comptée sur un même démarrage, jamais sur un autre ; jamais moins que le monotone.
-    let m = |demarrage: &str, ms: u64| Moment {
+    let moment = |demarrage: &str, ms: u64| Moment {
         mur: MUR,
         demarrage: demarrage.into(),
         ms,
     };
     let dix = Duration::from_secs(10);
-    let (a, b) = (m(BOOT, 1_000), m(BOOT, 7_201_000));
+    let (debut, fin) = (moment(BOOT, 1_000), moment(BOOT, 7_201_000));
     assert_eq!(
-        super::sondes::ecoule_reel(dix, Some(&a), Some(&b)),
+        super::sondes::ecoule_reel(dix, Some(&debut), Some(&fin)),
         Duration::from_hours(2)
     );
     assert_eq!(
-        super::sondes::ecoule_reel(dix, Some(&a), Some(&m("autre", 7_201_000))),
+        super::sondes::ecoule_reel(dix, Some(&debut), Some(&moment("autre", 7_201_000))),
         dix
     );
-    assert_eq!(super::sondes::ecoule_reel(dix, Some(&b), Some(&a)), dix);
-    assert_eq!(super::sondes::ecoule_reel(dix, None, Some(&b)), dix);
-    let _ = std::fs::remove_dir_all(&d);
+    assert_eq!(super::sondes::ecoule_reel(dix, Some(&fin), Some(&debut)), dix);
+    assert_eq!(super::sondes::ecoule_reel(dix, None, Some(&fin)), dix);
+    let _ = std::fs::remove_dir_all(&dossier);
 }
 
 /// La faille d'avant : une charge sans fin (vraie ou faite exprès) relancée à chaque lancement retenait la passe 6
