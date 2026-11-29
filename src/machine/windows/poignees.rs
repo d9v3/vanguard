@@ -13,6 +13,7 @@
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 
 use windows::Win32::Foundation::{HANDLE, HLOCAL};
 use windows::Win32::System::EventLog::{DeregisterEventSource, EVT_HANDLE};
@@ -34,6 +35,13 @@ unsafe extern "system" {
     fn WTSFreeMemory(memoire: *mut c_void);
     /// wtsapi32.h : BOOL WTSFreeMemoryExW(WTS_TYPE_CLASS, PVOID pMemory, ULONG NumberOfEntries).
     fn WTSFreeMemoryExW(genre: u32, memoire: *mut c_void, nombre: u32) -> i32;
+}
+#[link(name = "crypt32")]
+unsafe extern "system" {
+    /// wincrypt.h : BOOL CertCloseStore(HCERTSTORE, DWORD dwFlags).
+    fn CertCloseStore(magasin: *mut c_void, drapeaux: u32) -> i32;
+    /// wincrypt.h : BOOL CertFreeCertificateContext(PCCERT_CONTEXT).
+    fn CertFreeCertificateContext(certificat: *const c_void) -> i32;
 }
 #[link(name = "setupapi")]
 unsafe extern "system" {
@@ -171,6 +179,20 @@ proprietaire!(
 );
 
 proprietaire!(
+    /// Un magasin de certificats ouvert par CertOpenStore, fermé par CertCloseStore (sans forcer : les certificats
+    /// encore tenus le gardent vivant).
+    Magasin,
+    *mut c_void,
+    |p| CertCloseStore(p, 0)
+);
+proprietaire!(
+    /// Un certificat tenu (CertFindCertificateInStore, CertEnumCertificatesInStore…), rendu par
+    /// CertFreeCertificateContext.
+    Certificat,
+    *const c_void,
+    |p| CertFreeCertificateContext(p)
+);
+proprietaire!(
     /// Une liste de périphériques de SetupDiGetClassDevsW, détruite par SetupDiDestroyDeviceInfoList.
     ListePeripheriques,
     *mut c_void,
@@ -194,6 +216,14 @@ proprietaire!(
     *mut c_void,
     |p| BCryptDestroyHash(p)
 );
+
+impl Certificat {
+    /// Le certificat sans le rendre, quand une fonction de Windows le prend (CertDeleteCertificateFromStore le
+    /// libère, qu'elle réussisse ou non).
+    pub(crate) fn into_raw(self) -> *const c_void {
+        ManuallyDrop::new(self).0
+    }
+}
 
 /// Une source du journal d'événements de RegisterEventSourceW, rendue par DeregisterEventSource (pas par
 /// CloseHandle : ce n'est pas une poignée du noyau, d'où ce type à part de `Poignee`).

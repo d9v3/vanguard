@@ -18,10 +18,8 @@
 use std::ffi::c_void;
 
 use super::corrections::{Resultat, avant_notable};
-use super::magasins::{
-    CertCloseStore, CertDeleteCertificateFromStore, CertFindCertificateInStore, CertFreeCertificateContext,
-    CertOpenStore,
-};
+use super::magasins::{CertDeleteCertificateFromStore, CertFindCertificateInStore, CertOpenStore};
+use super::poignees::{Certificat, Magasin as MagasinTenu};
 use crate::machine::certificats;
 use crate::machine::gestes::{Empreinte, MagasinRacine};
 use crate::ui::{tr, trf};
@@ -43,8 +41,8 @@ struct Empreinte20 {
     octets: *const u8,
 }
 
-/// Un magasin « Root » ouvert, fermé une seule fois.
-struct Magasin(*mut c_void);
+/// Un magasin « Root » ouvert, fermé une seule fois (par son propriétaire).
+struct Magasin(MagasinTenu);
 
 impl Magasin {
     fn ouvrir(m: MagasinRacine, lecture_seule: bool) -> Option<Magasin> {
@@ -58,38 +56,31 @@ impl Magasin {
         let drapeaux = emplacement | EXISTANT | if lecture_seule { LECTURE_SEULE } else { 0 };
         let racine: Vec<u16> = "Root".encode_utf16().chain([0]).collect();
         // SAFETY: le nom du magasin est terminé par un zéro et vit pendant l'appel ; un magasin nul (refus) n'est
-        // jamais gardé, un autre l'est par `Magasin`, qui le ferme une seule fois.
+        // jamais gardé, un autre l'est par son propriétaire, qui le ferme une seule fois.
         let magasin = unsafe { CertOpenStore(SYSTEME as *const i8, 0, 0, drapeaux, racine.as_ptr().cast()) };
-        (!magasin.is_null()).then_some(Magasin(magasin))
+        // SAFETY: un magasin de CertOpenStore, à nous seuls.
+        unsafe { MagasinTenu::de(magasin) }.map(Magasin)
     }
 
-    /// Le certificat de cette empreinte SHA-1, ou nul ; à rendre (CertFreeCertificateContext) ou à retirer.
-    fn chercher(&self, empreinte: &[u8; 20]) -> *const c_void {
+    /// Le certificat de cette empreinte SHA-1 ; rendu par son propriétaire, ou retiré (`into_raw`).
+    fn chercher(&self, empreinte: &[u8; 20]) -> Option<Certificat> {
         const ENCODAGE: u32 = 0x1 | 0x1_0000;
         const PAR_SHA1: u32 = 1 << 16;
         let cherche = Empreinte20 {
             taille: 20,
             octets: empreinte.as_ptr(),
         };
-        // SAFETY: le magasin est ouvert tant que `self` vit ; l'empreinte cherchée vit pendant l'appel.
+        // SAFETY: le magasin est ouvert tant que `self` vit ; l'empreinte cherchée vit pendant l'appel. Le contexte
+        // trouvé (nul : aucun) est à nous, rendu une seule fois par son propriétaire.
         unsafe {
-            CertFindCertificateInStore(
-                self.0,
+            Certificat::de(CertFindCertificateInStore(
+                self.0.brute(),
                 ENCODAGE,
                 0,
                 PAR_SHA1,
                 (&raw const cherche).cast(),
                 std::ptr::null(),
-            )
-        }
-    }
-}
-
-impl Drop for Magasin {
-    fn drop(&mut self) {
-        // SAFETY: le magasin vient de CertOpenStore (non nul) et n'est fermé qu'ici, une fois.
-        unsafe {
-            CertCloseStore(self.0, 0);
+            ))
         }
     }
 }
@@ -184,8 +175,7 @@ fn retirer_du_magasin(m: MagasinRacine, e: &Empreinte, octets: &[u8; 20], nom: &
             ),
         );
     };
-    let certificat = magasin.chercher(octets);
-    if certificat.is_null() {
+    let Some(certificat) = magasin.chercher(octets) else {
         return Resultat::echec(
             None,
             tr!(
@@ -194,11 +184,11 @@ fn retirer_du_magasin(m: MagasinRacine, e: &Empreinte, octets: &[u8; 20], nom: &
             )
             .to_string(),
         );
-    }
+    };
     // SAFETY: le contexte rendu par CertFindCertificateInStore (non nul) décrit son certificat encodé : `taille`
     // octets à `octets`, copiés tant qu'il vit.
     let der = unsafe {
-        let c = certificat.cast::<ContexteCertificat>().read_unaligned();
+        let c = certificat.brute().cast::<ContexteCertificat>().read_unaligned();
         if c.octets.is_null() || c.taille == 0 {
             Vec::new()
         } else {
@@ -229,16 +219,14 @@ fn retirer_du_magasin(m: MagasinRacine, e: &Empreinte, octets: &[u8; 20], nom: &
     // retrait-là ne se rattrape pas : la personne le dit elle-même, par une question de plus dans cette console. La
     // fin de l'entrée (console fermée) vaut non : le processus va au bout de la liste et rend chaque ligne.
     let Some(copie) = decider_copie(copie, &nom_note, &empreintes, dangereuse, crate::ui::demander_ou_defaut) else {
-        // SAFETY: le contexte trouvé (non nul) n'est ni retiré ni rendu ailleurs : rendu ici, une seule fois.
-        unsafe {
-            CertFreeCertificateContext(certificat);
-        }
+        // Le contexte trouvé n'est pas retiré : rendu ici, une seule fois, par son propriétaire.
+        drop(certificat);
         return Resultat::echec(None, garde_sans_copie().to_string());
     };
     let avant = avant_notable(&format!("{} {empreintes} « {nom_note} », {copie}", m.nom()));
-    // SAFETY: CertDeleteCertificateFromStore rend le contexte dans tous les cas (réussite ou refus) : il n'est plus
-    // touché ensuite.
-    let retire = unsafe { CertDeleteCertificateFromStore(certificat) } != 0;
+    // SAFETY: CertDeleteCertificateFromStore rend le contexte dans tous les cas (réussite ou refus) : son propriétaire
+    // le lâche (`into_raw`), il n'est plus touché ensuite.
+    let retire = unsafe { CertDeleteCertificateFromStore(certificat.into_raw()) } != 0;
     if !retire {
         let erreur = std::io::Error::last_os_error();
         return Resultat::echec(
@@ -260,14 +248,9 @@ fn retirer_du_magasin(m: MagasinRacine, e: &Empreinte, octets: &[u8; 20], nom: &
     drop(magasin);
     match Magasin::ouvrir(m, true) {
         Some(relu) => {
-            let encore = relu.chercher(octets);
-            if encore.is_null() {
-                encore_ailleurs(e, avant)
-            } else {
-                // SAFETY: le contexte trouvé (non nul) est rendu une seule fois.
-                unsafe {
-                    CertFreeCertificateContext(encore);
-                }
+            if let Some(encore) = relu.chercher(octets) {
+                // Le contexte trouvé est rendu une seule fois, par son propriétaire.
+                drop(encore);
                 Resultat::echec(
                     Some(avant),
                     tr!(
@@ -276,6 +259,8 @@ fn retirer_du_magasin(m: MagasinRacine, e: &Empreinte, octets: &[u8; 20], nom: &
                     )
                     .to_string(),
                 )
+            } else {
+                encore_ailleurs(e, avant)
             }
         }
         None => Resultat::echec(
@@ -567,7 +552,7 @@ mod tests {
     #[test]
     fn empreinte_absente_introuvable() {
         if let Some(m) = Magasin::ouvrir(MagasinRacine::Ordinateur, true) {
-            assert!(m.chercher(&[0x5A; 20]).is_null());
+            assert!(m.chercher(&[0x5A; 20]).is_none());
         }
     }
 }
