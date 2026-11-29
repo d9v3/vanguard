@@ -10,7 +10,8 @@
 
 use std::ffi::c_void;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use super::poignees::Poignee;
+
 use windows::Win32::System::Threading::{
     GetProcessInformation, OpenProcess, PROCESS_PROTECTION_LEVEL_INFORMATION, PROCESS_QUERY_INFORMATION,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, PROTECTION_LEVEL_NONE, ProcessProtectionLevelInfo,
@@ -95,19 +96,20 @@ struct Information {
 /// antimalware…), `Some(false)` aucun. `None` : le processus ne s'ouvre pas (autre compte, sans élévation) ou Windows
 /// ne dit pas son niveau (avant 8.1) ; dans les deux cas, il n'est pas lu.
 pub(crate) fn protege(pid: u32) -> Option<bool> {
-    // SAFETY: la poignée vient d'OpenProcess (Err : refus) et est refermée une seule fois ; la structure reçue a la
+    // SAFETY: la poignée vient d'OpenProcess (Err : refus) et est refermée une seule fois, par son propriétaire ; la
+    // structure reçue a la
     // taille annoncée à Windows, qui n'écrit rien au-delà.
     unsafe {
-        let poignee = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let poignee = Poignee::de(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?.0)?;
         let mut niveau = PROCESS_PROTECTION_LEVEL_INFORMATION::default();
         let lu = GetProcessInformation(
-            poignee,
+            poignee.handle(),
             ProcessProtectionLevelInfo,
             (&raw mut niveau).cast(),
             u32::try_from(size_of::<PROCESS_PROTECTION_LEVEL_INFORMATION>()).unwrap_or(0),
         )
         .is_ok();
-        let _ = CloseHandle(poignee);
+        drop(poignee);
         lu.then(|| niveau.ProtectionLevel != PROTECTION_LEVEL_NONE)
     }
 }
@@ -154,7 +156,7 @@ fn volume_du_systeme() -> Option<(Vec<String>, String)> {
 }
 
 /// Un processus ouvert pour lire sa mémoire, et rien d'autre (PROCESS_VM_READ) ; refermé avec lui.
-pub(crate) struct Lecteur(HANDLE);
+pub(crate) struct Lecteur(Poignee);
 
 /// Le fichier d'une image, d'après GetMappedFileNameW.
 enum Fichier {
@@ -180,11 +182,12 @@ impl Lecteur {
     /// (QueryWorkingSetEx et GetMappedFileNameW le demandent, d'après leur documentation), les droits « limités »
     /// sinon : les images chargées seront alors non vérifiées, jamais écartées.
     pub(crate) fn ouvrir(pid: u32) -> Option<Lecteur> {
-        // SAFETY: OpenProcess rend une poignée valide ou Err ; elle est refermée par `Drop`, une seule fois.
+        // SAFETY: OpenProcess rend une poignée valide ou Err ; elle est refermée par son propriétaire, une seule fois.
         unsafe {
             OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid)
                 .or_else(|_| OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, false, pid))
                 .ok()
+                .and_then(|h| Poignee::de(h.0))
                 .map(Lecteur)
         }
     }
@@ -199,7 +202,7 @@ impl Lecteur {
             let (rendu, information) = unsafe {
                 let mut information: Information = std::mem::zeroed();
                 let rendu = VirtualQueryEx(
-                    self.0.0,
+                    self.0.brute(),
                     std::ptr::with_exposed_provenance(adresse),
                     &raw mut information,
                     size_of::<Information>(),
@@ -313,7 +316,7 @@ impl Lecteur {
         // (sans le zéro final), `taille` s'il est coupé, 0 en cas d'échec ; la poignée est valide tant que `self` vit.
         let (ecrits, erreur) = unsafe {
             let ecrits = K32GetMappedFileNameW(
-                self.0.0,
+                self.0.brute(),
                 std::ptr::with_exposed_provenance(base),
                 nom.as_mut_ptr(),
                 taille,
@@ -389,7 +392,7 @@ impl Lecteur {
             let octets = u32::try_from(size_of_val(lot.as_slice())).ok()?;
             // SAFETY: `lot` est un tableau à nous de PSAPI_WORKING_SET_EX_INFORMATION de `octets` octets, que
             // QueryWorkingSetEx remplit sans en sortir ; la poignée est valide tant que `self` vit.
-            if unsafe { K32QueryWorkingSetEx(self.0.0, lot.as_mut_ptr(), octets) } == 0 {
+            if unsafe { K32QueryWorkingSetEx(self.0.brute(), lot.as_mut_ptr(), octets) } == 0 {
                 return None;
             }
             let privee = lot.iter().any(|p| (p.attributs >> 15) & 1 == 0);
@@ -427,7 +430,7 @@ impl Lecteur {
         // n'écrit pas au-delà et rend le nombre écrit ; la poignée est valide tant que `self` vit.
         unsafe {
             ReadProcessMemory(
-                self.0.0,
+                self.0.brute(),
                 std::ptr::with_exposed_provenance(debut),
                 zone.as_mut_ptr().cast(),
                 zone.len(),
@@ -435,15 +438,6 @@ impl Lecteur {
             );
         }
         lus.min(zone.len())
-    }
-}
-
-impl Drop for Lecteur {
-    fn drop(&mut self) {
-        // SAFETY: la poignée vient d'OpenProcess et n'est refermée qu'ici.
-        unsafe {
-            let _ = CloseHandle(self.0);
-        }
     }
 }
 

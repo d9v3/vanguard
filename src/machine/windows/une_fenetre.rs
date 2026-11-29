@@ -25,7 +25,6 @@ unsafe extern "system" {
         restant: *mut u32,
     ) -> i32;
     fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> i32;
-    fn LocalFree(memoire: *mut c_void) -> *mut c_void;
 }
 
 #[link(name = "advapi32")]
@@ -69,17 +68,18 @@ unsafe fn sid_en_texte(sid: *mut c_void) -> Option<String> {
     }
     let mut texte: *mut u16 = std::ptr::null_mut();
     // SAFETY: `sid` est valide (contrat de la fonction) ; la chaîne allouée (terminée par un zéro) est lue jusqu'à
-    // son zéro, puis rendue une seule fois par LocalFree.
+    // son zéro, puis rendue une seule fois par son propriétaire (LocalFree).
     unsafe {
-        if ConvertSidToStringSidW(sid, &raw mut texte) == 0 || texte.is_null() {
+        if ConvertSidToStringSidW(sid, &raw mut texte) == 0 {
             return None;
         }
+        let tenu = super::poignees::Locale::de(texte.cast())?;
         let mut n = 0usize;
         while *texte.add(n) != 0 {
             n += 1;
         }
         let lu = String::from_utf16_lossy(std::slice::from_raw_parts(texte, n));
-        LocalFree(texte.cast());
+        drop(tenu);
         Some(lu)
     }
 }
@@ -141,7 +141,7 @@ impl Client {
             (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
         // SAFETY: la poignée est ouverte tant que `self` vit (ouverte en lecture : READ_CONTROL compris) ; Windows
         // écrit trois pointeurs, à nous. Le propriétaire et la liste pointent dans le descripteur alloué, rendu une
-        // seule fois par LocalFree à la fin de ce bloc, après toutes les lectures.
+        // seule fois par son propriétaire (LocalFree) à la fin de ce bloc, après toutes les lectures.
         unsafe {
             let erreur = GetSecurityInfo(
                 self.poignee(),
@@ -153,7 +153,9 @@ impl Client {
                 std::ptr::null_mut(),
                 &raw mut descripteur,
             );
-            if erreur != 0 || descripteur.is_null() {
+            let tenu = super::poignees::Locale::de(descripteur);
+            if erreur != 0 || tenu.is_none() {
+                drop(tenu);
                 return Err(refus(crate::trf!(
                     "sécurité du canal illisible (erreur {})",
                     "channel security unreadable (error {})",
@@ -161,7 +163,7 @@ impl Client {
                 )));
             }
             let lue = lire_securite(proprietaire, liste);
-            LocalFree(descripteur);
+            drop(tenu);
             juger_securite(&lue, sid).map_err(|r| refus(r.phrase()))
         }
     }

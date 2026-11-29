@@ -1669,7 +1669,6 @@ mod essais_windows {
                 securite: *const Securite,
             ) -> *mut c_void;
             fn ConnectNamedPipe(tube: *mut c_void, chevauchement: *mut c_void) -> i32;
-            fn LocalFree(memoire: *mut c_void) -> *mut c_void;
             fn GetModuleHandleW(nom: *const u16) -> *mut c_void;
             fn GetProcAddress(module: *mut c_void, nom: *const u8) -> *mut c_void;
         }
@@ -1733,18 +1732,20 @@ mod essais_windows {
                     std::ptr::null_mut(),
                 )
             } != 0;
-            assert!(ok && !descripteur.is_null(), "SDDL refusé : {sddl}");
+            // SAFETY: un descripteur alloué par LocalAlloc pour nous seuls (nul : refus, vérifié).
+            let tenu = unsafe { crate::machine::windows::poignees::Locale::de(descripteur) };
+            assert!(ok && tenu.is_some(), "SDDL refusé : {sddl}");
             let securite = Securite {
                 taille: u32::try_from(std::mem::size_of::<Securite>()).unwrap(),
                 descripteur,
                 heritable: 0,
             };
             let n = large(nom);
-            // SAFETY: `n` et `securite` vivent pendant l'appel ; le descripteur est rendu une fois, après (le tube
-            // en a sa copie) ; la poignée rendue est gardée plus bas par un `File`, qui la referme une seule fois.
+            // SAFETY: `n` et `securite` vivent pendant l'appel ; le descripteur est rendu une fois, après, par son
+            // propriétaire (le tube en a sa copie) ; la poignée rendue est gardée plus bas par un `File`, qui la referme une seule fois.
             let poignee = unsafe {
                 let p = CreateNamedPipeW(n.as_ptr(), OUVERTURE, MODE, 1, 64, 64, 0, &raw const securite);
-                LocalFree(descripteur);
+                drop(tenu);
                 p
             };
             assert!(!poignee.is_null() && poignee as isize != -1, "tube non créé : {nom}");

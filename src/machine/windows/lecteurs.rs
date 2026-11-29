@@ -58,7 +58,6 @@ unsafe extern "system" {
         rendus: *mut u32,
         recouvrement: *mut c_void,
     ) -> i32;
-    fn CloseHandle(objet: *mut c_void) -> i32;
 }
 
 fn large(t: &str) -> Vec<u16> {
@@ -153,10 +152,10 @@ fn numero_du_disque(lettre: char) -> Option<u32> {
     let nom = large(&format!(r"\\.\{lettre}:"));
     let mut n = Numero::default();
     let mut rendus = 0u32;
-    // SAFETY: le nom vit pendant l'appel ; la poignée (INVALID_HANDLE_VALUE : refus, vérifié) est fermée une seule
-    // fois ; Windows écrit au plus la taille de `n` dans `n`.
+    // SAFETY: le nom vit pendant l'appel ; la poignée (nulle ou INVALID_HANDLE_VALUE : refus, vérifié) est fermée une
+    // seule fois, par son propriétaire ; Windows écrit au plus la taille de `n` dans `n`.
     unsafe {
-        let appareil = CreateFileW(
+        let appareil = super::poignees::Poignee::de(CreateFileW(
             nom.as_ptr(),
             0,
             LIRE_ECRIRE_PARTAGES,
@@ -164,12 +163,9 @@ fn numero_du_disque(lettre: char) -> Option<u32> {
             EXISTANT,
             0,
             std::ptr::null_mut(),
-        );
-        if appareil.is_null() || appareil as isize == -1 {
-            return None;
-        }
+        ))?;
         let lu = DeviceIoControl(
-            appareil,
+            appareil.brute(),
             NUMERO,
             std::ptr::null_mut(),
             0,
@@ -178,7 +174,7 @@ fn numero_du_disque(lettre: char) -> Option<u32> {
             &raw mut rendus,
             std::ptr::null_mut(),
         ) != 0;
-        CloseHandle(appareil);
+        drop(appareil);
         lu.then_some(n.disque)
     }
 }
