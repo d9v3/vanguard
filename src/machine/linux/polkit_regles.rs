@@ -1,14 +1,29 @@
 //! Les règles de polkit trop larges : un fichier .rules qui rend polkit.Result.YES (ou « yes ») sans condition sur
 //! l'action, le groupe ou le compte donne cette action à tout programme local, sans mot de passe. Les règles sont du
-//! JavaScript : une petite analyse bornée les lit, sans les exécuter. Elle saute les commentaires, les textes et les
-//! motifs, suit les « if » et « switch » (avec ou sans accolades, « else » compris), les gardes (« if (action.id !=
-//! …) return; » avant le YES) et les conditions de la même instruction (« ? : », « && »). Une condition compte quand
-//! elle nomme action.id, action.lookup, subject.isInGroup, subject.isInNetGroup, subject.user ou subject.groups ;
-//! subject.local et subject.active ne restreignent personne. Limites connues, dites au rapport : une condition
-//! passée par une variable ou une fonction d'aide, et un YES rangé dans une variable, ne se suivent pas.
+//! JavaScript : une petite analyse bornée les lit, sans les exécuter.
+//!
+//! Le découpage suit le moteur sur ce qui change le sens : fins de ligne de l'ECMAScript (\n, \r, U+2028, U+2029),
+//! commentaires, textes avec leurs échappements décodés, motifs. Une forme qu'il ne sait pas trancher (« / » après
+//! « } » ou « ) », gabarit « ${ », « \ » hors d'un texte, commentaire HTML) rend le fichier non vérifié.
+//!
+//! Un oui ne compte que sous la forme `return polkit.Result.YES` ou `return "yes"` (aussi dans les deux branches
+//! d'un « ? : »), dans la fonction passée à polkit.addRule. Il est jugé par ses conditions : les « if », « else »,
+//! « switch » qui l'entourent et les gardes (« if (action.id != …) return; » avant lui). Une condition restreint
+//! seulement sous ces formes : action.id ou action.lookup("…") comparé (==, ===, !=, !==) à un texte,
+//! action.id.indexOf("…") comparé à 0, action.id.startsWith("…"), subject.isInGroup("…"),
+//! subject.isInNetGroup("…"), subject.user comparé à un texte, reliées par &&, || et !. subject.local, subject.active
+//! et les constantes ne restreignent personne : un oui qui n'a qu'elles est signalé.
+//!
+//! Tout le reste rend le fichier non vérifié, avec la ligne : une condition d'une autre forme (variable, fonction
+//! d'aide, subject.groups…), un oui ou un « Result » écrit autrement (variable, crochets, texte assemblé), un oui dans
+//! une boucle, un « catch » ou une autre fonction, un paramètre ou polkit réaffecté, eval, prototype, flèche.
 //!
 //! Un dossier ou un fichier qui ne se lit pas (sous Arch, /etc/polkit-1/rules.d est réservé à root et au groupe
-//! polkitd), trop gros ou mal équilibré : non vérifié, jamais « rien de large ».
+//! polkitd), trop gros ou mal équilibré : non vérifié, jamais « rien de large ». Le jugement est borné en temps
+//! (PAS_MAX) : au-delà, le fichier est non vérifié.
+
+use std::collections::BTreeSet;
+use std::os::unix::ffi::OsStrExt;
 
 use super::*;
 use crate::machine::regles::{Os, regle};
@@ -41,17 +56,126 @@ const TAILLE_MAX: u64 = 256 * 1024;
 const JETONS_MAX: usize = 100_000;
 const PROFONDEUR_MAX: usize = 256;
 const FICHIERS_MAX: usize = 512;
+/// Borne du jugement : chaque jeton visité, chaque condition jugée et chaque cadre relu compte un pas.
+const PAS_MAX: usize = 20_000_000;
+/// Au-delà, une condition est « douteuse » plutôt que suivie plus loin.
+const IMBRICATION_MAX: usize = 64;
+/// Lignes nommées au plus dans un message.
+const LIGNES_MAX: usize = 10;
 
-/// Les propriétés qui font une condition sur l'action, le groupe ou le compte.
-const MARQUES: &[&str] = &["id", "lookup", "isInGroup", "isInNetGroup", "user", "groups"];
+/// Les opérateurs de plusieurs signes, les plus longs d'abord.
+const OPS: &[&str] = &[
+    ">>>=", "===", "!==", ">>>", "**=", "<<=", ">>=", "&&=", "||=", "??=", "==", "!=", "<=", ">=", "&&", "||", "??",
+    "++", "--", "=>", ">>", "<<", "**", "+=", "-=", "*=", "%=", "&=", "|=", "^=",
+];
+const EGAL: &[&str] = &["==", "===", "!=", "!=="];
+const RESULTATS: &[&str] = &[
+    "YES",
+    "NO",
+    "AUTH_SELF",
+    "AUTH_SELF_KEEP",
+    "AUTH_ADMIN",
+    "AUTH_ADMIN_KEEP",
+    "NOT_HANDLED",
+];
+/// Les mots après lesquels « / » ouvre un motif et « [ » un tableau.
+const AVANT_EXPRESSION: &[&str] = &[
+    "return",
+    "typeof",
+    "case",
+    "in",
+    "of",
+    "delete",
+    "void",
+    "throw",
+    "new",
+    "instanceof",
+    "else",
+    "do",
+    "yield",
+    "await",
+];
+/// Les mots qui ne finissent pas une instruction : après eux, une fin de ligne n'insère pas de « ; ».
+const SUITES: &[&str] = &[
+    "typeof",
+    "void",
+    "delete",
+    "new",
+    "in",
+    "instanceof",
+    "else",
+    "do",
+    "case",
+    "var",
+    "let",
+    "const",
+    "throw",
+    "if",
+    "while",
+    "for",
+    "switch",
+    "function",
+    "catch",
+    "try",
+    "finally",
+    "with",
+    "yield",
+    "await",
+    "return",
+];
+/// Les mots qui peuvent changer ce qu'une règle rend sans qu'on le voie.
+const INTERDITS: &[&str] = &[
+    "eval",
+    "Function",
+    "constructor",
+    "fromCharCode",
+    "fromCodePoint",
+    "unescape",
+    "decodeURI",
+    "decodeURIComponent",
+    "defineProperty",
+    "defineProperties",
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+    "with",
+    "prototype",
+    "__proto__",
+    "Proxy",
+    "Reflect",
+    "assign",
+    "setPrototypeOf",
+    "getPrototypeOf",
+    "getOwnPropertyDescriptor",
+    "arguments",
+    "Duktape",
+    "compile",
+    "require",
+    "globalThis",
+    "class",
+    "delete",
+];
+/// Des morceaux de « yes » ou de « Result » : un texte qui en est un, hors d'un oui compté, peut en bâtir un.
+const PROCHES: &[&str] = &["yes", "y", "e", "s", "ye", "es", "result"];
+const CONSTANTES: &[&str] = &["true", "false", "null", "undefined"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Jeton {
     Mot(String),
     Signe(char),
+    Op(&'static str),
     Texte(String),
     Motif,
-    Nombre,
+    Nombre(String),
+}
+
+/// Un jeton, sa ligne, et s'il suit une fin de ligne.
+#[derive(Clone, Debug)]
+struct Lu {
+    j: Jeton,
+    ligne: u32,
+    saut: bool,
 }
 
 /// Pourquoi un fichier ne s'analyse pas.
@@ -61,6 +185,9 @@ pub(super) enum Faute {
     TropLong,
     TropProfond,
     Desequilibre,
+    Ambigu,
+    Gabarit,
+    Echappement,
 }
 
 impl Faute {
@@ -76,44 +203,227 @@ impl Faute {
                 "accolades ou parenthèses déséquilibrées",
                 "unbalanced braces or parentheses"
             ),
+            Faute::Ambigu => tr!(
+                "forme ambiguë que Vanguard ne suit pas",
+                "ambiguous form Vanguard does not follow"
+            ),
+            Faute::Gabarit => tr!(
+                "gabarit « ${…} » que Vanguard ne suit pas",
+                "template \"${…}\" Vanguard does not follow"
+            ),
+            Faute::Echappement => tr!(
+                "échappement « \\ » que Vanguard ne suit pas",
+                "\"\\\" escape Vanguard does not follow"
+            ),
         }
     }
 }
 
-/// Un motif (/…/) peut-il commencer après ce jeton ? Sinon, « / » est une division.
-fn motif_possible(avant: Option<&Jeton>) -> bool {
-    match avant {
-        None => true,
-        Some(Jeton::Signe(c)) => "(,=:[!&|?{};+-*%<>~^".contains(*c),
-        Some(Jeton::Mot(m)) => matches!(
-            m.as_str(),
-            "return" | "typeof" | "case" | "in" | "of" | "delete" | "void" | "throw" | "new"
-        ),
-        Some(_) => false,
+// ---------------------------------------------------------------------------------------------------------------
+// Découpage
+
+fn fin_de_ligne(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
+/// La position après la fin de ligne en `i` (« \r\n » compte pour une).
+fn apres_fin(c: &[char], i: usize) -> usize {
+    if c.get(i) == Some(&'\r') && c.get(i.saturating_add(1)) == Some(&'\n') {
+        i.saturating_add(2)
+    } else {
+        i.saturating_add(1)
     }
 }
 
-/// Les jetons d'un fichier, chacun avec sa ligne.
-fn decouper(source: &str) -> Result<Vec<(Jeton, u32)>, Faute> {
-    let c: Vec<char> = source.chars().collect();
-    let mut jetons: Vec<(Jeton, u32)> = Vec::new();
+fn commence(c: &[char], i: usize, motif: &str) -> bool {
+    motif
+        .chars()
+        .enumerate()
+        .all(|(k, m)| c.get(i.saturating_add(k)) == Some(&m))
+}
+
+#[expect(
+    clippy::many_single_char_names,
+    reason = "positions de jetons et de signes (a..b, i, k, n), les mêmes noms dans tout le découpage"
+)]
+fn chiffres(c: &[char], i: usize, n: usize) -> Result<u32, Faute> {
+    let mut v = 0u32;
+    for k in 0..n {
+        let d = c
+            .get(i.saturating_add(k))
+            .and_then(|x| x.to_digit(16))
+            .ok_or(Faute::Echappement)?;
+        v = v.saturating_mul(16).saturating_add(d);
+    }
+    Ok(v)
+}
+
+/// Le texte qui commence en `i` (juste après le guillemet `q`), échappements décodés comme le moteur ; rend aussi la
+/// position après le guillemet fermant.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "positions de jetons et de signes (a..b, i, k, n), les mêmes noms dans tout le découpage"
+)]
+fn lire_chaine(c: &[char], mut i: usize, q: char, ligne: &mut u32) -> Result<(String, usize), Faute> {
+    let mut s = String::new();
+    loop {
+        let Some(&y) = c.get(i) else {
+            return Err(Faute::NonFerme);
+        };
+        if y == q {
+            return Ok((s, i.saturating_add(1)));
+        }
+        if q == '`' && y == '$' && c.get(i.saturating_add(1)) == Some(&'{') {
+            return Err(Faute::Gabarit);
+        }
+        if fin_de_ligne(y) {
+            if q != '`' {
+                return Err(Faute::NonFerme);
+            }
+            i = apres_fin(c, i);
+            *ligne = ligne.saturating_add(1);
+            s.push('\n');
+            continue;
+        }
+        i = i.saturating_add(1);
+        if y != '\\' {
+            s.push(y);
+            continue;
+        }
+        let Some(&e) = c.get(i) else {
+            return Err(Faute::NonFerme);
+        };
+        if fin_de_ligne(e) {
+            // Suite de ligne : ni le « \ » ni la fin de ligne ne font partie du texte.
+            i = apres_fin(c, i);
+            *ligne = ligne.saturating_add(1);
+            continue;
+        }
+        i = i.saturating_add(1);
+        let v = match e {
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            'b' => '\u{8}',
+            'f' => '\u{c}',
+            'v' => '\u{b}',
+            'x' => {
+                let v = chiffres(c, i, 2)?;
+                i = i.saturating_add(2);
+                char::from_u32(v).unwrap_or('\u{fffd}')
+            }
+            'u' if c.get(i) == Some(&'{') => {
+                i = i.saturating_add(1);
+                let (mut v, mut n) = (0u32, 0usize);
+                while let Some(d) = c.get(i).and_then(|x| x.to_digit(16)) {
+                    v = v.saturating_mul(16).saturating_add(d);
+                    n = n.saturating_add(1);
+                    i = i.saturating_add(1);
+                    if n > 6 {
+                        return Err(Faute::Echappement);
+                    }
+                }
+                if n == 0 || c.get(i) != Some(&'}') || v > 0x10_FFFF {
+                    return Err(Faute::Echappement);
+                }
+                i = i.saturating_add(1);
+                char::from_u32(v).unwrap_or('\u{fffd}')
+            }
+            'u' => {
+                let v = chiffres(c, i, 4)?;
+                i = i.saturating_add(4);
+                char::from_u32(v).unwrap_or('\u{fffd}')
+            }
+            '0'..='7' => {
+                let mut v = e.to_digit(8).unwrap_or(0);
+                for _ in 0..2 {
+                    match c.get(i).and_then(|x| x.to_digit(8)) {
+                        Some(d) if v.saturating_mul(8).saturating_add(d) <= 255 => {
+                            v = v.saturating_mul(8).saturating_add(d);
+                            i = i.saturating_add(1);
+                        }
+                        _ => break,
+                    }
+                }
+                char::from_u32(v).unwrap_or('\u{fffd}')
+            }
+            autre => autre,
+        };
+        s.push(v);
+    }
+}
+
+/// Le motif qui commence en `i` (juste après le « / » ouvrant) ; rend la position après ses drapeaux.
+fn lire_motif(c: &[char], mut i: usize) -> Result<usize, Faute> {
+    let mut classe = false;
+    loop {
+        let Some(&y) = c.get(i) else {
+            return Err(Faute::NonFerme);
+        };
+        if fin_de_ligne(y) {
+            return Err(Faute::NonFerme);
+        }
+        i = i.saturating_add(1);
+        match y {
+            '\\' => match c.get(i) {
+                Some(&z) if !fin_de_ligne(z) => i = i.saturating_add(1),
+                _ => return Err(Faute::NonFerme),
+            },
+            '[' => classe = true,
+            ']' => classe = false,
+            '/' if !classe => break,
+            _ => {}
+        }
+    }
+    while c.get(i).is_some_and(|x| x.is_alphanumeric() || *x == '_' || *x == '$') {
+        i = i.saturating_add(1);
+    }
+    Ok(i)
+}
+
+enum Barre {
+    Motif,
+    Division,
+    Ambigu,
+}
+
+/// Ce que vaut un « / » d'après le jeton d'avant. Après « ) » ou « } », seul le sens de la phrase tranche (fin d'un
+/// « if (…) » ou d'un bloc : motif ; fin d'une expression : division) : la forme est refusée.
+fn barre(avant: Option<&Jeton>) -> Barre {
+    match avant {
+        Some(Jeton::Signe(')' | '}') | Jeton::Op("++" | "--")) => Barre::Ambigu,
+        Some(Jeton::Signe(']') | Jeton::Nombre(_) | Jeton::Texte(_) | Jeton::Motif) => Barre::Division,
+        Some(Jeton::Mot(m)) if !AVANT_EXPRESSION.contains(&m.as_str()) => Barre::Division,
+        _ => Barre::Motif,
+    }
+}
+
+fn decouper(texte: &str) -> Result<Vec<Lu>, Faute> {
+    let c: Vec<char> = texte.chars().collect();
+    let mut l: Vec<Lu> = Vec::new();
     let mut i = 0usize;
     let mut ligne = 1u32;
-    while let Some(&ch) = c.get(i) {
-        if jetons.len() > JETONS_MAX {
-            return Err(Faute::TropLong);
+    let mut saut = false;
+    while let Some(&x) = c.get(i) {
+        if fin_de_ligne(x) {
+            i = apres_fin(&c, i);
+            ligne = ligne.saturating_add(1);
+            saut = true;
+            continue;
+        }
+        if x.is_whitespace() || x == '\u{feff}' {
+            i = i.saturating_add(1);
+            continue;
         }
         let suivant = c.get(i.saturating_add(1)).copied();
-        if ch == '\n' {
-            ligne = ligne.saturating_add(1);
-            i = i.saturating_add(1);
-        } else if ch.is_whitespace() {
-            i = i.saturating_add(1);
-        } else if ch == '/' && suivant == Some('/') {
-            while c.get(i).is_some_and(|&x| x != '\n') {
+        if x == '/' && suivant == Some('/') {
+            i = i.saturating_add(2);
+            while c.get(i).is_some_and(|y| !fin_de_ligne(*y)) {
                 i = i.saturating_add(1);
             }
-        } else if ch == '/' && suivant == Some('*') {
+            continue;
+        }
+        if x == '/' && suivant == Some('*') {
             i = i.saturating_add(2);
             loop {
                 match c.get(i) {
@@ -122,282 +432,1202 @@ fn decouper(source: &str) -> Result<Vec<(Jeton, u32)>, Faute> {
                         i = i.saturating_add(2);
                         break;
                     }
-                    Some('\n') => ligne = ligne.saturating_add(1),
-                    Some(_) => {}
-                }
-                i = i.saturating_add(1);
-            }
-        } else if matches!(ch, '"' | '\'' | '`') {
-            let debut = ligne;
-            let mut texte = String::new();
-            i = i.saturating_add(1);
-            loop {
-                match c.get(i) {
-                    None => return Err(Faute::NonFerme),
-                    Some('\\') => {
-                        let Some(&x) = c.get(i.saturating_add(1)) else {
-                            return Err(Faute::NonFerme);
-                        };
-                        if x == '\n' {
-                            ligne = ligne.saturating_add(1);
-                        }
-                        texte.push(x);
-                        i = i.saturating_add(2);
-                        continue;
+                    Some(&y) if fin_de_ligne(y) => {
+                        i = apres_fin(&c, i);
+                        ligne = ligne.saturating_add(1);
+                        saut = true;
                     }
-                    Some(&x) if x == ch => break,
-                    Some('\n') if ch != '`' => return Err(Faute::NonFerme),
-                    Some(&x) => {
-                        if x == '\n' {
-                            ligne = ligne.saturating_add(1);
-                        }
-                        texte.push(x);
-                    }
+                    Some(_) => i = i.saturating_add(1),
                 }
-                i = i.saturating_add(1);
             }
-            i = i.saturating_add(1);
-            jetons.push((Jeton::Texte(texte), debut));
-        } else if ch == '/' && motif_possible(jetons.last().map(|(j, _)| j)) {
-            let mut classe = false;
-            i = i.saturating_add(1);
-            loop {
-                match c.get(i) {
-                    None | Some('\n') => return Err(Faute::NonFerme),
-                    Some('\\') => {
-                        i = i.saturating_add(2);
-                        continue;
-                    }
-                    Some('[') => classe = true,
-                    Some(']') => classe = false,
-                    Some('/') if !classe => break,
-                    Some(_) => {}
-                }
-                i = i.saturating_add(1);
-            }
-            i = i.saturating_add(1);
-            while c.get(i).is_some_and(char::is_ascii_alphabetic) {
-                i = i.saturating_add(1);
-            }
-            jetons.push((Jeton::Motif, ligne));
-        } else if ch.is_alphabetic() || ch == '_' || ch == '$' {
-            let debut = i;
-            while c.get(i).is_some_and(|&x| x.is_alphanumeric() || x == '_' || x == '$') {
-                i = i.saturating_add(1);
-            }
-            jetons.push((Jeton::Mot(c.get(debut..i).unwrap_or_default().iter().collect()), ligne));
-        } else if ch.is_ascii_digit() {
-            while c.get(i).is_some_and(|&x| x.is_ascii_alphanumeric() || x == '.') {
-                i = i.saturating_add(1);
-            }
-            jetons.push((Jeton::Nombre, ligne));
-        } else {
-            jetons.push((Jeton::Signe(ch), ligne));
-            i = i.saturating_add(1);
+            continue;
         }
-    }
-    Ok(jetons)
-}
-
-/// Ces jetons nomment-ils l'action, un groupe ou un compte (« .id », « .isInGroup »…) ?
-fn marque(jetons: &[(Jeton, u32)]) -> bool {
-    jetons
-        .windows(2)
-        .any(|w| matches!(w, [(Jeton::Signe('.'), _), (Jeton::Mot(m), _)] if MARQUES.contains(&m.as_str())))
-}
-
-/// Un « oui » de polkit commence-t-il à ce jeton : polkit.Result.YES, ou le texte « yes » rendu ?
-fn oui_a(jetons: &[(Jeton, u32)], k: usize) -> bool {
-    let mot = |i: usize, m: &str| matches!(jetons.get(i), Some((Jeton::Mot(x), _)) if x == m);
-    let point = |i: usize| matches!(jetons.get(i), Some((Jeton::Signe('.'), _)));
-    if mot(k, "polkit")
-        && point(k.saturating_add(1))
-        && mot(k.saturating_add(2), "Result")
-        && point(k.saturating_add(3))
-        && mot(k.saturating_add(4), "YES")
-    {
-        return true;
-    }
-    matches!(jetons.get(k), Some((Jeton::Texte(t), _)) if t == "yes")
-        && k.checked_sub(1)
-            .and_then(|p| jetons.get(p))
-            .is_some_and(|(j, _)| matches!(j, Jeton::Mot(m) if m == "return") || matches!(j, Jeton::Signe('?' | ':')))
-}
-
-/// Un bloc ouvert : celui du fichier, d'une accolade, ou le corps sans accolade d'un « if ».
-#[allow(clippy::struct_excessive_bools)] // l'état d'un bloc, un fait par champ
-struct Cadre {
-    /// Tout ce qui s'y passe est sous une condition qui compte.
-    conditionne: bool,
-    accolade: bool,
-    /// Profondeur des parenthèses à l'ouverture (un corps sans accolade finit au « ; » de ce niveau).
-    parentheses: usize,
-    /// Corps d'un « if » ou d'un « switch » : sa condition compte-t-elle ?
-    si: Option<bool>,
-    a_retour: bool,
-    a_oui: bool,
-    /// Une garde l'a précédé (« if (condition) return; ») : la suite du bloc est conditionnée.
-    garde_suite: bool,
-    /// Le dernier « if » fermé dans ce bloc, pour un « else » qui suivrait.
-    dernier_si: Option<bool>,
-    debut_instruction: usize,
-}
-
-impl Cadre {
-    fn nouveau(conditionne: bool, accolade: bool, parentheses: usize, si: Option<bool>, debut: usize) -> Cadre {
-        Cadre {
-            conditionne,
-            accolade,
-            parentheses,
-            si,
-            a_retour: false,
-            a_oui: false,
-            garde_suite: false,
-            dernier_si: None,
-            debut_instruction: debut,
+        if commence(&c, i, "<!--") || commence(&c, i, "-->") {
+            return Err(Faute::Ambigu);
         }
-    }
-}
-
-fn fermer(pile: &mut Vec<Cadre>, apres: usize) {
-    let Some(c) = pile.pop() else { return };
-    if let Some(p) = pile.last_mut() {
-        p.a_retour |= c.a_retour;
-        p.a_oui |= c.a_oui;
-        p.debut_instruction = apres;
-        if let Some(q) = c.si {
-            p.dernier_si = Some(q);
-            if q && c.a_retour && !c.a_oui {
-                p.garde_suite = true;
-            }
-        }
-    }
-}
-
-/// Les lignes des « oui » sans condition d'un fichier de règles.
-pub(super) fn oui_sans_condition(source: &str) -> Result<Vec<u32>, Faute> {
-    let jetons = decouper(source)?;
-    let mut pile = vec![Cadre::nouveau(false, true, 0, None, 0)];
-    let mut parentheses = 0usize;
-    // Le corps attendu après « if (…) » ou « else » : (sa condition compte, corps de « if »).
-    let mut attente: Option<(bool, bool)> = None;
-    let mut sinon_herite: Option<bool> = None;
-    let mut trouves = Vec::new();
-    let mut k = 0usize;
-    while let Some((jeton, ligne)) = jetons.get(k) {
-        if pile.len() > PROFONDEUR_MAX {
-            return Err(Faute::TropProfond);
-        }
-        let conditionne_haut = pile.last().is_some_and(|c| c.conditionne);
-        if let Some((qualifie, si)) = attente.take() {
-            let conditionne = conditionne_haut || qualifie;
-            let si = si.then_some(qualifie);
-            if *jeton == Jeton::Signe('{') {
-                pile.push(Cadre::nouveau(conditionne, true, parentheses, si, k.saturating_add(1)));
-                k = k.saturating_add(1);
-                continue;
-            }
-            pile.push(Cadre::nouveau(conditionne, false, parentheses, si, k));
-        }
-        match jeton {
-            Jeton::Mot(m)
-                if (m == "if" || m == "switch")
-                    && jetons
-                        .get(k.saturating_add(1))
-                        .is_some_and(|j| j.0 == Jeton::Signe('(')) =>
+        let debut = ligne;
+        let j = if matches!(x, '"' | '\'' | '`') {
+            let (s, apres) = lire_chaine(&c, i.saturating_add(1), x, &mut ligne)?;
+            i = apres;
+            Jeton::Texte(s)
+        } else if x.is_ascii_digit() || (x == '.' && suivant.is_some_and(|y| y.is_ascii_digit())) {
+            let d = i;
+            while c
+                .get(i)
+                .is_some_and(|y| y.is_ascii_alphanumeric() || *y == '.' || *y == '_')
             {
-                let mut niveau = 0usize;
-                let mut fin = None;
-                for (i, (j, _)) in jetons.iter().enumerate().skip(k.saturating_add(1)) {
-                    match j {
-                        Jeton::Signe('(') => niveau = niveau.saturating_add(1),
-                        Jeton::Signe(')') => {
-                            niveau = niveau.checked_sub(1).ok_or(Faute::Desequilibre)?;
-                            if niveau == 0 {
-                                fin = Some(i);
-                                break;
-                            }
+                i = i.saturating_add(1);
+            }
+            Jeton::Nombre(c.get(d..i).unwrap_or_default().iter().collect())
+        } else if x.is_alphabetic() || x == '_' || x == '$' {
+            let d = i;
+            while c.get(i).is_some_and(|y| y.is_alphanumeric() || *y == '_' || *y == '$') {
+                i = i.saturating_add(1);
+            }
+            Jeton::Mot(c.get(d..i).unwrap_or_default().iter().collect())
+        } else if x == '\\' {
+            return Err(Faute::Echappement);
+        } else if x == '/' {
+            match barre(l.last().map(|lu| &lu.j)) {
+                Barre::Ambigu => return Err(Faute::Ambigu),
+                Barre::Motif => {
+                    i = lire_motif(&c, i.saturating_add(1))?;
+                    Jeton::Motif
+                }
+                Barre::Division if suivant == Some('=') => {
+                    i = i.saturating_add(2);
+                    Jeton::Op("/=")
+                }
+                Barre::Division => {
+                    i = i.saturating_add(1);
+                    Jeton::Signe('/')
+                }
+            }
+        } else if let Some(op) = OPS.iter().copied().find(|o| commence(&c, i, o)) {
+            i = i.saturating_add(op.len());
+            Jeton::Op(op)
+        } else {
+            i = i.saturating_add(1);
+            Jeton::Signe(x)
+        };
+        l.push(Lu { j, ligne: debut, saut });
+        saut = false;
+        if l.len() > JETONS_MAX {
+            return Err(Faute::TropLong);
+        }
+    }
+    Ok(l)
+}
+
+/// Pour chaque « ( », « [ » ou « { », la position de son fermant, et l'inverse (`usize::MAX` ailleurs).
+fn apparier(l: &[Lu]) -> Result<Vec<usize>, Faute> {
+    let mut paire = vec![usize::MAX; l.len()];
+    let mut pile: Vec<(usize, char)> = Vec::new();
+    for (k, lu) in l.iter().enumerate() {
+        let Jeton::Signe(s) = lu.j else { continue };
+        match s {
+            '(' | '[' | '{' => {
+                pile.push((k, s));
+                if pile.len() > PROFONDEUR_MAX {
+                    return Err(Faute::TropProfond);
+                }
+            }
+            ')' | ']' | '}' => {
+                let attendu = match s {
+                    ')' => '(',
+                    ']' => '[',
+                    _ => '{',
+                };
+                match pile.pop() {
+                    Some((o, os)) if os == attendu => {
+                        if let Some(p) = paire.get_mut(o) {
+                            *p = k;
                         }
-                        _ => {}
+                        if let Some(p) = paire.get_mut(k) {
+                            *p = o;
+                        }
                     }
-                }
-                let fin = fin.ok_or(Faute::Desequilibre)?;
-                let qualifie = marque(jetons.get(k.saturating_add(2)..fin).unwrap_or_default())
-                    || sinon_herite.take().unwrap_or(false);
-                attente = Some((qualifie, true));
-                k = fin.saturating_add(1);
-                continue;
-            }
-            Jeton::Mot(m) if m == "else" => {
-                let herite = pile.last().and_then(|c| c.dernier_si).unwrap_or(false);
-                if jetons
-                    .get(k.saturating_add(1))
-                    .is_some_and(|j| matches!(&j.0, Jeton::Mot(x) if x == "if"))
-                {
-                    sinon_herite = Some(herite);
-                } else {
-                    attente = Some((herite, false));
-                }
-            }
-            Jeton::Mot(m) if m == "return" => {
-                if let Some(c) = pile.last_mut() {
-                    c.a_retour = true;
-                }
-            }
-            Jeton::Signe('{') => pile.push(Cadre::nouveau(
-                conditionne_haut,
-                true,
-                parentheses,
-                None,
-                k.saturating_add(1),
-            )),
-            Jeton::Signe('}') => {
-                while pile.last().is_some_and(|c| !c.accolade) {
-                    fermer(&mut pile, k.saturating_add(1));
-                }
-                if pile.len() <= 1 {
-                    return Err(Faute::Desequilibre);
-                }
-                fermer(&mut pile, k.saturating_add(1));
-            }
-            Jeton::Signe('(' | '[') => parentheses = parentheses.saturating_add(1),
-            Jeton::Signe(')' | ']') => parentheses = parentheses.checked_sub(1).ok_or(Faute::Desequilibre)?,
-            Jeton::Signe(';') => {
-                if pile.last().is_some_and(|c| c.accolade) {
-                    if let Some(c) = pile.last_mut() {
-                        c.debut_instruction = k.saturating_add(1);
-                    }
-                } else {
-                    while pile.last().is_some_and(|c| !c.accolade && c.parentheses == parentheses) {
-                        fermer(&mut pile, k.saturating_add(1));
-                    }
+                    _ => return Err(Faute::Desequilibre),
                 }
             }
             _ => {}
         }
-        if oui_a(&jetons, k) {
-            let debut = pile.last().map_or(0, |c| c.debut_instruction).min(k);
-            let sous_condition =
-                pile.iter().any(|c| c.conditionne || c.garde_suite) || marque(jetons.get(debut..k).unwrap_or_default());
-            if let Some(c) = pile.last_mut() {
-                c.a_oui = true;
-            }
-            if !sous_condition {
-                trouves.push(*ligne);
-            }
-        }
-        k = k.saturating_add(1);
     }
-    while pile.last().is_some_and(|c| !c.accolade) {
-        fermer(&mut pile, k);
+    if pile.is_empty() {
+        Ok(paire)
+    } else {
+        Err(Faute::Desequilibre)
     }
-    if pile.len() != 1 || parentheses != 0 || attente.is_some() {
-        return Err(Faute::Desequilibre);
-    }
-    Ok(trouves)
 }
 
-/// Un fichier jugé : ses « oui » sans condition, ou pourquoi il ne s'est pas lu.
+// ---------------------------------------------------------------------------------------------------------------
+// Jugement
+
+/// Ce qu'une condition dit d'un chemin : il est restreint (action, groupe ou compte), il ne l'est pas, ou on ne sait
+/// pas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Qual {
+    Oui,
+    Non,
+    Doute,
+}
+
+/// Restreint si l'une des deux restreint (les deux tiennent).
+fn ou3(a: Qual, b: Qual) -> Qual {
+    if a == Qual::Oui || b == Qual::Oui {
+        Qual::Oui
+    } else if a == Qual::Doute || b == Qual::Doute {
+        Qual::Doute
+    } else {
+        Qual::Non
+    }
+}
+
+/// Restreint seulement si les deux restreignent (l'une ou l'autre tient).
+fn et3(a: Qual, b: Qual) -> Qual {
+    if a == Qual::Non || b == Qual::Non {
+        Qual::Non
+    } else if a == Qual::Doute || b == Qual::Doute {
+        Qual::Doute
+    } else {
+        Qual::Oui
+    }
+}
+
+fn est_affectation(o: &str) -> bool {
+    o.ends_with('=') && !matches!(o, "==" | "===" | "!=" | "!==" | "<=" | ">=")
+}
+
+fn proche(t: &str) -> bool {
+    PROCHES.contains(&t.trim().to_lowercase().as_str())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Genre {
+    Si,
+    Sinon,
+    Switch,
+    Fonction,
+    Boucle,
+    Faire,
+    Essai,
+    Attrape,
+    Autre,
+}
+
+/// Un bloc ouvert : ce que son entrée dit du chemin, et ce qu'il a vu.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "chaque drapeau est un fait distinct du bloc, relu à sa fermeture"
+)]
+struct Cadre {
+    genre: Genre,
+    /// Entrer dans ce bloc restreint-il le chemin ?
+    q: Qual,
+    /// Pour un « if » : ce que la condition fausse dit (la branche « else », ou la suite après une garde).
+    si: Qual,
+    /// Un « else if » : la suite après lui ne se déduit pas d'une seule condition.
+    chaine: bool,
+    accolade: bool,
+    /// Le niveau de parenthèses où le bloc sans accolades s'est ouvert.
+    parentheses: usize,
+    a_retour: bool,
+    retour_direct: bool,
+    rompt: bool,
+    /// Les gardes vues dans ce bloc : la suite n'est atteinte que si elles ont laissé passer.
+    garde: Qual,
+    /// La position juste après le dernier « if » fermé ici, et sa condition fausse, pour un « else » qui suit.
+    dernier_si: Option<(usize, Qual)>,
+    params: Vec<String>,
+    /// La fonction passée à polkit.addRule.
+    regle: bool,
+}
+
+impl Cadre {
+    fn nouveau(genre: Genre, q: Qual) -> Self {
+        Cadre {
+            genre,
+            q,
+            si: Qual::Doute,
+            chaine: false,
+            accolade: false,
+            parentheses: 0,
+            a_retour: false,
+            retour_direct: false,
+            rompt: false,
+            garde: Qual::Non,
+            dernier_si: None,
+            params: Vec::new(),
+            regle: false,
+        }
+    }
+}
+
+/// Les paramètres de la fonction la plus proche.
+fn params_de(pile: &[Cadre]) -> &[String] {
+    pile.iter()
+        .rev()
+        .find(|c| c.genre == Genre::Fonction)
+        .map_or(&[], |c| c.params.as_slice())
+}
+
+/// Ferme le bloc du haut : ce qu'il a vu passe à son parent. Rend vrai pour un « if ».
+fn fermer(pile: &mut Vec<Cadre>, apres: usize) -> bool {
+    if pile.len() <= 1 {
+        return false;
+    }
+    let Some(c) = pile.pop() else { return false };
+    let Some(p) = pile.last_mut() else { return false };
+    if c.genre != Genre::Fonction {
+        p.a_retour |= c.a_retour;
+        let absorbe = matches!(c.genre, Genre::Switch | Genre::Boucle | Genre::Faire);
+        let rompt = c.rompt && !absorbe;
+        p.rompt |= rompt;
+        if c.a_retour || rompt {
+            // Seul un « if » simple qui sort toujours garde la suite : on ne l'atteint que par sa condition fausse.
+            let x = if c.genre == Genre::Si && c.retour_direct && !c.chaine && !c.rompt {
+                c.si
+            } else {
+                Qual::Doute
+            };
+            p.garde = ou3(p.garde, x);
+        }
+    }
+    let est_si = c.genre == Genre::Si;
+    p.dernier_si = est_si.then_some((apres, c.si));
+    est_si
+}
+
+/// Ferme les blocs sans accolades de l'instruction qui finit au niveau `par`.
+fn fermer_instruction(pile: &mut Vec<Cadre>, par: usize, apres: usize) {
+    let mut si = 0usize;
+    while pile.len() > 1 && pile.last().is_some_and(|c| !c.accolade && c.parentheses == par) {
+        if fermer(pile, apres) {
+            si = si.saturating_add(1);
+        }
+    }
+    if si >= 2
+        && let Some(t) = pile.last_mut()
+    {
+        // « if (a) if (b) x; else y; » : le « else » va au « if » intérieur, déjà fermé ici.
+        t.dernier_si = Some((apres, Qual::Doute));
+    }
+}
+
+/// Une valeur rendue simple.
+#[derive(Clone, Copy)]
+enum Simple {
+    Oui(usize),
+    Rien,
+}
+
+enum Retour {
+    Rien,
+    Doute,
+    /// Les positions des oui rendus, et pour un « ? : » ce que sa condition dit de leur branche.
+    Oui(Vec<(usize, Option<Qual>)>),
+}
+
+/// Le résultat de l'analyse d'un fichier : les lignes d'un oui sans condition qui restreint, et les lignes d'une
+/// forme qu'elle ne suit pas.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Analyse {
+    larges: Vec<u32>,
+    doutes: Vec<u32>,
+}
+
+struct Analyseur<'a> {
+    l: &'a [Lu],
+    paire: &'a [usize],
+    pas: usize,
+    trop: bool,
+    compte: Vec<bool>,
+    larges: Vec<u32>,
+    doutes: Vec<u32>,
+    /// Les paramètres de toutes les fonctions vues.
+    noms: BTreeSet<String>,
+}
+
+impl<'a> Analyseur<'a> {
+    fn nouveau(l: &'a [Lu], paire: &'a [usize]) -> Self {
+        Analyseur {
+            l,
+            paire,
+            pas: 0,
+            trop: false,
+            compte: vec![false; l.len()],
+            larges: Vec::new(),
+            doutes: Vec::new(),
+            noms: BTreeSet::new(),
+        }
+    }
+
+    fn compter(&mut self, n: usize) {
+        self.pas = self.pas.saturating_add(n);
+        if self.pas > PAS_MAX {
+            self.trop = true;
+        }
+    }
+
+    fn j(&self, k: usize) -> Option<&'a Jeton> {
+        self.l.get(k).map(|x| &x.j)
+    }
+
+    fn ligne(&self, k: usize) -> u32 {
+        self.l.get(k).or(self.l.last()).map_or(1, |x| x.ligne)
+    }
+
+    fn signe(&self, k: usize, s: char) -> bool {
+        matches!(self.j(k), Some(Jeton::Signe(x)) if *x == s)
+    }
+
+    fn mot(&self, k: usize) -> Option<&'a str> {
+        match self.j(k) {
+            Some(Jeton::Mot(m)) => Some(m.as_str()),
+            _ => None,
+        }
+    }
+
+    fn est_mot(&self, k: usize, m: &str) -> bool {
+        self.mot(k) == Some(m)
+    }
+
+    fn texte(&self, k: usize) -> Option<&'a str> {
+        match self.j(k) {
+            Some(Jeton::Texte(t)) => Some(t.as_str()),
+            _ => None,
+        }
+    }
+
+    fn egal(&self, k: usize) -> Option<&'static str> {
+        match self.j(k) {
+            Some(Jeton::Op(o)) if EGAL.contains(o) => Some(*o),
+            _ => None,
+        }
+    }
+
+    fn apres_point(&self, k: usize) -> bool {
+        k > 0 && self.signe(k.saturating_sub(1), '.')
+    }
+
+    fn fermant(&self, k: usize) -> bool {
+        matches!(self.j(k), Some(Jeton::Signe(')' | ']' | '}')))
+    }
+
+    fn paire_de(&self, k: usize) -> Option<usize> {
+        self.paire.get(k).copied().filter(|&p| p != usize::MAX)
+    }
+
+    /// La position après le groupe qui s'ouvre en `i`, ou après `i`.
+    fn saut_groupe(&self, i: usize) -> usize {
+        match self.j(i) {
+            Some(Jeton::Signe('(' | '[' | '{')) => {
+                self.paire_de(i).map_or(i.saturating_add(1), |p| p.saturating_add(1))
+            }
+            _ => i.saturating_add(1),
+        }
+    }
+
+    /// Le fermant de la parenthèse qui doit s'ouvrir en `i`.
+    fn groupe(&self, i: usize) -> Result<usize, Faute> {
+        if !self.signe(i, '(') {
+            return Err(Faute::Ambigu);
+        }
+        self.paire_de(i).ok_or(Faute::Desequilibre)
+    }
+
+    fn douter(&mut self, k: usize) {
+        let l = self.ligne(k);
+        self.doutes.push(l);
+    }
+
+    /// Une fin de ligne devant `i` finit-elle l'instruction (insertion automatique du « ; ») ?
+    fn asi(&self, i: usize) -> bool {
+        let Some(lu) = self.l.get(i) else { return false };
+        if !lu.saut || i == 0 {
+            return false;
+        }
+        let fin = match self.j(i.saturating_sub(1)) {
+            Some(Jeton::Mot(m)) => self.apres_point(i.saturating_sub(1)) || !SUITES.contains(&m.as_str()),
+            Some(
+                Jeton::Nombre(_) | Jeton::Texte(_) | Jeton::Motif | Jeton::Signe(')' | ']') | Jeton::Op("++" | "--"),
+            ) => true,
+            _ => false,
+        };
+        let debut = match &lu.j {
+            Jeton::Mot(m) => m != "in" && m != "instanceof",
+            Jeton::Nombre(_) | Jeton::Texte(_) | Jeton::Signe('{' | '!' | '~') | Jeton::Op("++" | "--") => true,
+            _ => false,
+        };
+        fin && debut
+    }
+
+    /// `action.id`, `action.lookup("…")` ou `subject.user` en `i` : rend sa longueur en jetons.
+    fn identite(&self, i: usize, params: &[String]) -> Option<usize> {
+        let m = self.mot(i)?;
+        let a = params.first().map(String::as_str);
+        let s = params.get(1).map(String::as_str);
+        if !self.signe(i.saturating_add(1), '.') {
+            return None;
+        }
+        if Some(m) == a && self.est_mot(i.saturating_add(2), "id") {
+            return Some(3);
+        }
+        if Some(m) == a
+            && self.est_mot(i.saturating_add(2), "lookup")
+            && self.signe(i.saturating_add(3), '(')
+            && self.texte(i.saturating_add(4)).is_some()
+            && self.signe(i.saturating_add(5), ')')
+        {
+            return Some(6);
+        }
+        if Some(m) == s && self.est_mot(i.saturating_add(2), "user") {
+            return Some(3);
+        }
+        None
+    }
+
+    fn inoffensif(&self, i: usize, params: &[String]) -> bool {
+        match self.j(i) {
+            Some(Jeton::Mot(m)) => {
+                if self.apres_point(i) {
+                    m == "local" || m == "active"
+                } else {
+                    params.iter().take(2).any(|p| p == m) || CONSTANTES.contains(&m.as_str())
+                }
+            }
+            Some(Jeton::Nombre(_) | Jeton::Texte(_) | Jeton::Signe('.')) => true,
+            Some(Jeton::Op(o)) => EGAL.contains(o),
+            _ => false,
+        }
+    }
+
+    /// Mots, nombres, textes, points et groupes seulement : rien qui lie moins fort que « ! ».
+    fn simple(&self, a: usize, b: usize) -> bool {
+        if a >= b {
+            return false;
+        }
+        let mut i = a;
+        while i < b {
+            match self.j(i) {
+                Some(Jeton::Mot(_) | Jeton::Nombre(_) | Jeton::Texte(_) | Jeton::Signe('.')) => i = i.saturating_add(1),
+                Some(Jeton::Signe('(' | '[')) => i = self.saut_groupe(i),
+                _ => return false,
+            }
+        }
+        i == b
+    }
+
+    /// Ce que la condition des jetons `a..b` dit du chemin quand elle vaut `sens`.
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "positions de jetons et de signes (a..b, i, k, n), les mêmes noms dans tout le découpage"
+    )]
+    fn juger(&mut self, a: usize, b: usize, sens: bool, prof: usize, params: &[String]) -> Qual {
+        self.compter(b.saturating_sub(a));
+        if prof > IMBRICATION_MAX || a >= b || self.trop {
+            return Qual::Doute;
+        }
+        if self.signe(a, '(') && self.paire_de(a) == Some(b.saturating_sub(1)) {
+            return self.juger(
+                a.saturating_add(1),
+                b.saturating_sub(1),
+                sens,
+                prof.saturating_add(1),
+                params,
+            );
+        }
+        let (mut ou, mut et) = (Vec::new(), Vec::new());
+        let mut i = a;
+        while i < b {
+            match self.j(i) {
+                Some(Jeton::Signe('?' | ',' | '=')) => return Qual::Doute,
+                Some(Jeton::Op(o)) if *o == "??" || est_affectation(o) => return Qual::Doute,
+                Some(Jeton::Op("||")) => ou.push(i),
+                Some(Jeton::Op("&&")) => et.push(i),
+                _ => {}
+            }
+            i = self.saut_groupe(i);
+        }
+        let coupes = if !ou.is_empty() {
+            Some((ou, true))
+        } else if !et.is_empty() {
+            Some((et, false))
+        } else {
+            None
+        };
+        if let Some((coupes, est_ou)) = coupes {
+            let mut res: Option<Qual> = None;
+            let mut debut = a;
+            for c in coupes.into_iter().chain(std::iter::once(b)) {
+                let q = self.juger(debut, c, sens, prof.saturating_add(1), params);
+                res = Some(match res {
+                    None => q,
+                    Some(r) if est_ou == sens => et3(r, q),
+                    Some(r) => ou3(r, q),
+                });
+                debut = c.saturating_add(1);
+            }
+            return res.unwrap_or(Qual::Doute);
+        }
+        if self.signe(a, '!') {
+            let r = a.saturating_add(1);
+            if (self.signe(r, '(') && self.paire_de(r) == Some(b.saturating_sub(1))) || self.simple(r, b) {
+                return self.juger(r, b, !sens, prof.saturating_add(1), params);
+            }
+            return Qual::Doute;
+        }
+        self.atome(a, b, sens, params)
+    }
+
+    fn atome(&self, a: usize, b: usize, sens: bool, params: &[String]) -> Qual {
+        let n = b.saturating_sub(a);
+        let selon = if sens { Qual::Oui } else { Qual::Non };
+        if let Some(p) = self.identite(a, params) {
+            if p == n {
+                // « if (subject.user) » : toujours vrai, ne restreint personne.
+                return if sens { Qual::Non } else { Qual::Doute };
+            }
+            if n == p.saturating_add(2)
+                && let Some(op) = self.egal(a.saturating_add(p))
+                && self.texte(a.saturating_add(p).saturating_add(1)).is_some()
+            {
+                return egalite(op, sens);
+            }
+        }
+        if n >= 2
+            && self.texte(a).is_some()
+            && let Some(op) = self.egal(a.saturating_add(1))
+            && self.identite(a.saturating_add(2), params) == Some(n.saturating_sub(2))
+        {
+            return egalite(op, sens);
+        }
+        let aa = params.first().map(String::as_str);
+        let ss = params.get(1).map(String::as_str);
+        if n == 6
+            && ss.is_some()
+            && self.mot(a) == ss
+            && self.signe(a.saturating_add(1), '.')
+            && matches!(self.mot(a.saturating_add(2)), Some("isInGroup" | "isInNetGroup"))
+            && self.signe(a.saturating_add(3), '(')
+            && self.texte(a.saturating_add(4)).is_some()
+            && self.signe(a.saturating_add(5), ')')
+        {
+            return selon;
+        }
+        if aa.is_some()
+            && self.mot(a) == aa
+            && self.signe(a.saturating_add(1), '.')
+            && self.est_mot(a.saturating_add(2), "id")
+            && self.signe(a.saturating_add(3), '.')
+        {
+            let prefixe =
+                |k: usize| self.signe(k, '(') && self.texte(k.saturating_add(1)).is_some_and(|t| !t.is_empty());
+            if n == 10
+                && self.est_mot(a.saturating_add(4), "indexOf")
+                && prefixe(a.saturating_add(5))
+                && self.signe(a.saturating_add(7), ')')
+                && let Some(op) = self.egal(a.saturating_add(8))
+                && matches!(self.j(a.saturating_add(9)), Some(Jeton::Nombre(z)) if z == "0")
+            {
+                return egalite(op, sens);
+            }
+            if n == 8
+                && self.est_mot(a.saturating_add(4), "startsWith")
+                && prefixe(a.saturating_add(5))
+                && self.signe(a.saturating_add(7), ')')
+            {
+                return selon;
+            }
+        }
+        if (a..b).all(|i| self.inoffensif(i, params)) {
+            return Qual::Non;
+        }
+        Qual::Doute
+    }
+
+    /// La fin de la valeur d'un « return » en `k`.
+    fn fin_retour(&mut self, k: usize) -> usize {
+        let n = self.l.len();
+        let s = k.saturating_add(1);
+        if self.l.get(s).is_none_or(|x| x.saut) {
+            return s.min(n);
+        }
+        let mut i = s;
+        while i < n {
+            self.compter(1);
+            if self.signe(i, ';') || self.fermant(i) || (self.est_mot(i, "return") && !self.apres_point(i)) {
+                return i;
+            }
+            if i > s && self.asi(i) {
+                return i;
+            }
+            i = self.saut_groupe(i);
+        }
+        n
+    }
+
+    /// Une valeur rendue simple : un oui (et son jeton) ou une valeur qui n'accorde rien ; `None` pour une autre forme.
+    fn simple_retour(&self, a: usize, b: usize) -> Option<Simple> {
+        let n = b.checked_sub(a)?;
+        if n == 5
+            && self.est_mot(a, "polkit")
+            && self.signe(a.saturating_add(1), '.')
+            && self.est_mot(a.saturating_add(2), "Result")
+            && self.signe(a.saturating_add(3), '.')
+            && let Some(x) = self.mot(a.saturating_add(4))
+            && RESULTATS.contains(&x)
+        {
+            return Some(if x == "YES" {
+                Simple::Oui(a.saturating_add(4))
+            } else {
+                Simple::Rien
+            });
+        }
+        if n == 1 {
+            return match self.j(a)? {
+                Jeton::Texte(t) if t == "yes" => Some(Simple::Oui(a)),
+                Jeton::Texte(t) if proche(t) => None,
+                Jeton::Texte(_) | Jeton::Nombre(_) => Some(Simple::Rien),
+                Jeton::Mot(m) if CONSTANTES.contains(&m.as_str()) => Some(Simple::Rien),
+                _ => None,
+            };
+        }
+        if n >= 2 && self.signe(a, '[') && self.paire_de(a) == Some(b.saturating_sub(1)) {
+            // Un tableau de textes (polkit.addAdminRule) : rien n'y accorde.
+            let bon = (a.saturating_add(1)..b.saturating_sub(1)).all(|i| {
+                if i.saturating_sub(a).saturating_sub(1).is_multiple_of(2) {
+                    self.texte(i).is_some_and(|t| !proche(t))
+                } else {
+                    self.signe(i, ',')
+                }
+            });
+            return bon.then_some(Simple::Rien);
+        }
+        None
+    }
+
+    /// Une valeur rendue qui ne peut être qu'un booléen.
+    fn booleen(&self, a: usize, b: usize, params: &[String]) -> bool {
+        let mut comparaison = false;
+        let mut i = a;
+        while i < b {
+            match self.j(i) {
+                Some(Jeton::Signe('?' | '=' | ',' | '&' | '|' | '^')) => return false,
+                Some(Jeton::Op(o)) if matches!(*o, "&&" | "||" | "??") || est_affectation(o) => return false,
+                Some(Jeton::Op("==" | "===" | "!=" | "!==" | "<=" | ">=") | Jeton::Signe('<' | '>')) => {
+                    comparaison = true;
+                }
+                _ => {}
+            }
+            i = self.saut_groupe(i);
+        }
+        if comparaison || (self.signe(a, '!') && self.simple(a.saturating_add(1), b)) {
+            return true;
+        }
+        let ss = params.get(1).map(String::as_str);
+        b.checked_sub(a) == Some(6)
+            && ss.is_some()
+            && self.mot(a) == ss
+            && self.signe(a.saturating_add(1), '.')
+            && self.est_mot(a.saturating_add(2), "isInGroup")
+            && self.signe(a.saturating_add(3), '(')
+            && self.texte(a.saturating_add(4)).is_some()
+            && self.signe(a.saturating_add(5), ')')
+    }
+
+    fn marquer(&mut self, v: Simple) {
+        if let Simple::Oui(k) = v
+            && let Some(c) = self.compte.get_mut(k)
+        {
+            *c = true;
+        }
+    }
+
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "positions de jetons et de signes (a..b, i, k, n), les mêmes noms dans tout le découpage"
+    )]
+    fn classer_retour(&mut self, a: usize, b: usize, params: &[String]) -> Retour {
+        if a >= b {
+            return Retour::Rien;
+        }
+        self.compter(b.saturating_sub(a));
+        let (mut questions, mut deux_points) = (Vec::new(), Vec::new());
+        let mut i = a;
+        while i < b {
+            if self.signe(i, '?') {
+                questions.push(i);
+            } else if self.signe(i, ':') {
+                deux_points.push(i);
+            }
+            i = self.saut_groupe(i);
+        }
+        if !questions.is_empty() || !deux_points.is_empty() {
+            let (&[q], &[c]) = (questions.as_slice(), deux_points.as_slice()) else {
+                return Retour::Doute;
+            };
+            if q >= c {
+                return Retour::Doute;
+            }
+            let (Some(r1), Some(r2)) = (
+                self.simple_retour(q.saturating_add(1), c),
+                self.simple_retour(c.saturating_add(1), b),
+            ) else {
+                return Retour::Doute;
+            };
+            let mut ouis = Vec::new();
+            if let Simple::Oui(p) = r1 {
+                let tq = self.juger(a, q, true, 0, params);
+                ouis.push((p, Some(tq)));
+            }
+            if let Simple::Oui(p) = r2 {
+                let tq = self.juger(a, q, false, 0, params);
+                ouis.push((p, Some(tq)));
+            }
+            self.marquer(r1);
+            self.marquer(r2);
+            return if ouis.is_empty() {
+                Retour::Rien
+            } else {
+                Retour::Oui(ouis)
+            };
+        }
+        if let Some(r) = self.simple_retour(a, b) {
+            self.marquer(r);
+            return match r {
+                Simple::Oui(p) => Retour::Oui(vec![(p, None)]),
+                Simple::Rien => Retour::Rien,
+            };
+        }
+        if self.booleen(a, b, params) {
+            return Retour::Rien;
+        }
+        Retour::Doute
+    }
+
+    /// Ce que le chemin jusqu'à ce oui dit : il doit être dans la fonction de polkit.addRule elle-même.
+    fn qual_oui(&mut self, pile: &[Cadre], tq: Option<Qual>) -> Qual {
+        self.compter(pile.len());
+        let mut fonctions = pile.iter().enumerate().filter(|(_, c)| c.genre == Genre::Fonction);
+        let Some((i, f)) = fonctions.next() else {
+            return Qual::Doute;
+        };
+        if fonctions.next().is_some() || !f.regle {
+            return Qual::Doute;
+        }
+        let mut q = tq.unwrap_or(Qual::Non);
+        for c in pile.iter().skip(i) {
+            q = ou3(q, ou3(c.q, c.garde));
+        }
+        q
+    }
+
+    /// Les cas d'un « switch » sur `a..b` (son corps) : tous « case "…" : », au moins un, sans « default ».
+    fn cas_seuls(&mut self, a: usize, b: usize) -> bool {
+        self.compter(b.saturating_sub(a));
+        let mut n = 0usize;
+        let mut i = a;
+        while i < b {
+            if !self.apres_point(i) {
+                if self.est_mot(i, "default") {
+                    return false;
+                }
+                if self.est_mot(i, "case") {
+                    if self.texte(i.saturating_add(1)).is_none() || !self.signe(i.saturating_add(2), ':') {
+                        return false;
+                    }
+                    n = n.saturating_add(1);
+                    i = i.saturating_add(3);
+                    continue;
+                }
+            }
+            i = self.saut_groupe(i);
+        }
+        n > 0
+    }
+
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "positions de jetons et de signes (a..b, i, k, n), les mêmes noms dans tout le découpage"
+    )]
+    fn parcourir(&mut self) -> Result<(), Faute> {
+        let l = self.l;
+        let n = l.len();
+        let mut racine = Cadre::nouveau(Genre::Autre, Qual::Non);
+        racine.accolade = true;
+        let mut pile = vec![racine];
+        let mut par = 0usize;
+        let mut attente: Option<(Cadre, bool)> = None;
+        let mut herite: Option<Qual> = None;
+        let mut k = 0usize;
+        while let Some(lu) = l.get(k) {
+            self.compter(1);
+            if self.trop {
+                return Err(Faute::TropLong);
+            }
+            if let Some((mut c, requise)) = attente.take() {
+                c.parentheses = par;
+                if self.signe(k, '{') {
+                    c.accolade = true;
+                    pile.push(c);
+                    k = k.saturating_add(1);
+                    continue;
+                }
+                if requise {
+                    return Err(Faute::Ambigu);
+                }
+                pile.push(c);
+            } else if k > 0 && self.asi(k) {
+                fermer_instruction(&mut pile, par, k);
+            }
+            if herite.is_some() && !self.est_mot(k, "if") {
+                return Err(Faute::Ambigu);
+            }
+            let apres_point = self.apres_point(k);
+            match &lu.j {
+                Jeton::Mot(m) if !apres_point => match m.as_str() {
+                    "if" => {
+                        let ferme = self.groupe(k.saturating_add(1))?;
+                        let params = params_de(&pile);
+                        let mut q = self.juger(k.saturating_add(2), ferme, true, 0, params);
+                        let mut si = self.juger(k.saturating_add(2), ferme, false, 0, params);
+                        let mut c = Cadre::nouveau(Genre::Si, Qual::Non);
+                        if let Some(h) = herite.take() {
+                            q = ou3(q, h);
+                            si = ou3(si, h);
+                            c.chaine = true;
+                        }
+                        c.q = q;
+                        c.si = si;
+                        attente = Some((c, false));
+                        k = ferme.saturating_add(1);
+                        continue;
+                    }
+                    "else" => {
+                        let q = match pile.last().and_then(|c| c.dernier_si) {
+                            Some((p, q)) if p == k => q,
+                            _ => Qual::Doute,
+                        };
+                        if self.est_mot(k.saturating_add(1), "if") {
+                            herite = Some(q);
+                        } else {
+                            attente = Some((Cadre::nouveau(Genre::Sinon, q), false));
+                        }
+                        k = k.saturating_add(1);
+                        continue;
+                    }
+                    "while" | "for" => {
+                        let ferme = self.groupe(k.saturating_add(1))?;
+                        attente = Some((Cadre::nouveau(Genre::Boucle, Qual::Doute), false));
+                        k = ferme.saturating_add(1);
+                        continue;
+                    }
+                    "do" => {
+                        attente = Some((Cadre::nouveau(Genre::Faire, Qual::Non), false));
+                        k = k.saturating_add(1);
+                        continue;
+                    }
+                    "try" => {
+                        attente = Some((Cadre::nouveau(Genre::Essai, Qual::Non), true));
+                        k = k.saturating_add(1);
+                        continue;
+                    }
+                    "finally" => {
+                        attente = Some((Cadre::nouveau(Genre::Autre, Qual::Non), true));
+                        k = k.saturating_add(1);
+                        continue;
+                    }
+                    "catch" => {
+                        let mut suite = k.saturating_add(1);
+                        if self.signe(k.saturating_add(1), '(') {
+                            let ferme = self.groupe(k.saturating_add(1))?;
+                            let bon = ferme == k.saturating_add(3)
+                                && self
+                                    .mot(k.saturating_add(2))
+                                    .is_some_and(|p| p != "polkit" && !self.noms.contains(p));
+                            if !bon {
+                                self.douter(k);
+                            }
+                            suite = ferme.saturating_add(1);
+                        }
+                        attente = Some((Cadre::nouveau(Genre::Attrape, Qual::Doute), true));
+                        k = suite;
+                        continue;
+                    }
+                    "switch" => {
+                        let ferme = self.groupe(k.saturating_add(1))?;
+                        let corps = ferme.saturating_add(1);
+                        if !self.signe(corps, '{') {
+                            return Err(Faute::Ambigu);
+                        }
+                        let fin_corps = self.paire_de(corps).ok_or(Faute::Desequilibre)?;
+                        let sur_identite = self.identite(k.saturating_add(2), params_de(&pile))
+                            == ferme.checked_sub(k.saturating_add(2));
+                        let q = if sur_identite && self.cas_seuls(corps.saturating_add(1), fin_corps) {
+                            Qual::Oui
+                        } else {
+                            Qual::Doute
+                        };
+                        attente = Some((Cadre::nouveau(Genre::Switch, q), true));
+                        k = corps;
+                        continue;
+                    }
+                    "function" => {
+                        let mut i = k.saturating_add(1);
+                        let nom = self.mot(i);
+                        if nom.is_some() {
+                            i = i.saturating_add(1);
+                        }
+                        let ferme = self.groupe(i)?;
+                        let mut params: Vec<String> = Vec::new();
+                        let mut bon = true;
+                        let mut p = i.saturating_add(1);
+                        while p < ferme {
+                            match self.mot(p) {
+                                Some(m) if !CONSTANTES.contains(&m) && m != "this" => params.push(m.to_owned()),
+                                _ => {
+                                    bon = false;
+                                    break;
+                                }
+                            }
+                            p = p.saturating_add(1);
+                            if p < ferme {
+                                if self.signe(p, ',') && p.saturating_add(1) < ferme {
+                                    p = p.saturating_add(1);
+                                } else {
+                                    bon = false;
+                                    break;
+                                }
+                            }
+                        }
+                        let distincts: BTreeSet<&String> = params.iter().collect();
+                        if distincts.len() != params.len() || params.iter().any(|p| p == "polkit") {
+                            bon = false;
+                        }
+                        // Un nom de fonction qui cache polkit ou un paramètre (déclaration remontée) change ce
+                        // que la règle lit.
+                        if nom.is_some_and(|m| m == "polkit" || self.noms.contains(m)) {
+                            bon = false;
+                        }
+                        if !bon {
+                            self.douter(k);
+                        }
+                        let regle = k >= 4
+                            && self.est_mot(k.saturating_sub(4), "polkit")
+                            && !self.apres_point(k.saturating_sub(4))
+                            && self.signe(k.saturating_sub(3), '.')
+                            && self.est_mot(k.saturating_sub(2), "addRule")
+                            && self.signe(k.saturating_sub(1), '(');
+                        self.noms.extend(params.iter().cloned());
+                        let mut c = Cadre::nouveau(Genre::Fonction, Qual::Non);
+                        c.params = params;
+                        c.regle = regle;
+                        attente = Some((c, true));
+                        k = ferme.saturating_add(1);
+                        continue;
+                    }
+                    "return" => {
+                        if let Some(c) = pile.last_mut() {
+                            c.a_retour = true;
+                            c.retour_direct = true;
+                        }
+                        let fin = self.fin_retour(k);
+                        match self.classer_retour(k.saturating_add(1), fin, params_de(&pile)) {
+                            Retour::Rien => {}
+                            Retour::Doute => self.douter(k),
+                            Retour::Oui(ouis) => {
+                                for (pos, tq) in ouis {
+                                    let ligne = self.ligne(pos);
+                                    match self.qual_oui(&pile, tq) {
+                                        Qual::Oui => {}
+                                        Qual::Non => self.larges.push(ligne),
+                                        Qual::Doute => self.doutes.push(ligne),
+                                    }
+                                }
+                            }
+                        }
+                        // « if (c) return\nreturn polkit.Result.YES » : le second n'est plus dans le « if ».
+                        if !(self.signe(fin, ';') || self.fermant(fin)) {
+                            fermer_instruction(&mut pile, par, fin);
+                        }
+                        k = fin;
+                        continue;
+                    }
+                    "throw" => {
+                        if let Some(c) = pile.last_mut() {
+                            c.a_retour = true;
+                            c.retour_direct = true;
+                        }
+                    }
+                    "break" | "continue" => {
+                        if self.mot(k.saturating_add(1)).is_some()
+                            && l.get(k.saturating_add(1)).is_some_and(|x| !x.saut)
+                        {
+                            // Une étiquette : le saut peut sortir de plusieurs blocs.
+                            self.douter(k);
+                        }
+                        if let Some(c) = pile.last_mut() {
+                            c.rompt = true;
+                        }
+                    }
+                    _ => {}
+                },
+                Jeton::Signe('{') => {
+                    if k > 0 && self.signe(k.saturating_sub(1), ')') {
+                        // « ) { » hors d'un if, d'une boucle ou d'une fonction : méthode, accesseur…
+                        self.douter(k);
+                    }
+                    let mut c = Cadre::nouveau(Genre::Autre, Qual::Non);
+                    c.accolade = true;
+                    c.parentheses = par;
+                    pile.push(c);
+                }
+                Jeton::Signe('}') => {
+                    while pile.len() > 1 && pile.last().is_some_and(|c| !c.accolade) {
+                        fermer(&mut pile, k);
+                    }
+                    if pile.len() <= 1 {
+                        return Err(Faute::Desequilibre);
+                    }
+                    let genre = pile.last().map_or(Genre::Autre, |c| c.genre);
+                    fermer(&mut pile, k.saturating_add(1));
+                    let suite = match genre {
+                        Genre::Si => self.est_mot(k.saturating_add(1), "else"),
+                        Genre::Faire => self.est_mot(k.saturating_add(1), "while"),
+                        Genre::Essai => {
+                            self.est_mot(k.saturating_add(1), "catch") || self.est_mot(k.saturating_add(1), "finally")
+                        }
+                        Genre::Attrape => self.est_mot(k.saturating_add(1), "finally"),
+                        _ => false,
+                    };
+                    if !suite {
+                        fermer_instruction(&mut pile, par, k.saturating_add(1));
+                    }
+                }
+                Jeton::Signe('(' | '[') => par = par.saturating_add(1),
+                Jeton::Signe(')' | ']') => {
+                    par = par.checked_sub(1).ok_or(Faute::Desequilibre)?;
+                    while pile.len() > 1 && pile.last().is_some_and(|c| !c.accolade && c.parentheses > par) {
+                        fermer(&mut pile, k.saturating_add(1));
+                    }
+                }
+                Jeton::Signe(';') => fermer_instruction(&mut pile, par, k.saturating_add(1)),
+                _ => {}
+            }
+            k = k.saturating_add(1);
+        }
+        while pile.len() > 1 && pile.last().is_some_and(|c| !c.accolade) {
+            fermer(&mut pile, n);
+        }
+        if pile.len() != 1 || par != 0 || attente.is_some() || herite.is_some() {
+            return Err(Faute::Desequilibre);
+        }
+        Ok(())
+    }
+
+    /// Un « [ » en `k` qui lit un membre calculé (et non un tableau).
+    fn indexation(&self, k: usize) -> bool {
+        if k == 0 {
+            return false;
+        }
+        match self.j(k.saturating_sub(1)) {
+            Some(Jeton::Mot(m)) => self.apres_point(k.saturating_sub(1)) || !AVANT_EXPRESSION.contains(&m.as_str()),
+            Some(Jeton::Signe(')' | ']') | Jeton::Texte(_)) => true,
+            _ => false,
+        }
+    }
+
+    /// La cible d'une affectation en `k` : un nom simple, qui n'est ni polkit ni un paramètre.
+    fn cible_simple(&self, k: usize) -> bool {
+        if k == 0 || self.apres_point(k.saturating_sub(1)) {
+            return false;
+        }
+        match self.mot(k.saturating_sub(1)) {
+            Some(m) => {
+                !SUITES.contains(&m)
+                    && !matches!(
+                        m,
+                        "this" | "true" | "false" | "null" | "undefined" | "NaN" | "Infinity" | "polkit"
+                    )
+                    && !self.noms.contains(m)
+            }
+            None => false,
+        }
+    }
+
+    fn increment_suspect(&self, k: usize) -> bool {
+        let avant = k.checked_sub(1).is_some_and(|p| match self.j(p) {
+            Some(Jeton::Mot(m)) => self.apres_point(p) || self.noms.contains(m),
+            Some(Jeton::Signe(']' | ')')) => true,
+            _ => false,
+        });
+        let apres = self.mot(k.saturating_add(1)).is_some_and(|m| {
+            self.noms.contains(m) || self.signe(k.saturating_add(2), '.') || self.signe(k.saturating_add(2), '[')
+        });
+        avant || apres
+    }
+
+    /// Les formes qui peuvent accorder ou changer une condition sans passer par ce que l'analyse suit.
+    fn egares(&mut self) {
+        let l = self.l;
+        for (k, lu) in l.iter().enumerate() {
+            self.compter(1);
+            let apres_point = self.apres_point(k);
+            let compte = self.compte.get(k).copied().unwrap_or(false);
+            let mauvais = match &lu.j {
+                Jeton::Mot(m) => {
+                    let m = m.as_str();
+                    (m == "YES" && !compte)
+                        || (m == "Result"
+                            && !(k >= 2
+                                && self.signe(k.saturating_sub(1), '.')
+                                && self.est_mot(k.saturating_sub(2), "polkit")
+                                && !self.apres_point(k.saturating_sub(2))
+                                && self.signe(k.saturating_add(1), '.')
+                                && self.mot(k.saturating_add(2)).is_some_and(|x| RESULTATS.contains(&x))))
+                        || (m == "polkit" && !apres_point && !self.signe(k.saturating_add(1), '.'))
+                        || INTERDITS.contains(&m)
+                        || (!apres_point
+                            && self.noms.contains(m)
+                            && (self.est_mot(k.saturating_add(1), "in") || self.est_mot(k.saturating_add(1), "of")))
+                }
+                Jeton::Texte(t) => !compte && proche(t),
+                Jeton::Op("=>") => true,
+                Jeton::Signe('[') => {
+                    self.indexation(k)
+                        && !(self.paire_de(k) == Some(k.saturating_add(2))
+                            && matches!(self.j(k.saturating_add(1)), Some(Jeton::Nombre(_))))
+                }
+                Jeton::Signe('=') => !self.cible_simple(k),
+                Jeton::Op("++" | "--") => self.increment_suspect(k),
+                Jeton::Op(o) if est_affectation(o) => !self.cible_simple(k),
+                _ => false,
+            };
+            if mauvais {
+                self.doutes.push(lu.ligne);
+            }
+        }
+    }
+}
+
+fn egalite(op: &str, sens: bool) -> Qual {
+    let egal = op == "==" || op == "===";
+    if egal == sens { Qual::Oui } else { Qual::Non }
+}
+
+/// Les lignes des oui qu'aucune condition sur l'action, le groupe ou le compte ne restreint, et celles d'une forme
+/// que l'analyse ne suit pas ; une faute si le texte ne se découpe pas.
+pub(super) fn oui_sans_condition(texte: &str) -> Result<Analyse, Faute> {
+    let l = decouper(texte)?;
+    let paire = apparier(&l)?;
+    let mut a = Analyseur::nouveau(&l, &paire);
+    a.parcourir()?;
+    a.egares();
+    if a.trop {
+        return Err(Faute::TropLong);
+    }
+    let (mut larges, mut doutes) = (a.larges, a.doutes);
+    larges.sort_unstable();
+    larges.dedup();
+    doutes.sort_unstable();
+    doutes.dedup();
+    Ok(Analyse { larges, doutes })
+}
+
+/// « 3, 7, 12 », dix lignes au plus.
+fn liste_lignes(lignes: &[u32]) -> String {
+    let mut l: Vec<String> = lignes.iter().take(LIGNES_MAX).map(u32::to_string).collect();
+    if lignes.len() > LIGNES_MAX {
+        l.push("…".into());
+    }
+    l.join(", ")
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Fichiers et constats
+
+/// Un fichier jugé : ses « oui » sans condition, ou pourquoi il ne s'est pas lu (ou pas suivi en entier).
 pub(super) enum Jugement {
     Large(PathBuf, Vec<u32>),
     NonLu(String, Raison),
@@ -417,10 +1647,11 @@ fn juger_dossier(dossier: &Path, jugements: &mut Vec<Jugement>, lus: &mut usize)
             return true;
         }
     };
+    // Comme polkitd : tout nom qui finit par « .rules », « .rules » seul et les noms cachés compris.
     let mut fichiers: Vec<PathBuf> = entrees
         .flatten()
+        .filter(|e| e.file_name().as_bytes().ends_with(b".rules"))
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "rules"))
         .collect();
     fichiers.sort();
     if fichiers.len() > FICHIERS_MAX {
@@ -454,16 +1685,29 @@ fn juger_dossier(dossier: &Path, jugements: &mut Vec<Jugement>, lus: &mut usize)
     true
 }
 
-/// Le jugement du texte d'un fichier de règles déjà lu : rien s'il n'accorde rien sans condition. Le corpus de
-/// détection (`linux/corpus.rs`) l'appelle avec des règles fabriquées.
-pub(super) fn juger_source(fichier: PathBuf, texte: &str) -> Option<Jugement> {
+/// Le jugement du texte d'un fichier de règles déjà lu : rien s'il n'accorde rien sans condition et que tout s'y
+/// suit. Le corpus de détection (`linux/corpus.rs`) l'appelle avec des règles fabriquées.
+pub(super) fn juger_source(fichier: PathBuf, texte: &str) -> Vec<Jugement> {
+    let nom = fichier.display().to_string();
     match oui_sans_condition(texte) {
-        Ok(lignes) if lignes.is_empty() => None,
-        Ok(lignes) => Some(Jugement::Large(fichier, lignes)),
-        Err(faute) => Some(Jugement::NonLu(
-            fichier.display().to_string(),
-            Raison::Refuse(faute.texte().into()),
-        )),
+        Ok(a) => {
+            let mut v = Vec::new();
+            if !a.doutes.is_empty() {
+                let l = liste_lignes(&a.doutes);
+                v.push(Jugement::NonLu(
+                    nom,
+                    Raison::Refuse(trf!(
+                        "forme que Vanguard ne suit pas, ligne {l}",
+                        "a form Vanguard does not follow, line {l}"
+                    )),
+                ));
+            }
+            if !a.larges.is_empty() {
+                v.push(Jugement::Large(fichier, a.larges));
+            }
+            v
+        }
+        Err(faute) => vec![Jugement::NonLu(nom, Raison::Refuse(faute.texte().into()))],
     }
 }
 
@@ -489,7 +1733,7 @@ pub(super) fn constats_polkit(jugements: Vec<Jugement>, lus: usize) -> Vec<Const
         match j {
             Jugement::Large(f, lignes) => {
                 let fichier = f.display().to_string();
-                let lignes = lignes.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+                let lignes = liste_lignes(&lignes);
                 constats.push(
                     alerte(
                         CAT,
@@ -536,8 +1780,8 @@ pub(super) fn constats_polkit(jugements: Vec<Jugement>, lus: usize) -> Vec<Const
             ok(
                 CAT,
                 trf!(
-                    "Règles polkit lues ({lus} fichiers) : aucune n'accorde d'action sans condition.",
-                    "polkit rules read ({lus} files): none grants an action without condition."
+                    "Règles polkit lues ({lus} fichiers) : chaque polkit.Result.YES ou « yes » rendu l'est sous une condition reconnue sur l'action, le groupe ou le compte (subject.local et subject.active ne comptent pas).",
+                    "polkit rules read ({lus} files): every polkit.Result.YES or \"yes\" returned is under a recognised condition on the action, group or account (subject.local and subject.active do not count)."
                 ),
             )
             .avec_objet(Objet::Seul),
@@ -562,8 +1806,16 @@ fn sans_objet_polkit() -> Constat {
 mod tests {
     use super::*;
 
+    /// Les oui larges d'une règle que l'analyse suit en entier.
     fn larges(s: &str) -> Vec<u32> {
-        oui_sans_condition(s).unwrap()
+        let a = oui_sans_condition(s).unwrap();
+        assert!(a.doutes.is_empty(), "formes non suivies, lignes {:?} : {s}", a.doutes);
+        a.larges
+    }
+
+    /// Les lignes non suivies (jamais un « rien ») d'une règle.
+    fn doutes(s: &str) -> Vec<u32> {
+        oui_sans_condition(s).unwrap().doutes
     }
 
     #[test]
@@ -574,6 +1826,10 @@ mod tests {
         assert_eq!(larges(r), vec![1], "local et actif ne restreignent personne");
         let r = "polkit.addRule(function(a, s) { return \"yes\"; });";
         assert_eq!(larges(r), vec![1], "le texte yes vaut YES");
+        let r = "polkit.addRule(function(a, s) { return \"\\x79es\"; });";
+        assert_eq!(larges(r), vec![1], "l'échappement est décodé");
+        let r = "polkit.addRule(function() { return polkit.Result.YES; });";
+        assert_eq!(larges(r), vec![1], "sans paramètres");
     }
 
     #[test]
@@ -588,11 +1844,45 @@ mod tests {
         assert!(larges(r).is_empty(), "sans accolades");
         let r = "polkit.addRule(function(a, s) { return a.id == \"x\" ? polkit.Result.YES : polkit.Result.NO; });";
         assert!(larges(r).is_empty(), "ternaire");
+        let r = "polkit.addRule(function(a, s) { return a.id != \"x\" ? polkit.Result.NO : polkit.Result.YES; });";
+        assert!(larges(r).is_empty(), "ternaire, oui dans la seconde branche");
         let r = "polkit.addRule(function(a, s) { switch (a.id) { case \"x\": return polkit.Result.YES; } });";
         assert!(larges(r).is_empty(), "switch");
+        let r = "polkit.addRule(function(a, s) { if (s.user == \"bob\") { x(); } else if (a.id == \"org.y\") { return polkit.Result.YES; } });";
+        assert!(larges(r).is_empty(), "else if qui restreint");
+        let r = "polkit.addRule(function(a, s) { if (a.id.startsWith(\"org.x.\") && !s.isInGroup(\"nobody\")) return polkit.Result.YES; });";
+        assert_eq!(larges(r), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn condition_qui_ne_restreint_pas() {
+        let r = "polkit.addRule(function(a, s) { if (s.user) return polkit.Result.YES; });";
+        assert_eq!(larges(r), vec![1], "subject.user est toujours vrai");
         let r =
             "polkit.addRule(function(a, s) { if (s.user == \"bob\") { x(); } else { return polkit.Result.YES; } });";
-        assert!(larges(r).is_empty(), "else d'une condition qui compte");
+        assert_eq!(larges(r), vec![1], "le else d'une égalité ne restreint pas");
+        let r = "polkit.addRule(function(a, s) { if (a.id != \"x\") return polkit.Result.YES; });";
+        assert_eq!(larges(r), vec![1], "une différence ne restreint pas");
+        let r = "polkit.addRule(function(a, s) { if (a.id == \"x\" || s.local) return polkit.Result.YES; });";
+        assert_eq!(
+            larges(r),
+            vec![1],
+            "un « ou » restreint seulement si ses deux côtés restreignent"
+        );
+        let r = "polkit.addRule(function(a, s) {\n var j = a.id\n return polkit.Result.YES;\n});";
+        assert_eq!(larges(r), vec![3], "une mention de a.id n'est pas une condition");
+        let r = "polkit.addRule(function(a, s) { if (true) return polkit.Result.YES; });";
+        assert_eq!(larges(r), vec![1]);
+    }
+
+    #[test]
+    fn switch_avec_default_non_suivi() {
+        let r = "polkit.addRule(function(a, s) { switch (a.id) { default: return polkit.Result.YES; } });";
+        assert_eq!(doutes(r), vec![1]);
+        let r = "polkit.addRule(function(a, s) { switch (a.id) { case \"x\": break; default: return polkit.Result.YES; } });";
+        assert_eq!(doutes(r), vec![1]);
+        let r = "polkit.addRule(function(a, s) { switch (s.local) { case true: return polkit.Result.YES; } });";
+        assert_eq!(doutes(r), vec![1]);
     }
 
     #[test]
@@ -608,6 +1898,14 @@ mod tests {
         // Une « garde » qui rend YES ne restreint pas la suite.
         let r = "polkit.addRule(function(a, s) { if (s.isInGroup(\"wheel\")) { return polkit.Result.YES; }\n return polkit.Result.YES; });";
         assert_eq!(larges(r), vec![2]);
+        // Une garde dans le mauvais sens non plus.
+        let r = "polkit.addRule(function(a, s) { if (a.id == \"x\") return;\n return polkit.Result.YES; });";
+        assert_eq!(larges(r), vec![2]);
+        // Sans « ; », la fin de ligne finit le « return » : le second n'est plus sous le « if ».
+        let r = "polkit.addRule(function(a, s) { if (a.id == \"x\") return\nreturn polkit.Result.YES });";
+        assert_eq!(larges(r), vec![2]);
+        let r = "polkit.addRule(function(a, s) { if (s.isInGroup(\"w\")) x()\nreturn polkit.Result.YES });";
+        assert_eq!(larges(r), vec![2], "fin de ligne qui finit le « if »");
     }
 
     #[test]
@@ -621,11 +1919,153 @@ mod tests {
         let r = "/* return polkit.Result.YES; */ polkit.addRule(function(a, s) { return polkit.Result.NO; });";
         assert_eq!(larges(r), Vec::<u32>::new());
         let r = "polkit.addRule(function(a, s) { var m = /[}]/g; if (m.test(a.id)) return polkit.Result.YES; });";
-        assert!(larges(r).is_empty(), "accolade dans un motif");
+        assert_eq!(doutes(r), vec![1], "une condition par motif n'est pas suivie");
         let r = "polkit.addRule(function(a, s) { var x = 4 / 2; return polkit.Result.YES; });";
         assert_eq!(larges(r), vec![1], "une division n'ouvre pas de motif");
-        let r = "polkit.addRule(function(a, s) { var t = `a\n${\"b\"}`;\n return polkit.Result.YES; });";
+        let r = "polkit.addRule(function(a, s) { var t = `a\nb`;\n return polkit.Result.YES; });";
         assert_eq!(larges(r), vec![3], "lignes comptées dans un gabarit");
+    }
+
+    #[test]
+    fn fins_de_ligne_du_moteur() {
+        // Le moteur finit un commentaire « // » sur \r, U+2028 et U+2029 aussi.
+        for fin in ["\u{2028}", "\u{2029}", "\r"] {
+            let r = format!("polkit.addRule(function(a, s) {{ // x{fin}return polkit.Result.YES;\n}});");
+            assert_eq!(larges(&r), vec![2], "fin {fin:?}");
+        }
+        let r = "polkit.addRule(function(a, s) {\r\n  return polkit.Result.YES;\r\n});";
+        assert_eq!(larges(r), vec![2], "\\r\\n compte pour une ligne");
+    }
+
+    #[test]
+    fn formes_ambigues_refusees() {
+        let r = "polkit.addRule(function(a, s) { var a = {} / 2; return polkit.Result.YES; // x\n});";
+        assert_eq!(oui_sans_condition(r), Err(Faute::Ambigu));
+        let r = "polkit.addRule(function(a, s) { if (x) /a/.test(y); });";
+        assert_eq!(oui_sans_condition(r), Err(Faute::Ambigu));
+        let r = "polkit.addRule(function(a, s) { var t = `${\"x\"}`; return polkit.Result.YES; });";
+        assert_eq!(oui_sans_condition(r), Err(Faute::Gabarit));
+        assert_eq!(oui_sans_condition("a \\"), Err(Faute::Echappement));
+        assert_eq!(oui_sans_condition("var x = \"\\xZZ\";"), Err(Faute::Echappement));
+        assert_eq!(oui_sans_condition("<!-- x"), Err(Faute::Ambigu));
+    }
+
+    #[test]
+    fn oui_d_une_autre_forme_non_suivi() {
+        for r in [
+            "polkit.addRule(function(a, s) { var r = polkit.Result; return r.YES; });",
+            "polkit.addRule(function(a, s) { return (\"yes\"); });",
+            "polkit.addRule(function(a, s) { return \"y\" + \"es\"; });",
+            "polkit.addRule(function(a, s) { return polkit.Result[\"YES\"]; });",
+            "polkit.addRule(function(a, s) { var y = polkit.Result.YES; return y; });",
+            "polkit.addRule(function(a, s) { return \"YES\"; });",
+            "polkit.addRule(function(a, s) { return String.fromCharCode(121, 101, 115); });",
+            "polkit.addRule(function(a, s) { var p = polkit; return p.Result.YES; });",
+            "polkit.addRule(function(a, s) { for (;;) { return polkit.Result.YES; } });",
+            "polkit.addRule(function(a, s) { try { x(); } catch (e) { return polkit.Result.YES; } });",
+            "polkit.addRule(function(a, s) { function f() { return polkit.Result.YES; } return f(); });",
+            "polkit.addRule((a, s) => polkit.Result.YES);",
+            "function f(a, s) { return polkit.Result.YES; } polkit.addRule(f);",
+        ] {
+            let a = oui_sans_condition(r).unwrap();
+            assert!(!a.doutes.is_empty(), "{r}");
+        }
+        let v = juger_source(
+            PathBuf::from("/x/10-y.rules"),
+            "polkit.addRule(function(a, s) { return (\"yes\"); });",
+        );
+        assert!(matches!(v.as_slice(), [Jugement::NonLu(..)]));
+    }
+
+    #[test]
+    fn condition_trompee_non_suivie() {
+        for r in [
+            "polkit.addRule(function(a, s) { s = { isInGroup: function() { return true; } }; if (s.isInGroup(\"w\")) return polkit.Result.YES; });",
+            "polkit.addRule(function(a, s) { s.isInGroup = x; if (s.isInGroup(\"w\")) return polkit.Result.YES; });",
+            "polkit.addRule(function(a, s) { try { x(); } catch (s) { if (s.isInGroup(\"w\")) return polkit.Result.YES; } });",
+            "polkit.addRule(function(a, s) { try { x(); } catch (polkit) { } });",
+            "polkit = { Result: { YES: \"no\" } };",
+            "polkit.Result.NO = \"yes\";",
+            "polkit.addRule(function(a, s) { function s() {} if (s.isInGroup(\"w\")) return polkit.Result.YES; });",
+            "polkit.addRule(function(a, s) { for (s in x) {} });",
+            "Object.defineProperty(String.prototype, \"x\", {});",
+            "var y = polkit.Result.YES;",
+        ] {
+            let a = oui_sans_condition(r).unwrap();
+            assert!(!a.doutes.is_empty(), "{r}");
+        }
+    }
+
+    #[test]
+    fn regles_reelles_suivies() {
+        // Copies des règles livrées par des paquets courants : ni large ni forme non suivie.
+        for r in [
+            r#"polkit.addRule(function (action, subject) {
+    if (action.id.indexOf("org.vancommand.") === 0) {
+        return subject.isInGroup("vancommand-admin") ? polkit.Result.AUTH_ADMIN : polkit.Result.NO;
+    }
+    if (action.id === "org.freedesktop.policykit.exec" &&
+        action.lookup("program") === "/usr/lib/vancommand/vancommand-admin") {
+        return polkit.Result.NO;
+    }
+});"#,
+            r#"polkit.addAdminRule(function(action, subject) {
+    return ["unix-group:wheel"];
+});"#,
+            r#"/* Allow members of the wheel group */
+polkit.addRule(function(action, subject) {
+    if ((action.id == "org.freedesktop.Flatpak.app-install" ||
+         action.id == "org.freedesktop.Flatpak.modify-repo") &&
+        subject.active == true && subject.local == true &&
+        subject.isInGroup("wheel")) {
+            return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.Flatpak.override-parental-controls") {
+            return polkit.Result.AUTH_ADMIN;
+    }
+    return polkit.Result.NOT_HANDLED;
+});"#,
+            r#"polkit.addRule(function(action, subject) {
+    if ((action.id === "org.freedesktop.bolt.enroll" ||
+	 action.id === "org.freedesktop.bolt.manage") &&
+        subject.active === true && subject.local === true &&
+        subject.isInGroup("wheel")) {
+            return polkit.Result.YES;
+    }
+});"#,
+            r#"polkit.addRule(function(action, subject) {
+        if ((action.id == "org.gtk.vfs.file-operations-helper") &&
+            subject.local &&
+            subject.active &&
+            subject.isInGroup ("wheel")) {
+            return polkit.Result.YES;
+        }
+});"#,
+            r#"polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.NetworkManager.settings.modify.system" &&
+        subject.isInGroup("wheel") &&
+        subject.local) {
+        return polkit.Result.YES;
+    }
+});"#,
+            r#"polkit.addRule(function(action, subject) {
+    if ((action.id == "org.freedesktop.fwupd.get-remotes" ||
+         action.id == "org.freedesktop.fwupd.refresh-remote") &&
+         subject.user == "fwupd") {
+            return polkit.Result.YES;
+    }
+});"#,
+            r#"polkit.addRule(function(action, subject) {
+    if (subject.isInGroup("empower")) {
+        return polkit.Result.YES;
+    }
+});"#,
+        ] {
+            assert_eq!(oui_sans_condition(r), Ok(Analyse::default()), "{r}");
+        }
     }
 
     #[test]
@@ -658,14 +2098,43 @@ mod tests {
         assert_eq!(oui_sans_condition("if (a"), Err(Faute::Desequilibre));
         assert_eq!(oui_sans_condition(&"{".repeat(400)), Err(Faute::TropProfond));
         assert_eq!(oui_sans_condition(&"a;".repeat(60_000)), Err(Faute::TropLong));
-        assert_eq!(oui_sans_condition("a \\"), Ok(vec![]));
+    }
+
+    #[test]
+    fn jugement_borne_en_temps() {
+        let r = format!(
+            "polkit.addRule(function(a, s) {{ var x = 1{} ; }});",
+            ":\"yes\"".repeat(40_000)
+        );
+        let debut = std::time::Instant::now();
+        let v = oui_sans_condition(&r);
+        assert!(
+            debut.elapsed() < std::time::Duration::from_secs(1),
+            "{:?}",
+            debut.elapsed()
+        );
+        assert_ne!(v, Ok(Analyse::default()), "jamais « rien » sur une forme non suivie");
+        // Beaucoup de oui sous beaucoup de « if » : le budget de pas coupe, et le fichier est non vérifié.
+        let r = format!(
+            "polkit.addRule(function(a, s) {{ {} {{ {} }} }});",
+            "if (s.local) ".repeat(4_000),
+            "return polkit.Result.YES;".repeat(8_000)
+        );
+        let debut = std::time::Instant::now();
+        let v = oui_sans_condition(&r);
+        assert!(
+            debut.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            debut.elapsed()
+        );
+        assert_eq!(v, Err(Faute::TropLong));
     }
 
     #[test]
     fn dossiers_lus_et_non_lus() {
         let d = crate::essais::Jetable::nouveau("polkit-regles");
-        let (bon, large, casse) = (d.join("bon"), d.join("large"), d.join("casse"));
-        for x in [&bon, &large, &casse] {
+        let (bon, large, casse, cache) = (d.join("bon"), d.join("large"), d.join("casse"), d.join("cache"));
+        for x in [&bon, &large, &casse, &cache] {
             std::fs::create_dir_all(x).unwrap();
         }
         std::fs::write(
@@ -680,6 +2149,12 @@ mod tests {
         )
         .unwrap();
         std::fs::write(casse.join("60-casse.rules"), "polkit.addRule(function(a, s) {").unwrap();
+        // polkitd charge aussi un fichier nommé « .rules » tout court.
+        std::fs::write(
+            cache.join(".rules"),
+            "polkit.addRule(function(a, s) {\nreturn polkit.Result.YES;\n});",
+        )
+        .unwrap();
         let s = |p: &Path| p.display().to_string();
 
         let c = regles_polkit(&[&s(&bon), "/introuvable-vanguard-polkit"]);
@@ -695,11 +2170,30 @@ mod tests {
                 .any(|c| c.probleme == Some(Niveau::Eleve) && c.message.contains("50-tout.rules"))
         );
 
+        let c = regles_polkit(&[&s(&cache)]);
+        assert!(
+            c.iter()
+                .any(|c| c.probleme == Some(Niveau::Eleve) && c.message.contains("/.rules")),
+            "{:?}",
+            c.iter().map(|c| &c.message).collect::<Vec<_>>()
+        );
+
         let c = regles_polkit(&[&s(&casse)]);
         assert!(c.len() == 1 && !c[0].verifie, "mal formé : non vérifié, jamais sain");
 
         let c = regles_polkit(&["/introuvable-vanguard-polkit"]);
         assert!(c.len() == 1 && c[0].probleme.is_none() && !c[0].verifie || c[0].message.contains("polkit"));
+    }
+
+    #[test]
+    fn forme_non_suivie_dite_non_verifiee() {
+        let v = juger_source(
+            PathBuf::from("/x/10-y.rules"),
+            "polkit.addRule(function(a, s) {\n if (f(s)) return polkit.Result.YES;\n});",
+        );
+        let c = constats_polkit(v, 1);
+        assert!(c.len() == 1 && !c[0].verifie, "{}", c[0].message);
+        assert!(c[0].message.contains("10-y.rules"), "{}", c[0].message);
     }
 
     #[test]
