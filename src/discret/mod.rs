@@ -987,12 +987,16 @@ pub(crate) fn noter_changement(avant: Mode, apres: Mode) -> bool {
     } else {
         Niveau::Info
     };
-    crate::modele::journal::noter(
-        Evenement::action(Source::Utilisateur, &quoi, true, &[])
-            .cle(Some(&format!("discret|mode|{}", apres.cle())))
-            .gravite(gravite),
-    )
-    .is_some()
+    let ev = Evenement::action(Source::Utilisateur, &quoi, true, &[])
+        .cle(Some(&format!("discret|mode|{}", apres.cle())))
+        .gravite(gravite);
+    // La baisse n'a lieu que vraiment notée : remise à plus tard (journal tenu par un autre Vanguard), sa note se
+    // perdait si ce processus s'arrêtait avant de l'écrire.
+    if apres == Mode::ToujoursDiscret {
+        crate::modele::journal::noter_ecrit(ev).is_some()
+    } else {
+        crate::modele::journal::noter(ev).is_some()
+    }
 }
 
 #[cfg(test)]

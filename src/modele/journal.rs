@@ -1631,8 +1631,20 @@ fn dossier_du_journal() -> PathBuf {
 }
 
 /// Note un événement dans le journal de cet ordinateur. Un échec ne retient jamais ce qui l'a causé (l'alerte est
-/// notifiée, le geste fait) : il va au journal des erreurs. Rend l'identifiant noté.
+/// notifiée, le geste fait) : il va au journal des erreurs. Rend l'identifiant noté, ou remis à plus tard faute de
+/// verrou (écrit à la prochaine écriture de ce processus).
 pub(crate) fn noter(ev: Evenement) -> Option<String> {
+    noter_avec(ev, true)
+}
+
+/// Comme `noter`, mais rend l'identifiant seulement si l'événement est vraiment écrit au journal : jamais remis à
+/// plus tard. Pour une baisse de protection, qui n'a lieu que notée (« Toujours discret », coupure du temps réel) :
+/// remise, elle se perdait si le processus s'arrêtait avant de pouvoir l'écrire, et la baisse restait sans trace.
+pub(crate) fn noter_ecrit(ev: Evenement) -> Option<String> {
+    noter_avec(ev, false)
+}
+
+fn noter_avec(ev: Evenement, remettre: bool) -> Option<String> {
     let dossier = dossier_du_journal();
     // En administrateur dans le dossier d'un compte (sudo -E), rien n'est écrit, exprès (comme les sceaux) : ce
     // n'est pas une panne à rapporter.
@@ -1658,14 +1670,14 @@ pub(crate) fn noter(ev: Evenement) -> Option<String> {
         // Tenu par un autre Vanguard au-delà de l'attente : gardé pour la prochaine écriture de ce processus (ou sa
         // fin, `ecrire_differes`), sans rien écrire ni réessayer en boucle. Le journal des erreurs, lui, ne passe pas
         // par ce verrou.
-        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && remettre => {
             let perdus = differer(&dossier, evs);
             noter_perdus(&dossier, perdus);
             super::Echec::echoue("evenements/noter", remis(&e, perdus)).journaliser();
             Some(id)
         }
         // Rien d'écrit, pour une raison qui tient à cet événement ou au journal (mois plein, autotest, verrou
-        // inutilisable) : les différés d'avant lui sont gardés, lui non. Il est compté perdu, comme eux : un verrou
+        // inutilisable, ou tenu ailleurs pour `noter_ecrit`) : les différés d'avant lui sont gardés, lui non. Il est compté perdu, comme eux : un verrou
         // remplacé par un dossier jetait sinon chaque événement sans que rien ne le dise (`noter_perdus` n'écrit
         // rien pendant un autotest).
         Err(e) => {
@@ -1728,6 +1740,22 @@ pub(crate) fn ecrire_differes() {
 #[cfg(test)]
 thread_local! {
     static ATTENTE_NOTER: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// Pour les essais des autres modules : tient le verrou du journal de ce fil, et n'attend plus qu'un instant pour
+/// noter (`noter_ecrit` refusé, `noter` remis à plus tard). Rendu : le verrou, relâché à sa chute.
+#[cfg(test)]
+pub(crate) fn tenir_le_journal() -> crate::socle::Verrou {
+    let d = dossier_du_journal();
+    let _ = std::fs::create_dir_all(&d);
+    ATTENTE_NOTER.with(|a| a.set(Some(std::time::Duration::from_millis(200))));
+    crate::socle::Verrou::prendre_nomme(&d, VERROU).expect("verrou du journal")
+}
+
+/// Ce que le journal de ce fil a vraiment écrit (pour les essais des autres modules).
+#[cfg(test)]
+pub(crate) fn ecrits_du_fil() -> Vec<Evenement> {
+    lire_dans(&dossier_du_journal()).evenements
 }
 
 fn attente_noter() -> std::time::Duration {

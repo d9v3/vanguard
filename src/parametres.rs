@@ -1743,6 +1743,63 @@ mod tests {
     /// la personne revenue à Automatique) ne voit jamais « Toujours discret » posé sur un état que l'accord n'a pas
     /// vu, ni noté au journal.
     #[test]
+    fn toujours_discret_seulement_vraiment_note() {
+        use crate::discret::Mode;
+        // Le vrai journal (celui de ce fil), tenu par un autre Vanguard : la note de la baisse ne s'écrit pas tout de
+        // suite. Remise à plus tard, elle se perdait si ce processus s'arrêtait avant ; la baisse est donc refusée,
+        // le fichier tel qu'avant, et rien n'est noté ensuite (rien n'a changé).
+        let f = jetable("discret-journal-tenu");
+        enregistrer_dans(
+            &Fichier {
+                performance: Some("normal".into()),
+                ..Fichier::default()
+            },
+            &f,
+        )
+        .unwrap();
+        let avant = std::fs::read(&f).unwrap();
+        {
+            let _tenu = crate::modele::journal::tenir_le_journal();
+            let r = performance_dans(
+                &f,
+                Mode::ToujoursDiscret,
+                false,
+                || true,
+                crate::discret::noter_changement,
+            );
+            assert!(r.is_err(), "{r:?}");
+        }
+        assert_eq!(std::fs::read(&f).unwrap(), avant);
+        crate::modele::journal::ecrire_differes();
+        let notes = crate::modele::journal::ecrits_du_fil();
+        assert!(
+            !notes
+                .iter()
+                .any(|e| e.cle.as_deref() == Some("discret|mode|toujours-discret")),
+            "{notes:?}"
+        );
+        // Le journal libre : la même baisse passe, notée.
+        assert_eq!(
+            performance_dans(
+                &f,
+                Mode::ToujoursDiscret,
+                false,
+                || true,
+                crate::discret::noter_changement
+            ),
+            Ok((Mode::Normal, Mode::ToujoursDiscret))
+        );
+        let notes = crate::modele::journal::ecrits_du_fil();
+        assert!(
+            notes
+                .iter()
+                .any(|e| e.cle.as_deref() == Some("discret|mode|toujours-discret")),
+            "{notes:?}"
+        );
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    #[test]
     fn toujours_discret_se_rejuge_sous_le_verrou() {
         use crate::discret::Mode;
         let f = jetable("rejuge");
