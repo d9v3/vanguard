@@ -7784,7 +7784,8 @@ fn plugin_d_exemple_et_labo() {
 
 /// La protection en temps réel : couper demande l'accord, avec la liste de ce qui s'arrête (refusé : rien d'écrit),
 /// pour une durée choisie ; c'est redit en tête du menu principal, et la remettre ne demande rien. Par la ligne de
-/// commande en français et en anglais, par le menu Paramètres, et dans l'aide des deux langues.
+/// commande en français et en anglais, par le menu Paramètres, et dans l'aide des deux langues. Par un tube, l'accord
+/// ne vaut pas ; l'accord à une vraie console est essayé dans `menus_dans_un_terminal`.
 #[test]
 fn protection_en_temps_reel_coupee_puis_remise() {
     let maison = maison_jetable();
@@ -7804,13 +7805,16 @@ fn protection_en_temps_reel_coupee_puis_remise() {
         let _ = std::fs::remove_dir_all(&maison);
         return;
     }
-    // Refusé : la liste a été montrée, rien n'est écrit.
+    // Refusé : la liste a été montrée, sans question (l'entrée est un tube), rien n'est écrit.
     let t = lancer("fr", &["parametres", "temps-reel", "non", "--pendant", "1h"], "n\n");
     assert!(
         t.contains("La surveillance horaire") && t.contains("Defender, le pare-feu et l'UAC"),
         "{t}"
     );
-    assert!(t.contains("[o/N]") && t.contains("Rien n'a changé"), "{t}");
+    assert!(
+        t.contains("L'entrée n'est pas une console") && t.contains("Rien n'a changé"),
+        "{t}"
+    );
     assert!(!fichier.exists());
     // Une durée inconnue, ou « --pendant » avec « oui » : refusés sans question.
     let t = lancer("fr", &["parametres", "temps-reel", "non", "--pendant", "2h"], "");
@@ -7818,40 +7822,28 @@ fn protection_en_temps_reel_coupee_puis_remise() {
     let t = lancer("fr", &["parametres", "temps-reel", "oui", "--pendant", "1h"], "");
     assert!(t.contains("--pendant va avec « non »"), "{t}");
     assert!(!fichier.exists());
-    // Accepté : coupée pour une heure, dit dans Paramètres et en tête du menu principal.
+    // « o » par un tube : la réponse ne vaut que tapée à une vraie console (un programme du compte ne coupe rien
+    // ainsi) ; la liste est montrée, rien n'est écrit. L'accord à la console : `menus_dans_un_terminal`.
     let t = lancer("fr", &["parametres", "temps-reel", "non", "--pendant", "1h"], "o\n");
-    assert!(t.contains("oui → non (jusqu'à"), "{t}");
-    assert!(fichier.is_file());
-    let t = lancer("fr", &["parametres"], "");
-    assert!(t.contains("temps-reel") && t.contains("non (jusqu'à"), "{t}");
-    let t = lancer("fr", &[], "q\n");
-    assert!(t.contains("temps réel coupé"), "{t}");
-    // Remise : sans question, le fichier retiré, et le menu ne le dit plus.
-    let t = lancer("fr", &["parametres", "temps-reel", "oui"], "");
-    assert!(t.contains("→ oui") && !t.contains("[o/N]"), "{t}");
-    assert!(!fichier.exists());
-    assert!(!lancer("fr", &[], "q\n").contains("temps réel coupé"));
-    // En anglais, jusqu'à reprise.
-    let t = lancer("en", &["settings", "real-time", "no"], "y\n");
     assert!(
-        t.contains("until you turn it back on") && t.contains("yes → no (until turned back on)"),
+        t.contains("L'entrée n'est pas une console") && t.contains("Rien n'a changé"),
         "{t}"
     );
-    assert!(lancer("en", &[], "q\n").contains("real-time off"));
-    lancer("en", &["settings", "real-time", "yes"], "");
     assert!(!fichier.exists());
-    // Par le menu : « s » (Paramètres), 4 (Protection en temps réel), 3 (4 heures), accord, puis revenir.
+    let t = lancer("en", &["settings", "real-time", "no"], "y\n");
+    assert!(t.contains("Nothing changed"), "{t}");
+    assert!(!fichier.exists());
+    // Par le menu : « s » (Paramètres), 4 (Protection en temps réel), 3 (4 heures), « o » : refusé de même.
     let t = lancer("fr", &[], "s\n4\n3\no\n\n\nq\n");
     assert!(
         t.contains("PROTECTION EN TEMPS RÉEL") || t.contains("Protection en temps réel"),
         "{t}"
     );
-    assert!(
-        t.contains("non, pendant 4 heures") && t.contains("oui → non (jusqu'à"),
-        "{t}"
-    );
-    assert!(fichier.is_file());
-    lancer("fr", &["parametres", "temps-reel", "oui"], "");
+    assert!(t.contains("Rien n'a changé") && !t.contains("oui → non"), "{t}");
+    assert!(!fichier.exists());
+    // Remise d'un état déjà oui : sans question.
+    let t = lancer("fr", &["parametres", "temps-reel", "oui"], "");
+    assert!(!t.contains("[o/N]"), "{t}");
     // L'aide, dans les deux langues.
     assert!(lancer("fr", &["parametres", "--help"], "").contains("temps-reel non"));
     assert!(lancer("en", &["settings", "--help"], "").contains("real-time no --for 1h|4h"));
@@ -8141,6 +8133,73 @@ mod menus_dans_un_terminal {
             repondu: 0,
         };
         (enfant, t, lecteur)
+    }
+
+    /// Vanguard lancé dans le terminal avec `args`, `touche` tapée à la question [o/N] ou [y/N] ; rend tout l'écran
+    /// une fois Vanguard fini.
+    fn repondre_a_la_console(maison: &std::path::Path, args: &[&str], langue: &str, touche: &str) -> String {
+        let (mut enfant, mut t, lecteur) = lancer_en(maison, args, langue);
+        let mut ecran = t.attendre(if langue == "en" { "[y/N]" } else { "[o/N]" }, 60);
+        t.taper(touche);
+        t.taper(ENTREE);
+        let fin = Instant::now() + Duration::from_secs(60);
+        let statut = loop {
+            if let Some(s) = enfant.try_wait().unwrap() {
+                break s;
+            }
+            if Instant::now() > fin {
+                let _ = enfant.kill();
+                panic!("Vanguard n'a pas fini en 60 s :\n{}", t.attendre("", 0));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(statut.success(), "{statut:?}");
+        ecran.push_str(&t.attendre("", 0));
+        drop(t);
+        let _ = lecteur.join();
+        ecran
+    }
+
+    /// La protection en temps réel coupée par un accord tapé à une vraie console (par un tube, il ne vaut pas :
+    /// `protection_en_temps_reel_coupee_puis_remise`) : pour une heure, dit dans Paramètres et en tête du menu, remise
+    /// sans question ; en anglais, jusqu'à reprise.
+    #[test]
+    fn protection_en_temps_reel_coupee_a_la_console() {
+        if super::en_root() {
+            return super::essais::saute("en root (unshare) : la coupure est refusée sans question");
+        }
+        let maison = maison_jetable();
+        let programme = std::path::Path::new(env!("CARGO_BIN_EXE_vanguard"));
+        let fichier = maison.join("donnees/vanguard/temps-reel.json");
+        let par_tube = |langue: &str, args: &[&str], entree: &str| {
+            let s = super::vanguard_dans(programme, &maison, langue, args, entree, 60);
+            assert_eq!(s.code, Some(0), "{args:?} : {}{}", s.texte, s.erreurs);
+            sans_couleurs(&s.texte)
+        };
+        let t = repondre_a_la_console(
+            &maison,
+            &["parametres", "temps-reel", "non", "--pendant", "1h"],
+            "fr",
+            "o",
+        );
+        assert!(t.contains("oui → non (jusqu'à"), "{t}");
+        assert!(fichier.is_file());
+        let t = par_tube("fr", &["parametres"], "");
+        assert!(t.contains("temps-reel") && t.contains("non (jusqu'à"), "{t}");
+        assert!(par_tube("fr", &[], "q\n").contains("temps réel coupé"));
+        let t = par_tube("fr", &["parametres", "temps-reel", "oui"], "");
+        assert!(t.contains("→ oui") && !t.contains("[o/N]"), "{t}");
+        assert!(!fichier.exists());
+        assert!(!par_tube("fr", &[], "q\n").contains("temps réel coupé"));
+        let t = repondre_a_la_console(&maison, &["settings", "real-time", "no"], "en", "y");
+        assert!(
+            t.contains("until you turn it back on") && t.contains("yes → no (until turned back on)"),
+            "{t}"
+        );
+        assert!(par_tube("en", &[], "q\n").contains("real-time off"));
+        par_tube("en", &["settings", "real-time", "yes"], "");
+        assert!(!fichier.exists());
+        let _ = std::fs::remove_dir_all(&maison);
     }
 
     #[test]
