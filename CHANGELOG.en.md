@@ -9,7 +9,7 @@ other in their day's paragraph. Only the latest version has its download page an
 Each version's commit carries its number at the end of its title: `git log --oneline -F --grep '(v0.62.0)'`, for
 example, finds it, to rebuild it if needed.
 
-## 0.103 (in preparation)
+## November 29, 2026: version 0.103.0
 
 - **Quiet mode: Vanguard no longer gets in the way of a game or a heavy application.** Under a load (GameMode active, a
   full-screen window under Hyprland or on Windows, or the processor above its number of cores for 2 minutes), the hourly

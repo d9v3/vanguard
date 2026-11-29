@@ -9,7 +9,7 @@ jour est permise ; elles se suivent dans le paragraphe de leur journée. Seule l
 téléchargement et garde son étiquette dans le dépôt. Le commit de chaque version porte son numéro à la fin de son
 titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pour la recompiler au besoin.
 
-## 0.103 (en préparation)
+## 29 novembre 2026 : version 0.103.0
 
 - **Mode discret : Vanguard ne gêne plus un jeu ni une application lourde.** Sous une charge (GameMode actif, une
   fenêtre en plein écran sous Hyprland ou Windows, ou le processeur au-dessus de son nombre de cœurs pendant 2 minutes),
