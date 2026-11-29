@@ -268,8 +268,9 @@ version = "0.4.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.curve25519-dalek]]
-version = "5.0.0"
+version = "5.1.0"
 criteria = "safe-to-deploy"
+notes = "Correctif de RUSTSEC-2026-0620 (AVX-512 IFMA), même éditeur et mêmes dépendances que 5.0.0 ; diff relu pour fs, réseau, processus, build.rs (inchangé) et unsafe (un seul de plus, même macro que les autres backends)"
 
 [[exemptions.curve25519-dalek-derive]]
 version = "0.1.1"
