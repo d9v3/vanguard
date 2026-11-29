@@ -1693,6 +1693,23 @@ pub(crate) mod tests_sh_chaine {
             .sum()
     }
 
+    /// Le lancement de pkexec d'etat_root.rs passe par une variable (`Command::new(pkexec)`), que `compte_sudo` ne voit
+    /// pas : il est compté ici, seul, avec la recherche du vrai pkexec (sa définition et son appel) et son lancement
+    /// par `commande::lancer`. Un second lancement, vers un autre programme ou un shell, fait échouer l'essai.
+    #[test]
+    fn etat_root_un_seul_lancement() {
+        let src = include_str!("etat_root.rs");
+        let code = crate::menu::tests::blanchi(src.find("#[cfg(test)]\nmod ").map_or(src, |t| &src[..t]), true);
+        assert_eq!(code.matches("Command::new(").count(), 1, "Command::new");
+        assert_eq!(code.matches("Command::new(pkexec)").count(), 1, "Command::new(pkexec)");
+        assert_eq!(code.matches("chemin_pkexec(").count(), 2, "chemin_pkexec");
+        assert_eq!(code.matches("commande::lancer(").count(), 1, "commande::lancer");
+        for autre in ["process::Command", "Command::new", ".spawn(", ".exec(", "CommandExt"] {
+            let n = code.matches(autre).count();
+            assert!(n <= 1, "{autre} : {n}");
+        }
+    }
+
     /// Garde du lot Unix : aucune nouvelle commande d'élévation dans src/ (voir `SUDO_RESTANTS`), et chaque nombre
     /// exact : un nombre qui baisse se baisse aussi dans la table, pour qu'un appel ajouté plus tard ne s'y cache pas.
     #[test]

@@ -514,8 +514,8 @@ mod tests {
         const EXCEPTIONS: &[(&str, usize, &str)] = &[
             (
                 "machine/vidage.rs",
-                2,
-                "actes du processus élevé de Windows (vider un dossier de Windows, mettre un cache de côté) : des fichiers retirés ou renommés, pas un fichier de Vanguard à écrire",
+                3,
+                "actes du processus élevé de Windows (vider un dossier de Windows, mettre un cache de côté) : des fichiers retirés ou renommés, un dossier retiré, pas un fichier de Vanguard à écrire",
             ),
             (
                 "machine/linux/corpus.rs",
@@ -526,16 +526,6 @@ mod tests {
                 "machine/linux/http_unix.rs",
                 1,
                 "module d'essais (cfg(test)) : retire la prise Unix d'un faux démon laissée par un ancien processus",
-            ),
-            (
-                "machine/linux/docker_api.rs",
-                3,
-                "module d'essais (cfg(test)) : le faux démon Docker (sa prise retirée avant la pose et à l'arrêt) et le contexte témoin écrit dans le dossier jetable",
-            ),
-            (
-                "machine/mod.rs",
-                1,
-                "ports bloqués : après une correction acceptée, hors bilan",
             ),
             (
                 "machine/windows/mod.rs",
@@ -579,23 +569,23 @@ mod tests {
             ),
             (
                 "machine/defense_eleve.rs",
-                9,
+                11,
                 "enfant élevé de Défense (Linux) : fichier créé sans écraser ni suivre de lien (create_new, O_NOFOLLOW), avec son propriétaire et ses droits, écrit jusqu'au disque, dans un dossier de root fermé aux autres comptes ; remplacé par un voisin renommé seulement si le fichier n'a pas changé depuis la question ; un lien dur pour déplacer (rien n'est remplacé) ; la note d'avant retirée une fois le geste défait ; jamais sous les essais, hors bilan",
             ),
             (
                 "machine/linux/garde/poser.rs",
-                5,
-                "assistant root du garde (Linux) : son programme, son unité et ses réglages, chacun dans un temporaire créé sans écraser ni suivre de lien, ses droits posés, écrit jusqu'au disque puis renommé, dans un dossier de root fermé en écriture aux autres comptes ; le temporaire retiré si l'écriture échoue ; les fichiers du garde retirés à son retrait ; jamais sous les essais, hors bilan",
+                15,
+                "assistant root du garde (Linux) : son programme, son unité et ses réglages, chacun dans un temporaire créé sans écraser ni suivre de lien, ses droits (et le groupe du compte pour l'état tenu) posés sur le fichier ouvert, écrit jusqu'au disque puis renommé, dans un dossier de root fermé en écriture aux autres comptes ; le dossier d'état créé à la pose, ses droits posés explicitement (0755, quel que soit le masque) ; le temporaire retiré si l'écriture échoue ; les fichiers du garde retirés à son retrait ; jamais sous les essais, hors bilan",
             ),
             (
                 "machine/linux/isolement.rs",
-                4,
+                7,
                 "isolement du réseau (root, Linux) : retrait de ses propres fichiers dans des dossiers de root (état durable d'une persistance à moitié faite, état de /run remplacé par l'état durable, lien d'activation laissé par systemctl, unité et programme à la levée) ; les écritures passent par l'assistant root du garde (garde/poser.rs), jamais sous les essais, hors bilan",
             ),
             (
                 "machine/linux/garde/tenir.rs",
-                4,
-                "programme root de l'état tenu par root (Linux, lancé par pkexec) : son verrou (0600, sans suivre de lien), son journal ouvert en ajout sans suivre de lien et sa rotation par renommage, dans /var/lib/vanguard/etat, dossier de root fermé aux autres comptes ; l'état lui-même passe par l'écriture du garde (garde/poser.rs) ; jamais sous les essais, hors bilan",
+                6,
+                "programme root de l'état tenu par root (Linux, lancé par pkexec) : son verrou (0600, sans suivre de lien), ses journaux ouverts en ajout sans suivre de lien (0600 ; celui des baisses à part, jamais tourné par les autres ordres) et la rotation de l'autre par renommage, les restes temporaires d'une écriture interrompue retirés sous le verrou, dans /var/lib/vanguard/etat, dossier de root fermé aux autres comptes ; l'état lui-même passe par l'écriture du garde (garde/poser.rs) ; jamais sous les essais, hors bilan",
             ),
             (
                 "machine/linux/garde/sortie.rs",
@@ -604,8 +594,28 @@ mod tests {
             ),
             (
                 "machine/linux/veilleur.rs",
-                10,
+                8,
                 "veilleur : son état et le « chiffrement voulu » de l'anti-rançongiciel, hors bilan",
+            ),
+            (
+                "machine/defense_eleve/programme.rs",
+                1,
+                "enfant élevé de Défense (Linux) : les droits d'un dossier de root qu'il vient de créer, posés explicitement (le masque de création les aurait réduits), puis revérifiés ; jamais sous les essais, hors bilan",
+            ),
+            (
+                "machine/linux/garde/listes.rs",
+                2,
+                "listes du garde (root) : les droits 0600 de son union d'empreintes et de sa croissance, posés après leur écriture atomique (socle::ecrire_atomique) ; hors bilan",
+            ),
+            (
+                "machine/linux/garde/politique.rs",
+                1,
+                "actions polkit du garde (root) : leur fichier posé par l'écriture du garde (garde/poser.rs), à sa pose et à sa remise ; hors bilan",
+            ),
+            (
+                "machine/linux/maj.rs",
+                1,
+                "mise à jour (Linux) : sa copie privée de la base des paquets retirée à la fin, sans suivre le lien vers la vraie base ; hors bilan",
             ),
         ];
         const ECRITURES: &[&str] = &[
@@ -616,6 +626,12 @@ mod tests {
             "fs::rename(",
             "fs::remove_file(",
             "fs::copy(",
+            // Un dossier retiré, des droits changés, ou l'écriture root du garde (`garde::poser`) : des écritures
+            // aussi, que la liste ne voyait pas.
+            "remove_dir_all(",
+            "set_permissions(",
+            "ecrire_root(",
+            "ecrire_root_pour(",
         ];
         let racine = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut a_voir = vec![racine.join("machine")];
@@ -628,7 +644,13 @@ mod tests {
                     continue;
                 }
                 let texte = std::fs::read_to_string(&p).unwrap();
-                let code = texte.find("#[cfg(test)]\nmod ").map_or(texte.as_str(), |t| &texte[..t]);
+                // Les essais commencent au premier bloc `mod … {` sous `#[cfg(test)]`, privé ou `pub(crate)` ; un
+                // `mod x;` déclaré là n'arrête pas la lecture, sinon tout le reste du fichier s'y cacherait.
+                let debut = texte.match_indices("#[cfg(test)]\n").map(|(i, _)| i).find(|&i| {
+                    let ligne = texte[i..].lines().nth(1).unwrap_or("");
+                    (ligne.starts_with("mod ") || ligne.starts_with("pub(crate) mod ")) && ligne.ends_with('{')
+                });
+                let code = debut.map_or(texte.as_str(), |t| &texte[..t]);
                 let n = code
                     .lines()
                     .filter(|l| !l.trim_start().starts_with("//") && ECRITURES.iter().any(|x| l.contains(x)))
@@ -639,11 +661,23 @@ mod tests {
                 }
             }
         }
+        // Le compte exact, comme SUDO_RESTANTS : une écriture retirée ne laisse pas sa place libre à une autre, ailleurs
+        // dans le fichier ; une exception qui ne vise plus rien sort de la liste.
         for (nom, n) in &trouves {
             let permis = EXCEPTIONS.iter().find(|(f, _, _)| f == nom).map_or(0, |e| e.1);
             assert!(
                 *n <= permis,
                 "{nom} : {n} écriture(s) directe(s), {permis} permise(s) : passer par socle::ecrire_atomique ou sceau"
+            );
+            assert_eq!(
+                *n, permis,
+                "{nom} : {n} écriture(s) directe(s), la liste en permet {permis} : baisse-la"
+            );
+        }
+        for (nom, _, _) in EXCEPTIONS {
+            assert!(
+                trouves.contains_key(*nom),
+                "{nom} : plus aucune écriture directe, retire son exception"
             );
         }
         assert!(!trouves.is_empty(), "la lecture des sources ne trouve plus rien");
