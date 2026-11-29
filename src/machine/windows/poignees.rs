@@ -20,7 +20,7 @@ use windows::Win32::System::Services::SC_HANDLE;
 use windows::core::Owned;
 
 // Les fonctions de libération que le crate `windows` ne donne pas avec les modules déjà choisis : les prendre de
-// lui demanderait un module de plus pour chacune (NetManagement, RemoteDesktop, Security_Cryptography, IpHelper…, des dizaines de milliers de lignes de
+// lui demanderait un module de plus pour chacune (NetManagement, RemoteDesktop, Security_Cryptography, DeviceAndDriverInstallation, IpHelper…, des dizaines de milliers de lignes de
 // déclarations pour une fonction ; voir le rapport du lot FFI). Leurs formes sont celles des en-têtes du SDK, citées
 // sur chacune.
 #[link(name = "netapi32")]
@@ -34,6 +34,11 @@ unsafe extern "system" {
     fn WTSFreeMemory(memoire: *mut c_void);
     /// wtsapi32.h : BOOL WTSFreeMemoryExW(WTS_TYPE_CLASS, PVOID pMemory, ULONG NumberOfEntries).
     fn WTSFreeMemoryExW(genre: u32, memoire: *mut c_void, nombre: u32) -> i32;
+}
+#[link(name = "setupapi")]
+unsafe extern "system" {
+    /// setupapi.h : BOOL SetupDiDestroyDeviceInfoList(HDEVINFO).
+    fn SetupDiDestroyDeviceInfoList(liste: *mut c_void) -> i32;
 }
 #[link(name = "iphlpapi")]
 unsafe extern "system" {
@@ -165,6 +170,12 @@ proprietaire!(
     |p| WTSFreeMemory(p)
 );
 
+proprietaire!(
+    /// Une liste de périphériques de SetupDiGetClassDevsW, détruite par SetupDiDestroyDeviceInfoList.
+    ListePeripheriques,
+    *mut c_void,
+    |p| SetupDiDestroyDeviceInfoList(p)
+);
 proprietaire!(
     /// Une table MIB_*_TABLE2 (GetIpForwardTable2, GetIpNetTable2), rendue par FreeMibTable.
     TableMib,

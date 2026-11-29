@@ -7,6 +7,8 @@
 
 use std::ffi::c_void;
 
+use super::poignees::ListePeripheriques;
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct Guid {
@@ -56,7 +58,6 @@ unsafe extern "system" {
         taille: u32,
         requise: *mut u32,
     ) -> i32;
-    fn SetupDiDestroyDeviceInfoList(liste: *mut c_void) -> i32;
 }
 
 #[link(name = "cfgmgr32")]
@@ -84,12 +85,14 @@ pub(crate) fn presents(classe: &Guid) -> Option<Vec<Peripherique>> {
     const NOM_CONVIVIAL: u32 = 0xC;
     const DEMARRE: u32 = 0x8;
     // SAFETY: la classe vit pendant l'appel ; la liste rendue (refus = INVALID_HANDLE_VALUE, vérifié) est détruite une
-    // seule fois, à la fin. Chaque `InfoAppareil` est initialisé avec sa taille, comme SetupAPI l'exige.
+    // seule fois, à la fin, par son propriétaire. Chaque `InfoAppareil` est initialisé avec sa taille, comme SetupAPI l'exige.
     unsafe {
-        let liste = SetupDiGetClassDevsW(classe, std::ptr::null(), std::ptr::null_mut(), PRESENTS);
-        if liste.is_null() || liste as isize == INVALIDE {
+        let brute = SetupDiGetClassDevsW(classe, std::ptr::null(), std::ptr::null_mut(), PRESENTS);
+        if brute as isize == INVALIDE {
             return None;
         }
+        let tenue = ListePeripheriques::de(brute)?;
+        let liste = tenue.brute();
         let mut appareils = Vec::new();
         for index in 0.. {
             let mut info = InfoAppareil {
@@ -111,7 +114,7 @@ pub(crate) fn presents(classe: &Guid) -> Option<Vec<Peripherique>> {
                 && probleme == 0;
             appareils.push(Peripherique { nom, pilote, marche });
         }
-        SetupDiDestroyDeviceInfoList(liste);
+        drop(tenue);
         Some(appareils)
     }
 }
