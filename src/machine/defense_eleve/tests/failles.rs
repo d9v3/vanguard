@@ -17,10 +17,14 @@ fn faux_modules(charges: &str) -> Faux {
         b"kernel/fs/ext4/ext4.ko\nkernel/net/ipv4/esp4_offload.ko\n",
         0o644,
     );
+    a.poser(DEP, DEP_DE.as_bytes(), 0o644);
     a
 }
 
 const INTEGRES: &str = "/lib/modules/6.12.1/modules.builtin";
+const DEP: &str = "/lib/modules/6.12.1/modules.dep";
+/// Un modules.dep inventé où rien ne dépend d'esp4 ni d'algif_aead.
+const DEP_DE: &str = "kernel/net/ipv4/esp4.ko.zst:\nkernel/net/ipv6/esp6.ko.zst:\nkernel/crypto/algif_aead.ko.zst: kernel/crypto/af_alg.ko.zst\nkernel/net/tls/tls.ko.zst:\nkernel/net/bridge/netfilter/ebt_snat.ko.zst: kernel/net/netfilter/x_tables.ko.zst\n";
 
 const CHARGES: &str = "esp6 20480 0 - Live 0x0000000000000000\nnf_tables 376832 1 - Live 0x0000000000000000\n";
 
@@ -267,4 +271,136 @@ fn chaque_module_son_fichier() {
         assert!(c.is_ascii());
         assert!(c.contains(&format!("\ninstall {} /bin/false\nblacklist {}\n", m.mot(), m.mot())));
     }
+}
+
+// --- Campagne des failles du moment, groupe G1 (modules du noyau) : essais ajoutés par ses corrections. ---
+
+/// Une autre commande install, ou un softdep (d'un fichier ou du noyau), pour le module : le blocage de Vanguard
+/// n'aurait pas d'effet sûr, root refuse avant la question.
+#[test]
+fn g1_install_ou_softdep_anterieur_refuse() {
+    let mut a = faux_modules(CHARGES).repondre("o");
+    a.poser(
+        "/etc/modprobe.d/00-crypto.conf",
+        b"install algif_aead /sbin/modprobe --ignore-install algif_aead\n",
+        0o644,
+    );
+    let r = refuse_sans_question(&mut a, ModuleNoyau::AlgifAead);
+    assert!(r.contains("algif_aead"), "{r}");
+    let mut a = faux_modules(CHARGES).repondre("o");
+    a.poser("/usr/lib/modprobe.d/x.conf", b"softdep algif_aead pre: af_alg\n", 0o644);
+    let r = refuse_sans_question(&mut a, ModuleNoyau::AlgifAead);
+    assert!(r.contains("softdep"), "{r}");
+    let mut a = faux_modules(CHARGES).repondre("o");
+    a.poser(
+        "/lib/modules/6.12.1/modules.softdep",
+        b"softdep algif_aead pre: af_alg\n",
+        0o644,
+    );
+    refuse_sans_question(&mut a, ModuleNoyau::AlgifAead);
+    // Masqué par un fichier de même nom de /etc, le softdep ne compte plus : le geste se fait.
+    let mut a = faux_modules(CHARGES).repondre("o");
+    a.poser("/usr/lib/modprobe.d/x.conf", b"softdep esp4 pre: x\n", 0o644);
+    a.poser("/etc/modprobe.d/x.conf", b"", 0o644);
+    let r = faire_avec(
+        Defense::BloquerModule(ModuleNoyau::Esp4),
+        &mut a,
+        &mut FauxServices::nouveau(),
+    );
+    assert!(r.reussi, "{}", r.raison);
+}
+
+/// Un dossier de modprobe.d illisible, un fichier illisible, ou le nom du fichier de Vanguard déjà pris plus loin
+/// (le fichier posé le masquerait) : root refuse.
+#[test]
+fn g1_config_illisible_ou_masquee_refuse() {
+    let mut a = faux_modules(CHARGES).repondre("o");
+    a.illisibles.push(PathBuf::from("/run/modprobe.d"));
+    refuse_sans_question(&mut a, ModuleNoyau::Esp4);
+    let mut a = faux_modules(CHARGES).repondre("o");
+    a.dossier("/usr/lib/modprobe.d/dossier.conf", 0o755, 0);
+    refuse_sans_question(&mut a, ModuleNoyau::Esp4);
+    let mut a = faux_modules(CHARGES).repondre("o");
+    a.poser("/usr/lib/modprobe.d/vanguard-esp4.conf", b"options esp4 x=1\n", 0o644);
+    refuse_sans_question(&mut a, ModuleNoyau::Esp4);
+    // Un lien vers /dev/null masque sans rien dire : le geste se fait.
+    let mut a = faux_modules(CHARGES).repondre("o");
+    a.poser(
+        "/usr/lib/modprobe.d/x.conf",
+        b"install esp4 /sbin/modprobe --ignore-install esp4\n",
+        0o644,
+    );
+    a.liens.insert("/etc/modprobe.d/x.conf".into(), "/dev/null".into());
+    let r = faire_avec(
+        Defense::BloquerModule(ModuleNoyau::Esp4),
+        &mut a,
+        &mut FauxServices::nouveau(),
+    );
+    assert!(r.reussi, "{}", r.raison);
+}
+
+/// La relecture d'après le geste (le fichier de Vanguard posé, intact) exige aussi qu'il soit le seul blocage : un
+/// softdep ou une autre commande install pour le module n'est jamais « fait ».
+#[test]
+fn g1_relecture_exige_le_seul_blocage() {
+    let mut a = faux_modules(CHARGES);
+    a.poser(ESP4, CONTENU_ESP4.as_bytes(), 0o644);
+    assert!(matches!(
+        module_noyau::juger_module(ModuleNoyau::Esp4, &mut a),
+        Ok(None)
+    ));
+    for (p, t) in [
+        (
+            "/usr/lib/modprobe.d/ipsec.conf",
+            "install esp4 /sbin/modprobe --ignore-install esp4\n",
+        ),
+        ("/usr/lib/modprobe.d/ipsec.conf", "softdep esp4 pre: xfrm_algo\n"),
+        ("/etc/modprobe.d/.cache.conf", "install esp4 /bin/false\n"),
+    ] {
+        let mut b = faux_modules(CHARGES);
+        b.poser(ESP4, CONTENU_ESP4.as_bytes(), 0o644);
+        b.poser(p, t.as_bytes(), 0o644);
+        assert!(
+            module_noyau::juger_module(ModuleNoyau::Esp4, &mut b).is_err(),
+            "{p} : {t}"
+        );
+        let r = faire_avec(
+            Defense::BloquerModule(ModuleNoyau::Esp4),
+            &mut b,
+            &mut FauxServices::nouveau(),
+        );
+        assert!(!r.reussi, "{}", r.raison);
+    }
+}
+
+/// Ce qui dépend du module est nommé dans la question (borné) ; un dépendant chargé : refus.
+#[test]
+fn g1_dependants_nommes_ou_charges_refuses() {
+    let mut a = faux_modules(CHARGES).repondre("o");
+    let mut dep = String::from(DEP_DE);
+    for i in 0..10 {
+        let _ = writeln!(dep, "kernel/drivers/net/pilote{i}.ko.zst: kernel/net/tls/tls.ko.zst");
+    }
+    a.poser(DEP, dep.as_bytes(), 0o644);
+    let r = faire_avec(
+        Defense::BloquerModule(ModuleNoyau::Tls),
+        &mut a,
+        &mut FauxServices::nouveau(),
+    );
+    assert!(r.reussi, "{}", r.raison);
+    let q = &a.questions[0];
+    assert!(
+        q.contains("pilote0") && q.contains("pilote7") && !q.contains("pilote8"),
+        "{q}"
+    );
+    assert!(q.contains("et 2 autres") || q.contains("and 2 others"), "{q}");
+    // Un dépendant chargé (tls absent de /proc/modules) : root refuse.
+    let mut a = faux_modules("pilote3 16384 0 - Live 0x0\n").repondre("o");
+    a.poser(DEP, dep.as_bytes(), 0o644);
+    let r = refuse_sans_question(&mut a, ModuleNoyau::Tls);
+    assert!(r.contains("pilote3"), "{r}");
+    // modules.dep illisible : on ne sait pas, refus.
+    let mut a = faux_modules(CHARGES).repondre("o");
+    a.fichiers.remove(Path::new(DEP));
+    refuse_sans_question(&mut a, ModuleNoyau::Esp4);
 }

@@ -141,6 +141,8 @@ pub(crate) trait Acces {
     fn reel(&self, p: &Path) -> Option<PathBuf>;
     /// Le contenu d'un fichier ordinaire, ouvert sans suivre de lien, `max` octets au plus.
     fn lire(&self, p: &Path, max: usize) -> Option<Vec<u8>>;
+    /// Les noms d'un dossier, `max` au plus : vide s'il n'existe pas ; `None` s'il ne se lit pas en entier.
+    fn lister(&self, d: &Path, max: usize) -> Option<Vec<OsString>>;
     /// Le SHA-256 du contenu, si le fichier est encore celui de la fiche.
     fn empreinte(&self, p: &Path, f: &Fiche) -> Option<[u8; 32]>;
     /// `security.capability` du fichier de la fiche ; `Ok(None)` : aucune.
@@ -2592,6 +2594,22 @@ impl Acces for Reel {
         (o.len() <= max).then_some(o)
     }
 
+    fn lister(&self, d: &Path, max: usize) -> Option<Vec<OsString>> {
+        let entrees = match std::fs::read_dir(d) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+            Err(_) => return None,
+        };
+        let mut noms = Vec::new();
+        for e in entrees {
+            if noms.len() >= max {
+                return None;
+            }
+            noms.push(e.ok()?.file_name());
+        }
+        Some(noms)
+    }
+
     fn empreinte(&self, p: &Path, f: &Fiche) -> Option<[u8; 32]> {
         use std::io::Read as _;
         let mut fichier = ouvrir_le_meme(p, f).ok()?;
@@ -2840,6 +2858,8 @@ mod tests {
         signe: Option<(String, Vec<u8>)>,
         /// Lot D7c : ufw et nftables imités.
         pf: d7c::FauxPareFeu,
+        /// Les dossiers qui ne se listent pas.
+        illisibles: Vec<PathBuf>,
     }
 
     fn fiche(genre: Genre, mode: u32, uid: u32, ino: u64) -> Fiche {
@@ -2898,6 +2918,7 @@ mod tests {
                 historique: Some(BTreeMap::new()),
                 signe: None,
                 pf: d7c::FauxPareFeu::default(),
+                illisibles: Vec::new(),
             };
             f.poser("/etc/passwd", PASSWD_DE.as_bytes(), 0o644);
             f.poser("/etc/shadow", SHADOW_DE.as_bytes(), 0o640);
@@ -3165,6 +3186,20 @@ mod tests {
         fn lire(&self, p: &Path, max: usize) -> Option<Vec<u8>> {
             let f = self.fichiers.get(p)?;
             (f.fiche.genre == Genre::Fichier && f.contenu.len() <= max).then(|| f.contenu.clone())
+        }
+
+        fn lister(&self, d: &Path, max: usize) -> Option<Vec<OsString>> {
+            if self.illisibles.iter().any(|i| i == d) {
+                return None;
+            }
+            let noms: Vec<OsString> = self
+                .fichiers
+                .keys()
+                .chain(self.liens.keys())
+                .filter(|p| p.parent() == Some(d))
+                .filter_map(|p| p.file_name().map(OsString::from))
+                .collect();
+            (noms.len() <= max).then_some(noms)
         }
 
         fn empreinte(&self, p: &Path, f: &Fiche) -> Option<[u8; 32]> {
