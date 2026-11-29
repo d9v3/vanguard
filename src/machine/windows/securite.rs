@@ -377,8 +377,9 @@ pub(crate) fn droits_poignee(f: &std::fs::File) -> Option<(Vec<u8>, String)> {
     use std::os::windows::io::AsRawHandle;
     let mut descripteur = std::ptr::null_mut();
     let mut liste = std::ptr::null_mut();
-    // SAFETY: la poignée vient d'un fichier ouvert qui vit pendant l'appel ; le descripteur alloué par Windows (code non
-    // nul : rien n'est alloué) est copié et mis en texte, puis rendu une seule fois par LocalFree (son propriétaire, `Locale`).
+    // SAFETY: la poignée vient d'un fichier ouvert qui vit pendant l'appel ; le descripteur alloué par Windows (code
+    // non nul : rien n'est alloué) est copié et mis en texte, puis rendu une seule fois par LocalFree (son
+    // propriétaire, `Locale`).
     unsafe {
         if GetSecurityInfo(
             f.as_raw_handle(),
@@ -442,9 +443,9 @@ pub(crate) fn poser_droits(f: &std::fs::File, sddl: &str, protegee: bool) -> Res
     const HERITEE: u32 = 0x2000_0000;
     let large: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
     let mut descripteur = std::ptr::null_mut();
-    // SAFETY: le texte est terminé par un zéro et vit pendant l'appel ; la liste désignée vit dans le descripteur alloué
-    // par Windows, rendu une seule fois par LocalFree (son propriétaire, `Locale`) après SetSecurityInfo ; la poignée vient d'un fichier ouvert qui
-    // vit pendant l'appel.
+    // SAFETY: le texte est terminé par un zéro et vit pendant l'appel ; la liste désignée vit dans le descripteur
+    // alloué par Windows, rendu une seule fois par LocalFree (son propriétaire, `Locale`) après SetSecurityInfo ; la
+    // poignée vient d'un fichier ouvert qui vit pendant l'appel.
     unsafe {
         if ConvertStringSecurityDescriptorToSecurityDescriptorW(
             large.as_ptr(),

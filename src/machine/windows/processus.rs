@@ -107,8 +107,8 @@ pub(crate) fn liste() -> Vec<Processus> {
     const INSTANTANE_PROCESSUS: u32 = 2;
     let mut liste = Vec::new();
     // SAFETY: CreateToolhelp32Snapshot rend un instantané (ou INVALID_HANDLE_VALUE, -1, refusé par `Poignee::de`),
-    // refermé une seule fois par son propriétaire. `entree` est une PROCESSENTRY32W dont le champ de taille est rempli, comme Windows l'exige ; il la
-    // remplit à chaque appel, sans rien garder.
+    // refermé une seule fois par son propriétaire. `entree` est une PROCESSENTRY32W dont le champ de taille est rempli,
+    // comme Windows l'exige ; il la remplit à chaque appel, sans rien garder.
     unsafe {
         let Some(instantane) = Poignee::de(CreateToolhelp32Snapshot(INSTANTANE_PROCESSUS, 0)) else {
             return liste;
@@ -273,7 +273,8 @@ pub(crate) fn terminer_si(processus: u32, attendu: &str) -> bool {
     let mut tampon = vec![0u16; 32_768];
     let mut taille = u32::try_from(tampon.len()).unwrap_or(0);
     // SAFETY: la poignée vient d'OpenProcess (nulle : refus, vérifié) et n'est refermée qu'une fois, par son
-    // propriétaire. QueryFullProcessImageNameW écrit au plus `taille` caractères dans `tampon`, puis le nombre écrit dans `taille`.
+    // propriétaire. QueryFullProcessImageNameW écrit au plus `taille` caractères dans `tampon`, puis le nombre écrit
+    // dans `taille`.
     unsafe {
         let Some(poignee) = Poignee::de(OpenProcess(ARRET_ET_LECTURE, 0, processus)) else {
             return false;
@@ -313,7 +314,8 @@ fn fils(processus: u32) -> Vec<u32> {
     const INSTANTANE_FILS: u32 = 4;
     let mut liste = Vec::new();
     // SAFETY: CreateToolhelp32Snapshot rend un instantané (ou INVALID_HANDLE_VALUE, -1, refusé par `Poignee::de`),
-    // refermé une seule fois par son propriétaire. `entree` est une THREADENTRY32 dont le champ de taille est rempli, comme Windows l'exige.
+    // refermé une seule fois par son propriétaire. `entree` est une THREADENTRY32 dont le champ de taille est rempli,
+    // comme Windows l'exige.
     unsafe {
         let Some(instantane) = Poignee::de(CreateToolhelp32Snapshot(INSTANTANE_FILS, 0)) else {
             return liste;
@@ -338,7 +340,8 @@ fn fils(processus: u32) -> Vec<u32> {
 #[allow(unsafe_code)]
 fn compte_du_fil(processus: u32, fil: u32, suspendre: bool) -> Option<u32> {
     // SAFETY: OpenThread ne lit rien de notre mémoire ; une poignée nulle (refus) n'est pas utilisée, une autre est
-    // refermée une seule fois par son propriétaire avant de rendre. Les appels sur la poignée n'écrivent rien chez nous.
+    // refermée une seule fois par son propriétaire avant de rendre. Les appels sur la poignée n'écrivent rien chez
+    // nous.
     unsafe {
         let poignee = Poignee::de(OpenThread(FIL_SUSPENSION, 0, fil))?;
         if GetProcessIdOfThread(poignee.brute()) == processus {
@@ -608,8 +611,9 @@ pub(crate) fn compte_de(pid: u32) -> String {
         GetTokenInformation, LookupAccountSidW, SID_NAME_USE, TOKEN_QUERY, TOKEN_USER, TokenUser,
     };
     use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
-    // SAFETY: chaque poignée ouverte est fermée une fois, par son propriétaire ; le tampon du jeton est aligné (u64) et sa taille rendue
-    // par Windows est vérifiée AVANT d'y lire le TOKEN_USER ; les tampons des noms ont la taille annoncée à Windows.
+    // SAFETY: chaque poignée ouverte est fermée une fois, par son propriétaire ; le tampon du jeton est aligné (u64) et
+    // sa taille rendue par Windows est vérifiée AVANT d'y lire le TOKEN_USER ; les tampons des noms ont la taille
+    // annoncée à Windows.
     unsafe {
         let Some(processus) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
             .ok()

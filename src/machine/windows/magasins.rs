@@ -81,10 +81,10 @@ fn lire(fournisseur: usize, nom: &str, emplacement: u32) -> Option<Vec<String>> 
     let racine: Vec<u16> = "Root".encode_utf16().chain([0]).collect();
     let mut lignes = Vec::new();
     // SAFETY: le nom du magasin est terminé par un zéro et vit pendant l'appel ; le magasin (nul : refus, vérifié) est
-    // fermé une seule fois, par son propriétaire. CertEnumCertificatesInStore libère le certificat précédent et rend le suivant, nul à la
-    // fin ou en cas d'erreur (GetLastError les distingue), et la boucle n'en sort que sur ce nul : aucun certificat
-    // n'est gardé ni rendu à la main ; chaque certificat n'est passé qu'aux fonctions de crypt32, qui écrivent au plus
-    // la taille donnée dans les tampons, qui l'ont.
+    // fermé une seule fois, par son propriétaire. CertEnumCertificatesInStore libère le certificat précédent et rend le
+    // suivant, nul à la fin ou en cas d'erreur (GetLastError les distingue), et la boucle n'en sort que sur ce nul :
+    // aucun certificat n'est gardé ni rendu à la main ; chaque certificat n'est passé qu'aux fonctions de crypt32, qui
+    // écrivent au plus la taille donnée dans les tampons, qui l'ont.
     unsafe {
         let magasin = CertOpenStore(
             fournisseur as *const i8,

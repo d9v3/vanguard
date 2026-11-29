@@ -410,8 +410,8 @@ fn nom_du_groupe_des_administrateurs() -> Option<String> {
     let mut sid: *mut std::ffi::c_void = std::ptr::null_mut();
     let (mut nom, mut domaine) = (vec![0u16; 256], vec![0u16; 256]);
     let (mut taille_nom, mut taille_domaine, mut genre) = (256u32, 256u32, 0u32);
-    // SAFETY: ConvertStringSidToSidW alloue le SID (rendu par LocalFree, son propriétaire) ; LookupAccountSidW écrit au plus les tailles
-    // données dans les deux tampons, qui les ont.
+    // SAFETY: ConvertStringSidToSidW alloue le SID (rendu par LocalFree, son propriétaire) ; LookupAccountSidW écrit au
+    // plus les tailles données dans les deux tampons, qui les ont.
     unsafe {
         if ConvertStringSidToSidW(large("S-1-5-32-544").as_ptr(), &raw mut sid) == 0 {
             return None;

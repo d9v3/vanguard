@@ -89,7 +89,8 @@ pub(crate) fn presents(classe: &Guid) -> Option<Vec<Peripherique>> {
     const NOM_CONVIVIAL: u32 = 0xC;
     const DEMARRE: u32 = 0x8;
     // SAFETY: la classe vit pendant l'appel ; la liste rendue (refus = INVALID_HANDLE_VALUE, vérifié) est détruite une
-    // seule fois, à la fin, par son propriétaire. Chaque `InfoAppareil` est initialisé avec sa taille, comme SetupAPI l'exige.
+    // seule fois, à la fin, par son propriétaire. Chaque `InfoAppareil` est initialisé avec sa taille, comme SetupAPI
+    // l'exige.
     unsafe {
         let brute = SetupDiGetClassDevsW(classe, std::ptr::null(), std::ptr::null_mut(), PRESENTS);
         if brute as isize == INVALIDE {

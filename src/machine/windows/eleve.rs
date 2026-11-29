@@ -1564,8 +1564,9 @@ impl Serveur {
         // Avant l'allocation du descripteur (son propriétaire le rendrait quand même).
         let taille = u32::try_from(std::mem::size_of::<Securite>()).ok()?;
         let mut descripteur: *mut c_void = std::ptr::null_mut();
-        // SAFETY: le descripteur alloué par Windows (vérifié non nul) vit pendant CreateNamedPipeW, puis est rendu
-        // une seule fois par LocalFree (son propriétaire, `Locale`). La poignée du tube (vérifiée) est fermée une seule fois, par OwnedHandle.
+        // SAFETY: le descripteur alloué par Windows (vérifié non nul) vit pendant CreateNamedPipeW, puis est rendu une
+        // seule fois par LocalFree (son propriétaire, `Locale`). La poignée du tube (vérifiée) est fermée une seule
+        // fois, par OwnedHandle.
         unsafe {
             if ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 sddl.as_ptr(),

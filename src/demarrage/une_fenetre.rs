@@ -1744,7 +1744,8 @@ mod essais_windows {
             };
             let n = large(nom);
             // SAFETY: `n` et `securite` vivent pendant l'appel ; le descripteur est rendu une fois, après, par son
-            // propriétaire (le tube en a sa copie) ; la poignée rendue est gardée plus bas par un `File`, qui la referme une seule fois.
+            // propriétaire (le tube en a sa copie) ; la poignée rendue est gardée plus bas par un `File`, qui la
+            // referme une seule fois.
             let poignee = unsafe {
                 let p = CreateNamedPipeW(n.as_ptr(), OUVERTURE, MODE, 1, 64, 64, 0, &raw const securite);
                 drop(tenu);

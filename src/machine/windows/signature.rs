@@ -55,7 +55,8 @@ unsafe extern "system" {
     ) -> *mut c_void;
     fn CryptCATCatalogInfoFromContext(catalogue: *mut c_void, info: *mut InfoCatalogue, drapeaux: u32) -> i32;
     // Le contexte d'un catalogue reste rendu à la main : l'énumération relâche elle-même le précédent en rendant le
-    // suivant (la propriété passe de Windows à nous à chaque tour), et il ne se rend qu'avec le contexte des catalogues.
+    // suivant (la propriété passe de Windows à nous à chaque tour), et il ne se rend qu'avec le contexte des
+    // catalogues.
     fn CryptCATAdminReleaseCatalogContext(admin: *mut c_void, catalogue: *mut c_void, drapeaux: u32) -> i32;
 }
 

@@ -620,8 +620,8 @@ fn poser(guid: GuidReseau, v6: bool, valeur: &str) -> Result<(), Echec> {
         // SAFETY: le nom de la DLL et celui de la fonction sont terminés par un zéro ; le pointeur rendu est vérifié
         // non nul avant d'être converti à la signature de netioapi.h (GUID par valeur, structure constante → DWORD) ;
         // la structure, de la disposition de DNS_INTERFACE_SETTINGS (test de taille), et la chaîne qu'elle désigne
-        // vivent pendant l'appel, qui ne garde aucun pointeur ; le module est libéré une fois, par son propriétaire, après
-        // l'appel.
+        // vivent pendant l'appel, qui ne garde aucun pointeur ; le module est libéré une fois, par son propriétaire,
+        // après l'appel.
         unsafe {
             let module = super::poignees::Bibliotheque::de(LoadLibraryExW(
                 nom.as_ptr(),

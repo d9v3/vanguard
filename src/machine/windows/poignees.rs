@@ -20,10 +20,10 @@ use windows::Win32::System::EventLog::{DeregisterEventSource, EVT_HANDLE};
 use windows::Win32::System::Services::SC_HANDLE;
 use windows::core::Owned;
 
-// Les fonctions de libération que le crate `windows` ne donne pas avec les modules déjà choisis : les prendre de
-// lui demanderait un module de plus pour chacune (NetManagement, RemoteDesktop, Security_Cryptography, DeviceAndDriverInstallation, IpHelper…, des dizaines de milliers de lignes de
-// déclarations pour une fonction ; voir le rapport du lot FFI). Leurs formes sont celles des en-têtes du SDK, citées
-// sur chacune.
+// Les fonctions de libération que le crate `windows` ne donne pas avec les modules déjà choisis : les prendre de lui
+// demanderait un module de plus pour chacune (NetManagement, RemoteDesktop, Security_Cryptography,
+// DeviceAndDriverInstallation, IpHelper…, des dizaines de milliers de lignes de déclarations pour une fonction ; voir
+// le rapport du lot FFI). Leurs formes sont celles des en-têtes du SDK, citées sur chacune.
 #[link(name = "netapi32")]
 unsafe extern "system" {
     /// lmapibuf.h : NET_API_STATUS NetApiBufferFree(LPVOID Buffer).
