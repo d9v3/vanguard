@@ -9,6 +9,14 @@ other in their day's paragraph. Only the latest version has its download page an
 Each version's commit carries its number at the end of its title: `git log --oneline -F --grep '(v0.62.0)'`, for
 example, finds it, to rebuild it if needed.
 
+## 0.105 (in preparation)
+
+- **Linux: the check reports a lowering root still holds without the account.** When root still holds "Always
+  quiet" or a real-time pause that the account no longer holds (a raise it did not get), the check says so as
+  information, never "ok": since when, its expiry at root, that it would apply again without a password if the
+  account's setting were rewritten, and the step that has root raise it. Nothing is said right after the approval,
+  while the account is being written.
+
 ## November 30, 2026: version 0.104.0
 
 - **Linux: "Always quiet", the real-time pause and the quiet-mode budget held by root.** With the guard installed,

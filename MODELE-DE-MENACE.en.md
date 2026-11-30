@@ -1072,8 +1072,10 @@ can freeze it. A freeze no longer extends the expiry, it only delays the effect:
 said), and the lowering written when thawed keeps the expiry counted from the start. A raise root did not get (a
 program of the account can block it) leaves its lowering with root until its expiry at most; the monitoring pass, if
 it is turned on, tells it again (before its wait, every hour of that wait, then at the start of the pass) as soon as
-the account no longer holds it; until then, the lowering only applies if the account writes it again too. A program
-that controls the account's whole mount namespace can hide the whole guard: the effect is that of stopping it.
+the account no longer holds it; until then, the lowering only applies if the account writes it again too. The check
+(rule COM-SUR-002) reports such a lowering as information, never “ok”, once the time left for the account's write has
+passed: what root still holds, since when, its expiry, and the step that has root raise it. A program that controls
+the account's whole mount namespace can hide the whole guard: the effect is that of stopping it.
 **Without the guard, and on Windows** (no Vanguard SYSTEM service to hold the state), the earlier limit remains, and
 the check and the Performance screen say so (“held by your account: a barrier, not a safe”): a pipe or a naive script
 is refused, but a program of the account that opens a pseudo-terminal can still answer the question, and these

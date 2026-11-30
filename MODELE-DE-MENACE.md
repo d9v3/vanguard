@@ -1131,8 +1131,9 @@ contrôle, de `AGE_ACCORD_MAX` au plus ; après lui, le verrou tenu fait refuser
 que root n'a pas reçue (un programme du compte peut la bloquer) laisse sa baisse chez lui jusqu'à son échéance au
 plus ; la passe de la surveillance, si elle est activée, la lui redit (avant son attente, chaque heure de celle-ci,
 puis au début de la passe) dès que le compte ne la tient plus ; d'ici là, la baisse ne vaut que si le compte la
-réécrit aussi. Un programme qui tient tout l'espace de montage du compte peut cacher le garde entier : c'est l'effet
-de l'arrêter.
+réécrit aussi. Le bilan (règle COM-SUR-002) dit une telle baisse en information, jamais « ok », passé le délai laissé
+à l'écriture du compte : ce que root tient encore, depuis quand, son échéance, et le geste qui la fait remonter. Un
+programme qui tient tout l'espace de montage du compte peut cacher le garde entier : c'est l'effet de l'arrêter.
 **Sans garde, et sous Windows** (aucun service SYSTEM de Vanguard pour tenir l'état), c'est la limite d'avant, et le
 bilan et l'écran Performance la disent (« tenu par votre compte : une barrière, pas un coffre ») : un tube ou un
 script naïf est refusé, mais un programme du compte qui ouvre un pseudo-terminal peut encore répondre à la question,

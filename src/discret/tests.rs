@@ -1240,3 +1240,41 @@ fn un_report_note_n_est_jamais_ecrase() {
     assert_eq!(b.reports.get("passe").map(|r| r.mur), Some(MUR));
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// « Toujours discret » que root tient encore sans le compte : dit au bilan, jamais « ok » ; un réglage illisible ou un
+/// état root non vérifié, comme avant.
+#[test]
+fn le_constat_dit_la_baisse_en_reserve_chez_root() {
+    use crate::etat_root::{FORME, Tenu, Tenue};
+    let t0 = 1_800_000_000;
+    let root = Tenue::Root(Tenu {
+        v: FORME,
+        toujours_discret: Some(t0),
+        ..Tenu::default()
+    });
+    let tard = t0 + 3600;
+    for m in [Mode::Automatique, Mode::Normal] {
+        let c = constat_a(Ok(m), &Etat::Vide, &root, tard);
+        assert_eq!(c.probleme, Some(Niveau::Info), "{m:?} : {}", c.message);
+        assert!(c.verifie);
+        assert!(
+            c.message.contains("Root tient encore « Toujours discret »"),
+            "{}",
+            c.message
+        );
+    }
+    // Juste accordé : le compte s'écrit peut-être encore, « ok » comme avant.
+    let c = constat_a(Ok(Mode::Automatique), &Etat::Vide, &root, t0 + 10);
+    assert!(c.probleme.is_none(), "{}", c.message);
+    // Le compte le tient aussi : le constat d'avant (« Toujours discret » choisi), sans la phrase.
+    let c = constat_a(Ok(Mode::ToujoursDiscret), &Etat::Vide, &root, tard);
+    assert_eq!(c.probleme, Some(Niveau::Info));
+    assert!(!c.message.contains("Root tient encore"), "{}", c.message);
+    // Le réglage illisible, ou l'état de root qui ne se vérifie pas : comme avant.
+    let err = || Err((crate::modele::Raison::Illisible("x".into()), "x".to_string()));
+    let c = constat_a(err(), &Etat::Vide, &root, tard);
+    assert!(!c.verifie && !c.message.contains("Root tient encore"), "{}", c.message);
+    let nv = Tenue::NonVerifie("x".into());
+    let c = constat_a(Ok(Mode::Automatique), &Etat::Vide, &nv, tard);
+    assert!(!c.verifie && !c.message.contains("Root tient encore"), "{}", c.message);
+}

@@ -9,6 +9,14 @@ jour est permise ; elles se suivent dans le paragraphe de leur journée. Seule l
 téléchargement et garde son étiquette dans le dépôt. Le commit de chaque version porte son numéro à la fin de son
 titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pour la recompiler au besoin.
 
+## 0.105 (en préparation)
+
+- **Linux : le bilan dit la baisse que root tient encore sans le compte.** Quand root tient encore « Toujours
+  discret » ou une coupure du temps réel que le compte ne tient plus (une remontée qu'il n'a pas reçue), le bilan le
+  dit en information, jamais « ok » : depuis quand, son échéance chez root, qu'elle resservirait sans mot de passe si
+  le réglage du compte était réécrit, et le geste qui la fait remonter. Rien n'est dit juste après l'accord, le temps
+  que le compte s'écrive.
+
 ## 30 novembre 2026 : version 0.104.0
 
 - **Linux : « Toujours discret », la coupure du temps réel et le budget du mode discret tenus par root.** Avec le

@@ -176,7 +176,7 @@ pub(crate) fn mode_effectif(compte: Mode, tenue: &Tenue) -> Mode {
 }
 
 /// L'heure du compte (secondes depuis 1970), pour lire les échéances de root.
-fn horloge() -> i64 {
+pub(crate) fn horloge() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
@@ -511,6 +511,46 @@ fn a_remettre(t: &Tenu, mode_du_compte: Mode, temps_reel_du_compte: &Etat, maint
         t.toujours_discret.is_some_and(ancien) && mode_du_compte != Mode::ToujoursDiscret,
         t.coupure.is_some_and(|c| ancien(c.depuis)) && !matches!(temps_reel_du_compte, Etat::Coupee(_)),
     )
+}
+
+/// « Toujours discret » que root tient encore sans le compte, dit au bilan (`None` : rien à dire). La règle de la passe
+/// (`a_remettre`, `DELAI_ACCORD` compris : rien entre le « fait » de root et l'écriture du compte), et seulement ce
+/// qui tient encore chez root (échu chez lui, rien ne resservirait). Le pourquoi : si la remontée de la passe échoue
+/// (refus noté au seul journal des erreurs), la baisse reste prête à resservir sans mot de passe, et la personne doit
+/// le savoir. Rien ne s'écrit ni ne se demande ici.
+pub(crate) fn discret_en_reserve(tenue: &Tenue, mode_du_compte: Mode, maintenant: i64) -> Option<String> {
+    let Tenue::Root(t) = tenue else {
+        return None;
+    };
+    // Le temps réel passé là ne compte pas : chaque moitié de `a_remettre` se juge à part.
+    let (seul, _) = a_remettre(t, mode_du_compte, &Etat::EnMarche, maintenant);
+    let depuis = t.toujours_discret.filter(|_| seul && t.discret_tient(maintenant))?;
+    let heure = |ts: i64| crate::protection::temps_reel::heure(ts, maintenant);
+    Some(trf!(
+        "Root tient encore « Toujours discret » depuis {} (échéance chez root : {}), mais ce compte ne le tient plus : il resservirait sans mot de passe si un programme de ce compte réécrivait son réglage Performance. « vanguard parametres performance {} » (sans sudo) le fait remonter chez root ; la passe horaire le redemande aussi.",
+        "Root still holds “Always quiet” since {} (it ends at root: {}), but this account no longer holds it: it would apply again without a password if a program of this account rewrote its Performance setting. “vanguard settings performance {}” (without sudo) has root raise it; the hourly pass asks for it again too.",
+        heure(depuis),
+        heure(depuis.saturating_add(TOUJOURS_DISCRET_MAX)),
+        mode_du_compte.mot()
+    ))
+}
+
+/// La coupure du temps réel que root tient encore sans le compte, dite au bilan (`None` : rien à dire) : la même règle
+/// et le même pourquoi que `discret_en_reserve`.
+pub(crate) fn coupure_en_reserve(tenue: &Tenue, temps_reel_du_compte: &Etat, maintenant: i64) -> Option<String> {
+    let Tenue::Root(t) = tenue else {
+        return None;
+    };
+    // Le mode passé là ne compte pas : chaque moitié de `a_remettre` se juge à part.
+    let (_, seule) = a_remettre(t, Mode::ToujoursDiscret, temps_reel_du_compte, maintenant);
+    let c = t.coupure.filter(|c| seule && c.tient(maintenant))?;
+    let heure = |ts: i64| crate::protection::temps_reel::heure(ts, maintenant);
+    Some(trf!(
+        "Root tient encore la coupure du temps réel depuis {} (échéance chez root : {}), mais ce compte ne la tient plus : elle resservirait sans mot de passe si un programme de ce compte réécrivait temps-reel.json. « vanguard parametres temps-reel oui » (sans sudo) la fait remonter chez root ; la passe horaire la redemande aussi.",
+        "Root still holds the real-time pause since {} (it ends at root: {}), but this account no longer holds it: it would apply again without a password if a program of this account rewrote temps-reel.json. “vanguard settings real-time yes” (without sudo) has root raise it; the hourly pass asks for it again too.",
+        heure(c.depuis),
+        heure(c.echeance())
+    ))
 }
 
 /// Ce qui se lit sous Linux : le canal (garde, action polkit, compte servi) et l'état de root.
@@ -1016,6 +1056,86 @@ mod tests {
             a_remettre(&t, Mode::Automatique, &Etat::EnMarche, tard + DELAI_ACCORD),
             (true, true)
         );
+    }
+
+    /// Le bilan dit ce que root tient encore sans le compte : la règle de la passe (`DELAI_ACCORD` compris, pas de
+    /// fausse alerte juste après l'accord), ce qui tient encore chez root, et le geste qui le remonte.
+    #[test]
+    fn bilan_dit_la_baisse_en_reserve() {
+        let t0 = 1_800_000_000;
+        let k = CoupureTenue {
+            depuis: t0,
+            jusqu_a: None,
+        };
+        let tenue = root(true, Some(k));
+        let apres = t0 + DELAI_ACCORD + 1;
+        // Root tient « Toujours discret », le compte est revenu en Automatique : dit, avec le geste qui le remonte.
+        let p = discret_en_reserve(&tenue, Mode::Automatique, apres).unwrap_or_default();
+        assert!(p.contains("Root tient encore « Toujours discret »"), "{p}");
+        assert!(p.contains("sans mot de passe"), "{p}");
+        assert!(p.contains("« vanguard parametres performance automatique »"), "{p}");
+        assert!(p.contains("passe horaire"), "{p}");
+        // En Normal, le geste garde le mode du compte (il ne le change pas).
+        let p = discret_en_reserve(&tenue, Mode::Normal, apres).unwrap_or_default();
+        assert!(p.contains("« vanguard parametres performance normal »"), "{p}");
+        // Juste avant le délai : le compte s'écrit peut-être encore, rien n'est dit.
+        assert_eq!(
+            discret_en_reserve(&tenue, Mode::Automatique, t0 + DELAI_ACCORD - 1),
+            None
+        );
+        // Le compte le tient aussi : rien de plus.
+        assert_eq!(discret_en_reserve(&tenue, Mode::ToujoursDiscret, apres), None);
+        // Échu chez root : il ne resservirait plus, rien n'est dit.
+        assert_eq!(
+            discret_en_reserve(&tenue, Mode::Automatique, t0 + TOUJOURS_DISCRET_MAX),
+            None
+        );
+        // La coupure : le compte en marche (ou échue), dite ; le compte coupé aussi, rien.
+        for compte in [
+            Etat::EnMarche,
+            Etat::Echue(Coupure {
+                depuis: t0,
+                jusqu_a: None,
+            }),
+        ] {
+            let p = coupure_en_reserve(&tenue, &compte, apres).unwrap_or_default();
+            assert!(p.contains("Root tient encore la coupure du temps réel"), "{p}");
+            assert!(p.contains("« vanguard parametres temps-reel oui »"), "{p}");
+        }
+        let coupee = Etat::Coupee(Coupure {
+            depuis: t0,
+            jusqu_a: None,
+        });
+        assert_eq!(coupure_en_reserve(&tenue, &coupee, apres), None);
+        assert_eq!(coupure_en_reserve(&tenue, &Etat::EnMarche, t0 + DELAI_ACCORD - 1), None);
+        assert_eq!(
+            coupure_en_reserve(&tenue, &Etat::EnMarche, t0 + COUPURE_REPRISE_MAX),
+            None
+        );
+        // Root ne tient rien : rien.
+        assert_eq!(discret_en_reserve(&root(false, None), Mode::Automatique, apres), None);
+        assert_eq!(coupure_en_reserve(&root(false, None), &Etat::EnMarche, apres), None);
+        // Le compte seul, ou un état root qui ne se vérifie pas : aucune phrase.
+        for t in [Tenue::Compte(Sans::GardeAbsent), Tenue::NonVerifie("x".into())] {
+            assert_eq!(discret_en_reserve(&t, Mode::Automatique, apres), None, "{t:?}");
+            assert_eq!(coupure_en_reserve(&t, &Etat::EnMarche, apres), None, "{t:?}");
+        }
+        // En anglais : la phrase existe, sans français.
+        let (d, c) = crate::langue::en_anglais(|| {
+            (
+                discret_en_reserve(&tenue, Mode::Automatique, apres).unwrap_or_default(),
+                coupure_en_reserve(&tenue, &Etat::EnMarche, apres).unwrap_or_default(),
+            )
+        });
+        assert!(d.contains("Root still holds “Always quiet”"), "{d}");
+        assert!(d.contains("“vanguard settings performance automatic”"), "{d}");
+        assert!(c.contains("Root still holds the real-time pause"), "{c}");
+        assert!(c.contains("“vanguard settings real-time yes”"), "{c}");
+        for e in [&d, &c] {
+            for fr in ["tient", "compte", "mot de passe", "échéance", "parametres", "« ", " :"] {
+                assert!(!e.contains(fr), "« {fr} » dans : {e}");
+            }
+        }
     }
 
     /// Les phrases qui disent qui tient l'état, dans les deux langues, sans texte vide.

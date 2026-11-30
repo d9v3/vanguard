@@ -400,7 +400,7 @@ pub(crate) fn regler(voulu: Option<Duree>, accord: impl FnOnce(Duree) -> bool) -
 }
 
 /// Une heure montrée : « 17:30 » le jour même, avec la date sinon.
-fn heure(ts: i64, maintenant: i64) -> String {
+pub(crate) fn heure(ts: i64, maintenant: i64) -> String {
     use chrono::TimeZone;
     let local = |t: i64| chrono::Local.timestamp_opt(t, 0).single();
     match (local(ts), local(maintenant)) {
@@ -533,14 +533,23 @@ pub(crate) fn dire_si_coupee(ou: Ou) -> bool {
 /// Le constat du bilan : toujours un, en marche ou coupée, pour que la coupure ne change jamais la note ni ce qui
 /// la rend possible (le nombre de vérifications) ; coupée, une information, jamais une alerte.
 pub(crate) fn constat() -> Constat {
-    let mut c = constat_de(&etat(), maintenant());
+    let m = maintenant();
+    constat_pour(etat_du_compte_a(m), &crate::etat_root::tenue(), m)
+}
+
+/// Le constat d'après l'état écrit par le compte et ce que root tient (`etat` les combine de même).
+fn constat_pour(compte: Etat, tenue: &crate::etat_root::Tenue, maintenant: i64) -> Constat {
+    let en_reserve = crate::etat_root::coupure_en_reserve(tenue, &compte, maintenant);
+    let e = crate::etat_root::coupure_effective(compte, tenue, maintenant);
+    let mut c = constat_de(&e, maintenant);
     // Coupée : qui tient la coupure (root, ou le compte : une barrière, pas un coffre).
-    if matches!(etat(), Etat::Coupee(_)) {
-        c.message = format!(
-            "{} {}",
-            c.message,
-            crate::etat_root::qui_tient(&crate::etat_root::tenue())
-        );
+    if matches!(e, Etat::Coupee(_)) {
+        c.message = format!("{} {}", c.message, crate::etat_root::qui_tient(tenue));
+    }
+    // Une coupure que root tient encore sans le compte : prête à resservir sans mot de passe, jamais « ok ».
+    if let Some(phrase) = en_reserve {
+        c.message = format!("{} {phrase}", c.message);
+        c.probleme.get_or_insert(Niveau::Info);
     }
     c
 }
@@ -1003,6 +1012,50 @@ mod tests {
         assert!(coupee.message.contains("temps-reel oui") || coupee.message.contains("real-time yes"));
         assert!(en_marche.probleme.is_none());
         assert_eq!(constat_de(&Etat::Echue(c), MIDI + 3600).probleme, None);
+    }
+
+    /// Une coupure que root tient encore sans le compte : dite au bilan, jamais « ok » ; un seul constat toujours.
+    #[test]
+    fn au_bilan_la_coupure_en_reserve_chez_root() {
+        use crate::etat_root::{CoupureTenue, FORME, Sans, Tenu, Tenue};
+        let root = Tenue::Root(Tenu {
+            v: FORME,
+            coupure: Some(CoupureTenue {
+                depuis: MIDI,
+                jusqu_a: None,
+            }),
+            ..Tenu::default()
+        });
+        let tard = MIDI + 3600;
+        let c = Coupure {
+            depuis: MIDI,
+            jusqu_a: None,
+        };
+        // Le compte en marche (ou sa coupure échue) : la phrase, et une information.
+        for compte in [Etat::EnMarche, Etat::Echue(c)] {
+            let k = constat_pour(compte.clone(), &root, tard);
+            assert_eq!(k.probleme, Some(Niveau::Info), "{compte:?} : {}", k.message);
+            assert!(k.verifie);
+            assert!(k.message.contains("Root tient encore la coupure"), "{}", k.message);
+        }
+        // Le compte coupé aussi : le constat d'avant, sans la phrase.
+        let k = constat_pour(Etat::Coupee(c), &root, tard);
+        assert!(!k.message.contains("Root tient encore"), "{}", k.message);
+        // Juste accordée (le compte pas encore écrit) : rien de plus que « pas coupée ».
+        let k = constat_pour(Etat::EnMarche, &root, MIDI + 10);
+        assert_eq!(k.probleme, None, "{}", k.message);
+        // Sans root, ou non vérifié : le constat d'avant.
+        for t in [Tenue::Compte(Sans::Essais), Tenue::NonVerifie("x".into())] {
+            let (k, avant) = (
+                constat_pour(Etat::EnMarche, &t, tard),
+                constat_de(&Etat::EnMarche, tard),
+            );
+            assert_eq!(
+                (k.probleme, k.verifie, &k.message),
+                (avant.probleme, avant.verifie, &avant.message),
+                "{t:?}"
+            );
+        }
     }
 
     /// Chaque écran qui dit la coupure dit son échéance ; la surveillance qu'on active dit qu'aucune passe ne se fera.

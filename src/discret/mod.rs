@@ -1134,9 +1134,33 @@ fn constat_de(
     etat: &Etat,
     tenue: &crate::etat_root::Tenue,
 ) -> crate::machine::Constat {
-    let mut c = constat_du_mode(reglage.map(|m| crate::etat_root::mode_effectif(m, tenue)), etat, tenue);
+    constat_a(reglage, etat, tenue, crate::etat_root::horloge())
+}
+
+/// `constat_de` à cet instant (`reglage` : le mode écrit par le compte, avant ce que root tient).
+fn constat_a(
+    reglage: Result<Mode, (crate::modele::Raison, String)>,
+    etat: &Etat,
+    tenue: &crate::etat_root::Tenue,
+    maintenant: i64,
+) -> crate::machine::Constat {
+    // « Toujours discret » que root tient encore sans le compte : prêt à resservir sans mot de passe.
+    let en_reserve = reglage
+        .as_ref()
+        .ok()
+        .and_then(|&m| crate::etat_root::discret_en_reserve(tenue, m, maintenant));
+    let mut c = constat_du_mode(
+        reglage.map(|m| crate::etat_root::mode_effectif_a(m, tenue, maintenant)),
+        etat,
+        tenue,
+    );
     // Qui tient le réglage, dit à chaque bilan : root, ou le compte (une barrière, pas un coffre).
     c.message = format!("{} {}", c.message, crate::etat_root::qui_tient(tenue));
+    // Jamais « ok » alors qu'une baisse est en réserve.
+    if let Some(phrase) = en_reserve {
+        c.message = format!("{} {phrase}", c.message);
+        c.probleme.get_or_insert(Niveau::Info);
+    }
     c
 }
 
