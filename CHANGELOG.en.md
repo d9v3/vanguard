@@ -39,8 +39,6 @@ example, finds it, to rebuild it if needed.
   guidelines, still empty, and says when a rule appears, changes or disappears there. The feature lists
   (`outils/LISEZMOI.txt`, `outils/README.txt`) now describe quiet mode.
 
-## 0.104 (in preparation)
-
 - Window: the "← Back" button stays at the top of the screen when it scrolls, and going back returns the previous
   screen at the height where it was left; a screen opened any other way starts from the top, as before, and no longer
   jumps, a split second later, to the height of the screen just left.
