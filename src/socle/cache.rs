@@ -9,6 +9,9 @@
 //! scellée, jamais de celle du fichier ; une copie sans sceau, changée, acceptée telle quelle ou datée dans le futur
 //! est périmée : redemandée, et si elle ne peut pas l'être, la liste n'est pas vérifiée (et c'est dit), jamais
 //! comptée comme saine. Comme le sceau : barrière, pas coffre (qui refait les sceaux n'est pas vu).
+//!
+//! Le sceau protège la copie contre un programme du compte ; contre une réponse lisible mais rejouée ou amputée (TLS
+//! seul ne le dit pas), une source peut donner sa garde de vraisemblance (`Garde`, `liste_gardee`).
 
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
@@ -37,6 +40,9 @@ pub(crate) enum Echec {
     HorsLigne,
     /// La copie gardée ne peut pas être crue (`Refus`), et la redemande n'a rien donné (`Redemande`).
     CopieRefusee(Refus, Redemande),
+    /// Une réponse 200 lisible, mais que la garde de sa source refuse (`Garde`) : la copie d'avant reste, avec son âge,
+    /// comme pour `Illisible`.
+    Invraisemblable(Invraisemblance),
 }
 
 // Le texte déjà montré par l'interface (`raison`), pour qu'une erreur standard dise la même chose.
@@ -121,6 +127,93 @@ impl Refus {
     }
 }
 
+/// Pourquoi une réponse lisible n'est pas crue : sa garde (`Garde`) l'a refusée.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Invraisemblance {
+    /// Sa date ou son nombre d'entrées manque, ou ne tient pas (le compte annoncé n'est pas celui des entrées).
+    MesureIllisible,
+    /// Moins d'entrées que le plancher de la source : jamais la vraie liste.
+    SousPlancher,
+    /// Plus ancienne que la copie gardée : une liste d'hier renvoyée (miroir, CDN en retard, proxy).
+    Recul,
+    /// Plus d'un cinquième des entrées de la copie gardée disparues d'un coup.
+    Retrecie,
+}
+
+impl Invraisemblance {
+    /// La raison, prête à suivre « liste reçue refusée : ». Neutre : toutes les sources gardées s'en servent.
+    pub(crate) fn raison(self) -> &'static str {
+        match self {
+            Invraisemblance::MesureIllisible => tr!(
+                "sa date ou son nombre d'entrées manque, ou ne correspond pas à son contenu",
+                "its date or its number of entries is missing, or does not match its content"
+            ),
+            Invraisemblance::SousPlancher => tr!(
+                "bien trop courte pour être la vraie liste",
+                "far too short to be the real list"
+            ),
+            Invraisemblance::Recul => tr!(
+                "plus ancienne que la copie déjà gardée (une liste d'hier renvoyée ?)",
+                "older than the copy already kept (yesterday's list sent again?)"
+            ),
+            Invraisemblance::Retrecie => tr!(
+                "plus d'un cinquième de ses entrées a disparu d'un coup",
+                "more than a fifth of its entries vanished at once"
+            ),
+        }
+    }
+
+    /// Ce que dit une liste dont la réponse est refusée et qui n'a pas de copie d'avant à faire servir.
+    pub(crate) fn texte(self) -> String {
+        trf!("liste reçue refusée : {}", "received list refused: {}", self.raison())
+    }
+}
+
+/// Une mesure de liste : sa date (secondes depuis 1970, celle que la source écrit dans la liste, jamais celle du
+/// téléchargement) et son nombre d'entrées.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Mesure {
+    pub date: i64,
+    pub entrees: u64,
+}
+
+/// La garde de vraisemblance d'une source : seule la source sait mesurer sa liste. TLS prouve d'où vient une
+/// réponse, pas qu'elle est la dernière ni qu'elle est entière : sans garde, une liste d'hier rejouée (miroir, CDN en
+/// retard, proxy) ou amputée de ses entrées gênantes remplaçait la bonne copie et faisait taire une alerte, sans un
+/// mot. Avec elle, une réponse 200 lisible est refusée (la copie d'avant reste) si sa mesure manque ou passe sous
+/// `plancher`, si sa date recule sur celle de la copie gardée (une date égale passe : la liste n'a pas changé), ou si
+/// elle a perdu plus d'un cinquième de ses entrées d'un coup.
+///
+/// Ce qu'elle n'arrête pas : une liste falsifiée plus récente et de même taille (seul TLS la tient) ; et sans copie
+/// crue (premier téléchargement, copie refusée ou effacée avec son sceau), seul le plancher juge. Sources sans
+/// garde, au comportement d'avant : abuse.ch, Échap, versions des logiciels, LOLDrivers, Feodo Tracker. Planchers
+/// prévus pour les lecteurs à venir : suivi d'Arch, 1 000 groupes ; EPSS, 200 000 lignes (date `score_date`).
+#[derive(Clone, Copy)]
+pub(crate) struct Garde {
+    pub plancher: u64,
+    /// `None` : la liste ne dit pas sa date ou son nombre d'entrées, ou ils ne tiennent pas.
+    pub mesurer: fn(&[u8]) -> Option<Mesure>,
+}
+
+/// Juge `octets` par `garde`, contre la mesure de la copie gardée et crue (`base`, `None` : aucune) : sa mesure, ou
+/// pourquoi elle est refusée. Le même jugement sert au programme et aux canaris de la veille de nuit.
+pub(crate) fn juger(garde: &Garde, base: Option<Mesure>, octets: &[u8]) -> Result<Mesure, Invraisemblance> {
+    let mesure = (garde.mesurer)(octets).ok_or(Invraisemblance::MesureIllisible)?;
+    if mesure.entrees < garde.plancher {
+        return Err(Invraisemblance::SousPlancher);
+    }
+    if let Some(base) = base {
+        if mesure.date < base.date {
+            return Err(Invraisemblance::Recul);
+        }
+        // Moins des quatre cinquièmes : en u128, jamais de débordement pour deux u64.
+        if u128::from(mesure.entrees).saturating_mul(5) < u128::from(base.entrees).saturating_mul(4) {
+            return Err(Invraisemblance::Retrecie);
+        }
+    }
+    Ok(mesure)
+}
+
 /// Le texte d'une copie refusée que la redemande n'a pas remplacée, neutre (toutes les sources du cache s'en servent).
 pub(crate) fn texte_copie_refusee(refus: Refus, redemande: Redemande) -> String {
     let apres = match redemande {
@@ -174,8 +267,13 @@ impl Liste {
         }
         match (self.copie, self.code) {
             (Some(copie), _) => Ok(copie),
-            (None, _) if self.manque == Some(Echec::Illisible) => Err(Echec::Illisible),
-            (None, _) if let Some(refus @ (Echec::CopieRefusee(..) | Echec::HorsLigne)) = self.manque => Err(refus),
+            (None, _)
+                if let Some(
+                    refus @ (Echec::Illisible | Echec::Invraisemblable(_) | Echec::CopieRefusee(..) | Echec::HorsLigne),
+                ) = self.manque =>
+            {
+                Err(refus)
+            }
             (None, Some(code)) => Err(Echec::Reponse(code)),
             (None, None) => Err(Echec::SansReponse),
         }
@@ -210,13 +308,18 @@ const MARGE_HORLOGE: u64 = 10 * 60;
 /// partir une demande (avec la clé abuse.ch de la personne) à chaque bilan, jusqu'à se faire limiter.
 const PLANCHER: Duration = Duration::from_mins(15);
 
-/// Le sceau d'une copie : quand elle a été téléchargée (secondes depuis 1970), sa taille et son empreinte BLAKE3.
-/// Scellé lui-même (`sceau`) : changer la copie, ou la date, se voit.
+/// Le sceau d'une copie : quand elle a été téléchargée (secondes depuis 1970), sa taille et son empreinte BLAKE3, et
+/// sa mesure quand sa source a une garde (`Garde`). Scellé lui-même (`sceau`) : changer la copie, ou la date, se voit.
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 struct Sceau {
     telecharge: u64,
     taille: u64,
     empreinte: String,
+    /// Absente d'un sceau d'avant la garde (ou d'une source sans garde, où elle n'est pas écrite) : le sceau reste
+    /// lisible, et sa copie, si elle est crue, est mesurée sur son contenu au téléchargement suivant ; la mesure de la
+    /// nouvelle copie s'écrit alors dans son sceau.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mesure: Option<Mesure>,
 }
 
 /// Le nom du sceau d'une copie sous le dossier de Vanguard (`sceau` y garde son empreinte).
@@ -348,9 +451,16 @@ pub(crate) fn verrous_remplaces(dossier: &std::path::Path) -> Vec<String> {
     remplaces
 }
 
-/// Garde `octets` comme copie de `lieu`, scellée avec la date d'aujourd'hui : la copie d'abord, puis son sceau, sous
-/// le verrou de la copie. Si le sceau ne s'écrit pas, la copie se lit refusée : périmée, jamais crue.
+/// Les tests : `octets` gardés comme copie de `lieu`, sans mesure (`garder_mesuree`).
+#[cfg(test)]
 pub(crate) fn garder(lieu: (&str, &str), octets: &[u8]) -> std::io::Result<()> {
+    garder_mesuree(lieu, octets, None)
+}
+
+/// Garde `octets` comme copie de `lieu`, scellée avec la date d'aujourd'hui et sa mesure quand sa source a une garde
+/// (`Garde`) : la copie d'abord, puis son sceau, sous le verrou de la copie. Si le sceau ne s'écrit pas, la copie se
+/// lit refusée : périmée, jamais crue.
+fn garder_mesuree(lieu: (&str, &str), octets: &[u8], mesure: Option<Mesure>) -> std::io::Result<()> {
     let _verrou = verrou(lieu)?;
     let dossier = super::dossier_local();
     super::ecrire_atomique(&dossier.join(lieu.0).join(lieu.1), octets)?;
@@ -358,6 +468,7 @@ pub(crate) fn garder(lieu: (&str, &str), octets: &[u8]) -> std::io::Result<()> {
         telecharge: maintenant(),
         taille: u64::try_from(octets.len()).unwrap_or(u64::MAX),
         empreinte: empreinte(octets),
+        mesure,
     };
     crate::sceau::ecrire_dans(
         &dossier,
@@ -412,6 +523,7 @@ pub(crate) fn vieillir_pour_essai(lieu: (&str, &str), age: Duration) {
         telecharge: maintenant().saturating_sub(age.as_secs()),
         taille: u64::try_from(octets.len()).unwrap_or(u64::MAX),
         empreinte: empreinte(&octets),
+        mesure: sceau_de(lieu).ok().flatten().and_then(|s| s.mesure),
     };
     crate::sceau::ecrire_dans(&dossier, &nom_du_sceau(lieu), &serde_json::to_vec(&sceau).unwrap()).unwrap();
 }
@@ -431,16 +543,31 @@ pub(crate) fn liste_validee(
     valide: &dyn Fn(&[u8]) -> bool,
 ) -> Liste {
     let hors_ligne = crate::parametres::hors_ligne() && !vers_cette_machine(demande.adresse);
-    liste_selon(hors_ligne, demande, lieu, fraiche, valide)
+    liste_selon(hors_ligne, demande, lieu, fraiche, valide, None)
 }
 
-/// `liste_validee`, le travail sans Internet donné (`hors_ligne` : rien ne part).
+/// `liste`, pour une source qui donne sa garde de vraisemblance (`Garde`) : une réponse lisible qu'elle refuse ne
+/// remplace pas la copie d'avant, et `manque` dit pourquoi (`Echec::Invraisemblable`), même quand cette copie sert.
+pub(crate) fn liste_gardee(
+    demande: crate::http::Demande,
+    lieu: (&str, &str),
+    fraiche: Duration,
+    valide: fn(&[u8]) -> bool,
+    garde: &Garde,
+) -> Liste {
+    let hors_ligne = crate::parametres::hors_ligne() && !vers_cette_machine(demande.adresse);
+    liste_selon(hors_ligne, demande, lieu, fraiche, &valide, Some(garde))
+}
+
+/// `liste_validee`, le travail sans Internet donné (`hors_ligne` : rien ne part), avec la garde de la source s'il y
+/// en a une.
 fn liste_selon(
     hors_ligne: bool,
     demande: crate::http::Demande,
     lieu: (&str, &str),
     fraiche: Duration,
     valide: &dyn Fn(&[u8]) -> bool,
+    garde: Option<&Garde>,
 ) -> Liste {
     // Le sceau seul d'abord : une copie à redemander n'est lue (parfois des centaines de Mio) que si la demande échoue.
     let sceau = sceau_de(lieu);
@@ -476,20 +603,33 @@ fn liste_selon(
         }
         let reponse = crate::http::envoyer(demande);
         code = reponse.as_ref().map(|r| r.code);
+        // Jugée contre la copie d'avant seulement si celle-ci est crue (sinon le plancher seul : limite connue, voir
+        // `Garde`) ; la mesure de la nouvelle ira dans son sceau.
+        let jugee = |corps: &[u8]| -> Result<Option<Mesure>, Invraisemblance> {
+            let Some(g) = garde else { return Ok(None) };
+            let base = match &sceau {
+                Ok(Some(s)) if refusee.is_none() => s.mesure.or_else(|| base_sans_mesure(g, lieu)),
+                _ => None,
+            };
+            juger(g, base, corps).map(Some)
+        };
         (manque, redemande) = match reponse {
             Some(r) if r.code == 200 && !valide(&r.corps) => (Some(Echec::Illisible), Redemande::Reponse(200)),
-            // L'écriture atomique du socle, et non un renommage fait ici : sous Windows, Defender qui analyse
-            // l'ancienne copie faisait échouer le renommage, et la liste gardait sa vieille copie. Non gardée, la
-            // réponse sert quand même cette fois-ci : c'est la liste, reçue à l'instant.
-            Some(r) if r.code == 200 => {
-                let garde = garder(lieu, &r.corps);
-                if garde.is_ok() {
-                    // Remplacée : un refus à venir repart sans attente.
-                    let _ = crate::sceau::effacer_dans(&super::dossier_local(), &nom_de_la_demande(lieu));
+            Some(r) if r.code == 200 => match jugee(&r.corps) {
+                Err(i) => (Some(Echec::Invraisemblable(i)), Redemande::Reponse(200)),
+                // L'écriture atomique du socle, et non un renommage fait ici : sous Windows, Defender qui analyse
+                // l'ancienne copie faisait échouer le renommage, et la liste gardait sa vieille copie. Non gardée, la
+                // réponse sert quand même cette fois-ci : c'est la liste, reçue à l'instant.
+                Ok(mesure) => {
+                    let garde = garder_mesuree(lieu, &r.corps, mesure);
+                    if garde.is_ok() {
+                        // Remplacée : un refus à venir repart sans attente.
+                        let _ = crate::sceau::effacer_dans(&super::dossier_local(), &nom_de_la_demande(lieu));
+                    }
+                    copie = Some((r.corps, Duration::ZERO));
+                    (garde.err().map(|_| Echec::Ecriture), Redemande::Ecriture)
                 }
-                copie = Some((r.corps, Duration::ZERO));
-                (garde.err().map(|_| Echec::Ecriture), Redemande::Ecriture)
-            }
+            },
             Some(r) => (Some(Echec::Reponse(r.code)), Redemande::Reponse(r.code)),
             None => (Some(Echec::SansReponse), Redemande::SansReponse),
         };
@@ -500,14 +640,21 @@ fn liste_selon(
         match gardee(lieu, LISTE_MAX) {
             Ok(gardee) => copie = gardee,
             // Refusée et pas remplacée : la liste n'est pas vérifiée, et la raison dit pourquoi la copie ne sert pas
-            // (une réponse qui n'est pas la liste reste dite illisible).
-            Err(refus) if manque != Some(Echec::Illisible) => {
+            // (une réponse qui n'est pas la liste reste dite illisible, ou invraisemblable).
+            Err(refus) if !matches!(manque, Some(Echec::Illisible | Echec::Invraisemblable(_))) => {
                 manque = Some(Echec::CopieRefusee(refus, redemande));
             }
             Err(_) => {}
         }
     }
     Liste { copie, code, manque }
+}
+
+/// La mesure d'une copie crue dont le sceau, d'avant la garde, n'en porte pas : lue sur la copie elle-même (vérifiée
+/// contre son sceau), pour que le premier téléchargement après la mise à jour soit déjà jugé contre elle.
+fn base_sans_mesure(garde: &Garde, lieu: (&str, &str)) -> Option<Mesure> {
+    let (octets, _) = gardee(lieu, LISTE_MAX).ok().flatten()?;
+    (garde.mesurer)(&octets)
 }
 
 /// Le refus de la copie gardée d'après son sceau, sans lire la copie (`Some` : refusée). Une copie absente sous un
@@ -635,6 +782,7 @@ mod tests {
             telecharge: maintenant() + 1_000_000,
             taille: 8,
             empreinte: empreinte(b"# liste\n"),
+            mesure: None,
         };
         std::fs::write(dossier.join(nom_du_sceau(lieu)), serde_json::to_vec(&forge).unwrap()).unwrap();
         assert_eq!(gardee(lieu, LISTE_MAX), Err(Refus::HorsVanguard));
@@ -746,21 +894,259 @@ mod tests {
         let adresse = format!("http://{}/liste.txt", ecoute.local_addr().unwrap());
         let jour = Duration::from_hours(24);
         // Aucune copie : la raison est le travail sans Internet, pas « pas de réponse ».
-        let l = liste_selon(true, demande(&adresse), lieu, jour, &|_| true);
+        let l = liste_selon(true, demande(&adresse), lieu, jour, &|_| true, None);
         assert_eq!(l.resultat(false), Err(Echec::HorsLigne));
         // Une copie scellée, vieille : elle sert, son âge et le manque dits.
         garder(lieu, b"# liste\n").unwrap();
         vieillir_pour_essai(lieu, jour * 2);
-        let l = liste_selon(true, demande(&adresse), lieu, jour, &|_| true);
+        let l = liste_selon(true, demande(&adresse), lieu, jour, &|_| true, None);
         assert_eq!(l.manque, Some(Echec::HorsLigne));
         assert!(l.copie.is_some_and(|(_, age)| age >= jour * 2));
         // Une copie d'une version d'avant, sans sceau : refusée, rien ne part, non vérifiée.
         crate::sceau::effacer_dans(&super::super::dossier_local(), &nom_du_sceau(lieu)).unwrap();
-        let l = liste_selon(true, demande(&adresse), lieu, jour, &|_| true);
+        let l = liste_selon(true, demande(&adresse), lieu, jour, &|_| true, None);
         let echec = l.resultat(false).unwrap_err();
         assert_eq!(echec, Echec::CopieRefusee(Refus::SansSceau, Redemande::HorsLigne));
         assert_ne!(echec.raison(), "");
         rien_recu(&ecoute);
+        propre(lieu);
+    }
+
+    /// La garde des essais : « date N » en première ligne, puis une entrée par ligne ; plancher de 5 entrées.
+    const GARDE: Garde = Garde {
+        plancher: 5,
+        mesurer: |o| {
+            let texte = std::str::from_utf8(o).ok()?;
+            let mut lignes = texte.lines();
+            let date = lignes.next()?.strip_prefix("date ")?.parse().ok()?;
+            Some(Mesure {
+                date,
+                entrees: lignes.filter(|l| !l.is_empty()).count() as u64,
+            })
+        },
+    };
+
+    /// Une liste des essais : sa date et `n` entrées inventées.
+    fn liste_datee(date: i64, n: usize) -> Vec<u8> {
+        use std::fmt::Write as _;
+        let mut t = format!("date {date}\n");
+        for i in 0..n {
+            let _ = writeln!(t, "10.0.{}.{}", i / 250, i % 250);
+        }
+        t.into_bytes()
+    }
+
+    /// Un serveur local qui répond 200 avec `corps` à une seule demande.
+    fn serveur_200(corps: &[u8]) -> (String, std::thread::JoinHandle<()>) {
+        let mut reponse = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            corps.len()
+        )
+        .into_bytes();
+        reponse.extend_from_slice(corps);
+        serveur(Box::leak(reponse.into_boxed_slice()))
+    }
+
+    /// Une demande à un serveur local qui répond `corps`, gardée par `GARDE` (la copie toujours à redemander).
+    fn gardee_recue(lieu: (&str, &str), corps: &[u8]) -> Liste {
+        let (adresse, fil) = serveur_200(corps);
+        let l = liste_gardee(demande(&adresse), lieu, Duration::ZERO, |_| true, &GARDE);
+        fil.join().unwrap();
+        l
+    }
+
+    const JOUR: i64 = 86_400;
+
+    /// Le jugement seul, à ses bornes : date égale acceptée, un jour de recul refusé ; exactement un cinquième perdu
+    /// accepté, un de plus refusé ; sous le plancher ou sans mesure, refusée, même sans copie d'avant.
+    #[test]
+    fn garde_a_ses_bornes() {
+        let base = Some(Mesure {
+            date: 10 * JOUR,
+            entrees: 100,
+        });
+        let j = |date, n| juger(&GARDE, base, &liste_datee(date, n));
+        assert_eq!(j(10 * JOUR, 100).map(|m| m.entrees), Ok(100));
+        assert_eq!(j(10 * JOUR - 1, 100), Err(Invraisemblance::Recul));
+        assert!(j(11 * JOUR, 100).is_ok());
+        assert!(j(10 * JOUR, 80).is_ok());
+        assert_eq!(j(10 * JOUR, 79), Err(Invraisemblance::Retrecie));
+        assert_eq!(j(10 * JOUR, 70), Err(Invraisemblance::Retrecie));
+        assert!(j(10 * JOUR, 90).is_ok());
+        // Plus grosse : rien à redire.
+        assert!(j(10 * JOUR, 5000).is_ok());
+        // Sans copie crue, seul le plancher juge (limite connue) : un recul passe.
+        assert!(juger(&GARDE, None, &liste_datee(1, 5)).is_ok());
+        assert_eq!(
+            juger(&GARDE, None, &liste_datee(1, 4)),
+            Err(Invraisemblance::SousPlancher)
+        );
+        assert_eq!(
+            juger(&GARDE, None, b"pas de date\n1.2.3.4\n"),
+            Err(Invraisemblance::MesureIllisible)
+        );
+        // Aux extrêmes, sans déborder.
+        let enorme = Some(Mesure {
+            date: i64::MAX,
+            entrees: u64::MAX,
+        });
+        assert_eq!(
+            juger(&GARDE, enorme, &liste_datee(i64::MAX, 5)),
+            Err(Invraisemblance::Retrecie)
+        );
+        for i in [
+            Invraisemblance::MesureIllisible,
+            Invraisemblance::SousPlancher,
+            Invraisemblance::Recul,
+            Invraisemblance::Retrecie,
+        ] {
+            assert!(!i.raison().is_empty() && Echec::Invraisemblable(i).raison().contains(i.raison()));
+        }
+    }
+
+    /// Rejouée (la liste d'hier) : refusée, la copie d'avant sert avec son âge et le refus est dit ; à date égale ou
+    /// plus récente, la réponse remplace la copie et sa mesure s'écrit dans le sceau.
+    #[test]
+    fn garde_refuse_une_liste_rejouee() {
+        let lieu = ("essai-cache-rejeu", "liste.txt");
+        propre(lieu);
+        let jour = Duration::from_hours(24);
+        let d = 20_000 * JOUR;
+        let l = gardee_recue(lieu, &liste_datee(d, 10));
+        assert_eq!(l.manque, None);
+        assert_eq!(
+            sceau_de(lieu).unwrap().unwrap().mesure,
+            Some(Mesure { date: d, entrees: 10 })
+        );
+        vieillir_pour_essai(lieu, jour * 2);
+        let l = gardee_recue(lieu, &liste_datee(d - JOUR, 10));
+        assert_eq!(l.manque, Some(Echec::Invraisemblable(Invraisemblance::Recul)));
+        let (copie, age) = l.copie.unwrap();
+        assert_eq!(copie, liste_datee(d, 10));
+        assert!(age >= jour * 2);
+        assert_eq!(gardee(lieu, LISTE_MAX).unwrap().unwrap().0, liste_datee(d, 10));
+        // Date égale : la même liste, acceptée.
+        let l = gardee_recue(lieu, &liste_datee(d, 11));
+        assert_eq!(l.manque, None);
+        assert_eq!(l.copie.unwrap(), (liste_datee(d, 11), Duration::ZERO));
+        // Plus récente : acceptée, sa mesure scellée.
+        let l = gardee_recue(lieu, &liste_datee(d + JOUR, 11));
+        assert_eq!(l.manque, None);
+        assert_eq!(
+            sceau_de(lieu).unwrap().unwrap().mesure,
+            Some(Mesure {
+                date: d + JOUR,
+                entrees: 11
+            })
+        );
+        propre(lieu);
+    }
+
+    /// Tronquée de 30 % : refusée ; de 10 % : acceptée. Sans garde (abuse.ch, Échap…), la même liste tronquée remplace
+    /// la copie comme avant.
+    #[test]
+    fn garde_refuse_une_liste_amputee() {
+        let lieu = ("essai-cache-ampute", "liste.txt");
+        propre(lieu);
+        let d = 20_000 * JOUR;
+        assert_eq!(gardee_recue(lieu, &liste_datee(d, 100)).manque, None);
+        let l = gardee_recue(lieu, &liste_datee(d, 70));
+        assert_eq!(l.manque, Some(Echec::Invraisemblable(Invraisemblance::Retrecie)));
+        assert_eq!(l.copie.unwrap().0, liste_datee(d, 100));
+        let l = gardee_recue(lieu, &liste_datee(d, 90));
+        assert_eq!((l.manque, l.copie.map(|c| c.0)), (None, Some(liste_datee(d, 90))));
+        // Une source sans garde : comportement d'avant, la liste tronquée remplace la copie.
+        let (adresse, fil) = serveur_200(&liste_datee(d - JOUR, 10));
+        let l = liste(demande(&adresse), lieu, Duration::ZERO, |_| true);
+        fil.join().unwrap();
+        assert_eq!(
+            (l.manque, l.copie.map(|c| c.0)),
+            (None, Some(liste_datee(d - JOUR, 10)))
+        );
+        propre(lieu);
+    }
+
+    /// Sous le plancher, ou sans mesure lisible, et sans copie d'avant : aucune copie, la raison dite (jamais une liste
+    /// vide donc vérifiée) ; rien n'est gardé.
+    #[test]
+    fn garde_refuse_sans_copie_d_avant() {
+        let lieu = ("essai-cache-plancher-garde", "liste.txt");
+        propre(lieu);
+        let l = gardee_recue(lieu, &liste_datee(JOUR, 4));
+        assert_eq!(
+            l.resultat(false),
+            Err(Echec::Invraisemblable(Invraisemblance::SousPlancher))
+        );
+        let l = gardee_recue(lieu, b"1.2.3.4\n5.6.7.8\n");
+        assert_eq!(
+            l.resultat(false),
+            Err(Echec::Invraisemblable(Invraisemblance::MesureIllisible))
+        );
+        assert_eq!(gardee(lieu, LISTE_MAX), Ok(None));
+        propre(lieu);
+    }
+
+    /// Une panne (503, personne ne répond) ou le travail sans Internet, avec une garde : comme avant, la copie d'avant
+    /// sert avec son âge et le manque est dit ; hors ligne, rien ne part.
+    #[test]
+    fn garde_panne_et_hors_ligne_comme_avant() {
+        let lieu = ("essai-cache-panne-garde", "liste.txt");
+        propre(lieu);
+        let jour = Duration::from_hours(24);
+        let d = 20_000 * JOUR;
+        assert_eq!(gardee_recue(lieu, &liste_datee(d, 10)).manque, None);
+        vieillir_pour_essai(lieu, jour * 2);
+        let (adresse, fil) =
+            serveur(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let l = liste_gardee(demande(&adresse), lieu, jour, |_| true, &GARDE);
+        fil.join().unwrap();
+        assert_eq!(l.manque, Some(Echec::Reponse(503)));
+        assert!(l.copie.is_some_and(|(_, age)| age >= jour * 2));
+        let l = liste_gardee(demande(&personne()), lieu, jour, |_| true, &GARDE);
+        assert_eq!(l.manque, Some(Echec::SansReponse));
+        assert!(
+            l.copie
+                .is_some_and(|(o, age)| o == liste_datee(d, 10) && age >= jour * 2)
+        );
+        let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let adresse = format!("http://{}/liste.txt", ecoute.local_addr().unwrap());
+        let l = liste_selon(true, demande(&adresse), lieu, jour, &|_| true, Some(&GARDE));
+        assert_eq!(l.manque, Some(Echec::HorsLigne));
+        assert!(l.copie.is_some_and(|(_, age)| age >= jour * 2));
+        rien_recu(&ecoute);
+        propre(lieu);
+    }
+
+    /// Le sceau d'une version d'avant, sans mesure : lu, sa copie sert de base (mesurée sur son contenu), et la mesure
+    /// s'écrit au téléchargement suivant.
+    #[test]
+    fn sceau_d_avant_sans_mesure() {
+        let lieu = ("essai-cache-sceau-avant", "liste.txt");
+        propre(lieu);
+        let d = 20_000 * JOUR;
+        garder(lieu, &liste_datee(d, 10)).unwrap();
+        let brut = std::fs::read(super::super::dossier_local().join(nom_du_sceau(lieu))).unwrap();
+        assert!(
+            !String::from_utf8_lossy(&brut).contains("mesure"),
+            "le sceau d'avant n'a pas de mesure"
+        );
+        assert_eq!(sceau_de(lieu).unwrap().unwrap().mesure, None);
+        // La copie d'avant est la base : un recul est refusé dès le premier téléchargement.
+        let l = gardee_recue(lieu, &liste_datee(d - JOUR, 10));
+        assert_eq!(l.manque, Some(Echec::Invraisemblable(Invraisemblance::Recul)));
+        assert_eq!(sceau_de(lieu).unwrap().unwrap().mesure, None);
+        let l = gardee_recue(lieu, &liste_datee(d + JOUR, 10));
+        assert_eq!(l.manque, None);
+        assert_eq!(
+            sceau_de(lieu).unwrap().unwrap().mesure,
+            Some(Mesure {
+                date: d + JOUR,
+                entrees: 10
+            })
+        );
+        // Un sceau écrit par une version d'avant se relit tel quel.
+        let avant: Sceau = serde_json::from_str(r#"{"telecharge":1,"taille":2,"empreinte":"ab"}"#).unwrap();
+        assert_eq!(avant.mesure, None);
         propre(lieu);
     }
 

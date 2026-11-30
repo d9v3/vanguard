@@ -2,6 +2,8 @@
 //! est connue. Une faille connue d'un logiciel installé qui y figure passe avant les autres. Téléchargé en entier (la
 //! liste des logiciels de l'ordinateur ne sort jamais), gardé un jour ; hors ligne, la copie d'avant sert jusqu'à un
 //! mois. Le catalogue suit les faits : une faille exploitée d'hier peut ne pas y être encore (PHP2Shell, 21 oct. 2026).
+//! Il n'est protégé que par TLS : une réponse qui recule dans le temps, maigrit d'un coup ou passe sous le plancher
+//! est refusée par la garde du cache (`GARDE`), et la copie d'avant sert, ce que le résultat dit.
 
 // Sous Linux seulement : les parties Windows ne sont pas encore relues ; le lint y viendra avec elles.
 #![cfg_attr(target_os = "linux", warn(clippy::arithmetic_side_effects, clippy::as_conversions))]
@@ -11,6 +13,7 @@ use std::time::Duration;
 use chrono::NaiveDate;
 
 use crate::modele::raison::Echec;
+use crate::socle::cache::{Garde, Invraisemblance, Mesure};
 use crate::{tr, trf};
 
 mod resultat;
@@ -22,6 +25,15 @@ const FRAICHE: Duration = Duration::from_hours(24);
 const TROP_VIEILLE: Duration = Duration::from_hours(30 * 24);
 /// La copie gardée : sous-dossier et nom, dans le dossier de Vanguard.
 const LIEU: (&str, &str) = ("kev", "kev.json");
+/// Au-dessous, ce n'est pas le catalogue : il en compte 1 808 le 27 nov. 2026, et n'en retire presque jamais.
+const PLANCHER: u64 = 1_000;
+
+/// La garde de vraisemblance du catalogue (`socle::cache::Garde`) : la même pour le programme et pour les canaris de
+/// la veille de nuit (`canaris`), qui voient ainsi un changement de format avant les utilisateurs.
+pub(crate) const GARDE: Garde = Garde {
+    plancher: PLANCHER,
+    mesurer,
+};
 
 /// Une faille du catalogue.
 pub(crate) struct Exploitee {
@@ -51,21 +63,44 @@ pub(crate) fn catalogue() -> Result<Vec<Exploitee>, String> {
 /// `catalogue`, ou, quand `coupure` dit pourquoi rien ne doit partir (réglage, travail sans Internet, tests), la
 /// copie gardée seule, sans rien demander.
 pub(crate) fn catalogue_selon(coupure: Option<&str>) -> Result<Vec<Exploitee>, String> {
-    catalogue_et_age(coupure).map(|(c, _)| c).map_err(String::from)
+    catalogue_et_age(coupure).map(|lu| lu.failles).map_err(String::from)
 }
 
 /// Le contexte des échecs de lecture du catalogue (`modele::raison::Echec`).
 const LECTURE: &str = "dernieres-failles/catalogue";
 
+/// Le catalogue lu : ses failles, l'âge de la copie et, quand la CISA a envoyé une liste que la garde refuse
+/// (`GARDE`), pourquoi : c'est alors la copie d'avant qui sert, et le résultat le dit (`note_de_refus`).
+pub(crate) struct Lu {
+    pub failles: Vec<Exploitee>,
+    pub age: Duration,
+    pub refus: Option<Invraisemblance>,
+}
+
+/// La note d'une liste reçue refusée, la copie d'avant (vieille de `age`) servant à sa place.
+pub(crate) fn note_de_refus(refus: Invraisemblance, age: Duration) -> String {
+    trf!(
+        "catalogue de la CISA reçu mais refusé : {} ; la copie d'avant, vieille de {} h, sert encore et peut manquer les derniers ajouts",
+        "CISA catalog received but refused: {}; the previous copy, {} h old, is still used and may miss the latest additions",
+        refus.raison(),
+        age.as_secs() / 3600
+    )
+}
+
 /// `catalogue_selon`, avec l'âge de la copie lue : `--json` dit qu'une copie de plus d'un jour (hors ligne, la CISA
-/// injoignable) peut manquer les derniers ajouts, au lieu de la croire complète. L'échec se montre par sa phrase
-/// seule (`Raison::Echoue`), comme avant le canal d'erreur commun.
-fn catalogue_et_age(coupure: Option<&str>) -> Result<(Vec<Exploitee>, Duration), Echec> {
+/// injoignable) peut manquer les derniers ajouts, au lieu de la croire complète, et pourquoi une liste reçue a été
+/// refusée. L'échec se montre par sa phrase seule (`Raison::Echoue`), comme avant le canal d'erreur commun.
+fn catalogue_et_age(coupure: Option<&str>) -> Result<Lu, Echec> {
     use crate::protection::abuse_ch::Echec as Liste;
-    let (octets, age) = match coupure {
-        None => crate::socle::cache::liste(demande(), LIEU, FRAICHE, |o| analyser(o).is_some())
-            .resultat(false)
-            .map_err(|e| {
+    let ((octets, age), refus) = match coupure {
+        None => {
+            let liste = crate::socle::cache::liste_gardee(demande(), LIEU, FRAICHE, |o| analyser(o).is_some(), &GARDE);
+            // `resultat` rend la copie d'avant sans son manque : le refus de la garde se garde ici, pour être dit.
+            let refus = match liste.manque {
+                Some(Liste::Invraisemblable(i)) => Some(i),
+                _ => None,
+            };
+            let copie = liste.resultat(false).map_err(|e| {
                 Echec::echoue(
                     LECTURE,
                     match e {
@@ -74,10 +109,12 @@ fn catalogue_et_age(coupure: Option<&str>) -> Result<(Vec<Exploitee>, Duration),
                         autre => autre.raison(),
                     },
                 )
-            })?,
+            })?;
+            (copie, refus)
+        }
         // L'âge vient du sceau de la copie, pas de la date du fichier (`socle::cache::gardee`).
         Some(pourquoi) => match crate::socle::cache::gardee(LIEU, crate::socle::cache::LISTE_MAX) {
-            Ok(Some(copie)) => copie,
+            Ok(Some(copie)) => (copie, None),
             Ok(None) => return Err(Echec::echoue(LECTURE, pourquoi)),
             Err(refus) => {
                 return Err(Echec::echoue(
@@ -88,23 +125,29 @@ fn catalogue_et_age(coupure: Option<&str>) -> Result<(Vec<Exploitee>, Duration),
         },
     };
     if age > TROP_VIEILLE {
+        let vieille = tr!(
+            "copie de plus d'un mois, rafraîchissement impossible",
+            "copy more than a month old, could not refresh it"
+        );
         return Err(Echec::echoue(
             LECTURE,
-            tr!(
-                "copie de plus d'un mois, rafraîchissement impossible",
-                "copy more than a month old, could not refresh it"
-            ),
+            match refus {
+                Some(i) => trf!("{vieille} ({})", "{vieille} ({})", i.texte()),
+                None => vieille.to_string(),
+            },
         ));
     }
-    analyser(&octets).map(|c| (c, age)).ok_or_else(|| {
-        Echec::echoue(
-            LECTURE,
-            tr!(
-                "catalogue illisible (page d'un portail Wi-Fi ?)",
-                "catalog unreadable (a Wi-Fi portal page?)"
-            ),
-        )
-    })
+    analyser(&octets)
+        .map(|failles| Lu { failles, age, refus })
+        .ok_or_else(|| {
+            Echec::echoue(
+                LECTURE,
+                tr!(
+                    "catalogue illisible (page d'un portail Wi-Fi ?)",
+                    "catalog unreadable (a Wi-Fi portal page?)"
+                ),
+            )
+        })
 }
 
 /// Le contexte des échecs de lecture des CVE d'ici (`modele::raison::Echec`).
@@ -169,19 +212,39 @@ pub(crate) fn demande() -> crate::http::Demande<'static> {
     }
 }
 
+/// Les entrées du catalogue : celles qui ont une CVE (`cve_de`) sont lues, les autres ignorées.
+fn entrees(v: &serde_json::Value) -> Option<&Vec<serde_json::Value>> {
+    v.get("vulnerabilities")?.as_array()
+}
+
+/// La CVE d'une entrée, seule condition pour qu'elle soit lue (`analyser`) et comptée (`mesurer`).
+fn cve_de(e: &serde_json::Value) -> Option<String> {
+    Some(e["cveID"].as_str()?.trim().to_uppercase())
+}
+
+/// La mesure du catalogue pour sa garde (`GARDE`) : `dateReleased` (horodatage ISO 8601) en secondes, et le nombre
+/// d'entrées lues, qui doit égaler son `count`. `None` si l'un manque ou ne tient pas : un changement de format, ou
+/// une liste retouchée sans soin, n'est pas crue.
+pub(crate) fn mesurer(octets: &[u8]) -> Option<Mesure> {
+    let v: serde_json::Value = serde_json::from_slice(octets).ok()?;
+    let date = chrono::DateTime::parse_from_rfc3339(v.get("dateReleased")?.as_str()?.trim())
+        .ok()?
+        .timestamp();
+    let lues = u64::try_from(entrees(&v)?.iter().filter(|e| cve_de(e).is_some()).count()).ok()?;
+    (v.get("count")?.as_u64()? == lues).then_some(Mesure { date, entrees: lues })
+}
+
 /// `{"vulnerabilities": [{"cveID": "CVE-…", "dateAdded": "2026-10-20", …}, …]}`. `None` pour tout autre texte :
 /// jamais un catalogue vide, donc « rien d'exploité », à sa place.
 pub(crate) fn analyser(octets: &[u8]) -> Option<Vec<Exploitee>> {
     let v: serde_json::Value = serde_json::from_slice(octets).ok()?;
     let texte =
         |e: &serde_json::Value, champ: &str| crate::ui::affichable(e[champ].as_str().unwrap_or_default().trim());
-    let liste: Vec<Exploitee> = v
-        .get("vulnerabilities")?
-        .as_array()?
+    let liste: Vec<Exploitee> = entrees(&v)?
         .iter()
         .filter_map(|e| {
             Some(Exploitee {
-                cve: e["cveID"].as_str()?.trim().to_uppercase(),
+                cve: cve_de(e)?,
                 ajoutee: e["dateAdded"]
                     .as_str()
                     .and_then(|d| NaiveDate::parse_from_str(d.get(..10)?, "%Y-%m-%d").ok()),
@@ -218,8 +281,8 @@ fn recentes<'a>(
 /// `vanguard dernieres-failles [--jours N]` : les failles exploitées ajoutées au catalogue ces derniers jours.
 pub fn ecran(jours: u32) {
     use crate::ui::*;
-    let catalogue = match catalogue() {
-        Ok(c) => c,
+    let lu = match catalogue_et_age(None) {
+        Ok(lu) => lu,
         Err(raison) => {
             trp!(
                 "  ✖ Catalogue des failles exploitées (CISA) pas lu : {raison}.",
@@ -231,13 +294,22 @@ pub fn ecran(jours: u32) {
     let depuis = depuis(chrono::Local::now().date_naive(), jours);
     let ici = cves_ici().ok();
     let vide = std::collections::HashSet::new();
-    let liste = recentes(&catalogue, depuis, ici.as_ref().unwrap_or(&vide));
+    let liste = recentes(&lu.failles, depuis, ici.as_ref().unwrap_or(&vide));
     println!();
     trp!(
         "  {GRAS}Failles exploitées ajoutées au catalogue de la CISA ces {jours} derniers jours : {}{RESET}",
         "  {GRAS}Exploited flaws added to CISA's catalog in the last {jours} days: {}{RESET}",
         liste.len()
     );
+    // Jamais un compte muet : la liste reçue refusée (rejouée, amputée ?) se dit avant la liste.
+    if let Some(refus) = lu.refus {
+        afficher_aligne(
+            "  ",
+            &format!("⚠ {}.", note_de_refus(refus, lu.age)),
+            2,
+            couleur(crate::risk::Niveau::Moyen),
+        );
+    }
     println!();
     for e in &liste {
         let date = e.ajoutee.map_or_else(String::new, |d| d.to_string());
@@ -329,6 +401,125 @@ mod tests {
     }
 
     /// Les bornes de `--jours` (1 et 3650) et au-delà : le premier jour se calcule sans déborder ni paniquer.
+    /// Un catalogue inventé de `n` entrées, avec son `count` et sa `dateReleased` quand on les donne.
+    fn catalogue_invente(n: u64, count: Option<u64>, date: Option<&str>) -> Vec<u8> {
+        let failles: Vec<serde_json::Value> = (0..n)
+            .map(|i| serde_json::json!({"cveID": format!("CVE-2099-{:05}", i), "dateAdded": "2099-01-02"}))
+            .collect();
+        let mut v = serde_json::json!({"title": "Catalogue d'essai", "vulnerabilities": failles});
+        if let Some(c) = count {
+            v["count"] = c.into();
+        }
+        if let Some(d) = date {
+            v["dateReleased"] = d.into();
+        }
+        serde_json::to_vec(&v).unwrap()
+    }
+
+    const DATE: &str = "2099-03-04T05:06:07.1234Z";
+
+    /// La mesure : `dateReleased` en secondes et le nombre d'entrées lues, qui doit égaler `count` ; la garde refuse
+    /// un `count` faux ou absent, une date absente ou illisible, et moins de 1 000 entrées.
+    #[test]
+    fn mesure_et_garde_du_catalogue() {
+        let juge = |o: &[u8]| crate::socle::cache::juger(&GARDE, None, o);
+        let m = juge(&catalogue_invente(1_000, Some(1_000), Some(DATE))).unwrap();
+        assert_eq!(m.entrees, 1_000);
+        assert_eq!(m.date, chrono::DateTime::parse_from_rfc3339(DATE).unwrap().timestamp());
+        for (octets, attendu) in [
+            (
+                catalogue_invente(1_000, Some(1_001), Some(DATE)),
+                Invraisemblance::MesureIllisible,
+            ),
+            (
+                catalogue_invente(1_000, Some(999), Some(DATE)),
+                Invraisemblance::MesureIllisible,
+            ),
+            (
+                catalogue_invente(1_000, None, Some(DATE)),
+                Invraisemblance::MesureIllisible,
+            ),
+            (
+                catalogue_invente(1_000, Some(1_000), None),
+                Invraisemblance::MesureIllisible,
+            ),
+            (
+                catalogue_invente(1_000, Some(1_000), Some("hier")),
+                Invraisemblance::MesureIllisible,
+            ),
+            (
+                catalogue_invente(999, Some(999), Some(DATE)),
+                Invraisemblance::SousPlancher,
+            ),
+        ] {
+            assert_eq!(juge(&octets), Err(attendu));
+        }
+        // Un `count` écrit en texte n'est pas un nombre.
+        let mut v: serde_json::Value = serde_json::from_slice(&catalogue_invente(1_000, None, Some(DATE))).unwrap();
+        v["count"] = "1000".into();
+        assert_eq!(
+            juge(&serde_json::to_vec(&v).unwrap()),
+            Err(Invraisemblance::MesureIllisible)
+        );
+        // La copie réduite du vrai catalogue se mesure (son `count` tient), mais reste sous le plancher.
+        let extrait = include_bytes!("../../assets/essais/kev-extrait.json");
+        assert_eq!(mesurer(extrait).map(|m| m.entrees), Some(16));
+        assert_eq!(juge(extrait), Err(Invraisemblance::SousPlancher));
+    }
+
+    /// De bout en bout, avec la vraie garde et un serveur local : un catalogue rejoué (plus vieux d'un jour) est
+    /// refusé et la copie d'avant sert ; un catalogue au `count` faux aussi.
+    #[test]
+    fn catalogue_rejoue_refuse() {
+        use std::io::{Read, Write};
+        let lieu = ("essai-kev-garde", "kev.json");
+        let _ = std::fs::remove_dir_all(crate::socle::dossier_local().join(lieu.0));
+        let recu = |corps: Vec<u8>| {
+            let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let adresse = format!("http://{}/kev.json", ecoute.local_addr().unwrap());
+            let fil = std::thread::spawn(move || {
+                let (mut prise, _) = ecoute.accept().unwrap();
+                prise.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let _ = prise.read(&mut [0u8; 4096]);
+                let tete = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    corps.len()
+                );
+                let _ = prise.write_all(&[tete.as_bytes(), &corps].concat());
+            });
+            let l = crate::socle::cache::liste_gardee(
+                crate::http::Demande::get(&adresse, Duration::from_secs(5)),
+                lieu,
+                Duration::ZERO,
+                |o| analyser(o).is_some(),
+                &GARDE,
+            );
+            fil.join().unwrap();
+            l
+        };
+        let bonne = catalogue_invente(1_500, Some(1_500), Some(DATE));
+        assert_eq!(recu(bonne.clone()).manque, None);
+        for (corps, refus) in [
+            (
+                catalogue_invente(1_500, Some(1_500), Some("2099-03-03T05:06:07.1234Z")),
+                Invraisemblance::Recul,
+            ),
+            (
+                catalogue_invente(1_500, Some(1_400), Some(DATE)),
+                Invraisemblance::MesureIllisible,
+            ),
+            (
+                catalogue_invente(1_000, Some(1_000), Some(DATE)),
+                Invraisemblance::Retrecie,
+            ),
+        ] {
+            let l = recu(corps);
+            assert_eq!(l.manque, Some(crate::socle::cache::Echec::Invraisemblable(refus)));
+            assert_eq!(l.copie.map(|c| c.0), Some(bonne.clone()));
+        }
+        let _ = std::fs::remove_dir_all(crate::socle::dossier_local().join(lieu.0));
+    }
+
     #[test]
     fn depuis_aux_bornes() {
         let d = |t: &str| NaiveDate::parse_from_str(t, "%Y-%m-%d").unwrap();

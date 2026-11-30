@@ -78,6 +78,7 @@ impl Echec {
             // Les mots restent neutres : ces variants servent à toutes les sources du cache (CISA, GitHub, abuse.ch…).
             Echec::HorsLigne => crate::parametres::raison_hors_ligne().to_string(),
             Echec::CopieRefusee(refus, redemande) => crate::socle::cache::texte_copie_refusee(refus, redemande),
+            Echec::Invraisemblable(i) => i.texte(),
         }
     }
 }

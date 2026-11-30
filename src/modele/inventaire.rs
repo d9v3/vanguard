@@ -483,6 +483,7 @@ mod tests {
         for (fichier, code) in sources_sans_essais() {
             for appel in [
                 "cache::liste(",
+                "cache::liste_gardee(",
                 "cache::garder(",
                 "cache::gardee(",
                 "cache::age(",

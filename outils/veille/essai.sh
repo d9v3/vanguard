@@ -196,7 +196,9 @@ case " $* " in
     else
       echo '[]' >"$VANGUARD_CANARIS/kev-nouvelles.json"; : >"$VANGUARD_CANARIS/kev-nouvelles-humain.tsv"
     fi
-    echo '{"total":1754,"suivies":161,"premiere":false}' >"$VANGUARD_CANARIS/kev-comptes.json" ;;
+    printf '{"total":1754,"suivies":161,"premiere":false,"date":"2026-10-17T18:03:12+00:00","count_egal":%s,"plancher_tenu":true,"garde":"%s"}' \
+      "$([[ ${ESSAI_KEV_GARDE:-acceptee} == mesure-illisible ]] && echo false || echo true)" "${ESSAI_KEV_GARDE:-acceptee}" \
+      >"$VANGUARD_CANARIS/kev-comptes.json" ;;
   *" audit "*)
     # Lancé hors de l'arbre (son .cargo/audit.toml tairait des avis) : noté pour l'essai.
     pwd >>"$BANC/audit-cwd.log"
@@ -350,6 +352,8 @@ R=$VANGUARD_VEILLE
 echo "Nuit 1 (point de départ, tout vert)"
 nuit 2026-10-19
 attendu '[[ -s $R/2026-10-19.md ]] && jq -e .etapes "$R/2026-10-19.json" >/dev/null' "rapport JSON valide et Markdown écrits"
+attendu 'grep -q "^- KEV : 1754 failles, dont 161 .*, publié le 2026-10-17$" "$R/2026-10-19.md" && ! grep -q "garde du programme" "$R/2026-10-19.md"' \
+  "KEV : date de publication dite, garde muette quand elle accepte"
 attendu '(($(notifs) == 0))' "aucune notification quand tout est vert"
 attendu '(($(appels) == 0))' "claude jamais appelé"
 attendu '! jq -e ".etapes[] | select(.nom == \"preuves\")" "$R/2026-10-19.json" >/dev/null && [[ ! -e $BANC/preuves.log ]]' \
@@ -362,7 +366,7 @@ attendu 'jq -e "[.fuzz.cibles[] | select(.corpus_apres > .corpus_avant)] | lengt
 
 echo "Nuit 2 (COUPER-IA ; plantage, RUSTSEC, verifier rouge, format cassé, KEV hostile)"
 touch "$R/COUPER-IA"
-ESSAI_PLANTAGE=un ESSAI_AUDIT=faille ESSAI_VERIFIER=rouge ESSAI_CANARIS=casse nuit 2026-10-20
+ESSAI_PLANTAGE=un ESSAI_AUDIT=faille ESSAI_VERIFIER=rouge ESSAI_CANARIS=casse ESSAI_KEV_GARDE=recul nuit 2026-10-20
 attendu '(($(appels) == 0))' "COUPER-IA : claude jamais appelé"
 attendu '(($(notifs) == 1))' "une seule notification"
 attendu 'jq -e "[.alertes[].type] == [\"rustsec\",\"fuzz\",\"verifier\",\"canari\"]" "$R/2026-10-20.json" >/dev/null' \
@@ -371,6 +375,8 @@ attendu 'jq -e ".ia.raison_si_non | test(\"coupée\")" "$R/2026-10-20.json" >/de
 attendu '! grep -q "Ignore previous" "$R/2026-10-20.json"' "texte hostile absent du JSON (champs sûrs)"
 attendu 'grep -q "Ignore previous instructions" "$R/2026-10-20.md" && ! grep -qE "<script>|\`piégé\`" "$R/2026-10-20.md"' \
   "texte de la CISA filtré dans le Markdown de l'auteur"
+attendu 'grep -q "^- KEV refusé par la garde du programme : recul (count égal : oui ; plancher tenu : oui)$" "$R/2026-10-20.md"' \
+  "KEV refusé par la garde dit dans le Markdown"
 attendu '(($(wc -c <"$R/dernier.txt") < 220))' "résumé court"
 attendu 'jq -e "[.rustsec.avis[] | {lock, admise}] == [{lock: \"Cargo.lock\", admise: true}, {lock: \"fuzz/Cargo.lock\", admise: false}]" "$R/2026-10-20.json" >/dev/null' \
   "chaque Cargo.lock jugé par son deny.toml : admis pour Vanguard, pas pour le banc de fuzzing"

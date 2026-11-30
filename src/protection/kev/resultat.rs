@@ -4,16 +4,20 @@
 //!
 //! Deux lectures font la couverture : le catalogue, et les CVE des paquets de cet ordinateur. Sans catalogue, rien
 //! n'est conclu (couverture nulle). Une copie de plus d'un jour peut manquer les derniers ajouts ; sans les CVE d'ici,
-//! une faille listée n'est jamais dite « ne touche pas cet ordinateur » : non vérifié, jamais compté sain.
+//! une faille listée n'est jamais dite « ne touche pas cet ordinateur » : non vérifié, jamais compté sain. Une liste
+//! reçue que la garde a refusée (rejouée, amputée ?) se dit de même : la copie d'avant sert, jamais un « sain » muet.
 
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
+#[cfg(test)]
+use crate::socle::cache::Invraisemblance;
 use std::collections::HashSet;
+#[cfg(test)]
 use std::time::Duration;
 
 use chrono::NaiveDate;
 
-use super::{Exploitee, depuis, recentes};
+use super::{Exploitee, Lu, depuis, note_de_refus, recentes};
 use crate::machine::{Constat, alerte, impossible_par, ok};
 use crate::modele::raison::Echec;
 use crate::modele::resultat::{Couverture, Resultat, nom_sans_piege};
@@ -34,7 +38,7 @@ type Debut = (chrono::DateTime<chrono::Utc>, std::time::Instant);
 /// Le résultat d'après le catalogue lu (avec l'âge de sa copie) ; les CVE d'ici ne sont lues (`ici`) que s'il y a un
 /// catalogue à rapprocher.
 pub(super) fn resultat(
-    catalogue: Result<(Vec<Exploitee>, Duration), Echec>,
+    catalogue: Result<Lu, Echec>,
     jours: u32,
     aujourd_hui: NaiveDate,
     ici: impl FnOnce() -> Result<HashSet<String>, Echec>,
@@ -46,12 +50,16 @@ pub(super) fn resultat(
 
 /// Le jugement seul, sans l'heure : ce que le corpus de détection exerce (`corpus`).
 fn juger(
-    catalogue: Result<(Vec<Exploitee>, Duration), Echec>,
+    catalogue: Result<Lu, Echec>,
     jours: u32,
     aujourd_hui: NaiveDate,
     ici: impl FnOnce() -> Result<HashSet<String>, Echec>,
 ) -> (Vec<Constat>, Couverture) {
-    let (catalogue, age) = match catalogue {
+    let Lu {
+        failles: catalogue,
+        age,
+        refus,
+    } = match catalogue {
         Ok(c) => c,
         Err(e) => {
             let raison = e.to_string();
@@ -79,7 +87,10 @@ fn juger(
     };
     let mut verifies = 1u32;
     let mut non_verifies = Vec::new();
-    if age > super::FRAICHE {
+    if let Some(refus) = refus {
+        // Elle dit aussi l'âge de la copie d'avant : la note de l'âge seul ferait doublon.
+        non_verifies.push(note_de_refus(refus, age));
+    } else if age > super::FRAICHE {
         non_verifies.push(trf!(
             "copie du catalogue vieille de {} h (pas rafraîchie) : les derniers ajouts peuvent manquer",
             "catalog copy {} h old (not refreshed): the latest additions may be missing",
@@ -162,7 +173,12 @@ pub(crate) fn corpus(e: &crate::modele::corpus::Entree) -> Vec<Constat> {
         .filter_map(|c| c.first().map(|v| (*v).to_string()))
         .collect();
     let jour = NaiveDate::from_ymd_opt(2026, 11, 10).unwrap_or_default();
-    juger(Ok((catalogue, Duration::from_hours(1))), 7, jour, || Ok(ici)).0
+    let lu = Lu {
+        failles: catalogue,
+        age: Duration::from_hours(1),
+        refus: None,
+    };
+    juger(Ok(lu), 7, jour, || Ok(ici)).0
 }
 
 /// Le constat d'une faille listée : un problème critique si elle touche un paquet d'ici (exploitée pour de vrai) ;
@@ -246,6 +262,15 @@ mod tests {
 
     const UNE_HEURE: Duration = Duration::from_hours(1);
 
+    /// Un catalogue lu, sans refus de la garde.
+    fn lu(failles: Vec<Exploitee>, age: Duration) -> Lu {
+        Lu {
+            failles,
+            age,
+            refus: None,
+        }
+    }
+
     /// Sans catalogue (pas d'Internet, sans copie) : couverture nulle, la raison dite, les CVE d'ici jamais lues.
     #[test]
     fn sans_catalogue_couverture_nulle() {
@@ -269,7 +294,7 @@ mod tests {
             faille("CVE-2026-0002", "2026-11-09"),
         ];
         let r = resultat(
-            Ok((cat, UNE_HEURE)),
+            Ok(lu(cat, UNE_HEURE)),
             7,
             jour("2026-11-10"),
             || Ok(ici(&["CVE-2026-0001"])),
@@ -285,7 +310,7 @@ mod tests {
     #[test]
     fn rien_de_recent_sain() {
         let r = resultat(
-            Ok((vec![faille("CVE-2025-0001", "2025-01-01")], UNE_HEURE)),
+            Ok(lu(vec![faille("CVE-2025-0001", "2025-01-01")], UNE_HEURE)),
             7,
             jour("2026-11-10"),
             || Ok(ici(&[])),
@@ -301,7 +326,7 @@ mod tests {
     fn partiel_jamais_sain() {
         let cat = || vec![faille("CVE-2026-0002", "2026-11-09")];
         let r = resultat(
-            Ok((cat(), UNE_HEURE)),
+            Ok(lu(cat(), UNE_HEURE)),
             7,
             jour("2026-11-10"),
             || Err(Echec::echoue("essai", "hors ligne")),
@@ -310,7 +335,7 @@ mod tests {
         assert_eq!((r.couverture.verifies, r.verdict()), (1, "non-verifie"));
         assert_eq!(r.constats[0].etat, "non-verifie");
         let r = resultat(
-            Ok((cat(), Duration::from_hours(50))),
+            Ok(lu(cat(), Duration::from_hours(50))),
             7,
             jour("2026-11-10"),
             || Ok(ici(&[])),
@@ -320,6 +345,49 @@ mod tests {
         assert!(r.couverture.non_verifies[0].contains("50"));
     }
 
+    /// Une liste reçue refusée par la garde (rejouée) : la copie d'avant sert, même fraîche le verdict n'est jamais
+    /// « sain » et la note dit pourquoi, en français comme en anglais (sans un mot de français).
+    #[test]
+    fn refus_de_la_garde_dit() {
+        let refusee = |age| {
+            resultat(
+                Ok(Lu {
+                    refus: Some(Invraisemblance::Recul),
+                    ..lu(vec![faille("CVE-2025-0001", "2025-01-01")], age)
+                }),
+                7,
+                jour("2026-11-10"),
+                || Ok(ici(&[])),
+                debut(),
+            )
+        };
+        let r = refusee(UNE_HEURE * 30);
+        assert_eq!(r.verdict(), "non-verifie");
+        let note = &r.couverture.non_verifies[0];
+        assert!(
+            note.contains("refusé") && note.contains("plus ancienne") && note.contains("30 h"),
+            "{note}"
+        );
+        let r = crate::langue::en_anglais(|| refusee(UNE_HEURE));
+        assert_eq!(r.verdict(), "non-verifie");
+        let note = &r.couverture.non_verifies[0];
+        assert!(note.contains("refused") && note.contains("older than"), "{note}");
+        let francais = ["copie", "ancienne", "liste ", "sert encore", " de la "];
+        assert!(note.is_ascii() && !francais.iter().any(|m| note.contains(m)), "{note}");
+        // Sans refus et fraîche : sain, comme avant.
+        assert_eq!(
+            resultat(
+                Ok(lu(vec![], UNE_HEURE)),
+                7,
+                jour("2026-11-10"),
+                || Ok(ici(&[])),
+                debut()
+            )
+            .verdict(),
+            "sain"
+        );
+    }
+
     /// Plafonné : 30 failles montrées, le reste résumé ; un nom piégé venu du catalogue sort inoffensif.
     #[test]
     fn liste_plafonnee() {
@@ -327,7 +395,7 @@ mod tests {
             .map(|i| faille(&format!("CVE-2026-{i:04}"), "2026-11-09"))
             .collect();
         cat[3].nom = "x\u{1b}[2Ky\u{202e}".into();
-        let r = resultat(Ok((cat, UNE_HEURE)), 7, jour("2026-11-10"), || Ok(ici(&[])), debut());
+        let r = resultat(Ok(lu(cat, UNE_HEURE)), 7, jour("2026-11-10"), || Ok(ici(&[])), debut());
         assert_eq!(r.constats.len(), FAILLES_MONTREES + 1);
         assert!(r.constats.last().unwrap().message.contains(" 15 "));
         assert!(

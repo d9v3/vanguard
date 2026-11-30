@@ -416,7 +416,30 @@ def lire_canaris(veille, jour):
         "canaris": canaris,
         "echap": {"avant": echap_avant, "apres": echap},
         "kev_nouvelles": kev,
-        "kev_comptes": lire_json(d / "kev-comptes.json"),
+        "kev_comptes": kev_comptes(lire_json(d / "kev-comptes.json")),
+    }
+
+
+GARDE_KEV = {"acceptee", "mesure-illisible", "sous-plancher", "recul", "retrecie"}
+
+
+def kev_comptes(k):
+    """Les comptes du KEV écrits par `canaris_kev`, chaque champ à sa forme (nombre, booléen, date ISO, verdict de la
+    garde dans sa liste fermée), sinon absent : un fichier abîmé ne porte rien d'autre jusqu'au rapport."""
+    if not isinstance(k, dict):
+        return None
+    def nombre(v):
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+    date = k.get("date")
+    forme = r"(?a)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00"  # celle de `to_rfc3339` en UTC, chiffres ASCII
+    return {
+        "total": nombre(k.get("total")),
+        "suivies": nombre(k.get("suivies")),
+        "premiere": k.get("premiere") is True,
+        "date": date if isinstance(date, str) and re.fullmatch(forme, date) else None,
+        "count_egal": k.get("count_egal") if isinstance(k.get("count_egal"), bool) else None,
+        "plancher_tenu": k.get("plancher_tenu") if isinstance(k.get("plancher_tenu"), bool) else None,
+        "garde": k.get("garde") if k.get("garde") in GARDE_KEV else None,
     }
 
 
@@ -1063,7 +1086,13 @@ def markdown(chemin_json, kev_humain=None):
         if c.get("kev_comptes"):
             k = c["kev_comptes"]
             md.append(f"- KEV : {k.get('total')} failles, dont {k.get('suivies')} sur les logiciels suivis"
-                      + (" (première copie : point de départ)" if k.get("premiere") else ""))
+                      + (" (première copie : point de départ)" if k.get("premiere") else "")
+                      + (f", publié le {k['date'][:10]}" if k.get("date") else ""))
+            # La garde du programme (date, `count`, plancher) : un refus ici serait un refus chez tout le monde.
+            if k.get("garde") and k["garde"] != "acceptee":
+                md.append(f"- KEV refusé par la garde du programme : {k['garde']} (count égal : "
+                          f"{'oui' if k.get('count_egal') else 'non'} ; plancher tenu : "
+                          f"{'oui' if k.get('plancher_tenu') else 'non'})")
         humain = {}
         for ligne in lignes(kev_humain) if kev_humain else []:
             champs = ligne.split("\t")

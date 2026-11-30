@@ -58,7 +58,15 @@ const AUTRES: &[Canari] = &[
     Canari {
         id: "kev",
         demande: crate::protection::kev::demande,
-        lecteur: |b| tel_quel(crate::protection::kev::analyser(b).is_some(), b),
+        // La garde aussi (sans copie d'avant : la mesure et son plancher) : si le vrai catalogue la manquait, le
+        // programme le refuserait chez tout le monde ; l'état « format » alerte l'auteur d'abord.
+        lecteur: |b| {
+            tel_quel(
+                crate::protection::kev::analyser(b).is_some()
+                    && crate::socle::cache::juger(&crate::protection::kev::GARDE, None, b).is_ok(),
+                b,
+            )
+        },
     },
     Canari {
         id: "echap",
@@ -186,6 +194,47 @@ fn cellule(texte: &str) -> String {
     texte.replace(['\t', '\n', '\r'], " ")
 }
 
+/// Ce que la garde du programme (`kev::GARDE`) dit du catalogue du jour, pour `kev-comptes.json`.
+#[derive(Debug, PartialEq)]
+struct GardeDuKev {
+    /// `dateReleased`, relue en UTC (jamais le texte reçu tel quel) ; `None` si la mesure n'est pas lue.
+    date: Option<String>,
+    /// Le `count` du catalogue égale le nombre d'entrées lues.
+    count_egal: bool,
+    /// Au moins `kev::GARDE.plancher` entrées.
+    plancher_tenu: bool,
+    /// « acceptee », ou la raison du refus que le programme opposerait à cette réponse, la copie d'hier (quand elle
+    /// est là) servant de copie gardée : « mesure-illisible », « sous-plancher », « recul » ou « retrecie ».
+    verdict: &'static str,
+}
+
+/// La mesure du catalogue par la même fonction que le programme (`kev::mesurer`, `cache::juger`) : une CISA qui
+/// changerait de format, de `count` ou de date sans prévenir se voit dans le rapport de la nuit avant chez quiconque.
+fn garde_du_kev(brut: &[u8], hier: Option<&[u8]>) -> GardeDuKev {
+    use crate::protection::kev;
+    use crate::socle::cache::Invraisemblance;
+    let mesure = kev::mesurer(brut);
+    let lues = kev::analyser(brut).map_or(0, |l| l.len());
+    let count = serde_json::from_slice::<serde_json::Value>(brut)
+        .ok()
+        .and_then(|v| v.get("count")?.as_u64());
+    let verdict = match crate::socle::cache::juger(&kev::GARDE, hier.and_then(kev::mesurer), brut) {
+        Ok(_) => "acceptee",
+        Err(Invraisemblance::MesureIllisible) => "mesure-illisible",
+        Err(Invraisemblance::SousPlancher) => "sous-plancher",
+        Err(Invraisemblance::Recul) => "recul",
+        Err(Invraisemblance::Retrecie) => "retrecie",
+    };
+    GardeDuKev {
+        date: mesure
+            .and_then(|m| chrono::DateTime::from_timestamp(m.date, 0))
+            .map(|d| d.to_rfc3339()),
+        count_egal: count.is_some_and(|c| u64::try_from(lues).is_ok_and(|l| l == c)),
+        plancher_tenu: mesure.is_some_and(|m| m.entrees >= kev::GARDE.plancher),
+        verdict,
+    }
+}
+
 /// Les failles ajoutées au catalogue depuis la copie d'hier (`VANGUARD_CANARIS_AVANT`) : `kev-nouvelles.json` ne
 /// porte que des champs sûrs (identifiant, logiciel suivi, rançongiciel), le seul fichier qui peut aller à l'IA ;
 /// le texte de la CISA (éditeur, produit, nom) ne va que dans `kev-nouvelles-humain.tsv`, pour le rapport de l'auteur.
@@ -198,11 +247,14 @@ fn canaris_kev() {
     let Ok(aujourd_hui) = std::fs::read(dossier.join("kev.json")) else {
         return crate::essais::saute("pas de kev.json dans VANGUARD_CANARIS");
     };
-    let aujourd_hui = crate::protection::kev::analyser(&aujourd_hui).unwrap();
-    let hier: std::collections::HashSet<String> = std::env::var_os("VANGUARD_CANARIS_AVANT")
-        .and_then(|f| std::fs::read(f).ok())
-        .and_then(|o| crate::protection::kev::analyser(&o))
+    let brut = aujourd_hui;
+    let aujourd_hui = crate::protection::kev::analyser(&brut).unwrap();
+    let brut_d_hier = std::env::var_os("VANGUARD_CANARIS_AVANT").and_then(|f| std::fs::read(f).ok());
+    let hier: std::collections::HashSet<String> = brut_d_hier
+        .as_deref()
+        .and_then(crate::protection::kev::analyser)
         .map_or_default(|l| l.into_iter().map(|e| e.cve).collect());
+    let garde = garde_du_kev(&brut, brut_d_hier.as_deref());
     // Sans copie d'hier (première nuit), rien n'est « nouveau » : la copie du jour sert de point de départ.
     let nouvelles: Vec<_> = if hier.is_empty() {
         Vec::new()
@@ -233,7 +285,16 @@ fn canaris_kev() {
     let couvertes = aujourd_hui.iter().filter(|e| couvert_par(e).is_some()).count();
     std::fs::write(
         dossier.join("kev-comptes.json"),
-        serde_json::json!({"total": aujourd_hui.len(), "suivies": couvertes, "premiere": hier.is_empty()}).to_string(),
+        serde_json::json!({
+            "total": aujourd_hui.len(),
+            "suivies": couvertes,
+            "premiere": hier.is_empty(),
+            "date": garde.date,
+            "count_egal": garde.count_egal,
+            "plancher_tenu": garde.plancher_tenu,
+            "garde": garde.verdict,
+        })
+        .to_string(),
     )
     .unwrap();
 }
@@ -249,4 +310,51 @@ fn canaris_sans_dossier_et_lecteurs() {
     }
     assert_eq!(cellule("a\tb\nc"), "a b c");
     assert_eq!(sha256(b"").len(), 64);
+}
+
+/// La garde du KEV vue par la veille (valeurs inventées, rien ne part) : la date relue, le `count`, le plancher, et
+/// le verdict que le programme rendrait face à la copie d'hier ; le canari refuse ce que le programme refuserait.
+#[test]
+fn garde_du_kev_dans_les_comptes() {
+    let catalogue = |n: usize, count: Option<usize>, date: &str| {
+        let failles: Vec<_> = (0..n)
+            .map(|i| serde_json::json!({"cveID": format!("CVE-2099-{i:05}")}))
+            .collect();
+        let mut v = serde_json::json!({"vulnerabilities": failles, "dateReleased": date});
+        if let Some(c) = count {
+            v["count"] = c.into();
+        }
+        serde_json::to_vec(&v).unwrap()
+    };
+    let kev = AUTRES.iter().find(|c| c.id == "kev").unwrap();
+    let bon = catalogue(1_200, Some(1_200), "2099-03-04T05:06:07.5Z");
+    assert!((kev.lecteur)(&bon).is_some());
+    assert_eq!(
+        garde_du_kev(&bon, None),
+        GardeDuKev {
+            date: Some("2099-03-04T05:06:07+00:00".into()),
+            count_egal: true,
+            plancher_tenu: true,
+            verdict: "acceptee",
+        }
+    );
+    let hier = catalogue(1_200, Some(1_200), "2099-03-05T00:00:00Z");
+    assert_eq!(garde_du_kev(&bon, Some(&hier)).verdict, "recul");
+    let gros = catalogue(2_000, Some(2_000), "2099-03-01T00:00:00Z");
+    assert_eq!(garde_du_kev(&bon, Some(&gros)).verdict, "retrecie");
+    let faux = catalogue(1_200, Some(1_201), "2099-03-04T05:06:07Z");
+    let g = garde_du_kev(&faux, None);
+    assert_eq!(
+        (g.date, g.count_egal, g.plancher_tenu, g.verdict),
+        (None, false, false, "mesure-illisible")
+    );
+    assert!((kev.lecteur)(&faux).is_none());
+    assert!((kev.lecteur)(&catalogue(1_200, None, "2099-03-04T05:06:07Z")).is_none());
+    let court = catalogue(999, Some(999), "2099-03-04T05:06:07Z");
+    let g = garde_du_kev(&court, None);
+    assert_eq!(
+        (g.count_egal, g.plancher_tenu, g.verdict),
+        (true, false, "sous-plancher")
+    );
+    assert!((kev.lecteur)(&court).is_none());
 }
