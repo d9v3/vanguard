@@ -55,12 +55,20 @@ pub(crate) const DOSSIER: &str = "/var/lib/vanguard/etat";
 pub(crate) const TAILLE_MAX: u64 = 64 << 10;
 /// La forme de l'état : une autre ne se lit pas (« non vérifié »).
 pub(crate) const FORME: u16 = 1;
-/// « Toujours discret » tenu par root, au plus : passé ce délai depuis l'accord, root le retire seul (au prochain ordre)
-/// et le compte ne le lit plus. Le pourquoi : une remontée peut être empêchée par un programme du compte (pkexec tué,
+/// « Toujours discret » tenu par root, au plus : passé ce délai depuis l'accord (le lancement de pkexec, invite du mot de
+/// passe comprise : voir `AGE_ACCORD_MAX`), root le retire seul (au prochain ordre) et le compte ne le lit plus. Le pourquoi : une remontée peut être empêchée par un programme du compte (pkexec tué,
 /// note qui échoue) ; une baisse sans fin resservirait alors sans mot de passe.
 pub(crate) const TOUJOURS_DISCRET_MAX: i64 = 7 * 24 * 3600;
 /// Une coupure du temps réel « jusqu'à reprise » tenue par root, au plus (le même pourquoi).
 pub(crate) const COUPURE_REPRISE_MAX: i64 = 24 * 3600;
+/// Le temps laissé à l'invite du mot de passe d'une baisse (secondes) : au-delà, le client arrête pkexec.
+pub(crate) const DELAI_BAISSE: u64 = 300;
+/// L'âge le plus grand du programme root qui écrit une baisse, depuis le lancement de pkexec (invite comprise) : le
+/// délai du client, et 30 secondes de marge. Plus vieux (pkexec arrêté ou gelé pendant l'invite, repris bien plus
+/// tard), root refuse : un mot de passe tapé ne se garde pas en réserve pour une baisse écrite des heures après, une
+/// remontée de la personne passée entre-temps. La baisse est datée de ce lancement, pas de son écriture : un gel après
+/// le contrôle ne fait que retarder son effet, jamais son échéance.
+pub(crate) const AGE_ACCORD_MAX: std::time::Duration = std::time::Duration::from_secs(DELAI_BAISSE.saturating_add(30));
 
 /// Les codes de sortie du programme root.
 pub(crate) mod code {
@@ -324,6 +332,24 @@ fn reponse_du_code(code: Option<i32>, erreurs: &str) -> Reponse {
     }
 }
 
+/// Une baisse restée sans réponse de root au délai du client (`DELAI_BAISSE`) : root a pu l'écrire encore un moment
+/// (jusqu'à `AGE_ACCORD_MAX` après le lancement de pkexec), et la remontée (`remontee`) a été redemandée après. Jamais
+/// « rien n'a changé » : ce n'est pas su.
+fn baisse_sans_reponse(remontee: &Reponse) -> Reponse {
+    let marge = AGE_ACCORD_MAX.as_secs().saturating_sub(DELAI_BAISSE);
+    let issue = match remontee {
+        Reponse::Fait | Reponse::SansCanal => tr!("faite", "done").to_string(),
+        Reponse::Refuse(pourquoi) if !pourquoi.is_empty() => trf!("pas faite : {}", "not done: {}", pourquoi),
+        Reponse::Refuse(_) | Reponse::Limite => tr!("pas faite", "not done").to_string(),
+    };
+    Reponse::Refuse(trf!(
+        "Pas de réponse de root à temps : une baisse pouvait encore être écrite par root dans les {} s ; Vanguard a redemandé la remontée ensuite ({}).",
+        "No answer from root in time: a lowering could still be written by root within {} s; Vanguard asked for the raise again afterwards ({}).",
+        marge,
+        issue
+    ))
+}
+
 /// Une demande au programme root, par pkexec (jamais sous les essais). `argv1` choisit l'action : une baisse
 /// (`auth_admin`, avec l'agent de pkexec permis, dans le terminal s'il n'y a pas d'agent graphique), ou la remontée
 /// qui ne demande rien.
@@ -473,8 +499,10 @@ pub(crate) fn a_la_passe() {
 
 /// Une baisse que root vient d'accorder n'est pas remontée par la passe avant ce délai : entre le « fait » de root et
 /// l'écriture du compte, une passe qui tomberait là remonterait la baisse que la personne vient d'accorder (son mot de
-/// passe donné pour rien). Le sens reste sûr : sans le compte, la baisse ne vaut pas (le plus protecteur gagne).
-const DELAI_ACCORD: i64 = 5 * 60;
+/// passe donné pour rien). Le sens reste sûr : sans le compte, la baisse ne vaut pas (le plus protecteur gagne). Une
+/// baisse est datée du lancement de pkexec, invite comprise (`AGE_ACCORD_MAX` au plus avant le « fait ») : le délai
+/// part de là, et garde ainsi ses 5 minutes après le « fait ».
+const DELAI_ACCORD: i64 = (5 * 60_i64).saturating_add(AGE_ACCORD_MAX.as_secs().cast_signed());
 
 /// (discret, temps réel) : ce que root tient encore sans le compte, accordé depuis plus de `DELAI_ACCORD`.
 fn a_remettre(t: &Tenu, mode_du_compte: Mode, temps_reel_du_compte: &Etat, maintenant: i64) -> (bool, bool) {
@@ -728,9 +756,24 @@ pub(crate) mod linux {
         c.arg(argv1);
         c.args(args);
         // Le temps de taper le mot de passe pour une baisse ; quelques secondes sinon.
-        let secondes = if baisse { 300 } else { 30 };
+        let secondes = if baisse { super::DELAI_BAISSE } else { 30 };
+        let debut = std::time::Instant::now();
         match crate::commande::lancer(&mut c, secondes) {
             Some(r) => super::reponse_du_code(r.code, &r.erreurs),
+            // Arrêtée au délai, une baisse n'est pas « rien n'a changé » : devenu root, le programme ne se tue pas
+            // d'ici, et peut l'écrire jusqu'à `AGE_ACCORD_MAX` après son lancement. La remontée part après cette
+            // borne, pour arriver la dernière.
+            None if baisse && debut.elapsed() >= std::time::Duration::from_secs(secondes) => {
+                let fin = debut.checked_add(super::AGE_ACCORD_MAX.saturating_add(std::time::Duration::from_secs(2)));
+                if let Some(reste) = fin.and_then(|f| f.checked_duration_since(std::time::Instant::now())) {
+                    std::thread::sleep(reste);
+                }
+                let remontee = match args.first() {
+                    Some(&quoi) => self::pkexec(super::ARGV_REMONTER, &[quoi]),
+                    None => super::Reponse::Refuse(String::new()),
+                };
+                super::baisse_sans_reponse(&remontee)
+            }
             None => super::reponse_du_code(None, tr!("pkexec ne s'est pas lancé", "pkexec did not start")),
         }
     }
@@ -859,6 +902,30 @@ mod tests {
         }
         // La limite chez root est une issue à part, pas un refus (ni une panne au journal des erreurs).
         assert_eq!(reponse_du_code(Some(code::LIMITE), "x"), Reponse::Limite);
+        // Une baisse sans réponse au délai : jamais « rien n'a changé » ; la marge de root et l'issue de la remontée
+        // redemandée sont dites.
+        for (remontee, issue) in [
+            (Reponse::Fait, "(faite)"),
+            (Reponse::Refuse("x".into()), "(pas faite : x)"),
+            (Reponse::Refuse(String::new()), "(pas faite)"),
+        ] {
+            let Reponse::Refuse(t) = baisse_sans_reponse(&remontee) else {
+                panic!("{remontee:?} : pas un refus");
+            };
+            assert!(!t.contains("rien n'a changé"), "{t}");
+            assert!(t.contains("Pas de réponse de root à temps"), "{t}");
+            assert!(t.contains("dans les 30 s"), "{t}");
+            assert!(t.ends_with(&format!("{issue}.")), "{t}");
+        }
+        let en = crate::langue::en_anglais(|| baisse_sans_reponse(&Reponse::Fait));
+        assert_eq!(
+            en,
+            Reponse::Refuse(
+                "No answer from root in time: a lowering could still be written by root within 30 s; Vanguard asked \
+                 for the raise again afterwards (done)."
+                    .into()
+            )
+        );
         assert_eq!(avis(Reponse::Limite), AvisRoot::Limite);
         assert_eq!(avis(Reponse::Fait), AvisRoot::Compte);
         assert_eq!(avis(Reponse::SansCanal), AvisRoot::Sans);

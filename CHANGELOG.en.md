@@ -19,12 +19,15 @@ example, finds it, to rebuild it if needed.
   never kept from one time to the next); root notes it in its decrease log before it takes effect, and gives it an
   expiry on its own clocks: 7 days at most for "Always quiet", 24 hours at most for the pause "until turned back on".
   Raising asks nothing and goes to root first: it applies even if the account's write fails; a raise root did not
-  receive is asked again by the monitoring pass, and the decrease ends at its expiry anyway.
-  A quiet-mode wait only happens if root counted it: erasing the account's state no longer gives 6 more hours the same
-  day. A root state that does not check out (owner, permissions, form) lowers nothing and is said "not verified"; the
-  Performance screen and real-time protection say who holds the setting. Without the guard, and on Windows: as before,
-  the account's barrier, and it is said. After `vanguard guard update`, an "Always quiet" or a pause chosen before no
-  longer counts until it is asked again with the password (the safe direction).
+  receive is asked again by the monitoring pass, and the decrease ends at its expiry anyway. A password cannot be
+  kept in reserve: root refuses a decrease that pkexec brings it more than 330 seconds after its start (stopped
+  during the prompt, then resumed), and dates the decrease from that start, prompt included, not from its writing; a
+  decrease left without an answer at the delay is no longer reported as "nothing changed", and the raise is asked
+  again. A quiet-mode wait only happens if root counted it: erasing the account's state no longer gives 6 more hours
+  the same day. A root state that does not check out (owner, permissions, form) lowers nothing and is said "not
+  verified"; the Performance screen and real-time protection say who holds the setting. Without the guard, and on
+  Windows: as before, the account's barrier, and it is said. After `vanguard guard update`, an "Always quiet" or a
+  pause chosen before no longer counts until it is asked again with the password (the safe direction).
 
 - **Internal: Windows resources returned by their owner.** With no visible change: each handle, memory block or
   table that Windows hands to Vanguard is held by an owner that returns it when dropped

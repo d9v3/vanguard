@@ -11,7 +11,10 @@
 //! la note au journal (`<uid>.journal`) ensuite, même si elle échoue ; un ordre sans effet n'y va pas.
 //!
 //! Chaque baisse tenue a une échéance chez root (`etat_root::TOUJOURS_DISCRET_MAX`, `COUPURE_REPRISE_MAX`), retirée
-//! seule au prochain ordre : une remontée empêchée ne laisse pas une baisse sans fin.
+//! seule au prochain ordre : une remontée empêchée ne laisse pas une baisse sans fin. Elle compte depuis le lancement
+//! de pkexec (l'âge du processus, que `exec` garde), pas depuis l'écriture, et un programme root plus vieux que
+//! `AGE_ACCORD_MAX` n'écrit aucune baisse : un pkexec arrêté pendant l'invite puis repris des heures plus tard ne
+//! garde pas le mot de passe en réserve.
 
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
@@ -21,7 +24,9 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as
 use std::path::Path;
 
 use crate::discret::Tache;
-use crate::etat_root::{ARGV_DISCRET, ARGV_REMONTER, ARGV_TEMPS_REEL, CoupureTenue, DOSSIER, FORME, Tenu, code};
+use crate::etat_root::{
+    AGE_ACCORD_MAX, ARGV_DISCRET, ARGV_REMONTER, ARGV_TEMPS_REEL, CoupureTenue, DOSSIER, FORME, Tenu, code,
+};
 use crate::modele::Echec;
 use crate::tr;
 
@@ -103,23 +108,24 @@ pub(crate) fn lire_ordre(argv1: &str, reste: &[&str]) -> Option<Ordre> {
     (argv1 == o.argv1()).then_some(o)
 }
 
-/// L'effet d'un ordre sur l'état tenu (`maintenant` : l'heure de root ; `moment` : ses horloges). Rend le code de
-/// sortie. Une baisse échue (coupure, « Toujours discret ») est retirée à chaque ordre ; une baisse redonnée repart
-/// de son nouvel accord.
+/// L'effet d'un ordre sur l'état tenu (`maintenant` : l'heure de root ; `accord` : celle du lancement de pkexec, la
+/// date d'une baisse ; `moment` : ses horloges). Rend le code de sortie. Une baisse échue (coupure, « Toujours
+/// discret ») est retirée à chaque ordre ; une baisse redonnée repart de son nouvel accord.
 pub(crate) fn appliquer(
     t: &mut Tenu,
     o: Ordre,
     maintenant: i64,
+    accord: i64,
     moment: Option<&crate::autotest::cache::Moment>,
 ) -> i32 {
     t.v = FORME;
     t.retirer_echu(maintenant);
     match o {
-        Ordre::BaisserDiscret => t.toujours_discret = Some(maintenant),
+        Ordre::BaisserDiscret => t.toujours_discret = Some(accord),
         Ordre::BaisserTempsReel(s) => {
             t.coupure = Some(CoupureTenue {
-                depuis: maintenant,
-                jusqu_a: s.map(|s| maintenant.saturating_add(s)),
+                depuis: accord,
+                jusqu_a: s.map(|s| accord.saturating_add(s)),
             });
         }
         Ordre::RemonterDiscret => t.toujours_discret = None,
@@ -202,7 +208,7 @@ pub(crate) fn servir(argv1: &str, reste: &[OsString]) -> i32 {
         groupe: crate::socle::personnel::groupe_de(uid),
         delai: VERROU_DELAI,
     };
-    match tenir(&lieu, uid, ordre) {
+    match tenir(&lieu, uid, ordre, crate::socle::processus::age) {
         Ok(c) => c,
         Err(e) => {
             dire(&e.to_string());
@@ -225,7 +231,15 @@ pub(crate) struct Lieu<'a> {
 
 /// L'ordre fait sous le verrou du compte, dans `lieu.dossier` (à `lieu.proprietaire` seul) : l'état relu (douteux :
 /// refait au plus protecteur, sans baisse), une baisse notée avant son effet, l'effet écrit, puis une remontée notée.
-pub(crate) fn tenir(lieu: &Lieu<'_>, uid: u32, ordre: Ordre) -> Result<i32, Echec> {
+/// `age` lit l'âge du programme root (`socle::processus::age` ; les essais le donnent) : lu sous le verrou, au même
+/// instant que l'heure, il refuse une baisse plus vieille que `AGE_ACCORD_MAX` ou d'âge illisible, et la date. Une
+/// remontée et le budget ne sont jamais refusés pour lui.
+pub(crate) fn tenir(
+    lieu: &Lieu<'_>,
+    uid: u32,
+    ordre: Ordre,
+    age: impl FnOnce() -> Option<std::time::Duration>,
+) -> Result<i32, Echec> {
     const ICI: &str = "etat-root/tenir";
     let dossier = lieu.dossier;
     if lieu.proprietaire == 0 {
@@ -251,10 +265,36 @@ pub(crate) fn tenir(lieu: &Lieu<'_>, uid: u32, ordre: Ordre) -> Result<i32, Eche
         .open(dossier.join(format!("{uid}.lock")))
         .map_err(|e| Echec::ecriture(ICI, &e))?;
     prendre(&verrou, lieu.delai)?;
+    // L'heure et l'âge au même instant, sous le verrou : un gel avant ce point est vu (l'âge a grandi), un gel après ne
+    // change plus la date de la baisse, celle du lancement.
+    let maintenant = i64::try_from(super::maintenant()).unwrap_or(i64::MAX);
+    let age = age();
+    let lancement = age
+        .and_then(|a| i64::try_from(a.as_secs()).ok())
+        .map(|a| maintenant.saturating_sub(a));
+    if ordre.baisse() {
+        match age {
+            Some(a) if a <= AGE_ACCORD_MAX => {}
+            Some(a) => {
+                return Ok(refuser(&crate::trf!(
+                    "baisse trop tardive : pkexec lancé il y a {} s, {} s au plus après l'accord ; rien n'a changé",
+                    "lowering too late: pkexec started {} s ago, {} s at most after consent; nothing changed",
+                    a.as_secs(),
+                    AGE_ACCORD_MAX.as_secs()
+                )));
+            }
+            None => {
+                return Ok(refuser(tr!(
+                    "l'âge du programme root ne se lit pas : sans lui, une baisse ne se date pas ; rien n'a changé",
+                    "the root program's age cannot be read: without it, a lowering cannot be dated; nothing changed"
+                )));
+            }
+        }
+    }
+    // Une baisse a son lancement (vérifié ci-dessus) ; le reste ne s'en sert pas.
+    let accord = lancement.unwrap_or(maintenant);
     effacer_restes(dossier, uid);
     let chemin = dossier.join(format!("{uid}.json"));
-    let maintenant = super::maintenant();
-    let maintenant = i64::try_from(maintenant).unwrap_or(i64::MAX);
     let (mut t, refait) = match crate::etat_root::linux::lire_tenu(&chemin, lieu.proprietaire) {
         Ok(Some(t)) => (t, None),
         Ok(None) => (
@@ -277,6 +317,7 @@ pub(crate) fn tenir(lieu: &Lieu<'_>, uid: u32, ordre: Ordre) -> Result<i32, Eche
     };
     let ligne = serde_json::json!({
         "t": maintenant,
+        "lancement": lancement,
         "ordre": ordre.texte(),
         "parent": std::os::unix::process::parent_id(),
         "refait": refait,
@@ -290,6 +331,7 @@ pub(crate) fn tenir(lieu: &Lieu<'_>, uid: u32, ordre: Ordre) -> Result<i32, Eche
         &mut t,
         ordre,
         maintenant,
+        accord,
         crate::autotest::cache::Moment::maintenant().as_ref(),
     );
     let change = t != avant || refait.is_some();
@@ -381,6 +423,12 @@ mod tests {
 
     const T0: i64 = 1_800_000_000;
 
+    /// Un programme root lancé il y a une seconde : l'accord est frais.
+    #[allow(clippy::unnecessary_wraps)]
+    fn jeune() -> Option<std::time::Duration> {
+        Some(std::time::Duration::from_secs(1))
+    }
+
     fn moment(mur: i64, ms: u64) -> Moment {
         Moment {
             mur,
@@ -445,15 +493,18 @@ mod tests {
     #[test]
     fn effets_des_ordres() {
         let mut t = Tenu::default();
-        assert_eq!(appliquer(&mut t, Ordre::BaisserDiscret, T0, None), code::FAIT);
-        assert_eq!(appliquer(&mut t, Ordre::BaisserDiscret, T0 + 5, None), code::FAIT);
+        assert_eq!(appliquer(&mut t, Ordre::BaisserDiscret, T0, T0, None), code::FAIT);
+        assert_eq!(
+            appliquer(&mut t, Ordre::BaisserDiscret, T0 + 5, T0 + 5, None),
+            code::FAIT
+        );
         assert_eq!(
             t.toujours_discret,
             Some(T0 + 5),
             "redonnée : repart de son nouvel accord"
         );
         assert_eq!(t.v, FORME);
-        appliquer(&mut t, Ordre::BaisserTempsReel(Some(3600)), T0, None);
+        appliquer(&mut t, Ordre::BaisserTempsReel(Some(3600)), T0, T0, None);
         assert_eq!(
             t.coupure,
             Some(CoupureTenue {
@@ -461,29 +512,40 @@ mod tests {
                 jusqu_a: Some(T0 + 3600)
             })
         );
-        appliquer(&mut t, Ordre::RemonterDiscret, T0 + 3600, None);
+        appliquer(&mut t, Ordre::RemonterDiscret, T0 + 3600, T0 + 3600, None);
         assert_eq!(t.toujours_discret, None);
         assert_eq!(t.coupure, None, "échue : retirée");
-        appliquer(&mut t, Ordre::BaisserTempsReel(None), T0, None);
-        appliquer(&mut t, Ordre::RemonterTempsReel, T0, None);
+        appliquer(&mut t, Ordre::BaisserTempsReel(None), T0, T0, None);
+        appliquer(&mut t, Ordre::RemonterTempsReel, T0, T0, None);
         assert_eq!(t.coupure, None);
         // « Jusqu'à reprise » : tenue 24 heures au plus chez root.
         let max = crate::etat_root::COUPURE_REPRISE_MAX;
-        appliquer(&mut t, Ordre::BaisserTempsReel(None), T0, None);
-        appliquer(&mut t, Ordre::Finir(Tache::Passe), T0 + max - 1, None);
+        appliquer(&mut t, Ordre::BaisserTempsReel(None), T0, T0, None);
+        appliquer(&mut t, Ordre::Finir(Tache::Passe), T0 + max - 1, T0 + max - 1, None);
         assert!(t.coupure.is_some());
-        appliquer(&mut t, Ordre::Finir(Tache::Passe), T0 + max, None);
+        appliquer(&mut t, Ordre::Finir(Tache::Passe), T0 + max, T0 + max, None);
         assert_eq!(t.coupure, None, "jusqu'à reprise : bornée");
         // « Toujours discret » : 7 jours au plus.
         let max = crate::etat_root::TOUJOURS_DISCRET_MAX;
-        appliquer(&mut t, Ordre::BaisserDiscret, T0, None);
-        appliquer(&mut t, Ordre::Finir(Tache::Passe), T0 + max - 1, None);
+        appliquer(&mut t, Ordre::BaisserDiscret, T0, T0, None);
+        appliquer(&mut t, Ordre::Finir(Tache::Passe), T0 + max - 1, T0 + max - 1, None);
         assert_eq!(t.toujours_discret, Some(T0));
-        appliquer(&mut t, Ordre::Finir(Tache::Passe), T0 + max, None);
+        appliquer(&mut t, Ordre::Finir(Tache::Passe), T0 + max, T0 + max, None);
         assert_eq!(t.toujours_discret, None, "échu");
+        // Une baisse datée de son accord (le lancement de pkexec), pas de son écriture : l'échéance en part.
+        appliquer(&mut t, Ordre::BaisserTempsReel(Some(3600)), T0, T0 - 10, None);
+        assert_eq!(
+            t.coupure,
+            Some(CoupureTenue {
+                depuis: T0 - 10,
+                jusqu_a: Some(T0 + 3590)
+            })
+        );
+        appliquer(&mut t, Ordre::BaisserDiscret, T0, T0 - 10, None);
+        assert_eq!(t.toujours_discret, Some(T0 - 10));
         // Une horloge reculée bien avant l'accord : rien ne tient.
-        appliquer(&mut t, Ordre::BaisserDiscret, T0, None);
-        appliquer(&mut t, Ordre::Finir(Tache::Passe), T0 - 3600, None);
+        appliquer(&mut t, Ordre::BaisserDiscret, T0, T0, None);
+        appliquer(&mut t, Ordre::Finir(Tache::Passe), T0 - 3600, T0 - 3600, None);
         assert_eq!(t.toujours_discret, None);
     }
 
@@ -494,22 +556,28 @@ mod tests {
         let mut t = Tenu::default();
         let debut = moment(T0, 1_000_000);
         assert_eq!(
-            appliquer(&mut t, Ordre::Commencer(Tache::Passe, false), T0, None),
+            appliquer(&mut t, Ordre::Commencer(Tache::Passe, false), T0, T0, None),
             code::LIMITE
         );
         assert_eq!(
-            appliquer(&mut t, Ordre::Commencer(Tache::Passe, false), T0, Some(&debut)),
+            appliquer(&mut t, Ordre::Commencer(Tache::Passe, false), T0, T0, Some(&debut)),
             code::FAIT
         );
         // 5 heures d'attente, puis la fin.
         let apres = moment(T0 + 5 * 3600, 1_000_000 + 5 * 3600 * 1000);
         assert_eq!(
-            appliquer(&mut t, Ordre::Finir(Tache::Passe), apres.mur, Some(&apres)),
+            appliquer(&mut t, Ordre::Finir(Tache::Passe), apres.mur, apres.mur, Some(&apres)),
             code::FAIT
         );
         // Un nouveau report : il reste 1 heure ; à 6 heures, la limite.
         assert_eq!(
-            appliquer(&mut t, Ordre::Commencer(Tache::Passe, false), apres.mur, Some(&apres)),
+            appliquer(
+                &mut t,
+                Ordre::Commencer(Tache::Passe, false),
+                apres.mur,
+                apres.mur,
+                Some(&apres)
+            ),
             code::FAIT
         );
         let tard = moment(T0 + 6 * 3600 + 60, 1_000_000 + (6 * 3600 + 60) * 1000);
@@ -520,18 +588,36 @@ mod tests {
             Some(&tard)
         ));
         assert_eq!(
-            appliquer(&mut t, Ordre::Commencer(Tache::Passe, false), tard.mur, Some(&tard)),
+            appliquer(
+                &mut t,
+                Ordre::Commencer(Tache::Passe, false),
+                tard.mur,
+                tard.mur,
+                Some(&tard)
+            ),
             code::LIMITE
         );
         // « Toujours discret » demandé par le compte sans que root le tienne : la règle des 24 heures reste.
         assert_eq!(
-            appliquer(&mut t, Ordre::Commencer(Tache::Passe, true), tard.mur, Some(&tard)),
+            appliquer(
+                &mut t,
+                Ordre::Commencer(Tache::Passe, true),
+                tard.mur,
+                tard.mur,
+                Some(&tard)
+            ),
             code::LIMITE
         );
         // Tenu par root : seul le report en cours compte.
         t.toujours_discret = Some(T0);
         assert_eq!(
-            appliquer(&mut t, Ordre::Commencer(Tache::Passe, true), tard.mur, Some(&tard)),
+            appliquer(
+                &mut t,
+                Ordre::Commencer(Tache::Passe, true),
+                tard.mur,
+                tard.mur,
+                Some(&tard)
+            ),
             code::FAIT
         );
     }
@@ -576,10 +662,10 @@ mod tests {
                 .unwrap()
         };
         // Une remontée sans rien à remonter : aucun effet, rien de noté ni d'écrit.
-        assert_eq!(tenir(&lieu, 4242, Ordre::RemonterDiscret), Ok(code::FAIT));
+        assert_eq!(tenir(&lieu, 4242, Ordre::RemonterDiscret, jeune), Ok(code::FAIT));
         assert!(!dossier.join("4242.journal").exists() && !dossier.join("4242.json").exists());
         std::fs::write(dossier.join("4242.tmp-99999"), "reste").unwrap();
-        assert_eq!(tenir(&lieu, 4242, Ordre::BaisserDiscret), Ok(code::FAIT));
+        assert_eq!(tenir(&lieu, 4242, Ordre::BaisserDiscret, jeune), Ok(code::FAIT));
         assert!(!dossier.join("4242.tmp-99999").exists(), "reste effacé");
         assert!(lire().toujours_discret.is_some());
         let baisses = std::fs::read_to_string(dossier.join("4242.baisses")).unwrap();
@@ -593,7 +679,7 @@ mod tests {
         assert_eq!(mode("4242.json"), 0o640);
         assert_eq!(std::fs::metadata(dossier.join("4242.json")).unwrap().gid(), groupe);
         // Une remontée : au journal, jamais à celui des baisses (qu'elle ne fait donc pas tourner).
-        assert_eq!(tenir(&lieu, 4242, Ordre::RemonterDiscret), Ok(code::FAIT));
+        assert_eq!(tenir(&lieu, 4242, Ordre::RemonterDiscret, jeune), Ok(code::FAIT));
         assert!(
             std::fs::read_to_string(dossier.join("4242.journal"))
                 .unwrap()
@@ -603,7 +689,7 @@ mod tests {
         assert_eq!(mode("4242.journal"), 0o600);
         // Douteux : refait, sans la baisse, et dit au journal.
         std::fs::write(dossier.join("4242.json"), "{").unwrap();
-        assert_eq!(tenir(&lieu, 4242, Ordre::RemonterTempsReel), Ok(code::FAIT));
+        assert_eq!(tenir(&lieu, 4242, Ordre::RemonterTempsReel, jeune), Ok(code::FAIT));
         assert_eq!(lire().toujours_discret, None);
         assert!(
             std::fs::read_to_string(dossier.join("4242.journal"))
@@ -614,19 +700,19 @@ mod tests {
         std::fs::remove_file(dossier.join("4242.baisses")).unwrap();
         std::fs::create_dir(dossier.join("4242.baisses")).unwrap();
         let avant = std::fs::read(dossier.join("4242.json")).unwrap();
-        assert!(tenir(&lieu, 4242, Ordre::BaisserDiscret).is_err());
+        assert!(tenir(&lieu, 4242, Ordre::BaisserDiscret, jeune).is_err());
         assert_eq!(std::fs::read(dossier.join("4242.json")).unwrap(), avant);
         // Le journal des remontées n'est pas un fichier : la remontée se fait quand même.
         std::fs::remove_dir(dossier.join("4242.baisses")).unwrap();
-        assert_eq!(tenir(&lieu, 4242, Ordre::BaisserTempsReel(None)), Ok(code::FAIT));
+        assert_eq!(tenir(&lieu, 4242, Ordre::BaisserTempsReel(None), jeune), Ok(code::FAIT));
         std::fs::remove_file(dossier.join("4242.journal")).unwrap();
         std::fs::create_dir(dossier.join("4242.journal")).unwrap();
-        assert_eq!(tenir(&lieu, 4242, Ordre::RemonterTempsReel), Ok(code::FAIT));
+        assert_eq!(tenir(&lieu, 4242, Ordre::RemonterTempsReel, jeune), Ok(code::FAIT));
         assert_eq!(lire().coupure, None, "remontée écrite malgré la note manquée");
         // Un compte sans groupe connu : son état reste à root seul.
         let sans_groupe = Lieu { groupe: None, ..lieu };
         assert_eq!(
-            tenir(&sans_groupe, 4244, Ordre::BaisserTempsReel(Some(3600))),
+            tenir(&sans_groupe, 4244, Ordre::BaisserTempsReel(Some(3600)), jeune),
             Ok(code::FAIT)
         );
         assert_eq!(mode("4244.json"), 0o600);
@@ -638,7 +724,10 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(dossier.join("4242.json"), std::fs::Permissions::from_mode(0o640)).unwrap();
-        assert_eq!(tenir(&sans_groupe, 4242, Ordre::Finir(Tache::Passe)), Ok(code::FAIT));
+        assert_eq!(
+            tenir(&sans_groupe, 4242, Ordre::Finir(Tache::Passe), jeune),
+            Ok(code::FAIT)
+        );
         assert_eq!(lire().toujours_discret, None, "échu : retiré");
         // Le verrou tenu ailleurs (un ordre gelé) : refus net après le délai, rien n'attend sans fin.
         let autre = std::fs::OpenOptions::new()
@@ -648,11 +737,99 @@ mod tests {
             .unwrap();
         autre.lock().unwrap();
         let debut = std::time::Instant::now();
-        assert!(tenir(&sans_groupe, 4242, Ordre::RemonterDiscret).is_err());
+        assert!(tenir(&sans_groupe, 4242, Ordre::RemonterDiscret, jeune).is_err());
         assert!(debut.elapsed() < std::time::Duration::from_secs(5));
         drop(autre);
         // Un dossier que d'autres peuvent écrire : refusé.
         std::fs::set_permissions(&dossier, std::fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(tenir(&sans_groupe, 4243, Ordre::RemonterDiscret).is_err());
+        assert!(tenir(&sans_groupe, 4243, Ordre::RemonterDiscret, jeune).is_err());
+    }
+
+    /// L'âge de l'accord : une baisse écrite par un programme root plus vieux que `AGE_ACCORD_MAX` (un pkexec arrêté
+    /// pendant l'invite, repris bien plus tard), ou d'âge illisible, est refusée sans rien noter ni écrire ; une baisse
+    /// à temps est datée du lancement de pkexec, pas de son écriture ; une remontée et le budget ne sont jamais refusés
+    /// pour l'âge.
+    #[test]
+    fn age_de_l_accord() {
+        use std::time::Duration;
+        let d = crate::essais::Jetable::nouveau("etat-root-age");
+        let m = std::fs::metadata(&*d).unwrap();
+        let moi = m.uid();
+        if moi == 0 {
+            return crate::essais::saute("lancé en root : le dossier jetable serait à root");
+        }
+        let dossier = d.join("etat");
+        std::fs::create_dir(&dossier).unwrap();
+        std::fs::set_permissions(&dossier, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let lieu = Lieu {
+            dossier: &dossier,
+            proprietaire: moi,
+            groupe: Some(m.gid()),
+            delai: Duration::from_millis(200),
+        };
+        let lire = || {
+            crate::etat_root::linux::lire_tenu(&dossier.join("4242.json"), moi)
+                .unwrap()
+                .unwrap()
+        };
+        let empreinte = || ["4242.json", "4242.baisses"].map(|n| std::fs::read(dossier.join(n)).unwrap());
+        let horloge = || super::super::maintenant().cast_signed();
+        // Un état de départ : une baisse à temps puis sa remontée, pour que les deux fichiers existent.
+        assert_eq!(
+            tenir(&lieu, 4242, Ordre::BaisserTempsReel(Some(3600)), jeune),
+            Ok(code::FAIT)
+        );
+        assert_eq!(tenir(&lieu, 4242, Ordre::RemonterTempsReel, jeune), Ok(code::FAIT));
+        let avant = empreinte();
+        // Trop vieille d'une seconde, ou d'âge illisible : refusée, rien de noté ni d'écrit.
+        let trop_vieux = || Some(AGE_ACCORD_MAX + Duration::from_secs(1));
+        for ordre in [
+            Ordre::BaisserTempsReel(None),
+            Ordre::BaisserTempsReel(Some(3600)),
+            Ordre::BaisserDiscret,
+        ] {
+            assert_eq!(tenir(&lieu, 4242, ordre, trop_vieux), Ok(code::REFUS), "{ordre:?}");
+            assert_eq!(empreinte(), avant, "{ordre:?} trop vieille : rien d'écrit");
+            assert_eq!(tenir(&lieu, 4242, ordre, || None), Ok(code::REFUS), "{ordre:?}");
+            assert_eq!(empreinte(), avant, "{ordre:?} d'âge illisible : rien d'écrit");
+        }
+        // À temps (lancée il y a 10 s) : datée du lancement, et la ligne des baisses dit les deux heures.
+        let (debut, t) = (
+            horloge(),
+            tenir(&lieu, 4242, Ordre::BaisserTempsReel(None), || {
+                Some(Duration::from_secs(10))
+            }),
+        );
+        let fin = horloge();
+        assert_eq!(t, Ok(code::FAIT));
+        let c = lire().coupure.expect("coupure tenue");
+        assert!(
+            (debut - 10..=fin - 10).contains(&c.depuis),
+            "datée du lancement : {} pas dans {}..={}",
+            c.depuis,
+            debut - 10,
+            fin - 10
+        );
+        let baisses = std::fs::read_to_string(dossier.join("4242.baisses")).unwrap();
+        let ligne: serde_json::Value = serde_json::from_str(baisses.lines().last().unwrap()).unwrap();
+        assert_eq!(ligne["lancement"].as_i64(), Some(c.depuis), "{ligne}");
+        assert_eq!(ligne["t"].as_i64(), Some(c.depuis + 10), "{ligne}");
+        // La borne elle-même passe, datée d'autant.
+        assert_eq!(
+            tenir(&lieu, 4242, Ordre::BaisserDiscret, || Some(AGE_ACCORD_MAX)),
+            Ok(code::FAIT)
+        );
+        let td = lire().toujours_discret.expect("tenu");
+        let age_max = i64::try_from(AGE_ACCORD_MAX.as_secs()).unwrap();
+        assert!(td <= horloge() - age_max, "{td}");
+        // Une remontée, très vieille ou d'âge illisible, se fait ; le budget aussi.
+        assert_eq!(
+            tenir(&lieu, 4242, Ordre::RemonterTempsReel, || Some(Duration::MAX)),
+            Ok(code::FAIT)
+        );
+        assert_eq!(lire().coupure, None);
+        assert_eq!(tenir(&lieu, 4242, Ordre::RemonterDiscret, || None), Ok(code::FAIT));
+        assert_eq!(lire().toujours_discret, None);
+        assert_eq!(tenir(&lieu, 4242, Ordre::Finir(Tache::Passe), || None), Ok(code::FAIT));
     }
 }

@@ -11,21 +11,24 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
 
 ## 0.104 (en préparation)
 
-- **Linux : « Toujours discret », la coupure du temps réel et le budget du mode discret tenus par root.** Avec le garde
-  posé, ces trois réglages ne sont plus seulement des fichiers du compte, qu'un programme du compte pouvait écrire ou
-  effacer : root les tient (`/var/lib/vanguard/etat`), et la valeur la plus protectrice gagne. Une baisse (« Toujours
-  discret », `vanguard parametres temps-reel non`) demande, après l'accord à une vraie console, le mot de passe
-  d'administrateur par polkit (une action par baisse, dont l'invite dit laquelle et sa durée la plus longue,
+- **Linux : « Toujours discret », la coupure du temps réel et le budget du mode discret tenus par root.** Avec le
+  garde posé, ces trois réglages ne sont plus seulement des fichiers du compte, qu'un programme du compte pouvait
+  écrire ou effacer : root les tient (`/var/lib/vanguard/etat`), et la valeur la plus protectrice gagne. Une baisse
+  (« Toujours discret », `vanguard parametres temps-reel non`) demande, après l'accord à une vraie console, le mot de
+  passe d'administrateur par polkit (une action par baisse, dont l'invite dit laquelle et sa durée la plus longue,
   `auth_admin` partout, jamais gardé d'une fois à l'autre) ; root la note à son journal des baisses avant l'effet, et
   lui donne une échéance sur ses horloges : 7 jours au plus pour « Toujours discret », 24 heures au plus pour la
   coupure « jusqu'à reprise ». Remonter ne demande rien et passe chez root d'abord : elle vaut même si l'écriture du
   compte échoue ; une remontée que root n'a pas reçue est redemandée par la passe de la surveillance, et la baisse
-  finit de toute façon à son échéance. Une attente du mode discret ne se fait que si root l'a comptée : effacer l'état du compte ne rend
-  plus 6 heures de plus le même jour. Un état root qui ne se vérifie pas (propriétaire, droits, forme) ne baisse rien et
-  se dit « non vérifié » ; l'écran Performance et la protection en temps réel disent qui tient le réglage. Sans garde,
-  et sous Windows : comme avant, la barrière du compte, et c'est dit. Après `vanguard garde maj`, un « Toujours
-  discret » ou une coupure choisis avant ne valent plus tant qu'ils ne sont pas redemandés avec le mot de passe
-  (le sens sûr).
+  finit de toute façon à son échéance. Un mot de passe ne se garde pas en réserve : root refuse une baisse que pkexec
+  lui apporte plus de 330 secondes après son lancement (arrêté pendant l'invite, puis repris), et date la baisse de
+  ce lancement, invite comprise, pas de son écriture ; une baisse restée sans réponse au délai n'est plus dite « rien
+  n'a changé », et la remontée est redemandée. Une attente du mode discret ne se fait que si root l'a comptée :
+  effacer l'état du compte ne rend plus 6 heures de plus le même jour. Un état root qui ne se vérifie pas
+  (propriétaire, droits, forme) ne baisse rien et se dit « non vérifié » ; l'écran Performance et la protection en
+  temps réel disent qui tient le réglage. Sans garde, et sous Windows : comme avant, la barrière du compte, et c'est
+  dit. Après `vanguard garde maj`, un « Toujours discret » ou une coupure choisis avant ne valent plus tant qu'ils ne
+  sont pas redemandés avec le mot de passe (le sens sûr).
 
 - **Interne : ressources de Windows rendues par leur propriétaire.** Sans changement visible : chaque poignée,
   mémoire ou table que Windows confie à Vanguard est tenue par un propriétaire qui la rend à sa chute

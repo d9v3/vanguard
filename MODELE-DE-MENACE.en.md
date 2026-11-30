@@ -1060,11 +1060,20 @@ postponement left open (account stopped) is counted up to its limit. **What rema
 still stop the account's processes (hourly pass, watcher), and call the end of a postponement early, which makes the
 task run: root holds the setting, not their running. It can also open a lowering's prompt itself: the real console
 does not bind root, the administrator password is what makes the strong consent, typed at a prompt that names the
-lowering. A raise root did not get (a program of the account can block it) leaves its lowering with root until its
-expiry at most; the monitoring pass, if it is turned on, tells it again (before its wait, every hour of that wait,
-then at the start of the pass) as soon as the account no longer holds it; until then, the lowering only applies if
-the account writes it again too. A program that controls the account's whole mount namespace can hide the whole
-guard: the effect is that of stopping it.
+lowering. That password cannot be kept in reserve: the root program reads its age (its start in `/proc/self/stat`,
+which pkexec's `exec` keeps, prompt included, against the boot clock) and refuses, noting and writing nothing, a
+lowering older than `AGE_ACCORD_MAX` (the client's 300-second delay plus a 30-second margin) or whose age cannot be
+read; the lowering is dated from that start, not from its writing, and its expiry counts from it. A pkexec stopped
+during the prompt and resumed hours later, after the person raised the protection again, therefore writes nothing.
+Stopped at its delay, the client no longer says “nothing changed”: it says there was no answer and asks for the raise
+again once the bound has passed. Not covered: the root program stays in the account's control group (cgroup), which
+can freeze it. A freeze no longer extends the expiry, it only delays the effect: before the check, by
+`AGE_ACCORD_MAX` at most; after it, the held lock makes the person's raise be refused after 10 seconds (and this is
+said), and the lowering written when thawed keeps the expiry counted from the start. A raise root did not get (a
+program of the account can block it) leaves its lowering with root until its expiry at most; the monitoring pass, if
+it is turned on, tells it again (before its wait, every hour of that wait, then at the start of the pass) as soon as
+the account no longer holds it; until then, the lowering only applies if the account writes it again too. A program
+that controls the account's whole mount namespace can hide the whole guard: the effect is that of stopping it.
 **Without the guard, and on Windows** (no Vanguard SYSTEM service to hold the state), the earlier limit remains, and
 the check and the Performance screen say so (“held by your account: a barrier, not a safe”): a pipe or a naive script
 is refused, but a program of the account that opens a pseudo-terminal can still answer the question, and these

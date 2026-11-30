@@ -5,7 +5,8 @@
 
 // Sous Linux seulement : les parties Windows ne sont pas encore relues ; le lint y viendra avec elles.
 #![cfg_attr(target_os = "linux", warn(clippy::arithmetic_side_effects, clippy::as_conversions))]
-// FFI de libc : kill, proc_listallpids et proc_pidpath.
+// FFI de libc : kill, pidfd_open, pidfd_send_signal, clock_gettime (CLOCK_BOOTTIME), sysconf (_SC_CLK_TCK),
+// proc_listallpids et proc_pidpath.
 #![allow(unsafe_code)]
 
 #[cfg(target_os = "linux")]
@@ -136,6 +137,50 @@ pub(crate) fn debut_du_stat(stat: &str) -> Option<u64> {
 #[cfg(target_os = "linux")]
 pub(crate) fn debut(pid: u32) -> Option<u64> {
     debut_du_stat(&crate::socle::lire_texte(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// L'âge de ce processus : depuis son départ (`/proc/self/stat`), sur l'horloge du démarrage, veille comprise
+/// (CLOCK_BOOTTIME, celle du départ). Un `exec` garde le départ : sous pkexec, c'est le lancement de pkexec, son invite
+/// du mot de passe comprise. `None` : illisible (pas de /proc, horloge refusée, départ dans le futur).
+#[cfg(target_os = "linux")]
+pub(crate) fn age() -> Option<std::time::Duration> {
+    let depart = debut_du_stat(&crate::socle::lire_texte("/proc/self/stat").ok()?)?;
+    age_depuis(depart, tops_par_seconde()?, horloge_du_demarrage()?)
+}
+
+/// L'âge d'un départ de `depart` tops d'horloge (`tops` par seconde), à l'instant `demarrage` de l'horloge du
+/// démarrage. `None` : un départ dans le futur, ou des tops nuls.
+#[cfg(target_os = "linux")]
+pub(crate) fn age_depuis(depart: u64, tops: u64, demarrage: std::time::Duration) -> Option<std::time::Duration> {
+    let secondes = depart.checked_div(tops)?;
+    let reste = depart.checked_rem(tops)?;
+    let nanos = u32::try_from(reste.checked_mul(1_000_000_000)?.checked_div(tops)?).ok()?;
+    demarrage.checked_sub(std::time::Duration::new(secondes, nanos))
+}
+
+/// Les tops d'horloge par seconde (`_SC_CLK_TCK`), l'unité des temps de `/proc/<pid>/stat`. `None` : le système ne la
+/// donne pas (jamais deviné ici : l'âge d'un accord en dépend).
+#[cfg(target_os = "linux")]
+fn tops_par_seconde() -> Option<u64> {
+    // SAFETY: sysconf lit une constante du système, sans toucher à la mémoire du programme.
+    u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) })
+        .ok()
+        .filter(|&t| t > 0)
+}
+
+/// L'horloge du démarrage (CLOCK_BOOTTIME), veille comprise. `None` : refusée.
+#[cfg(target_os = "linux")]
+fn horloge_du_demarrage() -> Option<std::time::Duration> {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: clock_gettime écrit dans une structure à nous, vivante pendant l'appel ; l'horloge existe depuis
+    // Linux 2.6.39, et un échec est vérifié avant de lire.
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut t) } != 0 {
+        return None;
+    }
+    Some(std::time::Duration::new(
+        u64::try_from(t.tv_sec).ok()?,
+        u32::try_from(t.tv_nsec).ok()?,
+    ))
 }
 
 /// Les enfants vivants du processus `pid`, de tous ses fils d'exécution (`/proc/<pid>/task/*/children`). `None` :
@@ -416,6 +461,31 @@ mod tests {
         assert_eq!(debut_du_stat(&format!("42 (a) 1 2) {}", champs("77"))), Some(77));
         assert_eq!(debut_du_stat("42 (court) S 1 2"), None);
         assert_eq!(debut_du_stat(&format!("42 (x) {}", champs("-3"))), None);
+        // Un nom fait pour tromper un découpage à la première « ) » ou aux espaces.
+        assert_eq!(
+            debut_du_stat(&format!("4242 (a) (b c) {}", champs("123456"))),
+            Some(123_456)
+        );
+    }
+
+    /// L'âge d'un départ : en tops (100 par seconde, fraction comprise) avant l'horloge du démarrage ; un départ dans le
+    /// futur ou des tops nuls ne se lisent pas. Celui de ce processus se lit, et il est jeune.
+    #[test]
+    fn age_du_processus() {
+        use std::time::Duration;
+        assert_eq!(
+            age_depuis(1_050, 100, Duration::from_secs(20)),
+            Some(Duration::from_millis(9_500))
+        );
+        assert_eq!(age_depuis(2_000, 100, Duration::from_secs(20)), Some(Duration::ZERO));
+        assert_eq!(
+            age_depuis(2_001, 100, Duration::from_secs(20)),
+            None,
+            "départ dans le futur"
+        );
+        assert_eq!(age_depuis(5, 0, Duration::from_secs(20)), None);
+        let a = age().expect("l'âge de ce processus");
+        assert!(a < Duration::from_hours(24), "{a:?}");
     }
 
     /// Un programme setuid lancé depuis le compte (compte effectif autre) n'est pas « du compte ».

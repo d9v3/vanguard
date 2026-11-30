@@ -1114,15 +1114,25 @@ appelant (nouvelle session, signaux du terminal ignorés, umask 022, limites de 
 fichier root illisible, d'un autre propriétaire, inscriptible par d'autres ou d'une autre forme n'accorde rien et se
 dit « non vérifié » ; un garde posé dont le programme ou l'action polkit ne se voit plus aussi, jamais la barrière
 d'avant. Un report n'attend que si root l'a compté ; un refus ou une panne de root n'est jamais pris pour une
-limite : la tâche tourne. Un report laissé ouvert (compte arrêté) est compté jusqu'à sa limite. **Ce qui reste** :
-un programme du compte peut toujours arrêter les processus du compte (passe horaire, veilleur), et appeler la fin
-d'un report tôt, ce qui fait tourner la tâche : root tient le réglage, pas leur marche. Il peut aussi ouvrir lui-même
+limite : la tâche tourne. Un report laissé ouvert (compte arrêté) est compté jusqu'à sa limite. **Ce qui reste** : un
+programme du compte peut toujours arrêter les processus du compte (passe horaire, veilleur), et appeler la fin d'un
+report tôt, ce qui fait tourner la tâche : root tient le réglage, pas leur marche. Il peut aussi ouvrir lui-même
 l'invite d'une baisse : la vraie console ne lie pas root, c'est le mot de passe d'administrateur qui fait l'accord
-fort, tapé à une invite qui nomme la baisse. Une remontée que root n'a pas reçue (un programme du compte peut la
-bloquer) laisse sa baisse chez lui jusqu'à son échéance au plus ; la passe de la surveillance, si elle est activée,
-la lui redit (avant son attente, chaque heure de celle-ci, puis au début de la passe) dès que le compte ne la tient
-plus ; d'ici là, la baisse ne vaut que si le compte la réécrit aussi. Un programme qui tient tout l'espace de
-montage du compte peut cacher le garde entier : c'est l'effet de l'arrêter.
+fort, tapé à une invite qui nomme la baisse. Ce mot de passe ne se garde pas en réserve : le programme root lit son
+âge (son départ dans `/proc/self/stat`, que l'`exec` de pkexec garde, invite comprise, contre l'horloge du démarrage)
+et refuse, sans rien noter ni écrire, une baisse plus vieille que `AGE_ACCORD_MAX` (le délai de 300 secondes du
+client et 30 secondes de marge) ou d'âge illisible ; la baisse est datée de ce lancement, pas de son écriture, et son
+échéance en part. Un pkexec arrêté pendant l'invite et repris des heures plus tard, après une remontée de la
+personne, n'écrit donc rien. Arrêté à son délai, le client ne dit plus « rien n'a changé » : il le dit sans réponse
+et redemande la remontée une fois la borne passée. Non couvert : le programme root reste dans le groupe de contrôle
+(cgroup) du compte, qui peut le geler. Un gel ne prolonge plus l'échéance, il ne fait que retarder l'effet : avant le
+contrôle, de `AGE_ACCORD_MAX` au plus ; après lui, le verrou tenu fait refuser la remontée de la personne au bout de
+10 secondes (et c'est dit), et la baisse écrite au dégel garde l'échéance comptée depuis le lancement. Une remontée
+que root n'a pas reçue (un programme du compte peut la bloquer) laisse sa baisse chez lui jusqu'à son échéance au
+plus ; la passe de la surveillance, si elle est activée, la lui redit (avant son attente, chaque heure de celle-ci,
+puis au début de la passe) dès que le compte ne la tient plus ; d'ici là, la baisse ne vaut que si le compte la
+réécrit aussi. Un programme qui tient tout l'espace de montage du compte peut cacher le garde entier : c'est l'effet
+de l'arrêter.
 **Sans garde, et sous Windows** (aucun service SYSTEM de Vanguard pour tenir l'état), c'est la limite d'avant, et le
 bilan et l'écran Performance la disent (« tenu par votre compte : une barrière, pas un coffre ») : un tube ou un
 script naïf est refusé, mais un programme du compte qui ouvre un pseudo-terminal peut encore répondre à la question,
