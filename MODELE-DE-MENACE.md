@@ -220,7 +220,11 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   lectures (voir plus haut).
 - **Les listes et les outils tiers sont justes.** Les listes de menaces, de versions et de failles (abuse.ch, CISA,
   éditeurs) et les outils que Vanguard lance sans les avoir écrits (ClamAV, trivy, gitleaks) sont crus tels quels ;
-  une liste trop vieille est dite non vérifiée.
+  une liste trop vieille est dite non vérifiée. Pour le catalogue de la CISA, une garde refuse en plus une réponse
+  plus ancienne que la copie gardée (un catalogue d'hier rejoué par un miroir ou un proxy), une réponse qui perd plus
+  d'un cinquième de ses entrées, un `count` qui ne correspond pas au contenu, ou moins de 1 000 entrées : la copie
+  d'avant sert, et le refus est dit. Elle n'arrête pas un catalogue falsifié plus récent et de même taille, ni rien
+  sans copie d'avant hormis ce plancher : seul TLS dit d'où vient la réponse.
 - **Les variables du compte que gardent les lectures.** Un outil du système lancé pour lire tourne sous votre compte,
   avec un environnement vidé sauf une courte liste (la langue, le terminal, le bureau, HOME, TMPDIR, TZ, les dossiers
   XDG, le proxy). Ce qu'un programme de votre compte peut encore y changer : le proxy (http_proxy…) peut faire échouer

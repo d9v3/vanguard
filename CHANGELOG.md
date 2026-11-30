@@ -17,6 +17,13 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   le réglage du compte était réécrit, et le geste qui la fait remonter. Rien n'est dit juste après l'accord, le temps
   que le compte s'écrive. Le réglage du temps réel s'y lit désormais sans rien écrire, comme celui du mode discret.
 
+- **Dernières failles exploitées : un catalogue rejoué ou amputé est refusé.** Une réponse de la CISA plus ancienne
+  que la copie gardée (un catalogue d'hier renvoyé par un miroir ou un proxy), qui perd plus d'un cinquième de ses
+  entrées d'un coup, dont le `count` ne correspond pas au contenu, ou de moins de 1 000 failles, ne remplace plus la
+  copie : celle d'avant sert, et `vanguard dernieres-failles` (écran et `--json`) dit le refus et l'âge de la copie,
+  jamais « sain ». Une panne réseau reste traitée comme avant. Une copie d'une version d'avant sert de point de
+  départ. La veille de nuit mesure le catalogue de la même façon, pour voir un changement de format avant vous.
+
 ## 30 novembre 2026 : version 0.104.0
 
 - **Linux : « Toujours discret », la coupure du temps réel et le budget du mode discret tenus par root.** Avec le

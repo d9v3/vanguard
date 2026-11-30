@@ -211,7 +211,11 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   level can deceive all of its readings (see above).
 - **The lists and third-party tools are right.** The threat, version and vulnerability lists (abuse.ch, CISA,
   vendors) and the tools Vanguard runs without having written them (ClamAV, trivy, gitleaks) are trusted as they
-  are; a list that is too old is reported as not checked.
+  are; a list that is too old is reported as not checked. For the CISA catalog, a guard also refuses a response
+  older than the kept copy (yesterday's catalog replayed by a mirror or a proxy), a response that loses more than a
+  fifth of its entries, a `count` that does not match the content, or fewer than 1,000 entries: the previous copy is
+  used, and the refusal is reported. It does not stop a forged catalog that is newer and the same size, nor anything
+  without a previous copy apart from that floor: only TLS tells where the response comes from.
 - **The account variables that readings keep.** A system tool run to read runs under your account, with an environment
   emptied except for a short list (language, terminal, desktop, HOME, TMPDIR, TZ, the XDG folders, the proxy). What a
   program of your account can still change there: the proxy (http_proxy…) can make a network reading fail or detour

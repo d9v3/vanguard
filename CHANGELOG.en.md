@@ -18,6 +18,13 @@ example, finds it, to rebuild it if needed.
   while the account is being written. The real-time setting is now read there without writing anything, like the
   quiet-mode one.
 
+- **Latest exploited vulnerabilities: a replayed or truncated catalog is refused.** A CISA response older than the
+  kept copy (yesterday's catalog sent again by a mirror or a proxy), that loses more than a fifth of its entries at
+  once, whose `count` does not match the content, or with fewer than 1,000 vulnerabilities, no longer replaces the
+  copy: the previous one is used, and `vanguard dernieres-failles` (screen and `--json`) reports the refusal and the
+  copy's age, never "healthy". A network outage is handled as before. A copy from an earlier version serves as the
+  starting point. The nightly watch measures the catalog the same way, to see a format change before you do.
+
 ## November 30, 2026: version 0.104.0
 
 - **Linux: "Always quiet", the real-time pause and the quiet-mode budget held by root.** With the guard installed,
