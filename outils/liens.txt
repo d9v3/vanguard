@@ -7,6 +7,8 @@
 
 # Identifiants écrits dans des fichiers (manifeste du .exe), jamais ouverts.
 ignorer http://schemas.microsoft.com/
+# Identifiant de la DTD des politiques polkit (src/machine/linux/garde/politique.rs), jamais lu par polkit.
+ignorer http://www.freedesktop.org/software/polkit/policyconfig-1.dtd
 
 # Test de connexion : le téléchargement ferait 25 Mo, l'envoi n'accepte que POST.
 essai https://speed.cloudflare.com/__down https://speed.cloudflare.com/__down?bytes=1
