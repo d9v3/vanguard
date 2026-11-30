@@ -18,12 +18,18 @@ example, finds it, to rebuild it if needed.
   while the account is being written. The real-time setting is now read there without writing anything, like the
   quiet-mode one.
 
-- **Latest exploited vulnerabilities: a replayed or truncated catalog is refused.** A CISA response older than the
-  kept copy (yesterday's catalog sent again by a mirror or a proxy), that loses more than a fifth of its entries at
-  once, whose `count` does not match the content, or with fewer than 1,000 vulnerabilities, no longer replaces the
-  copy: the previous one is used, and `vanguard dernieres-failles` (screen and `--json`) reports the refusal and the
-  copy's age, never "healthy". A network outage is handled as before. A copy from an earlier version serves as the
-  starting point. The nightly watch measures the catalog the same way, to see a format change before you do.
+- **Latest exploited vulnerabilities: a replayed, truncated or frozen catalog is refused.** A CISA response older
+  than the kept copy (yesterday's catalog sent again by a mirror or a proxy), that loses more than a fifth of its
+  entries at once, whose `count` does not match the number of distinct CVEs, with an entry without a valid CVE, dated
+  in the future, or with fewer than 1,000 vulnerabilities, no longer replaces the copy: the previous one is used, and
+  `vanguard dernieres-failles` (screen and `--json`) reports the refusal and the copy's age, never "healthy". A
+  deleted or changed copy does not make the sealed measure forgotten. Blocked against its copy, the guard says so,
+  and takes a new list once the copy is a month old. A catalog CISA has not republished for 14 days is reported as
+  not checked, and no longer read beyond a month; the screen also reports the age of a copy that was not refreshed,
+  and "no flaw added" is only said of a trusted, fresh list. Two runs at the same time never put an older list over
+  the newest one. A folder that cannot be created is reported as "cannot write". A network outage is handled as
+  before. A copy from an earlier version serves as the starting point. The nightly watch measures the catalog the
+  same way: a refusal by the guard makes it not green and raises the alert, like a changed format.
 
 ## November 30, 2026: version 0.104.0
 

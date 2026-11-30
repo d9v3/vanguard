@@ -210,12 +210,20 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
 - **The system answers truthfully at the time of the check.** A computer already compromised at the administrator
   level can deceive all of its readings (see above).
 - **The lists and third-party tools are right.** The threat, version and vulnerability lists (abuse.ch, CISA,
-  vendors) and the tools Vanguard runs without having written them (ClamAV, trivy, gitleaks) are trusted as they
-  are; a list that is too old is reported as not checked. For the CISA catalog, a guard also refuses a response
-  older than the kept copy (yesterday's catalog replayed by a mirror or a proxy), a response that loses more than a
-  fifth of its entries, a `count` that does not match the content, or fewer than 1,000 entries: the previous copy is
-  used, and the refusal is reported. It does not stop a forged catalog that is newer and the same size, nor anything
-  without a previous copy apart from that floor: only TLS tells where the response comes from.
+  vendors) and the tools Vanguard runs without having written them (ClamAV, trivy, gitleaks) are trusted as they are;
+  a list that is too old is reported as not checked. For the CISA catalog, a guard also refuses a response older than
+  the kept copy (yesterday's catalog replayed by a mirror or a proxy), a response that loses more than a fifth of its
+  entries, a `count` that does not match the number of distinct CVEs, an entry without a CVE of the form
+  `CVE-YYYY-NNNN`, a publication date in the future (beyond ten minutes), or fewer than 1,000 entries: the previous
+  copy is used, and the refusal is reported. When the copy is deleted or changed, its sealed measure stays the
+  baseline. A list that CISA has not republished for 14 days is reported as not checked (a frozen mirror sending the
+  same list every day), and is no longer read beyond a month. It does not stop a forged catalog that is newer and the
+  same size, nor anything without a previous copy apart from that floor, the form and the date: only TLS tells where
+  the response comes from. Deliberate limit: the kept copy stops being the baseline once it is a month old. A fake
+  list accepted once (newer and bigger than the real one) therefore makes the real lists refused for a month at most,
+  not forever; during that month, every result says since when no list has been accepted, that the kept copy may be
+  the fake one, and when a new list will be taken. No endless block, and no gesture to lower the guard to invent; in
+  exchange, a replay held back for a month passes that day as a first copy.
 - **The account variables that readings keep.** A system tool run to read runs under your account, with an environment
   emptied except for a short list (language, terminal, desktop, HOME, TMPDIR, TZ, the XDG folders, the proxy). What a
   program of your account can still change there: the proxy (http_proxy…) can make a network reading fail or detour

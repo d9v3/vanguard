@@ -222,9 +222,17 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   éditeurs) et les outils que Vanguard lance sans les avoir écrits (ClamAV, trivy, gitleaks) sont crus tels quels ;
   une liste trop vieille est dite non vérifiée. Pour le catalogue de la CISA, une garde refuse en plus une réponse
   plus ancienne que la copie gardée (un catalogue d'hier rejoué par un miroir ou un proxy), une réponse qui perd plus
-  d'un cinquième de ses entrées, un `count` qui ne correspond pas au contenu, ou moins de 1 000 entrées : la copie
-  d'avant sert, et le refus est dit. Elle n'arrête pas un catalogue falsifié plus récent et de même taille, ni rien
-  sans copie d'avant hormis ce plancher : seul TLS dit d'où vient la réponse.
+  d'un cinquième de ses entrées, un `count` qui ne correspond pas au nombre de CVE distinctes, une entrée sans CVE de
+  la forme `CVE-AAAA-NNNN`, une date de publication dans le futur (au-delà de dix minutes), ou moins de 1 000 entrées
+  : la copie d'avant sert, et le refus est dit. La copie effacée ou changée, sa mesure scellée reste la base. Une
+  liste que la CISA n'a pas republiée depuis 14 jours est dite non vérifiée (un miroir figé qui renvoie chaque jour
+  la même liste), et n'est plus lue au-delà d'un mois. Elle n'arrête pas un catalogue falsifié plus récent et de même
+  taille, ni rien sans copie d'avant hormis ce plancher, la forme et la date : seul TLS dit d'où vient la réponse.
+  Limite voulue : la copie gardée cesse d'être la base quand elle a un mois. Une liste fausse acceptée une fois (plus
+  récente et plus grosse que la vraie) fait donc refuser les vraies listes pendant un mois au plus, pas pour toujours
+  ; ce mois-là, chaque résultat dit depuis quand aucune liste n'est acceptée, que la copie gardée est peut-être la
+  fausse, et quand une liste neuve sera reprise. Ni blocage éternel, ni geste pour baisser la garde à inventer ; en
+  échange, un rejeu attendu un mois passe ce jour-là pour une première copie.
 - **Les variables du compte que gardent les lectures.** Un outil du système lancé pour lire tourne sous votre compte,
   avec un environnement vidé sauf une courte liste (la langue, le terminal, le bureau, HOME, TMPDIR, TZ, les dossiers
   XDG, le proxy). Ce qu'un programme de votre compte peut encore y changer : le proxy (http_proxy…) peut faire échouer

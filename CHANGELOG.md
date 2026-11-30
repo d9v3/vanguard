@@ -17,12 +17,18 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   le réglage du compte était réécrit, et le geste qui la fait remonter. Rien n'est dit juste après l'accord, le temps
   que le compte s'écrive. Le réglage du temps réel s'y lit désormais sans rien écrire, comme celui du mode discret.
 
-- **Dernières failles exploitées : un catalogue rejoué ou amputé est refusé.** Une réponse de la CISA plus ancienne
-  que la copie gardée (un catalogue d'hier renvoyé par un miroir ou un proxy), qui perd plus d'un cinquième de ses
-  entrées d'un coup, dont le `count` ne correspond pas au contenu, ou de moins de 1 000 failles, ne remplace plus la
-  copie : celle d'avant sert, et `vanguard dernieres-failles` (écran et `--json`) dit le refus et l'âge de la copie,
-  jamais « sain ». Une panne réseau reste traitée comme avant. Une copie d'une version d'avant sert de point de
-  départ. La veille de nuit mesure le catalogue de la même façon, pour voir un changement de format avant vous.
+- **Dernières failles exploitées : un catalogue rejoué, amputé ou figé est refusé.** Une réponse de la CISA plus
+  ancienne que la copie gardée (un catalogue d'hier renvoyé par un miroir ou un proxy), qui perd plus d'un cinquième
+  de ses entrées d'un coup, dont le `count` ne correspond pas au nombre de CVE distinctes, avec une entrée sans CVE
+  valable, datée dans le futur, ou de moins de 1 000 failles, ne remplace plus la copie : celle d'avant sert, et
+  `vanguard dernieres-failles` (écran et `--json`) dit le refus et l'âge de la copie, jamais « sain ». Une copie
+  effacée ou changée ne fait pas oublier la mesure scellée. Bloquée contre sa copie, la garde le dit, et reprend une
+  liste neuve quand la copie a un mois. Un catalogue que la CISA n'a pas republié depuis 14 jours est dit non
+  vérifié, plus lu au-delà d'un mois ; l'écran dit aussi l'âge d'une copie pas rafraîchie, et « aucune faille ajoutée
+  » ne se dit plus que d'une liste crue et fraîche. Deux passes en même temps ne posent jamais une liste plus
+  ancienne sur la plus récente. Un dossier impossible à créer se dit « écriture impossible ». Une panne réseau reste
+  traitée comme avant. Une copie d'une version d'avant sert de point de départ. La veille de nuit mesure le catalogue
+  de la même façon : un refus de la garde la rend non verte et l'alerte part, comme un format changé.
 
 ## 30 novembre 2026 : version 0.104.0
 
