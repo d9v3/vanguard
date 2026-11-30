@@ -41,9 +41,10 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   Safety-Critical Rust Consortium, encore vides, et dit quand une règle y paraît, change ou disparaît. Les listes de
   fonctions (`outils/LISEZMOI.txt`, `outils/README.txt`) décrivent maintenant le mode discret.
 
-- Fenêtre : le bouton « ← Retour » reste en haut de l'écran quand on le fait défiler, et revenir rend l'écran d'avant à
-  la hauteur où on l'avait laissé ; un écran ouvert autrement part du haut, comme avant, et n'y reprend plus, une
-  fraction de seconde plus tard, la hauteur de l'écran quitté.
+- **Fenêtre : le bouton « ← Retour » suit le défilement et ramène au même endroit.** Il reste en haut de l'écran
+  quand on le fait défiler, et revenir rend l'écran d'avant à la hauteur où on l'avait laissé ; un écran ouvert
+  autrement part du haut, comme avant, et n'y reprend plus, une fraction de seconde plus tard, la hauteur de l'écran
+  quitté.
 
 ## 29 novembre 2026 : versions 0.103.0 et 0.103.1
 
