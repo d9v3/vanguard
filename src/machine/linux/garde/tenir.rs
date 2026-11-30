@@ -277,8 +277,8 @@ pub(crate) fn tenir(
             Some(a) if a <= AGE_ACCORD_MAX => {}
             Some(a) => {
                 return Ok(refuser(&crate::trf!(
-                    "baisse trop tardive : pkexec lancé il y a {} s, {} s au plus après l'accord ; rien n'a changé",
-                    "lowering too late: pkexec started {} s ago, {} s at most after consent; nothing changed",
+                    "baisse trop tardive : l'accord date de {} s, {} s au plus sont permis ; rien n'a changé",
+                    "lowering too late: consent is {} s old, {} s at most are allowed; nothing changed",
                     a.as_secs(),
                     AGE_ACCORD_MAX.as_secs()
                 )));
