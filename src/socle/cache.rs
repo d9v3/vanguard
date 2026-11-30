@@ -66,6 +66,8 @@ pub(crate) enum Redemande {
     Attente,
     /// La réponse n'a pas pu être gardée, ou le dossier pas créé.
     Ecriture,
+    /// Une réponse lisible, que la garde de la source a refusée (`Garde`).
+    Refusee(Invraisemblance),
 }
 
 /// Pourquoi une copie gardée ne peut pas être crue : elle est alors périmée, quel que soit son âge.
@@ -138,6 +140,9 @@ pub(crate) enum Invraisemblance {
     Recul,
     /// Plus d'un cinquième des entrées de la copie gardée disparues d'un coup.
     Retrecie,
+    /// Datée dans le futur (au-delà de `MARGE_HORLOGE`) : acceptée, elle deviendrait la base, et toutes les vraies
+    /// listes ensuite seraient refusées comme un recul.
+    DateFuture,
 }
 
 impl Invraisemblance {
@@ -159,6 +164,10 @@ impl Invraisemblance {
             Invraisemblance::Retrecie => tr!(
                 "plus d'un cinquième de ses entrées a disparu d'un coup",
                 "more than a fifth of its entries vanished at once"
+            ),
+            Invraisemblance::DateFuture => tr!(
+                "datée dans le futur (l'horloge de cet ordinateur retarde, ou la liste est forgée)",
+                "dated in the future (this computer's clock is behind, or the list is forged)"
             ),
         }
     }
@@ -184,23 +193,41 @@ pub(crate) struct Mesure {
 /// `plancher`, si sa date recule sur celle de la copie gardée (une date égale passe : la liste n'a pas changé), ou si
 /// elle a perdu plus d'un cinquième de ses entrées d'un coup.
 ///
-/// Ce qu'elle n'arrête pas : une liste falsifiée plus récente et de même taille (seul TLS la tient) ; et sans copie
-/// crue (premier téléchargement, copie refusée ou effacée avec son sceau), seul le plancher juge. Sources sans
-/// garde, au comportement d'avant : abuse.ch, Échap, versions des logiciels, LOLDrivers, Feodo Tracker. Planchers
+/// Une liste datée dans le futur est refusée elle aussi : acceptée, elle serait devenue la base, et toutes les vraies
+/// listes ensuite auraient été refusées comme un recul. La base, c'est la mesure scellée de la copie d'avant : elle
+/// tient même si la copie a été effacée ou changée depuis (son sceau, lui, est intact), et elle expire quand la copie
+/// a plus de `base_max` : une seule liste fausse acceptée (gonflée, datée trop loin) ne bloque donc pas les vraies
+/// pour toujours, et la garde juge alors comme une première fois.
+///
+/// Ce qu'elle n'arrête pas : une liste falsifiée plus récente et de même taille (seul TLS la tient) ; et sans base
+/// (premier téléchargement, sceau effacé ou changé, copie de plus de `base_max`), seuls le plancher, la forme et la
+/// date future jugent. Sources sans garde, au comportement d'avant : abuse.ch, Échap, versions des logiciels, LOLDrivers, Feodo Tracker. Planchers
 /// prévus pour les lecteurs à venir : suivi d'Arch, 1 000 groupes ; EPSS, 200 000 lignes (date `score_date`).
 #[derive(Clone, Copy)]
 pub(crate) struct Garde {
     pub plancher: u64,
+    /// Au-delà, la copie gardée ne sert plus de base (voir plus haut) : l'âge où sa source la dit trop vieille pour
+    /// servir, pour que le blocage ne dure pas plus longtemps que la copie elle-même.
+    pub base_max: Duration,
     /// `None` : la liste ne dit pas sa date ou son nombre d'entrées, ou ils ne tiennent pas.
     pub mesurer: fn(&[u8]) -> Option<Mesure>,
 }
 
-/// Juge `octets` par `garde`, contre la mesure de la copie gardée et crue (`base`, `None` : aucune) : sa mesure, ou
-/// pourquoi elle est refusée. Le même jugement sert au programme et aux canaris de la veille de nuit.
-pub(crate) fn juger(garde: &Garde, base: Option<Mesure>, octets: &[u8]) -> Result<Mesure, Invraisemblance> {
+/// Juge `octets` par `garde`, contre la mesure de la copie d'avant (`base`, `None` : aucune, voir `base_de`), à
+/// l'heure `maintenant` (secondes depuis 1970) : sa mesure, ou pourquoi elle est refusée. Le même jugement sert au
+/// programme et aux canaris de la veille de nuit.
+pub(crate) fn juger(
+    garde: &Garde,
+    base: Option<Mesure>,
+    octets: &[u8],
+    maintenant: i64,
+) -> Result<Mesure, Invraisemblance> {
     let mesure = (garde.mesurer)(octets).ok_or(Invraisemblance::MesureIllisible)?;
     if mesure.entrees < garde.plancher {
         return Err(Invraisemblance::SousPlancher);
+    }
+    if mesure.date > limite_du_futur(maintenant) {
+        return Err(Invraisemblance::DateFuture);
     }
     if let Some(base) = base {
         if mesure.date < base.date {
@@ -241,6 +268,11 @@ pub(crate) fn texte_copie_refusee(refus: Refus, redemande: Redemande) -> String 
             "the answer could not be kept, disk full?"
         )
         .to_string(),
+        Redemande::Refusee(i) => trf!(
+            "la liste reçue a été refusée elle aussi, {}",
+            "the received list was refused too, {}",
+            i.raison()
+        ),
     };
     trf!(
         "copie gardée refusée, {} ; {apres}",
@@ -269,7 +301,11 @@ impl Liste {
             (Some(copie), _) => Ok(copie),
             (None, _)
                 if let Some(
-                    refus @ (Echec::Illisible | Echec::Invraisemblable(_) | Echec::CopieRefusee(..) | Echec::HorsLigne),
+                    refus @ (Echec::Illisible
+                    | Echec::Invraisemblable(_)
+                    | Echec::CopieRefusee(..)
+                    | Echec::HorsLigne
+                    | Echec::Ecriture),
                 ) = self.manque =>
             {
                 Err(refus)
@@ -340,6 +376,17 @@ fn maintenant() -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// L'heure de cet ordinateur en secondes depuis 1970, signée comme les dates des listes (`Mesure`).
+pub(crate) fn maintenant_signe() -> i64 {
+    i64::try_from(maintenant()).unwrap_or(i64::MAX)
+}
+
+/// La date la plus tardive qu'une liste peut porter à l'heure `maintenant` : la marge d'une horloge un peu en
+/// retard (`MARGE_HORLOGE`), pas plus.
+pub(crate) fn limite_du_futur(maintenant: i64) -> i64 {
+    maintenant.saturating_add_unsigned(MARGE_HORLOGE)
 }
 
 /// Le sceau d'une copie, relu sans rien écrire (le veilleur le lit aussi, dans une unité sans droit d'écrire ici) :
@@ -451,17 +498,33 @@ pub(crate) fn verrous_remplaces(dossier: &std::path::Path) -> Vec<String> {
     remplaces
 }
 
-/// Les tests : `octets` gardés comme copie de `lieu`, sans mesure (`garder_mesuree`).
+/// Les tests : `octets` gardés comme copie de `lieu`, sans garde ni mesure (`garder_jugee`).
 #[cfg(test)]
 pub(crate) fn garder(lieu: (&str, &str), octets: &[u8]) -> std::io::Result<()> {
-    garder_mesuree(lieu, octets, None)
+    garder_jugee(lieu, octets, None).map(|_| ())
 }
 
 /// Garde `octets` comme copie de `lieu`, scellée avec la date d'aujourd'hui et sa mesure quand sa source a une garde
 /// (`Garde`) : la copie d'abord, puis son sceau, sous le verrou de la copie. Si le sceau ne s'écrit pas, la copie se
-/// lit refusée : périmée, jamais crue.
-fn garder_mesuree(lieu: (&str, &str), octets: &[u8], mesure: Option<Mesure>) -> std::io::Result<()> {
+/// lit refusée : périmée, jamais crue. Avec une garde, la réponse est rejugée ici, sous le verrou, contre le sceau
+/// relu juste avant d'écrire : deux passes qui téléchargent en même temps ne posent jamais une liste plus ancienne
+/// par-dessus la plus récente (`Ok(Err)` : refusée, rien n'est écrit, la copie la plus récente reste).
+fn garder_jugee(
+    lieu: (&str, &str),
+    octets: &[u8],
+    garde: Option<&Garde>,
+) -> std::io::Result<Result<(), Invraisemblance>> {
     let _verrou = verrou(lieu)?;
+    let mesure = match garde {
+        None => None,
+        Some(g) => {
+            let ici = maintenant();
+            match juger(g, base_de(g, &sceau_de(lieu), lieu, ici), octets, maintenant_signe()) {
+                Ok(m) => Some(m),
+                Err(i) => return Ok(Err(i)),
+            }
+        }
+    };
     let dossier = super::dossier_local();
     super::ecrire_atomique(&dossier.join(lieu.0).join(lieu.1), octets)?;
     let sceau = Sceau {
@@ -475,6 +538,7 @@ fn garder_mesuree(lieu: (&str, &str), octets: &[u8], mesure: Option<Mesure>) -> 
         &nom_du_sceau(lieu),
         &serde_json::to_vec(&sceau).map_err(std::io::Error::other)?,
     )
+    .map(Ok)
 }
 
 /// Oublie une copie : la copie ET son sceau (et la date de sa dernière redemande). Effacer la copie seule laissait un
@@ -603,25 +667,20 @@ fn liste_selon(
         }
         let reponse = crate::http::envoyer(demande);
         code = reponse.as_ref().map(|r| r.code);
-        // Jugée contre la copie d'avant seulement si celle-ci est crue (sinon le plancher seul : limite connue, voir
-        // `Garde`) ; la mesure de la nouvelle ira dans son sceau.
-        let jugee = |corps: &[u8]| -> Result<Option<Mesure>, Invraisemblance> {
-            let Some(g) = garde else { return Ok(None) };
-            let base = match &sceau {
-                Ok(Some(s)) if refusee.is_none() => s.mesure.or_else(|| base_sans_mesure(g, lieu)),
-                _ => None,
-            };
-            juger(g, base, corps).map(Some)
+        // Jugée d'abord contre le sceau lu avant la demande (`base_de`), sans prendre le verrou : un refus ne coûte
+        // rien. Une réponse acceptée est rejugée sous le verrou avant d'être gardée (`garder_jugee`).
+        let jugee = |corps: &[u8]| -> Result<(), Invraisemblance> {
+            let Some(g) = garde else { return Ok(()) };
+            juger(g, base_de(g, &sceau, lieu, maintenant()), corps, maintenant_signe()).map(|_| ())
         };
         (manque, redemande) = match reponse {
             Some(r) if r.code == 200 && !valide(&r.corps) => (Some(Echec::Illisible), Redemande::Reponse(200)),
-            Some(r) if r.code == 200 => match jugee(&r.corps) {
-                Err(i) => (Some(Echec::Invraisemblable(i)), Redemande::Reponse(200)),
+            Some(r) if r.code == 200 => match jugee(&r.corps).map(|()| garder_jugee(lieu, &r.corps, garde)) {
+                Err(i) | Ok(Ok(Err(i))) => (Some(Echec::Invraisemblable(i)), Redemande::Refusee(i)),
                 // L'écriture atomique du socle, et non un renommage fait ici : sous Windows, Defender qui analyse
                 // l'ancienne copie faisait échouer le renommage, et la liste gardait sa vieille copie. Non gardée, la
                 // réponse sert quand même cette fois-ci : c'est la liste, reçue à l'instant.
-                Ok(mesure) => {
-                    let garde = garder_mesuree(lieu, &r.corps, mesure);
+                Ok(garde) => {
                     if garde.is_ok() {
                         // Remplacée : un refus à venir repart sans attente.
                         let _ = crate::sceau::effacer_dans(&super::dossier_local(), &nom_de_la_demande(lieu));
@@ -640,14 +699,31 @@ fn liste_selon(
         match gardee(lieu, LISTE_MAX) {
             Ok(gardee) => copie = gardee,
             // Refusée et pas remplacée : la liste n'est pas vérifiée, et la raison dit pourquoi la copie ne sert pas
-            // (une réponse qui n'est pas la liste reste dite illisible, ou invraisemblable).
-            Err(refus) if !matches!(manque, Some(Echec::Illisible | Echec::Invraisemblable(_))) => {
+            // (une réponse qui n'est pas la liste reste dite illisible). Une réponse que la garde refuse se dit avec
+            // elle (`Redemande::Refusee`) : le refus ne cache jamais une copie changée hors de Vanguard.
+            Err(refus) if !matches!(manque, Some(Echec::Illisible)) => {
                 manque = Some(Echec::CopieRefusee(refus, redemande));
             }
             Err(_) => {}
         }
     }
     Liste { copie, code, manque }
+}
+
+/// La base de la garde (`Garde`) à l'heure `ici` : la mesure scellée de la copie d'avant, tant que son sceau est
+/// intact, même si la copie a été effacée ou changée depuis (sinon effacer la copie puis rejouer une vieille liste
+/// suffisait) ; lue sur la copie crue quand le sceau n'en porte pas, ou en porte une datée dans le futur. Aucune pour
+/// une copie de plus de `base_max` : la garde juge alors comme une première fois.
+fn base_de(garde: &Garde, sceau: &Result<Option<Sceau>, Refus>, lieu: (&str, &str), ici: u64) -> Option<Mesure> {
+    let Ok(Some(s)) = sceau else { return None };
+    if ici.saturating_sub(s.telecharge) >= garde.base_max.as_secs() {
+        return None;
+    }
+    let limite = limite_du_futur(i64::try_from(ici).unwrap_or(i64::MAX));
+    let plausible = |m: &Mesure| m.date <= limite;
+    s.mesure
+        .filter(plausible)
+        .or_else(|| base_sans_mesure(garde, lieu).filter(plausible))
 }
 
 /// La mesure d'une copie crue dont le sceau, d'avant la garde, n'en porte pas : lue sur la copie elle-même (vérifiée
@@ -912,9 +988,11 @@ mod tests {
         propre(lieu);
     }
 
-    /// La garde des essais : « date N » en première ligne, puis une entrée par ligne ; plancher de 5 entrées.
+    /// La garde des essais : « date N » en première ligne, puis une entrée par ligne ; plancher de 5 entrées ; la
+    /// copie d'avant cesse d'être la base à 30 jours.
     const GARDE: Garde = Garde {
         plancher: 5,
+        base_max: Duration::from_hours(30 * 24),
         mesurer: |o| {
             let texte = std::str::from_utf8(o).ok()?;
             let mut lignes = texte.lines();
@@ -956,6 +1034,8 @@ mod tests {
     }
 
     const JOUR: i64 = 86_400;
+    /// L'heure des jugements seuls : fixe, bien après les dates des essais (`d`).
+    const HORLOGE: i64 = 30_000 * JOUR;
 
     /// Le jugement seul, à ses bornes : date égale acceptée, un jour de recul refusé ; exactement un cinquième perdu
     /// accepté, un de plus refusé ; sous le plancher ou sans mesure, refusée, même sans copie d'avant.
@@ -965,7 +1045,7 @@ mod tests {
             date: 10 * JOUR,
             entrees: 100,
         });
-        let j = |date, n| juger(&GARDE, base, &liste_datee(date, n));
+        let j = |date, n| juger(&GARDE, base, &liste_datee(date, n), HORLOGE);
         assert_eq!(j(10 * JOUR, 100).map(|m| m.entrees), Ok(100));
         assert_eq!(j(10 * JOUR - 1, 100), Err(Invraisemblance::Recul));
         assert!(j(11 * JOUR, 100).is_ok());
@@ -976,13 +1056,13 @@ mod tests {
         // Plus grosse : rien à redire.
         assert!(j(10 * JOUR, 5000).is_ok());
         // Sans copie crue, seul le plancher juge (limite connue) : un recul passe.
-        assert!(juger(&GARDE, None, &liste_datee(1, 5)).is_ok());
+        assert!(juger(&GARDE, None, &liste_datee(1, 5), HORLOGE).is_ok());
         assert_eq!(
-            juger(&GARDE, None, &liste_datee(1, 4)),
+            juger(&GARDE, None, &liste_datee(1, 4), HORLOGE),
             Err(Invraisemblance::SousPlancher)
         );
         assert_eq!(
-            juger(&GARDE, None, b"pas de date\n1.2.3.4\n"),
+            juger(&GARDE, None, b"pas de date\n1.2.3.4\n", HORLOGE),
             Err(Invraisemblance::MesureIllisible)
         );
         // Aux extrêmes, sans déborder.
@@ -991,12 +1071,17 @@ mod tests {
             entrees: u64::MAX,
         });
         assert_eq!(
-            juger(&GARDE, enorme, &liste_datee(i64::MAX, 5)),
+            juger(&GARDE, enorme, &liste_datee(i64::MAX, 5), i64::MAX),
             Err(Invraisemblance::Retrecie)
+        );
+        assert_eq!(
+            juger(&GARDE, None, &liste_datee(i64::MAX, 5), HORLOGE),
+            Err(Invraisemblance::DateFuture)
         );
         for i in [
             Invraisemblance::MesureIllisible,
             Invraisemblance::SousPlancher,
+            Invraisemblance::DateFuture,
             Invraisemblance::Recul,
             Invraisemblance::Retrecie,
         ] {
@@ -1177,5 +1262,214 @@ mod tests {
         let l = liste(demande(&personne()), lieu, jour, |_| true);
         assert!(matches!(l.manque, Some(Echec::CopieRefusee(_, Redemande::SansReponse))));
         propre(lieu);
+    }
+
+    /// Les tests : la copie de `lieu` rescellée comme téléchargée il y a `age`, sa mesure scellée remplacée par
+    /// `mesure` (une liste acceptée autrefois datée dans le futur, ou au compte gonflé).
+    fn sceller_pour_essai(lieu: (&str, &str), age: Duration, mesure: Mesure) {
+        let dossier = super::super::dossier_local();
+        let octets = std::fs::read(dossier.join(lieu.0).join(lieu.1)).unwrap();
+        let sceau = Sceau {
+            telecharge: maintenant() - age.as_secs(),
+            taille: octets.len() as u64,
+            empreinte: empreinte(&octets),
+            mesure: Some(mesure),
+        };
+        crate::sceau::ecrire_dans(&dossier, &nom_du_sceau(lieu), &serde_json::to_vec(&sceau).unwrap()).unwrap();
+    }
+
+    /// Relecture de FM-1 : une liste datée au-delà de la marge d'horloge est refusée (sinon, acceptée une fois, elle
+    /// devenait la base et faisait refuser toutes les vraies ensuite, pour toujours). À la marge exacte : acceptée.
+    #[test]
+    fn garde_refuse_une_date_future() {
+        let j = |date| juger(&GARDE, None, &liste_datee(date, 10), HORLOGE);
+        let marge = i64::try_from(MARGE_HORLOGE).unwrap();
+        assert!(j(HORLOGE + marge).is_ok());
+        assert_eq!(j(HORLOGE + marge + 1), Err(Invraisemblance::DateFuture));
+        // Par le réseau, sans copie d'avant : refusée, rien de gardé, la raison dite.
+        let lieu = ("essai-cache-date-future", "liste.txt");
+        propre(lieu);
+        let futur = maintenant_signe() + 2 * JOUR;
+        let l = gardee_recue(lieu, &liste_datee(futur, 10));
+        assert_eq!(
+            l.resultat(false),
+            Err(Echec::Invraisemblable(Invraisemblance::DateFuture))
+        );
+        assert_eq!(gardee(lieu, LISTE_MAX), Ok(None));
+        crate::langue::en_anglais(|| {
+            let r = Invraisemblance::DateFuture.raison();
+            assert!(r.is_ascii() && r.contains("future"), "{r}");
+        });
+        propre(lieu);
+    }
+
+    /// Une mesure scellée datée dans le futur (acceptée par une version d'avant, ou une horloge qui avançait) ne sert
+    /// pas de base : la copie se mesure sur son contenu, et les vraies listes plus récentes qu'elle passent.
+    #[test]
+    fn base_du_sceau_datee_dans_le_futur_ignoree() {
+        let lieu = ("essai-cache-base-future", "liste.txt");
+        propre(lieu);
+        let d = 20_000 * JOUR;
+        garder(lieu, &liste_datee(d, 10)).unwrap();
+        let futur = Mesure {
+            date: maintenant_signe() + 365 * JOUR,
+            entrees: 10,
+        };
+        sceller_pour_essai(lieu, Duration::from_hours(24), futur);
+        let l = gardee_recue(lieu, &liste_datee(d + JOUR, 10));
+        assert_eq!(l.manque, None);
+        // La copie est maintenant celle de d + 1 jour ; sa mesure scellée de nouveau dans le futur, la base est lue sur
+        // elle : un recul sous elle reste refusé.
+        sceller_pour_essai(lieu, Duration::from_hours(24), futur);
+        let l = gardee_recue(lieu, &liste_datee(d, 10));
+        assert_eq!(l.manque, Some(Echec::Invraisemblable(Invraisemblance::Recul)));
+        propre(lieu);
+    }
+
+    /// La base expire : une mesure scellée gonflée (une liste fausse acceptée une fois) fait refuser les vraies listes
+    /// tant que la copie a moins de `base_max`, plus du tout ensuite (seuls le plancher, la forme et la date jugent).
+    #[test]
+    fn base_expiree_a_base_max() {
+        let lieu = ("essai-cache-base-expiree", "liste.txt");
+        propre(lieu);
+        let d = 20_000 * JOUR;
+        let gonflee = Mesure {
+            date: d,
+            entrees: 1_000_000,
+        };
+        garder(lieu, &liste_datee(d, 10)).unwrap();
+        sceller_pour_essai(
+            lieu,
+            GARDE.base_max.checked_sub(Duration::from_hours(1)).unwrap(),
+            gonflee,
+        );
+        let l = gardee_recue(lieu, &liste_datee(d + JOUR, 10));
+        assert_eq!(l.manque, Some(Echec::Invraisemblable(Invraisemblance::Retrecie)));
+        sceller_pour_essai(lieu, GARDE.base_max, gonflee);
+        let l = gardee_recue(lieu, &liste_datee(d + JOUR, 10));
+        assert_eq!(l.manque, None);
+        // Expirée, la base ne juge plus le recul non plus ; la date future, si.
+        sceller_pour_essai(lieu, GARDE.base_max, gonflee);
+        assert_eq!(gardee_recue(lieu, &liste_datee(d - JOUR, 10)).manque, None);
+        sceller_pour_essai(lieu, GARDE.base_max, gonflee);
+        let l = gardee_recue(lieu, &liste_datee(maintenant_signe() + 2 * JOUR, 10));
+        assert_eq!(l.manque, Some(Echec::Invraisemblable(Invraisemblance::DateFuture)));
+        propre(lieu);
+    }
+
+    /// Deux passes en même temps : pendant la demande de l'une, l'autre garde une liste plus récente. La réponse,
+    /// plus récente que la base lue avant la demande mais plus ancienne que la copie posée entre-temps, est rejugée
+    /// sous le verrou et refusée : la copie la plus récente reste.
+    #[test]
+    fn garde_rejugee_sous_le_verrou() {
+        const LIEU: (&str, &str) = ("essai-cache-course", "liste.txt");
+        propre(LIEU);
+        let d = 20_000 * JOUR;
+        garder_jugee(LIEU, &liste_datee(d, 10), Some(&GARDE)).unwrap().unwrap();
+        let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let adresse = format!("http://{}/liste.txt", ecoute.local_addr().unwrap());
+        let fil = std::thread::spawn(move || {
+            let (mut prise, _) = ecoute.accept().unwrap();
+            prise.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let _ = prise.read(&mut [0u8; 4096]);
+            // L'autre passe, pendant la demande.
+            garder_jugee(LIEU, &liste_datee(d + 2 * JOUR, 10), Some(&GARDE))
+                .unwrap()
+                .unwrap();
+            let corps = liste_datee(d + JOUR, 10);
+            let entete = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                corps.len()
+            );
+            let _ = prise.write_all(&[entete.into_bytes(), corps].concat());
+        });
+        let l = liste_gardee(demande(&adresse), LIEU, Duration::ZERO, |_| true, &GARDE);
+        fil.join().unwrap();
+        assert_eq!(l.manque, Some(Echec::Invraisemblable(Invraisemblance::Recul)));
+        assert_eq!(l.copie.unwrap().0, liste_datee(d + 2 * JOUR, 10));
+        assert_eq!(
+            gardee(LIEU, LISTE_MAX).unwrap().unwrap().0,
+            liste_datee(d + 2 * JOUR, 10)
+        );
+        propre(LIEU);
+    }
+
+    /// Copie effacée ou changée, sceau intact : la mesure scellée reste la base (effacer la copie puis rejouer une
+    /// vieille liste ne passe pas), et le refus dit aussi ce qui est arrivé à la copie. Une liste plus récente la
+    /// remplace.
+    #[test]
+    fn copie_effacee_ou_changee_la_base_tient() {
+        let lieu = ("essai-cache-base-scellee", "liste.txt");
+        propre(lieu);
+        let d = 20_000 * JOUR;
+        let fichier = super::super::dossier_local().join(lieu.0).join(lieu.1);
+        assert_eq!(gardee_recue(lieu, &liste_datee(d, 10)).manque, None);
+        for (refus, abimer) in [
+            (
+                Refus::Effacee,
+                &(|f: &std::path::Path| std::fs::remove_file(f).unwrap()) as &dyn Fn(&std::path::Path),
+            ),
+            (Refus::HorsVanguard, &|f: &std::path::Path| {
+                std::fs::write(f, b"# vide\n").unwrap();
+            }),
+        ] {
+            abimer(&fichier);
+            sans_plancher(lieu);
+            let echec = gardee_recue(lieu, &liste_datee(d - JOUR, 10))
+                .resultat(false)
+                .unwrap_err();
+            assert_eq!(
+                echec,
+                Echec::CopieRefusee(refus, Redemande::Refusee(Invraisemblance::Recul))
+            );
+            assert!(
+                echec.raison().contains(refus.raison()) && echec.raison().contains(Invraisemblance::Recul.raison()),
+                "{}",
+                echec.raison()
+            );
+        }
+        sans_plancher(lieu);
+        let l = gardee_recue(lieu, &liste_datee(d + JOUR, 10));
+        assert_eq!(
+            (l.manque, l.copie.map(|c| c.0)),
+            (None, Some(liste_datee(d + JOUR, 10)))
+        );
+        propre(lieu);
+    }
+
+    /// Le dossier de la copie impossible à créer, sans copie d'avant : la cause dite est l'écriture, pas « pas
+    /// d'Internet ? ».
+    #[test]
+    fn dossier_impossible_a_creer_dit_ecriture() {
+        let lieu = ("essai-cache-dossier-bouche", "liste.txt");
+        propre(lieu);
+        let bouchon = super::super::dossier_local().join(lieu.0);
+        let _ = std::fs::remove_file(&bouchon);
+        std::fs::create_dir_all(super::super::dossier_local()).unwrap();
+        std::fs::write(&bouchon, b"pas un dossier").unwrap();
+        let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let adresse = format!("http://{}/liste.txt", ecoute.local_addr().unwrap());
+        let l = liste_gardee(demande(&adresse), lieu, Duration::ZERO, |_| true, &GARDE);
+        // Un fichier à la place du dossier est aussi un changement hors de Vanguard : les deux raisons peuvent être
+        // dites, mais jamais « pas d'Internet ? ».
+        let echec = l.resultat(false).unwrap_err();
+        assert!(
+            matches!(echec, Echec::Ecriture | Echec::CopieRefusee(_, Redemande::Ecriture)),
+            "{echec:?}"
+        );
+        let raison = echec.raison();
+        assert!(
+            !raison.contains("Internet") && raison.contains("disque plein"),
+            "{raison}"
+        );
+        rien_recu(&ecoute);
+        std::fs::remove_file(&bouchon).unwrap();
+        // Sans copie changée (le cas que le bouchon ne montre pas : il se lit aussi changé), l'écriture seule.
+        let sans_copie = Liste {
+            copie: None,
+            code: None,
+            manque: Some(Echec::Ecriture),
+        };
+        assert_eq!(sans_copie.resultat(false), Err(Echec::Ecriture));
     }
 }

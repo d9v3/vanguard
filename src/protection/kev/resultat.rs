@@ -5,7 +5,8 @@
 //! Deux lectures font la couverture : le catalogue, et les CVE des paquets de cet ordinateur. Sans catalogue, rien
 //! n'est conclu (couverture nulle). Une copie de plus d'un jour peut manquer les derniers ajouts ; sans les CVE d'ici,
 //! une faille listée n'est jamais dite « ne touche pas cet ordinateur » : non vérifié, jamais compté sain. Une liste
-//! reçue que la garde a refusée (rejouée, amputée ?) se dit de même : la copie d'avant sert, jamais un « sain » muet.
+//! reçue que la garde a refusée (rejouée, amputée ?), ou que la CISA n'a pas republiée depuis deux semaines, se dit de
+//! même : jamais un « sain » muet, et jamais « aucune faille ajoutée » sans une liste crue et fraîche (`reserves`).
 
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
@@ -17,7 +18,7 @@ use std::time::Duration;
 
 use chrono::NaiveDate;
 
-use super::{Exploitee, Lu, depuis, note_de_refus, recentes};
+use super::{Exploitee, Lu, depuis, recentes, reserves};
 use crate::machine::{Constat, alerte, impossible_par, ok};
 use crate::modele::raison::Echec;
 use crate::modele::resultat::{Couverture, Resultat, nom_sans_piege};
@@ -55,11 +56,7 @@ fn juger(
     aujourd_hui: NaiveDate,
     ici: impl FnOnce() -> Result<HashSet<String>, Echec>,
 ) -> (Vec<Constat>, Couverture) {
-    let Lu {
-        failles: catalogue,
-        age,
-        refus,
-    } = match catalogue {
+    let lu = match catalogue {
         Ok(c) => c,
         Err(e) => {
             let raison = e.to_string();
@@ -86,17 +83,10 @@ fn juger(
         }
     };
     let mut verifies = 1u32;
-    let mut non_verifies = Vec::new();
-    if let Some(refus) = refus {
-        // Elle dit aussi l'âge de la copie d'avant : la note de l'âge seul ferait doublon.
-        non_verifies.push(note_de_refus(refus, age));
-    } else if age > super::FRAICHE {
-        non_verifies.push(trf!(
-            "copie du catalogue vieille de {} h (pas rafraîchie) : les derniers ajouts peuvent manquer",
-            "catalog copy {} h old (not refreshed): the latest additions may be missing",
-            age.as_secs() / 3600
-        ));
-    }
+    // La copie pas rafraîchie, la liste reçue refusée, la liste figée chez la CISA : les mêmes phrases qu'à l'écran.
+    let reserves = reserves(&lu);
+    let mut non_verifies = reserves.clone();
+    let catalogue = lu.failles;
     let ici = match ici() {
         Ok(cves) => {
             verifies = verifies.saturating_add(1);
@@ -136,14 +126,28 @@ fn juger(
         });
     }
     if liste.is_empty() {
-        constats.push(ok(
-            CAT,
-            trf!(
-                "Aucune faille ajoutée au catalogue de la CISA ces {} derniers jours.",
-                "No flaw added to CISA's catalog in the last {} days.",
-                jours
+        // « Aucune faille ajoutée » ne se dit que d'une liste crue et fraîche : avec une copie vieille, une liste
+        // refusée ou figée, les ajouts de la période peuvent manquer (non vérifié, la première réserve en raison).
+        constats.push(match reserves.first() {
+            None => ok(
+                CAT,
+                trf!(
+                    "Aucune faille ajoutée au catalogue de la CISA ces {} derniers jours.",
+                    "No flaw added to CISA's catalog in the last {} days.",
+                    jours
+                ),
             ),
-        ));
+            Some(raison) => impossible_par(
+                CAT,
+                Raison::Illisible(raison.clone()),
+                trf!(
+                    "Aucune faille ajoutée ces {} derniers jours dans la copie lue, mais elle peut manquer les derniers ajouts : {}. Non vérifié.",
+                    "No flaw added in the last {} days in the copy read, but it may miss the latest additions: {}. Not verified.",
+                    jours,
+                    raison
+                ),
+            ),
+        });
     }
     (constats, Couverture { verifies, non_verifies })
 }
@@ -176,6 +180,7 @@ pub(crate) fn corpus(e: &crate::modele::corpus::Entree) -> Vec<Constat> {
     let lu = Lu {
         failles: catalogue,
         age: Duration::from_hours(1),
+        age_source: Some(Duration::from_hours(1)),
         refus: None,
     };
     juger(Ok(lu), 7, jour, || Ok(ici)).0
@@ -267,6 +272,7 @@ mod tests {
         Lu {
             failles,
             age,
+            age_source: Some(UNE_HEURE),
             refus: None,
         }
     }
@@ -342,7 +348,55 @@ mod tests {
             debut(),
         );
         assert_eq!(r.verdict(), "non-verifie");
-        assert!(r.couverture.non_verifies[0].contains("50"));
+        assert!(r.couverture.non_verifies[0].contains("2 jours"));
+    }
+
+    /// Relecture de FM-1 : jamais « aucune faille ajoutée » (sain) sans liste crue et fraîche. Une copie vieille de
+    /// 24 h tout juste, une liste refusée, une liste que la CISA n'a pas republiée depuis 15 jours ou à la date
+    /// illisible : non vérifié, la raison dite, dans le constat, la couverture et `--json`.
+    #[test]
+    fn jamais_aucune_faille_sans_liste_fraiche() {
+        let vide = |lu: Lu| resultat(Ok(lu), 7, jour("2026-11-10"), || Ok(ici(&[])), debut());
+        let cas = [
+            (lu(vec![], super::super::FRAICHE), "pas rafraîchie"),
+            (
+                Lu {
+                    refus: Some(Invraisemblance::Retrecie),
+                    ..lu(vec![], UNE_HEURE)
+                },
+                "refusé",
+            ),
+            (
+                Lu {
+                    age_source: Some(Duration::from_hours(15 * 24)),
+                    ..lu(vec![], UNE_HEURE)
+                },
+                "pas mis à jour par la CISA depuis 15 jours",
+            ),
+            (
+                Lu {
+                    age_source: None,
+                    ..lu(vec![], UNE_HEURE)
+                },
+                "dans le futur",
+            ),
+        ];
+        for (lu, mot) in cas {
+            let r = vide(lu);
+            assert_eq!(r.verdict(), "non-verifie", "{mot}");
+            assert_eq!(r.constats.len(), 1);
+            assert_eq!(r.constats[0].etat, "non-verifie", "{mot}");
+            assert!(r.constats[0].message.contains(mot), "{}", r.constats[0].message);
+            assert!(r.couverture.non_verifies.iter().any(|n| n.contains(mot)), "{mot}");
+            let json = crate::modele::resultat::json(&r);
+            assert!(json.contains(mot), "{json}");
+        }
+        // Treize jours sans republication : rien à redire.
+        let r = vide(Lu {
+            age_source: Some(Duration::from_hours(13 * 24)),
+            ..lu(vec![], UNE_HEURE)
+        });
+        assert_eq!(r.verdict(), "sain");
     }
 
     /// Une liste reçue refusée par la garde (rejouée) : la copie d'avant sert, même fraîche le verdict n'est jamais

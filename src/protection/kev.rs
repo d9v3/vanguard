@@ -2,8 +2,10 @@
 //! est connue. Une faille connue d'un logiciel installé qui y figure passe avant les autres. Téléchargé en entier (la
 //! liste des logiciels de l'ordinateur ne sort jamais), gardé un jour ; hors ligne, la copie d'avant sert jusqu'à un
 //! mois. Le catalogue suit les faits : une faille exploitée d'hier peut ne pas y être encore (PHP2Shell, 21 oct. 2026).
-//! Il n'est protégé que par TLS : une réponse qui recule dans le temps, maigrit d'un coup ou passe sous le plancher
-//! est refusée par la garde du cache (`GARDE`), et la copie d'avant sert, ce que le résultat dit.
+//! Il n'est protégé que par TLS : une réponse qui recule dans le temps, maigrit d'un coup, passe sous le plancher ou
+//! se date dans le futur est refusée par la garde du cache (`GARDE`), et la copie d'avant sert, ce que le résultat
+//! dit. La fraîcheur se juge aussi sur la date que la CISA écrit dans la liste (`SOURCE_FIGEE`) : un miroir figé qui
+//! renvoie chaque jour la même liste ne la fait pas passer pour neuve.
 
 // Sous Linux seulement : les parties Windows ne sont pas encore relues ; le lint y viendra avec elles.
 #![cfg_attr(target_os = "linux", warn(clippy::arithmetic_side_effects, clippy::as_conversions))]
@@ -23,6 +25,11 @@ pub(crate) use resultat::corpus;
 const ADRESSE: &str = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
 const FRAICHE: Duration = Duration::from_hours(24);
 const TROP_VIEILLE: Duration = Duration::from_hours(30 * 24);
+/// Au-delà, la liste que la CISA a publiée (`dateReleased`) est dite figée : la CISA publie plusieurs fois par
+/// semaine ; deux semaines laissent passer une pause des fêtes sans fausse alarme. Une même liste renvoyée chaque jour
+/// (miroir, CDN figé, proxy) est acceptée par la garde (sa date n'a pas reculé) et sa copie paraît neuve : seule cette
+/// date-là dit qu'elle ne bouge plus.
+const SOURCE_FIGEE: Duration = Duration::from_hours(14 * 24);
 /// La copie gardée : sous-dossier et nom, dans le dossier de Vanguard.
 const LIEU: (&str, &str) = ("kev", "kev.json");
 /// Au-dessous, ce n'est pas le catalogue : il en compte 1 808 le 27 nov. 2026, et n'en retire presque jamais.
@@ -32,6 +39,9 @@ const PLANCHER: u64 = 1_000;
 /// la veille de nuit (`canaris`), qui voient ainsi un changement de format avant les utilisateurs.
 pub(crate) const GARDE: Garde = Garde {
     plancher: PLANCHER,
+    // La copie d'avant cesse d'être la base quand elle ne sert plus elle-même (`TROP_VIEILLE`) : une liste fausse
+    // acceptée une fois ne bloque les vraies qu'un mois au plus, et ce mois-là le résultat le dit (`note_de_refus`).
+    base_max: TROP_VIEILLE,
     mesurer,
 };
 
@@ -71,32 +81,114 @@ pub(crate) fn catalogue_selon(coupure: Option<&str>) -> Result<Vec<Exploitee>, S
 /// Le contexte des échecs de lecture du catalogue (`modele::raison::Echec`).
 const LECTURE: &str = "dernieres-failles/catalogue";
 
-/// Le catalogue lu : ses failles, l'âge de la copie et, quand la CISA a envoyé une liste que la garde refuse
-/// (`GARDE`), pourquoi : c'est alors la copie d'avant qui sert, et le résultat le dit (`note_de_refus`).
+/// Le catalogue lu : ses failles, l'âge de la copie, depuis quand la CISA l'a publié et, quand la CISA a envoyé une
+/// liste que la garde refuse (`GARDE`), pourquoi : c'est alors la copie d'avant qui sert, et le résultat le dit
+/// (`reserves`).
 pub(crate) struct Lu {
     pub failles: Vec<Exploitee>,
     pub age: Duration,
+    /// L'âge de sa `dateReleased` à la lecture ; `None` : date illisible ou dans le futur.
+    pub age_source: Option<Duration>,
     pub refus: Option<Invraisemblance>,
 }
 
-/// La note d'une liste reçue refusée, la copie d'avant (vieille de `age`) servant à sa place.
+/// Une durée lisible : en heures jusqu'à deux jours, en jours au-delà.
+fn duree(d: Duration) -> String {
+    let heures = d.as_secs() / 3600;
+    if heures < 48 {
+        trf!("{heures} h", "{heures} h")
+    } else {
+        trf!("{} jours", "{} days", heures / 24)
+    }
+}
+
+/// La note d'une copie qui n'a pas été rafraîchie : vieille de `FRAICHE` ou plus. La même pour l'écran et le
+/// résultat (`reserves`).
+pub(crate) fn note_d_age(age: Duration) -> Option<String> {
+    (age >= FRAICHE).then(|| {
+        trf!(
+            "copie du catalogue vieille de {} (pas rafraîchie) : les derniers ajouts peuvent manquer",
+            "catalog copy {} old (not refreshed): the latest additions may be missing",
+            duree(age)
+        )
+    })
+}
+
+/// La note d'une liste reçue refusée, la copie d'avant (vieille de `age`) servant à sa place. Un refus contre la
+/// copie d'avant (recul, liste amputée) peut venir de la copie elle-même, si c'est elle la fausse : la note dit
+/// depuis quand aucune liste n'est acceptée, et quand la garde cessera de juger contre elle (`GARDE.base_max`).
 pub(crate) fn note_de_refus(refus: Invraisemblance, age: Duration) -> String {
+    if matches!(refus, Invraisemblance::Recul | Invraisemblance::Retrecie) {
+        let reste = GARDE.base_max.saturating_sub(age);
+        let jours = reste.as_secs().div_ceil(24 * 3600);
+        return trf!(
+            "catalogue de la CISA reçu mais refusé : {} ; aucune liste reçue n'est acceptée depuis {} : la copie gardée sert encore, peut manquer les derniers ajouts, et c'est peut-être elle la fausse ; Vanguard reprendra une liste neuve quand elle aura un mois (dans {} j au plus)",
+            "CISA catalog received but refused: {}; no received list has been accepted for {}: the kept copy is still used, may miss the latest additions, and may itself be the fake one; Vanguard will take a new list once it is a month old (in {} days at most)",
+            refus.raison(),
+            duree(age),
+            jours
+        );
+    }
     trf!(
-        "catalogue de la CISA reçu mais refusé : {} ; la copie d'avant, vieille de {} h, sert encore et peut manquer les derniers ajouts",
-        "CISA catalog received but refused: {}; the previous copy, {} h old, is still used and may miss the latest additions",
+        "catalogue de la CISA reçu mais refusé : {} ; la copie d'avant, vieille de {}, sert encore et peut manquer les derniers ajouts",
+        "CISA catalog received but refused: {}; the previous copy, {} old, is still used and may miss the latest additions",
         refus.raison(),
-        age.as_secs() / 3600
+        duree(age)
     )
+}
+
+/// Ce qui empêche de croire le catalogue lu complet et à jour, une phrase par réserve : la liste reçue refusée (ou,
+/// sans refus, une copie pas rafraîchie), et une liste que la CISA n'a pas republiée depuis `SOURCE_FIGEE`. Vide :
+/// une liste crue et fraîche. Les mêmes pour l'écran, PRO-KEV-001 et `--json`.
+pub(crate) fn reserves(lu: &Lu) -> Vec<String> {
+    let mut notes: Vec<String> = match lu.refus {
+        Some(refus) => vec![note_de_refus(refus, lu.age)],
+        None => note_d_age(lu.age).into_iter().collect(),
+    };
+    match lu.age_source {
+        Some(a) if a > SOURCE_FIGEE => notes.push(trf!(
+            "catalogue pas mis à jour par la CISA depuis {} jours (liste figée ou rejouée ?)",
+            "catalog not updated by CISA for {} days (frozen or replayed list?)",
+            a.as_secs() / (24 * 3600)
+        )),
+        Some(_) => {}
+        None => notes.push(
+            tr!(
+                "date de publication du catalogue illisible ou dans le futur : sa fraîcheur n'est pas vérifiée",
+                "catalog publication date unreadable or in the future: its freshness is not verified"
+            )
+            .to_string(),
+        ),
+    }
+    notes
 }
 
 /// `catalogue_selon`, avec l'âge de la copie lue : `--json` dit qu'une copie de plus d'un jour (hors ligne, la CISA
 /// injoignable) peut manquer les derniers ajouts, au lieu de la croire complète, et pourquoi une liste reçue a été
 /// refusée. L'échec se montre par sa phrase seule (`Raison::Echoue`), comme avant le canal d'erreur commun.
 fn catalogue_et_age(coupure: Option<&str>) -> Result<Lu, Echec> {
+    catalogue_par(
+        demande(),
+        LIEU,
+        FRAICHE,
+        coupure,
+        crate::socle::cache::maintenant_signe(),
+    )
+}
+
+/// `catalogue_et_age`, la demande, le lieu de la copie, l'âge où elle se redemande et l'heure donnés (les essais : un
+/// serveur local, un dossier jetable, une copie redemandée à chaque passe).
+fn catalogue_par(
+    demande: crate::http::Demande,
+    lieu: (&str, &str),
+    fraiche: Duration,
+    coupure: Option<&str>,
+    maintenant: i64,
+) -> Result<Lu, Echec> {
     use crate::protection::abuse_ch::Echec as Liste;
     let ((octets, age), refus) = match coupure {
         None => {
-            let liste = crate::socle::cache::liste_gardee(demande(), LIEU, FRAICHE, |o| analyser(o).is_some(), &GARDE);
+            let liste = crate::socle::cache::liste_gardee(demande, lieu, fraiche, |o| analyser(o).is_some(), &GARDE);
             // `resultat` rend la copie d'avant sans son manque : le refus de la garde se garde ici, pour être dit.
             let refus = match liste.manque {
                 Some(Liste::Invraisemblable(i)) => Some(i),
@@ -115,7 +207,7 @@ fn catalogue_et_age(coupure: Option<&str>) -> Result<Lu, Echec> {
             (copie, refus)
         }
         // L'âge vient du sceau de la copie, pas de la date du fichier (`socle::cache::gardee`).
-        Some(pourquoi) => match crate::socle::cache::gardee(LIEU, crate::socle::cache::LISTE_MAX) {
+        Some(pourquoi) => match crate::socle::cache::gardee(lieu, crate::socle::cache::LISTE_MAX) {
             Ok(Some(copie)) => (copie, None),
             Ok(None) => return Err(Echec::echoue(LECTURE, pourquoi)),
             Err(refus) => {
@@ -139,8 +231,27 @@ fn catalogue_et_age(coupure: Option<&str>) -> Result<Lu, Echec> {
             },
         ));
     }
+    // L'âge de la liste chez la CISA ; une date au-delà de la marge d'horloge ne vaut rien (`None`, dit).
+    let age_source = date_de(&octets)
+        .filter(|d| *d <= crate::socle::cache::limite_du_futur(maintenant))
+        .map(|d| Duration::from_secs(u64::try_from(maintenant.saturating_sub(d)).unwrap_or(0)));
+    // Une liste que la CISA n'a pas republiée depuis plus d'un mois, même copiée hier : comme une copie d'un mois.
+    if age_source.is_some_and(|a| a > TROP_VIEILLE) {
+        return Err(Echec::echoue(
+            LECTURE,
+            tr!(
+                "catalogue pas mis à jour par la CISA depuis plus d'un mois (liste figée ou rejouée ?)",
+                "catalog not updated by CISA for more than a month (frozen or replayed list?)"
+            ),
+        ));
+    }
     analyser(&octets)
-        .map(|failles| Lu { failles, age, refus })
+        .map(|failles| Lu {
+            failles,
+            age,
+            age_source,
+            refus,
+        })
         .ok_or_else(|| {
             Echec::echoue(
                 LECTURE,
@@ -219,21 +330,42 @@ fn entrees(v: &serde_json::Value) -> Option<&Vec<serde_json::Value>> {
     v.get("vulnerabilities")?.as_array()
 }
 
-/// La CVE d'une entrée, seule condition pour qu'elle soit lue (`analyser`) et comptée (`mesurer`).
+/// La CVE d'une entrée, seule condition pour qu'elle soit lue (`analyser`) et comptée (`mesurer`) : de la forme
+/// `CVE-AAAA-NNNN`, quatre chiffres ou plus à la fin, en chiffres ASCII. Une entrée vide ou d'une autre forme ne
+/// compte jamais pour une faille.
 fn cve_de(e: &serde_json::Value) -> Option<String> {
-    Some(e["cveID"].as_str()?.trim().to_uppercase())
+    let cve = e["cveID"].as_str()?.trim().to_uppercase();
+    let (annee, numero) = cve.strip_prefix("CVE-")?.split_once('-')?;
+    let chiffres = |t: &str| t.bytes().all(|o| o.is_ascii_digit());
+    (annee.len() == 4 && numero.len() >= 4 && chiffres(annee) && chiffres(numero)).then_some(cve)
 }
 
-/// La mesure du catalogue pour sa garde (`GARDE`) : `dateReleased` (horodatage ISO 8601) en secondes, et le nombre
-/// d'entrées lues, qui doit égaler son `count`. `None` si l'un manque ou ne tient pas : un changement de format, ou
-/// une liste retouchée sans soin, n'est pas crue.
+/// `dateReleased` (horodatage ISO 8601) en secondes depuis 1970 : la date à laquelle la CISA a publié la liste.
+fn date_de(octets: &[u8]) -> Option<i64> {
+    let v: serde_json::Value = serde_json::from_slice(octets).ok()?;
+    Some(
+        chrono::DateTime::parse_from_rfc3339(v.get("dateReleased")?.as_str()?.trim())
+            .ok()?
+            .timestamp(),
+    )
+}
+
+/// La mesure du catalogue pour sa garde (`GARDE`) : `dateReleased` en secondes (`date_de`), et le nombre de CVE
+/// distinctes, qui doit égaler son `count`. `None` si l'un manque ou ne tient pas, ou si une seule entrée n'a pas de
+/// CVE de la bonne forme : un changement de format, ou une liste retouchée (entrées vidées, doublons qui regonflent
+/// une liste amputée), n'est pas crue.
 pub(crate) fn mesurer(octets: &[u8]) -> Option<Mesure> {
     let v: serde_json::Value = serde_json::from_slice(octets).ok()?;
-    let date = chrono::DateTime::parse_from_rfc3339(v.get("dateReleased")?.as_str()?.trim())
-        .ok()?
-        .timestamp();
-    let lues = u64::try_from(entrees(&v)?.iter().filter(|e| cve_de(e).is_some()).count()).ok()?;
-    (v.get("count")?.as_u64()? == lues).then_some(Mesure { date, entrees: lues })
+    let date = date_de(octets)?;
+    let cves = entrees(&v)?
+        .iter()
+        .map(cve_de)
+        .collect::<Option<std::collections::HashSet<String>>>()?;
+    let distinctes = u64::try_from(cves.len()).ok()?;
+    (v.get("count")?.as_u64()? == distinctes).then_some(Mesure {
+        date,
+        entrees: distinctes,
+    })
 }
 
 /// `{"vulnerabilities": [{"cveID": "CVE-…", "dateAdded": "2026-10-20", …}, …]}`. `None` pour tout autre texte :
@@ -303,14 +435,10 @@ pub fn ecran(jours: u32) {
         "  {GRAS}Exploited flaws added to CISA's catalog in the last {jours} days: {}{RESET}",
         liste.len()
     );
-    // Jamais un compte muet : la liste reçue refusée (rejouée, amputée ?) se dit avant la liste.
-    if let Some(refus) = lu.refus {
-        afficher_aligne(
-            "  ",
-            &format!("⚠ {}.", note_de_refus(refus, lu.age)),
-            2,
-            couleur(crate::risk::Niveau::Moyen),
-        );
+    // Jamais un compte muet : une copie pas rafraîchie, la liste reçue refusée (rejouée, amputée ?) ou une liste
+    // figée chez la CISA se disent avant la liste, comme dans le résultat (`reserves`).
+    for note in reserves(&lu) {
+        afficher_aligne("  ", &format!("⚠ {note}."), 2, couleur(crate::risk::Niveau::Moyen));
     }
     println!();
     for e in &liste {
@@ -418,13 +546,14 @@ mod tests {
         serde_json::to_vec(&v).unwrap()
     }
 
-    const DATE: &str = "2099-03-04T05:06:07.1234Z";
+    /// Une date passée : la garde refuse une liste datée dans le futur.
+    const DATE: &str = "2026-03-04T05:06:07.1234Z";
 
     /// La mesure : `dateReleased` en secondes et le nombre d'entrées lues, qui doit égaler `count` ; la garde refuse
     /// un `count` faux ou absent, une date absente ou illisible, et moins de 1 000 entrées.
     #[test]
     fn mesure_et_garde_du_catalogue() {
-        let juge = |o: &[u8]| crate::socle::cache::juger(&GARDE, None, o);
+        let juge = |o: &[u8]| crate::socle::cache::juger(&GARDE, None, o, crate::socle::cache::maintenant_signe());
         let m = juge(&catalogue_invente(1_000, Some(1_000), Some(DATE))).unwrap();
         assert_eq!(m.entrees, 1_000);
         assert_eq!(m.date, chrono::DateTime::parse_from_rfc3339(DATE).unwrap().timestamp());
@@ -503,7 +632,7 @@ mod tests {
         assert_eq!(recu(bonne.clone()).manque, None);
         for (corps, refus) in [
             (
-                catalogue_invente(1_500, Some(1_500), Some("2099-03-03T05:06:07.1234Z")),
+                catalogue_invente(1_500, Some(1_500), Some("2026-03-03T05:06:07.1234Z")),
                 Invraisemblance::Recul,
             ),
             (
@@ -556,5 +685,192 @@ mod tests {
         assert_eq!(ordre(&[]), ["CVE-2", "CVE-3"]);
         // Celle qui touche cet ordinateur passe en tête.
         assert_eq!(ordre(&["CVE-3"]), ["CVE-3", "CVE-2"]);
+    }
+
+    /// Relecture de FM-1 : seule une CVE de la forme `CVE-AAAA-NNNN+`, en chiffres ASCII, compte ; une seule entrée
+    /// d'une autre forme rend la mesure illisible ; les doublons ne comptent qu'une fois (une liste amputée regonflée
+    /// par des doublons jusqu'à son `count` n'est pas crue).
+    #[test]
+    fn forme_des_cve_et_doublons() {
+        let cve = |t: &str| cve_de(&serde_json::json!({ "cveID": t }));
+        assert_eq!(cve(" cve-2024-3400 ").as_deref(), Some("CVE-2024-3400"));
+        assert_eq!(cve("CVE-2024-123456").as_deref(), Some("CVE-2024-123456"));
+        for faux in [
+            "",
+            "CVE-",
+            "CVE-2024-123",
+            "CVE-24-1234",
+            "CVE-20245-1234",
+            "CVE-2024-12a4",
+            "CVE-2024-1234-5",
+            "CVE-２０２４-1234",
+            "CVE-2024-١٢٣٤",
+            "XCVE-2024-1234",
+            "CVE-2024 -1234",
+        ] {
+            assert_eq!(cve(faux), None, "{faux}");
+        }
+        assert_eq!(cve_de(&serde_json::json!({ "cveID": 20_241_234 })), None);
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&catalogue_invente(1_000, Some(1_000), Some(DATE))).unwrap();
+        assert_eq!(
+            mesurer(&serde_json::to_vec(&v).unwrap()).map(|m| m.entrees),
+            Some(1_000)
+        );
+        // Un doublon : 999 distinctes ; `count` 1 000 ne tient plus, 999 tient.
+        v["vulnerabilities"][1] = v["vulnerabilities"][0].clone();
+        assert_eq!(mesurer(&serde_json::to_vec(&v).unwrap()), None);
+        v["count"] = 999.into();
+        assert_eq!(mesurer(&serde_json::to_vec(&v).unwrap()).map(|m| m.entrees), Some(999));
+        // Une entrée d'une autre forme, même avec le bon `count` : illisible.
+        v["vulnerabilities"][1] = serde_json::json!({"cveID": "pas une CVE"});
+        assert_eq!(mesurer(&serde_json::to_vec(&v).unwrap()), None);
+    }
+
+    /// La note d'âge sort à `FRAICHE` exactement (l'écran et le résultat la partagent, `reserves`) ; la note de
+    /// source figée au-delà de `SOURCE_FIGEE` ; une date de source inconnue se dit.
+    #[test]
+    fn notes_d_age_et_de_source() {
+        let lu = |age, age_source| Lu {
+            failles: Vec::new(),
+            age,
+            age_source,
+            refus: None,
+        };
+        let une_seconde = Duration::from_secs(1);
+        let juste_avant = FRAICHE.checked_sub(une_seconde).unwrap();
+        assert!(note_d_age(juste_avant).is_none());
+        assert!(note_d_age(FRAICHE).is_some_and(|n| n.contains("24 h") && n.contains("pas rafraîchie")));
+        assert_eq!(reserves(&lu(juste_avant, Some(SOURCE_FIGEE))), Vec::<String>::new());
+        assert_eq!(reserves(&lu(FRAICHE, Some(SOURCE_FIGEE))).len(), 1);
+        let figee = reserves(&lu(Duration::ZERO, Some(SOURCE_FIGEE + une_seconde)));
+        assert_eq!(figee.len(), 1);
+        assert!(
+            figee[0].contains("depuis 14 jours") && figee[0].contains("figée"),
+            "{}",
+            figee[0]
+        );
+        let inconnue = reserves(&lu(Duration::ZERO, None));
+        assert!(inconnue.len() == 1 && inconnue[0].contains("illisible"), "{inconnue:?}");
+        crate::langue::en_anglais(|| {
+            for n in reserves(&lu(FRAICHE * 3, Some(SOURCE_FIGEE * 2))) {
+                assert!(n.is_ascii() && !n.contains("copie") && !n.contains("depuis"), "{n}");
+            }
+        });
+    }
+
+    /// Bloqué contre la copie gardée (recul, liste amputée) : la note dit depuis quand aucune liste n'est acceptée,
+    /// que la copie gardée est peut-être la fausse, et dans combien de jours une liste neuve sera reprise.
+    #[test]
+    fn note_du_blocage() {
+        let n = note_de_refus(Invraisemblance::Retrecie, Duration::from_hours(24 * 10));
+        assert!(
+            n.contains("aucune liste reçue n'est acceptée depuis 10 jours")
+                && n.contains("peut-être elle la fausse")
+                && n.contains("quand elle aura un mois (dans 20 j"),
+            "{n}"
+        );
+        let n = note_de_refus(Invraisemblance::Recul, TROP_VIEILLE * 2);
+        assert!(n.contains("dans 0 j"), "{n}");
+        // Un refus qui ne dépend pas de la copie gardée ne l'accuse pas.
+        let n = note_de_refus(Invraisemblance::SousPlancher, Duration::from_hours(3));
+        assert!(!n.contains("fausse") && n.contains("3 h"), "{n}");
+        crate::langue::en_anglais(|| {
+            let n = note_de_refus(Invraisemblance::Recul, Duration::from_hours(24 * 10));
+            assert!(
+                n.is_ascii() && n.contains("may itself be the fake one") && n.contains("in 20 days"),
+                "{n}"
+            );
+        });
+    }
+
+    /// Un serveur local qui répond 200 avec `corps` à une seule demande.
+    fn servir(corps: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let adresse = format!("http://{}/kev.json", ecoute.local_addr().unwrap());
+        let fil = std::thread::spawn(move || {
+            let (mut prise, _) = ecoute.accept().unwrap();
+            prise.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let _ = prise.read(&mut [0u8; 4096]);
+            let tete = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                corps.len()
+            );
+            let _ = prise.write_all(&[tete.as_bytes(), &corps].concat());
+        });
+        (adresse, fil)
+    }
+
+    /// Relecture de FM-1, le câblage entier (`catalogue_par`, serveur local, dossier jetable) : la garde, la date de
+    /// la source, jusqu'au résultat PRO-KEV-001 et à `--json`. Une liste rejouée : refusée, la copie d'avant sert, le
+    /// refus dit. Une liste que la CISA n'a pas republiée depuis 20 jours : acceptée mais dite figée. Depuis 40
+    /// jours : pas lue, comme une copie de plus d'un mois.
+    #[test]
+    fn cablage_de_la_garde_jusqu_au_json() {
+        let ici = crate::socle::cache::maintenant_signe();
+        let date = |jours: i64| {
+            chrono::DateTime::from_timestamp(ici - jours * 86_400, 0)
+                .unwrap()
+                .to_rfc3339()
+        };
+        let lu_par = |lieu: (&'static str, &'static str), corps: Vec<u8>| {
+            let (adresse, fil) = servir(corps);
+            let lu = catalogue_par(
+                crate::http::Demande::get(&adresse, Duration::from_secs(5)),
+                lieu,
+                Duration::ZERO,
+                None,
+                ici,
+            );
+            fil.join().unwrap();
+            lu
+        };
+        // Les failles inventées sont ajoutées en 2099 : jugé le 31 décembre 2099 sur 7 jours, rien d'ajouté.
+        let juge = |lu| {
+            resultat::resultat(
+                lu,
+                7,
+                NaiveDate::from_ymd_opt(2099, 12, 31).unwrap(),
+                || Ok(std::collections::HashSet::new()),
+                (chrono::Utc::now(), std::time::Instant::now()),
+            )
+        };
+        let propre = |lieu: (&str, &str)| {
+            let _ = std::fs::remove_dir_all(crate::socle::dossier_local().join(lieu.0));
+        };
+        let lieu = ("essai-kev-cablage", "kev.json");
+        propre(lieu);
+        let lu = lu_par(lieu, catalogue_invente(1_500, Some(1_500), Some(&date(1)))).unwrap();
+        assert!(lu.refus.is_none() && lu.age_source.is_some_and(|a| a >= Duration::from_hours(24)));
+        assert_eq!(juge(Ok(lu)).verdict(), "sain");
+        let lu = lu_par(lieu, catalogue_invente(1_500, Some(1_500), Some(&date(2)))).unwrap();
+        assert_eq!(lu.refus, Some(Invraisemblance::Recul));
+        let r = juge(Ok(lu));
+        assert_eq!(r.verdict(), "non-verifie");
+        let json = crate::modele::resultat::json(&r);
+        assert!(
+            json.contains("refusé") && json.contains("aucune liste reçue n'est acceptée"),
+            "{json}"
+        );
+        propre(lieu);
+        let lieu = ("essai-kev-cablage-figee", "kev.json");
+        propre(lieu);
+        let lu = lu_par(lieu, catalogue_invente(1_500, Some(1_500), Some(&date(20)))).unwrap();
+        assert!(lu.refus.is_none());
+        let r = juge(Ok(lu));
+        assert_eq!(r.verdict(), "non-verifie");
+        let json = crate::modele::resultat::json(&r);
+        assert!(json.contains("pas mis à jour par la CISA depuis 20 jours"), "{json}");
+        propre(lieu);
+        let lieu = ("essai-kev-cablage-mois", "kev.json");
+        propre(lieu);
+        let Err(echec) = lu_par(lieu, catalogue_invente(1_500, Some(1_500), Some(&date(40)))) else {
+            panic!("une liste publiée il y a 40 jours est lue");
+        };
+        let r = juge(Err(echec));
+        assert_eq!(r.verdict(), "non-verifie");
+        assert!(crate::modele::resultat::json(&r).contains("plus d'un mois"));
+        propre(lieu);
     }
 }
