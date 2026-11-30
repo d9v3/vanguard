@@ -9,7 +9,7 @@ other in their day's paragraph. Only the latest version has its download page an
 Each version's commit carries its number at the end of its title: `git log --oneline -F --grep '(v0.62.0)'`, for
 example, finds it, to rebuild it if needed.
 
-## 0.105 (in preparation)
+## November 30, 2026: versions 0.104.0 and 0.105.0
 
 - **Linux: the check reports a lowering root still holds without the account.** When root still holds "Always
   quiet" or a real-time pause that the account no longer holds (a raise it did not get), the check says so as
@@ -30,8 +30,6 @@ example, finds it, to rebuild it if needed.
   the newest one. A folder that cannot be created is reported as "cannot write". A network outage is handled as
   before. A copy from an earlier version serves as the starting point. The nightly watch measures the catalog the
   same way: a refusal by the guard makes it not green and raises the alert, like a changed format.
-
-## November 30, 2026: version 0.104.0
 
 - **Linux: "Always quiet", the real-time pause and the quiet-mode budget held by root.** With the guard installed,
   these three settings are no longer just files of the account, which a program of the account could write or erase:

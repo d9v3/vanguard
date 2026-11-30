@@ -9,7 +9,7 @@ jour est permise ; elles se suivent dans le paragraphe de leur journée. Seule l
 téléchargement et garde son étiquette dans le dépôt. Le commit de chaque version porte son numéro à la fin de son
 titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pour la recompiler au besoin.
 
-## 0.105 (en préparation)
+## 30 novembre 2026 : versions 0.104.0 et 0.105.0
 
 - **Linux : le bilan dit la baisse que root tient encore sans le compte.** Quand root tient encore « Toujours
   discret » ou une coupure du temps réel que le compte ne tient plus (une remontée qu'il n'a pas reçue), le bilan le
@@ -29,8 +29,6 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   ancienne sur la plus récente. Un dossier impossible à créer se dit « écriture impossible ». Une panne réseau reste
   traitée comme avant. Une copie d'une version d'avant sert de point de départ. La veille de nuit mesure le catalogue
   de la même façon : un refus de la garde la rend non verte et l'alerte part, comme un format changé.
-
-## 30 novembre 2026 : version 0.104.0
 
 - **Linux : « Toujours discret », la coupure du temps réel et le budget du mode discret tenus par root.** Avec le
   garde posé, ces trois réglages ne sont plus seulement des fichiers du compte, qu'un programme du compte pouvait
