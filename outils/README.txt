@@ -240,7 +240,9 @@ highlighted one, Esc clears it. In the main menu, it also finds each tool of the
          the machine audit and the network scan alerts), the maintenance and the guard's lists wait for the load
          to end, 6 hours at most per 24 hours, then run at low priority; the light checks, real-time file
          protection, the guard service and the firewall never wait. "Always quiet" is a lowering, accepted only at
-         a real console and written to the log (vanguard settings performance automatic|normal|always-quiet).
+         a real console and written to the log; on Linux with the guard installed, the administrator password
+         (polkit) confirms it too, and root holds it for 7 days at most (vanguard settings performance
+         automatic|normal|always-quiet).
          Vanguard Agent (no AI): four missions that tune Vanguard itself, in the safe direction only, a switch
          each, everything can be undone; no check is removed (vanguard agent). Sharing with the author: a local
          record, readable as is, erased by "No"; nothing leaves in this version.

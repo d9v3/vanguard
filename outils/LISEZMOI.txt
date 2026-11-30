@@ -250,8 +250,9 @@ Au menu principal, elle trouve aussi chaque outil des sous-menus (« 6.1.3 » : 
          l'audit de la machine et les alertes du scan du réseau), l'entretien et les listes du garde attendent la fin
          de la charge, 6 heures au plus par 24 heures, puis tournent en priorité basse ; les contrôles légers, la
          protection en temps réel des fichiers, le service du garde et le pare-feu n'attendent jamais. « Toujours
-         discret » est une baisse, acceptée seulement à une vraie console et notée au journal
-         (vanguard parametres performance automatique|normal|toujours-discret).
+         discret » est une baisse, acceptée seulement à une vraie console et notée au journal ; sous Linux avec
+         le garde posé, le mot de passe d'administrateur (polkit) la confirme aussi, et root la tient 7 jours au
+         plus (vanguard parametres performance automatique|normal|toujours-discret).
          Agent Vanguard (sans IA) : quatre missions qui règlent Vanguard lui-même, dans le sens sûr seulement, un
          interrupteur chacune, tout s'annule ; aucune vérification n'est retirée (vanguard agent). Partage avec
          l'auteur : un relevé local, lisible tel quel, effacé par « Non » ; rien ne part dans cette version.
