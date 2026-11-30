@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Vanguard 0.104</title>
+<title>Vanguard 0.105</title>
 <meta name="description" content="Vanguard : cyberdéfense portable des postes et des réseaux, depuis une clé USB. Un exécutable Rust par système (Linux, Windows), versions signées en Ed25519, une liste fermée d'hôtes joints en HTTPS ; bilan noté de A à F, audit du réseau, détection et blocage ; aucune protection baissée sans votre choix. Logiciel libre, GPL-3.0-or-later.">
 <meta name="theme-color" content="#f2f5f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Vanguard 0.104">
+<meta property="og:title" content="Vanguard 0.105">
 <meta property="og:description" content="Cyberdéfense portable des postes et des réseaux, depuis une clé USB : bilan noté de A à F, audit du réseau, détection et blocage ; aucune protection baissée sans votre choix. Logiciel libre, Rust.">
 <meta property="og:url" content="https://d9v3.github.io/vanguard-beta/">
 <meta name="claude:viewport-fit-sides" content="cover">
@@ -327,7 +327,7 @@ details > summary::after { display: none; }
 </header>
 <div class="console" role="note" aria-label="État de la version">
 <div class="cadre">
-<p class="console-etat"><span>Version <b>0.104.0</b></span><span>publiée le <b>30 novembre 2026</b></span><span><b>5 666</b> tests sous Linux · <b>4 254</b> sous Windows</span><span><b>28</b> hôtes joints, liste fermée</span></p>
+<p class="console-etat"><span>Version <b>0.105.0</b></span><span>publiée le <b>30 novembre 2026</b></span><span><b>5 691</b> tests sous Linux · <b>4 279</b> sous Windows</span><span><b>28</b> hôtes joints, liste fermée</span></p>
 <form class="invite recherche" id="recherche" role="search" hidden>
 <label for="cherche"><b>vanguard ›</b><span class="cache-lecteur"> Chercher dans la page / Search this page</span></label>
 <input id="cherche" type="search" placeholder="chercher : rançongiciel, Wi-Fi, clé…  ( / )" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-describedby="cherche-etat">
@@ -667,9 +667,9 @@ details > summary::after { display: none; }
 </details>
 <h3 class="sous-titre">Testé à chaque version</h3>
 <div class="chiffres">
-<div class="carte stat"><span class="valeur">≈ 500 000</span><span class="detail">lignes de code Rust</span></div>
-<div class="carte stat"><span class="valeur">5 666</span><span class="detail">tests sous Linux</span></div>
-<div class="carte stat"><span class="valeur">4 254</span><span class="detail">tests sous Windows (Wine)</span></div>
+<div class="carte stat"><span class="valeur">≈ 501 400</span><span class="detail">lignes de code Rust</span></div>
+<div class="carte stat"><span class="valeur">5 691</span><span class="detail">tests sous Linux</span></div>
+<div class="carte stat"><span class="valeur">4 279</span><span class="detail">tests sous Windows (Wine)</span></div>
 <div class="carte stat"><span class="valeur">254</span><span class="detail">vérifications sur un vrai Windows</span></div>
 </div>
 <p class="note">Chaque version passe par <code>outils/verifier.sh</code> (formatage, clippy, tests Linux et sous Wine, fuzzing, preuves, liens), et par un vrai Windows qui se teste tout seul. Cette page est refaite par le script de publication à chaque version.</p>
@@ -847,7 +847,7 @@ details > summary::after { display: none; }
 <p>Pour qui veut connaître le fonctionnement interne : les règles du bilan, les interfaces du système lues directement en Rust, les sources de menaces, et chaque commande.</p>
 </div>
 <dl class="specs">
-<div><dt>Langage</dt><dd>Rust, édition 2024 · ≈ 500 000 lignes ; aucun programme externe pour lire le système ; calculs vérifiés contre les dépassements dans la version publiée</dd></div>
+<div><dt>Langage</dt><dd>Rust, édition 2024 · ≈ 501 400 lignes ; aucun programme externe pour lire le système ; calculs vérifiés contre les dépassements dans la version publiée</dd></div>
 <div><dt>Programme</dt><dd>Un seul exécutable, rien à installer : Linux x86_64 (statique, musl), Windows x86_64 ; la fenêtre, facultative, à poser à côté (glibc sous Linux)</dd></div>
 <div><dt>Règles du bilan</dt><dd>144 règles à identifiant stable (<code>LNX-SSH-006</code>) : 100 sous Linux, 83 sous Windows, communes comprises ; 34 fiches d'audit du réseau</dd></div>
 <div><dt>Interface</dt><dd>Fenêtre egui sur un bureau graphique (lancée seulement si son empreinte est celle gravée dans le programme), sinon menu au clavier, ou 85 commandes en ligne ; sorties <code>--json</code>, rapport HTML ou Markdown</dd></div>
@@ -1075,11 +1075,13 @@ vanguard yara --complet</pre>
 </section>
 <section id="nouveautes">
 <div class="tete-section">
-<p class="surtitre">Nouveautés de la version 0.104</p>
+<p class="surtitre">Nouveautés de la version 0.105</p>
 <h2>Ce qui vient d'arriver</h2>
-<p>4 changements dans la version 0.104.0, tirés de son <a href="https://github.com/d9v3/vanguard-beta/blob/master/CHANGELOG.md">historique des versions</a>, où chacun se lit en entier.</p>
+<p>6 changements dans la version 0.105.0, tirés de son <a href="https://github.com/d9v3/vanguard-beta/blob/master/CHANGELOG.md">historique des versions</a>, où chacun se lit en entier.</p>
     </div>
     <ul class="nouveautes">
+      <li><b>Linux : le bilan dit la baisse que root tient encore sans le compte</b></li>
+      <li><b>Dernières failles exploitées : un catalogue rejoué, amputé ou figé est refusé</b></li>
       <li><b>Linux : « Toujours discret », la coupure du temps réel et le budget du mode discret tenus par root</b></li>
       <li><b>Interne : ressources de Windows rendues par leur propriétaire</b></li>
       <li><b>Interne : aucune panique ne traverse une frontière C, et la veille suit le guide SCRC</b></li>
@@ -1252,7 +1254,7 @@ vanguard yara --complet</pre>
 </section>
 </main>
 <footer>
-<div class="cadre"><span>Vanguard 0.104.0 · 30 novembre 2026</span><span><a href="https://github.com/d9v3/vanguard-beta">Logiciel libre · GPL-3.0-or-later</a></span></div>
+<div class="cadre"><span>Vanguard 0.105.0 · 30 novembre 2026</span><span><a href="https://github.com/d9v3/vanguard-beta">Logiciel libre · GPL-3.0-or-later</a></span></div>
 </footer>
 <script>
 // Le bouton n'apparaît qu'avec le script : sans lui, la page suit l'appareil, comme avant.
