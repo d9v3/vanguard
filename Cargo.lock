@@ -3996,7 +3996,7 @@ dependencies = [
 
 [[package]]
 name = "vanguard"
-version = "0.103.1"
+version = "0.104.0"
 dependencies = [
  "argon2",
  "blake3",

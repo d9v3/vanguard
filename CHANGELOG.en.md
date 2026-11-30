@@ -9,7 +9,7 @@ other in their day's paragraph. Only the latest version has its download page an
 Each version's commit carries its number at the end of its title: `git log --oneline -F --grep '(v0.62.0)'`, for
 example, finds it, to rebuild it if needed.
 
-## 0.104 (in preparation)
+## November 30, 2026: version 0.104.0
 
 - **Linux: "Always quiet", the real-time pause and the quiet-mode budget held by root.** With the guard installed,
   these three settings are no longer just files of the account, which a program of the account could write or erase:

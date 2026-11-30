@@ -9,7 +9,7 @@ jour est permise ; elles se suivent dans le paragraphe de leur journée. Seule l
 téléchargement et garde son étiquette dans le dépôt. Le commit de chaque version porte son numéro à la fin de son
 titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pour la recompiler au besoin.
 
-## 0.104 (en préparation)
+## 30 novembre 2026 : version 0.104.0
 
 - **Linux : « Toujours discret », la coupure du temps réel et le budget du mode discret tenus par root.** Avec le
   garde posé, ces trois réglages ne sont plus seulement des fichiers du compte, qu'un programme du compte pouvait
