@@ -55,7 +55,9 @@ pub(crate) fn exploitees() -> Result<std::collections::HashMap<String, Option<Na
     Ok(catalogue()?.into_iter().map(|e| (e.cve, e.ajoutee)).collect())
 }
 
-/// Le catalogue entier ; `Err` : pourquoi il ne sert pas.
+/// Le catalogue entier ; `Err` : pourquoi il ne sert pas. Linux seulement (`exploitees`) : l'écran passe par
+/// `catalogue_et_age`, pour dire un refus de la garde.
+#[cfg(target_os = "linux")]
 pub(crate) fn catalogue() -> Result<Vec<Exploitee>, String> {
     catalogue_selon(None)
 }
