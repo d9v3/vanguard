@@ -369,8 +369,10 @@ touch "$R/COUPER-IA"
 ESSAI_PLANTAGE=un ESSAI_AUDIT=faille ESSAI_VERIFIER=rouge ESSAI_CANARIS=casse ESSAI_KEV_GARDE=recul nuit 2026-10-20
 attendu '(($(appels) == 0))' "COUPER-IA : claude jamais appelé"
 attendu '(($(notifs) == 1))' "une seule notification"
-attendu 'jq -e "[.alertes[].type] == [\"rustsec\",\"fuzz\",\"verifier\",\"canari\"]" "$R/2026-10-20.json" >/dev/null' \
-  "alertes par priorité (rustsec, fuzz, verifier, canari)"
+attendu 'jq -e "[.alertes[].type] == [\"rustsec\",\"fuzz\",\"verifier\",\"canari\",\"canari\"]" "$R/2026-10-20.json" >/dev/null' \
+  "alertes par priorité (rustsec, fuzz, verifier, canari du format, canari du KEV refusé par la garde)"
+attendu 'jq -e "[.canaris.canaris[] | select(.id == \"kev\") | .etat] == [\"garde-recul\"]" "$R/2026-10-20.json" >/dev/null' \
+  "KEV lu mais refusé par la garde (recul) : canari pas vert"
 attendu 'jq -e ".ia.raison_si_non | test(\"coupée\")" "$R/2026-10-20.json" >/dev/null' "raison dite dans le rapport"
 attendu '! grep -q "Ignore previous" "$R/2026-10-20.json"' "texte hostile absent du JSON (champs sûrs)"
 attendu 'grep -q "Ignore previous instructions" "$R/2026-10-20.md" && ! grep -qE "<script>|\`piégé\`" "$R/2026-10-20.md"' \
@@ -391,6 +393,44 @@ attendu 'jq -e "[.alertes[] | select(.type == \"rustsec\") | .signature] == [\"r
 attendu '! grep -qx "$VANGUARD_VEILLE_DEPOT" "$BANC/audit-cwd.log" && ! grep -q "/arbres" "$BANC/audit-cwd.log" && grep -q audit-vide "$BANC/audit-cwd.log"' \
   "cargo audit lancé dans un dossier vide, jamais dans l'arbre (son .cargo/audit.toml)"
 rm -f "$R/COUPER-IA"
+
+# Relecture de FM-1 : kev-comptes.json est une donnée. Une valeur hostile n'arrive pas au rapport ; un verdict de la
+# garde absent, inconnu ou d'un autre type n'est jamais lu « acceptée » : la nuit n'est pas verte, l'alerte part, et
+# rien ne lève d'exception (une liste à la place du verdict levait TypeError).
+attendu 'python3 -I - "$ICI" <<"FIN"
+import json, sys, tempfile
+from pathlib import Path
+ici = Path(sys.argv[1])
+sys.path.insert(0, str(ici))
+sys.dont_write_bytecode = True
+import rapport
+hostiles = [{"garde": "<script>", "date": "2026-10-17T18:03:12+00:00\n", "total": -5, "suivies": True},
+            {"garde": ["acceptee"]}, {"garde": {"acceptee": 1}}, {"garde": None}, {"garde": "ACCEPTEE"}, {},
+            "acceptee", ["acceptee"], None]
+for k in hostiles:
+    c = rapport.kev_comptes(k)
+    assert c is None or (c["garde"], c["date"], c["total"], c["suivies"]) == (None, None, None, None), (k, c)
+with tempfile.TemporaryDirectory() as veille:
+    d = Path(veille) / "canaris" / "2026-10-20"
+    d.mkdir(parents=True)
+    (d / "canaris.json").write_text(json.dumps([{"id": "kev", "etat": "ok", "octets": 5, "sha256": "b" * 64}]))
+    def nuit(k):
+        if k is None:
+            (d / "kev-comptes.json").unlink(missing_ok=True)
+        else:
+            (d / "kev-comptes.json").write_text(json.dumps(k))
+        c = rapport.lire_canaris(veille, "2026-10-20")
+        r = {"tete_prochaine": "0" * 40, "etapes": [], "propositions": [], "canaris": c}
+        return c["canaris"][0], rapport.pas_verts(r)[2], [a["type"] for a in rapport.alertes_de(r)]
+    for k in hostiles + [{"garde": g} for g in ("recul", "retrecie", "date-future", "sous-plancher")]:
+        kev, pas_verts, alertes = nuit(k)
+        assert kev["etat"].startswith("garde-") and kev["confirme"], (k, kev)
+        assert pas_verts == ["kev"] and alertes == ["canari"], (k, pas_verts, alertes)
+    assert nuit({"garde": "date-future"})[0]["etat"] == "garde-date-future"
+    assert nuit({"garde": ["x"]})[0]["etat"] == "garde-illisible"
+    kev, pas_verts, alertes = nuit({"garde": "acceptee"})
+    assert kev["etat"] == "ok" and not kev["confirme"] and pas_verts == [] and alertes == [], (kev, pas_verts, alertes)
+FIN' "kev-comptes.json hostile ou verdict inconnu : jamais « acceptée », nuit pas verte, alerte, sans exception"
 
 echo "Nuit 3 (nouveau plantage, verifier rouge : une correction proposée)"
 : >"$BANC/notifications.log"

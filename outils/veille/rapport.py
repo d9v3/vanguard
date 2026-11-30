@@ -412,15 +412,24 @@ def lire_canaris(veille, jour):
     echap_avant = lire_json(avant_d / "echap.json") if avant_d else None
     kev = [{"cve": sur("cve", k.get("cve")), "couvert_par": sur("produit", k.get("couvert_par")),
             "rancongiciel": bool(k.get("rancongiciel"))} for k in lire_json(d / "kev-nouvelles.json", [])]
+    comptes = kev_comptes(lire_json(d / "kev-comptes.json"))
+    garde = (comptes or {}).get("garde")
+    for c in canaris:
+        # Lu par le canari, le catalogue n'est sain que si la garde du programme l'accepte face à la copie d'hier :
+        # un refus (recul, liste amputée, date future) serait un refus chez tout le monde. Un verdict absent ou
+        # inconnu n'est jamais lu « acceptée » : la nuit n'est pas verte et l'alerte part, comme un format changé.
+        if c["id"] == "kev" and c["etat"] == "ok" and garde != "acceptee":
+            c["etat"] = f"garde-{garde or 'illisible'}"
+            c["confirme"] = True
     return {
         "canaris": canaris,
         "echap": {"avant": echap_avant, "apres": echap},
         "kev_nouvelles": kev,
-        "kev_comptes": kev_comptes(lire_json(d / "kev-comptes.json")),
+        "kev_comptes": comptes,
     }
 
 
-GARDE_KEV = {"acceptee", "mesure-illisible", "sous-plancher", "recul", "retrecie"}
+GARDE_KEV = {"acceptee", "mesure-illisible", "sous-plancher", "date-future", "recul", "retrecie"}
 
 
 def kev_comptes(k):
@@ -439,7 +448,9 @@ def kev_comptes(k):
         "date": date if isinstance(date, str) and re.fullmatch(forme, date) else None,
         "count_egal": k.get("count_egal") if isinstance(k.get("count_egal"), bool) else None,
         "plancher_tenu": k.get("plancher_tenu") if isinstance(k.get("plancher_tenu"), bool) else None,
-        "garde": k.get("garde") if k.get("garde") in GARDE_KEV else None,
+        # Une chaîne de la liste fermée seulement : une liste ou un objet à sa place (non hachables) ne fait pas
+        # tomber le rapport, et vaut « verdict illisible », jamais « acceptée ».
+        "garde": k.get("garde") if isinstance(k.get("garde"), str) and k.get("garde") in GARDE_KEV else None,
     }
 
 
@@ -1089,8 +1100,9 @@ def markdown(chemin_json, kev_humain=None):
                       + (" (première copie : point de départ)" if k.get("premiere") else "")
                       + (f", publié le {k['date'][:10]}" if k.get("date") else ""))
             # La garde du programme (date, `count`, plancher) : un refus ici serait un refus chez tout le monde.
-            if k.get("garde") and k["garde"] != "acceptee":
-                md.append(f"- KEV refusé par la garde du programme : {k['garde']} (count égal : "
+            if k.get("garde") != "acceptee":
+                verdict = k.get("garde") or "verdict illisible"
+                md.append(f"- KEV refusé par la garde du programme : {verdict} (count égal : "
                           f"{'oui' if k.get('count_egal') else 'non'} ; plancher tenu : "
                           f"{'oui' if k.get('plancher_tenu') else 'non'})")
         humain = {}
