@@ -15,7 +15,7 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   discret » ou une coupure du temps réel que le compte ne tient plus (une remontée qu'il n'a pas reçue), le bilan le
   dit en information, jamais « ok » : depuis quand, son échéance chez root, qu'elle resservirait sans mot de passe si
   le réglage du compte était réécrit, et le geste qui la fait remonter. Rien n'est dit juste après l'accord, le temps
-  que le compte s'écrive.
+  que le compte s'écrive. Le réglage du temps réel s'y lit désormais sans rien écrire, comme celui du mode discret.
 
 ## 30 novembre 2026 : version 0.104.0
 

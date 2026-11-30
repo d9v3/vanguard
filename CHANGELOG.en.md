@@ -15,7 +15,8 @@ example, finds it, to rebuild it if needed.
   quiet" or a real-time pause that the account no longer holds (a raise it did not get), the check says so as
   information, never "ok": since when, its expiry at root, that it would apply again without a password if the
   account's setting were rewritten, and the step that has root raise it. Nothing is said right after the approval,
-  while the account is being written.
+  while the account is being written. The real-time setting is now read there without writing anything, like the
+  quiet-mode one.
 
 ## November 30, 2026: version 0.104.0
 

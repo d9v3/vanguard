@@ -205,11 +205,14 @@ fn lire_de(chemin: &Path, maintenant: i64) -> Etat {
 /// lecture des assistants d'IA (`porte_mcp`).
 pub(crate) fn etat_sans_ecrire() -> Etat {
     let m = maintenant();
-    crate::etat_root::coupure_effective(
-        lire_de_par(&fichier(), m, crate::sceau::lire_sans_ecrire),
-        &crate::etat_root::tenue(),
-        m,
-    )
+    crate::etat_root::coupure_effective(lire_sans_ecrire_de(&fichier(), m), &crate::etat_root::tenue(), m)
+}
+
+/// L'état écrit par le compte, lu sans rien écrire ni créer (`sceau::lire_sans_ecrire` : le même jugement, sans
+/// l'entretien des sceaux) : la porte de lecture des assistants d'IA, et le bilan, qui lit comme celui du mode discret
+/// (`sceau::juge_sans_ecrire_dans`). Le pourquoi : un bilan ne change rien à ce qu'il regarde.
+fn lire_sans_ecrire_de(chemin: &Path, maintenant: i64) -> Etat {
+    lire_de_par(chemin, maintenant, crate::sceau::lire_sans_ecrire)
 }
 
 fn lire_de_par(chemin: &Path, maintenant: i64, lire_scelle: fn(&Path, &str) -> crate::sceau::Lecture) -> Etat {
@@ -534,7 +537,7 @@ pub(crate) fn dire_si_coupee(ou: Ou) -> bool {
 /// la rend possible (le nombre de vérifications) ; coupée, une information, jamais une alerte.
 pub(crate) fn constat() -> Constat {
     let m = maintenant();
-    constat_pour(etat_du_compte_a(m), &crate::etat_root::tenue(), m)
+    constat_pour(lire_sans_ecrire_de(&fichier(), m), &crate::etat_root::tenue(), m)
 }
 
 /// Le constat d'après l'état écrit par le compte et ce que root tient (`etat` les combine de même).
@@ -764,6 +767,34 @@ mod tests {
             crate::sceau::Lecture::Adopte(_)
         ));
         assert!(lire_de(&f, MIDI).coupure().is_none(), "{:?}", lire_de(&f, MIDI));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Le bilan lit le réglage sans rien écrire ni créer (comme le mode discret) : un dossier vide le reste, et une
+    /// coupure posée par Vanguard s'y lit comme à la passe.
+    #[test]
+    fn le_bilan_lit_sans_rien_ecrire() {
+        let f = jetable("bilan");
+        let d = f.parent().unwrap().to_path_buf();
+        let contenu = || {
+            let mut v: Vec<_> = std::fs::read_dir(&d)
+                .unwrap()
+                .map(|e| {
+                    let p = e.unwrap().path();
+                    (p.clone(), std::fs::read(&p).unwrap_or_default())
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(lire_sans_ecrire_de(&f, MIDI), Etat::EnMarche);
+        assert_eq!(contenu(), Vec::new(), "le bilan a écrit dans un dossier vide");
+        let c = couper_dans(&f, Duree::UneHeure, MIDI).unwrap();
+        let avant = contenu();
+        assert_eq!(lire_sans_ecrire_de(&f, MIDI + 60), Etat::Coupee(c));
+        assert_eq!(contenu(), avant);
+        // Le même jugement que la lecture de la passe (qui, elle, peut entretenir les sceaux).
+        assert_eq!(lire_sans_ecrire_de(&f, MIDI + 60), lire_de(&f, MIDI + 60));
         let _ = std::fs::remove_dir_all(&d);
     }
 
