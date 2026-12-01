@@ -17,7 +17,7 @@ use crate::donnees::appareils::{self as scan, Empoisonnement, Upnp};
 use crate::donnees::changements::{self, Etat};
 use crate::donnees::evenements;
 use crate::donnees::libre;
-use crate::donnees::protection::{self, Allure};
+use crate::donnees::protection::{self, Allure, Severite};
 
 /// Événements du journal montrés au plus (les plus récents).
 const EVENEMENTS_MAX: usize = 200;
@@ -303,21 +303,18 @@ fn accueil(appli: &mut Appli, ui: &mut Ui) {
             .to_string(),
             p.gris,
         ),
-        Some(v) => (
-            crate::trn!(v.compte(Allure::Allume), "allumé", "allumés", "on", "on"),
-            format!(
-                "{}, {}",
-                crate::trn!(v.compte(Allure::Eteint), "éteint", "éteints", "off", "off"),
-                crate::trn!(
-                    v.compte(Allure::Nuance),
-                    "autre état",
-                    "autres états",
-                    "other state",
-                    "other states"
-                )
-            ),
-            if v.compte(Allure::Eteint) > 0 { p.moyen } else { p.encre },
-        ),
+        Some(v) => {
+            // La pire nouvelle en valeur forte (`Vue::tuile`). Le point a la couleur du même état sur l'écran
+            // Protection : la couleur d'alerte pour une protection éteinte ou illisible, le gris pour un état sans
+            // jugement ; la valeur, toujours un mot, le dit sans la couleur.
+            let t = v.tuile();
+            let c = match t.severite {
+                Severite::Sain => p.encre,
+                Severite::Alerte => p.moyen,
+                Severite::Nuance | Severite::Inconnu => p.gris,
+            };
+            (t.valeur, t.phrase, c)
+        }
     };
     let (jour_v, jour_p, jour_c) = match appli.journal() {
         None => (
