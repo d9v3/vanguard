@@ -8,6 +8,10 @@
 //! Au bilan : un seul constat pour tous les logiciels dépassés (la note additionne les pénalités, un par logiciel la
 //! ferait chuter), un constat critique à part pour Firefox ou Edge antérieur au correctif d'une faille exploitée, et un
 //! seul « impossible » qui donne tout ce qui n'a pas pu être vérifié, jamais compté comme sain.
+//!
+//! L'EPSS de FIRST (`classement_epss`) classe les failles exploitées déjà jugées de Firefox et d'Edge (la plus
+//! probable nommée d'abord) ; il ne juge aucun logiciel par son nom et ne baisse rien : elles restent critiques.
+//! Sans classement, la réserve est dite.
 
 // Sous Linux seulement : les parties Windows ne sont pas encore relues ; le lint y viendra avec elles.
 #![cfg_attr(target_os = "linux", warn(clippy::arithmetic_side_effects, clippy::as_conversions))]
@@ -20,6 +24,7 @@ use super::produits::Produit;
 use super::verdicts::{self, Faits, Verdict};
 use super::version::Version;
 use crate::machine::{Constat, alerte, impossible, impossible_par, ok};
+use crate::protection::classement_epss::{self, Classement};
 use crate::protection::kev::Exploitee;
 use crate::risk::Niveau;
 use crate::ui::*;
@@ -38,6 +43,8 @@ pub(crate) struct Juge {
     pub failles: Vec<(String, Version)>,
     /// Firefox et Edge : pourquoi des failles exploitées n'ont pas été jugées une à une.
     pub failles_non_jugees: Option<String>,
+    /// L'EPSS de la première faille de `failles` (la plus probable, `classer`), s'il est connu.
+    pub epss: Option<f64>,
 }
 
 impl Juge {
@@ -67,6 +74,8 @@ pub(crate) struct Bilan {
     pub age: Option<Duration>,
     /// Pourquoi des copies n'ont pas été rafraîchies (la copie d'avant a servi).
     pub manques: Vec<String>,
+    /// Les réserves du classement EPSS des failles (`classer`) : absent, refusé, vieux ; vide sinon.
+    pub epss: Vec<String>,
 }
 
 fn navigateur(produit: Produit) -> bool {
@@ -178,9 +187,37 @@ pub(crate) fn juger_tout(
                 vieux,
                 failles,
                 failles_non_jugees,
+                epss: None,
             }
         })
         .collect()
+}
+
+/// Les CVE des failles exploitées jugées : les seules que l'EPSS classe ici (aucun nom de logiciel traduit en CVE).
+pub(crate) fn cves_jugees(juges: &[Juge]) -> std::collections::HashSet<String> {
+    juges
+        .iter()
+        .flat_map(|j| j.failles.iter().map(|(c, _)| c.clone()))
+        .collect()
+}
+
+/// Les failles exploitées de chaque logiciel rangées par l'EPSS, la plus probable d'abord (une faille sans score après
+/// les autres, sans en rien conclure) ; elles restent toutes critiques. Rend les réserves du classement : sa raison
+/// s'il manque, alors que des failles sont à classer.
+pub(crate) fn classer(juges: &mut [Juge], epss: &Result<Classement, String>) -> Vec<String> {
+    if juges.iter().all(|j| j.failles.is_empty()) {
+        return Vec::new();
+    }
+    let classement = match epss {
+        Ok(c) => c,
+        Err(raison) => return vec![classement_epss::non_disponible(raison)],
+    };
+    for j in juges.iter_mut() {
+        j.failles
+            .sort_by(|a, b| classement_epss::comparer(true, classement.score(&a.0), true, classement.score(&b.0)));
+        j.epss = j.failles.first().and_then(|(c, _)| classement.score(c));
+    }
+    classement.reserves.clone()
 }
 
 // ───────────────────────────── Textes ─────────────────────────────
@@ -215,9 +252,16 @@ fn ligne(j: &Juge) -> String {
             Produit::Edge => "Edge",
             _ => "Firefox",
         };
+        let epss = j.epss.map_or_else(String::new, |p| {
+            trf!(
+                ", EPSS {} : probabilité d'exploitation",
+                ", EPSS {}: exploitation probability",
+                classement_epss::pour_cent(p)
+            )
+        });
         let mut t = trf!(
-            "{nom} : la faille exploitée {cve} (catalogue de la CISA) est corrigée dans {court} {z}, et votre version est antérieure.",
-            "{nom}: the exploited flaw {cve} (CISA catalog) is fixed in {court} {z}, and your version is older."
+            "{nom} : la faille exploitée {cve} (catalogue de la CISA{epss}) est corrigée dans {court} {z}, et votre version est antérieure.",
+            "{nom}: the exploited flaw {cve} (CISA catalog{epss}) is fixed in {court} {z}, and your version is older."
         );
         if let [_, autres @ ..] = j.failles.as_slice()
             && !autres.is_empty()
@@ -330,9 +374,10 @@ pub(crate) fn mention(age: Option<Duration>) -> String {
     let copies = age.map_or_else(String::new, |a| {
         trf!(" ; copies de {}", "; copies {} old", age_montre(a))
     });
+    let epss = classement_epss::mention();
     trf!(
-        "Versions : sites des éditeurs, endoflife.date (MIT), formules de Homebrew (BSD-2-Clause) pour 7-Zip et PuTTY ; avis de Mozilla (MPL-2.0) ; failles exploitées : CISA KEV (CC0). Fichiers publics téléchargés en entier, les mêmes pour tous : rien de cet ordinateur n'est envoyé{copies}. Couper : vanguard parametres versions-logiciels non.",
-        "Versions: publishers' sites, endoflife.date (MIT), Homebrew formulae (BSD-2-Clause) for 7-Zip and PuTTY; Mozilla advisories (MPL-2.0); exploited flaws: CISA KEV (CC0). Public files downloaded in full, the same for everyone: nothing about this computer is sent{copies}. Turn off: vanguard settings software-versions no."
+        "Versions : sites des éditeurs, endoflife.date (MIT), formules de Homebrew (BSD-2-Clause) pour 7-Zip et PuTTY ; avis de Mozilla (MPL-2.0) ; failles exploitées : CISA KEV (CC0) ; {epss}. Fichiers publics téléchargés en entier, les mêmes pour tous : rien de cet ordinateur n'est envoyé{copies}. Couper : vanguard parametres versions-logiciels non.",
+        "Versions: publishers' sites, endoflife.date (MIT), Homebrew formulae (BSD-2-Clause) for 7-Zip and PuTTY; Mozilla advisories (MPL-2.0); exploited flaws: CISA KEV (CC0); {epss}. Public files downloaded in full, the same for everyone: nothing about this computer is sent{copies}. Turn off: vanguard settings software-versions no."
     )
 }
 
@@ -342,6 +387,14 @@ fn mention_bilan() -> &'static str {
         "Versions : sites des éditeurs, endoflife.date et Homebrew ; failles : catalogue de la CISA. Détail : vanguard logiciels-perimes",
         "Versions: publishers' sites, endoflife.date and Homebrew; flaws: CISA's catalog. Details: vanguard outdated-software"
     )
+}
+
+/// Les réserves du classement EPSS, à la suite des failles qu'il range (« » sans réserve).
+fn reserves_epss(b: &Bilan) -> String {
+    b.epss
+        .iter()
+        .map(|r| trf!(" Réserve EPSS : {r}.", " EPSS caveat: {r}."))
+        .collect()
 }
 
 /// Les raisons de tout ce qui n'a pas été vérifié : logiciels non jugés, comptes et dossiers non lus.
@@ -400,7 +453,7 @@ pub(crate) fn constats_de(b: &Bilan) -> Vec<Constat> {
                 alerte(
                     CAT,
                     Niveau::Critique,
-                    format!("{} {}", touches.join(" "), mention_bilan()),
+                    format!("{}{} {}", touches.join(" "), reserves_epss(b), mention_bilan()),
                 )
                 .avec_objet(objet_des(&juges, "exploite"))
                 .manuel(manuel, &[]),
@@ -536,6 +589,15 @@ fn corps(b: &Bilan) {
         afficher_aligne(&format!("  {}✖{RESET} ", couleur(Niveau::Critique)), &ligne(j), 4, "");
         lieu(&j.installe);
     }
+    let reserves = reserves_epss(b);
+    if !reserves.is_empty() {
+        afficher_aligne(
+            &format!("  {}⚠{RESET} ", couleur(Niveau::Moyen)),
+            reserves.trim_start(),
+            4,
+            "",
+        );
+    }
     for j in b
         .juges
         .iter()
@@ -660,12 +722,17 @@ fn relever() -> Bilan {
             }
         }
     }
+    let mut juges = juger_tout(inventaire.installes, &faits, &kev, &age_fichier);
+    // L'EPSS seulement pour les failles déjà jugées (aucune CVE : rien ne part), sous la même coupure.
+    let epss = classement_epss::classement_selon(coupure.as_deref(), &cves_jugees(&juges)).map_err(String::from);
+    let epss = classer(&mut juges, &epss);
     Bilan {
-        juges: juger_tout(inventaire.installes, &faits, &kev, &age_fichier),
+        juges,
         non_lus: inventaire.non_lus,
         kev,
         age,
         manques,
+        epss,
     }
 }
 
@@ -869,6 +936,7 @@ mod tests {
             kev,
             age: None,
             manques: vec![],
+            epss: vec![],
         };
         let c = constats_de(&b);
         let critiques: Vec<&Constat> = c.iter().filter(|c| c.probleme == Some(Niveau::Critique)).collect();
@@ -905,6 +973,7 @@ mod tests {
             kev,
             age: Some(Duration::from_hours(3)),
             manques: vec!["pas d'Internet ?".into()],
+            epss: vec![],
         }
     }
 
@@ -1105,6 +1174,7 @@ mod tests {
             "rien de cet ordinateur",
             "3 h",
             "versions-logiciels non",
+            "données EPSS de FIRST",
         ] {
             assert!(m.contains(attendu), "{attendu} : {m}");
         }
@@ -1130,6 +1200,106 @@ mod tests {
                 "WIN-MAJ-002|exploite:firefox@131.0.1",
                 "WIN-MAJ-002|perimes:chrome@150.0.1.2"
             ]
+        );
+    }
+
+    /// R5 et R10 : l'EPSS range les failles déjà jugées (la plus probable nommée d'abord, son score dit) ; un EPSS
+    /// forgé à 0 ne baisse rien (critique) ; sans classement, la réserve est dite au constat et dans la couverture,
+    /// en français comme en anglais ; sans faille jugée, rien n'est classé ni réservé.
+    #[test]
+    fn epss_range_sans_rien_baisser() {
+        let juges = || {
+            let mut j = juger_tout(
+                vec![installe(Produit::Firefox, "131.0.1", Branche::Release)],
+                &faits_avec_avis(),
+                &Ok(kev()),
+                &|_| None,
+            );
+            let z = Version::lire("131.0.2").unwrap();
+            j[0].failles = vec![
+                ("CVE-2024-9680".into(), z),
+                ("CVE-2099-0002".into(), z),
+                ("CVE-2099-0003".into(), z),
+            ];
+            j
+        };
+        let bilan_de = |juges, epss| Bilan {
+            juges,
+            non_lus: vec![],
+            kev: Ok(kev()),
+            age: None,
+            manques: vec![],
+            epss,
+        };
+        let mut jg = juges();
+        let scores = [("CVE-2024-9680", 0.0), ("CVE-2099-0003", 0.97)];
+        let reserves = classer(&mut jg, &Ok(Classement::pour_essai(&scores, &[])));
+        assert_eq!(reserves, Vec::<String>::new());
+        let ordre: Vec<&str> = jg[0].failles.iter().map(|(c, _)| c.as_str()).collect();
+        assert_eq!(ordre, ["CVE-2099-0003", "CVE-2024-9680", "CVE-2099-0002"]);
+        assert_eq!(jg[0].epss, Some(0.97));
+        let t = ligne(&jg[0]);
+        assert!(
+            t.contains("CVE-2099-0003 (catalogue de la CISA, EPSS 97 % : probabilité"),
+            "{t}"
+        );
+        let c = constats_de(&bilan_de(jg, reserves));
+        assert_eq!(c[0].probleme, Some(Niveau::Critique));
+        // Sans classement : l'ordre du jugement, toujours critique, la réserve dite.
+        let mut jg = juges();
+        let reserves = classer(&mut jg, &Err("pas d'Internet ?".into()));
+        assert_eq!(reserves, ["classement EPSS non disponible : pas d'Internet ?"]);
+        assert_eq!(jg[0].failles[0].0, "CVE-2024-9680");
+        assert_eq!(jg[0].epss, None);
+        let b = bilan_de(jg, reserves);
+        let c = constats_de(&b);
+        assert_eq!(c[0].probleme, Some(Niveau::Critique));
+        assert!(
+            c[0].message
+                .contains(" Réserve EPSS : classement EPSS non disponible : pas d'Internet ?."),
+            "{}",
+            c[0].message
+        );
+        let r = super::super::resultat::resultat(&b, (chrono::Utc::now(), std::time::Instant::now()));
+        assert_eq!(r.verdict(), "probleme");
+        assert!(
+            r.couverture
+                .non_verifies
+                .iter()
+                .any(|n| n.starts_with("classement EPSS non disponible"))
+        );
+        // En anglais, sans un mot de français.
+        let en = crate::langue::en_anglais(|| {
+            let mut jg = juges();
+            let mut reserves = classer(&mut jg, &Ok(Classement::pour_essai(&scores, &["old EPSS copy"])));
+            reserves.extend(classer(&mut juges(), &Err("no Internet?".into())));
+            let b = bilan_de(jg, reserves);
+            (constats_de(&b)[0].message.clone(), mention(None))
+        });
+        assert!(
+            en.0.contains("CVE-2099-0003 (CISA catalog, EPSS 97%: exploitation probability)"),
+            "{}",
+            en.0
+        );
+        assert!(
+            en.0.contains(" EPSS caveat: EPSS ranking not available: no Internet?."),
+            "{}",
+            en.0
+        );
+        let fin = &en.0[en.0.find("EPSS caveat").unwrap()..];
+        crate::protection::classement_epss::anglais_pur(fin);
+        assert!(en.1.contains("EPSS data from FIRST"), "{}", en.1);
+        // Aucune faille jugée : rien à classer, pas de réserve.
+        let mut sans = juger_tout(
+            vec![installe(Produit::Chrome, "156.0.8078.48", Branche::Release)],
+            &faits_avec_avis(),
+            &Ok(kev()),
+            &|_| None,
+        );
+        assert!(cves_jugees(&sans).is_empty());
+        assert_eq!(
+            classer(&mut sans, &Err("pas d'Internet ?".into())),
+            Vec::<String>::new()
         );
     }
 }

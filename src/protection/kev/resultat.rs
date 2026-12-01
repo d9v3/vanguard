@@ -9,6 +9,10 @@
 //! variantes) : une faille trouvée reste critique, une faille absente n'est pas dite saine. Une liste
 //! reçue que la garde a refusée (rejouée, amputée ?), ou que la CISA n'a pas republiée depuis deux semaines, se dit de
 //! même : jamais un « sain » muet, et jamais « aucune faille ajoutée » sans une liste crue et fraîche (`reserves`).
+//!
+//! L'EPSS de FIRST (`classement_epss`) nomme, en plus, les failles des paquets d'ici absentes du catalogue mais
+//! probables (au moins `epss::SEUIL`), en moyen ; il ne baisse rien. Sans classement, la réserve « classement EPSS
+//! non disponible » est dite : jamais un « sain » muet.
 
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
@@ -26,6 +30,7 @@ use crate::machine::{Constat, alerte, impossible_par, ok};
 use crate::modele::raison::Echec;
 use crate::modele::resultat::{Couverture, Resultat, nom_sans_piege};
 use crate::modele::{Objet, Raison};
+use crate::protection::classement_epss::{Classement, non_disponible, pour_cent};
 use crate::risk::Niveau;
 use crate::{tr, trf};
 
@@ -40,16 +45,46 @@ const FAILLES_MONTREES: usize = 30;
 type Debut = (chrono::DateTime<chrono::Utc>, std::time::Instant);
 
 /// Le résultat d'après le catalogue lu (avec l'âge de sa copie) ; les CVE d'ici ne sont lues (`ici`) que s'il y a un
-/// catalogue à rapprocher.
+/// catalogue à rapprocher, et classées par l'EPSS (`epss`) que s'il y en a.
 pub(super) fn resultat(
     catalogue: Result<Lu, Echec>,
     jours: u32,
     aujourd_hui: NaiveDate,
     ici: impl FnOnce() -> Result<CvesIci, Echec>,
+    epss: impl FnOnce(&HashSet<String>) -> Result<Classement, Echec>,
     debut: Debut,
 ) -> Resultat {
-    let (constats, couverture) = juger(catalogue, jours, aujourd_hui, ici);
+    let (constats, couverture) = juger(catalogue, jours, aujourd_hui, ici, epss);
     Resultat::nouveau(ID, debut, &constats, couverture)
+}
+
+/// Les failles des paquets d'ici que l'EPSS dit probables (au moins `epss::SEUIL`) et que le catalogue de la CISA
+/// (`catalogue`, entier) ne liste pas, la plus probable d'abord : la phrase, la même pour l'écran et le résultat.
+pub(super) fn texte_epss(classement: &Classement, ici: &HashSet<String>, catalogue: &[Exploitee]) -> Option<String> {
+    let au_kev: HashSet<&str> = catalogue.iter().map(|e| e.cve.as_str()).collect();
+    let elevees: Vec<String> = classement
+        .elevees(ici.iter().map(String::as_str), &|c| au_kev.contains(c))
+        .into_iter()
+        .map(|(cve, score)| format!("{cve} ({})", pour_cent(score)))
+        .collect();
+    // `ui::resume`, sans l'interface (un résultat n'en dépend pas) : les dix premières, puis le compte du reste.
+    let reste = elevees.len().saturating_sub(10);
+    let mut liste = elevees
+        .iter()
+        .take(10)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if reste > 0 {
+        liste += &trf!(" (et {reste} autre(s))", " (and {reste} more)");
+    }
+    (!elevees.is_empty()).then(|| {
+        trf!(
+            "Probabilité d'exploitation élevée selon l'EPSS de FIRST, hors catalogue de la CISA, pour des failles des paquets de cet ordinateur : {}. Le bilan (Failles connues) dit quoi mettre à jour.",
+            "High exploitation probability according to FIRST's EPSS, outside CISA's catalog, for flaws of this computer's packages: {}. The check-up (Known flaws) says what to update.",
+            liste
+        )
+    })
 }
 
 /// Le jugement seul, sans l'heure : ce que le corpus de détection exerce (`corpus`).
@@ -58,6 +93,7 @@ fn juger(
     jours: u32,
     aujourd_hui: NaiveDate,
     ici: impl FnOnce() -> Result<CvesIci, Echec>,
+    epss: impl FnOnce(&HashSet<String>) -> Result<Classement, Echec>,
 ) -> (Vec<Constat>, Couverture) {
     let lu = match catalogue {
         Ok(c) => c,
@@ -142,6 +178,24 @@ fn juger(
             Ici::Inconnu => impossible_par(CAT, Raison::Illisible(cves_inconnues()), texte),
         });
     }
+    // L'EPSS, seulement s'il y a des CVE d'ici à classer : ses failles probables après les failles exploitées d'ici
+    // (critiques, en tête) ; sans classement, la réserve, jamais un « sain » muet.
+    if let Some(cves) = ici.as_ref().filter(|c| !c.is_empty()) {
+        match epss(cves) {
+            Ok(classement) => {
+                verifies = verifies.saturating_add(1);
+                non_verifies.extend(classement.reserves.iter().cloned());
+                if let Some(texte) = texte_epss(&classement, cves, &catalogue) {
+                    let rang = constats
+                        .iter()
+                        .take_while(|c| c.probleme == Some(Niveau::Critique))
+                        .count();
+                    constats.insert(rang, alerte(CAT, Niveau::Moyen, texte));
+                }
+            }
+            Err(raison) => non_verifies.push(non_disponible(&raison.to_string())),
+        }
+    }
     if liste.is_empty() {
         // « Aucune faille ajoutée » ne se dit que d'une liste crue et fraîche : avec une copie vieille, une liste
         // refusée ou figée, les ajouts de la période peuvent manquer (non vérifié, la première réserve en raison).
@@ -170,7 +224,8 @@ fn juger(
 }
 
 /// PRO-KEV-001 au corpus de détection : `catalogue|CVE|AAAA-MM-JJ|éditeur|produit|nom` (une faille du catalogue de la
-/// CISA, inventée) et `ici|CVE` (une CVE des paquets de cet ordinateur), jugés au 10 novembre 2026, sur 7 jours.
+/// CISA, inventée), `ici|CVE` (une CVE des paquets de cet ordinateur) et `epss|CVE|score` (inventé : un EPSS forgé à 0
+/// ne baisse pas une faille du catalogue), jugés au 10 novembre 2026, sur 7 jours.
 #[cfg(test)]
 pub(crate) fn corpus(e: &crate::modele::corpus::Entree) -> Vec<Constat> {
     let catalogue = e
@@ -200,12 +255,27 @@ pub(crate) fn corpus(e: &crate::modele::corpus::Entree) -> Vec<Constat> {
         age_source: Some(Duration::from_hours(1)),
         refus: None,
     };
-    juger(Ok(lu), 7, jour, || {
-        Ok(CvesIci {
-            cves: ici,
-            reserves: Vec::new(),
+    let scores: Vec<(String, f64)> = e
+        .de("epss")
+        .iter()
+        .filter_map(|c| match c.as_slice() {
+            [cve, score] => Some(((*cve).to_string(), score.parse().ok()?)),
+            _ => None,
         })
-    })
+        .collect();
+    let scores: Vec<(&str, f64)> = scores.iter().map(|(c, s)| (c.as_str(), *s)).collect();
+    juger(
+        Ok(lu),
+        7,
+        jour,
+        || {
+            Ok(CvesIci {
+                cves: ici,
+                reserves: Vec::new(),
+            })
+        },
+        |_| Ok(Classement::pour_essai(&scores, &[])),
+    )
     .0
 }
 
@@ -290,6 +360,17 @@ fn constat(e: &Exploitee, touche: bool, ici: Ici<'_>) -> Constat {
 mod tests {
     use super::*;
 
+    /// `super::resultat` sans aucun score EPSS (un classement lu, vide).
+    fn resultat(
+        catalogue: Result<Lu, Echec>,
+        jours: u32,
+        aujourd_hui: NaiveDate,
+        ici: impl FnOnce() -> Result<CvesIci, Echec>,
+        debut: Debut,
+    ) -> Resultat {
+        super::resultat(catalogue, jours, aujourd_hui, ici, |_| Ok(Classement::default()), debut)
+    }
+
     fn debut() -> Debut {
         (chrono::Utc::now(), std::time::Instant::now())
     }
@@ -358,7 +439,8 @@ mod tests {
             || Ok(ici(&["CVE-2026-0001"])),
             debut(),
         );
-        assert_eq!((r.couverture.verifies, r.verdict()), (2, "probleme"));
+        // Trois sources lues : le catalogue, les CVE d'ici, le classement EPSS.
+        assert_eq!((r.couverture.verifies, r.verdict()), (3, "probleme"));
         assert_eq!(r.pire(), Some(Niveau::Critique));
         assert_eq!(r.constats[0].objet.as_deref(), Some("cve:CVE-2026-0001"));
         assert_eq!(r.constats[1].etat, "sain");
@@ -596,5 +678,121 @@ mod tests {
             "{}",
             en.constats[1].message
         );
+    }
+
+    /// R5 : une faille d'ici au catalogue reste critique même avec un EPSS forgé à 0 ; une faille d'ici hors
+    /// catalogue mais probable (au moins le seuil) est nommée en moyen, après les critiques ; sous le seuil, rien.
+    #[test]
+    fn epss_monte_jamais_ne_baisse() {
+        let cat = || vec![faille("CVE-2026-0001", "2026-11-09")];
+        let ici_ = || Ok(ici(&["CVE-2026-0001", "CVE-2026-0777", "CVE-2026-0888"]));
+        let scores = [
+            ("CVE-2026-0001", 0.0),
+            ("CVE-2026-0777", 0.42),
+            ("CVE-2026-0888", 0.099),
+        ];
+        let r = super::resultat(
+            Ok(lu(cat(), UNE_HEURE)),
+            7,
+            jour("2026-11-10"),
+            ici_,
+            |_| Ok(Classement::pour_essai(&scores, &[])),
+            debut(),
+        );
+        assert_eq!(r.constats[0].objet.as_deref(), Some("cve:CVE-2026-0001"));
+        assert_eq!(r.constats[0].niveau, Some(Niveau::Critique));
+        let epss = &r.constats[1];
+        assert_eq!((epss.etat.as_str(), epss.niveau), ("probleme", Some(Niveau::Moyen)));
+        assert!(epss.message.contains("CVE-2026-0777 (42 %)"), "{}", epss.message);
+        assert!(!epss.message.contains("CVE-2026-0888") && !epss.message.contains("CVE-2026-0001"));
+        assert_eq!(r.pire(), Some(Niveau::Critique));
+        // Sans faille du catalogue ici, la probable seule fait un problème moyen, jamais « sain ».
+        let r = super::resultat(
+            Ok(lu(cat(), UNE_HEURE)),
+            7,
+            jour("2026-11-10"),
+            || Ok(ici(&["CVE-2026-0777"])),
+            |_| Ok(Classement::pour_essai(&scores, &[])),
+            debut(),
+        );
+        assert_eq!((r.verdict(), r.pire()), ("probleme", Some(Niveau::Moyen)));
+        let en = crate::langue::en_anglais(|| {
+            super::resultat(
+                Ok(lu(cat(), UNE_HEURE)),
+                7,
+                jour("2026-11-10"),
+                || Ok(ici(&["CVE-2026-0777"])),
+                |_| Ok(Classement::pour_essai(&scores, &["old EPSS copy"])),
+                debut(),
+            )
+        });
+        let m = &en.constats[0].message;
+        assert!(
+            m.starts_with("High exploitation probability according to FIRST's EPSS"),
+            "{m}"
+        );
+        assert!(m.contains("CVE-2026-0777 (42%)"), "{m}");
+        crate::protection::classement_epss::anglais_pur(m);
+        assert!(en.couverture.non_verifies.iter().any(|n| n == "old EPSS copy"));
+    }
+
+    /// R5 : sans classement (absent, refusé, panne), rien ne baisse, rien n'est dit faible, la réserve est dite
+    /// (verdict « non-verifie » au mieux) ; sans CVE d'ici, l'EPSS n'est pas demandé du tout.
+    #[test]
+    fn epss_absent_rien_ne_baisse() {
+        let cat = || vec![faille("CVE-2026-0001", "2026-11-09")];
+        let r = super::resultat(
+            Ok(lu(cat(), UNE_HEURE)),
+            7,
+            jour("2026-11-10"),
+            || Ok(ici(&["CVE-2026-0001"])),
+            |_| Err(Echec::echoue("essai", "pas d'Internet ?")),
+            debut(),
+        );
+        assert_eq!((r.verdict(), r.pire()), ("probleme", Some(Niveau::Critique)));
+        assert!(
+            r.couverture
+                .non_verifies
+                .iter()
+                .any(|n| n == "classement EPSS non disponible : pas d'Internet ?"),
+            "{:?}",
+            r.couverture.non_verifies
+        );
+        let r = super::resultat(
+            Ok(lu(cat(), UNE_HEURE)),
+            7,
+            jour("2026-11-10"),
+            || Ok(ici(&["CVE-2026-0999"])),
+            |_| Err(Echec::echoue("essai", "FIRST a répondu 503")),
+            debut(),
+        );
+        assert_eq!(r.verdict(), "non-verifie");
+        assert!(
+            r.constats
+                .iter()
+                .all(|c| c.niveau != Some(Niveau::Info) || c.etat != "probleme")
+        );
+        let en = crate::langue::en_anglais(|| {
+            super::resultat(
+                Ok(lu(cat(), UNE_HEURE)),
+                7,
+                jour("2026-11-10"),
+                || Ok(ici(&["CVE-2026-0999"])),
+                |_| Err(Echec::echoue("essai", "no Internet?")),
+                debut(),
+            )
+        });
+        let note = en.couverture.non_verifies.iter().find(|n| n.contains("EPSS")).unwrap();
+        assert_eq!(note, "EPSS ranking not available: no Internet?");
+        crate::protection::classement_epss::anglais_pur(note);
+        let r = super::resultat(
+            Ok(lu(cat(), UNE_HEURE)),
+            7,
+            jour("2026-11-10"),
+            || Ok(ici(&[])),
+            |_| panic!("rien à classer"),
+            debut(),
+        );
+        assert_eq!(r.verdict(), "sain");
     }
 }

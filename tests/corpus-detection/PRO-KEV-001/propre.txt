@@ -1,2 +1,3 @@
 catalogue|CVE-2026-90001|2026-11-08|Corpus|Lecteur|Corpus Lecteur Remote Code Execution
 ici|CVE-2026-90002
+epss|CVE-2026-90002|0.01

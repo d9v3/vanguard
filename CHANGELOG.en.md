@@ -22,6 +22,11 @@ example, finds it, to rebuild it if needed.
   The tracker's date comes from the years cited by at least two groups; it is called maintained only with at least
   20 recent groups. The nightly watch also reads the real list, under the same guard.
 
+- **Flaws ranked by their exploitation probability (EPSS data from FIRST), never lowering one.** In the Arch
+  check, the latest flaws and for Firefox and Edge, a flaw at 10% or more rises to medium at least; a flaw in CISA's
+  catalog stays critical. The whole list is downloaded, kept for a day, under the same guard as the catalog;
+  missing, refused or frozen, nothing changes and "EPSS ranking not available" is said.
+
 ## November 30, 2026: versions 0.104.0 and 0.105.0
 
 - **Linux: the check reports a lowering root still holds without the account.** When root still holds "Always

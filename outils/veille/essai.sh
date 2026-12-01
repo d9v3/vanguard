@@ -204,6 +204,11 @@ case " $* " in
     printf '{"groupes":2456,"ignores":%s,"premiere":false,"date":"2025-01-01T00:00:00+00:00","garde":"%s"}' \
       "$([[ ${ESSAI_ARCH_GARDE:-acceptee} == ignores ]] && echo 1 || echo 0)" "${ESSAI_ARCH_GARDE:-acceptee}" \
       >"$VANGUARD_CANARIS/arch-comptes.json" ;;
+  *" canaris::canaris_epss "*)
+    # Le verdict de la garde de la liste EPSS, fabriqué (ESSAI_EPSS_GARDE) ; « ecartees » : des lignes écartées.
+    printf '{"lignes":414463,"refusees":%s,"premiere":false,"date":"2026-11-30T12:00:22+00:00","garde":"%s"}' \
+      "$([[ ${ESSAI_EPSS_GARDE:-acceptee} == ecartees ]] && echo 2 || echo 0)" "${ESSAI_EPSS_GARDE:-acceptee}" \
+      >"$VANGUARD_CANARIS/epss-comptes.json" ;;
   *" audit "*)
     # Lancé hors de l'arbre (son .cargo/audit.toml tairait des avis) : noté pour l'essai.
     pwd >>"$BANC/audit-cwd.log"
@@ -432,6 +437,7 @@ with tempfile.TemporaryDirectory() as veille:
     (d / "canaris.json").write_text(json.dumps([{"id": i, "etat": "ok", "octets": 5, "sha256": "b" * 64}
                                                 for i in rapport.CANARIS_ATTENDUS]))
     (d / "arch-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
+    (d / "epss-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     def nuit(k):
         if k is None:
             (d / "kev-comptes.json").unlink(missing_ok=True)
@@ -470,6 +476,7 @@ with tempfile.TemporaryDirectory() as veille:
     d = Path(veille) / "canaris" / "2026-10-20"
     d.mkdir(parents=True)
     (d / "kev-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
+    (d / "epss-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     def nuit(k, sans=()):
         (d / "canaris.json").write_text(json.dumps([{"id": i, "etat": "ok", "octets": 5, "sha256": "b" * 64}
                                                     for i in rapport.CANARIS_ATTENDUS if i not in sans]))
@@ -495,6 +502,47 @@ with tempfile.TemporaryDirectory() as veille:
         absent = next(y for y in rapport.lire_canaris(veille, "2026-10-20")["canaris"] if y["id"] == sans)
         assert absent["etat"] == "absent" and absent["confirme"], absent
 FIN' "arch-comptes.json hostile, entrée écartée ou source attendue absente : jamais vert, alerte, sans exception"
+
+# FM-3 : epss-comptes.json est une donnée, jugée comme celle du KEV ; absent, illisible, refusé, lignes écartées ou
+# scores figés : jamais vert, alerte.
+attendu 'python3 -I - "$ICI" <<"FIN"
+import json, sys, tempfile
+from pathlib import Path
+ici = Path(sys.argv[1])
+sys.path.insert(0, str(ici))
+sys.dont_write_bytecode = True
+import rapport
+hostiles = [{"garde": "<script>", "date": "2026-11-30T12:00:22+00:00\n", "lignes": -5, "refusees": True},
+            {"garde": ["acceptee"]}, {"garde": {"acceptee": 1}}, {"garde": None}, {"garde": "ACCEPTEE"}, {},
+            "acceptee", ["acceptee"], None]
+for k in hostiles:
+    c = rapport.epss_comptes(k)
+    assert c is None or (c["garde"], c["date"], c["lignes"], c["refusees"]) == (None, None, None, None), (k, c)
+with tempfile.TemporaryDirectory() as veille:
+    d = Path(veille) / "canaris" / "2026-10-20"
+    d.mkdir(parents=True)
+    (d / "kev-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
+    (d / "arch-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
+    (d / "canaris.json").write_text(json.dumps([{"id": i, "etat": "ok", "octets": 5, "sha256": "b" * 64}
+                                                for i in rapport.CANARIS_ATTENDUS]))
+    def nuit(k):
+        if k is None:
+            (d / "epss-comptes.json").unlink(missing_ok=True)
+        else:
+            (d / "epss-comptes.json").write_text(json.dumps(k))
+        c = rapport.lire_canaris(veille, "2026-10-20")
+        r = {"tete_prochaine": "0" * 40, "etapes": [], "propositions": [], "canaris": c}
+        epss = next(x for x in c["canaris"] if x["id"] == "epss")
+        return epss, rapport.pas_verts(r)[2], [a["type"] for a in rapport.alertes_de(r)]
+    gardes = ("ecartees", "figee", "illisible", "recul", "retrecie", "date-future", "sous-plancher", "mesure-illisible")
+    for k in hostiles + [{"garde": g} for g in gardes]:
+        epss, pas_verts, alertes = nuit(k)
+        assert epss["etat"].startswith("garde-") and epss["confirme"], (k, epss)
+        assert pas_verts == ["epss"] and alertes == ["canari"], (k, pas_verts, alertes)
+    assert nuit({"garde": "figee"})[0]["etat"] == "garde-figee"
+    epss, pas_verts, alertes = nuit({"garde": "acceptee"})
+    assert epss["etat"] == "ok" and not epss["confirme"] and pas_verts == [] and alertes == [], (epss, pas_verts)
+FIN' "epss-comptes.json hostile, absent, lignes écartées ou scores figés : jamais vert, alerte, sans exception"
 
 echo "Nuit 3 (nouveau plantage, verifier rouge : une correction proposée)"
 : >"$BANC/notifications.log"
@@ -768,6 +816,11 @@ attendu 'jq -e "[.canaris.canaris[] | select(.id == \"arch\")][0].etat == \"gard
 attendu '! grep -q "tout est vert" "$R/dernier.txt" && grep -q "Suivi d.Arch refusé par la garde du programme : ignores" "$R/2026-11-20.md"' \
   "dit dans le résumé et le Markdown"
 attendu '(($(notifs) == 1))' "notifié"
+nettoyer
+: >"$BANC/notifications.log"
+ESSAI_EPSS_GARDE=figee nuit_sans_ia 2026-11-24
+attendu 'jq -e "[.canaris.canaris[] | select(.id == \"epss\")][0].etat == \"garde-figee\"" "$R/2026-11-24.json" >/dev/null && ! grep -q "tout est vert" "$R/dernier.txt" && grep -q "EPSS refusé par la garde du programme : figee" "$R/2026-11-24.md"' \
+  "epss : garde-figee, pas vert, dit dans le Markdown"
 nettoyer
 : >"$BANC/notifications.log"
 ESSAI_CANARIS=sans-arch nuit_sans_ia 2026-11-21

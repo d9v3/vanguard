@@ -244,6 +244,7 @@ const HORS_COMPARAISON: &[&str] = &[
     "malwarebazaar",
     "echap",
     "kev",
+    "epss",
     "feodo",
     "threatfox",
     "urlhaus",

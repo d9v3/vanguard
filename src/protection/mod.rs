@@ -10,6 +10,7 @@ pub mod acces;
 pub mod antivirus;
 pub mod blocage;
 pub mod camera;
+pub(crate) mod classement_epss;
 // Le moteur commun (AV4) s'en sert ; l'interface par empreinte reste prête pour le garde et le veilleur (AV5).
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod clamav;
@@ -20,6 +21,7 @@ pub mod courriel_suspect;
 pub mod distance;
 pub(crate) mod empreintes;
 pub mod environnement;
+pub(crate) mod epss;
 pub mod espions;
 pub(crate) mod etat_antivirus;
 pub mod fuites;

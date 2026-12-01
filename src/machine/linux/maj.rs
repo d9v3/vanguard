@@ -1092,19 +1092,56 @@ pub(super) fn failles_connues() -> Constat {
             }
         }
     };
-    let mut constat = bilan_failles(gestion, &failles);
-    if let Some(notes) = &notes_arch {
-        constat = avec_notes_arch(constat, &failles, notes);
+    bilan_complet(
+        gestion,
+        &failles,
+        notes_arch.as_ref(),
+        || paquets_exposes(gestion),
+        |cves| {
+            (
+                crate::protection::kev::exploitees(),
+                crate::protection::classement_epss::classement(cves).map_err(String::from),
+            )
+        },
+    )
+}
+
+/// Ce que `failles_connues` rend de failles lues, le même chemin pour ses essais : le bilan, les notes du suivi
+/// d'Arch, les ports exposés, l'EPSS puis le catalogue de la CISA. Les ports ne sont lus que s'il y a des failles à
+/// juger ; le catalogue et l'EPSS (`sources`) que s'il y a des CVE (le suivi d'Arch seul en donne). L'EPSS range les
+/// noms (`bilan_failles_selon`) et nomme les plus probables (`avec_epss`), il ne baisse rien ; le catalogue passe en
+/// dernier : une faille exploitée reste en tête, et critique, quel que soit son EPSS.
+fn bilan_complet(
+    gestion: Paquets,
+    failles: &[Faille],
+    notes: Option<&NotesArch>,
+    exposes: impl FnOnce() -> HashMap<String, u16>,
+    sources: impl FnOnce(
+        &std::collections::HashSet<String>,
+    ) -> (
+        Result<Kev, String>,
+        Result<crate::protection::classement_epss::Classement, String>,
+    ),
+) -> Constat {
+    let cves: std::collections::HashSet<String> = failles.iter().flat_map(|f| f.cves.iter().cloned()).collect();
+    let sources = (!cves.is_empty()).then(|| sources(&cves));
+    let (kev, epss) = match &sources {
+        Some((kev, epss)) => (kev.as_ref().ok(), epss.as_ref().ok()),
+        None => (None, None),
+    };
+    let mut constat = bilan_failles_selon(gestion, failles, kev, epss);
+    if let Some(notes) = notes {
+        constat = avec_notes_arch(constat, failles, notes);
     }
-    // Les ports et le catalogue ne sont lus que s'il y a des failles à juger.
     if failles.is_empty() {
         return constat;
     }
-    constat = avec_exposees(constat, &failles, &paquets_exposes(gestion));
-    if failles.iter().all(|f| f.cves.is_empty()) {
+    constat = avec_exposees(constat, failles, &exposes());
+    let Some((kev, epss)) = sources else {
         return constat;
-    }
-    avec_exploitees(constat, &failles, crate::protection::kev::exploitees())
+    };
+    constat = avec_epss(constat, failles, kev.as_ref().ok(), &epss);
+    avec_exploitees(constat, failles, kev)
 }
 
 /// Les CVE des failles connues des paquets installés, d'après le suivi de sécurité d'Arch (`suivi`, la même copie
@@ -1298,17 +1335,108 @@ fn avec_exploitees(mut constat: Constat, failles: &[Faille], kev: Result<Kev, St
     constat
 }
 
+/// Une faille au catalogue KEV, ou une probabilité élevée selon l'EPSS, sort nommée en tête (`avec_exploitees`,
+/// `avec_epss`) ; seule la première rend le constat critique. L'EPSS ne fait que monter : une faille d'EPSS au moins
+/// `epss::SEUIL` rend le constat au moins moyen, même sans correctif publié ; une faille sans score, ou un classement
+/// qui manque, ne baisse rien et n'est jamais dite faible : la réserve le dit.
+fn avec_epss(
+    mut constat: Constat,
+    failles: &[Faille],
+    kev: Option<&Kev>,
+    epss: &Result<crate::protection::classement_epss::Classement, String>,
+) -> Constat {
+    use crate::protection::classement_epss::{non_disponible, pour_cent};
+    let classement = match epss {
+        Ok(c) => c,
+        Err(raison) => {
+            constat.message = format!("{} {}", constat.message, phrase(&majuscule(&non_disponible(raison))));
+            return constat;
+        }
+    };
+    // Les paquets touchés par chaque CVE, pour nommer la faille comme le fait `exploitees`.
+    let mut paquets_de: HashMap<&str, Vec<&str>> = HashMap::new();
+    for f in failles {
+        for c in f.cves.iter() {
+            paquets_de.entry(c.as_str()).or_default().push(&f.paquet);
+        }
+    }
+    let au_kev = |c: &str| kev.is_some_and(|k| k.contains_key(c));
+    let elevees: Vec<String> = classement
+        .elevees(paquets_de.keys().copied(), &au_kev)
+        .into_iter()
+        .map(|(cve, score)| {
+            let mut noms = paquets_de.get(cve).cloned().unwrap_or_default();
+            noms.sort_unstable();
+            noms.dedup();
+            format!("{} ({cve}, {})", crate::ui::resume(&noms, 3, ", "), pour_cent(score))
+        })
+        .collect();
+    if !elevees.is_empty() {
+        constat.message = trf!(
+            "Probabilité d'exploitation élevée selon l'EPSS de FIRST : {}. {}",
+            "High exploitation probability according to FIRST's EPSS: {}. {}",
+            crate::ui::resume(&elevees, 5, ", "),
+            constat.message
+        );
+        constat.probleme = Some(constat.probleme.map_or(Niveau::Moyen, |p| p.max(Niveau::Moyen)));
+        // Trouvée, elle est vraie même sous une réserve : le constat compte.
+        constat.verifie = true;
+    }
+    for r in &classement.reserves {
+        constat.message = trf!("{} Réserve EPSS : {}", "{} EPSS caveat: {}", constat.message, phrase(r));
+    }
+    constat
+}
+
+/// Une phrase finie : un point, sauf après « ? », « ! » ou un point (« pas d'Internet ? » ne prend pas de point).
+fn phrase(t: &str) -> String {
+    if t.ends_with(['.', '?', '!']) {
+        t.to_string()
+    } else {
+        format!("{t}.")
+    }
+}
+
+/// Une phrase qui commence par une majuscule.
+fn majuscule(t: &str) -> String {
+    let mut c = t.chars();
+    let Some(p) = c.next() else {
+        return String::new();
+    };
+    p.to_uppercase().chain(c).collect()
+}
+
+/// `bilan_failles_selon` sans catalogue ni classement (essais).
+#[cfg(test)]
 pub(super) fn bilan_failles(gestion: Paquets, failles: &[Faille]) -> Constat {
+    bilan_failles_selon(gestion, failles, None, None)
+}
+
+/// `bilan_failles`, les paquets rangés : celui d'une faille du catalogue KEV d'abord, puis par l'EPSS le plus haut de
+/// ses failles, puis par nom (le seul ordre sans catalogue ni classement). Rien ne disparaît : seul l'ordre change, et
+/// donc les huit noms montrés.
+pub(super) fn bilan_failles_selon(
+    gestion: Paquets,
+    failles: &[Faille],
+    kev: Option<&Kev>,
+    epss: Option<&crate::protection::classement_epss::Classement>,
+) -> Constat {
     const CAT: &str = "Failles connues";
     let noms = |corrigee: bool| {
-        let mut n: Vec<&str> = failles
-            .iter()
-            .filter(|f| f.corrigee == corrigee)
-            .map(|f| f.paquet.as_str())
-            .collect();
-        n.sort_unstable();
-        n.dedup();
-        n
+        let mut rangs: Vec<(&str, bool, Option<f64>)> = Vec::new();
+        for f in failles.iter().filter(|f| f.corrigee == corrigee) {
+            let au_kev = kev.is_some_and(|k| f.cves.iter().any(|c| k.contains_key(c)));
+            let score = epss.and_then(|e| f.cves.iter().filter_map(|c| e.score(c)).max_by(f64::total_cmp));
+            match rangs.iter_mut().find(|(n, _, _)| *n == f.paquet) {
+                Some(r) => {
+                    r.1 |= au_kev;
+                    r.2 = [r.2, score].into_iter().flatten().max_by(f64::total_cmp);
+                }
+                None => rangs.push((f.paquet.as_str(), au_kev, score)),
+            }
+        }
+        rangs.sort_by(|a, b| crate::protection::classement_epss::comparer(a.1, a.2, b.1, b.2).then(a.0.cmp(b.0)));
+        rangs.into_iter().map(|(n, _, _)| n).collect::<Vec<&str>>()
     };
     let (a_corriger, sans_correctif) = (noms(true), noms(false));
     let resume = |n: &[&str]| crate::ui::resume(n, 8, ", ");
@@ -2887,6 +3015,7 @@ mod tests_environnement_du_compte {
 #[cfg(test)]
 mod tests_suivi_arch {
     use super::*;
+    use crate::protection::classement_epss::Classement;
     use crate::socle::cache::{Echec, Invraisemblance};
     use std::io::{Read, Write};
     use std::time::Duration;
@@ -2940,9 +3069,21 @@ mod tests_suivi_arch {
             .collect()
     }
 
-    /// Le bilan d'Arch comme `failles_connues` le fait, sans les ports : bilan, notes, puis le catalogue KEV.
+    /// Le bilan d'Arch comme `failles_connues` le fait, sans les ports : bilan, notes, puis le catalogue KEV (l'EPSS
+    /// sans aucun score).
     fn bilan(lu: &SuiviLu, installes: &[natif::PaquetLu], annee: u16, kev: Result<Kev, String>) -> Constat {
         bilan_avec(lu, installes, 0, annee, kev)
+    }
+
+    /// `bilan`, avec le classement EPSS `epss`.
+    fn bilan_epss(
+        lu: &SuiviLu,
+        installes: &[natif::PaquetLu],
+        kev: Result<Kev, String>,
+        epss: Result<Classement, String>,
+    ) -> Constat {
+        let (failles, notes) = failles_du_suivi(lu, installes, 0, 2026);
+        bilan_complet(Paquets::Pacman, &failles, Some(&notes), HashMap::new, |_| (kev, epss))
     }
 
     /// `bilan`, avec `rates` fiches de pacman illisibles.
@@ -2954,11 +3095,9 @@ mod tests_suivi_arch {
         kev: Result<Kev, String>,
     ) -> Constat {
         let (failles, notes) = failles_du_suivi(lu, installes, rates, annee);
-        let c = avec_notes_arch(bilan_failles(Paquets::Pacman, &failles), &failles, &notes);
-        if failles.is_empty() {
-            return c;
-        }
-        avec_exploitees(c, &failles, kev)
+        bilan_complet(Paquets::Pacman, &failles, Some(&notes), HashMap::new, |_| {
+            (kev, Ok(Classement::default()))
+        })
     }
 
     /// L'anglais d'un message : rien de français dedans.
@@ -3175,6 +3314,168 @@ mod tests_suivi_arch {
         let kev: Kev = [("CVE-2020-80003".to_string(), None)].into();
         let c = bilan(&lu(&octets, None, false), &ici, 2026, Ok(kev));
         assert_eq!(c.probleme, Some(Niveau::Info));
+    }
+
+    /// R5 : l'EPSS ne fait que monter. Une faille du catalogue KEV reste critique et en tête, même d'EPSS 0 (forgé) ;
+    /// une faille sans correctif d'EPSS au moins 10 % sort nommée, au moins en moyen ; les noms suivent l'EPSS.
+    #[test]
+    fn epss_monte_jamais_ne_baisse() {
+        let octets = suivi_invente(
+            1_200,
+            &[(2026, 200)],
+            &[
+                groupe("essai-pam", "Vulnerable", "Low", None, &["CVE-2020-80002"]),
+                groupe("essai-zip", "Vulnerable", "Low", None, &["CVE-2020-80003"]),
+                groupe("essai-abc", "Fixed", "Medium", Some("1.0-2"), &["CVE-2020-80004"]),
+                groupe("essai-xyz", "Fixed", "Medium", Some("1.0-2"), &["CVE-2020-80005"]),
+            ],
+        );
+        let ici = installes(&[
+            ("essai-pam", "1.0-1"),
+            ("essai-zip", "1.0-1"),
+            ("essai-abc", "1.0-1"),
+            ("essai-xyz", "1.0-1"),
+        ]);
+        let lu = lu(&octets, None, false);
+        let scores = [
+            ("CVE-2020-80002", 0.34),
+            ("CVE-2020-80003", 0.099_99),
+            ("CVE-2020-80004", 0.001),
+            ("CVE-2020-80005", 0.02),
+        ];
+        let sans = bilan_epss(&lu, &ici, Ok(Kev::default()), Ok(Classement::default()));
+        assert_eq!(sans.probleme, Some(Niveau::Moyen));
+        assert!(sans.message.contains(": essai-abc, essai-xyz."), "{}", sans.message);
+        let c = bilan_epss(&lu, &ici, Ok(Kev::default()), Ok(Classement::pour_essai(&scores, &[])));
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Moyen), true));
+        assert_eq!(
+            c.message,
+            "Probabilité d'exploitation élevée selon l'EPSS de FIRST : essai-pam (CVE-2020-80002, 34 %). 2 \
+             paquet(s) avec une faille connue, déjà corrigée dans les dépôts : essai-xyz, essai-abc. 2 faille(s) \
+             sans correctif publié touche(nt) 2 paquet(s) : essai-pam, essai-zip."
+        );
+        // Sans faille corrigée, la faille probable sort quand même, en moyen : jamais une simple information.
+        let ici_sans = installes(&[("essai-pam", "1.0-1"), ("essai-zip", "1.0-1")]);
+        let c = bilan_epss(
+            &lu,
+            &ici_sans,
+            Ok(Kev::default()),
+            Ok(Classement::pour_essai(&scores, &[])),
+        );
+        assert_eq!(c.probleme, Some(Niveau::Moyen));
+        assert!(
+            c.message
+                .starts_with("Probabilité d'exploitation élevée selon l'EPSS de FIRST : essai-pam")
+        );
+        // Sous le seuil : une information, comme sans EPSS.
+        let bas = [("CVE-2020-80002", 0.099_99), ("CVE-2020-80003", 0.0)];
+        let c = bilan_epss(
+            &lu,
+            &ici_sans,
+            Ok(Kev::default()),
+            Ok(Classement::pour_essai(&bas, &[])),
+        );
+        assert_eq!(c.probleme, Some(Niveau::Info));
+        // Au catalogue KEV, d'EPSS 0 (forgé) : critique, nommée en tête, jamais rangée par l'EPSS.
+        let kev: Kev = [("CVE-2020-80004".to_string(), None)].into();
+        let zero = [("CVE-2020-80004", 0.0), ("CVE-2020-80005", 0.9)];
+        let c = bilan_epss(&lu, &ici, Ok(kev.clone()), Ok(Classement::pour_essai(&zero, &[])));
+        assert_eq!(c.probleme, Some(Niveau::Critique));
+        assert!(
+            c.message.starts_with(
+                "Activement exploitée (catalogue KEV de la CISA) : essai-abc (CVE-2020-80004). Probabilité \
+                 d'exploitation élevée selon l'EPSS de FIRST : essai-xyz (CVE-2020-80005, 90 %)."
+            ),
+            "{}",
+            c.message
+        );
+        assert!(c.message.contains("dépôts : essai-abc, essai-xyz."), "{}", c.message);
+        // Et au catalogue d'EPSS élevé : nommée une fois, par le catalogue.
+        let haut = [("CVE-2020-80004", 0.97)];
+        let c = bilan_epss(&lu, &ici, Ok(kev), Ok(Classement::pour_essai(&haut, &[])));
+        assert_eq!(c.probleme, Some(Niveau::Critique));
+        assert_eq!(c.message.matches("CVE-2020-80004").count(), 1, "{}", c.message);
+        assert!(!c.message.contains("EPSS"), "{}", c.message);
+        // En anglais, sans un mot de français.
+        let en = crate::langue::en_anglais(|| {
+            bilan_epss(
+                &lu,
+                &ici,
+                Ok(Kev::default()),
+                Ok(Classement::pour_essai(&scores, &["x"])),
+            )
+            .message
+        });
+        assert!(
+            en.starts_with("High exploitation probability according to FIRST's EPSS: essai-pam (CVE-2020-80002, 34%)."),
+            "{en}"
+        );
+        assert!(en.ends_with(" EPSS caveat: x."), "{en}");
+        anglais_pur(&en);
+    }
+
+    /// Sans classement (absent, refusé, panne) : rien ne baisse, rien n'est dit faible, la réserve est dite ; une
+    /// réserve du classement (copie pas rafraîchie) est dite aussi.
+    #[test]
+    fn epss_absent_rien_ne_baisse() {
+        let octets = suivi_invente(
+            1_200,
+            &[(2026, 200)],
+            &[
+                groupe("essai-pam", "Vulnerable", "Low", None, &["CVE-2020-80002"]),
+                groupe("essai-abc", "Fixed", "High", Some("1.0-2"), &["CVE-2020-80004"]),
+            ],
+        );
+        let ici = installes(&[("essai-pam", "1.0-1"), ("essai-abc", "1.0-1")]);
+        let lu = lu(&octets, None, false);
+        let avec = bilan_epss(&lu, &ici, Ok(Kev::default()), Ok(Classement::default()));
+        for raison in [
+            "pas d'Internet ?",
+            "FIRST a répondu 503",
+            "copie de la liste illisible (archive)",
+        ] {
+            let c = bilan_epss(&lu, &ici, Ok(Kev::default()), Err(raison.to_string()));
+            assert_eq!((c.probleme, c.verifie), (avec.probleme, avec.verifie));
+            assert_eq!(
+                c.message,
+                format!("{} Classement EPSS non disponible : {}", avec.message, phrase(raison))
+            );
+            assert!(!c.message.contains("faible"), "{}", c.message);
+        }
+        assert!(
+            bilan_epss(&lu, &ici, Ok(Kev::default()), Err("pas d'Internet ?".into()))
+                .message
+                .ends_with("Classement EPSS non disponible : pas d'Internet ?")
+        );
+        let c = bilan_epss(
+            &lu,
+            &ici,
+            Ok(Kev::default()),
+            Ok(Classement::pour_essai(
+                &[],
+                &["copie EPSS vieille de 3 jours, pas rafraîchie (pas d'Internet ?)"],
+            )),
+        );
+        assert_eq!(c.probleme, avec.probleme);
+        assert!(
+            c.message
+                .ends_with(" Réserve EPSS : copie EPSS vieille de 3 jours, pas rafraîchie (pas d'Internet ?)."),
+            "{}",
+            c.message
+        );
+        // Le catalogue manque aussi : la faille d'EPSS élevé sort, rien n'est conclu du catalogue.
+        let c = bilan_epss(
+            &lu,
+            &ici,
+            Err("pas d'Internet ?".into()),
+            Ok(Classement::pour_essai(&[("CVE-2020-80002", 0.5)], &[])),
+        );
+        assert_eq!(c.probleme, Some(Niveau::Eleve));
+        assert!(c.message.contains("pas vérifiées : pas d'Internet ?"), "{}", c.message);
+        let en =
+            crate::langue::en_anglais(|| bilan_epss(&lu, &ici, Ok(Kev::default()), Err("no Internet?".into())).message);
+        assert!(en.ends_with(" EPSS ranking not available: no Internet?"), "{en}");
+        anglais_pur(&en);
     }
 
     /// Les CVE que `kev::cves_ici` reçoit (`cves_installees` → `cves_des_paquets`) : celles du lecteur, pour les

@@ -9,6 +9,7 @@ Listes téléchargées à l'usage, non intégrées / Lists downloaded when used,
 - Formules de Homebrew / Homebrew formulae (formula.json : versions de 7-Zip et PuTTY / 7-Zip and PuTTY versions) — BSD-2-Clause — https://github.com/Homebrew/homebrew-core
 - Avis de sécurité de Mozilla / Mozilla security advisories (lus, non redistribués / read, not redistributed) — MPL-2.0 — https://github.com/mozilla/foundation-security-advisories
 - Catalogue des failles exploitées de la CISA / CISA Known Exploited Vulnerabilities — CC0-1.0 — https://www.cisa.gov/known-exploited-vulnerabilities-catalog
+- Probabilités d'exploitation EPSS de FIRST (données EPSS de FIRST) / FIRST's EPSS exploitation probabilities (EPSS data from FIRST) — libre, attribution demandée / free to use, attribution requested — https://www.first.org/epss
 - Versions publiées par les éditeurs (Mozilla, Google, Microsoft, Adobe, Brave, Slack), des faits / Versions published by the publishers, facts — sans licence / no licence — leurs sites / their sites
 
 
@@ -9983,7 +9984,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 
 
 ================================================================================
-curve25519-dalek 5.0.0 — BSD-3-Clause
+curve25519-dalek 5.1.0 — BSD-3-Clause
 https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
 ================================================================================
 
@@ -9991,6 +9992,7 @@ https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dale
 
 Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
 Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
+Copyright (c) 2025-2026 The Beneficial AI Foundation. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are

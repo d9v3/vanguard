@@ -421,7 +421,9 @@ def lire_canaris(veille, jour):
             "rancongiciel": bool(k.get("rancongiciel"))} for k in lire_json(d / "kev-nouvelles.json", [])]
     comptes = kev_comptes(lire_json(d / "kev-comptes.json"))
     arch = arch_comptes(lire_json(d / "arch-comptes.json"))
-    gardes = {"kev": (comptes or {}).get("garde"), "arch": (arch or {}).get("garde")}
+    epss = epss_comptes(lire_json(d / "epss-comptes.json"))
+    gardes = {"kev": (comptes or {}).get("garde"), "arch": (arch or {}).get("garde"),
+              "epss": (epss or {}).get("garde")}
     for c in canaris:
         # Lue par le canari, la liste n'est saine que si la garde du programme l'accepte face à la copie d'hier :
         # un refus (recul, liste amputée, date future, entrée écartée) serait un refus chez tout le monde. Un
@@ -437,18 +439,21 @@ def lire_canaris(veille, jour):
         "kev_nouvelles": kev,
         "kev_comptes": comptes,
         "arch_comptes": arch,
+        "epss_comptes": epss,
     }
 
 
 GARDE_KEV = {"acceptee", "mesure-illisible", "sous-plancher", "date-future", "recul", "retrecie"}
 # Le suivi d'Arch : en plus, la copie illisible et l'entrée écartée (une seule suffit à refuser le canari).
 GARDE_ARCH = GARDE_KEV | {"illisible", "ignores"}
+# La liste EPSS : en plus, la liste illisible, des lignes écartées et des scores figés (dits sous réserve chez tous).
+GARDE_EPSS = GARDE_KEV | {"illisible", "ecartees", "figee"}
 # Les sources que le programme lit (canaris::canaris_telecharger) : une absente de la liste n'est jamais verte.
 # Tenue égale à la table du programme par l'essai `canaris::canaris_attendus_du_rapport`.
 CANARIS_ATTENDUS = ("mozilla", "chrome-win-stable", "chrome-win-extended", "chrome-win64-stable",
                     "chrome-win64-extended", "chrome-win_arm64-stable", "chrome-win_arm64-extended", "edge", "office",
                     "adobe-reader", "adobe-acrobat", "brave-windows-x64", "brave-windows-arm64", "eol", "mfsa",
-                    "slack-windows", "formules", "kev", "echap", "loldrivers", "feodo", "arch", "abuse-ch")
+                    "slack-windows", "formules", "kev", "echap", "loldrivers", "feodo", "epss", "arch", "abuse-ch")
 
 
 def arch_comptes(k):
@@ -466,6 +471,24 @@ def arch_comptes(k):
         "premiere": k.get("premiere") is True,
         "date": date if isinstance(date, str) and re.fullmatch(forme, date) else None,
         "garde": garde if isinstance(garde, str) and garde in GARDE_ARCH else None,
+    }
+
+
+def epss_comptes(k):
+    """Les comptes de la liste EPSS écrits par `canaris_epss`, chaque champ à sa forme, sinon absent."""
+    if not isinstance(k, dict):
+        return None
+    def nombre(v):
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+    date = k.get("date")
+    forme = r"(?a)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00"
+    garde = k.get("garde")
+    return {
+        "lignes": nombre(k.get("lignes")),
+        "refusees": nombre(k.get("refusees")),
+        "premiere": k.get("premiere") is True,
+        "date": date if isinstance(date, str) and re.fullmatch(forme, date) else None,
+        "garde": garde if isinstance(garde, str) and garde in GARDE_EPSS else None,
     }
 
 
@@ -1149,6 +1172,13 @@ def markdown(chemin_json, kev_humain=None):
                       + (f", daté de {a['date'][:10]}" if a.get("date") else ""))
             if a.get("garde") != "acceptee":
                 md.append(f"- Suivi d'Arch refusé par la garde du programme : {a.get('garde') or 'verdict illisible'}")
+        if c.get("epss_comptes"):
+            e = c["epss_comptes"]
+            md.append(f"- EPSS : {e.get('lignes')} CVE, {e.get('refusees')} ligne(s) écartée(s)"
+                      + (" (première copie : point de départ)" if e.get("premiere") else "")
+                      + (f", scores du {e['date'][:10]}" if e.get("date") else ""))
+            if e.get("garde") != "acceptee":
+                md.append(f"- EPSS refusé par la garde du programme : {e.get('garde') or 'verdict illisible'}")
         humain = {}
         for ligne in lignes(kev_humain) if kev_humain else []:
             champs = ligne.split("\t")

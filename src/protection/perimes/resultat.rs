@@ -13,6 +13,9 @@ type Debut = (chrono::DateTime<chrono::Utc>, std::time::Instant);
 #[cfg(any(windows, test))] // l'écran ne tourne que sous Windows
 pub(super) fn resultat(b: &super::rapport::Bilan, debut: Debut) -> Resultat {
     let mut non_verifies = super::rapport::non_verifies(b);
+    // Le classement EPSS absent ou sous réserve : dit dans la couverture, sans constat « impossible » (les failles
+    // restent critiques, rien n'est baissé).
+    non_verifies.extend(b.epss.iter().cloned());
     // Rien de suivi trouvé : le verdict reste « non vérifié » (un logiciel installé ailleurs n'est pas vu), mais il
     // dit pourquoi, comme l'écran ; sans cela le rapport disait « pas tout vérifié » sans aucune ligne « ? ».
     if b.juges.is_empty() && non_verifies.is_empty() {
@@ -64,6 +67,7 @@ mod tests {
             kev: Ok(Vec::new()),
             age: None,
             manques: Vec::new(),
+            epss: Vec::new(),
         };
         let r = resultat(&b, (chrono::Utc::now(), std::time::Instant::now()));
         assert_eq!(r.verdict(), "non-verifie");

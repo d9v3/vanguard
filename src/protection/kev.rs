@@ -92,8 +92,8 @@ pub(crate) struct Lu {
     pub refus: Option<Invraisemblance>,
 }
 
-/// Une durée lisible : en heures jusqu'à deux jours, en jours au-delà.
-fn duree(d: Duration) -> String {
+/// Une durée lisible : en heures jusqu'à deux jours, en jours au-delà. La même pour l'EPSS (`classement_epss`).
+pub(crate) fn duree(d: Duration) -> String {
     let heures = d.as_secs() / 3600;
     if heures < 48 {
         trf!("{heures} h", "{heures} h")
@@ -311,7 +311,14 @@ fn depuis(aujourd_hui: NaiveDate, jours: u32) -> NaiveDate {
 pub fn json(jours: u32) {
     let debut = (chrono::Utc::now(), std::time::Instant::now());
     let aujourd_hui = chrono::Local::now().date_naive();
-    let r = resultat::resultat(catalogue_et_age(None), jours, aujourd_hui, cves_ici, debut);
+    let r = resultat::resultat(
+        catalogue_et_age(None),
+        jours,
+        aujourd_hui,
+        cves_ici,
+        crate::protection::classement_epss::classement,
+        debut,
+    );
     crate::modele::resultat::verser(&r);
     println!("{}", crate::modele::resultat::json(&r));
 }
@@ -331,12 +338,10 @@ fn entrees(v: &serde_json::Value) -> Option<&Vec<serde_json::Value>> {
 
 /// La CVE d'une entrée, seule condition pour qu'elle soit lue (`analyser`) et comptée (`mesurer`) : de la forme
 /// `CVE-AAAA-NNNN`, quatre chiffres ou plus à la fin, en chiffres ASCII. Une entrée vide ou d'une autre forme ne
-/// compte jamais pour une faille.
+/// compte jamais pour une faille. La même forme que l'EPSS (`epss::cve_stricte`) : une CVE se retrouve d'une liste à
+/// l'autre.
 fn cve_de(e: &serde_json::Value) -> Option<String> {
-    let cve = e["cveID"].as_str()?.trim().to_uppercase();
-    let (annee, numero) = cve.strip_prefix("CVE-")?.split_once('-')?;
-    let chiffres = |t: &str| t.bytes().all(|o| o.is_ascii_digit());
-    (annee.len() == 4 && numero.len() >= 4 && chiffres(annee) && chiffres(numero)).then_some(cve)
+    super::epss::cve_stricte(e["cveID"].as_str()?)
 }
 
 /// `dateReleased` (horodatage ISO 8601) en secondes depuis 1970 : la date à laquelle la CISA a publié la liste.
@@ -451,6 +456,26 @@ pub fn ecran(jours: u32) {
             "⚠ Flaws matched against this computer's packages with a caveat: {note}."
         );
         afficher_aligne("  ", &texte, 2, couleur(crate::risk::Niveau::Moyen));
+    }
+    // L'EPSS, comme dans le résultat : les failles d'ici probables hors catalogue, ou pourquoi elles ne sont pas
+    // classées ; rien n'est dit faible.
+    if let Some(cves) = ici.as_ref().filter(|c| !c.is_empty()) {
+        let mut notes = Vec::new();
+        match crate::protection::classement_epss::classement(cves) {
+            Ok(c) => {
+                if let Some(t) = resultat::texte_epss(&c, cves, &lu.failles) {
+                    notes.push(t);
+                }
+                notes.extend(c.reserves.iter().map(|r| format!("{r}.")));
+            }
+            Err(raison) => notes.push(format!(
+                "{}.",
+                crate::protection::classement_epss::non_disponible(&raison.to_string())
+            )),
+        }
+        for note in notes {
+            afficher_aligne("  ", &format!("⚠ {note}"), 2, couleur(crate::risk::Niveau::Moyen));
+        }
     }
     println!();
     for e in &liste {
@@ -845,6 +870,7 @@ mod tests {
                 7,
                 NaiveDate::from_ymd_opt(2099, 12, 31).unwrap(),
                 || Ok(CvesIci::default()),
+                |_| Ok(crate::protection::classement_epss::Classement::default()),
                 (chrono::Utc::now(), std::time::Instant::now()),
             )
         };

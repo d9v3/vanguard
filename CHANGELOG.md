@@ -22,6 +22,11 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   liste incomplète. La date du suivi vient des années citées par au moins deux groupes ; il n'est dit tenu qu'avec
   20 groupes récents au moins. La veille de nuit lit aussi la vraie liste, sous la même garde.
 
+- **Failles rangées par leur probabilité d'exploitation (données EPSS de FIRST), sans jamais en baisser une.** Au bilan
+  d'Arch, dans les dernières failles et pour Firefox et Edge, une faille d'au moins 10 % monte à moyen au moins ; une
+  faille du catalogue de la CISA reste critique. La liste entière est téléchargée, gardée un jour, sous la même garde
+  que le catalogue ; absente, refusée ou figée, rien ne change et « classement EPSS non disponible » est dit.
+
 ## 30 novembre 2026 : versions 0.104.0 et 0.105.0
 
 - **Linux : le bilan dit la baisse que root tient encore sans le compte.** Quand root tient encore « Toujours

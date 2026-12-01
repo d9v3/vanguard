@@ -35,6 +35,8 @@ pub(crate) const HOTES: &[&str] = &[
     "codeload.github.com",
     "edgeupdates.microsoft.com",
     "endoflife.date",
+    // Probabilités d'exploitation des failles (EPSS de FIRST), liste entière.
+    "epss.empiricalsecurity.com",
     "formulae.brew.sh",
     "product-details.mozilla.org",
     "res.public.onecdn.static.microsoft",

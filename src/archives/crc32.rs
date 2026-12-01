@@ -31,7 +31,13 @@ const TABLE: [u32; 256] = {
 };
 
 pub(crate) fn crc32(octets: &[u8]) -> u32 {
-    !octets.iter().fold(!0u32, |c, &o| {
+    crc32_suite(0, octets)
+}
+
+/// Le CRC-32 de `a` suivi de `octets`, connaissant `crc = crc32(a)` : un contenu lu par morceaux (`gzip::
+/// degzip_en_flux`) se contrôle sans être gardé entier.
+pub(crate) fn crc32_suite(crc: u32, octets: &[u8]) -> u32 {
+    !octets.iter().fold(!crc, |c, &o| {
         // L'octet de poids faible de c, mêlé à o : (c ^ o) & 0xff.
         let [bas, ..] = c.to_le_bytes();
         #[expect(clippy::indexing_slicing, reason = "un octet indexe une table de 256 entrées")]
@@ -49,5 +55,15 @@ mod tests {
     fn valeurs_de_reference() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
         assert_eq!(crc32(b""), 0);
+    }
+
+    /// Par morceaux, coupés n'importe où : la même valeur que d'un coup.
+    #[test]
+    fn par_morceaux() {
+        let tout = b"123456789 et la suite, coupee n'importe ou";
+        for coupe in 0..=tout.len() {
+            let (a, b) = tout.split_at(coupe);
+            assert_eq!(crc32_suite(crc32(a), b), crc32(tout), "coupé à {coupe}");
+        }
     }
 }

@@ -241,6 +241,19 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   CVEs, or fewer than 20 groups affecting Arch, over the current year and the previous one is reported as barely
   maintained, whether or not a flaw is found: being up to date then matters more. The nightly watch reads the real
   list under the same guard, against the previous night's copy, and alerts as soon as an entry is set aside.
+  FIRST's EPSS (epss.empiricalsecurity.com, the probability that a CVE is exploited within 30 days) only ranks: the
+  whole list is downloaded once a day, without sending anything from this computer, and read as a stream (32 MiB
+  compressed, 64 MiB uncompressed, a million lines and 64 bytes per line at most; a score outside [0, 1], NaN or
+  written "0,5" is set aside, never read as 0). The same guard refuses fewer than 200,000 CVEs, a response older than
+  the kept copy (its `score_date`), a response that loses more than a fifth of its CVEs, a date in the future, and a
+  list where more than one line in a hundred is set aside: the previous copy is used, and the refusal is said. The
+  rule is asymmetric: a flaw in the CISA catalog stays critical whatever its EPSS, a flaw with an EPSS of at least
+  10% comes out by name, at least medium, and the others are ordered by EPSS. Without a ranking (no copy, a copy
+  that is unreadable, refused or more than a month old, scores FIRST has not recomputed for a month), nothing goes
+  down and nothing is called low: "EPSS ranking not available", with the reason. What the guard does not stop: a
+  forged, more recent list under TLS; it can wrongly RAISE a flaw, never hide one. A list FIRST has not recomputed
+  for 7 days is called frozen, as a caveat. The nightly watch reads the real list under the same guard, against the
+  previous night's copy, and alerts on a refusal, a line set aside or frozen scores.
 - **The account variables that readings keep.** A system tool run to read runs under your account, with an environment
   emptied except for a short list (language, terminal, desktop, HOME, TMPDIR, TZ, the XDG folders, the proxy). What a
   program of your account can still change there: the proxy (http_proxy…) can make a network reading fail or detour
@@ -1331,6 +1344,7 @@ less safe (neither TLS 1.2 nor the classical exchange alone): a middlebox could 
 | `feodotracker.abuse.ch` | Botnet servers | Nothing |
 | `raw.githubusercontent.com` | Stalkerware indicators (Échap) | Nothing |
 | `www.cisa.gov` | Exploited vulnerabilities (KEV) | Nothing |
+| `epss.empiricalsecurity.com` | Exploitation probabilities of vulnerabilities (FIRST's EPSS), whole list, once a day | Nothing |
 | `security.archlinux.org` | Arch security tracker (package vulnerabilities), whole list, on Arch only | Nothing |
 | `www.loldrivers.io` | Vulnerable drivers | Nothing |
 | `armmf.adobe.com`, `clients.config.office.net`, `edgeupdates.microsoft.com`, `res.public.onecdn.static.microsoft`, `product-details.mozilla.org`, `versionhistory.googleapis.com`, `versions.brave.com`, `slack.com`, `formulae.brew.sh`, `endoflife.date`, `codeload.github.com` | Latest software versions and security advisories, whole lists | Nothing |

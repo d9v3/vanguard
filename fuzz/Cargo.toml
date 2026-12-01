@@ -104,6 +104,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "epss"
+path = "fuzz_targets/epss.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "zip"
 path = "fuzz_targets/zip.rs"
 test = false

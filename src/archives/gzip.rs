@@ -1,7 +1,8 @@
 //! gzip (RFC 1952), lu par miniz_oxide : l'en-tête sauté (nom, commentaire, champ libre et son contrôle), puis le
 //! flux deflate. Deux lectures : `degzip`, celle des fichiers de cet ordinateur (bases de pacman, mtree), qui ne
 //! regarde pas la fin du membre ; `degzip_controle`, celle des fichiers téléchargés, qui vérifie en plus le CRC-32 et
-//! la taille écrits à la fin de chaque membre : un téléchargement coupé ou abîmé ne passe pas pour un fichier entier.
+//! la taille écrits à la fin de chaque membre : un téléchargement coupé ou abîmé ne passe pas pour un fichier entier ;
+//! `degzip_en_flux`, la même, morceau par morceau, pour un gros fichier qu'on ne garde pas entier (EPSS).
 //!
 //! Lecteur pur (miniz_oxide seul, sans `crate::`) : le banc de fuzzing l'inclut par son chemin. Les deux lectures
 //! sont donc compilées partout, sans servir partout.
@@ -106,6 +107,71 @@ fn degzip_controle_avant(octets: &[u8], limite: usize, echeance: std::time::Inst
         debut = fin.checked_add(8)?;
         if debut == octets.len() {
             return Some(contenu);
+        }
+    }
+}
+
+/// Les octets compressés donnés d'un coup au décodeur en flux, et la taille de son tampon de sortie.
+const TRANCHE: usize = 64 << 10;
+
+/// Le contenu d'un gzip téléchargé, lu EN FLUX : chaque morceau décompressé (au plus 64 Kio) est passé à `rappel`
+/// dès qu'il sort, sans que le tout soit jamais gardé en mémoire ; mêmes contrôles que `degzip_controle` (chaque
+/// membre, son CRC-32 et sa taille, au plus `limite` octets en tout, rien après le dernier membre). `Some(total)` :
+/// tout est entier et contrôlé. `None` : pas du gzip, coupé, abîmé, plus grand que la limite, trop lent, ou `rappel`
+/// a dit stop (`false`). Les morceaux déjà passés à `rappel` avant un refus ne valent rien : celui qui les lit ne
+/// garde son résultat que sur `Some`.
+pub(crate) fn degzip_en_flux(octets: &[u8], limite: usize, rappel: &mut dyn FnMut(&[u8]) -> bool) -> Option<usize> {
+    degzip_en_flux_avant(octets, limite, std::time::Instant::now().checked_add(DELAI)?, rappel)
+}
+
+/// `degzip_en_flux`, tous les membres lus avant `echeance`.
+fn degzip_en_flux_avant(
+    octets: &[u8],
+    limite: usize,
+    echeance: std::time::Instant,
+    rappel: &mut dyn FnMut(&[u8]) -> bool,
+) -> Option<usize> {
+    use miniz_oxide::inflate::stream::{InflateState, inflate};
+    use miniz_oxide::{DataFormat, MZFlush, MZStatus};
+    let mut sortie = vec![0u8; TRANCHE];
+    let (mut total, mut debut) = (0usize, 0usize);
+    loop {
+        let mut pos = debut_du_flux(octets, debut)?;
+        // L'état du décodeur garde lui-même la fenêtre de 32 Kio des renvois en arrière : la sortie se vide à chaque
+        // tour, et la mémoire reste la même quelle que soit la taille du contenu.
+        let mut etat = InflateState::new_boxed(DataFormat::Raw);
+        let (mut crc, mut taille) = (0u32, 0u32);
+        loop {
+            let bout = pos.saturating_add(TRANCHE).min(octets.len());
+            let r = inflate(&mut etat, octets.get(pos..bout)?, &mut sortie, MZFlush::None);
+            pos = pos.checked_add(r.bytes_consumed)?;
+            let morceau = sortie.get(..r.bytes_written)?;
+            // La borne regardée à chaque morceau : une bombe s'arrête à `limite`, sans aller plus loin.
+            total = total.checked_add(morceau.len()).filter(|&t| t <= limite)?;
+            crc = super::crc32::crc32_suite(crc, morceau);
+            // ISIZE : la taille modulo 2³² (RFC 1952) ; les quatre octets de poids faible de la longueur.
+            let [l0, l1, l2, l3, ..] = morceau.len().to_le_bytes();
+            taille = taille.wrapping_add(u32::from_le_bytes([l0, l1, l2, l3]));
+            if !morceau.is_empty() && !rappel(morceau) {
+                return None;
+            }
+            match r.status {
+                Ok(MZStatus::StreamEnd) => break,
+                // Rien lu ni produit : le décodeur ne peut plus avancer (jamais de boucle sans fin).
+                Ok(_) if r.bytes_consumed == 0 && r.bytes_written == 0 => return None,
+                Ok(_) if std::time::Instant::now() >= echeance => return None,
+                Ok(_) => {}
+                // `Buf` : l'entrée s'épuise avant le bloc final (coupé) ; `Data` : un code deflate invalide.
+                Err(_) => return None,
+            }
+        }
+        let [c0, c1, c2, c3, t0, t1, t2, t3] = *octets.get(pos..)?.first_chunk::<8>()?;
+        if u32::from_le_bytes([c0, c1, c2, c3]) != crc || u32::from_le_bytes([t0, t1, t2, t3]) != taille {
+            return None;
+        }
+        debut = pos.checked_add(8)?;
+        if debut == octets.len() {
+            return Some(total);
         }
     }
 }
@@ -238,6 +304,88 @@ mod tests {
         assert_eq!(degzip_avant(&gz, contenu.len() - 1, loin), None);
     }
 
+    /// Lu en flux : les morceaux, mis bout à bout.
+    fn en_flux(gz: &[u8], limite: usize) -> Option<Vec<u8>> {
+        let mut tout = Vec::new();
+        let n = degzip_en_flux(gz, limite, &mut |m| {
+            assert!(m.len() <= TRANCHE);
+            tout.extend_from_slice(m);
+            true
+        })?;
+        assert_eq!(n, tout.len());
+        Some(tout)
+    }
+
+    /// Le flux rend ce que rend la lecture entière, sur les mêmes cas : un membre, deux, abîmé, coupé, suivi.
+    #[test]
+    fn en_flux_comme_degzip_controle() {
+        // Plus grand que plusieurs tranches, et peu compressible : plusieurs tours de la boucle.
+        let texte: Vec<u8> = (0u32..300_000)
+            .flat_map(|i| (i.wrapping_mul(2_654_435_761) >> 13).to_le_bytes())
+            .collect();
+        let bon = membre(&texte, &SIMPLE);
+        assert_eq!(en_flux(&bon, 4 << 20).as_deref(), Some(&texte[..]));
+        let mut deux = bon.clone();
+        deux.extend(membre(b"suite\n", &SIMPLE));
+        assert_eq!(en_flux(&deux, 4 << 20), degzip_controle(&deux, 4 << 20));
+        let n = bon.len();
+        for (i, x) in [(n - 8, 1u8), (n - 1, 1), (n / 2, 0x40), (20, 0xff)] {
+            let mut abime = bon.clone();
+            abime[i] ^= x;
+            assert_eq!(en_flux(&abime, 4 << 20), None, "abîmé en {i}");
+        }
+        for coupe in [n - 1, n - 8, n / 2, 11, 3, 0] {
+            assert_eq!(en_flux(&bon[..coupe], 4 << 20), None, "coupé à {coupe}");
+        }
+        let mut suivi = bon.clone();
+        suivi.extend(b"<html>");
+        assert_eq!(en_flux(&suivi, 4 << 20), None);
+        assert_eq!(en_flux(b"<html>Connexion requise</html>", 4 << 20), None);
+        // Le rappel qui dit stop arrête tout.
+        assert_eq!(degzip_en_flux(&bon, 4 << 20, &mut |_| false), None);
+    }
+
+    /// La bombe, en flux : arrêtée à la limite, sans jamais tenir plus d'un morceau en mémoire ; pile à la limite,
+    /// entière. Plusieurs membres : la limite vaut pour la somme.
+    #[test]
+    fn en_flux_bombe_arretee() {
+        let gros = vec![0u8; 16 << 20];
+        let bombe = membre(&gros, &SIMPLE);
+        let mut vus = 0usize;
+        assert_eq!(
+            degzip_en_flux(&bombe, 4 << 20, &mut |m| {
+                vus += m.len();
+                true
+            }),
+            None
+        );
+        assert!(vus <= 4 << 20, "{vus}");
+        assert_eq!(en_flux(&bombe, 16 << 20).map(|v| v.len()), Some(16 << 20));
+        let mut deux = membre(&gros[..1 << 20], &SIMPLE);
+        deux.extend(membre(&gros[..1 << 20], &SIMPLE));
+        assert_eq!(en_flux(&deux, (2 << 20) - 1), None);
+        assert_eq!(en_flux(&deux, 2 << 20).map(|v| v.len()), Some(2 << 20));
+    }
+
+    /// Des blocs vides : lus avec une échéance lointaine, refusés quand elle est passée.
+    #[test]
+    fn en_flux_arrete_a_l_echeance() {
+        let contenu = vec![b'a'; 1 << 16];
+        let mut gz = SIMPLE.to_vec();
+        gz.extend(super::super::deflate::tests::vides_puis(256 << 10, &contenu));
+        gz.extend(crc32(&contenu).to_le_bytes());
+        gz.extend(u32::try_from(contenu.len()).unwrap().to_le_bytes());
+        let loin = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        assert_eq!(
+            degzip_en_flux_avant(&gz, 1 << 20, loin, &mut |_| true),
+            Some(contenu.len())
+        );
+        assert_eq!(
+            degzip_en_flux_avant(&gz, 1 << 20, std::time::Instant::now(), &mut |_| true),
+            None
+        );
+    }
+
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig { cases: 2000, failure_persistence: None, ..proptest::prelude::ProptestConfig::default() })]
         #[test]
@@ -260,8 +408,11 @@ mod tests {
             let i = i % abime.len();
             abime[i] ^= x;
             if let Some(lu) = degzip_controle(&abime, 1 << 16) {
-                proptest::prop_assert_eq!(lu, contenu);
+                proptest::prop_assert_eq!(lu, contenu.clone());
             }
+            // En flux : le même verdict que la lecture entière.
+            proptest::prop_assert_eq!(en_flux(&abime, 1 << 16), degzip_controle(&abime, 1 << 16));
+            proptest::prop_assert_eq!(en_flux(&gz, 1 << 16), Some(contenu));
         }
     }
 }

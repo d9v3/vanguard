@@ -240,6 +240,10 @@ pub(crate) const INVENTAIRE: &[FichierEtat] = &[
     local("malwarebazaar", "protection::empreintes"),
     local("echap", "protection::espions::echap"),
     local("kev", "protection::kev"),
+    local(
+        crate::protection::classement_epss::LIEU.0,
+        "protection::classement_epss",
+    ),
     local("arch", "machine::linux::maj"),
     local("feodo", "protection::sortantes"),
     local("threatfox", "protection::abuse_ch"),
@@ -690,6 +694,10 @@ mod tests {
             "copie de la liste d'Échap, scellée avec sa date par socle::cache",
         ),
         ("kev", "copie du catalogue KEV, scellée avec sa date par socle::cache"),
+        (
+            "epss",
+            "copie de la liste EPSS de FIRST, scellée avec sa date par socle::cache",
+        ),
         (
             "arch",
             "copie du suivi de sécurité d'Arch, scellée avec sa date par socle::cache",

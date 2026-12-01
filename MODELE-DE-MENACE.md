@@ -250,6 +250,20 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   paquet ». Un suivi qui compte moins de 100 CVE, ou moins de 20 groupes touchant Arch, sur l'année en cours et la
   précédente est dit peu tenu, avec ou sans faille trouvée : être à jour compte alors davantage. La veille de nuit lit
   la vraie liste sous la même garde, face à la copie de la nuit d'avant, et alerte dès qu'une entrée est écartée.
+  L'EPSS de FIRST (epss.empiricalsecurity.com, la probabilité qu'une CVE soit exploitée dans les 30 jours) ne sert
+  qu'à classer : la liste entière est téléchargée une fois par jour, sans rien envoyer de ce poste, et lue en flux
+  (32 Mio compressés, 64 Mio en clair, un million de lignes et 64 octets par ligne au plus ; un score hors de [0, 1],
+  NaN ou écrit « 0,5 » est écarté, jamais lu comme 0). La même garde refuse moins de 200 000 CVE, une réponse plus
+  ancienne que la copie gardée (sa `score_date`), une réponse qui perd plus d'un cinquième de ses CVE, une date dans
+  le futur, et une liste dont plus d'une ligne sur cent est écartée : la copie d'avant sert, et le refus est dit. La
+  règle est asymétrique : une faille du catalogue de la CISA reste critique quel que soit son EPSS, une faille d'EPSS
+  d'au moins 10 % sort nommée, au moins en moyen, et les autres se rangent dans l'ordre de l'EPSS. Sans classement
+  (pas de copie, copie illisible, refusée ou de plus d'un mois, scores que FIRST n'a pas recalculés depuis un mois),
+  rien ne baisse et rien n'est dit faible : « classement EPSS non disponible », avec la raison. Ce que la garde
+  n'arrête pas : une liste forgée plus récente, sous TLS ; elle peut faire MONTER une faille à tort, jamais en cacher
+  une. Une liste que FIRST n'a pas recalculée depuis 7 jours est dite figée, en réserve. La veille de nuit lit la
+  vraie liste sous la même garde, face à la copie de la nuit d'avant, et alerte sur un refus, une ligne écartée ou
+  des scores figés.
 - **Les variables du compte que gardent les lectures.** Un outil du système lancé pour lire tourne sous votre compte,
   avec un environnement vidé sauf une courte liste (la langue, le terminal, le bureau, HOME, TMPDIR, TZ, les dossiers
   XDG, le proxy). Ce qu'un programme de votre compte peut encore y changer : le proxy (http_proxy…) peut faire échouer
@@ -1399,6 +1413,7 @@ des serveurs. Une poignée TLS refusée est dite comme telle par les mises à jo
 | `feodotracker.abuse.ch` | Serveurs de botnets | Rien |
 | `raw.githubusercontent.com` | Indicateurs de logiciels espions (Échap) | Rien |
 | `www.cisa.gov` | Failles exploitées (KEV) | Rien |
+| `epss.empiricalsecurity.com` | Probabilités d'exploitation des failles (EPSS de FIRST), liste entière, une fois par jour | Rien |
 | `security.archlinux.org` | Suivi de sécurité d'Arch (failles des paquets), liste entière, sous Arch seulement | Rien |
 | `www.loldrivers.io` | Pilotes vulnérables | Rien |
 | `armmf.adobe.com`, `clients.config.office.net`, `edgeupdates.microsoft.com`, `res.public.onecdn.static.microsoft`, `product-details.mozilla.org`, `versionhistory.googleapis.com`, `versions.brave.com`, `slack.com`, `formulae.brew.sh`, `endoflife.date`, `codeload.github.com` | Dernières versions des logiciels et avis de sécurité, listes entières | Rien |

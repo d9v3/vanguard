@@ -201,10 +201,10 @@ pub(crate) struct Mesure {
 ///
 /// Ce qu'elle n'arrête pas : une liste falsifiée plus récente et de même taille (seul TLS la tient) ; et sans base
 /// (premier téléchargement, sceau effacé ou changé, copie de plus de `base_max`), seuls le plancher, la forme et la
-/// date future jugent. Sources gardées : le catalogue KEV (`protection::kev::GARDE`) et le suivi de sécurité d'Arch
-/// (`machine::linux::maj::GARDE_SUIVI`, 1 000 groupes, date à l'année). Sources sans garde, au comportement d'avant :
-/// abuse.ch, Échap, versions des logiciels, LOLDrivers, Feodo Tracker. Plancher prévu pour un lecteur à venir : EPSS,
-/// 200 000 lignes (date `score_date`).
+/// date future jugent. Sources gardées : le catalogue KEV (`protection::kev::GARDE`), le suivi de sécurité d'Arch
+/// (`machine::linux::maj::GARDE_SUIVI`, 1 000 groupes, date à l'année) et l'EPSS de FIRST
+/// (`protection::classement_epss::GARDE`, 200 000 CVE, date `score_date`). Sources sans garde, au comportement
+/// d'avant : abuse.ch, Échap, versions des logiciels, LOLDrivers, Feodo Tracker.
 #[derive(Clone, Copy)]
 pub(crate) struct Garde {
     pub plancher: u64,
@@ -460,10 +460,11 @@ fn verrou(lieu: (&str, &str)) -> std::io::Result<super::Verrou> {
 /// Les dossiers où le code garde ses copies (le premier membre de leur lieu), liste fermée : la quarantaine, elle,
 /// garde des fichiers sous le nom qu'ils avaient, aux droits retirés, et un « x.verrou » mis en quarantaine se lisait
 /// comme le verrou d'une copie remplacé. Tenue égale aux copies de l'inventaire (`modele::inventaire`, ses essais).
-pub(crate) const DOSSIERS_DES_COPIES: [&str; 10] = [
+pub(crate) const DOSSIERS_DES_COPIES: [&str; 11] = [
     "arch",
     "echap",
     "empreintes",
+    "epss",
     "feodo",
     "kev",
     "loldrivers",
@@ -627,8 +628,8 @@ pub(crate) fn liste_gardee(
 }
 
 /// Les essais d'une source : `liste_gardee`, le travail sans Internet donné (le réglage du processus, partagé par
-/// tous les essais, reste tel quel). Seul le suivi d'Arch (Linux) s'en sert pour l'instant.
-#[cfg(all(test, target_os = "linux"))]
+/// tous les essais, reste tel quel). Le suivi d'Arch (Linux) et l'EPSS (`protection::classement_epss`) s'en servent.
+#[cfg(test)]
 pub(crate) fn liste_gardee_selon(
     hors_ligne: bool,
     demande: crate::http::Demande,

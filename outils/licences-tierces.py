@@ -77,6 +77,12 @@ LISTES_TELECHARGEES = [
         "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
     ),
     (
+        "Probabilités d'exploitation EPSS de FIRST (données EPSS de FIRST) / FIRST's EPSS exploitation probabilities "
+        "(EPSS data from FIRST)",
+        "libre, attribution demandée / free to use, attribution requested",
+        "https://www.first.org/epss",
+    ),
+    (
         "Versions publiées par les éditeurs (Mozilla, Google, Microsoft, Adobe, Brave, Slack), des faits / Versions "
         "published by the publishers, facts",
         "sans licence / no licence",

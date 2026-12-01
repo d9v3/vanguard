@@ -53,7 +53,8 @@ fn tel_quel(ok: bool, brut: &[u8]) -> Option<Vec<u8>> {
     ok.then(|| brut.to_vec())
 }
 
-/// Les sources hors de la table des versions : catalogue de la CISA, liste d'Échap, LOLDrivers, Feodo Tracker.
+/// Les sources hors de la table des versions : catalogue de la CISA, liste d'Échap, LOLDrivers, Feodo Tracker, liste
+/// EPSS de FIRST.
 const AUTRES: &[Canari] = &[
     Canari {
         id: "kev",
@@ -91,6 +92,24 @@ const AUTRES: &[Canari] = &[
         id: "feodo",
         demande: crate::protection::sortantes::demande_feodo,
         lecteur: |b| tel_quel(crate::protection::sortantes::feodo_lisible(b), b),
+    },
+    Canari {
+        id: "epss",
+        demande: crate::protection::classement_epss::demande,
+        // La même garde que le programme (sans copie d'avant : la mesure et son plancher) ; le verdict face à la
+        // copie d'hier vient de `canaris_epss`, que le rapport exige « acceptee ».
+        lecteur: |b| {
+            tel_quel(
+                crate::socle::cache::juger(
+                    &crate::protection::classement_epss::GARDE,
+                    None,
+                    b,
+                    crate::socle::cache::maintenant_signe(),
+                )
+                .is_ok(),
+                b,
+            )
+        },
     },
 ];
 
@@ -348,6 +367,92 @@ fn canaris_arch() {
     .unwrap();
 }
 
+/// Ce que la garde du programme (`classement_epss::GARDE`) et son lecteur disent de la liste EPSS du jour, pour
+/// `epss-comptes.json`.
+#[derive(Debug, PartialEq)]
+struct GardeDuEpss {
+    /// Les lignes lues, et celles que le lecteur écarte.
+    lignes: u64,
+    refusees: u64,
+    /// `score_date`, relue en UTC ; `None` si la liste ne se lit pas.
+    date: Option<String>,
+    /// « acceptee » ; « illisible » (le lecteur ne la lit pas) ; la raison du refus que le programme opposerait, la
+    /// copie d'hier (quand elle est là) servant de copie gardée ; acceptée mais dite sous réserve chez tout le monde :
+    /// « ecartees » (des lignes écartées), « figee » (scores pas recalculés depuis `SOURCE_FIGEE`).
+    verdict: &'static str,
+}
+
+/// La liste EPSS jugée par les mêmes fonctions que le programme (`epss::lire`, `classement_epss::GARDE`,
+/// `cache::juger`) : une liste qui changerait de forme, maigrirait, reculerait ou se figerait se voit dans le rapport
+/// de la nuit avant chez quiconque. `maintenant` : l'heure du jugement.
+fn garde_du_epss(brut: &[u8], hier: Option<&[u8]>, maintenant: i64) -> GardeDuEpss {
+    use crate::protection::{classement_epss, epss};
+    use crate::socle::cache::Invraisemblance;
+    let Ok(lu) = epss::lire(brut, &std::collections::HashSet::new()) else {
+        return GardeDuEpss {
+            lignes: 0,
+            refusees: 0,
+            date: None,
+            verdict: "illisible",
+        };
+    };
+    let figee =
+        u64::try_from(maintenant.saturating_sub(lu.date)).is_ok_and(|s| s > classement_epss::SOURCE_FIGEE.as_secs());
+    let verdict = match crate::socle::cache::juger(
+        &classement_epss::GARDE,
+        hier.and_then(classement_epss::mesurer),
+        brut,
+        maintenant,
+    ) {
+        Ok(_) if lu.refusees > 0 => "ecartees",
+        Ok(_) if figee => "figee",
+        Ok(_) => "acceptee",
+        Err(Invraisemblance::MesureIllisible) => "mesure-illisible",
+        Err(Invraisemblance::SousPlancher) => "sous-plancher",
+        Err(Invraisemblance::DateFuture) => "date-future",
+        Err(Invraisemblance::Recul) => "recul",
+        Err(Invraisemblance::Retrecie) => "retrecie",
+    };
+    GardeDuEpss {
+        lignes: lu.lignes,
+        refusees: lu.refusees,
+        date: chrono::DateTime::from_timestamp(lu.date, 0).map(|d| d.to_rfc3339()),
+        verdict,
+    }
+}
+
+/// La liste EPSS du jour (`brut/epss`) face à la dernière acceptée d'une nuit d'avant (`VANGUARD_CANARIS_AVANT_EPSS`,
+/// son `epss.csv.gz`) : `epss-comptes.json`, que le rapport relit comme `kev-comptes.json` (un verdict absent ou autre
+/// qu'« acceptee » n'est jamais vert).
+#[test]
+#[ignore = "copies réelles : seulement par la veille de nuit (VANGUARD_CANARIS)"]
+fn canaris_epss() {
+    let Some(dossier) = dossier() else {
+        return crate::essais::saute("VANGUARD_CANARIS non donné");
+    };
+    let Ok(brut) = std::fs::read(dossier.join("brut/epss")) else {
+        return crate::essais::saute("pas de brut/epss dans VANGUARD_CANARIS");
+    };
+    let hier = std::env::var_os("VANGUARD_CANARIS_AVANT_EPSS").and_then(|f| std::fs::read(f).ok());
+    let g = garde_du_epss(&brut, hier.as_deref(), crate::socle::cache::maintenant_signe());
+    // Acceptée, la copie devient celle face à laquelle la nuit suivante juge la sienne (comme kev.json).
+    if g.verdict == "acceptee" {
+        std::fs::write(dossier.join("epss.csv.gz"), &brut).unwrap();
+    }
+    std::fs::write(
+        dossier.join("epss-comptes.json"),
+        serde_json::json!({
+            "lignes": g.lignes,
+            "refusees": g.refusees,
+            "premiere": hier.is_none(),
+            "date": g.date,
+            "garde": g.verdict,
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
 /// Les failles ajoutées au catalogue depuis la copie d'hier (`VANGUARD_CANARIS_AVANT`) : `kev-nouvelles.json` ne
 /// porte que des champs sûrs (identifiant, logiciel suivi, rançongiciel), le seul fichier qui peut aller à l'IA ;
 /// le texte de la CISA (éditeur, produit, nom) ne va que dans `kev-nouvelles-humain.tsv`, pour le rapport de l'auteur.
@@ -441,6 +546,7 @@ fn canaris_attendus_du_rapport() {
     let mut ici: std::collections::BTreeSet<&str> = SOURCES.iter().map(|s| s.id).collect();
     ici.extend(AUTRES.iter().map(|c| c.id));
     ici.extend(["arch", "abuse-ch"]);
+    assert!(ici.contains("epss"));
     #[cfg(target_os = "linux")]
     assert_eq!(ARCH.id, "arch");
     assert_eq!(attendus, ici);
@@ -503,6 +609,46 @@ fn garde_du_kev_dans_les_comptes() {
     let doublons = serde_json::to_vec(&doublons).unwrap();
     let g = garde_du_kev(&doublons, None, HORLOGE);
     assert_eq!((g.count_egal, g.verdict), (false, "mesure-illisible"));
+}
+
+/// La garde de la liste EPSS vue par la veille (valeurs inventées, rien ne part) : le verdict que le programme rendrait
+/// face à la copie d'hier ; des lignes écartées ou des scores figés jamais verts ; le canari refuse ce que le programme
+/// refuserait.
+#[test]
+fn garde_du_epss_dans_les_comptes() {
+    use crate::protection::classement_epss::liste_inventee;
+    // Le 1er avril 2026, et une liste du 31 mars.
+    const HORLOGE: i64 = 1_775_001_600;
+    let epss = AUTRES.iter().find(|c| c.id == "epss").unwrap();
+    let bon = liste_inventee("2026-03-31T12:00:00Z", 200_000, "");
+    assert_eq!(
+        garde_du_epss(&bon, None, HORLOGE),
+        GardeDuEpss {
+            lignes: 200_000,
+            refusees: 0,
+            date: Some("2026-03-31T12:00:00+00:00".into()),
+            verdict: "acceptee",
+        }
+    );
+    // Le lecteur du canari juge à l'heure de la veille : la liste inventée, datée d'avant, passe.
+    assert!((epss.lecteur)(&bon).is_some());
+    let hier = liste_inventee("2026-03-31T13:00:00Z", 200_000, "");
+    assert_eq!(garde_du_epss(&bon, Some(&hier), HORLOGE).verdict, "recul");
+    let gros = liste_inventee("2026-03-30T12:00:00Z", 260_000, "");
+    assert_eq!(garde_du_epss(&bon, Some(&gros), HORLOGE).verdict, "retrecie");
+    let court = liste_inventee("2026-03-31T12:00:00Z", 1_000, "");
+    assert_eq!(garde_du_epss(&court, None, HORLOGE).verdict, "sous-plancher");
+    assert!((epss.lecteur)(&court).is_none());
+    let futur = liste_inventee("2099-03-31T12:00:00Z", 200_000, "");
+    assert_eq!(garde_du_epss(&futur, None, HORLOGE).verdict, "date-future");
+    assert!((epss.lecteur)(&futur).is_none());
+    let figee = liste_inventee("2026-03-20T12:00:00Z", 200_000, "");
+    assert_eq!(garde_du_epss(&figee, None, HORLOGE).verdict, "figee");
+    let ecartee = liste_inventee("2026-03-31T12:00:00Z", 200_000, "CVE-99-1,0.5,0.5\n");
+    let g = garde_du_epss(&ecartee, None, HORLOGE);
+    assert_eq!((g.refusees, g.verdict), (1, "ecartees"));
+    let g = garde_du_epss(b"<html>portail</html>", None, HORLOGE);
+    assert_eq!((g.lignes, g.date, g.verdict), (0, None, "illisible"));
 }
 
 /// La garde du suivi d'Arch vue par la veille (valeurs inventées, rien ne part) : le verdict que le programme rendrait
