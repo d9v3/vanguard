@@ -63,3 +63,34 @@ pub mod yara;
 // après une mesure en VM (voir conception-rancongiciel.md).
 #[cfg(target_os = "linux")]
 pub(crate) mod rancongiciel;
+
+/// L'allure d'un interrupteur de protection, sans langue : le champ « allure » de `vanguard protection --json`, que
+/// la fenêtre lit au lieu de deviner l'état d'après ses mots traduits. Chaque source la donne dans le même `match`
+/// que son texte, à partir du vrai état (jamais du texte), pour que les deux ne puissent pas diverger.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Allure {
+    Allume,
+    Eteint,
+    /// Voulue, mais elle ne protège pas comme prévu : en pause, à l'arrêt, relâchée, entrées ouvertes, changée hors
+    /// de Vanguard, réglages ou fichier illisibles. Une baisse, dite comme telle.
+    Degrade,
+    /// Un autre état, dit tel quel, sans jugement. Valeur admise du JSON, que la fenêtre comprend déjà ; aucun état
+    /// ne la donne aujourd'hui (« un clic, avec votre accord » est le réglage par défaut du blocage, donc allumé).
+    #[expect(dead_code, reason = "valeur admise du champ « allure », pour un état à venir")]
+    Nuance,
+    /// Pas une protection, et son état de repos est normal : hors du compte. N'y mettre rien qui protège.
+    Facultatif,
+}
+
+impl Allure {
+    /// Le mot écrit dans le JSON : fixe, jamais traduit.
+    pub(crate) fn mot(self) -> &'static str {
+        match self {
+            Allure::Allume => "allume",
+            Allure::Eteint => "eteint",
+            Allure::Degrade => "degrade",
+            Allure::Nuance => "nuance",
+            Allure::Facultatif => "option",
+        }
+    }
+}

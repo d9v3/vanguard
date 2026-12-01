@@ -299,7 +299,8 @@ pub(crate) const OPTIONS_EN: &[(&str, &str, &str)] = &[
     ("autotest", "json", "The report as JSON, for a script (without any value read on the computer)"),
     ("autotest", "compte_rendu", "The report for Claude as JSON: one cause per gap, with its identifiers (the nightly \
                                   watch's format, without any value read on the computer)"),
-    ("protection", "json", "The switches' state as JSON, for a script: nothing is changed"),
+    ("protection", "json", "The switches' state as JSON, for a script: nothing is changed. “allure” as a fixed \
+                            word: allume, eteint, degrade, nuance or option"),
     ("diagnostic", "json", "The result as JSON, for a script: nothing changes"),
     ("lenteur", "json", "The result as JSON, for a script: nothing changes"),
     ("mises-a-jour", "json", "The result as JSON, for a script: nothing is installed, no question"),

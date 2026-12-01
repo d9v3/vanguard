@@ -3925,13 +3925,41 @@ fn couper_rancon() {
     );
 }
 
+#[cfg(test)]
 fn precision_de(activee: Option<bool>, vivant: bool, pause: bool) -> &'static str {
+    etat_de(activee, vivant, pause).0
+}
+
+/// La précision et son allure, dans le même `match`. Voulu mais à l'arrêt (peut-être tué par un autre programme) ou
+/// en pause : dégradé ; l'unité qu'on ne sait pas lire est dite coupée, comme dans le texte.
+fn etat_de(activee: Option<bool>, vivant: bool, pause: bool) -> (&'static str, crate::protection::Allure) {
+    use crate::protection::Allure;
     match (activee, vivant, pause) {
-        (Some(true), true, true) => tr!("allumé, en pause (temps réel)", "on, paused (real-time off)"),
-        (Some(true), true, false) => tr!("allumé", "on"),
-        (Some(true), false, _) => tr!("allumé, à l'arrêt", "on, stopped"),
-        _ => tr!("coupé", "off"),
+        (Some(true), true, true) => (
+            tr!("allumé, en pause (temps réel)", "on, paused (real-time off)"),
+            Allure::Degrade,
+        ),
+        (Some(true), true, false) => (tr!("allumé", "on"), Allure::Allume),
+        (Some(true), false, _) => (tr!("allumé, à l'arrêt", "on, stopped"), Allure::Degrade),
+        _ => (tr!("coupé", "off"), Allure::Eteint),
     }
+}
+
+/// Chaque précision que `etat_de` peut écrire, dans la langue du moment, avec son allure.
+#[cfg(test)]
+pub(crate) fn etats_possibles() -> Vec<(&'static str, crate::protection::Allure)> {
+    let mut v = Vec::new();
+    for activee in [Some(true), Some(false), None] {
+        for vivant in [true, false] {
+            for pause in [true, false] {
+                let e = etat_de(activee, vivant, pause);
+                if !v.contains(&e) {
+                    v.push(e);
+                }
+            }
+        }
+    }
+    v
 }
 
 /// Le temps réel des fichiers en une phrase, pour l'écran de l'antivirus : l'état écrit par le veilleur s'il tourne,
@@ -3968,9 +3996,14 @@ pub(crate) fn phrase_des_fichiers() -> String {
 
 /// La précision de la ligne du menu : des fichiers lus, rien de lancé.
 pub(crate) fn precision() -> &'static str {
+    precision_et_allure().0
+}
+
+/// La précision de la ligne et son allure (`protection --json`), d'une seule lecture.
+pub(crate) fn precision_et_allure() -> (&'static str, crate::protection::Allure) {
     let activee = crate::machine::linux::natif::unite_activee(UNITE, true);
     let vivant = lire_etat().is_some_and(|e| vivant_d_apres(&e, maintenant()));
-    precision_de(activee, vivant, crate::protection::temps_reel::coupure().is_some())
+    etat_de(activee, vivant, crate::protection::temps_reel::coupure().is_some())
 }
 
 /// Le constat du bilan.

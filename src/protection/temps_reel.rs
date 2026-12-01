@@ -431,8 +431,42 @@ pub(crate) fn valeur_de(e: &Etat, maintenant: i64) -> String {
     }
 }
 
+/// L'allure de l'état, sans langue (`protection --json`). Une coupure est une protection éteinte ; un fichier qui ne
+/// se lit plus laisse la protection tourner, mais rien ne dit plus ce qui était voulu : dégradée, jamais allumée.
+pub(crate) fn allure_de(e: &Etat) -> super::Allure {
+    match e {
+        Etat::EnMarche | Etat::Echue(_) => super::Allure::Allume,
+        Etat::Coupee(_) => super::Allure::Eteint,
+        Etat::Illisible(_) => super::Allure::Degrade,
+    }
+}
+
 pub(crate) fn valeur() -> String {
     valeur_de(&etat(), maintenant())
+}
+
+/// La valeur et son allure, d'une seule lecture : jamais deux états lus à deux moments.
+pub(crate) fn valeur_et_allure() -> (String, super::Allure) {
+    let e = etat();
+    (valeur_de(&e, maintenant()), allure_de(&e))
+}
+
+/// Chaque valeur que `valeur_de` peut écrire, dans la langue du moment, avec son allure ; l'heure d'une échéance
+/// écrite « 17:30 » (elle dépend du fuseau de la machine).
+#[cfg(test)]
+pub(crate) fn etats_possibles() -> Vec<(String, super::Allure)> {
+    let m = 1_800_000_000;
+    let c = |jusqu_a| Coupure { depuis: m, jusqu_a };
+    [
+        Etat::EnMarche,
+        Etat::Echue(c(Some(m))),
+        Etat::Coupee(c(None)),
+        Etat::Coupee(c(Some(m))),
+        Etat::Illisible("essai".into()),
+    ]
+    .iter()
+    .map(|e| (valeur_de(e, m).replace(&heure(m, m), "17:30"), allure_de(e)))
+    .collect()
 }
 
 /// Un état tel qu'il se montre maintenant (avant et après un changement).

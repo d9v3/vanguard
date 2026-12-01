@@ -233,22 +233,68 @@ fn dire_administrateur() {
 
 /// L'état, court, pour la ligne du menu.
 pub fn etat_court() -> &'static str {
-    etat_court_de(
+    etat_court_et_allure().0
+}
+
+/// L'état court et son allure (`protection --json`), d'une seule lecture des réglages.
+pub(crate) fn etat_court_et_allure() -> (&'static str, crate::protection::Allure) {
+    court_de(
         parametres::charger(),
         crate::protection::temps_reel::coupure().is_some(),
     )
 }
 
 /// L'état court de `lu` ; `coupee` : la protection en temps réel est coupée, et la protection active ne bloque donc
-/// rien toute seule.
+/// rien toute seule. Le texte seul, pour les essais.
+#[cfg(test)]
 fn etat_court_de(lu: Result<Parametres, crate::modele::Echec>, coupee: bool) -> &'static str {
+    court_de(lu, coupee).0
+}
+
+/// Le texte et l'allure dans le même `match`. En pause ou réglages illisibles : dégradé. « Un clic » est le réglage
+/// par défaut : chaque menace trouvée propose « Bloquer », la protection fait ce qui est prévu, allumée.
+fn court_de(lu: Result<Parametres, crate::modele::Echec>, coupee: bool) -> (&'static str, super::Allure) {
+    use crate::protection::Allure;
     match lu {
-        Ok(p) if p.actif() && coupee => tr!("en pause (temps réel coupé)", "paused (real-time off)"),
-        Ok(p) if p.actif() => tr!("protection active", "active protection"),
-        Ok(p) if p.rien() => tr!("désactivé", "off"),
-        Ok(_) => tr!("un clic, avec votre accord", "one click, with your consent"),
-        Err(_) => tr!("réglages illisibles", "settings unreadable"),
+        Ok(p) if p.actif() && coupee => (
+            tr!("en pause (temps réel coupé)", "paused (real-time off)"),
+            Allure::Degrade,
+        ),
+        Ok(p) if p.actif() => (tr!("protection active", "active protection"), Allure::Allume),
+        Ok(p) if p.rien() => (tr!("désactivé", "off"), Allure::Eteint),
+        Ok(_) => (
+            tr!("un clic, avec votre accord", "one click, with your consent"),
+            Allure::Allume,
+        ),
+        Err(_) => (tr!("réglages illisibles", "settings unreadable"), Allure::Degrade),
     }
+}
+
+/// Chaque état court que `court_de` peut écrire, dans la langue du moment, avec son allure.
+#[cfg(test)]
+pub(crate) fn etats_possibles() -> Vec<(&'static str, crate::protection::Allure)> {
+    let mut actif = Parametres {
+        accord: Some("x".into()),
+        ..Parametres::default()
+    };
+    let _ = actif.regler(Categorie::Programmes, Mode::Automatique);
+    let mut rien = Parametres::default();
+    for c in Categorie::TOUTES {
+        let _ = rien.regler(c, Mode::Desactive);
+    }
+    let illisible = || {
+        Err(crate::modele::Echec::new(
+            "essai",
+            crate::modele::Raison::Illisible("x".into()),
+        ))
+    };
+    vec![
+        court_de(Ok(actif.clone()), true),
+        court_de(Ok(actif), false),
+        court_de(Ok(rien), true),
+        court_de(Ok(Parametres::default()), true),
+        court_de(illisible(), false),
+    ]
 }
 
 fn est(mot: &str, mots: &[&str]) -> bool {

@@ -1921,19 +1921,78 @@ pub fn commande(etat: Option<&str>) {
 
 /// La précision de la ligne du menu (33 caractères au plus).
 pub(crate) fn etat_court() -> &'static str {
+    etat_court_et_allure().0
+}
+
+/// L'état court et son allure (`protection --json`), d'une seule lecture.
+pub(crate) fn etat_court_et_allure() -> (&'static str, crate::protection::Allure) {
+    mots_de(court())
+}
+
+/// L'état du mode, tel que la ligne du menu le dit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Court {
+    Repos,
+    Portail,
+    EntreesOuvertes,
+    Defait,
+    Allume,
+    AFinir,
+    NonFiable,
+}
+
+fn court() -> Court {
     match lire_etat() {
-        Lu::Absent => tr!("café, hôtel : allumer, éteindre", "café, hotel: turn on, off"),
-        Lu::Fiable(e) if e.etape == Etape::Portail => tr!("DNS chiffré relâché", "encrypted DNS relaxed"),
-        Lu::Fiable(e) if e.etape == Etape::Allume && !a_moitie(&e) && e.entrees_ouvertes => {
-            tr!("allumé, entrées ouvertes", "on, incoming open")
-        }
-        Lu::Fiable(e) if e.etape == Etape::Allume && !a_moitie(&e) && defait_ailleurs(&e) => {
-            tr!("allumé, réglage défait", "on, setting undone")
-        }
-        Lu::Fiable(e) if e.etape == Etape::Allume && !a_moitie(&e) => tr!("allumé", "on"),
-        Lu::Fiable(_) => tr!("à finir : interrompu ou à moitié", "to finish: interrupted or half"),
-        Lu::NonFiable(_) => tr!("état changé hors de Vanguard", "state changed outside Vanguard"),
+        Lu::Absent => Court::Repos,
+        Lu::Fiable(e) if e.etape == Etape::Portail => Court::Portail,
+        Lu::Fiable(e) if e.etape == Etape::Allume && !a_moitie(&e) && e.entrees_ouvertes => Court::EntreesOuvertes,
+        Lu::Fiable(e) if e.etape == Etape::Allume && !a_moitie(&e) && defait_ailleurs(&e) => Court::Defait,
+        Lu::Fiable(e) if e.etape == Etape::Allume && !a_moitie(&e) => Court::Allume,
+        Lu::Fiable(_) => Court::AFinir,
+        Lu::NonFiable(_) => Court::NonFiable,
     }
+}
+
+/// Le texte et l'allure dans le même `match`. Au repos, le mode n'est pas une baisse : il s'allume dans un café ou
+/// un hôtel, sa place ordinaire est éteinte, hors du compte. Allumé mais relâché, ouvert, défait, à moitié posé ou
+/// changé hors de Vanguard : il ne protège pas comme prévu, dégradé.
+fn mots_de(c: Court) -> (&'static str, crate::protection::Allure) {
+    use crate::protection::Allure;
+    match c {
+        Court::Repos => (
+            tr!("café, hôtel : allumer, éteindre", "café, hotel: turn on, off"),
+            Allure::Facultatif,
+        ),
+        Court::Portail => (tr!("DNS chiffré relâché", "encrypted DNS relaxed"), Allure::Degrade),
+        Court::EntreesOuvertes => (tr!("allumé, entrées ouvertes", "on, incoming open"), Allure::Degrade),
+        Court::Defait => (tr!("allumé, réglage défait", "on, setting undone"), Allure::Degrade),
+        Court::Allume => (tr!("allumé", "on"), Allure::Allume),
+        Court::AFinir => (
+            tr!("à finir : interrompu ou à moitié", "to finish: interrupted or half"),
+            Allure::Degrade,
+        ),
+        Court::NonFiable => (
+            tr!("état changé hors de Vanguard", "state changed outside Vanguard"),
+            Allure::Degrade,
+        ),
+    }
+}
+
+/// Chaque état court que `mots_de` peut écrire, dans la langue du moment, avec son allure.
+#[cfg(test)]
+pub(crate) fn etats_possibles() -> Vec<(&'static str, crate::protection::Allure)> {
+    [
+        Court::Repos,
+        Court::Portail,
+        Court::EntreesOuvertes,
+        Court::Defait,
+        Court::Allume,
+        Court::AFinir,
+        Court::NonFiable,
+    ]
+    .into_iter()
+    .map(mots_de)
+    .collect()
 }
 
 /// Le mode tient-il le DNS d'une connexion ? « DNS le plus rapide » ne le change pas tant qu'il est là : la remise

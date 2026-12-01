@@ -3457,6 +3457,14 @@ fn protection_en_json() {
         assert!(ids.contains(&id), "{id} absent : {ids:?}");
     }
     assert!(liste.iter().all(|i| i["nom"].is_string() && i["etat"].is_string()));
+    // « allure » : un mot fixe, jamais traduit, que la fenêtre lit au lieu de deviner d'après « etat ».
+    for i in liste {
+        let allure = i["allure"].as_str().unwrap_or_default();
+        assert!(
+            ["allume", "eteint", "degrade", "nuance", "option"].contains(&allure),
+            "allure inconnue : {i}"
+        );
+    }
     let refus = vanguard("fr", &["protection", "--json", "non"], "", 60);
     assert_eq!(refus.code, Some(2), "{}", refus.texte);
     // --json après un mot vaut pour la commande : « etat --json » rend le même JSON ; « oui --json » et

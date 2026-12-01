@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "linux")]
 use crate::machine;
+use crate::protection::Allure;
 use crate::ui::*;
 use crate::{depanner, entretien, langue, logiciels, optimiser, protection, raccourci, reseau, selection, ui};
 
@@ -559,10 +560,19 @@ const _: () = assert!(OUTILS.len() == Action::Desinstaller as usize + 1);
 /// La précision de la ligne Surveillance. Le temps réel coupé, la minuterie est là, mais chaque passe s'arrête au
 /// début : « activée » seul le cacherait.
 pub(crate) fn precision_surveillance(active: bool, temps_reel_coupe: bool) -> &'static str {
+    surveillance_de(active, temps_reel_coupe).0
+}
+
+/// La précision de la surveillance et son allure, dans le même `match` : la minuterie posée mais le temps réel
+/// coupé ne surveille rien, dégradée.
+fn surveillance_de(active: bool, temps_reel_coupe: bool) -> (&'static str, Allure) {
     match (active, temps_reel_coupe) {
-        (true, true) => tr!("activée, en pause (temps réel)", "on, paused (real-time off)"),
-        (true, false) => tr!("activée", "on"),
-        (false, _) => tr!("désactivée", "off"),
+        (true, true) => (
+            tr!("activée, en pause (temps réel)", "on, paused (real-time off)"),
+            Allure::Degrade,
+        ),
+        (true, false) => (tr!("activée", "on"), Allure::Allume),
+        (false, _) => (tr!("désactivée", "off"), Allure::Eteint),
     }
 }
 
@@ -883,70 +893,90 @@ pub(crate) fn interrupteur_wifi_public(mot: &str) -> Result<String, String> {
     }
 }
 
-/// Les interrupteurs de protection : un identifiant stable (pour `--json`), leur nom et leur état, dans la langue du
-/// moment. Le veilleur n'existe que sous Linux.
-pub(crate) fn interrupteurs() -> Vec<(&'static str, &'static str, String)> {
-    let oui_non = |b: bool| {
-        if b {
-            tr!("activé", "on")
-        } else {
-            tr!("désactivé", "off")
-        }
-    };
+/// Un interrupteur de protection : un identifiant stable (pour `--json`), son nom et son état dans la langue du
+/// moment, et son allure, sans langue, tirée du même état que le texte.
+pub(crate) struct Interrupteur {
+    pub id: &'static str,
+    pub nom: &'static str,
+    pub etat: String,
+    pub allure: Allure,
+}
+
+/// Une protection allumée ou éteinte, dite « activé » ou « désactivé ».
+fn oui_non(b: bool) -> (&'static str, Allure) {
+    if b {
+        (tr!("activé", "on"), Allure::Allume)
+    } else {
+        (tr!("désactivé", "off"), Allure::Eteint)
+    }
+}
+
+/// Les interrupteurs de protection. Le veilleur n'existe que sous Linux.
+pub(crate) fn interrupteurs() -> Vec<Interrupteur> {
+    let ligne = |id, nom, (etat, allure): (String, Allure)| Interrupteur { id, nom, etat, allure };
+    let court = |(etat, allure): (&str, Allure)| (etat.to_string(), allure);
     let mut lignes = vec![
-        (
+        ligne(
             "temps-reel",
             tr!("Protection en temps réel", "Real-time protection"),
-            protection::temps_reel::valeur(),
+            protection::temps_reel::valeur_et_allure(),
         ),
-        (
+        ligne(
             "surveillance",
             tr!("Surveillance toutes les heures", "Hourly monitoring"),
-            precision_surveillance(
+            court(surveillance_de(
                 reseau::surveillance::active(),
                 protection::temps_reel::coupure().is_some(),
-            )
-            .to_string(),
+            )),
         ),
-        (
+        ligne(
             "entretien",
             tr!("Entretien du mois", "Monthly maintenance"),
-            oui_non(entretien::active()).to_string(),
+            court(oui_non(entretien::active())),
         ),
-        (
+        ligne(
             "blocage",
             tr!("Blocage des menaces", "Threat blocking"),
-            protection::blocage::etat_court().to_string(),
+            court(protection::blocage::etat_court_et_allure()),
         ),
     ];
-    if cfg!(target_os = "linux") {
-        lignes.push(("veilleur", tr!("Veilleur", "Watcher"), precision_veilleur().to_string()));
-    }
+    #[cfg(target_os = "linux")]
+    lignes.push(ligne(
+        "veilleur",
+        tr!("Veilleur", "Watcher"),
+        court(machine::linux::veilleur::precision_et_allure()),
+    ));
     lignes.extend([
-        (
+        ligne(
             "sites-dangereux",
             tr!("Sites dangereux bloqués", "Dangerous sites blocked"),
-            oui_non(protection::sites_bloques::bloc_present()).to_string(),
+            court(oui_non(protection::sites_bloques::bloc_present())),
         ),
-        (
+        ligne(
             "wifi-public",
             tr!("Mode Wi-Fi public", "Public Wi-Fi mode"),
-            reseau::wifi_public::etat_court().to_string(),
+            court(reseau::wifi_public::etat_court_et_allure()),
         ),
-        (
+        // Le raccourci n'est pas une protection : présent ou non, hors du compte (`Allure::Facultatif`).
+        ligne(
             "raccourci",
             tr!("Raccourci sur cet ordinateur", "Shortcut on this computer"),
-            oui_non(raccourci::chemin().is_some_and(|c| c.exists())).to_string(),
+            (
+                oui_non(raccourci::chemin().is_some_and(|c| c.exists())).0.to_string(),
+                Allure::Facultatif,
+            ),
         ),
     ]);
     lignes
 }
 
 /// `vanguard protection --json` : les interrupteurs, sans rien changer ni verser au journal (un état, pas un examen).
-pub(crate) fn interrupteurs_json(lignes: &[(&str, &str, String)]) -> String {
+/// « etat » est le texte de la langue du moment, à montrer ; « allure » (allume, eteint, degrade, nuance, option)
+/// est fixe, sans langue, à lire par un programme.
+pub(crate) fn interrupteurs_json(lignes: &[Interrupteur]) -> String {
     let liste: Vec<serde_json::Value> = lignes
         .iter()
-        .map(|(id, nom, etat)| serde_json::json!({"interrupteur": id, "nom": nom, "etat": etat}))
+        .map(|i| serde_json::json!({"interrupteur": i.id, "nom": i.nom, "etat": i.etat, "allure": i.allure.mot()}))
         .collect();
     serde_json::to_string_pretty(&serde_json::json!({ "interrupteurs": liste })).unwrap_or_default()
 }
@@ -954,11 +984,121 @@ pub(crate) fn interrupteurs_json(lignes: &[(&str, &str, String)]) -> String {
 /// `vanguard protection` : chaque interrupteur de protection et son état, en un écran.
 pub(crate) fn etat_de_la_protection() {
     titre(tr!("Protection : les interrupteurs", "Protection: the switches"));
-    for (_, nom, etat) in interrupteurs() {
-        println!("  {:<32} {etat}", format!("{nom} :"));
+    for i in interrupteurs() {
+        println!("  {:<32} {}", format!("{} :", i.nom), i.etat);
     }
     trp!(
         "\n  {GRIS}vanguard protection non [--pendant 1h|4h] : couper d'un coup la protection en temps réel ; oui : la remettre.{RESET}",
         "\n  {GRIS}vanguard protection off [--for 1h|4h]: turn real-time protection off at once; on: turn it back on.{RESET}"
     );
+}
+
+#[cfg(test)]
+mod essais_allure {
+    use super::*;
+
+    /// Chaque état que `interrupteurs` peut écrire, par interrupteur : (identifiant, texte, allure), dans la langue
+    /// du moment.
+    fn etats() -> Vec<(&'static str, String, Allure)> {
+        let mut v: Vec<(&'static str, String, Allure)> = Vec::new();
+        let mut ajouter = |id, (etat, allure): (String, Allure)| {
+            if !v.iter().any(|(i, e, _)| *i == id && *e == etat) {
+                v.push((id, etat, allure));
+            }
+        };
+        for e in protection::temps_reel::etats_possibles() {
+            ajouter("temps-reel", e);
+        }
+        for (a, c) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (etat, allure) = surveillance_de(a, c);
+            ajouter("surveillance", (etat.into(), allure));
+        }
+        for b in [true, false] {
+            let (etat, allure) = oui_non(b);
+            ajouter("entretien", (etat.into(), allure));
+        }
+        for (etat, allure) in protection::blocage::etats_possibles() {
+            ajouter("blocage", (etat.into(), allure));
+        }
+        #[cfg(target_os = "linux")]
+        for (etat, allure) in machine::linux::veilleur::etats_possibles() {
+            ajouter("veilleur", (etat.into(), allure));
+        }
+        for b in [true, false] {
+            let (etat, allure) = oui_non(b);
+            ajouter("sites-dangereux", (etat.into(), allure));
+        }
+        for (etat, allure) in reseau::wifi_public::etats_possibles() {
+            ajouter("wifi-public", (etat.into(), allure));
+        }
+        for b in [true, false] {
+            ajouter("raccourci", (oui_non(b).0.into(), Allure::Facultatif));
+        }
+        v
+    }
+
+    /// La fenêtre lit ces états dans fenetre/essais/etats-protection.json (sa lecture de secours, sans le champ
+    /// « allure », doit donner la même allure en français et en anglais) : le fichier suit le programme. S'il
+    /// diffère, l'essai écrit le contenu attendu, à recopier dans le fichier après relecture.
+    #[test]
+    fn la_fenetre_connait_chaque_etat() {
+        let fr = etats();
+        let en = crate::langue::en_anglais(etats);
+        assert_eq!(fr.len(), en.len(), "un état sans sa traduction");
+        let attendus: Vec<serde_json::Value> = fr
+            .iter()
+            .zip(&en)
+            .map(|((id, f, a), (id_en, e, a_en))| {
+                assert_eq!((id, a), (id_en, a_en), "{f} / {e} : l'allure change avec la langue");
+                serde_json::json!({"interrupteur": id, "fr": f, "en": e, "allure": a.mot()})
+            })
+            .collect();
+        let fichier: serde_json::Value =
+            serde_json::from_str(include_str!("../../fenetre/essais/etats-protection.json")).expect("JSON lisible");
+        let mut connus: Vec<serde_json::Value> = fichier["etats"].as_array().cloned().unwrap_or_default();
+        // Le veilleur n'existe que sous Linux : ailleurs, ses lignes du fichier ne se comparent pas.
+        if cfg!(not(target_os = "linux")) {
+            connus.retain(|e| e["interrupteur"] != "veilleur");
+        }
+        assert!(
+            connus == attendus,
+            "fenetre/essais/etats-protection.json à refaire :\n{}",
+            serde_json::to_string_pretty(&serde_json::json!({ "etats": attendus })).unwrap_or_default()
+        );
+    }
+
+    /// Le champ « allure » est écrit, en mots fixes, à côté de l'état traduit : rien n'est retiré.
+    #[test]
+    fn le_json_porte_l_allure() {
+        let lignes = [
+            Interrupteur {
+                id: "temps-reel",
+                nom: "Protection en temps réel",
+                etat: "non (jusqu'à reprise)".into(),
+                allure: Allure::Eteint,
+            },
+            Interrupteur {
+                id: "raccourci",
+                nom: "Raccourci",
+                etat: "désactivé".into(),
+                allure: Allure::Facultatif,
+            },
+        ];
+        let v: serde_json::Value = serde_json::from_str(&interrupteurs_json(&lignes)).expect("JSON lisible");
+        assert_eq!(
+            v,
+            serde_json::json!({"interrupteurs": [
+                {"interrupteur": "temps-reel", "nom": "Protection en temps réel", "etat": "non (jusqu'à reprise)",
+                 "allure": "eteint"},
+                {"interrupteur": "raccourci", "nom": "Raccourci", "etat": "désactivé", "allure": "option"},
+            ]})
+        );
+        for i in interrupteurs() {
+            assert!(
+                ["allume", "eteint", "degrade", "nuance", "option"].contains(&i.allure.mot()),
+                "{}",
+                i.id
+            );
+        }
+    }
 }

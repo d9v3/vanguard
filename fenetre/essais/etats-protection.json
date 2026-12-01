@@ -1,0 +1,178 @@
+{
+  "etats": [
+    {
+      "interrupteur": "temps-reel",
+      "fr": "oui",
+      "en": "yes",
+      "allure": "allume"
+    },
+    {
+      "interrupteur": "temps-reel",
+      "fr": "non (jusqu'à reprise)",
+      "en": "no (until turned back on)",
+      "allure": "eteint"
+    },
+    {
+      "interrupteur": "temps-reel",
+      "fr": "non (jusqu'à 17:30)",
+      "en": "no (until 17:30)",
+      "allure": "eteint"
+    },
+    {
+      "interrupteur": "temps-reel",
+      "fr": "oui (fichier illisible)",
+      "en": "yes (file unreadable)",
+      "allure": "degrade"
+    },
+    {
+      "interrupteur": "surveillance",
+      "fr": "activée, en pause (temps réel)",
+      "en": "on, paused (real-time off)",
+      "allure": "degrade"
+    },
+    {
+      "interrupteur": "surveillance",
+      "fr": "activée",
+      "en": "on",
+      "allure": "allume"
+    },
+    {
+      "interrupteur": "surveillance",
+      "fr": "désactivée",
+      "en": "off",
+      "allure": "eteint"
+    },
+    {
+      "interrupteur": "entretien",
+      "fr": "activé",
+      "en": "on",
+      "allure": "allume"
+    },
+    {
+      "interrupteur": "entretien",
+      "fr": "désactivé",
+      "en": "off",
+      "allure": "eteint"
+    },
+    {
+      "interrupteur": "blocage",
+      "fr": "en pause (temps réel coupé)",
+      "en": "paused (real-time off)",
+      "allure": "degrade"
+    },
+    {
+      "interrupteur": "blocage",
+      "fr": "protection active",
+      "en": "active protection",
+      "allure": "allume"
+    },
+    {
+      "interrupteur": "blocage",
+      "fr": "désactivé",
+      "en": "off",
+      "allure": "eteint"
+    },
+    {
+      "interrupteur": "blocage",
+      "fr": "un clic, avec votre accord",
+      "en": "one click, with your consent",
+      "allure": "allume"
+    },
+    {
+      "interrupteur": "blocage",
+      "fr": "réglages illisibles",
+      "en": "settings unreadable",
+      "allure": "degrade"
+    },
+    {
+      "interrupteur": "veilleur",
+      "fr": "allumé, en pause (temps réel)",
+      "en": "on, paused (real-time off)",
+      "allure": "degrade"
+    },
+    {
+      "interrupteur": "veilleur",
+      "fr": "allumé",
+      "en": "on",
+      "allure": "allume"
+    },
+    {
+      "interrupteur": "veilleur",
+      "fr": "allumé, à l'arrêt",
+      "en": "on, stopped",
+      "allure": "degrade"
+    },
+    {
+      "interrupteur": "veilleur",
+      "fr": "coupé",
+      "en": "off",
+      "allure": "eteint"
+    },
+    {
+      "interrupteur": "sites-dangereux",
+      "fr": "activé",
+      "en": "on",
+      "allure": "allume"
+    },
+    {
+      "interrupteur": "sites-dangereux",
+      "fr": "désactivé",
+      "en": "off",
+      "allure": "eteint"
+    },
+    {
+      "interrupteur": "wifi-public",
+      "fr": "café, hôtel : allumer, éteindre",
+      "en": "café, hotel: turn on, off",
+      "allure": "option"
+    },
+    {
+      "interrupteur": "wifi-public",
+      "fr": "DNS chiffré relâché",
+      "en": "encrypted DNS relaxed",
+      "allure": "degrade"
+    },
+    {
+      "interrupteur": "wifi-public",
+      "fr": "allumé, entrées ouvertes",
+      "en": "on, incoming open",
+      "allure": "degrade"
+    },
+    {
+      "interrupteur": "wifi-public",
+      "fr": "allumé, réglage défait",
+      "en": "on, setting undone",
+      "allure": "degrade"
+    },
+    {
+      "interrupteur": "wifi-public",
+      "fr": "allumé",
+      "en": "on",
+      "allure": "allume"
+    },
+    {
+      "interrupteur": "wifi-public",
+      "fr": "à finir : interrompu ou à moitié",
+      "en": "to finish: interrupted or half",
+      "allure": "degrade"
+    },
+    {
+      "interrupteur": "wifi-public",
+      "fr": "état changé hors de Vanguard",
+      "en": "state changed outside Vanguard",
+      "allure": "degrade"
+    },
+    {
+      "interrupteur": "raccourci",
+      "fr": "activé",
+      "en": "on",
+      "allure": "option"
+    },
+    {
+      "interrupteur": "raccourci",
+      "fr": "désactivé",
+      "en": "off",
+      "allure": "option"
+    }
+  ]
+}

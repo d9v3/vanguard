@@ -67,7 +67,8 @@ pub(crate) enum Commande {
     /// dangereux, Wi-Fi public, raccourci) ; « oui » ou « non » [--pendant 1h|4h] agit sur la protection en temps
     /// réel, comme « parametres temps-reel ».
     Protection {
-        /// L'état des interrupteurs en JSON, pour un script : rien n'est changé.
+        /// L'état des interrupteurs en JSON, pour un script : rien n'est changé. « allure » en mot fixe : allume,
+        /// eteint, degrade, nuance ou option.
         #[arg(long)]
         json: bool,
         /// oui ou non (on, off), puis --pendant 1h ou 4h pour une coupure qui se termine seule.
