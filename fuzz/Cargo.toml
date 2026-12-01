@@ -389,3 +389,17 @@ path = "fuzz_targets/vercmp.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "cna"
+path = "fuzz_targets/cna.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cna_contact"
+path = "fuzz_targets/cna_contact.rs"
+test = false
+doc = false
+bench = false
