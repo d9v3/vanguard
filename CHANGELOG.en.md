@@ -123,7 +123,11 @@ example, finds it, to rebuild it if needed.
 
 - **Window: the home screen's Protection tile shows a drop as it is.** A protection that is off becomes the main
   value (“1 protection off”) and the sentence names it; a state in other words reads “to check” with the state
-  as is, and an unreadable switch is always mentioned, never counted as on.
+  as is, and an unreadable switch is always mentioned, never counted as on. Each state's meaning comes from a fixed
+  field, `allure`, that `vanguard protection --json` now writes (allume, eteint, degrade, nuance, option): the same
+  color in French and English, real-time protection or the watcher turned off reads as off, a lowering as degraded,
+  and what is only an option (the shortcut, public Wi-Fi at rest) stays out of the count. The tile reads itself
+  again when the home screen is shown and its reading is more than 5 minutes old, and gives its time.
 
 ## November 30, 2026: versions 0.104.0 and 0.105.0
 

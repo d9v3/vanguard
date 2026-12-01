@@ -126,7 +126,12 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
 
 - **Fenêtre : la tuile Protection de l'accueil montre la baisse telle quelle.** Une protection éteinte devient la
   valeur forte (« 1 protection éteinte ») et la phrase la nomme ; un état en d'autres mots se dit « à vérifier »
-  avec son état tel quel, un interrupteur illisible est toujours dit, jamais compté comme allumé.
+  avec son état tel quel, un interrupteur illisible est toujours dit, jamais compté comme allumé. Le sens de chaque
+  état vient d'un champ fixe, `allure`, que `vanguard protection --json` écrit désormais (allume, eteint, degrade,
+  nuance, option) : la même couleur en français et en anglais, un temps réel ou un veilleur coupé dit éteint, une
+  baisse dite dégradée, et ce qui n'est qu'une option (le raccourci, le Wi-Fi public au repos) hors du compte. La
+  tuile se relit d'elle-même quand l'accueil est montré et que sa lecture date de plus de 5 minutes, et dit son
+  heure.
 
 ## 30 novembre 2026 : versions 0.104.0 et 0.105.0
 
