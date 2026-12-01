@@ -122,6 +122,12 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   La veille de nuit garde la dernière copie acceptée hors de sa purge de sept jours : une semaine de refus ne fait plus
   juger la nuit suivante comme une première ; une copie d'avant illisible est dite, jamais verte.
 
+## 0.106 (en préparation)
+
+- **Fenêtre : la tuile Protection de l'accueil montre la baisse telle quelle.** Une protection éteinte devient la
+  valeur forte (« 1 protection éteinte ») et la phrase la nomme ; un état en d'autres mots se dit « à vérifier »
+  avec son état tel quel, un interrupteur illisible est toujours dit, jamais compté comme allumé.
+
 ## 30 novembre 2026 : versions 0.104.0 et 0.105.0
 
 - **Linux : le bilan dit la baisse que root tient encore sans le compte.** Quand root tient encore « Toujours

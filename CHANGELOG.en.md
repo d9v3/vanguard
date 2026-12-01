@@ -119,6 +119,12 @@ example, finds it, to rebuild it if needed.
   nightly watch keeps the last accepted copy out of its seven-day purge: a week of refusals no longer makes the next
   night judged as a first one; an unreadable previous copy is said, never green.
 
+## 0.106 (in preparation)
+
+- **Window: the home screen's Protection tile shows a drop as it is.** A protection that is off becomes the main
+  value (“1 protection off”) and the sentence names it; a state in other words reads “to check” with the state
+  as is, and an unreadable switch is always mentioned, never counted as on.
+
 ## November 30, 2026: versions 0.104.0 and 0.105.0
 
 - **Linux: the check reports a lowering root still holds without the account.** When root still holds "Always

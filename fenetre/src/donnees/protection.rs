@@ -80,8 +80,8 @@ pub struct Tuile {
     pub severite: Severite,
 }
 
-/// Les noms montrés dans la phrase de la tuile, au plus ; les autres sont comptés (« et 1 autre »). Le détail est sur
-/// l'écran Protection, où mène le clic.
+/// Les noms montrés dans la phrase de la tuile, au plus ; les autres sont comptés (« et 1 autre »). Le détail
+/// est sur l'écran Protection, où mène le clic.
 const NOMS_TUILE: usize = 2;
 /// Un nom ou un état dans la tuile : plus court que sur l'écran Protection, la tuile fait un tiers de largeur.
 const LONGUEUR_TUILE: usize = 40;
@@ -396,7 +396,10 @@ mod tests {
                 for c in t.phrase.chars().chain(t.valeur.chars()) {
                     assert!(!c.is_control(), "{nom:?} {c:?}");
                     assert!(
-                        !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'),
+                        !matches!(
+                            c,
+                            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
+                        ),
                         "{nom:?} {c:?}"
                     );
                 }
