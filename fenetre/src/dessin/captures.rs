@@ -1114,9 +1114,10 @@ fn mouvement(dossier: &Path) -> usize {
     faites + 1
 }
 
-/// La console (console/), en français, sombre et clair, en 1280×800 : vide, dépliée avec ses blocs, une commande en
-/// cours avec son étape et une file, un filtre, une recherche, une faute dans la saisie et sa suggestion. Le bloc « en
-/// cours » est posé dans le modèle (aucune commande ne tourne dans une capture) : l'en-tête reste au repos.
+/// La console (console/), en français, sombre et clair, en 1280×800 : vide (une rangée), repliée (deux lignes),
+/// dépliée avec ses blocs, une commande en cours avec son étape et une file, un filtre, une recherche, une faute
+/// dans la saisie et sa suggestion. Le bloc « en cours » est posé dans le modèle (aucune commande ne tourne dans une
+/// capture) : l'en-tête reste au repos.
 fn console(dossier: &Path) -> usize {
     use crate::console::Filtre;
     let dossier = dossier.join("console");
@@ -1126,8 +1127,9 @@ fn console(dossier: &Path) -> usize {
     let mut faites = 0;
     for sombre in [true, false] {
         let theme = if sombre { "sombre" } else { "clair" };
-        let cas: [(&str, usize, Filtre, Option<&str>); 6] = [
+        let cas: [(&str, usize, Filtre, Option<&str>); 7] = [
             ("vide", 0, Filtre::Tout, None),
+            ("repliee", 0, Filtre::Tout, None),
             ("blocs", super::console::LIGNES_DEPLIEE, Filtre::Tout, None),
             ("en-cours-et-file", super::console::LIGNES_DEPLIEE, Filtre::Tout, None),
             (
@@ -1164,7 +1166,10 @@ fn console(dossier: &Path) -> usize {
         super::appliquer_theme(&rendu.ctx, sombre);
         let mut appli = appli_remplie(false, sombre);
         rendu.rendre(taille, &[0.0, 0.5], |ui| image(&mut appli, None, ui));
-        let champ = egui::pos2(400.0, 254.0);
+        let champ = egui::pos2(
+            400.0,
+            64.0 + super::console::hauteur(super::console::LIGNES_REPLIEE) - 22.0,
+        );
         for e in [
             egui::Event::PointerMoved(champ),
             egui::Event::PointerButton {
@@ -1820,11 +1825,12 @@ fn choisir_a_la_souris_change_l_apercu_dessine() {
             .filter(|&(x, y)| a_peu_pres(t.pixel(x, y), c))
             .count()
     };
-    // Le premier pixel de cette couleur à gauche de `de`, sur sa ligne (à 12 points près en hauteur).
+    // Le premier pixel de cette couleur à gauche de `de`, sur sa ligne (à 12 points près en hauteur) et à 100 points
+    // au plus : pas la marque de la rubrique en vigueur, à gauche de la page, quand elle tombe à la même hauteur.
     let a_gauche = |t: &Toile, de: Pos2, c: Color32| {
         (-12..=12).find_map(|dy| {
             let y = (de.y as i32 + dy) as usize;
-            (0..de.x as usize)
+            ((de.x as usize).saturating_sub(100)..de.x as usize)
                 .rev()
                 .find(|&x| a_peu_pres(t.pixel(x, y), c))
                 .map(|x| Pos2::new(x as f32 - 3.0, y as f32))

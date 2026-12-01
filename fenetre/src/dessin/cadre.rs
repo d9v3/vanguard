@@ -36,7 +36,7 @@ pub fn tout(appli: &mut Appli, ui: &mut Ui) {
         .show_separator_line(false)
         .frame(Frame::new().fill(p.fond))
         .show(ui, |ui| barre(appli, ui));
-    let lignes = super::console::lignes(ui.ctx());
+    let lignes = super::console::lignes(ui.ctx(), appli.console.is_empty());
     egui::Panel::top("console")
         .exact_size(super::console::hauteur(lignes))
         .resizable(false)

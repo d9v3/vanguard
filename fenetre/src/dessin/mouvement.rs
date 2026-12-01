@@ -466,7 +466,8 @@ mod tests {
         image(&ctx, &mut appli, 1.5, egui::Pos2::ZERO, false);
         appli.revenir();
         // … revenue à l'instant : le clic tombe pendant l'arrivée de l'accueil.
-        let tuile = egui::pos2(300.0, 420.0);
+        // La tuile du Bilan, à 144 points sous la bande de la console (vide : une seule rangée), sous la barre de 64.
+        let tuile = egui::pos2(300.0, 64.0 + super::super::console::hauteur(0) + 144.0);
         image(&ctx, &mut appli, 1.51, tuile, false);
         image(&ctx, &mut appli, 1.52, tuile, true);
         assert_eq!(appli.ecran, Ecran::Accueil, "un clic a traversé le voile");

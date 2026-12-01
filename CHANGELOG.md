@@ -135,6 +135,10 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
 - **Fenêtre : l'option choisie se lit choisie.** Thème, langue, animations et jeu de couleurs dessinaient l'option
   en vigueur comme un bouton éteint ; elle est maintenant pleine de l'accent et cochée, l'autre reste un bouton au
   même contour, et un lecteur d'écran lit un bouton radio coché. Le filtre en vigueur de la console aussi.
+- **Fenêtre : la console prend moins de place.** Repliée, elle montre deux lignes, la dernière commande et son
+  verdict, et ne s'arrête qu'au début d'un bloc (jamais « Relancer · Copier » sans sa commande) : une alerte ou un
+  refus dit en dernier reste en vue. Vide, elle tient sur une seule ligne, la saisie dans l'en-tête. Déplier et le
+  bord qu'on tire restent, et la hauteur choisie est gardée.
 
 ## 30 novembre 2026 : versions 0.104.0 et 0.105.0
 

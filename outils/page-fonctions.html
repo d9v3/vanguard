@@ -611,7 +611,7 @@ footer a:hover { color: var(--encre); }
         <summary><span><h3>Vanguard</h3><span class="resume">Vanguard lui-même, et les réglages de la fenêtre.</span></span></summary>
         <div>
           <figure class="capture"><img src="{{VISITE_VANGUARD}}" width="{{VISITE_VANGUARD_L}}" height="{{VISITE_VANGUARD_H}}" loading="lazy" decoding="async" alt="Rubrique Vanguard : les réglages Thème (Sombre, Clair), Langue (Français, English) et Animations (Toutes, Réduites), puis les Couleurs"></figure>
-          <p>Les réglages de la fenêtre : <b>Thème</b> (Sombre, Clair), <b>Langue</b> (Français, English), <b>Animations</b> (Toutes, Réduites), puis <b>Couleurs</b>. Dessous, les cartes : Autodiagnostic de Vanguard · Vérifier cette copie de Vanguard · Règles du bilan · Agent Vanguard · Ce que Vanguard a posé ici · Paramètres de Vanguard. « Le thème et la langue valent pour cette fois : à la prochaine ouverture, la fenêtre reprend le thème du système et la langue de Vanguard. Les animations, elles, sont gardées par Vanguard. »</p>
+          <p>Les réglages de la fenêtre : <b>Thème</b> (Sombre, Clair), <b>Langue</b> (Français, English), <b>Animations</b> (Toutes, Réduites), puis <b>Couleurs</b>. L'option en vigueur est pleine et cochée (un lecteur d'écran la lit cochée) ; l'autre se clique. Dessous, les cartes : Autodiagnostic de Vanguard · Vérifier cette copie de Vanguard · Règles du bilan · Agent Vanguard · Ce que Vanguard a posé ici · Paramètres de Vanguard. « Le thème et la langue valent pour cette fois : à la prochaine ouverture, la fenêtre reprend le thème du système et la langue de Vanguard. Les animations, elles, sont gardées par Vanguard. »</p>
         </div>
       </details>
     </div>
@@ -649,12 +649,12 @@ footer a:hover { color: var(--encre); }
         <div class="pas-texte">
           <h3>La console</h3>
           <p class="libelle">Ce que vous voyez</p>
-          <p>La bande sous les onglets : chaque commande lancée, son résultat en une ligne, et l'invite <code>vanguard ›</code> (« Tapez une commande de Vanguard (bilan, aide…) »). Les filtres <b>Tout · Problèmes · Ce PC · Réseau</b>, <b>Coulisses</b> et <b>Déplier</b>. Une faute de frappe propose la bonne commande.</p>
+          <p>La bande sous les onglets : chaque commande lancée, son résultat en une ligne, et l'invite <code>vanguard ›</code> (« Tapez une commande de Vanguard (bilan, aide…) »). Les filtres <b>Tout · Problèmes · Ce PC · Réseau</b>, <b>Coulisses</b> et <b>Déplier</b>. Une faute de frappe propose la bonne commande. Repliée, elle montre deux lignes : la dernière commande et son verdict (une alerte ou un refus reste en vue), jamais la fin d'un bloc sans sa commande. Vide, elle tient sur une seule ligne, l'invite dans l'en-tête.</p>
           <p class="libelle">Ce que vous pouvez faire</p>
           <ul>
             <li>Taper une commande du guide (nom français ou anglais), ou « aide » ; « aide &lt;commande&gt; » la décrit sans la lancer.</li>
             <li>Sur chaque ligne : <b>Voir dans l'écran</b>, <b>Relancer</b>, <b>Copier</b>.</li>
-            <li><b>Déplier</b> montre plus de lignes (ou tirez son bord du bas) ; <b>Coulisses</b> ouvre une fenêtre qui montre, en lecture seule, chaque commande lancée, ses arguments exacts, son bac à sable, sa durée.</li>
+            <li><b>Déplier</b> montre plus de lignes (ou tirez son bord du bas : la hauteur choisie est gardée), <b>Replier</b> revient aux deux lignes ; <b>Coulisses</b> ouvre une fenêtre qui montre, en lecture seule, chaque commande lancée, ses arguments exacts, son bac à sable, sa durée.</li>
           </ul>
           <p class="touches"><kbd>Entrée</kbd> lance · <kbd>Tab</kbd> complète ou prend la suggestion · <kbd>↑</kbd> <kbd>↓</kbd> rappellent les saisies d'avant, ou choisissent une suggestion · <kbd>Ctrl</kbd>+<kbd>R</kbd> cherche dans vos saisies · <kbd>Ctrl</kbd>+<kbd>F</kbd> cherche dans la console · <kbd>Échap</kbd> ferme la liste, puis arrête la commande en cours, puis sort de la saisie.</p>
           <details class="plus"><summary>Ce que la console refuse</summary>
@@ -675,9 +675,9 @@ footer a:hover { color: var(--encre); }
         <li><b>Restore as before</b>In Block and respond, “What Vanguard changed” lists every fix; “Restore as before” shows what will be restored before anything changes. Esc closes the sheet.</li>
         <li><b>Alerts</b>“Alerts and events”: whether the journal is intact, alerts, other events; “Run again”.</li>
         <li><b>Network devices</b>Devices, their open ports, their risks and what is new since the last scan; the router's UPnP.</li>
-        <li><b>Rubrics</b>The left rail: This computer, Network and Internet, Viruses and spyware, Scams and privacy, Block and respond, Data and backups, Command guide, Step-by-step help, Optimize and install, Vanguard (theme, language, animations, colors).</li>
+        <li><b>Rubrics</b>The left rail: This computer, Network and Internet, Viruses and spyware, Scams and privacy, Block and respond, Data and backups, Command guide, Step-by-step help, Optimize and install, Vanguard (theme, language, animations, colors; the option in use is filled and checked).</li>
         <li><b>Guide and command pages</b>“All features of this window”: the closed list of commands, French and English names. Each command has its page, with “Run again” and “← Back”.</li>
-        <li><b>The console</b>Type a command or “help”. Enter runs, Tab completes, ↑ ↓ recall past entries, Ctrl+R searches them, Ctrl+F searches the console, Esc closes the list or stops the running command. “Behind the scenes” shows each command run, read-only. Alt+← or Esc (nothing focused) goes back.</li>
+        <li><b>The console</b>Type a command or “help”. Enter runs, Tab completes, ↑ ↓ recall past entries, Ctrl+R searches them, Ctrl+F searches the console, Esc closes the list or stops the running command. “Behind the scenes” shows each command run, read-only. Collapsed, it shows the last command and its verdict; empty, it fits on one line. Alt+← or Esc (nothing focused) goes back.</li>
       </ol>
       </div>
     </details>

@@ -19,10 +19,11 @@ use crate::appli::{Appli, Ton, ecran_de};
 use crate::commandes::{self, Commande, Lancement};
 use crate::console::{Bloc, Entree, Etat, Filtre, Marque, Place};
 
-/// Lignes montrées, repliée et dépliée ; la plus petite hauteur qu'on peut tirer.
-pub const LIGNES_REPLIEE: usize = 6;
+/// Lignes montrées, repliée (la dernière commande et son verdict) et dépliée ; la plus petite hauteur qu'on peut
+/// tirer. Vide et repliée, la bande tient sur une seule rangée : la saisie dans l'en-tête.
+pub const LIGNES_REPLIEE: usize = 2;
 pub const LIGNES_DEPLIEE: usize = 16;
-const LIGNES_MIN: usize = 3;
+const LIGNES_MIN: usize = 2;
 /// L'en-tête, le vide sous la dernière place, la saisie.
 const TETE: f32 = 36.0;
 const DESSOUS: f32 = 12.0;
@@ -61,6 +62,9 @@ struct Bande {
     vu: u64,
     montre: usize,
     descendre: bool,
+    /// Repliée : la personne a défilé ailleurs que sur le début du dernier bloc ; la bande ne l'y ramène plus, jusqu'à
+    /// la pastille ou un retour à cet endroit.
+    quitte: bool,
 }
 
 fn id_bande() -> Id {
@@ -85,26 +89,59 @@ pub(super) fn regler(ctx: &egui::Context, lignes: usize, filtre: Filtre, cherche
     garder(ctx, b);
 }
 
-/// Les lignes que la bande montre, bornées par la hauteur de la fenêtre (l'écran garde au moins 240 points).
-pub fn lignes(ctx: &egui::Context) -> usize {
+/// Les lignes que la bande montre, bornées par la hauteur de la fenêtre (l'écran garde au moins 240 points) ; `vide` :
+/// la console n'a rien à montrer.
+pub fn lignes(ctx: &egui::Context, vide: bool) -> usize {
     let haut = ctx.content_rect().height() - 64.0 - TETE - DESSOUS - SAISIE - 240.0;
     let max = f32_n(haut / HAUTEUR_LIGNE).max(LIGNES_REPLIEE);
-    let b = bande_de(ctx);
-    let n = if b.lignes == 0 { LIGNES_REPLIEE } else { b.lignes };
-    n.clamp(LIGNES_MIN, max)
+    lignes_de(bande_de(ctx).lignes, vide, max)
 }
 
-/// La hauteur de la bande pour `n` lignes.
+/// Les lignes montrées pour les lignes choisies (0 : rien de choisi, la bande repliée) : vide et repliée, aucune (la
+/// bande tient sur la rangée de la saisie) ; repliée, `LIGNES_REPLIEE` ; une hauteur choisie (Déplier, ou le bord
+/// tiré) est gardée, même vide, entre `LIGNES_MIN` et `max`.
+fn lignes_de(choisies: usize, vide: bool, max: usize) -> usize {
+    match choisies {
+        0 if vide => 0,
+        0 => LIGNES_REPLIEE,
+        n => n.clamp(LIGNES_MIN, max.max(LIGNES_MIN)),
+    }
+}
+
+/// La hauteur de la bande pour `n` lignes ; aucune : une seule rangée, la saisie dans l'en-tête.
 pub fn hauteur(n: usize) -> f32 {
-    TETE + DESSOUS + HAUTEUR_LIGNE * n_f32(n) + SAISIE
+    if n == 0 {
+        SAISIE
+    } else {
+        TETE + DESSOUS + HAUTEUR_LIGNE * n_f32(n) + SAISIE
+    }
 }
 
-/// La bande entière dans `ui.max_rect()`.
+/// Repliée, la bande ne s'arrête qu'au début d'un bloc (une ligne simple ou l'en-tête d'un bloc, qui porte la
+/// commande et son verdict) : jamais « Voir dans l'écran · Relancer · Copier » sans sa commande. Rend la première
+/// place à montrer, la plus haute qui laisse voir la fin ; si le dernier bloc est plus long que la bande, son début.
+/// `None` : tout tient.
+fn ancre(places: &[Place], montrees: usize) -> Option<usize> {
+    let n = places.len();
+    if n <= montrees {
+        return None;
+    }
+    let debut = |k: &usize| matches!(places.get(*k), Some(Place::Ligne(_) | Place::Tete(_)));
+    (n - montrees..n).find(debut).or_else(|| (0..n).rev().find(debut))
+}
+
+/// La bande entière dans `ui.max_rect()` ; aucune ligne montrée : la rangée seule (`rangee_seule`).
 pub fn bande(appli: &mut Appli, ui: &mut Ui, montrees: usize) {
     let p = pal();
     let r = ui.max_rect();
     let mut b = bande_de(ui.ctx());
     let peintre = ui.painter().clone();
+    if montrees == 0 {
+        rangee_seule(appli, ui, &peintre, &mut b);
+        tirer(ui, r, montrees, &mut b);
+        garder(ui.ctx(), b);
+        return;
+    }
     let tete = Rect::from_min_size(r.min, vec2(r.width(), TETE));
     peintre.line_segment([tete.left_bottom(), tete.right_bottom()], Stroke::new(1.0, p.trait_));
     peintre.text(
@@ -133,13 +170,51 @@ pub fn bande(appli: &mut Appli, ui: &mut Ui, montrees: usize) {
     let cherche = b.cherche.clone().unwrap_or_default();
     let places = appli.console.places(b.filtre, &cherche);
     ui.scope_builder(UiBuilder::new().max_rect(flux), |ui| {
-        defiler(appli, ui, &places, &mut b);
+        defiler(appli, ui, &places, montrees, &mut b);
     });
-    saisie(appli, ui, &peintre, flux.bottom(), &mut b);
+    let rangee = Rect::from_min_max(pos2(r.left(), flux.bottom()), pos2(r.right(), flux.bottom() + SAISIE));
+    peintre.line_segment([rangee.left_top(), rangee.right_top()], Stroke::new(1.0, p.trait_));
+    peintre.line_segment(
+        [rangee.left_bottom(), rangee.right_bottom()],
+        Stroke::new(1.0, p.trait_),
+    );
+    let x = touches(ui, &peintre, rangee, rangee.right() - 32.0);
+    saisie(appli, ui, &peintre, rangee, rangee.left() + 32.0, x - 24.0, &mut b);
     tirer(ui, r, montrees, &mut b);
     garder(ui.ctx(), b);
 }
 
+/// La console vide et repliée : une seule rangée. « Console », la saisie, l'état (coupé s'il le faut, la saisie
+/// rétrécit d'abord pour lui laisser sa place), les touches, Coulisses et Déplier. Ni filtres ni recherche : rien à
+/// trier ; ils reviennent avec la première ligne.
+fn rangee_seule(appli: &mut Appli, ui: &mut Ui, peintre: &egui::Painter, b: &mut Bande) {
+    let p = pal();
+    let rangee = ui.max_rect();
+    peintre.line_segment(
+        [rangee.left_bottom(), rangee.right_bottom()],
+        Stroke::new(1.0, p.trait_),
+    );
+    let mot = peintre.text(
+        pos2(rangee.left() + 32.0, rangee.center().y),
+        Align2::LEFT_CENTER,
+        "Console",
+        moyenne(12.0),
+        p.encre,
+    );
+    let gauche_des_boutons = boutons_de_droite(ui, peintre, rangee, 0, b);
+    let x = touches(ui, peintre, rangee, gauche_des_boutons - 24.0);
+    let invite = mot.right() + 24.0;
+    let debut_du_champ = invite + 96.0;
+    let etat_large = peintre
+        .layout_no_wrap(texte_etat(appli), police(12.0), p.discret)
+        .size()
+        .x;
+    // Le champ prend de 240 à 420 points ; l'état suit, sur ce qui reste avant les touches.
+    let fin = (x - 24.0 - 36.0 - etat_large).clamp(debut_du_champ + 240.0, debut_du_champ + 420.0);
+    let place_etat = Rect::from_min_max(pos2(fin + 24.0 - 98.0, rangee.top()), rangee.max);
+    etat(appli, ui, peintre, place_etat, x - 16.0);
+    saisie(appli, ui, peintre, rangee, invite, fin, b);
+}
 fn id_cherche() -> Id {
     Id::unique("console-cherche")
 }
@@ -182,7 +257,8 @@ fn boutons_de_droite(ui: &Ui, peintre: &egui::Painter, tete: Rect, montrees: usi
     );
     super::clavier::anneau_zone(ui, &rep, mot.expand2(vec2(6.0, 4.0)), 6.0);
     if rep.clicked() {
-        b.lignes = if depliee { LIGNES_REPLIEE } else { LIGNES_DEPLIEE };
+        // Replier remet la hauteur par défaut : deux lignes, une seule rangée quand la console est vide.
+        b.lignes = if depliee { 0 } else { LIGNES_DEPLIEE };
     }
     rep.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(crate::trf!(
@@ -357,6 +433,24 @@ fn etat(appli: &mut Appli, ui: &Ui, peintre: &egui::Painter, tete: Rect, limite:
         ));
         return;
     }
+    let point = pos2(tete.left() + 98.0, tete.center().y);
+    peintre.circle_filled(point, 3.0, p.gris);
+    let g = coupee(
+        ui,
+        &texte_etat(appli),
+        police(12.0),
+        p.discret,
+        limite - tete.left() - 110.0,
+    );
+    peintre.galley(
+        pos2(tete.left() + 110.0, tete.center().y - g.size().y / 2.0),
+        g,
+        p.discret,
+    );
+}
+
+/// L'état au repos : la dernière lecture de chaque sujet, les alertes, la veille.
+fn texte_etat(appli: &Appli) -> String {
     let lu = |c: Commande, nom: &str| match appli.resultat(c) {
         Some(r) => crate::trf!("{} {}", "{} {}", nom, depuis(r.fin.elapsed())),
         None => crate::trf!("{} jamais", "{} never", nom),
@@ -377,20 +471,7 @@ fn etat(appli: &mut Appli, ui: &Ui, peintre: &egui::Painter, tete: Rect, limite:
         }
     }
     morceaux.push(super::cadre::veille(appli).0.to_owned());
-    let point = pos2(tete.left() + 98.0, tete.center().y);
-    peintre.circle_filled(point, 3.0, p.gris);
-    let g = coupee(
-        ui,
-        &morceaux.join(" · "),
-        police(12.0),
-        p.discret,
-        limite - tete.left() - 110.0,
-    );
-    peintre.galley(
-        pos2(tete.left() + 110.0, tete.center().y - g.size().y / 2.0),
-        g,
-        p.discret,
-    );
+    morceaux.join(" · ")
 }
 
 /// « il y a 3 min » : depuis quand, en mots, arrondi.
@@ -480,43 +561,73 @@ fn numero(appli: &Appli, i: usize) -> u64 {
 }
 
 /// Les places, du plus ancien en haut au plus récent en bas, collées en bas tant que la personne ne remonte pas.
-fn defiler(appli: &mut Appli, ui: &mut Ui, places: &[Place], b: &mut Bande) {
+/// Repliée, la bande suit le début du dernier bloc (`ancre`) : des rangées vides avant lui le gardent collé à la
+/// saisie quand il est plus court que la bande.
+fn defiler(appli: &mut Appli, ui: &mut Ui, places: &[Place], montrees: usize, b: &mut Bande) {
     let p = pal();
     let zone = ui.max_rect();
     let n = places.len();
-    let total = HAUTEUR_LIGNE * n_f32(n) + DESSOUS;
     let descendre = std::mem::take(&mut b.descendre);
+    let ancre = if montrees <= LIGNES_REPLIEE {
+        ancre(places, montrees)
+    } else {
+        None
+    };
+    if descendre {
+        b.quitte = false;
+    }
+    let (debut, trou) = ancre.map_or((n, 0), |k| (k, (k + montrees).saturating_sub(n)));
+    let cible = HAUTEUR_LIGNE * n_f32(debut);
+    let suivre = ancre.is_some() && !b.quitte;
+    // La rangée `r` montre la place `r`, puis rien (le trou), puis les suivantes.
+    let place_de = |r: usize| match r {
+        r if r < debut => Some(r),
+        r if r < debut + trou => None,
+        r => Some(r - trou),
+    };
+    let rangees = n + trou;
+    let total = HAUTEUR_LIGNE * n_f32(rangees) + DESSOUS;
     let mut action = None;
-    let sortie = ScrollArea::vertical()
+    let mut aire = ScrollArea::vertical()
         .id_salt("console-places")
-        .stick_to_bottom(true)
-        .auto_shrink(false)
-        .show_viewport(ui, |ui, vue| {
-            // Peu de places : posées en bas, la plus récente juste au-dessus de la saisie, comme dans un terminal.
-            let vide = (vue.height() - total).max(0.0);
-            ui.set_height(vide + total);
-            let origine = ui.max_rect().top() + vide;
-            let x0 = ui.max_rect().left();
-            let largeur = ui.max_rect().width();
-            let premiere = f32_n((vue.min.y - vide) / HAUTEUR_LIGNE);
-            let derniere = f32_n((vue.max.y - vide) / HAUTEUR_LIGNE + 1.0).min(n);
-            for k in premiere..derniere {
-                let Some(place) = places.get(k) else {
-                    continue;
-                };
-                let rangee = Rect::from_min_size(
-                    pos2(x0, origine + HAUTEUR_LIGNE * n_f32(k)),
-                    vec2(largeur, HAUTEUR_LIGNE),
-                );
-                if let Some(a) = dessiner_place(appli, ui, *place, rangee) {
-                    action = Some(a);
-                }
+        .stick_to_bottom(ancre.is_none())
+        // Deux lignes font moins que les 64 points qu'egui garde par défaut à une aire qui défile.
+        .min_scrolled_height(0.0)
+        .auto_shrink(false);
+    if suivre {
+        aire = aire.vertical_scroll_offset(cible);
+    }
+    let sortie = aire.show_viewport(ui, |ui, vue| {
+        // Peu de places : posées en bas, la plus récente juste au-dessus de la saisie, comme dans un terminal.
+        let vide = (vue.height() - total).max(0.0);
+        ui.set_height(vide + total);
+        let origine = ui.max_rect().top() + vide;
+        let x0 = ui.max_rect().left();
+        let largeur = ui.max_rect().width();
+        let premiere = f32_n((vue.min.y - vide) / HAUTEUR_LIGNE);
+        let derniere = f32_n((vue.max.y - vide) / HAUTEUR_LIGNE + 1.0).min(rangees);
+        // Repliée, l'espace du dessous ne montre pas une moitié de la rangée suivante.
+        let bas = ui.clip_rect().bottom() + 0.5;
+        for r in premiere..derniere {
+            let Some(place) = place_de(r).and_then(|k| places.get(k)) else {
+                continue;
+            };
+            let rangee = Rect::from_min_size(
+                pos2(x0, origine + HAUTEUR_LIGNE * n_f32(r)),
+                vec2(largeur, HAUTEUR_LIGNE),
+            );
+            if ancre.is_some() && rangee.bottom() > bas {
+                continue;
             }
-            if descendre {
-                let bas = Rect::from_min_size(pos2(x0, origine + total - 1.0), vec2(1.0, 1.0));
-                ui.scroll_to_rect(bas, Some(Align::BOTTOM));
+            if let Some(a) = dessiner_place(appli, ui, *place, rangee) {
+                action = Some(a);
             }
-        });
+        }
+        if descendre && ancre.is_none() {
+            let bas = Rect::from_min_size(pos2(x0, origine + total - 1.0), vec2(1.0, 1.0));
+            ui.scroll_to_rect(bas, Some(Align::BOTTOM));
+        }
+    });
     if let Some(a) = action {
         agir(appli, ui, a);
     }
@@ -534,9 +645,23 @@ fn defiler(appli: &mut Appli, ui: &mut Ui, places: &[Place], b: &mut Bande) {
     }
     // Les places arrivées depuis que la personne a remonté : une pastille les compte et ramène en bas.
     let max = (sortie.content_size.y - sortie.inner_rect.height()).max(0.0);
-    let en_bas = !descendre && sortie.state.clamped_offset().y >= max - 0.5;
+    let y = sortie.state.clamped_offset().y;
+    let en_bas = !descendre && y >= max - 0.5;
+    // Repliée : la personne qui défile ailleurs que sur le début du dernier bloc le quitte ; y revenir le fait suivre
+    // de nouveau. Seul son geste compte (molette, glisser, barre sous la souris) : quand des lignes arrivent d'un
+    // coup, l'offset posé dépasse le bout de l'image d'avant et egui le ramène comme un ressort ; cet écart-là est
+    // défait à l'image suivante, où l'offset est posé de nouveau.
+    let sur_l_ancre = ancre.is_some() && (y - cible.min(max)).abs() < 0.5;
+    let geste = ui.input(|i| {
+        i.pointer.hover_pos().is_some_and(|ici| zone.contains(ici)) && (i.is_scrolling() || i.pointer.primary_down())
+    });
+    if ancre.is_none() {
+        b.quitte = false;
+    } else if b.quitte || geste {
+        b.quitte = !sur_l_ancre;
+    }
     let derniere = places.last().map_or(0, |pl| numero(appli, pl.entree()));
-    if en_bas {
+    if en_bas || sur_l_ancre || (ancre.is_some() && !b.quitte) {
         b.vu = derniere;
     }
     let nouvelles = places.iter().filter(|pl| numero(appli, pl.entree()) > b.vu).count();
@@ -951,28 +1076,10 @@ fn saisie_de(saisie: &str, c: Commande) -> String {
     }
 }
 
-/// La saisie, au bas de la bande : un nom de la liste fermée, rien d'autre ne part (`commandes::comprendre`).
-fn saisie(appli: &mut Appli, ui: &mut Ui, peintre: &egui::Painter, haut: f32, b: &mut Bande) {
+/// Les touches de la saisie (Entrée, ↑, Tab), alignées à droite sur `droite` ; rend leur bord gauche.
+fn touches(ui: &Ui, peintre: &egui::Painter, saisie: Rect, droite: f32) -> f32 {
     let p = pal();
-    let r = ui.max_rect();
-    let saisie = Rect::from_min_max(pos2(r.left(), haut), pos2(r.right(), haut + SAISIE));
-    peintre.line_segment([saisie.left_top(), saisie.right_top()], Stroke::new(1.0, p.trait_));
-    peintre.line_segment(
-        [saisie.left_bottom(), saisie.right_bottom()],
-        Stroke::new(1.0, p.trait_),
-    );
-    peintre.text(
-        pos2(saisie.left() + 32.0, saisie.center().y),
-        Align2::LEFT_CENTER,
-        if b.historique {
-            "(historique) ›"
-        } else {
-            "vanguard ›"
-        },
-        mono(13.0),
-        p.accent,
-    );
-    let mut x = saisie.right() - 32.0;
+    let mut x = droite;
     let touches = [
         (
             crate::tr!("Entrée", "Enter"),
@@ -1006,12 +1113,38 @@ fn saisie(appli: &mut Appli, ui: &mut Ui, peintre: &egui::Painter, haut: f32, b:
             .on_hover_text(aide);
         x -= w + 8.0;
     }
+    x + 8.0
+}
+
+/// La saisie dans la rangée `saisie` : l'invite à `invite`, le champ jusqu'à `droite`, la liste dessous. Un nom de la
+/// liste fermée, rien d'autre ne part (`commandes::comprendre`).
+fn saisie(
+    appli: &mut Appli,
+    ui: &mut Ui,
+    peintre: &egui::Painter,
+    saisie: Rect,
+    invite: f32,
+    droite: f32,
+    b: &mut Bande,
+) {
+    let p = pal();
+    peintre.text(
+        pos2(invite, saisie.center().y),
+        Align2::LEFT_CENTER,
+        if b.historique {
+            "(historique) ›"
+        } else {
+            "vanguard ›"
+        },
+        mono(13.0),
+        p.accent,
+    );
     let champ = Rect::from_min_max(
         pos2(
-            saisie.left() + 128.0 + if b.historique { 40.0 } else { 0.0 },
+            invite + 96.0 + if b.historique { 40.0 } else { 0.0 },
             saisie.top() + 8.0,
         ),
-        pos2(x - 16.0, saisie.bottom() - 8.0),
+        pos2(droite, saisie.bottom() - 8.0),
     );
     let id_saisie = ui.make_persistent_id("saisie");
     let a_le_focus = garde_le_focus(ui.ctx(), id_saisie);
@@ -1278,6 +1411,7 @@ fn tirer(ui: &Ui, r: Rect, montrees: usize, b: &mut Bande) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::appli::Ton;
 
     /// Une image de la fenêtre entière.
     fn image(ctx: &egui::Context, appli: &mut Appli, t: f64, evenements: Vec<egui::Event>) -> egui::FullOutput {
@@ -1327,8 +1461,7 @@ mod tests {
             textes(&image(&ctx, a, t, e))
         };
         pas(&mut a, Vec::new());
-        // La saisie : sous l'en-tête (36), les six lignes et leur vide (132), à 64 du haut de la fenêtre.
-        let champ = egui::pos2(400.0, 64.0 + 36.0 + 132.0 + 22.0);
+        let champ = egui::pos2(400.0, milieu_de_la_saisie(&ctx, &a));
         let bouton = |pressed| egui::Event::PointerButton {
             pos: champ,
             button: egui::PointerButton::Primary,
@@ -1362,12 +1495,14 @@ mod tests {
         assert!(a.console.dit("absent"));
     }
 
-    /// Ctrl+F ouvre la recherche, Échap la ferme ; un filtre cliqué ne garde que ses places ; rien ne se lance.
+    /// Ctrl+F ouvre la recherche, Échap la ferme ; un filtre cliqué ne garde que ses places ; rien ne se lance. Sur
+    /// une console qui a quelque chose à chercher : vide, elle tient sur une rangée, sans filtres ni recherche.
     #[test]
     fn la_recherche_et_les_filtres() {
         let ctx = egui::Context::default();
         super::super::polices(&ctx);
         let mut a = Appli::pour_captures();
+        a.console.dire("essai", "une ligne", Ton::Normal);
         let mut t = 1.0;
         let mut pas = |a: &mut Appli, e: Vec<egui::Event>| {
             t += 0.05;
@@ -1381,6 +1516,211 @@ mod tests {
         pas(&mut a, vec![touche(Key::Escape, Modifiers::NONE)]);
         assert!(bande_de(&ctx).cherche.is_none());
         assert_eq!(a.taches(), 0);
+    }
+
+    /// G1 : vide et repliée, aucune ligne (une seule rangée) ; repliée, deux ; une hauteur choisie (Déplier, le bord
+    /// tiré) est gardée, vide ou non, bornée par la fenêtre.
+    #[test]
+    fn la_hauteur_suit_le_contenu_et_le_choix() {
+        assert_eq!(lignes_de(0, true, 30), 0);
+        assert_eq!(lignes_de(0, false, 30), LIGNES_REPLIEE);
+        assert_eq!(LIGNES_REPLIEE, 2, "la dernière commande et son verdict");
+        assert_eq!(lignes_de(8, true, 30), 8);
+        assert_eq!(lignes_de(8, false, 30), 8);
+        assert_eq!(lignes_de(LIGNES_DEPLIEE, false, 30), LIGNES_DEPLIEE);
+        assert_eq!(lignes_de(40, false, 30), 30, "bornée par la fenêtre");
+        assert_eq!(lignes_de(1, false, 30), LIGNES_MIN);
+        assert_eq!(lignes_de(5, false, 0), LIGNES_MIN);
+        assert!(
+            (hauteur(0) - SAISIE).abs() < f32::EPSILON,
+            "vide : la rangée de la saisie seule"
+        );
+        assert!((hauteur(2) - (TETE + DESSOUS + 2.0 * HAUTEUR_LIGNE + SAISIE)).abs() < f32::EPSILON);
+        let ctx = egui::Context::default();
+        regler(&ctx, 8, Filtre::Tout, None);
+        assert_eq!(lignes(&ctx, true), 8, "la hauteur tirée est gardée même vide");
+        regler(&ctx, 0, Filtre::Tout, None);
+        assert_eq!(lignes(&ctx, true), 0);
+        assert_eq!(lignes(&ctx, false), LIGNES_REPLIEE);
+    }
+
+    /// G1 : repliée, la bande s'arrête au début d'un bloc (une ligne simple, ou l'en-tête qui porte la commande et
+    /// son verdict), jamais sur « Voir dans l'écran · Relancer · Copier » ni sur un point sans sa commande ; le début
+    /// du dernier bloc (son verdict, ou la ligne d'une alerte ou d'un refus) est toujours dans ce qu'elle montre.
+    #[test]
+    fn repliee_la_bande_s_arrete_au_debut_d_un_bloc() {
+        use Place::{Autres, Ligne, Point, Suites, Tete};
+        let cas: [(&[Place], Option<usize>); 7] = [
+            (&[Tete(0), Point(0, 0)], None),
+            (&[Ligne(0), Ligne(1), Ligne(2)], Some(1)),
+            // Un long bloc en dernier : son en-tête et son premier point, pas ses suites.
+            (
+                &[
+                    Tete(0),
+                    Suites(0),
+                    Tete(1),
+                    Point(1, 0),
+                    Point(1, 1),
+                    Autres(1),
+                    Suites(1),
+                ],
+                Some(2),
+            ),
+            // Un bloc court en dernier : il tient entier.
+            (&[Ligne(0), Ligne(1), Tete(2), Suites(2)], Some(2)),
+            // Une alerte ou un refus après un bloc : la ligne seule, collée à la saisie, pas les suites d'avant.
+            (&[Tete(0), Point(0, 0), Suites(0), Ligne(1)], Some(3)),
+            (&[Tete(0), Suites(0), Ligne(1), Ligne(2)], Some(2)),
+            // Le dernier bloc commence tout en haut.
+            (&[Tete(0), Point(0, 0), Point(0, 1), Suites(0)], Some(0)),
+        ];
+        for (places, attendu) in cas {
+            let k = ancre(places, LIGNES_REPLIEE);
+            assert_eq!(k, attendu, "{places:?}");
+            let Some(k) = k else { continue };
+            assert!(
+                matches!(places[k], Ligne(_) | Tete(_)),
+                "{places:?} : arrêt au milieu d'un bloc"
+            );
+            let dernier = (0..places.len())
+                .rev()
+                .find(|i| matches!(places[*i], Ligne(_) | Tete(_)))
+                .unwrap();
+            assert!(
+                (k..k + LIGNES_REPLIEE).contains(&dernier),
+                "{places:?} : le verdict du dernier bloc n'est pas montré"
+            );
+        }
+    }
+
+    /// G1, dans la vraie fenêtre : une console vide tient sur une rangée (la saisie dans l'en-tête, l'état gardé,
+    /// sans filtres) ; une fois remplie, repliée sur deux lignes, un refus dit en dernier reste montré.
+    #[test]
+    fn vide_une_rangee_et_le_refus_reste_montre() {
+        let ctx = egui::Context::default();
+        super::super::polices(&ctx);
+        let mut a = Appli::pour_captures();
+        a.console.effacer();
+        assert!(a.console.is_empty());
+        let mut vu = Vec::new();
+        for t in 1..4 {
+            vu = textes(&image(&ctx, &mut a, f64::from(t), Vec::new()));
+        }
+        assert_eq!(lignes(&ctx, true), 0);
+        assert!(vu.iter().any(|t| t == "vanguard ›"), "{vu:?}");
+        assert!(vu.iter().any(|t| t == "Console"), "{vu:?}");
+        assert!(
+            !vu.iter().any(|t| t == Filtre::Reseau.nom()),
+            "des filtres sur une console vide : {vu:?}"
+        );
+        assert!(vu.iter().any(|t| t.contains(" · ")), "l'état a disparu : {vu:?}");
+        for k in 0..6 {
+            a.console.dire("essai", &format!("ligne ancienne {k}"), Ton::Normal);
+        }
+        a.console
+            .dire("pare-feu", "Refusé : réglage inconnu (valeur inventée)", Ton::Grave);
+        for t in 4..8 {
+            vu = textes(&image(&ctx, &mut a, f64::from(t), Vec::new()));
+        }
+        assert_eq!(lignes(&ctx, false), LIGNES_REPLIEE);
+        assert!(
+            vu.iter().any(|t| t.contains("Refusé : réglage inconnu")),
+            "le refus est caché : {vu:?}"
+        );
+        assert!(
+            !vu.iter().any(|t| t.contains("ligne ancienne 4")),
+            "pas repliée : {vu:?}"
+        );
+        assert!(
+            vu.iter().any(|t| t.contains("ligne ancienne 5")),
+            "pas deux lignes : {vu:?}"
+        );
+        assert!(!bande_de(&ctx).quitte, "la bande ne suit plus le début du dernier bloc");
+    }
+
+    /// Repliée, la bande ne se laisse pas emmener par un défilement qui ne vient pas de la personne : quand beaucoup
+    /// de lignes arrivent d'un coup, l'offset posé dépasse le bout de l'image d'avant et egui le ramène comme un
+    /// ressort (un débordement) ; la bande revient au début du dernier bloc. Sous la souris, la molette la fait
+    /// quitter, et elle reste où la personne l'a mise.
+    #[test]
+    fn seule_la_personne_fait_quitter_la_bande() {
+        let ctx = egui::Context::default();
+        super::super::polices(&ctx);
+        let mut a = Appli::pour_captures();
+        a.console.effacer();
+        for k in 0..3 {
+            a.console.dire("essai", &format!("ligne d'avant {k}"), Ton::Normal);
+        }
+        for t in 1..4 {
+            image(&ctx, &mut a, f64::from(t), Vec::new());
+        }
+        for k in 0..15 {
+            a.console.dire("essai", &format!("ligne ancienne {k}"), Ton::Normal);
+        }
+        a.console.dire("essai", "Dernier verdict (valeur inventée)", Ton::Grave);
+        let mut vu = Vec::new();
+        for k in 0..12 {
+            vu = textes(&image(&ctx, &mut a, 4.0 + f64::from(k) / 60.0, Vec::new()));
+        }
+        assert!(
+            !bande_de(&ctx).quitte,
+            "des lignes arrivées d'un coup ont fait quitter la bande"
+        );
+        assert!(
+            vu.iter().any(|t| t.contains("Dernier verdict")),
+            "le verdict est caché : {vu:?}"
+        );
+        // La molette sur la bande : la personne remonte, la bande reste où elle l'a mise.
+        let sur_la_bande = pos2(640.0, 64.0 + TETE + HAUTEUR_LIGNE);
+        let molette = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, 200.0),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        };
+        image(
+            &ctx,
+            &mut a,
+            5.0,
+            vec![egui::Event::PointerMoved(sur_la_bande), molette],
+        );
+        for t in 6..9 {
+            vu = textes(&image(&ctx, &mut a, f64::from(t), Vec::new()));
+        }
+        assert!(bande_de(&ctx).quitte, "la molette n'a pas fait quitter la bande");
+        assert!(
+            !vu.iter().any(|t| t.contains("Dernier verdict")),
+            "la bande est revenue seule : {vu:?}"
+        );
+    }
+
+    /// Repliée sur un bloc de trois rangées (la commande, son constat, ses gestes), la bande montre la commande et
+    /// son constat, sans une moitié des gestes coupée sous eux.
+    #[test]
+    fn repliee_aucune_rangee_coupee() {
+        let ctx = egui::Context::default();
+        super::super::polices(&ctx);
+        let mut a = super::super::captures::appli_remplie(false, true);
+        regler(&ctx, 0, Filtre::Reseau, None);
+        let mut vu = Vec::new();
+        for t in 1..4 {
+            vu = textes(&image(&ctx, &mut a, f64::from(t), Vec::new()));
+        }
+        assert!(vu.iter().any(|t| t.contains("connexions-sortantes")), "{vu:?}");
+        assert!(
+            vu.iter().any(|t| t.contains("203.0.113.7")),
+            "le constat est caché : {vu:?}"
+        );
+        assert!(
+            !vu.iter().any(|t| t == "Relancer"),
+            "une rangée coupée est dessinée : {vu:?}"
+        );
+    }
+
+    /// Le milieu de la rangée de la saisie, depuis le haut de la fenêtre (sous la barre de 64 points).
+    fn milieu_de_la_saisie(ctx: &egui::Context, a: &Appli) -> f32 {
+        64.0 + hauteur(lignes(ctx, a.console.is_empty())) - SAISIE / 2.0
     }
 
     #[test]
