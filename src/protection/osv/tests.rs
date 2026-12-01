@@ -435,10 +435,134 @@ fn index_change_pas_cru() {
 fn rien_pendant_les_essais() {
     let r = rafraichir();
     assert_eq!((r.exports, r.liste_npm, r.npm), ([None; 3], None, None));
-    assert_eq!(index_npm(), None);
+    assert_eq!(index_npm_au(INDEX_NPM), None);
 }
 
 /// Posée dans le processus relancé par `hors_ligne_rien_ne_part`.
+/// Une recherche de projets inventée : un paquet malveillant par écosystème, et des paquets « de chez nous » dont le
+/// nom et la version ne doivent jamais partir.
+fn recherche_inventee() -> projets::Recherche {
+    use verrous::{Lu, Paquet};
+    let p = |ecosysteme, nom: &str, version: &str| Paquet {
+        ecosysteme,
+        nom: nom.into(),
+        version: Some(version.into()),
+    };
+    projets::Recherche {
+        dossiers: vec!["/maison/inventee/Projects".into()],
+        fichiers: vec![
+            (
+                "/maison/inventee/Projects/a/Cargo.lock".into(),
+                Lu {
+                    paquets: vec![
+                        p(Ecosysteme::Crates, "paquet-invente-7", "0.1.0"),
+                        p(Ecosysteme::Crates, "projet-de-chez-nous", "4.5.6"),
+                    ],
+                    ecartes: 0,
+                },
+            ),
+            (
+                "/maison/inventee/Projects/b/package-lock.json".into(),
+                Lu {
+                    paquets: vec![
+                        p(Ecosysteme::Npm, "paquet-invente", "1.0.0"),
+                        p(Ecosysteme::Npm, "outil-de-chez-nous", "7.8.9"),
+                    ],
+                    ecartes: 0,
+                },
+            ),
+            (
+                "/maison/inventee/Projects/c/requirements.txt".into(),
+                Lu {
+                    paquets: vec![p(Ecosysteme::PyPI, "Paquet_Invente.3", "2.0")],
+                    ecartes: 0,
+                },
+            ),
+        ],
+        ..projets::Recherche::default()
+    }
+}
+
+/// De bout en bout : les copies rafraîchies au bilan (serveur local), puis le jugement sur elles seules. Chaque
+/// paquet malveillant est critique, nommé avec son fichier ; le jugement n'ouvre aucune connexion ; aucune adresse
+/// demandée ne porte un nom ni une version de chez nous.
+#[test]
+fn juge_sur_les_copies() {
+    let dossier = "essai-osv-juge";
+    propre(dossier);
+    let (exports, liste, index) = lieux(dossier);
+    let maintenant = crate::socle::cache::maintenant_signe();
+    let fichiers = {
+        let crates = export_invente("crates.io", 3_300, maintenant - 3_600, 0);
+        let pypi = export_invente("PyPI", 8_100, maintenant - 3_600, 0);
+        let vscode = export_invente("VSCode", 21, maintenant - 3_600, 0);
+        let liste = liste_inventee(186_000, &[(maintenant - 60, "MAL-2026-104")]);
+        move |chemin: &str| -> (u16, Vec<u8>) {
+            match chemin.strip_prefix("/osv-vulnerabilities/").unwrap_or_default() {
+                "crates.io/all.zip" => (200, crates.clone()),
+                "PyPI/all.zip" => (200, pypi.clone()),
+                "VSCode/all.zip" => (200, vscode.clone()),
+                "npm/modified_id.csv" => (200, liste.clone()),
+                "npm/MAL-2026-104.json" => (
+                    200,
+                    fiche_inventee("MAL-2026-104", "npm", "paquet-invente", maintenant - 60).into_bytes(),
+                ),
+                _ => (404, Vec::new()),
+            }
+        }
+    };
+    let (base, chemins) = serveur(std::sync::Arc::new(fichiers));
+    let r = rafraichir_sous(&base, exports, liste, index);
+    assert_eq!((r.exports, r.liste_npm), ([None; 3], None));
+    let demandes = std::mem::take(&mut *chemins.lock().unwrap());
+    for d in &demandes {
+        for de_chez_nous in ["chez-nous", "4.5.6", "7.8.9", "paquet-invente-7", "Paquet_Invente"] {
+            assert!(!d.contains(de_chez_nous), "{d}");
+        }
+    }
+    let npm = r.npm;
+    let recherche = recherche_inventee();
+    for anglais in [false, true] {
+        let juger =
+            || crate::machine::chaine_dev::juger(&recherche, &mut |eco| source_sous(eco, exports, liste, index, npm));
+        let c = if anglais {
+            crate::langue::en_anglais(juger)
+        } else {
+            juger()
+        };
+        let critiques: Vec<&str> = c
+            .iter()
+            .filter(|c| c.probleme == Some(crate::risk::Niveau::Critique))
+            .map(|c| c.message.as_str())
+            .collect();
+        assert_eq!(critiques.len(), 3, "{critiques:?}");
+        let debut = if anglais {
+            "Known malicious package"
+        } else {
+            "Paquet malveillant connu"
+        };
+        for (nom, fichier) in [
+            ("\"paquet-invente-7\"", "/a/Cargo.lock"),
+            ("\"paquet-invente\"", "/b/package-lock.json"),
+            ("\"Paquet_Invente.3\"", "/c/requirements.txt"),
+        ] {
+            let nom = if anglais {
+                nom.to_string()
+            } else {
+                format!("« {} »", nom.trim_matches('"'))
+            };
+            assert!(
+                critiques
+                    .iter()
+                    .any(|m| m.starts_with(debut) && m.contains(&nom) && m.contains(fichier)),
+                "{nom} : {critiques:?}"
+            );
+        }
+    }
+    assert!(chemins.lock().unwrap().is_empty(), "le jugement n'a rien demandé");
+    propre(dossier);
+}
+
 const RELANCE: &str = "VANGUARD_ESSAI_OSV_HORS_LIGNE";
 
 /// Hors ligne par le vrai réglage (`parametres::hors_ligne`), rien ne part, ni export, ni liste, ni fiche : dans un
@@ -511,5 +635,10 @@ fn hors_ligne_rien_ne_part() {
         crate::socle::cache::maintenant_signe(),
     );
     assert_eq!((e.restantes, e.echec), (1, Some(Echec::HorsLigne)));
+    // Le jugement non plus : il ne lit que les copies (ici absentes : réserve, jamais sain).
+    let c = crate::machine::chaine_dev::juger(&recherche_inventee(), &mut |eco| {
+        source_sous(eco, exports, liste, index, None)
+    });
+    assert!(c.iter().all(|c| !c.verifie), "copies absentes : réserve");
     println!("hors-ligne-verifie");
 }

@@ -313,6 +313,13 @@ const FILS: &[(&str, &[(&str, &str)])] = &[
             ("machine/windows/evenements.rs", "tentatives_lues"),
         ],
     ),
+    (
+        "COM-CHN-001",
+        &[
+            ("machine/chaine_dev.rs", "paquets_malveillants"),
+            ("machine/chaine_dev.rs", "juger"),
+        ],
+    ),
     // Linux passe par la lecture des fichiers d'ancres (un fichier sans nom y a son constat) ; Windows juge
     // directement ce que son magasin nomme.
     (

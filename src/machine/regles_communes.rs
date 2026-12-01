@@ -349,3 +349,21 @@ regle!(
     ],
     super::agents_ia::reglages
 );
+
+regle!(
+    "COM-CHN-001",
+    Os::Tous,
+    750,
+    (
+        "paquets malveillants connus dans les projets (crates.io, npm, PyPI)",
+        "known malicious packages in projects (crates.io, npm, PyPI)"
+    ),
+    &[
+        "CIS Controls v8 16.4",
+        "OpenSSF Malicious Packages",
+        "OSV",
+        "SLSA",
+        "MITRE ATT&CK T1195.001"
+    ],
+    super::chaine_dev::paquets_malveillants
+);

@@ -1,0 +1,580 @@
+//! Les paquets d'un projet, lus dans ses fichiers de verrouillage (`Cargo.lock`, `package-lock.json` v1 à v3,
+//! `requirements*.txt`) et dans les noms du registre de Cargo (`~/.cargo/registry`) : écrits par n'importe qui (un
+//! dépôt cloné, une archive dépaquetée), donc lus comme hostiles. Rien n'est exécuté, rien n'est résolu : seuls les
+//! noms et les versions écrits sont gardés. Module pur, sans `crate::` (le banc de fuzzing l'inclut tel quel,
+//! fuzz/fuzz_targets/osv_cargo_lock.rs, osv_package_lock.rs, osv_requirements.rs).
+//!
+//! Ne sont gardés que les paquets tirés du registre de leur écosystème (crates.io, le registre de npm, PyPI) : un
+//! membre du projet, un chemin local, un dépôt Git ou une adresse ne portent pas le paquet du registre qui aurait le
+//! même nom. Un paquet du registre dont le nom ou la version n'a pas la forme permise est compté comme écarté, jamais
+//! comme un paquet sain.
+
+#![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
+#![forbid(unsafe_code)]
+
+use serde_json::Value;
+
+/// Au-delà, le fichier n'est pas lu (un projet en tire quelques milliers au plus).
+pub(crate) const PAQUETS_MAX: usize = 100_000;
+/// Au-delà, le fichier n'est pas lu.
+const LIGNES_MAX: usize = 2_000_000;
+/// Un nom de paquet : 214 au plus chez npm (portée comprise), 64 chez crates.io.
+const NOM_MAX: usize = 214;
+const VERSION_MAX: usize = 128;
+
+/// Les écosystèmes jugés par le nom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum Ecosysteme {
+    Crates,
+    Npm,
+    PyPI,
+}
+
+impl Ecosysteme {
+    /// Son nom dans OSV (champ `ecosystem` des fiches).
+    pub(crate) fn nom_osv(self) -> &'static str {
+        match self {
+            Ecosysteme::Crates => "crates.io",
+            Ecosysteme::Npm => "npm",
+            Ecosysteme::PyPI => "PyPI",
+        }
+    }
+}
+
+/// Un paquet lu : `version` absente quand le fichier ne la fixe pas (un `requirements.txt` sans `==`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct Paquet {
+    pub ecosysteme: Ecosysteme,
+    pub nom: String,
+    pub version: Option<String>,
+}
+
+/// Ce qu'un fichier a donné.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Lu {
+    pub paquets: Vec<Paquet>,
+    /// Paquets du registre dont le nom ou la version n'a pas la forme permise.
+    pub ecartes: usize,
+}
+
+impl Lu {
+    fn poser(&mut self, p: Option<Paquet>) -> Option<()> {
+        match p {
+            Some(p) => {
+                if self.paquets.len() >= PAQUETS_MAX {
+                    return None;
+                }
+                self.paquets.push(p);
+            }
+            None => self.ecartes = self.ecartes.saturating_add(1),
+        }
+        Some(())
+    }
+
+    /// Triés, sans doublon.
+    fn fini(mut self) -> Lu {
+        self.paquets.sort();
+        self.paquets.dedup();
+        self
+    }
+}
+
+/// Le nom sous lequel OSV et le registre le reconnaissent : PyPI ignore la casse et confond « - », « _ » et « . »
+/// (PEP 503) ; crates.io ignore la casse et confond « - » et « _ » ; npm compare les noms tels quels.
+pub(crate) fn nom_normalise(eco: Ecosysteme, nom: &str) -> String {
+    match eco {
+        Ecosysteme::Npm => nom.to_string(),
+        Ecosysteme::Crates => nom.to_ascii_lowercase().replace('_', "-"),
+        Ecosysteme::PyPI => {
+            let mut s = String::with_capacity(nom.len());
+            let mut sep = false;
+            for c in nom.chars() {
+                if matches!(c, '-' | '_' | '.') {
+                    sep = true;
+                } else {
+                    if sep && !s.is_empty() {
+                        s.push('-');
+                    }
+                    sep = false;
+                    s.push(c.to_ascii_lowercase());
+                }
+            }
+            s
+        }
+    }
+}
+
+fn nom_crate_sur(n: &str) -> bool {
+    (1..=64).contains(&n.len())
+        && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && n.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+}
+
+/// npm : minuscules permises et majuscules d'avant 2017, chiffres, « - . _ ~ », une portée « @x/ » au plus.
+fn nom_npm_sur(n: &str) -> bool {
+    let simple = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('.')
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
+    };
+    if n.len() > NOM_MAX {
+        return false;
+    }
+    match n.strip_prefix('@') {
+        Some(reste) => reste.split_once('/').is_some_and(|(p, s)| simple(p) && simple(s)),
+        None => simple(n),
+    }
+}
+
+/// PEP 508 : lettres, chiffres, « - _ . », commençant et finissant par une lettre ou un chiffre.
+fn nom_pypi_sur(n: &str) -> bool {
+    let b = n.as_bytes();
+    (1..=NOM_MAX).contains(&n.len())
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+        && b.first().is_some_and(u8::is_ascii_alphanumeric)
+        && b.last().is_some_and(u8::is_ascii_alphanumeric)
+}
+
+/// Une version écrite : imprimable, sans espace, commençant par un chiffre ; jamais une adresse ni un chemin.
+fn version_sure(v: &str) -> bool {
+    (1..=VERSION_MAX).contains(&v.len())
+        && v.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+' | b'_' | b'!' | b'*'))
+}
+
+fn paquet(eco: Ecosysteme, nom: &str, version: Option<&str>) -> Option<Paquet> {
+    let nom_sur = match eco {
+        Ecosysteme::Crates => nom_crate_sur(nom),
+        Ecosysteme::Npm => nom_npm_sur(nom),
+        Ecosysteme::PyPI => nom_pypi_sur(nom),
+    };
+    if !nom_sur || version.is_some_and(|v| !version_sure(v)) {
+        return None;
+    }
+    Some(Paquet {
+        ecosysteme: eco,
+        nom: nom.to_string(),
+        version: version.map(str::to_string),
+    })
+}
+
+/// Le texte d'un fichier : UTF-8 (une marque d'ordre en tête permise), `LIGNES_MAX` lignes au plus.
+fn texte(octets: &[u8]) -> Option<&str> {
+    let t = std::str::from_utf8(octets).ok()?;
+    let t = t.strip_prefix('\u{feff}').unwrap_or(t);
+    (t.lines().count() <= LIGNES_MAX).then_some(t)
+}
+
+/// La valeur d'une ligne `cle = "valeur"` d'un `Cargo.lock` (chaîne TOML simple, sans échappement).
+fn valeur_toml<'a>(ligne: &'a str, cle: &str) -> Option<&'a str> {
+    let reste = ligne.strip_prefix(cle)?.trim_start().strip_prefix('=')?.trim();
+    let v = reste.strip_prefix('"')?.strip_suffix('"')?;
+    (!v.contains(['"', '\\'])).then_some(v)
+}
+
+/// Le registre de crates.io, par Git ou par HTTP (« sparse »).
+fn source_crates_io(source: &str) -> bool {
+    matches!(
+        source,
+        "registry+https://github.com/rust-lang/crates.io-index" | "sparse+https://index.crates.io/"
+    )
+}
+
+/// Les paquets de crates.io d'un `Cargo.lock`, lu ligne par ligne : chaque `[[package]]` et ses lignes `name`,
+/// `version` et `source` (les autres, et les tableaux sur plusieurs lignes, sont ignorés). `None` : ce n'est pas un
+/// `Cargo.lock` (pas d'UTF-8, trop de lignes ou de paquets, une ligne `name` ou `version` en double ou illisible).
+pub(crate) fn cargo_lock(octets: &[u8]) -> Option<Lu> {
+    #[derive(Default)]
+    struct EnCours<'a> {
+        nom: Option<&'a str>,
+        version: Option<&'a str>,
+        source: Option<&'a str>,
+    }
+    fn clore(lu: &mut Lu, p: Option<EnCours<'_>>) -> Option<()> {
+        let Some(p) = p else { return Some(()) };
+        if !p.source.is_some_and(source_crates_io) {
+            return Some(());
+        }
+        match (p.nom, p.version) {
+            (Some(n), Some(v)) => lu.poser(paquet(Ecosysteme::Crates, n, Some(v))),
+            _ => lu.poser(None),
+        }
+    }
+    let mut lu = Lu::default();
+    let mut en_cours: Option<EnCours<'_>> = None;
+    let mut vu_paquet = false;
+    for ligne in texte(octets)?.lines() {
+        let ligne = ligne.trim_end();
+        if ligne.starts_with('[') {
+            clore(&mut lu, en_cours.take())?;
+            if ligne == "[[package]]" {
+                en_cours = Some(EnCours::default());
+                vu_paquet = true;
+            }
+            continue;
+        }
+        let Some(p) = en_cours.as_mut() else { continue };
+        for (cle, place) in [
+            ("name", &mut p.nom),
+            ("version", &mut p.version),
+            ("source", &mut p.source),
+        ] {
+            if ligne.starts_with(cle)
+                && ligne
+                    .as_bytes()
+                    .get(cle.len())
+                    .is_some_and(|b| matches!(b, b' ' | b'='))
+            {
+                if place.is_some() {
+                    return None;
+                }
+                *place = Some(valeur_toml(ligne, cle)?);
+            }
+        }
+    }
+    clore(&mut lu, en_cours)?;
+    vu_paquet.then(|| lu.fini())
+}
+
+/// Le nom d'un paquet de npm d'après son chemin dans `packages` (v2, v3) : ce qui suit le dernier `node_modules/`.
+/// `None` : un dossier du projet (espace de travail), pas un paquet du registre.
+fn nom_du_chemin_npm(chemin: &str) -> Option<&str> {
+    let i = chemin.rfind("node_modules/")?;
+    let suite = chemin.get(i.checked_add("node_modules/".len())?..)?;
+    (i == 0 || chemin.get(..i)?.ends_with('/')).then_some(suite)
+}
+
+/// Une entrée de npm qui vient du registre : ni lien vers un dossier, ni dépôt, ni archive, ni chemin.
+fn du_registre_npm(e: &serde_json::Map<String, Value>) -> bool {
+    if e.get("link").and_then(Value::as_bool) == Some(true) {
+        return false;
+    }
+    match e.get("resolved").and_then(Value::as_str) {
+        None => true,
+        Some(r) => r.starts_with("https://registry.npmjs.org/") || r.starts_with("https://registry.yarnpkg.com/"),
+    }
+}
+
+/// Les paquets du registre de npm d'un `package-lock.json` (ou `npm-shrinkwrap.json`) : `packages` en v2 et v3,
+/// `dependencies` (imbriquées) en v1. Un alias (`"name"` dans l'entrée) est jugé sous le nom du vrai paquet.
+/// `None` : ce n'est pas un fichier de verrouillage de npm lisible (JSON trop imbriqué compris : serde refuse
+/// au-delà de 128 niveaux).
+pub(crate) fn package_lock(octets: &[u8]) -> Option<Lu> {
+    let racine: Value = serde_json::from_slice(octets).ok()?;
+    let racine = racine.as_object()?;
+    let version = racine.get("lockfileVersion").and_then(Value::as_u64)?;
+    let mut lu = Lu::default();
+    match (version, racine.get("packages").and_then(Value::as_object)) {
+        (2 | 3, Some(paquets)) => {
+            for (chemin, entree) in paquets {
+                let Some(nom) = nom_du_chemin_npm(chemin) else { continue };
+                let Some(e) = entree.as_object() else {
+                    lu.poser(None)?;
+                    continue;
+                };
+                if !du_registre_npm(e) {
+                    continue;
+                }
+                let nom = e.get("name").and_then(Value::as_str).unwrap_or(nom);
+                let version = e.get("version").and_then(Value::as_str);
+                lu.poser(version.and_then(|v| paquet(Ecosysteme::Npm, nom, Some(v))))?;
+            }
+        }
+        (1, _) => {
+            // En largeur, avec une pile bornée par le nombre de paquets : aucune récursion.
+            let mut pile: Vec<&serde_json::Map<String, Value>> = Vec::new();
+            if let Some(d) = racine.get("dependencies").and_then(Value::as_object) {
+                pile.push(d);
+            }
+            while let Some(deps) = pile.pop() {
+                for (nom, entree) in deps {
+                    let Some(e) = entree.as_object() else {
+                        lu.poser(None)?;
+                        continue;
+                    };
+                    if let Some(d) = e.get("dependencies").and_then(Value::as_object) {
+                        if pile.len() >= PAQUETS_MAX {
+                            return None;
+                        }
+                        pile.push(d);
+                    }
+                    let version = e.get("version").and_then(Value::as_str);
+                    // v1 : un alias s'écrit « npm:vrai-nom@1.2.3 » dans `version`.
+                    let (nom, version) = match version.and_then(|v| v.strip_prefix("npm:")) {
+                        Some(alias) => {
+                            let Some(i) = alias.get(1..).and_then(|s| s.rfind('@')).and_then(|i| i.checked_add(1))
+                            else {
+                                lu.poser(None)?;
+                                continue;
+                            };
+                            (alias.get(..i)?, alias.get(i.checked_add(1)?..))
+                        }
+                        None => (nom.as_str(), version),
+                    };
+                    if !du_registre_npm(e) || version.is_some_and(|v| !v.starts_with(|c: char| c.is_ascii_digit())) {
+                        continue;
+                    }
+                    lu.poser(version.and_then(|v| paquet(Ecosysteme::Npm, nom, Some(v))))?;
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(lu.fini())
+}
+
+/// Les paquets de PyPI d'un `requirements*.txt` : le nom de chaque exigence, et sa version seulement si elle est
+/// fixée par un seul `==` exact (`==1.2.3`, pas `==1.*` ni `>=1,<2`). Options (`-r`, `-e`, `--hash`…), adresses,
+/// chemins et références directes (`nom @ adresse`) sont laissés : ils ne viennent pas de PyPI. `None` : pas de
+/// l'UTF-8, ou trop de lignes ou de paquets.
+pub(crate) fn requirements(octets: &[u8]) -> Option<Lu> {
+    let mut lu = Lu::default();
+    let mut ligne_entiere = String::new();
+    for brute in texte(octets)?.lines() {
+        // Une ligne qui finit par « \ » continue sur la suivante.
+        if let Some(debut) = brute.strip_suffix('\\') {
+            if ligne_entiere.len().saturating_add(debut.len()) > 64 << 10 {
+                return None;
+            }
+            ligne_entiere.push_str(debut);
+            continue;
+        }
+        ligne_entiere.push_str(brute);
+        let ligne = std::mem::take(&mut ligne_entiere);
+        if let Some(p) = exigence(&ligne) {
+            lu.poser(p)?;
+        }
+    }
+    Some(lu.fini())
+}
+
+/// Une ligne de `requirements.txt` : `None` si elle ne nomme pas un paquet de PyPI (vide, commentaire, option,
+/// adresse) ; `Some(None)` si elle en nomme un d'une forme refusée.
+#[expect(
+    clippy::option_option,
+    reason = "trois cas : pas un paquet, un paquet d'une forme refusée (compté), un paquet"
+)]
+fn exigence(ligne: &str) -> Option<Option<Paquet>> {
+    // Un commentaire commence en début de ligne ou après une espace (PEP 508 : « # » ailleurs n'en est pas un).
+    let ligne = match ligne.find(" #").or_else(|| ligne.find("\t#")) {
+        Some(i) => ligne.get(..i)?,
+        None => ligne,
+    };
+    let ligne = ligne.trim();
+    if ligne.is_empty() || ligne.starts_with(['#', '-', '.', '/', '\\']) || ligne.contains("://") {
+        return None;
+    }
+    // Les marqueurs d'environnement (« ; python_version < "3.9" ») ne changent ni le nom ni la version.
+    let exigence = ligne.split(';').next()?.trim();
+    let fin_nom = exigence
+        .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+        .unwrap_or(exigence.len());
+    let nom = exigence.get(..fin_nom)?;
+    let mut reste = exigence.get(fin_nom..)?.trim_start();
+    if nom.is_empty() {
+        return Some(None);
+    }
+    if let Some(apres) = reste.strip_prefix('[') {
+        reste = apres.split_once(']').map(|(_, r)| r.trim_start())?;
+    }
+    if reste.starts_with('@') {
+        return None;
+    }
+    let reste = reste
+        .strip_prefix('(')
+        .and_then(|r| r.strip_suffix(')'))
+        .unwrap_or(reste)
+        .trim();
+    let version = match reste.strip_prefix("==") {
+        Some(v) if !v.starts_with('=') && !v.contains([',', '*', ' ']) => Some(v.trim()),
+        _ => None,
+    };
+    Some(paquet(Ecosysteme::PyPI, nom, version))
+}
+
+/// Le paquet d'un nom du registre de Cargo : `nom-1.2.3.crate` (dans `cache/`) ou `nom-1.2.3` (dans `src/`). Le nom
+/// n'a jamais de point, la version commence par `chiffres.` : la coupure est le premier « - » qui les sépare ainsi.
+pub(crate) fn du_registre_cargo(nom_de_fichier: &str) -> Option<Paquet> {
+    let base = nom_de_fichier.strip_suffix(".crate").unwrap_or(nom_de_fichier);
+    let mut depart = 0usize;
+    while let Some(i) = base.get(depart..)?.find('-') {
+        let coupe = depart.checked_add(i)?;
+        let (nom, version) = (base.get(..coupe)?, base.get(coupe.checked_add(1)?..)?);
+        let majeure = version.split('.').next()?;
+        if !nom.contains('.')
+            && !majeure.is_empty()
+            && majeure.bytes().all(|b| b.is_ascii_digit())
+            && version.contains('.')
+        {
+            return paquet(Ecosysteme::Crates, nom, Some(version));
+        }
+        depart = coupe.checked_add(1)?;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(eco: Ecosysteme, nom: &str, version: Option<&str>) -> Paquet {
+        Paquet {
+            ecosysteme: eco,
+            nom: nom.into(),
+            version: version.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn cargo_lock_lu_ligne_par_ligne() {
+        let l = cargo_lock(
+            br#"# This file is automatically @generated by Cargo.
+version = 4
+
+[[package]]
+name = "projet-invente"
+version = "0.1.0"
+dependencies = [
+ "name = \"piege\"",
+ "serde",
+]
+
+[[package]]
+name = "serde"
+version = "1.0.229"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000"
+
+[[package]]
+name = "depuis-git"
+version = "0.2.0"
+source = "git+https://example.invalid/x#abc"
+
+[[package]]
+name = "Nom_Invente"
+version = "2.0.0-rc.1+build"
+source = "sparse+https://index.crates.io/"
+
+[[package]]
+name = "../evade"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[metadata]
+name = "pas-un-paquet"
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            l.paquets,
+            vec![
+                p(Ecosysteme::Crates, "Nom_Invente", Some("2.0.0-rc.1+build")),
+                p(Ecosysteme::Crates, "serde", Some("1.0.229")),
+            ]
+        );
+        assert_eq!(l.ecartes, 1);
+        assert_eq!(cargo_lock(b"pas un verrou"), None);
+        assert_eq!(cargo_lock(b"[[package]]\nname = \"a\"\nname = \"b\"\n"), None);
+        assert_eq!(cargo_lock(&[0xff, 0xfe]), None);
+        assert_eq!(cargo_lock(b"[[package]]\nname = \"a\\\"\"\n"), None);
+    }
+
+    #[test]
+    fn package_lock_v1_a_v3() {
+        let v3 = br#"{"name":"projet","lockfileVersion":3,"packages":{
+            "":{"name":"projet","version":"1.0.0"},
+            "node_modules/gauche-invente":{"version":"1.2.3","resolved":"https://registry.npmjs.org/gauche-invente/-/x.tgz"},
+            "node_modules/a/node_modules/@portee/b":{"version":"0.0.1"},
+            "node_modules/alias":{"name":"vrai-nom","version":"2.0.0"},
+            "node_modules/local":{"resolved":"lib/local","link":true},
+            "node_modules/git":{"version":"1.0.0","resolved":"git+ssh://git@example.invalid/x.git"},
+            "packages/espace":{"version":"1.0.0"},
+            "node_modules/MAUVAIS NOM":{"version":"1.0.0"},
+            "node_modules/sans-version":{}
+        }}"#;
+        let l = package_lock(v3).unwrap();
+        assert_eq!(
+            l.paquets,
+            vec![
+                p(Ecosysteme::Npm, "@portee/b", Some("0.0.1")),
+                p(Ecosysteme::Npm, "gauche-invente", Some("1.2.3")),
+                p(Ecosysteme::Npm, "vrai-nom", Some("2.0.0")),
+            ]
+        );
+        assert_eq!(l.ecartes, 2);
+        let v1 = br#"{"lockfileVersion":1,"dependencies":{
+            "a":{"version":"1.0.0","dependencies":{"b":{"version":"2.0.0"}}},
+            "c":{"version":"npm:@portee/vrai@3.0.0"},
+            "d":{"version":"github:x/y"},
+            "e":{"version":"file:../e"}
+        }}"#;
+        assert_eq!(
+            package_lock(v1).unwrap().paquets,
+            vec![
+                p(Ecosysteme::Npm, "@portee/vrai", Some("3.0.0")),
+                p(Ecosysteme::Npm, "a", Some("1.0.0")),
+                p(Ecosysteme::Npm, "b", Some("2.0.0")),
+            ]
+        );
+        assert_eq!(package_lock(br#"{"lockfileVersion":9,"packages":{}}"#), None);
+        assert_eq!(package_lock(b"[]"), None);
+        // JSON hostile : imbriqué au-delà de ce que serde accepte.
+        let profond = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
+        assert_eq!(package_lock(profond.as_bytes()), None);
+    }
+
+    #[test]
+    fn requirements_noms_et_versions_exactes() {
+        let l = requirements(
+            b"\xef\xbb\xbf# commentaire\n\
+              Paquet_Invente==1.2.3  # fixe\n\
+              autre>=1.0,<2\n\
+              etoile==1.*\n\
+              extras[x,y]==0.4 ; python_version < \"3.9\"\n\
+              arbitraire===1.0\n\
+              -r autres.txt\n\
+              -e git+https://example.invalid/x#egg=piege\n\
+              direct @ https://example.invalid/d.whl\n\
+              ./local\n\
+              suite\\\n==9.9\n\
+              -bad-\n",
+        )
+        .unwrap();
+        assert_eq!(
+            l.paquets,
+            vec![
+                p(Ecosysteme::PyPI, "Paquet_Invente", Some("1.2.3")),
+                p(Ecosysteme::PyPI, "arbitraire", None),
+                p(Ecosysteme::PyPI, "autre", None),
+                p(Ecosysteme::PyPI, "etoile", None),
+                p(Ecosysteme::PyPI, "extras", Some("0.4")),
+                p(Ecosysteme::PyPI, "suite", Some("9.9")),
+            ]
+        );
+        assert_eq!(requirements(&[0xff]), None);
+    }
+
+    #[test]
+    fn noms_normalises() {
+        assert_eq!(nom_normalise(Ecosysteme::PyPI, "Paquet__Invente.x"), "paquet-invente-x");
+        assert_eq!(nom_normalise(Ecosysteme::Crates, "Nom_Invente"), "nom-invente");
+        assert_eq!(nom_normalise(Ecosysteme::Npm, "Nom"), "Nom");
+    }
+
+    #[test]
+    fn registre_de_cargo() {
+        assert_eq!(
+            du_registre_cargo("serde-1.0.229.crate"),
+            Some(p(Ecosysteme::Crates, "serde", Some("1.0.229")))
+        );
+        assert_eq!(
+            du_registre_cargo("nom-2-invente-1.0.0-1"),
+            Some(p(Ecosysteme::Crates, "nom-2-invente", Some("1.0.0-1")))
+        );
+        assert_eq!(du_registre_cargo("pas-de-version"), None);
+        assert_eq!(du_registre_cargo("../x-1.0.0"), None);
+    }
+}

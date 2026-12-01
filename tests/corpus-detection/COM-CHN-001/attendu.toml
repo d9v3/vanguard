@@ -1,0 +1,5 @@
+# COM-CHN-001 : données fabriquées et inoffensives, jugées par la fonction de jugement de la règle (src/modele/corpus.rs).
+gravite = "critique"
+mots = ["corpus_paquet_piege", "MAL-2026-9001", "/corpus/Projects/a/Cargo.lock"]
+propre = "aucun"
+systemes = ["linux", "windows"]

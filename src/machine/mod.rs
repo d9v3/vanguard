@@ -25,6 +25,7 @@ pub(crate) mod appliquer;
 mod bluetooth;
 pub(crate) mod carnet;
 pub(crate) mod certificats;
+pub(crate) mod chaine_dev;
 pub(crate) mod chasse;
 mod comptes_oublies;
 #[cfg(test)]

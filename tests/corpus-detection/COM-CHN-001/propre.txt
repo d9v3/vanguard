@@ -1,0 +1,3 @@
+# La même fiche ; aucun paquet de ce nom dans les projets.
+fiche|crates.io|MAL-2026-9001|corpus-paquet-piege
+paquet|crates.io|corpus-paquet-sain|1.0.0|/corpus/Projects/a/Cargo.lock

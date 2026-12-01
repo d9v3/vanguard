@@ -1,0 +1,5 @@
+# fiche|écosystème|identifiant|nom (une fiche MAL- inventée, toutes versions)
+fiche|crates.io|MAL-2026-9001|corpus-paquet-piege
+# paquet|écosystème|nom|version|fichier
+paquet|crates.io|corpus_paquet_piege|0.1.0|/corpus/Projects/a/Cargo.lock
+paquet|crates.io|corpus-paquet-sain|1.0.0|/corpus/Projects/a/Cargo.lock

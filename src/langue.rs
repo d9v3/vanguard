@@ -214,6 +214,7 @@ fn categorie_en(nom: &str) -> Option<&'static str> {
         "Bureau à distance" => "Remote Desktop",
         "Carte graphique" => "Graphics card",
         "Certificats" => "Certificates",
+        "Chaîne de développement" => "Development supply chain",
         "Clé VANGUARD" => "VANGUARD key",
         "Chiffrement" => "Encryption",
         "Clé USB" => "USB key",

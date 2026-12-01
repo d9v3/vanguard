@@ -294,6 +294,10 @@ const MONTRES: &[(&str, &str)] = &[
         "issues.chromium.org",
         "Signaler : page ouverte dans le navigateur après accord",
     ),
+    (
+        "index.crates.io",
+        "registre de Cargo, comparé dans un Cargo.lock, jamais joint",
+    ),
     ("learn.microsoft.com", "documentation citée"),
     (
         "localhost",
@@ -304,6 +308,14 @@ const MONTRES: &[(&str, &str)] = &[
         "Signaler : page ouverte dans le navigateur après accord",
     ),
     ("officecdn.microsoft.com", "identifiant de canal d'Office, comparé"),
+    (
+        "registry.npmjs.org",
+        "registre de npm, comparé dans un package-lock.json, jamais joint",
+    ),
+    (
+        "registry.yarnpkg.com",
+        "registre de Yarn, comparé dans un package-lock.json, jamais joint",
+    ),
     ("rpmfusion.org", "commande du guide, tapée par la personne"),
     (
         "safebrowsing.google.com",

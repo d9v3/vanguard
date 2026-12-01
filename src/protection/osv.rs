@@ -29,14 +29,18 @@
 
 pub(crate) mod fiche;
 pub(crate) mod npm;
+pub(crate) mod projets;
+pub(crate) mod verrous;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use self::verrous::{Ecosysteme, Paquet};
 use crate::archives::{Bornes, zip};
 use crate::socle::cache::{Echec, Garde, Mesure};
+use crate::ui::{tr, trf};
 
 /// Le seau d'OSV : chaque adresse demandée en part (`http::CHEMINS` n'en permet pas d'autre).
 const BASE: &str = "https://storage.googleapis.com/osv-vulnerabilities";
@@ -275,12 +279,8 @@ impl IndexNpm {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "lu par le jugement, au commit suivant"))]
-/// L'index gardé : `None` s'il n'y en a pas, ou s'il ne peut pas être cru (il est alors refait depuis la fenêtre).
-pub(crate) fn index_npm() -> Option<IndexNpm> {
-    index_npm_au(INDEX_NPM)
-}
-
+/// L'index gardé au lieu `lieu` : `None` s'il n'y en a pas, ou s'il ne peut pas être cru (il est alors refait depuis
+/// la fenêtre).
 fn index_npm_au(lieu: (&str, &str)) -> Option<IndexNpm> {
     let (octets, _) = crate::socle::cache::gardee(lieu, crate::socle::cache::LISTE_MAX).ok()??;
     let i: IndexNpm = serde_json::from_slice(&octets).ok()?;
@@ -462,10 +462,6 @@ static DU_BILAN: crate::machine::ParBilan<Arc<Rafraichi>> = crate::machine::ParB
 /// Rafraîchit les copies au bilan (les règles d'OSV l'appellent, une fois par bilan pour toutes) : chaque fichier
 /// redemandé quand sa copie a `FRAICHE` ou plus, jamais hors ligne (`socle::cache`), rien pendant les essais (qui
 /// passent par `rafraichir_sous`, vers un serveur local).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "appelé par les règles d'OSV, au commit suivant")
-)]
 pub(crate) fn rafraichir() -> Arc<Rafraichi> {
     DU_BILAN.lire(|| {
         if cfg!(test) {
@@ -522,6 +518,160 @@ fn rafraichir_sous(base: &str, lieux: [(&str, &str); 3], liste_npm: (&str, &str)
         liste_npm: manque_npm,
         npm,
     }
+}
+
+/// Au-delà, une copie ne dit plus l'état du jour : le jugement la lit encore, mais le dit (une réserve).
+pub(crate) const AGE_MAX: Duration = Duration::from_hours(48);
+
+/// Une fiche, réduite à ce que le jugement d'un paquet lit : son identifiant, son résumé, et le paquet touché.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Avis {
+    pub id: String,
+    pub resume: String,
+    pub touche: fiche::Touche,
+}
+
+/// Ce qu'OSV dit d'un écosystème, lu dans sa copie gardée : les fiches `MAL-` par nom de paquet (`nom_normalise`).
+#[derive(Debug, Default)]
+pub(crate) struct Base {
+    pub mal: std::collections::HashMap<String, Vec<Avis>>,
+    /// L'âge de la copie (pour npm : celui de la liste des fiches).
+    pub age: Duration,
+    /// Entrées de l'export écartées (illisibles, hors bornes) : leurs paquets n'ont pas pu être jugés.
+    pub ecartees: usize,
+    /// npm : les fiches `MAL-` modifiées avant cette date n'ont jamais été lues (l'index part de la fenêtre du
+    /// premier passage) ; et celles qui attendent un bilan suivant.
+    pub depuis: Option<i64>,
+    pub restantes: usize,
+}
+
+/// La base d'un écosystème, ou pourquoi il n'y en a pas (la phrase, dans la langue de l'interface).
+#[derive(Debug)]
+pub(crate) enum Source {
+    Lue(Base),
+    Manque(String),
+}
+
+impl Base {
+    fn poser(&mut self, eco: Ecosysteme, id: &str, resume: &str, retiree: bool, touches: Vec<fiche::Touche>) {
+        if retiree || !id.starts_with("MAL-") {
+            return;
+        }
+        for t in touches.into_iter().filter(|t| t.ecosysteme == eco.nom_osv()) {
+            self.mal
+                .entry(verrous::nom_normalise(eco, &t.nom))
+                .or_default()
+                .push(Avis {
+                    id: id.to_string(),
+                    resume: resume.to_string(),
+                    touche: t,
+                });
+        }
+    }
+}
+
+/// La phrase d'une copie qui manque ou ne peut pas être crue.
+fn phrase_de_refus(r: crate::socle::cache::Refus) -> String {
+    trf!("copie gardée refusée, {}", "kept copy refused, {}", r.raison())
+}
+
+/// La base d'un écosystème, lue dans les copies gardées (jamais téléchargée ici : `rafraichir` l'a fait au bilan).
+/// `npm` : ce que la lecture des fiches de npm a donné à ce bilan (`Rafraichi::npm`).
+pub(crate) fn source(eco: Ecosysteme, npm: Option<EtatNpm>) -> Source {
+    source_sous(eco, EXPORTS.map(|e| e.lieu), LISTE_NPM, INDEX_NPM, npm)
+}
+
+/// `source`, les copies prises aux lieux donnés (ceux de `rafraichir_sous`).
+fn source_sous(
+    eco: Ecosysteme,
+    exports: [(&str, &str); 3],
+    liste: (&str, &str),
+    index: (&str, &str),
+    npm: Option<EtatNpm>,
+) -> Source {
+    let [crates, pypi, _] = exports;
+    match eco {
+        Ecosysteme::Crates => source_export(crates, eco),
+        Ecosysteme::PyPI => source_export(pypi, eco),
+        Ecosysteme::Npm => source_npm(liste, index, npm),
+    }
+}
+
+/// La copie de l'export de `lieu`, pour `eco`.
+fn source_export(lieu: (&str, &str), eco: Ecosysteme) -> Source {
+    let (octets, age) = match crate::socle::cache::gardee(lieu, 128 << 20) {
+        Ok(Some(c)) => c,
+        Ok(None) => return Source::Manque(tr!("pas encore de copie", "no copy yet").to_string()),
+        Err(r) => return Source::Manque(phrase_de_refus(r)),
+    };
+    let mut base = Base { age, ..Base::default() };
+    let Some(echeance) = Instant::now().checked_add(LECTURE_MAX) else {
+        return Source::Manque(tr!("copie illisible", "unreadable copy").to_string());
+    };
+    match parcourir(&octets, echeance, &mut |f| {
+        base.poser(eco, &f.id, &f.resume, f.retiree, f.touches);
+    }) {
+        Ok(p) => {
+            base.ecartees = p.ecartees;
+            Source::Lue(base)
+        }
+        Err(_) => Source::Manque(tr!("copie illisible", "unreadable copy").to_string()),
+    }
+}
+
+/// L'index des fiches `MAL-` de npm, daté par la copie de la liste.
+fn source_npm(liste: (&str, &str), index: (&str, &str), etat: Option<EtatNpm>) -> Source {
+    let age = match crate::socle::cache::gardee(liste, u64::try_from(npm::CSV_MAX).unwrap_or(u64::MAX)) {
+        Ok(Some((_, age))) => age,
+        Ok(None) => return Source::Manque(tr!("pas encore de copie", "no copy yet").to_string()),
+        Err(r) => return Source::Manque(phrase_de_refus(r)),
+    };
+    let Some(i) = index_npm_au(index) else {
+        return Source::Manque(tr!("pas encore d'index des fiches", "no index of the records yet").to_string());
+    };
+    let mut base = Base {
+        age,
+        depuis: Some(i.depuis),
+        restantes: etat.map_or(0, |e| e.restantes),
+        ecartees: usize::try_from(i.illisibles).unwrap_or(usize::MAX),
+        ..Base::default()
+    };
+    for f in i.fiches {
+        base.poser(Ecosysteme::Npm, &f.id, "", f.retiree, f.touches);
+    }
+    Source::Lue(base)
+}
+
+/// Ce qu'une fiche dit d'un paquet qui porte son nom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    /// Sa version est touchée (ou toutes le sont).
+    Touche,
+    /// Le nom est celui d'un paquet touché, mais la version n'a pas pu être comparée (non fixée, ou plage que
+    /// Vanguard ne sait pas comparer) : à vérifier, jamais sain.
+    AVerifier,
+}
+
+/// Une plage qui touche toutes les versions : « introduced 0 » sans correction ni limite.
+fn toutes_les_versions(p: &fiche::Plage) -> bool {
+    matches!(p.evenements.as_slice(), [fiche::Evenement::Introduite(v)] if v == "0")
+}
+
+/// Le verdict d'une fiche pour `paquet` (de même nom) : `versions` d'abord, puis les plages.
+pub(crate) fn verdict(paquet: &Paquet, t: &fiche::Touche) -> Verdict {
+    if t.plages
+        .iter()
+        .any(|p| p.genre != fiche::Genre::Git && toutes_les_versions(p))
+    {
+        return Verdict::Touche;
+    }
+    let Some(version) = paquet.version.as_deref() else {
+        return Verdict::AVerifier;
+    };
+    if t.versions.iter().any(|v| v == version) {
+        return Verdict::Touche;
+    }
+    Verdict::AVerifier
 }
 
 #[allow(
