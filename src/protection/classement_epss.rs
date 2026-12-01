@@ -111,14 +111,13 @@ impl Classement {
     /// Le classement d'une liste inventée (`liste_inventee`), lue comme une copie fraîche, pour les essais de ceux
     /// qui s'en servent.
     #[cfg(test)]
-    pub(crate) fn de_liste_pour_essai(octets: Vec<u8>, cves: &HashSet<String>) -> Result<Classement, String> {
+    pub(crate) fn de_liste_pour_essai(octets: Vec<u8>, cves: &HashSet<String>) -> Result<Classement, Panne> {
         lire_copie(
             (octets, Duration::ZERO),
             None,
             cves,
             crate::socle::cache::maintenant_signe(),
         )
-        .map_err(String::from)
     }
 
     /// Tout ce qui est à dire du classement, dans l'ordre : les réserves, puis les CVE sans score.
