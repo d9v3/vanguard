@@ -4,7 +4,9 @@
 //!
 //! Deux lectures font la couverture : le catalogue, et les CVE des paquets de cet ordinateur. Sans catalogue, rien
 //! n'est conclu (couverture nulle). Une copie de plus d'un jour peut manquer les derniers ajouts ; sans les CVE d'ici,
-//! une faille listée n'est jamais dite « ne touche pas cet ordinateur » : non vérifié, jamais compté sain. Une liste
+//! une faille listée n'est jamais dite « ne touche pas cet ordinateur » : non vérifié, jamais compté sain ; de même
+//! quand ces CVE viennent avec une réserve (copie du suivi pas à jour, entrées écartées, paquets illisibles ou
+//! variantes) : une faille trouvée reste critique, une faille absente n'est pas dite saine. Une liste
 //! reçue que la garde a refusée (rejouée, amputée ?), ou que la CISA n'a pas republiée depuis deux semaines, se dit de
 //! même : jamais un « sain » muet, et jamais « aucune faille ajoutée » sans une liste crue et fraîche (`reserves`).
 
@@ -13,12 +15,13 @@
 #[cfg(test)]
 use crate::socle::cache::Invraisemblance;
 use std::collections::HashSet;
+use std::fmt::Write;
 #[cfg(test)]
 use std::time::Duration;
 
 use chrono::NaiveDate;
 
-use super::{Exploitee, Lu, depuis, recentes, reserves};
+use super::{CvesIci, Exploitee, Lu, depuis, recentes, reserves};
 use crate::machine::{Constat, alerte, impossible_par, ok};
 use crate::modele::raison::Echec;
 use crate::modele::resultat::{Couverture, Resultat, nom_sans_piege};
@@ -42,7 +45,7 @@ pub(super) fn resultat(
     catalogue: Result<Lu, Echec>,
     jours: u32,
     aujourd_hui: NaiveDate,
-    ici: impl FnOnce() -> Result<HashSet<String>, Echec>,
+    ici: impl FnOnce() -> Result<CvesIci, Echec>,
     debut: Debut,
 ) -> Resultat {
     let (constats, couverture) = juger(catalogue, jours, aujourd_hui, ici);
@@ -54,7 +57,7 @@ fn juger(
     catalogue: Result<Lu, Echec>,
     jours: u32,
     aujourd_hui: NaiveDate,
-    ici: impl FnOnce() -> Result<HashSet<String>, Echec>,
+    ici: impl FnOnce() -> Result<CvesIci, Echec>,
 ) -> (Vec<Constat>, Couverture) {
     let lu = match catalogue {
         Ok(c) => c,
@@ -87,10 +90,18 @@ fn juger(
     let reserves = reserves(&lu);
     let mut non_verifies = reserves.clone();
     let catalogue = lu.failles;
-    let ici = match ici() {
-        Ok(cves) => {
+    let (ici, reserve_ici) = match ici() {
+        Ok(lu) => {
             verifies = verifies.saturating_add(1);
-            Some(cves)
+            let reserve = (!lu.reserves.is_empty()).then(|| lu.reserves.join(" ; "));
+            if let Some(r) = &reserve {
+                non_verifies.push(trf!(
+                    "failles rapprochées des paquets de cet ordinateur sous réserve : {}",
+                    "flaws matched against this computer's packages with a caveat: {}",
+                    r
+                ));
+            }
+            (Some(lu.cves), reserve)
         }
         Err(raison) => {
             non_verifies.push(trf!(
@@ -98,8 +109,13 @@ fn juger(
                 "flaws not matched against this computer's packages: {}",
                 raison
             ));
-            None
+            (None, None)
         }
+    };
+    let etat = match (&ici, &reserve_ici) {
+        (None, _) => Ici::Inconnu,
+        (Some(_), Some(r)) => Ici::SousReserve(r),
+        (Some(_), None) => Ici::Connu,
     };
     let vide = HashSet::new();
     let liste = recentes(&catalogue, depuis(aujourd_hui, jours), ici.as_ref().unwrap_or(&vide));
@@ -107,7 +123,7 @@ fn juger(
     let mut constats: Vec<Constat> = liste
         .iter()
         .take(FAILLES_MONTREES)
-        .map(|e| constat(e, touche(e), ici.is_some()))
+        .map(|e| constat(e, touche(e), etat))
         .collect();
     let reste: Vec<&Exploitee> = liste.iter().skip(FAILLES_MONTREES).copied().collect();
     if !reste.is_empty() {
@@ -119,10 +135,11 @@ fn juger(
             jours
         );
         // Celles d'ici passent en tête (`recentes`) : il n'en reste que si plus de 30 touchent cet ordinateur.
-        constats.push(if touchent > 0 {
-            alerte(CAT, Niveau::Critique, texte)
-        } else {
-            ok(CAT, texte)
+        constats.push(match etat {
+            _ if touchent > 0 => alerte(CAT, Niveau::Critique, texte),
+            Ici::Connu => ok(CAT, texte),
+            Ici::SousReserve(r) => impossible_par(CAT, Raison::Illisible(r.to_string()), texte),
+            Ici::Inconnu => impossible_par(CAT, Raison::Illisible(cves_inconnues()), texte),
         });
     }
     if liste.is_empty() {
@@ -183,12 +200,37 @@ pub(crate) fn corpus(e: &crate::modele::corpus::Entree) -> Vec<Constat> {
         age_source: Some(Duration::from_hours(1)),
         refus: None,
     };
-    juger(Ok(lu), 7, jour, || Ok(ici)).0
+    juger(Ok(lu), 7, jour, || {
+        Ok(CvesIci {
+            cves: ici,
+            reserves: Vec::new(),
+        })
+    })
+    .0
+}
+
+/// Ce que l'on sait des CVE des paquets de cet ordinateur, pour juger une faille absente d'elles.
+#[derive(Clone, Copy)]
+enum Ici<'a> {
+    /// Toutes connues : absente, la faille ne touche aucun paquet suivi.
+    Connu,
+    /// Connues sous cette réserve : une faille trouvée reste vraie, une absente ne prouve rien.
+    SousReserve(&'a str),
+    /// Pas lues.
+    Inconnu,
+}
+
+fn cves_inconnues() -> String {
+    tr!(
+        "CVE des paquets de cet ordinateur inconnues",
+        "CVEs of this computer's packages unknown"
+    )
+    .to_string()
 }
 
 /// Le constat d'une faille listée : un problème critique si elle touche un paquet d'ici (exploitée pour de vrai) ;
-/// sinon sain seulement si les CVE d'ici sont connues.
-fn constat(e: &Exploitee, touche: bool, ici_connu: bool) -> Constat {
+/// sinon sain seulement si les CVE d'ici sont toutes connues, sans réserve.
+fn constat(e: &Exploitee, touche: bool, ici: Ici<'_>) -> Constat {
     let date = e.ajoutee.map_or_else(String::new, |d| format!("{d} · "));
     let mut texte = format!(
         "{date}{} · {} {} : {}",
@@ -206,28 +248,35 @@ fn constat(e: &Exploitee, touche: bool, ici_connu: bool) -> Constat {
             " — affects a package on this computer: the check-up (Known flaws) says what to update."
         ));
         alerte(CAT, Niveau::Critique, texte)
-    } else if ici_connu {
-        texte.push_str(tr!(
-            " — ne touche aucun paquet suivi de cet ordinateur.",
-            " — affects no tracked package on this computer."
-        ));
-        ok(CAT, texte)
     } else {
-        texte.push_str(tr!(
-            " — pas pu dire si elle touche cet ordinateur.",
-            " — could not tell whether it affects this computer."
-        ));
-        impossible_par(
-            CAT,
-            Raison::Illisible(
-                tr!(
-                    "CVE des paquets de cet ordinateur inconnues",
-                    "CVEs of this computer's packages unknown"
-                )
-                .to_string(),
-            ),
-            texte,
-        )
+        match ici {
+            Ici::Connu => {
+                texte.push_str(tr!(
+                    " — ne touche aucun paquet suivi de cet ordinateur.",
+                    " — affects no tracked package on this computer."
+                ));
+                ok(CAT, texte)
+            }
+            Ici::SousReserve(r) => {
+                let _ = write!(
+                    texte,
+                    "{}",
+                    trf!(
+                        " — absente du suivi pour cet ordinateur, mais pas vérifiée : {}.",
+                        " — absent from the tracker for this computer, but not checked: {}.",
+                        r
+                    )
+                );
+                impossible_par(CAT, Raison::Illisible(r.to_string()), texte)
+            }
+            Ici::Inconnu => {
+                texte.push_str(tr!(
+                    " — pas pu dire si elle touche cet ordinateur.",
+                    " — could not tell whether it affects this computer."
+                ));
+                impossible_par(CAT, Raison::Illisible(cves_inconnues()), texte)
+            }
+        }
     };
     c.avec_objet(Objet::de("cve", &e.cve))
 }
@@ -261,8 +310,11 @@ mod tests {
         }
     }
 
-    fn ici(cves: &[&str]) -> HashSet<String> {
-        cves.iter().map(|c| (*c).to_string()).collect()
+    fn ici(cves: &[&str]) -> CvesIci {
+        CvesIci {
+            cves: cves.iter().map(|c| (*c).to_string()).collect(),
+            reserves: Vec::new(),
+        }
     }
 
     const UNE_HEURE: Duration = Duration::from_hours(1);
@@ -458,5 +510,91 @@ mod tests {
                 .all(|c| !c.message.contains('\u{1b}') && !c.message.contains('\u{202e}'))
         );
         assert_eq!(r.verdict(), "sain");
+    }
+
+    /// Relecture de FM-2 : les CVE d'ici rendues avec une réserve (copie du suivi vieille, entrée écartée, fiche de
+    /// pacman illisible, variante) ne disent jamais « ne touche aucun paquet » : la faille trouvée reste critique,
+    /// une faille absente est non vérifiée avec la réserve en raison, comme la ligne du reste ; la couverture le dit.
+    #[test]
+    fn cves_d_ici_sous_reserve() {
+        let cat = || -> Vec<Exploitee> {
+            (1..=32)
+                .map(|i| faille(&format!("CVE-2026-{:04}", 100 + i), "2026-11-09"))
+                .collect()
+        };
+        let reserve = |reserves: &[&str]| {
+            let mut i = ici(&["CVE-2026-0101"]);
+            i.reserves = reserves.iter().map(|r| (*r).to_string()).collect();
+            i
+        };
+        let r = resultat(
+            Ok(lu(cat(), UNE_HEURE)),
+            7,
+            jour("2026-11-10"),
+            || {
+                Ok(reserve(&[
+                    "copie vieille de 3 jours",
+                    "1 paquet(s) variante(s) d'un paquet suivi, non jugé(s)",
+                ]))
+            },
+            debut(),
+        );
+        assert_eq!(r.constats[0].objet.as_deref(), Some("cve:CVE-2026-0101"));
+        assert_eq!(
+            (r.constats[0].etat.as_str(), r.constats[0].niveau),
+            ("probleme", Some(Niveau::Critique))
+        );
+        let absente = &r.constats[1];
+        assert_eq!(absente.etat, "non-verifie", "{}", absente.message);
+        assert!(
+            absente.message.ends_with(
+                " — absente du suivi pour cet ordinateur, mais pas vérifiée : copie vieille de 3 jours ; 1 paquet(s) \
+                 variante(s) d'un paquet suivi, non jugé(s)."
+            ),
+            "{}",
+            absente.message
+        );
+        assert!(r.constats.iter().all(|c| !c.message.contains("ne touche aucun paquet")));
+        let reste = r.constats.last().unwrap();
+        assert!(reste.message.starts_with("… et 2 autre(s)"), "{}", reste.message);
+        assert_eq!(reste.etat, "non-verifie");
+        assert!(
+            r.couverture.non_verifies.iter().any(|n| n
+                == "failles rapprochées des paquets de cet ordinateur sous réserve : copie vieille de 3 jours ; 1 \
+                    paquet(s) variante(s) d'un paquet suivi, non jugé(s)"),
+            "{:?}",
+            r.couverture.non_verifies
+        );
+        assert_eq!(r.verdict(), "probleme");
+        // Sans réserve, la même absente est saine (« ne touche aucun paquet suivi »).
+        let r = resultat(
+            Ok(lu(cat(), UNE_HEURE)),
+            7,
+            jour("2026-11-10"),
+            || Ok(reserve(&[])),
+            debut(),
+        );
+        assert_eq!(r.constats[1].etat, "sain");
+        assert!(
+            r.constats[1]
+                .message
+                .ends_with(" — ne touche aucun paquet suivi de cet ordinateur.")
+        );
+        let en = crate::langue::en_anglais(|| {
+            resultat(
+                Ok(lu(cat(), UNE_HEURE)),
+                7,
+                jour("2026-11-10"),
+                || Ok(reserve(&["old copy"])),
+                debut(),
+            )
+        });
+        assert!(
+            en.constats[1]
+                .message
+                .ends_with(" — absent from the tracker for this computer, but not checked: old copy."),
+            "{}",
+            en.constats[1].message
+        );
     }
 }

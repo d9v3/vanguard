@@ -96,8 +96,8 @@ const AUTRES: &[Canari] = &[
 
 /// Le suivi de sécurité d'Arch (`machine::linux::maj`, compilé sous Linux seulement) : la demande du programme, son
 /// lecteur et sa garde (sans copie d'avant : la mesure et son plancher), par les mêmes fonctions. Si le vrai suivi les
-/// manquait, le programme dirait « non vérifié » chez tout le monde sous Arch ; l'état « format » alerte l'auteur
-/// d'abord.
+/// manquait, ou si une seule de ses entrées était écartée, le programme dirait « non vérifié » chez tout le monde sous
+/// Arch ; l'état « format » alerte l'auteur d'abord.
 #[cfg(target_os = "linux")]
 const ARCH: Canari = Canari {
     id: "arch",
@@ -157,6 +157,10 @@ fn canaris_telecharger() {
     let Some(dossier) = dossier() else {
         return crate::essais::saute("VANGUARD_CANARIS non donné");
     };
+    // Sans Internet demandé (Paramètres, VANGUARD_HORS_LIGNE) : rien ne part, comme dans le programme.
+    if crate::parametres::hors_ligne() {
+        return crate::essais::saute("hors ligne : les canaris ne téléchargent rien");
+    }
     std::fs::create_dir_all(dossier.join("brut")).unwrap();
     let mut lignes: Vec<serde_json::Value> = std::thread::scope(|portee| {
         let dossier = &dossier;
@@ -262,6 +266,88 @@ fn garde_du_kev(brut: &[u8], hier: Option<&[u8]>, maintenant: i64) -> GardeDuKev
     }
 }
 
+/// Ce que la garde du programme (`maj::GARDE_SUIVI`) et son lecteur disent du suivi d'Arch du jour, pour
+/// `arch-comptes.json`.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq)]
+struct GardeDuSuivi {
+    /// Groupes lus et entrées écartées par le lecteur.
+    groupes: usize,
+    ignores: usize,
+    /// La date que la garde mesure, relue en UTC ; `None` si elle ne se mesure pas.
+    date: Option<String>,
+    /// « acceptee » ; « illisible » (le lecteur ne le lit pas) ; la raison du refus que le programme opposerait, la
+    /// copie d'hier (quand elle est là) servant de copie gardée ; « ignores » (accepté, mais des entrées écartées : le
+    /// programme dirait « pas vérifié » pour elles).
+    verdict: &'static str,
+}
+
+/// Le suivi d'Arch jugé par les mêmes fonctions que le programme : un suivi qui changerait de forme, rétrécirait ou
+/// reculerait se voit dans le rapport de la nuit avant chez quiconque. `maintenant` : l'heure du jugement.
+#[cfg(target_os = "linux")]
+fn garde_du_suivi(brut: &[u8], hier: Option<&[u8]>, maintenant: i64) -> GardeDuSuivi {
+    use crate::socle::cache::Invraisemblance;
+    let Some(g) = crate::machine::linux::suivi_arch_garde(brut, hier, maintenant) else {
+        return GardeDuSuivi {
+            groupes: 0,
+            ignores: 0,
+            date: None,
+            verdict: "illisible",
+        };
+    };
+    let verdict = match g.jugement {
+        Ok(()) if g.ignores > 0 => "ignores",
+        Ok(()) => "acceptee",
+        Err(Invraisemblance::MesureIllisible) => "mesure-illisible",
+        Err(Invraisemblance::SousPlancher) => "sous-plancher",
+        Err(Invraisemblance::DateFuture) => "date-future",
+        Err(Invraisemblance::Recul) => "recul",
+        Err(Invraisemblance::Retrecie) => "retrecie",
+    };
+    GardeDuSuivi {
+        groupes: g.groupes,
+        ignores: g.ignores,
+        date: g
+            .date
+            .and_then(|d| chrono::DateTime::from_timestamp(d, 0))
+            .map(|d| d.to_rfc3339()),
+        verdict,
+    }
+}
+
+/// Le suivi d'Arch du jour (`brut/arch`) face au dernier accepté d'une nuit d'avant (`VANGUARD_CANARIS_AVANT_ARCH`,
+/// son `arch.json`) : `arch-comptes.json`,
+/// que le rapport relit comme `kev-comptes.json` (un verdict autre qu'« acceptee » n'est jamais vert).
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "copies réelles : seulement par la veille de nuit (VANGUARD_CANARIS)"]
+fn canaris_arch() {
+    let Some(dossier) = dossier() else {
+        return crate::essais::saute("VANGUARD_CANARIS non donné");
+    };
+    let Ok(brut) = std::fs::read(dossier.join("brut/arch")) else {
+        return crate::essais::saute("pas de brut/arch dans VANGUARD_CANARIS");
+    };
+    let hier = std::env::var_os("VANGUARD_CANARIS_AVANT_ARCH").and_then(|f| std::fs::read(f).ok());
+    let g = garde_du_suivi(&brut, hier.as_deref(), crate::socle::cache::maintenant_signe());
+    // Acceptée, la copie devient celle face à laquelle la nuit suivante juge la sienne (comme kev.json).
+    if g.verdict == "acceptee" {
+        std::fs::write(dossier.join("arch.json"), &brut).unwrap();
+    }
+    std::fs::write(
+        dossier.join("arch-comptes.json"),
+        serde_json::json!({
+            "groupes": g.groupes,
+            "ignores": g.ignores,
+            "premiere": hier.is_none(),
+            "date": g.date,
+            "garde": g.verdict,
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
 /// Les failles ajoutées au catalogue depuis la copie d'hier (`VANGUARD_CANARIS_AVANT`) : `kev-nouvelles.json` ne
 /// porte que des champs sûrs (identifiant, logiciel suivi, rançongiciel), le seul fichier qui peut aller à l'IA ;
 /// le texte de la CISA (éditeur, produit, nom) ne va que dans `kev-nouvelles-humain.tsv`, pour le rapport de l'auteur.
@@ -343,6 +429,23 @@ fn canaris_sans_dossier_et_lecteurs() {
     assert_eq!(sha256(b"").len(), 64);
 }
 
+/// La liste des canaris attendus du rapport (`CANARIS_ATTENDUS` de rapport.py, où une source absente n'est jamais
+/// verte) égale la table d'ici : une source ajoutée au programme sans l'être au rapport, ou l'inverse, se voit.
+#[test]
+fn canaris_attendus_du_rapport() {
+    let rapport = include_str!("../outils/veille/rapport.py");
+    let debut = rapport.find("CANARIS_ATTENDUS = (").expect("liste du rapport");
+    let liste = &rapport[debut..];
+    let liste = &liste[..liste.find(')').expect("fin de la liste")];
+    let attendus: std::collections::BTreeSet<&str> = liste.split('"').skip(1).step_by(2).collect();
+    let mut ici: std::collections::BTreeSet<&str> = SOURCES.iter().map(|s| s.id).collect();
+    ici.extend(AUTRES.iter().map(|c| c.id));
+    ici.extend(["arch", "abuse-ch"]);
+    #[cfg(target_os = "linux")]
+    assert_eq!(ARCH.id, "arch");
+    assert_eq!(attendus, ici);
+}
+
 /// La garde du KEV vue par la veille (valeurs inventées, rien ne part) : la date relue, le `count`, le plancher, et
 /// le verdict que le programme rendrait face à la copie d'hier ; le canari refuse ce que le programme refuserait.
 #[test]
@@ -400,4 +503,90 @@ fn garde_du_kev_dans_les_comptes() {
     let doublons = serde_json::to_vec(&doublons).unwrap();
     let g = garde_du_kev(&doublons, None, HORLOGE);
     assert_eq!((g.count_egal, g.verdict), (false, "mesure-illisible"));
+}
+
+/// La garde du suivi d'Arch vue par la veille (valeurs inventées, rien ne part) : le verdict que le programme rendrait
+/// face à la copie d'hier, et une entrée écartée jamais verte, ni pour le canari ni pour les comptes.
+#[cfg(target_os = "linux")]
+#[test]
+fn garde_du_suivi_dans_les_comptes() {
+    // Le 1er avril 2026.
+    const HORLOGE: i64 = 1_775_001_600;
+    let suivi = |n: usize, annee: u16, en_plus: &str| {
+        let groupes: Vec<String> = (0..n)
+            .map(|i| {
+                format!(
+                    "{{\"name\":\"AVG-{i}\",\"packages\":[\"essai-{i}\"],\"status\":\"Fixed\",\"severity\":\"High\",\
+                     \"type\":\"unknown\",\"affected\":\"1.0-1\",\"fixed\":\"1.0-2\",\"ticket\":null,\
+                     \"issues\":[\"CVE-{annee}-{}\"],\"advisories\":[]}}",
+                    10_000_usize.saturating_add(i)
+                )
+            })
+            .collect();
+        format!("[{}{en_plus}]", groupes.join(",")).into_bytes()
+    };
+    let bon = suivi(1_200, 2026, "");
+    assert!((ARCH.lecteur)(&bon).is_some());
+    assert_eq!(
+        garde_du_suivi(&bon, None, HORLOGE),
+        GardeDuSuivi {
+            groupes: 1_200,
+            ignores: 0,
+            date: Some("2026-01-01T00:00:00+00:00".into()),
+            verdict: "acceptee",
+        }
+    );
+    // Une entrée écartée : le programme dirait « pas vérifié » chez tout le monde.
+    let ecarte = suivi(1_200, 2026, ",{\"packages\":[\"Mauvais\"]}");
+    assert_eq!(garde_du_suivi(&ecarte, None, HORLOGE).verdict, "ignores");
+    assert!((ARCH.lecteur)(&ecarte).is_none());
+    // Rejoué d'une année d'avant, rétréci, sous le plancher, pas un suivi.
+    let hier = suivi(1_200, 2026, "");
+    assert_eq!(
+        garde_du_suivi(&suivi(1_200, 2025, ""), Some(&hier), HORLOGE).verdict,
+        "recul"
+    );
+    let gros = suivi(4_000, 2026, "");
+    assert_eq!(garde_du_suivi(&bon, Some(&gros), HORLOGE).verdict, "retrecie");
+    assert_eq!(
+        garde_du_suivi(&suivi(999, 2026, ""), None, HORLOGE).verdict,
+        "sous-plancher"
+    );
+    assert_eq!(
+        garde_du_suivi(b"<html>portail</html>", None, HORLOGE).verdict,
+        "illisible"
+    );
+}
+
+/// Sans Internet demandé (le vrai réglage, `VANGUARD_HORS_LIGNE`), le canari qui télécharge ne part pas, même avec
+/// son dossier : relancé dans un processus à part (la variable ne se pose pas sans risque dans celui-ci), il saute
+/// et n'écrit rien.
+#[test]
+fn canaris_hors_ligne_ne_telechargent_pas() {
+    let dossier = crate::essais::temporaire().join(crate::essais::nom_unique("canaris-hors-ligne"));
+    std::fs::create_dir_all(&dossier).unwrap();
+    let s = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "canaris::canaris_telecharger", "--nocapture"])
+        .env("VANGUARD_CANARIS", &dossier)
+        .env("VANGUARD_HORS_LIGNE", "1")
+        // Le saut de l'enfant est voulu : il ne compte pas parmi ceux de la suite.
+        .env_remove("VANGUARD_TESTS_SAUTES")
+        .output()
+        .unwrap();
+    let sortie = format!(
+        "{}{}",
+        String::from_utf8_lossy(&s.stdout),
+        String::from_utf8_lossy(&s.stderr)
+    );
+    assert!(s.status.success() && sortie.contains("1 passed"), "{sortie}");
+    assert!(
+        sortie.contains("hors ligne : les canaris ne téléchargent rien"),
+        "{sortie}"
+    );
+    assert_eq!(
+        std::fs::read_dir(&dossier).unwrap().count(),
+        0,
+        "le canari a écrit hors ligne"
+    );
+    let _ = std::fs::remove_dir_all(&dossier);
 }

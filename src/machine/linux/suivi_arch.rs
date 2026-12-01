@@ -5,14 +5,17 @@
 //!
 //! La liste vient d'Internet : c'est une donnée hostile. La liste entière est bornée (`TAILLE_MAX`, `GROUPES_MAX`) et
 //! refusée au-delà ; chaque groupe l'est aussi (`PAQUETS_MAX`, `CVE_MAX`, `VERSION_MAX`, forme des noms, des versions
-//! et des CVE) : un groupe hors de ces bornes est écarté ET compté (`Suivi::ignores`), jamais tu ni cru sain. Les noms
+//! et des CVE, `GROUPE_TAILLE_MAX` avant même de le lire, un paquet en double) : un groupe hors de ces bornes est
+//! écarté ET compté (`Suivi::ignores`), jamais tu ni cru sain. Les noms
 //! de paquets ne servent que de clés, comparés à ceux de la base locale de pacman : jamais dans une commande ni dans
 //! un chemin. Seuls un nom de paquet (égal à un nom installé) et des CVE en sont montrés : leur forme stricte,
 //! vérifiée ici, n'a aucun caractère de contrôle ni d'échappement.
 //!
 //! La règle est celle d'arch-audit (qu'on ne lance plus) : un paquet installé est touché par un groupe qui n'est pas
 //! « Not affected » quand le groupe n'a pas de version corrigée, ou quand la version installée est plus vieille que
-//! celle-là (`vercmp`, la comparaison de pacman).
+//! celle-là (`vercmp`, la comparaison de pacman). Une version installée égale ou plus récente que la corrigée n'est
+//! jamais touchée, quel que soit l'état (« Testing » compris) ; un correctif seulement en test compte comme pas
+//! encore publié.
 
 #![forbid(unsafe_code)]
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
@@ -29,6 +32,10 @@ pub(crate) const GROUPES_MAX: usize = 20_000;
 pub(crate) const PAQUETS_MAX: usize = 256;
 /// Les CVE d'un groupe : 108 au plus en juin 2026.
 pub(crate) const CVE_MAX: usize = 1_000;
+/// Un groupe brut (son texte JSON) au-delà duquel il est écarté sans être lu : un groupe dans toutes les bornes
+/// ci-dessus fait moins de 80 Kio (256 noms de 128 octets, 1 000 CVE de 32) ; le plus gros du vrai suivi, environ
+/// 4 Kio. Sans elle, un groupe de millions de « "" » serait alloué en entier avant d'être compté hors bornes.
+pub(crate) const GROUPE_TAILLE_MAX: usize = 256 << 10;
 /// Une version (« 1:2.0.0-1 ») ou un nom de paquet : 25 octets au plus en juin 2026.
 pub(crate) const VERSION_MAX: usize = 128;
 /// Les chiffres d'une époque (« 1: ») : au-delà, la version est piégée, jamais une vraie.
@@ -80,7 +87,8 @@ pub(crate) struct Suivi {
     pub ignores: usize,
 }
 
-/// Un paquet installé touché par un groupe.
+/// Un paquet installé touché par un groupe. Ses CVE restent dans le groupe (`Suivi::cves_du_groupe`) : copiées pour
+/// chaque paquet touché, 256 paquets de 1 000 CVE par groupe feraient des millions de copies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Touche {
     /// Son nom, tel que la base locale et le suivi l'écrivent (les deux sont égaux).
@@ -90,7 +98,13 @@ pub(crate) struct Touche {
     /// Une version corrigée est publiée et plus récente que l'installée : la mise à jour suffit.
     pub corrige: bool,
     pub gravite: Gravite,
-    pub cves: Vec<String>,
+}
+
+/// Une année vue par le suivi : ses CVE distinctes, et les groupes distincts qui en portent au moins une.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Annee {
+    pub cves: usize,
+    pub groupes: usize,
 }
 
 /// Le groupe tel qu'écrit dans la liste (les autres champs, `affected`, `ticket`, `advisories`, `type`, ne servent
@@ -119,7 +133,11 @@ pub(crate) fn lire(octets: &[u8]) -> Option<Suivi> {
         ignores: 0,
     };
     for brut in bruts {
-        match serde_json::from_str::<Brut>(brut.get()).ok().and_then(groupe) {
+        // Trop gros : écarté avant d'être lu (`GROUPE_TAILLE_MAX`).
+        let lu = (brut.get().len() <= GROUPE_TAILLE_MAX)
+            .then(|| serde_json::from_str::<Brut>(brut.get()).ok())
+            .flatten();
+        match lu.and_then(groupe) {
             Some(g) => suivi.groupes.push(g),
             None => suivi.ignores = suivi.ignores.saturating_add(1),
         }
@@ -150,7 +168,8 @@ impl<'de> serde::de::Visitor<'de> for Elements {
     }
 }
 
-/// Un groupe dans ses bornes, ou `None` (écarté). Un groupe « Fixed » sans version corrigée se contredit : écarté.
+/// Un groupe dans ses bornes, ou `None` (écarté). Un groupe « Fixed » sans version corrigée se contredit : écarté ;
+/// un paquet nommé deux fois aussi (le vrai suivi n'en a aucun : un double ne sert qu'à démultiplier les touchés).
 fn groupe(b: Brut) -> Option<Groupe> {
     let statut = match b.status.as_str() {
         "Fixed" => Statut::Corrige,
@@ -169,6 +188,9 @@ fn groupe(b: Brut) -> Option<Groupe> {
         _ => return None,
     };
     if b.packages.is_empty() || b.packages.len() > PAQUETS_MAX || !b.packages.iter().all(|p| nom_valide(p)) {
+        return None;
+    }
+    if b.packages.iter().map(String::as_str).collect::<BTreeSet<_>>().len() != b.packages.len() {
         return None;
     }
     if b.issues.len() > CVE_MAX || !b.issues.iter().all(|c| cve_valide(c)) {
@@ -255,35 +277,83 @@ impl Suivi {
         self.groupes.len()
     }
 
-    /// Les CVE distinctes de la liste, par année (celle de leur numéro).
+    /// Les CVE distinctes de la liste, par année (celle de leur numéro) ; pour les essais et le fuzz.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn cves_par_annee(&self) -> BTreeMap<u16, usize> {
-        let distinctes: BTreeSet<&str> = self
-            .groupes
-            .iter()
-            .flat_map(|g| g.cves.iter().map(String::as_str))
-            .collect();
-        let mut par_annee = BTreeMap::new();
-        for annee in distinctes.into_iter().filter_map(annee_de) {
-            let n: &mut usize = par_annee.entry(annee).or_default();
-            *n = n.saturating_add(1);
+        self.annees(false).into_iter().map(|(a, n)| (a, n.cves)).collect()
+    }
+
+    /// Par année : les CVE distinctes et les groupes qui en portent ; `actifs` : sans les groupes « Not affected »
+    /// (ceux-là ne disent rien des paquets d'Arch).
+    pub(crate) fn annees(&self, actifs: bool) -> BTreeMap<u16, Annee> {
+        let groupes = self.groupes.iter().filter(|g| !actifs || g.statut != Statut::NonTouche);
+        let mut cves: BTreeSet<&str> = BTreeSet::new();
+        let mut par_annee: BTreeMap<u16, Annee> = BTreeMap::new();
+        for g in groupes {
+            let mut ses_annees = BTreeSet::new();
+            for c in &g.cves {
+                let Some(a) = annee_de(c) else { continue };
+                ses_annees.insert(a);
+                if cves.insert(c.as_str()) {
+                    let n = par_annee.entry(a).or_default();
+                    n.cves = n.cves.saturating_add(1);
+                }
+            }
+            for a in ses_annees {
+                let n = par_annee.entry(a).or_default();
+                n.groupes = n.groupes.saturating_add(1);
+            }
         }
         par_annee
     }
 
+    /// Le nombre de groupes distincts, hors « Not affected », qui portent au moins une CVE d'une année entre `de` et
+    /// `a` (comprises) : un groupe qui en porte des deux années ne compte qu'une fois.
+    pub(crate) fn groupes_actifs_entre(&self, de: u16, a: u16) -> usize {
+        self.groupes
+            .iter()
+            .filter(|g| g.statut != Statut::NonTouche)
+            .filter(|g| g.cves.iter().filter_map(|c| annee_de(c)).any(|n| (de..=a).contains(&n)))
+            .count()
+    }
+
     /// La date de la liste pour la garde de vraisemblance : le 1er janvier (UTC, secondes depuis 1970) de la plus
-    /// grande année de ses CVE. La liste n'écrit aucune date : c'est la seule qu'elle porte. Elle ne bouge qu'une fois
-    /// l'an : la garde n'arrête donc qu'une liste rejouée d'une année d'avant, pas d'une semaine (voir
-    /// MODELE-DE-MENACE.md). `None` : aucune CVE.
+    /// grande année portée par au moins deux groupes distincts. La liste n'écrit aucune date : c'est la seule qu'elle
+    /// porte. Deux groupes, pas un : une seule CVE mal datée (« CVE-2062-… », une coquille du suivi) mettrait sinon
+    /// toute la liste dans le futur, refusée chez tout le monde. Elle ne bouge qu'une fois l'an : la garde n'arrête
+    /// donc qu'une liste rejouée d'une année d'avant, pas d'une semaine (voir MODELE-DE-MENACE.md). `None` : aucune
+    /// année portée par deux groupes.
     pub(crate) fn date(&self) -> Option<i64> {
-        let annee = *self.cves_par_annee().keys().next_back()?;
+        let annee = self
+            .annees(false)
+            .into_iter()
+            .filter(|(_, n)| n.groupes >= 2)
+            .map(|(a, _)| a)
+            .next_back()?;
         let jour = chrono::NaiveDate::from_ymd_opt(i32::from(annee), 1, 1)?;
         Some(jour.and_hms_opt(0, 0, 0)?.and_utc().timestamp())
     }
 
+    /// Les CVE du groupe de ce rang (`Touche::groupe`) ; vide hors de la liste.
+    pub(crate) fn cves_du_groupe(&self, rang: usize) -> &[String] {
+        self.groupes.get(rang).map_or(&[], |g| g.cves.as_slice())
+    }
+
+    /// Les paquets nommés par un groupe qui n'est pas « Not affected » : ceux qu'une variante installée (un autre nom
+    /// qui les fournit) ferait passer pour absents.
+    pub(crate) fn paquets_suivis(&self) -> BTreeSet<&str> {
+        self.groupes
+            .iter()
+            .filter(|g| g.statut != Statut::NonTouche)
+            .flat_map(|g| g.paquets.iter().map(String::as_str))
+            .collect()
+    }
+
     /// Les paquets installés (`(nom, version)`, de la base locale) que des groupes touchent, dans l'ordre de la
-    /// liste. « Not affected » ne compte jamais ; une version corrigée publiée compte quand l'installée est plus
-    /// vieille (`vercmp`, égale : corrigée) ; sans elle (« Vulnerable », « Unknown »), ou seulement en test, le paquet
-    /// installé est touché sans correctif publié.
+    /// liste. « Not affected » ne compte jamais ; avec une version corrigée, l'installée égale ou plus récente n'est
+    /// jamais touchée, quel que soit l'état (`vercmp`) ; plus vieille, elle l'est, avec un correctif publié, sauf en
+    /// « Testing » (le correctif n'est que dans le dépôt de test) ; sans version corrigée (« Vulnerable »,
+    /// « Unknown »), le paquet installé est touché sans correctif publié.
     pub(crate) fn touches(&self, installes: &[(String, String)]) -> Vec<Touche> {
         let versions: HashMap<&str, &str> = installes.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
         let mut touches = Vec::new();
@@ -295,21 +365,16 @@ impl Suivi {
                 let Some(version_installee) = versions.get(p.as_str()) else {
                     continue;
                 };
-                let corrige = match (&g.corrige_en, g.statut) {
-                    (Some(_), Statut::EnEssai) | (None, _) => false,
-                    (Some(version_corrigee), _) => {
-                        if vercmp(version_installee, version_corrigee) != Ordering::Less {
-                            continue;
-                        }
-                        true
-                    }
-                };
+                if let Some(version_corrigee) = &g.corrige_en
+                    && vercmp(version_installee, version_corrigee) != Ordering::Less
+                {
+                    continue;
+                }
                 touches.push(Touche {
                     paquet: p.clone(),
                     groupe: rang,
-                    corrige,
+                    corrige: g.corrige_en.is_some() && g.statut != Statut::EnEssai,
                     gravite: g.gravite,
-                    cves: g.cves.clone(),
                 });
             }
         }
@@ -591,7 +656,7 @@ mod tests {
         // Le rang du groupe, sa gravité et ses CVE suivent chaque paquet touché.
         let ssl = &touches[0];
         assert_eq!(
-            (ssl.groupe, ssl.gravite, ssl.cves.as_slice()),
+            (ssl.groupe, ssl.gravite, suivi.cves_du_groupe(ssl.groupe)),
             (0, Gravite::Haute, ["CVE-2026-90001".to_string()].as_slice())
         );
         let epoque = touches.iter().find(|t| t.paquet == "essai-epoque").unwrap();
@@ -717,6 +782,131 @@ mod tests {
             assert!(lire(o).is_none(), "{o:?}");
         }
         assert_eq!(lire(b"[]").map(|s| s.groupes_lus()), Some(0));
+    }
+
+    /// « Testing » : une version installée égale ou plus récente que la corrigée n'est pas touchée (vercmp d'abord,
+    /// quel que soit l'état) ; plus vieille, elle l'est, sans correctif publié.
+    #[test]
+    fn en_essai_deja_corrige() {
+        let s = lire(&liste(&[groupe_json(
+            "AVG-1",
+            &["essai-fox"],
+            "Testing",
+            "High",
+            Some("150.0-1"),
+            &["CVE-2026-90007"],
+        )]))
+        .unwrap();
+        for (installee, touche) in [("150.0-1", false), ("151.0-1", false), ("149.0-1", true)] {
+            let t = s.touches(&[("essai-fox".into(), installee.into())]);
+            assert_eq!(t.len(), usize::from(touche), "{installee}");
+            assert!(t.iter().all(|t| !t.corrige));
+        }
+    }
+
+    /// Un paquet nommé deux fois écarte son groupe (compté) ; les CVE ne sont jamais copiées par paquet touché : 50
+    /// groupes de 256 paquets installés et 1 000 CVE ne rendent que les CVE de leurs groupes distincts.
+    #[test]
+    fn doublons_et_cves_par_groupe() {
+        let cves: Vec<String> = (0..CVE_MAX).map(|i| format!("CVE-2026-{:05}", i + 10_000)).collect();
+        let cves: Vec<&str> = cves.iter().map(String::as_str).collect();
+        let memes = vec!["essai"; PAQUETS_MAX];
+        let noms: Vec<String> = (0..PAQUETS_MAX).map(|i| format!("essai-{i}")).collect();
+        let distincts: Vec<&str> = noms.iter().map(String::as_str).collect();
+        let doubles: Vec<String> = (0..50)
+            .map(|i| groupe_json(&format!("AVG-{i}"), &memes, "Vulnerable", "High", None, &cves))
+            .collect();
+        let s = lire(&liste(&doubles)).unwrap();
+        assert_eq!((s.groupes_lus(), s.ignores), (0, 50));
+        assert_eq!(s.touches(&[("essai".into(), "1.0-1".into())]).len(), 0);
+        let bons: Vec<String> = (0..50)
+            .map(|i| groupe_json(&format!("AVG-{i}"), &distincts, "Vulnerable", "High", None, &cves))
+            .collect();
+        let s = lire(&liste(&bons)).unwrap();
+        let installes: Vec<(String, String)> = noms.iter().map(|n| (n.clone(), "1.0-1".to_string())).collect();
+        let touches = s.touches(&installes);
+        assert_eq!(touches.len(), 50 * PAQUETS_MAX);
+        let groupes: BTreeSet<usize> = touches.iter().map(|t| t.groupe).collect();
+        let rendues: usize = groupes.iter().map(|g| s.cves_du_groupe(*g).len()).sum();
+        assert_eq!(rendues, 50 * CVE_MAX);
+        // Aucune paire (paquet, groupe) en double.
+        let paires: BTreeSet<(&str, usize)> = touches.iter().map(|t| (t.paquet.as_str(), t.groupe)).collect();
+        assert_eq!(paires.len(), touches.len());
+        assert_eq!(s.cves_du_groupe(usize::MAX).len(), 0);
+    }
+
+    /// Un groupe brut de plus de `GROUPE_TAILLE_MAX` est écarté sans être lu, et compté ; juste dessous, lu.
+    #[test]
+    fn groupe_trop_gros_ecarte() {
+        let avec_espaces = |n: usize| {
+            let g = groupe_json("AVG-1", &["x"], "Vulnerable", "High", None, &[]);
+            let rembourrage = n - g.len();
+            format!("{}{}}}", &g[..g.len() - 1], " ".repeat(rembourrage))
+        };
+        let juste = avec_espaces(GROUPE_TAILLE_MAX);
+        assert_eq!(juste.len(), GROUPE_TAILLE_MAX);
+        let s = lire(&liste(&[juste])).unwrap();
+        assert_eq!((s.groupes_lus(), s.ignores), (1, 0));
+        let gros = avec_espaces(GROUPE_TAILLE_MAX + 1);
+        let s = lire(&liste(&[gros])).unwrap();
+        assert_eq!((s.groupes_lus(), s.ignores), (0, 1));
+    }
+
+    /// La date : la plus grande année portée par deux groupes ; une CVE isolée d'une année lointaine ne la tire pas.
+    #[test]
+    fn date_par_deux_groupes() {
+        let g = |i: usize, cve: &str| groupe_json(&format!("AVG-{i}"), &["a"], "Vulnerable", "Low", None, &[cve]);
+        let s = lire(&liste(&[
+            g(1, "CVE-2026-10001"),
+            g(2, "CVE-2026-10002"),
+            g(3, "CVE-2062-1234"),
+        ]))
+        .unwrap();
+        assert_eq!(s.date(), Some(1_767_225_600));
+        // Deux CVE de 2062 dans un même groupe : toujours un seul groupe.
+        let s = lire(&liste(&[
+            g(1, "CVE-2026-10001"),
+            g(2, "CVE-2026-10002"),
+            groupe_json(
+                "AVG-3",
+                &["a"],
+                "Vulnerable",
+                "Low",
+                None,
+                &["CVE-2062-1234", "CVE-2062-1235"],
+            ),
+        ]))
+        .unwrap();
+        assert_eq!(s.date(), Some(1_767_225_600));
+        // Une seule CVE en tout : pas de date.
+        assert_eq!(lire(&liste(&[g(1, "CVE-2026-10001")])).unwrap().date(), None);
+    }
+
+    /// Les années « actives » ne comptent pas « Not affected » ; chaque groupe compte une fois par année.
+    #[test]
+    fn annees_actives() {
+        let s = lire(&liste(&[
+            groupe_json(
+                "AVG-1",
+                &["a"],
+                "Not affected",
+                "Low",
+                None,
+                &["CVE-2026-10001", "CVE-2026-10002"],
+            ),
+            groupe_json(
+                "AVG-2",
+                &["b"],
+                "Vulnerable",
+                "Low",
+                None,
+                &["CVE-2026-10003", "CVE-2026-10004"],
+            ),
+        ]))
+        .unwrap();
+        assert_eq!(s.annees(false).get(&2026), Some(&Annee { cves: 4, groupes: 2 }));
+        assert_eq!(s.annees(true).get(&2026), Some(&Annee { cves: 2, groupes: 1 }));
+        assert_eq!(s.paquets_suivis().into_iter().collect::<Vec<_>>(), ["b"]);
     }
 
     /// vercmp sur des pièges : époque géante, Unicode, tirets en trop, vide ; jamais de panique, et symétrique.

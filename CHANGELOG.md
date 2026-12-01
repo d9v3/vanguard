@@ -16,7 +16,11 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   recul ou une liste qui fond sont refusés ; la copie d'avant sert, et le refus est dit). Un groupe hors bornes est
   écarté et compté, jamais jugé sain ; un suivi peu tenu le dit ; les failles sans correctif publié tiennent sur une
   ligne, et celle qui est exploitée selon la CISA est nommée en critique. Une copie refusée ou pas à jour rend « non
-  vérifié », avec la raison et l'âge.
+  vérifié », avec la raison et l'âge. Sans faille corrigée en attente, une entrée écartée, une fiche de pacman
+  illisible ou une base de pacman vide rendent aussi « non vérifié » ; une variante d'un paquet suivi (« -git ») est
+  dite non jugée. Le catalogue de la CISA reçoit ces réserves : il ne dit plus « ne touche aucun paquet » sur une
+  liste incomplète. La date du suivi vient des années citées par au moins deux groupes ; il n'est dit tenu qu'avec
+  20 groupes récents au moins. La veille de nuit lit aussi la vraie liste, sous la même garde.
 
 ## 30 novembre 2026 : versions 0.104.0 et 0.105.0
 

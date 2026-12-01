@@ -539,8 +539,9 @@ pub(super) struct Faille {
     gravite: Niveau,
     /// Une version corrigée est déjà dans les dépôts : la mise à jour suffit.
     corrigee: bool,
-    /// Ses CVE, quand le suivi les donne (Arch) : comparées au catalogue des failles exploitées.
-    cves: Vec<String>,
+    /// Ses CVE, quand le suivi les donne (Arch) : comparées au catalogue des failles exploitées. Partagées par les
+    /// paquets d'un même groupe (`Arc`), jamais copiées pour chacun.
+    cves: std::sync::Arc<[String]>,
     /// Le groupe du suivi d'Arch (son rang) : deux paquets d'un même groupe sont une seule faille. `None` ailleurs.
     groupe: Option<usize>,
 }
@@ -579,11 +580,17 @@ pub(crate) const GARDE_SUIVI: crate::socle::cache::Garde = crate::socle::cache::
 };
 
 /// Au-dessous de ce nombre de CVE distinctes pour l'année en cours et la précédente réunies, le suivi d'Arch est dit
-/// peu tenu : « aucune faille » y prouve peu. Le suivi en comptait des centaines par an jusqu'en 2022 (464 cette
-/// année-là, 1 974 en 2021), puis 20 en 2023, 13 en 2024, 61 en 2025 et 1 en 2026 (copie de juin 2026 : 62 pour 2025
-/// et 2026 réunies, 83 en les comptant groupe par groupe). Cent laisse de la marge des deux côtés : un suivi repris
-/// en main en dépasse vite des centaines.
+/// peu tenu : « aucune faille » y prouve peu. Seuls comptent les groupes qui ne sont pas « Not affected » (ceux-là ne
+/// disent rien des paquets d'Arch). Le suivi en comptait des centaines par an jusqu'en 2022 (428 cette année-là,
+/// 1 838 en 2021), puis 20 en 2023, 13 en 2024, 59 en 2025 et 1 en 2026 (copie de juin 2026). Cent laisse de la marge
+/// des deux côtés : un suivi repris en main en dépasse vite des centaines.
 pub(super) const CVE_RECENTES_MIN: usize = 100;
+
+/// Et au-dessous de ce nombre de groupes distincts (pas « Not affected ») portant une CVE de ces deux années : cent
+/// CVE ne prouvent pas un suivi tenu si un ou deux groupes les portent toutes (une fiche qui en liste des centaines,
+/// d'un seul logiciel). 153 groupes en 2022, 42 en 2025 et 1 en 2026 (copie de juin 2026) ; vingt reste loin d'une
+/// fiche isolée et sous un suivi repris en main.
+pub(super) const GROUPES_RECENTS_MIN: usize = 20;
 
 /// La mesure du suivi pour sa garde : la date de ses CVE et ses groupes lus dans les bornes.
 pub(crate) fn mesurer_suivi(octets: &[u8]) -> Option<crate::socle::cache::Mesure> {
@@ -712,8 +719,71 @@ pub(super) struct NotesArch {
     pub ignores: usize,
     /// Paquets de la base locale dont la fiche ne se lit pas.
     pub rates: usize,
+    /// Paquets installés qui fournissent un paquet suivi absent sous son propre nom (`variantes`) : pas jugés.
+    pub variantes: usize,
     /// Le suivi est-il tenu (`CVE_RECENTES_MIN`), et sinon depuis quelle année.
     pub tenue: Tenue,
+}
+
+/// Les paquets installés qui fournissent (%PROVIDES%, %REPLACES%) un paquet nommé par un groupe du suivi qui n'est
+/// pas « Not affected », alors que ce paquet n'est pas installé sous son propre nom : une variante (« openssh-hpn »
+/// pour « openssh »). Le suivi ne la nomme pas, sa version n'est pas celle du paquet suivi : elle n'est pas jugée, et
+/// le bilan le dit au lieu de la croire saine.
+pub(super) fn variantes(paquets: &[natif::PaquetLu], suivi: &super::suivi_arch::Suivi) -> usize {
+    let suivis = suivi.paquets_suivis();
+    let noms: std::collections::HashSet<&str> = paquets.iter().map(|p| p.nom.as_str()).collect();
+    paquets
+        .iter()
+        .filter(|p| {
+            p.fournit
+                .iter()
+                .any(|f| *f != p.nom && suivis.contains(f.as_str()) && !noms.contains(f.as_str()))
+        })
+        .count()
+}
+
+/// Ce qui empêche de croire tous les paquets jugés, une phrase par réserve : entrées du suivi écartées, paquets de
+/// pacman illisibles, variantes. Les mêmes pour le bilan et pour les dernières failles exploitées (`cves_du_suivi`).
+fn reserves_arch(notes: &NotesArch) -> Vec<String> {
+    let mut reserves: Vec<String> = Vec::new();
+    if notes.ignores > 0 {
+        reserves.push(trf!(
+            "{} entrée(s) du suivi d'Arch illisible(s), écartée(s) : pas vérifiée(s)",
+            "{} Arch tracker entries unreadable, set aside: not checked",
+            notes.ignores
+        ));
+    }
+    if notes.rates > 0 {
+        reserves.push(trf!(
+            "{} paquet(s) de la base de pacman illisible(s) : pas jugé(s)",
+            "{} pacman database entries unreadable: those packages are not judged",
+            notes.rates
+        ));
+    }
+    if notes.variantes > 0 {
+        reserves.push(trf!(
+            "{} paquet(s) variante(s) d'un paquet suivi, non jugé(s)",
+            "{} installed variants of a tracked package, not judged",
+            notes.variantes
+        ));
+    }
+    reserves
+}
+
+/// La base locale de pacman lue : `Err` si elle ne se lit pas, ou si elle est vide (aucun paquet, aucune fiche
+/// illisible : une base vide ou cachée ne prouve pas qu'aucun paquet n'est touché).
+pub(super) fn base_pacman(lu: Option<natif::PacmanLu>) -> Result<natif::PacmanLu, Panne> {
+    match lu {
+        None => Err(Panne::echoue(
+            SUIVI_CONTEXTE,
+            tr!("base locale de pacman illisible", "pacman's local database unreadable"),
+        )),
+        Some((paquets, rates)) if paquets.is_empty() && rates.is_empty() => Err(Panne::echoue(
+            SUIVI_CONTEXTE,
+            tr!("base locale de pacman vide", "pacman's local database empty"),
+        )),
+        Some(base) => Ok(base),
+    }
 }
 
 /// La tenue du suivi : assez de CVE récentes, ou peu tenu depuis une année, ou jamais assez tenu.
@@ -728,36 +798,56 @@ pub(super) enum Tenue {
 }
 
 /// Le suivi est-il tenu, à l'année `annee` (l'horloge, donnée) ? Peu tenu : moins de `CVE_RECENTES_MIN` CVE
-/// distinctes sur cette année et la précédente.
+/// distinctes, ou moins de `GROUPES_RECENTS_MIN` groupes distincts, sur cette année et la précédente, sans compter
+/// les groupes « Not affected ».
 pub(super) fn tenue(suivi: &super::suivi_arch::Suivi, annee: u16) -> Tenue {
-    let par_annee = suivi.cves_par_annee();
+    let par_annee = suivi.annees(true);
     let recentes: usize = par_annee
         .range(annee.saturating_sub(1)..=annee)
-        .map(|(_, n)| *n)
+        .map(|(_, n)| n.cves)
         .fold(0, usize::saturating_add);
-    if recentes >= CVE_RECENTES_MIN {
+    if recentes >= CVE_RECENTES_MIN && suivi.groupes_actifs_entre(annee.saturating_sub(1), annee) >= GROUPES_RECENTS_MIN
+    {
         return Tenue::Tenu;
     }
     par_annee
         .iter()
-        .filter(|(_, n)| **n >= CVE_RECENTES_MIN)
+        .filter(|(_, n)| n.cves >= CVE_RECENTES_MIN && n.groupes >= GROUPES_RECENTS_MIN)
         .map(|(a, _)| a.saturating_add(1))
         .next_back()
         .map_or(Tenue::PeuJamais, Tenue::PeuDepuis)
 }
 
+/// `(nom, version)` des paquets lus, ce que le lecteur du suivi compare.
+fn noms_et_versions(paquets: &[natif::PaquetLu]) -> Vec<(String, String)> {
+    paquets.iter().map(|p| (p.nom.clone(), p.version.clone())).collect()
+}
+
+/// Les notes du suivi lu face aux paquets installés, sans la tenue (`failles_du_suivi` l'ajoute).
+fn notes_du_suivi(lu: &SuiviLu, paquets: &[natif::PaquetLu], rates: usize) -> NotesArch {
+    NotesArch {
+        reserve: lu.reserve.clone(),
+        ignores: lu.suivi.ignores,
+        rates,
+        variantes: variantes(paquets, &lu.suivi),
+        tenue: Tenue::Tenu,
+    }
+}
+
 /// Les failles des paquets installés d'après le suivi lu, et ce qui nuance le bilan. `rates` : les fiches de la base
-/// locale qui ne se lisent pas ; `annee` : l'année en cours (l'horloge, donnée).
+/// locale qui ne se lisent pas ; `annee` : l'année en cours (l'horloge, donnée). Les CVE d'un groupe sont lues une
+/// fois et partagées par ses paquets touchés.
 pub(super) fn failles_du_suivi(
     lu: &SuiviLu,
-    installes: &[(String, String)],
+    paquets: &[natif::PaquetLu],
     rates: usize,
     annee: u16,
 ) -> (Vec<Faille>, NotesArch) {
     use super::suivi_arch::Gravite;
+    let mut cves_des_groupes: HashMap<usize, std::sync::Arc<[String]>> = HashMap::new();
     let failles = lu
         .suivi
-        .touches(installes)
+        .touches(&noms_et_versions(paquets))
         .into_iter()
         .map(|t| Faille {
             paquet: t.paquet,
@@ -769,83 +859,99 @@ pub(super) fn failles_du_suivi(
                 Gravite::Basse | Gravite::Inconnue => Niveau::Info,
             },
             corrigee: t.corrige,
-            cves: t.cves,
+            cves: std::sync::Arc::clone(
+                cves_des_groupes
+                    .entry(t.groupe)
+                    .or_insert_with(|| lu.suivi.cves_du_groupe(t.groupe).into()),
+            ),
             groupe: Some(t.groupe),
         })
         .collect();
     let notes = NotesArch {
-        reserve: lu.reserve.clone(),
-        ignores: lu.suivi.ignores,
-        rates,
         tenue: tenue(&lu.suivi, annee),
+        ..notes_du_suivi(lu, paquets, rates)
     };
     (failles, notes)
 }
 
-/// Le bilan des failles nuancé par le suivi d'Arch : une copie pas à jour ou refusée sans faille trouvée rend « non
-/// vérifié », jamais « aucune faille » ; des groupes écartés ou des fiches illisibles empêchent un « ok » (dits en
-/// information) ; un suivi peu tenu le dit au lieu de « aucun paquet n'a de faille connue ». Avec des failles, ces
-/// notes s'ajoutent au message, sans changer le niveau.
-pub(super) fn avec_notes_arch(mut constat: Constat, vide: bool, notes: &NotesArch) -> Constat {
+/// La phrase d'un suivi peu tenu : `None` s'il est tenu. `rien` : le suivi ne signale aucune faille pour ces paquets
+/// (sinon, seulement des failles sans correctif publié).
+fn phrase_peu_tenu(tenue: Tenue, rien: bool) -> Option<String> {
+    Some(match (tenue, rien) {
+        (Tenue::Tenu, _) => return None,
+        (Tenue::PeuDepuis(a), true) => trf!(
+            "Le suivi d'Arch est peu tenu depuis {a} : il ne signale aucune faille pour vos paquets, mais cela prouve peu. Gardez le système à jour.",
+            "The Arch tracker has been barely maintained since {a}: it reports no flaw for your packages, but that proves little. Keep the system up to date."
+        ),
+        (Tenue::PeuJamais, true) => tr!(
+            "Le suivi d'Arch est peu tenu : il ne signale aucune faille pour vos paquets, mais cela prouve peu. Gardez le système à jour.",
+            "The Arch tracker is barely maintained: it reports no flaw for your packages, but that proves little. Keep the system up to date."
+        )
+        .to_string(),
+        (Tenue::PeuDepuis(a), false) => trf!(
+            "Le suivi d'Arch est peu tenu depuis {a} : ce qu'il ne signale pas prouve peu. Gardez le système à jour.",
+            "The Arch tracker has been barely maintained since {a}: what it does not report proves little. Keep the system up to date."
+        ),
+        (Tenue::PeuJamais, false) => tr!(
+            "Le suivi d'Arch est peu tenu : ce qu'il ne signale pas prouve peu. Gardez le système à jour.",
+            "The Arch tracker is barely maintained: what it does not report proves little. Keep the system up to date."
+        )
+        .to_string(),
+    })
+}
+
+/// Le bilan des failles nuancé par le suivi d'Arch. Avec une faille corrigée en attente, la mise à jour est à faire
+/// quoi qu'il manque : les notes s'ajoutent au message, sans changer le niveau. Sans aucune faille corrigible (aucune
+/// faille, ou seulement des failles sans correctif publié) : une copie pas à jour ou refusée rend « non vérifié »
+/// (la réserve, puis la ligne des failles sans correctif), jamais « aucune faille » ; des entrées écartées, des
+/// paquets illisibles ou des variantes empêchent un « ok » (dits en information) ; un suivi peu tenu le dit.
+pub(super) fn avec_notes_arch(constat: Constat, failles: &[Faille], notes: &NotesArch) -> Constat {
     const CAT: &str = "Failles connues";
-    let mut reserves: Vec<String> = Vec::new();
-    if notes.ignores > 0 {
-        reserves.push(trf!(
-            "{} groupe(s) du suivi illisible(s) ou hors bornes, écarté(s) : ce qu'ils disent n'est pas vérifié",
-            "{} tracker group(s) unreadable or out of bounds, set aside: what they say is not checked",
-            notes.ignores
-        ));
+    let reserves = reserves_arch(notes);
+    let avec_reserves = |mut c: Constat, liste: &[String]| {
+        for n in liste {
+            let _ = write!(c.message, " {}", trf!("Réserve : {n}.", "Caveat: {n}."));
+        }
+        c
+    };
+    if failles.iter().any(|f| f.corrigee) {
+        let toutes: Vec<String> = notes.reserve.iter().cloned().chain(reserves).collect();
+        return avec_reserves(constat, &toutes);
     }
-    if notes.rates > 0 {
-        reserves.push(trf!(
-            "{} fiche(s) de la base locale de pacman illisible(s) : ces paquets ne sont pas jugés",
-            "{} entry(ies) of pacman's local database unreadable: those packages are not judged",
-            notes.rates
-        ));
-    }
-    if vide {
-        if let Some(r) = &notes.reserve {
+    let rien = failles.is_empty();
+    let peu_tenu = phrase_peu_tenu(notes.tenue, rien);
+    let mut c = match (&notes.reserve, rien) {
+        (Some(r), _) => {
             let mut raison = r.clone();
             for n in &reserves {
                 let _ = write!(raison, " ; {n}");
             }
-            return impossible(CAT, &raison);
+            let mut c = impossible(CAT, &raison);
+            if !rien {
+                let _ = write!(c.message, " {}", constat.message);
+            }
+            c
         }
-        if !reserves.is_empty() {
-            return alerte(
-                CAT,
-                Niveau::Info,
-                trf!(
-                    "Aucune faille trouvée dans le suivi d'Arch, mais : {}.",
-                    "No flaw found in the Arch tracker, but: {}.",
-                    reserves.join(" ; ")
-                ),
-            );
-        }
-        if notes.tenue != Tenue::Tenu {
-            return alerte(
-                CAT,
-                Niveau::Info,
-                match notes.tenue {
-                    Tenue::PeuDepuis(a) => trf!(
-                        "Aucune faille dans le suivi d'Arch, peu tenu depuis {a} : être à jour compte davantage.",
-                        "No flaw in the Arch tracker, barely maintained since {a}: being up to date matters more."
-                    ),
-                    Tenue::PeuJamais | Tenue::Tenu => tr!(
-                        "Aucune faille dans le suivi d'Arch, peu tenu : être à jour compte davantage.",
-                        "No flaw in the Arch tracker, barely maintained: being up to date matters more."
-                    )
-                    .to_string(),
-                },
-            );
-        }
-        return constat;
+        (None, true) if !reserves.is_empty() => alerte(
+            CAT,
+            Niveau::Info,
+            trf!(
+                "Aucune faille trouvée dans le suivi d'Arch, mais : {}.",
+                "No flaw found in the Arch tracker, but: {}.",
+                reserves.join(" ; ")
+            ),
+        ),
+        (None, true) => match peu_tenu {
+            // Le « ok » d'un suivi peu tenu devient sa phrase, en information.
+            Some(p) => return alerte(CAT, Niveau::Info, p),
+            None => return constat,
+        },
+        (None, false) => avec_reserves(constat, &reserves),
+    };
+    if let Some(p) = peu_tenu {
+        let _ = write!(c.message, " {p}");
     }
-    reserves.extend(notes.reserve.clone());
-    for n in reserves {
-        let _ = write!(constat.message, " {}", trf!("Réserve : {n}.", "Caveat: {n}."));
-    }
-    constat
+    c
 }
 
 /// apt list --upgradable : une mise à jour venue d'un dépôt « -security » (noble-security, stable-security…)
@@ -860,7 +966,7 @@ pub(super) fn failles_apt(lignes: &[String]) -> Vec<Faille> {
                 paquet: nom.to_string(),
                 gravite: Niveau::Eleve,
                 corrigee: true,
-                cves: Vec::new(),
+                cves: Vec::new().into(),
                 groupe: None,
             })
         })
@@ -885,7 +991,7 @@ pub(super) fn failles_dnf(texte: &str) -> Vec<Faille> {
                 paquet: nom.to_string(),
                 gravite: gravite(gravite_txt),
                 corrigee: true,
-                cves: Vec::new(),
+                cves: Vec::new().into(),
                 groupe: None,
             })
         })
@@ -903,7 +1009,7 @@ pub(super) fn failles_zypper(texte: &str) -> Vec<Faille> {
                     paquet: (*paquet).to_string(),
                     gravite: gravite(g),
                     corrigee: true,
-                    cves: Vec::new(),
+                    cves: Vec::new().into(),
                     groupe: None,
                 }),
                 _ => None,
@@ -928,15 +1034,12 @@ pub(super) fn failles_connues() -> Constat {
                 Ok(lu) => lu,
                 Err(raison) => return impossible(CAT, &raison.to_string()),
             };
-            let Some((paquets, rates)) = natif::paquets_pacman_et_rates() else {
-                return impossible(
-                    CAT,
-                    tr!("base locale de pacman illisible", "pacman's local database unreadable"),
-                );
+            let (paquets, rates) = match base_pacman(natif::paquets_pacman_et_rates()) {
+                Ok(base) => base,
+                Err(raison) => return impossible(CAT, &raison.to_string()),
             };
-            let installes: Vec<(String, String)> = paquets.into_iter().map(|p| (p.nom, p.version)).collect();
             let annee = u16::try_from(chrono::Datelike::year(&chrono::Utc::now())).unwrap_or(u16::MAX);
-            let (failles, notes) = failles_du_suivi(&lu, &installes, rates.len(), annee);
+            let (failles, notes) = failles_du_suivi(&lu, &paquets, rates.len(), annee);
             notes_arch = Some(notes);
             failles
         }
@@ -991,7 +1094,7 @@ pub(super) fn failles_connues() -> Constat {
     };
     let mut constat = bilan_failles(gestion, &failles);
     if let Some(notes) = &notes_arch {
-        constat = avec_notes_arch(constat, failles.is_empty(), notes);
+        constat = avec_notes_arch(constat, &failles, notes);
     }
     // Les ports et le catalogue ne sont lus que s'il y a des failles à juger.
     if failles.is_empty() {
@@ -1005,9 +1108,10 @@ pub(super) fn failles_connues() -> Constat {
 }
 
 /// Les CVE des failles connues des paquets installés, d'après le suivi de sécurité d'Arch (`suivi`, la même copie
-/// que le bilan). `Err` : pourquoi on ne les connaît pas (une autre distribution, suivi pas lu, liste reçue refusée),
-/// et rien n'est alors dit « ne touche pas cet ordinateur ».
-pub(super) fn cves_des_paquets() -> Result<std::collections::HashSet<String>, Panne> {
+/// que le bilan), et ce qui empêche de les croire complètes. `Err` : pourquoi on ne les connaît pas (une autre
+/// distribution, suivi pas lu, liste reçue refusée, base de pacman illisible ou vide), et rien n'est alors dit « ne
+/// touche pas cet ordinateur ».
+pub(super) fn cves_des_paquets() -> Result<crate::protection::kev::CvesIci, Panne> {
     if Paquets::detecter() != Some(Paquets::Pacman) {
         return Err(Panne::echoue(
             SUIVI_CONTEXTE,
@@ -1018,27 +1122,36 @@ pub(super) fn cves_des_paquets() -> Result<std::collections::HashSet<String>, Pa
         ));
     }
     let lu = suivi()?;
-    let (paquets, _) = natif::paquets_pacman_et_rates().ok_or_else(|| {
-        Panne::echoue(
-            SUIVI_CONTEXTE,
-            tr!("base locale de pacman illisible", "pacman's local database unreadable"),
-        )
-    })?;
-    let installes: Vec<(String, String)> = paquets.into_iter().map(|p| (p.nom, p.version)).collect();
-    cves_du_suivi(lu, &installes)
+    let (paquets, rates) = base_pacman(natif::paquets_pacman_et_rates())?;
+    cves_du_suivi(lu, &paquets, rates.len())
 }
 
 /// Les CVE des groupes qui touchent ces paquets installés, d'après le suivi lu (« Not affected » et les versions déjà
-/// corrigées n'en donnent pas). Une liste reçue refusée : la copie d'avant est peut-être la fausse, rien n'est conclu
-/// d'elle ici (`Err`).
+/// corrigées n'en donnent pas), chaque groupe une fois. Une liste reçue refusée : la copie d'avant est peut-être la
+/// fausse, rien n'est conclu d'elle ici (`Err`). Une copie pas fraîche, des entrées écartées, des paquets illisibles
+/// ou des variantes : les CVE trouvées restent vraies, mais une CVE absente ne prouve rien (`reserves`, les mêmes
+/// phrases que le bilan).
 pub(super) fn cves_du_suivi(
     lu: SuiviLu,
-    installes: &[(String, String)],
-) -> Result<std::collections::HashSet<String>, Panne> {
+    paquets: &[natif::PaquetLu],
+    rates: usize,
+) -> Result<crate::protection::kev::CvesIci, Panne> {
     if lu.refusee {
         return Err(Panne::refuse(SUIVI_CONTEXTE, lu.reserve.unwrap_or_default()));
     }
-    Ok(lu.suivi.touches(installes).into_iter().flat_map(|t| t.cves).collect())
+    let notes = notes_du_suivi(&lu, paquets, rates);
+    let groupes: std::collections::BTreeSet<usize> = lu
+        .suivi
+        .touches(&noms_et_versions(paquets))
+        .into_iter()
+        .map(|t| t.groupe)
+        .collect();
+    let cves = groupes
+        .into_iter()
+        .flat_map(|g| lu.suivi.cves_du_groupe(g).iter().cloned())
+        .collect();
+    let reserves = notes.reserve.iter().cloned().chain(reserves_arch(&notes)).collect();
+    Ok(crate::protection::kev::CvesIci { cves, reserves })
 }
 
 /// Le fichier d'une unité systemd (« php-fpm.service » ; une instance d'un modèle, nom@instance, a pour fichier celui
@@ -1120,18 +1233,33 @@ type Kev = HashMap<String, Option<chrono::NaiveDate>>;
 
 /// Les failles que la CISA sait exploitées, « paquet (CVE-…, au catalogue depuis le …) », chacune une fois.
 fn exploitees(failles: &[Faille], kev: &Kev) -> Vec<String> {
-    let mut v: Vec<String> = failles
+    // Un groupe du suivi une fois, avec ses paquets touchés : ses CVE ne sont pas parcourues pour chacun d'eux.
+    let mut groupes: Vec<(Vec<&str>, &[String])> = Vec::new();
+    let mut rang_de: HashMap<usize, usize> = HashMap::new();
+    for f in failles {
+        if let Some(i) = f.groupe.and_then(|g| rang_de.get(&g).copied()) {
+            if let Some((paquets, _)) = groupes.get_mut(i) {
+                paquets.push(&f.paquet);
+            }
+        } else {
+            if let Some(g) = f.groupe {
+                rang_de.insert(g, groupes.len());
+            }
+            groupes.push((vec![f.paquet.as_str()], &f.cves));
+        }
+    }
+    let mut v: Vec<String> = groupes
         .iter()
-        .flat_map(|f| {
-            f.cves.iter().filter_map(move |c| {
+        .flat_map(|(paquets, cves)| {
+            let noms = crate::ui::resume(paquets, 3, ", ");
+            cves.iter().filter_map(move |c| {
                 let ajoutee = kev.get(c)?;
                 Some(match ajoutee {
                     Some(d) => trf!(
-                        "{} ({c}, au catalogue depuis le {d})",
-                        "{} ({c}, in the catalog since {d})",
-                        f.paquet
+                        "{noms} ({c}, au catalogue depuis le {d})",
+                        "{noms} ({c}, in the catalog since {d})"
                     ),
-                    None => format!("{} ({c})", f.paquet),
+                    None => format!("{noms} ({c})"),
                 })
             })
         })
@@ -1155,6 +1283,8 @@ fn avec_exploitees(mut constat: Constat, failles: &[Faille], kev: Result<Kev, St
                     constat.message
                 );
                 constat.probleme = Some(Niveau::Critique);
+                // Trouvée, elle est vraie même sous une réserve (copie pas à jour) : le constat compte.
+                constat.verifie = true;
             }
         }
         Err(raison) => {
@@ -2130,6 +2260,44 @@ mod tests {
         }
     }
 
+    /// Des paires tirées au hasard (graine fixe, puis graine du jour) : les mêmes réponses que /usr/bin/vercmp, avec
+    /// « ~ », des « : » multiples, des « - » multiples et des séparateurs de longueurs différentes. Sauté sans vercmp.
+    #[test]
+    fn versions_tirees_comme_vercmp() {
+        const MORCEAUX: [&str; 16] = [
+            "0", "1", "2", "10", "007", "a", "b", "rc", "alpha", ".", "..", "_", "+", "~", ":", "-",
+        ];
+        let programme = std::path::Path::new("/usr/bin/vercmp");
+        if !programme.exists() {
+            return crate::essais::saute("/usr/bin/vercmp absent");
+        }
+        let jour = u64::try_from(chrono::Utc::now().timestamp() / 86_400).unwrap_or(1);
+        for graine in [0x5eed_f1e1_d000_0001_u64, jour | 1] {
+            let mut etat = graine;
+            let mut tirer = |n: usize| {
+                // xorshift64 : assez pour tirer des versions, sans dépendance.
+                etat ^= etat << 13;
+                etat ^= etat >> 7;
+                etat ^= etat << 17;
+                usize::try_from(etat % u64::try_from(n).unwrap()).unwrap()
+            };
+            let mut version = || {
+                let longueur = 1 + tirer(7);
+                (0..longueur)
+                    .map(|_| MORCEAUX[tirer(MORCEAUX.len())])
+                    .collect::<String>()
+            };
+            for _ in 0..150 {
+                let (a, b) = (version(), version());
+                let r = crate::commande::lancer(Command::new(programme).args([&a, &b]), 5)
+                    .filter(|r| r.code == Some(0))
+                    .unwrap_or_else(|| panic!("vercmp {a:?} {b:?} a échoué"));
+                let attendu = r.sortie.trim().parse::<i32>().unwrap().cmp(&0);
+                assert_eq!(vercmp(&a, &b), attendu, "graine {graine:#x} : {a:?} {b:?}");
+            }
+        }
+    }
+
     #[test]
     fn paquets_aur_plus_recents() {
         let locales: HashMap<String, String> = [("yay", "12.4.2-1"), ("spotify", "1:1.2.3-1"), ("vieux", "1.0-1")]
@@ -2310,7 +2478,7 @@ mod tests {
                 paquet: "curl".into(),
                 gravite: Niveau::Eleve,
                 corrigee: true,
-                cves: Vec::new(),
+                cves: Vec::new().into(),
                 groupe: None
             }]
         );
@@ -2338,7 +2506,7 @@ mod tests {
             paquet: paquet.into(),
             gravite,
             corrigee,
-            cves: Vec::new(),
+            cves: Vec::new().into(),
             groupe: None,
         };
         assert!(bilan_failles(Paquets::Pacman, &[]).probleme.is_none());
@@ -2369,7 +2537,7 @@ mod tests {
             paquet: paquet.into(),
             gravite: Niveau::Moyen,
             corrigee,
-            cves: Vec::new(),
+            cves: Vec::new().into(),
             groupe: None,
         };
         let failles = [f("php-fpm", true), f("libtiff", false)];
@@ -2394,14 +2562,14 @@ mod tests {
             paquet: "php".into(),
             gravite: Niveau::Eleve,
             corrigee: true,
-            cves: vec!["CVE-2026-109618".into(), "CVE-2026-109619".into()],
+            cves: vec!["CVE-2026-109618".to_string(), "CVE-2026-109619".to_string()].into(),
             groupe: None,
         };
         let pam = Faille {
             paquet: "pam".into(),
             gravite: Niveau::Eleve,
             corrigee: false,
-            cves: vec!["CVE-2025-6020".into()],
+            cves: vec!["CVE-2025-6020".to_string()].into(),
             groupe: None,
         };
         let failles = [php, pam];
@@ -2761,14 +2929,32 @@ mod tests_suivi_arch {
         }
     }
 
-    fn installes(liste: &[(&str, &str)]) -> Vec<(String, String)> {
-        liste.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect()
+    fn installes(liste: &[(&str, &str)]) -> Vec<natif::PaquetLu> {
+        liste
+            .iter()
+            .map(|(n, v)| natif::PaquetLu {
+                nom: n.to_string(),
+                version: v.to_string(),
+                fournit: Vec::new(),
+            })
+            .collect()
     }
 
     /// Le bilan d'Arch comme `failles_connues` le fait, sans les ports : bilan, notes, puis le catalogue KEV.
-    fn bilan(lu: &SuiviLu, installes: &[(String, String)], annee: u16, kev: Result<Kev, String>) -> Constat {
-        let (failles, notes) = failles_du_suivi(lu, installes, 0, annee);
-        let c = avec_notes_arch(bilan_failles(Paquets::Pacman, &failles), failles.is_empty(), &notes);
+    fn bilan(lu: &SuiviLu, installes: &[natif::PaquetLu], annee: u16, kev: Result<Kev, String>) -> Constat {
+        bilan_avec(lu, installes, 0, annee, kev)
+    }
+
+    /// `bilan`, avec `rates` fiches de pacman illisibles.
+    fn bilan_avec(
+        lu: &SuiviLu,
+        installes: &[natif::PaquetLu],
+        rates: usize,
+        annee: u16,
+        kev: Result<Kev, String>,
+    ) -> Constat {
+        let (failles, notes) = failles_du_suivi(lu, installes, rates, annee);
+        let c = avec_notes_arch(bilan_failles(Paquets::Pacman, &failles), &failles, &notes);
         if failles.is_empty() {
             return c;
         }
@@ -2830,6 +3016,57 @@ mod tests_suivi_arch {
         let _ = std::fs::remove_dir_all(crate::socle::dossier_local().join(lieu.0));
     }
 
+    /// Relecture de FM-2 : 100 CVE récentes entassées dans moins de 20 groupes ne font pas un suivi tenu (un seul
+    /// avis copieux ne dit pas que les paquets sont suivis) ; 20 groupes, oui. Les groupes « Not affected » ne
+    /// comptent pas.
+    #[test]
+    fn tenue_exige_vingt_groupes() {
+        let entasse = |groupes: usize, statut: &str| -> Vec<serde_json::Value> {
+            (0..groupes)
+                .map(|g| {
+                    let cves: Vec<String> = (0..100 / groupes)
+                        .map(|i| {
+                            format!(
+                                "CVE-2026-{:05}",
+                                g.saturating_mul(1_000).saturating_add(i).saturating_add(50_000)
+                            )
+                        })
+                        .collect();
+                    let cves: Vec<&str> = cves.iter().map(String::as_str).collect();
+                    groupe(&format!("entasse-{g}"), statut, "High", Some("1.0-2"), &cves)
+                })
+                .collect()
+        };
+        let lire = |o: &[u8]| super::super::suivi_arch::lire(o).unwrap();
+        let dix = suivi_invente(1_200, &[], &entasse(10, "Fixed"));
+        assert_eq!(tenue(&lire(&dix), 2026), Tenue::PeuJamais, "100 CVE dans 10 groupes");
+        let avant = suivi_invente(1_200, &[(2020, 300)], &entasse(10, "Fixed"));
+        assert_eq!(tenue(&lire(&avant), 2026), Tenue::PeuDepuis(2021));
+        let vingt = suivi_invente(1_200, &[], &entasse(20, "Fixed"));
+        assert_eq!(tenue(&lire(&vingt), 2026), Tenue::Tenu, "100 CVE dans 20 groupes");
+        let hors = suivi_invente(1_200, &[], &entasse(20, "Not affected"));
+        assert_eq!(
+            tenue(&lire(&hors), 2026),
+            Tenue::PeuJamais,
+            "« Not affected » ne compte pas"
+        );
+    }
+
+    /// Une base de pacman illisible ou vide (aucun paquet, aucune fiche illisible) n'est jamais « aucune faille » :
+    /// non vérifié, dit ; une fiche illisible seule suffit pour lire la base (elle sera dite en réserve).
+    #[test]
+    fn base_pacman_vide_non_verifiee() {
+        let vide = base_pacman(Some((Vec::new(), Vec::new()))).unwrap_err().to_string();
+        assert!(vide.contains("base locale de pacman vide"), "{vide}");
+        let illisible = base_pacman(None).unwrap_err().to_string();
+        assert!(illisible.contains("base locale de pacman illisible"), "{illisible}");
+        let en = crate::langue::en_anglais(|| base_pacman(Some((Vec::new(), Vec::new()))).unwrap_err().to_string());
+        assert!(en.contains("pacman's local database empty"), "{en}");
+        anglais_pur(&en);
+        assert!(base_pacman(Some((Vec::new(), vec![String::new()]))).is_ok());
+        assert!(base_pacman(Some((installes(&[("essai", "1.0-1")]), Vec::new()))).is_ok());
+    }
+
     /// R2 : un suivi peu tenu (moins de `CVE_RECENTES_MIN` CVE sur l'année et la précédente) nuance « aucune
     /// faille » en information, sans relever la note ; un suivi tenu donne le « ok » ordinaire.
     #[test]
@@ -2856,18 +3093,21 @@ mod tests_suivi_arch {
         assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), true));
         assert_eq!(
             c.message,
-            "Aucune faille dans le suivi d'Arch, peu tenu depuis 2022 : être à jour compte davantage."
+            "Le suivi d'Arch est peu tenu depuis 2022 : il ne signale aucune faille pour vos paquets, mais cela prouve \
+             peu. Gardez le système à jour."
         );
         let en = crate::langue::en_anglais(|| bilan(&lu(&peu, None, false), &rien, 2026, Ok(Kev::default())));
         assert_eq!(
             en.message,
-            "No flaw in the Arch tracker, barely maintained since 2022: being up to date matters more."
+            "The Arch tracker has been barely maintained since 2022: it reports no flaw for your packages, but that \
+             proves little. Keep the system up to date."
         );
         anglais_pur(&en.message);
         let c = bilan(&lu(&jamais, None, false), &rien, 2026, Ok(Kev::default()));
         assert_eq!(
             c.message,
-            "Aucune faille dans le suivi d'Arch, peu tenu : être à jour compte davantage."
+            "Le suivi d'Arch est peu tenu : il ne signale aucune faille pour vos paquets, mais cela prouve peu. Gardez \
+             le système à jour."
         );
         let en = crate::langue::en_anglais(|| bilan(&lu(&jamais, None, false), &rien, 2026, Ok(Kev::default())));
         anglais_pur(&en.message);
@@ -2963,16 +3203,174 @@ mod tests_suivi_arch {
             ("essai-zip", "1.0-1"),
             ("essai-vim", "9.0-1"),
         ]);
-        let mut cves: Vec<String> = cves_du_suivi(lu(&octets, None, false), &ici)
-            .unwrap()
-            .into_iter()
-            .collect();
+        let sans = cves_du_suivi(lu(&octets, None, false), &ici, 0).unwrap();
+        let mut cves: Vec<String> = sans.cves.into_iter().collect();
         cves.sort();
         assert_eq!(cves, ["CVE-2020-80002", "CVE-2020-80004", "CVE-2020-80005"]);
-        let refus = cves_du_suivi(lu(&octets, Some("refusé"), true), &ici);
-        assert_eq!(refus.map_err(|e| e.to_string()), Err("refusé".to_string()));
-        // Une copie seulement pas fraîche sert encore.
-        assert!(cves_du_suivi(lu(&octets, Some("vieille"), false), &ici).is_ok());
+        assert_eq!(sans.reserves, Vec::<String>::new());
+        let refus = cves_du_suivi(lu(&octets, Some("refusé"), true), &ici, 0);
+        assert_eq!(refus.map_err(|e| e.to_string()).err(), Some("refusé".to_string()));
+        // Une copie seulement pas fraîche sert encore, mais avec sa réserve : une CVE absente ne prouve rien.
+        let vieille = cves_du_suivi(lu(&octets, Some("copie vieille de 9 jours"), false), &ici, 0).unwrap();
+        assert_eq!(vieille.cves.len(), 3);
+        assert_eq!(vieille.reserves, ["copie vieille de 9 jours"]);
+        // Des fiches de pacman illisibles, une entrée du suivi écartée, une variante : autant de réserves.
+        let r = cves_du_suivi(lu(&octets, None, false), &ici, 2).unwrap();
+        assert_eq!(
+            r.reserves,
+            ["2 paquet(s) de la base de pacman illisible(s) : pas jugé(s)"]
+        );
+        let mut ecarte = octets.clone();
+        ecarte.pop();
+        ecarte.extend_from_slice(b",{\"packages\":[\"Mauvais\"]}]");
+        let r = cves_du_suivi(lu(&ecarte, None, false), &ici, 0).unwrap();
+        assert_eq!(
+            r.reserves,
+            ["1 entrée(s) du suivi d'Arch illisible(s), écartée(s) : pas vérifiée(s)"]
+        );
+        let mut variante = installes(&[("essai-pam", "1.0-1"), ("essai-ssl-hpn", "1.9-3")]);
+        variante[1].fournit = vec!["essai-ssl".into()];
+        let r = cves_du_suivi(lu(&octets, None, false), &variante, 0).unwrap();
+        assert_eq!(r.reserves, ["1 paquet(s) variante(s) d'un paquet suivi, non jugé(s)"]);
+    }
+
+    /// Une variante (un paquet qui fournit un paquet suivi absent sous son nom) n'est pas jugée : dit, jamais « ok » ;
+    /// ni une variante d'un paquet « Not affected », ni un paquet installé sous son nom à côté, ni un paquet qui se
+    /// fournit lui-même n'en sont.
+    #[test]
+    fn variantes_dites() {
+        let octets = suivi_invente(
+            1_200,
+            &[(2026, 200)],
+            &[
+                groupe("essai-ssh", "Fixed", "High", Some("2.0-1"), &["CVE-2020-80010"]),
+                groupe("essai-zip", "Not affected", "High", None, &["CVE-2020-80011"]),
+            ],
+        );
+        let mut ici = installes(&[
+            ("essai-ssh-hpn", "1.0-1"),
+            ("essai-zip-git", "1.0-1"),
+            ("autre", "1.0-1"),
+        ]);
+        ici[0].fournit = vec!["essai-ssh".into()];
+        ici[1].fournit = vec!["essai-zip".into()];
+        ici[2].fournit = vec!["autre".into()];
+        let c = bilan(&lu(&octets, None, false), &ici, 2026, Ok(Kev::default()));
+        assert_eq!(c.probleme, Some(Niveau::Info));
+        assert_eq!(
+            c.message,
+            "Aucune faille trouvée dans le suivi d'Arch, mais : 1 paquet(s) variante(s) d'un paquet suivi, non jugé(s)."
+        );
+        let en = crate::langue::en_anglais(|| bilan(&lu(&octets, None, false), &ici, 2026, Ok(Kev::default())));
+        anglais_pur(&en.message);
+        // Le paquet suivi installé sous son nom à côté : il est jugé, la variante n'est plus comptée.
+        ici.push(installes(&[("essai-ssh", "2.0-1")]).remove(0));
+        let c = bilan(&lu(&octets, None, false), &ici, 2026, Ok(Kev::default()));
+        assert_eq!((c.probleme, c.verifie), (None, true), "{}", c.message);
+    }
+
+    /// Un groupe touché « Vulnerable » sans correctif, dans un suivi peu tenu : la ligne des failles sans correctif,
+    /// puis la nuance du suivi peu tenu (elle ne vaut pas que pour « aucune faille »).
+    #[test]
+    fn peu_tenu_avec_failles_sans_correctif() {
+        let octets = suivi_invente(
+            1_200,
+            &[(2021, 150), (2026, 10)],
+            &[groupe("essai-pam", "Vulnerable", "Medium", None, &["CVE-2020-80002"])],
+        );
+        let ici = installes(&[("essai-pam", "1.0-1")]);
+        let c = bilan(&lu(&octets, None, false), &ici, 2026, Ok(Kev::default()));
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), true));
+        assert_eq!(
+            c.message,
+            "Aucune faille corrigée en attente. 1 faille(s) sans correctif publié touche(nt) 1 paquet(s) : essai-pam. \
+             Le suivi d'Arch est peu tenu depuis 2022 : ce qu'il ne signale pas prouve peu. Gardez le système à jour."
+        );
+        let en = crate::langue::en_anglais(|| bilan(&lu(&octets, None, false), &ici, 2026, Ok(Kev::default())));
+        assert!(
+            en.message.ends_with(
+                "The Arch tracker has been barely maintained since 2022: what it does not report proves little. \
+                 Keep the system up to date."
+            ),
+            "{}",
+            en.message
+        );
+        anglais_pur(&en.message);
+    }
+
+    /// Une copie pas à jour sans aucune faille corrigible : non vérifié (la réserve, puis la ligne des failles sans
+    /// correctif), jamais « aucune faille corrigée en attente » compté sain ; avec une faille corrigée, la mise à
+    /// jour reste dite, la réserve ajoutée.
+    #[test]
+    fn reserve_sans_faille_corrigible() {
+        let octets = suivi_invente(
+            1_200,
+            &[(2026, 200)],
+            &[
+                groupe("essai-pam", "Vulnerable", "Medium", None, &["CVE-2020-80002"]),
+                groupe("essai-ssl", "Fixed", "High", Some("2.0-1"), &["CVE-2020-80004"]),
+            ],
+        );
+        let vieille = lu(&octets, Some("copie vieille de 9 jours"), false);
+        let ici = installes(&[("essai-pam", "1.0-1")]);
+        let c = bilan_avec(&vieille, &ici, 3, 2026, Ok(Kev::default()));
+        assert!(!c.verifie);
+        assert_eq!(
+            c.message,
+            "Impossible de vérifier (copie vieille de 9 jours ; 3 paquet(s) de la base de pacman illisible(s) : pas \
+             jugé(s)). Aucune faille corrigée en attente. 1 faille(s) sans correctif publié touche(nt) 1 paquet(s) : \
+             essai-pam."
+        );
+        let en = crate::langue::en_anglais(|| bilan_avec(&vieille, &ici, 3, 2026, Ok(Kev::default())));
+        assert!(
+            en.message
+                .contains("3 pacman database entries unreadable: those packages are not judged")
+        );
+        // Exploitée (KEV) : trouvée, elle est vraie malgré la copie vieille, critique et comptée.
+        let kev: Kev = [("CVE-2020-80002".to_string(), None)].into();
+        let c = bilan(&vieille, &ici, 2026, Ok(kev));
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Critique), true));
+        // Une faille corrigée en attente : à faire quoi qu'il manque, la réserve en plus.
+        let ici = installes(&[("essai-ssl", "1.0-1")]);
+        let c = bilan(&vieille, &ici, 2026, Ok(Kev::default()));
+        assert_eq!(c.probleme, Some(Niveau::Eleve));
+        assert!(
+            c.message.ends_with(" Réserve : copie vieille de 9 jours."),
+            "{}",
+            c.message
+        );
+    }
+
+    /// Un groupe touché donne ses CVE une fois : ses paquets les partagent (`Arc`), et les CVE rendues au KEV ne
+    /// dépassent pas celles des groupes distincts, même avec 50 groupes de 256 paquets et 1 000 CVE chacun.
+    #[test]
+    fn cves_partagees_par_groupe() {
+        let noms: Vec<String> = (0..256).map(|i| format!("partage-{i}")).collect();
+        let cves: Vec<String> = (0..1_000).map(|i| format!("CVE-2026-{}", 10_000 + i)).collect();
+        let groupes: Vec<serde_json::Value> = (0..50)
+            .map(|g| {
+                serde_json::json!({
+                    "name": format!("AVG-{g}"), "packages": noms, "status": "Vulnerable", "severity": "High",
+                    "type": "unknown", "affected": "1.0-1", "fixed": null, "ticket": null, "issues": cves,
+                    "advisories": []
+                })
+            })
+            .collect();
+        let octets = suivi_invente(1_200, &[(2026, 200)], &groupes);
+        let ici: Vec<natif::PaquetLu> = installes(&noms.iter().map(|n| (n.as_str(), "1.0-1")).collect::<Vec<_>>());
+        let l = lu(&octets, None, false);
+        let (failles, _) = failles_du_suivi(&l, &ici, 0, 2026);
+        assert_eq!(failles.len(), 50 * 256);
+        for f in &failles {
+            let premier = failles.iter().find(|g| g.groupe == f.groupe).unwrap();
+            assert!(std::sync::Arc::ptr_eq(&f.cves, &premier.cves));
+        }
+        assert_eq!(std::sync::Arc::strong_count(&failles[0].cves), 256);
+        let rendues = cves_du_suivi(l, &ici, 0).unwrap().cves;
+        assert_eq!(rendues.len(), 1_000);
+        // Les exploitées : une ligne par groupe et par CVE au catalogue, pas par paquet.
+        let kev: Kev = [("CVE-2026-10000".to_string(), None)].into();
+        assert_eq!(exploitees(&failles, &kev).len(), 1);
     }
 
     /// Reçu, le suivi sert ; un 503, un serveur muet, une copie de plus d'un mois : non vérifié, la raison et l'âge
@@ -3049,7 +3447,7 @@ mod tests_suivi_arch {
             assert_eq!(l.suivi.groupes_lus(), 1_200, "la copie d'avant sert");
             let c = bilan(&l, &rien, 2026, Ok(Kev::default()));
             assert!(!c.verifie, "{}", c.message);
-            assert!(cves_du_suivi(l, &rien).is_err());
+            assert!(cves_du_suivi(l, &rien, 0).is_err());
             let en = crate::langue::en_anglais(|| recu(lieu, Some(reponse_200(&corps)))).unwrap();
             anglais_pur(en.reserve.as_deref().unwrap());
         }
@@ -3091,6 +3489,56 @@ mod tests_suivi_arch {
         propre(lieu);
     }
 
+    /// Posée dans le processus relancé par `hors_ligne_par_le_vrai_reglage`.
+    const RELANCE_HORS_LIGNE: &str = "VANGUARD_ESSAI_SUIVI_HORS_LIGNE";
+
+    /// Par le vrai réglage (`parametres::forcer_hors_ligne`, sans retour : dans un processus relancé à part) : le suivi
+    /// à sa vraie adresse et les CVE que le KEV reçoit (`kev::cves_ici`) ne demandent rien ; sans copie, non vérifié
+    /// avec la raison ; avec une copie de trois jours, elle sert sous sa réserve, que le KEV reçoit aussi.
+    #[test]
+    fn hors_ligne_par_le_vrai_reglage() {
+        if std::env::var_os(RELANCE_HORS_LIGNE).is_none() {
+            let s = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "machine::linux::maj::tests_suivi_arch::hors_ligne_par_le_vrai_reglage",
+                    "--nocapture",
+                ])
+                .env(RELANCE_HORS_LIGNE, "1")
+                .env_remove("VANGUARD_HORS_LIGNE")
+                .output()
+                .unwrap();
+            let sortie = String::from_utf8_lossy(&s.stdout);
+            assert!(s.status.success() && sortie.contains("1 passed"), "{sortie}");
+            assert!(sortie.contains("hors-ligne-verifie"), "{sortie}");
+            return;
+        }
+        crate::parametres::forcer_hors_ligne();
+        let attendu = crate::parametres::raison_hors_ligne();
+        let arch = Paquets::detecter() == Some(Paquets::Pacman);
+        // Le dossier des essais est propre à ce processus : aucune copie du suivi.
+        let e = suivi().err().unwrap().to_string();
+        assert!(e.contains(attendu), "{e}");
+        let ici = crate::protection::kev::cves_ici();
+        assert!(ici.is_err(), "{ici:?}");
+        if arch {
+            assert!(ici.unwrap_err().to_string().contains(attendu));
+        }
+        crate::socle::cache::garder(SUIVI_LIEU, &suivi_invente(1_200, &[(2020, 300)], &[])).unwrap();
+        crate::socle::cache::vieillir_pour_essai(SUIVI_LIEU, Duration::from_hours(72));
+        let l = suivi().unwrap();
+        let reserve = l.reserve.clone().unwrap();
+        assert!(
+            reserve.contains("vieille de 3 jours") && reserve.contains(attendu),
+            "{reserve}"
+        );
+        if arch && natif::paquets_pacman_et_rates().is_some_and(|(p, r)| !p.is_empty() || !r.is_empty()) {
+            let ici = crate::protection::kev::cves_ici().unwrap();
+            assert_eq!(ici.reserves.first(), Some(&reserve), "{:?}", ici.reserves);
+        }
+        println!("hors-ligne-verifie");
+    }
+
     /// Des groupes écartés par le lecteur empêchent le « ok » : dits en information.
     #[test]
     fn groupes_ecartes_dits() {
@@ -3100,10 +3548,10 @@ mod tests_suivi_arch {
         let rien = installes(&[("autre-chose", "1.0-1")]);
         let c = bilan(&lu(&octets, None, false), &rien, 2026, Ok(Kev::default()));
         assert_eq!(c.probleme, Some(Niveau::Info));
-        assert!(
-            c.message.contains("1 groupe(s) du suivi illisible(s) ou hors bornes"),
-            "{}",
-            c.message
+        assert_eq!(
+            c.message,
+            "Aucune faille trouvée dans le suivi d'Arch, mais : 1 entrée(s) du suivi d'Arch illisible(s), écartée(s) \
+             : pas vérifiée(s)."
         );
         let en = crate::langue::en_anglais(|| bilan(&lu(&octets, None, false), &rien, 2026, Ok(Kev::default())));
         anglais_pur(&en.message);

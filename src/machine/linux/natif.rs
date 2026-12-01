@@ -293,14 +293,23 @@ fn premier<'a>(champs: &'a HashMap<String, Vec<String>>, cle: &str) -> Option<&'
 
 /// Les dossiers de la base locale ; `None` si elle ne se lit pas (pas de pacman, ou base illisible).
 fn dossiers_pacman(racine: &Path) -> Option<Vec<PathBuf>> {
-    let mut d: Vec<PathBuf> = std::fs::read_dir(sous(racine, PACMAN_LOCAL))
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
+    entrees_pacman(racine).map(|(d, _)| d)
+}
+
+/// Les dossiers de la base locale, et le nombre d'entrées que le dossier n'a pas su donner (une erreur de lecture au
+/// milieu de la liste) : ces paquets-là ne sont pas jugés, et le bilan le dit au lieu de les taire.
+fn entrees_pacman(racine: &Path) -> Option<(Vec<PathBuf>, usize)> {
+    let mut d: Vec<PathBuf> = Vec::new();
+    let mut erreurs = 0usize;
+    for e in std::fs::read_dir(sous(racine, PACMAN_LOCAL)).ok()? {
+        match e {
+            Ok(e) if e.path().is_dir() => d.push(e.path()),
+            Ok(_) => {}
+            Err(_) => erreurs = erreurs.saturating_add(1),
+        }
+    }
     d.sort();
-    Some(d)
+    Some((d, erreurs))
 }
 
 /// Les paquets installés et leur version (`pacman -Q`).
@@ -356,8 +365,10 @@ fn nom_sans_version(entree: &str) -> &str {
 /// n'est pas en UTF-8 ou n'a pas %NAME% et %VERSION% est rendu à part, par son nom.
 pub(super) fn paquets_pacman_et_rates_sous(racine: &Path, max: u64) -> Option<PacmanLu> {
     let mut paquets = Vec::new();
-    let mut rates = Vec::new();
-    for d in dossiers_pacman(racine)? {
+    let (dossiers, erreurs) = entrees_pacman(racine)?;
+    // Une entrée que le dossier n'a pas donnée compte comme une fiche illisible : sans nom, jamais tue.
+    let mut rates = vec![String::new(); erreurs];
+    for d in dossiers {
         let lu = crate::machine::temoins::lire_borne(&d.join("desc"), max)
             .ok()
             .filter(|lu| lu.entier)
@@ -1316,6 +1327,24 @@ mod tests {
             );
         }
         ecrire(racine, &format!("{PACMAN_LOCAL}/ALPM_DB_VERSION"), "9\n");
+    }
+
+    /// Une base vide se lit (aucun dossier, aucune erreur) : c'est `maj::base_pacman` qui la dit non vérifiée ; un
+    /// fichier à côté des dossiers n'est ni un paquet ni une erreur.
+    #[test]
+    fn entrees_pacman_comptees() {
+        let d = jetable("pacman-entrees");
+        assert_eq!(entrees_pacman(&d), None, "pas de base");
+        std::fs::create_dir_all(sous(&d, PACMAN_LOCAL)).unwrap();
+        assert_eq!(entrees_pacman(&d), Some((Vec::new(), 0)));
+        assert_eq!(
+            paquets_pacman_et_rates_sous(&d, DESC_MAX),
+            Some((Vec::new(), Vec::new()))
+        );
+        base_pacman(&d, &[("essai-1.0-1", "essai", "1.0-1", &["usr/"])]);
+        let (dossiers, erreurs) = entrees_pacman(&d).unwrap();
+        assert_eq!((dossiers.len(), erreurs), (1, 0));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

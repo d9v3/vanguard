@@ -16,7 +16,11 @@ example, finds it, to rebuild it if needed.
   rollback or a shrinking list are refused; the previous copy is used, and the refusal is reported). A group out of
   bounds is set aside and counted, never judged healthy; a barely maintained tracker says so; flaws with no published
   fix fit on one line, and one exploited according to CISA is named as critical. A refused or outdated copy gives
-  "not checked", with the reason and the age.
+  "not checked", with the reason and the age. With no fixed flaw pending, an entry set aside, an unreadable pacman
+  entry or an empty pacman database also give "not checked"; a variant of a tracked package ("-git") is reported as
+  not judged. The CISA catalog receives these caveats: it no longer says "affects no package" on an incomplete list.
+  The tracker's date comes from the years cited by at least two groups; it is called maintained only with at least
+  20 recent groups. The nightly watch also reads the real list, under the same guard.
 
 ## November 30, 2026: versions 0.104.0 and 0.105.0
 

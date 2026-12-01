@@ -23,11 +23,21 @@ libfuzzer_sys::fuzz_target!(|octets: &[u8]| {
         .zip(["1.0-1", "99999999999999999999:1-1", "", "1:2-3-4"])
         .map(|(n, v)| (n.to_string(), v.to_string()))
         .collect();
-    for t in suivi.touches(&installes) {
-        // Un paquet touché est installé, et sa CVE a passé la forme stricte.
+    let touches = suivi.touches(&installes);
+    let mut paires = std::collections::BTreeSet::new();
+    let mut groupes = std::collections::BTreeSet::new();
+    for t in &touches {
+        // Un paquet touché est installé, une seule fois par groupe, et les CVE de son groupe ont la forme stricte.
         assert!(installes.iter().any(|(n, _)| *n == t.paquet));
-        assert!(t.cves.iter().all(|c| suivi_arch::cve_valide(c)));
         assert!(t.groupe < suivi.groupes_lus());
+        assert!(paires.insert((t.paquet.as_str(), t.groupe)), "paire (paquet, groupe) en double");
+        if groupes.insert(t.groupe) {
+            assert!(suivi.cves_du_groupe(t.groupe).iter().all(|c| suivi_arch::cve_valide(c)));
+        }
     }
+    // Les CVE rendues (celles des groupes distincts touchés) restent bornées : jamais une copie par paquet.
+    let rendues: usize = groupes.iter().map(|g| suivi.cves_du_groupe(*g).len()).sum();
+    assert!(rendues <= groupes.len().saturating_mul(suivi_arch::CVE_MAX));
+    assert!(touches.len() <= suivi.groupes_lus().saturating_mul(installes.len()));
     assert!(par_annee.values().sum::<usize>() <= suivi.groupes_lus().saturating_mul(suivi_arch::CVE_MAX));
 });

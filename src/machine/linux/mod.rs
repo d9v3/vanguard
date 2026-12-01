@@ -60,8 +60,8 @@ mod privileges;
 // Partagé avec les gestes de défense de l'assistant élevé (`machine::defense_eleve`).
 pub(crate) use privileges::DOSSIERS_DE_ROOT;
 mod regles;
-// Le lecteur du suivi de sécurité d'Arch, pur : `maj` le télécharge, les canaris de la veille le jugent.
 pub(crate) mod reseau_natif;
+// Le lecteur du suivi de sécurité d'Arch, pur : `maj` le télécharge, les canaris de la veille le jugent.
 pub(crate) mod suivi_arch;
 mod uefi_ca;
 pub(crate) mod unites;
@@ -82,17 +82,43 @@ pub(crate) fn demande_suivi_arch() -> crate::http::Demande<'static> {
     maj::demande_suivi()
 }
 
-/// Le programme accepterait-il ce suivi d'Arch, sans copie d'avant ? Son lecteur, puis sa garde (mesure, plancher) :
-/// les mêmes fonctions, pour les canaris de la veille de nuit.
+/// Le programme accepterait-il ce suivi d'Arch, sans copie d'avant ? Son lecteur, sans aucune entrée écartée (le
+/// programme dirait alors « pas vérifié » pour elles chez tout le monde), puis sa garde (mesure, plancher) : les mêmes
+/// fonctions, pour les canaris de la veille de nuit.
 #[cfg(test)]
 pub(crate) fn suivi_arch_accepte(octets: &[u8]) -> bool {
-    suivi_arch::lire(octets).is_some()
-        && crate::socle::cache::juger(&maj::GARDE_SUIVI, None, octets, crate::socle::cache::maintenant_signe()).is_ok()
+    suivi_arch_garde(octets, None, crate::socle::cache::maintenant_signe())
+        .is_some_and(|g| g.ignores == 0 && g.jugement.is_ok())
 }
 
-/// Les CVE qui touchent les paquets de cet ordinateur (Arch) : pour marquer les dernières failles exploitées.
-/// `Err` : pourquoi on ne les connaît pas.
-pub(crate) fn cves_installees() -> Result<std::collections::HashSet<String>, crate::modele::raison::Echec> {
+/// Le suivi d'Arch vu par la veille de nuit : ce que le lecteur en lit, et ce que la garde du programme en dit face à
+/// la copie d'hier (`hier`, quand elle est là).
+#[cfg(test)]
+pub(crate) struct SuiviArchGarde {
+    pub groupes: usize,
+    pub ignores: usize,
+    /// La date que la garde mesure (secondes depuis 1970), `None` si elle ne se mesure pas.
+    pub date: Option<i64>,
+    pub jugement: Result<(), crate::socle::cache::Invraisemblance>,
+}
+
+/// `None` : le lecteur ne lit pas ce suivi.
+#[cfg(test)]
+pub(crate) fn suivi_arch_garde(octets: &[u8], hier: Option<&[u8]>, maintenant: i64) -> Option<SuiviArchGarde> {
+    use crate::socle::cache::juger;
+    let suivi = suivi_arch::lire(octets)?;
+    let garde = &maj::GARDE_SUIVI;
+    Some(SuiviArchGarde {
+        groupes: suivi.groupes_lus(),
+        ignores: suivi.ignores,
+        date: (garde.mesurer)(octets).map(|m| m.date),
+        jugement: juger(garde, hier.and_then(garde.mesurer), octets, maintenant).map(|_| ()),
+    })
+}
+
+/// Les CVE qui touchent les paquets de cet ordinateur (Arch), et leurs réserves : pour marquer les dernières failles
+/// exploitées. `Err` : pourquoi on ne les connaît pas.
+pub(crate) fn cves_installees() -> Result<crate::protection::kev::CvesIci, crate::modele::raison::Echec> {
     maj::cves_des_paquets()
 }
 

@@ -266,21 +266,30 @@ fn catalogue_par(
 /// Le contexte des échecs de lecture des CVE d'ici (`modele::raison::Echec`).
 const PAQUETS: &str = "dernieres-failles/paquets";
 
+/// Les CVE des paquets de cet ordinateur, et ce qui empêche de les croire complètes : une copie du suivi pas à jour,
+/// des entrées du suivi écartées, des paquets de pacman illisibles, des variantes. Avec une réserve, une faille
+/// trouvée reste vraie, mais une faille absente n'est jamais dite « ne touche pas cet ordinateur ».
+#[derive(Debug, Default)]
+pub(crate) struct CvesIci {
+    pub cves: std::collections::HashSet<String>,
+    pub reserves: Vec<String>,
+}
+
 /// Les CVE des paquets de cet ordinateur : sous Arch, le suivi de sécurité d'Arch les donne, lu par Vanguard
 /// (`machine::linux::cves_installees`, sa copie gardée ; sans Internet demandé, rien ne part). `Err` : pourquoi on
 /// ne les connaît pas, et rien n'est alors dit « ne touche pas cet ordinateur ».
-fn cves_ici() -> Result<std::collections::HashSet<String>, Echec> {
+pub(crate) fn cves_ici() -> Result<CvesIci, Echec> {
     cves_du_systeme()
 }
 
 #[cfg(target_os = "linux")]
-fn cves_du_systeme() -> Result<std::collections::HashSet<String>, Echec> {
+fn cves_du_systeme() -> Result<CvesIci, Echec> {
     // L'échec du suivi d'Arch dit déjà tout (« suivi de sécurité d'Arch pas lu : … ») : seul le contexte change.
     crate::machine::linux::cves_installees().map_err(|e| Echec { contexte: PAQUETS, ..e })
 }
 
 #[cfg(not(target_os = "linux"))]
-fn cves_du_systeme() -> Result<std::collections::HashSet<String>, Echec> {
+fn cves_du_systeme() -> Result<CvesIci, Echec> {
     Err(Echec::echoue(
         PAQUETS,
         tr!(
@@ -416,8 +425,14 @@ pub fn ecran(jours: u32) {
         }
     };
     let depuis = depuis(chrono::Local::now().date_naive(), jours);
-    let ici = cves_ici().ok();
+    let lu_ici = cves_ici();
     let vide = std::collections::HashSet::new();
+    // Les CVE d'ici, avec ce qui les nuance : jamais une liste sans ✖ qui laisserait croire « rien ne touche ».
+    let (ici, notes_ici): (Option<std::collections::HashSet<String>>, Vec<String>) = match lu_ici {
+        Ok(CvesIci { cves, reserves }) => (Some(cves), reserves),
+        Err(raison) if cfg!(target_os = "linux") => (None, vec![raison.to_string()]),
+        Err(_) => (None, Vec::new()),
+    };
     let liste = recentes(&lu.failles, depuis, ici.as_ref().unwrap_or(&vide));
     println!();
     trp!(
@@ -429,6 +444,13 @@ pub fn ecran(jours: u32) {
     // figée chez la CISA se disent avant la liste, comme dans le résultat (`reserves`).
     for note in reserves(&lu) {
         afficher_aligne("  ", &format!("⚠ {note}."), 2, couleur(crate::risk::Niveau::Moyen));
+    }
+    for note in &notes_ici {
+        let texte = trf!(
+            "⚠ Failles rapprochées des paquets de cet ordinateur sous réserve : {note}.",
+            "⚠ Flaws matched against this computer's packages with a caveat: {note}."
+        );
+        afficher_aligne("  ", &texte, 2, couleur(crate::risk::Niveau::Moyen));
     }
     println!();
     for e in &liste {
@@ -822,7 +844,7 @@ mod tests {
                 lu,
                 7,
                 NaiveDate::from_ymd_opt(2099, 12, 31).unwrap(),
-                || Ok(std::collections::HashSet::new()),
+                || Ok(CvesIci::default()),
                 (chrono::Utc::now(), std::time::Instant::now()),
             )
         };

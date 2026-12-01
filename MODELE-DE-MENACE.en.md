@@ -227,14 +227,20 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   Vanguard reads the Arch security tracker (security.archlinux.org) itself: the whole list is downloaded, without
   sending anything from this computer, and kept for a day. The same guard refuses fewer than 1,000 groups, a response
   that loses more than a fifth of its groups, a response older than the kept copy and a date in the future. The
-  tracker gives no date: its date is January 1 of the largest CVE year it cites. Anti-rollback therefore works only
-  by the year: yesterday's tracker replayed within the same year passes. A group out of bounds (more than 256
-  packages or 1,000 CVEs, a version longer than 128 bytes, a name or a CVE of an unexpected form) is set aside and
-  counted, never judged healthy. A lowered `fixed` or an added `Not affected` from whoever holds the connection
-  passes: only TLS stops them. A refused copy, or one not refreshed for a day, gives "not checked" when no flaw is
-  found (with the reason and the age), a caveat otherwise; beyond a month, it is no longer read. A tracker with fewer
-  than 100 CVEs over the current year and the previous one is reported as barely maintained: being up to date then
-  matters more.
+  tracker gives no date: its date is January 1 of the largest CVE year cited by at least two groups (a single CVE
+  from a distant year, typo or trap, does not move it). Anti-rollback therefore works only by the year: yesterday's
+  tracker replayed within the same year passes. A group out of bounds (more than 256 KiB raw, more than 256 packages
+  or 1,000 CVEs, a duplicate package, a version longer than 128 bytes, a name or a CVE of an unexpected form) is set
+  aside and counted, never judged healthy. A lowered `fixed` or an added `Not affected` from whoever holds the
+  connection passes: only TLS stops them. A refused copy or one not refreshed for a day, an entry set aside, an
+  unreadable pacman database entry: "not checked" as long as no fixed flaw is pending (with the reason), a caveat
+  otherwise; beyond a month, the copy is no longer read. An empty or unreadable pacman database gives "not checked",
+  never "no flaw". An installed package that provides a tracked package under another name (a variant, "-git",
+  "-hpn") is not judged: this is said. The CISA catalog receives this computer's CVEs with these caveats: a flaw
+  absent from the tracker is then "not checked" there, never "affects no package". A tracker with fewer than 100
+  CVEs, or fewer than 20 groups affecting Arch, over the current year and the previous one is reported as barely
+  maintained, whether or not a flaw is found: being up to date then matters more. The nightly watch reads the real
+  list under the same guard, against the previous night's copy, and alerts as soon as an entry is set aside.
 - **The account variables that readings keep.** A system tool run to read runs under your account, with an environment
   emptied except for a short list (language, terminal, desktop, HOME, TMPDIR, TZ, the XDG folders, the proxy). What a
   program of your account can still change there: the proxy (http_proxy…) can make a network reading fail or detour
