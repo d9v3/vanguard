@@ -3525,6 +3525,10 @@ mod tests_suivi_arch {
     #[test]
     fn source_manquante_pas_comptee_verifiee() {
         use crate::modele::{Precision, Raison};
+        // Hors ligne voulu, la réserve ne s'applique pas, exprès (essai `hors_ligne_par_le_vrai_reglage`).
+        if crate::parametres::hors_ligne() {
+            return crate::essais::saute("hors ligne voulu : la réserve ne s'y applique pas (voulu, essayé à part)");
+        }
         let octets = suivi_invente(
             1_200,
             &[(2026, 200)],
