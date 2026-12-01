@@ -239,7 +239,10 @@ pub(crate) struct Mesure {
 /// (premier téléchargement, sceau effacé ou changé, copie de plus de `base_max`), seuls le plancher, la forme et la
 /// date future jugent. Sources gardées : le catalogue KEV (`protection::kev::GARDE`), le suivi de sécurité d'Arch
 /// (`machine::linux::maj::GARDE_SUIVI`, 1 000 groupes, date à l'année) et l'EPSS de FIRST
-/// (`protection::classement_epss::GARDE`, 200 000 CVE, date `score_date`). Sources sans garde, au comportement
+/// (`protection::classement_epss::GARDE`, 200 000 CVE, date `score_date`), et la liste des CNA du programme CVE
+/// (`protection::liste_cna::GARDE`, 300 organisations), la seule sans date : sa mesure porte toujours la date 0, si
+/// bien que le recul et la date future ne jouent jamais pour elle ; seuls le plancher, la forme, le rétrécissement et
+/// le gonflement la jugent, et une liste d'hier rejouée de même taille passe. Sources sans garde, au comportement
 /// d'avant : abuse.ch, Échap, versions des logiciels, LOLDrivers, Feodo Tracker.
 #[derive(Clone, Copy)]
 pub(crate) struct Garde {
@@ -504,8 +507,9 @@ fn verrou(lieu: (&str, &str)) -> std::io::Result<super::Verrou> {
 /// Les dossiers où le code garde ses copies (le premier membre de leur lieu), liste fermée : la quarantaine, elle,
 /// garde des fichiers sous le nom qu'ils avaient, aux droits retirés, et un « x.verrou » mis en quarantaine se lisait
 /// comme le verrou d'une copie remplacé. Tenue égale aux copies de l'inventaire (`modele::inventaire`, ses essais).
-pub(crate) const DOSSIERS_DES_COPIES: [&str; 11] = [
+pub(crate) const DOSSIERS_DES_COPIES: [&str; 12] = [
     "arch",
+    "cna",
     "echap",
     "empreintes",
     "epss",

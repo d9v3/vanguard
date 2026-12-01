@@ -112,17 +112,31 @@ const CHEMINS: &[(&str, &[&str])] = &[
         "github.com",
         &["/d9v3/vanguard-update/releases/", "/tldr-pages/tldr/releases/"],
     ),
-    ("raw.githubusercontent.com", &["/AssoEchap/stalkerware-indicators/"]),
+    // Échap ; puis le seul fichier de la liste des CNA (protection::liste_cna), pas le reste du dépôt de cve.org.
+    (
+        "raw.githubusercontent.com",
+        &[
+            "/AssoEchap/stalkerware-indicators/",
+            "/CVEProject/cve-website/dev/src/assets/data/CNAsList.json",
+        ],
+    ),
     ("codeload.github.com", &["/mozilla/foundation-security-advisories/"]),
 ];
 
-/// Le chemin est-il permis sur cet hôte ? Toujours, sauf sur un hôte de `CHEMINS`. Le chemin est déjà ramené à sa
-/// forme simple (« .. » et « %2e » résolus) par la lecture de l'adresse.
+/// Le chemin est-il permis sur cet hôte ? Toujours, sauf sur un hôte de `CHEMINS`, où il doit commencer par un
+/// dossier de la liste (qui finit par « / ») ou être égal à un fichier de la liste (« CNAsList.json » ne laisse pas
+/// passer « CNAsList.json.x »). Le chemin est déjà ramené à sa forme simple (« .. » et « %2e » résolus) par la lecture
+/// de l'adresse.
 fn chemin_permis(hote: &str, chemin: &str) -> bool {
-    CHEMINS
-        .iter()
-        .find(|(h, _)| *h == hote)
-        .is_none_or(|(_, prefixes)| prefixes.iter().any(|p| chemin.starts_with(p)))
+    CHEMINS.iter().find(|(h, _)| *h == hote).is_none_or(|(_, permis)| {
+        permis.iter().any(|p| {
+            if p.ends_with('/') {
+                chemin.starts_with(p)
+            } else {
+                chemin == *p
+            }
+        })
+    })
 }
 
 /// L'adresse est-elle permise ? HTTPS vers un hôte de `HOTES` (et un chemin de `CHEMINS`), sur le port habituel et

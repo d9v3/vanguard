@@ -244,6 +244,7 @@ pub(crate) const INVENTAIRE: &[FichierEtat] = &[
         crate::protection::classement_epss::LIEU.0,
         "protection::classement_epss",
     ),
+    local(crate::protection::liste_cna::LIEU.0, "protection::liste_cna"),
     local("arch", "machine::linux::maj"),
     local("feodo", "protection::sortantes"),
     local("threatfox", "protection::abuse_ch"),
@@ -697,6 +698,10 @@ mod tests {
         (
             "epss",
             "copie de la liste EPSS de FIRST, scellée avec sa date par socle::cache",
+        ),
+        (
+            "cna",
+            "copie de la liste des CNA du programme CVE, scellée avec sa date par socle::cache",
         ),
         (
             "arch",

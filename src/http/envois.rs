@@ -715,7 +715,17 @@ fn garde_de_http() {
     assert!(permise(
         "https://raw.githubusercontent.com/AssoEchap/stalkerware-indicators/master/ioc.yaml"
     ));
+    assert!(permise(
+        "https://raw.githubusercontent.com/CVEProject/cve-website/dev/src/assets/data/CNAsList.json"
+    ));
     for refusee in [
+        // Du dépôt de cve.org, ce seul fichier.
+        "https://raw.githubusercontent.com/CVEProject/cve-website/dev/src/assets/data/autre.json",
+        "https://raw.githubusercontent.com/CVEProject/cve-website/dev/src/assets/data/CNAsList.json.x",
+        "https://raw.githubusercontent.com/CVEProject/cve-website/dev/src/assets/data/CNAsList.json/x",
+        "https://raw.githubusercontent.com/CVEProject/cve-website/main/src/assets/data/CNAsList.json",
+        "https://raw.githubusercontent.com/CVEProject/autre/dev/src/assets/data/CNAsList.json",
+        "https://raw.githubusercontent.com/CVEProject/cve-website/dev/src/assets/data/../../../../alice/x",
         "https://github.com/alice/fuite/releases/x",
         "https://raw.githubusercontent.com/alice/fuite/main/x",
         "https://github.com/d9v3/vanguard-update/releases/../../../alice/fuite",
