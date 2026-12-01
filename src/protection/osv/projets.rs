@@ -1,6 +1,7 @@
 //! Les projets de la personne, cherchés pour leurs fichiers de verrouillage (`verrous`), en lecture seule : une liste
 //! courte de dossiers nommés (`DOSSIERS`, ou ceux de `VANGUARD_DOSSIERS_DE_PROJETS`), et le registre de Cargo
-//! (`~/.cargo/registry`, ou celui de `CARGO_HOME`), dont seuls les noms des paquets sont lus.
+//! (`~/.cargo/registry`, ou celui de `CARGO_HOME`), dont seuls les noms des paquets sont lus. À part, les extensions
+//! des éditeurs de code (`EDITEURS`), chacune lue dans son manifeste (`package.json`).
 //!
 //! Bornes : aucun lien symbolique suivi (un lien vers /etc ou vers un disque réseau ne sort pas du dossier), une
 //! profondeur, un nombre d'entrées, un nombre de fichiers et une durée bornés, chaque fichier ouvert sans suivre de
@@ -30,6 +31,17 @@ const DUREE_MAX: Duration = Duration::from_mins(1);
 const PACKAGE_LOCK_MAX: u64 = 64 << 20;
 const CARGO_LOCK_MAX: u64 = 16 << 20;
 const REQUIREMENTS_MAX: u64 = 1 << 20;
+/// Le manifeste d'une extension fait quelques dizaines de Ko (ses contributions comprises).
+const MANIFESTE_MAX: u64 = 1 << 20;
+/// Les éditeurs de code dont les extensions sont jugées, et leur dossier sous le dossier personnel (le même sous
+/// Linux et sous Windows) : `<dossier>/extensions/<éditeur.extension-version>/package.json`.
+pub(crate) const EDITEURS: [(&str, &str); 5] = [
+    ("VS Code", ".vscode"),
+    ("VS Code Insiders", ".vscode-insiders"),
+    ("VS Code Server", ".vscode-server"),
+    ("VSCodium", ".vscode-oss"),
+    ("Cursor", ".cursor"),
+];
 /// Jamais parcourus : cachés (`.git`, `.venv`), dépendances installées, sorties de compilation.
 const SAUTES: [&str; 3] = ["node_modules", "target", "__pycache__"];
 
@@ -39,6 +51,8 @@ enum Sorte {
     CargoLock,
     PackageLock,
     Requirements,
+    /// Le `package.json` d'une extension d'éditeur (jamais reconnu à son nom dans un projet).
+    Manifeste,
 }
 
 /// Le lecteur pur d'un fichier de verrouillage.
@@ -150,6 +164,7 @@ impl Parcours {
             Sorte::CargoLock => (CARGO_LOCK_MAX, verrous::cargo_lock),
             Sorte::PackageLock => (PACKAGE_LOCK_MAX, verrous::package_lock),
             Sorte::Requirements => (REQUIREMENTS_MAX, verrous::requirements),
+            Sorte::Manifeste => (MANIFESTE_MAX, verrous::manifeste_vscode),
         };
         // Le refus se dit d'après ce qui a été ouvert, sans suivre de lien : jamais d'après un chemin relu après coup.
         let lu = crate::socle::ouvrir_ordinaire(&chemin, max).and_then(|(f, _)| {
@@ -180,26 +195,8 @@ impl Parcours {
 
     /// Un dossier cherché, en largeur, sans jamais suivre de lien.
     fn chercher_sous(&mut self, racine: &Path) {
-        match std::fs::symlink_metadata(racine) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                self.r.absents.push(racine.to_path_buf());
-                return;
-            }
-            Err(e) => {
-                self.r
-                    .non_lus
-                    .push((racine.to_path_buf(), NonLu::Systeme(e.to_string())));
-                return;
-            }
-            Ok(m) if m.file_type().is_symlink() => {
-                self.r.non_lus.push((racine.to_path_buf(), NonLu::Lien));
-                return;
-            }
-            Ok(m) if !m.is_dir() => {
-                self.r.absents.push(racine.to_path_buf());
-                return;
-            }
-            Ok(_) => self.r.dossiers.push(racine.to_path_buf()),
+        if !self.dossier_attendu(racine) {
+            return;
         }
         let mut a_voir = std::collections::VecDeque::from([(racine.to_path_buf(), 0usize)]);
         while let Some((dossier, profondeur)) = a_voir.pop_front() {
@@ -237,6 +234,73 @@ impl Parcours {
                     && let Some(s) = sorte(&nom)
                 {
                     self.lire_fichier(entree.path(), s);
+                }
+            }
+        }
+    }
+
+    /// Le dossier d'un chemin attendu : `true` s'il est à parcourir ; absent, lien ou refus sont notés.
+    fn dossier_attendu(&mut self, racine: &Path) -> bool {
+        match std::fs::symlink_metadata(racine) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.r.absents.push(racine.to_path_buf());
+                false
+            }
+            Err(e) => {
+                self.r
+                    .non_lus
+                    .push((racine.to_path_buf(), NonLu::Systeme(e.to_string())));
+                false
+            }
+            Ok(m) if m.file_type().is_symlink() => {
+                self.r.non_lus.push((racine.to_path_buf(), NonLu::Lien));
+                false
+            }
+            Ok(m) if !m.is_dir() => {
+                self.r.absents.push(racine.to_path_buf());
+                false
+            }
+            Ok(_) => {
+                self.r.dossiers.push(racine.to_path_buf());
+                true
+            }
+        }
+    }
+
+    /// Les extensions d'un éditeur : chaque dossier de `racine` (un seul niveau), lu par son manifeste. Un lien n'est
+    /// jamais suivi (une extension liée n'est pas lue : elle est nommée) ; un dossier sans manifeste lisible est rendu
+    /// comme non lu ; les dossiers cachés (installations en cours) et les fichiers d'état sont laissés.
+    fn extensions_sous(&mut self, racine: &Path) {
+        if !self.dossier_attendu(racine) {
+            return;
+        }
+        let lecture = match std::fs::read_dir(racine) {
+            Ok(l) => l,
+            Err(e) => {
+                self.r
+                    .non_lus
+                    .push((racine.to_path_buf(), NonLu::Systeme(e.to_string())));
+                return;
+            }
+        };
+        for entree in lecture {
+            if !self.compter() {
+                return;
+            }
+            let Ok(entree) = entree else { continue };
+            let Ok(genre) = entree.file_type() else { continue };
+            if entree.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if genre.is_symlink() {
+                self.r.non_lus.push((entree.path(), NonLu::Lien));
+            } else if genre.is_dir() {
+                let manifeste = entree.path().join("package.json");
+                let avant = self.r.fichiers.len().saturating_add(self.r.non_lus.len());
+                self.lire_fichier(manifeste.clone(), Sorte::Manifeste);
+                // Effacé entre la liste et l'ouverture, ou jamais là : une extension que Vanguard n'a pas lue.
+                if self.r.fichiers.len().saturating_add(self.r.non_lus.len()) == avant {
+                    self.r.non_lus.push((manifeste, NonLu::Illisible));
                 }
             }
         }
@@ -299,6 +363,35 @@ impl Parcours {
 /// Cherche sous `dossiers` (et `relatifs`, refusés), puis dans le `registre` de Cargo.
 pub(crate) fn chercher(dossiers: &[PathBuf], relatifs: &[PathBuf], registre: Option<&Path>) -> Recherche {
     chercher_avant(dossiers, relatifs, registre, Instant::now().checked_add(DUREE_MAX))
+}
+
+/// Les extensions des éditeurs de code (`EDITEURS`) installées sous `maison`. Un éditeur absent n'est pas une
+/// réserve : il est rendu dans `absents`.
+pub(crate) fn extensions_des_editeurs(maison: &Path) -> Recherche {
+    extensions_avant(maison, Instant::now().checked_add(DUREE_MAX))
+}
+
+/// `extensions_des_editeurs`, arrêtée à `echeance` (`None` : rien n'est lu et la coupure le dit).
+pub(crate) fn extensions_avant(maison: &Path, echeance: Option<Instant>) -> Recherche {
+    let mut p = Parcours {
+        r: Recherche::default(),
+        entrees: 0,
+        echeance: echeance.unwrap_or_else(Instant::now),
+    };
+    if echeance.is_none() {
+        p.r.coupee = Some(Coupure::Duree);
+        return p.r;
+    }
+    for (_, dossier) in EDITEURS {
+        let editeur = maison.join(dossier);
+        // `~/.vscode` lié ailleurs (un gestionnaire de fichiers de configuration) : non suivi, nommé.
+        if std::fs::symlink_metadata(&editeur).is_ok_and(|m| m.file_type().is_symlink()) {
+            p.r.non_lus.push((editeur, NonLu::Lien));
+            continue;
+        }
+        p.extensions_sous(&editeur.join("extensions"));
+    }
+    p.r
 }
 
 /// `chercher`, arrêtée à `echeance` (`None` : la date ne se calcule pas, rien n'est lu et la coupure le dit).
@@ -479,5 +572,81 @@ mod tests {
         assert_eq!(r.fichiers.len(), 1);
         let noms: Vec<_> = r.fichiers[0].1.paquets.iter().map(|p| p.nom.as_str()).collect();
         assert_eq!(noms, ["autre-invente", "paquet-invente"]);
+    }
+
+    const MANIFESTE: &str = r#"{"publisher":"editeur-invente","name":"ext-inventee","version":"1.0.0"}"#;
+
+    #[test]
+    fn extensions_lues_par_leur_manifeste() {
+        let j = Jetable::nouveau("osv-extensions");
+        ecrire(
+            &j.join(".vscode/extensions/editeur-invente.ext-inventee-1.0.0/package.json"),
+            MANIFESTE,
+        );
+        ecrire(&j.join(".vscode/extensions/extensions.json"), "[]");
+        ecrire(&j.join(".vscode/extensions/.en-cours/package.json"), MANIFESTE);
+        std::fs::create_dir_all(j.join(".vscode/extensions/sans-manifeste")).unwrap();
+        ecrire(
+            &j.join(".vscode-oss/extensions/autre.x-2.0.0/package.json"),
+            "pas du json",
+        );
+        ecrire(&j.join(".cursor/extensions/a.b-1/package.json"), &"x".repeat(2 << 20));
+        let r = extensions_des_editeurs(&j);
+        assert_eq!(
+            lus(&r),
+            [j.join(".vscode/extensions/editeur-invente.ext-inventee-1.0.0/package.json")]
+        );
+        assert_eq!(r.fichiers[0].1.paquets[0].nom, "editeur-invente.ext-inventee");
+        let mut non_lus = r.non_lus.clone();
+        non_lus.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            non_lus,
+            vec![
+                (
+                    j.join(".cursor/extensions/a.b-1/package.json"),
+                    NonLu::TropGros(MANIFESTE_MAX)
+                ),
+                (
+                    j.join(".vscode/extensions/sans-manifeste/package.json"),
+                    NonLu::Illisible
+                ),
+                (
+                    j.join(".vscode-oss/extensions/autre.x-2.0.0/package.json"),
+                    NonLu::Illisible
+                ),
+            ]
+        );
+        assert_eq!(r.dossiers.len(), 3);
+        assert_eq!(r.absents.len(), 2);
+        // Échéance passée : rien n'est lu, la coupure le dit.
+        let r = extensions_avant(&j, Instant::now().checked_sub(Duration::from_secs(1)));
+        assert_eq!((r.fichiers.len(), r.coupee), (0, Some(Coupure::Duree)));
+        assert_eq!(extensions_avant(&j, None).coupee, Some(Coupure::Duree));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extensions_liees_jamais_suivies() {
+        let j = Jetable::nouveau("osv-extensions-liens");
+        std::fs::create_dir_all(j.join(".vscode/extensions")).unwrap();
+        std::os::unix::fs::symlink("/etc", j.join(".vscode/extensions/e.etc-1.0.0")).unwrap();
+        std::fs::create_dir_all(j.join(".vscode/extensions/e.lien-1.0.0")).unwrap();
+        std::os::unix::fs::symlink("/etc/hostname", j.join(".vscode/extensions/e.lien-1.0.0/package.json")).unwrap();
+        std::os::unix::fs::symlink("/etc", j.join(".cursor")).unwrap();
+        std::fs::create_dir_all(j.join(".vscode-oss")).unwrap();
+        std::os::unix::fs::symlink("/etc", j.join(".vscode-oss/extensions")).unwrap();
+        let r = extensions_des_editeurs(&j);
+        assert_eq!(r.fichiers.len(), 0);
+        let mut non_lus = r.non_lus.clone();
+        non_lus.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            non_lus,
+            vec![
+                (j.join(".cursor"), NonLu::Lien),
+                (j.join(".vscode/extensions/e.etc-1.0.0"), NonLu::Lien),
+                (j.join(".vscode/extensions/e.lien-1.0.0/package.json"), NonLu::Lien),
+                (j.join(".vscode-oss/extensions"), NonLu::Lien),
+            ]
+        );
     }
 }

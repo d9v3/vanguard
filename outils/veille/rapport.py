@@ -423,8 +423,10 @@ def lire_canaris(veille, jour):
     arch = arch_comptes(lire_json(d / "arch-comptes.json"))
     epss = epss_comptes(lire_json(d / "epss-comptes.json"))
     cna = cna_comptes(lire_json(d / "cna-comptes.json"))
+    osv = {i: osv_comptes(lire_json(d / f"{i}-comptes.json")) for i in CANARIS_OSV}
     gardes = {"kev": (comptes or {}).get("garde"), "arch": (arch or {}).get("garde"),
               "epss": (epss or {}).get("garde"), "cna": (cna or {}).get("garde")}
+    gardes.update({i: (k or {}).get("garde") for i, k in osv.items()})
     for c in canaris:
         # Lue par le canari, la liste n'est saine que si la garde du programme l'accepte face à la copie d'hier :
         # un refus (recul, liste amputée, date future, entrée écartée) serait un refus chez tout le monde. Un
@@ -443,6 +445,7 @@ def lire_canaris(veille, jour):
         "arch_comptes": arch,
         "epss_comptes": epss,
         "cna_comptes": cna,
+        "osv_comptes": osv,
     }
 
 
@@ -450,7 +453,11 @@ def lire_canaris(veille, jour):
 BASES = {"kev": ("kev-comptes.json", "brut/kev", "kev.json"),
          "arch": ("arch-comptes.json", "brut/arch", "arch.json"),
          "epss": ("epss-comptes.json", "brut/epss", "epss.csv.gz"),
-         "cna": ("cna-comptes.json", "brut/cna", "CNAsList.json")}
+         "cna": ("cna-comptes.json", "brut/cna", "CNAsList.json"),
+         "osv-crates": ("osv-crates-comptes.json", "brut/osv-crates", "osv-crates.zip"),
+         "osv-pypi": ("osv-pypi-comptes.json", "brut/osv-pypi", "osv-pypi.zip"),
+         "osv-vscode": ("osv-vscode-comptes.json", "brut/osv-vscode", "osv-vscode.zip"),
+         "osv-npm": ("osv-npm-comptes.json", "brut/osv-npm", "osv-npm.csv")}
 # Une source vraiment réduite ou grossie d'un coup (doublons retirés, entrées ajoutées en masse) est refusée chaque
 # nuit face à la même base, qui n'avance que sur une copie acceptée : la nuit ne redevient jamais verte seule.
 SORTIE_NUITS = 3
@@ -460,6 +467,7 @@ def sorties_de_garde(veille, jour, gardes):
     """Les bases refusées « retrecie » ou « gonflee » au moins SORTIE_NUITS nuits de suite (celle du jour comprise) :
     le rapport dit alors le geste de sortie, à faire par l'auteur seulement après avoir vérifié la source à la main."""
     lecteurs = {"kev": kev_comptes, "arch": arch_comptes, "epss": epss_comptes, "cna": cna_comptes}
+    lecteurs.update({i: osv_comptes for i in CANARIS_OSV})
     avant = sorted((d for d in (Path(veille) / "canaris").glob("????-??-??") if d.name < jour), reverse=True)
     sorties = []
     for ident, (comptes, brut, base) in BASES.items():
@@ -487,13 +495,17 @@ GARDE_ARCH = GARDE_KEV | {"illisible", "ignores"}
 GARDE_EPSS = GARDE_KEV | {"illisible", "ecartees", "figee"}
 # La liste des CNA du programme CVE : en plus, la liste illisible et des entrées écartées (dites sous réserve).
 GARDE_CNA = GARDE_KEV | {"illisible", "ecartees"}
+# Les fichiers d'OSV (trois exports et la liste de npm) : en plus, le fichier que la mesure du programme ne lit pas.
+GARDE_OSV = GARDE_KEV | {"illisible"}
+# Les canaris d'OSV (canaris::OSV), chacun avec ses comptes `<id>-comptes.json` écrits par `canaris_osv`.
+CANARIS_OSV = ("osv-crates", "osv-pypi", "osv-vscode", "osv-npm")
 # Les sources que le programme lit (canaris::canaris_telecharger) : une absente de la liste n'est jamais verte.
 # Tenue égale à la table du programme par l'essai `canaris::canaris_attendus_du_rapport`.
 CANARIS_ATTENDUS = ("mozilla", "chrome-win-stable", "chrome-win-extended", "chrome-win64-stable",
                     "chrome-win64-extended", "chrome-win_arm64-stable", "chrome-win_arm64-extended", "edge", "office",
                     "adobe-reader", "adobe-acrobat", "brave-windows-x64", "brave-windows-arm64", "eol", "mfsa",
                     "slack-windows", "formules", "kev", "echap", "loldrivers", "feodo", "epss", "cna", "arch",
-                    "abuse-ch")
+                    "osv-crates", "osv-pypi", "osv-vscode", "osv-npm", "abuse-ch")
 
 
 def arch_comptes(k):
@@ -545,6 +557,23 @@ def cna_comptes(k):
         "adresses_refusees": nombre(k.get("adresses_refusees")),
         "premiere": k.get("premiere") is True,
         "garde": garde if isinstance(garde, str) and garde in GARDE_CNA else None,
+    }
+
+
+def osv_comptes(k):
+    """Les comptes d'un fichier d'OSV écrits par `canaris_osv`, chaque champ à sa forme, sinon absent."""
+    if not isinstance(k, dict):
+        return None
+    def nombre(v):
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+    date = k.get("date")
+    forme = r"(?a)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00"
+    garde = k.get("garde")
+    return {
+        "entrees": nombre(k.get("entrees")),
+        "premiere": k.get("premiere") is True,
+        "date": date if isinstance(date, str) and re.fullmatch(forme, date) else None,
+        "garde": garde if isinstance(garde, str) and garde in GARDE_OSV else None,
     }
 
 
@@ -1248,6 +1277,14 @@ def markdown(chemin_json, kev_humain=None):
             elif n.get("garde") != "acceptee":
                 md.append("- Liste des CNA refusée par la garde du programme : "
                           + (n.get("garde") or "verdict illisible"))
+        for ident, o in (c.get("osv_comptes") or {}).items():
+            if not o:
+                continue
+            md.append(f"- OSV ({ident}) : {o.get('entrees')} entrées"
+                      + (" (première copie : point de départ)" if o.get("premiere") else "")
+                      + (f", la plus récente du {o['date'][:10]}" if o.get("date") else ""))
+            if o.get("garde") != "acceptee":
+                md.append(f"- OSV ({ident}) refusé par la garde du programme : {o.get('garde') or 'verdict illisible'}")
         for x in c.get("sorties") or []:
             md.append(f"- Base {x['id']} refusée « {x['garde']} » {x['nuits']} nuits de suite : la base n'avance que sur "
                       "une copie acceptée. Si la source a vraiment changé (vérifié à la main sur sa page), geste de "

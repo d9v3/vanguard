@@ -161,7 +161,8 @@ Citer une technique ne veut pas dire tout en voir : une règle peut ne voir qu'u
 | | *6 sous-techniques, aucune citée* | |
 | T1176 | Software Extensions | — |
 | ↳ T1176.001 | Browser Extensions | `COM-NAV-001` |
-| | *1 sur 2 sous-techniques citées* | |
+| ↳ T1176.002 | IDE Extensions | `COM-CHN-003` |
+| | *2 sur 2 sous-techniques citées* | |
 | T1197 | BITS Jobs | `EVT-BIT-001` |
 | T1205 | Traffic Signaling | — |
 | | *2 sous-techniques, aucune citée* | |
@@ -615,9 +616,9 @@ Les mesures d'ATT&CK que les règles de durcissement appliquent ou vérifient.
 
 ## Règles sans identifiant ATT&CK
 
-41 règles sur 180 ne citent encore ni technique ni mesure (ce n'est pas une obligation : une vérification de l'état de l'ordinateur n'a pas toujours sa technique). Les règles par famille :
+42 règles sur 182 ne citent encore ni technique ni mesure (ce n'est pas une obligation : une vérification de l'état de l'ordinateur n'a pas toujours sa technique). Les règles par famille :
 
-- **communes et audit du réseau** (31) : COM-APP-003, COM-APP-005, COM-ARP-003, COM-CLE-001, COM-CLE-003, COM-DNS-001, COM-DNS-002, COM-DNS-003, COM-DNS-005, COM-ESP-001, COM-ETA-001, COM-EXP-002, COM-HEU-001, COM-HIS-001, COM-LOG-001, COM-MAT-001, COM-NAV-003, COM-NAV-004, COM-PQC-001, COM-PQC-002, COM-PQC-003, COM-PQC-004, COM-PUB-001, COM-SUR-001, COM-SUR-002, COM-SUR-003, COM-TLS-002, COM-TLS-004, COM-TLS-005, COM-WIF-001, COM-WIF-005
+- **communes et audit du réseau** (32) : COM-APP-003, COM-APP-005, COM-ARP-003, COM-CHN-002, COM-CLE-001, COM-CLE-003, COM-DNS-001, COM-DNS-002, COM-DNS-003, COM-DNS-005, COM-ESP-001, COM-ETA-001, COM-EXP-002, COM-HEU-001, COM-HIS-001, COM-LOG-001, COM-MAT-001, COM-NAV-003, COM-NAV-004, COM-PQC-001, COM-PQC-002, COM-PQC-003, COM-PQC-004, COM-PUB-001, COM-SUR-001, COM-SUR-002, COM-SUR-003, COM-TLS-002, COM-TLS-004, COM-TLS-005, COM-WIF-001, COM-WIF-005
 - **Linux** (7) : LNX-MAJ-006, LNX-MAT-001, LNX-SES-001, LNX-SES-002, LNX-SRV-001, LNX-SUR-001, LNX-WIF-001
 - **Windows** (3) : WIN-SES-001, WIN-SES-002, WIN-WIF-001
 

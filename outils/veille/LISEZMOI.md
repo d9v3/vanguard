@@ -52,7 +52,10 @@ manquée (ordinateur éteint) n'est pas rattrapée en journée (`Persistent=fals
    par **son lecteur** ; une réponse 200 refusée = format changé (redemandée 10 min plus tard avant d'alerter). Puis
    les essais existants plus exigeants (`VANGUARD_ESSAI_PERIMES`, `VANGUARD_ESSAI_ECHAP`) sur ces copies. Nouvelles
    failles exploitées (KEV) avec le logiciel suivi qui les couvre, ou rien (écart de couverture). abuse.ch est
-   sauté : la clé de l'auteur ne passe jamais par la veille.
+   sauté : la clé de l'auteur ne passe jamais par la veille. OSV : les exports de crates.io, PyPI et VS Code et la
+   liste des fiches de npm (`osv-crates`, `osv-pypi`, `osv-vscode`, `osv-npm`), chacun jugé par la garde du
+   programme face à la copie acceptée d'hier (`canaris_osv`, `<id>-comptes.json`) : jamais vert sans
+   « acceptee ».
 7. `outils/liens.py` complet ; un lien mort trois nuits de suite devient une alerte.
    Puis la dernière CI de nuit terminée sur GitHub (`gh run list`, lecture seule) : rouge, l'étape `ci-github` est
    en échec et notifiée, avec son lien ; sans gh, sans Internet ou sans jeton, sautée et dite ; verte mais vieille de

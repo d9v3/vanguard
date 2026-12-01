@@ -1,0 +1,5 @@
+# inventé
+paquet-invente==1.2.3
+Autre_Paquet[extra]==0.4 ; python_version > "3"
+libre>=1.0
+-r autre.txt

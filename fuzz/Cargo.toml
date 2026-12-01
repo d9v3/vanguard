@@ -31,6 +31,8 @@ serde_json = { version = "=1.0.154", features = ["raw_value"] }
 # La catégorie Unicode, pour l'oracle de fenetre_donnees (jugé sans les listes de fenetre/src/nettoyage.rs) : la même
 # version que fenetre/Cargo.lock.
 unicode-general-category = "=1.1.0"
+# L'oracle de osv_semver : la même version que la dépendance d'essai de Vanguard (../Cargo.toml).
+semver = "=1.0.28"
 
 # `fuzzing` : posé par cargo-fuzz ; src/sqlite.rs s'en sert pour ouvrir sa lecture des colonnes ici. `kani` : les
 # preuves de outils/preuves/, déclarées dans des modules inclus ici aussi.
@@ -400,6 +402,48 @@ bench = false
 [[bin]]
 name = "cna_contact"
 path = "fuzz_targets/cna_contact.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "osv_fiche"
+path = "fuzz_targets/osv_fiche.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "osv_cargo_lock"
+path = "fuzz_targets/osv_cargo_lock.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "osv_package_lock"
+path = "fuzz_targets/osv_package_lock.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "osv_requirements"
+path = "fuzz_targets/osv_requirements.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "osv_manifeste"
+path = "fuzz_targets/osv_manifeste.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "osv_semver"
+path = "fuzz_targets/osv_semver.rs"
 test = false
 doc = false
 bench = false

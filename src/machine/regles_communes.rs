@@ -386,3 +386,21 @@ regle!(
     ],
     super::chaine_dev::failles_des_bibliotheques
 );
+
+regle!(
+    "COM-CHN-003",
+    Os::Tous,
+    752,
+    (
+        "extensions malveillantes connues des éditeurs de code (VS Code, VSCodium, Cursor)",
+        "known malicious code editor extensions (VS Code, VSCodium, Cursor)"
+    ),
+    &[
+        "CIS Controls v8 2.5",
+        "CIS Controls v8 16.4",
+        "OpenSSF Malicious Packages",
+        "OSV",
+        "MITRE ATT&CK T1176.002"
+    ],
+    super::chaine_dev::extensions_des_editeurs
+);

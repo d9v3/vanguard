@@ -239,9 +239,11 @@ fn rafraichi_puis_garde() {
     let h = move |heures: i64| maintenant - heures * 3_600;
     let panne = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let retrecir = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gonfler = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let fichiers = {
         let crates = export_invente("crates.io", 3_300, h(30), 0);
         let crates_retreci = export_invente("crates.io", 2_620, h(1), 0);
+        let crates_gonfle = export_invente("crates.io", 4_200, h(1), 0);
         let pypi = export_invente("PyPI", 8_100, h(20), 0);
         let vscode = export_invente("VSCode", 21, h(25), 0);
         let liste = liste_inventee(
@@ -256,10 +258,17 @@ fn rafraichi_puis_garde() {
                 (h(40 * 24), "MAL-2026-100"),
             ],
         );
-        let (panne, retrecir) = (std::sync::Arc::clone(&panne), std::sync::Arc::clone(&retrecir));
+        let (panne, retrecir, gonfler) = (
+            std::sync::Arc::clone(&panne),
+            std::sync::Arc::clone(&retrecir),
+            std::sync::Arc::clone(&gonfler),
+        );
         move |chemin: &str| -> (u16, Vec<u8>) {
             let fiche = |id: &str, date| (200, fiche_inventee(id, "npm", "paquet-invente", date).into_bytes());
             match chemin.strip_prefix("/osv-vulnerabilities/").unwrap_or_default() {
+                "crates.io/all.zip" if gonfler.load(std::sync::atomic::Ordering::SeqCst) => {
+                    (200, crates_gonfle.clone())
+                }
                 "crates.io/all.zip" if retrecir.load(std::sync::atomic::Ordering::SeqCst) => {
                     (200, crates_retreci.clone())
                 }
@@ -336,6 +345,21 @@ fn rafraichi_puis_garde() {
         r.exports,
         [Some(Echec::Invraisemblable(Invraisemblance::Retrecie)), None, None]
     );
+    assert_eq!(*chemins.lock().unwrap(), ["/osv-vulnerabilities/crates.io/all.zip"]);
+    let (copie, _) = crate::socle::cache::gardee(exports[0], crate::socle::cache::LISTE_MAX)
+        .unwrap()
+        .unwrap();
+    assert_eq!(mesurer_export(&copie).map(|m| m.entrees), Some(3_300));
+    // Le bilan d'après, aussitôt : rien ne repart avant le plancher de `socle::cache` (15 minutes), le refus est redit.
+    chemins.lock().unwrap().clear();
+    let r = rafraichir_sous(&base, exports, liste, index);
+    assert_eq!(r.exports[0], Some(Echec::Invraisemblable(Invraisemblance::Retrecie)));
+    assert!(chemins.lock().unwrap().is_empty(), "redemandé avant le plancher");
+    // Le plancher passé, gonflé de plus d'un quart d'un coup : refusé aussi, la copie d'avant sert encore.
+    gonfler.store(true, std::sync::atomic::Ordering::SeqCst);
+    crate::socle::cache::oublier_redemande_pour_essai(exports[0]);
+    let r = rafraichir_sous(&base, exports, liste, index);
+    assert_eq!(r.exports[0], Some(Echec::Invraisemblable(Invraisemblance::Gonflee)));
     assert_eq!(*chemins.lock().unwrap(), ["/osv-vulnerabilities/crates.io/all.zip"]);
     let (copie, _) = crate::socle::cache::gardee(exports[0], crate::socle::cache::LISTE_MAX)
         .unwrap()

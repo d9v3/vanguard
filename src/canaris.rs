@@ -143,6 +143,57 @@ const ARCH: Canari = Canari {
     lecteur: |b| tel_quel(crate::machine::linux::suivi_arch_accepte(b), b),
 };
 
+/// Un fichier d'OSV que le programme télécharge au bilan (`protection::osv`) : les trois exports (crates.io, PyPI,
+/// VS Code) et la liste des fiches de npm. Sa garde est celle du programme ; la copie acceptée est gardée sous
+/// `copie` pour la nuit suivante, qui la redonne par la variable `avant`.
+struct CanariOsv {
+    id: &'static str,
+    adresse: fn() -> String,
+    demande: fn(&str) -> Demande<'_>,
+    garde: &'static crate::socle::cache::Garde,
+    copie: &'static str,
+    avant: &'static str,
+}
+
+/// Les canaris d'OSV, dans l'ordre du rapport.
+const OSV: [CanariOsv; 4] = {
+    use crate::protection::osv;
+    [
+        CanariOsv {
+            id: "osv-crates",
+            adresse: || osv::adresse_vraie_export(&osv::CRATES),
+            demande: osv::demande_export,
+            garde: &osv::CRATES.garde,
+            copie: "osv-crates.zip",
+            avant: "VANGUARD_CANARIS_AVANT_OSV_CRATES",
+        },
+        CanariOsv {
+            id: "osv-pypi",
+            adresse: || osv::adresse_vraie_export(&osv::PYPI),
+            demande: osv::demande_export,
+            garde: &osv::PYPI.garde,
+            copie: "osv-pypi.zip",
+            avant: "VANGUARD_CANARIS_AVANT_OSV_PYPI",
+        },
+        CanariOsv {
+            id: "osv-vscode",
+            adresse: || osv::adresse_vraie_export(&osv::VSCODE),
+            demande: osv::demande_export,
+            garde: &osv::VSCODE.garde,
+            copie: "osv-vscode.zip",
+            avant: "VANGUARD_CANARIS_AVANT_OSV_VSCODE",
+        },
+        CanariOsv {
+            id: "osv-npm",
+            adresse: osv::adresse_vraie_liste_npm,
+            demande: osv::demande_liste_npm,
+            garde: &osv::GARDE_NPM,
+            copie: "osv-npm.csv",
+            avant: "VANGUARD_CANARIS_AVANT_OSV_NPM",
+        },
+    ]
+};
+
 fn sha256(octets: &[u8]) -> String {
     sha2::Sha256::digest(octets)
         .iter()
@@ -266,6 +317,20 @@ fn canaris_telecharger() {
         }
         #[cfg(target_os = "linux")]
         fils.push(portee.spawn(move || juger(ARCH.id, (ARCH.demande)(), &ARCH.lecteur, dossier)));
+        // OSV : la garde du programme, sans copie d'avant (la mesure, dont la lecture du zip, et son plancher) ; le
+        // verdict face à la copie d'hier vient de `canaris_osv`, que le rapport exige « acceptee ».
+        for c in &OSV {
+            fils.push(portee.spawn(move || {
+                let adresse = (c.adresse)();
+                let lecteur = |b: &[u8]| {
+                    tel_quel(
+                        crate::socle::cache::juger(c.garde, None, b, crate::socle::cache::maintenant_signe()).is_ok(),
+                        b,
+                    )
+                };
+                juger(c.id, (c.demande)(&adresse), &lecteur, dossier)
+            }));
+        }
         fils.into_iter().map(|f| f.join().unwrap()).collect()
     });
     lignes.push(serde_json::json!({
@@ -589,6 +654,85 @@ fn canaris_cna() {
     .unwrap();
 }
 
+/// Ce que la garde du programme dit d'un fichier d'OSV du jour, pour `<id>-comptes.json`.
+#[derive(Debug, PartialEq)]
+struct GardeDeLOsv {
+    /// Les fiches lues (export) ou les lignes (liste de npm), comptées par la mesure du programme.
+    entrees: u64,
+    /// La fiche ou la ligne la plus récente.
+    date: Option<String>,
+    /// « acceptee » ; « illisible » (la mesure du programme ne le lit pas : zip refusé, plus d'une entrée sur vingt
+    /// écartée) ; sinon la raison du refus que le programme opposerait, la copie d'hier servant de copie gardée.
+    verdict: &'static str,
+}
+
+/// Un fichier d'OSV jugé par les mêmes fonctions que le programme (la mesure de sa garde, `cache::juger`) : un export
+/// qui changerait de forme, maigrirait, reculerait ou grossirait d'un coup se voit dans le rapport de la nuit avant
+/// chez quiconque. `maintenant` : l'heure du jugement.
+fn garde_de_l_osv(
+    garde: &crate::socle::cache::Garde,
+    brut: &[u8],
+    hier: Option<&[u8]>,
+    maintenant: i64,
+) -> GardeDeLOsv {
+    let Some(mesure) = (garde.mesurer)(brut) else {
+        return GardeDeLOsv {
+            entrees: 0,
+            date: None,
+            verdict: "illisible",
+        };
+    };
+    let verdict = match crate::socle::cache::juger(garde, hier.and_then(garde.mesurer), brut, maintenant) {
+        Ok(_) => "acceptee",
+        Err(i) => i.code(),
+    };
+    GardeDeLOsv {
+        entrees: mesure.entrees,
+        date: chrono::DateTime::from_timestamp(mesure.date, 0).map(|d| d.to_rfc3339()),
+        verdict,
+    }
+}
+
+/// Chaque fichier d'OSV du jour (`brut/<id>`) face au dernier accepté d'une nuit d'avant (sa variable
+/// `VANGUARD_CANARIS_AVANT_OSV_…`) : `<id>-comptes.json`, que le rapport relit comme `cna-comptes.json` (un verdict
+/// absent ou autre qu'« acceptee » n'est jamais vert). Un fichier non reçu n'a pas de comptes : son canari n'est déjà
+/// pas « ok ».
+#[test]
+#[ignore = "copies réelles : seulement par la veille de nuit (VANGUARD_CANARIS)"]
+fn canaris_osv() {
+    let Some(dossier) = dossier() else {
+        return crate::essais::saute("VANGUARD_CANARIS non donné");
+    };
+    let mut lus = 0usize;
+    for c in &OSV {
+        let Ok(brut) = std::fs::read(dossier.join("brut").join(c.id)) else {
+            continue;
+        };
+        lus += 1;
+        let hier = Avant::de(c.avant, &|o| (c.garde.mesurer)(o).is_some());
+        let mut g = garde_de_l_osv(c.garde, &brut, hier.octets(), crate::socle::cache::maintenant_signe());
+        g.verdict = hier.verdict(g.verdict);
+        // Acceptée, la copie devient celle face à laquelle la nuit suivante juge la sienne (comme CNAsList.json).
+        if g.verdict == "acceptee" {
+            std::fs::write(dossier.join(c.copie), &brut).unwrap();
+        }
+        std::fs::write(
+            dossier.join(format!("{}-comptes.json", c.id)),
+            serde_json::json!({
+                "entrees": g.entrees,
+                "premiere": hier.premiere(),
+                "date": g.date,
+                "garde": g.verdict,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    if lus == 0 {
+        crate::essais::saute("aucun brut/osv-… dans VANGUARD_CANARIS");
+    }
+}
+
 /// Les failles ajoutées au catalogue depuis la copie d'hier (`VANGUARD_CANARIS_AVANT`) : `kev-nouvelles.json` ne
 /// porte que des champs sûrs (identifiant, logiciel suivi, rançongiciel), le seul fichier qui peut aller à l'IA ;
 /// le texte de la CISA (éditeur, produit, nom) ne va que dans `kev-nouvelles-humain.tsv`, pour le rapport de l'auteur.
@@ -685,7 +829,8 @@ fn canaris_attendus_du_rapport() {
     let mut ici: std::collections::BTreeSet<&str> = SOURCES.iter().map(|s| s.id).collect();
     ici.extend(AUTRES.iter().map(|c| c.id));
     ici.extend(["arch", "abuse-ch"]);
-    assert!(ici.contains("epss") && ici.contains("cna"));
+    ici.extend(OSV.iter().map(|c| c.id));
+    assert!(ici.contains("epss") && ici.contains("cna") && ici.contains("osv-npm"));
     #[cfg(target_os = "linux")]
     assert_eq!(ARCH.id, "arch");
     assert_eq!(attendus, ici);
@@ -833,6 +978,61 @@ fn garde_du_cna_dans_les_comptes() {
     assert!((cna.lecteur)(&liste_inventee(500, &fautes)).is_none());
     let g = garde_du_cna(b"<html>portail</html>", None, HORLOGE);
     assert_eq!((g.entrees, g.verdict), (0, "illisible"));
+}
+
+/// La garde des exports d'OSV vue par la veille (exports inventés, rien ne part) : le verdict que le programme
+/// rendrait face à la copie d'hier, par sa mesure (la lecture du zip) ; le canari refuse ce que le programme refuserait.
+#[test]
+fn garde_de_l_osv_dans_les_comptes() {
+    use crate::protection::osv::tests::export_invente;
+    // Le 1er avril 2026 : après les dates des exports inventés.
+    const HORLOGE: i64 = 1_775_001_600;
+    const DATE: i64 = 1_774_000_000;
+    let vscode = OSV.iter().find(|c| c.id == "osv-vscode").unwrap();
+    assert_eq!(vscode.garde.plancher, crate::protection::osv::VSCODE.garde.plancher);
+    let bon = export_invente("VSCode", 20, DATE, 0);
+    let g = garde_de_l_osv(vscode.garde, &bon, None, HORLOGE);
+    assert_eq!((g.entrees, g.verdict), (20, "acceptee"));
+    assert_eq!(g.date.as_deref(), Some("2026-03-20T09:46:40+00:00"));
+    assert_eq!(
+        garde_de_l_osv(vscode.garde, &bon, Some(&bon), HORLOGE).verdict,
+        "acceptee"
+    );
+    // Maigri d'un coup face à hier, ou sous le plancher : refusé, comme chez tout le monde.
+    let gros = export_invente("VSCode", 40, DATE, 0);
+    assert_eq!(
+        garde_de_l_osv(vscode.garde, &bon, Some(&gros), HORLOGE).verdict,
+        "retrecie"
+    );
+    let maigre = export_invente("VSCode", 10, DATE, 0);
+    assert_eq!(
+        garde_de_l_osv(vscode.garde, &maigre, None, HORLOGE).verdict,
+        "sous-plancher"
+    );
+    // Plus d'une entrée sur vingt écartée, une page de portail : la mesure du programme ne le lit pas.
+    let g = garde_de_l_osv(vscode.garde, &export_invente("VSCode", 20, DATE, 5), None, HORLOGE);
+    assert_eq!((g.entrees, g.date, g.verdict), (0, None, "illisible"));
+    let g = garde_de_l_osv(vscode.garde, b"<html>portail</html>", None, HORLOGE);
+    assert_eq!((g.entrees, g.verdict), (0, "illisible"));
+    // La liste de npm : sa garde à elle (plancher de 186 000 lignes).
+    let npm = OSV.iter().find(|c| c.id == "osv-npm").unwrap();
+    assert_eq!(npm.garde.plancher, crate::protection::osv::GARDE_NPM.plancher);
+    let ligne = "2026-03-20T09:46:40Z,MAL-2026-1\n";
+    assert_eq!(
+        garde_de_l_osv(npm.garde, ligne.as_bytes(), None, HORLOGE).verdict,
+        "sous-plancher"
+    );
+    // Les adresses demandées sont celles du programme, sous le seau d'OSV.
+    let adresses: Vec<String> = OSV.iter().map(|c| (c.adresse)()).collect();
+    assert_eq!(
+        adresses,
+        [
+            "https://storage.googleapis.com/osv-vulnerabilities/crates.io/all.zip",
+            "https://storage.googleapis.com/osv-vulnerabilities/PyPI/all.zip",
+            "https://storage.googleapis.com/osv-vulnerabilities/VSCode/all.zip",
+            "https://storage.googleapis.com/osv-vulnerabilities/npm/modified_id.csv",
+        ]
+    );
 }
 
 /// Relecture de FM-3 : une copie d'une nuit d'avant donnée mais illisible (effacée, abîmée, sans mesure) ne fait

@@ -215,6 +215,29 @@ fn demande(adresse: &str, taille_max: u64) -> crate::http::Demande<'_> {
     }
 }
 
+/// La taille permise d'un export : PyPI, le plus gros, fait 38 Mo le 1er déc. 2026.
+pub(crate) const EXPORT_MAX: u64 = 128 << 20;
+
+/// Les demandes du programme, à leur vraie adresse, pour les canaris de la veille de nuit (`canaris.rs`) : la même
+/// taille et le même délai que le bilan.
+#[cfg(test)]
+pub(crate) fn adresse_vraie_export(e: &Export) -> String {
+    adresse_export(BASE, e)
+}
+
+#[cfg(test)]
+pub(crate) fn adresse_vraie_liste_npm() -> String {
+    adresse_liste_npm(BASE)
+}
+
+pub(crate) fn demande_export(adresse: &str) -> crate::http::Demande<'_> {
+    demande(adresse, EXPORT_MAX)
+}
+
+pub(crate) fn demande_liste_npm(adresse: &str) -> crate::http::Demande<'_> {
+    demande(adresse, u64::try_from(npm::CSV_MAX).unwrap_or(u64::MAX))
+}
+
 fn adresse_export(base: &str, e: &Export) -> String {
     format!("{base}/{}/all.zip", e.ecosysteme)
 }
@@ -485,20 +508,14 @@ fn rafraichir_sous(base: &str, lieux: [(&str, &str); 3], liste_npm: (&str, &str)
             .map(|(e, lieu)| {
                 crate::socle::fil::dans_ou_ici(portee, "osv", move || {
                     let adresse = adresse_export(base, e);
-                    crate::socle::cache::liste_gardee(
-                        demande(&adresse, 128 << 20),
-                        lieu,
-                        FRAICHE,
-                        export_lisible,
-                        &e.garde,
-                    )
-                    .manque
+                    crate::socle::cache::liste_gardee(demande_export(&adresse), lieu, FRAICHE, export_lisible, &e.garde)
+                        .manque
                 })
             })
             .collect();
         let adresse = adresse_liste_npm(base);
         let l = crate::socle::cache::liste_gardee(
-            demande(&adresse, u64::try_from(npm::CSV_MAX).unwrap_or(u64::MAX)),
+            demande_liste_npm(&adresse),
             liste_npm,
             FRAICHE,
             liste_npm_lisible,
@@ -608,10 +625,11 @@ fn source_sous(
     index: (&str, &str),
     npm: Option<EtatNpm>,
 ) -> Source {
-    let [crates, pypi, _] = exports;
+    let [crates, pypi, vscode] = exports;
     match eco {
         Ecosysteme::Crates => source_export(crates, eco),
         Ecosysteme::PyPI => source_export(pypi, eco),
+        Ecosysteme::VSCode => source_export(vscode, eco),
         Ecosysteme::Npm => source_npm(liste, index, npm),
     }
 }
@@ -684,7 +702,7 @@ fn source_npm(liste: (&str, &str), index: (&str, &str), etat: Option<EtatNpm>) -
 pub(crate) enum Verdict {
     /// Sa version est touchée (ou toutes le sont).
     Touche,
-    /// Sa version est hors de toutes les plages de la fiche, chacune lue en entier (SemVer, crates.io et npm).
+    /// Sa version est hors de toutes les plages de la fiche, chacune lue en entier (SemVer : crates.io, npm, VSCode).
     Epargne,
     /// Le nom est celui d'un paquet touché, mais la version n'a pas pu être comparée (non fixée, ou plage que
     /// Vanguard ne sait pas comparer) : à vérifier, jamais sain.
@@ -710,9 +728,13 @@ pub(crate) fn verdict(paquet: &Paquet, t: &fiche::Touche) -> Verdict {
     if t.versions.iter().any(|v| v == version) {
         return Verdict::Touche;
     }
-    // Les plages : comparées en SemVer pour crates.io et npm seulement (PyPI suit PEP 440, que Vanguard ne compare
-    // pas) ; une plage Git ne se compare pas à une version. Épargné seulement si chaque plage a été lue en entier.
-    if !matches!(paquet.ecosysteme, Ecosysteme::Crates | Ecosysteme::Npm) {
+    // Les plages : comparées en SemVer seulement pour crates.io, npm et VS Code (dont la place de marché exige une
+    // version SemVer) ; PyPI suit PEP 440, que Vanguard ne compare pas ; une plage Git ne se compare pas à une
+    // version. Épargné seulement si chaque plage a été lue en entier.
+    if !matches!(
+        paquet.ecosysteme,
+        Ecosysteme::Crates | Ecosysteme::Npm | Ecosysteme::VSCode
+    ) {
         return Verdict::AVerifier;
     }
     let (mut lues, mut illisibles) = (0usize, 0usize);
@@ -746,4 +768,4 @@ pub(crate) fn verdict(paquet: &Paquet, t: &fiche::Touche) -> Verdict {
     reason = "essais : y déborder fait échouer l'essai"
 )]
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

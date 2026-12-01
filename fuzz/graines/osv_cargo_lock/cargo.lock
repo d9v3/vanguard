@@ -1,0 +1,11 @@
+version = 4
+
+[[package]]
+name = "paquet-invente"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "depuis-git"
+version = "0.2.0"
+source = "git+https://example.invalid/x#abc"

@@ -550,3 +550,144 @@ fn alertes_failles_bornees() {
     assert!(c[ALERTES_MAX].message.contains("Et 4 autres bibliothèques Rust"));
     assert_eq!(c[ALERTES_MAX].probleme, Some(Niveau::Moyen));
 }
+
+fn messages(c: &[Constat]) -> Vec<&str> {
+    c.iter().map(|c| c.message.as_str()).collect()
+}
+
+/// Une recherche d'extensions qui a lu `extensions` (identifiant, version), chacune dans son manifeste.
+fn extensions(liste: &[(&str, &str)]) -> Recherche {
+    Recherche {
+        dossiers: vec![PathBuf::from("/maison/inventee/.vscode/extensions")],
+        fichiers: liste
+            .iter()
+            .map(|(id, v)| {
+                (
+                    PathBuf::from(format!("/maison/inventee/.vscode/extensions/{id}-{v}/package.json")),
+                    Lu {
+                        paquets: vec![paquet(Ecosysteme::VSCode, id, Some(v))],
+                        ecartes: 0,
+                    },
+                )
+            })
+            .collect(),
+        ..Recherche::default()
+    }
+}
+
+/// Une extension malveillante connue (MAL- de VS Code, casse ignorée) : critique, nommée avec son dossier, en
+/// français et en anglais ; une version hors de la plage (SemVer) épargnée ; une forme non comparable à vérifier.
+#[test]
+fn extension_malveillante_critique_nommee() {
+    let r = extensions(&[("Editeur-Invente.Piege", "1.0.0"), ("editeur-invente.saine", "2.0.0")]);
+    let mut demandes = Vec::new();
+    let c = juger_selon(&r, Sujet::Editeurs, &mut |eco| {
+        demandes.push(eco);
+        Source::Lue(base_mal(eco, "MAL-2026-3", "editeur-invente.piege", &[]))
+    });
+    assert_eq!(demandes, vec![Ecosysteme::VSCode]);
+    assert_eq!((c.len(), critiques(&c)), (1, 1), "{:?}", messages(&c));
+    for attendu in [
+        "Extension malveillante connue",
+        "Editeur-Invente.Piege",
+        "1.0.0",
+        "MAL-2026-3",
+        "/.vscode/extensions/Editeur-Invente.Piege-1.0.0/package.json",
+        "Désinstallez-la",
+    ] {
+        assert!(c[0].message.contains(attendu), "{attendu} : {}", c[0].message);
+    }
+    let c = crate::langue::en_anglais(|| {
+        juger_selon(&r, Sujet::Editeurs, &mut |eco| {
+            Source::Lue(base_mal(eco, "MAL-2026-3", "editeur-invente.piege", &[]))
+        })
+    });
+    assert!(
+        c[0].message.starts_with("Known malicious extension"),
+        "{}",
+        c[0].message
+    );
+    // Plage SemVer : 1.0.0 touchée jusqu'à 1.0.1 (exclue) ; 1.2.0 épargnée ; une version non SemVer à vérifier.
+    let plage = |eco| {
+        let mut b = base_mal(eco, "MAL-2026-4", "e.x", &[]);
+        for a in b.mal.values_mut().flatten() {
+            a.touche.plages[0].evenements.push(Evenement::Corrigee("1.0.1".into()));
+        }
+        Source::Lue(b)
+    };
+    let c = juger_selon(&extensions(&[("e.x", "1.2.0")]), Sujet::Editeurs, &mut { plage });
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].probleme, None, "{}", c[0].message);
+    assert!(
+        c[0].message.starts_with("Aucune extension malveillante connue parmi 1"),
+        "{}",
+        c[0].message
+    );
+    let c = juger_selon(&extensions(&[("e.x", "1.0.0")]), Sujet::Editeurs, &mut { plage });
+    assert_eq!(critiques(&c), 1);
+    let c = juger_selon(&extensions(&[("e.x", "1.0.0-x.@")]), Sujet::Editeurs, &mut { plage });
+    assert_eq!(c[0].probleme, Some(Niveau::Eleve), "{}", c[0].message);
+    assert!(c[0].message.contains("à vérifier avant de rouvrir"), "{}", c[0].message);
+}
+
+/// Copie absente ou refusée, extension liée ou illisible : réserve, jamais « aucune extension malveillante » ; aucun
+/// éditeur : dit, avec la liste des éditeurs cherchés.
+#[test]
+fn extensions_reserve_jamais_sain_nu() {
+    let r = extensions(&[("e.x", "1.0.0")]);
+    for raison in ["pas encore de copie", "copie gardée refusée, rétrécie"] {
+        let c = juger_selon(&r, Sujet::Editeurs, &mut |_| Source::Manque(raison.into()));
+        assert_eq!(c.len(), 1);
+        assert!(!c[0].verifie);
+        assert!(c[0].message.contains("1 extensions non jugées"), "{}", c[0].message);
+        assert!(c[0].message.contains(raison), "{}", c[0].message);
+        assert!(!c[0].message.contains("Aucune extension"), "{}", c[0].message);
+    }
+    let mut r = extensions(&[]);
+    r.non_lus.push((PathBuf::from("/maison/inventee/.cursor"), NonLu::Lien));
+    let c = juger_selon(&r, Sujet::Editeurs, &mut |_| unreachable!("aucune extension lue"));
+    assert!(!c[0].verifie);
+    assert!(
+        c[0].message.contains(".cursor (lien symbolique, non suivi)"),
+        "{}",
+        c[0].message
+    );
+    let c = crate::langue::en_anglais(|| juger_selon(&r, Sujet::Editeurs, &mut |_| unreachable!()));
+    assert!(c[0].message.contains("not checked"), "{}", c[0].message);
+    let c = juger_selon(&Recherche::default(), Sujet::Editeurs, &mut |_| unreachable!());
+    assert!(c[0].verifie);
+    assert!(
+        c[0].message
+            .contains("VS Code, VS Code Insiders, VS Code Server, VSCodium, Cursor"),
+        "{}",
+        c[0].message
+    );
+}
+
+/// De bout en bout dans un dossier personnel jetable : le manifeste lu, l'extension liée vers /etc nommée sans être
+/// suivie, la MAL- critique.
+#[cfg(unix)]
+#[test]
+fn extensions_de_bout_en_bout() {
+    let j = crate::essais::Jetable::nouveau("chaine-dev-extensions");
+    let ext = j.join(".vscode-oss/extensions/editeur-invente.piege-0.0.1");
+    std::fs::create_dir_all(&ext).unwrap();
+    crate::socle::ecrire_atomique(
+        &ext.join("package.json"),
+        r#"{"publisher":"editeur-invente","name":"piege","version":"0.0.1","main":"./x.js"}"#,
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("/etc", j.join(".vscode-oss/extensions/e.etc-1.0.0")).unwrap();
+    let r = projets::extensions_des_editeurs(&j);
+    let c = juger_selon(&r, Sujet::Editeurs, &mut |eco| {
+        Source::Lue(base_mal(eco, "MAL-2026-5", "Editeur-Invente.Piege", &[]))
+    });
+    assert_eq!(critiques(&c), 1, "{:?}", messages(&c));
+    assert!(c[0].message.contains("editeur-invente.piege"), "{}", c[0].message);
+    assert!(
+        c.iter()
+            .any(|c| !c.verifie && c.message.contains("e.etc-1.0.0 (lien symbolique")),
+        "{:?}",
+        messages(&c)
+    );
+}

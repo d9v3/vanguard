@@ -320,6 +320,13 @@ const FILS: &[(&str, &[(&str, &str)])] = &[
             ("machine/chaine_dev.rs", "juger"),
         ],
     ),
+    (
+        "COM-CHN-003",
+        &[
+            ("machine/chaine_dev.rs", "extensions_des_editeurs"),
+            ("machine/chaine_dev.rs", "juger_selon"),
+        ],
+    ),
     // Linux passe par la lecture des fichiers d'ancres (un fichier sans nom y a son constat) ; Windows juge
     // directement ce que son magasin nomme.
     (

@@ -222,6 +222,17 @@ case " $* " in
     printf '{"entrees":570,"ecartees":%s,"adresses_refusees":1,"premiere":false,"garde":"%s"}' \
       "$([[ ${ESSAI_CNA_GARDE:-acceptee} == ecartees ]] && echo 2 || echo 0)" "${ESSAI_CNA_GARDE:-acceptee}" \
       >"$VANGUARD_CANARIS/cna-comptes.json" ;;
+  *" canaris::canaris_osv "*)
+    # Le verdict de la garde de chaque fichier d'OSV, fabriqué (ESSAI_OSV_GARDE, le même pour les quatre) ; la copie
+    # d'avant reçue de l'export de crates.io est notée ; acceptée, chaque copie du jour (son contenu : le jour) est
+    # écrite, comme le canari.
+    echo "${VANGUARD_CANARIS_AVANT_OSV_CRATES:-aucune}" >>"$BANC/osv-avant.log"
+    for osv in crates:zip pypi:zip vscode:zip npm:csv; do
+      [[ ${ESSAI_OSV_GARDE:-acceptee} == acceptee ]] &&
+        echo "${VANGUARD_VEILLE_JOUR:-?}" >"$VANGUARD_CANARIS/osv-${osv%%:*}.${osv#*:}"
+      printf '{"entrees":3248,"premiere":false,"date":"2026-12-01T16:32:19+00:00","garde":"%s"}' \
+        "${ESSAI_OSV_GARDE:-acceptee}" >"$VANGUARD_CANARIS/osv-${osv%%:*}-comptes.json"
+    done ;;
   *" audit "*)
     # Lancé hors de l'arbre (son .cargo/audit.toml tairait des avis) : noté pour l'essai.
     pwd >>"$BANC/audit-cwd.log"
@@ -452,6 +463,8 @@ with tempfile.TemporaryDirectory() as veille:
     (d / "arch-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     (d / "epss-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     (d / "cna-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
+    for nom in rapport.CANARIS_OSV:
+        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     def nuit(k):
         if k is None:
             (d / "kev-comptes.json").unlink(missing_ok=True)
@@ -493,6 +506,8 @@ with tempfile.TemporaryDirectory() as veille:
     (d / "kev-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     (d / "epss-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     (d / "cna-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
+    for nom in rapport.CANARIS_OSV:
+        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     def nuit(k, sans=()):
         (d / "canaris.json").write_text(json.dumps([{"id": i, "etat": "ok", "octets": 5, "sha256": "b" * 64}
                                                     for i in rapport.CANARIS_ATTENDUS if i not in sans]))
@@ -541,6 +556,8 @@ with tempfile.TemporaryDirectory() as veille:
     (d / "kev-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     (d / "arch-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     (d / "cna-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
+    for nom in rapport.CANARIS_OSV:
+        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     (d / "canaris.json").write_text(json.dumps([{"id": i, "etat": "ok", "octets": 5, "sha256": "b" * 64}
                                                 for i in rapport.CANARIS_ATTENDUS]))
     def nuit(k):
@@ -581,7 +598,7 @@ for k in hostiles:
 with tempfile.TemporaryDirectory() as veille:
     d = Path(veille) / "canaris" / "2026-10-20"
     d.mkdir(parents=True)
-    for nom in ("kev", "arch", "epss"):
+    for nom in ("kev", "arch", "epss") + rapport.CANARIS_OSV:
         (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     (d / "canaris.json").write_text(json.dumps([{"id": i, "etat": "ok", "octets": 5, "sha256": "b" * 64}
                                                 for i in rapport.CANARIS_ATTENDUS]))
@@ -603,6 +620,51 @@ with tempfile.TemporaryDirectory() as veille:
     cna, pas_verts, alertes = nuit({"garde": "acceptee"})
     assert cna["etat"] == "ok" and not cna["confirme"] and pas_verts == [] and alertes == [], (cna, pas_verts)
 FIN' "cna-comptes.json hostile, absent, illisible ou entrées écartées : jamais vert, alerte, sans exception"
+
+# FM-4 : les comptes de chaque fichier d'OSV (<id>-comptes.json) sont une donnée, jugée comme celle de la liste
+# des CNA ; absents, illisibles ou refusés par la garde du programme : jamais verts, alerte, chacun nommé.
+attendu 'python3 -I - "$ICI" <<"FIN"
+import json, sys, tempfile
+from pathlib import Path
+ici = Path(sys.argv[1])
+sys.path.insert(0, str(ici))
+sys.dont_write_bytecode = True
+import rapport
+assert set(rapport.CANARIS_OSV) <= set(rapport.CANARIS_ATTENDUS) and set(rapport.CANARIS_OSV) <= set(rapport.BASES)
+hostiles = [{"garde": "<script>", "entrees": -5, "date": "2026-12-01T16:32:19+00:00\n"},
+            {"garde": ["acceptee"]}, {"garde": {"acceptee": 1}}, {"garde": None}, {"garde": "ACCEPTEE"}, {},
+            {"garde": "acceptee "}, "acceptee", ["acceptee"], None]
+for k in hostiles:
+    c = rapport.osv_comptes(k)
+    assert c is None or (c["garde"], c["entrees"], c["date"]) == (None,) * 3, (k, c)
+with tempfile.TemporaryDirectory() as veille:
+    d = Path(veille) / "canaris" / "2026-10-20"
+    d.mkdir(parents=True)
+    for nom in ("kev", "arch", "epss", "cna"):
+        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
+    (d / "canaris.json").write_text(json.dumps([{"id": i, "etat": "ok", "octets": 5, "sha256": "b" * 64}
+                                                for i in rapport.CANARIS_ATTENDUS]))
+    def nuit(ident, k):
+        for nom in rapport.CANARIS_OSV:
+            (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
+        if k is None:
+            (d / f"{ident}-comptes.json").unlink()
+        else:
+            (d / f"{ident}-comptes.json").write_text(json.dumps(k))
+        c = rapport.lire_canaris(veille, "2026-10-20")
+        r = {"tete_prochaine": "0" * 40, "etapes": [], "propositions": [], "canaris": c}
+        x = next(y for y in c["canaris"] if y["id"] == ident)
+        return x, rapport.pas_verts(r)[2], [a["type"] for a in rapport.alertes_de(r)]
+    gardes = ("illisible", "recul", "retrecie", "date-future", "sous-plancher", "mesure-illisible", "gonflee",
+              "base-illisible")
+    for ident in rapport.CANARIS_OSV:
+        for k in hostiles + [{"garde": g} for g in gardes]:
+            x, pas_verts, alertes = nuit(ident, k)
+            assert x["etat"].startswith("garde-") and x["confirme"], (ident, k, x)
+            assert pas_verts == [ident] and alertes == ["canari"], (ident, k, pas_verts, alertes)
+        x, pas_verts, alertes = nuit(ident, {"garde": "acceptee", "entrees": 3248})
+        assert x["etat"] == "ok" and not x["confirme"] and pas_verts == [] and alertes == [], (ident, x, pas_verts)
+FIN' "comptes d'OSV hostiles, absents, illisibles ou refusés : jamais verts, alerte, chaque fichier nommé"
 
 echo "Nuit 3 (nouveau plantage, verifier rouge : une correction proposée)"
 : >"$BANC/notifications.log"
@@ -893,6 +955,14 @@ attendu 'jq -e "[.canaris.canaris[] | select(.id == \"cna\")][0].etat == \"garde
   "cna : garde-ecartees, pas vert, dit « gardée sous réserve » (pas « refusée ») dans le Markdown"
 nettoyer
 : >"$BANC/notifications.log"
+ESSAI_OSV_GARDE=retrecie nuit_sans_ia 2026-11-26
+attendu 'jq -e "[.canaris.canaris[] | select(.id | startswith(\"osv-\")) | .etat] == [\"garde-retrecie\", \"garde-retrecie\", \"garde-retrecie\", \"garde-retrecie\"]" "$R/2026-11-26.json" >/dev/null &&
+  ! grep -q "tout est vert" "$R/dernier.txt" &&
+  grep -q "OSV (osv-vscode) refusé par la garde du programme : retrecie" "$R/2026-11-26.md" &&
+  grep -q "OSV (osv-npm) refusé par la garde du programme : retrecie" "$R/2026-11-26.md" && (($(notifs) == 1))' \
+  "OSV : les quatre fichiers refusés « retrecie », pas vert, nommés dans le Markdown, notifié"
+nettoyer
+: >"$BANC/notifications.log"
 ESSAI_CANARIS=sans-arch nuit_sans_ia 2026-11-21
 attendu 'jq -e "[.canaris.canaris[] | select(.id == \"arch\")][0].etat == \"absent\"" "$R/2026-11-21.json" >/dev/null && ! grep -q "tout est vert" "$R/dernier.txt"' \
   "canari arch absent de la liste : absent, pas vert"
@@ -901,7 +971,7 @@ nettoyer
 echo "Canari EPSS : après plus de 7 nuits refusées, la base acceptée sert encore (jamais jugé comme une première)"
 # Relecture de FM-3 : la purge des 7 jours effaçait la dernière copie acceptée ; la nuit suivante était jugée sans
 # base, comme une première verte. La copie acceptée est retenue hors des dossiers datés.
-rm -rf "$R/canaris" && : >"$BANC/epss-avant.log" && : >"$BANC/cna-avant.log"
+rm -rf "$R/canaris" && : >"$BANC/epss-avant.log" && : >"$BANC/cna-avant.log" && : >"$BANC/osv-avant.log"
 nuit_sans_ia 2026-11-01
 for j in 02 03 04 05 06 07 08 09 10; do ESSAI_EPSS_GARDE=recul nuit_sans_ia "2026-11-$j"; done
 touch -d '10 days ago' "$R"/canaris/2026-11-0[1-9] "$R/canaris/2026-11-10"
@@ -916,6 +986,10 @@ attendu '[[ $(cat "$R/canaris/derniere-CNAsList.json") == 2026-11-12 ]] &&
   [[ $(sed -n 1p "$BANC/cna-avant.log") == aucune ]] &&
   (($(grep -c "^$R/canaris/derniere-CNAsList.json$" "$BANC/cna-avant.log") == 11))' \
   "liste des CNA : la copie acceptée retenue de même, donnée aux nuits suivantes"
+attendu '[[ $(cat "$R/canaris/derniere-osv-crates.zip") == 2026-11-12 && $(cat "$R/canaris/derniere-osv-npm.csv") == 2026-11-12 ]] &&
+  [[ $(sed -n 1p "$BANC/osv-avant.log") == aucune ]] &&
+  (($(grep -c "^$R/canaris/derniere-osv-crates.zip$" "$BANC/osv-avant.log") == 11))' \
+  "OSV : la copie acceptée retenue de même, donnée aux nuits suivantes"
 nettoyer
 
 echo "Canari CNA refusé « retrecie » plusieurs nuits de suite : le rapport dit le geste de sortie"

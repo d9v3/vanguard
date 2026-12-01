@@ -1,8 +1,9 @@
 //! Les paquets d'un projet, lus dans ses fichiers de verrouillage (`Cargo.lock`, `package-lock.json` v1 à v3,
-//! `requirements*.txt`) et dans les noms du registre de Cargo (`~/.cargo/registry`) : écrits par n'importe qui (un
+//! `requirements*.txt`), dans les noms du registre de Cargo (`~/.cargo/registry`) et dans le manifeste
+//! (`package.json`) de chaque extension d'un éditeur de code (VS Code, VSCodium, Cursor) : écrits par n'importe qui (un
 //! dépôt cloné, une archive dépaquetée), donc lus comme hostiles. Rien n'est exécuté, rien n'est résolu : seuls les
 //! noms et les versions écrits sont gardés. Module pur, sans `crate::` (le banc de fuzzing l'inclut tel quel,
-//! fuzz/fuzz_targets/osv_cargo_lock.rs, osv_package_lock.rs, osv_requirements.rs).
+//! fuzz/fuzz_targets/osv_cargo_lock.rs, osv_package_lock.rs, osv_requirements.rs, osv_manifeste.rs).
 //!
 //! Ne sont gardés que les paquets tirés du registre de leur écosystème (crates.io, le registre de npm, PyPI) : un
 //! membre du projet, un chemin local, un dépôt Git ou une adresse ne portent pas le paquet du registre qui aurait le
@@ -28,6 +29,9 @@ pub(crate) enum Ecosysteme {
     Crates,
     Npm,
     PyPI,
+    /// Les extensions de VS Code et de ses dérivés, nommées `éditeur.extension` (celles d'Open VSX comprises :
+    /// OSV range sous ce nom les extensions malveillantes des deux places de marché).
+    VSCode,
 }
 
 impl Ecosysteme {
@@ -37,6 +41,7 @@ impl Ecosysteme {
             Ecosysteme::Crates => "crates.io",
             Ecosysteme::Npm => "npm",
             Ecosysteme::PyPI => "PyPI",
+            Ecosysteme::VSCode => "VSCode",
         }
     }
 }
@@ -80,10 +85,12 @@ impl Lu {
 }
 
 /// Le nom sous lequel OSV et le registre le reconnaissent : PyPI ignore la casse et confond « - », « _ » et « . »
-/// (PEP 503) ; crates.io ignore la casse et confond « - » et « _ » ; npm compare les noms tels quels.
+/// (PEP 503) ; crates.io ignore la casse et confond « - » et « _ » ; npm compare les noms tels quels ; VS Code
+/// ignore la casse des identifiants d'extension.
 pub(crate) fn nom_normalise(eco: Ecosysteme, nom: &str) -> String {
     match eco {
         Ecosysteme::Npm => nom.to_string(),
+        Ecosysteme::VSCode => nom.to_ascii_lowercase(),
         Ecosysteme::Crates => nom.to_ascii_lowercase().replace('_', "-"),
         Ecosysteme::PyPI => {
             let mut s = String::with_capacity(nom.len());
@@ -137,6 +144,19 @@ fn nom_pypi_sur(n: &str) -> bool {
         && b.last().is_some_and(u8::is_ascii_alphanumeric)
 }
 
+/// VS Code : `éditeur.extension`, l'éditeur sans point, chacun commençant par une lettre ou un chiffre ; lettres,
+/// chiffres, « - _ . » seulement.
+fn nom_vscode_sur(n: &str) -> bool {
+    let partie = |s: &str| {
+        s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    n.len() <= NOM_MAX
+        && n.split_once('.')
+            .is_some_and(|(e, x)| !e.contains('.') && partie(e) && partie(x))
+}
+
 /// Une version écrite : imprimable, sans espace, commençant par un chiffre ; jamais une adresse ni un chemin.
 fn version_sure(v: &str) -> bool {
     (1..=VERSION_MAX).contains(&v.len())
@@ -150,6 +170,7 @@ fn paquet(eco: Ecosysteme, nom: &str, version: Option<&str>) -> Option<Paquet> {
         Ecosysteme::Crates => nom_crate_sur(nom),
         Ecosysteme::Npm => nom_npm_sur(nom),
         Ecosysteme::PyPI => nom_pypi_sur(nom),
+        Ecosysteme::VSCode => nom_vscode_sur(nom),
     };
     if !nom_sur || version.is_some_and(|v| !version_sure(v)) {
         return None;
@@ -395,6 +416,29 @@ fn exigence(ligne: &str) -> Option<Option<Paquet>> {
     Some(paquet(Ecosysteme::PyPI, nom, version))
 }
 
+/// L'extension que décrit le manifeste (`package.json`) d'une extension de VS Code : `publisher.name` et `version`.
+/// `None` : ce n'est pas un manifeste (pas un objet JSON) ; un manifeste sans éditeur, sans nom ou à la forme non
+/// permise est compté comme écarté, jamais comme une extension saine. Rien d'autre n'est lu (ni scripts, ni
+/// dépendances : une extension s'installe déjà construite).
+pub(crate) fn manifeste_vscode(octets: &[u8]) -> Option<Lu> {
+    let racine: Value = serde_json::from_slice(texte(octets)?.as_bytes()).ok()?;
+    let m = racine.as_object()?;
+    let champ = |c: &str| m.get(c).and_then(Value::as_str);
+    let mut lu = Lu::default();
+    let p = match (champ("publisher"), champ("name")) {
+        (Some(e), Some(n)) if !e.contains('.') => {
+            let id = format!("{e}.{n}");
+            match m.get("version") {
+                None => paquet(Ecosysteme::VSCode, &id, None),
+                Some(v) => v.as_str().and_then(|v| paquet(Ecosysteme::VSCode, &id, Some(v))),
+            }
+        }
+        _ => None,
+    };
+    lu.poser(p)?;
+    Some(lu.fini())
+}
+
 /// Le paquet d'un nom du registre de Cargo : `nom-1.2.3.crate` (dans `cache/`) ou `nom-1.2.3` (dans `src/`). Le nom
 /// n'a jamais de point, la version commence par `chiffres.` : la coupure est le premier « - » qui les sépare ainsi.
 pub(crate) fn du_registre_cargo(nom_de_fichier: &str) -> Option<Paquet> {
@@ -562,6 +606,44 @@ name = "pas-un-paquet"
         assert_eq!(nom_normalise(Ecosysteme::PyPI, "Paquet__Invente.x"), "paquet-invente-x");
         assert_eq!(nom_normalise(Ecosysteme::Crates, "Nom_Invente"), "nom-invente");
         assert_eq!(nom_normalise(Ecosysteme::Npm, "Nom"), "Nom");
+        assert_eq!(
+            nom_normalise(Ecosysteme::VSCode, "Editeur-Invente.Ext"),
+            "editeur-invente.ext"
+        );
+    }
+
+    #[test]
+    fn manifeste_d_extension() {
+        let ext = |nom: &str, version: Option<&str>| p(Ecosysteme::VSCode, nom, version);
+        let lu = |j: &str| manifeste_vscode(j.as_bytes());
+        let un = |j: &str| lu(j).map(|l| (l.paquets, l.ecartes));
+        assert_eq!(
+            un(r#"{"name":"theme-invente","publisher":"Editeur-Invente","version":"1.2.3","scripts":{"x":"rm"}}"#),
+            Some((vec![ext("Editeur-Invente.theme-invente", Some("1.2.3"))], 0))
+        );
+        assert_eq!(
+            un("\u{feff}{\"name\":\"a.b\",\"publisher\":\"e\"}"),
+            Some((vec![ext("e.a.b", None)], 0))
+        );
+        // Écartés, jamais sains : sans éditeur, éditeur à point, chemin, version adresse ou non-chaîne, nom trop long.
+        for j in [
+            r#"{"name":"x"}"#,
+            r#"{"name":"x","publisher":"a.b","version":"1.0.0"}"#,
+            r#"{"name":"../../etc","publisher":"e","version":"1.0.0"}"#,
+            r#"{"name":"x","publisher":"e","version":"https://example.invalid/1"}"#,
+            r#"{"name":"x","publisher":"e","version":1}"#,
+            r#"{"name":"x","publisher":"","version":"1.0.0"}"#,
+        ] {
+            assert_eq!(un(j), Some((Vec::new(), 1)), "{j}");
+        }
+        let long = format!(r#"{{"name":"{}","publisher":"e"}}"#, "x".repeat(NOM_MAX));
+        assert_eq!(un(&long), Some((Vec::new(), 1)));
+        // Pas un manifeste.
+        assert_eq!(lu("[]"), None);
+        assert_eq!(lu("{"), None);
+        assert_eq!(manifeste_vscode(&[0xff]), None);
+        let profond = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
+        assert_eq!(lu(&profond), None);
     }
 
     #[test]

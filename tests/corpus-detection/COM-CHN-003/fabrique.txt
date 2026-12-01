@@ -1,0 +1,5 @@
+# fiche|écosystème|identifiant|nom (une fiche MAL- inventée, toutes versions ; VS Code ignore la casse)
+fiche|VSCode|MAL-2026-9003|corpus-editeur.extension-piegee
+# paquet|écosystème|nom|version|fichier (le manifeste d'une extension installée)
+paquet|VSCode|Corpus-Editeur.extension-piegee|0.1.0|/corpus/.vscode/extensions/corpus-editeur.extension-piegee-0.1.0/package.json
+paquet|VSCode|corpus-editeur.extension-saine|1.0.0|/corpus/.vscode/extensions/corpus-editeur.extension-saine-1.0.0/package.json

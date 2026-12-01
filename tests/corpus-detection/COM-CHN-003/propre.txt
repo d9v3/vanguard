@@ -1,0 +1,3 @@
+# La même fiche ; aucune extension de ce nom dans les éditeurs.
+fiche|VSCode|MAL-2026-9003|corpus-editeur.extension-piegee
+paquet|VSCode|corpus-editeur.extension-saine|1.0.0|/corpus/.vscode/extensions/corpus-editeur.extension-saine-1.0.0/package.json

@@ -1,0 +1,1 @@
+{"id":"MAL-2026-9001","modified":"2026-11-30T12:00:00Z","summary":"Paquet invente","aliases":["CVE-2026-0001"],"affected":[{"package":{"ecosystem":"crates.io","name":"paquet-invente"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"1.2.3"}]}],"versions":["1.0.0"],"database_specific":{"informational":"unmaintained"}}]}

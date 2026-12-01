@@ -53,6 +53,13 @@ comme = "fenetre/Cargo.lock"
 raison = "oracle de fenetre_donnees, la version de la fenêtre"
 
 [[gardee]]
+manifeste = "fuzz/Cargo.toml"
+nom = "semver"
+version = "1.0.28"
+comme = "Cargo.lock"
+raison = "oracle de osv_semver, la version des essais du programme"
+
+[[gardee]]
 manifeste = "Cargo.toml"
 nom = "ml-kem"
 version = "0.3.4"

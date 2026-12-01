@@ -12,6 +12,7 @@ pub(crate) const CAS: &[(&str, Juge)] = &[
     ("COM-CPT-001", super::administrateurs::corpus),
     ("COM-CPT-003", connexion_forcee),
     ("COM-CHN-001", super::chaine_dev::corpus),
+    ("COM-CHN-003", super::chaine_dev::corpus_editeurs),
     ("COM-CRT-001", super::certificats::corpus),
     #[cfg(unix)]
     ("COM-DIS-001", crate::protection::distance::corpus),

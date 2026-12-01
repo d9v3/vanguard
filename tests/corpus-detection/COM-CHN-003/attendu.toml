@@ -1,0 +1,5 @@
+# COM-CHN-003 : données fabriquées et inoffensives, jugées par la fonction de jugement de la règle (src/modele/corpus.rs).
+gravite = "critique"
+mots = ["Corpus-Editeur.extension-piegee", "MAL-2026-9003", "/corpus/.vscode/extensions/corpus-editeur.extension-piegee-0.1.0/package.json"]
+propre = "aucun"
+systemes = ["linux", "windows"]

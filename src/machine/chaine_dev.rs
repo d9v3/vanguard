@@ -2,8 +2,10 @@
 //! les fiches d'OSV gardées sur cet ordinateur (`protection::osv`). Un paquet malveillant connu (fiche `MAL-`, par
 //! son nom) est critique et nommé avec le fichier qui le tire ; une bibliothèque Rust d'un `Cargo.lock` touchée par
 //! une faille connue (RustSec, GHSA), comparée en SemVer à la plage de la fiche, est au moins moyenne (critique au
-//! catalogue KEV, nommée par l'EPSS). Rien ne part d'ici : les copies ont été rafraîchies au
-//! bilan (`osv::rafraichir`, appelé ici, une fois pour toutes les règles), jamais avec un nom ni une version d'ici.
+//! catalogue KEV, nommée par l'EPSS). Les extensions des éditeurs de code (VS Code, VSCodium, Cursor), lues dans leur
+//! manifeste, sont jugées de même contre les fiches `MAL-` de VS Code. Rien ne part d'ici : les copies ont été
+//! rafraîchies au bilan (`osv::rafraichir`, appelé ici, une fois pour toutes les règles), jamais avec un nom ni une
+//! version d'ici.
 //!
 //! Ce qui n'a pas pu être lu (une copie absente, refusée ou vieille, un fichier illisible, une borne atteinte) est
 //! dit en réserve : jamais « aucun paquet malveillant » sans elle.
@@ -62,6 +64,23 @@ pub(super) fn paquets_malveillants() -> Vec<Constat> {
         return maison_inconnue();
     };
     juger(&r, &mut |eco| osv::source(eco, rafraichi.npm))
+}
+
+/// COM-CHN-003 : les extensions malveillantes connues des éditeurs de code.
+pub(super) fn extensions_des_editeurs() -> Vec<Constat> {
+    let rafraichi = osv::rafraichir();
+    let maison = crate::socle::maison();
+    if crate::socle::maison_inconnue(&maison) {
+        return vec![impossible(
+            CAT,
+            tr!(
+                "dossier personnel inconnu : les extensions des éditeurs de code n'ont pas été cherchées",
+                "home folder unknown: the code editor extensions were not searched"
+            ),
+        )];
+    }
+    let r = projets::extensions_des_editeurs(&maison);
+    juger_selon(&r, Sujet::Editeurs, &mut |eco| osv::source(eco, rafraichi.npm))
 }
 
 /// COM-CHN-002 : les bibliothèques Rust des projets touchées par une faille connue (RustSec, GHSA), jugées par leur
@@ -186,6 +205,18 @@ fn dossiers_lus(r: &Recherche) -> String {
     }
 }
 
+/// Ce qui est jugé : les paquets des projets (COM-CHN-001) ou les extensions des éditeurs de code (COM-CHN-003).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sujet {
+    Projets,
+    Editeurs,
+}
+
+/// Les éditeurs de code cherchés, nommés.
+fn editeurs() -> String {
+    projets::EDITEURS.map(|(nom, _)| nom).join(", ")
+}
+
 /// Un paquet touché, et ce qui le dit.
 struct Touche<'a> {
     paquet: &'a Paquet,
@@ -195,7 +226,7 @@ struct Touche<'a> {
     fichiers: &'a [&'a Path],
 }
 
-fn alerte_de(t: &Touche<'_>) -> Constat {
+fn alerte_de(t: &Touche<'_>, sujet: Sujet) -> Constat {
     let eco = t.paquet.ecosysteme.nom_osv();
     let nom = affichable(&t.paquet.nom);
     let version = version(t.paquet);
@@ -206,6 +237,34 @@ fn alerte_de(t: &Touche<'_>) -> Constat {
         format!("{}{}", tr!(" : ", ": "), couper(&affichable(&t.avis.resume), 160))
     };
     let fichiers = liste(&t.fichiers.iter().map(|f| chemin(f)).collect::<Vec<_>>());
+    if sujet == Sujet::Editeurs {
+        return if t.critique {
+            alerte(
+                CAT,
+                Niveau::Critique,
+                trf!(
+                    "Extension malveillante connue : « {nom} » {version} ({id}{resume}), dans {fichiers}. \
+                     Désinstallez-la de l'éditeur, puis changez les mots de passe et les clés que cet ordinateur a \
+                     pu exposer.",
+                    "Known malicious extension: \"{nom}\" {version} ({id}{resume}), in {fichiers}. Uninstall it from \
+                     the editor, then change the passwords and keys this computer may have exposed."
+                ),
+            )
+        } else {
+            alerte(
+                CAT,
+                Niveau::Eleve,
+                trf!(
+                    "Extension au nom d'une extension malveillante connue : « {nom} » {version} ({id}{resume}), dans \
+                     {fichiers}. Sa version n'a pas pu être comparée à la fiche : à vérifier avant de rouvrir \
+                     l'éditeur.",
+                    "Extension named like a known malicious extension: \"{nom}\" {version} ({id}{resume}), in \
+                     {fichiers}. Its version could not be compared with the record: check it before reopening the \
+                     editor."
+                ),
+            )
+        };
+    }
     if t.critique {
         alerte(
             CAT,
@@ -240,9 +299,14 @@ fn rang(v: Verdict) -> u8 {
     }
 }
 
-/// Le jugement d'une recherche, les fiches de chaque écosystème données par `source` (demandée seulement pour un
-/// écosystème dont un paquet a été trouvé).
+/// Le jugement d'une recherche de projets, les fiches de chaque écosystème données par `source` (demandée seulement
+/// pour un écosystème dont un paquet a été trouvé).
 pub(crate) fn juger(r: &Recherche, source: &mut dyn FnMut(Ecosysteme) -> Source) -> Vec<Constat> {
+    juger_selon(r, Sujet::Projets, source)
+}
+
+/// `juger`, pour les projets ou pour les extensions des éditeurs (`sujet` ne change que les phrases).
+pub(crate) fn juger_selon(r: &Recherche, sujet: Sujet, source: &mut dyn FnMut(Ecosysteme) -> Source) -> Vec<Constat> {
     let mut par_eco: BTreeMap<Ecosysteme, BTreeMap<&Paquet, Vec<&Path>>> = BTreeMap::new();
     for (f, lu) in &r.fichiers {
         for p in &lu.paquets {
@@ -263,11 +327,18 @@ pub(crate) fn juger(r: &Recherche, source: &mut dyn FnMut(Ecosysteme) -> Source)
         let nom_eco = eco.nom_osv();
         let base = match source(*eco) {
             Source::Manque(raison) => {
-                reserves.push(trf!(
-                    "{nom_eco} : {} paquets non jugés ({raison})",
-                    "{nom_eco}: {} packages not judged ({raison})",
-                    paquets.len()
-                ));
+                reserves.push(match sujet {
+                    Sujet::Projets => trf!(
+                        "{nom_eco} : {} paquets non jugés ({raison})",
+                        "{nom_eco}: {} packages not judged ({raison})",
+                        paquets.len()
+                    ),
+                    Sujet::Editeurs => trf!(
+                        "{} extensions non jugées ({raison})",
+                        "{} extensions not judged ({raison})",
+                        paquets.len()
+                    ),
+                });
                 continue;
             }
             Source::Lue(b) => b,
@@ -320,43 +391,82 @@ pub(crate) fn juger(r: &Recherche, source: &mut dyn FnMut(Ecosysteme) -> Source)
                 de_plus = de_plus.saturating_add(1);
                 continue;
             }
-            constats.push(alerte_de(&Touche {
-                paquet,
-                avis,
-                critique,
-                fichiers,
-            }));
+            constats.push(alerte_de(
+                &Touche {
+                    paquet,
+                    avis,
+                    critique,
+                    fichiers,
+                },
+                sujet,
+            ));
         }
     }
     if de_plus > 0 {
         constats.push(alerte(
             CAT,
             Niveau::Critique,
-            trf!(
-                "Et {de_plus} autres paquets au nom d'un paquet malveillant connu.",
-                "And {de_plus} more packages named like a known malicious package."
-            ),
+            match sujet {
+                Sujet::Projets => trf!(
+                    "Et {de_plus} autres paquets au nom d'un paquet malveillant connu.",
+                    "And {de_plus} more packages named like a known malicious package."
+                ),
+                Sujet::Editeurs => trf!(
+                    "Et {de_plus} autres extensions au nom d'une extension malveillante connue.",
+                    "And {de_plus} more extensions named like a known malicious extension."
+                ),
+            },
         ));
     }
     reserves.extend(reserves_de_la_recherche(r, |_| true));
     let fichiers = r.fichiers.len();
-    let dossiers = dossiers_lus(r);
+    let dossiers = match sujet {
+        Sujet::Projets => dossiers_lus(r),
+        Sujet::Editeurs => liste(&r.dossiers.iter().map(|d| chemin(d)).collect::<Vec<_>>()),
+    };
     let notes = if notes.is_empty() {
         String::new()
     } else {
         format!(" ; {}", notes.join(" ; "))
     };
     if !reserves.is_empty() {
+        let reserves = reserves.join(" ; ");
         constats.push(impossible(
             CAT,
             &couper(
-                &trf!(
-                    "{juges} paquets jugés dans {fichiers} fichiers ({dossiers}){notes} ; non vérifié : {}",
-                    "{juges} packages judged in {fichiers} files ({dossiers}){notes}; not checked: {}",
-                    reserves.join(" ; ")
-                ),
+                &match sujet {
+                    Sujet::Projets => trf!(
+                        "{juges} paquets jugés dans {fichiers} fichiers ({dossiers}){notes} ; non vérifié : {reserves}",
+                        "{juges} packages judged in {fichiers} files ({dossiers}){notes}; not checked: {reserves}"
+                    ),
+                    Sujet::Editeurs => trf!(
+                        "{juges} extensions d'éditeurs de code jugées ({}) ; non vérifié : {reserves}",
+                        "{juges} code editor extensions judged ({}); not checked: {reserves}",
+                        if dossiers.is_empty() {
+                            editeurs()
+                        } else {
+                            dossiers.clone()
+                        }
+                    ),
+                },
                 PHRASE_MAX,
             ),
+        ));
+    } else if constats.is_empty() && sujet == Sujet::Editeurs {
+        constats.push(ok(
+            CAT,
+            if r.dossiers.is_empty() {
+                trf!(
+                    "Aucun éditeur de code ({}) n'a de dossier d'extensions pour ce compte.",
+                    "No code editor ({}) has an extensions folder for this account.",
+                    editeurs()
+                )
+            } else {
+                trf!(
+                    "Aucune extension malveillante connue parmi {juges} extensions ({dossiers}).",
+                    "No known malicious extension among {juges} extensions ({dossiers})."
+                )
+            },
         ));
     } else if constats.is_empty() {
         constats.push(ok(
@@ -655,11 +765,24 @@ pub(crate) fn juger_failles(
 /// `paquet|écosystème|nom|version|fichier` (un paquet lu dans un fichier de verrouillage).
 #[cfg(test)]
 pub(super) fn corpus(e: &crate::modele::corpus::Entree) -> Vec<Constat> {
+    corpus_selon(e, Sujet::Projets)
+}
+
+/// COM-CHN-003 au corpus de détection : les mêmes lignes, l'écosystème « VSCode » et le fichier, le manifeste d'une
+/// extension.
+#[cfg(test)]
+pub(super) fn corpus_editeurs(e: &crate::modele::corpus::Entree) -> Vec<Constat> {
+    corpus_selon(e, Sujet::Editeurs)
+}
+
+#[cfg(test)]
+fn corpus_selon(e: &crate::modele::corpus::Entree, sujet: Sujet) -> Vec<Constat> {
     use crate::protection::osv::fiche::{Evenement, Genre, Plage, Touche as ToucheOsv};
     use crate::protection::osv::verrous::Lu;
     let eco = |nom: &str| match nom {
         "crates.io" => Ecosysteme::Crates,
         "npm" => Ecosysteme::Npm,
+        "VSCode" => Ecosysteme::VSCode,
         _ => Ecosysteme::PyPI,
     };
     let mut bases: BTreeMap<Ecosysteme, osv::Base> = BTreeMap::new();
@@ -688,7 +811,10 @@ pub(super) fn corpus(e: &crate::modele::corpus::Entree) -> Vec<Constat> {
             });
     }
     let mut r = Recherche {
-        dossiers: vec!["/corpus/Projects".into()],
+        dossiers: vec![match sujet {
+            Sujet::Projets => "/corpus/Projects".into(),
+            Sujet::Editeurs => "/corpus/.vscode/extensions".into(),
+        }],
         ..Recherche::default()
     };
     for c in e.de("paquet") {
@@ -704,7 +830,9 @@ pub(super) fn corpus(e: &crate::modele::corpus::Entree) -> Vec<Constat> {
             },
         ));
     }
-    juger(&r, &mut |eco| Source::Lue(bases.remove(&eco).unwrap_or_default()))
+    juger_selon(&r, sujet, &mut |eco| {
+        Source::Lue(bases.remove(&eco).unwrap_or_default())
+    })
 }
 
 #[cfg(test)]
