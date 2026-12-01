@@ -558,35 +558,40 @@ fn garde_du_suivi_dans_les_comptes() {
     );
 }
 
-/// Sans Internet demandé (le vrai réglage, `VANGUARD_HORS_LIGNE`), le canari qui télécharge ne part pas, même avec
-/// son dossier : relancé dans un processus à part (la variable ne se pose pas sans risque dans celui-ci), il saute
-/// et n'écrit rien.
-#[test]
-fn canaris_hors_ligne_ne_telechargent_pas() {
-    let dossier = crate::essais::temporaire().join(crate::essais::nom_unique("canaris-hors-ligne"));
-    std::fs::create_dir_all(&dossier).unwrap();
-    let s = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact", "canaris::canaris_telecharger", "--nocapture"])
-        .env("VANGUARD_CANARIS", &dossier)
-        .env("VANGUARD_HORS_LIGNE", "1")
-        // Le saut de l'enfant est voulu : il ne compte pas parmi ceux de la suite.
-        .env_remove("VANGUARD_TESTS_SAUTES")
-        .output()
-        .unwrap();
-    let sortie = format!(
-        "{}{}",
-        String::from_utf8_lossy(&s.stdout),
-        String::from_utf8_lossy(&s.stderr)
-    );
-    assert!(s.status.success() && sortie.contains("1 passed"), "{sortie}");
-    assert!(
-        sortie.contains("hors ligne : les canaris ne téléchargent rien"),
-        "{sortie}"
-    );
-    assert_eq!(
-        std::fs::read_dir(&dossier).unwrap().count(),
-        0,
-        "le canari a écrit hors ligne"
-    );
-    let _ = std::fs::remove_dir_all(&dossier);
+// Dans un module d'essai : la relance du programme (`.output()`) n'est pas un appel du vrai programme
+// (`commande::tests_sh_chaine::appels_directs_suivis`).
+#[cfg(test)]
+mod hors_ligne {
+    /// Sans Internet demandé (le vrai réglage, `VANGUARD_HORS_LIGNE`), le canari qui télécharge ne part pas, même avec
+    /// son dossier : relancé dans un processus à part (la variable ne se pose pas sans risque dans celui-ci), il saute
+    /// et n'écrit rien.
+    #[test]
+    fn canaris_hors_ligne_ne_telechargent_pas() {
+        let dossier = crate::essais::temporaire().join(crate::essais::nom_unique("canaris-hors-ligne"));
+        std::fs::create_dir_all(&dossier).unwrap();
+        let s = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "canaris::canaris_telecharger", "--nocapture"])
+            .env("VANGUARD_CANARIS", &dossier)
+            .env("VANGUARD_HORS_LIGNE", "1")
+            // Le saut de l'enfant est voulu : il ne compte pas parmi ceux de la suite.
+            .env_remove("VANGUARD_TESTS_SAUTES")
+            .output()
+            .unwrap();
+        let sortie = format!(
+            "{}{}",
+            String::from_utf8_lossy(&s.stdout),
+            String::from_utf8_lossy(&s.stderr)
+        );
+        assert!(s.status.success() && sortie.contains("1 passed"), "{sortie}");
+        assert!(
+            sortie.contains("hors ligne : les canaris ne téléchargent rien"),
+            "{sortie}"
+        );
+        assert_eq!(
+            std::fs::read_dir(&dossier).unwrap().count(),
+            0,
+            "le canari a écrit hors ligne"
+        );
+        let _ = std::fs::remove_dir_all(&dossier);
+    }
 }
