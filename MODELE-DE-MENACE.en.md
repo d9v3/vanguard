@@ -264,20 +264,32 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   watch reads the real list under the same guard, against the previous night's copy, and alerts on a refusal, a line set
   aside or frozen scores.
 - **The CVE program's CNA list.** The file cve.org shows (CNAsList.json, on raw.githubusercontent.com: a single path
-  allowed) only serves the draft of "Report a flaw to a vendor", to suggest the vendor's security contact: downloaded at
-  most once a week, on use (never for a JSON draft, nor offline: the kept copy serves then, or the reason it is missing
-  is stated), sending nothing from this computer; nothing is sent to the vendor. Read bounded (4 MiB, 4,000 entries, 64
-  KiB per entry), each name on one line, without control, direction or invisible characters; an email and an https
-  address of strict form (no `javascript:`, `data:`, `http:`, user name or port; a non-ASCII host only in punycode). The
-  vendor is recognized in whole words (closed table of the programs), looked up by whole name, never by substring;
-  several equal entries: all of them up to three, none beyond, never one picked. The guard refuses fewer than 300
-  entries, a list that loses more than a fifth or gains more than a quarter, more than one entry in twenty set aside:
-  the previous copy serves, the refusal is stated; beyond two months, "CNA list not available", with the reason. What it
-  does not stop: a forged list of similar size (only TLS holds it) or an entry changed at cve.org, whose well-formed
-  contact leads to a phisher, who would receive the details of a flaw. Hence "To be checked" in front of each contact,
-  the sentence that says so, and the CCCS always named first as a fallback; neither security.txt nor SECURITY.md is
-  downloaded. The nightly watch reads the real list under the same guard, against the previous night's copy, and alerts
-  on a refusal or an entry set aside.
+  allowed) only serves the draft of "Report a flaw to a vendor", to suggest the vendor's security contact. What leaves,
+  and when: the request for that public file, read whole, nothing from this computer (neither the vendor looked up nor
+  the product), at the check only, with the other lists, when the kept copy is a week old or more; after a failure or a
+  refused list, at a later check; never offline. Never during a report: `signaler` downloads nothing and only reads the
+  kept copy (a test holds this, in the code and for real, against a local proxy that counts connections), so the moment
+  of a request to GitHub does not say a report is being prepared. Without a copy, the draft says so ("not downloaded
+  yet: it will be at the next check"), in its own language. Read bounded (4 MiB, 4,000 entries, 64 KiB per entry); only
+  the name and the short name are shown, on one line, cut short, without control, direction or invisible characters
+  (Hangul filler letters included, the same table as the interface, kept equal by a test); the scope, free text, is
+  never shown; an email and an https address of strict form (no `javascript:`, `data:`, `http:`, user name or port; a
+  non-ASCII host only in punycode). The vendor is assumed from the product named, in whole words (closed table of the
+  programs; a platform name such as Windows or iOS only designates it if the product is that word and numbers only),
+  and the draft says "assumed"; it is looked up by whole name, words of any script, never by substring; several equal
+  entries: all of them up to three, none beyond, never one picked. If a word of the list equals a name of this
+  computer, the privacy check would refuse the whole draft: it is rebuilt once without the list's contact (the CCCS,
+  security.txt and a note remain), only if the contact caused the refusal. The guard refuses fewer than 450 entries
+  (570 on December 1, 2026; 450 is a fifth less, the shrink threshold itself), a list that loses more than a fifth or
+  gains more than a quarter against the previous copy, more than one entry in twenty set aside: the previous copy
+  serves, the refusal is stated. That relative base only holds for two months: beyond two months without a refresh,
+  only the floor and the form judge; a copy older than two months no longer serves ("CNA list not available", with the
+  reason). What it does not stop: a forged list of similar size (only TLS holds it) or an entry changed at cve.org,
+  whose well-formed contact leads to a phisher, who would receive the details of a flaw. Hence "**To be checked**" in
+  front of each contact, the sentence that says so, and the CCCS named as a fallback, if the vendor does not answer or
+  cannot be found; neither security.txt nor SECURITY.md is downloaded. The nightly watch reads the real list under the
+  same guard, against the accepted copy of an earlier night, alerts on a refusal or an entry set aside, and states the
+  way out when the same refusal (shrunk, inflated) lasts three nights.
 - **The account variables that readings keep.** A system tool run to read runs under your account, with an environment
   emptied except for a short list (language, terminal, desktop, HOME, TMPDIR, TZ, the XDG folders, the proxy). What a
   program of your account can still change there: the proxy (http_proxy…) can make a network reading fail or detour
@@ -1366,7 +1378,7 @@ less safe (neither TLS 1.2 nor the classical exchange alone): a middlebox could 
 | `haveibeenpwned.com`, `api.xposedornot.com` | Leaks of an email address, after consent (the first with a key) | The email address; the Have I Been Pwned key |
 | `mb-api.abuse.ch`, `threatfox-api.abuse.ch`, `urlhaus-api.abuse.ch` | MalwareBazaar, ThreatFox and URLhaus lists | The abuse.ch key |
 | `feodotracker.abuse.ch` | Botnet servers | Nothing |
-| `raw.githubusercontent.com` | Stalkerware indicators (Échap); the CVE program's CNA list (a vendor's security contact, for "Report a flaw to a vendor", at most once a week) | Nothing |
+| `raw.githubusercontent.com` | Stalkerware indicators (Échap); the CVE program's CNA list (a vendor's security contact, for "Report a flaw to a vendor", refreshed by the check when the copy is a week old, never during a report) | Nothing |
 | `www.cisa.gov` | Exploited vulnerabilities (KEV) | Nothing |
 | `epss.empiricalsecurity.com` | Exploitation probabilities of vulnerabilities (FIRST's EPSS), whole list, at most once a day | Nothing |
 | `security.archlinux.org` | Arch security tracker (package vulnerabilities), whole list, on Arch only | Nothing |

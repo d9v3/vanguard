@@ -36,12 +36,16 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   morceaux garde sa limite de 30 secondes et un nombre de morceaux borné.
 
 - **Signaler une faille à un éditeur : le contact de sécurité de l'éditeur, toujours « à vérifier ».** Le brouillon
-  gagne une section « Contact du fournisseur » : le CCCS d'abord, comme recours, puis le courriel ou l'adresse de
-  l'éditeur d'après la liste des CNA du programme CVE (celle de cve.org), téléchargée au plus une fois par semaine sous
-  la même garde que les autres listes. L'éditeur est reconnu en mots entiers, jamais par sous-chaîne ; plusieurs
-  entrées : toutes jusqu'à trois, jamais une choisie. Un contact n'est montré que de forme stricte, et la liste absente
-  ou refusée le dit (« liste des CNA non disponible », avec la raison). Rien n'est envoyé. La veille de nuit lit aussi
-  la vraie liste.
+  gagne une section « Contact du fournisseur » : en recours, si l'éditeur ne répond pas ou reste introuvable, le CCCS ;
+  puis le courriel ou l'adresse de l'éditeur supposé d'après le produit nommé, tirés de la liste des CNA du programme
+  CVE (celle de cve.org). Cette liste est rafraîchie par le bilan, avec les autres listes, quand sa copie a une semaine
+  ou plus, sous la même garde (au moins 450 entrées) ; jamais pendant un signalement, qui ne lit que la copie gardée :
+  le moment d'une demande ne trahit pas un rapport en préparation. L'éditeur est reconnu en mots entiers, jamais par
+  sous-chaîne (un nom de plateforme seul, comme Windows, ne suffit pas) ; plusieurs entrées : toutes jusqu'à trois,
+  jamais une choisie. Seuls le nom et le nom court de l'entrée sont montrés, coupés court, sans caractère invisible ;
+  un contact n'est montré que de forme stricte. Une copie absente, vieille ou refusée le dit, dans la langue du
+  brouillon. Si le contact faisait refuser le brouillon par le contrôle de confidentialité, il est refait sans lui.
+  Rien n'est envoyé. La veille de nuit lit aussi la vraie liste, et dit le geste de sortie quand un même refus dure.
 
 - **Listes gardées (catalogue de la CISA, suivi d'Arch, EPSS) : une liste gonflée est refusée, un refus n'est plus
   retéléchargé à chaque appel.** Une réponse qui gagne plus d'un quart d'entrées d'un coup est refusée comme une liste

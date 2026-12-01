@@ -340,10 +340,12 @@ outil ; il reste titré INCOMPLET tant qu'il manque ce que seule la personne sai
 preuve de concept exigée). Ce qui est personnel est retiré en trois couches (rien d'inutile ; chemins, noms et adresses
 masqués ; un contrôle final qui refuse d'écrire si un nom connu survit), et le décompte est montré. Le texte est montré
 en entier, puis écrit après accord dans le dossier de Vanguard de cet ordinateur ; `--effacer` retire les brouillons. Le
-brouillon nomme le contact : le CCCS d'abord, comme recours, puis le contact de sécurité de l'éditeur d'après la liste
-des CNA du programme CVE (celle de cve.org, téléchargée au plus une fois par semaine sous garde), toujours « à
-vérifier » : une adresse de cette liste peut être fausse. Rien n'est jamais envoyé : le module ne contient aucun code
-réseau, ni presse-papier, ni courriel ; la liste lui est remise par le programme.
+brouillon nomme le contact : en recours, si l'éditeur ne répond pas ou reste introuvable, le CCCS ; puis le contact
+de sécurité de l'éditeur supposé d'après la liste des CNA du programme CVE (celle de cve.org), toujours « **à
+vérifier** » : une adresse de cette liste peut être fausse. Cette liste est rafraîchie par le bilan, avec les autres
+listes, quand sa copie a une semaine ou plus ; jamais pendant un signalement, si bien que le moment d'une demande ne
+trahit pas un rapport en préparation. Rien n'est jamais envoyé : le module ne contient aucun code réseau, ni
+presse-papier, ni courriel ; il ne lit que la copie gardée.
 
 **Chasse aux menaces en direct** — une connexion réussie depuis une adresse qui venait de rater au moins dix mots
 de passe (journal de sshd sous Linux, du Bureau à distance sous Windows) : le signe d'un mot de passe deviné. Et les

@@ -323,10 +323,11 @@ the event log or a tool's last examination; it stays titled INCOMPLETE while wha
 steps, what happened, the required proof of concept). What is personal is removed in three layers (nothing useless;
 paths, names and addresses masked; a final check that refuses to write if a known name survives), and the count is
 shown. The text is shown in full, then written after consent in Vanguard's folder on this computer; `--effacer` removes
-the drafts. The draft names the contact: the CCCS first, as a fallback, then the vendor's security contact from the CVE
-program's CNA list (the one cve.org shows, downloaded at most once a week under guard), always "To be checked": an
-address in that list can be false. Nothing is ever sent: the module holds no network code, no clipboard, no email; the
-list is handed to it by the program.
+the drafts. The draft names the contact: as a fallback, if the vendor does not answer or cannot be found, the CCCS;
+then the security contact of the vendor assumed from the CVE program's CNA list (the one cve.org shows), always "**To be
+checked**": an address in that list can be false. That list is refreshed by the check, with the other lists, when its
+copy is a week old or more; never during a report, so the moment of a request does not betray a report being prepared.
+Nothing is ever sent: the module holds no network code, no clipboard, no email; it only reads the kept copy.
 
 **Live threat hunting** — a successful sign-in from an address that had just failed at least ten passwords (sshd's log
 on Linux, Remote Desktop on Windows): the sign of a guessed password. And suspicious running programs: a known

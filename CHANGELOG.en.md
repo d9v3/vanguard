@@ -35,11 +35,16 @@ example, finds it, to rebuild it if needed.
   and a bounded number of members.
 
 - **Report a flaw to a vendor: the vendor's security contact, always "To be checked".** The draft gains a "Vendor
-  contact" section: the CCCS first, as a fallback, then the vendor's email or address from the CVE program's CNA list
-  (the one cve.org shows), downloaded at most once a week under the same guard as the other lists. The vendor is
-  recognized in whole words, never by substring; several entries: all of them up to three, never one picked. A contact
-  is shown only in strict form, and a missing or refused list says so ("CNA list not available", with the reason).
-  Nothing is sent. The nightly watch also reads the real list.
+  contact" section: as a fallback, if the vendor does not answer or cannot be found, the CCCS; then the email or
+  address of the vendor assumed from the product named, taken from the CVE program's CNA list (the one cve.org shows).
+  That list is refreshed by the check, with the other lists, when its copy is a week old or more, under the same guard
+  (at least 450 entries); never during a report, which only reads the kept copy: the moment of a request does not
+  betray a report being prepared. The vendor is recognized in whole words, never by substring (a platform name alone,
+  such as Windows, is not enough); several entries: all of them up to three, never one picked. Only the entry's name
+  and short name are shown, cut short, without invisible characters; a contact is shown only in strict form. A
+  missing, old or refused copy says so, in the draft's language. If the contact made the privacy check refuse the
+  draft, it is rebuilt without it. Nothing is sent. The nightly watch also reads the real list, and states the way out
+  when the same refusal lasts.
 
 - **Guarded lists (CISA catalog, Arch tracker, EPSS): a swollen list is refused, a refusal is no longer downloaded again
   at each call.** A response that gains more than a quarter of its entries at once is refused like a shrinking list:

@@ -86,8 +86,8 @@ LISTES_TELECHARGEES = [
         "Liste des CNA du programme CVE (CNAsList.json : contacts de sécurité des éditeurs ; © The MITRE "
         "Corporation ; CVE® est une marque de MITRE) / CVE Program CNA list (CNAsList.json: vendors' security "
         "contacts; © The MITRE Corporation; CVE® is a trademark of MITRE)",
-        "conditions d'usage du programme CVE : libre, avec la mention de MITRE / CVE Program terms of use: free to "
-        "use, with MITRE's copyright notice",
+        "selon les conditions d'usage du programme CVE (voir l'adresse) / under the CVE Program terms of use (see "
+        "the address)",
         "https://www.cve.org/Legal/TermsOfUse",
     ),
     (

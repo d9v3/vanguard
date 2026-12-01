@@ -275,20 +275,32 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   scores figés.
 - **La liste des CNA du programme CVE.** Le fichier que montre cve.org (CNAsList.json, sur raw.githubusercontent.com :
   un seul chemin permis) ne sert qu'au brouillon de « Signaler une faille à un éditeur », pour proposer le contact de
-  sécurité de l'éditeur : téléchargé au plus une fois par semaine, à l'usage (jamais pour un brouillon en JSON, ni hors
-  ligne : la copie gardée sert alors, ou la raison de son absence est dite), sans rien envoyer de ce poste ; rien n'est
-  envoyé à l'éditeur. Lu borné (4 Mio, 4 000 entrées, 64 Kio par entrée), chaque nom sur une ligne, sans caractère de
-  contrôle, de direction ni invisible ; un courriel et une adresse https de forme stricte (ni `javascript:`, `data:`,
-  `http:`, identifiant ni port ; un hôte non ASCII seulement en punycode). L'éditeur est reconnu en mots entiers (table
-  fermée des programmes), cherché par nom entier, jamais par sous-chaîne ; plusieurs entrées égales : toutes jusqu'à
-  trois, aucune au-delà, jamais une choisie. La garde refuse moins de 300 entrées, une liste qui perd plus d'un
-  cinquième ou gagne plus d'un quart, plus d'une entrée sur vingt écartée : la copie d'avant sert, le refus est dit ;
-  au-delà de deux mois, « liste des CNA non disponible », avec la raison. Ce qu'elle n'arrête pas : une liste forgée de
-  taille voisine (seul TLS la tient) ou une entrée changée chez cve.org, dont le contact bien formé mène chez un
-  hameçonneur, qui recevrait le détail d'une faille. D'où « à vérifier » devant chaque contact, la phrase qui le dit, et
-  le CCCS toujours nommé en premier comme recours ; ni security.txt ni SECURITY.md ne sont téléchargés. La veille de
-  nuit lit la vraie liste sous la même garde, face à la copie de la nuit d'avant, et alerte sur un refus ou une entrée
-  écartée.
+  sécurité de l'éditeur. Ce qui part, et quand : la demande de ce fichier public, lu entier, rien de ce poste (ni
+  l'éditeur cherché, ni le produit), au bilan seulement, avec les autres listes, quand la copie gardée a une semaine ou
+  plus ; après un échec ou une liste refusée, à un bilan suivant ; jamais hors ligne. Jamais pendant un signalement :
+  `signaler` ne télécharge rien et ne lit que la copie gardée (un essai le tient, dans le code et en vrai, face à un
+  proxy local qui compte les connexions), si bien que le moment d'une demande à GitHub ne dit pas qu'un rapport se
+  prépare. Sans copie, le brouillon le dit (« pas encore téléchargée : elle le sera au prochain bilan »), dans sa propre
+  langue. Lu borné (4 Mio, 4 000 entrées, 64 Kio par entrée) ; seuls le nom et le nom court sont montrés, sur une ligne,
+  coupés court, sans caractère de contrôle, de direction ni invisible (lettres de remplissage hangûl comprises, la même
+  table que l'interface, tenue égale par un essai) ; la portée, texte libre, n'est jamais montrée ; un courriel et une
+  adresse https de forme stricte (ni `javascript:`, `data:`, `http:`, identifiant ni port ; un hôte non ASCII seulement
+  en punycode). L'éditeur est supposé d'après le produit nommé, en mots entiers (table fermée des programmes ; un nom de
+  plateforme comme Windows ou iOS ne le désigne que si le produit n'est que ce mot et des nombres), et le brouillon le
+  dit « supposé » ; il est cherché par nom entier, mots de toute écriture, jamais par sous-chaîne ; plusieurs entrées
+  égales : toutes jusqu'à trois, aucune au-delà, jamais une choisie. Si un mot de la liste égale un nom de ce poste, le
+  contrôle de confidentialité refuserait tout le brouillon : il est refait une fois sans le contact de la liste (le
+  CCCS, security.txt et une note restent), seulement si c'est le contact qui faisait refuser. La garde refuse moins de
+  450 entrées (570 le 1er décembre 2026 ; 450 en est un cinquième de moins, le seuil même du rétrécissement), une liste
+  qui perd plus d'un cinquième ou gagne plus d'un quart face à la copie d'avant, plus d'une entrée sur vingt écartée :
+  la copie d'avant sert, le refus est dit. Cette base relative ne vaut que deux mois : au-delà de deux mois sans
+  rafraîchir, seuls le plancher et la forme jugent ; une copie de plus de deux mois ne sert plus (« liste des CNA non
+  disponible », avec la raison). Ce qu'elle n'arrête pas : une liste forgée de taille voisine (seul TLS la tient) ou une
+  entrée changée chez cve.org, dont le contact bien formé mène chez un hameçonneur, qui recevrait le détail d'une faille.
+  D'où « **à vérifier** » devant chaque contact, la phrase qui le dit, et le CCCS nommé en recours, si l'éditeur ne
+  répond pas ou reste introuvable ; ni security.txt ni SECURITY.md ne sont téléchargés. La veille de nuit lit la vraie
+  liste sous la même garde, face à la copie acceptée d'une nuit d'avant, alerte sur un refus ou une entrée écartée, et
+  dit le geste de sortie quand un même refus (rétrécie, gonflée) dure trois nuits.
 - **Les variables du compte que gardent les lectures.** Un outil du système lancé pour lire tourne sous votre compte,
   avec un environnement vidé sauf une courte liste (la langue, le terminal, le bureau, HOME, TMPDIR, TZ, les dossiers
   XDG, le proxy). Ce qu'un programme de votre compte peut encore y changer : le proxy (http_proxy…) peut faire échouer
@@ -1436,7 +1448,7 @@ des serveurs. Une poignée TLS refusée est dite comme telle par les mises à jo
 | `haveibeenpwned.com`, `api.xposedornot.com` | Fuites d'une adresse courriel, après accord (le premier avec une clé) | L'adresse courriel ; la clé de Have I Been Pwned |
 | `mb-api.abuse.ch`, `threatfox-api.abuse.ch`, `urlhaus-api.abuse.ch` | Listes de MalwareBazaar, ThreatFox et URLhaus | La clé abuse.ch |
 | `feodotracker.abuse.ch` | Serveurs de botnets | Rien |
-| `raw.githubusercontent.com` | Indicateurs de logiciels espions (Échap) ; liste des CNA du programme CVE (contact de sécurité d'un éditeur, pour « Signaler une faille à un éditeur », au plus une fois par semaine) | Rien |
+| `raw.githubusercontent.com` | Indicateurs de logiciels espions (Échap) ; liste des CNA du programme CVE (contact de sécurité d'un éditeur, pour « Signaler une faille à un éditeur », rafraîchie par le bilan quand la copie a une semaine, jamais pendant un signalement) | Rien |
 | `www.cisa.gov` | Failles exploitées (KEV) | Rien |
 | `epss.empiricalsecurity.com` | Probabilités d'exploitation des failles (EPSS de FIRST), liste entière, au plus une fois par jour | Rien |
 | `security.archlinux.org` | Suivi de sécurité d'Arch (failles des paquets), liste entière, sous Arch seulement | Rien |
