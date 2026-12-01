@@ -35,6 +35,12 @@ while (($#)); do
   shift
 done
 [[ $FUZZ_SECONDES =~ ^[1-9][0-9]*$ ]] || { echo "--fuzz-secondes : un nombre de secondes" >&2; exit 2; }
+# VANGUARD_HORS_LIGNE vaut --sans-reseau, lue comme le programme la lit (parametres::hors_ligne_voulu) : posée, sauf à
+# « 0 », « non », « no », « off » ou « false ». Rien ne part alors, ni par la nuit ni par les essais qu'elle lance.
+if [[ -n ${VANGUARD_HORS_LIGNE+x} ]]; then
+  hors_ligne=$(tr '[:upper:]' '[:lower:]' <<<"$VANGUARD_HORS_LIGNE" | xargs)
+  case $hors_ligne in 0 | non | no | off | false) ;; *) SANS_RESEAU=1 ;; esac
+fi
 # Deuxième essai d'un canari au format cassé, pour ne pas alerter sur une réponse d'un instant.
 ATTENTE_FORMAT=${VANGUARD_VEILLE_ATTENTE_FORMAT:-600}
 # La limite du service (TimeoutStartSec de vanguard-veille-nuit.service, comparée par essai.sh), et ce qui en reste
@@ -307,12 +313,17 @@ if [[ -n $ARBRE_OK ]]; then
     rm -rf "$CANARIS" && mkdir -p "$CANARIS"
     canari() { # dossier, puis le nom exact de l'essai
       borner 900 env VANGUARD_CANARIS="$1" ${AVANT:+VANGUARD_CANARIS_AVANT="$AVANT"} \
+        ${AVANT_ARCH:+VANGUARD_CANARIS_AVANT_ARCH="$AVANT_ARCH"} \
         cargo test -q --bin vanguard "canaris::$2" -- --ignored --exact
     }
-    AVANT=""
-    precedent=$(find "$VEILLE/canaris" -mindepth 2 -maxdepth 2 -name kev.json -path '*/????-??-??/*' 2>/dev/null |
-      sort | awk -v j="$CANARIS/" 'index($0, j) != 1' | tail -n1)
-    [[ -n $precedent ]] && AVANT=$precedent
+    # La dernière copie acceptée d'une nuit d'avant (kev.json, arch.json) : la copie gardée face à laquelle la garde
+    # du programme juge celle du jour.
+    precedente() {
+      find "$VEILLE/canaris" -mindepth 2 -maxdepth 2 -name "$1" -path '*/????-??-??/*' 2>/dev/null |
+        sort | awk -v j="$CANARIS/" 'index($0, j) != 1' | tail -n1
+    }
+    AVANT=$(precedente kev.json)
+    AVANT_ARCH=$(precedente arch.json)
     if etape canaris "$TRAVAIL/canaris.log" canari "$CANARIS" canaris_telecharger; then
       if jq -e 'any(.[]; .etat == "format")' "$CANARIS/canaris.json" >/dev/null; then
         journal "format refusé : deuxième essai dans $ATTENTE_FORMAT s"
@@ -321,6 +332,7 @@ if [[ -n $ARBRE_OK ]]; then
         (cd "$ARBRE" && canari "$CANARIS/second" canaris_telecharger) >>"$TRAVAIL/canaris.log" 2>&1
       fi
       etape canaris-kev "$TRAVAIL/canaris-kev.log" canari "$CANARIS" canaris_kev
+      etape canaris-arch "$TRAVAIL/canaris-arch.log" canari "$CANARIS" canaris_arch
       # Les essais existants, plus exigeants (seuils : ≥ 140 entrées d'Échap, > 1000 avis MFSA…), sur ces copies.
       etape canaris-essais "$TRAVAIL/canaris-essais.log" borner 900 env \
         VANGUARD_ESSAI_PERIMES="$CANARIS" \

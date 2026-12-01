@@ -408,17 +408,27 @@ def lire_canaris(veille, jour):
             "change": bool(precedent) and precedent.get("sha256") != c.get("sha256"),
             "confirme": etat == "format" and second.get(c.get("id"), {}).get("etat") == "format",
         })
+    # Une source attendue absente de la liste (canari retiré, liste tronquée, programme d'une autre version) n'est
+    # jamais verte : elle n'a pas été lue.
+    lus = {c["id"] for c in canaris}
+    for ident in CANARIS_ATTENDUS:
+        if ident not in lus:
+            canaris.append({"id": ident, "etat": "absent", "octets": None, "sha256": None, "change": False,
+                            "confirme": True})
     echap = lire_json(d / "echap.json")
     echap_avant = lire_json(avant_d / "echap.json") if avant_d else None
     kev = [{"cve": sur("cve", k.get("cve")), "couvert_par": sur("produit", k.get("couvert_par")),
             "rancongiciel": bool(k.get("rancongiciel"))} for k in lire_json(d / "kev-nouvelles.json", [])]
     comptes = kev_comptes(lire_json(d / "kev-comptes.json"))
-    garde = (comptes or {}).get("garde")
+    arch = arch_comptes(lire_json(d / "arch-comptes.json"))
+    gardes = {"kev": (comptes or {}).get("garde"), "arch": (arch or {}).get("garde")}
     for c in canaris:
-        # Lu par le canari, le catalogue n'est sain que si la garde du programme l'accepte face à la copie d'hier :
-        # un refus (recul, liste amputée, date future) serait un refus chez tout le monde. Un verdict absent ou
-        # inconnu n'est jamais lu « acceptée » : la nuit n'est pas verte et l'alerte part, comme un format changé.
-        if c["id"] == "kev" and c["etat"] == "ok" and garde != "acceptee":
+        # Lue par le canari, la liste n'est saine que si la garde du programme l'accepte face à la copie d'hier :
+        # un refus (recul, liste amputée, date future, entrée écartée) serait un refus chez tout le monde. Un
+        # verdict absent ou inconnu n'est jamais lu « acceptée » : la nuit n'est pas verte et l'alerte part, comme un
+        # format changé.
+        garde = gardes.get(c["id"])
+        if c["id"] in gardes and c["etat"] == "ok" and garde != "acceptee":
             c["etat"] = f"garde-{garde or 'illisible'}"
             c["confirme"] = True
     return {
@@ -426,10 +436,37 @@ def lire_canaris(veille, jour):
         "echap": {"avant": echap_avant, "apres": echap},
         "kev_nouvelles": kev,
         "kev_comptes": comptes,
+        "arch_comptes": arch,
     }
 
 
 GARDE_KEV = {"acceptee", "mesure-illisible", "sous-plancher", "date-future", "recul", "retrecie"}
+# Le suivi d'Arch : en plus, la copie illisible et l'entrée écartée (une seule suffit à refuser le canari).
+GARDE_ARCH = GARDE_KEV | {"illisible", "ignores"}
+# Les sources que le programme lit (canaris::canaris_telecharger) : une absente de la liste n'est jamais verte.
+# Tenue égale à la table du programme par l'essai `canaris::canaris_attendus_du_rapport`.
+CANARIS_ATTENDUS = ("mozilla", "chrome-win-stable", "chrome-win-extended", "chrome-win64-stable",
+                    "chrome-win64-extended", "chrome-win_arm64-stable", "chrome-win_arm64-extended", "edge", "office",
+                    "adobe-reader", "adobe-acrobat", "brave-windows-x64", "brave-windows-arm64", "eol", "mfsa",
+                    "slack-windows", "formules", "kev", "echap", "loldrivers", "feodo", "arch", "abuse-ch")
+
+
+def arch_comptes(k):
+    """Les comptes du suivi d'Arch écrits par `canaris_arch`, chaque champ à sa forme, sinon absent."""
+    if not isinstance(k, dict):
+        return None
+    def nombre(v):
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+    date = k.get("date")
+    forme = r"(?a)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00"
+    garde = k.get("garde")
+    return {
+        "groupes": nombre(k.get("groupes")),
+        "ignores": nombre(k.get("ignores")),
+        "premiere": k.get("premiere") is True,
+        "date": date if isinstance(date, str) and re.fullmatch(forme, date) else None,
+        "garde": garde if isinstance(garde, str) and garde in GARDE_ARCH else None,
+    }
 
 
 def kev_comptes(k):
@@ -1105,6 +1142,13 @@ def markdown(chemin_json, kev_humain=None):
                 md.append(f"- KEV refusé par la garde du programme : {verdict} (count égal : "
                           f"{'oui' if k.get('count_egal') else 'non'} ; plancher tenu : "
                           f"{'oui' if k.get('plancher_tenu') else 'non'})")
+        if c.get("arch_comptes"):
+            a = c["arch_comptes"]
+            md.append(f"- Suivi d'Arch : {a.get('groupes')} groupes, {a.get('ignores')} écarté(s)"
+                      + (" (première copie : point de départ)" if a.get("premiere") else "")
+                      + (f", daté de {a['date'][:10]}" if a.get("date") else ""))
+            if a.get("garde") != "acceptee":
+                md.append(f"- Suivi d'Arch refusé par la garde du programme : {a.get('garde') or 'verdict illisible'}")
         humain = {}
         for ligne in lignes(kev_humain) if kev_humain else []:
             champs = ligne.split("\t")

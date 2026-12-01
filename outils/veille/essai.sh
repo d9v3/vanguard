@@ -199,6 +199,11 @@ case " $* " in
     printf '{"total":1754,"suivies":161,"premiere":false,"date":"2026-10-17T18:03:12+00:00","count_egal":%s,"plancher_tenu":true,"garde":"%s"}' \
       "$([[ ${ESSAI_KEV_GARDE:-acceptee} == mesure-illisible ]] && echo false || echo true)" "${ESSAI_KEV_GARDE:-acceptee}" \
       >"$VANGUARD_CANARIS/kev-comptes.json" ;;
+  *" canaris::canaris_arch "*)
+    # Le verdict de la garde du suivi d'Arch, fabriqué (ESSAI_ARCH_GARDE) ; « ignores » : une entrée écartée.
+    printf '{"groupes":2456,"ignores":%s,"premiere":false,"date":"2025-01-01T00:00:00+00:00","garde":"%s"}' \
+      "$([[ ${ESSAI_ARCH_GARDE:-acceptee} == ignores ]] && echo 1 || echo 0)" "${ESSAI_ARCH_GARDE:-acceptee}" \
+      >"$VANGUARD_CANARIS/arch-comptes.json" ;;
   *" audit "*)
     # Lancé hors de l'arbre (son .cargo/audit.toml tairait des avis) : noté pour l'essai.
     pwd >>"$BANC/audit-cwd.log"
@@ -311,12 +316,23 @@ case ${ESSAI_CI:-vert} in
 esac
 FIN
 chmod +x "$BANC"/faux/*
-echo '[{"id":"edge","etat":"ok","octets":10,"sha256":"'"$(printf a%.0s {1..64})"'"},{"id":"kev","etat":"ok","octets":5,"sha256":"'"$(printf b%.0s {1..64})"'"}]' \
-  >"$BANC/fixtures/canaris-bon.json"
-echo '[{"id":"edge","etat":"format","octets":10,"sha256":"'"$(printf c%.0s {1..64})"'"},{"id":"kev","etat":"ok","octets":5,"sha256":"'"$(printf b%.0s {1..64})"'"}]' \
-  >"$BANC/fixtures/canaris-casse.json"
-echo '[{"id":"edge","etat":"http-404","octets":0},{"id":"kev","etat":"ok","octets":5,"sha256":"'"$(printf b%.0s {1..64})"'"}]' \
-  >"$BANC/fixtures/canaris-404.json"
+# Toutes les sources attendues par le rapport (CANARIS_ATTENDUS : une absente n'est jamais verte), lues ; edge seul
+# change d'une copie à l'autre, abuse.ch reste sautée (sa clé n'est jamais lue).
+ATTENDUS=$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); sys.dont_write_bytecode = True
+import rapport; print(" ".join(rapport.CANARIS_ATTENDUS))' "$ICI")
+canaris_copie() { # l'entrée d'edge, le fichier, puis les sources à retirer
+  local edge=$1 fichier=$2; shift 2
+  jq -nc --argjson edge "$edge" --arg ids "$ATTENDUS" --arg retirees "$*" --arg sha "$(printf b%.0s {1..64})" '
+    [$ids | split(" ")[] | select(. as $i | $retirees | split(" ") | index($i) | not)
+     | if . == "edge" then $edge elif . == "abuse-ch" then {id: ., etat: "sautee"}
+       else {id: ., etat: "ok", octets: 5, sha256: $sha} end]' >"$fichier"
+}
+canaris_copie '{"id":"edge","etat":"ok","octets":10,"sha256":"'"$(printf a%.0s {1..64})"'"}' "$BANC/fixtures/canaris-bon.json"
+canaris_copie '{"id":"edge","etat":"format","octets":10,"sha256":"'"$(printf c%.0s {1..64})"'"}' \
+  "$BANC/fixtures/canaris-casse.json"
+canaris_copie '{"id":"edge","etat":"http-404","octets":0}' "$BANC/fixtures/canaris-404.json"
+canaris_copie '{"id":"edge","etat":"ok","octets":10,"sha256":"'"$(printf a%.0s {1..64})"'"}' \
+  "$BANC/fixtures/canaris-sans-arch.json" arch
 echo '{"vulnerabilities":{"found":false,"count":0,"list":[]},"warnings":{}}' >"$BANC/fixtures/audit-vide.json"
 echo '{"vulnerabilities":{"found":true,"count":1,"list":[{"advisory":{"id":"RUSTSEC-2026-0042","title":"'"$HOSTILE"'"},"package":{"name":"tar","version":"0.4.1"}}]},"warnings":{}}' \
   >"$BANC/fixtures/audit-faille.json"
@@ -413,7 +429,9 @@ for k in hostiles:
 with tempfile.TemporaryDirectory() as veille:
     d = Path(veille) / "canaris" / "2026-10-20"
     d.mkdir(parents=True)
-    (d / "canaris.json").write_text(json.dumps([{"id": "kev", "etat": "ok", "octets": 5, "sha256": "b" * 64}]))
+    (d / "canaris.json").write_text(json.dumps([{"id": i, "etat": "ok", "octets": 5, "sha256": "b" * 64}
+                                                for i in rapport.CANARIS_ATTENDUS]))
+    (d / "arch-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     def nuit(k):
         if k is None:
             (d / "kev-comptes.json").unlink(missing_ok=True)
@@ -421,7 +439,8 @@ with tempfile.TemporaryDirectory() as veille:
             (d / "kev-comptes.json").write_text(json.dumps(k))
         c = rapport.lire_canaris(veille, "2026-10-20")
         r = {"tete_prochaine": "0" * 40, "etapes": [], "propositions": [], "canaris": c}
-        return c["canaris"][0], rapport.pas_verts(r)[2], [a["type"] for a in rapport.alertes_de(r)]
+        kev = next(x for x in c["canaris"] if x["id"] == "kev")
+        return kev, rapport.pas_verts(r)[2], [a["type"] for a in rapport.alertes_de(r)]
     for k in hostiles + [{"garde": g} for g in ("recul", "retrecie", "date-future", "sous-plancher")]:
         kev, pas_verts, alertes = nuit(k)
         assert kev["etat"].startswith("garde-") and kev["confirme"], (k, kev)
@@ -431,6 +450,51 @@ with tempfile.TemporaryDirectory() as veille:
     kev, pas_verts, alertes = nuit({"garde": "acceptee"})
     assert kev["etat"] == "ok" and not kev["confirme"] and pas_verts == [] and alertes == [], (kev, pas_verts, alertes)
 FIN' "kev-comptes.json hostile ou verdict inconnu : jamais « acceptée », nuit pas verte, alerte, sans exception"
+
+# Relecture de FM-2 : arch-comptes.json est une donnée, jugée comme celle du KEV (une entrée écartée refuse aussi) ;
+# une source attendue absente de canaris.json (retirée, liste tronquée) n'est jamais verte.
+attendu 'python3 -I - "$ICI" <<"FIN"
+import json, sys, tempfile
+from pathlib import Path
+ici = Path(sys.argv[1])
+sys.path.insert(0, str(ici))
+sys.dont_write_bytecode = True
+import rapport
+hostiles = [{"garde": "<script>", "date": "2025-01-01T00:00:00+00:00\n", "groupes": -5, "ignores": True},
+            {"garde": ["acceptee"]}, {"garde": {"acceptee": 1}}, {"garde": None}, {"garde": "ACCEPTEE"}, {},
+            "acceptee", ["acceptee"], None]
+for k in hostiles:
+    c = rapport.arch_comptes(k)
+    assert c is None or (c["garde"], c["date"], c["groupes"], c["ignores"]) == (None, None, None, None), (k, c)
+with tempfile.TemporaryDirectory() as veille:
+    d = Path(veille) / "canaris" / "2026-10-20"
+    d.mkdir(parents=True)
+    (d / "kev-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
+    def nuit(k, sans=()):
+        (d / "canaris.json").write_text(json.dumps([{"id": i, "etat": "ok", "octets": 5, "sha256": "b" * 64}
+                                                    for i in rapport.CANARIS_ATTENDUS if i not in sans]))
+        if k is None:
+            (d / "arch-comptes.json").unlink(missing_ok=True)
+        else:
+            (d / "arch-comptes.json").write_text(json.dumps(k))
+        c = rapport.lire_canaris(veille, "2026-10-20")
+        r = {"tete_prochaine": "0" * 40, "etapes": [], "propositions": [], "canaris": c}
+        arch = next(x for x in c["canaris"] if x["id"] == "arch")
+        return arch, rapport.pas_verts(r)[2], [a["type"] for a in rapport.alertes_de(r)]
+    gardes = ("ignores", "illisible", "recul", "retrecie", "date-future", "sous-plancher", "mesure-illisible")
+    for k in hostiles + [{"garde": g} for g in gardes]:
+        arch, pas_verts, alertes = nuit(k)
+        assert arch["etat"].startswith("garde-") and arch["confirme"], (k, arch)
+        assert pas_verts == ["arch"] and alertes == ["canari"], (k, pas_verts, alertes)
+    assert nuit({"garde": "ignores", "ignores": 1})[0]["etat"] == "garde-ignores"
+    arch, pas_verts, alertes = nuit({"garde": "acceptee"})
+    assert arch["etat"] == "ok" and not arch["confirme"] and pas_verts == [] and alertes == [], (arch, pas_verts)
+    for sans in ("arch", "kev", "mozilla", "chrome-win_arm64-extended"):
+        x, pas_verts, alertes = nuit({"garde": "acceptee"}, sans=(sans,))
+        assert pas_verts == [sans] and alertes == ["canari"], (sans, pas_verts, alertes)
+        absent = next(y for y in rapport.lire_canaris(veille, "2026-10-20")["canaris"] if y["id"] == sans)
+        assert absent["etat"] == "absent" and absent["confirme"], absent
+FIN' "arch-comptes.json hostile, entrée écartée ou source attendue absente : jamais vert, alerte, sans exception"
 
 echo "Nuit 3 (nouveau plantage, verifier rouge : une correction proposée)"
 : >"$BANC/notifications.log"
@@ -693,6 +757,33 @@ ESSAI_VERIFIER_SAUTE=1 ESSAI_CANARIS=404 nuit 2026-11-11
 attendu '! grep -q "tout est vert" "$R/dernier.txt" && grep -q "sautée" "$R/dernier.txt" && grep -q "canari" "$R/dernier.txt"' \
   "résumé : sautée et canari dits"
 attendu 'jq -e "type == \"object\"" "$R/2026-11-11.notification.json" >/dev/null && (($(notifs) == 1))' "notifiés"
+
+echo "Suivi d'Arch refusé par la garde (entrée écartée), ou absent de la liste : jamais « tout est vert »"
+# Sans IA : l'alerte du canari est dite et notifiée, aucune correction ne reste en attente pour les nuits suivantes.
+nuit_sans_ia() { VANGUARD_VEILLE_JOUR=$1 bash "$ICI/nuit.sh" --sans-vm --sans-ia >>"$BANC/nuits.log" 2>&1; }
+: >"$BANC/notifications.log"
+ESSAI_ARCH_GARDE=ignores nuit_sans_ia 2026-11-20
+attendu 'jq -e "[.canaris.canaris[] | select(.id == \"arch\")][0].etat == \"garde-ignores\"" "$R/2026-11-20.json" >/dev/null' \
+  "arch : garde-ignores"
+attendu '! grep -q "tout est vert" "$R/dernier.txt" && grep -q "Suivi d.Arch refusé par la garde du programme : ignores" "$R/2026-11-20.md"' \
+  "dit dans le résumé et le Markdown"
+attendu '(($(notifs) == 1))' "notifié"
+nettoyer
+: >"$BANC/notifications.log"
+ESSAI_CANARIS=sans-arch nuit_sans_ia 2026-11-21
+attendu 'jq -e "[.canaris.canaris[] | select(.id == \"arch\")][0].etat == \"absent\"" "$R/2026-11-21.json" >/dev/null && ! grep -q "tout est vert" "$R/dernier.txt"' \
+  "canari arch absent de la liste : absent, pas vert"
+nettoyer
+
+echo "VANGUARD_HORS_LIGNE=1 vaut --sans-reseau : les canaris ne téléchargent rien"
+VANGUARD_HORS_LIGNE=1 nuit 2026-11-22
+attendu 'jq -e "first(.etapes[] | select(.nom == \"canaris\")) | .etat == \"sautee\" and (.raison | test(\"sans-reseau\"))" "$R/2026-11-22.json" >/dev/null && [[ ! -e $R/canaris/2026-11-22 ]]' \
+  "canaris sautés, aucun dossier du jour"
+: >"$BANC/notifications.log"
+VANGUARD_HORS_LIGNE=" Off " nuit 2026-11-23
+attendu 'jq -e "first(.etapes[] | select(.nom == \"canaris\")) | .etat == \"ok\"" "$R/2026-11-23.json" >/dev/null' \
+  "VANGUARD_HORS_LIGNE=off (comme le programme) : les canaris tournent"
+nettoyer
 
 echo "Correction sans résultat (claude en erreur) : dite, et l'alerte reprise la nuit suivante"
 n=$(appels)
