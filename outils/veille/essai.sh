@@ -918,6 +918,22 @@ attendu '[[ $(cat "$R/canaris/derniere-CNAsList.json") == 2026-11-12 ]] &&
   "liste des CNA : la copie acceptée retenue de même, donnée aux nuits suivantes"
 nettoyer
 
+echo "Canari CNA refusé « retrecie » plusieurs nuits de suite : le rapport dit le geste de sortie"
+# Relecture de FM-5 : une liste vraiment réduite d'un coup est refusée chaque nuit face à la même base, qui n'avance
+# que sur une copie acceptée ; rien ne disait comment en sortir.
+rm -rf "$R/canaris"
+nuit_sans_ia 2026-11-13
+for j in 14 15; do ESSAI_CNA_GARDE=retrecie nuit_sans_ia "2026-11-$j"; done
+attendu '! grep -q "geste de sortie" "$R/2026-11-15.md" && jq -e ".canaris.sorties == []" "$R/2026-11-15.json" >/dev/null' \
+  "deux nuits refusées : pas encore de geste"
+ESSAI_CNA_GARDE=retrecie nuit_sans_ia 2026-11-16
+attendu 'grep -q "^- Base cna refusée « retrecie » 3 nuits de suite.*vérifié à la main.*geste de sortie.*\`cp canaris/2026-11-16/brut/cna canaris/derniere-CNAsList.json\`" "$R/2026-11-16.md" &&
+  [[ $(cat "$R/canaris/derniere-CNAsList.json") == 2026-11-13 ]]' \
+  "trois nuits : le geste de sortie dit (vérifier la source d'abord), la base n'a pas bougé seule"
+ESSAI_CNA_GARDE=gonflee nuit_sans_ia 2026-11-17
+attendu '! grep -q "geste de sortie" "$R/2026-11-17.md"' "un autre refus : le compte des nuits repart"
+nettoyer
+
 echo "VANGUARD_HORS_LIGNE=1 vaut --sans-reseau : les canaris ne téléchargent rien"
 VANGUARD_HORS_LIGNE=1 nuit 2026-11-22
 attendu 'jq -e "first(.etapes[] | select(.nom == \"canaris\")) | .etat == \"sautee\" and (.raison | test(\"sans-reseau\"))" "$R/2026-11-22.json" >/dev/null && [[ ! -e $R/canaris/2026-11-22 ]]' \

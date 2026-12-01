@@ -436,6 +436,7 @@ def lire_canaris(veille, jour):
             c["confirme"] = True
     return {
         "canaris": canaris,
+        "sorties": sorties_de_garde(veille, jour, gardes),
         "echap": {"avant": echap_avant, "apres": echap},
         "kev_nouvelles": kev,
         "kev_comptes": comptes,
@@ -443,6 +444,37 @@ def lire_canaris(veille, jour):
         "epss_comptes": epss,
         "cna_comptes": cna,
     }
+
+
+# Les bases gardées des canaris (derniere-<copie>) : comptes, lecteur des comptes, copie brute du jour, base.
+BASES = {"kev": ("kev-comptes.json", "brut/kev", "kev.json"),
+         "arch": ("arch-comptes.json", "brut/arch", "arch.json"),
+         "epss": ("epss-comptes.json", "brut/epss", "epss.csv.gz"),
+         "cna": ("cna-comptes.json", "brut/cna", "CNAsList.json")}
+# Une source vraiment réduite ou grossie d'un coup (doublons retirés, entrées ajoutées en masse) est refusée chaque
+# nuit face à la même base, qui n'avance que sur une copie acceptée : la nuit ne redevient jamais verte seule.
+SORTIE_NUITS = 3
+
+
+def sorties_de_garde(veille, jour, gardes):
+    """Les bases refusées « retrecie » ou « gonflee » au moins SORTIE_NUITS nuits de suite (celle du jour comprise) :
+    le rapport dit alors le geste de sortie, à faire par l'auteur seulement après avoir vérifié la source à la main."""
+    lecteurs = {"kev": kev_comptes, "arch": arch_comptes, "epss": epss_comptes, "cna": cna_comptes}
+    avant = sorted((d for d in (Path(veille) / "canaris").glob("????-??-??") if d.name < jour), reverse=True)
+    sorties = []
+    for ident, (comptes, brut, base) in BASES.items():
+        garde = gardes.get(ident)
+        if garde not in ("retrecie", "gonflee"):
+            continue
+        nuits = 1
+        for d in avant:
+            if (lecteurs[ident](lire_json(d / comptes)) or {}).get("garde") != garde:
+                break
+            nuits += 1
+        if nuits >= SORTIE_NUITS:
+            sorties.append({"id": ident, "garde": garde, "nuits": nuits, "brut": f"canaris/{jour}/{brut}",
+                            "base": f"canaris/derniere-{base}"})
+    return sorties
 
 
 # « gonflee » : plus d'un quart d'entrées en plus d'un coup ; « base-illisible » : la copie d'avant donnée ne se lit
@@ -1216,6 +1248,10 @@ def markdown(chemin_json, kev_humain=None):
             elif n.get("garde") != "acceptee":
                 md.append("- Liste des CNA refusée par la garde du programme : "
                           + (n.get("garde") or "verdict illisible"))
+        for x in c.get("sorties") or []:
+            md.append(f"- Base {x['id']} refusée « {x['garde']} » {x['nuits']} nuits de suite : la base n'avance que sur "
+                      "une copie acceptée. Si la source a vraiment changé (vérifié à la main sur sa page), geste de "
+                      f"sortie, dans le dossier de la veille : `cp {x['brut']} {x['base']}` ; sinon, attendre.")
         humain = {}
         for ligne in lignes(kev_humain) if kev_humain else []:
             champs = ligne.split("\t")
