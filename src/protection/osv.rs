@@ -30,6 +30,7 @@
 pub(crate) mod fiche;
 pub(crate) mod npm;
 pub(crate) mod projets;
+pub(crate) mod semver;
 pub(crate) mod verrous;
 
 use std::sync::Arc;
@@ -528,13 +529,17 @@ pub(crate) const AGE_MAX: Duration = Duration::from_hours(48);
 pub(crate) struct Avis {
     pub id: String,
     pub resume: String,
+    /// Ses alias CVE (pour le catalogue KEV et l'EPSS) ; vide pour une fiche `MAL-`.
+    pub cves: Vec<String>,
     pub touche: fiche::Touche,
 }
 
-/// Ce qu'OSV dit d'un écosystème, lu dans sa copie gardée : les fiches `MAL-` par nom de paquet (`nom_normalise`).
+/// Ce qu'OSV dit d'un écosystème, lu dans sa copie gardée : les fiches `MAL-` par nom de paquet (`nom_normalise`),
+/// et, pour crates.io, les failles (RUSTSEC, GHSA).
 #[derive(Debug, Default)]
 pub(crate) struct Base {
     pub mal: std::collections::HashMap<String, Vec<Avis>>,
+    pub failles: std::collections::HashMap<String, Vec<Avis>>,
     /// L'âge de la copie (pour npm : celui de la liste des fiches).
     pub age: Duration,
     /// Entrées de l'export écartées (illisibles, hors bornes) : leurs paquets n'ont pas pu être jugés.
@@ -553,21 +558,35 @@ pub(crate) enum Source {
 }
 
 impl Base {
-    fn poser(&mut self, eco: Ecosysteme, id: &str, resume: &str, retiree: bool, touches: Vec<fiche::Touche>) {
-        if retiree || !id.starts_with("MAL-") {
+    /// Une fiche de `eco` : une `MAL-` va aux paquets malveillants ; une autre, pour crates.io seulement, aux
+    /// failles. Une fiche retirée ne juge plus rien.
+    fn poser(&mut self, eco: Ecosysteme, f: Posee<'_>) {
+        let malveillante = f.id.starts_with("MAL-");
+        if f.retiree || (!malveillante && eco != Ecosysteme::Crates) {
             return;
         }
-        for t in touches.into_iter().filter(|t| t.ecosysteme == eco.nom_osv()) {
-            self.mal
+        let table = if malveillante { &mut self.mal } else { &mut self.failles };
+        for t in f.touches.into_iter().filter(|t| t.ecosysteme == eco.nom_osv()) {
+            table
                 .entry(verrous::nom_normalise(eco, &t.nom))
                 .or_default()
                 .push(Avis {
-                    id: id.to_string(),
-                    resume: resume.to_string(),
+                    id: f.id.to_string(),
+                    resume: f.resume.to_string(),
+                    cves: if malveillante { Vec::new() } else { f.cves.to_vec() },
                     touche: t,
                 });
         }
     }
+}
+
+/// Ce que `Base::poser` lit d'une fiche.
+struct Posee<'a> {
+    id: &'a str,
+    resume: &'a str,
+    retiree: bool,
+    cves: &'a [String],
+    touches: Vec<fiche::Touche>,
 }
 
 /// La phrase d'une copie qui manque ou ne peut pas être crue.
@@ -609,7 +628,16 @@ fn source_export(lieu: (&str, &str), eco: Ecosysteme) -> Source {
         return Source::Manque(tr!("copie illisible", "unreadable copy").to_string());
     };
     match parcourir(&octets, echeance, &mut |f| {
-        base.poser(eco, &f.id, &f.resume, f.retiree, f.touches);
+        base.poser(
+            eco,
+            Posee {
+                id: &f.id,
+                resume: &f.resume,
+                retiree: f.retiree,
+                cves: &f.cves,
+                touches: f.touches,
+            },
+        );
     }) {
         Ok(p) => {
             base.ecartees = p.ecartees;
@@ -637,7 +665,16 @@ fn source_npm(liste: (&str, &str), index: (&str, &str), etat: Option<EtatNpm>) -
         ..Base::default()
     };
     for f in i.fiches {
-        base.poser(Ecosysteme::Npm, &f.id, "", f.retiree, f.touches);
+        base.poser(
+            Ecosysteme::Npm,
+            Posee {
+                id: &f.id,
+                resume: "",
+                retiree: f.retiree,
+                cves: &[],
+                touches: f.touches,
+            },
+        );
     }
     Source::Lue(base)
 }
@@ -647,6 +684,8 @@ fn source_npm(liste: (&str, &str), index: (&str, &str), etat: Option<EtatNpm>) -
 pub(crate) enum Verdict {
     /// Sa version est touchée (ou toutes le sont).
     Touche,
+    /// Sa version est hors de toutes les plages de la fiche, chacune lue en entier (SemVer, crates.io et npm).
+    Epargne,
     /// Le nom est celui d'un paquet touché, mais la version n'a pas pu être comparée (non fixée, ou plage que
     /// Vanguard ne sait pas comparer) : à vérifier, jamais sain.
     AVerifier,
@@ -671,7 +710,34 @@ pub(crate) fn verdict(paquet: &Paquet, t: &fiche::Touche) -> Verdict {
     if t.versions.iter().any(|v| v == version) {
         return Verdict::Touche;
     }
-    Verdict::AVerifier
+    // Les plages : comparées en SemVer pour crates.io et npm seulement (PyPI suit PEP 440, que Vanguard ne compare
+    // pas) ; une plage Git ne se compare pas à une version. Épargné seulement si chaque plage a été lue en entier.
+    if !matches!(paquet.ecosysteme, Ecosysteme::Crates | Ecosysteme::Npm) {
+        return Verdict::AVerifier;
+    }
+    let (mut lues, mut illisibles) = (0usize, 0usize);
+    for p in t.plages.iter().filter(|p| p.genre != fiche::Genre::Git) {
+        let bornes: Vec<semver::Borne<'_>> = p
+            .evenements
+            .iter()
+            .map(|e| match e {
+                fiche::Evenement::Introduite(v) => semver::Borne::Introduite(v),
+                fiche::Evenement::Corrigee(v) => semver::Borne::Corrigee(v),
+                fiche::Evenement::DerniereTouchee(v) => semver::Borne::DerniereTouchee(v),
+                fiche::Evenement::Limite(v) => semver::Borne::Limite(v),
+            })
+            .collect();
+        match semver::dans(version, &bornes) {
+            Some(true) => return Verdict::Touche,
+            Some(false) => lues = lues.saturating_add(1),
+            None => illisibles = illisibles.saturating_add(1),
+        }
+    }
+    if lues > 0 && illisibles == 0 && t.plages.iter().all(|p| p.genre != fiche::Genre::Git) {
+        Verdict::Epargne
+    } else {
+        Verdict::AVerifier
+    }
 }
 
 #[allow(

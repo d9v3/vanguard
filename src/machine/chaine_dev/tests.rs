@@ -44,11 +44,13 @@ fn base_mal(eco: Ecosysteme, id: &str, nom: &str, versions: &[&str]) -> Base {
         vec![Avis {
             id: id.into(),
             resume: "Paquet invente".into(),
+            cves: Vec::new(),
             touche: ToucheOsv {
                 ecosysteme: eco.nom_osv().into(),
                 nom: nom.into(),
                 plages,
                 versions: versions.iter().map(|v| (*v).to_string()).collect(),
+                informatif: None,
             },
         }],
     );
@@ -236,4 +238,315 @@ fn rafraichi_au_bilan_seulement() {
     let juger = &code[code.find("pub(crate) fn juger(").unwrap()..];
     assert!(!juger.contains(concat!("rafraichir", "(")));
     assert!(!juger.contains("http"));
+}
+
+/// Une fiche de faille de crates.io sur `nom` : touchée de `introduite` à `corrigee` (exclue), avec ses CVE.
+fn faille(id: &str, nom: &str, introduite: &str, corrigee: &str, cves: &[&str]) -> Avis {
+    Avis {
+        id: id.into(),
+        resume: String::new(),
+        cves: cves.iter().map(|c| (*c).to_string()).collect(),
+        touche: ToucheOsv {
+            ecosysteme: "crates.io".into(),
+            nom: nom.into(),
+            plages: vec![Plage {
+                genre: Genre::Semver,
+                evenements: vec![
+                    Evenement::Introduite(introduite.into()),
+                    Evenement::Corrigee(corrigee.into()),
+                ],
+            }],
+            versions: Vec::new(),
+            informatif: None,
+        },
+    }
+}
+
+fn base_failles(avis: Vec<Avis>) -> Base {
+    let mut b = Base::default();
+    for a in avis {
+        b.failles
+            .entry(crate::protection::osv::verrous::nom_normalise(
+                Ecosysteme::Crates,
+                &a.touche.nom,
+            ))
+            .or_default()
+            .push(a);
+    }
+    b
+}
+
+/// Le catalogue KEV et l'EPSS inventés, et les CVE demandées notées.
+fn sources_inventees<'a>(
+    kev: &'a [&'a str],
+    scores: &'a [(&'a str, f64)],
+    demandees: &'a mut Vec<String>,
+) -> impl FnMut(&HashSet<String>) -> Sources + 'a {
+    move |cves| {
+        demandees.extend(cves.iter().cloned());
+        demandees.sort_unstable();
+        (
+            Ok(kev.iter().map(|c| (*c).to_string()).collect()),
+            Ok(Classement::pour_essai(scores, &[])),
+        )
+    }
+}
+
+/// Une version dans la plage : au moins moyenne, nommée avec la fiche et le fichier ; corrigée : épargnée. Seuls les
+/// `Cargo.lock` comptent (ni le registre de Cargo, ni npm), et sans `Cargo.lock` la source n'est pas demandée.
+#[test]
+fn faille_moyenne_par_semver() {
+    let fiches = || vec![faille("RUSTSEC-2026-0001", "lib-inventee", "0.3.0", "1.2.0", &[])];
+    let r = |v: &str| {
+        let mut r = recherche(vec![
+            (
+                "/maison/inventee/Projects/x/Cargo.lock",
+                vec![paquet(Ecosysteme::Crates, "lib-inventee", Some(v))],
+            ),
+            (
+                "/maison/inventee/.cargo/registry",
+                vec![paquet(Ecosysteme::Crates, "lib-inventee", Some("0.4.0"))],
+            ),
+        ]);
+        r.fichiers.push((
+            PathBuf::from("/maison/inventee/Projects/y/package-lock.json"),
+            Lu {
+                paquets: vec![paquet(Ecosysteme::Npm, "lib-inventee", Some("1.0.0"))],
+                ecartes: 0,
+            },
+        ));
+        r
+    };
+    let mut demandees = Vec::new();
+    let c = juger_failles(
+        &r("1.1.9"),
+        || Source::Lue(base_failles(fiches())),
+        &mut sources_inventees(&[], &[], &mut demandees),
+    );
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].probleme, Some(Niveau::Moyen));
+    for attendu in [
+        "faille connue",
+        "lib-inventee",
+        "1.1.9",
+        "RUSTSEC-2026-0001",
+        "/x/Cargo.lock",
+        "cargo update -p",
+    ] {
+        assert!(c[0].message.contains(attendu), "{attendu} : {}", c[0].message);
+    }
+    assert!(!c[0].message.contains("registry"), "{}", c[0].message);
+    assert!(demandees.is_empty(), "sans CVE, rien n'est demandé");
+    let c = juger_failles(&r("1.2.0"), || Source::Lue(base_failles(fiches())), &mut |_| {
+        panic!("aucune CVE")
+    });
+    assert_eq!(c.len(), 1);
+    assert!(c[0].probleme.is_none() && c[0].verifie, "{}", c[0].message);
+    assert!(
+        c[0].message.contains("Aucune faille connue (RustSec, GHSA) parmi 1 "),
+        "{}",
+        c[0].message
+    );
+    let sans_lock = recherche(vec![(
+        "/maison/inventee/.cargo/registry",
+        vec![paquet(Ecosysteme::Crates, "lib-inventee", Some("0.4.0"))],
+    )]);
+    let c = juger_failles(&sans_lock, || panic!("source demandée sans Cargo.lock"), &mut |_| {
+        panic!("aucune CVE")
+    });
+    assert!(
+        c[0].message
+            .starts_with("Aucun Cargo.lock dans : /maison/inventee/Projects"),
+        "{}",
+        c[0].message
+    );
+}
+
+/// Le catalogue KEV rend critique et passe en tête ; l'EPSS élevé nomme et range (moyen, jamais plus bas) ; en
+/// français et en anglais ; seules les CVE des bibliothèques touchées sont demandées.
+#[test]
+fn kev_critique_epss_nomme_et_range() {
+    let fiches = || {
+        base_failles(vec![
+            faille("RUSTSEC-2026-0010", "a-inventee", "0", "2.0.0", &["CVE-2026-1001"]),
+            faille("GHSA-aaaa-bbbb-cccc", "b-inventee", "0", "2.0.0", &["CVE-2026-1002"]),
+            faille("RUSTSEC-2026-0012", "c-inventee", "0", "2.0.0", &["CVE-2026-1003"]),
+            faille("RUSTSEC-2026-0013", "d-inventee", "0", "2.0.0", &["CVE-2026-1004"]),
+        ])
+    };
+    let r = recherche(vec![(
+        "/p/Cargo.lock",
+        ["a-inventee", "b-inventee", "c-inventee", "d-inventee"]
+            .iter()
+            .map(|n| {
+                paquet(
+                    Ecosysteme::Crates,
+                    n,
+                    Some(if *n == "d-inventee" { "2.0.0" } else { "1.0.0" }),
+                )
+            })
+            .collect(),
+    )]);
+    let kev = ["CVE-2026-1002"];
+    let scores = [("CVE-2026-1001", 0.01), ("CVE-2026-1003", 0.9), ("CVE-2026-1002", 0.02)];
+    let mut demandees = Vec::new();
+    let c = juger_failles(
+        &r,
+        || Source::Lue(fiches()),
+        &mut sources_inventees(&kev, &scores, &mut demandees),
+    );
+    assert_eq!(demandees, ["CVE-2026-1001", "CVE-2026-1002", "CVE-2026-1003"]);
+    assert_eq!(c.len(), 3, "d-inventee 2.0.0 est corrigée");
+    assert_eq!(c[0].probleme, Some(Niveau::Critique));
+    assert!(
+        c[0].message
+            .starts_with("Activement exploitée (catalogue KEV de la CISA) : CVE-2026-1002.")
+    );
+    assert!(c[0].message.contains("b-inventee"));
+    assert_eq!(c[1].probleme, Some(Niveau::Moyen));
+    assert!(
+        c[1].message.contains("EPSS") && c[1].message.contains("CVE-2026-1003 (90 %)"),
+        "{}",
+        c[1].message
+    );
+    assert!(c[1].message.contains("c-inventee"));
+    assert_eq!(c[2].probleme, Some(Niveau::Moyen));
+    assert!(
+        c[2].message.starts_with("Bibliothèque Rust avec une faille connue"),
+        "{}",
+        c[2].message
+    );
+    let mut demandees = Vec::new();
+    let c = crate::langue::en_anglais(|| {
+        juger_failles(
+            &r,
+            || Source::Lue(fiches()),
+            &mut sources_inventees(&kev, &scores, &mut demandees),
+        )
+    });
+    assert!(
+        c[0].message
+            .starts_with("Actively exploited (CISA KEV catalog): CVE-2026-1002.")
+    );
+    assert!(c[1].message.contains("CVE-2026-1003 (90%)"), "{}", c[1].message);
+    assert!(
+        c[2].message.starts_with("Rust library with a known flaw"),
+        "{}",
+        c[2].message
+    );
+}
+
+/// Copie qui manque, plage illisible, catalogue ou classement qui manquent : dit en réserve, jamais « aucune
+/// faille » ; ce qui est trouvé reste trouvé.
+#[test]
+fn reserves_des_failles() {
+    let r = recherche(vec![(
+        "/p/Cargo.lock",
+        vec![
+            paquet(Ecosysteme::Crates, "a-inventee", Some("1.0.0")),
+            paquet(Ecosysteme::Crates, "b-inventee", Some("1.0.0")),
+        ],
+    )]);
+    let c = juger_failles(&r, || Source::Manque("copie absente".into()), &mut |_| panic!());
+    assert_eq!(c.len(), 1);
+    assert!(!c[0].verifie);
+    assert!(
+        c[0].message.contains("2 bibliothèques non jugées (copie absente)"),
+        "{}",
+        c[0].message
+    );
+    let fiches = || {
+        base_failles(vec![
+            faille("RUSTSEC-2026-0020", "a-inventee", "0", "2.0.0", &["CVE-2026-2001"]),
+            faille("RUSTSEC-2026-0021", "b-inventee", "pas-une-version", "2.0.0", &[]),
+        ])
+    };
+    let c = juger_failles(&r, || Source::Lue(fiches()), &mut |_| {
+        (Err("catalogue refusé".into()), Err("liste absente".into()))
+    });
+    assert_eq!(c.len(), 2);
+    assert_eq!(c[0].probleme, Some(Niveau::Moyen));
+    assert!(c[0].message.contains("a-inventee"));
+    let reserve = &c[1].message;
+    assert!(!c[1].verifie);
+    for attendu in [
+        "1 versions non comparées à leurs fiches : b-inventee 1.0.0",
+        "catalogue KEV) pas vérifiées : catalogue refusé",
+        "classement EPSS non disponible : liste absente",
+    ] {
+        assert!(reserve.contains(attendu), "{attendu} : {reserve}");
+    }
+    let mut vieille = fiches();
+    vieille.age = AGE_MAX + Duration::from_hours(48);
+    vieille.ecartees = 3;
+    let c = crate::langue::en_anglais(|| {
+        juger_failles(&r, || Source::Lue(vieille), &mut |_| {
+            (
+                Ok(HashSet::new()),
+                Ok(Classement::pour_essai(&[], &["EPSS copy refused"])),
+            )
+        })
+    });
+    let reserve = &c.last().unwrap().message;
+    for attendu in [
+        "crates.io copy",
+        "days old",
+        "3 unreadable records",
+        "EPSS copy refused",
+        "not checked",
+    ] {
+        assert!(reserve.contains(attendu), "{attendu} : {reserve}");
+    }
+}
+
+/// Un avis informatif de RustSec (plus maintenue, code non sûr) n'est pas dit « faille » ; au moins moyen.
+#[test]
+fn informatif_dit_autrement() {
+    let mut a = faille("RUSTSEC-2026-0030", "vieille-inventee", "0", "9.0.0", &[]);
+    a.touche.informatif = Some(crate::protection::osv::fiche::Informatif::NonMaintenu);
+    let r = recherche(vec![(
+        "/p/Cargo.lock",
+        vec![paquet(Ecosysteme::Crates, "vieille-inventee", Some("1.0.0"))],
+    )]);
+    let c = juger_failles(&r, || Source::Lue(base_failles(vec![a])), &mut |_| panic!());
+    assert_eq!(c[0].probleme, Some(Niveau::Moyen));
+    assert!(
+        c[0].message.contains("signalée par RustSec (plus maintenue)"),
+        "{}",
+        c[0].message
+    );
+    assert!(!c[0].message.contains("faille"), "{}", c[0].message);
+}
+
+/// Au-delà de `ALERTES_MAX`, les suivantes sont comptées dans une alerte, au niveau de la pire.
+#[test]
+fn alertes_failles_bornees() {
+    let noms: Vec<String> = (0..ALERTES_MAX + 4).map(|i| format!("lib-{i:03}")).collect();
+    let mut fiches: Vec<Avis> = noms
+        .iter()
+        .map(|n| faille("RUSTSEC-2026-0040", n, "0", "2.0.0", &[]))
+        .collect();
+    fiches.last_mut().unwrap().cves = vec!["CVE-2026-4004".into()];
+    let r = recherche(vec![(
+        "/p/Cargo.lock",
+        noms.iter()
+            .map(|n| paquet(Ecosysteme::Crates, n, Some("1.0.0")))
+            .collect(),
+    )]);
+    let kev = ["CVE-2026-4004"];
+    let mut demandees = Vec::new();
+    let c = juger_failles(
+        &r,
+        || Source::Lue(base_failles(fiches)),
+        &mut sources_inventees(&kev, &[], &mut demandees),
+    );
+    assert_eq!(c.len(), ALERTES_MAX + 1);
+    assert_eq!(
+        c[0].probleme,
+        Some(Niveau::Critique),
+        "la critique passe en tête, jamais comptée"
+    );
+    assert!(c[0].message.contains(noms.last().unwrap()));
+    assert!(c[ALERTES_MAX].message.contains("Et 4 autres bibliothèques Rust"));
+    assert_eq!(c[ALERTES_MAX].probleme, Some(Niveau::Moyen));
 }

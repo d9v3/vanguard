@@ -1,6 +1,8 @@
 //! La chaîne de développement : les paquets des projets de la personne (`protection::osv::projets`), jugés contre
 //! les fiches d'OSV gardées sur cet ordinateur (`protection::osv`). Un paquet malveillant connu (fiche `MAL-`, par
-//! son nom) est critique et nommé avec le fichier qui le tire. Rien ne part d'ici : les copies ont été rafraîchies au
+//! son nom) est critique et nommé avec le fichier qui le tire ; une bibliothèque Rust d'un `Cargo.lock` touchée par
+//! une faille connue (RustSec, GHSA), comparée en SemVer à la plage de la fiche, est au moins moyenne (critique au
+//! catalogue KEV, nommée par l'EPSS). Rien ne part d'ici : les copies ont été rafraîchies au
 //! bilan (`osv::rafraichir`, appelé ici, une fois pour toutes les règles), jamais avec un nom ni une version d'ici.
 //!
 //! Ce qui n'a pas pu être lu (une copie absente, refusée ou vieille, un fichier illisible, une borne atteinte) est
@@ -8,10 +10,13 @@
 
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
-use super::{Constat, alerte, impossible, ok};
+use super::{Constat, ParBilan, alerte, impossible, ok};
+use crate::protection::classement_epss::{self, Classement};
+use crate::protection::osv::fiche::Informatif;
 use crate::protection::osv::projets::{self, Coupure, NonLu, Recherche};
 use crate::protection::osv::verrous::{Ecosysteme, Paquet, nom_normalise};
 use crate::protection::osv::{self, Avis, Source, Verdict};
@@ -26,24 +31,52 @@ const NOMMES_MAX: usize = 5;
 /// Longueur affichée d'une phrase de réserve.
 const PHRASE_MAX: usize = 1_200;
 
+/// La recherche des projets de ce bilan, faite une fois pour les règles de la chaîne de développement ; `None` : le
+/// dossier personnel est inconnu.
+fn recherche() -> Option<Arc<Recherche>> {
+    static DU_BILAN: ParBilan<Option<Arc<Recherche>>> = ParBilan::new();
+    DU_BILAN.lire(|| {
+        let maison = crate::socle::maison();
+        let variable = std::env::var_os(projets::VARIABLE);
+        let (dossiers, relatifs) = projets::dossiers(&maison, variable.as_deref())?;
+        let registre = projets::registre_cargo(&maison, std::env::var_os("CARGO_HOME").as_deref());
+        Some(Arc::new(projets::chercher(&dossiers, &relatifs, registre.as_deref())))
+    })
+}
+
+fn maison_inconnue() -> Vec<Constat> {
+    vec![impossible(
+        CAT,
+        &trf!(
+            "dossier personnel inconnu ; nommez les dossiers de projets dans {}",
+            "home folder unknown; name the project folders in {}",
+            projets::VARIABLE
+        ),
+    )]
+}
+
 /// COM-CHN-001 : les paquets malveillants connus dans les projets.
 pub(super) fn paquets_malveillants() -> Vec<Constat> {
     let rafraichi = osv::rafraichir();
-    let maison = crate::socle::maison();
-    let variable = std::env::var_os(projets::VARIABLE);
-    let Some((dossiers, relatifs)) = projets::dossiers(&maison, variable.as_deref()) else {
-        return vec![impossible(
-            CAT,
-            &trf!(
-                "dossier personnel inconnu ; nommez les dossiers de projets dans {}",
-                "home folder unknown; name the project folders in {}",
-                projets::VARIABLE
-            ),
-        )];
+    let Some(r) = recherche() else {
+        return maison_inconnue();
     };
-    let registre = projets::registre_cargo(&maison, std::env::var_os("CARGO_HOME").as_deref());
-    let r = projets::chercher(&dossiers, &relatifs, registre.as_deref());
     juger(&r, &mut |eco| osv::source(eco, rafraichi.npm))
+}
+
+/// COM-CHN-002 : les bibliothèques Rust des projets touchées par une faille connue (RustSec, GHSA), jugées par leur
+/// version ; le catalogue KEV et l'EPSS (listes entières, au bilan) ne font que monter ou ranger.
+pub(super) fn failles_des_bibliotheques() -> Vec<Constat> {
+    let rafraichi = osv::rafraichir();
+    let Some(r) = recherche() else {
+        return maison_inconnue();
+    };
+    juger_failles(&r, || osv::source(Ecosysteme::Crates, rafraichi.npm), &mut |cves| {
+        (
+            crate::protection::kev::catalogue_selon(None).map(|v| v.into_iter().map(|e| e.cve).collect()),
+            crate::protection::classement_epss::classement(cves).map_err(String::from),
+        )
+    })
 }
 
 fn chemin(p: &Path) -> String {
@@ -81,21 +114,18 @@ fn non_lu(n: &NonLu) -> String {
     }
 }
 
-/// Ce que la recherche n'a pas pu lire, en phrases de réserve.
-fn reserves_de_la_recherche(r: &Recherche) -> Vec<String> {
+/// Ce que la recherche n'a pas pu lire, en phrases de réserve : seulement les fichiers que `garder` retient (les
+/// `Cargo.lock` pour les failles) ; les dossiers non parcourus et une recherche coupée, toujours.
+fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<String> {
     let mut v = Vec::new();
-    if !r.non_lus.is_empty() {
-        let noms: Vec<String> = r
-            .non_lus
-            .iter()
-            .map(|(p, n)| format!("{} ({})", chemin(p), non_lu(n)))
-            .collect();
-        v.push(trf!(
-            "{} non lus : {}",
-            "{} not read: {}",
-            r.non_lus.len(),
-            liste(&noms)
-        ));
+    let noms: Vec<String> = r
+        .non_lus
+        .iter()
+        .filter(|(p, _)| garder(p))
+        .map(|(p, n)| format!("{} ({})", chemin(p), non_lu(n)))
+        .collect();
+    if !noms.is_empty() {
+        v.push(trf!("{} non lus : {}", "{} not read: {}", noms.len(), liste(&noms)));
     }
     if r.trop_profonds > 0 {
         v.push(trf!(
@@ -127,7 +157,12 @@ fn reserves_de_la_recherche(r: &Recherche) -> Vec<String> {
             Coupure::Duree => tr!("recherche arrêtée, trop longue", "search stopped, too long").to_string(),
         });
     }
-    let ecartes: usize = r.fichiers.iter().map(|(_, l)| l.ecartes).sum();
+    let ecartes: usize = r
+        .fichiers
+        .iter()
+        .filter(|(f, _)| garder(f))
+        .map(|(_, l)| l.ecartes)
+        .sum();
     if ecartes > 0 {
         v.push(trf!(
             "{ecartes} paquets d'une forme refusée",
@@ -137,11 +172,26 @@ fn reserves_de_la_recherche(r: &Recherche) -> Vec<String> {
     v
 }
 
+/// Les dossiers de projets parcourus, nommés (la liste est réglable : la sortie dit où Vanguard a cherché).
+fn dossiers_lus(r: &Recherche) -> String {
+    let dossiers = liste(&r.dossiers.iter().map(|d| chemin(d)).collect::<Vec<_>>());
+    if dossiers.is_empty() {
+        tr!(
+            "aucun des dossiers de projets n'existe",
+            "none of the project folders exists"
+        )
+        .to_string()
+    } else {
+        dossiers
+    }
+}
+
 /// Un paquet touché, et ce qui le dit.
 struct Touche<'a> {
     paquet: &'a Paquet,
     avis: &'a Avis,
-    verdict: Verdict,
+    /// Sa version est touchée ; sinon, elle n'a pas pu être comparée.
+    critique: bool,
     fichiers: &'a [&'a Path],
 }
 
@@ -153,11 +203,11 @@ fn alerte_de(t: &Touche<'_>) -> Constat {
     let resume = if t.avis.resume.is_empty() {
         String::new()
     } else {
-        format!(" : {}", couper(&affichable(&t.avis.resume), 160))
+        format!("{}{}", tr!(" : ", ": "), couper(&affichable(&t.avis.resume), 160))
     };
     let fichiers = liste(&t.fichiers.iter().map(|f| chemin(f)).collect::<Vec<_>>());
-    match t.verdict {
-        Verdict::Touche => alerte(
+    if t.critique {
+        alerte(
             CAT,
             Niveau::Critique,
             trf!(
@@ -166,8 +216,9 @@ fn alerte_de(t: &Touche<'_>) -> Constat {
                 "Known malicious package: {eco} \"{nom}\" {version} ({id}{resume}), in {fichiers}. Remove it from the \
                  project without running it, then change the passwords and keys this computer may have exposed."
             ),
-        ),
-        Verdict::AVerifier => alerte(
+        )
+    } else {
+        alerte(
             CAT,
             Niveau::Eleve,
             trf!(
@@ -176,7 +227,16 @@ fn alerte_de(t: &Touche<'_>) -> Constat {
                 "Package named like a known malicious package: {eco} \"{nom}\" {version} ({id}{resume}), in \
                  {fichiers}. Its version could not be compared with the record: check it before running the project."
             ),
-        ),
+        )
+    }
+}
+
+/// Du plus grave au moins grave : touché, à vérifier, épargné.
+fn rang(v: Verdict) -> u8 {
+    match v {
+        Verdict::Touche => 0,
+        Verdict::AVerifier => 1,
+        Verdict::Epargne => 2,
     }
 }
 
@@ -245,12 +305,17 @@ pub(crate) fn juger(r: &Recherche, source: &mut dyn FnMut(Ecosysteme) -> Source)
             let Some(avis) = base.mal.get(&nom_normalise(*eco, &paquet.nom)) else {
                 continue;
             };
-            // Le verdict le plus grave des fiches de ce nom.
+            // Le verdict le plus grave des fiches de ce nom ; une version hors de toutes leurs plages est épargnée.
             let pire = avis
                 .iter()
                 .map(|a| (osv::verdict(paquet, &a.touche), a))
-                .min_by_key(|(v, _)| *v != Verdict::Touche);
+                .min_by_key(|(v, _)| rang(*v));
             let Some((verdict, avis)) = pire else { continue };
+            let critique = match verdict {
+                Verdict::Touche => true,
+                Verdict::AVerifier => false,
+                Verdict::Epargne => continue,
+            };
             if constats.len() >= ALERTES_MAX {
                 de_plus = de_plus.saturating_add(1);
                 continue;
@@ -258,7 +323,7 @@ pub(crate) fn juger(r: &Recherche, source: &mut dyn FnMut(Ecosysteme) -> Source)
             constats.push(alerte_de(&Touche {
                 paquet,
                 avis,
-                verdict,
+                critique,
                 fichiers,
             }));
         }
@@ -273,18 +338,9 @@ pub(crate) fn juger(r: &Recherche, source: &mut dyn FnMut(Ecosysteme) -> Source)
             ),
         ));
     }
-    reserves.extend(reserves_de_la_recherche(r));
+    reserves.extend(reserves_de_la_recherche(r, |_| true));
     let fichiers = r.fichiers.len();
-    let dossiers = liste(&r.dossiers.iter().map(|d| chemin(d)).collect::<Vec<_>>());
-    let dossiers = if dossiers.is_empty() {
-        tr!(
-            "aucun des dossiers de projets n'existe",
-            "none of the project folders exists"
-        )
-        .to_string()
-    } else {
-        dossiers
-    };
+    let dossiers = dossiers_lus(r);
     let notes = if notes.is_empty() {
         String::new()
     } else {
@@ -322,6 +378,279 @@ pub(crate) fn juger(r: &Recherche, source: &mut dyn FnMut(Ecosysteme) -> Source)
     constats
 }
 
+/// Ce que le catalogue KEV (les CVE exploitées) et l'EPSS disent des CVE demandées, ou pourquoi ils manquent.
+type Sources = (Result<HashSet<String>, String>, Result<Classement, String>);
+
+/// Un `Cargo.lock` : seul fichier jugé pour les failles. Le registre de Cargo garde aussi les versions remplacées
+/// depuis longtemps : il dirait des failles déjà corrigées dans chaque projet.
+fn cargo_lock(p: &Path) -> bool {
+    p.file_name().is_some_and(|n| n == "Cargo.lock")
+}
+
+/// Une bibliothèque touchée, avec ses fiches.
+struct Touchee<'a> {
+    paquet: &'a Paquet,
+    fichiers: &'a [&'a Path],
+    avis: Vec<&'a Avis>,
+    au_kev: Vec<&'a str>,
+    epss: Option<(&'a str, f64)>,
+}
+
+impl Touchee<'_> {
+    fn niveau(&self) -> Niveau {
+        if self.au_kev.is_empty() {
+            Niveau::Moyen
+        } else {
+            Niveau::Critique
+        }
+    }
+
+    fn score(&self) -> Option<f64> {
+        self.epss.map(|(_, s)| s)
+    }
+}
+
+/// Le genre d'un avis informatif, dit en clair.
+fn informatif(i: Informatif) -> &'static str {
+    match i {
+        Informatif::NonMaintenu => tr!("plus maintenue", "no longer maintained"),
+        Informatif::NonSur => tr!("code non sûr (mémoire)", "unsound code (memory)"),
+        Informatif::Note => tr!("avis informatif", "informational advisory"),
+    }
+}
+
+fn alerte_de_faille(t: &Touchee<'_>) -> Constat {
+    let nom = affichable(&t.paquet.nom);
+    let version = version(t.paquet);
+    let ids = liste(&t.avis.iter().map(|a| affichable(&a.id)).collect::<Vec<_>>());
+    let resume = t
+        .avis
+        .iter()
+        .find(|a| !a.resume.is_empty())
+        .map_or_else(String::new, |a| {
+            format!("{}{}", tr!(" : ", ": "), couper(&affichable(&a.resume), 160))
+        });
+    let fichiers = liste(&t.fichiers.iter().map(|f| chemin(f)).collect::<Vec<_>>());
+    // Seulement des avis informatifs (plus maintenue, code non sûr) : pas une faille, dit autrement.
+    let genres: Option<Vec<Informatif>> = t.avis.iter().map(|a| a.touche.informatif).collect();
+    let mut message = match genres {
+        Some(mut g) => {
+            g.dedup();
+            let g = g.into_iter().map(informatif).collect::<Vec<_>>().join(", ");
+            trf!(
+                "Bibliothèque Rust signalée par RustSec ({g}) : « {nom} » {version} ({ids}{resume}), dans {fichiers}. \
+                 Remplacez-la, ou mettez-la à jour si une version corrigée existe.",
+                "Rust library flagged by RustSec ({g}): \"{nom}\" {version} ({ids}{resume}), in {fichiers}. Replace \
+                 it, or update it if a fixed version exists."
+            )
+        }
+        None => trf!(
+            "Bibliothèque Rust avec une faille connue : « {nom} » {version} ({ids}{resume}), dans {fichiers}. \
+             Mettez-la à jour (cargo update -p {nom}), puis recompilez le projet.",
+            "Rust library with a known flaw: \"{nom}\" {version} ({ids}{resume}), in {fichiers}. Update it (cargo \
+             update -p {nom}), then rebuild the project."
+        ),
+    };
+    if let Some((cve, score)) = t.epss {
+        message = trf!(
+            "Probabilité d'exploitation élevée selon l'EPSS de FIRST : {cve} ({}). {message}",
+            "High exploitation probability according to FIRST's EPSS: {cve} ({}). {message}",
+            classement_epss::pour_cent(score)
+        );
+    }
+    if !t.au_kev.is_empty() {
+        message = trf!(
+            "Activement exploitée (catalogue KEV de la CISA) : {}. {message}",
+            "Actively exploited (CISA KEV catalog): {}. {message}",
+            liste(&t.au_kev.iter().map(|c| (*c).to_string()).collect::<Vec<_>>())
+        );
+    }
+    alerte(CAT, t.niveau(), message)
+}
+
+/// Le jugement des failles des bibliothèques Rust d'une recherche : les fiches de crates.io données par `source`
+/// (demandée seulement s'il y a un `Cargo.lock`), le catalogue KEV et l'EPSS par `sources` (seulement s'il y a des
+/// CVE). Une bibliothèque touchée est au moins moyenne, critique si une de ses CVE est exploitée ; l'EPSS la nomme et
+/// la range, sans jamais rien baisser. Une version qui n'a pas pu être comparée est dite en réserve.
+pub(crate) fn juger_failles(
+    r: &Recherche,
+    source: impl FnOnce() -> Source,
+    sources: &mut dyn FnMut(&HashSet<String>) -> Sources,
+) -> Vec<Constat> {
+    let mut paquets: BTreeMap<&Paquet, Vec<&Path>> = BTreeMap::new();
+    let mut locks = 0usize;
+    for (f, lu) in r.fichiers.iter().filter(|(f, _)| cargo_lock(f)) {
+        locks = locks.saturating_add(1);
+        for p in lu.paquets.iter().filter(|p| p.ecosysteme == Ecosysteme::Crates) {
+            paquets.entry(p).or_default().push(f.as_path());
+        }
+    }
+    let mut reserves = reserves_de_la_recherche(r, cargo_lock);
+    let dossiers = dossiers_lus(r);
+    let juges = paquets.len();
+    let base = if paquets.is_empty() {
+        None
+    } else {
+        match source() {
+            Source::Lue(b) => Some(b),
+            Source::Manque(raison) => {
+                reserves.insert(
+                    0,
+                    trf!(
+                        "crates.io : {juges} bibliothèques non jugées ({raison})",
+                        "crates.io: {juges} libraries not judged ({raison})"
+                    ),
+                );
+                None
+            }
+        }
+    };
+    let mut touchees: Vec<Touchee<'_>> = Vec::new();
+    let mut a_verifier: Vec<String> = Vec::new();
+    if let Some(base) = &base {
+        if base.age > osv::AGE_MAX {
+            let jours = base.age.as_secs().checked_div(86_400).unwrap_or(0);
+            reserves.push(trf!(
+                "copie de crates.io vieille de {jours} jours",
+                "crates.io copy {jours} days old"
+            ));
+        }
+        if base.ecartees > 0 {
+            reserves.push(trf!(
+                "crates.io : {} fiches illisibles",
+                "crates.io: {} unreadable records",
+                base.ecartees
+            ));
+        }
+        for (paquet, fichiers) in &paquets {
+            let Some(fiches) = base.failles.get(&nom_normalise(Ecosysteme::Crates, &paquet.nom)) else {
+                continue;
+            };
+            let mut avis = Vec::new();
+            let mut douteux = false;
+            for a in fiches {
+                match osv::verdict(paquet, &a.touche) {
+                    Verdict::Touche => avis.push(a),
+                    Verdict::AVerifier => douteux = true,
+                    Verdict::Epargne => {}
+                }
+            }
+            if douteux {
+                a_verifier.push(format!("{} {}", affichable(&paquet.nom), version(paquet)));
+            }
+            if !avis.is_empty() {
+                touchees.push(Touchee {
+                    paquet,
+                    fichiers,
+                    avis,
+                    au_kev: Vec::new(),
+                    epss: None,
+                });
+            }
+        }
+    }
+    if !a_verifier.is_empty() {
+        reserves.push(trf!(
+            "{} versions non comparées à leurs fiches : {}",
+            "{} versions not compared with their records: {}",
+            a_verifier.len(),
+            liste(&a_verifier)
+        ));
+    }
+    let cves: HashSet<String> = touchees
+        .iter()
+        .flat_map(|t| t.avis.iter().flat_map(|a| a.cves.iter().cloned()))
+        .collect();
+    if !cves.is_empty() {
+        let (kev, epss) = sources(&cves);
+        match &kev {
+            Ok(kev) => {
+                for t in &mut touchees {
+                    let mut au_kev: Vec<&str> = t
+                        .avis
+                        .iter()
+                        .flat_map(|a| a.cves.iter().map(String::as_str))
+                        .filter(|c| kev.contains(*c))
+                        .collect();
+                    au_kev.sort_unstable();
+                    au_kev.dedup();
+                    t.au_kev = au_kev;
+                }
+            }
+            Err(raison) => reserves.push(trf!(
+                "failles exploitées (catalogue KEV) pas vérifiées : {raison}",
+                "exploited flaws (KEV catalog) not checked: {raison}"
+            )),
+        }
+        match &epss {
+            Ok(classement) => {
+                for t in &mut touchees {
+                    // Déjà critique par le catalogue : l'EPSS n'a rien à ajouter.
+                    let deja_critique = |_: &str| !t.au_kev.is_empty();
+                    t.epss = classement
+                        .elevees(
+                            t.avis.iter().flat_map(|a| a.cves.iter().map(String::as_str)),
+                            &deja_critique,
+                        )
+                        .first()
+                        .copied();
+                }
+                reserves.extend(classement.reserves.iter().cloned());
+                if classement.suspect {
+                    reserves.extend(classement.sans_score.iter().cloned());
+                }
+            }
+            Err(raison) => reserves.push(classement_epss::non_disponible(raison)),
+        }
+    }
+    // Celle du catalogue KEV d'abord, puis la plus probable selon l'EPSS, puis par nom.
+    touchees.sort_by(|a, b| {
+        classement_epss::comparer(!a.au_kev.is_empty(), a.score(), !b.au_kev.is_empty(), b.score())
+            .then(a.paquet.cmp(b.paquet))
+    });
+    let reste = touchees.split_off(touchees.len().min(ALERTES_MAX));
+    let mut constats: Vec<Constat> = touchees.iter().map(alerte_de_faille).collect();
+    if let Some(pire) = reste.iter().map(Touchee::niveau).max() {
+        constats.push(alerte(
+            CAT,
+            pire,
+            trf!(
+                "Et {} autres bibliothèques Rust avec une faille connue.",
+                "And {} more Rust libraries with a known flaw.",
+                reste.len()
+            ),
+        ));
+    }
+    if !reserves.is_empty() {
+        constats.push(impossible(
+            CAT,
+            &couper(
+                &trf!(
+                    "{juges} bibliothèques Rust jugées dans {locks} Cargo.lock ({dossiers}) ; non vérifié : {}",
+                    "{juges} Rust libraries judged in {locks} Cargo.lock files ({dossiers}); not checked: {}",
+                    reserves.join(" ; ")
+                ),
+                PHRASE_MAX,
+            ),
+        ));
+    } else if constats.is_empty() {
+        constats.push(ok(
+            CAT,
+            if locks == 0 {
+                trf!("Aucun Cargo.lock dans : {dossiers}.", "No Cargo.lock in: {dossiers}.")
+            } else {
+                trf!(
+                    "Aucune faille connue (RustSec, GHSA) parmi {juges} bibliothèques Rust de {locks} Cargo.lock \
+                     ({dossiers}).",
+                    "No known flaw (RustSec, GHSA) among {juges} Rust libraries in {locks} Cargo.lock files \
+                     ({dossiers})."
+                )
+            },
+        ));
+    }
+    constats
+}
+
 /// COM-CHN-001 au corpus de détection : `fiche|écosystème|identifiant|nom` (une fiche `MAL-`, toutes versions) et
 /// `paquet|écosystème|nom|version|fichier` (un paquet lu dans un fichier de verrouillage).
 #[cfg(test)]
@@ -345,6 +674,7 @@ pub(super) fn corpus(e: &crate::modele::corpus::Entree) -> Vec<Constat> {
             .push(Avis {
                 id: c[1].into(),
                 resume: String::new(),
+                cves: Vec::new(),
                 touche: ToucheOsv {
                     ecosysteme: c[0].into(),
                     nom: c[2].into(),
@@ -353,6 +683,7 @@ pub(super) fn corpus(e: &crate::modele::corpus::Entree) -> Vec<Constat> {
                         evenements: vec![Evenement::Introduite("0".into())],
                     }],
                     versions: Vec::new(),
+                    informatif: None,
                 },
             });
     }

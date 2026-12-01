@@ -27,6 +27,11 @@ pub(crate) fn fiche_inventee(id: &str, eco: &str, nom: &str, date: i64) -> Strin
 /// Un export inventé de `n` fiches (la plus récente modifiée à `date`) et `illisibles` entrées qui ne sont pas des
 /// fiches.
 pub(crate) fn export_invente(eco: &str, n: usize, date: i64, illisibles: usize) -> Vec<u8> {
+    export_invente_avec(eco, n, date, illisibles, &[])
+}
+
+/// `export_invente`, avec les fiches `en_plus` (nom d'entrée, contenu).
+fn export_invente_avec(eco: &str, n: usize, date: i64, illisibles: usize, en_plus: &[(&str, String)]) -> Vec<u8> {
     let mut contenus: Vec<(String, Vec<u8>)> = (0..n)
         .map(|i| {
             let id = format!("MAL-2026-{i}");
@@ -40,6 +45,7 @@ pub(crate) fn export_invente(eco: &str, n: usize, date: i64, illisibles: usize) 
         })
         .collect();
     contenus.extend((0..illisibles).map(|i| (format!("X-{i}.json"), b"{}".to_vec())));
+    contenus.extend(en_plus.iter().map(|(n, c)| ((*n).to_string(), c.clone().into_bytes())));
     let entrees: Vec<(&str, u16, &[u8])> = contenus.iter().map(|(n, c)| (n.as_str(), 8, c.as_slice())).collect();
     crate::archives::zip::essais::archive_controlee(&entrees)
 }
@@ -493,7 +499,45 @@ fn juge_sur_les_copies() {
     let (exports, liste, index) = lieux(dossier);
     let maintenant = crate::socle::cache::maintenant_signe();
     let fichiers = {
-        let crates = export_invente("crates.io", 3_300, maintenant - 3_600, 0);
+        // Deux fiches de failles, au vrai format de RustSec : l'une touche la version de chez nous (et sa CVE est
+        // au catalogue KEV inventé), l'autre est un avis informatif.
+        let faille = |id: &str, nom: &str, evenements: &str, informatif: &str| {
+            let alias = if informatif == "null" { r#""CVE-2026-0099""# } else { "" };
+            format!(
+                r#"{{"id":"{id}","modified":"{}","summary":"Faille inventee","aliases":[{alias}],
+                "affected":[{{"package":{{"ecosystem":"crates.io","name":"{nom}"}},
+                "ranges":[{{"type":"SEMVER","events":[{evenements}]}}],
+                "database_specific":{{"categories":[],"cvss":null,"informational":{informatif}}}}}],
+                "database_specific":{{"license":"CC0-1.0"}}}}"#,
+                rfc(maintenant - 7_200)
+            )
+        };
+        let crates = export_invente_avec(
+            "crates.io",
+            3_300,
+            maintenant - 3_600,
+            0,
+            &[
+                (
+                    "RUSTSEC-2026-0099.json",
+                    faille(
+                        "RUSTSEC-2026-0099",
+                        "projet-de-chez-nous",
+                        r#"{"introduced":"4.0.0"},{"fixed":"4.5.7"}"#,
+                        "null",
+                    ),
+                ),
+                (
+                    "RUSTSEC-2026-0100.json",
+                    faille(
+                        "RUSTSEC-2026-0100",
+                        "paquet-invente-7",
+                        r#"{"introduced":"0.0.0-0"}"#,
+                        r#""unmaintained""#,
+                    ),
+                ),
+            ],
+        );
         let pypi = export_invente("PyPI", 8_100, maintenant - 3_600, 0);
         let vscode = export_invente("VSCode", 21, maintenant - 3_600, 0);
         let liste = liste_inventee(186_000, &[(maintenant - 60, "MAL-2026-104")]);
@@ -558,6 +602,42 @@ fn juge_sur_les_copies() {
                 "{nom} : {critiques:?}"
             );
         }
+    }
+    // Les failles de crates.io, lues dans la même copie par le vrai lecteur, jugées par leur version.
+    for anglais in [false, true] {
+        let juger = || {
+            crate::machine::chaine_dev::juger_failles(
+                &recherche,
+                || source_sous(Ecosysteme::Crates, exports, liste, index, npm),
+                &mut |cves| {
+                    assert_eq!(cves.iter().collect::<Vec<_>>(), ["CVE-2026-0099"]);
+                    (
+                        Ok(cves.clone()),
+                        Ok(crate::protection::classement_epss::Classement::default()),
+                    )
+                },
+            )
+        };
+        let c = if anglais {
+            crate::langue::en_anglais(juger)
+        } else {
+            juger()
+        };
+        assert_eq!(c.len(), 2, "{:?}", c.iter().map(|c| &c.message).collect::<Vec<_>>());
+        assert_eq!(c[0].probleme, Some(crate::risk::Niveau::Critique));
+        assert!(
+            c[0].message.contains("RUSTSEC-2026-0099") && c[0].message.contains("/a/Cargo.lock"),
+            "{}",
+            c[0].message
+        );
+        assert!(c[0].message.contains("CVE-2026-0099"));
+        assert_eq!(c[1].probleme, Some(crate::risk::Niveau::Moyen));
+        let informatif = if anglais {
+            "no longer maintained"
+        } else {
+            "plus maintenue"
+        };
+        assert!(c[1].message.contains(informatif) && c[1].message.contains("RUSTSEC-2026-0100"));
     }
     assert!(chemins.lock().unwrap().is_empty(), "le jugement n'a rien demandé");
     propre(dossier);
@@ -641,4 +721,53 @@ fn hors_ligne_rien_ne_part() {
     });
     assert!(c.iter().all(|c| !c.verifie), "copies absentes : réserve");
     println!("hors-ligne-verifie");
+}
+
+/// Le verdict d'une fiche : SemVer pour crates.io et npm (épargné seulement si chaque plage a été lue en entier) ;
+/// PyPI, une plage Git ou une borne illisible : à vérifier, jamais épargné.
+#[test]
+fn verdict_par_semver() {
+    use fiche::{Evenement as E, Genre, Plage, Touche};
+    let touche = |genre, evenements: Vec<E>| Touche {
+        ecosysteme: String::new(),
+        nom: String::new(),
+        plages: vec![Plage { genre, evenements }],
+        versions: vec!["9.9.9".into()],
+        informatif: None,
+    };
+    let plage = || vec![E::Introduite("1.0.0".into()), E::Corrigee("1.4.2".into())];
+    let p = |eco, v: Option<&str>| verrous::Paquet {
+        ecosysteme: eco,
+        nom: String::new(),
+        version: v.map(Into::into),
+    };
+    for eco in [Ecosysteme::Crates, Ecosysteme::Npm] {
+        let t = touche(Genre::Semver, plage());
+        for (v, attendu) in [
+            ("1.0.0", Verdict::Touche),
+            ("1.4.1", Verdict::Touche),
+            ("1.4.2-rc.1", Verdict::Touche),
+            ("9.9.9", Verdict::Touche),
+            ("0.9.9", Verdict::Epargne),
+            ("1.4.2", Verdict::Epargne),
+            ("1.0.0-alpha", Verdict::Epargne),
+            ("pas-une-version", Verdict::AVerifier),
+        ] {
+            assert_eq!(verdict(&p(eco, Some(v)), &t), attendu, "{v}");
+        }
+        assert_eq!(verdict(&p(eco, None), &t), Verdict::AVerifier);
+        let illisible = touche(Genre::Ecosysteme, vec![E::Introduite("1.x".into())]);
+        assert_eq!(verdict(&p(eco, Some("0.1.0")), &illisible), Verdict::AVerifier);
+        let git = touche(Genre::Git, vec![E::Introduite("abc123".into())]);
+        assert_eq!(verdict(&p(eco, Some("0.1.0")), &git), Verdict::AVerifier);
+        let mut deux = touche(Genre::Semver, plage());
+        deux.plages.push(Plage {
+            genre: Genre::Git,
+            evenements: vec![E::Introduite("abc123".into())],
+        });
+        assert_eq!(verdict(&p(eco, Some("0.1.0")), &deux), Verdict::AVerifier);
+    }
+    let t = touche(Genre::Ecosysteme, plage());
+    assert_eq!(verdict(&p(Ecosysteme::PyPI, Some("0.9.9")), &t), Verdict::AVerifier);
+    assert_eq!(verdict(&p(Ecosysteme::PyPI, Some("9.9.9")), &t), Verdict::Touche);
 }

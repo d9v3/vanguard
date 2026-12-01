@@ -206,6 +206,9 @@ proc-macro2 = { version = "1.0.107", default-features = false }
 # cargo audit jugent la version. Jamais en dessous de 0.13.0 : la 0.12.3 amenait `encoding`, abandonnée
 # (RUSTSEC-2021-0153), que deny.toml refuse ; toujours absente de Cargo.lock avec la 0.15.1 (encoding_rs seulement).
 evtx = { version = "=0.15.1", default-features = false }
+# Oracle du lecteur SemVer maison (src/protection/osv/semver.rs) : ses essais tirés au hasard comparent l'ordre et la
+# forme à ceux de Cargo. Déjà dans Cargo.lock (rustc_version, à la construction) ; jamais dans le programme.
+semver = "1.0.28"
 # Oracle du moteur YARA maison (src/protection/moteur_yara.rs) : ses tests compilent les mêmes règles avec YARA-X et
 # comparent les correspondances, fichier par fichier, et les champs des modules pe et elf. Jamais dans le programme
 # (`cargo tree -e normal` ne le montre pas) : il y amenait wasmtime et cranelift, 150 crates de plus, et du C à

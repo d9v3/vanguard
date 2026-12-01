@@ -58,6 +58,20 @@ pub(crate) struct Touche {
     pub nom: String,
     pub plages: Vec<Plage>,
     pub versions: Vec<String>,
+    /// RustSec : un avis informatif (`database_specific.informational`), pas une faille.
+    #[serde(default)]
+    pub informatif: Option<Informatif>,
+}
+
+/// Le genre d'un avis informatif de RustSec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Informatif {
+    /// « unmaintained » : plus maintenu.
+    NonMaintenu,
+    /// « unsound » : du code qui peut corrompre la mémoire s'il est mal appelé.
+    NonSur,
+    /// « notice », ou un genre que Vanguard ne connaît pas encore.
+    Note,
 }
 
 /// Une plage d'OSV : son genre et ses événements, dans l'ordre de la fiche.
@@ -105,6 +119,15 @@ struct ToucheBrute {
     ranges: Vec<PlageBrute>,
     #[serde(default)]
     versions: Vec<String>,
+    #[serde(default)]
+    database_specific: Option<SpecifiqueBrut>,
+}
+
+/// Le seul champ lu de `database_specific` : les autres (catégories, CVSS…) sont ignorés.
+#[derive(Deserialize)]
+struct SpecifiqueBrut {
+    #[serde(default)]
+    informational: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -208,10 +231,19 @@ fn touche(t: ToucheBrute) -> Option<Touche> {
         return None;
     }
     let plages = t.ranges.into_iter().map(plage).collect::<Option<Vec<_>>>()?;
+    let informatif = t
+        .database_specific
+        .and_then(|d| d.informational)
+        .map(|i| match i.as_str() {
+            "unmaintained" => Informatif::NonMaintenu,
+            "unsound" => Informatif::NonSur,
+            _ => Informatif::Note,
+        });
     Some(Touche {
         ecosysteme: paquet.ecosystem,
         nom: paquet.name,
         plages,
+        informatif,
         versions: t.versions,
     })
 }
@@ -281,6 +313,25 @@ pub(crate) mod tests {
         .unwrap();
         assert!(!f.malveillante());
         assert_eq!(f.touches[0].plages[0].evenements.len(), 2);
+        assert_eq!(f.touches[0].informatif, None);
+        // L'avis informatif de RustSec, dans `affected[].database_specific` ; les autres champs y sont ignorés.
+        let avec = |info: &str| {
+            format!(
+                r#"{{"id":"RUSTSEC-2026-0002","modified":"2026-11-30T10:00:00Z","affected":[{{"package":
+                {{"ecosystem":"crates.io","name":"caisse"}},"database_specific":{{"categories":["x"],"cvss":null,
+                "informational":{info}}}}}]}}"#
+            )
+        };
+        let genre = |info: &str| lire(avec(info).as_bytes()).map(|f| f.touches[0].informatif);
+        assert_eq!(genre(r#""unmaintained""#), Some(Some(Informatif::NonMaintenu)));
+        assert_eq!(genre(r#""unsound""#), Some(Some(Informatif::NonSur)));
+        assert_eq!(genre(r#""notice""#), Some(Some(Informatif::Note)));
+        assert_eq!(genre("null"), Some(None));
+        assert_eq!(
+            genre("3"),
+            None,
+            "une forme inattendue refuse la fiche, qui est comptée illisible"
+        );
         let retiree = r#"{"id":"MAL-2026-2","modified":"2026-11-30T10:00:00Z","withdrawn":"2026-11-30T11:00:00Z"}"#;
         assert!(lire(retiree.as_bytes()).unwrap().retiree);
     }

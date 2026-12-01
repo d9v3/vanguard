@@ -367,3 +367,22 @@ regle!(
     ],
     super::chaine_dev::paquets_malveillants
 );
+
+regle!(
+    "COM-CHN-002",
+    Os::Tous,
+    751,
+    (
+        "bibliothèques Rust des projets avec une faille connue (RustSec, GHSA)",
+        "Rust libraries in projects with a known flaw (RustSec, GHSA)"
+    ),
+    &[
+        "CIS Controls v8 16.4",
+        "CIS Controls v8 7.4",
+        "RustSec Advisory Database",
+        "OSV",
+        "CISA KEV",
+        "FIRST EPSS"
+    ],
+    super::chaine_dev::failles_des_bibliotheques
+);
