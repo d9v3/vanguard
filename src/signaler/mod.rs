@@ -57,7 +57,7 @@ const CCCS: &str = "https://www.cyber.gc.ca/fr/cyberincidents";
 /// Le chargeur de la liste des CNA, donné par l'appelant (`protection::liste_cna::pour_signaler`) : ce module ne
 /// télécharge rien lui-même. Son argument : `true` pour la demander (rafraîchie au besoin, sauf hors ligne),
 /// `false` pour la copie gardée seule.
-pub(crate) type ChargeurCna = fn(bool) -> Result<crate::protection::cna::Annuaire, String>;
+pub(crate) type ChargeurCna = fn(bool) -> Result<crate::protection::cna::Annuaire, crate::modele::Echec>;
 
 /// Les options de la commande.
 pub(crate) struct Options {

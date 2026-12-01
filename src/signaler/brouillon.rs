@@ -101,7 +101,7 @@ pub(crate) enum Fournisseur {
     /// Un éditeur reconnu, et la liste des CNA lue hors du module (ou pourquoi elle ne l'a pas été).
     Connu {
         editeur: &'static Editeur,
-        cna: Result<Annuaire, String>,
+        cna: Result<Annuaire, crate::modele::Echec>,
     },
 }
 
@@ -629,7 +629,7 @@ fn contact(fiche: &Fiche, l: Langue, fournisseur: &Fournisseur, masque: &Masque,
                 )
                 .into(),
             ));
-            lignes.push(Texte::Vanguard(masque.masquer(raison, d)));
+            lignes.push(Texte::Vanguard(masque.masquer(&raison.to_string(), d)));
         }
     }
     lignes.push(Texte::Note(match editeur.domaine {

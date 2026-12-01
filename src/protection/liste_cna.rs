@@ -73,10 +73,21 @@ pub(crate) fn demande() -> crate::http::Demande<'static> {
     }
 }
 
+/// Pourquoi la liste n'est pas disponible, par le canal d'erreur commun : sa phrase, déjà dans la langue de
+/// l'interface, que le brouillon dit telle quelle.
+pub(crate) type Indisponible = crate::modele::Echec;
+
+/// Le contexte de ses échecs.
+const CONTEXTE: &str = "signaler/cna";
+
+fn indisponible(phrase: impl Into<String>) -> Indisponible {
+    Indisponible::echoue(CONTEXTE, phrase)
+}
+
 /// La liste pour un brouillon de `signaler`. `telecharger` : la demander au cache (rafraîchie au-delà de `FRAICHE`,
 /// sauf hors ligne) ; sinon (le brouillon en JSON, fait sans question) la copie gardée seule, rien ne part. `Err` :
 /// pourquoi elle n'est pas disponible (le brouillon la dit, avec le CCCS et la phrase de security.txt).
-pub(crate) fn pour_signaler(telecharger: bool) -> Result<Annuaire, String> {
+pub(crate) fn pour_signaler(telecharger: bool) -> Result<Annuaire, Indisponible> {
     if telecharger {
         return annuaire_de(crate::socle::cache::liste_gardee(
             demande(),
@@ -88,42 +99,43 @@ pub(crate) fn pour_signaler(telecharger: bool) -> Result<Annuaire, String> {
     }
     match crate::socle::cache::gardee(LIEU, crate::socle::cache::LISTE_MAX) {
         Ok(Some(copie)) => lire_copie(copie, None),
-        Ok(None) => Err(tr!(
+        Ok(None) => Err(indisponible(tr!(
             "aucune copie gardée, et rien n'est téléchargé pour un brouillon en JSON",
             "no kept copy, and nothing is downloaded for a JSON draft"
-        )
-        .to_string()),
-        Err(refus) => Err(refus.texte()),
+        ))),
+        Err(refus) => Err(Indisponible::refuse(CONTEXTE, refus.texte())),
     }
 }
 
 /// L'annuaire d'après une liste demandée au cache : sa copie (la nouvelle ou celle d'avant), et pourquoi elle n'a pas
 /// été rafraîchie.
-fn annuaire_de(liste: Liste) -> Result<Annuaire, String> {
+fn annuaire_de(liste: Liste) -> Result<Annuaire, Indisponible> {
     // `resultat` rend la copie d'avant sans son manque : il se garde ici, pour être dit.
     let manque = liste.manque;
-    let copie = liste.resultat(false).map_err(|e| match e {
-        Echec::Reponse(code) => trf!("GitHub a répondu {code}", "GitHub answered {code}"),
-        Echec::SansReponse => tr!("pas d'Internet ?", "no Internet?").to_string(),
-        autre => autre.raison(),
+    let copie = liste.resultat(false).map_err(|e| {
+        indisponible(match e {
+            Echec::Reponse(code) => trf!("GitHub a répondu {code}", "GitHub answered {code}"),
+            Echec::SansReponse => tr!("pas d'Internet ?", "no Internet?").to_string(),
+            autre => autre.raison(),
+        })
     })?;
     lire_copie(copie, manque)
 }
 
 /// L'annuaire d'une copie gardée (`age` : depuis son téléchargement).
-fn lire_copie((octets, age): (Vec<u8>, Duration), manque: Option<Echec>) -> Result<Annuaire, String> {
+fn lire_copie((octets, age): (Vec<u8>, Duration), manque: Option<Echec>) -> Result<Annuaire, Indisponible> {
     if age > TROP_VIEILLE {
         let vieille = tr!(
             "copie de plus de deux mois, rafraîchissement impossible",
             "copy more than two months old, could not refresh it"
         );
-        return Err(match manque {
+        return Err(indisponible(match manque {
             Some(m) => trf!("{vieille} ({})", "{vieille} ({})", m.raison()),
             None => vieille.to_string(),
-        });
+        }));
     }
     let lu = cna::lire(&octets)
-        .ok_or_else(|| tr!("copie de la liste illisible", "copy of the list unreadable").to_string())?;
+        .ok_or_else(|| indisponible(tr!("copie de la liste illisible", "copy of the list unreadable")))?;
     let mut reserves = Vec::new();
     match manque {
         Some(Echec::Invraisemblable(i)) => reserves.push(trf!(
@@ -197,7 +209,7 @@ mod tests {
     }
 
     /// La liste demandée au serveur local (copie toujours à redemander, note d'un refus oubliée), gardée à `lieu`.
-    fn recu(lieu: (&str, &str), reponse: Vec<u8>) -> Result<Annuaire, String> {
+    fn recu(lieu: (&str, &str), reponse: Vec<u8>) -> Result<Annuaire, Indisponible> {
         crate::socle::cache::oublier_redemande_pour_essai(lieu);
         let (adresse, fil) = serveur(reponse);
         let l = crate::socle::cache::liste_gardee(
@@ -297,7 +309,9 @@ mod tests {
         propre(lieu);
         // Sans copie : la panne est dite, jamais un annuaire vide.
         assert_eq!(
-            recu(lieu, reponse("503 Service Unavailable", b"")).unwrap_err(),
+            recu(lieu, reponse("503 Service Unavailable", b""))
+                .unwrap_err()
+                .to_string(),
             "GitHub a répondu 503"
         );
         assert!(recu(lieu, reponse("200 OK", b"[1]")).is_err());
@@ -309,7 +323,9 @@ mod tests {
     #[test]
     fn copie_vieille_illisible_ou_ecornee() {
         let lire = |octets: Vec<u8>, jours: u64, manque| lire_copie((octets, Duration::from_hours(jours * 24)), manque);
-        let e = lire(liste_inventee(300, &[]), 61, Some(Echec::HorsLigne)).unwrap_err();
+        let e = lire(liste_inventee(300, &[]), 61, Some(Echec::HorsLigne))
+            .unwrap_err()
+            .to_string();
         assert_eq!(
             e,
             format!(
@@ -318,7 +334,7 @@ mod tests {
             )
         );
         assert_eq!(
-            lire(b"pas du json".to_vec(), 0, None).unwrap_err(),
+            lire(b"pas du json".to_vec(), 0, None).unwrap_err().to_string(),
             "copie de la liste illisible"
         );
         let a = lire(liste_inventee(300, &[]), 8, None).unwrap();
@@ -340,8 +356,8 @@ mod tests {
             let mut v = lire(liste_inventee(300, &["{}".to_string()]), 8, Some(Echec::HorsLigne))
                 .unwrap()
                 .reserves;
-            v.push(lire(liste_inventee(300, &[]), 61, None).unwrap_err());
-            v.push(lire(b"x".to_vec(), 0, None).unwrap_err());
+            v.push(lire(liste_inventee(300, &[]), 61, None).unwrap_err().to_string());
+            v.push(lire(b"x".to_vec(), 0, None).unwrap_err().to_string());
             v.push(
                 lire(
                     liste_inventee(300, &[]),
@@ -378,7 +394,7 @@ mod tests {
                 &GARDE,
             ))
         };
-        assert_eq!(lu().unwrap_err(), Echec::HorsLigne.raison());
+        assert_eq!(lu().unwrap_err().to_string(), Echec::HorsLigne.raison());
         crate::socle::cache::garder(lieu, &liste_inventee(300, &[])).unwrap();
         crate::socle::cache::vieillir_pour_essai(lieu, Duration::from_hours(9 * 24));
         let a = lu().unwrap();
@@ -425,10 +441,15 @@ mod tests {
             return;
         }
         // Le dossier des essais est propre à ce processus : aucune copie.
-        assert!(pour_signaler(false).unwrap_err().contains("aucune copie gardée"));
+        assert!(
+            pour_signaler(false)
+                .unwrap_err()
+                .to_string()
+                .contains("aucune copie gardée")
+        );
         crate::parametres::forcer_hors_ligne();
         let attendu = crate::parametres::raison_hors_ligne();
-        assert_eq!(pour_signaler(true).unwrap_err(), attendu);
+        assert_eq!(pour_signaler(true).unwrap_err().to_string(), attendu);
         crate::socle::cache::garder(LIEU, &liste_inventee(300, &[])).unwrap();
         crate::socle::cache::vieillir_pour_essai(LIEU, Duration::from_hours(9 * 24));
         let a = pour_signaler(true).unwrap();

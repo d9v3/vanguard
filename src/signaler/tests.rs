@@ -965,13 +965,13 @@ fn coupe_a_une_espace_avant_le_masquage() {
 // --- FM-5 : le contact du fournisseur ---
 
 /// Le chargeur d'un `--json` : jamais appelé pour télécharger ; sa copie manque.
-fn cna_absente(telecharger: bool) -> Result<crate::protection::cna::Annuaire, String> {
+fn cna_absente(telecharger: bool) -> Result<crate::protection::cna::Annuaire, crate::modele::Echec> {
     assert!(!telecharger, "un brouillon en JSON ne télécharge rien");
-    Err("aucune copie gardée".into())
+    Err(crate::modele::Echec::echoue("essai", "aucune copie gardée"))
 }
 
 /// Le chargeur d'un produit inconnu : il ne doit jamais être appelé.
-fn cna_interdite(_: bool) -> Result<crate::protection::cna::Annuaire, String> {
+fn cna_interdite(_: bool) -> Result<crate::protection::cna::Annuaire, crate::modele::Echec> {
     panic!("liste des CNA demandée sans éditeur reconnu")
 }
 
@@ -1013,7 +1013,7 @@ fn section_contact(md: &str) -> &str {
     &reste[..reste[3..].find("\n## ").map_or(reste.len(), |i| i + 3)]
 }
 
-fn mozilla(cna: Result<crate::protection::cna::Annuaire, String>) -> Fournisseur {
+fn mozilla(cna: Result<crate::protection::cna::Annuaire, crate::modele::Echec>) -> Fournisseur {
     Fournisseur::Connu {
         editeur: programmes::editeur_de("Firefox", Programme::Mozilla).unwrap(),
         cna,
@@ -1024,7 +1024,7 @@ fn mozilla(cna: Result<crate::protection::cna::Annuaire, String>) -> Fournisseur
     clippy::unnecessary_wraps,
     reason = "le `Result` est celui que rend le chargeur : les essais le passent tel quel au fournisseur"
 )]
-fn annuaire(cnas: Vec<crate::protection::cna::Cna>) -> Result<crate::protection::cna::Annuaire, String> {
+fn annuaire(cnas: Vec<crate::protection::cna::Cna>) -> Result<crate::protection::cna::Annuaire, crate::modele::Echec> {
     Ok(crate::protection::cna::Annuaire {
         cnas,
         reserves: Vec::new(),
@@ -1162,7 +1162,7 @@ fn liste_non_disponible_reserve_et_cccs() {
         "copie de la liste refusée : rétrécie",
         "hors ligne (VANGUARD_HORS_LIGNE)",
     ] {
-        let md = avec_contact(Langue::Fr, mozilla(Err(raison.into())));
+        let md = avec_contact(Langue::Fr, mozilla(Err(crate::modele::Echec::echoue("essai", raison))));
         let s = section_contact(&md);
         assert!(
             s.contains("Liste des CNA non disponible : aucun contact proposé"),
@@ -1214,7 +1214,7 @@ fn contact_en_anglais_pur() {
         mozilla(Ok(reserve())),
         mozilla(annuaire(Vec::new())),
         mozilla(annuaire(quatre)),
-        mozilla(Err("no Internet?".into())),
+        mozilla(Err(crate::modele::Echec::echoue("essai", "no Internet?"))),
         Fournisseur::Inconnu,
     ] {
         sections.push(section_contact(&avec_contact(Langue::En, f)).to_string());
