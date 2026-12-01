@@ -440,21 +440,24 @@ mod tests {
 
     #[test]
     fn dossiers_nommes_et_reglables() {
-        let (d, rel) = dossiers(Path::new("/maison/inventee"), None).unwrap();
-        assert_eq!(
-            d,
-            ["Projects", "src", "code", "dev"].map(|n| Path::new("/maison/inventee").join(n))
-        );
+        // Des chemins complets sous chaque système (« /a » n'en est pas un sous Windows, sans lecteur).
+        let (maison, projets) = if cfg!(windows) {
+            (Path::new(r"C:\maison\inventee"), Path::new(r"D:\projets"))
+        } else {
+            (Path::new("/maison/inventee"), Path::new("/a/projets"))
+        };
+        let (d, rel) = dossiers(maison, None).unwrap();
+        assert_eq!(d, ["Projects", "src", "code", "dev"].map(|n| maison.join(n)));
         assert_eq!(rel.len(), 0);
-        let v = std::env::join_paths(["/a/projets", "relatif"]).unwrap();
-        let (d, rel) = dossiers(Path::new("/maison/inventee"), Some(&v)).unwrap();
-        assert_eq!(d, vec![PathBuf::from("/a/projets")]);
+        let v = std::env::join_paths([projets, Path::new("relatif")]).unwrap();
+        let (d, rel) = dossiers(maison, Some(&v)).unwrap();
+        assert_eq!(d, vec![projets.to_path_buf()]);
         assert_eq!(rel, vec![PathBuf::from("relatif")]);
         // Sans dossier personnel ni variable : rien n'est cherché au hasard (jamais le dossier courant).
         assert!(dossiers(Path::new(""), None).is_none());
         assert_eq!(
-            registre_cargo(Path::new("/maison/inventee"), None),
-            Some(PathBuf::from("/maison/inventee/.cargo/registry"))
+            registre_cargo(maison, None),
+            Some(maison.join(".cargo").join("registry"))
         );
         assert_eq!(registre_cargo(Path::new(""), Some("relatif".as_ref())), None);
     }

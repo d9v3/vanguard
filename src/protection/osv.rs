@@ -488,7 +488,7 @@ static DU_BILAN: crate::machine::ParBilan<Arc<Rafraichi>> = crate::machine::ParB
 /// passent par `rafraichir_sous`, vers un serveur local).
 pub(crate) fn rafraichir() -> Arc<Rafraichi> {
     DU_BILAN.lire(|| {
-        if cfg!(test) {
+        if cfg!(test) || essai_du_programme() {
             return Arc::new(Rafraichi {
                 exports: [None; 3],
                 liste_npm: None,
@@ -497,6 +497,20 @@ pub(crate) fn rafraichir() -> Arc<Rafraichi> {
         }
         Arc::new(rafraichir_sous(BASE, EXPORTS.map(|e| e.lieu), LISTE_NPM, INDEX_NPM))
     })
+}
+
+/// Variante d'essai, absente du programme publié (compilé sans `debug_assertions`) : les essais du programme entier
+/// (`tests/programme.rs`, qui posent `VANGUARD_ESSAI_MAISON_DU_COMPTE`) partent chacun d'une maison neuve ; ils ne
+/// téléchargent rien d'OSV (environ 51 Mo et jusqu'à 1 000 fiches par lancement, sur Internet, des minutes chacun) :
+/// les règles disent alors le manque de leurs copies, comme sans Internet.
+#[cfg(debug_assertions)]
+fn essai_du_programme() -> bool {
+    std::env::var_os("VANGUARD_ESSAI_MAISON_DU_COMPTE").is_some()
+}
+
+#[cfg(not(debug_assertions))]
+const fn essai_du_programme() -> bool {
+    false
 }
 
 /// `rafraichir`, sous `base`, les copies gardées aux lieux donnés (ceux d'`EXPORTS`, de la liste et de l'index de npm).
