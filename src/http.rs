@@ -37,6 +37,8 @@ pub(crate) const HOTES: &[&str] = &[
     "endoflife.date",
     // Probabilités d'exploitation des failles (EPSS de FIRST), liste entière.
     "epss.empiricalsecurity.com",
+    // Paquets malveillants et failles des bibliothèques (exports d'OSV, protection::osv), jamais l'API d'OSV.
+    "storage.googleapis.com",
     "formulae.brew.sh",
     "product-details.mozilla.org",
     "res.public.onecdn.static.microsoft",
@@ -121,16 +123,35 @@ const CHEMINS: &[(&str, &[&str])] = &[
         ],
     ),
     ("codeload.github.com", &["/mozilla/foundation-security-advisories/"]),
+    // Les exports d'OSV (protection::osv) : trois archives entières, la liste des fiches de npm, et une fiche `MAL-`
+    // de npm par son identifiant (`*` : des chiffres et des tirets seulement). Rien d'autre de ce serveur de fichiers
+    // de Google, qui sert les seaux de n'importe qui.
+    (
+        "storage.googleapis.com",
+        &[
+            "/osv-vulnerabilities/crates.io/all.zip",
+            "/osv-vulnerabilities/PyPI/all.zip",
+            "/osv-vulnerabilities/VSCode/all.zip",
+            "/osv-vulnerabilities/npm/modified_id.csv",
+            "/osv-vulnerabilities/npm/MAL-*.json",
+        ],
+    ),
 ];
 
 /// Le chemin est-il permis sur cet hôte ? Toujours, sauf sur un hôte de `CHEMINS`, où il doit commencer par un
 /// dossier de la liste (qui finit par « / ») ou être égal à un fichier de la liste (« CNAsList.json » ne laisse pas
-/// passer « CNAsList.json.x »). Le chemin est déjà ramené à sa forme simple (« .. » et « %2e » résolus) par la lecture
-/// de l'adresse.
+/// passer « CNAsList.json.x »), ou à un motif de la liste : son `*` tient la place d'au moins un chiffre ou tiret, rien
+/// d'autre (ni lettre, ni « / », ni « % »). Le chemin est déjà ramené à sa forme simple (« .. » et « %2e » résolus)
+/// par la lecture de l'adresse.
 fn chemin_permis(hote: &str, chemin: &str) -> bool {
     CHEMINS.iter().find(|(h, _)| *h == hote).is_none_or(|(_, permis)| {
         permis.iter().any(|p| {
-            if p.ends_with('/') {
+            if let Some((avant, apres)) = p.split_once('*') {
+                chemin
+                    .strip_prefix(avant)
+                    .and_then(|reste| reste.strip_suffix(apres))
+                    .is_some_and(|milieu| !milieu.is_empty() && milieu.bytes().all(|o| o.is_ascii_digit() || o == b'-'))
+            } else if p.ends_with('/') {
                 chemin.starts_with(p)
             } else {
                 chemin == *p
@@ -153,6 +174,9 @@ fn permise(adresse: &reqwest::Url) -> bool {
                     .host_str()
                     .map(|h| h.trim_start_matches('[').trim_end_matches(']'))
                     .is_some_and(|h| HOTES.contains(&h) && chemin_permis(h, adresse.path()))
+                // Sur un hôte aux chemins comptés, rien après le chemin : un « ?nom=… » y porterait ce qu'il veut.
+                && (adresse.query().is_none() && adresse.fragment().is_none()
+                    || adresse.host_str().is_none_or(|h| CHEMINS.iter().all(|(c, _)| *c != h)))
         }
         // Le petit serveur local des tests ; jamais dans le programme livré.
         "http" => cfg!(test) && adresse.host_str() == Some("127.0.0.1"),

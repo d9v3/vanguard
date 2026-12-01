@@ -1380,6 +1380,7 @@ less safe (neither TLS 1.2 nor the classical exchange alone): a middlebox could 
 | `feodotracker.abuse.ch` | Botnet servers | Nothing |
 | `raw.githubusercontent.com` | Stalkerware indicators (Échap); the CVE program's CNA list (a vendor's security contact, for "Report a flaw to a vendor", refreshed by the check when the copy is a week old, never during a report) | Nothing |
 | `www.cisa.gov` | Exploited vulnerabilities (KEV) | Nothing |
+| `storage.googleapis.com` | Malicious packages and library flaws (OSV exports: whole archives for crates.io, PyPI and VS Code, the npm list of records then its new `MAL-` records one by one, by identifier), at the scan, at most once a day; never the OSV API | Nothing |
 | `epss.empiricalsecurity.com` | Exploitation probabilities of vulnerabilities (FIRST's EPSS), whole list, at most once a day | Nothing |
 | `security.archlinux.org` | Arch security tracker (package vulnerabilities), whole list, on Arch only | Nothing |
 | `www.loldrivers.io` | Vulnerable drivers | Nothing |

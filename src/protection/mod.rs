@@ -45,6 +45,7 @@ pub(crate) mod normales;
 #[cfg(test)]
 #[cfg(not(miri))]
 mod oracle_yara;
+pub(crate) mod osv;
 pub(crate) mod outil;
 pub mod perimes;
 pub mod pieges;

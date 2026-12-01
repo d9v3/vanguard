@@ -734,6 +734,34 @@ fn garde_de_http() {
     ] {
         assert!(!permise(refusee), "{refusee}");
     }
+    // Les exports d'OSV : trois archives, la liste de npm, et une fiche `MAL-` de npm par son seul identifiant.
+    for permise_osv in [
+        "https://storage.googleapis.com/osv-vulnerabilities/crates.io/all.zip",
+        "https://storage.googleapis.com/osv-vulnerabilities/PyPI/all.zip",
+        "https://storage.googleapis.com/osv-vulnerabilities/VSCode/all.zip",
+        "https://storage.googleapis.com/osv-vulnerabilities/npm/modified_id.csv",
+        "https://storage.googleapis.com/osv-vulnerabilities/npm/MAL-2026-19050.json",
+    ] {
+        assert!(permise(permise_osv), "{permise_osv}");
+    }
+    for refusee in [
+        // Ni l'archive entière de npm (223 Mo), ni une autre fiche, ni un nom, ni une question après le chemin.
+        "https://storage.googleapis.com/osv-vulnerabilities/npm/all.zip",
+        "https://storage.googleapis.com/osv-vulnerabilities/npm/GHSA-aaaa-bbbb-cccc.json",
+        "https://storage.googleapis.com/osv-vulnerabilities/npm/MAL-.json",
+        "https://storage.googleapis.com/osv-vulnerabilities/npm/MAL-2026-1x.json",
+        "https://storage.googleapis.com/osv-vulnerabilities/npm/MAL-2026-1/../../alice.json",
+        "https://storage.googleapis.com/osv-vulnerabilities/npm/MAL-2026-1%2Falice.json",
+        "https://storage.googleapis.com/osv-vulnerabilities/npm/MAL-2026-1.json/x",
+        "https://storage.googleapis.com/osv-vulnerabilities/npm/MAL-2026-1.json?nom=paquet-invente",
+        "https://storage.googleapis.com/osv-vulnerabilities/crates.io/all.zip?nom=paquet-invente",
+        "https://storage.googleapis.com/osv-vulnerabilities/crates.io/all.zip#paquet-invente",
+        "https://storage.googleapis.com/osv-vulnerabilities/Debian/all.zip",
+        "https://storage.googleapis.com/autre-seau/crates.io/all.zip",
+        "https://api.osv.dev/v1/query",
+    ] {
+        assert!(!permise(refusee), "{refusee}");
+    }
     // rdap.org seul, un seul saut, vers un nom de registre en HTTPS.
     let url = |a: &str| reqwest::Url::parse(a).unwrap();
     assert!(super::vers_un_registre(

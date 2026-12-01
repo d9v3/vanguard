@@ -507,7 +507,7 @@ fn verrou(lieu: (&str, &str)) -> std::io::Result<super::Verrou> {
 /// Les dossiers où le code garde ses copies (le premier membre de leur lieu), liste fermée : la quarantaine, elle,
 /// garde des fichiers sous le nom qu'ils avaient, aux droits retirés, et un « x.verrou » mis en quarantaine se lisait
 /// comme le verrou d'une copie remplacé. Tenue égale aux copies de l'inventaire (`modele::inventaire`, ses essais).
-pub(crate) const DOSSIERS_DES_COPIES: [&str; 12] = [
+pub(crate) const DOSSIERS_DES_COPIES: [&str; 13] = [
     "arch",
     "cna",
     "echap",
@@ -517,6 +517,7 @@ pub(crate) const DOSSIERS_DES_COPIES: [&str; 12] = [
     "kev",
     "loldrivers",
     "malwarebazaar",
+    "osv",
     "threatfox",
     "urlhaus",
     "versions",
@@ -553,7 +554,28 @@ pub(crate) fn verrous_remplaces(dossier: &std::path::Path) -> Vec<String> {
 /// Les tests : `octets` gardés comme copie de `lieu`, sans garde ni mesure (`garder_jugee`).
 #[cfg(test)]
 pub(crate) fn garder(lieu: (&str, &str), octets: &[u8]) -> std::io::Result<()> {
+    garder_derivee(lieu, octets)
+}
+
+/// Garde `octets`, tirés d'autres copies (l'index des fiches `MAL-` de npm, `protection::osv`), comme copie de
+/// `lieu`, scellée avec sa date et sans garde : le même sceau que les listes, relu par `gardee`.
+pub(crate) fn garder_derivee(lieu: (&str, &str), octets: &[u8]) -> std::io::Result<()> {
+    std::fs::create_dir_all(super::dossier_local().join(lieu.0))?;
     garder_jugee(lieu, octets, None).map(|_| ())
+}
+
+/// Une fiche demandée une seule fois, sans copie à elle : les fiches `MAL-` de npm, une à une par leur identifiant
+/// (`protection::osv`, qui garde ce qu'il en tire par `garder_derivee`). Le corps d'une réponse 200, ou pourquoi il
+/// n'y en a pas. Comme `liste`, le travail sans Internet s'y vérifie : rien ne part alors.
+pub(crate) fn fiche(demande: crate::http::Demande) -> Result<Vec<u8>, Echec> {
+    if crate::parametres::hors_ligne() && !vers_cette_machine(demande.adresse) {
+        return Err(Echec::HorsLigne);
+    }
+    match crate::http::envoyer(demande) {
+        Some(r) if r.code == 200 => Ok(r.corps),
+        Some(r) => Err(Echec::Reponse(r.code)),
+        None => Err(Echec::SansReponse),
+    }
 }
 
 /// Garde `octets` comme copie de `lieu`, scellée avec la date d'aujourd'hui et sa mesure quand sa source a une garde

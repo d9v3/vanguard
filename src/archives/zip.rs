@@ -351,7 +351,6 @@ fn forme<'a>(octets: &'a [u8], bornes: &Bornes, regles: &Regles) -> Result<Vec<E
 
 /// Ce que `fiches_avant` a fait des entrées d'une archive.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "lu par protection::osv, au commit suivant"))]
 pub(crate) struct Parcourues {
     /// Lues entières, à leur CRC, et données au rappel.
     pub lues: usize,
@@ -370,7 +369,6 @@ pub(crate) struct Parcourues {
 /// d'entrée n'est jamais un chemin : rien n'est écrit, et un nom qui ne désigne pas un fichier à plat est écarté et
 /// compté. `echeance` est regardée à chaque entrée, de la forme comme du contenu ; dépassée, l'archive est refusée
 /// (`Delai`), même si le rappel a déjà reçu des fiches.
-#[cfg_attr(not(test), expect(dead_code, reason = "lu par protection::osv, au commit suivant"))]
 pub(crate) fn fiches_avant(
     octets: &[u8],
     bornes: &Bornes,

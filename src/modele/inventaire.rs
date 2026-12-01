@@ -246,6 +246,7 @@ pub(crate) const INVENTAIRE: &[FichierEtat] = &[
     ),
     local(crate::protection::liste_cna::LIEU.0, "protection::liste_cna"),
     local("arch", "machine::linux::maj"),
+    local("osv", "protection::osv"),
     local("feodo", "protection::sortantes"),
     local("threatfox", "protection::abuse_ch"),
     local("urlhaus", "protection::lien"),
@@ -706,6 +707,10 @@ mod tests {
         (
             "arch",
             "copie du suivi de sécurité d'Arch, scellée avec sa date par socle::cache",
+        ),
+        (
+            "osv",
+            "copies des exports d'OSV et index des fiches MAL- de npm, scellés avec leur date par socle::cache",
         ),
         (
             "feodo",

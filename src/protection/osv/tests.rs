@@ -1,0 +1,515 @@
+//! Les essais du téléchargement gardé des exports d'OSV : exports, liste et fiches de npm fabriqués ici (valeurs
+//! inventées), servis par un serveur local qui note chaque chemin demandé ; jamais Internet.
+
+use super::*;
+use crate::socle::cache::Invraisemblance;
+use std::fmt::Write as _;
+use std::io::{Read, Write};
+use std::sync::Mutex;
+
+/// Une date d'OSV (RFC 3339) pour `secondes` depuis 1970.
+pub(crate) fn rfc(secondes: i64) -> String {
+    chrono::DateTime::from_timestamp(secondes, 0)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+}
+
+/// Une fiche inventée de l'écosystème `eco`, modifiée à `date` : paquet malveillant dans toutes ses versions.
+pub(crate) fn fiche_inventee(id: &str, eco: &str, nom: &str, date: i64) -> String {
+    format!(
+        r#"{{"schema_version":"1.7.3","id":"{id}","modified":"{}","summary":"Paquet invente",
+        "affected":[{{"package":{{"ecosystem":"{eco}","name":"{nom}"}},
+        "ranges":[{{"type":"SEMVER","events":[{{"introduced":"0"}}]}}]}}]}}"#,
+        rfc(date)
+    )
+}
+
+/// Un export inventé de `n` fiches (la plus récente modifiée à `date`) et `illisibles` entrées qui ne sont pas des
+/// fiches.
+pub(crate) fn export_invente(eco: &str, n: usize, date: i64, illisibles: usize) -> Vec<u8> {
+    let mut contenus: Vec<(String, Vec<u8>)> = (0..n)
+        .map(|i| {
+            let id = format!("MAL-2026-{i}");
+            let f = fiche_inventee(
+                &id,
+                eco,
+                &format!("paquet-invente-{i}"),
+                date - i64::try_from(i).unwrap(),
+            );
+            (format!("{id}.json"), f.into_bytes())
+        })
+        .collect();
+    contenus.extend((0..illisibles).map(|i| (format!("X-{i}.json"), b"{}".to_vec())));
+    let entrees: Vec<(&str, u16, &[u8])> = contenus.iter().map(|(n, c)| (n.as_str(), 8, c.as_slice())).collect();
+    crate::archives::zip::essais::archive_controlee(&entrees)
+}
+
+/// La liste de npm : `vieilles` lignes de GHSA d'il y a un an, puis `lignes`.
+fn liste_inventee(vieilles: usize, lignes: &[(i64, &str)]) -> Vec<u8> {
+    let mut l = String::new();
+    for &(date, id) in lignes {
+        let _ = writeln!(l, "{},{id}", rfc(date));
+    }
+    let un_an = crate::socle::cache::maintenant_signe() - 365 * 86_400;
+    for i in 0..vieilles {
+        let _ = writeln!(
+            l,
+            "{},GHSA-aaaa-bbbb-{:04}",
+            rfc(un_an - i64::try_from(i).unwrap()),
+            i % 10_000
+        );
+    }
+    l.into_bytes()
+}
+
+/// Ce que répond le serveur local à un chemin : (code, corps).
+type Repondre = dyn Fn(&str) -> (u16, Vec<u8>) + Send + Sync;
+
+/// Un serveur local qui répond par `repondre` et note chaque chemin demandé ; la base d'OSV qu'il sert.
+fn serveur(repondre: std::sync::Arc<Repondre>) -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
+    let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/osv-vulnerabilities", ecoute.local_addr().unwrap());
+    let chemins = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let notes = std::sync::Arc::clone(&chemins);
+    std::thread::spawn(move || {
+        for prise in ecoute.incoming() {
+            let Ok(mut prise) = prise else { continue };
+            let _ = prise.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut recu = Vec::new();
+            let mut morceau = [0u8; 4096];
+            while !recu.windows(4).any(|f| f == b"\r\n\r\n") && recu.len() < 65_536 {
+                match prise.read(&mut morceau) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => recu.extend_from_slice(&morceau[..n]),
+                }
+            }
+            let ligne = String::from_utf8_lossy(&recu)
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_string();
+            let chemin = ligne.split(' ').nth(1).unwrap_or_default().to_string();
+            notes.lock().unwrap().push(chemin.clone());
+            let (code, corps) = repondre(&chemin);
+            let mut r = format!(
+                "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                corps.len()
+            )
+            .into_bytes();
+            r.extend_from_slice(&corps);
+            let _ = prise.write_all(&r);
+        }
+    });
+    (base, chemins)
+}
+
+fn propre(dossier: &str) {
+    let _ = std::fs::remove_dir_all(crate::socle::dossier_local().join(dossier));
+}
+
+/// Un lieu de copie : (dossier, fichier).
+type Lieu = (&'static str, &'static str);
+
+/// Les lieux d'un essai, dans le dossier `dossier` : les trois exports, la liste et l'index de npm.
+fn lieux(dossier: &'static str) -> ([Lieu; 3], Lieu, Lieu) {
+    (
+        [
+            (dossier, "crates.io-all.zip"),
+            (dossier, "PyPI-all.zip"),
+            (dossier, "VSCode-all.zip"),
+        ],
+        (dossier, "npm-modified_id.csv"),
+        (dossier, "npm-mal.json"),
+    )
+}
+
+/// La mesure d'un export : date de sa fiche la plus récente, nombre de fiches ; une entrée écartée sur vingt au plus.
+#[test]
+fn mesure_des_exports() {
+    let d = 1_796_032_800;
+    assert_eq!(
+        mesurer_export(&export_invente("crates.io", 30, d, 0)),
+        Some(Mesure { date: d, entrees: 30 })
+    );
+    assert_eq!(
+        mesurer_export(&export_invente("VSCode", 38, d, 2)).map(|m| m.entrees),
+        Some(38)
+    );
+    assert_eq!(mesurer_export(&export_invente("VSCode", 37, d, 2)), None);
+    assert_eq!(mesurer_export(&export_invente("VSCode", 0, d, 0)), None);
+    assert!(!export_lisible(b"<html>portail</html>"));
+    assert!(export_lisible(&export_invente("PyPI", 1, d, 0)));
+    // Un export dont une fiche dépasse le mio : écartée, comptée.
+    let grosse = vec![b' '; fiche::FICHE_MAX + 1];
+    let zip = crate::archives::zip::essais::archive_controlee(&[("MAL-2026-1.json", 0, &grosse)]);
+    let p = parcourir(&zip, Instant::now() + LECTURE_MAX, &mut |_| ()).unwrap();
+    assert_eq!(p, Parcours { lues: 0, ecartees: 1 });
+    // L'échéance de lecture passée : refusé, jamais « aucune fiche ».
+    let passee = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+    assert!(parcourir(&export_invente("PyPI", 3, d, 0), passee, &mut |_| ()).is_err());
+}
+
+/// La garde de chaque export et de la liste de npm : plancher, recul, rétrécissement, gonflement.
+#[test]
+fn garde_des_exports() {
+    let maintenant = crate::socle::cache::maintenant_signe();
+    let d = maintenant - 86_400;
+    let juger = |g: &Garde, base, octets: &[u8]| crate::socle::cache::juger(g, base, octets, maintenant);
+    let crates = export_invente("crates.io", 2_600, d, 0);
+    assert_eq!(
+        juger(&CRATES.garde, None, &crates),
+        Ok(Mesure {
+            date: d,
+            entrees: 2_600
+        })
+    );
+    assert_eq!(
+        juger(&CRATES.garde, None, &export_invente("crates.io", 2_599, d, 0)),
+        Err(Invraisemblance::SousPlancher)
+    );
+    let base = |date, entrees| Some(Mesure { date, entrees });
+    assert_eq!(
+        juger(&CRATES.garde, base(d + 1, 2_600), &crates),
+        Err(Invraisemblance::Recul)
+    );
+    assert_eq!(
+        juger(&CRATES.garde, base(d, 3_300), &crates),
+        Err(Invraisemblance::Retrecie)
+    );
+    assert_eq!(
+        juger(&CRATES.garde, base(d, 2_000), &crates),
+        Err(Invraisemblance::Gonflee)
+    );
+    assert!(juger(&CRATES.garde, base(d, 2_600), &crates).is_ok());
+    assert_eq!(
+        juger(&VSCODE.garde, None, &export_invente("VSCode", 15, d, 0)),
+        Err(Invraisemblance::SousPlancher)
+    );
+    assert!(juger(&VSCODE.garde, None, &export_invente("VSCode", 16, d, 0)).is_ok());
+    assert_eq!(PYPI.garde.plancher, 8_000);
+    // La liste de npm : 186 000 lignes au moins.
+    let liste = liste_inventee(186_000, &[]);
+    assert_eq!(juger(&GARDE_NPM, None, &liste).map(|m| m.entrees), Ok(186_000));
+    assert_eq!(
+        juger(&GARDE_NPM, None, &liste_inventee(185_999, &[])),
+        Err(Invraisemblance::SousPlancher)
+    );
+    assert!(!liste_npm_lisible(b"<html>portail</html>"));
+}
+
+/// Les adresses : les exports, la liste, une fiche par son identifiant strict ; rien d'autre.
+#[test]
+fn adresses_des_fichiers() {
+    assert_eq!(
+        adresse_export(BASE, &CRATES),
+        "https://storage.googleapis.com/osv-vulnerabilities/crates.io/all.zip"
+    );
+    assert_eq!(adresse_export(BASE, &VSCODE), format!("{BASE}/VSCode/all.zip"));
+    assert_eq!(adresse_liste_npm(BASE), format!("{BASE}/npm/modified_id.csv"));
+    assert_eq!(
+        adresse_fiche_npm(BASE, "MAL-2026-19050").as_deref(),
+        Some("https://storage.googleapis.com/osv-vulnerabilities/npm/MAL-2026-19050.json")
+    );
+    for id in [
+        "GHSA-aaaa-bbbb-cccc",
+        "MAL-2026-1/../x",
+        "MAL-2026-1?nom=paquet-invente",
+        "MAL-2026-",
+    ] {
+        assert_eq!(adresse_fiche_npm(BASE, id), None, "{id}");
+    }
+}
+
+/// Le rafraîchissement d'un bilan vers le serveur local : les trois exports et la liste gardés, puis les fiches `MAL-`
+/// nouvelles de npm (des trente derniers jours) une à une ; ni GHSA, ni vieille `MAL-`, ni autre chemin. Une fiche en
+/// panne arrête l'index avant elle et attend le bilan suivant, qui ne redemande qu'elle ; un export rétréci est
+/// refusé et la copie d'avant sert.
+#[test]
+fn rafraichi_puis_garde() {
+    let dossier = "essai-osv-rafraichi";
+    propre(dossier);
+    let (exports, liste, index) = lieux(dossier);
+    let maintenant = crate::socle::cache::maintenant_signe();
+    let h = move |heures: i64| maintenant - heures * 3_600;
+    let panne = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let retrecir = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fichiers = {
+        let crates = export_invente("crates.io", 3_300, h(30), 0);
+        let crates_retreci = export_invente("crates.io", 2_620, h(1), 0);
+        let pypi = export_invente("PyPI", 8_100, h(20), 0);
+        let vscode = export_invente("VSCode", 21, h(25), 0);
+        let liste = liste_inventee(
+            186_000,
+            &[
+                (h(1), "MAL-2026-104"),
+                (h(2), "MAL-2026-103"),
+                (h(3), "GHSA-cccc-dddd-eeee"),
+                (h(4), "MAL-2026-102"),
+                (h(5), "MAL-2026-101"),
+                (h(6), "MAL-2026-101"),
+                (h(40 * 24), "MAL-2026-100"),
+            ],
+        );
+        let (panne, retrecir) = (std::sync::Arc::clone(&panne), std::sync::Arc::clone(&retrecir));
+        move |chemin: &str| -> (u16, Vec<u8>) {
+            let fiche = |id: &str, date| (200, fiche_inventee(id, "npm", "paquet-invente", date).into_bytes());
+            match chemin.strip_prefix("/osv-vulnerabilities/").unwrap_or_default() {
+                "crates.io/all.zip" if retrecir.load(std::sync::atomic::Ordering::SeqCst) => {
+                    (200, crates_retreci.clone())
+                }
+                "crates.io/all.zip" => (200, crates.clone()),
+                "PyPI/all.zip" => (200, pypi.clone()),
+                "VSCode/all.zip" => (200, vscode.clone()),
+                "npm/modified_id.csv" => (200, liste.clone()),
+                "npm/MAL-2026-101.json" => fiche("MAL-2026-101", h(5)),
+                // Une autre fiche que celle demandée : illisible, comptée, jamais redemandée.
+                "npm/MAL-2026-102.json" => fiche("MAL-2026-999", h(4)),
+                "npm/MAL-2026-103.json" if panne.load(std::sync::atomic::Ordering::SeqCst) => (503, Vec::new()),
+                "npm/MAL-2026-103.json" => fiche("MAL-2026-103", h(2)),
+                "npm/MAL-2026-104.json" => fiche("MAL-2026-104", h(1)),
+                _ => (404, Vec::new()),
+            }
+        }
+    };
+    let (base, chemins) = serveur(std::sync::Arc::new(fichiers));
+    let r = rafraichir_sous(&base, exports, liste, index);
+    assert_eq!(r.exports, [None; 3]);
+    assert_eq!(r.liste_npm, None);
+    let npm = r.npm.unwrap();
+    assert_eq!(
+        (npm.restantes, npm.echec, npm.non_garde),
+        (1, Some(Echec::Reponse(503)), false)
+    );
+    let mut vus = std::mem::take(&mut *chemins.lock().unwrap());
+    vus.sort();
+    assert_eq!(
+        vus,
+        [
+            "/osv-vulnerabilities/PyPI/all.zip",
+            "/osv-vulnerabilities/VSCode/all.zip",
+            "/osv-vulnerabilities/crates.io/all.zip",
+            "/osv-vulnerabilities/npm/MAL-2026-101.json",
+            "/osv-vulnerabilities/npm/MAL-2026-102.json",
+            "/osv-vulnerabilities/npm/MAL-2026-103.json",
+            "/osv-vulnerabilities/npm/MAL-2026-104.json",
+            "/osv-vulnerabilities/npm/modified_id.csv",
+        ]
+    );
+    let i = index_npm_au(index).unwrap();
+    let ids: Vec<&str> = i.fiches.iter().map(|f| f.id.as_str()).collect();
+    assert_eq!(ids, ["MAL-2026-101", "MAL-2026-104"]);
+    assert_eq!(
+        (i.illisibles, i.jusqu_a),
+        (1, h(4)),
+        "l'index s'arrête avant la fiche en panne"
+    );
+    assert!(
+        (h(30 * 24)..h(30 * 24) + 120).contains(&i.depuis),
+        "la fenêtre d'un premier passage"
+    );
+    assert_eq!(i.fiches[0].touches[0].nom, "paquet-invente");
+    for (e, lieu) in EXPORTS.iter().zip(exports) {
+        let (copie, _) = crate::socle::cache::gardee(lieu, crate::socle::cache::LISTE_MAX)
+            .unwrap()
+            .unwrap();
+        assert!(mesurer_export(&copie).is_some(), "{}", e.ecosysteme);
+    }
+    // Le bilan suivant : copies fraîches, rien de redemandé, sauf la fiche en panne.
+    panne.store(false, std::sync::atomic::Ordering::SeqCst);
+    let r = rafraichir_sous(&base, exports, liste, index);
+    assert_eq!(r.npm.map(|n| (n.restantes, n.echec)), Some((0, None)));
+    assert_eq!(*chemins.lock().unwrap(), ["/osv-vulnerabilities/npm/MAL-2026-103.json"]);
+    let i = index_npm_au(index).unwrap();
+    assert_eq!((i.fiches.len(), i.jusqu_a), (3, h(1)));
+    chemins.lock().unwrap().clear();
+    // Un jour plus tard, crates.io rétréci de plus d'un cinquième (au-dessus du plancher) : refusé, la copie d'avant sert.
+    retrecir.store(true, std::sync::atomic::Ordering::SeqCst);
+    crate::socle::cache::vieillir_pour_essai(exports[0], Duration::from_hours(25));
+    let r = rafraichir_sous(&base, exports, liste, index);
+    assert_eq!(
+        r.exports,
+        [Some(Echec::Invraisemblable(Invraisemblance::Retrecie)), None, None]
+    );
+    assert_eq!(*chemins.lock().unwrap(), ["/osv-vulnerabilities/crates.io/all.zip"]);
+    let (copie, _) = crate::socle::cache::gardee(exports[0], crate::socle::cache::LISTE_MAX)
+        .unwrap()
+        .unwrap();
+    assert_eq!(mesurer_export(&copie).map(|m| m.entrees), Some(3_300));
+    propre(dossier);
+}
+
+/// Sans liste de npm (panne, liste refusée), aucune fiche n'est demandée ; et ce manque est dit.
+#[test]
+fn sans_liste_aucune_fiche() {
+    let dossier = "essai-osv-sans-liste";
+    propre(dossier);
+    let (exports, liste, index) = lieux(dossier);
+    let (base, chemins) = serveur(std::sync::Arc::new(|chemin: &str| {
+        if chemin.ends_with("modified_id.csv") {
+            (
+                200,
+                liste_inventee(10, &[(crate::socle::cache::maintenant_signe(), "MAL-2026-1")]),
+            )
+        } else {
+            (500, Vec::new())
+        }
+    }));
+    let r = rafraichir_sous(&base, exports, liste, index);
+    assert_eq!(r.exports, [Some(Echec::Reponse(500)); 3]);
+    assert_eq!(r.liste_npm, Some(Echec::Invraisemblable(Invraisemblance::SousPlancher)));
+    assert_eq!(r.npm, None);
+    assert!(chemins.lock().unwrap().iter().all(|c| !c.contains("MAL-")));
+    assert!(index_npm_au(index).is_none());
+    propre(dossier);
+}
+
+/// Au plus `FICHES_PAR_BILAN` fiches par bilan, le reste au suivant (dit) ; l'index borne ce qu'il garde.
+#[test]
+fn fiches_par_bilan_bornees() {
+    let dossier = "essai-osv-borne";
+    propre(dossier);
+    let (_, _, index) = lieux(dossier);
+    let maintenant = crate::socle::cache::maintenant_signe();
+    let ids: Vec<String> = (0..FICHES_PAR_BILAN + 5).map(|i| format!("MAL-2026-{i}")).collect();
+    let lignes: Vec<(i64, &str)> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (maintenant - 10_000 + i64::try_from(i).unwrap(), id.as_str()))
+        .collect();
+    let liste = liste_inventee(0, &lignes);
+    let (base, chemins) = serveur(std::sync::Arc::new(move |chemin: &str| {
+        let id = chemin
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(".json")
+            .to_string();
+        let n: i64 = id.rsplit('-').next().unwrap_or_default().parse().unwrap_or(0);
+        (
+            200,
+            fiche_inventee(&id, "npm", "paquet-invente", maintenant - 10_000 + n).into_bytes(),
+        )
+    }));
+    let e = lire_fiches_npm(&base, &liste, index, maintenant);
+    assert_eq!((e.restantes, e.echec), (5, None));
+    assert_eq!(chemins.lock().unwrap().len(), FICHES_PAR_BILAN);
+    let i = index_npm_au(index).unwrap();
+    assert_eq!(i.fiches.len(), FICHES_PAR_BILAN);
+    chemins.lock().unwrap().clear();
+    let e = lire_fiches_npm(&base, &liste, index, maintenant);
+    assert_eq!((e.restantes, e.echec), (0, None));
+    assert_eq!(chemins.lock().unwrap().len(), 5);
+    assert_eq!(index_npm_au(index).unwrap().fiches.len(), FICHES_PAR_BILAN + 5);
+    // La borne de l'index : les plus anciennes partent, et `depuis` le dit.
+    let mut grand = IndexNpm::neuf(maintenant);
+    grand.fiches = (0..INDEX_MAX + 2)
+        .map(|n| FicheNpm {
+            id: format!("MAL-2026-{n}"),
+            modifiee: i64::try_from(n).unwrap(),
+            retiree: false,
+            touches: Vec::new(),
+        })
+        .collect();
+    grand.depuis = 0;
+    grand.borner();
+    assert_eq!((grand.fiches.len(), grand.depuis), (INDEX_MAX, 2));
+    propre(dossier);
+}
+
+/// Un index changé hors de Vanguard n'est pas cru : il est refait depuis la fenêtre.
+#[test]
+fn index_change_pas_cru() {
+    let dossier = "essai-osv-index";
+    propre(dossier);
+    let (_, _, index) = lieux(dossier);
+    let i = IndexNpm::neuf(1_796_032_800);
+    crate::socle::cache::garder_derivee(index, &serde_json::to_vec(&i).unwrap()).unwrap();
+    assert_eq!(index_npm_au(index), Some(i));
+    std::fs::write(crate::socle::dossier_local().join(index.0).join(index.1), b"{}").unwrap();
+    assert_eq!(index_npm_au(index), None);
+    propre(dossier);
+}
+
+/// Pendant les essais, le rafraîchissement du programme ne fait rien.
+#[test]
+fn rien_pendant_les_essais() {
+    let r = rafraichir();
+    assert_eq!((r.exports, r.liste_npm, r.npm), ([None; 3], None, None));
+    assert_eq!(index_npm(), None);
+}
+
+/// Posée dans le processus relancé par `hors_ligne_rien_ne_part`.
+const RELANCE: &str = "VANGUARD_ESSAI_OSV_HORS_LIGNE";
+
+/// Hors ligne par le vrai réglage (`parametres::hors_ligne`), rien ne part, ni export, ni liste, ni fiche : dans un
+/// processus relancé, les mandataires mènent à un écouteur local qui compte les connexions (et les ferme : rien
+/// n'atteint OSV). Témoin : en ligne, le rafraîchissement aux vraies adresses y arrive, quatre fois (trois exports et
+/// la liste : les adresses passent `http::permise`), preuve que l'écouteur aurait vu une demande.
+#[test]
+fn hors_ligne_rien_ne_part() {
+    if std::env::var_os(RELANCE).is_none() {
+        let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mandataire = format!("http://{}", ecoute.local_addr().unwrap());
+        let compte = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c = std::sync::Arc::clone(&compte);
+        std::thread::spawn(move || {
+            for prise in ecoute.incoming() {
+                if prise.is_ok() {
+                    c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        });
+        let mut commande = std::process::Command::new(std::env::current_exe().unwrap());
+        commande
+            .args([
+                "--exact",
+                "protection::osv::tests::hors_ligne_rien_ne_part",
+                "--nocapture",
+            ])
+            .env(RELANCE, "1")
+            .env_remove("VANGUARD_HORS_LIGNE")
+            .env_remove("no_proxy")
+            .env_remove("NO_PROXY");
+        for variable in [
+            "https_proxy",
+            "HTTPS_PROXY",
+            "all_proxy",
+            "ALL_PROXY",
+            "http_proxy",
+            "HTTP_PROXY",
+        ] {
+            commande.env(variable, &mandataire);
+        }
+        let s = commande.output().unwrap();
+        let sortie = String::from_utf8_lossy(&s.stdout);
+        assert!(s.status.success() && sortie.contains("1 passed"), "{sortie}");
+        assert!(sortie.contains("hors-ligne-verifie"), "{sortie}");
+        assert_eq!(
+            compte.load(std::sync::atomic::Ordering::SeqCst),
+            4,
+            "seul le témoin en ligne devait joindre le mandataire"
+        );
+        return;
+    }
+    assert!(!crate::parametres::hors_ligne());
+    let (exports, liste, index) = lieux("essai-osv-hors-ligne");
+    let r = rafraichir_sous(BASE, exports, liste, index);
+    assert!(r.exports.iter().all(Option::is_some) && r.liste_npm.is_some(), "{r:?}");
+    assert_eq!(r.npm, None);
+    crate::parametres::forcer_hors_ligne();
+    for lieu in exports.into_iter().chain([liste]) {
+        crate::socle::cache::oublier_redemande_pour_essai(lieu);
+    }
+    let r = rafraichir_sous(BASE, exports, liste, index);
+    assert_eq!(r.exports, [Some(Echec::HorsLigne); 3]);
+    assert_eq!((r.liste_npm, r.npm), (Some(Echec::HorsLigne), None));
+    // Une liste déjà là : ses fiches ne partent pas non plus.
+    let e = lire_fiches_npm(
+        BASE,
+        &liste_inventee(0, &[(crate::socle::cache::maintenant_signe(), "MAL-2026-1")]),
+        index,
+        crate::socle::cache::maintenant_signe(),
+    );
+    assert_eq!((e.restantes, e.echec), (1, Some(Echec::HorsLigne)));
+    println!("hors-ligne-verifie");
+}

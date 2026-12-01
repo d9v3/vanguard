@@ -1450,6 +1450,7 @@ des serveurs. Une poignée TLS refusée est dite comme telle par les mises à jo
 | `feodotracker.abuse.ch` | Serveurs de botnets | Rien |
 | `raw.githubusercontent.com` | Indicateurs de logiciels espions (Échap) ; liste des CNA du programme CVE (contact de sécurité d'un éditeur, pour « Signaler une faille à un éditeur », rafraîchie par le bilan quand la copie a une semaine, jamais pendant un signalement) | Rien |
 | `www.cisa.gov` | Failles exploitées (KEV) | Rien |
+| `storage.googleapis.com` | Paquets malveillants et failles des bibliothèques (exports d'OSV : archives entières de crates.io, PyPI et VS Code, liste des fiches de npm puis ses fiches `MAL-` nouvelles une à une, par identifiant), au bilan, au plus une fois par jour ; jamais l'API d'OSV | Rien |
 | `epss.empiricalsecurity.com` | Probabilités d'exploitation des failles (EPSS de FIRST), liste entière, au plus une fois par jour | Rien |
 | `security.archlinux.org` | Suivi de sécurité d'Arch (failles des paquets), liste entière, sous Arch seulement | Rien |
 | `www.loldrivers.io` | Pilotes vulnérables | Rien |
