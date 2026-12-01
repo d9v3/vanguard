@@ -301,6 +301,38 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   répond pas ou reste introuvable ; ni security.txt ni SECURITY.md ne sont téléchargés. La veille de nuit lit la vraie
   liste sous la même garde, face à la copie acceptée d'une nuit d'avant, alerte sur un refus ou une entrée écartée, et
   dit le geste de sortie quand un même refus (rétrécie, gonflée) dure trois nuits.
+- **Les exports d'OSV (paquets malveillants et failles des bibliothèques).** Les fichiers publics d'OSV (osv.dev),
+  sur storage.googleapis.com, sous `osv-vulnerabilities/` seulement (le seul chemin permis de cet hôte), servent à
+  juger les projets de la personne et les extensions de ses éditeurs de code. Ce qui part : les archives entières de
+  crates.io (4 Mo), PyPI (38 Mo) et VS Code (22 Ko), la liste des fiches de npm (`modified_id.csv`, 8,8 Mo), puis
+  les seules fiches `MAL-` de npm modifiées depuis 30 jours, une à une, par leur identifiant tiré de cette liste
+  (mille au plus par bilan). Jamais l'archive entière de npm (223 Mo), jamais l'API d'OSV, qui recevrait les noms et
+  les versions : aucun nom de paquet, aucune version, aucun projet de ce poste ne sort, et un essai tient qu'aucune
+  adresse demandée n'en contient. Quand : au bilan seulement, avec les autres listes, au plus une fois par jour par
+  fichier, que des projets soient trouvés ou non ; après un échec ou un export refusé, à un bilan suivant, pas avant
+  15 minutes ; jamais hors ligne (un essai le tient par le vrai réglage, sans aucune connexion). Le moment d'une
+  demande ne dit donc rien de ce que fait la personne. Disque : environ 51 Mo de copies, dans le dossier `osv` de
+  Vanguard, et autant téléchargés par jour. Les exports sont lus fiche par fiche, bornés (300 000 fiches, 1 Mio par
+  fiche, 512 Mio décompressés, une fiche cent fois plus grosse que ses octets compressés sautée, une échéance
+  regardée à chaque fiche ; une archive chiffrée, menteuse ou dont les entrées se chevauchent est refusée, et le nom
+  d'une entrée n'est jamais pris pour un chemin). Les projets sont cherchés en lecture seule dans une liste de
+  dossiers dite dans le résultat (~/Projects, ~/src, ~/code, ~/dev, ou ceux de `VANGUARD_DOSSIERS_DE_PROJETS`) et
+  dans le registre de Cargo : `Cargo.lock`, `package-lock.json` (v1 à v3), `requirements*.txt` (les seules versions
+  `==`), aucun lien suivi, rien d'exécuté, profondeur, nombre d'entrées, taille et durée bornées. Un paquet `MAL-`
+  trouvé par son nom est critique, nommé avec son fichier ; une faille RustSec ou GHSA d'une bibliothèque Rust est
+  jugée par sa version (SemVer, un lecteur prudent : une version ou une plage qu'il ne sait pas lire n'est jamais
+  « hors de la plage »), au moins en moyen, classée par le catalogue de la CISA et l'EPSS comme les autres failles.
+  Les extensions de VS Code, VSCodium et Cursor sont jugées contre les `MAL-` de VS Code. La garde refuse un export
+  dont la fiche la plus récente recule, qui passe sous le plancher de son écosystème, perd plus d'un cinquième de
+  ses fiches ou en gagne plus d'un quart, ou dont plus d'une fiche sur vingt est illisible : la copie d'avant sert,
+  le refus est dit. Ce qu'elle n'arrête pas : un export forgé sous TLS, de taille et de date vraisemblables. Il peut
+  faire crier à tort (une fiche `MAL-` inventée sur un paquet sain) ou taire une `MAL-` nouvelle, tant que la copie
+  gardée sert ; seul TLS dit d'où vient la réponse. Ce qui n'est pas lu (pas de copie, copie refusée, un dossier ou
+  un fichier illisible, une recherche coupée, un `requirements.txt` sans `==`, un lien) est dit en réserve, jamais
+  « aucun paquet malveillant ». Pas couverts, et dit : les paquets installés hors des projets (site-packages de pip,
+  le cache global de npm), les plages de versions de PyPI (seul le nom est jugé), les failles GHSA de npm (que
+  `npm audit` dit déjà). La veille de nuit lit les vrais exports sous la même garde, face à la copie acceptée d'une
+  nuit d'avant, et alerte sur un refus.
 - **Les variables du compte que gardent les lectures.** Un outil du système lancé pour lire tourne sous votre compte,
   avec un environnement vidé sauf une courte liste (la langue, le terminal, le bureau, HOME, TMPDIR, TZ, les dossiers
   XDG, le proxy). Ce qu'un programme de votre compte peut encore y changer : le proxy (http_proxy…) peut faire échouer

@@ -11,6 +11,17 @@ example, finds it, to rebuild it if needed.
 
 ## 0.106 (in preparation)
 
+- **Known malicious packages and Rust library flaws in your projects, and malicious code editor extensions (OSV
+  data).** Three new rules, Linux and Windows. Your projects' `Cargo.lock`, `package-lock.json` and
+  `requirements*.txt` (~/Projects, ~/src, ~/code, ~/dev, stated in the result and adjustable), and Cargo's registry,
+  are read without running anything or following a link: a known malicious package (`MAL-` record) is critical,
+  named with its file; a Rust library hit by a RustSec or GHSA flaw is judged by its version, at least medium, and
+  ranked by the CISA catalog and EPSS. VS Code, VSCodium and Cursor extensions are judged against the known malicious
+  extensions. OSV's public exports are downloaded at the check only, at most once a day (about 51 MB), under a guard
+  that refuses a replayed, cut or inflated export; nothing from your projects leaves (no name, no version: never the
+  OSV API). What could not be read is stated as a reservation, never "no malicious package". The nightly watch also
+  reads the real exports, under the same guard.
+
 - **Linux: Vanguard reads the Arch security tracker itself, without arch-audit.** The whole list comes from
   security.archlinux.org, kept for a day, under the same guard as the CISA catalog (fewer than 1,000 groups, a
   rollback or a shrinking list are refused; the previous copy is used, and the refusal is reported). A group out of

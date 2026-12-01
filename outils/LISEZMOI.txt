@@ -286,7 +286,8 @@ de passe deviné (connexion réussie après une rafale d'échecs), Wi-Fi (et fau
 programmes lancés au démarrage, programmes en marche suspects, portes dérobées et portes cachées de Windows
 (paquets de LSA, moniteurs d'impression…), protections de Defender coupées, pilotes vulnérables, signes de rootkit
 sous Linux, journaux d'événements de Windows, logiciels espions, agents d'IA trop permissifs, DNS, certificats racine
-ajoutés, extensions de navigateur, Bluetooth, heure,
+ajoutés, extensions de navigateur, paquets malveillants connus et failles des bibliothèques Rust dans les
+projets, extensions malveillantes des éditeurs de code (données d'OSV), Bluetooth, heure,
 fin de support, comptes oubliés, mots de passe du navigateur, fichiers sensibles, sauvegardes, santé des disques
 et de la batterie, échange de clés post-quantique (SSH, navigateurs, WireGuard ; en lecture seule). Sous Windows et
 sous Linux, le plus grave (compte caché, lancement ou service ajouté en cachette, programme setuid suspect, racine

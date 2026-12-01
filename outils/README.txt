@@ -275,7 +275,8 @@ algorithms; on Windows, the OpenSSH server and keys without a passphrase), guess
 after a burst of failures), Wi-Fi (and fake access points copying its name), programs started at boot, suspicious
 running programs, Windows backdoors and hidden doors (LSA packages, print monitors…), Defender protections turned
 off, vulnerable drivers, rootkit signs on Linux, Windows event
-logs, spyware, overly permissive AI agents, DNS, added root certificates, browser extensions, Bluetooth, clock,
+logs, spyware, overly permissive AI agents, DNS, added root certificates, browser extensions, known malicious
+packages and Rust library flaws in projects, malicious code editor extensions (OSV data), Bluetooth, clock,
 end of support, forgotten accounts, browser passwords, sensitive files, backups, disk and battery health,
 post-quantum key exchange (SSH, browsers, WireGuard; read-only). On Windows and Linux, the most serious findings
 (hidden account, startup entry or service added in secret, suspicious setuid program, added certificate root…) are

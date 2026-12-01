@@ -11,6 +11,17 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
 
 ## 0.106 (en préparation)
 
+- **Paquets malveillants connus et failles des bibliothèques Rust dans vos projets, et extensions malveillantes des
+  éditeurs de code (données d'OSV).** Trois nouvelles règles, Linux et Windows. Les `Cargo.lock`, `package-lock.json`
+  et `requirements*.txt` de vos projets (~/Projects, ~/src, ~/code, ~/dev, dits dans le résultat et réglables), et le
+  registre de Cargo, sont lus sans rien exécuter ni suivre de lien : un paquet connu malveillant (fiche `MAL-`) est
+  critique, nommé avec son fichier ; une bibliothèque Rust touchée par une faille RustSec ou GHSA est jugée par sa
+  version, au moins en moyen, et rangée par le catalogue de la CISA et l'EPSS. Les extensions de VS Code, VSCodium et
+  Cursor sont jugées contre les extensions malveillantes connues. Les exports publics d'OSV sont téléchargés au bilan
+  seulement, au plus une fois par jour (environ 51 Mo), sous une garde qui refuse un export rejoué, amputé ou gonflé ;
+  rien de vos projets ne sort (ni nom, ni version : jamais l'API d'OSV). Ce qui n'a pas pu être lu est dit en
+  réserve, jamais « aucun paquet malveillant ». La veille de nuit lit aussi les vrais exports, sous la même garde.
+
 - **Linux : Vanguard lit lui-même le suivi de sécurité d'Arch, sans arch-audit.** La liste entière vient de
   security.archlinux.org, gardée un jour, sous la même garde que le catalogue de la CISA (moins de 1 000 groupes, un
   recul ou une liste qui fond sont refusés ; la copie d'avant sert, et le refus est dit). Un groupe hors bornes est

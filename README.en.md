@@ -63,6 +63,7 @@ on” restores it ([Lowered by choice](MODELE-DE-MENACE.en.md#lowered-by-choice)
 | **Scams and remote control** | Remote control software installed or running; a link, without opening it; a downloaded file | Link: domain compared with URLhaus, Spamhaus DBL and SURBL, domain age through RDAP (only the domain leaves); password: Have I Been Pwned with k-anonymity; file: YARA and fingerprints | Flags; a sandbox for an unknown program |
 | **Privacy and spyware** | Échap's public indicators compared with connections and the DNS cache; camera and microphone (Linux: `/dev/video*` and PipeWire or PulseAudio streams; Windows: the system's history); monitoring permissions; browser passwords; git history | Spyware planted by someone close, program reading the keyboard, program started from a temporary folder using the camera, secrets left in clear text | Flags; block like a threat |
 | **AI agents** | Local AI servers (Ollama, LM Studio, ComfyUI, Gradio); settings of Claude Code, Claude Desktop, Cursor, VS Code, Windsurf and Gemini CLI (no secret value shown or kept) | Server open to the network without a password, agent set to do everything without asking, MCP server without a pinned version, reached over HTTP or with a key in clear text | Block the first two with one click; nothing is fixed on its own. Defense against emerging threats from AI agents is in development |
+| **Development tool chain** | Projects' `Cargo.lock`, `package-lock.json` and `requirements*.txt` (~/Projects, ~/src, ~/code, ~/dev, adjustable), Cargo's registry, VS Code, VSCodium and Cursor extensions, compared with OSV's public exports (nothing from the projects leaves) | Known malicious package, Rust library hit by a known flaw, known malicious extension | Reports, named with its file; what could not be read is stated as a reservation |
 
 Vulnerability reports to a vendor (Microsoft, Google, Mozilla, Apple, GitHub advisory, CERT…) are prepared as
 drafts, stripped of anything personal; the person reviews and sends them personally.
@@ -385,6 +386,13 @@ kept, and what could not be read is said.
 **AI agents** — a local AI server (Ollama, LM Studio, ComfyUI) open to the whole network without a password, an agent
 set to do everything without asking, an MCP server started without a pinned version, reached without encryption or
 with a key written in clear text (the key's name only, never its value).
+
+**Development tool chain** — a known malicious package (OSV `MAL-` records) in a project: `Cargo.lock`,
+`package-lock.json`, `requirements*.txt` (`==` versions), under ~/Projects, ~/src, ~/code and ~/dev (or the folders
+of `VANGUARD_DOSSIERS_DE_PROJETS`), or in Cargo's registry, critical and named with its file; a Rust library hit by a
+RustSec or GHSA flaw, judged by its version; a known malicious VS Code, VSCodium or Cursor extension. OSV's public
+exports are downloaded at the check, at most once a day, without sending anything from the projects; nothing is run
+or followed outside the folders, and what could not be read is stated as a reservation.
 
 **Recognized open source tools, when installed** — Vanguard runs them and explains what they find, without
 changing anything; when missing, it offers to install them with the system's tool. trivy tells the known serious or

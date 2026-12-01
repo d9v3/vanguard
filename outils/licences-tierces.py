@@ -91,6 +91,30 @@ LISTES_TELECHARGEES = [
         "https://www.cve.org/Legal/TermsOfUse",
     ),
     (
+        "Fiches RUSTSEC de la base RustSec, par les exports d'OSV / RustSec advisory database RUSTSEC records, through "
+        "the OSV exports",
+        "CC0-1.0",
+        "https://github.com/rustsec/advisory-db",
+    ),
+    (
+        "Fiches GHSA de la base des avis de GitHub, par les exports d'OSV / GitHub Advisory Database GHSA records, "
+        "through the OSV exports",
+        "CC-BY-4.0",
+        "https://github.com/github/advisory-database",
+    ),
+    (
+        "Fiches PYSEC de la base des avis de PyPI, par les exports d'OSV / PyPI advisory database PYSEC records, "
+        "through the OSV exports",
+        "CC-BY-4.0",
+        "https://github.com/pypa/advisory-database",
+    ),
+    (
+        "Fiches MAL- des paquets malveillants de l'OpenSSF, par les exports d'OSV / OpenSSF Malicious Packages MAL- "
+        "records, through the OSV exports",
+        "Apache-2.0",
+        "https://github.com/ossf/malicious-packages",
+    ),
+    (
         "Versions publiées par les éditeurs (Mozilla, Google, Microsoft, Adobe, Brave, Slack), des faits / Versions "
         "published by the publishers, facts",
         "sans licence / no licence",
