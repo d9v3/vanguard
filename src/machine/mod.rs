@@ -789,13 +789,23 @@ fn audit(systeme: &'static str) -> Audit {
     // Un nouveau bilan relit ce que ses règles partagent (`ParBilan`) : une correction a pu le changer.
     BILAN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let choisies = regles::regles(regles::Os::actuel());
-    let constats = if AUTOMATIQUE.with(std::cell::Cell::get) {
-        bilan_automatique(&choisies)
-    } else {
-        // Un bilan demandé vérifie tout à neuf, et ce qu'il voit remplace ce que la cache gardait.
-        crate::autotest::cache::oublier();
-        bilan_des_regles(choisies)
-    };
+    let constats = std::thread::scope(|portee| {
+        // La liste des CNA (pour les brouillons de `signaler`) se rafraîchit ici, au moment neutre du bilan, en même
+        // temps que ses règles : jamais pendant un signalement, dont le moment trahirait un rapport en préparation.
+        // Rien ne part si la copie a moins d'une semaine, ni hors ligne.
+        let cna = crate::socle::fil::dans_ou_ici(portee, "cna", crate::protection::liste_cna::rafraichir);
+        // Les règles sur ce fil : `AUTOMATIQUE` y est posé.
+        let constats = if AUTOMATIQUE.with(std::cell::Cell::get) {
+            bilan_automatique(&choisies)
+        } else {
+            // Un bilan demandé vérifie tout à neuf, et ce qu'il voit remplace ce que la cache gardait.
+            crate::autotest::cache::oublier();
+            bilan_des_regles(choisies)
+        };
+        // Une panique du rafraîchissement est déjà notée par le fil ; le bilan n'en dépend pas.
+        let _ = cna.join();
+        constats
+    });
     Audit {
         systeme,
         score: score(&constats),

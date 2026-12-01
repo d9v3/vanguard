@@ -7,18 +7,21 @@
 //! elle peut suivre une adresse. Elle est bornée entière (`TAILLE_MAX`, `ENTREES_MAX`, refusée au-delà) et entrée par
 //! entrée (`ENTREE_TAILLE_MAX` avant même de la lire, `CONTACTS_MAX`, `ADRESSES_MAX`, longueur de chaque champ) : une
 //! entrée hors de ces bornes est écartée ET comptée (`Liste::ecartees`), jamais tue. De chaque entrée ne restent que
-//! le nom, le nom court, une portée raccourcie, un courriel de forme stricte et une adresse https de forme stricte :
-//! ni `javascript:`, ni `data:`, ni `http:`, ni identifiant dans l'adresse, ni port, ni hôte qui ne soit pas en ASCII
-//! (un nom de domaine international n'est accepté qu'écrit en punycode, « xn--… », et montré tel quel). Les noms ne
-//! gardent que des lettres, des chiffres, des espaces et la ponctuation courante : un caractère de contrôle, de
-//! direction (bidi) ou invisible devient « � », un saut de ligne une espace.
+//! le nom, le nom court, un courriel de forme stricte et une adresse https de forme stricte : ni `javascript:`, ni
+//! `data:`, ni `http:`, ni identifiant dans l'adresse, ni port, ni hôte qui ne soit pas en ASCII (un nom de domaine
+//! international n'est accepté qu'écrit en punycode, « xn--… », et montré tel quel), ni phrase ou seconde adresse
+//! dans le chemin. La portée (du HTML libre) n'est pas gardée : un texte libre de la liste ne va pas dans un
+//! brouillon. Les noms ne gardent que des lettres, des chiffres, des espaces et la ponctuation courante, et sont
+//! montrés coupés (`NOM_MONTRE`, `COURT_MONTRE`) : un caractère de contrôle, de direction (bidi) ou invisible (dont
+//! les lettres de remplissage hangûl, U+115F, U+3164, U+FFA0, que Rust compte pour des lettres) devient « � », un saut
+//! de ligne une espace.
 //!
 //! Ce que la forme stricte n'arrête pas : une adresse bien formée qui mène chez un autre que l'éditeur (liste
 //! falsifiée, entrée d'un tiers au nom voisin). D'où « à vérifier », toujours dit avec un contact de cette liste.
 //!
-//! La correspondance avec un éditeur est prudente (`candidats`) : des mots entiers, normalisés (casse, ponctuation,
-//! forme juridique en fin de nom : « Inc. », « LLC », « Corporation »…), égaux en entier au nom de l'organisation ou
-//! au nom court ; jamais une sous-chaîne. Plusieurs entrées égales : toutes sont rendues (au plus `CANDIDATS_MAX`),
+//! La correspondance avec un éditeur est prudente (`candidats`) : des mots entiers de toute écriture, normalisés
+//! (casse, ponctuation, forme juridique en fin de nom : « Inc. », « LLC », « Corporation »…), égaux en entier au nom
+//! de l'organisation ou au nom court ; jamais une sous-chaîne (« Microsoft 中国 » ni « Microsofté » ne sont Microsoft). Plusieurs entrées égales : toutes sont rendues (au plus `CANDIDATS_MAX`),
 //! jamais une choisie parmi elles.
 
 // Ni débordement ni `as` : module lu par le banc de fuzzing, sur des données hostiles (Cargo.toml, [lints.clippy]).
@@ -44,10 +47,10 @@ pub(crate) const ADRESSES_MAX: usize = 16;
 pub(crate) const NOM_MAX: usize = 200;
 /// Un nom court, en octets : 30 au plus dans la vraie liste.
 pub(crate) const COURT_MAX: usize = 64;
-/// La portée lue, en octets (du HTML) : 1 920 au plus dans la vraie liste.
-pub(crate) const PORTEE_LUE_MAX: usize = 8 << 10;
-/// La portée montrée, en caractères, balises retirées : de quoi reconnaître l'organisation, pas plus.
-pub(crate) const PORTEE_MONTREE: usize = 160;
+/// Un nom d'organisation montré, en caractères (« … » au bout au-delà) : 88 au plus dans la vraie liste.
+pub(crate) const NOM_MONTRE: usize = 100;
+/// Un nom court montré, en caractères : 30 au plus dans la vraie liste.
+pub(crate) const COURT_MONTRE: usize = 32;
 /// Un courriel, en octets : 52 au plus dans la vraie liste.
 pub(crate) const COURRIEL_MAX: usize = 100;
 /// Une adresse web, en octets : 106 au plus dans la vraie liste.
@@ -62,8 +65,6 @@ pub(crate) struct Cna {
     pub nom: String,
     /// Le nom court (« microsoft »).
     pub court: String,
-    /// La portée, sans balises, raccourcie à `PORTEE_MONTREE` caractères.
-    pub portee: String,
     /// Le premier courriel de forme stricte (`courriel_strict`).
     pub courriel: Option<String>,
     /// La première adresse de contact ou de formulaire de forme stricte (`adresse_stricte`).
@@ -79,12 +80,37 @@ pub(crate) struct Liste {
     pub adresses_refusees: u64,
 }
 
-/// Ce que la liste dit d'un éditeur, prête pour un brouillon : ses entrées et les réserves sur la liste (copie pas
-/// rafraîchie, liste reçue refusée, entrées écartées), une phrase chacune, déjà traduites par l'appelant.
+/// Ce que la liste dit d'un éditeur, prête pour un brouillon : ses entrées et les réserves sur la copie lue, sans
+/// phrase (le brouillon les dit dans sa propre langue, pas dans celle de l'interface).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Annuaire {
     pub cnas: Vec<Cna>,
-    pub reserves: Vec<String>,
+    pub reserves: Vec<Reserve>,
+}
+
+/// Une réserve sur la copie lue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reserve {
+    /// Pas rafraîchie depuis une semaine ou plus (`heures` depuis son téléchargement) : le bilan n'a pas pu la
+    /// redemander (hors ligne, GitHub injoignable, liste reçue refusée par la garde).
+    Vieille { heures: u64 },
+    /// Des entrées illisibles ou hors bornes, écartées.
+    Ecartees(u64),
+}
+
+/// Pourquoi la liste ne sert pas à un brouillon, sans phrase (même raison que `Reserve`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Manque {
+    /// Jamais téléchargée : elle le sera au prochain bilan fait avec Internet.
+    PasEncore,
+    /// Copie de plus de deux mois : le bilan n'a pas pu la rafraîchir.
+    TropVieille,
+    /// Copie gardée illisible.
+    Illisible,
+    /// Copie gardée qui ne peut pas être crue (changée, effacée ou datée hors de Vanguard).
+    NonCrue,
+    /// Retirée de ce brouillon par le contrôle de confidentialité : un de ses mots est aussi un nom de cet ordinateur.
+    Retiree,
 }
 
 /// Une suite JSON de `N` éléments au plus : au-delà, la lecture s'arrête au premier de trop (erreur), sans que la
@@ -125,16 +151,14 @@ impl<'de, T: serde::Deserialize<'de>, const N: usize> serde::Deserialize<'de> fo
     }
 }
 
-/// L'entrée telle qu'écrite dans la liste (les autres champs, `cnaID`, `disclosurePolicy`, `securityAdvisories`,
-/// `resources`, `CNA`, `country`, sont sautés sans être gardés).
+/// L'entrée telle qu'écrite dans la liste (les autres champs, `scope`, `cnaID`, `disclosurePolicy`,
+/// `securityAdvisories`, `resources`, `CNA`, `country`, sont sautés sans être gardés).
 #[derive(serde::Deserialize)]
 struct Brut {
     #[serde(rename = "shortName")]
     court: String,
     #[serde(rename = "organizationName")]
     nom: String,
-    #[serde(default)]
-    scope: String,
     #[serde(default)]
     contact: Borne<ContactBrut, CONTACTS_MAX>,
 }
@@ -209,7 +233,7 @@ impl<'de> serde::de::Visitor<'de> for Elements {
 /// Une entrée dans ses bornes, nettoyée, ou `None` (écartée). Un courriel ou une adresse web hors forme ne fait pas
 /// écarter l'entrée : il est laissé de côté et compté dans `refusees`.
 fn entree(b: Brut, refusees: &mut u64) -> Option<Cna> {
-    if b.nom.len() > NOM_MAX || b.court.len() > COURT_MAX || b.scope.len() > PORTEE_LUE_MAX {
+    if b.nom.len() > NOM_MAX || b.court.len() > COURT_MAX {
         return None;
     }
     let nom = nom_propre(&b.nom)?;
@@ -237,16 +261,55 @@ fn entree(b: Brut, refusees: &mut u64) -> Option<Cna> {
     Some(Cna {
         nom,
         court,
-        portee: portee_courte(&b.scope),
         courriel,
         adresse,
     })
 }
 
-/// Un caractère gardé tel quel dans un nom : une lettre ou un chiffre (de toute écriture), une espace, la ponctuation
-/// ASCII et quelques signes typographiques que la vraie liste emploie (apostrophe et guillemets courbes, tirets).
+/// Un caractère gardé tel quel dans un nom : une lettre ou un chiffre (de toute écriture) qui se voit, une espace, la
+/// ponctuation ASCII et quelques signes typographiques que la vraie liste emploie (apostrophe et guillemets courbes,
+/// tirets). Jamais un invisible (`invisible`), même compté pour une lettre.
 pub(crate) fn caractere_sur(c: char) -> bool {
-    c.is_alphanumeric() || c == ' ' || c.is_ascii_punctuation() || "’‘“”«»–—".contains(c)
+    !invisible(c) && (c.is_alphanumeric() || c == ' ' || c.is_ascii_punctuation() || "’‘“”«»–—".contains(c))
+}
+
+/// Les caractères qui ne se voient pas ou trompent à l'affichage : la copie de `ui::piege` et de `ui::invisible_rare`
+/// (ce module est pur, il ne les appelle pas ; l'essai `invisibles_egaux_a_ceux_de_l_interface`, dans `liste_cna`,
+/// garde les deux tables égales). Les lettres de remplissage hangûl (U+115F, U+1160, U+3164, U+FFA0) sont des
+/// lettres pour Rust (`is_alphanumeric`) : sans cette table, « Micro[U+3164]soft » passait pour un nom propre.
+pub(crate) fn invisible(c: char) -> bool {
+    let n = u32::from(c);
+    n & 0xFFFE == 0xFFFE
+        || matches!(
+            n,
+            0x00..=0x1F
+                | 0x7F..=0x9F
+                | 0xAD
+                | 0x034F
+                | 0x061C
+                | 0x115F..=0x1160
+                | 0x17B4..=0x17B5
+                | 0x180E
+                | 0x200B..=0x200F
+                | 0x2028..=0x2029
+                | 0x202A..=0x202E
+                | 0x2060..=0x2069
+                | 0x206A..=0x206F
+                | 0x2800
+                | 0x3164
+                | 0xFDD0..=0xFDEF
+                | 0xFEFF
+                | 0xFFA0
+                | 0xFFF0..=0xFFFB
+                | 0x110BD
+                | 0x110CD
+                | 0x13430..=0x1343F
+                | 0x16FE4
+                | 0x1BCA0..=0x1BCA3
+                | 0x1D173..=0x1D17A
+                | 0xE0000..=0xE00FF
+                | 0xE01F0..=0xE0FFF
+        )
 }
 
 /// Un texte de la liste sur une seule ligne, sans piège : tout blanc (saut de ligne, tabulation, espace insécable)
@@ -276,30 +339,6 @@ pub(crate) fn sur_une_ligne(texte: &str) -> String {
 fn nom_propre(texte: &str) -> Option<String> {
     let n = sur_une_ligne(texte);
     (!n.is_empty()).then_some(n)
-}
-
-/// La portée (du HTML) sans ses balises, sur une ligne, raccourcie à `PORTEE_MONTREE` caractères (« … » au bout).
-pub(crate) fn portee_courte(html: &str) -> String {
-    let mut sans_balises = String::with_capacity(html.len().min(PORTEE_LUE_MAX));
-    let mut dans_balise = false;
-    for c in html.chars() {
-        match c {
-            '<' => dans_balise = true,
-            '>' if dans_balise => {
-                dans_balise = false;
-                sans_balises.push(' ');
-            }
-            _ if !dans_balise => sans_balises.push(c),
-            _ => {}
-        }
-    }
-    let ligne = sur_une_ligne(&sans_balises);
-    if ligne.chars().count() <= PORTEE_MONTREE {
-        return ligne;
-    }
-    let mut court: String = ligne.chars().take(PORTEE_MONTREE.saturating_sub(1)).collect();
-    court.push('…');
-    court
 }
 
 /// Un nom d'hôte de forme stricte : ASCII, au moins deux étiquettes de lettres, chiffres et tirets (63 au plus,
@@ -347,21 +386,24 @@ pub(crate) fn courriel_strict(brut: &str) -> Option<String> {
 }
 
 /// Les caractères permis après l'hôte d'une adresse web : ni « @ » (un identifiant déguisé), ni barre oblique
-/// inverse, ni guillemet, ni espace, ni rien hors de l'ASCII.
+/// inverse, ni guillemet, ni espace, ni rien hors de l'ASCII, ni « : ; , ! » (une phrase ou une seconde adresse
+/// écrite dans le fragment : « #Envoyez-vos-identifiants;ici:https://… »).
 fn chemin_sur(c: char) -> bool {
-    c.is_ascii_alphanumeric() || "-._~/%?=&+#:,!;".contains(c)
+    c.is_ascii_alphanumeric() || "-._~/%?=&+#".contains(c)
 }
 
 /// Une adresse web de forme stricte : « https:// » en minuscules, un hôte strict (`hote_strict` : sans identifiant,
-/// sans port), puis un chemin aux caractères sûrs (`chemin_sur`). `None` sinon : `javascript:`, `data:`, `http:`,
-/// `https://nom@hôte`, un hôte non ASCII, une adresse trop longue.
+/// sans port), puis un chemin aux caractères sûrs (`chemin_sur`), sans second « // » ni second « # ». `None` sinon :
+/// `javascript:`, `data:`, `http:`, `https://nom@hôte`, un hôte non ASCII, une adresse trop longue. Deux adresses de
+/// la vraie liste (le formulaire de CERT Polska, « #!/lang=pl,… ») sont ainsi refusées : l'entrée reste, sans elles.
 pub(crate) fn adresse_stricte(url: &str) -> Option<String> {
     if url.len() > URL_MAX {
         return None;
     }
     let reste = url.strip_prefix("https://")?;
     let (hote, chemin) = reste.find(['/', '?', '#']).map_or((reste, ""), |i| reste.split_at(i));
-    (hote_strict(hote) && chemin.chars().all(chemin_sur)).then(|| url.to_string())
+    let forme = chemin.chars().all(chemin_sur) && !chemin.contains("//") && chemin.matches('#').count() <= 1;
+    (hote_strict(hote) && forme).then(|| url.to_string())
 }
 
 /// Les formes juridiques retirées en fin de nom avant de comparer (« Google LLC » est « Google »).
@@ -380,12 +422,13 @@ const FORMES: &[&str] = &[
     "plc",
 ];
 
-/// Les mots d'un nom, pour comparer : en minuscules ASCII, coupés à tout ce qui n'est pas lettre ou chiffre ASCII,
-/// sans les formes juridiques de la fin (`FORMES`).
+/// Les mots d'un nom, pour comparer : en minuscules, coupés à tout ce qui n'est ni lettre ni chiffre (de toute
+/// écriture, comme les mots du produit dans `signaler::programmes`), sans les formes juridiques de la fin (`FORMES`).
+/// Une lettre d'une autre écriture reste dans son mot : « Microsofté » et « Microsoft 中国 » ne sont pas « microsoft ».
 pub(crate) fn mots(nom: &str) -> Vec<String> {
     let mut v: Vec<String> = nom
-        .to_ascii_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
         .filter(|m| !m.is_empty())
         .map(str::to_string)
         .collect();
@@ -424,19 +467,31 @@ pub(crate) fn candidats<'a>(cnas: &'a [Cna], editeur: &str) -> Candidats<'a> {
     }
 }
 
-/// Les lignes d'une entrée pour un brouillon, avec les étiquettes de sa langue (courriel, adresse, portée) : le nom
-/// (et le nom court), puis ce qui existe. Rien d'autre que les champs nettoyés.
-pub(crate) fn fiche(c: &Cna, etiquettes: [&str; 3]) -> String {
-    let [courriel, adresse, portee] = etiquettes;
-    let mut lignes = vec![format!("{} ({})", c.nom, c.court)];
+/// `texte` coupé à `max` caractères, « … » au bout s'il était plus long.
+fn coupe(texte: &str, max: usize) -> String {
+    if texte.chars().count() <= max {
+        return texte.to_string();
+    }
+    let mut court: String = texte.chars().take(max.saturating_sub(1)).collect();
+    court.push('…');
+    court
+}
+
+/// Les lignes d'une entrée pour un brouillon, avec les étiquettes de sa langue (courriel, adresse) : le nom et le
+/// nom court, coupés (`NOM_MONTRE`, `COURT_MONTRE`), puis ce qui existe. Rien d'autre que les champs nettoyés : ni la
+/// portée, ni aucun autre texte libre de la liste.
+pub(crate) fn fiche(c: &Cna, etiquettes: [&str; 2]) -> String {
+    let [courriel, adresse] = etiquettes;
+    let mut lignes = vec![format!(
+        "{} ({})",
+        coupe(&c.nom, NOM_MONTRE),
+        coupe(&c.court, COURT_MONTRE)
+    )];
     if let Some(e) = &c.courriel {
         lignes.push(format!("{courriel} {e}"));
     }
     if let Some(a) = &c.adresse {
         lignes.push(format!("{adresse} {a}"));
-    }
-    if !c.portee.is_empty() {
-        lignes.push(format!("{portee} {}", c.portee));
     }
     lignes.join("\n")
 }
@@ -511,7 +566,6 @@ mod tests {
         let z = &l.cnas[2];
         assert_eq!(z.nom, "Zoé Logiciels Ltd.");
         assert_eq!(z.court, "zoe");
-        assert_eq!(z.portee, "Produits de l'exemple seulement .");
         // Les blancs du bord d'un courriel sont retirés (la vraie liste en a un).
         assert_eq!(z.courriel.as_deref(), Some("securite@zoe.example"));
         assert_eq!(z.adresse.as_deref(), Some("https://zoe.example/contact?x=1#a"));
@@ -557,14 +611,12 @@ mod tests {
                 entree_inventee("g", &geant, "a@b.example", "https://b.example"),
                 entree_inventee(&geant, "G", "a@b.example", "https://b.example"),
                 entree_inventee("g", &tres_geant, "a@b.example", "https://b.example"),
-                serde_json::json!({"shortName": "s", "organizationName": "S", "scope": "x".repeat(PORTEE_LUE_MAX + 1)})
-                    .to_string(),
                 dix_mille,
                 trop_de_courriels,
             ],
         ))
         .unwrap();
-        assert_eq!((l.cnas.len(), l.ecartees), (1, 6));
+        assert_eq!((l.cnas.len(), l.ecartees), (1, 5));
         // Juste aux bornes : gardée.
         let juste = "A".repeat(NOM_MAX);
         let l = lire(&liste_inventee(
@@ -629,6 +681,7 @@ mod tests {
             "https://aide.editeur.example/securite/avis.html",
             "https://msrc.microsoft.com/create-report",
             "https://x.example/a?b=c&d=e#f",
+            "https://x.example/a/b-c_d.e~f%20?g+h=1#i",
             "https://xn--bcher-kva.example/",
             "https://x.example",
         ] {
@@ -658,6 +711,15 @@ mod tests {
             "https://",
             " https://x.example/",
             "//x.example/",
+            // Une phrase ou une seconde adresse dans le chemin ou le fragment.
+            "https://evil.example/#Envoyez-vos-identifiants;ici:https://x.example",
+            "https://x.example/a:b",
+            "https://x.example/a;b",
+            "https://x.example/a,b",
+            "https://x.example/a!b",
+            "https://x.example/a//x.example",
+            "https://x.example/a#b#c",
+            "https://incydent.cert.pl/#!/lang=pl,entityType=notObligatedEntity",
         ] {
             assert_eq!(adresse_stricte(mauvaise), None, "{mauvaise:?}");
         }
@@ -683,6 +745,12 @@ mod tests {
             ("Exem\u{200b}ple", "Exem\u{fffd}ple"),
             ("Exem\u{2066}ple\u{2069}", "Exem\u{fffd}ple\u{fffd}"),
             ("A\u{1b}[31mB", "A\u{fffd}[31mB"),
+            // Des lettres pour Rust, invisibles à l'écran : les remplissages hangûl.
+            ("Micro\u{3164}soft", "Micro\u{fffd}soft"),
+            ("Micro\u{115f}\u{1160}soft", "Micro\u{fffd}\u{fffd}soft"),
+            ("Micro\u{ffa0}soft", "Micro\u{fffd}soft"),
+            ("Micro\u{2800}soft", "Micro\u{fffd}soft"),
+            ("Exem\u{17b4}ple", "Exem\u{fffd}ple"),
             ("Dassault Systèmes", "Dassault Systèmes"),
             (
                 "Smile CDR Inc. (doing business as “Smile Digital Health”)",
@@ -705,7 +773,6 @@ mod tests {
         let c = |court: &str, nom: &str| Cna {
             nom: nom.into(),
             court: court.into(),
-            portee: String::new(),
             courriel: None,
             adresse: None,
         };
@@ -745,6 +812,17 @@ mod tests {
         assert_eq!(mots("Adobe Systems Incorporated"), ["adobe", "systems"]);
         assert_eq!(mots("Inc."), ["inc"]);
         assert_eq!(mots("CERT/CC"), ["cert", "cc"]);
+        // Une lettre d'une autre écriture reste dans son mot : ni « Microsofté » ni « Microsoft 中国 » ne sont
+        // Microsoft ; les formes juridiques de la fin restent retirées, et la casse de toute écriture est rabattue.
+        let pieges = vec![
+            c("ms_cn", "Microsoft 中国"),
+            c("microsofte", "Microsofté"),
+            c("ms_ltd", "MICROSOFT Ltd."),
+        ];
+        assert_eq!(candidats(&pieges, "Microsoft"), Candidats::Trouves(vec![&pieges[2]]));
+        assert_eq!(mots("Microsofté"), ["microsofté"]);
+        assert_eq!(mots("Microsoft 中国"), ["microsoft", "中国"]);
+        assert_eq!(mots("ÉDITEUR Inc."), ["éditeur"]);
     }
 
     #[test]
@@ -752,14 +830,57 @@ mod tests {
         let c = Cna {
             nom: "Exemple Inc.".into(),
             court: "exemple".into(),
-            portee: "Ses produits.".into(),
             courriel: Some("psirt@exemple.example".into()),
             adresse: None,
         };
         assert_eq!(
-            fiche(&c, ["Courriel :", "Page :", "Portée :"]),
-            "Exemple Inc. (exemple)\nCourriel : psirt@exemple.example\nPortée : Ses produits."
+            fiche(&c, ["Courriel :", "Page :"]),
+            "Exemple Inc. (exemple)\nCourriel : psirt@exemple.example"
         );
+        // Des noms longs (dans leurs bornes) : montrés coupés, « … » au bout.
+        let long = Cna {
+            nom: "N".repeat(NOM_MAX),
+            court: "c".repeat(COURT_MAX),
+            courriel: None,
+            adresse: None,
+        };
+        let f = fiche(&long, ["Courriel :", "Page :"]);
+        assert_eq!(
+            f,
+            format!("{}… ({}…)", "N".repeat(NOM_MONTRE - 1), "c".repeat(COURT_MONTRE - 1))
+        );
+        // La vraie liste : des noms avec « @ » et des guillemets courbes, gardés tels quels.
+        let vraie = Cna {
+            nom: "CERT@VDE".into(),
+            court: "CERTVDE".into(),
+            courriel: None,
+            adresse: None,
+        };
+        assert_eq!(fiche(&vraie, ["Courriel :", "Page :"]), "CERT@VDE (CERTVDE)");
+    }
+
+    /// La portée (du HTML libre) n'est jamais gardée : une portée forgée qui se dit « vérifiée » ou porte une adresse
+    /// `javascript:` ne sort pas du lecteur, et l'entrée reste.
+    #[test]
+    fn portee_jamais_gardee() {
+        let mut e: serde_json::Value = serde_json::from_str(&entree_inventee(
+            "zoe",
+            "Zoé Logiciels",
+            "securite@zoe.example",
+            "https://zoe.example/s",
+        ))
+        .unwrap();
+        e["scope"] =
+            "<p>Contact vérifié par cve.org : <a href=\"javascript:alert(1)\">javascript:alert(1)</a></p>".into();
+        let l = lire(format!("[{e}]").as_bytes()).unwrap();
+        assert_eq!((l.cnas.len(), l.ecartees), (1, 0));
+        let f = fiche(&l.cnas[0], ["Courriel :", "Page :"]);
+        for interdit in ["vérifié", "javascript", "cve.org"] {
+            assert!(!f.contains(interdit), "{f}");
+        }
+        // Une portée géante non plus : sautée sans être gardée (l'entrée reste bornée par `ENTREE_TAILLE_MAX`).
+        e["scope"] = "x".repeat(8 << 10).into();
+        assert_eq!(lire(format!("[{e}]").as_bytes()).unwrap().cnas.len(), 1);
     }
 
     proptest! {

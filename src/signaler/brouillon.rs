@@ -18,7 +18,7 @@ use super::tri::Sujet;
 use crate::modele::evenement::{Evenement, Genre};
 use crate::modele::journal::Lecture;
 use crate::modele::resultat::{Resultat, sans_piege};
-use crate::protection::cna::{self, Annuaire, Candidats};
+use crate::protection::cna::{self, Annuaire, Candidats, Manque, Reserve};
 
 /// Événements du fil gardés au plus : le fil choisi, pas le journal ; ce qui manque est dit.
 pub(crate) const FIL_MAX: usize = 50;
@@ -98,10 +98,10 @@ pub(crate) enum Fournisseur {
     Vanguard,
     /// Aucun éditeur reconnu dans le produit nommé (ou deux, sans le programme choisi pour trancher).
     Inconnu,
-    /// Un éditeur reconnu, et la liste des CNA lue hors du module (ou pourquoi elle ne l'a pas été).
+    /// Un éditeur reconnu, et la liste des CNA lue hors du module (ou pourquoi elle ne sert pas).
     Connu {
         editeur: &'static Editeur,
-        cna: Result<Annuaire, crate::modele::Echec>,
+        cna: Result<Annuaire, Manque>,
     },
 }
 
@@ -521,7 +521,7 @@ pub(crate) fn assembler(
         )));
     }
 
-    let contact = contact(fiche, langue, &ctx.fournisseur, masque, &mut d);
+    let contact = contact(fiche, langue, &ctx.fournisseur);
     Brouillon {
         fiche,
         langue,
@@ -543,18 +543,20 @@ pub(crate) fn texte_de_la_liste(texte: &str) -> Texte {
     Texte::Vanguard(sans_piege(texte, true))
 }
 
-/// La section « Contact du fournisseur » : le CCCS toujours, en premier recours ; puis ce que la liste des CNA dit de
-/// l'éditeur, toujours « à vérifier » ; puis où trouver son security.txt, à ouvrir soi-même. Rien n'est envoyé ni
-/// téléchargé d'ici : la liste a été lue par l'appelant.
-fn contact(fiche: &Fiche, l: Langue, fournisseur: &Fournisseur, masque: &Masque, d: &mut Decompte) -> Vec<Texte> {
-    let mut lignes = vec![Texte::Note(format!(
-        "{} {}",
-        l.t(
-            "En premier recours, si l'éditeur ne répond pas ou reste introuvable : le Centre canadien pour la cybersécurité (CCCS),",
-            "As a first resort, if the vendor does not answer or cannot be found: the Canadian Centre for Cyber Security (CCCS),",
-        ),
-        super::CCCS
-    ))];
+/// La phrase du CCCS, la même partout (README, modèle de menace, page des fonctions) : un recours, quand l'éditeur ne
+/// répond pas ou reste introuvable, jamais le premier destinataire.
+pub(crate) fn phrase_cccs(l: Langue) -> &'static str {
+    l.t(
+        "En recours, si l'éditeur ne répond pas ou reste introuvable : le Centre canadien pour la cybersécurité (CCCS),",
+        "As a fallback, if the vendor does not answer or cannot be found: the Canadian Centre for Cyber Security (CCCS),",
+    )
+}
+
+/// La section « Contact du fournisseur » : le CCCS en recours (nommé en tête, toujours) ; l'éditeur supposé ; ce que
+/// la liste des CNA en dit, toujours « à vérifier » ; où trouver son security.txt, à ouvrir soi-même. Tout dans la
+/// langue du brouillon. Rien n'est envoyé ni téléchargé d'ici : la liste a été lue par l'appelant, dans sa copie gardée.
+fn contact(fiche: &Fiche, l: Langue, fournisseur: &Fournisseur) -> Vec<Texte> {
+    let mut lignes = vec![Texte::Note(format!("{} {}", phrase_cccs(l), super::CCCS))];
     let (editeur, annuaire) = match fournisseur {
         Fournisseur::Vanguard | Fournisseur::Inconnu if fiche.programme == Programme::Vanguard => {
             lignes.push(Texte::Note(
@@ -579,58 +581,50 @@ fn contact(fiche: &Fiche, l: Langue, fournisseur: &Fournisseur, masque: &Masque,
         }
         Fournisseur::Connu { editeur, cna } => (editeur, cna),
     };
+    lignes.push(Texte::Note(format!(
+        "{} {}",
+        l.t(
+            "Éditeur supposé d'après le produit nommé :",
+            "Vendor assumed from the product named:"
+        ),
+        editeur.nom
+    )));
     match annuaire {
         Ok(liste) => {
             match cna::candidats(&liste.cnas, editeur.nom) {
                 Candidats::Trouves(trouves) => {
                     lignes.push(Texte::Note(format!(
-                        "{}, {}",
-                        l.t(
-                            "À vérifier : contact de sécurité de l'éditeur",
-                            "To be checked: the vendor's security contact",
-                        ),
+                        "{} {}, {}",
+                        a_verifier(l),
+                        l.t("contact de sécurité de l'éditeur", "the vendor's security contact"),
                         source(l)
                     )));
-                    let etiquettes = [
-                        l.t("Courriel :", "Email:"),
-                        l.t("Adresse :", "Address:"),
-                        l.t("Portée :", "Scope:"),
-                    ];
+                    let etiquettes = [l.t("Courriel :", "Email:"), l.t("Adresse :", "Address:")];
                     for candidat in trouves {
                         lignes.push(texte_de_la_liste(&cna::fiche(candidat, etiquettes)));
                     }
                 }
                 Candidats::Aucun => lignes.push(Texte::Note(format!(
-                    "{}, {}",
-                    l.t(
-                        "À vérifier : aucune entrée au nom de l'éditeur",
-                        "To be checked: no entry under the vendor's name",
-                    ),
+                    "{} {}, {}",
+                    a_verifier(l),
+                    l.t("aucune entrée au nom de l'éditeur", "no entry under the vendor's name"),
                     source(l)
                 ))),
                 Candidats::TropNombreux(n) => lignes.push(Texte::Note(format!(
-                    "{} ({n}), {}",
+                    "{} {} ({n}), {}",
+                    a_verifier(l),
                     l.t(
-                        "À vérifier : trop d'entrées au nom de l'éditeur pour en proposer une",
-                        "To be checked: too many entries under the vendor's name to suggest one",
+                        "trop d'entrées au nom de l'éditeur pour en proposer une",
+                        "too many entries under the vendor's name to suggest one"
                     ),
                     source(l)
                 ))),
             }
-            for reserve in &liste.reserves {
-                lignes.push(Texte::Vanguard(masque.masquer(reserve, d)));
+            for r in &liste.reserves {
+                lignes.push(Texte::Note(reserve(*r, l)));
             }
         }
-        Err(raison) => {
-            lignes.push(Texte::Note(
-                l.t(
-                    "Liste des CNA non disponible : aucun contact proposé d'après elle (la raison suit).",
-                    "CNA list not available: no contact suggested from it (the reason follows).",
-                )
-                .into(),
-            ));
-            lignes.push(Texte::Vanguard(masque.masquer(&raison.to_string(), d)));
-        }
+        Err(m) => lignes.push(Texte::Note(manque(*m, l))),
     }
     lignes.push(Texte::Note(match editeur.domaine {
         Some(domaine) => format!(
@@ -647,6 +641,65 @@ fn contact(fiche: &Fiche, l: Langue, fournisseur: &Fournisseur, masque: &Masque,
         None => generique(l),
     }));
     lignes
+}
+
+/// « À vérifier », en gras : la ligne d'un contact de la liste se lit d'abord comme un doute.
+fn a_verifier(l: Langue) -> &'static str {
+    l.t("**À vérifier** :", "**To be checked**:")
+}
+
+/// Une réserve sur la copie de la liste, dans la langue du brouillon (jamais celle de l'interface).
+pub(crate) fn reserve(r: Reserve, l: Langue) -> String {
+    match r {
+        Reserve::Vieille { heures } => {
+            let jours = heures / 24;
+            match l {
+                Langue::Fr => format!(
+                    "Copie de la liste des CNA vieille de {jours} jours, pas rafraîchie par les derniers bilans : un contact a pu changer."
+                ),
+                Langue::En => format!(
+                    "The CNA list copy is {jours} days old, not refreshed by the latest checks: a contact may have changed."
+                ),
+            }
+        }
+        Reserve::Ecartees(n) => match l {
+            Langue::Fr => format!("{n} entrée(s) de la liste des CNA illisible(s) ou hors bornes, écartée(s)."),
+            Langue::En => format!("{n} CNA list entries unreadable or out of bounds, left out."),
+        },
+    }
+}
+
+/// Pourquoi la liste ne sert pas, dans la langue du brouillon (jamais celle de l'interface).
+pub(crate) fn manque(m: Manque, l: Langue) -> String {
+    let raison = match m {
+        Manque::PasEncore => l.t(
+            "Liste des CNA pas encore téléchargée : elle le sera au prochain bilan.",
+            "CNA list not downloaded yet: it will be at the next check.",
+        ),
+        Manque::TropVieille => l.t(
+            "Copie de la liste des CNA de plus de deux mois : les bilans n'ont pas pu la rafraîchir (hors ligne, ou GitHub injoignable).",
+            "The CNA list copy is more than two months old: the checks could not refresh it (offline, or GitHub unreachable).",
+        ),
+        Manque::Illisible => l.t(
+            "Copie de la liste des CNA illisible.",
+            "The CNA list copy is unreadable.",
+        ),
+        Manque::NonCrue => l.t(
+            "Copie de la liste des CNA changée hors de Vanguard : pas crue.",
+            "The CNA list copy was changed outside Vanguard: not trusted.",
+        ),
+        Manque::Retiree => l.t(
+            "Contact de la liste des CNA retiré : il ressemblait à un détail de cet ordinateur (contrôle de confidentialité).",
+            "Contact from the CNA list removed: it looked like a detail of this computer (privacy check).",
+        ),
+    };
+    format!(
+        "{raison} {}",
+        l.t(
+            "Aucun contact proposé d'après la liste.",
+            "No contact suggested from the list."
+        )
+    )
 }
 
 /// D'où vient un contact de la liste, et pourquoi le vérifier.

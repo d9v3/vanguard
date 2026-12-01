@@ -803,11 +803,11 @@ fn garde_du_cna_dans_les_comptes() {
     use crate::protection::cna::liste_inventee;
     const HORLOGE: i64 = 1_775_001_600;
     let cna = AUTRES.iter().find(|c| c.id == "cna").unwrap();
-    let bon = liste_inventee(400, &[]);
+    let bon = liste_inventee(500, &[]);
     assert_eq!(
         garde_du_cna(&bon, None, HORLOGE),
         GardeDuCna {
-            entrees: 400,
+            entrees: 500,
             ecartees: 0,
             adresses_refusees: 0,
             verdict: "acceptee",
@@ -815,22 +815,22 @@ fn garde_du_cna_dans_les_comptes() {
     );
     assert!((cna.lecteur)(&bon).is_some());
     assert_eq!(garde_du_cna(&bon, Some(&bon), HORLOGE).verdict, "acceptee");
-    let gros = liste_inventee(600, &[]);
+    let gros = liste_inventee(700, &[]);
     assert_eq!(garde_du_cna(&bon, Some(&gros), HORLOGE).verdict, "retrecie");
-    let maigre = liste_inventee(300, &[]);
+    let maigre = liste_inventee(399, &[]);
     assert_eq!(garde_du_cna(&bon, Some(&maigre), HORLOGE).verdict, "gonflee");
-    let court = liste_inventee(299, &[]);
+    let court = liste_inventee(449, &[]);
     assert_eq!(garde_du_cna(&court, None, HORLOGE).verdict, "sous-plancher");
     assert!((cna.lecteur)(&court).is_none());
-    // Une entrée écartée sur 401 : acceptée par le programme, jamais verte ; plus d'une sur vingt : mesure illisible.
-    let g = garde_du_cna(&liste_inventee(400, &["{}".to_string()]), None, HORLOGE);
-    assert_eq!((g.entrees, g.ecartees, g.verdict), (400, 1, "ecartees"));
+    // Une entrée écartée sur 501 : acceptée par le programme, jamais verte ; plus d'une sur vingt : mesure illisible.
+    let g = garde_du_cna(&liste_inventee(500, &["{}".to_string()]), None, HORLOGE);
+    assert_eq!((g.entrees, g.ecartees, g.verdict), (500, 1, "ecartees"));
     let fautes = vec!["{}".to_string(); 30];
     assert_eq!(
-        garde_du_cna(&liste_inventee(400, &fautes), None, HORLOGE).verdict,
+        garde_du_cna(&liste_inventee(500, &fautes), None, HORLOGE).verdict,
         "mesure-illisible"
     );
-    assert!((cna.lecteur)(&liste_inventee(400, &fautes)).is_none());
+    assert!((cna.lecteur)(&liste_inventee(500, &fautes)).is_none());
     let g = garde_du_cna(b"<html>portail</html>", None, HORLOGE);
     assert_eq!((g.entrees, g.verdict), (0, "illisible"));
 }

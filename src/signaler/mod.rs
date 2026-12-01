@@ -8,7 +8,9 @@
 //! envoie des rapports automatiques non validés), et un brouillon décrit une faille pas encore corrigée. Le module ne
 //! contient aucun code réseau, ni presse-papier, ni `mailto` : un test le vérifie par une liste fermée des chemins
 //! `crate::…` qu'il a le droit d'appeler (un appel indirect au réseau, comme le catalogue KEV qui se télécharge quand
-//! sa copie a plus d'un jour, ne contient pas le mot « http »).
+//! sa copie a plus d'un jour, ne contient pas le mot « http »). La liste des CNA lui est donnée par un chargeur sans
+//! paramètre qui ne lit que sa copie gardée : c'est le bilan qui la rafraîchit, jamais un signalement, dont le moment
+//! trahirait un rapport en préparation.
 //!
 //! L'affichage est ici ; le jugement (tri, brouillon, garde-fou, neutralisation Markdown) est dans les sous-modules,
 //! purs et testés seuls.
@@ -33,6 +35,7 @@ use tri::{Sujet, Tri};
 use crate::modele::Echec;
 use crate::modele::evenement::{Evenement, Genre, Source};
 use crate::modele::journal::{Lecture, Lu};
+use crate::protection::cna::Manque;
 use crate::selection::Ligne;
 use crate::tr;
 use crate::trf;
@@ -54,10 +57,10 @@ const HAMECONNAGE: &str = "https://safebrowsing.google.com/safebrowsing/report_p
 /// Un incident vécu au Canada (le Centre canadien pour la cybersécurité n'a pas de canal public pour les failles).
 const CCCS: &str = "https://www.cyber.gc.ca/fr/cyberincidents";
 
-/// Le chargeur de la liste des CNA, donné par l'appelant (`protection::liste_cna::pour_signaler`) : ce module ne
-/// télécharge rien lui-même. Son argument : `true` pour la demander (rafraîchie au besoin, sauf hors ligne),
-/// `false` pour la copie gardée seule.
-pub(crate) type ChargeurCna = fn(bool) -> Result<crate::protection::cna::Annuaire, crate::modele::Echec>;
+/// Le chargeur de la liste des CNA, donné par l'appelant (`protection::liste_cna::pour_signaler`) : la copie gardée
+/// seule, rafraîchie par le bilan. Sans paramètre : rien ne peut lui demander de télécharger, et rien ne part au
+/// moment d'un signalement.
+pub(crate) type ChargeurCna = fn() -> Result<crate::protection::cna::Annuaire, Manque>;
 
 /// Les options de la commande.
 pub(crate) struct Options {
@@ -393,17 +396,14 @@ fn contexte(lu: &Lu, sujet: &Sujet, kev: Option<Kev>, fournisseur: Fournisseur) 
     }
 }
 
-/// L'éditeur du produit nommé (`programmes::editeur_de`) et ce que la liste des CNA en dit. La liste n'est chargée
-/// que pour un éditeur reconnu : rien n'est demandé pour un produit inconnu ni pour Vanguard.
-fn fournisseur(fiche: &Fiche, produit: &str, cna: ChargeurCna, telecharger: bool) -> Fournisseur {
+/// L'éditeur du produit nommé (`programmes::editeur_de`) et ce que la liste des CNA en dit. La copie n'est lue que
+/// pour un éditeur reconnu.
+fn fournisseur(fiche: &Fiche, produit: &str, cna: ChargeurCna) -> Fournisseur {
     if fiche.programme == Programme::Vanguard {
         return Fournisseur::Vanguard;
     }
     match programmes::editeur_de(produit, fiche.programme) {
-        Some(editeur) => Fournisseur::Connu {
-            editeur,
-            cna: cna(telecharger),
-        },
+        Some(editeur) => Fournisseur::Connu { editeur, cna: cna() },
         None => Fournisseur::Inconnu,
     }
 }
@@ -422,6 +422,38 @@ fn assembler(fiche: &'static Fiche, langue: Langue, sujet: &Sujet, r: &Reponses,
 fn finaliser(b: &Brouillon, connues: &[(String, Sorte)]) -> Result<String, Vec<Sorte>> {
     let texte = brouillon::en_markdown(b);
     garde::controle_final(&texte, connues).map(|()| texte)
+}
+
+/// Le brouillon assemblé puis contrôlé (`finaliser`). Un contact lu dans la liste des CNA peut ressembler à un
+/// détail du poste (un mot de la liste égal à un nom de cet ordinateur) : si le contrôle refuse le brouillon et que
+/// le même, sans ce contact (`Manque::Retiree`, dit par une note fixe dans sa langue ; le CCCS et security.txt
+/// restent), passe, c'est que le refus venait du contact seul, et le brouillon réduit sert. Une seule reprise ;
+/// sinon, le refus d'origine, entier.
+fn preparer(
+    fiche: &'static Fiche,
+    langue: Langue,
+    sujet: &Sujet,
+    r: &Reponses,
+    ctx: Contexte,
+    connues: &[(String, Sorte)],
+) -> (Brouillon, Result<String, Vec<Sorte>>) {
+    let b = assembler(fiche, langue, sujet, r, &ctx);
+    let texte = finaliser(&b, connues);
+    let (Err(_), Fournisseur::Connu { editeur, cna: Ok(_) }) = (&texte, &ctx.fournisseur) else {
+        return (b, texte);
+    };
+    let reduit = Contexte {
+        fournisseur: Fournisseur::Connu {
+            editeur,
+            cna: Err(Manque::Retiree),
+        },
+        ..ctx
+    };
+    let b_reduit = assembler(fiche, langue, sujet, r, &reduit);
+    match finaliser(&b_reduit, connues) {
+        Ok(t) => (b_reduit, Ok(t)),
+        Err(_) => (b, texte),
+    }
 }
 
 /// La phrase d'un refus du contrôle final : la sorte de donnée, jamais sa valeur.
@@ -470,13 +502,12 @@ fn en_json(
         o.insert("brouillon".into(), serde_json::Value::Null);
         return v;
     }
-    // Sans question, rien n'est téléchargé : la copie gardée de la liste des CNA seule, comme le catalogue KEV.
-    let ctx = contexte(lu, sujet, None, fournisseur(fiche, "", cna, false));
-    let b = assembler(fiche, langue, sujet, &Reponses::default(), &ctx);
+    let ctx = contexte(lu, sujet, None, fournisseur(fiche, "", cna));
+    let (b, texte) = preparer(fiche, langue, sujet, &Reponses::default(), ctx, &garde::connues());
     o.insert("incomplet".into(), b.incomplet().into());
     o.insert("manque".into(), serde_json::json!(b.manque));
     o.insert("masques".into(), serde_json::json!(b.masques));
-    match finaliser(&b, &garde::connues()) {
+    match texte {
         Ok(texte) => {
             o.insert("brouillon".into(), texte.into());
         }
@@ -538,16 +569,16 @@ fn interactif(
         afficher_aligne(
             "  ",
             tr!(
-                "Contact de l'éditeur : lu dans la liste des CNA du programme CVE (copie gardée, redemandée à GitHub si elle a plus de 7 jours ; ni le produit ni l'éditeur n'y part).",
-                "Vendor contact: read from the CVE Program's CNA list (kept copy, asked again from GitHub when older than 7 days; neither the product nor the vendor is sent)."
+                "Contact de l'éditeur : lu dans la liste des CNA du programme CVE, dans sa copie gardée (rafraîchie par le bilan ; rien ne part d'ici).",
+                "Vendor contact: read from the CVE Program's CNA list, in its kept copy (refreshed by the check; nothing is sent from here)."
             ),
             2,
             GRIS,
         );
     }
-    let ctx = contexte(lu, sujet, kev_lu, fournisseur(fiche, &r.produit, cna, true));
-    let b = assembler(fiche, langue, sujet, &r, &ctx);
-    let texte = finaliser(&b, &garde::connues()).map_err(|s| refus(&s))?;
+    let ctx = contexte(lu, sujet, kev_lu, fournisseur(fiche, &r.produit, cna));
+    let (b, texte) = preparer(fiche, langue, sujet, &r, ctx, &garde::connues());
+    let texte = texte.map_err(|s| refus(&s))?;
     montrer_le_brouillon(&texte, &b);
     ecrire_le_brouillon(programme, sujet, &texte)
 }

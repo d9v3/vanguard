@@ -394,8 +394,9 @@ pub(crate) struct Editeur {
 }
 
 /// Les éditeurs des programmes et des logiciels que Vanguard suit (`protection::perimes::produits`). Un domaine
-/// n'est écrit que s'il est déjà celui d'une fiche ou d'une source du dépôt ; sinon, une phrase générique. GitHub
-/// n'a pas de programme : GHSA est un canal vers le mainteneur d'un projet, pas vers GitHub.
+/// n'est écrit que s'il est déjà celui d'une fiche ou d'un hôte du dépôt (`http::HOTES`), ou leur parent ; sinon,
+/// une phrase générique (essai `domaines_deja_au_depot`). GitHub n'a pas de programme : GHSA est un canal vers le
+/// mainteneur d'un projet, pas vers GitHub.
 pub(crate) const EDITEURS: &[Editeur] = &[
     Editeur {
         nom: "Chrome",
@@ -472,7 +473,8 @@ pub(crate) const EDITEURS: &[Editeur] = &[
     Editeur {
         nom: "7-Zip",
         expressions: &[&["7", "zip"]],
-        domaine: Some("7-zip.org"),
+        // 7-zip.org n'est ni un hôte joint ni une fiche : pas de domaine écrit d'ici.
+        domaine: None,
         programme: None,
     },
     Editeur {
@@ -484,7 +486,9 @@ pub(crate) const EDITEURS: &[Editeur] = &[
     Editeur {
         nom: "Salesforce",
         expressions: &[&["slack"], &["salesforce"]],
-        domaine: Some("slack.com"),
+        // slack.com est l'hôte d'une source de versions, pas le domaine de Salesforce : son security.txt ne serait
+        // pas celui de l'éditeur nommé.
+        domaine: None,
         programme: None,
     },
     Editeur {
@@ -512,17 +516,27 @@ fn mots_du_produit(produit: &str) -> Vec<String> {
         .collect()
 }
 
-/// L'éditeur du produit nommé, pour le contact du brouillon. Prudent : des expressions en mots entiers et contigus
-/// (« 7 zip », jamais « zip » seul) ; deux éditeurs reconnus à la fois (« Chrome sous Windows »), celui du programme
-/// choisi s'il en est, sinon aucun : un contact au hasard pourrait être le mauvais. Sans produit nommé, l'éditeur du
-/// programme choisi.
+/// Les mots qui nomment une plateforme plutôt qu'un produit de son éditeur : « Zoom pour Windows », « WhatsApp
+/// Android » ne sont pas de Microsoft ni de Google.
+const PLATEFORMES: &[&str] = &["windows", "android", "macos", "ios", "iphone", "ipad", "xbox", "pixel"];
+
+/// L'éditeur du produit nommé, pour le contact du brouillon (« Éditeur supposé »). Prudent : des expressions en mots
+/// entiers et contigus (« 7 zip », jamais « zip » seul) ; un mot de plateforme (`PLATEFORMES`) ne désigne l'éditeur
+/// que si le produit n'est que ce mot et des nombres (« Windows 11 », « iOS 18.2 ») ; deux éditeurs reconnus à la
+/// fois, celui du programme choisi s'il en est, sinon aucun : un contact au hasard pourrait être le mauvais. Sans
+/// produit nommé, l'éditeur du programme choisi.
 pub(crate) fn editeur_de(produit: &str, programme: Programme) -> Option<&'static Editeur> {
     let mots = mots_du_produit(produit);
+    let seul_avec_des_nombres = |mot: &str| {
+        mots.iter()
+            .all(|m| m == mot || m.starts_with(|c: char| c.is_ascii_digit()))
+    };
     let trouves: Vec<&'static Editeur> = EDITEURS
         .iter()
         .filter(|e| {
             e.expressions.iter().any(|x| {
                 !x.is_empty()
+                    && !matches!(x, [m] if PLATEFORMES.contains(m) && !seul_avec_des_nombres(m))
                     && mots
                         .windows(x.len())
                         .any(|w| w.iter().zip(x.iter()).all(|(a, b)| a == b))
@@ -629,9 +643,13 @@ mod tests {
         // « zip » seul n'est pas 7-Zip.
         assert_eq!(nom("zip 3.0", Programme::CertCc), None);
         // Deux éditeurs : celui du programme choisi, sinon aucun.
-        assert_eq!(nom("Chrome sous Windows 11", Programme::Chrome), Some("Chrome"));
-        assert_eq!(nom("Chrome sous Windows 11", Programme::Msrc), Some("Microsoft"));
-        assert_eq!(nom("Chrome sous Windows 11", Programme::CertCc), None);
+        assert_eq!(nom("Firefox et Edge", Programme::Mozilla), Some("Mozilla"));
+        assert_eq!(nom("Firefox et Edge", Programme::Msrc), Some("Microsoft"));
+        assert_eq!(nom("Firefox et Edge", Programme::CertCc), None);
+        // Un mot de plateforme avec un autre mot ne compte pas : seul Chrome est reconnu.
+        for p in [Programme::Chrome, Programme::Msrc, Programme::CertCc] {
+            assert_eq!(nom("Chrome sous Windows 11", p), Some("Chrome"));
+        }
         // Inconnu : aucun, même si le programme a un éditeur.
         assert_eq!(nom("Logiciel de Zoé 1.0", Programme::Msrc), None);
         // Sans produit : celui du programme ; GHSA, CERT/CC, CERT-FR et Vanguard n'en ont pas.
@@ -643,6 +661,49 @@ mod tests {
             Programme::Vanguard,
         ] {
             assert_eq!(nom(" ", p), None, "{p:?}");
+        }
+    }
+
+    /// La règle de `EDITEURS`, pour tous : un domaine écrit est un hôte joint (`http::HOTES`) ou celui d'une fiche, ou
+    /// leur parent.
+    #[test]
+    fn domaines_deja_au_depot() {
+        let fiches: Vec<&str> = PROGRAMMES
+            .iter()
+            .map(|f| f.adresse.trim_start_matches("https://").split('/').next().unwrap())
+            .collect();
+        for e in EDITEURS {
+            let Some(d) = e.domaine else { continue };
+            assert!(
+                crate::http::HOTES
+                    .iter()
+                    .chain(&fiches)
+                    .any(|h| *h == d || h.ends_with(&format!(".{d}"))),
+                "{} : {d} n'est ni un hôte joint ni une fiche",
+                e.nom
+            );
+        }
+    }
+
+    /// Un mot de plateforme ne suffit que seul avec des nombres ; un produit d'un autre éditeur « pour Windows » ne
+    /// désigne pas Microsoft.
+    #[test]
+    fn plateforme_seule_avec_des_nombres() {
+        let nom = |p: &str| editeur_de(p, Programme::CertCc).map(|e| e.nom);
+        for (produit, attendu) in [
+            ("Windows 11", Some("Microsoft")),
+            ("windows 10.0.26200", Some("Microsoft")),
+            ("iOS 18.2", Some("Apple")),
+            ("Android", Some("Google")),
+            ("Zoom pour Windows", None),
+            ("WhatsApp Android 2.24", None),
+            ("Signal pour iPhone", None),
+            ("Pixel Launcher", None),
+            ("Chrome sous Windows", Some("Chrome")),
+            ("Slack pour macOS", Some("Salesforce")),
+            ("Windows Defender", Some("Microsoft")),
+        ] {
+            assert_eq!(nom(produit), attendu, "{produit}");
         }
     }
 

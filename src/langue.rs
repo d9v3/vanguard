@@ -85,6 +85,16 @@ pub(crate) fn en_anglais<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// Lance `f` en français sur ce fil, quelle que soit la langue de la machine qui fait tourner les essais : pour
+/// vérifier qu'un texte suit une autre langue que celle de l'interface (un brouillon anglais).
+#[cfg(test)]
+pub(crate) fn en_francais<R>(f: impl FnOnce() -> R) -> R {
+    FORCEE.with(|l| l.set(Some(false)));
+    let r = f();
+    FORCEE.with(|l| l.set(None));
+    r
+}
+
 /// Le texte dans la langue de l'interface (deux littéraux) : `tr!("Annulé.", "Cancelled.")`.
 #[macro_export]
 macro_rules! tr {

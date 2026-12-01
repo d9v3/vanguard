@@ -137,10 +137,13 @@ fn liste_fermee_des_appels() {
         "crate::journal::systeme",
         "crate::protection::kev::catalogue_selon",
         // Le lecteur pur de la liste des CNA (ni réseau, ni fichier, ni programme, fuzzé) : ses types et ses
-        // fonctions de correspondance. Jamais `liste_cna`, qui télécharge : son chargeur arrive en paramètre.
+        // fonctions de correspondance. Jamais `liste_cna`, qui télécharge au bilan : son chargeur de copie arrive en
+        // paramètre.
         "crate::protection::cna::self",
         "crate::protection::cna::Annuaire",
         "crate::protection::cna::Candidats",
+        "crate::protection::cna::Manque",
+        "crate::protection::cna::Reserve",
         "crate::socle::dossier_local",
         "crate::socle::ecrire_atomique",
         "crate::socle::ecriture_sure",
@@ -964,22 +967,22 @@ fn coupe_a_une_espace_avant_le_masquage() {
 
 // --- FM-5 : le contact du fournisseur ---
 
-/// Le chargeur d'un `--json` : jamais appelé pour télécharger ; sa copie manque.
-fn cna_absente(telecharger: bool) -> Result<crate::protection::cna::Annuaire, crate::modele::Echec> {
-    assert!(!telecharger, "un brouillon en JSON ne télécharge rien");
-    Err(crate::modele::Echec::echoue("essai", "aucune copie gardée"))
+use crate::protection::cna::{Annuaire, Manque, Reserve};
+
+/// Le chargeur sans copie : celui d'un poste dont aucun bilan n'a encore rafraîchi la liste.
+fn cna_absente() -> Result<Annuaire, Manque> {
+    Err(Manque::PasEncore)
 }
 
 /// Le chargeur d'un produit inconnu : il ne doit jamais être appelé.
-fn cna_interdite(_: bool) -> Result<crate::protection::cna::Annuaire, crate::modele::Echec> {
-    panic!("liste des CNA demandée sans éditeur reconnu")
+fn cna_interdite() -> Result<Annuaire, Manque> {
+    panic!("liste des CNA lue sans éditeur reconnu")
 }
 
 fn un_cna(nom: &str, court: &str, courriel: &str) -> crate::protection::cna::Cna {
     crate::protection::cna::Cna {
         nom: nom.into(),
         court: court.into(),
-        portee: "Example products only.".into(),
         courriel: Some(courriel.into()),
         adresse: Some(format!("https://{court}.example/security")),
     }
@@ -1013,7 +1016,7 @@ fn section_contact(md: &str) -> &str {
     &reste[..reste[3..].find("\n## ").map_or(reste.len(), |i| i + 3)]
 }
 
-fn mozilla(cna: Result<crate::protection::cna::Annuaire, crate::modele::Echec>) -> Fournisseur {
+fn mozilla(cna: Result<Annuaire, Manque>) -> Fournisseur {
     Fournisseur::Connu {
         editeur: programmes::editeur_de("Firefox", Programme::Mozilla).unwrap(),
         cna,
@@ -1024,15 +1027,43 @@ fn mozilla(cna: Result<crate::protection::cna::Annuaire, crate::modele::Echec>) 
     clippy::unnecessary_wraps,
     reason = "le `Result` est celui que rend le chargeur : les essais le passent tel quel au fournisseur"
 )]
-fn annuaire(cnas: Vec<crate::protection::cna::Cna>) -> Result<crate::protection::cna::Annuaire, crate::modele::Echec> {
-    Ok(crate::protection::cna::Annuaire {
+fn annuaire(cnas: Vec<crate::protection::cna::Cna>) -> Result<Annuaire, Manque> {
+    Ok(Annuaire {
         cnas,
         reserves: Vec::new(),
     })
 }
 
-/// Le contact trouvé : le CCCS d'abord, puis « à vérifier » et sa source, la fiche dans un bloc de code, puis le
-/// security.txt du domaine du dépôt, à ouvrir soi-même.
+/// Point 1 (comme `kev_lu_sans_telechargement`) : `signaler` ne télécharge jamais la liste des CNA. Son chargeur n'a
+/// pas de paramètre (rien ne peut lui demander de télécharger), aucun chemin de rafraîchissement n'est nommé dans le
+/// module, et les deux appelants ne lui passent que `liste_cna::pour_signaler`, qui ne lit que la copie gardée
+/// (essai `rafraichie_au_bilan_seulement` de `liste_cna`).
+#[test]
+fn cna_lue_sans_telechargement() {
+    let tout: String = sources().into_iter().map(|(_, c)| c).collect();
+    for interdit in [
+        concat!("liste_", "cna"),
+        concat!("liste_", "gardee"),
+        concat!("rafrai", "chir"),
+        concat!("tele", "charger"),
+    ] {
+        assert!(!tout.contains(interdit), "« {interdit} » dans signaler");
+    }
+    assert!(tout.contains("type ChargeurCna = fn() -> Result<crate::protection::cna::Annuaire, Manque>;"));
+    let racine = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut appelants = 0;
+    for f in ["src/main.rs", "src/menu/lancer.rs"] {
+        let code = std::fs::read_to_string(racine.join(f)).unwrap();
+        for (i, _) in code.match_indices("liste_cna::") {
+            assert!(code[i..].starts_with("liste_cna::pour_signaler"), "{f}");
+            appelants += 1;
+        }
+    }
+    assert_eq!(appelants, 2);
+}
+
+/// Le contact trouvé : le CCCS d'abord, en recours ; l'éditeur supposé ; « à vérifier » en gras et sa source ; la
+/// fiche dans un bloc de code ; puis le security.txt du domaine du dépôt, à ouvrir soi-même.
 #[test]
 fn contact_trouve_toujours_a_verifier() {
     let md = avec_contact(
@@ -1045,11 +1076,18 @@ fn contact_trouve_toujours_a_verifier() {
     );
     let s = section_contact(&md);
     let cccs = s.find(CCCS).expect("CCCS");
-    let verifier = s.find("À vérifier").expect("à vérifier");
+    let verifier = s.find("**À vérifier** :").expect("à vérifier");
     assert!(cccs < verifier, "{s}");
     assert!(
         s.contains(
-            "À vérifier : contact de sécurité de l'éditeur, source : liste des CNA du programme CVE ; une adresse de cette liste peut être fausse, vérifiez-la sur le site de l'éditeur."
+            "En recours, si l'éditeur ne répond pas ou reste introuvable : le Centre canadien pour la cybersécurité (CCCS)"
+        ),
+        "{s}"
+    );
+    assert!(s.contains("Éditeur supposé d'après le produit nommé : Mozilla"), "{s}");
+    assert!(
+        s.contains(
+            "**À vérifier** : contact de sécurité de l'éditeur, source : liste des CNA du programme CVE ; une adresse de cette liste peut être fausse, vérifiez-la sur le site de l'éditeur."
         ),
         "{s}"
     );
@@ -1067,7 +1105,7 @@ fn contact_trouve_toujours_a_verifier() {
 }
 
 /// Un nom de CNA piégé, lu par le vrai lecteur : contrôles, sens d'écriture, lien, titre et saut de ligne n'arrivent
-/// dans le brouillon que neutralisés, dans un bloc de code.
+/// dans le brouillon que neutralisés, dans un bloc de code ; une portée forgée n'y arrive pas du tout.
 #[test]
 fn nom_de_cna_piege_neutralise_dans_le_brouillon() {
     use crate::protection::cna::{self, entree_inventee};
@@ -1092,6 +1130,15 @@ fn nom_de_cna_piege_neutralise_dans_le_brouillon() {
     let avant = &s[..i];
     let cloture = avant.rfind("\n````").expect("bloc de code plus long que ```");
     assert!(!avant[cloture + 5..].contains("````"), "{s}");
+    // Une portée forgée (« contact vérifié », un lien javascript:) : jamais dans le brouillon.
+    let mut forgee: serde_json::Value = serde_json::from_str(&piege).unwrap();
+    forgee["scope"] = "Contact vérifié par cve.org : [ici](javascript:alert(1))".into();
+    let lu = cna::lire(format!("[{forgee}]").as_bytes()).unwrap();
+    assert_eq!(lu.cnas.len(), 1);
+    let md = avec_contact(Langue::Fr, mozilla(annuaire(lu.cnas)));
+    for interdit in ["javascript", "vérifié par", "Portée"] {
+        assert!(!md.contains(interdit), "« {interdit} » dans {md}");
+    }
 }
 
 /// Plusieurs entrées au nom de l'éditeur : toutes (trois au plus), ou aucune.
@@ -1116,18 +1163,23 @@ fn plusieurs_cna_tous_ou_aucun() {
     let s = section_contact(&md);
     assert!(!s.contains("@m.example"), "{s}");
     assert!(
-        s.contains("À vérifier : trop d'entrées au nom de l'éditeur pour en proposer une (4)"),
+        s.contains("**À vérifier** : trop d'entrées au nom de l'éditeur pour en proposer une (4)"),
         "{s}"
     );
     assert!(s.contains(CCCS));
 }
 
-/// Éditeur inconnu : la phrase générique, sans liste demandée ; Vanguard : son propre programme.
+/// Éditeur inconnu : la phrase générique, sans liste lue ; Vanguard : son propre programme.
 #[test]
 fn editeur_inconnu_phrase_generique() {
     let fiche = Programme::Mozilla.fiche();
-    let f = fournisseur(fiche, "Logiciel de Zoé 1.0", cna_interdite, true);
+    let f = fournisseur(fiche, "Logiciel de Zoé 1.0", cna_interdite);
     assert_eq!(f, Fournisseur::Inconnu);
+    // Un mot de plateforme ne désigne pas Microsoft : le chargeur n'est pas appelé.
+    assert_eq!(
+        fournisseur(Programme::Msrc.fiche(), "Zoom pour Windows", cna_interdite),
+        Fournisseur::Inconnu
+    );
     let md = avec_contact(Langue::Fr, f);
     let s = section_contact(&md);
     assert!(s.contains(CCCS) && s.contains("Éditeur non reconnu"), "{s}");
@@ -1137,7 +1189,7 @@ fn editeur_inconnu_phrase_generique() {
     );
     assert!(!s.contains("À vérifier") && !s.contains("https://mozilla.org"), "{s}");
     assert_eq!(
-        fournisseur(Programme::Vanguard.fiche(), "Firefox", cna_interdite, true),
+        fournisseur(Programme::Vanguard.fiche(), "Firefox", cna_interdite),
         Fournisseur::Vanguard
     );
     // Un éditeur sans domaine d'ici : la phrase générique, jamais un domaine deviné.
@@ -1148,35 +1200,48 @@ fn editeur_inconnu_phrase_generique() {
     let md = avec_contact(Langue::Fr, oracle);
     let s = section_contact(&md);
     assert!(
-        s.contains("À vérifier : aucune entrée au nom de l'éditeur, source :")
+        s.contains("**À vérifier** : aucune entrée au nom de l'éditeur, source :")
             && s.contains("cherchez sa page de sécurité"),
         "{s}"
     );
 }
 
-/// Liste absente, refusée ou hors ligne : la réserve et sa raison, le CCCS et la phrase de security.txt restent.
+/// Liste pas encore téléchargée, trop vieille, illisible, changée ou retirée : la raison, le CCCS et la phrase de
+/// security.txt restent.
 #[test]
 fn liste_non_disponible_reserve_et_cccs() {
-    for raison in [
-        "aucune copie gardée",
-        "copie de la liste refusée : rétrécie",
-        "hors ligne (VANGUARD_HORS_LIGNE)",
+    for (m, attendu) in [
+        (
+            Manque::PasEncore,
+            "Liste des CNA pas encore téléchargée : elle le sera au prochain bilan.",
+        ),
+        (Manque::TropVieille, "de plus de deux mois"),
+        (Manque::Illisible, "illisible"),
+        (Manque::NonCrue, "changée hors de Vanguard"),
+        (Manque::Retiree, "contrôle de confidentialité"),
     ] {
-        let md = avec_contact(Langue::Fr, mozilla(Err(crate::modele::Echec::echoue("essai", raison))));
+        let md = avec_contact(Langue::Fr, mozilla(Err(m)));
         let s = section_contact(&md);
         assert!(
-            s.contains("Liste des CNA non disponible : aucun contact proposé"),
+            s.contains(attendu) && s.contains("Aucun contact proposé d'après la liste."),
             "{s}"
         );
-        assert!(s.contains(raison), "{s}");
         assert!(
             s.contains(CCCS) && s.contains("https://mozilla.org/.well-known/security.txt"),
             "{s}"
         );
     }
-    // Le `--json` ne demande que la copie gardée (le chargeur refuse `true`).
-    let f = fournisseur(Programme::Msrc.fiche(), "", cna_absente, false);
-    assert!(matches!(f, Fournisseur::Connu { cna: Err(_), .. }), "{f:?}");
+    let f = fournisseur(Programme::Msrc.fiche(), "", cna_absente);
+    assert!(
+        matches!(
+            f,
+            Fournisseur::Connu {
+                cna: Err(Manque::PasEncore),
+                ..
+            }
+        ),
+        "{f:?}"
+    );
 }
 
 /// La garde de confidentialité rejouée : un détail personnel dans un nom de la liste fait refuser le brouillon.
@@ -1199,26 +1264,89 @@ fn finaliser_texte(md: &str, connues: &[(String, Sorte)]) -> Result<(), Vec<Sort
     super::garde::controle_final(md, connues)
 }
 
-/// L'anglais de chaque nouvelle phrase, sans français.
+/// Point 6 : un mot de la liste égal à un nom du poste (inventé) ne fait plus refuser tout le brouillon ; le même,
+/// sans le contact, sert, avec la note fixe dans sa langue. Un refus qui vient d'ailleurs (la réponse de la
+/// personne) reste un refus entier. `en_json` et `interactif` passent tous deux par `preparer`.
+#[test]
+fn repli_de_confidentialite_sur_le_contact() {
+    let connues = vec![("DESKTOP-AB12".to_string(), Sorte::Machine)];
+    let fiche = Programme::Mozilla.fiche();
+    let avec = |cnas, r: &Reponses, langue| {
+        let c = Contexte {
+            fournisseur: mozilla(annuaire(cnas)),
+            ..ctx(None)
+        };
+        preparer(fiche, langue, &Sujet::Rien, r, c, &connues)
+    };
+    let piege = || vec![un_cna("Mozilla", "DESKTOP-AB12", "s@mozilla.example")];
+    let (_, texte) = avec(piege(), &reponses(), Langue::Fr);
+    let texte = texte.expect("le brouillon réduit passe");
+    let s = section_contact(&texte);
+    assert!(
+        !texte.contains("DESKTOP-AB12") && !s.contains("s@mozilla.example"),
+        "{s}"
+    );
+    assert!(s.contains("contrôle de confidentialité") && s.contains(CCCS), "{s}");
+    assert!(s.contains("https://mozilla.org/.well-known/security.txt"), "{s}");
+    let (_, en) = avec(piege(), &reponses(), Langue::En);
+    assert!(en.unwrap().contains("(privacy check)"));
+    // Sans piège dans la liste : le contact sert tel quel.
+    let (_, t) = avec(
+        vec![un_cna("Mozilla", "moz", "s@mozilla.example")],
+        &reponses(),
+        Langue::Fr,
+    );
+    assert!(t.unwrap().contains("s@mozilla.example"));
+    // Le détail vient de la personne : le refus d'origine, entier.
+    let mut r = reponses();
+    r.fait = "Ouvrir la page sur DESKTOP-AB12".into();
+    assert_eq!(avec(piege(), &r, Langue::Fr).1, Err(vec![Sorte::Machine]));
+    // Les deux chemins (interactif, --json) passent par `preparer`, qui seul appelle `finaliser`.
+    let code: String = sources()
+        .into_iter()
+        .filter(|(n, _)| n == "mod.rs")
+        .map(|(_, c)| c)
+        .collect();
+    assert_eq!(code.matches("preparer(").count(), 3, "définition et deux appels");
+    assert_eq!(
+        code.matches("finaliser(").count(),
+        3,
+        "définition et deux appels dans preparer"
+    );
+}
+
+/// Point 7 : chaque phrase de la section (réserves et raisons comprises) suit la langue du BROUILLON, jamais celle
+/// de l'interface : un brouillon anglais sous une interface française n'a pas un mot de français, et l'inverse.
 #[test]
 fn contact_en_anglais_pur() {
-    let reserve = || crate::protection::cna::Annuaire {
+    let avec_reserves = || Annuaire {
         cnas: vec![un_cna("Mozilla", "mozilla", "s@mozilla.example")],
-        reserves: vec!["CNA list copy 8 days old, not refreshed".into()],
+        reserves: vec![Reserve::Vieille { heures: 8 * 24 }, Reserve::Ecartees(3)],
     };
     let quatre: Vec<_> = (0..4)
         .map(|i| un_cna("Mozilla", &format!("m{i}"), &format!("s{i}@m.example")))
         .collect();
-    let mut sections = Vec::new();
-    for f in [
-        mozilla(Ok(reserve())),
+    let mut fournisseurs = vec![
+        mozilla(Ok(avec_reserves())),
         mozilla(annuaire(Vec::new())),
         mozilla(annuaire(quatre)),
-        mozilla(Err(crate::modele::Echec::echoue("essai", "no Internet?"))),
         Fournisseur::Inconnu,
+    ];
+    for m in [
+        Manque::PasEncore,
+        Manque::TropVieille,
+        Manque::Illisible,
+        Manque::NonCrue,
+        Manque::Retiree,
     ] {
-        sections.push(section_contact(&avec_contact(Langue::En, f)).to_string());
+        fournisseurs.push(mozilla(Err(m)));
     }
+    let mut sections = crate::langue::en_francais(|| {
+        fournisseurs
+            .iter()
+            .map(|f| section_contact(&avec_contact(Langue::En, f.clone())).to_string())
+            .collect::<Vec<_>>()
+    });
     let c = Contexte {
         fournisseur: Fournisseur::Vanguard,
         ..ctx(None)
@@ -1236,12 +1364,28 @@ fn contact_en_anglais_pur() {
     for s in &sections {
         assert!(s.starts_with("## Vendor contact"), "{s}");
         crate::protection::classement_epss::anglais_pur(s);
-        for mot in ["vérifi", "liste", "éditeur", "Contact du"] {
+        for mot in ["vérifi", "liste", "éditeur", "Contact du", "bilan", "copie"] {
             assert!(!s.contains(mot), "« {mot} » dans {s}");
         }
     }
-    assert!(sections[0].contains("To be checked") && sections[0].contains("check it on the vendor's website"));
-    assert!(sections[3].contains("CNA list not available"));
-    assert!(sections[4].contains("Vendor not recognized"));
-    assert!(sections[5].contains("The vendor is Vanguard"));
+    assert!(sections[0].contains("**To be checked**:") && sections[0].contains("check it on the vendor's website"));
+    assert!(sections[0].contains("8 days old") && sections[0].contains("3 CNA list entries"));
+    assert!(sections[0].contains("As a fallback, if the vendor does not answer or cannot be found"));
+    assert!(sections[0].contains("Vendor assumed from the product named: Mozilla"));
+    assert!(sections[3].contains("Vendor not recognized"));
+    assert!(sections[4].contains("CNA list not downloaded yet: it will be at the next check."));
+    assert!(sections[9].contains("The vendor is Vanguard"));
+    // L'inverse : un brouillon français sous une interface anglaise.
+    let fr = crate::langue::en_anglais(|| {
+        fournisseurs
+            .iter()
+            .map(|f| section_contact(&avec_contact(Langue::Fr, f.clone())).to_string())
+            .collect::<Vec<_>>()
+    });
+    for s in &fr {
+        for mot in ["days old", "not downloaded", "entries", "No contact", "fallback"] {
+            assert!(!s.contains(mot), "« {mot} » dans {s}");
+        }
+    }
+    assert!(fr[0].contains("vieille de 8 jours") && fr[0].contains("3 entrée(s)"));
 }
