@@ -233,6 +233,16 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   ; ce mois-là, chaque résultat dit depuis quand aucune liste n'est acceptée, que la copie gardée est peut-être la
   fausse, et quand une liste neuve sera reprise. Ni blocage éternel, ni geste pour baisser la garde à inventer ; en
   échange, un rejeu attendu un mois passe ce jour-là pour une première copie.
+  Le suivi de sécurité d'Arch (security.archlinux.org) est lu par Vanguard lui-même : la liste entière est
+  téléchargée, sans rien envoyer de ce poste, et gardée un jour. La même garde refuse moins de 1 000 groupes, une
+  réponse qui perd plus d'un cinquième de ses groupes, une réponse plus ancienne que la copie gardée et une date dans
+  le futur. Le suivi ne donne pas de date : la sienne est le 1er janvier de la plus grande année de CVE qu'il cite.
+  L'anti-recul ne joue donc qu'à l'année : un suivi d'hier rejoué la même année passe. Un groupe hors bornes (plus de
+  256 paquets ou de 1 000 CVE, une version de plus de 128 octets, un nom ou une CVE de forme inattendue) est écarté
+  et compté, jamais jugé sain. Un `fixed` abaissé ou un `Not affected` ajouté par qui tient la connexion passe : seul
+  TLS les arrête. Une copie refusée ou pas rafraîchie depuis un jour rend « non vérifié » quand aucune faille n'est
+  trouvée (avec la raison et l'âge), une réserve sinon ; au-delà d'un mois, elle n'est plus lue. Un suivi qui compte
+  moins de 100 CVE sur l'année en cours et la précédente est dit peu tenu : être à jour compte alors davantage.
 - **Les variables du compte que gardent les lectures.** Un outil du système lancé pour lire tourne sous votre compte,
   avec un environnement vidé sauf une courte liste (la langue, le terminal, le bureau, HOME, TMPDIR, TZ, les dossiers
   XDG, le proxy). Ce qu'un programme de votre compte peut encore y changer : le proxy (http_proxy…) peut faire échouer
@@ -1382,6 +1392,7 @@ des serveurs. Une poignée TLS refusée est dite comme telle par les mises à jo
 | `feodotracker.abuse.ch` | Serveurs de botnets | Rien |
 | `raw.githubusercontent.com` | Indicateurs de logiciels espions (Échap) | Rien |
 | `www.cisa.gov` | Failles exploitées (KEV) | Rien |
+| `security.archlinux.org` | Suivi de sécurité d'Arch (failles des paquets), liste entière, sous Arch seulement | Rien |
 | `www.loldrivers.io` | Pilotes vulnérables | Rien |
 | `armmf.adobe.com`, `clients.config.office.net`, `edgeupdates.microsoft.com`, `res.public.onecdn.static.microsoft`, `product-details.mozilla.org`, `versionhistory.googleapis.com`, `versions.brave.com`, `slack.com`, `formulae.brew.sh`, `endoflife.date`, `codeload.github.com` | Dernières versions des logiciels et avis de sécurité, listes entières | Rien |
 | `aur.archlinux.org` | Paquets de l'AUR, après accord | Le nom des paquets installés hors des dépôts officiels |

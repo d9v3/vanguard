@@ -60,7 +60,9 @@ mod privileges;
 // Partagé avec les gestes de défense de l'assistant élevé (`machine::defense_eleve`).
 pub(crate) use privileges::DOSSIERS_DE_ROOT;
 mod regles;
+// Le lecteur du suivi de sécurité d'Arch, pur : `maj` le télécharge, les canaris de la veille le jugent.
 pub(crate) mod reseau_natif;
+pub(crate) mod suivi_arch;
 mod uefi_ca;
 pub(crate) mod unites;
 pub(crate) mod veilleur;
@@ -74,8 +76,23 @@ use durcissement::*;
 pub(crate) use durcissement::{SYSCTL_VANGUARD, cle_durcie, valeur_durcie};
 pub use maj::mises_a_jour_completes;
 
+/// La demande du suivi de sécurité d'Arch, celle du programme : pour les canaris de la veille de nuit.
+#[cfg(test)]
+pub(crate) fn demande_suivi_arch() -> crate::http::Demande<'static> {
+    maj::demande_suivi()
+}
+
+/// Le programme accepterait-il ce suivi d'Arch, sans copie d'avant ? Son lecteur, puis sa garde (mesure, plancher) :
+/// les mêmes fonctions, pour les canaris de la veille de nuit.
+#[cfg(test)]
+pub(crate) fn suivi_arch_accepte(octets: &[u8]) -> bool {
+    suivi_arch::lire(octets).is_some()
+        && crate::socle::cache::juger(&maj::GARDE_SUIVI, None, octets, crate::socle::cache::maintenant_signe()).is_ok()
+}
+
 /// Les CVE qui touchent les paquets de cet ordinateur (Arch) : pour marquer les dernières failles exploitées.
-pub(crate) fn cves_installees() -> Option<std::collections::HashSet<String>> {
+/// `Err` : pourquoi on ne les connaît pas.
+pub(crate) fn cves_installees() -> Result<std::collections::HashSet<String>, crate::modele::raison::Echec> {
     maj::cves_des_paquets()
 }
 

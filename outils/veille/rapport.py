@@ -1245,7 +1245,8 @@ def alerte(rapport, signature, sortie, donnees, evidente=None):
     elif genre == "canari":
         source = sur("slug", al.get("source"))
         entree |= {"source": source, "etat": "format", "structure": sur("chemin", f"{donnees}/structure-{source}"),
-                   "lecteur": "protection::perimes::sources::contenu, kev::analyser, echap, sortantes::feodo"}
+                   "lecteur": ("protection::perimes::sources::contenu, kev::analyser, echap, sortantes::feodo, "
+                               "machine::linux::suivi_arch::lire")}
     elif genre == "hebdo":
         entree |= {"sujet": sur("slug", al.get("sujet")), "fichier": sur("chemin", al.get("fichier")),
                    "ligne": al.get("ligne") if isinstance(al.get("ligne"), int) else None,

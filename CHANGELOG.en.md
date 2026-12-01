@@ -9,6 +9,15 @@ other in their day's paragraph. Only the latest version has its download page an
 Each version's commit carries its number at the end of its title: `git log --oneline -F --grep '(v0.62.0)'`, for
 example, finds it, to rebuild it if needed.
 
+## 0.106 (in preparation)
+
+- **Linux: Vanguard reads the Arch security tracker itself, without arch-audit.** The whole list comes from
+  security.archlinux.org, kept for a day, under the same guard as the CISA catalog (fewer than 1,000 groups, a
+  rollback or a shrinking list are refused; the previous copy is used, and the refusal is reported). A group out of
+  bounds is set aside and counted, never judged healthy; a barely maintained tracker says so; flaws with no published
+  fix fit on one line, and one exploited according to CISA is named as critical. A refused or outdated copy gives
+  "not checked", with the reason and the age.
+
 ## November 30, 2026: versions 0.104.0 and 0.105.0
 
 - **Linux: the check reports a lowering root still holds without the account.** When root still holds "Always

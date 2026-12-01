@@ -266,27 +266,17 @@ fn catalogue_par(
 /// Le contexte des échecs de lecture des CVE d'ici (`modele::raison::Echec`).
 const PAQUETS: &str = "dernieres-failles/paquets";
 
-/// Les CVE des paquets de cet ordinateur : sous Arch, le suivi de sécurité les donne (arch-audit). `Err` : pourquoi
-/// on ne les connaît pas, et rien n'est alors dit « ne touche pas cet ordinateur ». Sans Internet demandé, arch-audit
-/// n'est pas lancé : il télécharge le suivi de sécurité d'Arch.
+/// Les CVE des paquets de cet ordinateur : sous Arch, le suivi de sécurité d'Arch les donne, lu par Vanguard
+/// (`machine::linux::cves_installees`, sa copie gardée ; sans Internet demandé, rien ne part). `Err` : pourquoi on
+/// ne les connaît pas, et rien n'est alors dit « ne touche pas cet ordinateur ».
 fn cves_ici() -> Result<std::collections::HashSet<String>, Echec> {
-    if crate::parametres::hors_ligne() {
-        return Err(Echec::echoue(PAQUETS, crate::parametres::raison_hors_ligne()));
-    }
     cves_du_systeme()
 }
 
 #[cfg(target_os = "linux")]
 fn cves_du_systeme() -> Result<std::collections::HashSet<String>, Echec> {
-    crate::machine::linux::cves_installees().ok_or_else(|| {
-        Echec::echoue(
-            PAQUETS,
-            tr!(
-                "suivi de sécurité des paquets pas lu (seulement sous Arch, avec arch-audit)",
-                "package security tracker not read (only on Arch, with arch-audit)"
-            ),
-        )
-    })
+    // L'échec du suivi d'Arch dit déjà tout (« suivi de sécurité d'Arch pas lu : … ») : seul le contexte change.
+    crate::machine::linux::cves_installees().map_err(|e| Echec { contexte: PAQUETS, ..e })
 }
 
 #[cfg(not(target_os = "linux"))]

@@ -368,3 +368,17 @@ path = "fuzz_targets/porte_mcp.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "suivi_arch"
+path = "fuzz_targets/suivi_arch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vercmp"
+path = "fuzz_targets/vercmp.rs"
+test = false
+doc = false
+bench = false

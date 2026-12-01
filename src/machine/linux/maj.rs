@@ -3,6 +3,7 @@
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
 use super::*;
+use crate::modele::raison::Echec as Panne;
 
 /// Paquets à mettre à jour, un par ligne commençant par son nom ; `None` si on ne peut pas savoir.
 pub(super) fn liste_mises_a_jour(gestion: Paquets) -> Option<Vec<String>> {
@@ -540,6 +541,8 @@ pub(super) struct Faille {
     corrigee: bool,
     /// Ses CVE, quand le suivi les donne (Arch) : comparées au catalogue des failles exploitées.
     cves: Vec<String>,
+    /// Le groupe du suivi d'Arch (son rang) : deux paquets d'un même groupe sont une seule faille. `None` ailleurs.
+    groupe: Option<usize>,
 }
 
 /// Gravité écrite par les distributions (anglais), en niveau de Vanguard. Inconnue : on ne minimise pas.
@@ -552,30 +555,297 @@ pub(super) fn gravite(texte: &str) -> Niveau {
     }
 }
 
-/// arch-audit --json : groupes de failles avec la liste des paquets installés touchés.
-pub(super) fn failles_arch(json: &serde_json::Value) -> Vec<Faille> {
-    json.as_array()
+/// Le suivi de sécurité d'Arch, que Vanguard télécharge lui-même (il lançait arch-audit, qui le téléchargeait sans
+/// tenir compte du travail sans Internet) : la liste entière, rien de cet ordinateur ne part. Copie scellée et garde
+/// de vraisemblance par `socle::cache`, lecture par `suivi_arch`, pur.
+const SUIVI_ADRESSE: &str = "https://security.archlinux.org/issues/all.json";
+/// La copie gardée : sous-dossier et nom, dans le dossier de Vanguard.
+const SUIVI_LIEU: (&str, &str) = ("arch", "suivi.json");
+const SUIVI_FRAICHE: std::time::Duration = std::time::Duration::from_hours(24);
+/// Au-delà, la copie ne sert plus : le bilan dit « non vérifié ».
+const SUIVI_TROP_VIEILLE: std::time::Duration = std::time::Duration::from_hours(30 * 24);
+/// Au-dessous, ce n'est pas le suivi : il compte 2 456 groupes en juin 2026 et n'en retire jamais.
+const SUIVI_PLANCHER: u64 = 1_000;
+
+/// La garde de vraisemblance du suivi (`socle::cache::Garde`) : la même pour le programme et pour les canaris de la
+/// veille de nuit (`canaris`). La liste n'écrit aucune date : sa mesure prend le 1er janvier de la plus grande année
+/// de ses CVE (`suivi_arch::Suivi::date`). Cet anti-recul est grossier, à l'année : une liste rejouée de la même
+/// année passe, une liste rejouée d'une année d'avant ou amputée de plus d'un cinquième de ses groupes est refusée.
+pub(crate) const GARDE_SUIVI: crate::socle::cache::Garde = crate::socle::cache::Garde {
+    plancher: SUIVI_PLANCHER,
+    // Comme le KEV : une liste fausse acceptée une fois ne bloque les vraies qu'un mois au plus.
+    base_max: SUIVI_TROP_VIEILLE,
+    mesurer: mesurer_suivi,
+};
+
+/// Au-dessous de ce nombre de CVE distinctes pour l'année en cours et la précédente réunies, le suivi d'Arch est dit
+/// peu tenu : « aucune faille » y prouve peu. Le suivi en comptait des centaines par an jusqu'en 2022 (464 cette
+/// année-là, 1 974 en 2021), puis 20 en 2023, 13 en 2024, 61 en 2025 et 1 en 2026 (copie de juin 2026 : 62 pour 2025
+/// et 2026 réunies, 83 en les comptant groupe par groupe). Cent laisse de la marge des deux côtés : un suivi repris
+/// en main en dépasse vite des centaines.
+pub(super) const CVE_RECENTES_MIN: usize = 100;
+
+/// La mesure du suivi pour sa garde : la date de ses CVE et ses groupes lus dans les bornes.
+pub(crate) fn mesurer_suivi(octets: &[u8]) -> Option<crate::socle::cache::Mesure> {
+    let suivi = super::suivi_arch::lire(octets)?;
+    Some(crate::socle::cache::Mesure {
+        date: suivi.date()?,
+        entrees: u64::try_from(suivi.groupes_lus()).ok()?,
+    })
+}
+
+/// Le contexte des échecs du suivi d'Arch (`modele::raison::Echec`, ici `Panne` : `Echec` est celui du cache).
+const SUIVI_CONTEXTE: &str = "failles/suivi-arch";
+
+/// La demande du suivi : la liste entière, bornée comme son lecteur.
+pub(super) fn demande_suivi() -> crate::http::Demande<'static> {
+    crate::http::Demande {
+        taille_max: u64::try_from(super::suivi_arch::TAILLE_MAX).unwrap_or(u64::MAX),
+        ..crate::http::Demande::get(SUIVI_ADRESSE, std::time::Duration::from_secs(60))
+    }
+}
+
+/// Le suivi lu, et ce qui empêche de le croire à jour (`reserve`, `None` : une copie fraîche, acceptée).
+pub(super) struct SuiviLu {
+    pub suivi: super::suivi_arch::Suivi,
+    pub reserve: Option<String>,
+    /// La liste reçue a été refusée par la garde : la copie d'avant sert à sa place.
+    pub refusee: bool,
+}
+
+/// Une durée lisible : en heures jusqu'à deux jours, en jours au-delà.
+fn duree_lisible(d: std::time::Duration) -> String {
+    let heures = d.as_secs() / 3600;
+    if heures < 48 {
+        trf!("{heures} h", "{heures} h")
+    } else {
+        trf!("{} jours", "{} days", heures / 24)
+    }
+}
+
+/// Le suivi d'Arch, téléchargé au plus une fois par jour. `Err` : pourquoi il ne sert pas (pas de copie, copie de
+/// plus d'un mois, illisible), et rien n'est alors conclu. Sans Internet demandé, rien ne part (`socle::cache`) :
+/// la copie gardée sert, avec son âge.
+pub(super) fn suivi() -> Result<SuiviLu, Panne> {
+    suivi_de(crate::socle::cache::liste_gardee(
+        demande_suivi(),
+        SUIVI_LIEU,
+        SUIVI_FRAICHE,
+        suivi_lisible,
+        &GARDE_SUIVI,
+    ))
+}
+
+/// La liste se lit-elle comme le suivi ? (Ce que `socle::cache` garde.)
+fn suivi_lisible(octets: &[u8]) -> bool {
+    super::suivi_arch::lire(octets).is_some()
+}
+
+/// Le suivi tiré de ce que `socle::cache` a rendu (reçu, ou la copie gardée, avec ce qui a manqué) : les essais lui
+/// donnent leur serveur local et leur dossier jetable.
+pub(super) fn suivi_de(liste: crate::socle::cache::Liste) -> Result<SuiviLu, Panne> {
+    use crate::socle::cache::Echec;
+    let raison = |e: Echec| match e {
+        Echec::Reponse(code) => trf!("le suivi d'Arch a répondu {code}", "the Arch tracker answered {code}"),
+        Echec::SansReponse => tr!("pas d'Internet ?", "no Internet?").to_string(),
+        autre => autre.raison(),
+    };
+    let manque = liste.manque;
+    let (octets, age) = liste.resultat(false).map_err(|e| {
+        Panne::echoue(
+            SUIVI_CONTEXTE,
+            trf!(
+                "suivi de sécurité d'Arch pas lu : {}",
+                "Arch security tracker not read: {}",
+                raison(e)
+            ),
+        )
+    })?;
+    if age > SUIVI_TROP_VIEILLE {
+        return Err(Panne::echoue(
+            SUIVI_CONTEXTE,
+            trf!(
+                "copie du suivi de sécurité d'Arch vieille de {}, rafraîchissement impossible : {}",
+                "Arch security tracker copy {} old, could not refresh it: {}",
+                duree_lisible(age),
+                manque.map_or_else(|| tr!("pas d'Internet ?", "no Internet?").to_string(), raison)
+            ),
+        ));
+    }
+    let suivi = super::suivi_arch::lire(&octets).ok_or_else(|| {
+        Panne::echoue(
+            SUIVI_CONTEXTE,
+            tr!(
+                "copie du suivi de sécurité d'Arch illisible",
+                "Arch security tracker copy unreadable"
+            ),
+        )
+    })?;
+    let reserve = match manque {
+        Some(Echec::Invraisemblable(i)) => Some(trf!(
+            "suivi d'Arch reçu mais refusé ({}) : la copie d'avant, vieille de {}, sert",
+            "Arch tracker received but refused ({}): the previous copy, {} old, is used",
+            i.raison(),
+            duree_lisible(age)
+        )),
+        _ if age >= SUIVI_FRAICHE => Some(trf!(
+            "copie du suivi d'Arch vieille de {}, pas rafraîchie ({})",
+            "Arch tracker copy {} old, not refreshed ({})",
+            duree_lisible(age),
+            manque.map_or_else(|| tr!("raison inconnue", "unknown reason").to_string(), raison)
+        )),
+        _ => None,
+    };
+    Ok(SuiviLu {
+        suivi,
+        reserve,
+        refusee: matches!(manque, Some(Echec::Invraisemblable(_))),
+    })
+}
+
+/// Ce qui nuance le bilan du suivi d'Arch, en plus de ses failles.
+#[derive(Debug, Default)]
+pub(super) struct NotesArch {
+    /// La copie n'est pas à jour, ou la liste reçue a été refusée : jamais « aucune faille ».
+    pub reserve: Option<String>,
+    /// Groupes du suivi écartés (illisibles, hors bornes).
+    pub ignores: usize,
+    /// Paquets de la base locale dont la fiche ne se lit pas.
+    pub rates: usize,
+    /// Le suivi est-il tenu (`CVE_RECENTES_MIN`), et sinon depuis quelle année.
+    pub tenue: Tenue,
+}
+
+/// La tenue du suivi : assez de CVE récentes, ou peu tenu depuis une année, ou jamais assez tenu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Tenue {
+    #[default]
+    Tenu,
+    /// Peu tenu depuis cette année : celle qui suit la dernière où il a compté `CVE_RECENTES_MIN` CVE distinctes.
+    PeuDepuis(u16),
+    /// Peu tenu, sans aucune année qui ait compté `CVE_RECENTES_MIN` CVE distinctes.
+    PeuJamais,
+}
+
+/// Le suivi est-il tenu, à l'année `annee` (l'horloge, donnée) ? Peu tenu : moins de `CVE_RECENTES_MIN` CVE
+/// distinctes sur cette année et la précédente.
+pub(super) fn tenue(suivi: &super::suivi_arch::Suivi, annee: u16) -> Tenue {
+    let par_annee = suivi.cves_par_annee();
+    let recentes: usize = par_annee
+        .range(annee.saturating_sub(1)..=annee)
+        .map(|(_, n)| *n)
+        .fold(0, usize::saturating_add);
+    if recentes >= CVE_RECENTES_MIN {
+        return Tenue::Tenu;
+    }
+    par_annee
+        .iter()
+        .filter(|(_, n)| **n >= CVE_RECENTES_MIN)
+        .map(|(a, _)| a.saturating_add(1))
+        .next_back()
+        .map_or(Tenue::PeuJamais, Tenue::PeuDepuis)
+}
+
+/// Les failles des paquets installés d'après le suivi lu, et ce qui nuance le bilan. `rates` : les fiches de la base
+/// locale qui ne se lisent pas ; `annee` : l'année en cours (l'horloge, donnée).
+pub(super) fn failles_du_suivi(
+    lu: &SuiviLu,
+    installes: &[(String, String)],
+    rates: usize,
+    annee: u16,
+) -> (Vec<Faille>, NotesArch) {
+    use super::suivi_arch::Gravite;
+    let failles = lu
+        .suivi
+        .touches(installes)
         .into_iter()
-        .flatten()
-        .flat_map(|g| {
-            let gravite = gravite(g["severity"].as_str().unwrap_or("unknown"));
-            let corrigee = g["fixed"].as_str().is_some_and(|v| !v.is_empty());
-            let cves: Vec<String> = g["issues"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|c| Some(c.as_str()?.trim().to_uppercase()))
-                .collect();
-            g["packages"].as_array().into_iter().flatten().filter_map(move |p| {
-                Some(Faille {
-                    paquet: p.as_str()?.to_string(),
-                    gravite,
-                    corrigee,
-                    cves: cves.clone(),
-                })
-            })
+        .map(|t| Faille {
+            paquet: t.paquet,
+            // Comme la table des distributions (`gravite`) : « Low » et « Unknown » en information.
+            gravite: match t.gravite {
+                Gravite::Critique => Niveau::Critique,
+                Gravite::Haute => Niveau::Eleve,
+                Gravite::Moyenne => Niveau::Moyen,
+                Gravite::Basse | Gravite::Inconnue => Niveau::Info,
+            },
+            corrigee: t.corrige,
+            cves: t.cves,
+            groupe: Some(t.groupe),
         })
-        .collect()
+        .collect();
+    let notes = NotesArch {
+        reserve: lu.reserve.clone(),
+        ignores: lu.suivi.ignores,
+        rates,
+        tenue: tenue(&lu.suivi, annee),
+    };
+    (failles, notes)
+}
+
+/// Le bilan des failles nuancé par le suivi d'Arch : une copie pas à jour ou refusée sans faille trouvée rend « non
+/// vérifié », jamais « aucune faille » ; des groupes écartés ou des fiches illisibles empêchent un « ok » (dits en
+/// information) ; un suivi peu tenu le dit au lieu de « aucun paquet n'a de faille connue ». Avec des failles, ces
+/// notes s'ajoutent au message, sans changer le niveau.
+pub(super) fn avec_notes_arch(mut constat: Constat, vide: bool, notes: &NotesArch) -> Constat {
+    const CAT: &str = "Failles connues";
+    let mut reserves: Vec<String> = Vec::new();
+    if notes.ignores > 0 {
+        reserves.push(trf!(
+            "{} groupe(s) du suivi illisible(s) ou hors bornes, écarté(s) : ce qu'ils disent n'est pas vérifié",
+            "{} tracker group(s) unreadable or out of bounds, set aside: what they say is not checked",
+            notes.ignores
+        ));
+    }
+    if notes.rates > 0 {
+        reserves.push(trf!(
+            "{} fiche(s) de la base locale de pacman illisible(s) : ces paquets ne sont pas jugés",
+            "{} entry(ies) of pacman's local database unreadable: those packages are not judged",
+            notes.rates
+        ));
+    }
+    if vide {
+        if let Some(r) = &notes.reserve {
+            let mut raison = r.clone();
+            for n in &reserves {
+                let _ = write!(raison, " ; {n}");
+            }
+            return impossible(CAT, &raison);
+        }
+        if !reserves.is_empty() {
+            return alerte(
+                CAT,
+                Niveau::Info,
+                trf!(
+                    "Aucune faille trouvée dans le suivi d'Arch, mais : {}.",
+                    "No flaw found in the Arch tracker, but: {}.",
+                    reserves.join(" ; ")
+                ),
+            );
+        }
+        if notes.tenue != Tenue::Tenu {
+            return alerte(
+                CAT,
+                Niveau::Info,
+                match notes.tenue {
+                    Tenue::PeuDepuis(a) => trf!(
+                        "Aucune faille dans le suivi d'Arch, peu tenu depuis {a} : être à jour compte davantage.",
+                        "No flaw in the Arch tracker, barely maintained since {a}: being up to date matters more."
+                    ),
+                    Tenue::PeuJamais | Tenue::Tenu => tr!(
+                        "Aucune faille dans le suivi d'Arch, peu tenu : être à jour compte davantage.",
+                        "No flaw in the Arch tracker, barely maintained: being up to date matters more."
+                    )
+                    .to_string(),
+                },
+            );
+        }
+        return constat;
+    }
+    reserves.extend(notes.reserve.clone());
+    for n in reserves {
+        let _ = write!(constat.message, " {}", trf!("Réserve : {n}.", "Caveat: {n}."));
+    }
+    constat
 }
 
 /// apt list --upgradable : une mise à jour venue d'un dépôt « -security » (noble-security, stable-security…)
@@ -591,6 +861,7 @@ pub(super) fn failles_apt(lignes: &[String]) -> Vec<Faille> {
                 gravite: Niveau::Eleve,
                 corrigee: true,
                 cves: Vec::new(),
+                groupe: None,
             })
         })
         .collect()
@@ -615,6 +886,7 @@ pub(super) fn failles_dnf(texte: &str) -> Vec<Faille> {
                 gravite: gravite(gravite_txt),
                 corrigee: true,
                 cves: Vec::new(),
+                groupe: None,
             })
         })
         .collect()
@@ -632,6 +904,7 @@ pub(super) fn failles_zypper(texte: &str) -> Vec<Faille> {
                     gravite: gravite(g),
                     corrigee: true,
                     cves: Vec::new(),
+                    groupe: None,
                 }),
                 _ => None,
             }
@@ -648,31 +921,24 @@ pub(super) fn failles_connues() -> Constat {
             tr!("gestionnaire de paquets non reconnu", "package manager not recognized"),
         );
     };
+    let mut notes_arch = None;
     let failles = match gestion {
         Paquets::Pacman => {
-            if !Path::new("/usr/bin/arch-audit").exists() {
-                return impossible(CAT, tr!("arch-audit absent", "arch-audit missing")).corriger(
-                    tr!(
-                        "Installer arch-audit, qui lit le suivi de sécurité d'Arch (security.archlinux.org)",
-                        "Install arch-audit, which reads the Arch security tracker (security.archlinux.org)"
-                    ),
-                    &[&gestion.installer("arch-audit")],
+            let lu = match suivi() {
+                Ok(lu) => lu,
+                Err(raison) => return impossible(CAT, &raison.to_string()),
+            };
+            let Some((paquets, rates)) = natif::paquets_pacman_et_rates() else {
+                return impossible(
+                    CAT,
+                    tr!("base locale de pacman illisible", "pacman's local database unreadable"),
                 );
-            }
-            match sortie_delai("arch-audit", &["--json"], 40, &[0])
-                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            {
-                Some(json) => failles_arch(&json),
-                None => {
-                    return impossible(
-                        CAT,
-                        tr!(
-                            "suivi de sécurité injoignable, hors ligne ?",
-                            "security tracker unreachable, offline?"
-                        ),
-                    );
-                }
-            }
+            };
+            let installes: Vec<(String, String)> = paquets.into_iter().map(|p| (p.nom, p.version)).collect();
+            let annee = u16::try_from(chrono::Datelike::year(&chrono::Utc::now())).unwrap_or(u16::MAX);
+            let (failles, notes) = failles_du_suivi(&lu, &installes, rates.len(), annee);
+            notes_arch = Some(notes);
+            failles
         }
         Paquets::Apt => match liste_mises_a_jour(gestion) {
             Some(l) => failles_apt(&l),
@@ -724,6 +990,9 @@ pub(super) fn failles_connues() -> Constat {
         }
     };
     let mut constat = bilan_failles(gestion, &failles);
+    if let Some(notes) = &notes_arch {
+        constat = avec_notes_arch(constat, failles.is_empty(), notes);
+    }
     // Les ports et le catalogue ne sont lus que s'il y a des failles à juger.
     if failles.is_empty() {
         return constat;
@@ -735,14 +1004,41 @@ pub(super) fn failles_connues() -> Constat {
     avec_exploitees(constat, &failles, crate::protection::kev::exploitees())
 }
 
-/// Les CVE des failles connues des paquets installés, quand le suivi de la distribution les donne (Arch, par
-/// arch-audit) ; `None` ailleurs ou sans réponse.
-pub(super) fn cves_des_paquets() -> Option<std::collections::HashSet<String>> {
-    if Paquets::detecter()? != Paquets::Pacman || !Path::new("/usr/bin/arch-audit").exists() {
-        return None;
+/// Les CVE des failles connues des paquets installés, d'après le suivi de sécurité d'Arch (`suivi`, la même copie
+/// que le bilan). `Err` : pourquoi on ne les connaît pas (une autre distribution, suivi pas lu, liste reçue refusée),
+/// et rien n'est alors dit « ne touche pas cet ordinateur ».
+pub(super) fn cves_des_paquets() -> Result<std::collections::HashSet<String>, Panne> {
+    if Paquets::detecter() != Some(Paquets::Pacman) {
+        return Err(Panne::echoue(
+            SUIVI_CONTEXTE,
+            tr!(
+                "suivi de sécurité des paquets seulement sous Arch",
+                "package security tracker only on Arch"
+            ),
+        ));
     }
-    let json = serde_json::from_str::<serde_json::Value>(&sortie_delai("arch-audit", &["--json"], 40, &[0])?).ok()?;
-    Some(failles_arch(&json).into_iter().flat_map(|f| f.cves).collect())
+    let lu = suivi()?;
+    let (paquets, _) = natif::paquets_pacman_et_rates().ok_or_else(|| {
+        Panne::echoue(
+            SUIVI_CONTEXTE,
+            tr!("base locale de pacman illisible", "pacman's local database unreadable"),
+        )
+    })?;
+    let installes: Vec<(String, String)> = paquets.into_iter().map(|p| (p.nom, p.version)).collect();
+    cves_du_suivi(lu, &installes)
+}
+
+/// Les CVE des groupes qui touchent ces paquets installés, d'après le suivi lu (« Not affected » et les versions déjà
+/// corrigées n'en donnent pas). Une liste reçue refusée : la copie d'avant est peut-être la fausse, rien n'est conclu
+/// d'elle ici (`Err`).
+pub(super) fn cves_du_suivi(
+    lu: SuiviLu,
+    installes: &[(String, String)],
+) -> Result<std::collections::HashSet<String>, Panne> {
+    if lu.refusee {
+        return Err(Panne::refuse(SUIVI_CONTEXTE, lu.reserve.unwrap_or_default()));
+    }
+    Ok(lu.suivi.touches(installes).into_iter().flat_map(|t| t.cves).collect())
 }
 
 /// Le fichier d'une unité systemd (« php-fpm.service » ; une instance d'un modèle, nom@instance, a pour fichier celui
@@ -886,12 +1182,25 @@ pub(super) fn bilan_failles(gestion: Paquets, failles: &[Faille]) -> Constat {
     };
     let (a_corriger, sans_correctif) = (noms(true), noms(false));
     let resume = |n: &[&str]| crate::ui::resume(n, 8, ", ");
-    // Une faille sans correctif publié : rien à faire de ton côté, la mise à jour viendra. Le suivi d'Arch garde
-    // souvent des failles corrigées en amont : on le dit, sans baisser la note.
+    // Les failles sans correctif publié : une seule ligne d'information, groupée (rien à faire de ton côté, la mise
+    // à jour viendra ; le suivi d'Arch garde souvent des failles corrigées en amont). Une faille du suivi est un
+    // groupe (une fiche AVG, qui touche parfois plusieurs paquets) : comptée une fois. Une faille exploitée (KEV)
+    // sort de ce groupe : `avec_exploitees` la nomme en tête et rend le constat critique.
     let attente = (!sans_correctif.is_empty()).then(|| {
+        let mut groupes: Vec<usize> = Vec::new();
+        let mut sans_groupe = 0usize;
+        for f in failles.iter().filter(|f| !f.corrigee) {
+            match f.groupe {
+                Some(g) => groupes.push(g),
+                None => sans_groupe = sans_groupe.saturating_add(1),
+            }
+        }
+        groupes.sort_unstable();
+        groupes.dedup();
         trf!(
-            "{} paquet(s) touché(s) par une faille encore sans correctif publié : {}.",
-            "{} package(s) affected by a flaw with no published fix yet: {}.",
+            "{} faille(s) sans correctif publié touche(nt) {} paquet(s) : {}.",
+            "{} flaw(s) with no published fix affect {} package(s): {}.",
+            groupes.len().saturating_add(sans_groupe),
             sans_correctif.len(),
             resume(&sans_correctif)
         )
@@ -1259,99 +1568,9 @@ fn plus_recents_dans_l_aur(locales: &HashMap<String, String>, fiches: &[serde_js
         .count()
 }
 
-/// Deux versions de paquet comparées comme pacman (alpm_pkg_vercmp) : « époque:version-révision », l'époque
-/// d'abord (0 si absente), puis la version, puis la révision quand les deux en ont une.
-pub(super) fn vercmp(a: &str, b: &str) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    if a == b {
-        return Ordering::Equal;
-    }
-    // Les chiffres de tête suivis de « : » sont l'époque ; la révision suit le dernier tiret de ce qui reste.
-    let decouper = |evr: &str| -> (String, String, Option<String>) {
-        let chiffres = evr.bytes().take_while(u8::is_ascii_digit).count();
-        let (epoque, reste) = match evr[chiffres..].strip_prefix(':') {
-            Some(reste) if chiffres > 0 => (evr[..chiffres].to_string(), reste),
-            Some(reste) => ("0".to_string(), reste),
-            None => ("0".to_string(), evr),
-        };
-        match reste.rsplit_once('-') {
-            Some((v, r)) => (epoque, v.to_string(), Some(r.to_string())),
-            None => (epoque, reste.to_string(), None),
-        }
-    };
-    let (e1, v1, r1) = decouper(a);
-    let (e2, v2, r2) = decouper(b);
-    rpmvercmp(&e1, &e2)
-        .then_with(|| rpmvercmp(&v1, &v2))
-        .then_with(|| match (r1, r2) {
-            (Some(r1), Some(r2)) => rpmvercmp(&r1, &r2),
-            _ => Ordering::Equal,
-        })
-}
-
-/// La comparaison de rpm que pacman reprend : des segments de chiffres ou de lettres, séparés par le reste. Un
-/// segment numérique bat un segment de lettres ; les nombres se comparent sans leurs zéros de tête ; à la fin, ce
-/// qui reste gagne, sauf des lettres (« 1.0 » est plus récent que « 1.0beta »).
-fn rpmvercmp(a: &str, b: &str) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    if a == b {
-        return Ordering::Equal;
-    }
-    // Les deux restes avancent segment par segment, sans indice.
-    let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
-    while !a.is_empty() && !b.is_empty() {
-        let (sep_a, reste_a) = debut_tant_que(a, |o| !o.is_ascii_alphanumeric());
-        let (sep_b, reste_b) = debut_tant_que(b, |o| !o.is_ascii_alphanumeric());
-        (a, b) = (reste_a, reste_b);
-        if a.is_empty() || b.is_empty() {
-            break;
-        }
-        // Des séparateurs de longueurs différentes décident à eux seuls.
-        if sep_a.len() != sep_b.len() {
-            return sep_a.len().cmp(&sep_b.len());
-        }
-        let nombre = a.first().is_some_and(u8::is_ascii_digit);
-        let genre = if nombre {
-            u8::is_ascii_digit
-        } else {
-            u8::is_ascii_alphabetic
-        };
-        let (s1, reste_a) = debut_tant_que(a, genre);
-        let (s2, reste_b) = debut_tant_que(b, genre);
-        // Deux segments de genres différents : les chiffres sont plus récents.
-        if s2.is_empty() {
-            return if nombre { Ordering::Greater } else { Ordering::Less };
-        }
-        let (mut s1, mut s2) = (s1, s2);
-        if nombre {
-            s1 = debut_tant_que(s1, |o| *o == b'0').1;
-            s2 = debut_tant_que(s2, |o| *o == b'0').1;
-            if s1.len() != s2.len() {
-                return s1.len().cmp(&s2.len());
-            }
-        }
-        if s1 != s2 {
-            return s1.cmp(s2);
-        }
-        (a, b) = (reste_a, reste_b);
-    }
-    if a.is_empty() && b.is_empty() {
-        return Ordering::Equal;
-    }
-    let lettre = |s: &[u8]| s.first().is_some_and(u8::is_ascii_alphabetic);
-    if (a.is_empty() && !lettre(b)) || lettre(a) {
-        Ordering::Less
-    } else {
-        Ordering::Greater
-    }
-}
-
-/// Le début de `o` tant que `garder` dit oui, et ce qui suit.
-fn debut_tant_que(o: &[u8], garder: impl Fn(&u8) -> bool) -> (&[u8], &[u8]) {
-    let n = o.iter().take_while(|c| garder(c)).count();
-    // `n` compte des octets de `o` : la coupe ne manque jamais ; sans elle, tout serait le début.
-    o.split_at_checked(n).unwrap_or((o, &[]))
-}
+// La comparaison des versions de pacman vit avec le lecteur du suivi d'Arch, pur (banc de fuzzing) ; AUR, cache
+// de pacman et failles des logiciels la reprennent d'ici.
+pub(super) use super::suivi_arch::vercmp;
 
 /// Les paquets installés qu'aucun dépôt de pacman.conf ne fournit, ce que liste « pacman -Qmq » : les noms de la
 /// base locale absents de toutes les bases sync/*.db. La commande ne reste qu'en secours, quand une base ne se lit
@@ -2075,16 +2294,6 @@ mod tests {
 
     #[test]
     fn failles_des_distributions() {
-        let arch = serde_json::json!([
-            {"packages": ["openssl", "lib32-openssl"], "severity": "High", "fixed": "3.5.1-1", "status": "Fixed"},
-            {"packages": ["pam"], "severity": "High", "fixed": null, "status": "Vulnerable"},
-            {"packages": ["lua51"], "severity": "Low", "fixed": null}
-        ]);
-        let f = failles_arch(&arch);
-        assert_eq!(f.len(), 4);
-        assert!(f[0].corrigee && f[0].gravite == Niveau::Eleve && f[1].paquet == "lib32-openssl");
-        assert!(!f[2].corrigee && f[3].gravite == Niveau::Info);
-
         let apt = [
             "libssl3t64/noble-updates,noble-security 3.0.13-0ubuntu3.4 amd64 [upgradable from: 3.0.13-0ubuntu3.1]",
             "firefox/noble-updates 1:1snap1 amd64 [upgradable from: 1:1snap0]",
@@ -2101,7 +2310,8 @@ mod tests {
                 paquet: "curl".into(),
                 gravite: Niveau::Eleve,
                 corrigee: true,
-                cves: Vec::new()
+                cves: Vec::new(),
+                groupe: None
             }]
         );
         let dnf5 = "Name             Type     Severity  Package                         Issued\n\
@@ -2129,6 +2339,7 @@ mod tests {
             gravite,
             corrigee,
             cves: Vec::new(),
+            groupe: None,
         };
         assert!(bilan_failles(Paquets::Pacman, &[]).probleme.is_none());
         // Faille sans correctif : signalée, sans baisser la note ni proposer de correction.
@@ -2159,6 +2370,7 @@ mod tests {
             gravite: Niveau::Moyen,
             corrigee,
             cves: Vec::new(),
+            groupe: None,
         };
         let failles = [f("php-fpm", true), f("libtiff", false)];
         let exposes: HashMap<String, u16> = [("php-fpm".to_string(), 9000), ("nginx".to_string(), 80)].into();
@@ -2183,12 +2395,14 @@ mod tests {
             gravite: Niveau::Eleve,
             corrigee: true,
             cves: vec!["CVE-2026-109618".into(), "CVE-2026-109619".into()],
+            groupe: None,
         };
         let pam = Faille {
             paquet: "pam".into(),
             gravite: Niveau::Eleve,
             corrigee: false,
             cves: vec!["CVE-2025-6020".into()],
+            groupe: None,
         };
         let failles = [php, pam];
         let kev: Kev = [(
@@ -2497,5 +2711,401 @@ mod tests_environnement_du_compte {
             "base de checkupdates hors du dossier privé, ou restée : {restes:?}\n{texte}"
         );
         assert!(!d.join("base-du-compte").exists(), "CHECKUPDATES_DB du compte suivi");
+    }
+}
+
+/// Le suivi de sécurité d'Arch lu par Vanguard (FM-2) : téléchargé par un serveur local, gardé dans un dossier
+/// jetable, jugé avec la vraie garde ; l'année de l'horloge est donnée. Aucune valeur réelle : paquets et CVE inventés.
+#[cfg(test)]
+mod tests_suivi_arch {
+    use super::*;
+    use crate::socle::cache::{Echec, Invraisemblance};
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    const CAT: &str = "Failles connues";
+
+    /// Un suivi inventé au format réel : `groupes` groupes « Fixed » (paquets « essai-N », jamais installés), les CVE
+    /// de `cves` (année, combien) réparties un par groupe, puis les groupes de `en_plus`.
+    fn suivi_invente(groupes: usize, cves: &[(u16, usize)], en_plus: &[serde_json::Value]) -> Vec<u8> {
+        let mut liste_cves = cves
+            .iter()
+            .flat_map(|&(annee, n)| (0..n).map(move |i| format!("CVE-{annee}-{:05}", i.saturating_add(10_000))));
+        let mut v: Vec<serde_json::Value> = (0..groupes)
+            .map(|i| {
+                let cves: Vec<String> = liste_cves.next().into_iter().collect();
+                serde_json::json!({
+                    "name": format!("AVG-{i}"), "packages": [format!("essai-{i}")], "status": "Fixed",
+                    "severity": "Medium", "type": "unknown", "affected": "1.0-1", "fixed": "1.0-2",
+                    "ticket": null, "issues": cves, "advisories": []
+                })
+            })
+            .collect();
+        assert!(liste_cves.next().is_none(), "plus de CVE que de groupes");
+        v.extend_from_slice(en_plus);
+        serde_json::to_vec(&v).unwrap()
+    }
+
+    fn groupe(paquet: &str, statut: &str, gravite: &str, corrige: Option<&str>, cves: &[&str]) -> serde_json::Value {
+        serde_json::json!({
+            "name": "AVG-99999", "packages": [paquet], "status": statut, "severity": gravite, "type": "unknown",
+            "affected": "1.0-1", "fixed": corrige, "ticket": null, "issues": cves, "advisories": []
+        })
+    }
+
+    fn lu(octets: &[u8], reserve: Option<&str>, refusee: bool) -> SuiviLu {
+        SuiviLu {
+            suivi: super::super::suivi_arch::lire(octets).unwrap(),
+            reserve: reserve.map(String::from),
+            refusee,
+        }
+    }
+
+    fn installes(liste: &[(&str, &str)]) -> Vec<(String, String)> {
+        liste.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect()
+    }
+
+    /// Le bilan d'Arch comme `failles_connues` le fait, sans les ports : bilan, notes, puis le catalogue KEV.
+    fn bilan(lu: &SuiviLu, installes: &[(String, String)], annee: u16, kev: Result<Kev, String>) -> Constat {
+        let (failles, notes) = failles_du_suivi(lu, installes, 0, annee);
+        let c = avec_notes_arch(bilan_failles(Paquets::Pacman, &failles), failles.is_empty(), &notes);
+        if failles.is_empty() {
+            return c;
+        }
+        avec_exploitees(c, &failles, kev)
+    }
+
+    /// L'anglais d'un message : rien de français dedans.
+    fn anglais_pur(t: &str) {
+        for mot in [
+            " : ", " de ", " du ", " le ", " la ", "suivi", "paquet", "faille", "copie", "jours", "é", "è", "à",
+        ] {
+            assert!(!t.contains(mot), "« {mot} » dans : {t}");
+        }
+    }
+
+    /// Un serveur local qui répond `reponse` à une demande, ou se tait (`None`) plus longtemps que la demande attend.
+    fn serveur(reponse: Option<Vec<u8>>) -> (String, std::thread::JoinHandle<()>) {
+        let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let adresse = format!("http://{}/issues/all.json", ecoute.local_addr().unwrap());
+        let fil = std::thread::spawn(move || {
+            let (mut prise, _) = ecoute.accept().unwrap();
+            prise.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let _ = prise.read(&mut [0u8; 4096]);
+            match reponse {
+                Some(r) => {
+                    let _ = prise.write_all(&r);
+                }
+                None => std::thread::sleep(Duration::from_secs(3)),
+            }
+        });
+        (adresse, fil)
+    }
+
+    fn reponse_200(corps: &[u8]) -> Vec<u8> {
+        let mut r = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            corps.len()
+        )
+        .into_bytes();
+        r.extend_from_slice(corps);
+        r
+    }
+
+    /// Le suivi demandé au serveur local (`None` : il se tait), la copie toujours à redemander, gardé à `lieu`.
+    fn recu(lieu: (&str, &str), reponse: Option<Vec<u8>>) -> Result<SuiviLu, String> {
+        let (adresse, fil) = serveur(reponse);
+        let l = crate::socle::cache::liste_gardee(
+            crate::http::Demande::get(&adresse, Duration::from_secs(1)),
+            lieu,
+            Duration::ZERO,
+            suivi_lisible,
+            &GARDE_SUIVI,
+        );
+        fil.join().unwrap();
+        suivi_de(l).map_err(|e| e.to_string())
+    }
+
+    fn propre(lieu: (&str, &str)) {
+        let _ = std::fs::remove_dir_all(crate::socle::dossier_local().join(lieu.0));
+    }
+
+    /// R2 : un suivi peu tenu (moins de `CVE_RECENTES_MIN` CVE sur l'année et la précédente) nuance « aucune
+    /// faille » en information, sans relever la note ; un suivi tenu donne le « ok » ordinaire.
+    #[test]
+    fn peu_tenu_nuance_aucune_faille() {
+        let peu = suivi_invente(1_200, &[(2021, 150), (2025, 20), (2026, 79)], &[]);
+        let suivi = super::super::suivi_arch::lire(&peu).unwrap();
+        assert_eq!(tenue(&suivi, 2026), Tenue::PeuDepuis(2022));
+        // Une CVE de plus fait 100 : tenu.
+        let tenu = suivi_invente(1_200, &[(2021, 150), (2025, 20), (2026, 80)], &[]);
+        assert_eq!(
+            tenue(&super::super::suivi_arch::lire(&tenu).unwrap(), 2026),
+            Tenue::Tenu
+        );
+        // L'année d'avant compte, celle d'avant encore non.
+        assert_eq!(tenue(&suivi, 2027), Tenue::PeuDepuis(2022));
+        let jamais = suivi_invente(1_200, &[(2025, 3)], &[]);
+        assert_eq!(
+            tenue(&super::super::suivi_arch::lire(&jamais).unwrap(), 2026),
+            Tenue::PeuJamais
+        );
+
+        let rien = installes(&[("autre-chose", "1.0-1")]);
+        let c = bilan(&lu(&peu, None, false), &rien, 2026, Ok(Kev::default()));
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), true));
+        assert_eq!(
+            c.message,
+            "Aucune faille dans le suivi d'Arch, peu tenu depuis 2022 : être à jour compte davantage."
+        );
+        let en = crate::langue::en_anglais(|| bilan(&lu(&peu, None, false), &rien, 2026, Ok(Kev::default())));
+        assert_eq!(
+            en.message,
+            "No flaw in the Arch tracker, barely maintained since 2022: being up to date matters more."
+        );
+        anglais_pur(&en.message);
+        let c = bilan(&lu(&jamais, None, false), &rien, 2026, Ok(Kev::default()));
+        assert_eq!(
+            c.message,
+            "Aucune faille dans le suivi d'Arch, peu tenu : être à jour compte davantage."
+        );
+        let en = crate::langue::en_anglais(|| bilan(&lu(&jamais, None, false), &rien, 2026, Ok(Kev::default())));
+        anglais_pur(&en.message);
+        // Tenu : le « ok » ordinaire.
+        let c = bilan(&lu(&tenu, None, false), &rien, 2026, Ok(Kev::default()));
+        assert_eq!((c.probleme, c.verifie), (None, true));
+        assert_eq!(c.message, "Aucun paquet installé n'a de faille connue.");
+    }
+
+    /// R3 : les failles sans correctif publié en une ligne d'information groupée, comptées par groupe ; une faille
+    /// exploitée (KEV) sans correctif sort de la ligne, nommée, et rend le constat critique.
+    #[test]
+    fn sans_correctif_groupe_et_kev_critique() {
+        let deux_paquets = serde_json::json!({
+            "name": "AVG-99998", "packages": ["essai-lib", "lib32-essai-lib"], "status": "Vulnerable",
+            "severity": "High", "type": "unknown", "affected": "1.0-1", "fixed": null, "ticket": null,
+            "issues": ["CVE-2020-80001"], "advisories": []
+        });
+        let octets = suivi_invente(
+            1_200,
+            &[(2026, 200)],
+            &[
+                deux_paquets,
+                groupe("essai-pam", "Vulnerable", "Medium", None, &["CVE-2020-80002"]),
+                groupe("essai-zip", "Not affected", "Critical", None, &["CVE-2020-80003"]),
+            ],
+        );
+        let ici = installes(&[
+            ("essai-lib", "1.0-1"),
+            ("lib32-essai-lib", "1.0-1"),
+            ("essai-pam", "1.0-1"),
+            ("essai-zip", "1.0-1"),
+        ]);
+        let c = bilan(&lu(&octets, None, false), &ici, 2026, Ok(Kev::default()));
+        assert_eq!((c.probleme, c.correctif.is_none()), (Some(Niveau::Info), true));
+        assert_eq!(
+            c.message,
+            "Aucune faille corrigée en attente. 2 faille(s) sans correctif publié touche(nt) 3 paquet(s) : essai-lib, \
+             essai-pam, lib32-essai-lib."
+        );
+        let en = crate::langue::en_anglais(|| bilan(&lu(&octets, None, false), &ici, 2026, Ok(Kev::default())));
+        assert!(
+            en.message.contains(
+                "2 flaw(s) with no published fix affect 3 package(s): essai-lib, essai-pam, lib32-essai-lib."
+            ),
+            "{}",
+            en.message
+        );
+        anglais_pur(&en.message);
+        // La CVE de essai-pam est au catalogue KEV : critique, nommée en tête, même sans correctif publié.
+        let kev: Kev = [(
+            "CVE-2020-80002".to_string(),
+            chrono::NaiveDate::from_ymd_opt(2020, 5, 6),
+        )]
+        .into();
+        let c = bilan(&lu(&octets, None, false), &ici, 2026, Ok(kev));
+        assert_eq!(c.probleme, Some(Niveau::Critique));
+        assert!(
+            c.message
+                .starts_with("Activement exploitée (catalogue KEV de la CISA) : essai-pam (CVE-2020-80002"),
+            "{}",
+            c.message
+        );
+        // « Not affected » ne compte jamais, même au catalogue.
+        let kev: Kev = [("CVE-2020-80003".to_string(), None)].into();
+        let c = bilan(&lu(&octets, None, false), &ici, 2026, Ok(kev));
+        assert_eq!(c.probleme, Some(Niveau::Info));
+    }
+
+    /// Les CVE que `kev::cves_ici` reçoit (`cves_installees` → `cves_des_paquets`) : celles du lecteur, pour les
+    /// paquets touchés seulement ; une liste reçue refusée n'en donne aucune (`Err`).
+    #[test]
+    fn cves_pour_le_kev() {
+        let octets = suivi_invente(
+            1_200,
+            &[(2026, 200)],
+            &[
+                groupe("essai-pam", "Vulnerable", "Medium", None, &["CVE-2020-80002"]),
+                groupe(
+                    "essai-ssl",
+                    "Fixed",
+                    "High",
+                    Some("2.0-1"),
+                    &["CVE-2020-80004", "CVE-2020-80005"],
+                ),
+                groupe("essai-zip", "Not affected", "Critical", None, &["CVE-2020-80003"]),
+                groupe("essai-vim", "Fixed", "High", Some("9.0-1"), &["CVE-2020-80006"]),
+            ],
+        );
+        let ici = installes(&[
+            ("essai-pam", "1.0-1"),
+            ("essai-ssl", "1.9-3"),
+            ("essai-zip", "1.0-1"),
+            ("essai-vim", "9.0-1"),
+        ]);
+        let mut cves: Vec<String> = cves_du_suivi(lu(&octets, None, false), &ici)
+            .unwrap()
+            .into_iter()
+            .collect();
+        cves.sort();
+        assert_eq!(cves, ["CVE-2020-80002", "CVE-2020-80004", "CVE-2020-80005"]);
+        let refus = cves_du_suivi(lu(&octets, Some("refusé"), true), &ici);
+        assert_eq!(refus.map_err(|e| e.to_string()), Err("refusé".to_string()));
+        // Une copie seulement pas fraîche sert encore.
+        assert!(cves_du_suivi(lu(&octets, Some("vieille"), false), &ici).is_ok());
+    }
+
+    /// Reçu, le suivi sert ; un 503, un serveur muet, une copie de plus d'un mois : non vérifié, la raison et l'âge
+    /// dits, jamais « aucune faille ».
+    #[test]
+    fn injoignable_non_verifie() {
+        let lieu = ("essai-suivi-arch-injoignable", "suivi.json");
+        propre(lieu);
+        let rien = installes(&[("autre-chose", "1.0-1")]);
+        // Sans copie : 503, puis un serveur qui se tait.
+        let e = recu(
+            lieu,
+            Some(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()),
+        );
+        let e = e.err().unwrap();
+        assert_eq!(e, "suivi de sécurité d'Arch pas lu : le suivi d'Arch a répondu 503");
+        assert!(!impossible(CAT, &e).verifie);
+        let e = recu(lieu, None).err().unwrap();
+        assert!(e.starts_with("suivi de sécurité d'Arch pas lu : "), "{e}");
+        // Reçu : la copie fraîche sert, sans réserve.
+        let bonne = suivi_invente(1_200, &[(2020, 300)], &[]);
+        let l = recu(lieu, Some(reponse_200(&bonne))).unwrap();
+        assert_eq!((l.reserve.as_deref(), l.refusee), (None, false));
+        // Vieille de deux jours, puis 503 : elle sert, mais « aucune faille » devient « non vérifié », âge et raison dits.
+        crate::socle::cache::vieillir_pour_essai(lieu, Duration::from_hours(49));
+        let mal = b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+        let l = recu(lieu, Some(mal.clone())).unwrap();
+        assert_eq!(
+            l.reserve.as_deref(),
+            Some("copie du suivi d'Arch vieille de 2 jours, pas rafraîchie (le suivi d'Arch a répondu 503)")
+        );
+        let c = bilan(&l, &rien, 2026, Ok(Kev::default()));
+        assert!(!c.verifie && c.message.contains("vieille de 2 jours"), "{}", c.message);
+        crate::socle::cache::vieillir_pour_essai(lieu, Duration::from_hours(49));
+        let en = crate::langue::en_anglais(|| recu(lieu, Some(mal.clone()))).unwrap();
+        assert_eq!(
+            en.reserve.as_deref(),
+            Some("Arch tracker copy 2 days old, not refreshed (the Arch tracker answered 503)")
+        );
+        anglais_pur(en.reserve.as_deref().unwrap());
+        // Plus d'un mois : elle ne sert plus.
+        crate::socle::cache::vieillir_pour_essai(lieu, Duration::from_hours(31 * 24));
+        let e = recu(lieu, Some(mal.clone())).err().unwrap();
+        assert_eq!(
+            e,
+            "copie du suivi de sécurité d'Arch vieille de 31 jours, rafraîchissement impossible : le suivi d'Arch a \
+             répondu 503"
+        );
+        let e = crate::langue::en_anglais(|| recu(lieu, Some(mal))).err().unwrap();
+        anglais_pur(&e);
+        propre(lieu);
+    }
+
+    /// La garde : une liste reçue sous le plancher (999 groupes) ou rejouée d'une année d'avant est refusée ; la
+    /// copie d'avant sert, mais « aucune faille » devient « non vérifié », et le KEV n'en reçoit aucune CVE.
+    #[test]
+    fn garde_refuse_non_verifie() {
+        let lieu = ("essai-suivi-arch-garde", "suivi.json");
+        propre(lieu);
+        let rien = installes(&[("autre-chose", "1.0-1")]);
+        let bonne = suivi_invente(1_200, &[(2019, 100), (2020, 300)], &[]);
+        assert!(recu(lieu, Some(reponse_200(&bonne))).is_ok());
+        for (corps, refus) in [
+            (suivi_invente(999, &[(2020, 300)], &[]), Invraisemblance::SousPlancher),
+            (suivi_invente(1_200, &[(2019, 300)], &[]), Invraisemblance::Recul),
+        ] {
+            let l = recu(lieu, Some(reponse_200(&corps))).unwrap();
+            assert!(l.refusee);
+            let reserve = l.reserve.clone().unwrap();
+            assert!(
+                reserve.starts_with("suivi d'Arch reçu mais refusé (") && reserve.contains(refus.raison()),
+                "{reserve}"
+            );
+            assert_eq!(l.suivi.groupes_lus(), 1_200, "la copie d'avant sert");
+            let c = bilan(&l, &rien, 2026, Ok(Kev::default()));
+            assert!(!c.verifie, "{}", c.message);
+            assert!(cves_du_suivi(l, &rien).is_err());
+            let en = crate::langue::en_anglais(|| recu(lieu, Some(reponse_200(&corps)))).unwrap();
+            anglais_pur(en.reserve.as_deref().unwrap());
+        }
+        // Une liste qui ne se lit pas comme le suivi n'est pas gardée.
+        let l = recu(lieu, Some(reponse_200(b"{\"pas\": \"une liste\"}"))).unwrap();
+        assert_eq!(l.suivi.groupes_lus(), 1_200);
+        propre(lieu);
+    }
+
+    /// Sans Internet : rien ne part vers le serveur local qui compte les connexions ; sans copie, non vérifié avec la
+    /// raison ; avec une copie, elle sert avec son âge.
+    #[test]
+    fn hors_ligne_rien_ne_part() {
+        let lieu = ("essai-suivi-arch-hors-ligne", "suivi.json");
+        propre(lieu);
+        let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let adresse = format!("http://{}/issues/all.json", ecoute.local_addr().unwrap());
+        let demande = || crate::http::Demande::get(&adresse, Duration::from_secs(1));
+        let liste = || {
+            crate::socle::cache::liste_gardee_selon(true, demande(), lieu, Duration::ZERO, suivi_lisible, &GARDE_SUIVI)
+        };
+        let l = liste();
+        assert_eq!(l.manque, Some(Echec::HorsLigne));
+        let e = suivi_de(l).err().unwrap().to_string();
+        assert!(e.starts_with("suivi de sécurité d'Arch pas lu : "), "{e}");
+        crate::socle::cache::garder(lieu, &suivi_invente(1_200, &[(2020, 300)], &[])).unwrap();
+        crate::socle::cache::vieillir_pour_essai(lieu, Duration::from_hours(72));
+        let l = suivi_de(liste()).unwrap();
+        assert!(
+            l.reserve.as_deref().is_some_and(|r| r.contains("vieille de 3 jours")),
+            "{:?}",
+            l.reserve
+        );
+        ecoute.set_nonblocking(true).unwrap();
+        assert!(
+            matches!(ecoute.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "une demande est partie hors ligne"
+        );
+        propre(lieu);
+    }
+
+    /// Des groupes écartés par le lecteur empêchent le « ok » : dits en information.
+    #[test]
+    fn groupes_ecartes_dits() {
+        let mut octets = suivi_invente(1_200, &[(2026, 200)], &[]);
+        octets.pop();
+        octets.extend_from_slice(b",{\"packages\":[\"Mauvais\"]}]");
+        let rien = installes(&[("autre-chose", "1.0-1")]);
+        let c = bilan(&lu(&octets, None, false), &rien, 2026, Ok(Kev::default()));
+        assert_eq!(c.probleme, Some(Niveau::Info));
+        assert!(
+            c.message.contains("1 groupe(s) du suivi illisible(s) ou hors bornes"),
+            "{}",
+            c.message
+        );
+        let en = crate::langue::en_anglais(|| bilan(&lu(&octets, None, false), &rien, 2026, Ok(Kev::default())));
+        anglais_pur(&en.message);
     }
 }

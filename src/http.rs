@@ -38,6 +38,7 @@ pub(crate) const HOTES: &[&str] = &[
     "formulae.brew.sh",
     "product-details.mozilla.org",
     "res.public.onecdn.static.microsoft",
+    "security.archlinux.org",
     "slack.com",
     "versionhistory.googleapis.com",
     "versions.brave.com",

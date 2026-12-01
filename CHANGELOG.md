@@ -9,6 +9,15 @@ jour est permise ; elles se suivent dans le paragraphe de leur journée. Seule l
 téléchargement et garde son étiquette dans le dépôt. Le commit de chaque version porte son numéro à la fin de son
 titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pour la recompiler au besoin.
 
+## 0.106 (en préparation)
+
+- **Linux : Vanguard lit lui-même le suivi de sécurité d'Arch, sans arch-audit.** La liste entière vient de
+  security.archlinux.org, gardée un jour, sous la même garde que le catalogue de la CISA (moins de 1 000 groupes, un
+  recul ou une liste qui fond sont refusés ; la copie d'avant sert, et le refus est dit). Un groupe hors bornes est
+  écarté et compté, jamais jugé sain ; un suivi peu tenu le dit ; les failles sans correctif publié tiennent sur une
+  ligne, et celle qui est exploitée selon la CISA est nommée en critique. Une copie refusée ou pas à jour rend « non
+  vérifié », avec la raison et l'âge.
+
 ## 30 novembre 2026 : versions 0.104.0 et 0.105.0
 
 - **Linux : le bilan dit la baisse que root tient encore sans le compte.** Quand root tient encore « Toujours

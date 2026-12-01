@@ -224,6 +224,17 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   not forever; during that month, every result says since when no list has been accepted, that the kept copy may be
   the fake one, and when a new list will be taken. No endless block, and no gesture to lower the guard to invent; in
   exchange, a replay held back for a month passes that day as a first copy.
+  Vanguard reads the Arch security tracker (security.archlinux.org) itself: the whole list is downloaded, without
+  sending anything from this computer, and kept for a day. The same guard refuses fewer than 1,000 groups, a response
+  that loses more than a fifth of its groups, a response older than the kept copy and a date in the future. The
+  tracker gives no date: its date is January 1 of the largest CVE year it cites. Anti-rollback therefore works only
+  by the year: yesterday's tracker replayed within the same year passes. A group out of bounds (more than 256
+  packages or 1,000 CVEs, a version longer than 128 bytes, a name or a CVE of an unexpected form) is set aside and
+  counted, never judged healthy. A lowered `fixed` or an added `Not affected` from whoever holds the connection
+  passes: only TLS stops them. A refused copy, or one not refreshed for a day, gives "not checked" when no flaw is
+  found (with the reason and the age), a caveat otherwise; beyond a month, it is no longer read. A tracker with fewer
+  than 100 CVEs over the current year and the previous one is reported as barely maintained: being up to date then
+  matters more.
 - **The account variables that readings keep.** A system tool run to read runs under your account, with an environment
   emptied except for a short list (language, terminal, desktop, HOME, TMPDIR, TZ, the XDG folders, the proxy). What a
   program of your account can still change there: the proxy (http_proxy…) can make a network reading fail or detour
@@ -1314,6 +1325,7 @@ less safe (neither TLS 1.2 nor the classical exchange alone): a middlebox could 
 | `feodotracker.abuse.ch` | Botnet servers | Nothing |
 | `raw.githubusercontent.com` | Stalkerware indicators (Échap) | Nothing |
 | `www.cisa.gov` | Exploited vulnerabilities (KEV) | Nothing |
+| `security.archlinux.org` | Arch security tracker (package vulnerabilities), whole list, on Arch only | Nothing |
 | `www.loldrivers.io` | Vulnerable drivers | Nothing |
 | `armmf.adobe.com`, `clients.config.office.net`, `edgeupdates.microsoft.com`, `res.public.onecdn.static.microsoft`, `product-details.mozilla.org`, `versionhistory.googleapis.com`, `versions.brave.com`, `slack.com`, `formulae.brew.sh`, `endoflife.date`, `codeload.github.com` | Latest software versions and security advisories, whole lists | Nothing |
 | `aur.archlinux.org` | AUR packages, after consent | The names of the packages installed outside the official repositories |

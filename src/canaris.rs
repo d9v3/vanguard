@@ -94,6 +94,17 @@ const AUTRES: &[Canari] = &[
     },
 ];
 
+/// Le suivi de sécurité d'Arch (`machine::linux::maj`, compilé sous Linux seulement) : la demande du programme, son
+/// lecteur et sa garde (sans copie d'avant : la mesure et son plancher), par les mêmes fonctions. Si le vrai suivi les
+/// manquait, le programme dirait « non vérifié » chez tout le monde sous Arch ; l'état « format » alerte l'auteur
+/// d'abord.
+#[cfg(target_os = "linux")]
+const ARCH: Canari = Canari {
+    id: "arch",
+    demande: crate::machine::linux::demande_suivi_arch,
+    lecteur: |b| tel_quel(crate::machine::linux::suivi_arch_accepte(b), b),
+};
+
 fn sha256(octets: &[u8]) -> String {
     sha2::Sha256::digest(octets)
         .iter()
@@ -163,6 +174,8 @@ fn canaris_telecharger() {
         for c in AUTRES {
             fils.push(portee.spawn(move || juger(c.id, (c.demande)(), &c.lecteur, dossier)));
         }
+        #[cfg(target_os = "linux")]
+        fils.push(portee.spawn(move || juger(ARCH.id, (ARCH.demande)(), &ARCH.lecteur, dossier)));
         fils.into_iter().map(|f| f.join().unwrap()).collect()
     });
     lignes.push(serde_json::json!({
