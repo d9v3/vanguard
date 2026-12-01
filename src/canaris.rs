@@ -54,7 +54,7 @@ fn tel_quel(ok: bool, brut: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Les sources hors de la table des versions : catalogue de la CISA, liste d'Échap, LOLDrivers, Feodo Tracker, liste
-/// EPSS de FIRST.
+/// EPSS de FIRST, liste des CNA du programme CVE.
 const AUTRES: &[Canari] = &[
     Canari {
         id: "kev",
@@ -107,6 +107,25 @@ const AUTRES: &[Canari] = &[
                     crate::socle::cache::maintenant_signe(),
                 )
                 .is_ok(),
+                b,
+            )
+        },
+    },
+    Canari {
+        id: "cna",
+        demande: crate::protection::liste_cna::demande,
+        // Le lecteur et la garde du programme (sans copie d'avant : la mesure et son plancher) ; le verdict face à la
+        // copie d'hier vient de `canaris_cna`, que le rapport exige « acceptee ».
+        lecteur: |b| {
+            tel_quel(
+                crate::protection::cna::lire(b).is_some()
+                    && crate::socle::cache::juger(
+                        &crate::protection::liste_cna::GARDE,
+                        None,
+                        b,
+                        crate::socle::cache::maintenant_signe(),
+                    )
+                    .is_ok(),
                 b,
             )
         },
@@ -493,6 +512,83 @@ fn canaris_epss() {
     .unwrap();
 }
 
+/// Ce que la garde du programme (`liste_cna::GARDE`) et son lecteur (`cna::lire`) disent de la liste des CNA du jour,
+/// pour `cna-comptes.json`.
+#[derive(Debug, PartialEq)]
+struct GardeDuCna {
+    /// Les entrées gardées, celles que le lecteur écarte, et les adresses refusées (courriel ou page hors forme : leur
+    /// entrée reste, sans elles).
+    entrees: u64,
+    ecartees: u64,
+    adresses_refusees: u64,
+    /// « acceptee » ; « illisible » (le lecteur ne la lit pas) ; la raison du refus que le programme opposerait, la
+    /// copie d'hier (quand elle est là) servant de copie gardée ; « ecartees » : acceptée, mais des entrées écartées
+    /// (un éditeur peut manquer à tous les brouillons).
+    verdict: &'static str,
+}
+
+/// La liste des CNA jugée par les mêmes fonctions que le programme (`cna::lire`, `liste_cna::GARDE`, `cache::juger`) :
+/// une liste qui changerait de forme ou maigrirait se voit dans le rapport de la nuit avant chez quiconque.
+/// `maintenant` : l'heure du jugement.
+fn garde_du_cna(brut: &[u8], hier: Option<&[u8]>, maintenant: i64) -> GardeDuCna {
+    use crate::protection::{cna, liste_cna};
+    let Some(lu) = cna::lire(brut) else {
+        return GardeDuCna {
+            entrees: 0,
+            ecartees: 0,
+            adresses_refusees: 0,
+            verdict: "illisible",
+        };
+    };
+    let verdict =
+        match crate::socle::cache::juger(&liste_cna::GARDE, hier.and_then(liste_cna::mesurer), brut, maintenant) {
+            Ok(_) if lu.ecartees > 0 => "ecartees",
+            Ok(_) => "acceptee",
+            Err(i) => i.code(),
+        };
+    GardeDuCna {
+        entrees: u64::try_from(lu.cnas.len()).unwrap_or(u64::MAX),
+        ecartees: lu.ecartees,
+        adresses_refusees: lu.adresses_refusees,
+        verdict,
+    }
+}
+
+/// La liste des CNA du jour (`brut/cna`) face à la dernière acceptée d'une nuit d'avant (`VANGUARD_CANARIS_AVANT_CNA`,
+/// son `CNAsList.json`) : `cna-comptes.json`, que le rapport relit comme `epss-comptes.json` (un verdict absent ou
+/// autre qu'« acceptee » n'est jamais vert).
+#[test]
+#[ignore = "copies réelles : seulement par la veille de nuit (VANGUARD_CANARIS)"]
+fn canaris_cna() {
+    let Some(dossier) = dossier() else {
+        return crate::essais::saute("VANGUARD_CANARIS non donné");
+    };
+    let Ok(brut) = std::fs::read(dossier.join("brut/cna")) else {
+        return crate::essais::saute("pas de brut/cna dans VANGUARD_CANARIS");
+    };
+    let hier = Avant::de("VANGUARD_CANARIS_AVANT_CNA", &|o| {
+        crate::protection::liste_cna::mesurer(o).is_some()
+    });
+    let mut g = garde_du_cna(&brut, hier.octets(), crate::socle::cache::maintenant_signe());
+    g.verdict = hier.verdict(g.verdict);
+    // Acceptée, la copie devient celle face à laquelle la nuit suivante juge la sienne (comme epss.csv.gz).
+    if g.verdict == "acceptee" {
+        std::fs::write(dossier.join("CNAsList.json"), &brut).unwrap();
+    }
+    std::fs::write(
+        dossier.join("cna-comptes.json"),
+        serde_json::json!({
+            "entrees": g.entrees,
+            "ecartees": g.ecartees,
+            "adresses_refusees": g.adresses_refusees,
+            "premiere": hier.premiere(),
+            "garde": g.verdict,
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
 /// Les failles ajoutées au catalogue depuis la copie d'hier (`VANGUARD_CANARIS_AVANT`) : `kev-nouvelles.json` ne
 /// porte que des champs sûrs (identifiant, logiciel suivi, rançongiciel), le seul fichier qui peut aller à l'IA ;
 /// le texte de la CISA (éditeur, produit, nom) ne va que dans `kev-nouvelles-humain.tsv`, pour le rapport de l'auteur.
@@ -589,7 +685,7 @@ fn canaris_attendus_du_rapport() {
     let mut ici: std::collections::BTreeSet<&str> = SOURCES.iter().map(|s| s.id).collect();
     ici.extend(AUTRES.iter().map(|c| c.id));
     ici.extend(["arch", "abuse-ch"]);
-    assert!(ici.contains("epss"));
+    assert!(ici.contains("epss") && ici.contains("cna"));
     #[cfg(target_os = "linux")]
     assert_eq!(ARCH.id, "arch");
     assert_eq!(attendus, ici);
@@ -697,6 +793,46 @@ fn garde_du_epss_dans_les_comptes() {
     assert_eq!((g.refusees, g.verdict), (1, "ecartees"));
     let g = garde_du_epss(b"<html>portail</html>", None, HORLOGE);
     assert_eq!((g.lignes, g.date, g.verdict), (0, None, "illisible"));
+}
+
+/// La garde de la liste des CNA vue par la veille (valeurs inventées, rien ne part) : le verdict que le programme
+/// rendrait face à la copie d'hier ; des entrées écartées jamais vertes ; le canari refuse ce que le programme
+/// refuserait.
+#[test]
+fn garde_du_cna_dans_les_comptes() {
+    use crate::protection::cna::liste_inventee;
+    const HORLOGE: i64 = 1_775_001_600;
+    let cna = AUTRES.iter().find(|c| c.id == "cna").unwrap();
+    let bon = liste_inventee(400, &[]);
+    assert_eq!(
+        garde_du_cna(&bon, None, HORLOGE),
+        GardeDuCna {
+            entrees: 400,
+            ecartees: 0,
+            adresses_refusees: 0,
+            verdict: "acceptee",
+        }
+    );
+    assert!((cna.lecteur)(&bon).is_some());
+    assert_eq!(garde_du_cna(&bon, Some(&bon), HORLOGE).verdict, "acceptee");
+    let gros = liste_inventee(600, &[]);
+    assert_eq!(garde_du_cna(&bon, Some(&gros), HORLOGE).verdict, "retrecie");
+    let maigre = liste_inventee(300, &[]);
+    assert_eq!(garde_du_cna(&bon, Some(&maigre), HORLOGE).verdict, "gonflee");
+    let court = liste_inventee(299, &[]);
+    assert_eq!(garde_du_cna(&court, None, HORLOGE).verdict, "sous-plancher");
+    assert!((cna.lecteur)(&court).is_none());
+    // Une entrée écartée sur 401 : acceptée par le programme, jamais verte ; plus d'une sur vingt : mesure illisible.
+    let g = garde_du_cna(&liste_inventee(400, &["{}".to_string()]), None, HORLOGE);
+    assert_eq!((g.entrees, g.ecartees, g.verdict), (400, 1, "ecartees"));
+    let fautes = vec!["{}".to_string(); 30];
+    assert_eq!(
+        garde_du_cna(&liste_inventee(400, &fautes), None, HORLOGE).verdict,
+        "mesure-illisible"
+    );
+    assert!((cna.lecteur)(&liste_inventee(400, &fautes)).is_none());
+    let g = garde_du_cna(b"<html>portail</html>", None, HORLOGE);
+    assert_eq!((g.entrees, g.verdict), (0, "illisible"));
 }
 
 /// Relecture de FM-3 : une copie d'une nuit d'avant donnée mais illisible (effacée, abîmée, sans mesure) ne fait

@@ -314,11 +314,13 @@ if [[ -n $ARBRE_OK ]]; then
     canari() { # dossier, puis le nom exact de l'essai
       borner 900 env VANGUARD_CANARIS="$1" ${AVANT:+VANGUARD_CANARIS_AVANT="$AVANT"} \
         ${AVANT_ARCH:+VANGUARD_CANARIS_AVANT_ARCH="$AVANT_ARCH"} ${AVANT_EPSS:+VANGUARD_CANARIS_AVANT_EPSS="$AVANT_EPSS"} \
+        ${AVANT_CNA:+VANGUARD_CANARIS_AVANT_CNA="$AVANT_CNA"} \
         cargo test -q --bin vanguard "canaris::$2" -- --ignored --exact
     }
-    # La dernière copie acceptée d'une nuit d'avant (kev.json, arch.json, epss.csv.gz) : la copie gardée face à
-    # laquelle la garde du programme juge celle du jour. D'abord derniere-<nom>, gardée hors des dossiers datés : la
-    # purge des 7 jours ne l'efface pas, une semaine de refus ne fait donc jamais juger la nuit comme une première.
+    # La dernière copie acceptée d'une nuit d'avant (kev.json, arch.json, epss.csv.gz, CNAsList.json) : la copie
+    # gardée face à laquelle la garde du programme juge celle du jour. D'abord derniere-<nom>, gardée hors des dossiers
+    # datés : la purge des 7 jours ne l'efface pas, une semaine de refus ne fait donc jamais juger la nuit comme une
+    # première.
     precedente() {
       if [[ -f $VEILLE/canaris/derniere-$1 ]]; then
         echo "$VEILLE/canaris/derniere-$1"
@@ -337,6 +339,7 @@ if [[ -n $ARBRE_OK ]]; then
     AVANT=$(precedente kev.json)
     AVANT_ARCH=$(precedente arch.json)
     AVANT_EPSS=$(precedente epss.csv.gz)
+    AVANT_CNA=$(precedente CNAsList.json)
     if etape canaris "$TRAVAIL/canaris.log" canari "$CANARIS" canaris_telecharger; then
       if jq -e 'any(.[]; .etat == "format")' "$CANARIS/canaris.json" >/dev/null; then
         journal "format refusé : deuxième essai dans $ATTENTE_FORMAT s"
@@ -347,9 +350,11 @@ if [[ -n $ARBRE_OK ]]; then
       etape canaris-kev "$TRAVAIL/canaris-kev.log" canari "$CANARIS" canaris_kev
       etape canaris-arch "$TRAVAIL/canaris-arch.log" canari "$CANARIS" canaris_arch
       etape canaris-epss "$TRAVAIL/canaris-epss.log" canari "$CANARIS" canaris_epss
+      etape canaris-cna "$TRAVAIL/canaris-cna.log" canari "$CANARIS" canaris_cna
       retenir kev.json kev-comptes.json
       retenir arch.json arch-comptes.json
       retenir epss.csv.gz epss-comptes.json
+      retenir CNAsList.json cna-comptes.json
       # Les essais existants, plus exigeants (seuils : ≥ 140 entrées d'Échap, > 1000 avis MFSA…), sur ces copies.
       etape canaris-essais "$TRAVAIL/canaris-essais.log" borner 900 env \
         VANGUARD_ESSAI_PERIMES="$CANARIS" \

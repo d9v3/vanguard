@@ -422,8 +422,9 @@ def lire_canaris(veille, jour):
     comptes = kev_comptes(lire_json(d / "kev-comptes.json"))
     arch = arch_comptes(lire_json(d / "arch-comptes.json"))
     epss = epss_comptes(lire_json(d / "epss-comptes.json"))
+    cna = cna_comptes(lire_json(d / "cna-comptes.json"))
     gardes = {"kev": (comptes or {}).get("garde"), "arch": (arch or {}).get("garde"),
-              "epss": (epss or {}).get("garde")}
+              "epss": (epss or {}).get("garde"), "cna": (cna or {}).get("garde")}
     for c in canaris:
         # Lue par le canari, la liste n'est saine que si la garde du programme l'accepte face à la copie d'hier :
         # un refus (recul, liste amputée, date future, entrée écartée) serait un refus chez tout le monde. Un
@@ -440,6 +441,7 @@ def lire_canaris(veille, jour):
         "kev_comptes": comptes,
         "arch_comptes": arch,
         "epss_comptes": epss,
+        "cna_comptes": cna,
     }
 
 
@@ -451,12 +453,15 @@ GARDE_KEV = {"acceptee", "mesure-illisible", "sous-plancher", "date-future", "re
 GARDE_ARCH = GARDE_KEV | {"illisible", "ignores"}
 # La liste EPSS : en plus, la liste illisible, des lignes écartées et des scores figés (dits sous réserve chez tous).
 GARDE_EPSS = GARDE_KEV | {"illisible", "ecartees", "figee"}
+# La liste des CNA du programme CVE : en plus, la liste illisible et des entrées écartées (dites sous réserve).
+GARDE_CNA = GARDE_KEV | {"illisible", "ecartees"}
 # Les sources que le programme lit (canaris::canaris_telecharger) : une absente de la liste n'est jamais verte.
 # Tenue égale à la table du programme par l'essai `canaris::canaris_attendus_du_rapport`.
 CANARIS_ATTENDUS = ("mozilla", "chrome-win-stable", "chrome-win-extended", "chrome-win64-stable",
                     "chrome-win64-extended", "chrome-win_arm64-stable", "chrome-win_arm64-extended", "edge", "office",
                     "adobe-reader", "adobe-acrobat", "brave-windows-x64", "brave-windows-arm64", "eol", "mfsa",
-                    "slack-windows", "formules", "kev", "echap", "loldrivers", "feodo", "epss", "arch", "abuse-ch")
+                    "slack-windows", "formules", "kev", "echap", "loldrivers", "feodo", "epss", "cna", "arch",
+                    "abuse-ch")
 
 
 def arch_comptes(k):
@@ -492,6 +497,22 @@ def epss_comptes(k):
         "premiere": k.get("premiere") is True,
         "date": date if isinstance(date, str) and re.fullmatch(forme, date) else None,
         "garde": garde if isinstance(garde, str) and garde in GARDE_EPSS else None,
+    }
+
+
+def cna_comptes(k):
+    """Les comptes de la liste des CNA écrits par `canaris_cna`, chaque champ à sa forme, sinon absent."""
+    if not isinstance(k, dict):
+        return None
+    def nombre(v):
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+    garde = k.get("garde")
+    return {
+        "entrees": nombre(k.get("entrees")),
+        "ecartees": nombre(k.get("ecartees")),
+        "adresses_refusees": nombre(k.get("adresses_refusees")),
+        "premiere": k.get("premiere") is True,
+        "garde": garde if isinstance(garde, str) and garde in GARDE_CNA else None,
     }
 
 
@@ -1185,6 +1206,16 @@ def markdown(chemin_json, kev_humain=None):
                 md.append(f"- EPSS gardé sous réserve par le programme : {e['garde']}")
             elif e.get("garde") != "acceptee":
                 md.append(f"- EPSS refusé par la garde du programme : {e.get('garde') or 'verdict illisible'}")
+        if c.get("cna_comptes"):
+            n = c["cna_comptes"]
+            md.append(f"- Liste des CNA : {n.get('entrees')} organisations, {n.get('ecartees')} entrée(s) écartée(s), "
+                      f"{n.get('adresses_refusees')} adresse(s) refusée(s)"
+                      + (" (première copie : point de départ)" if n.get("premiere") else ""))
+            if n.get("garde") == "ecartees":
+                md.append("- Liste des CNA gardée sous réserve par le programme : ecartees")
+            elif n.get("garde") != "acceptee":
+                md.append("- Liste des CNA refusée par la garde du programme : "
+                          + (n.get("garde") or "verdict illisible"))
         humain = {}
         for ligne in lignes(kev_humain) if kev_humain else []:
             champs = ligne.split("\t")
