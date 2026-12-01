@@ -468,7 +468,7 @@ fn couleur_point(pt: &crate::console::Point) -> Color32 {
         Marque::Corriger | Marque::Alerte => super::bilan::couleur_gravite(pt.gravite),
         Marque::NonVerifie => p.gris,
         Marque::Savoir => p.doux,
-        Marque::Eteint | Marque::Appareil => p.moyen,
+        Marque::Eteint | Marque::Degrade | Marque::Appareil => p.moyen,
     }
 }
 

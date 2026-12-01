@@ -9,7 +9,8 @@ use eframe::egui::{
 use super::bilan::{self, couleur_gravite};
 use super::vide;
 use super::{
-    bouton, carte, entete, mono, moyenne, pal, petit, signale, signale_avec, texte, texte_et_boutons, titre_section,
+    Palette, bouton, carte, entete, mono, moyenne, pal, petit, signale, signale_avec, texte, texte_et_boutons,
+    titre_section,
 };
 use crate::appli::{Appli, Contenu, Ecran, ecran_de};
 use crate::commandes::{Commande, Rubrique};
@@ -227,23 +228,35 @@ fn mot_ouvrir(s: f32) -> RichText {
     )
 }
 
-/// Une tuile de la vue d'ensemble : « Ouvrir → » en bas le dit.
-fn tuile(appli: &mut Appli, ui: &mut Ui, titre: &str, valeur: &str, phrase: &str, couleur: Color32, vers: Ecran) {
+/// Le point devant la valeur de la tuile Protection : aucun pour un état sain, la couleur d'alerte pour une baisse
+/// ou un illisible, le gris pour un état sans jugement ou rien de lu. Choisi d'après l'état, jamais d'après une
+/// couleur (deux couleurs d'une palette peuvent être égales).
+pub fn point_de(severite: Severite, p: &Palette) -> Option<Color32> {
+    match severite {
+        Severite::Sain => None,
+        Severite::Alerte => Some(p.moyen),
+        Severite::Nuance | Severite::Inconnu => Some(p.gris),
+    }
+}
+
+/// Une tuile de la vue d'ensemble : « Ouvrir → » en bas le dit. `point` : la couleur du point devant la valeur,
+/// aucun pour un état qui n'a rien à signaler.
+fn tuile(a: &mut Appli, ui: &mut Ui, titre: &str, valeur: &str, phrase: &str, point: Option<Color32>, vers: Ecran) {
     let p = pal();
     let id = ui.make_persistent_id(("tuile", titre));
     let rep = carte_qui_ouvre(ui, id, titre, |ui, s| {
         ui.label(texte(titre, 13.0, p.doux));
         ui.add_space(4.0);
-        // La valeur s'écrit à l'encre ; un état à signaler (couleur vive) met un point devant.
+        // La valeur s'écrit à l'encre ; un état à signaler met un point devant.
         let valeur = RichText::new(valeur).font(moyenne(24.0)).color(p.encre);
-        if couleur == p.encre {
-            // La hauteur de la ligne signalée (`signale_avec`) : avec ou sans point, les tuiles ont la même.
-            ui.horizontal_top(|ui| {
-                ui.set_min_height(24.0 * 1.3);
+        if let Some(couleur) = point {
+            signale_avec(ui, couleur, 24.0, |ui| {
                 ui.label(valeur);
             });
         } else {
-            signale_avec(ui, couleur, 24.0, |ui| {
+            // La hauteur de la ligne signalée (`signale_avec`) : avec ou sans point, les tuiles ont la même.
+            ui.horizontal_top(|ui| {
+                ui.set_min_height(24.0 * 1.3);
                 ui.label(valeur);
             });
         }
@@ -253,7 +266,7 @@ fn tuile(appli: &mut Appli, ui: &mut Ui, titre: &str, valeur: &str, phrase: &str
         ui.label(mot_ouvrir(s));
     });
     if rep.clicked() {
-        appli.aller(vers);
+        a.aller(vers);
     }
 }
 
@@ -269,7 +282,11 @@ fn accueil(appli: &mut Appli, ui: &mut Ui) {
     );
     ui.add_space(24.0);
     let (bilan_v, bilan_p, bilan_c) = match (appli.bilan(), appli.en_cours()) {
-        (_, Some((Commande::Bilan, _))) => (crate::tr!("En cours", "Running").to_string(), String::new(), p.accent),
+        (_, Some((Commande::Bilan, _))) => (
+            crate::tr!("En cours", "Running").to_string(),
+            String::new(),
+            Some(p.accent),
+        ),
         (Some(v), _) => (
             v.note.map_or_else(
                 || crate::tr!("Sans note", "No score").to_string(),
@@ -277,11 +294,7 @@ fn accueil(appli: &mut Appli, ui: &mut Ui) {
             ),
             v.resume(),
             // Des points non vérifiés : la note en couleur d'alerte, comme dans le bilan.
-            if v.note_incomplete().is_some() {
-                p.moyen
-            } else {
-                p.encre
-            },
+            v.note_incomplete().map(|_| p.moyen),
         ),
         (None, _) => (
             crate::tr!("Pas encore", "Not yet").to_string(),
@@ -290,7 +303,7 @@ fn accueil(appli: &mut Appli, ui: &mut Ui) {
                 "A score out of 100, in a few seconds."
             )
             .to_string(),
-            p.gris,
+            Some(p.gris),
         ),
     };
     let (prot_v, prot_p, prot_c) = match appli.protection() {
@@ -301,19 +314,20 @@ fn accueil(appli: &mut Appli, ui: &mut Ui) {
                 "Firewall, antivirus and system guards."
             )
             .to_string(),
-            p.gris,
+            Some(p.gris),
         ),
         Some(v) => {
             // La pire nouvelle en valeur forte (`Vue::tuile`). Le point a la couleur du même état sur l'écran
-            // Protection : la couleur d'alerte pour une protection éteinte ou illisible, le gris pour un état sans
-            // jugement ; la valeur, toujours un mot, le dit sans la couleur.
-            let t = v.tuile();
-            let c = match t.severite {
-                Severite::Sain => p.encre,
-                Severite::Alerte => p.moyen,
-                Severite::Nuance | Severite::Inconnu => p.gris,
-            };
-            (t.valeur, t.phrase, c)
+            // Protection (`point_de`) ; la valeur, toujours un mot, le dit sans la couleur. Une lecture qui date
+            // (relue d'elle-même, `Appli::accueil_montre`) dit son heure.
+            let mut t = v.tuile();
+            if let Some(r) = appli.resultat(Commande::Protection)
+                && r.fin.elapsed() >= crate::appli::PROTECTION_PERIMEE
+            {
+                t = t.lue_a(&r.heure);
+            }
+            let point = point_de(t.severite, &p);
+            (t.valeur, t.phrase, point)
         }
     };
     let (jour_v, jour_p, jour_c) = match appli.journal() {
@@ -324,12 +338,12 @@ fn accueil(appli: &mut Appli, ui: &mut Ui) {
                 "Vanguard's alerts and actions."
             )
             .to_string(),
-            p.gris,
+            Some(p.gris),
         ),
         Some(j) => (
             crate::trn!(j.alertes().count(), "alerte", "alertes", "alert", "alerts"),
             j.etat.phrase().to_string(),
-            j.etat.gravite().map_or(p.encre, |g| couleur_gravite(Some(g))),
+            j.etat.gravite().map(|g| couleur_gravite(Some(g))),
         ),
     };
     let tuiles = [
@@ -1004,8 +1018,8 @@ fn protection_liste(ui: &mut Ui, v: &protection::Vue) {
                 ui.horizontal(|ui| {
                     let couleur = match i.allure {
                         Allure::Allume => p.bon,
-                        Allure::Eteint => p.moyen,
-                        Allure::Nuance => p.gris,
+                        Allure::Eteint | Allure::Degrade => p.moyen,
+                        Allure::Nuance | Allure::Facultatif => p.gris,
                     };
                     let (z, _) = ui.allocate_exact_size(vec2(12.0, 16.0), Sense::hover());
                     ui.painter()
@@ -1390,4 +1404,26 @@ fn guide(appli: &mut Appli, ui: &mut Ui) {
         13.0,
         p.discret,
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Le point de la tuile Protection suit l'état, jamais une comparaison de couleurs : dans les deux palettes, et
+    /// dans une palette où la couleur d'alerte serait celle de l'encre, une alerte garde son point.
+    #[test]
+    fn le_point_suit_l_etat_jamais_une_couleur() {
+        for sombre in [true, false] {
+            let jeu = crate::couleurs::Jeu::de(crate::couleurs::Theme::depuis_sombre(sombre), None);
+            let p = super::super::palette_de(&jeu, sombre);
+            assert_eq!(point_de(Severite::Sain, &p), None);
+            assert_eq!(point_de(Severite::Alerte, &p), Some(p.moyen));
+            assert_eq!(point_de(Severite::Nuance, &p), Some(p.gris));
+            assert_eq!(point_de(Severite::Inconnu, &p), Some(p.gris));
+            let mut meme = p;
+            meme.moyen = meme.encre;
+            assert_eq!(point_de(Severite::Alerte, &meme), Some(meme.encre));
+        }
+    }
 }

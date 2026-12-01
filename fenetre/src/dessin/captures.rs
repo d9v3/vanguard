@@ -350,10 +350,14 @@ pub(super) fn appli_remplie(anglais: bool, sombre: bool) -> Appli {
         ]
     });
     let protection = serde_json::json!({"interrupteurs": [
-        {"interrupteur": "temps-reel", "nom": t("Protection en temps réel", "Real-time protection"), "etat": t("activé", "on")},
-        {"interrupteur": "surveillance", "nom": t("Surveillance du réseau", "Network watch"), "etat": t("activé", "on")},
-        {"interrupteur": "blocage", "nom": t("Blocage des menaces", "Threat blocking"), "etat": t("activé", "on")},
-        {"interrupteur": "entretien", "nom": t("Entretien du mois", "Monthly upkeep"), "etat": t("désactivé", "off")}
+        {"interrupteur": "temps-reel", "nom": t("Protection en temps réel", "Real-time protection"),
+         "etat": t("activé", "on"), "allure": "allume"},
+        {"interrupteur": "surveillance", "nom": t("Surveillance du réseau", "Network watch"),
+         "etat": t("activé", "on"), "allure": "allume"},
+        {"interrupteur": "blocage", "nom": t("Blocage des menaces", "Threat blocking"),
+         "etat": t("activé", "on"), "allure": "allume"},
+        {"interrupteur": "entretien", "nom": t("Entretien du mois", "Monthly upkeep"),
+         "etat": t("désactivé", "off"), "allure": "eteint"}
     ]});
     let journal = serde_json::json!({
         "etat": "intact", "raison": null, "illisibles": 0,
@@ -598,6 +602,7 @@ fn captures() {
     faites += couleurs(&dossier);
     faites += correction(&dossier);
     faites += gestes(&dossier);
+    faites += protection(&dossier);
     println!("CAPTURES {faites} dans {}", dossier.display());
 }
 
@@ -951,6 +956,67 @@ fn couleurs(dossier: &Path) -> usize {
             .unwrap();
         faites += 1;
     }
+    faites
+}
+
+/// La tuile Protection de l'accueil (protection/), en français et en anglais, sombre et clair, en 1280×800 : une
+/// machine aux réglages par défaut (rien à signaler), puis le temps réel coupé jusqu'à reprise (une alerte).
+fn protection(dossier: &Path) -> usize {
+    let dossier = dossier.join("protection");
+    std::fs::create_dir_all(&dossier).unwrap();
+    let mut faites = 0;
+    for anglais in [false, true] {
+        crate::langue::choisir(Some(anglais));
+        let t = |fr: &str, en: &str| if anglais { en.to_string() } else { fr.to_string() };
+        for (nom, temps_reel, allure) in [
+            ("defaut", t("oui", "yes"), "allume"),
+            (
+                "temps-reel-coupe",
+                t("non (jusqu'à reprise)", "no (until turned back on)"),
+                "eteint",
+            ),
+        ] {
+            let i = |id: &str, nom: String, etat: String, allure: &str| {
+                let mut v = serde_json::json!({"interrupteur": id, "nom": nom, "etat": etat});
+                v["allure"] = allure.into();
+                v
+            };
+            let json = serde_json::json!({"interrupteurs": [
+                i("temps-reel", t("Protection en temps réel", "Real-time protection"), temps_reel, allure),
+                i("surveillance", t("Surveillance", "Monitoring"), t("activée", "on"), "allume"),
+                i(
+                    "blocage",
+                    t("Blocage des menaces", "Threat blocking"),
+                    t("un clic, avec votre accord", "one click, with your consent"),
+                    "allume"
+                ),
+                i("veilleur", t("Veilleur", "Watcher"), t("allumé", "on"), "allume"),
+                i(
+                    "wifi-public",
+                    t("Wi-Fi public", "Public Wi-Fi"),
+                    t("café, hôtel : allumer, éteindre", "café, hotel: turn on, off"),
+                    "option"
+                ),
+                i("raccourci", t("Raccourci", "Shortcut"), t("désactivé", "off"), "option")
+            ]});
+            for sombre in [true, false] {
+                let mut rendu = Rendu::nouveau();
+                super::appliquer_theme(&rendu.ctx, sombre);
+                let mut appli = appli_remplie(anglais, sombre);
+                appli.poser(Commande::Protection, json.to_string().as_bytes());
+                appli.aller(Ecran::Accueil);
+                let toile = rendu.rendre(TAILLES[0], &[0.0, 0.5, 2.0], |ui| image(&mut appli, None, ui));
+                let fichier = format!(
+                    "{nom}-{}-{}.png",
+                    if anglais { "en" } else { "fr" },
+                    if sombre { "sombre" } else { "clair" }
+                );
+                toile.ecrire_png(&dossier.join(fichier)).unwrap();
+                faites += 1;
+            }
+        }
+    }
+    crate::langue::choisir(Some(false));
     faites
 }
 
@@ -1345,6 +1411,21 @@ fn aucun_mot_n_est_ecrit_dans_une_couleur_de_gravite() {
 /// Un tour de la fenêtre entière (1920×1700 : la section des couleurs sans défiler), avec ces événements ; ses formes.
 fn tour(ctx: &Context, appli: &mut Appli, temps: &mut f64, events: Vec<egui::Event>) -> Vec<epaint::ClippedShape> {
     tour_a(ctx, appli, temps, GRANDE, events)
+}
+
+/// L'accueil dessiné demande lui-même la protection qui manque (`Appli::accueil_montre`, appelé par le cadre) ; la
+/// même fenêtre sur le bilan ne la demande pas.
+#[test]
+fn l_accueil_dessine_relit_la_protection() {
+    let ctx = Context::default();
+    let mut temps = 0.0;
+    for (ecran, attendu) in [(Ecran::Bilan, None), (Ecran::Accueil, Some(Commande::Protection))] {
+        let mut a = Appli::pour_captures();
+        a.relire_seule();
+        a.aller(ecran);
+        tour(&ctx, &mut a, &mut temps, Vec::new());
+        assert_eq!(a.en_cours().map(|(c, _)| c), attendu, "{ecran:?}");
+    }
 }
 
 /// La fenêtre entière des essais : la section des couleurs sans défiler.

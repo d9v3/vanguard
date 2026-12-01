@@ -49,6 +49,9 @@ const RETOURS_MAX: usize = 50;
 pub const LECTURE_RAPIDE: Duration = Duration::from_secs(180);
 /// L'âge au-delà duquel une lecture rapide se relance d'elle-même à l'ouverture de sa page.
 pub const FRAICHEUR: Duration = Duration::from_secs(3600);
+/// L'âge au-delà duquel la tuile Protection de l'accueil date : relue d'elle-même tant que l'accueil est montré
+/// (`accueil_montre`), au plus une fois par tel délai, et son heure dite dans la tuile.
+pub const PROTECTION_PERIMEE: Duration = Duration::from_secs(300);
 
 /// L'écran montré.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -245,6 +248,8 @@ pub struct Appli {
     choisies: HashMap<Rubrique, Commande>,
     /// La page de commande montrée à la dernière image (`page_montree`) : une ouverture ne lance qu'une fois.
     page: Option<Commande>,
+    /// La dernière relecture de la protection demandée par l'accueil (`accueil_montre`).
+    protection_redemandee: Option<Instant>,
     /// La dernière image était-elle assez large pour une liste et sa page (`vue_large`) ? Une rubrique y montre
     /// alors une page, pas des cartes.
     largeur: Largeur,
@@ -391,6 +396,29 @@ impl Appli {
         }
     }
 
+    /// L'accueil est montré à cette image (dit par le dessin) : une protection lue il y a plus de
+    /// `PROTECTION_PERIMEE` se relit d'elle-même, pour que la tuile ne montre pas un état ancien comme celui de
+    /// maintenant. Une seule demande par tel délai, même si la lecture échoue (elle ne remplace alors pas la vue
+    /// d'avant) : jamais une relecture en boucle.
+    pub fn accueil_montre(&mut self) {
+        self.accueil_montre_a(Instant::now());
+    }
+
+    fn accueil_montre_a(&mut self, maintenant: Instant) {
+        let c = Commande::Protection;
+        let vieille = |depuis: Instant| maintenant.saturating_duration_since(depuis) >= PROTECTION_PERIMEE;
+        if self.relecture == Relecture::Seule
+            && self.programme.is_ok()
+            && self.tache.is_none()
+            && self.file.is_empty()
+            && self.resultats.get(&c).is_none_or(|r| vieille(r.fin))
+            && self.protection_redemandee.is_none_or(vieille)
+        {
+            self.protection_redemandee = Some(maintenant);
+            self.demander(c);
+        }
+    }
+
     /// Une lecture à relancer d'elle-même : rapide (`LECTURE_RAPIDE`) et qui ne sonde pas le réseau, sans valeur à
     /// taper, quand rien ne tourne et que la file est vide, et jamais lue dans cette fenêtre ou lue il y a plus de
     /// `FRAICHEUR`. Une lecture longue (le bilan, l'antivirus…) ne part jamais seule : son bouton la lance. Parcourir
@@ -479,6 +507,7 @@ impl Appli {
             revenir: None,
             choisies: HashMap::new(),
             page: None,
+            protection_redemandee: None,
             largeur: Largeur::Etroite,
             relecture: Relecture::Seule,
         };
@@ -534,6 +563,12 @@ impl Appli {
             false,
         ));
         a
+    }
+
+    /// Pour les essais du dessin : la relecture d'elle-même permise, comme au lancement normal.
+    #[cfg(test)]
+    pub fn relire_seule(&mut self) {
+        self.relecture = Relecture::Seule;
     }
 
     /// Pour les captures : la réponse de `vanguard correction --voir` posée dans la feuille ouverte, lue comme une
@@ -2068,15 +2103,12 @@ fn ton(contenu: &Contenu) -> Ton {
                 Ton::Bon
             }
         }
-        Contenu::Protection(v) => {
-            if v.compte(protection::Allure::Eteint) > 0 || v.illisibles > 0 {
-                Ton::Attention
-            } else if v.interrupteurs.is_empty() || v.compte(protection::Allure::Nuance) > 0 {
-                Ton::Normal
-            } else {
-                Ton::Bon
-            }
-        }
+        // Le même jugement que la tuile de l'accueil (`Vue::tuile`) : une baisse ou un illisible n'est jamais sain.
+        Contenu::Protection(v) => match v.tuile().severite {
+            protection::Severite::Alerte => Ton::Attention,
+            protection::Severite::Nuance | protection::Severite::Inconnu => Ton::Normal,
+            protection::Severite::Sain => Ton::Bon,
+        },
         Contenu::Evenements(v) => match v.etat.gravite() {
             Some(bilan::Gravite::Elevee | bilan::Gravite::Critique) => Ton::Grave,
             Some(_) => Ton::Attention,
@@ -2115,7 +2147,7 @@ mod tests {
 
     #[test]
     fn rien_d_eteint_d_alerte_ni_de_non_verifie_ne_passe_pour_sain() {
-        use protection::Allure::{Allume, Eteint, Nuance};
+        use protection::Allure::{Allume, Degrade, Eteint, Facultatif, Nuance};
         let p = |allures: &[protection::Allure], illisibles| {
             ton(&Contenu::Protection(protection::Vue {
                 interrupteurs: allures
@@ -2134,6 +2166,10 @@ mod tests {
         assert_eq!(p(&[Allume, Eteint], 0), Ton::Attention);
         assert_eq!(p(&[Allume], 1), Ton::Attention);
         assert_eq!(p(&[Allume, Nuance], 0), Ton::Normal);
+        assert_eq!(p(&[Allume, Degrade], 0), Ton::Attention);
+        assert_eq!(p(&[Allume, Facultatif], 0), Ton::Bon);
+        assert_eq!(p(&[Facultatif], 0), Ton::Normal);
+        assert_eq!(p(&[], 2), Ton::Attention);
         assert_eq!(p(&[], 0), Ton::Normal);
 
         let e = |json: &str| ton(&Contenu::Evenements(evenements::lire(json.as_bytes()).unwrap()));
@@ -2670,6 +2706,62 @@ case "$1 $2" in
 *) exit 7 ;;
 esac
 "#;
+
+    /// L'accueil montré relit une protection qui date, une fois ; jamais une fraîche, jamais en boucle (même si la
+    /// relecture ne remplace pas la vue, comme après un échec).
+    #[cfg(unix)]
+    #[test]
+    fn l_accueil_relit_une_protection_perimee_une_fois() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let d = crate::essais::banc("accueil-perime");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let script = d.join("vanguard");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho \"$*\" >> appels\necho '{\"interrupteurs\": []}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let moi = std::fs::metadata(&d).unwrap().uid();
+        let mut a = Appli::nouvelle(Ok(Programme::dans(&d, moi).unwrap()), std::sync::Arc::new(|| {}));
+        finir_tout(&mut a);
+        let lectures = || {
+            std::fs::read_to_string(d.join("appels"))
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.starts_with("protection"))
+                .count()
+        };
+        assert_eq!(lectures(), 1, "lue au lancement");
+        let fin = a.resultat(Commande::Protection).expect("lue au lancement").fin;
+        for apres in [
+            Duration::ZERO,
+            PROTECTION_PERIMEE.saturating_sub(Duration::from_secs(1)),
+        ] {
+            a.accueil_montre_a(fin + apres);
+            assert_eq!(a.taches(), 0, "fraîche ({} s) : relue", apres.as_secs());
+        }
+        let vieille = fin + PROTECTION_PERIMEE + Duration::from_secs(1);
+        for _ in 0..5 {
+            a.accueil_montre_a(vieille);
+        }
+        assert_eq!(
+            a.en_cours().map(|(c, _)| c),
+            Some(Commande::Protection),
+            "périmée : pas relue"
+        );
+        assert_eq!(a.taches(), 1);
+        finir_tout(&mut a);
+        assert_eq!(lectures(), 2);
+        // La vue d'avant gardée (ici : l'instant simulé reste loin devant) : pas de nouvelle demande avant le délai.
+        a.accueil_montre_a(vieille);
+        a.accueil_montre_a(vieille + PROTECTION_PERIMEE.saturating_sub(Duration::from_secs(1)));
+        assert_eq!(a.taches(), 0, "relue en boucle");
+        a.accueil_montre_a(vieille + PROTECTION_PERIMEE);
+        assert_eq!(a.taches(), 1, "le délai passé : pas relue");
+        finir_tout(&mut a);
+    }
 
     #[cfg(unix)]
     fn finir_tout(a: &mut Appli) {

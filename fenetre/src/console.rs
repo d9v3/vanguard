@@ -45,6 +45,8 @@ pub enum Marque {
     Alerte,
     /// Un interrupteur de protection éteint.
     Eteint,
+    /// Un interrupteur de protection dégradé : voulu, mais qui ne protège pas comme prévu.
+    Degrade,
     /// Un appareil nouveau ou à risque.
     Appareil,
 }
@@ -77,6 +79,7 @@ impl Point {
             (Marque::NonVerifie, _) => crate::tr!("pas vérifié", "not checked"),
             (Marque::Savoir, _) => crate::tr!("à savoir", "to know"),
             (Marque::Eteint, _) => crate::tr!("éteint", "off"),
+            (Marque::Degrade, _) => crate::tr!("dégradé", "degraded"),
             (Marque::Appareil, _) => crate::tr!("à voir", "to look at"),
         }
     }
@@ -613,11 +616,15 @@ pub fn points(contenu: &Contenu) -> Vec<Point> {
                 .map(|e| Point::nouveau(Marque::Alerte, e.gravite, &e.source, &e.titre))
                 .collect()
         }
-        Contenu::Protection(v) => v
-            .interrupteurs
-            .iter()
-            .filter(|i| i.allure == Allure::Eteint)
-            .map(|i| Point::nouveau(Marque::Eteint, None, &i.nom, &i.etat))
+        // Les éteints d'abord, puis les dégradés.
+        Contenu::Protection(v) => [(Allure::Eteint, Marque::Eteint), (Allure::Degrade, Marque::Degrade)]
+            .into_iter()
+            .flat_map(|(allure, marque)| {
+                v.interrupteurs
+                    .iter()
+                    .filter(move |i| i.allure == allure)
+                    .map(move |i| Point::nouveau(marque, None, &i.nom, &i.etat))
+            })
             .collect(),
         Contenu::Appareils(v) => v
             .appareils

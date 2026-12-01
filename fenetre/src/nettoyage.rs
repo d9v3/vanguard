@@ -416,16 +416,17 @@ fn sans_sequences(texte: &str) -> String {
     sortie
 }
 
-/// Coupe à `max` caractères, « … » compris.
+/// Coupe à `max` caractères, « … » compris. Une lettre n'est jamais séparée de ses marques combinantes (« e » sans
+/// son accent dirait un autre mot) : si la coupe tombe entre elles, la lettre part avec ses marques.
 pub fn couper(texte: &str, max: usize) -> String {
     if texte.chars().count() <= max {
         return texte.to_string();
     }
-    texte
-        .chars()
-        .take(max.saturating_sub(1))
-        .chain(std::iter::once('…'))
-        .collect()
+    let mut garde: Vec<char> = texte.chars().take(max.saturating_sub(1)).collect();
+    if texte.chars().nth(garde.len()).is_some_and(marque_permise) {
+        while garde.pop().is_some_and(marque_permise) {}
+    }
+    garde.into_iter().chain(std::iter::once('…')).collect()
 }
 
 /// Une ligne de la console : séquences retirées, tabulations en espaces, le reste des pièges en « � », bornée.
@@ -813,5 +814,20 @@ mod tests {
         assert_eq!(couper("abc", 3), "abc");
         assert_eq!(couper("abcd", 3), "ab…");
         assert_eq!(couper("abcd", 0), "…");
+    }
+
+    /// La coupe ne sépare jamais une lettre de ses marques combinantes : la lettre part avec elles.
+    #[test]
+    fn la_coupe_garde_la_lettre_et_ses_marques_ensemble() {
+        // « e » + accent aigu en 3e et 4e position : couper à 4 garderait « ab » + « e » sans son accent.
+        assert_eq!(couper("abe\u{301}cd", 4), "ab…");
+        assert_eq!(couper("abe\u{301}cd", 5), "abe\u{301}…");
+        // Deux marques (« ệ » décomposé) : la coupe tombe entre elles, la lettre et les deux partent.
+        assert_eq!(couper("abe\u{323}\u{302}cd", 5), "ab…");
+        assert_eq!(couper("abe\u{323}\u{302}cd", 6), "abe\u{323}\u{302}…");
+        // Rien que des marques au début : rien de gardé, « … » seul.
+        assert_eq!(couper("\u{301}\u{301}\u{301}", 2), "…");
+        // Une coupe ordinaire ne change pas.
+        assert_eq!(couper("abécd", 4), "abé…");
     }
 }

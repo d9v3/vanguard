@@ -70,6 +70,9 @@ pub fn tout(appli: &mut Appli, ui: &mut Ui) {
     // Après la liste : un clic ou une touche y a peut-être choisi une autre page.
     let detail = if large { appli.detail() } else { None };
     appli.page_montree(detail.or_else(|| commande_de(appli.ecran)));
+    if appli.ecran == Ecran::Accueil {
+        appli.accueil_montre();
+    }
     // L'écran arrive en fondu ; un écran nouveau part du haut (sinon il s'ouvrait à la hauteur où était l'autre), sauf
     // celui où ramène « Retour », rendu à la hauteur où on l'avait laissé. À côté de la liste, c'est la page qui
     // compte : une autre page arrive comme un autre écran, la liste ne bouge pas.
