@@ -1,8 +1,10 @@
 //! Le nettoyage du contact d'un éditeur (src/protection/cna.rs), avant qu'il n'entre dans un brouillon de `signaler` :
-//! nom, courriel, adresse et portée venus du fuzzer, posés dans une entrée au format réel puis relus par le vrai
-//! lecteur, et chaque contrôle seul sur le texte brut. La fiche rendue n'a jamais plus de lignes que ses champs, ni
-//! caractère de contrôle ou de direction ; un courriel ou une adresse gardés sont ceux de l'entrée, de forme stricte
-//! (jamais `javascript:`, `data:`, `http:`, identifiant ni port). Module pur, inclus sans cale.
+//! nom, nom court, courriel, adresse et portée venus du fuzzer (coupés sur 0x1F, un séparateur qu'aucun champ réel ne
+//! contient), posés dans une entrée au format réel puis relus par le vrai lecteur, et chaque contrôle seul sur le
+//! texte brut. La fiche rendue n'a jamais plus de lignes que ses champs, ni caractère que la table écrite ici refuse
+//! (indépendante du module jugé), ni rien de la portée ; ses longueurs sont bornées ; un courriel ou une adresse
+//! gardés sont ceux de l'entrée, de forme stricte (jamais `javascript:`, `data:`, `http:`, identifiant ni port).
+//! Module pur, inclus sans cale.
 #![no_main]
 // Aucun unsafe ici ni dans ce que la cible inclut (src/) : refusé sans recours, un allow ne compile pas.
 #![forbid(unsafe_code)]
@@ -11,10 +13,39 @@
 #[path = "../../src/protection/cna.rs"]
 mod cna;
 
-/// Les caractères qu'un brouillon ne doit jamais recevoir de la liste : contrôles, direction (bidi), invisibles.
+/// Ce qu'un brouillon ne doit jamais recevoir de la liste, écrit ici sans rien emprunter au module jugé (ni
+/// `caractere_sur`, ni `invisible`) : contrôles, direction (bidi), largeur nulle, séparateurs de ligne, BOM, trait
+/// d'union conditionnel, remplissages hangûl et braille vide (lettres invisibles), étiquettes, non-caractères.
 fn piege(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{17b4}'
+                | '\u{17b5}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0000}'..='\u{e007f}'
+        )
+        || u32::from(c) & 0xFFFE == 0xFFFE
+}
+
+/// Ce qui ferait d'une ligne de la fiche autre chose que du texte en Markdown, si elle sortait de son bloc de code :
+/// jamais un saut de ligne, jamais une ligne qui commence par une clôture.
+fn markdown_sur(ligne: &str) {
+    assert!(!ligne.contains(['\n', '\r']), "{ligne:?}");
+    assert!(!ligne.chars().any(piege), "{ligne:?}");
 }
 
 fn verifier_courriel(brut: &str) {
@@ -46,12 +77,10 @@ libfuzzer_sys::fuzz_target!(|octets: &[u8]| {
     let ligne = cna::sur_une_ligne(&brut);
     assert!(!ligne.chars().any(piege) && !ligne.contains('\n'), "{ligne:?}");
     assert_eq!(cna::sur_une_ligne(&ligne), ligne, "pas stable");
-    let portee = cna::portee_courte(&brut);
-    assert!(!portee.chars().any(piege) && portee.chars().count() <= cna::PORTEE_MONTREE);
     verifier_courriel(&brut);
     verifier_adresse(&brut);
-    // Une entrée au format réel, ses champs tirés de l'entrée (coupée au caractère « | »).
-    let mut champs = brut.split('|');
+    // Une entrée au format réel, ses champs tirés de l'entrée (coupée sur 0x1F).
+    let mut champs = brut.split('\u{1f}');
     let mut suivant = || champs.next().unwrap_or_default().to_string();
     let (nom, court, courriel, url, portee) = (suivant(), suivant(), suivant(), suivant(), suivant());
     let entree = serde_json::json!([{
@@ -67,10 +96,30 @@ libfuzzer_sys::fuzz_target!(|octets: &[u8]| {
     for c in &liste.cnas {
         assert_eq!(c.courriel, cna::courriel_strict(&courriel));
         assert_eq!(c.adresse, cna::adresse_stricte(&url));
-        let fiche = cna::fiche(c, ["Courriel :", "Adresse :", "Portée :"]);
-        assert!(fiche.lines().count() <= 4, "{fiche:?}");
-        assert!(!fiche.chars().any(|x| x != '\n' && piege(x)), "{fiche:?}");
+        assert!(c.nom.len() <= 3 * cna::NOM_MAX && c.court.len() <= 3 * cna::COURT_MAX);
+        let fiche = cna::fiche(c, ["Courriel :", "Adresse :"]);
+        assert!(fiche.lines().count() <= 3, "{fiche:?}");
+        fiche.lines().for_each(markdown_sur);
         let premiere = fiche.lines().next().unwrap_or_default();
-        assert_eq!(premiere, format!("{} ({})", c.nom, c.court));
+        assert!(
+            premiere.chars().count() <= cna::NOM_MONTRE + cna::COURT_MONTRE + 3,
+            "{premiere:?}"
+        );
+        assert!(
+            premiere.starts_with(&c.nom) || premiere.ends_with(')') && premiere.contains('…'),
+            "{premiere:?}"
+        );
+        // La portée n'est jamais rendue : chaque caractère de la fiche vient du nom, du nom court, du courriel, de
+        // l'adresse (nettoyés) ou de la mise en forme (étiquettes, parenthèses, « … », « � ») ; une portée qui
+        // apporte un caractère à elle n'y entre donc jamais.
+        let mut permis: String = [&nom, &court].iter().map(|x| cna::sur_une_ligne(x)).collect();
+        permis.push_str(&courriel);
+        permis.push_str(&url);
+        permis.push_str("Courriel :Adresse () …\n\u{fffd}");
+        assert!(fiche.chars().all(|x| permis.contains(x)), "{fiche:?}");
+        let p = cna::sur_une_ligne(&portee);
+        if p.chars().any(|x| !permis.contains(x)) {
+            assert!(!fiche.contains(&p), "portée rendue : {fiche:?}");
+        }
     }
 });

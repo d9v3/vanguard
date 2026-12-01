@@ -1,3 +1,3 @@
 Alice‮ Ltd
-# titre|- fausse|a@b.example
-|javascript:alert(1)|<script>x</script>
+# titre- faussea@b.example
+javascript:alert(1)<script>x</script>

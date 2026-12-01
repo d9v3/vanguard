@@ -1,1 +1,1 @@
-DESKTOP-AB12|salon| psirt@editeur.example |https://salon@editeur.example:8443/|data:text/html,x
+DESKTOP-AB12salon psirt@editeur.example https://salon@editeur.example:8443/data:text/html,x
