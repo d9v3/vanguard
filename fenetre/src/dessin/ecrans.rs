@@ -9,8 +9,8 @@ use eframe::egui::{
 use super::bilan::{self, couleur_gravite};
 use super::vide;
 use super::{
-    Palette, bouton, carte, entete, mono, moyenne, pal, petit, signale, signale_avec, texte, texte_et_boutons,
-    titre_section,
+    Palette, Segment, bouton, carte, entete, mono, moyenne, pal, segment, signale, signale_avec, texte,
+    texte_et_boutons, titre_section,
 };
 use crate::appli::{Appli, Contenu, Ecran, ecran_de};
 use crate::commandes::{Commande, Rubrique};
@@ -1247,10 +1247,10 @@ fn reglages(appli: &mut Appli, ui: &mut Ui) {
                     .color(p.encre),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if petit(ui, crate::tr!("Clair", "Light"), appli.sombre).clicked() {
+                if segment(ui, crate::tr!("Clair", "Light"), Segment::de(!appli.sombre, true)).clicked() {
                     appli.sombre = false;
                 }
-                if petit(ui, crate::tr!("Sombre", "Dark"), !appli.sombre).clicked() {
+                if segment(ui, crate::tr!("Sombre", "Dark"), Segment::de(appli.sombre, true)).clicked() {
                     appli.sombre = true;
                 }
             });
@@ -1264,8 +1264,8 @@ fn reglages(appli: &mut Appli, ui: &mut Ui) {
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let anglais = crate::langue::anglais();
-                let en = petit(ui, "English", !anglais).clicked();
-                let fr = petit(ui, "Français", anglais).clicked();
+                let en = segment(ui, "English", Segment::de(anglais, true)).clicked();
+                let fr = segment(ui, "Français", Segment::de(!anglais, true)).clicked();
                 if en || fr {
                     crate::langue::basculer();
                 }
@@ -1284,13 +1284,13 @@ fn reglages(appli: &mut Appli, ui: &mut Ui) {
                     "Réduites : plus de fondu entre les écrans, de chiffres qui montent, de points qui pulsent ni d'ouverture animée. Tout s'affiche tout de suite, rien d'autre ne change. Vanguard garde ce choix pour les prochaines ouvertures.",
                     "Reduced: no more fade between screens, numbers counting up, pulsing dots or animated opening. Everything shows at once, nothing else changes. Vanguard keeps this choice for the next openings."
                 );
-                if petit(ui, crate::tr!("Réduites", "Reduced"), !reduites)
+                if segment(ui, crate::tr!("Réduites", "Reduced"), Segment::de(reduites, true))
                     .on_hover_text(bulle)
                     .clicked()
                 {
                     appli.regler_animations(true);
                 }
-                if petit(ui, crate::tr!("Toutes", "All"), reduites)
+                if segment(ui, crate::tr!("Toutes", "All"), Segment::de(!reduites, true))
                     .on_hover_text(bulle)
                     .clicked()
                 {
@@ -1409,6 +1409,51 @@ fn guide(appli: &mut Appli, ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// G2, dans la vraie page : le thème en vigueur est le choix coché, l'autre ne l'est pas ; chaque choix à deux
+    /// options (Thème, Langue, Animations) en a exactement un de coché, et le jeu de couleurs en vigueur aussi. Les
+    /// noms dans les deux langues : d'autres essais changent la langue de tout le programme.
+    #[test]
+    fn la_page_vanguard_coche_ce_qui_est_en_vigueur() {
+        use eframe::egui;
+        for sombre in [true, false] {
+            let ctx = egui::Context::default();
+            super::super::polices(&ctx);
+            ctx.enable_accesskit();
+            let mut a = Appli::pour_captures();
+            a.sombre = sombre;
+            a.aller(Ecran::Rubrique(Rubrique::Vanguard));
+            let mut lus = Vec::new();
+            for t in 1..4 {
+                let entree = egui::RawInput {
+                    screen_rect: Some(eframe::egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(1280.0, 1600.0),
+                    )),
+                    time: Some(f64::from(t)),
+                    ..Default::default()
+                };
+                let mut sortie = ctx.run_ui(entree, |ui| super::super::cadre::tout(&mut a, ui));
+                sortie.textures_delta.clear();
+                lus = super::super::tests::radios(&sortie);
+            }
+            let coche = |noms: &[&str]| -> Vec<bool> {
+                lus.iter()
+                    .filter(|(n, _)| noms.contains(&n.as_str()))
+                    .map(|(_, c)| *c)
+                    .collect()
+            };
+            assert_eq!(coche(&["Sombre", "Dark"]), [sombre], "lu : {lus:?}");
+            assert_eq!(coche(&["Clair", "Light"]), [!sombre], "lu : {lus:?}");
+            let paires: [&[&str]; 2] = [&["Français", "English"], &["Toutes", "All", "Réduites", "Reduced"]];
+            for paire in paires {
+                let v = coche(paire);
+                assert_eq!(v.len(), 2, "{paire:?} : {lus:?}");
+                assert_eq!(v.iter().filter(|c| **c).count(), 1, "{paire:?} : {lus:?}");
+            }
+            assert_eq!(coche(&["Vanguard"]), [true], "le jeu de couleurs en vigueur : {lus:?}");
+        }
+    }
 
     /// Le point de la tuile Protection suit l'état, jamais une comparaison de couleurs : dans les deux palettes, et
     /// dans une palette où la couleur d'alerte serait celle de l'encre, une alerte garde son point.

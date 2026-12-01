@@ -219,6 +219,8 @@ fn filtres(ui: &Ui, peintre: &egui::Painter, tete: Rect, droite: f32, b: &mut Ba
         let zone = Rect::from_min_size(pos2(x - w, tete.center().y - 11.0), vec2(w, 22.0));
         let rep = ui.interact(zone, ui.scope_id().with(("filtre", f.nom())), Sense::click());
         let choisi = b.filtre == f;
+        // Le filtre en vigueur se lit comme tel au lecteur d'écran, comme les choix segmentés (`super::segment`).
+        rep.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, choisi, f.nom()));
         let s = survol(ui, rep.id, rep.hovered());
         if choisi {
             peintre.rect_filled(zone, 11, p.s2);

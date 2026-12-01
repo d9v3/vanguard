@@ -132,6 +132,9 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   baisse dite dégradée, et ce qui n'est qu'une option (le raccourci, le Wi-Fi public au repos) hors du compte. La
   tuile se relit d'elle-même quand l'accueil est montré et que sa lecture date de plus de 5 minutes, et dit son
   heure.
+- **Fenêtre : l'option choisie se lit choisie.** Thème, langue, animations et jeu de couleurs dessinaient l'option
+  en vigueur comme un bouton éteint ; elle est maintenant pleine de l'accent et cochée, l'autre reste un bouton au
+  même contour, et un lecteur d'écran lit un bouton radio coché. Le filtre en vigueur de la console aussi.
 
 ## 30 novembre 2026 : versions 0.104.0 et 0.105.0
 

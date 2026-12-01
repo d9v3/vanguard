@@ -6,7 +6,7 @@
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Sense, Stroke, Ui, vec2};
 
-use super::{bouton, carte, mono, moyenne, pal, petit, texte};
+use super::{Segment, bouton, carte, mono, moyenne, pal, petit, segment, texte};
 use crate::appli::Appli;
 use crate::commandes::ChangementCouleurs;
 use crate::couleurs::{
@@ -163,7 +163,7 @@ fn prereglages(appli: &Appli, ui: &mut Ui, theme: Theme, choix: &mut Choix) {
                 } else {
                     rond
                 };
-                let r = petit(ui, nom_base(b), dispo && !pose);
+                let r = segment(ui, nom_base(b), Segment::de(pose, dispo));
                 let r = match (b, systeme) {
                     (Base::Systeme, None) => r.on_disabled_hover_text(crate::tr!(
                         "Aucune couleur du système trouvée : ni thème d'Omarchy, ni couleur d'accentuation de Windows.",

@@ -386,6 +386,71 @@ pub fn petit(ui: &mut Ui, t: &str, actif: bool) -> egui::Response {
     r
 }
 
+/// L'état d'une option d'un choix segmenté (Thème, Langue, Animations, jeux de couleurs).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Segment {
+    /// L'option en vigueur : elle ne se reclique pas.
+    Choisi,
+    /// Une autre option, qu'un clic choisit.
+    Offert,
+    /// Une option qui n'existe pas ici (aucune couleur du système trouvée) : grisée, sans effet.
+    Absent,
+}
+
+impl Segment {
+    /// L'état d'une option : choisie d'abord, même si elle n'est plus offerte (elle reste en vigueur).
+    pub fn de(choisi: bool, offert: bool) -> Segment {
+        if choisi {
+            Segment::Choisi
+        } else if offert {
+            Segment::Offert
+        } else {
+            Segment::Absent
+        }
+    }
+}
+
+/// Une option d'un choix segmenté. Choisie : pleine (l'accent) et cochée, jamais seulement une couleur, ni grisée
+/// comme un bouton éteint (elle se lisait à l'envers : l'option active semblait désactivée). Offerte : un petit
+/// bouton, au même contour. Un lecteur d'écran lit un bouton radio, coché ou non. Seul un clic sur une option offerte
+/// compte (`clicked`).
+pub fn segment(ui: &mut Ui, t: &str, etat: Segment) -> egui::Response {
+    let r = match etat {
+        Segment::Choisi => option_choisie(ui, t),
+        Segment::Offert => petit(ui, t, true).on_hover_cursor(egui::CursorIcon::PointingHand),
+        Segment::Absent => petit(ui, t, false),
+    };
+    r.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::RadioButton,
+            etat != Segment::Absent,
+            etat == Segment::Choisi,
+            t,
+        )
+    });
+    r
+}
+
+/// L'option choisie : le fond d'accent, la coche et le mot à l'encre posée sur lui, le rembourrage d'un bouton.
+fn option_choisie(ui: &mut Ui, t: &str) -> egui::Response {
+    const COCHE: f32 = 14.0;
+    let p = pal();
+    let g = ui.painter().layout_no_wrap(t.to_owned(), police(13.0), p.sur_vif);
+    let marge = ui.spacing().button_padding.x;
+    let taille = vec2(marge + COCHE + 4.0 + g.size().x + marge, 32.0);
+    let (zone, r) = ui.allocate_exact_size(taille, egui::Sense::hover());
+    let peintre = ui.painter();
+    peintre.rect_filled(zone, 8, p.accent);
+    let milieu = zone.center().y;
+    let coche = egui::Rect::from_min_size(
+        egui::pos2(zone.left() + marge, milieu - COCHE / 2.0),
+        vec2(COCHE, COCHE),
+    );
+    icones::coche(peintre, coche, p.sur_vif);
+    peintre.galley(egui::pos2(coche.right() + 4.0, milieu - g.size().y / 2.0), g, p.sur_vif);
+    r
+}
+
 pub fn titre_section(ui: &mut Ui, t: &str, n: Option<usize>) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(t).font(moyenne(16.0)).color(pal().encre));
@@ -668,6 +733,108 @@ mod tests {
             "la souris n'est pas sur le bouton : l'essai ne mesure rien"
         );
         (repos.size(), survole.size())
+    }
+
+    /// Les boutons radio d'une image, comme un lecteur d'écran les lit : leur nom et s'ils sont cochés.
+    pub(super) fn radios(sortie: &egui::FullOutput) -> Vec<(String, bool)> {
+        let Some(u) = &sortie.platform_output.accesskit_update else {
+            return Vec::new();
+        };
+        u.nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::accesskit::Role::RadioButton)
+            .filter_map(|(_, n)| {
+                let coche = n.toggled() == Some(egui::accesskit::Toggled::True);
+                n.label().map(|l| (l.to_owned(), coche))
+            })
+            .collect()
+    }
+
+    /// Une image de trois options (choisie, offerte, absente) ; rend la sortie, puis la zone de chacune et si elle a
+    /// été cliquée.
+    fn image_segments(
+        ctx: &egui::Context,
+        evenements: Vec<egui::Event>,
+    ) -> (egui::FullOutput, Vec<(egui::Rect, bool)>) {
+        use super::Segment;
+        let entree = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 200.0))),
+            events: evenements,
+            ..Default::default()
+        };
+        let mut vu = Vec::new();
+        let mut sortie = ctx.run_ui(entree, |ui| {
+            ui.horizontal(|ui| {
+                for (t, e) in [
+                    ("Sombre", Segment::Choisi),
+                    ("Clair", Segment::Offert),
+                    ("Système", Segment::Absent),
+                ] {
+                    let r = super::segment(ui, t, e);
+                    vu.push((r.rect, r.clicked()));
+                }
+            });
+        });
+        sortie.textures_delta.clear();
+        (sortie, vu)
+    }
+
+    /// G2 : l'option choisie se lit choisie (bouton radio coché), pleine de l'accent et cochée (jamais grisée comme
+    /// un bouton éteint) ; seule l'option offerte répond au clic, ni la choisie ni l'absente.
+    #[test]
+    fn l_option_choisie_se_lit_choisie() {
+        let ctx = egui::Context::default();
+        super::polices(&ctx);
+        ctx.enable_accesskit();
+        let (sortie, zones) = image_segments(&ctx, Vec::new());
+        let mut lus = radios(&sortie);
+        lus.sort();
+        assert_eq!(
+            lus,
+            [
+                ("Clair".to_owned(), false),
+                ("Sombre".to_owned(), true),
+                ("Système".to_owned(), false)
+            ],
+            "lu : {lus:?}"
+        );
+        let p = super::pal();
+        let fonds: Vec<egui::Color32> = sortie
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.rect == zones[0].0 => Some(r.fill),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fonds, [p.accent], "l'option choisie n'est pas pleine de l'accent");
+        let mot = sortie.shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Sombre" => Some(t.galley.job.sections[0].format.color),
+            _ => None,
+        });
+        assert_eq!(
+            mot,
+            Some(p.sur_vif),
+            "le mot choisi n'est pas à l'encre posée sur l'accent"
+        );
+        let coche = sortie
+            .shapes
+            .iter()
+            .any(|c| matches!(&c.shape, egui::Shape::Path(t) if zones[0].0.contains(t.points[0])));
+        assert!(coche, "l'option choisie n'a pas sa coche : seulement une couleur");
+        for (k, attendu) in [(0, false), (1, true), (2, false)] {
+            let centre = zones[k].0.center();
+            let bouton = |pressed| egui::Event::PointerButton {
+                pos: centre,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            image_segments(&ctx, vec![egui::Event::PointerMoved(centre)]);
+            image_segments(&ctx, vec![bouton(true)]);
+            let (_, vu) = image_segments(&ctx, vec![bouton(false)]);
+            assert_eq!(vu[k].1, attendu, "option {k} : clic compté {}", vu[k].1);
+        }
     }
 
     #[test]

@@ -128,6 +128,9 @@ example, finds it, to rebuild it if needed.
   color in French and English, real-time protection or the watcher turned off reads as off, a lowering as degraded,
   and what is only an option (the shortcut, public Wi-Fi at rest) stays out of the count. The tile reads itself
   again when the home screen is shown and its reading is more than 5 minutes old, and gives its time.
+- **Window: the chosen option reads as chosen.** Theme, language, animations and color set drew the option in use
+  like a disabled button; it is now filled with the accent and checked, the other stays a button with the same
+  outline, and a screen reader reads a checked radio button. The console's active filter too.
 
 ## November 30, 2026: versions 0.104.0 and 0.105.0
 
