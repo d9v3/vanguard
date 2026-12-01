@@ -133,8 +133,9 @@ example, finds it, to rebuild it if needed.
   outline, and a screen reader reads a checked radio button. The console's active filter too.
 - **Window: the console takes less room.** Collapsed, it shows two lines, the last command and its verdict, and
   only stops at the start of a block (never “Run again · Copy” without its command): an alert or a refusal said last
-  stays in view. Empty, it fits on a single line, the input in the header. Expand and the draggable edge stay, and
-  the chosen height is kept.
+  stays in view. Empty, it fits on a single line, the input in the header; in a narrow window, the status there
+  shortens, then steps aside, rather than running into the keys. Expand and the draggable edge stay, and the chosen
+  height is kept.
 
 ## November 30, 2026: versions 0.104.0 and 0.105.0
 

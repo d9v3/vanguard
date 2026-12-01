@@ -137,8 +137,9 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   même contour, et un lecteur d'écran lit un bouton radio coché. Le filtre en vigueur de la console aussi.
 - **Fenêtre : la console prend moins de place.** Repliée, elle montre deux lignes, la dernière commande et son
   verdict, et ne s'arrête qu'au début d'un bloc (jamais « Relancer · Copier » sans sa commande) : une alerte ou un
-  refus dit en dernier reste en vue. Vide, elle tient sur une seule ligne, la saisie dans l'en-tête. Déplier et le
-  bord qu'on tire restent, et la hauteur choisie est gardée.
+  refus dit en dernier reste en vue. Vide, elle tient sur une seule ligne, la saisie dans l'en-tête ; dans une
+  fenêtre étroite, l'état s'y raccourcit puis s'efface plutôt que de mordre sur les touches. Déplier et le bord
+  qu'on tire restent, et la hauteur choisie est gardée.
 
 ## 30 novembre 2026 : versions 0.104.0 et 0.105.0
 

@@ -1117,7 +1117,7 @@ fn mouvement(dossier: &Path) -> usize {
 /// La console (console/), en français, sombre et clair, en 1280×800 : vide (une rangée), repliée (deux lignes),
 /// dépliée avec ses blocs, une commande en cours avec son étape et une file, un filtre, une recherche, une faute
 /// dans la saisie et sa suggestion. Le bloc « en cours » est posé dans le modèle (aucune commande ne tourne dans une
-/// capture) : l'en-tête reste au repos.
+/// capture) : l'en-tête reste au repos. Puis vide à 960×640, la plus petite fenêtre, en français et en anglais.
 fn console(dossier: &Path) -> usize {
     use crate::console::Filtre;
     let dossier = dossier.join("console");
@@ -1196,6 +1196,26 @@ fn console(dossier: &Path) -> usize {
             .unwrap();
         faites += 1;
     }
+    // Vide, dans la plus petite fenêtre (960×640, `with_min_inner_size`), en français et en anglais : la rangée seule
+    // garde ses touches, Coulisses et Déplier ; l'état recule.
+    for anglais in [false, true] {
+        crate::langue::choisir(Some(anglais));
+        for sombre in [true, false] {
+            let mut rendu = Rendu::nouveau();
+            super::appliquer_theme(&rendu.ctx, sombre);
+            let mut appli = appli_vide(false, sombre);
+            super::console::regler(&rendu.ctx, 0, Filtre::Tout, None);
+            let toile = rendu.rendre([960, 640], &[0.0, 0.5, 2.0], |ui| image(&mut appli, None, ui));
+            let fichier = format!(
+                "vide-{}-{}-960x640.png",
+                if anglais { "en" } else { "fr" },
+                if sombre { "sombre" } else { "clair" }
+            );
+            toile.ecrire_png(&dossier.join(fichier)).unwrap();
+            faites += 1;
+        }
+    }
+    crate::langue::choisir(Some(false));
     faites
 }
 

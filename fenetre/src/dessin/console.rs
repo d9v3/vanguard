@@ -33,6 +33,9 @@ const X_HEURE: f32 = 32.0;
 const X_SOURCE: f32 = 116.0;
 const X_TEXTE: f32 = 220.0;
 const DROITE: f32 = 32.0;
+/// La rangée seule : la plus petite place laissée au texte de l'état (« Bilan il y a… ») ; moins, il n'est pas
+/// montré.
+const ETAT_MIN: f32 = 96.0;
 /// Une suggestion : son nom et sa rubrique, puis sa description.
 const HAUTEUR_SUGGESTION: f32 = 42.0;
 
@@ -204,15 +207,25 @@ fn rangee_seule(appli: &mut Appli, ui: &mut Ui, peintre: &egui::Painter, b: &mut
     let gauche_des_boutons = boutons_de_droite(ui, peintre, rangee, 0, b);
     let x = touches(ui, peintre, rangee, gauche_des_boutons - 24.0);
     let invite = mot.right() + 24.0;
-    let debut_du_champ = invite + 96.0;
+    let debut_du_champ = invite + 96.0 + if b.historique { 40.0 } else { 0.0 };
     let etat_large = peintre
         .layout_no_wrap(texte_etat(appli), police(12.0), p.discret)
         .size()
         .x;
-    // Le champ prend de 240 à 420 points ; l'état suit, sur ce qui reste avant les touches.
-    let fin = (x - 24.0 - 36.0 - etat_large).clamp(debut_du_champ + 240.0, debut_du_champ + 420.0);
-    let place_etat = Rect::from_min_max(pos2(fin + 24.0 - 98.0, rangee.top()), rangee.max);
-    etat(appli, ui, peintre, place_etat, x - 16.0);
+    // Le champ prend de 240 à 420 points ; l'état suit, sur ce qui reste avant les touches. Trop étroit (la fenêtre
+    // descend à 960 points) : l'état recule d'abord, coupé, puis absent quand il n'en resterait qu'une miette ; le
+    // champ ensuite ; jamais les touches, Coulisses ni Déplier, posés avant.
+    let fin_seule = (x - 24.0).min(debut_du_champ + 420.0);
+    let fin = (x - 24.0 - 36.0 - etat_large)
+        .clamp(debut_du_champ + 240.0, debut_du_champ + 420.0)
+        .min(fin_seule);
+    let fin = if x - 16.0 - (fin + 36.0) >= ETAT_MIN {
+        let place_etat = Rect::from_min_max(pos2(fin + 24.0 - 98.0, rangee.top()), rangee.max);
+        etat(appli, ui, peintre, place_etat, x - 16.0);
+        fin
+    } else {
+        fin_seule
+    };
     saisie(appli, ui, peintre, rangee, invite, fin, b);
 }
 fn id_cherche() -> Id {
@@ -1415,8 +1428,19 @@ mod tests {
 
     /// Une image de la fenêtre entière.
     fn image(ctx: &egui::Context, appli: &mut Appli, t: f64, evenements: Vec<egui::Event>) -> egui::FullOutput {
+        image_a(ctx, appli, t, evenements, vec2(1280.0, 800.0))
+    }
+
+    /// Une image de la fenêtre entière, de `taille` points.
+    fn image_a(
+        ctx: &egui::Context,
+        appli: &mut Appli,
+        t: f64,
+        evenements: Vec<egui::Event>,
+        taille: egui::Vec2,
+    ) -> egui::FullOutput {
         let entree = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))),
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, taille)),
             time: Some(t),
             events: evenements,
             ..Default::default()
@@ -1729,6 +1753,226 @@ mod tests {
         assert_eq!(depuis(Duration::from_secs(5)), "à l'instant");
         assert_eq!(depuis(Duration::from_secs(180)), "il y a 3 min");
         assert_eq!(depuis(Duration::from_secs(7200)), "il y a 2 h");
+    }
+
+    /// Les zones de la rangée seule, lues dans les formes dessinées : ce qui se voit de chacune (son contour coupé par
+    /// sa découpe) ; le champ, la zone de découpe de son texte d'aide (le champ lui-même).
+    #[derive(Debug)]
+    struct Zones {
+        invite: Rect,
+        champ: Rect,
+        etat: Rect,
+        touches: Rect,
+        coulisses: Rect,
+        deplier: Rect,
+    }
+
+    fn zones(sortie: &egui::FullOutput) -> Zones {
+        let rangee = Rect::from_min_max(pos2(88.0, 64.0), pos2(f32::INFINITY, 64.0 + SAISIE));
+        let aides = [
+            "Tapez une commande de Vanguard (bilan, aide…)",
+            "Type a Vanguard command (check, help…)",
+            "Cherchez dans vos saisies d'avant (Entrée reprend, Échap revient)",
+            "Search your past entries (Enter takes it, Esc goes back)",
+        ];
+        let mut z = Zones {
+            invite: Rect::NOTHING,
+            champ: Rect::NOTHING,
+            etat: Rect::NOTHING,
+            touches: Rect::NOTHING,
+            coulisses: Rect::NOTHING,
+            deplier: Rect::NOTHING,
+        };
+        for c in &sortie.shapes {
+            let vu = c.shape.visual_bounding_rect().intersect(c.clip_rect);
+            if !vu.is_positive() || !rangee.contains(vu.center()) {
+                continue;
+            }
+            let zone = match &c.shape {
+                egui::Shape::Text(t) => match t.galley.text() {
+                    "Console" => continue,
+                    "vanguard ›" | "(historique) ›" => &mut z.invite,
+                    "Tab" | "↑" | "Entrée" | "Enter" => {
+                        assert!(
+                            (vu.width() - c.shape.visual_bounding_rect().width()).abs() < 0.5,
+                            "touche coupée : {}",
+                            t.galley.text()
+                        );
+                        &mut z.touches
+                    }
+                    "Coulisses" | "Behind the scenes" => &mut z.coulisses,
+                    "Déplier" | "Expand" => &mut z.deplier,
+                    // Le texte du champ (vide ici) est découpé au champ : sa découpe est le champ. L'aide ne l'est
+                    // pas : ce qui s'en voit compte aussi.
+                    "" if c.clip_rect.width() < rangee.width() => {
+                        z.champ = z.champ.union(c.clip_rect);
+                        continue;
+                    }
+                    a if aides.contains(&a) => &mut z.champ,
+                    _ => &mut z.etat,
+                },
+                egui::Shape::Circle(_) => &mut z.etat,
+                egui::Shape::Rect(r) if (r.rect.height() - 20.0).abs() < 0.5 => &mut z.touches,
+                _ => continue,
+            };
+            *zone = zone.union(vu);
+        }
+        z
+    }
+
+    /// G1 : à la plus petite fenêtre (960×640, `with_min_inner_size`), console vide, en français et en anglais, avec
+    /// et sans l'historique (Ctrl+R) : l'invite, le champ, l'état, les touches, Coulisses et Déplier se suivent sans
+    /// se recouvrir ; le champ reste lisible, les touches entières. L'état recule d'abord (coupé à 1100, absent à 960),
+    /// jamais en une miette ; à 1280, il est là. Avant le correctif, à 960, l'état anglais mordait sur Tab et le
+    /// français n'était plus que « Bilan… ».
+    #[test]
+    fn la_rangee_seule_tient_dans_la_plus_petite_fenetre() {
+        const CHAMP_LISIBLE: f32 = 160.0;
+        for anglais in [false, true] {
+            crate::langue::choisir(Some(anglais));
+            for (largeur, hauteur) in [(960.0, 640.0), (1100.0, 700.0), (1280.0, 800.0)] {
+                for historique in [false, true] {
+                    let cas = format!("{largeur}, anglais {anglais}, historique {historique}");
+                    let ctx = egui::Context::default();
+                    super::super::polices(&ctx);
+                    let mut a = Appli::pour_captures();
+                    a.console.effacer();
+                    let mut t = 1.0;
+                    let mut pas = |a: &mut Appli, e: Vec<egui::Event>| {
+                        t += 0.05;
+                        image_a(&ctx, a, t, e, vec2(largeur, hauteur))
+                    };
+                    let mut z = zones(&pas(&mut a, Vec::new()));
+                    if historique {
+                        let dans = z.champ.center();
+                        pas(&mut a, vec![egui::Event::PointerMoved(dans)]);
+                        for pressed in [true, false] {
+                            pas(
+                                &mut a,
+                                vec![egui::Event::PointerButton {
+                                    pos: dans,
+                                    button: egui::PointerButton::Primary,
+                                    pressed,
+                                    modifiers: Modifiers::NONE,
+                                }],
+                            );
+                        }
+                        pas(&mut a, vec![touche(Key::R, Modifiers::COMMAND)]);
+                        assert!(bande_de(&ctx).historique, "{cas} : Ctrl+R n'a rien fait");
+                    }
+                    for _ in 0..3 {
+                        z = zones(&pas(&mut a, Vec::new()));
+                    }
+                    for (nom, r) in [
+                        ("invite", z.invite),
+                        ("champ", z.champ),
+                        ("touches", z.touches),
+                        ("coulisses", z.coulisses),
+                        ("déplier", z.deplier),
+                    ] {
+                        assert!(r.is_positive(), "{cas} : {nom} absent : {z:?}");
+                    }
+                    assert!(
+                        z.champ.width() >= CHAMP_LISIBLE,
+                        "{cas} : champ illisible ({}) : {z:?}",
+                        z.champ.width()
+                    );
+                    if largeur > 1000.0 {
+                        assert!(z.etat.is_positive(), "{cas} : l'état a disparu : {z:?}");
+                    }
+                    if z.etat.is_positive() {
+                        assert!(z.etat.width() >= 60.0, "{cas} : l'état n'est qu'une miette : {z:?}");
+                    }
+                    let suite: Vec<(&str, Rect)> = [
+                        ("invite", z.invite),
+                        ("champ", z.champ),
+                        ("état", z.etat),
+                        ("touches", z.touches),
+                        ("coulisses", z.coulisses),
+                        ("déplier", z.deplier),
+                    ]
+                    .into_iter()
+                    .filter(|(_, r)| r.is_positive())
+                    .collect();
+                    for p in suite.windows(2) {
+                        assert!(
+                            p[0].1.right() + 8.0 <= p[1].1.left(),
+                            "{cas} : {} recouvre {} : {z:?}",
+                            p[0].0,
+                            p[1].0
+                        );
+                    }
+                    assert!(z.deplier.right() <= largeur, "{cas} : Déplier dépasse : {z:?}");
+                }
+            }
+        }
+    }
+
+    /// G1 : sur une console vide (la rangée seule, sans recherche dessinée), Ctrl+F ne fait rien : rien de caché
+    /// n'ouvre, ne prend le focus ni ne mange la frappe, dans la saisie ou hors d'elle. Ctrl+R n'agit que dans la
+    /// saisie, et se voit (« (historique) › ») ; la frappe y reste.
+    #[test]
+    fn ctrl_f_et_ctrl_r_sur_une_console_vide() {
+        crate::langue::choisir(Some(false));
+        let ctx = egui::Context::default();
+        super::super::polices(&ctx);
+        let mut a = Appli::pour_captures();
+        a.console.effacer();
+        let mut t = 1.0;
+        let mut pas = |a: &mut Appli, e: Vec<egui::Event>| {
+            t += 0.05;
+            textes(&image(&ctx, a, t, e))
+        };
+        pas(&mut a, Vec::new());
+        // Hors de la saisie : ni recherche, ni historique, ni focus.
+        pas(&mut a, vec![touche(Key::F, Modifiers::COMMAND)]);
+        pas(&mut a, vec![touche(Key::R, Modifiers::COMMAND)]);
+        pas(&mut a, Vec::new());
+        assert!(bande_de(&ctx).cherche.is_none(), "Ctrl+F a ouvert une recherche cachée");
+        assert!(!bande_de(&ctx).historique);
+        assert_eq!(ctx.memory(egui::Memory::focused), None);
+        // Dans la saisie : Ctrl+F laisse le curseur où il est, la frappe arrive.
+        let champ = pos2(400.0, milieu_de_la_saisie(&ctx, &a));
+        pas(&mut a, vec![egui::Event::PointerMoved(champ)]);
+        for pressed in [true, false] {
+            pas(
+                &mut a,
+                vec![egui::Event::PointerButton {
+                    pos: champ,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+        }
+        let dans_la_saisie = ctx.memory(egui::Memory::focused);
+        assert!(
+            dans_la_saisie.is_some(),
+            "le clic n'a pas mis le curseur dans la saisie"
+        );
+        pas(&mut a, vec![egui::Event::Text("bil".into())]);
+        pas(&mut a, vec![touche(Key::F, Modifiers::COMMAND)]);
+        pas(&mut a, Vec::new());
+        pas(&mut a, vec![egui::Event::Text("an".into())]);
+        assert!(bande_de(&ctx).cherche.is_none(), "Ctrl+F a ouvert une recherche cachée");
+        assert_eq!(ctx.memory(egui::Memory::focused), dans_la_saisie);
+        assert_eq!(a.saisie, "bilan", "la frappe a été mangée");
+        // Ctrl+R : l'historique se voit, la frappe reste dans la saisie ; Ctrl+R de nouveau en sort.
+        let vu = pas(&mut a, vec![touche(Key::R, Modifiers::COMMAND)]);
+        assert!(bande_de(&ctx).historique);
+        let vu = if vu.iter().any(|t| t == "(historique) ›") {
+            vu
+        } else {
+            pas(&mut a, Vec::new())
+        };
+        assert!(vu.iter().any(|t| t == "(historique) ›"), "{vu:?}");
+        pas(&mut a, vec![egui::Event::Text("s".into())]);
+        assert_eq!(a.saisie, "bilans");
+        assert_eq!(ctx.memory(egui::Memory::focused), dans_la_saisie);
+        pas(&mut a, vec![touche(Key::R, Modifiers::COMMAND)]);
+        assert!(!bande_de(&ctx).historique);
+        assert_eq!(a.taches(), 0);
+        assert!(a.historique().is_empty(), "rien n'est saisi sans Entrée");
     }
 
     #[test]
