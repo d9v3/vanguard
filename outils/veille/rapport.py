@@ -443,7 +443,10 @@ def lire_canaris(veille, jour):
     }
 
 
-GARDE_KEV = {"acceptee", "mesure-illisible", "sous-plancher", "date-future", "recul", "retrecie"}
+# « gonflee » : plus d'un quart d'entrées en plus d'un coup ; « base-illisible » : la copie d'avant donnée ne se lit
+# pas, la nuit est jugée sans base (jamais verte, jamais une première).
+GARDE_KEV = {"acceptee", "mesure-illisible", "sous-plancher", "date-future", "recul", "retrecie", "gonflee",
+             "base-illisible"}
 # Le suivi d'Arch : en plus, la copie illisible et l'entrée écartée (une seule suffit à refuser le canari).
 GARDE_ARCH = GARDE_KEV | {"illisible", "ignores"}
 # La liste EPSS : en plus, la liste illisible, des lignes écartées et des scores figés (dits sous réserve chez tous).
@@ -1177,7 +1180,10 @@ def markdown(chemin_json, kev_humain=None):
             md.append(f"- EPSS : {e.get('lignes')} CVE, {e.get('refusees')} ligne(s) écartée(s)"
                       + (" (première copie : point de départ)" if e.get("premiere") else "")
                       + (f", scores du {e['date'][:10]}" if e.get("date") else ""))
-            if e.get("garde") != "acceptee":
+            # Figée ou des lignes écartées : le programme garde la liste, sous réserve ; le reste est un refus.
+            if e.get("garde") in ("figee", "ecartees"):
+                md.append(f"- EPSS gardé sous réserve par le programme : {e['garde']}")
+            elif e.get("garde") != "acceptee":
                 md.append(f"- EPSS refusé par la garde du programme : {e.get('garde') or 'verdict illisible'}")
         humain = {}
         for ligne in lignes(kev_humain) if kev_humain else []:

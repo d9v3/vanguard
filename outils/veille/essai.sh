@@ -206,6 +206,10 @@ case " $* " in
       >"$VANGUARD_CANARIS/arch-comptes.json" ;;
   *" canaris::canaris_epss "*)
     # Le verdict de la garde de la liste EPSS, fabriqué (ESSAI_EPSS_GARDE) ; « ecartees » : des lignes écartées.
+    # La copie d'avant reçue est notée ; acceptée, la copie du jour (son contenu : le jour) est écrite, comme le canari.
+    echo "${VANGUARD_CANARIS_AVANT_EPSS:-aucune}" >>"$BANC/epss-avant.log"
+    [[ ${ESSAI_EPSS_GARDE:-acceptee} == acceptee ]] &&
+      echo "${VANGUARD_VEILLE_JOUR:-?}" >"$VANGUARD_CANARIS/epss.csv.gz"
     printf '{"lignes":414463,"refusees":%s,"premiere":false,"date":"2026-11-30T12:00:22+00:00","garde":"%s"}' \
       "$([[ ${ESSAI_EPSS_GARDE:-acceptee} == ecartees ]] && echo 2 || echo 0)" "${ESSAI_EPSS_GARDE:-acceptee}" \
       >"$VANGUARD_CANARIS/epss-comptes.json" ;;
@@ -447,7 +451,8 @@ with tempfile.TemporaryDirectory() as veille:
         r = {"tete_prochaine": "0" * 40, "etapes": [], "propositions": [], "canaris": c}
         kev = next(x for x in c["canaris"] if x["id"] == "kev")
         return kev, rapport.pas_verts(r)[2], [a["type"] for a in rapport.alertes_de(r)]
-    for k in hostiles + [{"garde": g} for g in ("recul", "retrecie", "date-future", "sous-plancher")]:
+    gardes = ("recul", "retrecie", "date-future", "sous-plancher", "gonflee", "base-illisible")
+    for k in hostiles + [{"garde": g} for g in gardes]:
         kev, pas_verts, alertes = nuit(k)
         assert kev["etat"].startswith("garde-") and kev["confirme"], (k, kev)
         assert pas_verts == ["kev"] and alertes == ["canari"], (k, pas_verts, alertes)
@@ -488,7 +493,8 @@ with tempfile.TemporaryDirectory() as veille:
         r = {"tete_prochaine": "0" * 40, "etapes": [], "propositions": [], "canaris": c}
         arch = next(x for x in c["canaris"] if x["id"] == "arch")
         return arch, rapport.pas_verts(r)[2], [a["type"] for a in rapport.alertes_de(r)]
-    gardes = ("ignores", "illisible", "recul", "retrecie", "date-future", "sous-plancher", "mesure-illisible")
+    gardes = ("ignores", "illisible", "recul", "retrecie", "date-future", "sous-plancher", "mesure-illisible",
+              "gonflee", "base-illisible")
     for k in hostiles + [{"garde": g} for g in gardes]:
         arch, pas_verts, alertes = nuit(k)
         assert arch["etat"].startswith("garde-") and arch["confirme"], (k, arch)
@@ -534,7 +540,8 @@ with tempfile.TemporaryDirectory() as veille:
         r = {"tete_prochaine": "0" * 40, "etapes": [], "propositions": [], "canaris": c}
         epss = next(x for x in c["canaris"] if x["id"] == "epss")
         return epss, rapport.pas_verts(r)[2], [a["type"] for a in rapport.alertes_de(r)]
-    gardes = ("ecartees", "figee", "illisible", "recul", "retrecie", "date-future", "sous-plancher", "mesure-illisible")
+    gardes = ("ecartees", "figee", "illisible", "recul", "retrecie", "date-future", "sous-plancher", "mesure-illisible",
+              "gonflee", "base-illisible")
     for k in hostiles + [{"garde": g} for g in gardes]:
         epss, pas_verts, alertes = nuit(k)
         assert epss["etat"].startswith("garde-") and epss["confirme"], (k, epss)
@@ -819,13 +826,31 @@ attendu '(($(notifs) == 1))' "notifié"
 nettoyer
 : >"$BANC/notifications.log"
 ESSAI_EPSS_GARDE=figee nuit_sans_ia 2026-11-24
-attendu 'jq -e "[.canaris.canaris[] | select(.id == \"epss\")][0].etat == \"garde-figee\"" "$R/2026-11-24.json" >/dev/null && ! grep -q "tout est vert" "$R/dernier.txt" && grep -q "EPSS refusé par la garde du programme : figee" "$R/2026-11-24.md"' \
-  "epss : garde-figee, pas vert, dit dans le Markdown"
+attendu 'jq -e "[.canaris.canaris[] | select(.id == \"epss\")][0].etat == \"garde-figee\"" "$R/2026-11-24.json" >/dev/null &&
+  ! grep -q "tout est vert" "$R/dernier.txt" &&
+  grep -q "EPSS gardé sous réserve par le programme : figee" "$R/2026-11-24.md" && ! grep -q "EPSS refusé" "$R/2026-11-24.md"' \
+  "epss : garde-figee, pas vert, dit « gardé sous réserve » (pas « refusé ») dans le Markdown"
 nettoyer
 : >"$BANC/notifications.log"
 ESSAI_CANARIS=sans-arch nuit_sans_ia 2026-11-21
 attendu 'jq -e "[.canaris.canaris[] | select(.id == \"arch\")][0].etat == \"absent\"" "$R/2026-11-21.json" >/dev/null && ! grep -q "tout est vert" "$R/dernier.txt"' \
   "canari arch absent de la liste : absent, pas vert"
+nettoyer
+
+echo "Canari EPSS : après plus de 7 nuits refusées, la base acceptée sert encore (jamais jugé comme une première)"
+# Relecture de FM-3 : la purge des 7 jours effaçait la dernière copie acceptée ; la nuit suivante était jugée sans
+# base, comme une première verte. La copie acceptée est retenue hors des dossiers datés.
+rm -rf "$R/canaris" && : >"$BANC/epss-avant.log"
+nuit_sans_ia 2026-11-01
+for j in 02 03 04 05 06 07 08 09 10; do ESSAI_EPSS_GARDE=recul nuit_sans_ia "2026-11-$j"; done
+touch -d '10 days ago' "$R"/canaris/2026-11-0[1-9] "$R/canaris/2026-11-10"
+ESSAI_EPSS_GARDE=recul nuit_sans_ia 2026-11-11
+nuit_sans_ia 2026-11-12
+attendu '[[ ! -e $R/canaris/2026-11-01 && $(cat "$R/canaris/derniere-epss.csv.gz") == 2026-11-12 ]] &&
+  [[ $(sed -n 1p "$BANC/epss-avant.log") == aucune ]] &&
+  (($(grep -c "^$R/canaris/derniere-epss.csv.gz$" "$BANC/epss-avant.log") == 11))' \
+  "nuits 2 à 12 jugées face à la copie acceptée du 1er, même après la purge ; la nouvelle acceptée la remplace"
+attendu '[[ ! -e $R/canaris/.derniere-epss.csv.gz.tmp ]]' "aucun fichier temporaire laissé"
 nettoyer
 
 echo "VANGUARD_HORS_LIGNE=1 vaut --sans-reseau : les canaris ne téléchargent rien"

@@ -316,11 +316,23 @@ if [[ -n $ARBRE_OK ]]; then
         ${AVANT_ARCH:+VANGUARD_CANARIS_AVANT_ARCH="$AVANT_ARCH"} ${AVANT_EPSS:+VANGUARD_CANARIS_AVANT_EPSS="$AVANT_EPSS"} \
         cargo test -q --bin vanguard "canaris::$2" -- --ignored --exact
     }
-    # La dernière copie acceptée d'une nuit d'avant (kev.json, arch.json, epss.csv.gz) : la copie gardée face à laquelle la garde
-    # du programme juge celle du jour.
+    # La dernière copie acceptée d'une nuit d'avant (kev.json, arch.json, epss.csv.gz) : la copie gardée face à
+    # laquelle la garde du programme juge celle du jour. D'abord derniere-<nom>, gardée hors des dossiers datés : la
+    # purge des 7 jours ne l'efface pas, une semaine de refus ne fait donc jamais juger la nuit comme une première.
     precedente() {
+      if [[ -f $VEILLE/canaris/derniere-$1 ]]; then
+        echo "$VEILLE/canaris/derniere-$1"
+        return
+      fi
       find "$VEILLE/canaris" -mindepth 2 -maxdepth 2 -name "$1" -path '*/????-??-??/*' 2>/dev/null |
         sort | awk -v j="$CANARIS/" 'index($0, j) != 1' | tail -n1
+    }
+    # Une copie que la garde du programme accepte (« acceptee » dans ses comptes) devient la base des nuits
+    # suivantes, écrite d'un coup (fichier temporaire puis renommage) : jamais à moitié copiée.
+    retenir() { # nom de la copie, puis ses comptes
+      [[ -f $CANARIS/$1 ]] && jq -e '.garde == "acceptee"' "$CANARIS/$2" >/dev/null 2>&1 || return 0
+      cp -- "$CANARIS/$1" "$VEILLE/canaris/.derniere-$1.tmp" &&
+        mv -f -- "$VEILLE/canaris/.derniere-$1.tmp" "$VEILLE/canaris/derniere-$1"
     }
     AVANT=$(precedente kev.json)
     AVANT_ARCH=$(precedente arch.json)
@@ -335,13 +347,16 @@ if [[ -n $ARBRE_OK ]]; then
       etape canaris-kev "$TRAVAIL/canaris-kev.log" canari "$CANARIS" canaris_kev
       etape canaris-arch "$TRAVAIL/canaris-arch.log" canari "$CANARIS" canaris_arch
       etape canaris-epss "$TRAVAIL/canaris-epss.log" canari "$CANARIS" canaris_epss
+      retenir kev.json kev-comptes.json
+      retenir arch.json arch-comptes.json
+      retenir epss.csv.gz epss-comptes.json
       # Les essais existants, plus exigeants (seuils : ≥ 140 entrées d'Échap, > 1000 avis MFSA…), sur ces copies.
       etape canaris-essais "$TRAVAIL/canaris-essais.log" borner 900 env \
         VANGUARD_ESSAI_PERIMES="$CANARIS" \
         VANGUARD_ESSAI_ECHAP="$CANARIS/ioc.yaml" cargo test -q --bin vanguard -- \
         vraies_copies_si_presentes vraie_copie_si_presente vrai_fichier_d_echap
     fi
-    # Sept jours de copies gardés.
+    # Sept jours de copies gardés (les fichiers derniere-<nom>, hors des dossiers, restent).
     find "$VEILLE/canaris" -mindepth 1 -maxdepth 1 -type d -mtime +7 -exec rm -rf {} + 2>/dev/null
   fi
 
