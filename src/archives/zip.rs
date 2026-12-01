@@ -1,6 +1,7 @@
-//! Les fichiers d'une archive zip : seulement des fichiers stockés tels quels ou compressés (deflate), sans zip64 ni
-//! chiffrement, comme tldr-pages en publie. Le répertoire central est cherché depuis la fin, puis chaque entrée lue à
-//! la position que donne son en-tête local.
+//! Les fichiers d'une archive zip : seulement des fichiers stockés tels quels ou compressés (deflate), sans
+//! chiffrement, comme tldr-pages et les exports d'OSV en publient. Le répertoire central est cherché depuis la fin,
+//! puis chaque entrée lue à la position que donne son en-tête local. La fin de répertoire zip64 n'est lue que pour
+//! les exports d'OSV (`fiches_avant`), et seulement exacte ; les champs zip64 d'une entrée ne le sont jamais.
 
 // Ni débordement ni `as` : module lu par le banc de fuzzing, sur des données hostiles (Cargo.toml, [lints.clippy]).
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
@@ -32,7 +33,7 @@ pub(crate) fn lire(octets: &[u8], bornes: &Bornes) -> Vec<(String, Vec<u8>)> {
 
 /// `lire`, avec son échéance.
 pub(crate) fn lire_avant(octets: &[u8], bornes: &Bornes, echeance: std::time::Instant) -> Vec<(String, Vec<u8>)> {
-    let Ok(entrees) = forme(octets, bornes, false) else {
+    let Ok(entrees) = forme(octets, bornes, &Regles::ORDINAIRES) else {
         return Vec::new();
     };
     let mut fichiers = Vec::with_capacity(entrees.len());
@@ -144,7 +145,7 @@ pub(crate) fn controler(octets: &[u8], bornes: &Bornes) -> Result<Vec<String>, D
     let echeance = std::time::Instant::now()
         .checked_add(DELAI_CONTROLE)
         .ok_or(Defaut::Delai)?;
-    let entrees = forme(octets, bornes, true)?;
+    let entrees = forme(octets, bornes, &Regles::STRICTES)?;
     // Seconde passe : le contenu, à sa taille et à son CRC.
     let mut noms = Vec::with_capacity(entrees.len());
     for (n, e) in entrees.iter().enumerate() {
@@ -163,9 +164,34 @@ pub(crate) fn controler(octets: &[u8], bornes: &Bornes) -> Result<Vec<String>, D
     Ok(noms)
 }
 
-/// La première passe, commune à `lire` et `controler` : la forme de chaque entrée, sans rien décompresser. `stricte`
-/// (`controler`) : une entrée hors des bornes refuse l'archive entière.
-fn forme<'a>(octets: &'a [u8], bornes: &Bornes, stricte: bool) -> Result<Vec<Entree<'a>>, Defaut> {
+/// Ce que `forme` accepte d'une archive.
+struct Regles {
+    /// `controler` : une entrée hors des bornes refuse l'archive entière (sinon elle est sautée).
+    stricte: bool,
+    /// `fiches_avant` : une fin de répertoire zip64, tenue pour exacte (`fin_zip64`).
+    zip64: bool,
+    /// `fiches_avant` : une entrée plus grande que ce multiple de ses octets compressés est hors des bornes.
+    rapport: Option<usize>,
+    /// `fiches_avant` : regardée à chaque entrée du répertoire central, la boucle que l'archive commande.
+    echeance: Option<std::time::Instant>,
+}
+
+impl Regles {
+    const ORDINAIRES: Self = Self {
+        stricte: false,
+        zip64: false,
+        rapport: None,
+        echeance: None,
+    };
+    const STRICTES: Self = Self {
+        stricte: true,
+        ..Self::ORDINAIRES
+    };
+}
+
+/// La fin du répertoire central : (début du répertoire, nombre d'entrées, taille du répertoire, position où il doit
+/// finir). Plusieurs disques, ou un champ « voir zip64 » (tout à 1) sans `zip64` : `NonPrise`.
+fn fin_centrale(octets: &[u8], zip64: bool) -> Result<(usize, usize, usize, usize), Defaut> {
     let fin = (0..octets.len().saturating_sub(21))
         .rev()
         .take(65_557)
@@ -178,27 +204,80 @@ fn forme<'a>(octets: &'a [u8], bornes: &Bornes, stricte: bool) -> Result<Vec<Ent
         u32_a(queue, 12).ok_or(Defaut::PasUnZip)?,
         u32_a(queue, 16).ok_or(Defaut::PasUnZip)?,
     );
-    if disque != 0 || disque_central != 0 || ici != nombre || nombre == 0xFFFF {
+    if disque != 0 || disque_central != 0 || ici != nombre {
         return Err(Defaut::NonPrise);
     }
-    if taille_centrale == 0xFFFF_FFFF || debut == 0xFFFF_FFFF {
-        return Err(Defaut::NonPrise);
+    if nombre == 0xFFFF || taille_centrale == 0xFFFF_FFFF || debut == 0xFFFF_FFFF {
+        return if zip64 {
+            fin_zip64(octets, fin, (nombre, taille_centrale, debut))
+        } else {
+            Err(Defaut::NonPrise)
+        };
     }
-    if usize::from(nombre) > bornes.entrees {
-        return Err(Defaut::Demesuree);
-    }
-    // Un répertoire qui ne finit pas là où commence sa fin : des octets devant l'archive, ou des entrées cachées.
     let (Ok(debut), Ok(taille_centrale)) = (usize::try_from(debut), usize::try_from(taille_centrale)) else {
         return Err(Defaut::Illisible(0));
     };
+    Ok((debut, usize::from(nombre), taille_centrale, fin))
+}
+
+/// La fin de répertoire zip64 (APPNOTE 4.3.14 et 4.3.15), exacte ou refusée (`NonPrise`) : son localisateur juste
+/// avant la fin ordinaire (un seul disque), elle-même de 56 octets sans champ libre juste avant le localisateur, et
+/// chaque champ de la fin ordinaire égal au sien, ou à « voir zip64 ». Rend ce que rend `fin_centrale`, le
+/// répertoire devant alors finir où commence la fin zip64.
+fn fin_zip64(octets: &[u8], fin: usize, ordinaire: (u16, u32, u32)) -> Result<(usize, usize, usize, usize), Defaut> {
+    let localisateur = fin.checked_sub(20).ok_or(Defaut::NonPrise)?;
+    let l = octets.get(localisateur..fin).ok_or(Defaut::NonPrise)?;
+    if u32_a(l, 0) != Some(0x0706_4b50) || u32_a(l, 4) != Some(0) || u32_a(l, 16) != Some(1) {
+        return Err(Defaut::NonPrise);
+    }
+    let position = u64_a(l, 8)
+        .and_then(|p| usize::try_from(p).ok())
+        .ok_or(Defaut::NonPrise)?;
+    if position.checked_add(56) != Some(localisateur) {
+        return Err(Defaut::NonPrise);
+    }
+    let r = octets.get(position..localisateur).ok_or(Defaut::NonPrise)?;
+    if u32_a(r, 0) != Some(0x0606_4b50) || u64_a(r, 4) != Some(44) || u32_a(r, 16) != Some(0) || u32_a(r, 20) != Some(0)
+    {
+        return Err(Defaut::NonPrise);
+    }
+    let (Some(ici), Some(nombre), Some(taille), Some(debut)) = (u64_a(r, 24), u64_a(r, 32), u64_a(r, 40), u64_a(r, 48))
+    else {
+        return Err(Defaut::NonPrise);
+    };
+    let (n16, taille32, debut32) = ordinaire;
+    let egal16 = n16 == 0xFFFF || u64::from(n16) == nombre;
+    let egal32 = |court: u32, long: u64| court == 0xFFFF_FFFF || u64::from(court) == long;
+    if ici != nombre || !egal16 || !egal32(taille32, taille) || !egal32(debut32, debut) {
+        return Err(Defaut::NonPrise);
+    }
+    let (Ok(debut), Ok(nombre), Ok(taille)) =
+        (usize::try_from(debut), usize::try_from(nombre), usize::try_from(taille))
+    else {
+        return Err(Defaut::Demesuree);
+    };
+    Ok((debut, nombre, taille, position))
+}
+
+/// La première passe, commune à `lire`, `controler` et `fiches_avant` : la forme de chaque entrée, sans rien
+/// décompresser, selon `regles`.
+fn forme<'a>(octets: &'a [u8], bornes: &Bornes, regles: &Regles) -> Result<Vec<Entree<'a>>, Defaut> {
+    let (debut, nombre, taille_centrale, fin) = fin_centrale(octets, regles.zip64)?;
+    if nombre > bornes.entrees {
+        return Err(Defaut::Demesuree);
+    }
+    // Un répertoire qui ne finit pas là où commence sa fin : des octets devant l'archive, ou des entrées cachées.
     if debut.checked_add(taille_centrale) != Some(fin) {
         return Err(Defaut::Illisible(0));
     }
     // Première passe : la forme de chaque entrée, sans rien décompresser.
-    let mut entrees = Vec::with_capacity(usize::from(nombre));
+    let mut entrees = Vec::with_capacity(nombre);
     let mut total: usize = 0;
     let mut i = debut;
-    for n in 0..usize::from(nombre) {
+    for n in 0..nombre {
+        if regles.echeance.is_some_and(|e| std::time::Instant::now() >= e) {
+            return Err(Defaut::Delai);
+        }
         let e = octets.get(i..).unwrap_or_default();
         if u32_a(e, 0) != Some(0x0201_4b50) {
             return Err(Defaut::Illisible(n));
@@ -217,11 +296,17 @@ fn forme<'a>(octets: &'a [u8], bornes: &Bornes, stricte: bool) -> Result<Vec<Ent
         if drapeaux & 0x41 != 0 || !matches!(methode, 0 | 8) {
             return Err(Defaut::Methode(n));
         }
+        // Une taille, une position ou des octets compressés « voir zip64 » : le champ zip64 de l'entrée n'est pas lu.
+        if regles.zip64 && [compresse, taille, local].contains(&0xFFFF_FFFF) {
+            return Err(Defaut::NonPrise);
+        }
         // Hors des bornes : refusée par `controler` ; `lire` la saute sans la décompresser, et elle ne compte pas
-        // dans le total de ce qui est rendu.
+        // dans le total de ce qui est rendu. Une bombe (bien plus grande que ses octets compressés) aussi, avec
+        // `rapport` : son contenu n'est jamais produit.
         let total_avec = total.checked_add(taille).filter(|&t| t <= bornes.total);
-        let hors_bornes = taille > bornes.fichier || total_avec.is_none();
-        if hors_bornes && stricte {
+        let bombe = regles.rapport.is_some_and(|r| taille > r.saturating_mul(compresse));
+        let hors_bornes = taille > bornes.fichier || total_avec.is_none() || bombe;
+        if hors_bornes && regles.stricte {
             return Err(Defaut::Demesuree);
         }
         if let (false, Some(t)) = (hors_bornes, total_avec) {
@@ -248,7 +333,7 @@ fn forme<'a>(octets: &'a [u8], bornes: &Bornes, stricte: bool) -> Result<Vec<Ent
         });
     }
     if i != fin {
-        return Err(Defaut::Illisible(usize::from(nombre)));
+        return Err(Defaut::Illisible(nombre));
     }
     // Pas de chevauchement : rangées par position, chaque entrée (en-tête local et données) finit avant la suivante,
     // et la dernière avant le répertoire central.
@@ -262,6 +347,79 @@ fn forme<'a>(octets: &'a [u8], bornes: &Bornes, stricte: bool) -> Result<Vec<Ent
         }
     }
     Ok(entrees)
+}
+
+/// Ce que `fiches_avant` a fait des entrées d'une archive.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "lu par protection::osv, au commit suivant"))]
+pub(crate) struct Parcourues {
+    /// Lues entières, à leur CRC, et données au rappel.
+    pub lues: usize,
+    /// Sautées sans être décompressées : plus grandes que `fichier`, au-delà de `total`, ou plus grandes que
+    /// `rapport` fois leurs octets compressés.
+    pub hors_bornes: usize,
+    /// Sautées parce que leur nom n'est pas celui d'un fichier à plat (`nom_a_plat`).
+    pub ecartees: usize,
+}
+
+/// Les fiches d'un export (OSV : une fiche JSON par entrée), une à une : chaque entrée lue entière, à sa taille et à
+/// son CRC-32, est donnée à `rappel` (nom, contenu) puis oubliée ; seule l'archive reste en mémoire, jamais tout son
+/// contenu décompressé. La forme est celle que `controler` exige (sans entrée cachée ni chevauchement), la fin zip64
+/// lue si elle est exacte. Au plus `bornes.entrees` entrées ; une entrée de plus de `bornes.fichier` octets, au-delà
+/// de `bornes.total` en tout, ou plus grande que `rapport` fois ses octets compressés est sautée et comptée. Un nom
+/// d'entrée n'est jamais un chemin : rien n'est écrit, et un nom qui ne désigne pas un fichier à plat est écarté et
+/// compté. `echeance` est regardée à chaque entrée, de la forme comme du contenu ; dépassée, l'archive est refusée
+/// (`Delai`), même si le rappel a déjà reçu des fiches.
+#[cfg_attr(not(test), expect(dead_code, reason = "lu par protection::osv, au commit suivant"))]
+pub(crate) fn fiches_avant(
+    octets: &[u8],
+    bornes: &Bornes,
+    rapport: usize,
+    echeance: std::time::Instant,
+    rappel: &mut dyn FnMut(&[u8], &[u8]),
+) -> Result<Parcourues, Defaut> {
+    let regles = Regles {
+        stricte: false,
+        zip64: true,
+        rapport: Some(rapport),
+        echeance: Some(echeance),
+    };
+    let entrees = forme(octets, bornes, &regles)?;
+    let mut p = Parcourues::default();
+    for (n, e) in entrees.iter().enumerate() {
+        if std::time::Instant::now() >= echeance {
+            return Err(Defaut::Delai);
+        }
+        if e.hors_bornes {
+            p.hors_bornes = p.hors_bornes.saturating_add(1);
+            continue;
+        }
+        if !nom_a_plat(e.nom) {
+            p.ecartees = p.ecartees.saturating_add(1);
+            continue;
+        }
+        let c = contenu(octets, e, echeance).map_err(|x| match x {
+            Echec::Delai => Defaut::Delai,
+            Echec::Illisible => Defaut::Illisible(n),
+        })?;
+        if super::crc32::crc32(&c) != e.crc {
+            return Err(Defaut::Crc(n));
+        }
+        rappel(e.nom, &c);
+        p.lues = p.lues.saturating_add(1);
+    }
+    Ok(p)
+}
+
+/// Un nom d'entrée qui désigne un fichier à plat : ni vide, ni `.` ou `..`, sans séparateur (`/`, `\`), ni deux
+/// points (lecteur Windows), ni caractère de contrôle. Comme OSV nomme ses fiches (`RUSTSEC-2020-0001.json`).
+fn nom_a_plat(nom: &[u8]) -> bool {
+    !nom.is_empty()
+        && nom != b"."
+        && nom != b".."
+        && !nom
+            .iter()
+            .any(|&o| matches!(o, b'/' | b'\\' | b':') || o < 0x20 || o == 0x7f)
 }
 
 fn u16_a(octets: &[u8], i: usize) -> Option<u16> {
@@ -1247,6 +1405,331 @@ mod tests {
         assert_eq!(lire_avant(&zip, &bornes, std::time::Instant::now()), []);
     }
 
+    /// Les bornes des exports d'OSV (`protection::osv`) : 300 000 entrées, 1 Mio par fiche, 512 Mio en tout.
+    const FICHES: Bornes = Bornes {
+        entrees: 300_000,
+        fichier: 1 << 20,
+        total: 512 << 20,
+    };
+
+    /// Ce qu'un rappel de `fiches_avant` a reçu : (nom, contenu) par fiche.
+    type Recues = Vec<(String, Vec<u8>)>;
+
+    /// L'instant dans `ms` millisecondes.
+    fn plus_tard(ms: u64) -> std::time::Instant {
+        std::time::Instant::now()
+            .checked_add(std::time::Duration::from_millis(ms))
+            .unwrap()
+    }
+
+    /// `fiches_avant` sans échéance proche, rapport 100 : (fiches données au rappel, ce qui en a été fait).
+    fn fiches(zip: &[u8]) -> Result<(Recues, Parcourues), Defaut> {
+        let mut vues = Vec::new();
+        let echeance = plus_tard(60_000);
+        let p = fiches_avant(zip, &FICHES, 100, echeance, &mut |nom, c| {
+            vues.push((String::from_utf8_lossy(nom).into_owned(), c.to_vec()));
+        })?;
+        Ok((vues, p))
+    }
+
+    /// `zip` (fait par `archive_controlee`) avec une fin de répertoire zip64 devant sa fin ordinaire, dont le nombre,
+    /// la taille et la position du répertoire passent à « voir zip64 ». `retouche` change (fin zip64, localisateur,
+    /// fin ordinaire) avant l'assemblage.
+    fn en_zip64(zip: &[u8], retouche: impl FnOnce(&mut Vec<u8>, &mut Vec<u8>, &mut Vec<u8>)) -> Vec<u8> {
+        let (corps, fin) = zip.split_at(zip.len().checked_sub(22).unwrap());
+        let n = u64::from(u16_a(fin, 10).unwrap());
+        let (taille, debut) = (u64::from(u32_a(fin, 12).unwrap()), u64::from(u32_a(fin, 16).unwrap()));
+        let mut r = Vec::new();
+        r.extend(0x0606_4b50u32.to_le_bytes());
+        r.extend(44u64.to_le_bytes());
+        r.extend([45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        for v in [n, n, taille, debut] {
+            r.extend(v.to_le_bytes());
+        }
+        let mut l = Vec::new();
+        l.extend(0x0706_4b50u32.to_le_bytes());
+        l.extend(0u32.to_le_bytes());
+        l.extend(u64::try_from(corps.len()).unwrap().to_le_bytes());
+        l.extend(1u32.to_le_bytes());
+        let mut f = fin.to_vec();
+        f[8..20].copy_from_slice(&[0xFF; 12]);
+        retouche(&mut r, &mut l, &mut f);
+        [corps, &r, &l, &f].concat()
+    }
+
+    /// Une fiche après l'autre, à leur contenu, le nom gardé comme simple texte ; une fin zip64 exacte se lit pareil.
+    #[test]
+    fn fiches_lues_une_a_une() {
+        let melange: Vec<u8> = (0..5000u32)
+            .map(|i| u8::try_from(i.wrapping_mul(2_654_435_761) >> 24).unwrap())
+            .collect();
+        let zip = archive_controlee(&[
+            ("RUSTSEC-2099-0001.json", 8, b"{\"id\":\"RUSTSEC-2099-0001\"}"),
+            ("MAL-2099-1.json", 0, b"{\"id\":\"MAL-2099-1\"}"),
+            ("GHSA-aaaa-bbbb-cccc.json", 8, &melange),
+        ]);
+        let (vues, p) = fiches(&zip).unwrap();
+        assert_eq!(
+            p,
+            Parcourues {
+                lues: 3,
+                hors_bornes: 0,
+                ecartees: 0
+            }
+        );
+        assert_eq!(
+            vues[1],
+            ("MAL-2099-1.json".to_string(), b"{\"id\":\"MAL-2099-1\"}".to_vec())
+        );
+        assert_eq!(vues[2].1.len(), 5000);
+        assert_eq!(fiches(&en_zip64(&zip, |_, _, _| ())).unwrap().0, vues);
+        // Le lecteur de tldr-pages, lui, ne prend toujours pas de zip64.
+        assert_eq!(lire(&en_zip64(&zip, |_, _, _| ()), &FICHES), []);
+        assert_eq!(controler(&en_zip64(&zip, |_, _, _| ()), &FICHES), Err(Defaut::NonPrise));
+    }
+
+    /// Une bombe : 900 Kio de zéros (sous la borne d'une fiche) tenus dans moins d'un Kio, rapport ≈ 1000. Sautée et
+    /// comptée sans être décompressée ; la fiche voisine se lit. Juste sous le rapport, elle se lit.
+    #[test]
+    fn fiches_bombe_sautee() {
+        let zeros = vec![0u8; 900 * 1024];
+        let zip = archive_controlee(&[("bombe.json", 8, &zeros), ("MAL-2099-2.json", 8, b"{}")]);
+        let (vues, p) = fiches(&zip).unwrap();
+        assert_eq!(
+            p,
+            Parcourues {
+                lues: 1,
+                hors_bornes: 1,
+                ecartees: 0
+            }
+        );
+        assert_eq!(vues.len(), 1);
+        assert_eq!(vues[0].0, "MAL-2099-2.json");
+        let compresse = miniz_oxide::deflate::compress_to_vec(&zeros, 6).len();
+        let mut lues = 0;
+        let echeance = plus_tard(60_000);
+        let large = fiches_avant(&zip, &FICHES, zeros.len().div_ceil(compresse), echeance, &mut |_, _| {
+            lues += 1;
+        });
+        assert_eq!(large.unwrap().lues, 2);
+        assert_eq!(lues, 2);
+    }
+
+    /// 300 001 entrées annoncées par la fin zip64 : refusée avant de lire une seule entrée. La borne vaut aussi
+    /// pour une fin ordinaire.
+    #[test]
+    fn fiches_trop_nombreuses() {
+        let vide = archive_controlee(&[]);
+        let trop = en_zip64(&vide, |r, _, _| {
+            r[24..40].copy_from_slice(&[300_001u64.to_le_bytes(), 300_001u64.to_le_bytes()].concat());
+        });
+        assert_eq!(fiches(&trop).err(), Some(Defaut::Demesuree));
+        let quatre = archive_controlee(&[("a", 0, b"1"), ("b", 0, b"2"), ("c", 0, b"3"), ("d", 0, b"4")]);
+        let bornes = Bornes { entrees: 3, ..FICHES };
+        let echeance = plus_tard(60_000);
+        assert_eq!(
+            fiches_avant(&quatre, &bornes, 100, echeance, &mut |_, _| ()),
+            Err(Defaut::Demesuree)
+        );
+        let bornes = Bornes { entrees: 4, ..FICHES };
+        assert_eq!(
+            fiches_avant(&quatre, &bornes, 100, echeance, &mut |_, _| ())
+                .unwrap()
+                .lues,
+            4
+        );
+    }
+
+    /// Une fiche de 1 Mio + 1 est sautée et comptée ; 1 Mio juste se lit. Le total aussi borne.
+    #[test]
+    fn fiches_au_mio() {
+        let juste = vec![b'a'; 1 << 20];
+        let plus = vec![b'a'; (1 << 20) + 1];
+        let zip = archive_controlee(&[("juste.json", 0, &juste), ("plus.json", 0, &plus)]);
+        let (vues, p) = fiches(&zip).unwrap();
+        assert_eq!(
+            p,
+            Parcourues {
+                lues: 1,
+                hors_bornes: 1,
+                ecartees: 0
+            }
+        );
+        assert_eq!(vues[0].0, "juste.json");
+        let bornes = Bornes {
+            total: (1 << 20) - 1,
+            ..FICHES
+        };
+        let echeance = plus_tard(60_000);
+        let p = fiches_avant(&zip, &bornes, 100, echeance, &mut |_, _| ()).unwrap();
+        assert_eq!(
+            p,
+            Parcourues {
+                lues: 0,
+                hors_bornes: 2,
+                ecartees: 0
+            }
+        );
+    }
+
+    /// Chiffrée, CRC faux, entrée zip64 : refusée entière.
+    #[test]
+    fn fiches_chiffree_ou_fausse() {
+        let zip = archive_controlee(&[("MAL-2099-3.json", 8, b"{\"id\":\"MAL-2099-3\"}")]);
+        let central = zip.windows(4).position(|w| w == 0x0201_4b50u32.to_le_bytes()).unwrap();
+        let mut chiffree = zip.clone();
+        chiffree[central + 8] |= 1;
+        chiffree[6] |= 1;
+        assert_eq!(fiches(&chiffree).err(), Some(Defaut::Methode(0)));
+        let mut crc = zip.clone();
+        crc[central + 16] ^= 0xFF;
+        crc[14] ^= 0xFF;
+        assert_eq!(fiches(&crc).err(), Some(Defaut::Crc(0)));
+        let mut large = zip.clone();
+        large[central + 24..central + 28].copy_from_slice(&[0xFF; 4]);
+        assert_eq!(fiches(&large).err(), Some(Defaut::NonPrise));
+    }
+
+    /// Une fin zip64 piégée : nombre qui ne s'accorde pas, localisateur qui désigne ailleurs, plusieurs disques,
+    /// fin zip64 allongée d'un champ libre, répertoire qui ne finit pas où elle commence. Jamais lue.
+    #[test]
+    fn fiches_zip64_piege() {
+        let zip = archive_controlee(&[("a.json", 8, b"{}"), ("b.json", 8, b"[]")]);
+        let nombre = |r: &mut Vec<u8>, _: &mut Vec<u8>, _: &mut Vec<u8>| r[32..40].copy_from_slice(&3u64.to_le_bytes());
+        assert_eq!(fiches(&en_zip64(&zip, nombre)).err(), Some(Defaut::NonPrise));
+        let ici = |r: &mut Vec<u8>, _: &mut Vec<u8>, _: &mut Vec<u8>| r[24..32].copy_from_slice(&1u64.to_le_bytes());
+        assert_eq!(fiches(&en_zip64(&zip, ici)).err(), Some(Defaut::NonPrise));
+        let accord = |_: &mut Vec<u8>, _: &mut Vec<u8>, f: &mut Vec<u8>| f[8..12].copy_from_slice(&[3, 0, 3, 0]);
+        assert_eq!(fiches(&en_zip64(&zip, accord)).err(), Some(Defaut::NonPrise));
+        let ailleurs = |_: &mut Vec<u8>, l: &mut Vec<u8>, _: &mut Vec<u8>| l[8] = l[8].wrapping_sub(1);
+        assert_eq!(fiches(&en_zip64(&zip, ailleurs)).err(), Some(Defaut::NonPrise));
+        let disques = |_: &mut Vec<u8>, l: &mut Vec<u8>, _: &mut Vec<u8>| l[16] = 2;
+        assert_eq!(fiches(&en_zip64(&zip, disques)).err(), Some(Defaut::NonPrise));
+        let disque = |r: &mut Vec<u8>, _: &mut Vec<u8>, _: &mut Vec<u8>| r[16] = 1;
+        assert_eq!(fiches(&en_zip64(&zip, disque)).err(), Some(Defaut::NonPrise));
+        let signature = |r: &mut Vec<u8>, _: &mut Vec<u8>, _: &mut Vec<u8>| r[0] = 0;
+        assert_eq!(fiches(&en_zip64(&zip, signature)).err(), Some(Defaut::NonPrise));
+        let longue = |r: &mut Vec<u8>, l: &mut Vec<u8>, _: &mut Vec<u8>| {
+            r.extend([0u8; 8]);
+            r[4..12].copy_from_slice(&52u64.to_le_bytes());
+            let _ = l;
+        };
+        assert_eq!(fiches(&en_zip64(&zip, longue)).err(), Some(Defaut::NonPrise));
+        let debut = |r: &mut Vec<u8>, _: &mut Vec<u8>, _: &mut Vec<u8>| r[48] = r[48].wrapping_add(1);
+        assert_eq!(fiches(&en_zip64(&zip, debut)).err(), Some(Defaut::Illisible(0)));
+        let enorme =
+            |r: &mut Vec<u8>, _: &mut Vec<u8>, _: &mut Vec<u8>| r[40..48].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(fiches(&en_zip64(&zip, enorme)).is_err());
+    }
+
+    /// Deux entrées centrales sur les mêmes octets, un répertoire qui en tait une, un nom central qui n'est pas le
+    /// local : refusée entière, rien donné au rappel.
+    #[test]
+    fn fiches_chevauchees_ou_repertoire_menteur() {
+        let zip = archive_controlee(&[("MAL-2099-4.json", 8, b"{\"id\":\"MAL-2099-4\"}")]);
+        let central = zip.windows(4).position(|w| w == 0x0201_4b50u32.to_le_bytes()).unwrap();
+        let fin = zip.len() - 22;
+        let entree = zip[central..fin].to_vec();
+        let mut double = zip[..fin].to_vec();
+        double.extend(&entree);
+        let mut eocd = zip[fin..].to_vec();
+        eocd[8..12].copy_from_slice(&[2, 0, 2, 0]);
+        let taille = u32::try_from(2 * entree.len()).unwrap();
+        eocd[12..16].copy_from_slice(&taille.to_le_bytes());
+        double.extend(&eocd);
+        let mut vues = 0;
+        let echeance = plus_tard(60_000);
+        assert_eq!(
+            fiches_avant(&double, &FICHES, 100, echeance, &mut |_, _| vues += 1),
+            Err(Defaut::Illisible(0))
+        );
+        assert_eq!(vues, 0);
+        // Le répertoire annonce une entrée, en contient deux : la seconde serait cachée.
+        let mut cachee = double.clone();
+        let n = cachee.len() - 22 + 8;
+        cachee[n..n + 4].copy_from_slice(&[1, 0, 1, 0]);
+        assert!(fiches(&cachee).is_err());
+        // Le nom central qui n'est pas le local.
+        let mut autre_nom = zip.clone();
+        autre_nom[central + 46] = b'X';
+        assert_eq!(fiches(&autre_nom).err(), Some(Defaut::Illisible(0)));
+    }
+
+    /// Un nom d'entrée n'est jamais un chemin : `../x`, un sous-dossier, un chemin absolu, un lecteur Windows sont
+    /// écartés et comptés, jamais donnés au rappel ; rien n'est écrit nulle part (le lecteur n'a que des octets).
+    #[test]
+    fn fiches_noms_qui_sont_des_chemins() {
+        let zip = archive_controlee(&[
+            ("../x", 0, b"1"),
+            ("osv/MAL-2099-5.json", 0, b"2"),
+            ("/etc/x", 0, b"3"),
+            ("C:x", 0, b"4"),
+            ("..\\x", 0, b"5"),
+            ("..", 0, b"6"),
+            ("a\nb", 0, b"7"),
+            ("MAL-2099-6.json", 0, b"8"),
+        ]);
+        let (vues, p) = fiches(&zip).unwrap();
+        assert_eq!(
+            p,
+            Parcourues {
+                lues: 1,
+                hors_bornes: 0,
+                ecartees: 7
+            }
+        );
+        assert_eq!(vues, [("MAL-2099-6.json".to_string(), b"8".to_vec())]);
+        for nom in [
+            "RUSTSEC-2020-0001.json",
+            "GHSA-xxxx-yyyy-zzzz.json",
+            "MAL-2025-1.json",
+            "a..b",
+        ] {
+            assert!(nom_a_plat(nom.as_bytes()), "{nom}");
+        }
+    }
+
+    /// Les graines du banc de fuzzing (fuzz/graines/zip/osv*.zip), écrites par `zipfile` de Python : la fin ordinaire
+    /// et la fin zip64 d'un autre programme que le nôtre se lisent pareil.
+    #[test]
+    fn graines_d_osv_se_lisent() {
+        let ordinaire = fiches(include_bytes!("../../fuzz/graines/zip/osv.zip")).unwrap();
+        assert_eq!(
+            ordinaire.1,
+            Parcourues {
+                lues: 2,
+                hors_bornes: 0,
+                ecartees: 0
+            }
+        );
+        assert!(ordinaire.0[0].1.starts_with(b"{\"id\":\"MAL-2099-1\""));
+        assert_eq!(
+            fiches(include_bytes!("../../fuzz/graines/zip/osv-zip64.zip")).unwrap(),
+            ordinaire
+        );
+    }
+
+    /// L'échéance est regardée à chaque entrée : beaucoup de petites entrées stockées (le décodeur deflate ne la
+    /// regarde jamais pour elles) et un rappel qui prend 1 ms chacune s'arrêtent à `Delai` bien avant la fin, au lieu
+    /// de 4 s. Déjà passée : refusée avant toute fiche.
+    #[test]
+    fn fiches_echeance_a_chaque_entree() {
+        let noms: Vec<String> = (0..4000).map(|n| format!("MAL-2099-{n}.json")).collect();
+        let entrees: Vec<(&str, u16, &[u8])> = noms.iter().map(|n| (n.as_str(), 0, &b"{}"[..])).collect();
+        let zip = archive_controlee(&entrees);
+        let mut vues = 0;
+        let echeance = plus_tard(300);
+        let r = fiches_avant(&zip, &FICHES, 100, echeance, &mut |_, _| {
+            vues += 1;
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        });
+        assert_eq!(r, Err(Defaut::Delai));
+        assert!(vues < 4000, "{vues}");
+        let mut vues = 0;
+        let r = fiches_avant(&zip, &FICHES, 100, std::time::Instant::now(), &mut |_, _| vues += 1);
+        assert_eq!((r, vues), (Err(Defaut::Delai), 0));
+    }
+
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig { cases: 2000, failure_persistence: None, ..proptest::prelude::ProptestConfig::default() })]
         #[test]
@@ -1260,6 +1743,16 @@ mod tests {
             avec_fin.extend([0, 0, 0, 0, 3, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
             let _ = lire(&avec_fin, &bornes);
             let _ = controler(&avec_fin, &bornes);
+            let echeance = std::time::Instant::now().checked_add(std::time::Duration::from_secs(5)).unwrap();
+            for o in [&octets, &avec_fin] {
+                let mut n = 0usize;
+                if let Ok(p) = fiches_avant(o, &bornes, 100, echeance, &mut |nom, c| {
+                    assert!(nom_a_plat(nom) && c.len() <= bornes.fichier);
+                    n = n.saturating_add(1);
+                }) {
+                    assert_eq!(p.lues, n);
+                }
+            }
         }
     }
 }
