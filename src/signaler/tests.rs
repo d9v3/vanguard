@@ -136,6 +136,11 @@ fn liste_fermee_des_appels() {
         "crate::journal::noms_a_retirer",
         "crate::journal::systeme",
         "crate::protection::kev::catalogue_selon",
+        // Le lecteur pur de la liste des CNA (ni réseau, ni fichier, ni programme, fuzzé) : ses types et ses
+        // fonctions de correspondance. Jamais `liste_cna`, qui télécharge : son chargeur arrive en paramètre.
+        "crate::protection::cna::self",
+        "crate::protection::cna::Annuaire",
+        "crate::protection::cna::Candidats",
         "crate::socle::dossier_local",
         "crate::socle::ecrire_atomique",
         "crate::socle::ecriture_sure",
@@ -203,6 +208,7 @@ fn ctx(journal: Option<Lecture>) -> Contexte {
         systeme: "Arch Linux 6.17.2".into(),
         journal,
         kev: None,
+        fournisseur: Fournisseur::Inconnu,
     }
 }
 
@@ -689,7 +695,7 @@ fn json_selon_le_tri() {
         verifies_des: 0,
     };
     let bot = Evenement::alerte(Source::Surveillance, "botnet", "Serveur", "203.0.113.7:443");
-    let v = en_json(&lu, &incident(vec![bot]), Some(Programme::Msrc), None);
+    let v = en_json(&lu, &incident(vec![bot]), Some(Programme::Msrc), None, cna_absente);
     assert_eq!(v["tri"]["sorte"], "malveillant");
     assert!(v["brouillon"].is_null());
     let v = en_json(
@@ -697,6 +703,7 @@ fn json_selon_le_tri() {
         &incident(vec![une_alerte("Port", "8080")]),
         Some(Programme::Msrc),
         None,
+        cna_absente,
     );
     assert_eq!(v["etat_journal"], "falsifie");
     assert_eq!(v["programme"], "msrc");
@@ -953,4 +960,288 @@ fn coupe_a_une_espace_avant_le_masquage() {
     );
     assert!(!md.contains("aB3dE5"), "{md}");
     assert!(md.contains("ab ab…"), "{md}");
+}
+
+// --- FM-5 : le contact du fournisseur ---
+
+/// Le chargeur d'un `--json` : jamais appelé pour télécharger ; sa copie manque.
+fn cna_absente(telecharger: bool) -> Result<crate::protection::cna::Annuaire, String> {
+    assert!(!telecharger, "un brouillon en JSON ne télécharge rien");
+    Err("aucune copie gardée".into())
+}
+
+/// Le chargeur d'un produit inconnu : il ne doit jamais être appelé.
+fn cna_interdite(_: bool) -> Result<crate::protection::cna::Annuaire, String> {
+    panic!("liste des CNA demandée sans éditeur reconnu")
+}
+
+fn un_cna(nom: &str, court: &str, courriel: &str) -> crate::protection::cna::Cna {
+    crate::protection::cna::Cna {
+        nom: nom.into(),
+        court: court.into(),
+        portee: "Example products only.".into(),
+        courriel: Some(courriel.into()),
+        adresse: Some(format!("https://{court}.example/security")),
+    }
+}
+
+/// Le brouillon Mozilla (produit Firefox) avec ce fournisseur, en Markdown.
+fn avec_contact(langue: Langue, fournisseur: Fournisseur) -> String {
+    let c = Contexte {
+        fournisseur,
+        ..ctx(None)
+    };
+    let maisons: Vec<String> = Vec::new();
+    let b = brouillon::assembler(
+        Programme::Mozilla.fiche(),
+        langue,
+        &Sujet::Rien,
+        &reponses(),
+        &c,
+        &masque_essai(&maisons),
+    );
+    brouillon::en_markdown(&b)
+}
+
+/// La section « Contact du fournisseur » seule.
+fn section_contact(md: &str) -> &str {
+    let debut = md
+        .find("## Contact du fournisseur")
+        .or_else(|| md.find("## Vendor contact"))
+        .expect("section du contact");
+    let reste = &md[debut..];
+    &reste[..reste[3..].find("\n## ").map_or(reste.len(), |i| i + 3)]
+}
+
+fn mozilla(cna: Result<crate::protection::cna::Annuaire, String>) -> Fournisseur {
+    Fournisseur::Connu {
+        editeur: programmes::editeur_de("Firefox", Programme::Mozilla).unwrap(),
+        cna,
+    }
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "le `Result` est celui que rend le chargeur : les essais le passent tel quel au fournisseur"
+)]
+fn annuaire(cnas: Vec<crate::protection::cna::Cna>) -> Result<crate::protection::cna::Annuaire, String> {
+    Ok(crate::protection::cna::Annuaire {
+        cnas,
+        reserves: Vec::new(),
+    })
+}
+
+/// Le contact trouvé : le CCCS d'abord, puis « à vérifier » et sa source, la fiche dans un bloc de code, puis le
+/// security.txt du domaine du dépôt, à ouvrir soi-même.
+#[test]
+fn contact_trouve_toujours_a_verifier() {
+    let md = avec_contact(
+        Langue::Fr,
+        mozilla(annuaire(vec![un_cna(
+            "Mozilla Corporation",
+            "mozilla",
+            "security@mozilla.example",
+        )])),
+    );
+    let s = section_contact(&md);
+    let cccs = s.find(CCCS).expect("CCCS");
+    let verifier = s.find("À vérifier").expect("à vérifier");
+    assert!(cccs < verifier, "{s}");
+    assert!(
+        s.contains(
+            "À vérifier : contact de sécurité de l'éditeur, source : liste des CNA du programme CVE ; une adresse de cette liste peut être fausse, vérifiez-la sur le site de l'éditeur."
+        ),
+        "{s}"
+    );
+    assert!(
+        s.contains("```\nMozilla Corporation (mozilla)\nCourriel : security@mozilla.example\n"),
+        "{s}"
+    );
+    assert!(s.contains("https://mozilla.org/.well-known/security.txt"), "{s}");
+    assert!(
+        s.contains("Vanguard ne télécharge ni security.txt ni SECURITY.md"),
+        "{s}"
+    );
+    // La section vient avant les rubriques, après les puces du programme.
+    assert!(md.find("## Contact du fournisseur").unwrap() < md.find("## Ce que Vanguard a vu").unwrap());
+}
+
+/// Un nom de CNA piégé, lu par le vrai lecteur : contrôles, sens d'écriture, lien, titre et saut de ligne n'arrivent
+/// dans le brouillon que neutralisés, dans un bloc de code.
+#[test]
+fn nom_de_cna_piege_neutralise_dans_le_brouillon() {
+    use crate::protection::cna::{self, entree_inventee};
+    let piege = entree_inventee(
+        "mozilla",
+        "Mozilla\u{202e}gpj.exe\u{7}\n# titre [lien](https://x.example) ```\n- fausse ligne",
+        "security@mozilla.example",
+        "https://mozilla.example/s",
+    );
+    let lu = cna::lire(format!("[{piege}]").as_bytes()).unwrap();
+    assert_eq!(lu.cnas.len(), 1);
+    let md = avec_contact(Langue::Fr, mozilla(annuaire(lu.cnas)));
+    let s = section_contact(&md);
+    for interdit in ['\u{202e}', '\u{7}'] {
+        assert!(!md.contains(interdit), "{interdit:?} dans {s}");
+    }
+    for ligne in s.lines() {
+        assert!(!ligne.starts_with("# titre") && !ligne.starts_with("- fausse"), "{s}");
+    }
+    // Le lien reste du texte, dans la clôture la plus longue (le « ``` » du nom ne la ferme pas).
+    let i = s.find("[lien](https://x.example)").expect("le nom, en texte");
+    let avant = &s[..i];
+    let cloture = avant.rfind("\n````").expect("bloc de code plus long que ```");
+    assert!(!avant[cloture + 5..].contains("````"), "{s}");
+}
+
+/// Plusieurs entrées au nom de l'éditeur : toutes (trois au plus), ou aucune.
+#[test]
+fn plusieurs_cna_tous_ou_aucun() {
+    let deux = vec![
+        un_cna("Mozilla", "mozilla", "a@mozilla.example"),
+        un_cna("Mozilla Corporation", "mozilla2", "b@mozilla.example"),
+        un_cna("Mozilla Thunderbird", "tb", "c@tb.example"),
+    ];
+    let s = avec_contact(Langue::Fr, mozilla(annuaire(deux)));
+    let s = section_contact(&s);
+    assert!(
+        s.contains("a@mozilla.example") && s.contains("b@mozilla.example"),
+        "{s}"
+    );
+    assert!(!s.contains("c@tb.example"), "un autre nom n'est pas candidat : {s}");
+    let quatre: Vec<_> = (0..4)
+        .map(|i| un_cna("Mozilla", &format!("m{i}"), &format!("s{i}@m.example")))
+        .collect();
+    let md = avec_contact(Langue::Fr, mozilla(annuaire(quatre)));
+    let s = section_contact(&md);
+    assert!(!s.contains("@m.example"), "{s}");
+    assert!(
+        s.contains("À vérifier : trop d'entrées au nom de l'éditeur pour en proposer une (4)"),
+        "{s}"
+    );
+    assert!(s.contains(CCCS));
+}
+
+/// Éditeur inconnu : la phrase générique, sans liste demandée ; Vanguard : son propre programme.
+#[test]
+fn editeur_inconnu_phrase_generique() {
+    let fiche = Programme::Mozilla.fiche();
+    let f = fournisseur(fiche, "Logiciel de Zoé 1.0", cna_interdite, true);
+    assert_eq!(f, Fournisseur::Inconnu);
+    let md = avec_contact(Langue::Fr, f);
+    let s = section_contact(&md);
+    assert!(s.contains(CCCS) && s.contains("Éditeur non reconnu"), "{s}");
+    assert!(
+        s.contains("cherchez sa page de sécurité ou le fichier /.well-known/security.txt"),
+        "{s}"
+    );
+    assert!(!s.contains("À vérifier") && !s.contains("https://mozilla.org"), "{s}");
+    assert_eq!(
+        fournisseur(Programme::Vanguard.fiche(), "Firefox", cna_interdite, true),
+        Fournisseur::Vanguard
+    );
+    // Un éditeur sans domaine d'ici : la phrase générique, jamais un domaine deviné.
+    let oracle = Fournisseur::Connu {
+        editeur: programmes::editeur_de("VirtualBox 7", Programme::CertCc).unwrap(),
+        cna: annuaire(Vec::new()),
+    };
+    let md = avec_contact(Langue::Fr, oracle);
+    let s = section_contact(&md);
+    assert!(
+        s.contains("À vérifier : aucune entrée au nom de l'éditeur, source :")
+            && s.contains("cherchez sa page de sécurité"),
+        "{s}"
+    );
+}
+
+/// Liste absente, refusée ou hors ligne : la réserve et sa raison, le CCCS et la phrase de security.txt restent.
+#[test]
+fn liste_non_disponible_reserve_et_cccs() {
+    for raison in [
+        "aucune copie gardée",
+        "copie de la liste refusée : rétrécie",
+        "hors ligne (VANGUARD_HORS_LIGNE)",
+    ] {
+        let md = avec_contact(Langue::Fr, mozilla(Err(raison.into())));
+        let s = section_contact(&md);
+        assert!(
+            s.contains("Liste des CNA non disponible : aucun contact proposé"),
+            "{s}"
+        );
+        assert!(s.contains(raison), "{s}");
+        assert!(
+            s.contains(CCCS) && s.contains("https://mozilla.org/.well-known/security.txt"),
+            "{s}"
+        );
+    }
+    // Le `--json` ne demande que la copie gardée (le chargeur refuse `true`).
+    let f = fournisseur(Programme::Msrc.fiche(), "", cna_absente, false);
+    assert!(matches!(f, Fournisseur::Connu { cna: Err(_), .. }), "{f:?}");
+}
+
+/// La garde de confidentialité rejouée : un détail personnel dans un nom de la liste fait refuser le brouillon.
+#[test]
+fn controle_final_sur_le_contact() {
+    let md = avec_contact(
+        Langue::Fr,
+        mozilla(annuaire(vec![un_cna("Mozilla", "DESKTOP-AB12", "s@mozilla.example")])),
+    );
+    let connues = vec![("DESKTOP-AB12".to_string(), Sorte::Machine)];
+    assert_eq!(finaliser_texte(&md, &connues), Err(vec![Sorte::Machine]));
+    let md = avec_contact(
+        Langue::Fr,
+        mozilla(annuaire(vec![un_cna("Mozilla", "moz", "s@mozilla.example")])),
+    );
+    assert_eq!(finaliser_texte(&md, &connues), Ok(()));
+}
+
+fn finaliser_texte(md: &str, connues: &[(String, Sorte)]) -> Result<(), Vec<Sorte>> {
+    super::garde::controle_final(md, connues)
+}
+
+/// L'anglais de chaque nouvelle phrase, sans français.
+#[test]
+fn contact_en_anglais_pur() {
+    let reserve = || crate::protection::cna::Annuaire {
+        cnas: vec![un_cna("Mozilla", "mozilla", "s@mozilla.example")],
+        reserves: vec!["CNA list copy 8 days old, not refreshed".into()],
+    };
+    let quatre: Vec<_> = (0..4)
+        .map(|i| un_cna("Mozilla", &format!("m{i}"), &format!("s{i}@m.example")))
+        .collect();
+    let mut sections = Vec::new();
+    for f in [
+        mozilla(Ok(reserve())),
+        mozilla(annuaire(Vec::new())),
+        mozilla(annuaire(quatre)),
+        mozilla(Err("no Internet?".into())),
+        Fournisseur::Inconnu,
+    ] {
+        sections.push(section_contact(&avec_contact(Langue::En, f)).to_string());
+    }
+    let c = Contexte {
+        fournisseur: Fournisseur::Vanguard,
+        ..ctx(None)
+    };
+    let maisons: Vec<String> = Vec::new();
+    let b = brouillon::assembler(
+        Programme::Vanguard.fiche(),
+        Langue::En,
+        &Sujet::Rien,
+        &reponses(),
+        &c,
+        &masque_essai(&maisons),
+    );
+    sections.push(section_contact(&brouillon::en_markdown(&b)).to_string());
+    for s in &sections {
+        assert!(s.starts_with("## Vendor contact"), "{s}");
+        crate::protection::classement_epss::anglais_pur(s);
+        for mot in ["vérifi", "liste", "éditeur", "Contact du"] {
+            assert!(!s.contains(mot), "« {mot} » dans {s}");
+        }
+    }
+    assert!(sections[0].contains("To be checked") && sections[0].contains("check it on the vendor's website"));
+    assert!(sections[3].contains("CNA list not available"));
+    assert!(sections[4].contains("Vendor not recognized"));
+    assert!(sections[5].contains("The vendor is Vanguard"));
 }

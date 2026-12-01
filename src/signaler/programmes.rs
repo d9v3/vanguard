@@ -382,6 +382,167 @@ pub(crate) fn propose(produit: &str, systeme: Plateforme) -> Vec<Programme> {
     ordre
 }
 
+/// Un éditeur que Vanguard sait reconnaître dans le produit nommé : son nom (cherché tel quel dans la liste des CNA),
+/// les expressions qui le désignent (mots entiers et contigus), son domaine (seulement d'ici : une liste fermée du
+/// dépôt, jamais tiré d'une réponse d'Internet) et son programme quand il en a un.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Editeur {
+    pub nom: &'static str,
+    pub expressions: &'static [&'static [&'static str]],
+    pub domaine: Option<&'static str>,
+    pub programme: Option<Programme>,
+}
+
+/// Les éditeurs des programmes et des logiciels que Vanguard suit (`protection::perimes::produits`). Un domaine
+/// n'est écrit que s'il est déjà celui d'une fiche ou d'une source du dépôt ; sinon, une phrase générique. GitHub
+/// n'a pas de programme : GHSA est un canal vers le mainteneur d'un projet, pas vers GitHub.
+pub(crate) const EDITEURS: &[Editeur] = &[
+    Editeur {
+        nom: "Chrome",
+        expressions: &[&["chrome"], &["chromium"]],
+        domaine: Some("chromium.org"),
+        programme: Some(Programme::Chrome),
+    },
+    Editeur {
+        nom: "Mozilla",
+        expressions: &[&["firefox"], &["thunderbird"], &["mozilla"]],
+        domaine: Some("mozilla.org"),
+        programme: Some(Programme::Mozilla),
+    },
+    Editeur {
+        nom: "Microsoft",
+        expressions: &[
+            &["windows"],
+            &["defender"],
+            &["edge"],
+            &["office"],
+            &["outlook"],
+            &["teams"],
+            &["microsoft"],
+            &["azure"],
+            &["xbox"],
+        ],
+        domaine: Some("microsoft.com"),
+        programme: Some(Programme::Msrc),
+    },
+    Editeur {
+        nom: "Apple",
+        expressions: &[
+            &["macos"],
+            &["safari"],
+            &["icloud"],
+            &["iphone"],
+            &["ipad"],
+            &["ios"],
+            &["apple"],
+        ],
+        domaine: Some("apple.com"),
+        programme: Some(Programme::Apple),
+    },
+    Editeur {
+        nom: "Google",
+        expressions: &[&["android"], &["google"], &["pixel"]],
+        domaine: Some("google.com"),
+        programme: Some(Programme::Google),
+    },
+    Editeur {
+        nom: "GitHub",
+        expressions: &[&["github"]],
+        domaine: Some("github.com"),
+        programme: None,
+    },
+    Editeur {
+        nom: "Adobe",
+        expressions: &[&["adobe"], &["acrobat"]],
+        domaine: Some("adobe.com"),
+        programme: None,
+    },
+    Editeur {
+        nom: "Oracle",
+        expressions: &[&["oracle"], &["virtualbox"]],
+        domaine: None,
+        programme: None,
+    },
+    Editeur {
+        nom: "Brave",
+        expressions: &[&["brave"]],
+        domaine: Some("brave.com"),
+        programme: None,
+    },
+    Editeur {
+        nom: "7-Zip",
+        expressions: &[&["7", "zip"]],
+        domaine: Some("7-zip.org"),
+        programme: None,
+    },
+    Editeur {
+        nom: "PuTTY",
+        expressions: &[&["putty"]],
+        domaine: None,
+        programme: None,
+    },
+    Editeur {
+        nom: "Salesforce",
+        expressions: &[&["slack"], &["salesforce"]],
+        domaine: Some("slack.com"),
+        programme: None,
+    },
+    Editeur {
+        nom: "Eclipse Foundation",
+        expressions: &[&["temurin"], &["adoptium"], &["eclipse"]],
+        domaine: None,
+        programme: None,
+    },
+    Editeur {
+        nom: "Amazon",
+        expressions: &[&["corretto"], &["amazon"]],
+        domaine: None,
+        programme: None,
+    },
+];
+
+/// Les mots d'un nom de produit, comme `propose` les lit : en minuscules, coupés sur ce qui n'est ni lettre ni
+/// chiffre.
+fn mots_du_produit(produit: &str) -> Vec<String> {
+    produit
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// L'éditeur du produit nommé, pour le contact du brouillon. Prudent : des expressions en mots entiers et contigus
+/// (« 7 zip », jamais « zip » seul) ; deux éditeurs reconnus à la fois (« Chrome sous Windows »), celui du programme
+/// choisi s'il en est, sinon aucun : un contact au hasard pourrait être le mauvais. Sans produit nommé, l'éditeur du
+/// programme choisi.
+pub(crate) fn editeur_de(produit: &str, programme: Programme) -> Option<&'static Editeur> {
+    let mots = mots_du_produit(produit);
+    let trouves: Vec<&'static Editeur> = EDITEURS
+        .iter()
+        .filter(|e| {
+            e.expressions.iter().any(|x| {
+                !x.is_empty()
+                    && mots
+                        .windows(x.len())
+                        .any(|w| w.iter().zip(x.iter()).all(|(a, b)| a == b))
+            })
+        })
+        .collect();
+    match trouves.as_slice() {
+        [seul] => Some(seul),
+        [] if mots.is_empty() => EDITEURS.iter().find(|e| e.programme == Some(programme)),
+        [] => None,
+        plusieurs => {
+            let du_programme: Vec<_> = plusieurs.iter().filter(|e| e.programme == Some(programme)).collect();
+            match du_programme.as_slice() {
+                [seul] => Some(seul),
+                _ => None,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -446,5 +607,74 @@ mod tests {
         let tous = propose("x", Plateforme::Windows);
         assert_eq!(tous.len(), PROGRAMMES.len());
         assert!(matches!(tous[tous.len() - 2..], [Programme::CertCc, Programme::CertFr]));
+    }
+    /// FM-5 : l'éditeur du contact, en mots entiers ; deux à la fois, celui du programme ou aucun.
+    #[test]
+    fn editeur_prudent() {
+        let nom = |p: &str, g| editeur_de(p, g).map(|e| e.nom);
+        assert_eq!(nom("Firefox 132.0", Programme::Mozilla), Some("Mozilla"));
+        assert_eq!(nom("7-Zip 24.08", Programme::CertCc), Some("7-Zip"));
+        assert_eq!(nom("Adobe Acrobat Reader", Programme::CertCc), Some("Adobe"));
+        // Sous-chaînes : jamais.
+        for p in [
+            "LibreOffice 24.8",
+            "Obsidian Knowledge",
+            "Studios 3",
+            "WinZip 29",
+            "Bravery 2",
+            "Slackware 15",
+        ] {
+            assert_eq!(nom(p, Programme::CertCc), None, "{p}");
+        }
+        // « zip » seul n'est pas 7-Zip.
+        assert_eq!(nom("zip 3.0", Programme::CertCc), None);
+        // Deux éditeurs : celui du programme choisi, sinon aucun.
+        assert_eq!(nom("Chrome sous Windows 11", Programme::Chrome), Some("Chrome"));
+        assert_eq!(nom("Chrome sous Windows 11", Programme::Msrc), Some("Microsoft"));
+        assert_eq!(nom("Chrome sous Windows 11", Programme::CertCc), None);
+        // Inconnu : aucun, même si le programme a un éditeur.
+        assert_eq!(nom("Logiciel de Zoé 1.0", Programme::Msrc), None);
+        // Sans produit : celui du programme ; GHSA, CERT/CC, CERT-FR et Vanguard n'en ont pas.
+        assert_eq!(nom("", Programme::Apple), Some("Apple"));
+        for p in [
+            Programme::Ghsa,
+            Programme::CertCc,
+            Programme::CertFr,
+            Programme::Vanguard,
+        ] {
+            assert_eq!(nom(" ", p), None, "{p:?}");
+        }
+    }
+
+    /// Le domaine d'un éditeur à programme est celui de sa fiche, et `propose` met ce programme en premier pour ses
+    /// mots : les deux listes ne divergent pas.
+    #[test]
+    fn editeurs_et_fiches_d_accord() {
+        for e in EDITEURS {
+            if let Some(d) = e.domaine {
+                assert!(
+                    d.bytes()
+                        .all(|o| o.is_ascii_lowercase() || o.is_ascii_digit() || o == b'.' || o == b'-'),
+                    "{d}"
+                );
+            }
+            let Some(p) = e.programme else { continue };
+            let hote = p
+                .fiche()
+                .adresse
+                .trim_start_matches("https://")
+                .split('/')
+                .next()
+                .unwrap();
+            let d = e.domaine.unwrap();
+            assert!(
+                hote == d || hote.ends_with(&format!(".{d}")),
+                "{} : {hote} contre {d}",
+                e.nom
+            );
+            for x in e.expressions {
+                assert_eq!(propose(&x.join(" "), Plateforme::Linux)[0], p, "{x:?}");
+            }
+        }
     }
 }

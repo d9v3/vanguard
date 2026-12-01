@@ -545,7 +545,7 @@ mod tests {
         let tres_geant = "A".repeat(ENTREE_TAILLE_MAX);
         let contacts: Vec<serde_json::Value> = (0..10_000).map(|_| serde_json::json!({})).collect();
         let dix_mille = serde_json::json!({"shortName": "c", "organizationName": "C", "contact": contacts}).to_string();
-        let courriels: Vec<serde_json::Value> = (0..ADRESSES_MAX + 1)
+        let courriels: Vec<serde_json::Value> = (0..=ADRESSES_MAX)
             .map(|i| serde_json::json!({"emailAddr": format!("a{i}@c.example")}))
             .collect();
         let trop_de_courriels =

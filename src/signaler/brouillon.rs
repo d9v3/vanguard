@@ -13,11 +13,12 @@ use std::fmt::Write as _;
 
 use super::garde::{self, Decompte};
 use super::markdown::{bloc_de_code, neutraliser_markdown};
-use super::programmes::{Champ, Fiche, Langue};
+use super::programmes::{Champ, Editeur, Fiche, Langue, Programme};
 use super::tri::Sujet;
 use crate::modele::evenement::{Evenement, Genre};
 use crate::modele::journal::Lecture;
 use crate::modele::resultat::{Resultat, sans_piege};
+use crate::protection::cna::{self, Annuaire, Candidats};
 
 /// Événements du fil gardés au plus : le fil choisi, pas le journal ; ce qui manque est dit.
 pub(crate) const FIL_MAX: usize = 50;
@@ -86,6 +87,22 @@ pub(crate) struct Contexte {
     pub journal: Option<Lecture>,
     /// Ce que dit le catalogue KEV de la CISA des CVE de `outre_connue`.
     pub kev: Option<Kev>,
+    /// À qui d'autre écrire : l'éditeur reconnu et ce que la liste des CNA en dit.
+    pub fournisseur: Fournisseur,
+}
+
+/// L'éditeur du produit, pour la section « Contact du fournisseur ».
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Fournisseur {
+    /// Le programme de Vanguard : le contact, c'est lui.
+    Vanguard,
+    /// Aucun éditeur reconnu dans le produit nommé (ou deux, sans le programme choisi pour trancher).
+    Inconnu,
+    /// Un éditeur reconnu, et la liste des CNA lue hors du module (ou pourquoi elle ne l'a pas été).
+    Connu {
+        editeur: &'static Editeur,
+        cna: Result<Annuaire, String>,
+    },
 }
 
 /// Le catalogue KEV de la CISA, lu dans sa copie gardée seulement.
@@ -131,6 +148,8 @@ pub(crate) struct Brouillon {
     pub manque: Vec<Champ>,
     pub masques: Decompte,
     pub notes: Vec<Texte>,
+    /// La section « Contact du fournisseur », dans l'ordre : le CCCS d'abord, puis l'éditeur.
+    pub contact: Vec<Texte>,
 }
 
 impl Brouillon {
@@ -502,6 +521,7 @@ pub(crate) fn assembler(
         )));
     }
 
+    let contact = contact(fiche, langue, &ctx.fournisseur, masque, &mut d);
     Brouillon {
         fiche,
         langue,
@@ -512,7 +532,138 @@ pub(crate) fn assembler(
         manque: manquants,
         masques: d,
         notes,
+        contact,
     }
+}
+
+/// Un texte de la liste des CNA, prêt pour le brouillon : sans piège (contrôles, sens d'écriture, invisibles), dans
+/// un bloc de code (ni lien, ni titre, ni fausse ligne de Markdown). Jamais masqué : l'adresse est ce qu'on montre ;
+/// le contrôle final du brouillon entier refuse quand même un détail personnel qui s'y trouverait.
+pub(crate) fn texte_de_la_liste(texte: &str) -> Texte {
+    Texte::Vanguard(sans_piege(texte, true))
+}
+
+/// La section « Contact du fournisseur » : le CCCS toujours, en premier recours ; puis ce que la liste des CNA dit de
+/// l'éditeur, toujours « à vérifier » ; puis où trouver son security.txt, à ouvrir soi-même. Rien n'est envoyé ni
+/// téléchargé d'ici : la liste a été lue par l'appelant.
+fn contact(fiche: &Fiche, l: Langue, fournisseur: &Fournisseur, masque: &Masque, d: &mut Decompte) -> Vec<Texte> {
+    let mut lignes = vec![Texte::Note(format!(
+        "{} {}",
+        l.t(
+            "En premier recours, si l'éditeur ne répond pas ou reste introuvable : le Centre canadien pour la cybersécurité (CCCS),",
+            "As a first resort, if the vendor does not answer or cannot be found: the Canadian Centre for Cyber Security (CCCS),",
+        ),
+        super::CCCS
+    ))];
+    let (editeur, annuaire) = match fournisseur {
+        Fournisseur::Vanguard | Fournisseur::Inconnu if fiche.programme == Programme::Vanguard => {
+            lignes.push(Texte::Note(
+                l.t(
+                    "L'éditeur, c'est Vanguard : le programme ci-dessus est son contact.",
+                    "The vendor is Vanguard: the program above is its contact.",
+                )
+                .into(),
+            ));
+            return lignes;
+        }
+        Fournisseur::Vanguard | Fournisseur::Inconnu => {
+            lignes.push(Texte::Note(
+                l.t(
+                    "Éditeur non reconnu dans le produit nommé : aucun contact proposé.",
+                    "Vendor not recognized in the product named: no contact suggested.",
+                )
+                .into(),
+            ));
+            lignes.push(Texte::Note(generique(l)));
+            return lignes;
+        }
+        Fournisseur::Connu { editeur, cna } => (editeur, cna),
+    };
+    match annuaire {
+        Ok(liste) => {
+            match cna::candidats(&liste.cnas, editeur.nom) {
+                Candidats::Trouves(trouves) => {
+                    lignes.push(Texte::Note(format!(
+                        "{}, {}",
+                        l.t(
+                            "À vérifier : contact de sécurité de l'éditeur",
+                            "To be checked: the vendor's security contact",
+                        ),
+                        source(l)
+                    )));
+                    let etiquettes = [
+                        l.t("Courriel :", "Email:"),
+                        l.t("Adresse :", "Address:"),
+                        l.t("Portée :", "Scope:"),
+                    ];
+                    for candidat in trouves {
+                        lignes.push(texte_de_la_liste(&cna::fiche(candidat, etiquettes)));
+                    }
+                }
+                Candidats::Aucun => lignes.push(Texte::Note(format!(
+                    "{}, {}",
+                    l.t(
+                        "À vérifier : aucune entrée au nom de l'éditeur",
+                        "To be checked: no entry under the vendor's name",
+                    ),
+                    source(l)
+                ))),
+                Candidats::TropNombreux(n) => lignes.push(Texte::Note(format!(
+                    "{} ({n}), {}",
+                    l.t(
+                        "À vérifier : trop d'entrées au nom de l'éditeur pour en proposer une",
+                        "To be checked: too many entries under the vendor's name to suggest one",
+                    ),
+                    source(l)
+                ))),
+            }
+            for reserve in &liste.reserves {
+                lignes.push(Texte::Vanguard(masque.masquer(reserve, d)));
+            }
+        }
+        Err(raison) => {
+            lignes.push(Texte::Note(
+                l.t(
+                    "Liste des CNA non disponible : aucun contact proposé d'après elle (la raison suit).",
+                    "CNA list not available: no contact suggested from it (the reason follows).",
+                )
+                .into(),
+            ));
+            lignes.push(Texte::Vanguard(masque.masquer(raison, d)));
+        }
+    }
+    lignes.push(Texte::Note(match editeur.domaine {
+        Some(domaine) => format!(
+            "{} https://{domaine}/.well-known/security.txt {}",
+            l.t(
+                "Le fichier security.txt de l'éditeur, à ouvrir vous-même s'il existe :",
+                "The vendor's security.txt file, to open yourself if it exists:",
+            ),
+            l.t(
+                "(Vanguard ne télécharge ni security.txt ni SECURITY.md).",
+                "(Vanguard downloads neither security.txt nor SECURITY.md).",
+            )
+        ),
+        None => generique(l),
+    }));
+    lignes
+}
+
+/// D'où vient un contact de la liste, et pourquoi le vérifier.
+fn source(l: Langue) -> &'static str {
+    l.t(
+        "source : liste des CNA du programme CVE ; une adresse de cette liste peut être fausse, vérifiez-la sur le site de l'éditeur.",
+        "source: the CVE Program's CNA list; an address from this list can be wrong, check it on the vendor's website.",
+    )
+}
+
+/// Sans domaine connu d'ici : où chercher soi-même.
+fn generique(l: Langue) -> String {
+    l.t(
+        "Sur le site de l'éditeur, cherchez sa page de sécurité ou le fichier /.well-known/security.txt, à ouvrir vous-même (Vanguard ne télécharge ni security.txt ni SECURITY.md).",
+        "On the vendor's website, look for its security page or the /.well-known/security.txt file, to open yourself (Vanguard downloads neither security.txt nor SECURITY.md).",
+    )
+    .into()
 }
 
 /// Un texte rendu en Markdown selon sa sorte.
@@ -576,6 +727,10 @@ pub(crate) fn en_markdown(b: &Brouillon) -> String {
         let _ = writeln!(s, "- {}", rendu(n, l));
     }
     s.push('\n');
+    let _ = write!(s, "## {}\n\n", l.t("Contact du fournisseur", "Vendor contact"));
+    for t in &b.contact {
+        let _ = write!(s, "{}\n\n", rendu(t, l));
+    }
     for (c, t) in &b.champs {
         let _ = write!(s, "## {}\n\n{}\n\n", c.titre(l), rendu(t, l));
     }

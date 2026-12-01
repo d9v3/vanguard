@@ -5,7 +5,7 @@
 //!
 //! La source est le fichier que montre cve.org (son dépôt public sur GitHub), lu entier : rien de cet ordinateur ne
 //! part, ni l'éditeur cherché, ni le produit. Sans Internet demandé, rien ne part du tout : la copie gardée sert,
-//! avec son âge, ou la réserve « liste des CNA non disponible : … » est dite (`non_disponible`).
+//! avec son âge, ou la raison pour laquelle elle manque, que le brouillon dit sous « liste des CNA non disponible ».
 //!
 //! La liste ne porte aucune date : sa mesure de garde porte toujours la date 0 (`mesurer`), si bien que la garde ne
 //! peut juger ni un recul ni une date future ; elle juge le plancher (`PLANCHER`), la forme (plus d'une entrée sur
@@ -73,17 +73,9 @@ pub(crate) fn demande() -> crate::http::Demande<'static> {
     }
 }
 
-/// La réserve d'une liste qui manque : le brouillon garde le CCCS et la phrase de security.txt.
-pub(crate) fn non_disponible(raison: &str) -> String {
-    trf!(
-        "liste des CNA non disponible : {raison}",
-        "CNA list not available: {raison}"
-    )
-}
-
 /// La liste pour un brouillon de `signaler`. `telecharger` : la demander au cache (rafraîchie au-delà de `FRAICHE`,
 /// sauf hors ligne) ; sinon (le brouillon en JSON, fait sans question) la copie gardée seule, rien ne part. `Err` :
-/// pourquoi elle n'est pas disponible (à passer à `non_disponible`).
+/// pourquoi elle n'est pas disponible (le brouillon la dit, avec le CCCS et la phrase de security.txt).
 pub(crate) fn pour_signaler(telecharger: bool) -> Result<Annuaire, String> {
     if telecharger {
         return annuaire_de(crate::socle::cache::liste_gardee(
@@ -334,7 +326,10 @@ mod tests {
             a.reserves,
             ["copie de la liste des CNA vieille de 8 jours, pas rafraîchie"]
         );
-        assert!(lire(liste_inventee(300, &[]), 6, None).unwrap().reserves.is_empty());
+        assert_eq!(
+            lire(liste_inventee(300, &[]), 6, None).unwrap().reserves,
+            Vec::<String>::new()
+        );
         let a = lire(liste_inventee(300, &["{}".to_string(), "3".to_string()]), 0, None).unwrap();
         assert_eq!(
             a.reserves,
@@ -347,7 +342,6 @@ mod tests {
                 .reserves;
             v.push(lire(liste_inventee(300, &[]), 61, None).unwrap_err());
             v.push(lire(b"x".to_vec(), 0, None).unwrap_err());
-            v.push(non_disponible("x"));
             v.push(
                 lire(
                     liste_inventee(300, &[]),
@@ -360,11 +354,10 @@ mod tests {
             );
             v
         });
-        assert_eq!(en.len(), 6, "{en:?}");
+        assert_eq!(en.len(), 5, "{en:?}");
         for t in &en {
             anglais_pur(t);
         }
-        assert_eq!(en[4], "CNA list not available: x");
     }
 
     /// Sans Internet : rien ne part vers le serveur local qui compte les connexions ; sans copie, la raison ; avec

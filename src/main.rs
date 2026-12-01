@@ -867,6 +867,7 @@ async fn main() {
                 langue,
                 json,
                 effacer,
+                cna: protection::liste_cna::pour_signaler,
             });
             if code != 0 {
                 machine::quitter(code);

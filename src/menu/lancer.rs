@@ -372,7 +372,7 @@ async fn executer_outil(s: &mut Session, action: Action) {
         Action::CourrielSuspect => protection::courriel_suspect::verifier(None),
         Action::LogicielsEspions => protection::espions::afficher(),
         Action::LogicielsPerimes => protection::perimes::afficher(),
-        Action::Signaler => signaler::menu(),
+        Action::Signaler => signaler::menu(crate::protection::liste_cna::pour_signaler),
         Action::VerifierFichier => protection::telechargement::verifier(None, None),
         Action::Quarantaine => protection::quarantaine::menu(),
         Action::SecretsGit => protection::secrets_git::analyser(),

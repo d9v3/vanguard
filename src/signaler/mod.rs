@@ -25,7 +25,7 @@ mod tri;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use brouillon::{Brouillon, Contexte, Kev, Masque, Reponses};
+use brouillon::{Brouillon, Contexte, Fournisseur, Kev, Masque, Reponses};
 use garde::Sorte;
 use programmes::{Fiche, Langue, Programme};
 use tri::{Sujet, Tri};
@@ -54,6 +54,11 @@ const HAMECONNAGE: &str = "https://safebrowsing.google.com/safebrowsing/report_p
 /// Un incident vécu au Canada (le Centre canadien pour la cybersécurité n'a pas de canal public pour les failles).
 const CCCS: &str = "https://www.cyber.gc.ca/fr/cyberincidents";
 
+/// Le chargeur de la liste des CNA, donné par l'appelant (`protection::liste_cna::pour_signaler`) : ce module ne
+/// télécharge rien lui-même. Son argument : `true` pour la demander (rafraîchie au besoin, sauf hors ligne),
+/// `false` pour la copie gardée seule.
+pub(crate) type ChargeurCna = fn(bool) -> Result<crate::protection::cna::Annuaire, String>;
+
 /// Les options de la commande.
 pub(crate) struct Options {
     pub incident: Option<String>,
@@ -62,6 +67,8 @@ pub(crate) struct Options {
     pub langue: Option<String>,
     pub json: bool,
     pub effacer: bool,
+    /// La liste des CNA, pour le contact du fournisseur.
+    pub cna: ChargeurCna,
 }
 
 /// `vanguard signaler [--incident ID] [--outil ID] [--programme NOM] [--langue fr|en] [--json] [--effacer]`. Rend
@@ -90,7 +97,7 @@ fn code_de_sortie(e: &Echec) -> i32 {
 }
 
 /// Le menu : Protection › Préparer un signalement.
-pub(crate) fn menu() {
+pub(crate) fn menu(cna: ChargeurCna) {
     let _ = commande(&Options {
         incident: None,
         outil: None,
@@ -98,6 +105,7 @@ pub(crate) fn menu() {
         langue: None,
         json: false,
         effacer: false,
+        cna,
     });
 }
 
@@ -161,11 +169,11 @@ fn lancer(o: &Options) -> Result<(), Echec> {
     if o.json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&en_json(&lu, &sujet, programme, langue)).unwrap_or_default()
+            serde_json::to_string_pretty(&en_json(&lu, &sujet, programme, langue, o.cna)).unwrap_or_default()
         );
         return Ok(());
     }
-    interactif(&lu, &sujet, programme, langue)
+    interactif(&lu, &sujet, programme, langue, o.cna)
 }
 
 /// Le fil d'un incident, depuis l'événement `id`.
@@ -375,12 +383,28 @@ fn kev_selon(cves: &[String], catalogue: Result<Vec<String>, String>) -> Kev {
     }
 }
 
-/// Le contexte du système, et l'état du journal pour un incident.
-fn contexte(lu: &Lu, sujet: &Sujet, kev: Option<Kev>) -> Contexte {
+/// Le contexte du système, l'état du journal pour un incident, et le fournisseur.
+fn contexte(lu: &Lu, sujet: &Sujet, kev: Option<Kev>, fournisseur: Fournisseur) -> Contexte {
     Contexte {
         systeme: crate::journal::systeme().to_string(),
         journal: matches!(sujet, Sujet::Incident { .. }).then(|| lu.lecture.clone()),
         kev,
+        fournisseur,
+    }
+}
+
+/// L'éditeur du produit nommé (`programmes::editeur_de`) et ce que la liste des CNA en dit. La liste n'est chargée
+/// que pour un éditeur reconnu : rien n'est demandé pour un produit inconnu ni pour Vanguard.
+fn fournisseur(fiche: &Fiche, produit: &str, cna: ChargeurCna, telecharger: bool) -> Fournisseur {
+    if fiche.programme == Programme::Vanguard {
+        return Fournisseur::Vanguard;
+    }
+    match programmes::editeur_de(produit, fiche.programme) {
+        Some(editeur) => Fournisseur::Connu {
+            editeur,
+            cna: cna(telecharger),
+        },
+        None => Fournisseur::Inconnu,
     }
 }
 
@@ -415,7 +439,13 @@ fn refus(sortes: &[Sorte]) -> Echec {
 
 /// `--json` : le tri, le brouillon et ce qui a été masqué, sans rien écrire ni noter (un script n'a pas relu le
 /// texte, la personne si). Le brouillon n'est pas préparé pour ce que le tri écarte.
-fn en_json(lu: &Lu, sujet: &Sujet, programme: Option<Programme>, langue: Option<Langue>) -> serde_json::Value {
+fn en_json(
+    lu: &Lu,
+    sujet: &Sujet,
+    programme: Option<Programme>,
+    langue: Option<Langue>,
+    cna: ChargeurCna,
+) -> serde_json::Value {
     let tri = tri::trier(sujet);
     #[expect(
         clippy::indexing_slicing,
@@ -440,7 +470,9 @@ fn en_json(lu: &Lu, sujet: &Sujet, programme: Option<Programme>, langue: Option<
         o.insert("brouillon".into(), serde_json::Value::Null);
         return v;
     }
-    let b = assembler(fiche, langue, sujet, &Reponses::default(), &contexte(lu, sujet, None));
+    // Sans question, rien n'est téléchargé : la copie gardée de la liste des CNA seule, comme le catalogue KEV.
+    let ctx = contexte(lu, sujet, None, fournisseur(fiche, "", cna, false));
+    let b = assembler(fiche, langue, sujet, &Reponses::default(), &ctx);
     o.insert("incomplet".into(), b.incomplet().into());
     o.insert("manque".into(), serde_json::json!(b.manque));
     o.insert("masques".into(), serde_json::json!(b.masques));
@@ -463,7 +495,13 @@ fn question(texte: &str) -> String {
 
 /// Le parcours au clavier : le tri, le programme, les questions, le texte montré en entier, puis l'écriture après
 /// accord.
-fn interactif(lu: &Lu, sujet: &Sujet, programme: Option<Programme>, langue: Option<Langue>) -> Result<(), Echec> {
+fn interactif(
+    lu: &Lu,
+    sujet: &Sujet,
+    programme: Option<Programme>,
+    langue: Option<Langue>,
+    cna: ChargeurCna,
+) -> Result<(), Echec> {
     if let Some(a) = avertissement_journal(&lu.lecture, sujet) {
         afficher_aligne("  ", a, 2, GRIS);
     }
@@ -496,7 +534,19 @@ fn interactif(lu: &Lu, sujet: &Sujet, programme: Option<Programme>, langue: Opti
     let langue = langue.or(fiche.langue).unwrap_or_else(Langue::de_l_interface);
     questions_du_programme(fiche, &mut r);
 
-    let b = assembler(fiche, langue, sujet, &r, &contexte(lu, sujet, kev_lu));
+    if programme != Programme::Vanguard && programmes::editeur_de(&r.produit, programme).is_some() {
+        afficher_aligne(
+            "  ",
+            tr!(
+                "Contact de l'éditeur : lu dans la liste des CNA du programme CVE (copie gardée, redemandée à GitHub si elle a plus de 7 jours ; ni le produit ni l'éditeur n'y part).",
+                "Vendor contact: read from the CVE Program's CNA list (kept copy, asked again from GitHub when older than 7 days; neither the product nor the vendor is sent)."
+            ),
+            2,
+            GRIS,
+        );
+    }
+    let ctx = contexte(lu, sujet, kev_lu, fournisseur(fiche, &r.produit, cna, true));
+    let b = assembler(fiche, langue, sujet, &r, &ctx);
     let texte = finaliser(&b, &garde::connues()).map_err(|s| refus(&s))?;
     montrer_le_brouillon(&texte, &b);
     ecrire_le_brouillon(programme, sujet, &texte)
