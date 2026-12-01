@@ -220,50 +220,59 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   lectures (voir plus haut).
 - **Les listes et les outils tiers sont justes.** Les listes de menaces, de versions et de failles (abuse.ch, CISA,
   éditeurs) et les outils que Vanguard lance sans les avoir écrits (ClamAV, trivy, gitleaks) sont crus tels quels ;
-  une liste trop vieille est dite non vérifiée. Pour le catalogue de la CISA, une garde refuse en plus une réponse
-  plus ancienne que la copie gardée (un catalogue d'hier rejoué par un miroir ou un proxy), une réponse qui perd plus
-  d'un cinquième de ses entrées, un `count` qui ne correspond pas au nombre de CVE distinctes, une entrée sans CVE de
-  la forme `CVE-AAAA-NNNN`, une date de publication dans le futur (au-delà de dix minutes), ou moins de 1 000 entrées
-  : la copie d'avant sert, et le refus est dit. La copie effacée ou changée, sa mesure scellée reste la base. Une
-  liste que la CISA n'a pas republiée depuis 14 jours est dite non vérifiée (un miroir figé qui renvoie chaque jour
-  la même liste), et n'est plus lue au-delà d'un mois. Elle n'arrête pas un catalogue falsifié plus récent et de même
-  taille, ni rien sans copie d'avant hormis ce plancher, la forme et la date : seul TLS dit d'où vient la réponse.
-  Limite voulue : la copie gardée cesse d'être la base quand elle a un mois. Une liste fausse acceptée une fois (plus
-  récente et plus grosse que la vraie) fait donc refuser les vraies listes pendant un mois au plus, pas pour toujours
-  ; ce mois-là, chaque résultat dit depuis quand aucune liste n'est acceptée, que la copie gardée est peut-être la
-  fausse, et quand une liste neuve sera reprise. Ni blocage éternel, ni geste pour baisser la garde à inventer ; en
-  échange, un rejeu attendu un mois passe ce jour-là pour une première copie.
-  Le suivi de sécurité d'Arch (security.archlinux.org) est lu par Vanguard lui-même : la liste entière est
-  téléchargée, sans rien envoyer de ce poste, et gardée un jour. La même garde refuse moins de 1 000 groupes, une
-  réponse qui perd plus d'un cinquième de ses groupes, une réponse plus ancienne que la copie gardée et une date dans
-  le futur. Le suivi ne donne pas de date : la sienne est le 1er janvier de la plus grande année de CVE citée par au
-  moins deux groupes (une seule CVE d'une année lointaine, faute de frappe ou piège, ne la déplace pas). L'anti-recul
-  ne joue donc qu'à l'année : un suivi d'hier rejoué la même année passe. Un groupe hors bornes (plus de 256 Kio
-  bruts, plus de 256 paquets ou de 1 000 CVE, un paquet en double, une version de plus de 128 octets, un nom ou une
-  CVE de forme inattendue) est écarté et compté, jamais jugé sain. Un `fixed` abaissé ou un `Not affected` ajouté par
-  qui tient la connexion passe : seul TLS les arrête. Une copie refusée ou pas rafraîchie depuis un jour, une entrée
+  une liste trop vieille est dite non vérifiée. Pour le catalogue de la CISA, une garde refuse en plus une réponse plus
+  ancienne que la copie gardée (un catalogue d'hier rejoué par un miroir ou un proxy), une réponse qui perd plus d'un
+  cinquième de ses entrées ou en gagne plus d'un quart d'un coup, un `count` qui ne correspond pas au nombre de CVE
+  distinctes, une entrée sans CVE de la forme `CVE-AAAA-NNNN`, une date de publication dans le futur (au-delà de dix
+  minutes), ou moins de 1 000 entrées : la copie d'avant sert, et le refus est dit. La copie effacée ou changée, sa
+  mesure scellée reste la base. Une réponse refusée, ou une panne quand la copie sert, n'est redemandée qu'après 15
+  minutes, la raison redite à chaque appel : la même liste refusée n'est pas retéléchargée à chaque bilan (de même pour
+  le suivi d'Arch et l'EPSS). Une liste que la CISA n'a pas republiée depuis 14 jours est dite non vérifiée (un miroir
+  figé qui renvoie chaque jour la même liste), et n'est plus lue au-delà d'un mois. Elle n'arrête pas un catalogue
+  falsifié plus récent et de même taille, ni rien sans copie d'avant hormis ce plancher, la forme et la date : seul TLS
+  dit d'où vient la réponse. Limite voulue : la copie gardée cesse d'être la base quand elle a un mois. Une liste fausse
+  acceptée sans base (première copie, base expirée ; avec une base, gonflée de plus d'un quart, elle est refusée) fait
+  donc refuser les vraies listes pendant un mois au plus, pas pour toujours ; ce mois-là, chaque résultat dit depuis
+  quand aucune liste n'est acceptée, que la copie gardée est peut-être la fausse, et quand une liste neuve sera reprise.
+  Ni blocage éternel, ni geste pour baisser la garde à inventer ; en échange, un rejeu attendu un mois passe ce jour-là
+  pour une première copie.
+  Le suivi de sécurité d'Arch (security.archlinux.org) est lu par Vanguard lui-même : la liste entière est téléchargée,
+  sans rien envoyer de ce poste, et gardée un jour. La même garde refuse moins de 1 000 groupes, une réponse qui perd
+  plus d'un cinquième de ses groupes ou en gagne plus d'un quart, une réponse plus ancienne que la copie gardée et une
+  date dans le futur. Le suivi ne donne pas de date : la sienne est le 1er janvier de la plus grande année de CVE citée
+  par au moins deux groupes (une seule CVE d'une année lointaine, faute de frappe ou piège, ne la déplace pas).
+  L'anti-recul ne joue donc qu'à l'année : un suivi d'hier rejoué la même année passe. Un groupe hors bornes (plus de
+  256 Kio bruts, plus de 256 paquets ou de 1 000 CVE, un paquet en double, une version de plus de 128 octets, un nom ou
+  une CVE de forme inattendue) est écarté et compté, jamais jugé sain. Un `fixed` abaissé ou un `Not affected` ajouté
+  par qui tient la connexion passe : seul TLS les arrête. Une copie refusée ou pas rafraîchie depuis un jour, une entrée
   écartée, une fiche de la base de pacman illisible : « non vérifié » tant qu'aucune faille corrigée n'est en attente
-  (avec la raison), une réserve sinon ; au-delà d'un mois, la copie n'est plus lue. Une base de pacman vide ou
-  illisible rend « non vérifié », jamais « aucune faille ». Un paquet installé qui fournit un paquet suivi sous un
-  autre nom (une variante, « -git », « -hpn ») n'est pas jugé : c'est dit. Le catalogue de la CISA reçoit les CVE
-  d'ici avec ces réserves : une faille absente du suivi y est alors « pas vérifiée », jamais « ne touche aucun
-  paquet ». Un suivi qui compte moins de 100 CVE, ou moins de 20 groupes touchant Arch, sur l'année en cours et la
-  précédente est dit peu tenu, avec ou sans faille trouvée : être à jour compte alors davantage. La veille de nuit lit
-  la vraie liste sous la même garde, face à la copie de la nuit d'avant, et alerte dès qu'une entrée est écartée.
-  L'EPSS de FIRST (epss.empiricalsecurity.com, la probabilité qu'une CVE soit exploitée dans les 30 jours) ne sert
-  qu'à classer : la liste entière est téléchargée une fois par jour, sans rien envoyer de ce poste, et lue en flux
-  (32 Mio compressés, 64 Mio en clair, un million de lignes et 64 octets par ligne au plus ; un score hors de [0, 1],
-  NaN ou écrit « 0,5 » est écarté, jamais lu comme 0). La même garde refuse moins de 200 000 CVE, une réponse plus
-  ancienne que la copie gardée (sa `score_date`), une réponse qui perd plus d'un cinquième de ses CVE, une date dans
-  le futur, et une liste dont plus d'une ligne sur cent est écartée : la copie d'avant sert, et le refus est dit. La
-  règle est asymétrique : une faille du catalogue de la CISA reste critique quel que soit son EPSS, une faille d'EPSS
-  d'au moins 10 % sort nommée, au moins en moyen, et les autres se rangent dans l'ordre de l'EPSS. Sans classement
-  (pas de copie, copie illisible, refusée ou de plus d'un mois, scores que FIRST n'a pas recalculés depuis un mois),
-  rien ne baisse et rien n'est dit faible : « classement EPSS non disponible », avec la raison. Ce que la garde
-  n'arrête pas : une liste forgée plus récente, sous TLS ; elle peut faire MONTER une faille à tort, jamais en cacher
-  une. Une liste que FIRST n'a pas recalculée depuis 7 jours est dite figée, en réserve. La veille de nuit lit la
-  vraie liste sous la même garde, face à la copie de la nuit d'avant, et alerte sur un refus, une ligne écartée ou
-  des scores figés.
+  (avec la raison), une réserve sinon ; au-delà d'un mois, la copie n'est plus lue. Une base de pacman vide ou illisible
+  rend « non vérifié », jamais « aucune faille ». Un paquet installé qui fournit un paquet suivi sous un autre nom (une
+  variante, « -git », « -hpn ») n'est pas jugé : c'est dit. Le catalogue de la CISA reçoit les CVE d'ici avec ces
+  réserves : une faille absente du suivi y est alors « pas vérifiée », jamais « ne touche aucun paquet ». Un suivi qui
+  compte moins de 100 CVE, ou moins de 20 groupes touchant Arch, sur l'année en cours et la précédente est dit peu tenu,
+  avec ou sans faille trouvée : être à jour compte alors davantage. La veille de nuit lit la vraie liste sous la même
+  garde, face à la copie de la nuit d'avant, et alerte dès qu'une entrée est écartée.
+  L'EPSS de FIRST (epss.empiricalsecurity.com, la probabilité qu'une CVE soit exploitée dans les 30 jours) ne sert qu'à
+  classer : la liste entière est gardée un jour (téléchargée au plus une fois par jour, à l'usage), sans rien envoyer de
+  ce poste, et lue en flux (32 Mio compressés, 64 Mio en clair, un million de lignes et 64 octets par ligne au plus ; un
+  score hors de [0, 1], NaN ou écrit « 0,5 » est écarté, jamais lu comme 0). La même garde refuse moins de 200 000 CVE,
+  une réponse plus ancienne que la copie gardée (sa `score_date`), une réponse qui perd plus d'un cinquième de ses CVE
+  ou en gagne plus d'un quart, une date dans le futur, et une liste dont plus d'une ligne sur cent est écartée : la
+  copie d'avant sert, et le refus est dit. La règle est asymétrique : une faille du catalogue de la CISA reste critique
+  quel que soit son EPSS, une faille d'EPSS d'au moins 10 % sort nommée, au moins en moyen, et les autres se rangent
+  dans l'ordre de l'EPSS. Sans classement (pas de copie, copie illisible, refusée ou de plus d'un mois, scores que FIRST
+  n'a pas recalculés depuis un mois), rien ne baisse et rien n'est dit faible : « classement EPSS non disponible », avec
+  la raison. Ce que la garde n'arrête pas : une liste forgée plus récente, de taille voisine, sous TLS. Elle peut faire
+  MONTER une faille à tort ; donner un score bas à une faille qui aurait dû monter, et taire ainsi cette montée jusqu'à
+  la vraie liste suivante (environ un jour : une liste datée de plus de dix minutes dans le futur est refusée) ;
+  reléguer une faille plus bas dans l'ordre, jusqu'à hors des noms cités quand ils sont trop nombreux pour tous les
+  citer (elle reste comptée) ; et, acceptée sans base (première copie, base expirée), gonflée, faire refuser les vraies
+  listes pendant un mois au plus, comme pour le catalogue de la CISA (avec une base, une liste gonflée de plus d'un
+  quart est refusée). Elle ne peut ni baisser le niveau d'un constat, ni sortir une faille du catalogue de la CISA du
+  critique. Une liste que FIRST n'a pas recalculée depuis 7 jours est dite figée, en réserve. La veille de nuit lit la
+  vraie liste sous la même garde, face à la copie de la nuit d'avant, et alerte sur un refus, une ligne écartée ou des
+  scores figés.
 - **Les variables du compte que gardent les lectures.** Un outil du système lancé pour lire tourne sous votre compte,
   avec un environnement vidé sauf une courte liste (la langue, le terminal, le bureau, HOME, TMPDIR, TZ, les dossiers
   XDG, le proxy). Ce qu'un programme de votre compte peut encore y changer : le proxy (http_proxy…) peut faire échouer
@@ -1413,7 +1422,7 @@ des serveurs. Une poignée TLS refusée est dite comme telle par les mises à jo
 | `feodotracker.abuse.ch` | Serveurs de botnets | Rien |
 | `raw.githubusercontent.com` | Indicateurs de logiciels espions (Échap) | Rien |
 | `www.cisa.gov` | Failles exploitées (KEV) | Rien |
-| `epss.empiricalsecurity.com` | Probabilités d'exploitation des failles (EPSS de FIRST), liste entière, une fois par jour | Rien |
+| `epss.empiricalsecurity.com` | Probabilités d'exploitation des failles (EPSS de FIRST), liste entière, au plus une fois par jour | Rien |
 | `security.archlinux.org` | Suivi de sécurité d'Arch (failles des paquets), liste entière, sous Arch seulement | Rien |
 | `www.loldrivers.io` | Pilotes vulnérables | Rien |
 | `armmf.adobe.com`, `clients.config.office.net`, `edgeupdates.microsoft.com`, `res.public.onecdn.static.microsoft`, `product-details.mozilla.org`, `versionhistory.googleapis.com`, `versions.brave.com`, `slack.com`, `formulae.brew.sh`, `endoflife.date`, `codeload.github.com` | Dernières versions des logiciels et avis de sécurité, listes entières | Rien |

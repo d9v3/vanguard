@@ -22,10 +22,24 @@ example, finds it, to rebuild it if needed.
   The tracker's date comes from the years cited by at least two groups; it is called maintained only with at least
   20 recent groups. The nightly watch also reads the real list, under the same guard.
 
-- **Flaws ranked by their exploitation probability (EPSS data from FIRST), never lowering one.** In the Arch
-  check, the latest flaws and for Firefox and Edge, a flaw at 10% or more rises to medium at least; a flaw in CISA's
-  catalog stays critical. The whole list is downloaded, kept for a day, under the same guard as the catalog;
-  missing, refused or frozen, nothing changes and "EPSS ranking not available" is said.
+- **Flaws ranked by their exploitation probability (EPSS data from FIRST), never lowering one.** In the Arch check and
+  in the latest flaws, a flaw at 10% or more rises to medium at least; a flaw in CISA's catalog stays critical. For
+  Firefox and Edge, the exploited flaws found are ranked, the most likely first, and stay critical; their score is shown
+  only from 10%, never a low score next to an exploited flaw. A flaw with no score (too recent or missing from the list)
+  is never called low nor ranked behind a flaw known to be low: "N CVEs with no EPSS score" is said apart. The whole
+  list is downloaded, kept for a day, under the same guard as the catalog; missing, refused or frozen, nothing changes
+  and "EPSS ranking not available" is said; offline by choice, the caveat says the copy was not refreshed. In the Arch
+  check, flaws with no fix and no ranking: "not checked" with the reason, as in the latest flaws. The reader accepts
+  only a score of strict form (digits and one point: no "-0", no sign, no exponent), a CVE of exact form and a header
+  date of exact form; two scores for one CVE: the highest. A gzip archive in several members keeps its 30-second limit
+  and a bounded number of members.
+
+- **Guarded lists (CISA catalog, Arch tracker, EPSS): a swollen list is refused, a refusal is no longer downloaded again
+  at each call.** A response that gains more than a quarter of its entries at once is refused like a shrinking list:
+  accepted, it would have become the baseline and made the real lists refused for a month. A refused response, or an
+  outage while the copy is used, is asked for again only after 15 minutes; the reason is repeated at each call. The
+  nightly watch keeps the last accepted copy out of its seven-day purge: a week of refusals no longer makes the next
+  night judged as a first one; an unreadable previous copy is said, never green.
 
 ## November 30, 2026: versions 0.104.0 and 0.105.0
 

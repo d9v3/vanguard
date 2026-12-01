@@ -125,16 +125,16 @@ brouillon, débarrassés de ce qui est personnel ; la personne les relit et les 
   sshd affaiblie dans son fichier (une note forgée peut encore faire retirer ce fichier posé par Vanguard : sshd
   revient alors à ses réglages d'avant).
 
-**Logiciels pas à jour** (`vanguard logiciels-perimes`, Windows, et au bilan) — la version installée des
-navigateurs (Chrome, Edge, Firefox, Brave), d'Office, d'Acrobat et Reader, de Java, de 7-Zip, de PuTTY et de Slack,
-lue dans le fichier même, comparée à la dernière publiée. Les listes des éditeurs, d'endoflife.date et de Homebrew
-sont téléchargées en entier, les mêmes pour tous : la liste des logiciels ne sort jamais de l'ordinateur (Paramètres ›
-Versions des logiciels pour couper ces téléchargements). Pour Firefox et Edge, chaque faille exploitée du catalogue de
-la CISA est vérifiée contre la version installée : une version antérieure au correctif est critique. Ce qui n'a pas de
-source fiable est dit non vérifié. Lecture seule ; sous Linux, le gestionnaire de paquets s'en charge. Les failles
-déjà trouvées ici, au bilan d'Arch et dans les dernières failles sont rangées par leur probabilité d'exploitation
-(données EPSS de FIRST, liste entière téléchargée) : une probabilité d'au moins 10 % monte une faille à moyen au
-moins, aucune n'en baisse ; sans ce classement, rien ne change et c'est dit.
+**Logiciels pas à jour** (`vanguard logiciels-perimes`, Windows, et au bilan) — la version installée des navigateurs
+(Chrome, Edge, Firefox, Brave), d'Office, d'Acrobat et Reader, de Java, de 7-Zip, de PuTTY et de Slack, lue dans le
+fichier même, comparée à la dernière publiée. Les listes des éditeurs, d'endoflife.date et de Homebrew sont téléchargées
+en entier, les mêmes pour tous : la liste des logiciels ne sort jamais de l'ordinateur (Paramètres › Versions des
+logiciels pour couper ces téléchargements). Pour Firefox et Edge, chaque faille exploitée du catalogue de la CISA est
+vérifiée contre la version installée : une version antérieure au correctif est critique. Ce qui n'a pas de source fiable
+est dit non vérifié. Lecture seule ; sous Linux, le gestionnaire de paquets s'en charge. Les failles exploitées trouvées
+ici sont rangées par leur probabilité d'exploitation (données EPSS de FIRST, liste entière téléchargée), la plus
+probable d'abord, et restent critiques ; au bilan d'Arch et dans les dernières failles, une probabilité d'au moins 10 %
+monte une faille à moyen au moins. Aucune n'en baisse ; sans ce classement, rien ne change et c'est dit.
 
 **Bilan post-quantique** (au bilan, en lecture seule) — un trafic chiffré capté aujourd'hui peut être gardé et lu le
 jour où un ordinateur quantique existera. Le bilan dit où l'échange de clés post-quantique manque : serveur et client

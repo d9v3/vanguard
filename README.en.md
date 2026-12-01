@@ -120,15 +120,15 @@ drafts, stripped of anything personal; the person reviews and sends them persona
   expected form, never a kernel key below its safe value nor a weakened sshd directive in its file (a forged note can
   still have that file, set by Vanguard, removed: sshd then goes back to its earlier settings).
 
-**Outdated software** (`vanguard outdated-software`, Windows, and in the check) — the installed version of
-browsers (Chrome, Edge, Firefox, Brave), Office, Acrobat and Reader, Java, 7-Zip, PuTTY and Slack, read in the file
-itself, compared with the latest published. The lists from the publishers, endoflife.date and Homebrew are downloaded
-in full, the same for everyone: the list of your software never leaves the computer (Settings › Software versions to
-turn these downloads off). For Firefox and Edge, each exploited flaw in CISA's catalog is checked against the
-installed version: a version older than the fix is critical. What has no reliable source is said not checked.
-Read-only; on Linux, the package manager takes care of it. Flaws already found here, in the Arch check and in the
-latest flaws are ranked by their exploitation probability (EPSS data from FIRST, whole list downloaded): a
-probability of at least 10% raises a flaw to medium at least, none lowers one; without this ranking, nothing changes
+**Outdated software** (`vanguard outdated-software`, Windows, and in the check) — the installed version of browsers
+(Chrome, Edge, Firefox, Brave), Office, Acrobat and Reader, Java, 7-Zip, PuTTY and Slack, read in the file itself,
+compared with the latest published. The lists from the publishers, endoflife.date and Homebrew are downloaded in full,
+the same for everyone: the list of your software never leaves the computer (Settings › Software versions to turn these
+downloads off). For Firefox and Edge, each exploited flaw in CISA's catalog is checked against the installed version: a
+version older than the fix is critical. What has no reliable source is said not checked. Read-only; on Linux, the
+package manager takes care of it. The exploited flaws found here are ranked by their exploitation probability (EPSS data
+from FIRST, whole list downloaded), the most likely first, and stay critical; in the Arch check and in the latest flaws,
+a probability of at least 10% raises a flaw to medium at least. None is lowered; without this ranking, nothing changes
 and it is said.
 
 **Post-quantum check** (in the check, read-only) — encrypted traffic recorded today can be kept and read once a quantum

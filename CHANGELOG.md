@@ -23,9 +23,24 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   20 groupes récents au moins. La veille de nuit lit aussi la vraie liste, sous la même garde.
 
 - **Failles rangées par leur probabilité d'exploitation (données EPSS de FIRST), sans jamais en baisser une.** Au bilan
-  d'Arch, dans les dernières failles et pour Firefox et Edge, une faille d'au moins 10 % monte à moyen au moins ; une
-  faille du catalogue de la CISA reste critique. La liste entière est téléchargée, gardée un jour, sous la même garde
-  que le catalogue ; absente, refusée ou figée, rien ne change et « classement EPSS non disponible » est dit.
+  d'Arch et dans les dernières failles, une faille d'au moins 10 % monte à moyen au moins ; une faille du catalogue de
+  la CISA reste critique. Pour Firefox et Edge, les failles exploitées trouvées sont rangées, la plus probable d'abord,
+  et restent critiques ; leur score n'est montré qu'à partir de 10 %, jamais un score bas à côté d'une faille exploitée.
+  Une faille sans score (trop récente ou absente de la liste) n'est jamais dite faible ni rangée derrière une faille
+  connue faible : « N CVE sans score EPSS » est dit à part. La liste entière est téléchargée, gardée un jour, sous la
+  même garde que le catalogue ; absente, refusée ou figée, rien ne change et « classement EPSS non disponible » est
+  dit ; hors ligne choisi, la réserve dit que la copie n'a pas été rafraîchie. Au bilan d'Arch, des failles sans
+  correctif et pas de classement : « non vérifié » avec la raison, comme dans les dernières failles. Le lecteur
+  n'accepte qu'un score de forme stricte (chiffres et un point : ni « -0 », ni signe, ni exposant), une CVE de forme
+  exacte et une date d'en-tête de forme exacte ; deux scores pour une CVE : le plus haut. Une archive gzip en plusieurs
+  morceaux garde sa limite de 30 secondes et un nombre de morceaux borné.
+
+- **Listes gardées (catalogue de la CISA, suivi d'Arch, EPSS) : une liste gonflée est refusée, un refus n'est plus
+  retéléchargé à chaque appel.** Une réponse qui gagne plus d'un quart d'entrées d'un coup est refusée comme une liste
+  qui fond : acceptée, elle serait devenue la base et aurait fait refuser les vraies listes pendant un mois. Une réponse
+  refusée, ou une panne quand la copie sert, n'est redemandée qu'après 15 minutes ; la raison est redite à chaque appel.
+  La veille de nuit garde la dernière copie acceptée hors de sa purge de sept jours : une semaine de refus ne fait plus
+  juger la nuit suivante comme une première ; une copie d'avant illisible est dite, jamais verte.
 
 ## 30 novembre 2026 : versions 0.104.0 et 0.105.0
 
