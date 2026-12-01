@@ -330,17 +330,20 @@ du plus ancien au plus récent : connexions acceptées ou refusées, comptes cr�
 journaux effacés, détections de Defender, fichiers récents qui parlent (programmes, scripts, fichiers cachés). Les
 traces reprennent aussi ce que Vanguard a vu et fait (07-vanguard.txt) : ses alertes, ses blocages avec leur preuve.
 
-**Signaler une faille à un éditeur** (menu Bloquer et réagir › Signaler une faille à un éditeur, `vanguard signaler`) — quand un logiciel se
-comporte de façon anormale, Vanguard prépare le brouillon du rapport, que la personne relit et envoie elle-même. Il
-trie d'abord : une faille déjà connue (CVE, catalogue de la CISA) se corrige par une mise à jour ; un logiciel
-malveillant, une détection ratée ou un site d'hameçonnage ne sont pas des failles de l'éditeur, et le bon destinataire
-est nommé. Sinon, le brouillon suit le format du programme choisi (MSRC, Google, Chrome, Mozilla, Apple, avis GHSA,
-CERT/CC, CERT-FR, Vanguard), avec le fil d'un incident du journal des événements ou le dernier examen d'un outil ; il
-reste titré INCOMPLET tant qu'il manque ce que seule la personne sait (les étapes, ce qui s'est passé, la preuve de
-concept exigée). Ce qui est personnel est retiré en trois couches (rien d'inutile ; chemins, noms et adresses
-masqués ; un contrôle final qui refuse d'écrire si un nom connu survit), et le décompte est montré. Le texte est
-montré en entier, puis écrit après accord dans le dossier de Vanguard de cet ordinateur ; `--effacer` retire les
-brouillons. Rien n'est jamais envoyé : le module ne contient aucun code réseau, ni presse-papier, ni courriel.
+**Signaler une faille à un éditeur** (menu Bloquer et réagir › Signaler une faille à un éditeur, `vanguard signaler`) —
+quand un logiciel se comporte de façon anormale, Vanguard prépare le brouillon du rapport, que la personne relit et
+envoie elle-même. Il trie d'abord : une faille déjà connue (CVE, catalogue de la CISA) se corrige par une mise à jour ;
+un logiciel malveillant, une détection ratée ou un site d'hameçonnage ne sont pas des failles de l'éditeur, et le bon
+destinataire est nommé. Sinon, le brouillon suit le format du programme choisi (MSRC, Google, Chrome, Mozilla, Apple,
+avis GHSA, CERT/CC, CERT-FR, Vanguard), avec le fil d'un incident du journal des événements ou le dernier examen d'un
+outil ; il reste titré INCOMPLET tant qu'il manque ce que seule la personne sait (les étapes, ce qui s'est passé, la
+preuve de concept exigée). Ce qui est personnel est retiré en trois couches (rien d'inutile ; chemins, noms et adresses
+masqués ; un contrôle final qui refuse d'écrire si un nom connu survit), et le décompte est montré. Le texte est montré
+en entier, puis écrit après accord dans le dossier de Vanguard de cet ordinateur ; `--effacer` retire les brouillons. Le
+brouillon nomme le contact : le CCCS d'abord, comme recours, puis le contact de sécurité de l'éditeur d'après la liste
+des CNA du programme CVE (celle de cve.org, téléchargée au plus une fois par semaine sous garde), toujours « à
+vérifier » : une adresse de cette liste peut être fausse. Rien n'est jamais envoyé : le module ne contient aucun code
+réseau, ni presse-papier, ni courriel ; la liste lui est remise par le programme.
 
 **Chasse aux menaces en direct** — une connexion réussie depuis une adresse qui venait de rater au moins dix mots
 de passe (journal de sshd sous Linux, du Bureau à distance sous Windows) : le signe d'un mot de passe deviné. Et les

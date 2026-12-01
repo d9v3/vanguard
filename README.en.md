@@ -314,16 +314,19 @@ everything in time order, oldest first: accepted or refused sign-ins, created ac
 cleared logs, Defender detections, recent files that matter (programs, scripts, hidden files). The traces also
 include what Vanguard saw and did (07-vanguard.txt): its alerts, its blocks with their evidence.
 
-**Report a flaw to a vendor** (Block and respond › Report a flaw to a vendor menu, `vanguard disclose`) — when a program behaves
-abnormally, Vanguard prepares the draft report, which the person reviews and sends personally. It sorts first: an
-already known flaw (CVE, CISA's catalog) is fixed by an update; malware, a missed detection or a phishing site are not
-flaws of the vendor, and the right recipient is named. Otherwise, the draft follows the chosen program's format (MSRC,
-Google, Chrome, Mozilla, Apple, GHSA advisory, CERT/CC, CERT-FR, Vanguard), with the thread of an incident from the
-event log or a tool's last examination; it stays titled INCOMPLETE while what only the person knows is missing (the
+**Report a flaw to a vendor** (Block and respond › Report a flaw to a vendor menu, `vanguard disclose`) — when a program
+behaves abnormally, Vanguard prepares the draft report, which the person reviews and sends personally. It sorts first:
+an already known flaw (CVE, CISA's catalog) is fixed by an update; malware, a missed detection or a phishing site are
+not flaws of the vendor, and the right recipient is named. Otherwise, the draft follows the chosen program's format
+(MSRC, Google, Chrome, Mozilla, Apple, GHSA advisory, CERT/CC, CERT-FR, Vanguard), with the thread of an incident from
+the event log or a tool's last examination; it stays titled INCOMPLETE while what only the person knows is missing (the
 steps, what happened, the required proof of concept). What is personal is removed in three layers (nothing useless;
 paths, names and addresses masked; a final check that refuses to write if a known name survives), and the count is
-shown. The text is shown in full, then written after consent in Vanguard's folder on this computer; `--effacer`
-removes the drafts. Nothing is ever sent: the module holds no network code, no clipboard, no email.
+shown. The text is shown in full, then written after consent in Vanguard's folder on this computer; `--effacer` removes
+the drafts. The draft names the contact: the CCCS first, as a fallback, then the vendor's security contact from the CVE
+program's CNA list (the one cve.org shows, downloaded at most once a week under guard), always "To be checked": an
+address in that list can be false. Nothing is ever sent: the module holds no network code, no clipboard, no email; the
+list is handed to it by the program.
 
 **Live threat hunting** — a successful sign-in from an address that had just failed at least ten passwords (sshd's log
 on Linux, Remote Desktop on Windows): the sign of a guessed password. And suspicious running programs: a known

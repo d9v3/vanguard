@@ -34,6 +34,13 @@ example, finds it, to rebuild it if needed.
   date of exact form; two scores for one CVE: the highest. A gzip archive in several members keeps its 30-second limit
   and a bounded number of members.
 
+- **Report a flaw to a vendor: the vendor's security contact, always "To be checked".** The draft gains a "Vendor
+  contact" section: the CCCS first, as a fallback, then the vendor's email or address from the CVE program's CNA list
+  (the one cve.org shows), downloaded at most once a week under the same guard as the other lists. The vendor is
+  recognized in whole words, never by substring; several entries: all of them up to three, never one picked. A contact
+  is shown only in strict form, and a missing or refused list says so ("CNA list not available", with the reason).
+  Nothing is sent. The nightly watch also reads the real list.
+
 - **Guarded lists (CISA catalog, Arch tracker, EPSS): a swollen list is refused, a refusal is no longer downloaded again
   at each call.** A response that gains more than a quarter of its entries at once is refused like a shrinking list:
   accepted, it would have become the baseline and made the real lists refused for a month. A refused response, or an

@@ -263,6 +263,21 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   CISA catalog out of critical. A list FIRST has not recomputed for 7 days is called frozen, as a caveat. The nightly
   watch reads the real list under the same guard, against the previous night's copy, and alerts on a refusal, a line set
   aside or frozen scores.
+- **The CVE program's CNA list.** The file cve.org shows (CNAsList.json, on raw.githubusercontent.com: a single path
+  allowed) only serves the draft of "Report a flaw to a vendor", to suggest the vendor's security contact: downloaded at
+  most once a week, on use (never for a JSON draft, nor offline: the kept copy serves then, or the reason it is missing
+  is stated), sending nothing from this computer; nothing is sent to the vendor. Read bounded (4 MiB, 4,000 entries, 64
+  KiB per entry), each name on one line, without control, direction or invisible characters; an email and an https
+  address of strict form (no `javascript:`, `data:`, `http:`, user name or port; a non-ASCII host only in punycode). The
+  vendor is recognized in whole words (closed table of the programs), looked up by whole name, never by substring;
+  several equal entries: all of them up to three, none beyond, never one picked. The guard refuses fewer than 300
+  entries, a list that loses more than a fifth or gains more than a quarter, more than one entry in twenty set aside:
+  the previous copy serves, the refusal is stated; beyond two months, "CNA list not available", with the reason. What it
+  does not stop: a forged list of similar size (only TLS holds it) or an entry changed at cve.org, whose well-formed
+  contact leads to a phisher, who would receive the details of a flaw. Hence "To be checked" in front of each contact,
+  the sentence that says so, and the CCCS always named first as a fallback; neither security.txt nor SECURITY.md is
+  downloaded. The nightly watch reads the real list under the same guard, against the previous night's copy, and alerts
+  on a refusal or an entry set aside.
 - **The account variables that readings keep.** A system tool run to read runs under your account, with an environment
   emptied except for a short list (language, terminal, desktop, HOME, TMPDIR, TZ, the XDG folders, the proxy). What a
   program of your account can still change there: the proxy (http_proxy…) can make a network reading fail or detour
@@ -1351,7 +1366,7 @@ less safe (neither TLS 1.2 nor the classical exchange alone): a middlebox could 
 | `haveibeenpwned.com`, `api.xposedornot.com` | Leaks of an email address, after consent (the first with a key) | The email address; the Have I Been Pwned key |
 | `mb-api.abuse.ch`, `threatfox-api.abuse.ch`, `urlhaus-api.abuse.ch` | MalwareBazaar, ThreatFox and URLhaus lists | The abuse.ch key |
 | `feodotracker.abuse.ch` | Botnet servers | Nothing |
-| `raw.githubusercontent.com` | Stalkerware indicators (Échap) | Nothing |
+| `raw.githubusercontent.com` | Stalkerware indicators (Échap); the CVE program's CNA list (a vendor's security contact, for "Report a flaw to a vendor", at most once a week) | Nothing |
 | `www.cisa.gov` | Exploited vulnerabilities (KEV) | Nothing |
 | `epss.empiricalsecurity.com` | Exploitation probabilities of vulnerabilities (FIRST's EPSS), whole list, at most once a day | Nothing |
 | `security.archlinux.org` | Arch security tracker (package vulnerabilities), whole list, on Arch only | Nothing |

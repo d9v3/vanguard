@@ -35,6 +35,14 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   exacte et une date d'en-tête de forme exacte ; deux scores pour une CVE : le plus haut. Une archive gzip en plusieurs
   morceaux garde sa limite de 30 secondes et un nombre de morceaux borné.
 
+- **Signaler une faille à un éditeur : le contact de sécurité de l'éditeur, toujours « à vérifier ».** Le brouillon
+  gagne une section « Contact du fournisseur » : le CCCS d'abord, comme recours, puis le courriel ou l'adresse de
+  l'éditeur d'après la liste des CNA du programme CVE (celle de cve.org), téléchargée au plus une fois par semaine sous
+  la même garde que les autres listes. L'éditeur est reconnu en mots entiers, jamais par sous-chaîne ; plusieurs
+  entrées : toutes jusqu'à trois, jamais une choisie. Un contact n'est montré que de forme stricte, et la liste absente
+  ou refusée le dit (« liste des CNA non disponible », avec la raison). Rien n'est envoyé. La veille de nuit lit aussi
+  la vraie liste.
+
 - **Listes gardées (catalogue de la CISA, suivi d'Arch, EPSS) : une liste gonflée est refusée, un refus n'est plus
   retéléchargé à chaque appel.** Une réponse qui gagne plus d'un quart d'entrées d'un coup est refusée comme une liste
   qui fond : acceptée, elle serait devenue la base et aurait fait refuser les vraies listes pendant un mois. Une réponse

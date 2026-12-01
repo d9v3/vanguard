@@ -175,7 +175,7 @@ highlighted one, Esc clears it. In the main menu, it also finds each tool of the
        8.8 Put everything back: undoes Optimize settings, check fixes, Gaming, blocks and public Wi-Fi mode;
          the previous value is put back (vanguard optimize undo)
        8.9 Report a flaw to a vendor: a draft in the program's format (MSRC, Mozilla, GHSA advisory…), what is
-         personal removed; nothing is ever sent (vanguard disclose)
+         personal removed, vendor contact "to be checked"; nothing is ever sent (vanguard disclose)
        8.10 Windows logs, what happened? The EVT- rules (cleared traces, one more administrator, guessed
          password, attack service or scheduled task, suspicious processes, PowerShell, Defender…) on this
          Windows' logs; on Linux, on a folder of .evtx it asks for (winevt\Logs of a disk mounted

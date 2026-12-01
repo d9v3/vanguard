@@ -83,6 +83,14 @@ LISTES_TELECHARGEES = [
         "https://www.first.org/epss",
     ),
     (
+        "Liste des CNA du programme CVE (CNAsList.json : contacts de sécurité des éditeurs ; © The MITRE "
+        "Corporation ; CVE® est une marque de MITRE) / CVE Program CNA list (CNAsList.json: vendors' security "
+        "contacts; © The MITRE Corporation; CVE® is a trademark of MITRE)",
+        "conditions d'usage du programme CVE : libre, avec la mention de MITRE / CVE Program terms of use: free to "
+        "use, with MITRE's copyright notice",
+        "https://www.cve.org/Legal/TermsOfUse",
+    ),
+    (
         "Versions publiées par les éditeurs (Mozilla, Google, Microsoft, Adobe, Brave, Slack), des faits / Versions "
         "published by the publishers, facts",
         "sans licence / no licence",

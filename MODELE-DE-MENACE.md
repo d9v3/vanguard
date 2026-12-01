@@ -273,6 +273,22 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   critique. Une liste que FIRST n'a pas recalculée depuis 7 jours est dite figée, en réserve. La veille de nuit lit la
   vraie liste sous la même garde, face à la copie de la nuit d'avant, et alerte sur un refus, une ligne écartée ou des
   scores figés.
+- **La liste des CNA du programme CVE.** Le fichier que montre cve.org (CNAsList.json, sur raw.githubusercontent.com :
+  un seul chemin permis) ne sert qu'au brouillon de « Signaler une faille à un éditeur », pour proposer le contact de
+  sécurité de l'éditeur : téléchargé au plus une fois par semaine, à l'usage (jamais pour un brouillon en JSON, ni hors
+  ligne : la copie gardée sert alors, ou la raison de son absence est dite), sans rien envoyer de ce poste ; rien n'est
+  envoyé à l'éditeur. Lu borné (4 Mio, 4 000 entrées, 64 Kio par entrée), chaque nom sur une ligne, sans caractère de
+  contrôle, de direction ni invisible ; un courriel et une adresse https de forme stricte (ni `javascript:`, `data:`,
+  `http:`, identifiant ni port ; un hôte non ASCII seulement en punycode). L'éditeur est reconnu en mots entiers (table
+  fermée des programmes), cherché par nom entier, jamais par sous-chaîne ; plusieurs entrées égales : toutes jusqu'à
+  trois, aucune au-delà, jamais une choisie. La garde refuse moins de 300 entrées, une liste qui perd plus d'un
+  cinquième ou gagne plus d'un quart, plus d'une entrée sur vingt écartée : la copie d'avant sert, le refus est dit ;
+  au-delà de deux mois, « liste des CNA non disponible », avec la raison. Ce qu'elle n'arrête pas : une liste forgée de
+  taille voisine (seul TLS la tient) ou une entrée changée chez cve.org, dont le contact bien formé mène chez un
+  hameçonneur, qui recevrait le détail d'une faille. D'où « à vérifier » devant chaque contact, la phrase qui le dit, et
+  le CCCS toujours nommé en premier comme recours ; ni security.txt ni SECURITY.md ne sont téléchargés. La veille de
+  nuit lit la vraie liste sous la même garde, face à la copie de la nuit d'avant, et alerte sur un refus ou une entrée
+  écartée.
 - **Les variables du compte que gardent les lectures.** Un outil du système lancé pour lire tourne sous votre compte,
   avec un environnement vidé sauf une courte liste (la langue, le terminal, le bureau, HOME, TMPDIR, TZ, les dossiers
   XDG, le proxy). Ce qu'un programme de votre compte peut encore y changer : le proxy (http_proxy…) peut faire échouer
@@ -1420,7 +1436,7 @@ des serveurs. Une poignée TLS refusée est dite comme telle par les mises à jo
 | `haveibeenpwned.com`, `api.xposedornot.com` | Fuites d'une adresse courriel, après accord (le premier avec une clé) | L'adresse courriel ; la clé de Have I Been Pwned |
 | `mb-api.abuse.ch`, `threatfox-api.abuse.ch`, `urlhaus-api.abuse.ch` | Listes de MalwareBazaar, ThreatFox et URLhaus | La clé abuse.ch |
 | `feodotracker.abuse.ch` | Serveurs de botnets | Rien |
-| `raw.githubusercontent.com` | Indicateurs de logiciels espions (Échap) | Rien |
+| `raw.githubusercontent.com` | Indicateurs de logiciels espions (Échap) ; liste des CNA du programme CVE (contact de sécurité d'un éditeur, pour « Signaler une faille à un éditeur », au plus une fois par semaine) | Rien |
 | `www.cisa.gov` | Failles exploitées (KEV) | Rien |
 | `epss.empiricalsecurity.com` | Probabilités d'exploitation des failles (EPSS de FIRST), liste entière, au plus une fois par jour | Rien |
 | `security.archlinux.org` | Suivi de sécurité d'Arch (failles des paquets), liste entière, sous Arch seulement | Rien |
