@@ -116,6 +116,13 @@ pub(crate) fn suivi_arch_garde(octets: &[u8], hier: Option<&[u8]>, maintenant: i
     })
 }
 
+/// La copie d'une nuit d'avant se mesure-t-elle par la garde du programme (`maj::GARDE_SUIVI`) ? Sinon, le canari ne
+/// juge pas comme une première nuit.
+#[cfg(test)]
+pub(crate) fn suivi_arch_mesurable(octets: &[u8]) -> bool {
+    (maj::GARDE_SUIVI.mesurer)(octets).is_some()
+}
+
 /// Les CVE qui touchent les paquets de cet ordinateur (Arch), et leurs réserves : pour marquer les dernières failles
 /// exploitées. `Err` : pourquoi on ne les connaît pas.
 pub(crate) fn cves_installees() -> Result<crate::protection::kev::CvesIci, crate::modele::raison::Echec> {

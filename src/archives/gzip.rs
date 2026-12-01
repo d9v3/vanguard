@@ -69,6 +69,18 @@ fn degzip_avant(octets: &[u8], limite: usize, echeance: std::time::Instant) -> O
 /// pas.
 const DELAI: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Le plus de membres lus dans un gzip téléchargé. Un vrai fichier en a un ; un gzip par blocs (bgzip, pigz) en met un
+/// tous les 64 Kio, donc 4096 pour 256 Mio en clair. Des membres vides d'une vingtaine d'octets, eux, se comptent par
+/// millions dans 32 Mio : chacun coûte un en-tête, un CRC et un tour du décodeur sans rien produire.
+const MEMBRES_MAX: usize = 4096;
+
+/// Le membre suivant peut-il être lu ? Le premier toujours (un fichier court se lit même à l'échéance passée, comme
+/// dans `deflate::inflater_avant`) ; les autres seulement avant `echeance` et sous `MEMBRES_MAX` : l'échéance
+/// regardée dans un membre ne voit pas des milliers de membres qui finissent chacun au premier tour.
+fn membre_suivant(lus: usize, echeance: std::time::Instant) -> bool {
+    lus == 0 || (lus < MEMBRES_MAX && std::time::Instant::now() < echeance)
+}
+
 #[cfg(any(windows, target_os = "linux", test, fuzzing))] // logiciels pas à jour, bases de ClamAV
 /// Le contenu d'un gzip téléchargé, au plus `limite` octets en tout : chaque membre (un serveur peut en mettre
 /// plusieurs bout à bout) est décompressé, puis son CRC-32 et sa taille, écrits à sa fin, sont vérifiés. `None` : pas
@@ -82,8 +94,12 @@ pub(crate) fn degzip_controle(octets: &[u8], limite: usize) -> Option<Vec<u8>> {
 /// `degzip_controle`, tous les membres lus avant `echeance`.
 fn degzip_controle_avant(octets: &[u8], limite: usize, echeance: std::time::Instant) -> Option<Vec<u8>> {
     let mut contenu = Vec::new();
-    let mut debut = 0usize;
+    let (mut debut, mut membres) = (0usize, 0usize);
     loop {
+        if !membre_suivant(membres, echeance) {
+            return None;
+        }
+        membres = membres.checked_add(1)?;
         let flux = debut_du_flux(octets, debut)?;
         // `inflater` rend au plus ce qu'on lui laisse : `contenu` ne dépasse jamais `limite`.
         let (membre, lus) = inflater(octets.get(flux..)?, limite.checked_sub(contenu.len())?, echeance)?;
@@ -134,12 +150,17 @@ fn degzip_en_flux_avant(
     use miniz_oxide::inflate::stream::{InflateState, inflate};
     use miniz_oxide::{DataFormat, MZFlush, MZStatus};
     let mut sortie = vec![0u8; TRANCHE];
-    let (mut total, mut debut) = (0usize, 0usize);
+    let (mut total, mut debut, mut membres) = (0usize, 0usize, 0usize);
+    // L'état du décodeur garde lui-même la fenêtre de 32 Kio des renvois en arrière : la sortie se vide à chaque tour,
+    // et la mémoire reste la même quelle que soit la taille du contenu. Créé une fois, remis à zéro à chaque membre.
+    let mut etat = InflateState::new_boxed(DataFormat::Raw);
     loop {
+        if !membre_suivant(membres, echeance) {
+            return None;
+        }
+        membres = membres.checked_add(1)?;
         let mut pos = debut_du_flux(octets, debut)?;
-        // L'état du décodeur garde lui-même la fenêtre de 32 Kio des renvois en arrière : la sortie se vide à chaque
-        // tour, et la mémoire reste la même quelle que soit la taille du contenu.
-        let mut etat = InflateState::new_boxed(DataFormat::Raw);
+        etat.reset(DataFormat::Raw);
         let (mut crc, mut taille) = (0u32, 0u32);
         loop {
             let bout = pos.saturating_add(TRANCHE).min(octets.len());
@@ -345,8 +366,8 @@ mod tests {
         assert_eq!(degzip_en_flux(&bon, 4 << 20, &mut |_| false), None);
     }
 
-    /// La bombe, en flux : arrêtée à la limite, sans jamais tenir plus d'un morceau en mémoire ; pile à la limite,
-    /// entière. Plusieurs membres : la limite vaut pour la somme.
+    /// La bombe, en flux : arrêtée à la limite, le rappel n'en voit jamais plus ; pile à la limite, entière. Plusieurs
+    /// membres : la limite vaut pour la somme.
     #[test]
     fn en_flux_bombe_arretee() {
         let gros = vec![0u8; 16 << 20];
@@ -384,6 +405,30 @@ mod tests {
             degzip_en_flux_avant(&gz, 1 << 20, std::time::Instant::now(), &mut |_| true),
             None
         );
+    }
+
+    /// Des membres qui finissent chacun au premier tour du décodeur : l'échéance regardée dans un membre ne les voit
+    /// pas. Elle est donc regardée avant chaque membre sauf le premier, et leur nombre borné, par les deux lectures.
+    #[test]
+    fn echeance_et_borne_par_membre() {
+        let un = membre(b"ligne\n", &SIMPLE);
+        let plusieurs = un.repeat(3);
+        let loin = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        let passee = std::time::Instant::now();
+        let lire = |gz: &[u8], echeance| {
+            let flux = degzip_en_flux_avant(gz, 1 << 20, echeance, &mut |_| true);
+            let entier = degzip_controle_avant(gz, 1 << 20, echeance);
+            assert_eq!(flux, entier.as_ref().map(Vec::len), "les deux lectures restent égales");
+            entier
+        };
+        assert_eq!(lire(&plusieurs, loin).as_deref(), Some(&b"ligne\n".repeat(3)[..]));
+        // Échéance déjà passée : le premier membre se lit encore (un fichier court passe toujours), pas le suivant.
+        assert_eq!(lire(&un, passee).as_deref(), Some(&b"ligne\n"[..]));
+        assert_eq!(lire(&plusieurs, passee), None);
+        // Pile à la borne : lu ; un membre de plus : refusé, même loin de l'échéance.
+        let vide = membre(b"", &SIMPLE);
+        assert_eq!(lire(&vide.repeat(MEMBRES_MAX), loin).as_deref(), Some(&b""[..]));
+        assert_eq!(lire(&vide.repeat(MEMBRES_MAX + 1), loin), None);
     }
 
     proptest::proptest! {

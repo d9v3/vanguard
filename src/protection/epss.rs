@@ -11,10 +11,10 @@
 //! `classement_epss`). Le banc de fuzzing l'inclut par son chemin, avec `archives`.
 //!
 //! Lu EN FLUX : le contenu décompressé passe par morceaux de 64 Kio et n'est jamais gardé entier ; seules les CVE
-//! demandées gardent leur score. Tout ce qui sort des bornes est refusé : une ligne fautive (CVE hors forme, score hors
-//! de [0, 1], NaN, infini, virgule décimale, ligne trop longue) est écartée ET comptée, jamais lue comme un score de 0 ;
-//! un en-tête absent, une `score_date` absente ou illisible, trop de lignes ou une archive abîmée rendent toute la
-//! liste illisible.
+//! demandées gardent leur score. Tout ce qui sort des bornes est refusé : une ligne fautive (CVE hors forme, score
+//! hors de la forme stricte ou de [0, 1], virgule décimale, ligne trop longue) est écartée ET comptée, jamais lue
+//! comme un score de 0 ; un en-tête absent, une `score_date` absente ou hors forme, trop de lignes ou une archive
+//! abîmée rendent toute la liste illisible.
 
 // Ni débordement ni `as` : module lu par le banc de fuzzing, sur des données hostiles (Cargo.toml, [lints.clippy]).
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
@@ -57,7 +57,7 @@ pub(crate) fn cve_stricte(texte: &str) -> Option<String> {
 pub(crate) enum Illisible {
     /// Pas du gzip, coupé, abîmé (CRC ou taille faux), plus grand que `DECOMPRESSE_MAX` ou trop lent.
     Archive,
-    /// Plus de `COMPRESSE_MAX` octets compressés, ou plus de `DECOMPRESSE_MAX` octets en clair.
+    /// Plus de `COMPRESSE_MAX` octets compressés (ou, pour `lire_csv` qui lit le clair, plus de `DECOMPRESSE_MAX`).
     TropGrande,
     /// Plus de `LIGNES_MAX` lignes.
     TropDeLignes,
@@ -65,7 +65,7 @@ pub(crate) enum Illisible {
     Entete,
     /// L'en-tête n'a pas de `score_date`, ou en a deux.
     DateManquante,
-    /// La `score_date` n'est pas une date.
+    /// La `score_date` n'a pas la forme exacte (`date_de`), ou n'est pas une date.
     DateFausse,
     /// La deuxième ligne n'est pas `cve,epss,percentile`.
     Colonnes,
@@ -249,7 +249,8 @@ impl<'a> Lecteur<'a> {
                 }
                 Err(e) => self.erreur = Some(e),
             },
-            Etape::Colonnes if ligne == COLONNES => self.etape = Etape::Donnees,
+            // Une ligne trop longue n'est gardée qu'en partie : son début seul ne fait pas la ligne des colonnes.
+            Etape::Colonnes if !trop_longue && ligne == COLONNES => self.etape = Etape::Donnees,
             Etape::Colonnes => self.erreur = Some(Illisible::Colonnes),
             Etape::Donnees => match donnee(&ligne).filter(|_| !trop_longue) {
                 Some((cle, cve, score)) => {
@@ -283,13 +284,31 @@ fn entete(ligne: &[u8]) -> Result<i64, Illisible> {
     date_de(date).ok_or(Illisible::DateFausse)
 }
 
-/// `score_date` en secondes depuis 1970 : `2026-11-30T12:00:22Z` aujourd'hui (RFC 3339), `2023-03-26T00:00:00+0000`
-/// dans les fichiers d'avant 2024.
+/// `score_date` en secondes depuis 1970, de la forme EXACTE `2026-11-30T12:00:22Z` (aujourd'hui) ou
+/// `2023-03-26T00:00:00+0000` (avant 2024) : chiffres ASCII, « T » et « Z » majuscules, toujours UTC, seconde sous 60,
+/// année de 2021 (le premier fichier de FIRST) à 2100. Les autres formes que lisent les lecteurs de dates (minuscules,
+/// espace, année signée ou à cinq chiffres, seconde intercalaire) sont refusées : la date mène l'anti-recul.
 fn date_de(texte: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(texte)
-        .or_else(|_| chrono::DateTime::parse_from_str(texte, "%Y-%m-%dT%H:%M:%S%z"))
+    let (jour_heure, zone) = (texte.get(..19)?, texte.get(19..)?);
+    if !matches!(zone, "Z" | "+0000") {
+        return None;
+    }
+    let forme = b"0000-00-00T00:00:00";
+    let exacte = jour_heure
+        .bytes()
+        .zip(forme.iter())
+        .all(|(o, &f)| if f == b'0' { o.is_ascii_digit() } else { o == f });
+    if !exacte || jour_heure.len() != forme.len() {
+        return None;
+    }
+    let nombre = |de: usize, a: usize| jour_heure.get(de..a)?.parse::<u32>().ok();
+    let annee = i32::try_from(nombre(0, 4)?)
         .ok()
-        .map(|d| d.timestamp())
+        .filter(|a| (2021..=2100).contains(a))?;
+    let jour = chrono::NaiveDate::from_ymd_opt(annee, nombre(5, 7)?, nombre(8, 10)?)?;
+    // `from_hms_opt` refuse la seconde 60, que `%S` accepte.
+    let heure = chrono::NaiveTime::from_hms_opt(nombre(11, 13)?, nombre(14, 16)?, nombre(17, 19)?)?;
+    Some(jour.and_time(heure).and_utc().timestamp())
 }
 
 /// Une ligne de données : exactement trois champs, une CVE stricte et deux scores finis dans [0, 1]. Rend la clé de
@@ -302,15 +321,34 @@ fn donnee(ligne: &[u8]) -> Option<(u64, String, f64)> {
     if champs.next().is_some() {
         return None;
     }
-    let cve = cve_stricte(cve)?;
+    // La forme exacte, sans la tolérance de `cve_stricte` (rognée, mise en majuscules) : FIRST l'écrit ainsi, et une
+    // autre écriture ferait deux noms pour la même CVE.
+    let cve = cve_stricte(cve).filter(|s| s == cve && !zero_de_tete(s))?;
     let epss = score(epss)?;
     score(percentile)?;
     Some((cle(&cve)?, cve, epss))
 }
 
-/// Un score : un nombre fini dans [0, 1]. NaN, infini, négatif, plus de 1 : rien (jamais 0 à la place).
+/// Un numéro de plus de quatre chiffres qui commence par 0 (`CVE-2099-00001`) : la même CVE que `CVE-2099-0001`,
+/// écrite autrement. FIRST ne l'écrit jamais ainsi (vérifié sur le fichier du 30 nov. 2026).
+fn zero_de_tete(cve: &str) -> bool {
+    cve.rsplit_once('-')
+        .is_some_and(|(_, numero)| numero.len() > 4 && numero.starts_with('0'))
+}
+
+/// Un score, de la forme stricte qu'écrit FIRST : des chiffres ASCII, puis un point et des chiffres, puis un exposant
+/// négatif d'un ou deux chiffres (`2e-05`, vu dans les percentiles du 30 nov. 2026) ; chaque partie facultative après
+/// les premiers chiffres. Ni signe, ni blanc, ni `.5`, ni `1.`, ni NaN, ni infini, et dans [0, 1] : sinon rien
+/// (jamais 0 à la place).
 fn score(texte: &str) -> Option<f64> {
-    let v: f64 = texte.trim().parse().ok()?;
+    let chiffres = |t: &str| !t.is_empty() && t.bytes().all(|o| o.is_ascii_digit());
+    let (mantisse, exposant) = texte.split_once('e').unwrap_or((texte, ""));
+    let (entier, decimales) = mantisse.split_once('.').unwrap_or((mantisse, "0"));
+    let exposant_juste = exposant.is_empty() || exposant.strip_prefix('-').is_some_and(|e| chiffres(e) && e.len() <= 2);
+    if !(chiffres(entier) && chiffres(decimales) && exposant_juste) {
+        return None;
+    }
+    let v: f64 = texte.parse().ok()?;
     (v.is_finite() && (0.0..=1.0).contains(&v)).then_some(v)
 }
 
@@ -426,8 +464,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// Une bombe : un petit gzip qui donnerait plus de 64 Mio. Refusée, sans que le lecteur garde plus d'une ligne ;
-    /// plusieurs membres dont la somme dépasse : refusés aussi.
+    /// Une bombe : un petit gzip qui donnerait plus de 64 Mio. Refusée, le lecteur ne gardant de chaque ligne que ses
+    /// `LIGNE_MAX + 1` premiers octets ; plusieurs membres dont la somme dépasse : refusés aussi.
     #[test]
     fn bombe_gzip_refusee() {
         let mut contenu = ENTETE.as_bytes().to_vec();
@@ -502,6 +540,13 @@ pub(crate) mod tests {
                 Illisible::Colonnes,
             ),
             (
+                format!(
+                    "#model_version:v1,score_date:2026-11-30T12:00:22Z\ncve,epss,percentile{}\n",
+                    "x".repeat(60)
+                ),
+                Illisible::Colonnes,
+            ),
+            (
                 format!("#model_version:v1,score_date:2026-11-30T12:00:22Z\ncve,percentile,epss\n{lignes}"),
                 Illisible::Colonnes,
             ),
@@ -522,6 +567,63 @@ pub(crate) mod tests {
             assert_eq!(lire_csv(csv.as_bytes(), &HashSet::new()), Err(attendu), "{csv:?}");
             assert_eq!(lire(&gzip(csv.as_bytes()), &HashSet::new()), Err(attendu), "{csv:?}");
         }
+        // Des dates que lisent les lecteurs de dates, mais hors de la forme exacte : refusées par le lecteur lui-même.
+        for date in [
+            "99999-11-30T12:00:22Z",
+            "-0001-11-30T12:00:22Z",
+            "+2026-11-30T12:00:22Z",
+            "2026-11-30t12:00:22z",
+            "2026-11-30t12:00:22Z",
+            "2026-11-30 12:00:22Z",
+            "2026-12-31T23:59:60Z",
+            "2026-11-30T12:00:22+0100",
+            "2026-11-30T12:00:22+00:00",
+            "2026-11-30T12:00:22.5Z",
+            "2026-11-30T12:00Z",
+            "2020-11-30T12:00:22Z",
+            "2101-01-01T00:00:00Z",
+            "２026-11-30T12:00:22Z",
+            "2026-02-30T12:00:22Z",
+        ] {
+            let csv = format!("#model_version:v1,score_date:{date}\ncve,epss,percentile\n{lignes}");
+            assert_eq!(
+                lire_csv(csv.as_bytes(), &HashSet::new()),
+                Err(Illisible::DateFausse),
+                "{date}"
+            );
+        }
+        for (date, secondes) in [
+            ("2021-01-01T00:00:00Z", 1_609_459_200),
+            ("2100-12-31T23:59:59+0000", 4_133_980_799),
+        ] {
+            let csv = format!("#model_version:v1,score_date:{date}\ncve,epss,percentile\n{lignes}");
+            assert_eq!(
+                lire_csv(csv.as_bytes(), &HashSet::new()).map(|l| l.date),
+                Ok(secondes),
+                "{date}"
+            );
+        }
+    }
+
+    /// La ligne des colonnes suivie de déchets, coupée au bord d'un morceau ou d'un membre : jamais prise pour elle.
+    #[test]
+    fn colonnes_suivies_de_dechets_refusees() {
+        let entete = "#model_version:v1,score_date:2026-11-30T12:00:22Z\n";
+        let dechets = "y".repeat(99);
+        // Par le lecteur : la ligne des colonnes dans un morceau, cent octets de plus dans le suivant.
+        let vide = HashSet::new();
+        let mut l = Lecteur::new(&vide);
+        assert!(l.pousser(entete.as_bytes()) && l.pousser(b"cve,epss,percentile"));
+        assert!(!l.pousser(format!("{dechets}\n").as_bytes()));
+        assert_eq!(l.erreur, Some(Illisible::Colonnes));
+        // En deux membres gzip : le premier finit pile après « percentile ».
+        let mut gz = gzip(format!("{entete}cve,epss,percentile").as_bytes());
+        gz.extend(gzip(format!("{dechets}\nCVE-2099-0001,0.5,0.9\n").as_bytes()));
+        assert_eq!(lire(&gz, &vide), Err(Illisible::Colonnes));
+        // La même coupure, sans déchets : lue.
+        let mut gz = gzip(format!("{entete}cve,epss,percentile").as_bytes());
+        gz.extend(gzip(b"\nCVE-2099-0001,0.5,0.9\n"));
+        assert_eq!(lire(&gz, &vide).map(|l| l.lignes), Ok(1));
     }
 
     /// Un score hors de [0, 1], NaN, infini, à virgule, vide : la ligne est écartée ET comptée, jamais lue 0.
@@ -538,6 +640,50 @@ pub(crate) mod tests {
         assert_eq!((lu.lignes, lu.refusees), (1, 9));
         assert_eq!(lu.scores.len(), 1, "{:?}", lu.scores);
         assert_eq!(lu.scores["CVE-2099-0010"], 0.25);
+        // Hors de la forme stricte, même si `f64` les lit : signe, zéro négatif, point seul d'un côté, blancs (ASCII
+        // ou Unicode), exposant positif, majuscule ou trop long, chiffres non ASCII.
+        let hors_forme = [
+            "-0",
+            "-0.0",
+            "+0.5",
+            ".5",
+            "1.",
+            " 0.5",
+            "0.5 ",
+            "\u{a0}0.5",
+            "0.5\u{2003}",
+            "5e-1x",
+            "1e1",
+            "1e+0",
+            "1E-1",
+            "1e-001",
+            "1e",
+            "1e-",
+            "0x1",
+            "٠.5",
+            "0.5.1",
+            "1_0",
+            "infinity",
+            "1.0e-05e-1",
+        ];
+        for epss in hors_forme {
+            for ligne in [format!("CVE-2099-0001,{epss},0.5"), format!("CVE-2099-0001,0.5,{epss}")] {
+                let lu = lire_csv(format!("{ENTETE}{ligne}\n").as_bytes(), &demandees).unwrap();
+                assert_eq!((lu.lignes, lu.refusees, lu.scores.len()), (0, 1, 0), "{ligne:?}");
+            }
+        }
+        // La forme stricte : entier, décimales, exposant négatif de un ou deux chiffres (celui des percentiles réels).
+        for (texte, valeur) in [
+            ("0", 0.0),
+            ("1", 1.0),
+            ("0.000", 0.0),
+            ("0.5", 0.5),
+            ("5e-1", 0.5),
+            ("2e-05", 2e-5),
+        ] {
+            assert_eq!(score(texte), Some(valeur), "{texte}");
+        }
+        assert!(score("0").is_some_and(f64::is_sign_positive));
     }
 
     /// Une ligne de 65 octets est écartée et comptée ; une de 64 se lit. Une CVE hors forme aussi.
@@ -570,6 +716,26 @@ pub(crate) mod tests {
         });
         let lu = lire_csv(format!("{ENTETE}{csv}").as_bytes(), &HashSet::new()).unwrap();
         assert_eq!((lu.lignes, lu.refusees), (0, hors_forme.len() as u64));
+        // Dans la liste de FIRST, la forme exacte : ni minuscules, ni blancs, ni zéro de tête au-delà de 4 chiffres (la
+        // même CVE écrite autrement), même si `cve_stricte` les reprend pour le catalogue KEV.
+        let autrement = [
+            "cve-2099-0001",
+            "Cve-2099-0001",
+            " CVE-2099-0001",
+            "CVE-2099-0001\t",
+            "CVE-2099-00001",
+        ];
+        let csv = autrement.iter().fold(String::new(), |mut csv, c| {
+            writeln!(csv, "{c},0.5,0.9").unwrap();
+            csv
+        });
+        let lu = lire_csv(format!("{ENTETE}{csv}").as_bytes(), &ensemble(&["CVE-2099-0001"])).unwrap();
+        assert_eq!(
+            (lu.lignes, lu.refusees, lu.scores.len()),
+            (0, autrement.len() as u64, 0)
+        );
+        let lu = lire_csv(format!("{ENTETE}CVE-2099-10001,0.5,0.9\n").as_bytes(), &HashSet::new()).unwrap();
+        assert_eq!((lu.lignes, lu.refusees), (1, 0));
         // La forme stricte, partagée avec le catalogue KEV : rognée, en majuscules.
         assert_eq!(cve_stricte(" cve-2024-3400 ").as_deref(), Some("CVE-2024-3400"));
         assert_eq!(cve_stricte("CVE-2024-340"), None);
@@ -590,13 +756,19 @@ pub(crate) mod tests {
         assert_eq!(lire_csv(&vides, &HashSet::new()), Err(Illisible::TropDeLignes));
     }
 
-    /// Une CVE en double : comptée une fois, et son score le plus haut gardé (jamais le plus bas).
+    /// Une CVE en double : comptée une fois, et son score le plus haut gardé (jamais le plus bas), dans les deux
+    /// ordres : le dernier lu ne gagne pas, le premier non plus.
     #[test]
     fn doublons_comptes_score_le_plus_haut() {
-        let csv = format!("{ENTETE}CVE-2099-0001,0.9,0.9\nCVE-2099-0001,0.0,0.1\nCVE-2099-00001,0.2,0.1\n");
-        let lu = lire_csv(csv.as_bytes(), &ensemble(&["CVE-2099-0001"])).unwrap();
-        assert_eq!((lu.lignes, lu.doublons), (1, 2));
-        assert_eq!(lu.scores["CVE-2099-0001"], 0.9);
+        for lignes in [
+            "CVE-2099-0001,0.9,0.9\nCVE-2099-0001,0.0,0.1\nCVE-2099-0001,0.2,0.1\n",
+            "CVE-2099-0001,0.0,0.1\nCVE-2099-0001,0.9,0.9\nCVE-2099-0001,0.2,0.1\n",
+            "CVE-2099-0001,0.0,0.1\nCVE-2099-0001,0.2,0.1\nCVE-2099-0001,0.9,0.9\n",
+        ] {
+            let lu = lire_csv(format!("{ENTETE}{lignes}").as_bytes(), &ensemble(&["CVE-2099-0001"])).unwrap();
+            assert_eq!((lu.lignes, lu.doublons), (1, 2), "{lignes}");
+            assert_eq!(lu.scores["CVE-2099-0001"], 0.9, "{lignes}");
+        }
     }
 
     /// Le vrai fichier de FIRST, donné à la main (`VANGUARD_EPSS_REEL=chemin`) : lu entier, sans refus. La veille de
@@ -604,14 +776,26 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "vrai fichier de FIRST, à la main : VANGUARD_EPSS_REEL=chemin cargo test -- --ignored vrai_fichier"]
     fn vrai_fichier_si_donne() {
-        let chemin = std::env::var_os("VANGUARD_EPSS_REEL").expect("VANGUARD_EPSS_REEL : le chemin du vrai fichier");
+        let Some(chemin) = std::env::var_os("VANGUARD_EPSS_REEL") else {
+            return crate::essais::saute("VANGUARD_EPSS_REEL non donné : le chemin du vrai fichier de FIRST");
+        };
         let gz = std::fs::read(chemin).unwrap();
         let lu = lire(&gz, &ensemble(&["CVE-2024-3400"])).unwrap();
+        // L'en-tête lu : une date de calcul de FIRST, dans la plage acceptée et pas dans le futur.
+        let maintenant = chrono::Utc::now().timestamp();
         assert!(
-            lu.lignes > 200_000 && lu.refusees == 0 && lu.doublons == 0,
-            "{} {}",
-            lu.lignes,
-            lu.refusees
+            lu.date > 1_609_459_200 && lu.date <= maintenant,
+            "score_date : {}",
+            lu.date
+        );
+        // Au-dessus du plancher de la garde, sans une ligne écartée ni doublée.
+        assert!(lu.lignes >= 200_000, "{} lignes", lu.lignes);
+        assert_eq!((lu.refusees, lu.doublons), (0, 0));
+        // Une CVE connue, exploitée (PAN-OS, KEV) : présente, avec un score dans [0, 1].
+        let score = lu.scores.get("CVE-2024-3400").copied();
+        assert!(
+            score.is_some_and(|s| (0.0..=1.0).contains(&s)),
+            "CVE-2024-3400 : {score:?}"
         );
     }
 }

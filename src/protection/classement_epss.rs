@@ -9,10 +9,13 @@
 //! l'EPSS. Sans classement (pas de liste, liste illisible, refusée par la garde ou trop vieille), rien ne baisse et
 //! rien n'est dit faible : la réserve « classement EPSS non disponible : … » est dite (`non_disponible`).
 //!
-//! La liste n'est protégée que par TLS : une réponse qui recule dans le temps (`score_date`), maigrit d'un coup, passe
-//! sous le plancher ou se date dans le futur est refusée par la garde du cache (`GARDE`), et la copie d'avant sert, ce
-//! que la réserve dit. Une liste forgée plus récente passerait : elle peut faire MONTER une faille à tort, jamais en
-//! cacher une, puisque rien ne baisse.
+//! La liste n'est protégée que par TLS : une réponse qui recule dans le temps (`score_date`), maigrit ou grossit d'un
+//! coup, passe sous le plancher ou se date dans le futur est refusée par la garde du cache (`GARDE`), et la copie
+//! d'avant sert, ce que la réserve dit. Une liste forgée plus récente, de taille vraisemblable, passerait. Elle peut
+//! faire monter une faille à tort, taire une montée (un score bas forgé), changer l'ordre et donc les noms montrés,
+//! et, acceptée une fois, faire refuser les vraies listes un temps (base de la garde, `GARDE.base_max` au plus). Elle
+//! ne peut ni baisser un niveau sous celui du bilan sans EPSS, ni changer un compte, ni sortir une faille du
+//! catalogue KEV du critique.
 
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
@@ -80,11 +83,18 @@ pub(crate) fn demande() -> crate::http::Demande<'static> {
 
 /// Les scores des CVE demandées, et ce qui empêche de croire la liste lue complète et à jour (une phrase par
 /// réserve : copie pas rafraîchie, liste reçue refusée, scores figés, lignes écartées). Une CVE sans score n'est
-/// jamais dite « faible » : elle garde sa place.
+/// jamais dite « faible » : elle garde un rang neutre (`comparer`), et les CVE demandées absentes de la liste se
+/// disent à part (`sans_score`).
 #[derive(Debug, Default)]
 pub(crate) struct Classement {
     scores: HashMap<String, f64>,
     pub reserves: Vec<String>,
+    /// « N faille(s) sur M sans score EPSS » : une note, pas un doute, tant que la liste trouve la plupart des CVE
+    /// (la vraie liste ne note pas les CVE de moins d'un jour, ni les rejetées).
+    pub sans_score: Option<String>,
+    /// Plus de la moitié des CVE demandées sans score (aucune, a fortiori) : la liste n'est pas comptée lue (une
+    /// liste forgée, ou des identifiants changés en amont) ; `sans_score` devient une réserve.
+    pub suspect: bool,
 }
 
 impl Classement {
@@ -94,7 +104,26 @@ impl Classement {
         Classement {
             scores: scores.iter().map(|(c, s)| ((*c).to_string(), *s)).collect(),
             reserves: reserves.iter().map(|r| (*r).to_string()).collect(),
+            ..Classement::default()
         }
+    }
+
+    /// Le classement d'une liste inventée (`liste_inventee`), lue comme une copie fraîche, pour les essais de ceux
+    /// qui s'en servent.
+    #[cfg(test)]
+    pub(crate) fn de_liste_pour_essai(octets: Vec<u8>, cves: &HashSet<String>) -> Result<Classement, String> {
+        lire_copie(
+            (octets, Duration::ZERO),
+            None,
+            cves,
+            crate::socle::cache::maintenant_signe(),
+        )
+        .map_err(String::from)
+    }
+
+    /// Tout ce qui est à dire du classement, dans l'ordre : les réserves, puis les CVE sans score.
+    pub(crate) fn a_dire(&self) -> impl Iterator<Item = &String> {
+        self.reserves.iter().chain(&self.sans_score)
     }
 
     /// Le score d'une CVE, s'il est connu.
@@ -120,24 +149,44 @@ impl Classement {
     }
 }
 
-/// L'ordre de deux failles : celle du catalogue KEV d'abord, toujours ; puis la plus haute probabilité ; une faille
-/// sans score après celles qui en ont un (sans rien en conclure : elle n'est pas dite faible).
+/// L'ordre de deux failles : celle du catalogue KEV d'abord, toujours ; puis la plus haute probabilité. Une faille
+/// sans score prend un rang neutre, au seuil (`epss::SEUIL`) : après celles qui l'atteignent, avant celles qu'on sait
+/// sous le seuil. Retirer sa ligne de la liste ne la relègue donc jamais derrière une faille connue faible, et rien
+/// n'en est conclu : elle n'est pas dite faible.
 pub(crate) fn comparer(kev_a: bool, epss_a: Option<f64>, kev_b: bool, epss_b: Option<f64>) -> Ordering {
-    kev_b.cmp(&kev_a).then_with(|| match (epss_a, epss_b) {
-        (Some(a), Some(b)) => b.total_cmp(&a),
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        (None, None) => Ordering::Equal,
-    })
+    let rang = |e: Option<f64>| e.unwrap_or(SEUIL);
+    kev_b
+        .cmp(&kev_a)
+        .then_with(|| rang(epss_b).total_cmp(&rang(epss_a)))
+        .then_with(|| epss_b.is_some().cmp(&epss_a.is_some()))
 }
 
-/// « 34 % » : une probabilité de l'EPSS, arrondie à l'unité ; sous 1 %, « < 1 % ».
+/// « 34 % » : une probabilité de l'EPSS, arrondie à l'unité ; sous 1 % (ou un score hors forme, que le lecteur
+/// refuse déjà), « < 1 % », jamais « -0 % ».
 pub(crate) fn pour_cent(p: f64) -> String {
     let arrondi = format!("{:.0}", p * 100.0);
-    if arrondi == "0" {
+    if p.is_nan() || p.is_sign_negative() || arrondi == "0" {
         return tr!("< 1 %", "< 1%").to_string();
     }
     trf!("{arrondi} %", "{arrondi}%")
+}
+
+/// Une phrase finie : un point, sauf après « ? », « ! » ou un point (« pas d'Internet ? » ne prend pas de point).
+pub(crate) fn phrase(t: &str) -> String {
+    if t.ends_with(['.', '?', '!']) {
+        t.to_string()
+    } else {
+        format!("{t}.")
+    }
+}
+
+/// Une phrase qui commence par une majuscule.
+pub(crate) fn majuscule(t: &str) -> String {
+    let mut c = t.chars();
+    let Some(p) = c.next() else {
+        return String::new();
+    };
+    p.to_uppercase().chain(c).collect()
 }
 
 /// La réserve d'un classement qui manque : rien n'est baissé ni dit faible.
@@ -248,13 +297,23 @@ fn lire_copie(
         ));
     }
     let age_source = Duration::from_secs(u64::try_from(maintenant.saturating_sub(lu.date)).unwrap_or(0));
+    // L'âge des scores quand la copie a été prise : seul celui-là dit une liste figée ou rejouée. Le reste de leur âge
+    // est celui de la copie, déjà dit (« pas rafraîchie ») : hors ligne, FIRST n'est pas en cause.
+    let age_a_la_prise = age_source.saturating_sub(age);
     if age_source > TROP_VIEILLE {
         return Err(Panne::echoue(
             CONTEXTE,
-            tr!(
-                "scores pas recalculés par FIRST depuis plus d'un mois (liste figée ou rejouée ?)",
-                "scores not recomputed by FIRST for more than a month (frozen or replayed list?)"
-            ),
+            if age_a_la_prise > TROP_VIEILLE {
+                tr!(
+                    "scores EPSS déjà vieux de plus d'un mois quand la copie a été prise (liste figée ou rejouée ?)",
+                    "EPSS scores already more than a month old when the copy was taken (frozen or replayed list?)"
+                )
+            } else {
+                tr!(
+                    "scores EPSS de plus d'un mois : copie pas rafraîchie",
+                    "EPSS scores more than a month old: copy not refreshed"
+                )
+            },
         ));
     }
     let mut reserves = Vec::new();
@@ -280,11 +339,11 @@ fn lire_copie(
         }),
         _ => {}
     }
-    if age_source > SOURCE_FIGEE {
+    if age_a_la_prise > SOURCE_FIGEE {
         reserves.push(trf!(
-            "scores EPSS pas recalculés par FIRST depuis {} jours (liste figée ou rejouée ?)",
-            "EPSS scores not recomputed by FIRST for {} days (frozen or replayed list?)",
-            age_source.as_secs() / (24 * 3600)
+            "scores EPSS déjà vieux de {} jours quand la copie a été prise (liste figée ou rejouée ?)",
+            "EPSS scores already {} days old when the copy was taken (frozen or replayed list?)",
+            age_a_la_prise.as_secs() / (24 * 3600)
         ));
     }
     if lu.refusees > 0 {
@@ -294,9 +353,22 @@ fn lire_copie(
             lu.refusees
         ));
     }
+    // Les CVE demandées que la liste ne note pas : jamais dites faibles, et dites.
+    let demandees = cves.len();
+    let manquantes = demandees.saturating_sub(lu.scores.len());
+    let sans_score = (manquantes > 0).then(|| {
+        trf!(
+            "{} faille(s) sur {} sans score EPSS (trop récentes ou absentes de la liste) : pas classée(s)",
+            "{} of {} flaw(s) with no EPSS score (too recent or missing from the list): not ranked",
+            manquantes,
+            demandees
+        )
+    });
     Ok(Classement {
         scores: lu.scores,
         reserves,
+        sans_score,
+        suspect: manquantes.saturating_mul(2) > demandees,
     })
 }
 
@@ -355,8 +427,10 @@ mod tests {
         r
     }
 
-    /// La liste demandée au serveur local (copie toujours à redemander), gardée à `lieu`, puis classée.
+    /// La liste demandée au serveur local (copie toujours à redemander, note d'un refus oubliée), gardée à `lieu`,
+    /// puis classée.
     fn recu(lieu: (&str, &str), reponse: Vec<u8>, cves: &HashSet<String>) -> Result<Classement, String> {
+        crate::socle::cache::oublier_redemande_pour_essai(lieu);
         let (adresse, fil) = serveur(reponse);
         let l = crate::socle::cache::liste_gardee(
             crate::http::Demande::get(&adresse, Duration::from_secs(5)),
@@ -422,6 +496,20 @@ mod tests {
             crate::socle::cache::juger(&GARDE, Some(base), &gz, maintenant),
             Err(Invraisemblance::Retrecie)
         );
+        // Gonflée : plus d'un quart de plus que la base (elle deviendrait la base et bloquerait les vraies).
+        let base = Mesure {
+            date: m.date,
+            entrees: 150_000,
+        };
+        assert_eq!(
+            crate::socle::cache::juger(&GARDE, Some(base), &gz, maintenant),
+            Err(Invraisemblance::Gonflee)
+        );
+        let base = Mesure {
+            date: m.date,
+            entrees: 160_000,
+        };
+        assert!(crate::socle::cache::juger(&GARDE, Some(base), &gz, maintenant).is_ok());
         // Datée dans le futur.
         let futur = (chrono::Utc::now() + chrono::Duration::hours(2))
             .format("%Y-%m-%dT%H:%M:%SZ")
@@ -469,10 +557,18 @@ mod tests {
             neuve,
             "la copie gardée n'a pas changé"
         );
-        // Rétrécie : 200 000 contre 260 000.
-        let grande = liste_inventee(&date, 260_000, &plus);
-        recu(lieu, reponse("200 OK", &grande), &cves).unwrap();
-        let c = recu(lieu, reponse("200 OK", &neuve), &cves).unwrap();
+        // Gonflée : 260 000 contre 200 000, refusée (elle serait devenue la base et aurait bloqué les vraies).
+        let gonflee = liste_inventee(&date, 260_000, &plus);
+        let c = recu(lieu, reponse("200 OK", &gonflee), &cves).unwrap();
+        assert!(c.reserves[0].contains("quart"), "{:?}", c.reserves);
+        // Rétrécie : 240 000 contre 310 000 (atteints par deux hausses d'au plus un quart : acceptées).
+        for n in [250_000, 310_000] {
+            let grande = liste_inventee(&date, n, &plus);
+            let c = recu(lieu, reponse("200 OK", &grande), &cves).unwrap();
+            assert_eq!(c.reserves, Vec::<String>::new(), "{n}");
+        }
+        let petite = liste_inventee(&date, 240_000, &plus);
+        let c = recu(lieu, reponse("200 OK", &petite), &cves).unwrap();
         assert!(c.reserves[0].contains("cinquième"), "{:?}", c.reserves);
         // Panne : la copie d'avant sert, rien n'est dit faible.
         let c = recu(lieu, reponse("500 Internal Server Error", b"panne"), &cves).unwrap();
@@ -510,13 +606,19 @@ mod tests {
             c.reserves,
             ["copie EPSS vieille de 30 h, pas rafraîchie (pas d'Internet ?)"]
         );
-        let c = lire(&il_y_a(8 * 24), 1, None).unwrap();
+        let c = lire(&il_y_a(8 * 24 + 1), 1, None).unwrap();
         assert_eq!(
             c.reserves,
-            ["scores EPSS pas recalculés par FIRST depuis 8 jours (liste figée ou rejouée ?)"]
+            ["scores EPSS déjà vieux de 8 jours quand la copie a été prise (liste figée ou rejouée ?)"]
         );
         let e = lire(&il_y_a(31 * 24), 1, None).unwrap_err();
-        assert!(e.contains("plus d'un mois"), "{e}");
+        assert_eq!(
+            e,
+            "scores EPSS déjà vieux de plus d'un mois quand la copie a été prise (liste figée ou rejouée ?)"
+        );
+        // Une copie de 20 jours, des scores déjà de 15 jours à la prise : plus d'un mois en tout, la copie en cause.
+        let e = lire(&il_y_a(35 * 24), 20 * 24, Some(Echec::SansReponse)).unwrap_err();
+        assert_eq!(e, "scores EPSS de plus d'un mois : copie pas rafraîchie");
         let e = lire(&il_y_a(1), 31 * 24, Some(Echec::SansReponse)).unwrap_err();
         assert_eq!(
             e,
@@ -543,8 +645,9 @@ mod tests {
         assert_eq!(c.reserves, ["1 ligne(s) de la liste EPSS illisible(s), écartée(s)"]);
         // En anglais, sans un mot de français.
         let en = crate::langue::en_anglais(|| {
-            let mut v = lire(&il_y_a(8 * 24), 30, Some(Echec::SansReponse)).unwrap().reserves;
+            let mut v = lire(&il_y_a(9 * 24), 30, Some(Echec::SansReponse)).unwrap().reserves;
             v.push(lire(&il_y_a(31 * 24), 1, None).unwrap_err());
+            v.push(lire(&il_y_a(35 * 24), 20 * 24, None).unwrap_err());
             v.push(lire(&il_y_a(1), 31 * 24, None).unwrap_err());
             v.push(lire(&futur, 1, None).unwrap_err());
             v.push(
@@ -557,12 +660,17 @@ mod tests {
             v.push(pour_cent(0.004));
             v
         });
-        assert_eq!(en.len(), 9, "{en:?}");
+        assert_eq!(en.len(), 10, "{en:?}");
         for t in &en {
             anglais_pur(t);
         }
         assert_eq!(en[0], "EPSS copy 30 h old, not refreshed (no Internet?)");
-        assert_eq!(en[6], "EPSS ranking not available: no Internet?");
+        assert_eq!(
+            en[1],
+            "EPSS scores already 7 days old when the copy was taken (frozen or replayed list?)"
+        );
+        assert_eq!(en[3], "EPSS scores more than a month old: copy not refreshed");
+        assert_eq!(en[7], "EPSS ranking not available: no Internet?");
         let refus = Some(Echec::Invraisemblable(Invraisemblance::Recul));
         let fr = lire(&il_y_a(1), 2, refus).unwrap().reserves;
         assert_eq!(
@@ -584,14 +692,40 @@ mod tests {
         anglais_pur(&en[0]);
     }
 
-    /// L'ordre : le KEV d'abord, toujours, même d'EPSS 0 ; puis l'EPSS ; sans score, après, sans être dit faible.
+    /// L'ordre : le KEV d'abord, toujours, même d'EPSS 0 ou sans score ; puis l'EPSS ; sans score, au seuil : après
+    /// celles qui l'atteignent, avant celles qu'on sait sous le seuil, sans être dite faible.
     #[test]
     fn ordre_kev_d_abord() {
         assert_eq!(comparer(true, Some(0.0), false, Some(0.99)), Ordering::Less);
         assert_eq!(comparer(true, None, false, Some(0.99)), Ordering::Less);
+        assert_eq!(comparer(false, Some(0.99), true, None), Ordering::Greater);
         assert_eq!(comparer(false, Some(0.5), false, Some(0.2)), Ordering::Less);
-        assert_eq!(comparer(false, None, false, Some(0.0)), Ordering::Greater);
         assert_eq!(comparer(true, Some(0.1), true, Some(0.9)), Ordering::Greater);
+        // Sans score : devant une faille connue sous le seuil (même à 0), derrière une au seuil ou plus.
+        assert_eq!(comparer(false, None, false, Some(0.0)), Ordering::Less);
+        assert_eq!(comparer(false, None, false, Some(0.099_99)), Ordering::Less);
+        assert_eq!(comparer(false, None, false, Some(SEUIL)), Ordering::Greater);
+        assert_eq!(comparer(false, Some(SEUIL), false, None), Ordering::Less);
+        assert_eq!(comparer(false, None, false, Some(0.5)), Ordering::Greater);
+        assert_eq!(comparer(false, None, false, None), Ordering::Equal);
+        let mut v = [
+            (false, Some(0.0)),
+            (false, None),
+            (true, Some(0.0)),
+            (false, Some(0.4)),
+            (true, None),
+        ];
+        v.sort_by(|a, b| comparer(a.0, a.1, b.0, b.1));
+        assert_eq!(
+            v,
+            [
+                (true, None),
+                (true, Some(0.0)),
+                (false, Some(0.4)),
+                (false, None),
+                (false, Some(0.0))
+            ]
+        );
         let c = Classement {
             scores: [
                 (UNE, 0.5),
@@ -602,7 +736,7 @@ mod tests {
             .into_iter()
             .map(|(c, s)| (c.to_string(), s))
             .collect(),
-            reserves: Vec::new(),
+            ..Classement::default()
         };
         let toutes = [UNE, AUTRE, "CVE-2099-0001", "CVE-2099-0002", "CVE-2099-0003", UNE];
         // CVE-2099-0002 au KEV : déjà critique, pas répétée ici ; sous le seuil et sans score : pas nommées.
@@ -610,6 +744,73 @@ mod tests {
         assert_eq!(pour_cent(0.31), "31 %");
         assert_eq!(pour_cent(0.004_9), "< 1 %");
         assert_eq!(pour_cent(1.0), "100 %");
+        // Jamais « -0 % » ni « NaN % », même d'un score que le lecteur aurait dû refuser.
+        for p in [-0.0, -0.004, -0.5, f64::NAN, 0.0] {
+            assert_eq!(pour_cent(p), "< 1 %", "{p}");
+        }
+        assert_eq!(crate::langue::en_anglais(|| pour_cent(-0.0)), "< 1%");
+    }
+
+    /// Hors ligne dix jours, une copie saine de dix jours (scores de 10,5 jours) : une seule réserve, la copie pas
+    /// rafraîchie ; FIRST n'est pas accusée d'une liste figée.
+    #[test]
+    fn hors_ligne_dix_jours_une_seule_reserve() {
+        let cves = ensemble(&[UNE]);
+        let c = lire_copie(
+            (liste_inventee(&il_y_a(252), 100, ""), Duration::from_hours(240)),
+            Some(Echec::HorsLigne),
+            &cves,
+            crate::socle::cache::maintenant_signe(),
+        )
+        .unwrap();
+        assert_eq!(
+            c.reserves,
+            [format!(
+                "copie EPSS vieille de 10 jours, pas rafraîchie ({})",
+                Echec::HorsLigne.raison()
+            )]
+        );
+        assert_eq!((c.sans_score, c.suspect), (None, false));
+    }
+
+    /// Des CVE demandées absentes de la liste : dites (« sans score »), jamais « faibles » ; plus de la moitié (ou
+    /// toutes) : la liste est suspecte.
+    #[test]
+    fn cves_sans_score_dites() {
+        let gz = || liste_inventee(&il_y_a(1), 100, "");
+        // Aucune des cinq : suspecte.
+        let cinq = ensemble(&[
+            "CVE-2099-0001",
+            "CVE-2099-0002",
+            "CVE-2099-0003",
+            "CVE-2099-0004",
+            "CVE-2099-0005",
+        ]);
+        let c = Classement::de_liste_pour_essai(gz(), &cinq).unwrap();
+        assert_eq!(
+            c.sans_score.as_deref(),
+            Some("5 faille(s) sur 5 sans score EPSS (trop récentes ou absentes de la liste) : pas classée(s)")
+        );
+        assert!(c.suspect && c.reserves.is_empty());
+        assert_eq!(c.a_dire().count(), 1);
+        // Une sur trois : dite, pas suspecte.
+        let trois = ensemble(&["CVE-2099-1000001", "CVE-2099-1000002", "CVE-2099-0001"]);
+        let c = Classement::de_liste_pour_essai(gz(), &trois).unwrap();
+        assert!(c.sans_score.as_deref().unwrap().starts_with("1 faille(s) sur 3 "));
+        assert!(!c.suspect);
+        // Deux sur trois : suspecte.
+        let trois = ensemble(&["CVE-2099-1000001", "CVE-2099-0002", "CVE-2099-0001"]);
+        assert!(Classement::de_liste_pour_essai(gz(), &trois).unwrap().suspect);
+        // Toutes trouvées : rien.
+        let c = Classement::de_liste_pour_essai(gz(), &ensemble(&["CVE-2099-1000001"])).unwrap();
+        assert_eq!((c.sans_score, c.suspect), (None, false));
+        let en = crate::langue::en_anglais(|| Classement::de_liste_pour_essai(gz(), &cinq).unwrap().sans_score);
+        let en = en.unwrap();
+        assert_eq!(
+            en,
+            "5 of 5 flaw(s) with no EPSS score (too recent or missing from the list): not ranked"
+        );
+        anglais_pur(&en);
     }
 
     /// Sans Internet : rien ne part vers le serveur local qui compte les connexions ; sans copie, la raison ; avec
@@ -664,6 +865,14 @@ mod tests {
                 ])
                 .env(RELANCE, "1")
                 .env_remove("VANGUARD_HORS_LIGNE")
+                // Si le réglage cassait un jour, rien ne sortirait : un mandataire injoignable par construction
+                // (port 9 de la boucle locale), et aucune adresse exemptée.
+                .env("https_proxy", "http://127.0.0.1:9")
+                .env("HTTPS_PROXY", "http://127.0.0.1:9")
+                .env("all_proxy", "http://127.0.0.1:9")
+                .env("ALL_PROXY", "http://127.0.0.1:9")
+                .env_remove("no_proxy")
+                .env_remove("NO_PROXY")
                 .output()
                 .unwrap();
             let sortie = String::from_utf8_lossy(&s.stdout);

@@ -201,9 +201,11 @@ pub(crate) fn cves_jugees(juges: &[Juge]) -> std::collections::HashSet<String> {
         .collect()
 }
 
-/// Les failles exploitées de chaque logiciel rangées par l'EPSS, la plus probable d'abord (une faille sans score après
-/// les autres, sans en rien conclure) ; elles restent toutes critiques. Rend les réserves du classement : sa raison
-/// s'il manque, alors que des failles sont à classer.
+/// Les failles exploitées de chaque logiciel rangées par l'EPSS, la plus probable d'abord (une faille sans score au
+/// rang neutre de `classement_epss::comparer`, sans en rien conclure) ; elles restent toutes critiques. Le score de
+/// la première n'est gardé, pour être montré, qu'au seuil ou plus : à côté d'une faille exploitée, un EPSS bas n'a
+/// jamais l'air de rassurer. Rend ce qui est à dire du classement : sa raison s'il manque, alors que des failles sont
+/// à classer.
 pub(crate) fn classer(juges: &mut [Juge], epss: &Result<Classement, String>) -> Vec<String> {
     if juges.iter().all(|j| j.failles.is_empty()) {
         return Vec::new();
@@ -215,9 +217,13 @@ pub(crate) fn classer(juges: &mut [Juge], epss: &Result<Classement, String>) -> 
     for j in juges.iter_mut() {
         j.failles
             .sort_by(|a, b| classement_epss::comparer(true, classement.score(&a.0), true, classement.score(&b.0)));
-        j.epss = j.failles.first().and_then(|(c, _)| classement.score(c));
+        j.epss = j
+            .failles
+            .first()
+            .and_then(|(c, _)| classement.score(c))
+            .filter(|s| *s >= crate::protection::epss::SEUIL);
     }
-    classement.reserves.clone()
+    classement.a_dire().cloned().collect()
 }
 
 // ───────────────────────────── Textes ─────────────────────────────
@@ -389,12 +395,15 @@ fn mention_bilan() -> &'static str {
     )
 }
 
-/// Les réserves du classement EPSS, à la suite des failles qu'il range (« » sans réserve).
+/// Les réserves du classement EPSS, à la suite des failles qu'il range (« » sans réserve) : chacune une phrase finie,
+/// qui nomme déjà l'EPSS (jamais « Réserve EPSS : classement EPSS… », ni « ?. »).
 fn reserves_epss(b: &Bilan) -> String {
-    b.epss
-        .iter()
-        .map(|r| trf!(" Réserve EPSS : {r}.", " EPSS caveat: {r}."))
-        .collect()
+    use crate::protection::classement_epss::{majuscule, phrase};
+    b.epss.iter().fold(String::new(), |mut texte, r| {
+        texte.push(' ');
+        texte.push_str(&phrase(&majuscule(r)));
+        texte
+    })
 }
 
 /// Les raisons de tout ce qui n'a pas été vérifié : logiciels non jugés, comptes et dossiers non lus.
@@ -1236,7 +1245,8 @@ mod tests {
         let reserves = classer(&mut jg, &Ok(Classement::pour_essai(&scores, &[])));
         assert_eq!(reserves, Vec::<String>::new());
         let ordre: Vec<&str> = jg[0].failles.iter().map(|(c, _)| c.as_str()).collect();
-        assert_eq!(ordre, ["CVE-2099-0003", "CVE-2024-9680", "CVE-2099-0002"]);
+        // Sans score, CVE-2099-0002 garde un rang neutre : devant CVE-2024-9680, connue à 0.
+        assert_eq!(ordre, ["CVE-2099-0003", "CVE-2099-0002", "CVE-2024-9680"]);
         assert_eq!(jg[0].epss, Some(0.97));
         let t = ligne(&jg[0]);
         assert!(
@@ -1256,7 +1266,7 @@ mod tests {
         assert_eq!(c[0].probleme, Some(Niveau::Critique));
         assert!(
             c[0].message
-                .contains(" Réserve EPSS : classement EPSS non disponible : pas d'Internet ?."),
+                .contains(". Classement EPSS non disponible : pas d'Internet ? Versions : "),
             "{}",
             c[0].message
         );
@@ -1282,11 +1292,11 @@ mod tests {
             en.0
         );
         assert!(
-            en.0.contains(" EPSS caveat: EPSS ranking not available: no Internet?."),
+            en.0.contains(". Old EPSS copy. EPSS ranking not available: no Internet? Versions: "),
             "{}",
             en.0
         );
-        let fin = &en.0[en.0.find("EPSS caveat").unwrap()..];
+        let fin = &en.0[en.0.find("Old EPSS copy").unwrap()..];
         crate::protection::classement_epss::anglais_pur(fin);
         assert!(en.1.contains("EPSS data from FIRST"), "{}", en.1);
         // Aucune faille jugée : rien à classer, pas de réserve.
@@ -1301,5 +1311,49 @@ mod tests {
             classer(&mut sans, &Err("pas d'Internet ?".into())),
             Vec::<String>::new()
         );
+    }
+
+    /// À côté d'une faille exploitée, un EPSS bas (ou forgé à 0) n'est jamais montré ; au seuil ou plus, il l'est.
+    /// Une faille sans score n'est pas reléguée derrière des failles connues à 0 : elle reste nommée.
+    #[test]
+    fn epss_bas_jamais_montre_pres_d_une_kev() {
+        let z = Version::lire("131.0.2").unwrap();
+        let juges = |cves: &[&str]| {
+            let mut j = juger_tout(
+                vec![installe(Produit::Firefox, "131.0.1", Branche::Release)],
+                &faits_avec_avis(),
+                &Ok(kev()),
+                &|_| None,
+            );
+            j[0].failles = cves.iter().map(|c| ((*c).to_string(), z)).collect();
+            j
+        };
+        for (score, montre) in [(0.0, None), (0.004, None), (0.099_99, None), (0.97, Some("97 %"))] {
+            let mut jg = juges(&["CVE-2024-9680"]);
+            classer(&mut jg, &Ok(Classement::pour_essai(&[("CVE-2024-9680", score)], &[])));
+            let (fr, en) = (ligne(&jg[0]), crate::langue::en_anglais(|| ligne(&jg[0])));
+            match montre {
+                None => assert!(!fr.contains("EPSS") && !en.contains("EPSS"), "{fr} / {en}"),
+                Some(p) => {
+                    assert!(fr.contains(&format!("EPSS {p} : probabilité")), "{fr}");
+                    assert!(en.contains("EPSS 97%: exploitation probability"), "{en}");
+                }
+            }
+        }
+        // Cinq failles exploitées, quatre à 0 et une sans score (sa ligne retirée de la liste) : elle reste nommée.
+        let cves = [
+            "CVE-2099-0001",
+            "CVE-2099-0002",
+            "CVE-2099-0003",
+            "CVE-2099-0004",
+            "CVE-2099-0005",
+        ];
+        let zero: Vec<(&str, f64)> = cves[..4].iter().map(|c| (*c, 0.0)).collect();
+        let mut jg = juges(&cves);
+        classer(&mut jg, &Ok(Classement::pour_essai(&zero, &[])));
+        let t = ligne(&jg[0]);
+        assert!(t.contains("CVE-2099-0005"), "{t}");
+        assert_eq!(jg[0].failles[0].0, "CVE-2099-0005");
+        assert!(!t.contains("(et "), "{t}");
     }
 }

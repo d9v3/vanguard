@@ -183,7 +183,13 @@ fn juger(
     if let Some(cves) = ici.as_ref().filter(|c| !c.is_empty()) {
         match epss(cves) {
             Ok(classement) => {
-                verifies = verifies.saturating_add(1);
+                // Une liste qui ne note pas la plupart des CVE d'ici n'est pas comptée lue : sa note devient une
+                // réserve. Quelques CVE sans score (trop récentes, rejetées) ne font pas douter de la liste.
+                if classement.suspect {
+                    non_verifies.extend(classement.sans_score.iter().cloned());
+                } else {
+                    verifies = verifies.saturating_add(1);
+                }
                 non_verifies.extend(classement.reserves.iter().cloned());
                 if let Some(texte) = texte_epss(&classement, cves, &catalogue) {
                     let rang = constats
@@ -767,11 +773,30 @@ mod tests {
             debut(),
         );
         assert_eq!(r.verdict(), "non-verifie");
-        assert!(
+        // Relecture de FM-3 : chaque constat garde exactement le niveau et l'état du même bilan avec un classement
+        // lu mais vide (sans aucun score) ; la panne ne baisse rien, ne monte rien, n'efface rien.
+        let niveaux = |r: &crate::modele::resultat::Resultat| {
             r.constats
                 .iter()
-                .all(|c| c.niveau != Some(Niveau::Info) || c.etat != "probleme")
-        );
+                .map(|c| (c.regle.clone(), c.niveau, c.etat.clone()))
+                .collect::<Vec<_>>()
+        };
+        for cves in [["CVE-2026-0999"], ["CVE-2026-0001"]] {
+            let bilan = |classe: &dyn Fn() -> Result<Classement, Echec>| {
+                super::resultat(
+                    Ok(lu(cat(), UNE_HEURE)),
+                    7,
+                    jour("2026-11-10"),
+                    || Ok(ici(&cves)),
+                    |_| classe(),
+                    debut(),
+                )
+            };
+            let panne = bilan(&|| Err(Echec::echoue("essai", "FIRST a répondu 503")));
+            let vide = bilan(&|| Ok(Classement::default()));
+            assert_ne!(panne.constats.len(), 0);
+            assert_eq!(niveaux(&panne), niveaux(&vide), "{cves:?}");
+        }
         let en = crate::langue::en_anglais(|| {
             super::resultat(
                 Ok(lu(cat(), UNE_HEURE)),
@@ -794,5 +819,41 @@ mod tests {
             debut(),
         );
         assert_eq!(r.verdict(), "sain");
+    }
+
+    /// Une liste qui ne note aucune des CVE d'ici n'est pas comptée lue : la réserve « sans score » est dite et le
+    /// verdict n'est jamais « sain » ; une seule CVE sans score sur trois ne fait pas douter de la liste.
+    #[test]
+    fn epss_sans_score_pas_compte_lu() {
+        let cat = || vec![faille("CVE-2026-0001", "2026-10-01")];
+        let cinq = [
+            "CVE-2099-0001",
+            "CVE-2099-0002",
+            "CVE-2099-0003",
+            "CVE-2099-0004",
+            "CVE-2099-0005",
+        ];
+        let date = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let liste = || crate::protection::classement_epss::liste_inventee(&date, 100, "");
+        let juge = |ici_: &[&str]| {
+            let ici_: Vec<&str> = ici_.to_vec();
+            super::resultat(
+                Ok(lu(cat(), UNE_HEURE)),
+                7,
+                jour("2026-11-10"),
+                || Ok(ici(&ici_)),
+                |cves| Ok(Classement::de_liste_pour_essai(liste(), cves).unwrap()),
+                debut(),
+            )
+        };
+        let r = juge(&cinq);
+        assert_ne!(r.verdict(), "sain");
+        assert_eq!((r.couverture.verifies, r.verdict()), (2, "non-verifie"));
+        assert_eq!(
+            r.couverture.non_verifies,
+            ["5 faille(s) sur 5 sans score EPSS (trop récentes ou absentes de la liste) : pas classée(s)"]
+        );
+        let r = juge(&["CVE-2099-1000001", "CVE-2099-1000002", "CVE-2099-0001"]);
+        assert_eq!((r.couverture.verifies, r.verdict()), (3, "sain"));
     }
 }

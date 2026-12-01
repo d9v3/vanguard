@@ -140,6 +140,9 @@ pub(crate) enum Invraisemblance {
     Recul,
     /// Plus d'un cinquième des entrées de la copie gardée disparues d'un coup.
     Retrecie,
+    /// Plus d'un quart d'entrées en plus de la copie gardée d'un coup : acceptée, elle deviendrait la base, et les
+    /// vraies listes ensuite seraient refusées comme rétrécies jusqu'à ce que la base expire (`Garde::base_max`).
+    Gonflee,
     /// Datée dans le futur (au-delà de `MARGE_HORLOGE`) : acceptée, elle deviendrait la base, et toutes les vraies
     /// listes ensuite seraient refusées comme un recul.
     DateFuture,
@@ -165,6 +168,10 @@ impl Invraisemblance {
                 "plus d'un cinquième de ses entrées a disparu d'un coup",
                 "more than a fifth of its entries vanished at once"
             ),
+            Invraisemblance::Gonflee => tr!(
+                "plus d'un quart d'entrées en plus d'un coup",
+                "more than a quarter more entries at once"
+            ),
             Invraisemblance::DateFuture => tr!(
                 "datée dans le futur (l'horloge de cet ordinateur retarde, ou la liste est forgée)",
                 "dated in the future (this computer's clock is behind, or the list is forged)"
@@ -175,6 +182,32 @@ impl Invraisemblance {
     /// Ce que dit une liste dont la réponse est refusée et qui n'a pas de copie d'avant à faire servir.
     pub(crate) fn texte(self) -> String {
         trf!("liste reçue refusée : {}", "received list refused: {}", self.raison())
+    }
+
+    /// Son nom fixe, en ASCII : le verdict des canaris de la veille, et la note scellée d'une redemande refusée.
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Invraisemblance::MesureIllisible => "mesure-illisible",
+            Invraisemblance::SousPlancher => "sous-plancher",
+            Invraisemblance::Recul => "recul",
+            Invraisemblance::Retrecie => "retrecie",
+            Invraisemblance::Gonflee => "gonflee",
+            Invraisemblance::DateFuture => "date-future",
+        }
+    }
+
+    /// L'inverse de `code` (`None` : un nom inconnu).
+    fn de_code(code: &str) -> Option<Self> {
+        [
+            Invraisemblance::MesureIllisible,
+            Invraisemblance::SousPlancher,
+            Invraisemblance::Recul,
+            Invraisemblance::Retrecie,
+            Invraisemblance::Gonflee,
+            Invraisemblance::DateFuture,
+        ]
+        .into_iter()
+        .find(|i| i.code() == code)
     }
 }
 
@@ -191,13 +224,16 @@ pub(crate) struct Mesure {
 /// retard, proxy) ou amputée de ses entrées gênantes remplaçait la bonne copie et faisait taire une alerte, sans un
 /// mot. Avec elle, une réponse 200 lisible est refusée (la copie d'avant reste) si sa mesure manque ou passe sous
 /// `plancher`, si sa date recule sur celle de la copie gardée (une date égale passe : la liste n'a pas changé), ou si
-/// elle a perdu plus d'un cinquième de ses entrées d'un coup.
+/// elle a perdu plus d'un cinquième de ses entrées d'un coup, ou gagné plus d'un quart.
 ///
-/// Une liste datée dans le futur est refusée elle aussi : acceptée, elle serait devenue la base, et toutes les vraies
-/// listes ensuite auraient été refusées comme un recul. La base, c'est la mesure scellée de la copie d'avant : elle
-/// tient même si la copie a été effacée ou changée depuis (son sceau, lui, est intact), et elle expire quand la copie
-/// a plus de `base_max` : une seule liste fausse acceptée (gonflée, datée trop loin) ne bloque donc pas les vraies
-/// pour toujours, et la garde juge alors comme une première fois.
+/// Une liste datée dans le futur ou gonflée est refusée elle aussi : acceptée, elle serait devenue la base, et toutes
+/// les vraies listes ensuite auraient été refusées comme un recul ou un rétrécissement. La base, c'est la mesure
+/// scellée de la copie d'avant : elle tient même si la copie a été effacée ou changée depuis (son sceau, lui, est
+/// intact), et elle expire quand la copie a plus de `base_max` : une seule liste fausse acceptée sans base (gonflée,
+/// datée trop loin) ne bloque donc pas les vraies pour toujours, et la garde juge alors comme une première fois.
+///
+/// Une réponse refusée, ou une panne quand une copie sert, n'est pas redemandée avant `PLANCHER` (15 minutes) : la
+/// note scellée de la redemande garde sa raison, redite à chaque appel, sans retélécharger la même liste refusée.
 ///
 /// Ce qu'elle n'arrête pas : une liste falsifiée plus récente et de même taille (seul TLS la tient) ; et sans base
 /// (premier téléchargement, sceau effacé ou changé, copie de plus de `base_max`), seuls le plancher, la forme et la
@@ -238,6 +274,11 @@ pub(crate) fn juger(
         // Moins des quatre cinquièmes : en u128, jamais de débordement pour deux u64.
         if u128::from(mesure.entrees).saturating_mul(5) < u128::from(base.entrees).saturating_mul(4) {
             return Err(Invraisemblance::Retrecie);
+        }
+        // Plus des cinq quarts : une liste gonflée acceptée deviendrait la base, et les vraies seraient refusées comme
+        // rétrécies jusqu'à son expiration. Les sources gardées grossissent de quelques pour cent par an.
+        if u128::from(mesure.entrees).saturating_mul(4) > u128::from(base.entrees).saturating_mul(5) {
+            return Err(Invraisemblance::Gonflee);
         }
     }
     Ok(mesure)
@@ -304,6 +345,7 @@ impl Liste {
             (None, _)
                 if let Some(
                     refus @ (Echec::Illisible
+                    | Echec::Reponse(_)
                     | Echec::Invraisemblable(_)
                     | Echec::CopieRefusee(..)
                     | Echec::HorsLigne
@@ -343,7 +385,9 @@ pub(crate) const LISTE_MAX: u64 = 1 << 30;
 const MARGE_HORLOGE: u64 = 10 * 60;
 
 /// Une copie refusée n'est pas redemandée plus souvent : un programme qui la touche avant chaque passe ferait sinon
-/// partir une demande (avec la clé abuse.ch de la personne) à chaque bilan, jusqu'à se faire limiter.
+/// partir une demande (avec la clé abuse.ch de la personne) à chaque bilan, jusqu'à se faire limiter. De même pour
+/// une réponse refusée par la garde ou une panne quand la copie sert (sinon la même liste refusée, 20 Mo pour
+/// l'EPSS, retéléchargée à chaque appel). Court exprès : une vraie liste corrigée est reprise un quart d'heure après.
 const PLANCHER: Duration = Duration::from_mins(15);
 
 /// Le sceau d'une copie : quand elle a été téléchargée (secondes depuis 1970), sa taille et son empreinte BLAKE3, et
@@ -558,27 +602,82 @@ pub(crate) fn oublier(lieu: (&str, &str)) -> std::io::Result<()> {
     crate::sceau::effacer_dans(&dossier, &nom_de_la_demande(lieu))
 }
 
-/// Une copie refusée a-t-elle déjà été redemandée il y a moins de `PLANCHER` ? D'après une date scellée : effacée ou
-/// changée, elle ne retient rien (la demande part, comme avant ce plancher).
-fn redemandee_recemment(lieu: (&str, &str)) -> bool {
-    let dossier = super::dossier_local();
-    let crate::sceau::Lecture::Intact(o) = crate::sceau::lire_sans_ecrire(&dossier, &nom_de_la_demande(lieu)) else {
-        return false;
-    };
-    let Some(quand) = std::str::from_utf8(&o).ok().and_then(|t| t.trim().parse::<u64>().ok()) else {
-        return false;
-    };
-    let ici = maintenant();
-    quand <= ici.saturating_add(MARGE_HORLOGE) && ici.saturating_sub(quand) < PLANCHER.as_secs()
+/// Ce qu'a donné la dernière demande d'une source gardée (`Garde`) qui n'a pas remplacé sa copie. Noté avec la date
+/// de la demande, il est redit tel quel pendant l'attente (`PLANCHER`) : la réserve garde la vraie raison (« liste
+/// reçue refusée : recul »), jamais « pas d'Internet ? » faute d'avoir redemandé.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Issue {
+    Refusee(Invraisemblance),
+    Reponse(u16),
+    SansReponse,
+    Illisible,
 }
 
-/// Note, scellée, la redemande d'une copie refusée. Une note qui ne s'écrit pas ne coûte qu'une demande de plus.
-fn noter_redemande(lieu: (&str, &str)) {
-    let _ = crate::sceau::ecrire_dans(
-        &super::dossier_local(),
-        &nom_de_la_demande(lieu),
-        maintenant().to_string().as_bytes(),
-    );
+impl Issue {
+    fn ecrire(self) -> String {
+        match self {
+            Issue::Refusee(i) => format!("refusee:{}", i.code()),
+            Issue::Reponse(code) => format!("reponse:{code}"),
+            Issue::SansReponse => "sans-reponse".to_string(),
+            Issue::Illisible => "illisible".to_string(),
+        }
+    }
+
+    fn lire(texte: &str) -> Option<Self> {
+        match texte.split_once(':') {
+            Some(("refusee", i)) => Invraisemblance::de_code(i).map(Issue::Refusee),
+            Some(("reponse", code)) => code.parse().ok().map(Issue::Reponse),
+            None if texte == "sans-reponse" => Some(Issue::SansReponse),
+            None if texte == "illisible" => Some(Issue::Illisible),
+            _ => None,
+        }
+    }
+
+    /// Le manque redit pendant l'attente, le même que celui de la demande notée.
+    fn echec(self) -> Echec {
+        match self {
+            Issue::Refusee(i) => Echec::Invraisemblable(i),
+            Issue::Reponse(code) => Echec::Reponse(code),
+            Issue::SansReponse => Echec::SansReponse,
+            Issue::Illisible => Echec::Illisible,
+        }
+    }
+}
+
+/// Une redemande notée il y a moins de `PLANCHER`.
+#[derive(Clone, Copy)]
+struct Redemandee {
+    /// Ce qu'elle a donné, quand c'est noté (une copie refusée est notée avant sa demande : `None`).
+    issue: Option<Issue>,
+}
+
+/// La dernière redemande notée il y a moins de `PLANCHER` (`Some`). D'après une note scellée : effacée ou changée,
+/// elle ne retient rien (la demande part, comme avant ce plancher).
+fn redemande_recente(lieu: (&str, &str)) -> Option<Redemandee> {
+    let dossier = super::dossier_local();
+    let crate::sceau::Lecture::Intact(o) = crate::sceau::lire_sans_ecrire(&dossier, &nom_de_la_demande(lieu)) else {
+        return None;
+    };
+    let texte = std::str::from_utf8(&o).ok()?.trim();
+    let (quand, issue) = match texte.split_once(' ') {
+        Some((quand, issue)) => (quand, Some(Issue::lire(issue)?)),
+        None => (texte, None),
+    };
+    let quand = quand.parse::<u64>().ok()?;
+    let ici = maintenant();
+    (quand <= ici.saturating_add(MARGE_HORLOGE) && ici.saturating_sub(quand) < PLANCHER.as_secs())
+        .then_some(Redemandee { issue })
+}
+
+/// Note, scellée, la redemande d'une copie refusée (avant la demande : `issue` à `None`), ou ce qu'a donné une
+/// demande d'une source gardée qui n'a pas remplacé sa copie. Une note qui ne s'écrit pas ne coûte qu'une demande de
+/// plus.
+fn noter_redemande(lieu: (&str, &str), issue: Option<Issue>) {
+    let mut note = maintenant().to_string();
+    if let Some(issue) = issue {
+        note = format!("{note} {}", issue.ecrire());
+    }
+    let _ = crate::sceau::ecrire_dans(&super::dossier_local(), &nom_de_la_demande(lieu), note.as_bytes());
 }
 
 /// Les tests : une copie scellée vieillie de `age` (son sceau réécrit par Vanguard, comme s'il l'avait téléchargée
@@ -594,6 +693,12 @@ pub(crate) fn vieillir_pour_essai(lieu: (&str, &str), age: Duration) {
         mesure: sceau_de(lieu).ok().flatten().and_then(|s| s.mesure),
     };
     crate::sceau::ecrire_dans(&dossier, &nom_du_sceau(lieu), &serde_json::to_vec(&sceau).unwrap()).unwrap();
+}
+
+/// Les tests : la note de la dernière redemande oubliée (la demande suivante part tout de suite, même après un refus).
+#[cfg(test)]
+pub(crate) fn oublier_redemande_pour_essai(lieu: (&str, &str)) {
+    let _ = crate::sceau::effacer_dans(&super::dossier_local(), &nom_de_la_demande(lieu));
 }
 
 /// Une adresse vers cette machine, dans les tests seulement (le petit serveur local, `http::permise`) : rien ne sort
@@ -673,15 +778,27 @@ fn liste_selon(
     let (mut code, mut copie) = (None, None);
     let mut manque;
     let mut redemande = Redemande::Ecriture;
+    // Ce qu'a donné la demande quand elle n'a pas remplacé la copie : noté plus bas pour une source gardée.
+    let mut issue = None;
+    let recente = if hors_ligne { None } else { redemande_recente(lieu) };
     if hors_ligne {
         manque = Some(Echec::HorsLigne);
         redemande = Redemande::HorsLigne;
-    } else if refusee.is_some() && redemandee_recemment(lieu) {
-        manque = Some(Echec::SansReponse);
+    } else if let Some(note) = recente
+        && refusee.is_some()
+    {
+        manque = Some(note.issue.map_or(Echec::SansReponse, Issue::echec));
+        redemande = Redemande::Attente;
+    } else if let Some(Redemandee { issue: Some(note) }) = recente
+        && garde.is_some()
+    {
+        // Une source gardée dont la réponse a été refusée (ou a manqué, sa copie servant) il y a moins de `PLANCHER` :
+        // pas retéléchargée à chaque appel (2,9 Mo pour l'EPSS, deux ou trois lectures), la même raison redite.
+        manque = Some(note.echec());
         redemande = Redemande::Attente;
     } else if std::fs::create_dir_all(super::dossier_local().join(lieu.0)).is_ok() {
         if refusee.is_some() {
-            noter_redemande(lieu);
+            noter_redemande(lieu, None);
         }
         let reponse = crate::http::envoyer(demande);
         code = reponse.as_ref().map(|r| r.code);
@@ -692,9 +809,15 @@ fn liste_selon(
             juger(g, base_de(g, &sceau, lieu, maintenant()), corps, maintenant_signe()).map(|_| ())
         };
         (manque, redemande) = match reponse {
-            Some(r) if r.code == 200 && !valide(&r.corps) => (Some(Echec::Illisible), Redemande::Reponse(200)),
+            Some(r) if r.code == 200 && !valide(&r.corps) => {
+                issue = Some(Issue::Illisible);
+                (Some(Echec::Illisible), Redemande::Reponse(200))
+            }
             Some(r) if r.code == 200 => match jugee(&r.corps).map(|()| garder_jugee(lieu, &r.corps, garde)) {
-                Err(i) | Ok(Ok(Err(i))) => (Some(Echec::Invraisemblable(i)), Redemande::Refusee(i)),
+                Err(i) | Ok(Ok(Err(i))) => {
+                    issue = Some(Issue::Refusee(i));
+                    (Some(Echec::Invraisemblable(i)), Redemande::Refusee(i))
+                }
                 // L'écriture atomique du socle, et non un renommage fait ici : sous Windows, Defender qui analyse
                 // l'ancienne copie faisait échouer le renommage, et la liste gardait sa vieille copie. Non gardée, la
                 // réponse sert quand même cette fois-ci : c'est la liste, reçue à l'instant.
@@ -707,8 +830,14 @@ fn liste_selon(
                     (garde.err().map(|_| Echec::Ecriture), Redemande::Ecriture)
                 }
             },
-            Some(r) => (Some(Echec::Reponse(r.code)), Redemande::Reponse(r.code)),
-            None => (Some(Echec::SansReponse), Redemande::SansReponse),
+            Some(r) => {
+                issue = Some(Issue::Reponse(r.code));
+                (Some(Echec::Reponse(r.code)), Redemande::Reponse(r.code))
+            }
+            None => {
+                issue = Some(Issue::SansReponse);
+                (Some(Echec::SansReponse), Redemande::SansReponse)
+            }
         };
     } else {
         manque = Some(Echec::Ecriture);
@@ -724,6 +853,15 @@ fn liste_selon(
             }
             Err(_) => {}
         }
+    }
+    // Une source gardée : sa réponse refusée, ou une panne alors que sa copie sert, attend `PLANCHER` avant d'être
+    // redemandée. Sans copie, une panne est redemandée à l'appel suivant (rien ne sert en attendant) ; une copie
+    // refusée a déjà sa note, précisée ici.
+    if let Some(issue) = issue
+        && garde.is_some()
+        && (copie.is_some() || refusee.is_some() || matches!(issue, Issue::Refusee(_)))
+    {
+        noter_redemande(lieu, Some(issue));
     }
     Liste { copie, code, manque }
 }
@@ -828,7 +966,7 @@ mod tests {
 
     /// La date de la dernière redemande oubliée : la suite d'un test redemande tout de suite.
     fn sans_plancher(lieu: (&str, &str)) {
-        crate::sceau::effacer_dans(&super::super::dossier_local(), &nom_de_la_demande(lieu)).unwrap();
+        oublier_redemande_pour_essai(lieu);
     }
 
     /// La copie gardée vaut ce que dit son sceau, jamais la date du fichier : vidée, posée sans sceau, effacée sous son
@@ -1043,8 +1181,10 @@ mod tests {
         serveur(Box::leak(reponse.into_boxed_slice()))
     }
 
-    /// Une demande à un serveur local qui répond `corps`, gardée par `GARDE` (la copie toujours à redemander).
+    /// Une demande à un serveur local qui répond `corps`, gardée par `GARDE` (la copie toujours à redemander, la note
+    /// d'un refus d'avant oubliée : la demande part toujours).
     fn gardee_recue(lieu: (&str, &str), corps: &[u8]) -> Liste {
+        oublier_redemande_pour_essai(lieu);
         let (adresse, fil) = serveur_200(corps);
         let l = liste_gardee(demande(&adresse), lieu, Duration::ZERO, |_| true, &GARDE);
         fil.join().unwrap();
@@ -1071,8 +1211,10 @@ mod tests {
         assert_eq!(j(10 * JOUR, 79), Err(Invraisemblance::Retrecie));
         assert_eq!(j(10 * JOUR, 70), Err(Invraisemblance::Retrecie));
         assert!(j(10 * JOUR, 90).is_ok());
-        // Plus grosse : rien à redire.
-        assert!(j(10 * JOUR, 5000).is_ok());
+        // Exactement un quart de plus : acceptée ; un de plus, refusée (une liste gonflée deviendrait la base).
+        assert!(j(10 * JOUR, 125).is_ok());
+        assert_eq!(j(10 * JOUR, 126), Err(Invraisemblance::Gonflee));
+        assert_eq!(j(11 * JOUR, 5000), Err(Invraisemblance::Gonflee));
         // Sans copie crue, seul le plancher juge (limite connue) : un recul passe.
         assert!(juger(&GARDE, None, &liste_datee(1, 5), HORLOGE).is_ok());
         assert_eq!(
@@ -1102,9 +1244,21 @@ mod tests {
             Invraisemblance::DateFuture,
             Invraisemblance::Recul,
             Invraisemblance::Retrecie,
+            Invraisemblance::Gonflee,
         ] {
             assert!(!i.raison().is_empty() && Echec::Invraisemblable(i).raison().contains(i.raison()));
+            assert_eq!(Invraisemblance::de_code(i.code()), Some(i));
+            assert_eq!(Issue::lire(&Issue::Refusee(i).ecrire()), Some(Issue::Refusee(i)));
         }
+        assert_eq!(Invraisemblance::de_code("RECUL"), None);
+        for issue in [Issue::Reponse(503), Issue::SansReponse, Issue::Illisible] {
+            assert_eq!(Issue::lire(&issue.ecrire()), Some(issue));
+        }
+        assert_eq!(Issue::lire("reponse:x"), None);
+        crate::langue::en_anglais(|| {
+            let r = Invraisemblance::Gonflee.raison();
+            assert!(r.is_ascii() && r.contains("quarter"), "{r}");
+        });
     }
 
     /// Rejouée (la liste d'hier) : refusée, la copie d'avant sert avec son âge et le refus est dit ; à date égale ou
@@ -1205,6 +1359,7 @@ mod tests {
         fil.join().unwrap();
         assert_eq!(l.manque, Some(Echec::Reponse(503)));
         assert!(l.copie.is_some_and(|(_, age)| age >= jour * 2));
+        sans_plancher(lieu);
         let l = liste_gardee(demande(&personne()), lieu, jour, |_| true, &GARDE);
         assert_eq!(l.manque, Some(Echec::SansReponse));
         assert!(
@@ -1217,6 +1372,61 @@ mod tests {
         assert_eq!(l.manque, Some(Echec::HorsLigne));
         assert!(l.copie.is_some_and(|(_, age)| age >= jour * 2));
         rien_recu(&ecoute);
+        propre(lieu);
+    }
+
+    /// Relecture de FM-3 : une réponse refusée par la garde (ici un recul), ou une panne alors que la copie sert, n'est
+    /// pas redemandée avant `PLANCHER` : un seul téléchargement pour deux appels de suite, et le second redit la même
+    /// raison (jamais « pas d'Internet ? »). Une note effacée, ou une source sans garde, redemande comme avant.
+    #[test]
+    fn reponse_refusee_pas_retelechargee_a_chaque_appel() {
+        let lieu = ("essai-cache-refus-note", "liste.txt");
+        propre(lieu);
+        let jour = Duration::from_hours(24);
+        let d = 20_000 * JOUR;
+        assert_eq!(gardee_recue(lieu, &liste_datee(d, 10)).manque, None);
+        vieillir_pour_essai(lieu, jour * 2);
+        let rejeu = liste_datee(d - JOUR, 10);
+        let (adresse, fil) = serveur_200(&rejeu);
+        let l = liste_gardee(demande(&adresse), lieu, jour, |_| true, &GARDE);
+        fil.join().unwrap();
+        assert_eq!(l.manque, Some(Echec::Invraisemblable(Invraisemblance::Recul)));
+        // Second appel : rien ne part, la copie d'avant sert, le refus est redit.
+        let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let adresse = format!("http://{}/liste.txt", ecoute.local_addr().unwrap());
+        let l = liste_gardee(demande(&adresse), lieu, jour, |_| true, &GARDE);
+        rien_recu(&ecoute);
+        assert_eq!(l.manque, Some(Echec::Invraisemblable(Invraisemblance::Recul)));
+        assert!(
+            l.copie
+                .is_some_and(|(o, age)| o == liste_datee(d, 10) && age >= jour * 2)
+        );
+        // Même chose pour une panne, la copie servant.
+        sans_plancher(lieu);
+        let (adresse, fil) =
+            serveur(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        assert_eq!(
+            liste_gardee(demande(&adresse), lieu, jour, |_| true, &GARDE).manque,
+            Some(Echec::Reponse(503))
+        );
+        fil.join().unwrap();
+        let l = liste_gardee(demande(&adresse), lieu, jour, |_| true, &GARDE);
+        assert_eq!(l.manque, Some(Echec::Reponse(503)));
+        assert!(l.copie.is_some());
+        // Une note changée hors de Vanguard ne retient rien : la demande repart.
+        let dossier = super::super::dossier_local();
+        std::fs::write(dossier.join(nom_de_la_demande(lieu)), b"1 refusee:recul").unwrap();
+        let (adresse, fil) = serveur_200(&liste_datee(d + JOUR, 10));
+        let l = liste_gardee(demande(&adresse), lieu, jour, |_| true, &GARDE);
+        fil.join().unwrap();
+        assert_eq!(l.manque, None);
+        // Une source sans garde : une panne est redemandée à l'appel suivant, comme avant.
+        vieillir_pour_essai(lieu, jour * 2);
+        let l = liste(demande(&personne()), lieu, jour, |_| true);
+        assert_eq!(l.manque, Some(Echec::SansReponse));
+        let (adresse, fil) = serveur_200(&liste_datee(d + 2 * JOUR, 10));
+        assert_eq!(liste(demande(&adresse), lieu, jour, |_| true).manque, None);
+        fil.join().unwrap();
         propre(lieu);
     }
 

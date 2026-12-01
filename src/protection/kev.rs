@@ -416,6 +416,23 @@ fn recentes<'a>(
     v
 }
 
+/// Les notes EPSS de l'écran, chacune une phrase finie (jamais « ?. ») : les failles d'ici probables hors catalogue,
+/// puis les réserves du classement, ou pourquoi il manque.
+fn notes_epss(
+    classement: &Result<crate::protection::classement_epss::Classement, String>,
+    cves: &std::collections::HashSet<String>,
+    catalogue: &[Exploitee],
+) -> Vec<String> {
+    use crate::protection::classement_epss::{non_disponible, phrase};
+    match classement {
+        Ok(c) => resultat::texte_epss(c, cves, catalogue)
+            .into_iter()
+            .chain(c.a_dire().map(|r| phrase(r)))
+            .collect(),
+        Err(raison) => vec![phrase(&non_disponible(raison))],
+    }
+}
+
 /// `vanguard dernieres-failles [--jours N]` : les failles exploitées ajoutées au catalogue ces derniers jours.
 pub fn ecran(jours: u32) {
     use crate::ui::*;
@@ -460,20 +477,8 @@ pub fn ecran(jours: u32) {
     // L'EPSS, comme dans le résultat : les failles d'ici probables hors catalogue, ou pourquoi elles ne sont pas
     // classées ; rien n'est dit faible.
     if let Some(cves) = ici.as_ref().filter(|c| !c.is_empty()) {
-        let mut notes = Vec::new();
-        match crate::protection::classement_epss::classement(cves) {
-            Ok(c) => {
-                if let Some(t) = resultat::texte_epss(&c, cves, &lu.failles) {
-                    notes.push(t);
-                }
-                notes.extend(c.reserves.iter().map(|r| format!("{r}.")));
-            }
-            Err(raison) => notes.push(format!(
-                "{}.",
-                crate::protection::classement_epss::non_disponible(&raison.to_string())
-            )),
-        }
-        for note in notes {
+        let classement = crate::protection::classement_epss::classement(cves).map_err(|e| e.to_string());
+        for note in notes_epss(&classement, cves, &lu.failles) {
             afficher_aligne("  ", &format!("⚠ {note}"), 2, couleur(crate::risk::Niveau::Moyen));
         }
     }
@@ -655,6 +660,8 @@ mod tests {
                 );
                 let _ = prise.write_all(&[tete.as_bytes(), &corps].concat());
             });
+            // Un refus n'est pas redemandé avant 15 minutes : la note oubliée, chaque réponse est bien demandée.
+            crate::socle::cache::oublier_redemande_pour_essai(lieu);
             let l = crate::socle::cache::liste_gardee(
                 crate::http::Demande::get(&adresse, Duration::from_secs(5)),
                 lieu,
@@ -677,6 +684,10 @@ mod tests {
                 Invraisemblance::MesureIllisible,
             ),
             (
+                catalogue_invente(1_876, Some(1_876), Some(DATE)),
+                Invraisemblance::Gonflee,
+            ),
+            (
                 catalogue_invente(1_000, Some(1_000), Some(DATE)),
                 Invraisemblance::Retrecie,
             ),
@@ -685,6 +696,27 @@ mod tests {
             assert_eq!(l.manque, Some(crate::socle::cache::Echec::Invraisemblable(refus)));
             assert_eq!(l.copie.map(|c| c.0), Some(bonne.clone()));
         }
+        // Relecture de FM-3 : le refus n'est pas retéléchargé à l'appel suivant (moins de 15 minutes) ; il est redit,
+        // la copie d'avant sert.
+        let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let adresse = format!("http://{}/kev.json", ecoute.local_addr().unwrap());
+        let l = crate::socle::cache::liste_gardee(
+            crate::http::Demande::get(&adresse, Duration::from_secs(5)),
+            lieu,
+            Duration::ZERO,
+            |o| analyser(o).is_some(),
+            &GARDE,
+        );
+        ecoute.set_nonblocking(true).unwrap();
+        assert!(
+            matches!(ecoute.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "un refus retéléchargé tout de suite"
+        );
+        assert_eq!(
+            l.manque,
+            Some(crate::socle::cache::Echec::Invraisemblable(Invraisemblance::Retrecie))
+        );
+        assert_eq!(l.copie.map(|c| c.0), Some(bonne));
         let _ = std::fs::remove_dir_all(crate::socle::dossier_local().join(lieu.0));
     }
 
@@ -852,6 +884,7 @@ mod tests {
                 .to_rfc3339()
         };
         let lu_par = |lieu: (&'static str, &'static str), corps: Vec<u8>| {
+            crate::socle::cache::oublier_redemande_pour_essai(lieu);
             let (adresse, fil) = servir(corps);
             let lu = catalogue_par(
                 crate::http::Demande::get(&adresse, Duration::from_secs(5)),
@@ -910,5 +943,31 @@ mod tests {
         assert_eq!(r.verdict(), "non-verifie");
         assert!(crate::modele::resultat::json(&r).contains("plus d'un mois"));
         propre(lieu);
+    }
+
+    /// Les notes EPSS de l'écran : sans Internet, une phrase finie sans « ?. » ; les réserves et les CVE sans score
+    /// aussi, en français comme en anglais.
+    #[test]
+    fn notes_epss_de_l_ecran() {
+        use crate::protection::classement_epss::Classement;
+        let cves: std::collections::HashSet<String> = ["CVE-2099-0001".to_string()].into();
+        let sans = Err("pas d'Internet ?".to_string());
+        assert_eq!(
+            notes_epss(&sans, &cves, &[]),
+            ["classement EPSS non disponible : pas d'Internet ?"]
+        );
+        let c = Ok(Classement::pour_essai(
+            &[],
+            &["copie EPSS vieille de 2 jours, pas rafraîchie"],
+        ));
+        assert_eq!(
+            notes_epss(&c, &cves, &[]),
+            ["copie EPSS vieille de 2 jours, pas rafraîchie."]
+        );
+        let en = crate::langue::en_anglais(|| notes_epss(&Err("no Internet?".to_string()), &cves, &[]));
+        assert_eq!(en, ["EPSS ranking not available: no Internet?"]);
+        for n in [&notes_epss(&sans, &cves, &[])[0], &en[0]] {
+            assert!(!n.contains("?.") && !n.contains(".."), "{n}");
+        }
     }
 }

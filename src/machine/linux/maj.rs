@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::modele::raison::Echec as Panne;
+use crate::protection::classement_epss::{majuscule, phrase};
 
 /// Paquets à mettre à jour, un par ligne commençant par son nom ; `None` si on ne peut pas savoir.
 pub(super) fn liste_mises_a_jour(gestion: Paquets) -> Option<Vec<String>> {
@@ -1321,16 +1322,40 @@ fn avec_exploitees(mut constat: Constat, failles: &[Faille], kev: Result<Kev, St
                 );
                 constat.probleme = Some(Niveau::Critique);
                 // Trouvée, elle est vraie même sous une réserve (copie pas à jour) : le constat compte.
-                constat.verifie = true;
+                constat = verifie(constat);
             }
         }
         Err(raison) => {
-            constat.message = trf!(
-                "{} Failles exploitées (catalogue KEV) pas vérifiées : {raison}.",
-                "{} Exploited flaws (KEV catalog) not checked: {raison}.",
-                constat.message
+            let texte = trf!(
+                "failles exploitées (catalogue KEV) pas vérifiées : {raison}",
+                "exploited flaws (KEV catalog) not checked: {raison}"
             );
+            constat.message = format!("{} {}", constat.message, phrase(&majuscule(&texte)));
+            constat = source_manquante(constat, texte);
         }
+    }
+    constat
+}
+
+/// Un constat compté vérifié parce qu'une faille trouvée est vraie (`avec_exploitees`, `avec_epss`) : une raison de
+/// « non vérifié » posée avant ne tient plus (sinon le constat serait incohérent).
+fn verifie(mut constat: Constat) -> Constat {
+    constat.verifie = true;
+    if matches!(constat.precision, crate::modele::Precision::NonVerifie(_)) {
+        constat.precision = crate::modele::Precision::Aucune;
+    }
+    constat
+}
+
+/// Une source qui manque (catalogue KEV, classement EPSS) ne baisse rien et les failles trouvées restent vraies. Mais
+/// un constat qui n'est qu'en information (failles sans correctif seules) ou sain, qu'elle aurait pu faire monter,
+/// n'est plus compté vérifié : la raison en précision, pour la note et « fiable », comme dans dernieres-failles. Déjà
+/// moyen ou plus, rien ne change. Le travail sans Internet voulu (`parametres::hors_ligne`) se dit dans le message
+/// seul : un choix de l'auteur ne rend pas chaque bilan « pas fiable ».
+fn source_manquante(mut constat: Constat, raison: String) -> Constat {
+    if constat.verifie && !crate::parametres::hors_ligne() && constat.probleme.is_none_or(|n| n <= Niveau::Info) {
+        constat.verifie = false;
+        constat.precision = crate::modele::Precision::NonVerifie(crate::modele::Raison::Illisible(raison));
     }
     constat
 }
@@ -1349,8 +1374,9 @@ fn avec_epss(
     let classement = match epss {
         Ok(c) => c,
         Err(raison) => {
-            constat.message = format!("{} {}", constat.message, phrase(&majuscule(&non_disponible(raison))));
-            return constat;
+            let texte = non_disponible(raison);
+            constat.message = format!("{} {}", constat.message, phrase(&majuscule(&texte)));
+            return source_manquante(constat, texte);
         }
     };
     // Les paquets touchés par chaque CVE, pour nommer la faille comme le fait `exploitees`.
@@ -1380,30 +1406,13 @@ fn avec_epss(
         );
         constat.probleme = Some(constat.probleme.map_or(Niveau::Moyen, |p| p.max(Niveau::Moyen)));
         // Trouvée, elle est vraie même sous une réserve : le constat compte.
-        constat.verifie = true;
+        constat = verifie(constat);
     }
-    for r in &classement.reserves {
-        constat.message = trf!("{} Réserve EPSS : {}", "{} EPSS caveat: {}", constat.message, phrase(r));
+    // Chaque réserve nomme déjà l'EPSS : une phrase à la suite, sans « Réserve EPSS : » devant.
+    for r in classement.a_dire() {
+        constat.message = format!("{} {}", constat.message, phrase(&majuscule(r)));
     }
     constat
-}
-
-/// Une phrase finie : un point, sauf après « ? », « ! » ou un point (« pas d'Internet ? » ne prend pas de point).
-fn phrase(t: &str) -> String {
-    if t.ends_with(['.', '?', '!']) {
-        t.to_string()
-    } else {
-        format!("{t}.")
-    }
-}
-
-/// Une phrase qui commence par une majuscule.
-fn majuscule(t: &str) -> String {
-    let mut c = t.chars();
-    let Some(p) = c.next() else {
-        return String::new();
-    };
-    p.to_uppercase().chain(c).collect()
 }
 
 /// `bilan_failles_selon` sans catalogue ni classement (essais).
@@ -2659,6 +2668,31 @@ mod tests {
         );
     }
 
+    /// Un paquet dont la faille n'a pas de score (sa ligne retirée de la liste EPSS) n'est pas relégué derrière huit
+    /// paquets connus faibles : il reste parmi les huit noms montrés.
+    #[test]
+    fn sans_score_reste_montre() {
+        let f = |paquet: String, cve: String| Faille {
+            paquet,
+            gravite: Niveau::Moyen,
+            corrigee: true,
+            cves: vec![cve].into(),
+            groupe: None,
+        };
+        let mut failles = vec![f("aaa".into(), "CVE-2099-0100".into())];
+        failles.extend((0..8).map(|i| f(format!("p{i}"), format!("CVE-2099-000{i}"))));
+        let cves: Vec<String> = (0..8).map(|i| format!("CVE-2099-000{i}")).collect();
+        let scores: Vec<(&str, f64)> = cves.iter().map(|c| (c.as_str(), 0.001)).collect();
+        let classement = crate::protection::classement_epss::Classement::pour_essai(&scores, &[]);
+        let c = bilan_failles_selon(Paquets::Pacman, &failles, None, Some(&classement));
+        assert!(
+            c.message.contains(": aaa, p0, p1, p2, p3, p4, p5, p6 (et 1 autre(s))"),
+            "{}",
+            c.message
+        );
+        assert!(!c.message.contains("p7"), "{}", c.message);
+    }
+
     #[test]
     fn failles_exposees_en_tete() {
         let f = |paquet: &str, corrigee| Faille {
@@ -3137,8 +3171,10 @@ mod tests_suivi_arch {
         r
     }
 
-    /// Le suivi demandé au serveur local (`None` : il se tait), la copie toujours à redemander, gardé à `lieu`.
+    /// Le suivi demandé au serveur local (`None` : il se tait), la copie toujours à redemander (note d'un refus
+    /// oubliée), gardé à `lieu`.
     fn recu(lieu: (&str, &str), reponse: Option<Vec<u8>>) -> Result<SuiviLu, String> {
+        crate::socle::cache::oublier_redemande_pour_essai(lieu);
         let (adresse, fil) = serveur(reponse);
         let l = crate::socle::cache::liste_gardee(
             crate::http::Demande::get(&adresse, Duration::from_secs(1)),
@@ -3410,7 +3446,7 @@ mod tests_suivi_arch {
             en.starts_with("High exploitation probability according to FIRST's EPSS: essai-pam (CVE-2020-80002, 34%)."),
             "{en}"
         );
-        assert!(en.ends_with(" EPSS caveat: x."), "{en}");
+        assert!(en.ends_with(" X."), "{en}");
         anglais_pur(&en);
     }
 
@@ -3459,7 +3495,12 @@ mod tests_suivi_arch {
         assert_eq!(c.probleme, avec.probleme);
         assert!(
             c.message
-                .ends_with(" Réserve EPSS : copie EPSS vieille de 3 jours, pas rafraîchie (pas d'Internet ?)."),
+                .ends_with(". Copie EPSS vieille de 3 jours, pas rafraîchie (pas d'Internet ?)."),
+            "{}",
+            c.message
+        );
+        assert!(
+            !c.message.contains("Réserve EPSS") && !c.message.contains("?."),
             "{}",
             c.message
         );
@@ -3476,6 +3517,69 @@ mod tests_suivi_arch {
             crate::langue::en_anglais(|| bilan_epss(&lu, &ici, Ok(Kev::default()), Err("no Internet?".into())).message);
         assert!(en.ends_with(" EPSS ranking not available: no Internet?"), "{en}");
         anglais_pur(&en);
+    }
+
+    /// LNX-MAJ-003 sans classement EPSS (ou sans catalogue KEV) alors que seules des failles sans correctif sont là
+    /// (l'EPSS aurait pu les faire monter) : rien ne baisse, mais le constat n'est plus compté vérifié, la raison en
+    /// précision ; déjà moyen ou plus, rien ne change ; une faille trouvée le rend vérifié, sans précision restée.
+    #[test]
+    fn source_manquante_pas_comptee_verifiee() {
+        use crate::modele::{Precision, Raison};
+        let octets = suivi_invente(
+            1_200,
+            &[(2026, 200)],
+            &[groupe("essai-pam", "Vulnerable", "Low", None, &["CVE-2020-80002"])],
+        );
+        let ici = installes(&[("essai-pam", "1.0-1")]);
+        let l1 = lu(&octets, None, false);
+        let avec = bilan_epss(&l1, &ici, Ok(Kev::default()), Ok(Classement::default()));
+        assert_eq!((avec.probleme, avec.verifie), (Some(Niveau::Info), true));
+        let c = bilan_epss(&l1, &ici, Ok(Kev::default()), Err("hôte injoignable".into()));
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), false));
+        assert!(
+            matches!(&c.precision, Precision::NonVerifie(Raison::Illisible(r))
+                if r == "classement EPSS non disponible : hôte injoignable"),
+            "{:?}",
+            c.precision
+        );
+        assert!(c.coherent());
+        assert!(
+            c.message
+                .ends_with(" Classement EPSS non disponible : hôte injoignable."),
+            "{}",
+            c.message
+        );
+        // Sans catalogue KEV : la même règle.
+        let c = bilan_epss(&l1, &ici, Err("pas d'Internet ?".into()), Ok(Classement::default()));
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), false));
+        assert!(c.coherent());
+        assert!(
+            c.message
+                .ends_with(" Failles exploitées (catalogue KEV) pas vérifiées : pas d'Internet ?"),
+            "{}",
+            c.message
+        );
+        // Sans classement, mais la faille est au catalogue : critique et vérifiée, sans précision restée.
+        let kev: Kev = [("CVE-2020-80002".to_string(), None)].into_iter().collect();
+        let c = bilan_epss(&l1, &ici, Ok(kev), Err("hôte injoignable".into()));
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Critique), true));
+        assert!(matches!(c.precision, Precision::Aucune), "{:?}", c.precision);
+        assert!(c.coherent());
+        // Déjà plus qu'information (une faille corrigée en attente) : rien ne change.
+        let octets = suivi_invente(
+            1_200,
+            &[(2026, 200)],
+            &[
+                groupe("essai-pam", "Vulnerable", "Low", None, &["CVE-2020-80002"]),
+                groupe("essai-abc", "Fixed", "High", Some("1.0-2"), &["CVE-2020-80004"]),
+            ],
+        );
+        let ici = installes(&[("essai-pam", "1.0-1"), ("essai-abc", "1.0-1")]);
+        let l2 = lu(&octets, None, false);
+        let avec = bilan_epss(&l2, &ici, Ok(Kev::default()), Ok(Classement::default()));
+        let c = bilan_epss(&l2, &ici, Ok(Kev::default()), Err("hôte injoignable".into()));
+        assert!(avec.probleme > Some(Niveau::Info));
+        assert_eq!((c.probleme, c.verifie), (avec.probleme, avec.verifie));
     }
 
     /// Les CVE que `kev::cves_ici` reçoit (`cves_installees` → `cves_des_paquets`) : celles du lecteur, pour les
@@ -3725,8 +3829,9 @@ mod tests_suivi_arch {
         propre(lieu);
     }
 
-    /// La garde : une liste reçue sous le plancher (999 groupes) ou rejouée d'une année d'avant est refusée ; la
-    /// copie d'avant sert, mais « aucune faille » devient « non vérifié », et le KEV n'en reçoit aucune CVE.
+    /// La garde : une liste reçue sous le plancher (999 groupes), gonflée d'un quart ou rejouée d'une année d'avant
+    /// est refusée ; la copie d'avant sert, mais « aucune faille » devient « non vérifié », et le KEV n'en reçoit
+    /// aucune CVE.
     #[test]
     fn garde_refuse_non_verifie() {
         let lieu = ("essai-suivi-arch-garde", "suivi.json");
@@ -3736,6 +3841,7 @@ mod tests_suivi_arch {
         assert!(recu(lieu, Some(reponse_200(&bonne))).is_ok());
         for (corps, refus) in [
             (suivi_invente(999, &[(2020, 300)], &[]), Invraisemblance::SousPlancher),
+            (suivi_invente(1_501, &[(2020, 300)], &[]), Invraisemblance::Gonflee),
             (suivi_invente(1_200, &[(2019, 300)], &[]), Invraisemblance::Recul),
         ] {
             let l = recu(lieu, Some(reponse_200(&corps))).unwrap();
@@ -3752,6 +3858,28 @@ mod tests_suivi_arch {
             let en = crate::langue::en_anglais(|| recu(lieu, Some(reponse_200(&corps)))).unwrap();
             anglais_pur(en.reserve.as_deref().unwrap());
         }
+        // Relecture de FM-3 : le refus n'est pas retéléchargé à l'appel suivant (moins de 15 minutes), il est redit.
+        let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let adresse = format!("http://{}/issues/all.json", ecoute.local_addr().unwrap());
+        let l = suivi_de(crate::socle::cache::liste_gardee(
+            crate::http::Demande::get(&adresse, Duration::from_secs(1)),
+            lieu,
+            Duration::ZERO,
+            suivi_lisible,
+            &GARDE_SUIVI,
+        ))
+        .unwrap();
+        ecoute.set_nonblocking(true).unwrap();
+        assert!(
+            matches!(ecoute.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "un refus retéléchargé tout de suite"
+        );
+        assert!(l.refusee && l.suivi.groupes_lus() == 1_200);
+        assert!(
+            l.reserve
+                .as_deref()
+                .is_some_and(|r| r.contains(Invraisemblance::Recul.raison()))
+        );
         // Une liste qui ne se lit pas comme le suivi n'est pas gardée.
         let l = recu(lieu, Some(reponse_200(b"{\"pas\": \"une liste\"}"))).unwrap();
         assert_eq!(l.suivi.groupes_lus(), 1_200);
@@ -3816,6 +3944,12 @@ mod tests_suivi_arch {
         }
         crate::parametres::forcer_hors_ligne();
         let attendu = crate::parametres::raison_hors_ligne();
+        // Hors ligne voulu, une source qui manque se dit dans le message seul : le constat reste vérifié.
+        let c = source_manquante(
+            alerte("Failles connues", Niveau::Info, "m".to_string()),
+            attendu.to_string(),
+        );
+        assert!(c.verifie && matches!(c.precision, crate::modele::Precision::Aucune));
         let arch = Paquets::detecter() == Some(Paquets::Pacman);
         // Le dossier des essais est propre à ce processus : aucune copie du suivi.
         let e = suivi().err().unwrap().to_string();

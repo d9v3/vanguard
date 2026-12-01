@@ -138,6 +138,54 @@ fn dossier() -> Option<PathBuf> {
     std::env::var_os("VANGUARD_CANARIS").map(PathBuf::from)
 }
 
+/// La copie acceptée d'une nuit d'avant, donnée par la veille (`outils/veille/nuit.sh` la garde hors de la purge des
+/// sept jours) : la base face à laquelle la garde du programme juge la copie du jour.
+#[derive(Debug, PartialEq)]
+enum Avant {
+    /// Aucune donnée : la première nuit, point de départ.
+    Aucune,
+    Lue(Vec<u8>),
+    /// Donnée, mais illisible ou sans mesure : jugée sans base, la copie du jour passerait pour une première nuit
+    /// verte ; elle est dite « base-illisible », jamais « acceptee ».
+    Illisible,
+}
+
+impl Avant {
+    /// La copie nommée par la variable `variable`, mesurée par `mesurable` (la garde de sa source).
+    fn de(variable: &str, mesurable: &dyn Fn(&[u8]) -> bool) -> Avant {
+        Avant::du_chemin(std::env::var_os(variable).map(PathBuf::from).as_deref(), mesurable)
+    }
+
+    fn du_chemin(chemin: Option<&Path>, mesurable: &dyn Fn(&[u8]) -> bool) -> Avant {
+        match chemin.map(std::fs::read) {
+            None => Avant::Aucune,
+            Some(Ok(o)) if mesurable(&o) => Avant::Lue(o),
+            Some(_) => Avant::Illisible,
+        }
+    }
+
+    fn octets(&self) -> Option<&[u8]> {
+        match self {
+            Avant::Lue(o) => Some(o),
+            Avant::Aucune | Avant::Illisible => None,
+        }
+    }
+
+    /// Le champ `premiere` des comptes : seulement sans copie donnée.
+    fn premiere(&self) -> bool {
+        matches!(self, Avant::Aucune)
+    }
+
+    /// Le verdict de la garde, jugé sans base quand la copie donnée ne se lit pas : jamais « acceptee » alors.
+    fn verdict(&self, verdict: &'static str) -> &'static str {
+        if matches!(self, Avant::Illisible) && verdict == "acceptee" {
+            "base-illisible"
+        } else {
+            verdict
+        }
+    }
+}
+
 /// Une demande envoyée, jugée : `ok`, `format` (200 que le lecteur refuse : le signal), `http-<code>` ou
 /// `sans-reponse` (injoignable, délai dépassé, ou réponse plus grosse que la taille permise).
 fn juger(id: &str, demande: Demande, lecteur: &dyn Fn(&[u8]) -> Option<Vec<u8>>, dossier: &Path) -> serde_json::Value {
@@ -246,8 +294,8 @@ struct GardeDuKev {
     /// Au moins `kev::GARDE.plancher` entrées.
     plancher_tenu: bool,
     /// « acceptee », ou la raison du refus que le programme opposerait à cette réponse, la copie d'hier (quand elle
-    /// est là) servant de copie gardée : « mesure-illisible », « sous-plancher », « date-future », « recul » ou
-    /// « retrecie ».
+    /// est là) servant de copie gardée : « mesure-illisible », « sous-plancher », « date-future », « recul »,
+    /// « retrecie » ou « gonflee » (`Invraisemblance::code`).
     verdict: &'static str,
 }
 
@@ -256,7 +304,6 @@ struct GardeDuKev {
 /// `maintenant` : l'heure du jugement (les essais la fixent).
 fn garde_du_kev(brut: &[u8], hier: Option<&[u8]>, maintenant: i64) -> GardeDuKev {
     use crate::protection::kev;
-    use crate::socle::cache::Invraisemblance;
     let mesure = kev::mesurer(brut);
     let lues = kev::analyser(brut).map_or(0, |l| {
         l.into_iter()
@@ -269,11 +316,7 @@ fn garde_du_kev(brut: &[u8], hier: Option<&[u8]>, maintenant: i64) -> GardeDuKev
         .and_then(|v| v.get("count")?.as_u64());
     let verdict = match crate::socle::cache::juger(&kev::GARDE, hier.and_then(kev::mesurer), brut, maintenant) {
         Ok(_) => "acceptee",
-        Err(Invraisemblance::MesureIllisible) => "mesure-illisible",
-        Err(Invraisemblance::SousPlancher) => "sous-plancher",
-        Err(Invraisemblance::DateFuture) => "date-future",
-        Err(Invraisemblance::Recul) => "recul",
-        Err(Invraisemblance::Retrecie) => "retrecie",
+        Err(i) => i.code(),
     };
     GardeDuKev {
         date: mesure
@@ -305,7 +348,6 @@ struct GardeDuSuivi {
 /// reculerait se voit dans le rapport de la nuit avant chez quiconque. `maintenant` : l'heure du jugement.
 #[cfg(target_os = "linux")]
 fn garde_du_suivi(brut: &[u8], hier: Option<&[u8]>, maintenant: i64) -> GardeDuSuivi {
-    use crate::socle::cache::Invraisemblance;
     let Some(g) = crate::machine::linux::suivi_arch_garde(brut, hier, maintenant) else {
         return GardeDuSuivi {
             groupes: 0,
@@ -317,11 +359,7 @@ fn garde_du_suivi(brut: &[u8], hier: Option<&[u8]>, maintenant: i64) -> GardeDuS
     let verdict = match g.jugement {
         Ok(()) if g.ignores > 0 => "ignores",
         Ok(()) => "acceptee",
-        Err(Invraisemblance::MesureIllisible) => "mesure-illisible",
-        Err(Invraisemblance::SousPlancher) => "sous-plancher",
-        Err(Invraisemblance::DateFuture) => "date-future",
-        Err(Invraisemblance::Recul) => "recul",
-        Err(Invraisemblance::Retrecie) => "retrecie",
+        Err(i) => i.code(),
     };
     GardeDuSuivi {
         groupes: g.groupes,
@@ -347,8 +385,12 @@ fn canaris_arch() {
     let Ok(brut) = std::fs::read(dossier.join("brut/arch")) else {
         return crate::essais::saute("pas de brut/arch dans VANGUARD_CANARIS");
     };
-    let hier = std::env::var_os("VANGUARD_CANARIS_AVANT_ARCH").and_then(|f| std::fs::read(f).ok());
-    let g = garde_du_suivi(&brut, hier.as_deref(), crate::socle::cache::maintenant_signe());
+    let hier = Avant::de(
+        "VANGUARD_CANARIS_AVANT_ARCH",
+        &crate::machine::linux::suivi_arch_mesurable,
+    );
+    let mut g = garde_du_suivi(&brut, hier.octets(), crate::socle::cache::maintenant_signe());
+    g.verdict = hier.verdict(g.verdict);
     // Acceptée, la copie devient celle face à laquelle la nuit suivante juge la sienne (comme kev.json).
     if g.verdict == "acceptee" {
         std::fs::write(dossier.join("arch.json"), &brut).unwrap();
@@ -358,7 +400,7 @@ fn canaris_arch() {
         serde_json::json!({
             "groupes": g.groupes,
             "ignores": g.ignores,
-            "premiere": hier.is_none(),
+            "premiere": hier.premiere(),
             "date": g.date,
             "garde": g.verdict,
         })
@@ -387,7 +429,6 @@ struct GardeDuEpss {
 /// de la nuit avant chez quiconque. `maintenant` : l'heure du jugement.
 fn garde_du_epss(brut: &[u8], hier: Option<&[u8]>, maintenant: i64) -> GardeDuEpss {
     use crate::protection::{classement_epss, epss};
-    use crate::socle::cache::Invraisemblance;
     let Ok(lu) = epss::lire(brut, &std::collections::HashSet::new()) else {
         return GardeDuEpss {
             lignes: 0,
@@ -407,11 +448,7 @@ fn garde_du_epss(brut: &[u8], hier: Option<&[u8]>, maintenant: i64) -> GardeDuEp
         Ok(_) if lu.refusees > 0 => "ecartees",
         Ok(_) if figee => "figee",
         Ok(_) => "acceptee",
-        Err(Invraisemblance::MesureIllisible) => "mesure-illisible",
-        Err(Invraisemblance::SousPlancher) => "sous-plancher",
-        Err(Invraisemblance::DateFuture) => "date-future",
-        Err(Invraisemblance::Recul) => "recul",
-        Err(Invraisemblance::Retrecie) => "retrecie",
+        Err(i) => i.code(),
     };
     GardeDuEpss {
         lignes: lu.lignes,
@@ -433,8 +470,11 @@ fn canaris_epss() {
     let Ok(brut) = std::fs::read(dossier.join("brut/epss")) else {
         return crate::essais::saute("pas de brut/epss dans VANGUARD_CANARIS");
     };
-    let hier = std::env::var_os("VANGUARD_CANARIS_AVANT_EPSS").and_then(|f| std::fs::read(f).ok());
-    let g = garde_du_epss(&brut, hier.as_deref(), crate::socle::cache::maintenant_signe());
+    let hier = Avant::de("VANGUARD_CANARIS_AVANT_EPSS", &|o| {
+        crate::protection::classement_epss::mesurer(o).is_some()
+    });
+    let mut g = garde_du_epss(&brut, hier.octets(), crate::socle::cache::maintenant_signe());
+    g.verdict = hier.verdict(g.verdict);
     // Acceptée, la copie devient celle face à laquelle la nuit suivante juge la sienne (comme kev.json).
     if g.verdict == "acceptee" {
         std::fs::write(dossier.join("epss.csv.gz"), &brut).unwrap();
@@ -444,7 +484,7 @@ fn canaris_epss() {
         serde_json::json!({
             "lignes": g.lignes,
             "refusees": g.refusees,
-            "premiere": hier.is_none(),
+            "premiere": hier.premiere(),
             "date": g.date,
             "garde": g.verdict,
         })
@@ -471,12 +511,15 @@ fn canaris_kev() {
         return crate::essais::saute("ni kev.json ni brut/kev dans VANGUARD_CANARIS");
     };
     let aujourd_hui = crate::protection::kev::analyser(&brut).unwrap_or_default();
-    let brut_d_hier = std::env::var_os("VANGUARD_CANARIS_AVANT").and_then(|f| std::fs::read(f).ok());
-    let hier: std::collections::HashSet<String> = brut_d_hier
-        .as_deref()
+    let avant = Avant::de("VANGUARD_CANARIS_AVANT", &|o| {
+        crate::protection::kev::mesurer(o).is_some()
+    });
+    let hier: std::collections::HashSet<String> = avant
+        .octets()
         .and_then(crate::protection::kev::analyser)
         .map_or_default(|l| l.into_iter().map(|e| e.cve).collect());
-    let garde = garde_du_kev(&brut, brut_d_hier.as_deref(), crate::socle::cache::maintenant_signe());
+    let mut garde = garde_du_kev(&brut, avant.octets(), crate::socle::cache::maintenant_signe());
+    garde.verdict = avant.verdict(garde.verdict);
     // Sans copie d'hier (première nuit), rien n'est « nouveau » : la copie du jour sert de point de départ.
     let nouvelles: Vec<_> = if hier.is_empty() {
         Vec::new()
@@ -510,7 +553,7 @@ fn canaris_kev() {
         serde_json::json!({
             "total": aujourd_hui.len(),
             "suivies": couvertes,
-            "premiere": hier.is_empty(),
+            "premiere": avant.premiere(),
             "date": garde.date,
             "count_egal": garde.count_egal,
             "plancher_tenu": garde.plancher_tenu,
@@ -584,6 +627,9 @@ fn garde_du_kev_dans_les_comptes() {
     assert_eq!(garde_du_kev(&bon, Some(&hier), HORLOGE).verdict, "recul");
     let gros = catalogue(2_000, Some(2_000), "2026-03-01T00:00:00Z");
     assert_eq!(garde_du_kev(&bon, Some(&gros), HORLOGE).verdict, "retrecie");
+    // Plus d'un quart d'entrées en plus d'un coup : refusée, elle aurait bloqué les vraies listes comme rétrécies.
+    let maigre = catalogue(950, Some(950), "2026-03-01T00:00:00Z");
+    assert_eq!(garde_du_kev(&bon, Some(&maigre), HORLOGE).verdict, "gonflee");
     let faux = catalogue(1_200, Some(1_201), "2026-03-04T05:06:07Z");
     let g = garde_du_kev(&faux, None, HORLOGE);
     assert_eq!(
@@ -636,6 +682,8 @@ fn garde_du_epss_dans_les_comptes() {
     assert_eq!(garde_du_epss(&bon, Some(&hier), HORLOGE).verdict, "recul");
     let gros = liste_inventee("2026-03-30T12:00:00Z", 260_000, "");
     assert_eq!(garde_du_epss(&bon, Some(&gros), HORLOGE).verdict, "retrecie");
+    let maigre = liste_inventee("2026-03-30T12:00:00Z", 150_000, "");
+    assert_eq!(garde_du_epss(&bon, Some(&maigre), HORLOGE).verdict, "gonflee");
     let court = liste_inventee("2026-03-31T12:00:00Z", 1_000, "");
     assert_eq!(garde_du_epss(&court, None, HORLOGE).verdict, "sous-plancher");
     assert!((epss.lecteur)(&court).is_none());
@@ -649,6 +697,36 @@ fn garde_du_epss_dans_les_comptes() {
     assert_eq!((g.refusees, g.verdict), (1, "ecartees"));
     let g = garde_du_epss(b"<html>portail</html>", None, HORLOGE);
     assert_eq!((g.lignes, g.date, g.verdict), (0, None, "illisible"));
+}
+
+/// Relecture de FM-3 : une copie d'une nuit d'avant donnée mais illisible (effacée, abîmée, sans mesure) ne fait
+/// jamais juger la nuit comme une première : ni « premiere », ni « acceptee ». Sans copie donnée, c'est la première
+/// nuit ; lue, elle sert de base.
+#[test]
+fn copie_d_avant_illisible_jamais_premiere() {
+    use crate::protection::classement_epss::{liste_inventee, mesurer};
+    let d = crate::essais::Jetable::nouveau("canari-avant");
+    let mesurable = |o: &[u8]| mesurer(o).is_some();
+    let bonne = d.join("epss.csv.gz");
+    std::fs::write(&bonne, liste_inventee("2026-03-30T12:00:00Z", 200_000, "")).unwrap();
+    let abimee = d.join("abimee.csv.gz");
+    std::fs::write(&abimee, b"pas une liste").unwrap();
+    let absente = d.join("absente.csv.gz");
+    assert_eq!(Avant::du_chemin(None, &mesurable), Avant::Aucune);
+    let lue = Avant::du_chemin(Some(&bonne), &mesurable);
+    assert!(lue.octets().is_some() && !lue.premiere());
+    assert_eq!(lue.verdict("acceptee"), "acceptee");
+    for chemin in [&abimee, &absente] {
+        let avant = Avant::du_chemin(Some(chemin), &mesurable);
+        assert_eq!(avant, Avant::Illisible, "{}", chemin.display());
+        assert!(!avant.premiere() && avant.octets().is_none());
+        assert_eq!(avant.verdict("acceptee"), "base-illisible");
+        // Un refus ou une réserve gardent leur nom : jamais verts de toute façon.
+        assert_eq!(avant.verdict("figee"), "figee");
+    }
+    let aucune = Avant::du_chemin(None, &mesurable);
+    assert!(aucune.premiere());
+    assert_eq!(aucune.verdict("acceptee"), "acceptee");
 }
 
 /// La garde du suivi d'Arch vue par la veille (valeurs inventées, rien ne part) : le verdict que le programme rendrait
@@ -694,6 +772,8 @@ fn garde_du_suivi_dans_les_comptes() {
     );
     let gros = suivi(4_000, 2026, "");
     assert_eq!(garde_du_suivi(&bon, Some(&gros), HORLOGE).verdict, "retrecie");
+    let maigre = suivi(900, 2026, "");
+    assert_eq!(garde_du_suivi(&bon, Some(&maigre), HORLOGE).verdict, "gonflee");
     assert_eq!(
         garde_du_suivi(&suivi(999, 2026, ""), None, HORLOGE).verdict,
         "sous-plancher"
