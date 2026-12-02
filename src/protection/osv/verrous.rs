@@ -65,7 +65,8 @@ pub(crate) struct Lu {
     pub ecartes: usize,
     /// Paquets locaux, hors du registre de leur écosystème (npm : un lien, `file:` ; pip : un chemin, `-e .`,
     /// `nom @ file:…`) : rien à télécharger, non jugés (un paquet du registre au même nom n'est pas le leur), dits en
-    /// note. Les membres d'un projet (Cargo sans source, espace de travail de npm) ne sont pas comptés.
+    /// note. Un paquet de Cargo sans source (membre du projet, chemin) n'est pas compté ; un lien de npm l'est, même
+    /// vers un membre de l'espace de travail.
     pub hors_registre: usize,
     /// Paquets tirés d'une source distante qu'on ne peut pas juger (Cargo : Git, registre privé ; npm : Git, adresse
     /// sans nom ni version lisibles ; pip : Git, adresse) : non vérifiés, dits en réserve, jamais comptés sains.
@@ -624,12 +625,14 @@ fn coupe_comme_pip(texte: &str) -> bool {
         '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}' => true,
         _ => false,
     });
+    // Comme `re.search(r"coding[:=]")` de pip : la première occurrence suivie de « : » ou « = », pas la première
+    // tout court (« # decoding notes, coding: utf-7 » est de l'UTF-7 pour lui).
     let autre_codage = texte.split('\n').take(2).any(|ligne| {
-        let Some(i) = ligne.find("coding").filter(|_| ligne.starts_with('#')) else {
-            return false;
-        };
-        let suite = ligne.get(i.saturating_add("coding".len())..).unwrap_or("");
-        let Some(nom) = suite.strip_prefix([':', '=']) else {
+        let Some(nom) = ligne
+            .match_indices("coding")
+            .filter(|_| ligne.starts_with('#'))
+            .find_map(|(i, m)| ligne.get(i.saturating_add(m.len())..)?.strip_prefix([':', '=']))
+        else {
             return false;
         };
         let nom: String = nom
@@ -721,6 +724,26 @@ fn renvoi(ligne: &str) -> Option<&str> {
     (!cible.is_empty()).then_some(cible)
 }
 
+/// Une cible qui n'est pas un fichier de ce disque : distante. Jugée sur son début (son schéma), jamais sur ce qu'elle
+/// contient plus loin (« https://h/p.whl#x=file:// » est téléchargé par pip) : locale seulement si elle commence par
+/// `file:` ou n'a aucun schéma.
+fn distante(cible: &str) -> bool {
+    let cible = cible.trim();
+    cible.contains("git+") || (cible.contains("://") && !cible.starts_with("file:"))
+}
+
+/// La cible d'une référence directe (`nom @ cible`, `nom[extras] @ cible`), sinon l'exigence entière (une adresse nue).
+fn cible_directe(exigence: &str) -> &str {
+    let fin_nom = exigence
+        .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+        .unwrap_or(exigence.len());
+    let mut reste = exigence.get(fin_nom..).unwrap_or("").trim_start();
+    if let Some(apres) = reste.strip_prefix('[') {
+        reste = apres.split_once(']').map_or("", |(_, r)| r.trim_start());
+    }
+    reste.strip_prefix('@').unwrap_or(exigence)
+}
+
 /// Une ligne de `requirements.txt`.
 fn exigence(ligne: &str) -> Exigence {
     exigence_ou_rien(ligne).unwrap_or(Exigence::Rien)
@@ -733,10 +756,13 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
         None => ligne,
     };
     let ligne = ligne.trim();
-    // Une adresse qui n'est pas un fichier de ce disque : distante.
-    let distante = |t: &str| (t.contains("://") && !t.contains("file://")) || t.contains("git+");
     if ligne.starts_with("-e") || ligne.starts_with("--editable") || ligne.starts_with(['.', '/', '\\']) {
-        return Some(if distante(ligne) {
+        let cible = ligne
+            .strip_prefix("--editable")
+            .or_else(|| ligne.strip_prefix("-e"))
+            .unwrap_or(ligne);
+        let cible = cible.trim_start();
+        return Some(if distante(cible.strip_prefix('=').unwrap_or(cible)) {
             Exigence::Distante
         } else {
             Exigence::Locale
@@ -749,7 +775,7 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
     // de chercher une adresse (une adresse dans un marqueur ne fait pas une référence directe).
     let exigence = ligne.split(';').next()?.trim();
     if exigence.contains("://") {
-        return Some(if distante(exigence) {
+        return Some(if distante(cible_directe(exigence)) {
             Exigence::Distante
         } else {
             Exigence::Locale
@@ -774,10 +800,16 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
             Exigence::Distante
         });
     }
+    // pip coupe les options (`--config-settings=a=b.zip`) avant de lire l'exigence : la fin d'archive se juge sans elles.
+    let sans_options = exigence
+        .split_whitespace()
+        .take_while(|m| !m.starts_with('-'))
+        .collect::<Vec<_>>()
+        .join(" ");
     if reste.starts_with(['/', '\\'])
         || reste.starts_with(":\\")
         || reste.starts_with(":/")
-        || [".whl", ".tar.gz", ".zip"].iter().any(|f| exigence.ends_with(f))
+        || [".whl", ".tar.gz", ".zip"].iter().any(|f| sans_options.ends_with(f))
     {
         return Some(Exigence::Locale);
     }
@@ -1212,12 +1244,16 @@ name = "pas-un-paquet"
             b"sain==1.0\n# x\xc2\x85evil-invente==6.6.6\n",
             b"# coding: utf-7\n# +AAo-evil-invente==6.6.6\n",
             b"#!/usr/bin/env x\n# -*- coding=unicode_escape -*-\n",
+            // Passe finale (lecteurs-02) : pip prend le premier « coding » suivi de « : » ou « = ».
+            b"# decoding notes, coding: utf-7\n# +AAo-evil-invente==6.6.6\n",
+            b"# xcoding coding: utf-7\n# a +AAo-nom-invente==1.0\n",
         ] {
             assert!(requirements(piege).is_none(), "{piege:?}");
         }
         for sain in [
             &b"# -*- coding: utf-8 -*-\nsain==1.0\r\n"[..],
             b"# coding=UTF8\nsain==1.0\n",
+            b"# encoding notes, coding: utf-8\nsain==1.0\n",
         ] {
             assert_eq!(
                 requirements(sain).unwrap().paquets,
@@ -1249,6 +1285,50 @@ name = "pas-un-paquet"
         let clair = br#"{"lockfileVersion":3,"packages":{
             "node_modules/a":{"version":"1.0.0","resolved":"http://registry.npmjs.org/a/-/a-1.0.0.tgz"}}}"#;
         assert_eq!(package_lock(clair).unwrap().miroirs, 1);
+    }
+
+    /// Passe finale de FM-4 (lecteurs-01, lecteurs-03) : une option qui finit par une archive ne fait pas d'un paquet
+    /// de PyPI un paquet local ; une adresse distante qui contient « file:// » plus loin reste distante.
+    #[test]
+    fn requirements_options_et_schemas() {
+        let l = requirements(
+            b"nom-invente==6.6.6 --config-settings=a=b.zip
+autre-invente==1.0 --global-option=x.whl
+              ./x.zip
+paquet-1.0.whl
+",
+        )
+        .unwrap();
+        assert_eq!(
+            l.paquets,
+            [
+                p(Ecosysteme::PyPI, "autre-invente", Some("1.0")),
+                p(Ecosysteme::PyPI, "nom-invente", Some("6.6.6")),
+            ]
+        );
+        assert_eq!((l.hors_registre, l.distants), (2, 0));
+        for distante in [
+            &b"nom-invente @ https://hote.example.invalid/p.whl#file://
+"[..],
+            b"https://hote.example.invalid/p.tar.gz?x=file://
+",
+            b"-e hg+https://hote.example.invalid/d#file://
+",
+        ] {
+            let l = requirements(distante).unwrap();
+            assert_eq!((l.hors_registre, l.distants), (0, 1), "{distante:?}");
+        }
+        for locale in [
+            &b"nom-invente @ file:///x
+"[..],
+            b"-e .
+",
+            b"-e file:///x
+",
+        ] {
+            let l = requirements(locale).unwrap();
+            assert_eq!((l.hors_registre, l.distants), (1, 0), "{locale:?}");
+        }
     }
 
     #[test]
