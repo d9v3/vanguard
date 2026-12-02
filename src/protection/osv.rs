@@ -1111,6 +1111,15 @@ fn source_sous(
     }
 }
 
+/// La lecture d'un export de `eco` par le jugement, pour le canari de nuit : ce qu'elle a vu, et les octets retenus
+/// (face à `RETENUS_MAX` ; au-delà, `demesuree` et la copie ne serait pas lue). `None` : l'archive est refusée.
+#[cfg(test)]
+pub(crate) fn lecture_jugee(eco: Ecosysteme, octets: &[u8], echeance: Instant) -> Option<(Parcours, usize, bool)> {
+    let mut base = Base::default();
+    let p = poser_l_export(&mut base, eco, octets, echeance).ok()?;
+    Some((p, base.retenus, base.demesuree))
+}
+
 /// Les fiches d'un export posées dans `base`, comme le jugement les lit.
 fn poser_l_export(base: &mut Base, eco: Ecosysteme, octets: &[u8], echeance: Instant) -> Result<Parcours, zip::Defaut> {
     parcourir(octets, echeance, &mut |f| {

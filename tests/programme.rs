@@ -10266,12 +10266,29 @@ fn deploiement_imprime_le_catalogue_des_sources_a_l_octet_pres() {
 /// téléchargeait environ 51 Mo d'exports et jusqu'à 1 000 fiches). Le bilan entier passe par un mandataire local
 /// (`*_PROXY`, que le client HTTP suit, adresses locales comprises) qui note la première ligne de chaque connexion
 /// puis la ferme : rien ne sort de la machine, et toute demande vers le seau d'OSV se voit. Retirer
-/// `osv::essai_du_programme` fait tomber cet essai.
+/// `osv::essai_du_programme` fait tomber cet essai. Témoin positif (relecture de FM-4) : le bilan, qui se croit en
+/// ligne (`VANGUARD_HORS_LIGNE=0`, même dans la suite refaite sans Internet : le mandataire est sur la boucle
+/// locale), demande ses autres sources au mandataire ; s'il n'en voyait aucune, le client sortirait sans lui et
+/// l'essai ne prouverait rien. Après la fin, la file des connexions est vidée : une demande partie juste avant la
+/// sortie du programme est lue aussi.
 #[cfg(unix)]
 #[test]
 fn aucune_connexion_vers_osv_pendant_les_essais() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
+    fn noter(mut flux: std::net::TcpStream, notes: &Mutex<Vec<String>>) {
+        let _ = flux.set_nonblocking(false);
+        let _ = flux.set_read_timeout(Some(Duration::from_secs(2)));
+        let mut recu = Vec::new();
+        let mut octet = [0u8; 1];
+        while recu.len() < 512 && !recu.ends_with(b"\r\n") && matches!(flux.read(&mut octet), Ok(1)) {
+            recu.push(octet[0]);
+        }
+        notes
+            .lock()
+            .unwrap()
+            .push(String::from_utf8_lossy(&recu).trim().to_string());
+    }
     let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     ecoute.set_nonblocking(true).unwrap();
     let mandataire = format!("http://{}", ecoute.local_addr().unwrap());
@@ -10280,25 +10297,18 @@ fn aucune_connexion_vers_osv_pendant_les_essais() {
     let (notes, arret) = (Arc::clone(&lignes), Arc::clone(&fini));
     let fil = std::thread::spawn(move || {
         while !arret.load(Ordering::SeqCst) {
-            let Ok((mut flux, _)) = ecoute.accept() else {
-                std::thread::sleep(Duration::from_millis(20));
-                continue;
-            };
-            let _ = flux.set_nonblocking(false);
-            let _ = flux.set_read_timeout(Some(Duration::from_secs(2)));
-            let mut recu = Vec::new();
-            let mut octet = [0u8; 1];
-            while recu.len() < 512 && !recu.ends_with(b"\r\n") && matches!(flux.read(&mut octet), Ok(1)) {
-                recu.push(octet[0]);
+            match ecoute.accept() {
+                Ok((flux, _)) => noter(flux, &notes),
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
             }
-            notes
-                .lock()
-                .unwrap()
-                .push(String::from_utf8_lossy(&recu).trim().to_string());
+        }
+        // Ce qui attend encore dans la file, jusqu'à ce qu'elle soit vide.
+        while let Ok((flux, _)) = ecoute.accept() {
+            noter(flux, &notes);
         }
     });
     let maison = maison_jetable();
-    let mut env = vec![("NO_PROXY", ""), ("no_proxy", "")];
+    let mut env = vec![("NO_PROXY", ""), ("no_proxy", ""), ("VANGUARD_HORS_LIGNE", "0")];
     for variable in [
         "HTTPS_PROXY",
         "https_proxy",
@@ -10316,6 +10326,10 @@ fn aucune_connexion_vers_osv_pendant_les_essais() {
     assert!(matches!(bilan.code, Some(0 | 1)), "{}", bilan.erreurs);
     let lignes = lignes.lock().unwrap().clone();
     eprintln!("connexions vues par le mandataire : {lignes:?}");
+    assert!(
+        lignes.iter().any(|l| l.starts_with("CONNECT ")),
+        "le mandataire n'a vu aucune demande du bilan : le client sortirait sans lui, l'essai ne prouve rien"
+    );
     assert!(
         !lignes
             .iter()

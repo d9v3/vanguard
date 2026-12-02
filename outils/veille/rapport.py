@@ -494,6 +494,17 @@ def sorties_de_garde(veille, jour, gardes):
         if nuits >= SORTIE_NUITS:
             sortie = {"id": ident, "garde": garde, "nuits": nuits, "geste": "copie" if garde in REFUS_DE_BASE else
                       "garde", "brut": f"canaris/{jour}/{brut}", "base": f"canaris/derniere-{base}"}
+            # La copie qui deviendrait la base : son compte, sa date (lus par le lecteur des comptes) et son
+            # empreinte, pour que le geste dise exactement ce qu'il pose.
+            if sortie["geste"] == "copie":
+                compte = lecteurs[ident](lire_json(Path(veille) / "canaris" / jour / comptes)) or {}
+                chemin = Path(veille) / "canaris" / jour / brut
+                try:
+                    empreinte = hashlib.sha256(chemin.read_bytes()).hexdigest()
+                except OSError:
+                    empreinte = None
+                entrees = next((compte[k] for k in ("entrees", "total", "groupes") if compte.get(k) is not None), None)
+                sortie["copie"] = {"entrees": entrees, "date": compte.get("date"), "sha256": empreinte}
             sorties.append(sortie)
     return sorties
 
@@ -594,6 +605,11 @@ def osv_comptes(k):
             "duree_ms": nombre(lecture.get("duree_ms")),
             "echeance_ms": nombre(lecture.get("echeance_ms")),
             "optimise": lecture.get("optimise") is True,
+            "retenus": nombre(lecture.get("retenus")),
+            "retenus_max": nombre(lecture.get("retenus_max")),
+            "demesuree": lecture.get("demesuree") is True,
+            "lues": nombre(lecture.get("lues")),
+            "entrees_max": nombre(lecture.get("entrees_max")),
         }
     else:
         lecture = None
@@ -608,17 +624,23 @@ def osv_comptes(k):
 
 def alerte_de_lecture(lecture):
     """Ce que la lecture d'un export d'OSV (canaris::lecture_de_l_export) annonce avant qu'un bilan ne refuse : la
-    lecture illisible ou absente, une entrée écartée, 70 % de la borne décompressée, ou (binaire optimisé, celui du
-    programme) la moitié de l'échéance. `None` : rien à dire. Un champ absent n'est jamais lu comme sain."""
+    lecture illisible ou absente, une entrée écartée, 70 % de la borne décompressée, de ce que le jugement retient
+    (RETENUS_MAX : au-delà, « copie démesurée ») ou du nombre d'entrées, ou (binaire optimisé, celui du programme) la
+    moitié de l'échéance. `None` : rien à dire. Un champ absent n'est jamais lu comme sain."""
     if not lecture or not lecture["lisible"]:
         return "lecture-illisible"
     d, b, e = lecture["decompresses"], lecture["borne"], lecture["ecartees"]
-    if d is None or b is None or e is None or lecture["duree_ms"] is None or lecture["echeance_ms"] is None:
+    r, rm, n, nm = lecture["retenus"], lecture["retenus_max"], lecture["lues"], lecture["entrees_max"]
+    if None in (d, b, e, r, rm, n, nm, lecture["duree_ms"], lecture["echeance_ms"]):
         return "lecture-illisible"
     if e > 0:
         return "lecture-ecartees"
     if d * 10 >= b * 7:
         return "lecture-borne"
+    if lecture["demesuree"] or r * 10 >= rm * 7:
+        return "lecture-retenus"
+    if n * 10 >= nm * 7:
+        return "lecture-entrees"
     if lecture["optimise"] and lecture["duree_ms"] * 2 >= lecture["echeance_ms"]:
         return "lecture-lente"
     return None
@@ -1240,6 +1262,11 @@ def markdown(chemin_json, kev_humain=None):
     md += ["", "## Étapes", "", "| Étape | État | Durée | Note |", "|---|---|---|---|"]
     for e in r["etapes"]:
         md.append(f"| {e['nom']} | {e['etat']} | {e.get('duree', '')} s | {affichable(e.get('raison', ''), 80)} |")
+    if any(e["nom"] == "compilation-optimisee" and e["etat"] != "ok" for e in r["etapes"]):
+        md += ["", "- Compilation optimisée non finie : le canari d'OSV a lu les exports dans le binaire des essais, "
+               "sans juger leur durée. Geste : dans l'arbre de la veille, `cargo test --release --bin vanguard "
+               "--no-run` une fois à la main (le cache sert ensuite aux nuits), ou retirer le repère "
+               "`canaris/osv-optimise` du dossier de la veille pour revenir au binaire des essais."]
     if r["verifier"]:
         md += ["", "### verifier.sh", ""]
         md += [f"- {e['etat']} : {e['libelle']}" for e in r["verifier"]]
@@ -1334,23 +1361,44 @@ def markdown(chemin_json, kev_humain=None):
                 md.append(f"- OSV ({ident}) refusé par la garde du programme : {o.get('garde') or 'verdict illisible'}")
             lu = o.get("lecture")
             if ident in CANARIS_OSV_EXPORTS and lu and lu["lisible"] and None not in (
-                    lu["decompresses"], lu["borne"], lu["ecartees"], lu["duree_ms"], lu["echeance_ms"]):
+                    lu["decompresses"], lu["borne"], lu["ecartees"], lu["duree_ms"], lu["echeance_ms"],
+                    lu["retenus"], lu["retenus_max"], lu["lues"], lu["entrees_max"]):
                 md.append(f"- OSV ({ident}) lu entier : {lu['decompresses'] >> 20} Mio décompressés sur "
                           f"{lu['borne'] >> 20} ({lu['decompresses'] * 100 // max(lu['borne'], 1)} %), "
                           f"{lu['ecartees']} entrée(s) écartée(s), {lu['duree_ms'] // 1000} s sur "
-                          f"{lu['echeance_ms'] // 1000} (binaire {'optimisé' if lu['optimise'] else 'des essais'})")
+                          f"{lu['echeance_ms'] // 1000} (binaire {'optimisé' if lu['optimise'] else 'des essais'}) ; "
+                          f"retenus {lu['retenus'] >> 20} Mio sur {lu['retenus_max'] >> 20} "
+                          f"({lu['retenus'] * 100 // max(lu['retenus_max'], 1)} %), {lu['lues']} fiches sur "
+                          f"{lu['entrees_max']} ({lu['lues'] * 100 // max(lu['entrees_max'], 1)} %)")
             elif ident in CANARIS_OSV_EXPORTS:
                 md.append(f"- OSV ({ident}) : lecture entière illisible ou absente (jamais comptée saine)")
         for x in c.get("sorties") or []:
+            if x.get("garde") == "date-future":
+                md.append(f"- Base {x['id']} refusée « date-future » {x['nuits']} nuits de suite : la source se dit "
+                          "plus récente que l'horloge de cette machine. Geste : vérifier l'horloge (timedatectl) ; "
+                          "si elle est juste, la source est datée dans le futur : attendre, ou revoir la garde dans "
+                          "un lot. Copier n'y changerait rien.")
+                continue
             if x.get("geste") == "garde":
                 md.append(f"- Base {x['id']} refusée « {x['garde']} » {x['nuits']} nuits de suite : ce refus ne "
                           "dépend pas de la base, copier n'y changerait rien. Si la source a vraiment changé (vérifié "
                           "à la main sur sa page), geste de sortie : revoir la garde du programme (plancher, forme) "
                           "dans un lot ; sinon, attendre.")
                 continue
+            copie = x.get("copie") or {}
+            dits = [f"{copie['entrees']} entrées"] if isinstance(copie.get("entrees"), int) else []
+            if isinstance(copie.get("date"), str):
+                dits.append(f"la plus récente du {copie['date'][:10]}")
+            dits.append(f"sha256 {copie['sha256']}" if copie.get("sha256") else "empreinte non lue")
+            temoin = f" (copie du jour : {', '.join(dits)})"
+            if x.get("garde") == "base-illisible":
+                md.append(f"- Base {x['id']} illisible {x['nuits']} nuits de suite : c'est la base gardée qui ne se lit "
+                          "plus (abîmée ou d'une forme d'avant), pas la source. Geste de sortie, dans le dossier de la "
+                          f"veille, après avoir regardé la copie du jour : `cp {x['brut']} {x['base']}`{temoin}.")
+                continue
             md.append(f"- Base {x['id']} refusée « {x['garde']} » {x['nuits']} nuits de suite : la base n'avance que sur "
                       "une copie acceptée. Si la source a vraiment changé (vérifié à la main sur sa page), geste de "
-                      f"sortie, dans le dossier de la veille : `cp {x['brut']} {x['base']}` ; sinon, attendre.")
+                      f"sortie, dans le dossier de la veille : `cp {x['brut']} {x['base']}`{temoin} ; sinon, attendre.")
         humain = {}
         for ligne in lignes(kev_humain) if kev_humain else []:
             champs = ligne.split("\t")

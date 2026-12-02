@@ -153,8 +153,9 @@ struct CanariOsv {
     garde: &'static crate::socle::cache::Garde,
     copie: &'static str,
     avant: &'static str,
-    /// Un export zip (sa lecture est comptée : octets décompressés, entrées écartées, durée), pas la liste de npm.
-    export: bool,
+    /// L'écosystème d'un export zip (sa lecture par le jugement est comptée : octets décompressés et retenus,
+    /// fiches, entrées écartées, durée) ; `None` : la liste de npm.
+    export: Option<crate::protection::osv::verrous::Ecosysteme>,
 }
 
 /// Les canaris d'OSV, dans l'ordre du rapport.
@@ -168,7 +169,7 @@ const OSV: [CanariOsv; 4] = {
             garde: &osv::CRATES.garde,
             copie: "osv-crates.zip",
             avant: "VANGUARD_CANARIS_AVANT_OSV_CRATES",
-            export: true,
+            export: Some(osv::verrous::Ecosysteme::Crates),
         },
         CanariOsv {
             id: "osv-pypi",
@@ -177,7 +178,7 @@ const OSV: [CanariOsv; 4] = {
             garde: &osv::PYPI.garde,
             copie: "osv-pypi.zip",
             avant: "VANGUARD_CANARIS_AVANT_OSV_PYPI",
-            export: true,
+            export: Some(osv::verrous::Ecosysteme::PyPI),
         },
         CanariOsv {
             id: "osv-vscode",
@@ -186,7 +187,7 @@ const OSV: [CanariOsv; 4] = {
             garde: &osv::VSCODE.garde,
             copie: "osv-vscode.zip",
             avant: "VANGUARD_CANARIS_AVANT_OSV_VSCODE",
-            export: true,
+            export: Some(osv::verrous::Ecosysteme::VSCode),
         },
         CanariOsv {
             id: "osv-npm",
@@ -195,7 +196,7 @@ const OSV: [CanariOsv; 4] = {
             garde: &osv::GARDE_NPM,
             copie: "osv-npm.csv",
             avant: "VANGUARD_CANARIS_AVANT_OSV_NPM",
-            export: false,
+            export: None,
         },
     ]
 };
@@ -720,21 +721,28 @@ fn garde_de_l_osv(
     }
 }
 
-/// Une lecture entière d'un export, comme le bilan la fait (`osv::parcourir`, à son échéance) : octets décompressés
-/// face à leur borne, entrées écartées, durée face à l'échéance, et si le binaire est optimisé (celui du programme
-/// l'est ; celui des essais, non : plus lent). Le rapport alerte dès 70 % de la borne ou une entrée écartée, et la
-/// veille passe au binaire optimisé quand la durée approche l'échéance (jamais une échéance relâchée).
-fn lecture_de_l_export(brut: &[u8]) -> serde_json::Value {
+/// Une lecture entière d'un export, comme le bilan la fait (les fiches posées dans la base du jugement, à son
+/// échéance) : octets décompressés face à leur borne, ce que le jugement retient face à `RETENUS_MAX` (au-delà, la
+/// copie est « démesurée » et pas lue), fiches face à la borne des entrées, entrées écartées, durée face à
+/// l'échéance, et si le binaire est optimisé (celui du programme l'est ; celui des essais, non : plus lent). Le
+/// rapport alerte dès 70 % d'une borne ou une entrée écartée, et la veille passe au binaire optimisé quand la durée
+/// approche l'échéance (jamais une échéance relâchée).
+fn lecture_de_l_export(eco: crate::protection::osv::verrous::Ecosysteme, brut: &[u8]) -> serde_json::Value {
     use crate::protection::osv;
     let debut = std::time::Instant::now();
     let lue = debut
         .checked_add(osv::LECTURE_MAX)
-        .and_then(|echeance| osv::parcourir(brut, echeance, &mut |_| {}).ok());
+        .and_then(|echeance| osv::lecture_jugee(eco, brut, echeance));
     serde_json::json!({
         "lisible": lue.is_some(),
-        "decompresses": lue.map(|p| p.decompresses),
+        "decompresses": lue.as_ref().map(|(p, _, _)| p.decompresses),
         "borne": osv::BORNES.total,
-        "ecartees": lue.map(|p| p.ecartees),
+        "retenus": lue.as_ref().map(|(_, r, _)| *r),
+        "retenus_max": osv::RETENUS_MAX,
+        "demesuree": lue.as_ref().map(|(_, _, d)| *d),
+        "lues": lue.as_ref().map(|(p, _, _)| p.lues),
+        "entrees_max": osv::BORNES.entrees,
+        "ecartees": lue.as_ref().map(|(p, _, _)| p.ecartees),
         "duree_ms": u64::try_from(debut.elapsed().as_millis()).unwrap_or(u64::MAX),
         "echeance_ms": u64::try_from(osv::LECTURE_MAX.as_millis()).unwrap_or(u64::MAX),
         "optimise": !cfg!(debug_assertions),
@@ -760,7 +768,7 @@ fn canaris_osv() {
         let hier = Avant::de(c.avant, &|o| (c.garde.mesurer)(o).is_some());
         let mut g = garde_de_l_osv(c.garde, &brut, hier.octets(), crate::socle::cache::maintenant_signe());
         g.verdict = hier.verdict(g.verdict);
-        let lecture = c.export.then(|| lecture_de_l_export(&brut));
+        let lecture = c.export.map(|eco| lecture_de_l_export(eco, &brut));
         // Acceptée, la copie devient celle face à laquelle la nuit suivante juge la sienne (comme CNAsList.json).
         if g.verdict == "acceptee" {
             std::fs::write(dossier.join(c.copie), &brut).unwrap();
@@ -1241,14 +1249,23 @@ fn canari_fiche_npm_et_lecture_d_export() {
     assert_eq!(canari_fiche_npm(&d)["etat"], "format");
     // La lecture d'un export : 20 fiches et 2 entrées qui n'en sont pas.
     let export = osv::tests::export_invente("VSCode", 20, 1_774_000_000, 2);
-    let l = lecture_de_l_export(&export);
+    let l = lecture_de_l_export(osv::verrous::Ecosysteme::VSCode, &export);
     assert_eq!(l["lisible"], true);
     assert_eq!(l["ecartees"], 2);
+    // Ce que le jugement retient et le nombre de fiches, face à leurs bornes : le rapport alerte à 70 % de chacune.
+    assert_eq!(l["lues"], 20);
+    assert_eq!(l["entrees_max"], 300_000);
+    assert_eq!(l["retenus_max"], 128 << 20);
+    assert_eq!(l["demesuree"], false);
+    assert!(l["retenus"].as_u64().unwrap() > 0);
+    // Écosystème qui ne correspond pas aux fiches : rien n'est retenu (le jugement ne pose que les siennes).
+    let autre = lecture_de_l_export(osv::verrous::Ecosysteme::Crates, &export);
+    assert_eq!(autre["retenus"], 0);
     assert!(l["decompresses"].as_u64().unwrap() > 20 * 100);
     assert_eq!(l["borne"], 512 << 20);
     assert_eq!(l["echeance_ms"], 120_000);
     assert!(l["duree_ms"].as_u64().unwrap() < 120_000);
-    let l = lecture_de_l_export(b"<html>portail</html>");
+    let l = lecture_de_l_export(osv::verrous::Ecosysteme::VSCode, b"<html>portail</html>");
     assert_eq!(
         (l["lisible"].clone(), l["decompresses"].clone()),
         (serde_json::json!(false), serde_json::Value::Null)

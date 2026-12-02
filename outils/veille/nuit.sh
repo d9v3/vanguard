@@ -363,6 +363,14 @@ if [[ -n $ARBRE_OK ]]; then
       # programme) : la nuit où elle atteint la moitié de l'échéance du programme, le canari passe pour de bon au
       # binaire optimisé (repère osv-optimise, hors des dossiers datés) ; jamais une échéance relâchée.
       OSV_OPTIMISE=$([[ -f $VEILLE/canaris/osv-optimise ]] && echo 1)
+      # Le binaire optimisé se compile dans une étape à part, sous sa propre borne : mesuré le 1er déc. 2026 à 766 s
+      # (`cargo test --release --bin vanguard --no-run`, à froid, 4 tâches, nice 19, machine chargée ; LTO et une
+      # seule unité de compilation), plus que les 900 s du canari ne laissaient à la lecture. Non finie, la nuit le
+      # dit (étape en échec, jamais verte) et le canari lit quand même l'export dans le binaire des essais.
+      if [[ -n $OSV_OPTIMISE ]] && ! etape_bornee compilation-optimisee "$TRAVAIL/compilation-optimisee.log" 2700 \
+        cargo test -q --release --bin vanguard --no-run; then
+        OSV_OPTIMISE=
+      fi
       CANARI_OPTIMISE=$OSV_OPTIMISE etape canaris-osv "$TRAVAIL/canaris-osv.log" canari "$CANARIS" canaris_osv
       if [[ -z $OSV_OPTIMISE ]] && cat "$CANARIS"/osv-{crates,pypi,vscode}-comptes.json 2>/dev/null | jq -s -e \
         'any(.[]; .lecture.optimise == false and .lecture.duree_ms * 2 >= .lecture.echeance_ms)' >/dev/null 2>&1; then
