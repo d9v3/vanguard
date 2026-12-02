@@ -992,6 +992,14 @@ impl Base {
             return;
         }
         let table = if malveillante { &mut self.mal } else { &mut self.failles };
+        // Les CVE d'une faille sont recopiées dans l'avis de chaque paquet touché : comptées à chaque fois.
+        let cves = if malveillante {
+            0
+        } else {
+            f.cves
+                .iter()
+                .fold(0usize, |n, c| n.saturating_add(c.len()).saturating_add(24))
+        };
         for t in f.touches.into_iter().filter(|t| t.ecosysteme == eco.nom_osv()) {
             // Chaque chaîne coûte son texte et sa place (24 octets) ; un avis, ses champs.
             let cout = t
@@ -1010,6 +1018,7 @@ impl Base {
                     f.id.len()
                         .saturating_add(f.resume.len())
                         .saturating_add(t.nom.len())
+                        .saturating_add(cves)
                         .saturating_add(128),
                     |n, l| n.saturating_add(l).saturating_add(24),
                 );

@@ -63,9 +63,16 @@ pub(crate) struct Lu {
     pub paquets: Vec<Paquet>,
     /// Paquets du registre dont le nom ou la version n'a pas la forme permise.
     pub ecartes: usize,
-    /// npm : paquets tirés d'une adresse qui n'est ni le registre ni un chemin local, et dont l'archive n'a pas la
-    /// forme d'un registre (`…/<nom>/-/<nom>-<version>.tgz`) : non jugés, et dits.
+    /// Paquets qui ne viennent pas du registre de leur écosystème (Cargo : une autre source que crates.io ; npm : un
+    /// dossier, un lien, un dépôt Git, une adresse sans la forme d'une archive de registre ; pip : une adresse, un
+    /// chemin, `nom @ adresse`, `-e`) : non jugés (un paquet du registre au même nom n'est pas le leur), comptés et dits.
     pub hors_registre: usize,
+    /// npm : paquets tirés d'un autre hôte que le registre (ou en clair), à la forme d'une archive de registre : jugés
+    /// sous leur nom, mais leur contenu vient d'un hôte que rien ne vérifie (un miroir d'entreprise, ou pas) : dits.
+    pub miroirs: usize,
+    /// pip : un autre index nommé (`--index-url`, `--extra-index-url`, `--find-links`) : les noms sont jugés comme
+    /// ceux de PyPI, alors qu'ils peuvent venir d'ailleurs ; dit.
+    pub autre_index: bool,
     /// npm : paquets dont l'archive (`resolved`) ne porte pas le nom ou la version de leur entrée : jugés sous les deux,
     /// et dits (un verrou retouché peut installer une autre archive que celle qu'il nomme).
     pub discordants: usize,
@@ -206,6 +213,16 @@ fn valeur_toml(valeur: &str) -> Option<&str> {
     (!v.contains(['"', '\\'])).then_some(v)
 }
 
+/// Un tableau TOML de chaînes simples sur une ligne (`[]`, `["a", "b 1.0"]`), sans commentaire après lui.
+fn tableau_sur_une_ligne(valeur: &str) -> Option<()> {
+    let dedans = valeur.strip_prefix('[')?.strip_suffix(']')?.trim();
+    let dedans = dedans.strip_suffix(',').unwrap_or(dedans);
+    if dedans.is_empty() {
+        return Some(());
+    }
+    dedans.split(',').try_for_each(|v| valeur_toml(v).map(|_| ()))
+}
+
 /// Le registre de crates.io, par Git ou par HTTP (« sparse »).
 fn source_crates_io(source: &str) -> bool {
     matches!(
@@ -232,6 +249,10 @@ pub(crate) fn cargo_lock(octets: &[u8]) -> Option<Lu> {
     fn clore(lu: &mut Lu, p: Option<EnCours<'_>>) -> Option<()> {
         let Some(p) = p else { return Some(()) };
         if !p.source.is_some_and(source_crates_io) {
+            // Sans source : un membre du projet ou un chemin local. Une autre source (Git, registre privé) : comptée.
+            if p.source.is_some() {
+                lu.hors_registre = lu.hors_registre.saturating_add(1);
+            }
             return Some(());
         }
         match (p.nom, p.version) {
@@ -245,8 +266,13 @@ pub(crate) fn cargo_lock(octets: &[u8]) -> Option<Lu> {
     let mut dans_tableau = false;
     for ligne in texte(octets)?.lines() {
         let ligne = ligne.trim();
+        // Dans un tableau sur plusieurs lignes, Cargo n'écrit qu'une chaîne simple par ligne, puis « ] » seul.
         if dans_tableau {
-            dans_tableau = !ligne.starts_with(']');
+            if ligne == "]" {
+                dans_tableau = false;
+            } else {
+                valeur_toml(ligne.strip_suffix(',').unwrap_or(ligne))?;
+            }
             continue;
         }
         if ligne.is_empty() || ligne.starts_with('#') {
@@ -268,16 +294,31 @@ pub(crate) fn cargo_lock(octets: &[u8]) -> Option<Lu> {
         let cle_ecrite = cle_ecrite.trim();
         let cle = cle_ecrite.trim_matches(['"', '\'']).trim();
         let valeur = valeur.trim();
-        if valeur.starts_with('[') && !valeur.ends_with(']') {
-            dans_tableau = true;
+        // Une clé citée (Cargo n'en cite aucune ; « \u0073ource » serait `source` pour un lecteur TOML) : illisible.
+        if cle_ecrite != cle {
+            return None;
         }
         let place = match cle {
             "name" => &mut p.nom,
             "version" => &mut p.version,
             "source" => &mut p.source,
-            _ => continue,
+            // Les autres clés qu'écrit Cargo, sous la forme qu'il leur donne ; toute autre clé, même du TOML valide
+            // (une chaîne sur plusieurs lignes qui cacherait un `[[package]]`), rend le fichier illisible.
+            "checksum" | "replace" => {
+                valeur_toml(valeur)?;
+                continue;
+            }
+            "dependencies" => {
+                if valeur == "[" {
+                    dans_tableau = true;
+                } else {
+                    tableau_sur_une_ligne(valeur)?;
+                }
+                continue;
+            }
+            _ => return None,
         };
-        if cle_ecrite != cle || place.is_some() {
+        if place.is_some() {
             return None;
         }
         *place = Some(valeur_toml(valeur)?);
@@ -314,8 +355,12 @@ fn archive_npm(adresse: &str) -> Option<(String, &str)> {
 
 /// D'où vient une entrée de npm.
 enum Origine<'a> {
-    /// Le registre (ou un miroir à son image) : son archive, quand l'adresse en a la forme.
-    Registre(Option<(String, &'a str)>),
+    /// Le registre (ou un miroir à son image) : son archive, quand l'adresse en a la forme ; `miroir` : un autre
+    /// hôte que le registre, ou une adresse en clair.
+    Registre {
+        archive: Option<(String, &'a str)>,
+        miroir: bool,
+    },
     /// Un lien vers un dossier, un dépôt Git, un chemin : pas un paquet du registre qui aurait le même nom.
     Locale,
     /// Une adresse inconnue, sans la forme d'une archive de registre : non jugée, comptée.
@@ -327,14 +372,25 @@ fn origine_npm(e: &serde_json::Map<String, Value>) -> Origine<'_> {
         return Origine::Locale;
     }
     match e.get("resolved").and_then(Value::as_str) {
-        None => Origine::Registre(None),
-        Some(r) if r.starts_with("https://") || r.starts_with("http://") => match archive_npm(r) {
-            Some(a) => Origine::Registre(Some(a)),
-            None if r.starts_with("https://registry.npmjs.org/") || r.starts_with("https://registry.yarnpkg.com/") => {
-                Origine::Registre(None)
-            }
-            None => Origine::Inconnue,
+        None => Origine::Registre {
+            archive: None,
+            miroir: false,
         },
+        Some(r) if r.starts_with("https://") || r.starts_with("http://") => {
+            let registre =
+                r.starts_with("https://registry.npmjs.org/") || r.starts_with("https://registry.yarnpkg.com/");
+            match archive_npm(r) {
+                Some(a) => Origine::Registre {
+                    archive: Some(a),
+                    miroir: !registre,
+                },
+                None if registre => Origine::Registre {
+                    archive: None,
+                    miroir: false,
+                },
+                None => Origine::Inconnue,
+            }
+        }
         Some(_) => Origine::Locale,
     }
 }
@@ -344,12 +400,14 @@ impl Lu {
     /// diffère (comme sa version).
     fn poser_npm(&mut self, nom: &str, version: Option<&str>, origine: Origine<'_>) -> Option<()> {
         match origine {
-            Origine::Locale => Some(()),
-            Origine::Inconnue => {
+            Origine::Locale | Origine::Inconnue => {
                 self.hors_registre = self.hors_registre.saturating_add(1);
                 Some(())
             }
-            Origine::Registre(archive) => {
+            Origine::Registre { archive, miroir } => {
+                if miroir {
+                    self.miroirs = self.miroirs.saturating_add(1);
+                }
                 self.poser(version.and_then(|v| paquet(Ecosysteme::Npm, nom, Some(v))))?;
                 match archive {
                     Some((a_nom, a_version)) if a_nom != nom || Some(a_version) != version => {
@@ -363,17 +421,21 @@ impl Lu {
     }
 }
 
-/// Les paquets du registre de npm d'un `package-lock.json` (ou `npm-shrinkwrap.json`) : `packages` en v2 et v3,
-/// `dependencies` (imbriquées) en v1. Un alias (`"name"` dans l'entrée) est jugé sous le nom du vrai paquet ; une
+/// Les paquets du registre de npm d'un `package-lock.json` (ou `npm-shrinkwrap.json`), lus comme npm les installe
+/// (arborist, `shrinkwrap.js`) : `packages` dès qu'il est là, quelle que soit `lockfileVersion` (1 à 3) ;
+/// `dependencies` (imbriquées) seulement sans lui ; `packages` d'une autre forme qu'un objet : illisible. Un alias (`"name"` dans l'entrée) est jugé sous le nom du vrai paquet ; une
 /// archive (`resolved`) d'un autre nom aussi. `None` : ce n'est pas un fichier de verrouillage de npm lisible (JSON
 /// trop imbriqué compris : serde refuse au-delà de 128 niveaux).
 pub(crate) fn package_lock(octets: &[u8]) -> Option<Lu> {
     let racine: Value = serde_json::from_slice(octets).ok()?;
     let racine = racine.as_object()?;
-    let version = racine.get("lockfileVersion").and_then(Value::as_u64)?;
+    racine
+        .get("lockfileVersion")
+        .and_then(Value::as_u64)
+        .filter(|v| (1..=3).contains(v))?;
     let mut lu = Lu::default();
-    match (version, racine.get("packages").and_then(Value::as_object)) {
-        (2 | 3, Some(paquets)) => {
+    match racine.get("packages") {
+        Some(Value::Object(paquets)) => {
             for (chemin, entree) in paquets {
                 let Some(nom) = nom_du_chemin_npm(chemin) else { continue };
                 let Some(e) = entree.as_object() else {
@@ -385,7 +447,8 @@ pub(crate) fn package_lock(octets: &[u8]) -> Option<Lu> {
                 lu.poser_npm(nom, version, origine_npm(e))?;
             }
         }
-        (1, _) => {
+        Some(_) => return None,
+        None => {
             // En largeur, avec une pile bornée par le nombre de paquets : aucune récursion.
             let mut pile: Vec<&serde_json::Map<String, Value>> = Vec::new();
             if let Some(d) = racine.get("dependencies").and_then(Value::as_object) {
@@ -412,19 +475,26 @@ pub(crate) fn package_lock(octets: &[u8]) -> Option<Lu> {
                                 lu.poser(None)?;
                                 continue;
                             };
-                            (alias.get(..i)?, alias.get(i.checked_add(1)?..))
+                            match alias.get(i.checked_add(1)?..) {
+                                // « npm:nom@ » : un alias sans version, d'une forme refusée.
+                                Some("") | None => {
+                                    lu.poser(None)?;
+                                    continue;
+                                }
+                                v => (alias.get(..i)?, v),
+                            }
                         }
                         None => (nom.as_str(), version),
                     };
-                    // « github:… », « file:… » : pas une version du registre.
+                    // « github:… », « file:… », une adresse : pas une version du registre, comptée.
                     if version.is_some_and(|v| !v.starts_with(|c: char| c.is_ascii_digit())) {
+                        lu.hors_registre = lu.hors_registre.saturating_add(1);
                         continue;
                     }
                     lu.poser_npm(nom, version, origine_npm(e))?;
                 }
             }
         }
-        _ => return None,
     }
     Some(lu.fini())
 }
@@ -471,11 +541,50 @@ impl Lu {
             }
             return Some(());
         }
+        if autre_index(ligne) {
+            self.autre_index = true;
+        }
         match exigence(ligne) {
-            Some(p) => self.poser(p),
-            None => Some(()),
+            Exigence::Paquet(p) => self.poser(p),
+            Exigence::HorsRegistre => {
+                self.hors_registre = self.hors_registre.saturating_add(1);
+                Some(())
+            }
+            Exigence::Rien => Some(()),
         }
     }
+}
+
+/// Une option de pip qui nomme un autre index que PyPI (`--index-url`, `-i`, `--extra-index-url`, `--find-links`,
+/// `-f`) ; l'index de PyPI lui-même n'en est pas un autre.
+fn autre_index(ligne: &str) -> bool {
+    let ligne = ligne.trim();
+    let Some(reste) = ["--index-url", "--extra-index-url", "--find-links", "-i", "-f"]
+        .iter()
+        .find_map(|o| ligne.strip_prefix(o))
+    else {
+        return false;
+    };
+    let valeur = reste
+        .strip_prefix('=')
+        .unwrap_or(reste)
+        .split_whitespace()
+        .next()
+        .unwrap_or("");
+    !matches!(
+        valeur.trim_end_matches('/'),
+        "https://pypi.org/simple" | "https://pypi.python.org/simple"
+    )
+}
+
+/// Ce que dit une ligne de `requirements.txt`.
+enum Exigence {
+    /// Vide, commentaire, option.
+    Rien,
+    /// Un paquet qui ne vient pas de PyPI : une adresse, un chemin, `nom @ adresse`, `-e`.
+    HorsRegistre,
+    /// Un paquet de PyPI ; `None` : d'une forme refusée (compté).
+    Paquet(Option<Paquet>),
 }
 
 /// Le fichier nommé par un renvoi de pip (`-r x`, `-rx`, `--requirement x`, `--requirement=x`, et `-c` pour les
@@ -494,27 +603,29 @@ fn renvoi(ligne: &str) -> Option<&str> {
     (!cible.is_empty()).then_some(cible)
 }
 
-/// Une ligne de `requirements.txt` : `None` si elle ne nomme pas un paquet de PyPI (vide, commentaire, option,
-/// adresse) ; `Some(None)` si elle en nomme un d'une forme refusée.
-#[expect(
-    clippy::option_option,
-    reason = "trois cas : pas un paquet, un paquet d'une forme refusée (compté), un paquet"
-)]
-fn exigence(ligne: &str) -> Option<Option<Paquet>> {
+/// Une ligne de `requirements.txt`.
+fn exigence(ligne: &str) -> Exigence {
+    exigence_ou_rien(ligne).unwrap_or(Exigence::Rien)
+}
+
+fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
     // Un commentaire commence en début de ligne ou après une espace (PEP 508 : « # » ailleurs n'en est pas un).
     let ligne = match ligne.find(" #").or_else(|| ligne.find("\t#")) {
         Some(i) => ligne.get(..i)?,
         None => ligne,
     };
     let ligne = ligne.trim();
-    if ligne.is_empty() || ligne.starts_with(['#', '-', '.', '/', '\\']) {
+    if ligne.starts_with("-e") || ligne.starts_with("--editable") || ligne.starts_with(['.', '/', '\\']) {
+        return Some(Exigence::HorsRegistre);
+    }
+    if ligne.is_empty() || ligne.starts_with(['#', '-']) {
         return None;
     }
     // Les marqueurs d'environnement (« ; python_version < "3.9" ») ne changent ni le nom ni la version : coupés avant
     // de chercher une adresse (une adresse dans un marqueur ne fait pas une référence directe).
     let exigence = ligne.split(';').next()?.trim();
     if exigence.contains("://") {
-        return None;
+        return Some(Exigence::HorsRegistre);
     }
     let fin_nom = exigence
         .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
@@ -522,13 +633,13 @@ fn exigence(ligne: &str) -> Option<Option<Paquet>> {
     let nom = exigence.get(..fin_nom)?;
     let mut reste = exigence.get(fin_nom..)?.trim_start();
     if nom.is_empty() {
-        return Some(None);
+        return Some(Exigence::Paquet(None));
     }
     if let Some(apres) = reste.strip_prefix('[') {
         reste = apres.split_once(']').map(|(_, r)| r.trim_start())?;
     }
     if reste.starts_with('@') {
-        return None;
+        return Some(Exigence::HorsRegistre);
     }
     let reste = reste
         .strip_prefix('(')
@@ -548,7 +659,9 @@ fn exigence(ligne: &str) -> Option<Option<Paquet>> {
         _ => None,
     };
     // Une version d'une forme refusée (« ==v1.0 ») : le nom reste jugé, sa version non fixée.
-    Some(paquet(Ecosysteme::PyPI, nom, version).or_else(|| paquet(Ecosysteme::PyPI, nom, None)))
+    Some(Exigence::Paquet(
+        paquet(Ecosysteme::PyPI, nom, version).or_else(|| paquet(Ecosysteme::PyPI, nom, None)),
+    ))
 }
 
 /// L'extension que décrit le manifeste (`package.json`) d'une extension de VS Code : `publisher.name` et `version`.
@@ -617,7 +730,7 @@ version = 4
 name = "projet-invente"
 version = "0.1.0"
 dependencies = [
- "name = \"piege\"",
+ "name = piege",
  "serde",
 ]
 
@@ -686,9 +799,38 @@ name = "pas-un-paquet"
             paquet_piege("[[ package ]]", "name", "\"piege-invente\""),
             format!("{}[autre]\nx = 1\n", paquet_piege("[[package]]", "name", "\"a\"")),
             "[[package]]\nname\n".to_string(),
+            // Relecture de FM-4 (lecteurs-01) : un commentaire après un tableau (il avalait la suite du fichier),
+            // une clé échappée (`source` pour un lecteur TOML), une clé inconnue (une chaîne sur plusieurs lignes y
+            // cacherait un `[[package]]`), un tableau qui ne se ferme pas comme Cargo l'écrit.
+            format!(
+                "{}dependencies = [\"a\"] # x\n{}",
+                paquet_piege("[[package]]", "name", "\"a\""),
+                paquet_piege("[[package]]", "name", "\"piege-invente\"")
+            ),
+            "[[package]]\nname = \"evil\"\nversion = \"1.0.0\"\n\"\\u0073ource\" = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+                .to_string(),
+            format!(
+                "[[package]]\nname = \"evil\"\nversion = \"1.0.0\"\nx = \"\"\"\n{}y = \"\"\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+                paquet_piege("[[package]]", "name", "\"serde\"")
+            ),
+            format!(
+                "{}dependencies = [\n \"a\",\n[[package]]\n",
+                paquet_piege("[[package]]", "name", "\"a\"")
+            ),
+            format!("{}dependencies = [\"a\"\n", paquet_piege("[[package]]", "name", "\"a\"")),
         ] {
             assert_eq!(cargo_lock(piege.as_bytes()), None, "{piege}");
         }
+        // Ce que Cargo écrit reste lu : tableaux sur une ou plusieurs lignes, empreinte, source Git comptée.
+        let ecrit = format!(
+            "{}checksum = \"abc123\"\ndependencies = [\n \"b\",\n \"c 1.0.0\",\n]\n\n\
+             [[package]]\nname = \"g\"\nversion = \"0.1.0\"\nsource = \"git+https://example.invalid/g#abc\"\n\
+             dependencies = []\n",
+            paquet_piege("[[package]]", "name", "\"a\"")
+        );
+        let l = cargo_lock(ecrit.as_bytes()).unwrap();
+        assert_eq!(l.paquets, [p(Ecosysteme::Crates, "a", Some("1.0.0"))]);
+        assert_eq!(l.hors_registre, 1);
     }
 
     /// Un paquet tiré d'un miroir : jugé par le nom de son archive quand l'adresse en a la forme, sinon compté et dit ;
@@ -712,7 +854,8 @@ name = "pas-un-paquet"
                 p(Ecosysteme::Npm, "piege-invente", Some("1.0.0")),
             ]
         );
-        assert_eq!((l.hors_registre, l.discordants, l.ecartes), (1, 1, 0));
+        // Hors registre : l'adresse inconnue et le dépôt Git ; d'un autre hôte, à la forme d'une archive : deux.
+        assert_eq!((l.hors_registre, l.discordants, l.ecartes, l.miroirs), (2, 1, 0, 2));
         let v1 = br#"{"lockfileVersion":1,"dependencies":{
             "a":{"version":"1.0.0","resolved":"https://example.invalid/a.tgz"},
             "b":{"version":"1.0.0","resolved":"https://registry.npmjs.org/c/-/c-1.0.0.tgz"}
@@ -748,8 +891,15 @@ name = "pas-un-paquet"
             "a":{"version":"1.0.0","dependencies":{"b":{"version":"2.0.0"}}},
             "c":{"version":"npm:@portee/vrai@3.0.0"},
             "d":{"version":"github:x/y"},
-            "e":{"version":"file:../e"}
+            "e":{"version":"file:../e"},
+            "f":{"version":"npm:alias-vide@"}
         }}"#;
+        let l = package_lock(v1).unwrap();
+        assert_eq!(
+            (l.hors_registre, l.ecartes),
+            (2, 1),
+            "github:, file: comptés ; alias sans version écarté"
+        );
         assert_eq!(
             package_lock(v1).unwrap().paquets,
             vec![
@@ -759,6 +909,25 @@ name = "pas-un-paquet"
             ]
         );
         assert_eq!(package_lock(br#"{"lockfileVersion":9,"packages":{}}"#), None);
+        // Comme npm : `packages` dès qu'il est là, quelle que soit la version ; `dependencies` seulement sans lui ;
+        // `packages` d'une autre forme : illisible (relecture de FM-4, lecteurs-02).
+        let v1_piege = br#"{"lockfileVersion":1,"requires":true,
+            "dependencies":{"sain-invente":{"version":"1.0.0"}},
+            "packages":{"node_modules/evil":{"version":"6.6.6"}}}"#;
+        assert_eq!(
+            package_lock(v1_piege).unwrap().paquets,
+            [p(Ecosysteme::Npm, "evil", Some("6.6.6"))]
+        );
+        let v3_sans_packages = br#"{"lockfileVersion":3,"dependencies":{"d":{"version":"1.0.0"}}}"#;
+        assert_eq!(
+            package_lock(v3_sans_packages).unwrap().paquets,
+            [p(Ecosysteme::Npm, "d", Some("1.0.0"))]
+        );
+        for autre in [r#"[]"#, "null", "1", r#""x""#] {
+            let f =
+                format!(r#"{{"lockfileVersion":1,"packages":{autre},"dependencies":{{"d":{{"version":"1.0.0"}}}}}}"#);
+            assert_eq!(package_lock(f.as_bytes()), None, "{autre}");
+        }
         assert_eq!(package_lock(b"[]"), None);
         // JSON hostile : imbriqué au-delà de ce que serde accepte.
         let profond = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
@@ -823,6 +992,29 @@ name = "pas-un-paquet"
         );
         assert_eq!(l.renvois, ["base.txt", "autre.txt", "contraintes.txt", "colle.txt"]);
         assert_eq!(l.ecartes, 0);
+    }
+
+    /// Relecture de FM-4 (lecteurs-04) : ce qui ne vient pas de PyPI est compté, jamais tu ; un autre index est dit.
+    #[test]
+    fn requirements_hors_registre_et_autre_index() {
+        let l = requirements(
+            b"-e .\n./local-invente\ngit+https://example.invalid/x.git\nnom-invente @ https://example.invalid/n.whl\n\
+              sain-invente==1.0\n--extra-index-url https://index.example.invalid/simple\n",
+        )
+        .unwrap();
+        assert_eq!(l.paquets, [p(Ecosysteme::PyPI, "sain-invente", Some("1.0"))]);
+        assert_eq!((l.hors_registre, l.autre_index), (4, true));
+        let pypi = requirements(b"--index-url https://pypi.org/simple/\nsain-invente==1.0\n").unwrap();
+        assert!(!pypi.autre_index);
+        assert!(
+            requirements(b"-i=https://exemple.invalid/simple\n")
+                .unwrap()
+                .autre_index
+        );
+        // npm : en clair, même vers le registre, l'hôte n'est pas vérifié : compté.
+        let clair = br#"{"lockfileVersion":3,"packages":{
+            "node_modules/a":{"version":"1.0.0","resolved":"http://registry.npmjs.org/a/-/a-1.0.0.tgz"}}}"#;
+        assert_eq!(package_lock(clair).unwrap().miroirs, 1);
     }
 
     #[test]

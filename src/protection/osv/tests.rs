@@ -1194,6 +1194,35 @@ fn base_bornee_en_memoire() {
     b.poser(Ecosysteme::Npm, posee(&touche));
     assert!(b.demesuree);
     assert_eq!(b.mal["paquet-invente"].len(), 1, "rien de plus n'est retenu");
+    // Les CVE recopiées dans chaque paquet touché comptent (relecture de FM-4, lecteurs-06) : 64 alias de 64 octets
+    // sur 256 paquets coûtent plus de 1 Mio de plus qu'une faille sans alias.
+    let cves: Vec<String> = (0..64).map(|i| format!("CVE-2026-{i:059}")).collect();
+    let touches: Vec<fiche::Touche> = (0..256)
+        .map(|i| fiche::Touche {
+            ecosysteme: "crates.io".into(),
+            nom: format!("paquet-invente-{i}"),
+            ..touche.clone()
+        })
+        .collect();
+    let faille = |cves: &[String]| {
+        let mut b = Base::default();
+        b.poser(
+            Ecosysteme::Crates,
+            Posee {
+                id: "GHSA-aaaa-bbbb-cccc",
+                resume: "",
+                retiree: false,
+                cves,
+                touches: touches.clone(),
+            },
+        );
+        b.retenus
+    };
+    assert!(
+        faille(&cves) - faille(&[]) >= 256 * 64 * 64,
+        "{}",
+        faille(&cves) - faille(&[])
+    );
 }
 
 /// Un export refusé par sa garde, ou en panne, à ce bilan : la copie d'avant sert, et la réserve le dit, dès le
