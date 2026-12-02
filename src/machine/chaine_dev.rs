@@ -138,6 +138,7 @@ fn version(p: &Paquet) -> String {
 fn non_lu(n: &NonLu) -> String {
     match n {
         NonLu::Lien => tr!("lien symbolique, non suivi", "symbolic link, not followed").to_string(),
+        NonLu::Special => tr!("lien ou fichier spécial, non lu", "link or special file, not read").to_string(),
         NonLu::TropGros(max) => trf!(
             "plus de {}, non lu",
             "over {}, not read",
@@ -960,6 +961,8 @@ pub(crate) fn juger_failles(
             ),
         ));
     }
+    // Sans la copie de crates.io, aucune bibliothèque n'a été jugée : la réserve compte celles qui ne l'ont pas été.
+    let juges = if base.is_some() { juges } else { 0 };
     if !reserves.is_empty() {
         constats.push(impossible(
             CAT,

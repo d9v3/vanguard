@@ -141,7 +141,10 @@ pub(crate) fn est_cargo_lock(chemin: &Path) -> bool {
 pub(crate) enum NonLu {
     /// Un lien symbolique là où on attendait un dossier cherché ou un fichier de verrouillage : jamais suivi.
     Lien,
-    /// Annonce plus que la borne de sa sorte (octets).
+    /// Devenu un lien ou un fichier spécial (tube nommé, périphérique, dossier) entre la liste du dossier et
+    /// l'ouverture : ni suivi, ni lu.
+    Special,
+    /// Annonce plus que la borne de sa sorte (octets), ou en donne plus à la lecture.
     TropGros(u64),
     /// Ouvert, mais ce n'est pas un fichier de verrouillage de sa sorte.
     Illisible,
@@ -234,6 +237,33 @@ pub(crate) fn cargo_home_manquant(cargo_home: Option<&std::ffi::OsStr>) -> Optio
     (!c.is_absolute() || !std::fs::metadata(&c).is_ok_and(|m| m.is_dir())).then_some(c)
 }
 
+/// Lit au plus `max` octets de `f` : un de plus est un refus (`FileTooLarge`), comme `socle::lire_simple`. La taille
+/// annoncée a déjà été jugée à l'ouverture ; un fichier qui grossit entre-temps n'est pas jugé coupé.
+fn lire_au_plus(f: impl std::io::Read, max: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut octets = Vec::new();
+    f.take(max.saturating_add(1)).read_to_end(&mut octets)?;
+    if u64::try_from(octets.len()).unwrap_or(u64::MAX) > max {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            crate::trf!("plus de {max} octets", "over {max} bytes"),
+        ));
+    }
+    Ok(octets)
+}
+
+/// Ce que dit un refus de lecture d'un fichier de verrouillage de borne `max` ; `None` : il n'existe plus (effacé
+/// entre la liste du dossier et l'ouverture), rien à juger.
+fn non_lu_de(e: &std::io::Error, max: u64) -> Option<NonLu> {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => None,
+        std::io::ErrorKind::FileTooLarge => Some(NonLu::TropGros(max)),
+        // `ouvrir_ordinaire` : pas un simple fichier (lien, tube nommé, périphérique, dossier).
+        std::io::ErrorKind::InvalidData => Some(NonLu::Special),
+        _ => Some(NonLu::Systeme(e.to_string())),
+    }
+}
+
 struct Parcours {
     r: Recherche,
     entrees: usize,
@@ -296,12 +326,7 @@ impl Parcours {
             Sorte::Manifeste => (MANIFESTE_MAX, verrous::manifeste_vscode),
         };
         // Le refus se dit d'après ce qui a été ouvert, sans suivre de lien : jamais d'après un chemin relu après coup.
-        let lu = crate::socle::ouvrir_ordinaire(&chemin, max).and_then(|(f, _)| {
-            use std::io::Read;
-            let mut octets = Vec::new();
-            f.take(max).read_to_end(&mut octets)?;
-            Ok(octets)
-        });
+        let lu = crate::socle::ouvrir_ordinaire(&chemin, max).and_then(|(f, _)| lire_au_plus(f, max));
         let non_lu = match lu {
             Ok(octets) => match lire(&octets) {
                 Some(lu) => {
@@ -317,13 +342,10 @@ impl Parcours {
                 }
                 None => NonLu::Illisible,
             },
-            Err(e) => match e.kind() {
+            Err(e) => match non_lu_de(&e, max) {
+                Some(n) => n,
                 // Effacé entre la liste du dossier et l'ouverture : il n'y a plus rien à juger.
-                std::io::ErrorKind::NotFound => return,
-                std::io::ErrorKind::FileTooLarge => NonLu::TropGros(max),
-                // Devenu un lien (ou un tube) entre la liste du dossier et l'ouverture.
-                std::io::ErrorKind::InvalidData => NonLu::Lien,
-                _ => NonLu::Systeme(e.to_string()),
+                None => return,
             },
         };
         self.r.non_lus.push((chemin, non_lu));
@@ -741,6 +763,33 @@ mod tests {
     const CARGO_LOCK: &str = "[[package]]\nname = \"paquet-invente\"\nversion = \"1.0.0\"\n\
                               source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
 
+    /// Relecture de FM-4 (passe 5) : un lecteur qui donne plus que la borne (un fichier qui grossit après l'ouverture)
+    /// est refusé, jamais coupé à la borne puis jugé ; à la borne pile, il est lu.
+    #[test]
+    fn lire_au_plus_refuse_au_dela() {
+        assert_eq!(lire_au_plus(&b"abc"[..], 3).unwrap(), b"abc");
+        assert_eq!(
+            lire_au_plus(&b"abcd"[..], 3).unwrap_err().kind(),
+            std::io::ErrorKind::FileTooLarge
+        );
+        let e = lire_au_plus(std::io::repeat(b'a'), 16).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::FileTooLarge);
+        assert_eq!(non_lu_de(&e, 16), Some(NonLu::TropGros(16)));
+    }
+
+    /// Chaque refus de lecture dit ce qu'il est : effacé (rien), pas un simple fichier (lien ou fichier spécial), le
+    /// reste tel que le système le dit.
+    #[test]
+    fn non_lu_de_chaque_refus() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(non_lu_de(&Error::from(ErrorKind::NotFound), 1), None);
+        assert_eq!(non_lu_de(&Error::from(ErrorKind::InvalidData), 1), Some(NonLu::Special));
+        assert!(matches!(
+            non_lu_de(&Error::from(ErrorKind::PermissionDenied), 1),
+            Some(NonLu::Systeme(_))
+        ));
+    }
+
     /// Les verrous d'un format non lu sont comptés (sans casse, à toute profondeur parcourue) et leurs formats nommés,
     /// jamais ouverts ; un fichier voisin d'un autre nom n'est pas compté.
     #[test]
@@ -1146,7 +1195,8 @@ mod tests {
             vec![
                 (j.join(".cursor"), NonLu::Lien),
                 (j.join(".vscode/extensions/e.etc-1.0.0"), NonLu::Lien),
-                (j.join(".vscode/extensions/e.lien-1.0.0/package.json"), NonLu::Lien),
+                // Ouvert sans suivre de lien : refusé à l'ouverture, « lien ou fichier spécial ».
+                (j.join(".vscode/extensions/e.lien-1.0.0/package.json"), NonLu::Special),
                 (j.join(".vscode-oss/extensions"), NonLu::Lien),
             ]
         );

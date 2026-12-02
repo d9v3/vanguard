@@ -1240,3 +1240,45 @@ fn verrous_d_un_format_non_lu_en_reserve() {
     let c = juger_failles(&r, || unreachable!(), &mut |_| unreachable!());
     assert!(c[0].verifie, "{}", c[0].message);
 }
+
+/// Relecture de FM-4 (passe 5) : sans la copie de crates.io, la phrase ne dit pas « 2 bibliothèques Rust jugées » :
+/// aucune ne l'a été, la réserve compte celles qui ne l'ont pas été.
+#[test]
+fn sans_copie_aucune_bibliotheque_jugee() {
+    let r = recherche(vec![(
+        "/p/Cargo.lock",
+        vec![
+            paquet(Ecosysteme::Crates, "a-inventee", Some("1.0.0")),
+            paquet(Ecosysteme::Crates, "b-inventee", Some("1.0.0")),
+        ],
+    )]);
+    let manque = || Source::Manque("copie absente".into());
+    let c = juger_failles(&r, manque, &mut |_| unreachable!("rien à classer"));
+    assert!(!c[0].verifie, "{}", c[0].message);
+    assert!(
+        c[0].message.contains("(0 bibliothèques Rust jugées dans 1 Cargo.lock")
+            && c[0]
+                .message
+                .contains("crates.io : 2 bibliothèques non jugées (copie absente)"),
+        "{}",
+        c[0].message
+    );
+    let en = crate::langue::en_anglais(|| juger_failles(&r, manque, &mut |_| unreachable!()));
+    assert!(
+        en[0].message.contains("(0 Rust libraries judged in 1 Cargo.lock files")
+            && en[0].message.contains("crates.io: 2 libraries not judged"),
+        "{}",
+        en[0].message
+    );
+}
+
+/// Relecture de FM-4 (passe 5) : un verrou devenu un lien ou un fichier spécial entre la liste et l'ouverture est dit
+/// tel quel, pas « lien » seul.
+#[test]
+fn special_dit_lien_ou_fichier_special() {
+    assert_eq!(non_lu(&NonLu::Special), "lien ou fichier spécial, non lu");
+    assert_eq!(
+        crate::langue::en_anglais(|| non_lu(&NonLu::Special)),
+        "link or special file, not read"
+    );
+}
