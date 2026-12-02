@@ -1453,13 +1453,34 @@ fn version_normalisee(eco: Ecosysteme, v: &str) -> String {
     if eco != Ecosysteme::PyPI {
         return v;
     }
+    // PEP 440, des deux côtés (la fiche d'OSV reprend le texte publié, le projet la forme normalisée de pip) :
+    // l'époque nulle (« 0! ») et les zéros de tête de chaque nombre (« 8.3.041 ») ne changent pas la version.
+    let v = match v.split_once('!') {
+        Some((epoque, suite)) if epoque.bytes().all(|b| b == b'0') => suite.to_string(),
+        _ => v,
+    };
     let fin = v.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(v.len());
     let (nombres, reste) = v.split_at(fin);
-    let mut parties: Vec<&str> = nombres.split('.').collect();
+    let mut parties: Vec<&str> = nombres
+        .split('.')
+        .map(|n| match n.trim_start_matches('0') {
+            "" if !n.is_empty() => "0",
+            t => t,
+        })
+        .collect();
     while parties.len() > 1 && parties.last() == Some(&"0") {
         parties.pop();
     }
     format!("{}{reste}", parties.join("."))
+}
+
+/// Une version de PyPI nommée par une fiche, que la normalisation sait lire : un chiffre en tête (après un « v »), et
+/// une époque, s'il y en a une, faite de chiffres. Une autre écriture empêche d'épargner : elle ne se compare pas.
+fn version_pypi_lisible(v: &str) -> bool {
+    let v = v.trim();
+    let v = v.strip_prefix(['v', 'V']).unwrap_or(v);
+    let (epoque, suite) = v.split_once('!').unwrap_or(("0", v));
+    !epoque.is_empty() && epoque.bytes().all(|b| b.is_ascii_digit()) && suite.starts_with(|c: char| c.is_ascii_digit())
 }
 
 /// Une plage fermée, lue dans l'ordre de ses événements : chaque « introduced » suivi de sa fin (« fixed » ou
@@ -1515,7 +1536,7 @@ pub(crate) fn verdict(paquet: &Paquet, t: &fiche::Touche) -> Verdict {
     // d'OSV du jour, si la version est écrite d'une seule façon (SemVer lisible ; PyPI : sa forme simple).
     if t.plages.is_empty() {
         let lisible = if eco == Ecosysteme::PyPI {
-            version_pypi_simple(version.trim())
+            version_pypi_simple(version.trim()) && t.versions.iter().all(|v| version_pypi_lisible(v))
         } else {
             semver::lire(version).is_some()
         };
@@ -1532,6 +1553,7 @@ pub(crate) fn verdict(paquet: &Paquet, t: &fiche::Touche) -> Verdict {
     if eco == Ecosysteme::PyPI {
         return if sans_git
             && !t.versions.is_empty()
+            && t.versions.iter().all(|v| version_pypi_lisible(v))
             && t.plages.iter().all(fermee)
             && version_pypi_simple(version.trim())
         {

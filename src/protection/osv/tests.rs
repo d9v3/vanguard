@@ -1057,6 +1057,45 @@ fn verdict_par_semver() {
         verdict(&p(Ecosysteme::PyPI, Some("8.3.40")), &nommees),
         Verdict::Epargne
     );
+    // Ronde 3 (gardes-02) : la fiche, elle aussi, peut écrire autrement (zéro de tête, époque nulle) : normalisée des
+    // deux côtés, la version écrite simplement par le projet est touchée ; une entrée illisible empêche d'épargner.
+    for (osv, ecrite) in [
+        ("8.3.041", "8.3.41"),
+        ("0!8.3.41", "8.3.41"),
+        ("2021.01.05", "2021.1.5"),
+    ] {
+        let nommee = Touche {
+            versions: vec![osv.into()],
+            ..touche(Genre::Ecosysteme, plage())
+        };
+        let seule = Touche {
+            plages: Vec::new(),
+            ..nommee.clone()
+        };
+        for t in [&nommee, &seule] {
+            assert_eq!(verdict(&p(Ecosysteme::PyPI, Some(ecrite)), t), Verdict::Touche, "{osv}");
+        }
+    }
+    for etrange in ["x!1.0", "abc"] {
+        let t = Touche {
+            versions: vec!["8.3.41".into(), etrange.into()],
+            ..liste_seule.clone()
+        };
+        assert_eq!(
+            verdict(&p(Ecosysteme::PyPI, Some("8.3.40")), &t),
+            Verdict::AVerifier,
+            "{etrange}"
+        );
+        let t = Touche {
+            versions: vec!["8.3.41".into(), etrange.into()],
+            ..nommees.clone()
+        };
+        assert_eq!(
+            verdict(&p(Ecosysteme::PyPI, Some("8.3.40")), &t),
+            Verdict::AVerifier,
+            "{etrange}"
+        );
+    }
     for eco in [Ecosysteme::Crates, Ecosysteme::Npm, Ecosysteme::VSCode] {
         assert_ne!(
             verdict(&p(eco, Some("01.0.0")), &liste_seule),
