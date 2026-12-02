@@ -98,6 +98,10 @@ fn serveur(repondre: std::sync::Arc<Repondre>) -> (String, std::sync::Arc<Mutex<
             let chemin = ligne.split(' ').nth(1).unwrap_or_default().to_string();
             notes.lock().unwrap().push(chemin.clone());
             let (code, corps) = repondre(&chemin);
+            // Code 0 : la prise fermée sans réponse (une panne du transport).
+            if code == 0 {
+                continue;
+            }
             let mut r = format!(
                 "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 corps.len()
@@ -1167,6 +1171,26 @@ fn serveur_de_fiches(
             None => (200, fiche_inventee(&id, "npm", "paquet-invente", date).into_bytes()),
         }
     }))
+}
+
+/// Relecture de FM-4, ronde 3 (npm-1) : une fiche sans réponse est une panne du transport, même quand le témoin du
+/// bilan est lu sain : elle reste à lire, jamais en échec, au-delà d'`ESSAIS_NPM` bilans.
+#[test]
+fn sans_reponse_jamais_en_echec_meme_avec_temoin() {
+    let dossier = "essai-osv-sans-reponse";
+    propre(dossier);
+    let (_, _, index) = lieux(dossier);
+    let maintenant = crate::socle::cache::maintenant_signe();
+    let d = maintenant - 3_600;
+    let (base, _) = serveur_de_fiches(d, |id| (id == "MAL-2026-2").then_some(0));
+    let liste = liste_inventee(0, &[(d, "MAL-2026-1"), (d, "MAL-2026-2")]);
+    for bilan in 0..=ESSAIS_NPM {
+        let e = lire_fiches_npm(&base, &liste, index, maintenant);
+        assert_eq!(e.restantes, 1, "bilan {bilan}");
+        let i = index_lu(index).unwrap();
+        assert_eq!((i.fiches.len(), i.en_echec.len()), (1, 0), "bilan {bilan}");
+    }
+    propre(dossier);
 }
 
 /// Relecture de FM-4, cas 1 : 1 005 fiches de la même seconde, au-delà du plafond d'un bilan. Le filigrane strict
