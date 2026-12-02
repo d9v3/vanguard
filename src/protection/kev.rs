@@ -39,6 +39,7 @@ const PLANCHER: u64 = 1_000;
 /// la veille de nuit (`canaris`), qui voient ainsi un changement de format avant les utilisateurs.
 pub(crate) const GARDE: Garde = Garde {
     plancher: PLANCHER,
+    gonflement_min: 0,
     // La copie d'avant cesse d'être la base quand elle ne sert plus elle-même (`TROP_VIEILLE`) : une liste fausse
     // acceptée une fois ne bloque les vraies qu'un mois au plus, et ce mois-là le résultat le dit (`note_de_refus`).
     base_max: TROP_VIEILLE,

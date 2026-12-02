@@ -63,7 +63,7 @@ pub(super) fn paquets_malveillants() -> Vec<Constat> {
     let Some(r) = recherche() else {
         return maison_inconnue();
     };
-    juger(&r, &mut |eco| osv::source(eco, rafraichi.npm))
+    juger(&r, &mut |eco| osv::source(eco, &rafraichi))
 }
 
 /// COM-CHN-003 : les extensions malveillantes connues des éditeurs de code.
@@ -80,7 +80,7 @@ pub(super) fn extensions_des_editeurs() -> Vec<Constat> {
         )];
     }
     let r = projets::extensions_des_editeurs(&maison);
-    juger_selon(&r, Sujet::Editeurs, &mut |eco| osv::source(eco, rafraichi.npm))
+    juger_selon(&r, Sujet::Editeurs, &mut |eco| osv::source(eco, &rafraichi))
 }
 
 /// COM-CHN-002 : les bibliothèques Rust des projets touchées par une faille connue (RustSec, GHSA), jugées par leur
@@ -90,7 +90,7 @@ pub(super) fn failles_des_bibliotheques() -> Vec<Constat> {
     let Some(r) = recherche() else {
         return maison_inconnue();
     };
-    juger_failles(&r, || osv::source(Ecosysteme::Crates, rafraichi.npm), &mut |cves| {
+    juger_failles(&r, || osv::source(Ecosysteme::Crates, &rafraichi), &mut |cves| {
         (
             crate::protection::kev::catalogue_selon(None).map(|v| v.into_iter().map(|e| e.cve).collect()),
             crate::protection::classement_epss::classement(cves).map_err(String::from),
@@ -130,17 +130,23 @@ fn non_lu(n: &NonLu) -> String {
         NonLu::Systeme(e) if e.is_empty() => tr!("illisible", "unreadable").to_string(),
         NonLu::Systeme(e) => affichable(e),
         NonLu::Relatif => tr!("pas un chemin complet", "not a full path").to_string(),
+        NonLu::Renvoi(cible) => trf!(
+            "renvoi « {} » non suivi : hors du projet, adresse, lien ou absent",
+            "reference \"{}\" not followed: outside the project, address, link or missing",
+            affichable(cible)
+        ),
     }
 }
 
-/// Ce que la recherche n'a pas pu lire, en phrases de réserve : seulement les fichiers que `garder` retient (les
-/// `Cargo.lock` pour les failles) ; les dossiers non parcourus et une recherche coupée, toujours.
+/// Ce que la recherche n'a pas pu lire, en phrases de réserve : seulement les fichiers de verrouillage que `garder`
+/// retient (les `Cargo.lock` pour les failles) ; un dossier non lu (lien, droits, chemin relatif, registre de Cargo),
+/// les liens vers des dossiers et une recherche coupée, toujours : un `Cargo.lock` a pu s'y trouver.
 fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<String> {
     let mut v = Vec::new();
     let noms: Vec<String> = r
         .non_lus
         .iter()
-        .filter(|(p, _)| garder(p))
+        .filter(|(p, _)| garder(p) || !projets::est_verrou(p))
         .map(|(p, n)| format!("{} ({})", chemin(p), non_lu(n)))
         .collect();
     if !noms.is_empty() {
@@ -155,9 +161,13 @@ fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<Str
         ));
     }
     if r.liens > 0 {
+        let mut noms = liste(&r.liens_nommes.iter().map(|p| chemin(p)).collect::<Vec<_>>());
+        if let Some(plus) = r.liens.checked_sub(r.liens_nommes.len()).filter(|n| *n > 0) {
+            noms.push_str(&trf!(" et {plus} autres", " and {plus} more"));
+        }
         v.push(trf!(
-            "{} liens symboliques non suivis",
-            "{} symbolic links not followed",
+            "{} liens symboliques vers des dossiers non suivis : {noms}",
+            "{} symbolic links to folders not followed: {noms}",
             r.liens
         ));
     }
@@ -173,22 +183,52 @@ fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<Str
                 "search stopped after {} files",
                 projets::FICHIERS_MAX
             ),
+            Coupure::Paquets => trf!(
+                "recherche arrêtée après {} paquets",
+                "search stopped after {} packages",
+                projets::PAQUETS_TOTAL_MAX
+            ),
             Coupure::Duree => tr!("recherche arrêtée, trop longue", "search stopped, too long").to_string(),
         });
     }
-    let ecartes: usize = r
-        .fichiers
-        .iter()
-        .filter(|(f, _)| garder(f))
-        .map(|(_, l)| l.ecartes)
-        .sum();
+    let somme = |f: fn(&crate::protection::osv::verrous::Lu) -> usize| -> usize {
+        r.fichiers.iter().filter(|(p, _)| garder(p)).map(|(_, l)| f(l)).sum()
+    };
+    let ecartes = somme(|l| l.ecartes);
     if ecartes > 0 {
         v.push(trf!(
             "{ecartes} paquets d'une forme refusée",
             "{ecartes} packages in a refused form"
         ));
     }
+    let hors_registre = somme(|l| l.hors_registre);
+    if hors_registre > 0 {
+        v.push(trf!(
+            "npm : {hors_registre} paquets tirés d'une autre adresse que le registre, non jugés",
+            "npm: {hors_registre} packages fetched from an address other than the registry, not judged"
+        ));
+    }
+    let discordants = somme(|l| l.discordants);
+    if discordants > 0 {
+        v.push(trf!(
+            "npm : {discordants} paquets dont l'archive ne porte pas le nom ou la version de leur entrée (verrou \
+             retouché ?), jugés sous les deux",
+            "npm: {discordants} packages whose archive does not carry the name or version of their entry (tampered \
+             lock file?), judged under both"
+        ));
+    }
     v
+}
+
+/// Les registres privés de Cargo vus et non jugés (leurs paquets ne sont pas ceux de crates.io) : une note.
+fn note_registres(r: &Recherche) -> Option<String> {
+    (r.autres_registres > 0).then(|| {
+        trf!(
+            "{} index de registres privés de Cargo non jugés",
+            "{} private Cargo registry indexes not judged",
+            r.autres_registres
+        )
+    })
 }
 
 /// Les dossiers de projets parcourus, nommés (la liste est réglable : la sortie dit où Vanguard a cherché).
@@ -365,6 +405,15 @@ pub(crate) fn juger_selon(r: &Recherche, sujet: Sujet, source: &mut dyn FnMut(Ec
                 base.restantes
             ));
         }
+        if !base.illisibles.is_empty() {
+            reserves.push(trf!(
+                "{nom_eco} : {} fiches illisibles ou introuvables : {}",
+                "{nom_eco}: {} unreadable or missing records: {}",
+                base.illisibles.len(),
+                liste(&base.illisibles.iter().map(|i| affichable(i)).collect::<Vec<_>>())
+            ));
+        }
+        reserves.extend(base.refus.iter().map(|r| format!("{nom_eco} : {r}")));
         if let Some(depuis) = base.depuis.and_then(|d| chrono::DateTime::from_timestamp(d, 0)) {
             notes.push(trf!(
                 "les paquets malveillants de {nom_eco} sont ceux signalés depuis le {}",
@@ -419,6 +468,7 @@ pub(crate) fn juger_selon(r: &Recherche, sujet: Sujet, source: &mut dyn FnMut(Ec
         ));
     }
     reserves.extend(reserves_de_la_recherche(r, |_| true));
+    notes.extend(note_registres(r));
     let fichiers = r.fichiers.len();
     let dossiers = match sujet {
         Sujet::Projets => dossiers_lus(r),
@@ -457,8 +507,10 @@ pub(crate) fn juger_selon(r: &Recherche, sujet: Sujet, source: &mut dyn FnMut(Ec
             CAT,
             if r.dossiers.is_empty() {
                 trf!(
-                    "Aucun éditeur de code ({}) n'a de dossier d'extensions pour ce compte.",
-                    "No code editor ({}) has an extensions folder for this account.",
+                    "Aucun dossier d'extensions de {} dans ce compte (~/.vscode/extensions et voisins) ; un éditeur \
+                     installé autrement (Flatpak, dossier d'extensions déplacé) n'a pas été cherché.",
+                    "No extensions folder of {} in this account (~/.vscode/extensions and the like); an editor \
+                     installed otherwise (Flatpak, moved extensions folder) was not searched.",
                     editeurs()
                 )
             } else {
@@ -494,7 +546,7 @@ type Sources = (Result<HashSet<String>, String>, Result<Classement, String>);
 /// Un `Cargo.lock` : seul fichier jugé pour les failles. Le registre de Cargo garde aussi les versions remplacées
 /// depuis longtemps : il dirait des failles déjà corrigées dans chaque projet.
 fn cargo_lock(p: &Path) -> bool {
-    p.file_name().is_some_and(|n| n == "Cargo.lock")
+    projets::est_cargo_lock(p)
 }
 
 /// Une bibliothèque touchée, avec ses fiches.
@@ -632,6 +684,7 @@ pub(crate) fn juger_failles(
                 base.ecartees
             ));
         }
+        reserves.extend(base.refus.iter().map(|r| format!("crates.io : {r}")));
         for (paquet, fichiers) in &paquets {
             let Some(fiches) = base.failles.get(&nom_normalise(Ecosysteme::Crates, &paquet.nom)) else {
                 continue;
@@ -827,6 +880,7 @@ fn corpus_selon(e: &crate::modele::corpus::Entree, sujet: Sujet) -> Vec<Constat>
                     version: Some(c[2].into()),
                 }],
                 ecartes: 0,
+                ..Lu::default()
             },
         ));
     }

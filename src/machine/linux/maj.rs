@@ -575,6 +575,7 @@ const SUIVI_PLANCHER: u64 = 1_000;
 /// année passe, une liste rejouée d'une année d'avant ou amputée de plus d'un cinquième de ses groupes est refusée.
 pub(crate) const GARDE_SUIVI: crate::socle::cache::Garde = crate::socle::cache::Garde {
     plancher: SUIVI_PLANCHER,
+    gonflement_min: 0,
     // Comme le KEV : une liste fausse acceptée une fois ne bloque les vraies qu'un mois au plus.
     base_max: SUIVI_TROP_VIEILLE,
     mesurer: mesurer_suivi,

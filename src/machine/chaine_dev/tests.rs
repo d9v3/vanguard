@@ -22,7 +22,15 @@ fn recherche(fichiers: Vec<(&str, Vec<Paquet>)>) -> Recherche {
         dossiers: vec![PathBuf::from("/maison/inventee/Projects")],
         fichiers: fichiers
             .into_iter()
-            .map(|(f, paquets)| (PathBuf::from(f), Lu { paquets, ecartes: 0 }))
+            .map(|(f, paquets)| {
+                (
+                    PathBuf::from(f),
+                    Lu {
+                        paquets,
+                        ..Lu::default()
+                    },
+                )
+            })
             .collect(),
         ..Recherche::default()
     }
@@ -100,30 +108,41 @@ fn mal_critique_nomme_avec_son_fichier() {
     assert_eq!(critiques(&c), 1);
 }
 
-/// La version dans `versions` : critique ; hors de la liste et sans plage comparable, ou non fixée : à vérifier.
+/// La version dans `versions` (« 1.0.0 » est « 1.0 » chez PyPI) : critique ; une fiche à liste seule, sans plage, est
+/// exhaustive (schéma d'OSV) : une version saine épinglée hors d'elle est épargnée, pas une alerte permanente ; une
+/// version non fixée : à vérifier.
 #[test]
 fn versions_listees_ou_a_verifier() {
     let source = |eco| Source::Lue(base_mal(eco, "MAL-2026-2", "piege-py", &["1.0"]));
-    let c = juger(
-        &recherche(vec![(
-            "/p/requirements.txt",
-            vec![paquet(Ecosysteme::PyPI, "Piege.Py", Some("1.0"))],
-        )]),
-        &mut { source },
-    );
-    assert_eq!(critiques(&c), 1);
-    for version in [Some("2.0"), None] {
+    for v in ["1.0", "1.0.0", "v1.0"] {
         let c = juger(
             &recherche(vec![(
                 "/p/requirements.txt",
-                vec![paquet(Ecosysteme::PyPI, "piege_py", version)],
+                vec![paquet(Ecosysteme::PyPI, "Piege.Py", Some(v))],
             )]),
             &mut { source },
         );
-        assert_eq!(c.len(), 1);
-        assert_eq!(c[0].probleme, Some(Niveau::Eleve), "{}", c[0].message);
-        assert!(c[0].message.contains("à vérifier"));
+        assert_eq!(critiques(&c), 1, "{v}");
     }
+    let c = juger(
+        &recherche(vec![(
+            "/p/requirements.txt",
+            vec![paquet(Ecosysteme::PyPI, "piege_py", Some("2.0"))],
+        )]),
+        &mut { source },
+    );
+    assert_eq!(c.len(), 1);
+    assert_eq!((c[0].probleme, c[0].verifie), (None, true), "{}", c[0].message);
+    let c = juger(
+        &recherche(vec![(
+            "/p/requirements.txt",
+            vec![paquet(Ecosysteme::PyPI, "piege_py", None)],
+        )]),
+        &mut { source },
+    );
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].probleme, Some(Niveau::Eleve), "{}", c[0].message);
+    assert!(c[0].message.contains("à vérifier"));
 }
 
 /// Une copie absente ou refusée : réserve, jamais « aucun paquet malveillant » ; une copie vieille ou une recherche
@@ -313,6 +332,7 @@ fn faille_moyenne_par_semver() {
             Lu {
                 paquets: vec![paquet(Ecosysteme::Npm, "lib-inventee", Some("1.0.0"))],
                 ecartes: 0,
+                ..Lu::default()
             },
         ));
         r
@@ -567,6 +587,7 @@ fn extensions(liste: &[(&str, &str)]) -> Recherche {
                     Lu {
                         paquets: vec![paquet(Ecosysteme::VSCode, id, Some(v))],
                         ecartes: 0,
+                        ..Lu::default()
                     },
                 )
             })
@@ -690,4 +711,142 @@ fn extensions_de_bout_en_bout() {
         "{:?}",
         messages(&c)
     );
+}
+
+/// Relecture de FM-4 : un dossier de projets qui n'a pas pu être lu (racine en lien, droits, chemin relatif, dossier
+/// du registre de Cargo) cache peut-être un `Cargo.lock` : COM-CHN-002 le dit, jamais « aucun Cargo.lock ». Un
+/// `package-lock.json` non lu, lui, ne la concerne pas.
+#[test]
+fn failles_dossier_non_lu_jamais_sain() {
+    for (chemin, pourquoi) in [
+        ("/maison/inventee/Projects", NonLu::Lien),
+        (
+            "/maison/inventee/src/prive",
+            NonLu::Systeme("Permission non accordée".into()),
+        ),
+        ("relatif", NonLu::Relatif),
+    ] {
+        let mut r = recherche(Vec::new());
+        r.non_lus.push((PathBuf::from(chemin), pourquoi));
+        let c = juger_failles(&r, || unreachable!("aucun Cargo.lock lu"), &mut |_| unreachable!());
+        assert_eq!(c.len(), 1);
+        assert!(!c[0].verifie, "{}", c[0].message);
+        assert!(c[0].message.contains(chemin), "{}", c[0].message);
+    }
+    let mut r = recherche(Vec::new());
+    r.non_lus
+        .push((PathBuf::from("/p/package-lock.json"), NonLu::Illisible));
+    r.non_lus.push((
+        PathBuf::from("/p/requirements.txt"),
+        NonLu::Renvoi("../dehors.txt".into()),
+    ));
+    let c = juger_failles(&r, || unreachable!(), &mut |_| unreachable!());
+    assert!(c[0].verifie, "{}", c[0].message);
+    // COM-CHN-001, elle, dit tout : le renvoi non suivi est nommé.
+    let c = juger(&r, &mut |_| unreachable!());
+    assert!(!c[0].verifie);
+    assert!(
+        c[0].message.contains("renvoi « ../dehors.txt » non suivi"),
+        "{}",
+        c[0].message
+    );
+}
+
+/// Les liens vers des dossiers sont nommés (les premiers) et comptés ; les autres phrases de la recherche (paquets
+/// d'un autre registre, archive discordante, recherche coupée aux paquets, registres privés) aussi.
+#[test]
+fn reserves_de_la_recherche_nommees() {
+    let mut r = recherche(vec![(
+        "/p/package-lock.json",
+        vec![paquet(Ecosysteme::Npm, "a-inventee", Some("1.0.0"))],
+    )]);
+    r.liens = 7;
+    r.liens_nommes = (0..5).map(|i| PathBuf::from(format!("/p/lien-{i}"))).collect();
+    r.fichiers[0].1.hors_registre = 2;
+    r.fichiers[0].1.discordants = 1;
+    r.coupee = Some(Coupure::Paquets);
+    let c = juger(&r, &mut |_| Source::Lue(Base::default()));
+    let m = &c[0].message;
+    assert!(!c[0].verifie);
+    for attendu in [
+        "7 liens symboliques vers des dossiers non suivis : /p/lien-0, /p/lien-1",
+        "et 2 autres",
+        "npm : 2 paquets tirés d'une autre adresse que le registre, non jugés",
+        "npm : 1 paquets dont l'archive ne porte pas le nom",
+        "recherche arrêtée après 500000 paquets",
+    ] {
+        assert!(m.contains(attendu), "{attendu} : {m}");
+    }
+    let mut r = recherche(vec![(
+        "/p/package-lock.json",
+        vec![paquet(Ecosysteme::Npm, "a-inventee", Some("1.0.0"))],
+    )]);
+    r.autres_registres = 2;
+    let c = juger(&r, &mut |_| Source::Lue(Base::default()));
+    assert!(c[0].verifie);
+    assert!(
+        c[0].message.contains("2 index de registres privés de Cargo non jugés"),
+        "{}",
+        c[0].message
+    );
+}
+
+/// Ce que dit la base : fiches npm en échec durable nommées, refus du rafraîchissement de ce bilan.
+#[test]
+fn reserves_de_la_base() {
+    let r = recherche(vec![(
+        "/p/package-lock.json",
+        vec![paquet(Ecosysteme::Npm, "a-inventee", Some("1.0.0"))],
+    )]);
+    let c = juger(&r, &mut |_| {
+        Source::Lue(Base {
+            illisibles: vec!["MAL-2026-7 (réponse 404)".into()],
+            refus: vec!["copie non rafraîchie (travail sans Internet)".into()],
+            ..Base::default()
+        })
+    });
+    let m = &c[0].message;
+    assert!(!c[0].verifie);
+    assert!(
+        m.contains("npm : 1 fiches illisibles ou introuvables : MAL-2026-7 (réponse 404)"),
+        "{m}"
+    );
+    assert!(m.contains("npm : copie non rafraîchie (travail sans Internet)"), "{m}");
+}
+
+/// Aucun dossier d'extensions : Vanguard dit où il a cherché, et ce qu'il n'a pas cherché ; jamais « aucun éditeur ».
+#[test]
+fn editeurs_pas_cherches_dits() {
+    let c = juger_selon(&Recherche::default(), Sujet::Editeurs, &mut |_| unreachable!());
+    assert!(c[0].verifie);
+    assert!(c[0].message.contains("Flatpak"), "{}", c[0].message);
+    assert!(!c[0].message.contains("Aucun éditeur"), "{}", c[0].message);
+}
+
+/// Un résumé de fiche piégé (U+202E, qui retourne le sens d'écriture) n'arrive jamais tel quel dans le message : il
+/// y est remplacé par U+FFFD, pour une fiche `MAL-` comme pour une faille.
+#[test]
+fn resume_piege_neutralise() {
+    let piege = "Paquet \u{202e}etinevni";
+    let r = recherche(vec![(
+        "/maison/inventee/Projects/x/Cargo.lock",
+        vec![paquet(Ecosysteme::Crates, "paquet-piege", Some("0.1.0"))],
+    )]);
+    let c = juger(&r, &mut |eco| {
+        let mut b = base_mal(eco, "MAL-2026-1", "paquet-piege", &[]);
+        for avis in b.mal.values_mut().flatten() {
+            avis.resume = piege.into();
+        }
+        Source::Lue(b)
+    });
+    assert_eq!(critiques(&c), 1);
+    let mut a = faille("RUSTSEC-2026-0001", "paquet-piege", "0.0.1", "1.0.0", &[]);
+    a.resume = piege.into();
+    let f = juger_failles(&r, || Source::Lue(base_failles(vec![a.clone()])), &mut |_| {
+        panic!("aucune CVE")
+    });
+    assert_eq!(f[0].probleme, Some(Niveau::Moyen));
+    for m in [&c[0].message, &f[0].message] {
+        assert!(!m.contains('\u{202e}') && m.contains('\u{fffd}'), "{m}");
+    }
 }

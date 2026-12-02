@@ -319,7 +319,7 @@ if [[ -n $ARBRE_OK ]]; then
         ${AVANT_OSV_PYPI:+VANGUARD_CANARIS_AVANT_OSV_PYPI="$AVANT_OSV_PYPI"} \
         ${AVANT_OSV_VSCODE:+VANGUARD_CANARIS_AVANT_OSV_VSCODE="$AVANT_OSV_VSCODE"} \
         ${AVANT_OSV_NPM:+VANGUARD_CANARIS_AVANT_OSV_NPM="$AVANT_OSV_NPM"} \
-        cargo test -q --bin vanguard "canaris::$2" -- --ignored --exact
+        cargo test -q ${CANARI_OPTIMISE:+--release} --bin vanguard "canaris::$2" -- --ignored --exact
     }
     # La dernière copie acceptée d'une nuit d'avant (kev.json, arch.json, epss.csv.gz, CNAsList.json, osv-*) : la copie
     # gardée face à laquelle la garde du programme juge celle du jour. D'abord derniere-<nom>, gardée hors des dossiers
@@ -359,7 +359,16 @@ if [[ -n $ARBRE_OK ]]; then
       etape canaris-arch "$TRAVAIL/canaris-arch.log" canari "$CANARIS" canaris_arch
       etape canaris-epss "$TRAVAIL/canaris-epss.log" canari "$CANARIS" canaris_epss
       etape canaris-cna "$TRAVAIL/canaris-cna.log" canari "$CANARIS" canaris_cna
-      etape canaris-osv "$TRAVAIL/canaris-osv.log" canari "$CANARIS" canaris_osv
+      # La lecture entière d'un export d'OSV, mesurée dans le binaire des essais (non optimisé, plus lent que celui du
+      # programme) : la nuit où elle atteint la moitié de l'échéance du programme, le canari passe pour de bon au
+      # binaire optimisé (repère osv-optimise, hors des dossiers datés) ; jamais une échéance relâchée.
+      OSV_OPTIMISE=$([[ -f $VEILLE/canaris/osv-optimise ]] && echo 1)
+      CANARI_OPTIMISE=$OSV_OPTIMISE etape canaris-osv "$TRAVAIL/canaris-osv.log" canari "$CANARIS" canaris_osv
+      if [[ -z $OSV_OPTIMISE ]] && cat "$CANARIS"/osv-{crates,pypi,vscode}-comptes.json 2>/dev/null | jq -s -e \
+        'any(.[]; .lecture.optimise == false and .lecture.duree_ms * 2 >= .lecture.echeance_ms)' >/dev/null 2>&1; then
+        journal "lecture d'un export d'OSV à la moitié de l'échéance : canari OSV sur le binaire optimisé désormais"
+        touch "$VEILLE/canaris/osv-optimise"
+      fi
       retenir kev.json kev-comptes.json
       retenir arch.json arch-comptes.json
       retenir epss.csv.gz epss-comptes.json

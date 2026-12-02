@@ -436,6 +436,13 @@ def lire_canaris(veille, jour):
         if c["id"] in gardes and c["etat"] == "ok" and garde != "acceptee":
             c["etat"] = f"garde-{garde or 'illisible'}"
             c["confirme"] = True
+        # Un export lu, accepté, mais qui approche d'une borne du programme (entrée écartée, 70 % du total
+        # décompressé, la moitié de l'échéance) : l'alerte part avant que les bilans ne le refusent.
+        if c["id"] in CANARIS_OSV_EXPORTS and c["etat"] == "ok":
+            alerte = alerte_de_lecture((osv.get(c["id"]) or {}).get("lecture"))
+            if alerte:
+                c["etat"] = alerte
+                c["confirme"] = True
     return {
         "canaris": canaris,
         "sorties": sorties_de_garde(veille, jour, gardes),
@@ -461,18 +468,23 @@ BASES = {"kev": ("kev-comptes.json", "brut/kev", "kev.json"),
 # Une source vraiment réduite ou grossie d'un coup (doublons retirés, entrées ajoutées en masse) est refusée chaque
 # nuit face à la même base, qui n'avance que sur une copie acceptée : la nuit ne redevient jamais verte seule.
 SORTIE_NUITS = 3
+# Les refus jugés face à la base (la copie d'avant) : en sortir, c'est faire de la copie du jour la base. Les autres
+# (plancher, date future, forme, entrées écartées) ne dépendent pas d'elle : copier ne changerait rien, la sortie est
+# de vérifier la source puis, si elle a vraiment changé, la garde du programme.
+REFUS_DE_BASE = ("retrecie", "gonflee", "recul", "base-illisible")
 
 
 def sorties_de_garde(veille, jour, gardes):
-    """Les bases refusées « retrecie » ou « gonflee » au moins SORTIE_NUITS nuits de suite (celle du jour comprise) :
-    le rapport dit alors le geste de sortie, à faire par l'auteur seulement après avoir vérifié la source à la main."""
+    """Les bases refusées du même verdict (tout verdict autre qu'« acceptee ») au moins SORTIE_NUITS nuits de suite
+    (celle du jour comprise) : le rapport dit alors le geste de sortie, à faire par l'auteur seulement après avoir
+    vérifié la source à la main ; une copie pour un refus jugé face à la base, la garde du programme sinon."""
     lecteurs = {"kev": kev_comptes, "arch": arch_comptes, "epss": epss_comptes, "cna": cna_comptes}
     lecteurs.update({i: osv_comptes for i in CANARIS_OSV})
     avant = sorted((d for d in (Path(veille) / "canaris").glob("????-??-??") if d.name < jour), reverse=True)
     sorties = []
     for ident, (comptes, brut, base) in BASES.items():
         garde = gardes.get(ident)
-        if garde not in ("retrecie", "gonflee"):
+        if garde in (None, "acceptee"):
             continue
         nuits = 1
         for d in avant:
@@ -480,8 +492,9 @@ def sorties_de_garde(veille, jour, gardes):
                 break
             nuits += 1
         if nuits >= SORTIE_NUITS:
-            sorties.append({"id": ident, "garde": garde, "nuits": nuits, "brut": f"canaris/{jour}/{brut}",
-                            "base": f"canaris/derniere-{base}"})
+            sortie = {"id": ident, "garde": garde, "nuits": nuits, "geste": "copie" if garde in REFUS_DE_BASE else
+                      "garde", "brut": f"canaris/{jour}/{brut}", "base": f"canaris/derniere-{base}"}
+            sorties.append(sortie)
     return sorties
 
 
@@ -499,13 +512,15 @@ GARDE_CNA = GARDE_KEV | {"illisible", "ecartees"}
 GARDE_OSV = GARDE_KEV | {"illisible"}
 # Les canaris d'OSV (canaris::OSV), chacun avec ses comptes `<id>-comptes.json` écrits par `canaris_osv`.
 CANARIS_OSV = ("osv-crates", "osv-pypi", "osv-vscode", "osv-npm")
+# Ceux qui sont des exports zip : leurs comptes portent aussi la lecture entière (octets, entrées écartées, durée).
+CANARIS_OSV_EXPORTS = ("osv-crates", "osv-pypi", "osv-vscode")
 # Les sources que le programme lit (canaris::canaris_telecharger) : une absente de la liste n'est jamais verte.
 # Tenue égale à la table du programme par l'essai `canaris::canaris_attendus_du_rapport`.
 CANARIS_ATTENDUS = ("mozilla", "chrome-win-stable", "chrome-win-extended", "chrome-win64-stable",
                     "chrome-win64-extended", "chrome-win_arm64-stable", "chrome-win_arm64-extended", "edge", "office",
                     "adobe-reader", "adobe-acrobat", "brave-windows-x64", "brave-windows-arm64", "eol", "mfsa",
                     "slack-windows", "formules", "kev", "echap", "loldrivers", "feodo", "epss", "cna", "arch",
-                    "osv-crates", "osv-pypi", "osv-vscode", "osv-npm", "abuse-ch")
+                    "osv-crates", "osv-pypi", "osv-vscode", "osv-npm", "osv-npm-fiche", "abuse-ch")
 
 
 def arch_comptes(k):
@@ -569,12 +584,44 @@ def osv_comptes(k):
     date = k.get("date")
     forme = r"(?a)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00"
     garde = k.get("garde")
+    lecture = k.get("lecture")
+    if isinstance(lecture, dict):
+        lecture = {
+            "lisible": lecture.get("lisible") is True,
+            "decompresses": nombre(lecture.get("decompresses")),
+            "borne": nombre(lecture.get("borne")),
+            "ecartees": nombre(lecture.get("ecartees")),
+            "duree_ms": nombre(lecture.get("duree_ms")),
+            "echeance_ms": nombre(lecture.get("echeance_ms")),
+            "optimise": lecture.get("optimise") is True,
+        }
+    else:
+        lecture = None
     return {
         "entrees": nombre(k.get("entrees")),
         "premiere": k.get("premiere") is True,
         "date": date if isinstance(date, str) and re.fullmatch(forme, date) else None,
         "garde": garde if isinstance(garde, str) and garde in GARDE_OSV else None,
+        "lecture": lecture,
     }
+
+
+def alerte_de_lecture(lecture):
+    """Ce que la lecture d'un export d'OSV (canaris::lecture_de_l_export) annonce avant qu'un bilan ne refuse : la
+    lecture illisible ou absente, une entrée écartée, 70 % de la borne décompressée, ou (binaire optimisé, celui du
+    programme) la moitié de l'échéance. `None` : rien à dire. Un champ absent n'est jamais lu comme sain."""
+    if not lecture or not lecture["lisible"]:
+        return "lecture-illisible"
+    d, b, e = lecture["decompresses"], lecture["borne"], lecture["ecartees"]
+    if d is None or b is None or e is None or lecture["duree_ms"] is None or lecture["echeance_ms"] is None:
+        return "lecture-illisible"
+    if e > 0:
+        return "lecture-ecartees"
+    if d * 10 >= b * 7:
+        return "lecture-borne"
+    if lecture["optimise"] and lecture["duree_ms"] * 2 >= lecture["echeance_ms"]:
+        return "lecture-lente"
+    return None
 
 
 def kev_comptes(k):
@@ -1285,7 +1332,22 @@ def markdown(chemin_json, kev_humain=None):
                       + (f", la plus récente du {o['date'][:10]}" if o.get("date") else ""))
             if o.get("garde") != "acceptee":
                 md.append(f"- OSV ({ident}) refusé par la garde du programme : {o.get('garde') or 'verdict illisible'}")
+            lu = o.get("lecture")
+            if ident in CANARIS_OSV_EXPORTS and lu and lu["lisible"] and None not in (
+                    lu["decompresses"], lu["borne"], lu["ecartees"], lu["duree_ms"], lu["echeance_ms"]):
+                md.append(f"- OSV ({ident}) lu entier : {lu['decompresses'] >> 20} Mio décompressés sur "
+                          f"{lu['borne'] >> 20} ({lu['decompresses'] * 100 // max(lu['borne'], 1)} %), "
+                          f"{lu['ecartees']} entrée(s) écartée(s), {lu['duree_ms'] // 1000} s sur "
+                          f"{lu['echeance_ms'] // 1000} (binaire {'optimisé' if lu['optimise'] else 'des essais'})")
+            elif ident in CANARIS_OSV_EXPORTS:
+                md.append(f"- OSV ({ident}) : lecture entière illisible ou absente (jamais comptée saine)")
         for x in c.get("sorties") or []:
+            if x.get("geste") == "garde":
+                md.append(f"- Base {x['id']} refusée « {x['garde']} » {x['nuits']} nuits de suite : ce refus ne "
+                          "dépend pas de la base, copier n'y changerait rien. Si la source a vraiment changé (vérifié "
+                          "à la main sur sa page), geste de sortie : revoir la garde du programme (plancher, forme) "
+                          "dans un lot ; sinon, attendre.")
+                continue
             md.append(f"- Base {x['id']} refusée « {x['garde']} » {x['nuits']} nuits de suite : la base n'avance que sur "
                       "une copie acceptée. Si la source a vraiment changé (vérifié à la main sur sa page), geste de "
                       f"sortie, dans le dossier de la veille : `cp {x['brut']} {x['base']}` ; sinon, attendre.")

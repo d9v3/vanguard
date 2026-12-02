@@ -53,9 +53,10 @@ libfuzzer_sys::fuzz_target!(|octets: &[u8]| {
     // compressés (elle se lit à sa taille annoncée) ; ce qui est compté est ce qui a été donné.
     let mut donnees = 0usize;
     let echeance = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let fiches = zip::fiches_avant(octets, &BORNES, 100, echeance, &mut |nom, contenu| {
+    let fiches = zip::fiches_avant(octets, &BORNES, 100, echeance, &mut |nom, contenu, compresse| {
         assert!(!nom.is_empty() && !nom.contains(&b'/') && !nom.contains(&b'\\') && nom != b"..");
         assert!(contenu.len() <= BORNES.fichier);
+        assert!(contenu.len() <= compresse.saturating_mul(100));
         donnees += 1;
     });
     if let Ok(p) = fiches {

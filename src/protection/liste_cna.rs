@@ -48,6 +48,7 @@ const PLANCHER: u64 = 450;
 /// la veille de nuit (`canaris`).
 pub(crate) const GARDE: Garde = Garde {
     plancher: PLANCHER,
+    gonflement_min: 0,
     // La copie d'avant cesse d'être la base quand elle ne sert plus elle-même : une liste fausse acceptée une fois ne
     // bloque les vraies que deux mois au plus.
     base_max: TROP_VIEILLE,

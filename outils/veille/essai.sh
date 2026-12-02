@@ -223,6 +223,16 @@ case " $* " in
       "$([[ ${ESSAI_CNA_GARDE:-acceptee} == ecartees ]] && echo 2 || echo 0)" "${ESSAI_CNA_GARDE:-acceptee}" \
       >"$VANGUARD_CANARIS/cna-comptes.json" ;;
   *" canaris::canaris_osv "*)
+    # La lecture entière d'un export, fabriquée (ESSAI_OSV_LECTURE) : « lente », la moitié de l'échéance atteinte
+    # dans le binaire des essais (ou dans l'optimisé, si --release est passé) ; sinon une lecture saine.
+    optimise=false
+    [[ " $* " == *" --release "* ]] && optimise=true
+    lecture_osv() {
+      local duree=4000
+      [[ ${ESSAI_OSV_LECTURE:-} == lente ]] && duree=70000
+      printf '{"lisible":true,"decompresses":83000000,"borne":536870912,"ecartees":0,"duree_ms":%s,' "$duree"
+      printf '"echeance_ms":120000,"optimise":%s}' "$optimise"
+    }
     # Le verdict de la garde de chaque fichier d'OSV, fabriqué (ESSAI_OSV_GARDE, le même pour les quatre) ; la copie
     # d'avant reçue de l'export de crates.io est notée ; acceptée, chaque copie du jour (son contenu : le jour) est
     # écrite, comme le canari.
@@ -230,8 +240,8 @@ case " $* " in
     for osv in crates:zip pypi:zip vscode:zip npm:csv; do
       [[ ${ESSAI_OSV_GARDE:-acceptee} == acceptee ]] &&
         echo "${VANGUARD_VEILLE_JOUR:-?}" >"$VANGUARD_CANARIS/osv-${osv%%:*}.${osv#*:}"
-      printf '{"entrees":3248,"premiere":false,"date":"2026-12-01T16:32:19+00:00","garde":"%s"}' \
-        "${ESSAI_OSV_GARDE:-acceptee}" >"$VANGUARD_CANARIS/osv-${osv%%:*}-comptes.json"
+      printf '{"entrees":3248,"premiere":false,"date":"2026-12-01T16:32:19+00:00","garde":"%s","lecture":%s}' \
+        "${ESSAI_OSV_GARDE:-acceptee}" "$(lecture_osv)" >"$VANGUARD_CANARIS/osv-${osv%%:*}-comptes.json"
     done ;;
   *" audit "*)
     # Lancé hors de l'arbre (son .cargo/audit.toml tairait des avis) : noté pour l'essai.
@@ -464,7 +474,7 @@ with tempfile.TemporaryDirectory() as veille:
     (d / "epss-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     (d / "cna-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     for nom in rapport.CANARIS_OSV:
-        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
+        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee", "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False}}))
     def nuit(k):
         if k is None:
             (d / "kev-comptes.json").unlink(missing_ok=True)
@@ -507,7 +517,7 @@ with tempfile.TemporaryDirectory() as veille:
     (d / "epss-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     (d / "cna-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     for nom in rapport.CANARIS_OSV:
-        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
+        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee", "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False}}))
     def nuit(k, sans=()):
         (d / "canaris.json").write_text(json.dumps([{"id": i, "etat": "ok", "octets": 5, "sha256": "b" * 64}
                                                     for i in rapport.CANARIS_ATTENDUS if i not in sans]))
@@ -557,7 +567,7 @@ with tempfile.TemporaryDirectory() as veille:
     (d / "arch-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     (d / "cna-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     for nom in rapport.CANARIS_OSV:
-        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
+        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee", "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False}}))
     (d / "canaris.json").write_text(json.dumps([{"id": i, "etat": "ok", "octets": 5, "sha256": "b" * 64}
                                                 for i in rapport.CANARIS_ATTENDUS]))
     def nuit(k):
@@ -599,7 +609,7 @@ with tempfile.TemporaryDirectory() as veille:
     d = Path(veille) / "canaris" / "2026-10-20"
     d.mkdir(parents=True)
     for nom in ("kev", "arch", "epss") + rapport.CANARIS_OSV:
-        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
+        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee", "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False}}))
     (d / "canaris.json").write_text(json.dumps([{"id": i, "etat": "ok", "octets": 5, "sha256": "b" * 64}
                                                 for i in rapport.CANARIS_ATTENDUS]))
     def nuit(k):
@@ -641,12 +651,12 @@ with tempfile.TemporaryDirectory() as veille:
     d = Path(veille) / "canaris" / "2026-10-20"
     d.mkdir(parents=True)
     for nom in ("kev", "arch", "epss", "cna"):
-        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
+        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee", "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False}}))
     (d / "canaris.json").write_text(json.dumps([{"id": i, "etat": "ok", "octets": 5, "sha256": "b" * 64}
                                                 for i in rapport.CANARIS_ATTENDUS]))
     def nuit(ident, k):
         for nom in rapport.CANARIS_OSV:
-            (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
+            (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee", "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False}}))
         if k is None:
             (d / f"{ident}-comptes.json").unlink()
         else:
@@ -662,8 +672,28 @@ with tempfile.TemporaryDirectory() as veille:
             x, pas_verts, alertes = nuit(ident, k)
             assert x["etat"].startswith("garde-") and x["confirme"], (ident, k, x)
             assert pas_verts == [ident] and alertes == ["canari"], (ident, k, pas_verts, alertes)
-        x, pas_verts, alertes = nuit(ident, {"garde": "acceptee", "entrees": 3248})
+        x, pas_verts, alertes = nuit(ident, {"garde": "acceptee", "entrees": 3248, "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False}})
         assert x["etat"] == "ok" and not x["confirme"] and pas_verts == [] and alertes == [], (ident, x, pas_verts)
+    # La lecture entiere dun export : absente, hostile, une entree ecartee, 70 % de la borne, ou (binaire
+    # optimise) la moitie de lecheance : jamais vert, alerte ; lente dans le binaire des essais : verte (la veille
+    # passe alors au binaire optimise).
+    sain = {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False}
+    for ident in rapport.CANARIS_OSV_EXPORTS:
+        for lecture, attendu in [(None, "lecture-illisible"), ({}, "lecture-illisible"),
+                                 ("x", "lecture-illisible"), (dict(sain, lisible=False), "lecture-illisible"),
+                                 (dict(sain, decompresses=-1), "lecture-illisible"),
+                                 (dict(sain, ecartees=True), "lecture-illisible"),
+                                 (dict(sain, ecartees=1), "lecture-ecartees"),
+                                 (dict(sain, decompresses=359), "lecture-borne"),
+                                 (dict(sain, duree_ms=60, optimise=True), "lecture-lente")]:
+            x, pas_verts, alertes = nuit(ident, {"garde": "acceptee", "lecture": lecture})
+            assert x["etat"] == attendu and x["confirme"], (ident, lecture, x)
+            assert pas_verts == [ident] and alertes == ["canari"], (ident, lecture, pas_verts, alertes)
+        for lecture in (dict(sain, decompresses=358), dict(sain, duree_ms=60), dict(sain, duree_ms=59, optimise=True)):
+            x, pas_verts, alertes = nuit(ident, {"garde": "acceptee", "lecture": lecture})
+            assert x["etat"] == "ok" and pas_verts == [] and alertes == [], (ident, lecture, x)
+    x, pas_verts, alertes = nuit("osv-npm", {"garde": "acceptee"})
+    assert x["etat"] == "ok" and pas_verts == [], ("liste de npm : pas de lecture dexport", x)
 FIN' "comptes d'OSV hostiles, absents, illisibles ou refusés : jamais verts, alerte, chaque fichier nommé"
 
 echo "Nuit 3 (nouveau plantage, verifier rouge : une correction proposée)"
@@ -956,7 +986,7 @@ attendu 'jq -e "[.canaris.canaris[] | select(.id == \"cna\")][0].etat == \"garde
 nettoyer
 : >"$BANC/notifications.log"
 ESSAI_OSV_GARDE=retrecie nuit_sans_ia 2026-11-26
-attendu 'jq -e "[.canaris.canaris[] | select(.id | startswith(\"osv-\")) | .etat] == [\"garde-retrecie\", \"garde-retrecie\", \"garde-retrecie\", \"garde-retrecie\"]" "$R/2026-11-26.json" >/dev/null &&
+attendu 'jq -e "[.canaris.canaris[] | select(.id | startswith(\"osv-\")) | select(.id != \"osv-npm-fiche\") | .etat] == [\"garde-retrecie\", \"garde-retrecie\", \"garde-retrecie\", \"garde-retrecie\"]" "$R/2026-11-26.json" >/dev/null &&
   ! grep -q "tout est vert" "$R/dernier.txt" &&
   grep -q "OSV (osv-vscode) refusé par la garde du programme : retrecie" "$R/2026-11-26.md" &&
   grep -q "OSV (osv-npm) refusé par la garde du programme : retrecie" "$R/2026-11-26.md" && (($(notifs) == 1))' \
@@ -1006,6 +1036,42 @@ attendu 'grep -q "^- Base cna refusée « retrecie » 3 nuits de suite.*vérifi�
   "trois nuits : le geste de sortie dit (vérifier la source d'abord), la base n'a pas bougé seule"
 ESSAI_CNA_GARDE=gonflee nuit_sans_ia 2026-11-17
 attendu '! grep -q "geste de sortie" "$R/2026-11-17.md"' "un autre refus : le compte des nuits repart"
+nettoyer
+
+echo "Canaris d'OSV refusés plusieurs nuits de suite : le geste de sortie de chaque refus qui dure"
+# Relecture de FM-4 : seuls « retrecie » et « gonflee » avaient un geste ; une base illisible ou un plancher refusé
+# restaient rouges sans rien dire. Un refus jugé face à la base se sort par une copie ; les autres, par la garde.
+rm -rf "$R/canaris"
+nuit_sans_ia 2026-11-18
+for j in 19 20 21; do ESSAI_OSV_GARDE=retrecie nuit_sans_ia "2026-11-$j"; done
+attendu 'grep -q "^- Base osv-crates refusée « retrecie » 3 nuits de suite.*\`cp canaris/2026-11-21/brut/osv-crates canaris/derniere-osv-crates.zip\`" "$R/2026-11-21.md" &&
+  grep -q "^- Base osv-npm refusée « retrecie » 3 nuits de suite.*\`cp canaris/2026-11-21/brut/osv-npm canaris/derniere-osv-npm.csv\`" "$R/2026-11-21.md" &&
+  [[ $(cat "$R/canaris/derniere-osv-crates.zip") == 2026-11-18 ]]' \
+  "OSV « retrecie » trois nuits : la copie à faire dite pour chaque fichier, la base n'a pas bougé seule"
+for j in 22 23 24; do ESSAI_OSV_GARDE=sous-plancher nuit_sans_ia "2026-11-$j"; done
+attendu 'grep -q "^- Base osv-pypi refusée « sous-plancher » 3 nuits de suite : ce refus ne dépend pas de la base.*garde du programme" "$R/2026-11-24.md" &&
+  ! grep -q "cp canaris/2026-11-24/brut/osv-pypi" "$R/2026-11-24.md" &&
+  jq -e "[.canaris.sorties[] | select(.id == \"osv-pypi\")][0].geste == \"garde\"" "$R/2026-11-24.json" >/dev/null' \
+  "OSV « sous-plancher » trois nuits : le geste est la garde du programme, jamais une copie qui ne changerait rien"
+nettoyer
+
+echo "Lecture d'un export d'OSV lente dans le binaire des essais : le canari passe au binaire optimisé"
+rm -rf "$R/canaris" && : >"$BANC/cargo.log"
+nuit_sans_ia 2026-11-18
+attendu '[[ ! -e $R/canaris/osv-optimise ]] && grep -q "^cargo test -q --bin vanguard canaris::canaris_osv" "$BANC/cargo.log" &&
+  grep -q "^- OSV (osv-pypi) lu entier : 79 Mio décompressés sur 512 (15 %), 0 entrée(s) écartée(s), 4 s sur 120 (binaire des essais)" "$R/2026-11-18.md"' \
+  "lecture rapide : binaire des essais, la lecture entière dite dans le rapport"
+ESSAI_OSV_LECTURE=lente nuit_sans_ia 2026-11-19
+attendu '[[ -e $R/canaris/osv-optimise ]] && jq -e "[.canaris.canaris[] | select(.id == \"osv-pypi\")][0].etat == \"ok\"" "$R/2026-11-19.json" >/dev/null' \
+  "lente dans le binaire des essais : pas une alerte, mais le repère du binaire optimisé posé"
+: >"$BANC/cargo.log"
+ESSAI_OSV_LECTURE=lente nuit_sans_ia 2026-11-20
+attendu 'grep -q "^cargo test -q --release --bin vanguard canaris::canaris_osv" "$BANC/cargo.log" &&
+  ! grep -q "release.*canaris::canaris_kev" "$BANC/cargo.log" &&
+  jq -e "[.canaris.canaris[] | select(.id == \"osv-pypi\")][0].etat == \"lecture-lente\"" "$R/2026-11-20.json" >/dev/null &&
+  ! grep -q "tout est vert" "$R/dernier.txt"' \
+  "nuit suivante : canari OSV sur le binaire optimisé ; encore lent là, c'est une alerte (jamais une échéance relâchée)"
+rm -f "$R/canaris/osv-optimise"
 nettoyer
 
 echo "VANGUARD_HORS_LIGNE=1 vaut --sans-reseau : les canaris ne téléchargent rien"

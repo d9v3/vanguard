@@ -756,6 +756,11 @@ fn garde_de_http() {
     ] {
         assert!(permise(permise_osv), "{permise_osv}");
     }
+    // Celles que bâtit vraiment le programme (`osv::adresses_vraies`) : l'essai hors ligne d'OSV n'a ainsi pas besoin
+    // de les joindre pour savoir qu'elles passent.
+    for vraie in crate::protection::osv::adresses_vraies() {
+        assert!(permise(&vraie), "{vraie}");
+    }
     for refusee in [
         // Ni l'archive entière de npm (223 Mo), ni une autre fiche, ni un nom, ni une question après le chemin.
         "https://storage.googleapis.com/osv-vulnerabilities/npm/all.zip",

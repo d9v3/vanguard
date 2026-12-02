@@ -271,7 +271,8 @@ fn forme<'a>(octets: &'a [u8], bornes: &Bornes, regles: &Regles) -> Result<Vec<E
         return Err(Defaut::Illisible(0));
     }
     // Première passe : la forme de chaque entrée, sans rien décompresser.
-    let mut entrees = Vec::with_capacity(nombre);
+    // Une entrée centrale tient en 46 octets au moins : un compte annoncé plus grand ne réserve pas pour rien.
+    let mut entrees = Vec::with_capacity(nombre.min(taille_centrale / 46));
     let mut total: usize = 0;
     let mut i = debut;
     for n in 0..nombre {
@@ -361,8 +362,11 @@ pub(crate) struct Parcourues {
     pub ecartees: usize,
 }
 
+/// Ce que `fiches_avant` donne de chaque fiche : son nom, son contenu, et sa taille compressée.
+pub(crate) type Rappel<'a> = dyn FnMut(&[u8], &[u8], usize) + 'a;
+
 /// Les fiches d'un export (OSV : une fiche JSON par entrée), une à une : chaque entrée lue entière, à sa taille et à
-/// son CRC-32, est donnée à `rappel` (nom, contenu) puis oubliée ; seule l'archive reste en mémoire, jamais tout son
+/// son CRC-32, est donnée à `rappel` (nom, contenu, taille compressée) puis oubliée ; seule l'archive reste en mémoire, jamais tout son
 /// contenu décompressé. La forme est celle que `controler` exige (sans entrée cachée ni chevauchement), la fin zip64
 /// lue si elle est exacte. Au plus `bornes.entrees` entrées ; une entrée de plus de `bornes.fichier` octets, au-delà
 /// de `bornes.total` en tout, ou plus grande que `rapport` fois ses octets compressés est sautée et comptée. Un nom
@@ -374,7 +378,7 @@ pub(crate) fn fiches_avant(
     bornes: &Bornes,
     rapport: usize,
     echeance: std::time::Instant,
-    rappel: &mut dyn FnMut(&[u8], &[u8]),
+    rappel: &mut Rappel<'_>,
 ) -> Result<Parcourues, Defaut> {
     let regles = Regles {
         stricte: false,
@@ -403,7 +407,7 @@ pub(crate) fn fiches_avant(
         if super::crc32::crc32(&c) != e.crc {
             return Err(Defaut::Crc(n));
         }
-        rappel(e.nom, &c);
+        rappel(e.nom, &c, e.donnees.len());
         p.lues = p.lues.saturating_add(1);
     }
     Ok(p)
@@ -1424,7 +1428,7 @@ mod tests {
     fn fiches(zip: &[u8]) -> Result<(Recues, Parcourues), Defaut> {
         let mut vues = Vec::new();
         let echeance = plus_tard(60_000);
-        let p = fiches_avant(zip, &FICHES, 100, echeance, &mut |nom, c| {
+        let p = fiches_avant(zip, &FICHES, 100, echeance, &mut |nom, c, _| {
             vues.push((String::from_utf8_lossy(nom).into_owned(), c.to_vec()));
         })?;
         Ok((vues, p))
@@ -1506,9 +1510,15 @@ mod tests {
         let compresse = miniz_oxide::deflate::compress_to_vec(&zeros, 6).len();
         let mut lues = 0;
         let echeance = plus_tard(60_000);
-        let large = fiches_avant(&zip, &FICHES, zeros.len().div_ceil(compresse), echeance, &mut |_, _| {
-            lues += 1;
-        });
+        let large = fiches_avant(
+            &zip,
+            &FICHES,
+            zeros.len().div_ceil(compresse),
+            echeance,
+            &mut |_, _, _| {
+                lues += 1;
+            },
+        );
         assert_eq!(large.unwrap().lues, 2);
         assert_eq!(lues, 2);
     }
@@ -1526,12 +1536,12 @@ mod tests {
         let bornes = Bornes { entrees: 3, ..FICHES };
         let echeance = plus_tard(60_000);
         assert_eq!(
-            fiches_avant(&quatre, &bornes, 100, echeance, &mut |_, _| ()),
+            fiches_avant(&quatre, &bornes, 100, echeance, &mut |_, _, _| ()),
             Err(Defaut::Demesuree)
         );
         let bornes = Bornes { entrees: 4, ..FICHES };
         assert_eq!(
-            fiches_avant(&quatre, &bornes, 100, echeance, &mut |_, _| ())
+            fiches_avant(&quatre, &bornes, 100, echeance, &mut |_, _, _| ())
                 .unwrap()
                 .lues,
             4
@@ -1559,7 +1569,7 @@ mod tests {
             ..FICHES
         };
         let echeance = plus_tard(60_000);
-        let p = fiches_avant(&zip, &bornes, 100, echeance, &mut |_, _| ()).unwrap();
+        let p = fiches_avant(&zip, &bornes, 100, echeance, &mut |_, _, _| ()).unwrap();
         assert_eq!(
             p,
             Parcourues {
@@ -1638,7 +1648,7 @@ mod tests {
         let mut vues = 0;
         let echeance = plus_tard(60_000);
         assert_eq!(
-            fiches_avant(&double, &FICHES, 100, echeance, &mut |_, _| vues += 1),
+            fiches_avant(&double, &FICHES, 100, echeance, &mut |_, _, _| vues += 1),
             Err(Defaut::Illisible(0))
         );
         assert_eq!(vues, 0);
@@ -1717,14 +1727,14 @@ mod tests {
         let zip = archive_controlee(&entrees);
         let mut vues = 0;
         let echeance = plus_tard(300);
-        let r = fiches_avant(&zip, &FICHES, 100, echeance, &mut |_, _| {
+        let r = fiches_avant(&zip, &FICHES, 100, echeance, &mut |_, _, _| {
             vues += 1;
             std::thread::sleep(std::time::Duration::from_millis(1));
         });
         assert_eq!(r, Err(Defaut::Delai));
         assert!(vues < 4000, "{vues}");
         let mut vues = 0;
-        let r = fiches_avant(&zip, &FICHES, 100, std::time::Instant::now(), &mut |_, _| vues += 1);
+        let r = fiches_avant(&zip, &FICHES, 100, std::time::Instant::now(), &mut |_, _, _| vues += 1);
         assert_eq!((r, vues), (Err(Defaut::Delai), 0));
     }
 
@@ -1744,8 +1754,9 @@ mod tests {
             let echeance = std::time::Instant::now().checked_add(std::time::Duration::from_secs(5)).unwrap();
             for o in [&octets, &avec_fin] {
                 let mut n = 0usize;
-                if let Ok(p) = fiches_avant(o, &bornes, 100, echeance, &mut |nom, c| {
+                if let Ok(p) = fiches_avant(o, &bornes, 100, echeance, &mut |nom, c, compresse| {
                     assert!(nom_a_plat(nom) && c.len() <= bornes.fichier);
+                    assert!(c.len() <= compresse.saturating_mul(100));
                     n = n.saturating_add(1);
                 }) {
                     assert_eq!(p.lues, n);

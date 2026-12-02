@@ -10261,3 +10261,65 @@ fn deploiement_imprime_le_catalogue_des_sources_a_l_octet_pres() {
         "catalogue imprimé différent du versionné"
     );
 }
+
+/// Aucune connexion vers OSV ne part pendant les essais du programme entier (incident de FM-4 : chaque lancement
+/// téléchargeait environ 51 Mo d'exports et jusqu'à 1 000 fiches). Le bilan entier passe par un mandataire local
+/// (`*_PROXY`, que le client HTTP suit, adresses locales comprises) qui note la première ligne de chaque connexion
+/// puis la ferme : rien ne sort de la machine, et toute demande vers le seau d'OSV se voit. Retirer
+/// `osv::essai_du_programme` fait tomber cet essai.
+#[cfg(unix)]
+#[test]
+fn aucune_connexion_vers_osv_pendant_les_essais() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    ecoute.set_nonblocking(true).unwrap();
+    let mandataire = format!("http://{}", ecoute.local_addr().unwrap());
+    let lignes = Arc::new(Mutex::new(Vec::<String>::new()));
+    let fini = Arc::new(AtomicBool::new(false));
+    let (notes, arret) = (Arc::clone(&lignes), Arc::clone(&fini));
+    let fil = std::thread::spawn(move || {
+        while !arret.load(Ordering::SeqCst) {
+            let Ok((mut flux, _)) = ecoute.accept() else {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            };
+            let _ = flux.set_nonblocking(false);
+            let _ = flux.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut recu = Vec::new();
+            let mut octet = [0u8; 1];
+            while recu.len() < 512 && !recu.ends_with(b"\r\n") && matches!(flux.read(&mut octet), Ok(1)) {
+                recu.push(octet[0]);
+            }
+            notes
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&recu).trim().to_string());
+        }
+    });
+    let maison = maison_jetable();
+    let mut env = vec![("NO_PROXY", ""), ("no_proxy", "")];
+    for variable in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
+        env.push((variable, mandataire.as_str()));
+    }
+    let programme = Path::new(env!("CARGO_BIN_EXE_vanguard"));
+    let bilan = vanguard_dans_env(programme, &maison, "fr", &["audit", "--json"], "", 300, &env);
+    fini.store(true, Ordering::SeqCst);
+    fil.join().unwrap();
+    assert!(matches!(bilan.code, Some(0 | 1)), "{}", bilan.erreurs);
+    let lignes = lignes.lock().unwrap().clone();
+    eprintln!("connexions vues par le mandataire : {lignes:?}");
+    assert!(
+        !lignes
+            .iter()
+            .any(|l| l.contains("storage.googleapis.com") || l.contains("osv")),
+        "connexion vers OSV pendant un essai du programme : {lignes:?}"
+    );
+}

@@ -153,6 +153,8 @@ struct CanariOsv {
     garde: &'static crate::socle::cache::Garde,
     copie: &'static str,
     avant: &'static str,
+    /// Un export zip (sa lecture est comptée : octets décompressés, entrées écartées, durée), pas la liste de npm.
+    export: bool,
 }
 
 /// Les canaris d'OSV, dans l'ordre du rapport.
@@ -166,6 +168,7 @@ const OSV: [CanariOsv; 4] = {
             garde: &osv::CRATES.garde,
             copie: "osv-crates.zip",
             avant: "VANGUARD_CANARIS_AVANT_OSV_CRATES",
+            export: true,
         },
         CanariOsv {
             id: "osv-pypi",
@@ -174,6 +177,7 @@ const OSV: [CanariOsv; 4] = {
             garde: &osv::PYPI.garde,
             copie: "osv-pypi.zip",
             avant: "VANGUARD_CANARIS_AVANT_OSV_PYPI",
+            export: true,
         },
         CanariOsv {
             id: "osv-vscode",
@@ -182,6 +186,7 @@ const OSV: [CanariOsv; 4] = {
             garde: &osv::VSCODE.garde,
             copie: "osv-vscode.zip",
             avant: "VANGUARD_CANARIS_AVANT_OSV_VSCODE",
+            export: true,
         },
         CanariOsv {
             id: "osv-npm",
@@ -190,6 +195,7 @@ const OSV: [CanariOsv; 4] = {
             garde: &osv::GARDE_NPM,
             copie: "osv-npm.csv",
             avant: "VANGUARD_CANARIS_AVANT_OSV_NPM",
+            export: false,
         },
     ]
 };
@@ -333,6 +339,7 @@ fn canaris_telecharger() {
         }
         fils.into_iter().map(|f| f.join().unwrap()).collect()
     });
+    lignes.push(canari_fiche_npm(&dossier));
     lignes.push(serde_json::json!({
         "id": "abuse-ch",
         "etat": "sautee",
@@ -351,6 +358,26 @@ fn canaris_telecharger() {
         serde_json::to_string_pretty(&lignes).unwrap(),
     )
     .unwrap();
+}
+
+/// Les fiches `MAL-` de npm, demandées une à une par le bilan : la plus récente de la liste du jour (`brut/osv-npm`),
+/// demandée à sa vraie adresse et passée au lecteur du programme (`osv::fiche_npm`). Une fiche qui changerait de
+/// chemin ou de forme se voit dans la nuit, avant que les bilans ne la mettent en échec chez tout le monde.
+fn canari_fiche_npm(dossier: &Path) -> serde_json::Value {
+    const ID: &str = "osv-npm-fiche";
+    let Ok(liste) = std::fs::read(dossier.join("brut").join("osv-npm")) else {
+        return serde_json::json!({"id": ID, "etat": "sans-reponse", "octets": 0, "raison": "liste de npm non reçue"});
+    };
+    let Some((id, adresse)) = crate::protection::osv::adresse_vraie_fiche_npm_recente(&liste) else {
+        return serde_json::json!({"id": ID, "etat": "format", "octets": 0, "raison": "aucune fiche MAL- dans la liste"});
+    };
+    let lecteur = |b: &[u8]| tel_quel(crate::protection::osv::fiche_npm_lisible(&id, b), b);
+    juger(
+        ID,
+        crate::protection::osv::demande_fiche_npm(&adresse),
+        &lecteur,
+        dossier,
+    )
 }
 
 /// Le logiciel suivi dont la fiche reconnaît cette ligne du catalogue (nom interne fixe), sinon `None` : une faille
@@ -693,6 +720,27 @@ fn garde_de_l_osv(
     }
 }
 
+/// Une lecture entière d'un export, comme le bilan la fait (`osv::parcourir`, à son échéance) : octets décompressés
+/// face à leur borne, entrées écartées, durée face à l'échéance, et si le binaire est optimisé (celui du programme
+/// l'est ; celui des essais, non : plus lent). Le rapport alerte dès 70 % de la borne ou une entrée écartée, et la
+/// veille passe au binaire optimisé quand la durée approche l'échéance (jamais une échéance relâchée).
+fn lecture_de_l_export(brut: &[u8]) -> serde_json::Value {
+    use crate::protection::osv;
+    let debut = std::time::Instant::now();
+    let lue = debut
+        .checked_add(osv::LECTURE_MAX)
+        .and_then(|echeance| osv::parcourir(brut, echeance, &mut |_| {}).ok());
+    serde_json::json!({
+        "lisible": lue.is_some(),
+        "decompresses": lue.map(|p| p.decompresses),
+        "borne": osv::BORNES.total,
+        "ecartees": lue.map(|p| p.ecartees),
+        "duree_ms": u64::try_from(debut.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "echeance_ms": u64::try_from(osv::LECTURE_MAX.as_millis()).unwrap_or(u64::MAX),
+        "optimise": !cfg!(debug_assertions),
+    })
+}
+
 /// Chaque fichier d'OSV du jour (`brut/<id>`) face au dernier accepté d'une nuit d'avant (sa variable
 /// `VANGUARD_CANARIS_AVANT_OSV_…`) : `<id>-comptes.json`, que le rapport relit comme `cna-comptes.json` (un verdict
 /// absent ou autre qu'« acceptee » n'est jamais vert). Un fichier non reçu n'a pas de comptes : son canari n'est déjà
@@ -712,6 +760,7 @@ fn canaris_osv() {
         let hier = Avant::de(c.avant, &|o| (c.garde.mesurer)(o).is_some());
         let mut g = garde_de_l_osv(c.garde, &brut, hier.octets(), crate::socle::cache::maintenant_signe());
         g.verdict = hier.verdict(g.verdict);
+        let lecture = c.export.then(|| lecture_de_l_export(&brut));
         // Acceptée, la copie devient celle face à laquelle la nuit suivante juge la sienne (comme CNAsList.json).
         if g.verdict == "acceptee" {
             std::fs::write(dossier.join(c.copie), &brut).unwrap();
@@ -723,6 +772,7 @@ fn canaris_osv() {
                 "premiere": hier.premiere(),
                 "date": g.date,
                 "garde": g.verdict,
+                "lecture": lecture,
             })
             .to_string(),
         )
@@ -830,6 +880,7 @@ fn canaris_attendus_du_rapport() {
     ici.extend(AUTRES.iter().map(|c| c.id));
     ici.extend(["arch", "abuse-ch"]);
     ici.extend(OSV.iter().map(|c| c.id));
+    ici.insert("osv-npm-fiche");
     assert!(ici.contains("epss") && ici.contains("cna") && ici.contains("osv-npm"));
     #[cfg(target_os = "linux")]
     assert_eq!(ARCH.id, "arch");
@@ -1156,4 +1207,45 @@ mod hors_ligne {
         );
         let _ = std::fs::remove_dir_all(&dossier);
     }
+}
+
+/// Le canari des fiches `MAL-` de npm et la lecture des exports, sans réseau (valeurs inventées) : la fiche la plus
+/// récente de la liste est celle demandée, à l'adresse du programme ; le lecteur du programme refuse une autre fiche
+/// ou une page ; sans liste reçue ni `MAL-`, le canari n'est jamais « ok ». La lecture d'un export compte ses octets
+/// décompressés et ses entrées écartées.
+#[test]
+fn canari_fiche_npm_et_lecture_d_export() {
+    use crate::protection::osv::{self, tests::fiche_inventee};
+    let liste = b"2026-11-30T10:00:00Z,MAL-2026-7\n2026-11-30T12:00:00Z,MAL-2026-9\n\
+                  2026-11-30T13:00:00Z,GHSA-aaaa-bbbb-cccc\n2026-11-29T10:00:00Z,MAL-2026-8\n";
+    let (id, adresse) = osv::adresse_vraie_fiche_npm_recente(liste).unwrap();
+    assert_eq!(id, "MAL-2026-9");
+    assert_eq!(
+        adresse,
+        "https://storage.googleapis.com/osv-vulnerabilities/npm/MAL-2026-9.json"
+    );
+    assert!(osv::adresse_vraie_fiche_npm_recente(b"2026-11-30T13:00:00Z,GHSA-aaaa-bbbb-cccc\n").is_none());
+    let bonne = fiche_inventee("MAL-2026-9", "npm", "paquet-invente", 1_774_000_000);
+    assert!(osv::fiche_npm_lisible("MAL-2026-9", bonne.as_bytes()));
+    assert!(!osv::fiche_npm_lisible("MAL-2026-8", bonne.as_bytes()));
+    assert!(!osv::fiche_npm_lisible("MAL-2026-9", b"<html>portail</html>"));
+    let d = crate::essais::Jetable::nouveau("canari-fiche-npm");
+    assert_eq!(canari_fiche_npm(&d)["etat"], "sans-reponse");
+    std::fs::create_dir_all(d.join("brut")).unwrap();
+    std::fs::write(d.join("brut/osv-npm"), b"2026-11-30T13:00:00Z,GHSA-aaaa-bbbb-cccc\n").unwrap();
+    assert_eq!(canari_fiche_npm(&d)["etat"], "format");
+    // La lecture d'un export : 20 fiches et 2 entrées qui n'en sont pas.
+    let export = osv::tests::export_invente("VSCode", 20, 1_774_000_000, 2);
+    let l = lecture_de_l_export(&export);
+    assert_eq!(l["lisible"], true);
+    assert_eq!(l["ecartees"], 2);
+    assert!(l["decompresses"].as_u64().unwrap() > 20 * 100);
+    assert_eq!(l["borne"], 512 << 20);
+    assert_eq!(l["echeance_ms"], 120_000);
+    assert!(l["duree_ms"].as_u64().unwrap() < 120_000);
+    let l = lecture_de_l_export(b"<html>portail</html>");
+    assert_eq!(
+        (l["lisible"].clone(), l["decompresses"].clone()),
+        (serde_json::json!(false), serde_json::Value::Null)
+    );
 }

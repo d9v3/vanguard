@@ -140,8 +140,9 @@ pub(crate) enum Invraisemblance {
     Recul,
     /// Plus d'un cinquième des entrées de la copie gardée disparues d'un coup.
     Retrecie,
-    /// Plus d'un quart d'entrées en plus de la copie gardée d'un coup : acceptée, elle deviendrait la base, et les
-    /// vraies listes ensuite seraient refusées comme rétrécies jusqu'à ce que la base expire (`Garde::base_max`).
+    /// Plus d'un quart d'entrées en plus de la copie gardée d'un coup (et plus de `Garde::gonflement_min`) : acceptée,
+    /// elle deviendrait la base, et les vraies listes ensuite seraient refusées comme rétrécies jusqu'à ce que la base
+    /// expire (`Garde::base_max`).
     Gonflee,
     /// Datée dans le futur (au-delà de `MARGE_HORLOGE`) : acceptée, elle deviendrait la base, et toutes les vraies
     /// listes ensuite seraient refusées comme un recul.
@@ -224,7 +225,8 @@ pub(crate) struct Mesure {
 /// retard, proxy) ou amputée de ses entrées gênantes remplaçait la bonne copie et faisait taire une alerte, sans un
 /// mot. Avec elle, une réponse 200 lisible est refusée (la copie d'avant reste) si sa mesure manque ou passe sous
 /// `plancher`, si sa date recule sur celle de la copie gardée (une date égale passe : la liste n'a pas changé), ou si
-/// elle a perdu plus d'un cinquième de ses entrées d'un coup, ou gagné plus d'un quart.
+/// elle a perdu plus d'un cinquième de ses entrées d'un coup, ou gagné plus d'un quart (et, pour une petite source,
+/// plus de `gonflement_min` entrées).
 ///
 /// Une liste datée dans le futur ou gonflée est refusée elle aussi : acceptée, elle serait devenue la base, et toutes
 /// les vraies listes ensuite auraient été refusées comme un recul ou un rétrécissement. La base, c'est la mesure
@@ -247,6 +249,9 @@ pub(crate) struct Mesure {
 #[derive(Clone, Copy)]
 pub(crate) struct Garde {
     pub plancher: u64,
+    /// Un gonflement n'est refusé que s'il ajoute aussi plus de ce nombre d'entrées : une petite source (les 21
+    /// fiches de VS Code chez OSV) gagne en une semaine plus d'un quart sans rien d'anormal. 0 : le rapport seul juge.
+    pub gonflement_min: u64,
     /// Au-delà, la copie gardée ne sert plus de base (voir plus haut) : l'âge où sa source la dit trop vieille pour
     /// servir, pour que le blocage ne dure pas plus longtemps que la copie elle-même.
     pub base_max: Duration,
@@ -279,8 +284,11 @@ pub(crate) fn juger(
             return Err(Invraisemblance::Retrecie);
         }
         // Plus des cinq quarts : une liste gonflée acceptée deviendrait la base, et les vraies seraient refusées comme
-        // rétrécies jusqu'à son expiration. Les sources gardées grossissent de quelques pour cent par an.
-        if u128::from(mesure.entrees).saturating_mul(4) > u128::from(base.entrees).saturating_mul(5) {
+        // rétrécies jusqu'à son expiration. Les grandes sources gardées grossissent de quelques pour cent par an ; une
+        // petite (`gonflement_min`) n'est dite gonflée que si l'ajout compte aussi en nombre.
+        if u128::from(mesure.entrees).saturating_mul(4) > u128::from(base.entrees).saturating_mul(5)
+            && mesure.entrees.saturating_sub(base.entrees) > garde.gonflement_min
+        {
             return Err(Invraisemblance::Gonflee);
         }
     }
@@ -1174,6 +1182,7 @@ mod tests {
     /// copie d'avant cesse d'être la base à 30 jours.
     const GARDE: Garde = Garde {
         plancher: 5,
+        gonflement_min: 0,
         base_max: Duration::from_hours(30 * 24),
         mesurer: |o| {
             let texte = std::str::from_utf8(o).ok()?;

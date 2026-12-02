@@ -26,6 +26,16 @@ pub(crate) const PROFONDEUR_MAX: usize = 8;
 pub(crate) const ENTREES_MAX: usize = 500_000;
 /// Fichiers de verrouillage lus en tout.
 pub(crate) const FICHIERS_MAX: usize = 2_000;
+/// Paquets gardés en tout, tous fichiers ensemble (environ 100 octets chacun en mémoire) : un dépôt cloné de 2 000
+/// verrous de 100 000 paquets chacun demanderait plus de 20 Gio et ferait tomber le bilan entier. Un vrai poste en a
+/// quelques dizaines de milliers ; au-delà, la recherche s'arrête et le dit.
+pub(crate) const PAQUETS_TOTAL_MAX: usize = 500_000;
+/// Renvois de `requirements.txt` suivis à la suite (`-r` d'un fichier lu par un `-r`…) : pip n'en limite pas, un
+/// projet en enchaîne deux ou trois.
+const RENVOIS_PROFONDEUR_MAX: usize = 8;
+/// Les index du registre de Cargo qui sont crates.io (HTTP, puis Git) : un autre index est un registre privé, dont
+/// les paquets ne sont pas ceux de crates.io qui auraient le même nom.
+const INDEX_CRATES_IO: [&str; 2] = ["index.crates.io-", "github.com-1ecc6299db9ec823"];
 const DUREE_MAX: Duration = Duration::from_mins(1);
 /// Les plus gros `package-lock.json` connus font quelques dizaines de Mo.
 const PACKAGE_LOCK_MAX: u64 = 64 << 20;
@@ -58,19 +68,40 @@ enum Sorte {
 /// Le lecteur pur d'un fichier de verrouillage.
 type Lecteur = fn(&[u8]) -> Option<Lu>;
 
+/// La sorte d'un fichier de verrouillage, à son nom, sans casse (sous Windows et macOS, « cargo.lock » est
+/// « Cargo.lock » ; ailleurs, lire de plus ne fait jamais rien taire).
 fn sorte(nom: &str) -> Option<Sorte> {
-    match nom {
-        "Cargo.lock" => Some(Sorte::CargoLock),
-        "package-lock.json" | "npm-shrinkwrap.json" => Some(Sorte::PackageLock),
-        _ if nom.starts_with("requirements")
-            && std::path::Path::new(nom)
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("txt")) =>
-        {
-            Some(Sorte::Requirements)
-        }
-        _ => None,
+    let egal = |n: &str| nom.eq_ignore_ascii_case(n);
+    if egal("Cargo.lock") {
+        Some(Sorte::CargoLock)
+    } else if egal("package-lock.json") || egal("npm-shrinkwrap.json") {
+        Some(Sorte::PackageLock)
+    } else if nom
+        .get(.."requirements".len())
+        .is_some_and(|d| d.eq_ignore_ascii_case("requirements"))
+        && Path::new(nom)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("txt"))
+    {
+        Some(Sorte::Requirements)
+    } else {
+        None
     }
+}
+
+/// `chemin` a le nom d'un fichier de verrouillage (le jugement filtre ses réserves avec : un dossier non lu, lui, est
+/// toujours dit).
+pub(crate) fn est_verrou(chemin: &Path) -> bool {
+    chemin
+        .file_name()
+        .is_some_and(|n| sorte(&n.to_string_lossy()).is_some())
+}
+
+/// `chemin` est un `Cargo.lock` (sans casse, comme `sorte`).
+pub(crate) fn est_cargo_lock(chemin: &Path) -> bool {
+    chemin
+        .file_name()
+        .is_some_and(|n| sorte(&n.to_string_lossy()) == Some(Sorte::CargoLock))
 }
 
 /// Pourquoi un chemin n'a pas été lu.
@@ -86,6 +117,9 @@ pub(crate) enum NonLu {
     Systeme(String),
     /// Un dossier nommé par `VARIABLE` qui n'est pas un chemin complet.
     Relatif,
+    /// Un renvoi (`-r`, `-c`) de ce `requirements.txt` qui n'a pas été suivi (hors du projet, adresse, lien, absent,
+    /// trop de renvois à la suite) : tel qu'écrit.
+    Renvoi(String),
 }
 
 /// Ce qu'a donné la recherche.
@@ -100,16 +134,26 @@ pub(crate) struct Recherche {
     pub non_lus: Vec<(PathBuf, NonLu)>,
     /// Dossiers laissés parce qu'ils sont plus profonds que `PROFONDEUR_MAX`.
     pub trop_profonds: usize,
-    /// Liens symboliques rencontrés en route (dossiers ou fichiers ordinaires), non suivis.
+    /// Liens symboliques vers un dossier rencontrés en route, non suivis : nommés (les premiers) et comptés. Un lien
+    /// vers un simple fichier au nom quelconque ne peut cacher aucun verrou : ni compté, ni dit ; un lien au nom d'un
+    /// verrou va dans `non_lus`.
     pub liens: usize,
-    /// Une borne atteinte (entrées, fichiers, durée) : la recherche s'est arrêtée là.
+    pub liens_nommes: Vec<PathBuf>,
+    /// Index du registre de Cargo qui ne sont pas crates.io (registres privés) : leurs paquets ne sont pas jugés.
+    pub autres_registres: usize,
+    /// Une borne atteinte (entrées, fichiers, paquets, durée) : la recherche s'est arrêtée là.
     pub coupee: Option<Coupure>,
 }
+
+/// Liens nommés au plus (les suivants sont comptés).
+const LIENS_NOMMES_MAX: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Coupure {
     Entrees,
     Fichiers,
+    /// `PAQUETS_TOTAL_MAX`, ou `verrous::PAQUETS_MAX` dans le registre de Cargo.
+    Paquets,
     Duree,
 }
 
@@ -139,10 +183,26 @@ pub(crate) fn registre_cargo(maison: &Path, cargo_home: Option<&std::ffi::OsStr>
 struct Parcours {
     r: Recherche,
     entrees: usize,
+    paquets: usize,
     echeance: Instant,
+    /// Le dossier cherché en cours : un renvoi n'en sort pas.
+    racine: PathBuf,
+    /// Les `requirements.txt` déjà lus (par la recherche ou par un renvoi) : jamais deux fois, jamais en boucle.
+    deja: std::collections::HashSet<PathBuf>,
 }
 
 impl Parcours {
+    fn nouveau(echeance: Option<Instant>) -> Parcours {
+        Parcours {
+            r: Recherche::default(),
+            entrees: 0,
+            paquets: 0,
+            echeance: echeance.unwrap_or_else(Instant::now),
+            racine: PathBuf::new(),
+            deja: std::collections::HashSet::new(),
+        }
+    }
+
     /// Une entrée de plus : `false` si une borne est atteinte (elle est alors notée).
     fn compter(&mut self) -> bool {
         if self.r.coupee.is_some() {
@@ -160,6 +220,14 @@ impl Parcours {
     }
 
     fn lire_fichier(&mut self, chemin: PathBuf, s: Sorte) {
+        self.lire_fichier_a(chemin, s, 0);
+    }
+
+    /// `lire_fichier`, à `profondeur` renvois du fichier trouvé par la recherche.
+    fn lire_fichier_a(&mut self, chemin: PathBuf, s: Sorte, profondeur: usize) {
+        if s == Sorte::Requirements && !self.deja.insert(chemin.clone()) {
+            return;
+        }
         let (max, lire): (u64, Lecteur) = match s {
             Sorte::CargoLock => (CARGO_LOCK_MAX, verrous::cargo_lock),
             Sorte::PackageLock => (PACKAGE_LOCK_MAX, verrous::package_lock),
@@ -176,7 +244,14 @@ impl Parcours {
         let non_lu = match lu {
             Ok(octets) => match lire(&octets) {
                 Some(lu) => {
-                    self.r.fichiers.push((chemin, lu));
+                    let renvois = lu.renvois.clone();
+                    self.paquets = self.paquets.saturating_add(lu.paquets.len());
+                    self.r.fichiers.push((chemin.clone(), lu));
+                    if self.paquets > PAQUETS_TOTAL_MAX {
+                        self.r.coupee.get_or_insert(Coupure::Paquets);
+                        return;
+                    }
+                    self.suivre_renvois(&chemin, &renvois, profondeur);
                     return;
                 }
                 None => NonLu::Illisible,
@@ -193,11 +268,65 @@ impl Parcours {
         self.r.non_lus.push((chemin, non_lu));
     }
 
+    /// Les renvois (`-r`, `-c`) du `requirements.txt` `fichier`, lus comme lui ; ceux qui ne peuvent pas l'être sont
+    /// rendus non lus, nommés.
+    fn suivre_renvois(&mut self, fichier: &Path, renvois: &[String], profondeur: usize) {
+        for r in renvois {
+            match self.cible_de_renvoi(fichier, r) {
+                Some(cible) if profondeur < RENVOIS_PROFONDEUR_MAX && self.compter() => {
+                    self.lire_fichier_a(cible, Sorte::Requirements, profondeur.saturating_add(1));
+                }
+                // Une borne atteinte : la coupure le dit déjà.
+                Some(_) if self.r.coupee.is_some() => return,
+                _ => self.r.non_lus.push((fichier.to_path_buf(), NonLu::Renvoi(r.clone()))),
+            }
+        }
+    }
+
+    /// Le fichier d'un renvoi écrit `r` dans `fichier` : relatif au dossier de `fichier` (comme pip), sous le dossier
+    /// cherché, chaque dossier en route un vrai dossier (aucun lien suivi), et le fichier présent. `None` sinon :
+    /// une adresse, un chemin complet, une sortie du dossier cherché, un lien, un fichier absent.
+    fn cible_de_renvoi(&self, fichier: &Path, r: &str) -> Option<PathBuf> {
+        use std::path::Component;
+        if r.contains("://") || Path::new(r).is_absolute() || Path::new(r).has_root() {
+            return None;
+        }
+        let mut cible = fichier.parent()?.to_path_buf();
+        for c in Path::new(r).components() {
+            match c {
+                Component::Normal(n) => cible.push(n),
+                Component::ParentDir if cible != self.racine => {
+                    cible.pop();
+                }
+                Component::CurDir => {}
+                _ => return None,
+            }
+        }
+        let sous = cible.strip_prefix(&self.racine).ok()?;
+        // Chaque dossier entre le dossier cherché et le fichier : un vrai dossier, jamais un lien.
+        let mut d = self.racine.clone();
+        let mut parties = sous.components().peekable();
+        while let Some(c) = parties.next() {
+            d.push(c);
+            let m = std::fs::symlink_metadata(&d).ok()?;
+            let attendu = if parties.peek().is_some() {
+                m.is_dir()
+            } else {
+                m.is_file()
+            };
+            if m.file_type().is_symlink() || !attendu {
+                return None;
+            }
+        }
+        Some(cible)
+    }
+
     /// Un dossier cherché, en largeur, sans jamais suivre de lien.
     fn chercher_sous(&mut self, racine: &Path) {
         if !self.dossier_attendu(racine) {
             return;
         }
+        racine.clone_into(&mut self.racine);
         let mut a_voir = std::collections::VecDeque::from([(racine.to_path_buf(), 0usize)]);
         while let Some((dossier, profondeur)) = a_voir.pop_front() {
             let lecture = match std::fs::read_dir(&dossier) {
@@ -217,9 +346,17 @@ impl Parcours {
                 let nom = entree.file_name();
                 let nom = nom.to_string_lossy();
                 if genre.is_symlink() {
-                    match sorte(&nom) {
-                        Some(_) => self.r.non_lus.push((entree.path(), NonLu::Lien)),
-                        None => self.r.liens = self.r.liens.saturating_add(1),
+                    if sorte(&nom).is_some() {
+                        self.r.non_lus.push((entree.path(), NonLu::Lien));
+                    } else if !nom.starts_with('.')
+                        && !SAUTES.contains(&nom.as_ref())
+                        // Le genre de ce qu'il désigne, pour savoir s'il peut cacher un verrou : rien n'y est lu.
+                        && std::fs::metadata(entree.path()).is_ok_and(|m| m.is_dir())
+                    {
+                        self.r.liens = self.r.liens.saturating_add(1);
+                        if self.r.liens_nommes.len() < LIENS_NOMMES_MAX {
+                            self.r.liens_nommes.push(entree.path());
+                        }
                     }
                 } else if genre.is_dir() {
                     if nom.starts_with('.') || SAUTES.contains(&nom.as_ref()) {
@@ -306,35 +443,76 @@ impl Parcours {
         }
     }
 
-    /// Le registre de Cargo : les noms de `cache/<index>/*.crate` et de `src/<index>/<paquet>`, rien d'autre.
+    /// Un dossier du registre de Cargo : `true` s'il est à lire ; absent (pas de registre, ou pas encore de
+    /// `cache`), rien n'est dit ; un lien ou un refus du système est rendu non lu, comme pour un dossier cherché.
+    fn dossier_du_registre(&mut self, d: &Path) -> bool {
+        match std::fs::symlink_metadata(d) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => {
+                self.r.non_lus.push((d.to_path_buf(), NonLu::Systeme(e.to_string())));
+                false
+            }
+            Ok(m) if m.file_type().is_symlink() => {
+                self.r.non_lus.push((d.to_path_buf(), NonLu::Lien));
+                false
+            }
+            Ok(m) => m.is_dir(),
+        }
+    }
+
+    /// Le registre de Cargo : les noms de `cache/<index>/*.crate` et de `src/<index>/<paquet>`, rien d'autre, pour
+    /// les index de crates.io seulement (`INDEX_CRATES_IO`) ; chaque entrée comptée comme celles des dossiers.
     fn registre(&mut self, registre: &Path) {
-        let dossier_sur = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
-        if !dossier_sur(registre) {
+        if !self.dossier_du_registre(registre) {
             return;
         }
         let mut lu = Lu::default();
         let mut vu = false;
-        for sous in ["cache", "src"] {
+        'sous: for sous in ["cache", "src"] {
             let sous = registre.join(sous);
-            if !dossier_sur(&sous) {
+            if !self.dossier_du_registre(&sous) {
                 continue;
             }
-            let Ok(index) = std::fs::read_dir(&sous) else {
-                self.r.non_lus.push((sous, NonLu::Systeme(String::new())));
-                continue;
-            };
-            for i in index.flatten() {
-                if !i.file_type().is_ok_and(|g| g.is_dir()) {
+            let index = match std::fs::read_dir(&sous) {
+                Ok(i) => i,
+                Err(e) => {
+                    self.r.non_lus.push((sous, NonLu::Systeme(e.to_string())));
                     continue;
                 }
-                let Ok(paquets) = std::fs::read_dir(i.path()) else {
-                    self.r.non_lus.push((i.path(), NonLu::Systeme(String::new())));
+            };
+            for i in index {
+                if !self.compter() {
+                    break 'sous;
+                }
+                let i = match i {
+                    Ok(i) => i,
+                    Err(e) => {
+                        self.r.non_lus.push((sous.clone(), NonLu::Systeme(e.to_string())));
+                        continue;
+                    }
+                };
+                let nom = i.file_name().to_string_lossy().into_owned();
+                if nom.starts_with('.') || !i.file_type().is_ok_and(|g| g.is_dir() || g.is_symlink()) {
                     continue;
+                }
+                if !INDEX_CRATES_IO.iter().any(|c| nom.starts_with(c)) {
+                    self.r.autres_registres = self.r.autres_registres.saturating_add(1);
+                    continue;
+                }
+                if !self.dossier_du_registre(&i.path()) {
+                    continue;
+                }
+                let paquets = match std::fs::read_dir(i.path()) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        self.r.non_lus.push((i.path(), NonLu::Systeme(e.to_string())));
+                        continue;
+                    }
                 };
                 vu = true;
                 for p in paquets {
                     if !self.compter() {
-                        break;
+                        break 'sous;
                     }
                     let Ok(p) = p else { continue };
                     if p.file_type().is_ok_and(|g| g.is_symlink()) {
@@ -343,8 +521,8 @@ impl Parcours {
                     match verrous::du_registre_cargo(&p.file_name().to_string_lossy()) {
                         Some(paquet) if lu.paquets.len() < verrous::PAQUETS_MAX => lu.paquets.push(paquet),
                         Some(_) => {
-                            self.r.coupee.get_or_insert(Coupure::Fichiers);
-                            break;
+                            self.r.coupee.get_or_insert(Coupure::Paquets);
+                            break 'sous;
                         }
                         // Les fichiers d'état de Cargo (`.cache`, `.package-cache`) ne sont pas des paquets.
                         None => {}
@@ -355,7 +533,11 @@ impl Parcours {
         if vu {
             lu.paquets.sort();
             lu.paquets.dedup();
+            self.paquets = self.paquets.saturating_add(lu.paquets.len());
             self.r.fichiers.push((registre.to_path_buf(), lu));
+            if self.paquets > PAQUETS_TOTAL_MAX {
+                self.r.coupee.get_or_insert(Coupure::Paquets);
+            }
         }
     }
 }
@@ -373,11 +555,7 @@ pub(crate) fn extensions_des_editeurs(maison: &Path) -> Recherche {
 
 /// `extensions_des_editeurs`, arrêtée à `echeance` (`None` : rien n'est lu et la coupure le dit).
 pub(crate) fn extensions_avant(maison: &Path, echeance: Option<Instant>) -> Recherche {
-    let mut p = Parcours {
-        r: Recherche::default(),
-        entrees: 0,
-        echeance: echeance.unwrap_or_else(Instant::now),
-    };
+    let mut p = Parcours::nouveau(echeance);
     if echeance.is_none() {
         p.r.coupee = Some(Coupure::Duree);
         return p.r;
@@ -401,11 +579,7 @@ pub(crate) fn chercher_avant(
     registre: Option<&Path>,
     echeance: Option<Instant>,
 ) -> Recherche {
-    let mut p = Parcours {
-        r: Recherche::default(),
-        entrees: 0,
-        echeance: echeance.unwrap_or_else(Instant::now),
-    };
+    let mut p = Parcours::nouveau(echeance);
     p.r.non_lus.extend(relatifs.iter().map(|d| (d.clone(), NonLu::Relatif)));
     if echeance.is_none() {
         p.r.coupee = Some(Coupure::Duree);
@@ -420,8 +594,8 @@ pub(crate) fn chercher_avant(
     p.r
 }
 
-#[cfg(test)]
 #[allow(clippy::arithmetic_side_effects, reason = "essais")]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::essais::Jetable;
@@ -507,9 +681,14 @@ mod tests {
         std::os::unix::fs::symlink("/etc", j.join("p/etc")).unwrap();
         std::os::unix::fs::symlink("/etc/hostname", j.join("p/Cargo.lock")).unwrap();
         std::os::unix::fs::symlink("/etc", j.join("racine-lien")).unwrap();
+        // Un lien vers un simple fichier au nom quelconque ne cache aucun verrou : ni compté ni dit ; un lien caché
+        // (comme les dossiers cachés, jamais parcouru) non plus.
+        std::os::unix::fs::symlink("/etc/hostname", j.join("p/LISEZMOI")).unwrap();
+        std::os::unix::fs::symlink("/etc", j.join("p/.venv")).unwrap();
         let r = chercher(&[j.join("p"), j.join("racine-lien")], &[], None);
         assert_eq!(r.fichiers.len(), 0);
         assert_eq!(r.liens, 1);
+        assert_eq!(r.liens_nommes, [j.join("p/etc")]);
         assert_eq!(
             r.non_lus,
             vec![
@@ -565,16 +744,131 @@ mod tests {
         assert_eq!(r.coupee, Some(Coupure::Duree));
     }
 
+    /// Le registre de Cargo : les index de crates.io seulement (un registre privé homonyme d'un paquet malveillant
+    /// n'en est pas un) ; les autres comptés et dits ; un lien nommé, jamais suivi.
     #[test]
     fn registre_de_cargo_par_les_noms() {
         let j = Jetable::nouveau("osv-projets-registre");
         ecrire(&j.join("cache/index.crates.io-0000/paquet-invente-1.0.0.crate"), "");
         ecrire(&j.join("cache/index.crates.io-0000/.package-cache"), "");
         ecrire(&j.join("src/index.crates.io-0000/autre-invente-0.2.0/Cargo.toml"), "");
+        ecrire(
+            &j.join("cache/prive.example.invalid-1111/piege-invente-1.0.0.crate"),
+            "",
+        );
         let r = chercher(&[], &[], Some(&*j));
         assert_eq!(r.fichiers.len(), 1);
         let noms: Vec<_> = r.fichiers[0].1.paquets.iter().map(|p| p.nom.as_str()).collect();
         assert_eq!(noms, ["autre-invente", "paquet-invente"]);
+        assert_eq!((r.autres_registres, r.non_lus.len()), (1, 0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn registre_de_cargo_lie_nomme() {
+        let j = Jetable::nouveau("osv-projets-registre-lie");
+        ecrire(&j.join("ailleurs/index.crates.io-0000/paquet-invente-1.0.0.crate"), "");
+        std::fs::create_dir_all(j.join("registre")).unwrap();
+        std::os::unix::fs::symlink(j.join("ailleurs"), j.join("registre/cache")).unwrap();
+        let r = chercher(&[], &[], Some(&j.join("registre")));
+        assert_eq!(r.fichiers.len(), 0);
+        assert_eq!(r.non_lus, [(j.join("registre/cache"), NonLu::Lien)]);
+    }
+
+    /// Les noms des fichiers de verrouillage, sans casse.
+    #[test]
+    fn noms_sans_casse() {
+        let j = Jetable::nouveau("osv-projets-casse");
+        ecrire(&j.join("a/cargo.lock"), CARGO_LOCK);
+        ecrire(&j.join("b/Requirements-Dev.TXT"), "paquet-invente==1.0\n");
+        ecrire(&j.join("c/Package-Lock.json"), r#"{"lockfileVersion":3,"packages":{}}"#);
+        let r = chercher(&[j.to_path_buf()], &[], None);
+        assert_eq!(r.fichiers.len(), 3, "{:?}", lus(&r));
+        assert!(est_cargo_lock(&j.join("a/cargo.lock")) && !est_cargo_lock(&j.join("b/Requirements-Dev.TXT")));
+    }
+
+    /// Les renvois `-r` et `-c` d'un `requirements.txt` sont suivis, relatifs à lui, sous le dossier cherché, une fois
+    /// chacun (une boucle s'arrête) ; ceux qui sortent du dossier, qui n'existent pas ou qui passent par un lien sont
+    /// nommés, jamais sautés en silence.
+    #[test]
+    fn renvois_de_requirements() {
+        let j = Jetable::nouveau("osv-projets-renvois");
+        let racine = j.join("projets");
+        ecrire(
+            &racine.join("app/requirements.txt"),
+            "-r requirements/base.txt\n--constraint=contraintes.txt\n-r ../../dehors.txt\n-r absent.txt\n\
+             -r https://example.invalid/r.txt\n",
+        );
+        ecrire(
+            &racine.join("app/requirements/base.txt"),
+            "base-inventee==1.0\n-r ../boucle.txt\n",
+        );
+        ecrire(
+            &racine.join("app/boucle.txt"),
+            "boucle-inventee==2.0\n-r requirements/base.txt\n",
+        );
+        ecrire(&racine.join("app/contraintes.txt"), "contrainte-inventee==3.0\n");
+        ecrire(&j.join("dehors.txt"), "dehors-invente==1.0\n");
+        let r = chercher(std::slice::from_ref(&racine), &[], None);
+        let mut noms: Vec<String> = r
+            .fichiers
+            .iter()
+            .flat_map(|(_, l)| l.paquets.iter().map(|p| p.nom.clone()))
+            .collect();
+        noms.sort();
+        assert_eq!(noms, ["base-inventee", "boucle-inventee", "contrainte-inventee"]);
+        assert_eq!(r.fichiers.len(), 4);
+        let mut renvois: Vec<String> = r
+            .non_lus
+            .iter()
+            .map(|(p, n)| match n {
+                NonLu::Renvoi(c) => {
+                    assert_eq!(p, &racine.join("app/requirements.txt"));
+                    c.clone()
+                }
+                autre => panic!("{autre:?}"),
+            })
+            .collect();
+        renvois.sort();
+        assert_eq!(
+            renvois,
+            ["../../dehors.txt", "absent.txt", "https://example.invalid/r.txt"]
+        );
+    }
+
+    /// Un renvoi par un dossier lié n'est pas suivi : nommé.
+    #[cfg(unix)]
+    #[test]
+    fn renvoi_par_un_lien_nomme() {
+        let j = Jetable::nouveau("osv-projets-renvoi-lien");
+        let racine = j.join("projets");
+        ecrire(&j.join("ailleurs/base.txt"), "piege-invente==1.0\n");
+        ecrire(&racine.join("app/requirements.txt"), "-r lie/base.txt\n");
+        std::os::unix::fs::symlink(j.join("ailleurs"), racine.join("app/lie")).unwrap();
+        let r = chercher(std::slice::from_ref(&racine), &[], None);
+        assert!(r.fichiers.iter().all(|(_, l)| l.paquets.is_empty()));
+        assert!(r.non_lus.contains(&(
+            racine.join("app/requirements.txt"),
+            NonLu::Renvoi("lie/base.txt".into())
+        )));
+    }
+
+    /// Les paquets gardés en tout sont bornés : un dépôt aux verrous démesurés arrête la recherche, et c'est dit.
+    #[test]
+    fn paquets_bornes_en_tout() {
+        let j = Jetable::nouveau("osv-projets-paquets");
+        let fichier: String = (0..verrous::PAQUETS_MAX - 1).fold(String::new(), |mut t, i| {
+            use std::fmt::Write as _;
+            let _ = writeln!(t, "p{i}==1");
+            t
+        });
+        let n = PAQUETS_TOTAL_MAX / (verrous::PAQUETS_MAX - 1) + 2;
+        for i in 0..n {
+            ecrire(&j.join(format!("d{i}/requirements.txt")), &fichier);
+        }
+        let r = chercher(&[j.to_path_buf()], &[], None);
+        assert_eq!(r.coupee, Some(Coupure::Paquets));
+        assert!(r.fichiers.len() < n);
     }
 
     const MANIFESTE: &str = r#"{"publisher":"editeur-invente","name":"ext-inventee","version":"1.0.0"}"#;
