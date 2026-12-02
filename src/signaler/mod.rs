@@ -369,22 +369,24 @@ fn kev(cves: &[String]) -> Kev {
         crate::protection::kev::catalogue_selon(Some(tr!(
             "copie gardée absente : rien n'est téléchargé ici",
             "no kept copy: nothing is downloaded here"
-        )))
-        .map(|c| (c.failles.into_iter().map(|e| e.cve).collect(), c.reserves)),
+        ))),
     )
 }
 
-/// Le jugement de `kev`, d'après les CVE du catalogue et ses réserves, ou la raison pour laquelle il n'a pas pu être
-/// lu.
-fn kev_selon(cves: &[String], catalogue: Result<(Vec<String>, Vec<String>), String>) -> Kev {
+/// Le jugement de `kev`, d'après le catalogue (ses failles et ses réserves), ou la raison pour laquelle il n'a pas pu
+/// être lu.
+fn kev_selon(cves: &[String], catalogue: Result<crate::protection::kev::Catalogue, String>) -> Kev {
     // Sans CVE citée, rien n'a été cherché : un « absente du catalogue » serait un faux vert.
     if cves.is_empty() {
         return Kev::NonVerifie(tr!("aucune CVE citée", "no CVE cited").into());
     }
     match catalogue {
-        Ok((catalogue, reserves)) => Kev::Exploitees(
-            cves.iter().filter(|c| catalogue.contains(c)).cloned().collect(),
-            reserves,
+        Ok(c) => Kev::Exploitees(
+            cves.iter()
+                .filter(|x| c.failles.iter().any(|e| &e.cve == *x))
+                .cloned()
+                .collect(),
+            c.reserves,
         ),
         Err(raison) => Kev::NonVerifie(raison),
     }
