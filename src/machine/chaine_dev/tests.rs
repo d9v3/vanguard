@@ -924,6 +924,37 @@ fn failles_disent_leurs_notes() {
     assert!(m.contains("(note : 3 paquets locaux hors registre"), "{m}");
 }
 
+/// Passe finale de FM-4 (lecteurs-04) : cinq non lus et cinq liens aux chemins longs ne poussent pas la réserve de
+/// la copie de crates.io hors de la phrase de COM-CHN-002.
+#[test]
+fn failles_reserves_de_la_base_avant_les_chemins() {
+    let mut r = recherche(vec![(
+        "/p/Cargo.lock",
+        vec![paquet(Ecosysteme::Crates, "a-inventee", Some("1.0.0"))],
+    )]);
+    let long = format!("/p/{}", "d".repeat(400));
+    r.non_lus = (0..5)
+        .map(|i| {
+            (
+                PathBuf::from(format!("{long}/{i}/Cargo.lock")),
+                NonLu::TropGros(16 << 20),
+            )
+        })
+        .collect();
+    r.liens = 5;
+    r.liens_nommes = (0..5).map(|i| PathBuf::from(format!("{long}/lien-{i}"))).collect();
+    let vieille = || {
+        Source::Lue(Base {
+            age: AGE_MAX + Duration::from_hours(24),
+            ..Base::default()
+        })
+    };
+    let c = juger_failles(&r, vieille, &mut |_| unreachable!("aucune CVE"));
+    let m = &c[0].message;
+    assert!(!c[0].verifie, "{m}");
+    assert!(m.contains("copie de crates.io vieille de 3 jours"), "{m}");
+}
+
 /// Relecture de FM-4 (lecteurs-05) : un renvoi démesuré et cinq liens internes aux chemins longs ne poussent ni le
 /// compte des liens, ni « verrou retouché » hors de la phrase : les réserves passent avant les notes.
 #[test]

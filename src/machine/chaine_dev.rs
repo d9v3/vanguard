@@ -159,7 +159,7 @@ fn non_lu(n: &NonLu) -> String {
 /// retient (les `Cargo.lock` pour les failles) ; un dossier non lu (lien, droits, chemin relatif, registre de Cargo),
 /// les liens vers des dossiers et une recherche coupée, toujours : un `Cargo.lock` a pu s'y trouver.
 fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<String> {
-    // Les réserves courtes d'abord : une phrase coupée à `PHRASE_MAX` ne perd que la fin des listes de chemins.
+    // Les réserves courtes d'abord ; les listes de chemins, que contrôle un dépôt, en dernier.
     let mut v = Vec::new();
     if let Some(c) = r.coupee {
         v.push(match c {
@@ -568,8 +568,8 @@ pub(crate) fn juger_selon(r: &Recherche, sujet: Sujet, source: &mut dyn FnMut(Ec
             .message
             .push_str(&trf!(" (note : {})", " (note: {})", notes.join(" ; ")));
     }
-    // La phrase de réserve dit d'abord ce qui n'est pas vérifié, puis les notes : une coupe à `PHRASE_MAX` ne perd
-    // jamais une réserve derrière des notes.
+    // La phrase de réserve dit d'abord ce qui n'est pas vérifié, puis les notes : une coupe à `PHRASE_MAX` touche
+    // d'abord les notes et les listes de chemins, que contrôle un dépôt, pas les réserves courtes d'avant.
     let notes_apres = if notes.is_empty() {
         String::new()
     } else {
@@ -753,7 +753,10 @@ pub(crate) fn juger_failles(
             paquets.entry(p).or_default().push(f.as_path());
         }
     }
-    let mut reserves = reserves_de_la_recherche(r, cargo_lock);
+    // Les réserves de la recherche (listes de chemins, que contrôle un dépôt) après celles de la copie, de KEV et
+    // d'EPSS : une coupe à `PHRASE_MAX` ne les perd pas.
+    let recherche = reserves_de_la_recherche(r, cargo_lock);
+    let mut reserves = Vec::new();
     // Relecture de FM-4 (lecteurs-04) : ce qu'on a vu sans le juger est dit ici aussi, comme pour COM-CHN-001.
     let notes = notes_de_la_recherche(r, cargo_lock);
     let dossiers = dossiers_lus(r);
@@ -874,6 +877,7 @@ pub(crate) fn juger_failles(
             Err(raison) => reserves.push(classement_epss::non_disponible(raison)),
         }
     }
+    reserves.extend(recherche);
     // Celle du catalogue KEV d'abord, puis la plus probable selon l'EPSS, puis par nom.
     touchees.sort_by(|a, b| {
         classement_epss::comparer(!a.au_kev.is_empty(), a.score(), !b.au_kev.is_empty(), b.score())
