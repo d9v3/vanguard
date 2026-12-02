@@ -663,7 +663,7 @@ fn faille_connue_signalee_quand_meme() {
     let maisons: Vec<String> = Vec::new();
     for (kev, attendu) in [
         (
-            Some(Kev::Exploitees(vec!["CVE-2026-0001".into()])),
+            Some(Kev::Exploitees(vec!["CVE-2026-0001".into()], Vec::new())),
             "In CISA's KEV catalog (exploited): CVE-2026-0001",
         ),
         (
@@ -840,11 +840,11 @@ fn diagnostic_et_sortantes_sans_inventaire() {
 /// Sans CVE citée, le catalogue KEV n'a rien cherché : jamais « absente du catalogue », même avec une copie gardée.
 #[test]
 fn kev_sans_cve_non_verifie() {
-    let copie = || Ok(vec!["CVE-2026-0001".to_string()]);
+    let copie = || Ok((vec!["CVE-2026-0001".to_string()], Vec::new()));
     assert!(matches!(kev_selon(&[], copie()), Kev::NonVerifie(_)));
     assert_eq!(
         kev_selon(&["CVE-2026-0002".into()], copie()),
-        Kev::Exploitees(Vec::new())
+        Kev::Exploitees(Vec::new(), Vec::new())
     );
     let r = Reponses {
         outre_connue: vec!["CVE ?".into()],
@@ -1388,4 +1388,56 @@ fn contact_en_anglais_pur() {
         }
     }
     assert!(fr[0].contains("vieille de 8 jours") && fr[0].contains("3 entrée(s)"));
+}
+
+/// Relecture de FM-4 (passe 6, verite-bilan-2) : une copie du catalogue KEV sous réserve (vieille, refusée, figée) ne
+/// fait plus écrire « absente du catalogue » sec : le brouillon dit la réserve, dans sa langue ; une CVE trouvée reste
+/// exploitée.
+#[test]
+fn kev_sous_reserve_dit_dans_le_brouillon() {
+    let reserve = "copie du catalogue vieille de 3 jours (pas rafraîchie)".to_string();
+    let copie = || Ok((vec!["CVE-2026-0001".to_string()], vec![reserve.clone()]));
+    let k = kev_selon(&["CVE-2026-0002".into()], copie());
+    assert_eq!(k, Kev::Exploitees(Vec::new(), vec![reserve.clone()]));
+    assert_eq!(
+        kev_selon(&["CVE-2026-0001".into()], copie()),
+        Kev::Exploitees(vec!["CVE-2026-0001".into()], vec![reserve.clone()])
+    );
+    let r = Reponses {
+        outre_connue: vec!["CVE-2026-0002".into()],
+        ..reponses()
+    };
+    let maisons: Vec<String> = Vec::new();
+    let md = |langue| {
+        let c = Contexte {
+            kev: Some(k.clone()),
+            ..ctx(None)
+        };
+        let b = brouillon::assembler(
+            Programme::Mozilla.fiche(),
+            langue,
+            &Sujet::Rien,
+            &r,
+            &c,
+            &masque_essai(&maisons),
+        );
+        brouillon::en_markdown(&b)
+    };
+    let fr = crate::langue::en_francais(|| md(Langue::Fr));
+    assert!(
+        fr.contains(
+            "Absente du catalogue KEV de la CISA (copie sous réserve : copie du catalogue vieille de 3 jours (pas \
+             rafraîchie))."
+        ),
+        "{fr}"
+    );
+    // Un brouillon anglais depuis une interface française : la réserve nommée par son genre, en anglais.
+    let en = crate::langue::en_francais(|| md(Langue::En));
+    assert!(
+        en.contains(
+            "Not in CISA's KEV catalog (copy with a caveat: not refreshed, refused, frozen or with an unreadable date)."
+        ) && !en.contains("(kept copy)")
+            && !en.contains("vieille"),
+        "{en}"
+    );
 }

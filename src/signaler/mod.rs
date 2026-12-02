@@ -370,20 +370,21 @@ fn kev(cves: &[String]) -> Kev {
             "copie gardée absente : rien n'est téléchargé ici",
             "no kept copy: nothing is downloaded here"
         )))
-        // raccourci : les réserves du catalogue (copie vieille, liste refusée) ne sont pas dites dans le brouillon ;
-        // à reprendre avec les autres appelants (campagne FM, run 1, point 6, hors de cette passe).
-        .map(|c| c.failles.into_iter().map(|e| e.cve).collect()),
+        .map(|c| (c.failles.into_iter().map(|e| e.cve).collect(), c.reserves)),
     )
 }
 
-/// Le jugement de `kev`, d'après les CVE du catalogue ou la raison pour laquelle il n'a pas pu être lu.
-fn kev_selon(cves: &[String], catalogue: Result<Vec<String>, String>) -> Kev {
+/// Le jugement de `kev`, d'après les CVE du catalogue et ses réserves, ou la raison pour laquelle il n'a pas pu être lu.
+fn kev_selon(cves: &[String], catalogue: Result<(Vec<String>, Vec<String>), String>) -> Kev {
     // Sans CVE citée, rien n'a été cherché : un « absente du catalogue » serait un faux vert.
     if cves.is_empty() {
         return Kev::NonVerifie(tr!("aucune CVE citée", "no CVE cited").into());
     }
     match catalogue {
-        Ok(catalogue) => Kev::Exploitees(cves.iter().filter(|c| catalogue.contains(c)).cloned().collect()),
+        Ok((catalogue, reserves)) => Kev::Exploitees(
+            cves.iter().filter(|c| catalogue.contains(c)).cloned().collect(),
+            reserves,
+        ),
         Err(raison) => Kev::NonVerifie(raison),
     }
 }
@@ -651,7 +652,7 @@ fn faille_connue(cves: &[String], r: &mut Reponses) -> ControlFlow<(), Kev> {
     );
     let k = kev(cves);
     match &k {
-        Kev::Exploitees(dans) if !dans.is_empty() => afficher_aligne(
+        Kev::Exploitees(dans, _) if !dans.is_empty() => afficher_aligne(
             "  ",
             &trf!(
                 "Exploitée selon le catalogue de la CISA : {}. Mettez à jour d'abord.",
@@ -661,7 +662,18 @@ fn faille_connue(cves: &[String], r: &mut Reponses) -> ControlFlow<(), Kev> {
             2,
             GRIS,
         ),
-        Kev::Exploitees(_) => {}
+        // Sous réserve, une CVE absente du catalogue ne prouve rien : dit.
+        Kev::Exploitees(_, reserves) if !reserves.is_empty() => afficher_aligne(
+            "  ",
+            &trf!(
+                "Absente du catalogue de la CISA, copie sous réserve : {}.",
+                "Not in CISA's catalog, copy with a caveat: {}.",
+                affichable(&reserves.join(" ; "))
+            ),
+            2,
+            GRIS,
+        ),
+        Kev::Exploitees(..) => {}
         Kev::NonVerifie(raison) => afficher_aligne(
             "  ",
             &trf!(

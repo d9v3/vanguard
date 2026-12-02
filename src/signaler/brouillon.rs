@@ -108,8 +108,9 @@ pub(crate) enum Fournisseur {
 /// Le catalogue KEV de la CISA, lu dans sa copie gardée seulement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Kev {
-    /// Les CVE qui y sont (exploitées) ; vide : aucune.
-    Exploitees(Vec<String>),
+    /// Les CVE qui y sont (exploitées) ; vide : aucune. Puis les réserves de la copie (pas rafraîchie, liste refusée,
+    /// figée, date illisible), dans la langue de l'interface : une CVE absente n'y prouve alors rien.
+    Exploitees(Vec<String>, Vec<String>),
     /// Pourquoi il n'a pas servi (copie absente, trop vieille, illisible).
     NonVerifie(String),
 }
@@ -489,7 +490,7 @@ pub(crate) fn assembler(
             rep.outre_connue.join(", ")
         );
         match &ctx.kev {
-            Some(Kev::Exploitees(dans)) if !dans.is_empty() => {
+            Some(Kev::Exploitees(dans, _)) if !dans.is_empty() => {
                 let _ = write!(
                     t,
                     " {} {}.",
@@ -500,10 +501,32 @@ pub(crate) fn assembler(
                     dans.join(", ")
                 );
             }
-            Some(Kev::Exploitees(_)) => t.push_str(langue.t(
+            Some(Kev::Exploitees(_, reserves)) if reserves.is_empty() => t.push_str(langue.t(
                 " Absente du catalogue KEV de la CISA (copie gardée).",
                 " Not in CISA's KEV catalog (kept copy).",
             )),
+            Some(Kev::Exploitees(_, reserves)) => {
+                // Les réserves sont écrites dans la langue de l'interface : citées telles quelles dans un brouillon de la
+                // même langue, sinon nommées par leurs genres, dans la sienne.
+                let detail = if (langue == Langue::En) == crate::langue::anglais() {
+                    reserves.join(langue.t(" ; ", "; "))
+                } else {
+                    langue
+                        .t(
+                            "pas rafraîchie, refusée, figée ou de date illisible",
+                            "not refreshed, refused, frozen or with an unreadable date",
+                        )
+                        .to_string()
+                };
+                let _ = write!(
+                    t,
+                    " {} {detail}).",
+                    langue.t(
+                        "Absente du catalogue KEV de la CISA (copie sous réserve :",
+                        "Not in CISA's KEV catalog (copy with a caveat:"
+                    )
+                );
+            }
             Some(Kev::NonVerifie(_)) | None => t.push_str(langue.t(
                 " Catalogue KEV de la CISA : non vérifié.",
                 " CISA's KEV catalog: not checked.",
