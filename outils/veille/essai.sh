@@ -1069,6 +1069,7 @@ attendu 'grep -q "^- Base osv-pypi refusée « sous-plancher » 3 nuits de suite
   "OSV « sous-plancher » trois nuits : le geste est la garde du programme, jamais une copie qui ne changerait rien"
 # Relecture de FM-4 (gardes-06) : le geste dit ce qu'il pose (compte, date, empreinte de la copie du jour) ; une base
 # illisible et une date future ont leur propre phrase.
+# shellcheck disable=SC2034 # lue par une condition entre apostrophes, évaluée par attendu
 empreinte=$(echo "copie brute crates" | sha256sum | cut -d' ' -f1)
 attendu 'grep -q "^- Base osv-crates refusée « retrecie » 3 nuits.*(copie du jour : 3248 entrées, la plus récente du 2026-12-01, sha256 $empreinte)" "$R/2026-11-21.md"' \
   "geste de copie : le compte, la date et le sha256 de ce qui deviendrait la base"

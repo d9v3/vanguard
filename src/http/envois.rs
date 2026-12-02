@@ -309,6 +309,14 @@ const MONTRES: &[(&str, &str)] = &[
     ),
     ("officecdn.microsoft.com", "identifiant de canal d'Office, comparé"),
     (
+        "pypi.org",
+        "index de pip, comparé dans un requirements.txt, jamais joint",
+    ),
+    (
+        "pypi.python.org",
+        "ancien index de pip, comparé dans un requirements.txt, jamais joint",
+    ),
+    (
         "registry.npmjs.org",
         "registre de npm, comparé dans un package-lock.json, jamais joint",
     ),
