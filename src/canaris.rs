@@ -1289,6 +1289,9 @@ fn canari_fiche_npm_et_lecture_d_export() {
     assert_eq!(l["lues"], 20);
     assert_eq!(l["entrees_max"], 300_000);
     assert_eq!(l["retenus_max"], 128 << 20);
+    // La taille compressée : celle du fichier gardé, face à la borne du téléchargement (et de la relecture).
+    assert_eq!(l["compresses"], export.len());
+    assert_eq!(l["compresses_max"], 128u64 << 20);
     assert_eq!(l["demesuree"], false);
     assert!(l["retenus"].as_u64().unwrap() > 0);
     // Écosystème qui ne correspond pas aux fiches : rien n'est retenu (le jugement ne pose que les siennes).

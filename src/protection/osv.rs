@@ -1340,7 +1340,7 @@ fn poser_l_export(base: &mut Base, eco: Ecosysteme, octets: &[u8], echeance: Ins
 
 /// La copie de l'export de `lieu`, pour `eco` ; `echec` : pourquoi ce bilan ne l'a pas rafraîchie.
 fn source_export(lieu: (&str, &str), eco: Ecosysteme, echec: Option<Echec>) -> Source {
-    let (octets, age) = match crate::socle::cache::gardee(lieu, 128 << 20) {
+    let (octets, age) = match crate::socle::cache::gardee(lieu, EXPORT_MAX) {
         Ok(Some(c)) => c,
         Ok(None) => return Source::Manque(tr!("pas encore de copie", "no copy yet").to_string()),
         Err(r) => return Source::Manque(phrase_de_refus(r)),

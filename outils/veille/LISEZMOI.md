@@ -56,9 +56,11 @@ manquée (ordinateur éteint) n'est pas rattrapée en journée (`Persistent=fals
    liste des fiches de npm (`osv-crates`, `osv-pypi`, `osv-vscode`, `osv-npm`), chacun jugé par la garde du
    programme face à la copie acceptée d'hier (`canaris_osv`, `<id>-comptes.json`) : jamais vert sans
    « acceptee ». Chaque export est aussi lu entier comme le jugement le lit : alerte dès une entrée écartée ou 70 %
-   d'une de ses bornes (octets décompressés, octets retenus face à `RETENUS_MAX`, fiches), ou la moitié de
-   l'échéance dans le binaire optimisé (compilé dans une étape à part, `compilation-optimisee`, sous sa propre borne :
-   766 s mesurées ; non finie, la nuit le dit avec son geste). Un refus qui dure trois nuits fait dire au rapport le geste de sortie : la
+   d'une de ses bornes (octets compressés face à `EXPORT_MAX`, octets décompressés, octets retenus face à
+   `RETENUS_MAX`, fiches), ou la moitié de l'échéance dans le binaire optimisé (compilé dans une étape à part,
+   `compilation-optimisee`, sous sa propre borne : 766 s mesurées ; pas lancée faute de temps, non finie ou en erreur,
+   la nuit dit laquelle avec son geste). Le canari des fiches de npm dit « non-verifie » quand les fiches `MAL-` les
+   plus récentes sont toutes retirées : la forme « paquet de npm » n'a pas pu être vérifiée, jamais un vert. Un refus qui dure trois nuits fait dire au rapport le geste de sortie : la
    copie à poser, avec son compte, sa date et son sha256, ou la garde du programme, ou l'horloge pour une date future.
 7. `outils/liens.py` complet ; un lien mort trois nuits de suite devient une alerte.
    Puis la dernière CI de nuit terminée sur GitHub (`gh run list`, lecture seule) : rouge, l'étape `ci-github` est
