@@ -902,6 +902,30 @@ fn phrase_peu_tenu(tenue: Tenue, rien: bool) -> Option<String> {
     })
 }
 
+/// La réserve d'un suivi peu tenu, pour qui conclut d'une CVE absente (les dernières failles exploitées,
+/// `cves_du_suivi`) : `None` s'il est tenu.
+fn reserve_peu_tenu(tenue: Tenue) -> Option<String> {
+    match tenue {
+        Tenue::Tenu => None,
+        Tenue::PeuDepuis(a) => Some(trf!(
+            "suivi d'Arch peu tenu depuis {a} : une CVE absente prouve peu",
+            "Arch tracker barely maintained since {a}: a missing CVE proves little"
+        )),
+        Tenue::PeuJamais => Some(
+            tr!(
+                "suivi d'Arch peu tenu : une CVE absente prouve peu",
+                "Arch tracker barely maintained: a missing CVE proves little"
+            )
+            .to_string(),
+        ),
+    }
+}
+
+/// L'année en cours selon l'horloge, la même pour le bilan et pour les dernières failles exploitées (`tenue`).
+fn annee_d_horloge() -> u16 {
+    u16::try_from(chrono::Datelike::year(&chrono::Utc::now())).unwrap_or(u16::MAX)
+}
+
 /// Le bilan des failles nuancé par le suivi d'Arch. Avec une faille corrigée en attente, la mise à jour est à faire
 /// quoi qu'il manque : les notes s'ajoutent au message, sans changer le niveau. Sans aucune faille corrigible (aucune
 /// faille, ou seulement des failles sans correctif publié) : une copie pas à jour ou refusée rend « non vérifié »
@@ -1040,8 +1064,7 @@ pub(super) fn failles_connues() -> Constat {
                 Ok(base) => base,
                 Err(raison) => return impossible(CAT, &raison.to_string()),
             };
-            let annee = u16::try_from(chrono::Datelike::year(&chrono::Utc::now())).unwrap_or(u16::MAX);
-            let (failles, notes) = failles_du_suivi(&lu, &paquets, rates.len(), annee);
+            let (failles, notes) = failles_du_suivi(&lu, &paquets, rates.len(), annee_d_horloge());
             notes_arch = Some(notes);
             failles
         }
@@ -1162,23 +1185,27 @@ pub(super) fn cves_des_paquets() -> Result<crate::protection::kev::CvesIci, Pann
     }
     let lu = suivi()?;
     let (paquets, rates) = base_pacman(natif::paquets_pacman_et_rates())?;
-    cves_du_suivi(lu, &paquets, rates.len())
+    cves_du_suivi(lu, &paquets, rates.len(), annee_d_horloge())
 }
 
 /// Les CVE des groupes qui touchent ces paquets installés, d'après le suivi lu (« Not affected » et les versions déjà
 /// corrigées n'en donnent pas), chaque groupe une fois. Une liste reçue refusée : la copie d'avant est peut-être la
-/// fausse, rien n'est conclu d'elle ici (`Err`). Une copie pas fraîche, des entrées écartées, des paquets illisibles
-/// ou des variantes : les CVE trouvées restent vraies, mais une CVE absente ne prouve rien (`reserves`, les mêmes
-/// phrases que le bilan).
+/// fausse, rien n'est conclu d'elle ici (`Err`). Une copie pas fraîche, des entrées écartées, des paquets illisibles,
+/// des variantes ou un suivi peu tenu à l'année `annee` (`tenue`, comme le bilan) : les CVE trouvées restent vraies,
+/// mais une CVE absente ne prouve rien (`reserves`, les mêmes phrases que le bilan, puis celle du suivi peu tenu).
 pub(super) fn cves_du_suivi(
     lu: SuiviLu,
     paquets: &[natif::PaquetLu],
     rates: usize,
+    annee: u16,
 ) -> Result<crate::protection::kev::CvesIci, Panne> {
     if lu.refusee {
         return Err(Panne::refuse(SUIVI_CONTEXTE, lu.reserve.unwrap_or_default()));
     }
-    let notes = notes_du_suivi(&lu, paquets, rates);
+    let notes = NotesArch {
+        tenue: tenue(&lu.suivi, annee),
+        ..notes_du_suivi(&lu, paquets, rates)
+    };
     let groupes: std::collections::BTreeSet<usize> = lu
         .suivi
         .touches(&noms_et_versions(paquets))
@@ -1189,7 +1216,13 @@ pub(super) fn cves_du_suivi(
         .into_iter()
         .flat_map(|g| lu.suivi.cves_du_groupe(g).iter().cloned())
         .collect();
-    let reserves = notes.reserve.iter().cloned().chain(reserves_arch(&notes)).collect();
+    let reserves = notes
+        .reserve
+        .iter()
+        .cloned()
+        .chain(reserves_arch(&notes))
+        .chain(reserve_peu_tenu(notes.tenue))
+        .collect();
     Ok(crate::protection::kev::CvesIci { cves, reserves })
 }
 
@@ -3587,6 +3620,53 @@ mod tests_suivi_arch {
         assert_eq!((c.probleme, c.verifie), (avec.probleme, avec.verifie));
     }
 
+    /// Campagne FM, run 1 : un suivi peu tenu est dit aux dernières failles exploitées comme au bilan. Les CVE trouvées
+    /// restent vraies, mais une faille absente du suivi n'y est plus dite saine (la réserve fait « pas vérifiée »).
+    #[test]
+    fn kev_dit_le_suivi_peu_tenu() {
+        let octets = suivi_invente(
+            1_200,
+            &[(2020, 200)],
+            &[groupe("essai-pam", "Vulnerable", "Medium", None, &["CVE-2020-80002"])],
+        );
+        // Le témoin : ce suivi est bien peu tenu en 2026, et le bilan le dit.
+        assert_eq!(tenue(&lu(&octets, None, false).suivi, 2026), Tenue::PeuDepuis(2021));
+        let ici = installes(&[("essai-pam", "1.0-1")]);
+        assert_eq!(
+            failles_du_suivi(&lu(&octets, None, false), &ici, 0, 2026).1.tenue,
+            Tenue::PeuDepuis(2021)
+        );
+        let r = cves_du_suivi(lu(&octets, None, false), &ici, 0, 2026).unwrap();
+        assert_eq!(r.cves.len(), 1);
+        assert_eq!(
+            r.reserves,
+            ["suivi d'Arch peu tenu depuis 2021 : une CVE absente prouve peu"]
+        );
+        let en = crate::langue::en_anglais(|| cves_du_suivi(lu(&octets, None, false), &ici, 0, 2026).unwrap());
+        assert_eq!(
+            en.reserves,
+            ["Arch tracker barely maintained since 2021: a missing CVE proves little"]
+        );
+        anglais_pur(&en.reserves[0]);
+        // Jamais tenu : la même réserve, sans année ; après les autres réserves.
+        let jamais = suivi_invente(1_200, &[(2025, 3)], &[]);
+        let r = cves_du_suivi(lu(&jamais, Some("copie vieille de 9 jours"), false), &ici, 0, 2026).unwrap();
+        assert_eq!(
+            r.reserves,
+            [
+                "copie vieille de 9 jours",
+                "suivi d'Arch peu tenu : une CVE absente prouve peu"
+            ]
+        );
+        // Le même suivi l'année d'après sa dernière bonne année : tenu, aucune réserve.
+        assert!(
+            cves_du_suivi(lu(&octets, None, false), &ici, 0, 2021)
+                .unwrap()
+                .reserves
+                .is_empty()
+        );
+    }
+
     /// Les CVE que `kev::cves_ici` reçoit (`cves_installees` → `cves_des_paquets`) : celles du lecteur, pour les
     /// paquets touchés seulement ; une liste reçue refusée n'en donne aucune (`Err`).
     #[test]
@@ -3613,19 +3693,19 @@ mod tests_suivi_arch {
             ("essai-zip", "1.0-1"),
             ("essai-vim", "9.0-1"),
         ]);
-        let sans = cves_du_suivi(lu(&octets, None, false), &ici, 0).unwrap();
+        let sans = cves_du_suivi(lu(&octets, None, false), &ici, 0, 2026).unwrap();
         let mut cves: Vec<String> = sans.cves.into_iter().collect();
         cves.sort();
         assert_eq!(cves, ["CVE-2020-80002", "CVE-2020-80004", "CVE-2020-80005"]);
         assert_eq!(sans.reserves, Vec::<String>::new());
-        let refus = cves_du_suivi(lu(&octets, Some("refusé"), true), &ici, 0);
+        let refus = cves_du_suivi(lu(&octets, Some("refusé"), true), &ici, 0, 2026);
         assert_eq!(refus.map_err(|e| e.to_string()).err(), Some("refusé".to_string()));
         // Une copie seulement pas fraîche sert encore, mais avec sa réserve : une CVE absente ne prouve rien.
-        let vieille = cves_du_suivi(lu(&octets, Some("copie vieille de 9 jours"), false), &ici, 0).unwrap();
+        let vieille = cves_du_suivi(lu(&octets, Some("copie vieille de 9 jours"), false), &ici, 0, 2026).unwrap();
         assert_eq!(vieille.cves.len(), 3);
         assert_eq!(vieille.reserves, ["copie vieille de 9 jours"]);
         // Des fiches de pacman illisibles, une entrée du suivi écartée, une variante : autant de réserves.
-        let r = cves_du_suivi(lu(&octets, None, false), &ici, 2).unwrap();
+        let r = cves_du_suivi(lu(&octets, None, false), &ici, 2, 2026).unwrap();
         assert_eq!(
             r.reserves,
             ["2 paquet(s) de la base de pacman illisible(s) : pas jugé(s)"]
@@ -3633,14 +3713,14 @@ mod tests_suivi_arch {
         let mut ecarte = octets.clone();
         ecarte.pop();
         ecarte.extend_from_slice(b",{\"packages\":[\"Mauvais\"]}]");
-        let r = cves_du_suivi(lu(&ecarte, None, false), &ici, 0).unwrap();
+        let r = cves_du_suivi(lu(&ecarte, None, false), &ici, 0, 2026).unwrap();
         assert_eq!(
             r.reserves,
             ["1 entrée(s) du suivi d'Arch illisible(s), écartée(s) : pas vérifiée(s)"]
         );
         let mut variante = installes(&[("essai-pam", "1.0-1"), ("essai-ssl-hpn", "1.9-3")]);
         variante[1].fournit = vec!["essai-ssl".into()];
-        let r = cves_du_suivi(lu(&octets, None, false), &variante, 0).unwrap();
+        let r = cves_du_suivi(lu(&octets, None, false), &variante, 0, 2026).unwrap();
         assert_eq!(r.reserves, ["1 paquet(s) variante(s) d'un paquet suivi, non jugé(s)"]);
     }
 
@@ -3776,7 +3856,7 @@ mod tests_suivi_arch {
             assert!(std::sync::Arc::ptr_eq(&f.cves, &premier.cves));
         }
         assert_eq!(std::sync::Arc::strong_count(&failles[0].cves), 256);
-        let rendues = cves_du_suivi(l, &ici, 0).unwrap().cves;
+        let rendues = cves_du_suivi(l, &ici, 0, 2026).unwrap().cves;
         assert_eq!(rendues.len(), 1_000);
         // Les exploitées : une ligne par groupe et par CVE au catalogue, pas par paquet.
         let kev: Kev = [("CVE-2026-10000".to_string(), None)].into();
@@ -3859,7 +3939,7 @@ mod tests_suivi_arch {
             assert_eq!(l.suivi.groupes_lus(), 1_200, "la copie d'avant sert");
             let c = bilan(&l, &rien, 2026, Ok(Kev::default()));
             assert!(!c.verifie, "{}", c.message);
-            assert!(cves_du_suivi(l, &rien, 0).is_err());
+            assert!(cves_du_suivi(l, &rien, 0, 2026).is_err());
             let en = crate::langue::en_anglais(|| recu(lieu, Some(reponse_200(&corps)))).unwrap();
             anglais_pur(en.reserve.as_deref().unwrap());
         }

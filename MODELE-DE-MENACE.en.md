@@ -239,11 +239,12 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   aside, an unreadable pacman database entry: "not checked" as long as no fixed flaw is pending (with the reason), a
   caveat otherwise; beyond a month, the copy is no longer read. An empty or unreadable pacman database gives "not
   checked", never "no flaw". An installed package that provides a tracked package under another name (a variant, "-git",
-  "-hpn") is not judged: this is said. The CISA catalog receives this computer's CVEs with these caveats: a flaw absent
-  from the tracker is then "not checked" there, never "affects no package". A tracker with fewer than 100 CVEs, or fewer
-  than 20 groups affecting Arch, over the current year and the previous one is reported as barely maintained, whether or
-  not a flaw is found: being up to date then matters more. The nightly watch reads the real list under the same guard,
-  against the previous night's copy, and alerts as soon as an entry is set aside.
+  "-hpn") is not judged: this is said. The CISA catalog receives this computer's CVEs with these caveats, and that of a
+  barely maintained tracker: a flaw absent from the tracker is then "not checked" there, never "affects no package". A
+  tracker with fewer than 100 CVEs, or fewer than 20 groups affecting Arch, over the current year and the previous one
+  is reported as barely maintained, whether or not a flaw is found: being up to date then matters more. The nightly
+  watch reads the real list under the same guard, against the previous night's copy, and alerts as soon as an entry is
+  set aside.
   FIRST's EPSS (epss.empiricalsecurity.com, the probability that a CVE is exploited within 30 days) only ranks: the
   whole list is kept for a day (downloaded at most once a day, when used), without sending anything from this computer,
   and read as a stream (32 MiB compressed, 64 MiB uncompressed, a million lines and 64 bytes per line at most; a score

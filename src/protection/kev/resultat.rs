@@ -5,10 +5,10 @@
 //! Deux lectures font la couverture : le catalogue, et les CVE des paquets de cet ordinateur. Sans catalogue, rien
 //! n'est conclu (couverture nulle). Une copie de plus d'un jour peut manquer les derniers ajouts ; sans les CVE d'ici,
 //! une faille listée n'est jamais dite « ne touche pas cet ordinateur » : non vérifié, jamais compté sain ; de même
-//! quand ces CVE viennent avec une réserve (copie du suivi pas à jour, entrées écartées, paquets illisibles ou
-//! variantes) : une faille trouvée reste critique, une faille absente n'est pas dite saine. Une liste
-//! reçue que la garde a refusée (rejouée, amputée ?), ou que la CISA n'a pas republiée depuis deux semaines, se dit de
-//! même : jamais un « sain » muet, et jamais « aucune faille ajoutée » sans une liste crue et fraîche (`reserves`).
+//! quand ces CVE viennent avec une réserve (copie du suivi pas à jour, entrées écartées, paquets illisibles, variantes,
+//! ou suivi peu tenu) : une faille trouvée reste critique, une faille absente n'est pas dite saine. Une liste reçue que
+//! la garde a refusée (rejouée, amputée ?), ou que la CISA n'a pas republiée depuis deux semaines, se dit de même :
+//! jamais un « sain » muet, et jamais « aucune faille ajoutée » sans une liste crue et fraîche (`reserves`).
 //!
 //! L'EPSS de FIRST (`classement_epss`) nomme, en plus, les failles des paquets d'ici absentes du catalogue mais
 //! probables (au moins `epss::SEUIL`), en moyen ; il ne baisse rien. Sans classement, la réserve « classement EPSS
