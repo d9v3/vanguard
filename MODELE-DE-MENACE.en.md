@@ -219,15 +219,17 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   measure stays the baseline. A refused response, or an outage while the copy is used, is asked for again only after 15
   minutes, the reason repeated at each call: the same refused list is not downloaded again at each check (the same for
   the Arch tracker and EPSS). A list that CISA has not republished for 14 days is reported as not checked (a frozen
-  mirror sending the same list every day), and is no longer read beyond a month. It does not stop a forged catalog that
-  is newer and the same size, nor anything without a previous copy apart from that floor, the form and the date: only
-  TLS tells where the response comes from. Deliberate limit: the kept copy stops being the baseline once it is a month
-  old. A fake list accepted without a baseline (first copy, expired baseline; with a baseline, a list swollen by more
-  than a quarter is refused) therefore makes the real lists refused for a month at most, not forever; during that month,
-  every result says since when no list has been accepted, that the kept copy may be the fake one, and when a new list
-  will be taken. No endless block, and no gesture to lower the guard to invent; in exchange, a replay held back for a
-  month passes that day as a first copy.
-  Vanguard reads the Arch security tracker (security.archlinux.org) itself: the whole list is downloaded, without
+  mirror sending the same list every day), and is no longer read beyond a month. The catalog's caveats (copy not
+  refreshed, refused, frozen) are stated wherever it is used (Arch check, outdated software, Rust library flaws); with
+  no exploited flaw found, the Arch check and the Rust library one are then "not checked". The guard does not stop a
+  forged catalog that is newer and the same size, nor anything without a previous copy apart from that floor, the form
+  and the date: only TLS tells where the response comes from. Deliberate limit: the kept copy stops being the baseline
+  once it is a month old. A fake list accepted without a baseline (first copy, expired baseline; with a baseline, a list
+  swollen by more than a quarter is refused) therefore makes the real lists refused for a month at most, not forever;
+  during that month, every result says since when no list has been accepted, that the kept copy may be the fake one, and
+  when a new list will be taken. No endless block, and no gesture to lower the guard to invent; in exchange, a replay
+  held back for a month passes that day as a first copy. Vanguard reads the Arch security tracker
+  (security.archlinux.org) itself: the whole list is downloaded, without
   sending anything from this computer, and kept for a day. The same guard refuses fewer than 1,000 groups, a response
   that loses more than a fifth of its groups or gains more than a quarter, a response older than the kept copy and a
   date in the future. The tracker gives no date: its date is January 1 of the largest CVE year cited by at least two
@@ -256,6 +258,7 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   EPSS, a flaw with an EPSS of at least 10% comes out by name, at least medium, and the others are ordered by EPSS.
   Without a ranking (no copy, a copy that is unreadable, refused or more than a month old, scores FIRST has not
   recomputed for a month), nothing goes down and nothing is called low: "EPSS ranking not available", with the reason.
+  In the Arch check, a suspect ranking or one with a caveat that raises nothing leaves "not checked", with the reason.
   What the guard does not stop: a forged list, more recent and of similar size, under TLS. It can wrongly RAISE a flaw;
   give a low score to a flaw that should have risen, and so keep that rise quiet until the next real list (about a day:
   a list dated more than ten minutes in the future is refused); push a flaw lower in the order, even out of the names
@@ -327,15 +330,17 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   private index is counted and stated as a note, not judged; a
   link to a registry folder is stated, a package's link judged by its name): `Cargo.lock` (read closed, inside a package
   as outside: a key, header or value Cargo does not write makes it unreadable, stated), `package-lock.json` (v1 to v3,
+  at most 2 million objects and arrays, counted before parsing to bound memory, otherwise unreadable and stated;
   read as npm installs it: `packages` as soon as it is there, `dependencies` only without it; a package from another
   host than the registry is judged under its name and its archive's name, and counted in a note; a registry address
   without the form of an archive is stated as a reservation), `requirements*.txt` (only `==` versions; a line ending or
-  a "coding" that pip would read otherwise than Vanguard makes the file unreadable, stated; `-r` and `-c` references
-  followed inside the project only; another index named by `--index-url`, `--extra-index-url` or `--find-links` stated
-  in a note). Lock files of another format (`yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`, `poetry.lock`,
-  `uv.lock`, `Pipfile.lock`, `pdm.lock`) are not read: counted under the same file bound, never opened, they are stated
-  as a reservation with their formats, and their projects are never stated healthy. A local npm or pip package (path,
-  link, `-e .`) is counted and stated in a note, not judged; Cargo
+  a "coding" that pip would read otherwise than Vanguard makes the file unreadable, stated; an options line that pip
+  would read otherwise, several options, an abbreviation or quotes, is set aside and counted; continued lines are joined
+  as pip does; `-r` and `-c` references followed inside the project only; another index named by `--index-url`,
+  `--extra-index-url` or `--find-links` stated in a note). Lock files of another format (`yarn.lock`, `pnpm-lock.yaml`,
+  `bun.lock`, `bun.lockb`, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `pdm.lock`) are not read: counted under the same
+  file bound, never opened, they are stated as a reservation with their formats, and their projects are never stated
+  healthy. A local npm or pip package (path, link, `-e .`) is counted and stated in a note, not judged; Cargo
   packages without a source (project members, paths) are not counted; a package from a remote source that cannot be
   judged (Git repository, private registry, address without a readable name and version) is stated as a reservation,
   "not checked", never healthy; an unknown address with a readable name is judged by that name, and stated in a note.

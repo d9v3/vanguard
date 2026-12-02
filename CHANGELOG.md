@@ -35,6 +35,19 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   soit atteinte (octets compressés et décompressés, mémoire retenue, fiches) et, quand un refus dure, dit le geste de
   sortie avec ce qu'il pose.
 
+- **Projets, Arch et catalogue de la CISA : ce qui n'est pas jugé n'est plus compté sain.** Un `yarn.lock`,
+  `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`, `poetry.lock`, `uv.lock`, `Pipfile.lock` ou `pdm.lock` n'est pas lu : il
+  est compté et dit en réserve, si bien qu'un poste qui a des projets yarn ou pnpm voit les paquets malveillants
+  (COM-CHN-001) « impossible de vérifier » au lieu d'un faux sain. Un dossier nommé par `VANGUARD_DOSSIERS_DE_PROJETS`
+  introuvable, ou un `CARGO_HOME` posé mais introuvable, est une réserve ; les dossiers par défaut absents sont nommés.
+  pip : une ligne d'options que pip lirait autrement (renvoi après une autre option, abréviation, guillemets) est
+  écartée et comptée, et les lignes continuées sont jointes comme pip le fait. Un `package-lock.json` de plus de 2
+  millions d'objets et de tableaux est refusé avant l'analyse : 1,35 Gio de mémoire au pire mesuré, au lieu de 4,3. Au
+  bilan d'Arch, une variante, une fiche illisible ou un suivi peu tenu laissent « non vérifié » tant qu'aucune faille
+  corrigée n'attend, avec ou sans faille trouvée ; un classement EPSS suspect ou sous réserve aussi. Le catalogue de la
+  CISA est donné avec ses réserves (copie vieille ou refusée) au bilan d'Arch, aux logiciels dépassés et aux failles des
+  bibliothèques Rust, et un suivi d'Arch peu tenu y est dit.
+
 - **Linux : Vanguard lit lui-même le suivi de sécurité d'Arch, sans arch-audit.** La liste entière vient de
   security.archlinux.org, gardée un jour, sous la même garde que le catalogue de la CISA (moins de 1 000 groupes, un
   recul ou une liste qui fond sont refusés ; la copie d'avant sert, et le refus est dit). Un groupe hors bornes est

@@ -228,23 +228,25 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   mesure scellée reste la base. Une réponse refusée, ou une panne quand la copie sert, n'est redemandée qu'après 15
   minutes, la raison redite à chaque appel : la même liste refusée n'est pas retéléchargée à chaque bilan (de même pour
   le suivi d'Arch et l'EPSS). Une liste que la CISA n'a pas republiée depuis 14 jours est dite non vérifiée (un miroir
-  figé qui renvoie chaque jour la même liste), et n'est plus lue au-delà d'un mois. Elle n'arrête pas un catalogue
-  falsifié plus récent et de même taille, ni rien sans copie d'avant hormis ce plancher, la forme et la date : seul TLS
-  dit d'où vient la réponse. Limite voulue : la copie gardée cesse d'être la base quand elle a un mois. Une liste fausse
-  acceptée sans base (première copie, base expirée ; avec une base, gonflée de plus d'un quart, elle est refusée) fait
-  donc refuser les vraies listes pendant un mois au plus, pas pour toujours ; ce mois-là, chaque résultat dit depuis
-  quand aucune liste n'est acceptée, que la copie gardée est peut-être la fausse, et quand une liste neuve sera reprise.
-  Ni blocage éternel, ni geste pour baisser la garde à inventer ; en échange, un rejeu attendu un mois passe ce jour-là
-  pour une première copie.
-  Le suivi de sécurité d'Arch (security.archlinux.org) est lu par Vanguard lui-même : la liste entière est téléchargée,
-  sans rien envoyer de ce poste, et gardée un jour. La même garde refuse moins de 1 000 groupes, une réponse qui perd
-  plus d'un cinquième de ses groupes ou en gagne plus d'un quart, une réponse plus ancienne que la copie gardée et une
-  date dans le futur. Le suivi ne donne pas de date : la sienne est le 1er janvier de la plus grande année de CVE citée
-  par au moins deux groupes (une seule CVE d'une année lointaine, faute de frappe ou piège, ne la déplace pas).
-  L'anti-recul ne joue donc qu'à l'année : un suivi d'hier rejoué la même année passe. Un groupe hors bornes (plus de
-  256 Kio bruts, plus de 256 paquets ou de 1 000 CVE, un paquet en double, une version de plus de 128 octets, un nom ou
-  une CVE de forme inattendue) est écarté et compté, jamais jugé sain. Un `fixed` abaissé ou un `Not affected` ajouté
-  par qui tient la connexion passe : seul TLS les arrête. Une copie refusée ou pas rafraîchie depuis un jour, une entrée
+  figé qui renvoie chaque jour la même liste), et n'est plus lue au-delà d'un mois. Les réserves du catalogue (copie non
+  rafraîchie, refusée, figée) sont dites partout où il sert (bilan d'Arch, logiciels dépassés, failles des bibliothèques
+  Rust) ; sans faille exploitée trouvée, le bilan d'Arch et celui des bibliothèques Rust sont alors « non vérifié ». La
+  garde n'arrête pas un catalogue falsifié plus récent et de même taille, ni rien sans copie d'avant hormis ce plancher,
+  la forme et la date : seul TLS dit d'où vient la réponse. Limite voulue : la copie gardée cesse d'être la base quand
+  elle a un mois. Une liste fausse acceptée sans base (première copie, base expirée ; avec une base, gonflée de plus
+  d'un quart, elle est refusée) fait donc refuser les vraies listes pendant un mois au plus, pas pour toujours ; ce
+  mois-là, chaque résultat dit depuis quand aucune liste n'est acceptée, que la copie gardée est peut-être la fausse, et
+  quand une liste neuve sera reprise. Ni blocage éternel, ni geste pour baisser la garde à inventer ; en échange, un
+  rejeu attendu un mois passe ce jour-là pour une première copie. Le suivi de sécurité d'Arch (security.archlinux.org)
+  est lu par Vanguard lui-même : la liste entière est téléchargée, sans rien envoyer de ce poste, et gardée un jour. La
+  même garde refuse moins de 1 000 groupes, une réponse qui perd plus d'un cinquième de ses groupes ou en gagne plus
+  d'un quart, une réponse plus ancienne que la copie gardée et une date dans le futur. Le suivi ne donne pas de date :
+  la sienne est le 1er janvier de la plus grande année de CVE citée par au moins deux groupes (une seule CVE d'une année
+  lointaine, faute de frappe ou piège, ne la déplace pas). L'anti-recul ne joue donc qu'à l'année : un suivi d'hier
+  rejoué la même année passe. Un groupe hors bornes (plus de 256 Kio bruts, plus de 256 paquets ou de 1 000 CVE, un
+  paquet en double, une version de plus de 128 octets, un nom ou une CVE de forme inattendue) est écarté et compté,
+  jamais jugé sain. Un `fixed` abaissé ou un `Not affected` ajouté par qui tient la connexion passe : seul TLS les
+  arrête. Une copie refusée ou pas rafraîchie depuis un jour, une entrée
   écartée, une fiche de la base de pacman illisible, une variante ou un suivi peu tenu (ci-dessous) : « non vérifié »
   tant qu'aucune faille corrigée n'est en attente, avec ou sans faille trouvée (avec la raison), une réserve sinon ;
   au-delà d'un mois, la copie n'est plus lue. Une base de pacman vide ou illisible rend « non vérifié », jamais « aucune
@@ -264,6 +266,7 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   quel que soit son EPSS, une faille d'EPSS d'au moins 10 % sort nommée, au moins en moyen, et les autres se rangent
   dans l'ordre de l'EPSS. Sans classement (pas de copie, copie illisible, refusée ou de plus d'un mois, scores que FIRST
   n'a pas recalculés depuis un mois), rien ne baisse et rien n'est dit faible : « classement EPSS non disponible », avec
+  la raison. Au bilan d'Arch, un classement suspect ou sous réserve qui ne fait rien monter laisse « non vérifié », avec
   la raison. Ce que la garde n'arrête pas : une liste forgée plus récente, de taille voisine, sous TLS. Elle peut faire
   MONTER une faille à tort ; donner un score bas à une faille qui aurait dû monter, et taire ainsi cette montée jusqu'à
   la vraie liste suivante (environ un jour : une liste datée de plus de dix minutes dans le futur est refusée) ;
@@ -338,28 +341,30 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   est posé : relatif ou introuvable, une réserve ; ses index de crates.io seulement ; un index privé est compté et dit
   en note, non jugé ; un lien vers un dossier du registre est
   dit, celui d'un paquet jugé par son nom) : `Cargo.lock` (lu fermé, dans un paquet comme hors d'eux : une clé, un
-  en-tête ou une valeur que Cargo n'écrit pas le rend illisible, dit), `package-lock.json` (v1 à v3, lu comme npm
+  en-tête ou une valeur que Cargo n'écrit pas le rend illisible, dit), `package-lock.json` (v1 à v3, au plus 2 millions
+  d'objets et de tableaux, comptés avant l'analyse pour borner la mémoire, sinon illisible et dit ; lu comme npm
   l'installe : `packages` dès qu'il est là, `dependencies` seulement sans lui ; un paquet d'un autre hôte que le
   registre est jugé sous son nom et sous celui de son archive, et compté en note ; une adresse du registre sans la forme
   d'une archive est dite en réserve), `requirements*.txt` (les seules versions `==` ; une fin de ligne ou un « coding »
-  que pip lirait autrement que Vanguard rend le fichier illisible, dit ; les renvois `-r` et `-c` suivis dans le projet
-  seulement ; un autre index nommé par `--index-url`, `--extra-index-url` ou `--find-links` dit en note). Les verrous
-  d'un autre format (`yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`, `poetry.lock`, `uv.lock`, `Pipfile.lock`,
-  `pdm.lock`) ne sont pas lus : comptés sous la même borne de fichiers, jamais ouverts, ils sont dits en réserve avec
-  leurs formats, et leurs projets ne sont jamais dits sains. Un paquet
-  local de npm ou de pip (chemin, lien, `-e .`) est compté et dit en note, non jugé ; les paquets de Cargo sans source
-  (membres du projet, chemins) ne sont pas comptés ; un paquet d'une source distante qu'on ne juge pas (dépôt Git,
-  registre privé, adresse sans nom ni version lisibles) est dit en réserve, « non vérifié », jamais un sain ; une
-  adresse inconnue au nom lisible est jugée par ce nom, et dite en note. Noms de fichiers sans casse, aucun lien suivi
-  ni même regardé (un lien dont la cible, lue sans la suivre, est sous un dossier parcouru est dit en note, la cible
-  étant jugée de toute façon ; tout autre lien, ou une cible douteuse, est nommé en réserve, et un seul suffit à garder
-  le constat « non vérifié » : jamais un faux sain), rien d'exécuté, profondeur, nombre d'entrées, taille et durée
-  bornées. La recherche passe par les chemins : un lien posé à la place d'un dossier intermédiaire entre la liste et
-  l'ouverture (une course) serait suivi ; seul un programme du même compte, qui lit déjà tout ce que lit le bilan, peut
-  la gagner, et aucune frontière de droits n'est franchie (le parcours tourne sous le compte de la personne). Un paquet
-  `MAL-` trouvé par son nom est critique, nommé avec son fichier ; une faille RustSec ou GHSA d'une bibliothèque Rust
-  est jugée par sa version (une version épinglée d'un paquet `MAL-` est jugée par les versions que la fiche nomme, «
-  toutes les versions » seulement quand la fiche le dit, ou quand elle est trop grosse pour être gardée, prudent ;
+  que pip lirait autrement que Vanguard rend le fichier illisible, dit ; une ligne d'options que pip lirait autrement,
+  plusieurs options, une abréviation ou des guillemets, est écartée et comptée ; les lignes continuées sont jointes
+  comme pip ; les renvois `-r` et `-c` suivis dans le projet seulement ; un autre index nommé par `--index-url`,
+  `--extra-index-url` ou `--find-links` dit en note). Les verrous d'un autre format (`yarn.lock`, `pnpm-lock.yaml`,
+  `bun.lock`, `bun.lockb`, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `pdm.lock`) ne sont pas lus : comptés sous la même
+  borne de fichiers, jamais ouverts, ils sont dits en réserve avec leurs formats, et leurs projets ne sont jamais dits
+  sains. Un paquet local de npm ou de pip (chemin, lien, `-e .`) est compté et dit en note, non jugé ; les paquets de
+  Cargo sans source (membres du projet, chemins) ne sont pas comptés ; un paquet d'une source distante qu'on ne juge pas
+  (dépôt Git, registre privé, adresse sans nom ni version lisibles) est dit en réserve, « non vérifié », jamais un sain
+  ; une adresse inconnue au nom lisible est jugée par ce nom, et dite en note. Noms de fichiers sans casse, aucun lien
+  suivi ni même regardé (un lien dont la cible, lue sans la suivre, est sous un dossier parcouru est dit en note, la
+  cible étant jugée de toute façon ; tout autre lien, ou une cible douteuse, est nommé en réserve, et un seul suffit à
+  garder le constat « non vérifié » : jamais un faux sain), rien d'exécuté, profondeur, nombre d'entrées, taille et
+  durée bornées. La recherche passe par les chemins : un lien posé à la place d'un dossier intermédiaire entre la liste
+  et l'ouverture (une course) serait suivi ; seul un programme du même compte, qui lit déjà tout ce que lit le bilan,
+  peut la gagner, et aucune frontière de droits n'est franchie (le parcours tourne sous le compte de la personne). Un
+  paquet `MAL-` trouvé par son nom est critique, nommé avec son fichier ; une faille RustSec ou GHSA d'une bibliothèque
+  Rust est jugée par sa version (une version épinglée d'un paquet `MAL-` est jugée par les versions que la fiche nomme,
+  « toutes les versions » seulement quand la fiche le dit, ou quand elle est trop grosse pour être gardée, prudent ;
   SemVer, un lecteur prudent : une version ou une plage qu'il ne sait pas lire n'est jamais « hors de la plage »), au
   moins en moyen, classée par le catalogue de la CISA et l'EPSS comme les autres failles. Les extensions de VS Code,
   VSCodium et Cursor sont jugées contre les `MAL-` de VS Code. La garde refuse un export dont la fiche la plus récente
