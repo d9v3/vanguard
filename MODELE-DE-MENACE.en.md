@@ -236,8 +236,9 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   than 256 packages or 1,000 CVEs, a duplicate package, a version longer than 128 bytes, a name or a CVE of an
   unexpected form) is set aside and counted, never judged healthy. A lowered `fixed` or an added `Not affected` from
   whoever holds the connection passes: only TLS stops them. A refused copy or one not refreshed for a day, an entry set
-  aside, an unreadable pacman database entry: "not checked" as long as no fixed flaw is pending (with the reason), a
-  caveat otherwise; beyond a month, the copy is no longer read. An empty or unreadable pacman database gives "not
+  aside, an unreadable pacman database entry, a variant or a barely maintained tracker (below): "not checked" as long
+  as no fixed flaw is pending, whether or not a flaw is found (with the reason), a caveat otherwise; beyond a month, the
+  copy is no longer read. An empty or unreadable pacman database gives "not
   checked", never "no flaw". An installed package that provides a tracked package under another name (a variant, "-git",
   "-hpn") is not judged: this is said. The CISA catalog receives this computer's CVEs with these caveats, and that of a
   barely maintained tracker: a flaw absent from the tracker is then "not checked" there, never "affects no package". A

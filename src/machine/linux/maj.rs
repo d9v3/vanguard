@@ -930,7 +930,9 @@ fn annee_d_horloge() -> u16 {
 /// quoi qu'il manque : les notes s'ajoutent au message, sans changer le niveau. Sans aucune faille corrigible (aucune
 /// faille, ou seulement des failles sans correctif publié) : une copie pas à jour ou refusée rend « non vérifié »
 /// (la réserve, puis la ligne des failles sans correctif), jamais « aucune faille » ; des entrées écartées, des
-/// paquets illisibles ou des variantes empêchent un « ok » (dits en information) ; un suivi peu tenu le dit.
+/// paquets illisibles, des variantes ou un suivi peu tenu empêchent un « ok » : dits en information, non vérifiée
+/// (MODELE-DE-MENACE.md, « non vérifié » tant qu'aucune faille corrigée n'est en attente). Un suivi peu tenu le dit
+/// aussi quand une faille corrigée attend.
 pub(super) fn avec_notes_arch(constat: Constat, failles: &[Faille], notes: &NotesArch) -> Constat {
     const CAT: &str = "Failles connues";
     let reserves = reserves_arch(notes);
@@ -940,12 +942,16 @@ pub(super) fn avec_notes_arch(constat: Constat, failles: &[Faille], notes: &Note
         }
         c
     };
+    let rien = failles.is_empty();
+    let mut peu_tenu = phrase_peu_tenu(notes.tenue, rien);
     if failles.iter().any(|f| f.corrigee) {
         let toutes: Vec<String> = notes.reserve.iter().cloned().chain(reserves).collect();
-        return avec_reserves(constat, &toutes);
+        let mut c = avec_reserves(constat, &toutes);
+        if let Some(p) = peu_tenu {
+            let _ = write!(c.message, " {p}");
+        }
+        return c;
     }
-    let rien = failles.is_empty();
-    let peu_tenu = phrase_peu_tenu(notes.tenue, rien);
     let mut c = match (&notes.reserve, rien) {
         (Some(r), _) => {
             let mut raison = r.clone();
@@ -967,15 +973,22 @@ pub(super) fn avec_notes_arch(constat: Constat, failles: &[Faille], notes: &Note
                 reserves.join(" ; ")
             ),
         ),
-        (None, true) => match peu_tenu {
+        (None, true) => match peu_tenu.take() {
             // Le « ok » d'un suivi peu tenu devient sa phrase, en information.
-            Some(p) => return alerte(CAT, Niveau::Info, p),
+            Some(p) => alerte(CAT, Niveau::Info, p),
             None => return constat,
         },
         (None, false) => avec_reserves(constat, &reserves),
     };
     if let Some(p) = peu_tenu {
         let _ = write!(c.message, " {p}");
+    }
+    // Ce que le suivi n'a pas jugé (entrées écartées, fiches illisibles, variantes, suivi peu tenu) : la raison en
+    // précision. Une copie refusée ou pas à jour a déjà rendu « impossible ».
+    let non_juge: Vec<String> = reserves.into_iter().chain(reserve_peu_tenu(notes.tenue)).collect();
+    if notes.reserve.is_none() && !non_juge.is_empty() && c.probleme.is_none_or(|n| n <= Niveau::Info) {
+        c.verifie = false;
+        c.precision = crate::modele::Precision::NonVerifie(crate::modele::Raison::Illisible(non_juge.join(" ; ")));
     }
     c
 }
@@ -3332,7 +3345,9 @@ mod tests_suivi_arch {
 
         let rien = installes(&[("autre-chose", "1.0-1")]);
         let c = bilan(&lu(&peu, None, false), &rien, 2026, Ok(Kev::default()));
-        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), true));
+        // Campagne FM, run 1, point 7 : peu tenu, « aucune faille » prouve peu : en information, non vérifiée.
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), false));
+        assert!(c.coherent());
         assert_eq!(
             c.message,
             "Le suivi d'Arch est peu tenu depuis 2022 : il ne signale aucune faille pour vos paquets, mais cela prouve \
@@ -3866,6 +3881,90 @@ mod tests_suivi_arch {
         assert_eq!(r.reserves, ["1 paquet(s) variante(s) d'un paquet suivi, non jugé(s)"]);
     }
 
+    /// Campagne FM, run 1, point 7 : sans faille corrigée en attente, ce que le suivi n'a pas jugé (entrée écartée,
+    /// fiche de pacman illisible, variante, suivi peu tenu) rend le constat non vérifié, la raison en précision, avec
+    /// ou sans faille trouvée (MODELE-DE-MENACE.md) ; jamais une information comptée vérifiée. Une faille corrigée en
+    /// attente garde le constat vérifié, et un suivi peu tenu y est dit aussi.
+    #[test]
+    fn non_juge_jamais_compte_verifie() {
+        use crate::modele::{Precision, Raison};
+        let raison = |c: &Constat| match &c.precision {
+            Precision::NonVerifie(Raison::Illisible(r)) => r.clone(),
+            autre => panic!("{autre:?} : {}", c.message),
+        };
+        let sans = |c: &Constat| {
+            assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), false), "{}", c.message);
+            assert!(c.coherent());
+            raison(c)
+        };
+        let tenu = suivi_invente(
+            1_200,
+            &[(2026, 200)],
+            &[groupe("essai-pam", "Vulnerable", "Medium", None, &["CVE-2020-80002"])],
+        );
+        let rien = installes(&[("autre-chose", "1.0-1")]);
+        let pam = installes(&[("essai-pam", "1.0-1")]);
+        // Fiches de pacman illisibles, sans faille puis avec une faille sans correctif.
+        for ici in [&rien, &pam] {
+            let c = bilan_avec(&lu(&tenu, None, false), ici, 2, 2026, Ok(Kev::default()));
+            assert_eq!(sans(&c), "2 paquet(s) de la base de pacman illisible(s) : pas jugé(s)");
+        }
+        // Une entrée du suivi écartée.
+        let mut ecarte = tenu.clone();
+        ecarte.pop();
+        ecarte.extend_from_slice(b",{\"packages\":[\"Mauvais\"]}]");
+        let c = bilan(&lu(&ecarte, None, false), &rien, 2026, Ok(Kev::default()));
+        assert_eq!(
+            sans(&c),
+            "1 entrée(s) du suivi d'Arch illisible(s), écartée(s) : pas vérifiée(s)"
+        );
+        // Une variante.
+        let mut variante = installes(&[("essai-pam-git", "1.0-1")]);
+        variante[0].fournit = vec!["essai-pam".into()];
+        let c = bilan(&lu(&tenu, None, false), &variante, 2026, Ok(Kev::default()));
+        assert_eq!(sans(&c), "1 paquet(s) variante(s) d'un paquet suivi, non jugé(s)");
+        // Un suivi peu tenu, sans faille puis avec une faille sans correctif.
+        let peu = suivi_invente(
+            1_200,
+            &[(2020, 200)],
+            &[groupe("essai-pam", "Vulnerable", "Medium", None, &["CVE-2020-80002"])],
+        );
+        for ici in [&rien, &pam] {
+            let c = bilan(&lu(&peu, None, false), ici, 2026, Ok(Kev::default()));
+            assert_eq!(
+                sans(&c),
+                "suivi d'Arch peu tenu depuis 2021 : une CVE absente prouve peu"
+            );
+        }
+        // Tenu, rien d'écarté : vérifié, sans précision.
+        let c = bilan(&lu(&tenu, None, false), &pam, 2026, Ok(Kev::default()));
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), true));
+        // Une faille corrigée en attente : la mise à jour est à faire, vérifiée ; le suivi peu tenu y est dit.
+        let corrigee = suivi_invente(
+            1_200,
+            &[(2020, 200)],
+            &[groupe("essai-ssl", "Fixed", "High", Some("2.0-1"), &["CVE-2020-80004"])],
+        );
+        let ssl = installes(&[("essai-ssl", "1.0-1")]);
+        let c = bilan(&lu(&corrigee, None, false), &ssl, 2026, Ok(Kev::default()));
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Eleve), true));
+        assert!(
+            c.message.ends_with(
+                " Le suivi d'Arch est peu tenu depuis 2021 : ce qu'il ne signale pas prouve peu. Gardez le \
+                           système à jour."
+            ),
+            "{}",
+            c.message
+        );
+        let en = crate::langue::en_anglais(|| bilan(&lu(&corrigee, None, false), &ssl, 2026, Ok(Kev::default())));
+        assert!(
+            en.message
+                .contains("The Arch tracker has been barely maintained since 2021"),
+            "{}",
+            en.message
+        );
+    }
+
     /// Une variante (un paquet qui fournit un paquet suivi absent sous son nom) n'est pas jugée : dit, jamais « ok » ;
     /// ni une variante d'un paquet « Not affected », ni un paquet installé sous son nom à côté, ni un paquet qui se
     /// fournit lui-même n'en sont.
@@ -3888,7 +3987,7 @@ mod tests_suivi_arch {
         ici[1].fournit = vec!["essai-zip".into()];
         ici[2].fournit = vec!["autre".into()];
         let c = bilan(&lu(&octets, None, false), &ici, 2026, Ok(Kev::default()));
-        assert_eq!(c.probleme, Some(Niveau::Info));
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), false));
         assert_eq!(
             c.message,
             "Aucune faille trouvée dans le suivi d'Arch, mais : 1 paquet(s) variante(s) d'un paquet suivi, non jugé(s)."
@@ -3912,7 +4011,7 @@ mod tests_suivi_arch {
         );
         let ici = installes(&[("essai-pam", "1.0-1")]);
         let c = bilan(&lu(&octets, None, false), &ici, 2026, Ok(Kev::default()));
-        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), true));
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), false));
         assert_eq!(
             c.message,
             "Aucune faille corrigée en attente. 1 faille(s) sans correctif publié touche(nt) 1 paquet(s) : essai-pam. \

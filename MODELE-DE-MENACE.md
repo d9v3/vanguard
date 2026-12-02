@@ -245,10 +245,11 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   256 Kio bruts, plus de 256 paquets ou de 1 000 CVE, un paquet en double, une version de plus de 128 octets, un nom ou
   une CVE de forme inattendue) est écarté et compté, jamais jugé sain. Un `fixed` abaissé ou un `Not affected` ajouté
   par qui tient la connexion passe : seul TLS les arrête. Une copie refusée ou pas rafraîchie depuis un jour, une entrée
-  écartée, une fiche de la base de pacman illisible : « non vérifié » tant qu'aucune faille corrigée n'est en attente
-  (avec la raison), une réserve sinon ; au-delà d'un mois, la copie n'est plus lue. Une base de pacman vide ou illisible
-  rend « non vérifié », jamais « aucune faille ». Un paquet installé qui fournit un paquet suivi sous un autre nom (une
-  variante, « -git », « -hpn ») n'est pas jugé : c'est dit. Le catalogue de la CISA reçoit les CVE d'ici avec ces
+  écartée, une fiche de la base de pacman illisible, une variante ou un suivi peu tenu (ci-dessous) : « non vérifié »
+  tant qu'aucune faille corrigée n'est en attente, avec ou sans faille trouvée (avec la raison), une réserve sinon ;
+  au-delà d'un mois, la copie n'est plus lue. Une base de pacman vide ou illisible rend « non vérifié », jamais « aucune
+  faille ». Un paquet installé qui fournit un paquet suivi sous un autre nom (une variante, « -git », « -hpn ») n'est
+  pas jugé : c'est dit. Le catalogue de la CISA reçoit les CVE d'ici avec ces
   réserves, et celle d'un suivi peu tenu : une faille absente du suivi y est alors « pas vérifiée », jamais « ne touche
   aucun paquet ». Un suivi qui compte moins de 100 CVE, ou moins de 20 groupes touchant Arch, sur l'année en cours et la
   précédente est dit peu tenu, avec ou sans faille trouvée : être à jour compte alors davantage. La veille de nuit lit
