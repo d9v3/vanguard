@@ -646,8 +646,13 @@ fn coupe_comme_pip(texte: &str) -> bool {
 }
 
 impl Lu {
-    /// Une ligne entière d'un `requirements.txt` : un renvoi, un paquet, ou rien.
+    /// Une ligne entière d'un `requirements.txt` : un renvoi, un paquet, ou rien. Une ligne d'options que nous ne
+    /// lisons pas comme pip (`options_refusees`) est comptée écartée : jamais rien.
     fn poser_ligne(&mut self, ligne: &str) -> Option<()> {
+        if options_refusees(ligne) {
+            self.ecartes = self.ecartes.saturating_add(1);
+            return Some(());
+        }
         if let Some(r) = renvoi(ligne) {
             if self.renvois.len() >= RENVOIS_MAX {
                 self.ecartes = self.ecartes.saturating_add(1);
@@ -671,6 +676,53 @@ impl Lu {
             }
             Exigence::Rien => Some(()),
         }
+    }
+}
+
+/// Les options longues de pip qui renvoient à un autre fichier, à une installation modifiable ou à un autre index :
+/// optparse accepte aussi leurs abréviations sans ambiguïté (« --requirem », lu dans `_match_abbrev`, Python 3.11 à
+/// 3.15, pour pip 24.0 et 26.2.2), que nous ne suivons pas.
+const OPTIONS_LONGUES: [&str; 5] = [
+    "--requirement",
+    "--constraint",
+    "--editable",
+    "--index-url",
+    "--extra-index-url",
+];
+
+/// Une ligne d'options que pip lit autrement que nous, fermée sur l'inconnu. pip coupe toute ligne qui commence par
+/// un tiret en mots (shlex) et la donne à optparse, qui prend chaque option où qu'elle soit et accepte une forme
+/// longue abrégée : `--pre -r autre.txt` installe autre.txt, `--requirem autre.txt` aussi. Nous ne lisons qu'une
+/// option, en tête : une ligne qui en porte plus d'une (un mot qui commence par un tiret, après ses guillemets ou
+/// barres inverses, que shlex ôte), ou une abréviation de `OPTIONS_LONGUES`, est refusée (comptée écartée).
+fn options_refusees(ligne: &str) -> bool {
+    let ligne = sans_commentaire(ligne).trim();
+    if !ligne.starts_with('-') {
+        return false;
+    }
+    let mots: Vec<&str> = ligne.split([' ', '\t']).filter(|m| !m.is_empty()).collect();
+    let options = mots
+        .iter()
+        .filter(|m| m.trim_start_matches(['\'', '"', '\\']).starts_with('-'))
+        .count();
+    let abregee = |mot: &&str| {
+        let nom = mot.split('=').next().unwrap_or(mot);
+        nom.len() > 2
+            && nom.starts_with("--")
+            && OPTIONS_LONGUES
+                .iter()
+                .any(|o| o.len() > nom.len() && o.starts_with(nom))
+    };
+    options > 1 || mots.iter().any(abregee)
+}
+
+/// La ligne sans son commentaire : il commence en début de ligne ou après une espace ou une tabulation (PEP 508 :
+/// « # » ailleurs n'en est pas un).
+fn sans_commentaire(ligne: &str) -> &str {
+    match ligne.find(" #").or_else(|| ligne.find("\t#")) {
+        Some(i) => ligne.get(..i).unwrap_or(ligne),
+        None if ligne.starts_with('#') => "",
+        None => ligne,
     }
 }
 
@@ -1207,6 +1259,39 @@ name = "pas-un-paquet"
             ]
         );
         assert_eq!(requirements(&[0xff]), None);
+    }
+
+    /// Campagne FM, run 1, point 2 : pip lit chaque option d'une ligne d'options, où qu'elle soit, et une forme longue
+    /// abrégée (optparse) ; nous ne lisons qu'une option en tête. Toute autre ligne d'options est écartée (une
+    /// réserve), jamais rien : `--pre -r x` ne fait plus taire le fichier que pip installe.
+    #[test]
+    fn requirements_options_hors_tete_refusees() {
+        let l =
+            requirements(b"--pre -r depots.txt\n--requirem autre.txt\n--pre -e git+https://hote.example.invalid/x\n")
+                .unwrap();
+        assert_eq!((l.renvois.len(), l.ecartes, l.distants), (0, 3, 0));
+        for ligne in [
+            "--no-index '-r' depots.txt",
+            "--no-index \\-r depots.txt",
+            "-i https://pypi.org/simple -r depots.txt",
+            "-r base.txt -c contraintes.txt",
+            "--cons=contraintes.txt",
+            "--edit git+https://hote.example.invalid/x",
+            "--index-u https://hote.example.invalid/simple",
+            "--extra-i https://hote.example.invalid/simple",
+        ] {
+            let l = requirements(ligne.as_bytes()).unwrap();
+            assert_eq!((l.ecartes, l.renvois.len(), l.distants), (1, 0, 0), "{ligne}");
+            assert!(!l.autre_index, "{ligne}");
+        }
+        // La forme exacte à une seule option garde son traitement : renvoi suivi, source distante, autre index, rien.
+        let l = requirements(
+            b"-r base.txt # -c pas-une-option\n--requirement=autre.txt\n-e git+https://hote.example.invalid/y\n\
+              --index-url https://hote.example.invalid/simple\n--pre\n",
+        )
+        .unwrap();
+        assert_eq!(l.renvois, ["base.txt", "autre.txt"]);
+        assert_eq!((l.ecartes, l.distants, l.autre_index), (0, 1, true));
     }
 
     /// Relecture de FM-4 : les écarts avec pip qui perdaient un paquet ou sa version. Une ligne de commentaire qui finit
