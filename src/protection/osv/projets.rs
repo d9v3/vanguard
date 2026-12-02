@@ -141,8 +141,15 @@ pub(crate) enum NonLu {
 pub(crate) struct Recherche {
     /// Les dossiers cherchés qui existent.
     pub dossiers: Vec<PathBuf>,
-    /// Les dossiers nommés qui n'existent pas (rien à juger là, pas une réserve).
+    /// Les dossiers cherchés qui n'existent pas ou ne sont pas des dossiers : rien à juger là, sauf s'ils sont
+    /// `nommes` (le jugement en fait alors une réserve).
     pub absents: Vec<PathBuf>,
+    /// Les dossiers viennent de `VARIABLE` : la personne les a nommés, un absent est une réserve (faute de frappe,
+    /// disque non monté), jamais un dossier vide.
+    pub nommes: bool,
+    /// `CARGO_HOME` posé, mais relatif, absent ou pas un dossier (`cargo_home_manquant`) : le registre de Cargo de la
+    /// personne n'est pas lu, une réserve.
+    pub cargo_home_manquant: Option<PathBuf>,
     /// Chaque fichier lu (ou le registre de Cargo), et ce qu'il a donné.
     pub fichiers: Vec<(PathBuf, Lu)>,
     pub non_lus: Vec<(PathBuf, NonLu)>,
@@ -197,6 +204,13 @@ pub(crate) fn registre_cargo(maison: &Path, cargo_home: Option<&std::ffi::OsStr>
         Some(c) => Some(c.join("registry")),
         None => (!crate::socle::maison_inconnue(maison)).then(|| maison.join(".cargo").join("registry")),
     }
+}
+
+/// `CARGO_HOME` posé (non vide) mais relatif, absent ou pas un dossier (un lien vers un dossier en est un) : son
+/// chemin. Non posé : `None`, le `~/.cargo` par défaut absent n'est rien à dire.
+pub(crate) fn cargo_home_manquant(cargo_home: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let c = PathBuf::from(cargo_home.filter(|c| !c.is_empty())?);
+    (!c.is_absolute() || !std::fs::metadata(&c).is_ok_and(|m| m.is_dir())).then_some(c)
 }
 
 struct Parcours {
@@ -693,6 +707,27 @@ mod tests {
 
     const CARGO_LOCK: &str = "[[package]]\nname = \"paquet-invente\"\nversion = \"1.0.0\"\n\
                               source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+
+    /// `CARGO_HOME` posé mais relatif, absent ou pas un dossier : nommé ; non posé, vide ou un vrai dossier : rien.
+    #[test]
+    fn cargo_home_manquant_nomme() {
+        use std::ffi::OsStr;
+        let j = Jetable::nouveau("projets-cargo-home");
+        std::fs::create_dir_all(j.join("cargo")).unwrap();
+        std::fs::write(j.join("fichier"), "").unwrap();
+        assert_eq!(cargo_home_manquant(None), None);
+        assert_eq!(cargo_home_manquant(Some(OsStr::new(""))), None);
+        assert_eq!(cargo_home_manquant(Some(j.join("cargo").as_os_str())), None);
+        // « . » existe (le dossier courant) : relatif, il est refusé quand même.
+        for manquant in [
+            PathBuf::from("."),
+            PathBuf::from("cargo-relatif"),
+            j.join("absent"),
+            j.join("fichier"),
+        ] {
+            assert_eq!(cargo_home_manquant(Some(manquant.as_os_str())), Some(manquant.clone()));
+        }
+    }
 
     fn ecrire(chemin: &Path, contenu: &str) {
         std::fs::create_dir_all(chemin.parent().unwrap()).unwrap();

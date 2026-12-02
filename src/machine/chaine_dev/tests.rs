@@ -1120,3 +1120,89 @@ fn fiches_restantes_sans_date_promise() {
         assert!(!c[0].message.contains("prochain bilan"), "{}", c[0].message);
     }
 }
+
+/// Relecture de FM-4 (passe 5) : un dossier que la personne a nommé (`VANGUARD_DOSSIERS_DE_PROJETS`) et qui n'existe
+/// pas, ou n'est pas un dossier, est une réserve qui nomme la variable et le dossier, même si un autre existe ; les
+/// dossiers par défaut absents restent sains, mais la phrase dit où Vanguard a cherché.
+#[test]
+fn dossiers_nommes_absents_en_reserve() {
+    let j = crate::essais::Jetable::nouveau("chaine-dev-nommes-absents");
+    std::fs::create_dir_all(j.join("projets")).unwrap();
+    std::fs::write(j.join("un-fichier"), "").unwrap();
+    let cherches = [j.join("projets"), j.join("faute-de-frappe"), j.join("un-fichier")];
+    let mut r = projets::chercher(&cherches, &[], None);
+    r.nommes = true;
+    let c = juger(&r, &mut |_| unreachable!("aucun paquet"));
+    assert_eq!(c.len(), 1);
+    assert!(!c[0].verifie && c[0].coherent(), "{}", c[0].message);
+    for attendu in [
+        "VANGUARD_DOSSIERS_DE_PROJETS nomme des dossiers absents ou qui n'en sont pas",
+        "faute-de-frappe",
+        "un-fichier",
+    ] {
+        assert!(c[0].message.contains(attendu), "{attendu} : {}", c[0].message);
+    }
+    // Les failles, jugées sur les mêmes dossiers, ne sont pas vérifiées non plus.
+    let c = juger_failles(&r, || unreachable!("aucun Cargo.lock"), &mut |_| unreachable!());
+    assert!(
+        !c[0].verifie && c[0].message.contains("faute-de-frappe"),
+        "{}",
+        c[0].message
+    );
+    let en = crate::langue::en_anglais(|| juger(&r, &mut |_| unreachable!()));
+    assert!(
+        en[0]
+            .message
+            .contains("VANGUARD_DOSSIERS_DE_PROJETS names folders that are missing or are not folders"),
+        "{}",
+        en[0].message
+    );
+
+    // Les dossiers par défaut (non nommés) : un absent n'est rien à juger ; aucun n'existe : sain, et nommés (le
+    // dossier jetable est long : son chemin est coupé au milieu, la fin reste).
+    let defaut = projets::chercher(&[j.join("Projects"), j.join("src")], &[], None);
+    assert!(!defaut.nommes);
+    let c = juger(&defaut, &mut |_| unreachable!());
+    assert!(c[0].verifie && c[0].probleme.is_none(), "{}", c[0].message);
+    assert!(
+        c[0].message
+            .contains("aucun des dossiers de projets cherchés n'existe : ")
+            && c[0].message.contains("/Projects, ")
+            && c[0].message.ends_with("/src."),
+        "{}",
+        c[0].message
+    );
+    let en = crate::langue::en_anglais(|| juger(&defaut, &mut |_| unreachable!()));
+    assert!(
+        en[0].message.contains("none of the searched project folders exists: "),
+        "{}",
+        en[0].message
+    );
+}
+
+/// Relecture de FM-4 (passe 5) : `CARGO_HOME` posé mais introuvable est une réserve de COM-CHN-001 (son registre
+/// n'est pas lu), pas des failles (jugées sur les `Cargo.lock` seulement).
+#[test]
+fn cargo_home_manquant_en_reserve() {
+    let mut r = recherche(vec![]);
+    r.cargo_home_manquant = Some(PathBuf::from("/maison/inventee/cargo-absent"));
+    let c = juger(&r, &mut |_| unreachable!());
+    assert!(!c[0].verifie && c[0].coherent(), "{}", c[0].message);
+    assert!(
+        c[0].message
+            .contains("CARGO_HOME (/maison/inventee/cargo-absent) relatif, absent ou pas un dossier"),
+        "{}",
+        c[0].message
+    );
+    let en = crate::langue::en_anglais(|| juger(&r, &mut |_| unreachable!()));
+    assert!(
+        en[0].message.contains(
+            "CARGO_HOME (/maison/inventee/cargo-absent) relative, missing or not a folder: its \
+                                registry is not read"
+        ),
+        "{}",
+        en[0].message
+    );
+    let c = juger_failles(&r, || unreachable!(), &mut |_| unreachable!());
+    assert!(c[0].verifie, "{}", c[0].message);
+}

@@ -321,8 +321,10 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   record by record, bounded (300,000 records, 1 MiB per record, 512 MiB decompressed, a record a hundred times larger
   than its compressed bytes skipped, a deadline checked at each record; an encrypted or lying archive, or one whose
   entries overlap, is refused, and an entry's name is never taken as a path). Projects are looked for read-only in a
-  list of folders stated in the result (~/Projects, ~/src, ~/code, ~/dev, or those of `VANGUARD_DOSSIERS_DE_PROJETS`)
-  and in Cargo's registry (its crates.io indexes only; a private index is counted and stated as a note, not judged; a
+  list of folders stated in the result (~/Projects, ~/src, ~/code, ~/dev, named even when missing, or those of
+  `VANGUARD_DOSSIERS_DE_PROJETS`: a folder so named that is missing, or is not a folder, is a reservation) and in
+  Cargo's registry (that of `CARGO_HOME` when set: relative or not found, a reservation; its crates.io indexes only; a
+  private index is counted and stated as a note, not judged; a
   link to a registry folder is stated, a package's link judged by its name): `Cargo.lock` (read closed, inside a package
   as outside: a key, header or value Cargo does not write makes it unreadable, stated), `package-lock.json` (v1 to v3,
   read as npm installs it: `packages` as soon as it is there, `dependencies` only without it; a package from another

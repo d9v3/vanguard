@@ -43,8 +43,12 @@ fn recherche() -> Option<Arc<Recherche>> {
         let maison = crate::socle::maison();
         let variable = std::env::var_os(projets::VARIABLE);
         let (dossiers, relatifs) = projets::dossiers(&maison, variable.as_deref())?;
-        let registre = projets::registre_cargo(&maison, std::env::var_os("CARGO_HOME").as_deref());
-        Some(Arc::new(projets::chercher(&dossiers, &relatifs, registre.as_deref())))
+        let cargo_home = std::env::var_os("CARGO_HOME");
+        let registre = projets::registre_cargo(&maison, cargo_home.as_deref());
+        let mut r = projets::chercher(&dossiers, &relatifs, registre.as_deref());
+        r.nommes = variable.is_some_and(|v| !v.is_empty());
+        r.cargo_home_manquant = projets::cargo_home_manquant(cargo_home.as_deref());
+        Some(Arc::new(r))
     })
 }
 
@@ -158,7 +162,8 @@ fn non_lu(n: &NonLu) -> String {
 
 /// Ce que la recherche n'a pas pu lire, en phrases de réserve : seulement les fichiers de verrouillage que `garder`
 /// retient (les `Cargo.lock` pour les failles) ; un dossier non lu (lien, droits, chemin relatif, registre de Cargo),
-/// les liens vers des dossiers et une recherche coupée, toujours : un `Cargo.lock` a pu s'y trouver.
+/// un dossier nommé par la personne et introuvable, les liens vers des dossiers et une recherche coupée, toujours : un
+/// `Cargo.lock` a pu s'y trouver. Un `CARGO_HOME` introuvable, seulement si `garder` retient son registre.
 fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<String> {
     // Les réserves courtes d'abord ; les listes de chemins, que contrôle un dépôt, en dernier.
     let mut v = Vec::new();
@@ -180,6 +185,25 @@ fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<Str
             ),
             Coupure::Duree => tr!("recherche arrêtée, trop longue", "search stopped, too long").to_string(),
         });
+    }
+    // Un dossier que la personne a nommé et que Vanguard ne trouve pas : ses projets ne sont pas jugés.
+    if r.nommes && !r.absents.is_empty() {
+        v.push(trf!(
+            "{} nomme des dossiers absents ou qui n'en sont pas : {}",
+            "{} names folders that are missing or are not folders: {}",
+            projets::VARIABLE,
+            liste(&r.absents.iter().map(|d| chemin(d)).collect::<Vec<_>>())
+        ));
+    }
+    // Le registre de Cargo ne compte que si `garder` le retient (pas pour les failles, jugées sur les `Cargo.lock`).
+    if let Some(c) = &r.cargo_home_manquant
+        && garder(&c.join("registry"))
+    {
+        v.push(trf!(
+            "CARGO_HOME ({}) relatif, absent ou pas un dossier : son registre n'est pas lu",
+            "CARGO_HOME ({}) relative, missing or not a folder: its registry is not read",
+            chemin(c)
+        ));
     }
     let somme = |f: fn(&crate::protection::osv::verrous::Lu) -> usize| -> usize {
         r.fichiers.iter().filter(|(p, _)| garder(p)).map(|(_, l)| f(l)).sum()
@@ -304,11 +328,20 @@ fn notes_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<String
 fn dossiers_lus(r: &Recherche) -> String {
     let dossiers = liste(&r.dossiers.iter().map(|d| chemin(d)).collect::<Vec<_>>());
     if dossiers.is_empty() {
-        tr!(
-            "aucun des dossiers de projets n'existe",
-            "none of the project folders exists"
-        )
-        .to_string()
+        // Les dossiers cherchés sont nommés : la personne voit où Vanguard a regardé, et peut le régler.
+        let cherches = liste(&r.absents.iter().map(|d| chemin(d)).collect::<Vec<_>>());
+        if cherches.is_empty() {
+            tr!(
+                "aucun des dossiers de projets n'existe",
+                "none of the project folders exists"
+            )
+            .to_string()
+        } else {
+            trf!(
+                "aucun des dossiers de projets cherchés n'existe : {cherches}",
+                "none of the searched project folders exists: {cherches}"
+            )
+        }
     } else {
         dossiers
     }

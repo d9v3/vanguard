@@ -333,8 +333,10 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   décompressés, une fiche cent fois plus grosse que ses octets compressés sautée, une échéance regardée à chaque fiche ;
   une archive chiffrée, menteuse ou dont les entrées se chevauchent est refusée, et le nom d'une entrée n'est jamais
   pris pour un chemin). Les projets sont cherchés en lecture seule dans une liste de dossiers dite dans le résultat
-  (~/Projects, ~/src, ~/code, ~/dev, ou ceux de `VANGUARD_DOSSIERS_DE_PROJETS`) et dans le registre de Cargo (ses index
-  de crates.io seulement ; un index privé est compté et dit en note, non jugé ; un lien vers un dossier du registre est
+  (~/Projects, ~/src, ~/code, ~/dev, nommés même absents, ou ceux de `VANGUARD_DOSSIERS_DE_PROJETS` : un dossier ainsi
+  nommé absent, ou qui n'est pas un dossier, est une réserve) et dans le registre de Cargo (celui de `CARGO_HOME` s'il
+  est posé : relatif ou introuvable, une réserve ; ses index de crates.io seulement ; un index privé est compté et dit
+  en note, non jugé ; un lien vers un dossier du registre est
   dit, celui d'un paquet jugé par son nom) : `Cargo.lock` (lu fermé, dans un paquet comme hors d'eux : une clé, un
   en-tête ou une valeur que Cargo n'écrit pas le rend illisible, dit), `package-lock.json` (v1 à v3, lu comme npm
   l'installe : `packages` dès qu'il est là, `dependencies` seulement sans lui ; un paquet d'un autre hôte que le
