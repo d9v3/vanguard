@@ -1397,7 +1397,8 @@ fn source_manquante(mut constat: Constat, raison: String) -> Constat {
 /// Une faille au catalogue KEV, ou une probabilité élevée selon l'EPSS, sort nommée en tête (`avec_exploitees`,
 /// `avec_epss`) ; seule la première rend le constat critique. L'EPSS ne fait que monter : une faille d'EPSS au moins
 /// `epss::SEUIL` rend le constat au moins moyen, même sans correctif publié ; une faille sans score, ou un classement
-/// qui manque, ne baisse rien et n'est jamais dite faible : la réserve le dit.
+/// qui manque, ne baisse rien et n'est jamais dite faible : la réserve le dit. Un classement suspect ou sous réserve
+/// qui ne fait rien monter compte comme un classement qui manque (`source_manquante`).
 fn avec_epss(
     mut constat: Constat,
     failles: &[Faille],
@@ -1445,6 +1446,15 @@ fn avec_epss(
     // Chaque réserve nomme déjà l'EPSS : une phrase à la suite, sans « Réserve EPSS : » devant.
     for r in classement.a_dire() {
         constat.message = format!("{} {}", constat.message, phrase(&majuscule(r)));
+    }
+    // Un classement qui n'a pas pu juger les CVE d'ici (liste suspecte, refusée, vieille, figée) et n'a rien fait
+    // monter : comme un classement absent, le constat qu'il aurait pu faire monter n'est plus compté vérifié (la
+    // règle de dernieres-failles, kev/resultat.rs, et de la chaîne de développement).
+    if elevees.is_empty()
+        && (classement.suspect || !classement.reserves.is_empty())
+        && let Some(raison) = classement.reserves.first().or(classement.sans_score.as_ref())
+    {
+        constat = source_manquante(constat, raison.clone());
     }
     constat
 }
@@ -3618,6 +3628,66 @@ mod tests_suivi_arch {
         let c = bilan_epss(&l2, &ici, Ok(Kev::default()), Err("hôte injoignable".into()));
         assert!(avec.probleme > Some(Niveau::Info));
         assert_eq!((c.probleme, c.verifie), (avec.probleme, avec.verifie));
+    }
+
+    /// Campagne FM, run 1, point 4 : un classement EPSS rendu mais suspect (la plupart des CVE sans score) ou sous
+    /// réserve (liste reçue refusée, copie vieille) qui ne fait rien monter laisse le constat non vérifié, comme un
+    /// classement absent ; la raison est sa première réserve, ou `sans_score`. Une faille qu'il fait monter le garde
+    /// vérifié.
+    #[test]
+    fn epss_suspect_pas_compte_verifie() {
+        use crate::modele::{Precision, Raison};
+        if crate::parametres::hors_ligne() {
+            return crate::essais::saute("hors ligne voulu : la réserve ne s'y applique pas (voulu, essayé à part)");
+        }
+        let octets = suivi_invente(
+            1_200,
+            &[(2026, 200)],
+            &[groupe("essai-pam", "Vulnerable", "Low", None, &["CVE-2020-80002"])],
+        );
+        let ici = installes(&[("essai-pam", "1.0-1")]);
+        let l = lu(&octets, None, false);
+        let mut suspect = Classement::pour_essai(&[], &[]);
+        suspect.suspect = true;
+        suspect.sans_score = Some("1 faille(s) sur 1 sans score EPSS".into());
+        let refus = "copie EPSS d'avant (vieille de 2 jours) gardée : liste reçue refusée";
+        let cas = [
+            (
+                bilan_epss(&l, &ici, Ok(Kev::default()), Ok(suspect)),
+                "1 faille(s) sur 1 sans score EPSS",
+            ),
+            (
+                bilan_epss(&l, &ici, Ok(Kev::default()), Ok(Classement::pour_essai(&[], &[refus]))),
+                refus,
+            ),
+            (
+                bilan_epss(&l, &ici, Ok(Kev::default()), Err("pas d'Internet ?".into())),
+                "classement EPSS non disponible : pas d'Internet ?",
+            ),
+        ];
+        for (c, raison) in &cas {
+            assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), false), "{}", c.message);
+            assert!(
+                matches!(&c.precision, Precision::NonVerifie(Raison::Illisible(r)) if r == raison),
+                "{:?}",
+                c.precision
+            );
+            assert!(c.coherent());
+        }
+        // Quelques CVE sans score, sans réserve : la liste est crue, le constat reste vérifié.
+        let mut note = Classement::pour_essai(&[], &[]);
+        note.sans_score = Some("1 faille(s) sur 3 sans score EPSS".into());
+        let c = bilan_epss(&l, &ici, Ok(Kev::default()), Ok(note));
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), true));
+        // Sous réserve, mais la faille monte : trouvée, elle est vraie.
+        let c = bilan_epss(
+            &l,
+            &ici,
+            Ok(Kev::default()),
+            Ok(Classement::pour_essai(&[("CVE-2020-80002", 0.5)], &[refus])),
+        );
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Moyen), true));
+        assert!(matches!(c.precision, Precision::Aucune), "{:?}", c.precision);
     }
 
     /// Campagne FM, run 1 : un suivi peu tenu est dit aux dernières failles exploitées comme au bilan. Les CVE trouvées
