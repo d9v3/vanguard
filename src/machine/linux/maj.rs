@@ -3674,9 +3674,9 @@ mod tests_suivi_arch {
     #[test]
     fn kev_sous_reserve_pas_compte_verifie() {
         use crate::modele::{Precision, Raison};
-        if crate::parametres::hors_ligne() {
-            return crate::essais::saute("hors ligne voulu : la réserve ne s'y applique pas (voulu, essayé à part)");
-        }
+        // Hors ligne voulu, la réserve est dite mais ne retire pas « vérifié », exprès (`source_manquante`) : essayé
+        // aussi, plutôt que sauté.
+        let hors = crate::parametres::hors_ligne();
         let octets = suivi_invente(
             1_200,
             &[(2026, 200)],
@@ -3693,9 +3693,9 @@ mod tests_suivi_arch {
         };
         let c = avec(Kev::default());
         let texte = format!("failles exploitées (catalogue KEV) sous réserve : {reserve}");
-        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), false), "{}", c.message);
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), hors), "{}", c.message);
         assert!(
-            matches!(&c.precision, Precision::NonVerifie(Raison::Illisible(r)) if *r == texte),
+            hors || matches!(&c.precision, Precision::NonVerifie(Raison::Illisible(r)) if *r == texte),
             "{:?}",
             c.precision
         );
@@ -3726,9 +3726,9 @@ mod tests_suivi_arch {
     #[test]
     fn epss_suspect_pas_compte_verifie() {
         use crate::modele::{Precision, Raison};
-        if crate::parametres::hors_ligne() {
-            return crate::essais::saute("hors ligne voulu : la réserve ne s'y applique pas (voulu, essayé à part)");
-        }
+        // Hors ligne voulu, la réserve est dite mais ne retire pas « vérifié », exprès (`source_manquante`) : essayé
+        // aussi, plutôt que sauté.
+        let hors = crate::parametres::hors_ligne();
         let octets = suivi_invente(
             1_200,
             &[(2026, 200)],
@@ -3755,9 +3755,9 @@ mod tests_suivi_arch {
             ),
         ];
         for (c, raison) in &cas {
-            assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), false), "{}", c.message);
+            assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), hors), "{}", c.message);
             assert!(
-                matches!(&c.precision, Precision::NonVerifie(Raison::Illisible(r)) if r == raison),
+                hors || matches!(&c.precision, Precision::NonVerifie(Raison::Illisible(r)) if r == raison),
                 "{:?}",
                 c.precision
             );
