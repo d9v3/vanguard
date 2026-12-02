@@ -363,22 +363,44 @@ fn canaris_telecharger() {
 
 /// Les fiches `MAL-` de npm, demandées une à une par le bilan : la plus récente de la liste du jour (`brut/osv-npm`),
 /// demandée à sa vraie adresse et passée au lecteur du programme (`osv::fiche_npm`). Une fiche qui changerait de
-/// chemin ou de forme se voit dans la nuit, avant que les bilans ne la mettent en échec chez tout le monde.
+/// chemin ou de forme se voit dans la nuit, avant que les bilans ne la mettent en échec chez tout le monde. Une fiche
+/// retirée ne porte pas forcément de paquet : la suivante est demandée (`FICHES_NPM_CANARI` au plus) ; toutes
+/// retirées, la nuit dit « non vérifié », jamais « ok ».
 fn canari_fiche_npm(dossier: &Path) -> serde_json::Value {
     const ID: &str = "osv-npm-fiche";
+    const FICHES_NPM_CANARI: usize = 3;
     let Ok(liste) = std::fs::read(dossier.join("brut").join("osv-npm")) else {
         return serde_json::json!({"id": ID, "etat": "sans-reponse", "octets": 0, "raison": "liste de npm non reçue"});
     };
-    let Some((id, adresse)) = crate::protection::osv::adresse_vraie_fiche_npm_recente(&liste) else {
+    let fiches = crate::protection::osv::adresses_vraies_fiches_npm_recentes(&liste, FICHES_NPM_CANARI);
+    if fiches.is_empty() {
         return serde_json::json!({"id": ID, "etat": "format", "octets": 0, "raison": "aucune fiche MAL- dans la liste"});
-    };
-    let lecteur = |b: &[u8]| tel_quel(crate::protection::osv::fiche_npm_lisible(&id, b), b);
-    juger(
-        ID,
-        crate::protection::osv::demande_fiche_npm(&adresse),
-        &lecteur,
-        dossier,
-    )
+    }
+    let mut retirees = 0usize;
+    for (id, adresse) in &fiches {
+        let lecteur = |b: &[u8]| tel_quel(crate::protection::osv::fiche_npm_lisible(id, b), b);
+        let mut v = juger(
+            ID,
+            crate::protection::osv::demande_fiche_npm(adresse),
+            &lecteur,
+            dossier,
+        );
+        let recue = std::fs::read(dossier.join("brut").join(ID)).unwrap_or_default();
+        if v["etat"] == "ok" && crate::protection::osv::fiche_npm_retiree(id, &recue) {
+            retirees = retirees.saturating_add(1);
+            continue;
+        }
+        if retirees > 0 {
+            v["retirees_sautees"] = retirees.into();
+        }
+        return v;
+    }
+    serde_json::json!({
+        "id": ID,
+        "etat": "non-verifie",
+        "octets": 0,
+        "raison": format!("les {retirees} fiches MAL- les plus récentes sont retirées : forme « paquet de npm » non vérifiée"),
+    })
 }
 
 /// Le logiciel suivi dont la fiche reconnaît cette ligne du catalogue (nom interne fixe), sinon `None` : une faille
@@ -735,6 +757,9 @@ fn lecture_de_l_export(eco: crate::protection::osv::verrous::Ecosysteme, brut: &
         .and_then(|echeance| osv::lecture_jugee(eco, brut, echeance));
     serde_json::json!({
         "lisible": lue.is_some(),
+        // Relecture de FM-4 (gardes-06) : la taille compressée a sa borne aussi (EXPORT_MAX, `osv::source`).
+        "compresses": brut.len(),
+        "compresses_max": osv::EXPORT_MAX,
         "decompresses": lue.as_ref().map(|(p, _, _)| p.decompresses),
         "borne": osv::BORNES.total,
         "retenus": lue.as_ref().map(|(_, r, _)| *r),
@@ -1226,15 +1251,23 @@ fn canari_fiche_npm_et_lecture_d_export() {
     use crate::protection::osv::{self, tests::fiche_inventee};
     let liste = b"2026-11-30T10:00:00Z,MAL-2026-7\n2026-11-30T12:00:00Z,MAL-2026-9\n\
                   2026-11-30T13:00:00Z,GHSA-aaaa-bbbb-cccc\n2026-11-29T10:00:00Z,MAL-2026-8\n";
-    let (id, adresse) = osv::adresse_vraie_fiche_npm_recente(liste).unwrap();
-    assert_eq!(id, "MAL-2026-9");
+    let fiches = osv::adresses_vraies_fiches_npm_recentes(liste, 3);
+    let ids: Vec<&str> = fiches.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, ["MAL-2026-9", "MAL-2026-7", "MAL-2026-8"]);
     assert_eq!(
-        adresse,
+        fiches[0].1,
         "https://storage.googleapis.com/osv-vulnerabilities/npm/MAL-2026-9.json"
     );
-    assert!(osv::adresse_vraie_fiche_npm_recente(b"2026-11-30T13:00:00Z,GHSA-aaaa-bbbb-cccc\n").is_none());
+    assert_eq!(
+        osv::adresses_vraies_fiches_npm_recentes(b"2026-11-30T13:00:00Z,GHSA-aaaa-bbbb-cccc\n", 3),
+        Vec::new()
+    );
     let bonne = fiche_inventee("MAL-2026-9", "npm", "paquet-invente", 1_774_000_000);
     assert!(osv::fiche_npm_lisible("MAL-2026-9", bonne.as_bytes()));
+    // Ronde 3 (npm-5) : une fiche retirée est lisible mais ne vérifie pas la forme « paquet de npm » : passée.
+    let retiree = bonne.replacen('{', "{\"withdrawn\":\"2026-11-30T00:00:00Z\",", 1);
+    assert!(osv::fiche_npm_retiree("MAL-2026-9", retiree.as_bytes()));
+    assert!(!osv::fiche_npm_retiree("MAL-2026-9", bonne.as_bytes()));
     assert!(!osv::fiche_npm_lisible("MAL-2026-8", bonne.as_bytes()));
     assert!(!osv::fiche_npm_lisible("MAL-2026-9", b"<html>portail</html>"));
     // Lisible mais sans paquet de npm (`affected` renommé, écosystème écrit autrement) : elle ne jugerait rien.

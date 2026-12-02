@@ -468,9 +468,11 @@ pub(crate) fn juger_selon(r: &Recherche, sujet: Sujet, source: &mut dyn FnMut(Ec
         }
         if base.restantes > 0 {
             reserves.push(if base.restantes <= osv::FICHES_PAR_BILAN {
+                // Relecture de FM-4 (npm-6) : sans date promise (une fiche qui répond toujours 403, ou refusée liste
+                // des échecs pleine, reste à lire sans fin) ; comptée, jamais tue.
                 trf!(
-                    "{nom_eco} : {} fiches nouvelles pas encore lues (au prochain bilan)",
-                    "{nom_eco}: {} new records not read yet (next check)",
+                    "{nom_eco} : {} fiches nouvelles pas encore lues (redemandées aux bilans suivants)",
+                    "{nom_eco}: {} new records not read yet (requested again at the next checks)",
                     base.restantes
                 )
             } else {

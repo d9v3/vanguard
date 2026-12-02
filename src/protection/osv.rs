@@ -151,9 +151,11 @@ const INDEX_MAX: usize = 400_000;
 /// remodifiée d'un coup, fiches qui échouent en tête) ne fait pas attendre sans fin une `MAL-` du jour.
 const RECENTES_PAR_BILAN: usize = FICHES_PAR_BILAN / 4;
 /// Une fiche qui échoue par sa faute à autant de bilans (404 ou 410, réponse 200 illisible ou trop grosse) n'est plus
-/// attendue : nommée en réserve, elle est relue au plus une fois par `RELECTURE_NPM` (`RELUES_NPM` par bilan) jusqu'à
-/// ce qu'elle soit relue saine (elle sort alors de la liste des échecs) ou que la liste ne la nomme plus. Une panne
-/// du transport (pas de réponse, 5xx, 429, autre code) ne compte jamais : la fiche reste « pas encore lue ».
+/// attendue : nommée en réserve, elle est relue au plus une fois par `RELECTURE_NPM` (`RELUES_NPM` par bilan au
+/// moins, le reste du plafond d'un bilan au plus) jusqu'à ce qu'elle soit relue saine (elle sort alors de la liste des
+/// échecs) ou que la liste ne la nomme plus. Une panne du transport (pas de réponse, 5xx, 429, autre code) ne compte
+/// jamais : la fiche reste « pas encore lue ». Un échec « fautif » ne compte que si une fiche du même bilan a été
+/// posée saine (un témoin) : un mandataire qui rend sa page à toutes les fiches n'en met aucune en échec.
 const ESSAIS_NPM: u8 = 3;
 const RELECTURE_NPM: Duration = Duration::from_hours(24);
 const RELUES_NPM: usize = 32;
@@ -166,6 +168,10 @@ const REFAIT_DIT: Duration = BASE_MAX;
 /// Une fiche réduite de l'index (JSON) : au-delà, ses paquets sont gardés « toutes versions » (prudent : un nom
 /// touché crie, jamais il ne se tait), pour que 1 000 fiches forgées d'un Mio ne fassent pas un index de 1 Gio.
 const FICHE_NPM_MAX: usize = 64 << 10;
+/// Une fiche réduite plus grosse n'est pas normale (une vraie en fait environ 220 octets) : l'index plein, elles
+/// partent les premières (en échec « trop grosse », nommées), avant toute fiche ancienne, pour que 1 000 fiches
+/// forgées ne chassent pas des centaines de milliers de vraies.
+const FICHE_NPM_GROSSE: usize = 8 << 10;
 /// Versions et événements gardés au plus par paquet d'une fiche réduite (même repli au-delà).
 const VERSIONS_NPM_MAX: usize = 1_000;
 const EVENEMENTS_NPM_MAX: usize = 64;
@@ -291,17 +297,28 @@ pub(crate) fn adresses_vraies() -> Vec<String> {
     v
 }
 
-/// La fiche `MAL-` de npm la plus récente d'une liste (la dernière à sa date la plus grande), à sa vraie adresse :
-/// le canari des fiches de npm.
+/// Les `n` fiches `MAL-` de npm les plus récentes d'une liste (de la plus récente à la plus ancienne, sans doublon), à
+/// leur vraie adresse : le canari des fiches de npm, qui passe à la suivante quand la plus récente est retirée.
 #[cfg(test)]
-pub(crate) fn adresse_vraie_fiche_npm_recente(liste: &[u8]) -> Option<(String, String)> {
-    let l = npm::lire(liste)?;
-    let (_, id) = l
-        .lues
-        .iter()
-        .filter(|(_, id)| npm::mal_sure(id))
-        .max_by_key(|(d, _)| *d)?;
-    Some(((*id).to_string(), adresse_fiche_npm(BASE, id)?))
+pub(crate) fn adresses_vraies_fiches_npm_recentes(liste: &[u8], n: usize) -> Vec<(String, String)> {
+    let Some(l) = npm::lire(liste) else {
+        return Vec::new();
+    };
+    let mut mal: Vec<(i64, &str)> = l.lues.iter().copied().filter(|(_, id)| npm::mal_sure(id)).collect();
+    mal.sort_by_key(|(d, _)| std::cmp::Reverse(*d));
+    let mut vues = std::collections::HashSet::new();
+    mal.into_iter()
+        .filter(|(_, id)| vues.insert(*id))
+        .filter_map(|(_, id)| Some((id.to_string(), adresse_fiche_npm(BASE, id)?)))
+        .take(n)
+        .collect()
+}
+
+/// Une fiche `MAL-` de npm reçue, lisible et retirée : elle ne juge rien, sa forme « paquet de npm » ne se vérifie
+/// pas sur elle.
+#[cfg(test)]
+pub(crate) fn fiche_npm_retiree(id: &str, octets: &[u8]) -> bool {
+    fiche_npm(id, 0, octets).is_some_and(|f| f.retiree)
 }
 
 /// Une fiche `MAL-` de npm reçue que le bilan garderait (`fiche_npm`) et qui juge un paquet : le verdict du canari.
@@ -414,6 +431,8 @@ pub(crate) enum RaisonRefait {
     Illisible,
     /// Hors de ses bornes (`INDEX_MAX`, `EN_ECHEC_MAX`).
     Demesure,
+    /// Plein (`INDEX_MAX`, `INDEX_OCTETS_MAX`) : les plus anciennes fiches sont parties, `depuis` a avancé.
+    Plein,
 }
 
 impl RaisonRefait {
@@ -422,6 +441,7 @@ impl RaisonRefait {
             RaisonRefait::Copie(r) => r.raison().to_string(),
             RaisonRefait::Illisible => tr!("illisible", "unreadable").to_string(),
             RaisonRefait::Demesure => tr!("démesuré", "oversized").to_string(),
+            RaisonRefait::Plein => tr!("index plein", "index full").to_string(),
         }
     }
 }
@@ -499,8 +519,9 @@ impl IndexNpm {
     }
 
     /// Garde les `n` fiches les plus récentes ; `depuis` passe après la plus vieille ligne retirée (les lignes plus
-    /// anciennes ne sont plus lues, et la note le dit), et les échecs d'avant `depuis` partent avec elles.
-    fn garder_les_plus_recentes(&mut self, n: usize) {
+    /// anciennes ne sont plus lues), les échecs d'avant `depuis` partent avec elles, et l'index le note (`refait`,
+    /// « index plein », dit en réserve pendant `REFAIT_DIT` : une perte, jamais une simple date).
+    fn garder_les_plus_recentes(&mut self, n: usize, maintenant: i64) {
         if self.fiches.len() <= n {
             return;
         }
@@ -509,29 +530,67 @@ impl IndexNpm {
         self.fiches.truncate(n);
         if let Some(r) = retiree {
             self.depuis = self.depuis.max(r.saturating_add(1));
+            self.refait = Some(Refait {
+                le: maintenant,
+                raison: RaisonRefait::Plein,
+            });
         }
         let depuis = self.depuis;
         self.en_echec.retain(|e| e.ligne >= depuis);
         self.jusqu_a = self.jusqu_a.max(self.depuis);
     }
 
-    /// Au-delà d'`INDEX_MAX`, les plus anciennes partent, et `depuis` le dit.
-    fn borner(&mut self) {
-        self.garder_les_plus_recentes(INDEX_MAX);
+    /// Au-delà d'`INDEX_MAX`, les plus anciennes partent, et c'est dit.
+    fn borner(&mut self, maintenant: i64) {
+        self.garder_les_plus_recentes(INDEX_MAX, maintenant);
     }
 
-    /// Borne aussi en octets (`INDEX_OCTETS_MAX`, le JSON écrit) : les plus anciennes partent jusqu'à ce qu'il tienne.
-    fn borner_en_octets(&mut self) {
-        let fiches: Vec<usize> = self
-            .fiches
-            .iter()
-            .map(|f| serde_json::to_vec(f).map_or(usize::MAX, |o| o.len().saturating_add(1)))
-            .collect();
-        let total = serde_json::to_vec(self).map_or(usize::MAX, |o| o.len());
+    /// Borne aussi en octets (`INDEX_OCTETS_MAX`, le JSON écrit) : les fiches anormalement grosses
+    /// (`FICHE_NPM_GROSSE`) partent d'abord, en échec « trop grosse » (nommées, relues) ; puis, s'il le faut, les plus
+    /// anciennes, jusqu'à ce qu'il tienne.
+    fn borner_en_octets(&mut self, maintenant: i64) {
+        let taille = |f: &FicheNpm| serde_json::to_vec(f).map_or(usize::MAX, |o| o.len().saturating_add(1));
         let budget = usize::try_from(INDEX_OCTETS_MAX).unwrap_or(usize::MAX);
+        let mut total = serde_json::to_vec(self).map_or(usize::MAX, |o| o.len());
         if total <= budget {
             return;
         }
+        let mut grosses: Vec<(usize, usize)> = self
+            .fiches
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (taille(f), i))
+            .filter(|(t, _)| *t > FICHE_NPM_GROSSE)
+            .collect();
+        grosses.sort_unstable_by_key(|(t, _)| std::cmp::Reverse(*t));
+        let mut parties = std::collections::HashSet::new();
+        for (t, i) in grosses {
+            if total <= budget {
+                break;
+            }
+            total = total.saturating_sub(t);
+            parties.insert(i);
+        }
+        if !parties.is_empty() {
+            let mut k = 0usize;
+            let mut en_trop = Vec::new();
+            self.fiches.retain(|f| {
+                let garde = !parties.contains(&k);
+                k = k.saturating_add(1);
+                if !garde {
+                    en_trop.push((f.id.clone(), f.ligne));
+                }
+                garde
+            });
+            for (id, ligne) in en_trop {
+                self.noter_durable(&id, ligne, RaisonNpm::TropGrosse, maintenant);
+            }
+            total = serde_json::to_vec(self).map_or(usize::MAX, |o| o.len());
+            if total <= budget {
+                return;
+            }
+        }
+        let fiches: Vec<usize> = self.fiches.iter().map(taille).collect();
         let des_fiches = fiches.iter().fold(0usize, |n, t| n.saturating_add(*t));
         let reste = budget.saturating_sub(total.saturating_sub(des_fiches));
         let mut par_ligne: Vec<(i64, usize)> = self.fiches.iter().map(|f| f.ligne).zip(fiches).collect();
@@ -544,7 +603,17 @@ impl IndexNpm {
                 cumul <= reste
             })
             .count();
-        self.garder_les_plus_recentes(n);
+        self.garder_les_plus_recentes(n, maintenant);
+    }
+
+    /// Un échec durable d'emblée pour `id` (une fiche que l'index ne peut pas garder) : nommé en réserve et relu
+    /// comme les autres. La liste pleine : rien, la fiche reste « pas encore lue » (dit).
+    fn noter_durable(&mut self, id: &str, ligne: i64, raison: RaisonNpm, maintenant: i64) {
+        for _ in 0..ESSAIS_NPM {
+            if self.noter_echec(id, ligne, raison, maintenant) {
+                break;
+            }
+        }
     }
 
     /// Les fiches `MAL-` de `lignes` (la liste) encore à lire, des plus anciennes aux plus récentes : toutes celles
@@ -577,20 +646,17 @@ impl IndexNpm {
         v
     }
 
-    /// Les échecs durables à relire à `maintenant` : leur dernier essai date d'au moins `RELECTURE_NPM`, les plus
-    /// anciens d'abord, `RELUES_NPM` au plus. Leur relecture ne fait jamais de trou.
-    fn a_relire(&self, maintenant: i64) -> Vec<(i64, String)> {
+    /// Les échecs durables à relire à `maintenant` : leur dernier essai date d'au moins `RELECTURE_NPM`, sauf ceux
+    /// déjà candidats (`deja`), les plus anciens d'abord, `n` au plus. Leur relecture ne fait jamais de trou.
+    fn a_relire(&self, maintenant: i64, deja: &std::collections::HashSet<&str>, n: usize) -> Vec<(i64, String)> {
         let avant = maintenant.saturating_sub_unsigned(RELECTURE_NPM.as_secs());
         let mut v: Vec<&EchecNpm> = self
             .en_echec
             .iter()
-            .filter(|e| e.durable() && e.dernier <= avant)
+            .filter(|e| e.durable() && e.dernier <= avant && !deja.contains(e.id.as_str()))
             .collect();
         v.sort_by_key(|e| e.dernier);
-        v.into_iter()
-            .take(RELUES_NPM)
-            .map(|e| (e.ligne, e.id.clone()))
-            .collect()
+        v.into_iter().take(n).map(|e| (e.ligne, e.id.clone())).collect()
     }
 }
 
@@ -603,9 +669,14 @@ enum IndexLu {
 }
 
 /// L'index gardé au lieu `lieu`. Refusé, jamais « absent » : un index effacé sous son sceau, changé ou illisible est
-/// refait depuis la fenêtre, et la perte est dite.
+/// mis de côté, refait depuis la fenêtre, et la perte est dite ; daté dans le futur, il est gardé tel quel.
 fn index_npm_au(lieu: (&str, &str)) -> IndexLu {
-    let octets = match crate::socle::cache::gardee(lieu, INDEX_OCTETS_MAX) {
+    index_npm_de(crate::socle::cache::gardee(lieu, INDEX_OCTETS_MAX))
+}
+
+/// L'index d'après la lecture de sa copie.
+fn index_npm_de(lue: Result<Option<(Vec<u8>, Duration)>, crate::socle::cache::Refus>) -> IndexLu {
+    let octets = match lue {
         Ok(None) => return IndexLu::Absent,
         Ok(Some((octets, _))) => octets,
         Err(r) => return IndexLu::Refuse(RaisonRefait::Copie(r)),
@@ -620,14 +691,15 @@ fn index_npm_au(lieu: (&str, &str)) -> IndexLu {
     }
 }
 
-/// Écrit l'index, scellé, borné d'abord en octets (`INDEX_OCTETS_MAX`) ; `Err` seulement si le disque refuse.
-fn garder_index(lieu: (&str, &str), index: &mut IndexNpm) -> std::io::Result<()> {
-    index.borner_en_octets();
+/// Écrit l'index, scellé, sous le verrou tenu depuis sa lecture, borné d'abord en octets (`INDEX_OCTETS_MAX`) ; `Err`
+/// seulement si le disque refuse.
+fn garder_index(tenue: &crate::socle::cache::Tenue<'_>, index: &mut IndexNpm, maintenant: i64) -> std::io::Result<()> {
+    index.borner_en_octets(maintenant);
     let octets = serde_json::to_vec(index).map_err(std::io::Error::other)?;
     if u64::try_from(octets.len()).unwrap_or(u64::MAX) > INDEX_OCTETS_MAX {
         return Err(std::io::Error::other("index démesuré"));
     }
-    crate::socle::cache::garder_derivee(lieu, &octets)
+    tenue.garder(&octets)
 }
 
 /// Un paquet touché, gardé « toutes versions » : sa fiche ne se garde pas en entier, le nom seul la juge (prudent).
@@ -669,35 +741,56 @@ pub(crate) struct EtatNpm {
     pub restantes: usize,
     /// La première raison d'une demande qui n'a rien donné.
     pub echec: Option<Echec>,
-    /// L'index n'a pas pu être gardé : refait au bilan suivant.
+    /// L'index n'a pas pu être gardé (disque plein, démesuré, ou tenu par un autre bilan) : l'index d'avant sert.
     pub non_garde: bool,
+    /// Des fiches ont échoué « par leur faute » sans qu'aucune fiche de ce bilan ne soit posée saine, pas même le
+    /// témoin : un mandataire qui rend sa page à tout ? Leurs échecs ne sont pas comptés (elles restent à lire), dit.
+    pub sans_temoin: bool,
 }
 
-/// Une fiche reçue (ou pas) pour `id`, demandée pour sa ligne `date` : posée dans l'index, ou son échec noté quand
-/// c'est la faute de la fiche. `true` : lue, ou en échec durable (elle n'est plus attendue) ; `false` : toujours à lire
-/// (pas demandée, panne du transport, travail sans Internet, échec pas encore durable).
-fn recevoir(
-    index: &mut IndexNpm,
-    etat: &mut EtatNpm,
-    (date, id): (i64, &str),
-    recue: Option<Recue>,
-    maintenant: i64,
-) -> bool {
+/// Ce qu'a donné une fiche demandée.
+enum Issue {
+    /// Pas demandée (plafond, délai) : toujours à lire.
+    PasDemandee,
+    /// Reçue et lisible.
+    Lue(FicheNpm),
+    /// Un échec qui serait la faute de la fiche (404 ou 410, illisible, trop grosse) : compté seulement avec un
+    /// témoin sain du même bilan.
+    Fautive(RaisonNpm),
+    /// Une panne du transport : ne compte jamais.
+    Panne,
+}
+
+/// Ce que dit la réponse `recue` pour `id` (demandée pour sa ligne `date`) ; la première panne notée dans `etat`.
+fn issue(etat: &mut EtatNpm, (date, id): (i64, &str), recue: Option<Recue>) -> Issue {
     match recue {
-        None => false,
-        Some(Ok(octets)) => {
-            if let Some(f) = fiche_npm(id, date, &octets) {
-                index.poser(f);
-                true
-            } else {
+        None => Issue::PasDemandee,
+        Some(Ok(octets)) => fiche_npm(id, date, &octets).map_or_else(
+            || {
                 etat.echec.get_or_insert(Echec::Illisible);
-                index.noter_echec(id, date, RaisonNpm::Illisible, maintenant)
-            }
-        }
+                Issue::Fautive(RaisonNpm::Illisible)
+            },
+            Issue::Lue,
+        ),
         Some(Err(e)) => {
             etat.echec.get_or_insert(e);
-            RaisonNpm::de(e).is_some_and(|r| index.noter_echec(id, date, r, maintenant))
+            RaisonNpm::de(e).map_or(Issue::Panne, Issue::Fautive)
         }
+    }
+}
+
+/// Une fiche demandée pour `id` (sa ligne `date`) : posée dans l'index, ou son échec noté quand c'est la faute de la
+/// fiche et qu'un témoin de ce bilan a été lu sain. `true` : lue, ou en échec durable (elle n'est plus attendue) ;
+/// `false` : toujours à lire (pas demandée, panne du transport, travail sans Internet, sans témoin, échec pas encore
+/// durable).
+fn recevoir(index: &mut IndexNpm, (date, id): (i64, &str), issue: Issue, temoin: bool, maintenant: i64) -> bool {
+    match issue {
+        Issue::Lue(f) => {
+            index.poser(f);
+            true
+        }
+        Issue::Fautive(r) if temoin => index.noter_echec(id, date, r, maintenant),
+        Issue::Fautive(_) | Issue::Panne | Issue::PasDemandee => false,
     }
 }
 
@@ -723,16 +816,28 @@ fn lire_fiches_npm(base: &str, liste: &[u8], lieu: (&str, &str), maintenant: i64
         restantes: 0,
         echec: None,
         non_garde: false,
+        sans_temoin: false,
     };
     let Some(lignes) = npm::lire(liste) else {
         etat.echec = Some(Echec::Illisible);
         return etat;
     };
-    let (mut index, neuf) = match index_npm_au(lieu) {
+    // L'index lu et réécrit sous son verrou : jamais lu entre sa copie et son sceau (refusé à tort, puis écrasé), ni
+    // réécrit par un autre bilan entre les deux. Tenu ailleurs au-delà de l'attente : rien n'est lu ni écrit, dit.
+    let Ok(tenue) = crate::socle::cache::tenir(lieu) else {
+        etat.non_garde = true;
+        return etat;
+    };
+    let (mut index, neuf) = match index_npm_de(tenue.gardee(INDEX_OCTETS_MAX)) {
         IndexLu::Lu(i) => (i, false),
         IndexLu::Absent => (IndexNpm::neuf(maintenant), true),
-        // Refusé : refait depuis la fenêtre, et la perte est gardée dans l'index pour être dite (`source_npm`).
+        // Daté dans le futur (une horloge qui retarde) : rien n'est réécrit ; l'index resservira quand l'horloge
+        // l'aura rattrapé, et `source_npm` le dit.
+        IndexLu::Refuse(RaisonRefait::Copie(crate::socle::cache::Refus::DateFuture)) => return etat,
+        // Refusé autrement : mis de côté (`.refuse`, la perte s'annule en le remettant), refait depuis la fenêtre, et
+        // la perte est gardée dans l'index pour être dite (`source_npm`).
         IndexLu::Refuse(raison) => {
+            let _ = tenue.mettre_de_cote();
             let mut i = IndexNpm::neuf(maintenant);
             i.refait = Some(Refait { le: maintenant, raison });
             (i, true)
@@ -741,11 +846,12 @@ fn lire_fiches_npm(base: &str, liste: &[u8], lieu: (&str, &str), maintenant: i64
     let candidates = index.a_lire(&lignes.lues);
     let positions = choisies(candidates.len());
     let deja: std::collections::HashSet<&str> = candidates.iter().map(|(_, id)| *id).collect();
-    let relire: Vec<(i64, String)> = index
-        .a_relire(maintenant)
-        .into_iter()
-        .filter(|(_, id)| !deja.contains(id.as_str()))
-        .collect();
+    // Le reste du plafond va aux relectures quand les candidates ne le remplissent pas.
+    let relire = index.a_relire(
+        maintenant,
+        &deja,
+        RELUES_NPM.max(FICHES_PAR_BILAN.saturating_sub(positions.len())),
+    );
     let a_demander: Vec<(i64, &str)> = positions
         .iter()
         .filter_map(|&p| candidates.get(p).copied())
@@ -758,26 +864,66 @@ fn lire_fiches_npm(base: &str, liste: &[u8], lieu: (&str, &str), maintenant: i64
             *place = recues.next();
         }
     }
-    // Changé : une fiche reçue, ou un échec de la fiche noté (jamais une panne du transport seule).
-    let change_de = |r: &Option<Recue>| match r {
-        Some(Ok(_)) => true,
-        Some(Err(e)) => RaisonNpm::de(*e).is_some(),
-        None => false,
-    };
+    let issues: Vec<Issue> = candidates
+        .iter()
+        .zip(par_candidate)
+        .map(|(&c, r)| issue(&mut etat, c, r))
+        .collect();
+    let des_relectures: Vec<Issue> = relire
+        .iter()
+        .zip(recues)
+        .map(|((l, id), r)| issue(&mut etat, (*l, id), Some(r)))
+        .collect();
+    // Le témoin : une fiche de ce bilan posée saine. Sans elle, avant de compter un échec « fautif », la fiche déjà
+    // lue la plus récente est redemandée : un mandataire qui rend sa page à toutes les fiches ne les met pas en échec.
+    let fautives = issues
+        .iter()
+        .chain(&des_relectures)
+        .any(|i| matches!(i, Issue::Fautive(_)));
+    let mut temoin = issues.iter().chain(&des_relectures).any(|i| matches!(i, Issue::Lue(_)));
     let mut change = false;
+    if fautives && !temoin {
+        let connue = index
+            .fiches
+            .iter()
+            .filter(|f| !f.retiree)
+            .max_by_key(|f| f.ligne)
+            .map(|f| (f.ligne, f.id.clone()));
+        if let Some((ligne, id)) = connue
+            && let Some(Ok(octets)) = demander_fiches_npm(base, &[(ligne, id.as_str())]).into_iter().next()
+            && let Some(f) = fiche_npm(&id, ligne, &octets)
+        {
+            index.poser(f);
+            temoin = true;
+            change = true;
+        }
+        etat.sans_temoin = !temoin;
+    }
+    // Changé : une fiche reçue, ou un échec de la fiche noté (jamais une panne du transport seule).
+    let change_de = |i: &Issue| match i {
+        Issue::Lue(_) => true,
+        Issue::Fautive(_) => temoin,
+        Issue::Panne | Issue::PasDemandee => false,
+    };
     let mut premier_trou: Option<i64> = None;
-    for (&candidate, recue) in candidates.iter().zip(par_candidate) {
-        change |= change_de(&recue);
-        if !recevoir(&mut index, &mut etat, candidate, recue, maintenant) {
+    for (&candidate, i) in candidates.iter().zip(issues) {
+        change |= change_de(&i);
+        if !recevoir(&mut index, candidate, i, temoin, maintenant) {
             premier_trou.get_or_insert(candidate.0);
             etat.restantes = etat.restantes.saturating_add(1);
         }
     }
-    // Les échecs durables relus : sortis quand ils sont relus sains, jamais un trou s'ils échouent encore.
-    for ((ligne, id), recue) in relire.iter().zip(recues) {
-        let recue = Some(recue);
-        change |= change_de(&recue);
-        recevoir(&mut index, &mut etat, (*ligne, id), recue, maintenant);
+    // Les échecs durables relus : sortis quand ils sont relus sains, jamais un trou s'ils échouent encore. Une
+    // relecture qui n'a rien donné (panne, sans témoin) passe quand même son tour : les mêmes ne repassent pas en tête
+    // à chaque bilan.
+    for ((ligne, id), i) in relire.iter().zip(des_relectures) {
+        change |= change_de(&i);
+        let compte = matches!(i, Issue::Lue(_)) || (temoin && matches!(i, Issue::Fautive(_)));
+        recevoir(&mut index, (*ligne, id), i, temoin, maintenant);
+        if !compte && let Some(e) = index.en_echec.iter_mut().find(|e| e.id == *id) {
+            e.dernier = maintenant;
+            change = true;
+        }
     }
     let jusqu_a = match premier_trou {
         None => lignes.lues.iter().map(|(d, _)| *d).max().unwrap_or(index.jusqu_a),
@@ -794,8 +940,8 @@ fn lire_fiches_npm(base: &str, liste: &[u8], lieu: (&str, &str), maintenant: i64
     index.en_echec.retain(|e| nommees.contains(e.id.as_str()));
     change |= index.en_echec.len() != avant;
     if change || neuf {
-        index.borner();
-        etat.non_garde = garder_index(lieu, &mut index).is_err();
+        index.borner(maintenant);
+        etat.non_garde = garder_index(&tenue, &mut index, maintenant).is_err();
     }
     etat
 }
@@ -1177,11 +1323,19 @@ fn source_npm(liste: (&str, &str), index: (&str, &str), r: &Rafraichi) -> Source
         IndexLu::Absent => {
             return Source::Manque(tr!("pas encore d'index des fiches", "no index of the records yet").to_string());
         }
+        // Daté dans le futur : gardé tel quel, jamais refait par-dessus (l'horloge le rattrapera).
+        IndexLu::Refuse(RaisonRefait::Copie(crate::socle::cache::Refus::DateFuture)) => {
+            return Source::Manque(trf!(
+                "index des fiches refusé ({}) : gardé tel quel, relu quand l'horloge l'aura rattrapé",
+                "index of the records refused ({}): kept as is, read again once the clock catches up",
+                RaisonRefait::Copie(crate::socle::cache::Refus::DateFuture).phrase()
+            ));
+        }
         // Hors ligne, ou avant que le bilan ne le refasse : dit, jamais « pas encore d'index ».
         IndexLu::Refuse(raison) => {
             return Source::Manque(trf!(
-                "index des fiches refusé ({}), refait au prochain bilan en ligne",
-                "index of the records refused ({}), rebuilt at the next online check",
+                "index des fiches refusé ({}), mis de côté et refait au prochain bilan en ligne",
+                "index of the records refused ({}), set aside and rebuilt at the next online check",
                 raison.phrase()
             ));
         }
@@ -1203,8 +1357,20 @@ fn source_npm(liste: (&str, &str), index: (&str, &str), r: &Rafraichi) -> Source
     if r.npm.is_some_and(|n| n.non_garde) {
         base.refus.push(
             tr!(
-                "index des fiches non gardé (disque plein, ou démesuré) : l'index d'avant sert",
-                "index of the records not kept (disk full, or oversized): the previous index is used"
+                "index des fiches non gardé (disque plein, démesuré, ou tenu par un autre bilan) : l'index d'avant sert",
+                "index of the records not kept (disk full, oversized, or held by another check): the previous index \
+                 is used"
+            )
+            .to_string(),
+        );
+    }
+    if r.npm.is_some_and(|n| n.sans_temoin) {
+        base.refus.push(
+            tr!(
+                "fiches toutes illisibles ou introuvables à ce bilan, aucune lue saine pour témoin (mandataire ?) : \
+                 leurs échecs ne sont pas comptés",
+                "records all unreadable or missing at this check, none read sound as a witness (proxy?): their \
+                 failures are not counted"
             )
             .to_string(),
         );
@@ -1215,13 +1381,25 @@ fn source_npm(liste: (&str, &str), index: (&str, &str), r: &Rafraichi) -> Source
         .filter(|r| maintenant.saturating_sub(r.le) < i64::try_from(REFAIT_DIT.as_secs()).unwrap_or(i64::MAX))
     {
         let date = |s: i64| chrono::DateTime::from_timestamp(s, 0).map(|d| d.format("%Y-%m-%d").to_string());
-        base.refus.push(trf!(
-            "index des fiches refusé ({}) et refait le {} : les fiches lues avant le {} ne sont plus jugées",
-            "index of the records refused ({}) and rebuilt on {}: records read before {} are no longer judged",
-            r.raison.phrase(),
-            date(r.le).unwrap_or_default(),
-            date(i.depuis).unwrap_or_default()
-        ));
+        base.refus.push(if r.raison == RaisonRefait::Plein {
+            trf!(
+                "index des fiches plein le {} : les fiches lues avant le {} ne sont plus jugées",
+                "index of the records full on {}: records read before {} are no longer judged",
+                date(r.le).unwrap_or_default(),
+                date(i.depuis).unwrap_or_default()
+            )
+        } else {
+            trf!(
+                "index des fiches refusé ({}) et refait le {} (l'ancien mis de côté : {}.refuse) : les fiches lues \
+                 avant le {} ne sont plus jugées",
+                "index of the records refused ({}) and rebuilt on {} (the old one set aside: {}.refuse): records \
+                 read before {} are no longer judged",
+                r.raison.phrase(),
+                date(r.le).unwrap_or_default(),
+                index.1,
+                date(i.depuis).unwrap_or_default()
+            )
+        });
     }
     // Une fiche non retirée sans aucun paquet de npm ne juge rien : la forme d'OSV a changé ? Comptée, jamais tue.
     let sans_paquet = i.fiches.iter().filter(|f| !f.retiree && f.touches.is_empty()).count();

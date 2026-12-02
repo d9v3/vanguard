@@ -110,6 +110,12 @@ fn serveur(repondre: std::sync::Arc<Repondre>) -> (String, std::sync::Arc<Mutex<
     (base, chemins)
 }
 
+/// L'index écrit sous son verrou, comme le bilan.
+fn garder_index_au(lieu: Lieu, i: &mut IndexNpm) {
+    let tenue = crate::socle::cache::tenir(lieu).unwrap();
+    garder_index(&tenue, i, crate::socle::cache::maintenant_signe()).unwrap();
+}
+
 /// L'index gardé, s'il est lu (ni absent, ni refusé).
 fn index_lu(lieu: Lieu) -> Option<IndexNpm> {
     match index_npm_au(lieu) {
@@ -377,7 +383,14 @@ fn rafraichi_puis_garde() {
     // Le troisième échec : 102 devient durable, nommée, et n'arrête plus l'index, qui va jusqu'à la dernière ligne.
     let r = rafraichir_sous(&base, exports, liste, index);
     assert_eq!(r.npm.map(|n| n.restantes), Some(0));
-    assert_eq!(*chemins.lock().unwrap(), ["/osv-vulnerabilities/npm/MAL-2026-102.json"]);
+    // Plus le témoin (relecture de FM-4, npm-1) : 102 seule demandée et fautive, la plus récente déjà lue redemandée.
+    assert_eq!(
+        *chemins.lock().unwrap(),
+        [
+            "/osv-vulnerabilities/npm/MAL-2026-102.json",
+            "/osv-vulnerabilities/npm/MAL-2026-104.json"
+        ]
+    );
     let i = index_lu(index).unwrap();
     assert_eq!(i.jusqu_a, h(1));
     assert!(i.en_echec.iter().all(EchecNpm::durable) && i.en_echec.len() == 1);
@@ -495,7 +508,7 @@ fn fiches_par_bilan_bornees() {
         })
         .collect();
     grand.depuis = 0;
-    grand.borner();
+    grand.borner(maintenant);
     assert_eq!((grand.fiches.len(), grand.depuis), (INDEX_MAX, 2));
     propre(dossier);
 }
@@ -538,7 +551,139 @@ fn index_change_pas_cru() {
     assert_eq!(refait.refait.map(|r| r.le), Some(maintenant));
     let r = reserve(&Rafraichi::RIEN);
     assert!(r.contains("index des fiches refusé") && r.contains("refait le"), "{r}");
+    // Ronde 3 (npm-2) : l'index refusé est mis de côté, pas écrasé : la perte s'annule en le remettant.
+    let de_cote = crate::socle::dossier_local().join(index.0).join("npm-mal.json.refuse");
+    assert_eq!(std::fs::read(&de_cote).unwrap(), b"{}");
+    assert!(r.contains("npm-mal.json.refuse"), "{r}");
     propre(dossier);
+}
+
+/// Relecture de FM-4 (npm-2) : un index daté dans le futur (une horloge qui retarde au bilan suivant) n'est ni refait ni
+/// réécrit ; il resservira quand l'horloge l'aura rattrapé, et c'est dit.
+#[test]
+fn index_date_dans_le_futur_garde() {
+    let dossier = "essai-osv-futur";
+    propre(dossier);
+    let (exports, liste_lieu, index) = lieux(dossier);
+    let maintenant = crate::socle::cache::maintenant_signe();
+    let mut i = IndexNpm::neuf(maintenant - 90 * 86_400);
+    i.fiches.push(FicheNpm {
+        id: "MAL-2026-1".into(),
+        ligne: maintenant - 80 * 86_400,
+        retiree: false,
+        touches: Vec::new(),
+    });
+    garder_index_au(index, &mut i);
+    crate::socle::cache::dater_dans_le_futur_pour_essai(index, Duration::from_hours(1));
+    let fichier = crate::socle::dossier_local().join(index.0).join(index.1);
+    let avant = std::fs::read(&fichier).unwrap();
+    let liste = liste_inventee(0, &[(maintenant - 3_600, "MAL-2026-2")]);
+    crate::socle::cache::garder_derivee(liste_lieu, &liste).unwrap();
+    let (base, _) = serveur_de_fiches(maintenant - 3_600, |_| None);
+    lire_fiches_npm(&base, &liste, index, maintenant);
+    assert_eq!(std::fs::read(&fichier).unwrap(), avant, "l'index d'avant, intact");
+    assert!(matches!(
+        index_npm_au(index),
+        IndexLu::Refuse(RaisonRefait::Copie(crate::socle::cache::Refus::DateFuture))
+    ));
+    match source_sous(Ecosysteme::Npm, exports, liste_lieu, index, &Rafraichi::RIEN) {
+        Source::Manque(m) => assert!(m.contains("gardé tel quel"), "{m}"),
+        Source::Lue(_) => panic!("un index daté dans le futur n'est jamais lu"),
+    }
+    propre(dossier);
+}
+
+/// Relecture de FM-4 (npm-1) : un mandataire qui rend sa page (200 en HTML) à toutes les fiches, témoin compris, ne met
+/// aucune fiche en échec : elles restent à lire, et c'est dit ; le réseau revenu, toutes sont lues.
+#[test]
+fn mandataire_sans_temoin_aucun_echec() {
+    let dossier = "essai-osv-mandataire";
+    propre(dossier);
+    let (exports, liste_lieu, index) = lieux(dossier);
+    let maintenant = crate::socle::cache::maintenant_signe();
+    let d = maintenant - 3_600;
+    // Une fiche déjà lue saine : le témoin qu'un bilan sans fiche saine redemande.
+    let (sain, _) = serveur_de_fiches(d - 60, |_| None);
+    lire_fiches_npm(&sain, &liste_inventee(0, &[(d - 60, "MAL-2026-1")]), index, maintenant);
+    assert_eq!(index_lu(index).unwrap().fiches.len(), 1);
+    let ids = [
+        (d - 60, "MAL-2026-1"),
+        (d, "MAL-2026-2"),
+        (d, "MAL-2026-3"),
+        (d, "MAL-2026-4"),
+    ];
+    let liste = liste_inventee(0, &ids);
+    crate::socle::cache::garder_derivee(liste_lieu, &liste).unwrap();
+    let (page, chemins) = serveur(std::sync::Arc::new(|_: &str| (200, b"<html>bloque</html>".to_vec())));
+    for bilan in 0..=ESSAIS_NPM {
+        let e = lire_fiches_npm(&page, &liste, index, maintenant);
+        assert!(e.sans_temoin && e.restantes == 3, "bilan {bilan} : {e:?}");
+        assert_eq!(index_lu(index).unwrap().en_echec, Vec::new(), "bilan {bilan}");
+        let r = Rafraichi {
+            npm: Some(e),
+            ..Rafraichi::RIEN
+        };
+        match source_sous(Ecosysteme::Npm, exports, liste_lieu, index, &r) {
+            Source::Lue(b) => assert!(b.refus.join(" ; ").contains("mandataire ?"), "{:?}", b.refus),
+            Source::Manque(m) => panic!("{m}"),
+        }
+    }
+    assert!(
+        chemins.lock().unwrap().iter().any(|c| c.ends_with("/MAL-2026-1.json")),
+        "le témoin redemandé"
+    );
+    let (sain, _) = serveur_de_fiches(d, |_| None);
+    let e = lire_fiches_npm(&sain, &liste, index, maintenant);
+    assert_eq!((e.restantes, e.sans_temoin), (0, false));
+    assert_eq!(index_lu(index).unwrap().fiches.len(), 4);
+    propre(dossier);
+}
+
+/// Relecture de FM-4 (npm-3) : l'index plein laisse partir d'abord les fiches anormalement grosses (en échec « trop
+/// grosse », nommées), jamais les vraies ; `depuis` n'avance pas pour elles.
+#[test]
+fn index_plein_coupe_les_grosses_d_abord() {
+    let maintenant = crate::socle::cache::maintenant_signe();
+    let reelle = fiche_npm(
+        "MAL-2025-123456",
+        maintenant,
+        fiche_inventee("MAL-2025-123456", "npm", "paquet-au-nom-ordinaire", maintenant).as_bytes(),
+    )
+    .unwrap();
+    // Assez loin de la borne pour que les échecs « trop grosse » notés tiennent aussi.
+    let normales = 140_000usize;
+    let mut i = IndexNpm::neuf(maintenant);
+    i.depuis = 0;
+    i.fiches = (0..normales)
+        .map(|k| FicheNpm {
+            id: format!("MAL-2026-{k}"),
+            ligne: i64::try_from(k).unwrap(),
+            ..reelle.clone()
+        })
+        .collect();
+    let mut longue = reelle.touches[0].clone();
+    longue.nom = "x".repeat(250);
+    let forgee = FicheNpm {
+        touches: vec![longue; 200],
+        ..reelle.clone()
+    };
+    assert!(serde_json::to_vec(&forgee).unwrap().len() > FICHE_NPM_GROSSE);
+    i.fiches.extend((0..1_000).map(|k| FicheNpm {
+        id: format!("MAL-2026-F{k}"),
+        ligne: maintenant,
+        ..forgee.clone()
+    }));
+    assert!(serde_json::to_vec(&i).unwrap().len() > usize::try_from(INDEX_OCTETS_MAX).unwrap());
+    i.borner_en_octets(maintenant);
+    assert!(serde_json::to_vec(&i).unwrap().len() <= usize::try_from(INDEX_OCTETS_MAX).unwrap());
+    let restees = i.fiches.iter().filter(|f| !f.id.contains('F')).count();
+    assert_eq!((restees, i.depuis, i.refait), (normales, 0, None), "les vraies restent");
+    assert_ne!(i.en_echec.len(), 0);
+    assert!(
+        i.en_echec
+            .iter()
+            .all(|e| e.durable() && e.raison == RaisonNpm::TropGrosse && e.id.contains('F'))
+    );
 }
 
 /// Pendant les essais, le rafraîchissement du programme ne fait rien.
@@ -1117,7 +1262,7 @@ fn echec_durable_nomme_puis_sorti() {
     assert!(!i.noter_echec("MAL-2026-8", d, RaisonNpm::TropGrosse, maintenant));
     i.noter_echec("MAL-2026-8", d, RaisonNpm::TropGrosse, maintenant);
     assert!(i.noter_echec("MAL-2026-8", d, RaisonNpm::TropGrosse, maintenant));
-    garder_index(index, &mut i).unwrap();
+    garder_index_au(index, &mut i);
     lire_fiches_npm(&base, &liste, index, maintenant);
     assert_eq!(index_lu(index).unwrap().en_echec, Vec::new());
     // Hors ligne (rien de ce bilan), une ligne nouvelle de la liste gardée reste « pas encore lue ».
@@ -1343,7 +1488,15 @@ fn echec_durable_relu_une_fois_par_jour() {
     // Un jour après, toujours absente : relue, encore nommée, sans trou.
     let demain = maintenant + 86_400;
     let e = lire_fiches_npm(&base, &liste, index, demain);
-    assert_eq!(*chemins.lock().unwrap(), ["/osv-vulnerabilities/npm/MAL-2026-7.json"]);
+    // Plus le témoin (relecture de FM-4, npm-1) : sans fiche saine dans ce bilan, la plus récente déjà lue est
+    // redemandée avant de compter l'échec.
+    assert_eq!(
+        *chemins.lock().unwrap(),
+        [
+            "/osv-vulnerabilities/npm/MAL-2026-7.json",
+            "/osv-vulnerabilities/npm/MAL-2026-6.json"
+        ]
+    );
     assert_eq!(e.restantes, 0, "une relecture ne fait pas de trou");
     let i = index_lu(index).unwrap();
     assert_eq!((i.en_echec.len(), i.en_echec[0].dernier), (1, demain));
@@ -1400,7 +1553,7 @@ fn ligne_ancienne_rendue_lue() {
     // Une fiche non retirée sans paquet de npm ne juge rien : comptée en réserve.
     let mut i = index_lu(index).unwrap();
     i.fiches[0].touches.clear();
-    garder_index(index, &mut i).unwrap();
+    garder_index_au(index, &mut i);
     crate::socle::cache::garder_derivee(liste_lieu, &renommee).unwrap();
     let Source::Lue(b) = source_sous(Ecosysteme::Npm, exports, liste_lieu, index, &Rafraichi::RIEN) else {
         panic!("index lu")
@@ -1461,9 +1614,9 @@ fn index_borne_en_octets() {
             touches: Vec::new(),
         })
         .collect();
-    i.borner();
+    i.borner(maintenant);
     assert!(i.depuis <= i.jusqu_a, "{} > {}", i.depuis, i.jusqu_a);
-    garder_index(index, &mut i).unwrap();
+    garder_index_au(index, &mut i);
     assert_eq!(
         index_lu(index).map(|i| i.fiches.len()),
         Some(INDEX_MAX),
@@ -1486,7 +1639,7 @@ fn index_borne_en_octets() {
             ..grosse.clone()
         })
         .collect();
-    garder_index(index, &mut i).unwrap();
+    garder_index_au(index, &mut i);
     let relu = index_lu(index).unwrap();
     assert!(relu.fiches.len() < n && relu.depuis > 0);
     assert!(relu.fiches.iter().all(|f| f.ligne >= relu.depuis - 1));
@@ -1494,6 +1647,8 @@ fn index_borne_en_octets() {
         relu.fiches.iter().any(|f| f.ligne == i64::try_from(n - 1).unwrap()),
         "la plus récente gardée"
     );
+    // Ronde 3 (npm-3, textes-02) : `depuis` avancé par la borne est une perte, notée et dite comme un index refait.
+    assert_eq!(relu.refait.map(|r| r.raison), Some(RaisonRefait::Plein));
     propre(dossier);
 }
 

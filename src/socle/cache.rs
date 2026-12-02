@@ -569,14 +569,59 @@ pub(crate) fn garder(lieu: (&str, &str), octets: &[u8]) -> std::io::Result<()> {
 }
 
 /// Garde `octets`, tirés d'autres copies (l'index des fiches `MAL-` de npm, `protection::osv`), comme copie de
-/// `lieu`, scellée avec sa date et sans garde : le même sceau que les listes, relu par `gardee`.
+/// `lieu`, scellée avec sa date et sans garde : le même sceau que les listes, relu par `gardee`. Le programme l'écrit
+/// sous son verrou (`Tenue::garder`) ; les essais, ainsi.
+#[cfg(test)]
 pub(crate) fn garder_derivee(lieu: (&str, &str), octets: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(super::dossier_local().join(lieu.0))?;
     garder_jugee(lieu, octets, None).map(|_| ())
 }
 
+/// Une copie dérivée relue puis réécrite sous son verrou, tenu de l'une à l'autre (l'index des fiches `MAL-` de npm) :
+/// la lecture ne tombe jamais entre l'écriture de la copie et celle de son sceau (elle se lirait « changée hors de
+/// Vanguard »), et un autre processus ne la réécrit pas entre les deux.
+pub(crate) struct Tenue<'a> {
+    lieu: (&'a str, &'a str),
+    _verrou: super::Verrou,
+}
+
+/// Prend le verrou de la copie de `lieu` (`Err` : le disque refuse, ou un autre processus la tient au-delà de
+/// l'attente d'une écriture).
+pub(crate) fn tenir<'a>(lieu: (&'a str, &'a str)) -> std::io::Result<Tenue<'a>> {
+    std::fs::create_dir_all(super::dossier_local().join(lieu.0))?;
+    Ok(Tenue {
+        lieu,
+        _verrou: verrou(lieu)?,
+    })
+}
+
+impl Tenue<'_> {
+    /// La copie, comme `gardee`, lue sous le verrou.
+    pub(crate) fn gardee(&self, max: u64) -> Result<Option<(Vec<u8>, Duration)>, Refus> {
+        gardee(self.lieu, max)
+    }
+
+    /// Garde `octets`, scellés, comme `garder_derivee`, sous le verrou déjà tenu.
+    pub(crate) fn garder(&self, octets: &[u8]) -> std::io::Result<()> {
+        ecrire_scellee(self.lieu, octets, None)
+    }
+
+    /// La copie refusée mise de côté sous `<nom>.refuse` (une seule : la précédente est remplacée), avant d'être
+    /// refaite : sa perte s'annule en la remettant à sa place. Rien à mettre de côté : `Ok`.
+    pub(crate) fn mettre_de_cote(&self) -> std::io::Result<()> {
+        let dossier = super::dossier_local().join(self.lieu.0);
+        match std::fs::rename(
+            dossier.join(self.lieu.1),
+            dossier.join(format!("{}.refuse", self.lieu.1)),
+        ) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Une fiche demandée une seule fois, sans copie à elle : les fiches `MAL-` de npm, une à une par leur identifiant
-/// (`protection::osv`, qui garde ce qu'il en tire par `garder_derivee`). Le corps d'une réponse 200, ou pourquoi il
+/// (`protection::osv`, qui garde ce qu'il en tire par `Tenue::garder`). Le corps d'une réponse 200, ou pourquoi il
 /// n'y en a pas. Comme `liste`, le travail sans Internet s'y vérifie : rien ne part alors.
 pub(crate) fn fiche(demande: crate::http::Demande) -> Result<Vec<u8>, Echec> {
     if crate::parametres::hors_ligne() && !vers_cette_machine(demande.adresse) {
@@ -612,6 +657,11 @@ fn garder_jugee(
             }
         }
     };
+    ecrire_scellee(lieu, octets, mesure).map(Ok)
+}
+
+/// La copie, puis son sceau daté d'aujourd'hui, sous le verrou de la copie (tenu par l'appelant).
+fn ecrire_scellee(lieu: (&str, &str), octets: &[u8], mesure: Option<Mesure>) -> std::io::Result<()> {
     let dossier = super::dossier_local();
     super::ecrire_atomique(&dossier.join(lieu.0).join(lieu.1), octets)?;
     let sceau = Sceau {
@@ -625,7 +675,6 @@ fn garder_jugee(
         &nom_du_sceau(lieu),
         &serde_json::to_vec(&sceau).map_err(std::io::Error::other)?,
     )
-    .map(Ok)
 }
 
 /// Oublie une copie : la copie ET son sceau (et la date de sa dernière redemande). Effacer la copie seule laissait un
@@ -730,6 +779,20 @@ pub(crate) fn vieillir_pour_essai(lieu: (&str, &str), age: Duration) {
         taille: u64::try_from(octets.len()).unwrap_or(u64::MAX),
         empreinte: empreinte(&octets),
         mesure: sceau_de(lieu).ok().flatten().and_then(|s| s.mesure),
+    };
+    crate::sceau::ecrire_dans(&dossier, &nom_du_sceau(lieu), &serde_json::to_vec(&sceau).unwrap()).unwrap();
+}
+
+/// Les tests : une copie scellée datée de `avance` dans le futur (une horloge qui retarde au bilan suivant).
+#[cfg(test)]
+pub(crate) fn dater_dans_le_futur_pour_essai(lieu: (&str, &str), avance: Duration) {
+    let dossier = super::dossier_local();
+    let octets = std::fs::read(dossier.join(lieu.0).join(lieu.1)).unwrap();
+    let sceau = Sceau {
+        telecharge: maintenant().saturating_add(avance.as_secs()),
+        taille: u64::try_from(octets.len()).unwrap_or(u64::MAX),
+        empreinte: empreinte(&octets),
+        mesure: None,
     };
     crate::sceau::ecrire_dans(&dossier, &nom_du_sceau(lieu), &serde_json::to_vec(&sceau).unwrap()).unwrap();
 }

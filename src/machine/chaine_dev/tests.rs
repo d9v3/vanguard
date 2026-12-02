@@ -1015,3 +1015,33 @@ fn miroir_juge_depot_git_non_verifie() {
         c[0].message
     );
 }
+
+/// Relecture de FM-4 (npm-6) : les fiches de npm pas encore lues sont dites redemandées, sans date promise (une fiche
+/// qui répond toujours 403 resterait « au prochain bilan » sans fin) ; au-delà du plafond, le plafond est dit.
+#[test]
+fn fiches_restantes_sans_date_promise() {
+    let r = recherche(vec![(
+        "/p/package-lock.json",
+        vec![paquet(Ecosysteme::Npm, "a", Some("1.0.0"))],
+    )]);
+    for (restantes, attendu) in [
+        (
+            5,
+            "5 fiches nouvelles pas encore lues (redemandées aux bilans suivants)",
+        ),
+        (
+            2_000,
+            "2000 fiches nouvelles pas encore lues (aux bilans suivants, 1000 au plus par bilan)",
+        ),
+    ] {
+        let c = juger(&r, &mut |_| {
+            Source::Lue(Base {
+                restantes,
+                ..Base::default()
+            })
+        });
+        assert!(!c[0].verifie);
+        assert!(c[0].message.contains(attendu), "{}", c[0].message);
+        assert!(!c[0].message.contains("prochain bilan"), "{}", c[0].message);
+    }
+}
