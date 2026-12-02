@@ -40,12 +40,12 @@ example, finds it, to rebuild it if needed.
   "could not check" instead of a false healthy. A folder named by `VANGUARD_DOSSIERS_DE_PROJETS` that cannot be found,
   or a `CARGO_HOME` set but not found, is a reservation; missing default folders are named. pip: an options line that
   pip would read otherwise (a reference after another option, an abbreviation, quotes) is set aside and counted, and
-  continued lines are joined as pip does. A `package-lock.json` with more than 2 million objects and arrays is refused
-  before parsing: 1.35 GiB of memory at the worst measured, instead of 4.3. In the Arch check, a variant, an unreadable
-  entry or a barely maintained tracker leave "not checked" as long as no fixed flaw is pending, whether or not a flaw is
-  found; a suspect EPSS ranking or one with a caveat too. The CISA catalog is given with its caveats (old or refused
-  copy) to the Arch check, to outdated software and to Rust library flaws, and a barely maintained Arch tracker is
-  stated there.
+  continued lines are joined as pip does. A `package-lock.json` with more than 1.7 million objects and arrays is refused
+  before parsing, and stated as such: 1.49 GiB of memory at the worst measured (those objects, then zeros up to the 32
+  MiB allowed), instead of 4.3. In the Arch check, a variant, an unreadable entry or a barely maintained tracker leave
+  "not checked" as long as no fixed flaw is pending, whether or not a flaw is found; a suspect EPSS ranking or one with
+  a caveat too. The CISA catalog is given with its caveats (old or refused copy) to the Arch check, to outdated software
+  and to Rust library flaws, and a barely maintained Arch tracker is stated there.
 
 - **Linux: Vanguard reads the Arch security tracker itself, without arch-audit.** The whole list comes from
   security.archlinux.org, kept for a day, under the same guard as the CISA catalog (fewer than 1,000 groups, a

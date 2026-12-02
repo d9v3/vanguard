@@ -1288,6 +1288,20 @@ fn special_dit_lien_ou_fichier_special() {
     );
 }
 
+/// Relecture de FM-4 (passe 6, lecteurs-07a) : un `package-lock.json` refusé pour trop d'objets et de tableaux n'est
+/// pas dit « forme non reconnue ».
+#[test]
+fn trop_d_objets_dit_a_part() {
+    assert_eq!(
+        non_lu(&NonLu::TropDObjets),
+        "plus de 1700000 objets ou tableaux, non lu"
+    );
+    assert_eq!(
+        crate::langue::en_anglais(|| non_lu(&NonLu::TropDObjets)),
+        "over 1700000 objects or arrays, not read"
+    );
+}
+
 /// Relecture de FM-4 (passe 6, lecteurs-07b) : une ligne d'options de pip écartée est dite comme telle (un renvoi ou une
 /// source peut s'y cacher), pas comme un paquet d'une forme refusée.
 #[test]

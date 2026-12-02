@@ -50,8 +50,8 @@ const DUREE_MAX: Duration = Duration::from_mins(1);
 /// processus) : des tableaux d'un seul élément (`[[0],[0],…]`), 1,44 Gio ; des objets à une clé (`[{"":0},…]`,
 /// chacun une feuille de BTreeMap), 3,23 Gio ; les mêmes imbriqués sur 120 niveaux, 4,30 Gio. Cette borne seule ne
 /// borne donc pas la mémoire : le nombre d'objets et de tableaux l'est aussi, avant l'analyse (`verrous::OUVRANTS_MAX`,
-/// 1,35 Gio au pire mesuré). `Value` est gardé plutôt qu'une structure typée : le lecteur suit trois formes de verrou
-/// (v1 à v3) et leurs clés inconnues.
+/// 1,7 million ; 1,49 Gio au pire mesuré, ces objets puis des « 0, » jusqu'à 32 Mio). `Value` est gardé plutôt qu'une
+/// structure typée : le lecteur suit trois formes de verrou (v1 à v3) et leurs clés inconnues.
 const PACKAGE_LOCK_MAX: u64 = 32 << 20;
 const CARGO_LOCK_MAX: u64 = 16 << 20;
 const REQUIREMENTS_MAX: u64 = 1 << 20;
@@ -151,6 +151,8 @@ pub(crate) enum NonLu {
     TropGros(u64),
     /// Ouvert, mais ce n'est pas un fichier de verrouillage de sa sorte.
     Illisible,
+    /// Un `package-lock.json` de plus de `verrous::OUVRANTS_MAX` objets et tableaux : refusé avant l'analyse.
+    TropDObjets,
     /// Le système a refusé (droits, disque) : ce qu'il en dit.
     Systeme(String),
     /// Un dossier nommé par `VARIABLE` qui n'est pas un chemin complet.
@@ -343,6 +345,7 @@ impl Parcours {
                     self.suivre_renvois(&chemin, &renvois, profondeur);
                     return;
                 }
+                None if s == Sorte::PackageLock && verrous::trop_d_ouvrants(&octets) => NonLu::TropDObjets,
                 None => NonLu::Illisible,
             },
             Err(e) => match non_lu_de(&e, max) {
@@ -957,6 +960,27 @@ mod tests {
         autres.sort();
         assert_eq!(autres, [j.join("p/remonte"), j.join("p/reseau"), j.join("p/saute")]);
         assert_eq!((r.liens_internes, r.liens), (2, 3));
+    }
+
+    /// Relecture de FM-4 (passe 6, lecteurs-07a) : un `package-lock.json` refusé pour trop d'objets et de tableaux est
+    /// dit tel quel, pas « forme non reconnue » ; un JSON quelconque reste illisible.
+    #[test]
+    fn package_lock_trop_d_objets_dit() {
+        let j = Jetable::nouveau("osv-projets-trop-d-objets");
+        let mut t = String::from("{\"lockfileVersion\":3,\"x\":[");
+        t.push_str(&vec!["[]"; verrous::OUVRANTS_MAX].join(","));
+        t.push_str("]}");
+        ecrire(&j.join("a/package-lock.json"), &t);
+        ecrire(&j.join("b/package-lock.json"), "[1]");
+        let mut r = chercher(&[j.to_path_buf()], &[], None);
+        r.non_lus.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            r.non_lus,
+            [
+                (j.join("a/package-lock.json"), NonLu::TropDObjets),
+                (j.join("b/package-lock.json"), NonLu::Illisible),
+            ]
+        );
     }
 
     /// Relecture de FM-4 (passe 6, recherche-02) : un verrou d'un format non lu qui est un lien (vers un voisin du même

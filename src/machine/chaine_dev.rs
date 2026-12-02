@@ -153,6 +153,11 @@ fn non_lu(n: &NonLu) -> String {
             "unrecognised format, or over {} packages",
             crate::protection::osv::verrous::PAQUETS_MAX
         ),
+        NonLu::TropDObjets => trf!(
+            "plus de {} objets ou tableaux, non lu",
+            "over {} objects or arrays, not read",
+            crate::protection::osv::verrous::OUVRANTS_MAX
+        ),
         NonLu::Systeme(e) if e.is_empty() => tr!("illisible", "unreadable").to_string(),
         NonLu::Systeme(e) => affichable(e),
         NonLu::Relatif => tr!("pas un chemin complet", "not a full path").to_string(),

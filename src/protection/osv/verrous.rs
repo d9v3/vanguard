@@ -22,10 +22,11 @@ const LIGNES_MAX: usize = 2_000_000;
 /// Au-delà, un `package-lock.json` n'est pas analysé : les octets « { » et « [ » (ceux des textes compris), un
 /// majorant de ses objets et tableaux, comptés avant `serde_json::from_slice`. Sans `preserve_order` (le programme
 /// publié), un objet non vide réserve une feuille de BTreeMap : environ 700 octets au pic, pour 5 octets lus.
-/// Mesuré (serde_json 1.0.154, cible musl, pic du processus) à cette borne : 2 millions d'objets à une clé, 1,35 Gio
-/// à plat et 1,29 Gio imbriqués ; 2 millions de tableaux, 0,34 Gio ; un vrai verrou en a environ 6 par Kio (180 000
-/// pour 30 Mio).
-pub(crate) const OUVRANTS_MAX: usize = 2_000_000;
+/// Mesuré (serde_json 1.0.154, cible musl, pic du processus) à cette borne : 1,7 million d'objets à une clé, 1,15 Gio
+/// à plat et 1,09 Gio imbriqués ; autant de tableaux, 0,29 Gio ; le pire, ces objets puis des « 0, » jusqu'aux 32 Mio
+/// permis, 1,49 Gio (des chaînes longues à la place des « 0, », 1,20 Gio). À 2 millions, ce pire faisait 1,66 Gio.
+/// Un vrai verrou en a environ 6 par Kio (190 000 pour 32 Mio).
+pub(crate) const OUVRANTS_MAX: usize = 1_700_000;
 /// Un nom de paquet : 214 au plus chez npm (portée comprise), 64 chez crates.io.
 const NOM_MAX: usize = 214;
 const VERSION_MAX: usize = 128;
@@ -518,7 +519,7 @@ impl Lu {
 /// trop imbriqué compris : serde refuse au-delà de 128 niveaux), ou plus de `OUVRANTS_MAX` objets et tableaux.
 pub(crate) fn package_lock(octets: &[u8]) -> Option<Lu> {
     // Le pic de l'analyse dépend de la forme, pas de la taille : borné avant elle (`OUVRANTS_MAX`).
-    if octets.iter().filter(|o| matches!(o, b'{' | b'[')).count() > OUVRANTS_MAX {
+    if trop_d_ouvrants(octets) {
         return None;
     }
     let racine: Value = serde_json::from_slice(octets).ok()?;
@@ -925,6 +926,12 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
     Some(Exigence::Paquet(
         paquet(Ecosysteme::PyPI, nom, version).or_else(|| paquet(Ecosysteme::PyPI, nom, None)),
     ))
+}
+
+/// Plus de `OUVRANTS_MAX` octets « { » et « [ » : un `package-lock.json` refusé avant l'analyse (`package_lock`), dit
+/// à part d'une forme non reconnue.
+pub(crate) fn trop_d_ouvrants(octets: &[u8]) -> bool {
+    octets.iter().filter(|o| matches!(o, b'{' | b'[')).count() > OUVRANTS_MAX
 }
 
 /// L'extension que décrit le manifeste (`package.json`) d'une extension de VS Code : `publisher.name` et `version`.
