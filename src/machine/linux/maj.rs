@@ -3668,9 +3668,9 @@ mod tests_suivi_arch {
         assert_eq!((c.probleme, c.verifie), (avec.probleme, avec.verifie));
     }
 
-    /// Campagne FM, run 1, point 6 : les réserves du catalogue KEV (copie vieille, liste refusée ou figée) viennent avec
-    /// lui au bilan d'Arch : dites, et un constat en information qu'il aurait pu faire monter n'est plus compté vérifié,
-    /// comme sans catalogue ; une faille trouvée au catalogue reste critique et vérifiée.
+    /// Campagne FM, run 1, point 6 : les réserves du catalogue KEV (copie vieille, liste refusée ou figée) viennent
+    /// avec lui au bilan d'Arch : dites, et un constat en information qu'il aurait pu faire monter n'est plus compté
+    /// vérifié, comme sans catalogue ; une faille trouvée au catalogue reste critique et vérifiée.
     #[test]
     fn kev_sous_reserve_pas_compte_verifie() {
         use crate::modele::{Precision, Raison};
