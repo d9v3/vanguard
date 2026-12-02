@@ -12,8 +12,8 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
 ## 0.106 (en préparation)
 
 - **Paquets malveillants connus et failles des bibliothèques Rust dans vos projets, et extensions malveillantes des
-  éditeurs de code (données d'OSV).** Trois nouvelles règles, Linux et Windows. Les `Cargo.lock`, `package-lock.json`
-  et `requirements*.txt` de vos projets (~/Projects, ~/src, ~/code, ~/dev, dits dans le résultat et réglables), et le
+  éditeurs de code (données d'OSV).** Trois nouvelles règles, Linux et Windows. Les `Cargo.lock`, `package-lock.json` et
+  `requirements*.txt` de vos projets (~/Projects, ~/src, ~/code, ~/dev, dits dans le résultat et réglables), et le
   registre de Cargo, sont lus sans rien exécuter ni suivre de lien : un paquet connu malveillant (fiche `MAL-`) est
   critique, nommé avec son fichier ; une bibliothèque Rust touchée par une faille RustSec ou GHSA est jugée par sa
   version, au moins en moyen, et rangée par le catalogue de la CISA et l'EPSS. Les extensions de VS Code, VSCodium et
@@ -21,15 +21,18 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   (crates.io, PyPI, VS Code, npm : environ 51 Mo) sont téléchargés au bilan seulement, au plus une fois par jour, sous
   une garde qui refuse un export rejoué, amputé ou gonflé ; rien de vos projets ne sort (ni nom, ni version : jamais
   l'API d'OSV). Pour npm, les paquets malveillants connus sont ceux signalés ou modifiés dans les 30 jours avant le
-  premier bilan, puis tous ceux signalés ensuite : leurs fiches sont lues une à une, à chaque bilan (mille au plus, les
-  autres aux suivants) ; une panne du réseau ne fait perdre aucune fiche. Une version épinglée est jugée par les
-  versions que la fiche nomme. Ce qui n'a pas pu être lu est dit en réserve, jamais « aucun paquet malveillant » :
-  dossier illisible, lien hors des dossiers parcourus (nommé, le reste jugé), fichier renvoyé par `-r` hors du projet,
-  export ou index des fiches refusé ou en panne, fiche de npm en échec par sa faute trois fois (nommée, relue chaque
-  jour), mémoire bornée dépassée ; un index privé du registre de Cargo, un paquet hors registre (Git, chemin, adresse)
-  ou tiré d'un autre hôte, un autre index de pip, sont comptés et dits en note. La veille de nuit lit aussi les vrais
-  exports et la dernière fiche de npm, sous la même garde, alerte avant qu'une borne de lecture ne soit atteinte
-  (octets, mémoire retenue, fiches) et, quand un refus dure, dit le geste de sortie avec ce qu'il pose.
+  premier bilan, puis tous ceux signalés ensuite : leurs fiches sont lues une à une, à chaque bilan (mille nouvelles au
+  plus, les autres aux suivants, plus les relectures des échecs) ; une panne du réseau, ou un mandataire qui rend sa
+  page à toutes les fiches, ne fait perdre aucune fiche. Une version épinglée est jugée par les versions que la fiche
+  nomme. Ce qui n'a pas pu être lu est dit en réserve, jamais « aucun paquet malveillant » : dossier illisible, lien
+  hors des dossiers parcourus (nommé, le reste jugé), fichier renvoyé par `-r` hors du projet, paquet d'une source
+  distante qu'on ne juge pas (dépôt Git, registre privé, adresse illisible), export ou index des fiches refusé (mis de
+  côté), plein ou en panne, fiche de npm en échec par sa faute trois fois quand une autre a été lue saine au même bilan
+  (nommée, relue aux bilans suivants, au plus une fois par jour chacune), mémoire bornée dépassée ; un index privé du
+  registre de Cargo, un paquet local (chemin, lien) ou tiré d'un autre hôte (jugé par son nom), un autre index de pip,
+  sont comptés et dits en note. La veille de nuit lit aussi les vrais exports et la dernière fiche de npm non retirée,
+  sous la même garde, alerte avant qu'une borne de lecture ne soit atteinte (octets compressés et décompressés, mémoire
+  retenue, fiches) et, quand un refus dure, dit le geste de sortie avec ce qu'il pose.
 
 - **Linux : Vanguard lit lui-même le suivi de sécurité d'Arch, sans arch-audit.** La liste entière vient de
   security.archlinux.org, gardée un jour, sous la même garde que le catalogue de la CISA (moins de 1 000 groupes, un
