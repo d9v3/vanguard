@@ -162,15 +162,23 @@ const RELUES_NPM: usize = 32;
 /// Fiches en échec gardées au plus : au-delà, une nouvelle reste « pas encore lue » (comptée, jamais tue), et la
 /// réserve dit la liste pleine.
 const EN_ECHEC_MAX: usize = 1_000;
+/// Au-delà de cette avance sur l'horloge, un index daté dans le futur est traité comme les autres refus (mis de côté,
+/// refait, dit) : une horloge qui retarde d'une heure ou deux (double démarrage) le rattrape, pas une date réglée des
+/// jours trop loin.
+const AVANCE_INDEX_MAX: u64 = 48 * 3_600;
+/// La pause avant de relire un index lu « changé hors de Vanguard » au jugement : un autre bilan a pu l'écrire entre
+/// sa copie et son sceau.
+const PAUSE_RELECTURE_INDEX: Duration = Duration::from_secs(1);
 /// Un index refait parce que celui gardé a été refusé : dit en réserve pendant ce temps (les fiches lues avant sa
 /// fenêtre ne sont plus jugées), puis la note « signalés depuis le » le dit seule.
 const REFAIT_DIT: Duration = BASE_MAX;
 /// Une fiche réduite de l'index (JSON) : au-delà, ses paquets sont gardés « toutes versions » (prudent : un nom
 /// touché crie, jamais il ne se tait), pour que 1 000 fiches forgées d'un Mio ne fassent pas un index de 1 Gio.
 const FICHE_NPM_MAX: usize = 64 << 10;
-/// Une fiche réduite plus grosse n'est pas normale (une vraie en fait environ 220 octets) : l'index plein, elles
-/// partent les premières (en échec « trop grosse », nommées), avant toute fiche ancienne, pour que 1 000 fiches
-/// forgées ne chassent pas des centaines de milliers de vraies.
+/// Une fiche réduite plus grosse n'est pas normale (une vraie en fait environ 220 octets) : l'index plein, elles sont
+/// repliées « toutes versions » ; celles qui restent plus grosses partent les premières (en échec « chassée de l'index
+/// plein », nommées), avant toute fiche ancienne, pour que 1 000 fiches forgées ne chassent pas des centaines de
+/// milliers de vraies.
 const FICHE_NPM_GROSSE: usize = 8 << 10;
 /// Versions et événements gardés au plus par paquet d'une fiche réduite (même repli au-delà).
 const VERSIONS_NPM_MAX: usize = 1_000;
@@ -379,6 +387,8 @@ pub(crate) enum RaisonNpm {
     Reponse(u16),
     /// Une réponse plus grosse qu'une fiche (`fiche::FICHE_MAX`).
     TropGrosse,
+    /// Lue saine, mais chassée de l'index plein : encore plus grosse que `FICHE_NPM_GROSSE` une fois repliée.
+    IndexPlein,
 }
 
 impl RaisonNpm {
@@ -398,6 +408,7 @@ impl RaisonNpm {
             RaisonNpm::Illisible => tr!("illisible", "unreadable").to_string(),
             RaisonNpm::Reponse(code) => trf!("réponse {code}", "answer {code}"),
             RaisonNpm::TropGrosse => tr!("trop grosse", "too large").to_string(),
+            RaisonNpm::IndexPlein => tr!("chassée de l'index plein", "evicted from the full index").to_string(),
         }
     }
 }
@@ -446,11 +457,25 @@ impl RaisonRefait {
     }
 }
 
+/// Ce que la mise de côté de l'index refusé a fait (`Tenue::mettre_de_cote`) : la réserve ne nomme `.refuse` que
+/// s'il a été posé à ce refus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum MiseDeCote {
+    Posee,
+    /// Rien à mettre de côté (l'index effacé sous son sceau).
+    Rien,
+    /// Le disque l'a refusé : l'index refusé a été refait par-dessus.
+    Echec,
+}
+
 /// Un index refait : quand, et pourquoi.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Refait {
     pub le: i64,
     pub raison: RaisonRefait,
+    /// `None` : pas un refus (l'index plein), ou noté par une version d'avant.
+    #[serde(default)]
+    pub de_cote: Option<MiseDeCote>,
 }
 
 /// L'index des fiches `MAL-` de npm : chaque ligne `MAL-` de la liste depuis `depuis` y est lue (`fiches`, pour sa
@@ -530,10 +555,19 @@ impl IndexNpm {
         self.fiches.truncate(n);
         if let Some(r) = retiree {
             self.depuis = self.depuis.max(r.saturating_add(1));
-            self.refait = Some(Refait {
-                le: maintenant,
-                raison: RaisonRefait::Plein,
+            // Un refus encore dit (sa raison, son `.refuse`) n'est pas remplacé : « index plein » se lit déjà dans
+            // `depuis`, que la réserve montre.
+            let refus_dit = self.refait.is_some_and(|r| {
+                r.raison != RaisonRefait::Plein
+                    && maintenant.saturating_sub(r.le) < i64::try_from(REFAIT_DIT.as_secs()).unwrap_or(i64::MAX)
             });
+            if !refus_dit {
+                self.refait = Some(Refait {
+                    le: maintenant,
+                    raison: RaisonRefait::Plein,
+                    de_cote: None,
+                });
+            }
         }
         let depuis = self.depuis;
         self.en_echec.retain(|e| e.ligne >= depuis);
@@ -546,12 +580,20 @@ impl IndexNpm {
     }
 
     /// Borne aussi en octets (`INDEX_OCTETS_MAX`, le JSON écrit) : les fiches anormalement grosses
-    /// (`FICHE_NPM_GROSSE`) partent d'abord, en échec « trop grosse » (nommées, relues) ; puis, s'il le faut, les plus
+    /// (`FICHE_NPM_GROSSE`) sont d'abord repliées « toutes versions » (prudent : un nom touché crie) ; celles qui le
+    /// restent partent ensuite, en échec « chassée de l'index plein » (nommées, relues) ; puis, s'il le faut, les plus
     /// anciennes, jusqu'à ce qu'il tienne.
     fn borner_en_octets(&mut self, maintenant: i64) {
         let taille = |f: &FicheNpm| serde_json::to_vec(f).map_or(usize::MAX, |o| o.len().saturating_add(1));
         let budget = usize::try_from(INDEX_OCTETS_MAX).unwrap_or(usize::MAX);
         let mut total = serde_json::to_vec(self).map_or(usize::MAX, |o| o.len());
+        if total <= budget {
+            return;
+        }
+        for f in self.fiches.iter_mut().filter(|f| taille(f) > FICHE_NPM_GROSSE) {
+            f.touches.iter_mut().for_each(toutes_versions);
+        }
+        total = serde_json::to_vec(self).map_or(usize::MAX, |o| o.len());
         if total <= budget {
             return;
         }
@@ -583,7 +625,7 @@ impl IndexNpm {
                 garde
             });
             for (id, ligne) in en_trop {
-                self.noter_durable(&id, ligne, RaisonNpm::TropGrosse, maintenant);
+                self.noter_durable(&id, ligne, RaisonNpm::IndexPlein, maintenant);
             }
             total = serde_json::to_vec(self).map_or(usize::MAX, |o| o.len());
             if total <= budget {
@@ -668,8 +710,9 @@ enum IndexLu {
     Lu(IndexNpm),
 }
 
-/// L'index gardé au lieu `lieu`. Refusé, jamais « absent » : un index effacé sous son sceau, changé ou illisible est
-/// mis de côté, refait depuis la fenêtre, et la perte est dite ; daté dans le futur, il est gardé tel quel.
+/// L'index gardé au lieu `lieu`. Refusé, jamais « absent » : changé ou illisible, il est mis de côté et refait depuis
+/// la fenêtre ; effacé sous son sceau, il est refait ; la perte est dite. Daté dans le futur de moins
+/// d'`AVANCE_INDEX_MAX`, il est gardé tel quel.
 fn index_npm_au(lieu: (&str, &str)) -> IndexLu {
     index_npm_de(crate::socle::cache::gardee(lieu, INDEX_OCTETS_MAX))
 }
@@ -831,15 +874,28 @@ fn lire_fiches_npm(base: &str, liste: &[u8], lieu: (&str, &str), maintenant: i64
     let (mut index, neuf) = match index_npm_de(tenue.gardee(INDEX_OCTETS_MAX)) {
         IndexLu::Lu(i) => (i, false),
         IndexLu::Absent => (IndexNpm::neuf(maintenant), true),
-        // Daté dans le futur (une horloge qui retarde) : rien n'est réécrit ; l'index resservira quand l'horloge
-        // l'aura rattrapé, et `source_npm` le dit.
-        IndexLu::Refuse(RaisonRefait::Copie(crate::socle::cache::Refus::DateFuture)) => return etat,
-        // Refusé autrement : mis de côté (`.refuse`, la perte s'annule en le remettant), refait depuis la fenêtre, et
-        // la perte est gardée dans l'index pour être dite (`source_npm`).
+        // Daté dans le futur de peu (une horloge qui retarde) : rien n'est réécrit ; l'index resservira quand
+        // l'horloge l'aura rattrapé, et `source_npm` le dit. Au-delà d'`AVANCE_INDEX_MAX`, refusé comme les autres.
+        IndexLu::Refuse(RaisonRefait::Copie(crate::socle::cache::Refus::DateFuture(avance)))
+            if avance <= AVANCE_INDEX_MAX =>
+        {
+            return etat;
+        }
+        // Refusé autrement : mis de côté (`.refuse`, gardé pour examen ; il ne se remet pas tel quel), refait depuis
+        // la fenêtre, et la perte est gardée dans l'index pour être dite (`source_npm`), avec ce que la mise de côté
+        // a fait.
         IndexLu::Refuse(raison) => {
-            let _ = tenue.mettre_de_cote();
+            let de_cote = match tenue.mettre_de_cote() {
+                Ok(true) => MiseDeCote::Posee,
+                Ok(false) => MiseDeCote::Rien,
+                Err(_) => MiseDeCote::Echec,
+            };
             let mut i = IndexNpm::neuf(maintenant);
-            i.refait = Some(Refait { le: maintenant, raison });
+            i.refait = Some(Refait {
+                le: maintenant,
+                raison,
+                de_cote: Some(de_cote),
+            });
             (i, true)
         }
     };
@@ -1318,24 +1374,43 @@ fn source_npm(liste: (&str, &str), index: (&str, &str), r: &Rafraichi) -> Source
     let Some(lignes) = npm::lire(&octets) else {
         return Source::Manque(tr!("copie illisible", "unreadable copy").to_string());
     };
-    let i = match index_npm_au(index) {
+    let mut lu = index_npm_au(index);
+    // Lu « changé hors de Vanguard » : un autre bilan a pu l'écrire entre sa copie et son sceau ; relu une fois.
+    if matches!(
+        lu,
+        IndexLu::Refuse(RaisonRefait::Copie(crate::socle::cache::Refus::HorsVanguard))
+    ) {
+        std::thread::sleep(PAUSE_RELECTURE_INDEX);
+        lu = index_npm_au(index);
+    }
+    let i = match lu {
         IndexLu::Lu(i) => i,
         IndexLu::Absent => {
             return Source::Manque(tr!("pas encore d'index des fiches", "no index of the records yet").to_string());
         }
-        // Daté dans le futur : gardé tel quel, jamais refait par-dessus (l'horloge le rattrapera).
-        IndexLu::Refuse(RaisonRefait::Copie(crate::socle::cache::Refus::DateFuture)) => {
+        // Daté dans le futur de peu : gardé tel quel, jamais refait par-dessus (l'horloge le rattrapera) ; la sortie
+        // est dite.
+        IndexLu::Refuse(raison @ RaisonRefait::Copie(crate::socle::cache::Refus::DateFuture(avance)))
+            if avance <= AVANCE_INDEX_MAX =>
+        {
             return Source::Manque(trf!(
-                "index des fiches refusé ({}) : gardé tel quel, relu quand l'horloge l'aura rattrapé",
-                "index of the records refused ({}): kept as is, read again once the clock catches up",
-                RaisonRefait::Copie(crate::socle::cache::Refus::DateFuture).phrase()
+                "index des fiches refusé ({}) : gardé tel quel, relu quand l'horloge l'aura rattrapé ; effacer \
+                 {}/{} dans le dossier de Vanguard le fait refaire depuis 30 jours",
+                "index of the records refused ({}): kept as is, read again once the clock catches up; deleting \
+                 {}/{} in Vanguard's folder has it rebuilt from 30 days back",
+                raison.phrase(),
+                index.0,
+                index.1
             ));
         }
-        // Hors ligne, ou avant que le bilan ne le refasse : dit, jamais « pas encore d'index ».
+        // Hors ligne, ou avant que le bilan ne le refasse, ou écrit par un autre bilan à cet instant : dit, jamais
+        // « pas encore d'index », sans promettre ce que le prochain bilan trouvera.
         IndexLu::Refuse(raison) => {
             return Source::Manque(trf!(
-                "index des fiches refusé ({}), mis de côté et refait au prochain bilan en ligne",
-                "index of the records refused ({}), set aside and rebuilt at the next online check",
+                "index des fiches refusé à ce bilan ({}) ; s'il l'est encore au prochain bilan en ligne, il sera mis \
+                 de côté et refait",
+                "index of the records refused at this check ({}); if it still is at the next online check, it will \
+                 be set aside and rebuilt",
                 raison.phrase()
             ));
         }
@@ -1367,9 +1442,9 @@ fn source_npm(liste: (&str, &str), index: (&str, &str), r: &Rafraichi) -> Source
     if r.npm.is_some_and(|n| n.sans_temoin) {
         base.refus.push(
             tr!(
-                "fiches toutes illisibles ou introuvables à ce bilan, aucune lue saine pour témoin (mandataire ?) : \
+                "des fiches illisibles ou introuvables à ce bilan, aucune lue saine pour témoin (mandataire ?) : \
                  leurs échecs ne sont pas comptés",
-                "records all unreadable or missing at this check, none read sound as a witness (proxy?): their \
+                "some records unreadable or missing at this check, none read sound as a witness (proxy?): their \
                  failures are not counted"
             )
             .to_string(),
@@ -1389,14 +1464,27 @@ fn source_npm(liste: (&str, &str), index: (&str, &str), r: &Rafraichi) -> Source
                 date(i.depuis).unwrap_or_default()
             )
         } else {
+            let de_cote = match r.de_cote {
+                Some(MiseDeCote::Posee) => trf!(
+                    " (l'ancien mis de côté pour examen : {}.refuse)",
+                    " (the old one set aside for review: {}.refuse)",
+                    index.1
+                ),
+                Some(MiseDeCote::Rien) => tr!(" (rien à mettre de côté)", " (nothing to set aside)").to_string(),
+                Some(MiseDeCote::Echec) => tr!(
+                    " (l'ancien n'a pas pu être mis de côté)",
+                    " (the old one could not be set aside)"
+                )
+                .to_string(),
+                None => String::new(),
+            };
             trf!(
-                "index des fiches refusé ({}) et refait le {} (l'ancien mis de côté : {}.refuse) : les fiches lues \
-                 avant le {} ne sont plus jugées",
-                "index of the records refused ({}) and rebuilt on {} (the old one set aside: {}.refuse): records \
-                 read before {} are no longer judged",
+                "index des fiches refusé ({}) et refait le {}{de_cote} : les fiches lues avant le {} ne sont plus \
+                 jugées",
+                "index of the records refused ({}) and rebuilt on {}{de_cote}: records read before {} are no longer \
+                 judged",
                 r.raison.phrase(),
                 date(r.le).unwrap_or_default(),
-                index.1,
                 date(i.depuis).unwrap_or_default()
             )
         });

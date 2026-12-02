@@ -545,9 +545,11 @@ fn index_change_pas_cru() {
         Source::Manque(m) => m,
         Source::Lue(b) => b.refus.join(" ; "),
     };
+    let hors_ligne = reserve(&Rafraichi::RIEN);
     assert!(
-        reserve(&Rafraichi::RIEN).contains("index des fiches refusé"),
-        "hors ligne"
+        hors_ligne.contains("index des fiches refusé à ce bilan")
+            && hors_ligne.contains("s'il l'est encore au prochain bilan en ligne"),
+        "hors ligne : {hors_ligne}"
     );
     let (base, _) = serveur_de_fiches(maintenant - 3_600, |_| None);
     lire_fiches_npm(&base, &liste, index, maintenant);
@@ -555,10 +557,21 @@ fn index_change_pas_cru() {
     assert_eq!(refait.refait.map(|r| r.le), Some(maintenant));
     let r = reserve(&Rafraichi::RIEN);
     assert!(r.contains("index des fiches refusé") && r.contains("refait le"), "{r}");
-    // Ronde 3 (npm-2) : l'index refusé est mis de côté, pas écrasé : la perte s'annule en le remettant.
+    // Ronde 3 (npm-2) : l'index refusé est mis de côté, pas écrasé : gardé pour examen ; il ne se remet pas tel quel.
     let de_cote = crate::socle::dossier_local().join(index.0).join("npm-mal.json.refuse");
     assert_eq!(std::fs::read(&de_cote).unwrap(), b"{}");
-    assert!(r.contains("npm-mal.json.refuse"), "{r}");
+    assert!(r.contains("mis de côté pour examen : npm-mal.json.refuse"), "{r}");
+    // Passe finale (npm-1, textes-03) : effacé sous son sceau, rien n'est mis de côté ; la réserve ne nomme pas le
+    // `.refuse` d'un refus plus ancien, encore là.
+    std::fs::remove_file(crate::socle::dossier_local().join(index.0).join(index.1)).unwrap();
+    lire_fiches_npm(&base, &liste, index, maintenant);
+    assert_eq!(
+        index_lu(index).unwrap().refait.and_then(|r| r.de_cote),
+        Some(MiseDeCote::Rien)
+    );
+    assert!(de_cote.exists());
+    let r = reserve(&Rafraichi::RIEN);
+    assert!(r.contains("rien à mettre de côté") && !r.contains(".refuse"), "{r}");
     propre(dossier);
 }
 
@@ -588,12 +601,37 @@ fn index_date_dans_le_futur_garde() {
     assert_eq!(std::fs::read(&fichier).unwrap(), avant, "l'index d'avant, intact");
     assert!(matches!(
         index_npm_au(index),
-        IndexLu::Refuse(RaisonRefait::Copie(crate::socle::cache::Refus::DateFuture))
+        IndexLu::Refuse(RaisonRefait::Copie(crate::socle::cache::Refus::DateFuture(_)))
     ));
     match source_sous(Ecosysteme::Npm, exports, liste_lieu, index, &Rafraichi::RIEN) {
-        Source::Manque(m) => assert!(m.contains("gardé tel quel"), "{m}"),
+        // Passe finale (textes-04) : la sortie est dite.
+        Source::Manque(m) => assert!(
+            m.contains("gardé tel quel") && m.contains(&format!("effacer {dossier}/npm-mal.json")),
+            "{m}"
+        ),
         Source::Lue(_) => panic!("un index daté dans le futur n'est jamais lu"),
     }
+    // Passe finale (npm-3) : daté 72 h dans le futur (une horloge qui avançait de jours), il est refusé comme les
+    // autres : mis de côté, refait, dit.
+    crate::socle::cache::dater_dans_le_futur_pour_essai(index, Duration::from_hours(72));
+    lire_fiches_npm(&base, &liste, index, maintenant);
+    let refait = index_lu(index).expect("refait");
+    assert!(
+        matches!(
+            refait.refait,
+            Some(Refait {
+                raison: RaisonRefait::Copie(crate::socle::cache::Refus::DateFuture(_)),
+                de_cote: Some(MiseDeCote::Posee),
+                ..
+            })
+        ),
+        "{:?}",
+        refait.refait
+    );
+    assert_eq!(
+        std::fs::read(crate::socle::dossier_local().join(index.0).join("npm-mal.json.refuse")).unwrap(),
+        avant
+    );
     propre(dossier);
 }
 
@@ -677,17 +715,71 @@ fn index_plein_coupe_les_grosses_d_abord() {
         ligne: maintenant,
         ..forgee.clone()
     }));
+    // Passe finale (npm-4) : une vraie fiche riche en versions (sous VERSIONS_NPM_MAX) est repliée « toutes
+    // versions », jamais chassée.
+    let mut versions = reelle.touches[0].clone();
+    versions.versions = (0..900).map(|k| format!("1.0.{k}")).collect();
+    let riche = FicheNpm {
+        id: "MAL-2026-R".into(),
+        touches: vec![versions],
+        ..reelle.clone()
+    };
+    assert!(serde_json::to_vec(&riche).unwrap().len() > FICHE_NPM_GROSSE);
+    i.fiches.push(riche);
     assert!(serde_json::to_vec(&i).unwrap().len() > usize::try_from(INDEX_OCTETS_MAX).unwrap());
     i.borner_en_octets(maintenant);
     assert!(serde_json::to_vec(&i).unwrap().len() <= usize::try_from(INDEX_OCTETS_MAX).unwrap());
     let restees = i.fiches.iter().filter(|f| !f.id.contains('F')).count();
-    assert_eq!((restees, i.depuis, i.refait), (normales, 0, None), "les vraies restent");
+    assert_eq!(
+        (restees, i.depuis, i.refait),
+        (normales + 1, 0, None),
+        "les vraies restent"
+    );
+    let riche = i
+        .fiches
+        .iter()
+        .find(|f| f.id == "MAL-2026-R")
+        .expect("repliée, pas chassée");
+    assert!(riche.touches[0].versions.is_empty(), "toutes versions");
     assert_ne!(i.en_echec.len(), 0);
     assert!(
         i.en_echec
             .iter()
-            .all(|e| e.durable() && e.raison == RaisonNpm::TropGrosse && e.id.contains('F'))
+            .all(|e| e.durable() && e.raison == RaisonNpm::IndexPlein && e.id.contains('F'))
     );
+}
+
+/// Passe finale de FM-4 (npm-6) : l'index plein ne remplace pas la mention d'un refus encore dite ; passé sa fenêtre,
+/// si.
+#[test]
+fn index_plein_garde_le_refus_dit() {
+    let maintenant = crate::socle::cache::maintenant_signe();
+    let plein = |refus_le: i64| {
+        let mut i = IndexNpm::neuf(maintenant);
+        i.depuis = 0;
+        i.fiches = (0..3)
+            .map(|k| FicheNpm {
+                id: format!("MAL-2026-{k}"),
+                ligne: k,
+                retiree: false,
+                touches: Vec::new(),
+            })
+            .collect();
+        i.refait = Some(Refait {
+            le: refus_le,
+            raison: RaisonRefait::Copie(crate::socle::cache::Refus::HorsVanguard),
+            de_cote: Some(MiseDeCote::Posee),
+        });
+        i.garder_les_plus_recentes(2, maintenant);
+        assert_eq!(i.depuis, 1);
+        i.refait.map(|r| r.raison)
+    };
+    assert_eq!(
+        plein(maintenant - 86_400),
+        Some(RaisonRefait::Copie(crate::socle::cache::Refus::HorsVanguard))
+    );
+    let vieux = maintenant - i64::try_from(REFAIT_DIT.as_secs()).unwrap() - 1;
+    assert_eq!(plein(vieux), Some(RaisonRefait::Plein));
 }
 
 /// Pendant les essais, le rafraîchissement du programme ne fait rien.

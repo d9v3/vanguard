@@ -84,8 +84,9 @@ pub(crate) enum Refus {
     Effacee,
     /// Sa date a été acceptée telle quelle après l'effacement des sceaux de Vanguard : rien ne prouve qui l'a écrite.
     Adoptee,
-    /// Datée dans le futur : elle ne vieillirait jamais.
-    DateFuture,
+    /// Datée dans le futur : elle ne vieillirait jamais. L'avance, en secondes : un lecteur peut traiter une grande
+    /// avance (une horloge qui avançait de jours) autrement qu'un retard de l'horloge d'une heure.
+    DateFuture(u64),
 }
 
 // Le texte déjà montré par l'interface (`texte`), pour qu'une erreur standard dise la même chose.
@@ -114,7 +115,7 @@ impl Refus {
                 "acceptée telle quelle après l'effacement des sceaux de Vanguard",
                 "accepted as it was after Vanguard's seals were deleted"
             ),
-            Refus::DateFuture => tr!(
+            Refus::DateFuture(_) => tr!(
                 "datée dans le futur : l'horloge de cet ordinateur retarde, ou la date a été changée",
                 "dated in the future: this computer's clock is behind, or the date was changed"
             ),
@@ -468,8 +469,9 @@ fn sceau_de(lieu: (&str, &str)) -> Result<Option<Sceau>, Refus> {
         Lecture::Falsifie(_) | Lecture::Illisible(_) => return Err(Refus::HorsVanguard),
     };
     let sceau: Sceau = serde_json::from_slice(&octets).map_err(|_| Refus::HorsVanguard)?;
-    if sceau.telecharge > maintenant().saturating_add(MARGE_HORLOGE) {
-        return Err(Refus::DateFuture);
+    let ici = maintenant();
+    if sceau.telecharge > ici.saturating_add(MARGE_HORLOGE) {
+        return Err(Refus::DateFuture(sceau.telecharge.saturating_sub(ici)));
     }
     Ok(Some(sceau))
 }
@@ -607,15 +609,17 @@ impl Tenue<'_> {
     }
 
     /// La copie refusée mise de côté sous `<nom>.refuse` (une seule : la précédente est remplacée), avant d'être
-    /// refaite : sa perte s'annule en la remettant à sa place. Rien à mettre de côté : `Ok`.
-    pub(crate) fn mettre_de_cote(&self) -> std::io::Result<()> {
+    /// refaite : gardée pour examen ; elle ne se remet pas telle quelle (le sceau sera celui de la copie refaite, et
+    /// elle serait refusée pour la même raison). `Ok(true)` : posée ; `Ok(false)` : rien à mettre de côté (effacée).
+    pub(crate) fn mettre_de_cote(&self) -> std::io::Result<bool> {
         let dossier = super::dossier_local().join(self.lieu.0);
         match std::fs::rename(
             dossier.join(self.lieu.1),
             dossier.join(format!("{}.refuse", self.lieu.1)),
         ) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
         }
     }
 }
@@ -1123,8 +1127,8 @@ mod tests {
         // Daté dans le futur par Vanguard lui-même (une horloge reculée depuis) : périmée, jamais fraîche à jamais,
         // et la raison parle de l'horloge, pas seulement d'une falsification.
         crate::sceau::ecrire_dans(&dossier, &nom_du_sceau(lieu), &serde_json::to_vec(&forge).unwrap()).unwrap();
-        assert_eq!(gardee(lieu, LISTE_MAX), Err(Refus::DateFuture));
-        assert!(Refus::DateFuture.raison().contains(tr!("horloge", "clock")));
+        assert!(matches!(gardee(lieu, LISTE_MAX), Err(Refus::DateFuture(a)) if a > MARGE_HORLOGE));
+        assert!(Refus::DateFuture(0).raison().contains(tr!("horloge", "clock")));
         // Quelques minutes d'avance seulement (une horloge resynchronisée) : la copie sert, âge zéro.
         let proche = Sceau {
             telecharge: maintenant() + 120,
@@ -1146,7 +1150,7 @@ mod tests {
             Refus::HorsVanguard,
             Refus::Effacee,
             Refus::Adoptee,
-            Refus::DateFuture,
+            Refus::DateFuture(0),
         ] {
             assert!(!r.raison().is_empty() && r.texte().contains(r.raison()));
         }

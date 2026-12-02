@@ -1963,7 +1963,7 @@ fn erreurs_standard() {
     dite(&cache::Refus::Effacee);
     dite(&cache::Echec::SansReponse);
     dite(&cache::Echec::CopieRefusee(
-        cache::Refus::DateFuture,
+        cache::Refus::DateFuture(0),
         cache::Redemande::Attente,
     ));
     dite(&crate::chiffrement::Refus::Authentification);
