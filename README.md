@@ -414,7 +414,10 @@ une clé écrite en clair (le nom de la clé seulement, jamais sa valeur).
 `VANGUARD_DOSSIERS_DE_PROJETS`), ou dans le registre de Cargo, critique et nommé avec son fichier ; une bibliothèque
 Rust touchée par une faille RustSec ou GHSA, jugée par sa version ; une extension malveillante connue de VS Code,
 VSCodium ou Cursor. Les exports publics d'OSV sont téléchargés au bilan, au plus une fois par jour, sans rien envoyer
-des projets ; rien n'est exécuté ni suivi hors des dossiers, et ce qui n'a pas pu être lu est dit en réserve. Pour
+des projets ; rien n'est exécuté ni suivi hors des dossiers, et ce qui n'a pas pu être lu est dit en réserve. Les
+verrous de yarn, pnpm, Bun, Poetry, uv, Pipenv et PDM (`yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`,
+`poetry.lock`, `uv.lock`, `Pipfile.lock`, `pdm.lock`) ne sont pas lus : comptés et dits en réserve, leurs projets ne
+sont jamais dits sains. Pour
 npm, les paquets malveillants connus sont ceux signalés ou modifiés dans les 30 jours avant le premier bilan (ou avant
 un index refait), puis tous ceux signalés ensuite (leurs fiches lues une à une, 1 000 nouvelles au plus par bilan, le
 reste aux bilans suivants) : un paquet dont la fiche n'a pas changé depuis plus longtemps n'est pas couvert, qu'il soit

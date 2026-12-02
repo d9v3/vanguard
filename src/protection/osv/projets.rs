@@ -66,6 +66,19 @@ pub(crate) const EDITEURS: [(&str, &str); 5] = [
     ("VSCodium", ".vscode-oss"),
     ("Cursor", ".cursor"),
 ];
+/// Les fichiers de verrouillage d'un format que Vanguard ne lit pas : comptés (sous la même borne de fichiers que les
+/// autres), jamais ouverts. Le jugement en fait une réserve : un projet yarn ou pnpm n'est jamais dit sain.
+/// raccourci : leurs paquets ne sont pas jugés ; à lire quand un lecteur fermé de chacun existe (yarn et pnpm d'abord).
+pub(crate) const FORMATS_NON_LUS: [&str; 8] = [
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "bun.lock",
+    "bun.lockb",
+    "poetry.lock",
+    "uv.lock",
+    "Pipfile.lock",
+    "pdm.lock",
+];
 /// Jamais parcourus : cachés (`.git`, `.venv`), dépendances installées, sorties de compilation.
 const SAUTES: [&str; 3] = ["node_modules", "target", "__pycache__"];
 
@@ -101,6 +114,11 @@ fn sorte(nom: &str) -> Option<Sorte> {
     } else {
         None
     }
+}
+
+/// Le format non lu (`FORMATS_NON_LUS`) que `nom` porte, sans casse comme `sorte`.
+fn format_non_lu(nom: &str) -> Option<&'static str> {
+    FORMATS_NON_LUS.into_iter().find(|f| nom.eq_ignore_ascii_case(f))
 }
 
 /// `chemin` a le nom d'un fichier de verrouillage (le jugement filtre ses réserves avec : un dossier non lu, lui, est
@@ -167,6 +185,9 @@ pub(crate) struct Recherche {
     pub liens_internes_nommes: Vec<PathBuf>,
     /// Index du registre de Cargo qui ne sont pas crates.io (registres privés) : leurs paquets ne sont pas jugés.
     pub autres_registres: usize,
+    /// Fichiers de verrouillage d'un format non lu (`FORMATS_NON_LUS`), comptés sans être ouverts, et les formats vus.
+    pub formats_non_lus: usize,
+    pub formats_vus: std::collections::BTreeSet<&'static str>,
     /// Une borne atteinte (entrées, fichiers, paquets, durée) : la recherche s'est arrêtée là.
     pub coupee: Option<Coupure>,
 }
@@ -244,7 +265,14 @@ impl Parcours {
         self.entrees = self.entrees.saturating_add(1);
         if self.entrees > ENTREES_MAX {
             self.r.coupee = Some(Coupure::Entrees);
-        } else if self.r.fichiers.len().saturating_add(self.r.non_lus.len()) >= FICHIERS_MAX {
+        } else if self
+            .r
+            .fichiers
+            .len()
+            .saturating_add(self.r.non_lus.len())
+            .saturating_add(self.r.formats_non_lus)
+            >= FICHIERS_MAX
+        {
             self.r.coupee = Some(Coupure::Fichiers);
         } else if Instant::now() > self.echeance {
             self.r.coupee = Some(Coupure::Duree);
@@ -407,6 +435,11 @@ impl Parcours {
                     && let Some(s) = sorte(&nom)
                 {
                     self.lire_fichier(entree.path(), s);
+                } else if genre.is_file()
+                    && let Some(f) = format_non_lu(&nom)
+                {
+                    self.r.formats_non_lus = self.r.formats_non_lus.saturating_add(1);
+                    self.r.formats_vus.insert(f);
                 }
             }
         }
@@ -707,6 +740,26 @@ mod tests {
 
     const CARGO_LOCK: &str = "[[package]]\nname = \"paquet-invente\"\nversion = \"1.0.0\"\n\
                               source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+
+    /// Les verrous d'un format non lu sont comptés (sans casse, à toute profondeur parcourue) et leurs formats nommés,
+    /// jamais ouverts ; un fichier voisin d'un autre nom n'est pas compté.
+    #[test]
+    fn formats_non_lus_comptes() {
+        let j = Jetable::nouveau("projets-formats-non-lus");
+        ecrire(&j.join("a/yarn.lock"), "pas lu");
+        ecrire(&j.join("b/Yarn.lock"), "pas lu");
+        ecrire(&j.join("c/d/pnpm-lock.yaml"), "pas lu");
+        ecrire(&j.join("e/poetry.lock"), "pas lu");
+        ecrire(&j.join("e/yarn.lock.bak"), "pas lu");
+        ecrire(&j.join("node_modules/x/yarn.lock"), "sauté");
+        let r = chercher(&[j.to_path_buf()], &[], None);
+        assert_eq!(r.formats_non_lus, 4);
+        assert_eq!(
+            r.formats_vus.into_iter().collect::<Vec<_>>(),
+            ["pnpm-lock.yaml", "poetry.lock", "yarn.lock"]
+        );
+        assert!(r.fichiers.is_empty() && r.non_lus.is_empty());
+    }
 
     /// `CARGO_HOME` posé mais relatif, absent ou pas un dossier : nommé ; non posé, vide ou un vrai dossier : rien.
     #[test]

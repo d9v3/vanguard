@@ -391,8 +391,11 @@ with a key written in clear text (the key's name only, never its value).
 `package-lock.json`, `requirements*.txt` (`==` versions), under ~/Projects, ~/src, ~/code and ~/dev (or the folders
 of `VANGUARD_DOSSIERS_DE_PROJETS`), or in Cargo's registry, critical and named with its file; a Rust library hit by a
 RustSec or GHSA flaw, judged by its version; a known malicious VS Code, VSCodium or Cursor extension. OSV's public
-exports are downloaded at the check, at most once a day, without sending anything from the projects; nothing is run
-or followed outside the folders, and what could not be read is stated as a reservation. For npm, the known malicious
+exports are downloaded at the check, at most once a day, without sending anything from the projects; nothing is run or
+followed outside the folders, and what could not be read is stated as a reservation. The lock files of yarn, pnpm, Bun,
+Poetry, uv, Pipenv and PDM (`yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`, `poetry.lock`, `uv.lock`,
+`Pipfile.lock`, `pdm.lock`) are not read: counted and stated as a reservation, their projects are never stated healthy.
+For npm, the known malicious
 packages are those reported or changed in the 30 days before the first check (or before a rebuilt index), then all
 those reported afterwards (their records read one by one, at most 1,000 new ones per check, the rest at the next
 checks): a package whose record has not changed for longer is not covered, whether still published or removed from

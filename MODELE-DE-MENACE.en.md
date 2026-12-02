@@ -332,7 +332,10 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   without the form of an archive is stated as a reservation), `requirements*.txt` (only `==` versions; a line ending or
   a "coding" that pip would read otherwise than Vanguard makes the file unreadable, stated; `-r` and `-c` references
   followed inside the project only; another index named by `--index-url`, `--extra-index-url` or `--find-links` stated
-  in a note). A local npm or pip package (path, link, `-e .`) is counted and stated in a note, not judged; Cargo
+  in a note). Lock files of another format (`yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`, `poetry.lock`,
+  `uv.lock`, `Pipfile.lock`, `pdm.lock`) are not read: counted under the same file bound, never opened, they are stated
+  as a reservation with their formats, and their projects are never stated healthy. A local npm or pip package (path,
+  link, `-e .`) is counted and stated in a note, not judged; Cargo
   packages without a source (project members, paths) are not counted; a package from a remote source that cannot be
   judged (Git repository, private registry, address without a readable name and version) is stated as a reservation,
   "not checked", never healthy; an unknown address with a readable name is judged by that name, and stated in a note.

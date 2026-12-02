@@ -343,7 +343,10 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   registre est jugé sous son nom et sous celui de son archive, et compté en note ; une adresse du registre sans la forme
   d'une archive est dite en réserve), `requirements*.txt` (les seules versions `==` ; une fin de ligne ou un « coding »
   que pip lirait autrement que Vanguard rend le fichier illisible, dit ; les renvois `-r` et `-c` suivis dans le projet
-  seulement ; un autre index nommé par `--index-url`, `--extra-index-url` ou `--find-links` dit en note). Un paquet
+  seulement ; un autre index nommé par `--index-url`, `--extra-index-url` ou `--find-links` dit en note). Les verrous
+  d'un autre format (`yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`, `poetry.lock`, `uv.lock`, `Pipfile.lock`,
+  `pdm.lock`) ne sont pas lus : comptés sous la même borne de fichiers, jamais ouverts, ils sont dits en réserve avec
+  leurs formats, et leurs projets ne sont jamais dits sains. Un paquet
   local de npm ou de pip (chemin, lien, `-e .`) est compté et dit en note, non jugé ; les paquets de Cargo sans source
   (membres du projet, chemins) ne sont pas comptés ; un paquet d'une source distante qu'on ne juge pas (dépôt Git,
   registre privé, adresse sans nom ni version lisibles) est dit en réserve, « non vérifié », jamais un sain ; une

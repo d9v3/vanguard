@@ -1206,3 +1206,37 @@ fn cargo_home_manquant_en_reserve() {
     let c = juger_failles(&r, || unreachable!(), &mut |_| unreachable!());
     assert!(c[0].verifie, "{}", c[0].message);
 }
+
+/// Relecture de FM-4 (passe 5) : un projet dont le verrou est d'un format non lu (yarn, pnpm, Poetry…) n'est jamais dit
+/// sain : une réserve qui compte les fichiers et nomme les formats vus. Les failles (les `Cargo.lock`) n'en disent
+/// rien.
+#[test]
+fn verrous_d_un_format_non_lu_en_reserve() {
+    let j = crate::essais::Jetable::nouveau("chaine-dev-yarn");
+    std::fs::create_dir_all(j.join("projet")).unwrap();
+    std::fs::write(
+        j.join("projet/yarn.lock"),
+        "paquet-invente@^1.0.0:\n  version \"1.0.0\"\n",
+    )
+    .unwrap();
+    let r = projets::chercher(&[j.to_path_buf()], &[], None);
+    let c = juger(&r, &mut |_| unreachable!("aucun paquet lu"));
+    assert_eq!(c.len(), 1);
+    assert!(!c[0].verifie && c[0].coherent(), "{}", c[0].message);
+    assert!(
+        c[0].message
+            .contains("1 fichiers de verrouillage d'un format non lu (yarn.lock) : leurs paquets ne sont pas jugés"),
+        "{}",
+        c[0].message
+    );
+    let en = crate::langue::en_anglais(|| juger(&r, &mut |_| unreachable!()));
+    assert!(
+        en[0]
+            .message
+            .contains("1 lock files in a format that is not read (yarn.lock): their packages are not judged"),
+        "{}",
+        en[0].message
+    );
+    let c = juger_failles(&r, || unreachable!(), &mut |_| unreachable!());
+    assert!(c[0].verifie, "{}", c[0].message);
+}

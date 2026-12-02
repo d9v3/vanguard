@@ -586,6 +586,15 @@ pub(crate) fn juger_selon(r: &Recherche, sujet: Sujet, source: &mut dyn FnMut(Ec
             },
         ));
     }
+    // Des projets dont Vanguard ne lit pas le verrou (yarn, pnpm, Poetry…) : leurs paquets ne sont jamais dits sains.
+    if r.formats_non_lus > 0 {
+        let formats = r.formats_vus.iter().copied().collect::<Vec<_>>().join(", ");
+        reserves.push(trf!(
+            "{} fichiers de verrouillage d'un format non lu ({formats}) : leurs paquets ne sont pas jugés",
+            "{} lock files in a format that is not read ({formats}): their packages are not judged",
+            r.formats_non_lus
+        ));
+    }
     reserves.extend(reserves_de_la_recherche(r, |_| true));
     notes.extend(notes_de_la_recherche(r, |_| true));
     let fichiers = r.fichiers.len();
