@@ -923,7 +923,7 @@ name = "pas-un-paquet"
             package_lock(v3_sans_packages).unwrap().paquets,
             [p(Ecosysteme::Npm, "d", Some("1.0.0"))]
         );
-        for autre in [r#"[]"#, "null", "1", r#""x""#] {
+        for autre in ["[]", "null", "1", r#""x""#] {
             let f =
                 format!(r#"{{"lockfileVersion":1,"packages":{autre},"dependencies":{{"d":{{"version":"1.0.0"}}}}}}"#);
             assert_eq!(package_lock(f.as_bytes()), None, "{autre}");
