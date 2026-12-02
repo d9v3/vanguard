@@ -1284,3 +1284,28 @@ fn special_dit_lien_ou_fichier_special() {
         "link or special file, not read"
     );
 }
+
+/// Relecture de FM-4 (passe 6, lecteurs-07b) : une ligne d'options de pip écartée est dite comme telle (un renvoi ou une
+/// source peut s'y cacher), pas comme un paquet d'une forme refusée.
+#[test]
+fn options_ecartees_dites_a_part() {
+    let mut r = recherche(vec![("/p/requirements.txt", vec![])]);
+    r.fichiers[0].1.options_ecartees = 2;
+    let c = juger(&r, &mut |_| Source::Lue(Base::default()));
+    assert!(!c[0].verifie && c[0].coherent(), "{}", c[0].message);
+    assert!(
+        c[0].message
+            .contains("pip : lignes d'options non lues comme pip (un renvoi ou une source peut s'y cacher) : 2")
+            && !c[0].message.contains("forme refusée"),
+        "{}",
+        c[0].message
+    );
+    let en = crate::langue::en_anglais(|| juger(&r, &mut |_| Source::Lue(Base::default())));
+    assert!(
+        en[0]
+            .message
+            .contains("pip: option lines not read as pip reads them (a reference or a source may hide there): 2"),
+        "{}",
+        en[0].message
+    );
+}

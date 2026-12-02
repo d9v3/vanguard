@@ -216,6 +216,15 @@ fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<Str
             "{ecartes} packages in a refused form"
         ));
     }
+    // Une ligne d'options que pip lit autrement que nous : c'est un fichier ou une source entière qui peut s'y cacher,
+    // pas un paquet.
+    let options = somme(|l| l.options_ecartees);
+    if options > 0 {
+        v.push(trf!(
+            "pip : lignes d'options non lues comme pip (un renvoi ou une source peut s'y cacher) : {options}",
+            "pip: option lines not read as pip reads them (a reference or a source may hide there): {options}"
+        ));
+    }
     let distants = somme(|l| l.distants);
     if distants > 0 {
         v.push(trf!(

@@ -90,6 +90,9 @@ pub(crate) struct Lu {
     pub discordants: usize,
     /// PyPI : les fichiers nommés par `-r` et `-c`, tels qu'écrits (suivis par `projets`, sous le même projet).
     pub renvois: Vec<String>,
+    /// pip : lignes d'options que nous ne lisons pas comme pip (`options_refusees`) : un renvoi ou une source peut
+    /// s'y cacher ; dites en réserve, à part des paquets d'une forme refusée.
+    pub options_ecartees: usize,
 }
 
 impl Lu {
@@ -633,12 +636,14 @@ pub(crate) fn requirements(octets: &[u8]) -> Option<Lu> {
     Some(lu.fini())
 }
 
-/// Une ligne de commentaire pour pip (`COMMENT_RE.match`, `(^|\s+)#`) : « # » après des blancs de Python, qui
-/// comptent aussi \x1c à \x1f (`str.isspace`).
+/// Un blanc de Python (`str.isspace`, `\s` de `re`) : ceux de Rust, plus \x1c à \x1f.
+fn blanc_python(c: char) -> bool {
+    c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
+}
+
+/// Une ligne de commentaire pour pip (`COMMENT_RE.match`, `(^|\s+)#`) : « # » après des blancs de Python.
 fn commentaire_pour_pip(ligne: &str) -> bool {
-    ligne
-        .trim_start_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c))
-        .starts_with('#')
+    ligne.trim_start_matches(blanc_python).starts_with('#')
 }
 
 /// pip coupe les lignes comme Python (`splitlines` : aussi « \r » seul, \x0b, \x0c, \x1c à \x1e, U+0085, U+2028,
@@ -672,10 +677,10 @@ fn coupe_comme_pip(texte: &str) -> bool {
 
 impl Lu {
     /// Une ligne entière d'un `requirements.txt` : un renvoi, un paquet, ou rien. Une ligne d'options que nous ne
-    /// lisons pas comme pip (`options_refusees`) est comptée écartée : jamais rien.
+    /// lisons pas comme pip (`options_refusees`) est comptée à part (`options_ecartees`) : jamais rien.
     fn poser_ligne(&mut self, ligne: &str) -> Option<()> {
         if options_refusees(ligne) {
-            self.ecartes = self.ecartes.saturating_add(1);
+            self.options_ecartees = self.options_ecartees.saturating_add(1);
             return Some(());
         }
         if let Some(r) = renvoi(ligne) {
@@ -707,29 +712,32 @@ impl Lu {
 /// Les options longues de pip qui renvoient à un autre fichier, à une installation modifiable ou à un autre index :
 /// optparse accepte aussi leurs abréviations sans ambiguïté (« --requirem », lu dans `_match_abbrev`, Python 3.11 à
 /// 3.15, pour pip 24.0 et 26.2.2), que nous ne suivons pas.
-const OPTIONS_LONGUES: [&str; 5] = [
+const OPTIONS_LONGUES: [&str; 7] = [
     "--requirement",
     "--constraint",
     "--editable",
     "--index-url",
     "--extra-index-url",
+    "--pypi-url",
+    "--find-links",
 ];
 
 /// Une ligne d'options que pip lit autrement que nous, fermée sur l'inconnu. pip coupe toute ligne qui commence par
 /// un tiret en mots (shlex) et la donne à optparse, qui prend chaque option où qu'elle soit et accepte une forme
 /// longue abrégée : `--pre -r autre.txt` installe autre.txt, `--requirem autre.txt` aussi. Nous ne lisons qu'une
-/// option, en tête : une ligne qui en porte plus d'une (un mot qui commence par un tiret, après ses guillemets ou
-/// barres inverses, que shlex ôte), ou une abréviation de `OPTIONS_LONGUES`, est refusée (comptée écartée).
+/// option, en tête : une ligne qui en porte plus d'une, ou une abréviation de `OPTIONS_LONGUES`, est refusée (comptée
+/// à part). shlex ôte aussi guillemets et barres inverses où qu'ils soient dans un mot (`-"r"` est `-r`, `-\r` aussi) :
+/// une ligne d'options qui en porte est refusée sans imiter shlex.
 fn options_refusees(ligne: &str) -> bool {
     let ligne = sans_commentaire(ligne).trim();
     if !ligne.starts_with('-') {
         return false;
     }
+    if ligne.contains(['\'', '"', '\\']) {
+        return true;
+    }
     let mots: Vec<&str> = ligne.split([' ', '\t']).filter(|m| !m.is_empty()).collect();
-    let options = mots
-        .iter()
-        .filter(|m| m.trim_start_matches(['\'', '"', '\\']).starts_with('-'))
-        .count();
+    let options = mots.iter().filter(|m| m.starts_with('-')).count();
     let abregee = |mot: &&str| {
         let nom = mot.split('=').next().unwrap_or(mot);
         nom.len() > 2
@@ -741,32 +749,46 @@ fn options_refusees(ligne: &str) -> bool {
     options > 1 || mots.iter().any(abregee)
 }
 
-/// La ligne sans son commentaire : il commence en début de ligne ou après une espace ou une tabulation (PEP 508 :
-/// « # » ailleurs n'en est pas un).
+/// La ligne sans son commentaire, coupée comme `COMMENT_RE.sub` de pip (`(^|\s+)#.*$`) : au premier « # » en début
+/// de ligne ou précédé d'un blanc de Python, depuis le début de cette suite de blancs (« # » collé à un mot n'en est
+/// pas un, PEP 508). La seule coupe du commentaire, pour les options, les renvois et les exigences.
 fn sans_commentaire(ligne: &str) -> &str {
-    match ligne.find(" #").or_else(|| ligne.find("\t#")) {
-        Some(i) => ligne.get(..i).unwrap_or(ligne),
-        None if ligne.starts_with('#') => "",
-        None => ligne,
+    let mut blancs: Option<usize> = None;
+    for (i, c) in ligne.char_indices() {
+        if c == '#' && (i == 0 || blancs.is_some()) {
+            return ligne.get(..blancs.unwrap_or(0)).unwrap_or("");
+        }
+        if !blanc_python(c) {
+            blancs = None;
+        } else if blancs.is_none() {
+            blancs = Some(i);
+        }
     }
+    ligne
 }
 
-/// Une option de pip qui nomme un autre index que PyPI (`--index-url`, `-i`, `--extra-index-url`, `--find-links`,
-/// `-f`) ; l'index de PyPI lui-même n'en est pas un autre.
+/// La valeur d'une option en tête de ligne, comme optparse la lit après shlex : derrière une forme longue, le reste
+/// sans le « = » collé ; derrière une forme courte, le reste tel quel (`-r=x` nomme « =x »). Les blancs qui séparent
+/// l'option de sa valeur sont ceux de shlex (espace, tabulation), pas tous ceux de Python.
+fn valeur<'a>(ligne: &'a str, longues: &[&str], courtes: &[&str]) -> Option<&'a str> {
+    let reste = match longues.iter().find_map(|o| ligne.strip_prefix(o)) {
+        Some(r) => r.strip_prefix('=').unwrap_or(r),
+        None => courtes.iter().find_map(|o| ligne.strip_prefix(o))?,
+    };
+    Some(reste.trim_start_matches([' ', '\t']))
+}
+
+/// Une option de pip qui nomme un autre index que PyPI (`--index-url`, `-i`, `--pypi-url`, `--extra-index-url`,
+/// `--find-links`, `-f`) ; l'index de PyPI lui-même n'en est pas un autre.
 fn autre_index(ligne: &str) -> bool {
-    let ligne = ligne.trim();
-    let Some(reste) = ["--index-url", "--extra-index-url", "--find-links", "-i", "-f"]
-        .iter()
-        .find_map(|o| ligne.strip_prefix(o))
-    else {
+    let Some(reste) = valeur(
+        ligne.trim(),
+        &["--index-url", "--extra-index-url", "--find-links", "--pypi-url"],
+        &["-i", "-f"],
+    ) else {
         return false;
     };
-    let valeur = reste
-        .strip_prefix('=')
-        .unwrap_or(reste)
-        .split_whitespace()
-        .next()
-        .unwrap_or("");
+    let valeur = reste.split_whitespace().next().unwrap_or("");
     !matches!(
         valeur.trim_end_matches('/'),
         "https://pypi.org/simple" | "https://pypi.python.org/simple"
@@ -786,27 +808,19 @@ enum Exigence {
 }
 
 /// Le fichier nommé par un renvoi de pip (`-r x`, `-rx`, `--requirement x`, `--requirement=x`, et `-c` pour les
-/// contraintes, dont les noms sont jugés aussi), tel qu'écrit, sans son commentaire.
+/// contraintes, dont les noms sont jugés aussi), tel qu'écrit, sans son commentaire ; `-r=x` nomme « =x » (`valeur`).
 fn renvoi(ligne: &str) -> Option<&str> {
-    let ligne = ligne.trim();
-    let reste = ["--requirement", "--constraint", "-r", "-c"]
-        .iter()
-        .find_map(|o| ligne.strip_prefix(o))?;
-    let reste = reste.strip_prefix('=').unwrap_or(reste);
-    let cible = match reste.find(" #").or_else(|| reste.find("\t#")) {
-        Some(i) => reste.get(..i)?,
-        None => reste,
-    }
-    .trim();
+    let ligne = sans_commentaire(ligne).trim();
+    let cible = valeur(ligne, &["--requirement", "--constraint"], &["-r", "-c"])?;
     (!cible.is_empty()).then_some(cible)
 }
 
 /// Une cible qui n'est pas un fichier de ce disque : distante. Jugée sur son début (son schéma), jamais sur ce qu'elle
 /// contient plus loin (« https://h/p.whl#x=file:// » est téléchargé par pip) : locale seulement si elle commence par
 /// `file:` ou n'a aucun schéma. Un schéma d'un gestionnaire de versions (`vcs+…:`, comme `bzr+lp:projet`, sans
-/// « // ») est distant aussi.
+/// « // ») est distant aussi, guillemets et barres inverses de tête ôtés d'abord (shlex les ôte).
 fn distante(cible: &str) -> bool {
-    let cible = cible.trim();
+    let cible = cible.trim().trim_start_matches(['\'', '"', '\\']);
     let schema_vcs = cible.split_once(':').is_some_and(|(schema, _)| {
         schema.contains('+')
             && schema.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -835,19 +849,10 @@ fn exigence(ligne: &str) -> Exigence {
 }
 
 fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
-    // Un commentaire commence en début de ligne ou après une espace (PEP 508 : « # » ailleurs n'en est pas un).
-    let ligne = match ligne.find(" #").or_else(|| ligne.find("\t#")) {
-        Some(i) => ligne.get(..i)?,
-        None => ligne,
-    };
-    let ligne = ligne.trim();
+    let ligne = sans_commentaire(ligne).trim();
     if ligne.starts_with("-e") || ligne.starts_with("--editable") || ligne.starts_with(['.', '/', '\\']) {
-        let cible = ligne
-            .strip_prefix("--editable")
-            .or_else(|| ligne.strip_prefix("-e"))
-            .unwrap_or(ligne);
-        let cible = cible.trim_start();
-        return Some(if distante(cible.strip_prefix('=').unwrap_or(cible)) {
+        let cible = valeur(ligne, &["--editable"], &["-e"]).unwrap_or(ligne);
+        return Some(if distante(cible) {
             Exigence::Distante
         } else {
             Exigence::Locale
@@ -859,7 +864,8 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
     // Les marqueurs d'environnement (« ; python_version < "3.9" ») ne changent ni le nom ni la version : coupés avant
     // de chercher une adresse (une adresse dans un marqueur ne fait pas une référence directe).
     let exigence = ligne.split(';').next()?.trim();
-    if exigence.contains("://") {
+    // Un schéma `vcs+…:` sans « // » (`bzr+lp:projet`) est un lien pour pip, pas le paquet « bzr ».
+    if exigence.contains("://") || distante(exigence) {
         return Some(if distante(cible_directe(exigence)) {
             Exigence::Distante
         } else {
@@ -1331,7 +1337,7 @@ name = "pas-un-paquet"
         let l =
             requirements(b"--pre -r depots.txt\n--requirem autre.txt\n--pre -e git+https://hote.example.invalid/x\n")
                 .unwrap();
-        assert_eq!((l.renvois.len(), l.ecartes, l.distants), (0, 3, 0));
+        assert_eq!((l.renvois.len(), l.options_ecartees, l.distants), (0, 3, 0));
         for ligne in [
             "--no-index '-r' depots.txt",
             "--no-index \\-r depots.txt",
@@ -1343,7 +1349,7 @@ name = "pas-un-paquet"
             "--extra-i https://hote.example.invalid/simple",
         ] {
             let l = requirements(ligne.as_bytes()).unwrap();
-            assert_eq!((l.ecartes, l.renvois.len(), l.distants), (1, 0, 0), "{ligne}");
+            assert_eq!((l.options_ecartees, l.renvois.len(), l.distants), (1, 0, 0), "{ligne}");
             assert!(!l.autre_index, "{ligne}");
         }
         // La forme exacte à une seule option garde son traitement : renvoi suivi, source distante, autre index, rien.
@@ -1353,7 +1359,7 @@ name = "pas-un-paquet"
         )
         .unwrap();
         assert_eq!(l.renvois, ["base.txt", "autre.txt"]);
-        assert_eq!((l.ecartes, l.distants, l.autre_index), (0, 1, true));
+        assert_eq!((l.options_ecartees, l.distants, l.autre_index), (0, 1, true));
     }
 
     /// Campagne FM, run 1, point 3 : les lignes continuées jointes comme `join_lines` de pip, qui ôte toutes les barres
@@ -1496,6 +1502,140 @@ paquet-1.0.whl
             let l = requirements(locale).unwrap();
             assert_eq!((l.hors_registre, l.distants), (1, 0), "{locale:?}");
         }
+    }
+
+    /// Relecture de FM-4 (passe 6, lecteurs-01) : shlex recolle les guillemets et barres inverses au milieu d'un mot
+    /// (`-"r"` est `-r` pour pip) : une ligne d'options qui en porte est écartée, fermée sur l'inconnu.
+    #[test]
+    fn requirements_guillemets_d_options_refuses() {
+        for ligne in [
+            "-\"r\" depots.txt",
+            "-\\r depots.txt",
+            "-''r depots.txt",
+            "--req\"uirement\" depots.txt",
+            "-\"e\" git+https://hote.example.invalid/x",
+            "-e \"bzr+lp:projet#egg=x\"",
+        ] {
+            let l = requirements(ligne.as_bytes()).unwrap();
+            assert_eq!(
+                (l.options_ecartees, l.renvois.len(), l.distants, l.hors_registre),
+                (1, 0, 0, 0),
+                "{ligne}"
+            );
+        }
+        // Un guillemet dans le commentaire seul ne compte pas (pip ôte le commentaire avant shlex).
+        let l = requirements(b"-r base.txt # l'autre\n").unwrap();
+        assert_eq!(
+            (l.options_ecartees, l.renvois.as_slice()),
+            (0, ["base.txt".to_string()].as_slice())
+        );
+    }
+
+    /// Relecture de FM-4 (passe 6, lecteurs-02) : optparse donne à une option courte collée tout le reste du mot ;
+    /// seule une forme longue perd son « = ». `-r=base.txt` nomme « =base.txt » pour pip.
+    #[test]
+    fn requirements_egal_des_seules_formes_longues() {
+        let l = requirements(
+            b"-r=base.txt\n--requirement=autre.txt\n-c=contraintes.txt\n--constraint=c2.txt\n-r =x.txt\n\
+              --requirement =y.txt\n",
+        )
+        .unwrap();
+        assert_eq!(
+            l.renvois,
+            [
+                "=base.txt",
+                "autre.txt",
+                "=contraintes.txt",
+                "c2.txt",
+                "=x.txt",
+                "=y.txt"
+            ]
+        );
+        // `-i=` et `-f=` nomment « =https://… » : un autre index que PyPI pour pip ; `-e=file:` n'est pas un chemin.
+        for ligne in ["-i=https://pypi.org/simple", "-f=https://pypi.org/simple"] {
+            assert!(requirements(ligne.as_bytes()).unwrap().autre_index, "{ligne}");
+        }
+        assert!(
+            !requirements(b"--index-url=https://pypi.org/simple\n")
+                .unwrap()
+                .autre_index
+        );
+        assert_eq!(requirements(b"-e=file:///x\n").unwrap().distants, 1);
+        assert_eq!(requirements(b"--editable=file:///x\n").unwrap().hors_registre, 1);
+        // Le blanc qui sépare l'option de sa valeur est celui de shlex : « \u{a0} » reste dans le nom.
+        assert_eq!(
+            requirements("-r\u{a0}base.txt\n".as_bytes()).unwrap().renvois,
+            ["\u{a0}base.txt"]
+        );
+    }
+
+    /// Relecture de FM-4 (passe 6, lecteurs-03) : `--pypi-url` est un autre index pour pip ; les abréviations de
+    /// `--pypi-url` et de `--find-links` sont refusées.
+    #[test]
+    fn requirements_pypi_url_et_find_links() {
+        let l = requirements(b"--pypi-url https://hote.example.invalid/simple\n").unwrap();
+        assert_eq!((l.autre_index, l.options_ecartees), (true, 0));
+        for ligne in [
+            "--py https://hote.example.invalid/simple",
+            "--find x",
+            "--f x",
+            "--find-l x",
+        ] {
+            let l = requirements(ligne.as_bytes()).unwrap();
+            assert_eq!((l.options_ecartees, l.autre_index), (1, false), "{ligne}");
+        }
+        assert!(
+            requirements(b"--find-links https://hote.example.invalid/\n")
+                .unwrap()
+                .autre_index
+        );
+    }
+
+    /// Relecture de FM-4 (passe 6, lecteurs-04) : un schéma `vcs+…:` sans « // » est distant aussi sur une ligne sans
+    /// `-e` ; guillemets et barres inverses de tête ôtés d'abord. Un nom de PyPI ordinaire reste un paquet.
+    #[test]
+    fn requirements_vcs_sans_e_distant() {
+        let l = requirements(b"bzr+lp:projet\ngit+ssh:x\n\\bzr+lp:projet\nnom-invente==1.0\n").unwrap();
+        assert_eq!((l.distants, l.hors_registre), (3, 0));
+        assert_eq!(l.paquets, [p(Ecosysteme::PyPI, "nom-invente", Some("1.0"))]);
+        for cible in ["\"bzr+lp:projet", "'hg+lp:x", "\\bzr+lp:x"] {
+            assert!(distante(cible), "{cible}");
+        }
+        assert!(!distante("./local") && !distante("C:\\x"));
+    }
+
+    /// Relecture de FM-4 (passe 6, lecteurs-05) : le commentaire est coupé comme `COMMENT_RE` de pip, au premier « # »
+    /// précédé d'un blanc de Python (U+00A0, \x1f, U+3000, tabulation…), depuis le début de cette suite de blancs.
+    #[test]
+    fn requirements_commentaire_coupe_comme_pip() {
+        for ligne in [
+            "nom-invente==6.6.6\u{a0}#x",
+            "nom-invente==6.6.6\x1f#x",
+            "nom-invente==6.6.6\u{3000}#x",
+            "nom-invente==6.6.6\t#a #b",
+        ] {
+            let l = requirements(ligne.as_bytes()).unwrap();
+            assert_eq!(
+                l.paquets,
+                [p(Ecosysteme::PyPI, "nom-invente", Some("6.6.6"))],
+                "{ligne:?}"
+            );
+        }
+        for (ligne, cible) in [
+            ("-r base.txt\u{a0}#x", "base.txt"),
+            ("-r base.txt\t#a #b", "base.txt"),
+            ("-r a#b.txt", "a#b.txt"),
+        ] {
+            let l = requirements(ligne.as_bytes()).unwrap();
+            assert_eq!(
+                (l.renvois.as_slice(), l.options_ecartees),
+                ([cible.to_string()].as_slice(), 0),
+                "{ligne:?}"
+            );
+        }
+        assert_eq!(sans_commentaire("# tout"), "");
+        assert_eq!(sans_commentaire("a \u{a0} #b #c"), "a");
+        assert_eq!(sans_commentaire("a#b"), "a#b");
     }
 
     #[test]
