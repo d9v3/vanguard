@@ -506,8 +506,8 @@ pub(crate) fn assembler(
                 " Not in CISA's KEV catalog (kept copy).",
             )),
             Some(Kev::Exploitees(_, reserves)) => {
-                // Les réserves sont écrites dans la langue de l'interface : citées telles quelles dans un brouillon de la
-                // même langue, sinon nommées par leurs genres, dans la sienne.
+                // Les réserves sont écrites dans la langue de l'interface : citées telles quelles dans un brouillon de
+                // la même langue, sinon nommées par leurs genres, dans la sienne.
                 let detail = if (langue == Langue::En) == crate::langue::anglais() {
                     reserves.join(langue.t(" ; ", "; "))
                 } else {

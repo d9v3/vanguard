@@ -409,7 +409,8 @@ fn reserves_epss(b: &Bilan) -> String {
 
 /// Les réserves du catalogue de la CISA (copie vieille, liste refusée ou figée), à la suite de ce qu'il juge (« » sans
 /// réserve), comme celles de l'EPSS (`reserves_epss`) : une faille exploitée absente d'une copie sous réserve ne prouve
-/// rien, et c'est dit.
+/// rien, et c'est dit. Le constat « À jour » ne les porte pas : il se juge par la version seule, pas par le catalogue
+/// (ses réserves vont à la couverture et à l'écran).
 fn reserves_kev(b: &Bilan) -> String {
     use crate::protection::classement_epss::{majuscule, phrase};
     match &b.kev {

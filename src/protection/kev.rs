@@ -300,8 +300,9 @@ fn catalogue_par(
 const PAQUETS: &str = "dernieres-failles/paquets";
 
 /// Les CVE des paquets de cet ordinateur, et ce qui empêche de les croire complètes : une copie du suivi pas à jour,
-/// des entrées du suivi écartées, des paquets de pacman illisibles, des variantes. Avec une réserve, une faille
-/// trouvée reste vraie, mais une faille absente n'est jamais dite « ne touche pas cet ordinateur ».
+/// des entrées du suivi écartées, des paquets de pacman illisibles, des variantes, ou un suivi d'Arch peu tenu. Avec
+/// une réserve, une faille trouvée reste vraie, mais une faille absente n'est jamais dite « ne touche pas cet
+/// ordinateur ».
 #[derive(Debug, Default)]
 pub(crate) struct CvesIci {
     pub cves: std::collections::HashSet<String>,
@@ -884,8 +885,8 @@ mod tests {
         );
     }
 
-    /// Relecture de FM-4 (passe 6, verite-bilan-3) : seule une copie pas rafraîchie s'explique par l'absence de réseau ;
-    /// une liste reçue refusée, figée chez la CISA ou de date illisible est marquée `meme_hors_ligne`.
+    /// Relecture de FM-4 (passe 6, verite-bilan-3) : seule une copie pas rafraîchie s'explique par l'absence de réseau
+    /// ; une liste reçue refusée, figée chez la CISA ou de date illisible est marquée `meme_hors_ligne`.
     #[test]
     fn reserves_hors_reseau_marquees() {
         let lu = |age, age_source, refus| Lu {

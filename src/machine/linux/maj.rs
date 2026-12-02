@@ -4318,8 +4318,9 @@ mod tests_suivi_arch {
     const RELANCE_RESERVES: &str = "VANGUARD_ESSAI_RESERVES_HORS_LIGNE";
 
     /// Relecture de FM-4 (passe 6, verite-bilan-3), par le vrai réglage (`parametres::forcer_hors_ligne`, dans un
-    /// processus relancé à part) : une copie seulement vieille du catalogue KEV ou de l'EPSS se dit dans le message seul,
-    /// le constat reste vérifié ; une liste figée ou refusée, ou un classement suspect, retire « vérifié » même alors.
+    /// processus relancé à part) : une copie seulement vieille du catalogue KEV ou de l'EPSS se dit dans le message
+    /// seul, le constat reste vérifié ; une liste figée ou refusée, ou un classement suspect, retire « vérifié » même
+    /// alors.
     #[test]
     fn hors_ligne_reserves_hors_reseau() {
         if std::env::var_os(RELANCE_RESERVES).is_none() {

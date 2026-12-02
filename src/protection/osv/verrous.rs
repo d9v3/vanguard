@@ -82,8 +82,8 @@ pub(crate) struct Lu {
     /// npm : paquets tirés d'un autre hôte que le registre (ou en clair), avec un nom et une version lisibles : jugés
     /// sous leur nom, mais leur contenu vient d'un hôte que rien ne vérifie (un miroir d'entreprise, ou pas) : dits.
     pub miroirs: usize,
-    /// pip : un autre index nommé (`--index-url`, `--extra-index-url`, `--find-links`) : les noms sont jugés comme
-    /// ceux de PyPI, alors qu'ils peuvent venir d'ailleurs ; dit.
+    /// pip : un autre index nommé (`--index-url`, `--pypi-url`, `--extra-index-url`, `--find-links`) : les noms sont
+    /// jugés comme ceux de PyPI, alors qu'ils peuvent venir d'ailleurs ; dit.
     pub autre_index: bool,
     /// npm : paquets dont l'archive (`resolved`) ne porte pas le nom ou la version de leur entrée, ou, sur l'hôte du
     /// registre, n'a pas la forme d'une archive : jugés sous les noms lisibles, et dits (un verrou retouché peut

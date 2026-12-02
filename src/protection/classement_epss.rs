@@ -592,8 +592,8 @@ mod tests {
         propre(lieu);
     }
 
-    /// Relecture de FM-4 (passe 6, verite-bilan-3) : seule une copie pas rafraîchie s'explique par l'absence de réseau ;
-    /// une liste reçue refusée, des scores figés ou des lignes écartées sont marqués `meme_hors_ligne`.
+    /// Relecture de FM-4 (passe 6, verite-bilan-3) : seule une copie pas rafraîchie s'explique par l'absence de réseau
+    /// ; une liste reçue refusée, des scores figés ou des lignes écartées sont marqués `meme_hors_ligne`.
     #[test]
     fn reserves_hors_reseau_marquees() {
         let cves = ensemble(&[UNE]);

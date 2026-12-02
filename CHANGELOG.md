@@ -36,18 +36,23 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   sortie avec ce qu'il pose.
 
 - **Projets, Arch et catalogue de la CISA : ce qui n'est pas jugé n'est plus compté sain.** Un `yarn.lock`,
-  `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`, `poetry.lock`, `uv.lock`, `Pipfile.lock` ou `pdm.lock` n'est pas lu : il
-  est compté et dit en réserve, si bien qu'un poste qui a des projets yarn ou pnpm voit les paquets malveillants
-  (COM-CHN-001) « impossible de vérifier » au lieu d'un faux sain. Un dossier nommé par `VANGUARD_DOSSIERS_DE_PROJETS`
-  introuvable, ou un `CARGO_HOME` posé mais introuvable, est une réserve ; les dossiers par défaut absents sont nommés.
-  pip : une ligne d'options que pip lirait autrement (renvoi après une autre option, abréviation, guillemets) est
-  écartée et comptée, et les lignes continuées sont jointes comme pip le fait. Un `package-lock.json` de plus de 1,7
-  million d'objets et de tableaux est refusé avant l'analyse, et dit comme tel : 1,49 Gio de mémoire au pire mesuré (ces
-  objets, puis des zéros jusqu'aux 32 Mio permis), au lieu de 4,3. Au bilan d'Arch, une variante, une fiche illisible ou
-  un suivi peu tenu laissent « non vérifié » tant qu'aucune faille corrigée n'attend, avec ou sans faille trouvée ; un
-  classement EPSS suspect ou sous réserve aussi. Le catalogue de la CISA est donné avec ses réserves (copie vieille ou
-  refusée) au bilan d'Arch, aux logiciels dépassés et aux failles des bibliothèques Rust, et un suivi d'Arch peu tenu y
-  est dit.
+  `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `pdm.lock`, `deno.lock`,
+  `pylock.toml` ou `conda-lock.yml` n'est pas lu : il est compté, lien compris, et dit en réserve, si bien qu'un poste
+  qui a des projets yarn ou pnpm voit les paquets malveillants (COM-CHN-001) « impossible de vérifier » au lieu d'un
+  faux sain (liste non complète : tout autre verrou n'est ni lu ni compté). Un dossier nommé par
+  `VANGUARD_DOSSIERS_DE_PROJETS` introuvable, cette variable posée sans aucun dossier, ou un `CARGO_HOME` posé mais
+  introuvable, est une réserve ; les dossiers par défaut absents sont nommés. pip : une ligne d'options que pip lirait
+  autrement (plusieurs options, abréviation, guillemets ou barre inverse) est écartée et comptée à part ; un commentaire
+  est coupé comme pip le coupe, `-r=x` nomme « =x » comme pour pip, `--pypi-url` est dit comme les autres index, et les
+  lignes continuées sont jointes comme pip le fait. Un `package-lock.json` de plus de 1,7 million d'objets et de
+  tableaux est refusé avant l'analyse, et dit comme tel : 1,49 Gio de mémoire au pire mesuré (ces objets, puis des zéros
+  jusqu'aux 32 Mio permis), au lieu de 4,3. Au bilan d'Arch, une variante, une fiche illisible ou un suivi peu tenu
+  laissent « non vérifié », avec ou sans faille trouvée, tant qu'aucune faille corrigée n'attend et qu'aucune faille
+  n'est montée (paquet exposé, catalogue de la CISA, EPSS) ; un classement EPSS suspect ou sous réserve aussi. Sous le
+  travail sans Internet voulu, une copie seulement pas rafraîchie est dite dans le message seul ; une liste refusée,
+  figée ou de date illisible, ou un EPSS suspect, retirent « vérifié » même alors. Le catalogue de la CISA est donné
+  avec ses réserves (copie vieille ou refusée) au bilan d'Arch, aux logiciels dépassés, aux failles des bibliothèques
+  Rust et au brouillon de signalement, et un suivi d'Arch peu tenu y est dit.
 
 - **Linux : Vanguard lit lui-même le suivi de sécurité d'Arch, sans arch-audit.** La liste entière vient de
   security.archlinux.org, gardée un jour, sous la même garde que le catalogue de la CISA (moins de 1 000 groupes, un

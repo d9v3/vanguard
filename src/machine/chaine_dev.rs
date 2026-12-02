@@ -333,10 +333,10 @@ fn notes_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<String
     if r.fichiers.iter().any(|(p, l)| garder(p) && l.autre_index) {
         v.push(
             tr!(
-                "pip : un autre index nommé (--index-url, --extra-index-url, --find-links), paquets jugés comme ceux \
-                 de PyPI",
-                "pip: another index named (--index-url, --extra-index-url, --find-links), packages judged as PyPI \
-                 ones"
+                "pip : un autre index nommé (--index-url, --pypi-url, --extra-index-url, --find-links), paquets jugés \
+                 comme ceux de PyPI",
+                "pip: another index named (--index-url, --pypi-url, --extra-index-url, --find-links), packages judged \
+                 as PyPI ones"
             )
             .to_string(),
         );
@@ -634,8 +634,8 @@ pub(crate) fn juger_selon(r: &Recherche, sujet: Sujet, source: &mut dyn FnMut(Ec
     if r.formats_non_lus > 0 {
         let formats = r.formats_vus.iter().copied().collect::<Vec<_>>().join(", ");
         reserves.push(trf!(
-            "{} fichiers de verrouillage d'un format non lu ({formats}) : leurs paquets ne sont pas jugés",
-            "{} lock files in a format that is not read ({formats}): their packages are not judged",
+            "fichiers de verrouillage d'un format non lu : {} ({formats}) ; leurs paquets ne sont pas jugés",
+            "lock files in a format that is not read: {} ({formats}); their packages are not judged",
             r.formats_non_lus
         ));
     }

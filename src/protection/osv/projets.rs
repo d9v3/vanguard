@@ -67,9 +67,9 @@ pub(crate) const EDITEURS: [(&str, &str); 5] = [
     ("Cursor", ".cursor"),
 ];
 /// Les fichiers de verrouillage d'un format que Vanguard ne lit pas : comptés (sous la même borne de fichiers que les
-/// autres, liens compris), jamais ouverts. Le jugement en fait une réserve : un projet yarn ou pnpm n'est jamais dit sain.
-/// raccourci : leurs paquets ne sont pas jugés ; à lire quand un lecteur fermé de chacun existe (yarn et pnpm d'abord).
-/// Liste non complète : tout autre verrou (`pylock.<nom>.toml`, `pixi.lock`…) n'est ni lu ni compté.
+/// autres, liens compris), jamais ouverts. Le jugement en fait une réserve : un projet yarn ou pnpm n'est jamais dit
+/// sain. raccourci : leurs paquets ne sont pas jugés ; à lire quand un lecteur fermé de chacun existe (yarn et pnpm
+/// d'abord). Liste non complète : tout autre verrou (`pylock.<nom>.toml`, `pixi.lock`…) n'est ni lu ni compté.
 pub(crate) const FORMATS_NON_LUS: [&str; 11] = [
     "yarn.lock",
     "pnpm-lock.yaml",

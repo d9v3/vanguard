@@ -240,35 +240,35 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   unexpected form) is set aside and counted, never judged healthy. A lowered `fixed` or an added `Not affected` from
   whoever holds the connection passes: only TLS stops them. A refused copy or one not refreshed for a day, an entry set
   aside, an unreadable pacman database entry, a variant or a barely maintained tracker (below): "not checked" as long as
-  no fixed flaw is pending, whether or not a flaw is found (with the reason), a caveat otherwise; beyond a month, the
-  copy is no longer read. An empty or unreadable pacman database gives "not checked", never "no flaw". An installed
-  package that provides a tracked package under another name (a variant, "-git", "-hpn") is not judged: this is said.
-  The CISA catalog receives this computer's CVEs with these caveats, and that of a barely maintained tracker: a flaw
-  absent from the tracker is then "not checked" there, never "affects no package". A tracker with fewer than 100 CVEs,
-  or fewer than 20 groups affecting Arch, over the current year and the previous one is reported as barely maintained,
-  whether or not a flaw is found: being up to date then matters more. The nightly watch reads the real list under the
-  same guard, against the previous night's copy, and alerts as soon as an entry is set aside. FIRST's EPSS
-  (epss.empiricalsecurity.com, the probability that a CVE is exploited within 30 days) only ranks: the whole list is
-  kept for a day (downloaded at most once a day, when used), without sending anything from this computer, and read as a
-  stream (32 MiB compressed, 64 MiB uncompressed, a million lines and 64 bytes per line at most; a score outside [0, 1],
-  NaN or written "0,5" is set aside, never read as 0). The same guard refuses fewer than 200,000 CVEs, a response older
-  than the kept copy (its `score_date`), a response that loses more than a fifth of its CVEs or gains more than a
-  quarter, a date in the future, and a list where more than one line in a hundred is set aside: the previous copy is
-  used, and the refusal is said. The rule is asymmetric: a flaw in the CISA catalog stays critical whatever its EPSS, a
-  flaw with an EPSS of at least 10% comes out by name, at least medium, and the others are ordered by EPSS. Without a
-  ranking (no copy, a copy that is unreadable, refused or more than a month old, scores FIRST has not recomputed for a
-  month), nothing goes down and nothing is called low: "EPSS ranking not available", with the reason. In the Arch check,
-  a suspect ranking or one with a caveat that raises nothing leaves "not checked", with the reason; under deliberate
-  offline work, only a missing ranking and a copy that is only not refreshed are stated in the message alone. What the
-  guard does not stop: a forged list, more recent and of similar size, under TLS. It can wrongly RAISE a flaw; give a
-  low score to a flaw that should have risen, and so keep that rise quiet until the next real list (about a day: a list
-  dated more than ten minutes in the future is refused); push a flaw lower in the order, even out of the names cited
-  when there are too many to cite them all (it is still counted); and, accepted without a baseline (first copy, expired
-  baseline), swollen, make the real lists refused for a month at most, as for the CISA catalog (with a baseline, a list
-  swollen by more than a quarter is refused). It can neither lower the level of a finding, nor take a flaw in the CISA
-  catalog out of critical. A list FIRST has not recomputed for 7 days is called frozen, as a caveat. The nightly watch
-  reads the real list under the same guard, against the previous night's copy, and alerts on a refusal, a line set aside
-  or frozen scores.
+  no fixed flaw is pending and no flaw is raised (exposed package, CISA catalog, EPSS), whether or not a flaw is found
+  (with the reason), a caveat otherwise; beyond a month, the copy is no longer read. An empty or unreadable pacman
+  database gives "not checked", never "no flaw". An installed package that provides a tracked package under another name
+  (a variant, "-git", "-hpn") is not judged: this is said. The CISA catalog receives this computer's CVEs with these
+  caveats, and that of a barely maintained tracker: a flaw absent from the tracker is then "not checked" there, never
+  "affects no package". A tracker with fewer than 100 CVEs, or fewer than 20 groups affecting Arch, over the current
+  year and the previous one is reported as barely maintained, whether or not a flaw is found: being up to date then
+  matters more. The nightly watch reads the real list under the same guard, against the previous night's copy, and
+  alerts as soon as an entry is set aside. FIRST's EPSS (epss.empiricalsecurity.com, the probability that a CVE is
+  exploited within 30 days) only ranks: the whole list is kept for a day (downloaded at most once a day, when used),
+  without sending anything from this computer, and read as a stream (32 MiB compressed, 64 MiB uncompressed, a million
+  lines and 64 bytes per line at most; a score outside [0, 1], NaN or written "0,5" is set aside, never read as 0). The
+  same guard refuses fewer than 200,000 CVEs, a response older than the kept copy (its `score_date`), a response that
+  loses more than a fifth of its CVEs or gains more than a quarter, a date in the future, and a list where more than one
+  line in a hundred is set aside: the previous copy is used, and the refusal is said. The rule is asymmetric: a flaw in
+  the CISA catalog stays critical whatever its EPSS, a flaw with an EPSS of at least 10% comes out by name, at least
+  medium, and the others are ordered by EPSS. Without a ranking (no copy, a copy that is unreadable, refused or more
+  than a month old, scores FIRST has not recomputed for a month), nothing goes down and nothing is called low: "EPSS
+  ranking not available", with the reason. In the Arch check, a suspect ranking or one with a caveat that raises nothing
+  leaves "not checked", with the reason; under deliberate offline work, only a missing ranking and a copy that is only
+  not refreshed are stated in the message alone. What the guard does not stop: a forged list, more recent and of similar
+  size, under TLS. It can wrongly RAISE a flaw; give a low score to a flaw that should have risen, and so keep that rise
+  quiet until the next real list (about a day: a list dated more than ten minutes in the future is refused); push a flaw
+  lower in the order, even out of the names cited when there are too many to cite them all (it is still counted); and,
+  accepted without a baseline (first copy, expired baseline), swollen, make the real lists refused for a month at most,
+  as for the CISA catalog (with a baseline, a list swollen by more than a quarter is refused). It can neither lower the
+  level of a finding, nor take a flaw in the CISA catalog out of critical. A list FIRST has not recomputed for 7 days is
+  called frozen, as a caveat. The nightly watch reads the real list under the same guard, against the previous night's
+  copy, and alerts on a refusal, a line set aside or frozen scores.
 - **The CVE program's CNA list.** The file cve.org shows (CNAsList.json, on raw.githubusercontent.com: a single path
   allowed) only serves the draft of "Report a flaw to a vendor", to suggest the vendor's security contact. What leaves,
   and when: the request for that public file, read whole, nothing from this computer (neither the vendor looked up nor
@@ -326,62 +326,63 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   than its compressed bytes skipped, a deadline checked at each record; an encrypted or lying archive, or one whose
   entries overlap, is refused, and an entry's name is never taken as a path). Projects are looked for read-only in a
   list of folders stated in the result (~/Projects, ~/src, ~/code, ~/dev, named even when missing, or those of
-  `VANGUARD_DOSSIERS_DE_PROJETS`: a folder so named that is missing, or is not a folder, is a reservation) and in
-  Cargo's registry (that of `CARGO_HOME` when set: relative or not found, a reservation; its crates.io indexes only; a
-  private index is counted and stated as a note, not judged; a link to a registry folder is stated, a package's link
-  judged by its name): `Cargo.lock` (read closed, inside a package as outside: a key, header or value Cargo does not
-  write makes it unreadable, stated), `package-lock.json` (v1 to v3, at most 1.7 million objects and arrays, counted
-  before parsing to bound memory (1.49 GiB at the worst measured), otherwise refused and stated as such; read as npm
-  installs it: `packages` as soon as it is there, `dependencies` only without it; a package from another host than the
-  registry is judged under its name and its archive's name, and counted in a note; a registry address without the form
-  of an archive is stated as a reservation), `requirements*.txt` (only `==` versions; a line ending or a "coding" that
-  pip would read otherwise than Vanguard makes the file unreadable, stated; an options line that pip would read
-  otherwise, several options, an abbreviation or quotes, is set aside and counted; continued lines are joined as pip
-  does; `-r` and `-c` references followed inside the project only; another index named by `--index-url`,
-  `--extra-index-url` or `--find-links` stated in a note). Lock files of another format (`yarn.lock`, `pnpm-lock.yaml`,
-  `bun.lock`, `bun.lockb`, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `pdm.lock`, `deno.lock`, `pylock.toml`,
-  `conda-lock.yml`) are not read: counted under the same file bound, links included, never opened, they are stated as a
-  reservation with their formats, and the projects that have them are never stated healthy (list not complete: any other
-  lock file is neither read nor counted). A local npm or pip package (path, link, `-e .`) is counted and stated in a
-  note, not judged; Cargo packages without a source (project members, paths) are not counted; a package from a remote
-  source that cannot be judged (Git repository, private registry, address without a readable name and version) is stated
-  as a reservation, "not checked", never healthy; an unknown address with a readable name is judged by that name, and
-  stated in a note. File names case-insensitive, no link followed nor even looked through (a link whose target, read
-  without following it, lies under a searched folder is stated in a note, the target being judged anyway; any other
-  link, or a doubtful target, is named as a reservation, and a single one keeps the finding "not checked": never a false
-  healthy), nothing run, depth, entry count, size and time bounded. The search goes through paths: a link put in place
-  of an intermediate folder between the listing and the opening (a race) would be followed; only a program of the same
-  account, which already reads everything the check reads, can win it, and no privilege boundary is crossed (the walk
-  runs under the person's account). A `MAL-` package found by its name is critical, named with its file; a RustSec or
-  GHSA flaw of a Rust library is judged by its version (a pinned version of a `MAL-` package is judged by the versions
-  the record names, "all versions" only when the record says so, or when it is too large to be kept, cautious; SemVer, a
-  cautious reader: a version or range it cannot read is never "outside the range"), at least medium, ranked by the CISA
-  catalog and EPSS like the other flaws. VS Code, VSCodium and Cursor extensions are judged against the VS Code `MAL-`
-  records. The guard refuses an export whose most recent record goes back, that drops under its ecosystem's floor, loses
-  more than a fifth of its records or gains more than a quarter (VS Code, 21 records: and more than 50 more), or where
-  more than one record in twenty is unreadable: the previous copy serves, and the refusal is said (and the reservation
-  "copy not refreshed"). What it does not stop: an export or an npm list forged under TLS, with a plausible size and
-  date. They can raise a false alarm (a made-up `MAL-` record on a healthy package) or hide any `MAL-`, old or new, as
-  long as the kept copy serves: the guard only compares the count and the date, never the ids; only TLS says where the
-  answer comes from. For npm, the index compares at each check every line of the list since its window: a record hidden
-  by a forged list is read as soon as the real list gives it back, unless the index, full, had to let the oldest go;
-  this is stated as a reservation (a readable forged record, though, stays kept until OSV changes its line). Accepted
-  without a base (first copy, or a base over 30 days old) or, for VS Code, inflated by 50 records at most, a forged copy
-  makes the real exports and the real npm list refused as shrunk (a large forged copy) or inflated (a forged copy near
-  the floor, which hides up to a fifth of the records) for 30 days at most; the reservation "copy not refreshed" says
-  so. What is not read (no copy, refused copy, an unreadable folder or file, a search cut short, a `requirements.txt`
-  without `==`, a link) is stated as a reservation, never "no malicious package". Not covered, and said: packages
-  installed outside projects (pip's site-packages, npm's global cache), npm malicious packages whose record has not
-  changed for more than 30 days before the first check (or before a rebuilt index), whether still published or removed
-  from npm (the date is stated in the result), PyPI version ranges (a version outside the named versions is spared, from
-  OSV's list of the day, only if it is written in digits and dots without a leading zero, every named version reads (a
-  zero epoch and leading zeros are removed on both sides) and every range is closed, otherwise "to check"), npm GHSA
-  flaws (which `npm audit` already reports), extensions from Flatpak or a moved folder (stated "not searched" in the
-  healthy result or the reservation). The nightly watch reads the real exports and the latest npm record (by the
-  program's reader, which requires an npm package in a record not withdrawn: withdrawn, the next one, three at most,
-  otherwise "not checked") under the same guard, against the accepted copy of an earlier night; it alerts on a refusal,
-  on a skipped entry or 70% of the allowed compressed size, of the decompressed bound, of what judging keeps or of the
-  entry count, and states the way out of a refusal that lasts three nights.
+  `VANGUARD_DOSSIERS_DE_PROJETS`: a folder so named that is missing, or is not a folder, is a reservation, as is a
+  variable set without any folder) and in Cargo's registry (that of `CARGO_HOME` when set: relative or not found, a
+  reservation; its crates.io indexes only; a private index is counted and stated as a note, not judged; a link to a
+  registry folder is stated, a package's link judged by its name): `Cargo.lock` (read closed, inside a package as
+  outside: a key, header or value Cargo does not write makes it unreadable, stated), `package-lock.json` (v1 to v3, at
+  most 1.7 million objects and arrays, counted before parsing to bound memory (1.49 GiB at the worst measured),
+  otherwise refused and stated as such; read as npm installs it: `packages` as soon as it is there, `dependencies` only
+  without it; a package from another host than the registry is judged under its name and its archive's name, and counted
+  in a note; a registry address without the form of an archive is stated as a reservation), `requirements*.txt` (only
+  `==` versions; a line ending or a "coding" that pip would read otherwise than Vanguard makes the file unreadable,
+  stated; an options line that pip would read otherwise, several options, an abbreviation, quotes or a backslash, is set
+  aside and counted separately; a comment is cut as pip cuts it; continued lines are joined as pip does; `-r` and `-c`
+  references followed inside the project only; another index named by `--index-url`, `--extra-index-url`, `--find-links`
+  or `--pypi-url` stated in a note). Lock files of another format (`yarn.lock`, `pnpm-lock.yaml`, `bun.lock`,
+  `bun.lockb`, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `pdm.lock`, `deno.lock`, `pylock.toml`, `conda-lock.yml`) are
+  not read: counted under the same file bound, links included, never opened, they are stated as a reservation with their
+  formats, and the projects that have them are never stated healthy (list not complete: any other lock file is neither
+  read nor counted). A local npm or pip package (path, link, `-e .`) is counted and stated in a note, not judged; Cargo
+  packages without a source (project members, paths) are not counted; a package from a remote source that cannot be
+  judged (Git repository, private registry, address without a readable name and version) is stated as a reservation,
+  "not checked", never healthy; an unknown address with a readable name is judged by that name, and stated in a note.
+  File names case-insensitive, no link followed nor even looked through (a link whose target, read without following it,
+  lies under a searched folder is stated in a note, the target being judged anyway; any other link, or a doubtful
+  target, is named as a reservation, and a single one keeps the finding "not checked": never a false healthy), nothing
+  run, depth, entry count, size and time bounded. The search goes through paths: a link put in place of an intermediate
+  folder between the listing and the opening (a race) would be followed; only a program of the same account, which
+  already reads everything the check reads, can win it, and no privilege boundary is crossed (the walk runs under the
+  person's account). A `MAL-` package found by its name is critical, named with its file; a RustSec or GHSA flaw of a
+  Rust library is judged by its version (a pinned version of a `MAL-` package is judged by the versions the record
+  names, "all versions" only when the record says so, or when it is too large to be kept, cautious; SemVer, a cautious
+  reader: a version or range it cannot read is never "outside the range"), at least medium, ranked by the CISA catalog
+  and EPSS like the other flaws. VS Code, VSCodium and Cursor extensions are judged against the VS Code `MAL-` records.
+  The guard refuses an export whose most recent record goes back, that drops under its ecosystem's floor, loses more
+  than a fifth of its records or gains more than a quarter (VS Code, 21 records: and more than 50 more), or where more
+  than one record in twenty is unreadable: the previous copy serves, and the refusal is said (and the reservation "copy
+  not refreshed"). What it does not stop: an export or an npm list forged under TLS, with a plausible size and date.
+  They can raise a false alarm (a made-up `MAL-` record on a healthy package) or hide any `MAL-`, old or new, as long as
+  the kept copy serves: the guard only compares the count and the date, never the ids; only TLS says where the answer
+  comes from. For npm, the index compares at each check every line of the list since its window: a record hidden by a
+  forged list is read as soon as the real list gives it back, unless the index, full, had to let the oldest go; this is
+  stated as a reservation (a readable forged record, though, stays kept until OSV changes its line). Accepted without a
+  base (first copy, or a base over 30 days old) or, for VS Code, inflated by 50 records at most, a forged copy makes the
+  real exports and the real npm list refused as shrunk (a large forged copy) or inflated (a forged copy near the floor,
+  which hides up to a fifth of the records) for 30 days at most; the reservation "copy not refreshed" says so. What is
+  not read (no copy, refused copy, an unreadable folder or file, a search cut short, a `requirements.txt` without `==`,
+  a link) is stated as a reservation, never "no malicious package". Not covered, and said: packages installed outside
+  projects (pip's site-packages, npm's global cache), npm malicious packages whose record has not changed for more than
+  30 days before the first check (or before a rebuilt index), whether still published or removed from npm (the date is
+  stated in the result), PyPI version ranges (a version outside the named versions is spared, from OSV's list of the
+  day, only if it is written in digits and dots without a leading zero, every named version reads (a zero epoch and
+  leading zeros are removed on both sides) and every range is closed, otherwise "to check"), npm GHSA flaws (which `npm
+  audit` already reports), extensions from Flatpak or a moved folder (stated "not searched" in the healthy result or the
+  reservation). The nightly watch reads the real exports and the latest npm record (by the program's reader, which
+  requires an npm package in a record not withdrawn: withdrawn, the next one, three at most, otherwise "not checked")
+  under the same guard, against the accepted copy of an earlier night; it alerts on a refusal, on a skipped entry or 70%
+  of the allowed compressed size, of the decompressed bound, of what judging keeps or of the entry count, and states the
+  way out of a refusal that lasts three nights.
 - **The account variables that readings keep.** A system tool run to read runs under your account, with an environment
   emptied except for a short list (language, terminal, desktop, HOME, TMPDIR, TZ, the XDG folders, the proxy). What a
   program of your account can still change there: the proxy (http_proxy…) can make a network reading fail or detour

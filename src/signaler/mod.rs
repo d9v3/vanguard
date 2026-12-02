@@ -374,7 +374,8 @@ fn kev(cves: &[String]) -> Kev {
     )
 }
 
-/// Le jugement de `kev`, d'après les CVE du catalogue et ses réserves, ou la raison pour laquelle il n'a pas pu être lu.
+/// Le jugement de `kev`, d'après les CVE du catalogue et ses réserves, ou la raison pour laquelle il n'a pas pu être
+/// lu.
 fn kev_selon(cves: &[String], catalogue: Result<(Vec<String>, Vec<String>), String>) -> Kev {
     // Sans CVE citée, rien n'a été cherché : un « absente du catalogue » serait un faux vert.
     if cves.is_empty() {

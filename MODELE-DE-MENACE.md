@@ -250,35 +250,36 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   jamais jugé sain. Un `fixed` abaissé ou un `Not affected` ajouté par qui tient la connexion passe : seul TLS les
   arrête. Une copie refusée ou pas rafraîchie depuis un jour, une entrée écartée, une fiche de la base de pacman
   illisible, une variante ou un suivi peu tenu (ci-dessous) : « non vérifié » tant qu'aucune faille corrigée n'est en
-  attente, avec ou sans faille trouvée (avec la raison), une réserve sinon ; au-delà d'un mois, la copie n'est plus lue.
-  Une base de pacman vide ou illisible rend « non vérifié », jamais « aucune faille ». Un paquet installé qui fournit un
-  paquet suivi sous un autre nom (une variante, « -git », « -hpn ») n'est pas jugé : c'est dit. Le catalogue de la CISA
-  reçoit les CVE d'ici avec ces réserves, et celle d'un suivi peu tenu : une faille absente du suivi y est alors « pas
-  vérifiée », jamais « ne touche aucun paquet ». Un suivi qui compte moins de 100 CVE, ou moins de 20 groupes touchant
-  Arch, sur l'année en cours et la précédente est dit peu tenu, avec ou sans faille trouvée : être à jour compte alors
-  davantage. La veille de nuit lit la vraie liste sous la même garde, face à la copie de la nuit d'avant, et alerte dès
-  qu'une entrée est écartée. L'EPSS de FIRST (epss.empiricalsecurity.com, la probabilité qu'une CVE soit exploitée dans
-  les 30 jours) ne sert qu'à classer : la liste entière est gardée un jour (téléchargée au plus une fois par jour, à
-  l'usage), sans rien envoyer de ce poste, et lue en flux (32 Mio compressés, 64 Mio en clair, un million de lignes et
-  64 octets par ligne au plus ; un score hors de [0, 1], NaN ou écrit « 0,5 » est écarté, jamais lu comme 0). La même
-  garde refuse moins de 200 000 CVE, une réponse plus ancienne que la copie gardée (sa `score_date`), une réponse qui
-  perd plus d'un cinquième de ses CVE ou en gagne plus d'un quart, une date dans le futur, et une liste dont plus d'une
-  ligne sur cent est écartée : la copie d'avant sert, et le refus est dit. La règle est asymétrique : une faille du
-  catalogue de la CISA reste critique quel que soit son EPSS, une faille d'EPSS d'au moins 10 % sort nommée, au moins en
-  moyen, et les autres se rangent dans l'ordre de l'EPSS. Sans classement (pas de copie, copie illisible, refusée ou de
-  plus d'un mois, scores que FIRST n'a pas recalculés depuis un mois), rien ne baisse et rien n'est dit faible : «
-  classement EPSS non disponible », avec la raison. Au bilan d'Arch, un classement suspect ou sous réserve qui ne fait
-  rien monter laisse « non vérifié », avec la raison ; sous le travail sans Internet voulu, seuls un classement absent
-  et une copie seulement pas rafraîchie sont dits dans le message seul. Ce que la garde n'arrête pas : une liste forgée
-  plus récente, de taille voisine, sous TLS. Elle peut faire MONTER une faille à tort ; donner un score bas à une faille
-  qui aurait dû monter, et taire ainsi cette montée jusqu'à la vraie liste suivante (environ un jour : une liste datée
-  de plus de dix minutes dans le futur est refusée) ; reléguer une faille plus bas dans l'ordre, jusqu'à hors des noms
-  cités quand ils sont trop nombreux pour tous les citer (elle reste comptée) ; et, acceptée sans base (première copie,
-  base expirée), gonflée, faire refuser les vraies listes pendant un mois au plus, comme pour le catalogue de la CISA
-  (avec une base, une liste gonflée de plus d'un quart est refusée). Elle ne peut ni baisser le niveau d'un constat, ni
-  sortir une faille du catalogue de la CISA du critique. Une liste que FIRST n'a pas recalculée depuis 7 jours est dite
-  figée, en réserve. La veille de nuit lit la vraie liste sous la même garde, face à la copie de la nuit d'avant, et
-  alerte sur un refus, une ligne écartée ou des scores figés.
+  attente et qu'aucune faille n'est montée (paquet exposé, catalogue de la CISA, EPSS), avec ou sans faille trouvée
+  (avec la raison), une réserve sinon ; au-delà d'un mois, la copie n'est plus lue. Une base de pacman vide ou illisible
+  rend « non vérifié », jamais « aucune faille ». Un paquet installé qui fournit un paquet suivi sous un autre nom (une
+  variante, « -git », « -hpn ») n'est pas jugé : c'est dit. Le catalogue de la CISA reçoit les CVE d'ici avec ces
+  réserves, et celle d'un suivi peu tenu : une faille absente du suivi y est alors « pas vérifiée », jamais « ne touche
+  aucun paquet ». Un suivi qui compte moins de 100 CVE, ou moins de 20 groupes touchant Arch, sur l'année en cours et la
+  précédente est dit peu tenu, avec ou sans faille trouvée : être à jour compte alors davantage. La veille de nuit lit
+  la vraie liste sous la même garde, face à la copie de la nuit d'avant, et alerte dès qu'une entrée est écartée. L'EPSS
+  de FIRST (epss.empiricalsecurity.com, la probabilité qu'une CVE soit exploitée dans les 30 jours) ne sert qu'à
+  classer : la liste entière est gardée un jour (téléchargée au plus une fois par jour, à l'usage), sans rien envoyer de
+  ce poste, et lue en flux (32 Mio compressés, 64 Mio en clair, un million de lignes et 64 octets par ligne au plus ; un
+  score hors de [0, 1], NaN ou écrit « 0,5 » est écarté, jamais lu comme 0). La même garde refuse moins de 200 000 CVE,
+  une réponse plus ancienne que la copie gardée (sa `score_date`), une réponse qui perd plus d'un cinquième de ses CVE
+  ou en gagne plus d'un quart, une date dans le futur, et une liste dont plus d'une ligne sur cent est écartée : la
+  copie d'avant sert, et le refus est dit. La règle est asymétrique : une faille du catalogue de la CISA reste critique
+  quel que soit son EPSS, une faille d'EPSS d'au moins 10 % sort nommée, au moins en moyen, et les autres se rangent
+  dans l'ordre de l'EPSS. Sans classement (pas de copie, copie illisible, refusée ou de plus d'un mois, scores que FIRST
+  n'a pas recalculés depuis un mois), rien ne baisse et rien n'est dit faible : « classement EPSS non disponible », avec
+  la raison. Au bilan d'Arch, un classement suspect ou sous réserve qui ne fait rien monter laisse « non vérifié », avec
+  la raison ; sous le travail sans Internet voulu, seuls un classement absent et une copie seulement pas rafraîchie sont
+  dits dans le message seul. Ce que la garde n'arrête pas : une liste forgée plus récente, de taille voisine, sous TLS.
+  Elle peut faire MONTER une faille à tort ; donner un score bas à une faille qui aurait dû monter, et taire ainsi cette
+  montée jusqu'à la vraie liste suivante (environ un jour : une liste datée de plus de dix minutes dans le futur est
+  refusée) ; reléguer une faille plus bas dans l'ordre, jusqu'à hors des noms cités quand ils sont trop nombreux pour
+  tous les citer (elle reste comptée) ; et, acceptée sans base (première copie, base expirée), gonflée, faire refuser
+  les vraies listes pendant un mois au plus, comme pour le catalogue de la CISA (avec une base, une liste gonflée de
+  plus d'un quart est refusée). Elle ne peut ni baisser le niveau d'un constat, ni sortir une faille du catalogue de la
+  CISA du critique. Une liste que FIRST n'a pas recalculée depuis 7 jours est dite figée, en réserve. La veille de nuit
+  lit la vraie liste sous la même garde, face à la copie de la nuit d'avant, et alerte sur un refus, une ligne écartée
+  ou des scores figés.
 - **La liste des CNA du programme CVE.** Le fichier que montre cve.org (CNAsList.json, sur raw.githubusercontent.com :
   un seul chemin permis) ne sert qu'au brouillon de « Signaler une faille à un éditeur », pour proposer le contact de
   sécurité de l'éditeur. Ce qui part, et quand : la demande de ce fichier public, lu entier, rien de ce poste (ni
@@ -339,19 +340,20 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   une archive chiffrée, menteuse ou dont les entrées se chevauchent est refusée, et le nom d'une entrée n'est jamais
   pris pour un chemin). Les projets sont cherchés en lecture seule dans une liste de dossiers dite dans le résultat
   (~/Projects, ~/src, ~/code, ~/dev, nommés même absents, ou ceux de `VANGUARD_DOSSIERS_DE_PROJETS` : un dossier ainsi
-  nommé absent, ou qui n'est pas un dossier, est une réserve) et dans le registre de Cargo (celui de `CARGO_HOME` s'il
-  est posé : relatif ou introuvable, une réserve ; ses index de crates.io seulement ; un index privé est compté et dit
-  en note, non jugé ; un lien vers un dossier du registre est dit, celui d'un paquet jugé par son nom) : `Cargo.lock`
-  (lu fermé, dans un paquet comme hors d'eux : une clé, un en-tête ou une valeur que Cargo n'écrit pas le rend
-  illisible, dit), `package-lock.json` (v1 à v3, au plus 1,7 million d'objets et de tableaux, comptés avant l'analyse
-  pour borner la mémoire (1,49 Gio au pire mesuré), sinon refusé et dit comme tel ; lu comme npm l'installe : `packages`
-  dès qu'il est là, `dependencies` seulement sans lui ; un paquet d'un autre hôte que le registre est jugé sous son nom
-  et sous celui de son archive, et compté en note ; une adresse du registre sans la forme d'une archive est dite en
-  réserve), `requirements*.txt` (les seules versions `==` ; une fin de ligne ou un « coding » que pip lirait autrement
-  que Vanguard rend le fichier illisible, dit ; une ligne d'options que pip lirait autrement, plusieurs options, une
-  abréviation ou des guillemets, est écartée et comptée ; les lignes continuées sont jointes comme pip ; les renvois
-  `-r` et `-c` suivis dans le projet seulement ; un autre index nommé par `--index-url`, `--extra-index-url` ou
-  `--find-links` dit en note). Les verrous d'un autre format (`yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`,
+  nommé absent, ou qui n'est pas un dossier, est une réserve, comme une variable posée sans aucun dossier) et dans le
+  registre de Cargo (celui de `CARGO_HOME` s'il est posé : relatif ou introuvable, une réserve ; ses index de crates.io
+  seulement ; un index privé est compté et dit en note, non jugé ; un lien vers un dossier du registre est dit, celui
+  d'un paquet jugé par son nom) : `Cargo.lock` (lu fermé, dans un paquet comme hors d'eux : une clé, un en-tête ou une
+  valeur que Cargo n'écrit pas le rend illisible, dit), `package-lock.json` (v1 à v3, au plus 1,7 million d'objets et de
+  tableaux, comptés avant l'analyse pour borner la mémoire (1,49 Gio au pire mesuré), sinon refusé et dit comme tel ; lu
+  comme npm l'installe : `packages` dès qu'il est là, `dependencies` seulement sans lui ; un paquet d'un autre hôte que
+  le registre est jugé sous son nom et sous celui de son archive, et compté en note ; une adresse du registre sans la
+  forme d'une archive est dite en réserve), `requirements*.txt` (les seules versions `==` ; une fin de ligne ou un
+  « coding » que pip lirait autrement que Vanguard rend le fichier illisible, dit ; une ligne d'options que pip lirait
+  autrement, plusieurs options, une abréviation, des guillemets ou une barre inverse, est écartée et comptée à part ; un
+  commentaire est coupé comme pip le coupe ; les lignes continuées sont jointes comme pip ; les renvois `-r` et `-c`
+  suivis dans le projet seulement ; un autre index nommé par `--index-url`, `--extra-index-url`, `--find-links` ou
+  `--pypi-url` dit en note). Les verrous d'un autre format (`yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`,
   `poetry.lock`, `uv.lock`, `Pipfile.lock`, `pdm.lock`, `deno.lock`, `pylock.toml`, `conda-lock.yml`) ne sont pas lus :
   comptés sous la même borne de fichiers, liens compris, jamais ouverts, ils sont dits en réserve avec leurs formats, et
   les projets qui en ont ne sont jamais dits sains (liste non complète : tout autre verrou n'est ni lu ni compté). Un
@@ -366,8 +368,8 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   l'ouverture (une course) serait suivi ; seul un programme du même compte, qui lit déjà tout ce que lit le bilan, peut
   la gagner, et aucune frontière de droits n'est franchie (le parcours tourne sous le compte de la personne). Un paquet
   `MAL-` trouvé par son nom est critique, nommé avec son fichier ; une faille RustSec ou GHSA d'une bibliothèque Rust
-  est jugée par sa version (une version épinglée d'un paquet `MAL-` est jugée par les versions que la fiche nomme, «
-  toutes les versions » seulement quand la fiche le dit, ou quand elle est trop grosse pour être gardée, prudent ;
+  est jugée par sa version (une version épinglée d'un paquet `MAL-` est jugée par les versions que la fiche nomme,
+  « toutes les versions » seulement quand la fiche le dit, ou quand elle est trop grosse pour être gardée, prudent ;
   SemVer, un lecteur prudent : une version ou une plage qu'il ne sait pas lire n'est jamais « hors de la plage »), au
   moins en moyen, classée par le catalogue de la CISA et l'EPSS comme les autres failles. Les extensions de VS Code,
   VSCodium et Cursor sont jugées contre les `MAL-` de VS Code. La garde refuse un export dont la fiche la plus récente

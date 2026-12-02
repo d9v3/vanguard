@@ -1227,7 +1227,7 @@ fn verrous_d_un_format_non_lu_en_reserve() {
     assert!(!c[0].verifie && c[0].coherent(), "{}", c[0].message);
     assert!(
         c[0].message
-            .contains("1 fichiers de verrouillage d'un format non lu (yarn.lock) : leurs paquets ne sont pas jugés"),
+            .contains("fichiers de verrouillage d'un format non lu : 1 (yarn.lock) ; leurs paquets ne sont pas jugés"),
         "{}",
         c[0].message
     );
@@ -1235,7 +1235,7 @@ fn verrous_d_un_format_non_lu_en_reserve() {
     assert!(
         en[0]
             .message
-            .contains("1 lock files in a format that is not read (yarn.lock): their packages are not judged"),
+            .contains("lock files in a format that is not read: 1 (yarn.lock); their packages are not judged"),
         "{}",
         en[0].message
     );
@@ -1302,8 +1302,8 @@ fn trop_d_objets_dit_a_part() {
     );
 }
 
-/// Relecture de FM-4 (passe 6, lecteurs-07b) : une ligne d'options de pip écartée est dite comme telle (un renvoi ou une
-/// source peut s'y cacher), pas comme un paquet d'une forme refusée.
+/// Relecture de FM-4 (passe 6, lecteurs-07b) : une ligne d'options de pip écartée est dite comme telle (un renvoi ou
+/// une source peut s'y cacher), pas comme un paquet d'une forme refusée.
 #[test]
 fn options_ecartees_dites_a_part() {
     let mut r = recherche(vec![("/p/requirements.txt", vec![])]);
