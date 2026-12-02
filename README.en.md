@@ -393,9 +393,9 @@ of `VANGUARD_DOSSIERS_DE_PROJETS`), or in Cargo's registry, critical and named w
 RustSec or GHSA flaw, judged by its version; a known malicious VS Code, VSCodium or Cursor extension. OSV's public
 exports are downloaded at the check, at most once a day, without sending anything from the projects; nothing is run
 or followed outside the folders, and what could not be read is stated as a reservation. For npm, the known malicious
-packages are those reported or changed in the 30 days before the first check, then all those reported afterwards
-(their records read one by one, at each check): a project installed with a package withdrawn earlier is not
-covered.
+packages are those reported or changed in the 30 days before the first check (or before a rebuilt index), then all
+those reported afterwards (their records read one by one, at most 1,000 per check, the rest at the next checks): a package whose record has not changed for
+longer is not covered, whether still published or removed from npm; the date is stated in the result.
 
 **Recognized open source tools, when installed** — Vanguard runs them and explains what they find, without
 changing anything; when missing, it offers to install them with the system's tool. trivy tells the known serious or

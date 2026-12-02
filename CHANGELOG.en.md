@@ -17,16 +17,19 @@ example, finds it, to rebuild it if needed.
   are read without running anything or following a link: a known malicious package (`MAL-` record) is critical,
   named with its file; a Rust library hit by a RustSec or GHSA flaw is judged by its version, at least medium, and
   ranked by the CISA catalog and EPSS. VS Code, VSCodium and Cursor extensions are judged against the known malicious
-  extensions. OSV's public exports (crates.io, PyPI, VS Code, about 51 MB) are downloaded at the check only, at most
-  once a day, under a guard that refuses a replayed, cut down or inflated export; nothing from your projects leaves
-  (neither name nor version: never the OSV API). For npm, the known malicious packages are those reported or changed
-  in the 30 days before the first check, then all those reported afterwards: their records are read one by one, at
-  each check (a thousand at most, the rest at the next one). A pinned version is judged by the versions the record
-  names. What could not be read is stated as a reservation, never "no malicious package": an unreadable folder, a
-  link (named, the rest judged), a package from a mirror at an unknown address, a file named by `-r` outside the
-  project, a private index of Cargo's registry, an export refused or failing, an npm record that failed three times
-  (named), the memory bound exceeded. The nightly watch also reads the real exports and the latest npm record, under
-  the same guard, and warns before a reading bound is reached.
+  extensions. OSV's public exports and npm's list (crates.io, PyPI, VS Code, npm: about 51 MB) are downloaded at the
+  check only, at most once a day, under a guard that refuses a replayed, cut down or inflated export; nothing from your
+  projects leaves (neither name nor version: never the OSV API). For npm, the known malicious packages are those
+  reported or changed in the 30 days before the first check, then all those reported afterwards: their records are
+  read one by one, at each check (a thousand at most, the rest at the following ones); a network outage loses no
+  record. A pinned version is judged by the versions the record names. What could not be read is stated as a
+  reservation, never "no malicious package": an unreadable folder, a link outside the searched folders (named, the rest
+  judged), a file named by `-r` outside the project, an export or the index of records refused or failing, an npm
+  record that failed through its own fault three times (named, read again every day), the memory bound exceeded; a
+  private index of Cargo's registry, a package outside the registry (Git, path, address) or from another host, another
+  pip index, are counted and stated in a note. The nightly watch also reads the real exports and the latest npm record, under
+  the same guard, warns before a reading bound is reached (bytes, retained memory, records) and, when a refusal lasts,
+  states the way out with what it puts in place.
 
 - **Linux: Vanguard reads the Arch security tracker itself, without arch-audit.** The whole list comes from
   security.archlinux.org, kept for a day, under the same guard as the CISA catalog (fewer than 1,000 groups, a

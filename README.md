@@ -415,9 +415,10 @@ une clé écrite en clair (le nom de la clé seulement, jamais sa valeur).
 Rust touchée par une faille RustSec ou GHSA, jugée par sa version ; une extension malveillante connue de VS Code,
 VSCodium ou Cursor. Les exports publics d'OSV sont téléchargés au bilan, au plus une fois par jour, sans rien envoyer
 des projets ; rien n'est exécuté ni suivi hors des dossiers, et ce qui n'a pas pu être lu est dit en réserve. Pour
-npm, les paquets malveillants connus sont ceux signalés ou modifiés dans les 30 jours avant le premier bilan, puis
-tous ceux signalés ensuite (leurs fiches lues une à une, à chaque bilan) : un projet installé avec un paquet retiré
-plus tôt n'est pas couvert.
+npm, les paquets malveillants connus sont ceux signalés ou modifiés dans les 30 jours avant le premier bilan (ou avant
+un index refait), puis tous ceux signalés ensuite (leurs fiches lues une à une, 1 000 au plus par bilan, le reste aux bilans suivants) : un paquet dont la
+fiche n'a pas changé depuis plus longtemps n'est pas couvert, qu'il soit encore publié ou non ; la date est dite dans
+le résultat.
 
 **Outils libres reconnus, s'ils sont installés** — Vanguard les lance et explique ce qu'ils trouvent, sans rien
 modifier ; absents, il propose de les installer par l'outil du système. trivy dit les failles connues, graves ou

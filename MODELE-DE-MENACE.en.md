@@ -294,31 +294,39 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   under `osv-vulnerabilities/` only (the single path allowed on that host), are used to judge the person's projects and
   their code editors' extensions. What leaves: the whole archives of crates.io (4 MB), PyPI (38 MB) and VS Code (22 KB),
   npm's list of records (`modified_id.csv`, 8.8 MB), then the npm `MAL-` records, one by one, by the id taken from that
-  list: at the first check those changed in the 30 days before, then the new ones (a thousand at most per check, the
-  rest at the next one; a failing record asked again three times at most, then named as a reservation, a thousand at
-  most). Never npm's whole archive (223 MB), never the OSV API, which would receive names and versions: no package name,
+  list: at the first check those changed in the 30 days before, then the new ones (a thousand at most per check, part of
+  them the most recent, the rest at the following checks; a record failing through its own fault (404, unreadable, too
+  large) asked again three times at most per version of its line, then named as a reservation, a thousand at most, and
+  read again once a day until it is read; a network or server outage does not count, the record stays to be read). Never npm's whole archive (223 MB), never the OSV API, which would receive names and versions: no package name,
   no version, no project from this machine leaves, and a test holds that no requested address contains one. When: at the
   check only, with the other lists, whether projects are found or not; the archives and npm's list at most once a day
   per file, npm's records at each check while some are left to read; after a failure or a refused export, at a later
   check, not before 15 minutes; never offline (a test holds it through the real setting, with no connection at all). So
   the moment of a request says nothing about what the person is doing. Disk: about 51 MB of copies, in Vanguard's `osv`
-  folder, and as much downloaded per day, plus the index of npm records (64 MiB at most). Memory: what judging keeps of
+  folder, and as much downloaded per day, plus npm's records and their index (64 MiB at most: beyond, the oldest leave
+  it, and the "since" date says so; a refused index, changed, deleted or unreadable, is rebuilt from 30 days back and
+  stated as a reservation, never taken for "no index yet"). Memory: what judging keeps of
   an export (128 MiB) and the number of packages of a search (500,000) are bounded; beyond, the copy or the search is
   stated incomplete as a reservation. Exports are read record by record, bounded (300,000 records, 1 MiB per record, 512
   MiB decompressed, a record a hundred times larger than its compressed bytes skipped, a deadline checked at each
   record; an encrypted or lying archive, or one whose entries overlap, is refused, and an entry's name is never taken as
   a path). Projects are looked for read-only in a list of folders stated in the result (~/Projects, ~/src, ~/code,
   ~/dev, or those of `VANGUARD_DOSSIERS_DE_PROJETS`) and in Cargo's registry (its crates.io indexes only; a private
-  index is counted and stated not judged, a link in the registry is stated): `Cargo.lock` (read closed: what Cargo does
-  not write makes it unreadable, stated), `package-lock.json` (v1 to v3; a package from a mirror is also judged under
-  its archive's name, an unknown address counted and stated), `requirements*.txt` (only `==` versions; `-r` and `-c`
-  references followed inside the project only), file names case-insensitive, no link followed (named, the rest judged),
-  nothing run, depth, entry count, size and time bounded. The search goes through paths: a link put in place of an
+  index is counted and stated as a note, not judged; a link to a registry folder is stated, a package's link judged by
+  its name): `Cargo.lock` (read closed: a key, header or value Cargo does not write makes it unreadable, stated),
+  `package-lock.json` (v1 to v3, read as npm installs it: `packages` as soon as it is there, `dependencies` only without
+  it; a package from another host than the registry is judged under its name and its archive's name, and counted in a
+  note), `requirements*.txt` (only `==` versions; `-r` and `-c` references followed inside the project only; another
+  index named by `--index-url` or `--extra-index-url` stated in a note), packages outside the registry (Git repository,
+  path, address, `-e`) counted and stated in a note, not judged; file names case-insensitive, no link followed nor even
+  looked through (a link whose target, read without following it, lies under a searched folder is stated in a note,
+  the target being judged anyway; any other link, or a doubtful target, is named as a reservation, and a single one
+  keeps the finding "not checked": never a false healthy), nothing run, depth, entry count, size and time bounded. The search goes through paths: a link put in place of an
   intermediate folder between the listing and the opening (a race) would be followed; only a program of the same
   account, which already reads everything the check reads, can win it, and no privilege boundary is crossed (the walk
   runs under the person's account). A `MAL-` package found by its name is critical, named with its file; a RustSec or
   GHSA flaw of a Rust library is judged by its version (a pinned version of a `MAL-` package is judged by the versions
-  the record names, "all versions" only when the record says so; SemVer, a cautious reader: a version or range it cannot
+  the record names, "all versions" only when the record says so, or when it is too large to be kept, cautious; SemVer, a cautious reader: a version or range it cannot
   read is never "outside the range"), at least medium, ranked by the CISA catalog and EPSS like the other flaws. VS
   Code, VSCodium and Cursor extensions are judged against the VS Code `MAL-` records. The guard refuses an export whose
   most recent record goes back, that drops under its ecosystem's floor, loses more than a fifth of its records or gains
@@ -326,15 +334,23 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   unreadable: the previous copy serves, and the refusal is said (and the reservation "copy not refreshed"). What it does
   not stop: an export or an npm list forged under TLS, with a plausible size and date. They can raise a false alarm (a
   made-up `MAL-` record on a healthy package) or hide any `MAL-`, old or new, as long as the kept copy serves: the guard
-  only compares the count and the date, never the ids; only TLS says where the answer comes from. What is not read (no
+  only compares the count and the date, never the ids; only TLS says where the answer comes from. For npm, the index
+  compares at each check every line of the list since its window: a record hidden by a forged list is read as soon as
+  the real list gives it back (a readable forged record, though, stays kept until OSV changes its line). Accepted
+  without a base (first copy, or a base over 30 days old) or, for VS Code, inflated by 50 records at most, a forged copy
+  makes the real exports and the real npm list refused as shrunk for 30 days at most; the reservation "copy not
+  refreshed" says so. What is not read (no
   copy, refused copy, an unreadable folder or file, a search cut short, a `requirements.txt` without `==`, a link) is
   stated as a reservation, never "no malicious package". Not covered, and said: packages installed outside projects
-  (pip's site-packages, npm's global cache), npm malicious packages reported and withdrawn more than 30 days before the
-  first check (a project installed before is not covered by them), PyPI version ranges (a version outside the named
-  versions is spared only if every range is closed, otherwise "to check"), npm GHSA flaws (which `npm audit` already
-  reports), extensions from Flatpak or a moved folder (stated "not searched"). The nightly watch reads the real exports
-  and the latest npm record under the same guard, against the accepted copy of an earlier night; it alerts on a refusal,
-  on a skipped entry or 70% of the decompressed bound, and states the way out of a refusal that lasts three nights.
+  (pip's site-packages, npm's global cache), npm malicious packages whose record has not changed for more than 30 days
+  before the first check (or before a rebuilt index), whether still published or removed from npm (the date is stated in
+  the result), PyPI version ranges (a version outside the named versions is spared, from OSV's list of the day, only if
+  it is written in digits and dots without a leading zero and every range is closed, otherwise "to check"), npm GHSA
+  flaws (which `npm audit` already reports), extensions from Flatpak or a moved folder (stated "not searched" in every
+  result). The nightly watch reads the real exports and the latest npm record (by the program's reader, which requires
+  an npm package) under the same guard, against the accepted copy of an earlier night; it alerts on a refusal, on a
+  skipped entry or 70% of the decompressed bound, of what judging keeps or of the entry count, and states the way out of
+  a refusal that lasts three nights.
 - **The account variables that readings keep.** A system tool run to read runs under your account, with an environment
   emptied except for a short list (language, terminal, desktop, HOME, TMPDIR, TZ, the XDG folders, the proxy). What a
   program of your account can still change there: the proxy (http_proxy…) can make a network reading fail or detour
@@ -1425,7 +1441,7 @@ less safe (neither TLS 1.2 nor the classical exchange alone): a middlebox could 
 | `feodotracker.abuse.ch` | Botnet servers | Nothing |
 | `raw.githubusercontent.com` | Stalkerware indicators (Échap); the CVE program's CNA list (a vendor's security contact, for "Report a flaw to a vendor", refreshed by the check when the copy is a week old, never during a report) | Nothing |
 | `www.cisa.gov` | Exploited vulnerabilities (KEV) | Nothing |
-| `storage.googleapis.com` | Malicious packages and library flaws (OSV exports: whole archives for crates.io, PyPI and VS Code, the npm list of records then its new `MAL-` records one by one, by identifier), at the scan, at most once a day; never the OSV API | Nothing |
+| `storage.googleapis.com` | Malicious packages and library flaws (OSV exports: whole archives for crates.io, PyPI and VS Code, the npm list of records then its `MAL-` records one by one, by identifier), at the check: archives and npm list at most once a day, npm `MAL-` records at each check while some are left to read (a thousand at most per check); never the OSV API | Nothing |
 | `epss.empiricalsecurity.com` | Exploitation probabilities of vulnerabilities (FIRST's EPSS), whole list, at most once a day | Nothing |
 | `security.archlinux.org` | Arch security tracker (package vulnerabilities), whole list, on Arch only | Nothing |
 | `www.loldrivers.io` | Vulnerable drivers | Nothing |
