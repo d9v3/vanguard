@@ -764,14 +764,14 @@ fn reserves_de_la_recherche_nommees() {
     r.liens_nommes = (0..5).map(|i| PathBuf::from(format!("/p/lien-{i}"))).collect();
     r.fichiers[0].1.hors_registre = 2;
     r.fichiers[0].1.discordants = 1;
-    r.coupee = Some(Coupure::Paquets);
+    r.coupee = Some(Coupure::Paquets(500_000));
     let c = juger(&r, &mut |_| Source::Lue(Base::default()));
     let m = &c[0].message;
     assert!(!c[0].verifie);
     for attendu in [
-        "7 liens symboliques vers des dossiers non suivis : /p/lien-0, /p/lien-1",
+        "7 liens symboliques non suivis : /p/lien-0, /p/lien-1",
         "et 2 autres",
-        "npm : 2 paquets tirés d'une autre adresse que le registre, non jugés",
+        "2 paquets hors registre (dépôt Git, chemin, lien, adresse) non jugés",
         "npm : 1 paquets dont l'archive ne porte pas le nom",
         "recherche arrêtée après 500000 paquets",
     ] {
@@ -821,6 +821,15 @@ fn editeurs_pas_cherches_dits() {
     assert!(c[0].verifie);
     assert!(c[0].message.contains("Flatpak"), "{}", c[0].message);
     assert!(!c[0].message.contains("Aucun éditeur"), "{}", c[0].message);
+    // Avec un dossier d'extensions lu (relecture de FM-4, textes-04) : sain ou en réserve, Flatpak reste dit.
+    let r = extensions(&[("editeur.ext", "1.0.0")]);
+    let c = juger_selon(&r, Sujet::Editeurs, &mut |_| Source::Lue(Base::default()));
+    assert!(c[0].verifie && c[0].message.contains("Flatpak"), "{}", c[0].message);
+    let mut r = r;
+    r.non_lus
+        .push((PathBuf::from("/m/.vscode/extensions/c.d"), NonLu::Lien));
+    let c = juger_selon(&r, Sujet::Editeurs, &mut |_| Source::Lue(Base::default()));
+    assert!(!c[0].verifie && c[0].message.contains("Flatpak"), "{}", c[0].message);
 }
 
 /// Un résumé de fiche piégé (U+202E, qui retourne le sens d'écriture) n'arrive jamais tel quel dans le message : il
@@ -849,4 +858,44 @@ fn resume_piege_neutralise() {
     for m in [&c[0].message, &f[0].message] {
         assert!(!m.contains('\u{202e}') && m.contains('\u{fffd}'), "{m}");
     }
+}
+
+/// Relecture de FM-4 (lecteurs-09) : les réserves courtes passent avant les listes de chemins, et un chemin démesuré
+/// est raccourci par le milieu : la coupe de la phrase ne fait jamais perdre « verrou retouché ».
+#[test]
+fn reserves_courtes_d_abord() {
+    let mut r = recherche(vec![(
+        "/p/package-lock.json",
+        vec![paquet(Ecosysteme::Npm, "a-inventee", Some("1.0.0"))],
+    )]);
+    r.fichiers[0].1.discordants = 1;
+    let long = format!("/p/{}/Cargo.lock", "d".repeat(2_000));
+    r.non_lus = (0..5)
+        .map(|i| (PathBuf::from(format!("{long}{i}")), NonLu::Systeme("refusé".into())))
+        .collect();
+    let c = juger(&r, &mut |_| Source::Lue(Base::default()));
+    let m = &c[0].message;
+    assert!(m.contains("verrou retouché"), "{m}");
+    assert!(m.contains('…') && !m.contains(&"d".repeat(200)), "{m}");
+}
+
+/// Relecture de FM-4 (textes-07 c) : avec des alertes et sans réserve, les notes (index privés, date « depuis » de npm)
+/// ne se perdent pas : la première alerte les porte.
+#[test]
+fn notes_dites_avec_les_alertes() {
+    let mut r = recherche(vec![(
+        "/p/package-lock.json",
+        vec![paquet(Ecosysteme::Npm, "a-inventee", Some("1.0.0"))],
+    )]);
+    r.autres_registres = 2;
+    let c = juger(&r, &mut |eco| {
+        Source::Lue(base_mal(eco, "MAL-2026-1", "a-inventee", &[]))
+    });
+    assert_eq!(critiques(&c), 1);
+    assert!(c.iter().all(|c| c.verifie), "aucune réserve");
+    assert!(
+        c[0].message.contains("2 index de registres privés de Cargo non jugés"),
+        "{}",
+        c[0].message
+    );
 }

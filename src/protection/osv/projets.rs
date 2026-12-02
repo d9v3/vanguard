@@ -3,7 +3,8 @@
 //! (`~/.cargo/registry`, ou celui de `CARGO_HOME`), dont seuls les noms des paquets sont lus. À part, les extensions
 //! des éditeurs de code (`EDITEURS`), chacune lue dans son manifeste (`package.json`).
 //!
-//! Bornes : aucun lien symbolique suivi (un lien vers /etc ou vers un disque réseau ne sort pas du dossier), une
+//! Bornes : aucun lien symbolique suivi ni même regardé à travers (un lien vers /etc ou vers un disque réseau mort ne
+//! sort pas du dossier et ne bloque pas : seul son texte est lu, `std::fs::read_link`), une
 //! profondeur, un nombre d'entrées, un nombre de fichiers et une durée bornés, chaque fichier ouvert sans suivre de
 //! lien puis jugé sur sa taille annoncée avant d'être lu (`socle::lire_ordinaire`). Les dossiers cachés,
 //! `node_modules` (son verrou est à la racine du projet) et `target` ne sont pas parcourus. Rien n'est exécuté. Ce
@@ -35,10 +36,18 @@ pub(crate) const PAQUETS_TOTAL_MAX: usize = 500_000;
 const RENVOIS_PROFONDEUR_MAX: usize = 8;
 /// Les index du registre de Cargo qui sont crates.io (HTTP, puis Git) : un autre index est un registre privé, dont
 /// les paquets ne sont pas ceux de crates.io qui auraient le même nom.
-const INDEX_CRATES_IO: [&str; 2] = ["index.crates.io-", "github.com-1ecc6299db9ec823"];
+/// L'index Git porte l'empreinte de son adresse : `1ecc6299db9ec823` avant Cargo 1.85, `25cdd57fae9f0462` depuis (vu
+/// sous Cargo 1.100 avec `CARGO_REGISTRIES_CRATES_IO_PROTOCOL=git`, sans réseau).
+const INDEX_CRATES_IO: [&str; 3] = [
+    "index.crates.io-",
+    "github.com-1ecc6299db9ec823",
+    "github.com-25cdd57fae9f0462",
+];
 const DUREE_MAX: Duration = Duration::from_mins(1);
-/// Les plus gros `package-lock.json` connus font quelques dizaines de Mo.
-const PACKAGE_LOCK_MAX: u64 = 64 << 20;
+/// Les plus gros `package-lock.json` connus font quelques dizaines de Mo. Lu entier en `serde_json::Value` (32 octets
+/// par valeur, plus ses textes et ses tables), un fichier forgé fait de petites valeurs coûte jusqu'à 16 à 24 fois sa
+/// taille au pic (un tableau de zéros : une valeur par deux octets) : 32 Mio en demandent au plus 0,5 à 0,8 Gio.
+const PACKAGE_LOCK_MAX: u64 = 32 << 20;
 const CARGO_LOCK_MAX: u64 = 16 << 20;
 const REQUIREMENTS_MAX: u64 = 1 << 20;
 /// Le manifeste d'une extension fait quelques dizaines de Ko (ses contributions comprises).
@@ -134,11 +143,16 @@ pub(crate) struct Recherche {
     pub non_lus: Vec<(PathBuf, NonLu)>,
     /// Dossiers laissés parce qu'ils sont plus profonds que `PROFONDEUR_MAX`.
     pub trop_profonds: usize,
-    /// Liens symboliques vers un dossier rencontrés en route, non suivis : nommés (les premiers) et comptés. Un lien
-    /// vers un simple fichier au nom quelconque ne peut cacher aucun verrou : ni compté, ni dit ; un lien au nom d'un
-    /// verrou va dans `non_lus`.
+    /// Liens symboliques rencontrés en route, non suivis, dont la cible n'est pas sous un dossier parcouru (ou est
+    /// douteuse) : nommés (les premiers) et comptés, une réserve. Sans regarder la cible (un stat traverserait un
+    /// partage réseau mort), un lien vers un simple fichier est compté aussi ; un lien au nom d'un verrou va dans
+    /// `non_lus`.
     pub liens: usize,
     pub liens_nommes: Vec<PathBuf>,
+    /// Liens dont la cible, lue sans la suivre, est sous un dossier déjà parcouru (sans « .. », ni dossier caché ou
+    /// sauté en route) : elle y est jugée de toute façon ; dits en note, nommés (les premiers) et comptés.
+    pub liens_internes: usize,
+    pub liens_internes_nommes: Vec<PathBuf>,
     /// Index du registre de Cargo qui ne sont pas crates.io (registres privés) : leurs paquets ne sont pas jugés.
     pub autres_registres: usize,
     /// Une borne atteinte (entrées, fichiers, paquets, durée) : la recherche s'est arrêtée là.
@@ -152,8 +166,8 @@ const LIENS_NOMMES_MAX: usize = 5;
 pub(crate) enum Coupure {
     Entrees,
     Fichiers,
-    /// `PAQUETS_TOTAL_MAX`, ou `verrous::PAQUETS_MAX` dans le registre de Cargo.
-    Paquets,
+    /// `PAQUETS_TOTAL_MAX`, ou `verrous::PAQUETS_MAX` dans le registre de Cargo : la borne atteinte.
+    Paquets(usize),
     Duree,
 }
 
@@ -248,7 +262,7 @@ impl Parcours {
                     self.paquets = self.paquets.saturating_add(lu.paquets.len());
                     self.r.fichiers.push((chemin.clone(), lu));
                     if self.paquets > PAQUETS_TOTAL_MAX {
-                        self.r.coupee.get_or_insert(Coupure::Paquets);
+                        self.r.coupee.get_or_insert(Coupure::Paquets(PAQUETS_TOTAL_MAX));
                         return;
                     }
                     self.suivre_renvois(&chemin, &renvois, profondeur);
@@ -336,27 +350,30 @@ impl Parcours {
                     continue;
                 }
             };
+            // Une entrée illisible (ou son genre) : le dossier est dit non lu en entier, une seule fois.
+            let mut entree_illisible = false;
             for entree in lecture {
                 if !self.compter() {
                     return;
                 }
-                let Ok(entree) = entree else { continue };
                 // Le genre de l'entrée elle-même (lstat) : un lien n'est jamais pris pour ce qu'il désigne.
-                let Ok(genre) = entree.file_type() else { continue };
+                let (entree, genre) = match entree.and_then(|e| e.file_type().map(|g| (e, g))) {
+                    Ok(eg) => eg,
+                    Err(e) => {
+                        if !std::mem::replace(&mut entree_illisible, true) {
+                            self.r.non_lus.push((dossier.clone(), NonLu::Systeme(e.to_string())));
+                        }
+                        continue;
+                    }
+                };
                 let nom = entree.file_name();
                 let nom = nom.to_string_lossy();
                 if genre.is_symlink() {
                     if sorte(&nom).is_some() {
                         self.r.non_lus.push((entree.path(), NonLu::Lien));
-                    } else if !nom.starts_with('.')
-                        && !SAUTES.contains(&nom.as_ref())
-                        // Le genre de ce qu'il désigne, pour savoir s'il peut cacher un verrou : rien n'y est lu.
-                        && std::fs::metadata(entree.path()).is_ok_and(|m| m.is_dir())
-                    {
-                        self.r.liens = self.r.liens.saturating_add(1);
-                        if self.r.liens_nommes.len() < LIENS_NOMMES_MAX {
-                            self.r.liens_nommes.push(entree.path());
-                        }
+                    } else if !nom.starts_with('.') && !SAUTES.contains(&nom.as_ref()) {
+                        // Jamais de stat de la cible (un partage réseau mort bloquerait) : seul le texte du lien.
+                        self.noter_lien(&dossier, &entree.path());
                     }
                 } else if genre.is_dir() {
                     if nom.starts_with('.') || SAUTES.contains(&nom.as_ref()) {
@@ -373,6 +390,49 @@ impl Parcours {
                     self.lire_fichier(entree.path(), s);
                 }
             }
+        }
+    }
+
+    /// Un lien non caché rencontré en route (ni un verrou, ni sauté) : sa cible, lue sans la suivre ni la regarder,
+    /// résolue par le texte. Sous un dossier déjà parcouru (ou celui-ci), sans « .. » et sans dossier caché ou sauté en
+    /// route, elle y est jugée de toute façon : une note. Toute autre, ou douteuse (illisible, « .. ») : une réserve.
+    fn noter_lien(&mut self, dossier: &Path, lien: &Path) {
+        use std::path::Component;
+        let interne = std::fs::read_link(lien).ok().and_then(|cible| {
+            let cible = if cible.is_absolute() {
+                cible
+            } else {
+                dossier.join(cible)
+            };
+            let mut propre = PathBuf::new();
+            for c in cible.components() {
+                match c {
+                    Component::RootDir | Component::Prefix(_) | Component::Normal(_) => propre.push(c),
+                    Component::CurDir => {}
+                    Component::ParentDir => return None,
+                }
+            }
+            let sous = std::iter::once(&self.racine)
+                .chain(self.r.dossiers.iter())
+                .find_map(|d| propre.strip_prefix(d).ok())?;
+            let parties: Vec<String> = sous
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            (parties.len() <= PROFONDEUR_MAX
+                && parties
+                    .iter()
+                    .all(|p| !p.starts_with('.') && !SAUTES.contains(&p.as_str())))
+            .then_some(())
+        });
+        let (compte, nommes) = if interne.is_some() {
+            (&mut self.r.liens_internes, &mut self.r.liens_internes_nommes)
+        } else {
+            (&mut self.r.liens, &mut self.r.liens_nommes)
+        };
+        *compte = compte.saturating_add(1);
+        if nommes.len() < LIENS_NOMMES_MAX {
+            nommes.push(lien.to_path_buf());
         }
     }
 
@@ -420,12 +480,22 @@ impl Parcours {
                 return;
             }
         };
+        let mut entree_illisible = false;
         for entree in lecture {
             if !self.compter() {
                 return;
             }
-            let Ok(entree) = entree else { continue };
-            let Ok(genre) = entree.file_type() else { continue };
+            let (entree, genre) = match entree.and_then(|e| e.file_type().map(|g| (e, g))) {
+                Ok(eg) => eg,
+                Err(e) => {
+                    if !std::mem::replace(&mut entree_illisible, true) {
+                        self.r
+                            .non_lus
+                            .push((racine.to_path_buf(), NonLu::Systeme(e.to_string())));
+                    }
+                    continue;
+                }
+            };
             if entree.file_name().to_string_lossy().starts_with('.') {
                 continue;
             }
@@ -510,18 +580,26 @@ impl Parcours {
                     }
                 };
                 vu = true;
+                let mut entree_illisible = false;
                 for p in paquets {
                     if !self.compter() {
                         break 'sous;
                     }
-                    let Ok(p) = p else { continue };
-                    if p.file_type().is_ok_and(|g| g.is_symlink()) {
-                        continue;
-                    }
+                    // Un lien au niveau d'un paquet est jugé par son nom, comme un dossier : rien n'y est lu. Une
+                    // entrée illisible : le dossier de l'index est dit non lu, une fois.
+                    let p = match p {
+                        Ok(p) => p,
+                        Err(e) => {
+                            if !std::mem::replace(&mut entree_illisible, true) {
+                                self.r.non_lus.push((i.path(), NonLu::Systeme(e.to_string())));
+                            }
+                            continue;
+                        }
+                    };
                     match verrous::du_registre_cargo(&p.file_name().to_string_lossy()) {
                         Some(paquet) if lu.paquets.len() < verrous::PAQUETS_MAX => lu.paquets.push(paquet),
                         Some(_) => {
-                            self.r.coupee.get_or_insert(Coupure::Paquets);
+                            self.r.coupee.get_or_insert(Coupure::Paquets(verrous::PAQUETS_MAX));
                             break 'sous;
                         }
                         // Les fichiers d'état de Cargo (`.cache`, `.package-cache`) ne sont pas des paquets.
@@ -536,7 +614,7 @@ impl Parcours {
             self.paquets = self.paquets.saturating_add(lu.paquets.len());
             self.r.fichiers.push((registre.to_path_buf(), lu));
             if self.paquets > PAQUETS_TOTAL_MAX {
-                self.r.coupee.get_or_insert(Coupure::Paquets);
+                self.r.coupee.get_or_insert(Coupure::Paquets(PAQUETS_TOTAL_MAX));
             }
         }
     }
@@ -681,14 +759,16 @@ mod tests {
         std::os::unix::fs::symlink("/etc", j.join("p/etc")).unwrap();
         std::os::unix::fs::symlink("/etc/hostname", j.join("p/Cargo.lock")).unwrap();
         std::os::unix::fs::symlink("/etc", j.join("racine-lien")).unwrap();
-        // Un lien vers un simple fichier au nom quelconque ne cache aucun verrou : ni compté ni dit ; un lien caché
-        // (comme les dossiers cachés, jamais parcouru) non plus.
+        // Sans regarder la cible (jamais de stat à travers un lien), un lien vers un simple fichier est compté aussi ;
+        // un lien caché (comme les dossiers cachés, jamais parcouru) non.
         std::os::unix::fs::symlink("/etc/hostname", j.join("p/LISEZMOI")).unwrap();
         std::os::unix::fs::symlink("/etc", j.join("p/.venv")).unwrap();
         let r = chercher(&[j.join("p"), j.join("racine-lien")], &[], None);
         assert_eq!(r.fichiers.len(), 0);
-        assert_eq!(r.liens, 1);
-        assert_eq!(r.liens_nommes, [j.join("p/etc")]);
+        assert_eq!((r.liens, r.liens_internes), (2, 0));
+        let mut nommes = r.liens_nommes.clone();
+        nommes.sort();
+        assert_eq!(nommes, [j.join("p/LISEZMOI"), j.join("p/etc")]);
         assert_eq!(
             r.non_lus,
             vec![
@@ -696,6 +776,30 @@ mod tests {
                 (j.join("racine-lien"), NonLu::Lien)
             ]
         );
+    }
+
+    /// Relecture de FM-4 (lecteurs-07, -08) : un lien dont la cible, lue par son texte, est sous le dossier parcouru
+    /// (relative ou complète) est une note, la cible jugée de toute façon ; une cible au-dehors, douteuse (« .. »),
+    /// cachée, sautée ou un dossier mort (jamais regardé : aucun stat ne la traverse) reste une réserve nommée.
+    #[cfg(unix)]
+    #[test]
+    fn liens_internes_en_note() {
+        let j = Jetable::nouveau("osv-projets-liens-internes");
+        std::fs::create_dir_all(j.join("p/vrai/sous")).unwrap();
+        std::fs::write(j.join("p/vrai/sous/Cargo.lock"), b"").unwrap();
+        std::os::unix::fs::symlink("vrai/sous", j.join("p/relatif")).unwrap();
+        std::os::unix::fs::symlink(j.join("p/vrai"), j.join("p/complet")).unwrap();
+        std::os::unix::fs::symlink("../p/vrai", j.join("p/remonte")).unwrap();
+        std::os::unix::fs::symlink("node_modules/x", j.join("p/saute")).unwrap();
+        std::os::unix::fs::symlink("/nfs-mort-invente/projet", j.join("p/reseau")).unwrap();
+        let r = chercher(&[j.join("p")], &[], None);
+        let mut internes = r.liens_internes_nommes.clone();
+        internes.sort();
+        assert_eq!(internes, [j.join("p/complet"), j.join("p/relatif")]);
+        let mut autres = r.liens_nommes.clone();
+        autres.sort();
+        assert_eq!(autres, [j.join("p/remonte"), j.join("p/reseau"), j.join("p/saute")]);
+        assert_eq!((r.liens_internes, r.liens), (2, 3));
     }
 
     /// Un `package-lock.json` qui annonce 1 Gio (creux : rien n'est écrit) est refusé sur sa taille, avant toute
@@ -867,7 +971,7 @@ mod tests {
             ecrire(&j.join(format!("d{i}/requirements.txt")), &fichier);
         }
         let r = chercher(&[j.to_path_buf()], &[], None);
-        assert_eq!(r.coupee, Some(Coupure::Paquets));
+        assert_eq!(r.coupee, Some(Coupure::Paquets(PAQUETS_TOTAL_MAX)));
         assert!(r.fichiers.len() < n);
     }
 

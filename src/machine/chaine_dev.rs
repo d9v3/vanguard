@@ -32,6 +32,8 @@ const ALERTES_MAX: usize = 40;
 const NOMMES_MAX: usize = 5;
 /// Longueur affichée d'une phrase de réserve.
 const PHRASE_MAX: usize = 1_200;
+/// Longueur affichée d'un chemin nommé.
+const CHEMIN_MAX: usize = 120;
 
 /// La recherche des projets de ce bilan, faite une fois pour les règles de la chaîne de développement ; `None` : le
 /// dossier personnel est inconnu.
@@ -98,8 +100,18 @@ pub(super) fn failles_des_bibliotheques() -> Vec<Constat> {
     })
 }
 
+/// Un chemin affiché, raccourci par le milieu au-delà de `CHEMIN_MAX` caractères : cinq chemins de 255 caractères ne
+/// poussent pas les autres réserves hors de la phrase (`PHRASE_MAX`).
 fn chemin(p: &Path) -> String {
-    affichable(&p.display().to_string())
+    let c = affichable(&p.display().to_string());
+    let n = c.chars().count();
+    if n <= CHEMIN_MAX {
+        return c;
+    }
+    let moitie = CHEMIN_MAX.saturating_sub(1) / 2;
+    let debut: String = c.chars().take(moitie).collect();
+    let fin: String = c.chars().skip(n.saturating_sub(moitie)).collect();
+    format!("{debut}…{fin}")
 }
 
 /// Les `NOMMES_MAX` premiers, puis « et N autres ».
@@ -126,7 +138,11 @@ fn non_lu(n: &NonLu) -> String {
             "over {}, not read",
             crate::socle::taille_lisible(*max)
         ),
-        NonLu::Illisible => tr!("forme non reconnue", "unrecognised format").to_string(),
+        NonLu::Illisible => trf!(
+            "forme non reconnue, ou plus de {} paquets",
+            "unrecognised format, or over {} packages",
+            crate::protection::osv::verrous::PAQUETS_MAX
+        ),
         NonLu::Systeme(e) if e.is_empty() => tr!("illisible", "unreadable").to_string(),
         NonLu::Systeme(e) => affichable(e),
         NonLu::Relatif => tr!("pas un chemin complet", "not a full path").to_string(),
@@ -142,35 +158,8 @@ fn non_lu(n: &NonLu) -> String {
 /// retient (les `Cargo.lock` pour les failles) ; un dossier non lu (lien, droits, chemin relatif, registre de Cargo),
 /// les liens vers des dossiers et une recherche coupée, toujours : un `Cargo.lock` a pu s'y trouver.
 fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<String> {
+    // Les réserves courtes d'abord : une phrase coupée à `PHRASE_MAX` ne perd que la fin des listes de chemins.
     let mut v = Vec::new();
-    let noms: Vec<String> = r
-        .non_lus
-        .iter()
-        .filter(|(p, _)| garder(p) || !projets::est_verrou(p))
-        .map(|(p, n)| format!("{} ({})", chemin(p), non_lu(n)))
-        .collect();
-    if !noms.is_empty() {
-        v.push(trf!("{} non lus : {}", "{} not read: {}", noms.len(), liste(&noms)));
-    }
-    if r.trop_profonds > 0 {
-        v.push(trf!(
-            "{} dossiers à plus de {} niveaux non parcourus",
-            "{} folders deeper than {} levels not searched",
-            r.trop_profonds,
-            projets::PROFONDEUR_MAX
-        ));
-    }
-    if r.liens > 0 {
-        let mut noms = liste(&r.liens_nommes.iter().map(|p| chemin(p)).collect::<Vec<_>>());
-        if let Some(plus) = r.liens.checked_sub(r.liens_nommes.len()).filter(|n| *n > 0) {
-            noms.push_str(&trf!(" et {plus} autres", " and {plus} more"));
-        }
-        v.push(trf!(
-            "{} liens symboliques vers des dossiers non suivis : {noms}",
-            "{} symbolic links to folders not followed: {noms}",
-            r.liens
-        ));
-    }
     if let Some(c) = r.coupee {
         v.push(match c {
             Coupure::Entrees => trf!(
@@ -183,10 +172,9 @@ fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<Str
                 "search stopped after {} files",
                 projets::FICHIERS_MAX
             ),
-            Coupure::Paquets => trf!(
-                "recherche arrêtée après {} paquets",
-                "search stopped after {} packages",
-                projets::PAQUETS_TOTAL_MAX
+            Coupure::Paquets(borne) => trf!(
+                "recherche arrêtée après {borne} paquets",
+                "search stopped after {borne} packages"
             ),
             Coupure::Duree => tr!("recherche arrêtée, trop longue", "search stopped, too long").to_string(),
         });
@@ -201,13 +189,6 @@ fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<Str
             "{ecartes} packages in a refused form"
         ));
     }
-    let hors_registre = somme(|l| l.hors_registre);
-    if hors_registre > 0 {
-        v.push(trf!(
-            "npm : {hors_registre} paquets tirés d'une autre adresse que le registre, non jugés",
-            "npm: {hors_registre} packages fetched from an address other than the registry, not judged"
-        ));
-    }
     let discordants = somme(|l| l.discordants);
     if discordants > 0 {
         v.push(trf!(
@@ -217,18 +198,90 @@ fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<Str
              lock file?), judged under both"
         ));
     }
+    if r.trop_profonds > 0 {
+        v.push(trf!(
+            "{} dossiers à plus de {} niveaux non parcourus",
+            "{} folders deeper than {} levels not searched",
+            r.trop_profonds,
+            projets::PROFONDEUR_MAX
+        ));
+    }
+    let noms: Vec<String> = r
+        .non_lus
+        .iter()
+        .filter(|(p, _)| garder(p) || !projets::est_verrou(p))
+        .map(|(p, n)| format!("{} ({})", chemin(p), non_lu(n)))
+        .collect();
+    if !noms.is_empty() {
+        v.push(trf!("{} non lus : {}", "{} not read: {}", noms.len(), liste(&noms)));
+    }
+    if r.liens > 0 {
+        let mut noms = liste(&r.liens_nommes.iter().map(|p| chemin(p)).collect::<Vec<_>>());
+        if let Some(plus) = r.liens.checked_sub(r.liens_nommes.len()).filter(|n| *n > 0) {
+            noms.push_str(&trf!(" et {plus} autres", " and {plus} more"));
+        }
+        v.push(trf!(
+            "{} liens symboliques non suivis : {noms}",
+            "{} symbolic links not followed: {noms}",
+            r.liens
+        ));
+    }
     v
 }
 
-/// Les registres privés de Cargo vus et non jugés (leurs paquets ne sont pas ceux de crates.io) : une note.
-fn note_registres(r: &Recherche) -> Option<String> {
-    (r.autres_registres > 0).then(|| {
-        trf!(
+/// Ce que la recherche a vu sans le juger, sans que cela cache un paquet du registre : des notes, jamais des réserves
+/// (index privés du registre de Cargo, paquets hors registre, autre hôte ou autre index, liens internes).
+fn notes_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<String> {
+    let mut v = Vec::new();
+    if r.autres_registres > 0 {
+        v.push(trf!(
             "{} index de registres privés de Cargo non jugés",
             "{} private Cargo registry indexes not judged",
             r.autres_registres
-        )
-    })
+        ));
+    }
+    let somme = |f: fn(&crate::protection::osv::verrous::Lu) -> usize| -> usize {
+        r.fichiers.iter().filter(|(p, _)| garder(p)).map(|(_, l)| f(l)).sum()
+    };
+    let hors_registre = somme(|l| l.hors_registre);
+    if hors_registre > 0 {
+        v.push(trf!(
+            "{hors_registre} paquets hors registre (dépôt Git, chemin, lien, adresse) non jugés",
+            "{hors_registre} packages outside the registry (Git repository, path, link, address) not judged"
+        ));
+    }
+    let miroirs = somme(|l| l.miroirs);
+    if miroirs > 0 {
+        v.push(trf!(
+            "npm : {miroirs} paquets tirés d'un autre hôte que le registre, jugés par leur nom",
+            "npm: {miroirs} packages fetched from another host than the registry, judged by their name"
+        ));
+    }
+    if r.fichiers.iter().any(|(p, l)| garder(p) && l.autre_index) {
+        v.push(
+            tr!(
+                "pip : un autre index nommé (--index-url, --extra-index-url), paquets jugés comme ceux de PyPI",
+                "pip: another index named (--index-url, --extra-index-url), packages judged as PyPI ones"
+            )
+            .to_string(),
+        );
+    }
+    if r.liens_internes > 0 {
+        let mut noms = liste(&r.liens_internes_nommes.iter().map(|p| chemin(p)).collect::<Vec<_>>());
+        if let Some(plus) = r
+            .liens_internes
+            .checked_sub(r.liens_internes_nommes.len())
+            .filter(|n| *n > 0)
+        {
+            noms.push_str(&trf!(" et {plus} autres", " and {plus} more"));
+        }
+        v.push(trf!(
+            "{} liens vers un dossier déjà parcouru, cible jugée : {noms}",
+            "{} links to an already searched folder, target judged: {noms}",
+            r.liens_internes
+        ));
+    }
+    v
 }
 
 /// Les dossiers de projets parcourus, nommés (la liste est réglable : la sortie dit où Vanguard a cherché).
@@ -483,12 +536,21 @@ pub(crate) fn juger_selon(r: &Recherche, sujet: Sujet, source: &mut dyn FnMut(Ec
         ));
     }
     reserves.extend(reserves_de_la_recherche(r, |_| true));
-    notes.extend(note_registres(r));
+    notes.extend(notes_de_la_recherche(r, |_| true));
     let fichiers = r.fichiers.len();
     let dossiers = match sujet {
         Sujet::Projets => dossiers_lus(r),
         Sujet::Editeurs => liste(&r.dossiers.iter().map(|d| chemin(d)).collect::<Vec<_>>()),
     };
+    // Avec des alertes et sans réserve, aucune phrase de bilan n'est écrite : les notes vont à la première alerte.
+    if reserves.is_empty()
+        && !notes.is_empty()
+        && let Some(premiere) = constats.first_mut()
+    {
+        premiere
+            .message
+            .push_str(&trf!(" (note : {})", " (note: {})", notes.join(" ; ")));
+    }
     let notes = if notes.is_empty() {
         String::new()
     } else {
@@ -505,8 +567,10 @@ pub(crate) fn juger_selon(r: &Recherche, sujet: Sujet, source: &mut dyn FnMut(Ec
                         "{juges} packages judged in {fichiers} files ({dossiers}){notes}; not checked: {reserves}"
                     ),
                     Sujet::Editeurs => trf!(
-                        "{juges} extensions d'éditeurs de code jugées ({}) ; non vérifié : {reserves}",
-                        "{juges} code editor extensions judged ({}); not checked: {reserves}",
+                        "{juges} extensions d'éditeurs de code jugées ({}) ; un éditeur installé autrement (Flatpak, \
+                         dossier déplacé) n'est pas cherché ; non vérifié : {reserves}",
+                        "{juges} code editor extensions judged ({}); an editor installed otherwise (Flatpak, moved \
+                         folder) is not searched; not checked: {reserves}",
                         if dossiers.is_empty() {
                             editeurs()
                         } else {
@@ -530,8 +594,10 @@ pub(crate) fn juger_selon(r: &Recherche, sujet: Sujet, source: &mut dyn FnMut(Ec
                 )
             } else {
                 trf!(
-                    "Aucune extension malveillante connue parmi {juges} extensions ({dossiers}).",
-                    "No known malicious extension among {juges} extensions ({dossiers})."
+                    "Aucune extension malveillante connue parmi {juges} extensions ({dossiers}) ; un éditeur installé \
+                     autrement (Flatpak, dossier d'extensions déplacé) n'est pas cherché.",
+                    "No known malicious extension among {juges} extensions ({dossiers}); an editor installed \
+                     otherwise (Flatpak, moved extensions folder) is not searched."
                 )
             },
         ));
