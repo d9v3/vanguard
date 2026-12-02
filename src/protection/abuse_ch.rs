@@ -65,6 +65,7 @@ impl Echec {
             .into(),
             Echec::Reponse(code) => trf!("abuse.ch a répondu {code}", "abuse.ch answered {code}"),
             Echec::SansReponse => tr!("pas d'Internet ?", "no Internet?").into(),
+            Echec::TropGrosse => tr!("réponse trop grosse", "answer too large").into(),
             Echec::Ecriture => tr!(
                 "copie impossible à écrire dans le dossier de Vanguard (disque plein ?)",
                 "copy could not be written to Vanguard's folder (disk full?)"

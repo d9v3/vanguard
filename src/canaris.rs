@@ -1229,6 +1229,11 @@ fn canari_fiche_npm_et_lecture_d_export() {
     assert!(osv::fiche_npm_lisible("MAL-2026-9", bonne.as_bytes()));
     assert!(!osv::fiche_npm_lisible("MAL-2026-8", bonne.as_bytes()));
     assert!(!osv::fiche_npm_lisible("MAL-2026-9", b"<html>portail</html>"));
+    // Lisible mais sans paquet de npm (`affected` renommé, écosystème écrit autrement) : elle ne jugerait rien.
+    let sans_npm = fiche_inventee("MAL-2026-9", "Npm", "paquet-invente", 1_774_000_000);
+    assert!(!osv::fiche_npm_lisible("MAL-2026-9", sans_npm.as_bytes()));
+    let renomme = bonne.replace("\"affected\"", "\"affects\"");
+    assert!(!osv::fiche_npm_lisible("MAL-2026-9", renomme.as_bytes()));
     let d = crate::essais::Jetable::nouveau("canari-fiche-npm");
     assert_eq!(canari_fiche_npm(&d)["etat"], "sans-reponse");
     std::fs::create_dir_all(d.join("brut")).unwrap();

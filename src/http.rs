@@ -351,7 +351,9 @@ pub(crate) enum Panne {
     Poignee,
     /// Le certificat présenté a été refusé par le vérificateur du système.
     Certificat,
-    /// Tout le reste : adresse hors de `HOTES`, hors ligne, délai, connexion coupée, réponse trop grosse.
+    /// Une réponse plus grosse que `taille_max` : le serveur a répondu (pas une panne du réseau).
+    TropGrosse,
+    /// Tout le reste : adresse hors de `HOTES`, hors ligne, délai, connexion coupée.
     Autre,
 }
 
@@ -367,7 +369,7 @@ impl Panne {
                 "certificat du serveur refusé par le système : un logiciel intercepte peut-être le HTTPS (voir l'audit du HTTPS intercepté)",
                 "server certificate refused by the system: software may be intercepting HTTPS (see the intercepted HTTPS audit)"
             )),
-            Panne::Autre => None,
+            Panne::TropGrosse | Panne::Autre => None,
         }
     }
 }
@@ -442,7 +444,7 @@ pub(crate) fn envoyer_ou_panne(demande: Demande) -> Result<Reponse, Panne> {
         let mut reponse = requete.send().await.map_err(|e| panne_de(&e))?;
         let code = reponse.status().as_u16();
         if reponse.content_length().is_some_and(|t| t > taille_max) {
-            return Err(Panne::Autre);
+            return Err(Panne::TropGrosse);
         }
         // La place d'un coup quand la taille est annoncée (bornée), au lieu de doublements successifs.
         let annoncee = reponse.content_length().unwrap_or(0).min(taille_max);
@@ -451,7 +453,7 @@ pub(crate) fn envoyer_ou_panne(demande: Demande) -> Result<Reponse, Panne> {
         while let Some(morceau) = reponse.chunk().await.map_err(|_| Panne::Autre)? {
             recu.extend_from_slice(&morceau);
             if u64::try_from(recu.len()).unwrap_or(u64::MAX) > taille_max {
-                return Err(Panne::Autre);
+                return Err(Panne::TropGrosse);
             }
         }
         Ok(Reponse { code, corps: recu })

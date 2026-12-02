@@ -399,10 +399,25 @@ pub(crate) fn juger_selon(r: &Recherche, sujet: Sujet, source: &mut dyn FnMut(Ec
             ));
         }
         if base.restantes > 0 {
+            reserves.push(if base.restantes <= osv::FICHES_PAR_BILAN {
+                trf!(
+                    "{nom_eco} : {} fiches nouvelles pas encore lues (au prochain bilan)",
+                    "{nom_eco}: {} new records not read yet (next check)",
+                    base.restantes
+                )
+            } else {
+                trf!(
+                    "{nom_eco} : {} fiches nouvelles pas encore lues (aux bilans suivants, {} au plus par bilan)",
+                    "{nom_eco}: {} new records not read yet (over the next checks, at most {} per check)",
+                    base.restantes,
+                    osv::FICHES_PAR_BILAN
+                )
+            });
+        }
+        if base.echecs_pleins {
             reserves.push(trf!(
-                "{nom_eco} : {} fiches nouvelles pas encore lues (au prochain bilan)",
-                "{nom_eco}: {} new records not read yet (next scan)",
-                base.restantes
+                "{nom_eco} : liste des fiches en échec pleine, les nouveaux échecs restent à lire",
+                "{nom_eco}: list of failed records full, new failures stay unread"
             ));
         }
         if !base.illisibles.is_empty() {

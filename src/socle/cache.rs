@@ -36,6 +36,8 @@ pub(crate) enum Echec {
     Ecriture,
     /// Une réponse 200 qui n'est pas la liste (page de blocage d'un proxy, portail Wi-Fi) : la copie d'avant reste.
     Illisible,
+    /// Une réponse plus grosse que permise (`fiche` seulement : les listes la disent `SansReponse`, comme avant).
+    TropGrosse,
     /// Le travail sans Internet est demandé (`parametres::hors_ligne`) : rien n'est parti.
     HorsLigne,
     /// La copie gardée ne peut pas être crue (`Refus`), et la redemande n'a rien donné (`Redemande`).
@@ -70,8 +72,9 @@ pub(crate) enum Redemande {
     Refusee(Invraisemblance),
 }
 
-/// Pourquoi une copie gardée ne peut pas être crue : elle est alors périmée, quel que soit son âge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Pourquoi une copie gardée ne peut pas être crue : elle est alors périmée, quel que soit son âge. Sérialisable : l'index
+/// des fiches de npm garde, sans texte, pourquoi il a été refait (`protection::osv`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Refus {
     /// Pas de date de téléchargement sûre : la copie d'une version d'avant, ou sa date effacée.
     SansSceau,
@@ -579,10 +582,12 @@ pub(crate) fn fiche(demande: crate::http::Demande) -> Result<Vec<u8>, Echec> {
     if crate::parametres::hors_ligne() && !vers_cette_machine(demande.adresse) {
         return Err(Echec::HorsLigne);
     }
-    match crate::http::envoyer(demande) {
-        Some(r) if r.code == 200 => Ok(r.corps),
-        Some(r) => Err(Echec::Reponse(r.code)),
-        None => Err(Echec::SansReponse),
+    match crate::http::envoyer_ou_panne(demande) {
+        Ok(r) if r.code == 200 => Ok(r.corps),
+        Ok(r) => Err(Echec::Reponse(r.code)),
+        // Le serveur a répondu, la fiche est démesurée : un défaut de la fiche, pas du réseau.
+        Err(crate::http::Panne::TropGrosse) => Err(Echec::TropGrosse),
+        Err(_) => Err(Echec::SansReponse),
     }
 }
 
