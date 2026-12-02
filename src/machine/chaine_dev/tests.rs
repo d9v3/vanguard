@@ -1274,14 +1274,17 @@ fn sans_copie_aucune_bibliotheque_jugee() {
     );
 }
 
-/// Relecture de FM-4 (passe 5) : un verrou devenu un lien ou un fichier spécial entre la liste et l'ouverture est dit
-/// tel quel, pas « lien » seul.
+/// Relecture de FM-4 (passes 5 et 6) : un verrou qui n'est pas un simple fichier à l'ouverture (lien, dossier,
+/// fichier spécial) est dit tel quel, pas « lien » seul.
 #[test]
 fn special_dit_lien_ou_fichier_special() {
-    assert_eq!(non_lu(&NonLu::Special), "lien ou fichier spécial, non lu");
+    assert_eq!(
+        non_lu(&NonLu::Special),
+        "pas un simple fichier (lien, dossier ou fichier spécial), non lu"
+    );
     assert_eq!(
         crate::langue::en_anglais(|| non_lu(&NonLu::Special)),
-        "link or special file, not read"
+        "not a plain file (link, folder or special file), not read"
     );
 }
 
@@ -1305,6 +1308,94 @@ fn options_ecartees_dites_a_part() {
         en[0]
             .message
             .contains("pip: option lines not read as pip reads them (a reference or a source may hide there): 2"),
+        "{}",
+        en[0].message
+    );
+}
+
+/// Relecture de FM-4 (passe 6, recherche-01) : une variable faite seulement de séparateurs ne nomme aucun dossier :
+/// une réserve, jamais « aucun fichier de verrouillage » vérifié.
+#[test]
+fn variable_sans_dossier_en_reserve() {
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    let variable = format!("{sep}{sep}");
+    let (d, relatifs) =
+        projets::dossiers(Path::new("/maison/inventee"), Some(std::ffi::OsStr::new(&variable))).unwrap();
+    assert!(d.is_empty() && relatifs.is_empty());
+    let mut r = projets::chercher(&d, &relatifs, None);
+    r.nommes = true;
+    let c = juger(&r, &mut |_| unreachable!("aucun paquet"));
+    assert!(!c[0].verifie && c[0].coherent(), "{}", c[0].message);
+    assert!(
+        c[0].message
+            .contains("VANGUARD_DOSSIERS_DE_PROJETS posée sans dossier : aucun dossier de projets n'est cherché")
+            && c[0].message.contains("(aucun des dossiers nommés n'est cherché)"),
+        "{}",
+        c[0].message
+    );
+    let en = crate::langue::en_anglais(|| juger(&r, &mut |_| unreachable!()));
+    assert!(
+        en[0]
+            .message
+            .contains("VANGUARD_DOSSIERS_DE_PROJETS set without a folder: no project folder is searched"),
+        "{}",
+        en[0].message
+    );
+    let c = juger_failles(&r, || unreachable!("aucun Cargo.lock"), &mut |_| unreachable!());
+    assert!(!c[0].verifie, "{}", c[0].message);
+}
+
+/// Relecture de FM-4 (passe 6, recherche-03) : la liste des dossiers nommés absents, longue, vient après les réserves
+/// courtes, et n'est pas répétée en tête : `PHRASE_MAX` ne coupe plus « verrou retouché ».
+#[test]
+fn absents_nommes_apres_les_reserves_courtes() {
+    let long = |i: usize| PathBuf::from(format!("/maison/inventee/{}{i}", "d".repeat(400)));
+    let mut r = recherche(vec![(
+        "/p/package-lock.json",
+        vec![paquet(Ecosysteme::Npm, "a-inventee", Some("1.0.0"))],
+    )]);
+    r.dossiers = (0..5).map(long).collect();
+    r.absents = (5..10).map(long).collect();
+    r.nommes = true;
+    r.fichiers[0].1.discordants = 1;
+    let c = juger(&r, &mut |_| Source::Lue(Base::default()));
+    let m = &c[0].message;
+    assert!(!c[0].verifie);
+    assert!(
+        m.contains("VANGUARD_DOSSIERS_DE_PROJETS nomme des dossiers absents ou qui n'en sont pas : 5")
+            && m.contains("(verrou retouché ?)"),
+        "{m}"
+    );
+    // Aucun n'existe : la liste n'est dite qu'une fois, dans la réserve.
+    r.dossiers.clear();
+    let c = juger(&r, &mut |_| Source::Lue(Base::default()));
+    let m = &c[0].message;
+    assert_eq!(m.matches(&chemin(&long(5))).count(), 1, "{m}");
+    assert!(m.contains("(verrou retouché ?)"), "{m}");
+}
+
+/// Relecture de FM-4 (passe 6, recherche-04) : les dossiers par défaut absents sont nommés même quand d'autres
+/// existent ; sains, sans réserve.
+#[test]
+fn dossiers_par_defaut_absents_nommes() {
+    let mut r = recherche(vec![]);
+    r.absents = vec![
+        PathBuf::from("/maison/inventee/src"),
+        PathBuf::from("/maison/inventee/dev"),
+    ];
+    let c = juger(&r, &mut |_| unreachable!());
+    assert!(c[0].verifie && c[0].probleme.is_none(), "{}", c[0].message);
+    assert!(
+        c[0].message
+            .ends_with("dans : /maison/inventee/Projects ; absents : /maison/inventee/src, /maison/inventee/dev."),
+        "{}",
+        c[0].message
+    );
+    let en = crate::langue::en_anglais(|| juger(&r, &mut |_| unreachable!()));
+    assert!(
+        en[0]
+            .message
+            .ends_with("in: /maison/inventee/Projects; missing: /maison/inventee/src, /maison/inventee/dev."),
         "{}",
         en[0].message
     );

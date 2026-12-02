@@ -341,61 +341,62 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   (~/Projects, ~/src, ~/code, ~/dev, nommés même absents, ou ceux de `VANGUARD_DOSSIERS_DE_PROJETS` : un dossier ainsi
   nommé absent, ou qui n'est pas un dossier, est une réserve) et dans le registre de Cargo (celui de `CARGO_HOME` s'il
   est posé : relatif ou introuvable, une réserve ; ses index de crates.io seulement ; un index privé est compté et dit
-  en note, non jugé ; un lien vers un dossier du registre est
-  dit, celui d'un paquet jugé par son nom) : `Cargo.lock` (lu fermé, dans un paquet comme hors d'eux : une clé, un
-  en-tête ou une valeur que Cargo n'écrit pas le rend illisible, dit), `package-lock.json` (v1 à v3, au plus 2 millions
-  d'objets et de tableaux, comptés avant l'analyse pour borner la mémoire, sinon illisible et dit ; lu comme npm
-  l'installe : `packages` dès qu'il est là, `dependencies` seulement sans lui ; un paquet d'un autre hôte que le
-  registre est jugé sous son nom et sous celui de son archive, et compté en note ; une adresse du registre sans la forme
-  d'une archive est dite en réserve), `requirements*.txt` (les seules versions `==` ; une fin de ligne ou un « coding »
-  que pip lirait autrement que Vanguard rend le fichier illisible, dit ; une ligne d'options que pip lirait autrement,
-  plusieurs options, une abréviation ou des guillemets, est écartée et comptée ; les lignes continuées sont jointes
-  comme pip ; les renvois `-r` et `-c` suivis dans le projet seulement ; un autre index nommé par `--index-url`,
-  `--extra-index-url` ou `--find-links` dit en note). Les verrous d'un autre format (`yarn.lock`, `pnpm-lock.yaml`,
-  `bun.lock`, `bun.lockb`, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `pdm.lock`) ne sont pas lus : comptés sous la même
-  borne de fichiers, jamais ouverts, ils sont dits en réserve avec leurs formats, et leurs projets ne sont jamais dits
-  sains. Un paquet local de npm ou de pip (chemin, lien, `-e .`) est compté et dit en note, non jugé ; les paquets de
-  Cargo sans source (membres du projet, chemins) ne sont pas comptés ; un paquet d'une source distante qu'on ne juge pas
-  (dépôt Git, registre privé, adresse sans nom ni version lisibles) est dit en réserve, « non vérifié », jamais un sain
-  ; une adresse inconnue au nom lisible est jugée par ce nom, et dite en note. Noms de fichiers sans casse, aucun lien
-  suivi ni même regardé (un lien dont la cible, lue sans la suivre, est sous un dossier parcouru est dit en note, la
-  cible étant jugée de toute façon ; tout autre lien, ou une cible douteuse, est nommé en réserve, et un seul suffit à
-  garder le constat « non vérifié » : jamais un faux sain), rien d'exécuté, profondeur, nombre d'entrées, taille et
-  durée bornées. La recherche passe par les chemins : un lien posé à la place d'un dossier intermédiaire entre la liste
-  et l'ouverture (une course) serait suivi ; seul un programme du même compte, qui lit déjà tout ce que lit le bilan,
-  peut la gagner, et aucune frontière de droits n'est franchie (le parcours tourne sous le compte de la personne). Un
-  paquet `MAL-` trouvé par son nom est critique, nommé avec son fichier ; une faille RustSec ou GHSA d'une bibliothèque
-  Rust est jugée par sa version (une version épinglée d'un paquet `MAL-` est jugée par les versions que la fiche nomme,
-  « toutes les versions » seulement quand la fiche le dit, ou quand elle est trop grosse pour être gardée, prudent ;
-  SemVer, un lecteur prudent : une version ou une plage qu'il ne sait pas lire n'est jamais « hors de la plage »), au
-  moins en moyen, classée par le catalogue de la CISA et l'EPSS comme les autres failles. Les extensions de VS Code,
-  VSCodium et Cursor sont jugées contre les `MAL-` de VS Code. La garde refuse un export dont la fiche la plus récente
-  recule, qui passe sous le plancher de son écosystème, perd plus d'un cinquième de ses fiches ou en gagne plus d'un
-  quart (VS Code, 21 fiches : et plus de 50 de plus), ou dont plus d'une fiche sur vingt est illisible : la copie
-  d'avant sert, le refus est dit (et la réserve « copie non rafraîchie »). Ce qu'elle n'arrête pas : un export ou une
-  liste de npm forgés sous TLS, de taille et de date vraisemblables. Ils peuvent faire crier à tort (une fiche `MAL-`
-  inventée sur un paquet sain) ou taire n'importe quelle `MAL-`, ancienne ou nouvelle, tant que la copie gardée sert :
-  la garde ne compare que le nombre et la date, jamais les identifiants ; seul TLS dit d'où vient la réponse. Pour npm,
-  l'index compare à chaque bilan toutes les lignes de la liste depuis sa fenêtre : une fiche tue par une liste forgée
-  est lue dès que la vraie liste la rend, sauf si l'index, plein, a dû laisser partir les plus anciennes ; c'est dit en
-  réserve (une fiche forgée lisible, elle, reste gardée jusqu'à ce qu'OSV change sa ligne). Acceptée sans base (première
-  copie, ou base de plus de 30 jours) ou, pour VS Code, gonflée de 50 fiches au plus, une copie forgée fait refuser les
-  vrais exports et la vraie liste de npm comme rétrécis (copie forgée grosse) ou gonflés (copie forgée près du plancher,
-  qui tait jusqu'à un cinquième des fiches) pendant 30 jours au plus ; la réserve « copie non rafraîchie » le dit. Ce
-  qui n'est pas lu (pas de copie, copie refusée, un dossier ou un fichier illisible, une recherche coupée, un
-  `requirements.txt` sans `==`, un lien) est dit en réserve, jamais « aucun paquet malveillant ». Pas couverts, et dit :
-  les paquets installés hors des projets (site-packages de pip, le cache global de npm), les paquets malveillants de npm
-  dont la fiche n'a pas changé depuis plus de 30 jours avant le premier bilan (ou avant un index refait), qu'ils soient
-  encore publiés ou non (la date est dite dans le résultat), les plages de versions de PyPI (une version hors des
-  versions nommées n'est épargnée, d'après la liste d'OSV du jour, que si elle est écrite en chiffres et points sans
-  zéro de tête, que chaque version nommée se lit (l'époque nulle et les zéros de tête sont ôtés des deux côtés) et que
-  toutes les plages sont fermées, sinon « à vérifier »), les failles GHSA de npm (que `npm audit` dit déjà), les
-  extensions de Flatpak ou d'un dossier déplacé (dites « non cherchées » dans le résultat sain ou en réserve). La veille
-  de nuit lit les vrais exports et la plus récente des fiches de npm (par le lecteur du programme, qui exige un paquet
-  de npm dans une fiche non retirée : retirée, la suivante, trois au plus, sinon « non vérifié ») sous la même garde,
-  face à la copie acceptée d'une nuit d'avant ; elle alerte sur un refus, sur une entrée écartée ou 70 % de la taille
-  compressée permise, de la borne décompressée, de ce que le jugement retient ou du nombre d'entrées, et dit le geste de
-  sortie d'un refus qui dure trois nuits.
+  en note, non jugé ; un lien vers un dossier du registre est dit, celui d'un paquet jugé par son nom) : `Cargo.lock`
+  (lu fermé, dans un paquet comme hors d'eux : une clé, un en-tête ou une valeur que Cargo n'écrit pas le rend
+  illisible, dit), `package-lock.json` (v1 à v3, au plus 2 millions d'objets et de tableaux, comptés avant l'analyse
+  pour borner la mémoire, sinon illisible et dit ; lu comme npm l'installe : `packages` dès qu'il est là, `dependencies`
+  seulement sans lui ; un paquet d'un autre hôte que le registre est jugé sous son nom et sous celui de son archive, et
+  compté en note ; une adresse du registre sans la forme d'une archive est dite en réserve), `requirements*.txt` (les
+  seules versions `==` ; une fin de ligne ou un « coding » que pip lirait autrement que Vanguard rend le fichier
+  illisible, dit ; une ligne d'options que pip lirait autrement, plusieurs options, une abréviation ou des guillemets,
+  est écartée et comptée ; les lignes continuées sont jointes comme pip ; les renvois `-r` et `-c` suivis dans le projet
+  seulement ; un autre index nommé par `--index-url`, `--extra-index-url` ou `--find-links` dit en note). Les verrous
+  d'un autre format (`yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`, `poetry.lock`, `uv.lock`, `Pipfile.lock`,
+  `pdm.lock`, `deno.lock`, `pylock.toml`, `conda-lock.yml`) ne sont pas lus : comptés sous la même borne de fichiers,
+  liens compris, jamais ouverts, ils sont dits en réserve avec leurs formats, et les projets qui en ont ne sont jamais
+  dits sains (liste non complète : tout autre verrou n'est ni lu ni compté). Un paquet local de npm ou de pip (chemin,
+  lien, `-e .`) est compté et dit en note, non jugé ; les paquets de Cargo sans source (membres du projet, chemins) ne
+  sont pas comptés ; un paquet d'une source distante qu'on ne juge pas (dépôt Git, registre privé, adresse sans nom ni
+  version lisibles) est dit en réserve, « non vérifié », jamais un sain ; une adresse inconnue au nom lisible est jugée
+  par ce nom, et dite en note. Noms de fichiers sans casse, aucun lien suivi ni même regardé (un lien dont la cible, lue
+  sans la suivre, est sous un dossier parcouru est dit en note, la cible étant jugée de toute façon ; tout autre lien,
+  ou une cible douteuse, est nommé en réserve, et un seul suffit à garder le constat « non vérifié » : jamais un faux
+  sain), rien d'exécuté, profondeur, nombre d'entrées, taille et durée bornées. La recherche passe par les chemins : un
+  lien posé à la place d'un dossier intermédiaire entre la liste et l'ouverture (une course) serait suivi ; seul un
+  programme du même compte, qui lit déjà tout ce que lit le bilan, peut la gagner, et aucune frontière de droits n'est
+  franchie (le parcours tourne sous le compte de la personne). Un paquet `MAL-` trouvé par son nom est critique, nommé
+  avec son fichier ; une faille RustSec ou GHSA d'une bibliothèque Rust est jugée par sa version (une version épinglée
+  d'un paquet `MAL-` est jugée par les versions que la fiche nomme, « toutes les versions » seulement quand la fiche le
+  dit, ou quand elle est trop grosse pour être gardée, prudent ; SemVer, un lecteur prudent : une version ou une plage
+  qu'il ne sait pas lire n'est jamais « hors de la plage »), au moins en moyen, classée par le catalogue de la CISA et
+  l'EPSS comme les autres failles. Les extensions de VS Code, VSCodium et Cursor sont jugées contre les `MAL-` de VS
+  Code. La garde refuse un export dont la fiche la plus récente recule, qui passe sous le plancher de son écosystème,
+  perd plus d'un cinquième de ses fiches ou en gagne plus d'un quart (VS Code, 21 fiches : et plus de 50 de plus), ou
+  dont plus d'une fiche sur vingt est illisible : la copie d'avant sert, le refus est dit (et la réserve « copie non
+  rafraîchie »). Ce qu'elle n'arrête pas : un export ou une liste de npm forgés sous TLS, de taille et de date
+  vraisemblables. Ils peuvent faire crier à tort (une fiche `MAL-` inventée sur un paquet sain) ou taire n'importe
+  quelle `MAL-`, ancienne ou nouvelle, tant que la copie gardée sert : la garde ne compare que le nombre et la date,
+  jamais les identifiants ; seul TLS dit d'où vient la réponse. Pour npm, l'index compare à chaque bilan toutes les
+  lignes de la liste depuis sa fenêtre : une fiche tue par une liste forgée est lue dès que la vraie liste la rend, sauf
+  si l'index, plein, a dû laisser partir les plus anciennes ; c'est dit en réserve (une fiche forgée lisible, elle,
+  reste gardée jusqu'à ce qu'OSV change sa ligne). Acceptée sans base (première copie, ou base de plus de 30 jours) ou,
+  pour VS Code, gonflée de 50 fiches au plus, une copie forgée fait refuser les vrais exports et la vraie liste de npm
+  comme rétrécis (copie forgée grosse) ou gonflés (copie forgée près du plancher, qui tait jusqu'à un cinquième des
+  fiches) pendant 30 jours au plus ; la réserve « copie non rafraîchie » le dit. Ce qui n'est pas lu (pas de copie,
+  copie refusée, un dossier ou un fichier illisible, une recherche coupée, un `requirements.txt` sans `==`, un lien) est
+  dit en réserve, jamais « aucun paquet malveillant ». Pas couverts, et dit : les paquets installés hors des projets
+  (site-packages de pip, le cache global de npm), les paquets malveillants de npm dont la fiche n'a pas changé depuis
+  plus de 30 jours avant le premier bilan (ou avant un index refait), qu'ils soient encore publiés ou non (la date est
+  dite dans le résultat), les plages de versions de PyPI (une version hors des versions nommées n'est épargnée, d'après
+  la liste d'OSV du jour, que si elle est écrite en chiffres et points sans zéro de tête, que chaque version nommée se
+  lit (l'époque nulle et les zéros de tête sont ôtés des deux côtés) et que toutes les plages sont fermées, sinon « à
+  vérifier »), les failles GHSA de npm (que `npm audit` dit déjà), les extensions de Flatpak ou d'un dossier déplacé
+  (dites « non cherchées » dans le résultat sain ou en réserve). La veille de nuit lit les vrais exports et la plus
+  récente des fiches de npm (par le lecteur du programme, qui exige un paquet de npm dans une fiche non retirée :
+  retirée, la suivante, trois au plus, sinon « non vérifié ») sous la même garde, face à la copie acceptée d'une nuit
+  d'avant ; elle alerte sur un refus, sur une entrée écartée ou 70 % de la taille compressée permise, de la borne
+  décompressée, de ce que le jugement retient ou du nombre d'entrées, et dit le geste de sortie d'un refus qui dure
+  trois nuits.
 - **Les variables du compte que gardent les lectures.** Un outil du système lancé pour lire tourne sous votre compte,
   avec un environnement vidé sauf une courte liste (la langue, le terminal, le bureau, HOME, TMPDIR, TZ, les dossiers
   XDG, le proxy). Ce qu'un programme de votre compte peut encore y changer : le proxy (http_proxy…) peut faire échouer

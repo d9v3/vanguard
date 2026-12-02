@@ -67,9 +67,10 @@ pub(crate) const EDITEURS: [(&str, &str); 5] = [
     ("Cursor", ".cursor"),
 ];
 /// Les fichiers de verrouillage d'un format que Vanguard ne lit pas : comptés (sous la même borne de fichiers que les
-/// autres), jamais ouverts. Le jugement en fait une réserve : un projet yarn ou pnpm n'est jamais dit sain.
+/// autres, liens compris), jamais ouverts. Le jugement en fait une réserve : un projet yarn ou pnpm n'est jamais dit sain.
 /// raccourci : leurs paquets ne sont pas jugés ; à lire quand un lecteur fermé de chacun existe (yarn et pnpm d'abord).
-pub(crate) const FORMATS_NON_LUS: [&str; 8] = [
+/// Liste non complète : tout autre verrou (`pylock.<nom>.toml`, `pixi.lock`…) n'est ni lu ni compté.
+pub(crate) const FORMATS_NON_LUS: [&str; 11] = [
     "yarn.lock",
     "pnpm-lock.yaml",
     "bun.lock",
@@ -78,6 +79,9 @@ pub(crate) const FORMATS_NON_LUS: [&str; 8] = [
     "uv.lock",
     "Pipfile.lock",
     "pdm.lock",
+    "deno.lock",
+    "pylock.toml",
+    "conda-lock.yml",
 ];
 /// Jamais parcourus : cachés (`.git`, `.venv`), dépendances installées, sorties de compilation.
 const SAUTES: [&str; 3] = ["node_modules", "target", "__pycache__"];
@@ -141,8 +145,7 @@ pub(crate) fn est_cargo_lock(chemin: &Path) -> bool {
 pub(crate) enum NonLu {
     /// Un lien symbolique là où on attendait un dossier cherché ou un fichier de verrouillage : jamais suivi.
     Lien,
-    /// Devenu un lien ou un fichier spécial (tube nommé, périphérique, dossier) entre la liste du dossier et
-    /// l'ouverture : ni suivi, ni lu.
+    /// Pas un simple fichier à l'ouverture (lien, tube nommé, périphérique, dossier) : ni suivi, ni lu.
     Special,
     /// Annonce plus que la borne de sa sorte (octets), ou en donne plus à la lecture.
     TropGros(u64),
@@ -440,6 +443,10 @@ impl Parcours {
                 if genre.is_symlink() {
                     if sorte(&nom).is_some() {
                         self.r.non_lus.push((entree.path(), NonLu::Lien));
+                    } else if let Some(f) = format_non_lu(&nom) {
+                        // Un verrou d'un format non lu, même en lien : compté (sa cible, d'un autre nom, ne l'est pas).
+                        self.r.formats_non_lus = self.r.formats_non_lus.saturating_add(1);
+                        self.r.formats_vus.insert(f);
                     } else if !nom.starts_with('.') && !SAUTES.contains(&nom.as_ref()) {
                         // Jamais de stat de la cible (un partage réseau mort bloquerait) : seul le texte du lien.
                         self.noter_lien(&dossier, &entree.path());
@@ -950,6 +957,20 @@ mod tests {
         autres.sort();
         assert_eq!(autres, [j.join("p/remonte"), j.join("p/reseau"), j.join("p/saute")]);
         assert_eq!((r.liens_internes, r.liens), (2, 3));
+    }
+
+    /// Relecture de FM-4 (passe 6, recherche-02) : un verrou d'un format non lu qui est un lien (vers un voisin du même
+    /// projet) est compté comme les autres, jamais une note « cible jugée ».
+    #[cfg(unix)]
+    #[test]
+    fn format_non_lu_en_lien_compte() {
+        let j = Jetable::nouveau("osv-projets-yarn-lien");
+        ecrire(&j.join("p/verrous/yarn-v1.lock"), "pas lu");
+        std::os::unix::fs::symlink("verrous/yarn-v1.lock", j.join("p/yarn.lock")).unwrap();
+        let r = chercher(&[j.join("p")], &[], None);
+        assert_eq!(r.formats_non_lus, 1);
+        assert_eq!(r.formats_vus.into_iter().collect::<Vec<_>>(), ["yarn.lock"]);
+        assert_eq!((r.liens_internes, r.liens), (0, 0));
     }
 
     /// Un `package-lock.json` qui annonce 1 Gio (creux : rien n'est écrit) est refusé sur sa taille, avant toute

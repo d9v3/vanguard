@@ -415,13 +415,13 @@ une clé écrite en clair (le nom de la clé seulement, jamais sa valeur).
 Rust touchée par une faille RustSec ou GHSA, jugée par sa version ; une extension malveillante connue de VS Code,
 VSCodium ou Cursor. Les exports publics d'OSV sont téléchargés au bilan, au plus une fois par jour, sans rien envoyer
 des projets ; rien n'est exécuté ni suivi hors des dossiers, et ce qui n'a pas pu être lu est dit en réserve. Les
-verrous de yarn, pnpm, Bun, Poetry, uv, Pipenv et PDM (`yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`,
-`poetry.lock`, `uv.lock`, `Pipfile.lock`, `pdm.lock`) ne sont pas lus : comptés et dits en réserve, leurs projets ne
-sont jamais dits sains. Pour
-npm, les paquets malveillants connus sont ceux signalés ou modifiés dans les 30 jours avant le premier bilan (ou avant
-un index refait), puis tous ceux signalés ensuite (leurs fiches lues une à une, 1 000 nouvelles au plus par bilan, le
-reste aux bilans suivants) : un paquet dont la fiche n'a pas changé depuis plus longtemps n'est pas couvert, qu'il soit
-encore publié ou non ; la date est dite dans le résultat.
+verrous de yarn, pnpm, Bun, Poetry, uv, Pipenv, PDM, Deno, pylock et conda-lock (`yarn.lock`, `pnpm-lock.yaml`,
+`bun.lock`, `bun.lockb`, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `pdm.lock`, `deno.lock`, `pylock.toml`,
+`conda-lock.yml`) ne sont pas lus : comptés et dits en réserve, les projets qui en ont ne sont jamais dits sains (liste
+non complète : tout autre verrou n'est ni lu ni compté). Pour npm, les paquets malveillants connus sont ceux signalés ou
+modifiés dans les 30 jours avant le premier bilan (ou avant un index refait), puis tous ceux signalés ensuite (leurs
+fiches lues une à une, 1 000 nouvelles au plus par bilan, le reste aux bilans suivants) : un paquet dont la fiche n'a
+pas changé depuis plus longtemps n'est pas couvert, qu'il soit encore publié ou non ; la date est dite dans le résultat.
 
 **Outils libres reconnus, s'ils sont installés** — Vanguard les lance et explique ce qu'ils trouvent, sans rien
 modifier ; absents, il propose de les installer par l'outil du système. trivy dit les failles connues, graves ou

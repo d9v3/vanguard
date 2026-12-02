@@ -138,7 +138,11 @@ fn version(p: &Paquet) -> String {
 fn non_lu(n: &NonLu) -> String {
     match n {
         NonLu::Lien => tr!("lien symbolique, non suivi", "symbolic link, not followed").to_string(),
-        NonLu::Special => tr!("lien ou fichier spécial, non lu", "link or special file, not read").to_string(),
+        NonLu::Special => tr!(
+            "pas un simple fichier (lien, dossier ou fichier spécial), non lu",
+            "not a plain file (link, folder or special file), not read"
+        )
+        .to_string(),
         NonLu::TropGros(max) => trf!(
             "plus de {}, non lu",
             "over {}, not read",
@@ -187,13 +191,22 @@ fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<Str
             Coupure::Duree => tr!("recherche arrêtée, trop longue", "search stopped, too long").to_string(),
         });
     }
-    // Un dossier que la personne a nommé et que Vanguard ne trouve pas : ses projets ne sont pas jugés.
+    // Un dossier que la personne a nommé et que Vanguard ne trouve pas : ses projets ne sont pas jugés. Le compte ici,
+    // la liste des chemins à la fin, avec les autres listes.
     if r.nommes && !r.absents.is_empty() {
         v.push(trf!(
             "{} nomme des dossiers absents ou qui n'en sont pas : {}",
             "{} names folders that are missing or are not folders: {}",
             projets::VARIABLE,
-            liste(&r.absents.iter().map(|d| chemin(d)).collect::<Vec<_>>())
+            r.absents.len()
+        ));
+    }
+    // Une variable posée qui ne donne aucun dossier (« : », un reste de « $A:$B ») : rien n'a été cherché.
+    if r.nommes && r.dossiers.is_empty() && r.absents.is_empty() && r.non_lus.is_empty() {
+        v.push(trf!(
+            "{} posée sans dossier : aucun dossier de projets n'est cherché",
+            "{} set without a folder: no project folder is searched",
+            projets::VARIABLE
         ));
     }
     // Le registre de Cargo ne compte que si `garder` le retient (pas pour les failles, jugées sur les `Cargo.lock`).
@@ -273,6 +286,13 @@ fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<Str
         }
         v.push(trf!("liens non suivis : {noms}", "links not followed: {noms}"));
     }
+    if r.nommes && !r.absents.is_empty() {
+        v.push(trf!(
+            "dossiers nommés introuvables : {}",
+            "named folders not found: {}",
+            liste(&r.absents.iter().map(|d| chemin(d)).collect::<Vec<_>>())
+        ));
+    }
     v
 }
 
@@ -334,26 +354,35 @@ fn notes_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<String
     v
 }
 
-/// Les dossiers de projets parcourus, nommés (la liste est réglable : la sortie dit où Vanguard a cherché).
+/// Les dossiers de projets parcourus, nommés (la liste est réglable : la sortie dit où Vanguard a cherché), et les
+/// dossiers par défaut absents, même quand d'autres existent. Ceux que la variable nomme et qui manquent sont dans
+/// la réserve (`reserves_de_la_recherche`), pas répétés ici.
 fn dossiers_lus(r: &Recherche) -> String {
     let dossiers = liste(&r.dossiers.iter().map(|d| chemin(d)).collect::<Vec<_>>());
-    if dossiers.is_empty() {
-        // Les dossiers cherchés sont nommés : la personne voit où Vanguard a regardé, et peut le régler.
-        let cherches = liste(&r.absents.iter().map(|d| chemin(d)).collect::<Vec<_>>());
-        if cherches.is_empty() {
+    if r.nommes {
+        return if dossiers.is_empty() {
             tr!(
-                "aucun des dossiers de projets n'existe",
-                "none of the project folders exists"
+                "aucun des dossiers nommés n'est cherché",
+                "none of the named folders is searched"
             )
             .to_string()
         } else {
-            trf!(
-                "aucun des dossiers de projets cherchés n'existe : {cherches}",
-                "none of the searched project folders exists: {cherches}"
-            )
-        }
-    } else {
-        dossiers
+            dossiers
+        };
+    }
+    let absents = liste(&r.absents.iter().map(|d| chemin(d)).collect::<Vec<_>>());
+    match (dossiers.is_empty(), absents.is_empty()) {
+        (true, true) => tr!(
+            "aucun des dossiers de projets n'existe",
+            "none of the project folders exists"
+        )
+        .to_string(),
+        (true, false) => trf!(
+            "aucun des dossiers de projets cherchés n'existe : {absents}",
+            "none of the searched project folders exists: {absents}"
+        ),
+        (false, true) => dossiers,
+        (false, false) => trf!("{dossiers} ; absents : {absents}", "{dossiers}; missing: {absents}"),
     }
 }
 
