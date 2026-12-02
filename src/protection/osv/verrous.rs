@@ -586,24 +586,30 @@ pub(crate) fn package_lock(octets: &[u8]) -> Option<Lu> {
 /// Les paquets de PyPI d'un `requirements*.txt` : le nom de chaque exigence, et sa version seulement si elle est
 /// fixée par un seul `==` exact (`==1.2.3`, pas `==1.*` ni `>=1,<2`). Les renvois (`-r`, `-c`, leurs formes longues)
 /// sont rendus pour être suivis ; les autres options (`-e`, `--hash`…), adresses, chemins et références directes
-/// (`nom @ adresse`) sont laissés : ils ne viennent pas de PyPI. Comme pip, une ligne qui finit par « \ » continue
-/// sur la suivante, sauf un commentaire, et la dernière ligne aussi est lue. `None` : pas de l'UTF-8, trop de
-/// lignes ou de paquets, ou un texte que pip ne coupe pas comme nous (voir `coupe_comme_pip`).
+/// (`nom @ adresse`) sont laissés : ils ne viennent pas de PyPI. Les lignes continuées sont jointes comme pip le fait
+/// (`join_lines`), et la dernière ligne aussi est lue. `None` : pas de l'UTF-8, trop de lignes ou de paquets, ou un
+/// texte que pip ne coupe pas comme nous (voir `coupe_comme_pip`).
 pub(crate) fn requirements(octets: &[u8]) -> Option<Lu> {
     let mut lu = Lu::default();
     let mut ligne_entiere = String::new();
     let texte = texte(octets)?;
     coupe_comme_pip(texte).then_some(())?;
     for brute in texte.lines() {
-        // Une ligne qui finit par « \ » continue sur la suivante ; pas un commentaire (pip ne le joint pas).
-        if let Some(debut) = brute.strip_suffix('\\')
-            && !brute.trim_start().starts_with('#')
-        {
+        // Comme `join_lines` de pip (req_file.py, le même code en 24.0 et en 26.2.2) : une ligne qui finit par « \ »
+        // et n'est pas un commentaire continue sur la suivante, privée de TOUTES ses barres inverses aux deux bouts
+        // (`line.strip("\\")` : « \nom==1\ » est le paquet « nom==1 » pour pip, jamais un chemin) ; un commentaire
+        // est joint après une espace, pour rester un commentaire.
+        let commentaire = commentaire_pour_pip(brute);
+        if brute.ends_with('\\') && !commentaire {
+            let debut = brute.trim_matches('\\');
             if ligne_entiere.len().saturating_add(debut.len()) > 64 << 10 {
                 return None;
             }
             ligne_entiere.push_str(debut);
             continue;
+        }
+        if commentaire {
+            ligne_entiere.push(' ');
         }
         ligne_entiere.push_str(brute);
         let ligne = std::mem::take(&mut ligne_entiere);
@@ -614,6 +620,14 @@ pub(crate) fn requirements(octets: &[u8]) -> Option<Lu> {
         lu.poser_ligne(&ligne_entiere)?;
     }
     Some(lu.fini())
+}
+
+/// Une ligne de commentaire pour pip (`COMMENT_RE.match`, `(^|\s+)#`) : « # » après des blancs de Python, qui
+/// comptent aussi \x1c à \x1f (`str.isspace`).
+fn commentaire_pour_pip(ligne: &str) -> bool {
+    ligne
+        .trim_start_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c))
+        .starts_with('#')
 }
 
 /// pip coupe les lignes comme Python (`splitlines` : aussi « \r » seul, \x0b, \x0c, \x1c à \x1e, U+0085, U+2028,
@@ -778,10 +792,18 @@ fn renvoi(ligne: &str) -> Option<&str> {
 
 /// Une cible qui n'est pas un fichier de ce disque : distante. Jugée sur son début (son schéma), jamais sur ce qu'elle
 /// contient plus loin (« https://h/p.whl#x=file:// » est téléchargé par pip) : locale seulement si elle commence par
-/// `file:` ou n'a aucun schéma.
+/// `file:` ou n'a aucun schéma. Un schéma d'un gestionnaire de versions (`vcs+…:`, comme `bzr+lp:projet`, sans
+/// « // ») est distant aussi.
 fn distante(cible: &str) -> bool {
     let cible = cible.trim();
-    cible.contains("git+") || (cible.contains("://") && !cible.starts_with("file:"))
+    let schema_vcs = cible.split_once(':').is_some_and(|(schema, _)| {
+        schema.contains('+')
+            && schema.starts_with(|c: char| c.is_ascii_alphabetic())
+            && schema
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    });
+    schema_vcs || cible.contains("git+") || (cible.contains("://") && !cible.starts_with("file:"))
 }
 
 /// La cible d'une référence directe (`nom @ cible`, `nom[extras] @ cible`), sinon l'exigence entière (une adresse nue).
@@ -1292,6 +1314,26 @@ name = "pas-un-paquet"
         .unwrap();
         assert_eq!(l.renvois, ["base.txt", "autre.txt"]);
         assert_eq!((l.ecartes, l.distants, l.autre_index), (0, 1, true));
+    }
+
+    /// Campagne FM, run 1, point 3 : les lignes continuées jointes comme `join_lines` de pip, qui ôte toutes les barres
+    /// inverses aux deux bouts. « \nom==6.6.6\ » est un paquet de PyPI pour pip : jugé, jamais « local » ; un renvoi
+    /// écrit de même est suivi. Un commentaire qui suit une ligne continuée reste un commentaire. Un schéma `vcs+…:`
+    /// sans « // » (`bzr+lp:`) est une source distante.
+    #[test]
+    fn requirements_jointes_comme_pip() {
+        let l = requirements(b"\\nom-invente==6.6.6\\\n\n").unwrap();
+        assert_eq!(l.paquets, [p(Ecosysteme::PyPI, "nom-invente", Some("6.6.6"))]);
+        assert_eq!(l.hors_registre, 0);
+        let l = requirements(b"\\-r depots.txt\\\n").unwrap();
+        assert_eq!(
+            (l.renvois.as_slice(), l.hors_registre),
+            (["depots.txt".to_string()].as_slice(), 0)
+        );
+        let l = requirements(b"\\\\autre-invente\\\\\n==1.0\\\n# fin\n").unwrap();
+        assert_eq!(l.paquets, [p(Ecosysteme::PyPI, "autre-invente", Some("1.0"))]);
+        let l = requirements(b"-e bzr+lp:projet\n-e hg+https://hote.example.invalid/x\n-e ./local\n").unwrap();
+        assert_eq!((l.distants, l.hors_registre), (2, 1));
     }
 
     /// Relecture de FM-4 : les écarts avec pip qui perdaient un paquet ou sa version. Une ligne de commentaire qui finit
