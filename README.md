@@ -63,7 +63,7 @@ peut le faire, dans Windows ou dans les Options de défense, où la baisse est m
 | **Arnaques et prise de contrôle** | Logiciels de prise de contrôle à distance installés ou en marche ; un lien, sans l'ouvrir ; un fichier téléchargé | Lien : domaine comparé à URLhaus, Spamhaus DBL et SURBL, âge du domaine par RDAP (seul le domaine sort) ; mot de passe : Have I Been Pwned par k-anonymat ; fichier : YARA et empreintes | Signale ; bac à sable pour un programme inconnu |
 | **Vie privée et logiciels espions** | Indicateurs publics d'Échap comparés aux connexions et à la mémoire DNS ; caméra et micro (Linux : `/dev/video*` et flux de PipeWire ou PulseAudio ; Windows : l'historique du système) ; autorisations de surveillance ; mots de passe du navigateur ; historique git | Logiciel espion posé par un proche, programme qui lit le clavier, programme lancé depuis un dossier temporaire qui se sert de la caméra, secrets laissés en clair | Signale ; bloquer comme une menace |
 | **Agents d'IA** | Serveurs d'IA locaux (Ollama, LM Studio, ComfyUI, Gradio) ; réglages de Claude Code, Claude Desktop, Cursor, VS Code, Windsurf et Gemini CLI (aucune valeur secrète affichée ni gardée) | Serveur ouvert au réseau sans mot de passe, agent réglé pour tout faire sans demander, serveur MCP sans version fixée, joint en HTTP ou avec une clé en clair | Bloquer d'un clic les deux premiers ; rien ne se corrige tout seul. La défense contre les nouvelles menaces liées aux agents d'IA est en développement |
-| **Chaîne de développement** | `Cargo.lock`, `package-lock.json` et `requirements*.txt` des projets (~/Projects, ~/src, ~/code, ~/dev, réglables), registre de Cargo, extensions de VS Code, VSCodium et Cursor, comparés aux exports publics d'OSV (rien des projets ne sort) | Paquet connu malveillant, bibliothèque Rust touchée par une faille connue, extension malveillante connue | Signale, nommé avec son fichier ; ce qui n'a pas pu être lu est dit en réserve |
+| **Chaîne de développement** | `Cargo.lock`, `package-lock.json` et `requirements*.txt` des projets (~/Projects, ~/src, ~/code, ~/dev, réglables), registre de Cargo, extensions de VS Code, VSCodium et Cursor, comparés aux exports publics d'OSV (rien des projets ne sort) | Paquet connu malveillant (npm : signalé depuis 30 jours avant le premier bilan), bibliothèque Rust touchée par une faille connue, extension malveillante connue | Signale, nommé avec son fichier ; ce qui n'a pas pu être lu est dit en réserve |
 
 Les signalements de faille à un éditeur (Microsoft, Google, Mozilla, Apple, avis GitHub, CERT…) sont préparés en
 brouillon, débarrassés de ce qui est personnel ; la personne les relit et les envoie elle-même.
@@ -414,7 +414,10 @@ une clé écrite en clair (le nom de la clé seulement, jamais sa valeur).
 `VANGUARD_DOSSIERS_DE_PROJETS`), ou dans le registre de Cargo, critique et nommé avec son fichier ; une bibliothèque
 Rust touchée par une faille RustSec ou GHSA, jugée par sa version ; une extension malveillante connue de VS Code,
 VSCodium ou Cursor. Les exports publics d'OSV sont téléchargés au bilan, au plus une fois par jour, sans rien envoyer
-des projets ; rien n'est exécuté ni suivi hors des dossiers, et ce qui n'a pas pu être lu est dit en réserve.
+des projets ; rien n'est exécuté ni suivi hors des dossiers, et ce qui n'a pas pu être lu est dit en réserve. Pour
+npm, les paquets malveillants connus sont ceux signalés ou modifiés dans les 30 jours avant le premier bilan, puis
+tous ceux signalés ensuite (leurs fiches lues une à une, à chaque bilan) : un projet installé avec un paquet retiré
+plus tôt n'est pas couvert.
 
 **Outils libres reconnus, s'ils sont installés** — Vanguard les lance et explique ce qu'ils trouvent, sans rien
 modifier ; absents, il propose de les installer par l'outil du système. trivy dit les failles connues, graves ou

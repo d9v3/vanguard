@@ -103,6 +103,8 @@ ignorer https://feodotracker.abuse.ch/autre
 ignorer https://rdap.notgithub.com/x
 ignorer https://raw.githubusercontent.com/alice/fuite
 ignorer https://codeload.github.com/alice/fuite
+# Celle des fiches de npm d'OSV (FM-4) : identifiant de forme fausse exprès, refusé par la garde.
+ignorer https://storage.googleapis.com/osv-vulnerabilities/npm/MAL-2026-1x.json
 
 # Adresses inventées des essais du masqueur des textes envoyés (src/amelioration/texte/tests*) : des entrées à
 # masquer, jamais ouvertes ; le domaine répond « introuvable » depuis le 22 nov. 2026.

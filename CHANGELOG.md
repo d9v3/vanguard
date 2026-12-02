@@ -17,10 +17,16 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   registre de Cargo, sont lus sans rien exécuter ni suivre de lien : un paquet connu malveillant (fiche `MAL-`) est
   critique, nommé avec son fichier ; une bibliothèque Rust touchée par une faille RustSec ou GHSA est jugée par sa
   version, au moins en moyen, et rangée par le catalogue de la CISA et l'EPSS. Les extensions de VS Code, VSCodium et
-  Cursor sont jugées contre les extensions malveillantes connues. Les exports publics d'OSV sont téléchargés au bilan
-  seulement, au plus une fois par jour (environ 51 Mo), sous une garde qui refuse un export rejoué, amputé ou gonflé ;
-  rien de vos projets ne sort (ni nom, ni version : jamais l'API d'OSV). Ce qui n'a pas pu être lu est dit en
-  réserve, jamais « aucun paquet malveillant ». La veille de nuit lit aussi les vrais exports, sous la même garde.
+  Cursor sont jugées contre les extensions malveillantes connues. Les exports publics d'OSV (crates.io, PyPI, VS Code,
+  environ 51 Mo) sont téléchargés au bilan seulement, au plus une fois par jour, sous une garde qui refuse un export
+  rejoué, amputé ou gonflé ; rien de vos projets ne sort (ni nom, ni version : jamais l'API d'OSV). Pour npm, les
+  paquets malveillants connus sont ceux signalés ou modifiés dans les 30 jours avant le premier bilan, puis tous ceux
+  signalés ensuite : leurs fiches sont lues une à une, à chaque bilan (mille au plus, les autres au suivant). Une
+  version épinglée est jugée par les versions que la fiche nomme. Ce qui n'a pas pu être lu est dit en réserve,
+  jamais « aucun paquet malveillant » : dossier illisible, lien (nommé, le reste jugé), paquet d'un miroir à
+  l'adresse inconnue, fichier renvoyé par `-r` hors du projet, index privé du registre de Cargo, export refusé ou en
+  panne, fiche de npm en échec trois fois (nommée), mémoire bornée dépassée. La veille de nuit lit aussi les vrais
+  exports et la dernière fiche de npm, sous la même garde, et alerte avant qu'une borne de lecture ne soit atteinte.
 
 - **Linux : Vanguard lit lui-même le suivi de sécurité d'Arch, sans arch-audit.** La liste entière vient de
   security.archlinux.org, gardée un jour, sous la même garde que le catalogue de la CISA (moins de 1 000 groupes, un

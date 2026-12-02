@@ -300,39 +300,56 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   D'où « **à vérifier** » devant chaque contact, la phrase qui le dit, et le CCCS nommé en recours, si l'éditeur ne
   répond pas ou reste introuvable ; ni security.txt ni SECURITY.md ne sont téléchargés. La veille de nuit lit la vraie
   liste sous la même garde, face à la copie acceptée d'une nuit d'avant, alerte sur un refus ou une entrée écartée, et
-  dit le geste de sortie quand un même refus (rétrécie, gonflée) dure trois nuits.
-- **Les exports d'OSV (paquets malveillants et failles des bibliothèques).** Les fichiers publics d'OSV (osv.dev),
-  sur storage.googleapis.com, sous `osv-vulnerabilities/` seulement (le seul chemin permis de cet hôte), servent à
-  juger les projets de la personne et les extensions de ses éditeurs de code. Ce qui part : les archives entières de
-  crates.io (4 Mo), PyPI (38 Mo) et VS Code (22 Ko), la liste des fiches de npm (`modified_id.csv`, 8,8 Mo), puis
-  les seules fiches `MAL-` de npm modifiées depuis 30 jours, une à une, par leur identifiant tiré de cette liste
-  (mille au plus par bilan). Jamais l'archive entière de npm (223 Mo), jamais l'API d'OSV, qui recevrait les noms et
-  les versions : aucun nom de paquet, aucune version, aucun projet de ce poste ne sort, et un essai tient qu'aucune
-  adresse demandée n'en contient. Quand : au bilan seulement, avec les autres listes, au plus une fois par jour par
-  fichier, que des projets soient trouvés ou non ; après un échec ou un export refusé, à un bilan suivant, pas avant
-  15 minutes ; jamais hors ligne (un essai le tient par le vrai réglage, sans aucune connexion). Le moment d'une
-  demande ne dit donc rien de ce que fait la personne. Disque : environ 51 Mo de copies, dans le dossier `osv` de
-  Vanguard, et autant téléchargés par jour. Les exports sont lus fiche par fiche, bornés (300 000 fiches, 1 Mio par
-  fiche, 512 Mio décompressés, une fiche cent fois plus grosse que ses octets compressés sautée, une échéance
-  regardée à chaque fiche ; une archive chiffrée, menteuse ou dont les entrées se chevauchent est refusée, et le nom
-  d'une entrée n'est jamais pris pour un chemin). Les projets sont cherchés en lecture seule dans une liste de
-  dossiers dite dans le résultat (~/Projects, ~/src, ~/code, ~/dev, ou ceux de `VANGUARD_DOSSIERS_DE_PROJETS`) et
-  dans le registre de Cargo : `Cargo.lock`, `package-lock.json` (v1 à v3), `requirements*.txt` (les seules versions
-  `==`), aucun lien suivi, rien d'exécuté, profondeur, nombre d'entrées, taille et durée bornées. Un paquet `MAL-`
-  trouvé par son nom est critique, nommé avec son fichier ; une faille RustSec ou GHSA d'une bibliothèque Rust est
-  jugée par sa version (SemVer, un lecteur prudent : une version ou une plage qu'il ne sait pas lire n'est jamais
-  « hors de la plage »), au moins en moyen, classée par le catalogue de la CISA et l'EPSS comme les autres failles.
-  Les extensions de VS Code, VSCodium et Cursor sont jugées contre les `MAL-` de VS Code. La garde refuse un export
-  dont la fiche la plus récente recule, qui passe sous le plancher de son écosystème, perd plus d'un cinquième de
-  ses fiches ou en gagne plus d'un quart, ou dont plus d'une fiche sur vingt est illisible : la copie d'avant sert,
-  le refus est dit. Ce qu'elle n'arrête pas : un export forgé sous TLS, de taille et de date vraisemblables. Il peut
-  faire crier à tort (une fiche `MAL-` inventée sur un paquet sain) ou taire une `MAL-` nouvelle, tant que la copie
-  gardée sert ; seul TLS dit d'où vient la réponse. Ce qui n'est pas lu (pas de copie, copie refusée, un dossier ou
-  un fichier illisible, une recherche coupée, un `requirements.txt` sans `==`, un lien) est dit en réserve, jamais
-  « aucun paquet malveillant ». Pas couverts, et dit : les paquets installés hors des projets (site-packages de pip,
-  le cache global de npm), les plages de versions de PyPI (seul le nom est jugé), les failles GHSA de npm (que
-  `npm audit` dit déjà). La veille de nuit lit les vrais exports sous la même garde, face à la copie acceptée d'une
-  nuit d'avant, et alerte sur un refus.
+  dit le geste de sortie quand un même refus dure trois nuits (une copie s'il est jugé face à la base, la garde sinon).
+- **Les exports d'OSV (paquets malveillants et failles des bibliothèques).** Les fichiers publics d'OSV (osv.dev), sur
+  storage.googleapis.com, sous `osv-vulnerabilities/` seulement (le seul chemin permis de cet hôte), servent à juger les
+  projets de la personne et les extensions de ses éditeurs de code. Ce qui part : les archives entières de crates.io (4
+  Mo), PyPI (38 Mo) et VS Code (22 Ko), la liste des fiches de npm (`modified_id.csv`, 8,8 Mo), puis les fiches `MAL-`
+  de npm, une à une, par leur identifiant tiré de cette liste : au premier bilan celles modifiées dans les 30 jours
+  d'avant, puis les nouvelles (mille au plus par bilan, les autres au suivant ; une fiche en échec redemandée trois fois
+  au plus, puis nommée en réserve, mille au plus). Jamais l'archive entière de npm (223 Mo), jamais l'API d'OSV, qui
+  recevrait les noms et les versions : aucun nom de paquet, aucune version, aucun projet de ce poste ne sort, et un
+  essai tient qu'aucune adresse demandée n'en contient. Quand : au bilan seulement, avec les autres listes, que des
+  projets soient trouvés ou non ; les archives et la liste de npm au plus une fois par jour par fichier, les fiches de
+  npm à chaque bilan tant qu'il en reste à lire ; après un échec ou un export refusé, à un bilan suivant, pas avant 15
+  minutes ; jamais hors ligne (un essai le tient par le vrai réglage, sans aucune connexion). Le moment d'une demande ne
+  dit donc rien de ce que fait la personne. Disque : environ 51 Mo de copies, dans le dossier `osv` de Vanguard, et
+  autant téléchargés par jour, plus l'index des fiches de npm (64 Mio au plus). Mémoire : ce que le jugement retient
+  d'un export (128 Mio) et le nombre de paquets d'une recherche (500 000) sont bornés ; au-delà, la copie ou la
+  recherche est dite incomplète en réserve. Les exports sont lus fiche par fiche, bornés (300 000 fiches, 1 Mio par
+  fiche, 512 Mio décompressés, une fiche cent fois plus grosse que ses octets compressés sautée, une échéance regardée à
+  chaque fiche ; une archive chiffrée, menteuse ou dont les entrées se chevauchent est refusée, et le nom d'une entrée
+  n'est jamais pris pour un chemin). Les projets sont cherchés en lecture seule dans une liste de dossiers dite dans le
+  résultat (~/Projects, ~/src, ~/code, ~/dev, ou ceux de `VANGUARD_DOSSIERS_DE_PROJETS`) et dans le registre de Cargo
+  (ses index de crates.io seulement ; un index privé est compté et dit non jugé, un lien dans le registre est dit) :
+  `Cargo.lock` (lu fermé : ce que Cargo n'écrit pas le rend illisible, dit), `package-lock.json` (v1 à v3 ; un paquet
+  d'un miroir est jugé sous le nom de son archive aussi, une adresse inconnue comptée et dite), `requirements*.txt` (les
+  seules versions `==` ; les renvois `-r` et `-c` suivis dans le projet seulement), noms de fichiers sans casse, aucun
+  lien suivi (nommés, le reste jugé), rien d'exécuté, profondeur, nombre d'entrées, taille et durée bornées. La
+  recherche passe par les chemins : un lien posé à la place d'un dossier intermédiaire entre la liste et l'ouverture
+  (une course) serait suivi ; seul un programme du même compte, qui lit déjà tout ce que lit le bilan, peut la gagner,
+  et aucune frontière de droits n'est franchie (le parcours tourne sous le compte de la personne). Un paquet `MAL-`
+  trouvé par son nom est critique, nommé avec son fichier ; une faille RustSec ou GHSA d'une bibliothèque Rust est jugée
+  par sa version (une version épinglée d'un paquet `MAL-` est jugée par les versions que la fiche nomme, « toutes les
+  versions » seulement quand la fiche le dit ; SemVer, un lecteur prudent : une version ou une plage qu'il ne sait pas
+  lire n'est jamais « hors de la plage »), au moins en moyen, classée par le catalogue de la CISA et l'EPSS comme les
+  autres failles. Les extensions de VS Code, VSCodium et Cursor sont jugées contre les `MAL-` de VS Code. La garde
+  refuse un export dont la fiche la plus récente recule, qui passe sous le plancher de son écosystème, perd plus d'un
+  cinquième de ses fiches ou en gagne plus d'un quart (VS Code, 21 fiches : et plus de 50 de plus), ou dont plus d'une
+  fiche sur vingt est illisible : la copie d'avant sert, le refus est dit (et la réserve « copie non rafraîchie »). Ce
+  qu'elle n'arrête pas : un export ou une liste de npm forgés sous TLS, de taille et de date vraisemblables. Ils peuvent
+  faire crier à tort (une fiche `MAL-` inventée sur un paquet sain) ou taire n'importe quelle `MAL-`, ancienne ou
+  nouvelle, tant que la copie gardée sert : la garde ne compare que le nombre et la date, jamais les identifiants ; seul
+  TLS dit d'où vient la réponse. Ce qui n'est pas lu (pas de copie, copie refusée, un dossier ou un fichier illisible,
+  une recherche coupée, un `requirements.txt` sans `==`, un lien) est dit en réserve, jamais « aucun paquet malveillant
+  ». Pas couverts, et dit : les paquets installés hors des projets (site-packages de pip, le cache global de npm), les
+  paquets malveillants de npm signalés et retirés plus de 30 jours avant le premier bilan (un projet installé avant
+  n'est pas couvert par eux), les plages de versions de PyPI (une version hors des versions nommées n'est épargnée que
+  si toutes les plages sont fermées, sinon « à vérifier »), les failles GHSA de npm (que `npm audit` dit déjà), les
+  extensions de Flatpak ou d'un dossier déplacé (dites « non cherchées »). La veille de nuit lit les vrais exports et la
+  plus récente des fiches de npm sous la même garde, face à la copie acceptée d'une nuit d'avant ; elle alerte sur un
+  refus, sur une entrée écartée ou 70 % de la borne décompressée, et dit le geste de sortie d'un refus qui dure trois
+  nuits.
 - **Les variables du compte que gardent les lectures.** Un outil du système lancé pour lire tourne sous votre compte,
   avec un environnement vidé sauf une courte liste (la langue, le terminal, le bureau, HOME, TMPDIR, TZ, les dossiers
   XDG, le proxy). Ce qu'un programme de votre compte peut encore y changer : le proxy (http_proxy…) peut faire échouer
