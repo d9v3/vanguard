@@ -94,7 +94,8 @@ pub(super) fn failles_des_bibliotheques() -> Vec<Constat> {
     };
     juger_failles(&r, || osv::source(Ecosysteme::Crates, &rafraichi), &mut |cves| {
         (
-            crate::protection::kev::catalogue_selon(None).map(|v| v.into_iter().map(|e| e.cve).collect()),
+            crate::protection::kev::catalogue_selon(None)
+                .map(|c| (c.failles.into_iter().map(|e| e.cve).collect(), c.reserves)),
             crate::protection::classement_epss::classement(cves).map_err(String::from),
         )
     })
@@ -646,8 +647,12 @@ pub(crate) fn juger_selon(r: &Recherche, sujet: Sujet, source: &mut dyn FnMut(Ec
     constats
 }
 
-/// Ce que le catalogue KEV (les CVE exploitées) et l'EPSS disent des CVE demandées, ou pourquoi ils manquent.
-type Sources = (Result<HashSet<String>, String>, Result<Classement, String>);
+/// Ce que le catalogue KEV (les CVE exploitées, et ses réserves : copie vieille, liste refusée ou figée) et l'EPSS
+/// disent des CVE demandées, ou pourquoi ils manquent.
+type Sources = (
+    Result<(HashSet<String>, Vec<String>), String>,
+    Result<Classement, String>,
+);
 
 /// Un `Cargo.lock` : seul fichier jugé pour les failles. Le registre de Cargo garde aussi les versions remplacées
 /// depuis longtemps : il dirait des failles déjà corrigées dans chaque projet.
@@ -838,7 +843,13 @@ pub(crate) fn juger_failles(
     if !cves.is_empty() {
         let (kev, epss) = sources(&cves);
         match &kev {
-            Ok(kev) => {
+            Ok((kev, reserves_kev)) => {
+                // Sous réserve, une CVE absente du catalogue ne prouve rien : une réserve, comme celles de l'EPSS.
+                reserves.extend(
+                    reserves_kev
+                        .iter()
+                        .map(|r| trf!("catalogue KEV : {r}", "KEV catalog: {r}")),
+                );
                 for t in &mut touchees {
                     let mut au_kev: Vec<&str> = t
                         .avis

@@ -305,7 +305,7 @@ fn sources_inventees<'a>(
         demandees.extend(cves.iter().cloned());
         demandees.sort_unstable();
         (
-            Ok(kev.iter().map(|c| (*c).to_string()).collect()),
+            Ok((kev.iter().map(|c| (*c).to_string()).collect(), Vec::new())),
             Ok(Classement::pour_essai(scores, &[])),
         )
     }
@@ -502,7 +502,7 @@ fn reserves_des_failles() {
     let c = crate::langue::en_anglais(|| {
         juger_failles(&r, || Source::Lue(vieille), &mut |_| {
             (
-                Ok(HashSet::new()),
+                Ok((HashSet::new(), Vec::new())),
                 Ok(Classement::pour_essai(&[], &["EPSS copy refused"])),
             )
         })
@@ -517,6 +517,50 @@ fn reserves_des_failles() {
     ] {
         assert!(reserve.contains(attendu), "{attendu} : {reserve}");
     }
+}
+
+/// Campagne FM, run 1, point 6 : COM-CHN-002 dit les réserves du catalogue KEV (copie vieille, liste refusée ou
+/// figée) comme celles de l'EPSS : le constat devient « impossible » ; une bibliothèque trouvée au catalogue reste
+/// critique.
+#[test]
+fn reserves_du_catalogue_kev() {
+    let r = recherche(vec![(
+        "/p/Cargo.lock",
+        vec![paquet(Ecosysteme::Crates, "a-inventee", Some("1.0.0"))],
+    )]);
+    let fiches = || {
+        base_failles(vec![faille(
+            "RUSTSEC-2026-0020",
+            "a-inventee",
+            "0",
+            "2.0.0",
+            &["CVE-2026-2001"],
+        )])
+    };
+    let reserve = "copie du catalogue vieille de 3 jours (pas rafraîchie) : les derniers ajouts peuvent manquer";
+    let juger_avec = |au_kev: &[&str]| {
+        let au_kev: HashSet<String> = au_kev.iter().map(|c| (*c).to_string()).collect();
+        juger_failles(&r, || Source::Lue(fiches()), &mut |_| {
+            (
+                Ok((au_kev.clone(), vec![reserve.to_string()])),
+                Ok(Classement::default()),
+            )
+        })
+    };
+    let c = juger_avec(&[]);
+    assert_eq!(c.len(), 2);
+    assert_eq!(c[0].probleme, Some(Niveau::Moyen));
+    assert!(!c[1].verifie);
+    assert!(
+        c[1].message.contains(&format!("catalogue KEV : {reserve}")),
+        "{}",
+        c[1].message
+    );
+    let c = juger_avec(&["CVE-2026-2001"]);
+    assert_eq!(c[0].probleme, Some(Niveau::Critique));
+    assert!(!c[1].verifie && c[1].message.contains("catalogue KEV : copie"));
+    let en = crate::langue::en_anglais(|| juger_avec(&[]));
+    assert!(en[1].message.contains("KEV catalog: copie"), "{}", en[1].message);
 }
 
 /// Un avis informatif de RustSec (plus maintenue, code non sûr) n'est pas dit « faille » ; au moins moyen.

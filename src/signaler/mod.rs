@@ -370,7 +370,9 @@ fn kev(cves: &[String]) -> Kev {
             "copie gardée absente : rien n'est téléchargé ici",
             "no kept copy: nothing is downloaded here"
         )))
-        .map(|c| c.into_iter().map(|e| e.cve).collect()),
+        // raccourci : les réserves du catalogue (copie vieille, liste refusée) ne sont pas dites dans le brouillon ;
+        // à reprendre avec les autres appelants (campagne FM, run 1, point 6, hors de cette passe).
+        .map(|c| c.failles.into_iter().map(|e| e.cve).collect()),
     )
 }
 

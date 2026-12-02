@@ -59,24 +59,48 @@ pub(crate) struct Exploitee {
     pub rancongiciel: bool,
 }
 
-/// Les CVE exploitées et le jour de leur ajout au catalogue. `Err` : pourquoi le catalogue ne sert pas ; rien n'est
-/// alors dit « pas exploité ».
+/// Le catalogue donné à ceux qui s'en servent : ses failles, et ce qui empêche de le croire complet et à jour
+/// (`reserves` : copie pas rafraîchie, liste reçue refusée, liste figée chez la CISA ; vide pour une liste crue et
+/// fraîche). Une faille trouvée reste vraie ; sous une réserve, une faille absente ne prouve rien : chacun le dit selon
+/// sa règle, comme les réserves de l'EPSS, jamais un « sain » muet.
+pub(crate) struct Catalogue {
+    pub failles: Vec<Exploitee>,
+    pub reserves: Vec<String>,
+}
+
+/// Les CVE exploitées et le jour de leur ajout au catalogue.
 #[cfg(target_os = "linux")]
-pub(crate) fn exploitees() -> Result<std::collections::HashMap<String, Option<NaiveDate>>, String> {
-    Ok(catalogue()?.into_iter().map(|e| (e.cve, e.ajoutee)).collect())
+pub(crate) type Exploitees = std::collections::HashMap<String, Option<NaiveDate>>;
+
+/// Les CVE exploitées et le jour de leur ajout au catalogue, avec ses réserves. `Err` : pourquoi le catalogue ne sert
+/// pas ; rien n'est alors dit « pas exploité ».
+#[cfg(target_os = "linux")]
+pub(crate) fn exploitees() -> Result<(Exploitees, Vec<String>), String> {
+    let c = catalogue()?;
+    Ok((c.failles.into_iter().map(|e| (e.cve, e.ajoutee)).collect(), c.reserves))
 }
 
 /// Le catalogue entier ; `Err` : pourquoi il ne sert pas. Linux seulement (`exploitees`) : l'écran passe par
 /// `catalogue_et_age`, pour dire un refus de la garde.
 #[cfg(target_os = "linux")]
-pub(crate) fn catalogue() -> Result<Vec<Exploitee>, String> {
+pub(crate) fn catalogue() -> Result<Catalogue, String> {
     catalogue_selon(None)
 }
 
 /// `catalogue`, ou, quand `coupure` dit pourquoi rien ne doit partir (réglage, travail sans Internet, tests), la
-/// copie gardée seule, sans rien demander.
-pub(crate) fn catalogue_selon(coupure: Option<&str>) -> Result<Vec<Exploitee>, String> {
-    catalogue_et_age(coupure).map(|lu| lu.failles).map_err(String::from)
+/// copie gardée seule, sans rien demander. Ses réserves sont les mêmes phrases qu'à l'écran (`reserves`).
+pub(crate) fn catalogue_selon(coupure: Option<&str>) -> Result<Catalogue, String> {
+    catalogue_et_age(coupure).map(Catalogue::de).map_err(String::from)
+}
+
+impl Catalogue {
+    /// Le catalogue lu, avec ses réserves (`reserves`) : jamais ses failles seules.
+    fn de(lu: Lu) -> Catalogue {
+        Catalogue {
+            reserves: reserves(&lu),
+            failles: lu.failles,
+        }
+    }
 }
 
 /// Le contexte des échecs de lecture du catalogue (`modele::raison::Echec`).
@@ -827,6 +851,29 @@ mod tests {
                 assert!(n.is_ascii() && !n.contains("copie") && !n.contains("depuis"), "{n}");
             }
         });
+    }
+
+    /// Campagne FM, run 1, point 6 : le catalogue donné aux autres outils (COM-CHN-002, bilan d'Arch, logiciels
+    /// périmés) porte ses réserves, les mêmes qu'à l'écran : une copie vieille ou une liste reçue refusée n'en sortent
+    /// plus comme une liste crue et fraîche.
+    #[test]
+    fn catalogue_donne_avec_ses_reserves() {
+        let lu = |age, refus| Lu {
+            failles: Vec::new(),
+            age,
+            age_source: Some(Duration::ZERO),
+            refus,
+        };
+        assert_eq!(Catalogue::de(lu(Duration::ZERO, None)).reserves, Vec::<String>::new());
+        let vieille = Catalogue::de(lu(FRAICHE * 3, None));
+        assert_eq!(vieille.reserves, reserves(&lu(FRAICHE * 3, None)));
+        assert!(vieille.reserves[0].contains("pas rafraîchie"), "{:?}", vieille.reserves);
+        let refusee = Catalogue::de(lu(Duration::ZERO, Some(Invraisemblance::Retrecie)));
+        assert!(
+            refusee.reserves[0].contains("reçu mais refusé"),
+            "{:?}",
+            refusee.reserves
+        );
     }
 
     /// Bloqué contre la copie gardée (recul, liste amputée) : la note dit depuis quand aucune liste n'est acceptée,

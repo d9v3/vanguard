@@ -25,7 +25,7 @@ use super::verdicts::{self, Faits, Verdict};
 use super::version::Version;
 use crate::machine::{Constat, alerte, impossible, impossible_par, ok};
 use crate::protection::classement_epss::{self, Classement};
-use crate::protection::kev::Exploitee;
+use crate::protection::kev::{Catalogue, Exploitee};
 use crate::risk::Niveau;
 use crate::ui::*;
 use crate::{tr, trf};
@@ -69,7 +69,8 @@ impl Juge {
 pub(crate) struct Bilan {
     pub juges: Vec<Juge>,
     pub non_lus: Vec<NonLu>,
-    pub kev: Result<Vec<Exploitee>, String>,
+    /// Le catalogue de la CISA et ses réserves (copie vieille, liste refusée ou figée), dites comme celles de l'EPSS.
+    pub kev: Result<Catalogue, String>,
     /// L'âge de la plus vieille copie qui a servi.
     pub age: Option<Duration>,
     /// Pourquoi des copies n'ont pas été rafraîchies (la copie d'avant a servi).
@@ -89,13 +90,13 @@ fn navigateur(produit: Produit) -> bool {
 fn failles_firefox(
     i: &Installe,
     faits: &Faits,
-    kev: &Result<Vec<Exploitee>, String>,
+    kev: &Result<Catalogue, String>,
 ) -> (Vec<(String, Version)>, Option<String>) {
     let Some(v) = i.version else {
         return (Vec::new(), None);
     };
     let kev = match kev {
-        Ok(k) => k,
+        Ok(k) => &k.failles,
         Err(r) => {
             return (
                 Vec::new(),
@@ -139,13 +140,13 @@ fn failles_firefox(
 fn failles_edge(
     i: &Installe,
     faits: &Faits,
-    kev: &Result<Vec<Exploitee>, String>,
+    kev: &Result<Catalogue, String>,
 ) -> (Vec<(String, Version)>, Option<String>) {
     let Some(v) = i.version else {
         return (Vec::new(), None);
     };
     let kev = match kev {
-        Ok(k) => k,
+        Ok(k) => &k.failles,
         Err(r) => {
             return (
                 Vec::new(),
@@ -165,7 +166,7 @@ fn failles_edge(
 pub(crate) fn juger_tout(
     installes: Vec<Installe>,
     faits: &Faits,
-    kev: &Result<Vec<Exploitee>, String>,
+    kev: &Result<Catalogue, String>,
     age_fichier: &dyn Fn(&Installe) -> Option<u64>,
 ) -> Vec<Juge> {
     installes
@@ -406,6 +407,24 @@ fn reserves_epss(b: &Bilan) -> String {
     })
 }
 
+/// Les réserves du catalogue de la CISA (copie vieille, liste refusée ou figée), à la suite de ce qu'il juge (« » sans
+/// réserve), comme celles de l'EPSS (`reserves_epss`) : une faille exploitée absente d'une copie sous réserve ne prouve
+/// rien, et c'est dit.
+fn reserves_kev(b: &Bilan) -> String {
+    use crate::protection::classement_epss::{majuscule, phrase};
+    match &b.kev {
+        Ok(c) if !c.reserves.is_empty() => format!(
+            " {}",
+            phrase(&majuscule(&trf!(
+                "failles exploitées (catalogue de la CISA) sous réserve : {}",
+                "exploited flaws (CISA catalog) with a caveat: {}",
+                c.reserves.join(" ; ")
+            )))
+        ),
+        _ => String::new(),
+    }
+}
+
 /// Les raisons de tout ce qui n'a pas été vérifié : logiciels non jugés, comptes et dossiers non lus.
 pub(super) fn non_verifies(b: &Bilan) -> Vec<String> {
     b.juges
@@ -462,7 +481,13 @@ pub(crate) fn constats_de(b: &Bilan) -> Vec<Constat> {
                 alerte(
                     CAT,
                     Niveau::Critique,
-                    format!("{}{} {}", touches.join(" "), reserves_epss(b), mention_bilan()),
+                    format!(
+                        "{}{}{} {}",
+                        touches.join(" "),
+                        reserves_kev(b),
+                        reserves_epss(b),
+                        mention_bilan()
+                    ),
                 )
                 .avec_objet(objet_des(&juges, "exploite"))
                 .manuel(manuel, &[]),
@@ -479,7 +504,7 @@ pub(crate) fn constats_de(b: &Bilan) -> Vec<Constat> {
             resume(&lignes, 5, " ; ")
         );
         match &b.kev {
-            Ok(kev) => {
+            Ok(Catalogue { failles: kev, .. }) => {
                 let plus_expose = depasses
                     .iter()
                     .map(|j| (exposition(j.installe.produit, kev).0, j.installe.produit))
@@ -495,6 +520,7 @@ pub(crate) fn constats_de(b: &Bilan) -> Vec<Constat> {
                 );
             }
         }
+        message += &reserves_kev(b);
         constats.push(
             alerte(CAT, Niveau::Moyen, format!("{message} {}", mention_bilan()))
                 .avec_objet(objet_des(&depasses, "perimes"))
@@ -598,7 +624,7 @@ fn corps(b: &Bilan) {
         afficher_aligne(&format!("  {}✖{RESET} ", couleur(Niveau::Critique)), &ligne(j), 4, "");
         lieu(&j.installe);
     }
-    let reserves = reserves_epss(b);
+    let reserves = format!("{}{}", reserves_kev(b), reserves_epss(b));
     if !reserves.is_empty() {
         afficher_aligne(
             &format!("  {}⚠{RESET} ", couleur(Niveau::Moyen)),
@@ -616,7 +642,7 @@ fn corps(b: &Bilan) {
         lieu(&j.installe);
         if j.depasse() {
             let kev = match &b.kev {
-                Ok(kev) => ligne_kev(j.installe.produit, kev),
+                Ok(c) => ligne_kev(j.installe.produit, &c.failles),
                 Err(r) => Some(trf!(
                     "Failles exploitées (catalogue de la CISA) pas vérifiées : {r}.",
                     "Exploited flaws (CISA catalog) not checked: {r}."
@@ -798,6 +824,14 @@ mod tests {
         crate::protection::kev::analyser(include_bytes!("../../../assets/essais/kev-extrait.json")).unwrap()
     }
 
+    /// La copie réduite du catalogue, sans réserve.
+    fn catalogue() -> Catalogue {
+        Catalogue {
+            failles: kev(),
+            reserves: Vec::new(),
+        }
+    }
+
     fn installe(produit: Produit, version: &str, branche: Branche) -> Installe {
         let normale = match produit {
             Produit::Firefox => super::super::version::firefox(version),
@@ -858,7 +892,7 @@ mod tests {
     #[test]
     fn firefox_faille_par_faille() {
         let f = faits_avec_avis();
-        let kev = Ok(kev());
+        let kev = Ok(catalogue());
         let jugés = juger_tout(
             vec![
                 installe(Produit::Firefox, "131.0.1", Branche::Release),
@@ -916,7 +950,7 @@ mod tests {
                 cves: Some(vec!["CVE-2099-0001".into(), "CVE-2026-87491".into()]),
             }];
         }
-        let kev = Ok(kev());
+        let kev = Ok(catalogue());
         let jugés = juger_tout(
             vec![
                 installe(Produit::Edge, "153.0.1.2", Branche::Inconnue),
@@ -975,7 +1009,7 @@ mod tests {
 
     fn bilan(installes: Vec<Installe>, non_lus: Vec<NonLu>, age_fichier: &dyn Fn(&Installe) -> Option<u64>) -> Bilan {
         let f = faits_avec_avis();
-        let kev = Ok(kev());
+        let kev = Ok(catalogue());
         Bilan {
             juges: juger_tout(installes, &f, &kev, age_fichier),
             non_lus,
@@ -984,6 +1018,41 @@ mod tests {
             manques: vec!["pas d'Internet ?".into()],
             epss: vec![],
         }
+    }
+
+    /// Campagne FM, run 1, point 6 : les réserves du catalogue de la CISA (copie vieille, liste refusée ou figée) sont
+    /// dites comme celles de l'EPSS, avec les failles exploitées critiques et dans le constat des logiciels dépassés
+    /// (déjà moyens ou plus : le catalogue ne pouvait que les monter), jamais tues ; « à jour » se juge par la version.
+    #[test]
+    fn reserves_du_catalogue_dites() {
+        let mut b = bilan(
+            vec![
+                installe(Produit::Chrome, "150.0.1.2", Branche::Release),
+                installe(Produit::Firefox, "131.0.1", Branche::Release),
+            ],
+            vec![],
+            &|_| None,
+        );
+        let reserve = "copie du catalogue vieille de 3 jours (pas rafraîchie) : les derniers ajouts peuvent manquer";
+        let sans = constats_de(&b);
+        assert!(sans.iter().all(|c| !c.message.contains("sous réserve")));
+        if let Ok(c) = &mut b.kev {
+            c.reserves = vec![reserve.to_string()];
+        }
+        let c = constats_de(&b);
+        let attendu = format!("Failles exploitées (catalogue de la CISA) sous réserve : {reserve}.");
+        for niveau in [Niveau::Critique, Niveau::Moyen] {
+            let k = c.iter().find(|c| c.probleme == Some(niveau)).unwrap();
+            assert!(k.message.contains(&attendu), "{}", k.message);
+        }
+        let en = crate::langue::en_anglais(|| constats_de(&b));
+        assert!(
+            en.iter().filter(|c| c.probleme >= Some(Niveau::Moyen)).all(|c| c
+                .message
+                .contains("Exploited flaws (CISA catalog) with a caveat: copie")),
+            "{:?}",
+            en.iter().map(|c| &c.message).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -1221,7 +1290,7 @@ mod tests {
             let mut j = juger_tout(
                 vec![installe(Produit::Firefox, "131.0.1", Branche::Release)],
                 &faits_avec_avis(),
-                &Ok(kev()),
+                &Ok(catalogue()),
                 &|_| None,
             );
             let z = Version::lire("131.0.2").unwrap();
@@ -1235,7 +1304,7 @@ mod tests {
         let bilan_de = |juges, epss| Bilan {
             juges,
             non_lus: vec![],
-            kev: Ok(kev()),
+            kev: Ok(catalogue()),
             age: None,
             manques: vec![],
             epss,
@@ -1303,7 +1372,7 @@ mod tests {
         let mut sans = juger_tout(
             vec![installe(Produit::Chrome, "156.0.8078.48", Branche::Release)],
             &faits_avec_avis(),
-            &Ok(kev()),
+            &Ok(catalogue()),
             &|_| None,
         );
         assert!(cves_jugees(&sans).is_empty());
@@ -1322,7 +1391,7 @@ mod tests {
             let mut j = juger_tout(
                 vec![installe(Produit::Firefox, "131.0.1", Branche::Release)],
                 &faits_avec_avis(),
-                &Ok(kev()),
+                &Ok(catalogue()),
                 &|_| None,
             );
             j[0].failles = cves.iter().map(|c| ((*c).to_string(), z)).collect();

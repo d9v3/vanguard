@@ -1144,14 +1144,14 @@ fn bilan_complet(
     sources: impl FnOnce(
         &std::collections::HashSet<String>,
     ) -> (
-        Result<Kev, String>,
+        Result<(Kev, Vec<String>), String>,
         Result<crate::protection::classement_epss::Classement, String>,
     ),
 ) -> Constat {
     let cves: std::collections::HashSet<String> = failles.iter().flat_map(|f| f.cves.iter().cloned()).collect();
     let sources = (!cves.is_empty()).then(|| sources(&cves));
     let (kev, epss) = match &sources {
-        Some((kev, epss)) => (kev.as_ref().ok(), epss.as_ref().ok()),
+        Some((kev, epss)) => (kev.as_ref().ok().map(|(k, _)| k), epss.as_ref().ok()),
         None => (None, None),
     };
     let mut constat = bilan_failles_selon(gestion, failles, kev, epss);
@@ -1165,7 +1165,7 @@ fn bilan_complet(
     let Some((kev, epss)) = sources else {
         return constat;
     };
-    constat = avec_epss(constat, failles, kev.as_ref().ok(), &epss);
+    constat = avec_epss(constat, failles, kev.as_ref().ok().map(|(k, _)| k), &epss);
     avec_exploitees(constat, failles, kev)
 }
 
@@ -1343,9 +1343,9 @@ fn exploitees(failles: &[Faille], kev: &Kev) -> Vec<String> {
 
 /// Une faille exploitée passe en tête et rend le constat critique, avec ou sans correctif publié ; sans le catalogue,
 /// c'est dit, sans rien conclure.
-fn avec_exploitees(mut constat: Constat, failles: &[Faille], kev: Result<Kev, String>) -> Constat {
+fn avec_exploitees(mut constat: Constat, failles: &[Faille], kev: Result<(Kev, Vec<String>), String>) -> Constat {
     match kev {
-        Ok(kev) => {
+        Ok((kev, reserves)) => {
             let ex = exploitees(failles, &kev);
             if !ex.is_empty() {
                 constat.message = trf!(
@@ -1357,6 +1357,19 @@ fn avec_exploitees(mut constat: Constat, failles: &[Faille], kev: Result<Kev, St
                 constat.probleme = Some(Niveau::Critique);
                 // Trouvée, elle est vraie même sous une réserve (copie pas à jour) : le constat compte.
                 constat = verifie(constat);
+            }
+            // Sous réserve (copie vieille, liste refusée ou figée), une faille absente du catalogue ne prouve rien :
+            // dit, et un constat qu'il aurait pu faire monter n'est plus compté vérifié, comme sans catalogue.
+            if !reserves.is_empty() {
+                let texte = trf!(
+                    "failles exploitées (catalogue KEV) sous réserve : {}",
+                    "exploited flaws (KEV catalog) with a caveat: {}",
+                    reserves.join(" ; ")
+                );
+                constat.message = format!("{} {}", constat.message, phrase(&majuscule(&texte)));
+                if ex.is_empty() {
+                    constat = source_manquante(constat, texte);
+                }
             }
         }
         Err(raison) => {
@@ -2789,7 +2802,11 @@ mod tests {
             ["php (CVE-2026-109618, au catalogue depuis le 2026-10-21)"]
         );
         // Exploitée : critique, en tête, la correction gardée.
-        let c = avec_exploitees(bilan_failles(Paquets::Pacman, &failles), &failles, Ok(kev));
+        let c = avec_exploitees(
+            bilan_failles(Paquets::Pacman, &failles),
+            &failles,
+            Ok((kev, Vec::new())),
+        );
         assert_eq!(c.probleme, Some(Niveau::Critique));
         assert!(
             c.message.starts_with("Activement exploitée")
@@ -2799,7 +2816,11 @@ mod tests {
         assert!(c.correctif.is_some());
         // Rien d'exploité : le constat ne change pas ; sans le catalogue : dit, sans changer le niveau.
         let avant = bilan_failles(Paquets::Pacman, &failles);
-        let c = avec_exploitees(bilan_failles(Paquets::Pacman, &failles), &failles, Ok(Kev::default()));
+        let c = avec_exploitees(
+            bilan_failles(Paquets::Pacman, &failles),
+            &failles,
+            Ok((Kev::default(), Vec::new())),
+        );
         assert_eq!(
             (c.probleme, c.message.as_str()),
             (avant.probleme, avant.message.as_str())
@@ -3161,7 +3182,9 @@ mod tests_suivi_arch {
         epss: Result<Classement, String>,
     ) -> Constat {
         let (failles, notes) = failles_du_suivi(lu, installes, 0, 2026);
-        bilan_complet(Paquets::Pacman, &failles, Some(&notes), HashMap::new, |_| (kev, epss))
+        bilan_complet(Paquets::Pacman, &failles, Some(&notes), HashMap::new, |_| {
+            (kev.map(|k| (k, Vec::new())), epss)
+        })
     }
 
     /// `bilan`, avec `rates` fiches de pacman illisibles.
@@ -3174,7 +3197,7 @@ mod tests_suivi_arch {
     ) -> Constat {
         let (failles, notes) = failles_du_suivi(lu, installes, rates, annee);
         bilan_complet(Paquets::Pacman, &failles, Some(&notes), HashMap::new, |_| {
-            (kev, Ok(Classement::default()))
+            (kev.map(|k| (k, Vec::new())), Ok(Classement::default()))
         })
     }
 
@@ -3630,6 +3653,57 @@ mod tests_suivi_arch {
         assert_eq!((c.probleme, c.verifie), (avec.probleme, avec.verifie));
     }
 
+    /// Campagne FM, run 1, point 6 : les réserves du catalogue KEV (copie vieille, liste refusée ou figée) viennent avec
+    /// lui au bilan d'Arch : dites, et un constat en information qu'il aurait pu faire monter n'est plus compté vérifié,
+    /// comme sans catalogue ; une faille trouvée au catalogue reste critique et vérifiée.
+    #[test]
+    fn kev_sous_reserve_pas_compte_verifie() {
+        use crate::modele::{Precision, Raison};
+        if crate::parametres::hors_ligne() {
+            return crate::essais::saute("hors ligne voulu : la réserve ne s'y applique pas (voulu, essayé à part)");
+        }
+        let octets = suivi_invente(
+            1_200,
+            &[(2026, 200)],
+            &[groupe("essai-pam", "Vulnerable", "Low", None, &["CVE-2020-80002"])],
+        );
+        let ici = installes(&[("essai-pam", "1.0-1")]);
+        let l = lu(&octets, None, false);
+        let reserve = "copie du catalogue vieille de 3 jours (pas rafraîchie) : les derniers ajouts peuvent manquer";
+        let avec = |kev: Kev| {
+            let (failles, notes) = failles_du_suivi(&l, &ici, 0, 2026);
+            bilan_complet(Paquets::Pacman, &failles, Some(&notes), HashMap::new, |_| {
+                (Ok((kev, vec![reserve.to_string()])), Ok(Classement::default()))
+            })
+        };
+        let c = avec(Kev::default());
+        let texte = format!("failles exploitées (catalogue KEV) sous réserve : {reserve}");
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), false), "{}", c.message);
+        assert!(
+            matches!(&c.precision, Precision::NonVerifie(Raison::Illisible(r)) if *r == texte),
+            "{:?}",
+            c.precision
+        );
+        assert!(c.coherent());
+        assert!(
+            c.message.ends_with(
+                " Failles exploitées (catalogue KEV) sous réserve : copie du catalogue vieille de 3 jours \
+                                 (pas rafraîchie) : les derniers ajouts peuvent manquer."
+            ),
+            "{}",
+            c.message
+        );
+        let c = avec([("CVE-2020-80002".to_string(), None)].into());
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Critique), true));
+        assert!(matches!(c.precision, Precision::Aucune), "{:?}", c.precision);
+        assert!(c.message.contains("sous réserve : copie"), "{}", c.message);
+        let en = crate::langue::en_anglais(|| avec(Kev::default()).message);
+        assert!(
+            en.contains(" Exploited flaws (KEV catalog) with a caveat: copie"),
+            "{en}"
+        );
+    }
+
     /// Campagne FM, run 1, point 4 : un classement EPSS rendu mais suspect (la plupart des CVE sans score) ou sous
     /// réserve (liste reçue refusée, copie vieille) qui ne fait rien monter laisse le constat non vérifié, comme un
     /// classement absent ; la raison est sa première réserve, ou `sans_score`. Une faille qu'il fait monter le garde
@@ -3729,11 +3803,9 @@ mod tests_suivi_arch {
             ]
         );
         // Le même suivi l'année d'après sa dernière bonne année : tenu, aucune réserve.
-        assert!(
-            cves_du_suivi(lu(&octets, None, false), &ici, 0, 2021)
-                .unwrap()
-                .reserves
-                .is_empty()
+        assert_eq!(
+            cves_du_suivi(lu(&octets, None, false), &ici, 0, 2021).unwrap().reserves,
+            Vec::<String>::new()
         );
     }
 

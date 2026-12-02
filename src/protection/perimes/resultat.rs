@@ -16,6 +16,10 @@ pub(super) fn resultat(b: &super::rapport::Bilan, debut: Debut) -> Resultat {
     // Le classement EPSS absent ou sous réserve : dit dans la couverture, sans constat « impossible » (les failles
     // restent critiques, rien n'est baissé).
     non_verifies.extend(b.epss.iter().cloned());
+    // Les réserves du catalogue de la CISA (copie vieille, liste refusée ou figée) : de même.
+    if let Ok(c) = &b.kev {
+        non_verifies.extend(c.reserves.iter().cloned());
+    }
     // Rien de suivi trouvé : le verdict reste « non vérifié » (un logiciel installé ailleurs n'est pas vu), mais il
     // dit pourquoi, comme l'écran ; sans cela le rapport disait « pas tout vérifié » sans aucune ligne « ? ».
     if b.juges.is_empty() && non_verifies.is_empty() {
@@ -64,13 +68,27 @@ mod tests {
         let b = super::super::rapport::Bilan {
             juges: Vec::new(),
             non_lus: Vec::new(),
-            kev: Ok(Vec::new()),
+            kev: Ok(crate::protection::kev::Catalogue {
+                failles: Vec::new(),
+                reserves: Vec::new(),
+            }),
             age: None,
             manques: Vec::new(),
             epss: Vec::new(),
         };
         let r = resultat(&b, (chrono::Utc::now(), std::time::Instant::now()));
         assert_eq!(r.verdict(), "non-verifie");
+        // Campagne FM, run 1, point 6 : une réserve du catalogue de la CISA est dite dans la couverture.
+        let mut b = b;
+        if let Ok(c) = &mut b.kev {
+            c.reserves = vec!["copie du catalogue vieille de 3 jours".into()];
+        }
+        let r2 = resultat(&b, (chrono::Utc::now(), std::time::Instant::now()));
+        assert!(
+            r2.couverture
+                .non_verifies
+                .contains(&"copie du catalogue vieille de 3 jours".to_string())
+        );
         assert_ne!(r.couverture.non_verifies, Vec::<String>::new());
         assert_eq!(r.couverture.verifies, 0);
     }

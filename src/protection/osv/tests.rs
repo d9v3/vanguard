@@ -960,7 +960,7 @@ fn juge_sur_les_copies() {
                 &mut |cves| {
                     assert_eq!(cves.iter().collect::<Vec<_>>(), ["CVE-2026-0099"]);
                     (
-                        Ok(cves.clone()),
+                        Ok((cves.clone(), Vec::new())),
                         Ok(crate::protection::classement_epss::Classement::default()),
                     )
                 },
@@ -1555,7 +1555,7 @@ fn refus_du_bilan_dit() {
         || source_sous(Ecosysteme::Crates, exports, liste, index, &Rafraichi::RIEN),
         &mut |_| {
             (
-                Ok(HashSet::new()),
+                Ok((HashSet::new(), Vec::new())),
                 Ok(crate::protection::classement_epss::Classement::default()),
             )
         },
@@ -1566,7 +1566,7 @@ fn refus_du_bilan_dit() {
         || source_sous(Ecosysteme::Crates, exports, liste, index, &r),
         &mut |_| {
             (
-                Ok(HashSet::new()),
+                Ok((HashSet::new(), Vec::new())),
                 Ok(crate::protection::classement_epss::Classement::default()),
             )
         },
