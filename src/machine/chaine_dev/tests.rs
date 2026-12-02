@@ -1128,7 +1128,7 @@ fn fiches_restantes_sans_date_promise() {
 fn dossiers_nommes_absents_en_reserve() {
     let j = crate::essais::Jetable::nouveau("chaine-dev-nommes-absents");
     std::fs::create_dir_all(j.join("projets")).unwrap();
-    std::fs::write(j.join("un-fichier"), "").unwrap();
+    crate::socle::ecrire_atomique(&j.join("un-fichier"), "").unwrap();
     let cherches = [j.join("projets"), j.join("faute-de-frappe"), j.join("un-fichier")];
     let mut r = projets::chercher(&cherches, &[], None);
     r.nommes = true;
@@ -1167,8 +1167,10 @@ fn dossiers_nommes_absents_en_reserve() {
     assert!(
         c[0].message
             .contains("aucun des dossiers de projets cherchés n'existe : ")
-            && c[0].message.contains("/Projects, ")
-            && c[0].message.ends_with("/src."),
+            && c[0]
+                .message
+                .contains(&format!("{}Projects, ", std::path::MAIN_SEPARATOR))
+            && c[0].message.ends_with(&format!("{}src.", std::path::MAIN_SEPARATOR)),
         "{}",
         c[0].message
     );
@@ -1214,8 +1216,8 @@ fn cargo_home_manquant_en_reserve() {
 fn verrous_d_un_format_non_lu_en_reserve() {
     let j = crate::essais::Jetable::nouveau("chaine-dev-yarn");
     std::fs::create_dir_all(j.join("projet")).unwrap();
-    std::fs::write(
-        j.join("projet/yarn.lock"),
+    crate::socle::ecrire_atomique(
+        &j.join("projet/yarn.lock"),
         "paquet-invente@^1.0.0:\n  version \"1.0.0\"\n",
     )
     .unwrap();
