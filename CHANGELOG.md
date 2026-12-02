@@ -26,13 +26,14 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   page à toutes les fiches, ne fait perdre aucune fiche. Une version épinglée est jugée par les versions que la fiche
   nomme. Ce qui n'a pas pu être lu est dit en réserve, jamais « aucun paquet malveillant » : dossier illisible, lien
   hors des dossiers parcourus (nommé, le reste jugé), fichier renvoyé par `-r` hors du projet, paquet d'une source
-  distante qu'on ne juge pas (dépôt Git, registre privé, adresse illisible), export ou index des fiches refusé (mis de
-  côté), plein ou en panne, fiche de npm en échec par sa faute trois fois quand une autre a été lue saine au même bilan
-  (nommée, relue aux bilans suivants, au plus une fois par jour chacune), mémoire bornée dépassée ; un index privé du
-  registre de Cargo, un paquet local (chemin, lien) ou tiré d'un autre hôte (jugé par son nom), un autre index de pip,
-  sont comptés et dits en note. La veille de nuit lit aussi les vrais exports et la dernière fiche de npm non retirée,
-  sous la même garde, alerte avant qu'une borne de lecture ne soit atteinte (octets compressés et décompressés, mémoire
-  retenue, fiches) et, quand un refus dure, dit le geste de sortie avec ce qu'il pose.
+  distante qu'on ne juge pas (dépôt Git, registre privé, adresse illisible), export refusé, index des fiches refusé (mis
+  de côté pour examen, ou refait s'il a été effacé), plein ou en panne, fiche de npm en échec par sa faute trois fois
+  quand une autre a été lue saine au même bilan (nommée, relue aux bilans suivants, au plus une fois par jour chacune),
+  mémoire bornée dépassée ; un index privé du registre de Cargo, un paquet local de npm ou de pip (chemin, lien) ou tiré
+  d'un autre hôte (jugé par son nom), un autre index de pip, sont comptés et dits en note. La veille de nuit lit aussi
+  les vrais exports et la dernière fiche de npm non retirée, sous la même garde, alerte avant qu'une borne de lecture ne
+  soit atteinte (octets compressés et décompressés, mémoire retenue, fiches) et, quand un refus dure, dit le geste de
+  sortie avec ce qu'il pose.
 
 - **Linux : Vanguard lit lui-même le suivi de sécurité d'Arch, sans arch-audit.** La liste entière vient de
   security.archlinux.org, gardée un jour, sous la même garde que le catalogue de la CISA (moins de 1 000 groupes, un

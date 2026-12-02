@@ -25,14 +25,14 @@ example, finds it, to rebuild it if needed.
   proxy returning its page for every record, loses no record. A pinned version is judged by the versions the record
   names. What could not be read is stated as a reservation, never "no malicious package": an unreadable folder, a link
   outside the searched folders (named, the rest judged), a file named by `-r` outside the project, a package from a
-  remote source that cannot be judged (Git repository, private registry, unreadable address), an export or the index of
-  records refused (set aside), full or failing, an npm record that failed through its own fault three times while
-  another was read sound at the same check (named, read again at the following checks, at most once a day each), the
-  memory bound exceeded; a private index of Cargo's registry, a local package (path, link) or one from another host
-  (judged by its name), another pip index, are counted and stated in a note. The nightly watch also reads the real
-  exports and the latest npm record not withdrawn, under the same guard, warns before a reading bound is reached
-  (compressed and decompressed bytes, retained memory, records) and, when a refusal lasts, states the way out with what
-  it puts in place.
+  remote source that cannot be judged (Git repository, private registry, unreadable address), a refused export, the
+  index of records refused (set aside for review, or rebuilt if it was deleted), full or failing, an npm record that
+  failed through its own fault three times while another was read sound at the same check (named, read again at the
+  following checks, at most once a day each), the memory bound exceeded; a private index of Cargo's registry, a local
+  npm or pip package (path, link) or one from another host (judged by its name), another pip index, are counted and
+  stated in a note. The nightly watch also reads the real exports and the latest npm record not withdrawn, under the
+  same guard, warns before a reading bound is reached (compressed and decompressed bytes, retained memory, records) and,
+  when a refusal lasts, states the way out with what it puts in place.
 
 - **Linux: Vanguard reads the Arch security tracker itself, without arch-audit.** The whole list comes from
   security.archlinux.org, kept for a day, under the same guard as the CISA catalog (fewer than 1,000 groups, a
