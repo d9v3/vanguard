@@ -1309,6 +1309,9 @@ fn avec_exposees(mut constat: Constat, failles: &[Faille], exposes: &HashMap<Str
             constat.message
         );
         constat.probleme = constat.probleme.max(Some(Niveau::Eleve));
+        // Trouvée, elle est vraie même sous une réserve (suivi peu tenu, variante, copie pas à jour) : le constat
+        // compte, comme dans `avec_exploitees` et `avec_epss` (sinon « élevé non vérifié », incohérent).
+        constat = verifie(constat);
     }
     constat
 }
@@ -1397,8 +1400,8 @@ fn avec_exploitees(mut constat: Constat, failles: &[Faille], kev: Result<(Kev, V
     constat
 }
 
-/// Un constat compté vérifié parce qu'une faille trouvée est vraie (`avec_exploitees`, `avec_epss`) : une raison de
-/// « non vérifié » posée avant ne tient plus (sinon le constat serait incohérent).
+/// Un constat compté vérifié parce qu'une faille trouvée est vraie (`avec_exposees`, `avec_exploitees`, `avec_epss`) :
+/// une raison de « non vérifié » posée avant ne tient plus (sinon le constat serait incohérent).
 fn verifie(mut constat: Constat) -> Constat {
     constat.verifie = true;
     if matches!(constat.precision, crate::modele::Precision::NonVerifie(_)) {
@@ -3879,6 +3882,60 @@ mod tests_suivi_arch {
         variante[1].fournit = vec!["essai-ssl".into()];
         let r = cves_du_suivi(lu(&octets, None, false), &variante, 0, 2026).unwrap();
         assert_eq!(r.reserves, ["1 paquet(s) variante(s) d'un paquet suivi, non jugé(s)"]);
+    }
+
+    /// Relecture de FM-4 (passe 6, verite-bilan-1) : chaque chemin qui monte un constat après `avec_notes_arch` (un
+    /// paquet exposé, l'EPSS, le catalogue KEV) le rend vérifié et cohérent, même sous ce que le suivi n'a pas jugé
+    /// (suivi peu tenu, variante) ou une copie pas à jour : une faille trouvée est vraie.
+    #[test]
+    fn monte_apres_non_juge_reste_coherent() {
+        use crate::modele::Precision;
+        let ici = installes(&[("essai-pam", "1.0-1")]);
+        let passe = |l: &SuiviLu, ici: &[natif::PaquetLu], exposes: &[&str], kev: Kev, epss: Classement| {
+            let (failles, notes) = failles_du_suivi(l, ici, 0, 2026);
+            let ex: HashMap<String, u16> = exposes.iter().map(|p| ((*p).to_string(), 22)).collect();
+            let c = bilan_complet(
+                Paquets::Pacman,
+                &failles,
+                Some(&notes),
+                || ex,
+                |_| (Ok((kev, Vec::new())), Ok(epss)),
+            );
+            assert!(c.coherent(), "{:?} {} : {}", c.probleme, c.verifie, c.message);
+            c
+        };
+        let faille = [groupe("essai-pam", "Vulnerable", "Low", None, &["CVE-2020-80002"])];
+        let peu = suivi_invente(1_200, &[(2020, 200)], &faille);
+        let tenu = suivi_invente(1_200, &[(2026, 200)], &faille);
+        let mut variante = installes(&[("essai-pam", "1.0-1"), ("essai-0-git", "1.0-1")]);
+        variante[1].fournit = vec!["essai-0".into()];
+        // Un paquet exposé : suivi peu tenu, variante, copie pas à jour (la branche « impossible »).
+        for (l, ici) in [
+            (lu(&peu, None, false), &ici),
+            (lu(&tenu, None, false), &variante),
+            (lu(&tenu, Some("copie vieille de 9 jours"), false), &ici),
+        ] {
+            let c = passe(&l, ici, &["essai-pam"], Kev::default(), Classement::default());
+            assert_eq!((c.probleme, c.verifie), (Some(Niveau::Eleve), true), "{}", c.message);
+            assert!(matches!(c.precision, Precision::Aucune), "{:?}", c.precision);
+            assert!(
+                c.message
+                    .starts_with("Paquet dont un programme écoute sur le réseau : essai-pam (port 22).")
+            );
+        }
+        // L'EPSS, puis le catalogue KEV, sur un suivi peu tenu.
+        let l = lu(&peu, None, false);
+        let c = passe(
+            &l,
+            &ici,
+            &[],
+            Kev::default(),
+            Classement::pour_essai(&[("CVE-2020-80002", 0.5)], &[]),
+        );
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Moyen), true), "{}", c.message);
+        let kev: Kev = [("CVE-2020-80002".to_string(), None)].into();
+        let c = passe(&l, &ici, &["essai-pam"], kev, Classement::default());
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Critique), true), "{}", c.message);
     }
 
     /// Campagne FM, run 1, point 7 : sans faille corrigée en attente, ce que le suivi n'a pas jugé (entrée écartée,
