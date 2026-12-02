@@ -893,6 +893,47 @@ fn verdict_par_semver() {
         verdict(&p(Ecosysteme::PyPI, Some("0.9.9")), &ouverte),
         Verdict::AVerifier
     );
+    // Relecture de FM-4 (gardes-01) : une autre écriture PEP 440 d'une version nommée (zéro de tête, époque,
+    // séparateur de préversion) n'est jamais épargnée, avec ou sans plage.
+    let nommees = Touche {
+        versions: vec!["8.3.41".into(), "1.0rc1".into()],
+        ..touche(Genre::Ecosysteme, plage())
+    };
+    let liste_seule = Touche {
+        plages: Vec::new(),
+        ..nommees.clone()
+    };
+    for v in ["8.3.041", "0!8.3.41", "1.0-rc1", "1.0.0rc1", "8.3.41.post0"] {
+        for t in [&nommees, &liste_seule] {
+            assert_ne!(verdict(&p(Ecosysteme::PyPI, Some(v)), t), Verdict::Epargne, "{v}");
+        }
+    }
+    assert_eq!(
+        verdict(&p(Ecosysteme::PyPI, Some("8.3.40")), &nommees),
+        Verdict::Epargne
+    );
+    for eco in [Ecosysteme::Crates, Ecosysteme::Npm, Ecosysteme::VSCode] {
+        assert_ne!(
+            verdict(&p(eco, Some("01.0.0")), &liste_seule),
+            Verdict::Epargne,
+            "{eco:?}"
+        );
+    }
+    // `fermee` lit l'ordre : un « introduced » sans fin derrière laisse la plage ouverte, même avec deux fins avant.
+    let desordre = Plage {
+        genre: Genre::Ecosysteme,
+        evenements: vec![
+            E::Introduite("1.0".into()),
+            E::Corrigee("1.1".into()),
+            E::Corrigee("1.2".into()),
+            E::Introduite("2.0".into()),
+        ],
+    };
+    assert!(!fermee(&desordre));
+    assert!(fermee(&Plage {
+        genre: Genre::Ecosysteme,
+        evenements: plage(),
+    }));
     let mut sans_liste = touche(Genre::Ecosysteme, plage());
     sans_liste.versions.clear();
     assert_eq!(

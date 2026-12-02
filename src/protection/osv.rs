@@ -80,7 +80,8 @@ pub(crate) struct Export {
 }
 
 /// crates.io : 3 248 fiches le 1er déc. 2026 (RUSTSEC 1 574, GHSA 1 648, MAL 26). Le plancher, quatre cinquièmes
-/// d'aujourd'hui, est le seuil même du rétrécissement.
+/// d'aujourd'hui, est le seuil même du rétrécissement : il borne ce qu'une première copie peut cacher ; une première
+/// copie forgée sous le vrai compte divisé par 1,25 fait refuser les vrais exports pendant `BASE_MAX` au plus (dit).
 pub(crate) const CRATES: Export = Export {
     ecosysteme: "crates.io",
     lieu: (DOSSIER, "crates.io-all.zip"),
@@ -94,8 +95,10 @@ pub(crate) const CRATES: Export = Export {
 
 /// PyPI : 27 141 fiches le 1er déc. 2026 (MAL 12 143, PYSEC 8 025, GHSA 6 961), 79 Mio décompressés (15 % de
 /// `BORNES.total`), 22 fois au plus ses octets compressés. Le plancher, quatre cinquièmes d'aujourd'hui comme pour
-/// crates.io : une première copie forgée au plancher ne bloque pas le vrai export (un quart de plus au plus). Le
-/// canari de la veille de nuit redit chaque nuit le compte, le total décompressé et les entrées écartées.
+/// crates.io, borne seulement ce qu'une première copie peut cacher (un cinquième au plus) : une première copie forgée
+/// entre le plancher et le vrai compte divisé par 1,25 fait refuser les vrais exports comme gonflés pendant `BASE_MAX`
+/// au plus, et c'est dit en réserve. Le canari de la veille de nuit redit chaque nuit le compte, le total décompressé
+/// et les entrées écartées.
 pub(crate) const PYPI: Export = Export {
     ecosysteme: "PyPI",
     lieu: (DOSSIER, "PyPI-all.zip"),
@@ -1263,20 +1266,35 @@ fn version_normalisee(eco: Ecosysteme, v: &str) -> String {
     format!("{}{reste}", parties.join("."))
 }
 
-/// Une plage fermée : chaque « introduced » a sa fin (« fixed » ou « last_affected ») ; la liste des versions d'OSV
-/// la dit alors en entier, sans version publiée plus tard à l'intérieur.
+/// Une plage fermée, lue dans l'ordre de ses événements : chaque « introduced » suivi de sa fin (« fixed » ou
+/// « last_affected ») avant le suivant, et le dernier aussi. La liste des versions d'OSV la dit alors en entier, d'après
+/// la liste du jour (une version publiée plus tard à l'intérieur n'y est qu'une fois la fiche régénérée par OSV).
 fn fermee(p: &fiche::Plage) -> bool {
-    let debuts = p
-        .evenements
-        .iter()
-        .filter(|e| matches!(e, fiche::Evenement::Introduite(_)))
-        .count();
-    let fins = p
-        .evenements
-        .iter()
-        .filter(|e| matches!(e, fiche::Evenement::Corrigee(_) | fiche::Evenement::DerniereTouchee(_)))
-        .count();
-    debuts > 0 && fins >= debuts
+    let mut ouverte = false;
+    let mut debuts = 0usize;
+    for e in &p.evenements {
+        match e {
+            fiche::Evenement::Introduite(_) => {
+                if ouverte {
+                    return false;
+                }
+                ouverte = true;
+                debuts = debuts.saturating_add(1);
+            }
+            fiche::Evenement::Corrigee(_) | fiche::Evenement::DerniereTouchee(_) => ouverte = false,
+            fiche::Evenement::Limite(_) => {}
+        }
+    }
+    debuts > 0 && !ouverte
+}
+
+/// Une version de PyPI écrite sous sa seule forme canonique simple : des nombres séparés de points, sans zéro de tête
+/// (« 8.3.41 », pas « 8.3.041 », « 0!8.3.41 » ni « 1.0-rc1 », que PEP 440 tient pour d'autres écritures). Seule
+/// celle-là peut être dite hors de la liste des versions d'OSV par une comparaison de texte.
+fn version_pypi_simple(v: &str) -> bool {
+    !v.is_empty()
+        && v.split('.')
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && (n == "0" || !n.starts_with('0')))
 }
 
 /// Le verdict d'une fiche pour `paquet` (de même nom) : « toutes versions » seulement pour une plage « introduced 0 »
@@ -1297,19 +1315,30 @@ pub(crate) fn verdict(paquet: &Paquet, t: &fiche::Touche) -> Verdict {
     if t.versions.iter().any(|v| version_normalisee(eco, v) == ecrite) {
         return Verdict::Touche;
     }
-    // Une liste « versions » sans aucune plage est exhaustive (schéma d'OSV) : hors d'elle, épargnée.
+    // Une liste « versions » sans aucune plage est exhaustive (schéma d'OSV) : hors d'elle, épargnée, d'après la liste
+    // d'OSV du jour, si la version est écrite d'une seule façon (SemVer lisible ; PyPI : sa forme simple).
     if t.plages.is_empty() {
-        return if t.versions.is_empty() {
+        let lisible = if eco == Ecosysteme::PyPI {
+            version_pypi_simple(version.trim())
+        } else {
+            semver::lire(version).is_some()
+        };
+        return if t.versions.is_empty() || !lisible {
             Verdict::AVerifier
         } else {
             Verdict::Epargne
         };
     }
     let sans_git = t.plages.iter().all(|p| p.genre != fiche::Genre::Git);
-    // PyPI suit PEP 440, que Vanguard ne compare pas : épargné seulement par la liste des versions, quand chaque plage
-    // est fermée (une plage ouverte toucherait aussi une version publiée après la fiche).
+    // PyPI suit PEP 440, que Vanguard ne compare pas : épargné seulement par la liste des versions d'OSV du jour, quand
+    // chaque plage est fermée (une plage ouverte toucherait aussi une version publiée après la fiche) et que la version
+    // est écrite sous sa forme simple (une autre écriture de la même version ne se compare pas par le texte).
     if eco == Ecosysteme::PyPI {
-        return if sans_git && !t.versions.is_empty() && t.plages.iter().all(fermee) {
+        return if sans_git
+            && !t.versions.is_empty()
+            && t.plages.iter().all(fermee)
+            && version_pypi_simple(version.trim())
+        {
             Verdict::Epargne
         } else {
             Verdict::AVerifier
