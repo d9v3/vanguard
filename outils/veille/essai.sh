@@ -233,7 +233,10 @@ case " $* " in
       printf '{"lisible":true,"decompresses":83000000,"borne":536870912,"ecartees":0,"duree_ms":%s,' "$duree"
       printf '"echeance_ms":120000,"optimise":%s,"retenus":%s,"retenus_max":134217728,"demesuree":false,' "$optimise" \
         "$([[ ${ESSAI_OSV_LECTURE:-} == retenus ]] && echo 95000000 || echo 40000000)"
-      printf '"lues":281000,"entrees_max":2000000}'
+      # La vraie borne d'entrées (osv::BORNES.entrees) et un nombre de fiches réaliste, sous 70 %.
+      printf '"lues":%s,"entrees_max":300000,"compresses_max":134217728,"compresses":%s}' \
+        "$([[ ${ESSAI_OSV_LECTURE:-} == entrees ]] && echo 213000 || echo 150000)" \
+        "$([[ ${ESSAI_OSV_LECTURE:-} == compresses ]] && echo 95000000 || echo 38000000)"
     }
     # Le verdict de la garde de chaque fichier d'OSV, fabriqué (ESSAI_OSV_GARDE, le même pour les quatre) ; la copie
     # d'avant reçue de l'export de crates.io est notée ; acceptée, chaque copie du jour (son contenu : le jour) est
@@ -255,6 +258,7 @@ case " $* " in
   *" test -q --release --bin vanguard --no-run"*)
     # La compilation du binaire optimisé, à part du canari ; « borne » : arrêtée à sa borne, pas finie.
     [[ ${ESSAI_COMPILATION:-} == borne ]] && exit 124
+    [[ ${ESSAI_COMPILATION:-} == erreur ]] && exit 101
     exit 0 ;;
   *" test "*)
     [[ ${ESSAI_PROPTEST:-} == rouge && " $* " != *" --bin "* ]] && { echo "test a::b ... FAILED"; exit 101; }
@@ -481,7 +485,7 @@ with tempfile.TemporaryDirectory() as veille:
     (d / "epss-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     (d / "cna-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     for nom in rapport.CANARIS_OSV:
-        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee", "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False, "retenus": 40, "retenus_max": 100, "demesuree": False, "lues": 50, "entrees_max": 100}}))
+        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee", "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False, "retenus": 40, "retenus_max": 100, "demesuree": False, "lues": 50, "entrees_max": 100, "compresses": 40, "compresses_max": 100}}))
     def nuit(k):
         if k is None:
             (d / "kev-comptes.json").unlink(missing_ok=True)
@@ -524,7 +528,7 @@ with tempfile.TemporaryDirectory() as veille:
     (d / "epss-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     (d / "cna-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     for nom in rapport.CANARIS_OSV:
-        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee", "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False, "retenus": 40, "retenus_max": 100, "demesuree": False, "lues": 50, "entrees_max": 100}}))
+        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee", "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False, "retenus": 40, "retenus_max": 100, "demesuree": False, "lues": 50, "entrees_max": 100, "compresses": 40, "compresses_max": 100}}))
     def nuit(k, sans=()):
         (d / "canaris.json").write_text(json.dumps([{"id": i, "etat": "ok", "octets": 5, "sha256": "b" * 64}
                                                     for i in rapport.CANARIS_ATTENDUS if i not in sans]))
@@ -574,7 +578,7 @@ with tempfile.TemporaryDirectory() as veille:
     (d / "arch-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     (d / "cna-comptes.json").write_text(json.dumps({"garde": "acceptee"}))
     for nom in rapport.CANARIS_OSV:
-        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee", "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False, "retenus": 40, "retenus_max": 100, "demesuree": False, "lues": 50, "entrees_max": 100}}))
+        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee", "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False, "retenus": 40, "retenus_max": 100, "demesuree": False, "lues": 50, "entrees_max": 100, "compresses": 40, "compresses_max": 100}}))
     (d / "canaris.json").write_text(json.dumps([{"id": i, "etat": "ok", "octets": 5, "sha256": "b" * 64}
                                                 for i in rapport.CANARIS_ATTENDUS]))
     def nuit(k):
@@ -616,7 +620,7 @@ with tempfile.TemporaryDirectory() as veille:
     d = Path(veille) / "canaris" / "2026-10-20"
     d.mkdir(parents=True)
     for nom in ("kev", "arch", "epss") + rapport.CANARIS_OSV:
-        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee", "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False, "retenus": 40, "retenus_max": 100, "demesuree": False, "lues": 50, "entrees_max": 100}}))
+        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee", "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False, "retenus": 40, "retenus_max": 100, "demesuree": False, "lues": 50, "entrees_max": 100, "compresses": 40, "compresses_max": 100}}))
     (d / "canaris.json").write_text(json.dumps([{"id": i, "etat": "ok", "octets": 5, "sha256": "b" * 64}
                                                 for i in rapport.CANARIS_ATTENDUS]))
     def nuit(k):
@@ -658,12 +662,12 @@ with tempfile.TemporaryDirectory() as veille:
     d = Path(veille) / "canaris" / "2026-10-20"
     d.mkdir(parents=True)
     for nom in ("kev", "arch", "epss", "cna"):
-        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee", "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False, "retenus": 40, "retenus_max": 100, "demesuree": False, "lues": 50, "entrees_max": 100}}))
+        (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee", "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False, "retenus": 40, "retenus_max": 100, "demesuree": False, "lues": 50, "entrees_max": 100, "compresses": 40, "compresses_max": 100}}))
     (d / "canaris.json").write_text(json.dumps([{"id": i, "etat": "ok", "octets": 5, "sha256": "b" * 64}
                                                 for i in rapport.CANARIS_ATTENDUS]))
     def nuit(ident, k):
         for nom in rapport.CANARIS_OSV:
-            (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee", "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False, "retenus": 40, "retenus_max": 100, "demesuree": False, "lues": 50, "entrees_max": 100}}))
+            (d / f"{nom}-comptes.json").write_text(json.dumps({"garde": "acceptee", "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False, "retenus": 40, "retenus_max": 100, "demesuree": False, "lues": 50, "entrees_max": 100, "compresses": 40, "compresses_max": 100}}))
         if k is None:
             (d / f"{ident}-comptes.json").unlink()
         else:
@@ -679,13 +683,13 @@ with tempfile.TemporaryDirectory() as veille:
             x, pas_verts, alertes = nuit(ident, k)
             assert x["etat"].startswith("garde-") and x["confirme"], (ident, k, x)
             assert pas_verts == [ident] and alertes == ["canari"], (ident, k, pas_verts, alertes)
-        x, pas_verts, alertes = nuit(ident, {"garde": "acceptee", "entrees": 3248, "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False, "retenus": 40, "retenus_max": 100, "demesuree": False, "lues": 50, "entrees_max": 100}})
+        x, pas_verts, alertes = nuit(ident, {"garde": "acceptee", "entrees": 3248, "lecture": {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False, "retenus": 40, "retenus_max": 100, "demesuree": False, "lues": 50, "entrees_max": 100, "compresses": 40, "compresses_max": 100}})
         assert x["etat"] == "ok" and not x["confirme"] and pas_verts == [] and alertes == [], (ident, x, pas_verts)
     # La lecture entiere dun export : absente, hostile, une entree ecartee, 70 % de la borne, de RETENUS_MAX ou du
     # nombre dentrees (relecture de FM-4 : la copie demesuree ou la borne des entrees tombait sans prevenir), ou (binaire
     # optimise) la moitie de lecheance : jamais vert, alerte ; lente dans le binaire des essais : verte (la veille
     # passe alors au binaire optimise).
-    sain = {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False, "retenus": 40, "retenus_max": 100, "demesuree": False, "lues": 50, "entrees_max": 100}
+    sain = {"lisible": True, "decompresses": 80, "borne": 512, "ecartees": 0, "duree_ms": 9, "echeance_ms": 120, "optimise": False, "retenus": 40, "retenus_max": 100, "demesuree": False, "lues": 50, "entrees_max": 100, "compresses": 40, "compresses_max": 100}
     for ident in rapport.CANARIS_OSV_EXPORTS:
         for lecture, attendu in [(None, "lecture-illisible"), ({}, "lecture-illisible"),
                                  ("x", "lecture-illisible"), (dict(sain, lisible=False), "lecture-illisible"),
@@ -697,13 +701,15 @@ with tempfile.TemporaryDirectory() as veille:
                                  (dict(sain, retenus=70), "lecture-retenus"),
                                  (dict(sain, demesuree=True), "lecture-retenus"),
                                  (dict(sain, lues=70), "lecture-entrees"),
+                                 (dict(sain, compresses=70), "lecture-compresses"),
+                                 ({k: v for k, v in sain.items() if k != "compresses_max"}, "lecture-illisible"),
                                  (dict(sain, retenus=None), "lecture-illisible"),
                                  ({k: v for k, v in sain.items() if k != "entrees_max"}, "lecture-illisible")]:
             x, pas_verts, alertes = nuit(ident, {"garde": "acceptee", "lecture": lecture})
             assert x["etat"] == attendu and x["confirme"], (ident, lecture, x)
             assert pas_verts == [ident] and alertes == ["canari"], (ident, lecture, pas_verts, alertes)
         for lecture in (dict(sain, decompresses=358), dict(sain, duree_ms=60), dict(sain, duree_ms=59, optimise=True),
-                        dict(sain, retenus=69), dict(sain, lues=69)):
+                        dict(sain, retenus=69), dict(sain, lues=69), dict(sain, compresses=69)):
             x, pas_verts, alertes = nuit(ident, {"garde": "acceptee", "lecture": lecture})
             assert x["etat"] == "ok" and pas_verts == [] and alertes == [], (ident, lecture, x)
     x, pas_verts, alertes = nuit("osv-npm", {"garde": "acceptee"})
@@ -1087,7 +1093,7 @@ echo "Lecture d'un export d'OSV lente dans le binaire des essais : le canari pas
 rm -rf "$R/canaris" && : >"$BANC/cargo.log"
 nuit_sans_ia 2026-11-18
 attendu '[[ ! -e $R/canaris/osv-optimise ]] && grep -q "^cargo test -q --bin vanguard canaris::canaris_osv" "$BANC/cargo.log" &&
-  grep -q "^- OSV (osv-pypi) lu entier : 79 Mio décompressés sur 512 (15 %), 0 entrée(s) écartée(s), 4 s sur 120 (binaire des essais) ; retenus 38 Mio sur 128 (29 %), 281000 fiches sur 2000000 (14 %)" "$R/2026-11-18.md"' \
+  grep -q "^- OSV (osv-pypi) lu entier : 36 Mio compressés sur 128 (28 %), 79 Mio décompressés sur 512 (15 %), 0 entrée(s) écartée(s), 4 s sur 120 (binaire des essais) ; retenus 38 Mio sur 128 (29 %), 150000 fiches sur 300000 (50 %)" "$R/2026-11-18.md"' \
   "lecture rapide : binaire des essais, la lecture entière dite dans le rapport"
 ESSAI_OSV_LECTURE=lente nuit_sans_ia 2026-11-19
 attendu '[[ -e $R/canaris/osv-optimise ]] && jq -e "[.canaris.canaris[] | select(.id == \"osv-pypi\")][0].etat == \"ok\"" "$R/2026-11-19.json" >/dev/null' \
@@ -1107,9 +1113,14 @@ attendu 'grep -q "^cargo test -q --release --bin vanguard --no-run" "$BANC/cargo
 ESSAI_COMPILATION=borne nuit_sans_ia 2026-11-21
 attendu 'jq -e "first(.etapes[] | select(.nom == \"compilation-optimisee\")) | .etat == \"echec\"" "$R/2026-11-21.json" >/dev/null &&
   grep -q "^cargo test -q --bin vanguard canaris::canaris_osv" "$BANC/cargo.log" &&
-  grep -q "^- Compilation optimisée non finie.*Geste.*cargo test --release --bin vanguard --no-run.*canaris/osv-optimise" "$R/2026-11-21.md" &&
+  grep -q "^- Compilation optimisée non finie, arrêtée à sa borne.*Geste.*cargo test --release --bin vanguard --no-run.*canaris/osv-optimise.*revient seul" "$R/2026-11-21.md" &&
   ! grep -q "tout est vert" "$R/dernier.txt"' \
   "compilation optimisée non finie : dite avec son geste, la nuit pas verte, l'export lu quand même"
+# Relecture de FM-4 (gardes-05, ronde 3) : une erreur de compilation n'est pas une borne atteinte.
+ESSAI_COMPILATION=erreur nuit_sans_ia 2026-11-22
+attendu 'grep -q "^- Compilation optimisée en erreur (code 101, voir compilation-optimisee.log)" "$R/2026-11-22.md" &&
+  ! grep -q "non finie, arrêtée à sa borne" "$R/2026-11-22.md"' \
+  "compilation optimisée en erreur : sa propre phrase, jamais « arrêtée à sa borne »"
 rm -f "$R/canaris/osv-optimise"
 nettoyer
 
@@ -1119,6 +1130,16 @@ ESSAI_OSV_LECTURE=retenus nuit_sans_ia 2026-11-18
 attendu 'jq -e "[.canaris.canaris[] | select(.id == \"osv-pypi\")][0].etat == \"lecture-retenus\"" "$R/2026-11-18.json" >/dev/null &&
   ! grep -q "tout est vert" "$R/dernier.txt"' \
   "71 % de RETENUS_MAX : une alerte, la nuit n'est pas verte"
+# Relecture de FM-4 (gardes-06) : la taille compressée (EXPORT_MAX) a aussi son alerte d'approche.
+ESSAI_OSV_LECTURE=compresses nuit_sans_ia 2026-11-19
+attendu 'jq -e "[.canaris.canaris[] | select(.id == \"osv-pypi\")][0].etat == \"lecture-compresses\"" "$R/2026-11-19.json" >/dev/null &&
+  ! grep -q "tout est vert" "$R/dernier.txt"' \
+  "71 % d'EXPORT_MAX compressés : une alerte, la nuit n'est pas verte"
+# Relecture de FM-4 (p5) : 71 % des entrées (osv::BORNES.entrees) a son propre cas, hors de l'essai général.
+ESSAI_OSV_LECTURE=entrees nuit_sans_ia 2026-11-20
+attendu 'jq -e "[.canaris.canaris[] | select(.id == \"osv-pypi\")][0].etat == \"lecture-entrees\"" "$R/2026-11-20.json" >/dev/null &&
+  ! grep -q "tout est vert" "$R/dernier.txt"' \
+  "71 % des entrées : une alerte, la nuit n'est pas verte"
 rm -f "$R/canaris/osv-optimise"
 nettoyer
 

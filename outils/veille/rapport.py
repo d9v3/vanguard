@@ -398,7 +398,8 @@ def lire_canaris(veille, jour):
     canaris = []
     for c in du_jour:
         ident = sur("slug", c.get("id"))
-        etat = c.get("etat") if re.fullmatch(r"ok|format|sautee|sans-reponse|http-\d{3}", str(c.get("etat"))) else RETIRE
+        etat = c.get("etat") if re.fullmatch(r"ok|format|sautee|sans-reponse|non-verifie|http-\d{3}",
+                                             str(c.get("etat"))) else RETIRE
         precedent = avant.get(c.get("id"), {})
         canaris.append({
             "id": ident,
@@ -610,6 +611,8 @@ def osv_comptes(k):
             "demesuree": lecture.get("demesuree") is True,
             "lues": nombre(lecture.get("lues")),
             "entrees_max": nombre(lecture.get("entrees_max")),
+            "compresses": nombre(lecture.get("compresses")),
+            "compresses_max": nombre(lecture.get("compresses_max")),
         }
     else:
         lecture = None
@@ -624,17 +627,21 @@ def osv_comptes(k):
 
 def alerte_de_lecture(lecture):
     """Ce que la lecture d'un export d'OSV (canaris::lecture_de_l_export) annonce avant qu'un bilan ne refuse : la
-    lecture illisible ou absente, une entrée écartée, 70 % de la borne décompressée, de ce que le jugement retient
-    (RETENUS_MAX : au-delà, « copie démesurée ») ou du nombre d'entrées, ou (binaire optimisé, celui du programme) la
-    moitié de l'échéance. `None` : rien à dire. Un champ absent n'est jamais lu comme sain."""
+    lecture illisible ou absente, une entrée écartée, 70 % de la taille compressée permise (EXPORT_MAX), de la borne
+    décompressée, de ce que le jugement retient (RETENUS_MAX : au-delà, « copie démesurée ») ou du nombre d'entrées,
+    ou (binaire optimisé, celui du programme) la moitié de l'échéance. `None` : rien à dire. Un champ absent n'est
+    jamais lu comme sain."""
     if not lecture or not lecture["lisible"]:
         return "lecture-illisible"
     d, b, e = lecture["decompresses"], lecture["borne"], lecture["ecartees"]
     r, rm, n, nm = lecture["retenus"], lecture["retenus_max"], lecture["lues"], lecture["entrees_max"]
-    if None in (d, b, e, r, rm, n, nm, lecture["duree_ms"], lecture["echeance_ms"]):
+    c, cm = lecture["compresses"], lecture["compresses_max"]
+    if None in (d, b, e, r, rm, n, nm, c, cm, lecture["duree_ms"], lecture["echeance_ms"]):
         return "lecture-illisible"
     if e > 0:
         return "lecture-ecartees"
+    if c * 10 >= cm * 7:
+        return "lecture-compresses"
     if d * 10 >= b * 7:
         return "lecture-borne"
     if lecture["demesuree"] or r * 10 >= rm * 7:
@@ -1262,11 +1269,21 @@ def markdown(chemin_json, kev_humain=None):
     md += ["", "## Étapes", "", "| Étape | État | Durée | Note |", "|---|---|---|---|"]
     for e in r["etapes"]:
         md.append(f"| {e['nom']} | {e['etat']} | {e.get('duree', '')} s | {affichable(e.get('raison', ''), 80)} |")
-    if any(e["nom"] == "compilation-optimisee" and e["etat"] != "ok" for e in r["etapes"]):
-        md += ["", "- Compilation optimisée non finie : le canari d'OSV a lu les exports dans le binaire des essais, "
-               "sans juger leur durée. Geste : dans l'arbre de la veille, `cargo test --release --bin vanguard "
-               "--no-run` une fois à la main (le cache sert ensuite aux nuits), ou retirer le repère "
-               "`canaris/osv-optimise` du dossier de la veille pour revenir au binaire des essais."]
+    compilation = next((e for e in r["etapes"] if e["nom"] == "compilation-optimisee" and e["etat"] != "ok"), None)
+    if compilation:
+        # Relecture de FM-4 (gardes-05) : trois causes, trois phrases ; la retombée est la même.
+        if compilation["etat"] == "sautee":
+            cause = "Compilation optimisée pas lancée faute de temps avant la limite de la nuit"
+        elif compilation.get("code") in (124, 137):
+            cause = "Compilation optimisée non finie, arrêtée à sa borne"
+        else:
+            cause = ("Compilation optimisée en erreur (code " + str(compilation.get("code")) + ", voir "
+                     "compilation-optimisee.log)")
+        md += ["", f"- {cause} : le canari d'OSV a lu les exports dans le binaire des essais, sans juger leur "
+               "durée. Geste : dans l'arbre de la veille, `cargo test --release --bin vanguard --no-run` une fois à "
+               "la main (le cache sert ensuite aux nuits), ou retirer le repère `canaris/osv-optimise` du dossier de "
+               "la veille pour revenir au binaire des essais (la durée n'est alors plus jugée ; le repère revient "
+               "seul si la lecture reste lente)."]
     if r["verifier"]:
         md += ["", "### verifier.sh", ""]
         md += [f"- {e['etat']} : {e['libelle']}" for e in r["verifier"]]
@@ -1362,8 +1379,11 @@ def markdown(chemin_json, kev_humain=None):
             lu = o.get("lecture")
             if ident in CANARIS_OSV_EXPORTS and lu and lu["lisible"] and None not in (
                     lu["decompresses"], lu["borne"], lu["ecartees"], lu["duree_ms"], lu["echeance_ms"],
-                    lu["retenus"], lu["retenus_max"], lu["lues"], lu["entrees_max"]):
-                md.append(f"- OSV ({ident}) lu entier : {lu['decompresses'] >> 20} Mio décompressés sur "
+                    lu["retenus"], lu["retenus_max"], lu["lues"], lu["entrees_max"], lu["compresses"],
+                    lu["compresses_max"]):
+                md.append(f"- OSV ({ident}) lu entier : {lu['compresses'] >> 20} Mio compressés sur "
+                          f"{lu['compresses_max'] >> 20} ({lu['compresses'] * 100 // max(lu['compresses_max'], 1)} %), "
+                          f"{lu['decompresses'] >> 20} Mio décompressés sur "
                           f"{lu['borne'] >> 20} ({lu['decompresses'] * 100 // max(lu['borne'], 1)} %), "
                           f"{lu['ecartees']} entrée(s) écartée(s), {lu['duree_ms'] // 1000} s sur "
                           f"{lu['echeance_ms'] // 1000} (binaire {'optimisé' if lu['optimise'] else 'des essais'}) ; "
