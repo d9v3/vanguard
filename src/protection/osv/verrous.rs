@@ -19,6 +19,13 @@ use serde_json::Value;
 pub(crate) const PAQUETS_MAX: usize = 100_000;
 /// Au-delà, le fichier n'est pas lu.
 const LIGNES_MAX: usize = 2_000_000;
+/// Au-delà, un `package-lock.json` n'est pas analysé : les octets « { » et « [ » (ceux des textes compris), un
+/// majorant de ses objets et tableaux, comptés avant `serde_json::from_slice`. Sans `preserve_order` (le programme
+/// publié), un objet non vide réserve une feuille de BTreeMap : environ 700 octets au pic, pour 5 octets lus.
+/// Mesuré (serde_json 1.0.154, cible musl, pic du processus) à cette borne : 2 millions d'objets à une clé, 1,35 Gio
+/// à plat et 1,29 Gio imbriqués ; 2 millions de tableaux, 0,34 Gio ; un vrai verrou en a environ 6 par Kio (180 000
+/// pour 30 Mio).
+pub(crate) const OUVRANTS_MAX: usize = 2_000_000;
 /// Un nom de paquet : 214 au plus chez npm (portée comprise), 64 chez crates.io.
 const NOM_MAX: usize = 214;
 const VERSION_MAX: usize = 128;
@@ -505,8 +512,12 @@ impl Lu {
 /// (arborist, `shrinkwrap.js`) : `packages` dès qu'il est là, quelle que soit `lockfileVersion` (1 à 3) ;
 /// `dependencies` (imbriquées) seulement sans lui ; `packages` d'une autre forme qu'un objet : illisible. Un alias
 /// (`"name"` dans l'entrée) est jugé sous le nom du vrai paquet ; une archive (`resolved`) d'un autre nom aussi. `None` : ce n'est pas un fichier de verrouillage de npm lisible (JSON
-/// trop imbriqué compris : serde refuse au-delà de 128 niveaux).
+/// trop imbriqué compris : serde refuse au-delà de 128 niveaux), ou plus de `OUVRANTS_MAX` objets et tableaux.
 pub(crate) fn package_lock(octets: &[u8]) -> Option<Lu> {
+    // Le pic de l'analyse dépend de la forme, pas de la taille : borné avant elle (`OUVRANTS_MAX`).
+    if octets.iter().filter(|o| matches!(o, b'{' | b'[')).count() > OUVRANTS_MAX {
+        return None;
+    }
     let racine: Value = serde_json::from_slice(octets).ok()?;
     let racine = racine.as_object()?;
     racine
@@ -1281,6 +1292,35 @@ name = "pas-un-paquet"
             ]
         );
         assert_eq!(requirements(&[0xff]), None);
+    }
+
+    /// Campagne FM, run 1, point 5 : un `package-lock.json` valide qui dépasse d'un seul `OUVRANTS_MAX` objets et
+    /// tableaux est illisible, avant l'analyse (le pic en dépend : 3,23 Gio mesurés pour 32 Mio d'objets à une clé) ;
+    /// à la borne, il est lu. Les tableaux vides, que serde lit sans allocation, gardent l'essai léger.
+    #[test]
+    fn package_lock_borne_en_objets() {
+        let verrou = |entete: &[u8], n: usize, element: &[u8]| -> Vec<u8> {
+            let mut t = entete.to_vec();
+            for i in 0..n {
+                if i > 0 {
+                    t.push(b',');
+                }
+                t.extend_from_slice(element);
+            }
+            t.extend_from_slice(b"]}");
+            t
+        };
+        let entete = b"{\"lockfileVersion\":3,\"packages\":{},\"x\":[";
+        let ouvrants = |t: &[u8]| t.iter().filter(|o| matches!(o, b'{' | b'[')).count();
+        let a_la_borne = verrou(entete, OUVRANTS_MAX.saturating_sub(3), b"[]");
+        assert_eq!(ouvrants(&a_la_borne), OUVRANTS_MAX);
+        assert!(package_lock(&a_la_borne).is_some());
+        let au_dela = verrou(entete, OUVRANTS_MAX.saturating_sub(2), b"[]");
+        assert_eq!(ouvrants(&au_dela), OUVRANTS_MAX.saturating_add(1));
+        assert_eq!(package_lock(&au_dela), None);
+        // Des objets à une clé, la forme la plus chère : refusés sans être analysés.
+        let objets = verrou(entete, OUVRANTS_MAX.saturating_sub(2), b"{\"\":0}");
+        assert_eq!(package_lock(&objets), None);
     }
 
     /// Campagne FM, run 1, point 2 : pip lit chaque option d'une ligne d'options, où qu'elle soit, et une forme longue

@@ -46,10 +46,12 @@ const INDEX_CRATES_IO: [&str; 3] = [
 const DUREE_MAX: Duration = Duration::from_mins(1);
 /// Les plus gros `package-lock.json` connus font quelques dizaines de Mo. Lu entier en `serde_json::Value` (32 octets
 /// par valeur, plus ses textes et ses tables), un fichier forgé fait de petites valeurs coûte bien plus que sa taille
-/// au pic. Mesuré (serde_json 1.0.154, 32 Mio, pic du processus) : un tableau de zéros, 0,55 Gio (17 fois) ; des
-/// tableaux d'un seul élément (`[[0],[0],…]`, chacun réserve 4 places), 1,4 Gio (45 fois) : la borne de la mémoire.
-/// `Value` est gardé plutôt qu'une structure typée : le lecteur suit trois formes de verrou (v1 à v3) et leurs clés
-/// inconnues, et le pic reste borné par cette taille.
+/// au pic. Mesuré (serde_json 1.0.154 sans `preserve_order`, comme le programme publié, cible musl, 32 Mio, pic du
+/// processus) : des tableaux d'un seul élément (`[[0],[0],…]`), 1,44 Gio ; des objets à une clé (`[{"":0},…]`,
+/// chacun une feuille de BTreeMap), 3,23 Gio ; les mêmes imbriqués sur 120 niveaux, 4,30 Gio. Cette borne seule ne
+/// borne donc pas la mémoire : le nombre d'objets et de tableaux l'est aussi, avant l'analyse (`verrous::OUVRANTS_MAX`,
+/// 1,35 Gio au pire mesuré). `Value` est gardé plutôt qu'une structure typée : le lecteur suit trois formes de verrou
+/// (v1 à v3) et leurs clés inconnues.
 const PACKAGE_LOCK_MAX: u64 = 32 << 20;
 const CARGO_LOCK_MAX: u64 = 16 << 20;
 const REQUIREMENTS_MAX: u64 = 1 << 20;
