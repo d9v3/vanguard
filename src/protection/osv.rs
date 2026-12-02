@@ -590,13 +590,6 @@ impl IndexNpm {
         if total <= budget {
             return;
         }
-        for f in self.fiches.iter_mut().filter(|f| taille(f) > FICHE_NPM_GROSSE) {
-            f.touches.iter_mut().for_each(toutes_versions);
-        }
-        total = serde_json::to_vec(self).map_or(usize::MAX, |o| o.len());
-        if total <= budget {
-            return;
-        }
         let mut grosses: Vec<(usize, usize)> = self
             .fiches
             .iter()
@@ -604,6 +597,20 @@ impl IndexNpm {
             .map(|(i, f)| (taille(f), i))
             .filter(|(t, _)| *t > FICHE_NPM_GROSSE)
             .collect();
+        // Repliées d'abord ; le total suit l'écart de chacune : l'index plein (64 Mio) n'est pas sérialisé de nouveau,
+        // ni chaque fiche mesurée deux fois.
+        for (t, i) in &mut grosses {
+            if let Some(f) = self.fiches.get_mut(*i) {
+                f.touches.iter_mut().for_each(toutes_versions);
+                let repliee = taille(f);
+                total = total.saturating_sub(*t).saturating_add(repliee);
+                *t = repliee;
+            }
+        }
+        if total <= budget {
+            return;
+        }
+        grosses.retain(|(t, _)| *t > FICHE_NPM_GROSSE);
         grosses.sort_unstable_by_key(|(t, _)| std::cmp::Reverse(*t));
         let mut parties = std::collections::HashSet::new();
         for (t, i) in grosses {
