@@ -71,6 +71,7 @@ mod tests {
             kev: Ok(crate::protection::kev::Catalogue {
                 failles: Vec::new(),
                 reserves: Vec::new(),
+                meme_hors_ligne: false,
             }),
             age: None,
             manques: Vec::new(),

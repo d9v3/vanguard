@@ -209,65 +209,65 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   and the repository's own code, which cargo build and cargo test run.
 - **The system answers truthfully at the time of the check.** A computer already compromised at the administrator
   level can deceive all of its readings (see above).
-- **The lists and third-party tools are right.** The threat, version and vulnerability lists (abuse.ch, CISA,
-  vendors) and the tools Vanguard runs without having written them (ClamAV, trivy, gitleaks) are trusted as they are;
-  a list that is too old is reported as not checked. For the CISA catalog, a guard also refuses a response older than
-  the kept copy (yesterday's catalog replayed by a mirror or a proxy), a response that loses more than a fifth of its
-  entries or gains more than a quarter at once, a `count` that does not match the number of distinct CVEs, an entry
-  without a CVE of the form `CVE-YYYY-NNNN`, a publication date in the future (beyond ten minutes), or fewer than 1,000
-  entries: the previous copy is used, and the refusal is reported. When the copy is deleted or changed, its sealed
-  measure stays the baseline. A refused response, or an outage while the copy is used, is asked for again only after 15
-  minutes, the reason repeated at each call: the same refused list is not downloaded again at each check (the same for
-  the Arch tracker and EPSS). A list that CISA has not republished for 14 days is reported as not checked (a frozen
-  mirror sending the same list every day), and is no longer read beyond a month. The catalog's caveats (copy not
-  refreshed, refused, frozen) are stated wherever it is used (Arch check, outdated software, Rust library flaws); with
-  no exploited flaw found, the Arch check and the Rust library one are then "not checked". The guard does not stop a
-  forged catalog that is newer and the same size, nor anything without a previous copy apart from that floor, the form
-  and the date: only TLS tells where the response comes from. Deliberate limit: the kept copy stops being the baseline
-  once it is a month old. A fake list accepted without a baseline (first copy, expired baseline; with a baseline, a list
-  swollen by more than a quarter is refused) therefore makes the real lists refused for a month at most, not forever;
-  during that month, every result says since when no list has been accepted, that the kept copy may be the fake one, and
-  when a new list will be taken. No endless block, and no gesture to lower the guard to invent; in exchange, a replay
-  held back for a month passes that day as a first copy. Vanguard reads the Arch security tracker
-  (security.archlinux.org) itself: the whole list is downloaded, without
-  sending anything from this computer, and kept for a day. The same guard refuses fewer than 1,000 groups, a response
-  that loses more than a fifth of its groups or gains more than a quarter, a response older than the kept copy and a
-  date in the future. The tracker gives no date: its date is January 1 of the largest CVE year cited by at least two
-  groups (a single CVE from a distant year, typo or trap, does not move it). Anti-rollback therefore works only by the
-  year: yesterday's tracker replayed within the same year passes. A group out of bounds (more than 256 KiB raw, more
-  than 256 packages or 1,000 CVEs, a duplicate package, a version longer than 128 bytes, a name or a CVE of an
-  unexpected form) is set aside and counted, never judged healthy. A lowered `fixed` or an added `Not affected` from
-  whoever holds the connection passes: only TLS stops them. A refused copy or one not refreshed for a day, an entry set
-  aside, an unreadable pacman database entry, a variant or a barely maintained tracker (below): "not checked" as long
-  as no fixed flaw is pending, whether or not a flaw is found (with the reason), a caveat otherwise; beyond a month, the
-  copy is no longer read. An empty or unreadable pacman database gives "not
-  checked", never "no flaw". An installed package that provides a tracked package under another name (a variant, "-git",
-  "-hpn") is not judged: this is said. The CISA catalog receives this computer's CVEs with these caveats, and that of a
-  barely maintained tracker: a flaw absent from the tracker is then "not checked" there, never "affects no package". A
-  tracker with fewer than 100 CVEs, or fewer than 20 groups affecting Arch, over the current year and the previous one
-  is reported as barely maintained, whether or not a flaw is found: being up to date then matters more. The nightly
-  watch reads the real list under the same guard, against the previous night's copy, and alerts as soon as an entry is
-  set aside.
-  FIRST's EPSS (epss.empiricalsecurity.com, the probability that a CVE is exploited within 30 days) only ranks: the
-  whole list is kept for a day (downloaded at most once a day, when used), without sending anything from this computer,
-  and read as a stream (32 MiB compressed, 64 MiB uncompressed, a million lines and 64 bytes per line at most; a score
-  outside [0, 1], NaN or written "0,5" is set aside, never read as 0). The same guard refuses fewer than 200,000 CVEs, a
-  response older than the kept copy (its `score_date`), a response that loses more than a fifth of its CVEs or gains
-  more than a quarter, a date in the future, and a list where more than one line in a hundred is set aside: the previous
-  copy is used, and the refusal is said. The rule is asymmetric: a flaw in the CISA catalog stays critical whatever its
-  EPSS, a flaw with an EPSS of at least 10% comes out by name, at least medium, and the others are ordered by EPSS.
-  Without a ranking (no copy, a copy that is unreadable, refused or more than a month old, scores FIRST has not
-  recomputed for a month), nothing goes down and nothing is called low: "EPSS ranking not available", with the reason.
-  In the Arch check, a suspect ranking or one with a caveat that raises nothing leaves "not checked", with the reason.
-  What the guard does not stop: a forged list, more recent and of similar size, under TLS. It can wrongly RAISE a flaw;
-  give a low score to a flaw that should have risen, and so keep that rise quiet until the next real list (about a day:
-  a list dated more than ten minutes in the future is refused); push a flaw lower in the order, even out of the names
-  cited when there are too many to cite them all (it is still counted); and, accepted without a baseline (first copy,
-  expired baseline), swollen, make the real lists refused for a month at most, as for the CISA catalog (with a baseline,
-  a list swollen by more than a quarter is refused). It can neither lower the level of a finding, nor take a flaw in the
-  CISA catalog out of critical. A list FIRST has not recomputed for 7 days is called frozen, as a caveat. The nightly
-  watch reads the real list under the same guard, against the previous night's copy, and alerts on a refusal, a line set
-  aside or frozen scores.
+- **The lists and third-party tools are right.** The threat, version and vulnerability lists (abuse.ch, CISA, vendors)
+  and the tools Vanguard runs without having written them (ClamAV, trivy, gitleaks) are trusted as they are; a list that
+  is too old is reported as not checked. For the CISA catalog, a guard also refuses a response older than the kept copy
+  (yesterday's catalog replayed by a mirror or a proxy), a response that loses more than a fifth of its entries or gains
+  more than a quarter at once, a `count` that does not match the number of distinct CVEs, an entry without a CVE of the
+  form `CVE-YYYY-NNNN`, a publication date in the future (beyond ten minutes), or fewer than 1,000 entries: the previous
+  copy is used, and the refusal is reported. When the copy is deleted or changed, its sealed measure stays the baseline.
+  A refused response, or an outage while the copy is used, is asked for again only after 15 minutes, the reason repeated
+  at each call: the same refused list is not downloaded again at each check (the same for the Arch tracker and EPSS). A
+  list that CISA has not republished for 14 days is reported as not checked (a frozen mirror sending the same list every
+  day), and is no longer read beyond a month. The catalog's caveats (copy not refreshed, refused, frozen) are stated
+  wherever it is used (Arch check, outdated software, Rust library flaws); with no exploited flaw found, the Arch check
+  and the Rust library one are then "not checked" (in the Arch check, under deliberate offline work, a copy that is only
+  not refreshed is stated in the message alone; a refused or frozen list, or an unreadable date, removes "checked" even
+  then). The guard does not stop a forged catalog that is newer and the same size, nor anything without a previous copy
+  apart from that floor, the form and the date: only TLS tells where the response comes from. Deliberate limit: the kept
+  copy stops being the baseline once it is a month old. A fake list accepted without a baseline (first copy, expired
+  baseline; with a baseline, a list swollen by more than a quarter is refused) therefore makes the real lists refused
+  for a month at most, not forever; during that month, every result says since when no list has been accepted, that the
+  kept copy may be the fake one, and when a new list will be taken. No endless block, and no gesture to lower the guard
+  to invent; in exchange, a replay held back for a month passes that day as a first copy. Vanguard reads the Arch
+  security tracker (security.archlinux.org) itself: the whole list is downloaded, without sending anything from this
+  computer, and kept for a day. The same guard refuses fewer than 1,000 groups, a response that loses more than a fifth
+  of its groups or gains more than a quarter, a response older than the kept copy and a date in the future. The tracker
+  gives no date: its date is January 1 of the largest CVE year cited by at least two groups (a single CVE from a distant
+  year, typo or trap, does not move it). Anti-rollback therefore works only by the year: yesterday's tracker replayed
+  within the same year passes. A group out of bounds (more than 256 KiB raw, more than 256 packages or 1,000 CVEs, a
+  duplicate package, a version longer than 128 bytes, a name or a CVE of an unexpected form) is set aside and counted,
+  never judged healthy. A lowered `fixed` or an added `Not affected` from whoever holds the connection passes: only TLS
+  stops them. A refused copy or one not refreshed for a day, an entry set aside, an unreadable pacman database entry, a
+  variant or a barely maintained tracker (below): "not checked" as long as no fixed flaw is pending, whether or not a
+  flaw is found (with the reason), a caveat otherwise; beyond a month, the copy is no longer read. An empty or
+  unreadable pacman database gives "not checked", never "no flaw". An installed package that provides a tracked package
+  under another name (a variant, "-git", "-hpn") is not judged: this is said. The CISA catalog receives this computer's
+  CVEs with these caveats, and that of a barely maintained tracker: a flaw absent from the tracker is then "not checked"
+  there, never "affects no package". A tracker with fewer than 100 CVEs, or fewer than 20 groups affecting Arch, over
+  the current year and the previous one is reported as barely maintained, whether or not a flaw is found: being up to
+  date then matters more. The nightly watch reads the real list under the same guard, against the previous night's copy,
+  and alerts as soon as an entry is set aside. FIRST's EPSS (epss.empiricalsecurity.com, the probability that a CVE is
+  exploited within 30 days) only ranks: the whole list is kept for a day (downloaded at most once a day, when used),
+  without sending anything from this computer, and read as a stream (32 MiB compressed, 64 MiB uncompressed, a million
+  lines and 64 bytes per line at most; a score outside [0, 1], NaN or written "0,5" is set aside, never read as 0). The
+  same guard refuses fewer than 200,000 CVEs, a response older than the kept copy (its `score_date`), a response that
+  loses more than a fifth of its CVEs or gains more than a quarter, a date in the future, and a list where more than one
+  line in a hundred is set aside: the previous copy is used, and the refusal is said. The rule is asymmetric: a flaw in
+  the CISA catalog stays critical whatever its EPSS, a flaw with an EPSS of at least 10% comes out by name, at least
+  medium, and the others are ordered by EPSS. Without a ranking (no copy, a copy that is unreadable, refused or more
+  than a month old, scores FIRST has not recomputed for a month), nothing goes down and nothing is called low: "EPSS
+  ranking not available", with the reason. In the Arch check, a suspect ranking or one with a caveat that raises nothing
+  leaves "not checked", with the reason; under deliberate offline work, only a missing ranking and a copy that is only
+  not refreshed are stated in the message alone. What the guard does not stop: a forged list, more recent and of similar
+  size, under TLS. It can wrongly RAISE a flaw; give a low score to a flaw that should have risen, and so keep that rise
+  quiet until the next real list (about a day: a list dated more than ten minutes in the future is refused); push a flaw
+  lower in the order, even out of the names cited when there are too many to cite them all (it is still counted); and,
+  accepted without a baseline (first copy, expired baseline), swollen, make the real lists refused for a month at most,
+  as for the CISA catalog (with a baseline, a list swollen by more than a quarter is refused). It can neither lower the
+  level of a finding, nor take a flaw in the CISA catalog out of critical. A list FIRST has not recomputed for 7 days is
+  called frozen, as a caveat. The nightly watch reads the real list under the same guard, against the previous night's
+  copy, and alerts on a refusal, a line set aside or frozen scores.
 - **The CVE program's CNA list.** The file cve.org shows (CNAsList.json, on raw.githubusercontent.com: a single path
   allowed) only serves the draft of "Report a flaw to a vendor", to suggest the vendor's security contact. What leaves,
   and when: the request for that public file, read whole, nothing from this computer (neither the vendor looked up nor

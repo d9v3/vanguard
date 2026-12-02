@@ -829,6 +829,7 @@ mod tests {
         Catalogue {
             failles: kev(),
             reserves: Vec::new(),
+            meme_hors_ligne: false,
         }
     }
 

@@ -96,6 +96,9 @@ pub(crate) struct Classement {
     /// Plus de la moitié des CVE demandées sans score (aucune, a fortiori) : la liste n'est pas comptée lue (une
     /// liste forgée, ou des identifiants changés en amont) ; `sans_score` devient une réserve.
     pub suspect: bool,
+    /// Une réserve qui ne vient pas d'une copie seulement pas rafraîchie (liste reçue refusée, scores figés, lignes
+    /// écartées) : le travail sans Internet voulu ne l'explique pas, elle retire « vérifié » même alors.
+    pub meme_hors_ligne: bool,
 }
 
 impl Classement {
@@ -317,6 +320,9 @@ fn lire_copie(
         ));
     }
     let mut reserves = Vec::new();
+    // Ce que l'absence de réseau n'explique pas : une liste refusée, des scores figés, des lignes écartées.
+    let meme_hors_ligne =
+        matches!(manque, Some(Echec::Invraisemblable(_))) || age_a_la_prise > SOURCE_FIGEE || lu.refusees > 0;
     match manque {
         Some(Echec::Invraisemblable(i)) => reserves.push(trf!(
             "copie EPSS d'avant (vieille de {}) gardée : liste reçue refusée, {}",
@@ -369,6 +375,7 @@ fn lire_copie(
         reserves,
         sans_score,
         suspect: manquantes.saturating_mul(2) > demandees,
+        meme_hors_ligne,
     })
 }
 
@@ -583,6 +590,31 @@ mod tests {
         let e = recu(lieu, reponse("200 OK", b"<html>portail</html>"), &cves).unwrap_err();
         assert!(e.contains("illisible"), "{e}");
         propre(lieu);
+    }
+
+    /// Relecture de FM-4 (passe 6, verite-bilan-3) : seule une copie pas rafraîchie s'explique par l'absence de réseau ;
+    /// une liste reçue refusée, des scores figés ou des lignes écartées sont marqués `meme_hors_ligne`.
+    #[test]
+    fn reserves_hors_reseau_marquees() {
+        let cves = ensemble(&[UNE]);
+        let maintenant = crate::socle::cache::maintenant_signe();
+        let lire = |octets: Vec<u8>, age_h: u64, manque| {
+            lire_copie((octets, Duration::from_hours(age_h)), manque, &cves, maintenant).unwrap()
+        };
+        let fraiche = lire(liste_inventee(&il_y_a(1), 10, ""), 1, None);
+        let vieille = lire(liste_inventee(&il_y_a(30), 10, ""), 30, Some(Echec::SansReponse));
+        assert!(!fraiche.meme_hors_ligne && !vieille.meme_hors_ligne && !vieille.reserves.is_empty());
+        let figee = lire(liste_inventee(&il_y_a(8 * 24 + 1), 10, ""), 1, None);
+        let refus = Some(Echec::Invraisemblable(Invraisemblance::Recul));
+        let refusee = lire(liste_inventee(&il_y_a(1), 10, ""), 2, refus);
+        let ecartee = lire(
+            gzip(&[csv_invente(&il_y_a(1), 10), b"CVE-2099-1,NaN,0.1\n".to_vec()].concat()),
+            0,
+            None,
+        );
+        for c in [figee, refusee, ecartee] {
+            assert!(c.meme_hors_ligne && !c.reserves.is_empty(), "{:?}", c.reserves);
+        }
     }
 
     /// Une copie trop vieille, des scores figés chez FIRST ou datés dans le futur, une copie illisible : jamais un

@@ -66,18 +66,25 @@ pub(crate) struct Exploitee {
 pub(crate) struct Catalogue {
     pub failles: Vec<Exploitee>,
     pub reserves: Vec<String>,
+    /// Une réserve qui ne vient pas d'une copie seulement pas rafraîchie (liste reçue refusée, liste figée, date
+    /// illisible) : le travail sans Internet voulu ne l'explique pas.
+    pub meme_hors_ligne: bool,
 }
 
 /// Les CVE exploitées et le jour de leur ajout au catalogue.
 #[cfg(target_os = "linux")]
 pub(crate) type Exploitees = std::collections::HashMap<String, Option<NaiveDate>>;
 
-/// Les CVE exploitées et le jour de leur ajout au catalogue, avec ses réserves. `Err` : pourquoi le catalogue ne sert
-/// pas ; rien n'est alors dit « pas exploité ».
+/// Les CVE exploitées et le jour de leur ajout au catalogue, avec ses réserves et `Catalogue::meme_hors_ligne`.
+/// `Err` : pourquoi le catalogue ne sert pas ; rien n'est alors dit « pas exploité ».
 #[cfg(target_os = "linux")]
-pub(crate) fn exploitees() -> Result<(Exploitees, Vec<String>), String> {
+pub(crate) fn exploitees() -> Result<(Exploitees, Vec<String>, bool), String> {
     let c = catalogue()?;
-    Ok((c.failles.into_iter().map(|e| (e.cve, e.ajoutee)).collect(), c.reserves))
+    Ok((
+        c.failles.into_iter().map(|e| (e.cve, e.ajoutee)).collect(),
+        c.reserves,
+        c.meme_hors_ligne,
+    ))
 }
 
 /// Le catalogue entier ; `Err` : pourquoi il ne sert pas. Linux seulement (`exploitees`) : l'écran passe par
@@ -98,6 +105,7 @@ impl Catalogue {
     fn de(lu: Lu) -> Catalogue {
         Catalogue {
             reserves: reserves(&lu),
+            meme_hors_ligne: lu.refus.is_some() || lu.age_source.is_none_or(|a| a > SOURCE_FIGEE),
             failles: lu.failles,
         }
     }
@@ -874,6 +882,30 @@ mod tests {
             "{:?}",
             refusee.reserves
         );
+    }
+
+    /// Relecture de FM-4 (passe 6, verite-bilan-3) : seule une copie pas rafraîchie s'explique par l'absence de réseau ;
+    /// une liste reçue refusée, figée chez la CISA ou de date illisible est marquée `meme_hors_ligne`.
+    #[test]
+    fn reserves_hors_reseau_marquees() {
+        let lu = |age, age_source, refus| Lu {
+            failles: Vec::new(),
+            age,
+            age_source,
+            refus,
+        };
+        let jours = |n: u64| Duration::from_hours(24 * n);
+        assert!(!Catalogue::de(lu(Duration::ZERO, Some(Duration::ZERO), None)).meme_hors_ligne);
+        let vieille = Catalogue::de(lu(FRAICHE * 3, Some(jours(3)), None));
+        assert!(!vieille.meme_hors_ligne && !vieille.reserves.is_empty());
+        for (age_source, refus) in [
+            (Some(jours(20)), None),
+            (None, None),
+            (Some(Duration::ZERO), Some(Invraisemblance::Recul)),
+        ] {
+            let c = Catalogue::de(lu(Duration::ZERO, age_source, refus));
+            assert!(c.meme_hors_ligne && !c.reserves.is_empty(), "{:?}", c.reserves);
+        }
     }
 
     /// Bloqué contre la copie gardée (recul, liste amputée) : la note dit depuis quand aucune liste n'est acceptée,
