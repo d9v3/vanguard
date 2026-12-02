@@ -763,15 +763,18 @@ fn reserves_de_la_recherche_nommees() {
     r.liens = 7;
     r.liens_nommes = (0..5).map(|i| PathBuf::from(format!("/p/lien-{i}"))).collect();
     r.fichiers[0].1.hors_registre = 2;
+    r.fichiers[0].1.distants = 3;
     r.fichiers[0].1.discordants = 1;
     r.coupee = Some(Coupure::Paquets(500_000));
     let c = juger(&r, &mut |_| Source::Lue(Base::default()));
     let m = &c[0].message;
     assert!(!c[0].verifie);
     for attendu in [
-        "7 liens symboliques non suivis : /p/lien-0, /p/lien-1",
+        "7 liens symboliques non suivis ;",
+        "liens non suivis : /p/lien-0, /p/lien-1",
         "et 2 autres",
-        "2 paquets hors registre (dépôt Git, chemin, lien, adresse) non jugés",
+        "3 paquets d'une source distante (dépôt Git, adresse, registre privé) non jugés",
+        "(note : 2 paquets locaux hors registre (chemin, lien) non jugés",
         "npm : 1 paquets dont l'archive ne porte pas le nom",
         "recherche arrêtée après 500000 paquets",
     ] {
@@ -895,6 +898,119 @@ fn notes_dites_avec_les_alertes() {
     assert!(c.iter().all(|c| c.verifie), "aucune réserve");
     assert!(
         c[0].message.contains("2 index de registres privés de Cargo non jugés"),
+        "{}",
+        c[0].message
+    );
+}
+
+/// Relecture de FM-4 (lecteurs-04) : COM-CHN-002 dit aussi ses notes, sain ou non : jamais « Aucune faille connue
+/// parmi 0 bibliothèques » sans dire ce qui n'a pas été jugé.
+#[test]
+fn failles_disent_leurs_notes() {
+    let mut r = recherche(vec![("/p/Cargo.lock", vec![])]);
+    r.fichiers[0].1.hors_registre = 3;
+    let c = juger_failles(&r, || unreachable!(), &mut |_| unreachable!());
+    assert!(c[0].verifie, "{}", c[0].message);
+    assert!(
+        c[0].message.contains("3 paquets locaux hors registre"),
+        "{}",
+        c[0].message
+    );
+    r.fichiers[0].1.distants = 2;
+    let c = juger_failles(&r, || unreachable!(), &mut |_| unreachable!());
+    assert!(!c[0].verifie, "{}", c[0].message);
+    let m = &c[0].message;
+    assert!(m.contains("non vérifié : 2 paquets d'une source distante"), "{m}");
+    assert!(m.contains("(note : 3 paquets locaux hors registre"), "{m}");
+}
+
+/// Relecture de FM-4 (lecteurs-05) : un renvoi démesuré et cinq liens internes aux chemins longs ne poussent ni le
+/// compte des liens, ni « verrou retouché » hors de la phrase : les réserves passent avant les notes.
+#[test]
+fn reserves_avant_les_notes() {
+    let mut r = recherche(vec![(
+        "/p/package-lock.json",
+        vec![paquet(Ecosysteme::Npm, "a-inventee", Some("1.0.0"))],
+    )]);
+    r.fichiers[0].1.discordants = 1;
+    // Toutes les notes à la fois, comme un vrai dépôt peut les avoir.
+    r.fichiers[0].1.hors_registre = 1;
+    r.fichiers[0].1.miroirs = 1;
+    r.fichiers[0].1.autre_index = true;
+    r.autres_registres = 2;
+    let long = format!("/p/{}", "d".repeat(400));
+    r.liens_internes = 5;
+    r.liens_internes_nommes = (0..5).map(|i| PathBuf::from(format!("{long}/interne-{i}"))).collect();
+    r.liens = 1;
+    r.liens_nommes = vec![PathBuf::from("/p/externe")];
+    r.non_lus
+        .push((PathBuf::from("/p/requirements.txt"), NonLu::Renvoi("r".repeat(2_000))));
+    let c = juger(&r, &mut |_| Source::Lue(Base::default()));
+    let m = &c[0].message;
+    assert!(!c[0].verifie);
+    for attendu in [
+        "1 liens symboliques non suivis",
+        "verrou retouché",
+        "liens non suivis : /p/externe",
+    ] {
+        assert!(m.contains(attendu), "{attendu} : {m}");
+    }
+    assert!(!m.contains(&"r".repeat(200)), "{m}");
+}
+
+/// Relecture de FM-4 (lecteurs-06) : un lien vers un dossier déjà parcouru laisse le constat sain, avec sa note ; un
+/// lien qui sort, seul, le rend « non vérifié ».
+#[test]
+fn liens_internes_et_externes() {
+    let mut r = recherche(vec![(
+        "/p/package-lock.json",
+        vec![paquet(Ecosysteme::Npm, "a-inventee", Some("1.0.0"))],
+    )]);
+    r.liens_internes = 1;
+    r.liens_internes_nommes = vec![PathBuf::from("/p/interne")];
+    let c = juger(&r, &mut |_| Source::Lue(Base::default()));
+    assert!(c[0].verifie, "{}", c[0].message);
+    assert!(
+        c[0].message
+            .contains("1 liens vers un dossier déjà parcouru, cible jugée : /p/interne"),
+        "{}",
+        c[0].message
+    );
+    r.liens_internes = 0;
+    r.liens_internes_nommes.clear();
+    r.liens = 1;
+    r.liens_nommes = vec![PathBuf::from("/p/externe")];
+    let c = juger(&r, &mut |_| Source::Lue(Base::default()));
+    assert!(!c[0].verifie, "{}", c[0].message);
+    assert!(
+        c[0].message.contains("liens non suivis : /p/externe"),
+        "{}",
+        c[0].message
+    );
+}
+
+/// Relecture de FM-4 (lecteurs-03, textes-03) : une MAL- tirée d'un miroir inventé (adresse sans la forme d'une
+/// archive) est jugée par son nom : une alerte ; la même entrée tirée d'un dépôt Git n'est pas jugée : « non
+/// vérifié », jamais un sain.
+#[test]
+fn miroir_juge_depot_git_non_verifie() {
+    let lire = |resolved: &str| {
+        let verrou = format!(
+            r#"{{"lockfileVersion":3,"packages":{{"node_modules/mal-invente":{{"version":"1.0.0","resolved":"{resolved}"}}}}}}"#
+        );
+        let mut r = recherche(vec![("/p/package-lock.json", vec![])]);
+        r.fichiers[0].1 = crate::protection::osv::verrous::package_lock(verrou.as_bytes()).unwrap();
+        juger(&r, &mut |eco| {
+            Source::Lue(base_mal(eco, "MAL-2026-9", "mal-invente", &[]))
+        })
+    };
+    let c = lire("https://miroir.example.invalid/x.tgz");
+    assert_eq!(critiques(&c), 1);
+    let c = lire("git+https://example.invalid/mal-invente.git");
+    assert_eq!(critiques(&c), 0);
+    assert!(!c[0].verifie, "{}", c[0].message);
+    assert!(
+        c[0].message.contains("1 paquets d'une source distante"),
         "{}",
         c[0].message
     );

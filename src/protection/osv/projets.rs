@@ -45,8 +45,9 @@ const INDEX_CRATES_IO: [&str; 3] = [
 ];
 const DUREE_MAX: Duration = Duration::from_mins(1);
 /// Les plus gros `package-lock.json` connus font quelques dizaines de Mo. Lu entier en `serde_json::Value` (32 octets
-/// par valeur, plus ses textes et ses tables), un fichier forgé fait de petites valeurs coûte jusqu'à 16 à 24 fois sa
-/// taille au pic (un tableau de zéros : une valeur par deux octets) : 32 Mio en demandent au plus 0,5 à 0,8 Gio.
+/// par valeur, plus ses textes et ses tables), un fichier forgé fait de petites valeurs coûte bien plus que sa taille
+/// au pic. Mesuré (serde_json 1.0.154, 32 Mio, pic du processus) : un tableau de zéros, 0,55 Gio (17 fois) ; des
+/// tableaux d'un seul élément (`[[0],[0],…]`, chacun réserve 4 places), 1,4 Gio (45 fois) : la borne de la mémoire.
 const PACKAGE_LOCK_MAX: u64 = 32 << 20;
 const CARGO_LOCK_MAX: u64 = 16 << 20;
 const REQUIREMENTS_MAX: u64 = 1 << 20;
@@ -562,7 +563,15 @@ impl Parcours {
                     }
                 };
                 let nom = i.file_name().to_string_lossy().into_owned();
-                if nom.starts_with('.') || !i.file_type().is_ok_and(|g| g.is_dir() || g.is_symlink()) {
+                // Un genre illisible : un index qu'on n'a pas pu juger, dit (jamais sauté en silence).
+                let genre = match i.file_type() {
+                    Ok(g) => g,
+                    Err(e) => {
+                        self.r.non_lus.push((i.path(), NonLu::Systeme(e.to_string())));
+                        continue;
+                    }
+                };
+                if nom.starts_with('.') || !(genre.is_dir() || genre.is_symlink()) {
                     continue;
                 }
                 if !INDEX_CRATES_IO.iter().any(|c| nom.starts_with(c)) {

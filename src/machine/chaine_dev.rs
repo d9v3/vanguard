@@ -146,10 +146,11 @@ fn non_lu(n: &NonLu) -> String {
         NonLu::Systeme(e) if e.is_empty() => tr!("illisible", "unreadable").to_string(),
         NonLu::Systeme(e) => affichable(e),
         NonLu::Relatif => tr!("pas un chemin complet", "not a full path").to_string(),
+        // La cible coupée comme un chemin : une ligne de 64 Kio ne pousse pas les autres réserves hors de la phrase.
         NonLu::Renvoi(cible) => trf!(
             "renvoi « {} » non suivi : hors du projet, adresse, lien ou absent",
             "reference \"{}\" not followed: outside the project, address, link or missing",
-            affichable(cible)
+            chemin(Path::new(cible))
         ),
     }
 }
@@ -189,13 +190,20 @@ fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<Str
             "{ecartes} packages in a refused form"
         ));
     }
+    let distants = somme(|l| l.distants);
+    if distants > 0 {
+        v.push(trf!(
+            "{distants} paquets d'une source distante (dépôt Git, adresse, registre privé) non jugés",
+            "{distants} packages from a remote source (Git repository, address, private registry) not judged"
+        ));
+    }
     let discordants = somme(|l| l.discordants);
     if discordants > 0 {
         v.push(trf!(
-            "npm : {discordants} paquets dont l'archive ne porte pas le nom ou la version de leur entrée (verrou \
-             retouché ?), jugés sous les deux",
-            "npm: {discordants} packages whose archive does not carry the name or version of their entry (tampered \
-             lock file?), judged under both"
+            "npm : {discordants} paquets dont l'archive ne porte pas le nom ou la version de leur entrée, ou sans la \
+             forme d'une archive (verrou retouché ?), jugés sous les noms lisibles",
+            "npm: {discordants} packages whose archive does not carry the name or version of their entry, or without \
+             the form of an archive (tampered lock file?), judged under the readable names"
         ));
     }
     if r.trop_profonds > 0 {
@@ -204,6 +212,14 @@ fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<Str
             "{} folders deeper than {} levels not searched",
             r.trop_profonds,
             projets::PROFONDEUR_MAX
+        ));
+    }
+    // Le compte des liens parmi les réserves courtes ; leurs noms, comme ceux des non lus, à la fin.
+    if r.liens > 0 {
+        v.push(trf!(
+            "{} liens symboliques non suivis",
+            "{} symbolic links not followed",
+            r.liens
         ));
     }
     let noms: Vec<String> = r
@@ -220,17 +236,14 @@ fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<Str
         if let Some(plus) = r.liens.checked_sub(r.liens_nommes.len()).filter(|n| *n > 0) {
             noms.push_str(&trf!(" et {plus} autres", " and {plus} more"));
         }
-        v.push(trf!(
-            "{} liens symboliques non suivis : {noms}",
-            "{} symbolic links not followed: {noms}",
-            r.liens
-        ));
+        v.push(trf!("liens non suivis : {noms}", "links not followed: {noms}"));
     }
     v
 }
 
 /// Ce que la recherche a vu sans le juger, sans que cela cache un paquet du registre : des notes, jamais des réserves
-/// (index privés du registre de Cargo, paquets hors registre, autre hôte ou autre index, liens internes).
+/// (index privés du registre de Cargo, paquets locaux, autre hôte ou autre index, liens internes). Les sources
+/// distantes, elles, sont des réserves (`reserves_de_la_recherche`).
 fn notes_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<String> {
     let mut v = Vec::new();
     if r.autres_registres > 0 {
@@ -246,8 +259,8 @@ fn notes_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<String
     let hors_registre = somme(|l| l.hors_registre);
     if hors_registre > 0 {
         v.push(trf!(
-            "{hors_registre} paquets hors registre (dépôt Git, chemin, lien, adresse) non jugés",
-            "{hors_registre} packages outside the registry (Git repository, path, link, address) not judged"
+            "{hors_registre} paquets locaux hors registre (chemin, lien) non jugés",
+            "{hors_registre} local packages outside the registry (path, link) not judged"
         ));
     }
     let miroirs = somme(|l| l.miroirs);
@@ -260,8 +273,10 @@ fn notes_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<String
     if r.fichiers.iter().any(|(p, l)| garder(p) && l.autre_index) {
         v.push(
             tr!(
-                "pip : un autre index nommé (--index-url, --extra-index-url), paquets jugés comme ceux de PyPI",
-                "pip: another index named (--index-url, --extra-index-url), packages judged as PyPI ones"
+                "pip : un autre index nommé (--index-url, --extra-index-url, --find-links), paquets jugés comme ceux \
+                 de PyPI",
+                "pip: another index named (--index-url, --extra-index-url, --find-links), packages judged as PyPI \
+                 ones"
             )
             .to_string(),
         );
@@ -551,6 +566,13 @@ pub(crate) fn juger_selon(r: &Recherche, sujet: Sujet, source: &mut dyn FnMut(Ec
             .message
             .push_str(&trf!(" (note : {})", " (note: {})", notes.join(" ; ")));
     }
+    // La phrase de réserve dit d'abord ce qui n'est pas vérifié, puis les notes : une coupe à `PHRASE_MAX` ne perd
+    // jamais une réserve derrière des notes.
+    let notes_apres = if notes.is_empty() {
+        String::new()
+    } else {
+        trf!(" (note : {})", " (note: {})", notes.join(" ; "))
+    };
     let notes = if notes.is_empty() {
         String::new()
     } else {
@@ -563,8 +585,9 @@ pub(crate) fn juger_selon(r: &Recherche, sujet: Sujet, source: &mut dyn FnMut(Ec
             &couper(
                 &match sujet {
                     Sujet::Projets => trf!(
-                        "{juges} paquets jugés dans {fichiers} fichiers ({dossiers}){notes} ; non vérifié : {reserves}",
-                        "{juges} packages judged in {fichiers} files ({dossiers}){notes}; not checked: {reserves}"
+                        "{juges} paquets jugés dans {fichiers} fichiers ({dossiers}) ; non vérifié : \
+                         {reserves}{notes_apres}",
+                        "{juges} packages judged in {fichiers} files ({dossiers}); not checked: {reserves}{notes_apres}"
                     ),
                     Sujet::Editeurs => trf!(
                         "{juges} extensions d'éditeurs de code jugées ({}) ; un éditeur installé autrement (Flatpak, \
@@ -729,6 +752,8 @@ pub(crate) fn juger_failles(
         }
     }
     let mut reserves = reserves_de_la_recherche(r, cargo_lock);
+    // Relecture de FM-4 (lecteurs-04) : ce qu'on a vu sans le juger est dit ici aussi, comme pour COM-CHN-001.
+    let notes = notes_de_la_recherche(r, cargo_lock);
     let dossiers = dossiers_lus(r);
     let juges = paquets.len();
     let base = if paquets.is_empty() {
@@ -854,6 +879,17 @@ pub(crate) fn juger_failles(
     });
     let reste = touchees.split_off(touchees.len().min(ALERTES_MAX));
     let mut constats: Vec<Constat> = touchees.iter().map(alerte_de_faille).collect();
+    let (notes_apres, notes) = if notes.is_empty() {
+        (String::new(), String::new())
+    } else {
+        let n = notes.join(" ; ");
+        (trf!(" (note : {})", " (note: {})", &n), format!(" ; {n}"))
+    };
+    if reserves.is_empty()
+        && let Some(premiere) = constats.first_mut()
+    {
+        premiere.message.push_str(&notes_apres);
+    }
     if let Some(pire) = reste.iter().map(Touchee::niveau).max() {
         constats.push(alerte(
             CAT,
@@ -870,8 +906,10 @@ pub(crate) fn juger_failles(
             CAT,
             &couper(
                 &trf!(
-                    "{juges} bibliothèques Rust jugées dans {locks} Cargo.lock ({dossiers}) ; non vérifié : {}",
-                    "{juges} Rust libraries judged in {locks} Cargo.lock files ({dossiers}); not checked: {}",
+                    "{juges} bibliothèques Rust jugées dans {locks} Cargo.lock ({dossiers}) ; non vérifié : \
+                     {}{notes_apres}",
+                    "{juges} Rust libraries judged in {locks} Cargo.lock files ({dossiers}); not checked: \
+                     {}{notes_apres}",
                     reserves.join(" ; ")
                 ),
                 PHRASE_MAX,
@@ -885,9 +923,9 @@ pub(crate) fn juger_failles(
             } else {
                 trf!(
                     "Aucune faille connue (RustSec, GHSA) parmi {juges} bibliothèques Rust de {locks} Cargo.lock \
-                     ({dossiers}).",
+                     ({dossiers}){notes}.",
                     "No known flaw (RustSec, GHSA) among {juges} Rust libraries in {locks} Cargo.lock files \
-                     ({dossiers})."
+                     ({dossiers}){notes}."
                 )
             },
         ));

@@ -63,18 +63,22 @@ pub(crate) struct Lu {
     pub paquets: Vec<Paquet>,
     /// Paquets du registre dont le nom ou la version n'a pas la forme permise.
     pub ecartes: usize,
-    /// Paquets qui ne viennent pas du registre de leur écosystème (Cargo : une autre source que crates.io ; npm : un
-    /// dossier, un lien, un dépôt Git, une adresse sans la forme d'une archive de registre ; pip : une adresse, un
-    /// chemin, `nom @ adresse`, `-e`) : non jugés (un paquet du registre au même nom n'est pas le leur), comptés et dits.
+    /// Paquets locaux, hors du registre de leur écosystème (npm : un lien, `file:` ; pip : un chemin, `-e .`,
+    /// `nom @ file:…`) : rien à télécharger, non jugés (un paquet du registre au même nom n'est pas le leur), dits en
+    /// note. Les membres d'un projet (Cargo sans source, espace de travail de npm) ne sont pas comptés.
     pub hors_registre: usize,
-    /// npm : paquets tirés d'un autre hôte que le registre (ou en clair), à la forme d'une archive de registre : jugés
+    /// Paquets tirés d'une source distante qu'on ne peut pas juger (Cargo : Git, registre privé ; npm : Git, adresse
+    /// sans nom ni version lisibles ; pip : Git, adresse) : non vérifiés, dits en réserve, jamais comptés sains.
+    pub distants: usize,
+    /// npm : paquets tirés d'un autre hôte que le registre (ou en clair), avec un nom et une version lisibles : jugés
     /// sous leur nom, mais leur contenu vient d'un hôte que rien ne vérifie (un miroir d'entreprise, ou pas) : dits.
     pub miroirs: usize,
     /// pip : un autre index nommé (`--index-url`, `--extra-index-url`, `--find-links`) : les noms sont jugés comme
     /// ceux de PyPI, alors qu'ils peuvent venir d'ailleurs ; dit.
     pub autre_index: bool,
-    /// npm : paquets dont l'archive (`resolved`) ne porte pas le nom ou la version de leur entrée : jugés sous les deux,
-    /// et dits (un verrou retouché peut installer une autre archive que celle qu'il nomme).
+    /// npm : paquets dont l'archive (`resolved`) ne porte pas le nom ou la version de leur entrée, ou, sur l'hôte du
+    /// registre, n'a pas la forme d'une archive : jugés sous les noms lisibles, et dits (un verrou retouché peut
+    /// installer une autre archive que celle qu'il nomme).
     pub discordants: usize,
     /// PyPI : les fichiers nommés par `-r` et `-c`, tels qu'écrits (suivis par `projets`, sous le même projet).
     pub renvois: Vec<String>,
@@ -234,10 +238,29 @@ fn source_crates_io(source: &str) -> bool {
 /// Les en-têtes qu'écrit Cargo (v1 à v4) : tout autre en-tête, même du TOML valide, rend le fichier illisible.
 const EN_TETES_CARGO: [&str; 4] = ["[[package]]", "[metadata]", "[[patch.unused]]", "[root]"];
 
-/// Les paquets de crates.io d'un `Cargo.lock`, lu ligne par ligne : chaque `[[package]]` et ses clés `name`,
-/// `version` et `source` (les autres, et les tableaux sur plusieurs lignes, sont ignorés). Ce que Cargo n'écrit pas,
-/// même valide en TOML (clé citée, en-tête commenté ou inconnu, valeur suivie d'un commentaire, ligne sans « = »),
-/// rend le fichier illisible, dit comme tel : jamais un paquet sauté en silence. `None` : ce n'est pas un `Cargo.lock`
+/// Une ligne `cle = valeur` de `[metadata]` : la clé nue, ou citée sans échappement (les lignes « checksum … » de
+/// la v1), et la valeur en chaîne simple. Toute autre forme (une chaîne sur plusieurs lignes qui cacherait un
+/// `[[package]]`) : `None`.
+fn ligne_de_metadata(ligne: &str) -> Option<()> {
+    let (cle, valeur) = ligne.split_once(" = ")?;
+    let nue = !cle.is_empty()
+        && cle
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+    let citee = cle
+        .strip_prefix('"')
+        .and_then(|c| c.strip_suffix('"'))
+        .is_some_and(|c| !c.contains(['"', '\\']));
+    (nue || citee).then_some(())?;
+    valeur_toml(valeur).map(|_| ())
+}
+
+/// Les paquets de crates.io d'un `Cargo.lock`, lu ligne par ligne : chaque `[[package]]` (et `[root]`, lu comme
+/// lui) et ses clés `name`, `version` et `source` (les autres, et les tableaux sur plusieurs lignes, sont ignorés).
+/// Ce que Cargo n'écrit pas, même valide en TOML (clé citée, en-tête commenté ou inconnu, valeur suivie d'un
+/// commentaire, ligne sans « = »), rend le fichier illisible, dit comme tel : jamais un paquet sauté en silence. Hors
+/// d'un paquet aussi : avant le premier en-tête, seul `version = <chiffres>` ; sous `[metadata]`, des chaînes
+/// simples ; `[[patch.unused]]` a les clés d'un paquet, lues puis laissées. `None` : ce n'est pas un `Cargo.lock`
 /// (pas d'UTF-8, trop de lignes ou de paquets, une clé en double, d'une autre forme ou illisible).
 pub(crate) fn cargo_lock(octets: &[u8]) -> Option<Lu> {
     #[derive(Default)]
@@ -245,13 +268,19 @@ pub(crate) fn cargo_lock(octets: &[u8]) -> Option<Lu> {
         nom: Option<&'a str>,
         version: Option<&'a str>,
         source: Option<&'a str>,
+        /// `[[patch.unused]]` : un correctif que Cargo n'a pas employé, rien d'installé.
+        laisse: bool,
     }
     fn clore(lu: &mut Lu, p: Option<EnCours<'_>>) -> Option<()> {
         let Some(p) = p else { return Some(()) };
+        if p.laisse {
+            return Some(());
+        }
         if !p.source.is_some_and(source_crates_io) {
-            // Sans source : un membre du projet ou un chemin local. Une autre source (Git, registre privé) : comptée.
+            // Sans source : un membre du projet ou un chemin local. Une autre source (Git, registre privé) : distante,
+            // non vérifiée.
             if p.source.is_some() {
-                lu.hors_registre = lu.hors_registre.saturating_add(1);
+                lu.distants = lu.distants.saturating_add(1);
             }
             return Some(());
         }
@@ -264,6 +293,8 @@ pub(crate) fn cargo_lock(octets: &[u8]) -> Option<Lu> {
     let mut en_cours: Option<EnCours<'_>> = None;
     let mut vu_paquet = false;
     let mut dans_tableau = false;
+    // Avant tout en-tête ; sinon, hors d'un paquet, c'est `[metadata]`.
+    let mut debut = true;
     for ligne in texte(octets)?.lines() {
         let ligne = ligne.trim();
         // Dans un tableau sur plusieurs lignes, Cargo n'écrit qu'une chaîne simple par ligne, puis « ] » seul.
@@ -283,13 +314,31 @@ pub(crate) fn cargo_lock(octets: &[u8]) -> Option<Lu> {
             if !EN_TETES_CARGO.contains(&ligne) {
                 return None;
             }
-            if ligne == "[[package]]" {
+            debut = false;
+            if ligne == "[[package]]" || ligne == "[root]" {
                 en_cours = Some(EnCours::default());
                 vu_paquet = true;
+            } else if ligne == "[[patch.unused]]" {
+                en_cours = Some(EnCours {
+                    laisse: true,
+                    ..EnCours::default()
+                });
             }
             continue;
         }
-        let Some(p) = en_cours.as_mut() else { continue };
+        let Some(p) = en_cours.as_mut() else {
+            // Hors d'un paquet, rien n'est sauté sans être lu : un « package = [...] » en tête, ou une chaîne sur
+            // plusieurs lignes sous [metadata], cacheraient un paquet que Cargo, lui, lit.
+            if debut {
+                let (cle, valeur) = ligne.split_once('=')?;
+                let valeur = valeur.trim();
+                (cle.trim() == "version" && !valeur.is_empty() && valeur.bytes().all(|b| b.is_ascii_digit()))
+                    .then_some(())?;
+            } else {
+                ligne_de_metadata(ligne)?;
+            }
+            continue;
+        };
         let (cle_ecrite, valeur) = ligne.split_once('=')?;
         let cle_ecrite = cle_ecrite.trim();
         let cle = cle_ecrite.trim_matches(['"', '\'']).trim();
@@ -356,14 +405,19 @@ fn archive_npm(adresse: &str) -> Option<(String, &str)> {
 /// D'où vient une entrée de npm.
 enum Origine<'a> {
     /// Le registre (ou un miroir à son image) : son archive, quand l'adresse en a la forme ; `miroir` : un autre
-    /// hôte que le registre, ou une adresse en clair.
+    /// hôte que le registre, ou une adresse en clair ; `sans_forme` : l'hôte du registre, mais une adresse qui n'a
+    /// pas la forme d'une archive (`%2d`, barre finale) : on ne sait pas ce que le registre y sert.
     Registre {
         archive: Option<(String, &'a str)>,
         miroir: bool,
+        sans_forme: bool,
     },
-    /// Un lien vers un dossier, un dépôt Git, un chemin : pas un paquet du registre qui aurait le même nom.
+    /// Un lien vers un dossier, `file:` : rien à télécharger, pas un paquet du registre qui aurait le même nom.
     Locale,
-    /// Une adresse inconnue, sans la forme d'une archive de registre : non jugée, comptée.
+    /// Un dépôt Git (`git+…`, `github:…`) : distant, non jugé.
+    Distante,
+    /// Une adresse http(s) d'un autre hôte, sans la forme d'une archive de registre : jugée par le nom et la version
+    /// de l'entrée s'ils se lisent (comme un miroir), sinon distante.
     Inconnue,
 }
 
@@ -375,6 +429,7 @@ fn origine_npm(e: &serde_json::Map<String, Value>) -> Origine<'_> {
         None => Origine::Registre {
             archive: None,
             miroir: false,
+            sans_forme: false,
         },
         Some(r) if r.starts_with("https://") || r.starts_with("http://") => {
             let registre =
@@ -383,15 +438,18 @@ fn origine_npm(e: &serde_json::Map<String, Value>) -> Origine<'_> {
                 Some(a) => Origine::Registre {
                     archive: Some(a),
                     miroir: !registre,
+                    sans_forme: false,
                 },
                 None if registre => Origine::Registre {
                     archive: None,
                     miroir: false,
+                    sans_forme: true,
                 },
                 None => Origine::Inconnue,
             }
         }
-        Some(_) => Origine::Locale,
+        Some(r) if r.starts_with("file:") || !r.contains(':') => Origine::Locale,
+        Some(_) => Origine::Distante,
     }
 }
 
@@ -400,13 +458,34 @@ impl Lu {
     /// diffère (comme sa version).
     fn poser_npm(&mut self, nom: &str, version: Option<&str>, origine: Origine<'_>) -> Option<()> {
         match origine {
-            Origine::Locale | Origine::Inconnue => {
+            Origine::Locale => {
                 self.hors_registre = self.hors_registre.saturating_add(1);
                 Some(())
             }
-            Origine::Registre { archive, miroir } => {
+            Origine::Distante => {
+                self.distants = self.distants.saturating_add(1);
+                Some(())
+            }
+            // Un hôte inconnu : jugée par son nom quand il se lit (plus de noms comparés, jamais moins), dite.
+            Origine::Inconnue => {
+                if let Some(p) = version.and_then(|v| paquet(Ecosysteme::Npm, nom, Some(v))) {
+                    self.miroirs = self.miroirs.saturating_add(1);
+                    self.poser(Some(p))
+                } else {
+                    self.distants = self.distants.saturating_add(1);
+                    Some(())
+                }
+            }
+            Origine::Registre {
+                archive,
+                miroir,
+                sans_forme,
+            } => {
                 if miroir {
                     self.miroirs = self.miroirs.saturating_add(1);
+                }
+                if sans_forme {
+                    self.discordants = self.discordants.saturating_add(1);
                 }
                 self.poser(version.and_then(|v| paquet(Ecosysteme::Npm, nom, Some(v))))?;
                 match archive {
@@ -423,8 +502,8 @@ impl Lu {
 
 /// Les paquets du registre de npm d'un `package-lock.json` (ou `npm-shrinkwrap.json`), lus comme npm les installe
 /// (arborist, `shrinkwrap.js`) : `packages` dès qu'il est là, quelle que soit `lockfileVersion` (1 à 3) ;
-/// `dependencies` (imbriquées) seulement sans lui ; `packages` d'une autre forme qu'un objet : illisible. Un alias (`"name"` dans l'entrée) est jugé sous le nom du vrai paquet ; une
-/// archive (`resolved`) d'un autre nom aussi. `None` : ce n'est pas un fichier de verrouillage de npm lisible (JSON
+/// `dependencies` (imbriquées) seulement sans lui ; `packages` d'une autre forme qu'un objet : illisible. Un alias
+/// (`"name"` dans l'entrée) est jugé sous le nom du vrai paquet ; une archive (`resolved`) d'un autre nom aussi. `None` : ce n'est pas un fichier de verrouillage de npm lisible (JSON
 /// trop imbriqué compris : serde refuse au-delà de 128 niveaux).
 pub(crate) fn package_lock(octets: &[u8]) -> Option<Lu> {
     let racine: Value = serde_json::from_slice(octets).ok()?;
@@ -486,9 +565,13 @@ pub(crate) fn package_lock(octets: &[u8]) -> Option<Lu> {
                         }
                         None => (nom.as_str(), version),
                     };
-                    // « github:… », « file:… », une adresse : pas une version du registre, comptée.
-                    if version.is_some_and(|v| !v.starts_with(|c: char| c.is_ascii_digit())) {
-                        lu.hors_registre = lu.hors_registre.saturating_add(1);
+                    // « github:… », « file:… », une adresse : pas une version du registre, comptée (locale, distante).
+                    if let Some(v) = version.filter(|v| !v.starts_with(|c: char| c.is_ascii_digit())) {
+                        if v.starts_with("file:") {
+                            lu.hors_registre = lu.hors_registre.saturating_add(1);
+                        } else {
+                            lu.distants = lu.distants.saturating_add(1);
+                        }
                         continue;
                     }
                     lu.poser_npm(nom, version, origine_npm(e))?;
@@ -503,12 +586,14 @@ pub(crate) fn package_lock(octets: &[u8]) -> Option<Lu> {
 /// fixée par un seul `==` exact (`==1.2.3`, pas `==1.*` ni `>=1,<2`). Les renvois (`-r`, `-c`, leurs formes longues)
 /// sont rendus pour être suivis ; les autres options (`-e`, `--hash`…), adresses, chemins et références directes
 /// (`nom @ adresse`) sont laissés : ils ne viennent pas de PyPI. Comme pip, une ligne qui finit par « \ » continue
-/// sur la suivante, sauf un commentaire, et la dernière ligne aussi est lue. `None` : pas de l'UTF-8, ou trop de
-/// lignes ou de paquets.
+/// sur la suivante, sauf un commentaire, et la dernière ligne aussi est lue. `None` : pas de l'UTF-8, trop de
+/// lignes ou de paquets, ou un texte que pip ne coupe pas comme nous (voir `coupe_comme_pip`).
 pub(crate) fn requirements(octets: &[u8]) -> Option<Lu> {
     let mut lu = Lu::default();
     let mut ligne_entiere = String::new();
-    for brute in texte(octets)?.lines() {
+    let texte = texte(octets)?;
+    coupe_comme_pip(texte).then_some(())?;
+    for brute in texte.lines() {
         // Une ligne qui finit par « \ » continue sur la suivante ; pas un commentaire (pip ne le joint pas).
         if let Some(debut) = brute.strip_suffix('\\')
             && !brute.trim_start().starts_with('#')
@@ -530,6 +615,33 @@ pub(crate) fn requirements(octets: &[u8]) -> Option<Lu> {
     Some(lu.fini())
 }
 
+/// pip coupe les lignes comme Python (`splitlines` : aussi « \r » seul, \x0b, \x0c, \x1c à \x1e, U+0085, U+2028,
+/// U+2029) et décode le fichier selon un commentaire « coding: » de ses deux premières lignes (PEP 263) : un paquet
+/// caché derrière un commentaire pour nous serait installé par lui. Faux : la forme n'est pas reconnue (dite).
+fn coupe_comme_pip(texte: &str) -> bool {
+    let fin_de_ligne_etrangere = texte.char_indices().any(|(i, c)| match c {
+        '\r' => texte.as_bytes().get(i.saturating_add(1)) != Some(&b'\n'),
+        '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}' => true,
+        _ => false,
+    });
+    let autre_codage = texte.split('\n').take(2).any(|ligne| {
+        let Some(i) = ligne.find("coding").filter(|_| ligne.starts_with('#')) else {
+            return false;
+        };
+        let suite = ligne.get(i.saturating_add("coding".len())..).unwrap_or("");
+        let Some(nom) = suite.strip_prefix([':', '=']) else {
+            return false;
+        };
+        let nom: String = nom
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .collect();
+        !matches!(nom.to_ascii_lowercase().as_str(), "utf-8" | "utf8" | "utf_8")
+    });
+    !fin_de_ligne_etrangere && !autre_codage
+}
+
 impl Lu {
     /// Une ligne entière d'un `requirements.txt` : un renvoi, un paquet, ou rien.
     fn poser_ligne(&mut self, ligne: &str) -> Option<()> {
@@ -546,8 +658,12 @@ impl Lu {
         }
         match exigence(ligne) {
             Exigence::Paquet(p) => self.poser(p),
-            Exigence::HorsRegistre => {
+            Exigence::Locale => {
                 self.hors_registre = self.hors_registre.saturating_add(1);
+                Some(())
+            }
+            Exigence::Distante => {
+                self.distants = self.distants.saturating_add(1);
                 Some(())
             }
             Exigence::Rien => Some(()),
@@ -581,8 +697,10 @@ fn autre_index(ligne: &str) -> bool {
 enum Exigence {
     /// Vide, commentaire, option.
     Rien,
-    /// Un paquet qui ne vient pas de PyPI : une adresse, un chemin, `nom @ adresse`, `-e`.
-    HorsRegistre,
+    /// Un paquet local, hors de PyPI : un chemin, `-e .`, `nom @ file:…`, une archive nommée par son fichier.
+    Locale,
+    /// Un paquet distant, hors de PyPI : une adresse, un dépôt Git (`-e git+…`, `nom @ https://…`) : non vérifié.
+    Distante,
     /// Un paquet de PyPI ; `None` : d'une forme refusée (compté).
     Paquet(Option<Paquet>),
 }
@@ -615,8 +733,14 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
         None => ligne,
     };
     let ligne = ligne.trim();
+    // Une adresse qui n'est pas un fichier de ce disque : distante.
+    let distante = |t: &str| (t.contains("://") && !t.contains("file://")) || t.contains("git+");
     if ligne.starts_with("-e") || ligne.starts_with("--editable") || ligne.starts_with(['.', '/', '\\']) {
-        return Some(Exigence::HorsRegistre);
+        return Some(if distante(ligne) {
+            Exigence::Distante
+        } else {
+            Exigence::Locale
+        });
     }
     if ligne.is_empty() || ligne.starts_with(['#', '-']) {
         return None;
@@ -625,7 +749,11 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
     // de chercher une adresse (une adresse dans un marqueur ne fait pas une référence directe).
     let exigence = ligne.split(';').next()?.trim();
     if exigence.contains("://") {
-        return Some(Exigence::HorsRegistre);
+        return Some(if distante(exigence) {
+            Exigence::Distante
+        } else {
+            Exigence::Locale
+        });
     }
     let fin_nom = exigence
         .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
@@ -638,8 +766,20 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
     if let Some(apres) = reste.strip_prefix('[') {
         reste = apres.split_once(']').map(|(_, r)| r.trim_start())?;
     }
-    if reste.starts_with('@') {
-        return Some(Exigence::HorsRegistre);
+    // Une référence directe (`nom @ …`), ou un chemin sans « ./ » (`vendor/paquet`, `C:\x`, une archive) : pas PyPI.
+    if let Some(cible) = reste.strip_prefix('@') {
+        return Some(if cible.trim_start().starts_with("file:") {
+            Exigence::Locale
+        } else {
+            Exigence::Distante
+        });
+    }
+    if reste.starts_with(['/', '\\'])
+        || reste.starts_with(":\\")
+        || reste.starts_with(":/")
+        || [".whl", ".tar.gz", ".zip"].iter().any(|f| exigence.ends_with(f))
+    {
+        return Some(Exigence::Locale);
     }
     let reste = reste
         .strip_prefix('(')
@@ -809,10 +949,24 @@ name = "pas-un-paquet"
             ),
             "[[package]]\nname = \"evil\"\nversion = \"1.0.0\"\n\"\\u0073ource\" = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
                 .to_string(),
-            format!(
-                "[[package]]\nname = \"evil\"\nversion = \"1.0.0\"\nx = \"\"\"\n{}y = \"\"\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
-                paquet_piege("[[package]]", "name", "\"serde\"")
-            ),
+            // La forme du corpus de fuzzing : le paquet caché n'a pas de source à lui, c'est la clé inconnue seule
+            // qui doit refuser (avec une source, la clé en double refusait déjà, et l'essai ne prouvait rien).
+            CHAINE_LONGUE.to_string(),
+            "[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nedition = \"2024\"\n".to_string(),
+            // Relecture de FM-4 (lecteurs-06) : `checksum` et `replace` aussi en chaîne simple, sinon la source
+            // irait au mauvais paquet.
+            "[[package]]\nname = \"evil\"\nversion = \"1.0.0\"\nchecksum = \"\"\"\n[[package]]\nname = \"a\"\n\
+             version = \"1.0.0\"\nreplace = \"\"\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+                .to_string(),
+            // Relecture de FM-4 (lecteurs-01) : hors d'un paquet aussi, un tableau en ligne en tête ou une chaîne
+            // sur plusieurs lignes sous [metadata] cacheraient un paquet que Cargo lit.
+            "version = 4\npackage = [{ name = \"evil\", version = \"1.0.0\", source = \"registry+https://github.com/rust-lang/crates.io-index\" }]\n\n\
+             [metadata]\nx = \"\"\"\n[[package]]\n[metadata]\n\"\"\"\n"
+                .to_string(),
+            format!("{}[metadata]\nx = 1\n", paquet_piege("[[package]]", "name", "\"a\"")),
+            format!("{}[metadata]\n\"a\\u0062\" = \"c\"\n", paquet_piege("[[package]]", "name", "\"a\"")),
+            format!("version = \"4\"\n{}", paquet_piege("[[package]]", "name", "\"a\"")),
+            format!("{}[[patch.unused]]\nname = \"a\"\nedition = \"2024\"\n", paquet_piege("[[package]]", "name", "\"b\"")),
             format!(
                 "{}dependencies = [\n \"a\",\n[[package]]\n",
                 paquet_piege("[[package]]", "name", "\"a\"")
@@ -830,7 +984,40 @@ name = "pas-un-paquet"
         );
         let l = cargo_lock(ecrit.as_bytes()).unwrap();
         assert_eq!(l.paquets, [p(Ecosysteme::Crates, "a", Some("1.0.0"))]);
-        assert_eq!(l.hors_registre, 1);
+        assert_eq!(
+            (l.hors_registre, l.distants),
+            (0, 1),
+            "source Git : distante, non vérifiée"
+        );
+        // [root] (v1) est un paquet comme un autre ; [[patch.unused]] n'installe rien ; [metadata] de la v1 se lit.
+        let v1 = "[root]\nname = \"evil\"\nversion = \"1.0.0\"\n\
+                  source = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n\
+                  [[patch.unused]]\nname = \"c\"\nversion = \"2.0.0\"\n\
+                  source = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n\
+                  [metadata]\n\"checksum evil 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)\" = \"00\"\n";
+        let l = cargo_lock(v1.as_bytes()).unwrap();
+        assert_eq!(l.paquets, [p(Ecosysteme::Crates, "evil", Some("1.0.0"))]);
+    }
+
+    /// Les cas piégés du corpus de fuzzing (`fm4r2-*`, hors du dépôt) : là-bas, la cible ne prouve que l'absence de
+    /// panique ; ici, chacun doit rendre le fichier illisible.
+    const CHAINE_LONGUE: &str = "[[package]]\nname = \"evil\"\nversion = \"1.0.0\"\nx = \"\"\"\n[[package]]\n\
+                                 name = \"serde\"\nversion = \"1.0.0\"\ny = \"\"\"\n\
+                                 source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+
+    #[test]
+    fn pieges_du_corpus_illisibles() {
+        for piege in [
+            CHAINE_LONGUE,
+            "[[package]]\nname = \"evil\"\nversion = \"1.0.0\"\n\
+             \"\\u0073ource\" = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+            "[[package]]\nname = \"a\"\nversion = \"1.0.0\"\n\
+             source = \"registry+https://github.com/rust-lang/crates.io-index\"\ndependencies = [\"a\"] # x\n\n\
+             [[package]]\nname = \"b\"\nversion = \"1.0.0\"\n\
+             source = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+        ] {
+            assert_eq!(cargo_lock(piege.as_bytes()), None, "{piege}");
+        }
     }
 
     /// Un paquet tiré d'un miroir : jugé par le nom de son archive quand l'adresse en a la forme, sinon compté et dit ;
@@ -850,18 +1037,41 @@ name = "pas-un-paquet"
             vec![
                 p(Ecosysteme::Npm, "@p/s", Some("2.0.0")),
                 p(Ecosysteme::Npm, "evil", Some("1.0.0")),
+                p(Ecosysteme::Npm, "inconnu", Some("1.0.0")),
                 p(Ecosysteme::Npm, "lodash", Some("4.17.21")),
                 p(Ecosysteme::Npm, "piege-invente", Some("1.0.0")),
             ]
         );
-        // Hors registre : l'adresse inconnue et le dépôt Git ; d'un autre hôte, à la forme d'une archive : deux.
-        assert_eq!((l.hors_registre, l.discordants, l.ecartes, l.miroirs), (2, 1, 0, 2));
+        // Relecture de FM-4 (lecteurs-03) : l'adresse inconnue est jugée par le nom de son entrée, comme un miroir
+        // (trois) ; le dépôt Git est distant, non vérifié (jamais une simple note).
+        assert_eq!(
+            (l.hors_registre, l.distants, l.discordants, l.ecartes, l.miroirs),
+            (0, 1, 1, 0, 3)
+        );
         let v1 = br#"{"lockfileVersion":1,"dependencies":{
             "a":{"version":"1.0.0","resolved":"https://example.invalid/a.tgz"},
-            "b":{"version":"1.0.0","resolved":"https://registry.npmjs.org/c/-/c-1.0.0.tgz"}
+            "b":{"version":"1.0.0","resolved":"https://registry.npmjs.org/c/-/c-1.0.0.tgz"},
+            "d":{"resolved":"https://example.invalid/d.tgz"}
         }}"#;
         let l = package_lock(v1).unwrap();
-        assert_eq!((l.hors_registre, l.discordants, l.paquets.len()), (1, 1, 2));
+        assert_eq!((l.miroirs, l.distants, l.discordants, l.paquets.len()), (1, 1, 1, 3));
+        // Relecture de FM-4 (lecteurs-08) : l'hôte du registre, mais une adresse sans la forme d'une archive : on ne
+        // sait pas ce qu'il y sert, dite comme une discordance.
+        for adresse in [
+            "https://registry.npmjs.org/evil/%2d/evil-1.0.0.tgz",
+            "https://registry.npmjs.org/evil/-/evil-1.0.0%2etgz",
+            "https://registry.npmjs.org/evil/-/evil-1.0.0.tgz/",
+        ] {
+            let verrou = format!(
+                r#"{{"lockfileVersion":3,"packages":{{"node_modules/evil":{{"version":"1.0.0","resolved":"{adresse}"}}}}}}"#
+            );
+            let l = package_lock(verrou.as_bytes()).unwrap();
+            assert_eq!(
+                (l.discordants, l.paquets.clone()),
+                (1, vec![p(Ecosysteme::Npm, "evil", Some("1.0.0"))]),
+                "{adresse}"
+            );
+        }
     }
 
     #[test]
@@ -887,6 +1097,8 @@ name = "pas-un-paquet"
             ]
         );
         assert_eq!(l.ecartes, 2);
+        // Le lien : local ; le dépôt Git : distant ; l'archive du registre d'une autre forme : discordante.
+        assert_eq!((l.hors_registre, l.distants, l.discordants), (1, 1, 1));
         let v1 = br#"{"lockfileVersion":1,"dependencies":{
             "a":{"version":"1.0.0","dependencies":{"b":{"version":"2.0.0"}}},
             "c":{"version":"npm:@portee/vrai@3.0.0"},
@@ -896,9 +1108,9 @@ name = "pas-un-paquet"
         }}"#;
         let l = package_lock(v1).unwrap();
         assert_eq!(
-            (l.hors_registre, l.ecartes),
-            (2, 1),
-            "github:, file: comptés ; alias sans version écarté"
+            (l.hors_registre, l.distants, l.ecartes),
+            (1, 1, 1),
+            "file: local, github: distant ; alias sans version écarté"
         );
         assert_eq!(
             package_lock(v1).unwrap().paquets,
@@ -992,6 +1204,26 @@ name = "pas-un-paquet"
         );
         assert_eq!(l.renvois, ["base.txt", "autre.txt", "contraintes.txt", "colle.txt"]);
         assert_eq!(l.ecartes, 0);
+        // Relecture de FM-4 (lecteurs-02) : pip coupe aussi à « \r » seul, \x0c… et suit « # coding: » ; un paquet
+        // caché derrière un commentaire pour nous serait installé par lui : forme non reconnue.
+        for piege in [
+            &b"# x\revil-invente==1.0\n"[..],
+            b"sain==1.0 #\x0cevil-invente==6.6.6\n",
+            b"sain==1.0\n# x\xc2\x85evil-invente==6.6.6\n",
+            b"# coding: utf-7\n# +AAo-evil-invente==6.6.6\n",
+            b"#!/usr/bin/env x\n# -*- coding=unicode_escape -*-\n",
+        ] {
+            assert!(requirements(piege).is_none(), "{piege:?}");
+        }
+        for sain in [
+            &b"# -*- coding: utf-8 -*-\nsain==1.0\r\n"[..],
+            b"# coding=UTF8\nsain==1.0\n",
+        ] {
+            assert_eq!(
+                requirements(sain).unwrap().paquets,
+                [p(Ecosysteme::PyPI, "sain", Some("1.0"))]
+            );
+        }
     }
 
     /// Relecture de FM-4 (lecteurs-04) : ce qui ne vient pas de PyPI est compté, jamais tu ; un autre index est dit.
@@ -999,11 +1231,13 @@ name = "pas-un-paquet"
     fn requirements_hors_registre_et_autre_index() {
         let l = requirements(
             b"-e .\n./local-invente\ngit+https://example.invalid/x.git\nnom-invente @ https://example.invalid/n.whl\n\
-              sain-invente==1.0\n--extra-index-url https://index.example.invalid/simple\n",
+              sain-invente==1.0\n--extra-index-url https://index.example.invalid/simple\n\
+              nom-invente @ file:../dossier-x\nvendor/paquet-invente\npaquet_invente-1.0-py3-none-any.whl\n",
         )
         .unwrap();
         assert_eq!(l.paquets, [p(Ecosysteme::PyPI, "sain-invente", Some("1.0"))]);
-        assert_eq!((l.hors_registre, l.autre_index), (4, true));
+        // Locaux : -e ., ./local, @ file:, vendor/…, l'archive ; distants : le dépôt Git, l'adresse.
+        assert_eq!((l.hors_registre, l.distants, l.autre_index), (5, 2, true));
         let pypi = requirements(b"--index-url https://pypi.org/simple/\nsain-invente==1.0\n").unwrap();
         assert!(!pypi.autre_index);
         assert!(
