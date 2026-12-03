@@ -1032,6 +1032,12 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
     if fin_d_archive {
         return Some(Exigence::Locale);
     }
+    // Un « / » ou un « \ » n'importe où avant les options : un chemin pour pip (`_looks_like_path`), qui installe le
+    // dossier s'il existe (`requests==2.31.0/`, `a b/`) ; aucun nom, extra ni version de PEP 508 n'en porte. Après les
+    // adresses distantes (`p==1.0@//hôte/x`, un partage) et après (a) (`fi<TAB>le:\\hôte\p`).
+    if sans_options.contains(['/', '\\']) {
+        return Some(Exigence::Locale);
+    }
     // (c) Le filet : une extension d'archive ailleurs qu'à la fin, suivie d'un signe hors lettres et chiffres
     // (`x.zip-autre`, `p==1.0@~x.zip#y`), est une forme que nous ne jugeons pas : écartée. Suivie d'une lettre,
     // elle fait partie d'un nom (`backports.tarfile`) : sur les noms de PyPI de décembre 2026, deux seulement
@@ -2083,6 +2089,16 @@ paquet-1.0.whl
     #[test]
     fn requirements_coupe_a_l_espace_comme_pip() {
         for ligne in ["paquet-invente\u{a0}-x.zip", "paquet-invente\u{3000}-x.whl"] {
+            assert_eq!(compte_sans_paquet(ligne), (1, 0, 0), "{ligne:?}");
+        }
+    }
+
+    /// Relecture de FM-4 (passe 10, pip-02) : pip prend pour un chemin toute exigence qui porte « / » ou « \ »
+    /// (`_looks_like_path`) et installe le dossier s'il existe. Un « / » ou un « \ » n'importe où rend la ligne locale,
+    /// pas seulement juste après le nom.
+    #[test]
+    fn requirements_chemin_n_importe_ou_local() {
+        for ligne in ["requests==2.31.0/", "a b/", "p>=1/x", "a\u{a0}b/", "p==1.0\\x"] {
             assert_eq!(compte_sans_paquet(ligne), (1, 0, 0), "{ligne:?}");
         }
     }
