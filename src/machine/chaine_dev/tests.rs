@@ -1288,17 +1288,17 @@ fn special_dit_lien_ou_fichier_special() {
     );
 }
 
-/// Relecture de FM-4 (passe 6, lecteurs-07a) : un `package-lock.json` refusé pour trop d'objets et de tableaux n'est
-/// pas dit « forme non reconnue ».
+/// Relecture de FM-4 (passe 6, lecteurs-07a ; passe 7, lecteurs-05) : un `package-lock.json` refusé pour trop
+/// d'ouvrants n'est pas dit « forme non reconnue », ni « objets ou tableaux » : le compte prend ceux des textes.
 #[test]
 fn trop_d_objets_dit_a_part() {
     assert_eq!(
-        non_lu(&NonLu::TropDObjets),
-        "plus de 1700000 objets ou tableaux, non lu"
+        crate::langue::en_francais(|| non_lu(&NonLu::TropDObjets)),
+        "plus de 1 700 000 « { » ou « [ », textes compris, non lu"
     );
     assert_eq!(
         crate::langue::en_anglais(|| non_lu(&NonLu::TropDObjets)),
-        "over 1700000 objects or arrays, not read"
+        "over 1,700,000 \"{\" or \"[\", strings included, not read"
     );
 }
 
@@ -1357,6 +1357,64 @@ fn variable_sans_dossier_en_reserve() {
     );
     let c = juger_failles(&r, || unreachable!("aucun Cargo.lock"), &mut |_| unreachable!());
     assert!(!c[0].verifie, "{}", c[0].message);
+}
+
+/// Relecture de FM-4 (passe 7, recherche-textes-04) : une variable faite de séparateurs est dite « posée sans
+/// dossier » même quand le registre de Cargo a un élément non lu (son `cache` est un lien) ; seul un chemin relatif
+/// de la variable la fait taire, dit à sa place.
+#[cfg(unix)]
+#[test]
+fn variable_sans_dossier_meme_registre_non_lu() {
+    let j = crate::essais::Jetable::nouveau("chaine-dev-sans-dossier-registre");
+    let registre = j.join("registry");
+    std::fs::create_dir_all(j.join("ailleurs")).unwrap();
+    std::fs::create_dir_all(&registre).unwrap();
+    std::os::unix::fs::symlink(j.join("ailleurs"), registre.join("cache")).unwrap();
+    let mut r = projets::chercher(&[], &[], Some(&registre));
+    r.nommes = true;
+    assert!(
+        r.non_lus.iter().any(|(_, n)| matches!(n, NonLu::Lien)),
+        "{:?}",
+        r.non_lus
+    );
+    let attendu = "VANGUARD_DOSSIERS_DE_PROJETS posée sans dossier : aucun dossier de projets n'est cherché";
+    let c = juger(&r, &mut |_| unreachable!("aucun paquet"));
+    assert!(!c[0].verifie && c[0].message.contains(attendu), "{}", c[0].message);
+    let mut r = projets::chercher(&[], &[PathBuf::from("relatif-invente")], Some(&registre));
+    r.nommes = true;
+    let c = juger(&r, &mut |_| unreachable!("aucun paquet"));
+    assert!(
+        !c[0].verifie && !c[0].message.contains(attendu) && c[0].message.contains("pas un chemin complet"),
+        "{}",
+        c[0].message
+    );
+}
+
+/// Relecture de FM-4 (passe 7, recherche-textes-03) : l'en-tête des dossiers est borné (`EN_TETE_MAX`) : cinq dossiers
+/// et cinq dossiers par défaut absents de 120 caractères ne font plus couper les réserves courtes par `PHRASE_MAX`.
+#[test]
+fn en_tete_borne_garde_les_reserves_courtes() {
+    let long = |i: usize| PathBuf::from(format!("/maison/inventee/{}{i}", "d".repeat(102)));
+    assert_eq!(chemin(&long(0)).chars().count(), 120);
+    let mut r = recherche(vec![(
+        "/p/package-lock.json",
+        vec![paquet(Ecosysteme::Npm, "a-inventee", Some("1.0.0"))],
+    )]);
+    r.dossiers = (0..5).map(long).collect();
+    r.absents = (5..10).map(long).collect();
+    r.fichiers[0].1.discordants = 1;
+    r.fichiers[0].1.options_ecartees = 1;
+    r.trop_profonds = 2;
+    r.liens = 3;
+    let c = juger(&r, &mut |_| Source::Lue(Base::default()));
+    let m = &c[0].message;
+    assert!(!c[0].verifie);
+    assert!(
+        m.contains("(verrou retouché ?)")
+            && m.contains("2 dossiers à plus de")
+            && m.contains("3 liens symboliques non suivis"),
+        "{m}"
+    );
 }
 
 /// Relecture de FM-4 (passe 6, recherche-03) : la liste des dossiers nommés absents, longue, vient après les réserves

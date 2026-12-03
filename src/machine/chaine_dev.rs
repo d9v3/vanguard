@@ -34,6 +34,9 @@ const NOMMES_MAX: usize = 5;
 const PHRASE_MAX: usize = 1_200;
 /// Longueur affichée d'un chemin nommé.
 const CHEMIN_MAX: usize = 120;
+/// Longueur affichée des dossiers en tête d'une phrase de réserve : cinq dossiers longs (de la variable, ou par défaut
+/// absents) ne poussent pas une réserve courte au-delà de `PHRASE_MAX`.
+const EN_TETE_MAX: usize = 300;
 
 /// La recherche des projets de ce bilan, faite une fois pour les règles de la chaîne de développement ; `None` : le
 /// dossier personnel est inconnu.
@@ -154,10 +157,13 @@ fn non_lu(n: &NonLu) -> String {
             "unrecognised format, or over {} packages",
             crate::protection::osv::verrous::PAQUETS_MAX
         ),
+        // Le compte prend aussi ceux des textes : « objets ou tableaux » serait faux à la lettre.
         NonLu::TropDObjets => trf!(
-            "plus de {} objets ou tableaux, non lu",
-            "over {} objects or arrays, not read",
-            crate::protection::osv::verrous::OUVRANTS_MAX
+            "plus de {} « {{ » ou « [ », textes compris, non lu",
+            "over {} \"{{\" or \"[\", strings included, not read",
+            crate::protection::fuites::milliers(
+                u64::try_from(crate::protection::osv::verrous::OUVRANTS_MAX).unwrap_or(u64::MAX)
+            )
         ),
         NonLu::Systeme(e) if e.is_empty() => tr!("illisible", "unreadable").to_string(),
         NonLu::Systeme(e) => affichable(e),
@@ -208,7 +214,13 @@ fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<Str
         ));
     }
     // Une variable posée qui ne donne aucun dossier (« : », un reste de « $A:$B ») : rien n'a été cherché.
-    if r.nommes && r.dossiers.is_empty() && r.absents.is_empty() && r.non_lus.is_empty() {
+    // Les chemins relatifs de la variable sont rangés en non lus (`NonLu::Relatif`) : seuls eux font taire cette
+    // réserve, pas ce que le registre de Cargo n'a pas pu lire.
+    if r.nommes
+        && r.dossiers.is_empty()
+        && r.absents.is_empty()
+        && !r.non_lus.iter().any(|(_, n)| matches!(n, NonLu::Relatif))
+    {
         v.push(trf!(
             "{} posée sans dossier : aucun dossier de projets n'est cherché",
             "{} set without a folder: no project folder is searched",
@@ -670,6 +682,7 @@ pub(crate) fn juger_selon(r: &Recherche, sujet: Sujet, source: &mut dyn FnMut(Ec
     };
     if !reserves.is_empty() {
         let reserves = reserves.join(" ; ");
+        let dossiers = couper(&dossiers, EN_TETE_MAX);
         constats.push(impossible(
             CAT,
             &couper(
@@ -1008,6 +1021,7 @@ pub(crate) fn juger_failles(
     // Sans la copie de crates.io, aucune bibliothèque n'a été jugée : la réserve compte celles qui ne l'ont pas été.
     let juges = if base.is_some() { juges } else { 0 };
     if !reserves.is_empty() {
+        let dossiers = couper(&dossiers, EN_TETE_MAX);
         constats.push(impossible(
             CAT,
             &couper(

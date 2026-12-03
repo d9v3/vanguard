@@ -38,7 +38,7 @@ fn interroger(debut: &str) -> Option<String> {
 }
 
 /// « 52 372 427 » en français, « 52,372,427 » en anglais.
-fn milliers(n: u64) -> String {
+pub(crate) fn milliers(n: u64) -> String {
     let separateur = if crate::langue::anglais() { ',' } else { ' ' };
     let chiffres = n.to_string();
     let mut sortie = String::new();

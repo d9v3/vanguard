@@ -23,8 +23,9 @@ const LIGNES_MAX: usize = 2_000_000;
 /// majorant de ses objets et tableaux, comptés avant `serde_json::from_slice`. Sans `preserve_order` (le programme
 /// publié), un objet non vide réserve une feuille de BTreeMap : environ 700 octets au pic, pour 5 octets lus.
 /// Mesuré (serde_json 1.0.154, cible musl, pic du processus) à cette borne : 1,7 million d'objets à une clé, 1,15 Gio
-/// à plat et 1,09 Gio imbriqués ; autant de tableaux, 0,29 Gio ; le pire, ces objets puis des « 0, » jusqu'aux 32 Mio
-/// permis, 1,49 Gio (des chaînes longues à la place des « 0, », 1,20 Gio). À 2 millions, ce pire faisait 1,66 Gio.
+/// à plat et 1,09 Gio imbriqués ; autant de tableaux, 0,29 Gio ; le pire mesuré, ces objets puis des « 0, »
+/// jusqu'aux 32 Mio permis, 1,49 Gio (des chaînes longues à la place des « 0, », 1,20 Gio). À 2 millions, ce pire
+/// faisait 1,66 Gio.
 /// Un vrai verrou en a environ 6 par Kio (190 000 pour 32 Mio).
 pub(crate) const OUVRANTS_MAX: usize = 1_700_000;
 /// Un nom de paquet : 214 au plus chez npm (portée comprise), 64 chez crates.io.
