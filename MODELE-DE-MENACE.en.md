@@ -220,7 +220,8 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   at each call: the same refused list is not downloaded again at each check (the same for the Arch tracker and EPSS). A
   list that CISA has not republished for 14 days is reported as not checked (a frozen mirror sending the same list every
   day), and is no longer read beyond a month. The catalog's caveats (copy not refreshed, refused, frozen) are stated
-  wherever it is used (Arch check, outdated software, Rust library flaws, report draft); with no exploited flaw found,
+  wherever it is used (Arch check, outdated software, Rust library flaws, report draft, which goes to a vendor and only
+  states their kind); with no exploited flaw found,
   the Arch check and the Rust library one are then "not checked" (in the Arch check, under deliberate offline work, no
   copy and a copy that is only not refreshed are stated in the message alone; a list frozen when the copy was taken,
   even for more than a month, unreadable, with a refused seal or with an unreadable or future date removes "checked"
@@ -335,14 +336,18 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   reservation; its crates.io indexes only; a private index is counted and stated as a note, not judged; a link to a
   registry folder is stated, a package's link judged by its name): `Cargo.lock` (read closed, inside a package as
   outside: a key, header or value Cargo does not write makes it unreadable, stated), `package-lock.json` (v1 to v3, at
-  most 1.7 million objects and arrays, counted before parsing to bound memory (1.49 GiB at the worst measured),
+  most 1.7 million "{" and "[", those in strings included, counted before parsing to bound memory (1.49 GiB at the worst
+  measured),
   otherwise refused and stated as such; read as npm installs it: `packages` as soon as it is there, `dependencies` only
   without it; a package from another host than the registry is judged under its name and its archive's name, and counted
   in a note; a registry address without the form of an archive is stated as a reservation), `requirements*.txt` (only
   `==` versions; a line ending or a "coding" that pip would read otherwise than Vanguard makes the file unreadable,
-  stated; an options line that pip would read otherwise, several options, an abbreviation, quotes or a backslash, is set
-  aside and counted separately; a comment is cut as pip cuts it; continued lines are joined as pip does; `-r` and `-c`
-  references followed inside the project only; another index named by `--index-url`, `--extra-index-url`, `--find-links`
+  stated (the encoding name read as pip does, in ASCII; an empty name or more than one declaration, refused); edge
+  blanks are Python's; an options line that pip would read otherwise, several options, an abbreviation, quotes or a
+  backslash, an extra word after its value, a control character or a "${" variable, is set aside and counted separately;
+  a comment is cut as pip cuts it; continued lines are joined as pip does; `-r` and `-c` references followed inside the
+  project only, an address (`file:`, `http:`, `https:`) stated as not followed; another index named by `--index-url`,
+  `--extra-index-url`, `--find-links`
   or `--pypi-url` stated in a note). Lock files of another format (`yarn.lock`, `pnpm-lock.yaml`, `bun.lock`,
   `bun.lockb`, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `pdm.lock`, `deno.lock`, `pylock.toml`, `conda-lock.yml`) are
   not read: counted under the same file bound, links included, never opened, they are stated as a reservation with their

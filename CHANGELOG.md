@@ -42,10 +42,14 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   faux sain (liste non complète : tout autre verrou n'est ni lu ni compté). Un dossier nommé par
   `VANGUARD_DOSSIERS_DE_PROJETS` introuvable, cette variable posée sans aucun dossier, ou un `CARGO_HOME` posé mais
   introuvable, est une réserve ; les dossiers par défaut absents sont nommés. pip : une ligne d'options que pip lirait
-  autrement (plusieurs options, abréviation, guillemets ou barre inverse) est écartée et comptée à part ; un commentaire
+  autrement (plusieurs options, abréviation, guillemets ou barre inverse, mot en trop après sa valeur, caractère de
+  contrôle, variable « ${ ») est écartée et comptée à part ; la déclaration « coding » est lue comme pip (un nom vide ou
+  deux déclarations rendent le fichier illisible), les blancs de bord sont ceux de Python, un renvoi `file:` est dit non
+  suivi ; un commentaire
   est coupé comme pip le coupe, `-r=x` nomme « =x » comme pour pip, `--pypi-url` est dit comme les autres index, et les
-  lignes continuées sont jointes comme pip le fait. Un `package-lock.json` de plus de 1,7 million d'objets et de
-  tableaux est refusé avant l'analyse, et dit comme tel : 1,49 Gio de mémoire au pire mesuré (ces objets, puis des zéros
+  lignes continuées sont jointes comme pip le fait. Un `package-lock.json` de plus de 1,7 million de « { » et de « [ »
+  (ceux des textes compris) est refusé avant l'analyse, et dit comme tel : 1,49 Gio de mémoire au pire mesuré (ces
+  objets, puis des zéros
   jusqu'aux 32 Mio permis), au lieu de 4,3. Au bilan d'Arch, une variante, une fiche illisible ou un suivi peu tenu
   laissent « non vérifié », avec ou sans faille trouvée, tant qu'aucune faille corrigée n'attend et qu'aucune faille
   n'est montée (paquet exposé, catalogue de la CISA, EPSS) ; un classement EPSS suspect ou sous réserve aussi. Au bilan
@@ -54,7 +58,8 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   datée dans le futur, ou un EPSS suspect, retirent « vérifié » même alors ; hors ligne, un refus reçu avant la coupure
   n'est plus redit : la copie est dite seulement vieille. Le catalogue de la CISA est donné
   avec ses réserves (copie vieille ou refusée) au bilan d'Arch, aux logiciels dépassés, aux failles des bibliothèques
-  Rust et au brouillon de signalement, et un suivi d'Arch peu tenu y est dit.
+  Rust et au brouillon de signalement (qui part chez un éditeur : le genre de chaque réserve seul, dans sa langue), et
+  un suivi d'Arch peu tenu y est dit.
 
 - **Linux : Vanguard lit lui-même le suivi de sécurité d'Arch, sans arch-audit.** La liste entière vient de
   security.archlinux.org, gardée un jour, sous la même garde que le catalogue de la CISA (moins de 1 000 groupes, un

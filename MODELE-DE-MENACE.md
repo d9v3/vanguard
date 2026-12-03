@@ -230,7 +230,8 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   le suivi d'Arch et l'EPSS). Une liste que la CISA n'a pas republiée depuis 14 jours est dite non vérifiée (un miroir
   figé qui renvoie chaque jour la même liste), et n'est plus lue au-delà d'un mois. Les réserves du catalogue (copie non
   rafraîchie, refusée, figée) sont dites partout où il sert (bilan d'Arch, logiciels dépassés, failles des bibliothèques
-  Rust, brouillon de signalement) ; sans faille exploitée trouvée, le bilan d'Arch et celui des bibliothèques Rust sont
+  Rust, brouillon de signalement, qui part chez un éditeur et n'en dit que le genre) ; sans faille exploitée trouvée, le
+  bilan d'Arch et celui des bibliothèques Rust sont
   alors « non vérifié » (au bilan d'Arch, sous le travail sans Internet voulu, l'absence de copie et une copie seulement
   pas rafraîchie sont dites dans le message seul ; une liste figée à la prise de la copie, même depuis plus d'un mois,
   illisible, au sceau refusé ou de date illisible ou future retire « vérifié » même alors ; limite : hors ligne, un
@@ -348,15 +349,19 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   registre de Cargo (celui de `CARGO_HOME` s'il est posé : relatif ou introuvable, une réserve ; ses index de crates.io
   seulement ; un index privé est compté et dit en note, non jugé ; un lien vers un dossier du registre est dit, celui
   d'un paquet jugé par son nom) : `Cargo.lock` (lu fermé, dans un paquet comme hors d'eux : une clé, un en-tête ou une
-  valeur que Cargo n'écrit pas le rend illisible, dit), `package-lock.json` (v1 à v3, au plus 1,7 million d'objets et de
-  tableaux, comptés avant l'analyse pour borner la mémoire (1,49 Gio au pire mesuré), sinon refusé et dit comme tel ; lu
+  valeur que Cargo n'écrit pas le rend illisible, dit), `package-lock.json` (v1 à v3, au plus 1,7 million de « { » et de
+  « [ », ceux des textes compris, comptés avant l'analyse pour borner la mémoire (1,49 Gio au pire mesuré), sinon refusé
+  et dit comme tel ; lu
   comme npm l'installe : `packages` dès qu'il est là, `dependencies` seulement sans lui ; un paquet d'un autre hôte que
   le registre est jugé sous son nom et sous celui de son archive, et compté en note ; une adresse du registre sans la
-  forme d'une archive est dite en réserve), `requirements*.txt` (les seules versions `==` ; une fin de ligne ou un
-  « coding » que pip lirait autrement que Vanguard rend le fichier illisible, dit ; une ligne d'options que pip lirait
-  autrement, plusieurs options, une abréviation, des guillemets ou une barre inverse, est écartée et comptée à part ; un
+  forme d'une archive est dite en réserve), `requirements*.txt` (les seules versions `==` ; une fin de ligne ou un «
+  coding » que pip lirait autrement que Vanguard rend le fichier illisible, dit (le nom du codage lu comme pip, en
+  ASCII ; un nom vide ou plus d'une déclaration, refusés) ; les blancs de bord sont ceux de Python ; une ligne d'options
+  que pip lirait autrement, plusieurs options, une abréviation, des guillemets ou une barre inverse, un mot en trop
+  après sa valeur, un caractère de contrôle ou une variable « ${ », est écartée et comptée à part ; un
   commentaire est coupé comme pip le coupe ; les lignes continuées sont jointes comme pip ; les renvois `-r` et `-c`
-  suivis dans le projet seulement ; un autre index nommé par `--index-url`, `--extra-index-url`, `--find-links` ou
+  suivis dans le projet seulement, une adresse (`file:`, `http:`, `https:`) dite non suivie ; un autre index nommé par
+  `--index-url`, `--extra-index-url`, `--find-links` ou
   `--pypi-url` dit en note). Les verrous d'un autre format (`yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`,
   `poetry.lock`, `uv.lock`, `Pipfile.lock`, `pdm.lock`, `deno.lock`, `pylock.toml`, `conda-lock.yml`) ne sont pas lus :
   comptés sous la même borne de fichiers, liens compris, jamais ouverts, ils sont dits en réserve avec leurs formats, et

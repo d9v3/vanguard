@@ -41,9 +41,13 @@ example, finds it, to rebuild it if needed.
   (list not complete: any other lock file is neither read nor counted). A folder named by `VANGUARD_DOSSIERS_DE_PROJETS`
   that cannot be found, that variable set without any folder, or a `CARGO_HOME` set but not found, is a reservation;
   missing default folders are named. pip: an options line that pip would read otherwise (several options, an
-  abbreviation, quotes or a backslash) is set aside and counted separately; a comment is cut as pip cuts it, `-r=x`
+  abbreviation, quotes or a backslash, an extra word after its value, a control character, a "${" variable) is set aside
+  and counted separately; the "coding" declaration is read as pip does (an empty name or two declarations make the file
+  unreadable), edge blanks are Python's, a `file:` reference is stated as not followed; a comment is cut as pip cuts it,
+  `-r=x`
   names "=x" as it does for pip, `--pypi-url` is stated like the other indexes, and continued lines are joined as pip
-  does. A `package-lock.json` with more than 1.7 million objects and arrays is refused before parsing, and stated as
+  does. A `package-lock.json` with more than 1.7 million "{" and "[" (those in strings included) is refused before
+  parsing, and stated as
   such: 1.49 GiB of memory at the worst measured (those objects, then zeros up to the 32 MiB allowed), instead of 4.3.
   In the Arch check, a variant, an unreadable entry or a barely maintained tracker leave "not checked", whether or not a
   flaw is found, as long as no fixed flaw is pending and no flaw is raised (exposed package, CISA catalog, EPSS); a
@@ -52,7 +56,8 @@ example, finds it, to rebuild it if needed.
   more than a month), unreadable, with a refused seal or dated in the future, or a suspect EPSS, removes "checked" even
   then; offline, a refusal received before going offline is no longer repeated: the copy is called only old. The CISA
   catalog is given with its caveats (old or refused copy) to the Arch check, to
-  outdated software, to Rust library flaws and to the report draft, and a barely maintained Arch tracker is stated
+  outdated software, to Rust library flaws and to the report draft (which goes to a vendor: only the kind of each
+  caveat, in its language), and a barely maintained Arch tracker is stated
   there.
 
 - **Linux: Vanguard reads the Arch security tracker itself, without arch-audit.** The whole list comes from
