@@ -656,23 +656,31 @@ fn coupe_comme_pip(texte: &str) -> bool {
         '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}' => true,
         _ => false,
     });
-    // Comme `re.search(r"coding[:=]")` de pip : la première occurrence suivie de « : » ou « = », pas la première
-    // tout court (« # decoding notes, coding: utf-7 » est de l'UTF-7 pour lui).
-    let autre_codage = texte.split('\n').take(2).any(|ligne| {
-        let Some(nom) = ligne
-            .match_indices("coding")
-            .filter(|_| ligne.starts_with('#'))
-            .find_map(|(i, m)| ligne.get(i.saturating_add(m.len())..)?.strip_prefix([':', '=']))
-        else {
-            return false;
-        };
-        let nom: String = nom
-            .trim_start()
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
-            .collect();
-        !matches!(nom.to_ascii_lowercase().as_str(), "utf-8" | "utf8" | "utf_8")
-    });
+    // Comme `PEP263_ENCODING_RE.search` de pip (`rb"coding[:=]\s*([-\w.]+)"`, sur des octets : `\s` et `\w` ASCII
+    // seulement) : identique sur l'occurrence lue, fermé sur le reste. Plus d'une occurrence dans les deux premières
+    // lignes, un nom vide (pip passerait à l'occurrence suivante) ou un autre codage que l'UTF-8 : refusé.
+    let declarations: Vec<&str> = texte
+        .split('\n')
+        .take(2)
+        .filter(|ligne| ligne.starts_with('#'))
+        .flat_map(|ligne| {
+            ligne
+                .match_indices("coding")
+                .filter_map(|(i, m)| ligne.get(i.saturating_add(m.len())..)?.strip_prefix([':', '=']))
+        })
+        .collect();
+    let autre_codage = match declarations.as_slice() {
+        [] => false,
+        [nom] => {
+            let nom: String = nom
+                .trim_start_matches([' ', '\t', '\r', '\x0b', '\x0c'])
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                .collect();
+            !matches!(nom.to_ascii_lowercase().as_str(), "utf-8" | "utf8" | "utf_8")
+        }
+        _ => true,
+    };
     !fin_de_ligne_etrangere && !autre_codage
 }
 
@@ -1438,6 +1446,38 @@ name = "pas-un-paquet"
             assert_eq!(
                 requirements(sain).unwrap().paquets,
                 [p(Ecosysteme::PyPI, "sain", Some("1.0"))]
+            );
+        }
+    }
+
+    /// Relecture de FM-4 (passe 7, lecteurs-01) : la déclaration de codage lue comme le motif d'octets de pip (blancs
+    /// et lettres ASCII seulement), fermée sur le reste. Un blanc que pip ne saute pas (U+00A0, U+3000, \x1f) lui fait
+    /// prendre l'occurrence suivante (latin-1, où l'octet 85 coupe la ligne) : refusé, seul (nom vide) comme suivi
+    /// d'une autre ; deux occurrences, refusées même lisibles.
+    #[test]
+    fn requirements_codage_lu_comme_pip() {
+        for piege in [
+            "# coding:\u{a0}utf-8 coding:latin-1\n# note \u{145}paquet-invente==6.6.6\n".as_bytes(),
+            "# coding:\u{3000}utf-8 coding:latin-1\n# note \u{145}paquet-invente==6.6.6\n".as_bytes(),
+            b"# coding:\x1futf-8 coding:latin-1\n# note \xc5\x85paquet-invente==6.6.6\n",
+            "# coding:\u{a0}utf-8\nsain==1.0\n".as_bytes(),
+            "# coding:\u{3000}utf-8\nsain==1.0\n".as_bytes(),
+            b"# coding:\x1futf-8\nsain==1.0\n",
+            b"# coding: \nsain==1.0\n",
+            b"# coding: utf-8\n# coding: utf-8\nsain==1.0\n",
+            b"# coding: utf-8 coding: latin-1\nsain==1.0\n",
+        ] {
+            assert!(requirements(piege).is_none(), "{piege:?}");
+        }
+        for sain in [
+            &b"# coding:\tutf-8\nsain==1.0\n"[..],
+            b"# -*- coding=utf_8 -*-\nsain==1.0\n",
+            b"sain==1.0 # coding: latin-1\n",
+        ] {
+            assert_eq!(
+                requirements(sain).unwrap().paquets,
+                [p(Ecosysteme::PyPI, "sain", Some("1.0"))],
+                "{sain:?}"
             );
         }
     }
