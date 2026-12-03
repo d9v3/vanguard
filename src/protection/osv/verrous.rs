@@ -1490,6 +1490,8 @@ name = "pas-un-paquet"
         for sain in [
             &b"# coding:\tutf-8\nsain==1.0\n"[..],
             b"# -*- coding=utf_8 -*-\nsain==1.0\n",
+            // Le nom s'arrête au premier octet non ASCII, comme pour pip : « utf-8 ».
+            "# coding: utf-8\u{e9}t\u{e9}\nsain==1.0\n".as_bytes(),
             b"sain==1.0 # coding: latin-1\n",
         ] {
             assert_eq!(
@@ -1507,6 +1509,7 @@ name = "pas-un-paquet"
     fn requirements_blancs_et_mots_comme_pip() {
         for ligne in [
             "-r base.txt x",
+            "\x1f-r base.txt x",
             "-c base.txt x",
             "--requirement base.txt x",
             "--requirement=base.txt x",
