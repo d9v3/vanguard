@@ -359,8 +359,10 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   adresse du registre sans la forme d'une archive est dite en réserve), `requirements*.txt` (les seules versions `==` ;
   une fin de ligne ou un « coding » que pip lirait autrement que Vanguard rend le fichier illisible, dit (le nom du
   codage lu comme pip, en ASCII ; un nom vide ou plus d'une déclaration, refusés) ; sans BOM ni déclaration utf-8, un
-  fichier qu'un pip ancien (24.0) lit selon la langue du poste (un octet non ASCII hors d'un pur commentaire, l'octet
-  0x85, un commentaire non ASCII fini par « \ ») est dit en réserve, pas illisible ; les blancs de bord sont ceux de
+  fichier qu'un pip ancien (24.0) lit selon la langue du poste (un octet non ASCII avant le « # » d'un commentaire,
+  blancs compris, ou sur une ligne sans commentaire, l'octet 0x85, une ligne non ASCII finie par « \ » : un accent
+  seulement dans un commentaire, même en fin de ligne de paquet, est lu pareil par tout pip) est dit en réserve, pas
+  illisible ; les blancs de bord sont ceux de
   Python ; une ligne d'options que pip lirait autrement (plusieurs options, une abréviation, des guillemets ou une barre
   inverse, un mot en trop après sa valeur, un caractère de contrôle), et toute ligne à variable « ${ » (pip la développe
   partout), est écartée et comptée à part ; un commentaire est coupé comme pip le coupe ; les lignes continuées sont
@@ -370,10 +372,12 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   `uv.lock`, `Pipfile.lock`, `pdm.lock`, `deno.lock`, `pylock.toml`, `conda-lock.yml`) ne sont pas lus : comptés sous la
   même borne de fichiers, liens compris, jamais ouverts, ils sont dits en réserve avec leurs formats, et les projets qui
   en ont ne sont jamais dits sains (liste non complète : tout autre verrou n'est ni lu ni compté). Un paquet local de
-  npm ou de pip (chemin, lien, `-e .`, `file:`, une archive aux extensions de pip, casse ignorée) est compté et dit en
-  note, non jugé ; les paquets de Cargo sans source (membres du projet, chemins) ne sont pas comptés ; un paquet d'une
-  source distante qu'on ne juge pas (dépôt Git, `-e git:` sans « + », registre privé, adresse sans nom ni version
-  lisibles, partage réseau : `file://hôte/…` ou chemin UNC) est dit en réserve, « non vérifié », jamais un sain ; une
+  npm ou de pip (chemin, lien, `-e .`, `file:`, une archive aux extensions de pip, casse ignorée, même suivie
+  d'`[extras]`) est compté et dit en note, non jugé ; une ligne de paquet à « [ » sans « ] » est écartée et comptée ;
+  les paquets de Cargo sans source (membres du projet, chemins) ne sont pas comptés ; un paquet d'une source distante
+  qu'on ne juge pas (dépôt Git, `-e git:` sans « + », registre privé, adresse sans nom ni version lisibles, partage
+  réseau : `file://hôte/…`, chemin UNC, ou cible `file:` à « %2F », « %5C » (casse ignorée) ou caractère de contrôle,
+  qu'un pip sous Windows peut tirer d'un partage) est dit en réserve, « non vérifié », jamais un sain ; une
   adresse inconnue au nom lisible est jugée par ce nom, et dite en note. Noms de fichiers sans casse, aucun lien suivi
   ni même regardé (un lien dont la cible, lue sans la suivre, est sous un dossier parcouru est dit en note, la cible
   étant jugée de toute façon ; tout autre lien, ou une cible douteuse, est nommé en réserve, et un seul suffit à garder

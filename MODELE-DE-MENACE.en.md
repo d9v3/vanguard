@@ -345,7 +345,9 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   `requirements*.txt` (only `==` versions; a line ending or a "coding" that pip would read otherwise than Vanguard makes
   the file unreadable, stated (the encoding name read as pip does, in ASCII; an empty name or more than one declaration,
   refused); without a BOM or a utf-8 declaration, a file that an older pip (24.0) reads according to the computer's
-  language (a non-ASCII byte outside a pure comment, the 0x85 byte, a non-ASCII comment ending with "\") is stated as a
+  language (a non-ASCII byte before the "#" of a comment, blanks included, or on a line without a comment, the 0x85
+  byte, a non-ASCII line ending with "\": an accent only in a comment, even at the end of a package line, is read the
+  same by every pip) is stated as a
   reservation, not unreadable; edge blanks are Python's; an options line that pip would read otherwise (several options,
   an abbreviation, quotes or a backslash, an extra word after its value, a control character), and any line with a "${"
   variable (pip expands it everywhere), is set aside and counted separately; a comment is cut as pip cuts it; continued
@@ -356,9 +358,11 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   counted under the same file bound, links included, never opened, they are stated as a reservation with their formats,
   and the projects that have them are never stated healthy (list not complete: any other lock file is neither read nor
   counted). A local npm or pip package (path, link, `-e .`, `file:`, an archive with one of pip's extensions, case
-  ignored) is counted and stated in a note, not judged; Cargo packages without a source (project members, paths) are not
-  counted; a package from a remote source that cannot be judged (Git repository, `-e git:` without "+", private
-  registry, address without a readable name and version, network share: `file://host/…` or UNC path) is stated as a
+  ignored, even followed by `[extras]`) is counted and stated in a note, not judged; a package line with "[" and no "]"
+  is set aside and counted; Cargo packages without a source (project members, paths) are not counted; a package from a
+  remote source that cannot be judged (Git repository, `-e git:` without "+", private registry, address without a
+  readable name and version, network share: `file://host/…`, UNC path, or a `file:` target with "%2F", "%5C" (case
+  ignored) or a control character, which pip under Windows can fetch from a share) is stated as a
   reservation, "not checked", never healthy; an unknown address with a readable name is judged by that name, and stated
   in a note. File names case-insensitive, no link followed nor even looked through (a link whose target, read without
   following it, lies under a searched folder is stated in a note, the target being judged anyway; any other link, or a

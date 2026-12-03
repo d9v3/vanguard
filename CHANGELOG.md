@@ -45,10 +45,13 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   autrement (plusieurs options, abréviation, guillemets ou barre inverse, mot en trop après sa valeur, caractère de
   contrôle), et toute ligne à variable « ${ » (pip la développe partout), est écartée et comptée à part ; la déclaration
   « coding » est lue comme pip (un nom vide ou deux déclarations rendent le fichier illisible) ; sans BOM ni déclaration
-  utf-8, un fichier qu'un pip ancien lit selon la langue du poste (octet non ASCII hors d'un pur commentaire, octet
-  0x85, commentaire non ASCII fini par « \ ») est dit en réserve, pas illisible ; une archive aux extensions de pip
-  (casse ignorée) et `file:` sont locaux ; `-e git:` sans « + », `file://hôte/…` et un chemin UNC (un partage, sous
-  Windows) sont des sources distantes ; les blancs de bord sont ceux de Python, un renvoi `file:` est dit non suivi ; un
+  utf-8, un fichier qu'un pip ancien lit selon la langue du poste (octet non ASCII avant le « # » d'un commentaire ou
+  sur une ligne sans commentaire, octet 0x85, ligne non ASCII finie par « \ » ; un accent seulement dans un commentaire
+  de fin de ligne ne compte pas) est dit en réserve, pas illisible ; une archive aux extensions de pip (casse ignorée,
+  même suivie d'`[extras]`) et `file:` sont locaux, une ligne de paquet à « [ » sans « ] » est écartée ; `-e git:` sans
+  « + », `file://hôte/…`, un chemin UNC et une cible `file:` à « %2F », « %5C » ou caractère de contrôle (un partage,
+  sous Windows) sont des sources distantes ; les blancs de bord sont ceux de Python, un renvoi `file:` est dit non
+  suivi ; un
   commentaire est coupé comme pip le coupe, `-r=x` nomme « =x » comme pour pip, `--pypi-url` est dit comme les autres
   index, et les lignes continuées sont jointes comme pip le fait. Un `package-lock.json` de plus de 1,7 million de « { »
   et de « [ » (ceux des textes compris) est refusé avant l'analyse, et dit comme tel : 1,49 Gio de mémoire au pire

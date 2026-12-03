@@ -44,10 +44,12 @@ example, finds it, to rebuild it if needed.
   abbreviation, quotes or a backslash, an extra word after its value, a control character), and any line with a "${"
   variable (pip expands it everywhere), is set aside and counted separately; the "coding" declaration is read as pip
   does (an empty name or two declarations make the file unreadable); without a BOM or a utf-8 declaration, a file that
-  an older pip reads according to the computer's language (a non-ASCII byte outside a pure comment, the 0x85 byte, a
-  non-ASCII comment ending with "\") is stated as a reservation, not unreadable; an archive with one of pip's extensions
-  (case ignored) and `file:` are local; `-e git:` without "+", `file://host/…` and a UNC path (a share, under Windows)
-  are remote sources; edge blanks are Python's, a `file:` reference is stated as not followed; a comment is cut as pip
+  an older pip reads according to the computer's language (a non-ASCII byte before the "#" of a comment or on a line
+  without a comment, the 0x85 byte, a non-ASCII line ending with "\"; an accent only in an end-of-line comment does not
+  count) is stated as a reservation, not unreadable; an archive with one of pip's extensions (case ignored, even
+  followed by `[extras]`) and `file:` are local, a package line with "[" and no "]" is set aside; `-e git:` without "+",
+  `file://host/…`, a UNC path and a `file:` target with "%2F", "%5C" or a control character (a share, under Windows) are
+  remote sources; edge blanks are Python's, a `file:` reference is stated as not followed; a comment is cut as pip
   cuts it, `-r=x` names "=x" as it does for pip, `--pypi-url` is stated like the other indexes, and continued lines are
   joined as pip does. A `package-lock.json` with more than 1.7 million "{" and "[" (those in strings included) is
   refused before parsing, and stated as such: 1.49 GiB of memory at the worst measured (those objects, then zeros up to
