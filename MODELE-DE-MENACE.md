@@ -372,13 +372,17 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   `uv.lock`, `Pipfile.lock`, `pdm.lock`, `deno.lock`, `pylock.toml`, `conda-lock.yml`) ne sont pas lus : comptés sous la
   même borne de fichiers, liens compris, jamais ouverts, ils sont dits en réserve avec leurs formats, et les projets qui
   en ont ne sont jamais dits sains (liste non complète : tout autre verrou n'est ni lu ni compté). Un paquet local de
-  npm ou de pip (chemin, lien, `-e .`, `file:`, une ligne qui finit par une archive aux extensions de pip, casse
-  ignorée, `[extras]` final et blancs de fin ôtés comme pip 26, même avec « @ », sauf une adresse distante après lui)
-  est compté et dit en note, non jugé ; une ligne de paquet est écartée et comptée, sans imiter pip, si elle porte un
-  caractère de contrôle hors des bords (tabulation comprise : pip ne coupe qu'à l'espace), une extension d'archive
-  ailleurs qu'à la fin suivie d'un signe hors lettres et chiffres (`x.zip-autre` ; suivie d'une lettre, elle fait partie
-  d'un nom, comme `backports.tarfile`), ou un « [ » sans « ] » juste après le nom, sauf une fin d'archive (locale) ; les
-  paquets de Cargo sans source (membres du projet, chemins) ne sont pas comptés ; un paquet d'une source distante
+  npm ou de pip (chemin, lien, `-e .`, `file:`, une ligne de paquet qui porte « / » ou « \ » avant ses options, ou qui
+  finit par une archive aux extensions de pip, casse ignorée, `[extras]` final et blancs de fin ôtés comme pip 26, même
+  avec « @ ») est compté et dit en note, non jugé ; une adresse distante après « @ » rend la ligne distante ; une ligne
+  de paquet est écartée et comptée, sans imiter pip, si son exigence (marqueur ôté) porte un caractère de contrôle hors
+  des bords (tabulation comprise : pip ne coupe qu'à l'espace, Vanguard aussi), même si elle finit par une archive ; une
+  ligne de paquet qui n'est pas locale est écartée aussi si elle porte une extension d'archive ailleurs qu'à la fin
+  suivie d'un signe hors lettres et chiffres (`x.zip-autre` ; suivie d'une lettre, elle fait partie d'un nom, comme
+  `backports.tarfile`), ou un « [ » sans « ] » juste après le nom ; une ligne de paquet dont le texte n'a pas la forme
+  de PEP 508 n'est jamais jugée comme un nom de PyPI : elle est dite (avant les options, seuls les lettres et chiffres
+  ASCII, `. _ -`, l'espace et `[ ] , < > = ! ~ * + ( )` ; tout autre signe l'écarte) ; les paquets de Cargo sans source
+  (membres du projet, chemins) ne sont pas comptés ; un paquet d'une source distante
   qu'on ne juge pas (dépôt Git, `-e git:` sans « + », registre privé, adresse sans nom ni version lisibles, partage
   réseau : `file://hôte/…`, chemin UNC, ou cible `file:` à « %2F », « %5C » (casse ignorée) ou caractère de contrôle,
   qu'un pip sous Windows peut tirer d'un partage) est dit en réserve, « non vérifié », jamais un sain ; une

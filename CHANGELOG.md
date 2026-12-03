@@ -47,16 +47,19 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   « coding » est lue comme pip (un nom vide ou deux déclarations rendent le fichier illisible) ; sans BOM ni déclaration
   utf-8, un fichier qu'un pip ancien lit selon la langue du poste (octet non ASCII avant le « # » d'un commentaire ou
   sur une ligne sans commentaire, octet 0x85, ligne non ASCII finie par « \ » ; un accent seulement dans un commentaire
-  de fin de ligne ne compte pas) est dit en réserve, pas illisible ; une ligne de paquet qui finit par une archive aux
-  extensions de pip (casse ignorée, `[extras]` final et blancs de fin ôtés, même avec « @ », sauf une adresse distante
-  après lui) et `file:` sont locaux ; une ligne de paquet à caractère de contrôle (tabulation comprise) ou à extension
-  d'archive au milieu suivie d'un signe hors lettres et chiffres (`x.zip-autre`) est écartée, comme un « [ » sans « ] »
-  juste après le nom, sauf une fin d'archive (locale) ; `-e git:` sans « + », `file://hôte/…`, un chemin UNC et une
-  cible `file:` à « %2F », « %5C » ou caractère de contrôle (un partage, sous Windows) sont des sources distantes ; les
-  blancs de bord sont ceux de Python, un renvoi `file:` est dit non suivi ; un commentaire est coupé comme pip le coupe,
-  `-r=x` nomme « =x » comme pour pip, `--pypi-url` est dit comme les autres index, et les lignes continuées sont jointes
-  comme pip le fait. Un `package-lock.json` de plus de 1,7 million de « { » et de « [ » (ceux des textes compris) est
-  refusé avant l'analyse, et dit comme tel : 1,49 Gio de mémoire au pire mesuré (ces objets, puis des zéros jusqu'aux 32
+  de fin de ligne ne compte pas) est dit en réserve, pas illisible ; une ligne de paquet qui porte « / » ou « \ » avant
+  ses options ou qui finit par une archive aux extensions de pip (casse ignorée, `[extras]` final et blancs de fin ôtés,
+  même avec « @ ») et `file:` sont locaux, et une adresse distante après « @ » rend la ligne distante ; une ligne de
+  paquet dont l'exigence (marqueur ôté) porte un caractère de contrôle (tabulation comprise) est écartée, même si elle
+  finit par une archive ; une ligne non locale à extension d'archive au milieu suivie d'un signe hors lettres et
+  chiffres (`x.zip-autre`) ou à « [ » sans « ] » juste après le nom est écartée aussi ; une ligne de paquet dont le
+  texte n'a pas la forme de PEP 508 n'est jamais jugée comme un nom de PyPI : elle est dite (options coupées à l'espace
+  seule, comme pip) ; `-e git:` sans « + », `file://hôte/…`, un chemin UNC et une cible `file:` à « %2F », « %5C » ou
+  caractère de contrôle (un partage, sous Windows) sont des sources distantes ; les blancs de bord sont ceux de Python,
+  un renvoi `file:` est dit non suivi ; un commentaire est coupé comme pip le coupe, `-r=x` nomme « =x » comme pour pip,
+  `--pypi-url` est dit comme les autres index, et les lignes continuées sont jointes comme pip le fait. Un
+  `package-lock.json` de plus de 1,7 million de « { » et de « [ » (ceux des textes compris) est refusé avant l'analyse,
+  et dit comme tel : 1,49 Gio de mémoire au pire mesuré (ces objets, puis des zéros jusqu'aux 32
   Mio permis), au lieu de 4,3. Au bilan d'Arch, une variante, une fiche illisible ou un suivi peu tenu laissent « non
   vérifié », avec ou sans faille trouvée, tant qu'aucune faille corrigée n'attend et qu'aucune faille n'est montée
   (paquet exposé, catalogue de la CISA, EPSS) ; un classement EPSS suspect ou sous réserve aussi. Au bilan d'Arch, sous
