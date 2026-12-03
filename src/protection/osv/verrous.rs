@@ -954,6 +954,16 @@ const ARCHIVES_DE_PIP: [&str; 12] = [
     ".tar.lzma",
 ];
 
+/// Le chemin sans son `[extras]` final, comme `_strip_extras` de pip (`^(.+)(\[[^\]]+\])$`) : seulement si la chaîne
+/// finit par « ] », après un « [ » suivi d'au moins un caractère sans « ] », lui-même après au moins un caractère.
+fn sans_extras(chemin: &str) -> &str {
+    chemin
+        .strip_suffix(']')
+        .and_then(|c| c.rsplit_once('['))
+        .filter(|(avant, extras)| !avant.is_empty() && !extras.is_empty() && !extras.contains(']'))
+        .map_or(chemin, |(avant, _)| avant)
+}
+
 /// Une ligne de `requirements.txt`.
 fn exigence(ligne: &str) -> Exigence {
     exigence_ou_rien(ligne).unwrap_or(Exigence::Rien)
@@ -987,6 +997,18 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
     if debut_sans_casse(exigence, "file:") {
         return Some(Exigence::Locale);
     }
+    // pip coupe les options (`--config-settings=a=b.zip`) avant de lire l'exigence, puis juge la fin d'archive avant
+    // le nom, un `[extras]` final ôté (`_strip_extras`), casse ignorée, sur toute sa liste (`is_archive_file`) :
+    // `p.zip[x]` et `p[x.zip` sont des fichiers locaux. Avec « @ », pip la lit d'abord comme référence directe.
+    let sans_options = exigence
+        .split_whitespace()
+        .take_while(|m| !m.starts_with('-'))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    if !sans_options.contains('@') && ARCHIVES_DE_PIP.iter().any(|f| sans_extras(&sans_options).ends_with(f)) {
+        return Some(Exigence::Locale);
+    }
     let fin_nom = exigence
         .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
         .unwrap_or(exigence.len());
@@ -996,9 +1018,13 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
         return Some(Exigence::Paquet(None));
     }
     if let Some(apres) = reste.strip_prefix('[') {
-        reste = apres.split_once(']').map(|(_, r)| r.trim_start_matches(blanc_python))?;
+        // Un « [ » sans « ] » : une forme refusée, écartée (jamais rien sur une ligne de paquet).
+        let Some((_, r)) = apres.split_once(']') else {
+            return Some(Exigence::Paquet(None));
+        };
+        reste = r.trim_start_matches(blanc_python);
     }
-    // Une référence directe (`nom @ …`), ou un chemin sans « ./ » (`vendor/paquet`, `C:\x`, une archive) : pas PyPI.
+    // Une référence directe (`nom @ …`), ou un chemin sans « ./ » (`vendor/paquet`, `C:\x`) : pas PyPI.
     if let Some(cible) = reste.strip_prefix('@') {
         let cible = cible.trim_start_matches(blanc_python);
         return Some(if debut_sans_casse(cible, "file:") && !distante(cible) {
@@ -1007,14 +1033,7 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
             Exigence::Distante
         });
     }
-    // pip coupe les options (`--config-settings=a=b.zip`) avant de lire l'exigence : la fin d'archive se juge sans
-    // elles, casse ignorée, sur toute la liste de pip (`is_archive_file`, utils/filetypes.py).
-    let sans_options = exigence
-        .split_whitespace()
-        .take_while(|m| !m.starts_with('-'))
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase();
+    // Un « @ » qui ne suit pas le nom (après la version, par exemple) : la fin d'archive, jugée comme avant.
     if reste.starts_with(['/', '\\'])
         || reste.starts_with(":\\")
         || reste.starts_with(":/")
@@ -1981,6 +2000,27 @@ paquet-1.0.whl
         ] {
             assert!(requirements(texte.as_bytes()).unwrap().codage_non_declare, "{texte:?}");
         }
+    }
+
+    /// Relecture de FM-4 (passe 8, pip-et-textes-02) : pip ôte un `[extras]` final avant de juger l'archive
+    /// (`_strip_extras`), et prend `x[y.zip` pour une archive locale. Un « [ » sans « ] » sur une ligne de paquet
+    /// est écarté, jamais rien ; `nom @ git:x.zip` reste une référence directe distante.
+    #[test]
+    fn requirements_archive_a_extras_et_crochet_ouvert() {
+        for ligne in [
+            "paquet-invente.zip[extra]",
+            "paquet-invente.TAR.GZ[a,b]",
+            "paquet-invente[x.zip",
+        ] {
+            let l = requirements(ligne.as_bytes()).unwrap();
+            assert_eq!((l.hors_registre, l.distants, l.ecartes), (1, 0, 0), "{ligne}");
+            assert!(l.paquets.is_empty(), "{ligne} : {:?}", l.paquets);
+        }
+        let l = requirements(b"paquet-invente[x\n").unwrap();
+        assert_eq!((l.hors_registre, l.distants, l.ecartes), (0, 0, 1));
+        assert!(l.paquets.is_empty(), "{:?}", l.paquets);
+        let l = requirements(b"nom-invente @ git:depot-invente.zip\n").unwrap();
+        assert_eq!((l.hors_registre, l.distants), (0, 1));
     }
 
     #[test]
