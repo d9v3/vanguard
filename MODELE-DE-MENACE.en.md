@@ -359,14 +359,16 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   and the projects that have them are never stated healthy (list not complete: any other lock file is neither read nor
   counted). A local npm or pip package (path, link, `-e .`, `file:`, a package line carrying "/" or "\" before its
   options, or ending with an archive with one of pip's extensions, case ignored, final `[extras]` and trailing blanks
-  removed as pip 26 does, even with "@") is counted and stated in a note, not judged; a remote address after "@" makes
+  removed as pip 26 does, even with "@", except after a name followed by "@": remote) is counted and stated in a note,
+  not judged; a remote address after "@" makes
   the line remote; a package line is set aside and counted, without imitating pip, if its requirement (marker removed)
   carries a control character away from its edges (tab included: pip only splits on the space, and so does Vanguard),
   even if it ends like an archive; a package line that is not local is also set aside if it carries an archive extension
   elsewhere than at the end followed by a sign other than a letter or digit (`x.zip-other`; followed by a letter, it is
   part of a name, like `backports.tarfile`), or a "[" with no "]" right after the name; a package line whose text does
-  not have the form of PEP 508 is never judged as a PyPI name: it is stated (before the options, only ASCII letters and
-  digits, `. _ -`, the space and `[ ] , < > = ! ~ * + ( )`; any other sign sets it aside); Cargo packages without a
+  not have the form of PEP 508 is never judged as a PyPI name: it is stated (before the marker and the options, only
+  ASCII letters and digits, `. _ -`, the space and `[ ] , < > = ! ~ * + ( )`; any other sign, apart from the local and
+  remote cases above, sets it aside); Cargo packages without a
   source (project members, paths) are not counted; a package from
   a remote source that cannot be judged (Git repository, `-e git:` without "+", private registry, address without a
   readable name and version, network share: `file://host/…`, UNC path, or a `file:` target with "%2F", "%5C" (case

@@ -48,7 +48,8 @@ example, finds it, to rebuild it if needed.
   without a comment, the 0x85 byte, a non-ASCII line ending with "\"; an accent only in an end-of-line comment does not
   count) is stated as a reservation, not unreadable; a package line carrying "/" or "\" before its options or ending
   with an archive with one of pip's extensions (case ignored, final `[extras]` and trailing blanks removed, even with
-  "@") and `file:` are local, and a remote address after "@" makes the line remote; a package line whose requirement
+  "@", except after a name followed by "@": remote) and `file:` are local, and a remote address after "@" makes the
+  line remote; a package line whose requirement
   (marker removed) carries a control character (tab included) is set aside, even if it ends like an archive; a line that
   is not local with an archive extension in the middle followed by a sign other than a letter or digit (`x.zip-other`)
   or with a "[" with no "]" right after the name is set aside too; a package line whose text does not have the form of
