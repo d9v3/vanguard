@@ -4365,6 +4365,7 @@ mod tests_suivi_arch {
     /// alors.
     #[test]
     fn hors_ligne_reserves_hors_reseau() {
+        use crate::protection::kev::CopieDEssai as Copie;
         if std::env::var_os(RELANCE_RESERVES).is_none() {
             let s = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
@@ -4419,7 +4420,6 @@ mod tests_suivi_arch {
         // marque portée par la réserve ou par l'erreur. Pas de copie, ou une copie seulement vieille (15 et 40 jours) :
         // vérifié ; figée (à la prise, dans le délai ou au-delà d'un mois), illisible, au sceau refusé ou datée dans
         // le futur : non vérifié.
-        use crate::protection::kev::CopieDEssai as Copie;
         let par_les_sources = |kev, epss| {
             let (failles, notes) = failles_du_suivi(&l, &ici, 0, 2026);
             let c = bilan_complet(Paquets::Pacman, &failles, Some(&notes), HashMap::new, |_| (kev, epss));

@@ -1054,7 +1054,7 @@ mod tests {
             match *self {
                 CopieDEssai::Aucune => {}
                 CopieDEssai::Saine { copie, liste: l } => {
-                    garder(lieu, &liste(((copie + l) * 24) as i64)).unwrap();
+                    garder(lieu, &liste(i64::try_from((copie + l) * 24).unwrap())).unwrap();
                     vieillir_pour_essai(lieu, Duration::from_hours(copie * 24));
                 }
                 CopieDEssai::Illisible => {
