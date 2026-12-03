@@ -1008,9 +1008,10 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
     // pip coupe les options (`--config-settings=a=b.zip`) avant de lire l'exigence, puis juge la fin d'archive avant
     // le nom, un `[extras]` final ôté (`strip_extras`), casse ignorée, sur toute sa liste (`is_archive_file`) :
     // `p.zip[x]`, `p.zip [x]` et `p[x.zip` sont des fichiers locaux. Le fichier passe aussi avant la lecture d'un
-    // « @ » (`p==1.0@~x.zip[x]`, s'il existe) : (b) locale, même avec « @ ».
+    // « @ » (`p==1.0@~x.zip[x]`, s'il existe) : (b) locale, même avec « @ ». La coupe des options se fait à l'espace
+    // seule, comme pip (`line.split(" ")`) : un blanc Unicode (U+00A0) ne cache pas la fin de la ligne.
     let sans_options = exigence
-        .split_whitespace()
+        .split(' ')
         .take_while(|m| !m.starts_with('-'))
         .collect::<Vec<_>>()
         .join(" ")
@@ -2074,6 +2075,15 @@ paquet-1.0.whl
             "p==1.0@git:x.zip[a]",
         ] {
             assert_eq!(compte_sans_paquet(ligne), (0, 1, 0), "{ligne:?}");
+        }
+    }
+
+    /// Relecture de FM-4 (passe 10, pip-03, geste 1) : pip coupe les options à l'espace seule (`line.split(" ")`).
+    /// Un blanc Unicode (U+00A0, U+3000) devant un mot à tiret ne cache plus la fin d'archive.
+    #[test]
+    fn requirements_coupe_a_l_espace_comme_pip() {
+        for ligne in ["paquet-invente\u{a0}-x.zip", "paquet-invente\u{3000}-x.whl"] {
+            assert_eq!(compte_sans_paquet(ligne), (1, 0, 0), "{ligne:?}");
         }
     }
 
