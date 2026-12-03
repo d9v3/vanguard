@@ -1097,6 +1097,21 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
         }
         _ => None,
     };
+    // Liste blanche avant tout nom de PyPI : le texte avant les options (nom, extras, version, le marqueur déjà coupé)
+    // n'a que des signes de PEP 508 et de packaging (lettres et chiffres ASCII, `. _ -`, l'espace, `[ ] ,`,
+    // `< > = ! ~ * + ( )`). Tout autre signe (blanc Unicode, « : », « % », « # », « @ » qui ne suit pas le nom) : une
+    // forme que nous ne jugeons pas, écartée et dite, jamais un nom de PyPI. Seule forme légitime perdue : `===` suivi
+    // d'un texte libre à signes rares.
+    let pep_508 = |c: char| {
+        c.is_ascii_alphanumeric()
+            || matches!(
+                c,
+                '.' | '_' | '-' | ' ' | '[' | ']' | ',' | '<' | '>' | '=' | '!' | '~' | '*' | '+' | '(' | ')'
+            )
+    };
+    if !sans_options.chars().all(pep_508) {
+        return Some(Exigence::Paquet(None));
+    }
     // Une version d'une forme refusée (« ==v1.0 ») : le nom reste jugé, sa version non fixée.
     Some(Exigence::Paquet(
         paquet(Ecosysteme::PyPI, nom, version).or_else(|| paquet(Ecosysteme::PyPI, nom, None)),
@@ -2100,6 +2115,47 @@ paquet-1.0.whl
     fn requirements_chemin_n_importe_ou_local() {
         for ligne in ["requests==2.31.0/", "a b/", "p>=1/x", "a\u{a0}b/", "p==1.0\\x"] {
             assert_eq!(compte_sans_paquet(ligne), (1, 0, 0), "{ligne:?}");
+        }
+    }
+
+    /// Une ligne qui reste un paquet de PyPI, rien d'écarté.
+    fn reste_un_paquet(ligne: &str, nom: &str, version: Option<&str>) {
+        let l = requirements(ligne.as_bytes()).unwrap();
+        assert_eq!((l.hors_registre, l.distants, l.ecartes), (0, 0, 0), "{ligne:?}");
+        assert_eq!(l.paquets, [p(Ecosysteme::PyPI, nom, version)], "{ligne:?}");
+    }
+
+    /// Relecture de FM-4 (passe 10, pip-03, geste 2) : une liste blanche avant tout nom de PyPI. Le nom, les extras et
+    /// la version (avant les options) ne portent que des signes de PEP 508 ; tout autre signe écarte la ligne (comptée,
+    /// dite), jamais un nom de PyPI.
+    #[test]
+    fn requirements_liste_blanche_pep508() {
+        for ligne in [
+            "nom-invente\u{a0}==1.0",
+            "nom-invente==1.0\u{a0}x",
+            "nom-invente==1.0:x",
+            "nom-invente==1.0%x",
+            "nom-invente==1.0#x",
+            "p==1.0@~y",
+            "nom-invente\u{3000}[a]==1.0",
+        ] {
+            assert_eq!(compte_sans_paquet(ligne), (0, 0, 1), "{ligne:?}");
+        }
+        // Témoins : les formes courantes restent des paquets.
+        for (ligne, nom, version) in [
+            ("requests==2.31.0", "requests", Some("2.31.0")),
+            ("requests[security]>=2.0,<3", "requests", None),
+            ("pywin32==306; sys_platform == \"win32\"", "pywin32", Some("306")),
+            ("pywin32==306 ; sys_platform == 'win32'", "pywin32", Some("306")),
+            ("backports.tarfile==1.2.0", "backports.tarfile", Some("1.2.0")),
+            ("nom-invente (>=1.0)", "nom-invente", None),
+            ("nom-invente[a, b]~=1.0.*", "nom-invente", None),
+            ("nom-invente==1!2.0+local.1", "nom-invente", Some("1!2.0+local.1")),
+            ("nom-invente!=1.0,<=2.0", "nom-invente", None),
+            ("nom-invente===1.0-x_y", "nom-invente", None),
+            ("nom-invente==1.0 --hash=sha256:abc", "nom-invente", Some("1.0")),
+        ] {
+            reste_un_paquet(ligne, nom, version);
         }
     }
 
