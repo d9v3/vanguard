@@ -1008,9 +1008,10 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
     // pip coupe les options (`--config-settings=a=b.zip`) avant de lire l'exigence, puis juge la fin d'archive avant
     // le nom, un `[extras]` final ôté (`strip_extras`), casse ignorée, sur toute sa liste (`is_archive_file`) :
     // `p.zip[x]`, `p.zip [x]` et `p[x.zip` sont des fichiers locaux. Le fichier passe aussi avant la lecture d'un
-    // « @ » (`p==1.0@~x.zip[x]`, s'il existe) : (b) locale, même avec « @ ». La coupe des options se fait à l'espace
-    // seule, comme pip (`line.split(" ")`) : un blanc Unicode (U+00A0) ne cache pas la fin de la ligne. Les espaces
-    // de fin ôtées ensuite, comme `name.strip()` de pip (`p.zip  --hash=…`, une ligne continuée : une archive).
+    // « @ » qui ne suit pas le nom (`p==1.0@~x.zip[x]`, s'il existe) : (b) locale, même avec ce « @ ». La coupe des
+    // options se fait à l'espace seule, comme pip (`line.split(" ")`) : un blanc Unicode (U+00A0) ne cache pas la fin
+    // de la ligne. Les espaces de fin ôtées ensuite, comme `name.strip()` de pip (`p.zip  --hash=…`, une ligne
+    // continuée : une archive).
     let sans_options = exigence
         .split(' ')
         .take_while(|m| !m.starts_with('-'))
@@ -1032,12 +1033,28 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
     if exigence.chars().any(char::is_control) {
         return Some(Exigence::Paquet(None));
     }
+    // Une référence directe (`nom @ cible`, `nom[extras] @ cible`) : jugée avant (b) et la règle du « / »
+    // (`nom @ vendor/x`, `nom @ http:/hôte/x.whl`, `nom @ git@hôte:org/dépôt`). Locale seulement vers un `file:`
+    // local ; distante sinon, du côté fermé : une cible que nous ne reconnaissons pas reste en réserve, jamais en
+    // simple note.
+    // `cible_directe` rend l'exigence entière hors d'une référence (`p==1.0@~x.zip[x]` : le « @ » ne suit pas le nom).
+    let cible = cible_directe(exigence);
+    let nom_en_tete = exigence.starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if nom_en_tete && cible.len() != exigence.len() {
+        let cible = cible.trim_start_matches(blanc_python);
+        return Some(if debut_sans_casse(cible, "file:") && !distante(cible) {
+            Exigence::Locale
+        } else {
+            Exigence::Distante
+        });
+    }
     if fin_d_archive {
         return Some(Exigence::Locale);
     }
     // Un « / » ou un « \ » n'importe où avant les options : un chemin pour pip (`_looks_like_path`), qui installe le
     // dossier s'il existe (`requests==2.31.0/`, `a b/`) ; aucun nom, extra ni version de PEP 508 n'en porte. Après les
-    // adresses distantes (`p==1.0@//hôte/x`, un partage) et après (a) (`fi<TAB>le:\\hôte\p`).
+    // adresses distantes (`p==1.0@//hôte/x`, un partage), après (a) (`fi<TAB>le:\\hôte\p`) et après une référence
+    // directe (`nom @ vendor/x` : distante).
     if sans_options.contains(['/', '\\']) {
         return Some(Exigence::Locale);
     }
@@ -1073,15 +1090,7 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
         };
         reste = r.trim_start_matches(blanc_python);
     }
-    // Une référence directe (`nom @ …`), ou un chemin sans « ./ » (`vendor/paquet`, `C:\x`) : pas PyPI.
-    if let Some(cible) = reste.strip_prefix('@') {
-        let cible = cible.trim_start_matches(blanc_python);
-        return Some(if debut_sans_casse(cible, "file:") && !distante(cible) {
-            Exigence::Locale
-        } else {
-            Exigence::Distante
-        });
-    }
+    // Un chemin sans « ./ » (`vendor/paquet`, `C:\x`) : pas PyPI (la référence directe est jugée plus haut).
     if reste.starts_with(['/', '\\']) || reste.starts_with(":\\") || reste.starts_with(":/") {
         return Some(Exigence::Locale);
     }
@@ -2187,6 +2196,25 @@ paquet-1.0.whl
     #[test]
     fn requirements_archive_puis_deux_espaces_locale() {
         for ligne in ["paquet-invente.zip  --hash=sha256:abc", "paquet-invente.zip[x]  -x"] {
+            assert_eq!(compte_sans_paquet(ligne), (1, 0, 0), "{ligne:?}");
+        }
+    }
+
+    /// Relecture de FM-4 (passe 11, liste-blanche-02) : une référence directe (un nom suivi de « @ ») est jugée avant
+    /// la fin d'archive et la règle du « / » : distante, sauf vers un `file:` local. Une forme que nous ne
+    /// reconnaissons pas reste en réserve, jamais en simple note.
+    #[test]
+    fn requirements_reference_directe_distante_avant_chemin() {
+        for ligne in [
+            "nom-invente @ vendor/x",
+            "nom-invente @ C:\\x",
+            "nom-invente @ http:/hote.example.invalid/x.whl",
+            "nom-invente @ git@hote.example.invalid:org/depot.git",
+        ] {
+            assert_eq!(compte_sans_paquet(ligne), (0, 1, 0), "{ligne:?}");
+        }
+        // Témoins locaux : pas de nom suivi de « @ », ou une cible `file:` locale.
+        for ligne in ["requests==2.31.0/", "p==1.0@~x.zip[x]", "nom-invente @ file:/x/y"] {
             assert_eq!(compte_sans_paquet(ligne), (1, 0, 0), "{ligne:?}");
         }
     }
