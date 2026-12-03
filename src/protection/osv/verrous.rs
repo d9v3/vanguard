@@ -889,6 +889,13 @@ fn distante(cible: &str) -> bool {
     let cible = cible.trim_start_matches('\\');
     let fichier = debut_sans_casse(cible, "file:");
     if let Some(reste) = cible.get(5..).filter(|_| fichier) {
+        // Sous Windows, `urlsplit` ôte tabulation, CR et LF (`file:/<TAB>/hôte`) et `url2pathname` décode les
+        // « %XX » (`file:%5C%5Chôte`) : un hôte ou un chemin UNC peut naître après notre lecture. Fermé, sans imiter :
+        // un caractère de contrôle, « %2F » ou « %5C » (casse ignorée) rend la cible distante ; les autres « % » non.
+        let reste_min = reste.to_ascii_lowercase();
+        if reste.chars().any(char::is_control) || reste_min.contains("%2f") || reste_min.contains("%5c") {
+            return true;
+        }
         // L'hôte d'une adresse `file:` : jusqu'au premier « / », « ? » ou « # » (`urlsplit`) ; pip ne garde que
         // vide et « localhost ».
         let (hote, chemin) = match reste.strip_prefix("//") {
@@ -2021,6 +2028,48 @@ paquet-1.0.whl
         assert!(l.paquets.is_empty(), "{:?}", l.paquets);
         let l = requirements(b"nom-invente @ git:depot-invente.zip\n").unwrap();
         assert_eq!((l.hors_registre, l.distants), (0, 1));
+    }
+
+    /// Relecture de FM-4 (passe 8, pip-et-textes-01) : sous Windows, pip décode les « %XX » d'une cible `file:` et
+    /// `urlsplit` ôte tabulation, CR et LF : `file:%5C%5Chôte…` et `file:/<TAB>/hôte…` tirent d'un partage. Fermé :
+    /// toute cible `file:` à caractère de contrôle, « %2F » ou « %5C » (casse ignorée) est distante ; les autres « % »
+    /// restent locaux.
+    #[test]
+    fn requirements_file_encode_ou_a_controle_distant() {
+        let formes = [
+            "file:%5C%5Cserveur.example.invalid%5Cpartage/p-1.0.zip",
+            "file:%2F%2Fserveur.example.invalid/partage/p-1.0.zip",
+            "file:%5c%5cserveur.example.invalid%5cpartage/p-1.0.zip",
+            "file:/\t/serveur.example.invalid/partage/p-1.0.zip",
+            "file:\t//serveur.example.invalid/partage/p-1.0.zip",
+        ];
+        for forme in formes {
+            for ligne in [forme.to_string(), format!("nom-invente @ {forme}")] {
+                let l = requirements(ligne.as_bytes()).unwrap();
+                assert_eq!((l.hors_registre, l.distants, l.ecartes), (0, 1, 0), "{ligne:?}");
+                assert!(l.paquets.is_empty(), "{ligne:?} : {:?}", l.paquets);
+            }
+            let ligne = format!("-e {forme}");
+            let l = requirements(ligne.as_bytes()).unwrap();
+            if forme.contains('\t') {
+                // Deux mots après l'option : la ligne d'options est écartée, fermé aussi.
+                assert_eq!(
+                    (l.hors_registre, l.distants, l.options_ecartees),
+                    (0, 0, 1),
+                    "{ligne:?}"
+                );
+            } else {
+                assert_eq!((l.hors_registre, l.distants), (0, 1), "{ligne:?}");
+            }
+        }
+        for ligne in [
+            "file:///C:/Mes%20docs/p.zip",
+            "nom-invente @ file:///x/p%2Bq.zip",
+            "-e file:///x%41y",
+        ] {
+            let l = requirements(ligne.as_bytes()).unwrap();
+            assert_eq!((l.hors_registre, l.distants), (1, 0), "{ligne}");
+        }
     }
 
     #[test]
