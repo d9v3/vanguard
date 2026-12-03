@@ -247,13 +247,25 @@ fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<Str
             "{ecartes} packages in a refused form"
         ));
     }
-    // Une ligne d'options que pip lit autrement que nous : c'est un fichier ou une source entière qui peut s'y cacher,
-    // pas un paquet.
+    // Une ligne d'options que pip lit autrement que nous, ou une ligne à variable (`${…}`, que pip développe) : c'est
+    // un fichier, une source ou un paquet qui peut s'y cacher.
     let options = somme(|l| l.options_ecartees);
     if options > 0 {
         v.push(trf!(
-            "pip : lignes d'options non lues comme pip (un renvoi ou une source peut s'y cacher) : {options}",
-            "pip: option lines not read as pip reads them (a reference or a source may hide there): {options}"
+            "pip : lignes d'options ou à variable (${{…}}) non lues comme pip (un renvoi, une source ou un paquet \
+             peut s'y cacher) : {options}",
+            "pip: option lines or lines with a variable (${{…}}) not read as pip reads them (a reference, a source \
+             or a package may hide there): {options}"
+        ));
+    }
+    // Un fichier lu en UTF-8 ici, qu'un pip ancien décode selon la langue du poste : ses lignes peuvent y être autres.
+    let codage = somme(|l| usize::from(l.codage_non_declare));
+    if codage > 0 {
+        v.push(trf!(
+            "pip : {codage} fichier(s) au codage non déclaré : un pip ancien les lit selon la langue du poste (ajouter \
+             « # -*- coding: utf-8 -*- » en tête)",
+            "pip: {codage} file(s) with an undeclared encoding: an older pip reads them according to the computer's \
+             language (add \"# -*- coding: utf-8 -*-\" at the top)"
         ));
     }
     let distants = somme(|l| l.distants);

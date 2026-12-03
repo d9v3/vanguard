@@ -1311,17 +1311,46 @@ fn options_ecartees_dites_a_part() {
     let c = juger(&r, &mut |_| Source::Lue(Base::default()));
     assert!(!c[0].verifie && c[0].coherent(), "{}", c[0].message);
     assert!(
-        c[0].message
-            .contains("pip : lignes d'options non lues comme pip (un renvoi ou une source peut s'y cacher) : 2")
-            && !c[0].message.contains("forme refusée"),
+        c[0].message.contains(
+            "pip : lignes d'options ou à variable (${…}) non lues comme pip (un renvoi, une source ou un paquet \
+                 peut s'y cacher) : 2"
+        ) && !c[0].message.contains("forme refusée"),
         "{}",
         c[0].message
     );
     let en = crate::langue::en_anglais(|| juger(&r, &mut |_| Source::Lue(Base::default())));
     assert!(
-        en[0]
-            .message
-            .contains("pip: option lines not read as pip reads them (a reference or a source may hide there): 2"),
+        en[0].message.contains(
+            "pip: option lines or lines with a variable (${…}) not read as pip reads them (a reference, a source \
+                 or a package may hide there): 2"
+        ),
+        "{}",
+        en[0].message
+    );
+}
+
+/// Relecture de FM-4 (passe 7, pip-01) : un requirements.txt au codage non déclaré est une réserve (pas
+/// « vérifié »), jamais un fichier illisible : un commentaire accentué n'empêche pas de juger le projet.
+#[test]
+fn codage_non_declare_en_reserve() {
+    let mut r = recherche(vec![("/p/requirements.txt", vec![])]);
+    r.fichiers[0].1.codage_non_declare = true;
+    let c = juger(&r, &mut |_| Source::Lue(Base::default()));
+    assert!(!c[0].verifie && c[0].coherent(), "{}", c[0].message);
+    assert!(
+        c[0].message.contains(
+            "pip : 1 fichier(s) au codage non déclaré : un pip ancien les lit selon la langue du poste (ajouter \
+             « # -*- coding: utf-8 -*- » en tête)"
+        ),
+        "{}",
+        c[0].message
+    );
+    let en = crate::langue::en_anglais(|| juger(&r, &mut |_| Source::Lue(Base::default())));
+    assert!(
+        en[0].message.contains(
+            "pip: 1 file(s) with an undeclared encoding: an older pip reads them according to the computer's \
+             language (add \"# -*- coding: utf-8 -*-\" at the top)"
+        ),
         "{}",
         en[0].message
     );

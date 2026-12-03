@@ -92,9 +92,13 @@ pub(crate) struct Lu {
     pub discordants: usize,
     /// PyPI : les fichiers nommés par `-r` et `-c`, tels qu'écrits (suivis par `projets`, sous le même projet).
     pub renvois: Vec<String>,
-    /// pip : lignes d'options que nous ne lisons pas comme pip (`options_refusees`) : un renvoi ou une source peut
-    /// s'y cacher ; dites en réserve, à part des paquets d'une forme refusée.
+    /// pip : lignes d'options que nous ne lisons pas comme pip (`options_refusees`), et toute ligne à variable
+    /// d'environnement (`${`, développée par pip) : un renvoi, une source ou un paquet peut s'y cacher ; dites en
+    /// réserve, à part des paquets d'une forme refusée.
     pub options_ecartees: usize,
+    /// pip : un fichier non ASCII sans BOM UTF-8 ni déclaration utf-8, qu'un pip ancien décode selon la langue du
+    /// poste (`requirements`) ; dit en réserve.
+    pub codage_non_declare: bool,
 }
 
 impl Lu {
@@ -609,7 +613,8 @@ pub(crate) fn requirements(octets: &[u8]) -> Option<Lu> {
     let mut lu = Lu::default();
     let mut ligne_entiere = String::new();
     let texte = texte(octets)?;
-    coupe_comme_pip(texte).then_some(())?;
+    let declare_utf8 = coupe_comme_pip(texte)?;
+    lu.codage_non_declare = !declare_utf8 && !octets.starts_with(b"\xef\xbb\xbf") && lu_selon_la_langue(texte);
     for brute in texte.lines() {
         // Comme `join_lines` de pip (req_file.py, le même code en 24.0 et en 26.2.2) : une ligne qui finit par « \ »
         // et n'est pas un commentaire continue sur la suivante, privée de TOUTES ses barres inverses aux deux bouts
@@ -656,8 +661,9 @@ fn commentaire_pour_pip(ligne: &str) -> bool {
 
 /// pip coupe les lignes comme Python (`splitlines` : aussi « \r » seul, \x0b, \x0c, \x1c à \x1e, U+0085, U+2028,
 /// U+2029) et décode le fichier selon un commentaire « coding: » de ses deux premières lignes (PEP 263) : un paquet
-/// caché derrière un commentaire pour nous serait installé par lui. Faux : la forme n'est pas reconnue (dite).
-fn coupe_comme_pip(texte: &str) -> bool {
+/// caché derrière un commentaire pour nous serait installé par lui. `None` : la forme n'est pas reconnue (dite) ;
+/// sinon, si une déclaration utf-8 a été lue.
+fn coupe_comme_pip(texte: &str) -> Option<bool> {
     let fin_de_ligne_etrangere = texte.char_indices().any(|(i, c)| match c {
         '\r' => texte.as_bytes().get(i.saturating_add(1)) != Some(&b'\n'),
         '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}' => true,
@@ -676,7 +682,7 @@ fn coupe_comme_pip(texte: &str) -> bool {
                 .filter_map(|(i, m)| ligne.get(i.saturating_add(m.len())..)?.strip_prefix([':', '=']))
         })
         .collect();
-    let autre_codage = match declarations.as_slice() {
+    let utf8 = match declarations.as_slice() {
         [] => false,
         [nom] => {
             let nom: String = nom
@@ -684,18 +690,41 @@ fn coupe_comme_pip(texte: &str) -> bool {
                 .chars()
                 .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
                 .collect();
-            !matches!(nom.to_ascii_lowercase().as_str(), "utf-8" | "utf8" | "utf_8")
+            matches!(nom.to_ascii_lowercase().as_str(), "utf-8" | "utf8" | "utf_8").then_some(true)?
         }
-        _ => true,
+        _ => return None,
     };
-    !fin_de_ligne_etrangere && !autre_codage
+    (!fin_de_ligne_etrangere).then_some(utf8)
+}
+
+/// Sans BOM ni déclaration, pip 24.0 décode selon la langue du poste (`auto_decode` :
+/// `locale.getpreferredencoding`, cp1252 sous Windows avant Python 3.15) ; pip 26 essaie l'UTF-8 d'abord. Les octets
+/// ASCII restent les mêmes dans ces pages de codes, et « # », les blancs ASCII et « \n » ne sont jamais le second
+/// octet d'un caractère à deux octets (cp932, cp936…) ; « \ » peut l'être. Vrai, donc lu autrement par un pip ancien,
+/// sans imiter les pages de codes : un octet non ASCII sur une ligne qui n'est pas un pur commentaire (premier
+/// caractère hors des blancs ASCII : « # ») ; l'octet 0x85 n'importe où (une fin de ligne en latin-1) ; un pur
+/// commentaire non ASCII fini par « \ » (sa barre peut être avalée ; pip ne joint pas un commentaire, mais c'est
+/// gardé fermé).
+fn lu_selon_la_langue(texte: &str) -> bool {
+    texte.as_bytes().contains(&0x85)
+        || texte.split('\n').any(|ligne| {
+            let ligne = ligne.strip_suffix('\r').unwrap_or(ligne);
+            !ligne.is_ascii()
+                && (!ligne
+                    .trim_start_matches(|c: char| c.is_ascii() && blanc_python(c))
+                    .starts_with('#')
+                    || ligne.ends_with('\\'))
+        })
 }
 
 impl Lu {
     /// Une ligne entière d'un `requirements.txt` : un renvoi, un paquet, ou rien. Une ligne d'options que nous ne
-    /// lisons pas comme pip (`options_refusees`) est comptée à part (`options_ecartees`) : jamais rien.
+    /// lisons pas comme pip (`options_refusees`), ou toute ligne à variable (`${`), est comptée à part
+    /// (`options_ecartees`) : jamais rien.
     fn poser_ligne(&mut self, ligne: &str) -> Option<()> {
-        if options_refusees(ligne) {
+        // pip développe `${NOM}` sur TOUTE ligne, une fois le commentaire ôté (`expand_env_variables`) : un nom, une
+        // version, une adresse ou une option peut en naître. Écartée, sans imiter pip, à part des paquets refusés.
+        if options_refusees(ligne) || sans_commentaire(ligne).contains("${") {
             self.options_ecartees = self.options_ecartees.saturating_add(1);
             return Some(());
         }
@@ -743,16 +772,16 @@ const OPTIONS_LONGUES: [&str; 7] = [
 /// longue abrégée : `--pre -r autre.txt` installe autre.txt, `--requirem autre.txt` aussi. Nous ne lisons qu'une
 /// option, en tête : une ligne qui en porte plus d'une, ou une abréviation de `OPTIONS_LONGUES`, est refusée (comptée
 /// à part). shlex ôte aussi guillemets et barres inverses où qu'ils soient dans un mot (`-"r"` est `-r`, `-\r` aussi) :
-/// une ligne d'options qui en porte est refusée sans imiter shlex. Refusées aussi, sans imiter pip : un caractère de
-/// contrôle autre que la tabulation, `${` (pip y met une variable d'environnement, `expand_env_variables`), et des
-/// mots en trop, qu'optparse jette sans rien dire (`-r base.txt x` renvoie à base.txt, pas à « base.txt x ») : plus
-/// d'un mot après l'option, ou un mot après une forme collée (`-rbase.txt x`, `--requirement=base.txt x`).
+/// une ligne d'options qui en porte est refusée sans imiter shlex. Refusés aussi, sans imiter pip : un caractère de
+/// contrôle autre que la tabulation (`${`, lui, l'est sur toute ligne : `poser_ligne`), et des mots en trop,
+/// qu'optparse jette sans rien dire (`-r base.txt x` renvoie à base.txt, pas à « base.txt x ») : plus d'un mot après
+/// l'option, ou un mot après une forme collée (`-rbase.txt x`, `--requirement=base.txt x`).
 fn options_refusees(ligne: &str) -> bool {
     let ligne = rogner(sans_commentaire(ligne));
     if !ligne.starts_with('-') {
         return false;
     }
-    if ligne.contains(['\'', '"', '\\']) || ligne.contains("${") || ligne.chars().any(|c| c.is_control() && c != '\t') {
+    if ligne.contains(['\'', '"', '\\']) || ligne.chars().any(|c| c.is_control() && c != '\t') {
         return true;
     }
     let mots: Vec<&str> = ligne.split([' ', '\t']).filter(|m| !m.is_empty()).collect();
@@ -842,10 +871,29 @@ fn renvoi(ligne: &str) -> Option<&str> {
 
 /// Une cible qui n'est pas un fichier de ce disque : distante. Jugée sur son début (son schéma), jamais sur ce qu'elle
 /// contient plus loin (« https://h/p.whl#x=file:// » est téléchargé par pip) : locale seulement si elle commence par
-/// `file:` ou n'a aucun schéma. Un schéma d'un gestionnaire de versions (`vcs+…:`, comme `bzr+lp:projet`, sans
-/// « // ») est distant aussi, guillemets et barres inverses de tête ôtés d'abord (shlex les ôte).
+/// `file:` (casse ignorée) ou n'a aucun schéma. Un schéma d'un gestionnaire de versions (`vcs+…:`, comme
+/// `bzr+lp:projet`, sans « // ») est distant aussi, comme `git:`, `hg:`, `svn:` et `bzr:` sans « + », guillemets et
+/// barres inverses de tête ôtés d'abord (shlex les ôte). Sous Windows, pip tire d'un partage réseau un chemin UNC
+/// (`\\hôte\…`, `//hôte/…`) et `file://hôte/…` (`url_to_path`) : distants sur toutes les plateformes, comme
+/// `file:////hôte/…` (`url2pathname`).
 fn distante(cible: &str) -> bool {
-    let cible = rogner(cible).trim_start_matches(['\'', '"', '\\']);
+    let cible = rogner(cible).trim_start_matches(['\'', '"']);
+    if partage(cible) {
+        return true;
+    }
+    let cible = cible.trim_start_matches('\\');
+    let fichier = debut_sans_casse(cible, "file:");
+    if let Some(reste) = cible.get(5..).filter(|_| fichier) {
+        // L'hôte d'une adresse `file:` : jusqu'au premier « / », « ? » ou « # » (`urlsplit`) ; pip ne garde que
+        // vide et « localhost ».
+        let (hote, chemin) = match reste.strip_prefix("//") {
+            Some(r) => r.split_at(r.find(['/', '?', '#']).unwrap_or(r.len())),
+            None => ("", reste),
+        };
+        if !(hote.is_empty() || hote == "localhost") || partage(chemin) {
+            return true;
+        }
+    }
     let schema_vcs = cible.split_once(':').is_some_and(|(schema, _)| {
         schema.contains('+')
             && schema.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -853,7 +901,21 @@ fn distante(cible: &str) -> bool {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
     });
-    schema_vcs || cible.contains("git+") || (cible.contains("://") && !cible.starts_with("file:"))
+    // `-e git:dépôt` : pip préfixe le nom du gestionnaire (`_parse_pip_syntax_editable`, casse ignorée), un clone.
+    let vcs_nu = ["git:", "hg:", "svn:", "bzr:"]
+        .iter()
+        .any(|v| debut_sans_casse(cible, v));
+    schema_vcs || vcs_nu || cible.contains("git+") || (cible.contains("://") && !fichier)
+}
+
+/// Un chemin UNC de Windows : deux séparateurs en tête (« \\ », « // », ou mêlés).
+fn partage(chemin: &str) -> bool {
+    chemin.chars().take(2).filter(|c| matches!(c, '/' | '\\')).count() == 2
+}
+
+/// `texte` commence par `debut`, casse ASCII ignorée.
+fn debut_sans_casse(texte: &str, debut: &str) -> bool {
+    texte.get(..debut.len()).is_some_and(|d| d.eq_ignore_ascii_case(debut))
 }
 
 /// La cible d'une référence directe (`nom @ cible`, `nom[extras] @ cible`), sinon l'exigence entière (une adresse nue).
@@ -869,6 +931,23 @@ fn cible_directe(exigence: &str) -> &str {
     }
     reste.strip_prefix('@').unwrap_or(exigence)
 }
+
+/// Les fins d'un fichier que pip prend pour une archive locale, jamais pour un nom de PyPI (`ARCHIVE_EXTENSIONS` de
+/// pip 24.0 et 26.2.2).
+const ARCHIVES_DE_PIP: [&str; 12] = [
+    ".zip",
+    ".whl",
+    ".tar.gz",
+    ".tgz",
+    ".tar",
+    ".tar.bz2",
+    ".tbz",
+    ".tar.xz",
+    ".txz",
+    ".tlz",
+    ".tar.lz",
+    ".tar.lzma",
+];
 
 /// Une ligne de `requirements.txt`.
 fn exigence(ligne: &str) -> Exigence {
@@ -899,6 +978,10 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
             Exigence::Locale
         });
     }
+    // `file:` sans « // » (`file:paquet`) : un lien local pour pip (`is_url`, schéma « file »), pas le paquet « file ».
+    if debut_sans_casse(exigence, "file:") {
+        return Some(Exigence::Locale);
+    }
     let fin_nom = exigence
         .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
         .unwrap_or(exigence.len());
@@ -912,22 +995,25 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
     }
     // Une référence directe (`nom @ …`), ou un chemin sans « ./ » (`vendor/paquet`, `C:\x`, une archive) : pas PyPI.
     if let Some(cible) = reste.strip_prefix('@') {
-        return Some(if cible.trim_start_matches(blanc_python).starts_with("file:") {
+        let cible = cible.trim_start_matches(blanc_python);
+        return Some(if debut_sans_casse(cible, "file:") && !distante(cible) {
             Exigence::Locale
         } else {
             Exigence::Distante
         });
     }
-    // pip coupe les options (`--config-settings=a=b.zip`) avant de lire l'exigence : la fin d'archive se juge sans elles.
+    // pip coupe les options (`--config-settings=a=b.zip`) avant de lire l'exigence : la fin d'archive se juge sans
+    // elles, casse ignorée, sur toute la liste de pip (`is_archive_file`, utils/filetypes.py).
     let sans_options = exigence
         .split_whitespace()
         .take_while(|m| !m.starts_with('-'))
         .collect::<Vec<_>>()
-        .join(" ");
+        .join(" ")
+        .to_ascii_lowercase();
     if reste.starts_with(['/', '\\'])
         || reste.starts_with(":\\")
         || reste.starts_with(":/")
-        || [".whl", ".tar.gz", ".zip"].iter().any(|f| sans_options.ends_with(f))
+        || ARCHIVES_DE_PIP.iter().any(|f| sans_options.ends_with(f))
     {
         return Some(Exigence::Locale);
     }
@@ -1751,6 +1837,126 @@ paquet-1.0.whl
         assert_eq!(sans_commentaire("# tout"), "");
         assert_eq!(sans_commentaire("a \u{a0} #b #c"), "a");
         assert_eq!(sans_commentaire("a#b"), "a#b");
+    }
+
+    /// Relecture de FM-4 (passe 8) : pip développe `${NOM}` sur toutes les lignes, une fois le commentaire ôté : une
+    /// ligne de paquet qui en porte est écartée et comptée, jamais un paquet jugé sous un nom que pip n'installe pas.
+    #[test]
+    fn requirements_variable_sur_toute_ligne() {
+        for ligne in [
+            "paquet-${NOM}==1.0",
+            "${X}-r autre.txt",
+            "nom-invente @ https://${JETON}@hote.example.invalid/x.whl",
+            "nom-invente==${VERSION}",
+        ] {
+            let l = requirements(ligne.as_bytes()).unwrap();
+            assert_eq!(
+                (
+                    l.options_ecartees,
+                    l.paquets.len(),
+                    l.renvois.len(),
+                    l.distants,
+                    l.ecartes
+                ),
+                (1, 0, 0, 0, 0),
+                "{ligne:?}"
+            );
+        }
+        // Dans le commentaire, rien : pip l'ôte avant de développer.
+        let l = requirements(b"sain-invente==1.0 # ${X}\n").unwrap();
+        assert_eq!(
+            (l.paquets.as_slice(), l.options_ecartees),
+            ([p(Ecosysteme::PyPI, "sain-invente", Some("1.0"))].as_slice(), 0)
+        );
+    }
+
+    /// Relecture de FM-4 (passe 7, pip-01) : sans BOM ni déclaration utf-8, pip 24.0 décode selon la langue du poste
+    /// (`auto_decode`). Le fichier reste lu, mais dit en réserve s'il porte un octet non ASCII hors d'un pur
+    /// commentaire, l'octet 0x85 (une fin de ligne en latin-1), ou un commentaire non ASCII fini par « \ ».
+    #[test]
+    fn requirements_codage_non_declare() {
+        for (texte, cas) in [
+            ("# note \u{145}paquet-invente==6.6.6\nsain==1.0\n", "0x85"),
+            ("-r base.txt\u{3000}#/../autre.txt\nsain==1.0\n", "hors commentaire"),
+            ("# d\u{e9}pendances \\\nsain==1.0\n", "commentaire fini par \\"),
+        ] {
+            let l = requirements(texte.as_bytes()).unwrap();
+            assert!(l.codage_non_declare, "{cas} : {texte:?}");
+            // Déclaré, ou en UTF-8 marqué (BOM) : pip le lit en UTF-8, comme nous.
+            let declare = format!("# -*- coding: utf-8 -*-\n{texte}");
+            assert!(!requirements(declare.as_bytes()).unwrap().codage_non_declare, "{cas}");
+            let marque = format!("\u{feff}{texte}");
+            assert!(!requirements(marque.as_bytes()).unwrap().codage_non_declare, "{cas}");
+        }
+        for sain in [
+            "# d\u{e9}pendances\nsain==1.0\n",
+            "  \t# d\u{e9}pendances \u{e0} jour\r\nsain==1.0\n",
+            "sain==1.0 # ascii\n",
+        ] {
+            let l = requirements(sain.as_bytes()).unwrap();
+            assert!(!l.codage_non_declare, "{sain:?}");
+            assert_eq!(l.paquets, [p(Ecosysteme::PyPI, "sain", Some("1.0"))], "{sain:?}");
+        }
+    }
+
+    /// Relecture de FM-4 (passe 7, pip-02) : une archive aux extensions de pip (`is_archive_file`, casse ignorée) et
+    /// `file:` sans « / » sont des fichiers locaux pour pip, jamais un nom de PyPI.
+    #[test]
+    fn requirements_archives_et_file_locales() {
+        for ligne in [
+            "paquet-invente.tgz",
+            "paquet-invente-1.0.tar.bz2",
+            "paquet-invente.tar",
+            "paquet-invente.ZIP",
+            "paquet-invente.WHL",
+            "file:paquet-invente",
+            "FILE:paquet-invente",
+            "paquet-invente.tbz",
+            "paquet-invente.tar.xz",
+            "paquet-invente.txz",
+            "paquet-invente.tlz",
+            "paquet-invente.tar.lz",
+            "paquet-invente.Tar.Lzma",
+        ] {
+            let l = requirements(ligne.as_bytes()).unwrap();
+            assert_eq!((l.hors_registre, l.distants, l.ecartes), (1, 0, 0), "{ligne}");
+            assert!(l.paquets.is_empty(), "{ligne} : {:?}", l.paquets);
+        }
+    }
+
+    /// Relecture de FM-4 (passe 7, pip-03 et pip-04) : sous Windows, pip tire `file://hôte/…` et un chemin UNC d'un
+    /// partage distant ; `-e git:…` (et `hg:`, `svn:`, `bzr:`) devient `git+git:…`, un clone. Distants, sur toutes les
+    /// plateformes ; `file://localhost/…` et `file:///…` restent locaux.
+    #[test]
+    fn requirements_partages_et_vcs_nus_distants() {
+        for ligne in [
+            "paquet-invente @ file://serveur.example.invalid/partage/p-1.0-py3-none-any.whl",
+            "file://serveur.example.invalid/partage/p.whl",
+            "-e file://serveur.example.invalid/partage/projet",
+            "\\\\serveur.example.invalid\\partage\\p.whl",
+            "//serveur.example.invalid/partage/p.whl",
+            "-e //serveur.example.invalid/partage/projet",
+            "File:////serveur.example.invalid/partage/p.whl",
+            "nom-invente @ file:\\\\serveur.example.invalid\\p.whl",
+            "-e git:depot-invente#egg=nom-invente",
+            "-e Hg:depot-invente#egg=nom-invente",
+            "-e svn:depot-invente#egg=nom-invente",
+            "-e BZR:depot-invente#egg=nom-invente",
+        ] {
+            let l = requirements(ligne.as_bytes()).unwrap();
+            assert_eq!((l.hors_registre, l.distants, l.ecartes), (0, 1, 0), "{ligne}");
+            assert!(l.paquets.is_empty(), "{ligne} : {:?}", l.paquets);
+        }
+        for ligne in [
+            "file://localhost/x/p.whl",
+            "file:///x/p.whl",
+            "-e file://localhost/x",
+            "nom-invente @ file:///x",
+            "nom-invente @ file:../dossier-x",
+        ] {
+            let l = requirements(ligne.as_bytes()).unwrap();
+            assert_eq!((l.hors_registre, l.distants), (1, 0), "{ligne}");
+        }
     }
 
     #[test]
