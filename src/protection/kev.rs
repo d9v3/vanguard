@@ -68,6 +68,10 @@ pub(crate) struct Catalogue {
     pub reserves: Vec<String>,
     /// Une réserve qui ne vient pas d'une copie seulement pas rafraîchie (liste reçue refusée, liste figée, date
     /// illisible) : le travail sans Internet voulu ne l'explique pas.
+    #[cfg_attr(
+        not(any(target_os = "linux", test)),
+        allow(dead_code, reason = "seul le bilan d'Arch, sous Linux, le lit")
+    )]
     pub meme_hors_ligne: bool,
 }
 

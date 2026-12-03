@@ -840,7 +840,7 @@ fn diagnostic_et_sortantes_sans_inventaire() {
 }
 
 /// Une copie inventée du catalogue KEV : ces CVE, ces réserves.
-fn copie_kev(cves: &[&str], reserves: &[&str]) -> Result<crate::protection::kev::Catalogue, String> {
+fn copie_kev(cves: &[&str], reserves: &[&str]) -> crate::protection::kev::Catalogue {
     let faille = |cve: &&str| crate::protection::kev::Exploitee {
         cve: (*cve).into(),
         ajoutee: None,
@@ -849,17 +849,17 @@ fn copie_kev(cves: &[&str], reserves: &[&str]) -> Result<crate::protection::kev:
         nom: String::new(),
         rancongiciel: false,
     };
-    Ok(crate::protection::kev::Catalogue {
+    crate::protection::kev::Catalogue {
         failles: cves.iter().map(faille).collect(),
         reserves: reserves.iter().map(|r| (*r).into()).collect(),
         meme_hors_ligne: false,
-    })
+    }
 }
 
 /// Sans CVE citée, le catalogue KEV n'a rien cherché : jamais « absente du catalogue », même avec une copie gardée.
 #[test]
 fn kev_sans_cve_non_verifie() {
-    let copie = || copie_kev(&["CVE-2026-0001"], &[]);
+    let copie = || Ok(copie_kev(&["CVE-2026-0001"], &[]));
     assert!(matches!(kev_selon(&[], copie()), Kev::NonVerifie(_)));
     assert_eq!(
         kev_selon(&["CVE-2026-0002".into()], copie()),
@@ -1415,7 +1415,7 @@ fn contact_en_anglais_pur() {
 #[test]
 fn kev_sous_reserve_dit_dans_le_brouillon() {
     let reserve = "copie du catalogue vieille de 3 jours (pas rafraîchie)".to_string();
-    let copie = || copie_kev(&["CVE-2026-0001"], &[&reserve]);
+    let copie = || Ok(copie_kev(&["CVE-2026-0001"], &[&reserve]));
     let k = kev_selon(&["CVE-2026-0002".into()], copie());
     assert_eq!(k, Kev::Exploitees(Vec::new(), vec![reserve.clone()]));
     assert_eq!(
