@@ -419,7 +419,7 @@ fn reserves_kev(b: &Bilan) -> String {
             phrase(&majuscule(&trf!(
                 "failles exploitées (catalogue de la CISA) sous réserve : {}",
                 "exploited flaws (CISA catalog) with a caveat: {}",
-                c.reserves.join(" ; ")
+                c.reserves.join(tr!(" ; ", "; "))
             )))
         ),
         _ => String::new(),

@@ -1500,14 +1500,15 @@ fn refus_du_catalogue_pas_cite_dans_le_brouillon() {
     };
     let fr = crate::langue::en_francais(|| md(Langue::Fr));
     assert!(
-        fr.contains("(copie sous réserve : liste reçue refusée ; liste figée chez la CISA).")
+        fr.contains("(copie sous réserve : liste reçue refusée ; liste peut-être figée ou rejouée).")
             && !fr.contains("peut-être elle la fausse")
             && !fr.contains("reçu mais refusé"),
         "{fr}"
     );
     let en = crate::langue::en_anglais(|| md(Langue::En));
     assert!(
-        en.contains("(copy with a caveat: received list refused; list frozen at CISA).") && !en.contains("fake"),
+        en.contains("(copy with a caveat: received list refused; list possibly frozen or replayed).")
+            && !en.contains("fake"),
         "{en}"
     );
 }

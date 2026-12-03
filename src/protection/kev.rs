@@ -248,6 +248,17 @@ pub(crate) fn reserves(lu: &Lu) -> Vec<String> {
     reserves_et_genres(lu).into_iter().map(|(_, r)| r).collect()
 }
 
+/// Une liste figée ou rejouée : `a_la_prise`, son âge quand la copie a été prise. La même phrase pour la réserve et
+/// pour l'erreur d'une liste de plus d'un mois.
+fn figee_a_la_prise(a_la_prise: Duration) -> String {
+    trf!(
+        "catalogue pas mis à jour par la CISA depuis {} jours quand la copie a été prise \
+         (liste figée ou rejouée ?)",
+        "catalog not updated by CISA for {} days when the copy was taken (frozen or replayed list?)",
+        a_la_prise.as_secs() / (24 * 3600)
+    )
+}
+
 /// `reserves`, chacune avec son genre (`Catalogue::genres`).
 fn reserves_et_genres(lu: &Lu) -> Vec<(GenreDeReserve, String)> {
     let mut notes: Vec<(GenreDeReserve, String)> = match lu.refus {
@@ -258,11 +269,7 @@ fn reserves_et_genres(lu: &Lu) -> Vec<(GenreDeReserve, String)> {
             .collect(),
     };
     match lu.a_la_prise() {
-        Some(a) if a > SOURCE_FIGEE => notes.push((GenreDeReserve::Figee, trf!(
-            "catalogue pas mis à jour par la CISA depuis {} jours quand la copie a été prise (liste figée ou rejouée ?)",
-            "catalog not updated by CISA for {} days when the copy was taken (frozen or replayed list?)",
-            a.as_secs() / (24 * 3600)
-        ))),
+        Some(a) if a > SOURCE_FIGEE => notes.push((GenreDeReserve::Figee, figee_a_la_prise(a))),
         Some(_) => {}
         None => notes.push((
             GenreDeReserve::DateIllisible,
@@ -353,25 +360,23 @@ fn catalogue_par(
     let age_source = date_de(&octets)
         .filter(|d| *d <= crate::socle::cache::limite_du_futur(maintenant))
         .map(|d| Duration::from_secs(u64::try_from(maintenant.saturating_sub(d)).unwrap_or(0)));
-    // Une liste que la CISA n'a pas republiée depuis plus d'un mois, même copiée hier : comme une copie d'un mois. Figée
-    // ou rejouée seulement si elle l'était déjà quand la copie a été prise (`Lu::a_la_prise`) ; sinon, la copie seule
-    // n'a pas été rafraîchie.
+    // Une liste que la CISA n'a pas republiée depuis plus d'un mois, même copiée hier : comme une copie d'un mois.
+    // Figée ou rejouée seulement si elle l'était déjà quand la copie a été prise (`Lu::a_la_prise`), dite par la phrase
+    // de la réserve ; sinon, la copie seule n'a pas été rafraîchie.
     if let Some(a) = age_source.filter(|a| *a > TROP_VIEILLE) {
-        let figee = a.saturating_sub(age) > SOURCE_FIGEE;
+        let a_la_prise = a.saturating_sub(age);
+        let figee = a_la_prise > SOURCE_FIGEE;
         return Err(manque(
             figee,
             if figee {
-                tr!(
-                    "catalogue pas mis à jour par la CISA depuis plus d'un mois (liste figée ou rejouée ?)",
-                    "catalog not updated by CISA for more than a month (frozen or replayed list?)"
-                )
+                figee_a_la_prise(a_la_prise)
             } else {
                 tr!(
                     "catalogue de plus d'un mois : copie pas rafraîchie",
                     "catalog more than a month old: copy not refreshed"
                 )
-            }
-            .to_string(),
+                .to_string()
+            },
         ));
     }
     analyser(&octets)
@@ -1206,7 +1211,11 @@ mod tests {
         );
         let r = juge(Err(echec.raison));
         assert_eq!(r.verdict(), "non-verifie");
-        assert!(crate::modele::resultat::json(&r).contains("plus d'un mois"));
+        let json = crate::modele::resultat::json(&r);
+        assert!(
+            json.contains("pas mis à jour par la CISA depuis 40 jours quand la copie a été prise"),
+            "{json}"
+        );
         propre(lieu);
     }
 

@@ -106,12 +106,15 @@ pub(crate) enum Fournisseur {
     },
 }
 
-/// La forme courte d'un genre de réserve du catalogue KEV, dans la langue du brouillon.
+/// La forme courte d'un genre de réserve du catalogue KEV, dans la langue du brouillon. `Refusee` n'y arrive pas
+/// aujourd'hui : Signaler lit la copie seule (`kev::catalogue_selon`), qui ne relit pas la note du dernier refus ; la
+/// copie y est dite seulement vieille (limite écrite dans MODELE-DE-MENACE).
 fn genre_court(genre: GenreDeReserve, langue: Langue) -> &'static str {
     match genre {
         GenreDeReserve::Vieille => langue.t("copie pas rafraîchie", "copy not refreshed"),
         GenreDeReserve::Refusee => langue.t("liste reçue refusée", "received list refused"),
-        GenreDeReserve::Figee => langue.t("liste figée chez la CISA", "list frozen at CISA"),
+        // Une question à l'écran, pas une cause affirmée au tiers : la CISA ou un miroir qui rejoue.
+        GenreDeReserve::Figee => langue.t("liste peut-être figée ou rejouée", "list possibly frozen or replayed"),
         GenreDeReserve::DateIllisible => langue.t(
             "date de publication illisible ou dans le futur",
             "publication date unreadable or in the future",

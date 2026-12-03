@@ -959,7 +959,7 @@ pub(super) fn avec_notes_arch(constat: Constat, failles: &[Faille], notes: &Note
         (Some(r), _) => {
             let mut raison = r.clone();
             for n in &reserves {
-                let _ = write!(raison, " ; {n}");
+                let _ = write!(raison, "{}{n}", tr!(" ; ", "; "));
             }
             let mut c = impossible(CAT, &raison);
             if monte {
@@ -4407,7 +4407,8 @@ mod tests_suivi_arch {
         let epss_vieille = Classement::pour_essai(&[], &["copie EPSS vieille de 30 h, pas rafraîchie"]);
         assert_eq!(passe(&[], false, epss_vieille), (info, true));
         // Ce que le réseau coupé n'explique pas : non vérifié.
-        let figee = "catalogue pas mis à jour par la CISA depuis 20 jours (liste figée ou rejouée ?)";
+        let figee = "catalogue pas mis à jour par la CISA depuis 20 jours quand la copie a été prise \
+                     (liste figée ou rejouée ?)";
         assert_eq!(passe(&[figee], true, Classement::default()), (info, false));
         let mut suspect = Classement::pour_essai(&[], &[]);
         suspect.suspect = true;
@@ -4432,6 +4433,10 @@ mod tests_suivi_arch {
             (Copie::Saine { copie: 40, liste: 1 }, true),
             (Copie::Saine { copie: 1, liste: 20 }, false),
             (Copie::Saine { copie: 1, liste: 40 }, false),
+            // Passe 8 (hors-ligne-signaler-01 et -02) : figée à la prise, même si la copie a vieilli depuis ; passé un
+            // mois de copie, elle n'est plus lue : une absence de copie, même figée.
+            (Copie::Saine { copie: 15, liste: 20 }, false),
+            (Copie::Saine { copie: 40, liste: 20 }, true),
             (Copie::Illisible, false),
             (Copie::SceauRefuse, false),
             (Copie::Future, false),
