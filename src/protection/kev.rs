@@ -68,6 +68,9 @@ pub(crate) struct Exploitee {
 pub(crate) struct Catalogue {
     pub failles: Vec<Exploitee>,
     pub reserves: Vec<String>,
+    /// Le genre de chaque réserve, pour un texte qui part chez un tiers (le brouillon de signalement) : la phrase
+    /// entière est tournée vers l'auteur (« c'est peut-être elle la fausse »).
+    pub genres: Vec<GenreDeReserve>,
     /// Une réserve qui ne vient pas d'une copie seulement pas rafraîchie (liste reçue refusée, liste figée, date
     /// illisible) : le travail sans Internet voulu ne l'explique pas.
     #[cfg_attr(
@@ -75,6 +78,19 @@ pub(crate) struct Catalogue {
         allow(dead_code, reason = "seul le bilan d'Arch, sous Linux, le lit")
     )]
     pub meme_hors_ligne: bool,
+}
+
+/// Le genre d'une réserve du catalogue (`reserves`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GenreDeReserve {
+    /// Copie pas rafraîchie.
+    Vieille,
+    /// Liste reçue refusée par la garde, la copie d'avant servant.
+    Refusee,
+    /// Liste que la CISA n'avait pas republiée depuis `SOURCE_FIGEE` quand la copie a été prise.
+    Figee,
+    /// Date de publication illisible ou dans le futur.
+    DateIllisible,
 }
 
 /// Une source (catalogue KEV, classement EPSS) qui ne sert pas : pourquoi, et si le travail sans Internet voulu ne
@@ -147,8 +163,10 @@ pub(crate) fn catalogue_selon(coupure: Option<&str>) -> Result<Catalogue, Indisp
 impl Catalogue {
     /// Le catalogue lu, avec ses réserves (`reserves`) : jamais ses failles seules.
     fn de(lu: Lu) -> Catalogue {
+        let (genres, reserves) = reserves_et_genres(&lu).into_iter().unzip();
         Catalogue {
-            reserves: reserves(&lu),
+            reserves,
+            genres,
             meme_hors_ligne: lu.refus.is_some() || lu.a_la_prise().is_none_or(|a| a > SOURCE_FIGEE),
             failles: lu.failles,
         }
@@ -227,24 +245,33 @@ pub(crate) fn note_de_refus(refus: Invraisemblance, age: Duration) -> String {
 /// sans refus, une copie pas rafraîchie), et une liste que la CISA n'a pas republiée depuis `SOURCE_FIGEE`. Vide :
 /// une liste crue et fraîche. Les mêmes pour l'écran, PRO-KEV-001 et `--json`.
 pub(crate) fn reserves(lu: &Lu) -> Vec<String> {
-    let mut notes: Vec<String> = match lu.refus {
-        Some(refus) => vec![note_de_refus(refus, lu.age)],
-        None => note_d_age(lu.age).into_iter().collect(),
+    reserves_et_genres(lu).into_iter().map(|(_, r)| r).collect()
+}
+
+/// `reserves`, chacune avec son genre (`Catalogue::genres`).
+fn reserves_et_genres(lu: &Lu) -> Vec<(GenreDeReserve, String)> {
+    let mut notes: Vec<(GenreDeReserve, String)> = match lu.refus {
+        Some(refus) => vec![(GenreDeReserve::Refusee, note_de_refus(refus, lu.age))],
+        None => note_d_age(lu.age)
+            .map(|n| (GenreDeReserve::Vieille, n))
+            .into_iter()
+            .collect(),
     };
     match lu.a_la_prise() {
-        Some(a) if a > SOURCE_FIGEE => notes.push(trf!(
+        Some(a) if a > SOURCE_FIGEE => notes.push((GenreDeReserve::Figee, trf!(
             "catalogue pas mis à jour par la CISA depuis {} jours quand la copie a été prise (liste figée ou rejouée ?)",
             "catalog not updated by CISA for {} days when the copy was taken (frozen or replayed list?)",
             a.as_secs() / (24 * 3600)
-        )),
+        ))),
         Some(_) => {}
-        None => notes.push(
+        None => notes.push((
+            GenreDeReserve::DateIllisible,
             tr!(
                 "date de publication du catalogue illisible ou dans le futur : sa fraîcheur n'est pas vérifiée",
                 "catalog publication date unreadable or in the future: its freshness is not verified"
             )
             .to_string(),
-        ),
+        )),
     }
     notes
 }

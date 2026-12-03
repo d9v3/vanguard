@@ -9,6 +9,7 @@ use super::*;
 use crate::modele::evenement::{Evenement, Genre, Source};
 use crate::modele::journal::Lecture;
 use crate::modele::resultat::{ConstatEcrit, Couverture, Resultat};
+use crate::protection::kev::GenreDeReserve;
 use crate::protection::preuve::{Fichier, Preuve, Processus};
 use proptest::prelude::*;
 use std::fmt::Write as _;
@@ -138,6 +139,8 @@ fn liste_fermee_des_appels() {
         "crate::protection::kev::catalogue_selon",
         // Le catalogue lu (ses failles et ses réserves), une donnée : ni réseau, ni fichier.
         "crate::protection::kev::Catalogue",
+        // Le genre fermé d'une réserve du catalogue (quatre valeurs), une donnée : ni réseau, ni fichier.
+        "crate::protection::kev::GenreDeReserve",
         // Le lecteur pur de la liste des CNA (ni réseau, ni fichier, ni programme, fuzzé) : ses types et ses
         // fonctions de correspondance. Jamais `liste_cna`, qui télécharge au bilan : son chargeur de copie arrive en
         // paramètre.
@@ -665,7 +668,7 @@ fn faille_connue_signalee_quand_meme() {
     let maisons: Vec<String> = Vec::new();
     for (kev, attendu) in [
         (
-            Some(Kev::Exploitees(vec!["CVE-2026-0001".into()], Vec::new())),
+            Some(Kev::Exploitees(vec!["CVE-2026-0001".into()], Vec::new(), Vec::new())),
             "In CISA's KEV catalog (exploited): CVE-2026-0001",
         ),
         (
@@ -839,8 +842,8 @@ fn diagnostic_et_sortantes_sans_inventaire() {
     );
 }
 
-/// Une copie inventée du catalogue KEV : ces CVE, ces réserves.
-fn copie_kev(cves: &[&str], reserves: &[&str]) -> crate::protection::kev::Catalogue {
+/// Une copie inventée du catalogue KEV : ces CVE, ces réserves (chacune de son genre).
+fn copie_kev(cves: &[&str], reserves: &[(GenreDeReserve, &str)]) -> crate::protection::kev::Catalogue {
     let faille = |cve: &&str| crate::protection::kev::Exploitee {
         cve: (*cve).into(),
         ajoutee: None,
@@ -851,7 +854,8 @@ fn copie_kev(cves: &[&str], reserves: &[&str]) -> crate::protection::kev::Catalo
     };
     crate::protection::kev::Catalogue {
         failles: cves.iter().map(faille).collect(),
-        reserves: reserves.iter().map(|r| (*r).into()).collect(),
+        reserves: reserves.iter().map(|(_, r)| (*r).into()).collect(),
+        genres: reserves.iter().map(|(g, _)| *g).collect(),
         meme_hors_ligne: false,
     }
 }
@@ -863,7 +867,7 @@ fn kev_sans_cve_non_verifie() {
     assert!(matches!(kev_selon(&[], copie()), Kev::NonVerifie(_)));
     assert_eq!(
         kev_selon(&["CVE-2026-0002".into()], copie()),
-        Kev::Exploitees(Vec::new(), Vec::new())
+        Kev::Exploitees(Vec::new(), Vec::new(), Vec::new())
     );
     let r = Reponses {
         outre_connue: vec!["CVE ?".into()],
@@ -1415,12 +1419,13 @@ fn contact_en_anglais_pur() {
 #[test]
 fn kev_sous_reserve_dit_dans_le_brouillon() {
     let reserve = "copie du catalogue vieille de 3 jours (pas rafraîchie)".to_string();
-    let copie = || Ok(copie_kev(&["CVE-2026-0001"], &[&reserve]));
+    let copie = || Ok(copie_kev(&["CVE-2026-0001"], &[(GenreDeReserve::Vieille, &reserve)]));
     let k = kev_selon(&["CVE-2026-0002".into()], copie());
-    assert_eq!(k, Kev::Exploitees(Vec::new(), vec![reserve.clone()]));
+    let genres = vec![GenreDeReserve::Vieille];
+    assert_eq!(k, Kev::Exploitees(Vec::new(), vec![reserve.clone()], genres.clone()));
     assert_eq!(
         kev_selon(&["CVE-2026-0001".into()], copie()),
-        Kev::Exploitees(vec!["CVE-2026-0001".into()], vec![reserve.clone()])
+        Kev::Exploitees(vec!["CVE-2026-0001".into()], vec![reserve.clone()], genres)
     );
     let r = Reponses {
         outre_connue: vec!["CVE-2026-0002".into()],
@@ -1442,21 +1447,67 @@ fn kev_sous_reserve_dit_dans_le_brouillon() {
         );
         brouillon::en_markdown(&b)
     };
+    // Passe 7 (verite-bilan-5) : la forme courte de son genre, dans les deux langues, jamais la phrase de l'écran.
     let fr = crate::langue::en_francais(|| md(Langue::Fr));
     assert!(
-        fr.contains(
-            "Absente du catalogue KEV de la CISA (copie sous réserve : copie du catalogue vieille de 3 jours (pas \
-             rafraîchie))."
-        ),
+        fr.contains("Absente du catalogue KEV de la CISA (copie sous réserve : copie pas rafraîchie).")
+            && !fr.contains("vieille de 3 jours"),
         "{fr}"
     );
-    // Un brouillon anglais depuis une interface française : la réserve nommée par son genre, en anglais.
     let en = crate::langue::en_francais(|| md(Langue::En));
     assert!(
-        en.contains(
-            "Not in CISA's KEV catalog (copy with a caveat: not refreshed, refused, frozen or with an unreadable date)."
-        ) && !en.contains("(kept copy)")
+        en.contains("Not in CISA's KEV catalog (copy with a caveat: copy not refreshed).")
+            && !en.contains("(kept copy)")
             && !en.contains("vieille"),
+        "{en}"
+    );
+}
+
+/// Relecture de FM-4 (passe 7, verite-bilan-5) : le brouillon part chez un tiers ; une réserve de refus, tournée vers
+/// l'auteur (« c'est peut-être elle la fausse »), n'y est jamais citée : son genre seul, dans sa langue. L'écran garde
+/// le détail.
+#[test]
+fn refus_du_catalogue_pas_cite_dans_le_brouillon() {
+    let refus = crate::protection::kev::note_de_refus(
+        crate::socle::cache::Invraisemblance::Recul,
+        std::time::Duration::from_hours(24 * 10),
+    );
+    let figee =
+        "catalogue pas mis à jour par la CISA depuis 20 jours quand la copie a été prise (liste figée ou rejouée ?)";
+    let copie = Ok(copie_kev(
+        &[],
+        &[(GenreDeReserve::Refusee, &refus), (GenreDeReserve::Figee, figee)],
+    ));
+    let k = kev_selon(&["CVE-2026-0002".into()], copie);
+    let r = Reponses {
+        outre_connue: vec!["CVE-2026-0002".into()],
+        ..reponses()
+    };
+    let maisons: Vec<String> = Vec::new();
+    let md = |langue| {
+        let c = Contexte {
+            kev: Some(k.clone()),
+            ..ctx(None)
+        };
+        brouillon::en_markdown(&brouillon::assembler(
+            Programme::Mozilla.fiche(),
+            langue,
+            &Sujet::Rien,
+            &r,
+            &c,
+            &masque_essai(&maisons),
+        ))
+    };
+    let fr = crate::langue::en_francais(|| md(Langue::Fr));
+    assert!(
+        fr.contains("(copie sous réserve : liste reçue refusée ; liste figée chez la CISA).")
+            && !fr.contains("peut-être elle la fausse")
+            && !fr.contains("reçu mais refusé"),
+        "{fr}"
+    );
+    let en = crate::langue::en_anglais(|| md(Langue::En));
+    assert!(
+        en.contains("(copy with a caveat: received list refused; list frozen at CISA).") && !en.contains("fake"),
         "{en}"
     );
 }

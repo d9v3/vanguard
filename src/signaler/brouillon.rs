@@ -19,6 +19,7 @@ use crate::modele::evenement::{Evenement, Genre};
 use crate::modele::journal::Lecture;
 use crate::modele::resultat::{Resultat, sans_piege};
 use crate::protection::cna::{self, Annuaire, Candidats, Manque, Reserve};
+use crate::protection::kev::GenreDeReserve;
 
 /// Événements du fil gardés au plus : le fil choisi, pas le journal ; ce qui manque est dit.
 pub(crate) const FIL_MAX: usize = 50;
@@ -105,12 +106,26 @@ pub(crate) enum Fournisseur {
     },
 }
 
+/// La forme courte d'un genre de réserve du catalogue KEV, dans la langue du brouillon.
+fn genre_court(genre: GenreDeReserve, langue: Langue) -> &'static str {
+    match genre {
+        GenreDeReserve::Vieille => langue.t("copie pas rafraîchie", "copy not refreshed"),
+        GenreDeReserve::Refusee => langue.t("liste reçue refusée", "received list refused"),
+        GenreDeReserve::Figee => langue.t("liste figée chez la CISA", "list frozen at CISA"),
+        GenreDeReserve::DateIllisible => langue.t(
+            "date de publication illisible ou dans le futur",
+            "publication date unreadable or in the future",
+        ),
+    }
+}
+
 /// Le catalogue KEV de la CISA, lu dans sa copie gardée seulement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Kev {
     /// Les CVE qui y sont (exploitées) ; vide : aucune. Puis les réserves de la copie (pas rafraîchie, liste refusée,
-    /// figée, date illisible), dans la langue de l'interface : une CVE absente n'y prouve alors rien.
-    Exploitees(Vec<String>, Vec<String>),
+    /// figée, date illisible), dans la langue de l'interface, pour l'écran, et leurs genres, pour le brouillon : une
+    /// CVE absente n'y prouve alors rien.
+    Exploitees(Vec<String>, Vec<String>, Vec<GenreDeReserve>),
     /// Pourquoi il n'a pas servi (copie absente, trop vieille, illisible).
     NonVerifie(String),
 }
@@ -490,7 +505,7 @@ pub(crate) fn assembler(
             rep.outre_connue.join(", ")
         );
         match &ctx.kev {
-            Some(Kev::Exploitees(dans, _)) if !dans.is_empty() => {
+            Some(Kev::Exploitees(dans, ..)) if !dans.is_empty() => {
                 let _ = write!(
                     t,
                     " {} {}.",
@@ -501,23 +516,18 @@ pub(crate) fn assembler(
                     dans.join(", ")
                 );
             }
-            Some(Kev::Exploitees(_, reserves)) if reserves.is_empty() => t.push_str(langue.t(
+            Some(Kev::Exploitees(_, reserves, _)) if reserves.is_empty() => t.push_str(langue.t(
                 " Absente du catalogue KEV de la CISA (copie gardée).",
                 " Not in CISA's KEV catalog (kept copy).",
             )),
-            Some(Kev::Exploitees(_, reserves)) => {
-                // Les réserves sont écrites dans la langue de l'interface : citées telles quelles dans un brouillon de
-                // la même langue, sinon nommées par leurs genres, dans la sienne.
-                let detail = if (langue == Langue::En) == crate::langue::anglais() {
-                    reserves.join(langue.t(" ; ", "; "))
-                } else {
-                    langue
-                        .t(
-                            "pas rafraîchie, refusée, figée ou de date illisible",
-                            "not refreshed, refused, frozen or with an unreadable date",
-                        )
-                        .to_string()
-                };
+            Some(Kev::Exploitees(_, _, genres)) => {
+                // Le brouillon part chez un tiers : chaque réserve par la forme courte de son genre, dans sa langue,
+                // jamais la phrase entière, tournée vers l'auteur (l'écran la garde).
+                let detail = genres
+                    .iter()
+                    .map(|g| genre_court(*g, langue))
+                    .collect::<Vec<_>>()
+                    .join(langue.t(" ; ", "; "));
                 let _ = write!(
                     t,
                     " {} {detail}).",

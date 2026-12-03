@@ -1386,7 +1386,7 @@ fn avec_exploitees(
                 let texte = trf!(
                     "failles exploitées (catalogue KEV) sous réserve : {}",
                     "exploited flaws (KEV catalog) with a caveat: {}",
-                    reserves.join(" ; ")
+                    reserves.join(tr!(" ; ", "; "))
                 );
                 constat.message = format!("{} {}", constat.message, phrase(&majuscule(&texte)));
                 if ex.is_empty() {

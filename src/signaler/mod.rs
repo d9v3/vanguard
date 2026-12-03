@@ -388,6 +388,7 @@ fn kev_selon(cves: &[String], catalogue: Result<crate::protection::kev::Catalogu
                 .cloned()
                 .collect(),
             c.reserves,
+            c.genres,
         ),
         Err(raison) => Kev::NonVerifie(raison),
     }
@@ -656,7 +657,7 @@ fn faille_connue(cves: &[String], r: &mut Reponses) -> ControlFlow<(), Kev> {
     );
     let k = kev(cves);
     match &k {
-        Kev::Exploitees(dans, _) if !dans.is_empty() => afficher_aligne(
+        Kev::Exploitees(dans, ..) if !dans.is_empty() => afficher_aligne(
             "  ",
             &trf!(
                 "Exploitée selon le catalogue de la CISA : {}. Mettez à jour d'abord.",
@@ -667,12 +668,12 @@ fn faille_connue(cves: &[String], r: &mut Reponses) -> ControlFlow<(), Kev> {
             GRIS,
         ),
         // Sous réserve, une CVE absente du catalogue ne prouve rien : dit.
-        Kev::Exploitees(_, reserves) if !reserves.is_empty() => afficher_aligne(
+        Kev::Exploitees(_, reserves, _) if !reserves.is_empty() => afficher_aligne(
             "  ",
             &trf!(
                 "Absente du catalogue de la CISA, copie sous réserve : {}.",
                 "Not in CISA's catalog, copy with a caveat: {}.",
-                affichable(&reserves.join(" ; "))
+                affichable(&reserves.join(tr!(" ; ", "; ")))
             ),
             2,
             GRIS,
