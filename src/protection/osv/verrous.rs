@@ -2224,8 +2224,14 @@ paquet-1.0.whl
         ] {
             assert_eq!(compte_sans_paquet(ligne), (0, 1, 0), "{ligne:?}");
         }
-        // Témoins locaux : pas de nom suivi de « @ », ou une cible `file:` locale.
-        for ligne in ["requests==2.31.0/", "p==1.0@~x.zip[x]", "nom-invente @ file:/x/y"] {
+        // Témoins locaux : pas de nom suivi de « @ » (un « @ » en tête n'en suit aucun : un chemin pour pip), ou une
+        // cible `file:` locale.
+        for ligne in [
+            "requests==2.31.0/",
+            "p==1.0@~x.zip[x]",
+            "@ vendor/x",
+            "nom-invente @ file:/x/y",
+        ] {
             assert_eq!(compte_sans_paquet(ligne), (1, 0, 0), "{ligne:?}");
         }
     }
