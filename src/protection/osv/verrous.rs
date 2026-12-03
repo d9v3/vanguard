@@ -961,14 +961,15 @@ const ARCHIVES_DE_PIP: [&str; 12] = [
     ".tar.lzma",
 ];
 
-/// Le chemin sans son `[extras]` final, comme `_strip_extras` de pip (`^(.+)(\[[^\]]+\])$`) : seulement si la chaîne
-/// finit par « ] », après un « [ » suivi d'au moins un caractère sans « ] », lui-même après au moins un caractère.
+/// Le chemin sans son `[extras]` final, comme `strip_extras` de pip (`^(.+)(\[[^\]]+\])$`) : seulement si la chaîne
+/// finit par « ] », après un « [ » suivi d'au moins un caractère sans « ] », lui-même après au moins un caractère ;
+/// les blancs de fin de la partie gardée ôtés, comme le `rstrip()` de pip 26 (`p.zip [x]` est une archive).
 fn sans_extras(chemin: &str) -> &str {
     chemin
         .strip_suffix(']')
         .and_then(|c| c.rsplit_once('['))
         .filter(|(avant, extras)| !avant.is_empty() && !extras.is_empty() && !extras.contains(']'))
-        .map_or(chemin, |(avant, _)| avant)
+        .map_or(chemin, |(avant, _)| avant.trim_end_matches(blanc_python))
 }
 
 /// Une ligne de `requirements.txt`.
@@ -1005,16 +1006,44 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
         return Some(Exigence::Locale);
     }
     // pip coupe les options (`--config-settings=a=b.zip`) avant de lire l'exigence, puis juge la fin d'archive avant
-    // le nom, un `[extras]` final ôté (`_strip_extras`), casse ignorée, sur toute sa liste (`is_archive_file`) :
-    // `p.zip[x]` et `p[x.zip` sont des fichiers locaux. Avec « @ », pip la lit d'abord comme référence directe.
+    // le nom, un `[extras]` final ôté (`strip_extras`), casse ignorée, sur toute sa liste (`is_archive_file`) :
+    // `p.zip[x]`, `p.zip [x]` et `p[x.zip` sont des fichiers locaux. Le fichier passe aussi avant la lecture d'un
+    // « @ » (`p==1.0@~x.zip[x]`, s'il existe) : (b) locale, même avec « @ », sauf une adresse distante après lui
+    // (`nom @ git:x.zip`), qui reste à `distante`.
     let sans_options = exigence
         .split_whitespace()
         .take_while(|m| !m.starts_with('-'))
         .collect::<Vec<_>>()
         .join(" ")
         .to_ascii_lowercase();
-    if !sans_options.contains('@') && ARCHIVES_DE_PIP.iter().any(|f| sans_extras(&sans_options).ends_with(f)) {
-        return Some(Exigence::Locale);
+    let fin_d_archive = ARCHIVES_DE_PIP.iter().any(|f| sans_extras(&sans_options).ends_with(f));
+    let distante_apres_arobase = exigence.split_once('@').is_some_and(|(_, apres)| distante(apres));
+    if !distante_apres_arobase {
+        // (a) pip ne coupe une ligne qu'à l'espace (`break_args_options`) et `urlsplit` ôte tabulation, CR et LF d'une
+        // adresse (`fi<TAB>le:`) : un caractère de contrôle hors des bords, tabulation comprise, écarte la ligne de
+        // paquet, sans imiter pip, comme `options_refusees` pour une ligne d'options. Une adresse distante (plus haut,
+        // ou après « @ ») le reste.
+        if ligne.chars().any(char::is_control) {
+            return Some(Exigence::Paquet(None));
+        }
+        if fin_d_archive {
+            return Some(Exigence::Locale);
+        }
+        // (c) Le filet : une extension d'archive ailleurs qu'à la fin, suivie d'un signe hors lettres et chiffres
+        // (`x.zip-autre`, `p==1.0@~x.zip#y`), est une forme que nous ne jugeons pas : écartée. Suivie d'une lettre,
+        // elle fait partie d'un nom (`backports.tarfile`) : sur les noms de PyPI de décembre 2026, deux seulement
+        // portent une extension suivie d'un autre signe, aucun courant.
+        let au_milieu = ARCHIVES_DE_PIP.iter().any(|f| {
+            sans_options.match_indices(f).any(|(i, _)| {
+                sans_options
+                    .get(i.saturating_add(f.len())..)
+                    .and_then(|apres| apres.chars().next())
+                    .is_some_and(|c| !c.is_ascii_alphanumeric())
+            })
+        });
+        if au_milieu {
+            return Some(Exigence::Paquet(None));
+        }
     }
     let fin_nom = exigence
         .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
@@ -1040,12 +1069,9 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
             Exigence::Distante
         });
     }
-    // Un « @ » qui ne suit pas le nom (après la version, par exemple) : la fin d'archive, jugée comme avant.
-    if reste.starts_with(['/', '\\'])
-        || reste.starts_with(":\\")
-        || reste.starts_with(":/")
-        || ARCHIVES_DE_PIP.iter().any(|f| sans_options.ends_with(f))
-    {
+    // Un « @ » qui ne suit pas le nom, suivi d'une adresse distante (`p==1.0@git:x.zip`) : la fin d'archive, jugée
+    // comme avant le nom (pip prend le fichier s'il existe, refuse la ligne sinon).
+    if reste.starts_with(['/', '\\']) || reste.starts_with(":\\") || reste.starts_with(":/") || fin_d_archive {
         return Some(Exigence::Locale);
     }
     let reste = reste
@@ -2028,6 +2054,60 @@ paquet-1.0.whl
         assert!(l.paquets.is_empty(), "{:?}", l.paquets);
         let l = requirements(b"nom-invente @ git:depot-invente.zip\n").unwrap();
         assert_eq!((l.hors_registre, l.distants), (0, 1));
+    }
+
+    /// Relecture de FM-4 (passe 9, pip-01, -02, -03, -05) : une archive locale ne finit plus en nom de PyPI. Fermé en
+    /// trois règles, avant la découpe du nom : (a) un caractère de contrôle (tabulation comprise) hors des bords écarte
+    /// la ligne ; (b) une fin d'archive, l'`[extras]` final et les blancs de fin ôtés, la rend locale, même avec « @ »
+    /// (sauf une adresse distante après lui) ; (c) une extension d'archive ailleurs, suivie d'un signe hors lettres et
+    /// chiffres, écarte la ligne.
+    #[test]
+    fn requirements_archive_locale_famille_fermee() {
+        let compte = |ligne: &str| {
+            let l = requirements(ligne.as_bytes()).unwrap();
+            assert!(l.paquets.is_empty(), "{ligne:?} : {:?}", l.paquets);
+            (l.hors_registre, l.distants, l.ecartes)
+        };
+        // (b) : locales. `p==1.0@git:x.zip[a]` : distante après « @ », jugée après le nom sur la même fin d'archive
+        // (pip prend le fichier s'il existe, refuse la ligne sinon).
+        for ligne in [
+            "paquet-invente.zip [extra]",
+            "p==1.0@~x.zip[extra]",
+            "p==1.0@git:x.zip[a]",
+            "paquet-invente.whl\u{a0}[a]",
+        ] {
+            assert_eq!(compte(ligne), (1, 0, 0), "{ligne:?}");
+        }
+        // (a) : écartées, la tabulation comprise (avant `[extras]` aussi : la règle passe avant la fin d'archive).
+        for ligne in [
+            "paquet-invente\t-x.zip",
+            "paquet-invente.zip\t[a]",
+            "fi\tle:%5C%5Chote.example.invalid%5Cp.zip",
+            "\x01fi\tle:%5C%5Chote.example.invalid%5Cp.zip",
+            "paquet-invente\x01==1.0",
+        ] {
+            assert_eq!(compte(ligne), (0, 0, 1), "{ligne:?}");
+        }
+        // (c) : une extension au milieu, suivie d'un signe hors lettres et chiffres.
+        for ligne in ["x.zip-autre", "paquet-invente.TAR.GZ-x==1.0", "p==1.0@~x.zip#y"] {
+            assert_eq!(compte(ligne), (0, 0, 1), "{ligne:?}");
+        }
+        // L'exception : une adresse distante après « @ » garde la priorité.
+        for ligne in [
+            "nom-invente @ git:depot-invente.zip",
+            "nom-invente @ git:depot-invente.zip#egg=x",
+        ] {
+            assert_eq!(compte(ligne), (0, 1, 0), "{ligne:?}");
+        }
+        // Témoins : un paquet de PyPI, et un nom qui porte « .tar » suivi d'une lettre (backports.tarfile).
+        for (ligne, nom, version) in [
+            ("requests==2.31.0", "requests", "2.31.0"),
+            ("backports.tarfile==1.2.0", "backports.tarfile", "1.2.0"),
+        ] {
+            let l = requirements(ligne.as_bytes()).unwrap();
+            assert_eq!((l.hors_registre, l.distants, l.ecartes), (0, 0, 0), "{ligne}");
+            assert_eq!(l.paquets, [p(Ecosysteme::PyPI, nom, Some(version))], "{ligne}");
+        }
     }
 
     /// Relecture de FM-4 (passe 8, pip-et-textes-01) : sous Windows, pip décode les « %XX » d'une cible `file:` et
