@@ -1025,8 +1025,9 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
     // (a) pip ne coupe une ligne qu'à l'espace (`break_args_options`) et `urlsplit` ôte tabulation, CR et LF d'une
     // adresse (`fi<TAB>le:`) : un caractère de contrôle hors des bords, tabulation comprise, écarte la ligne de
     // paquet, sans imiter pip, comme `options_refusees` pour une ligne d'options. Une adresse distante (plus haut)
-    // le reste.
-    if ligne.chars().any(char::is_control) {
+    // le reste. Jugé sur l'exigence, marqueur coupé : pip le coupe au premier « ; » et y accepte une tabulation
+    // (`p==1.0<TAB>; python_version < "3.9"`) ; le nom ne peut pas naître après lui.
+    if exigence.chars().any(char::is_control) {
         return Some(Exigence::Paquet(None));
     }
     if fin_d_archive {
@@ -1040,8 +1041,10 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
     }
     // (c) Le filet : une extension d'archive ailleurs qu'à la fin, suivie d'un signe hors lettres et chiffres
     // (`x.zip-autre`, `p==1.0@~x.zip#y`), est une forme que nous ne jugeons pas : écartée. Suivie d'une lettre,
-    // elle fait partie d'un nom (`backports.tarfile`) : sur les noms de PyPI de décembre 2026, deux seulement
-    // portent une extension suivie d'un autre signe, aucun courant.
+    // elle fait partie d'un nom (`backports.tarfile`). Mesuré le 3 déc. 2026 sur l'index de PyPI (956 249 noms) :
+    // deux noms seulement portent une extension suivie d'un autre signe, aucun courant. Pas compté (il faudrait le
+    // réseau) : les noms qui FINISSENT par une extension, écartés ici quand la ligne les fait suivre de « == » ou
+    // « [ » (`nom.tar==1.0`) ; sans version, ils sont locaux par (b), comme chez pip.
     let au_milieu = ARCHIVES_DE_PIP.iter().any(|f| {
         sans_options.match_indices(f).any(|(i, _)| {
             sans_options
@@ -2156,6 +2159,17 @@ paquet-1.0.whl
             ("nom-invente==1.0 --hash=sha256:abc", "nom-invente", Some("1.0")),
         ] {
             reste_un_paquet(ligne, nom, version);
+        }
+    }
+
+    /// Relecture de FM-4 (passe 10, pip-04) : (a) jugée sur l'exigence, pas sur la ligne : pip coupe le marqueur au
+    /// premier « ; » et accepte une tabulation autour de lui (packaging, `[ \t]+`).
+    #[test]
+    fn requirements_controle_juge_sur_l_exigence() {
+        reste_un_paquet("p==1.0\t; python_version < \"3.9\"", "p", Some("1.0"));
+        reste_un_paquet("p==1.0 ;\tpython_version < \"3.9\"", "p", Some("1.0"));
+        for ligne in ["paquet-invente\t-x.zip", "paquet-invente\x01==1.0"] {
+            assert_eq!(compte_sans_paquet(ligne), (0, 0, 1), "{ligne:?}");
         }
     }
 
