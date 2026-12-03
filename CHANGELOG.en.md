@@ -46,25 +46,28 @@ example, finds it, to rebuild it if needed.
   does (an empty name or two declarations make the file unreadable); without a BOM or a utf-8 declaration, a file that
   an older pip reads according to the computer's language (a non-ASCII byte before the "#" of a comment or on a line
   without a comment, the 0x85 byte, a non-ASCII line ending with "\"; an accent only in an end-of-line comment does not
-  count) is stated as a reservation, not unreadable; an archive with one of pip's extensions (case ignored, even
-  followed by `[extras]`) and `file:` are local, a package line with "[" and no "]" is set aside; `-e git:` without "+",
-  `file://host/…`, a UNC path and a `file:` target with "%2F", "%5C" or a control character (a share, under Windows) are
-  remote sources; edge blanks are Python's, a `file:` reference is stated as not followed; a comment is cut as pip
-  cuts it, `-r=x` names "=x" as it does for pip, `--pypi-url` is stated like the other indexes, and continued lines are
-  joined as pip does. A `package-lock.json` with more than 1.7 million "{" and "[" (those in strings included) is
-  refused before parsing, and stated as such: 1.49 GiB of memory at the worst measured (those objects, then zeros up to
-  the 32 MiB allowed), instead of 4.3. In the Arch check, a variant, an unreadable entry or a barely maintained tracker
-  leave "not checked", whether or not a flaw is found, as long as no fixed flaw is pending and no flaw is raised
-  (exposed package, CISA catalog, EPSS); a suspect EPSS ranking or one with a caveat too. In the Arch check, when
-  working without Internet on purpose, no copy and a copy that is only not refreshed are stated in the message alone; a
-  list frozen when the copy was taken, unreadable, with a refused seal or dated in the future, or a suspect EPSS,
-  removes "checked" even then; exception: a copy more than a month old is no longer read, it counts as no copy, even
-  frozen, unreadable or dated in the future. A CISA list (or EPSS scores) more than 14 days old (7 for EPSS) when the
-  copy was taken is called frozen, with its age at that time; a copy that has only aged since is called not refreshed.
-  The report draft, like any reader of the copy alone (offline, setting turned off), does not repeat a refusal, even one
-  received just before: the copy is called only old there. The CISA catalog is given with its caveats (old or refused
-  copy) to the Arch check, to outdated software, to Rust library flaws and to the report draft (which goes to a vendor:
-  only the kind of each caveat, in its language), and a barely maintained Arch tracker is stated there.
+  count) is stated as a reservation, not unreadable; a package line ending with an archive with one of pip's extensions
+  (case ignored, final `[extras]` and trailing blanks removed, even with "@", unless a remote address follows it) and
+  `file:` are local; a package line with a control character (tab included) or with an archive extension in the middle
+  followed by a sign other than a letter or digit (`x.zip-other`) is set aside, like a "[" with no "]" right after the
+  name, unless it ends like an archive (local); `-e git:` without "+", `file://host/…`, a UNC path and a `file:` target
+  with "%2F", "%5C" or a control character (a share, under Windows) are remote sources; edge blanks are Python's, a
+  `file:` reference is stated as not followed; a comment is cut as pip cuts it, `-r=x` names "=x" as it does for pip,
+  `--pypi-url` is stated like the other indexes, and continued lines are joined as pip does. A `package-lock.json` with
+  more than 1.7 million "{" and "[" (those in strings included) is refused before parsing, and stated as such: 1.49 GiB
+  of memory at the worst measured (those objects, then zeros up to the 32 MiB allowed), instead of 4.3. In the Arch
+  check, a variant, an unreadable entry or a barely maintained tracker leave "not checked", whether or not a flaw is
+  found, as long as no fixed flaw is pending and no flaw is raised (exposed package, CISA catalog, EPSS); a suspect EPSS
+  ranking or one with a caveat too. In the Arch check, when working without Internet on purpose, no copy and a copy that
+  is only not refreshed are stated in the message alone; a list frozen when the copy was taken, unreadable, with a
+  refused seal or dated in the future, or a suspect EPSS, removes "checked" even then; exception: a copy more than a
+  month old is no longer read, it counts as no copy, even frozen, unreadable or dated in the future. A CISA list (or
+  EPSS scores) more than 14 days old (7 for EPSS) when the copy was taken is called frozen, with its age at that time; a
+  copy that has only aged since is called not refreshed. The report draft, like any reader of the copy alone (offline,
+  setting turned off), does not repeat a refusal, even one received just before: the copy is called only old there. The
+  CISA catalog is given with its caveats (old or refused copy) to the Arch check, to outdated software, to Rust library
+  flaws and to the report draft (which goes to a vendor: only the kind of each caveat, in its language), and a barely
+  maintained Arch tracker is stated there.
 
 - **Linux: Vanguard reads the Arch security tracker itself, without arch-audit.** The whole list comes from
   security.archlinux.org, kept for a day, under the same guard as the CISA catalog (fewer than 1,000 groups, a
