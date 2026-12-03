@@ -993,6 +993,17 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
     // Les marqueurs d'environnement (« ; python_version < "3.9" ») ne changent ni le nom ni la version : coupés avant
     // de chercher une adresse (une adresse dans un marqueur ne fait pas une référence directe).
     let exigence = rogner(ligne.split(';').next()?);
+    // Une adresse (« :// », schéma distant, `file:`) : pip n'y coupe le marqueur qu'à « ; » suivi d'une espace
+    // (`is_url`) et lit sinon la ligne entière (`file://;hôte/partage/p.whl` : sous Windows, un partage). Un « ; »
+    // collé, coupé ici, rend l'adresse distante, du côté fermé, sans imiter pip.
+    let adresse = exigence.contains("://") || distante(exigence) || debut_sans_casse(exigence, "file:");
+    if adresse
+        && ligne
+            .split_once(';')
+            .is_some_and(|(_, marqueur)| !marqueur.starts_with(' '))
+    {
+        return Some(Exigence::Distante);
+    }
     // Un schéma `vcs+…:` sans « // » (`bzr+lp:projet`) est un lien pour pip, pas le paquet « bzr ».
     if exigence.contains("://") || distante(exigence) {
         return Some(if distante(cible_directe(exigence)) {
@@ -2217,6 +2228,23 @@ paquet-1.0.whl
         for ligne in ["requests==2.31.0/", "p==1.0@~x.zip[x]", "nom-invente @ file:/x/y"] {
             assert_eq!(compte_sans_paquet(ligne), (1, 0, 0), "{ligne:?}");
         }
+    }
+
+    /// Relecture de FM-4 (passe 11, liste-blanche-03) : pour une adresse, pip ne coupe le marqueur qu'à « ; » suivi
+    /// d'une espace et lit sinon la ligne entière (`file://;hôte/partage`, un partage sous Windows). Un « ; » collé
+    /// coupé dans une adresse la rend distante, sans imiter ; un vrai marqueur ne change rien.
+    #[test]
+    fn requirements_adresse_a_point_virgule_colle_distante() {
+        for ligne in [
+            "file://;LanmanRedirector/hote.example.invalid/partage/p.whl",
+            "file://localhost;x/partage/p.whl",
+        ] {
+            assert_eq!(compte_sans_paquet(ligne), (0, 1, 0), "{ligne:?}");
+        }
+        assert_eq!(
+            compte_sans_paquet("file:///x/p.whl ; python_version < \"3.9\""),
+            (1, 0, 0)
+        );
     }
 
     /// Relecture de FM-4 (passe 9, pip-01, -02, -03, -05) : une archive locale ne finit plus en nom de PyPI. Fermé en
