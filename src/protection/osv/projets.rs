@@ -377,7 +377,12 @@ impl Parcours {
     /// une adresse, un chemin complet, une sortie du dossier cherché, un lien, un fichier absent.
     fn cible_de_renvoi(&self, fichier: &Path, r: &str) -> Option<PathBuf> {
         use std::path::Component;
-        if r.contains("://") || Path::new(r).is_absolute() || Path::new(r).has_root() {
+        // Une adresse pour pip (`SCHEME_RE` : `http:`, `https:` ou `file:` en tête, sans tenir compte de la casse), même
+        // sans « // » : `-r file:depots.txt` est lu par pip depuis son dossier courant, jamais un fichier nommé ainsi.
+        let adresse = ["http:", "https:", "file:"]
+            .iter()
+            .any(|s| r.get(..s.len()).is_some_and(|d| d.eq_ignore_ascii_case(s)));
+        if adresse || r.contains("://") || Path::new(r).is_absolute() || Path::new(r).has_root() {
             return None;
         }
         let mut cible = fichier.parent()?.to_path_buf();
@@ -1133,6 +1138,45 @@ mod tests {
             renvois,
             ["../../dehors.txt", "absent.txt", "https://example.invalid/r.txt"]
         );
+    }
+
+    /// Relecture de FM-4 (passe 7, lecteurs-02) : un renvoi lu comme pip le lit, jamais vers un fichier leurre posé à
+    /// côté. `-r base.txt x` (le mot en trop jeté par optparse) est écarté ; `-r base.txt\x1f` renvoie à base.txt
+    /// (`str.strip()` ôte \x1f) ; `-r file:base.txt` est une adresse pour pip : non suivie, nommée.
+    #[test]
+    fn renvois_leurres_jamais_suivis() {
+        let j = Jetable::nouveau("osv-projets-renvois-leurres");
+        let racine = j.join("projets");
+        ecrire(
+            &racine.join("app/requirements.txt"),
+            "-r base.txt x\n-r base.txt\x1f\n-r file:base.txt\n-r FILE:base.txt\n",
+        );
+        ecrire(&racine.join("app/base.txt"), "vrai-invente==1.0\n");
+        ecrire(&racine.join("app/base.txt x"), "leurre-invente==1.0\n");
+        // Ni « \x1f » ni « : » dans un nom de fichier sous Windows.
+        if cfg!(unix) {
+            ecrire(&racine.join("app/base.txt\x1f"), "leurre-invente==2.0\n");
+            ecrire(&racine.join("app/file:base.txt"), "leurre-invente==3.0\n");
+        }
+        let r = chercher(std::slice::from_ref(&racine), &[], None);
+        let noms: Vec<&str> = r
+            .fichiers
+            .iter()
+            .flat_map(|(_, l)| l.paquets.iter().map(|p| p.nom.as_str()))
+            .collect();
+        assert_eq!(noms, ["vrai-invente"], "{:?}", lus(&r));
+        let ecartees: usize = r.fichiers.iter().map(|(_, l)| l.options_ecartees).sum();
+        assert_eq!(ecartees, 1);
+        let mut renvois: Vec<&str> = r
+            .non_lus
+            .iter()
+            .filter_map(|(_, n)| match n {
+                NonLu::Renvoi(c) => Some(c.as_str()),
+                _ => None,
+            })
+            .collect();
+        renvois.sort_unstable();
+        assert_eq!(renvois, ["FILE:base.txt", "file:base.txt"]);
     }
 
     /// Un renvoi par un dossier lié n'est pas suivi : nommé.
