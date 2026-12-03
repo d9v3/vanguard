@@ -934,7 +934,9 @@ fn annee_d_horloge() -> u16 {
 /// paquets illisibles, des variantes ou un suivi peu tenu empêchent un « ok » : dits en information, non vérifiée
 /// (MODELE-DE-MENACE.md, « non vérifié » tant qu'aucune faille corrigée n'est en attente). Un suivi peu tenu le dit
 /// aussi quand une faille corrigée attend.
-pub(super) fn avec_notes_arch(constat: Constat, failles: &[Faille], notes: &NotesArch) -> Constat {
+/// `monte` : un paquet exposé fera monter le constat (`avec_exposees`), compté vérifié ; une copie pas à jour ou
+/// refusée y est alors une réserve, jamais « Impossible de vérifier ».
+pub(super) fn avec_notes_arch(constat: Constat, failles: &[Faille], notes: &NotesArch, monte: bool) -> Constat {
     const CAT: &str = "Failles connues";
     let reserves = reserves_arch(notes);
     let avec_reserves = |mut c: Constat, liste: &[String]| {
@@ -960,6 +962,9 @@ pub(super) fn avec_notes_arch(constat: Constat, failles: &[Faille], notes: &Note
                 let _ = write!(raison, " ; {n}");
             }
             let mut c = impossible(CAT, &raison);
+            if monte {
+                c.message = trf!("Réserve : {raison}.", "Caveat: {raison}.");
+            }
             if !rien {
                 let _ = write!(c.message, " {}", constat.message);
             }
@@ -1169,13 +1174,15 @@ fn bilan_complet(
         None => (None, None),
     };
     let mut constat = bilan_failles_selon(gestion, failles, kev, epss);
+    // Les ports ne sont lus que s'il y a des failles à juger.
+    let exposes = if failles.is_empty() { HashMap::new() } else { exposes() };
     if let Some(notes) = notes {
-        constat = avec_notes_arch(constat, failles, notes);
+        constat = avec_notes_arch(constat, failles, notes, !exposees(failles, &exposes).is_empty());
     }
     if failles.is_empty() {
         return constat;
     }
-    constat = avec_exposees(constat, failles, &exposes());
+    constat = avec_exposees(constat, failles, &exposes);
     let Some((kev, epss)) = sources else {
         return constat;
     };
@@ -1310,8 +1317,9 @@ fn avec_exposees(mut constat: Constat, failles: &[Faille], exposes: &HashMap<Str
             constat.message
         );
         constat.probleme = constat.probleme.max(Some(Niveau::Eleve));
-        // Trouvée, elle est vraie même sous une réserve (suivi peu tenu, variante, copie pas à jour) : le constat
-        // compte, comme dans `avec_exploitees` et `avec_epss` (sinon « élevé non vérifié », incohérent).
+        // Trouvée, elle est vraie même sous une réserve (suivi peu tenu, variante, copie pas à jour ou liste reçue
+        // refusée, dite alors en réserve par `avec_notes_arch`) : le constat compte, comme dans `avec_exploitees` et
+        // `avec_epss` (sinon « élevé non vérifié », incohérent).
         constat = verifie(constat);
     }
     constat
@@ -3948,11 +3956,13 @@ mod tests_suivi_arch {
         let tenu = suivi_invente(1_200, &[(2026, 200)], &faille);
         let mut variante = installes(&[("essai-pam", "1.0-1"), ("essai-0-git", "1.0-1")]);
         variante[1].fournit = vec!["essai-0".into()];
-        // Un paquet exposé : suivi peu tenu, variante, copie pas à jour (la branche « impossible »).
+        // Un paquet exposé : suivi peu tenu, variante, copie pas à jour ou liste reçue refusée (la branche
+        // « impossible ») ; monté et vérifié, il ne dit jamais « Impossible de vérifier » (passe 7, verite-bilan-4).
         for (l, ici) in [
             (lu(&peu, None, false), &ici),
             (lu(&tenu, None, false), &variante),
             (lu(&tenu, Some("copie vieille de 9 jours"), false), &ici),
+            (lu(&tenu, Some("liste reçue refusée (recul)"), true), &ici),
         ] {
             let c = passe(&l, ici, &["essai-pam"], Kev::default(), Classement::default());
             assert_eq!((c.probleme, c.verifie), (Some(Niveau::Eleve), true), "{}", c.message);
@@ -3960,7 +3970,13 @@ mod tests_suivi_arch {
             assert!(
                 c.message
                     .starts_with("Paquet dont un programme écoute sur le réseau : essai-pam (port 22).")
+                    && !c.message.contains("Impossible de vérifier"),
+                "{}",
+                c.message
             );
+            if let Some(r) = &l.reserve {
+                assert!(c.message.contains(&format!("Réserve : {r}")), "{}", c.message);
+            }
         }
         // L'EPSS, puis le catalogue KEV, sur un suivi peu tenu.
         let l = lu(&peu, None, false);
