@@ -1544,6 +1544,10 @@ name = "pas-un-paquet"
             requirements(b"\x1f-e git+https://hote.example.invalid/x\n\x1fnom-invente==1.0\x1f\n--pre x\n").unwrap();
         assert_eq!((l.distants, l.options_ecartees, l.ecartes), (1, 0, 0));
         assert_eq!(l.paquets, [p(Ecosysteme::PyPI, "nom-invente", Some("1.0"))]);
+        // Le blanc de tête rogné avant le tri des lignes locales (« -e », « . ») : un chemin, pas un paquet.
+        let l = requirements(b"\x1f./local-invente\n\x1f-e ./autre-invente\n").unwrap();
+        assert_eq!((l.hors_registre, l.distants, l.ecartes), (2, 0, 0));
+        assert!(l.paquets.is_empty(), "{:?}", l.paquets);
     }
 
     /// Relecture de FM-4 (lecteurs-04) : ce qui ne vient pas de PyPI est compté, jamais tu ; un autre index est dit.
