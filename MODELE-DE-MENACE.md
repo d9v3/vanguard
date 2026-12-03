@@ -227,15 +227,17 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   minutes), ou moins de 1 000 entrées : la copie d'avant sert, et le refus est dit. La copie effacée ou changée, sa
   mesure scellée reste la base. Une réponse refusée, ou une panne quand la copie sert, n'est redemandée qu'après 15
   minutes, la raison redite à chaque appel : la même liste refusée n'est pas retéléchargée à chaque bilan (de même pour
-  le suivi d'Arch et l'EPSS). Une liste que la CISA n'a pas republiée depuis 14 jours est dite non vérifiée (un miroir
-  figé qui renvoie chaque jour la même liste), et n'est plus lue au-delà d'un mois. Les réserves du catalogue (copie non
+  le suivi d'Arch et l'EPSS). Une liste que la CISA n'avait pas republiée depuis 14 jours quand la copie a été prise est
+  dite figée, non vérifiée (un miroir figé qui renvoie chaque jour la même liste) ; une copie qui a seulement vieilli
+  depuis est dite pas rafraîchie ; une liste de plus d'un mois n'est plus lue. Les réserves du catalogue (copie non
   rafraîchie, refusée, figée) sont dites partout où il sert (bilan d'Arch, logiciels dépassés, failles des bibliothèques
   Rust, brouillon de signalement, qui part chez un éditeur et n'en dit que le genre) ; sans faille exploitée trouvée, le
-  bilan d'Arch et celui des bibliothèques Rust sont
-  alors « non vérifié » (au bilan d'Arch, sous le travail sans Internet voulu, l'absence de copie et une copie seulement
-  pas rafraîchie sont dites dans le message seul ; une liste figée à la prise de la copie, même depuis plus d'un mois,
-  illisible, au sceau refusé ou de date illisible ou future retire « vérifié » même alors ; limite : hors ligne, un
-  refus reçu avant la coupure n'est plus redit, la copie est dite seulement vieille). La garde
+  bilan d'Arch et celui des bibliothèques Rust sont alors « non vérifié » (au bilan d'Arch, sous le travail sans
+  Internet voulu, l'absence de copie et une copie seulement pas rafraîchie sont dites dans le message seul ; une liste
+  figée à la prise de la copie, illisible, au sceau refusé ou de date illisible ou future retire « vérifié » même
+  alors ; exception : une copie de plus d'un mois n'est plus lue, elle compte comme une absence de copie, même figée,
+  illisible ou datée dans le futur). Limite : le brouillon de signalement, comme tout lecteur de la copie seule (hors
+  ligne, réglage coupé), ne redit pas un refus, même reçu juste avant : la copie y est dite seulement vieille. La garde
   n'arrête pas un catalogue falsifié plus récent et de même taille, ni rien sans copie d'avant hormis ce plancher, la
   forme et la date : seul TLS dit d'où vient la réponse. Limite voulue : la copie gardée cesse d'être la base quand elle
   a un mois. Une liste fausse acceptée sans base (première copie, base expirée ; avec une base, gonflée de plus d'un
@@ -273,9 +275,10 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   n'a pas recalculés depuis un mois), rien ne baisse et rien n'est dit faible : « classement EPSS non disponible », avec
   la raison. Au bilan d'Arch, un classement suspect ou sous réserve qui ne fait rien monter laisse « non vérifié », avec
   la raison ; sous le travail sans Internet voulu, seules l'absence de copie et une copie seulement pas rafraîchie sont
-  dites dans le message seul ; des scores figés à la prise de la copie (même depuis plus d'un mois), une copie
-  illisible, au sceau refusé ou datée dans le futur retirent « vérifié » même alors. Ce que la garde n'arrête pas : une
-  liste forgée plus récente, de taille voisine, sous TLS.
+  dites dans le message seul ; des scores figés à la prise de la copie (dits figés, avec leur âge à la prise, même
+  au-delà d'un mois), une copie illisible, au sceau refusé ou datée dans le futur retirent « vérifié » même alors ;
+  exception : une copie de plus d'un mois n'est plus lue, elle compte comme une absence de copie, même figée, illisible
+  ou datée dans le futur. Ce que la garde n'arrête pas : une liste forgée plus récente, de taille voisine, sous TLS.
   Elle peut faire MONTER une faille à tort ; donner un score bas à une faille qui aurait dû monter, et taire ainsi cette
   montée jusqu'à la vraie liste suivante (environ un jour : une liste datée de plus de dix minutes dans le futur est
   refusée) ; reléguer une faille plus bas dans l'ordre, jusqu'à hors des noms cités quand ils sont trop nombreux pour
@@ -351,24 +354,26 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   d'un paquet jugé par son nom) : `Cargo.lock` (lu fermé, dans un paquet comme hors d'eux : une clé, un en-tête ou une
   valeur que Cargo n'écrit pas le rend illisible, dit), `package-lock.json` (v1 à v3, au plus 1,7 million de « { » et de
   « [ », ceux des textes compris, comptés avant l'analyse pour borner la mémoire (1,49 Gio au pire mesuré), sinon refusé
-  et dit comme tel ; lu
-  comme npm l'installe : `packages` dès qu'il est là, `dependencies` seulement sans lui ; un paquet d'un autre hôte que
-  le registre est jugé sous son nom et sous celui de son archive, et compté en note ; une adresse du registre sans la
-  forme d'une archive est dite en réserve), `requirements*.txt` (les seules versions `==` ; une fin de ligne ou un «
-  coding » que pip lirait autrement que Vanguard rend le fichier illisible, dit (le nom du codage lu comme pip, en
-  ASCII ; un nom vide ou plus d'une déclaration, refusés) ; les blancs de bord sont ceux de Python ; une ligne d'options
-  que pip lirait autrement, plusieurs options, une abréviation, des guillemets ou une barre inverse, un mot en trop
-  après sa valeur, un caractère de contrôle ou une variable « ${ », est écartée et comptée à part ; un
-  commentaire est coupé comme pip le coupe ; les lignes continuées sont jointes comme pip ; les renvois `-r` et `-c`
-  suivis dans le projet seulement, une adresse (`file:`, `http:`, `https:`) dite non suivie ; un autre index nommé par
-  `--index-url`, `--extra-index-url`, `--find-links` ou
-  `--pypi-url` dit en note). Les verrous d'un autre format (`yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`,
-  `poetry.lock`, `uv.lock`, `Pipfile.lock`, `pdm.lock`, `deno.lock`, `pylock.toml`, `conda-lock.yml`) ne sont pas lus :
-  comptés sous la même borne de fichiers, liens compris, jamais ouverts, ils sont dits en réserve avec leurs formats, et
-  les projets qui en ont ne sont jamais dits sains (liste non complète : tout autre verrou n'est ni lu ni compté). Un
-  paquet local de npm ou de pip (chemin, lien, `-e .`) est compté et dit en note, non jugé ; les paquets de Cargo sans
-  source (membres du projet, chemins) ne sont pas comptés ; un paquet d'une source distante qu'on ne juge pas (dépôt
-  Git, registre privé, adresse sans nom ni version lisibles) est dit en réserve, « non vérifié », jamais un sain ; une
+  et dit comme tel ; lu comme npm l'installe : `packages` dès qu'il est là, `dependencies` seulement sans lui ; un
+  paquet d'un autre hôte que le registre est jugé sous son nom et sous celui de son archive, et compté en note ; une
+  adresse du registre sans la forme d'une archive est dite en réserve), `requirements*.txt` (les seules versions `==` ;
+  une fin de ligne ou un « coding » que pip lirait autrement que Vanguard rend le fichier illisible, dit (le nom du
+  codage lu comme pip, en ASCII ; un nom vide ou plus d'une déclaration, refusés) ; sans BOM ni déclaration utf-8, un
+  fichier qu'un pip ancien (24.0) lit selon la langue du poste (un octet non ASCII hors d'un pur commentaire, l'octet
+  0x85, un commentaire non ASCII fini par « \ ») est dit en réserve, pas illisible ; les blancs de bord sont ceux de
+  Python ; une ligne d'options que pip lirait autrement (plusieurs options, une abréviation, des guillemets ou une barre
+  inverse, un mot en trop après sa valeur, un caractère de contrôle), et toute ligne à variable « ${ » (pip la développe
+  partout), est écartée et comptée à part ; un commentaire est coupé comme pip le coupe ; les lignes continuées sont
+  jointes comme pip ; les renvois `-r` et `-c` suivis dans le projet seulement, une adresse (`file:`, `http:`, `https:`)
+  dite non suivie ; un autre index nommé par `--index-url`, `--extra-index-url`, `--find-links` ou `--pypi-url` dit en
+  note). Les verrous d'un autre format (`yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`, `poetry.lock`,
+  `uv.lock`, `Pipfile.lock`, `pdm.lock`, `deno.lock`, `pylock.toml`, `conda-lock.yml`) ne sont pas lus : comptés sous la
+  même borne de fichiers, liens compris, jamais ouverts, ils sont dits en réserve avec leurs formats, et les projets qui
+  en ont ne sont jamais dits sains (liste non complète : tout autre verrou n'est ni lu ni compté). Un paquet local de
+  npm ou de pip (chemin, lien, `-e .`, `file:`, une archive aux extensions de pip, casse ignorée) est compté et dit en
+  note, non jugé ; les paquets de Cargo sans source (membres du projet, chemins) ne sont pas comptés ; un paquet d'une
+  source distante qu'on ne juge pas (dépôt Git, `-e git:` sans « + », registre privé, adresse sans nom ni version
+  lisibles, partage réseau : `file://hôte/…` ou chemin UNC) est dit en réserve, « non vérifié », jamais un sain ; une
   adresse inconnue au nom lisible est jugée par ce nom, et dite en note. Noms de fichiers sans casse, aucun lien suivi
   ni même regardé (un lien dont la cible, lue sans la suivre, est sous un dossier parcouru est dit en note, la cible
   étant jugée de toute façon ; tout autre lien, ou une cible douteuse, est nommé en réserve, et un seul suffit à garder
