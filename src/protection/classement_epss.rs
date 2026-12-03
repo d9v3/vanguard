@@ -321,27 +321,33 @@ fn lire_copie(
     // L'âge des scores quand la copie a été prise : seul celui-là dit une liste figée ou rejouée. Le reste de leur âge
     // est celui de la copie, déjà dit (« pas rafraîchie ») : hors ligne, FIRST n'est pas en cause.
     let age_a_la_prise = age_source.saturating_sub(age);
+    // Figés à la prise : un seul seuil pour la marque et pour la phrase, dans la réserve comme dans l'erreur.
+    let figes = age_a_la_prise > SOURCE_FIGEE;
+    let dits_figes = || {
+        trf!(
+            "scores EPSS déjà vieux de {} jours quand la copie a été prise (liste figée ou rejouée ?)",
+            "EPSS scores already {} days old when the copy was taken (frozen or replayed list?)",
+            age_a_la_prise.as_secs() / (24 * 3600)
+        )
+    };
     if age_source > TROP_VIEILLE {
         // Figés à la prise (`SOURCE_FIGEE`) : le réseau coupé ne l'explique pas, même si la copie a vieilli depuis.
         return Err(self::manque(
-            age_a_la_prise > SOURCE_FIGEE,
-            if age_a_la_prise > TROP_VIEILLE {
-                tr!(
-                    "scores EPSS déjà vieux de plus d'un mois quand la copie a été prise (liste figée ou rejouée ?)",
-                    "EPSS scores already more than a month old when the copy was taken (frozen or replayed list?)"
-                )
+            figes,
+            if figes {
+                dits_figes()
             } else {
                 tr!(
                     "scores EPSS de plus d'un mois : copie pas rafraîchie",
                     "EPSS scores more than a month old: copy not refreshed"
                 )
+                .to_string()
             },
         ));
     }
     let mut reserves = Vec::new();
     // Ce que l'absence de réseau n'explique pas : une liste refusée, des scores figés, des lignes écartées.
-    let meme_hors_ligne =
-        matches!(manque, Some(Echec::Invraisemblable(_))) || age_a_la_prise > SOURCE_FIGEE || lu.refusees > 0;
+    let meme_hors_ligne = matches!(manque, Some(Echec::Invraisemblable(_))) || figes || lu.refusees > 0;
     match manque {
         Some(Echec::Invraisemblable(i)) => reserves.push(trf!(
             "copie EPSS d'avant (vieille de {}) gardée : liste reçue refusée, {}",
@@ -364,12 +370,8 @@ fn lire_copie(
         }),
         _ => {}
     }
-    if age_a_la_prise > SOURCE_FIGEE {
-        reserves.push(trf!(
-            "scores EPSS déjà vieux de {} jours quand la copie a été prise (liste figée ou rejouée ?)",
-            "EPSS scores already {} days old when the copy was taken (frozen or replayed list?)",
-            age_a_la_prise.as_secs() / (24 * 3600)
-        ));
+    if figes {
+        reserves.push(dits_figes());
     }
     if lu.refusees > 0 {
         reserves.push(trf!(
@@ -680,10 +682,10 @@ mod tests {
         let e = lire(&il_y_a(31 * 24), 1, None).unwrap_err();
         assert_eq!(
             e,
-            "scores EPSS déjà vieux de plus d'un mois quand la copie a été prise (liste figée ou rejouée ?)"
+            "scores EPSS déjà vieux de 30 jours quand la copie a été prise (liste figée ou rejouée ?)"
         );
-        // Une copie de 20 jours, des scores déjà de 15 jours à la prise : plus d'un mois en tout, la copie en cause.
-        let e = lire(&il_y_a(35 * 24), 20 * 24, Some(Echec::SansReponse)).unwrap_err();
+        // Une copie de 25 jours, des scores de 6 jours à la prise : plus d'un mois en tout, la copie seule en cause.
+        let e = lire(&il_y_a(31 * 24), 25 * 24, Some(Echec::SansReponse)).unwrap_err();
         assert_eq!(e, "scores EPSS de plus d'un mois : copie pas rafraîchie");
         let e = lire(&il_y_a(1), 31 * 24, Some(Echec::SansReponse)).unwrap_err();
         assert_eq!(
@@ -713,7 +715,7 @@ mod tests {
         let en = crate::langue::en_anglais(|| {
             let mut v = lire(&il_y_a(9 * 24), 30, Some(Echec::SansReponse)).unwrap().reserves;
             v.push(lire(&il_y_a(31 * 24), 1, None).unwrap_err());
-            v.push(lire(&il_y_a(35 * 24), 20 * 24, None).unwrap_err());
+            v.push(lire(&il_y_a(31 * 24), 25 * 24, None).unwrap_err());
             v.push(lire(&il_y_a(1), 31 * 24, None).unwrap_err());
             v.push(lire(&futur, 1, None).unwrap_err());
             v.push(
@@ -756,6 +758,41 @@ mod tests {
             ]
         );
         anglais_pur(&en[0]);
+    }
+
+    /// Relecture de FM-4 (passe 7, hors-ligne-signaler-01 et -02) : un seul seuil (`SOURCE_FIGEE`) pour la marque et
+    /// pour la phrase. Une copie de 15 jours de scores qui en avaient 20 à la prise : figés, et dits figés. Une copie
+    /// de plus d'un mois n'est plus lue : une absence de copie, sans marque, même figée à la prise.
+    #[test]
+    fn figes_a_la_prise_un_seul_seuil() {
+        let cves = ensemble(&[UNE]);
+        let maintenant = crate::socle::cache::maintenant_signe();
+        let lire = |jours_source: i64, jours_copie: u64| {
+            lire_copie(
+                (
+                    liste_inventee(&il_y_a(jours_source * 24), 10, ""),
+                    Duration::from_hours(jours_copie * 24),
+                ),
+                Some(Echec::SansReponse),
+                &cves,
+                maintenant,
+            )
+            .unwrap_err()
+        };
+        let e = lire(35, 15);
+        assert!(e.meme_hors_ligne);
+        assert_eq!(
+            String::from(e),
+            "scores EPSS déjà vieux de 20 jours quand la copie a été prise (liste figée ou rejouée ?)"
+        );
+        let en = crate::langue::en_anglais(|| String::from(lire(35, 15)));
+        assert_eq!(
+            en,
+            "EPSS scores already 20 days old when the copy was taken (frozen or replayed list?)"
+        );
+        let e = lire(60, 40);
+        assert!(!e.meme_hors_ligne);
+        assert!(String::from(e).starts_with("copie de plus d'un mois"));
     }
 
     /// L'ordre : le KEV d'abord, toujours, même d'EPSS 0 ou sans score ; puis l'EPSS ; sans score, au seuil : après
