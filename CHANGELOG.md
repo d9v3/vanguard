@@ -48,9 +48,11 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   tableaux est refusé avant l'analyse, et dit comme tel : 1,49 Gio de mémoire au pire mesuré (ces objets, puis des zéros
   jusqu'aux 32 Mio permis), au lieu de 4,3. Au bilan d'Arch, une variante, une fiche illisible ou un suivi peu tenu
   laissent « non vérifié », avec ou sans faille trouvée, tant qu'aucune faille corrigée n'attend et qu'aucune faille
-  n'est montée (paquet exposé, catalogue de la CISA, EPSS) ; un classement EPSS suspect ou sous réserve aussi. Sous le
-  travail sans Internet voulu, une copie seulement pas rafraîchie est dite dans le message seul ; une liste refusée,
-  figée ou de date illisible, ou un EPSS suspect, retirent « vérifié » même alors. Le catalogue de la CISA est donné
+  n'est montée (paquet exposé, catalogue de la CISA, EPSS) ; un classement EPSS suspect ou sous réserve aussi. Au bilan
+  d'Arch, sous le travail sans Internet voulu, l'absence de copie et une copie seulement pas rafraîchie sont dites dans
+  le message seul ; une liste figée à la prise de la copie (même depuis plus d'un mois), illisible, au sceau refusé ou
+  datée dans le futur, ou un EPSS suspect, retirent « vérifié » même alors ; hors ligne, un refus reçu avant la coupure
+  n'est plus redit : la copie est dite seulement vieille. Le catalogue de la CISA est donné
   avec ses réserves (copie vieille ou refusée) au bilan d'Arch, aux logiciels dépassés, aux failles des bibliothèques
   Rust et au brouillon de signalement, et un suivi d'Arch peu tenu y est dit.
 

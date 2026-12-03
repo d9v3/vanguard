@@ -47,9 +47,11 @@ example, finds it, to rebuild it if needed.
   such: 1.49 GiB of memory at the worst measured (those objects, then zeros up to the 32 MiB allowed), instead of 4.3.
   In the Arch check, a variant, an unreadable entry or a barely maintained tracker leave "not checked", whether or not a
   flaw is found, as long as no fixed flaw is pending and no flaw is raised (exposed package, CISA catalog, EPSS); a
-  suspect EPSS ranking or one with a caveat too. When working without Internet on purpose, a copy that is only not
-  refreshed is stated in the message alone; a refused or frozen list, one with an unreadable date, or a suspect EPSS
-  removes "checked" even then. The CISA catalog is given with its caveats (old or refused copy) to the Arch check, to
+  suspect EPSS ranking or one with a caveat too. In the Arch check, when working without Internet on purpose, no copy
+  and a copy that is only not refreshed are stated in the message alone; a list frozen when the copy was taken (even for
+  more than a month), unreadable, with a refused seal or dated in the future, or a suspect EPSS, removes "checked" even
+  then; offline, a refusal received before going offline is no longer repeated: the copy is called only old. The CISA
+  catalog is given with its caveats (old or refused copy) to the Arch check, to
   outdated software, to Rust library flaws and to the report draft, and a barely maintained Arch tracker is stated
   there.
 

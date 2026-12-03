@@ -99,7 +99,8 @@ pub(super) fn failles_des_bibliotheques() -> Vec<Constat> {
     juger_failles(&r, || osv::source(Ecosysteme::Crates, &rafraichi), &mut |cves| {
         (
             crate::protection::kev::catalogue_selon(None)
-                .map(|c| (c.failles.into_iter().map(|e| e.cve).collect(), c.reserves)),
+                .map(|c| (c.failles.into_iter().map(|e| e.cve).collect(), c.reserves))
+                .map_err(String::from),
             crate::protection::classement_epss::classement(cves).map_err(String::from),
         )
     })

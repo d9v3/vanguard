@@ -369,7 +369,8 @@ fn kev(cves: &[String]) -> Kev {
         crate::protection::kev::catalogue_selon(Some(tr!(
             "copie gardée absente : rien n'est téléchargé ici",
             "no kept copy: nothing is downloaded here"
-        ))),
+        )))
+        .map_err(String::from),
     )
 }
 

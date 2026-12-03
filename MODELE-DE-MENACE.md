@@ -231,8 +231,10 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   figé qui renvoie chaque jour la même liste), et n'est plus lue au-delà d'un mois. Les réserves du catalogue (copie non
   rafraîchie, refusée, figée) sont dites partout où il sert (bilan d'Arch, logiciels dépassés, failles des bibliothèques
   Rust, brouillon de signalement) ; sans faille exploitée trouvée, le bilan d'Arch et celui des bibliothèques Rust sont
-  alors « non vérifié » (au bilan d'Arch, sous le travail sans Internet voulu, une copie seulement pas rafraîchie est
-  dite dans le message seul ; une liste refusée, figée ou de date illisible retire « vérifié » même alors). La garde
+  alors « non vérifié » (au bilan d'Arch, sous le travail sans Internet voulu, l'absence de copie et une copie seulement
+  pas rafraîchie sont dites dans le message seul ; une liste figée à la prise de la copie, même depuis plus d'un mois,
+  illisible, au sceau refusé ou de date illisible ou future retire « vérifié » même alors ; limite : hors ligne, un
+  refus reçu avant la coupure n'est plus redit, la copie est dite seulement vieille). La garde
   n'arrête pas un catalogue falsifié plus récent et de même taille, ni rien sans copie d'avant hormis ce plancher, la
   forme et la date : seul TLS dit d'où vient la réponse. Limite voulue : la copie gardée cesse d'être la base quand elle
   a un mois. Une liste fausse acceptée sans base (première copie, base expirée ; avec une base, gonflée de plus d'un
@@ -269,8 +271,10 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   dans l'ordre de l'EPSS. Sans classement (pas de copie, copie illisible, refusée ou de plus d'un mois, scores que FIRST
   n'a pas recalculés depuis un mois), rien ne baisse et rien n'est dit faible : « classement EPSS non disponible », avec
   la raison. Au bilan d'Arch, un classement suspect ou sous réserve qui ne fait rien monter laisse « non vérifié », avec
-  la raison ; sous le travail sans Internet voulu, seuls un classement absent et une copie seulement pas rafraîchie sont
-  dits dans le message seul. Ce que la garde n'arrête pas : une liste forgée plus récente, de taille voisine, sous TLS.
+  la raison ; sous le travail sans Internet voulu, seules l'absence de copie et une copie seulement pas rafraîchie sont
+  dites dans le message seul ; des scores figés à la prise de la copie (même depuis plus d'un mois), une copie
+  illisible, au sceau refusé ou datée dans le futur retirent « vérifié » même alors. Ce que la garde n'arrête pas : une
+  liste forgée plus récente, de taille voisine, sous TLS.
   Elle peut faire MONTER une faille à tort ; donner un score bas à une faille qui aurait dû monter, et taire ainsi cette
   montée jusqu'à la vraie liste suivante (environ un jour : une liste datée de plus de dix minutes dans le futur est
   refusée) ; reléguer une faille plus bas dans l'ordre, jusqu'à hors des noms cités quand ils sont trop nombreux pour

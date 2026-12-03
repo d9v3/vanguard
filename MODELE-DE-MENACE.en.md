@@ -221,9 +221,11 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   list that CISA has not republished for 14 days is reported as not checked (a frozen mirror sending the same list every
   day), and is no longer read beyond a month. The catalog's caveats (copy not refreshed, refused, frozen) are stated
   wherever it is used (Arch check, outdated software, Rust library flaws, report draft); with no exploited flaw found,
-  the Arch check and the Rust library one are then "not checked" (in the Arch check, under deliberate offline work, a
-  copy that is only not refreshed is stated in the message alone; a refused or frozen list, or an unreadable date,
-  removes "checked" even then). The guard does not stop a forged catalog that is newer and the same size, nor anything
+  the Arch check and the Rust library one are then "not checked" (in the Arch check, under deliberate offline work, no
+  copy and a copy that is only not refreshed are stated in the message alone; a list frozen when the copy was taken,
+  even for more than a month, unreadable, with a refused seal or with an unreadable or future date removes "checked"
+  even then; limit: offline, a refusal received before going offline is no longer repeated, the copy is called only
+  old). The guard does not stop a forged catalog that is newer and the same size, nor anything
   without a previous copy apart from that floor, the form and the date: only TLS tells where the response comes from.
   Deliberate limit: the kept copy stops being the baseline once it is a month old. A fake list accepted without a
   baseline (first copy, expired baseline; with a baseline, a list swollen by more than a quarter is refused) therefore
@@ -259,8 +261,10 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   medium, and the others are ordered by EPSS. Without a ranking (no copy, a copy that is unreadable, refused or more
   than a month old, scores FIRST has not recomputed for a month), nothing goes down and nothing is called low: "EPSS
   ranking not available", with the reason. In the Arch check, a suspect ranking or one with a caveat that raises nothing
-  leaves "not checked", with the reason; under deliberate offline work, only a missing ranking and a copy that is only
-  not refreshed are stated in the message alone. What the guard does not stop: a forged list, more recent and of similar
+  leaves "not checked", with the reason; under deliberate offline work, only no copy and a copy that is only not
+  refreshed are stated in the message alone; scores frozen when the copy was taken (even for more than a month), a copy
+  that is unreadable, with a refused seal or dated in the future remove "checked" even then. What the guard does not
+  stop: a forged list, more recent and of similar
   size, under TLS. It can wrongly RAISE a flaw; give a low score to a flaw that should have risen, and so keep that rise
   quiet until the next real list (about a day: a list dated more than ten minutes in the future is refused); push a flaw
   lower in the order, even out of the names cited when there are too many to cite them all (it is still counted); and,

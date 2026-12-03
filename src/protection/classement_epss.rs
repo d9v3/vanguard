@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use super::epss::{self, SEUIL};
 use crate::modele::raison::Echec as Panne;
+use crate::protection::kev::Indisponible;
 use crate::socle::cache::{Echec, Garde, Liste, Mesure};
 use crate::{tr, trf};
 
@@ -126,6 +127,7 @@ impl Classement {
             cves,
             crate::socle::cache::maintenant_signe(),
         )
+        .map_err(|i| i.raison)
     }
 
     /// Tout ce qui est à dire du classement, dans l'ordre : les réserves, puis les CVE sans score.
@@ -217,13 +219,16 @@ pub(crate) fn mention() -> &'static str {
 }
 
 /// Le classement des CVE de `cves`. Vide (aucune CVE) : rien n'est demandé.
-pub(crate) fn classement(cves: &HashSet<String>) -> Result<Classement, Panne> {
+pub(crate) fn classement(cves: &HashSet<String>) -> Result<Classement, Indisponible<Panne>> {
     classement_selon(None, cves)
 }
 
 /// `classement`, ou, quand `coupure` dit pourquoi rien ne doit partir (réglage des versions des logiciels), la copie
 /// gardée seule, sans rien demander.
-pub(crate) fn classement_selon(coupure: Option<&str>, cves: &HashSet<String>) -> Result<Classement, Panne> {
+pub(crate) fn classement_selon(
+    coupure: Option<&str>,
+    cves: &HashSet<String>,
+) -> Result<Classement, Indisponible<Panne>> {
     if cves.is_empty() {
         return Ok(Classement::default());
     }
@@ -236,23 +241,32 @@ pub(crate) fn classement_selon(coupure: Option<&str>, cves: &HashSet<String>) ->
         ),
         Some(pourquoi) => match crate::socle::cache::gardee(LIEU, crate::socle::cache::LISTE_MAX) {
             Ok(Some(copie)) => lire_copie(copie, None, cves, maintenant),
-            Ok(None) => Err(Panne::echoue(CONTEXTE, pourquoi)),
-            Err(refus) => Err(Panne::echoue(
-                CONTEXTE,
-                trf!("{pourquoi} ; {}", "{pourquoi}; {}", refus.texte()),
-            )),
+            Ok(None) => Err(manque(false, pourquoi)),
+            Err(refus) => Err(manque(true, trf!("{pourquoi} ; {}", "{pourquoi}; {}", refus.texte()))),
         },
+    }
+}
+
+/// Pourquoi le classement manque : pas de copie ou une copie seulement vieille (`meme_hors_ligne` faux : le réseau
+/// coupé l'explique), ou une cause que le réseau n'explique pas (`Indisponible`).
+fn manque(meme_hors_ligne: bool, phrase: impl Into<String>) -> Indisponible<Panne> {
+    Indisponible {
+        raison: Panne::echoue(CONTEXTE, phrase),
+        meme_hors_ligne,
     }
 }
 
 /// Le classement d'après une liste demandée au cache : sa copie (la nouvelle ou celle d'avant), et pourquoi elle n'a
 /// pas été rafraîchie.
-fn classement_de(liste: Liste, cves: &HashSet<String>, maintenant: i64) -> Result<Classement, Panne> {
+fn classement_de(liste: Liste, cves: &HashSet<String>, maintenant: i64) -> Result<Classement, Indisponible<Panne>> {
     // `resultat` rend la copie d'avant sans son manque : il se garde ici, pour être dit.
-    let manque = liste.manque;
+    let raison = liste.manque;
     let copie = liste.resultat(false).map_err(|e| {
-        Panne::echoue(
-            CONTEXTE,
+        manque(
+            matches!(
+                e,
+                Echec::CopieRefusee(..) | Echec::Illisible | Echec::Invraisemblable(_)
+            ),
             match e {
                 Echec::Reponse(code) => trf!("FIRST a répondu {code}", "FIRST answered {code}"),
                 Echec::SansReponse => tr!("pas d'Internet ?", "no Internet?").to_string(),
@@ -260,7 +274,7 @@ fn classement_de(liste: Liste, cves: &HashSet<String>, maintenant: i64) -> Resul
             },
         )
     })?;
-    lire_copie(copie, manque, cves, maintenant)
+    lire_copie(copie, raison, cves, maintenant)
 }
 
 /// Le classement d'une copie gardée (`age` : depuis son téléchargement), à l'heure `maintenant`.
@@ -269,14 +283,14 @@ fn lire_copie(
     manque: Option<Echec>,
     cves: &HashSet<String>,
     maintenant: i64,
-) -> Result<Classement, Panne> {
+) -> Result<Classement, Indisponible<Panne>> {
     if age > TROP_VIEILLE {
         let vieille = tr!(
             "copie de plus d'un mois, rafraîchissement impossible",
             "copy more than a month old, could not refresh it"
         );
-        return Err(Panne::echoue(
-            CONTEXTE,
+        return Err(self::manque(
+            false,
             match manque {
                 Some(m) => trf!("{vieille} ({})", "{vieille} ({})", m.raison()),
                 None => vieille.to_string(),
@@ -284,8 +298,8 @@ fn lire_copie(
         ));
     }
     let lu = epss::lire(&octets, cves).map_err(|i| {
-        Panne::echoue(
-            CONTEXTE,
+        self::manque(
+            true,
             trf!(
                 "copie de la liste illisible ({})",
                 "copy of the list unreadable ({})",
@@ -295,8 +309,8 @@ fn lire_copie(
     })?;
     // Une date au-delà de la marge d'horloge ne vaut rien : jamais une liste qui ne vieillirait pas.
     if lu.date > crate::socle::cache::limite_du_futur(maintenant) {
-        return Err(Panne::echoue(
-            CONTEXTE,
+        return Err(self::manque(
+            true,
             tr!(
                 "scores datés dans le futur (l'horloge de cet ordinateur retarde, ou la liste est forgée)",
                 "scores dated in the future (this computer's clock is behind, or the list is forged)"
@@ -308,8 +322,9 @@ fn lire_copie(
     // est celui de la copie, déjà dit (« pas rafraîchie ») : hors ligne, FIRST n'est pas en cause.
     let age_a_la_prise = age_source.saturating_sub(age);
     if age_source > TROP_VIEILLE {
-        return Err(Panne::echoue(
-            CONTEXTE,
+        // Figés à la prise (`SOURCE_FIGEE`) : le réseau coupé ne l'explique pas, même si la copie a vieilli depuis.
+        return Err(self::manque(
+            age_a_la_prise > SOURCE_FIGEE,
             if age_a_la_prise > TROP_VIEILLE {
                 tr!(
                     "scores EPSS déjà vieux de plus d'un mois quand la copie a été prise (liste figée ou rejouée ?)",
@@ -385,6 +400,8 @@ fn lire_copie(
 
 // Les aides que d'autres essais empruntent (canaris, dernières failles, logiciels pas à jour) : le module d'essais
 // reste privé et en `mod tests`, comme le veut la garde des prises réseau (http/envois.rs) qui le met de côté.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use tests::classement_hors_ligne_pour_essai;
 #[cfg(test)]
 pub(crate) use tests::{anglais_pur, liste_inventee};
 
@@ -406,6 +423,19 @@ mod tests {
         let mut csv = csv_invente(date, n);
         csv.extend_from_slice(en_plus.as_bytes());
         gzip(&csv)
+    }
+
+    /// Le classement d'une copie posée à `lieu` comme le dit `copie` (`kev::CopieDEssai`), par le vrai chemin
+    /// (`liste_gardee`, rien demandé sous le travail sans Internet voulu), pour l'essai relancé hors ligne du bilan
+    /// d'Arch. Aucune CVE demandée : jamais « suspect ».
+    #[cfg(target_os = "linux")]
+    pub(crate) fn classement_hors_ligne_pour_essai(
+        lieu: (&str, &str),
+        copie: &crate::protection::kev::CopieDEssai,
+    ) -> Result<Classement, Indisponible> {
+        copie.poser(lieu, |h| liste_inventee(&il_y_a(h), 100, ""));
+        let l = crate::socle::cache::liste_gardee(demande(), lieu, FRAICHE, lisible, &GARDE);
+        classement_de(l, &HashSet::new(), crate::socle::cache::maintenant_signe()).map_err(Indisponible::en_phrase)
     }
 
     /// La date d'il y a `heures` heures, au format de `score_date`.

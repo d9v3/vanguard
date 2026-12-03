@@ -508,10 +508,11 @@ mod tests {
             ),
             (
                 Lu {
-                    age_source: Some(Duration::from_hours(15 * 24)),
+                    // L'âge de la liste à la prise de la copie (d'une heure) : 15 jours.
+                    age_source: Some(Duration::from_hours(15 * 24 + 1)),
                     ..lu(vec![], UNE_HEURE)
                 },
-                "pas mis à jour par la CISA depuis 15 jours",
+                "pas mis à jour par la CISA depuis 15 jours quand la copie a été prise",
             ),
             (
                 Lu {

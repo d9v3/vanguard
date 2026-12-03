@@ -5,6 +5,7 @@
 use super::*;
 use crate::modele::raison::Echec as Panne;
 use crate::protection::classement_epss::{majuscule, phrase};
+use crate::protection::kev::Indisponible;
 
 /// Paquets à mettre à jour, un par ligne commençant par son nom ; `None` si on ne peut pas savoir.
 pub(super) fn liste_mises_a_jour(gestion: Paquets) -> Option<Vec<String>> {
@@ -1138,7 +1139,7 @@ pub(super) fn failles_connues() -> Constat {
         |cves| {
             (
                 crate::protection::kev::exploitees(),
-                crate::protection::classement_epss::classement(cves).map_err(String::from),
+                crate::protection::classement_epss::classement(cves).map_err(Indisponible::en_phrase),
             )
         },
     )
@@ -1157,8 +1158,8 @@ fn bilan_complet(
     sources: impl FnOnce(
         &std::collections::HashSet<String>,
     ) -> (
-        Result<(Kev, Vec<String>, bool), String>,
-        Result<crate::protection::classement_epss::Classement, String>,
+        Result<(Kev, Vec<String>, bool), Indisponible>,
+        Result<crate::protection::classement_epss::Classement, Indisponible>,
     ),
 ) -> Constat {
     let cves: std::collections::HashSet<String> = failles.iter().flat_map(|f| f.cves.iter().cloned()).collect();
@@ -1360,7 +1361,11 @@ fn exploitees(failles: &[Faille], kev: &Kev) -> Vec<String> {
 /// Une faille exploitée passe en tête et rend le constat critique, avec ou sans correctif publié ; sans le catalogue,
 /// c'est dit, sans rien conclure. Le booléen du catalogue : ses réserves ne viennent pas toutes d'une copie seulement
 /// vieille (`kev::Catalogue::meme_hors_ligne`).
-fn avec_exploitees(mut constat: Constat, failles: &[Faille], kev: Result<(Kev, Vec<String>, bool), String>) -> Constat {
+fn avec_exploitees(
+    mut constat: Constat,
+    failles: &[Faille],
+    kev: Result<(Kev, Vec<String>, bool), Indisponible>,
+) -> Constat {
     match kev {
         Ok((kev, reserves, meme_hors_ligne)) => {
             let ex = exploitees(failles, &kev);
@@ -1389,13 +1394,16 @@ fn avec_exploitees(mut constat: Constat, failles: &[Faille], kev: Result<(Kev, V
                 }
             }
         }
-        Err(raison) => {
+        Err(Indisponible {
+            raison,
+            meme_hors_ligne,
+        }) => {
             let texte = trf!(
                 "failles exploitées (catalogue KEV) pas vérifiées : {raison}",
                 "exploited flaws (KEV catalog) not checked: {raison}"
             );
             constat.message = format!("{} {}", constat.message, phrase(&majuscule(&texte)));
-            constat = source_manquante(constat, texte, false);
+            constat = source_manquante(constat, texte, meme_hors_ligne);
         }
     }
     constat
@@ -1415,9 +1423,10 @@ fn verifie(mut constat: Constat) -> Constat {
 /// un constat qui n'est qu'en information (failles sans correctif seules) ou sain, qu'elle aurait pu faire monter,
 /// n'est plus compté vérifié : la raison en précision, pour la note et « fiable », comme dans dernieres-failles. Déjà
 /// moyen ou plus, rien ne change. Le travail sans Internet voulu (`parametres::hors_ligne`) se dit dans le message
-/// seul pour une source absente ou une copie seulement vieille : un choix de l'auteur ne rend pas chaque bilan « pas
-/// fiable ». `meme_hors_ligne` : un manque que l'absence de réseau n'explique pas (liste refusée, figée, date
-/// illisible, classement suspect) retire « vérifié » même alors.
+/// seul pour une source sans copie ou une copie seulement vieille : un choix de l'auteur ne rend pas chaque bilan
+/// « pas fiable ». `meme_hors_ligne` : un manque que l'absence de réseau n'explique pas (liste refusée, figée,
+/// illisible, au sceau refusé, datée dans le futur, classement suspect), porté par la source (`kev::Indisponible`),
+/// retire « vérifié » même alors.
 fn source_manquante(mut constat: Constat, raison: String, meme_hors_ligne: bool) -> Constat {
     if constat.verifie
         && (meme_hors_ligne || !crate::parametres::hors_ligne())
@@ -1438,15 +1447,15 @@ fn avec_epss(
     mut constat: Constat,
     failles: &[Faille],
     kev: Option<&Kev>,
-    epss: &Result<crate::protection::classement_epss::Classement, String>,
+    epss: &Result<crate::protection::classement_epss::Classement, Indisponible>,
 ) -> Constat {
     use crate::protection::classement_epss::{non_disponible, pour_cent};
     let classement = match epss {
         Ok(c) => c,
-        Err(raison) => {
-            let texte = non_disponible(raison);
+        Err(i) => {
+            let texte = non_disponible(&i.raison);
             constat.message = format!("{} {}", constat.message, phrase(&majuscule(&texte)));
-            return source_manquante(constat, texte, false);
+            return source_manquante(constat, texte, i.meme_hors_ligne);
         }
     };
     // Les paquets touchés par chaque CVE, pour nommer la faille comme le fait `exploitees`.
@@ -2854,7 +2863,10 @@ mod tests {
         let c = avec_exploitees(
             bilan_failles(Paquets::Pacman, &failles),
             &failles,
-            Err("pas d'Internet ?".into()),
+            Err(Indisponible {
+                raison: "pas d'Internet ?".into(),
+                meme_hors_ligne: false,
+            }),
         );
         assert_eq!(c.probleme, avant.probleme);
         assert!(c.message.contains("pas vérifiées : pas d'Internet ?"));
@@ -3209,8 +3221,19 @@ mod tests_suivi_arch {
     ) -> Constat {
         let (failles, notes) = failles_du_suivi(lu, installes, 0, 2026);
         bilan_complet(Paquets::Pacman, &failles, Some(&notes), HashMap::new, |_| {
-            (kev.map(|k| (k, Vec::new(), false)), epss)
+            (
+                kev.map(|k| (k, Vec::new(), false)).map_err(sans_reseau),
+                epss.map_err(sans_reseau),
+            )
         })
+    }
+
+    /// Une source qui manque, que le réseau coupé explique (pas de copie).
+    fn sans_reseau(raison: String) -> Indisponible {
+        Indisponible {
+            raison,
+            meme_hors_ligne: false,
+        }
     }
 
     /// `bilan`, avec `rates` fiches de pacman illisibles.
@@ -3223,7 +3246,10 @@ mod tests_suivi_arch {
     ) -> Constat {
         let (failles, notes) = failles_du_suivi(lu, installes, rates, annee);
         bilan_complet(Paquets::Pacman, &failles, Some(&notes), HashMap::new, |_| {
-            (kev.map(|k| (k, Vec::new(), false)), Ok(Classement::default()))
+            (
+                kev.map(|k| (k, Vec::new(), false)).map_err(sans_reseau),
+                Ok(Classement::default()),
+            )
         })
     }
 
@@ -4373,6 +4399,41 @@ mod tests_suivi_arch {
         let mut refusee = Classement::pour_essai(&[], &["copie EPSS d'avant gardée : liste reçue refusée"]);
         refusee.meme_hors_ligne = true;
         assert_eq!(passe(&[], false, refusee), (info, false));
+        // Passe 7 (recherche-textes-02, verite-bilan-1 et -2) : par le vrai chemin des sources, une cause à la fois, la
+        // marque portée par la réserve ou par l'erreur. Pas de copie, ou une copie seulement vieille (15 et 40 jours) :
+        // vérifié ; figée (à la prise, dans le délai ou au-delà d'un mois), illisible, au sceau refusé ou datée dans
+        // le futur : non vérifié.
+        use crate::protection::kev::CopieDEssai as Copie;
+        let par_les_sources = |kev, epss| {
+            let (failles, notes) = failles_du_suivi(&l, &ici, 0, 2026);
+            let c = bilan_complet(Paquets::Pacman, &failles, Some(&notes), HashMap::new, |_| (kev, epss));
+            assert!(c.coherent(), "{}", c.message);
+            (c.probleme, c.verifie, c.message)
+        };
+        for (copie, verifie) in [
+            (Copie::Aucune, true),
+            (Copie::Saine { copie: 15, liste: 1 }, true),
+            (Copie::Saine { copie: 40, liste: 1 }, true),
+            (Copie::Saine { copie: 1, liste: 20 }, false),
+            (Copie::Saine { copie: 1, liste: 40 }, false),
+            (Copie::Illisible, false),
+            (Copie::SceauRefuse, false),
+            (Copie::Future, false),
+        ] {
+            let kev = crate::protection::kev::catalogue_hors_ligne_pour_essai(("essai-maj-kev", "kev.json"), &copie)
+                .map(|c| {
+                    let k: Kev = c.failles.into_iter().map(|e| (e.cve, e.ajoutee)).collect();
+                    (k, c.reserves, c.meme_hors_ligne)
+                });
+            let (n, v, m) = par_les_sources(kev, Ok(Classement::default()));
+            assert_eq!((n, v), (info, verifie), "KEV {copie:?} : {m}");
+            let epss = crate::protection::classement_epss::classement_hors_ligne_pour_essai(
+                ("essai-maj-epss", "epss_scores.csv.gz"),
+                &copie,
+            );
+            let (n, v, m) = par_les_sources(Ok((Kev::default(), Vec::new(), false)), epss);
+            assert_eq!((n, v), (info, verifie), "EPSS {copie:?} : {m}");
+        }
         println!("reserves-hors-ligne-verifie");
     }
 

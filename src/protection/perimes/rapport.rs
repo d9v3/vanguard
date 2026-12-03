@@ -733,7 +733,7 @@ fn relever() -> Bilan {
     let (inventaire, releve, kev) = std::thread::scope(|portee| {
         let releve = crate::socle::fil::dans_ou_ici(portee, "perimes-sources", || sources::rafraichir(systeme));
         let kev = crate::socle::fil::dans_ou_ici(portee, "kev", || {
-            crate::protection::kev::catalogue_selon(coupure.as_deref())
+            crate::protection::kev::catalogue_selon(coupure.as_deref()).map_err(String::from)
         });
         #[cfg(windows)]
         let inventaire = super::windows::inventaire();

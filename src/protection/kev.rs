@@ -21,6 +21,8 @@ use crate::{tr, trf};
 mod resultat;
 #[cfg(test)]
 pub(crate) use resultat::corpus;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use tests::{CopieDEssai, catalogue_hors_ligne_pour_essai};
 
 const ADRESSE: &str = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
 const FRAICHE: Duration = Duration::from_hours(24);
@@ -75,6 +77,42 @@ pub(crate) struct Catalogue {
     pub meme_hors_ligne: bool,
 }
 
+/// Une source (catalogue KEV, classement EPSS) qui ne sert pas : pourquoi, et si le travail sans Internet voulu ne
+/// l'explique pas. Seuls « pas de copie » et « copie pas rafraîchie, vieille » s'expliquent par le réseau coupé
+/// (`meme_hors_ligne` faux) ; une liste figée, illisible, au sceau refusé ou datée dans le futur, non : la cause est
+/// portée par l'erreur, jamais devinée plus loin.
+#[derive(Debug)]
+pub(crate) struct Indisponible<R = String> {
+    pub raison: R,
+    #[cfg_attr(
+        not(any(target_os = "linux", test)),
+        allow(dead_code, reason = "seul le bilan d'Arch, sous Linux, le lit")
+    )]
+    pub meme_hors_ligne: bool,
+}
+
+impl<R: std::fmt::Display> std::fmt::Display for Indisponible<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.raison.fmt(f)
+    }
+}
+
+impl<R: std::fmt::Display> From<Indisponible<R>> for String {
+    fn from(i: Indisponible<R>) -> String {
+        i.raison.to_string()
+    }
+}
+
+impl<R: std::fmt::Display> Indisponible<R> {
+    /// La même, sa raison en phrase.
+    pub(crate) fn en_phrase(self) -> Indisponible {
+        Indisponible {
+            raison: self.raison.to_string(),
+            meme_hors_ligne: self.meme_hors_ligne,
+        }
+    }
+}
+
 /// Les CVE exploitées et le jour de leur ajout au catalogue.
 #[cfg(target_os = "linux")]
 pub(crate) type Exploitees = std::collections::HashMap<String, Option<NaiveDate>>;
@@ -82,7 +120,7 @@ pub(crate) type Exploitees = std::collections::HashMap<String, Option<NaiveDate>
 /// Les CVE exploitées et le jour de leur ajout au catalogue, avec ses réserves et `Catalogue::meme_hors_ligne`.
 /// `Err` : pourquoi le catalogue ne sert pas ; rien n'est alors dit « pas exploité ».
 #[cfg(target_os = "linux")]
-pub(crate) fn exploitees() -> Result<(Exploitees, Vec<String>, bool), String> {
+pub(crate) fn exploitees() -> Result<(Exploitees, Vec<String>, bool), Indisponible> {
     let c = catalogue()?;
     Ok((
         c.failles.into_iter().map(|e| (e.cve, e.ajoutee)).collect(),
@@ -94,14 +132,16 @@ pub(crate) fn exploitees() -> Result<(Exploitees, Vec<String>, bool), String> {
 /// Le catalogue entier ; `Err` : pourquoi il ne sert pas. Linux seulement (`exploitees`) : l'écran passe par
 /// `catalogue_et_age`, pour dire un refus de la garde.
 #[cfg(target_os = "linux")]
-pub(crate) fn catalogue() -> Result<Catalogue, String> {
+pub(crate) fn catalogue() -> Result<Catalogue, Indisponible> {
     catalogue_selon(None)
 }
 
 /// `catalogue`, ou, quand `coupure` dit pourquoi rien ne doit partir (réglage, travail sans Internet, tests), la
 /// copie gardée seule, sans rien demander. Ses réserves sont les mêmes phrases qu'à l'écran (`reserves`).
-pub(crate) fn catalogue_selon(coupure: Option<&str>) -> Result<Catalogue, String> {
-    catalogue_et_age(coupure).map(Catalogue::de).map_err(String::from)
+pub(crate) fn catalogue_selon(coupure: Option<&str>) -> Result<Catalogue, Indisponible> {
+    catalogue_et_age(coupure)
+        .map(Catalogue::de)
+        .map_err(Indisponible::en_phrase)
 }
 
 impl Catalogue {
@@ -109,7 +149,7 @@ impl Catalogue {
     fn de(lu: Lu) -> Catalogue {
         Catalogue {
             reserves: reserves(&lu),
-            meme_hors_ligne: lu.refus.is_some() || lu.age_source.is_none_or(|a| a > SOURCE_FIGEE),
+            meme_hors_ligne: lu.refus.is_some() || lu.a_la_prise().is_none_or(|a| a > SOURCE_FIGEE),
             failles: lu.failles,
         }
     }
@@ -127,6 +167,15 @@ pub(crate) struct Lu {
     /// L'âge de sa `dateReleased` à la lecture ; `None` : date illisible ou dans le futur.
     pub age_source: Option<Duration>,
     pub refus: Option<Invraisemblance>,
+}
+
+impl Lu {
+    /// L'âge de la liste chez la CISA quand la copie a été prise : seul celui-là dit une liste figée ou rejouée. Le
+    /// reste est l'âge de la copie, déjà dit (« pas rafraîchie ») : hors ligne, la CISA n'est pas en cause (comme
+    /// l'EPSS, `age_a_la_prise`). `None` : date illisible ou dans le futur.
+    fn a_la_prise(&self) -> Option<Duration> {
+        self.age_source.map(|a| a.saturating_sub(self.age))
+    }
 }
 
 /// Une durée lisible : en heures jusqu'à deux jours, en jours au-delà. La même pour l'EPSS (`classement_epss`).
@@ -182,10 +231,10 @@ pub(crate) fn reserves(lu: &Lu) -> Vec<String> {
         Some(refus) => vec![note_de_refus(refus, lu.age)],
         None => note_d_age(lu.age).into_iter().collect(),
     };
-    match lu.age_source {
+    match lu.a_la_prise() {
         Some(a) if a > SOURCE_FIGEE => notes.push(trf!(
-            "catalogue pas mis à jour par la CISA depuis {} jours (liste figée ou rejouée ?)",
-            "catalog not updated by CISA for {} days (frozen or replayed list?)",
+            "catalogue pas mis à jour par la CISA depuis {} jours quand la copie a été prise (liste figée ou rejouée ?)",
+            "catalog not updated by CISA for {} days when the copy was taken (frozen or replayed list?)",
             a.as_secs() / (24 * 3600)
         )),
         Some(_) => {}
@@ -203,7 +252,7 @@ pub(crate) fn reserves(lu: &Lu) -> Vec<String> {
 /// `catalogue_selon`, avec l'âge de la copie lue : `--json` dit qu'une copie de plus d'un jour (hors ligne, la CISA
 /// injoignable) peut manquer les derniers ajouts, au lieu de la croire complète, et pourquoi une liste reçue a été
 /// refusée. L'échec se montre par sa phrase seule (`Raison::Echoue`), comme avant le canal d'erreur commun.
-fn catalogue_et_age(coupure: Option<&str>) -> Result<Lu, Echec> {
+fn catalogue_et_age(coupure: Option<&str>) -> Result<Lu, Indisponible<Echec>> {
     catalogue_par(
         demande(),
         LIEU,
@@ -221,8 +270,13 @@ fn catalogue_par(
     fraiche: Duration,
     coupure: Option<&str>,
     maintenant: i64,
-) -> Result<Lu, Echec> {
+) -> Result<Lu, Indisponible<Echec>> {
     use crate::protection::abuse_ch::Echec as Liste;
+    // Pas de copie, ou une copie seulement vieille : le réseau coupé l'explique. Le reste, non (`Indisponible`).
+    let manque = |meme_hors_ligne: bool, phrase: String| Indisponible {
+        raison: Echec::echoue(LECTURE, phrase),
+        meme_hors_ligne,
+    };
     let ((octets, age), refus) = match coupure {
         None => {
             let liste = crate::socle::cache::liste_gardee(demande, lieu, fraiche, |o| analyser(o).is_some(), &GARDE);
@@ -232,8 +286,11 @@ fn catalogue_par(
                 _ => None,
             };
             let copie = liste.resultat(false).map_err(|e| {
-                Echec::echoue(
-                    LECTURE,
+                manque(
+                    matches!(
+                        e,
+                        Liste::CopieRefusee(..) | Liste::Illisible | Liste::Invraisemblable(_)
+                    ),
                     match e {
                         Liste::Reponse(code) => trf!("la CISA a répondu {code}", "CISA answered {code}"),
                         Liste::SansReponse => tr!("pas d'Internet ?", "no Internet?").to_string(),
@@ -246,12 +303,9 @@ fn catalogue_par(
         // L'âge vient du sceau de la copie, pas de la date du fichier (`socle::cache::gardee`).
         Some(pourquoi) => match crate::socle::cache::gardee(lieu, crate::socle::cache::LISTE_MAX) {
             Ok(Some(copie)) => (copie, None),
-            Ok(None) => return Err(Echec::echoue(LECTURE, pourquoi)),
+            Ok(None) => return Err(manque(false, pourquoi.to_string())),
             Err(refus) => {
-                return Err(Echec::echoue(
-                    LECTURE,
-                    trf!("{pourquoi} ; {}", "{pourquoi}; {}", refus.texte()),
-                ));
+                return Err(manque(true, trf!("{pourquoi} ; {}", "{pourquoi}; {}", refus.texte())));
             }
         },
     };
@@ -260,8 +314,8 @@ fn catalogue_par(
             "copie de plus d'un mois, rafraîchissement impossible",
             "copy more than a month old, could not refresh it"
         );
-        return Err(Echec::echoue(
-            LECTURE,
+        return Err(manque(
+            false,
             match refus {
                 Some(i) => trf!("{vieille} ({})", "{vieille} ({})", i.texte()),
                 None => vieille.to_string(),
@@ -272,14 +326,25 @@ fn catalogue_par(
     let age_source = date_de(&octets)
         .filter(|d| *d <= crate::socle::cache::limite_du_futur(maintenant))
         .map(|d| Duration::from_secs(u64::try_from(maintenant.saturating_sub(d)).unwrap_or(0)));
-    // Une liste que la CISA n'a pas republiée depuis plus d'un mois, même copiée hier : comme une copie d'un mois.
-    if age_source.is_some_and(|a| a > TROP_VIEILLE) {
-        return Err(Echec::echoue(
-            LECTURE,
-            tr!(
-                "catalogue pas mis à jour par la CISA depuis plus d'un mois (liste figée ou rejouée ?)",
-                "catalog not updated by CISA for more than a month (frozen or replayed list?)"
-            ),
+    // Une liste que la CISA n'a pas republiée depuis plus d'un mois, même copiée hier : comme une copie d'un mois. Figée
+    // ou rejouée seulement si elle l'était déjà quand la copie a été prise (`Lu::a_la_prise`) ; sinon, la copie seule
+    // n'a pas été rafraîchie.
+    if let Some(a) = age_source.filter(|a| *a > TROP_VIEILLE) {
+        let figee = a.saturating_sub(age) > SOURCE_FIGEE;
+        return Err(manque(
+            figee,
+            if figee {
+                tr!(
+                    "catalogue pas mis à jour par la CISA depuis plus d'un mois (liste figée ou rejouée ?)",
+                    "catalog not updated by CISA for more than a month (frozen or replayed list?)"
+                )
+            } else {
+                tr!(
+                    "catalogue de plus d'un mois : copie pas rafraîchie",
+                    "catalog more than a month old: copy not refreshed"
+                )
+            }
+            .to_string(),
         ));
     }
     analyser(&octets)
@@ -290,12 +355,13 @@ fn catalogue_par(
             refus,
         })
         .ok_or_else(|| {
-            Echec::echoue(
-                LECTURE,
+            manque(
+                true,
                 tr!(
                     "catalogue illisible (page d'un portail Wi-Fi ?)",
                     "catalog unreadable (a Wi-Fi portal page?)"
-                ),
+                )
+                .to_string(),
             )
         })
 }
@@ -350,11 +416,11 @@ pub fn json(jours: u32) {
     let debut = (chrono::Utc::now(), std::time::Instant::now());
     let aujourd_hui = chrono::Local::now().date_naive();
     let r = resultat::resultat(
-        catalogue_et_age(None),
+        catalogue_et_age(None).map_err(|i| i.raison),
         jours,
         aujourd_hui,
         cves_ici,
-        crate::protection::classement_epss::classement,
+        |cves| crate::protection::classement_epss::classement(cves).map_err(|i| i.raison),
         debut,
     );
     crate::modele::resultat::verser(&r);
@@ -911,6 +977,89 @@ mod tests {
             let c = Catalogue::de(lu(Duration::ZERO, age_source, refus));
             assert!(c.meme_hors_ligne && !c.reserves.is_empty(), "{:?}", c.reserves);
         }
+        // Passe 7 (verite-bilan-1) : figée se mesure à la prise de la copie. Une copie de 20 jours d'une liste qui en
+        // avait 1 n'est que vieille ; une copie d'un jour d'une liste qui en avait 20 est figée.
+        let vieille = Catalogue::de(lu(jours(20), Some(jours(21)), None));
+        assert!(!vieille.meme_hors_ligne, "{:?}", vieille.reserves);
+        assert!(
+            vieille.reserves.iter().all(|r| !r.contains("figée")),
+            "{:?}",
+            vieille.reserves
+        );
+        let figee = Catalogue::de(lu(jours(1), Some(jours(21)), None));
+        assert!(figee.meme_hors_ligne, "{:?}", figee.reserves);
+        assert!(
+            figee
+                .reserves
+                .iter()
+                .any(|r| r.contains("depuis 20 jours quand la copie a été prise")),
+            "{:?}",
+            figee.reserves
+        );
+    }
+
+    /// Une copie gardée posée pour l'essai relancé hors ligne du bilan d'Arch (`maj::hors_ligne_reserves_hors_reseau`),
+    /// une cause par variante ; la même pour le KEV et l'EPSS (`classement_epss::classement_hors_ligne_pour_essai`).
+    #[cfg(target_os = "linux")]
+    #[derive(Debug)]
+    pub(crate) enum CopieDEssai {
+        Aucune,
+        /// Prise il y a `copie` jours, d'une liste alors vieille de `liste` jours.
+        Saine {
+            copie: u64,
+            liste: u64,
+        },
+        Illisible,
+        /// Changée hors de Vanguard depuis son sceau.
+        SceauRefuse,
+        /// Une liste datée de trois jours dans le futur.
+        Future,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl CopieDEssai {
+        /// La copie posée à `lieu` (le dossier vidé d'abord), `liste(h)` donnant une liste datée d'il y a `h` heures.
+        pub(crate) fn poser(&self, lieu: (&str, &str), liste: impl Fn(i64) -> Vec<u8>) {
+            use crate::socle::cache::{garder, vieillir_pour_essai};
+            let dossier = crate::socle::dossier_local().join(lieu.0);
+            let _ = std::fs::remove_dir_all(&dossier);
+            crate::socle::cache::oublier_redemande_pour_essai(lieu);
+            match *self {
+                CopieDEssai::Aucune => {}
+                CopieDEssai::Saine { copie, liste: l } => {
+                    garder(lieu, &liste(((copie + l) * 24) as i64)).unwrap();
+                    vieillir_pour_essai(lieu, Duration::from_hours(copie * 24));
+                }
+                CopieDEssai::Illisible => {
+                    garder(lieu, b"pas une liste").unwrap();
+                    vieillir_pour_essai(lieu, Duration::from_hours(48));
+                }
+                CopieDEssai::SceauRefuse => {
+                    garder(lieu, &liste(24)).unwrap();
+                    std::fs::write(dossier.join(lieu.1), b"changee hors de Vanguard").unwrap();
+                }
+                CopieDEssai::Future => garder(lieu, &liste(-72)).unwrap(),
+            }
+        }
+    }
+
+    /// Le catalogue lu d'une copie posée à `lieu` comme le dit `copie`, par le vrai chemin (`catalogue_par`, rien
+    /// demandé sous le travail sans Internet voulu).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn catalogue_hors_ligne_pour_essai(
+        lieu: (&str, &str),
+        copie: &CopieDEssai,
+    ) -> Result<Catalogue, Indisponible> {
+        let ici = crate::socle::cache::maintenant_signe();
+        copie.poser(lieu, |h| {
+            let date = chrono::DateTime::from_timestamp(ici - h * 3600, 0)
+                .unwrap()
+                .to_rfc3339();
+            catalogue_invente(1_500, Some(1_500), Some(&date))
+        });
+        catalogue_par(demande(), lieu, FRAICHE, None, ici)
+            .map(Catalogue::de)
+            .map_err(Indisponible::en_phrase)
     }
 
     /// Bloqué contre la copie gardée (recul, liste amputée) : la note dit depuis quand aucune liste n'est acceptée,
@@ -1024,7 +1173,11 @@ mod tests {
         let Err(echec) = lu_par(lieu, catalogue_invente(1_500, Some(1_500), Some(&date(40)))) else {
             panic!("une liste publiée il y a 40 jours est lue");
         };
-        let r = juge(Err(echec));
+        assert!(
+            echec.meme_hors_ligne,
+            "figée dès la prise : le réseau coupé ne l'explique pas"
+        );
+        let r = juge(Err(echec.raison));
         assert_eq!(r.verdict(), "non-verifie");
         assert!(crate::modele::resultat::json(&r).contains("plus d'un mois"));
         propre(lieu);
