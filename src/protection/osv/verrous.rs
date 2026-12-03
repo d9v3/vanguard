@@ -1009,12 +1009,14 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
     // le nom, un `[extras]` final ôté (`strip_extras`), casse ignorée, sur toute sa liste (`is_archive_file`) :
     // `p.zip[x]`, `p.zip [x]` et `p[x.zip` sont des fichiers locaux. Le fichier passe aussi avant la lecture d'un
     // « @ » (`p==1.0@~x.zip[x]`, s'il existe) : (b) locale, même avec « @ ». La coupe des options se fait à l'espace
-    // seule, comme pip (`line.split(" ")`) : un blanc Unicode (U+00A0) ne cache pas la fin de la ligne.
+    // seule, comme pip (`line.split(" ")`) : un blanc Unicode (U+00A0) ne cache pas la fin de la ligne. Les espaces
+    // de fin ôtées ensuite, comme `name.strip()` de pip (`p.zip  --hash=…`, une ligne continuée : une archive).
     let sans_options = exigence
         .split(' ')
         .take_while(|m| !m.starts_with('-'))
         .collect::<Vec<_>>()
         .join(" ")
+        .trim_end_matches(' ')
         .to_ascii_lowercase();
     let fin_d_archive = ARCHIVES_DE_PIP.iter().any(|f| sans_extras(&sans_options).ends_with(f));
     // Une adresse distante après le premier « @ », où qu'il soit (`nom @ git:x.zip`, `p==1.0@git:x.zip/`) : toujours
@@ -2176,6 +2178,16 @@ paquet-1.0.whl
         reste_un_paquet("p==1.0 ;\tpython_version < \"3.9\"", "p", Some("1.0"));
         for ligne in ["paquet-invente\t-x.zip", "paquet-invente\x01==1.0"] {
             assert_eq!(compte_sans_paquet(ligne), (0, 0, 1), "{ligne:?}");
+        }
+    }
+
+    /// Relecture de FM-4 (passe 11, liste-blanche-01) : la coupe à l'espace seule laissait une espace de fin quand deux
+    /// espaces (ou une ligne continuée) précèdent l'option ; l'archive passait de locale à écartée. pip ôte ces blancs
+    /// (`name.strip()`) : locale.
+    #[test]
+    fn requirements_archive_puis_deux_espaces_locale() {
+        for ligne in ["paquet-invente.zip  --hash=sha256:abc", "paquet-invente.zip[x]  -x"] {
+            assert_eq!(compte_sans_paquet(ligne), (1, 0, 0), "{ligne:?}");
         }
     }
 
