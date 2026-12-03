@@ -2100,6 +2100,12 @@ paquet-1.0.whl
         ] {
             assert_eq!(compte_sans_paquet(ligne), (0, 1, 0), "{ligne:?}");
         }
+        // Un « @ » dans les extras passe avant celui de la référence : la cible `file:` encodée reste jugée par
+        // `distante` après le nom (la ceinture sous le retour direct).
+        assert_eq!(
+            compte_sans_paquet("nom-invente[x@y] @ file:%5C%5Chote.example.invalid%5Cp"),
+            (0, 1, 0)
+        );
     }
 
     /// Relecture de FM-4 (passe 10, pip-03, geste 1) : pip coupe les options à l'espace seule (`line.split(" ")`).
