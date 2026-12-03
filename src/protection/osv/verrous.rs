@@ -700,20 +700,18 @@ fn coupe_comme_pip(texte: &str) -> Option<bool> {
 /// Sans BOM ni déclaration, pip 24.0 décode selon la langue du poste (`auto_decode` :
 /// `locale.getpreferredencoding`, cp1252 sous Windows avant Python 3.15) ; pip 26 essaie l'UTF-8 d'abord. Les octets
 /// ASCII restent les mêmes dans ces pages de codes, et « # », les blancs ASCII et « \n » ne sont jamais le second
-/// octet d'un caractère à deux octets (cp932, cp936…) ; « \ » peut l'être. Vrai, donc lu autrement par un pip ancien,
-/// sans imiter les pages de codes : un octet non ASCII sur une ligne qui n'est pas un pur commentaire (premier
-/// caractère hors des blancs ASCII : « # ») ; l'octet 0x85 n'importe où (une fin de ligne en latin-1) ; un pur
-/// commentaire non ASCII fini par « \ » (sa barre peut être avalée ; pip ne joint pas un commentaire, mais c'est
-/// gardé fermé).
+/// octet d'un caractère à deux octets (cp932, cp936…) ; « \ » peut l'être. Ce qui précède le « # » d'un commentaire,
+/// s'il est tout en ASCII, est donc lu pareil, et ce commentaire aussi. Vrai, donc lu autrement par un pip ancien,
+/// sans imiter les pages de codes : un octet non ASCII avant le « # » du commentaire (trouvé comme
+/// `sans_commentaire`, la suite de blancs comprise : un blanc Unicode n'en est pas un en cp1252), ou sur toute la
+/// ligne sans commentaire ; une ligne non ASCII finie par « \ » (sa barre peut être avalée, et pip joint une ligne à
+/// commentaire de fin) ; l'octet 0x85 n'importe où (une fin de ligne en latin-1).
 fn lu_selon_la_langue(texte: &str) -> bool {
     texte.as_bytes().contains(&0x85)
         || texte.split('\n').any(|ligne| {
             let ligne = ligne.strip_suffix('\r').unwrap_or(ligne);
-            !ligne.is_ascii()
-                && (!ligne
-                    .trim_start_matches(|c: char| c.is_ascii() && blanc_python(c))
-                    .starts_with('#')
-                    || ligne.ends_with('\\'))
+            let avant = ligne.get(..commentaire(ligne).map_or(ligne.len(), |(_, diese)| diese));
+            !ligne.is_ascii() && (!avant.is_some_and(str::is_ascii) || ligne.ends_with('\\'))
         })
 }
 
@@ -806,10 +804,17 @@ fn options_refusees(ligne: &str) -> bool {
 /// de ligne ou précédé d'un blanc de Python, depuis le début de cette suite de blancs (« # » collé à un mot n'en est
 /// pas un, PEP 508). La seule coupe du commentaire, pour les options, les renvois et les exigences.
 fn sans_commentaire(ligne: &str) -> &str {
+    ligne
+        .get(..commentaire(ligne).map_or(ligne.len(), |(blancs, _)| blancs))
+        .unwrap_or("")
+}
+
+/// Le commentaire de `sans_commentaire` : le début de la suite de blancs qui le précède, et la place de son « # ».
+fn commentaire(ligne: &str) -> Option<(usize, usize)> {
     let mut blancs: Option<usize> = None;
     for (i, c) in ligne.char_indices() {
         if c == '#' && (i == 0 || blancs.is_some()) {
-            return ligne.get(..blancs.unwrap_or(0)).unwrap_or("");
+            return Some((blancs.unwrap_or(0), i));
         }
         if !blanc_python(c) {
             blancs = None;
@@ -817,7 +822,7 @@ fn sans_commentaire(ligne: &str) -> &str {
             blancs = Some(i);
         }
     }
-    ligne
+    None
 }
 
 /// La valeur d'une option en tête de ligne, comme optparse la lit après shlex : derrière une forme longue, le reste
@@ -1956,6 +1961,25 @@ paquet-1.0.whl
         ] {
             let l = requirements(ligne.as_bytes()).unwrap();
             assert_eq!((l.hors_registre, l.distants), (1, 0), "{ligne}");
+        }
+    }
+
+    /// Relecture de FM-4 (passe 8, pip-et-textes-03) : un octet non ASCII seulement dans le commentaire de fin d'une
+    /// ligne de paquet est lu pareil par tout pip (ce qui précède « # », blancs compris, est de l'ASCII) : pas de
+    /// réserve. Elle reste pour un octet non ASCII avant le « # » (un blanc Unicode compris), une ligne non ASCII finie
+    /// par « \ » (barre avalée en cp932) et l'octet 0x85.
+    #[test]
+    fn requirements_codage_commentaire_de_fin() {
+        let l = requirements("requests==2.31.0  # biblioth\u{e8}que HTTP\n".as_bytes()).unwrap();
+        assert!(!l.codage_non_declare);
+        assert_eq!(l.paquets, [p(Ecosysteme::PyPI, "requests", Some("2.31.0"))]);
+        for texte in [
+            "paquet-invente==1.0 # \u{c1}\\\nautre-invente==2.0\n",
+            "paquet-\u{e9}==1.0 # x\n",
+            "paquet-invente==1.0\u{3000}# x\n",
+            "paquet-invente==1.0 # \u{145}\n",
+        ] {
+            assert!(requirements(texte.as_bytes()).unwrap().codage_non_declare, "{texte:?}");
         }
     }
 
