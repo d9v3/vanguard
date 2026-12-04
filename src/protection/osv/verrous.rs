@@ -915,7 +915,8 @@ fn distante(cible: &str) -> bool {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
     });
     // `-e git:dépôt` : pip préfixe le nom du gestionnaire (`_parse_pip_syntax_editable`, casse ignorée), un clone.
-    // `http:`, `https:` et `ftp:` sans « // » : un lien pour pip (`is_url` ne regarde que le schéma), jamais un chemin.
+    // `http:`, `https:` et `ftp:` sans « // » : un lien pour pip sur une ligne sans `-e` (`is_url`) ; sous `-e`, pip
+    // n'y lit qu'un dossier local de ce nom ou refuse la ligne : distante aussi, du côté fermé.
     let vcs_nu = ["git:", "hg:", "svn:", "bzr:", "http:", "https:", "ftp:"]
         .iter()
         .any(|v| debut_sans_casse(cible, v));
@@ -2275,9 +2276,10 @@ paquet-1.0.whl
         );
     }
 
-    /// Relecture de FM-4 (passes 12 et 13, reference-et-adresse-01) : pip prend pour un lien toute ligne au schéma
-    /// `http:`, `https:` ou `ftp:` (`is_url`), même sans « // » ; lue comme un chemin, elle était dite locale. Distante,
-    /// casse ignorée, comme `git:`, avec ou sans `-e` et avec un « ; » collé.
+    /// Relecture de FM-4 (passes 12 et 13, reference-et-adresse-01) : sur une ligne sans `-e`, pip prend pour un lien
+    /// toute ligne au schéma `http:`, `https:` ou `ftp:` (`is_url`), même sans « // » ; lue comme un chemin, elle
+    /// était dite locale. Distante, casse ignorée, comme `git:`, et avec un « ; » collé ; sous `-e`, pip n'y lit qu'un
+    /// dossier local de ce nom ou refuse la ligne : distante aussi, du côté fermé.
     #[test]
     fn requirements_adresse_sans_barres_distante() {
         for ligne in [

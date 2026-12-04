@@ -377,14 +377,14 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   avec « @ ») est compté et dit en note, non jugé ; une référence directe (un nom suivi de « @ ») est distante, sauf
   vers un `file:` local, même si elle porte « / » ou finit par une archive ; une adresse distante après « @ » rend la
   ligne distante ; une adresse dont le premier « ; » n'est pas suivi d'une espace est distante, comme une adresse
-  `http:`, `https:` ou `ftp:` sans « // » (un lien pour pip) ; une ligne de paquet est écartée et comptée, sans imiter
-  pip, si son exigence (marqueur ôté) porte un caractère de contrôle hors des bords (tabulation comprise : pip ne coupe
-  qu'à l'espace, Vanguard aussi), même si elle finit par une archive ; une ligne de paquet qui n'est pas locale est
-  écartée aussi si elle porte une extension d'archive ailleurs qu'à la fin suivie d'un signe hors lettres et chiffres
-  (`x.zip-autre` ; suivie d'une lettre, elle fait partie d'un nom, comme `backports.tarfile`), ou un « [ » sans « ] »
-  juste après le nom ; une ligne de paquet dont le texte n'a pas la forme de PEP 508 n'est jamais jugée comme un nom de
-  PyPI : elle est dite (avant le marqueur et les options, seuls les lettres et chiffres ASCII, `. _ -`, l'espace et
-  `[ ] , < > = ! ~ * + ( )` ; tout autre signe, hors les cas locaux et distants ci-dessus, l'écarte) ; une ligne de
+  `http:`, `https:` ou `ftp:` sans « // » (un lien pour pip, hors `-e`) ; une ligne de paquet est écartée et comptée,
+  sans imiter pip, si son exigence (marqueur ôté) porte un caractère de contrôle hors des bords (tabulation comprise :
+  pip ne coupe qu'à l'espace, Vanguard aussi), même si elle finit par une archive ; une ligne de paquet qui n'est pas
+  locale est écartée aussi si elle porte une extension d'archive ailleurs qu'à la fin suivie d'un signe hors lettres et
+  chiffres (`x.zip-autre` ; suivie d'une lettre, elle fait partie d'un nom, comme `backports.tarfile`), ou un « [ » sans
+  « ] » juste après le nom ; une ligne de paquet dont le texte n'a pas la forme de PEP 508 n'est jamais jugée comme un
+  nom de PyPI : elle est dite (avant le marqueur et les options, seuls les lettres et chiffres ASCII, `. _ -`, l'espace
+  et `[ ] , < > = ! ~ * + ( )` ; tout autre signe, hors les cas locaux et distants ci-dessus, l'écarte) ; une ligne de
   paquet qui serait jugée comme un nom de PyPI mais dont les options (coupées comme pip, depuis le premier mot qui
   commence par « - », même après le marqueur) portent un guillemet, une barre inverse ou un mot `-e…` ou `--e…` est
   écartée : pip 26 y lirait le nom comme un dossier local modifiable (`requests==2.31.0 -e x`) ; une ligne dont une

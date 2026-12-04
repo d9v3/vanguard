@@ -362,13 +362,13 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   removed as pip 26 does, even with "@") is counted and stated in a note, not judged; a direct reference (a name
   followed by "@") is remote, except to a local `file:`, even if it carries "/" or ends with an archive; a remote
   address after "@" makes the line remote; an address whose first ";" is not followed by a space is remote, as is an
-  `http:`, `https:` or `ftp:` address without "//" (a link for pip); a package line is set aside and counted, without
-  imitating pip, if its requirement (marker removed) carries a control character away from its edges (tab included: pip
-  only splits on the space, and so does Vanguard), even if it ends like an archive; a package line that is not local is
-  also set aside if it carries an archive extension elsewhere than at the end followed by a sign other than a letter or
-  digit (`x.zip-other`; followed by a letter, it is part of a name, like `backports.tarfile`), or a "[" with no "]"
-  right after the name; a package line whose text does not have the form of PEP 508 is never judged as a PyPI name: it
-  is stated (before the marker and the options, only ASCII letters and digits, `. _ -`, the space and
+  `http:`, `https:` or `ftp:` address without "//" (a link for pip, outside `-e`); a package line is set aside and
+  counted, without imitating pip, if its requirement (marker removed) carries a control character away from its edges
+  (tab included: pip only splits on the space, and so does Vanguard), even if it ends like an archive; a package line
+  that is not local is also set aside if it carries an archive extension elsewhere than at the end followed by a sign
+  other than a letter or digit (`x.zip-other`; followed by a letter, it is part of a name, like `backports.tarfile`), or
+  a "[" with no "]" right after the name; a package line whose text does not have the form of PEP 508 is never judged as
+  a PyPI name: it is stated (before the marker and the options, only ASCII letters and digits, `. _ -`, the space and
   `[ ] , < > = ! ~ * + ( )`; any other sign, apart from the local and remote cases above, sets it aside); a package line
   that would be judged as a PyPI name but whose options (cut as pip does, from the first word starting with "-", even
   after the marker) carry a quote, a backslash or a `-e…` or `--e…` word is set aside: pip 26 would read the name as an
