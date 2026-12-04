@@ -9,7 +9,7 @@ other in their day's paragraph. Only the latest version has its download page an
 Each version's commit carries its number at the end of its title: `git log --oneline -F --grep '(v0.62.0)'`, for
 example, finds it, to rebuild it if needed.
 
-## 0.106 (in preparation)
+## December 4, 2026: version 0.106.0
 
 - **Known malicious packages and Rust library flaws in your projects, and malicious code editor extensions (OSV data).**
   Three new rules, Linux and Windows. Your projects' `Cargo.lock`, `package-lock.json` and `requirements*.txt`

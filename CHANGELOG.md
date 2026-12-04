@@ -9,7 +9,7 @@ jour est permise ; elles se suivent dans le paragraphe de leur journée. Seule l
 téléchargement et garde son étiquette dans le dépôt. Le commit de chaque version porte son numéro à la fin de son
 titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pour la recompiler au besoin.
 
-## 0.106 (en préparation)
+## 4 décembre 2026 : version 0.106.0
 
 - **Paquets malveillants connus et failles des bibliothèques Rust dans vos projets, et extensions malveillantes des
   éditeurs de code (données d'OSV).** Trois nouvelles règles, Linux et Windows. Les `Cargo.lock`, `package-lock.json` et
