@@ -105,6 +105,19 @@ ignorer https://raw.githubusercontent.com/alice/fuite
 ignorer https://codeload.github.com/alice/fuite
 # Celle des fiches de npm d'OSV (FM-4) : identifiant de forme fausse exprès, refusé par la garde.
 ignorer https://storage.googleapis.com/osv-vulnerabilities/npm/MAL-2026-1x.json
+# Celles que la garde réseau refuse exprès (src/http/envois.rs, 0.106.0) : autre fichier ou autre dépôt de cve.org,
+# autre seau de Google, fiche de npm qui n'est pas une `MAL-` ou à chemin truqué ; inventées, jamais ouvertes.
+ignorer https://raw.githubusercontent.com/CVEProject/autre/
+ignorer https://raw.githubusercontent.com/CVEProject/cve-website/dev/src/assets/data/../
+ignorer https://raw.githubusercontent.com/CVEProject/cve-website/dev/src/assets/data/autre.json
+ignorer https://raw.githubusercontent.com/CVEProject/cve-website/dev/src/assets/data/CNAsList.json.x
+ignorer https://raw.githubusercontent.com/CVEProject/cve-website/dev/src/assets/data/CNAsList.json/x
+ignorer https://storage.googleapis.com/autre-seau/
+ignorer https://storage.googleapis.com/osv-vulnerabilities/npm/GHSA-aaaa-bbbb-cccc.json
+ignorer https://storage.googleapis.com/osv-vulnerabilities/npm/MAL-.json
+ignorer https://storage.googleapis.com/osv-vulnerabilities/npm/MAL-2026-1%2F
+ignorer https://storage.googleapis.com/osv-vulnerabilities/npm/MAL-2026-1/
+ignorer https://storage.googleapis.com/osv-vulnerabilities/npm/MAL-2026-1.json
 
 # Adresses inventées des essais du masqueur des textes envoyés (src/amelioration/texte/tests*) : des entrées à
 # masquer, jamais ouvertes ; le domaine répond « introuvable » depuis le 22 nov. 2026.
