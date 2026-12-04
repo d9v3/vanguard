@@ -49,7 +49,7 @@ example, finds it, to rebuild it if needed.
   count) is stated as a reservation, not unreadable; a package line carrying "/" or "\" before its options or ending
   with an archive with one of pip's extensions (case ignored, final `[extras]` and trailing blanks removed, even with
   "@", except after a name followed by "@": remote) and `file:` are local, and a remote address after "@" makes the
-  line remote; a package line whose requirement
+  line remote; an address whose marker is glued on (";" with no space) is remote; a package line whose requirement
   (marker removed) carries a control character (tab included) is set aside, even if it ends like an archive; a line that
   is not local with an archive extension in the middle followed by a sign other than a letter or digit (`x.zip-other`)
   or with a "[" with no "]" right after the name is set aside too; a package line whose text does not have the form of

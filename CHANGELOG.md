@@ -50,7 +50,7 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   de fin de ligne ne compte pas) est dit en réserve, pas illisible ; une ligne de paquet qui porte « / » ou « \ » avant
   ses options ou qui finit par une archive aux extensions de pip (casse ignorée, `[extras]` final et blancs de fin ôtés,
   même avec « @ », sauf après un nom suivi de « @ » : distante) et `file:` sont locaux, et une adresse distante après
-  « @ » rend la ligne distante ; une ligne de
+  « @ » rend la ligne distante ; une adresse dont le marqueur est collé (« ; » sans espace) est distante ; une ligne de
   paquet dont l'exigence (marqueur ôté) porte un caractère de contrôle (tabulation comprise) est écartée, même si elle
   finit par une archive ; une ligne non locale à extension d'archive au milieu suivie d'un signe hors lettres et
   chiffres (`x.zip-autre`) ou à « [ » sans « ] » juste après le nom est écartée aussi ; une ligne de paquet dont le
