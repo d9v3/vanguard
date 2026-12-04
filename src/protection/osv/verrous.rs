@@ -1137,6 +1137,24 @@ fn exigence_ou_rien(ligne: &str) -> Option<Exigence> {
     if !sans_options.chars().all(pep_508) {
         return Some(Exigence::Paquet(None));
     }
+    // Une option modifiable après le nom (`requests==2.31.0 -e x`, `--editable=x`) : pip 26 installe alors le nom
+    // lui-même comme un dossier local modifiable, s'il existe (`is_editable` vrai même avec un nom). La partie
+    // options est coupée comme pip (`break_args_options`) : sur la ligne entière, commentaire ôté (le marqueur ne la
+    // cache pas), depuis le premier mot qui commence par « - ». shlex y ôte guillemets et barres inverses (`-"e"`,
+    // `-\e`) et coupe aussi à la tabulation : un guillemet, une barre inverse ou un mot `-e…` ou `--e…` (abréviations
+    // de `--editable` comprises) écarte la ligne, sans imiter pip.
+    let partie_options = ligne
+        .split(' ')
+        .skip_while(|m| !m.starts_with('-'))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if partie_options.contains(['\'', '"', '\\'])
+        || partie_options
+            .split(blanc_python)
+            .any(|m| m.starts_with("-e") || m.starts_with("--e"))
+    {
+        return Some(Exigence::Paquet(None));
+    }
     // Une version d'une forme refusée (« ==v1.0 ») : le nom reste jugé, sa version non fixée.
     Some(Exigence::Paquet(
         paquet(Ecosysteme::PyPI, nom, version).or_else(|| paquet(Ecosysteme::PyPI, nom, None)),
@@ -2251,6 +2269,34 @@ paquet-1.0.whl
             compte_sans_paquet("file:///x/p.whl ; python_version < \"3.9\""),
             (1, 0, 0)
         );
+    }
+
+    /// Relecture de FM-4 (passe 11, liste-blanche-00) : une option modifiable après le nom (`requests==2.31.0 -e x`)
+    /// fait installer par pip 26 le dossier local nommé comme l'exigence (`is_editable` vrai même avec un nom), s'il
+    /// existe ; jugée comme le paquet de PyPI, elle mentait. Une partie options (coupée comme pip, sur la ligne
+    /// entière) qui porte un guillemet, une barre inverse ou un mot `-e…` ou `--e…` écarte la ligne, sans imiter pip.
+    #[test]
+    fn requirements_option_modifiable_apres_le_nom_ecartee() {
+        for ligne in [
+            "requests==2.31.0 -e x",
+            "requests --editable=x",
+            "requests --edit x",
+            "requests --hash=sha256:a -\"e\" y",
+            "requests --hash=sha256:a -'e' y",
+            "requests -\\e y",
+            "requests==2.31.0 ; python_version >= \"3.8\" -e x",
+            "requests ; python_version >= \"3.8\" --hash=sha256:a\t-e\ty",
+        ] {
+            assert_eq!(compte_sans_paquet(ligne), (0, 0, 1), "{ligne:?}");
+        }
+        // Témoins : des empreintes, la forme continuée de pip-compile, et un marqueur à guillemets avant les options.
+        for ligne in [
+            "requests==2.31.0 --hash=sha256:abc",
+            "requests==2.31.0 \\\n    --hash=sha256:aa \\\n    --hash=sha256:bb\n",
+            "requests==2.31.0 ; python_version >= \"3.8\" \\\n    --hash=sha256:aa\n",
+        ] {
+            reste_un_paquet(ligne, "requests", Some("2.31.0"));
+        }
     }
 
     /// Relecture de FM-4 (passe 9, pip-01, -02, -03, -05) : une archive locale ne finit plus en nom de PyPI. Fermé en
