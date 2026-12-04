@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Essais de outils/chiffres-readme.py, la garde des nombres des README, sur des copies des deux README :
 #   1. Les vrais README : code 0 (« plus de 300 règles » n'y est pas pris pour le nombre exact).
-#   2. Un nombre vieilli (règles du bilan, modules sans unsafe, comptes d'unsafe, règles YARA, cibles de fuzzing), en
-#      français ou en anglais : code 1, le fichier, la ligne et le bon nombre nommés.
+#   2. Un nombre vieilli (règles du bilan, modules sans unsafe, comptes d'unsafe, règles YARA, cibles de fuzzing, hôtes,
+#      corpus, preuves de Kani), en français ou en anglais, dans un README ou un guide de la clé : code 1, le fichier,
+#      la ligne et le bon nombre nommés.
 #   3. « plus de N » au-dessus du vrai nombre : code 1.
 #   4. Une phrase attendue qui change de forme : code 2 (rien n'est conclu), jamais un vert.
 #   5. Les comptes d'unsafe sont ceux de compte_unsafe (lue dans outils/verifier.sh) : un seul calcul, deux lecteurs.
@@ -53,6 +54,22 @@ vieilli "cibles de fuzzing (fr)" fr 's/[0-9]\+ cibles de fuzzing/7 cibles de fuz
   '^✖ README\.md:[0-9]+ : cibles de fuzzing : \[7\] écrit'
 vieilli "cibles de fuzzing (en)" en 's/[0-9]\+ fuzzing targets/7 fuzzing targets/' \
   '^✖ README\.en\.md:[0-9]+ : cibles de fuzzing : \[7\] écrit'
+vieilli "hôtes de la liste fermée (fr)" fr 's/liste fermée de [0-9]\+ hôtes<br>/liste fermée de 7 hôtes<br>/' \
+  '^✖ README\.md:12 : hôtes de la liste fermée : \[7\] écrit'
+vieilli "cas du corpus (en)" en 's/[0-9]\+ made-up, harmless cases/7 made-up, harmless cases/' \
+  '^✖ README\.en\.md:[0-9]+ : cas du corpus : \[7\] écrit'
+vieilli "preuves de Kani (fr)" fr 's/[0-9]\+ preuves de Kani/7 preuves de Kani/' \
+  '^✖ README\.md:[0-9]+ : preuves de Kani : \[7\] écrit'
+
+# Les guides de la clé : la phrase des hôtes y est gardée aussi (un guide vieilli : code 1, nommé).
+for g in LISEZMOI README; do
+  cp "outils/$g.txt" "$COPIE/$g.txt" || exit 1
+done
+sed -i 's/closed list of [0-9]\+ hosts/closed list of 7 hosts/' "$COPIE/README.txt"
+SORTIE=$(python3 -I outils/chiffres-readme.py --guides "$COPIE/LISEZMOI.txt" "$COPIE/README.txt" 2>&1)
+CODE=$?
+((CODE == 1)) && grep -qE '^✖ README\.txt:[0-9]+ : hôtes de la liste fermée : \[7\] écrit' <<<"$SORTIE" &&
+  ok "guide de la clé (en) : vieilli, nommé" || ko "guide de la clé (code $CODE) : $SORTIE"
 vieilli "plus de N règles au-dessus du vrai (en)" en 's/over 300 rules/over 9000 rules/' \
   '^✖ README\.en\.md:[0-9]+ : « plus de 9000 »'
 

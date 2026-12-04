@@ -31,7 +31,7 @@ Security of Vanguard and of the key
     the signed one; nothing is installed without consent. vanguard verifier-moi shows the version, the date
     of the last commit and the SHA-256 fingerprint of the program, and compares them, after consent, with the
     signed history of published versions.
-  - What leaves the computer: over HTTPS, a closed list of 28 hosts (threat lists, password leaks, software
+  - What leaves the computer: over HTTPS, a closed list of 31 hosts (threat lists, password leaks, software
     versions, Vanguard's update, speed test). For a link, only the domain leaves; for a password, 5
     characters of its SHA-1 fingerprint. The local record of self-improvement (counts, no secrets) stays on
     the computer: the relay's address does not exist in the code, and nothing leaves (VANGUARD_ENVOI=0 even

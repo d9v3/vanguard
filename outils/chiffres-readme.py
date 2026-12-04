@@ -4,12 +4,16 @@ tapé à la main vieillit sans que personne le voie, et la page d'accueil du dé
 
 Nombres gardés : les règles du bilan (toutes, Linux, Windows), les modules qui refusent l'unsafe sans recours, les
 règles YARA de ReversingLabs (le nombre exact ; « plus de N », jamais plus que le vrai), les comptes d'unsafe de
-la section « Le code », et les cibles de fuzzing (les fichiers de fuzz/fuzz_targets/). Les règles, les modules et le
-YARA viennent de outils/page-fonctions.py, le même calcul que la page des fonctions ; l'unsafe, du même calcul que
-outils/verifier.sh (compte_unsafe), et outils/essais-chiffres-readme.sh vérifie que les deux disent pareil.
+la section « Le code », les cibles de fuzzing (les fichiers de fuzz/fuzz_targets/), les hôtes de la liste fermée
+(`HOTES`, src/http.rs), les cas du corpus de détection et les preuves de Kani. Les règles, les modules, le YARA, les
+hôtes, le corpus et Kani viennent de outils/page-fonctions.py, le même calcul que la page des fonctions ; l'unsafe,
+du même calcul que outils/verifier.sh (compte_unsafe), et outils/essais-chiffres-readme.sh vérifie que les deux
+disent pareil. Les guides de la clé (outils/LISEZMOI.txt, outils/README.txt) n'annoncent que les hôtes : seule
+cette phrase y est cherchée. Annoncer moins d'hôtes qu'il n'y en a, c'est se tromper dans le mauvais sens.
 
-    python3 -I outils/chiffres-readme.py                    les deux README du dépôt
-    python3 -I outils/chiffres-readme.py --lisez-moi FR EN  deux autres fichiers (essais), comptés contre ce code
+    python3 -I outils/chiffres-readme.py                    les deux README et les deux guides de la clé
+    python3 -I outils/chiffres-readme.py --lisez-moi FR EN  deux autres README (essais), comptés contre ce code
+    python3 -I outils/chiffres-readme.py --guides FR EN     deux autres guides (essais)
     python3 -I outils/chiffres-readme.py --unsafe           les cinq comptes d'unsafe seulement (essais)
 
 Code 0 : chaque nombre suit le code. 1 : un nombre a vieilli (nommé, avec le bon). 2 : une phrase attendue est
@@ -54,6 +58,10 @@ def cibles_fuzz() -> int:
     return len(list((RACINE / "fuzz/fuzz_targets").glob("*.rs")))
 
 
+# La seule phrase des guides de la clé.
+HOTES = "hôtes de la liste fermée"
+
+
 # Chaque phrase attendue, par langue : son motif (les espaces peuvent être des retours à la ligne du Markdown) et les
 # nombres qu'elle doit porter, dans l'ordre de ses groupes. Chaque occurrence est vérifiée ; il en faut au moins une.
 def phrases(r: dict[str, int], s: dict[str, int], u: list[int]) -> dict[str, list[tuple[str, str, list[int]]]]:
@@ -68,6 +76,9 @@ def phrases(r: dict[str, int], s: dict[str, int], u: list[int]) -> dict[str, lis
              r" (\d+) attributs? `#\[unsafe\(…\)\]`", u),
             ("règles YARA", r"(?<!plus\sde\s)(?<!\d)(\d+) règles de ReversingLabs", [s["YARA"]]),
             ("cibles de fuzzing", r"(\d+) cibles de fuzzing", fuzz),
+            (HOTES, r"liste fermée de (\d+) hôtes", [s["HOTES"]]),
+            ("cas du corpus", r"(\d+) cas fabriqués et inoffensifs", [s["CORPUS"]]),
+            ("preuves de Kani", r"(\d+) preuves de Kani", [s["KANI"]]),
         ],
         "en": [
             ("règles du bilan", r"(\d+) rules with a stable identifier \(`[^`]+`\): (\d+) on Linux, (\d+) on Windows",
@@ -77,6 +88,9 @@ def phrases(r: dict[str, int], s: dict[str, int], u: list[int]) -> dict[str, lis
              r" and (\d+) `#\[unsafe\(…\)\]` attributes?", u),
             ("règles YARA", r"(?<!over\s)(?<!\d)(\d+) ReversingLabs rules", [s["YARA"]]),
             ("cibles de fuzzing", r"(\d+) fuzzing targets", fuzz),
+            (HOTES, r"closed list of (\d+) hosts", [s["HOTES"]]),
+            ("cas du corpus", r"(\d+) made-up, harmless cases", [s["CORPUS"]]),
+            ("preuves de Kani", r"(\d+) Kani proofs", [s["KANI"]]),
         ],
     }
 
@@ -107,6 +121,8 @@ def main() -> None:
     a = argparse.ArgumentParser(description="Les nombres des README comparés au code.")
     a.add_argument("--lisez-moi", nargs=2, type=Path, metavar=("FR", "EN"),
                    default=(RACINE / "README.md", RACINE / "README.en.md"))
+    a.add_argument("--guides", nargs=2, type=Path, metavar=("FR", "EN"),
+                   default=(RACINE / "outils/LISEZMOI.txt", RACINE / "outils/README.txt"))
     a.add_argument("--unsafe", action="store_true")
     args = a.parse_args()
     u = unsafe()
@@ -120,13 +136,16 @@ def main() -> None:
     r, s = pf.regles(), pf.securite()
     attendues = phrases(r, s, u)
     vieillis, introuvables = [], []
-    for langue, fichier in zip(("fr", "en"), args.lisez_moi):
+    a_juger = [(langue, f, attendues[langue]) for langue, f in zip(("fr", "en"), args.lisez_moi)]
+    a_juger += [(langue, f, [p for p in attendues[langue] if p[0] == HOTES])
+                for langue, f in zip(("fr", "en"), args.guides)]
+    for langue, fichier, voulues in a_juger:
         try:
             texte = fichier.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as e:
             introuvables.append(f"{fichier} illisible : {e}")
             continue
-        v, i = juger(langue, fichier.name, texte, attendues[langue], s["YARA"])
+        v, i = juger(langue, fichier.name, texte, voulues, s["YARA"])
         vieillis += v
         introuvables += i
     for ligne in vieillis + introuvables:
@@ -136,8 +155,8 @@ def main() -> None:
     if vieillis:
         sys.exit(1)
     print(f"README : règles {r['REGLES']} ({r['REGLES_LINUX']} Linux, {r['REGLES_WINDOWS']} Windows), forbid "
-          f"{s['FORBID']}, YARA {s['YARA']}, unsafe {' '.join(map(str, u))}, fuzz {cibles_fuzz()} : "
-          "à jour dans les deux langues")
+          f"{s['FORBID']}, YARA {s['YARA']}, unsafe {' '.join(map(str, u))}, fuzz {cibles_fuzz()}, hôtes "
+          f"{s['HOTES']}, corpus {s['CORPUS']}, Kani {s['KANI']} : à jour dans les deux langues (README et guides)")
 
 
 if __name__ == "__main__":

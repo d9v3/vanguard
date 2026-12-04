@@ -33,7 +33,7 @@ Sécurité de Vanguard et de la clé
     l'empreinte ou la version n'est pas celle signée ; rien ne s'installe sans accord. vanguard verifier-moi
     affiche la version, la date du dernier commit et l'empreinte SHA-256 du programme, et les compare, après
     accord, à l'historique signé des versions publiées.
-  - Ce qui sort de l'ordinateur : en HTTPS, une liste fermée de 28 hôtes (listes de menaces, fuites de mots de
+  - Ce qui sort de l'ordinateur : en HTTPS, une liste fermée de 31 hôtes (listes de menaces, fuites de mots de
     passe, versions des logiciels, mise à jour de Vanguard, test de débit). Pour un lien, seul le domaine sort ;
     pour un mot de passe, 5 caractères de son empreinte SHA-1. Le relevé local d'auto-amélioration (des
     comptes, aucun secret) reste sur l'ordinateur : l'adresse du relais n'existe pas dans le code, et rien
