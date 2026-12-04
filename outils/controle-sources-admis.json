@@ -30,30 +30,12 @@
     },
     {
       "source": "arch",
-      "identifiant": "thunderbird",
+      "identifiant": "calibre",
       "constat": "perime",
-      "detail": "extra/thunderbird 160.0 depuis le 2026-11-24T20:49:44.009Z",
-      "raison": "Paquet signalé en retard sur Arch depuis un jour ou moins ; pour la 0.98 seulement.",
-      "date": "2026-11-24",
-      "jusqu_au": "2026-12-08"
-    },
-    {
-      "source": "arch",
-      "identifiant": "inkscape",
-      "constat": "perime",
-      "detail": "extra/inkscape 1.4.4 depuis le 2026-11-28T03:25:28.622Z",
-      "raison": "Paquet signalé en retard sur Arch depuis un jour ou moins ; pour la 0.102 seulement.",
-      "date": "2026-11-28",
-      "jusqu_au": "2026-12-12"
-    },
-    {
-      "source": "arch",
-      "identifiant": "proton-vpn-gtk-app",
-      "constat": "perime",
-      "detail": "extra/proton-vpn-gtk-app 4.19.1 depuis le 2026-11-30T13:29:36.196Z",
-      "raison": "Paquet signalé en retard sur Arch depuis quelques heures ; pour la 0.105 seulement.",
-      "date": "2026-11-30",
-      "jusqu_au": "2026-12-14"
+      "detail": "extra/calibre 9.19.0 depuis le 2026-12-04T08:58:55.427Z",
+      "raison": "Paquet signalé en retard sur Arch depuis quelques heures ; pour la 0.106 seulement.",
+      "date": "2026-12-04",
+      "jusqu_au": "2026-12-18"
     }
   ]
 }
