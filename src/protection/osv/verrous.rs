@@ -877,8 +877,9 @@ fn renvoi(ligne: &str) -> Option<&str> {
 /// Une cible qui n'est pas un fichier de ce disque : distante. Jugée sur son début (son schéma), jamais sur ce qu'elle
 /// contient plus loin (« https://h/p.whl#x=file:// » est téléchargé par pip) : locale seulement si elle commence par
 /// `file:` (casse ignorée) ou n'a aucun schéma. Un schéma d'un gestionnaire de versions (`vcs+…:`, comme
-/// `bzr+lp:projet`, sans « // ») est distant aussi, comme `git:`, `hg:`, `svn:` et `bzr:` sans « + », guillemets et
-/// barres inverses de tête ôtés d'abord (shlex les ôte). Sous Windows, pip tire d'un partage réseau un chemin UNC
+/// `bzr+lp:projet`, sans « // ») est distant aussi, comme `git:`, `hg:`, `svn:` et `bzr:` sans « + », et `http:`,
+/// `https:` et `ftp:` sans « // » (`http:/hôte/x.whl`), guillemets et barres inverses de tête ôtés d'abord (shlex les
+/// ôte). Sous Windows, pip tire d'un partage réseau un chemin UNC
 /// (`\\hôte\…`, `//hôte/…`) et `file://hôte/…` (`url_to_path`) : distants sur toutes les plateformes, comme
 /// `file:////hôte/…` (`url2pathname`).
 fn distante(cible: &str) -> bool {
@@ -914,7 +915,8 @@ fn distante(cible: &str) -> bool {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
     });
     // `-e git:dépôt` : pip préfixe le nom du gestionnaire (`_parse_pip_syntax_editable`, casse ignorée), un clone.
-    let vcs_nu = ["git:", "hg:", "svn:", "bzr:"]
+    // `http:`, `https:` et `ftp:` sans « // » : un lien pour pip (`is_url` ne regarde que le schéma), jamais un chemin.
+    let vcs_nu = ["git:", "hg:", "svn:", "bzr:", "http:", "https:", "ftp:"]
         .iter()
         .any(|v| debut_sans_casse(cible, v));
     schema_vcs || vcs_nu || cible.contains("git+") || (cible.contains("://") && !fichier)
@@ -2269,6 +2271,23 @@ paquet-1.0.whl
             compte_sans_paquet("file:///x/p.whl ; python_version < \"3.9\""),
             (1, 0, 0)
         );
+    }
+
+    /// Relecture de FM-4 (passes 12 et 13, reference-et-adresse-01) : pip prend pour un lien toute ligne au schéma
+    /// `http:`, `https:` ou `ftp:` (`is_url`), même sans « // » ; lue comme un chemin, elle était dite locale. Distante,
+    /// casse ignorée, comme `git:`, avec ou sans `-e` et avec un « ; » collé.
+    #[test]
+    fn requirements_adresse_sans_barres_distante() {
+        for ligne in [
+            "http:/hote.example.invalid/x.whl",
+            "https:/hote.example.invalid/x",
+            "ftp:/hote.example.invalid/x.whl",
+            "http:/hote.example.invalid/x.whl;m",
+            "HTTP:/hote.example.invalid/x.whl",
+            "-e http:/hote.example.invalid/x",
+        ] {
+            assert_eq!(compte_sans_paquet(ligne), (0, 1, 0), "{ligne:?}");
+        }
     }
 
     /// Relecture de FM-4 (passe 11, liste-blanche-00) : une option modifiable après le nom (`requests==2.31.0 -e x`)
