@@ -595,7 +595,7 @@ impl Commande {
             Commande::Bilan => crate::tr!("Bilan de cet ordinateur", "Check of this computer"),
             Commande::Protection => crate::tr!("Protection", "Protection"),
             Commande::Evenements => crate::tr!("Alertes et événements", "Alerts and events"),
-            Commande::Diagnostic => crate::tr!("Diagnostic du réseau", "Network diagnostics"),
+            Commande::Diagnostic => crate::tr!("Diagnostic du matériel", "Hardware diagnostics"),
             Commande::TestConnexion => crate::tr!("Test de la connexion", "Connection test"),
             Commande::ConnexionsSortantes => crate::tr!("Connexions sortantes", "Outbound connections"),
             Commande::AccesADistance => crate::tr!("Accès à distance", "Remote access"),
@@ -662,8 +662,8 @@ impl Commande {
                 "Vanguard's journal: alerts, evidence, actions, and whether it is intact."
             ),
             Commande::Diagnostic => crate::tr!(
-                "Carte réseau, passerelle, DNS : ce qui marche et ce qui bloque.",
-                "Network card, gateway, DNS: what works and what is stuck."
+                "Matériel, système et problèmes récents : plantages, écrans bleus. Rien n'est changé.",
+                "Hardware, system and recent problems: crashes, blue screens. Nothing is changed."
             ),
             Commande::TestConnexion => crate::tr!(
                 "Débit, latence et noms de domaine, mesurés en ligne.",
@@ -851,6 +851,7 @@ impl Commande {
     pub fn rubrique(self) -> Rubrique {
         match self {
             Commande::Bilan
+            | Commande::Diagnostic
             | Commande::FicheOrdinateur
             | Commande::Lenteur
             | Commande::Integrite
@@ -858,8 +859,7 @@ impl Commande {
             | Commande::MisesAJour
             | Commande::Conteneurs
             | Commande::Secrets => Rubrique::Ordinateur,
-            Commande::Diagnostic
-            | Commande::TestConnexion
+            Commande::TestConnexion
             | Commande::ConnexionsSortantes
             | Commande::AccesADistance
             | Commande::ObjetsConnectes
