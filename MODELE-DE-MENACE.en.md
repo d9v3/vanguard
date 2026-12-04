@@ -364,25 +364,25 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   address after "@" makes the line remote; an address whose first ";" is not followed by a space is remote, as is an
   `http:`, `https:` or `ftp:` address without "//" (a link for pip, outside `-e`); a package line is set aside and
   counted, without imitating pip, if its requirement (marker removed) carries a control character away from its edges
-  (tab included: pip only splits on the space, and so does Vanguard), even if it ends like an archive; a package line
-  that is not local is also set aside if it carries an archive extension elsewhere than at the end followed by a sign
-  other than a letter or digit (`x.zip-other`; followed by a letter, it is part of a name, like `backports.tarfile`), or
-  a "[" with no "]" right after the name; a package line whose text does not have the form of PEP 508 is never judged as
-  a PyPI name: it is stated (before the marker and the options, only ASCII letters and digits, `. _ -`, the space and
-  `[ ] , < > = ! ~ * + ( )`; any other sign, apart from the local and remote cases above, sets it aside); a package line
-  that would be judged as a PyPI name but whose options (cut as pip does, from the first word starting with "-", even
-  after the marker) carry a quote, a backslash or a `-e…` or `--e…` word is set aside: pip 26 would read the name as an
-  editable local folder (`requests==2.31.0 -e x`); a line where a legitimate option carries quotes, such as
-  `--config-settings="a=b"`, is set aside too; Cargo packages without a source (project members, paths) are not counted;
-  a package from a remote source that cannot be judged (Git repository, `-e git:` without "+", private registry, address
-  without a readable name and version, network share: `file://host/…`, UNC path, or a `file:` target with "%2F", "%5C"
-  (case ignored) or a control character, which pip under Windows can fetch from a share) is stated as a reservation,
-  "not checked", never healthy; an unknown address with a readable name is judged by that name, and stated in a note.
-  File names case-insensitive, no link followed nor even looked through (a link whose target, read without
-  following it, lies under a searched folder is stated in a note, the target being judged anyway; any other link, or a
-  doubtful target, is named as a reservation, and a single one keeps the finding "not checked": never a false healthy),
-  nothing run, depth, entry count, size and time bounded. The search goes through paths: a link put in place of an
-  intermediate folder between the listing and the opening (a race) would be followed; only a program of the same
+  (tab included: pip only splits on the space, and so does Vanguard), even if it ends like an archive or carries a
+  direct reference; a package line that is not local is also set aside if it carries an archive extension elsewhere than
+  at the end followed by a sign other than a letter or digit (`x.zip-other`; followed by a letter, it is part of a name,
+  like `backports.tarfile`), or a "[" with no "]" right after the name; a package line whose text does not have the form
+  of PEP 508 is never judged as a PyPI name: it is stated (before the marker and the options, only ASCII letters and
+  digits, `. _ -`, the space and `[ ] , < > = ! ~ * + ( )`; any other sign, apart from the local and remote cases above,
+  sets it aside); a package line that would be judged as a PyPI name but whose options (cut as pip does, from the first
+  word starting with "-", even after the marker) carry a quote, a backslash or a `-e…` or `--e…` word is set aside: pip
+  26 would read the name as an editable local folder (`requests==2.31.0 -e x`); a line where a legitimate option carries
+  quotes, such as `--config-settings="a=b"`, is set aside too; Cargo packages without a source (project members, paths)
+  are not counted; a package from a remote source that cannot be judged (Git repository, `-e git:` without "+", private
+  registry, address without a readable name and version, network share: `file://host/…`, UNC path, or a `file:` target
+  with "%2F", "%5C" (case ignored) or a control character, which pip under Windows can fetch from a share) is stated as
+  a reservation, "not checked", never healthy; an unknown address with a readable name is judged by that name, and
+  stated in a note. File names case-insensitive, no link followed nor even looked through (a link whose target, read
+  without following it, lies under a searched folder is stated in a note, the target being judged anyway; any other
+  link, or a doubtful target, is named as a reservation, and a single one keeps the finding "not checked": never a false
+  healthy), nothing run, depth, entry count, size and time bounded. The search goes through paths: a link put in place
+  of an intermediate folder between the listing and the opening (a race) would be followed; only a program of the same
   account, which already reads everything the check reads, can win it, and no privilege boundary is crossed (the walk
   runs under the person's account). A `MAL-` package found by its name is critical, named with its file; a RustSec or
   GHSA flaw of a Rust library is judged by its version (a pinned version of a `MAL-` package is judged by the versions

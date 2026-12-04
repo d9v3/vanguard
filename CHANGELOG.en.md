@@ -52,16 +52,16 @@ example, finds it, to rebuild it if needed.
   it carries "/" or ends with an archive, and a remote address after "@" makes the line remote; an address whose first
   ";" is not followed by a space is remote, as is an `http:`, `https:` or `ftp:` address without "//"; a package line
   whose requirement (marker removed) carries a control character (tab included) is set aside, even if it ends like an
-  archive; a line that is not local with an archive extension in the middle followed by a sign other than a letter or
-  digit (`x.zip-other`) or with a "[" with no "]" right after the name is set aside too; a package line whose text does
-  not have the form of PEP 508 is never judged as a PyPI name: it is stated (options split on the space only, as pip
-  does); a package line that would be judged as a PyPI name but whose options carry a quote, a backslash or a `-e…` or
-  `--e…` word is set aside (pip 26 would read the name as an editable local folder; a legitimate quoted option, such as
-  `--config-settings="a=b"`, is set aside too); `-e git:` without "+", `file://host/…`, a UNC path and a `file:` target
-  with "%2F", "%5C" or a control character (a share, under Windows) are remote sources; edge blanks are Python's, a
-  `file:` reference is stated as not followed; a comment is cut as pip cuts it, `-r=x` names "=x" as it does for pip,
-  `--pypi-url` is stated like the other indexes, and continued lines are joined as pip does. A `package-lock.json` with
-  more than 1.7 million "{" and "[" (those in strings included)
+  archive or carries a direct reference; a line that is not local with an archive extension in the middle followed by a
+  sign other than a letter or digit (`x.zip-other`) or with a "[" with no "]" right after the name is set aside too; a
+  package line whose text does not have the form of PEP 508 is never judged as a PyPI name: it is stated (options split
+  on the space only, as pip does); a package line that would be judged as a PyPI name but whose options carry a quote, a
+  backslash or a `-e…` or `--e…` word is set aside (pip 26 would read the name as an editable local folder; a line with
+  a legitimate quoted option, such as `--config-settings="a=b"`, is set aside too); `-e git:` without "+",
+  `file://host/…`, a UNC path and a `file:` target with "%2F", "%5C" or a control character (a share, under Windows) are
+  remote sources; edge blanks are Python's, a `file:` reference is stated as not followed; a comment is cut as pip cuts
+  it, `-r=x` names "=x" as it does for pip, `--pypi-url` is stated like the other indexes, and continued lines are
+  joined as pip does. A `package-lock.json` with more than 1.7 million "{" and "[" (those in strings included)
   is refused before parsing, and stated as such: 1.49 GiB of memory at the worst measured (those objects, then zeros up
   to the 32 MiB allowed), instead of 4.3. In the Arch check, a variant, an unreadable entry or a barely maintained
   tracker leave "not checked", whether or not a flaw is found, as long as no fixed flaw is pending and no flaw is raised

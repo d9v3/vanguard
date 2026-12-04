@@ -379,29 +379,29 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   ligne distante ; une adresse dont le premier « ; » n'est pas suivi d'une espace est distante, comme une adresse
   `http:`, `https:` ou `ftp:` sans « // » (un lien pour pip, hors `-e`) ; une ligne de paquet est écartée et comptée,
   sans imiter pip, si son exigence (marqueur ôté) porte un caractère de contrôle hors des bords (tabulation comprise :
-  pip ne coupe qu'à l'espace, Vanguard aussi), même si elle finit par une archive ; une ligne de paquet qui n'est pas
-  locale est écartée aussi si elle porte une extension d'archive ailleurs qu'à la fin suivie d'un signe hors lettres et
-  chiffres (`x.zip-autre` ; suivie d'une lettre, elle fait partie d'un nom, comme `backports.tarfile`), ou un « [ » sans
-  « ] » juste après le nom ; une ligne de paquet dont le texte n'a pas la forme de PEP 508 n'est jamais jugée comme un
-  nom de PyPI : elle est dite (avant le marqueur et les options, seuls les lettres et chiffres ASCII, `. _ -`, l'espace
-  et `[ ] , < > = ! ~ * + ( )` ; tout autre signe, hors les cas locaux et distants ci-dessus, l'écarte) ; une ligne de
-  paquet qui serait jugée comme un nom de PyPI mais dont les options (coupées comme pip, depuis le premier mot qui
-  commence par « - », même après le marqueur) portent un guillemet, une barre inverse ou un mot `-e…` ou `--e…` est
-  écartée : pip 26 y lirait le nom comme un dossier local modifiable (`requests==2.31.0 -e x`) ; une ligne dont une
-  option légitime porte des guillemets, comme `--config-settings="a=b"`, l'est aussi ; les paquets de Cargo sans source
-  (membres du projet, chemins) ne sont pas comptés ; un paquet d'une source distante qu'on ne juge pas (dépôt Git,
-  `-e git:` sans « + », registre privé, adresse sans nom ni version lisibles, partage réseau : `file://hôte/…`, chemin
-  UNC, ou cible `file:` à « %2F », « %5C » (casse ignorée) ou caractère de contrôle, qu'un pip sous Windows peut tirer
-  d'un partage) est dit en réserve, « non vérifié », jamais un sain ; une adresse inconnue au nom lisible est jugée par
-  ce nom, et dite en note. Noms de fichiers sans casse, aucun lien suivi ni même regardé (un lien dont la cible, lue
-  sans la suivre, est sous un dossier parcouru est dit en note, la cible
-  étant jugée de toute façon ; tout autre lien, ou une cible douteuse, est nommé en réserve, et un seul suffit à garder
-  le constat « non vérifié » : jamais un faux sain), rien d'exécuté, profondeur, nombre d'entrées, taille et durée
-  bornées. La recherche passe par les chemins : un lien posé à la place d'un dossier intermédiaire entre la liste et
-  l'ouverture (une course) serait suivi ; seul un programme du même compte, qui lit déjà tout ce que lit le bilan, peut
-  la gagner, et aucune frontière de droits n'est franchie (le parcours tourne sous le compte de la personne). Un paquet
-  `MAL-` trouvé par son nom est critique, nommé avec son fichier ; une faille RustSec ou GHSA d'une bibliothèque Rust
-  est jugée par sa version (une version épinglée d'un paquet `MAL-` est jugée par les versions que la fiche nomme,
+  pip ne coupe qu'à l'espace, Vanguard aussi), même si elle finit par une archive ou porte une référence directe ; une
+  ligne de paquet qui n'est pas locale est écartée aussi si elle porte une extension d'archive ailleurs qu'à la fin
+  suivie d'un signe hors lettres et chiffres (`x.zip-autre` ; suivie d'une lettre, elle fait partie d'un nom, comme
+  `backports.tarfile`), ou un « [ » sans « ] » juste après le nom ; une ligne de paquet dont le texte n'a pas la forme
+  de PEP 508 n'est jamais jugée comme un nom de PyPI : elle est dite (avant le marqueur et les options, seuls les
+  lettres et chiffres ASCII, `. _ -`, l'espace et `[ ] , < > = ! ~ * + ( )` ; tout autre signe, hors les cas locaux et
+  distants ci-dessus, l'écarte) ; une ligne de paquet qui serait jugée comme un nom de PyPI mais dont les options
+  (coupées comme pip, depuis le premier mot qui commence par « - », même après le marqueur) portent un guillemet, une
+  barre inverse ou un mot `-e…` ou `--e…` est écartée : pip 26 y lirait le nom comme un dossier local modifiable
+  (`requests==2.31.0 -e x`) ; une ligne dont une option légitime porte des guillemets, comme `--config-settings="a=b"`,
+  l'est aussi ; les paquets de Cargo sans source (membres du projet, chemins) ne sont pas comptés ; un paquet d'une
+  source distante qu'on ne juge pas (dépôt Git, `-e git:` sans « + », registre privé, adresse sans nom ni version
+  lisibles, partage réseau : `file://hôte/…`, chemin UNC, ou cible `file:` à « %2F », « %5C » (casse ignorée) ou
+  caractère de contrôle, qu'un pip sous Windows peut tirer d'un partage) est dit en réserve, « non vérifié », jamais un
+  sain ; une adresse inconnue au nom lisible est jugée par ce nom, et dite en note. Noms de fichiers sans casse, aucun
+  lien suivi ni même regardé (un lien dont la cible, lue sans la suivre, est sous un dossier parcouru est dit en note,
+  la cible étant jugée de toute façon ; tout autre lien, ou une cible douteuse, est nommé en réserve, et un seul suffit
+  à garder le constat « non vérifié » : jamais un faux sain), rien d'exécuté, profondeur, nombre d'entrées, taille et
+  durée bornées. La recherche passe par les chemins : un lien posé à la place d'un dossier intermédiaire entre la liste
+  et l'ouverture (une course) serait suivi ; seul un programme du même compte, qui lit déjà tout ce que lit le bilan,
+  peut la gagner, et aucune frontière de droits n'est franchie (le parcours tourne sous le compte de la personne). Un
+  paquet `MAL-` trouvé par son nom est critique, nommé avec son fichier ; une faille RustSec ou GHSA d'une bibliothèque
+  Rust est jugée par sa version (une version épinglée d'un paquet `MAL-` est jugée par les versions que la fiche nomme,
   « toutes les versions » seulement quand la fiche le dit, ou quand elle est trop grosse pour être gardée, prudent ;
   SemVer, un lecteur prudent : une version ou une plage qu'il ne sait pas lire n'est jamais « hors de la plage »), au
   moins en moyen, classée par le catalogue de la CISA et l'EPSS comme les autres failles. Les extensions de VS Code,
