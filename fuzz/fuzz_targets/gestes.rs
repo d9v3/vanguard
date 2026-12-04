@@ -27,6 +27,67 @@ mod decoupe;
 /// Les associations (adresse, nom) actives d'un hosts, lues comme Windows au plus large : coupé à chaque CR ou LF,
 /// au premier « # », découpé aux blancs ; noms en minuscules. Plus large que `juger_hosts`, exprès : l'oracle ne
 /// dépend pas de la découpe qu'il vérifie.
+/// La plus longue ligne admise pour un acte, selon ce qu'il porte : un chemin du hosts, un nom de valeur ou un chemin
+/// de la persistance (lot 3.5), un nom (fichier, service, exclusion, partage, consumer), ou rien de plus que la table.
+/// Sans `_`, exprès : un acte ajouté à `gestes::Acte` ne compile pas ici tant qu'il n'est pas classé. La liste à la
+/// main d'avant avait oublié DefenderExclusionAjouter, DefenderDossiersAutoriser, ServiceGuillemetsRisque,
+/// ServiceCheminRemettre et PartageRetirerAcces : leurs lignes valides de plus de 256 octets faisaient planter la nuit.
+fn borne(a: &gestes::Acte) -> usize {
+    use gestes::Acte as A;
+    match a {
+        A::HostsEcrire(_) => gestes::HOSTS_LIGNE_MAX,
+        A::RunRetirer(_)
+        | A::RunRemettre(_)
+        | A::TacheDesactiver(_)
+        | A::TacheReactiver(_)
+        | A::DemarrageQuarantaine(_)
+        | A::DemarrageRemettre(..)
+        | A::LancementDesactiver(..)
+        | A::LancementReactiver(_) => gestes::LIGNE_MAX,
+        A::IfeoDebugger(..)
+        | A::IfeoSilencieux(..)
+        | A::ServiceGuillemets(_)
+        | A::ServiceGuillemetsRisque(_)
+        | A::ServiceCheminRemettre(_)
+        | A::SshDroits(gestes::CibleSsh::Cle(_))
+        | A::SshDroitsRemettre(gestes::CibleSsh::Cle(_))
+        | A::DefenderExclusionRetirer(..)
+        | A::DefenderExclusionAjouter(..)
+        | A::DefenderDossiersAutoriser(_)
+        | A::PartageRetirerAcces(_)
+        | A::WmiAbonnementRetirer(_)
+        | A::WmiAbonnementRemettre(_)
+        | A::ServiceRetirer(_) => gestes::ACTE_NOM_MAX,
+        A::Service(_)
+        | A::Vider(_)
+        | A::ViderFileImpression
+        | A::MettreDeCote(_)
+        | A::PareFeuActif
+        | A::PareFeuPublic(_)
+        | A::ReseauCategorie(_)
+        | A::Defender(..)
+        | A::DefenderAsr(..)
+        | A::DefenderMenacesRetirer
+        | A::DefenderChoix(..)
+        | A::DefenderAsrChoix(..)
+        | A::Rallumer(_)
+        | A::ChoixNoter(_)
+        | A::PareFeuProfil(..)
+        | A::PareFeuRegleEtat(..)
+        | A::DnsAuto(_)
+        | A::DnsServeurs(_)
+        | A::CompteDesactiver(_)
+        | A::CertificatRetirer(..)
+        | A::Reglage(_)
+        | A::ReglageRemettre(_)
+        | A::CompteMotDePasse(_)
+        | A::SshDroits(gestes::CibleSsh::ClesAdmin)
+        | A::SshDroitsRemettre(gestes::CibleSsh::ClesAdmin)
+        | A::SshdReglage(_)
+        | A::SshdReglageRemettre(_) => gestes::ACTE_MAX,
+    }
+}
+
 fn associations(h: &[u8]) -> std::collections::BTreeSet<(Vec<u8>, Vec<u8>)> {
     let mut a = std::collections::BTreeSet::new();
     for l in h.split(|b| *b == b'\n' || *b == b'\r') {
@@ -164,44 +225,7 @@ libfuzzer_sys::fuzz_target!(|octets: &[u8]| {
         // actes nommés du registre dépassent 256 octets.
         if let Some(a) = gestes::analyser_acte(l) {
             assert_eq!(a.ligne(), *l);
-            let nomme = matches!(
-                a,
-                gestes::Acte::IfeoDebugger(..)
-                    | gestes::Acte::IfeoSilencieux(..)
-                    | gestes::Acte::ServiceGuillemets(_)
-                    | gestes::Acte::DefenderExclusionRetirer(..)
-            );
-            // La persistance (lot 3.5) : un nom de valeur ou un chemin tient dans une ligne du tube ; un consumer ou un
-            // service, dans la borne des actes nommés.
-            let long = matches!(
-                a,
-                gestes::Acte::RunRetirer(_)
-                    | gestes::Acte::RunRemettre(_)
-                    | gestes::Acte::TacheDesactiver(_)
-                    | gestes::Acte::TacheReactiver(_)
-                    | gestes::Acte::DemarrageQuarantaine(_)
-                    | gestes::Acte::DemarrageRemettre(..)
-                    | gestes::Acte::LancementDesactiver(..)
-                    | gestes::Acte::LancementReactiver(_)
-            );
-            let nomme = nomme
-                || matches!(
-                    a,
-                    gestes::Acte::WmiAbonnementRetirer(_)
-                        | gestes::Acte::WmiAbonnementRemettre(_)
-                        | gestes::Acte::ServiceRetirer(_)
-                        | gestes::Acte::SshDroits(gestes::CibleSsh::Cle(_))
-                        | gestes::Acte::SshDroitsRemettre(gestes::CibleSsh::Cle(_))
-                );
-            let borne = if matches!(a, gestes::Acte::HostsEcrire(_)) {
-                gestes::HOSTS_LIGNE_MAX
-            } else if long {
-                gestes::LIGNE_MAX
-            } else if nomme {
-                gestes::ACTE_NOM_MAX
-            } else {
-                gestes::ACTE_MAX
-            };
+            let borne = borne(&a);
             assert!(l.len() <= borne && l.is_ascii());
             assert!(gestes::est_un_acte(l));
             assert!(!(a.durcit() && a.affaiblit()));
