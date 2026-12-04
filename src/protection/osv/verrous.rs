@@ -2241,6 +2241,7 @@ paquet-1.0.whl
             "nom-invente @ C:\\x",
             "nom-invente @ http:/hote.example.invalid/x.whl",
             "nom-invente @ git@hote.example.invalid:org/depot.git",
+            "nom-invente @ x.zip-autre",
         ] {
             assert_eq!(compte_sans_paquet(ligne), (0, 1, 0), "{ligne:?}");
         }
@@ -2251,6 +2252,7 @@ paquet-1.0.whl
             "p==1.0@~x.zip[x]",
             "@ vendor/x",
             "nom-invente @ file:/x/y",
+            "nom-invente @ file:x.zip#y",
         ] {
             assert_eq!(compte_sans_paquet(ligne), (1, 0, 0), "{ligne:?}");
         }
@@ -2305,6 +2307,8 @@ paquet-1.0.whl
             "requests -\\e y",
             "requests==2.31.0 ; python_version >= \"3.8\" -e x",
             "requests ; python_version >= \"3.8\" --hash=sha256:a\t-e\ty",
+            "requests --e x",
+            "requests -ex",
         ] {
             assert_eq!(compte_sans_paquet(ligne), (0, 0, 1), "{ligne:?}");
         }
@@ -2313,9 +2317,16 @@ paquet-1.0.whl
             "requests==2.31.0 --hash=sha256:abc",
             "requests==2.31.0 \\\n    --hash=sha256:aa \\\n    --hash=sha256:bb\n",
             "requests==2.31.0 ; python_version >= \"3.8\" \\\n    --hash=sha256:aa\n",
+            "requests==2.31.0 ; python_version >= \"3.8\"",
         ] {
             reste_un_paquet(ligne, "requests", Some("2.31.0"));
         }
+        // La forme à apostrophes (export de uv ou de poetry) : le marqueur précède les options.
+        reste_un_paquet(
+            "colorama==0.4.6 ; sys_platform == 'win32' \\\n    --hash=sha256:aa\n",
+            "colorama",
+            Some("0.4.6"),
+        );
     }
 
     /// Relecture de FM-4 (passe 9, pip-01, -02, -03, -05) : une archive locale ne finit plus en nom de PyPI. Fermé en
