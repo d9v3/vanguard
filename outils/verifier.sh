@@ -324,7 +324,33 @@ rejeu_powershell() {
 # défaut) : une cible que la moindre modification de src/ a cassée se voit à la vérification suivante, pas au
 # prochain lancement à la main ; la CI y passe cinq minutes par cible chaque nuit. Sautée sans cargo-fuzz ou sans la
 # chaîne nightly (outils/fuzz.sh le dit).
-fuzzing() { bash outils/fuzz.sh tout "${VANGUARD_FUZZ_SECONDES:-5}"; }
+fuzzing() { budget_fuzz_ci && bash outils/fuzz.sh tout "${VANGUARD_FUZZ_SECONDES:-5}"; }
+
+# La nuit de fuzzing de la CI tient dans son délai : la plus grosse part (cibles ÷ parts, arrondi au-dessus) fois la
+# durée par cible ne passe pas 80 % du « timeout-minutes » du travail « fuzzing » (le reste : compiler, le cache). Le
+# 4 déc. 2026, 58 cibles en 4 parts demandaient 75 min pour un délai de 75 : la 1re part a été annulée, son corpus
+# perdu. La matrice doit aussi être 1..M, le M de « fuzz.sh N/M » : sinon des cibles ne seraient jamais fuzzées.
+budget_fuzz_ci() {
+  local ci=.github/workflows/ci.yml job parts duree delai matrice cibles grosse attendue
+  job=$(awk '/^  fuzzing:$/ {f = 1; next} f && /^  [a-z]/ {exit} f' "$ci")
+  read -r parts duree < <(sed -n 's/.*outils\/fuzz\.sh \${{ matrix\.part }}\/\([0-9]\+\) \([0-9]\+\)$/\1 \2/p' <<<"$job")
+  delai=$(sed -n 's/^    timeout-minutes: \([0-9]\+\)$/\1/p' <<<"$job")
+  matrice=$(sed -n 's/^        part: \[\(.*\)\]$/\1/p' <<<"$job")
+  cibles=$(grep -c '^\[\[bin\]\]' fuzz/Cargo.toml)
+  [[ $parts =~ ^[1-9][0-9]*$ && $duree =~ ^[1-9][0-9]*$ && $delai =~ ^[1-9][0-9]*$ && $cibles -gt 0 ]] || {
+    echo "✖ travail « fuzzing » de ci.yml illisible (parts « $parts », durée « $duree », délai « $delai »)"
+    return 1
+  }
+  attendue=$(seq -s ', ' 1 "$parts")
+  [[ $matrice == "$attendue" ]] || { echo "✖ matrice du fuzzing [$matrice] ≠ [$attendue] (fuzz.sh N/$parts)"; return 1; }
+  grosse=$(((cibles + parts - 1) / parts))
+  ((grosse * duree * 10 <= delai * 60 * 8)) || {
+    echo "✖ fuzzing de nuit : $grosse cibles × $duree s = $((grosse * duree / 60)) min par part, plus de 80 % des" \
+      "$delai min du travail ($cibles cibles en $parts parts) : ajouter des parts dans ci.yml"
+    return 1
+  }
+  echo "fuzzing de nuit : $cibles cibles en $parts parts, $((grosse * duree / 60)) min la plus grosse, délai $delai min"
+}
 
 # Les preuves de Kani (outils/preuves/) compilées sous cfg(kani), sans être lancées (outils/preuves.sh le fait, le
 # jeudi par la veille) : un lecteur prouvé qui change se voit à la vérification suivante. Quelques secondes ; sautée

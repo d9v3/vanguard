@@ -31,6 +31,10 @@ JOUR=${VANGUARD_VEILLE_JOUR:-$(date +%F)}
 # menage-dev.sh après 14 jours sans usage.
 export CARGO_TARGET_DIR=${VANGUARD_VEILLE_CIBLE:-$HOME/.cache/vanguard-dev/target-veille}
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8}
+# Sans cache incrémental : la nuit compile un code qui a changé depuis la veille, en un seul passage ; le cache ne sert
+# alors presque à rien et grossit chaque nuit sur le disque des compilations (≈ 119 Go de caches incrémentaux sur
+# 255 Go de cibles, étude du 4 déc. 2026).
+export CARGO_INCREMENTAL=0
 
 ETAT=$VEILLE/etat
 mkdir -p "$VEILLE" "$ETAT" "$VEILLE/journal"

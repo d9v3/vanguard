@@ -54,6 +54,8 @@
 #      un --seulement ni un échec ; les journaux d'échec, un dossier par arbre (lu dans verifier.sh).
 #  19. Le fuzzing (fuzz.sh, faux cargo) : zéro exécution, ou aucune comptée, est un échec, jamais un ✔ ; un journal par
 #      passe.
+#  20. Le budget de la nuit de fuzzing (budget_fuzz_ci) : la plus grosse part au-delà de 80 % du délai, une matrice
+#      qui n'est pas 1..M ou un délai absent sont refusés ; le vrai ci.yml passe.
 # Chaque essai ne lance que des étapes de quelques secondes, sans Internet ni compilation.
 # Lancé par outils/verifier.sh.
 #   outils/essais-verifier.sh
@@ -907,6 +909,24 @@ fuzzer vide; vide=$CODE
   -z $(compgen -G "$banc/fuzz-4210/*.log") && -n $(compgen -G "$banc/fuzz-0/*-*.log") ]] &&
   ok "fuzzing : zéro exécution, ou aucune comptée, est un échec ; son journal reste" ||
   ko "fuzzing : plein $plein, zéro $zero, vide $vide : $(tail -n 3 <<<"$dit")"
+rm -rf "${banc:?}"
+
+# Le budget de la nuit de fuzzing (budget_fuzz_ci, lue dans verifier.sh) : le vrai ci.yml passe ; l'ancienne
+# répartition en 4 parts (75 min pour 75), une matrice qui oublie une part et un délai absent échouent.
+budget=$(awk '/^budget_fuzz_ci\(\) \{/,/^\}/' outils/verifier.sh)
+banc=$(mktemp -d "$HOME/.cache/vanguard-dev/essai-budget.XXXX")
+mkdir -p "$banc/.github/workflows" "$banc/fuzz" && cp fuzz/Cargo.toml "$banc/fuzz/"
+juger_budget() {
+  sed "$1" .github/workflows/ci.yml >"$banc/.github/workflows/ci.yml"
+  (cd "$banc" && eval "$budget" && budget_fuzz_ci >/dev/null 2>&1)
+}
+juger_budget ''; vrai=$?
+juger_budget 's/part: \[1, 2, 3, 4, 5, 6\]/part: [1, 2, 3, 4]/;s/}}\/6 300/}}\/4 300/'; quatre=$?
+juger_budget 's/part: \[1, 2, 3, 4, 5, 6\]/part: [1, 2, 3, 4, 5]/'; courte=$?
+juger_budget '/^  fuzzing:$/,/^  [a-z]/{/timeout-minutes/d}'; sans_delai=$?
+[[ -n $budget && $vrai == 0 && $quatre == 1 && $courte == 1 && $sans_delai == 1 ]] &&
+  ok "budget du fuzzing de nuit : ci.yml tient ; 4 parts, matrice courte, délai absent refusés" ||
+  ko "budget du fuzzing : vrai $vrai, 4 parts $quatre, matrice courte $courte, sans délai $sans_delai"
 rm -rf "${banc:?}"
 
 ((ECHECS == 0)) || { echo "$ECHECS essai(s) en échec."; exit 1; }
