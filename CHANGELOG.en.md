@@ -9,6 +9,26 @@ other in their day's paragraph. Only the latest version has its download page an
 Each version's commit carries its number at the end of its title: `git log --oneline -F --grep '(v0.62.0)'`, for
 example, finds it, to rebuild it if needed.
 
+## 0.107 (in preparation)
+
+- **Linux: Vanguard's HTTPS no longer trusts a certificate authority chosen by a program of the account.** The
+  SSL_CERT_FILE and SSL_CERT_DIR variables, which any program of the account can set, replaced the system's
+  authorities: its own would have made an intercepting proxy pass for the real server, and a tampered threat list for
+  a clean one. Vanguard now reads the authorities from the system's fixed paths, without these variables; a company's
+  authority is added to the system store, which is read. Windows was not affected (the system checks there itself).
+  Vanguard's signed update already held: its signature does not depend on TLS.
+- **Window: "Network diagnostics" is now "Hardware diagnostics", in the This computer section.** It already read the
+  hardware, the system and recent problems (crashes, blue screens), not the network: its name and its sentence are
+  now those of the terminal menu.
+- **README and key guides: 31 hosts reached over HTTPS (28 written) and 77 regression cases (74 written).** The
+  number check now also guards the hosts, the corpus cases and the Kani proofs, and reads both key guides: announcing
+  fewer hosts than there are is a mistake in the wrong direction.
+- Test bench: the fuzzing night in six parts instead of four (the largest took the whole time limit, and a cancelled
+  part lost its corpus), and a guard that refuses a split above 80 % of the limit; the CI's Linux job gets 80 min
+  instead of 60. The oracle of the Windows actions fuzzing forgot five actions that carry a long name, which made the
+  night fail with no fault in the reader: each action's bound is now a complete `match`, which an added action must
+  fill in, and the two inputs at fault are kept as seeds. The nightly watch compiles without the incremental cache.
+
 ## December 4, 2026: version 0.106.0
 
 - **Known malicious packages and Rust library flaws in your projects, and malicious code editor extensions (OSV data).**

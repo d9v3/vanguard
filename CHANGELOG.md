@@ -9,6 +9,27 @@ jour est permise ; elles se suivent dans le paragraphe de leur journée. Seule l
 téléchargement et garde son étiquette dans le dépôt. Le commit de chaque version porte son numéro à la fin de son
 titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pour la recompiler au besoin.
 
+## 0.107 (en préparation)
+
+- **Linux : le HTTPS de Vanguard ne croit plus une autorité de certification choisie par un programme du compte.**
+  Les variables SSL_CERT_FILE et SSL_CERT_DIR, que n'importe quel programme du compte peut poser, remplaçaient les
+  autorités du système : la sienne aurait fait passer un proxy qui intercepte pour le vrai serveur, et une liste de
+  menaces trafiquée pour saine. Vanguard lit maintenant les autorités dans les chemins fixes du système, sans ces
+  variables ; l'autorité d'une entreprise s'ajoute au magasin du système, qui est lu. Windows n'était pas touché (le
+  système y vérifie lui-même). La mise à jour signée de Vanguard tenait déjà : sa signature ne dépend pas de TLS.
+- **Fenêtre : « Diagnostic du réseau » s'appelle « Diagnostic du matériel », dans la rubrique Cet ordinateur.** Il
+  lisait déjà le matériel, le système et les problèmes récents (plantages, écrans bleus), pas le réseau : son nom et
+  sa phrase sont maintenant ceux du menu du terminal.
+- **README et guides de la clé : 31 hôtes joints en HTTPS (28 écrits) et 77 cas de régression (74 écrits).** Le
+  contrôle des chiffres garde maintenant aussi les hôtes, les cas du corpus et les preuves de Kani, et lit les deux
+  guides de la clé : annoncer moins d'hôtes qu'il n'y en a, c'est se tromper dans le mauvais sens.
+- Banc d'essais : la nuit de fuzzing en six parts au lieu de quatre (la plus grosse prenait tout le délai, une part
+  annulée perdait son corpus), et une garde qui refuse une répartition au-delà de 80 % du délai ; le travail Linux
+  de la CI a 80 min au lieu de 60. L'oracle du fuzzing des gestes Windows oubliait cinq actes qui portent un nom
+  long, ce qui faisait échouer la nuit sans défaut du lecteur : la borne de chaque acte est maintenant un `match`
+  complet, qu'un acte ajouté oblige à remplir, et les deux données en cause sont gardées en graines. La veille de
+  nuit compile sans cache incrémental.
+
 ## 4 décembre 2026 : version 0.106.0
 
 - **Paquets malveillants connus et failles des bibliothèques Rust dans vos projets, et extensions malveillantes des
