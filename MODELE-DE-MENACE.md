@@ -1571,6 +1571,11 @@ construit en mémoire le premier message de connexion de Vanguard, avec chacune 
 des serveurs. Une poignée TLS refusée est dite comme telle par les mises à jour, sans aucun repli vers moins sûr (ni TLS
 1.2, ni l'échange classique seul) : un intermédiaire pourrait le provoquer.
 
+Les certificats sont jugés par les autorités du système, jamais par une autorité que désignerait l'environnement du
+compte : sous Linux, Vanguard les lit dans les chemins fixes du système, sans SSL_CERT_FILE ni SSL_CERT_DIR, que
+n'importe quel programme du compte peut poser ; sous Windows, le système les vérifie lui-même. Ce qui reste : un
+programme root qui ajoute une autorité au magasin du système (il tient déjà la machine).
+
 ### Sites joints en HTTPS
 
 | Site | Pour quoi | Ce qui part |

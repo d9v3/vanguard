@@ -29,6 +29,9 @@ use std::sync::Arc;
 
 use ml_kem::array::Array;
 use ml_kem::{ArraySize, Decapsulate, DecapsulationKey, EncapsulationKey, KeyExport, MlKem768};
+#[cfg(unix)]
+use rustls::client::WebPkiServerVerifier;
+use rustls::client::danger::ServerCertVerifier;
 use rustls::crypto::ring::kx_group::X25519;
 use rustls::crypto::{ActiveKeyExchange, CompletedKeyExchange, CryptoProvider, SharedSecret, SupportedKxGroup};
 use rustls::ffdhe_groups::FfdheGroup;
@@ -68,9 +71,9 @@ pub(crate) fn fournisseur() -> CryptoProvider {
 const ALPN: [&[u8]; 2] = [b"h2", b"http/1.1"];
 
 /// La configuration TLS de chaque connexion HTTPS de Vanguard (`http::client`, `http::poster_sans_lire`) : le
-/// fournisseur ci-dessus, et les certificats vérifiés par le système, comme reqwest le fait quand on ne lui donne
-/// rien (`dangerous()` n'est que le nom de l'API qui accepte un vérificateur choisi : c'est celui du système, pas un
-/// vérificateur qui accepte tout). TLS 1.3 seul, sauf `tls12` : TLS 1.3 d'abord, TLS 1.2 en repli, seulement vers
+/// fournisseur ci-dessus, et les certificats vérifiés par les autorités du système (`verificateur` : celui de Windows,
+/// ou sous Linux le magasin du système lu sans les variables du compte ; `dangerous()` n'est que le nom de l'API qui
+/// accepte un vérificateur choisi, pas un vérificateur qui accepte tout). TLS 1.3 seul, sauf `tls12` : TLS 1.3 d'abord, TLS 1.2 en repli, seulement vers
 /// un hôte de `http::TLS12_PERMIS`. Sous TLS 1.2, l'hybride n'est pas offert (`usable_for_version`) : X25519 reste.
 pub(crate) fn config_client(tls12: bool) -> Result<rustls::ClientConfig, Error> {
     let fournisseur = Arc::new(fournisseur());
@@ -79,14 +82,84 @@ pub(crate) fn config_client(tls12: bool) -> Result<rustls::ClientConfig, Error> 
     } else {
         &[&rustls::version::TLS13]
     };
-    let verificateur = rustls_platform_verifier::Verifier::new(Arc::clone(&fournisseur))?;
+    let verificateur = verificateur(&fournisseur)?;
     let mut config = rustls::ClientConfig::builder_with_provider(fournisseur)
         .with_protocol_versions(versions)?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verificateur))
+        .with_custom_certificate_verifier(verificateur)
         .with_no_client_auth();
     config.alpn_protocols = ALPN.iter().map(|p| p.to_vec()).collect();
     Ok(config)
+}
+
+/// Le vérificateur des certificats de Windows : celui du système (CryptoAPI), qui ne lit aucune variable du compte.
+#[cfg(windows)]
+fn verificateur(fournisseur: &Arc<CryptoProvider>) -> Result<Arc<dyn ServerCertVerifier>, Error> {
+    Ok(Arc::new(rustls_platform_verifier::Verifier::new(Arc::clone(
+        fournisseur,
+    ))?))
+}
+
+/// Les fichiers d'autorités des distributions, dans l'ordre d'openssl-probe 0.2.1 (celui que suit
+/// rustls-platform-verifier) : le premier qui existe est lu.
+#[cfg(unix)]
+const FICHIERS_AUTORITES: [&str; 8] = [
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/pki/tls/cacert.pem",
+    "/etc/ssl/cert.pem",
+    "/opt/etc/ssl/certs/ca-certificates.crt",
+    "/etc/ssl/certs/cacert.pem",
+];
+
+/// Les dossiers d'autorités des distributions (openssl-probe 0.2.1) : chacun qui existe est lu.
+#[cfg(unix)]
+const DOSSIERS_AUTORITES: [&str; 3] = ["/etc/ssl/certs", "/etc/pki/tls/certs", "/etc/security/certificates"];
+
+/// Le vérificateur des certificats sous Linux : les autorités du système, lues dans ses chemins fixes, avec la
+/// vérification de webpki, la même que celle de rustls-platform-verifier sous Linux. Lui seul ne suffit pas : il
+/// lit les autorités par rustls-native-certs, qui, si SSL_CERT_FILE ou SSL_CERT_DIR est posé, ne lit QUE ce qu'ils
+/// désignent. Ces variables, n'importe quel programme du compte les pose (environment.d, ~/.profile) : son autorité
+/// à lui ferait passer un proxy qui intercepte pour le vrai serveur, et une liste de menaces trafiquée pour saine.
+/// La personne qui doit faire confiance à l'autorité de son entreprise l'ajoute au magasin du système, qui est lu.
+/// Un fichier illisible est passé comme le faisait rustls-platform-verifier ; aucune autorité lue est une erreur :
+/// rien n'est alors téléchargé, et l'appelant le dit.
+#[cfg(unix)]
+fn verificateur(fournisseur: &Arc<CryptoProvider>) -> Result<Arc<dyn ServerCertVerifier>, Error> {
+    use std::path::Path;
+    let racines = racines(
+        FICHIERS_AUTORITES.iter().map(Path::new).find(|p| p.is_file()),
+        DOSSIERS_AUTORITES.iter().map(Path::new).filter(|p| p.is_dir()),
+    );
+    if racines.is_empty() {
+        return Err(Error::General(
+            "aucune autorité de certification lue dans le magasin du système".to_string(),
+        ));
+    }
+    WebPkiServerVerifier::builder_with_provider(Arc::new(racines), Arc::clone(fournisseur))
+        .build()
+        .map(|v| -> Arc<dyn ServerCertVerifier> { v })
+        .map_err(|e| Error::General(e.to_string()))
+}
+
+/// Les autorités d'un fichier et de dossiers, sans regarder l'environnement (`load_certs_from_paths` ne le lit pas,
+/// contrairement à `load_native_certs`). Le fichier va avec le premier dossier : le même certificat, lu par le
+/// fichier puis par un lien du dossier, n'est alors compté qu'une fois.
+#[cfg(unix)]
+fn racines<'a>(
+    fichier: Option<&std::path::Path>,
+    dossiers: impl Iterator<Item = &'a std::path::Path>,
+) -> rustls::RootCertStore {
+    let mut racines = rustls::RootCertStore::empty();
+    let mut dossiers = dossiers;
+    let mut lus = rustls_native_certs::load_certs_from_paths(fichier, dossiers.next()).certs;
+    for dossier in dossiers {
+        lus.extend(rustls_native_certs::load_certs_from_paths(None, Some(dossier)).certs);
+    }
+    racines.add_parsable_certificates(lus);
+    racines
 }
 
 /// Ce que le TLS de Vanguard offre vraiment, lu dans le ClientHello que sa configuration écrit (`offre_de_vanguard`).

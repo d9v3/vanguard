@@ -1494,6 +1494,11 @@ connections (TLS 1.3 only, TLS 1.2 as fallback), and says whether the hybrid exc
 offer, not the servers' choice. A refused TLS handshake is reported as such by updates, with no fallback to anything
 less safe (neither TLS 1.2 nor the classical exchange alone): a middlebox could trigger it.
 
+Certificates are judged by the system's authorities, never by an authority named by the account's environment: on
+Linux, Vanguard reads them from the system's fixed paths, without SSL_CERT_FILE or SSL_CERT_DIR, which any program of
+the account can set; on Windows, the system checks them itself. What remains: a root program that adds an authority
+to the system store (it already holds the machine).
+
 ### Sites reached over HTTPS
 
 | Site | What for | What leaves |

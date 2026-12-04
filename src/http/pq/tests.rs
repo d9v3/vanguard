@@ -917,3 +917,112 @@ fn le_vrai_client_ecrit_l_offre() {
     assert_eq!(offre.versions, [0x0304]);
     assert_eq!(offre.parts.first(), Some(&(0x11EC, PART_CLIENT)));
 }
+
+/// Une autorité inventée (« Autorite du compte (essai) », EC P-256, 2026-2036), comme celle qu'un programme du compte
+/// désignerait par SSL_CERT_FILE. Sa clé privée n'a jamais quitté le dossier jetable où elle a été tirée.
+#[cfg(unix)]
+const AUTORITE_DU_COMPTE: &str = "-----BEGIN CERTIFICATE-----
+MIIBtTCCAVqgAwIBAgIUO8f39aZ3Xrde6sh4Kyl8Uy745WkwCgYIKoZIzj0EAwIw
+ODEjMCEGA1UEAwwaQXV0b3JpdGUgZHUgY29tcHRlIChlc3NhaSkxETAPBgNVBAoM
+CFZhbmd1YXJkMB4XDTI2MDEwMTAwMDAwMFoXDTM2MDEwMTAwMDAwMFowODEjMCEG
+A1UEAwwaQXV0b3JpdGUgZHUgY29tcHRlIChlc3NhaSkxETAPBgNVBAoMCFZhbmd1
+YXJkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEz4XJc42sL2Pr7ly3RTc/OK6R
+Dy1OkKhH/+Bo2WIytk5Alxa3tLApbb4+Yq7Q4gaTMgfDs7vQgBo5FSTs7sqayqNC
+MEAwHQYDVR0OBBYEFBiaZTCbkxMFpWgtbrBv56qFATvsMA8GA1UdEwEB/wQFMAMB
+Af8wDgYDVR0PAQH/BAQDAgEGMAoGCCqGSM49BAMCA0kAMEYCIQD4Rb7+dQMdZJo9
+ki60QsSom69CXFbbnQcN8G9UwOT+QgIhAProntWo62P4F7k+hzV69oqjQaYe4Osp
+syhXlz4CbiaR
+-----END CERTIFICATE-----
+";
+
+/// Un certificat de « github.com » (un hôte de `http::HOTES`) signé par cette autorité, valable 2026-2036.
+#[cfg(unix)]
+const GITHUB_DE_L_AUTORITE: &str = "-----BEGIN CERTIFICATE-----
+MIIBmDCCAT6gAwIBAgIUCkR2OT+dQcioYNIFDzGZMxf+XdMwCgYIKoZIzj0EAwIw
+ODEjMCEGA1UEAwwaQXV0b3JpdGUgZHUgY29tcHRlIChlc3NhaSkxETAPBgNVBAoM
+CFZhbmd1YXJkMB4XDTI2MDEwMTAwMDAwMFoXDTM2MDEwMTAwMDAwMFowFTETMBEG
+A1UEAwwKZ2l0aHViLmNvbTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABKLJtMVe
+5bfmKIT4cA6ihj5l5g9RSBVC2VIXA61m95oisH+FiBhDpqlmb559Eguuk5Q92WJI
+7XbwKkEKtYgDKx6jSTBHMAkGA1UdEwQCMAAwDgYDVR0PAQH/BAQDAgeAMBMGA1Ud
+JQQMMAoGCCsGAQUFBwMBMBUGA1UdEQQOMAyCCmdpdGh1Yi5jb20wCgYIKoZIzj0E
+AwIDSAAwRQIhAORWb8fgVpvKWX3ey7VdMz3HVaWMzNWIU6Kqy7GGxUaAAiAPd77z
+ur+ux7kPpRMXhgmdiaVV7wr/Kz8qEr7AwUZJqg==
+-----END CERTIFICATE-----
+";
+
+#[cfg(unix)]
+fn der(pem: &str) -> CertificateDer<'static> {
+    use rustls::pki_types::pem::PemObject;
+    CertificateDer::from_pem_slice(pem.as_bytes()).unwrap()
+}
+
+/// Le 1er janvier 2027 : dans la validité des deux certificats, quel que soit le jour où l'essai tourne.
+#[cfg(unix)]
+fn le_1er_janvier_2027() -> UnixTime {
+    UnixTime::since_unix_epoch(std::time::Duration::from_secs(1_798_761_600))
+}
+
+/// Le témoin : le certificat est bon pour qui fait confiance à l'autorité. Un refus de `autorites_du_compte_ignorees`
+/// vient donc de l'autorité absente, pas d'un certificat mal formé ou périmé.
+#[cfg(unix)]
+#[test]
+fn certificat_de_l_autorite_bon_pour_qui_la_croit() {
+    let mut racines = rustls::RootCertStore::empty();
+    racines.add(der(AUTORITE_DU_COMPTE)).unwrap();
+    let verificateur = WebPkiServerVerifier::builder_with_provider(Arc::new(racines), Arc::new(fournisseur()))
+        .build()
+        .unwrap();
+    let nom = ServerName::try_from("github.com").unwrap();
+    let r = verificateur.verify_server_cert(&der(GITHUB_DE_L_AUTORITE), &[], &nom, &[], le_1er_janvier_2027());
+    assert!(r.is_ok(), "{r:?}");
+}
+
+/// S-1 : SSL_CERT_FILE et SSL_CERT_DIR, posés par un programme du compte, ne font pas croire Vanguard à une autre
+/// autorité que celles du système. L'essai se relance lui-même avec les deux variables vers l'autorité inventée
+/// (l'environnement d'un processus en cours ne se change pas sans `unsafe`) ; le relancé construit le vérificateur
+/// de Vanguard et lui présente le certificat qu'elle a signé. Avec rustls-platform-verifier sous Linux, il passait.
+#[cfg(unix)]
+#[test]
+fn autorites_du_compte_ignorees() {
+    const RELANCE: &str = "VANGUARD_ESSAI_AUTORITES_DU_COMPTE";
+    if std::env::var_os(RELANCE).is_none() {
+        let dossier = crate::essais::temporaire().join("autorites-du-compte");
+        std::fs::create_dir_all(&dossier).unwrap();
+        let fichier = dossier.join("autorite.pem");
+        std::fs::write(&fichier, AUTORITE_DU_COMPTE).unwrap();
+        let s = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "http::pq::tests::autorites_du_compte_ignorees",
+                "--nocapture",
+            ])
+            .env(RELANCE, "1")
+            .env("SSL_CERT_FILE", &fichier)
+            .env("SSL_CERT_DIR", &dossier)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dossier);
+        let sortie = String::from_utf8_lossy(&s.stdout);
+        assert!(s.status.success() && sortie.contains("1 passed"), "{sortie}");
+        // Un relancé sauté l'est aussi ici : il ne compte pas pour une preuve.
+        if String::from_utf8_lossy(&s.stderr).contains("essai SAUTÉ") {
+            return crate::essais::saute("aucune autorité dans le magasin du système");
+        }
+        return;
+    }
+    let verificateur = match verificateur(&Arc::new(fournisseur())) {
+        Ok(v) => v,
+        // Aucune autorité dans le magasin du système : rien n'est cru, et surtout pas celle du compte.
+        Err(Error::General(_)) => return crate::essais::saute("aucune autorité dans le magasin du système"),
+        Err(e) => panic!("{e:?}"),
+    };
+    let nom = ServerName::try_from("github.com").unwrap();
+    let r = verificateur.verify_server_cert(&der(GITHUB_DE_L_AUTORITE), &[], &nom, &[], le_1er_janvier_2027());
+    assert!(
+        matches!(
+            r,
+            Err(Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer))
+        ),
+        "{r:?}"
+    );
+}

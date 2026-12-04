@@ -25,9 +25,6 @@ quick-xml = { version = "0.42.0", features = ["serialize"] }
 # Vanguard.
 reqwest = { version = "0.13.5", default-features = false, features = ["http2", "system-proxy", "rustls-no-provider"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
-# Le vérificateur de certificats du système, celui que reqwest prend de lui-même : Vanguard lui donne sa propre
-# configuration TLS (src/http/pq.rs), il faut donc le nommer. Déjà dans l'arbre (par reqwest), même version.
-rustls-platform-verifier = "0.7.1"
 # ML-KEM-768 (FIPS 203) de RustCrypto, en Rust pur : la moitié post-quantique du groupe hybride X25519MLKEM768 de
 # TLS (src/http/pq.rs), que ring n'a pas. Épinglée au numéro exact (une crate de chiffrement neuve ne monte pas
 # seule) ; « zeroize » efface les clés secrètes à leur libération ; « hazmat » documente l'encapsulation sur un aléa
@@ -68,6 +65,10 @@ ed25519-dalek = { version = "3.0.0", default-features = false }
 reception = []
 
 [target."cfg(windows)".dependencies]
+# Le vérificateur de certificats de Windows, celui que reqwest prend de lui-même : Vanguard lui donne sa propre
+# configuration TLS (src/http/pq.rs), il faut donc le nommer. Déjà dans l'arbre (par reqwest), même version. Sous
+# Linux, Vanguard ne s'en sert pas : il lirait les autorités désignées par SSL_CERT_FILE (voir rustls-native-certs).
+rustls-platform-verifier = "0.7.1"
 winreg = "0.56.0"
 # WMI et COM sans PowerShell (Microsoft) : seulement les fonctions lues par Vanguard, jamais l'interface graphique
 # (Win32_UI_WindowsAndMessaging seulement pour la taille et la place de la fenêtre de la console, voir fenetre.rs) ; Win32_UI_Shell_PropertiesSystem n'en est pas : les propriétés d'un volume (BitLocker). Win32_Security : les SID et les droits des comptes ; TaskScheduler : les tâches planifiées ; UpdateAgent : Windows Update ; WindowsFirewall : les règles du blocage et les profils du pare-feu (INetFwPolicy2), dans le processus élevé ; NetworkListManager : la catégorie d'un réseau (INetwork::SetCategory), dans le processus élevé. SystemInformation : le compteur du démarrage (GetTickCount64), pour que la cache du passage horaire ne se fie pas qu'à l'heure. Services : le gestionnaire de services (OpenServiceW, ControlService…) et sa poignée qui se ferme seule ; EventLog : les journaux d'événements (EvtQuery, EvtExportLog, ReportEventW) et leur poignée qui se ferme seule (règles FFI-AUTOMATE et FFI-MEM-WRAPPING du guide de l'ANSSI).
@@ -95,6 +96,9 @@ windows = { version = "0.62.2", default-features = false, features = [
 
 [target."cfg(unix)".dependencies]
 libc = "0.2.191"
+# La lecture des autorités du système sous Linux (src/http/pq.rs, `verificateur`) par ses chemins fixes, sans
+# SSL_CERT_FILE ni SSL_CERT_DIR. Déjà dans l'arbre (par rustls-platform-verifier), même version.
+rustls-native-certs = "0.8.5"
 
 [profile.release]
 strip = true
