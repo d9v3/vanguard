@@ -2279,7 +2279,9 @@ paquet-1.0.whl
     /// Relecture de FM-4 (passes 12 et 13, reference-et-adresse-01) : sur une ligne sans `-e`, pip prend pour un lien
     /// toute ligne au schéma `http:`, `https:` ou `ftp:` (`is_url`), même sans « // » ; lue comme un chemin, elle
     /// était dite locale. Distante, casse ignorée, comme `git:`, et avec un « ; » collé ; sous `-e`, pip n'y lit qu'un
-    /// dossier local de ce nom ou refuse la ligne : distante aussi, du côté fermé.
+    /// dossier local de ce nom ou refuse la ligne : distante aussi, du côté fermé. Témoins (passe 14, finitions-03) :
+    /// le schéma se juge avec son « : », donc `httpx` et `ftputil` restent des paquets ; « @ » et la barre inverse de
+    /// tête ne le cachent pas.
     #[test]
     fn requirements_adresse_sans_barres_distante() {
         for ligne in [
@@ -2289,9 +2291,13 @@ paquet-1.0.whl
             "http:/hote.example.invalid/x.whl;m",
             "HTTP:/hote.example.invalid/x.whl",
             "-e http:/hote.example.invalid/x",
+            "p==1.0@http:x.zip",
+            "\\http:x",
         ] {
             assert_eq!(compte_sans_paquet(ligne), (0, 1, 0), "{ligne:?}");
         }
+        reste_un_paquet("httpx==0.27.0", "httpx", Some("0.27.0"));
+        reste_un_paquet("ftputil==5.0.4", "ftputil", Some("5.0.4"));
     }
 
     /// Relecture de FM-4 (passe 11, liste-blanche-00) : une option modifiable après le nom (`requests==2.31.0 -e x`)
