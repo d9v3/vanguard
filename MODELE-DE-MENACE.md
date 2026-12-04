@@ -374,26 +374,27 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   en ont ne sont jamais dits sains (liste non complète : tout autre verrou n'est ni lu ni compté). Un paquet local de
   npm ou de pip (chemin, lien, `-e .`, `file:`, une ligne de paquet qui porte « / » ou « \ » avant ses options, ou qui
   finit par une archive aux extensions de pip, casse ignorée, `[extras]` final et blancs de fin ôtés comme pip 26, même
-  avec « @ », sauf après un nom suivi de « @ » : distante) est compté et dit en note, non jugé ; une adresse distante
-  après « @ » rend la ligne distante ; une adresse dont le marqueur est collé (« ; » sans espace) est distante ;
-  une ligne
-  de paquet est écartée et comptée, sans imiter pip, si son exigence (marqueur ôté) porte un caractère de contrôle hors
-  des bords (tabulation comprise : pip ne coupe qu'à l'espace, Vanguard aussi), même si elle finit par une archive ; une
-  ligne de paquet qui n'est pas locale est écartée aussi si elle porte une extension d'archive ailleurs qu'à la fin
-  suivie d'un signe hors lettres et chiffres (`x.zip-autre` ; suivie d'une lettre, elle fait partie d'un nom, comme
-  `backports.tarfile`), ou un « [ » sans « ] » juste après le nom ; une ligne de paquet dont le texte n'a pas la forme
-  de PEP 508 n'est jamais jugée comme un nom de PyPI : elle est dite (avant le marqueur et les options, seuls les
-  lettres et chiffres ASCII, `. _ -`, l'espace et `[ ] , < > = ! ~ * + ( )` ; tout autre signe, hors les cas locaux
-  et distants ci-dessus, l'écarte) ; une ligne de paquet dont les options (coupées comme pip, depuis le premier mot
-  qui commence par « - », même après le marqueur) portent un guillemet, une barre inverse ou un mot `-e…` ou `--e…`
-  est écartée : pip 26 y lirait le nom comme un dossier local modifiable (`requests==2.31.0 -e x`) ; les paquets de
-  Cargo sans source
-  (membres du projet, chemins) ne sont pas comptés ; un paquet d'une source distante
-  qu'on ne juge pas (dépôt Git, `-e git:` sans « + », registre privé, adresse sans nom ni version lisibles, partage
-  réseau : `file://hôte/…`, chemin UNC, ou cible `file:` à « %2F », « %5C » (casse ignorée) ou caractère de contrôle,
-  qu'un pip sous Windows peut tirer d'un partage) est dit en réserve, « non vérifié », jamais un sain ; une
-  adresse inconnue au nom lisible est jugée par ce nom, et dite en note. Noms de fichiers sans casse, aucun lien suivi
-  ni même regardé (un lien dont la cible, lue sans la suivre, est sous un dossier parcouru est dit en note, la cible
+  avec « @ ») est compté et dit en note, non jugé ; une référence directe (un nom suivi de « @ ») est distante, sauf
+  vers un `file:` local, même si elle porte « / » ou finit par une archive ; une adresse distante après « @ » rend la
+  ligne distante ; une adresse dont le premier « ; » n'est pas suivi d'une espace est distante, comme une adresse
+  `http:`, `https:` ou `ftp:` sans « // » (un lien pour pip) ; une ligne de paquet est écartée et comptée, sans imiter
+  pip, si son exigence (marqueur ôté) porte un caractère de contrôle hors des bords (tabulation comprise : pip ne coupe
+  qu'à l'espace, Vanguard aussi), même si elle finit par une archive ; une ligne de paquet qui n'est pas locale est
+  écartée aussi si elle porte une extension d'archive ailleurs qu'à la fin suivie d'un signe hors lettres et chiffres
+  (`x.zip-autre` ; suivie d'une lettre, elle fait partie d'un nom, comme `backports.tarfile`), ou un « [ » sans « ] »
+  juste après le nom ; une ligne de paquet dont le texte n'a pas la forme de PEP 508 n'est jamais jugée comme un nom de
+  PyPI : elle est dite (avant le marqueur et les options, seuls les lettres et chiffres ASCII, `. _ -`, l'espace et
+  `[ ] , < > = ! ~ * + ( )` ; tout autre signe, hors les cas locaux et distants ci-dessus, l'écarte) ; une ligne de
+  paquet qui serait jugée comme un nom de PyPI mais dont les options (coupées comme pip, depuis le premier mot qui
+  commence par « - », même après le marqueur) portent un guillemet, une barre inverse ou un mot `-e…` ou `--e…` est
+  écartée : pip 26 y lirait le nom comme un dossier local modifiable (`requests==2.31.0 -e x`) ; une ligne dont une
+  option légitime porte des guillemets, comme `--config-settings="a=b"`, l'est aussi ; les paquets de Cargo sans source
+  (membres du projet, chemins) ne sont pas comptés ; un paquet d'une source distante qu'on ne juge pas (dépôt Git,
+  `-e git:` sans « + », registre privé, adresse sans nom ni version lisibles, partage réseau : `file://hôte/…`, chemin
+  UNC, ou cible `file:` à « %2F », « %5C » (casse ignorée) ou caractère de contrôle, qu'un pip sous Windows peut tirer
+  d'un partage) est dit en réserve, « non vérifié », jamais un sain ; une adresse inconnue au nom lisible est jugée par
+  ce nom, et dite en note. Noms de fichiers sans casse, aucun lien suivi ni même regardé (un lien dont la cible, lue
+  sans la suivre, est sous un dossier parcouru est dit en note, la cible
   étant jugée de toute façon ; tout autre lien, ou une cible douteuse, est nommé en réserve, et un seul suffit à garder
   le constat « non vérifié » : jamais un faux sain), rien d'exécuté, profondeur, nombre d'entrées, taille et durée
   bornées. La recherche passe par les chemins : un lien posé à la place d'un dossier intermédiaire entre la liste et

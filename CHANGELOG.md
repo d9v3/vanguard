@@ -49,14 +49,18 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   sur une ligne sans commentaire, octet 0x85, ligne non ASCII finie par « \ » ; un accent seulement dans un commentaire
   de fin de ligne ne compte pas) est dit en réserve, pas illisible ; une ligne de paquet qui porte « / » ou « \ » avant
   ses options ou qui finit par une archive aux extensions de pip (casse ignorée, `[extras]` final et blancs de fin ôtés,
-  même avec « @ », sauf après un nom suivi de « @ » : distante) et `file:` sont locaux, et une adresse distante après
-  « @ » rend la ligne distante ; une adresse dont le marqueur est collé (« ; » sans espace) est distante ; une ligne de
-  paquet dont l'exigence (marqueur ôté) porte un caractère de contrôle (tabulation comprise) est écartée, même si elle
-  finit par une archive ; une ligne non locale à extension d'archive au milieu suivie d'un signe hors lettres et
-  chiffres (`x.zip-autre`) ou à « [ » sans « ] » juste après le nom est écartée aussi ; une ligne de paquet dont le
-  texte n'a pas la forme de PEP 508 n'est jamais jugée comme un nom de PyPI : elle est dite (options coupées à l'espace
-  seule, comme pip) ; `-e git:` sans « + », `file://hôte/…`, un chemin UNC et une cible `file:` à « %2F », « %5C » ou
-  caractère de contrôle (un partage, sous Windows) sont des sources distantes ; les blancs de bord sont ceux de Python,
+  même avec « @ ») et `file:` sont locaux ; une référence directe (un nom suivi de « @ ») est distante, sauf vers un
+  `file:` local, même si elle porte « / » ou finit par une archive, et une adresse distante après « @ » rend la ligne
+  distante ; une adresse dont le premier « ; » n'est pas suivi d'une espace est distante, comme une adresse `http:`,
+  `https:` ou `ftp:` sans « // » ; une ligne de paquet dont l'exigence (marqueur ôté) porte un caractère de contrôle
+  (tabulation comprise) est écartée, même si elle finit par une archive ; une ligne non locale à extension d'archive au
+  milieu suivie d'un signe hors lettres et chiffres (`x.zip-autre`) ou à « [ » sans « ] » juste après le nom est écartée
+  aussi ; une ligne de paquet dont le texte n'a pas la forme de PEP 508 n'est jamais jugée comme un nom de PyPI : elle
+  est dite (options coupées à l'espace seule, comme pip) ; une ligne de paquet qui serait jugée comme un nom de PyPI
+  mais dont les options portent un guillemet, une barre inverse ou un mot `-e…` ou `--e…` est écartée (pip 26 y lirait
+  le nom comme un dossier local modifiable ; une option légitime à guillemets, comme `--config-settings="a=b"`, l'est
+  aussi) ; `-e git:` sans « + », `file://hôte/…`, un chemin UNC et une cible `file:` à « %2F », « %5C » ou caractère de
+  contrôle (un partage, sous Windows) sont des sources distantes ; les blancs de bord sont ceux de Python,
   un renvoi `file:` est dit non suivi ; un commentaire est coupé comme pip le coupe, `-r=x` nomme « =x » comme pour pip,
   `--pypi-url` est dit comme les autres index, et les lignes continuées sont jointes comme pip le fait. Un
   `package-lock.json` de plus de 1,7 million de « { » et de « [ » (ceux des textes compris) est refusé avant l'analyse,
