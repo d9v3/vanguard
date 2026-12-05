@@ -932,6 +932,170 @@ fn forme_de_la_base_aux_bornes() {
     }
 }
 
+/// DC-H3 (c) : les fichiers qui vérifient la signature des versions de Vanguard. Ils n'importent rien de Vanguard ni
+/// de sa base : aucun chemin `crate::`, `$crate::`, `super::` ni `van_*::`, aucun module (donc aucun `path`), aucune
+/// inclusion ni `macro_use`, même dans les jetons d'une macro ou d'un attribut. Ce qui dit « c'est l'auteur qui a
+/// signé » ne passe ainsi jamais par le socle commun de la famille Van-, que d'autres programmes partageront.
+const SANS_SOCLE: [&str; 1] = ["src/mise_a_jour/signature.rs"];
+
+/// Les mots qui feraient entrer dans un fichier de `SANS_SOCLE` du code d'ailleurs que la bibliothèque standard et
+/// ses dépendances nommées (ed25519-dalek).
+fn mot_hors_de_sans_socle(nom: &str) -> bool {
+    matches!(
+        nom,
+        "crate" | "super" | "mod" | "macro_use" | "include" | "include_str" | "include_bytes"
+    ) || nom.starts_with("van_")
+}
+
+/// Les écarts d'un fichier de `SANS_SOCLE` (`fichier`, pour les messages), lus à l'arbre de `syn` et dans les jetons
+/// opaques (macros, attributs), les mots comparés sans leur `r#`. La visibilité (`pub(super)`) n'importe rien : elle
+/// n'est pas lue.
+fn chemins_hors_de_sans_socle(fichier: &str, texte: &str) -> Vec<String> {
+    struct Isole<'a>(&'a str, Vec<String>);
+    impl Isole<'_> {
+        fn mot(&mut self, nom: &str) {
+            if mot_hors_de_sans_socle(nom) {
+                self.1.push(format!("{} : `{nom}`", self.0));
+            }
+        }
+        fn jetons(&mut self, flux: TokenStream) {
+            for t in flux {
+                match t {
+                    TokenTree::Group(g) => self.jetons(g.stream()),
+                    TokenTree::Ident(id) => self.mot(&id.unraw().to_string()),
+                    _ => {}
+                }
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for Isole<'_> {
+        fn visit_ident(&mut self, id: &'ast proc_macro2::Ident) {
+            self.mot(&id.unraw().to_string());
+        }
+        fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+            self.1.push(format!("{} : module `{}`", self.0, m.ident));
+            visit::visit_item_mod(self, m);
+        }
+        fn visit_vis_restricted(&mut self, _: &'ast syn::VisRestricted) {}
+        fn visit_meta_list(&mut self, l: &'ast syn::MetaList) {
+            self.visit_path(&l.path);
+            self.jetons(l.tokens.clone());
+        }
+        fn visit_token_stream(&mut self, flux: &'ast TokenStream) {
+            self.jetons(flux.clone());
+        }
+    }
+    let arbre = syn::parse_file(texte).unwrap_or_else(|e| panic!("{fichier} : illisible ({e:?})"));
+    let mut isole = Isole(fichier, Vec::new());
+    isole.visit_file(&arbre);
+    isole.1
+}
+
+/// Les lignes d'un Cargo.toml qui nomment ed25519 (hors commentaires de ligne entière) : la vérification des versions
+/// ne doit jamais pouvoir passer par une crate de la base ou des lecteurs.
+///
+/// raccourci : une lecture du texte, pas de cargo : ed25519-dalek amené par une dépendance de dépendance ne se voit
+/// pas ici (aucune crate de base/ ni de lecteurs/ n'en a qui l'amène ; caisses-fenetre.sh --vanguard dit l'arbre
+/// compilé). À remplacer par une lecture de `cargo tree -p <crate>` quand le socle aura son propre dépôt (lot 8).
+fn ed25519_dans_le_manifeste(texte: &str) -> Vec<String> {
+    texte
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#') && l.to_ascii_lowercase().contains("ed25519"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// DC-H3 (c) : la vérification de la signature des versions ne passe pas par le socle. Chaque fichier de `SANS_SOCLE`
+/// n'a aucun chemin vers le reste de Vanguard ni sa base, et aucun Cargo.toml de base/ ni de lecteurs/ ne prend
+/// ed25519-dalek (la vérification ne peut donc pas y glisser).
+#[test]
+fn la_signature_ne_passe_pas_par_le_socle() {
+    let racine = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut ecarts = Vec::new();
+    for fichier in SANS_SOCLE {
+        let texte = std::fs::read_to_string(racine.join(fichier)).unwrap_or_else(|e| panic!("{fichier} : {e}"));
+        assert!(
+            texte.contains("verify_strict"),
+            "{fichier} ne vérifie plus rien : mettre SANS_SOCLE à jour"
+        );
+        ecarts.extend(chemins_hors_de_sans_socle(fichier, &texte));
+    }
+    let mut manifestes = Vec::new();
+    let mut a_voir = vec![racine.join("base"), racine.join("lecteurs")];
+    while let Some(d) = a_voir.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() && p.file_name().is_some_and(|n| n != "target") {
+                a_voir.push(p);
+            } else if p.file_name().is_some_and(|n| n == "Cargo.toml") {
+                manifestes.push(p);
+            }
+        }
+    }
+    assert!(
+        manifestes.len() >= 2,
+        "Cargo.toml de base/ et lecteurs/ introuvables : {manifestes:?}"
+    );
+    for m in &manifestes {
+        for l in ed25519_dans_le_manifeste(&std::fs::read_to_string(m).unwrap()) {
+            ecarts.push(format!("{} : {l}", m.strip_prefix(racine).unwrap().display()));
+        }
+    }
+    assert!(
+        ecarts.is_empty(),
+        "la vérification des signatures passe par ailleurs (DC-H3) :\n{}",
+        ecarts.join("\n")
+    );
+}
+
+/// Les règles de `SANS_SOCLE` sur des sources inventées : chaque chemin vers le reste est vu, le code de signature
+/// passe.
+#[test]
+fn sans_socle_aux_bornes() {
+    let sain = "#![cfg_attr(target_os = \"linux\", warn(clippy::as_conversions))]\n\
+        /// crate::socle dans un commentaire, \"super::x\" dans une chaîne\n\
+        pub(super) const D: &[u8] = b\"crate::x\";\n\
+        pub(crate) fn v(c: &[u8; 32]) -> bool { ed25519_dalek::VerifyingKey::from_bytes(c).is_ok() && self::w() }\n\
+        fn w() -> bool { std::hint::black_box(true) }";
+    assert_eq!(chemins_hors_de_sans_socle("s.rs", sain), Vec::<String>::new());
+    for (texte, attendu) in [
+        ("use van_base::hachage;", "`van_base`"),
+        ("use r#van_base::hachage as h;", "`van_base`"),
+        ("fn f() { crate::socle::hachage::hexa(&[]); }", "`crate`"),
+        ("use crate::socle;", "`crate`"),
+        ("fn f() { super::github::x(); }", "`super`"),
+        ("use super::*;", "`super`"),
+        ("extern crate van_base;", "`van_base`"),
+        ("macro_rules! m { () => { $crate::x() } }", "`crate`"),
+        ("fn f() { m!(super::x); }", "`super`"),
+        ("#[cfg_attr(unix, doc = van_base::X)] fn f() {}", "`van_base`"),
+        ("#[path = \"../socle/x.rs\"] mod x;", "module `x`"),
+        ("mod x { }", "module `x`"),
+        ("m! { mod x; }", "`mod`"),
+        ("include!(\"../socle/x.rs\");", "`include`"),
+        ("const S: &str = include_str!(\"x\");", "`include_str`"),
+        ("#[macro_use] extern crate x;", "`macro_use`"),
+    ] {
+        let ecarts = chemins_hors_de_sans_socle("s.rs", texte);
+        assert!(
+            ecarts.iter().any(|e| e.contains(attendu)),
+            "pas vu ({attendu}) : {texte} ; écarts : {ecarts:?}"
+        );
+    }
+    assert_eq!(
+        ed25519_dans_le_manifeste("# ed25519-dalek, jamais ici\nsha2 = \"1\""),
+        Vec::<String>::new()
+    );
+    for manifeste in [
+        "ed25519-dalek = \"3\"",
+        "signer = { package = \"ed25519-dalek\", version = \"3\" }",
+        "[target.\"cfg(unix)\".dependencies.ED25519-dalek]",
+        "x = \"1\" # ed25519 en fin de ligne : refusé aussi (le sens prudent)",
+    ] {
+        assert_eq!(ed25519_dans_le_manifeste(manifeste).len(), 1, "{manifeste}");
+    }
+}
+
 /// La seule sortie de lecteurs/src admise par un attribut `path` : la preuve de Kani de sqlite.rs, `mod preuves;` au
 /// premier niveau du fichier, sous `#[cfg(kani)]` (outils/preuves/, jamais compilée ailleurs), vérifiée à l'arbre.
 const SORTIE_KANI: (&str, &str) = ("sqlite.rs", "../../outils/preuves/src/preuve_sqlite.rs");

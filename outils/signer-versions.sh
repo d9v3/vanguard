@@ -83,7 +83,8 @@ else
   CLE=${VANGUARD_CLE_VERSIONS:-$HOME/.config/vanguard-dev/versions-ed25519.pem}
   GRAVEE=CLE_PUBLIQUE
 fi
-# Le préfixe du message signé, le même que DOMAINE dans github.rs ; celui de l'historique, DOMAINE_HISTORIQUE.
+# Le préfixe du message signé, le même que DOMAINE dans src/mise_a_jour/signature.rs ; celui de l'historique,
+# DOMAINE_HISTORIQUE.
 DOMAINE='vanguard-versions 1'
 DOMAINE_HISTORIQUE='vanguard-historique 1'
 

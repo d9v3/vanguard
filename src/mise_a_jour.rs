@@ -26,6 +26,8 @@ use crate::ui::*;
 pub(crate) mod apercu;
 mod github;
 mod sa_fenetre;
+// La vérification Ed25519 des versions, sans aucun chemin vers le reste de Vanguard ni sa base (DC-H3).
+mod signature;
 
 /// Les noms de côté d'une pose de fenêtre interrompue, pour la désinstallation (`desinstaller`).
 pub(crate) use sa_fenetre::reste_de_pose;

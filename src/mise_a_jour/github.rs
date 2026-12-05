@@ -32,6 +32,10 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
+// DOMAINE : seuls les essais d'ici signent un manifeste.
+#[cfg(test)]
+use super::signature::DOMAINE;
+use super::signature::{DOMAINE_HISTORIQUE, signature_valide, signature_valide_pour};
 use super::{TAILLE_MAX, Version, ecrire, lire_version};
 use crate::modele::Echec;
 use crate::ui::*;
@@ -131,12 +135,6 @@ fn revoque_la_principale(manifeste: &[u8]) -> bool {
 /// souvent, un manifeste aussi vieux est plus probablement un ancien remis en place qu'une absence.
 pub(super) const FRAICHEUR_JOURS: u64 = 45;
 
-/// Ce qui précède le manifeste dans le message signé : une signature faite pour autre chose ne vaut pas ici.
-const DOMAINE: &[u8] = b"vanguard-versions 1\n";
-
-/// Le domaine de l'historique : une signature de manifeste ne vaut pas pour lui, ni l'inverse.
-const DOMAINE_HISTORIQUE: &[u8] = b"vanguard-historique 1\n";
-
 /// Au-delà, ce n'est pas un manifeste.
 const MANIFESTE_MAX: u64 = 16 << 10;
 
@@ -235,26 +233,6 @@ fn en_octets(hex: &str) -> Option<[u8; 32]> {
         *o = u8::from_str_radix(&hex[i.saturating_mul(2)..i.saturating_mul(2).saturating_add(2)], 16).ok()?;
     }
     Some(octets)
-}
-
-/// La signature est-elle celle de `cle` sur ce manifeste ? (vérification stricte : une signature trafiquée pour
-/// passer chez certaines bibliothèques est refusée).
-fn signature_valide(cle: &[u8; 32], manifeste: &[u8], signature: &[u8]) -> bool {
-    signature_valide_pour(DOMAINE, cle, manifeste, signature)
-}
-
-/// `signature_valide`, sous le domaine donné.
-fn signature_valide_pour(domaine: &[u8], cle: &[u8; 32], manifeste: &[u8], signature: &[u8]) -> bool {
-    let (Ok(cle), Ok(signature)) = (
-        ed25519_dalek::VerifyingKey::from_bytes(cle),
-        <[u8; 64]>::try_from(signature),
-    ) else {
-        return false;
-    };
-    let mut message = domaine.to_vec();
-    message.extend_from_slice(manifeste);
-    cle.verify_strict(&message, &ed25519_dalek::Signature::from_bytes(&signature))
-        .is_ok()
 }
 
 /// Une version de l'historique : son numéro, puis (système, empreinte SHA-256, taille) de chacun de ses programmes.
