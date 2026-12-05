@@ -161,7 +161,8 @@ impl Rejet {
 
 // --- Les références : ce que chaque version publiée contient ------------------------------------------------------
 
-/// Ce que l'arbre d'une version contient : ses règles non retirées, ses commandes d'outils, ses fichiers `src/`.
+/// Ce que l'arbre d'une version contient : ses règles non retirées, ses commandes d'outils, ses fichiers `src/` et
+/// `lecteurs/src/`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Arbre {
     pub(crate) regles: BTreeSet<String>,

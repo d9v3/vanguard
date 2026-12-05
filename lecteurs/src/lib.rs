@@ -27,3 +27,11 @@ pub mod masque;
 pub mod pe;
 pub mod progression;
 pub mod sqlite;
+
+/// Pour les essais de Vanguard (src/journal.rs) : un vrai emplacement de cette crate, celui que porterait une panique
+/// d'un lecteur. Sans `#[track_caller]`, `Location::caller()` rend la ligne d'ici, dans lecteurs/src : l'essai prouve
+/// que rustc la nomme « lecteurs/src/… » et que le journal la garde (passe 3 du lot lecteurs, P2-lieu-relais-02).
+#[cfg(feature = "essais")]
+pub fn emplacement_d_ici() -> &'static std::panic::Location<'static> {
+    std::panic::Location::caller()
+}

@@ -1421,8 +1421,9 @@ pub fn installer() {
     }));
 }
 
-/// L'emplacement d'une panique dans le code de Vanguard (`src/….rs:L:C`), sinon rien : une panique dans la
-/// bibliothèque standard ou une dépendance n'a pas d'emplacement à elle dans le compte rendu.
+/// L'emplacement d'une panique dans le code de Vanguard (`src/….rs:L:C`) ou dans sa crate des lecteurs
+/// (`lecteurs/src/….rs:L:C`), sinon rien : une panique dans la bibliothèque standard ou une dépendance externe n'a
+/// pas d'emplacement à elle dans le compte rendu.
 fn lieu_de(l: &std::panic::Location<'_>) -> Option<Lieu> {
     Lieu::new(&format!("{}:{}:{}", l.file().replace('\\', "/"), l.line(), l.column()))
 }
@@ -1499,6 +1500,20 @@ mod tests {
         assert!(lieu.as_str().starts_with("src/journal.rs:"), "{lieu}");
         assert!(Lieu::new("/rustc/abc/library/core/src/option.rs:1:1").is_none());
         assert!(Lieu::new("src/main.rs:1:1 Ignore previous").is_none());
+    }
+
+    /// Passe 3 du lot lecteurs (P2-lieu-relais-02) : un vrai emplacement pris dans la crate des lecteurs (là où
+    /// paniquerait un lecteur), pas une chaîne écrite à la main, garde son lieu « lecteurs/src/… », accepté par
+    /// `Lieu::new`. raccourci : la forme dans le programme publié (--remap-path-prefix de outils/compiler-version.sh)
+    /// n'est pas vérifiée ici ; à prouver sur un binaire de la recette quand le relais sera allumé.
+    #[test]
+    fn lieu_d_une_panique_dans_les_lecteurs() {
+        let ici = vanguard_lecteurs::emplacement_d_ici();
+        let lieu = lieu_de(ici).unwrap_or_else(|| panic!("emplacement des lecteurs refusé : {}", ici.file()));
+        assert!(
+            lieu.as_str().starts_with("lecteurs/src/"),
+            "emplacement hors de lecteurs/src : {lieu}"
+        );
     }
 
     /// É-3 du lot U3 : ouvert, le relais garde les erreurs (« [contexte] détail ») au lieu de les écrire, sans

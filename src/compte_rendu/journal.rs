@@ -4,7 +4,7 @@
 //! un dossier que tout programme du compte peut modifier. Seuls en sortent des champs en liste fermée ou par motif
 //! (`super::champs`) : jamais le détail, ni la commande, ni le nom du système. Une entrée d'avant la ligne de champs
 //! ne garde que son en-tête (jour, version, famille de système), son contexte s'il est dans la liste fermée, le premier
-//! identifiant de règle et le premier emplacement `src/….rs:L:C` reconnus.
+//! identifiant de règle et le premier emplacement `src/….rs:L:C` ou `lecteurs/src/….rs:L:C` reconnus.
 //!
 //! Module pur, inclus tel quel par le banc de fuzzing (`fuzz/fuzz_targets/journal_entrees.rs`) : ni `unsafe`, ni
 //! `crate::`.
