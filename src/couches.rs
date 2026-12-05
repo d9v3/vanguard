@@ -1,0 +1,587 @@
+//! Pour les tests seulement : la garde des couches. Un module du bas (lecteurs de formats, socle, langue…) n'importe
+//! jamais un module du haut. C'est la condition pour le sortir un jour dans une crate à part (1re crate « lecteurs
+//! purs », van-socle, Vantools) : Cargo refuse un cycle entre crates, et le 4 déc. 2026, 63 des 82 modules de tête
+//! formaient un seul cycle. Les liens qui montent aujourd'hui sont écrits ci-dessous, un par un ; la liste ne fait
+//! que rapetisser : un lien nouveau arrête l'essai, et un lien écrit qui n'existe plus aussi, pour qu'on le retire.
+//! Même cliquet pour les appels du reste de Vanguard vers les modules promis à Vantools.
+//!
+//! La lecture passe par l'arbre de `syn` et suit les modules comme rustc depuis src/main.rs (`mod x;`, `x/mod.rs`,
+//! attribut `path`, modules en ligne) : un commentaire ou une chaîne ne comptent pas, un module ou un élément
+//! d'essai (`#[test]`, `cfg(test)`, `cfg(all(…, test, …))`) non plus. Un lien est un chemin `crate::x`, `$crate::x`
+//! ou `super::…::x` qui remonte à la racine, dans le code, un `use` ou les jetons d'une macro, où `x` est un module
+//! de tête du programme (pas une macro comme `tr!`).
+//!
+//! raccourci : un lien se lit entre modules de tête, pas fichier par fichier ; un `cfg(test)` posé sur une
+//! instruction, un champ ou un bras compte comme du programme (le sens prudent : un lien de trop, jamais un de
+//! moins). À affiner quand la 1re crate demandera une garde fichier par fichier.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use proc_macro2::{TokenStream, TokenTree};
+use syn::visit::{self, Visit};
+use syn::{ImplItem, Item, Meta};
+
+/// Les modules du bas : ils n'importent que d'autres modules du bas.
+const BAS: [&str; 8] = [
+    "archives",
+    "langue",
+    "masque",
+    "pe",
+    "progression",
+    "risk",
+    "socle",
+    "sqlite",
+];
+
+/// Les liens qui montent du bas aujourd'hui (de, vers) : chacun est une dette à retirer, jamais à agrandir.
+const MONTANTS: &[(&str, &str)] = &[
+    // langue : la langue forcée et la lecture seule lues dans les paramètres ; `trp!` imprime par `ui`.
+    ("langue", "parametres"),
+    ("langue", "ui"),
+    // socle : le cache (sceau, HTTP, hors ligne des paramètres), les fils qui notent leurs pannes au journal, les
+    // fichiers qui obéissent à la lecture seule de l'autotest, l'identité qui pose le dossier de root (machine).
+    ("socle", "autotest"),
+    ("socle", "compte_rendu"),
+    ("socle", "http"),
+    ("socle", "journal"),
+    ("socle", "machine"),
+    ("socle", "parametres"),
+    ("socle", "sceau"),
+];
+
+/// Les modules promis à Vantools (dépannage, optimisation, nettoyage…), d'après l'étude de la famille du 19 nov.
+const VANTOOLS: [&str; 11] = [
+    "a_laisser",
+    "copier",
+    "depanner",
+    "dns_rapide",
+    "fiche",
+    "gaming",
+    "lenteur",
+    "logiciels",
+    "nettoyer",
+    "optimiser",
+    "ordinateurs",
+];
+
+/// Les appels d'aujourd'hui du reste de Vanguard vers ces modules (de, vers) : chacun passera par le canal de la
+/// famille ou par van-socle ; la liste ne fait que rapetisser.
+const VERS_VANTOOLS: &[(&str, &str)] = &[
+    ("annulation", "optimiser"),
+    ("changements", "optimiser"),
+    ("corriger", "optimiser"),
+    ("deploiement", "logiciels"),
+    ("desinstaller", "gaming"),
+    ("desinstaller", "optimiser"),
+    ("diagnostic", "fiche"),
+    ("entretien", "nettoyer"),
+    ("machine", "copier"),
+    ("machine", "dns_rapide"),
+    ("machine", "gaming"),
+    ("machine", "optimiser"),
+    ("menu", "a_laisser"),
+    ("menu", "copier"),
+    ("menu", "depanner"),
+    ("menu", "dns_rapide"),
+    ("menu", "fiche"),
+    ("menu", "gaming"),
+    ("menu", "lenteur"),
+    ("menu", "logiciels"),
+    ("menu", "nettoyer"),
+    ("menu", "optimiser"),
+    ("menu", "ordinateurs"),
+    ("mise_a_jour", "optimiser"),
+    ("options_defense", "optimiser"),
+    ("protection", "copier"),
+    ("protection", "depanner"),
+    ("protection", "optimiser"),
+    ("reparer", "nettoyer"),
+    ("reseau", "dns_rapide"),
+    ("reseau", "optimiser"),
+    ("sauvegarde", "copier"),
+    ("traces", "copier"),
+    ("verifier_cle", "copier"),
+];
+
+/// Un lien d'un module de tête vers un autre, avec le premier fichier où il se voit.
+type Liens = BTreeMap<(String, String), String>;
+
+/// Un fichier de module à lire : son chemin de module depuis la racine, le fichier, et le dossier de ses `mod x;`.
+type ALire = (Vec<String>, PathBuf, PathBuf);
+
+/// Vrai si rustc retire `attributs` (et leur élément) du programme : `#[test]`, `cfg(test)`, `cfg(all(…, test, …))`.
+fn essai(attributs: &[syn::Attribute]) -> bool {
+    attributs.iter().any(|a| match &a.meta {
+        Meta::Path(p) => p.is_ident("test"),
+        Meta::List(l) if l.path.is_ident("cfg") => {
+            let c = l.tokens.to_string().replace(' ', "");
+            c == "test"
+                || c == "kani"
+                || c.strip_prefix("all(")
+                    .and_then(|r| r.strip_suffix(')'))
+                    .is_some_and(|r| r.split(',').any(|p| p == "test" || p == "kani"))
+        }
+        _ => false,
+    })
+}
+
+fn attributs_element(i: &Item) -> &[syn::Attribute] {
+    match i {
+        Item::Const(x) => &x.attrs,
+        Item::Enum(x) => &x.attrs,
+        Item::ExternCrate(x) => &x.attrs,
+        Item::Fn(x) => &x.attrs,
+        Item::ForeignMod(x) => &x.attrs,
+        Item::Impl(x) => &x.attrs,
+        Item::Macro(x) => &x.attrs,
+        Item::Mod(x) => &x.attrs,
+        Item::Static(x) => &x.attrs,
+        Item::Struct(x) => &x.attrs,
+        Item::Trait(x) => &x.attrs,
+        Item::TraitAlias(x) => &x.attrs,
+        Item::Type(x) => &x.attrs,
+        Item::Union(x) => &x.attrs,
+        Item::Use(x) => &x.attrs,
+        _ => &[],
+    }
+}
+
+fn attributs_impl(i: &ImplItem) -> &[syn::Attribute] {
+    match i {
+        ImplItem::Const(x) => &x.attrs,
+        ImplItem::Fn(x) => &x.attrs,
+        ImplItem::Type(x) => &x.attrs,
+        ImplItem::Macro(x) => &x.attrs,
+        _ => &[],
+    }
+}
+
+/// Le lecteur d'un fichier : les liens de son module de tête, et les fichiers de ses sous-modules à lire ensuite.
+struct Lecteur<'a> {
+    noms_de_tete: &'a BTreeSet<String>,
+    /// Le module de tête du fichier (`None` pour la racine, qui voit tout).
+    origine: Option<String>,
+    fichier: String,
+    module: Vec<String>,
+    dossier: PathBuf,
+    /// Le dossier du fichier, d'où part un attribut `path` hors d'un module en ligne (comme pour rustc).
+    ici: PathBuf,
+    /// La profondeur des modules en ligne où l'on est.
+    en_ligne: usize,
+    liens: Liens,
+    a_lire: Vec<ALire>,
+    /// Les `use …::*` qui remontent à la racine : un lien qu'on ne sait pas nommer.
+    etoiles: Vec<String>,
+}
+
+impl Lecteur<'_> {
+    /// Le chemin `segments` vu depuis le module en cours : s'il remonte à la racine puis nomme un module de tête,
+    /// c'est un lien.
+    fn vise(&mut self, segments: &[String]) {
+        let mut module = self.module.clone();
+        let mut i = 0usize;
+        match segments.first().map(String::as_str) {
+            Some("crate") => {
+                module.clear();
+                i = 1;
+            }
+            Some("super") => {
+                while segments.get(i).is_some_and(|s| s == "super") {
+                    if module.pop().is_none() {
+                        return;
+                    }
+                    i += 1;
+                }
+            }
+            Some("self") => i = 1,
+            _ => return,
+        }
+        if !module.is_empty() {
+            return;
+        }
+        let Some(vers) = segments.get(i) else { return };
+        if vers == "*" {
+            self.etoiles.push(self.fichier.clone());
+        } else if let Some(de) = &self.origine
+            && self.noms_de_tete.contains(vers)
+            && vers != de
+        {
+            self.liens
+                .entry((de.clone(), vers.clone()))
+                .or_insert_with(|| self.fichier.clone());
+        }
+    }
+
+    fn arbre(&mut self, prefixe: &mut Vec<String>, arbre: &syn::UseTree) {
+        let feuille = |l: &mut Self, prefixe: &mut Vec<String>, nom: String| {
+            prefixe.push(nom);
+            l.vise(prefixe);
+            prefixe.pop();
+        };
+        match arbre {
+            syn::UseTree::Path(p) => {
+                prefixe.push(p.ident.to_string());
+                self.arbre(prefixe, &p.tree);
+                prefixe.pop();
+            }
+            syn::UseTree::Name(n) => feuille(self, prefixe, n.ident.to_string()),
+            syn::UseTree::Rename(r) => feuille(self, prefixe, r.ident.to_string()),
+            syn::UseTree::Glob(_) => feuille(self, prefixe, "*".to_string()),
+            syn::UseTree::Group(g) => {
+                for t in &g.items {
+                    self.arbre(prefixe, t);
+                }
+            }
+        }
+    }
+
+    /// Les chemins écrits dans les jetons d'une macro (que syn ne lit pas comme du code) : `crate :: x`,
+    /// `$crate :: x`, `super :: … :: x`, à toute profondeur.
+    fn jetons(&mut self, flux: TokenStream) {
+        let arbres: Vec<TokenTree> = flux.into_iter().collect();
+        let mut i = 0usize;
+        while let Some(t) = arbres.get(i) {
+            match t {
+                TokenTree::Group(g) => self.jetons(g.stream()),
+                TokenTree::Ident(id) if matches!(id.to_string().as_str(), "crate" | "super" | "self") => {
+                    let mut segments = vec![id.to_string()];
+                    let mut j = i + 1;
+                    while let (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b)), Some(TokenTree::Ident(s))) =
+                        (arbres.get(j), arbres.get(j + 1), arbres.get(j + 2))
+                    {
+                        if a.as_char() != ':' || b.as_char() != ':' {
+                            break;
+                        }
+                        segments.push(s.to_string());
+                        j += 3;
+                    }
+                    self.vise(&segments);
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Lecteur<'_> {
+    fn visit_item(&mut self, i: &'ast Item) {
+        if !essai(attributs_element(i)) {
+            visit::visit_item(self, i);
+        }
+    }
+
+    fn visit_impl_item(&mut self, i: &'ast ImplItem) {
+        if !essai(attributs_impl(i)) {
+            visit::visit_impl_item(self, i);
+        }
+    }
+
+    fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+        let nom = m.ident.to_string();
+        if let Some((_, elements)) = &m.content {
+            self.module.push(nom.clone());
+            self.dossier.push(&nom);
+            self.en_ligne += 1;
+            for e in elements {
+                self.visit_item(e);
+            }
+            self.dossier.pop();
+            self.en_ligne -= 1;
+            self.module.pop();
+            return;
+        }
+        let chemin = m.attrs.iter().find_map(|a| match &a.meta {
+            Meta::NameValue(nv) if nv.path.is_ident("path") => match &nv.value {
+                syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(s), ..
+                }) => Some(s.value()),
+                _ => None,
+            },
+            _ => None,
+        });
+        let mut module = self.module.clone();
+        module.push(nom.clone());
+        let (fichier, dossier) = if let Some(p) = chemin {
+            // Un fichier tiré par `path` se lit comme un mod.rs : ses modules sont à côté de lui.
+            let f = if self.en_ligne == 0 {
+                self.ici.join(p)
+            } else {
+                self.dossier.join(p)
+            };
+            let d = f.parent().map_or_else(PathBuf::new, Path::to_path_buf);
+            (f, d)
+        } else {
+            let seul = self.dossier.join(format!("{nom}.rs"));
+            let d = self.dossier.join(&nom);
+            if seul.is_file() {
+                (seul, d)
+            } else {
+                (d.join("mod.rs"), d)
+            }
+        };
+        self.a_lire.push((module, fichier, dossier));
+    }
+
+    fn visit_item_use(&mut self, u: &'ast syn::ItemUse) {
+        if u.leading_colon.is_none() {
+            self.arbre(&mut Vec::new(), &u.tree);
+        }
+    }
+
+    fn visit_path(&mut self, p: &'ast syn::Path) {
+        if p.leading_colon.is_none() {
+            let segments: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
+            self.vise(&segments);
+        }
+        visit::visit_path(self, p);
+    }
+
+    fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        self.jetons(m.tokens.clone());
+        visit::visit_macro(self, m);
+    }
+}
+
+/// Les liens du fichier `texte` (module `module`, dans `dossier`), avec ses sous-modules à lire et ses `*` à la
+/// racine.
+fn lire<'a>(
+    noms_de_tete: &'a BTreeSet<String>,
+    texte: &str,
+    fichier: &str,
+    module: Vec<String>,
+    ici: PathBuf,
+    dossier: PathBuf,
+) -> Lecteur<'a> {
+    let arbre = syn::parse_file(texte).unwrap_or_else(|e| panic!("{fichier} : syn ne sait pas le lire : {e}"));
+    let mut lecteur = Lecteur {
+        noms_de_tete,
+        origine: module.first().cloned(),
+        fichier: fichier.to_string(),
+        module,
+        dossier,
+        ici,
+        en_ligne: 0,
+        liens: Liens::new(),
+        a_lire: Vec::new(),
+        etoiles: Vec::new(),
+    };
+    lecteur.visit_file(&arbre);
+    lecteur
+}
+
+/// Les modules de tête du programme : les `mod x;` de src/main.rs hors essais.
+fn modules_de_tete(main: &str) -> BTreeSet<String> {
+    let arbre = syn::parse_file(main).unwrap();
+    arbre
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Mod(m) if !essai(&m.attrs) => Some(m.ident.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Tous les liens du programme entre modules de tête, lus depuis src/main.rs, et le nombre de fichiers lus ; une
+/// seule lecture pour les deux essais.
+fn liens_du_programme() -> &'static (BTreeSet<String>, Liens, usize) {
+    static LUS: std::sync::OnceLock<(BTreeSet<String>, Liens, usize)> = std::sync::OnceLock::new();
+    LUS.get_or_init(lire_le_programme)
+}
+
+fn lire_le_programme() -> (BTreeSet<String>, Liens, usize) {
+    let src = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+    let main = std::fs::read_to_string(src.join("main.rs")).unwrap();
+    let noms_de_tete = modules_de_tete(&main);
+    let mut liens = Liens::new();
+    let mut etoiles = Vec::new();
+    let mut lus = 0usize;
+    let mut a_lire: Vec<ALire> = vec![(Vec::new(), src.join("main.rs"), src.to_path_buf())];
+    while let Some((module, fichier, dossier)) = a_lire.pop() {
+        let texte = std::fs::read_to_string(&fichier).unwrap_or_else(|e| panic!("{} : {e}", fichier.display()));
+        let nom = fichier.strip_prefix(src).unwrap_or(&fichier).display().to_string();
+        let lu = lire(
+            &noms_de_tete,
+            &texte,
+            &nom,
+            module,
+            fichier.parent().unwrap().to_path_buf(),
+            dossier,
+        );
+        for (cle, ou) in lu.liens {
+            liens.entry(cle).or_insert(ou);
+        }
+        etoiles.extend(lu.etoiles);
+        a_lire.extend(lu.a_lire);
+        lus += 1;
+    }
+    assert!(
+        etoiles.is_empty(),
+        "`use …::*` vers la racine, qui cache ses liens : {etoiles:?}"
+    );
+    (noms_de_tete, liens, lus)
+}
+
+/// Les liens de `liens` que `garde` choisit, comparés à la liste `ecrits` : (nouveaux avec leur fichier, disparus).
+fn comparer(liens: &Liens, garde: impl Fn(&str, &str) -> bool, ecrits: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
+    let vus: BTreeMap<(&str, &str), &str> = liens
+        .iter()
+        .filter(|((de, vers), _)| garde(de, vers))
+        .map(|((de, vers), ou)| ((de.as_str(), vers.as_str()), ou.as_str()))
+        .collect();
+    let ecrits: BTreeSet<(&str, &str)> = ecrits.iter().copied().collect();
+    let nouveaux = vus
+        .iter()
+        .filter(|(l, _)| !ecrits.contains(*l))
+        .map(|((de, vers), ou)| format!("(\"{de}\", \"{vers}\"), // vu dans {ou}"))
+        .collect();
+    let disparus = ecrits
+        .iter()
+        .filter(|l| !vus.contains_key(*l))
+        .map(|(de, vers)| format!("(\"{de}\", \"{vers}\")"))
+        .collect();
+    (nouveaux, disparus)
+}
+
+#[test]
+fn le_bas_n_importe_pas_le_haut() {
+    let (noms_de_tete, liens, lus) = liens_du_programme();
+    let lus = *lus;
+    assert!(
+        lus > 300 && noms_de_tete.len() > 70 && liens.len() > 300,
+        "trop peu lu : {lus} fichiers, {} liens",
+        liens.len()
+    );
+    for m in BAS.iter().chain(&VANTOOLS) {
+        assert!(
+            noms_de_tete.contains(*m),
+            "{m} n'est plus un module de tête : mettre la liste à jour"
+        );
+    }
+    let (nouveaux, disparus) = comparer(liens, |de, vers| BAS.contains(&de) && !BAS.contains(&vers), MONTANTS);
+    assert!(
+        nouveaux.is_empty() && disparus.is_empty(),
+        "un module du bas ({BAS:?}) n'importe que le bas.\nLiens nouveaux (passer par le bas, ou déplacer le code) :\n{}\n\
+         Liens écrits qui n'existent plus (les retirer de MONTANTS) :\n{}",
+        nouveaux.join("\n"),
+        disparus.join("\n"),
+    );
+}
+
+#[test]
+fn les_appels_vers_vantools_ne_grandissent_pas() {
+    let (_, liens, _) = liens_du_programme();
+    let (nouveaux, disparus) = comparer(
+        liens,
+        |de, vers| !VANTOOLS.contains(&de) && VANTOOLS.contains(&vers),
+        VERS_VANTOOLS,
+    );
+    assert!(
+        nouveaux.is_empty() && disparus.is_empty(),
+        "appels vers les modules promis à Vantools.\nNouveaux (à éviter : ils partiront dans un autre programme) :\n{}\n\
+         Écrits qui n'existent plus (les retirer de VERS_VANTOOLS) :\n{}",
+        nouveaux.join("\n"),
+        disparus.join("\n"),
+    );
+}
+
+/// La lecture elle-même, sur une source inventée : chaque forme de chemin compte, les commentaires, les chaînes, les
+/// macros et les essais non.
+#[test]
+fn lecture_des_liens() {
+    let noms_de_tete: BTreeSet<String> = [
+        "a",
+        "haut",
+        "bas",
+        "loin",
+        "dans_macro",
+        "essai_seul",
+        "autre",
+        "profond",
+        "chaine",
+        "note",
+        "m",
+        "pas_moi",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let texte = r#"
+        use crate::{haut, bas::x};
+        use super::super::loin;
+        use self::local::y;
+        fn f() {
+            crate::m!();
+            trf!("{}", crate::dans_macro::y());
+            let _ = "crate::chaine";
+            // crate::note
+            ::pas_moi::z();
+        }
+        #[cfg(test)]
+        fn g() { crate::essai_seul::z(); }
+        #[cfg(all(test, unix))]
+        mod t { use crate::autre; }
+        struct S;
+        impl S { #[test] fn h() { crate::autre::z(); } }
+        mod en_ligne {
+            fn i() { super::super::super::profond::x(); }
+            #[path = "z.rs"]
+            mod dedans;
+        }
+        #[cfg(kani)]
+        fn k() { crate::autre::z(); }
+        mod declare;
+        #[path = "../x/y.rs"]
+        mod chemin;
+        #[cfg(test)]
+        mod essais_a_part;
+    "#;
+    let lu = lire(
+        &noms_de_tete,
+        texte,
+        "a/b.rs",
+        vec!["a".into(), "b".into()],
+        PathBuf::from("/ici"),
+        PathBuf::from("/ici/b"),
+    );
+    let vers: Vec<&str> = lu.liens.keys().map(|(_, v)| v.as_str()).collect();
+    assert_eq!(vers, ["bas", "dans_macro", "haut", "loin", "m", "profond"]);
+    assert!(lu.liens.keys().all(|(de, _)| de == "a"));
+    assert_eq!(lu.etoiles, Vec::<String>::new());
+    let a_lire: Vec<(String, &Path, &Path)> = lu
+        .a_lire
+        .iter()
+        .map(|(m, f, d)| (m.join("::"), f.as_path(), d.as_path()))
+        .collect();
+    assert_eq!(
+        a_lire,
+        [
+            (
+                "a::b::en_ligne::dedans".into(),
+                Path::new("/ici/b/en_ligne/z.rs"),
+                Path::new("/ici/b/en_ligne")
+            ),
+            (
+                "a::b::declare".into(),
+                Path::new("/ici/b/declare/mod.rs"),
+                Path::new("/ici/b/declare")
+            ),
+            (
+                "a::b::chemin".into(),
+                Path::new("/ici/../x/y.rs"),
+                Path::new("/ici/../x")
+            ),
+        ]
+    );
+    let lu = lire(
+        &noms_de_tete,
+        "use super::super::*;",
+        "a/b.rs",
+        vec!["a".into(), "b".into()],
+        PathBuf::new(),
+        PathBuf::new(),
+    );
+    assert_eq!(lu.etoiles, ["a/b.rs"]);
+}

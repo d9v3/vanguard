@@ -164,6 +164,7 @@ Une faille de sécurité ? Pas de ticket ni de demande de fusion publics : signa
 | `src/journal.rs` | journal des erreurs, anonymisé, sur la partition VANGUARDLOG de la clé ou dans le dossier de Vanguard ; rapatrié par `outils/deployer.sh` |
 | `src/diagnostic.rs` | diagnostic de l'ordinateur : matériel, système, erreurs et plantages récents ; une copie texte enregistrée |
 | `src/fenetre.rs` | la fenêtre du terminal à la taille de chaque menu, centrée sur l'écran |
+| `src/couches.rs` | pour les tests seulement : la garde des couches ; un module du bas (lecteurs, `socle`, `langue`…) n'importe pas le haut, et les appels vers les modules promis à Vantools ne grandissent pas ; les liens d'aujourd'hui sont listés et la liste ne fait que rapetisser |
 | `src/essais.rs` | pour les tests seulement : un essai qui ne peut pas tourner ici se dit « sauté », et `outils/verifier.sh` compte les sauts |
 | `src/machine/administrateurs.rs`, `journaux.rs`, `navigateur.rs`, `navigation_detournee.rs` | nouveaux administrateurs (notés la première fois qu'ils sont vus) ; journaux scellés ou effacés ; réglages de sécurité des navigateurs ; proxy imposé et fichier hosts détourné, au bilan |
 | `src/machine/logiciels_vus.rs`, `sshd.rs`, `windows/ssh.rs`, `windows/defender.rs` | logiciels installés gardés d'un bilan à l'autre (logiciels-vus.json, scellé, jamais envoyé) ; lecture de sshd_config commune à Linux et Windows ; serveur OpenSSH et clés .ssh sous Windows (registre, WMI, droits des fichiers) ; protections de Defender que « durcir » active, relues au bilan |

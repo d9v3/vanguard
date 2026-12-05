@@ -163,6 +163,7 @@ A security flaw? No public issue or pull request: report it privately, see [SECU
 | `src/journal.rs` | error log, anonymized, on the key's VANGUARDLOG partition or in Vanguard's folder; brought back by `outils/deployer.sh` |
 | `src/diagnostic.rs` | computer diagnostic: hardware, system, recent errors and crashes; a text copy saved |
 | `src/fenetre.rs` | the terminal window sized to each menu, centered on the screen |
+| `src/couches.rs` | for tests only: the layer guard; a lower module (readers, `socle`, `langue`…) does not import the upper ones, and calls into the modules bound for Vantools do not grow; today's links are listed and the list only shrinks |
 | `src/essais.rs` | for tests only: a test that cannot run here says it was “skipped”, and `outils/verifier.sh` counts the skips |
 | `src/machine/administrateurs.rs`, `journaux.rs`, `navigateur.rs`, `navigation_detournee.rs` | new administrators (noted the first time they are seen); sealed or cleared logs; browser security settings; imposed proxy and hijacked hosts file, in the check |
 | `src/machine/logiciels_vus.rs`, `sshd.rs`, `windows/ssh.rs`, `windows/defender.rs` | installed software kept from one check to the next (logiciels-vus.json, sealed, never sent); sshd_config reading shared by Linux and Windows; OpenSSH server and .ssh keys on Windows (registry, WMI, file rights); Defender protections that “harden” turns on, re-read by the check |

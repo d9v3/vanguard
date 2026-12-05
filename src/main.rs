@@ -42,6 +42,8 @@ mod commande;
 mod compte_rendu;
 mod copier;
 mod corriger;
+#[cfg(test)]
+mod couches;
 mod coulisses;
 mod demarrage;
 mod depanner;
