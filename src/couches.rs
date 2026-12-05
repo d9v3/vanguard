@@ -1087,6 +1087,10 @@ fn forme_de_la_base_aux_bornes() {
         "#[cfg(test)]\nmod tests { const B: &[u8] = include_bytes!(\"x\"); }",
         "fn f() {}\n#[cfg(test)]\nmod tests;",
         "#[cfg(test)]\nmod tests { mod tests { } fn g() {} }",
+        // B3-garde-01 : la coupe sur le vrai module (attributs ou doc entre les deux), un module d'essais en ligne.
+        "fn f() {}\n/// Essais.\n#[cfg(test)]\n#[allow(dead_code)]\nmod tests {}",
+        "#[cfg(any(test, feature = \"essais\"))]\npub mod essais {}\n#[cfg(test)]\nmod essais_bis;",
+        "#[cfg(test)]\nmod essais;",
     ] {
         assert_eq!(
             forme_d_une_crate(BASE_SRC, "jsonc.rs", sain).0,
@@ -1146,6 +1150,33 @@ fn forme_de_la_base_aux_bornes() {
             "systeme.rs",
             "mod a { #[cfg(test)]\nmod t {} }\nfn f() {}",
             "base/src/systeme.rs : élément après un module #[cfg(test)]",
+        ),
+        // B3-garde-01 : une coupe du texte brut imitée sans module (chaîne sur deux lignes, commentaire de bloc), ou
+        // par un module dans un corps de fonction ; un fichier essais.rs que la garde du sceau sauterait.
+        (
+            "systeme.rs",
+            "const S: &str = \"\nmod tests\";\nfn f() { std::process::Command::new(\"x\"); }",
+            "base/src/systeme.rs : coupe imitée (\"\\nmod tests\"",
+        ),
+        (
+            "systeme.rs",
+            "/* #[cfg(test)]\nmod x */\nfn f() { std::process::Command::new(\"x\"); }",
+            "base/src/systeme.rs : coupe imitée (\"#[cfg(test)]\\nmod \"",
+        ),
+        (
+            "systeme.rs",
+            "fn f() {\n#[cfg(test)]\nmod t {}\nstd::process::Command::new(\"x\");\n}",
+            "base/src/systeme.rs : coupe imitée (\"#[cfg(test)]\\nmod \"",
+        ),
+        (
+            "systeme.rs",
+            "// #[cfg(test)]\nmod x;\nfn f() { std::process::Command::new(\"x\"); }",
+            "base/src/systeme.rs : coupe imitée (\"#[cfg(test)]\\nmod \"",
+        ),
+        (
+            "lib.rs",
+            "pub mod essais;",
+            "base/src/lib.rs : module-fichier `essais` hors de #[cfg(test)]",
         ),
     ] {
         let (ecarts, kani_vu) = forme_d_une_crate(BASE_SRC, fichier, texte);
@@ -1746,6 +1777,14 @@ impl<'ast> Visit<'ast> for Forme<'ast> {
                 self.fichier
             ));
         }
+        // B3-garde-01 : la garde du sceau (inventaire.rs) saute les fichiers essais.rs. Un module en ligne de ce nom
+        // (`pub mod essais { … }` de pe.rs, zip.rs) reste dans son fichier, lu : seul le module-fichier est refusé.
+        if nom == "essais" && m.content.is_none() && self.essai == 0 {
+            self.ecarts.push(format!(
+                "{} : module-fichier `essais` hors de #[cfg(test)] (la garde du sceau saute les fichiers essais.rs)",
+                self.fichier
+            ));
+        }
         visit::visit_item_mod(self, m);
         self.essai -= essai;
         self.apres_essai |= essai == 1 && self.essai == 0;
@@ -1797,9 +1836,10 @@ impl<'ast> Visit<'ast> for Forme<'ast> {
 /// dans lecteurs/src ou non : P2-reste-1) : tout attribut `path` (direct, par `cfg_attr` ou dans les jetons d'une
 /// macro), sauf `SORTIE_KANI` vérifiée à l'arbre ; `macro_use` ; `include!` partout, `include_str!` et
 /// `include_bytes!` hors d'un module `#[cfg(test)]` (appelées ou renommées par un `use`) ; un module dont le nom
-/// contient « tests » hors de `#[cfg(test)]`, et tout élément après un module `#[cfg(test)]` (sauf la preuve de Kani,
-/// sous `#[cfg(kani)]`). `path` n'est lu que dans un attribut (`let path = …` est du code). Limite dans l'en-tête de
-/// ce fichier (`raccourci :`).
+/// contient « tests » ou un module-fichier `essais` hors de `#[cfg(test)]`, tout élément après un module
+/// `#[cfg(test)]` (sauf la preuve de Kani, sous `#[cfg(kani)]`), et une coupe du texte brut imitée (`coupe_imitee`).
+/// `path` n'est lu que dans un attribut (`let path = …` est du code). Limite dans l'en-tête de ce fichier
+/// (`raccourci :`).
 fn forme_des_lecteurs(fichier: &str, texte: &str) -> (Vec<String>, usize) {
     forme_d_une_crate(LECTEURS_SRC, fichier, texte)
 }
@@ -1826,7 +1866,36 @@ fn forme_d_une_crate(dossier: &str, fichier: &str, texte: &str) -> (Vec<String>,
         kani_vu: 0,
     };
     forme.visit_file(&arbre);
+    forme.ecarts.extend(coupe_imitee(&chemin, texte, &arbre));
     (forme.ecarts, forme.kani_vu)
+}
+
+/// B3-garde-01 : les gardes du texte (commande.rs, inventaire.rs, regles.rs…) coupent un fichier au premier
+/// `#[cfg(test)]\nmod ` ou `\nmod tests` de son texte BRUT. Chaque coupe doit tomber sur le premier module
+/// `#[cfg(test)]` de premier niveau de l'arbre : le texte d'avant, suivi d'un module témoin, se lit comme un fichier
+/// qui a exactement les éléments d'avant ce module. Une coupe dans une chaîne ou un commentaire de bloc (texte d'avant
+/// non fermé), dans un corps de fonction ou un module en ligne (accolade ouverte), ou devant un élément du programme
+/// (un élément de moins) est un écart : le code qui suit compilerait sans être lu.
+fn coupe_imitee(fichier: &str, texte: &str, arbre: &syn::File) -> Vec<String> {
+    let avant_les_essais = arbre
+        .items
+        .iter()
+        .position(|i| matches!(i, Item::Mod(m) if m.attrs.iter().any(|a| cfg_seul(a, "test"))))
+        .unwrap_or(arbre.items.len());
+    ["#[cfg(test)]\nmod ", "\nmod tests"]
+        .into_iter()
+        .filter_map(|motif| {
+            let coupe = texte.find(motif)?;
+            let temoin = format!("{}\nmod temoin_de_coupe {{}}", &texte[..coupe]);
+            let juste = syn::parse_file(&temoin).is_ok_and(|f| f.items.len() == avant_les_essais + 1);
+            (!juste).then(|| {
+                format!(
+                    "{fichier} : coupe imitée ({motif:?} ailleurs qu'au premier module #[cfg(test)] de premier \
+                     niveau : chaîne, commentaire ou module imbriqué ; les gardes du texte s'y arrêtent)"
+                )
+            })
+        })
+        .collect()
 }
 
 /// Les écarts de forme de chaque fichier d'un dossier de crate (`LECTEURS_SRC` ou `BASE_SRC`), le nombre de
