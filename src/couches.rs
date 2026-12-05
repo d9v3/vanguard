@@ -1122,7 +1122,11 @@ const RACINES_D_ATTRIBUT_SANS_SOCLE: [&str; 1] = ["clippy"];
 const MACROS_SANS_SOCLE: [&str; 0] = [];
 
 /// Les fichiers du programme, hors de `SANS_SOCLE`, qui nomment ed25519-dalek hors essais, chacun avec sa raison :
-/// la vérification des versions ne peut pas repartir ailleurs sans qu'on le voie.
+/// un fichier de plus qui écrit le nom `ed25519_dalek` rougit (`la_signature_ne_passe_pas_par_le_socle`).
+///
+/// raccourci : la garde lit le nom `ed25519_dalek`, pas un type rendu par une fonction ni un ré-export depuis
+/// plugins/mod.rs (les ré-exports de `SANS_SOCLE`, eux, sont refusés) ; à durcir si une fonction de ces fichiers rend
+/// un type d'ed25519_dalek.
 const AUTRES_VERIFICATEURS: [(&str, &str); 1] = [(
     "src/plugins/mod.rs",
     "la signature d'une extension par la clé de son auteur, pas celle des versions de Vanguard",
@@ -1138,8 +1142,8 @@ fn mot_hors_de_sans_socle(nom: &str) -> bool {
 }
 
 /// Les écarts d'un fichier de `SANS_SOCLE` (`fichier`, pour les messages), lus à l'arbre de `syn` et dans les jetons
-/// opaques (macros, attributs), les mots comparés sans leur `r#`. La visibilité (`pub(super)`) n'importe rien : elle
-/// n'est pas lue. Un chemin derrière un type (`<[u8; 64]>::try_from`) part de ce type, jugé à part ; derrière un
+/// opaques (macros, attributs), les mots comparés sans leur `r#`. La visibilité d'un élément (`pub(super) fn`)
+/// n'importe rien ; celle d'un `use` le ré-exporte : refusée. Un chemin derrière un type (`<[u8; 64]>::try_from`) part de ce type, jugé à part ; derrière un
 /// trait (`<T as a::B>::c`), le chemin du trait est jugé.
 fn chemins_hors_de_sans_socle(fichier: &str, texte: &str) -> Vec<String> {
     struct Isole<'a> {
@@ -1219,6 +1223,10 @@ fn chemins_hors_de_sans_socle(fichier: &str, texte: &str) -> Vec<String> {
             visit::visit_item_mod(self, m);
         }
         fn visit_item_use(&mut self, u: &'ast syn::ItemUse) {
+            // Un ré-export ferait sortir un nom d'ed25519_dalek du fichier sans qu'il soit écrit ailleurs (B2-dch3-02).
+            if !matches!(u.vis, syn::Visibility::Inherited) {
+                self.ecart("use ré-exporté (pub)");
+            }
             self.racine_d_un_use(&u.tree);
             visit::visit_item_use(self, u);
         }
@@ -1350,8 +1358,9 @@ fn ed25519_dans_le_manifeste(texte: &str) -> Vec<String> {
 
 /// DC-H3 (c) : la vérification de la signature des versions ne passe pas par le socle. Chaque fichier de `SANS_SOCLE`
 /// appelle bien `verify_strict` et n'a aucun chemin hors de ses racines admises ; hors essais, seuls ces fichiers et
-/// ceux de `AUTRES_VERIFICATEURS` nomment ed25519_dalek dans le programme (une vérification refaite ailleurs, à côté
-/// du socle, rougit) ; et aucun Cargo.toml de base/ ni de lecteurs/ ne nomme ed25519 (alerte rapide, voir
+/// ceux de `AUTRES_VERIFICATEURS` nomment ed25519_dalek dans le programme (une vérification refaite ailleurs, qui écrit
+/// ce nom, rougit ; raccourci : un type rendu ou ré-exporté hors de `SANS_SOCLE` ne se voit pas, voir
+/// `AUTRES_VERIFICATEURS`) ; et aucun Cargo.toml de base/ ni de lecteurs/ ne nomme ed25519 (alerte rapide, voir
 /// `ed25519_dans_le_manifeste`). base/src et lecteurs/src ne sont pas lus ici : l'arbre résolu leur refuse
 /// ed25519-dalek (outils/essais-signature.sh), ils ne peuvent donc pas le nommer.
 #[test]
@@ -1449,6 +1458,9 @@ fn sans_socle_aux_bornes() {
         ),
         ("extern crate sha2 as core;", "extern crate `sha2`"),
         ("extern crate sha2;", "extern crate `sha2`"),
+        // B2-dch3-02 : un nom d'ed25519_dalek rendu aux autres fichiers sous un autre nom.
+        ("pub(super) use ed25519_dalek::VerifyingKey as Cle;", "use ré-exporté"),
+        ("pub use std::hint;", "use ré-exporté"),
         // La liste d'admis (B1-dc-h3-1, -2) : la crate des lecteurs, le programme, un nom mis en portée par le
         // parent (`extern crate van_base as b;` à la racine), toute autre dépendance, et une macro quelconque.
         (
