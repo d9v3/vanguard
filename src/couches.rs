@@ -1104,7 +1104,11 @@ fn forme_de_la_base_aux_bornes() {
 /// `MACROS_SANS_SOCLE` (le corps d'une macro vit ailleurs, dans un fichier que la garde ne lit pas) ; aucun module
 /// (donc aucun `path`), aucun `extern crate` (`extern crate x as alloc;` ferait de `x` une racine admise), aucune
 /// inclusion ni `macro_use`. Un nom mis en portée par un fichier parent (`extern crate x as b;` à la racine, macro
-/// textuelle) n'y entre donc pas sans rougir.
+/// textuelle) n'y entre donc pas sans rougir, par un chemin ou un appel de macro.
+///
+/// raccourci : un attribut ou une dérivation à un seul segment (`#[derive(D)]`, `#[attribut]`) n'est pas jugé ; un
+/// `#[macro_use] extern crate` à la racine du programme (aucun aujourd'hui) pourrait y faire entrer une macro
+/// procédurale ; à fermer par une liste d'attributs admis si une telle racine apparaît.
 ///
 /// Limite (DC-H3) : seul le calcul Ed25519 est isolé ici ; les clés acceptées, la révocation et le plancher des
 /// versions passent par le sceau et le socle, dans github.rs. Contre un socle changé, la protection prévue est le SHA
