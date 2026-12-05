@@ -1,4 +1,4 @@
-# Les règles anti-panique de Cargo.toml ([lints.clippy]) visent le programme ; dans les tests, planter est la façon
+# Les règles anti-panique de Cargo.toml ([workspace.lints.clippy]) visent le programme ; dans les tests, planter est la façon
 # d'échouer.
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true

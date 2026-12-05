@@ -31,7 +31,6 @@ mod amelioration;
 mod analyse;
 mod annulation;
 mod apprentissage;
-mod archives;
 mod audit;
 mod autotest;
 #[cfg(test)]
@@ -58,6 +57,8 @@ mod entretien;
 mod envoi;
 #[cfg(test)]
 mod essais;
+#[cfg(test)]
+mod essais_lecteurs;
 mod etat_root;
 mod evenements;
 mod fenetre;
@@ -73,7 +74,6 @@ mod lenteur;
 mod logiciels;
 mod machine;
 mod maj;
-mod masque;
 mod menu;
 mod mise_a_jour;
 mod modele;
@@ -85,12 +85,10 @@ mod options_defense;
 mod ordinateurs;
 mod parametres;
 mod passage;
-mod pe;
 mod plugins;
 mod porte_mcp;
 mod prediction;
 mod programmes_poses;
-mod progression;
 mod protection;
 mod raccourci;
 mod rapport;
@@ -103,11 +101,15 @@ mod sceau;
 mod selection;
 mod signaler;
 mod socle;
-mod sqlite;
 mod traces;
 mod ui;
 mod verifier_cle;
 mod voulues;
+
+// Les lecteurs purs, sortis dans la crate vanguard-lecteurs (lecteurs/) : repris ici sous leur nom de module, les
+// chemins `crate::archives::…` et les macros de masquage (`crate::mot_masque`) restent ceux d'avant.
+use vanguard_lecteurs::{archives, pe, progression, sqlite};
+use vanguard_lecteurs::{liste_masquee, mot_masque};
 
 use clap::FromArgMatches;
 

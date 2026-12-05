@@ -575,13 +575,13 @@ mod tests {
         // Des blocs deflate vides devant le vrai contenu : lus à une échéance lointaine, refusés à une échéance
         // passée ; plus nombreux que la taille annoncée ne le permet, refusés sans être décodés.
         let long = texte.repeat(300);
-        let flux = crate::archives::deflate::tests::vides_puis(256 << 10, long.as_bytes());
+        let flux = crate::archives::deflate::essais::vides_puis(256 << 10, long.as_bytes());
         let lente = archive_de(&flux, long.len(), 8);
         let loin = std::time::Instant::now() + Duration::from_secs(600);
         assert!(premier_fichier_zip_avant(&lente, TEXTE_MAX, loin).is_some_and(|c| c == long.as_bytes()));
         assert!(premier_fichier_zip_avant(&lente, TEXTE_MAX, std::time::Instant::now()).is_none());
         let gonflee = archive_de(
-            &crate::archives::deflate::tests::vides_puis(2 * long.len(), long.as_bytes()),
+            &crate::archives::deflate::essais::vides_puis(2 * long.len(), long.as_bytes()),
             long.len(),
             8,
         );

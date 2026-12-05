@@ -4,17 +4,7 @@
 // Aucun unsafe ici ni dans ce que la cible inclut (src/, cales) : refusé sans recours, un allow ne compile pas.
 #![forbid(unsafe_code)]
 
-/// Les bornes du lecteur (`archives::Bornes`), à la place où il les attend.
-#[derive(Clone, Copy)]
-pub struct Bornes {
-    pub entrees: usize,
-    pub fichier: usize,
-    pub total: usize,
-}
-
-#[allow(dead_code)]
-#[path = "../../src/archives/tar.rs"]
-mod tar;
+use vanguard_lecteurs::archives::{Bornes, tar};
 
 const BORNES: Bornes = Bornes {
     entrees: 20_000,

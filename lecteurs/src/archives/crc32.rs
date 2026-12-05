@@ -1,9 +1,9 @@
 //! Le CRC-32 de gzip et de zip (IEEE 802.3, polynôme réfléchi 0xEDB88320) : une seule table, pour les deux lecteurs
 //! qui vérifient ce qu'ils décompressent (`gzip::degzip_controle`, `zip::controler`).
 //!
-//! Sans `crate::` : le banc de fuzzing l'inclut par son chemin, avec les lecteurs.
+//! Dans la crate des lecteurs, que le banc de fuzzing compile.
 
-// Ni débordement ni `as` : module lu par le banc de fuzzing, sur des données hostiles (Cargo.toml, [lints.clippy]).
+// Ni débordement ni `as` : module lu par le banc de fuzzing, sur des données hostiles (../Cargo.toml, [workspace.lints.clippy]).
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 // Ni `unsafe` : refusé sans recours, aucun `allow` intérieur ne le lève (garde : chaque_module_fuzze_refuse_unsafe).
 #![forbid(unsafe_code)]
@@ -30,7 +30,7 @@ const TABLE: [u32; 256] = {
     table
 };
 
-pub(crate) fn crc32(octets: &[u8]) -> u32 {
+pub fn crc32(octets: &[u8]) -> u32 {
     crc32_suite(0, octets)
 }
 

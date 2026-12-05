@@ -6,16 +6,7 @@
 // Aucun unsafe ici ni dans ce que la cible inclut (src/, cales) : refusé sans recours, un allow ne compile pas.
 #![forbid(unsafe_code)]
 
-#[path = "../../src/archives/crc32.rs"]
-mod crc32;
-
-#[allow(dead_code)]
-#[path = "../../src/archives/deflate.rs"]
-mod deflate;
-
-#[allow(dead_code)]
-#[path = "../../src/archives/gzip.rs"]
-mod gzip;
+use vanguard_lecteurs::archives::gzip;
 
 /// Petite, pour que le fuzzer atteigne souvent la limite (une bombe s'y arrête).
 const LIMITE: usize = 1 << 16;

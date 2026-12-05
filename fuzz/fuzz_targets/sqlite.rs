@@ -1,13 +1,11 @@
-//! Le lecteur SQLite fait maison (src/sqlite.rs) : les bases des navigateurs (Login Data, logins.json à côté) et
+//! Le lecteur SQLite fait maison (lecteurs/src/sqlite.rs) : les bases des navigateurs (Login Data, logins.json à côté) et
 //! celles des connexions de Linux (lastlog2, wtmpdb) viennent d'un ordinateur peut-être infecté. Pages qui renvoient à
 //! elles-mêmes, débordements sans fin, arbres trop profonds, cellules partagées, schémas qui mentent.
 #![no_main]
 // Aucun unsafe ici ni dans ce que la cible inclut (src/, cales) : refusé sans recours, un allow ne compile pas.
 #![forbid(unsafe_code)]
 
-#[allow(dead_code)]
-#[path = "../../src/sqlite.rs"]
-mod sqlite;
+use vanguard_lecteurs::sqlite;
 
 /// Une base ne se lit qu'à partir de l'en-tête « SQLite format 3 » et d'une taille de page : le fuzzer n'a pas à les
 /// deviner. Les octets reçus remplacent la suite de l'en-tête et les pages.

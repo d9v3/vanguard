@@ -14,6 +14,11 @@
 //! un nom posé à la racine (élément de main.rs, import de la racine) : le pseudo-module `racine`, qui est du haut.
 //! Un `pub use` qui ferait passer un lien interdit par un module permis (blanchiment) est refusé à part.
 //!
+//! La crate des lecteurs purs (lecteurs/, vanguard-lecteurs : archives, PE, SQLite, masque, progression) est le bas
+//! le plus bas : ses fichiers ne peuvent rien importer de Vanguard, Cargo l'impose (une dépendance de Vanguard ne
+//! le voit pas, et un cycle entre crates est refusé) ; ils ne sont donc pas lus ici. Ce que src/main.rs en reprend
+//! (`use vanguard_lecteurs::…`) compte pour le pseudo-module `lecteurs`, du bas.
+//!
 //! raccourci : un lien se lit entre modules de tête, pas fichier par fichier, et une paire listée couvre chaque
 //! nouvel endroit qui la répète ; un `cfg(test)` posé sur une instruction, un champ ou un bras compte comme du
 //! programme (le sens prudent : un lien de trop, jamais un de moins). À affiner quand la 1re crate demandera une
@@ -30,17 +35,11 @@ use syn::{ImplItem, Item, Meta, Token};
 /// Le pseudo-module des noms posés à la racine (src/main.rs) : il est du haut.
 const RACINE: &str = "racine";
 
+/// Le pseudo-module des noms que src/main.rs reprend de la crate des lecteurs : il est du bas.
+const LECTEURS: &str = "lecteurs";
+
 /// Les modules du bas : ils n'importent que d'autres modules du bas.
-const BAS: [&str; 8] = [
-    "archives",
-    "langue",
-    "masque",
-    "pe",
-    "progression",
-    "risk",
-    "socle",
-    "sqlite",
-];
+const BAS: [&str; 4] = [LECTEURS, "langue", "risk", "socle"];
 
 /// Les liens qui montent du bas aujourd'hui (de, vers) : chacun est une dette à retirer, jamais à agrandir.
 const MONTANTS: &[(&str, &str)] = &[
@@ -497,13 +496,21 @@ fn modules_de_tete(main: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// Les liens bruts résolus : un module de tête reste lui-même, une macro exportée devient son module, tout autre
-/// nom de la racine devient `racine` ; un lien d'un module vers lui-même tombe.
-fn resoudre(bruts: &Liens, noms_de_tete: &BTreeSet<String>, macros: &BTreeMap<String, String>) -> Liens {
+/// Les liens bruts résolus : un module de tête reste lui-même, une macro exportée devient son module, un nom repris
+/// de la crate des lecteurs devient `lecteurs`, tout autre nom de la racine devient `racine` ; un lien d'un module
+/// vers lui-même tombe.
+fn resoudre(
+    bruts: &Liens,
+    noms_de_tete: &BTreeSet<String>,
+    macros: &BTreeMap<String, String>,
+    lecteurs: &BTreeSet<String>,
+) -> Liens {
     let mut liens = Liens::new();
     for ((de, nom), ou) in bruts {
         let vers = if noms_de_tete.contains(nom) {
             nom.clone()
+        } else if lecteurs.contains(nom) {
+            LECTEURS.to_string()
         } else {
             macros.get(nom).cloned().unwrap_or_else(|| RACINE.to_string())
         };
@@ -514,9 +521,40 @@ fn resoudre(bruts: &Liens, noms_de_tete: &BTreeSet<String>, macros: &BTreeMap<St
     liens
 }
 
+/// Les noms que src/main.rs reprend de la crate des lecteurs (`use vanguard_lecteurs::{a, b};`, renommés compris),
+/// hors essais.
+fn noms_des_lecteurs(main: &str) -> BTreeSet<String> {
+    fn feuilles(arbre: &syn::UseTree, noms: &mut BTreeSet<String>) {
+        match arbre {
+            syn::UseTree::Path(p) => feuilles(&p.tree, noms),
+            syn::UseTree::Name(n) => {
+                noms.insert(n.ident.to_string());
+            }
+            syn::UseTree::Rename(r) => {
+                noms.insert(r.rename.to_string());
+            }
+            syn::UseTree::Glob(_) => panic!("src/main.rs : `use vanguard_lecteurs::…::*` cache ce qu'il reprend"),
+            syn::UseTree::Group(g) => g.items.iter().for_each(|t| feuilles(t, noms)),
+        }
+    }
+    let mut noms = BTreeSet::new();
+    for i in syn::parse_file(main).unwrap().items {
+        if let Item::Use(u) = i
+            && !essai(&u.attrs)
+            && let syn::UseTree::Path(p) = &u.tree
+            && p.ident == "vanguard_lecteurs"
+        {
+            feuilles(&p.tree, &mut noms);
+        }
+    }
+    noms
+}
+
 /// Le programme lu : ses modules de tête, ses liens, ses ré-exports (`pub use`) et le nombre de fichiers lus.
 struct Programme {
     noms_de_tete: BTreeSet<String>,
+    /// Les noms repris de la crate des lecteurs (`noms_des_lecteurs`).
+    lecteurs: BTreeSet<String>,
     liens: Liens,
     reexports: Liens,
     lus: usize,
@@ -532,6 +570,7 @@ fn lire_le_programme() -> Programme {
     let src = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
     let main = std::fs::read_to_string(src.join("main.rs")).unwrap();
     let noms_de_tete = modules_de_tete(&main);
+    let lecteurs = noms_des_lecteurs(&main);
     assert!(
         !noms_de_tete.contains(RACINE),
         "un module s'appelle « {RACINE} » : renommer le pseudo-module"
@@ -567,9 +606,10 @@ fn lire_le_programme() -> Programme {
         "`use …::*` vers la racine, qui cache ses liens : {etoiles:?}"
     );
     Programme {
-        liens: resoudre(&liens, &noms_de_tete, &macros),
-        reexports: resoudre(&reexports, &noms_de_tete, &macros),
+        liens: resoudre(&liens, &noms_de_tete, &macros, &lecteurs),
+        reexports: resoudre(&reexports, &noms_de_tete, &macros, &lecteurs),
         noms_de_tete,
+        lecteurs,
         lus,
     }
 }
@@ -605,11 +645,12 @@ fn le_bas_n_importe_pas_le_haut() {
     } = programme();
     let lus = *lus;
     assert!(
-        lus > 300 && noms_de_tete.len() > 70 && liens.len() > 300,
-        "trop peu lu : {lus} fichiers, {} liens",
+        lus > 300 && noms_de_tete.len() > 60 && liens.len() > 300,
+        "trop peu lu : {lus} fichiers, {} modules de tête, {} liens",
+        noms_de_tete.len(),
         liens.len()
     );
-    for m in BAS.iter().chain(&VANTOOLS) {
+    for m in BAS.iter().filter(|m| **m != LECTEURS).chain(&VANTOOLS) {
         assert!(
             noms_de_tete.contains(*m),
             "{m} n'est plus un module de tête : mettre la liste à jour"
@@ -639,6 +680,72 @@ fn les_appels_vers_vantools_ne_grandissent_pas() {
          Écrits qui n'existent plus (les retirer de VERS_VANTOOLS) :\n{}",
         nouveaux.join("\n"),
         disparus.join("\n"),
+    );
+}
+
+/// La garde voit la crate des lecteurs : ce que src/main.rs en reprend existe dans lecteurs/src/lib.rs (un module
+/// `pub mod` ou une macro `#[macro_export]` de ses fichiers), le reste de Vanguard s'en sert bien par ces noms, et
+/// la crate ne dépend de rien du dépôt (lecteurs/Cargo.toml : aucune dépendance par chemin).
+#[test]
+fn la_crate_des_lecteurs_est_vue() {
+    let Programme {
+        noms_de_tete,
+        lecteurs,
+        liens,
+        ..
+    } = programme();
+    let dossier = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/lecteurs"));
+    let lib = std::fs::read_to_string(dossier.join("src/lib.rs")).unwrap();
+    let mut offerts: BTreeSet<String> = syn::parse_file(&lib)
+        .unwrap()
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Mod(m) if matches!(m.vis, syn::Visibility::Public(_)) => Some(m.ident.to_string()),
+            _ => None,
+        })
+        .collect();
+    // Les macros exportées, dans les fichiers de ces modules (`x.rs` ou `x/mod.rs`).
+    for m in offerts.clone() {
+        let seul = dossier.join(format!("src/{m}.rs"));
+        let fichier = if seul.is_file() {
+            seul
+        } else {
+            dossier.join(format!("src/{m}/mod.rs"))
+        };
+        let texte = std::fs::read_to_string(&fichier).unwrap_or_else(|e| panic!("{} : {e}", fichier.display()));
+        for i in syn::parse_file(&texte).unwrap().items {
+            if let Item::Macro(mac) = i
+                && let Some(nom) = mac.ident
+                && mac.attrs.iter().any(|a| a.path().is_ident("macro_export"))
+            {
+                offerts.insert(nom.to_string());
+            }
+        }
+    }
+    assert!(
+        lecteurs.len() >= 5,
+        "src/main.rs ne reprend presque rien des lecteurs : {lecteurs:?}"
+    );
+    let inconnus: Vec<&String> = lecteurs.difference(&offerts).collect();
+    assert!(
+        inconnus.is_empty(),
+        "repris de vanguard_lecteurs sans y être : {inconnus:?}"
+    );
+    assert!(
+        lecteurs.is_disjoint(noms_de_tete),
+        "un nom repris des lecteurs est aussi un module de Vanguard"
+    );
+    let vers_lecteurs = liens.keys().filter(|(_, vers)| vers == LECTEURS).count();
+    assert!(
+        vers_lecteurs >= 5,
+        "trop peu de modules liés aux lecteurs : {vers_lecteurs}"
+    );
+    let manifeste = std::fs::read_to_string(dossier.join("Cargo.toml")).unwrap();
+    let par_chemin: Vec<&str> = manifeste.lines().filter(|l| l.contains("path =")).collect();
+    assert!(
+        par_chemin.is_empty(),
+        "lecteurs/Cargo.toml : une dépendance par chemin (la crate ne dépend de rien du dépôt) : {par_chemin:?}"
     );
 }
 
@@ -733,7 +840,7 @@ fn lecture_des_liens() {
         PathBuf::from("/ici/b"),
     );
     let macros = BTreeMap::from([("m".to_string(), "dans_macro".to_string())]);
-    let liens = resoudre(&lu.liens, &noms_de_tete, &macros);
+    let liens = resoudre(&lu.liens, &noms_de_tete, &macros, &BTreeSet::new());
     let vers: Vec<&str> = liens.keys().map(|(_, v)| v.as_str()).collect();
     assert_eq!(
         vers,
@@ -752,7 +859,9 @@ fn lecture_des_liens() {
         ]
     );
     assert!(liens.keys().all(|(de, _)| de == "a"));
-    let reexports: Vec<(String, String)> = resoudre(&lu.reexports, &noms_de_tete, &macros).into_keys().collect();
+    let reexports: Vec<(String, String)> = resoudre(&lu.reexports, &noms_de_tete, &macros, &BTreeSet::new())
+        .into_keys()
+        .collect();
     assert_eq!(reexports, [("a".to_string(), "public".to_string())]);
     assert_eq!(lu.etoiles, Vec::<String>::new());
     let a_lire: Vec<(String, &Path, &Path)> = lu

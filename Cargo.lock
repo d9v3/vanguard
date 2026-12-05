@@ -4032,11 +4032,21 @@ dependencies = [
  "sha2 0.11.1",
  "syn 3.0.9",
  "tokio",
+ "vanguard-lecteurs",
  "windows",
  "winreg",
  "winresource",
  "yara-x",
  "zeroize",
+]
+
+[[package]]
+name = "vanguard-lecteurs"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "miniz_oxide",
+ "proptest",
 ]
 
 [[package]]

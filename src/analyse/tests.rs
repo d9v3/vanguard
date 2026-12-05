@@ -824,7 +824,7 @@ fn delai_et_donnees_partagees() {
         ..Bornes::default()
     };
     let debut = std::time::Instant::now();
-    let gros = crate::archives::deflate::tests::blocs_vides(4 << 20);
+    let gros = crate::archives::deflate::essais::blocs_vides(4 << 20);
     let a = super::analyser(&zip(&gros, 1, false), "a.zip", &bornes, &mut |_, _| {});
     assert!(
         a.manques().any(|(_, r)| *r == Raison::Delai),
@@ -838,7 +838,7 @@ fn delai_et_donnees_partagees() {
         "{:?}",
         debut.elapsed()
     );
-    let petit = crate::archives::deflate::tests::blocs_vides(16 << 10);
+    let petit = crate::archives::deflate::essais::blocs_vides(16 << 10);
     let a = analyse(&zip(&petit, 4, true), "a.zip");
     let partagees = a
         .parties

@@ -1,4 +1,4 @@
-//! Les entiers de SQLite (src/sqlite.rs) : un fichier fabriqué choisit chaque octet. Kani prouve, pour toutes les
+//! Les entiers de SQLite (lecteurs/src/sqlite.rs) : un fichier fabriqué choisit chaque octet. Kani prouve, pour toutes les
 //! entrées dans la borne, l'absence de panique et de débordement, et l'aller-retour avec l'encodage de SQLite.
 
 use super::{entier, taille_colonne, varint};

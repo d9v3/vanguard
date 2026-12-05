@@ -455,6 +455,15 @@ dependencies = [
  "sha1",
  "sha2",
  "unicode-general-category",
+ "vanguard-lecteurs",
+]
+
+[[package]]
+name = "vanguard-lecteurs"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "miniz_oxide",
 ]
 
 [[package]]

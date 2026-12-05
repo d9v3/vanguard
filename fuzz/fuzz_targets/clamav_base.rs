@@ -8,9 +8,7 @@
 
 use std::time::{Duration, Instant};
 
-#[allow(dead_code)]
-#[path = "../../src/archives/mod.rs"]
-mod archives;
+use vanguard_lecteurs::archives;
 
 // Les modules purs de la lecture, à la racine : ils se citent par `super::`, qui est ici la racine comme
 // src/protection/clamav/ l'est pour eux dans Vanguard. Le reste (base.rs : la confiance par le propriétaire des

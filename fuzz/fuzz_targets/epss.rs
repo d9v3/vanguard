@@ -9,9 +9,7 @@
 
 use std::collections::HashSet;
 
-#[allow(dead_code)]
-#[path = "../../src/archives/mod.rs"]
-mod archives;
+use vanguard_lecteurs::archives;
 
 #[allow(dead_code)]
 #[path = "../../src/protection/epss.rs"]

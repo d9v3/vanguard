@@ -5,24 +5,7 @@
 // Aucun unsafe ici ni dans ce que la cible inclut (src/, cales) : refusé sans recours, un allow ne compile pas.
 #![forbid(unsafe_code)]
 
-/// Les bornes du lecteur (`archives::Bornes`), à la place où il les attend.
-#[derive(Clone, Copy)]
-pub struct Bornes {
-    pub entrees: usize,
-    pub fichier: usize,
-    pub total: usize,
-}
-
-#[path = "../../src/archives/crc32.rs"]
-mod crc32;
-
-#[allow(dead_code)]
-#[path = "../../src/archives/deflate.rs"]
-mod deflate;
-
-#[allow(dead_code)]
-#[path = "../../src/archives/zip.rs"]
-mod zip;
+use vanguard_lecteurs::archives::{Bornes, deflate, zip};
 
 const BORNES: Bornes = Bornes {
     entrees: 1000,

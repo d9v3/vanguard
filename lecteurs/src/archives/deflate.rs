@@ -3,16 +3,16 @@
 //! ne jamais confondre « tout lu » et « lu jusqu'à la borne » : `decompress_to_vec_with_limit` rend une erreur dans
 //! les deux derniers cas, avec un tampon dont la longueur n'est pas celle des octets produits.
 //!
-//! Lecteur pur (miniz_oxide seul, sans `crate::`) : le banc de fuzzing l'inclut par son chemin.
+//! Lecteur pur (miniz_oxide seul, crate des lecteurs) : le banc de fuzzing le compile avec elle.
 
-// Ni débordement ni `as` : module lu par le banc de fuzzing, sur des données hostiles (Cargo.toml, [lints.clippy]).
+// Ni débordement ni `as` : module lu par le banc de fuzzing, sur des données hostiles (../Cargo.toml, [workspace.lints.clippy]).
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 // Ni `unsafe` : refusé sans recours, aucun `allow` intérieur ne le lève (garde : chaque_module_fuzze_refuse_unsafe).
 #![forbid(unsafe_code)]
 
 /// Comment le flux s'est arrêté.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Fin {
+pub enum Fin {
     /// Le bloc final a été lu : le contenu est entier.
     Complet,
     /// `limite` octets produits et le flux continuait (ou finissait pile là : on ne peut pas le savoir sans lire
@@ -33,7 +33,7 @@ const TRANCHE: usize = 64 << 10;
 
 /// Ce qu'a donné le flux : le contenu produit (entier ou non, voir `fin`) et le nombre d'octets compressés lus.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Inflate {
+pub struct Inflate {
     pub contenu: Vec<u8>,
     pub lus: usize,
     pub fin: Fin,
@@ -49,7 +49,7 @@ pub(crate) fn inflater(flux: &[u8], limite: usize) -> Inflate {
 /// `inflater`, arrêté à `echeance` (`Fin::Delai`) : les octets compressés sont donnés par tranches, et l'échéance
 /// regardée avant chacune sauf la première. Une échéance déjà passée laisse donc lire la première tranche : un flux
 /// court se lit toujours.
-pub(crate) fn inflater_avant(flux: &[u8], limite: usize, echeance: Option<std::time::Instant>) -> Inflate {
+pub fn inflater_avant(flux: &[u8], limite: usize, echeance: Option<std::time::Instant>) -> Inflate {
     use miniz_oxide::inflate::TINFLStatus;
     use miniz_oxide::inflate::core::{DecompressorOxide, decompress, inflate_flags};
     let mut sortie = vec![0u8; flux.len().saturating_mul(2).clamp(64, 64 << 10).min(limite)];
@@ -106,7 +106,7 @@ pub(crate) fn compresse_plausible(taille: usize) -> usize {
 /// Le contenu d'une entrée d'archive dont la taille est annoncée : entier et exactement de `taille` octets, ou rien.
 /// Le flux doit être plausible pour cette taille (`compresse_plausible`) et lu avant `echeance` : une entrée de blocs
 /// vides ne tient pas le processeur, que sa taille annoncée soit vraie ou non.
-pub(crate) fn entier_avant(flux: &[u8], taille: usize, echeance: std::time::Instant) -> Option<Vec<u8>> {
+pub fn entier_avant(flux: &[u8], taille: usize, echeance: std::time::Instant) -> Option<Vec<u8>> {
     if flux.len() > compresse_plausible(taille) {
         return None;
     }
@@ -120,8 +120,43 @@ pub(crate) fn entier_avant(flux: &[u8], taille: usize, echeance: std::time::Inst
     clippy::as_conversions,
     reason = "essais : y déborder fait échouer l'essai"
 )]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::missing_panics_doc,
+    reason = "fabriques d'essai, ouvertes aussi aux essais de Vanguard (fonction « essais ») : y planter fait échouer l'essai"
+)]
+#[cfg(any(test, feature = "essais"))]
+pub mod essais {
+    //! Des flux deflate fabriqués pour les essais d'ici et de Vanguard (analyse, extensions, empreintes).
+
+    /// Des blocs deflate vides (bloc fixe sans symbole, 10 bits), puis un bloc final stocké d'un octet.
+    pub fn blocs_vides(octets: usize) -> Vec<u8> {
+        let mut v = Vec::with_capacity(octets + 8);
+        while v.len() + 5 <= octets {
+            v.extend_from_slice(&[0x02, 0x08, 0x20, 0x80, 0x00]);
+        }
+        v.extend_from_slice(&[0x01, 0x01, 0x00, 0xFE, 0xFF, b'x']);
+        v
+    }
+
+    /// Des blocs vides (non finaux, alignés sur l'octet) puis `contenu` compressé : un flux valide, lent à lire.
+    pub fn vides_puis(vides: usize, contenu: &[u8]) -> Vec<u8> {
+        let mut flux = blocs_vides(vides);
+        flux.truncate(flux.len() - 6);
+        flux.extend(miniz_oxide::deflate::compress_to_vec(contenu, 6));
+        flux
+    }
+}
+
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    reason = "essais : y déborder fait échouer l'essai"
+)]
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
+    use super::essais::{blocs_vides, vides_puis};
     use super::*;
 
     #[test]
@@ -156,16 +191,6 @@ pub(crate) mod tests {
         assert!(flux.len() < 64 << 10);
         let lu = inflater(&flux, 1 << 20);
         assert_eq!((lu.fin, lu.contenu.len()), (Fin::Limite, 1 << 20));
-    }
-
-    /// Des blocs deflate vides (bloc fixe sans symbole, 10 bits), puis un bloc final stocké d'un octet.
-    pub(crate) fn blocs_vides(octets: usize) -> Vec<u8> {
-        let mut v = Vec::with_capacity(octets + 8);
-        while v.len() + 5 <= octets {
-            v.extend_from_slice(&[0x02, 0x08, 0x20, 0x80, 0x00]);
-        }
-        v.extend_from_slice(&[0x01, 0x01, 0x00, 0xFE, 0xFF, b'x']);
-        v
     }
 
     /// Un flux plus long qu'une tranche, suivi d'autre chose : lu entier, sa fin trouvée à l'octet près, comme d'un
@@ -209,14 +234,6 @@ pub(crate) mod tests {
         let lu = inflater_avant(&gros, 10, Some(debut));
         assert_eq!(lu.fin, Fin::Delai);
         assert!(lu.lus <= TRANCHE && lu.contenu.is_empty());
-    }
-
-    /// Des blocs vides (non finaux, alignés sur l'octet) puis `contenu` compressé : un flux valide, lent à lire.
-    pub(crate) fn vides_puis(vides: usize, contenu: &[u8]) -> Vec<u8> {
-        let mut flux = blocs_vides(vides);
-        flux.truncate(flux.len() - 6);
-        flux.extend(miniz_oxide::deflate::compress_to_vec(contenu, 6));
-        flux
     }
 
     /// Une entrée d'archive : lue entière à sa taille ; refusée si ses octets compressés ne sont pas plausibles pour

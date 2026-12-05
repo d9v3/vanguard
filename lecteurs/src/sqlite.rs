@@ -4,7 +4,7 @@
 //! bornée : une base abîmée ou fabriquée (page qui renvoie à elle-même, débordement sans fin, arbre trop profond) est
 //! refusée, jamais suivie. Le journal WAL n'est pas lu : l'appelant dit que les changements récents peuvent manquer.
 
-// Ni débordement ni `as` : module lu par le banc de fuzzing, sur des données hostiles (Cargo.toml, [lints.clippy]).
+// Ni débordement ni `as` : module lu par le banc de fuzzing, sur des données hostiles (../Cargo.toml, [workspace.lints.clippy]).
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 // Ni `unsafe` : refusé sans recours, aucun `allow` intérieur ne le lève (garde : chaque_module_fuzze_refuse_unsafe).
 #![forbid(unsafe_code)]
@@ -214,7 +214,7 @@ impl<'a> Sqlite<'a> {
 }
 
 /// Le nombre de lignes de la table `table` d'un fichier SQLite ; `None` si le fichier ne se lit pas ainsi.
-pub(crate) fn compter_lignes(octets: &[u8], table: &str) -> Option<usize> {
+pub fn compter_lignes(octets: &[u8], table: &str) -> Option<usize> {
     let db = Sqlite::ouvrir(octets)?;
     // L'octet de réserve ne change pas la lecture des en-têtes ; il est lu pour refuser un fichier incohérent.
     if db.reserve >= db.page {
@@ -227,18 +227,18 @@ pub(crate) fn compter_lignes(octets: &[u8], table: &str) -> Option<usize> {
 // ───────────────────────────── Lire des colonnes ─────────────────────────────
 
 #[cfg(target_os = "linux")]
-pub(crate) use colonnes::Valeur;
-#[cfg(any(target_os = "linux", test, fuzzing))]
-pub(crate) use colonnes::lignes;
+pub use colonnes::Valeur;
+#[cfg(any(target_os = "linux", test, fuzzing, feature = "essais"))]
+pub use colonnes::lignes;
 
-#[cfg(any(target_os = "linux", test, fuzzing))]
+#[cfg(any(target_os = "linux", test, fuzzing, feature = "essais"))]
 mod colonnes {
     use super::{Sqlite, taille_colonne, u32be, varint};
     use std::collections::HashSet;
 
     /// Une valeur lue dans une colonne. Les nombres à virgule et les blobs ne servent à aucun appelant : `Autre`.
     #[derive(Debug, Clone, PartialEq, Eq)]
-    pub(crate) enum Valeur {
+    pub enum Valeur {
         Nul,
         Entier(i64),
         Texte(String),
@@ -246,14 +246,14 @@ mod colonnes {
     }
 
     impl Valeur {
-        pub(crate) fn entier(&self) -> Option<i64> {
+        pub fn entier(&self) -> Option<i64> {
             match self {
                 Valeur::Entier(n) => Some(*n),
                 _ => None,
             }
         }
 
-        pub(crate) fn texte(&self) -> Option<&str> {
+        pub fn texte(&self) -> Option<&str> {
             match self {
                 Valeur::Texte(t) => Some(t),
                 _ => None,
@@ -464,7 +464,7 @@ mod colonnes {
     /// Les colonnes `colonnes` (par leur nom, sans égard à la casse) de chaque ligne de la table `table`, dans cet ordre ;
     /// une colonne que la table n'a pas, ou qu'une ligne ancienne n'a pas encore (ALTER TABLE), vaut `Nul`. `None` : pas
     /// une base SQLite, table absente, ou fichier abîmé (jamais une table vide à sa place).
-    pub(crate) fn lignes(octets: &[u8], table: &str, colonnes: &[&str]) -> Option<Vec<Vec<Valeur>>> {
+    pub fn lignes(octets: &[u8], table: &str, colonnes: &[&str]) -> Option<Vec<Vec<Valeur>>> {
         let db = Sqlite::ouvrir(octets)?;
         // Le format exige au moins 480 octets utiles par page : en dessous, le calcul du débordement n'a plus de sens.
         if db.utile().is_none_or(|u| u < 480) {
@@ -546,10 +546,10 @@ mod tests {
 
     #[test]
     fn lignes_de_login_data_comptees_page_par_page() {
-        let vide = include_bytes!("../assets/essais/login-data-vide.sqlite");
-        let trois = include_bytes!("../assets/essais/login-data-3.sqlite");
+        let vide = include_bytes!("../../assets/essais/login-data-vide.sqlite");
+        let trois = include_bytes!("../../assets/essais/login-data-3.sqlite");
         // 300 lignes sur des pages de 512 octets : l'arbre a des pages intérieures.
-        let trois_cents = include_bytes!("../assets/essais/login-data-300.sqlite");
+        let trois_cents = include_bytes!("../../assets/essais/login-data-300.sqlite");
         assert_eq!(compter_lignes(vide, "logins"), Some(0));
         assert_eq!(compter_lignes(trois, "logins"), Some(3));
         assert_eq!(compter_lignes(trois_cents, "logins"), Some(300));
@@ -589,7 +589,7 @@ mod tests {
     fn colonnes_de_tcc_lues_debordement_compris() {
         // Base inventée (python3, page de 512 octets) : le schéma de Big Sur, 205 lignes (pages intérieures), un client
         // de plus de 700 caractères (pages de débordement) ; le texte du schéma lui-même déborde de la page 1.
-        let base = include_bytes!("../assets/essais/tcc-bigsur.sqlite");
+        let base = include_bytes!("../../assets/essais/tcc-bigsur.sqlite");
         let l = lignes(
             base,
             "access",
@@ -620,7 +620,7 @@ mod tests {
         assert_eq!(admin, vec![vec![Valeur::Texte("version".into()), Valeur::Entier(15)]]);
         assert_eq!(lignes(base, "inexistante", &["x"]), None);
         // Avant Big Sur : « allowed » à la place d'« auth_value ».
-        let ancien = include_bytes!("../assets/essais/tcc-ancien.sqlite");
+        let ancien = include_bytes!("../../assets/essais/tcc-ancien.sqlite");
         let l = lignes(ancien, "access", &["service", "client", "auth_value", "allowed"]).unwrap();
         assert_eq!(l.len(), 3);
         assert_eq!((l[0][2].clone(), l[0][3].entier()), (Valeur::Nul, Some(1)));
@@ -812,5 +812,5 @@ mod tests {
 
 // Preuves bornées (Kani) : outils/preuves/, lancées par outils/preuves.sh ; jamais compilées ailleurs.
 #[cfg(kani)]
-#[path = "../outils/preuves/src/preuve_sqlite.rs"]
+#[path = "../../outils/preuves/src/preuve_sqlite.rs"]
 mod preuves;

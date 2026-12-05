@@ -4,7 +4,18 @@ version = "0.106.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 
+# Un espace de travail : Vanguard et ses lecteurs purs (lecteurs/, la crate vanguard-lecteurs), un seul Cargo.lock.
+# Les deux sont membres par défaut : cargo test, clippy, doc et build, lancés d'ici, les prennent ensemble. Les autres
+# crates du dépôt gardent leur propre espace de travail (fenêtre, banc de fuzzing, preuves de Kani, extensions) :
+# exclues, elles ne deviennent pas membres par erreur.
+[workspace]
+members = [".", "lecteurs"]
+default-members = [".", "lecteurs"]
+exclude = ["fenetre", "fuzz", "outils/preuves", "extensions/sdk", "extensions/exemples/rust-exemple"]
+
 [dependencies]
+# Les lecteurs purs (archives, PE, SQLite, masque, progression), repris sous leur nom dans src/main.rs.
+vanguard-lecteurs = { path = "lecteurs", version = "0.0.0" }
 argon2 = "0.6.0"
 blake3 = { version = "1.8.7", default-features = false, features = ["pure", "std"] }
 chacha20poly1305 = "0.11.0"
@@ -151,9 +162,13 @@ winresource = "0.1.34"
 syn = { version = "3.0.9", default-features = false, features = ["full", "parsing", "visit"] }
 proc-macro2 = { version = "1.0.107", default-features = false }
 
+# Les lints de tout l'espace de travail (Vanguard et lecteurs/, chacun par `[lints] workspace = true`) : une seule liste.
+[lints]
+workspace = true
+
 # Mode strict de clippy (pedantic) par défaut, sauf trois règles qui ne sont ici que du bruit :
 # noms propres dans les commentaires en français, longues fonctions d'audit, `use ui::*`.
-[lints.clippy]
+[workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 doc_markdown = "allow"
 too_many_lines = "allow"
@@ -188,14 +203,16 @@ unnecessary_safety_comment = "warn"
 # `ManuallyDrop` ou `Box::leak` disent à la place, et à la lecture, que l'oubli est voulu.
 mem_forget = "warn"
 
-# `fuzzing` : posé par cargo-fuzz pour le banc de fuzz/, qui inclut des modules de src/ par leur chemin (sqlite.rs
-# y ouvre sa lecture des colonnes, réservée à Linux ailleurs). Déclaré pour que la compilation de Vanguard ne le
+# `fuzzing` : posé par cargo-fuzz pour le banc de fuzz/, qui inclut des modules de src/ par leur chemin et dépend de
+# la crate des lecteurs (lecteurs/src/sqlite.rs y ouvre sa lecture des colonnes, réservée à Linux ailleurs). Déclaré pour que la compilation de Vanguard ne le
 # prenne pas pour une faute de frappe. `kani` : posé par le vérificateur Kani pour les preuves bornées de
-# outils/preuves/ (outils/preuves.sh), qui inclut de même sqlite.rs, zstd.rs et dns_client.rs.
-[lints.rust]
+# outils/preuves/ (outils/preuves.sh), qui inclut par leur chemin lecteurs/src/sqlite.rs, zstd.rs et dns_client.rs.
+[workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(kani)"] }
 
 [dev-dependencies]
+# Les fabriques d'essai des lecteurs (zip, PE, blocs deflate vides) pour les essais d'ici : jamais dans le programme.
+vanguard-lecteurs = { path = "lecteurs", version = "0.0.0", features = ["essais"] }
 proptest = "1.12.0"
 # La même lecture des sources pour le vocabulaire de la porte MCP (src/porte_mcp/sources.rs, par build.rs et par ses essais) :
 # l'arbre syntaxique, comme le compilateur, au lieu d'une lecture du texte faite à la main. Déjà dans l'arbre des

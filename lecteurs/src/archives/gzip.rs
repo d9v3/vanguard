@@ -4,21 +4,21 @@
 //! la taille écrits à la fin de chaque membre : un téléchargement coupé ou abîmé ne passe pas pour un fichier entier ;
 //! `degzip_en_flux`, la même, morceau par morceau, pour un gros fichier qu'on ne garde pas entier (EPSS).
 //!
-//! Lecteur pur (miniz_oxide seul, sans `crate::`) : le banc de fuzzing l'inclut par son chemin. Les deux lectures
+//! Lecteur pur (miniz_oxide seul, crate des lecteurs) : le banc de fuzzing le compile avec elle. Les deux lectures
 //! sont donc compilées partout, sans servir partout.
 
-// Ni débordement ni `as` : module lu par le banc de fuzzing, sur des données hostiles (Cargo.toml, [lints.clippy]).
+// Ni débordement ni `as` : module lu par le banc de fuzzing, sur des données hostiles (../Cargo.toml, [workspace.lints.clippy]).
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 // Ni `unsafe` : refusé sans recours, aucun `allow` intérieur ne le lève (garde : chaque_module_fuzze_refuse_unsafe).
 #![forbid(unsafe_code)]
 
 /// Les trois premiers octets d'un gzip (deflate, la seule méthode définie).
-pub(crate) fn est_gzip(octets: &[u8]) -> bool {
+pub fn est_gzip(octets: &[u8]) -> bool {
     octets.starts_with(&[0x1f, 0x8b, 8])
 }
 
 /// Où commence le flux deflate d'un membre qui commence en `debut`. `None` : pas du gzip, ou en-tête coupé.
-pub(crate) fn debut_du_flux(octets: &[u8], debut: usize) -> Option<usize> {
+pub fn debut_du_flux(octets: &[u8], debut: usize) -> Option<usize> {
     const FHCRC: u8 = 2;
     const FEXTRA: u8 = 4;
     const FNAME: u8 = 8;
@@ -49,15 +49,15 @@ pub(crate) fn debut_du_flux(octets: &[u8], debut: usize) -> Option<usize> {
     debut.checked_add(pos)
 }
 
-#[cfg(any(target_os = "linux", test))] // bases de pacman, mtree
+#[cfg(any(target_os = "linux", test, feature = "essais"))] // bases de pacman, mtree
 /// Le contenu d'un gzip : le premier membre, au plus `limite` octets. `None` si ce n'est pas du gzip, s'il est abîmé
 /// ou s'il dépasse la limite. La fin du membre (CRC, taille) n'est pas lue : un fichier de cet ordinateur, que le
 /// système de fichiers garde entier.
-pub(crate) fn degzip(octets: &[u8], limite: usize) -> Option<Vec<u8>> {
+pub fn degzip(octets: &[u8], limite: usize) -> Option<Vec<u8>> {
     degzip_avant(octets, limite, std::time::Instant::now().checked_add(DELAI)?)
 }
 
-#[cfg(any(target_os = "linux", test))] // bases de pacman, mtree
+#[cfg(any(target_os = "linux", test, feature = "essais"))] // bases de pacman, mtree
 /// `degzip`, lu avant `echeance`.
 fn degzip_avant(octets: &[u8], limite: usize, echeance: std::time::Instant) -> Option<Vec<u8>> {
     let pos = debut_du_flux(octets, 0)?;
@@ -81,16 +81,16 @@ fn membre_suivant(lus: usize, echeance: std::time::Instant) -> bool {
     lus == 0 || (lus < MEMBRES_MAX && std::time::Instant::now() < echeance)
 }
 
-#[cfg(any(windows, target_os = "linux", test, fuzzing))] // logiciels pas à jour, bases de ClamAV
+#[cfg(any(windows, target_os = "linux", test, fuzzing, feature = "essais"))] // logiciels pas à jour, bases de ClamAV
 /// Le contenu d'un gzip téléchargé, au plus `limite` octets en tout : chaque membre (un serveur peut en mettre
 /// plusieurs bout à bout) est décompressé, puis son CRC-32 et sa taille, écrits à sa fin, sont vérifiés. `None` : pas
 /// du gzip, coupé, abîmé, plus grand que la limite (une « bombe » de quelques Kio qui en donnerait des Go s'arrête à
 /// la limite), ou suivi d'autre chose qu'un membre.
-pub(crate) fn degzip_controle(octets: &[u8], limite: usize) -> Option<Vec<u8>> {
+pub fn degzip_controle(octets: &[u8], limite: usize) -> Option<Vec<u8>> {
     degzip_controle_avant(octets, limite, std::time::Instant::now().checked_add(DELAI)?)
 }
 
-#[cfg(any(windows, target_os = "linux", test, fuzzing))] // logiciels pas à jour, bases de ClamAV
+#[cfg(any(windows, target_os = "linux", test, fuzzing, feature = "essais"))] // logiciels pas à jour, bases de ClamAV
 /// `degzip_controle`, tous les membres lus avant `echeance`.
 fn degzip_controle_avant(octets: &[u8], limite: usize, echeance: std::time::Instant) -> Option<Vec<u8>> {
     let mut contenu = Vec::new();
@@ -136,7 +136,7 @@ const TRANCHE: usize = 64 << 10;
 /// tout est entier et contrôlé. `None` : pas du gzip, coupé, abîmé, plus grand que la limite, trop lent, ou `rappel`
 /// a dit stop (`false`). Les morceaux déjà passés à `rappel` avant un refus ne valent rien : celui qui les lit ne
 /// garde son résultat que sur `Some`.
-pub(crate) fn degzip_en_flux(octets: &[u8], limite: usize, rappel: &mut dyn FnMut(&[u8]) -> bool) -> Option<usize> {
+pub fn degzip_en_flux(octets: &[u8], limite: usize, rappel: &mut dyn FnMut(&[u8]) -> bool) -> Option<usize> {
     degzip_en_flux_avant(octets, limite, std::time::Instant::now().checked_add(DELAI)?, rappel)
 }
 
@@ -306,7 +306,7 @@ mod tests {
     fn blocs_vides_arretes_a_l_echeance() {
         let contenu = vec![b'a'; 1 << 16];
         let mut gz = SIMPLE.to_vec();
-        gz.extend(super::super::deflate::tests::vides_puis(256 << 10, &contenu));
+        gz.extend(super::super::deflate::essais::vides_puis(256 << 10, &contenu));
         gz.extend(crc32(&contenu).to_le_bytes());
         gz.extend(u32::try_from(contenu.len()).unwrap().to_le_bytes());
         let loin = std::time::Instant::now() + std::time::Duration::from_secs(600);
@@ -393,7 +393,7 @@ mod tests {
     fn en_flux_arrete_a_l_echeance() {
         let contenu = vec![b'a'; 1 << 16];
         let mut gz = SIMPLE.to_vec();
-        gz.extend(super::super::deflate::tests::vides_puis(256 << 10, &contenu));
+        gz.extend(super::super::deflate::essais::vides_puis(256 << 10, &contenu));
         gz.extend(crc32(&contenu).to_le_bytes());
         gz.extend(u32::try_from(contenu.len()).unwrap().to_le_bytes());
         let loin = std::time::Instant::now() + std::time::Duration::from_secs(600);

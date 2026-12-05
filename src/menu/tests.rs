@@ -929,14 +929,22 @@ fn module_hors_ligne(ligne: &str) -> Option<&str> {
         .then_some(nom)
 }
 
-/// Les modules de src/ que le banc de fuzzing compile, avec leur texte : ceux que fuzz/fuzz_targets/ et fuzz/cale/
-/// incluent par `#[path]` (écrit avec ou sans espaces) ou `include!`, puis, de proche en proche, chaque `mod x;`
-/// qu'ils déclarent hors essais et preuves de Kani.
+/// Les modules de src/ et de lecteurs/src/ que le banc de fuzzing compile, avec leur texte : ceux que
+/// fuzz/fuzz_targets/ et fuzz/cale/ incluent par `#[path]` (écrit avec ou sans espaces) ou `include!`, toute la crate
+/// des lecteurs (le banc en dépend), puis, de proche en proche, chaque `mod x;` qu'ils déclarent hors essais et
+/// preuves de Kani.
 fn modules_fuzzes() -> std::collections::BTreeMap<std::path::PathBuf, String> {
     use std::path::{Path, PathBuf};
     let racine = Path::new(env!("CARGO_MANIFEST_DIR"));
     let src = racine.join("src").canonicalize().unwrap();
-    let mut a_lire: Vec<PathBuf> = Vec::new();
+    let lecteurs = racine.join("lecteurs/src").canonicalize().unwrap();
+    // Le banc compile la crate des lecteurs entière (fuzz/Cargo.toml) : chacun de ses modules lit des données hostiles.
+    let manifeste = std::fs::read_to_string(racine.join("fuzz/Cargo.toml")).unwrap();
+    assert!(
+        manifeste.contains("\nvanguard-lecteurs = { path = \"../lecteurs\", version = \"0.0.0\" }\n"),
+        "fuzz/Cargo.toml ne dépend plus de la crate des lecteurs : mettre cette garde à jour"
+    );
+    let mut a_lire: Vec<PathBuf> = vec![lecteurs.join("lib.rs")];
     for d in ["fuzz/fuzz_targets", "fuzz/cale"] {
         for banc in std::fs::read_dir(racine.join(d)).unwrap() {
             let banc = banc.unwrap().path();
@@ -953,7 +961,7 @@ fn modules_fuzzes() -> std::collections::BTreeMap<std::path::PathBuf, String> {
             }
             for chemin in chemins {
                 let vrai = dossier.join(chemin).canonicalize().unwrap();
-                if vrai.starts_with(&src) {
+                if vrai.starts_with(&src) || vrai.starts_with(&lecteurs) {
                     a_lire.push(vrai);
                 }
             }
@@ -965,9 +973,10 @@ fn modules_fuzzes() -> std::collections::BTreeMap<std::path::PathBuf, String> {
             continue;
         }
         let texte = std::fs::read_to_string(&module).unwrap();
-        // Les enfants hors ligne : à côté d'un mod.rs, dans le dossier du même nom sinon (règle de rustc).
+        // Les enfants hors ligne : à côté d'un mod.rs ou de la racine d'une crate, dans le dossier du même nom sinon
+        // (règle de rustc).
         let dossier = module.parent().unwrap();
-        let sous = if module.file_name().unwrap() == "mod.rs" {
+        let sous = if module.file_name().unwrap() == "mod.rs" || module == lecteurs.join("lib.rs") {
             dossier.to_path_buf()
         } else {
             dossier.join(module.file_stem().unwrap())
@@ -1016,9 +1025,12 @@ fn chaque_module_fuzze_refuse_debordements_et_as() {
         // Chaque attribut qui nomme ces lints : l'en-tête, un `#[expect]`, ou l'`allow` d'un module d'essais.
         let mut fautes = Vec::new();
         for (attributs, element) in &groupes {
-            // Un module d'essais, hors ligne (`mod tests;`) ou écrit sur place (`mod tests {`).
-            let essais = attributs.iter().any(|a| a == "#[cfg(test)]")
-                && element.trim_start_matches("pub(crate) ").starts_with("mod ");
+            // Un module d'essais, hors ligne (`mod tests;`) ou écrit sur place (`mod tests {`) ; ou les fabriques
+            // d'essai d'un lecteur, ouvertes aussi aux essais de Vanguard (fonction « essais » de la crate).
+            let essais = attributs
+                .iter()
+                .any(|a| a == "#[cfg(test)]" || a == "#[cfg(any(test, feature = \"essais\"))]")
+                && sans_visibilite(element).starts_with("mod ");
             for a in attributs.iter().filter(|a| NOMS.iter().any(|n| a.contains(n))) {
                 // Un `#[expect]` dit pourquoi : sans raison, il tairait un calcul sans preuve.
                 let avec_raison = a.split_whitespace().collect::<String>().contains("reason=\"");
@@ -1377,7 +1389,7 @@ fn chaque_module_fuzze_refuse_unsafe() {
     let src = racine.join("src").canonicalize().unwrap();
     let fuzzes = modules_fuzzes();
     let mut fichiers = Vec::new();
-    let mut a_voir = vec![src.clone()];
+    let mut a_voir = vec![src.clone(), racine.join("lecteurs/src").canonicalize().unwrap()];
     while let Some(d) = a_voir.pop() {
         for e in std::fs::read_dir(&d).unwrap() {
             let p = e.unwrap().path();
@@ -1395,13 +1407,14 @@ fn chaque_module_fuzze_refuse_unsafe() {
     );
     assert!(
         fuzzes.keys().all(|m| fichiers.contains(m)),
-        "un module fuzzé hors de src/"
+        "un module fuzzé hors de src/ et de lecteurs/src/"
     );
+    let racine = racine.canonicalize().unwrap();
     let mut fautes = Vec::new();
     for f in &fichiers {
         let texte = std::fs::read_to_string(f).unwrap();
         for faute in fautes_envers_l_unsafe(&texte, fuzzes.contains_key(f), *f == src.join("main.rs")) {
-            fautes.push(format!("{} : {faute}", f.strip_prefix(&src).unwrap().display()));
+            fautes.push(format!("{} : {faute}", f.strip_prefix(&racine).unwrap().display()));
         }
     }
     assert!(fautes.is_empty(), "refus de l'unsafe :\n{}", fautes.join("\n"));
@@ -1889,14 +1902,17 @@ fn le_mode_d_emploi_de_la_cle_cite_chaque_outil() {
     assert_eq!(manquants, Vec::<String>::new());
 }
 
-/// Le tableau Structure de CONTRIBUTING.md et CONTRIBUTING.en.md nomme chaque fichier de src/ : par son chemin,
+/// Le tableau Structure de CONTRIBUTING.md et CONTRIBUTING.en.md nomme chaque fichier de src/ et de lecteurs/src/ : par son chemin,
 /// son nom seul dans une ligne qui en groupe plusieurs (`dns.rs`, `wifi.rs`), ou un dossier qui le contient quand
 /// la ligne vaut pour tout ce dossier (`src/machine/linux/`). Un module ajouté sans sa ligne arrête ce test.
 #[test]
 fn le_tableau_structure_nomme_chaque_module() {
     let fichiers: Vec<String> = {
         let mut tous = Vec::new();
-        let mut a_voir = vec![std::path::PathBuf::from(format!("{}/src", env!("CARGO_MANIFEST_DIR")))];
+        let mut a_voir = vec![
+            std::path::PathBuf::from(format!("{}/src", env!("CARGO_MANIFEST_DIR"))),
+            std::path::PathBuf::from(format!("{}/lecteurs/src", env!("CARGO_MANIFEST_DIR"))),
+        ];
         while let Some(d) = a_voir.pop() {
             for e in std::fs::read_dir(&d).unwrap().flatten() {
                 let p = e.path();

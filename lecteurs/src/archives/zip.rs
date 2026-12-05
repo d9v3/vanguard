@@ -3,7 +3,7 @@
 //! puis chaque entrée lue à la position que donne son en-tête local. La fin de répertoire zip64 n'est lue que pour
 //! les exports d'OSV (`fiches_avant`), et seulement exacte ; les champs zip64 d'une entrée ne le sont jamais.
 
-// Ni débordement ni `as` : module lu par le banc de fuzzing, sur des données hostiles (Cargo.toml, [lints.clippy]).
+// Ni débordement ni `as` : module lu par le banc de fuzzing, sur des données hostiles (../Cargo.toml, [workspace.lints.clippy]).
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 // Ni `unsafe` : refusé sans recours, aucun `allow` intérieur ne le lève (garde : chaque_module_fuzze_refuse_unsafe).
 #![forbid(unsafe_code)]
@@ -24,7 +24,7 @@ const DELAI_CONTROLE: std::time::Duration = std::time::Duration::from_secs(30);
 /// `fichier` octets annoncés par entrée, `total` en tout) est sautée ; une entrée dont le contenu ne se lit pas à la
 /// taille annoncée, ou plus de `DELAI_LECTURE` en tout, et la liste est vide : l'archive est jugée illisible. Le CRC
 /// n'est pas recalculé.
-pub(crate) fn lire(octets: &[u8], bornes: &Bornes) -> Vec<(String, Vec<u8>)> {
+pub fn lire(octets: &[u8], bornes: &Bornes) -> Vec<(String, Vec<u8>)> {
     let Some(echeance) = std::time::Instant::now().checked_add(DELAI_LECTURE) else {
         return Vec::new();
     };
@@ -32,7 +32,7 @@ pub(crate) fn lire(octets: &[u8], bornes: &Bornes) -> Vec<(String, Vec<u8>)> {
 }
 
 /// `lire`, avec son échéance.
-pub(crate) fn lire_avant(octets: &[u8], bornes: &Bornes, echeance: std::time::Instant) -> Vec<(String, Vec<u8>)> {
+pub fn lire_avant(octets: &[u8], bornes: &Bornes, echeance: std::time::Instant) -> Vec<(String, Vec<u8>)> {
     let Ok(entrees) = forme(octets, bornes, &Regles::ORDINAIRES) else {
         return Vec::new();
     };
@@ -82,7 +82,7 @@ fn contenu(octets: &[u8], e: &Entree, echeance: std::time::Instant) -> Result<Ve
 
 /// Pourquoi une archive n'est pas intacte (`controler`) ; le numéro est celui de l'entrée dans le répertoire central.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Defaut {
+pub enum Defaut {
     /// Pas de fin de répertoire central : pas un zip, ou coupé.
     PasUnZip,
     /// Zip64, ou une archive sur plusieurs disques : ces champs ne disent alors plus rien, tldr-pages n'en fait pas.
@@ -141,7 +141,7 @@ struct Entree<'a> {
 /// d'entrée cachée au-delà du nombre annoncé), et les entrées ne se chevauchent pas, comme le veut zipfile : chaque
 /// octet compressé n'est donc décompressé qu'une fois, et une archive où mille entrées désignent les mêmes 36 Mo ne
 /// coûte pas mille décompressions.
-pub(crate) fn controler(octets: &[u8], bornes: &Bornes) -> Result<Vec<String>, Defaut> {
+pub fn controler(octets: &[u8], bornes: &Bornes) -> Result<Vec<String>, Defaut> {
     let echeance = std::time::Instant::now()
         .checked_add(DELAI_CONTROLE)
         .ok_or(Defaut::Delai)?;
@@ -352,7 +352,7 @@ fn forme<'a>(octets: &'a [u8], bornes: &Bornes, regles: &Regles) -> Result<Vec<E
 
 /// Ce que `fiches_avant` a fait des entrées d'une archive.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Parcourues {
+pub struct Parcourues {
     /// Lues entières, à leur CRC, et données au rappel.
     pub lues: usize,
     /// Sautées sans être décompressées : plus grandes que `fichier`, au-delà de `total`, ou plus grandes que
@@ -373,7 +373,7 @@ pub(crate) type Rappel<'a> = dyn FnMut(&[u8], &[u8], usize) + 'a;
 /// d'entrée n'est jamais un chemin : rien n'est écrit, et un nom qui ne désigne pas un fichier à plat est écarté et
 /// compté. `echeance` est regardée à chaque entrée, de la forme comme du contenu ; dépassée, l'archive est refusée
 /// (`Delai`), même si le rappel a déjà reçu des fiches.
-pub(crate) fn fiches_avant(
+pub fn fiches_avant(
     octets: &[u8],
     bornes: &Bornes,
     rapport: usize,
@@ -470,7 +470,7 @@ fn donnees_locales(octets: &[u8], local: usize, compresse: usize) -> Option<std:
 
 /// D'où vient une entrée vue par `parcourir`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Provenance {
+pub enum Provenance {
     /// Du répertoire central, dans le nombre annoncé par sa fin.
     Centrale,
     /// Du répertoire central, au-delà du nombre annoncé : un lecteur qui se fie au nombre ne la voit pas.
@@ -482,7 +482,7 @@ pub(crate) enum Provenance {
 
 /// Une entrée vue, avant décompression.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Vue {
+pub struct Vue {
     /// Le nom tel qu'écrit (UTF-8 si `utf8`, sinon une page de code que le format ne dit pas).
     pub nom: Vec<u8>,
     /// Le nom de l'en-tête local, s'il se lit (pour une entrée centrale).
@@ -510,7 +510,7 @@ pub(crate) struct Vue {
 /// Ce que `parcourir` a vu de l'archive.
 #[allow(clippy::struct_excessive_bools)] // des constats, chacun pour lui-même
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Parcours {
+pub struct Parcours {
     pub entrees: Vec<Vue>,
     /// La fin du répertoire central a été trouvée (sinon : coupée, ou pas une archive complète).
     pub fin_trouvee: bool,
@@ -556,7 +556,7 @@ fn champ_libre(champs: &[u8], id: u16) -> Option<&[u8]> {
 
 /// Les entrées de l'archive `octets`, sans rien décompresser : le répertoire central entier (même au-delà du nombre
 /// annoncé), puis chaque en-tête local qu'il ne désigne pas. Au plus `entrees_max` entrées.
-pub(crate) fn parcourir(octets: &[u8], entrees_max: usize) -> Parcours {
+pub fn parcourir(octets: &[u8], entrees_max: usize) -> Parcours {
     let mut p = Parcours::default();
     let fin = (0..octets.len().saturating_sub(21))
         .rev()
@@ -836,7 +836,7 @@ fn entree_locale(octets: &[u8], local: usize) -> Option<Vue> {
 
 /// Pourquoi une entrée n'est pas extraite.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Refus {
+pub enum Refus {
     /// Chiffrée (bit 0 ou 6, ou méthode 99 d'AES) : rien ne se lit sans le mot de passe.
     Chiffree,
     /// Une méthode que Vanguard ne décompresse pas (bzip2, LZMA, zstd, deflate64…).
@@ -863,7 +863,7 @@ impl std::error::Error for Refus {}
 /// Une entrée extraite : son contenu (entier ou non : `fin`), et si son CRC-32 est celui annoncé (`None` : contenu
 /// pas entier, ou CRC écrit seulement après les données).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Extrait {
+pub struct Extrait {
     pub contenu: Vec<u8>,
     pub fin: super::deflate::Fin,
     pub crc_juste: Option<bool>,
@@ -873,7 +873,7 @@ pub(crate) struct Extrait {
 
 /// Le contenu de l'entrée `vue` de `octets`, au plus `limite` octets : stockée ou deflate seulement, le flux deflate
 /// arrêté à `echeance` (`Fin::Delai`) : une seule entrée de blocs vides ne dépasse plus le délai de l'analyse.
-pub(crate) fn extraire_avant(
+pub fn extraire_avant(
     octets: &[u8],
     vue: &Vue,
     limite: usize,
@@ -916,8 +916,14 @@ pub(crate) fn extraire_avant(
     })
 }
 
-#[cfg(test)]
-pub(crate) mod essais {
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::missing_panics_doc,
+    reason = "fabriques d'essai, ouvertes aussi aux essais de Vanguard (fonction « essais ») : y planter fait échouer l'essai"
+)]
+#[cfg(any(test, feature = "essais"))]
+pub mod essais {
     //! Des archives zip fabriquées pour les tests d'ici et de la clé (`guide::tldr::cle`) : aucun zip tiers.
 
     /// Chaque défaut et chaque refus se dit dans les deux langues, le numéro d'entrée dedans.
@@ -949,7 +955,7 @@ pub(crate) mod essais {
     }
 
     /// Un zip fabriqué ici : (nom, méthode, contenu), le CRC calculé par `crc32`, les tailles justes.
-    pub(crate) fn archive_controlee(entrees: &[(&str, u16, &[u8])]) -> Vec<u8> {
+    pub fn archive_controlee(entrees: &[(&str, u16, &[u8])]) -> Vec<u8> {
         let mut zip = Vec::new();
         let mut central = Vec::new();
         for (nom, methode, contenu) in entrees {
@@ -1289,7 +1295,7 @@ mod tests {
     /// décompresser.
     #[test]
     fn lire_refuse_les_entrees_qui_partagent_leurs_donnees() {
-        let donnees = crate::archives::deflate::tests::blocs_vides(64 << 10);
+        let donnees = crate::archives::deflate::essais::blocs_vides(64 << 10);
         let crc = super::super::crc32::crc32(b"x");
         let nom = b"pages/linux/a.md";
         let mut zip = Vec::new();
@@ -1373,7 +1379,7 @@ mod tests {
             fichier: 1 << 20,
             total: 1 << 20,
         };
-        let vides = crate::archives::deflate::tests::blocs_vides(64 << 10);
+        let vides = crate::archives::deflate::essais::blocs_vides(64 << 10);
         let piegee = archive(&[("pages/linux/a.md", vides, 8, 1)]);
         assert_eq!(lire(&piegee, &bornes), []);
         assert_eq!(controler(&piegee, &bornes), Err(Defaut::Demesuree));
@@ -1395,7 +1401,7 @@ mod tests {
     #[test]
     fn lire_s_arrete_a_l_echeance() {
         let noms: Vec<String> = (0..16).map(|n| format!("pages/linux/{n}.md")).collect();
-        let vides = crate::archives::deflate::tests::blocs_vides(1000);
+        let vides = crate::archives::deflate::essais::blocs_vides(1000);
         let entrees: Vec<(&str, Vec<u8>, u16, u32)> = noms.iter().map(|n| (n.as_str(), vides.clone(), 8, 1)).collect();
         let zip = archive(&entrees);
         let bornes = Bornes {
@@ -1701,7 +1707,7 @@ mod tests {
     /// et la fin zip64 d'un autre programme que le nôtre se lisent pareil.
     #[test]
     fn graines_d_osv_se_lisent() {
-        let ordinaire = fiches(include_bytes!("../../fuzz/graines/zip/osv.zip")).unwrap();
+        let ordinaire = fiches(include_bytes!("../../../fuzz/graines/zip/osv.zip")).unwrap();
         assert_eq!(
             ordinaire.1,
             Parcourues {
@@ -1712,7 +1718,7 @@ mod tests {
         );
         assert!(ordinaire.0[0].1.starts_with(b"{\"id\":\"MAL-2099-1\""));
         assert_eq!(
-            fiches(include_bytes!("../../fuzz/graines/zip/osv-zip64.zip")).unwrap(),
+            fiches(include_bytes!("../../../fuzz/graines/zip/osv-zip64.zip")).unwrap(),
             ordinaire
         );
     }

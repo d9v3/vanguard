@@ -1,0 +1,31 @@
+# Les lecteurs purs de Vanguard : des formats lus sur des données hostiles (archives gzip, tar et zip, PE, SQLite),
+# le masquage des mots d'attaque et la ligne de progression de la fenêtre. Une crate du même dépôt (l'espace de
+# travail de ../Cargo.toml), jamais publiée : Vanguard s'en sert par son chemin, le banc de fuzzing (fuzz/) aussi.
+# Aucune dépendance vers Vanguard : Cargo refuse un cycle, et c'est la règle de la crate (CONTRIBUTING.md).
+[package]
+name = "vanguard-lecteurs"
+# Jamais publiée ni livrée seule : le numéro de version de Vanguard est celui de ../Cargo.toml ; celui-ci ne bouge pas
+# (Vanguard et le banc le demandent exactement, une dépendance par chemin sans version étant refusée par cargo deny).
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+miniz_oxide = "0.9.1"
+
+[target."cfg(unix)".dependencies]
+# O_NONBLOCK à l'ouverture d'un .exe (pe.rs) : un tube nommé ne bloque pas la lecture.
+libc = "0.2.191"
+
+[features]
+# Les fabriques d'essai (archives zip, PE fabriqués, blocs deflate vides) et ce que seuls les essais appellent hors
+# de Windows : pour les essais de Vanguard, qui l'ouvrent en dépendance d'essai (../Cargo.toml). Jamais dans le
+# programme publié (`cargo tree -e normal -i vanguard-lecteurs` ne la montre pas).
+essais = []
+
+[dev-dependencies]
+proptest = "1.12.0"
+
+[lints]
+workspace = true

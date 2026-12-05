@@ -3,7 +3,10 @@
 //! Jamais sur la sortie : le JSON reste identique, avec ou sans. La fenêtre la relit strictement
 //! (`fenetre/src/progression.rs`) ; ici, la ligne est bornée de la même façon (nombres de 1 à 9999, libellé court,
 //! sans caractère de contrôle), pour qu'aucune étape écrite ne soit refusée là-bas.
+// Ni débordement ni `as` : module lu par le banc de fuzzing, qui dépend de toute la crate des lecteurs.
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
+// Ni `unsafe` : refusé sans recours, aucun `allow` intérieur ne le lève (garde : chaque_module_fuzze_refuse_unsafe).
+#![forbid(unsafe_code)]
 
 use std::sync::OnceLock;
 

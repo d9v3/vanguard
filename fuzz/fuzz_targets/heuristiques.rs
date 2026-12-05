@@ -6,13 +6,9 @@
 // Aucun unsafe ici ni dans ce que la cible inclut (src/, cales) : refusé sans recours, un allow ne compile pas.
 #![forbid(unsafe_code)]
 
-#[allow(dead_code)]
-#[path = "../../src/archives/mod.rs"]
-mod archives;
+use vanguard_lecteurs::archives;
 
-#[allow(dead_code)]
-#[path = "../../src/pe.rs"]
-mod pe;
+use vanguard_lecteurs::pe;
 
 #[allow(dead_code, unused_imports)]
 #[path = "../../src/analyse/mod.rs"]

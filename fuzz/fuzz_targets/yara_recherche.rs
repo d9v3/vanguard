@@ -1,4 +1,4 @@
-//! Le moteur YARA (src/protection/moteur_yara.rs, motifs.rs, champs pe de src/pe.rs) sur des données hostiles, avec
+//! Le moteur YARA (src/protection/moteur_yara.rs, motifs.rs, champs pe de lecteurs/src/pe.rs) sur des données hostiles, avec
 //! les 308 règles d'origine : fichiers et mémoire de processus piégés, en-têtes PE et ELF qui mentent. Jamais de
 //! panique, et le flux lu par petits blocs trouve exactement ce que trouve le tampon.
 #![no_main]
@@ -7,9 +7,7 @@
 
 use std::sync::OnceLock;
 
-#[allow(dead_code)]
-#[path = "../../src/pe.rs"]
-mod pe;
+use vanguard_lecteurs::pe;
 
 // Les trois modules du moteur, côte à côte comme dans src/protection/ (ils se citent par `super::`).
 #[allow(dead_code)]

@@ -5,9 +5,7 @@
 // Aucun unsafe ici ni dans ce que la cible inclut (src/, cales) : refusé sans recours, un allow ne compile pas.
 #![forbid(unsafe_code)]
 
-#[allow(dead_code)]
-#[path = "../../src/pe.rs"]
-mod pe;
+use vanguard_lecteurs::pe;
 
 // Les trois modules du moteur, côte à côte comme dans src/protection/ (ils se citent par `super::`).
 #[allow(dead_code)]

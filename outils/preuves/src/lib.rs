@@ -1,4 +1,4 @@
-//! Racine des preuves bornées (Kani) : trois lecteurs de données hostiles, inclus tels quels depuis src/, avec la
+//! Racine des preuves bornées (Kani) : trois lecteurs de données hostiles, inclus tels quels depuis src/ et lecteurs/src/, avec la
 //! cale réseau du banc de fuzzing pour le client DNS. Les preuves sont dans preuve_*.rs, à côté.
 
 // Les modules ne servent ici qu'à leurs preuves : le reste n'y est ni appelé ni réexporté.
@@ -7,7 +7,7 @@
 #[path = "../../../fuzz/cale/reseau.rs"]
 mod reseau;
 
-#[path = "../../../src/sqlite.rs"]
+#[path = "../../../lecteurs/src/sqlite.rs"]
 mod sqlite;
 
 #[path = "../../../src/machine/linux/zstd.rs"]

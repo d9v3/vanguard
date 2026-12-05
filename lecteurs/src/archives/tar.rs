@@ -4,9 +4,9 @@
 //! de git archive (un commentaire) est sauté. Seuls les fichiers ordinaires sont rendus ; liens, dossiers et le reste
 //! sont sautés, jamais suivis.
 //!
-//! Lecteur pur, sans `crate::` : le banc de fuzzing l'inclut par son chemin.
+//! Lecteur pur (crate des lecteurs) : le banc de fuzzing le compile avec elle.
 
-// Ni débordement ni `as` : module lu par le banc de fuzzing, sur des données hostiles (Cargo.toml, [lints.clippy]).
+// Ni débordement ni `as` : module lu par le banc de fuzzing, sur des données hostiles (../Cargo.toml, [workspace.lints.clippy]).
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 // Ni `unsafe` : refusé sans recours, aucun `allow` intérieur ne le lève (garde : chaque_module_fuzze_refuse_unsafe).
 #![forbid(unsafe_code)]
@@ -16,7 +16,7 @@ use super::Bornes;
 /// Ce qu'une archive a donné : les fichiers gardés (nom, contenu) et le nombre de ceux qui étaient voulus mais trop
 /// gros pour être lus (à dire, jamais à taire).
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Lus {
+pub struct Lus {
     pub fichiers: Vec<(String, Vec<u8>)>,
     pub trop_gros: usize,
 }
@@ -24,7 +24,7 @@ pub(crate) struct Lus {
 /// Une entrée vue par `parcourir` : son nom complet (pax, GNU ou ustar), son type (octet 156 de l'en-tête : `0` ou
 /// nul pour un fichier ordinaire, `5` un dossier, `1` et `2` des liens…), son contenu et la position de son en-tête.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Entree<'a> {
+pub struct Entree<'a> {
     pub nom: String,
     pub type_: u8,
     pub contenu: &'a [u8],
@@ -33,7 +33,7 @@ pub(crate) struct Entree<'a> {
 
 /// Comment s'est arrêté `parcourir`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FinTar {
+pub enum FinTar {
     /// Le bloc nul de fin : tout a été vu.
     Fin,
     /// Coupée avant ses blocs de fin, ou un contenu qui déborde du fichier.
@@ -48,7 +48,7 @@ pub(crate) enum FinTar {
 
 /// Chaque entrée de `tar` (sauf les en-têtes pax « x » et « g » et les noms longs GNU « L » et « K », appliqués à
 /// l'entrée qui suit), dans l'ordre, au plus `entrees` en-têtes parcourus.
-pub(crate) fn parcourir<'a>(
+pub fn parcourir<'a>(
     tar: &'a [u8],
     entrees: usize,
     mut visiteur: impl FnMut(Entree<'a>) -> std::ops::ControlFlow<()>,
@@ -126,7 +126,7 @@ pub(crate) fn parcourir<'a>(
 /// fin (ce qui manque ne doit pas passer pour absent), taille illisible, ou une borne dépassée (`entrees` en-têtes
 /// parcourus, `total` octets gardés). Un fichier voulu de plus de `fichier` octets est sauté sans être lu, et
 /// compté dans `trop_gros`. Dossiers, liens et le reste sont sautés, jamais suivis.
-pub(crate) fn fichiers(tar: &[u8], bornes: &Bornes, mut garder: impl FnMut(&str) -> bool) -> Option<Lus> {
+pub fn fichiers(tar: &[u8], bornes: &Bornes, mut garder: impl FnMut(&str) -> bool) -> Option<Lus> {
     use std::ops::ControlFlow;
     let mut lus = Lus::default();
     let mut total = 0usize;

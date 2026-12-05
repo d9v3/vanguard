@@ -12,9 +12,9 @@
 //! dans le vanguard.exe compilé avant de le livrer (`vanguard deploiement verifier-binaire`), comme la compilation
 //! reproductible de la CI : d'où ce module compilé partout, et pas seulement sous Windows.
 //!
-//! Lecteur pur, sans `crate::` : le banc de fuzzing l'inclut par son chemin.
+//! Lecteur pur (crate des lecteurs) : le banc de fuzzing le compile avec elle.
 
-// Ni débordement ni `as` : module lu par le banc de fuzzing, sur des données hostiles (Cargo.toml, [lints.clippy]).
+// Ni débordement ni `as` : module lu par le banc de fuzzing, sur des données hostiles (../Cargo.toml, [workspace.lints.clippy]).
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 // Ni `unsafe` : refusé sans recours, aucun `allow` intérieur ne le lève (garde : chaque_module_fuzze_refuse_unsafe).
 #![forbid(unsafe_code)]
@@ -33,7 +33,7 @@ const VERSION_MAX: u32 = 64 << 10;
 /// Octets lus en tout dans un fichier.
 const LUS_MAX: usize = 256 << 10;
 /// Le type RT_VERSION.
-#[cfg(any(windows, test, fuzzing))]
+#[cfg(any(windows, test, fuzzing, feature = "essais"))]
 const RT_VERSION: u32 = 16;
 /// Le type RT_MANIFEST, et le numéro du manifeste qu'un .exe porte pour son propre processus
 /// (CREATEPROCESS_MANIFEST_RESOURCE_ID) : le seul que Windows lit en le lançant.
@@ -55,25 +55,25 @@ pub(crate) const RELOCS_STRIPPED: u16 = 0x1;
 /// IMAGE_FILE_LARGE_ADDRESS_AWARE (Characteristics de l'en-tête COFF) : l'image accepte des adresses au-delà de 2 Gio.
 /// /HIGHENTROPYVA l'exige (documentation de l'éditeur de liens de Microsoft) : sans lui, l'ASLR à haute entropie
 /// annoncé n'a pas l'espace pour placer l'image haut.
-pub(crate) const LARGE_ADDRESS_AWARE: u16 = 0x20;
+pub const LARGE_ADDRESS_AWARE: u16 = 0x20;
 /// Champ DllCharacteristics de l'en-tête facultatif (même décalage, 70, en PE32 et PE32+).
-pub(crate) const HIGH_ENTROPY_VA: u16 = 0x20;
-pub(crate) const DYNAMIC_BASE: u16 = 0x40;
-pub(crate) const NX_COMPAT: u16 = 0x100;
-pub(crate) const GUARD_CF: u16 = 0x4000;
+pub const HIGH_ENTROPY_VA: u16 = 0x20;
+pub const DYNAMIC_BASE: u16 = 0x40;
+pub const NX_COMPAT: u16 = 0x100;
+pub const GUARD_CF: u16 = 0x4000;
 /// DependentLoadFlags est au décalage 78 (2 octets) d'IMAGE_LOAD_CONFIG_DIRECTORY64 : Windows ne le lit que si la
 /// taille annoncée du répertoire le couvre.
 const DRAPEAUX_DE_CHARGEMENT: u32 = 78;
 pub(crate) const TAILLE_MIN_DRAPEAUX: u32 = DRAPEAUX_DE_CHARGEMENT + 2;
 /// LOAD_LIBRARY_SEARCH_SYSTEM32.
-pub(crate) const SYSTEM32_SEULEMENT: u16 = 0x800;
+pub const SYSTEM32_SEULEMENT: u16 = 0x800;
 /// La signature de VS_FIXEDFILEINFO.
-#[cfg(any(windows, test, fuzzing))]
+#[cfg(any(windows, test, fuzzing, feature = "essais"))]
 const SIGNATURE: u32 = 0xFEEF_04BD;
 
 /// L'architecture d'un exécutable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Machine {
+pub enum Machine {
     X86,
     X64,
     Arm64,
@@ -82,7 +82,7 @@ pub(crate) enum Machine {
 
 impl Machine {
     /// Le champ Machine de l'en-tête COFF.
-    pub(crate) fn champ(self) -> u16 {
+    pub fn champ(self) -> u16 {
         match self {
             Machine::X86 => 0x014c,
             Machine::X64 => 0x8664,
@@ -102,9 +102,9 @@ impl Machine {
 }
 
 /// Ce que dit un exécutable : version du fichier et du produit (quatre nombres de 16 bits chacune), architecture.
-#[cfg(any(windows, test, fuzzing))]
+#[cfg(any(windows, test, fuzzing, feature = "essais"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct InfoPe {
+pub struct InfoPe {
     pub fichier: [u16; 4],
     pub produit: [u16; 4],
     pub machine: Machine,
@@ -112,13 +112,13 @@ pub(crate) struct InfoPe {
 
 /// Pourquoi la version d'un exécutable n'a pas été lue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Echec {
+pub enum Echec {
     /// Le fichier ne s'ouvre pas (absent, interdit…).
     Ouverture(std::io::ErrorKind),
     /// Pas un fichier ordinaire (dossier, tube nommé).
     PasUnFichier,
     /// Pas un exécutable PE, pas de ressource de version, ou une forme refusée.
-    #[cfg_attr(not(any(windows, test, fuzzing)), allow(dead_code))]
+    #[cfg_attr(not(any(windows, test, fuzzing, feature = "essais")), allow(dead_code))]
     Format,
 }
 
@@ -137,14 +137,14 @@ impl std::fmt::Display for Echec {
 impl std::error::Error for Echec {}
 
 /// La version de l'exécutable `chemin`. Un fichier ordinaire seulement (un tube nommé bloquerait la lecture).
-#[cfg(any(windows, test, fuzzing))] // logiciels pas à jour, sous Windows
-pub(crate) fn version(chemin: &Path) -> Result<InfoPe, Echec> {
+#[cfg(any(windows, test, fuzzing, feature = "essais"))] // logiciels pas à jour, sous Windows
+pub fn version(chemin: &Path) -> Result<InfoPe, Echec> {
     let (mut fichier, taille) = ouvrir(chemin)?;
     lire(&mut fichier, taille).ok_or(Echec::Format)
 }
 
 /// Un fichier ordinaire ouvert sans attendre (un tube nommé bloquerait la lecture), et sa taille.
-pub(crate) fn ouvrir(chemin: &Path) -> Result<(std::fs::File, u64), Echec> {
+pub fn ouvrir(chemin: &Path) -> Result<(std::fs::File, u64), Echec> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -328,8 +328,8 @@ fn entetes<R: Read + Seek>(l: &mut Lecteur<'_, R>) -> Option<Entetes> {
 
 /// La version et l'architecture d'un exécutable de `taille` octets. `None` : pas un PE, pas de ressource de version,
 /// ou une forme refusée.
-#[cfg(any(windows, test, fuzzing))] // logiciels pas à jour, sous Windows
-pub(crate) fn lire<R: Read + Seek>(source: &mut R, taille: u64) -> Option<InfoPe> {
+#[cfg(any(windows, test, fuzzing, feature = "essais"))] // logiciels pas à jour, sous Windows
+pub fn lire<R: Read + Seek>(source: &mut R, taille: u64) -> Option<InfoPe> {
     let mut l = Lecteur { source, taille, lus: 0 };
     let e = entetes(&mut l)?;
     let (rva_ressources, _) = e.repertoire(&mut l, REPERTOIRE_RESSOURCES)?;
@@ -345,7 +345,7 @@ pub(crate) fn lire<R: Read + Seek>(source: &mut R, taille: u64) -> Option<InfoPe
 /// Le répertoire « Load Config » d'un PE 64 bits, tel que Windows le lit : la taille annoncée par la table des
 /// répertoires, celle écrite au début de la structure, et DependentLoadFlags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct LoadConfig {
+pub struct LoadConfig {
     pub taille_repertoire: u32,
     pub taille: u32,
     pub drapeaux: u16,
@@ -356,7 +356,7 @@ impl LoadConfig {
     /// tailles : une taille plus courte laisserait le champ ignoré, quelle que soit sa valeur. Les deux tailles
     /// doivent aussi être égales, comme les écrivent GNU ld, lld et MSVC : deux valeurs différentes, c'est une image
     /// retouchée dont on ne sait pas laquelle Windows croira.
-    pub(crate) fn system32_seulement(&self) -> bool {
+    pub fn system32_seulement(&self) -> bool {
         self.taille >= TAILLE_MIN_DRAPEAUX
             && self.taille_repertoire == self.taille
             && self.drapeaux == SYSTEM32_SEULEMENT
@@ -365,7 +365,7 @@ impl LoadConfig {
 
 /// Les protections que l'éditeur de liens a posées sur l'image, telles que le chargeur de Windows les lit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Durcissement {
+pub struct Durcissement {
     /// L'architecture de l'en-tête COFF : un programme livré pour une autre ne démarrerait pas.
     pub machine: Machine,
     pub pe32_plus: bool,
@@ -382,12 +382,12 @@ pub(crate) struct Durcissement {
 
 impl Durcissement {
     /// Les drapeaux `drapeaux` de DllCharacteristics sont-ils tous là ?
-    pub(crate) fn a(self, drapeaux: u16) -> bool {
+    pub fn a(self, drapeaux: u16) -> bool {
         self.dll_caracteristiques & drapeaux == drapeaux
     }
 
     /// Les relocalisations sont-elles là, et pas retirées (RELOCS_STRIPPED) ?
-    pub(crate) fn relocalisable(self) -> bool {
+    pub fn relocalisable(self) -> bool {
         self.relocalisations && self.caracteristiques & RELOCS_STRIPPED == 0
     }
 }
@@ -395,7 +395,7 @@ impl Durcissement {
 /// Les gardes d'un exécutable : son Load Config (PE32+ seulement) et son manifeste, chacun `None` quand il manque ou
 /// ne se lit pas ; ses protections, toujours lues avec les en-têtes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Gardes {
+pub struct Gardes {
     pub load_config: Option<LoadConfig>,
     pub manifeste: Option<Vec<u8>>,
     pub durcissement: Durcissement,
@@ -437,7 +437,7 @@ fn cet<R: Read + Seek>(l: &mut Lecteur<'_, R>, e: &Entetes) -> bool {
 }
 
 /// Les gardes d'un exécutable de `taille` octets. `None` : pas un PE, ou des en-têtes refusés.
-pub(crate) fn lire_gardes<R: Read + Seek>(source: &mut R, taille: u64) -> Option<Gardes> {
+pub fn lire_gardes<R: Read + Seek>(source: &mut R, taille: u64) -> Option<Gardes> {
     let mut l = Lecteur { source, taille, lus: 0 };
     let e = entetes(&mut l)?;
     let load_config = e
@@ -480,8 +480,8 @@ pub(crate) fn lire_gardes<R: Read + Seek>(source: &mut R, taille: u64) -> Option
 
 /// Les gardes de l'exécutable `chemin`, lu sans être lancé. Un fichier ordinaire seulement. Le déploiement lit le
 /// fichier une seule fois (`deploiement::binaire`) ; seul l'essai du programme Windows lui-même passe par ici.
-#[cfg(all(windows, test))]
-pub(crate) fn gardes(chemin: &Path) -> Result<Gardes, Echec> {
+#[cfg(all(windows, any(test, feature = "essais")))]
+pub fn gardes(chemin: &Path) -> Result<Gardes, Echec> {
     let (mut fichier, taille) = ouvrir(chemin)?;
     lire_gardes(&mut fichier, taille).ok_or(Echec::Format)
 }
@@ -576,7 +576,7 @@ fn ressource<R: Read + Seek>(
 
 /// VS_VERSIONINFO : longueur, longueur de la valeur, type, la clé « VS_VERSION_INFO » en UTF-16, un alignement sur
 /// 4 octets, puis VS_FIXEDFILEINFO (52 octets, signature 0xFEEF04BD). Rend les versions du fichier et du produit.
-#[cfg(any(windows, test, fuzzing))]
+#[cfg(any(windows, test, fuzzing, feature = "essais"))]
 fn info_fixe(donnees: &[u8]) -> Option<([u16; 4], [u16; 4])> {
     let longueur = usize::from(mot16_a(donnees, 0)?);
     let longueur_valeur = usize::from(mot16_a(donnees, 2)?);
@@ -627,7 +627,7 @@ fn info_fixe(donnees: &[u8]) -> Option<([u16; 4], [u16; 4])> {
 
 /// Ce que le module « pe » donne d'un fichier, pour les règles qui s'en servent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ChampsYara {
+pub struct ChampsYara {
     /// pe.entry_point : la position du point d'entrée dans le fichier, `None` quand il ne s'y ramène pas (indéfini).
     pub point_d_entree: Option<u64>,
     /// Le répertoire de sécurité (n° 4) : sa position dans le fichier et sa taille annoncée.
@@ -657,7 +657,7 @@ fn morceau<R: Read + Seek>(source: &mut R, taille: u64, position: u64, n: usize)
 /// module est alors indéfini). Un PE : « MZ », un en-tête DOS entier (64 octets), et « PE\0\0 » suivi de l'en-tête
 /// COFF (24 octets en tout) là où pointe e_lfanew. Un en-tête facultatif plus court que sa forme fixe (96 octets en
 /// PE32, 112 en PE32+, quelle que soit la taille qu'il annonce) compte comme rempli de zéros.
-pub(crate) fn champs_yara<R: Read + Seek>(source: &mut R, taille: u64) -> Option<ChampsYara> {
+pub fn champs_yara<R: Read + Seek>(source: &mut R, taille: u64) -> Option<ChampsYara> {
     champs(source, taille, false)
 }
 
@@ -665,7 +665,7 @@ pub(crate) fn champs_yara<R: Read + Seek>(source: &mut R, taille: u64) -> Option
 /// l'adresse d'entrée relative à la base, comme libyara la donne pour la mémoire d'un processus (base +
 /// AddressOfEntryPoint, la base étant ici le début des données). Le répertoire de sécurité désigne une position dans
 /// le FICHIER, qui n'est pas chargée : aucune signature n'y est lue.
-pub(crate) fn champs_yara_chargee<R: Read + Seek>(source: &mut R, taille: u64) -> Option<ChampsYara> {
+pub fn champs_yara_chargee<R: Read + Seek>(source: &mut R, taille: u64) -> Option<ChampsYara> {
     champs(source, taille, true)
 }
 
@@ -786,7 +786,7 @@ const TAMPON_SIGNATURE: usize = BLOC + OID_SIGNED_DATA.len();
 /// identifiant dans ce répertoire, si bien qu'une règle qui exige une signature trouve au moins tout ce que trouve
 /// YARA-X (et, en plus, un fichier dont la signature est abîmée). Sur les PE de ce PC, les deux disent la même chose
 /// (test de l'oracle).
-pub(crate) fn signature_presente<R: Read + Seek>(source: &mut R, taille: u64, champs: &ChampsYara) -> bool {
+pub fn signature_presente<R: Read + Seek>(source: &mut R, taille: u64, champs: &ChampsYara) -> bool {
     let Some((debut, longueur)) = champs.securite else {
         return false;
     };
@@ -856,7 +856,7 @@ const CERTIFICATS_MAX: usize = 16;
 
 /// Une section, telle que la décrit sa table.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SectionPe {
+pub struct SectionPe {
     /// Huit octets au plus, jusqu'au premier nul (sans le décodage « /n » des fichiers objets : un exécutable n'en a
     /// pas).
     pub nom: String,
@@ -870,11 +870,11 @@ pub(crate) struct SectionPe {
 }
 
 impl SectionPe {
-    pub(crate) fn executable(&self) -> bool {
+    pub fn executable(&self) -> bool {
         self.caracteristiques & SCN_EXECUTE != 0
     }
 
-    pub(crate) fn ecrivable(&self) -> bool {
+    pub fn ecrivable(&self) -> bool {
         self.caracteristiques & SCN_WRITE != 0
     }
 
@@ -886,14 +886,14 @@ impl SectionPe {
 
 /// Une DLL importée et ses fonctions (« #n » pour un import par numéro).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ImportPe {
+pub struct ImportPe {
     pub dll: String,
     pub fonctions: Vec<String>,
 }
 
 /// La signature Authenticode : présente ou non (jamais vérifiée ici).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Authenticode {
+pub enum Authenticode {
     Absente,
     /// Une table de certificats dont la première entrée est un PKCS#7 (WIN_CERT_TYPE_PKCS_SIGNED_DATA, révision 2).
     Presente,
@@ -903,7 +903,7 @@ pub(crate) enum Authenticode {
 
 /// La structure d'un PE.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct StructurePe {
+pub struct StructurePe {
     pub machine: Machine,
     pub pe32_plus: bool,
     /// Characteristics de l'en-tête COFF (0x2000 : une DLL).
@@ -930,12 +930,12 @@ pub(crate) struct StructurePe {
 impl StructurePe {
     /// Le point d'entrée est-il dans une section ? (Un point d'entrée nul, celui d'une DLL sans DllMain, l'est
     /// toujours.)
-    pub(crate) fn point_entree_dans_une_section(&self) -> bool {
+    pub fn point_entree_dans_une_section(&self) -> bool {
         self.point_entree == 0 || self.sections.iter().any(|s| s.contient_rva(self.point_entree))
     }
 
     /// La section qui contient le point d'entrée.
-    pub(crate) fn section_du_point_entree(&self) -> Option<&SectionPe> {
+    pub fn section_du_point_entree(&self) -> Option<&SectionPe> {
         self.sections.iter().find(|s| s.contient_rva(self.point_entree))
     }
 }
@@ -1018,7 +1018,7 @@ fn chaine_rva(octets: &[u8], sections: &[Section], taille_entetes: u32, rva: u32
 }
 
 /// La structure du PE `octets` (le fichier entier). `None` : pas un PE, ou des en-têtes refusés par `entetes`.
-pub(crate) fn structure(octets: &[u8]) -> Option<StructurePe> {
+pub fn structure(octets: &[u8]) -> Option<StructurePe> {
     let mut curseur = std::io::Cursor::new(octets);
     let taille = u64::try_from(octets.len()).ok()?;
     let mut l = Lecteur {
@@ -1272,8 +1272,14 @@ fn imports(
     clippy::as_conversions,
     reason = "essais : y déborder fait échouer l'essai"
 )]
-#[cfg(test)]
-pub(crate) mod essais {
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::missing_panics_doc,
+    reason = "fabriques d'essai, ouvertes aussi aux essais de Vanguard (fonction « essais ») : y planter fait échouer l'essai"
+)]
+#[cfg(any(test, feature = "essais"))]
+pub mod essais {
     //! Un PE minimal fabriqué en Rust, pour les tests d'ici et de l'inventaire : aucun .exe tiers dans le dépôt.
 
     /// Chaque échec se dit dans les deux langues ; l'ouverture dit la sorte d'erreur, jamais le chemin.
@@ -1294,7 +1300,7 @@ pub(crate) mod essais {
 
     /// Les réglages d'un PE fabriqué : de quoi le rendre valide, ou abîmé d'une façon précise.
     #[derive(Clone)]
-    pub(crate) struct Fabrique {
+    pub struct Fabrique {
         pub machine: u16,
         pub pe32_plus: bool,
         pub fichier: [u16; 4],
@@ -1362,7 +1368,7 @@ pub(crate) mod essais {
 
     /// Un PE : en-tête DOS, en-têtes PE, une section « .rsrc » (RVA 0x1000, à 0x200 du fichier) qui contient l'arbre
     /// des ressources (types, noms, langues), l'entrée de données, puis VS_VERSIONINFO.
-    pub(crate) fn pe(f: &Fabrique) -> Vec<u8> {
+    pub fn pe(f: &Fabrique) -> Vec<u8> {
         const RVA: u32 = 0x1000;
         const BRUT: usize = 0x200;
         let mut v = vec![0u8; 0x400];
@@ -1424,11 +1430,7 @@ pub(crate) mod essais {
     /// manifeste (RT_MANIFEST, au `numero` donné, langue 0x409), sans ressources si `None`. Durci comme vanguard.exe :
     /// DllCharacteristics 0x0160 (ASLR à haute entropie, DEP), un bloc de relocalisations (répertoire n° 5, à RVA
     /// 0x1180 dans .rdata) ; `sans_protection` les retire un à un.
-    pub(crate) fn gardes_d_essai(
-        load_config: Option<(u32, u32, u16)>,
-        manifeste: Option<&[u8]>,
-        numero: u32,
-    ) -> Vec<u8> {
+    pub fn gardes_d_essai(load_config: Option<(u32, u32, u16)>, manifeste: Option<&[u8]>, numero: u32) -> Vec<u8> {
         let mut v = vec![0u8; 0x800];
         v[..2].copy_from_slice(b"MZ");
         mot32(&mut v, 0x3C, 0x40);
@@ -1494,7 +1496,7 @@ pub(crate) mod essais {
 
     /// Les protections de `gardes_d_essai`, chacune retirable.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(crate) enum Retrait {
+    pub enum Retrait {
         DynamicBase,
         HighEntropyVa,
         NxCompat,
@@ -1507,7 +1509,7 @@ pub(crate) mod essais {
     }
 
     /// Retire de `v` (fait par `gardes_d_essai`) la protection `r`.
-    pub(crate) fn sans_protection(v: &mut [u8], r: Retrait) {
+    pub fn sans_protection(v: &mut [u8], r: Retrait) {
         let dll = u16::from_le_bytes([v[DLL_CARACTERISTIQUES], v[DLL_CARACTERISTIQUES + 1]]);
         match r {
             Retrait::DynamicBase => mot16(v, DLL_CARACTERISTIQUES, dll & !super::DYNAMIC_BASE),
@@ -1794,47 +1796,6 @@ mod tests {
         let mut loin = bon.clone();
         loin[0x3C..0x40].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(gardes_lues(&loin), None);
-    }
-
-    #[test]
-    fn fichier_ordinaire_seulement() {
-        let dossier = crate::essais::temporaire().join(format!("vanguard-pe-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dossier);
-        std::fs::create_dir_all(&dossier).unwrap();
-        let exe = dossier.join("chrome.exe");
-        std::fs::write(&exe, pe(&Fabrique::default())).unwrap();
-        assert_eq!(version(&exe).map(|i| i.fichier), Ok([1, 2, 3, 4]));
-        // Un dossier : refusé à l'ouverture sous Windows, refusé comme pas un fichier ailleurs.
-        if cfg!(windows) {
-            assert!(version(&dossier).is_err());
-        } else {
-            assert_eq!(version(&dossier), Err(Echec::PasUnFichier));
-        }
-        assert!(matches!(version(&dossier.join("absent.exe")), Err(Echec::Ouverture(_))));
-        std::fs::write(&exe, b"MZ").unwrap();
-        assert_eq!(version(&exe), Err(Echec::Format));
-        std::fs::remove_dir_all(&dossier).unwrap();
-    }
-
-    /// Sous Windows (Wine) : notre propre programme, compilé à côté des tests, porte la version de Cargo.toml
-    /// (winresource la grave à la compilation). Absent : le test le dit et sort.
-    #[cfg(windows)]
-    #[test]
-    fn version_de_vanguard_exe() {
-        let Some(exe) = std::env::current_exe()
-            .ok()
-            .and_then(|t| Some(t.parent()?.parent()?.join("vanguard.exe")))
-            .filter(|e| e.is_file())
-        else {
-            return crate::essais::saute("vanguard.exe pas encore compilé à côté des tests : version non vérifiée");
-        };
-        let info = version(&exe).unwrap_or_else(|e| panic!("{}: {e:?}", exe.display()));
-        let attendue: Vec<u16> = env!("CARGO_PKG_VERSION")
-            .split('.')
-            .map(|n| n.parse().unwrap())
-            .collect();
-        assert_eq!(&info.fichier[..3], &attendue[..], "{}", exe.display());
-        assert_eq!(info.machine, Machine::X64);
     }
 
     proptest::proptest! {

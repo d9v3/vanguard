@@ -1,6 +1,7 @@
 # Banc de fuzzing de Vanguard (cargo-fuzz, libFuzzer) : à part, jamais compilé avec le programme. Il a son propre
 # espace de travail (« [workspace] » ci-dessous) ; chaque cible inclut un module de ../src par son chemin, avec une
-# petite cale pour les quelques `crate::` dont il a besoin (cale/). Lancer : outils/fuzz.sh (chaîne nightly).
+# petite cale pour les quelques `crate::` dont il a besoin (cale/), ou prend les lecteurs purs dans leur crate
+# (../lecteurs, vanguard-lecteurs). Lancer : outils/fuzz.sh (chaîne nightly).
 [package]
 name = "vanguard-fuzz"
 version = "0.0.0"
@@ -13,12 +14,16 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4.12"
+# Les lecteurs purs (archives, PE, SQLite, masque), compilés tels quels : `fuzzing`, posé par cargo-fuzz, vaut aussi
+# pour eux (sqlite.rs y ouvre sa lecture des colonnes).
+vanguard-lecteurs = { path = "../lecteurs", version = "0.0.0" }
 # Les mêmes que Vanguard (../Cargo.toml) pour les modules inclus.
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 quick-xml = { version = "0.42.0", features = ["serialize"] }
 serde = { version = "1.0.229", features = ["derive"] }
 libc = "0.2.191"
-# Les lecteurs gzip et zip (src/archives/) : la même version que Cargo.lock de Vanguard.
+# La compression des graines de epss (gzip fabriqué) et les modules de src/ qui décompressent : la même version que
+# Cargo.lock de Vanguard.
 miniz_oxide = "=0.9.1"
 # L'empreinte des parties de l'analyse des fichiers (src/analyse/) : la même que Cargo.lock de Vanguard.
 sha2 = { version = "=0.11.1", default-features = false }
@@ -34,7 +39,7 @@ unicode-general-category = "=1.1.0"
 # L'oracle de osv_semver : la même version que la dépendance d'essai de Vanguard (../Cargo.toml).
 semver = "=1.0.28"
 
-# `fuzzing` : posé par cargo-fuzz ; src/sqlite.rs s'en sert pour ouvrir sa lecture des colonnes ici. `kani` : les
+# `fuzzing` : posé par cargo-fuzz ; lecteurs/src/sqlite.rs s'en sert pour ouvrir sa lecture des colonnes ici. `kani` : les
 # preuves de outils/preuves/, déclarées dans des modules inclus ici aussi.
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(kani)"] }

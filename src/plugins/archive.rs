@@ -322,7 +322,7 @@ pub(crate) mod tests {
     #[test]
     fn une_archive_ne_tient_pas_le_processeur() {
         let texte = b"echo un\n".repeat(20_000);
-        let flux = crate::archives::deflate::tests::vides_puis(128 << 10, &texte);
+        let flux = crate::archives::deflate::essais::vides_puis(128 << 10, &texte);
         let entree = |nom, donnees, partagee| Brute {
             nom,
             donnees,
@@ -343,7 +343,7 @@ pub(crate) mod tests {
         let double = zip_brut(&[entree("a.sh", &flux, false), entree("A.sh", &flux, false)]);
         assert!(lire(&double, loin).err().unwrap().contains("double"));
         // Des blocs vides que la taille annoncée ne justifie pas : refusée sans être décodée.
-        let gonfle = crate::archives::deflate::tests::vides_puis(2 * texte.len(), &texte);
+        let gonfle = crate::archives::deflate::essais::vides_puis(2 * texte.len(), &texte);
         let e = lire(&zip_brut(&[entree("a.sh", &gonfle, false)]), loin).err().unwrap();
         assert!(e.contains("illisible"), "{e}");
     }
