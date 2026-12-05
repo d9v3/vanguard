@@ -1007,6 +1007,14 @@ fn forme_des_lecteurs_aux_bornes() {
     let en_double = format!("{kani}\nm! {{ #[path = \"{}\"] mod p; }}", SORTIE_KANI.1);
     let imbriquee = format!("mod a {{ {kani} }}");
     let par_cfg_attr = format!("#[cfg_attr(kani, path = \"{}\")]\nmod preuves;", SORTIE_KANI.1);
+    let cfg_elargi = format!("#[cfg(any(kani, unix))]\n#[path = \"{}\"]\nmod preuves;", SORTIE_KANI.1);
+    let publique = format!("#[cfg(kani)]\n#[path = \"{}\"]\npub mod preuves;", SORTIE_KANI.1);
+    let autre_nom = format!("#[cfg(kani)]\n#[path = \"{}\"]\nmod autre;", SORTIE_KANI.1);
+    let autre_chemin = "#[cfg(kani)]\n#[path = \"../../outils/preuves/src/autre.rs\"]\nmod preuves;";
+    let deux_chemins = format!(
+        "#[cfg(kani)]\n#[path = \"{}\"]\n#[path = \"x.rs\"]\nmod preuves;",
+        SORTIE_KANI.1
+    );
     let path = "attribut `path`";
     let path_jetons = "`path` dans un attribut";
     for (fichier, texte, attendu) in [
@@ -1054,6 +1062,33 @@ fn forme_des_lecteurs_aux_bornes() {
             "#[cfg(not(test))]\nmod m { const B: &[u8] = include_bytes!(\"x\"); }",
             "`include_bytes`",
         ),
+        // Un cfg élargi, posé autrement ou intérieur n'est pas `#[cfg(test)]` : le module peut entrer au programme
+        // (passe 4 du lot lecteurs, P3-garde-finale-1).
+        (
+            "lib.rs",
+            "#[cfg(any(test, unix))]\nmod m { const B: &[u8] = include_bytes!(\"x\"); }",
+            "`include_bytes`",
+        ),
+        (
+            "lib.rs",
+            "#[cfg(all(test, unix))]\nmod m { const S: &str = include_str!(\"x\"); }",
+            "`include_str`",
+        ),
+        (
+            "lib.rs",
+            "#[cfg_attr(all(), cfg(test))]\nmod m { const B: &[u8] = include_bytes!(\"x\"); }",
+            "`include_bytes`",
+        ),
+        (
+            "lib.rs",
+            "mod m { #![cfg(test)] const S: &str = include_str!(\"x\"); }",
+            "`include_str`",
+        ),
+        (
+            "lib.rs",
+            "m! { #[cfg(test)] mod t { const S: &str = include_str!(\"x\"); } }",
+            "`include_str`",
+        ),
         ("lib.rs", "m! { include_str!(\"x\") }", "`include_str`"),
         // `macro_use`, `r#` compris.
         ("lib.rs", "#[macro_use] extern crate x;", "`macro_use`"),
@@ -1072,6 +1107,12 @@ fn forme_des_lecteurs_aux_bornes() {
         ("sqlite.rs", imbriquee.as_str(), path),
         ("sqlite.rs", par_cfg_attr.as_str(), path_jetons),
         ("pe.rs", kani.as_str(), path),
+        // Ni cfg élargi, ni module public ou d'un autre nom, ni autre chemin, ni deux `path` (P3-garde-finale-1).
+        ("sqlite.rs", cfg_elargi.as_str(), path),
+        ("sqlite.rs", publique.as_str(), path),
+        ("sqlite.rs", autre_nom.as_str(), path),
+        ("sqlite.rs", autre_chemin, path),
+        ("sqlite.rs", deux_chemins.as_str(), path),
     ] {
         let (ecarts, _) = forme_des_lecteurs(fichier, texte);
         assert!(
