@@ -142,8 +142,11 @@ pub fn nom_unique(nom: &str) -> String {
 /// Les racines du code livré dans le programme, depuis la racine du dépôt, avec le préfixe de leurs noms relatifs :
 /// src (sans préfixe : les noms d'avant restent, « http/envois.rs »), puis chaque crate membre de l'espace de
 /// travail, base/src (van-base) et lecteurs/src (vanguard-lecteurs), sous « base/src/… » et « lecteurs/src/… ». Le
-/// seul endroit qui dit où est le code de Vanguard : chaque essai qui le lit comme du texte part d'ici, et
-/// `couches::chaque_crate_membre_est_lue` exige qu'une crate de plus y soit ajoutée.
+/// seul endroit qui dit où est le code de Vanguard : les gardes générales qui le lisent comme du texte (réseau,
+/// commandes, /proc, sceau, baisses, unsafe, hygiène, appels système) partent d'ici, et
+/// `couches::chaque_crate_membre_est_lue` exige qu'une crate de plus y soit ajoutée. Les essais qui cherchent un nom
+/// propre à Vanguard (`discret::`, `regle!`, `Contexte::`…) lisent src/ seul : les crates ne peuvent pas le nommer
+/// (Cargo refuse le cycle).
 #[allow(
     dead_code,
     reason = "ce fichier sert aussi à tests/programme.rs, qui ne s'en sert pas"

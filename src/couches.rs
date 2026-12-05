@@ -908,9 +908,10 @@ fn racines_hors_des_membres(membres: &[String], racines: &[&str]) -> Vec<String>
 }
 
 /// B1-demenagement-couverture : chaque crate membre de l'espace de travail a ses sources dans
-/// `essais::RACINES_DU_PROGRAMME`, que reprennent tous les essais qui lisent le code comme du texte (adresses et
-/// prises réseau, commandes lancées, lectures de /proc, sceau, baisses, unsafe, hygiène). Une 3e crate ajoutée aux
-/// membres sans y être échapperait à toutes ces gardes sans bruit : elle arrête cet essai.
+/// `essais::RACINES_DU_PROGRAMME`, que reprennent les gardes générales qui lisent le code comme du texte (adresses
+/// et prises réseau, commandes lancées, lectures de /proc, sceau, baisses, unsafe, hygiène, appels système ; les
+/// essais qui cherchent un nom propre à Vanguard lisent src/ seul). Une 3e crate ajoutée aux membres sans y être
+/// échapperait à toutes ces gardes sans bruit : elle arrête cet essai.
 #[test]
 fn chaque_crate_membre_est_lue() {
     let manifeste = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();

@@ -793,7 +793,11 @@ mod tests {
             return crate::essais::saute("systemd-analyze absent ou muet : le filtre n'est pas comparé au code");
         };
         let mut noms = std::collections::BTreeSet::new();
-        appels_du_code(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut noms);
+        // Les trois racines du programme (B2-gardes-03) : base/src et lecteurs/src n'appellent aujourd'hui aucune
+        // fonction de libc (leur forbid(unsafe_code) de racine), mais rien d'autre ne le dirait si cela changeait.
+        for (racine, _) in crate::essais::sources_du_programme() {
+            appels_du_code(&racine, &mut noms);
+        }
         assert!(noms.contains("fanotify_init") && noms.contains("openat2"), "{noms:?}");
         let ajoutes: Vec<&str> = FILTRE_APPELS
             .split_whitespace()
