@@ -148,6 +148,11 @@ class Verrou(unittest.TestCase):
             with self.subTest(nom), self.assertRaises(r.Illisible):
                 r.directes(verrou, "nous")
 
+    def test_membres_de_l_espace_de_travail(self):
+        # Le vrai Cargo.toml : la crate des lecteurs partage son Cargo.lock, ses demandes et ses épinglages sont lus.
+        self.assertEqual(r.membres("Cargo.toml"), ["Cargo.toml", "lecteurs/Cargo.toml"])
+        self.assertEqual(r.membres("fenetre/Cargo.toml"), ["fenetre/Cargo.toml"])
+
     def test_racine_du_meme_nom_sur_crates_io(self):
         double = {"package": [*VERROU["package"], {"name": "nous", "version": "0.1.0", "source": "registry"}]}
         self.assertIn("aa", r.directes(double, "nous"))

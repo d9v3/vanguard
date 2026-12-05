@@ -4,7 +4,8 @@
 
 Deux questions, deux réponses différentes :
   - une nouvelle version existe-t-elle ? Cargo le dit lui-même (`cargo update --dry-run --verbose`, aucun outil de
-    plus) pour chaque Cargo.lock du dépôt. Ce n'est jamais un échec : la sortie d'une version ailleurs ne doit pas
+    plus) pour chaque Cargo.lock du dépôt (avec les Cargo.toml des membres de son espace de travail, lecteurs/ pour
+    celui de Vanguard). Ce n'est jamais un échec : la sortie d'une version ailleurs ne doit pas
     bloquer une livraison d'ici, et une version du jour n'est pas une version relue. Les bibliothèques demandées par
     nos Cargo.toml sont nommées, avec la date de parution ; les autres sont comptées, pour les versions que
     `cargo update` prendrait (Cargo ne dit pas leurs versions majeures). Une faille connue, elle, fait échouer (cargo
@@ -151,6 +152,16 @@ def manifestes() -> list[str]:
 def charger(chemin: str) -> dict:
     with open(RACINE / chemin, "rb") as f:
         return tomllib.load(f)
+
+
+def membres(manifeste: str) -> list[str]:
+    """Le Cargo.toml et ceux des autres membres de son espace de travail ([workspace] members, sans motif), qui
+    partagent son Cargo.lock : lecteurs/Cargo.toml (vanguard-lecteurs) avec celui de Vanguard."""
+    dossier = Path(manifeste).parent
+    autres = [m for m in charger(manifeste).get("workspace", {}).get("members", []) if m != "."]
+    if any(c in m for m in autres for c in "*?["):
+        raise Illisible(f"{manifeste} : un membre de l'espace de travail écrit en motif, non suivi")
+    return [manifeste] + [str(dossier / m / "Cargo.toml") for m in autres]
 
 
 def ecarts_gardees(liste: list[dict], pins: dict[str, dict[str, set[str]]], verrous: dict[str, dict]) -> list[str]:
@@ -320,7 +331,7 @@ def main() -> int:
     try:
         noms = manifestes()
         liste = charger(GARDEES).get("gardee", [])
-        pins = {m: epinglees(charger(m)) for m in noms}
+        pins = {f: epinglees(charger(f)) for m in noms for f in membres(m)}
         verrous = {v: charger(v) for v in (m.removesuffix("toml") + "lock" for m in noms)}
         if ecarts := ecarts_gardees(liste, pins, verrous):
             print("\n".join(f"✖ {e}" for e in ecarts))
@@ -332,7 +343,10 @@ def main() -> int:
         total, total_autres, non_vus = 0, 0, 0
         for m in noms:
             verrou = verrous[m.removesuffix("toml") + "lock"]
-            demandees = directes(verrou, charger(m)["package"]["name"])
+            demandees: dict[str, set[str]] = {}
+            for f in membres(m):
+                for nom, versions in directes(verrou, charger(f)["package"]["name"]).items():
+                    demandees.setdefault(nom, set()).update(versions)
             gardees = {(g["nom"], g["version"]) for g in liste if g["manifeste"] == m}
             try:
                 lues = interroger(m)
