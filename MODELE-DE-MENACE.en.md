@@ -1176,7 +1176,9 @@ to start (code 2) until it has been tried on a real Windows.
   that would rename `include!`. The build script (`build.rs`), the reading it includes and the
   repository's cargo configuration are judged by a hash of the whole file, and `Cargo.toml` by the exact list of its
   targets and build dependencies, and by its release profile (`overflow-checks = true`, no setting for a single
-  package or for the build) (`outils/essais-signature.sh`): a change there calls for a deliberate review. The
+  package or for the build) (`outils/essais-signature.sh`): a change there calls for a deliberate review. A profile
+  set by a cargo configuration outside the repository (`~/.cargo/config.toml`, a parent folder) is not checked:
+  planned for the Signature batch. The
   readers crate (`lecteurs/`, `vanguard-lecteurs`) and the base crate (`base/`, `van-base`) are the only path
   dependencies allowed, named one by one (no `van-*` pattern): each a workspace
   member, its library
