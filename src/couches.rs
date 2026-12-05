@@ -815,7 +815,7 @@ fn la_crate_des_lecteurs_est_vue() {
 /// et rien d'autre, sous des noms que le socle ne déclare pas lui-même ; les appels `crate::socle::…` comptent donc
 /// pour `socle`, du bas. La crate ne dépend de rien du dépôt (base/Cargo.toml : aucune dépendance par chemin) ; elle
 /// ne peut rien importer de Vanguard (Cargo refuse le cycle), et ne tire aucun de ses fichiers par un chemin
-/// (`la_crate_de_base_garde_sa_forme`).
+/// (`chaque_crate_garde_sa_forme`).
 #[test]
 fn la_crate_de_base_est_vue() {
     let racine = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1850,34 +1850,37 @@ fn forme_du_dossier(dossier: &str) -> (Vec<String>, usize, usize) {
     (ecarts, liste.len(), kani)
 }
 
-/// Les règles de forme de la crate des lecteurs (`forme_des_lecteurs`), sur chaque fichier de lecteurs/src.
+/// Les règles de forme (`forme_d_une_crate`) sur chaque fichier de chaque crate de `RACINES_DU_PROGRAMME` hors de
+/// src : une crate de plus y est jugée seule (B2-gardes-07). Seule lecteurs/src prend la sortie de Kani (sqlite.rs) ;
+/// ailleurs, aucune exception : un fichier d'une crate ne tire aucun code du programme par un chemin.
 #[test]
-fn la_crate_des_lecteurs_garde_sa_forme() {
-    let (ecarts, lus, kani) = forme_du_dossier(LECTEURS_SRC);
-    assert!(lus >= 10, "trop peu de fichiers lus dans lecteurs/src : {lus}");
+fn chaque_crate_garde_sa_forme() {
+    let crates: Vec<&str> = crate::essais::RACINES_DU_PROGRAMME
+        .iter()
+        .map(|(d, _)| *d)
+        .filter(|d| *d != "src")
+        .collect();
     assert!(
-        ecarts.is_empty(),
-        "règles de forme de lecteurs/src :\n{}",
-        ecarts.join("\n")
+        crates.contains(&LECTEURS_SRC),
+        "lecteurs/src n'est plus une racine du programme : {crates:?}"
     );
-    assert_eq!(
-        kani, 1,
-        "la sortie de Kani de sqlite.rs n'est plus là : retirer SORTIE_KANI"
-    );
-}
-
-/// Les mêmes règles sur chaque fichier de base/src, sans aucune exception (ni Kani, ni autre `path`) : un fichier de
-/// la base ne tire aucun code du programme par un chemin.
-#[test]
-fn la_crate_de_base_garde_sa_forme() {
-    let (ecarts, lus, kani) = forme_du_dossier(BASE_SRC);
-    assert!(lus >= 8, "trop peu de fichiers lus dans base/src : {lus}");
-    assert!(
-        ecarts.is_empty(),
-        "règles de forme de base/src :\n{}",
-        ecarts.join("\n")
-    );
-    assert_eq!(kani, 0, "une sortie de Kani prise dans base/src");
+    for dossier in crates {
+        let (ecarts, lus, kani) = forme_du_dossier(dossier);
+        assert!(lus >= 8, "trop peu de fichiers lus dans {dossier} : {lus}");
+        assert!(
+            ecarts.is_empty(),
+            "règles de forme de {dossier} :\n{}",
+            ecarts.join("\n")
+        );
+        if dossier == LECTEURS_SRC {
+            assert_eq!(
+                kani, 1,
+                "la sortie de Kani de sqlite.rs n'est plus là : retirer SORTIE_KANI"
+            );
+        } else {
+            assert_eq!(kani, 0, "une sortie de Kani prise dans {dossier}");
+        }
+    }
 }
 
 /// Les règles de forme sur des sources inventées : chaque défaut est vu, pour sa raison, le reste passe.
