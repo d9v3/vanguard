@@ -149,8 +149,9 @@ class Verrou(unittest.TestCase):
                 r.directes(verrou, "nous")
 
     def test_membres_de_l_espace_de_travail(self):
-        # Le vrai Cargo.toml : la crate des lecteurs partage son Cargo.lock, ses demandes et ses épinglages sont lus.
-        self.assertEqual(r.membres("Cargo.toml"), ["Cargo.toml", "lecteurs/Cargo.toml"])
+        # Le vrai Cargo.toml : les crates de base et des lecteurs partagent son Cargo.lock, leurs demandes et leurs
+        # épinglages sont lus.
+        self.assertEqual(r.membres("Cargo.toml"), ["Cargo.toml", "base/Cargo.toml", "lecteurs/Cargo.toml"])
         self.assertEqual(r.membres("fenetre/Cargo.toml"), ["fenetre/Cargo.toml"])
 
     def test_gardees_de_chaque_membre(self):
@@ -160,8 +161,9 @@ class Verrou(unittest.TestCase):
             {"manifeste": "lecteurs/Cargo.toml", "nom": "aa", "version": "1.0.0"},
             {"manifeste": "Cargo.toml", "nom": "bb", "version": "2.0.0"},
             {"manifeste": "fenetre/Cargo.toml", "nom": "cc", "version": "3.0.0"},
+            {"manifeste": "base/Cargo.toml", "nom": "dd", "version": "4.0.0"},
         ]
-        self.assertEqual(r.gardees_de(liste, "Cargo.toml"), {("aa", "1.0.0"), ("bb", "2.0.0")})
+        self.assertEqual(r.gardees_de(liste, "Cargo.toml"), {("aa", "1.0.0"), ("bb", "2.0.0"), ("dd", "4.0.0")})
         self.assertEqual(r.gardees_de(liste, "fenetre/Cargo.toml"), {("cc", "3.0.0")})
 
     def test_racine_du_meme_nom_sur_crates_io(self):

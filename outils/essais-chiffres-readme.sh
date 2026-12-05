@@ -83,7 +83,7 @@ juger fr 's/refusé sans recours (`forbid`) dans/refusé (`forbid`) dans/'
 # Un seul calcul de l'unsafe : celui de verifier.sh (compte_unsafe) et celui de la garde disent les mêmes nombres.
 fonction=$(awk '/^compte_unsafe\(\) \{/,/^\}/' outils/verifier.sh)
 shell=$(bash -c "$fonction
-compte_unsafe" | sed -nE 's/.*unsafe dans src\/ et lecteurs\/src\/ : ([0-9]+) blocs, ([0-9]+) blocs extern, ([0-9]+) fn, ([0-9]+) impl, ([0-9]+) attributs$/\1 \2 \3 \4 \5/p')
+compte_unsafe" | sed -nE 's/.*unsafe dans src\/, base\/src\/ et lecteurs\/src\/ : ([0-9]+) blocs, ([0-9]+) blocs extern, ([0-9]+) fn, ([0-9]+) impl, ([0-9]+) attributs$/\1 \2 \3 \4 \5/p')
 python=$(python3 -I outils/chiffres-readme.py --unsafe)
 [[ -n $fonction && -n $shell && $shell == "$python" ]] && ok "comptes d'unsafe : les mêmes que verifier.sh ($python)" ||
   ko "comptes d'unsafe : verifier.sh « $shell », chiffres-readme.py « $python »"

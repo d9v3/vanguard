@@ -155,7 +155,7 @@ def paquets_embarques(manifeste, cible):
         text=True,
         env={**os.environ, "CARGO_TERM_COLOR": "never"},
     )
-    # Les membres de l'espace de travail (vanguard et sa crate des lecteurs, lecteurs/) ne sont pas des tiers.
+    # Les membres de l'espace de travail (vanguard, ses crates de base, base/, et des lecteurs, lecteurs/) ne sont pas des tiers.
     maison = set(meta["workspace_members"])
     vus = {}
     for ligne in arbre.splitlines():

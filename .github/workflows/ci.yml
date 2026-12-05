@@ -348,9 +348,9 @@ jobs:
           # Sa fenêtre aussi (vanguard-fenetre, compilée d'abord ; vanguard grave son empreinte) : comparée de même.
           cp target/fenetre/x86_64-unknown-linux-gnu/release/vanguard-fenetre premiere/vanguard-fenetre
           cp target/fenetre/x86_64-pc-windows-gnu/release/vanguard-fenetre.exe premiere/vanguard-fenetre.exe
-          # Seuls les programmes sont recompilés (les dépendances restent) : ce sont eux que l'on compare, avec la crate
-          # des lecteurs (lecteurs/), du code de Vanguard elle aussi.
-          for p in vanguard vanguard-lecteurs; do
+          # Seuls les programmes sont recompilés (les dépendances restent) : ce sont eux que l'on compare, avec les
+          # crates de base (base/) et des lecteurs (lecteurs/), du code de Vanguard elles aussi.
+          for p in vanguard van-base vanguard-lecteurs; do
             cargo clean -p "$p" --release --target x86_64-unknown-linux-musl
             cargo clean -p "$p" --release --target x86_64-pc-windows-gnu
           done
