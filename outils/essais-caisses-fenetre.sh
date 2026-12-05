@@ -235,7 +235,7 @@ bash outils/caisses-fenetre.sh --vanguard \"\$CIBLES/x86_64-unknown-linux-musl/r
 \"\$CIBLES/x86_64-pc-windows-gnu/release/vanguard.exe\" || { exit 1; }"
 # Les options de la recette, une liste fermée : une option qui change ce qui est compilé (« essais » ouvert dans la
 # crate des lecteurs, toutes les fonctions) arrête tout avant la moindre commande. Lancée sans aucun programme dans le
-# PATH ni dossier personnel : si la liste manquait, la recette tomberait sur dirname, jamais sur une compilation.
+# PATH ni dossier .cargo : si la liste manquait, la recette s'arrêterait faute de .cargo, jamais sur une compilation.
 mkdir -p "$T/vide"
 for options in "--features vanguard-lecteurs/essais" "--all-features" "-v --all-features" "-F essais"; do
   # shellcheck disable=SC2086 # les options, découpées exprès
@@ -244,13 +244,16 @@ for options in "--features vanguard-lecteurs/essais" "--all-features" "-v --all-
     ok "recette lancée avec « $options » : refusée avant toute commande" ||
     ko "recette lancée avec « $options » : code $CODE ($SORTIE)"
 done
-# Les appelants (deployer.sh, ci.yml) n'envoient rien ou -v : admis, la recette passe la liste (puis tombe ici sur
-# dirname, faute de PATH, sans rien compiler).
+# Les appelants (deployer.sh, ci.yml) n'envoient rien ou -v : admis. La recette passe la liste, échoue sur dirname
+# sans s'arrêter (une substitution ratée en argument ne compte pas pour set -e : cd vers /), puis s'arrête au cd vers
+# $HOME/.cargo, absent, sans rien compiler. Ce repère d'après la liste est exigé (P3-garde-finale-3) : l'absence du
+# refus ne suffit pas, la recette pourrait mourir avant pour une autre raison.
 for options in "" "-v" "-vv"; do
   # shellcheck disable=SC2086 # les options, découpées exprès (aucune : aucun argument)
   SORTIE=$(env -i HOME="$T/vide" PATH="$T/vide" "$BASH" outils/compiler-version.sh $options 2>&1) && CODE=0 || CODE=$?
-  [[ $SORTIE != *"option non admise"* ]] && ok "recette lancée avec « ${options:-aucune option} » : admise" ||
-    ko "recette lancée avec « ${options:-aucune option} » : refusée ($SORTIE)"
+  ((CODE == 1)) && [[ $SORTIE != *"option non admise"* && $SORTIE == *"cd: $T/vide/.cargo"* ]] &&
+    ok "recette lancée avec « ${options:-aucune option} » : admise (arrêtée après la liste, faute de .cargo)" ||
+    ko "recette lancée avec « ${options:-aucune option} » : refusée ou arrêtée ailleurs, code $CODE ($SORTIE)"
 done
 
 echo "2. --programmes : chaque caisse des octets dans l'arbre de sa cible"
