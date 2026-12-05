@@ -164,6 +164,13 @@ def membres(manifeste: str) -> list[str]:
     return [manifeste] + [str(dossier / m / "Cargo.toml") for m in autres]
 
 
+def gardees_de(liste: list[dict], manifeste: str) -> set[tuple[str, str]]:
+    """Les versions gardées exprès d'un Cargo.lock : celles de outils/versions-gardees.toml écrites pour le Cargo.toml
+    de l'un des membres de son espace de travail (ecarts_gardees les y exige), lecteurs/Cargo.toml compris."""
+    lus = membres(manifeste)
+    return {(g["nom"], g["version"]) for g in liste if g["manifeste"] in lus}
+
+
 def ecarts_gardees(liste: list[dict], pins: dict[str, dict[str, set[str]]], verrous: dict[str, dict]) -> list[str]:
     """Ce qui ne va pas entre outils/versions-gardees.toml, les épinglages des Cargo.toml et les Cargo.lock."""
     ecarts, vues = [], set()
@@ -347,7 +354,7 @@ def main() -> int:
             for f in membres(m):
                 for nom, versions in directes(verrou, charger(f)["package"]["name"]).items():
                     demandees.setdefault(nom, set()).update(versions)
-            gardees = {(g["nom"], g["version"]) for g in liste if g["manifeste"] == m}
+            gardees = gardees_de(liste, m)
             try:
                 lues = interroger(m)
             except Retiree as e:

@@ -153,6 +153,17 @@ class Verrou(unittest.TestCase):
         self.assertEqual(r.membres("Cargo.toml"), ["Cargo.toml", "lecteurs/Cargo.toml"])
         self.assertEqual(r.membres("fenetre/Cargo.toml"), ["fenetre/Cargo.toml"])
 
+    def test_gardees_de_chaque_membre(self):
+        # Un épinglage de lecteurs/Cargo.toml (exigé par ecarts_gardees) est dit « gardé exprès » au Cargo.lock commun,
+        # pas « en retard » (passe 3 du lot lecteurs, P2-reste-7). Valeurs inventées sur le vrai Cargo.toml.
+        liste = [
+            {"manifeste": "lecteurs/Cargo.toml", "nom": "aa", "version": "1.0.0"},
+            {"manifeste": "Cargo.toml", "nom": "bb", "version": "2.0.0"},
+            {"manifeste": "fenetre/Cargo.toml", "nom": "cc", "version": "3.0.0"},
+        ]
+        self.assertEqual(r.gardees_de(liste, "Cargo.toml"), {("aa", "1.0.0"), ("bb", "2.0.0")})
+        self.assertEqual(r.gardees_de(liste, "fenetre/Cargo.toml"), {("cc", "3.0.0")})
+
     def test_racine_du_meme_nom_sur_crates_io(self):
         double = {"package": [*VERROU["package"], {"name": "nous", "version": "0.1.0", "source": "registry"}]}
         self.assertIn("aa", r.directes(double, "nous"))
