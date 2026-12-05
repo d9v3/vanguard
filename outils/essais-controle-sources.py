@@ -106,6 +106,9 @@ def certificat(nom, hotes):
     with open(os.path.join(TRAVAIL, f"{nom}.ext"), "w") as f:
         f.write("subjectAltName=" + ",".join(f"DNS:{h}" for h in hotes) + "\n")
         f.write("basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=serverAuth\n")
+        # Les identifiants de clé : Python 3.14.10 (VERIFY_X509_STRICT) refuse un certificat sans celui de l'autorité
+        # (« Missing Authority Key Identifier »), et le faux serveur aurait passé pour un certificat refusé.
+        f.write("subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n")
     openssl("x509", "-req", "-in", f"{nom}.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days",
             "2", "-out", f"{nom}.pem", "-extfile", f"{nom}.ext")
 

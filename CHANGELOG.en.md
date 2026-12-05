@@ -14,9 +14,12 @@ example, finds it, to rebuild it if needed.
 - **Linux: Vanguard's HTTPS no longer trusts a certificate authority chosen by a program of the account.** The
   SSL_CERT_FILE and SSL_CERT_DIR variables, which any program of the account can set, replaced the system's
   authorities: its own would have made an intercepting proxy pass for the real server, and a tampered threat list for
-  a clean one. Vanguard now reads the authorities from the system's fixed paths, without these variables; a company's
-  authority is added to the system store, which is read. Windows was not affected (the system checks there itself).
-  Vanguard's signed update already held: its signature does not depend on TLS.
+  a clean one. Vanguard now reads the authorities from the system's fixed paths (the bundle file, the folders only as
+  a fallback), without these variables; a company's authority is added to the system store, which is read. A store
+  with no authority at all is said as such, no longer as a network failure. Vanguard's signed update already held:
+  its signature does not depend on TLS. **Still open on Windows**, stated in the threat model: the system's verifier
+  also trusts the roots of the account's store, which a program without rights can place there; the check reports it,
+  and an upcoming batch will close it.
 - **Window: "Network diagnostics" is now "Hardware diagnostics", in the This computer section.** It already read the
   hardware, the system and recent problems (crashes, blue screens), not the network: its name and its sentence are
   now those of the terminal menu.
@@ -28,6 +31,10 @@ example, finds it, to rebuild it if needed.
   instead of 60. The oracle of the Windows actions fuzzing forgot five actions that carry a long name, which made the
   night fail with no fault in the reader: each action's bound is now a complete `match`, which an added action must
   fill in, and the two inputs at fault are kept as seeds. The nightly watch compiles without the incremental cache.
+  The source check's tests give their certificates the key identifiers that Python 3.14.10 requires.
+- Dependencies: wasmtime 48.0.11 (14 advisories published on December 4, 2026 against 48.0.9; it only serves the
+  tests, as the YARA engine's oracle, never in the program); pin-project-lite 0.2.19 (0.2.17 was yanked from
+  crates.io). cargo vet's imported audits cover nine more libraries: nine exemptions removed.
 
 ## December 4, 2026: version 0.106.0
 
