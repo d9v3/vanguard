@@ -55,6 +55,9 @@ fn motifs_des_champs() {
         // La crate des lecteurs : une panique dans un lecteur porte ce chemin-là.
         "lecteurs/src/pe.rs:1281:9",
         "lecteurs/src/archives/zip.rs:12:5",
+        // La crate de base, de même (lot van-base).
+        "base/src/jsonc.rs:40:17",
+        "base/src/lib.rs:1:1",
     ] {
         assert!(Lieu::new(bon).is_some(), "{bon}");
     }
@@ -76,6 +79,15 @@ fn motifs_des_champs() {
         "../src/pe.rs:1:1",
         "lecteurs/src/../pe.rs:1:1",
         "/lecteurs/src/pe.rs:1:1",
+        "base/x/jsonc.rs:1:1",
+        "baseX/src/jsonc.rs:1:1",
+        "base/jsonc.rs:1:1",
+        "base/base/src/jsonc.rs:1:1",
+        "base/lecteurs/src/pe.rs:1:1",
+        "lecteurs/base/src/jsonc.rs:1:1",
+        "../base/src/jsonc.rs:1:1",
+        "base/src/../jsonc.rs:1:1",
+        "/base/src/jsonc.rs:1:1",
     ] {
         assert!(Lieu::new(mauvais).is_none(), "{mauvais:?}");
     }
@@ -87,6 +99,12 @@ fn motifs_des_champs() {
     assert!(Lieu::new(&format!("lecteurs/src/{}.rs:1:1", "a".repeat(104))).is_some());
     assert!(
         Lieu::new(&format!("lecteurs/src/{}.rs:1:1", "a".repeat(105))).is_none(),
+        "chemin trop long"
+    );
+    // Et pour la crate de base.
+    assert!(Lieu::new(&format!("base/src/{}.rs:1:1", "a".repeat(108))).is_some());
+    assert!(
+        Lieu::new(&format!("base/src/{}.rs:1:1", "a".repeat(109))).is_none(),
         "chemin trop long"
     );
     assert_eq!(Lieu::new("src/x.rs:12:5").unwrap().sans_colonne(), "src/x.rs:12");

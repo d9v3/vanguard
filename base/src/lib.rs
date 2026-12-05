@@ -28,3 +28,11 @@ pub mod nombres;
 pub mod systeme;
 // Une seule fenêtre : la règle partagée avec vanguard-fenetre (noms du canal, jugement du dossier, octets échangés).
 pub mod une_fenetre;
+
+/// Pour les essais de Vanguard (src/journal.rs) : un vrai emplacement de cette crate, celui que porterait une panique
+/// de la base. Sans `#[track_caller]`, `Location::caller()` rend la ligne d'ici, dans base/src : l'essai prouve que
+/// rustc la nomme « base/src/… » et que le journal la garde (lot van-base, B1-demenagement-couverture-04).
+#[cfg(feature = "essais")]
+pub fn emplacement_d_ici() -> &'static std::panic::Location<'static> {
+    std::panic::Location::caller()
+}

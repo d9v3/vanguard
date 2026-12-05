@@ -161,8 +161,8 @@ impl Rejet {
 
 // --- Les références : ce que chaque version publiée contient ------------------------------------------------------
 
-/// Ce que l'arbre d'une version contient : ses règles non retirées, ses commandes d'outils, ses fichiers `src/` et
-/// `lecteurs/src/`.
+/// Ce que l'arbre d'une version contient : ses règles non retirées, ses commandes d'outils, ses fichiers `src/`,
+/// `lecteurs/src/` et `base/src/`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Arbre {
     pub(crate) regles: BTreeSet<String>,
@@ -290,9 +290,10 @@ impl References {
     }
 }
 
-/// Un fichier de l'arbre : `src/…` ou `lecteurs/src/…` (la crate des lecteurs), ASCII visible, borné.
+/// Un fichier de l'arbre : `src/…`, `lecteurs/src/…` (la crate des lecteurs) ou `base/src/…` (la crate de base),
+/// ASCII visible, borné.
 fn est_fichier(s: &str) -> bool {
-    (s.starts_with("src/") || s.starts_with("lecteurs/src/"))
+    (s.starts_with("src/") || s.starts_with("lecteurs/src/") || s.starts_with("base/src/"))
         && s.len() <= 300
         && s.bytes().all(|o| o.is_ascii_graphic())
 }

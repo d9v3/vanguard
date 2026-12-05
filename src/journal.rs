@@ -1421,9 +1421,9 @@ pub fn installer() {
     }));
 }
 
-/// L'emplacement d'une panique dans le code de Vanguard (`src/….rs:L:C`) ou dans sa crate des lecteurs
-/// (`lecteurs/src/….rs:L:C`), sinon rien : une panique dans la bibliothèque standard ou une dépendance externe n'a
-/// pas d'emplacement à elle dans le compte rendu.
+/// L'emplacement d'une panique dans le code de Vanguard (`src/….rs:L:C`), dans sa crate des lecteurs
+/// (`lecteurs/src/….rs:L:C`) ou dans sa crate de base (`base/src/….rs:L:C`), sinon rien : une panique dans la
+/// bibliothèque standard ou une dépendance externe n'a pas d'emplacement à elle dans le compte rendu.
 fn lieu_de(l: &std::panic::Location<'_>) -> Option<Lieu> {
     Lieu::new(&format!("{}:{}:{}", l.file().replace('\\', "/"), l.line(), l.column()))
 }
@@ -1513,6 +1513,18 @@ mod tests {
         assert!(
             lieu.as_str().starts_with("lecteurs/src/"),
             "emplacement hors de lecteurs/src : {lieu}"
+        );
+    }
+
+    /// Lot van-base (B1-demenagement-couverture-04) : de même pour la crate de base, un vrai emplacement pris dans
+    /// base/src garde son lieu « base/src/… ». Même raccourci que pour les lecteurs (forme dans le programme publié).
+    #[test]
+    fn lieu_d_une_panique_dans_la_base() {
+        let ici = van_base::emplacement_d_ici();
+        let lieu = lieu_de(ici).unwrap_or_else(|| panic!("emplacement de la base refusé : {}", ici.file()));
+        assert!(
+            lieu.as_str().starts_with("base/src/"),
+            "emplacement hors de base/src : {lieu}"
         );
     }
 
