@@ -594,6 +594,33 @@ fn programme() -> &'static Programme {
     LU.get_or_init(lire_le_programme)
 }
 
+/// « src/… » pour `fichier` sous `src`, ses composants joints par « / » comme les listes écrites : juste sous Windows
+/// (Wine) comme sous Linux, où un « \\ » est un caractère d'un nom de fichier, pas un séparateur (B2-dch3-05).
+fn nom_par_composants(src: &Path, fichier: &Path) -> String {
+    let composants: Vec<String> = fichier
+        .strip_prefix(src)
+        .unwrap_or(fichier)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    format!("src/{}", composants.join("/"))
+}
+
+/// Sous Linux, un fichier nommé « plugins\\mod.rs » ne se confond pas avec plugins/mod.rs (B2-dch3-05).
+#[cfg(unix)]
+#[test]
+fn un_nom_garde_son_antislash_sous_linux() {
+    let src = Path::new("/d/src");
+    assert_eq!(
+        nom_par_composants(src, &src.join("plugins/mod.rs")),
+        "src/plugins/mod.rs"
+    );
+    assert_eq!(
+        nom_par_composants(src, &src.join("plugins\\mod.rs")),
+        "src/plugins\\mod.rs"
+    );
+}
+
 fn lire_le_programme() -> Programme {
     let src = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
     let main = std::fs::read_to_string(src.join("main.rs")).unwrap();
@@ -612,8 +639,7 @@ fn lire_le_programme() -> Programme {
         let texte = std::fs::read_to_string(&fichier).unwrap_or_else(|e| panic!("{} : {e}", fichier.display()));
         let nom = fichier.strip_prefix(src).unwrap_or(&fichier).display().to_string();
         if nomme_ed25519(&texte) {
-            // Sous Windows (Wine), le chemin garde ses « \ » : la liste écrite, elle, a des « / ».
-            ed25519.insert(format!("src/{}", nom.replace('\\', "/")));
+            ed25519.insert(nom_par_composants(src, &fichier));
         }
         let lu = lire(
             &noms_de_tete,
