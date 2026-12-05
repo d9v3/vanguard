@@ -1220,8 +1220,9 @@ const MACROS_SANS_SOCLE: [&str; 0] = [];
 /// un fichier de plus qui écrit le nom `ed25519_dalek` rougit (`la_signature_ne_passe_pas_par_le_socle`).
 ///
 /// raccourci : la garde lit le nom `ed25519_dalek`, pas un type rendu par une fonction ni un ré-export depuis
-/// plugins/mod.rs (les ré-exports de `SANS_SOCLE`, eux, sont refusés) ; à durcir si une fonction de ces fichiers rend
-/// un type d'ed25519_dalek.
+/// plugins/mod.rs. Dans `SANS_SOCLE`, un `use` ou un alias (`type`) non privés sont refusés ; un champ, une valeur ou
+/// une fonction publics qui portent ou rendent un type d'ed25519_dalek ne sont pas lus (B3-garde-02) ; à durcir si
+/// une fonction de ces fichiers rend un type d'ed25519_dalek.
 const AUTRES_VERIFICATEURS: [(&str, &str); 1] = [(
     "src/plugins/mod.rs",
     "la signature d'une extension par la clé de son auteur, pas celle des versions de Vanguard",
@@ -1238,7 +1239,7 @@ fn mot_hors_de_sans_socle(nom: &str) -> bool {
 
 /// Les écarts d'un fichier de `SANS_SOCLE` (`fichier`, pour les messages), lus à l'arbre de `syn` et dans les jetons
 /// opaques (macros, attributs), les mots comparés sans leur `r#`. La visibilité d'un élément (`pub(super) fn`)
-/// n'importe rien ; celle d'un `use` le ré-exporte : refusée. Un chemin derrière un type (`<[u8; 64]>::try_from`) part de ce type, jugé à part ; derrière un
+/// n'importe rien ; celle d'un `use` ou d'un alias (`type`) le ré-exporte : refusée. Un chemin derrière un type (`<[u8; 64]>::try_from`) part de ce type, jugé à part ; derrière un
 /// trait (`<T as a::B>::c`), le chemin du trait est jugé.
 fn chemins_hors_de_sans_socle(fichier: &str, texte: &str) -> Vec<String> {
     struct Isole<'a> {
@@ -1334,6 +1335,13 @@ fn chemins_hors_de_sans_socle(fichier: &str, texte: &str) -> Vec<String> {
             }
             self.racine_d_un_use(&u.tree);
             visit::visit_item_use(self, u);
+        }
+        // Un alias public rend le même service qu'un `pub use` (B3-garde-02).
+        fn visit_item_type(&mut self, t: &'ast syn::ItemType) {
+            if !matches!(t.vis, syn::Visibility::Inherited) {
+                self.ecart("alias ré-exporté (pub type)");
+            }
+            visit::visit_item_type(self, t);
         }
         // Un `extern crate x as std;` ferait d'une crate quelconque une racine admise (B2-dch3-01).
         fn visit_item_extern_crate(&mut self, e: &'ast syn::ItemExternCrate) {
@@ -1566,6 +1574,9 @@ fn sans_socle_aux_bornes() {
         // B2-dch3-02 : un nom d'ed25519_dalek rendu aux autres fichiers sous un autre nom.
         ("pub(super) use ed25519_dalek::VerifyingKey as Cle;", "use ré-exporté"),
         ("pub use std::hint;", "use ré-exporté"),
+        // B3-garde-02 : un alias public, sous un autre mot que `use`.
+        ("pub(super) type Cle = ed25519_dalek::VerifyingKey;", "alias ré-exporté"),
+        ("pub type T = u8;", "alias ré-exporté"),
         // La liste d'admis (B1-dc-h3-1, -2) : la crate des lecteurs, le programme, un nom mis en portée par le
         // parent (`extern crate van_base as b;` à la racine), toute autre dépendance, et une macro quelconque.
         (
