@@ -14,7 +14,7 @@
   It complements the system's antivirus (Microsoft Defender, ClamAV): it does not replace it.
 </p>
 
-<p align="center"><b>In active development · defensive only</b></p>
+<p align="center"><b>Development version: not ready for real-world use yet · defensive only</b></p>
 
 ## Security of Vanguard itself
 
