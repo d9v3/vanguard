@@ -37,8 +37,22 @@
 # diffèrent de ceux de la CI ; ils ne décident rien). outils/publier-version.sh et outils/deployer.sh n'envoient que ces
 # octets-là : un target/ partagé avec les worktrees, une compilation ordinaire ou un fichier modifié le temps d'une
 # compilation ne partent plus signés (campagne d'attaque n° 3).
-#   outils/compiler-version.sh [options de cargo build en plus]
+#   outils/compiler-version.sh [-v | -vv]
 set -euo pipefail
+# Les options de la recette : une liste fermée (aucune, -v, -vv), jugée avant toute commande. Une autre option de
+# cargo build (--features, -F, --all-features, --no-default-features, -p, --config, -Z…) changerait ce qui est compilé
+# sans que la garde des caisses le voie : caisses-fenetre.sh --vanguard relit l'arbre aux options par défaut (passe 3
+# du lot lecteurs, P2-garde-signature-1). Seuls des mots internes de bash ici : essais-caisses-fenetre.sh lance ce
+# bloc sans aucun programme dans le PATH.
+for option in "$@"; do
+  case $option in
+    -v | -vv) ;;
+    *)
+      echo "✖ option non admise ($option) : rien n'est compilé ; seules -v et -vv le sont" >&2
+      exit 1
+      ;;
+  esac
+done
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 RACINE=$PWD

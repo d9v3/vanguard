@@ -7,11 +7,14 @@
 #      caisses-fenetre.sh --programmes sur les deux fenêtres, avant que leur empreinte soit calculée pour être gravée
 #      dans vanguard, son échec arrêtant tout. Trois recettes abîmées (cibles jointes, garde retirée, garde après
 #      l'empreinte) sont refusées : le lecteur de la recette refuse pour de vrai. Et caisses-fenetre.sh --vanguard sur
-#      les deux vanguard, après leur compilation, avant le repère, son échec arrêtant tout (quatre recettes abîmées).
+#      les deux vanguard, après leur compilation, avant le repère, son échec arrêtant tout (quatre recettes abîmées). La
+#      recette lancée avec une option hors de sa liste fermée (--features, --all-features, -F) est refusée avant toute
+#      commande ; sans option, -v et -vv sont admises (ce qu'envoient deployer.sh et ci.yml).
 #   2 bis. --vanguard : la même preuve, cibles musl et Windows, vanguard lui-même ôté de son arbre ; une caisse de
 #      Windows seulement dans vanguard Linux → 1 ; cargo tree en échec, un seul programme → 2. La crate des lecteurs
 #      ôtée seulement sous sa forme admise : au même nom d'une autre source, d'un autre dossier ou du registre → 1 ;
-#      compilée avec une fonction → 1 ; le membre ailleurs que dans lecteurs/ → 2.
+#      compilée avec une fonction (ligne marquée « (*) » comprise) → 1 ; le membre ailleurs que dans lecteurs/, ou
+#      absent de la sortie {p} {f} → 2.
 #   2. --programmes : tout dans l'arbre de sa cible → 0 ; une caisse hors de l'arbre, ou d'une autre source que
 #      crates.io dans l'arbre (chemin local, source remplacée) → 1 ; rien de lisible dans un programme, programme
 #      absent ou cargo tree en échec → 2 (rien n'est conclu, jamais un vert).
@@ -56,7 +59,8 @@ WINDOWS=x86_64-pc-windows-gnu
 # sauf celles de $CALE_ARBRES/<cible>.remplacees, lues dans une copie (une source remplacée : cargo garde l'identité
 # « crates.io ») ; $CALE_ARBRES/<cible>.metadata-echec le fait échouer. La racine de l'arbre : la fenêtre, ou vanguard
 # pour le Cargo.toml du dépôt (--vanguard), suivi alors de son membre vanguard-lecteurs (<dépôt>/lecteurs), avec les
-# fonctions de $CALE_ARBRES/lecteurs-fonctions quand le format demande {f}. metadata --no-deps : l'espace de travail,
+# fonctions de $CALE_ARBRES/lecteurs-fonctions quand le format demande {f} (aucune ligne si
+# $CALE_ARBRES/lecteurs-absent existe). metadata --no-deps : l'espace de travail,
 # vanguard et vanguard-lecteurs, dont le manifeste est <dépôt>/lecteurs/Cargo.toml ou $CALE_ARBRES/lecteurs-manifeste.
 mkdir -p "$T/bin" "$T/arbres"
 cat >"$T/bin/cargo" <<'EOF'
@@ -107,7 +111,8 @@ if [[ $manifeste == */fenetre/Cargo.toml ]]; then
 else
   echo "vanguard v0.1.0 ($depot)"
   if [[ $format == *'{f}'* ]]; then
-    echo "vanguard-lecteurs v0.0.0 ($depot/lecteurs) $(cat "$CALE_ARBRES/lecteurs-fonctions" 2>/dev/null)"
+    [[ -e $CALE_ARBRES/lecteurs-absent ]] ||
+      echo "vanguard-lecteurs v0.0.0 ($depot/lecteurs) $(cat "$CALE_ARBRES/lecteurs-fonctions" 2>/dev/null)"
   else
     echo "vanguard-lecteurs v0.0.0 ($depot/lecteurs)"
   fi
@@ -228,6 +233,25 @@ abimee_v vanguard-sans-bash 's#^bash outils/caisses-fenetre.sh --vanguard#true o
 abimee_v vanguard-garde-apres "/caisses-fenetre.sh --vanguard/,/exit 1; }/d; \$a\\
 bash outils/caisses-fenetre.sh --vanguard \"\$CIBLES/x86_64-unknown-linux-musl/release/vanguard\" \\\\\\
 \"\$CIBLES/x86_64-pc-windows-gnu/release/vanguard.exe\" || { exit 1; }"
+# Les options de la recette, une liste fermée : une option qui change ce qui est compilé (« essais » ouvert dans la
+# crate des lecteurs, toutes les fonctions) arrête tout avant la moindre commande. Lancée sans aucun programme dans le
+# PATH ni dossier personnel : si la liste manquait, la recette tomberait sur dirname, jamais sur une compilation.
+mkdir -p "$T/vide"
+for options in "--features vanguard-lecteurs/essais" "--all-features" "-v --all-features" "-F essais"; do
+  # shellcheck disable=SC2086 # les options, découpées exprès
+  SORTIE=$(env -i HOME="$T/vide" PATH="$T/vide" "$BASH" outils/compiler-version.sh $options 2>&1) && CODE=0 || CODE=$?
+  ((CODE == 1)) && [[ $SORTIE == *"option non admise"*"rien n'est compilé"* ]] &&
+    ok "recette lancée avec « $options » : refusée avant toute commande" ||
+    ko "recette lancée avec « $options » : code $CODE ($SORTIE)"
+done
+# Les appelants (deployer.sh, ci.yml) n'envoient rien ou -v : admis, la recette passe la liste (puis tombe ici sur
+# dirname, faute de PATH, sans rien compiler).
+for options in "" "-v" "-vv"; do
+  # shellcheck disable=SC2086 # les options, découpées exprès (aucune : aucun argument)
+  SORTIE=$(env -i HOME="$T/vide" PATH="$T/vide" "$BASH" outils/compiler-version.sh $options 2>&1) && CODE=0 || CODE=$?
+  [[ $SORTIE != *"option non admise"* ]] && ok "recette lancée avec « ${options:-aucune option} » : admise" ||
+    ko "recette lancée avec « ${options:-aucune option} » : refusée ($SORTIE)"
+done
 
 echo "2. --programmes : chaque caisse des octets dans l'arbre de sa cible"
 arbre $LINUX "alpha 1.2.0" "beta 0.3.1" "gamma 4.0.0"
@@ -313,7 +337,23 @@ lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
 ((CODE == 1)) && [[ $SORTIE == *"$MUSL : vanguard-lecteurs compilé avec des fonctions"*"[essais]"* ]] &&
   ok "vanguard, vanguard-lecteurs compilé avec « essais » : code 1" ||
   ko "vanguard, vanguard-lecteurs avec « essais » : code $CODE ($SORTIE)"
+# Une ligne déjà vue (« (*) » de cargo tree) : la marque ôtée, les fonctions restent lues (passe 3, P2-garde-signature-4).
+echo "essais (*)" >"$T/arbres/lecteurs-fonctions"
+lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
+((CODE == 1)) && [[ $SORTIE == *"$MUSL : vanguard-lecteurs compilé avec des fonctions"*"[essais]"* ]] &&
+  ok "vanguard, vanguard-lecteurs « essais (*) » : code 1, la fonction nommée sans la marque" ||
+  ko "vanguard, vanguard-lecteurs « essais (*) » : code $CODE ($SORTIE)"
+echo "(*)" >"$T/arbres/lecteurs-fonctions"
+lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
+((CODE == 0)) && ok "vanguard, vanguard-lecteurs sans fonction, ligne marquée « (*) » : code 0" ||
+  ko "vanguard, vanguard-lecteurs sans fonction marqué « (*) » : code $CODE ($SORTIE)"
 rm "$T/arbres/lecteurs-fonctions"
+touch "$T/arbres/lecteurs-absent"
+lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
+((CODE == 2)) && [[ $SORTIE == *"vanguard-lecteurs absent de l'arbre de $MUSL : rien n'est conclu"* ]] &&
+  ok "vanguard, vanguard-lecteurs absent de la sortie {p} {f} : code 2, rien n'est conclu" ||
+  ko "vanguard, vanguard-lecteurs absent de la sortie {p} {f} : code $CODE ($SORTIE)"
+rm "$T/arbres/lecteurs-absent"
 lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
 ((CODE == 0)) && ok "vanguard, la crate des lecteurs sous sa forme admise, sans fonction : code 0" ||
   ko "vanguard, la forme admise refusée : code $CODE ($SORTIE)"
