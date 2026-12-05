@@ -21,7 +21,9 @@ libc = "0.2.191"
 [features]
 # Les fabriques d'essai (archives zip, PE fabriqués, blocs deflate vides) et ce que seuls les essais appellent hors
 # de Windows : pour les essais de Vanguard, qui l'ouvrent en dépendance d'essai (../Cargo.toml). Jamais dans le
-# programme publié (`cargo tree -e normal -i vanguard-lecteurs` ne la montre pas).
+# programme publié : `cargo tree -e normal,build -f '{p} {f}' -i vanguard-lecteurs` montre la crate sans fonction.
+# outils/essais-signature.sh exige cette table telle quelle (aucune fonction par défaut), et
+# outils/caisses-fenetre.sh --vanguard refuse une fonction dans l'arbre compilé.
 essais = []
 
 [dev-dependencies]

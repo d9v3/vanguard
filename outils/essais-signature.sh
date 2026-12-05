@@ -935,6 +935,12 @@ fi
 #   seulement sa bibliothèque lecteurs/src/lib.rs, sans script ni paquet de compilation, chaque dépendance du
 #   registre selon la même règle ; la seule dépendance par chemin admise est vanguard-lecteurs dans lecteurs/, sans
 #   renommage, registre ni plateforme (normale ou d'essai) ; lecteurs/ est lu par `cites` comme src/ ;
+#   Fonctions (passe 2 du lot lecteurs) : la dépendance normale vers vanguard-lecteurs sans aucune fonction (celles
+#   par défaut, non optionnelle), celle d'essai avec « essais » seule ; la table [features] de vanguard-lecteurs est
+#   exactement { essais = [] } (aucune par défaut), celle de vanguard exactement { reception = [] } ; `resolver = "3"`
+#   écrit en clair dans [workspace], seule ligne « resolver » des deux manifestes (le résolveur 1 réunirait les
+#   fonctions d'essai avec celles du programme). Au moment de la compilation, caisses-fenetre.sh --vanguard lit aussi
+#   les fonctions de vanguard-lecteurs dans l'arbre de chaque cible : aucune ;
 # - Cargo.lock : chaque paquet autre que vanguard et vanguard-lecteurs (chacun une fois, sans source) vient du registre
 #   crates.io, et seules les clés connues y sont ;
 # - rust-toolchain.toml : seulement channel, profile, components et targets (pas de chaîne prise dans un dossier) ;
@@ -987,14 +993,33 @@ garde_compilation() { # $1 : racine d'un dépôt ; écrit chaque écart, rien si
         (.dependencies[]
           | select((.name == "vanguard-lecteurs" and .path == $d + "lecteurs" and .source == null
                     and .rename == null and .registry == null and .target == null and IN(.kind; null, "dev")) | not)
-          | select(hors_registre) | ecart)),
+          | select(hors_registre) | ecart),
+        (([.dependencies[] | select(.name == "vanguard-lecteurs")
+          | {kind, features, uses_default_features, optional, rename, target, registry, source, path: (.path // null)}]
+          | sort_by(.kind)) as $l |
+        if $l == ([[null, []], ["dev", ["essais"]]] | map({kind: .[0], features: .[1], uses_default_features: true,
+              optional: false, rename: null, target: null, registry: null, source: null, path: ($d + "lecteurs")}))
+         then empty
+         else " Cargo.toml : vanguard-lecteurs hors de ses deux formes (normale sans fonction, d'\''essai avec"
+           + " « essais » seule) : \($l | tojson)" end),
+        (if .features == {reception: []} then empty
+         else " Cargo.toml : fonctions de vanguard hors de la liste : \(.features | tojson)" end)),
         (.packages[] | select(.name == "vanguard-lecteurs") |
+        (if .features == {essais: []} then empty
+         else " lecteurs/Cargo.toml : fonctions hors de la liste : \(.features | tojson)" end),
         ([.targets[] | {kind, src: (.src_path | ltrimstr($d))}]) as $c |
         (if $c == [{kind: ["lib"], src: "lecteurs/src/lib.rs"}] then empty
          else " lecteurs/Cargo.toml : cibles hors de la liste : \($c | tojson)" end),
         (.dependencies[] | select(.kind == "build") | " lecteurs/Cargo.toml : paquet de compilation : \(.name)"),
         (.dependencies[] | select(hors_registre) | " lecteurs/" + (ecart | ltrimstr(" "))))' <<<"$meta" || echo " Cargo.toml non vérifié (jq en échec)"
   fi
+  # Le résolveur, que cargo metadata ne dit pas : une seule ligne « resolver » hors commentaire dans les deux
+  # manifestes, `resolver = "3"` sous [workspace] (une clé pointée, une table en ligne ou un 2e résolveur sont refusés).
+  awk 'FNR == 1 { s = "" } /^\[/ { s = $0 } /^[[:space:]]*#/ { next } /resolver/ { n++; if (FILENAME ~ /\/Cargo\.toml$/ &&
+      FILENAME !~ /\/lecteurs\/Cargo\.toml$/ && s == "[workspace]" && $0 == "resolver = \"3\"") bon++ }
+    END { if (n != 1 || bon != 1) print " Cargo.toml : resolver = \"3\" pas écrit seul sous [workspace] (" n + 0 \
+      " ligne(s) « resolver »)" }' "$d/Cargo.toml" "$d/lecteurs/Cargo.toml" 2>/dev/null ||
+    echo " Cargo.toml ou lecteurs/Cargo.toml illisible (résolveur non vérifié)"
   if ! command -v jq >/dev/null ||
     ! meta=$(cd "$d" && cargo metadata --locked --offline --format-version 1 2>/dev/null); then
     echo " paquets résolus non vérifiés (cargo metadata --locked --offline en échec : Cargo.lock pas à jour ou paquet absent du cache)"
@@ -1050,9 +1075,9 @@ cites=$(grep -rnE 'assets/captures|captures/|partage\.png|index\.html|\.\./docs|
   "$DEPOT/src" "$DEPOT/build.rs" "$DEPOT/Cargo.toml" "$DEPOT/lecteurs" || true)
 parcours=$(garde_compilation "$DEPOT" | tr '\n' ';')
 dans_la_liste=$(cd "$DEPOT" && find src lecteurs -name '*.rs' | grep -E "$(grep -v '^#' .github/hors-code.txt | head -n 1)" || true)
-[[ -z $dans_la_liste ]] || parcours+=" .rs de src/ dans la liste : $dans_la_liste"
+[[ -z $dans_la_liste ]] || parcours+=" .rs de src/ ou lecteurs/ dans la liste : $dans_la_liste"
 [[ -z $cites && -z $parcours ]] &&
-  ok "liste hors compilation : ni src/, ni build.rs, ni Cargo.toml ne lisent les captures ou la page des fonctions" ||
+  ok "liste hors compilation : ni src/, ni lecteurs/ (vanguard-lecteurs, la seule dépendance par chemin admise), ni build.rs, ni Cargo.toml ne lisent les captures ou la page des fonctions" ||
   ko "liste hors compilation : un fichier de la liste est lu par la compilation : ${cites#"$DEPOT"/}${parcours}"
 # La garde elle-même, sur une copie des fichiers qu'elle juge : saine, puis un défaut à la fois (chacun du 3e
 # re-contrôle ou de sa famille) ; chaque défaut doit être vu, et nommé.
@@ -1137,6 +1162,48 @@ garde_copie && sed -i 's/^\[target."cfg(unix)".dependencies\]$/&\nvanguard-lecte
   "vanguard-lecteurs pris sous une cible (hors de la seule forme admise)"
 garde_copie && printf '\n[[package]]\nname = "vanguard-lecteurs"\nversion = "0.0.1"\nsource = "%s"\n' "$REGISTRE" \
   >>"$G/Cargo.lock" && garde_voit "vanguard-lecteurs a une source" "un 2e vanguard-lecteurs, du registre, dans Cargo.lock"
+# Passe 2 du lot lecteurs : les fonctions jugées (la fabrique d'essai jamais dans le programme), le résolveur écrit,
+# et la seule forme de la dépendance par chemin (même nom ailleurs, renommage, macro procédurale, verrou amputé).
+LECTEURS_NORMALE='vanguard-lecteurs = { path = "lecteurs", version = "0.0.0" }'
+garde_copie && grep -qxF "$LECTEURS_NORMALE" "$G/Cargo.toml" &&
+  sed -i 's/^vanguard-lecteurs = { path = "lecteurs", version = "0.0.0" }$/vanguard-lecteurs = { path = "lecteurs", version = "0.0.0", features = ["essais"] }/' \
+    "$G/Cargo.toml" && garde_voit "vanguard-lecteurs hors de ses deux formes" "« essais » sur la dépendance normale" ||
+  ko "garde de compilation : défaut « « essais » sur la dépendance normale » pas posé (rien de prouvé)"
+garde_copie && sed -i 's/^essais = \[\]$/default = ["essais"]\n&/' "$G/lecteurs/Cargo.toml" &&
+  garde_voit "lecteurs/Cargo.toml : fonctions hors de la liste" "« essais » par défaut dans lecteurs/Cargo.toml" ||
+  ko "garde de compilation : défaut « « essais » par défaut dans lecteurs/Cargo.toml » pas posé (rien de prouvé)"
+garde_copie && sed -i 's/^resolver = "3"$/resolver = "1"/' "$G/Cargo.toml" &&
+  garde_voit 'resolver = "3" pas écrit seul' "le résolveur 1" ||
+  ko "garde de compilation : défaut « le résolveur 1 » pas posé (rien de prouvé)"
+garde_copie && sed -i '/^resolver = "3"$/d' "$G/Cargo.toml" &&
+  garde_voit 'resolver = "3" pas écrit seul' "le résolveur laissé à l'édition" ||
+  ko "garde de compilation : défaut « le résolveur laissé à l'édition » pas posé (rien de prouvé)"
+garde_copie && printf '\n[workspace.package]\nresolver = "1"\n' >>"$G/lecteurs/Cargo.toml" &&
+  garde_voit 'resolver = "3" pas écrit seul' "un 2e résolveur dans lecteurs/Cargo.toml" ||
+  ko "garde de compilation : défaut « un 2e résolveur dans lecteurs/Cargo.toml » pas posé (rien de prouvé)"
+garde_copie && sed -i 's/^reception = \[\]$/&\nessais = ["vanguard-lecteurs\/essais"]/' "$G/Cargo.toml" &&
+  garde_voit "fonctions de vanguard hors de la liste" "une fonction de vanguard qui ouvre « essais »" ||
+  ko "garde de compilation : défaut « une fonction de vanguard qui ouvre « essais » » pas posé (rien de prouvé)"
+garde_copie && mv "$G/lecteurs" "$G/autre" &&
+  sed -i 's/^members = \[".", "lecteurs"\]$/members = [".", "autre"]/; s/^default-members = \[".", "lecteurs"\]$/default-members = [".", "autre"]/
+    s/^\(vanguard-lecteurs = { path = \)"lecteurs"/\1"autre"/' "$G/Cargo.toml" &&
+  garde_voit "vanguard-lecteurs hors de ses deux formes" "vanguard-lecteurs pris dans un autre dossier du dépôt" ||
+  ko "garde de compilation : défaut « vanguard-lecteurs pris dans un autre dossier du dépôt » pas posé (rien de prouvé)"
+# Hors du dépôt : les deux dépendances vers la copie (cargo refuse deux chemins), sans [lints] de l'espace de travail.
+garde_copie && rm -rf "$T/dehors" && cp -r "$G/lecteurs" "$T/dehors" && sed -i '/^\[lints\]$/,$d' "$T/dehors/Cargo.toml" &&
+  sed -i 's|^\(vanguard-lecteurs = { path = \)"lecteurs"|\1"../dehors"|' "$G/Cargo.toml" && garde_voit "vanguard-lecteurs hors de ses deux formes" "vanguard-lecteurs pris hors du dépôt" ||
+  ko "garde de compilation : défaut « vanguard-lecteurs pris hors du dépôt » pas posé (rien de prouvé)"
+garde_copie && sed -i 's/^vanguard-lecteurs = { path = "lecteurs", version = "0.0.0" }$/lecteurs = { package = "vanguard-lecteurs", path = "lecteurs", version = "0.0.0" }/' \
+  "$G/Cargo.toml" && garde_voit "vanguard-lecteurs hors de ses deux formes" "vanguard-lecteurs renommé (package =)" ||
+  ko "garde de compilation : défaut « vanguard-lecteurs renommé (package =) » pas posé (rien de prouvé)"
+garde_copie && printf '\n[lib]\nproc-macro = true\n' >>"$G/lecteurs/Cargo.toml" &&
+  garde_voit "lecteurs/Cargo.toml : cibles hors de la liste" "vanguard-lecteurs en macro procédurale" ||
+  ko "garde de compilation : défaut « vanguard-lecteurs en macro procédurale » pas posé (rien de prouvé)"
+garde_copie && awk '/^\[\[package\]\]$/ { if (b != "" && b !~ /\nname = "vanguard-lecteurs"\n/) printf "%s", b; b = ""; p = 1 }
+    p { b = b $0 "\n"; next } { print } END { if (b !~ /\nname = "vanguard-lecteurs"\n/) printf "%s", b }' \
+    "$G/Cargo.lock" >"$G/verrou" && mv "$G/verrou" "$G/Cargo.lock" && ! grep -q '^name = "vanguard-lecteurs"$' "$G/Cargo.lock" &&
+  garde_voit "Cargo.lock : 0 paquet(s) vanguard-lecteurs" "l'entrée de vanguard-lecteurs retirée de Cargo.lock" ||
+  ko "garde de compilation : défaut « l'entrée de vanguard-lecteurs retirée de Cargo.lock » pas posé (rien de prouvé)"
 garde_copie && printf '\n[[patch.unused]]\nname = "voisin"\n' >>"$G/Cargo.lock" &&
   garde_voit "hors de la forme permise" "une section inconnue dans Cargo.lock"
 garde_copie && printf 'path = "/opt/rust"\n' >>"$G/rust-toolchain.toml" &&

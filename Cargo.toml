@@ -9,6 +9,10 @@ license = "GPL-3.0-or-later"
 # crates du dépôt gardent leur propre espace de travail (fenêtre, banc de fuzzing, preuves de Kani, extensions) :
 # exclues, elles ne deviennent pas membres par erreur.
 [workspace]
+# Écrit en clair, que l'édition 2024 déduirait aussi : avec lui, la fonction « essais » de la dépendance d'essai
+# (vanguard-lecteurs, plus bas) ne rejoint jamais celles du programme ; le résolveur 1 les réunirait.
+# outils/essais-signature.sh l'exige, et caisses-fenetre.sh --vanguard lit les fonctions dans l'arbre compilé.
+resolver = "3"
 members = [".", "lecteurs"]
 default-members = [".", "lecteurs"]
 exclude = ["fenetre", "fuzz", "outils/preuves", "extensions/sdk", "extensions/exemples/rust-exemple"]
