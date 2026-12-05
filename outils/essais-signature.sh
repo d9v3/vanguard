@@ -939,7 +939,8 @@ fi
 #   par défaut, non optionnelle), celle d'essai avec « essais » seule ; la table [features] de vanguard-lecteurs est
 #   exactement { essais = [] } (aucune par défaut), celle de vanguard exactement { reception = [] } ; `resolver = "3"`
 #   dans [workspace], lu par tomllib (python3 -I), aucun autre résolveur dans les deux manifestes (le résolveur 1
-#   réunirait les fonctions d'essai avec celles du programme) ; une sortie vide de cargo metadata est « non vérifié ». Au moment de la compilation, caisses-fenetre.sh --vanguard lit aussi
+#   réunirait les fonctions d'essai avec celles du programme) ; une sortie de cargo metadata vide, blanche ou sans
+#   paquet est « non vérifié ». Au moment de la compilation, caisses-fenetre.sh --vanguard lit aussi
 #   les fonctions de vanguard-lecteurs dans l'arbre de chaque cible : aucune ;
 # - Cargo.lock : chaque paquet autre que vanguard et vanguard-lecteurs (chacun une fois, sans source) vient du registre
 #   crates.io, et seules les clés connues y sont ;
@@ -970,9 +971,11 @@ garde_compilation() { # $1 : racine d'un dépôt ; écrit chaque écart, rien si
       echo " $fichier a changé (empreinte ${reelle:-absente} : relire tout le fichier, puis la reporter ici)"
   done <<<"$EMPREINTES_COMPILATION"
   if ! command -v jq >/dev/null ||
-    ! meta=$(cd "$d" && cargo metadata --no-deps --offline --format-version 1 2>/dev/null) || [[ -z $meta ]]; then
-    # Une sortie vide (code 0) n'est pas un « rien à redire » : jq n'y lirait rien et ne dirait rien (P2-garde-signature-3).
-    echo " Cargo.toml non vérifié (cargo metadata ou jq absent, Cargo.toml illisible, ou sortie vide)"
+    ! meta=$(cd "$d" && cargo metadata --no-deps --offline --format-version 1 2>/dev/null) ||
+    ! jq -e '(.packages | length) > 0' <<<"$meta" >/dev/null 2>&1; then
+    # Une sortie vide, blanche ou sans paquet (code 0) n'est pas un « rien à redire » : jq n'y lirait rien et ne dirait
+    # rien (P2-garde-signature-3) ; il faut au moins un paquet (P3-garde-finale-2).
+    echo " Cargo.toml non vérifié (cargo metadata ou jq absent ou en échec, Cargo.toml illisible, ou sortie vide ou sans paquet)"
   else
     jq -r --arg d "$d/" --arg r "$REGISTRE" '
       def hors_registre: .rename != null or .source != $r or .path != null or .registry != null
@@ -1039,8 +1042,9 @@ if "workspace" in lecteurs:
 PY
     echo " résolveur non vérifié (python3 ou tomllib absent, Cargo.toml ou lecteurs/Cargo.toml illisible ou invalide)"
   if ! command -v jq >/dev/null ||
-    ! meta=$(cd "$d" && cargo metadata --locked --offline --format-version 1 2>/dev/null) || [[ -z $meta ]]; then
-    echo " paquets résolus non vérifiés (cargo metadata --locked --offline en échec ou muet : Cargo.lock pas à jour ou paquet absent du cache)"
+    ! meta=$(cd "$d" && cargo metadata --locked --offline --format-version 1 2>/dev/null) ||
+    ! jq -e '(.packages | length) > 0' <<<"$meta" >/dev/null 2>&1; then
+    echo " paquets résolus non vérifiés (cargo metadata --locked --offline en échec, muet ou sans paquet, ou jq en échec : Cargo.lock pas à jour ou paquet absent du cache)"
   else
     jq -r --arg r "$REGISTRE" '
       .packages[] | . as $p | .targets[]
@@ -1230,6 +1234,15 @@ garde_copie && { vu=$(PATH="$T/cargo-muet:$PATH" garde_compilation "$G") || :; }
   [[ $vu == *"Cargo.toml non vérifié"*"sortie vide"* && $vu == *"paquets résolus non vérifiés"* ]] &&
   ok "garde de compilation : cargo metadata muet (code 0, sortie vide) : non vérifié, des deux côtés" ||
   ko "garde de compilation : cargo metadata muet pas vu ($vu)"
+# P3-garde-finale-2 : un cargo qui n'écrit qu'un blanc, ou un JSON valide sans aucun paquet, pas plus.
+for sortie in ' ' '{"packages":[]}'; do
+  mkdir -p "$T/cargo-vide" && printf '#!/bin/sh\nprintf %%s %q\n' "$sortie" >"$T/cargo-vide/cargo" &&
+    chmod +x "$T/cargo-vide/cargo"
+  garde_copie && { vu=$(PATH="$T/cargo-vide:$PATH" garde_compilation "$G") || :; } &&
+    [[ $vu == *"Cargo.toml non vérifié"*"sans paquet"* && $vu == *"paquets résolus non vérifiés"* ]] &&
+    ok "garde de compilation : cargo metadata qui rend « $sortie » : non vérifié, des deux côtés" ||
+    ko "garde de compilation : cargo metadata qui rend « $sortie » pas vu ($vu)"
+done
 garde_copie && sed -i 's/^reception = \[\]$/&\nessais = ["vanguard-lecteurs\/essais"]/' "$G/Cargo.toml" &&
   garde_voit "fonctions de vanguard hors de la liste" "une fonction de vanguard qui ouvre « essais »" ||
   ko "garde de compilation : défaut « une fonction de vanguard qui ouvre « essais » » pas posé (rien de prouvé)"
@@ -1304,7 +1317,8 @@ garde_copie && [[ $(PATH="$T/find-en-panne:$PATH" garde_compilation "$G") == *"l
   ok "garde de compilation : find en échec compte comme non vérifié" ||
   ko "garde de compilation : find en échec passe pour un dépôt sans lien"
 mkdir -p "$T/jq-en-panne" && printf '#!/bin/sh\nexit 5\n' >"$T/jq-en-panne/jq" && chmod +x "$T/jq-en-panne/jq"
-garde_copie && [[ $(PATH="$T/jq-en-panne:$PATH" garde_compilation "$G") == *"Cargo.toml non vérifié (jq en échec)"* ]] &&
+# Depuis P3-garde-finale-2, jq en panne est vu dès le contrôle du paquet présent, avant le filtre.
+garde_copie && [[ $(PATH="$T/jq-en-panne:$PATH" garde_compilation "$G") == *"Cargo.toml non vérifié (cargo metadata ou jq absent ou en échec"* ]] &&
   ok "garde de compilation : jq en échec compte comme non vérifié" ||
   ko "garde de compilation : jq en échec passe pour un Cargo.toml sain"
 # La liste est aussi « hors code » pour outils/date-du-code.sh : la date gravée par la CI sur ce commit d'après est
