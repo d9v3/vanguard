@@ -15,9 +15,10 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   Les variables SSL_CERT_FILE et SSL_CERT_DIR, que n'importe quel programme du compte peut poser, remplaçaient les
   autorités du système : la sienne aurait fait passer un proxy qui intercepte pour le vrai serveur, et une liste de
   menaces trafiquée pour saine. Vanguard lit maintenant les autorités dans les chemins fixes du système (le fichier
-  groupé, les dossiers seulement à défaut), sans ces variables ; l'autorité d'une entreprise s'ajoute au magasin du
-  système, qui est lu. Un magasin sans aucune autorité est dit comme tel, plus comme une panne du réseau. La mise à
-  jour signée de Vanguard tenait déjà : sa signature ne dépend pas de TLS. **Reste ouvert sous Windows**, dit dans le
+  groupé, les dossiers seulement à défaut), sans ces variables ; l'autorité d'une entreprise s'ajoute par l'outil de
+  la distribution (update-ca-certificates, update-ca-trust), qui refait ce fichier. Un magasin sans aucune autorité
+  est dit comme tel par la mise à jour de Vanguard. La mise à jour signée tenait déjà : sa signature ne dépend pas de
+  TLS. **Reste ouvert sous Windows**, dit dans le
   modèle de menace : le vérificateur du système croit aussi les racines du magasin du compte, qu'un programme sans
   droits peut y poser ; le bilan le signale, et un lot à venir le fermera.
 - **Fenêtre : « Diagnostic du réseau » s'appelle « Diagnostic du matériel », dans la rubrique Cet ordinateur.** Il
@@ -35,7 +36,8 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   identifiants de clé que Python 3.14.10 exige.
 - Dépendances : wasmtime 48.0.11 (14 failles publiées le 4 déc. 2026 contre la 48.0.9 ; il ne sert qu'aux essais,
   comme oracle du moteur YARA, jamais dans le programme) ; pin-project-lite 0.2.19 (la 0.2.17 a été retirée de
-  crates.io). Les relectures importées de cargo vet couvrent neuf bibliothèques de plus : neuf exemptions retirées.
+  crates.io). Les relectures importées de cargo vet couvrent onze bibliothèques de plus : neuf exemptions retirées,
+  et deux pour la fenêtre.
 
 ## 4 décembre 2026 : version 0.106.0
 

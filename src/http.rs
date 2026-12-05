@@ -329,7 +329,7 @@ fn client(delai: Duration, meme_hote: bool, certificat: bool, tls12: bool) -> Re
         }
     });
     reqwest::Client::builder()
-        .tls_backend_preconfigured(pq::config_client(tls12).map_err(|_| Panne::Autorites)?)
+        .tls_backend_preconfigured(autorites(pq::config_client(tls12))?)
         .user_agent(AGENT)
         .redirect(redirections)
         .connect_timeout(delai.min(Duration::from_secs(15)))
@@ -338,6 +338,14 @@ fn client(delai: Duration, meme_hote: bool, certificat: bool, tls12: bool) -> Re
         .tls_info(certificat)
         .build()
         .map_err(|_| Panne::Autre)
+}
+
+/// La configuration TLS commune, ou la panne qui dit pourquoi elle manque : une configuration impossible (aucune
+/// autorité dans le magasin du système, seule cause atteignable aujourd'hui) devient `Panne::Autorites`, jamais « pas
+/// de réponse ». Toujours appelée sur `pq::config_client` même, à l'endroit où le client est bâti
+/// (`envois::chaque_client_http_prend_la_configuration_commune`).
+fn autorites(config: Result<rustls::ClientConfig, rustls::Error>) -> Result<rustls::ClientConfig, Panne> {
+    config.map_err(|_| Panne::Autorites)
 }
 
 /// Pourquoi une demande n'a pas eu de réponse, pour le dire (`envoyer_ou_panne`) : seule une erreur de la poignée TLS
@@ -354,7 +362,9 @@ pub(crate) enum Panne {
     /// Une réponse plus grosse que `taille_max` : le serveur a répondu (pas une panne du réseau).
     TropGrosse,
     /// Aucune autorité de certification lue dans le magasin du système (`pq::verificateur`) : rien ne serait cru,
-    /// donc rien ne part. Dit tel quel, pour qu'on ne cherche pas une panne du réseau.
+    /// donc rien ne part. raccourci : seules les mises à jour disent cette cause (`cause`) ; `envoyer`, le cache des
+    /// listes et l'audit du HTTPS intercepté la rangent encore avec « pas de réponse » (jamais sain) ; à porter jusqu'à
+    /// `socle::cache` (un `Echec` à elle) quand un ordinateur sans magasin sera rencontré.
     Autorites,
     /// Tout le reste : adresse hors de `HOTES`, hors ligne, délai, connexion coupée.
     Autre,
@@ -409,7 +419,7 @@ fn erreur_rustls<'a>(erreur: &'a (dyn std::error::Error + 'static)) -> Option<&'
 }
 
 /// Envoie la demande et reçoit la réponse entière. `None` : adresse hors de `HOTES`, pas de réponse (hors ligne, délai
-/// dépassé, certificat refusé) ou réponse trop grosse.
+/// dépassé, certificat refusé, aucune autorité dans le magasin du système) ou réponse trop grosse.
 pub(crate) fn envoyer(demande: Demande) -> Option<Reponse> {
     envoyer_ou_panne(demande).ok()
 }
@@ -719,6 +729,10 @@ mod tests {
                 .is_some_and(|c| c.contains("magasin du système"))
         );
         assert_eq!(Panne::Autre.cause(), None);
+        // Une configuration TLS ratée (magasin sans autorité) : la panne le dit, pas « pas de réponse ».
+        let ratee = Err(rustls::Error::General("aucune autorité".to_string()));
+        assert_eq!(autorites(ratee).err(), Some(Panne::Autorites));
+        assert!(autorites(pq::config_client(false)).is_ok());
     }
 
     #[test]

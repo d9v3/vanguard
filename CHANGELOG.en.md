@@ -15,9 +15,9 @@ example, finds it, to rebuild it if needed.
   SSL_CERT_FILE and SSL_CERT_DIR variables, which any program of the account can set, replaced the system's
   authorities: its own would have made an intercepting proxy pass for the real server, and a tampered threat list for
   a clean one. Vanguard now reads the authorities from the system's fixed paths (the bundle file, the folders only as
-  a fallback), without these variables; a company's authority is added to the system store, which is read. A store
-  with no authority at all is said as such, no longer as a network failure. Vanguard's signed update already held:
-  its signature does not depend on TLS. **Still open on Windows**, stated in the threat model: the system's verifier
+  a fallback), without these variables; a company's authority is added with the distribution's tool
+  (update-ca-certificates, update-ca-trust), which rewrites that file. A store with no authority at all is said as
+  such by Vanguard's update. The signed update already held: its signature does not depend on TLS. **Still open on Windows**, stated in the threat model: the system's verifier
   also trusts the roots of the account's store, which a program without rights can place there; the check reports it,
   and an upcoming batch will close it.
 - **Window: "Network diagnostics" is now "Hardware diagnostics", in the This computer section.** It already read the
@@ -34,7 +34,8 @@ example, finds it, to rebuild it if needed.
   The source check's tests give their certificates the key identifiers that Python 3.14.10 requires.
 - Dependencies: wasmtime 48.0.11 (14 advisories published on December 4, 2026 against 48.0.9; it only serves the
   tests, as the YARA engine's oracle, never in the program); pin-project-lite 0.2.19 (0.2.17 was yanked from
-  crates.io). cargo vet's imported audits cover nine more libraries: nine exemptions removed.
+  crates.io). cargo vet's imported audits cover eleven more libraries: nine exemptions removed, and two for the
+  window.
 
 ## December 4, 2026: version 0.106.0
 

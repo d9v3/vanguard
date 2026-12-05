@@ -1044,8 +1044,9 @@ const PREUVE: &str = "piège armé, autorité du compte refusée";
 #[cfg(unix)]
 const SAUTE: &str = "aucune autorité dans le magasin du système";
 
-/// `racines` : le fichier groupé seul quand il donne des autorités ; les dossiers seulement à défaut, et un dossier
-/// lié à un autre lu une fois. Côté positif de S-1 : une autorité du magasin est bien crue.
+/// `racines` : le premier fichier groupé qui donne des autorités (un vide passe au suivant) ; les dossiers seulement à
+/// défaut de tout fichier, et un dossier lié à un autre lu une fois. Côté positif de S-1 : un certificat signé par
+/// l'autorité du fichier groupé est cru par un vérificateur bâti sur ces racines.
 #[cfg(unix)]
 #[test]
 fn racines_du_fichier_puis_des_dossiers() {
@@ -1060,15 +1061,32 @@ fn racines_du_fichier_puis_des_dossiers() {
     let lien = banc.join("lien");
     std::os::unix::fs::symlink(&dossier, &lien).unwrap();
     let sujets = |r: &rustls::RootCertStore| r.roots.iter().map(|a| a.subject.as_ref().to_vec()).collect::<Vec<_>>();
-    // Le fichier donne une autorité : les dossiers ne sont pas lus.
-    let du_fichier = racines(Some(&fichier), [dossier.as_path()].into_iter());
+    // Un fichier qui donne une autorité, même après un vide : les dossiers ne sont pas lus.
+    let du_fichier = racines(
+        [vide.as_path(), fichier.as_path()].into_iter(),
+        [dossier.as_path()].into_iter(),
+    );
     assert_eq!(du_fichier.len(), 1);
-    // Fichier absent ou vide : les dossiers, et le lien vers le même dossier une seule fois.
-    for f in [None, Some(vide.as_path())] {
-        let r = racines(f, [dossier.as_path(), lien.as_path()].into_iter());
-        assert_eq!(r.len(), 1, "{f:?}");
+    assert_eq!(
+        sujets(&du_fichier),
+        sujets(&racines([fichier.as_path()].into_iter(), std::iter::empty()))
+    );
+    let verificateur =
+        WebPkiServerVerifier::builder_with_provider(Arc::new(du_fichier.clone()), Arc::new(fournisseur()))
+            .build()
+            .unwrap();
+    let nom = ServerName::try_from("github.com").unwrap();
+    let r = verificateur.verify_server_cert(&der(GITHUB_DE_L_AUTORITE), &[], &nom, &[], le_1er_janvier_2027());
+    assert!(r.is_ok(), "{r:?}");
+    // Aucun fichier, ou seulement des vides : les dossiers, et le lien vers le même dossier une seule fois.
+    for fichiers in [&[][..], &[vide.as_path()][..]] {
+        let r = racines(
+            fichiers.iter().copied(),
+            [dossier.as_path(), lien.as_path()].into_iter(),
+        );
+        assert_eq!(r.len(), 1, "{fichiers:?}");
         assert_ne!(sujets(&r), sujets(&du_fichier));
     }
-    assert!(racines(None, std::iter::empty()).is_empty());
+    assert!(racines(std::iter::empty(), std::iter::empty()).is_empty());
     let _ = std::fs::remove_dir_all(&banc);
 }

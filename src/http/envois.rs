@@ -961,7 +961,8 @@ fn redirections_jugees_cas_par_cas() {
 }
 
 /// `prises_reseau_en_liste_fermee` laisse http.rs parler HTTPS : chaque client HTTP qu'il bâtit y prend la
-/// configuration TLS commune (`pq::config_client` : l'hybride en tête, TLS 1.3 seul hors exceptions), et aucun
+/// configuration TLS commune (`pq::config_client` : l'hybride en tête, TLS 1.3 seul hors exceptions), passée telle
+/// quelle ou par `http::autorites` (qui ne fait que nommer sa panne), et aucun
 /// raccourci de reqwest ne bâtit un client avec la sienne (TLS 1.2 vers tous les hôtes).
 #[test]
 fn chaque_client_http_prend_la_configuration_commune() {
@@ -971,7 +972,10 @@ fn chaque_client_http_prend_la_configuration_commune() {
     assert!(bati >= 1, "aucun client bâti : l'essai ne lit plus le bon fichier");
     assert_eq!(
         bati,
-        http.matches(".tls_backend_preconfigured(pq::config_client(").count(),
+        http.matches(".tls_backend_preconfigured(pq::config_client(").count()
+            + http
+                .matches(".tls_backend_preconfigured(autorites(pq::config_client(")
+                .count(),
         "un client de http.rs est bâti sans la configuration TLS commune"
     );
     for raccourci in [

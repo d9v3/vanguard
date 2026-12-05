@@ -1572,8 +1572,9 @@ des serveurs. Une poignée TLS refusée est dite comme telle par les mises à jo
 1.2, ni l'échange classique seul) : un intermédiaire pourrait le provoquer.
 
 Sous Linux, les certificats sont jugés par les autorités du système, jamais par une autorité que désignerait
-l'environnement du compte : Vanguard les lit dans les chemins fixes du système (le fichier groupé, les dossiers
-seulement à défaut), sans SSL_CERT_FILE ni SSL_CERT_DIR, que n'importe quel programme du compte peut poser. Ce qui
+l'environnement du compte : Vanguard les lit dans les chemins fixes du système (le premier fichier groupé qui en
+donne, les dossiers seulement à défaut ; une autorité s'y ajoute par update-ca-certificates ou update-ca-trust), sans
+SSL_CERT_FILE ni SSL_CERT_DIR, que n'importe quel programme du compte peut poser. Ce qui
 reste : root, qui tient déjà la machine, et un programme du compte qui maîtrise le lancement de Vanguard (un espace de
 montage à lui où /etc/ssl/certs est le sien, ou Vanguard remplacé), la limite générale d'un compte déjà compromis.
 **Limite ouverte sous Windows** : le vérificateur du système juge avec le moteur de l'utilisateur, qui croit aussi le

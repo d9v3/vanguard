@@ -105,7 +105,7 @@ fn verificateur(fournisseur: &Arc<CryptoProvider>) -> Result<Arc<dyn ServerCertV
 }
 
 /// Les fichiers d'autorités des distributions, dans l'ordre d'openssl-probe 0.2.1 (celui que suit
-/// rustls-platform-verifier) : le premier qui existe est lu. Sans celui d'Entware (/opt/etc/…) : /opt peut
+/// rustls-platform-verifier) : le premier qui donne des autorités est pris. Sans celui d'Entware (/opt/etc/…) : /opt peut
 /// appartenir au compte, et Vanguard ne vise pas ces routeurs. raccourci : liste recopiée à la main (celle de la
 /// crate est privée) ; la relire à chaque montée d'openssl-probe ou de rustls-native-certs.
 #[cfg(unix)]
@@ -129,19 +129,25 @@ const DOSSIERS_AUTORITES: [&str; 3] = ["/etc/ssl/certs", "/etc/pki/tls/certs", "
 /// lit les autorités par rustls-native-certs, qui, si SSL_CERT_FILE ou SSL_CERT_DIR est posé, ne lit QUE ce qu'ils
 /// désignent. Ces variables, n'importe quel programme du compte les pose (environment.d, ~/.profile) : son autorité
 /// à lui ferait passer un proxy qui intercepte pour le vrai serveur, et une liste de menaces trafiquée pour saine.
-/// La personne qui doit faire confiance à l'autorité de son entreprise l'ajoute au magasin du système, qui est lu.
+/// La personne qui doit faire confiance à l'autorité de son entreprise l'ajoute par l'outil de sa distribution
+/// (update-ca-certificates, update-ca-trust, trust anchor), qui refait le fichier groupé ; un certificat posé à la main
+/// dans /etc/ssl/certs seulement n'est pas cru tant qu'un fichier groupé donne des autorités.
 /// Un fichier illisible est passé comme le faisait rustls-platform-verifier ; aucune autorité lue est une erreur :
-/// rien n'est alors téléchargé, et la panne le dit (`http::Panne::Autorites`).
+/// rien n'est alors téléchargé (`http::Panne::Autorites`).
 #[cfg(unix)]
 fn verificateur(fournisseur: &Arc<CryptoProvider>) -> Result<Arc<dyn ServerCertVerifier>, Error> {
     use std::path::Path;
     let racines = racines(
-        FICHIERS_AUTORITES.iter().map(Path::new).find(|p| p.is_file()),
+        FICHIERS_AUTORITES.iter().map(Path::new).filter(|p| p.is_file()),
         DOSSIERS_AUTORITES.iter().map(Path::new).filter(|p| p.is_dir()),
     );
     if racines.is_empty() {
         return Err(Error::General(
-            "aucune autorité de certification lue dans le magasin du système".to_string(),
+            crate::tr!(
+                "aucune autorité de certification lue dans le magasin du système",
+                "no certificate authority read from the system store"
+            )
+            .to_string(),
         ));
     }
     WebPkiServerVerifier::builder_with_provider(Arc::new(racines), Arc::clone(fournisseur))
@@ -151,25 +157,28 @@ fn verificateur(fournisseur: &Arc<CryptoProvider>) -> Result<Arc<dyn ServerCertV
 }
 
 /// Les autorités du système, sans regarder l'environnement (`load_certs_from_paths` ne le lit pas, contrairement à
-/// `load_native_certs`) : le fichier groupé seul s'il en donne, que la distribution écrit depuis son magasin
-/// (update-ca-certificates, update-ca-trust, trust extract-compat). Les dossiers ne sont lus qu'à défaut : ils
-/// portent aussi des certificats qui ne sont pas des autorités (le « snakeoil » de Debian, dont la clé est lisible
-/// par le groupe ssl-cert), que webpki croirait comme racines. Un dossier qui est un lien vers un autre (Fedora :
-/// /etc/ssl/certs vers /etc/pki/tls/certs) n'est lu qu'une fois.
+/// `load_native_certs`) : le premier fichier groupé qui en donne, que la distribution écrit depuis son magasin
+/// (update-ca-certificates, update-ca-trust, trust extract-compat) ; un fichier vide ou illisible passe au suivant.
+/// Les dossiers ne sont lus qu'à défaut de tout fichier : ils portent aussi des certificats qui ne sont pas des
+/// autorités (le « snakeoil » de Debian, dont la clé est lisible par le groupe ssl-cert), que webpki croirait comme
+/// racines. Un dossier qui est un lien vers un autre (Fedora : /etc/ssl/certs vers /etc/pki/tls/certs) n'est lu qu'une
+/// fois.
 #[cfg(unix)]
 fn racines<'a>(
-    fichier: Option<&std::path::Path>,
+    fichiers: impl Iterator<Item = &'a std::path::Path>,
     dossiers: impl Iterator<Item = &'a std::path::Path>,
 ) -> rustls::RootCertStore {
     let mut racines = rustls::RootCertStore::empty();
-    racines.add_parsable_certificates(rustls_native_certs::load_certs_from_paths(fichier, None).certs);
-    if racines.is_empty() {
-        let mut vus = std::collections::BTreeSet::new();
-        for dossier in dossiers {
-            if vus.insert(std::fs::canonicalize(dossier).unwrap_or_else(|_| dossier.to_path_buf())) {
-                racines
-                    .add_parsable_certificates(rustls_native_certs::load_certs_from_paths(None, Some(dossier)).certs);
-            }
+    for fichier in fichiers {
+        racines.add_parsable_certificates(rustls_native_certs::load_certs_from_paths(Some(fichier), None).certs);
+        if !racines.is_empty() {
+            return racines;
+        }
+    }
+    let mut vus = std::collections::BTreeSet::new();
+    for dossier in dossiers {
+        if vus.insert(std::fs::canonicalize(dossier).unwrap_or_else(|_| dossier.to_path_buf())) {
+            racines.add_parsable_certificates(rustls_native_certs::load_certs_from_paths(None, Some(dossier)).certs);
         }
     }
     racines
