@@ -23,6 +23,12 @@
 //! fichier que ce soit), sauf la preuve de Kani de sqlite.rs vérifiée à l'arbre ; ni `include!`, ni `macro_use` ;
 //! `include_str!` et `include_bytes!` dans un module `#[cfg(test)]` seulement (des données d'essai).
 //!
+//! La crate de base (base/, van-base : adresses, chemins, empreintes, JSONC, nombres, fiche du système, fenêtre
+//! unique) est du bas sous le même régime : Cargo l'empêche d'importer Vanguard, et ses fichiers suivent les mêmes
+//! règles de forme, sans aucune exception (`forme_d_une_crate`). Elle n'a pas de pseudo-module à elle :
+//! src/socle/mod.rs la reprend (`pub(crate) use van_base::{…};`), et ce qu'on y appelle par `crate::socle::…`
+//! compte pour `socle`, déjà du bas.
+//!
 //! raccourci : un attribut engendré par une macro à métavariable (`#[$a]`, `#[$($t)*]`, appelée avec
 //! `path = "…"`) ne se voit pas à l'arbre et n'est pas chassé ; une macro d'une dépendance qui lirait un fichier non
 //! plus (la crate n'en prend qu'une, miniz_oxide, sans macro de ce genre). À fermer si lecteurs/src prend une macro
@@ -47,6 +53,10 @@ const RACINE: &str = "racine";
 
 /// Le pseudo-module des noms que src/main.rs reprend de la crate des lecteurs : il est du bas.
 const LECTEURS: &str = "lecteurs";
+
+/// Les sources des deux crates du bas, depuis la racine du dépôt : la base (base/, van-base) et les lecteurs.
+const BASE_SRC: &str = "base/src";
+const LECTEURS_SRC: &str = "lecteurs/src";
 
 /// Les modules du bas : ils n'importent que d'autres modules du bas.
 const BAS: [&str; 4] = [LECTEURS, "langue", "risk", "socle"];
@@ -534,6 +544,12 @@ fn resoudre(
 /// Les noms que src/main.rs reprend de la crate des lecteurs (`use vanguard_lecteurs::{a, b};`, renommés compris),
 /// hors essais.
 fn noms_des_lecteurs(main: &str) -> BTreeSet<String> {
+    noms_repris(main, "vanguard_lecteurs")
+}
+
+/// Les noms qu'un fichier reprend de la crate `nom_de_crate` (`use <crate>::{a, b};` au premier niveau, renommés
+/// compris), hors essais.
+fn noms_repris(texte: &str, nom_de_crate: &str) -> BTreeSet<String> {
     fn feuilles(arbre: &syn::UseTree, noms: &mut BTreeSet<String>) {
         match arbre {
             syn::UseTree::Path(p) => feuilles(&p.tree, noms),
@@ -543,16 +559,16 @@ fn noms_des_lecteurs(main: &str) -> BTreeSet<String> {
             syn::UseTree::Rename(r) => {
                 noms.insert(r.rename.to_string());
             }
-            syn::UseTree::Glob(_) => panic!("src/main.rs : `use vanguard_lecteurs::…::*` cache ce qu'il reprend"),
+            syn::UseTree::Glob(_) => panic!("`use <crate>::…::*` cache ce qu'il reprend"),
             syn::UseTree::Group(g) => g.items.iter().for_each(|t| feuilles(t, noms)),
         }
     }
     let mut noms = BTreeSet::new();
-    for i in syn::parse_file(main).unwrap().items {
+    for i in syn::parse_file(texte).unwrap().items {
         if let Item::Use(u) = i
             && !essai(&u.attrs)
             && let syn::UseTree::Path(p) = &u.tree
-            && p.ident == "vanguard_lecteurs"
+            && p.ident == nom_de_crate
         {
             feuilles(&p.tree, &mut noms);
         }
@@ -761,6 +777,161 @@ fn la_crate_des_lecteurs_est_vue() {
     );
 }
 
+/// La garde voit la crate de base : src/socle/mod.rs reprend chacun de ses modules (`pub(crate) use van_base::{…};`)
+/// et rien d'autre, sous des noms que le socle ne déclare pas lui-même ; les appels `crate::socle::…` comptent donc
+/// pour `socle`, du bas. La crate ne dépend de rien du dépôt (base/Cargo.toml : aucune dépendance par chemin) ; elle
+/// ne peut rien importer de Vanguard (Cargo refuse le cycle), et ne tire aucun de ses fichiers par un chemin
+/// (`la_crate_de_base_garde_sa_forme`).
+#[test]
+fn la_crate_de_base_est_vue() {
+    let racine = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let socle = std::fs::read_to_string(racine.join("src/socle/mod.rs")).unwrap();
+    let repris = noms_repris(&socle, "van_base");
+    let modules_du_socle: BTreeSet<String> = syn::parse_file(&socle)
+        .unwrap()
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Mod(m) => Some(m.ident.to_string()),
+            _ => None,
+        })
+        .collect();
+    let lib = std::fs::read_to_string(racine.join(BASE_SRC).join("lib.rs")).unwrap();
+    let offerts: BTreeSet<String> = syn::parse_file(&lib)
+        .unwrap()
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Mod(m) if matches!(m.vis, syn::Visibility::Public(_)) => Some(m.ident.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        repris.len() >= 7,
+        "src/socle/mod.rs ne reprend presque rien de la base : {repris:?}"
+    );
+    assert_eq!(
+        repris, offerts,
+        "src/socle/mod.rs reprend exactement les modules publics de base/src/lib.rs"
+    );
+    assert!(
+        repris.is_disjoint(&modules_du_socle),
+        "un nom repris de la base est aussi un module du socle"
+    );
+    let manifeste = std::fs::read_to_string(racine.join("base/Cargo.toml")).unwrap();
+    let par_chemin: Vec<&str> = manifeste.lines().filter(|l| l.contains("path =")).collect();
+    assert!(
+        par_chemin.is_empty(),
+        "base/Cargo.toml : une dépendance par chemin (la crate ne dépend de rien du dépôt) : {par_chemin:?}"
+    );
+}
+
+/// Les macros de texte que build.rs lit pour le vocabulaire de la porte MCP (comme outils/textes.py). build.rs et
+/// textes.py ne lisent que src/ : un texte dans base/src ou lecteurs/src leur échapperait. Aucune n'y est appelée
+/// (Cargo les rend d'ailleurs inaccessibles : elles sont dans Vanguard) ; une macro locale du même nom se verrait ici.
+const MACROS_DE_TEXTE: [&str; 7] = ["tr", "trf", "trp", "tre", "trw", "trwln", "trpr"];
+
+/// Les macros de texte appelées dans les fichiers d'un dossier de crate, « fichier : nom ».
+fn textes_hors_de_src(dossier: &str) -> Vec<String> {
+    struct Appels<'a>(&'a str, Vec<String>);
+    impl<'ast> Visit<'ast> for Appels<'_> {
+        fn visit_macro(&mut self, m: &'ast syn::Macro) {
+            if let Some(nom) = m.path.segments.last().map(|s| s.ident.unraw().to_string())
+                && MACROS_DE_TEXTE.contains(&nom.as_str())
+            {
+                self.1.push(format!("{} : {nom}!", self.0));
+            }
+            visit::visit_macro(self, m);
+        }
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join(dossier);
+    let mut a_voir = vec![src];
+    let mut vus = Vec::new();
+    while let Some(d) = a_voir.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                a_voir.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                let nom = p
+                    .strip_prefix(env!("CARGO_MANIFEST_DIR"))
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let mut appels = Appels(&nom, Vec::new());
+                appels.visit_file(&syn::parse_file(&std::fs::read_to_string(&p).unwrap()).unwrap());
+                vus.extend(appels.1);
+            }
+        }
+    }
+    vus
+}
+
+/// Ce que build.rs (vocabulaire de la porte MCP) et outils/textes.py ne lisent pas ne porte aucun texte.
+#[test]
+fn aucun_texte_hors_de_src() {
+    for dossier in [BASE_SRC, LECTEURS_SRC] {
+        let vus = textes_hors_de_src(dossier);
+        assert!(vus.is_empty(), "macros de texte hors de src/ : {vus:?}");
+    }
+    assert!(
+        !textes_hors_de_src("src/menu").is_empty(),
+        "la recherche des macros de texte ne voit plus rien"
+    );
+}
+
+/// Les règles de forme de base/src sur des sources inventées : un module du programme tiré par un chemin (le seul
+/// moyen pour la base de « voir » Vanguard), la forme exacte de la preuve de Kani (admise dans lecteurs/src seulement)
+/// et les inclusions hors essais sont vus ; des données d'essai passent.
+#[test]
+fn forme_de_la_base_aux_bornes() {
+    let kani = format!("#[cfg(kani)]\n#[path = \"{}\"]\nmod preuves;", SORTIE_KANI.1);
+    assert_eq!(
+        forme_d_une_crate(
+            BASE_SRC,
+            "jsonc.rs",
+            "#[cfg(test)]\nmod tests { const B: &[u8] = include_bytes!(\"x\"); }"
+        )
+        .0,
+        Vec::<String>::new()
+    );
+    for (fichier, texte, attendu) in [
+        (
+            "adresses.rs",
+            "#[path = \"../../src/ui.rs\"] mod ui;",
+            "base/src/adresses.rs : attribut `path` = \"../../src/ui.rs\"",
+        ),
+        (
+            "lib.rs",
+            "#[path = \"../../src/socle/fichiers.rs\"] pub mod fichiers;",
+            "base/src/lib.rs : attribut `path`",
+        ),
+        ("sqlite.rs", kani.as_str(), "base/src/sqlite.rs : attribut `path`"),
+        (
+            "lib.rs",
+            "include!(\"../../src/socle/mod.rs\");",
+            "base/src/lib.rs : `include`",
+        ),
+        (
+            "hachage.rs",
+            "const S: &str = include_str!(\"../../src/main.rs\");",
+            "base/src/hachage.rs : `include_str`",
+        ),
+        (
+            "lib.rs",
+            "#[macro_use] extern crate x;",
+            "base/src/lib.rs : `macro_use`",
+        ),
+    ] {
+        let (ecarts, kani_vu) = forme_d_une_crate(BASE_SRC, fichier, texte);
+        assert!(
+            ecarts.iter().any(|e| e.contains(attendu)),
+            "pas vu ({attendu}) : {fichier} : {texte} ; écarts : {ecarts:?}"
+        );
+        assert_eq!(kani_vu, 0, "{fichier} : {texte}");
+    }
+}
+
 /// La seule sortie de lecteurs/src admise par un attribut `path` : la preuve de Kani de sqlite.rs, `mod preuves;` au
 /// premier niveau du fichier, sous `#[cfg(kani)]` (outils/preuves/, jamais compilée ailleurs), vérifiée à l'arbre.
 const SORTIE_KANI: (&str, &str) = ("sqlite.rs", "../../outils/preuves/src/preuve_sqlite.rs");
@@ -804,8 +975,9 @@ fn attribut_kani(m: &syn::ItemMod) -> Option<&syn::Attribute> {
     .then_some(chemin)
 }
 
-/// La lecture d'un fichier de lecteurs/src pour `forme_des_lecteurs`.
+/// La lecture d'un fichier de lecteurs/src ou de base/src pour `forme_d_une_crate`.
 struct Forme<'a> {
+    /// Son chemin depuis la racine du dépôt (« lecteurs/src/pe.rs »), pour les messages.
     fichier: &'a str,
     /// L'attribut `path` admis (la preuve de Kani), repéré au premier niveau de sqlite.rs.
     kani: Option<&'a syn::Attribute>,
@@ -824,17 +996,16 @@ impl Forme<'_> {
             // dans un module `#[cfg(test)]`, rustc le retire hors essais. `include!` (du code) nulle part.
             if nom == "include" || self.essai == 0 {
                 self.ecarts.push(format!(
-                    "lecteurs/src/{fichier} : `{nom}` (tire un fichier que rien ne lit ; données admises dans un \
+                    "{fichier} : `{nom}` (tire un fichier que rien ne lit ; données admises dans un \
                      module #[cfg(test)] seulement)"
                 ));
             }
         } else if nom == "macro_use" {
-            self.ecarts.push(format!(
-                "lecteurs/src/{fichier} : `macro_use` (répand des macros non suivies)"
-            ));
+            self.ecarts
+                .push(format!("{fichier} : `macro_use` (répand des macros non suivies)"));
         } else if attribut && nom == "path" {
             self.ecarts.push(format!(
-                "lecteurs/src/{fichier} : `path` dans un attribut (cfg_attr ou jetons d'une macro) : refusé"
+                "{fichier} : `path` dans un attribut (cfg_attr ou jetons d'une macro) : refusé"
             ));
         }
     }
@@ -883,7 +1054,7 @@ impl<'ast> Visit<'ast> for Forme<'ast> {
                     _ => String::new(),
                 };
                 self.ecarts.push(format!(
-                    "lecteurs/src/{} : attribut `path`{valeur} (seule la preuve de Kani de sqlite.rs, sous \
+                    "{} : attribut `path`{valeur} (seule la preuve de Kani de sqlite.rs, sous \
                      #[cfg(kani)], est admise)",
                     self.fichier
                 ));
@@ -915,8 +1086,15 @@ impl<'ast> Visit<'ast> for Forme<'ast> {
 /// `include_bytes!` hors d'un module `#[cfg(test)]` (appelées ou renommées par un `use`). `path` n'est lu que dans un
 /// attribut (`let path = …` est du code). Limite dans l'en-tête de ce fichier (`raccourci :`).
 fn forme_des_lecteurs(fichier: &str, texte: &str) -> (Vec<String>, usize) {
-    let arbre = syn::parse_file(texte).unwrap_or_else(|e| panic!("lecteurs/src/{fichier} : illisible ({e:?})"));
-    let kani = if fichier == SORTIE_KANI.0 {
+    forme_d_une_crate(LECTEURS_SRC, fichier, texte)
+}
+
+/// Les mêmes règles de forme pour un fichier de `dossier` (`LECTEURS_SRC` ou `BASE_SRC`) : la crate de base n'a pas
+/// d'exception, la sortie de Kani n'est admise que dans lecteurs/src/sqlite.rs.
+fn forme_d_une_crate(dossier: &str, fichier: &str, texte: &str) -> (Vec<String>, usize) {
+    let chemin = format!("{dossier}/{fichier}");
+    let arbre = syn::parse_file(texte).unwrap_or_else(|e| panic!("{chemin} : illisible ({e:?})"));
+    let kani = if dossier == LECTEURS_SRC && fichier == SORTIE_KANI.0 {
         arbre.items.iter().find_map(|i| match i {
             Item::Mod(m) => attribut_kani(m),
             _ => None,
@@ -925,7 +1103,7 @@ fn forme_des_lecteurs(fichier: &str, texte: &str) -> (Vec<String>, usize) {
         None
     };
     let mut forme = Forme {
-        fichier,
+        fichier: &chemin,
         kani,
         essai: 0,
         ecarts: Vec::new(),
@@ -935,9 +1113,9 @@ fn forme_des_lecteurs(fichier: &str, texte: &str) -> (Vec<String>, usize) {
     (forme.ecarts, forme.kani_vu)
 }
 
-/// Les règles de forme de la crate des lecteurs (`forme_des_lecteurs`), sur chaque fichier de lecteurs/src.
-#[test]
-fn la_crate_des_lecteurs_garde_sa_forme() {
+/// Les écarts de forme de chaque fichier d'un dossier de crate (`LECTEURS_SRC` ou `BASE_SRC`), le nombre de
+/// fichiers lus et celui des sorties de Kani prises.
+fn forme_du_dossier(dossier: &str) -> (Vec<String>, usize, usize) {
     fn fichiers(dossier: &Path, liste: &mut Vec<PathBuf>) {
         for e in std::fs::read_dir(dossier).unwrap() {
             let e = e.unwrap();
@@ -949,21 +1127,24 @@ fn la_crate_des_lecteurs_garde_sa_forme() {
             }
         }
     }
-    let src = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/lecteurs/src"));
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join(dossier);
     let mut liste = Vec::new();
-    fichiers(src, &mut liste);
-    assert!(
-        liste.len() >= 10,
-        "trop peu de fichiers lus dans lecteurs/src : {}",
-        liste.len()
-    );
+    fichiers(&src, &mut liste);
     let (mut ecarts, mut kani) = (Vec::new(), 0);
     for f in &liste {
-        let nom = f.strip_prefix(src).unwrap().to_string_lossy().replace('\\', "/");
-        let (e, k) = forme_des_lecteurs(&nom, &std::fs::read_to_string(f).unwrap());
+        let nom = f.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        let (e, k) = forme_d_une_crate(dossier, &nom, &std::fs::read_to_string(f).unwrap());
         ecarts.extend(e);
         kani += k;
     }
+    (ecarts, liste.len(), kani)
+}
+
+/// Les règles de forme de la crate des lecteurs (`forme_des_lecteurs`), sur chaque fichier de lecteurs/src.
+#[test]
+fn la_crate_des_lecteurs_garde_sa_forme() {
+    let (ecarts, lus, kani) = forme_du_dossier(LECTEURS_SRC);
+    assert!(lus >= 10, "trop peu de fichiers lus dans lecteurs/src : {lus}");
     assert!(
         ecarts.is_empty(),
         "règles de forme de lecteurs/src :\n{}",
@@ -973,6 +1154,20 @@ fn la_crate_des_lecteurs_garde_sa_forme() {
         kani, 1,
         "la sortie de Kani de sqlite.rs n'est plus là : retirer SORTIE_KANI"
     );
+}
+
+/// Les mêmes règles sur chaque fichier de base/src, sans aucune exception (ni Kani, ni autre `path`) : un fichier de
+/// la base ne tire aucun code du programme par un chemin.
+#[test]
+fn la_crate_de_base_garde_sa_forme() {
+    let (ecarts, lus, kani) = forme_du_dossier(BASE_SRC);
+    assert!(lus >= 8, "trop peu de fichiers lus dans base/src : {lus}");
+    assert!(
+        ecarts.is_empty(),
+        "règles de forme de base/src :\n{}",
+        ecarts.join("\n")
+    );
+    assert_eq!(kani, 0, "une sortie de Kani prise dans base/src");
 }
 
 /// Les règles de forme sur des sources inventées : chaque défaut est vu, pour sa raison, le reste passe.

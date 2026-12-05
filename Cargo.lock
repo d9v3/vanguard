@@ -3995,6 +3995,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "van-base"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "serde_json",
+ "sha1",
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "vanguard"
 version = "0.106.0"
 dependencies = [
@@ -4032,6 +4042,7 @@ dependencies = [
  "sha2 0.11.1",
  "syn 3.0.9",
  "tokio",
+ "van-base",
  "vanguard-lecteurs",
  "windows",
  "winreg",

@@ -4,7 +4,7 @@
 
 #![allow(dead_code)]
 
-#[path = "../../src/socle/adresses.rs"]
+#[path = "../../base/src/adresses.rs"]
 pub mod adresses;
 
 pub mod cache {

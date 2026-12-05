@@ -929,7 +929,7 @@ fn module_hors_ligne(ligne: &str) -> Option<&str> {
         .then_some(nom)
 }
 
-/// Les modules de src/ et de lecteurs/src/ que le banc de fuzzing compile, avec leur texte : ceux que
+/// Les modules de src/, de base/src/ et de lecteurs/src/ que le banc de fuzzing compile, avec leur texte : ceux que
 /// fuzz/fuzz_targets/ et fuzz/cale/ incluent par `#[path]` (écrit avec ou sans espaces) ou `include!`, toute la crate
 /// des lecteurs (le banc en dépend), puis, de proche en proche, chaque `mod x;` qu'ils déclarent hors essais et
 /// preuves de Kani.
@@ -938,6 +938,7 @@ fn modules_fuzzes() -> std::collections::BTreeMap<std::path::PathBuf, String> {
     let racine = Path::new(env!("CARGO_MANIFEST_DIR"));
     let src = racine.join("src").canonicalize().unwrap();
     let lecteurs = racine.join("lecteurs/src").canonicalize().unwrap();
+    let base = racine.join("base/src").canonicalize().unwrap();
     // Le banc compile la crate des lecteurs entière (fuzz/Cargo.toml) : chacun de ses modules lit des données hostiles.
     let manifeste = std::fs::read_to_string(racine.join("fuzz/Cargo.toml")).unwrap();
     assert!(
@@ -961,7 +962,7 @@ fn modules_fuzzes() -> std::collections::BTreeMap<std::path::PathBuf, String> {
             }
             for chemin in chemins {
                 let vrai = dossier.join(chemin).canonicalize().unwrap();
-                if vrai.starts_with(&src) || vrai.starts_with(&lecteurs) {
+                if vrai.starts_with(&src) || vrai.starts_with(&lecteurs) || vrai.starts_with(&base) {
                     a_lire.push(vrai);
                 }
             }
@@ -1389,7 +1390,11 @@ fn chaque_module_fuzze_refuse_unsafe() {
     let src = racine.join("src").canonicalize().unwrap();
     let fuzzes = modules_fuzzes();
     let mut fichiers = Vec::new();
-    let mut a_voir = vec![src.clone(), racine.join("lecteurs/src").canonicalize().unwrap()];
+    let mut a_voir = vec![
+        src.clone(),
+        racine.join("lecteurs/src").canonicalize().unwrap(),
+        racine.join("base/src").canonicalize().unwrap(),
+    ];
     while let Some(d) = a_voir.pop() {
         for e in std::fs::read_dir(&d).unwrap() {
             let p = e.unwrap().path();
@@ -1407,7 +1412,7 @@ fn chaque_module_fuzze_refuse_unsafe() {
     );
     assert!(
         fuzzes.keys().all(|m| fichiers.contains(m)),
-        "un module fuzzé hors de src/ et de lecteurs/src/"
+        "un module fuzzé hors de src/, base/src/ et lecteurs/src/"
     );
     let racine = racine.canonicalize().unwrap();
     let mut fautes = Vec::new();
@@ -1902,7 +1907,7 @@ fn le_mode_d_emploi_de_la_cle_cite_chaque_outil() {
     assert_eq!(manquants, Vec::<String>::new());
 }
 
-/// Le tableau Structure de CONTRIBUTING.md et CONTRIBUTING.en.md nomme chaque fichier de src/ et de lecteurs/src/ : par son chemin,
+/// Le tableau Structure de CONTRIBUTING.md et CONTRIBUTING.en.md nomme chaque fichier de src/, base/src/ et lecteurs/src/ : par son chemin,
 /// son nom seul dans une ligne qui en groupe plusieurs (`dns.rs`, `wifi.rs`), ou un dossier qui le contient quand
 /// la ligne vaut pour tout ce dossier (`src/machine/linux/`). Un module ajouté sans sa ligne arrête ce test.
 #[test]
@@ -1912,6 +1917,7 @@ fn le_tableau_structure_nomme_chaque_module() {
         let mut a_voir = vec![
             std::path::PathBuf::from(format!("{}/src", env!("CARGO_MANIFEST_DIR"))),
             std::path::PathBuf::from(format!("{}/lecteurs/src", env!("CARGO_MANIFEST_DIR"))),
+            std::path::PathBuf::from(format!("{}/base/src", env!("CARGO_MANIFEST_DIR"))),
         ];
         while let Some(d) = a_voir.pop() {
             for e in std::fs::read_dir(&d).unwrap().flatten() {

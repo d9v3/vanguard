@@ -12,7 +12,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// La portée d'une adresse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Portee {
+pub enum Portee {
     /// Cette machine : 127.0.0.0/8 (RFC 1122), ::1 (RFC 4291).
     Machine,
     /// Aucune adresse : 0.0.0.0 (RFC 1122), :: (RFC 4291). Les listes de blocage s'en servent pour « nulle part ».
@@ -40,7 +40,7 @@ pub(crate) enum Portee {
 
 /// La portée de `ip`. Une adresse IPv4 écrite en IPv6 (::ffff:a.b.c.d, RFC 4291 §2.5.5.2), ce que montrent les
 /// serveurs qui écoutent les deux, est jugée comme l'adresse IPv4 qu'elle porte.
-pub(crate) fn portee(ip: IpAddr) -> Portee {
+pub fn portee(ip: IpAddr) -> Portee {
     match ip {
         IpAddr::V4(v4) => portee_v4(v4),
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
@@ -93,19 +93,19 @@ fn portee_v6(ip: Ipv6Addr) -> Portee {
 /// Un serveur sur Internet, pas cette machine ni un appareil de la maison ou du fournisseur. Ce qu'on ne sait pas
 /// placer ailleurs (une adresse d'exemple, une plage pas encore attribuée hors de 2000::/3) compte comme Internet :
 /// le côté prudent pour le blocage et le fichier hosts.
-pub(crate) fn sur_internet(ip: IpAddr) -> bool {
+pub fn sur_internet(ip: IpAddr) -> bool {
     matches!(portee(ip), Portee::Internet | Portee::Exemple)
 }
 
 /// Un appareil du réseau de la maison ou du réseau partagé du fournisseur (box, NAS, résolveur local, VPN maillé) :
 /// ni cette machine ni Internet.
-pub(crate) fn du_reseau(ip: IpAddr) -> bool {
+pub fn du_reseau(ip: IpAddr) -> bool {
     matches!(portee(ip), Portee::Locale | Portee::Partagee)
 }
 
 /// Une adresse IPv6 de lien local (fe80::/10, ou site local fec0::/10) : elle ne se joint qu'avec le nom de la carte
 /// réseau (« fe80::1%3 »), qu'une adresse seule ne dit pas.
-pub(crate) fn lien_local_v6(ip: Ipv6Addr) -> bool {
+pub fn lien_local_v6(ip: Ipv6Addr) -> bool {
     let s = ip.segments()[0];
     s & 0xffc0 == 0xfe80 || s & 0xffc0 == 0xfec0
 }

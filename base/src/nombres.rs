@@ -11,7 +11,7 @@
     clippy::as_conversions,
     reason = "entier vers f64 : seul `as` existe ; une valeur à montrer, arrondie"
 )]
-pub(crate) fn flottant<T: TryInto<u64>>(n: T) -> f64 {
+pub fn flottant<T: TryInto<u64>>(n: T) -> f64 {
     n.try_into().unwrap_or(u64::MAX) as f64
 }
 
@@ -23,7 +23,7 @@ pub(crate) fn flottant<T: TryInto<u64>>(n: T) -> f64 {
     clippy::as_conversions,
     reason = "f64 vers u64 : seul `as` existe, et il sature au lieu de déborder"
 )]
-pub(crate) fn entier(x: f64) -> u64 {
+pub fn entier(x: f64) -> u64 {
     x as u64
 }
 
@@ -34,7 +34,7 @@ pub(crate) fn entier(x: f64) -> u64 {
     clippy::as_conversions,
     reason = "f64 vers i64 : seul `as` existe, et il sature au lieu de déborder"
 )]
-pub(crate) fn entier_signe(x: f64) -> i64 {
+pub fn entier_signe(x: f64) -> i64 {
     x as i64
 }
 

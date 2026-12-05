@@ -7,7 +7,7 @@ use serde_json::Value;
 /// Le JSONC des réglages de VS Code (que Cursor et Windsurf reprennent) ramené au JSON : commentaires « // » et
 /// « /* */ », et virgules finales, retirés hors des chaînes. Un commentaire devient une espace, ses fins de ligne
 /// restent : deux mots qu'il séparait le restent.
-pub(crate) fn json_sans_jsonc(texte: &str) -> String {
+pub fn json_sans_jsonc(texte: &str) -> String {
     let mut json = String::with_capacity(texte.len());
     let mut car = texte.chars().peekable();
     // Une virgule pas encore suivie d'autre chose que des blancs ou des commentaires : finale si « } » ou « ] » vient.
@@ -70,7 +70,7 @@ pub(crate) fn json_sans_jsonc(texte: &str) -> String {
 }
 
 /// Un fichier de réglages lu en JSON, ou à défaut en JSONC ; `None` s'il n'est ni l'un ni l'autre.
-pub(crate) fn lire_json(octets: &[u8]) -> Option<Value> {
+pub fn lire_json(octets: &[u8]) -> Option<Value> {
     if let Ok(json) = serde_json::from_slice(octets) {
         return Some(json);
     }

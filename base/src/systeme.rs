@@ -5,7 +5,7 @@
 use std::sync::OnceLock;
 
 /// Le texte d'os-release, vide quand aucun des deux fichiers ne se lit.
-pub(crate) fn os_release() -> &'static str {
+pub fn os_release() -> &'static str {
     static TEXTE: OnceLock<String> = OnceLock::new();
     TEXTE.get_or_init(|| {
         std::fs::read_to_string("/etc/os-release")
@@ -15,9 +15,10 @@ pub(crate) fn os_release() -> &'static str {
 }
 
 /// La valeur de `cle` dans un texte d'os-release, sans ses guillemets (doubles ou simples, os-release(5)).
-// Le nom ne sert qu'aux fiches de Linux ; le texte, lui, se demande aussi ailleurs, à l'exécution (le guide).
-#[cfg(any(target_os = "linux", test))]
-pub(crate) fn valeur<'a>(texte: &'a str, cle: &str) -> Option<&'a str> {
+// Compilée sous chaque système, plus seulement sous Linux et en essai : les essais de Vanguard sous Windows la
+// demandent (envoi::plateforme), et `cfg(test)` ne vaut pas pour une crate dont on dépend. Rien ne l'appelle hors
+// de Linux dans le programme ; une fonction pure de plus dans le programme Windows, sans effet.
+pub fn valeur<'a>(texte: &'a str, cle: &str) -> Option<&'a str> {
     texte.lines().find_map(|l| {
         let v = l.strip_prefix(cle)?.strip_prefix('=')?.trim();
         Some(v.trim_matches('"').trim_matches('\''))
@@ -26,7 +27,7 @@ pub(crate) fn valeur<'a>(texte: &'a str, cle: &str) -> Option<&'a str> {
 
 /// Le nom du système à montrer (« Arch Linux », « Ubuntu 24.04.1 LTS ») ; « Linux » quand os-release ne le dit pas.
 #[cfg(target_os = "linux")]
-pub(crate) fn nom() -> String {
+pub fn nom() -> String {
     valeur(os_release(), "PRETTY_NAME")
         .filter(|v| !v.is_empty())
         .unwrap_or("Linux")

@@ -1,0 +1,26 @@
+# La base de Vanguard : adresses IP, chemins de Windows, empreintes, JSON à commentaires, conversions de nombres, fiche
+# du système, règle de la fenêtre unique. Le premier morceau du socle commun à la famille Van- (le futur dépôt
+# « van-socle » ; aucune crate ne s'appelle « socle »). Une crate du même dépôt (l'espace de travail de ../Cargo.toml),
+# jamais publiée : Vanguard s'en sert par son chemin et la reprend dans src/socle/mod.rs sous les mêmes noms.
+# Aucune dépendance vers Vanguard : Cargo refuse un cycle, et c'est la règle de la crate (CONTRIBUTING.md). Ni
+# fonction, ni script de compilation, ni dépendance par chemin : outils/essais-signature.sh exige ce manifeste ainsi.
+[package]
+name = "van-base"
+# Jamais publiée ni livrée seule : le numéro de version de Vanguard est celui de ../Cargo.toml ; celui-ci ne bouge pas
+# (Vanguard le demande exactement, une dépendance par chemin sans version étant refusée par cargo deny).
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+# Les mêmes versions et fonctions que ../Cargo.toml : hachage.rs (SHA-1, et le trait Digest de sha2), jsonc.rs.
+serde_json = "1.0.154"
+sha1 = { version = "0.11.0", default-features = false }
+sha2 = { version = "0.11.1", default-features = false }
+
+[dev-dependencies]
+proptest = "1.12.0"
+
+[lints]
+workspace = true

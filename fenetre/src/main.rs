@@ -52,7 +52,7 @@ mod valeur;
 // Une seule fenêtre : la règle de `vanguard`, compilée ici à l'identique (noms, jugements, octets échangés). Ce qui ne
 // sert qu'au client (le verrou, les noms de l'autre système) reste inutilisé ici.
 #[allow(dead_code)]
-#[path = "../../src/socle/une_fenetre.rs"]
+#[path = "../../base/src/une_fenetre.rs"]
 mod regle_une_fenetre;
 
 use std::process::ExitCode;

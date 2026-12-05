@@ -1,5 +1,5 @@
 //! Une seule fenêtre, côté fenêtre : écouter, sur un canal privé au compte, la demande « montre-toi » d'un second
-//! lancement de `vanguard`, et revenir devant. La règle commune est `regle_une_fenetre` (src/socle/une_fenetre.rs).
+//! lancement de `vanguard`, et revenir devant. La règle commune est `regle_une_fenetre` (base/src/une_fenetre.rs).
 //!
 //! Ce qui arrive par le canal est un message fermé de `TAILLE` octets : `DEMANDE` suivi d'un nombre tiré au hasard
 //! par `vanguard`. Il fait revenir la fenêtre devant, et la réponse renvoie ce nombre (un programme qui aurait lu une

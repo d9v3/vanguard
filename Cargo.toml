@@ -4,22 +4,25 @@ version = "0.106.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 
-# Un espace de travail : Vanguard et ses lecteurs purs (lecteurs/, la crate vanguard-lecteurs), un seul Cargo.lock.
-# Les deux sont membres par défaut : cargo test, clippy, doc et build, lancés d'ici, les prennent ensemble. Les autres
-# crates du dépôt gardent leur propre espace de travail (fenêtre, banc de fuzzing, preuves de Kani, extensions) :
-# exclues, elles ne deviennent pas membres par erreur.
+# Un espace de travail : Vanguard, ses lecteurs purs (lecteurs/, la crate vanguard-lecteurs) et sa base (base/, la
+# crate van-base), un seul Cargo.lock. Les trois sont membres par défaut : cargo test, clippy, doc et build, lancés
+# d'ici, les prennent ensemble. Les autres crates du dépôt gardent leur propre espace de travail (fenêtre, banc de
+# fuzzing, preuves de Kani, extensions) : exclues, elles ne deviennent pas membres par erreur.
 [workspace]
 # Écrit en clair, que l'édition 2024 déduirait aussi : avec lui, la fonction « essais » de la dépendance d'essai
 # (vanguard-lecteurs, plus bas) ne rejoint jamais celles du programme ; le résolveur 1 les réunirait.
 # outils/essais-signature.sh l'exige, et caisses-fenetre.sh --vanguard lit les fonctions dans l'arbre compilé.
 resolver = "3"
-members = [".", "lecteurs"]
-default-members = [".", "lecteurs"]
+members = [".", "base", "lecteurs"]
+default-members = [".", "base", "lecteurs"]
 exclude = ["fenetre", "fuzz", "outils/preuves", "extensions/sdk", "extensions/exemples/rust-exemple"]
 
 [dependencies]
 # Les lecteurs purs (archives, PE, SQLite, masque, progression), repris sous leur nom dans src/main.rs.
 vanguard-lecteurs = { path = "lecteurs", version = "0.0.0" }
+# La base (adresses, chemins, empreintes, JSONC, nombres, fiche du système, fenêtre unique), reprise sous son nom dans
+# src/socle/mod.rs. Sans fonction, ni ici ni dans base/Cargo.toml : outils/essais-signature.sh l'exige.
+van-base = { path = "base", version = "0.0.0" }
 argon2 = "0.6.0"
 blake3 = { version = "1.8.7", default-features = false, features = ["pure", "std"] }
 chacha20poly1305 = "0.11.0"
@@ -166,7 +169,7 @@ winresource = "0.1.34"
 syn = { version = "3.0.9", default-features = false, features = ["full", "parsing", "visit"] }
 proc-macro2 = { version = "1.0.107", default-features = false }
 
-# Les lints de tout l'espace de travail (Vanguard et lecteurs/, chacun par `[lints] workspace = true`) : une seule liste.
+# Les lints de tout l'espace de travail (Vanguard, base/ et lecteurs/, chacun par `[lints] workspace = true`) : une seule liste.
 [lints]
 workspace = true
 

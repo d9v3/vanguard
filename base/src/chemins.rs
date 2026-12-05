@@ -12,7 +12,7 @@ use std::path::Path;
 /// « C:\x\dossier. », créé exprès par qui veut se cacher, deviendrait « C:\x\dossier », un autre dossier, sain. Dans
 /// ces cas, et pour toute autre forme (« \\?\Volume{…}\ »), `None` : le chemin reste tel quel, et rien n'agit sur un
 /// autre fichier à sa place.
-pub(crate) fn sans_verbatim(chemin: &str) -> Option<String> {
+pub fn sans_verbatim(chemin: &str) -> Option<String> {
     // Au moins le serveur et le partage pour un chemin réseau ; un nom pour un lecteur.
     let (court, noms, minimum) = if let Some(reseau) = chemin.strip_prefix(r"\\?\UNC\") {
         (format!(r"\\{reseau}"), reseau, 2)
@@ -42,7 +42,7 @@ pub(crate) fn sans_verbatim(chemin: &str) -> Option<String> {
 
 /// Un nom que Windows lit tel quel hors de « \\?\ » : ni vide, ni « . » ou « .. », sans point ni espace final, sans
 /// caractère interdit, et pas un nom de périphérique (« CON », « nul.txt », « COM¹ »…), même suivi d'une extension.
-pub(crate) fn nom_sans_ambiguite(nom: &str) -> bool {
+pub fn nom_sans_ambiguite(nom: &str) -> bool {
     const PERIPHERIQUES: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
     let souche = nom.split('.').next().unwrap_or_default().trim_end().to_uppercase();
     let numerote = ["COM", "LPT"].iter().any(|p| {
@@ -63,7 +63,7 @@ pub(crate) fn nom_sans_ambiguite(nom: &str) -> bool {
 
 /// Un chemin ramené à une forme comparable, composant par composant. Sous Windows, sans le préfixe étendu
 /// (« \\?\C: » vaut « C: », « \\?\UNC\serveur\partage » vaut « \\serveur\partage ») et sans casse.
-pub(crate) fn composants(chemin: &Path) -> Vec<std::ffi::OsString> {
+pub fn composants(chemin: &Path) -> Vec<std::ffi::OsString> {
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};

@@ -1,31 +1,31 @@
 //! Le socle : ce dont tout Vanguard se sert sans rien savoir du réseau, de la protection ni du bilan. Une règle
 //! commune (une adresse est-elle sur Internet ? où est le dossier personnel ? comment lire /proc ?) vit ici une
 //! fois, testée une fois, au lieu d'être recopiée dans chaque module avec ses petites différences.
+//!
+//! Ce module se vide lot après lot dans la crate de base (base/, van-base) : ce qui y est déjà parti est repris
+//! ci-dessous sous le même nom, et les appels `crate::socle::…` ne changent pas. « van-socle » ne nomme que le futur
+//! dépôt commun de la famille Van- ; aucune crate ne s'appelle « socle ».
 
-pub(crate) mod adresses;
 pub(crate) mod cache;
 pub(crate) mod canal_stdio;
-pub(crate) mod chemins;
 mod fichiers;
 pub(crate) mod fil;
-pub(crate) mod hachage;
 #[cfg(unix)]
 mod identite;
-pub(crate) mod jsonc;
-pub(crate) mod nombres;
 pub(crate) mod personnel;
 #[cfg(unix)]
 pub(crate) mod processus;
 // 64 bits seulement : il lit les en-têtes en Elf64_Phdr, et seul un programme x86-64 est livré.
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod relro;
-pub(crate) mod systeme;
-// Une seule fenêtre : la règle partagée avec vanguard-fenetre (noms du canal, jugement du dossier, octets échangés).
-pub(crate) mod une_fenetre;
 // Linux et Windows seulement : la descente sans lien de la Console (openat ; FILE_FLAG_OPEN_REPARSE_POINT).
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) mod ouvrir_console;
 pub(crate) mod valeur_console;
+
+// Partis dans la crate de base (base/src), repris sous leur nom. Une seule fenêtre (une_fenetre) : la règle partagée
+// avec vanguard-fenetre (noms du canal, jugement du dossier, octets échangés).
+pub(crate) use van_base::{adresses, chemins, hachage, jsonc, nombres, systeme, une_fenetre};
 
 pub use fichiers::dossier_local;
 #[cfg(unix)]

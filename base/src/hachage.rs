@@ -5,7 +5,7 @@
 use sha2::Digest;
 
 /// Des octets en hexadécimal minuscule.
-pub(crate) fn hexa(octets: &[u8]) -> String {
+pub fn hexa(octets: &[u8]) -> String {
     use std::fmt::Write;
     octets
         .iter()
@@ -16,7 +16,7 @@ pub(crate) fn hexa(octets: &[u8]) -> String {
 }
 
 /// L'empreinte SHA-1 de `octets`, en hexadécimal minuscule (40 caractères).
-pub(crate) fn sha1_hexa(octets: &[u8]) -> String {
+pub fn sha1_hexa(octets: &[u8]) -> String {
     hexa(&sha1::Sha1::digest(octets))
 }
 
