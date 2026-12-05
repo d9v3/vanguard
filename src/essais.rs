@@ -145,7 +145,7 @@ pub fn nom_unique(nom: &str) -> String {
 /// seul endroit qui dit où est le code de Vanguard : les gardes générales qui le lisent comme du texte (réseau,
 /// commandes, /proc, sceau, baisses, unsafe, hygiène, appels système) partent d'ici, et
 /// `couches::chaque_crate_membre_est_lue` exige qu'une crate de plus y soit ajoutée. Les essais qui cherchent un nom
-/// propre à Vanguard (`discret::`, `regle!`, `Contexte::`…) lisent src/ seul : les crates ne peuvent pas le nommer
+/// propre à Vanguard (le mode discret, `regle!`, les contextes du journal…) lisent src/ seul : les crates ne peuvent pas le nommer
 /// (Cargo refuse le cycle).
 #[allow(
     dead_code,
