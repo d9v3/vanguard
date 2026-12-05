@@ -1184,8 +1184,8 @@ fn chemins_hors_de_sans_socle(fichier: &str, texte: &str) -> Vec<String> {
                 syn::UseTree::Group(g) => g.items.iter().for_each(|t| self.racine_d_un_use(t)),
             }
         }
-        /// Les jetons : chaque mot, le premier segment de chaque chemin (un mot suivi de `::` sans `::` devant), et
-        /// chaque appel de macro (un mot suivi de `!` seul).
+        /// Les jetons : chaque mot, le premier segment de chaque chemin (un mot suivi de `::` sans `::` devant, ou
+        /// un mot derrière un `::` de tête), et chaque appel de macro (un mot suivi de `!` seul).
         fn jetons(&mut self, flux: TokenStream) {
             let arbres: Vec<TokenTree> = flux.into_iter().collect();
             let deux_points = |i: usize| {
@@ -1200,7 +1200,17 @@ fn chemins_hors_de_sans_socle(fichier: &str, texte: &str) -> Vec<String> {
                         self.mot(&nom);
                         let suivi_de_deux_points = deux_points(i + 1);
                         let premier = i < 2 || !deux_points(i - 2);
-                        if suivi_de_deux_points && premier {
+                        // Un `::` de tête (`cfg_attr(unix, ::b::x)`) : devant lui, ni mot, ni groupe, ni `>` qui en
+                        // ferait la suite d'un chemin (`a::b`, `<T as X>::b`). Règle prudente : un doute juge
+                        // (B2-dch3-03).
+                        let derriere_un_deux_points_de_tete = i >= 2
+                            && deux_points(i - 2)
+                            && !matches!(
+                                arbres.get(i.wrapping_sub(3)),
+                                Some(TokenTree::Ident(_) | TokenTree::Group(_))
+                            )
+                            && !matches!(arbres.get(i.wrapping_sub(3)), Some(TokenTree::Punct(p)) if p.as_char() == '>');
+                        if (suivi_de_deux_points && premier) || derriere_un_deux_points_de_tete {
                             self.racine(&nom);
                         }
                         if matches!(arbres.get(i + 1),
@@ -1474,6 +1484,9 @@ fn sans_socle_aux_bornes() {
         ("fn f() { vanguard::socle::x(); }", "racines admises : `vanguard::`"),
         ("fn f() { b::x(); }", "racines admises : `b::`"),
         ("fn f() { ::b::x(); }", "racines admises : `b::`"),
+        // B2-dch3-03 : le même `::` de tête dans les jetons d'un attribut.
+        ("#[cfg_attr(unix, ::b::x)] fn f() {}", "racines admises : `b::`"),
+        ("#[cfg_attr(unix, derive(::b::D))] struct S;", "racines admises : `b::`"),
         ("use b::x;", "racines admises : `b::`"),
         ("use b;", "racines admises : `b::`"),
         ("fn f() -> sha2::Sha512 { todo() }", "racines admises : `sha2::`"),
