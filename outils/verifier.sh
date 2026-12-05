@@ -149,9 +149,12 @@ etape() {
 internet() { [[ -z ${VANGUARD_HORS_LIGNE:-} ]] && curl -fsI --max-time 5 https://github.com >/dev/null 2>&1; }
 
 # ring (TLS du client HTTPS) et YARA-X (l'oracle des tests, par wasmtime) compilent un peu de C : musl-gcc pour Linux, le gcc de MinGW pour
-# Windows ; clippy n'assemble jamais le programme.
+# Windows ; clippy n'assemble jamais le programme. Deux passes : avec les cibles d'essai, puis la forme livrée seule
+# (sans --all-targets : la fonction « essais » de vanguard-lecteurs éteinte, comme dans le programme publié ; un
+# `#[cfg(not(feature = "essais"))]` ou un élément qui ne sert qu'aux essais s'y voit).
 clippy() {
-  cargo clippy -q --locked --all-targets --target "$1" "${@:2}" -- -D warnings
+  cargo clippy -q --locked --all-targets --target "$1" "${@:2}" -- -D warnings &&
+    cargo clippy -q --locked --target "$1" "${@:2}" -- -D warnings
 }
 
 # La régression de détection (src/modele/corpus.rs) : le corpus seul, pour que sa ligne se voie au résumé à côté des
@@ -732,8 +735,10 @@ vocabulaire_binaire() {
 }
 
 # La documentation du code (cargo doc) sans aucun avertissement : un `<pid>` pris pour une balise HTML ou un
-# `[Install]` pris pour un lien se voit ici plutôt que dans une page cassée.
-documentation() { RUSTDOCFLAGS="-D warnings" cargo doc -q --locked --no-deps; }
+# `[Install]` pris pour un lien se voit ici plutôt que dans une page cassée. Les éléments privés aussi : ceux du
+# programme l'étaient d'office (un binaire), ceux de la crate des lecteurs (une bibliothèque) l'étaient avant son
+# déplacement dans lecteurs/.
+documentation() { RUSTDOCFLAGS="-D warnings" cargo doc -q --locked --no-deps --document-private-items; }
 
 if [[ -z $SEULEMENT ]] && ! etape mise-en-forme cargo fmt --check; then
   echo "✖ mise en forme : lancer cargo fmt"
