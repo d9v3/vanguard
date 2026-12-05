@@ -612,7 +612,8 @@ fn lire_le_programme() -> Programme {
         let texte = std::fs::read_to_string(&fichier).unwrap_or_else(|e| panic!("{} : {e}", fichier.display()));
         let nom = fichier.strip_prefix(src).unwrap_or(&fichier).display().to_string();
         if nomme_ed25519(&texte) {
-            ed25519.insert(format!("src/{nom}"));
+            // Sous Windows (Wine), le chemin garde ses « \ » : la liste écrite, elle, a des « / ».
+            ed25519.insert(format!("src/{}", nom.replace('\\', "/")));
         }
         let lu = lire(
             &noms_de_tete,
