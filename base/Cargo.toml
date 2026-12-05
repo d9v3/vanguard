@@ -3,7 +3,8 @@
 # « van-socle » ; aucune crate ne s'appelle « socle »). Une crate du même dépôt (l'espace de travail de ../Cargo.toml),
 # jamais publiée : Vanguard s'en sert par son chemin et la reprend dans src/socle/mod.rs sous les mêmes noms.
 # Aucune dépendance vers Vanguard : Cargo refuse un cycle, et c'est la règle de la crate (CONTRIBUTING.md). Ni
-# fonction, ni script de compilation, ni dépendance par chemin : outils/essais-signature.sh exige ce manifeste ainsi.
+# script de compilation, ni dépendance par chemin, une seule fonction (« essais », pour les essais de Vanguard
+# seulement) : outils/essais-signature.sh exige ce manifeste ainsi.
 [package]
 name = "van-base"
 # Jamais publiée ni livrée seule : le numéro de version de Vanguard est celui de ../Cargo.toml ; celui-ci ne bouge pas
@@ -18,6 +19,13 @@ license = "GPL-3.0-or-later"
 serde_json = "1.0.154"
 sha1 = { version = "0.11.0", default-features = false }
 sha2 = { version = "0.11.1", default-features = false }
+
+[features]
+# Ce que seuls les essais de Vanguard appellent (un vrai emplacement de la crate, pour le lieu d'une panique) : ils
+# l'ouvrent en dépendance d'essai (../Cargo.toml). Jamais dans le programme publié : `cargo tree -e normal,build -f
+# '{p} {f}' -i van-base` montre la crate sans fonction. outils/essais-signature.sh exige cette table telle quelle
+# (aucune fonction par défaut), et outils/caisses-fenetre.sh --vanguard refuse une fonction dans l'arbre compilé.
+essais = []
 
 [dev-dependencies]
 proptest = "1.12.0"

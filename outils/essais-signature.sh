@@ -931,22 +931,28 @@ fi
 #   bibliothèque (lib, proc-macro…) ne porte un nom que la porte admet ou réserve (std, core, alloc, proc_macro, test,
 #   serde_json, les RACINES_ADMISES de sources.rs), sauf serde_json lui-même, du registre. Un paquet au nom anodin
 #   avec `[lib] name = "alloc"` prendrait sinon le chemin `alloc::format!` sans aucun renommage (12e passe, R12-GARDE-1) ;
-#   Espace de travail (lot lecteurs) : exactement les paquets vanguard et vanguard-lecteurs (lecteurs/) ; celui-ci
-#   seulement sa bibliothèque lecteurs/src/lib.rs, sans script ni paquet de compilation, chaque dépendance du
-#   registre selon la même règle ; la seule dépendance par chemin admise est vanguard-lecteurs dans lecteurs/, sans
-#   renommage, registre ni plateforme (normale ou d'essai) ; lecteurs/ est lu par `cites` comme src/ ;
+#   Espace de travail (lot lecteurs, puis lot van-base) : exactement les trois paquets vanguard, vanguard-lecteurs
+#   (lecteurs/) et van-base (base/) ; vanguard-lecteurs seulement sa bibliothèque lecteurs/src/lib.rs, sans script ni
+#   paquet de compilation, chaque dépendance du registre selon la même règle ; les deux seules dépendances par chemin
+#   admises sont vanguard-lecteurs dans lecteurs/ et van-base dans base/, sans renommage, registre ni plateforme
+#   (normale ou d'essai) ; lecteurs/ est lu par `cites` comme src/ ;
 #   Fonctions (passe 2 du lot lecteurs) : la dépendance normale vers vanguard-lecteurs sans aucune fonction (celles
 #   par défaut, non optionnelle), celle d'essai avec « essais » seule ; la table [features] de vanguard-lecteurs est
 #   exactement { essais = [] } (aucune par défaut), celle de vanguard exactement { reception = [] } ; `resolver = "3"`
-#   dans [workspace], lu par tomllib (python3 -I), aucun autre résolveur dans les deux manifestes (le résolveur 1
+#   dans [workspace], lu par tomllib (python3 -I), aucun autre résolveur dans les trois manifestes (le résolveur 1
 #   réunirait les fonctions d'essai avec celles du programme) ; une sortie de cargo metadata vide, blanche ou sans
 #   paquet est « non vérifié ». Au moment de la compilation, caisses-fenetre.sh --vanguard lit aussi
 #   les fonctions de vanguard-lecteurs et de van-base dans l'arbre de chaque cible : aucune ;
-#   Base (lot van-base) : van-base (base/) est le 3e et dernier paquet admis, de la même façon fermée : sa
-#   bibliothèque base/src/lib.rs seule, sans script ni paquet de compilation, dépendances du registre, aucune
-#   fonction (table [features] vide), ni résolveur ni table workspace dans base/Cargo.toml ; la seule forme de la
-#   dépendance est normale, sans fonction, dans base/, sans renommage, registre, plateforme ni forme d'essai ; base/
-#   est lu par `cites` comme src/. Aucun motif (« van-* ») : chaque crate de plus se nomme ici ;
+#   Base (lot van-base) : van-base (base/) est le 3e et dernier paquet admis, jugé exactement comme vanguard-lecteurs :
+#   sa bibliothèque base/src/lib.rs seule, sans script ni paquet de compilation, dépendances du registre, la table
+#   [features] exactement { essais = [] } (passe 2 : un vrai emplacement de la base pour l'essai du lieu d'une
+#   panique), ni résolveur ni table workspace dans base/Cargo.toml ; ses deux formes : normale sans fonction et
+#   d'essai avec « essais » seule, dans base/, sans renommage, registre ni plateforme ; base/ est lu par `cites` comme
+#   src/. Aucun motif (« van-* ») : chaque crate de plus se nomme ici ;
+#   Passe 2 du lot van-base : dans l'arbre résolu (cargo metadata complet, .resolve), aucun chemin de dépendance depuis
+#   van-base ni vanguard-lecteurs n'atteint ed25519-dalek ni curve25519-dalek (DC-H3 : la vérification des versions ne
+#   glisse pas dans une crate du socle) ; profile.release.overflow-checks == true, ni profile.release.package.* ni
+#   profile.release.build-override (lus par tomllib) ;
 # - Cargo.lock : chaque paquet autre que vanguard, van-base et vanguard-lecteurs (chacun une fois, sans source) vient du registre
 #   crates.io, et seules les clés connues y sont ;
 # - rust-toolchain.toml : seulement channel, profile, components et targets (pas de chaîne prise dans un dossier) ;
@@ -960,8 +966,8 @@ fi
 #   vérifié », un échec.
 # Non vérifié ici, dit : src/ qui lirait un fichier de la liste autrement que par son nom écrit en clair (cites ne
 # voit ni include_str!(concat!(…)) ni une macro renommée), une macro procédurale d'un paquet ordinaire qui lirait le
-# disque, et la configuration de cargo hors du dépôt (~/.cargo). Sans cargo, jq ou python3 (tomllib) : « non vérifié »,
-# un échec.
+# disque, la configuration de cargo hors du dépôt (~/.cargo) et un profil changé par l'environnement de la compilation
+# (CARGO_PROFILE_RELEASE_*). Sans cargo, jq ou python3 (tomllib) : « non vérifié », un échec.
 EMPREINTES_COMPILATION='c03a2da2136931bfa0e3082db8bb5b761cc14ef7e8f29d75364a2986115da657 build.rs
 0f816f8a4bea78c08d696f5f11aa596c7a057e49fb7e2e7ea9e813e1c185d693 src/porte_mcp/sources.rs
 a132b1fdb1a4e6ce3f3e4de078e3c048a0b8f7f040081fd8fac351e0185eb651 .cargo/config.toml'
@@ -1004,7 +1010,7 @@ garde_compilation() { # $1 : racine d'un dépôt ; écrit chaque écart, rien si
           | select((.name == "vanguard-lecteurs" and .path == $d + "lecteurs" and .source == null
                     and .rename == null and .registry == null and .target == null and IN(.kind; null, "dev")) | not)
           | select((.name == "van-base" and .path == $d + "base" and .source == null
-                    and .rename == null and .registry == null and .target == null and .kind == null) | not)
+                    and .rename == null and .registry == null and .target == null and IN(.kind; null, "dev")) | not)
           | select(hors_registre) | ecart),
         (([.dependencies[] | select(.name == "vanguard-lecteurs")
           | {kind, features, uses_default_features, optional, rename, target, registry, source, path: (.path // null)}]
@@ -1015,11 +1021,13 @@ garde_compilation() { # $1 : racine d'un dépôt ; écrit chaque écart, rien si
          else " Cargo.toml : vanguard-lecteurs hors de ses deux formes (normale sans fonction, d'\''essai avec"
            + " « essais » seule) : \($l | tojson)" end),
         (([.dependencies[] | select(.name == "van-base")
-          | {kind, features, uses_default_features, optional, rename, target, registry, source, path: (.path // null)}]) as $b |
-        if $b == [{kind: null, features: [], uses_default_features: true, optional: false, rename: null, target: null,
-              registry: null, source: null, path: ($d + "base")}]
+          | {kind, features, uses_default_features, optional, rename, target, registry, source, path: (.path // null)}]
+          | sort_by(.kind)) as $b |
+        if $b == ([[null, []], ["dev", ["essais"]]] | map({kind: .[0], features: .[1], uses_default_features: true,
+              optional: false, rename: null, target: null, registry: null, source: null, path: ($d + "base")}))
          then empty
-         else " Cargo.toml : van-base hors de sa seule forme (normale, sans fonction, dans base/) : \($b | tojson)" end),
+         else " Cargo.toml : van-base hors de ses deux formes (normale sans fonction, d'\''essai avec « essais » seule,"
+           + " dans base/) : \($b | tojson)" end),
         (if .features == {reception: []} then empty
          else " Cargo.toml : fonctions de vanguard hors de la liste : \(.features | tojson)" end)),
         (.packages[] | select(.name == "vanguard-lecteurs") |
@@ -1031,8 +1039,8 @@ garde_compilation() { # $1 : racine d'un dépôt ; écrit chaque écart, rien si
         (.dependencies[] | select(.kind == "build") | " lecteurs/Cargo.toml : paquet de compilation : \(.name)"),
         (.dependencies[] | select(hors_registre) | " lecteurs/" + (ecart | ltrimstr(" ")))),
         (.packages[] | select(.name == "van-base") |
-        (if .features == {} then empty
-         else " base/Cargo.toml : fonctions hors de la liste (aucune) : \(.features | tojson)" end),
+        (if .features == {essais: []} then empty
+         else " base/Cargo.toml : fonctions hors de la liste (essais seule, aucune par défaut) : \(.features | tojson)" end),
         ([.targets[] | {kind, src: (.src_path | ltrimstr($d))}]) as $c |
         (if $c == [{kind: ["lib"], src: "base/src/lib.rs"}] then empty
          else " base/Cargo.toml : cibles hors de la liste : \($c | tojson)" end),
@@ -1042,7 +1050,10 @@ garde_compilation() { # $1 : racine d'un dépôt ; écrit chaque écart, rien si
   # Le résolveur, que cargo metadata ne dit pas, lu par un vrai lecteur de TOML (tomllib) et non plus ligne à ligne :
   # une clé entre guillemets (`"resolver" = "1"`) et un faux bloc `[workspace]` dans une chaîne multiligne trompaient
   # la règle d'avant (passe 3 du lot lecteurs, P2-garde-signature-2). Exigé : workspace.resolver == "3" à la racine,
-  # aucun package.resolver dans les trois manifestes, aucune table workspace dans lecteurs/ ni base/Cargo.toml. Une lecture
+  # aucun package.resolver dans les trois manifestes, aucune table workspace dans lecteurs/ ni base/Cargo.toml. Le profil
+  # du programme publié aussi, que cargo metadata ne dit pas (B1-garde-signature-5) : profile.release.overflow-checks
+  # == true, et ni profile.release.package.* ni profile.release.build-override (un réglage pour un seul paquet, par
+  # exemple van-base sans vérification des dépassements) ; les profile.dev.package.* restent permis. Une lecture
   # impossible (python3 ou tomllib absent, TOML invalide, clé en double) : « non vérifié », un échec.
   python3 -I - "$d/Cargo.toml" "$d/lecteurs/Cargo.toml" "$d/base/Cargo.toml" <<'PY' 2>/dev/null ||
 import sys
@@ -1061,8 +1072,17 @@ for nom, manifeste in (("Cargo.toml", racine), ("lecteurs/Cargo.toml", lecteurs)
 for nom, manifeste in (("lecteurs/Cargo.toml", lecteurs), ("base/Cargo.toml", base)):
     if "workspace" in manifeste:
         print(f"{ecart}une table workspace dans {nom})")
+profils = racine.get("profile", {})
+publie = profils.get("release") if isinstance(profils, dict) else None
+if not isinstance(publie, dict) or publie.get("overflow-checks") is not True:
+    lu = publie.get("overflow-checks") if isinstance(publie, dict) else None
+    print(f" Cargo.toml : profile.release.overflow-checks n'est pas true (lu : {lu!r})")
+else:
+    for cle in ("package", "build-override"):
+        if cle in publie:
+            print(f" Cargo.toml : profile.release.{cle} refusé (un réglage du programme publié pour un seul paquet)")
 PY
-    echo " résolveur non vérifié (python3 ou tomllib absent, Cargo.toml, lecteurs/ ou base/Cargo.toml illisible ou invalide)"
+    echo " résolveur non vérifié, ni le profil publié (python3 ou tomllib absent, Cargo.toml, lecteurs/ ou base/Cargo.toml illisible ou invalide)"
   if ! command -v jq >/dev/null ||
     ! meta=$(cd "$d" && cargo metadata --locked --offline --format-version 1 2>/dev/null) ||
     ! jq -e '(.packages | length) > 0' <<<"$meta" >/dev/null 2>&1; then
@@ -1075,6 +1095,29 @@ PY
       | select(($p.name == "serde_json" and $p.source == $r and .name == "serde_json") | not)
       | " paquet résolu \($p.name) \($p.version) : sa bibliothèque se nomme « \(.name) », un nom que la porte"
         + " MCP admet ou réserve"' <<<"$meta" || echo " paquets résolus non vérifiés (jq en échec)"
+    # DC-H3 (B1-dc-h3-4) : dans l'arbre RÉSOLU (.resolve, toutes cibles et toutes sortes d'arêtes), aucun chemin de
+    # dépendance depuis van-base ni vanguard-lecteurs n'atteint ed25519-dalek ni curve25519-dalek, quel que soit le
+    # chemin (renommage, cible, héritage de [workspace.dependencies], dépendance de dépendance) : la vérification des
+    # versions ne peut pas glisser dans une crate du socle. Chaque racine lue se dit (« vu ») : une sortie muette, une
+    # racine introuvable ou jq en échec sont « non vérifié », jamais un « rien à redire ».
+    local arbre
+    arbre=$(jq -r '
+      (.packages | map({key: .id, value: .}) | from_entries) as $p |
+      (.resolve.nodes | map({key: .id, value: [.deps[].pkg]}) | from_entries) as $g |
+      def clos: . as $s | ([$s[], ($s[] | $g[.][]?)] | unique) as $t | if $t == $s then $s else $t | clos end;
+      ["van-base", "vanguard-lecteurs"][] as $racine |
+      [.packages[] | select(.name == $racine and .source == null) | .id] as $ids |
+      if ($ids | length) != 1 then " arbre résolu : \($racine) introuvable ou en double"
+      else
+        ($ids | clos) as $atteints |
+        "vu \($racine) \($atteints | length)",
+        ($atteints[] | $p[.] | select(.name | IN("ed25519-dalek", "curve25519-dalek"))
+          | " arbre résolu : \($racine) atteint \(.name) \(.version) (la vérification des versions pourrait y glisser,"
+            + " DC-H3)")
+      end' <<<"$meta" 2>/dev/null)
+    [[ $(grep -c '^vu ' <<<"$arbre") == 2 ]] ||
+      echo " arbre résolu non vérifié (van-base ou vanguard-lecteurs pas lus dans cargo metadata, ou jq en échec)"
+    [[ -z $arbre ]] || grep -v '^vu ' <<<"$arbre"
   fi
   awk -v r="$REGISTRE" '
     BEGIN { a["vanguard"]; a["vanguard-lecteurs"]; a["van-base"] }
@@ -1186,13 +1229,14 @@ garde_copie && printf '\n[[package]]\nname = "voisin"\nversion = "0.1.0"\n' >>"$
   garde_voit "voisin ne vient pas du registre" "un paquet sans source dans Cargo.lock"
 garde_copie && printf '\n[[package]]\nname = "voisin"\nversion = "0.1.0"\nsource = "git+https://exemple.invalid/v"\n' \
   >>"$G/Cargo.lock" && garde_voit "voisin ne vient pas du registre" "un paquet git dans Cargo.lock"
-# L'espace de travail (lot lecteurs) : exactement vanguard et vanguard-lecteurs ; la bibliothèque sans script de
-# compilation ni paquet de compilation, ses dépendances du registre ; la seule dépendance par chemin admise est
-# vanguard-lecteurs, prise telle quelle dans lecteurs/, sans renommage ni plateforme ; elle aussi sans source au verrou.
+# L'espace de travail (lots lecteurs et van-base) : exactement vanguard, vanguard-lecteurs et van-base ; chaque
+# bibliothèque sans script de compilation ni paquet de compilation, ses dépendances du registre ; les deux seules
+# dépendances par chemin admises sont vanguard-lecteurs et van-base, prises telles quelles dans lecteurs/ et base/,
+# sans renommage ni plateforme ; elles aussi sans source au verrou. Ici, vanguard-lecteurs ; van-base plus bas.
 garde_copie && mkdir -p "$G/voisin/src" && : >"$G/voisin/src/lib.rs" &&
   printf '[package]\nname = "voisin"\nversion = "0.1.0"\nedition = "2024"\n' >"$G/voisin/Cargo.toml" &&
   sed -i 's/^members = \[".", "base", "lecteurs"\]$/members = [".", "base", "lecteurs", "voisin"]/' "$G/Cargo.toml" &&
-  garde_voit "paquets de l'espace de travail hors de la liste" "un 3e membre de l'espace de travail"
+  garde_voit "paquets de l'espace de travail hors de la liste" "un 4e membre de l'espace de travail"
 garde_copie && sed -i 's/^\[package\]$/[package]\nbuild = "autre.rs"/' "$G/lecteurs/Cargo.toml" &&
   : >"$G/lecteurs/autre.rs" &&
   garde_voit "lecteurs/Cargo.toml : cibles hors de la liste" "un script de compilation dans lecteurs/Cargo.toml"
@@ -1289,8 +1333,9 @@ garde_copie && awk '/^\[\[package\]\]$/ { if (b != "" && b !~ /\nname = "vanguar
     "$G/Cargo.lock" >"$G/verrou" && mv "$G/verrou" "$G/Cargo.lock" && ! grep -q '^name = "vanguard-lecteurs"$' "$G/Cargo.lock" &&
   garde_voit "Cargo.lock : 0 paquet(s) vanguard-lecteurs" "l'entrée de vanguard-lecteurs retirée de Cargo.lock" ||
   ko "garde de compilation : défaut « l'entrée de vanguard-lecteurs retirée de Cargo.lock » pas posé (rien de prouvé)"
-# Lot van-base : la crate de base admise de la même façon fermée que celle des lecteurs, sans forme d'essai ni
-# fonction ; chaque défaut déjà posé pour vanguard-lecteurs, posé ici pour van-base, est vu à son nom.
+# Lot van-base : la crate de base admise de la même façon fermée que celle des lecteurs (passe 2 : la même fonction
+# « essais », en dépendance d'essai seulement) ; chaque défaut déjà posé pour vanguard-lecteurs, posé ici pour
+# van-base, est vu à son nom.
 BASE_NORMALE='van-base = { path = "base", version = "0.0.0" }'
 base_voit() { # $1 : le mot attendu ; $2 : le défaut ; le reste : la commande qui le pose sur la copie
   local attendu=$1 defaut=$2
@@ -1314,44 +1359,109 @@ base_voit "base/Cargo.toml : dépendance renommée, hors du registre" "vanguard-
 base_voit '"name":"van-base","rename":null,"kind":null,"target":"cfg(unix)"' "van-base pris sous une cible" \
   eval 'base_sed "/^van-base = /d" Cargo.toml &&
     base_sed "s/^\[target.\"cfg(unix)\".dependencies\]$/&\n$BASE_NORMALE/" Cargo.toml'
-base_voit "van-base hors de sa seule forme" "van-base en dépendance d'essai aussi" \
-  base_sed "s/^\[dev-dependencies\]$/&\n$BASE_NORMALE/" Cargo.toml
+BASE_ESSAI='van-base = { path = "base", version = "0.0.0", features = ["essais"] }'
+base_voit "van-base hors de ses deux formes" "van-base en dépendance d'essai sans « essais »" \
+  base_sed "s/^van-base = { path = \"base\", version = \"0.0.0\", features = \[\"essais\"\] }$/$BASE_NORMALE/" Cargo.toml
 base_voit "van-base a une source" "un 2e van-base, du registre, dans Cargo.lock" \
   eval 'printf "\n[[package]]\nname = \"van-base\"\nversion = \"0.0.1\"\nsource = \"%s\"\n" "$REGISTRE" >>"$G/Cargo.lock"'
-base_voit "base/Cargo.toml : fonctions hors de la liste (aucune)" "une fonction dans base/Cargo.toml" \
-  eval 'printf "\n[features]\nessais = []\n" >>"$G/base/Cargo.toml"'
-base_voit "base/Cargo.toml : fonctions hors de la liste (aucune)" "une fonction par défaut dans base/Cargo.toml" \
-  eval 'printf "\n[features]\ndefault = [\"essais\"]\nessais = []\n" >>"$G/base/Cargo.toml"'
-base_voit "van-base hors de sa seule forme" "une fonction sur la dépendance normale vers van-base" \
-  eval 'printf "\n[features]\nessais = []\n" >>"$G/base/Cargo.toml" &&
-    base_sed "s/^van-base = { path = \"base\", version = \"0.0.0\" }$/van-base = { path = \"base\", version = \"0.0.0\", features = [\"essais\"] }/" Cargo.toml'
+base_voit "base/Cargo.toml : fonctions hors de la liste (essais seule" "une 2e fonction dans base/Cargo.toml" \
+  base_sed 's/^essais = \[\]$/&\nautre = []/' base/Cargo.toml
+base_voit "base/Cargo.toml : fonctions hors de la liste (essais seule" "« essais » par défaut dans base/Cargo.toml" \
+  base_sed 's/^essais = \[\]$/default = ["essais"]\n&/' base/Cargo.toml
+base_voit "van-base hors de ses deux formes" "« essais » sur la dépendance normale vers van-base" \
+  base_sed "s/^van-base = { path = \"base\", version = \"0.0.0\" }$/$BASE_ESSAI/" Cargo.toml
 for defaut in 'default-features = false' 'optional = true'; do
-  base_voit "van-base hors de sa seule forme" "« $defaut » sur la dépendance vers van-base" \
+  base_voit "van-base hors de ses deux formes" "« $defaut » sur la dépendance vers van-base" \
     base_sed "s/^van-base = { path = \"base\", version = \"0.0.0\" }\$/van-base = { path = \"base\", version = \"0.0.0\", $defaut }/" Cargo.toml
 done
 base_voit "fonctions de vanguard hors de la liste" "une fonction de vanguard qui ouvre une fonction de van-base" \
-  eval 'printf "\n[features]\nessais = []\n" >>"$G/base/Cargo.toml" &&
-    base_sed "s/^reception = \[\]$/&\nessais = [\"van-base\/essais\"]/" Cargo.toml'
+  base_sed 's/^reception = \[\]$/&\nessais = ["van-base\/essais"]/' Cargo.toml
 base_voit 'resolver = "3" pas écrit seul' "un 2e résolveur dans base/Cargo.toml" \
   eval 'printf "\n[workspace.package]\nresolver = \"1\"\n" >>"$G/base/Cargo.toml"'
 base_voit "package.resolver dans base/Cargo.toml" "un résolveur dans le [package] de base/Cargo.toml" \
   base_sed 's/^\[package\]$/&\nresolver = "1"/' base/Cargo.toml
-base_voit "van-base hors de sa seule forme" "van-base pris dans un autre dossier du dépôt" \
+base_voit "van-base hors de ses deux formes" "van-base pris dans un autre dossier du dépôt" \
   eval 'mv "$G/base" "$G/autre" &&
     base_sed "s/^members = \[\".\", \"base\", \"lecteurs\"\]$/members = [\".\", \"autre\", \"lecteurs\"]/; s/^default-members = \[\".\", \"base\", \"lecteurs\"\]$/default-members = [\".\", \"autre\", \"lecteurs\"]/; s/^\(van-base = { path = \)\"base\"/\1\"autre\"/" Cargo.toml'
-base_voit "van-base hors de sa seule forme" "van-base pris hors du dépôt" \
+base_voit "van-base hors de ses deux formes" "van-base pris hors du dépôt" \
   eval 'rm -rf "$T/dehors-base" && cp -r "$G/base" "$T/dehors-base" && sed -i "/^\[lints\]$/,\$d" "$T/dehors-base/Cargo.toml" &&
     base_sed "s|^\(van-base = { path = \)\"base\"|\1\"../dehors-base\"|" Cargo.toml'
-base_voit "van-base hors de sa seule forme" "van-base renommé (package =)" \
+base_voit "van-base hors de ses deux formes" "van-base renommé (package =)" \
   base_sed 's/^van-base = { path = "base", version = "0.0.0" }$/base = { package = "van-base", path = "base", version = "0.0.0" }/' Cargo.toml
 base_voit "base/Cargo.toml : cibles hors de la liste" "van-base en macro procédurale" \
   eval 'printf "\n[lib]\nproc-macro = true\n" >>"$G/base/Cargo.toml"'
-base_voit "van-base hors de sa seule forme" "van-base pris d'un dépôt git" \
-  base_sed 's|^van-base = { path = "base", version = "0.0.0" }$|van-base = { git = "https://exemple.invalid/van-socle", version = "0.0.0" }|' Cargo.toml
+# Sans la forme d'essai (par chemin) : cargo refuse un même nom de deux sources selon la cible, rien ne serait jugé.
+base_voit "van-base hors de ses deux formes" "van-base pris d'un dépôt git" \
+  base_sed '/^van-base = { path = "base", version = "0.0.0", features = \["essais"\] }$/d
+    s|^van-base = { path = "base", version = "0.0.0" }$|van-base = { git = "https://exemple.invalid/van-socle", version = "0.0.0" }|' Cargo.toml
 base_voit "Cargo.lock : 0 paquet(s) van-base" "l'entrée de van-base retirée de Cargo.lock" \
   eval 'awk "/^\[\[package\]\]\$/ { if (b != \"\" && b !~ /\nname = \"van-base\"\n/) printf \"%s\", b; b = \"\"; p = 1 }
       p { b = b \$0 \"\n\"; next } { print } END { if (b !~ /\nname = \"van-base\"\n/) printf \"%s\", b }" \
       "$G/Cargo.lock" >"$G/verrou" && mv "$G/verrou" "$G/Cargo.lock" && ! grep -q "^name = \"van-base\"$" "$G/Cargo.lock"'
+# Passe 2 du lot van-base (B1-garde-signature-1) : deux formes refusées par le code mais sans défaut posé jusqu'ici,
+# pour chaque crate du dépôt : prise en paquet de compilation (build.rs), et prise du registre sous son nom.
+base_voit "van-base hors de ses deux formes" "van-base en paquet de compilation ([build-dependencies])" \
+  base_sed '/^van-base = { path = "base", version = "0.0.0" }$/d; s/^\[build-dependencies\]$/&\nvan-base = { path = "base", version = "0.0.0" }/' Cargo.toml
+base_voit "van-base hors de ses deux formes" "van-base pris du registre (van-base = \"0.0.0\")" \
+  base_sed '/^van-base = { path = "base", version = "0.0.0", features = \["essais"\] }$/d
+    s/^van-base = { path = "base", version = "0.0.0" }$/van-base = "0.0.0"/' Cargo.toml
+garde_copie && grep -qxF "$LECTEURS_NORMALE" "$G/Cargo.toml" &&
+  sed -i '/^vanguard-lecteurs = { path = "lecteurs", version = "0.0.0" }$/d; s/^\[build-dependencies\]$/&\nvanguard-lecteurs = { path = "lecteurs", version = "0.0.0" }/' \
+    "$G/Cargo.toml" && grep -A1 -x '\[build-dependencies\]' "$G/Cargo.toml" | grep -qxF "$LECTEURS_NORMALE" &&
+  garde_voit "vanguard-lecteurs hors de ses deux formes" "vanguard-lecteurs en paquet de compilation ([build-dependencies])" ||
+  ko "garde de compilation : défaut « vanguard-lecteurs en paquet de compilation » pas posé (rien de prouvé)"
+garde_copie && grep -qxF "$LECTEURS_NORMALE" "$G/Cargo.toml" &&
+  sed -i '/^vanguard-lecteurs = { path = "lecteurs", version = "0.0.0", features = \["essais"\] }$/d
+    s/^vanguard-lecteurs = { path = "lecteurs", version = "0.0.0" }$/vanguard-lecteurs = "0.0.0"/' "$G/Cargo.toml" &&
+  ! grep -q "^vanguard-lecteurs = { path" "$G/Cargo.toml" &&
+  garde_voit "vanguard-lecteurs hors de ses deux formes" "vanguard-lecteurs pris du registre (vanguard-lecteurs = \"0.0.0\")" ||
+  ko "garde de compilation : défaut « vanguard-lecteurs pris du registre » pas posé (rien de prouvé)"
+# Passe 2 du lot van-base (B1-dc-h3-4) : ed25519-dalek ou curve25519-dalek atteints depuis une crate du socle, par
+# des formes que la lecture du texte de src/couches.rs ne voit pas (héritage de l'espace de travail, autre
+# bibliothèque, dépendance de dépendance), Cargo.lock mis à jour hors ligne d'abord pour que seul l'arbre soit en cause.
+arbre_voit() { # $1 : le mot attendu ; $2 : le second mot attendu (ou rien) ; $3 : le défaut ; le reste : la commande
+  local attendu=$1 second=$2 defaut=$3 vu
+  shift 3
+  if garde_copie && "$@" && (cd "$G" && cargo metadata --offline --format-version 1 >/dev/null 2>&1); then
+    vu=$(garde_compilation "$G")
+    [[ $vu == *"$attendu"* && $vu == *"$second"* ]] && ok "garde de compilation : $defaut refusé" ||
+      ko "garde de compilation : $defaut pas vu ($vu)"
+  else
+    ko "garde de compilation : défaut « $defaut » pas posé (rien de prouvé)"
+  fi
+}
+CURVE=$(awk '/^name = "curve25519-dalek"$/ { getline; gsub(/"/, "", $3); print $3; exit }' "$DEPOT/Cargo.lock")
+arbre_voit "arbre résolu : van-base atteint ed25519-dalek 3" "arbre résolu : van-base atteint curve25519-dalek" \
+  "ed25519-dalek hérité de l'espace de travail dans base/Cargo.toml (curve25519-dalek par lui)" \
+  eval 'printf "\n[workspace.dependencies]\ned25519-dalek = { version = \"3.0.0\", default-features = false }\n" >>"$G/Cargo.toml" &&
+    base_sed "s/^\[dependencies\]$/&\ned25519-dalek = { workspace = true }/" base/Cargo.toml'
+arbre_voit "arbre résolu : vanguard-lecteurs atteint curve25519-dalek $CURVE" "" \
+  "curve25519-dalek pris par lecteurs/Cargo.toml sous une cible" \
+  eval '[[ -n $CURVE ]] && sed -i "s/^\[target.\"cfg(unix)\".dependencies\]$/&\ncurve25519-dalek = { version = \"=$CURVE\", default-features = false }/" "$G/lecteurs/Cargo.toml" &&
+    grep -q "^curve25519-dalek = " "$G/lecteurs/Cargo.toml"'
+# Une sortie complète sans arbre résolu (.resolve absent), ou une racine absente : « non vérifié », jamais un vert.
+mkdir -p "$T/cargo-sans-arbre" && printf '#!/bin/sh\nprintf %%s %q\n' \
+  '{"packages":[{"id":"v","name":"vanguard","source":null,"targets":[],"dependencies":[]}]}' \
+  >"$T/cargo-sans-arbre/cargo" && chmod +x "$T/cargo-sans-arbre/cargo"
+garde_copie && { vu=$(PATH="$T/cargo-sans-arbre:$PATH" garde_compilation "$G") || :; } &&
+  [[ $vu == *"arbre résolu non vérifié"* ]] &&
+  ok "garde de compilation : cargo metadata sans arbre résolu ni crate du socle : non vérifié" ||
+  ko "garde de compilation : cargo metadata sans arbre résolu pas vu ($vu)"
+# Passe 2 du lot van-base (B1-garde-signature-5) : le profil du programme publié, lu par tomllib.
+garde_copie && printf '\n[profile.release.package.van-base]\noverflow-checks = false\n' >>"$G/Cargo.toml" &&
+  garde_voit "profile.release.package refusé" "van-base sans vérification des dépassements dans la version publiée"
+garde_copie && printf '\n[profile.release.build-override]\nopt-level = 0\n' >>"$G/Cargo.toml" &&
+  garde_voit "profile.release.build-override refusé" "un réglage de la compilation pour la version publiée"
+garde_copie && grep -qx 'overflow-checks = true' "$G/Cargo.toml" &&
+  sed -i 's/^overflow-checks = true$/overflow-checks = false/' "$G/Cargo.toml" &&
+  garde_voit "profile.release.overflow-checks n'est pas true (lu : False)" "overflow-checks = false dans [profile.release]" ||
+  ko "garde de compilation : défaut « overflow-checks = false » pas posé (rien de prouvé)"
+garde_copie && grep -qx 'overflow-checks = true' "$G/Cargo.toml" && sed -i '/^overflow-checks = true$/d' "$G/Cargo.toml" &&
+  garde_voit "profile.release.overflow-checks n'est pas true (lu : None)" "overflow-checks retiré de [profile.release]" ||
+  ko "garde de compilation : défaut « overflow-checks retiré » pas posé (rien de prouvé)"
+garde_copie && printf '\n[profile.dev.package.van-base]\nopt-level = 1\n' >>"$G/Cargo.toml" &&
+  [[ -z $(garde_compilation "$G") ]] && ok "garde de compilation : un profile.dev.package.* reste permis" ||
+  ko "garde de compilation : un profile.dev.package.* refusé ($(garde_compilation "$G"))"
 garde_copie && printf '\n[[patch.unused]]\nname = "voisin"\n' >>"$G/Cargo.lock" &&
   garde_voit "hors de la forme permise" "une section inconnue dans Cargo.lock"
 garde_copie && printf 'path = "/opt/rust"\n' >>"$G/rust-toolchain.toml" &&

@@ -50,9 +50,13 @@ CIBLES=(x86_64-unknown-linux-gnu x86_64-pc-windows-gnu)
 # Le paquet jugé, ôté de son propre arbre.
 PAQUET=vanguard-fenetre
 # --vanguard seulement : les deux crates du dépôt membres de l'espace de travail, « dossier:nom », une liste fermée ;
-# chacune est ôtée de l'arbre sous sa seule forme admise (membres_admis). Aucun motif (« van-* ») : une crate de plus
-# s'ajoute ici nommément, avec sa garde dans outils/essais-signature.sh.
+# chacune est ôtée de l'arbre sous sa seule forme admise (membres_admis), et toute autre ligne à son nom est refusée
+# (autres_sources, qui lit ses noms ici). Aucun motif (« van-* ») : une crate de plus s'ajoute ici nommément, à ce
+# seul endroit, avec sa garde dans outils/essais-signature.sh.
 MEMBRES_DU_DEPOT=(lecteurs:vanguard-lecteurs base:van-base)
+# Les noms de ces membres, « a|b », dérivés de la liste (B1-garde-signature-2 : écrits une 2e fois à la main, un 3e
+# membre oublié là n'était plus refusé sous son nom).
+NOMS_DES_MEMBRES=$(IFS='|' && echo "${MEMBRES_DU_DEPOT[*]#*:}")
 # Les lignes de cargo tree de ces membres, une par ligne (membres_admis) ; vide hors de --vanguard.
 MEMBRES=
 # La liste exacte par cible (nom et version), versionnée : elle ne change pas sans qu'on le voie dans le diff. Une
@@ -121,7 +125,7 @@ for p in json.load(sys.stdin)["packages"]:
 # Les caisses d'une autre source que crates.io dans une liste (« nom version (source) » par ligne) ; avec --vanguard,
 # aussi toute ligne au nom d'un membre du dépôt restée dans l'arbre (une copie du registre au même nom, par exemple).
 autres_sources() {
-  grep -E ' \((chemin local|autre source)\)$'"${MEMBRES:+|^(vanguard-lecteurs|van-base) }" <<<"$1"
+  grep -E ' \((chemin local|autre source)\)$'"${MEMBRES:+|^($NOMS_DES_MEMBRES) }" <<<"$1"
 }
 
 # --vanguard : la ligne que cargo tree écrit pour chaque membre de MEMBRES_DU_DEPOT, dont le manifeste est
@@ -144,7 +148,7 @@ for paire in sys.argv[2:]:
 }
 
 # --vanguard : les fonctions de chaque membre du dépôt dans l'arbre compilé d'une cible ; aucune n'est admise
-# (« essais » des lecteurs, les fabriques d'essai, jamais dans le programme publié ; la base n'en a aucune). Dites,
+# (« essais » des lecteurs et de la base, pour les seuls essais de Vanguard, jamais dans le programme publié). Dites,
 # code 1 s'il y en a ; code 2 si cargo tree échoue ou ne montre pas l'un des membres.
 membres_sans_fonction() { # cible
   local arbre f membre nom code=0

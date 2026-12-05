@@ -21,7 +21,8 @@ exclude = ["fenetre", "fuzz", "outils/preuves", "extensions/sdk", "extensions/ex
 # Les lecteurs purs (archives, PE, SQLite, masque, progression), repris sous leur nom dans src/main.rs.
 vanguard-lecteurs = { path = "lecteurs", version = "0.0.0" }
 # La base (adresses, chemins, empreintes, JSONC, nombres, fiche du système, fenêtre unique), reprise sous son nom dans
-# src/socle/mod.rs. Sans fonction, ni ici ni dans base/Cargo.toml : outils/essais-signature.sh l'exige.
+# src/socle/mod.rs. Sans fonction ici (« essais » seulement en dépendance d'essai, plus bas) :
+# outils/essais-signature.sh l'exige.
 van-base = { path = "base", version = "0.0.0" }
 argon2 = "0.6.0"
 blake3 = { version = "1.8.7", default-features = false, features = ["pure", "std"] }
@@ -220,6 +221,8 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(kani)"] }
 [dev-dependencies]
 # Les fabriques d'essai des lecteurs (zip, PE, blocs deflate vides) pour les essais d'ici : jamais dans le programme.
 vanguard-lecteurs = { path = "lecteurs", version = "0.0.0", features = ["essais"] }
+# Un vrai emplacement de la base (src/journal.rs, lieu d'une panique) : jamais dans le programme.
+van-base = { path = "base", version = "0.0.0", features = ["essais"] }
 proptest = "1.12.0"
 # La même lecture des sources pour le vocabulaire de la porte MCP (src/porte_mcp/sources.rs, par build.rs et par ses essais) :
 # l'arbre syntaxique, comme le compilateur, au lieu d'une lecture du texte faite à la main. Déjà dans l'arbre des
