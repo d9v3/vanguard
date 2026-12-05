@@ -17,7 +17,9 @@
 //! La crate des lecteurs purs (lecteurs/, vanguard-lecteurs : archives, PE, SQLite, masque, progression) est le bas
 //! le plus bas : ses fichiers ne peuvent rien importer de Vanguard, Cargo l'impose (une dépendance de Vanguard ne
 //! le voit pas, et un cycle entre crates est refusé) ; ils ne sont donc pas lus ici. Ce que src/main.rs en reprend
-//! (`use vanguard_lecteurs::…`) compte pour le pseudo-module `lecteurs`, du bas.
+//! (`use vanguard_lecteurs::…`) compte pour le pseudo-module `lecteurs`, du bas. build.rs ne lit que src/ : les
+//! fichiers de lecteurs/src gardent ici des règles de forme (`forme_des_lecteurs` : aucun `#[path]` qui en sort, sauf
+//! la preuve de Kani nommée, ni `include!`, ni `macro_use`).
 //!
 //! raccourci : un lien se lit entre modules de tête, pas fichier par fichier, et une paire listée couvre chaque
 //! nouvel endroit qui la répète ; un `cfg(test)` posé sur une instruction, un champ ou un bras compte comme du
@@ -644,8 +646,10 @@ fn le_bas_n_importe_pas_le_haut() {
         ..
     } = programme();
     let lus = *lus;
+    // Les modules de tête au plus juste (70 comptés le 5 déc. 2026, après la sortie de la crate des lecteurs) : un
+    // cliquet qui ne fait que baisser, d'autant qu'un module sort de src/ ; une lecture qui en perd un s'arrête ici.
     assert!(
-        lus > 300 && noms_de_tete.len() > 60 && liens.len() > 300,
+        lus > 300 && noms_de_tete.len() >= 70 && liens.len() > 300,
         "trop peu lu : {lus} fichiers, {} modules de tête, {} liens",
         noms_de_tete.len(),
         liens.len()
@@ -747,6 +751,183 @@ fn la_crate_des_lecteurs_est_vue() {
         par_chemin.is_empty(),
         "lecteurs/Cargo.toml : une dépendance par chemin (la crate ne dépend de rien du dépôt) : {par_chemin:?}"
     );
+}
+
+/// La seule sortie de lecteurs/src admise par un attribut `path` : la preuve de Kani de sqlite.rs, sous `cfg(kani)`
+/// (outils/preuves/, jamais compilée ailleurs), écrite telle quelle.
+const SORTIE_KANI: (&str, &str) = ("sqlite.rs", "../../outils/preuves/src/preuve_sqlite.rs");
+
+/// Les écarts de forme d'un fichier de la crate des lecteurs (`fichier` : son chemin sous lecteurs/src), et le nombre
+/// de fois où la sortie de Kani y est prise. build.rs ne lit que src/ : sans ces règles, un fichier des lecteurs
+/// pourrait tirer du code d'ailleurs sans qu'aucune lecture le voie. Refusés : un attribut `path` (direct ou par
+/// `cfg_attr`) qui sort de lecteurs/src (sauf `SORTIE_KANI` sous `#[cfg(kani)]`), le mot `include` (la macro
+/// `include!`, appelée ou renommée par un `use`) et `macro_use`. Lu par jetons : un commentaire ou une chaîne ne
+/// comptent pas ; `path` n'est lu que dans un attribut (`let path = …` est du code).
+fn forme_des_lecteurs(fichier: &str, texte: &str) -> (Vec<String>, usize) {
+    fn sort_de_src(fichier: &str, chemin: &str) -> bool {
+        let mut dossier: Vec<&str> = fichier.split('/').collect();
+        dossier.pop();
+        if chemin.starts_with('/') || chemin.contains('\\') || chemin.contains(':') {
+            return true;
+        }
+        for c in chemin.split('/') {
+            match c {
+                "" | "." => {}
+                ".." => {
+                    if dossier.pop().is_none() {
+                        return true;
+                    }
+                }
+                _ => dossier.push(c),
+            }
+        }
+        false
+    }
+    fn jetons(fichier: &str, texte: &str, flux: TokenStream, attribut: bool, vu: &mut (Vec<String>, usize)) {
+        let arbres: Vec<TokenTree> = flux.into_iter().collect();
+        let mut precedent_diese = false;
+        for (i, t) in arbres.iter().enumerate() {
+            match t {
+                TokenTree::Group(g) => {
+                    let dans_attribut =
+                        attribut || (precedent_diese && g.delimiter() == proc_macro2::Delimiter::Bracket);
+                    jetons(fichier, texte, g.stream(), dans_attribut, vu);
+                }
+                TokenTree::Ident(id) if matches!(id.to_string().as_str(), "include" | "r#include") => {
+                    vu.0.push(format!(
+                        "lecteurs/src/{fichier} : `include` (la macro include! tire un fichier non lu)"
+                    ));
+                }
+                TokenTree::Ident(id) if id == "macro_use" => {
+                    vu.0.push(format!(
+                        "lecteurs/src/{fichier} : `macro_use` (répand des macros non suivies)"
+                    ));
+                }
+                TokenTree::Ident(id) if attribut && id == "path" => {
+                    let valeur = match (arbres.get(i + 1), arbres.get(i + 2)) {
+                        (Some(TokenTree::Punct(p)), Some(TokenTree::Literal(l))) if p.as_char() == '=' => {
+                            syn::parse_str::<syn::LitStr>(&l.to_string()).ok().map(|l| l.value())
+                        }
+                        _ => None,
+                    };
+                    match valeur {
+                        Some(c) if (fichier, c.as_str()) == SORTIE_KANI => {
+                            let ecrit = format!("#[cfg(kani)]\n#[path = \"{}\"]\nmod preuves;", SORTIE_KANI.1);
+                            if texte.matches(&ecrit).count() == 1 {
+                                vu.1 += 1;
+                            } else {
+                                vu.0.push(format!(
+                                    "lecteurs/src/{fichier} : la preuve de Kani hors de sa forme ({ecrit:?})"
+                                ));
+                            }
+                        }
+                        Some(c) if !sort_de_src(fichier, &c) => {}
+                        Some(c) => {
+                            vu.0.push(format!("lecteurs/src/{fichier} : `path = {c:?}` sort de lecteurs/src"));
+                        }
+                        None => {
+                            vu.0.push(format!("lecteurs/src/{fichier} : `path` sans chemin écrit en clair"));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            precedent_diese = matches!(t, TokenTree::Punct(p) if p.as_char() == '#')
+                || (precedent_diese && matches!(t, TokenTree::Punct(p) if p.as_char() == '!'));
+        }
+    }
+    let flux: TokenStream = texte
+        .parse()
+        .unwrap_or_else(|e| panic!("lecteurs/src/{fichier} : illisible ({e:?})"));
+    let mut vu = (Vec::new(), 0);
+    jetons(fichier, texte, flux, false, &mut vu);
+    vu
+}
+
+/// Les règles de forme de la crate des lecteurs (`forme_des_lecteurs`), sur chaque fichier de lecteurs/src.
+#[test]
+fn la_crate_des_lecteurs_garde_sa_forme() {
+    fn fichiers(dossier: &Path, liste: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dossier).unwrap() {
+            let e = e.unwrap();
+            let genre = e.file_type().unwrap();
+            if genre.is_dir() {
+                fichiers(&e.path(), liste);
+            } else if e.path().extension().is_some_and(|x| x == "rs") {
+                liste.push(e.path());
+            }
+        }
+    }
+    let src = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/lecteurs/src"));
+    let mut liste = Vec::new();
+    fichiers(src, &mut liste);
+    assert!(
+        liste.len() >= 10,
+        "trop peu de fichiers lus dans lecteurs/src : {}",
+        liste.len()
+    );
+    let (mut ecarts, mut kani) = (Vec::new(), 0);
+    for f in &liste {
+        let nom = f.strip_prefix(src).unwrap().to_string_lossy().replace('\\', "/");
+        let (e, k) = forme_des_lecteurs(&nom, &std::fs::read_to_string(f).unwrap());
+        ecarts.extend(e);
+        kani += k;
+    }
+    assert!(
+        ecarts.is_empty(),
+        "règles de forme de lecteurs/src :\n{}",
+        ecarts.join("\n")
+    );
+    assert_eq!(
+        kani, 1,
+        "la sortie de Kani de sqlite.rs n'est plus là : retirer SORTIE_KANI"
+    );
+}
+
+/// Les règles de forme sur des sources inventées : chaque défaut est vu, le reste passe.
+#[test]
+fn forme_des_lecteurs_aux_bornes() {
+    let kani = format!("#[cfg(kani)]\n#[path = \"{}\"]\nmod preuves;", SORTIE_KANI.1);
+    for (fichier, texte) in [
+        ("archives/zip.rs", "#[path = \"../pe.rs\"] mod voisin;"),
+        ("lib.rs", "#[path = \"archives/./tar.rs\"] mod t;"),
+        ("lib.rs", "fn f() { let path = \"../../src/main.rs\"; }"),
+        (
+            "lib.rs",
+            "// include!(\"../x.rs\")\nconst A: &str = \"include!(macro_use)\";",
+        ),
+        ("lib.rs", "const B: &[u8] = include_bytes!(\"../../assets/x\");"),
+        ("sqlite.rs", kani.as_str()),
+    ] {
+        assert_eq!(
+            forme_des_lecteurs(fichier, texte).0,
+            Vec::<String>::new(),
+            "{fichier} : {texte}"
+        );
+    }
+    assert_eq!(forme_des_lecteurs("sqlite.rs", &kani).1, 1);
+    for (fichier, texte) in [
+        ("lib.rs", "#[path = \"../../src/main.rs\"] mod x;"),
+        ("archives/zip.rs", "#[path = \"../../x.rs\"] mod x;"),
+        ("lib.rs", "#[path = \"/etc/x.rs\"] mod x;"),
+        ("lib.rs", "#[cfg_attr(unix, path = \"../x.rs\")] mod x;"),
+        ("lib.rs", "mod a { #![path = \"../x\"] }"),
+        ("lib.rs", "include!(\"x.rs\");"),
+        ("lib.rs", "fn f() { std::include!(\"x.rs\"); }"),
+        ("lib.rs", "use std::include as inclure;"),
+        ("lib.rs", "#[macro_use] extern crate x;"),
+        ("lib.rs", "#[cfg_attr(unix, macro_use)] mod m;"),
+        (
+            "sqlite.rs",
+            "#[path = \"../../outils/preuves/src/preuve_sqlite.rs\"] mod preuves;",
+        ),
+        ("pe.rs", kani.as_str()),
+    ] {
+        assert!(
+            !forme_des_lecteurs(fichier, texte).0.is_empty(),
+            "pas vu : {fichier} : {texte}"
+        );
+    }
 }
 
 /// Un `pub use` ne fait pas passer un lien interdit par un module permis : `socle` ré-exportant `machine` laisserait
