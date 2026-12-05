@@ -1102,8 +1102,9 @@ fn forme_de_la_base_aux_bornes() {
 /// (`RACINES_SANS_SOCLE`), pour la racine de chaque `use` et le premier segment de chaque chemin à plusieurs
 /// segments, dans l'arbre comme dans les jetons d'une macro ou d'un attribut ; aucune macro appelée hors de
 /// `MACROS_SANS_SOCLE` (le corps d'une macro vit ailleurs, dans un fichier que la garde ne lit pas) ; aucun module
-/// (donc aucun `path`), aucune inclusion ni `macro_use`. Un nom mis en portée par un fichier parent (`extern crate x
-/// as b;` à la racine, macro textuelle) n'y entre donc pas sans rougir.
+/// (donc aucun `path`), aucun `extern crate` (`extern crate x as alloc;` ferait de `x` une racine admise), aucune
+/// inclusion ni `macro_use`. Un nom mis en portée par un fichier parent (`extern crate x as b;` à la racine, macro
+/// textuelle) n'y entre donc pas sans rougir.
 ///
 /// Limite (DC-H3) : seul le calcul Ed25519 est isolé ici ; les clés acceptées, la révocation et le plancher des
 /// versions passent par le sceau et le socle, dans github.rs. Contre un socle changé, la protection prévue est le SHA
@@ -1220,6 +1221,11 @@ fn chemins_hors_de_sans_socle(fichier: &str, texte: &str) -> Vec<String> {
         fn visit_item_use(&mut self, u: &'ast syn::ItemUse) {
             self.racine_d_un_use(&u.tree);
             visit::visit_item_use(self, u);
+        }
+        // Un `extern crate x as std;` ferait d'une crate quelconque une racine admise (B2-dch3-01).
+        fn visit_item_extern_crate(&mut self, e: &'ast syn::ItemExternCrate) {
+            self.ecart(&format!("extern crate `{}`", e.ident.unraw()));
+            visit::visit_item_extern_crate(self, e);
         }
         fn visit_attribute(&mut self, a: &'ast syn::Attribute) {
             let avant = std::mem::replace(&mut self.attribut, true);
@@ -1436,6 +1442,13 @@ fn sans_socle_aux_bornes() {
         ("include!(\"../socle/x.rs\");", "`include`"),
         ("const S: &str = include_str!(\"x\");", "`include_str`"),
         ("#[macro_use] extern crate x;", "`macro_use`"),
+        // B2-dch3-01 : l'élément lui-même, pas seulement un mot qu'il porte.
+        (
+            "extern crate vanguard_lecteurs as alloc;",
+            "extern crate `vanguard_lecteurs`",
+        ),
+        ("extern crate sha2 as core;", "extern crate `sha2`"),
+        ("extern crate sha2;", "extern crate `sha2`"),
         // La liste d'admis (B1-dc-h3-1, -2) : la crate des lecteurs, le programme, un nom mis en portée par le
         // parent (`extern crate van_base as b;` à la racine), toute autre dépendance, et une macro quelconque.
         (
