@@ -959,7 +959,7 @@ fn der(pem: &str) -> CertificateDer<'static> {
 /// Le 1er janvier 2027 : dans la validité des deux certificats, quel que soit le jour où l'essai tourne.
 #[cfg(unix)]
 fn le_1er_janvier_2027() -> UnixTime {
-    UnixTime::since_unix_epoch(std::time::Duration::from_secs(1_798_761_600))
+    UnixTime::since_unix_epoch(std::time::Duration::from_hours(499_656))
 }
 
 /// Le témoin : le certificat est bon pour qui fait confiance à l'autorité. Un refus de `autorites_du_compte_ignorees`
@@ -990,6 +990,7 @@ fn autorites_du_compte_ignorees() {
         std::fs::create_dir_all(&dossier).unwrap();
         let fichier = dossier.join("autorite.pem");
         std::fs::write(&fichier, AUTORITE_DU_COMPTE).unwrap();
+        // Le relancé ne note pas son saut lui-même : ce parent le fait, une seule fois.
         let s = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -999,21 +1000,30 @@ fn autorites_du_compte_ignorees() {
             .env(RELANCE, "1")
             .env("SSL_CERT_FILE", &fichier)
             .env("SSL_CERT_DIR", &dossier)
+            .env_remove("VANGUARD_TESTS_SAUTES")
             .output()
             .unwrap();
         let _ = std::fs::remove_dir_all(&dossier);
         let sortie = String::from_utf8_lossy(&s.stdout);
-        assert!(s.status.success() && sortie.contains("1 passed"), "{sortie}");
-        // Un relancé sauté l'est aussi ici : il ne compte pas pour une preuve.
-        if String::from_utf8_lossy(&s.stderr).contains("essai SAUTÉ") {
-            return crate::essais::saute("aucune autorité dans le magasin du système");
+        let erreurs = String::from_utf8_lossy(&s.stderr);
+        assert!(s.status.success() && sortie.contains("1 passed"), "{sortie}\n{erreurs}");
+        // Une preuve positive, jamais une absence : le relancé a armé le piège puis vu l'autorité refusée.
+        if sortie.contains(PREUVE) {
+            return;
         }
-        return;
+        assert!(erreurs.contains(SAUTE), "ni preuve ni saut : {sortie}\n{erreurs}");
+        return crate::essais::saute(SAUTE);
     }
+    // Le piège est armé : la lecture d'avant (rustls-platform-verifier sous Linux) ne voyait que l'autorité inventée.
+    assert!(std::env::var_os("SSL_CERT_FILE").is_some());
+    assert_eq!(
+        rustls_native_certs::load_native_certs().certs,
+        [der(AUTORITE_DU_COMPTE)]
+    );
     let verificateur = match verificateur(&Arc::new(fournisseur())) {
         Ok(v) => v,
         // Aucune autorité dans le magasin du système : rien n'est cru, et surtout pas celle du compte.
-        Err(Error::General(_)) => return crate::essais::saute("aucune autorité dans le magasin du système"),
+        Err(Error::General(_)) => return crate::essais::saute(SAUTE),
         Err(e) => panic!("{e:?}"),
     };
     let nom = ServerName::try_from("github.com").unwrap();
@@ -1025,4 +1035,40 @@ fn autorites_du_compte_ignorees() {
         ),
         "{r:?}"
     );
+    println!("{PREUVE}");
+}
+
+/// Ce que le relancé d'`autorites_du_compte_ignorees` écrit quand il a prouvé, et quand il saute.
+#[cfg(unix)]
+const PREUVE: &str = "piège armé, autorité du compte refusée";
+#[cfg(unix)]
+const SAUTE: &str = "aucune autorité dans le magasin du système";
+
+/// `racines` : le fichier groupé seul quand il donne des autorités ; les dossiers seulement à défaut, et un dossier
+/// lié à un autre lu une fois. Côté positif de S-1 : une autorité du magasin est bien crue.
+#[cfg(unix)]
+#[test]
+fn racines_du_fichier_puis_des_dossiers() {
+    let banc = crate::essais::temporaire().join("racines");
+    let _ = std::fs::remove_dir_all(&banc);
+    let (fichier, vide, dossier) = (banc.join("groupe.pem"), banc.join("vide.pem"), banc.join("certs"));
+    std::fs::create_dir_all(&dossier).unwrap();
+    std::fs::write(&fichier, AUTORITE_DU_COMPTE).unwrap();
+    std::fs::write(&vide, "").unwrap();
+    // Un certificat qui n'est pas une autorité, comme le « snakeoil » de Debian dans /etc/ssl/certs.
+    std::fs::write(dossier.join("snakeoil.pem"), GITHUB_DE_L_AUTORITE).unwrap();
+    let lien = banc.join("lien");
+    std::os::unix::fs::symlink(&dossier, &lien).unwrap();
+    let sujets = |r: &rustls::RootCertStore| r.roots.iter().map(|a| a.subject.as_ref().to_vec()).collect::<Vec<_>>();
+    // Le fichier donne une autorité : les dossiers ne sont pas lus.
+    let du_fichier = racines(Some(&fichier), [dossier.as_path()].into_iter());
+    assert_eq!(du_fichier.len(), 1);
+    // Fichier absent ou vide : les dossiers, et le lien vers le même dossier une seule fois.
+    for f in [None, Some(vide.as_path())] {
+        let r = racines(f, [dossier.as_path(), lien.as_path()].into_iter());
+        assert_eq!(r.len(), 1, "{f:?}");
+        assert_ne!(sujets(&r), sujets(&du_fichier));
+    }
+    assert!(racines(None, std::iter::empty()).is_empty());
+    let _ = std::fs::remove_dir_all(&banc);
 }

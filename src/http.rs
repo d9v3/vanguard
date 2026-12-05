@@ -318,7 +318,7 @@ fn redirection_refusee(
 /// Avec `tls12` (une demande de `TLS12_PERMIS`, ou le certificat de `AUDIT_TLS12`), TLS 1.2 est permis en repli pour
 /// toute la chaîne : une redirection ne mène alors qu'à un autre hôte de `TLS12_PERMIS` ou au registre de rdap.org
 /// (jamais un hôte de `HOTES`), pour que l'exception ne suive pas la demande ailleurs (`redirection_refusee`).
-fn client(delai: Duration, meme_hote: bool, certificat: bool, tls12: bool) -> Option<reqwest::Client> {
+fn client(delai: Duration, meme_hote: bool, certificat: bool, tls12: bool) -> Result<reqwest::Client, Panne> {
     fournisseur();
     let redirections = reqwest::redirect::Policy::custom(move |essai| {
         let depart = essai.previous().first().and_then(|u| u.host_str());
@@ -329,7 +329,7 @@ fn client(delai: Duration, meme_hote: bool, certificat: bool, tls12: bool) -> Op
         }
     });
     reqwest::Client::builder()
-        .tls_backend_preconfigured(pq::config_client(tls12).ok()?)
+        .tls_backend_preconfigured(pq::config_client(tls12).map_err(|_| Panne::Autorites)?)
         .user_agent(AGENT)
         .redirect(redirections)
         .connect_timeout(delai.min(Duration::from_secs(15)))
@@ -337,7 +337,7 @@ fn client(delai: Duration, meme_hote: bool, certificat: bool, tls12: bool) -> Op
         // Le certificat présenté par le serveur, gardé avec la réponse (audit du HTTPS intercepté).
         .tls_info(certificat)
         .build()
-        .ok()
+        .map_err(|_| Panne::Autre)
 }
 
 /// Pourquoi une demande n'a pas eu de réponse, pour le dire (`envoyer_ou_panne`) : seule une erreur de la poignée TLS
@@ -353,6 +353,9 @@ pub(crate) enum Panne {
     Certificat,
     /// Une réponse plus grosse que `taille_max` : le serveur a répondu (pas une panne du réseau).
     TropGrosse,
+    /// Aucune autorité de certification lue dans le magasin du système (`pq::verificateur`) : rien ne serait cru,
+    /// donc rien ne part. Dit tel quel, pour qu'on ne cherche pas une panne du réseau.
+    Autorites,
     /// Tout le reste : adresse hors de `HOTES`, hors ligne, délai, connexion coupée.
     Autre,
 }
@@ -368,6 +371,10 @@ impl Panne {
             Panne::Certificat => Some(crate::tr!(
                 "certificat du serveur refusé par le système : un logiciel intercepte peut-être le HTTPS (voir l'audit du HTTPS intercepté)",
                 "server certificate refused by the system: software may be intercepting HTTPS (see the intercepted HTTPS audit)"
+            )),
+            Panne::Autorites => Some(crate::tr!(
+                "aucune autorité de certification lue dans le magasin du système : sans elles, Vanguard ne croit aucun site, et rien n'a été téléchargé",
+                "no certificate authority read from the system store: without them, Vanguard trusts no site, and nothing was downloaded"
             )),
             Panne::TropGrosse | Panne::Autre => None,
         }
@@ -409,7 +416,7 @@ pub(crate) fn envoyer(demande: Demande) -> Option<Reponse> {
 
 /// Le client d'une demande vers `adresse` : TLS 1.2 en repli seulement vers un hôte de `TLS12_PERMIS`, TLS 1.3 seul
 /// partout ailleurs. Une fonction à part pour qu'un essai fasse partir ce client-là (`pq::tests`).
-fn client_de_la_demande(adresse: &reqwest::Url, delai: Duration, meme_hote: bool) -> Option<reqwest::Client> {
+fn client_de_la_demande(adresse: &reqwest::Url, delai: Duration, meme_hote: bool) -> Result<reqwest::Client, Panne> {
     client(delai, meme_hote, false, tls12_permis(adresse.host_str()))
 }
 
@@ -431,7 +438,7 @@ pub(crate) fn envoyer_ou_panne(demande: Demande) -> Result<Reponse, Panne> {
         // Un en-tête peut porter un secret (une clé d'API), que reqwest garderait sur un autre hôte ; « Accept » n'en
         // porte jamais, et rdap.org doit pouvoir renvoyer au registre une demande qui le porte.
         let secret = entetes.iter().any(|(n, _)| !n.eq_ignore_ascii_case("accept"));
-        let client = client_de_la_demande(&adresse, delai, meme_hote || secret).ok_or(Panne::Autre)?;
+        let client = client_de_la_demande(&adresse, delai, meme_hote || secret)?;
         let mut requete = match corps {
             Some(corps) => client.post(adresse).body(corps),
             None => client.get(adresse),
@@ -560,7 +567,7 @@ pub(crate) fn certificat_presente(adresse: &str, delai: Duration) -> Result<Pres
         // « pas de réponse »). Rien de secret ne part : une demande sans en-tête ni corps, dont le corps de la réponse
         // n'est pas lu.
         let tls12 = tls12_pour_le_certificat(adresse.host_str());
-        let client = client(delai, true, true, tls12)?;
+        let client = client(delai, true, true, tls12).ok()?;
         let reponse = match client.get(adresse).send().await {
             Ok(r) => r,
             Err(e) => return Some(Err(cause_certificat(&e).map_or(Refus::Reseau, Refus::Certificat))),
@@ -596,7 +603,8 @@ pub(crate) fn recevoir_en_comptant(adresse: &str, fin: Instant, octets: &AtomicU
                 .build()
                 .ok()?;
             let resultat = moteur.block_on(async {
-                let mut reponse = client(reste, false, false, false)?
+                let mut reponse = client(reste, false, false, false)
+                    .ok()?
                     .get(adresse.clone())
                     .send()
                     .await
@@ -668,7 +676,7 @@ mod tests {
         let panne_vers = |adresse: String| {
             let adresse = adresse.replacen("http://", "https://", 1);
             a_part(async move {
-                let client = client(Duration::from_secs(5), false, false, false)?;
+                let client = client(Duration::from_secs(5), false, false, false).ok()?;
                 Some(client.get(adresse).send().await.map(|_| ()).map_err(|e| panne_de(&e)))
             })
             .flatten()
@@ -705,6 +713,11 @@ mod tests {
         assert_eq!(panne_de(&delai), Panne::Autre);
         assert!(Panne::Poignee.cause().is_some_and(|c| c.contains("TLS 1.2")));
         assert!(Panne::Certificat.cause().is_some_and(|c| c.contains("certificat")));
+        assert!(
+            Panne::Autorites
+                .cause()
+                .is_some_and(|c| c.contains("magasin du système"))
+        );
         assert_eq!(Panne::Autre.cause(), None);
     }
 

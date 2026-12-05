@@ -24,9 +24,6 @@ mod gestes;
 #[path = "../../src/machine/decoupe.rs"]
 mod decoupe;
 
-/// Les associations (adresse, nom) actives d'un hosts, lues comme Windows au plus large : coupé à chaque CR ou LF,
-/// au premier « # », découpé aux blancs ; noms en minuscules. Plus large que `juger_hosts`, exprès : l'oracle ne
-/// dépend pas de la découpe qu'il vérifie.
 /// La plus longue ligne admise pour un acte, selon ce qu'il porte : un chemin du hosts, un nom de valeur ou un chemin
 /// de la persistance (lot 3.5), un nom (fichier, service, exclusion, partage, consumer), ou rien de plus que la table.
 /// Sans `_`, exprès : un acte ajouté à `gestes::Acte` ne compile pas ici tant qu'il n'est pas classé. La liste à la
@@ -88,6 +85,9 @@ fn borne(a: &gestes::Acte) -> usize {
     }
 }
 
+/// Les associations (adresse, nom) actives d'un hosts, lues comme Windows au plus large : coupé à chaque CR ou LF,
+/// au premier « # », découpé aux blancs ; noms en minuscules. Plus large que `juger_hosts`, exprès : l'oracle ne
+/// dépend pas de la découpe qu'il vérifie.
 fn associations(h: &[u8]) -> std::collections::BTreeSet<(Vec<u8>, Vec<u8>)> {
     let mut a = std::collections::BTreeSet::new();
     for l in h.split(|b| *b == b'\n' || *b == b'\r') {
@@ -221,8 +221,8 @@ libfuzzer_sys::fuzz_target!(|octets: &[u8]| {
             assert_eq!(args.len(), a.programme.arguments.len());
             assert!(args.iter().all(|x| !x.contains(['\n', '\r', '"'])));
         }
-        // Un acte : de la table, écrit à l'identique, court, ASCII ; jamais accepté sans en avoir le verbe. Seuls les
-        // actes nommés du registre dépassent 256 octets.
+        // Un acte : de la table, écrit à l'identique, ASCII, dans la borne de ce qu'il porte (`borne`) ; jamais accepté
+        // sans en avoir le verbe.
         if let Some(a) = gestes::analyser_acte(l) {
             assert_eq!(a.ligne(), *l);
             let borne = borne(&a);

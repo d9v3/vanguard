@@ -1571,10 +1571,16 @@ construit en mémoire le premier message de connexion de Vanguard, avec chacune 
 des serveurs. Une poignée TLS refusée est dite comme telle par les mises à jour, sans aucun repli vers moins sûr (ni TLS
 1.2, ni l'échange classique seul) : un intermédiaire pourrait le provoquer.
 
-Les certificats sont jugés par les autorités du système, jamais par une autorité que désignerait l'environnement du
-compte : sous Linux, Vanguard les lit dans les chemins fixes du système, sans SSL_CERT_FILE ni SSL_CERT_DIR, que
-n'importe quel programme du compte peut poser ; sous Windows, le système les vérifie lui-même. Ce qui reste : un
-programme root qui ajoute une autorité au magasin du système (il tient déjà la machine).
+Sous Linux, les certificats sont jugés par les autorités du système, jamais par une autorité que désignerait
+l'environnement du compte : Vanguard les lit dans les chemins fixes du système (le fichier groupé, les dossiers
+seulement à défaut), sans SSL_CERT_FILE ni SSL_CERT_DIR, que n'importe quel programme du compte peut poser. Ce qui
+reste : root, qui tient déjà la machine, et un programme du compte qui maîtrise le lancement de Vanguard (un espace de
+montage à lui où /etc/ssl/certs est le sien, ou Vanguard remplacé), la limite générale d'un compte déjà compromis.
+**Limite ouverte sous Windows** : le vérificateur du système juge avec le moteur de l'utilisateur, qui croit aussi le
+magasin des racines du compte, où un programme sans droits ajoute la sienne par le registre (HKCU), sans invite ; il
+peut donc faire passer son proxy pour le vrai serveur, comme SSL_CERT_FILE le pouvait sous Linux. La mise à jour de
+Vanguard tient (sa signature ne dépend pas de TLS) ; les listes et les versions lues, non. L'audit des certificats du
+bilan signale une racine du compte. À fermer : juger avec le moteur de l'ordinateur seul, essayé dans la VM.
 
 ### Sites joints en HTTPS
 

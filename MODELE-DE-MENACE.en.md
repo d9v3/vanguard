@@ -1494,10 +1494,16 @@ connections (TLS 1.3 only, TLS 1.2 as fallback), and says whether the hybrid exc
 offer, not the servers' choice. A refused TLS handshake is reported as such by updates, with no fallback to anything
 less safe (neither TLS 1.2 nor the classical exchange alone): a middlebox could trigger it.
 
-Certificates are judged by the system's authorities, never by an authority named by the account's environment: on
-Linux, Vanguard reads them from the system's fixed paths, without SSL_CERT_FILE or SSL_CERT_DIR, which any program of
-the account can set; on Windows, the system checks them itself. What remains: a root program that adds an authority
-to the system store (it already holds the machine).
+On Linux, certificates are judged by the system's authorities, never by an authority named by the account's
+environment: Vanguard reads them from the system's fixed paths (the bundle file, the folders only as a fallback),
+without SSL_CERT_FILE or SSL_CERT_DIR, which any program of the account can set. What remains: root, which already
+holds the machine, and a program of the account that controls how Vanguard is launched (a mount namespace of its own
+where /etc/ssl/certs is its own, or Vanguard replaced), the general limit of an already compromised account.
+**Open limit on Windows**: the system's verifier judges with the user's engine, which also trusts the account's root
+store, where a program without rights adds its own through the registry (HKCU), with no prompt; it can therefore make
+its proxy pass for the real server, as SSL_CERT_FILE could on Linux. Vanguard's update holds (its signature does not
+depend on TLS); the lists and versions read do not. The check's certificate audit reports a root of the account. To
+close: judge with the computer's engine alone, tried in the VM.
 
 ### Sites reached over HTTPS
 
