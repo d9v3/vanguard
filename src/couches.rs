@@ -1573,6 +1573,10 @@ fn sans_socle_aux_bornes() {
         ),
         ("extern crate sha2 as core;", "extern crate `sha2`"),
         ("extern crate sha2;", "extern crate `sha2`"),
+        // B3-garde-06 : `self`, dans un corps de fonction, sous un cfg.
+        ("extern crate self as alloc;", "extern crate `self`"),
+        ("fn f() { extern crate sha2 as std; }", "extern crate `sha2`"),
+        ("#[cfg(unix)] extern crate sha2 as core;", "extern crate `sha2`"),
         // B2-dch3-02 : un nom d'ed25519_dalek rendu aux autres fichiers sous un autre nom.
         ("pub(super) use ed25519_dalek::VerifyingKey as Cle;", "use ré-exporté"),
         ("pub use std::hint;", "use ré-exporté"),
