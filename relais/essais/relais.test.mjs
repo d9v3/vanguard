@@ -200,6 +200,24 @@ describe("réception d'un lot", () => {
     assert.ok(!tout.includes("192.0.2"), "l'adresse ne doit jamais être gardée");
   });
 
+  // Passe 3 du lot lecteurs (P2-lieu-relais-03) : le motif Lieu jugé par le vrai moteur JavaScript (RegExp, drapeau
+  // u), pas seulement par l'interpréteur des essais Rust : un lieu dans la crate des lecteurs passe, borne de 120
+  // caractères du chemin comprise (préfixe compté).
+  for (const [nom, lieu] of [
+    ["lecteurs/src/pe.rs:12:5", "lecteurs/src/pe.rs:12:5"],
+    ["un chemin des lecteurs de 120 caractères tout juste", `lecteurs/src/${"a".repeat(104)}.rs:1:1`],
+  ]) {
+    it(`accepte un lieu dans la crate des lecteurs : ${nom}`, async (t) => {
+      const { db, appeler } = await relais(t);
+      const lot = lotValide();
+      lot.causes[0].lieu = lieu;
+      await muette(await appeler(envoi(lot)), 200);
+      const lots = db.lignes("SELECT * FROM lots");
+      assert.equal(lots.length, 1);
+      assert.equal(JSON.parse(lots[0].corps).causes[0].lieu, lieu);
+    });
+  }
+
   it("accepte un lot minimal, et le JSON de 128 Kio tout juste", async (t) => {
     const { appeler } = await relais(t);
     const minimal = {
@@ -234,6 +252,9 @@ describe("réception d'un lot", () => {
     ["un motif non suivi", (l) => (l.causes[0].regle = "lnx-maj-001")],
     ["un lieu hors de src/", (l) => (l.causes[0].lieu = "/home/alice/src/main.rs:1:1")],
     ["un lieu au chemin de plus de 120 caractères", (l) => (l.causes[0].lieu = `src/${"a".repeat(114)}.rs:1:1`)],
+    ["un lieu au préfixe lecteurs/ doublé", (l) => (l.causes[0].lieu = "lecteurs/lecteurs/src/pe.rs:1:1")],
+    ["un lieu dans lecteurs/ hors de src/", (l) => (l.causes[0].lieu = "lecteurs/x/a.rs:1:1")],
+    ["un lieu des lecteurs au chemin de plus de 120 caractères", (l) => (l.causes[0].lieu = `lecteurs/src/${"a".repeat(105)}.rs:1:1`)],
     ["un code inconnu", (l) => (l.causes[0].code = "acces-refuse")],
     ["un compte au-delà de 1 000", (l) => (l.causes[0].n = 1001)],
     ["un compte à zéro", (l) => (l.regles[0].n = 0)],

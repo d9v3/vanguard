@@ -130,6 +130,13 @@ Cloudflare : `wrangler dev --local` (puis `curl` vers `http://localhost:8787/v1/
 le recopie dans `worker.js`, puis les essais disent si `lotValide()` le suit encore. Ne jamais modifier le bloc à la
 main.
 
+L'ordre, quand un motif s'élargit (par exemple le lieu `lecteurs/src/…` de la 0.107) : d'abord le relais
+(`wrangler deploy`) et la veille réinstallée (`outils/veille/installer.sh`, pour que `references-flotte.sh` connaisse
+les nouveaux fichiers) ; ensuite seulement on publie la version de Vanguard qui l'émet. Dans l'autre ordre, le relais
+juge le lot d'un bloc : un seul champ hors de l'ancien motif, et il répond 422 ; le programme prend 422 pour un refus
+du contrat et jette tout le lot du jour (règles, outils, causes), justement le jour d'un plantage. Tant que `RELAIS`
+vaut `None` (`src/envoi/mod.rs`), rien ne part et cet ordre n'a pas encore d'effet.
+
 **Quand le détecteur change** (`src/amelioration/texte.rs`) : recopier ses listes dans le bloc
 `MOTIFS DU DÉTECTEUR` de `worker.js` (`outils/relais-schema.py` dit lesquelles diffèrent), porter le changement de
 code dans les fonctions du même nom, puis régénérer le corpus commun :

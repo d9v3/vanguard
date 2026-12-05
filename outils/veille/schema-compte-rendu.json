@@ -222,8 +222,8 @@
             "string",
             "null"
           ],
-          "pattern": "^(?:lecteurs/)?src/(?:[a-z0-9_]+/)*[a-z0-9_]+\\.rs:\\d{1,6}:\\d{1,5}$",
-          "maxLength": 134
+          "pattern": "^(?=[^:]{1,120}:)(?:lecteurs/)?src/(?:[a-z0-9_]+/)*[a-z0-9_]+\\.rs:\\d{1,6}:\\d{1,5}$",
+          "maxLength": 133
         },
         "code": {
           "anyOf": [
