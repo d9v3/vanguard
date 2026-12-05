@@ -1237,9 +1237,10 @@ commande refuse de démarrer (code 2) tant qu'elle n'a pas été essayée sur un
   blanche (qui pourrait le recombiner) ; enfin `#[macro_use]` et tout `include!` autre que la base des fabricants
   (`OUT_DIR`), comme `use … as` qui renommerait `include!`. Le
   script de compilation (`build.rs`), la lecture qu'il inclut et la configuration de cargo du dépôt sont jugés par une
-  empreinte de tout le fichier, et `Cargo.toml` par la liste exacte de ses cibles et de ses paquets de compilation
+  empreinte de tout le fichier, et `Cargo.toml` par la liste exacte de ses cibles et de ses paquets de compilation, et
+  par son profil publié (`overflow-checks = true`, aucun réglage pour un seul paquet ni pour la compilation)
   (`outils/essais-signature.sh`) : un changement y demande une relecture voulue. Les crates des lecteurs (`lecteurs/`,
-  `vanguard-lecteurs`) et de base (`base/`, `van-base`, sans aucune fonction ni forme d'essai) sont les seules
+  `vanguard-lecteurs`) et de base (`base/`, `van-base`) sont les seules
   dépendances par chemin admises, nommées une à une (aucun motif `van-*`) : chacune membre de l'espace de travail, sa bibliothèque
   seule, sans script ni paquet de compilation, sans fonction dans le programme (`essais` réservée aux essais, résolveur
   3 lu par un vrai lecteur de TOML, l'arbre compilé relu par `outils/caisses-fenetre.sh --vanguard`, et la recette

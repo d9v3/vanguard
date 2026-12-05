@@ -1175,9 +1175,10 @@ to start (code 2) until it has been tried on a real Windows.
   it); finally `#[macro_use]` and any `include!` other than the vendor database (`OUT_DIR`), as well as a `use … as`
   that would rename `include!`. The build script (`build.rs`), the reading it includes and the
   repository's cargo configuration are judged by a hash of the whole file, and `Cargo.toml` by the exact list of its
-  targets and build dependencies (`outils/essais-signature.sh`): a change there calls for a deliberate review. The
-  readers crate (`lecteurs/`, `vanguard-lecteurs`) and the base crate (`base/`, `van-base`, with no feature or test
-  form at all) are the only path dependencies allowed, named one by one (no `van-*` pattern): each a workspace
+  targets and build dependencies, and by its release profile (`overflow-checks = true`, no setting for a single
+  package or for the build) (`outils/essais-signature.sh`): a change there calls for a deliberate review. The
+  readers crate (`lecteurs/`, `vanguard-lecteurs`) and the base crate (`base/`, `van-base`) are the only path
+  dependencies allowed, named one by one (no `van-*` pattern): each a workspace
   member, its library
   only, with no build script or build dependency, and no feature in the program (`essais` kept for the tests,
   resolver 3 read by a real TOML reader, the compiled tree reread by `outils/caisses-fenetre.sh --vanguard`, and the
