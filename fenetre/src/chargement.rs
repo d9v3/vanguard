@@ -11,7 +11,7 @@
 //!
 //! `vanguard deploiement verifier-binaire --attendu windows` relit le champ dans le .exe compilé (outils/verifier.sh).
 
-/// LOAD_LIBRARY_SEARCH_SYSTEM32 : une DLL cherchée par son nom ne vient que de System32 (la valeur de src/pe.rs).
+/// LOAD_LIBRARY_SEARCH_SYSTEM32 : une DLL cherchée par son nom ne vient que de System32 (la valeur de lecteurs/src/pe.rs).
 const SYSTEM32_SEULEMENT: u16 = 0x800;
 
 /// IMAGE_LOAD_CONFIG_DIRECTORY64 jusqu'à GuardFlags (148 octets, la forme de Windows 8.1) : tout à zéro (ni cookie,

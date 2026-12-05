@@ -36,6 +36,10 @@ example, finds it, to rebuild it if needed.
   module (format readers, `socle`, `langue`…) imports no new upper module, and the rest of Vanguard calls no new
   module bound for Vantools: Cargo refuses a cycle between crates. Today's links (9 going up, 45 into Vantools, 11 of them from the command dispatch) are
   listed one by one, and the list can only shrink.
+- Architecture: the first separate crate, `vanguard-lecteurs` (folder `lecteurs/`, same repository, still one
+  shipped program): the archives, the PE and SQLite readers, the masking of attack words and the progress line no
+  longer depend on anything in Vanguard, Cargo enforces it, and the fuzzing bench uses it instead of including their
+  files by path.
 - Dependencies: wasmtime 48.0.11 (14 advisories published on December 4, 2026 against 48.0.9; it only serves the
   tests, as the YARA engine's oracle, never in the program); pin-project-lite 0.2.19 (0.2.17 was yanked from
   crates.io). cargo vet's imported audits cover eleven more libraries: nine exemptions removed, and two for the

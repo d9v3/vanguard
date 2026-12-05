@@ -25,7 +25,7 @@ paths:
   deux côtés ; `const` pour une table dont on compare les adresses se copie à chaque usage : `static`.
 - Une DLL importée hors des « DLL connues » est cherchée d'abord à côté de vanguard.exe, avant `main` : la garde est
   DependentLoadFlags = 0x800 dans le Load Config du PE (`chargement.rs`, symbole `_load_config_used`, lu par GNU
-  ld) ; `vanguard deploiement verifier-binaire` (`src/deploiement/binaire.rs`, lecteur `src/pe.rs`) refuse de
+  ld) ; `vanguard deploiement verifier-binaire` (`src/deploiement/binaire.rs`, lecteur `lecteurs/src/pe.rs`) refuse de
   déployer un programme qui ne l'a pas, ou à qui manque ASLR (DYNAMIC_BASE, HIGH_ENTROPY_VA), DEP (NX_COMPAT) ou ses
   relocalisations. Aucun contrôle à l'exécution ne la remplace : il arrive après le chargeur.
 - Toute liste passe par Vanguard administrateur (`admin_mele` → `eleve::appliquer`), validée avant l'UAC ; aucun
