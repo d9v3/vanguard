@@ -12,8 +12,9 @@ license = "GPL-3.0-or-later"
 [lib]
 path = "src/lib.rs"
 
-# `kani` : posé par Kani ; `fuzzing` : celui du banc de fuzz/, lu par lecteurs/src/sqlite.rs (jamais posé ici).
+# `kani` : posé par Kani ; `fuzzing` : celui du banc de fuzz/, et la fonction `essais` de vanguard-lecteurs, lus par
+# lecteurs/src/sqlite.rs (jamais posés ici : ce paquet n'a pas cette fonction).
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(kani)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(kani)", 'cfg(feature, values("essais"))'] }
 
 [workspace]
