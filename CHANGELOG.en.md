@@ -41,6 +41,9 @@ example, finds it, to rebuild it if needed.
   longer depend on anything in Vanguard, Cargo enforces it, and the fuzzing bench uses it instead of including their
   files by path. A crash in one of them keeps its location (`lecteurs/src/…`) in the report and the sent batch, and
   their test factories never enter the published program: the signing guard and the build check it.
+- Architecture: the second crate, `van-base` (folder `base/`), first batch of the common base of the Van- family: IP
+  addresses, Windows paths, fingerprints, JSON with comments, numbers, the system's record and the single-window
+  rule, with nothing of Vanguard; the check of release signatures never goes through this base.
 - Dependencies: wasmtime 48.0.11 (14 advisories published on December 4, 2026 against 48.0.9; it only serves the
   tests, as the YARA engine's oracle, never in the program); pin-project-lite 0.2.19 (0.2.17 was yanked from
   crates.io). cargo vet's imported audits cover eleven more libraries: nine exemptions removed, and two for the

@@ -44,6 +44,9 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   fichiers par leur chemin. Un plantage dans l'un d'eux garde son emplacement (`lecteurs/src/…`) dans le compte rendu
   et le lot envoyé, et leurs fabriques d'essai n'entrent jamais dans le programme publié : la garde de signature et
   la compilation le vérifient.
+- Architecture : la deuxième crate, `van-base` (dossier `base/`), premier lot du socle commun de la famille Van- :
+  adresses IP, chemins de Windows, empreintes, JSON à commentaires, nombres, fiche du système et règle de la fenêtre
+  unique, sans rien de Vanguard ; la vérification des signatures des versions, elle, ne passe jamais par ce socle.
 - Dépendances : wasmtime 48.0.11 (14 failles publiées le 4 déc. 2026 contre la 48.0.9 ; il ne sert qu'aux essais,
   comme oracle du moteur YARA, jamais dans le programme) ; pin-project-lite 0.2.19 (la 0.2.17 a été retirée de
   crates.io). Les relectures importées de cargo vet couvrent onze bibliothèques de plus : neuf exemptions retirées,

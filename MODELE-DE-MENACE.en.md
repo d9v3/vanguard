@@ -850,7 +850,7 @@ safeguards:
   serves one request at a time and, between two returns to the front, waits its turn (rate limit) instead of skipping
   a request. It answers only when a window exists and was asked to come back: without a window (still opening, or no
   display), it answers nothing and one more window opens. Command-line modes are not affected
-  (`src/demarrage/une_fenetre.rs`, `fenetre/src/une_fenetre.rs`, `src/socle/une_fenetre.rs`).
+  (`src/demarrage/une_fenetre.rs`, `fenetre/src/une_fenetre.rs`, `base/src/une_fenetre.rs`).
   - *Guaranteed.* Nothing is sent before `vanguard` has proven that the program at the other end is the window it
     would have started; otherwise it sends nothing, says so, and opens its window as before. On Linux, that window
     takes the impostor's place; on Windows, the impostor keeps the pipe as long as it lives, and the new window has no

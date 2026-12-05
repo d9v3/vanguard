@@ -890,7 +890,7 @@ gardes :
   la fois et, entre deux retours devant, attend son tour (cadence) au lieu de sauter une demande. Elle ne répond que
   si une fenêtre existe et a été priée de revenir : sans fenêtre (encore en train de s'ouvrir, ou sans écran), elle ne
   répond rien et une fenêtre de plus s'ouvre. Les modes en ligne de commande ne sont pas concernés
-  (`src/demarrage/une_fenetre.rs`, `fenetre/src/une_fenetre.rs`, `src/socle/une_fenetre.rs`).
+  (`src/demarrage/une_fenetre.rs`, `fenetre/src/une_fenetre.rs`, `base/src/une_fenetre.rs`).
   - *Garanti.* Rien n'est envoyé avant que `vanguard` ait prouvé que le programme à l'autre bout est la fenêtre qu'il
     aurait lancée ; sinon il n'envoie rien, le dit, et ouvre sa fenêtre comme avant. Sous Linux, elle prend la place
     de l'imposteur ; sous Windows, l'imposteur garde le tube tant qu'il vit, et la nouvelle fenêtre n'a pas de canal
