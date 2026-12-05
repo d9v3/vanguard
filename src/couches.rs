@@ -584,6 +584,8 @@ struct Programme {
     liens: Liens,
     reexports: Liens,
     lus: usize,
+    /// Les fichiers lus (« src/… ») qui nomment ed25519_dalek hors essais (`nomme_ed25519`).
+    ed25519: BTreeSet<String>,
 }
 
 /// Le programme lu depuis src/main.rs ; une seule lecture pour tous les essais.
@@ -603,11 +605,15 @@ fn lire_le_programme() -> Programme {
     );
     let (mut liens, mut reexports, mut macros) = (Liens::new(), Liens::new(), BTreeMap::new());
     let mut etoiles = Vec::new();
+    let mut ed25519 = BTreeSet::new();
     let mut lus = 0usize;
     let mut a_lire: Vec<ALire> = vec![(Vec::new(), src.join("main.rs"), src.to_path_buf())];
     while let Some((module, fichier, dossier)) = a_lire.pop() {
         let texte = std::fs::read_to_string(&fichier).unwrap_or_else(|e| panic!("{} : {e}", fichier.display()));
         let nom = fichier.strip_prefix(src).unwrap_or(&fichier).display().to_string();
+        if nomme_ed25519(&texte) {
+            ed25519.insert(format!("src/{nom}"));
+        }
         let lu = lire(
             &noms_de_tete,
             &texte,
@@ -637,6 +643,7 @@ fn lire_le_programme() -> Programme {
         noms_de_tete,
         lecteurs,
         lus,
+        ed25519,
     }
 }
 
@@ -826,14 +833,114 @@ fn la_crate_de_base_est_vue() {
     );
 }
 
+/// Les membres de l'espace de travail : les chaînes de `members = [ … ]` sous [workspace] du Cargo.toml de la racine,
+/// lues dans le texte de cette table (les crochets jusqu'au premier `]`). Une table sans `members` est une erreur.
+fn membres_de_l_espace(manifeste: &str) -> Vec<String> {
+    let debut = manifeste
+        .find("\n[workspace]\n")
+        .unwrap_or_else(|| panic!("Cargo.toml : pas de table [workspace]"));
+    let table = &manifeste[debut + 1..];
+    let table = &table[..table[1..].find("\n[").map_or(table.len(), |i| i + 1)];
+    let ligne = table
+        .lines()
+        .position(|l| l.split('=').next().is_some_and(|c| c.trim() == "members"))
+        .unwrap_or_else(|| panic!("Cargo.toml : [workspace] sans `members`"));
+    let suite: String = table.lines().skip(ligne).collect::<Vec<_>>().join("\n");
+    let crochets = &suite[suite.find('[').unwrap() + 1..suite.find(']').unwrap()];
+    crochets
+        .split(',')
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(|m| m.trim_matches('"').to_string())
+        .collect()
+}
+
+/// Les membres dont les sources ne sont pas dans `racines` (« . » : src ; « x » : x/src), et les racines qui ne sont
+/// celles d'aucun membre.
+fn racines_hors_des_membres(membres: &[String], racines: &[&str]) -> Vec<String> {
+    let attendues: BTreeSet<String> = membres
+        .iter()
+        .map(|m| {
+            if m == "." {
+                "src".to_string()
+            } else {
+                format!("{m}/src")
+            }
+        })
+        .collect();
+    let lues: BTreeSet<String> = racines.iter().map(|r| (*r).to_string()).collect();
+    let mut ecarts: Vec<String> = attendues
+        .difference(&lues)
+        .map(|r| format!("{r} : membre de l'espace de travail que les essais ne lisent pas"))
+        .collect();
+    ecarts.extend(
+        lues.difference(&attendues)
+            .map(|r| format!("{r} : lu sans être un membre")),
+    );
+    ecarts
+}
+
+/// B1-demenagement-couverture : chaque crate membre de l'espace de travail a ses sources dans
+/// `essais::RACINES_DU_PROGRAMME`, que reprennent tous les essais qui lisent le code comme du texte (adresses et
+/// prises réseau, commandes lancées, lectures de /proc, sceau, baisses, unsafe, hygiène). Une 3e crate ajoutée aux
+/// membres sans y être échapperait à toutes ces gardes sans bruit : elle arrête cet essai.
+#[test]
+fn chaque_crate_membre_est_lue() {
+    let manifeste = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+    let membres = membres_de_l_espace(&manifeste);
+    assert!(membres.len() >= 3, "membres lus : {membres:?}");
+    let racines: Vec<&str> = crate::essais::RACINES_DU_PROGRAMME.iter().map(|(d, _)| *d).collect();
+    let ecarts = racines_hors_des_membres(&membres, &racines);
+    assert!(
+        ecarts.is_empty(),
+        "racines du programme (src/essais.rs) :\n{}",
+        ecarts.join("\n")
+    );
+    // Les bornes, sur des listes inventées : une 3e crate oubliée, une racine en trop.
+    let trois = "[package]\nname = \"x\"\n\n[workspace]\nresolver = \"3\"\nmembers = [\".\", \"base\", \"lecteurs\", \"voisin\"]\n\n[dependencies]\n";
+    let membres = membres_de_l_espace(trois);
+    assert_eq!(membres, [".", "base", "lecteurs", "voisin"]);
+    assert_eq!(
+        racines_hors_des_membres(&membres, &racines),
+        ["voisin/src : membre de l'espace de travail que les essais ne lisent pas"]
+    );
+    let deux = [".".to_string(), "base".to_string()];
+    assert_eq!(
+        racines_hors_des_membres(&deux, &racines),
+        ["lecteurs/src : lu sans être un membre"]
+    );
+    let sur_plusieurs_lignes = "[workspace]\nmembers = [\n  \".\",\n  \"base\",\n]\n";
+    assert_eq!(membres_de_l_espace(&format!("\n{sur_plusieurs_lignes}")), [".", "base"]);
+}
+
 /// Les macros de texte que build.rs lit pour le vocabulaire de la porte MCP (comme outils/textes.py). build.rs et
 /// textes.py ne lisent que src/ : un texte dans base/src ou lecteurs/src leur échapperait. Aucune n'y est appelée
-/// (Cargo les rend d'ailleurs inaccessibles : elles sont dans Vanguard) ; une macro locale du même nom se verrait ici.
+/// (Cargo les rend d'ailleurs inaccessibles : elles sont dans Vanguard) ; une macro locale du même nom se verrait ici,
+/// appelée directement ou dans les jetons d'une autre macro, et sa définition (`macro_rules!`) aussi.
 const MACROS_DE_TEXTE: [&str; 7] = ["tr", "trf", "trp", "tre", "trw", "trwln", "trpr"];
 
-/// Les macros de texte appelées dans les fichiers d'un dossier de crate, « fichier : nom ».
-fn textes_hors_de_src(dossier: &str) -> Vec<String> {
+/// Les macros de texte appelées ou définies dans `texte` (le fichier `fichier`), « fichier : nom! » : à l'arbre, et
+/// dans les jetons d'une macro ou d'un attribut (un mot de `MACROS_DE_TEXTE` suivi de `!`, où qu'il soit).
+fn textes_d_un_fichier(fichier: &str, texte: &str) -> Vec<String> {
     struct Appels<'a>(&'a str, Vec<String>);
+    impl Appels<'_> {
+        fn jetons(&mut self, flux: TokenStream) {
+            let arbres: Vec<TokenTree> = flux.into_iter().collect();
+            for (i, t) in arbres.iter().enumerate() {
+                match t {
+                    TokenTree::Group(g) => self.jetons(g.stream()),
+                    TokenTree::Ident(id)
+                        if MACROS_DE_TEXTE.contains(&id.unraw().to_string().as_str())
+                            && matches!(arbres.get(i + 1),
+                                Some(TokenTree::Punct(p)) if p.as_char() == '!' && p.spacing() == proc_macro2::Spacing::Alone) =>
+                    {
+                        self.1.push(format!("{} : {}!", self.0, id.unraw()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
     impl<'ast> Visit<'ast> for Appels<'_> {
         fn visit_macro(&mut self, m: &'ast syn::Macro) {
             if let Some(nom) = m.path.segments.last().map(|s| s.ident.unraw().to_string())
@@ -843,7 +950,26 @@ fn textes_hors_de_src(dossier: &str) -> Vec<String> {
             }
             visit::visit_macro(self, m);
         }
+        fn visit_item_macro(&mut self, m: &'ast syn::ItemMacro) {
+            if m.mac.path.is_ident("macro_rules")
+                && let Some(nom) = &m.ident
+                && MACROS_DE_TEXTE.contains(&nom.unraw().to_string().as_str())
+            {
+                self.1.push(format!("{} : macro_rules! {}", self.0, nom.unraw()));
+            }
+            visit::visit_item_macro(self, m);
+        }
+        fn visit_token_stream(&mut self, flux: &'ast TokenStream) {
+            self.jetons(flux.clone());
+        }
     }
+    let mut appels = Appels(fichier, Vec::new());
+    appels.visit_file(&syn::parse_file(texte).unwrap_or_else(|e| panic!("{fichier} : illisible ({e:?})")));
+    appels.1
+}
+
+/// Les macros de texte appelées ou définies dans les fichiers d'un dossier de crate (`textes_d_un_fichier`).
+fn textes_hors_de_src(dossier: &str) -> Vec<String> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join(dossier);
     let mut a_voir = vec![src];
     let mut vus = Vec::new();
@@ -858,9 +984,7 @@ fn textes_hors_de_src(dossier: &str) -> Vec<String> {
                     .unwrap()
                     .to_string_lossy()
                     .replace('\\', "/");
-                let mut appels = Appels(&nom, Vec::new());
-                appels.visit_file(&syn::parse_file(&std::fs::read_to_string(&p).unwrap()).unwrap());
-                vus.extend(appels.1);
+                vus.extend(textes_d_un_fichier(&nom, &std::fs::read_to_string(&p).unwrap()));
             }
         }
     }
@@ -870,7 +994,13 @@ fn textes_hors_de_src(dossier: &str) -> Vec<String> {
 /// Ce que build.rs (vocabulaire de la porte MCP) et outils/textes.py ne lisent pas ne porte aucun texte.
 #[test]
 fn aucun_texte_hors_de_src() {
-    for dossier in [BASE_SRC, LECTEURS_SRC] {
+    let crates: Vec<&str> = crate::essais::RACINES_DU_PROGRAMME
+        .iter()
+        .map(|(d, _)| *d)
+        .filter(|d| *d != "src")
+        .collect();
+    assert_eq!(crates, [BASE_SRC, LECTEURS_SRC]);
+    for dossier in crates {
         let vus = textes_hors_de_src(dossier);
         assert!(vus.is_empty(), "macros de texte hors de src/ : {vus:?}");
     }
@@ -878,6 +1008,40 @@ fn aucun_texte_hors_de_src() {
         !textes_hors_de_src("src/menu").is_empty(),
         "la recherche des macros de texte ne voit plus rien"
     );
+}
+
+/// `textes_d_un_fichier` sur des sources inventées : un appel direct, un appel dans les jetons d'une autre macro ou
+/// d'un attribut, et une définition locale du même nom sont vus ; un mot seul, un commentaire, une chaîne ou une
+/// comparaison (`tr != x`) passent (B1-demenagement-couverture-08).
+#[test]
+fn textes_aux_bornes() {
+    for (texte, attendu) in [
+        ("fn f() { tr!(\"a\", \"b\"); }", "f.rs : tr!"),
+        ("fn f() -> String { format!(\"{}\", tr!(\"a\", \"b\")) }", "f.rs : tr!"),
+        ("fn f() { let v = vec![trf!(\"a {}\", \"b {}\", 1)]; }", "f.rs : trf!"),
+        ("fn f() { a!(b!(trp!(\"a\", \"b\"))); }", "f.rs : trp!"),
+        ("#[cfg_attr(unix, doc = tre!(\"a\", \"b\"))] fn f() {}", "f.rs : tre!"),
+        (
+            "macro_rules! tr { ($a:expr, $b:expr) => { $a }; }",
+            "f.rs : macro_rules! tr",
+        ),
+        ("macro_rules! r#trw { () => {}; }", "f.rs : macro_rules! trw"),
+    ] {
+        let vus = textes_d_un_fichier("f.rs", texte);
+        assert!(
+            vus.iter().any(|v| v == attendu),
+            "pas vu ({attendu}) : {texte} ; vus : {vus:?}"
+        );
+    }
+    for sain in [
+        "fn f() { let tr = 1; }",
+        "// tr!(\"a\", \"b\")\nfn f() {}",
+        "const S: &str = \"tr!(x)\";",
+        "fn f(tr: u8) { assert!(tr != 1); }",
+        "macro_rules! texte { () => {}; }",
+    ] {
+        assert_eq!(textes_d_un_fichier("f.rs", sain), Vec::<String>::new(), "{sain}");
+    }
 }
 
 /// Les règles de forme de base/src sur des sources inventées : un module du programme tiré par un chemin (le seul
@@ -933,13 +1097,37 @@ fn forme_de_la_base_aux_bornes() {
 }
 
 /// DC-H3 (c) : les fichiers qui vérifient la signature des versions de Vanguard. Ils n'importent rien de Vanguard ni
-/// de sa base : aucun chemin `crate::`, `$crate::`, `super::` ni `van_*::`, aucun module (donc aucun `path`), aucune
-/// inclusion ni `macro_use`, même dans les jetons d'une macro ou d'un attribut. Ce qui dit « c'est l'auteur qui a
-/// signé » ne passe ainsi jamais par le socle commun de la famille Van-, que d'autres programmes partageront.
+/// de sa base, ni d'aucune autre crate que la bibliothèque standard et ed25519-dalek : une liste d'ADMIS, fermée
+/// (`RACINES_SANS_SOCLE`), pour la racine de chaque `use` et le premier segment de chaque chemin à plusieurs
+/// segments, dans l'arbre comme dans les jetons d'une macro ou d'un attribut ; aucune macro appelée hors de
+/// `MACROS_SANS_SOCLE` (le corps d'une macro vit ailleurs, dans un fichier que la garde ne lit pas) ; aucun module
+/// (donc aucun `path`), aucune inclusion ni `macro_use`. Un nom mis en portée par un fichier parent (`extern crate x
+/// as b;` à la racine, macro textuelle) n'y entre donc pas sans rougir.
+///
+/// Limite (DC-H3) : seul le calcul Ed25519 est isolé ici ; les clés acceptées, la révocation et le plancher des
+/// versions passent par le sceau et le socle, dans github.rs. Contre un socle changé, la protection prévue est le SHA
+/// épinglé de DC-H3 (a) (lot 8), pas cette garde.
 const SANS_SOCLE: [&str; 1] = ["src/mise_a_jour/signature.rs"];
 
+/// Les racines admises, dans un fichier de `SANS_SOCLE`, d'un `use` et d'un chemin à plusieurs segments.
+const RACINES_SANS_SOCLE: [&str; 4] = ["std", "core", "alloc", "ed25519_dalek"];
+
+/// Dans un attribut seulement, en plus de `RACINES_SANS_SOCLE` : les lints de clippy (`clippy::as_conversions`).
+const RACINES_D_ATTRIBUT_SANS_SOCLE: [&str; 1] = ["clippy"];
+
+/// Les macros qu'un fichier de `SANS_SOCLE` peut appeler : aucune (signature.rs n'en appelle pas). Une macro de plus
+/// se nomme ici, après lecture de son corps.
+const MACROS_SANS_SOCLE: [&str; 0] = [];
+
+/// Les fichiers du programme, hors de `SANS_SOCLE`, qui nomment ed25519-dalek hors essais, chacun avec sa raison :
+/// la vérification des versions ne peut pas repartir ailleurs sans qu'on le voie.
+const AUTRES_VERIFICATEURS: [(&str, &str); 1] = [(
+    "src/plugins/mod.rs",
+    "la signature d'une extension par la clé de son auteur, pas celle des versions de Vanguard",
+)];
+
 /// Les mots qui feraient entrer dans un fichier de `SANS_SOCLE` du code d'ailleurs que la bibliothèque standard et
-/// ses dépendances nommées (ed25519-dalek).
+/// ses dépendances nommées (ed25519-dalek) : une ceinture de plus que la liste d'admis, au message plus clair.
 fn mot_hors_de_sans_socle(nom: &str) -> bool {
     matches!(
         nom,
@@ -949,20 +1137,72 @@ fn mot_hors_de_sans_socle(nom: &str) -> bool {
 
 /// Les écarts d'un fichier de `SANS_SOCLE` (`fichier`, pour les messages), lus à l'arbre de `syn` et dans les jetons
 /// opaques (macros, attributs), les mots comparés sans leur `r#`. La visibilité (`pub(super)`) n'importe rien : elle
-/// n'est pas lue.
+/// n'est pas lue. Un chemin derrière un type (`<[u8; 64]>::try_from`) part de ce type, jugé à part ; derrière un
+/// trait (`<T as a::B>::c`), le chemin du trait est jugé.
 fn chemins_hors_de_sans_socle(fichier: &str, texte: &str) -> Vec<String> {
-    struct Isole<'a>(&'a str, Vec<String>);
+    struct Isole<'a> {
+        fichier: &'a str,
+        ecarts: Vec<String>,
+        /// Dans un attribut : `clippy::` y est admis.
+        attribut: bool,
+        /// La position du `QSelf` du chemin qui suit (`visit_qself` puis `visit_path`, dans syn).
+        qself: Option<usize>,
+    }
     impl Isole<'_> {
+        fn ecart(&mut self, quoi: &str) {
+            self.ecarts.push(format!("{} : {quoi}", self.fichier));
+        }
         fn mot(&mut self, nom: &str) {
             if mot_hors_de_sans_socle(nom) {
-                self.1.push(format!("{} : `{nom}`", self.0));
+                self.ecart(&format!("`{nom}`"));
             }
         }
+        fn racine(&mut self, nom: &str) {
+            let admise =
+                RACINES_SANS_SOCLE.contains(&nom) || (self.attribut && RACINES_D_ATTRIBUT_SANS_SOCLE.contains(&nom));
+            if !admise {
+                self.ecart(&format!("chemin hors des racines admises : `{nom}::`"));
+            }
+        }
+        fn macro_appelee(&mut self, nom: &str) {
+            if !MACROS_SANS_SOCLE.contains(&nom) {
+                self.ecart(&format!("macro hors de MACROS_SANS_SOCLE : `{nom}!`"));
+            }
+        }
+        fn racine_d_un_use(&mut self, arbre: &syn::UseTree) {
+            match arbre {
+                syn::UseTree::Path(p) => self.racine(&p.ident.unraw().to_string()),
+                syn::UseTree::Name(n) => self.racine(&n.ident.unraw().to_string()),
+                syn::UseTree::Rename(r) => self.racine(&r.ident.unraw().to_string()),
+                syn::UseTree::Glob(_) => self.ecart("`use *` à la racine"),
+                syn::UseTree::Group(g) => g.items.iter().for_each(|t| self.racine_d_un_use(t)),
+            }
+        }
+        /// Les jetons : chaque mot, le premier segment de chaque chemin (un mot suivi de `::` sans `::` devant), et
+        /// chaque appel de macro (un mot suivi de `!` seul).
         fn jetons(&mut self, flux: TokenStream) {
-            for t in flux {
+            let arbres: Vec<TokenTree> = flux.into_iter().collect();
+            let deux_points = |i: usize| {
+                matches!((arbres.get(i), arbres.get(i + 1)),
+                    (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b))) if a.as_char() == ':' && b.as_char() == ':')
+            };
+            for (i, t) in arbres.iter().enumerate() {
                 match t {
                     TokenTree::Group(g) => self.jetons(g.stream()),
-                    TokenTree::Ident(id) => self.mot(&id.unraw().to_string()),
+                    TokenTree::Ident(id) => {
+                        let nom = id.unraw().to_string();
+                        self.mot(&nom);
+                        let suivi_de_deux_points = deux_points(i + 1);
+                        let premier = i < 2 || !deux_points(i - 2);
+                        if suivi_de_deux_points && premier {
+                            self.racine(&nom);
+                        }
+                        if matches!(arbres.get(i + 1),
+                            Some(TokenTree::Punct(p)) if p.as_char() == '!' && p.spacing() == proc_macro2::Spacing::Alone)
+                        {
+                            self.macro_appelee(&nom);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -973,8 +1213,37 @@ fn chemins_hors_de_sans_socle(fichier: &str, texte: &str) -> Vec<String> {
             self.mot(&id.unraw().to_string());
         }
         fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
-            self.1.push(format!("{} : module `{}`", self.0, m.ident));
+            self.ecart(&format!("module `{}`", m.ident));
             visit::visit_item_mod(self, m);
+        }
+        fn visit_item_use(&mut self, u: &'ast syn::ItemUse) {
+            self.racine_d_un_use(&u.tree);
+            visit::visit_item_use(self, u);
+        }
+        fn visit_attribute(&mut self, a: &'ast syn::Attribute) {
+            let avant = std::mem::replace(&mut self.attribut, true);
+            visit::visit_attribute(self, a);
+            self.attribut = avant;
+        }
+        fn visit_qself(&mut self, q: &'ast syn::QSelf) {
+            visit::visit_qself(self, q);
+            self.qself = Some(q.position);
+        }
+        fn visit_path(&mut self, p: &'ast syn::Path) {
+            // Derrière un QSelf, seul le chemin du trait (ses `position` premiers segments) part d'une racine.
+            let longueur = self.qself.take().unwrap_or(p.segments.len());
+            if let Some(premier) = p.segments.first()
+                && (longueur >= 2 || (longueur >= 1 && p.leading_colon.is_some()))
+            {
+                self.racine(&premier.ident.unraw().to_string());
+            }
+            visit::visit_path(self, p);
+        }
+        fn visit_macro(&mut self, m: &'ast syn::Macro) {
+            if let Some(nom) = m.path.segments.last() {
+                self.macro_appelee(&nom.ident.unraw().to_string());
+            }
+            visit::visit_macro(self, m);
         }
         fn visit_vis_restricted(&mut self, _: &'ast syn::VisRestricted) {}
         fn visit_meta_list(&mut self, l: &'ast syn::MetaList) {
@@ -986,17 +1255,84 @@ fn chemins_hors_de_sans_socle(fichier: &str, texte: &str) -> Vec<String> {
         }
     }
     let arbre = syn::parse_file(texte).unwrap_or_else(|e| panic!("{fichier} : illisible ({e:?})"));
-    let mut isole = Isole(fichier, Vec::new());
+    let mut isole = Isole {
+        fichier,
+        ecarts: Vec::new(),
+        attribut: false,
+        qself: None,
+    };
     isole.visit_file(&arbre);
-    isole.1
+    isole.ecarts
 }
 
-/// Les lignes d'un Cargo.toml qui nomment ed25519 (hors commentaires de ligne entière) : la vérification des versions
-/// ne doit jamais pouvoir passer par une crate de la base ou des lecteurs.
+/// Vrai si `texte` appelle la méthode `verify_strict` hors essais, lu à l'arbre : un commentaire ou une chaîne qui
+/// la nomment ne comptent pas.
+fn appelle_verify_strict(texte: &str) -> bool {
+    struct Appel(bool);
+    impl<'ast> Visit<'ast> for Appel {
+        fn visit_item(&mut self, i: &'ast Item) {
+            if !essai(attributs_element(i)) {
+                visit::visit_item(self, i);
+            }
+        }
+        fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+            self.0 |= m.method == "verify_strict";
+            visit::visit_expr_method_call(self, m);
+        }
+    }
+    let mut appel = Appel(false);
+    appel.visit_file(&syn::parse_file(texte).unwrap_or_else(|e| panic!("illisible ({e:?})")));
+    appel.0
+}
+
+/// Vrai si `texte` nomme `ed25519_dalek` hors essais (`#[test]`, `cfg(test)`, comme `essai`), à l'arbre et dans les
+/// jetons des macros et des attributs.
+fn nomme_ed25519(texte: &str) -> bool {
+    struct Cherche(bool);
+    impl Cherche {
+        fn jetons(&mut self, flux: TokenStream) {
+            for t in flux {
+                match t {
+                    TokenTree::Group(g) => self.jetons(g.stream()),
+                    TokenTree::Ident(id) => self.0 |= id.unraw() == "ed25519_dalek",
+                    _ => {}
+                }
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for Cherche {
+        fn visit_item(&mut self, i: &'ast Item) {
+            if !essai(attributs_element(i)) {
+                visit::visit_item(self, i);
+            }
+        }
+        fn visit_impl_item(&mut self, i: &'ast ImplItem) {
+            if !essai(attributs_impl(i)) {
+                visit::visit_impl_item(self, i);
+            }
+        }
+        fn visit_ident(&mut self, id: &'ast proc_macro2::Ident) {
+            self.0 |= id.unraw() == "ed25519_dalek";
+        }
+        fn visit_token_stream(&mut self, flux: &'ast TokenStream) {
+            self.jetons(flux.clone());
+        }
+    }
+    let mut cherche = Cherche(false);
+    cherche.visit_file(&syn::parse_file(texte).unwrap_or_else(|e| panic!("illisible ({e:?})")));
+    cherche.0
+}
+
+/// Les lignes d'un Cargo.toml qui nomment ed25519 (hors commentaires de ligne entière) : une alerte rapide, à la
+/// lecture du texte, que la vérification des versions ne peut pas passer par une crate de la base ou des lecteurs.
 ///
-/// raccourci : une lecture du texte, pas de cargo : ed25519-dalek amené par une dépendance de dépendance ne se voit
-/// pas ici (aucune crate de base/ ni de lecteurs/ n'en a qui l'amène ; caisses-fenetre.sh --vanguard dit l'arbre
-/// compilé). À remplacer par une lecture de `cargo tree -p <crate>` quand le socle aura son propre dépôt (lot 8).
+/// raccourci : une lecture du texte, pas de cargo. Elle ne voit ni ed25519-dalek amené par une dépendance de
+/// dépendance, ni une clé héritée de l'espace de travail (`signe = { workspace = true }`, le paquet nommé dans
+/// [workspace.dependencies] de la racine), ni une autre bibliothèque qui sait vérifier Ed25519 (curve25519-dalek pris
+/// directement, ring), ni les dépendances déjà partagées (sha2, dont les fonctions s'unissent à celles
+/// d'ed25519-dalek). Le contrôle qui fait foi lit l'arbre résolu : outils/essais-signature.sh (garde_compilation,
+/// cargo metadata) refuse tout chemin de dépendance de van-base ou de vanguard-lecteurs vers ed25519-dalek ou
+/// curve25519-dalek. À retirer quand le socle aura son propre dépôt (lot 8), où cette lecture passera par cargo.
 fn ed25519_dans_le_manifeste(texte: &str) -> Vec<String> {
     texte
         .lines()
@@ -1006,8 +1342,11 @@ fn ed25519_dans_le_manifeste(texte: &str) -> Vec<String> {
 }
 
 /// DC-H3 (c) : la vérification de la signature des versions ne passe pas par le socle. Chaque fichier de `SANS_SOCLE`
-/// n'a aucun chemin vers le reste de Vanguard ni sa base, et aucun Cargo.toml de base/ ni de lecteurs/ ne prend
-/// ed25519-dalek (la vérification ne peut donc pas y glisser).
+/// appelle bien `verify_strict` et n'a aucun chemin hors de ses racines admises ; hors essais, seuls ces fichiers et
+/// ceux de `AUTRES_VERIFICATEURS` nomment ed25519_dalek dans le programme (une vérification refaite ailleurs, à côté
+/// du socle, rougit) ; et aucun Cargo.toml de base/ ni de lecteurs/ ne nomme ed25519 (alerte rapide, voir
+/// `ed25519_dans_le_manifeste`). base/src et lecteurs/src ne sont pas lus ici : l'arbre résolu leur refuse
+/// ed25519-dalek (outils/essais-signature.sh), ils ne peuvent donc pas le nommer.
 #[test]
 fn la_signature_ne_passe_pas_par_le_socle() {
     let racine = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1015,11 +1354,27 @@ fn la_signature_ne_passe_pas_par_le_socle() {
     for fichier in SANS_SOCLE {
         let texte = std::fs::read_to_string(racine.join(fichier)).unwrap_or_else(|e| panic!("{fichier} : {e}"));
         assert!(
-            texte.contains("verify_strict"),
-            "{fichier} ne vérifie plus rien : mettre SANS_SOCLE à jour"
+            appelle_verify_strict(&texte),
+            "{fichier} ne vérifie plus rien (aucun appel de verify_strict hors essais) : mettre SANS_SOCLE à jour"
         );
         ecarts.extend(chemins_hors_de_sans_socle(fichier, &texte));
     }
+    let attendus: BTreeSet<&str> = SANS_SOCLE
+        .into_iter()
+        .chain(AUTRES_VERIFICATEURS.iter().map(|(f, _)| *f))
+        .collect();
+    let nomment: BTreeSet<&str> = programme().ed25519.iter().map(String::as_str).collect();
+    let ailleurs: Vec<&&str> = nomment.difference(&attendus).collect();
+    assert!(
+        ailleurs.is_empty(),
+        "ed25519_dalek nommé hors essais ailleurs que dans SANS_SOCLE et AUTRES_VERIFICATEURS (la vérification des \
+         versions repartirait à côté du socle) : {ailleurs:?}"
+    );
+    let disparus: Vec<&&str> = attendus.difference(&nomment).collect();
+    assert!(
+        disparus.is_empty(),
+        "écrits qui ne nomment plus ed25519_dalek hors essais (les retirer de la liste) : {disparus:?}"
+    );
     let mut manifestes = Vec::new();
     let mut a_voir = vec![racine.join("base"), racine.join("lecteurs")];
     while let Some(d) = a_voir.pop() {
@@ -1054,9 +1409,14 @@ fn la_signature_ne_passe_pas_par_le_socle() {
 fn sans_socle_aux_bornes() {
     let sain = "#![cfg_attr(target_os = \"linux\", warn(clippy::as_conversions))]\n\
         /// crate::socle dans un commentaire, \"super::x\" dans une chaîne\n\
+        use ed25519_dalek::Verifier as _;\n\
+        use std::{convert::TryFrom as _, hint as _};\n\
         pub(super) const D: &[u8] = b\"crate::x\";\n\
-        pub(crate) fn v(c: &[u8; 32]) -> bool { ed25519_dalek::VerifyingKey::from_bytes(c).is_ok() && self::w() }\n\
-        fn w() -> bool { std::hint::black_box(true) }";
+        pub(crate) fn v(c: &[u8; 32], s: &[u8]) -> bool {\n\
+            let Ok(t) = <[u8; 64]>::try_from(s) else { return false };\n\
+            ed25519_dalek::VerifyingKey::from_bytes(c).is_ok() && w(&t) && ::core::hint::black_box(true)\n\
+        }\n\
+        fn w(t: &[u8; 64]) -> bool { std::hint::black_box(<[u8; 64] as core::convert::AsRef<[u8]>>::as_ref(t).len() == 64) }";
     assert_eq!(chemins_hors_de_sans_socle("s.rs", sain), Vec::<String>::new());
     for (texte, attendu) in [
         ("use van_base::hachage;", "`van_base`"),
@@ -1075,12 +1435,73 @@ fn sans_socle_aux_bornes() {
         ("include!(\"../socle/x.rs\");", "`include`"),
         ("const S: &str = include_str!(\"x\");", "`include_str`"),
         ("#[macro_use] extern crate x;", "`macro_use`"),
+        // La liste d'admis (B1-dc-h3-1, -2) : la crate des lecteurs, le programme, un nom mis en portée par le
+        // parent (`extern crate van_base as b;` à la racine), toute autre dépendance, et une macro quelconque.
+        (
+            "use vanguard_lecteurs::archives;",
+            "racines admises : `vanguard_lecteurs::`",
+        ),
+        (
+            "fn f() { vanguard_lecteurs::pe::x(); }",
+            "racines admises : `vanguard_lecteurs::`",
+        ),
+        ("fn f() { vanguard::socle::x(); }", "racines admises : `vanguard::`"),
+        ("fn f() { b::x(); }", "racines admises : `b::`"),
+        ("fn f() { ::b::x(); }", "racines admises : `b::`"),
+        ("use b::x;", "racines admises : `b::`"),
+        ("use b;", "racines admises : `b::`"),
+        ("fn f() -> sha2::Sha512 { todo() }", "racines admises : `sha2::`"),
+        ("fn f(x: <T as b::Trait>::A) {}", "racines admises : `b::`"),
+        ("#[doc = b::X] fn f() {}", "racines admises : `b::`"),
+        ("#[allow(rustdoc::x)] fn f() {}", "racines admises : `rustdoc::`"),
+        ("fn f() { let _ = (1, b::x()); }", "racines admises : `b::`"),
+        ("fn f() { m!(); }", "macro hors de MACROS_SANS_SOCLE : `m!`"),
+        (
+            "fn f() { std::println!(); }",
+            "macro hors de MACROS_SANS_SOCLE : `println!`",
+        ),
+        ("m! {}", "macro hors de MACROS_SANS_SOCLE : `m!`"),
+        ("fn f() { g(m!(1)); }", "macro hors de MACROS_SANS_SOCLE : `m!`"),
+        (
+            "#[cfg_attr(unix, doc = m!())] fn f() {}",
+            "macro hors de MACROS_SANS_SOCLE : `m!`",
+        ),
+        ("fn f() { a!(b::c()); }", "racines admises : `b::`"),
+        ("fn f() { a!(clippy::x); }", "racines admises : `clippy::`"),
     ] {
         let ecarts = chemins_hors_de_sans_socle("s.rs", texte);
         assert!(
             ecarts.iter().any(|e| e.contains(attendu)),
             "pas vu ({attendu}) : {texte} ; écarts : {ecarts:?}"
         );
+    }
+    assert!(appelle_verify_strict(
+        "fn f(k: K) -> bool { k.verify_strict(&[], &s).is_ok() }"
+    ));
+    for sans in [
+        "// verify_strict\nfn f() {}",
+        "const S: &str = \"verify_strict\";",
+        "#[cfg(test)]\nmod essais { fn f(k: K) { k.verify_strict(&[], &s); } }",
+        "fn verify_strict() {}",
+    ] {
+        assert!(!appelle_verify_strict(sans), "{sans}");
+    }
+    for nomme in [
+        "fn f() { ed25519_dalek::VerifyingKey::from_bytes(&[0; 32]); }",
+        "use ed25519_dalek::Verifier;",
+        "fn f() { m!(ed25519_dalek::x); }",
+        "#[doc = \"x\"] #[cfg_attr(unix, allow(ed25519_dalek))] fn f() {}",
+    ] {
+        assert!(nomme_ed25519(nomme), "{nomme}");
+    }
+    for sans in [
+        "// ed25519_dalek\nfn f() {}",
+        "const S: &str = \"ed25519_dalek::x\";",
+        "#[cfg(test)]\nmod essais { use ed25519_dalek::Signer; }",
+        "#[test]\nfn f() { ed25519_dalek::x(); }",
+        "impl X {\n#[cfg(test)]\nfn f() { ed25519_dalek::x(); } }",
+    ] {
+        assert!(!nomme_ed25519(sans), "{sans}");
     }
     assert_eq!(
         ed25519_dans_le_manifeste("# ed25519-dalek, jamais ici\nsha2 = \"1\""),
