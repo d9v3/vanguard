@@ -394,22 +394,6 @@ notes = "diff depuis 1.2.2 relu : un panic remplacé par une borne ; rien d'autr
 version = "2.0.0"
 criteria = "safe-to-run"
 
-[[exemptions.futures]]
-version = "0.3.34"
-criteria = "safe-to-run"
-
-[[exemptions.futures-channel]]
-version = "0.3.34"
-criteria = "safe-to-deploy"
-
-[[exemptions.futures-io]]
-version = "0.3.34"
-criteria = "safe-to-deploy"
-
-[[exemptions.futures-sink]]
-version = "0.3.34"
-criteria = "safe-to-deploy"
-
 [[exemptions.futures-task]]
 version = "0.3.34"
 criteria = "safe-to-deploy"
@@ -425,10 +409,6 @@ criteria = "safe-to-deploy"
 [[exemptions.getrandom]]
 version = "0.4.3"
 criteria = "safe-to-deploy"
-
-[[exemptions.gimli]]
-version = "0.33.0"
-criteria = "safe-to-run"
 
 [[exemptions.globset]]
 version = "0.4.20"
@@ -708,10 +688,6 @@ criteria = "safe-to-run"
 version = "0.9.1"
 criteria = "safe-to-run"
 
-[[exemptions.minimal-lexical]]
-version = "0.2.1"
-criteria = "safe-to-run"
-
 [[exemptions.miniz_oxide]]
 version = "0.9.1"
 criteria = "safe-to-deploy"
@@ -811,8 +787,9 @@ version = "0.6.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.pin-project-lite]]
-version = "0.2.17"
+version = "0.2.19"
 criteria = "safe-to-deploy"
+notes = "0.2.17 retirée de crates.io (yanked, cargo audit le 4 déc. 2026) ; 0.2.19 du même auteur, qui était déjà exempté"
 
 [[exemptions.pkcs1]]
 version = "0.8.0-rc.5"
@@ -828,10 +805,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.portable-atomic]]
 version = "1.15.0"
-criteria = "safe-to-run"
-
-[[exemptions.portable-atomic-util]]
-version = "0.2.8"
 criteria = "safe-to-run"
 
 [[exemptions.potential_utf]]
@@ -1130,10 +1103,6 @@ notes = "Amenée par sha3 et shake, RustCrypto/utils ; 5 unsafe relus : vues [u6
 version = "1.2.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.strum_macros]]
-version = "0.28.0"
-criteria = "safe-to-run"
-
 [[exemptions.syn]]
 version = "2.0.119"
 criteria = "safe-to-deploy"
@@ -1299,10 +1268,6 @@ criteria = "safe-to-run"
 [[exemptions.walrus-macro]]
 version = "0.26.0"
 criteria = "safe-to-run"
-
-[[exemptions.want]]
-version = "0.3.2"
-criteria = "safe-to-deploy"
 
 [[exemptions.wasi]]
 version = "0.11.1+wasi-snapshot-preview1"
