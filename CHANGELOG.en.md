@@ -34,7 +34,7 @@ example, finds it, to rebuild it if needed.
   The source check's tests give their certificates the key identifiers that Python 3.14.10 requires.
 - Architecture: a layer guard, a first step towards separate crates (the readers, van-socle, Vantools). A lower
   module (format readers, `socle`, `langue`…) imports no new upper module, and the rest of Vanguard calls no new
-  module bound for Vantools: Cargo refuses a cycle between crates. Today's links (9 going up, 34 into Vantools) are
+  module bound for Vantools: Cargo refuses a cycle between crates. Today's links (9 going up, 45 into Vantools, 11 of them from the command dispatch) are
   listed one by one, and the list can only shrink.
 - Dependencies: wasmtime 48.0.11 (14 advisories published on December 4, 2026 against 48.0.9; it only serves the
   tests, as the YARA engine's oracle, never in the program); pin-project-lite 0.2.19 (0.2.17 was yanked from

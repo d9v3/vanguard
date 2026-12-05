@@ -37,7 +37,7 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
 - Architecture : une garde des couches, premier pas vers des crates à part (les lecteurs, van-socle, Vantools). Un
   module du bas (lecteurs de formats, `socle`, `langue`…) n'importe aucun nouveau module du haut, et le reste de
   Vanguard n'appelle aucun nouveau module promis à Vantools : Cargo refuse un cycle entre crates. Les liens
-  d'aujourd'hui (9 qui montent, 34 vers Vantools) sont listés un par un, et la liste ne peut que rapetisser.
+  d'aujourd'hui (9 qui montent, 45 vers Vantools, dont 11 de l'aiguillage des commandes) sont listés un par un, et la liste ne peut que rapetisser.
 - Dépendances : wasmtime 48.0.11 (14 failles publiées le 4 déc. 2026 contre la 48.0.9 ; il ne sert qu'aux essais,
   comme oracle du moteur YARA, jamais dans le programme) ; pin-project-lite 0.2.19 (la 0.2.17 a été retirée de
   crates.io). Les relectures importées de cargo vet couvrent onze bibliothèques de plus : neuf exemptions retirées,

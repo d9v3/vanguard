@@ -6,21 +6,29 @@
 //! Même cliquet pour les appels du reste de Vanguard vers les modules promis à Vantools.
 //!
 //! La lecture passe par l'arbre de `syn` et suit les modules comme rustc depuis src/main.rs (`mod x;`, `x/mod.rs`,
-//! attribut `path`, modules en ligne) : un commentaire ou une chaîne ne comptent pas, un module ou un élément
-//! d'essai (`#[test]`, `cfg(test)`, `cfg(all(…, test, …))`) non plus. Un lien est un chemin `crate::x`, `$crate::x`
-//! ou `super::…::x` qui remonte à la racine, dans le code, un `use` ou les jetons d'une macro, où `x` est un module
-//! de tête du programme (pas une macro comme `tr!`).
+//! attribut `path`, direct ou par `cfg_attr` (chaque fichier possible est lu), modules en ligne) : un commentaire ou
+//! une chaîne ne comptent pas, un élément que rustc retire hors essais non plus (`#[test]`, un `cfg` sûrement faux
+//! sans `test` ni `kani`). Un lien est un chemin `crate::x`, `$crate::x` ou `super::…::x` qui remonte à la racine,
+//! dans le code, un `use`, les jetons d'une macro ou d'un attribut ; dans src/main.rs, un chemin qui commence par un
+//! module de tête aussi. `x` est un module de tête, une macro `#[macro_export]` (comptée pour son module), ou sinon
+//! un nom posé à la racine (élément de main.rs, import de la racine) : le pseudo-module `racine`, qui est du haut.
+//! Un `pub use` qui ferait passer un lien interdit par un module permis (blanchiment) est refusé à part.
 //!
-//! raccourci : un lien se lit entre modules de tête, pas fichier par fichier ; un `cfg(test)` posé sur une
-//! instruction, un champ ou un bras compte comme du programme (le sens prudent : un lien de trop, jamais un de
-//! moins). À affiner quand la 1re crate demandera une garde fichier par fichier.
+//! raccourci : un lien se lit entre modules de tête, pas fichier par fichier, et une paire listée couvre chaque
+//! nouvel endroit qui la répète ; un `cfg(test)` posé sur une instruction, un champ ou un bras compte comme du
+//! programme (le sens prudent : un lien de trop, jamais un de moins). À affiner quand la 1re crate demandera une
+//! garde fichier par fichier.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use proc_macro2::{TokenStream, TokenTree};
+use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
-use syn::{ImplItem, Item, Meta};
+use syn::{ImplItem, Item, Meta, Token};
+
+/// Le pseudo-module des noms posés à la racine (src/main.rs) : il est du haut.
+const RACINE: &str = "racine";
 
 /// Les modules du bas : ils n'importent que d'autres modules du bas.
 const BAS: [&str; 8] = [
@@ -93,6 +101,18 @@ const VERS_VANTOOLS: &[(&str, &str)] = &[
     ("menu", "ordinateurs"),
     ("mise_a_jour", "optimiser"),
     ("options_defense", "optimiser"),
+    // src/main.rs : l'aiguillage des commandes (`vanguard optimiser`, `vanguard fiche`…).
+    ("racine", "a_laisser"),
+    ("racine", "copier"),
+    ("racine", "depanner"),
+    ("racine", "dns_rapide"),
+    ("racine", "fiche"),
+    ("racine", "gaming"),
+    ("racine", "lenteur"),
+    ("racine", "logiciels"),
+    ("racine", "nettoyer"),
+    ("racine", "optimiser"),
+    ("racine", "ordinateurs"),
     ("protection", "copier"),
     ("protection", "depanner"),
     ("protection", "optimiser"),
@@ -110,20 +130,63 @@ type Liens = BTreeMap<(String, String), String>;
 /// Un fichier de module à lire : son chemin de module depuis la racine, le fichier, et le dossier de ses `mod x;`.
 type ALire = (Vec<String>, PathBuf, PathBuf);
 
-/// Vrai si rustc retire `attributs` (et leur élément) du programme : `#[test]`, `cfg(test)`, `cfg(all(…, test, …))`.
+/// Vrai si rustc retire `attributs` (et leur élément) du programme : `#[test]`, ou un `cfg` sûrement faux quand
+/// `test` et `kani` le sont.
 fn essai(attributs: &[syn::Attribute]) -> bool {
     attributs.iter().any(|a| match &a.meta {
         Meta::Path(p) => p.is_ident("test"),
-        Meta::List(l) if l.path.is_ident("cfg") => {
-            let c = l.tokens.to_string().replace(' ', "");
-            c == "test"
-                || c == "kani"
-                || c.strip_prefix("all(")
-                    .and_then(|r| r.strip_suffix(')'))
-                    .is_some_and(|r| r.split(',').any(|p| p == "test" || p == "kani"))
-        }
+        Meta::List(l) if l.path.is_ident("cfg") => l.parse_args::<Meta>().is_ok_and(|m| faux_hors_essais(&m)),
         _ => false,
     })
+}
+
+/// Vrai si le prédicat `m` d'un `cfg` est sûrement faux quand `test` et `kani` le sont : `test`, `kani`, un `all`
+/// dont un membre l'est, un `any` dont tous les membres le sont. `not(…)` et le reste comptent comme vrais (le sens
+/// prudent : l'élément reste lu).
+fn faux_hors_essais(m: &Meta) -> bool {
+    match m {
+        Meta::Path(p) => p.is_ident("test") || p.is_ident("kani"),
+        Meta::List(l) => {
+            let Ok(membres) = l.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) else {
+                return false;
+            };
+            if l.path.is_ident("all") {
+                membres.iter().any(faux_hors_essais)
+            } else if l.path.is_ident("any") {
+                membres.iter().all(faux_hors_essais)
+            } else {
+                false
+            }
+        }
+        Meta::NameValue(_) => false,
+    }
+}
+
+/// Les chemins d'un attribut `path` sur un module : (le direct, ceux posés par `cfg_attr(condition, path = …)`).
+fn chemins_d_attribut(attributs: &[syn::Attribute]) -> (Option<String>, Vec<String>) {
+    let valeur = |m: &Meta| match m {
+        Meta::NameValue(nv) if nv.path.is_ident("path") => match &nv.value {
+            syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(s), ..
+            }) => Some(s.value()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut direct = None;
+    let mut conditionnels = Vec::new();
+    for a in attributs {
+        match &a.meta {
+            Meta::List(l) if l.path.is_ident("cfg_attr") => {
+                let membres = l
+                    .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+                    .unwrap_or_else(|e| panic!("cfg_attr illisible : {e}"));
+                conditionnels.extend(membres.iter().skip(1).filter_map(valeur));
+            }
+            m => direct = direct.or_else(|| valeur(m)),
+        }
+    }
+    (direct, conditionnels)
 }
 
 fn attributs_element(i: &Item) -> &[syn::Attribute] {
@@ -160,8 +223,8 @@ fn attributs_impl(i: &ImplItem) -> &[syn::Attribute] {
 /// Le lecteur d'un fichier : les liens de son module de tête, et les fichiers de ses sous-modules à lire ensuite.
 struct Lecteur<'a> {
     noms_de_tete: &'a BTreeSet<String>,
-    /// Le module de tête du fichier (`None` pour la racine, qui voit tout).
-    origine: Option<String>,
+    /// Le module de tête du fichier (`racine` pour src/main.rs).
+    origine: String,
     fichier: String,
     module: Vec<String>,
     dossier: PathBuf,
@@ -169,15 +232,22 @@ struct Lecteur<'a> {
     ici: PathBuf,
     /// La profondeur des modules en ligne où l'on est.
     en_ligne: usize,
+    /// Les liens bruts : (module de tête d'origine, premier nom après la racine), résolus par `resoudre`.
     liens: Liens,
+    /// Les mêmes, pour les seuls `pub use` (ré-exports).
+    reexports: Liens,
+    /// Dans un `pub use` en ce moment.
+    public: bool,
+    /// Les macros `#[macro_export]` définies ici : (nom, module de tête).
+    macros: BTreeMap<String, String>,
     a_lire: Vec<ALire>,
     /// Les `use …::*` qui remontent à la racine : un lien qu'on ne sait pas nommer.
     etoiles: Vec<String>,
 }
 
 impl Lecteur<'_> {
-    /// Le chemin `segments` vu depuis le module en cours : s'il remonte à la racine puis nomme un module de tête,
-    /// c'est un lien.
+    /// Le chemin `segments` vu depuis le module en cours : s'il remonte à la racine, le nom qui suit est un lien
+    /// brut (module de tête, macro exportée ou nom de la racine, voir `resoudre`).
     fn vise(&mut self, segments: &[String]) {
         let mut module = self.module.clone();
         let mut i = 0usize;
@@ -195,6 +265,8 @@ impl Lecteur<'_> {
                 }
             }
             Some("self") => i = 1,
+            // À la racine même (src/main.rs), un module de tête se nomme sans `crate::`.
+            Some(x) if self.module.is_empty() && self.noms_de_tete.contains(x) => {}
             _ => return,
         }
         if !module.is_empty() {
@@ -203,14 +275,15 @@ impl Lecteur<'_> {
         let Some(vers) = segments.get(i) else { return };
         if vers == "*" {
             self.etoiles.push(self.fichier.clone());
-        } else if let Some(de) = &self.origine
-            && self.noms_de_tete.contains(vers)
-            && vers != de
-        {
-            self.liens
-                .entry((de.clone(), vers.clone()))
+            return;
+        }
+        let cle = (self.origine.clone(), vers.clone());
+        if self.public {
+            self.reexports
+                .entry(cle.clone())
                 .or_insert_with(|| self.fichier.clone());
         }
+        self.liens.entry(cle).or_insert_with(|| self.fichier.clone());
     }
 
     fn arbre(&mut self, prefixe: &mut Vec<String>, arbre: &syn::UseTree) {
@@ -236,8 +309,8 @@ impl Lecteur<'_> {
         }
     }
 
-    /// Les chemins écrits dans les jetons d'une macro (que syn ne lit pas comme du code) : `crate :: x`,
-    /// `$crate :: x`, `super :: … :: x`, à toute profondeur.
+    /// Les chemins écrits dans des jetons (macro, attribut, élément que syn garde tel quel) : `crate :: x`,
+    /// `$crate :: x`, `super :: … :: x`, `crate :: {a, b}`, `crate :: *`, à toute profondeur.
     fn jetons(&mut self, flux: TokenStream) {
         let arbres: Vec<TokenTree> = flux.into_iter().collect();
         let mut i = 0usize;
@@ -256,6 +329,25 @@ impl Lecteur<'_> {
                         segments.push(s.to_string());
                         j += 3;
                     }
+                    let deux_points = matches!((arbres.get(j), arbres.get(j + 1)),
+                        (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b))) if a.as_char() == ':' && b.as_char() == ':');
+                    match arbres.get(j + 2) {
+                        Some(TokenTree::Group(g)) if deux_points && g.delimiter() == proc_macro2::Delimiter::Brace => {
+                            let flux: TokenStream = arbres[i..j + 3].iter().cloned().collect();
+                            let arbre: syn::UseTree = syn::parse2(flux).unwrap_or_else(|e| {
+                                panic!(
+                                    "{} : groupe illisible après `{}` : {e}",
+                                    self.fichier,
+                                    segments.join("::")
+                                )
+                            });
+                            self.arbre(&mut Vec::new(), &arbre);
+                            i = j + 3;
+                            continue;
+                        }
+                        Some(TokenTree::Punct(p)) if deux_points && p.as_char() == '*' => segments.push("*".into()),
+                        _ => {}
+                    }
                     self.vise(&segments);
                 }
                 _ => {}
@@ -267,9 +359,16 @@ impl Lecteur<'_> {
 
 impl<'ast> Visit<'ast> for Lecteur<'_> {
     fn visit_item(&mut self, i: &'ast Item) {
-        if !essai(attributs_element(i)) {
-            visit::visit_item(self, i);
+        if essai(attributs_element(i)) {
+            return;
         }
+        if let Item::Macro(m) = i
+            && let Some(nom) = &m.ident
+            && m.attrs.iter().any(|a| a.path().is_ident("macro_export"))
+        {
+            self.macros.insert(nom.to_string(), self.origine.clone());
+        }
+        visit::visit_item(self, i);
     }
 
     fn visit_impl_item(&mut self, i: &'ast ImplItem) {
@@ -280,53 +379,64 @@ impl<'ast> Visit<'ast> for Lecteur<'_> {
 
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
         let nom = m.ident.to_string();
+        let (direct, conditionnels) = chemins_d_attribut(&m.attrs);
+        // Comme rustc : hors d'un module en ligne, `path` part du dossier du fichier ; dedans, du dossier du module.
+        let depart = if self.en_ligne == 0 {
+            self.ici.clone()
+        } else {
+            self.dossier.clone()
+        };
         if let Some((_, elements)) = &m.content {
-            self.module.push(nom.clone());
-            self.dossier.push(&nom);
+            assert!(
+                conditionnels.is_empty(),
+                "{} : `cfg_attr(…, path)` sur un module en ligne",
+                self.fichier
+            );
+            let avant = self.dossier.clone();
+            self.dossier = direct.map_or_else(|| self.dossier.join(&nom), |p| depart.join(p));
+            self.module.push(nom);
             self.en_ligne += 1;
             for e in elements {
                 self.visit_item(e);
             }
-            self.dossier.pop();
+            self.dossier = avant;
             self.en_ligne -= 1;
             self.module.pop();
             return;
         }
-        let chemin = m.attrs.iter().find_map(|a| match &a.meta {
-            Meta::NameValue(nv) if nv.path.is_ident("path") => match &nv.value {
-                syn::Expr::Lit(syn::ExprLit {
-                    lit: syn::Lit::Str(s), ..
-                }) => Some(s.value()),
-                _ => None,
-            },
-            _ => None,
-        });
         let mut module = self.module.clone();
         module.push(nom.clone());
-        let (fichier, dossier) = if let Some(p) = chemin {
-            // Un fichier tiré par `path` se lit comme un mod.rs : ses modules sont à côté de lui.
-            let f = if self.en_ligne == 0 {
-                self.ici.join(p)
-            } else {
-                self.dossier.join(p)
-            };
+        // Un fichier tiré par `path` se lit comme un mod.rs : ses modules sont à côté de lui.
+        let par_chemin = |p: &str| {
+            let f = depart.join(p);
             let d = f.parent().map_or_else(PathBuf::new, Path::to_path_buf);
             (f, d)
+        };
+        let mut fichiers = Vec::new();
+        if let Some(p) = direct {
+            fichiers.push(par_chemin(&p));
         } else {
+            // Un `cfg_attr(…, path)` peut choisir un autre fichier selon le système : chacun est lu, et celui
+            // d'usage s'il existe.
+            fichiers.extend(conditionnels.iter().map(|p| par_chemin(p)));
             let seul = self.dossier.join(format!("{nom}.rs"));
             let d = self.dossier.join(&nom);
             if seul.is_file() {
-                (seul, d)
-            } else {
-                (d.join("mod.rs"), d)
+                fichiers.push((seul, d));
+            } else if conditionnels.is_empty() || d.join("mod.rs").is_file() {
+                fichiers.push((d.join("mod.rs"), d));
             }
-        };
-        self.a_lire.push((module, fichier, dossier));
+        }
+        for (fichier, dossier) in fichiers {
+            self.a_lire.push((module.clone(), fichier, dossier));
+        }
     }
 
     fn visit_item_use(&mut self, u: &'ast syn::ItemUse) {
         if u.leading_colon.is_none() {
+            self.public = !matches!(u.vis, syn::Visibility::Inherited);
             self.arbre(&mut Vec::new(), &u.tree);
+            self.public = false;
         }
     }
 
@@ -338,9 +448,9 @@ impl<'ast> Visit<'ast> for Lecteur<'_> {
         visit::visit_path(self, p);
     }
 
-    fn visit_macro(&mut self, m: &'ast syn::Macro) {
-        self.jetons(m.tokens.clone());
-        visit::visit_macro(self, m);
+    // syn passe ici les jetons des macros, des attributs et des éléments qu'il garde tels quels (`Verbatim`).
+    fn visit_token_stream(&mut self, flux: &'ast TokenStream) {
+        self.jetons(flux.clone());
     }
 }
 
@@ -357,13 +467,16 @@ fn lire<'a>(
     let arbre = syn::parse_file(texte).unwrap_or_else(|e| panic!("{fichier} : syn ne sait pas le lire : {e}"));
     let mut lecteur = Lecteur {
         noms_de_tete,
-        origine: module.first().cloned(),
+        origine: module.first().cloned().unwrap_or_else(|| RACINE.to_string()),
         fichier: fichier.to_string(),
         module,
         dossier,
         ici,
         en_ligne: 0,
         liens: Liens::new(),
+        reexports: Liens::new(),
+        public: false,
+        macros: BTreeMap::new(),
         a_lire: Vec::new(),
         etoiles: Vec::new(),
     };
@@ -384,18 +497,46 @@ fn modules_de_tete(main: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// Tous les liens du programme entre modules de tête, lus depuis src/main.rs, et le nombre de fichiers lus ; une
-/// seule lecture pour les deux essais.
-fn liens_du_programme() -> &'static (BTreeSet<String>, Liens, usize) {
-    static LUS: std::sync::OnceLock<(BTreeSet<String>, Liens, usize)> = std::sync::OnceLock::new();
-    LUS.get_or_init(lire_le_programme)
+/// Les liens bruts résolus : un module de tête reste lui-même, une macro exportée devient son module, tout autre
+/// nom de la racine devient `racine` ; un lien d'un module vers lui-même tombe.
+fn resoudre(bruts: &Liens, noms_de_tete: &BTreeSet<String>, macros: &BTreeMap<String, String>) -> Liens {
+    let mut liens = Liens::new();
+    for ((de, nom), ou) in bruts {
+        let vers = if noms_de_tete.contains(nom) {
+            nom.clone()
+        } else {
+            macros.get(nom).cloned().unwrap_or_else(|| RACINE.to_string())
+        };
+        if &vers != de {
+            liens.entry((de.clone(), vers)).or_insert_with(|| ou.clone());
+        }
+    }
+    liens
 }
 
-fn lire_le_programme() -> (BTreeSet<String>, Liens, usize) {
+/// Le programme lu : ses modules de tête, ses liens, ses ré-exports (`pub use`) et le nombre de fichiers lus.
+struct Programme {
+    noms_de_tete: BTreeSet<String>,
+    liens: Liens,
+    reexports: Liens,
+    lus: usize,
+}
+
+/// Le programme lu depuis src/main.rs ; une seule lecture pour tous les essais.
+fn programme() -> &'static Programme {
+    static LU: std::sync::OnceLock<Programme> = std::sync::OnceLock::new();
+    LU.get_or_init(lire_le_programme)
+}
+
+fn lire_le_programme() -> Programme {
     let src = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
     let main = std::fs::read_to_string(src.join("main.rs")).unwrap();
     let noms_de_tete = modules_de_tete(&main);
-    let mut liens = Liens::new();
+    assert!(
+        !noms_de_tete.contains(RACINE),
+        "un module s'appelle « {RACINE} » : renommer le pseudo-module"
+    );
+    let (mut liens, mut reexports, mut macros) = (Liens::new(), Liens::new(), BTreeMap::new());
     let mut etoiles = Vec::new();
     let mut lus = 0usize;
     let mut a_lire: Vec<ALire> = vec![(Vec::new(), src.join("main.rs"), src.to_path_buf())];
@@ -413,6 +554,10 @@ fn lire_le_programme() -> (BTreeSet<String>, Liens, usize) {
         for (cle, ou) in lu.liens {
             liens.entry(cle).or_insert(ou);
         }
+        for (cle, ou) in lu.reexports {
+            reexports.entry(cle).or_insert(ou);
+        }
+        macros.extend(lu.macros);
         etoiles.extend(lu.etoiles);
         a_lire.extend(lu.a_lire);
         lus += 1;
@@ -421,7 +566,12 @@ fn lire_le_programme() -> (BTreeSet<String>, Liens, usize) {
         etoiles.is_empty(),
         "`use …::*` vers la racine, qui cache ses liens : {etoiles:?}"
     );
-    (noms_de_tete, liens, lus)
+    Programme {
+        liens: resoudre(&liens, &noms_de_tete, &macros),
+        reexports: resoudre(&reexports, &noms_de_tete, &macros),
+        noms_de_tete,
+        lus,
+    }
 }
 
 /// Les liens de `liens` que `garde` choisit, comparés à la liste `ecrits` : (nouveaux avec leur fichier, disparus).
@@ -447,7 +597,12 @@ fn comparer(liens: &Liens, garde: impl Fn(&str, &str) -> bool, ecrits: &[(&str, 
 
 #[test]
 fn le_bas_n_importe_pas_le_haut() {
-    let (noms_de_tete, liens, lus) = liens_du_programme();
+    let Programme {
+        noms_de_tete,
+        liens,
+        lus,
+        ..
+    } = programme();
     let lus = *lus;
     assert!(
         lus > 300 && noms_de_tete.len() > 70 && liens.len() > 300,
@@ -472,7 +627,7 @@ fn le_bas_n_importe_pas_le_haut() {
 
 #[test]
 fn les_appels_vers_vantools_ne_grandissent_pas() {
-    let (_, liens, _) = liens_du_programme();
+    let liens = &programme().liens;
     let (nouveaux, disparus) = comparer(
         liens,
         |de, vers| !VANTOOLS.contains(&de) && VANTOOLS.contains(&vers),
@@ -487,8 +642,24 @@ fn les_appels_vers_vantools_ne_grandissent_pas() {
     );
 }
 
-/// La lecture elle-même, sur une source inventée : chaque forme de chemin compte, les commentaires, les chaînes, les
-/// macros et les essais non.
+/// Un `pub use` ne fait pas passer un lien interdit par un module permis : `socle` ré-exportant `machine` laisserait
+/// `langue` monter par `crate::socle::…`, et `menu` ré-exportant `optimiser` ouvrirait Vantools à tous.
+#[test]
+fn aucun_reexport_ne_blanchit_un_lien() {
+    let blanchis: Vec<String> = programme()
+        .reexports
+        .iter()
+        .filter(|((de, vers), _)| {
+            let (de, vers) = (de.as_str(), vers.as_str());
+            (BAS.contains(&de) && !BAS.contains(&vers)) || (!VANTOOLS.contains(&de) && VANTOOLS.contains(&vers))
+        })
+        .map(|((de, vers), ou)| format!("{de} ré-exporte {vers} (vu dans {ou})"))
+        .collect();
+    assert!(blanchis.is_empty(), "ré-exports interdits :\n{}", blanchis.join("\n"));
+}
+
+/// La lecture elle-même, sur des sources inventées : chaque forme de chemin compte, les commentaires, les chaînes et
+/// les essais non.
 #[test]
 fn lecture_des_liens() {
     let noms_de_tete: BTreeSet<String> = [
@@ -502,8 +673,12 @@ fn lecture_des_liens() {
         "profond",
         "chaine",
         "note",
-        "m",
         "pas_moi",
+        "attribut",
+        "groupe1",
+        "groupe2",
+        "windows_seul",
+        "public",
     ]
     .into_iter()
     .map(String::from)
@@ -512,17 +687,26 @@ fn lecture_des_liens() {
         use crate::{haut, bas::x};
         use super::super::loin;
         use self::local::y;
+        pub use crate::public::Z;
         fn f() {
             crate::m!();
+            crate::Session::new();
             trf!("{}", crate::dans_macro::y());
             let _ = "crate::chaine";
             // crate::note
             ::pas_moi::z();
         }
+        macro_rules! importe { () => { use $crate::{groupe1, groupe2::w}; }; }
+        #[derive(clap::Args)]
+        struct A { #[arg(value_parser = crate::attribut::P)] a: u8 }
         #[cfg(test)]
         fn g() { crate::essai_seul::z(); }
         #[cfg(all(test, unix))]
         mod t { use crate::autre; }
+        #[cfg(any(test, kani))]
+        fn k() { crate::autre::z(); }
+        #[cfg(all(any(windows, test), unix))]
+        fn w() { crate::windows_seul::z(); }
         struct S;
         impl S { #[test] fn h() { crate::autre::z(); } }
         mod en_ligne {
@@ -530,11 +714,13 @@ fn lecture_des_liens() {
             #[path = "z.rs"]
             mod dedans;
         }
-        #[cfg(kani)]
-        fn k() { crate::autre::z(); }
+        #[path = "ailleurs"]
+        mod en_ligne_deplace { mod n; }
         mod declare;
         #[path = "../x/y.rs"]
         mod chemin;
+        #[cfg_attr(windows, path = "w.rs")]
+        mod selon;
         #[cfg(test)]
         mod essais_a_part;
     "#;
@@ -546,9 +732,28 @@ fn lecture_des_liens() {
         PathBuf::from("/ici"),
         PathBuf::from("/ici/b"),
     );
-    let vers: Vec<&str> = lu.liens.keys().map(|(_, v)| v.as_str()).collect();
-    assert_eq!(vers, ["bas", "dans_macro", "haut", "loin", "m", "profond"]);
-    assert!(lu.liens.keys().all(|(de, _)| de == "a"));
+    let macros = BTreeMap::from([("m".to_string(), "dans_macro".to_string())]);
+    let liens = resoudre(&lu.liens, &noms_de_tete, &macros);
+    let vers: Vec<&str> = liens.keys().map(|(_, v)| v.as_str()).collect();
+    assert_eq!(
+        vers,
+        [
+            "attribut",
+            "bas",
+            "dans_macro",
+            "groupe1",
+            "groupe2",
+            "haut",
+            "loin",
+            "profond",
+            "public",
+            RACINE,
+            "windows_seul"
+        ]
+    );
+    assert!(liens.keys().all(|(de, _)| de == "a"));
+    let reexports: Vec<(String, String)> = resoudre(&lu.reexports, &noms_de_tete, &macros).into_keys().collect();
+    assert_eq!(reexports, [("a".to_string(), "public".to_string())]);
     assert_eq!(lu.etoiles, Vec::<String>::new());
     let a_lire: Vec<(String, &Path, &Path)> = lu
         .a_lire
@@ -564,6 +769,11 @@ fn lecture_des_liens() {
                 Path::new("/ici/b/en_ligne")
             ),
             (
+                "a::b::en_ligne_deplace::n".into(),
+                Path::new("/ici/ailleurs/n/mod.rs"),
+                Path::new("/ici/ailleurs/n")
+            ),
+            (
                 "a::b::declare".into(),
                 Path::new("/ici/b/declare/mod.rs"),
                 Path::new("/ici/b/declare")
@@ -573,8 +783,21 @@ fn lecture_des_liens() {
                 Path::new("/ici/../x/y.rs"),
                 Path::new("/ici/../x")
             ),
+            ("a::b::selon".into(), Path::new("/ici/w.rs"), Path::new("/ici")),
         ]
     );
+    // La racine : un module de tête nommé sans `crate::`, son `use x::*`, et une macro exportée notée.
+    let lu = lire(
+        &noms_de_tete,
+        "use haut::*;\nfn f() { bas::x(); }\n#[macro_export]\nmacro_rules! m { () => {} }",
+        "main.rs",
+        Vec::new(),
+        PathBuf::new(),
+        PathBuf::new(),
+    );
+    let vers: Vec<(&str, &str)> = lu.liens.keys().map(|(d, v)| (d.as_str(), v.as_str())).collect();
+    assert_eq!(vers, [(RACINE, "bas"), (RACINE, "haut")]);
+    assert_eq!(lu.macros.get("m").map(String::as_str), Some(RACINE));
     let lu = lire(
         &noms_de_tete,
         "use super::super::*;",
@@ -584,4 +807,13 @@ fn lecture_des_liens() {
         PathBuf::new(),
     );
     assert_eq!(lu.etoiles, ["a/b.rs"]);
+    let lu = lire(
+        &noms_de_tete,
+        "m!(crate::*);",
+        "a.rs",
+        vec!["a".into()],
+        PathBuf::new(),
+        PathBuf::new(),
+    );
+    assert_eq!(lu.etoiles, ["a.rs"]);
 }
