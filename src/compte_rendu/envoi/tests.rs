@@ -1047,6 +1047,15 @@ fn motifs_aux_bornes() {
             "src/a.rs:1:1:1",
             "src/A.rs:1:1",
             "src/a.rs::1",
+            "lecteurs/src/a.rs:1:1",
+            "lecteurs/src/a/b.rs:1:1",
+            "lecteurs/a.rs:1:1",
+            "lecteurs/x/a.rs:1:1",
+            "lecteursx/src/a.rs:1:1",
+            "lecteurs//src/a.rs:1:1",
+            "lecteurs/lecteurs/src/a.rs:1:1",
+            "../src/a.rs:1:1",
+            "/lecteurs/src/a.rs:1:1",
             // Code.
             "-",
             "-0",
@@ -1098,6 +1107,8 @@ fn motifs_aux_bornes() {
     );
     s.push(format!("src/{}.rs:1:1", "a".repeat(113)));
     s.push(format!("src/{}.rs:1:1", "a".repeat(114)));
+    s.push(format!("lecteurs/src/{}.rs:1:1", "a".repeat(104)));
+    s.push(format!("lecteurs/src/{}.rs:1:1", "a".repeat(105)));
     for (def, porte) in motifs() {
         for x in &s {
             comparer_motif(def, porte, x);

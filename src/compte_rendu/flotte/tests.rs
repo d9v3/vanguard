@@ -635,14 +635,19 @@ fn references_lues_et_refusees() {
     std::fs::write(a.join("regles.txt"), "LNX-MAJ-001\n").unwrap();
     std::fs::write(a.join("outils.txt"), "bilan\n").unwrap();
     assert!(References::lire(&d).is_err(), "fichiers.txt manquant");
-    std::fs::write(a.join("fichiers.txt"), "src/main.rs\n").unwrap();
+    // La crate des lecteurs (lecteurs/src/) est de l'arbre : une panique y porte ce chemin.
+    std::fs::write(a.join("fichiers.txt"), "src/main.rs\nlecteurs/src/pe.rs\n").unwrap();
     let r = References::lire(&d).unwrap();
     assert!(r.arbres[&v("0.89.1")].regles.contains("LNX-MAJ-001"));
+    assert!(r.arbres[&v("0.89.1")].fichiers.contains("lecteurs/src/pe.rs"));
     assert!(!r.arbres.contains_key(&v("0.89.0")));
     for (fichier, mauvais) in [
         ("regles.txt", "lnx-maj-1\n"),
         ("outils.txt", "rm -rf /\n"),
         ("fichiers.txt", "../../etc/passwd\n"),
+        ("fichiers.txt", "lecteurs/x/pe.rs\n"),
+        ("fichiers.txt", "lecteursX/src/pe.rs\n"),
+        ("fichiers.txt", "../lecteurs/src/pe.rs\n"),
     ] {
         let garde = std::fs::read(a.join(fichier)).unwrap();
         std::fs::write(a.join(fichier), mauvais).unwrap();

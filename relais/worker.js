@@ -923,8 +923,8 @@ const SCHEMA = {
     "Regle": { "type": "string", "pattern": "^[A-Z]{3}-[A-Z]{3}-[0-9]{3}$" },
     "Lieu": {
       "type": "string",
-      "pattern": "^(?=[^:]{1,120}:)src/(?:[a-z0-9_]+/)*[a-z0-9_]+\\.rs:[0-9]{1,6}:[0-9]{1,5}$",
-      "description": "Emplacement dans le code de Vanguard ; le chemin (avant « :ligne:colonne ») fait 120 caractères au plus."
+      "pattern": "^(?=[^:]{1,120}:)(?:lecteurs/)?src/(?:[a-z0-9_]+/)*[a-z0-9_]+\\.rs:[0-9]{1,6}:[0-9]{1,5}$",
+      "description": "Emplacement dans le code de Vanguard (src/, ou lecteurs/src/ pour la crate des lecteurs) ; le chemin (avant « :ligne:colonne ») fait 120 caractères au plus."
     },
     "Code": {
       "type": "string",

@@ -289,9 +289,11 @@ impl References {
     }
 }
 
-/// Un fichier de l'arbre : `src/…`, ASCII visible, borné.
+/// Un fichier de l'arbre : `src/…` ou `lecteurs/src/…` (la crate des lecteurs), ASCII visible, borné.
 fn est_fichier(s: &str) -> bool {
-    s.starts_with("src/") && s.len() <= 300 && s.bytes().all(|o| o.is_ascii_graphic())
+    (s.starts_with("src/") || s.starts_with("lecteurs/src/"))
+        && s.len() <= 300
+        && s.bytes().all(|o| o.is_ascii_graphic())
 }
 
 fn reference_refusee(nom: &str) -> Echec {

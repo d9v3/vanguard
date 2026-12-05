@@ -85,14 +85,16 @@ pub(crate) fn est_regle(s: &str) -> bool {
     [l1, l2, l3, l4, l5, l6].iter().all(|x| x.is_ascii_uppercase()) && [c1, c2, c3].iter().all(|x| x.is_ascii_digit())
 }
 
-/// Un emplacement dans le code de Vanguard : `src/…\.rs:L:C` (`[a-z0-9_]` par segment, 120 caractères au plus pour
-/// le chemin ; ligne de 1 à 6 chiffres, colonne de 1 à 5).
+/// Un emplacement dans le code de Vanguard : `src/…\.rs:L:C`, ou `lecteurs/src/…\.rs:L:C` pour la crate des lecteurs
+/// (une panique y porte ce chemin-là) ; `[a-z0-9_]` par segment, 120 caractères au plus pour le chemin ; ligne de 1
+/// à 6 chiffres, colonne de 1 à 5.
 pub(crate) fn est_lieu(s: &str) -> bool {
     let mut parties = s.rsplitn(3, ':');
     let (Some(colonne), Some(ligne), Some(chemin)) = (parties.next(), parties.next(), parties.next()) else {
         return false;
     };
-    let Some(milieu) = chemin.strip_prefix("src/").and_then(|c| c.strip_suffix(".rs")) else {
+    let code = chemin.strip_prefix("lecteurs/").unwrap_or(chemin);
+    let Some(milieu) = code.strip_prefix("src/").and_then(|c| c.strip_suffix(".rs")) else {
         return false;
     };
     chiffres(ligne, 1, 6)
