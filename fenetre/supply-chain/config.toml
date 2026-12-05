@@ -414,11 +414,6 @@ version = "1.1.11"
 criteria = "safe-to-deploy"
 notes = "Famille images et texte (image, png, Linebender) : ne décode que les polices et l'icône embarquées dans le programme, et dessine leurs lettres ; jamais un fichier venu d'ailleurs. Exemptée à ce numéro au lot 1b : aucune relecture publiée chez Mozilla, Google, Bytecode Alliance, ISRG ou Zcash (imports ci-dessus) ; la relecture viendra par eux (cargo vet suggest)."
 
-[[exemptions.font-types]]
-version = "0.12.7"
-criteria = "safe-to-deploy"
-notes = "Famille images et texte (image, png, Linebender) : ne décode que les polices et l'icône embarquées dans le programme, et dessine leurs lettres ; jamais un fichier venu d'ailleurs. Exemptée à ce numéro au lot 1b : aucune relecture publiée chez Mozilla, Google, Bytecode Alliance, ISRG ou Zcash (imports ci-dessus) ; la relecture viendra par eux (cargo vet suggest)."
-
 [[exemptions.foreign-types-macros]]
 version = "0.2.4"
 criteria = "safe-to-deploy"
@@ -870,9 +865,9 @@ criteria = "safe-to-deploy"
 notes = "Seulement dans le Cargo.lock de vanguard-fenetre : pour un autre système (macOS, iOS, Android, le web, Redox, UEFI) ou une option éteinte, jamais compilée pour ses deux cibles, x86_64 Linux et Windows (cargo tree, lot 1b). Exemptée à ce numéro sans relecture ; à relire si elle y entre."
 
 [[exemptions.pin-project-lite]]
-version = "0.2.17"
+version = "0.2.19"
 criteria = "safe-to-deploy"
-notes = "Caisse de base de l'écosystème Rust (structures, journal, macros d'erreur), sans accès au système de son côté. Exemptée à ce numéro au lot 1b : aucune relecture publiée chez Mozilla, Google, Bytecode Alliance, ISRG ou Zcash (imports ci-dessus) ; la relecture viendra par eux (cargo vet suggest)."
+notes = "0.2.17 retirée de crates.io (yanked, cargo audit le 4 déc. 2026) ; 0.2.19 du même auteur, qui était déjà exempté"
 
 [[exemptions.piper]]
 version = "0.2.5"
@@ -901,11 +896,6 @@ notes = "Famille images et texte (image, png, Linebender) : ne décode que les p
 
 [[exemptions.portable-atomic]]
 version = "1.15.0"
-criteria = "safe-to-deploy"
-notes = "Seulement dans le Cargo.lock de vanguard-fenetre : pour un autre système (macOS, iOS, Android, le web, Redox, UEFI) ou une option éteinte, jamais compilée pour ses deux cibles, x86_64 Linux et Windows (cargo tree, lot 1b). Exemptée à ce numéro sans relecture ; à relire si elle y entre."
-
-[[exemptions.portable-atomic-util]]
-version = "0.2.8"
 criteria = "safe-to-deploy"
 notes = "Seulement dans le Cargo.lock de vanguard-fenetre : pour un autre système (macOS, iOS, Android, le web, Redox, UEFI) ou une option éteinte, jamais compilée pour ses deux cibles, x86_64 Linux et Windows (cargo tree, lot 1b). Exemptée à ce numéro sans relecture ; à relire si elle y entre."
 
