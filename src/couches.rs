@@ -1077,15 +1077,17 @@ fn textes_aux_bornes() {
 #[test]
 fn forme_de_la_base_aux_bornes() {
     let kani = format!("#[cfg(kani)]\n#[path = \"{}\"]\nmod preuves;", SORTIE_KANI.1);
-    assert_eq!(
-        forme_d_une_crate(
-            BASE_SRC,
-            "jsonc.rs",
-            "#[cfg(test)]\nmod tests { const B: &[u8] = include_bytes!(\"x\"); }"
-        )
-        .0,
-        Vec::<String>::new()
-    );
+    for sain in [
+        "#[cfg(test)]\nmod tests { const B: &[u8] = include_bytes!(\"x\"); }",
+        "fn f() {}\n#[cfg(test)]\nmod tests;",
+        "#[cfg(test)]\nmod tests { mod tests { } fn g() {} }",
+    ] {
+        assert_eq!(
+            forme_d_une_crate(BASE_SRC, "jsonc.rs", sain).0,
+            Vec::<String>::new(),
+            "{sain}"
+        );
+    }
     for (fichier, texte, attendu) in [
         (
             "adresses.rs",
@@ -1112,6 +1114,32 @@ fn forme_de_la_base_aux_bornes() {
             "lib.rs",
             "#[macro_use] extern crate x;",
             "base/src/lib.rs : `macro_use`",
+        ),
+        // B2-gardes-02 : un module d'essais de nom seulement, ou du code après le module d'essais.
+        (
+            "lib.rs",
+            "pub mod tests;",
+            "base/src/lib.rs : module `tests` hors de #[cfg(test)]",
+        ),
+        (
+            "lib.rs",
+            "mod a { mod attests; }",
+            "base/src/lib.rs : module `attests` hors de #[cfg(test)]",
+        ),
+        (
+            "systeme.rs",
+            "mod tests { }\nfn f() {}",
+            "base/src/systeme.rs : module `tests` hors de #[cfg(test)]",
+        ),
+        (
+            "systeme.rs",
+            "#[cfg(test)]\nmod petit {}\nfn f() { std::process::Command::new(\"x\"); }",
+            "base/src/systeme.rs : élément après un module #[cfg(test)]",
+        ),
+        (
+            "systeme.rs",
+            "mod a { #[cfg(test)]\nmod t {} }\nfn f() {}",
+            "base/src/systeme.rs : élément après un module #[cfg(test)]",
         ),
     ] {
         let (ecarts, kani_vu) = forme_d_une_crate(BASE_SRC, fichier, texte);
@@ -1637,6 +1665,8 @@ struct Forme<'a> {
     kani: Option<&'a syn::Attribute>,
     /// La profondeur dans des modules `#[cfg(test)]`.
     essai: usize,
+    /// Un module `#[cfg(test)]` a été fermé : tout élément qui suit, hors essais, est un écart.
+    apres_essai: bool,
     ecarts: Vec<String>,
     kani_vu: usize,
 }
@@ -1685,11 +1715,34 @@ impl Forme<'_> {
 }
 
 impl<'ast> Visit<'ast> for Forme<'ast> {
+    // B2-gardes-02 : les gardes qui lisent le code comme du texte (commande.rs, inventaire.rs, raison.rs, envois.rs)
+    // sautent un fichier ou un dossier en « tests » et s'arrêtent au premier `#[cfg(test)]\nmod` ou `\nmod tests` :
+    // un module de ce nom hors essais, ou du code écrit après un module d'essais, compileraient sans être lus.
+    fn visit_item(&mut self, i: &'ast Item) {
+        let kani = matches!(i, Item::Mod(m) if self.kani.is_some_and(|k| m.attrs.iter().any(|a| std::ptr::eq(k, a))));
+        if self.apres_essai && self.essai == 0 && !kani {
+            self.ecarts.push(format!(
+                "{} : élément après un module #[cfg(test)] (les gardes du texte s'arrêtent au premier module \
+                 d'essais)",
+                self.fichier
+            ));
+        }
+        visit::visit_item(self, i);
+    }
+
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
         let essai = usize::from(m.attrs.iter().any(|a| cfg_seul(a, "test")));
         self.essai += essai;
+        let nom = m.ident.unraw().to_string();
+        if nom.contains("tests") && self.essai == 0 {
+            self.ecarts.push(format!(
+                "{} : module `{nom}` hors de #[cfg(test)] (les gardes du texte sautent les noms en « tests »)",
+                self.fichier
+            ));
+        }
         visit::visit_item_mod(self, m);
         self.essai -= essai;
+        self.apres_essai |= essai == 1 && self.essai == 0;
     }
 
     fn visit_attribute(&mut self, a: &'ast syn::Attribute) {
@@ -1737,8 +1790,10 @@ impl<'ast> Visit<'ast> for Forme<'ast> {
 /// chaîne ne comptent pas), les mots comparés sans leur `r#`. Refusés, quel que soit le fichier visé (.rs ou non,
 /// dans lecteurs/src ou non : P2-reste-1) : tout attribut `path` (direct, par `cfg_attr` ou dans les jetons d'une
 /// macro), sauf `SORTIE_KANI` vérifiée à l'arbre ; `macro_use` ; `include!` partout, `include_str!` et
-/// `include_bytes!` hors d'un module `#[cfg(test)]` (appelées ou renommées par un `use`). `path` n'est lu que dans un
-/// attribut (`let path = …` est du code). Limite dans l'en-tête de ce fichier (`raccourci :`).
+/// `include_bytes!` hors d'un module `#[cfg(test)]` (appelées ou renommées par un `use`) ; un module dont le nom
+/// contient « tests » hors de `#[cfg(test)]`, et tout élément après un module `#[cfg(test)]` (sauf la preuve de Kani,
+/// sous `#[cfg(kani)]`). `path` n'est lu que dans un attribut (`let path = …` est du code). Limite dans l'en-tête de
+/// ce fichier (`raccourci :`).
 fn forme_des_lecteurs(fichier: &str, texte: &str) -> (Vec<String>, usize) {
     forme_d_une_crate(LECTEURS_SRC, fichier, texte)
 }
@@ -1760,6 +1815,7 @@ fn forme_d_une_crate(dossier: &str, fichier: &str, texte: &str) -> (Vec<String>,
         fichier: &chemin,
         kani,
         essai: 0,
+        apres_essai: false,
         ecarts: Vec::new(),
         kani_vu: 0,
     };
