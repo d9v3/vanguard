@@ -1955,7 +1955,12 @@ fn chaque_crate_garde_sa_forme() {
     );
     for dossier in crates {
         let (ecarts, lus, kani) = forme_du_dossier(dossier);
-        assert!(lus >= 8, "trop peu de fichiers lus dans {dossier} : {lus}");
+        // B3-garde-04 : lecteurs/src compte 11 fichiers, base/src 8 ; un fichier de moins lu se voit.
+        let plancher = if dossier == LECTEURS_SRC { 10 } else { 8 };
+        assert!(
+            lus >= plancher,
+            "trop peu de fichiers lus dans {dossier} : {lus} (au moins {plancher})"
+        );
         assert!(
             ecarts.is_empty(),
             "règles de forme de {dossier} :\n{}",
