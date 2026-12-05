@@ -6069,13 +6069,14 @@ fn outils_de_disque_quittes_sans_rien_ecrire() {
 const HORS_LIGNE: &[(&str, &str)] = &[("VANGUARD_HORS_LIGNE", "1")];
 
 /// Le délai de chaque lancement de la mise à jour depuis la clé : 60 s de calcul (empreintes BLAKE3 du programme de
-/// test, ~325 Mo, recopie, relecture), sous un plafond de 600 s d'horloge. Compté à l'horloge (60 s), il dépassait
-/// sous la charge de verifier.sh alors que le programme travaillait (fm4, g12, 4 passes sur 5 du lot lecteurs, 5 déc.
-/// 2026) ; seul, il rend la main en ~10 s. Une boucle sans fin reste prise au budget, un blocage au plafond.
+/// test, ~325 Mo, recopie, relecture), sous un plafond de 300 s d'horloge (cinq fois le budget, trente fois le temps
+/// seul). Compté à l'horloge (60 s), il dépassait sous la charge de verifier.sh alors que le programme travaillait
+/// (fm4, g12, 4 passes sur 5 du lot lecteurs, 5 déc. 2026) ; seul, il rend la main en ~10 s. Une boucle sans fin
+/// reste prise au budget, un blocage au plafond.
 #[cfg(target_os = "linux")]
 const DELAI_MISE_A_JOUR: Delai = Delai::Calcul {
     secondes: 60,
-    plafond: 600,
+    plafond: 300,
 };
 
 #[cfg(target_os = "linux")]
