@@ -931,7 +931,12 @@ fi
 #   bibliothèque (lib, proc-macro…) ne porte un nom que la porte admet ou réserve (std, core, alloc, proc_macro, test,
 #   serde_json, les RACINES_ADMISES de sources.rs), sauf serde_json lui-même, du registre. Un paquet au nom anodin
 #   avec `[lib] name = "alloc"` prendrait sinon le chemin `alloc::format!` sans aucun renommage (12e passe, R12-GARDE-1) ;
-# - Cargo.lock : chaque paquet autre que vanguard vient du registre crates.io, et seules les clés connues y sont ;
+#   Espace de travail (lot lecteurs) : exactement les paquets vanguard et vanguard-lecteurs (lecteurs/) ; celui-ci
+#   seulement sa bibliothèque lecteurs/src/lib.rs, sans script ni paquet de compilation, chaque dépendance du
+#   registre selon la même règle ; la seule dépendance par chemin admise est vanguard-lecteurs dans lecteurs/, sans
+#   renommage, registre ni plateforme (normale ou d'essai) ; lecteurs/ est lu par `cites` comme src/ ;
+# - Cargo.lock : chaque paquet autre que vanguard et vanguard-lecteurs (chacun une fois, sans source) vient du registre
+#   crates.io, et seules les clés connues y sont ;
 # - rust-toolchain.toml : seulement channel, profile, components et targets (pas de chaîne prise dans un dossier) ;
 # - aucun fichier hérité que les outils préfèrent au fichier jugé (4e re-contrôle) : .cargo/config (cargo le lit à la
 #   place de .cargo/config.toml) et rust-toolchain (rustup le lit à la place de rust-toolchain.toml) ;
@@ -962,8 +967,14 @@ garde_compilation() { # $1 : racine d'un dépôt ; écrit chaque écart, rien si
     echo " Cargo.toml non vérifié (cargo metadata ou jq absent, ou Cargo.toml illisible)"
   else
     jq -r --arg d "$d/" --arg r "$REGISTRE" '
-      if (.packages | length) != 1 then " Cargo.toml : plusieurs paquets"
-      else .packages[0] |
+      def hors_registre: .rename != null or .source != $r or .path != null or .registry != null
+        or ((.name | gsub("-"; "_")) | IN("std", "core", "alloc", "proc_macro", "test"));
+      def ecart: " Cargo.toml : dépendance renommée, hors du registre ou au nom de la bibliothèque standard : "
+        + ({name, rename, kind, target, source, path} | tojson);
+      ([.packages[].name] | sort) as $n |
+      (if $n == ["vanguard", "vanguard-lecteurs"] then empty
+       else " Cargo.toml : paquets de l'\''espace de travail hors de la liste : \($n | tojson)" end),
+        (.packages[] | select(.name == "vanguard") |
         ([.targets[] | {kind, src: (.src_path | ltrimstr($d))}] | sort) as $c |
         ([.dependencies[] | select(.kind == "build") | {name, source, rename, target, registry, path}]
           | sort_by(.name)) as $b |
@@ -974,11 +985,15 @@ garde_compilation() { # $1 : racine d'un dépôt ; écrit chaque écart, rien si
                     target: null, registry: null, path: null})) then empty
          else " Cargo.toml : paquets de compilation hors de la liste : \($b | tojson)" end),
         (.dependencies[]
-          | select(.rename != null or .source != $r or .path != null or .registry != null
-                   or ((.name | gsub("-"; "_")) | IN("std", "core", "alloc", "proc_macro", "test")))
-          | " Cargo.toml : dépendance renommée, hors du registre ou au nom de la bibliothèque standard : "
-            + ({name, rename, kind, target, source, path} | tojson))
-      end' <<<"$meta" || echo " Cargo.toml non vérifié (jq en échec)"
+          | select((.name == "vanguard-lecteurs" and .path == $d + "lecteurs" and .source == null
+                    and .rename == null and .registry == null and .target == null and IN(.kind; null, "dev")) | not)
+          | select(hors_registre) | ecart)),
+        (.packages[] | select(.name == "vanguard-lecteurs") |
+        ([.targets[] | {kind, src: (.src_path | ltrimstr($d))}]) as $c |
+        (if $c == [{kind: ["lib"], src: "lecteurs/src/lib.rs"}] then empty
+         else " lecteurs/Cargo.toml : cibles hors de la liste : \($c | tojson)" end),
+        (.dependencies[] | select(.kind == "build") | " lecteurs/Cargo.toml : paquet de compilation : \(.name)"),
+        (.dependencies[] | select(hors_registre) | " lecteurs/" + (ecart | ltrimstr(" "))))' <<<"$meta" || echo " Cargo.toml non vérifié (jq en échec)"
   fi
   if ! command -v jq >/dev/null ||
     ! meta=$(cd "$d" && cargo metadata --locked --offline --format-version 1 2>/dev/null); then
@@ -993,7 +1008,8 @@ garde_compilation() { # $1 : racine d'un dépôt ; écrit chaque écart, rien si
         + " MCP admet ou réserve"' <<<"$meta" || echo " paquets résolus non vérifiés (jq en échec)"
   fi
   awk -v r="$REGISTRE" '
-    function fin() { if (n == "vanguard") { v++; if (s != "") print " Cargo.lock : vanguard a une source" }
+    BEGIN { a["vanguard"]; a["vanguard-lecteurs"] }
+    function fin() { if (n == "vanguard" || n == "vanguard-lecteurs") { v[n]++; if (s != "") print " Cargo.lock : " n " a une source" }
                      else if (p && s != r) print " Cargo.lock : " n " ne vient pas du registre (" s ")" }
     /^#/ || /^$/ { next }
     /^version = [0-9]+$/ && !p { next }
@@ -1004,7 +1020,7 @@ garde_compilation() { # $1 : racine d'un dépôt ; écrit chaque écart, rien si
     p && /^checksum = "[0-9a-f]{64}"$/ { next }
     p && (/^dependencies = \[$/ || /^ "[^"]+",$/ || /^\]$/) { next }
     { print " Cargo.lock : ligne hors de la forme permise : " $0 }
-    END { fin(); if (v != 1) print " Cargo.lock : " v + 0 " paquet(s) vanguard" }' "$d/Cargo.lock" 2>/dev/null ||
+    END { fin(); for (n in a) if (v[n] != 1) print " Cargo.lock : " v[n] + 0 " paquet(s) " n }' "$d/Cargo.lock" 2>/dev/null ||
     echo " Cargo.lock illisible"
   grep -vxE '\s*(#.*)?|\[toolchain\]|(channel|profile) = "[A-Za-z0-9._-]+"|(components|targets) = \[("[A-Za-z0-9_-]+"(, )?)*\]' \
     "$d/rust-toolchain.toml" 2>/dev/null | sed 's/^/ rust-toolchain.toml : ligne hors de la forme permise : /'
@@ -1031,9 +1047,9 @@ garde_compilation() { # $1 : racine d'un dépôt ; écrit chaque écart, rien si
   fi
 }
 cites=$(grep -rnE 'assets/captures|captures/|partage\.png|index\.html|\.\./docs|"/?docs/|/docs"' \
-  "$DEPOT/src" "$DEPOT/build.rs" "$DEPOT/Cargo.toml" || true)
+  "$DEPOT/src" "$DEPOT/build.rs" "$DEPOT/Cargo.toml" "$DEPOT/lecteurs" || true)
 parcours=$(garde_compilation "$DEPOT" | tr '\n' ';')
-dans_la_liste=$(cd "$DEPOT" && find src -name '*.rs' | grep -E "$(grep -v '^#' .github/hors-code.txt | head -n 1)" || true)
+dans_la_liste=$(cd "$DEPOT" && find src lecteurs -name '*.rs' | grep -E "$(grep -v '^#' .github/hors-code.txt | head -n 1)" || true)
 [[ -z $dans_la_liste ]] || parcours+=" .rs de src/ dans la liste : $dans_la_liste"
 [[ -z $cites && -z $parcours ]] &&
   ok "liste hors compilation : ni src/, ni build.rs, ni Cargo.toml ne lisent les captures ou la page des fonctions" ||
@@ -1042,9 +1058,10 @@ dans_la_liste=$(cd "$DEPOT" && find src -name '*.rs' | grep -E "$(grep -v '^#' .
 # re-contrôle ou de sa famille) ; chaque défaut doit être vu, et nommé.
 G=$T/garde-compilation
 garde_copie() {
-  rm -rf "$G" && mkdir -p "$G/src/porte_mcp" "$G/tests" "$G/.cargo" &&
+  rm -rf "$G" && mkdir -p "$G/src/porte_mcp" "$G/tests" "$G/.cargo" "$G/lecteurs/src" &&
     cp "$DEPOT/build.rs" "$DEPOT/Cargo.toml" "$DEPOT/Cargo.lock" "$DEPOT/rust-toolchain.toml" "$G/" &&
     cp "$DEPOT/src/porte_mcp/sources.rs" "$G/src/porte_mcp/" && cp "$DEPOT/.cargo/config.toml" "$G/.cargo/" &&
+    cp "$DEPOT/lecteurs/Cargo.toml" "$G/lecteurs/" && : >"$G/lecteurs/src/lib.rs" &&
     : >"$G/src/main.rs" && : >"$G/tests/programme.rs" && git -C "$G" init -q && git -C "$G" add .
 }
 garde_copie && [[ -z $(garde_compilation "$G") ]] && ok "garde de compilation : une copie fidèle passe" ||
@@ -1099,6 +1116,27 @@ garde_copie && printf '\n[[package]]\nname = "voisin"\nversion = "0.1.0"\n' >>"$
   garde_voit "voisin ne vient pas du registre" "un paquet sans source dans Cargo.lock"
 garde_copie && printf '\n[[package]]\nname = "voisin"\nversion = "0.1.0"\nsource = "git+https://exemple.invalid/v"\n' \
   >>"$G/Cargo.lock" && garde_voit "voisin ne vient pas du registre" "un paquet git dans Cargo.lock"
+# L'espace de travail (lot lecteurs) : exactement vanguard et vanguard-lecteurs ; la bibliothèque sans script de
+# compilation ni paquet de compilation, ses dépendances du registre ; la seule dépendance par chemin admise est
+# vanguard-lecteurs, prise telle quelle dans lecteurs/, sans renommage ni plateforme ; elle aussi sans source au verrou.
+garde_copie && mkdir -p "$G/voisin/src" && : >"$G/voisin/src/lib.rs" &&
+  printf '[package]\nname = "voisin"\nversion = "0.1.0"\nedition = "2024"\n' >"$G/voisin/Cargo.toml" &&
+  sed -i 's/^members = \[".", "lecteurs"\]$/members = [".", "lecteurs", "voisin"]/' "$G/Cargo.toml" &&
+  garde_voit "paquets de l'espace de travail hors de la liste" "un 3e membre de l'espace de travail"
+garde_copie && sed -i 's/^\[package\]$/[package]\nbuild = "autre.rs"/' "$G/lecteurs/Cargo.toml" &&
+  : >"$G/lecteurs/autre.rs" &&
+  garde_voit "lecteurs/Cargo.toml : cibles hors de la liste" "un script de compilation dans lecteurs/Cargo.toml"
+garde_copie && sed -i 's/^\[dev-dependencies\]$/[build-dependencies]\nsyn = "2"\n\n&/' "$G/lecteurs/Cargo.toml" &&
+  garde_voit "lecteurs/Cargo.toml : paquet de compilation : syn" "un paquet de compilation dans lecteurs/Cargo.toml"
+garde_copie && mkdir -p "$G/voisin/src" && : >"$G/voisin/src/lib.rs" &&
+  printf '[package]\nname = "voisin"\nversion = "0.1.0"\nedition = "2024"\n' >"$G/voisin/Cargo.toml" &&
+  sed -i 's|^\[dependencies\]$|&\nvoisin = { path = "../voisin" }|' "$G/lecteurs/Cargo.toml" &&
+  garde_voit "lecteurs/Cargo.toml : dépendance renommée, hors du registre" "un paquet local dans lecteurs/Cargo.toml"
+garde_copie && sed -i 's/^\[target."cfg(unix)".dependencies\]$/&\nvanguard-lecteurs = { path = "lecteurs", version = "0.0.0" }/' \
+  "$G/Cargo.toml" && garde_voit '"name":"vanguard-lecteurs","rename":null,"kind":null,"target":"cfg(unix)"' \
+  "vanguard-lecteurs pris sous une cible (hors de la seule forme admise)"
+garde_copie && printf '\n[[package]]\nname = "vanguard-lecteurs"\nversion = "0.0.1"\nsource = "%s"\n' "$REGISTRE" \
+  >>"$G/Cargo.lock" && garde_voit "vanguard-lecteurs a une source" "un 2e vanguard-lecteurs, du registre, dans Cargo.lock"
 garde_copie && printf '\n[[patch.unused]]\nname = "voisin"\n' >>"$G/Cargo.lock" &&
   garde_voit "hors de la forme permise" "une section inconnue dans Cargo.lock"
 garde_copie && printf 'path = "/opt/rust"\n' >>"$G/rust-toolchain.toml" &&
