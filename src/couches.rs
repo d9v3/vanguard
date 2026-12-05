@@ -1297,8 +1297,10 @@ fn chemins_hors_de_sans_socle(fichier: &str, texte: &str) -> Vec<String> {
                         let suivi_de_deux_points = deux_points(i + 1);
                         let premier = i < 2 || !deux_points(i - 2);
                         // Un `::` de tête (`cfg_attr(unix, ::b::x)`) : devant lui, ni mot, ni groupe, ni `>` qui en
-                        // ferait la suite d'un chemin (`a::b`, `<T as X>::b`). Règle prudente : un doute juge
-                        // (B2-dch3-03).
+                        // ferait la suite d'un chemin (`a::b`, `<T as X>::b`) (B2-dch3-03). raccourci : derrière tout
+                        // `>` (fin de `<T as X>`, mais aussi flèche `->` ou comparaison) ou un groupe, le mot n'est
+                        // pas jugé ; limite sans cas connu (il faudrait un attribut qui lise ces jetons comme un
+                        // chemin), couverte par MACROS_SANS_SOCLE vide ; à juger si une macro y entre (B3-garde-03).
                         let derriere_un_deux_points_de_tete = i >= 2
                             && deux_points(i - 2)
                             && !matches!(
@@ -1598,6 +1600,7 @@ fn sans_socle_aux_bornes() {
         ("fn f() -> sha2::Sha512 { todo() }", "racines admises : `sha2::`"),
         ("fn f(x: <T as b::Trait>::A) {}", "racines admises : `b::`"),
         ("#[doc = b::X] fn f() {}", "racines admises : `b::`"),
+        ("#[doc = ::b::X] fn f() {}", "racines admises : `b::`"),
         ("#[allow(rustdoc::x)] fn f() {}", "racines admises : `rustdoc::`"),
         ("fn f() { let _ = (1, b::x()); }", "racines admises : `b::`"),
         ("fn f() { m!(); }", "macro hors de MACROS_SANS_SOCLE : `m!`"),
