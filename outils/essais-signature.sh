@@ -938,8 +938,8 @@ fi
 #   Fonctions (passe 2 du lot lecteurs) : la dépendance normale vers vanguard-lecteurs sans aucune fonction (celles
 #   par défaut, non optionnelle), celle d'essai avec « essais » seule ; la table [features] de vanguard-lecteurs est
 #   exactement { essais = [] } (aucune par défaut), celle de vanguard exactement { reception = [] } ; `resolver = "3"`
-#   écrit en clair dans [workspace], seule ligne « resolver » des deux manifestes (le résolveur 1 réunirait les
-#   fonctions d'essai avec celles du programme). Au moment de la compilation, caisses-fenetre.sh --vanguard lit aussi
+#   dans [workspace], lu par tomllib (python3 -I), aucun autre résolveur dans les deux manifestes (le résolveur 1
+#   réunirait les fonctions d'essai avec celles du programme) ; une sortie vide de cargo metadata est « non vérifié ». Au moment de la compilation, caisses-fenetre.sh --vanguard lit aussi
 #   les fonctions de vanguard-lecteurs dans l'arbre de chaque cible : aucune ;
 # - Cargo.lock : chaque paquet autre que vanguard et vanguard-lecteurs (chacun une fois, sans source) vient du registre
 #   crates.io, et seules les clés connues y sont ;
@@ -954,7 +954,8 @@ fi
 #   vérifié », un échec.
 # Non vérifié ici, dit : src/ qui lirait un fichier de la liste autrement que par son nom écrit en clair (cites ne
 # voit ni include_str!(concat!(…)) ni une macro renommée), une macro procédurale d'un paquet ordinaire qui lirait le
-# disque, et la configuration de cargo hors du dépôt (~/.cargo). Sans cargo ou sans jq : « non vérifié », un échec.
+# disque, et la configuration de cargo hors du dépôt (~/.cargo). Sans cargo, jq ou python3 (tomllib) : « non vérifié »,
+# un échec.
 EMPREINTES_COMPILATION='c03a2da2136931bfa0e3082db8bb5b761cc14ef7e8f29d75364a2986115da657 build.rs
 0f816f8a4bea78c08d696f5f11aa596c7a057e49fb7e2e7ea9e813e1c185d693 src/porte_mcp/sources.rs
 a132b1fdb1a4e6ce3f3e4de078e3c048a0b8f7f040081fd8fac351e0185eb651 .cargo/config.toml'
@@ -969,8 +970,9 @@ garde_compilation() { # $1 : racine d'un dépôt ; écrit chaque écart, rien si
       echo " $fichier a changé (empreinte ${reelle:-absente} : relire tout le fichier, puis la reporter ici)"
   done <<<"$EMPREINTES_COMPILATION"
   if ! command -v jq >/dev/null ||
-    ! meta=$(cd "$d" && cargo metadata --no-deps --offline --format-version 1 2>/dev/null); then
-    echo " Cargo.toml non vérifié (cargo metadata ou jq absent, ou Cargo.toml illisible)"
+    ! meta=$(cd "$d" && cargo metadata --no-deps --offline --format-version 1 2>/dev/null) || [[ -z $meta ]]; then
+    # Une sortie vide (code 0) n'est pas un « rien à redire » : jq n'y lirait rien et ne dirait rien (P2-garde-signature-3).
+    echo " Cargo.toml non vérifié (cargo metadata ou jq absent, Cargo.toml illisible, ou sortie vide)"
   else
     jq -r --arg d "$d/" --arg r "$REGISTRE" '
       def hors_registre: .rename != null or .source != $r or .path != null or .registry != null
@@ -1013,16 +1015,32 @@ garde_compilation() { # $1 : racine d'un dépôt ; écrit chaque écart, rien si
         (.dependencies[] | select(.kind == "build") | " lecteurs/Cargo.toml : paquet de compilation : \(.name)"),
         (.dependencies[] | select(hors_registre) | " lecteurs/" + (ecart | ltrimstr(" "))))' <<<"$meta" || echo " Cargo.toml non vérifié (jq en échec)"
   fi
-  # Le résolveur, que cargo metadata ne dit pas : une seule ligne « resolver » hors commentaire dans les deux
-  # manifestes, `resolver = "3"` sous [workspace] (une clé pointée, une table en ligne ou un 2e résolveur sont refusés).
-  awk 'FNR == 1 { s = "" } /^\[/ { s = $0 } /^[[:space:]]*#/ { next } /resolver/ { n++; if (FILENAME ~ /\/Cargo\.toml$/ &&
-      FILENAME !~ /\/lecteurs\/Cargo\.toml$/ && s == "[workspace]" && $0 == "resolver = \"3\"") bon++ }
-    END { if (n != 1 || bon != 1) print " Cargo.toml : resolver = \"3\" pas écrit seul sous [workspace] (" n + 0 \
-      " ligne(s) « resolver »)" }' "$d/Cargo.toml" "$d/lecteurs/Cargo.toml" 2>/dev/null ||
-    echo " Cargo.toml ou lecteurs/Cargo.toml illisible (résolveur non vérifié)"
+  # Le résolveur, que cargo metadata ne dit pas, lu par un vrai lecteur de TOML (tomllib) et non plus ligne à ligne :
+  # une clé entre guillemets (`"resolver" = "1"`) et un faux bloc `[workspace]` dans une chaîne multiligne trompaient
+  # la règle d'avant (passe 3 du lot lecteurs, P2-garde-signature-2). Exigé : workspace.resolver == "3" à la racine,
+  # aucun package.resolver dans les deux manifestes, aucune table workspace dans lecteurs/Cargo.toml. Une lecture
+  # impossible (python3 ou tomllib absent, TOML invalide, clé en double) : « non vérifié », un échec.
+  python3 -I - "$d/Cargo.toml" "$d/lecteurs/Cargo.toml" <<'PY' 2>/dev/null ||
+import sys
+import tomllib
+
+racine, lecteurs = (tomllib.load(open(f, "rb")) for f in sys.argv[1:3])
+ecart = ' Cargo.toml : resolver = "3" pas écrit seul sous [workspace] ('
+espace = racine.get("workspace")
+if not isinstance(espace, dict) or espace.get("resolver") != "3":
+    lu = espace.get("resolver") if isinstance(espace, dict) else None
+    print(f"{ecart}workspace.resolver lu : {lu!r})")
+for nom, manifeste in (("Cargo.toml", racine), ("lecteurs/Cargo.toml", lecteurs)):
+    paquet = manifeste.get("package")
+    if not isinstance(paquet, dict) or "resolver" in paquet:
+        print(f"{ecart}un 2e résolveur : package.resolver dans {nom}, ou [package] absent)")
+if "workspace" in lecteurs:
+    print(f"{ecart}une table workspace dans lecteurs/Cargo.toml)")
+PY
+    echo " résolveur non vérifié (python3 ou tomllib absent, Cargo.toml ou lecteurs/Cargo.toml illisible ou invalide)"
   if ! command -v jq >/dev/null ||
-    ! meta=$(cd "$d" && cargo metadata --locked --offline --format-version 1 2>/dev/null); then
-    echo " paquets résolus non vérifiés (cargo metadata --locked --offline en échec : Cargo.lock pas à jour ou paquet absent du cache)"
+    ! meta=$(cd "$d" && cargo metadata --locked --offline --format-version 1 2>/dev/null) || [[ -z $meta ]]; then
+    echo " paquets résolus non vérifiés (cargo metadata --locked --offline en échec ou muet : Cargo.lock pas à jour ou paquet absent du cache)"
   else
     jq -r --arg r "$REGISTRE" '
       .packages[] | . as $p | .targets[]
@@ -1181,6 +1199,37 @@ garde_copie && sed -i '/^resolver = "3"$/d' "$G/Cargo.toml" &&
 garde_copie && printf '\n[workspace.package]\nresolver = "1"\n' >>"$G/lecteurs/Cargo.toml" &&
   garde_voit 'resolver = "3" pas écrit seul' "un 2e résolveur dans lecteurs/Cargo.toml" ||
   ko "garde de compilation : défaut « un 2e résolveur dans lecteurs/Cargo.toml » pas posé (rien de prouvé)"
+# Passe 3 (P2-garde-signature-2) : le résolveur lu par tomllib. Un faux bloc dans une chaîne multiligne et la vraie
+# clé entre guillemets (la règle ligne à ligne d'avant l'acceptait), un 2e résolveur à la racine (dans [package], ou
+# la clé en double sous [workspace] : un TOML invalide, « non vérifié »).
+garde_copie && grep -qx 'resolver = "3"' "$G/Cargo.toml" &&
+  sed -i 's/^resolver = "3"$/"resolver" = "1"/; s/^\[package\]$/[package.metadata.faux]\nnote = """\n[workspace]\nresolver = "3"\n"""\n\n&/' \
+    "$G/Cargo.toml" && grep -qx '"resolver" = "1"' "$G/Cargo.toml" &&
+  garde_voit "workspace.resolver lu : '1'" "le résolveur 1 en clé entre guillemets, un faux [workspace] dans une chaîne" ||
+  ko "garde de compilation : défaut « résolveur 1 entre guillemets, faux [workspace] » pas posé (rien de prouvé)"
+garde_copie && sed -i 's/^\[package\]$/&\nresolver = "1"/' "$G/Cargo.toml" &&
+  garde_voit "package.resolver dans Cargo.toml" "un 2e résolveur dans le [package] de la racine" ||
+  ko "garde de compilation : défaut « un 2e résolveur dans le [package] de la racine » pas posé (rien de prouvé)"
+garde_copie && sed -i 's/^resolver = "3"$/&\nresolver = "1"/' "$G/Cargo.toml" &&
+  garde_voit "résolveur non vérifié" "un 2e résolveur en double sous [workspace] de la racine" ||
+  ko "garde de compilation : défaut « un 2e résolveur en double sous [workspace] » pas posé (rien de prouvé)"
+garde_copie && sed -i 's/^resolver = "3"$/resolver = 3/' "$G/Cargo.toml" &&
+  garde_voit "workspace.resolver lu : 3)" "le résolveur écrit en nombre" ||
+  ko "garde de compilation : défaut « le résolveur écrit en nombre » pas posé (rien de prouvé)"
+# P2-garde-signature-4 : les deux autres écarts de la dépendance normale, prouvés un à un.
+for defaut in 'default-features = false' 'optional = true'; do
+  garde_copie && grep -qxF "$LECTEURS_NORMALE" "$G/Cargo.toml" &&
+    sed -i "s/^vanguard-lecteurs = { path = \"lecteurs\", version = \"0.0.0\" }\$/vanguard-lecteurs = { path = \"lecteurs\", version = \"0.0.0\", $defaut }/" \
+      "$G/Cargo.toml" && ! grep -qxF "$LECTEURS_NORMALE" "$G/Cargo.toml" &&
+    garde_voit "vanguard-lecteurs hors de ses deux formes" "« $defaut » sur la dépendance normale" ||
+    ko "garde de compilation : défaut « $defaut sur la dépendance normale » pas posé (rien de prouvé)"
+done
+# P2-garde-signature-3 : un cargo muet (code 0, rien écrit) n'est jamais un « rien à redire ».
+mkdir -p "$T/cargo-muet" && printf '#!/bin/sh\nexit 0\n' >"$T/cargo-muet/cargo" && chmod +x "$T/cargo-muet/cargo"
+garde_copie && { vu=$(PATH="$T/cargo-muet:$PATH" garde_compilation "$G") || :; } &&
+  [[ $vu == *"Cargo.toml non vérifié"*"sortie vide"* && $vu == *"paquets résolus non vérifiés"* ]] &&
+  ok "garde de compilation : cargo metadata muet (code 0, sortie vide) : non vérifié, des deux côtés" ||
+  ko "garde de compilation : cargo metadata muet pas vu ($vu)"
 garde_copie && sed -i 's/^reception = \[\]$/&\nessais = ["vanguard-lecteurs\/essais"]/' "$G/Cargo.toml" &&
   garde_voit "fonctions de vanguard hors de la liste" "une fonction de vanguard qui ouvre « essais »" ||
   ko "garde de compilation : défaut « une fonction de vanguard qui ouvre « essais » » pas posé (rien de prouvé)"
