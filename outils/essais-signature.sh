@@ -969,7 +969,7 @@ fi
 # disque, la configuration de cargo hors du dépôt (~/.cargo) et un profil changé par l'environnement de la compilation
 # (CARGO_PROFILE_RELEASE_*). Sans cargo, jq ou python3 (tomllib) : « non vérifié », un échec.
 EMPREINTES_COMPILATION='c03a2da2136931bfa0e3082db8bb5b761cc14ef7e8f29d75364a2986115da657 build.rs
-0f816f8a4bea78c08d696f5f11aa596c7a057e49fb7e2e7ea9e813e1c185d693 src/porte_mcp/sources.rs
+0d99bcb830a3c08d094fb595969f7b27e6f74b88d3e8816335b6c5a633c93379 src/porte_mcp/sources.rs
 a132b1fdb1a4e6ce3f3e4de078e3c048a0b8f7f040081fd8fac351e0185eb651 .cargo/config.toml'
 REGISTRE='registry+https://github.com/rust-lang/crates.io-index'
 garde_compilation() { # $1 : racine d'un dépôt ; écrit chaque écart, rien si tout est permis

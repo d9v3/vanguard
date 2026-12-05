@@ -73,7 +73,7 @@ use syn::visit::{self, Visit};
 use syn::{Attribute, Expr, ForeignItem, ImplItem, Item, Lit, Meta, Pat, Token, TraitItem, Type};
 
 /// Les macros de texte de Vanguard (src/langue.rs).
-const MACROS_DE_TEXTE: [&str; 7] = ["tr", "trf", "trp", "tre", "trw", "trwln", "trpr"];
+pub(crate) const MACROS_DE_TEXTE: [&str; 7] = ["tr", "trf", "trp", "tre", "trw", "trwln", "trpr"];
 /// Les macros qui n'écrivent que des essais.
 const MACROS_D_ESSAIS: [&str; 2] = ["proptest", "quickcheck"];
 /// Les attributs qui font d'une fonction un essai, écrits seuls (`#[test]`, `#[bench]`) : rustc ne retire du programme

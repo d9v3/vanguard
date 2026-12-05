@@ -940,11 +940,16 @@ fn chaque_crate_membre_est_lue() {
     assert_eq!(membres_de_l_espace(&format!("\n{sur_plusieurs_lignes}")), [".", "base"]);
 }
 
-/// Les macros de texte que build.rs lit pour le vocabulaire de la porte MCP (comme outils/textes.py). build.rs et
-/// textes.py ne lisent que src/ : un texte dans base/src ou lecteurs/src leur échapperait. Aucune n'y est appelée
-/// (Cargo les rend d'ailleurs inaccessibles : elles sont dans Vanguard) ; une macro locale du même nom se verrait ici,
-/// appelée directement ou dans les jetons d'une autre macro, et sa définition (`macro_rules!`) aussi.
-const MACROS_DE_TEXTE: [&str; 7] = ["tr", "trf", "trp", "tre", "trw", "trwln", "trpr"];
+// Les macros de texte que build.rs lit pour le vocabulaire de la porte MCP (comme outils/textes.py), sa liste même
+// (une seule, B2-gardes-06). build.rs et textes.py ne lisent que src/ : un texte dans base/src ou lecteurs/src leur
+// échapperait. Aucune n'y est appelée (Cargo les rend d'ailleurs inaccessibles : elles sont dans Vanguard) ; une
+// macro locale du même nom se verrait ici, appelée directement ou dans les jetons d'une autre macro, et sa
+// définition (`macro_rules!`) aussi.
+//
+// raccourci : seuls les noms des macros de texte sont lus ; un texte bilingue écrit autrement dans base/src ou
+// lecteurs/src (macro locale sous un autre nom, fonction qui choisit entre deux chaînes) ne se voit pas ; à revoir
+// quand une crate portera des textes.
+use crate::porte_mcp::sources::MACROS_DE_TEXTE;
 
 /// Les macros de texte appelées ou définies dans `texte` (le fichier `fichier`), « fichier : nom! » : à l'arbre, et
 /// dans les jetons d'une macro ou d'un attribut (un mot de `MACROS_DE_TEXTE` suivi de `!`, où qu'il soit).

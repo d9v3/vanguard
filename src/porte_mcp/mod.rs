@@ -13,9 +13,10 @@
 
 mod outils;
 mod rpc;
-// Lu par build.rs (le vocabulaire) ; ici, seulement pour ses essais.
+// Lu par build.rs (le vocabulaire) ; ici, seulement pour ses essais (et la liste des macros de texte, que
+// couches.rs reprend).
 #[cfg(test)]
-mod sources;
+pub(crate) mod sources;
 mod trame;
 mod vocabulaire;
 mod vues;
