@@ -464,7 +464,8 @@ attendre_execution() { # exécution, secondes au plus
 # Ce qui n'entre pas dans les programmes compilés, une liste fermée, plus étroite que .github/hors-code.txt (qui
 # compte aussi outils/, donc la recette de compilation) : les captures d'écran et l'image de partage du README, que
 # deployer.sh committe après la version (« Captures d'écran : vX.Y.Z »), et la page des fonctions (« Page des
-# fonctions : vX.Y.Z »). Ni src/, ni lecteurs/ (vanguard-lecteurs, la seule dépendance par chemin admise), ni
+# fonctions : vX.Y.Z »). Ni src/, ni lecteurs/ ni base/ (vanguard-lecteurs et van-base, les seules dépendances par chemin
+# admises), ni
 # build.rs, ni Cargo.toml ne citent ces chemins (relu par outils/essais-signature.sh) ; build.rs ne lit que des fichiers nommés (assets/oui.tsv, assets/yara/…,
 # assets/vanguard.ico…), pas des dossiers ; et outils/date-du-code.sh les saute (hors-code.txt les contient) : la
 # date gravée reste celle du code. Tout autre fichier, même hors du programme (.md, outils/, ci.yml), n'y est pas.

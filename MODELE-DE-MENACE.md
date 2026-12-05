@@ -1238,15 +1238,16 @@ commande refuse de démarrer (code 2) tant qu'elle n'a pas été essayée sur un
   (`OUT_DIR`), comme `use … as` qui renommerait `include!`. Le
   script de compilation (`build.rs`), la lecture qu'il inclut et la configuration de cargo du dépôt sont jugés par une
   empreinte de tout le fichier, et `Cargo.toml` par la liste exacte de ses cibles et de ses paquets de compilation
-  (`outils/essais-signature.sh`) : un changement y demande une relecture voulue. La crate des lecteurs (`lecteurs/`,
-  `vanguard-lecteurs`) est la seule dépendance par chemin admise : membre de l'espace de travail, sa bibliothèque
+  (`outils/essais-signature.sh`) : un changement y demande une relecture voulue. Les crates des lecteurs (`lecteurs/`,
+  `vanguard-lecteurs`) et de base (`base/`, `van-base`, sans aucune fonction ni forme d'essai) sont les seules
+  dépendances par chemin admises, nommées une à une (aucun motif `van-*`) : chacune membre de l'espace de travail, sa bibliothèque
   seule, sans script ni paquet de compilation, sans fonction dans le programme (`essais` réservée aux essais, résolveur
   3 lu par un vrai lecteur de TOML, l'arbre compilé relu par `outils/caisses-fenetre.sh --vanguard`, et la recette
   n'admet aucune option de ligne de commande qui changerait les fonctions compilées ; les variables d'environnement de
   cargo qu'elle ne retire pas, `CARGO_ALIAS_*`, `CARGO_RESOLVER_*`, `CARGO_UNSTABLE_*` et `RUSTC_BOOTSTRAP`, ne sont
-  pas vérifiées : limite d'avant ce lot, prévue au lot Signature) ; ses sources ne citent aucun chemin de la liste hors
-  compilation (relu comme `src/`), et la garde des couches (`src/couches.rs`, à l'arbre de `syn`) y refuse tout
-  `#[path]` (sauf la preuve de Kani, vérifiée à l'arbre), `#[macro_use]`, `include!`, et `include_str!` ou
+  pas vérifiées : limite d'avant ce lot, prévue au lot Signature) ; leurs sources ne citent aucun chemin de la liste hors
+  compilation (relues comme `src/`), et la garde des couches (`src/couches.rs`, à l'arbre de `syn`) y refuse tout
+  `#[path]` (sauf la preuve de Kani des lecteurs, vérifiée à l'arbre), `#[macro_use]`, `include!`, et `include_str!` ou
   `include_bytes!` hors d'un module `#[cfg(test)]`. Limite dite : un attribut engendré par une macro à métavariable
   (`#[$a]`) ne se voit pas à l'arbre, ni une macro d'une dépendance qui lirait un fichier. Le dépôt n'a ni fichier hérité que
   cargo ou rustup préférerait au fichier jugé (`.cargo/config`, `rust-toolchain`), ni aucun lien symbolique suivi par git (même

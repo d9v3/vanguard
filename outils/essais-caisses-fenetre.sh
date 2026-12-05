@@ -14,7 +14,7 @@
 #      Windows seulement dans vanguard Linux → 1 ; cargo tree en échec, un seul programme → 2. La crate des lecteurs
 #      ôtée seulement sous sa forme admise : au même nom d'une autre source, d'un autre dossier ou du registre → 1 ;
 #      compilée avec une fonction (ligne marquée « (*) » comprise) → 1 ; le membre ailleurs que dans lecteurs/, ou
-#      absent de la sortie {p} {f} → 2.
+#      absent de la sortie {p} {f} → 2. La crate de base (van-base, base/) de même : chaque cas, à son nom.
 #   2. --programmes : tout dans l'arbre de sa cible → 0 ; une caisse hors de l'arbre, ou d'une autre source que
 #      crates.io dans l'arbre (chemin local, source remplacée) → 1 ; rien de lisible dans un programme, programme
 #      absent ou cargo tree en échec → 2 (rien n'est conclu, jamais un vert).
@@ -58,10 +58,11 @@ WINDOWS=x86_64-pc-windows-gnu
 # sinon. metadata : chaque caisse de l'arbre sans source écrite est de crates.io, lue dans le registre de CARGO_HOME,
 # sauf celles de $CALE_ARBRES/<cible>.remplacees, lues dans une copie (une source remplacée : cargo garde l'identité
 # « crates.io ») ; $CALE_ARBRES/<cible>.metadata-echec le fait échouer. La racine de l'arbre : la fenêtre, ou vanguard
-# pour le Cargo.toml du dépôt (--vanguard), suivi alors de son membre vanguard-lecteurs (<dépôt>/lecteurs), avec les
-# fonctions de $CALE_ARBRES/lecteurs-fonctions quand le format demande {f} (aucune ligne si
-# $CALE_ARBRES/lecteurs-absent existe). metadata --no-deps : l'espace de travail,
-# vanguard et vanguard-lecteurs, dont le manifeste est <dépôt>/lecteurs/Cargo.toml ou $CALE_ARBRES/lecteurs-manifeste.
+# pour le Cargo.toml du dépôt (--vanguard), suivi alors de ses membres vanguard-lecteurs (<dépôt>/lecteurs) et van-base
+# (<dépôt>/base), avec les fonctions de $CALE_ARBRES/<lecteurs|base>-fonctions quand le format demande {f} (aucune
+# ligne si $CALE_ARBRES/<lecteurs|base>-absent existe). metadata --no-deps : l'espace de travail, vanguard,
+# vanguard-lecteurs et van-base, dont les manifestes sont <dépôt>/<lecteurs|base>/Cargo.toml ou
+# $CALE_ARBRES/<lecteurs|base>-manifeste.
 mkdir -p "$T/bin" "$T/arbres"
 cat >"$T/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
@@ -81,9 +82,11 @@ done
 depot=${manifeste%/Cargo.toml}
 if [[ $commande == metadata && -n $sans_deps ]]; then
   l=$(cat "$CALE_ARBRES/lecteurs-manifeste" 2>/dev/null || echo "$depot/lecteurs/Cargo.toml")
-  printf '{"workspace_members":["v","l"],"packages":[%s,%s]}\n' \
+  b=$(cat "$CALE_ARBRES/base-manifeste" 2>/dev/null || echo "$depot/base/Cargo.toml")
+  printf '{"workspace_members":["v","l","b"],"packages":[%s,%s,%s]}\n' \
     "{\"id\":\"v\",\"name\":\"vanguard\",\"version\":\"0.1.0\",\"manifest_path\":\"$manifeste\"}" \
-    "{\"id\":\"l\",\"name\":\"vanguard-lecteurs\",\"version\":\"0.0.0\",\"manifest_path\":\"$l\"}"
+    "{\"id\":\"l\",\"name\":\"vanguard-lecteurs\",\"version\":\"0.0.0\",\"manifest_path\":\"$l\"}" \
+    "{\"id\":\"b\",\"name\":\"van-base\",\"version\":\"0.0.0\",\"manifest_path\":\"$b\"}"
   exit 0
 fi
 f=$CALE_ARBRES/$cible.txt
@@ -110,12 +113,14 @@ if [[ $manifeste == */fenetre/Cargo.toml ]]; then
   echo "vanguard-fenetre v0.1.0 (/depot-invente/fenetre)"
 else
   echo "vanguard v0.1.0 ($depot)"
-  if [[ $format == *'{f}'* ]]; then
-    [[ -e $CALE_ARBRES/lecteurs-absent ]] ||
-      echo "vanguard-lecteurs v0.0.0 ($depot/lecteurs) $(cat "$CALE_ARBRES/lecteurs-fonctions" 2>/dev/null)"
-  else
-    echo "vanguard-lecteurs v0.0.0 ($depot/lecteurs)"
-  fi
+  for m in lecteurs:vanguard-lecteurs base:van-base; do
+    if [[ $format == *'{f}'* ]]; then
+      [[ -e $CALE_ARBRES/${m%%:*}-absent ]] ||
+        echo "${m#*:} v0.0.0 ($depot/${m%%:*}) $(cat "$CALE_ARBRES/${m%%:*}-fonctions" 2>/dev/null)"
+    else
+      echo "${m#*:} v0.0.0 ($depot/${m%%:*})"
+    fi
+  done
 fi
 # « nom version [suite] » devient « nom vversion [suite] » : la suite (« (proc-macro) », « (*) », une source autre que
 # crates.io) passe telle quelle, comme cargo tree l'écrit.
@@ -331,7 +336,7 @@ done
 arbre $MUSL "alpha 1.2.0" "beta 0.3.1"
 echo "/srv/copie-inventee/lecteurs/Cargo.toml" >"$T/arbres/lecteurs-manifeste"
 lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
-((CODE == 2)) && [[ $SORTIE == *"la crate des lecteurs n'est pas lue"* ]] &&
+((CODE == 2)) && [[ $SORTIE == *"aucun membre vanguard-lecteurs à "*"/lecteurs/Cargo.toml"*"n'est pas lue"* ]] &&
   ok "vanguard, le membre vanguard-lecteurs ailleurs que dans lecteurs/ : code 2" ||
   ko "vanguard, membre vanguard-lecteurs ailleurs : code $CODE ($SORTIE)"
 rm "$T/arbres/lecteurs-manifeste"
@@ -357,8 +362,43 @@ lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
   ok "vanguard, vanguard-lecteurs absent de la sortie {p} {f} : code 2, rien n'est conclu" ||
   ko "vanguard, vanguard-lecteurs absent de la sortie {p} {f} : code $CODE ($SORTIE)"
 rm "$T/arbres/lecteurs-absent"
+# La crate de base (van-base, base/) : la même forme admise, chaque écart à son nom (lot van-base).
+for ligne in "van-base 0.0.0 (https://exemple.invalid/base)|van-base 0.0.0 (autre source)" \
+  "van-base 0.0.0 (/srv/copie-inventee/base)|van-base 0.0.0 (chemin local)" \
+  "van-base 0.0.1|van-base 0.0.1"; do
+  arbre $MUSL "alpha 1.2.0" "beta 0.3.1" "${ligne%%|*}"
+  lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
+  ((CODE == 1)) && [[ $SORTIE == *"autre source que crates.io : ${ligne#*|}"* ]] &&
+    ok "vanguard, une caisse van-base hors de base/ (${ligne%%|*}) : code 1" ||
+    ko "vanguard, van-base hors de base/ (${ligne%%|*}) : code $CODE ($SORTIE)"
+done
+arbre $MUSL "alpha 1.2.0" "beta 0.3.1"
+echo "/srv/copie-inventee/base/Cargo.toml" >"$T/arbres/base-manifeste"
 lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
-((CODE == 0)) && ok "vanguard, la crate des lecteurs sous sa forme admise, sans fonction : code 0" ||
+((CODE == 2)) && [[ $SORTIE == *"aucun membre van-base à "*"/base/Cargo.toml"*"n'est pas lue"* ]] &&
+  ok "vanguard, le membre van-base ailleurs que dans base/ : code 2" ||
+  ko "vanguard, membre van-base ailleurs : code $CODE ($SORTIE)"
+rm "$T/arbres/base-manifeste"
+for fonctions in "essais" "essais (*)" "default"; do
+  echo "$fonctions" >"$T/arbres/base-fonctions"
+  lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
+  ((CODE == 1)) && [[ $SORTIE == *"$MUSL : van-base compilé avec des fonctions"*"[${fonctions% (\*)}]"* ]] &&
+    ok "vanguard, van-base compilé avec « $fonctions » : code 1" ||
+    ko "vanguard, van-base avec « $fonctions » : code $CODE ($SORTIE)"
+done
+echo "(*)" >"$T/arbres/base-fonctions"
+lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
+((CODE == 0)) && ok "vanguard, van-base sans fonction, ligne marquée « (*) » : code 0" ||
+  ko "vanguard, van-base sans fonction marqué « (*) » : code $CODE ($SORTIE)"
+rm "$T/arbres/base-fonctions"
+touch "$T/arbres/base-absent"
+lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
+((CODE == 2)) && [[ $SORTIE == *"van-base absent de l'arbre de $MUSL : rien n'est conclu"* ]] &&
+  ok "vanguard, van-base absent de la sortie {p} {f} : code 2, rien n'est conclu" ||
+  ko "vanguard, van-base absent de la sortie {p} {f} : code $CODE ($SORTIE)"
+rm "$T/arbres/base-absent"
+lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
+((CODE == 0)) && ok "vanguard, les crates des lecteurs et de base sous leur forme admise, sans fonction : code 0" ||
   ko "vanguard, la forme admise refusée : code $CODE ($SORTIE)"
 rm "$T/arbres/$MUSL.txt"
 lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
