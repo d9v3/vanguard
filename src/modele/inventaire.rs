@@ -1269,20 +1269,43 @@ mod tests {
     /// (base/src/lib.rs → « socle/lib.rs », lu aussi) ; lecteurs/src/pe.rs → « pe.rs », comme `crate::pe`
     /// (lecteurs/src/lib.rs → « lib.rs »).
     fn sources_sans_essais() -> BTreeMap<String, String> {
-        sources()
-            .into_iter()
-            .filter_map(|(f, code)| {
-                let relatif = if let Some(r) = f.strip_prefix("base/src/") {
-                    format!("socle/{r}")
-                } else {
-                    f.strip_prefix("lecteurs/src/").unwrap_or(&f).to_string()
-                };
-                let nom = relatif.rsplit('/').next().unwrap_or_default();
-                // Les commentaires retirés d'abord : un `#[cfg(test)]` cité dans un commentaire n'enlève rien.
-                let sans_commentaires = lexer_commentaires(&code);
-                (nom != "tests.rs" && nom != "essais.rs").then(|| (relatif, sans_essais(&sans_commentaires)))
-            })
-            .collect()
+        ranger_sans_essais(sources())
+    }
+
+    /// `sources_sans_essais` sur des fichiers donnés. Deux fichiers qui prennent le même nom (src/socle/x.rs et
+    /// base/src/x.rs, src/pe.rs et lecteurs/src/pe.rs) font paniquer : le second effacerait le premier, qui ne
+    /// serait plus lu par les gardes du sceau, sans bruit (B2-gardes-01).
+    fn ranger_sans_essais(fichiers: Vec<(String, String)>) -> BTreeMap<String, String> {
+        let mut rangees = BTreeMap::new();
+        for (f, code) in fichiers {
+            let relatif = if let Some(r) = f.strip_prefix("base/src/") {
+                format!("socle/{r}")
+            } else {
+                f.strip_prefix("lecteurs/src/").unwrap_or(&f).to_string()
+            };
+            let nom = relatif.rsplit('/').next().unwrap_or_default();
+            if nom == "tests.rs" || nom == "essais.rs" {
+                continue;
+            }
+            // Les commentaires retirés d'abord : un `#[cfg(test)]` cité dans un commentaire n'enlève rien.
+            let sans_commentaires = lexer_commentaires(&code);
+            assert!(
+                rangees
+                    .insert(relatif.clone(), sans_essais(&sans_commentaires))
+                    .is_none(),
+                "deux fichiers sous le même nom : {relatif} ({f} en second)"
+            );
+        }
+        rangees
+    }
+
+    #[test]
+    #[should_panic(expected = "deux fichiers sous le même nom : socle/systeme.rs")]
+    fn deux_fichiers_sous_le_meme_nom_font_paniquer() {
+        ranger_sans_essais(vec![
+            ("socle/systeme.rs".to_string(), "fn a() {}".to_string()),
+            ("base/src/systeme.rs".to_string(), "fn b() {}".to_string()),
+        ]);
     }
 
     /// Le code sans ses commentaires, ses littéraux gardés tels qu'écrits : un texte brut (`r"\\?\"`) récrit entre
