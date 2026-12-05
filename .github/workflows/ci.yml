@@ -348,9 +348,12 @@ jobs:
           # Sa fenêtre aussi (vanguard-fenetre, compilée d'abord ; vanguard grave son empreinte) : comparée de même.
           cp target/fenetre/x86_64-unknown-linux-gnu/release/vanguard-fenetre premiere/vanguard-fenetre
           cp target/fenetre/x86_64-pc-windows-gnu/release/vanguard-fenetre.exe premiere/vanguard-fenetre.exe
-          # Seuls les programmes sont recompilés (les dépendances restent) : ce sont eux que l'on compare.
-          cargo clean -p vanguard --release --target x86_64-unknown-linux-musl
-          cargo clean -p vanguard --release --target x86_64-pc-windows-gnu
+          # Seuls les programmes sont recompilés (les dépendances restent) : ce sont eux que l'on compare, avec la crate
+          # des lecteurs (lecteurs/), du code de Vanguard elle aussi.
+          for p in vanguard vanguard-lecteurs; do
+            cargo clean -p "$p" --release --target x86_64-unknown-linux-musl
+            cargo clean -p "$p" --release --target x86_64-pc-windows-gnu
+          done
           for t in x86_64-unknown-linux-gnu x86_64-pc-windows-gnu; do
             CARGO_TARGET_DIR=target/fenetre cargo clean -p vanguard-fenetre --release --target "$t" \
               --manifest-path fenetre/Cargo.toml

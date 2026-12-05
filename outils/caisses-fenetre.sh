@@ -67,12 +67,13 @@ RETIREES=(accesskit_unix accesskit_atspi_common atspi atspi-common atspi-proxies
 # forme inconnue : un arbre vide ou mal lu n'est pas un arbre sain.
 arbre() {
   local sortie remplacees
-  sortie=$(cargo tree -q --locked --manifest-path "$MANIFESTE" --target "$1" -e normal,build --prefix none \
-    --format '{p}') || { echo "✖ cargo tree a échoué pour $1 : rien n'est conclu" >&2; return 2; }
+  # -p : l'arbre du seul programme (le premier nom de PAQUET), pas celui de chaque membre de l'espace de travail.
+  sortie=$(cargo tree -q --locked --manifest-path "$MANIFESTE" -p "${PAQUET%%|*}" --target "$1" -e normal,build \
+    --prefix none --format '{p}') || { echo "✖ cargo tree a échoué pour $1 : rien n'est conclu" >&2; return 2; }
   sortie=$(sed -E 's/ \(\*\)$//; s/^([^ ]+ v[^ ]+) \(proc-macro\)/\1/
     s#^([^ ]+) v([^ ]+) \(/[^)]*\)$#\1 \2 (chemin local)#
     s#^([^ ]+) v([^ ]+) \(.*\)$#\1 \2 (autre source)#
-    s#^([^ ]+) v([^ ]+)$#\1 \2#' <<<"$sortie" | grep -v "^$PAQUET " | sort -u)
+    s#^([^ ]+) v([^ ]+)$#\1 \2#' <<<"$sortie" | grep -vE "^($PAQUET) " | sort -u)
   [[ -n $sortie ]] || { echo "✖ cargo tree n'a rien dit pour $1 : rien n'est conclu" >&2; return 2; }
   grep -qvE '^[A-Za-z0-9_-]+ [0-9][^ ]*( \((chemin local|autre source)\))?$' <<<"$sortie" &&
     { echo "✖ cargo tree a écrit pour $1 une ligne d'une forme inconnue : rien n'est conclu" >&2; return 2; }
@@ -188,7 +189,9 @@ fi
 if [[ ${1:-} == --vanguard ]]; then
   (($# == 3)) || { echo "outils/caisses-fenetre.sh --vanguard <vanguard Linux> <vanguard Windows>" >&2; exit 2; }
   MANIFESTE=$RACINE/Cargo.toml
-  PAQUET=vanguard
+  # Les deux membres de l'espace de travail (Cargo.toml de la racine) : vanguard et sa crate des lecteurs
+  # (lecteurs/, par son chemin, voulu), qui ne sont pas des caisses tierces.
+  PAQUET='vanguard|vanguard-lecteurs'
   CIBLES=(x86_64-unknown-linux-musl x86_64-pc-windows-gnu)
   set -- --programmes "$2" "$3"
 fi

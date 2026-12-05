@@ -58,9 +58,10 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.8
-# La GPL, seulement pour Vanguard lui-même.
+# La GPL, seulement pour Vanguard lui-même et sa crate des lecteurs (lecteurs/, du même dépôt).
 exceptions = [
     { crate = "vanguard", allow = ["GPL-3.0-or-later"] },
+    { crate = "vanguard-lecteurs", allow = ["GPL-3.0-or-later"] },
 ]
 unused-license-exception = "deny"
 

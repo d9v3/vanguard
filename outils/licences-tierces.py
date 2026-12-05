@@ -155,7 +155,8 @@ def paquets_embarques(manifeste, cible):
         text=True,
         env={**os.environ, "CARGO_TERM_COLOR": "never"},
     )
-    racine = meta["resolve"]["root"]
+    # Les membres de l'espace de travail (vanguard et sa crate des lecteurs, lecteurs/) ne sont pas des tiers.
+    maison = set(meta["workspace_members"])
     vus = {}
     for ligne in arbre.splitlines():
         champs = ligne.split()
@@ -165,7 +166,7 @@ def paquets_embarques(manifeste, cible):
         paquet = par_nom.get(cle)
         if paquet is None:
             raise SystemExit(f"cargo tree nomme un paquet absent de cargo metadata : {ligne}")
-        if paquet["id"] != racine:
+        if paquet["id"] not in maison:
             vus[cle] = paquet
     return list(vus.values())
 

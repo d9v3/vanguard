@@ -922,21 +922,21 @@ ligne() {
   fi
 }
 
-# L'unsafe de Vanguard (src/), compté à chaque passe : un bloc de plus se voit au résumé, et clippy exige son
+# L'unsafe de Vanguard (src/ et la crate des lecteurs, lecteurs/src/), compté à chaque passe : un bloc de plus se voit au résumé, et clippy exige son
 # `// SAFETY:`. Compté ici plutôt que par cargo-geiger, qui ne voit pas les blocs `unsafe extern` de l'édition 2024
 # (0.14.0), la forme de presque tous nos appels au système ; celui des dépendances relève de cargo vet.
 compte_unsafe() {
   local lignes
-  lignes=$(grep -rh --include='*.rs' 'unsafe' src | grep -vE '^[[:space:]]*//')
+  lignes=$(grep -rh --include='*.rs' 'unsafe' src lecteurs/src | grep -vE '^[[:space:]]*//')
   forme() { grep -oE "(^|[^_[:alnum:]])$1" <<<"$lignes" | wc -l; }
-  printf '      unsafe dans src/ : %s blocs, %s blocs extern, %s fn, %s impl, %s attributs\n' \
+  printf '      unsafe dans src/ et lecteurs/src/ : %s blocs, %s blocs extern, %s fn, %s impl, %s attributs\n' \
     "$(forme 'unsafe \{')" "$(forme 'unsafe extern')" "$(forme 'unsafe fn')" "$(forme 'unsafe impl')" "$(forme '#\[unsafe\(')"
   # Où le refus de la racine (#![deny(unsafe_code)]) est levé : un module de plus se voit au résumé, comme un module
   # de moins à refuser sans recours. La garde (chaque_module_fuzze_refuse_unsafe dans src/menu/tests.rs) veut chaque forme
   # seule sur sa ligne, et celles de module en tête du fichier : ces comptes sont exacts. Modules : les fichiers qui
   # portent la forme en colonne zéro ; éléments : les lignes, indentées ou non.
-  modules() { grep -rlx --include='*.rs' "$1" src | wc -l; }
-  elements() { grep -rxE --include='*.rs' "[[:space:]]*$1" src | wc -l; }
+  modules() { grep -rlx --include='*.rs' "$1" src lecteurs/src | wc -l; }
+  elements() { grep -rxE --include='*.rs' "[[:space:]]*$1" src lecteurs/src | wc -l; }
   printf '      unsafe_code levé : %s modules, %s éléments ; refusé sans recours : %s modules\n' \
     "$(modules '#!\[allow(unsafe_code)\]')" "$(elements '#\[allow\(unsafe_code\)\]')" "$(modules '#!\[forbid(unsafe_code)\]')"
 }

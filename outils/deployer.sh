@@ -169,7 +169,7 @@ compiler() {
   # déploiement local (--local) le permet, et son repère le dit (outils/publier-version.sh refuse alors de publier).
   # Un git status qui échoue n'écrit rien : jamais pris pour un code sans changement (relecture 0.94, N-2).
   local etat
-  etat=$(git status --porcelain -- src fenetre build.rs assets Cargo.toml Cargo.lock .cargo rust-toolchain.toml) ||
+  etat=$(git status --porcelain -- src fenetre build.rs assets Cargo.toml Cargo.lock .cargo rust-toolchain.toml lecteurs) ||
     etat="(git status a échoué : l'état du code ne se lit pas)"
   if [[ -z $LOCAL && -n $etat ]]; then
     echo "✖ Compilation refusée : le code a des changements non commités (git status) ; un programme publié est"

@@ -23,7 +23,7 @@ ignore = [
 ]
 
 # Les licences de deny.toml que l'arbre du banc rencontre, permissives. Une de plus demande d'abord une décision
-# (CLAUDE.md, « Nouvelle dépendance »). Le banc lui-même (GPL-3.0-or-later) est nommé. libfuzzer-sys, seul, y ajoute
+# (CLAUDE.md, « Nouvelle dépendance »). Le banc lui-même et la crate des lecteurs (GPL-3.0-or-later) sont nommés. libfuzzer-sys, seul, y ajoute
 # la NCSA (licence d'Illinois, celle de libFuzzer, venue de LLVM) : permissive, du même genre que MIT et BSD, et
 # n'entre que dans les programmes du banc, jamais dans Vanguard (LICENCES-TIERCES.txt ne la porte donc pas).
 [licenses]
@@ -36,6 +36,7 @@ allow = [
 confidence-threshold = 0.8
 exceptions = [
     { crate = "vanguard-fuzz", allow = ["GPL-3.0-or-later"] },
+    { crate = "vanguard-lecteurs", allow = ["GPL-3.0-or-later"] },
     { crate = "libfuzzer-sys", allow = ["NCSA"] },
 ]
 unused-license-exception = "deny"

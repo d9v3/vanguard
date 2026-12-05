@@ -182,8 +182,9 @@ rm -f "$REPERE"
 # L'arbre du programme lu avant la compilation : ce que cargo compile, c'est cet état-là.
 COMMIT=$(git rev-parse HEAD 2>/dev/null || echo inconnu)
 PROPRE=non
-# Ce que les programmes intègrent : vanguard, et sa fenêtre (fenetre/, dont l'empreinte est gravée dans vanguard).
-ARBRE=(src build.rs assets Cargo.toml Cargo.lock .cargo rust-toolchain.toml fenetre)
+# Ce que les programmes intègrent : vanguard, sa fenêtre (fenetre/, dont l'empreinte est gravée dans vanguard) et sa
+# crate des lecteurs (lecteurs/).
+ARBRE=(src build.rs assets Cargo.toml Cargo.lock .cargo rust-toolchain.toml fenetre lecteurs)
 if [[ $COMMIT != inconnu && -z $(git status --porcelain -- "${ARBRE[@]}" 2>/dev/null) ]]; then
   PROPRE=oui
 fi

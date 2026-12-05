@@ -3,7 +3,7 @@
 #
 # Pourquoi : écrits en clair dans le binaire, les noms de commandes d'outils offensifs et de contournements d'AMSI
 # suffisent à une signature d'antivirus pour prendre Vanguard pour l'outil qu'il traque (Defender a supprimé une
-# version sur la seule présence de « sekurlsa:: », « amsiscanbuffer »… ). src/masque.rs les brouille à la
+# version sur la seule présence de « sekurlsa:: », « amsiscanbuffer »… ). lecteurs/src/masque.rs les brouille à la
 # compilation ; ce script vérifie que le brouillage tient, dans les deux encodages (ASCII et UTF-16LE, celui de
 # PowerShell et du PE).
 #
@@ -70,9 +70,9 @@ else
     exit 1
   fi
   BINAIRES=("$LINUX_DEBUG")
-  # Le .exe et le release seulement s'ils sont là ET plus récents que src/ : un binaire plus ancien ne reflète plus
+  # Le .exe et le release seulement s'ils sont là ET plus récents que src/ et lecteurs/src/ : un binaire plus ancien ne reflète plus
   # le code (il sera recompilé avant d'être livré), l'inspecter ferait échouer à tort sur un vieux reste.
-  NEUF_SRC=$(find src -name '*.rs' -printf '%T@\n' | sort -n | tail -1)
+  NEUF_SRC=$(find src lecteurs/src -name '*.rs' -printf '%T@\n' | sort -n | tail -1)
   for autre in \
     "$CIBLE_DIR/$CIBLE_LINUX/release/vanguard" \
     "$CIBLE_DIR/x86_64-pc-windows-gnu/release/vanguard.exe" \
@@ -123,7 +123,7 @@ if ((INSPECTES == 0)); then
   exit 1
 fi
 if ((TROUVES > 0)); then
-  echo "$TROUVES binaire(s)/mot(s) en défaut : voir src/masque.rs (liste_masquee!/mot_masque!)"
+  echo "$TROUVES binaire(s)/mot(s) en défaut : voir lecteurs/src/masque.rs (liste_masquee!/mot_masque!)"
   exit 1
 fi
 echo "aucun mot d'attaque en clair dans $INSPECTES binaire(s)."

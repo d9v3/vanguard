@@ -61,7 +61,7 @@ def milliers(n: int) -> str:
 
 def lignes_de_rust() -> str:
     total = 0
-    for dossier in ("src", "tests"):
+    for dossier in ("src", "lecteurs/src", "tests"):
         for f in (RACINE / dossier).rglob("*.rs"):
             for ligne in f.read_text(encoding="utf-8").splitlines():
                 l = ligne.strip()
@@ -101,15 +101,15 @@ def regles() -> dict[str, int]:
 def securite() -> dict[str, int]:
     """Les nombres de la section « Sécurité de Vanguard lui-même », comptés à la source comme les règles : les hôtes
     de la liste fermée `HOTES` (src/http.rs), les cibles de fuzzing (fuzz/Cargo.toml), les preuves Kani
-    (outils/preuves/src), les modules qui portent `#![forbid(unsafe_code)]` en tête de ligne (comme le compte de
-    outils/verifier.sh), les cas du corpus de détection et les règles YARA de ReversingLabs."""
+    (outils/preuves/src), les modules de src/ et lecteurs/src/ qui portent `#![forbid(unsafe_code)]` en tête de ligne
+    (comme le compte de outils/verifier.sh), les cas du corpus de détection et les règles YARA de ReversingLabs."""
     http = (RACINE / "src/http.rs").read_text(encoding="utf-8")
     bloc = re.search(r"^(?:pub(?:\([a-z]+\))? )?const HOTES: &\[&str\] = &\[\n(.*?)^\];", http, re.S | re.M)
     hotes = len(re.findall(r'^\s*"[^"]+",', bloc.group(1), re.M)) if bloc else 0
     fuzz = len(re.findall(r"^\[\[bin\]\]", (RACINE / "fuzz/Cargo.toml").read_text(encoding="utf-8"), re.M))
     kani = sum(f.read_text(encoding="utf-8").count("#[kani::proof]")
                for f in (RACINE / "outils/preuves/src").rglob("*.rs"))
-    forbid = sum(1 for f in (RACINE / "src").rglob("*.rs")
+    forbid = sum(1 for dossier in ("src", "lecteurs/src") for f in (RACINE / dossier).rglob("*.rs")
                  if re.search(r"^#!\[forbid\(unsafe_code\)\]$", f.read_text(encoding="utf-8"), re.M))
     corpus = sum(1 for d in (RACINE / "tests/corpus-detection").iterdir() if (d / "attendu.toml").is_file())
     yara = len(re.findall(r"^rule\s", (RACINE / "assets/yara/reversinglabs.yara").read_text(encoding="utf-8"), re.M))

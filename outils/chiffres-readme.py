@@ -40,9 +40,10 @@ def page_fonctions():
 
 
 def unsafe() -> list[int]:
-    """Les cinq comptes de compte_unsafe (outils/verifier.sh) : les lignes de src/ qui contiennent « unsafe », sans
-    celles qui commencent par un commentaire, et chaque forme précédée d'autre chose qu'une lettre, un chiffre ou _."""
-    lignes = [ligne for f in sorted((RACINE / "src").rglob("*.rs"))
+    """Les cinq comptes de compte_unsafe (outils/verifier.sh) : les lignes de src/ et lecteurs/src/ qui contiennent
+    « unsafe », sans celles qui commencent par un commentaire, et chaque forme précédée d'autre chose qu'une lettre,
+    un chiffre ou _."""
+    lignes = [ligne for dossier in ("src", "lecteurs/src") for f in sorted((RACINE / dossier).rglob("*.rs"))
               for ligne in f.read_text(encoding="utf-8").splitlines()
               if "unsafe" in ligne and not re.match(r"\s*//", ligne)]
 
