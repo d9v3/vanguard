@@ -6068,6 +6068,16 @@ fn outils_de_disque_quittes_sans_rien_ecrire() {
 #[cfg(target_os = "linux")]
 const HORS_LIGNE: &[(&str, &str)] = &[("VANGUARD_HORS_LIGNE", "1")];
 
+/// Le délai de chaque lancement de la mise à jour depuis la clé : 60 s de calcul (empreintes BLAKE3 du programme de
+/// test, ~325 Mo, recopie, relecture), sous un plafond de 600 s d'horloge. Compté à l'horloge (60 s), il dépassait
+/// sous la charge de verifier.sh alors que le programme travaillait (fm4, g12, 4 passes sur 5 du lot lecteurs, 5 déc.
+/// 2026) ; seul, il rend la main en ~10 s. Une boucle sans fin reste prise au budget, un blocage au plafond.
+#[cfg(target_os = "linux")]
+const DELAI_MISE_A_JOUR: Delai = Delai::Calcul {
+    secondes: 60,
+    plafond: 600,
+};
+
 #[cfg(target_os = "linux")]
 #[test]
 fn mise_a_jour_depuis_la_cle() {
@@ -6093,7 +6103,15 @@ fn mise_a_jour_depuis_la_cle() {
     let fenetre_cle = cle.join("Linux").join("vanguard-fenetre");
     std::fs::write(&fenetre_cle, "fenetre inventee").unwrap();
     // Refusée (Entrée) : rien ne change.
-    let refus = vanguard_dans_env(&sur_la_cle, &maison, "fr", &["se-mettre-a-jour"], "\n", 60, HORS_LIGNE);
+    let refus = vanguard_au_plus(
+        &sur_la_cle,
+        &maison,
+        "fr",
+        &["se-mettre-a-jour"],
+        "\n",
+        DELAI_MISE_A_JOUR,
+        HORS_LIGNE,
+    );
     assert_eq!(refus.code, Some(0), "{}", refus.erreurs);
     let t = sans_couleurs(&refus.texte);
     assert!(t.contains("d'avant la 0.78") && t.contains("La remplacer"), "{t}");
@@ -6103,7 +6121,15 @@ fn mise_a_jour_depuis_la_cle() {
         b"vieille copie, sans version grav\xc3\xa9e"
     );
     // Acceptée : la copie devient le programme de la clé, octet pour octet ; sa fenêtre n'est pas posée.
-    let accord = vanguard_dans_env(&sur_la_cle, &maison, "fr", &["se-mettre-a-jour"], "o\n", 60, HORS_LIGNE);
+    let accord = vanguard_au_plus(
+        &sur_la_cle,
+        &maison,
+        "fr",
+        &["se-mettre-a-jour"],
+        "o\n",
+        DELAI_MISE_A_JOUR,
+        HORS_LIGNE,
+    );
     let t = sans_couleurs(&accord.texte);
     assert!(t.contains("Copie de cet ordinateur mise à jour"), "{t}");
     assert!(t.contains("Non vérifié : la fenêtre de la clé n'est pas posée"), "{t}");
@@ -6114,13 +6140,29 @@ fn mise_a_jour_depuis_la_cle() {
     let identique = std::fs::read(&copie).unwrap() == std::fs::read(&sur_la_cle).unwrap();
     assert!(identique, "la copie n'est pas le programme de la clé");
     // Ensuite : à jour depuis la clé ; depuis la copie, renvoi vers la clé (jamais une clé seulement branchée).
-    let ensuite = vanguard_dans_env(&sur_la_cle, &maison, "fr", &["se-mettre-a-jour"], "", 60, HORS_LIGNE);
+    let ensuite = vanguard_au_plus(
+        &sur_la_cle,
+        &maison,
+        "fr",
+        &["se-mettre-a-jour"],
+        "",
+        DELAI_MISE_A_JOUR,
+        HORS_LIGNE,
+    );
     assert!(
         sans_couleurs(&ensuite.texte).contains("est à jour"),
         "{}",
         ensuite.texte
     );
-    let depuis_la_copie = vanguard_dans_env(&copie, &maison, "en", &["se-mettre-a-jour"], "", 60, HORS_LIGNE);
+    let depuis_la_copie = vanguard_au_plus(
+        &copie,
+        &maison,
+        "en",
+        &["se-mettre-a-jour"],
+        "",
+        DELAI_MISE_A_JOUR,
+        HORS_LIGNE,
+    );
     assert!(
         sans_couleurs(&depuis_la_copie.texte).contains("the update comes from"),
         "{}",
