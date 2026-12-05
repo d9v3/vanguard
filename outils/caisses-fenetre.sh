@@ -49,6 +49,8 @@ MANIFESTE=$RACINE/fenetre/Cargo.toml
 CIBLES=(x86_64-unknown-linux-gnu x86_64-pc-windows-gnu)
 # Le paquet jugé, ôté de son propre arbre.
 PAQUET=vanguard-fenetre
+# --vanguard seulement : la crate des lecteurs (vanguard-lecteurs), ôtée de l'arbre sous sa seule forme admise.
+LECTEURS=
 # La liste exacte par cible (nom et version), versionnée : elle ne change pas sans qu'on le voie dans le diff. Une
 # caisse de plus s'y ajoute (et passe à cargo deny et cargo vet), sa raison dans le message de commit : une liste n'a
 # pas de commentaire, --ecrire la récrit en entier ; une de moins s'en retire avec le code.
@@ -70,6 +72,11 @@ arbre() {
   # -p : l'arbre du seul programme (le premier nom de PAQUET), pas celui de chaque membre de l'espace de travail.
   sortie=$(cargo tree -q --locked --manifest-path "$MANIFESTE" -p "${PAQUET%%|*}" --target "$1" -e normal,build \
     --prefix none --format '{p}') || { echo "✖ cargo tree a échoué pour $1 : rien n'est conclu" >&2; return 2; }
+  if [[ -n $LECTEURS ]]; then
+    # La ligne exacte du membre jugé (nom, version, dossier lecteurs/), « (*) » compris, est ôtée ; toute autre ligne
+    # à ce nom reste, et sources_refusees la refuse.
+    sortie=$(awk -v a="$LECTEURS" '$0 != a && $0 != a " (*)"' <<<"$sortie")
+  fi
   sortie=$(sed -E 's/ \(\*\)$//; s/^([^ ]+ v[^ ]+) \(proc-macro\)/\1/
     s#^([^ ]+) v([^ ]+) \(/[^)]*\)$#\1 \2 (chemin local)#
     s#^([^ ]+) v([^ ]+) \(.*\)$#\1 \2 (autre source)#
@@ -106,9 +113,42 @@ for p in json.load(sys.stdin)["packages"]:
 ' "${CARGO_HOME:-$HOME/.cargo}"
 }
 
-# Les caisses d'une autre source que crates.io dans une liste (« nom version (source) » par ligne).
+# Les caisses d'une autre source que crates.io dans une liste (« nom version (source) » par ligne) ; avec --vanguard,
+# aussi toute ligne au nom de vanguard-lecteurs restée dans l'arbre (une copie du registre au même nom, par exemple).
 autres_sources() {
-  grep -E ' \((chemin local|autre source)\)$' <<<"$1"
+  grep -E ' \((chemin local|autre source)\)$'"${LECTEURS:+|^vanguard-lecteurs }" <<<"$1"
+}
+
+# --vanguard : la ligne que cargo tree écrit pour le membre vanguard-lecteurs de l'espace de travail, dont le
+# manifeste est $RACINE/lecteurs/Cargo.toml (cargo metadata, workspace_members) : « vanguard-lecteurs vX.Y.Z
+# (<dossier>) ». Le nom seul ne suffit pas : une caisse git, d'un autre dossier ou du registre au même nom serait ôtée
+# avec lui (relecture du lot lecteurs). Code 2 si cargo metadata échoue ou ne dit pas ce membre-là.
+lecteurs_admis() {
+  cargo metadata -q --locked --no-deps --format-version 1 --manifest-path "$MANIFESTE" | python3 -I -c '
+import json, sys
+m = json.load(sys.stdin)
+attendu = sys.argv[1] + "/lecteurs/Cargo.toml"
+vus = [p for p in m["packages"] if p["id"] in m["workspace_members"] and p["manifest_path"] == attendu]
+if len(vus) != 1 or vus[0]["name"] != "vanguard-lecteurs":
+    sys.exit(f"aucun membre vanguard-lecteurs à {attendu}")
+version, dossier = vus[0]["version"], attendu.removesuffix("/Cargo.toml")
+print(f"vanguard-lecteurs v{version} ({dossier})")
+' "$RACINE"
+}
+
+# --vanguard : les fonctions de vanguard-lecteurs dans l'arbre compilé d'une cible ; aucune n'est admise (« essais »,
+# les fabriques d'essai, jamais dans le programme publié). Dites, code 1 s'il y en a ; code 2 si cargo tree échoue ou
+# ne montre pas le membre.
+lecteurs_sans_fonction() { # cible
+  local f
+  f=$(cargo tree -q --locked --manifest-path "$MANIFESTE" -p "${PAQUET%%|*}" --target "$1" -e normal,build \
+    --prefix none --format '{p} {f}') || { echo "✖ cargo tree a échoué pour $1 : rien n'est conclu" >&2; return 2; }
+  f=$(awk -v a="$LECTEURS " 'index($0, a) == 1 { r = substr($0, length(a) + 1); sub(/ ?\(\*\)$/, "", r); print "[" r "]" }' \
+    <<<"$f" | sort -u)
+  [[ -n $f ]] || { echo "✖ vanguard-lecteurs absent de l'arbre de $1 : rien n'est conclu" >&2; return 2; }
+  [[ $f == "[]" ]] && return 0
+  echo "✖ $1 : vanguard-lecteurs compilé avec des fonctions (aucune n'est admise dans le programme) : $(paste -sd' ' - <<<"$f")"
+  return 1
 }
 
 # La liste versionnée d'une cible, triée. Code 2 si elle est absente, illisible, vide ou si une ligne n'a pas la forme
@@ -190,8 +230,10 @@ if [[ ${1:-} == --vanguard ]]; then
   (($# == 3)) || { echo "outils/caisses-fenetre.sh --vanguard <vanguard Linux> <vanguard Windows>" >&2; exit 2; }
   MANIFESTE=$RACINE/Cargo.toml
   # Les deux membres de l'espace de travail (Cargo.toml de la racine) : vanguard et sa crate des lecteurs
-  # (lecteurs/, par son chemin, voulu), qui ne sont pas des caisses tierces.
-  PAQUET='vanguard|vanguard-lecteurs'
+  # (lecteurs/, par son chemin, voulu), qui ne sont pas des caisses tierces. Celle-ci n'est ôtée que sous sa forme
+  # admise (lecteurs_admis), et sans aucune fonction (lecteurs_sans_fonction).
+  PAQUET=vanguard
+  LECTEURS=$(lecteurs_admis) || { echo "✖ cargo metadata : la crate des lecteurs n'est pas lue, rien n'est conclu" >&2; exit 2; }
   CIBLES=(x86_64-unknown-linux-musl x86_64-pc-windows-gnu)
   set -- --programmes "$2" "$3"
 fi
@@ -205,6 +247,10 @@ if [[ ${1:-} == --programmes ]]; then
     # Ronde 2 du 13 nov. 2026 : une autre source n'était refusée que par le mode sans argument, que la compilation
     # ne lance pas.
     sources_refusees "$cible" "$attendues" || CODE=1
+    if [[ -n $LECTEURS ]]; then
+      lecteurs_sans_fonction "$cible"
+      case $? in 0) ;; 1) CODE=1 ;; *) exit 2 ;; esac
+    fi
     vues=$(dans_programme "$programme") || { echo "✖ $programme : lecture impossible, rien n'est conclu" >&2; exit 2; }
     if [[ -z $vues ]]; then
       echo "✖ $programme : aucune caisse lue dans ses octets, rien n'est conclu" >&2

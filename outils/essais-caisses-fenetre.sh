@@ -9,7 +9,9 @@
 #      l'empreinte) sont refusées : le lecteur de la recette refuse pour de vrai. Et caisses-fenetre.sh --vanguard sur
 #      les deux vanguard, après leur compilation, avant le repère, son échec arrêtant tout (quatre recettes abîmées).
 #   2 bis. --vanguard : la même preuve, cibles musl et Windows, vanguard lui-même ôté de son arbre ; une caisse de
-#      Windows seulement dans vanguard Linux → 1 ; cargo tree en échec, un seul programme → 2.
+#      Windows seulement dans vanguard Linux → 1 ; cargo tree en échec, un seul programme → 2. La crate des lecteurs
+#      ôtée seulement sous sa forme admise : au même nom d'une autre source, d'un autre dossier ou du registre → 1 ;
+#      compilée avec une fonction → 1 ; le membre ailleurs que dans lecteurs/ → 2.
 #   2. --programmes : tout dans l'arbre de sa cible → 0 ; une caisse hors de l'arbre, ou d'une autre source que
 #      crates.io dans l'arbre (chemin local, source remplacée) → 1 ; rien de lisible dans un programme, programme
 #      absent ou cargo tree en échec → 2 (rien n'est conclu, jamais un vert).
@@ -53,21 +55,33 @@ WINDOWS=x86_64-pc-windows-gnu
 # sinon. metadata : chaque caisse de l'arbre sans source écrite est de crates.io, lue dans le registre de CARGO_HOME,
 # sauf celles de $CALE_ARBRES/<cible>.remplacees, lues dans une copie (une source remplacée : cargo garde l'identité
 # « crates.io ») ; $CALE_ARBRES/<cible>.metadata-echec le fait échouer. La racine de l'arbre : la fenêtre, ou vanguard
-# pour le Cargo.toml du dépôt (--vanguard).
+# pour le Cargo.toml du dépôt (--vanguard), suivi alors de son membre vanguard-lecteurs (<dépôt>/lecteurs), avec les
+# fonctions de $CALE_ARBRES/lecteurs-fonctions quand le format demande {f}. metadata --no-deps : l'espace de travail,
+# vanguard et vanguard-lecteurs, dont le manifeste est <dépôt>/lecteurs/Cargo.toml ou $CALE_ARBRES/lecteurs-manifeste.
 mkdir -p "$T/bin" "$T/arbres"
 cat >"$T/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 commande=${1:-}
 [[ $commande == tree || $commande == metadata ]] || exit 101
-cible= inverse= manifeste=
+cible= inverse= manifeste= format= sans_deps=
 while (($#)); do
   case $1 in
     --target | --filter-platform) cible=$2 && shift ;;
     --manifest-path) manifeste=$2 && shift ;;
+    --format) format=$2 && shift ;;
+    --no-deps) sans_deps=1 ;;
     -i) inverse=$2 && shift ;;
   esac
   shift
 done
+depot=${manifeste%/Cargo.toml}
+if [[ $commande == metadata && -n $sans_deps ]]; then
+  l=$(cat "$CALE_ARBRES/lecteurs-manifeste" 2>/dev/null || echo "$depot/lecteurs/Cargo.toml")
+  printf '{"workspace_members":["v","l"],"packages":[%s,%s]}\n' \
+    "{\"id\":\"v\",\"name\":\"vanguard\",\"version\":\"0.1.0\",\"manifest_path\":\"$manifeste\"}" \
+    "{\"id\":\"l\",\"name\":\"vanguard-lecteurs\",\"version\":\"0.0.0\",\"manifest_path\":\"$l\"}"
+  exit 0
+fi
 f=$CALE_ARBRES/$cible.txt
 [[ -f $f ]] || { echo "error: cale : pas d'arbre pour « $cible »" >&2; exit 101; }
 if [[ $commande == metadata ]]; then
@@ -91,7 +105,12 @@ fi
 if [[ $manifeste == */fenetre/Cargo.toml ]]; then
   echo "vanguard-fenetre v0.1.0 (/depot-invente/fenetre)"
 else
-  echo "vanguard v0.1.0 (/depot-invente)"
+  echo "vanguard v0.1.0 ($depot)"
+  if [[ $format == *'{f}'* ]]; then
+    echo "vanguard-lecteurs v0.0.0 ($depot/lecteurs) $(cat "$CALE_ARBRES/lecteurs-fonctions" 2>/dev/null)"
+  else
+    echo "vanguard-lecteurs v0.0.0 ($depot/lecteurs)"
+  fi
 fi
 # « nom version [suite] » devient « nom vversion [suite] » : la suite (« (proc-macro) », « (*) », une source autre que
 # crates.io) passe telle quelle, comme cargo tree l'écrit.
@@ -270,6 +289,34 @@ lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
 ((CODE == 1)) && [[ $SORTIE == *"beta 0.3.1 (chemin local)"* && $SORTIE != *"vanguard 0.1.0"* ]] &&
   ok "vanguard, une caisse par un chemin local : code 1 (vanguard lui-même n'est pas compté)" ||
   ko "vanguard, une caisse par un chemin local : code $CODE ($SORTIE)"
+# La crate des lecteurs n'est ôtée que sous sa forme admise (le membre de lecteurs/, sans fonction) : une caisse au
+# même nom d'une autre source, d'un autre dossier ou du registre reste, refusée (relecture du lot lecteurs).
+programme "$T/vanguard" alpha-1.2.0
+for ligne in "vanguard-lecteurs 0.0.0 (https://exemple.invalid/lecteurs)|vanguard-lecteurs 0.0.0 (autre source)" \
+  "vanguard-lecteurs 0.0.0 (/srv/copie-inventee/lecteurs)|vanguard-lecteurs 0.0.0 (chemin local)" \
+  "vanguard-lecteurs 0.0.1|vanguard-lecteurs 0.0.1"; do
+  arbre $MUSL "alpha 1.2.0" "beta 0.3.1" "${ligne%%|*}"
+  lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
+  ((CODE == 1)) && [[ $SORTIE == *"autre source que crates.io : ${ligne#*|}"* ]] &&
+    ok "vanguard, une caisse vanguard-lecteurs hors de lecteurs/ (${ligne%%|*}) : code 1" ||
+    ko "vanguard, vanguard-lecteurs hors de lecteurs/ (${ligne%%|*}) : code $CODE ($SORTIE)"
+done
+arbre $MUSL "alpha 1.2.0" "beta 0.3.1"
+echo "/srv/copie-inventee/lecteurs/Cargo.toml" >"$T/arbres/lecteurs-manifeste"
+lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
+((CODE == 2)) && [[ $SORTIE == *"la crate des lecteurs n'est pas lue"* ]] &&
+  ok "vanguard, le membre vanguard-lecteurs ailleurs que dans lecteurs/ : code 2" ||
+  ko "vanguard, membre vanguard-lecteurs ailleurs : code $CODE ($SORTIE)"
+rm "$T/arbres/lecteurs-manifeste"
+echo essais >"$T/arbres/lecteurs-fonctions"
+lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
+((CODE == 1)) && [[ $SORTIE == *"$MUSL : vanguard-lecteurs compilé avec des fonctions"*"[essais]"* ]] &&
+  ok "vanguard, vanguard-lecteurs compilé avec « essais » : code 1" ||
+  ko "vanguard, vanguard-lecteurs avec « essais » : code $CODE ($SORTIE)"
+rm "$T/arbres/lecteurs-fonctions"
+lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
+((CODE == 0)) && ok "vanguard, la crate des lecteurs sous sa forme admise, sans fonction : code 0" ||
+  ko "vanguard, la forme admise refusée : code $CODE ($SORTIE)"
 rm "$T/arbres/$MUSL.txt"
 lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
 ((CODE == 2)) && ok "vanguard, cargo tree en échec : code 2" ||
