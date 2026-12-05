@@ -1238,7 +1238,12 @@ commande refuse de démarrer (code 2) tant qu'elle n'a pas été essayée sur un
   (`OUT_DIR`), comme `use … as` qui renommerait `include!`. Le
   script de compilation (`build.rs`), la lecture qu'il inclut et la configuration de cargo du dépôt sont jugés par une
   empreinte de tout le fichier, et `Cargo.toml` par la liste exacte de ses cibles et de ses paquets de compilation
-  (`outils/essais-signature.sh`) : un changement y demande une relecture voulue. Le dépôt n'a ni fichier hérité que
+  (`outils/essais-signature.sh`) : un changement y demande une relecture voulue. La crate des lecteurs (`lecteurs/`,
+  `vanguard-lecteurs`) est la seule dépendance par chemin admise : membre de l'espace de travail, sa bibliothèque
+  seule, sans script ni paquet de compilation, sans fonction dans le programme (`essais` réservée aux essais, résolveur
+  3 écrit en clair, l'arbre compilé relu par `outils/caisses-fenetre.sh --vanguard`) ; ses sources ne citent aucun
+  chemin de la liste hors compilation (relu comme `src/`), et la garde des couches (`src/couches.rs`) y refuse un
+  `#[path]` qui sort de `lecteurs/src/` (sauf la preuve de Kani, nommée), `include!` et `#[macro_use]`. Le dépôt n'a ni fichier hérité que
   cargo ou rustup préférerait au fichier jugé (`.cargo/config`, `rust-toolchain`), ni aucun lien symbolique suivi par git (même
   sous `target/`), ni aucun lien non suivi hors de `target/` et `.git/` (`target` peut être un lien vers un autre
   disque) ; hors de la racine d'un dépôt git, les liens suivis sont « non vérifiés », un échec. Une macro à bras

@@ -1176,6 +1176,11 @@ to start (code 2) until it has been tried on a real Windows.
   that would rename `include!`. The build script (`build.rs`), the reading it includes and the
   repository's cargo configuration are judged by a hash of the whole file, and `Cargo.toml` by the exact list of its
   targets and build dependencies (`outils/essais-signature.sh`): a change there calls for a deliberate review. The
+  readers crate (`lecteurs/`, `vanguard-lecteurs`) is the only path dependency allowed: a workspace member, its library
+  only, with no build script or build dependency, and no feature in the program (`essais` kept for the tests,
+  resolver 3 written out, the compiled tree reread by `outils/caisses-fenetre.sh --vanguard`); its sources cite no path
+  of the outside-the-build list (reread like `src/`), and the layer guard (`src/couches.rs`) refuses there a
+  `#[path]` leaving `lecteurs/src/` (except the Kani proof, named), `include!` and `#[macro_use]`. The
   repository has no legacy file that cargo or rustup would prefer to the judged one (`.cargo/config`,
   `rust-toolchain`), no symbolic link tracked by git (even under `target/`), and
   no untracked link outside `target/` and `.git/` (`target` may be a link to another disk); outside the root of a git
