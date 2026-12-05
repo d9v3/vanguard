@@ -1242,7 +1242,9 @@ commande refuse de démarrer (code 2) tant qu'elle n'a pas été essayée sur un
   `vanguard-lecteurs`) est la seule dépendance par chemin admise : membre de l'espace de travail, sa bibliothèque
   seule, sans script ni paquet de compilation, sans fonction dans le programme (`essais` réservée aux essais, résolveur
   3 lu par un vrai lecteur de TOML, l'arbre compilé relu par `outils/caisses-fenetre.sh --vanguard`, et la recette
-  n'admet aucune option qui changerait les fonctions compilées) ; ses sources ne citent aucun chemin de la liste hors
+  n'admet aucune option de ligne de commande qui changerait les fonctions compilées ; les variables d'environnement de
+  cargo qu'elle ne retire pas, `CARGO_ALIAS_*`, `CARGO_RESOLVER_*`, `CARGO_UNSTABLE_*` et `RUSTC_BOOTSTRAP`, ne sont
+  pas vérifiées : limite d'avant ce lot, prévue au lot Signature) ; ses sources ne citent aucun chemin de la liste hors
   compilation (relu comme `src/`), et la garde des couches (`src/couches.rs`, à l'arbre de `syn`) y refuse tout
   `#[path]` (sauf la preuve de Kani, vérifiée à l'arbre), `#[macro_use]`, `include!`, et `include_str!` ou
   `include_bytes!` hors d'un module `#[cfg(test)]`. Limite dite : un attribut engendré par une macro à métavariable
