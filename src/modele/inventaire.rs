@@ -314,7 +314,8 @@ mod tests {
     use super::*;
     use std::collections::{BTreeMap, BTreeSet};
 
-    /// Les fichiers Rust de src, sans leurs modules de tests (leurs noms « essai-… » sont des dossiers jetables).
+    /// Les fichiers Rust de src et de base/src (la crate van-base, que Vanguard reprend sous `crate::socle`), sans
+    /// leurs modules de tests (leurs noms « essai-… » sont des dossiers jetables).
     fn sources() -> Vec<(String, String)> {
         fn parcourir(d: &std::path::Path, tous: &mut Vec<(String, String)>) {
             for e in std::fs::read_dir(d).unwrap().flatten() {
@@ -329,7 +330,9 @@ mod tests {
             }
         }
         let mut tous = Vec::new();
-        parcourir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut tous);
+        let racine = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        parcourir(&racine.join("src"), &mut tous);
+        parcourir(&racine.join("base/src"), &mut tous);
         tous
     }
 
@@ -1259,17 +1262,22 @@ mod tests {
     }
 
     /// Les sources de src par chemin relatif (« protection/pieges.rs »), sans les commentaires ni les essais ; les
-    /// fichiers de tests entiers (« plugins/tests.rs ») n'y sont pas.
+    /// fichiers de tests entiers (« plugins/tests.rs ») n'y sont pas. Ceux de base/src sous le nom que Vanguard leur
+    /// donne (base/src/une_fenetre.rs → « socle/une_fenetre.rs », comme `crate::socle::une_fenetre`), sans lib.rs.
     fn sources_sans_essais() -> BTreeMap<String, String> {
-        let racine = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let manifeste = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let (racine, base) = (manifeste.join("src"), manifeste.join("base/src"));
         sources()
             .into_iter()
             .filter_map(|(f, code)| {
-                let relatif = std::path::Path::new(&f)
-                    .strip_prefix(&racine)
-                    .ok()?
-                    .to_string_lossy()
-                    .replace('\\', "/");
+                let chemin = std::path::Path::new(&f);
+                let relatif = match chemin.strip_prefix(&base) {
+                    Ok(r) if r == std::path::Path::new("lib.rs") => return None,
+                    Ok(r) => std::path::Path::new("socle").join(r),
+                    Err(_) => chemin.strip_prefix(&racine).ok()?.to_path_buf(),
+                }
+                .to_string_lossy()
+                .replace('\\', "/");
                 let nom = relatif.rsplit('/').next().unwrap_or_default();
                 // Les commentaires retirés d'abord : un `#[cfg(test)]` cité dans un commentaire n'enlève rien.
                 let sans_commentaires = lexer_commentaires(&code);
