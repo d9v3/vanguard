@@ -950,8 +950,10 @@ fi
 #   d'essai avec « essais » seule, dans base/, sans renommage, registre ni plateforme ; base/ est lu par `cites` comme
 #   src/. Aucun motif (« van-* ») : chaque crate de plus se nomme ici ;
 #   Passe 2 du lot van-base : dans l'arbre résolu (cargo metadata complet, .resolve), aucun chemin de dépendance depuis
-#   van-base ni vanguard-lecteurs n'atteint ed25519-dalek ni curve25519-dalek (DC-H3 : la vérification des versions ne
-#   glisse pas dans une crate du socle) ; profile.release.overflow-checks == true, ni profile.release.package.* ni
+#   van-base ni vanguard-lecteurs n'atteint une bibliothèque qui sait vérifier Ed25519, nommée (passe 3) :
+#   ed25519-dalek, curve25519-dalek, ed25519, ed25519-compact, ed25519-zebra, ring, aws-lc-rs (DC-H3 : la
+#   vérification des versions ne glisse pas dans une crate du socle ; une autre, sous un autre nom, n'est pas vue) ; une
+#   racine sans nœud ni dépendance lue est « non vérifié » ; profile.release.overflow-checks == true, ni profile.release.package.* ni
 #   profile.release.build-override (lus par tomllib) ;
 # - Cargo.lock : chaque paquet autre que vanguard, van-base et vanguard-lecteurs (chacun une fois, sans source) vient du registre
 #   crates.io, et seules les clés connues y sont ;
@@ -1096,10 +1098,14 @@ PY
       | " paquet résolu \($p.name) \($p.version) : sa bibliothèque se nomme « \(.name) », un nom que la porte"
         + " MCP admet ou réserve"' <<<"$meta" || echo " paquets résolus non vérifiés (jq en échec)"
     # DC-H3 (B1-dc-h3-4) : dans l'arbre RÉSOLU (.resolve, toutes cibles et toutes sortes d'arêtes), aucun chemin de
-    # dépendance depuis van-base ni vanguard-lecteurs n'atteint ed25519-dalek ni curve25519-dalek, quel que soit le
-    # chemin (renommage, cible, héritage de [workspace.dependencies], dépendance de dépendance) : la vérification des
-    # versions ne peut pas glisser dans une crate du socle. Chaque racine lue se dit (« vu ») : une sortie muette, une
-    # racine introuvable ou jq en échec sont « non vérifié », jamais un « rien à redire ».
+    # dépendance depuis van-base ni vanguard-lecteurs n'atteint une bibliothèque qui sait vérifier Ed25519, quel que
+    # soit le chemin (renommage, cible, héritage de [workspace.dependencies], dépendance de dépendance) : la
+    # vérification des versions ne glisse pas dans une crate du socle par une de ces bibliothèques. raccourci : elles
+    # sont nommées (B2-signature-01 : ring, aws-lc-rs, ed25519-compact, ed25519-zebra en plus des deux dalek et des
+    # traits ed25519) ; une autre bibliothèque, ou du code écrit à la main, ne se voit pas ici ; à revoir quand le
+    # socle aura son dépôt (lot 8). Chaque racine lue se dit (« vu ») : une sortie muette, une racine introuvable, sans
+    # nœud ou sans aucune dépendance lue (B2-signature-02), ou jq en échec sont « non vérifié », jamais un « rien à
+    # redire ».
     local arbre
     arbre=$(jq -r '
       (.packages | map({key: .id, value: .}) | from_entries) as $p |
@@ -1108,10 +1114,13 @@ PY
       ["van-base", "vanguard-lecteurs"][] as $racine |
       [.packages[] | select(.name == $racine and .source == null) | .id] as $ids |
       if ($ids | length) != 1 then " arbre résolu : \($racine) introuvable ou en double"
+      elif ($g | has($ids[0]) | not) or (($g[$ids[0]] | length) == 0) then
+        " arbre résolu : \($racine) sans nœud ni dépendance lue"
       else
         ($ids | clos) as $atteints |
         "vu \($racine) \($atteints | length)",
-        ($atteints[] | $p[.] | select(.name | IN("ed25519-dalek", "curve25519-dalek"))
+        ($atteints[] | $p[.] | select(.name | IN("ed25519-dalek", "curve25519-dalek", "ed25519", "ed25519-compact",
+          "ed25519-zebra", "ring", "aws-lc-rs"))
           | " arbre résolu : \($racine) atteint \(.name) \(.version) (la vérification des versions pourrait y glisser,"
             + " DC-H3)")
       end' <<<"$meta" 2>/dev/null)
@@ -1439,6 +1448,11 @@ arbre_voit "arbre résolu : vanguard-lecteurs atteint curve25519-dalek $CURVE" "
   "curve25519-dalek pris par lecteurs/Cargo.toml sous une cible" \
   eval '[[ -n $CURVE ]] && sed -i "s/^\[target.\"cfg(unix)\".dependencies\]$/&\ncurve25519-dalek = { version = \"=$CURVE\", default-features = false }/" "$G/lecteurs/Cargo.toml" &&
     grep -q "^curve25519-dalek = " "$G/lecteurs/Cargo.toml"'
+# Passe 3 (B2-signature-01) : une autre bibliothèque qui sait vérifier Ed25519, déjà au verrou (ring, que vanguard
+# tire par ailleurs), prise par base/Cargo.toml.
+RING=$(awk '/^name = "ring"$/ { getline; gsub(/"/, "", $3); print $3; exit }' "$DEPOT/Cargo.lock")
+arbre_voit "arbre résolu : van-base atteint ring $RING" "" "ring pris par base/Cargo.toml" \
+  eval '[[ -n $RING ]] && base_sed "s/^\[dependencies\]$/&\nring = { version = \"=$RING\", default-features = false }/" base/Cargo.toml'
 # Une sortie complète sans arbre résolu (.resolve absent), ou une racine absente : « non vérifié », jamais un vert.
 mkdir -p "$T/cargo-sans-arbre" && printf '#!/bin/sh\nprintf %%s %q\n' \
   '{"packages":[{"id":"v","name":"vanguard","source":null,"targets":[],"dependencies":[]}]}' \
@@ -1447,6 +1461,14 @@ garde_copie && { vu=$(PATH="$T/cargo-sans-arbre:$PATH" garde_compilation "$G") |
   [[ $vu == *"arbre résolu non vérifié"* ]] &&
   ok "garde de compilation : cargo metadata sans arbre résolu ni crate du socle : non vérifié" ||
   ko "garde de compilation : cargo metadata sans arbre résolu pas vu ($vu)"
+# Passe 3 (B2-signature-02) : un arbre résolu présent mais vide (aucun nœud lu) n'est pas un « rien n'est atteint ».
+mkdir -p "$T/cargo-noeuds-vides" && printf '#!/bin/sh\nprintf %%s %q\n' \
+  '{"packages":[{"id":"v","name":"vanguard","source":null,"targets":[],"dependencies":[]},{"id":"b","name":"van-base","source":null,"targets":[],"dependencies":[]},{"id":"l","name":"vanguard-lecteurs","source":null,"targets":[],"dependencies":[]}],"resolve":{"nodes":[]}}' \
+  >"$T/cargo-noeuds-vides/cargo" && chmod +x "$T/cargo-noeuds-vides/cargo"
+garde_copie && { vu=$(PATH="$T/cargo-noeuds-vides:$PATH" garde_compilation "$G") || :; } &&
+  [[ $vu == *"arbre résolu : van-base sans nœud ni dépendance lue"* && $vu == *"arbre résolu non vérifié"* ]] &&
+  ok "garde de compilation : cargo metadata aux nœuds résolus vides : non vérifié" ||
+  ko "garde de compilation : nœuds résolus vides pas vus ($vu)"
 # Passe 2 du lot van-base (B1-garde-signature-5) : le profil du programme publié, lu par tomllib.
 garde_copie && printf '\n[profile.release.package.van-base]\noverflow-checks = false\n' >>"$G/Cargo.toml" &&
   garde_voit "profile.release.package refusé" "van-base sans vérification des dépassements dans la version publiée"
