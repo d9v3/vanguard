@@ -1241,9 +1241,12 @@ commande refuse de démarrer (code 2) tant qu'elle n'a pas été essayée sur un
   (`outils/essais-signature.sh`) : un changement y demande une relecture voulue. La crate des lecteurs (`lecteurs/`,
   `vanguard-lecteurs`) est la seule dépendance par chemin admise : membre de l'espace de travail, sa bibliothèque
   seule, sans script ni paquet de compilation, sans fonction dans le programme (`essais` réservée aux essais, résolveur
-  3 écrit en clair, l'arbre compilé relu par `outils/caisses-fenetre.sh --vanguard`) ; ses sources ne citent aucun
-  chemin de la liste hors compilation (relu comme `src/`), et la garde des couches (`src/couches.rs`) y refuse un
-  `#[path]` qui sort de `lecteurs/src/` (sauf la preuve de Kani, nommée), `include!` et `#[macro_use]`. Le dépôt n'a ni fichier hérité que
+  3 lu par un vrai lecteur de TOML, l'arbre compilé relu par `outils/caisses-fenetre.sh --vanguard`, et la recette
+  n'admet aucune option qui changerait les fonctions compilées) ; ses sources ne citent aucun chemin de la liste hors
+  compilation (relu comme `src/`), et la garde des couches (`src/couches.rs`, à l'arbre de `syn`) y refuse tout
+  `#[path]` (sauf la preuve de Kani, vérifiée à l'arbre), `#[macro_use]`, `include!`, et `include_str!` ou
+  `include_bytes!` hors d'un module `#[cfg(test)]`. Limite dite : un attribut engendré par une macro à métavariable
+  (`#[$a]`) ne se voit pas à l'arbre, ni une macro d'une dépendance qui lirait un fichier. Le dépôt n'a ni fichier hérité que
   cargo ou rustup préférerait au fichier jugé (`.cargo/config`, `rust-toolchain`), ni aucun lien symbolique suivi par git (même
   sous `target/`), ni aucun lien non suivi hors de `target/` et `.git/` (`target` peut être un lien vers un autre
   disque) ; hors de la racine d'un dépôt git, les liens suivis sont « non vérifiés », un échec. Une macro à bras

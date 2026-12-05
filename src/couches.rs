@@ -18,8 +18,15 @@
 //! le plus bas : ses fichiers ne peuvent rien importer de Vanguard, Cargo l'impose (une dépendance de Vanguard ne
 //! le voit pas, et un cycle entre crates est refusé) ; ils ne sont donc pas lus ici. Ce que src/main.rs en reprend
 //! (`use vanguard_lecteurs::…`) compte pour le pseudo-module `lecteurs`, du bas. build.rs ne lit que src/ : les
-//! fichiers de lecteurs/src gardent ici des règles de forme (`forme_des_lecteurs` : aucun `#[path]` qui en sort, sauf
-//! la preuve de Kani nommée, ni `include!`, ni `macro_use`).
+//! fichiers de lecteurs/src gardent ici des règles de forme (`forme_des_lecteurs`, lue à l'arbre de `syn`, mots
+//! comparés sans leur `r#`) : aucun attribut `path` (direct, par `cfg_attr`, dans les jetons d'une macro, vers quelque
+//! fichier que ce soit), sauf la preuve de Kani de sqlite.rs vérifiée à l'arbre ; ni `include!`, ni `macro_use` ;
+//! `include_str!` et `include_bytes!` dans un module `#[cfg(test)]` seulement (des données d'essai).
+//!
+//! raccourci : un attribut engendré par une macro à métavariable (`#[$a]`, `#[$($t)*]`, appelée avec
+//! `path = "…"`) ne se voit pas à l'arbre et n'est pas chassé ; une macro d'une dépendance qui lirait un fichier non
+//! plus (la crate n'en prend qu'une, miniz_oxide, sans macro de ce genre). À fermer si lecteurs/src prend une macro
+//! qui déclare un module, ou une dépendance à macros.
 //!
 //! raccourci : un lien se lit entre modules de tête, pas fichier par fichier, et une paire listée couvre chaque
 //! nouvel endroit qui la répète ; un `cfg(test)` posé sur une instruction, un champ ou un bras compte comme du
@@ -30,6 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use proc_macro2::{TokenStream, TokenTree};
+use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{ImplItem, Item, Meta, Token};
@@ -753,95 +761,178 @@ fn la_crate_des_lecteurs_est_vue() {
     );
 }
 
-/// La seule sortie de lecteurs/src admise par un attribut `path` : la preuve de Kani de sqlite.rs, sous `cfg(kani)`
-/// (outils/preuves/, jamais compilée ailleurs), écrite telle quelle.
+/// La seule sortie de lecteurs/src admise par un attribut `path` : la preuve de Kani de sqlite.rs, `mod preuves;` au
+/// premier niveau du fichier, sous `#[cfg(kani)]` (outils/preuves/, jamais compilée ailleurs), vérifiée à l'arbre.
 const SORTIE_KANI: (&str, &str) = ("sqlite.rs", "../../outils/preuves/src/preuve_sqlite.rs");
 
-/// Les écarts de forme d'un fichier de la crate des lecteurs (`fichier` : son chemin sous lecteurs/src), et le nombre
-/// de fois où la sortie de Kani y est prise. build.rs ne lit que src/ : sans ces règles, un fichier des lecteurs
-/// pourrait tirer du code d'ailleurs sans qu'aucune lecture le voie. Refusés : un attribut `path` (direct ou par
-/// `cfg_attr`) qui sort de lecteurs/src (sauf `SORTIE_KANI` sous `#[cfg(kani)]`), le mot `include` (la macro
-/// `include!`, appelée ou renommée par un `use`) et `macro_use`. Lu par jetons : un commentaire ou une chaîne ne
-/// comptent pas ; `path` n'est lu que dans un attribut (`let path = …` est du code).
-fn forme_des_lecteurs(fichier: &str, texte: &str) -> (Vec<String>, usize) {
-    fn sort_de_src(fichier: &str, chemin: &str) -> bool {
-        let mut dossier: Vec<&str> = fichier.split('/').collect();
-        dossier.pop();
-        if chemin.starts_with('/') || chemin.contains('\\') || chemin.contains(':') {
-            return true;
-        }
-        for c in chemin.split('/') {
-            match c {
-                "" | "." => {}
-                ".." => {
-                    if dossier.pop().is_none() {
-                        return true;
-                    }
-                }
-                _ => dossier.push(c),
+/// Les macros qui tirent un fichier dans la compilation : `include!` (du code), `include_str!` et `include_bytes!`
+/// (des données).
+const INCLUSIONS: [&str; 3] = ["include", "include_str", "include_bytes"];
+
+/// `#[cfg(<nom>)]` exactement, en attribut extérieur.
+fn cfg_seul(a: &syn::Attribute, nom: &str) -> bool {
+    matches!(a.style, syn::AttrStyle::Outer)
+        && matches!(&a.meta, Meta::List(l) if l.path.is_ident("cfg") && l.tokens.to_string() == nom)
+}
+
+/// L'attribut `path` de la preuve de Kani, si `m` en a exactement la forme, à l'arbre et non au texte (passe 3 du lot
+/// lecteurs, P2-reste-4 : un `#[cfg(kani)]` mis en commentaire passait la recherche dans le texte) : deux attributs
+/// extérieurs, `#[cfg(kani)]` puis `#[path = "<SORTIE_KANI.1>"]`, sur `mod preuves;` privé, sans corps.
+fn attribut_kani(m: &syn::ItemMod) -> Option<&syn::Attribute> {
+    let [cfg, chemin] = m.attrs.as_slice() else {
+        return None;
+    };
+    let Meta::NameValue(nv) = &chemin.meta else {
+        return None;
+    };
+    let syn::Expr::Lit(syn::ExprLit {
+        attrs,
+        lit: syn::Lit::Str(valeur),
+    }) = &nv.value
+    else {
+        return None;
+    };
+    (cfg_seul(cfg, "kani")
+        && matches!(chemin.style, syn::AttrStyle::Outer)
+        && nv.path.is_ident("path")
+        && attrs.is_empty()
+        && valeur.value() == SORTIE_KANI.1
+        && m.ident == "preuves"
+        && matches!(m.vis, syn::Visibility::Inherited)
+        && m.unsafety.is_none()
+        && m.content.is_none())
+    .then_some(chemin)
+}
+
+/// La lecture d'un fichier de lecteurs/src pour `forme_des_lecteurs`.
+struct Forme<'a> {
+    fichier: &'a str,
+    /// L'attribut `path` admis (la preuve de Kani), repéré au premier niveau de sqlite.rs.
+    kani: Option<&'a syn::Attribute>,
+    /// La profondeur dans des modules `#[cfg(test)]`.
+    essai: usize,
+    ecarts: Vec<String>,
+    kani_vu: usize,
+}
+
+impl Forme<'_> {
+    /// Un mot du fichier, sans son `r#` : une inclusion ou `macro_use` où qu'ils soient, `path` dans un attribut.
+    fn mot(&mut self, nom: &str, attribut: bool) {
+        let fichier = self.fichier;
+        if INCLUSIONS.contains(&nom) {
+            // Des données d'essai (`include_bytes!` d'une base SQLite inventée) n'entrent jamais au programme : admises
+            // dans un module `#[cfg(test)]`, rustc le retire hors essais. `include!` (du code) nulle part.
+            if nom == "include" || self.essai == 0 {
+                self.ecarts.push(format!(
+                    "lecteurs/src/{fichier} : `{nom}` (tire un fichier que rien ne lit ; données admises dans un \
+                     module #[cfg(test)] seulement)"
+                ));
             }
+        } else if nom == "macro_use" {
+            self.ecarts.push(format!(
+                "lecteurs/src/{fichier} : `macro_use` (répand des macros non suivies)"
+            ));
+        } else if attribut && nom == "path" {
+            self.ecarts.push(format!(
+                "lecteurs/src/{fichier} : `path` dans un attribut (cfg_attr ou jetons d'une macro) : refusé"
+            ));
         }
-        false
     }
-    fn jetons(fichier: &str, texte: &str, flux: TokenStream, attribut: bool, vu: &mut (Vec<String>, usize)) {
-        let arbres: Vec<TokenTree> = flux.into_iter().collect();
+
+    /// Les jetons opaques à l'arbre (liste d'un attribut, corps d'une macro) : `attribut` dit s'ils sont dans un
+    /// attribut, ou dans un groupe `[…]` qui suit `#` ou `#!`.
+    fn jetons(&mut self, flux: TokenStream, attribut: bool) {
         let mut precedent_diese = false;
-        for (i, t) in arbres.iter().enumerate() {
-            match t {
+        for t in flux {
+            match &t {
                 TokenTree::Group(g) => {
                     let dans_attribut =
                         attribut || (precedent_diese && g.delimiter() == proc_macro2::Delimiter::Bracket);
-                    jetons(fichier, texte, g.stream(), dans_attribut, vu);
+                    self.jetons(g.stream(), dans_attribut);
                 }
-                TokenTree::Ident(id) if matches!(id.to_string().as_str(), "include" | "r#include") => {
-                    vu.0.push(format!(
-                        "lecteurs/src/{fichier} : `include` (la macro include! tire un fichier non lu)"
-                    ));
-                }
-                TokenTree::Ident(id) if id == "macro_use" => {
-                    vu.0.push(format!(
-                        "lecteurs/src/{fichier} : `macro_use` (répand des macros non suivies)"
-                    ));
-                }
-                TokenTree::Ident(id) if attribut && id == "path" => {
-                    let valeur = match (arbres.get(i + 1), arbres.get(i + 2)) {
-                        (Some(TokenTree::Punct(p)), Some(TokenTree::Literal(l))) if p.as_char() == '=' => {
-                            syn::parse_str::<syn::LitStr>(&l.to_string()).ok().map(|l| l.value())
-                        }
-                        _ => None,
-                    };
-                    match valeur {
-                        Some(c) if (fichier, c.as_str()) == SORTIE_KANI => {
-                            let ecrit = format!("#[cfg(kani)]\n#[path = \"{}\"]\nmod preuves;", SORTIE_KANI.1);
-                            if texte.matches(&ecrit).count() == 1 {
-                                vu.1 += 1;
-                            } else {
-                                vu.0.push(format!(
-                                    "lecteurs/src/{fichier} : la preuve de Kani hors de sa forme ({ecrit:?})"
-                                ));
-                            }
-                        }
-                        Some(c) if !sort_de_src(fichier, &c) => {}
-                        Some(c) => {
-                            vu.0.push(format!("lecteurs/src/{fichier} : `path = {c:?}` sort de lecteurs/src"));
-                        }
-                        None => {
-                            vu.0.push(format!("lecteurs/src/{fichier} : `path` sans chemin écrit en clair"));
-                        }
-                    }
-                }
+                TokenTree::Ident(id) => self.mot(&id.unraw().to_string(), attribut),
                 _ => {}
             }
-            precedent_diese = matches!(t, TokenTree::Punct(p) if p.as_char() == '#')
-                || (precedent_diese && matches!(t, TokenTree::Punct(p) if p.as_char() == '!'));
+            precedent_diese = matches!(&t, TokenTree::Punct(p) if p.as_char() == '#')
+                || (precedent_diese && matches!(&t, TokenTree::Punct(p) if p.as_char() == '!'));
         }
     }
-    let flux: TokenStream = texte
-        .parse()
-        .unwrap_or_else(|e| panic!("lecteurs/src/{fichier} : illisible ({e:?})"));
-    let mut vu = (Vec::new(), 0);
-    jetons(fichier, texte, flux, false, &mut vu);
-    vu
+}
+
+impl<'ast> Visit<'ast> for Forme<'ast> {
+    fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+        let essai = usize::from(m.attrs.iter().any(|a| cfg_seul(a, "test")));
+        self.essai += essai;
+        visit::visit_item_mod(self, m);
+        self.essai -= essai;
+    }
+
+    fn visit_attribute(&mut self, a: &'ast syn::Attribute) {
+        if a.path().segments.last().is_some_and(|s| s.ident.unraw() == "path") {
+            if self.kani.is_some_and(|k| std::ptr::eq(k, a)) {
+                self.kani_vu += 1;
+            } else {
+                let valeur = match &a.meta {
+                    Meta::NameValue(syn::MetaNameValue {
+                        value:
+                            syn::Expr::Lit(syn::ExprLit {
+                                lit: syn::Lit::Str(v), ..
+                            }),
+                        ..
+                    }) => format!(" = {:?}", v.value()),
+                    _ => String::new(),
+                };
+                self.ecarts.push(format!(
+                    "lecteurs/src/{} : attribut `path`{valeur} (seule la preuve de Kani de sqlite.rs, sous \
+                     #[cfg(kani)], est admise)",
+                    self.fichier
+                ));
+            }
+        }
+        visit::visit_attribute(self, a);
+    }
+
+    fn visit_ident(&mut self, id: &'ast proc_macro2::Ident) {
+        self.mot(&id.unraw().to_string(), false);
+    }
+
+    fn visit_meta_list(&mut self, l: &'ast syn::MetaList) {
+        self.visit_path(&l.path);
+        self.jetons(l.tokens.clone(), true);
+    }
+
+    fn visit_token_stream(&mut self, flux: &'ast TokenStream) {
+        self.jetons(flux.clone(), false);
+    }
+}
+
+/// Les écarts de forme d'un fichier de la crate des lecteurs (`fichier` : son chemin sous lecteurs/src), et le nombre
+/// de fois où la sortie de Kani y est prise. build.rs ne lit que src/ : sans ces règles, un fichier des lecteurs
+/// pourrait tirer du code d'ailleurs sans qu'aucune lecture le voie. Lu à l'arbre de `syn` (un commentaire ou une
+/// chaîne ne comptent pas), les mots comparés sans leur `r#`. Refusés, quel que soit le fichier visé (.rs ou non,
+/// dans lecteurs/src ou non : P2-reste-1) : tout attribut `path` (direct, par `cfg_attr` ou dans les jetons d'une
+/// macro), sauf `SORTIE_KANI` vérifiée à l'arbre ; `macro_use` ; `include!` partout, `include_str!` et
+/// `include_bytes!` hors d'un module `#[cfg(test)]` (appelées ou renommées par un `use`). `path` n'est lu que dans un
+/// attribut (`let path = …` est du code). Limite dans l'en-tête de ce fichier (`raccourci :`).
+fn forme_des_lecteurs(fichier: &str, texte: &str) -> (Vec<String>, usize) {
+    let arbre = syn::parse_file(texte).unwrap_or_else(|e| panic!("lecteurs/src/{fichier} : illisible ({e:?})"));
+    let kani = if fichier == SORTIE_KANI.0 {
+        arbre.items.iter().find_map(|i| match i {
+            Item::Mod(m) => attribut_kani(m),
+            _ => None,
+        })
+    } else {
+        None
+    };
+    let mut forme = Forme {
+        fichier,
+        kani,
+        essai: 0,
+        ecarts: Vec::new(),
+        kani_vu: 0,
+    };
+    forme.visit_file(&arbre);
+    (forme.ecarts, forme.kani_vu)
 }
 
 /// Les règles de forme de la crate des lecteurs (`forme_des_lecteurs`), sur chaque fichier de lecteurs/src.
@@ -884,19 +975,24 @@ fn la_crate_des_lecteurs_garde_sa_forme() {
     );
 }
 
-/// Les règles de forme sur des sources inventées : chaque défaut est vu, le reste passe.
+/// Les règles de forme sur des sources inventées : chaque défaut est vu, pour sa raison, le reste passe.
 #[test]
 fn forme_des_lecteurs_aux_bornes() {
     let kani = format!("#[cfg(kani)]\n#[path = \"{}\"]\nmod preuves;", SORTIE_KANI.1);
     for (fichier, texte) in [
-        ("archives/zip.rs", "#[path = \"../pe.rs\"] mod voisin;"),
-        ("lib.rs", "#[path = \"archives/./tar.rs\"] mod t;"),
         ("lib.rs", "fn f() { let path = \"../../src/main.rs\"; }"),
         (
             "lib.rs",
             "// include!(\"../x.rs\")\nconst A: &str = \"include!(macro_use)\";",
         ),
-        ("lib.rs", "const B: &[u8] = include_bytes!(\"../../assets/x\");"),
+        (
+            "sqlite.rs",
+            "#[cfg(test)]\nmod tests { const B: &[u8] = include_bytes!(\"../../assets/x\"); }",
+        ),
+        (
+            "lib.rs",
+            "#[cfg(test)]\nmod tests { mod a { const S: &str = include_str!(\"x\"); } }",
+        ),
         ("sqlite.rs", kani.as_str()),
     ] {
         assert_eq!(
@@ -906,28 +1002,85 @@ fn forme_des_lecteurs_aux_bornes() {
         );
     }
     assert_eq!(forme_des_lecteurs("sqlite.rs", &kani).1, 1);
-    for (fichier, texte) in [
-        ("lib.rs", "#[path = \"../../src/main.rs\"] mod x;"),
-        ("archives/zip.rs", "#[path = \"../../x.rs\"] mod x;"),
-        ("lib.rs", "#[path = \"/etc/x.rs\"] mod x;"),
-        ("lib.rs", "#[cfg_attr(unix, path = \"../x.rs\")] mod x;"),
-        ("lib.rs", "mod a { #![path = \"../x\"] }"),
-        ("lib.rs", "include!(\"x.rs\");"),
-        ("lib.rs", "fn f() { std::include!(\"x.rs\"); }"),
-        ("lib.rs", "use std::include as inclure;"),
-        ("lib.rs", "#[macro_use] extern crate x;"),
-        ("lib.rs", "#[cfg_attr(unix, macro_use)] mod m;"),
+    let commentee = format!("// #[cfg(kani)]\n#[path = \"{}\"]\nmod preuves;", SORTIE_KANI.1);
+    let dans_un_commentaire = format!("/* {kani} */\n#[path = \"{}\"]\nmod autre;", SORTIE_KANI.1);
+    let en_double = format!("{kani}\nm! {{ #[path = \"{}\"] mod p; }}", SORTIE_KANI.1);
+    let imbriquee = format!("mod a {{ {kani} }}");
+    let par_cfg_attr = format!("#[cfg_attr(kani, path = \"{}\")]\nmod preuves;", SORTIE_KANI.1);
+    let path = "attribut `path`";
+    let path_jetons = "`path` dans un attribut";
+    for (fichier, texte, attendu) in [
+        // Tout `path`, même vers un fichier de lecteurs/src ou qui n'est pas en .rs (P2-reste-1), même `r#path`.
+        ("archives/zip.rs", "#[path = \"../pe.rs\"] mod voisin;", path),
+        ("lib.rs", "#[path = \"archives/./tar.rs\"] mod t;", path),
+        ("lib.rs", "#[path = \"a.inc\"] mod a;", path),
+        ("lib.rs", "#[path = \"../../src/main.rs\"] mod x;", path),
+        ("lib.rs", "#[path = \"/etc/x.rs\"] mod x;", path),
+        ("lib.rs", "#[r#path = \"../x.rs\"] mod x;", path),
+        ("lib.rs", "mod a { #![path = \"../x\"] }", path),
+        ("lib.rs", "#[cfg_attr(unix, path = \"../x.rs\")] mod x;", path_jetons),
+        ("lib.rs", "#[cfg_attr(unix, r#path = \"x.rs\")] mod x;", path_jetons),
+        (
+            "lib.rs",
+            "#[cfg_attr(a, cfg_attr(b, path = \"x.rs\"))] mod x;",
+            path_jetons,
+        ),
+        ("lib.rs", "m! { #[path = \"x.rs\"] mod x; }", path_jetons),
+        (
+            "lib.rs",
+            "macro_rules! m { () => { #[r#path = \"x.rs\"] mod x; } }",
+            path_jetons,
+        ),
+        // Les inclusions, `r#` compris ; `include!` même dans les essais, les données hors d'eux.
+        ("lib.rs", "include!(\"x.rs\");", "`include`"),
+        ("lib.rs", "r#include!(\"x.rs\");", "`include`"),
+        ("lib.rs", "fn f() { std::include!(\"x.rs\"); }", "`include`"),
+        ("lib.rs", "use std::include as inclure;", "`include`"),
+        ("lib.rs", "#[cfg(test)]\nmod tests { include!(\"x.rs\"); }", "`include`"),
+        (
+            "lib.rs",
+            "const B: &[u8] = include_bytes!(\"../../assets/x\");",
+            "`include_bytes`",
+        ),
+        ("lib.rs", "const B: &[u8] = r#include_bytes!(\"x\");", "`include_bytes`"),
+        (
+            "lib.rs",
+            "#[doc = include_str!(\"../../README.md\")]\nfn f() {}",
+            "`include_str`",
+        ),
+        ("lib.rs", "use std::include_str as lire;", "`include_str`"),
+        (
+            "lib.rs",
+            "#[cfg(not(test))]\nmod m { const B: &[u8] = include_bytes!(\"x\"); }",
+            "`include_bytes`",
+        ),
+        ("lib.rs", "m! { include_str!(\"x\") }", "`include_str`"),
+        // `macro_use`, `r#` compris.
+        ("lib.rs", "#[macro_use] extern crate x;", "`macro_use`"),
+        ("lib.rs", "#[r#macro_use] extern crate x;", "`macro_use`"),
+        ("lib.rs", "#[cfg_attr(unix, macro_use)] mod m;", "`macro_use`"),
+        ("lib.rs", "#[cfg_attr(unix, r#macro_use)] mod m;", "`macro_use`"),
+        // La preuve de Kani hors de sa forme exacte, vue à l'arbre (P2-reste-4).
         (
             "sqlite.rs",
             "#[path = \"../../outils/preuves/src/preuve_sqlite.rs\"] mod preuves;",
+            path,
         ),
-        ("pe.rs", kani.as_str()),
+        ("sqlite.rs", commentee.as_str(), path),
+        ("sqlite.rs", dans_un_commentaire.as_str(), path),
+        ("sqlite.rs", en_double.as_str(), path_jetons),
+        ("sqlite.rs", imbriquee.as_str(), path),
+        ("sqlite.rs", par_cfg_attr.as_str(), path_jetons),
+        ("pe.rs", kani.as_str(), path),
     ] {
+        let (ecarts, _) = forme_des_lecteurs(fichier, texte);
         assert!(
-            !forme_des_lecteurs(fichier, texte).0.is_empty(),
-            "pas vu : {fichier} : {texte}"
+            ecarts.iter().any(|e| e.contains(attendu)),
+            "pas vu ({attendu}) : {fichier} : {texte} ; écarts : {ecarts:?}"
         );
     }
+    assert_eq!(forme_des_lecteurs("sqlite.rs", &en_double).1, 1);
+    assert_eq!(forme_des_lecteurs("sqlite.rs", &commentee).1, 0);
 }
 
 /// Un `pub use` ne fait pas passer un lien interdit par un module permis : `socle` ré-exportant `machine` laisserait
