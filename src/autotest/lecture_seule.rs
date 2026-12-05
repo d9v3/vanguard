@@ -875,22 +875,27 @@ mod tests {
                 "{fichier} n'est plus déclaré sous #[cfg(test)] dans {parent} : il n'est plus exempté"
             );
         }
-        let mut a_voir = vec![racine.clone()];
+        // Tout le programme : src/, et les crates base/src/ et lecteurs/src/ (aucun de leurs fichiers n'est permis).
+        let mut a_voir: Vec<_> = crate::essais::sources_du_programme()
+            .into_iter()
+            .map(|(dossier, prefixe)| (dossier.clone(), dossier, prefixe))
+            .collect();
         let mut trouves = std::collections::BTreeMap::new();
         let mut lus = 0;
         let mut vus = std::collections::BTreeSet::new();
-        while let Some(d) = a_voir.pop() {
+        while let Some((d, depart, prefixe)) = a_voir.pop() {
             for e in std::fs::read_dir(&d).unwrap().flatten() {
                 let p = e.path();
                 if p.is_dir() {
-                    a_voir.push(p);
+                    a_voir.push((p, depart.clone(), prefixe));
                     continue;
                 }
                 if p.extension().is_none_or(|x| x != "rs") {
                     continue;
                 }
                 lus += 1;
-                let nom = p.strip_prefix(&racine).unwrap().to_string_lossy().replace('\\', "/");
+                let relatif = p.strip_prefix(&depart).unwrap().to_string_lossy().replace('\\', "/");
+                let nom = format!("{prefixe}{relatif}");
                 if ESSAIS_SEULS.iter().any(|(f, ..)| *f == nom) {
                     continue;
                 }

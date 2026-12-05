@@ -372,9 +372,10 @@ const EXTERNES: &[(&str, &str)] = &[(
     "flatpak, dépôt Flathub ajouté avant une installation acceptée",
 )];
 
-/// Les sources de src/ hors tests, par chemin relatif : (chemin, code sans le module de tests ni les commentaires).
+/// Les sources du programme hors tests (`essais::sources_du_programme` : src/, base/src/, lecteurs/src/), par chemin
+/// relatif préfixé : (chemin, code sans le module de tests ni les commentaires).
 fn sources() -> Vec<(String, String)> {
-    fn parcourir(base: &Path, dossier: &Path, sortie: &mut Vec<(String, String)>) {
+    fn parcourir(base: &Path, prefixe: &str, dossier: &Path, sortie: &mut Vec<(String, String)>) {
         let mut entrees: Vec<_> = std::fs::read_dir(dossier)
             .unwrap()
             .flatten()
@@ -385,7 +386,7 @@ fn sources() -> Vec<(String, String)> {
             let nom = chemin.file_name().and_then(|n| n.to_str()).unwrap_or_default();
             if chemin.is_dir() {
                 if nom != "tests" {
-                    parcourir(base, &chemin, sortie);
+                    parcourir(base, prefixe, &chemin, sortie);
                 }
             // Ce fichier-ci, tout entier de tests, écrit des exemples d'adresses.
             } else if chemin.extension().is_some_and(|e| e == "rs")
@@ -396,13 +397,14 @@ fn sources() -> Vec<(String, String)> {
                 let code = sans_tests(&texte);
                 let code: Vec<&str> = code.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
                 let relatif = chemin.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
-                sortie.push((relatif, code.join("\n")));
+                sortie.push((format!("{prefixe}{relatif}"), code.join("\n")));
             }
         }
     }
-    let base = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
     let mut sortie = Vec::new();
-    parcourir(base, base, &mut sortie);
+    for (base, prefixe) in crate::essais::sources_du_programme() {
+        parcourir(&base, prefixe, &base, &mut sortie);
+    }
     sortie
 }
 

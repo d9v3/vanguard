@@ -370,7 +370,11 @@ mod tests {
             }
             n
         }
-        let n = compter(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
+        // Tout le programme : src/, base/src/, lecteurs/src/.
+        let n: usize = crate::essais::sources_du_programme()
+            .iter()
+            .map(|(d, _)| compter(d))
+            .sum();
         assert!(n > 50, "{n} seulement : le compte ne lit plus les sources");
         assert!(
             n <= ERREURS_EN_TEXTE_AU_PLUS,

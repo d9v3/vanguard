@@ -527,10 +527,12 @@ pub(crate) mod tests {
     #[test]
     fn aucun_source_n_a_de_morceau_de_la_marque() {
         let m = marque_d_essai();
-        let mut a_lire = vec![
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests"),
-        ];
+        // Le programme (src/, base/src/, lecteurs/src/) et ses essais du dehors (tests/).
+        let mut a_lire: Vec<_> = crate::essais::sources_du_programme()
+            .into_iter()
+            .map(|(d, _)| d)
+            .collect();
+        a_lire.push(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests"));
         let mut lus = 0;
         while let Some(d) = a_lire.pop() {
             for e in std::fs::read_dir(&d).unwrap() {

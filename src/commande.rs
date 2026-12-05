@@ -1125,9 +1125,7 @@ mod tests {
     /// en vrai pour une commande ; celui-ci garde les autres appels.
     #[test]
     fn taille_du_terminal_jamais_par_le_repli_tput() {
-        let base = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
-        let mut fichiers = Vec::new();
-        super::tests_sh_chaine::sources(base, base, &mut fichiers);
+        let fichiers = super::tests_sh_chaine::sources_du_programme();
         // Coupé en deux pour que cette ligne-ci ne se compte pas elle-même.
         let motif = concat!("terminal::", "size()");
         let mut appels = Vec::new();
@@ -1143,7 +1141,7 @@ mod tests {
         assert!(appels[0].starts_with("ui.rs:"), "{appels:#?}");
     }
 
-    /// V-6 (relecture 0.95) : dans tout src/, hors des essais, aucun outil n'est lancé par un nom nu
+    /// V-6 (relecture 0.95) : dans tout le programme (src/, base/src/, lecteurs/src/), hors des essais, aucun outil n'est lancé par un nom nu
     /// (`Command::new("nom")`) ni par un nom reçu (`Command::new(cmd)`, `outil`, `programme`) : `par_le_systeme`.
     /// Les exceptions sont écrites ici, chacune avec sa raison ; une nouvelle ligne fait échouer l'essai. Un repli
     /// par nom nu (« …unwrap_or_else(|| "bwrap".into()) », W-5) compte aussi. Limite dite (W-5) : ce qui cherche
@@ -1184,9 +1182,7 @@ mod tests {
                 "macOS seulement : Homebrew dans le PATH",
             ),
         ];
-        let base = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
-        let mut fichiers = Vec::new();
-        super::tests_sh_chaine::sources(base, base, &mut fichiers);
+        let fichiers = super::tests_sh_chaine::sources_du_programme();
         let mut par_le_nom = Vec::new();
         for (fichier, source) in &fichiers {
             if fichier.ends_with("tests.rs") || fichier.contains("tests/") {
@@ -1427,6 +1423,18 @@ pub(crate) mod tests_sh_chaine {
             "propriétés et valeurs des ensembles fermés etat::PROPRIETES_NM, vérifiées juste avant",
         ),
     ];
+
+    /// Chaque fichier Rust du programme (`essais::sources_du_programme` : src/, base/src/, lecteurs/src/), par nom
+    /// relatif préfixé (« commande.rs », « base/src/systeme.rs »), avec son texte entier.
+    pub(super) fn sources_du_programme() -> Vec<(String, String)> {
+        let mut fichiers = Vec::new();
+        for (base, prefixe) in crate::essais::sources_du_programme() {
+            let mut ici = Vec::new();
+            sources(&base, &base, &mut ici);
+            fichiers.extend(ici.into_iter().map(|(nom, texte)| (format!("{prefixe}{nom}"), texte)));
+        }
+        fichiers
+    }
 
     pub(super) fn sources(dossier: &Path, base: &Path, sortie: &mut Vec<(String, String)>) {
         for e in std::fs::read_dir(dossier).unwrap().flatten() {
@@ -1710,13 +1718,11 @@ pub(crate) mod tests_sh_chaine {
         }
     }
 
-    /// Garde du lot Unix : aucune nouvelle commande d'élévation dans src/ (voir `SUDO_RESTANTS`), et chaque nombre
+    /// Garde du lot Unix : aucune nouvelle commande d'élévation dans le programme (voir `SUDO_RESTANTS`), et chaque nombre
     /// exact : un nombre qui baisse se baisse aussi dans la table, pour qu'un appel ajouté plus tard ne s'y cache pas.
     #[test]
     fn aucune_nouvelle_commande_sudo() {
-        let base = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
-        let mut fichiers = Vec::new();
-        sources(base, base, &mut fichiers);
+        let fichiers = sources_du_programme();
         let mut ecarts = Vec::new();
         for (nom, src) in &fichiers {
             let nom = nom.replace('\\', "/");
@@ -1790,9 +1796,7 @@ pub(crate) mod tests_sh_chaine {
     /// `spawn` directs, qui échapperaient à « voir » (Paramètres › Coulisses) : `crate::coulisses::Suivie` à la place.
     #[test]
     fn appels_directs_suivis() {
-        let base = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
-        let mut fichiers = Vec::new();
-        sources(base, base, &mut fichiers);
+        let fichiers = sources_du_programme();
         let mut directs = Vec::new();
         for (nom, src) in &fichiers {
             let nom = nom.replace('\\', "/");
@@ -1827,9 +1831,7 @@ pub(crate) mod tests_sh_chaine {
 
     #[test]
     fn textes_dans_sudo_et_rm_mis_entre_apostrophes() {
-        let base = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
-        let mut fichiers = Vec::new();
-        sources(base, base, &mut fichiers);
+        let fichiers = sources_du_programme();
         let mut nouveaux = Vec::new();
         let mut servies = vec![false; RELUES.len()];
         for (nom, src) in &fichiers {
@@ -1899,9 +1901,7 @@ pub(crate) mod tests_sh_chaine {
     /// dossier Démarrage absent faisait prendre le dossier courant pour des démarrages suspects.
     #[test]
     fn chemins_powershell_jamais_une_variable_nue() {
-        let base = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
-        let mut fichiers = Vec::new();
-        sources(base, base, &mut fichiers);
+        let fichiers = sources_du_programme();
         let mut nouveaux = Vec::new();
         let mut servies = vec![false; PS_RELUES.len()];
         for (nom, src) in &fichiers {
@@ -2251,9 +2251,7 @@ mod tests_noms_nus {
 
     #[test]
     fn aucun_programme_lance_par_son_seul_nom_sous_windows() {
-        let base = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
-        let mut fichiers = Vec::new();
-        super::tests_sh_chaine::sources(base, base, &mut fichiers);
+        let fichiers = super::tests_sh_chaine::sources_du_programme();
         let restes = noms_nus(&fichiers);
         assert!(
             restes.is_empty(),

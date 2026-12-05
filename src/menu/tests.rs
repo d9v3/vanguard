@@ -1383,18 +1383,26 @@ fn chaque_cible_du_banc_refuse_unsafe() {
 /// modules que lit le banc de fuzzing (`modules_fuzzes`, les lecteurs de données hostiles) le refusent sans
 /// recours, et chaque module ou élément qui appelle le système le lève pour lui seul, en disant pourquoi. Aucune
 /// exception : un lecteur fuzzé qui aurait besoin d'`unsafe` le confierait à un petit module voisin, hors du banc.
-/// Un `forbid` ôté, un module ajouté au banc sans lui, ou une levée sans raison arrêtent ce test.
+/// Les racines des crates bibliothèques (base/src/lib.rs, lecteurs/src/lib.rs) le refusent sans recours, comme un
+/// module fuzzé. Un `forbid` ôté, un module ajouté au banc sans lui, ou une levée sans raison arrêtent ce test.
 #[test]
 fn chaque_module_fuzze_refuse_unsafe() {
     let racine = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let src = racine.join("src").canonicalize().unwrap();
     let fuzzes = modules_fuzzes();
     let mut fichiers = Vec::new();
-    let mut a_voir = vec![
-        src.clone(),
-        racine.join("lecteurs/src").canonicalize().unwrap(),
-        racine.join("base/src").canonicalize().unwrap(),
-    ];
+    let racines: Vec<std::path::PathBuf> = crate::essais::sources_du_programme()
+        .into_iter()
+        .map(|(d, _)| d.canonicalize().unwrap())
+        .collect();
+    // La racine de chaque crate bibliothèque (base/src/lib.rs, lecteurs/src/lib.rs) refuse l'unsafe sans recours :
+    // sans elle, un `unsafe` y passerait sans aucune levée (aucun lint de l'espace de travail ne le refuse).
+    let bibliotheques: Vec<std::path::PathBuf> = racines
+        .iter()
+        .filter(|d| **d != src)
+        .map(|d| d.join("lib.rs"))
+        .collect();
+    let mut a_voir = racines.clone();
     while let Some(d) = a_voir.pop() {
         for e in std::fs::read_dir(&d).unwrap() {
             let p = e.unwrap().path();
@@ -1416,6 +1424,18 @@ fn chaque_module_fuzze_refuse_unsafe() {
     );
     let racine = racine.canonicalize().unwrap();
     let mut fautes = Vec::new();
+    for f in &bibliotheques {
+        let texte = std::fs::read_to_string(f).unwrap_or_else(|e| panic!("{} : {e}", f.display()));
+        if !attributs_de_tete(&blanchi(&texte, true))
+            .iter()
+            .any(|(_, a)| *a == "#![forbid(unsafe_code)]")
+        {
+            fautes.push(format!(
+                "{} : racine de bibliothèque sans « #![forbid(unsafe_code)] » en tête du fichier",
+                f.strip_prefix(&racine).unwrap().display()
+            ));
+        }
+    }
     for f in &fichiers {
         let texte = std::fs::read_to_string(f).unwrap();
         for faute in fautes_envers_l_unsafe(&texte, fuzzes.contains_key(f), *f == src.join("main.rs")) {
@@ -1483,7 +1503,12 @@ fn les_essais_n_ecrivent_pas_dans_le_dossier_temporaire() {
     .collect();
     let racine = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut trouves = std::collections::BTreeMap::new();
-    let mut a_voir = vec![racine.join("src"), racine.join("tests")];
+    // Le programme (src/, base/src/, lecteurs/src/) et ses essais du dehors (tests/), par nom depuis le dépôt.
+    let mut a_voir: Vec<_> = crate::essais::sources_du_programme()
+        .into_iter()
+        .map(|(d, _)| d)
+        .collect();
+    a_voir.push(racine.join("tests"));
     let mut lus = 0;
     while let Some(d) = a_voir.pop() {
         for e in std::fs::read_dir(&d).unwrap() {
@@ -1914,11 +1939,10 @@ fn le_mode_d_emploi_de_la_cle_cite_chaque_outil() {
 fn le_tableau_structure_nomme_chaque_module() {
     let fichiers: Vec<String> = {
         let mut tous = Vec::new();
-        let mut a_voir = vec![
-            std::path::PathBuf::from(format!("{}/src", env!("CARGO_MANIFEST_DIR"))),
-            std::path::PathBuf::from(format!("{}/lecteurs/src", env!("CARGO_MANIFEST_DIR"))),
-            std::path::PathBuf::from(format!("{}/base/src", env!("CARGO_MANIFEST_DIR"))),
-        ];
+        let mut a_voir: Vec<_> = crate::essais::sources_du_programme()
+            .into_iter()
+            .map(|(d, _)| d)
+            .collect();
         while let Some(d) = a_voir.pop() {
             for e in std::fs::read_dir(&d).unwrap().flatten() {
                 let p = e.path();

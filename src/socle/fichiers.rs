@@ -839,11 +839,9 @@ mod tests {
             }
         }
         let (mut trouves, mut vus) = (Vec::new(), 0);
-        parcourir(
-            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")),
-            &mut trouves,
-            &mut vus,
-        );
+        for (racine, _) in crate::essais::sources_du_programme() {
+            parcourir(&racine, &mut trouves, &mut vus);
+        }
         assert!(vus > 100, "{vus} fichiers : le parcours ne voit pas les sources");
         assert!(
             trouves.is_empty(),

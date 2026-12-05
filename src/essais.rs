@@ -139,6 +139,34 @@ pub fn nom_unique(nom: &str) -> String {
     format!("vanguard-{nom}-{}-{n}", std::process::id())
 }
 
+/// Les racines du code livré dans le programme, depuis la racine du dépôt, avec le préfixe de leurs noms relatifs :
+/// src (sans préfixe : les noms d'avant restent, « http/envois.rs »), puis chaque crate membre de l'espace de
+/// travail, base/src (van-base) et lecteurs/src (vanguard-lecteurs), sous « base/src/… » et « lecteurs/src/… ». Le
+/// seul endroit qui dit où est le code de Vanguard : chaque essai qui le lit comme du texte part d'ici, et
+/// `couches::chaque_crate_membre_est_lue` exige qu'une crate de plus y soit ajoutée.
+#[allow(
+    dead_code,
+    reason = "ce fichier sert aussi à tests/programme.rs, qui ne s'en sert pas"
+)]
+pub const RACINES_DU_PROGRAMME: [(&str, &str); 3] = [
+    ("src", ""),
+    ("base/src", "base/src/"),
+    ("lecteurs/src", "lecteurs/src/"),
+];
+
+/// `RACINES_DU_PROGRAMME` en chemins absolus : (dossier, préfixe des noms relatifs).
+#[allow(
+    dead_code,
+    reason = "ce fichier sert aussi à tests/programme.rs, qui ne s'en sert pas"
+)]
+pub fn sources_du_programme() -> Vec<(std::path::PathBuf, &'static str)> {
+    let depot = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    RACINES_DU_PROGRAMME
+        .iter()
+        .map(|(dossier, prefixe)| (depot.join(dossier), *prefixe))
+        .collect()
+}
+
 /// Un vrai programme dont le nom de processus n'est pas de l'UTF-8 (« caf » puis un octet C3 seul), comme le fait un
 /// nom accentué coupé à 15 octets par le noyau, ou exprès par prctl. Arrêté quand l'essai le lâche.
 #[cfg(target_os = "linux")]
