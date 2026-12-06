@@ -51,7 +51,8 @@ pub fn poser_choix(choix: Choix) {
 /// crate, et ceux de Vanguard (fonction « essais »), où main ne tourne pas et ne pose donc aucun choix. Le programme
 /// compilé pour les essais de tests/programme.rs pose le sien : sa langue suit VANGUARD_LANG.
 fn detecter() -> bool {
-    if cfg!(test) || cfg!(feature = "essais") && CHOIX.get().is_none() {
+    // Les essais de la crate toujours ; ceux de Vanguard tant que main n'a posé aucun choix.
+    if cfg!(test) || (cfg!(feature = "essais") && CHOIX.get().is_none()) {
         return false;
     }
     choisir(CHOIX.get())
