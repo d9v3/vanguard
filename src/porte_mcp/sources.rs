@@ -6,9 +6,10 @@
 //!
 //! La lecture passe par l'arbre syntaxique de `syn`, comme le compilateur, et plus par une lecture du texte faite à la
 //! main (trois rondes de relecture y ont trouvé des formes oubliées). Elle suit les modules comme rustc : depuis
-//! src/main.rs (et src/lib.rs, src/bin/), chaque `mod nom;` du programme mène à son fichier (`nom.rs`, `nom/mod.rs`
-//! ou le chemin d'un attribut `path`, relatif comme pour rustc, modules écrits en ligne compris). Un fichier qu'aucun
-//! module du programme ne déclare n'est donc jamais lu.
+//! src/main.rs (et src/lib.rs, src/bin/) et la racine de chaque crate du dépôt (`x/src/lib.rs`, la langue y compris),
+//! chaque `mod nom;` du programme mène à son fichier (`nom.rs`, `nom/mod.rs` ou le chemin d'un attribut `path`,
+//! relatif comme pour rustc, modules écrits en ligne compris), sans sortir du dossier des sources de son paquet. Un
+//! fichier qu'aucun module du programme ne déclare n'est donc jamais lu.
 //!
 //! Les essais n'y entrent pas : leurs valeurs inventées (« alice », « Salon ») ne sont pas des mots de Vanguard. Est un
 //! essai tout nœud de l'arbre (élément, module, `impl`, champ, variante, bras, instruction, expression, argument,
@@ -32,7 +33,8 @@
 //! d'essais, `concat`, `include`, `test`, `bench`) ne se reprend pas : aucune définition (`macro_rules!`, `macro`) sous
 //! ce nom, aucun `use` qui le donne à autre chose, aucun appel par le chemin d'un autre paquet (9e passe,
 //! R9-SOURCES-2 et 3). Seule exception, nommée par son chemin : les macros de texte elles-mêmes, au premier niveau de
-//! src/langue.rs.
+//! `DEFINITIONS_DE_TEXTE` ; le programme les reprend de leur crate (`use van_texte::tr;`, `PAQUET_DE_TEXTE`), lue elle
+//! aussi.
 //!
 //! Ne sont lues que les chaînes des appels aux macros de texte (tr!, trf!, trp!, tre!, trw!, trwln!, trpr!, comme
 //! outils/textes.py), à toute profondeur dans leurs arguments ; jamais un commentaire ni une documentation (syn ne
@@ -196,8 +198,12 @@ const TEXTES_MORTS: [(&str, &str, &[&str], &str); 5] = [
 ];
 /// Les seuls paquets d'où une macro admise peut venir quand elle est appelée par un chemin (`std::format!`,
 /// `serde_json::json!`) ou importée par un `use` : `autre::format!` est une autre macro, qui pourrait choisir par
-/// `cfg` sous un nom admis.
-const RACINES_ADMISES: [&str; 4] = ["std", "core", "alloc", "serde_json"];
+/// `cfg` sous un nom admis. Avec eux la crate des macros de texte, dont les sources sont lues ici comme celles du
+/// programme : son nom ne peut pas non plus être donné à autre chose.
+const RACINES_ADMISES: [&str; 5] = ["std", "core", "alloc", "serde_json", PAQUET_DE_TEXTE];
+/// La crate du dépôt qui porte les macros de texte (texte/, van-texte) : la seule autre origine permise d'une macro de
+/// texte, sous son nom, à sa racine (`van_texte::tr`).
+const PAQUET_DE_TEXTE: &str = "van_texte";
 /// Les seuls modules du programme hors de src/ : build.rs ne les lit pas, un essai les passe aux règles de la lecture.
 const HORS_DE_SRC: [&str; 1] = ["fenetre/src/couleurs.rs"];
 /// Les macros que la lecture reconnaît par l'écriture de leur appel : `include!(concat!(env!("OUT_DIR"), …))`
@@ -240,6 +246,7 @@ pub fn vocabulaire(
             enfants: f.parent().unwrap_or(Path::new("")).to_path_buf(),
             essai: false,
             par: String::from("racine"),
+            paquet: paquet_de(f),
         })
         .collect();
     if a_lire.is_empty() {
@@ -256,26 +263,33 @@ pub fn vocabulaire(
     let mut ui_reexporte: BTreeSet<String> = BTreeSet::new();
     let mut ui_noms = 0;
     let mut ui_attributs = false;
-    let racines: Vec<&PathBuf> = textes.keys().filter(|f| est_racine(f)).collect();
+    // Les racines du programme lui-même (src/), seules à compter pour l'exception `crate::ui` : une crate du dépôt a
+    // son propre `crate`.
+    let racines: Vec<&PathBuf> = textes
+        .keys()
+        .filter(|f| est_racine(f) && f.starts_with("src"))
+        .collect();
     while let Some(module) = a_lire.pop() {
         match lus.get(&module.fichier) {
             Some(true) => continue,
             Some(false) if module.essai => continue,
             _ => {}
         }
-        if !module.fichier.starts_with("src") {
+        if !module.fichier.starts_with(&module.paquet) {
             // Un module d'essais (ou de preuves) hors de src/ (outils/preuves/) : rien à lire. Le modèle des couleurs
             // partagé avec fenetre/ : ses mots ne sont pas retenus (le sens sûr, un mot de moins est masqué), et un
             // essai le passe aux mêmes règles que src/ (`le_modele_partage_hors_de_src_suit_les_regles`).
             if module.essai || HORS_DE_SRC.iter().any(|f| module.fichier == Path::new(f)) {
                 continue;
             }
-            // Un autre module du programme hors de src/ ne serait pas lu (build.rs ne lit que src/) : un
-            // `macro_rules! format` ou un `mod alloc` posé là cacherait une macro admise (8e passe, R8-SOURCES-4).
+            // Un autre module du programme hors des sources de son paquet (src/, ou x/src/ pour une crate du dépôt) ne
+            // serait pas lu, ou pas comme rustc le compile : un `macro_rules! format` ou un `mod alloc` posé là
+            // cacherait une macro admise (8e passe, R8-SOURCES-4).
             return Err(Illisible(format!(
-                "vocabulaire : {} déclare un module du programme hors de src/ ({}) : il ne serait pas lu, forme non \
+                "vocabulaire : {} déclare un module du programme hors de {}/ ({}) : il ne serait pas lu, forme non \
                  jugée",
                 module.par,
+                module.paquet.display(),
                 module.fichier.display()
             )));
         }
@@ -314,6 +328,7 @@ pub fn vocabulaire(
             texte_au_corps: false,
             chaines: Vec::new(),
             modules: Vec::new(),
+            paquet: module.paquet,
             erreurs: Vec::new(),
             par_ui: Vec::new(),
             ui_declare: false,
@@ -372,7 +387,11 @@ pub fn vocabulaire(
     // attribut interne qui retirerait src/ui.rs, rien de relu dans un corps de macro (11e passe, R11-R10-1 et 2).
     let seule_racine = racines.as_slice() == [&PathBuf::from("src/main.rs")];
     let ui_sur = seule_racine && ui_declare && ui_noms == 1 && !ui_attributs;
-    if let Some((nom, fichier)) = par_ui.iter().find(|(nom, _)| !(ui_sur && ui_reexporte.contains(nom))) {
+    // Le chemin n'est le module du programme que dans le programme : dans une crate du dépôt, `crate::ui` serait le sien.
+    if let Some((nom, fichier)) = par_ui
+        .iter()
+        .find(|(nom, fichier)| !(ui_sur && ui_reexporte.contains(nom) && fichier.starts_with("src")))
+    {
         return Err(Illisible(format!(
             "vocabulaire : {} : « crate::ui::{nom} » n'est admis que si src/main.rs, seule racine, déclare « mod \
              ui; » à son premier niveau (hors d'un corps de macro), sans attribut ni autre élément nommé « ui », et \
@@ -390,13 +409,24 @@ pub fn vocabulaire(
     Ok(morceaux)
 }
 
-/// Une racine du programme : src/main.rs, src/lib.rs, src/bin/x.rs ou src/bin/x/main.rs.
+/// Une racine du programme : src/main.rs, src/lib.rs, src/bin/x.rs ou src/bin/x/main.rs ; ou celle d'une crate du
+/// dépôt que build.rs lit, x/src/lib.rs.
 fn est_racine(fichier: &Path) -> bool {
     let morceaux: Vec<&str> = fichier.iter().filter_map(|m| m.to_str()).collect();
     matches!(
         morceaux.as_slice(),
-        ["src", "main.rs" | "lib.rs"] | ["src", "bin", _] | ["src", "bin", _, "main.rs"]
+        ["src", "main.rs" | "lib.rs"] | ["src", "bin", _] | ["src", "bin", _, "main.rs"] | [_, "src", "lib.rs"]
     ) && fichier.extension().is_some_and(|e| e == "rs")
+}
+
+/// Le dossier des sources du paquet d'une racine : src pour le programme, x/src pour une crate du dépôt. Ses modules
+/// n'en sortent pas.
+fn paquet_de(racine: &Path) -> PathBuf {
+    if racine.starts_with("src") {
+        PathBuf::from("src")
+    } else {
+        racine.parent().unwrap_or(Path::new("")).to_path_buf()
+    }
 }
 
 /// Le chemin sans « . » ni « .. » (sans lire le disque), pour comparer un chemin d'attribut aux fichiers lus.
@@ -421,6 +451,8 @@ struct Declare {
     essai: bool,
     /// Qui le déclare, pour le message d'erreur.
     par: String,
+    /// Le dossier des sources de son paquet (`paquet_de` sa racine).
+    paquet: PathBuf,
 }
 
 /// La lecture d'un fichier : son arbre parcouru nœud par nœud, avec ce qu'on sait du nœud courant.
@@ -455,6 +487,8 @@ struct Lecteur<'a> {
     texte_au_corps: bool,
     chaines: Vec<String>,
     modules: Vec<Declare>,
+    /// Le dossier des sources du paquet de ce fichier, transmis à ses modules.
+    paquet: PathBuf,
     erreurs: Vec<String>,
     /// Les noms réservés pris par `crate::ui::nom` dans ce fichier (`par_ui`).
     par_ui: Vec<String>,
@@ -826,6 +860,7 @@ impl Lecteur<'_> {
             enfants,
             essai: self.essai,
             par: format!("{} (module « {nom} »)", self.fichier.display()),
+            paquet: self.paquet.clone(),
         });
     }
 }
@@ -851,14 +886,15 @@ fn reserve(nom: &str) -> bool {
 }
 
 /// D'où un nom réservé peut venir quand il est appelé par un chemin (`std::format!`) ou importé (`use crate::tr;`) :
-/// du programme même (`crate`, `self`, `super` : son nom y est jugé, définition comme import) ; d'un paquet admis
-/// pour les macros admises, écrites et les attributs d'essais (`std::concat`) ; de son propre paquet pour une macro
-/// d'essais (`proptest::proptest!`). Jamais d'ailleurs : la macro d'un autre paquet sous un nom réservé n'a pas été
-/// jugée (9e passe, R9-SOURCES-2 et 3).
+/// du programme même (`crate`, `self`, `super` : son nom y est jugé, définition comme import) ; de leur crate pour
+/// les macros de texte (`PAQUET_DE_TEXTE`, lue elle aussi) ; d'un paquet admis pour les macros admises, écrites et
+/// les attributs d'essais (`std::concat`) ; de son propre paquet pour une macro d'essais (`proptest::proptest!`).
+/// Jamais d'ailleurs : la macro d'un autre paquet sous un nom réservé n'a pas été jugée (9e passe, R9-SOURCES-2 et 3).
 fn origine_permise(nom: &str, racine: &str) -> bool {
     let texte = MACROS_DE_TEXTE.contains(&nom);
     let essais = MACROS_D_ESSAIS.contains(&nom);
     ["crate", "self", "super"].contains(&racine)
+        || texte && racine == PAQUET_DE_TEXTE
         || !texte && !essais && RACINES_ADMISES.contains(&racine)
         || essais && racine == nom
 }
@@ -876,12 +912,13 @@ fn appel_d_ailleurs(chemin: &[String]) -> bool {
 /// Un chemin du programme (`crate`, `self`, `super`) vers un nom réservé qui passe par un autre nom que `super` :
 /// `crate::pont::tr!`. Ce nom peut être un paquet ou son alias (`use ::autre as pont;`, `extern crate autre;` dans
 /// un module) : la macro serait celle de l'autre paquet, jamais jugée (10e passe, R10-SOURCES-2). Les vraies
-/// (macros de texte, `#[macro_export]`) sont à la racine : `crate::tr!`, ou importées sous leur nom (`use
-/// crate::tr;`). Seule exception, une cause : `crate::ui::tr`, que `src/ui.rs` réexporte (`par_ui`, vérifié à la fin).
+/// (macros de texte, `#[macro_export]`) sont à la racine : `crate::tr!`, `van_texte::tr!`, ou importées sous leur nom
+/// (`use crate::tr;`). Seule exception, une cause : `crate::ui::tr`, que `src/ui.rs` réexporte (`par_ui`, vérifié à
+/// la fin).
 fn par_un_detour<S: AsRef<str>>(chemin: &[S]) -> bool {
     match chemin {
         [racine, milieu @ .., _] => {
-            ["crate", "self", "super"].contains(&racine.as_ref())
+            ["crate", "self", "super", PAQUET_DE_TEXTE].contains(&racine.as_ref())
                 && milieu.iter().any(|s| s.as_ref() != "super")
                 && par_ui(chemin).is_none()
         }

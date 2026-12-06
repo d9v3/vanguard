@@ -918,9 +918,10 @@ fi
 # import groupé, un chemin coupé, un module voisin ou un changement de dossier) :
 # - build.rs, la lecture qu'il inclut (src/porte_mcp/sources.rs) et .cargo/config.toml ont chacun une empreinte
 #   SHA-256 du fichier entier, fixée ici ; un changement, même d'une espace, est refusé jusqu'à ce qu'on relise tout
-#   le fichier et qu'on reporte sa nouvelle empreinte (geste voulu). Relu à cette empreinte : build.rs lit src/ depuis
-#   CARGO_MANIFEST_DIR sans suivre les liens symboliques, et seulement assets/oui.tsv, les règles YARA et l'icône
-#   hors de src/ ; la lecture ne touche ni au disque ni à l'environnement ;
+#   le fichier et qu'on reporte sa nouvelle empreinte (geste voulu). Relu à cette empreinte : build.rs lit src/ et les
+#   sources des crates du dépôt (base/src, lecteurs/src ; SOURCES_DU_VOCABULAIRE) depuis CARGO_MANIFEST_DIR sans suivre
+#   les liens symboliques, et seulement assets/oui.tsv, les règles YARA et l'icône en plus ; la lecture ne touche ni
+#   au disque ni à l'environnement ;
 # - Cargo.toml (lu par cargo metadata, pas par motif) : exactement ces cibles (le programme, l'essai
 #   tests/programme.rs, build.rs) et ces paquets de compilation (winresource, syn, proc-macro2) du registre
 #   crates.io, sans chemin, git, renommage ni plateforme ; leur version reste libre (Dependabot) ; et chaque
@@ -970,8 +971,8 @@ fi
 # voit ni include_str!(concat!(…)) ni une macro renommée), une macro procédurale d'un paquet ordinaire qui lirait le
 # disque, la configuration de cargo hors du dépôt (~/.cargo) et un profil changé par l'environnement de la compilation
 # (CARGO_PROFILE_RELEASE_*). Sans cargo, jq ou python3 (tomllib) : « non vérifié », un échec.
-EMPREINTES_COMPILATION='c03a2da2136931bfa0e3082db8bb5b761cc14ef7e8f29d75364a2986115da657 build.rs
-0d99bcb830a3c08d094fb595969f7b27e6f74b88d3e8816335b6c5a633c93379 src/porte_mcp/sources.rs
+EMPREINTES_COMPILATION='346425ece0424cd42c979425069db55633207174b9f7c24764b6f063cebbdfeb build.rs
+1d6250c70ac4d6ee1387255516bbecc1c0d17047f0031986a06a95fde6d88b0e src/porte_mcp/sources.rs
 a132b1fdb1a4e6ce3f3e4de078e3c048a0b8f7f040081fd8fac351e0185eb651 .cargo/config.toml'
 REGISTRE='registry+https://github.com/rust-lang/crates.io-index'
 garde_compilation() { # $1 : racine d'un dépôt ; écrit chaque écart, rien si tout est permis

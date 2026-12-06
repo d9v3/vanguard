@@ -1360,3 +1360,78 @@ fn r11_exclusions_1_mort_seulement_si_la_condition_est_vraie_sous_linux() {
         ])
     );
 }
+
+/// Lot van-texte : les crates du dépôt (x/src/lib.rs) sont lues comme le programme, chacune dans son dossier ; les
+/// macros de texte viennent de leur crate sous son nom seulement, et l'exception `crate::ui` ne vaut que dans src/.
+#[test]
+fn les_crates_du_depot_sont_lues_et_gardees() {
+    let langue = "#[macro_export]\nmacro_rules! tr { ($fr:literal, $en:literal $(,)?) => { $fr }; }\n";
+    // Le texte d'une crate entre au vocabulaire ; le programme reprend ses macros sous leur nom.
+    assert_eq!(
+        mots(&[
+            (
+                "src/main.rs",
+                "mod langue;\nmod ui;\nuse van_texte::tr;\nfn a() { TR(\"vrai\", \"real\"); van_texte::TR(\"chemin\", \"path\"); }\n",
+            ),
+            ("src/ui.rs", "pub use crate::tr;\n"),
+            ("src/langue.rs", langue),
+            ("texte/src/lib.rs", "pub mod risque;\n"),
+            (
+                "texte/src/risque.rs",
+                "pub fn f() -> &'static str { crate::TR(\"moyen\", \"medium\") }\n"
+            ),
+        ]),
+        attendus(&["vrai", "real", "chemin", "path", "moyen", "medium"])
+    );
+    // Une crate du dépôt dont un fichier n'est déclaré par aucun module : arrêt, comme dans src/.
+    refuse(
+        &[("src/main.rs", ""), ("texte/src/lib.rs", ""), ("texte/src/seul.rs", "")],
+        "qu'aucun module ne déclare",
+    );
+    // Un module qui sort des sources de son paquet (vers src/, ou une autre crate) : arrêt.
+    for (racine, fichier) in [
+        ("#[path = \"../../src/outil.rs\"] mod outil;\n", "src/outil.rs"),
+        (
+            "#[path = \"../../base/src/outil.rs\"] mod outil;\n",
+            "base/src/outil.rs",
+        ),
+    ] {
+        refuse(
+            &[("src/main.rs", ""), ("texte/src/lib.rs", racine), (fichier, "")],
+            "hors de texte/src/",
+        );
+    }
+    refuse(
+        &[
+            ("src/main.rs", "#[path = \"../texte/src/outil.rs\"] mod outil;\n"),
+            ("texte/src/outil.rs", ""),
+        ],
+        "hors de src/",
+    );
+    // La crate des textes : sous son nom, à sa racine, jamais par un détour ni sous un autre nom.
+    for (texte, attendu) in [
+        ("use van_texte::langue::tr;\n", "donne un nom réservé"),
+        (
+            "fn a() -> &'static str { van_texte::langue::TR(\"motsecret\", \"secretword\") }\n",
+            "chemin d'un autre paquet",
+        ),
+        ("use van_texte::tr as trf;\n", "donne un nom réservé"),
+        ("use autre as van_texte;\n", "nom d'un paquet admis"),
+        ("mod van_texte {}\n", "au nom d'un paquet admis"),
+        ("extern crate autre as van_texte;\n", "nom d'un paquet admis"),
+    ] {
+        refuse(&[("src/main.rs", texte)], attendu);
+    }
+    // `crate::ui::tr` dans une crate du dépôt : son `crate` n'est pas le programme, l'exception ne vaut pas.
+    refuse(
+        &[
+            ("src/main.rs", "mod ui;\n"),
+            ("src/ui.rs", "pub use crate::tr;\n"),
+            (
+                "texte/src/lib.rs",
+                "use ::autre as ui;\npub fn f() -> &'static str { crate::ui::TR(\"a\", \"b\") }\n",
+            ),
+        ],
+        "crate::ui::tr",
+    );
+}

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Les textes affichés par Vanguard comparés à ceux de master : chaque chaîne passée à tr!, trf!, trp!, tre!, trw!,
-trwln! ou trpr! dans src/, ici et dans master. Un texte perdu (une traduction tombée avec du code retiré) ou nouveau
+trwln! ou trpr! dans le code livré (src/ et les sources de chaque crate du dépôt, RACINES), ici et dans master. Un texte perdu (une traduction tombée avec du code retiré) ou nouveau
 (à relire dans les deux langues) se voit avant le commit ; une optimisation « sans changement de comportement » doit
 n'en montrer aucun. Lancé par outils/verifier.sh (étape « textes FR/EN »), ou à la main depuis la racine du dépôt :
     python3 -I outils/textes.py [RÉFÉRENCE]        (master par défaut)
-Les deux ensembles sont pris sur tout src/, pas fichier par fichier : un module déplacé ou renommé ne fait pas paraître
-tous ses textes « perdus » puis « nouveaux ». Sans la référence (clone partiel de la CI), rien n'est comparé : code 77,
+Les deux ensembles sont pris sur toutes les racines, pas fichier par fichier : un module déplacé ou renommé (de src/
+vers une crate, texte/src/ par exemple) ne fait pas paraître tous ses textes « perdus » puis « nouveaux ». Sans la référence (clone partiel de la CI), rien n'est comparé : code 77,
 « sautée » pour verifier.sh. Toujours 0 sinon : les écarts sont à lire, pas une erreur.
 Une seule erreur (code 1) : un tutoiement dans un texte français affiché (premier argument de ces macros, première
 chaîne d'une paire ("fr", "en") ou [fr, en], aide `///` de la ligne de commande dans main.rs, demarrage/ et menu/). Vanguard vouvoie
@@ -14,6 +14,10 @@ import re
 import subprocess
 import sys
 
+# Les sources du code livré : le programme et chaque crate du dépôt qu'il compile (les mêmes que
+# essais::RACINES_DU_PROGRAMME et les SOURCES_DU_VOCABULAIRE de build.rs). Une racine absente de la référence n'y
+# compte pour rien.
+RACINES = ('src', 'base/src', 'lecteurs/src', 'texte/src')
 MACRO = re.compile(r'\btr(?:f|p|e|w|wln|pr)?!\s*\(')
 
 
@@ -80,7 +84,7 @@ def tutoiements(fichier, texte):
 
 def vouvoiement():
     restants = []
-    for f in git('ls-files', '--cached', '--others', '--exclude-standard', 'src').stdout.split():
+    for f in git('ls-files', '--cached', '--others', '--exclude-standard', *RACINES).stdout.split():
         if f.endswith('.rs'):
             try:
                 with open(f, encoding='utf-8') as fichier:
@@ -106,11 +110,11 @@ def main():
         print(f"pas de branche {reference} ici (clone partiel ?) : rien à comparer")
         return 77
     avant = set()
-    for f in git('ls-tree', '-r', '--name-only', reference, 'src').stdout.split():
+    for f in git('ls-tree', '-r', '--name-only', reference, *RACINES).stdout.split():
         if f.endswith('.rs'):
             avant |= chaines(git('show', f'{reference}:{f}').stdout)
     apres = set()
-    for f in git('ls-files', '--cached', '--others', '--exclude-standard', 'src').stdout.split():
+    for f in git('ls-files', '--cached', '--others', '--exclude-standard', *RACINES).stdout.split():
         if f.endswith('.rs'):
             try:
                 with open(f, encoding='utf-8') as fichier:

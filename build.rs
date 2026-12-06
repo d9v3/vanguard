@@ -187,17 +187,22 @@ fn regles_yara() {
 /// Le vocabulaire de la porte MCP (src/porte_mcp/vocabulaire.rs) : les morceaux (suites sans espace) des chaînes que
 /// Vanguard passe à ses macros de texte (tr!, trf!, trp!, tre!, trw!, trwln!, trpr!, comme outils/textes.py), sans
 /// les marques de format (« {} », « {nom} ») ni les essais, triés et sans doublon, un par ligne. Tiré du code à chaque
-/// compilation où src/ change : toujours à jour, sans geste, et le même pour le même code. La lecture est dans
-/// src/porte_mcp/sources.rs (ses essais la mettent à l'épreuve) ; ici, seulement le choix des fichiers. Prix connu :
-/// tout changement sous src/ relance build.rs en entier (environ 0,9 s, dont 0,07 s pour le vocabulaire), sans effet
-/// sur le programme ni sur sa reproductibilité.
+/// compilation où ses sources changent : toujours à jour, sans geste, et le même pour le même code. La lecture est
+/// dans src/porte_mcp/sources.rs (ses essais la mettent à l'épreuve) ; ici, seulement le choix des fichiers : src/ et
+/// les sources des crates du dépôt (`SOURCES_DU_VOCABULAIRE`), dont celle des macros de texte. Prix connu : tout
+/// changement sous l'un de ces dossiers relance build.rs en entier (environ 0,9 s, dont 0,07 s pour le vocabulaire),
+/// sans effet sur le programme ni sur sa reproductibilité.
 fn vocabulaire() {
-    println!("cargo:rerun-if-changed=src");
+    for dossier in SOURCES_DU_VOCABULAIRE {
+        println!("cargo:rerun-if-changed={dossier}");
+    }
     // Depuis la racine du paquet, pas le dossier courant (3e re-contrôle) ; la lecture reçoit les chemins relatifs
-    // (« src/… »), comme rustc les écrit.
+    // (« src/… », « base/src/… »), comme rustc les écrit.
     let racine = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let mut fichiers = Vec::new();
-    fichiers_rs(&racine.join("src"), &mut fichiers);
+    for dossier in SOURCES_DU_VOCABULAIRE {
+        fichiers_rs(&racine.join(dossier), &mut fichiers);
+    }
     fichiers.sort();
     let sources: Vec<_> = fichiers
         .into_iter()
@@ -244,9 +249,13 @@ fn fonctionnalites() -> std::collections::BTreeSet<String> {
     noms
 }
 
+/// Les dossiers lus pour le vocabulaire, depuis la racine du paquet : le programme et chaque crate du dépôt qu'il
+/// compile (les mêmes que `essais::RACINES_DU_PROGRAMME`) ; un texte ne peut se cacher dans aucune.
+const SOURCES_DU_VOCABULAIRE: [&str; 3] = ["src", "base/src", "lecteurs/src"];
+
 /// Les fichiers `.rs` sous `dossier`, sans les fichiers tests.rs ni les dossiers tests/ (les autres essais sont
 /// retirés à la lecture). Un lien symbolique n'est ni suivi ni lu : le type de l'entrée est le sien, pas celui de sa
-/// cible, et build.rs ne lit ainsi que src/ (outils/essais-signature.sh le garde).
+/// cible, et build.rs ne lit ainsi que `SOURCES_DU_VOCABULAIRE` (outils/essais-signature.sh le garde).
 fn fichiers_rs(dossier: &Path, liste: &mut Vec<std::path::PathBuf>) {
     let entrees = std::fs::read_dir(dossier).expect("dossier des sources illisible");
     for entree in entrees {
