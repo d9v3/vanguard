@@ -63,7 +63,8 @@ const BAS: [&str; 4] = [LECTEURS, "langue", "risk", "socle"];
 
 /// Les liens qui montent du bas aujourd'hui (de, vers) : chacun est une dette à retirer, jamais à agrandir.
 const MONTANTS: &[(&str, &str)] = &[
-    // langue : `trp!` imprime par `ui`.
+    // langue : `trp!` imprime par `crate::ui`, l'écran du programme qui l'appelle (lien qui tombe quand la macro sort
+    // de src/ avec sa crate).
     ("langue", "ui"),
     // socle : la descente sans lien de la Console (ouvrir_console.rs : `machine::linux::garde::ouvrir`, poignées de
     // Windows), propre à Vanguard et laissée là exprès ; le profil de Windows lu par personnel.rs

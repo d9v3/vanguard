@@ -146,10 +146,17 @@ macro_rules! trf {
 }
 
 /// `println!` dans la langue de l'interface, chaque ligne trop longue coupée entre deux mots (`ui::mettre_en_lignes`).
+/// L'affichage est celui du programme qui l'appelle : `crate::ui::imprimer` (sans `$`) se lit dans la crate de
+/// l'appel, pas dans celle de la langue, qui ne connaît pas l'écran (src/couches.rs, lot 3 de van-socle). Un
+/// programme sans `ui::imprimer` ne compile pas : jamais un affichage autre en silence.
 #[macro_export]
+#[allow(
+    clippy::crate_in_macro_def,
+    reason = "voulu : l'écran est celui du programme qui appelle trp!, la langue n'en a pas"
+)]
 macro_rules! trp {
     ($fr:literal, $en:literal $(, $arg:expr)* $(,)?) => {
-        $crate::ui::imprimer(&if $crate::langue::anglais() { format!($en $(, $arg)*) } else { format!($fr $(, $arg)*) })
+        crate::ui::imprimer(&if $crate::langue::anglais() { format!($en $(, $arg)*) } else { format!($fr $(, $arg)*) })
     };
 }
 
