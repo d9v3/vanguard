@@ -1990,6 +1990,8 @@ impl<'ast> Visit<'ast> for Forme<'ast> {
     // d'une crate ne voit pas une macro exportée qu'elle n'appelle pas elle-même, et rustc tait `unsafe_code` dans le
     // code venu de la macro d'une autre crate : un bloc `unsafe` dans `trp!` passait clippy et la compilation des deux
     // cibles le 6 déc. 2026, sans aucune levée. Le mot est refusé dans toute `macro_rules!` (`r#` compris).
+    // raccourci : une `macro_rules!` engendrée par l'appel d'une autre macro (`m! { macro_rules! x { … } }`), ou une
+    // macro d'une dépendance appelée dans le corps, ne sont pas lues ; à fermer si une crate du dépôt en écrit une.
     fn visit_item_macro(&mut self, m: &'ast syn::ItemMacro) {
         if m.mac
             .path
