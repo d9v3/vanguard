@@ -8,7 +8,7 @@
 //!
 //! raccourci : un `pub` de bibliothèque échappe au contrôle du code mort de rustc (un appelant disparu de Vanguard ne
 //! se voit plus) ; seul ce qui sert à Vanguard est `pub`, le reste garde `pub(crate)` ou reste privé. À remplacer par
-//! une vérification des noms quand le socle entrera ici (lot 2 de van-socle).
+//! une vérification des noms quand le socle aura son dépôt (lot 8 de van-socle).
 
 #![forbid(unsafe_code)]
 // Deux règles de clippy pour les bibliothèques publiées, qui ne visaient pas ce code tant qu'il était `pub(crate)` dans

@@ -50,11 +50,12 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   adresses IP, chemins de Windows, empreintes, JSON à commentaires, nombres, fiche du système et règle de la fenêtre
   unique, sans rien de Vanguard ; la vérification des signatures des versions, elle, ne passe jamais par ce socle. Un
   plantage dans l'un de ses fichiers garde son emplacement (`base/src/…`) dans le compte rendu et le lot envoyé.
-- Architecture : la troisième crate, `van-texte` (dossier `texte/`), troisième lot du socle : les macros de texte
-  bilingues, la langue de l'interface et les niveaux de risque des services. La langue n'y lit plus les réglages de
-  Vanguard : ils lui sont prêtés au démarrage (langue demandée, sinon celle du système, comme avant) ; l'affichage
-  ne change pas. Elle est admise par les mêmes gardes fermées que `van-base`, et un plantage dans l'un de ses
-  fichiers garde son emplacement (`texte/src/…`).
+- Architecture : la troisième crate, `van-texte` (dossier `texte/`), troisième lot du socle (le deuxième, sans crate
+  neuve, a remplacé par des rappels posés au démarrage trois des liens qui montaient du socle vers Vanguard : le
+  journal, le compte rendu, l'autotest) : les macros de texte bilingues, la langue de l'interface et les niveaux de
+  risque des services. La langue n'y lit plus les réglages de Vanguard : ils lui sont prêtés au démarrage (langue
+  demandée, sinon celle du système, comme avant) ; l'affichage ne change pas. Elle est admise par les mêmes gardes
+  fermées que `van-base`, et un plantage dans l'un de ses fichiers garde son emplacement (`texte/src/…`).
 - Dépendances : wasmtime 48.0.11 (14 failles publiées le 4 déc. 2026 contre la 48.0.9 ; il ne sert qu'aux essais,
   comme oracle du moteur YARA, jamais dans le programme) ; pin-project-lite 0.2.19 (la 0.2.17 a été retirée de
   crates.io). Les relectures importées de cargo vet couvrent onze bibliothèques de plus : neuf exemptions retirées,
