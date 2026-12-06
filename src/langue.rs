@@ -57,13 +57,13 @@ const MEMES_EN: &[&str] = &[
     "Windows Update",
 ];
 
-#[cfg(test)]
+// Le code est relu sur le disque : pas sous Wine.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
     /// Chaque catégorie écrite dans le code (alerte, ok, impossible…) a son nom anglais, ou s'écrit pareil : sans
-    /// cela, l'interface anglaise montrait « Affichage X11 ». Le code est relu sur le disque (pas sous Wine).
-    #[cfg(unix)]
+    /// cela, l'interface anglaise montrait « Affichage X11 ».
     #[test]
     fn chaque_categorie_a_son_nom_anglais() {
         fn fichiers(dossier: &std::path::Path, tous: &mut Vec<std::path::PathBuf>) {
