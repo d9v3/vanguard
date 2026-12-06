@@ -83,6 +83,10 @@ programme "$T/windows" "$T/voc.txt" "…alerte…"
 lancer --sources "$T/src" --vocabulaire "$T/voc.txt" -- "$T/linux" "$T/windows"
 attendre "« bloqué » dans aucun programme" 1 "« bloqué »" "$T/src/porte/a.rs" "1 morceau(x) sur 3"
 if grep -qF "« alerte »" "$T/sortie"; then ko "un morceau présent nommé absent"; else ok "seul l'absent est nommé"; fi
+# --sources répété (une racine par crate) : chaque dossier est lu, pas le dernier seul (G3 de la passe 2 de van-texte).
+mkdir -p "$T/autre"
+lancer --sources "$T/src" --sources "$T/autre" --vocabulaire "$T/voc.txt" -- "$T/linux" "$T/windows"
+attendre "« bloqué » cherché dans chaque --sources" 1 "$T/src/porte/a.rs"
 # Le seul « bloqué » est celui du bloc : effacé, il ne compte pas.
 programme "$T/linux" "$T/voc.txt" "…alerte…pare-feu…bloqu"
 lancer --vocabulaire "$T/voc.txt" -- "$T/linux"

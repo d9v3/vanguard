@@ -730,7 +730,8 @@ vocabulaire_binaire() {
     [[ -f $v ]] && vocabulaires+=(--vocabulaire "$v")
   done
   ((${#vocabulaires[@]})) || { echo "aucun vocabulaire.txt dans $cible : rien de conclu"; return 1; }
-  python3 -I outils/vocabulaire-binaire.py --sources src --a-cote reversinglabs.yara --a-cote fabricants.rs \
+  python3 -I outils/vocabulaire-binaire.py --sources src --sources base/src --sources lecteurs/src --sources texte/src \
+    --a-cote reversinglabs.yara --a-cote fabricants.rs \
     "${vocabulaires[@]}" -- "${programmes[@]}"
 }
 

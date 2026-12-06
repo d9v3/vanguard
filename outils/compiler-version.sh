@@ -274,7 +274,8 @@ for v in "$CIBLES"/x86_64-*/release/build/vanguard/*/out/vocabulaire.txt \
   "$CIBLES"/x86_64-*/release/build/vanguard-*/out/vocabulaire.txt; do
   [[ -f $v ]] && VOCABULAIRES+=(--vocabulaire "$v")
 done
-python3 -I outils/vocabulaire-binaire.py --sources src --a-cote reversinglabs.yara --a-cote fabricants.rs \
+python3 -I outils/vocabulaire-binaire.py --sources src --sources base/src --sources lecteurs/src --sources texte/src \
+  --a-cote reversinglabs.yara --a-cote fabricants.rs \
   "${VOCABULAIRES[@]}" -- "$CIBLES/x86_64-unknown-linux-musl/release/vanguard" \
   "$CIBLES/x86_64-pc-windows-gnu/release/vanguard.exe" ||
   { echo "✖ le vocabulaire de la porte MCP n'est pas dans les programmes : aucun repère, rien n'est publié" >&2; exit 1; }

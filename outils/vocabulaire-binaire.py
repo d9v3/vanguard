@@ -17,7 +17,7 @@ moins un qui le porte. Les données embarquées que le programme
 n'écrit pas comme des textes (--donnees : les règles YARA allégées, les noms des fabricants) sont retirées aussi : un
 mot qui ne se trouve que dans une règle YARA n'est pas un texte de Vanguard.
 
-    python3 -I outils/vocabulaire-binaire.py [--sources DOSSIER] [--donnees FICHIER]... [--a-cote NOM]... \\
+    python3 -I outils/vocabulaire-binaire.py [--sources DOSSIER]... [--donnees FICHIER]... [--a-cote NOM]... \\
         --vocabulaire FICHIER [--vocabulaire FICHIER]... -- PROGRAMME...
 
 Plusieurs --vocabulaire : les candidats (un dossier de compilation garde parfois plusieurs OUT_DIR) ; celui que les
@@ -25,8 +25,8 @@ programmes portent est choisi par ses octets, jamais par sa date. --donnees : un
 embarqué (octets bruts), ou un fichier fabricants.rs de build.rs, dont la chaîne NOMS est relue. --a-cote : une
 donnée prise dans le dossier du vocabulaire choisi (l'OUT_DIR de la compilation de ces programmes, jamais un voisin
 plus ancien) ; si plusieurs candidats ont le vocabulaire porté, le premier dont toutes les données --a-cote sont dans
-les programmes est gardé. --sources : le dossier
-où chercher, pour chaque morceau absent, les fichiers qui l'écrivent (une aide au message, rien de plus).
+les programmes est gardé. --sources (une fois par racine des sources) : les dossiers où chercher, pour chaque morceau
+absent, les fichiers qui l'écrivent (une aide au message, rien de plus).
 
 Code 0 : chaque morceau est dans un programme. 1 : des morceaux absents (chacun nommé, avec ses fichiers). 2 : rien
 n'est conclu (fichier illisible, vocabulaire mal formé ou porté par aucun programme, présent deux fois, différent
@@ -189,8 +189,8 @@ def controler(args: argparse.Namespace) -> int:
             "programme (src/porte_mcp/sources.rs)"
         )
         fichiers = {}
-        if args.sources:
-            for f in sorted(Path(args.sources).rglob("*.rs")):
+        for dossier in args.sources:
+            for f in sorted(Path(dossier).rglob("*.rs")):
                 try:
                     fichiers[f] = f.read_text(encoding="utf-8", errors="replace")
                 except OSError:
@@ -210,7 +210,7 @@ def main() -> int:
     analyse.add_argument("--vocabulaire", action="append", required=True, help="vocabulaire.txt candidat")
     analyse.add_argument("--donnees", action="append", default=[], help="donnée embarquée à retirer")
     analyse.add_argument("--a-cote", action="append", default=[], help="donnée à retirer, dans l'OUT_DIR choisi")
-    analyse.add_argument("--sources", help="dossier des sources (aide au message)")
+    analyse.add_argument("--sources", action="append", default=[], help="dossier des sources (aide au message)")
     analyse.add_argument("programmes", nargs="+", help="programmes publiés")
     args = analyse.parse_args()
     try:
