@@ -345,6 +345,9 @@ fn arreter_sans_origine_dans_la_fenetre() {
 
 #[tokio::main]
 async fn main() {
+    // La langue choisie d'après les réglages et le système, prêtée avant le premier texte (la langue ne connaît pas
+    // les réglages : src/couches.rs) ; absente, ce serait celle de l'environnement seul.
+    langue::poser_choix(parametres::pour_la_langue());
     // Le journal prêté aux fils du socle (le socle ne connaît pas le journal : src/couches.rs), avant tout le reste :
     // un fil refusé plus bas est noté comme avant.
     socle::fil::poser_journal(journal::pour_les_fils());

@@ -400,6 +400,16 @@ fn est_voir(mot: &str) -> bool {
     )
 }
 
+/// Ce que les réglages prêtent à la langue pour la choisir (`langue::poser_choix`, posé par main avant tout le reste) :
+/// la langue ne connaît pas les réglages (src/couches.rs, lot 3 de van-socle).
+pub(crate) fn pour_la_langue() -> crate::langue::Choix {
+    crate::langue::Choix {
+        forcee: langue,
+        en_lecture,
+        systeme: crate::langue::langue_systeme,
+    }
+}
+
 /// La langue voulue : VANGUARD_LANG, sinon le fichier ; `None` : celle du système.
 pub(crate) fn langue() -> Option<String> {
     priorite(crate::passage::variable("VANGUARD_LANG"), au_demarrage().langue.clone())

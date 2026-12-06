@@ -17,7 +17,7 @@ fn code(valeur: &str) -> Option<String> {
 #[allow(clippy::unnecessary_wraps)] // même signature que sous Linux, où la langue peut être inconnue
 // FFI de kernel32 : GetUserDefaultUILanguage.
 #[allow(unsafe_code)]
-fn langue_systeme() -> Option<String> {
+pub(crate) fn langue_systeme() -> Option<String> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetUserDefaultUILanguage() -> u16;
@@ -28,9 +28,9 @@ fn langue_systeme() -> Option<String> {
     Some(if id & 0x3ff == 0x0c { "fr" } else { "en" }.to_string())
 }
 
-#[cfg(not(windows))]
-fn langue_systeme() -> Option<String> {
-    // Même ordre de priorité que gettext : LC_ALL, puis LC_MESSAGES, puis LANG.
+/// La langue du système d'après l'environnement : même ordre de priorité que gettext, LC_ALL, puis LC_MESSAGES, puis
+/// LANG. C'est celle du système sous Linux ; sous Windows, le programme pose la sienne (`Choix::systeme`).
+pub fn langue_de_l_environnement() -> Option<String> {
     ["LC_ALL", "LC_MESSAGES", "LANG"]
         .iter()
         .filter_map(|v| std::env::var(v).ok())
@@ -38,14 +38,48 @@ fn langue_systeme() -> Option<String> {
         .and_then(|v| code(&v))
 }
 
+#[cfg(not(windows))]
+pub(crate) fn langue_systeme() -> Option<String> {
+    langue_de_l_environnement()
+}
+
+/// Ce que le programme prête à la langue pour la choisir, posé au démarrage (main, `poser_choix`) : la langue ne
+/// connaît ni les réglages du programme ni la façon de lire celle de Windows (src/couches.rs, lot 3 de van-socle).
+/// Absent, rien ne change en silence d'un démarrage à l'autre : la langue est celle de l'environnement, comme
+/// aujourd'hui sans réglage (sous Windows, raccourci : l'environnement seul, sans la langue de l'interface ; le
+/// programme pose toujours le sien avant le premier texte).
+#[derive(Clone, Copy)]
+pub struct Choix {
+    /// La langue demandée (VANGUARD_LANG, sinon le menu Paramètres), telle qu'écrite (« fr_CA.UTF-8 ») ; `None` :
+    /// celle du système.
+    pub forcee: fn() -> Option<String>,
+    /// Vrai pendant la lecture des réglages du lancement sur ce fil : un texte se donne alors en français, sans rien
+    /// retenir (sinon la langue attendrait sa propre réponse).
+    pub en_lecture: fn() -> bool,
+    /// La langue du système (code à deux ou trois lettres).
+    pub systeme: fn() -> Option<String>,
+}
+
+static CHOIX: OnceLock<Choix> = OnceLock::new();
+
+/// Pose le choix de la langue, une fois, au démarrage (main), avant tout texte ; un second appel ne change rien.
+pub fn poser_choix(choix: Choix) {
+    let _ = CHOIX.set(choix);
+}
+
 /// Français si le système est en français, anglais sinon. Les tests, eux, sont toujours en français.
 fn detecter() -> bool {
     if cfg!(test) {
         return false;
     }
-    // VANGUARD_LANG, sinon le menu Paramètres (parametres.json).
-    let forcee = crate::parametres::langue().and_then(|v| code(&v));
-    forcee.or_else(langue_systeme).is_none_or(|c| c != "fr")
+    choisir(CHOIX.get())
+}
+
+/// La langue demandée (VANGUARD_LANG, sinon le menu Paramètres), sinon celle du système : anglaise sauf en français.
+fn choisir(choix: Option<&Choix>) -> bool {
+    let forcee = choix.and_then(|c| (c.forcee)()).and_then(|v| code(&v));
+    let systeme = || choix.map_or_else(langue_de_l_environnement, |c| (c.systeme)());
+    forcee.or_else(systeme).is_none_or(|c| c != "fr")
 }
 
 /// Fixe la langue avant tout affichage : l'assistant élevé reçoit celle du Vanguard qui l'a lancé (pkexec et run0
@@ -62,7 +96,7 @@ pub fn anglais() -> bool {
     }
     // Pendant la lecture des réglages du lancement (qui disent la langue), un texte se donne en français sans rien
     // retenir : sinon la langue attendrait sa propre réponse.
-    if crate::parametres::en_lecture() {
+    if CHOIX.get().is_some_and(|c| (c.en_lecture)()) {
         return ANGLAIS.get().copied().unwrap_or(false);
     }
     *ANGLAIS.get_or_init(detecter)
@@ -358,6 +392,30 @@ mod tests {
             }
         }
         assert_eq!(manquantes, std::collections::BTreeSet::new());
+    }
+
+    /// La langue demandée passe avant celle du système ; sans demande, celle du système ; une demande illisible
+    /// (« C ») vaut l'absence de demande, et une langue inconnue, l'anglais.
+    #[test]
+    fn la_langue_demandee_puis_celle_du_systeme() {
+        let choix = |forcee: fn() -> Option<String>, systeme: fn() -> Option<String>| Choix {
+            forcee,
+            en_lecture: || false,
+            systeme,
+        };
+        // La demande telle qu'écrite ; la langue du système, déjà réduite à son code.
+        let fr = || Some(String::from("fr_CA.UTF-8"));
+        let en = || Some(String::from("en_US"));
+        let c = || Some(String::from("C"));
+        let systeme_fr = || Some(String::from("fr"));
+        let systeme_en = || Some(String::from("en"));
+        let rien = || None;
+        assert!(!choisir(Some(&choix(fr, systeme_en))));
+        assert!(choisir(Some(&choix(en, systeme_fr))));
+        assert!(!choisir(Some(&choix(rien, systeme_fr))));
+        assert!(!choisir(Some(&choix(c, systeme_fr))));
+        assert!(choisir(Some(&choix(rien, systeme_en))));
+        assert!(choisir(Some(&choix(rien, rien))));
     }
 
     #[test]
