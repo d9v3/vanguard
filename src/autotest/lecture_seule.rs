@@ -887,7 +887,7 @@ mod tests {
                 "{fichier} n'est plus déclaré sous #[cfg(test)] dans {parent} : il n'est plus exempté"
             );
         }
-        // Tout le programme : src/, et les crates base/src/ et lecteurs/src/ (aucun de leurs fichiers n'est permis).
+        // Tout le programme : src/, et les crates base/src/, lecteurs/src/ et texte/src/ (aucun de leurs fichiers n'est permis).
         let mut a_voir: Vec<_> = crate::essais::sources_du_programme()
             .into_iter()
             .map(|(dossier, prefixe)| (dossier.clone(), dossier, prefixe))

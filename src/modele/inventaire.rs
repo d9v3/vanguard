@@ -314,7 +314,7 @@ mod tests {
     use super::*;
     use std::collections::{BTreeMap, BTreeSet};
 
-    /// Les fichiers Rust du programme (`essais::sources_du_programme` : src, base/src, lecteurs/src), par nom relatif
+    /// Les fichiers Rust du programme (`essais::sources_du_programme` : src, base/src, lecteurs/src, texte/src), par nom relatif
     /// préfixé (« sceau.rs », « base/src/jsonc.rs »), sans leurs modules de tests (leurs noms « essai-… » sont des
     /// dossiers jetables).
     fn sources() -> Vec<(String, String)> {
@@ -1267,7 +1267,8 @@ mod tests {
     /// les fichiers de tests entiers (« plugins/tests.rs ») n'y sont pas. Ceux des crates sous le nom que Vanguard
     /// leur donne : base/src/une_fenetre.rs → « socle/une_fenetre.rs », comme `crate::socle::une_fenetre`
     /// (base/src/lib.rs → « socle/lib.rs », lu aussi) ; lecteurs/src/pe.rs → « pe.rs », comme `crate::pe`
-    /// (lecteurs/src/lib.rs → « lib.rs »).
+    /// (lecteurs/src/lib.rs → « lib.rs ») ; texte/src/langue.rs garde son nom entier (src/langue.rs, qui la reprend
+    /// sous l'ancien nom, prend déjà « langue.rs »).
     fn sources_sans_essais() -> BTreeMap<String, String> {
         ranger_sans_essais(sources())
     }

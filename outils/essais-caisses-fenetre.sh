@@ -58,11 +58,11 @@ WINDOWS=x86_64-pc-windows-gnu
 # sinon. metadata : chaque caisse de l'arbre sans source écrite est de crates.io, lue dans le registre de CARGO_HOME,
 # sauf celles de $CALE_ARBRES/<cible>.remplacees, lues dans une copie (une source remplacée : cargo garde l'identité
 # « crates.io ») ; $CALE_ARBRES/<cible>.metadata-echec le fait échouer. La racine de l'arbre : la fenêtre, ou vanguard
-# pour le Cargo.toml du dépôt (--vanguard), suivi alors de ses membres vanguard-lecteurs (<dépôt>/lecteurs) et van-base
-# (<dépôt>/base), avec les fonctions de $CALE_ARBRES/<lecteurs|base>-fonctions quand le format demande {f} (aucune
-# ligne si $CALE_ARBRES/<lecteurs|base>-absent existe). metadata --no-deps : l'espace de travail, vanguard,
-# vanguard-lecteurs et van-base, dont les manifestes sont <dépôt>/<lecteurs|base>/Cargo.toml ou
-# $CALE_ARBRES/<lecteurs|base>-manifeste. $CALE_ARBRES/membres-en-plus (« dossier:nom » par ligne) : des membres de
+# pour le Cargo.toml du dépôt (--vanguard), suivi alors de ses membres vanguard-lecteurs (<dépôt>/lecteurs), van-base
+# (<dépôt>/base) et van-texte (<dépôt>/texte), avec les fonctions de $CALE_ARBRES/<lecteurs|base|texte>-fonctions
+# quand le format demande {f} (aucune ligne si $CALE_ARBRES/<lecteurs|base|texte>-absent existe). metadata --no-deps :
+# l'espace de travail, vanguard, vanguard-lecteurs, van-base et van-texte, dont les manifestes sont
+# <dépôt>/<lecteurs|base|texte>/Cargo.toml ou $CALE_ARBRES/<lecteurs|base|texte>-manifeste. $CALE_ARBRES/membres-en-plus (« dossier:nom » par ligne) : des membres de
 # plus, dans l'arbre et dans metadata --no-deps (<dépôt>/<dossier>/Cargo.toml).
 mkdir -p "$T/bin" "$T/arbres"
 cat >"$T/bin/cargo" <<'EOF'
@@ -84,15 +84,17 @@ depot=${manifeste%/Cargo.toml}
 if [[ $commande == metadata && -n $sans_deps ]]; then
   l=$(cat "$CALE_ARBRES/lecteurs-manifeste" 2>/dev/null || echo "$depot/lecteurs/Cargo.toml")
   b=$(cat "$CALE_ARBRES/base-manifeste" 2>/dev/null || echo "$depot/base/Cargo.toml")
-  ids='"v","l","b"' en_plus=
+  t=$(cat "$CALE_ARBRES/texte-manifeste" 2>/dev/null || echo "$depot/texte/Cargo.toml")
+  ids='"v","l","b","t"' en_plus=
   while IFS=: read -r dossier nom; do
     ids+=",\"$nom\""
     en_plus+=",{\"id\":\"$nom\",\"name\":\"$nom\",\"version\":\"0.0.0\",\"manifest_path\":\"$depot/$dossier/Cargo.toml\"}"
   done < <(cat "$CALE_ARBRES/membres-en-plus" 2>/dev/null)
-  printf '{"workspace_members":[%s],"packages":[%s,%s,%s%s]}\n' "$ids" \
+  printf '{"workspace_members":[%s],"packages":[%s,%s,%s,%s%s]}\n' "$ids" \
     "{\"id\":\"v\",\"name\":\"vanguard\",\"version\":\"0.1.0\",\"manifest_path\":\"$manifeste\"}" \
     "{\"id\":\"l\",\"name\":\"vanguard-lecteurs\",\"version\":\"0.0.0\",\"manifest_path\":\"$l\"}" \
-    "{\"id\":\"b\",\"name\":\"van-base\",\"version\":\"0.0.0\",\"manifest_path\":\"$b\"}" "$en_plus"
+    "{\"id\":\"b\",\"name\":\"van-base\",\"version\":\"0.0.0\",\"manifest_path\":\"$b\"}" \
+    "{\"id\":\"t\",\"name\":\"van-texte\",\"version\":\"0.0.0\",\"manifest_path\":\"$t\"}" "$en_plus"
   exit 0
 fi
 f=$CALE_ARBRES/$cible.txt
@@ -119,7 +121,7 @@ if [[ $manifeste == */fenetre/Cargo.toml ]]; then
   echo "vanguard-fenetre v0.1.0 (/depot-invente/fenetre)"
 else
   echo "vanguard v0.1.0 ($depot)"
-  for m in lecteurs:vanguard-lecteurs base:van-base $(cat "$CALE_ARBRES/membres-en-plus" 2>/dev/null); do
+  for m in lecteurs:vanguard-lecteurs base:van-base texte:van-texte $(cat "$CALE_ARBRES/membres-en-plus" 2>/dev/null); do
     if [[ $format == *'{f}'* ]]; then
       [[ -e $CALE_ARBRES/${m%%:*}-absent ]] ||
         echo "${m#*:} v0.0.0 ($depot/${m%%:*}) $(cat "$CALE_ARBRES/${m%%:*}-fonctions" 2>/dev/null)"
@@ -403,14 +405,45 @@ lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
   ok "vanguard, van-base absent de la sortie {p} {f} : code 2, rien n'est conclu" ||
   ko "vanguard, van-base absent de la sortie {p} {f} : code $CODE ($SORTIE)"
 rm "$T/arbres/base-absent"
+# La crate des textes (van-texte, texte/) : la même forme admise, chaque écart à son nom (lot van-texte).
+for ligne in "van-texte 0.0.0 (https://exemple.invalid/texte)|van-texte 0.0.0 (autre source)" \
+  "van-texte 0.0.0 (/srv/copie-inventee/texte)|van-texte 0.0.0 (chemin local)" \
+  "van-texte 0.0.1|van-texte 0.0.1"; do
+  arbre $MUSL "alpha 1.2.0" "beta 0.3.1" "${ligne%%|*}"
+  lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
+  ((CODE == 1)) && [[ $SORTIE == *"autre source que crates.io : ${ligne#*|}"* ]] &&
+    ok "vanguard, une caisse van-texte hors de texte/ (${ligne%%|*}) : code 1" ||
+    ko "vanguard, van-texte hors de texte/ (${ligne%%|*}) : code $CODE ($SORTIE)"
+done
+arbre $MUSL "alpha 1.2.0" "beta 0.3.1"
+echo "/srv/copie-inventee/texte/Cargo.toml" >"$T/arbres/texte-manifeste"
 lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
-((CODE == 0)) && ok "vanguard, les crates des lecteurs et de base sous leur forme admise, sans fonction : code 0" ||
+((CODE == 2)) && [[ $SORTIE == *"aucun membre van-texte à "*"/texte/Cargo.toml"*"n'est pas lue"* ]] &&
+  ok "vanguard, le membre van-texte ailleurs que dans texte/ : code 2" ||
+  ko "vanguard, membre van-texte ailleurs : code $CODE ($SORTIE)"
+rm "$T/arbres/texte-manifeste"
+for fonctions in "essais" "essais (*)" "default"; do
+  echo "$fonctions" >"$T/arbres/texte-fonctions"
+  lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
+  ((CODE == 1)) && [[ $SORTIE == *"$MUSL : van-texte compilé avec des fonctions"*"[${fonctions% (\*)}]"* ]] &&
+    ok "vanguard, van-texte compilé avec « $fonctions » : code 1" ||
+    ko "vanguard, van-texte avec « $fonctions » : code $CODE ($SORTIE)"
+done
+rm "$T/arbres/texte-fonctions"
+touch "$T/arbres/texte-absent"
+lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
+((CODE == 2)) && [[ $SORTIE == *"van-texte absent de l'arbre de $MUSL : rien n'est conclu"* ]] &&
+  ok "vanguard, van-texte absent de la sortie {p} {f} : code 2, rien n'est conclu" ||
+  ko "vanguard, van-texte absent de la sortie {p} {f} : code $CODE ($SORTIE)"
+rm "$T/arbres/texte-absent"
+lance outils/caisses-fenetre.sh --vanguard "$T/vanguard" "$T/vanguard.exe"
+((CODE == 0)) && ok "vanguard, les crates des lecteurs, de base et des textes sous leur forme admise, sans fonction : code 0" ||
   ko "vanguard, la forme admise refusée : code $CODE ($SORTIE)"
-# Passe 2 du lot van-base (B1-garde-signature-2) : un 3e membre ajouté à la seule liste MEMBRES_DU_DEPOT (une copie
+# Passe 2 du lot van-base (B1-garde-signature-2) : un membre de plus ajouté à la seule liste MEMBRES_DU_DEPOT (une copie
 # du script, dans un faux dépôt) est ôté sous sa forme admise, et une caisse du registre à son nom reste refusée : la
 # règle de autres_sources suit la liste, sans 2e endroit à changer.
 mkdir -p "$T/depot-voisin/outils" &&
-  sed 's/^MEMBRES_DU_DEPOT=(lecteurs:vanguard-lecteurs base:van-base)$/MEMBRES_DU_DEPOT=(lecteurs:vanguard-lecteurs base:van-base voisin:van-voisin)/' \
+  sed 's/^MEMBRES_DU_DEPOT=(lecteurs:vanguard-lecteurs base:van-base texte:van-texte)$/MEMBRES_DU_DEPOT=(lecteurs:vanguard-lecteurs base:van-base texte:van-texte voisin:van-voisin)/' \
     outils/caisses-fenetre.sh >"$T/depot-voisin/outils/caisses-fenetre.sh" &&
   grep -q 'voisin:van-voisin)$' "$T/depot-voisin/outils/caisses-fenetre.sh" &&
   echo "voisin:van-voisin" >"$T/arbres/membres-en-plus" ||

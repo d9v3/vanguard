@@ -53,14 +53,14 @@ cd "$CRATE"
 
 # cargo cyclonedx écrit à côté de Cargo.toml, et de celui de chaque membre de l'espace de travail (lecteurs/, la crate
 # des lecteurs, déjà nommée dans celle de vanguard) : rien n'y reste, même interrompu.
-trap 'rm -f sbom-*.json base/sbom-*.json lecteurs/sbom-*.json' EXIT
+trap 'rm -f sbom-*.json base/sbom-*.json lecteurs/sbom-*.json texte/sbom-*.json' EXIT
 while read -r nom cible; do
   cargo cyclonedx </dev/null -q -f json --spec-version 1.5 --no-build-deps --target "$cible" --override-filename "sbom-$nom"
   # cargo abrège l'identifiant du paquet en « #0.89.0 » quand le dossier du dépôt s'appelle comme lui (vanguard ici),
   # et écrit « #vanguard@0.89.0 » sinon (un worktree comme vanguard-base) : toujours la forme longue.
   sed -e "s#path+file://$RACINE#path+file://.#g" -e 's|path+file://\.#\([0-9]\)|path+file://.#vanguard@\1|g' \
     "sbom-$nom.json" >"$SORTIE/$PROGRAMME-$nom.cdx.json"
-  rm -f "sbom-$nom.json" "base/sbom-$nom.json" "lecteurs/sbom-$nom.json"
+  rm -f "sbom-$nom.json" "base/sbom-$nom.json" "lecteurs/sbom-$nom.json" "texte/sbom-$nom.json"
   if grep -q 'file:///' "$SORTIE/$PROGRAMME-$nom.cdx.json"; then
     echo "sbom.sh : un chemin de cette machine reste dans $PROGRAMME-$nom.cdx.json" >&2
     exit 1

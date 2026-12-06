@@ -18,7 +18,8 @@ dépôt (outils/confidentialite.py) relit chaque image : si un détail personnel
 Depuis la racine du dépôt :
     uv run --no-project --with pyte python -I outils/captures.py [programme vanguard] [--connexion]
 --connexion refait aussi le test de connexion (quelques centaines de Mo) ; sans lui, seulement si l'image manque ou si
-src/reseau/connexion.rs, src/ui.rs, src/langue.rs ou ce script ont changé depuis. --sans-connexion ne le refait jamais.
+src/reseau/connexion.rs, src/ui.rs, src/langue.rs, texte/src/langue.rs ou ce script ont changé depuis.
+--sans-connexion ne le refait jamais.
 """
 
 import html
@@ -455,7 +456,7 @@ def connexion_a_refaire(force: bool) -> bool:
     if not derniere:
         return True
     return subprocess.run(["git", "diff", "--quiet", derniere, "HEAD", "--", "src/reseau/connexion.rs", "src/ui.rs",
-                           "src/langue.rs", "outils/captures.py"]).returncode != 0
+                           "src/langue.rs", "texte/src/langue.rs", "outils/captures.py"]).returncode != 0
 
 
 def main():

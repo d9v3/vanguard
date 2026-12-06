@@ -1141,7 +1141,7 @@ mod tests {
         assert!(appels[0].starts_with("ui.rs:"), "{appels:#?}");
     }
 
-    /// V-6 (relecture 0.95) : dans tout le programme (src/, base/src/, lecteurs/src/), hors des essais, aucun outil n'est lancé par un nom nu
+    /// V-6 (relecture 0.95) : dans tout le programme (src/, base/src/, lecteurs/src/, texte/src/), hors des essais, aucun outil n'est lancé par un nom nu
     /// (`Command::new("nom")`) ni par un nom reçu (`Command::new(cmd)`, `outil`, `programme`) : `par_le_systeme`.
     /// Les exceptions sont écrites ici, chacune avec sa raison ; une nouvelle ligne fait échouer l'essai. Un repli
     /// par nom nu (« …unwrap_or_else(|| "bwrap".into()) », W-5) compte aussi. Limite dite (W-5) : ce qui cherche
@@ -1424,7 +1424,7 @@ pub(crate) mod tests_sh_chaine {
         ),
     ];
 
-    /// Chaque fichier Rust du programme (`essais::sources_du_programme` : src/, base/src/, lecteurs/src/), par nom
+    /// Chaque fichier Rust du programme (`essais::sources_du_programme` : src/, base/src/, lecteurs/src/, texte/src/), par nom
     /// relatif préfixé (« commande.rs », « base/src/systeme.rs »), avec son texte entier.
     pub(super) fn sources_du_programme() -> Vec<(String, String)> {
         let mut fichiers = Vec::new();
@@ -1667,7 +1667,7 @@ pub(crate) mod tests_sh_chaine {
         ("protection/sortantes.rs", 2),
         ("reparer.rs", 32),
         ("reseau/wifi_public/linux.rs", 9),
-        ("risk.rs", 2),
+        ("texte/src/risk.rs", 2),
         ("traces/chronologie.rs", 7),
         ("traces/linux.rs", 1),
         ("traces/mod.rs", 2),

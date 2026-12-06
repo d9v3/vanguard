@@ -74,7 +74,7 @@ use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{Attribute, Expr, ForeignItem, ImplItem, Item, Lit, Meta, Pat, Token, TraitItem, Type};
 
-/// Les macros de texte de Vanguard (src/langue.rs).
+/// Les macros de texte de Vanguard (texte/src/langue.rs, crate van-texte).
 pub(crate) const MACROS_DE_TEXTE: [&str; 7] = ["tr", "trf", "trp", "tre", "trw", "trwln", "trpr"];
 /// Les macros qui n'écrivent que des essais.
 const MACROS_D_ESSAIS: [&str; 2] = ["proptest", "quickcheck"];
@@ -224,7 +224,7 @@ const NOMS_RESERVES: [&[&str]; 5] = [
 ];
 /// Le seul fichier où les macros de texte sont définies (`macro_rules! tr`…, à son premier niveau) : la vraie
 /// définition, celle dont les arguments sont écrits dans le programme.
-const DEFINITIONS_DE_TEXTE: &str = "src/langue.rs";
+const DEFINITIONS_DE_TEXTE: &str = "texte/src/langue.rs";
 
 /// Une forme que la lecture ne sait pas juger, avec ce qu'elle a vu : build.rs arrête la compilation sur elle. Un type
 /// à part plutôt que `Echec` du programme, que build.rs ne peut pas atteindre.

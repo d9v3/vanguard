@@ -972,22 +972,38 @@ fn r9_sources_3_une_macro_de_texte_ne_se_reprend_pas() {
         mots(&[
             (
                 "src/main.rs",
-                "mod langue;\nmod ui;\nmod rapport { use crate::ui::tr; use super::tr as t; }\n\
+                "mod ui;\nmod rapport { use crate::ui::tr; use super::tr as t; }\n\
                  fn a() { TR(\"vrai\", \"real\"); crate::tr!(\"maison\", \"rouge\"); proptest::proptest! {} }\n",
             ),
-            ("src/langue.rs", langue),
+            ("texte/src/lib.rs", "pub mod langue;\n"),
+            ("texte/src/langue.rs", langue),
             ("src/ui.rs", "pub use crate::tr;\n"),
         ]),
         attendus(&["vrai", "real", "maison", "rouge"])
     );
-    for (fichier, texte) in [
-        ("src/outil.rs", langue.to_string()),
-        ("src/langue.rs", format!("mod interne {{ {langue} }}")),
-        ("src/langue.rs", format!("fn f() {{ {langue} }}")),
-    ] {
-        let racine = format!("mod {};\n", if fichier == "src/outil.rs" { "outil" } else { "langue" });
+    // Ailleurs : dans le programme (src/outil.rs, l'ancien src/langue.rs) ou un autre fichier de la crate des textes.
+    for (fichier, racine) in [("src/outil.rs", "mod outil;\n"), ("src/langue.rs", "mod langue;\n")] {
         refuse(
-            &[("src/main.rs", &racine), (fichier, &texte)],
+            &[("src/main.rs", racine), (fichier, langue)],
+            "définie sous un nom réservé",
+        );
+    }
+    refuse(
+        &[
+            ("src/main.rs", ""),
+            ("texte/src/lib.rs", "pub mod langue;\npub mod outil;\n"),
+            ("texte/src/langue.rs", ""),
+            ("texte/src/outil.rs", langue),
+        ],
+        "définie sous un nom réservé",
+    );
+    for texte in [format!("mod interne {{ {langue} }}"), format!("fn f() {{ {langue} }}")] {
+        refuse(
+            &[
+                ("src/main.rs", ""),
+                ("texte/src/lib.rs", "pub mod langue;\n"),
+                ("texte/src/langue.rs", &texte),
+            ],
             "définie sous un nom réservé",
         );
     }
@@ -1221,17 +1237,18 @@ fn r10_sources_2_un_chemin_du_programme_ne_mene_pas_a_un_autre_paquet() {
     // L'exception nommée : `crate::ui::tr`, seulement si src/ui.rs est le module `ui` de la seule racine et qu'il
     // réexporte le nom du programme, sans attribut ni renommage.
     let langue = "#[macro_export]\nmacro_rules! tr { ($fr:literal, $en:literal $(,)?) => { $fr }; }\n";
-    let main = "mod langue;\nmod ui;\nfn a() -> &'static str { crate::ui::tr!(\"vrai\", \"real\") }\nmod b { use \
+    let main = "mod ui;\nfn a() -> &'static str { crate::ui::tr!(\"vrai\", \"real\") }\nmod b { use \
                 crate::ui::tr; }\n";
     assert_eq!(
         mots(&[
             ("src/main.rs", main),
-            ("src/langue.rs", langue),
+            ("texte/src/lib.rs", "pub mod langue;\n"),
+            ("texte/src/langue.rs", langue),
             ("src/ui.rs", "pub use crate::{tr, trf};\n")
         ]),
         attendus(&["vrai", "real"])
     );
-    let alias = "mod langue;\nuse ::autre as ui;\nfn a() -> &'static str { crate::ui::tr!(\"motsecret\", \"secretword\") \
+    let alias = "use ::autre as ui;\nfn a() -> &'static str { crate::ui::tr!(\"motsecret\", \"secretword\") \
                  }\n";
     let deplace = main.replace("mod ui;", "#[path = \"autre.rs\"]\nmod ui;");
     // Le vrai src/ui.rs lu sous un autre nom, et le module `ui` pris ailleurs : l'attribut sur `mod ui` suffit à refuser.
@@ -1240,47 +1257,59 @@ fn r10_sources_2_un_chemin_du_programme_ne_mene_pas_a_un_autre_paquet() {
         "#[path = \"pont.rs\"]\nmod ui;\n#[path = \"ui.rs\"]\nmod vrai;",
     );
     for fichiers in [
-        vec![("src/main.rs", alias), ("src/langue.rs", langue)],
         vec![
             ("src/main.rs", alias),
-            ("src/langue.rs", langue),
+            ("texte/src/lib.rs", "pub mod langue;\n"),
+            ("texte/src/langue.rs", langue),
+        ],
+        vec![
+            ("src/main.rs", alias),
+            ("texte/src/lib.rs", "pub mod langue;\n"),
+            ("texte/src/langue.rs", langue),
             ("src/ui.rs", "pub use crate::tr;\n"),
         ],
         vec![
             ("src/main.rs", main),
-            ("src/langue.rs", langue),
+            ("texte/src/lib.rs", "pub mod langue;\n"),
+            ("texte/src/langue.rs", langue),
             ("src/ui.rs", "#[cfg(unix)]\npub use crate::tr;\n"),
         ],
         vec![
             ("src/main.rs", main),
-            ("src/langue.rs", langue),
+            ("texte/src/lib.rs", "pub mod langue;\n"),
+            ("texte/src/langue.rs", langue),
             ("src/ui.rs", "pub use crate::tr as tr;\n"),
         ],
         vec![
             ("src/main.rs", main),
-            ("src/langue.rs", langue),
+            ("texte/src/lib.rs", "pub mod langue;\n"),
+            ("texte/src/langue.rs", langue),
             ("src/ui.rs", "pub use autre::*;\n"),
         ],
         vec![
             ("src/main.rs", main),
-            ("src/langue.rs", langue),
+            ("texte/src/lib.rs", "pub mod langue;\n"),
+            ("texte/src/langue.rs", langue),
             ("src/ui.rs", "mod m { pub use crate::tr; }\n"),
         ],
         vec![
             ("src/main.rs", &deplace),
-            ("src/langue.rs", langue),
+            ("texte/src/lib.rs", "pub mod langue;\n"),
+            ("texte/src/langue.rs", langue),
             ("src/autre.rs", "pub use crate::tr;\n"),
         ],
         vec![
             ("src/main.rs", &detourne),
-            ("src/langue.rs", langue),
+            ("texte/src/lib.rs", "pub mod langue;\n"),
+            ("texte/src/langue.rs", langue),
             ("src/ui.rs", "pub use crate::tr;\n"),
             ("src/pont.rs", "pub use autre::*;\n"),
         ],
         vec![
             ("src/main.rs", main),
             ("src/lib.rs", ""),
-            ("src/langue.rs", langue),
+            ("texte/src/lib.rs", "pub mod langue;\n"),
+            ("texte/src/langue.rs", langue),
             ("src/ui.rs", "pub use crate::tr;\n"),
         ],
     ] {
@@ -1292,32 +1321,38 @@ fn r10_sources_2_un_chemin_du_programme_ne_mene_pas_a_un_autre_paquet() {
 fn r11_r10_1_et_2_le_module_ui_est_seul_et_vraiment_au_premier_niveau() {
     let langue = "#[macro_export]\nmacro_rules! tr { ($fr:literal, $en:literal $(,)?) => { $fr }; }\n";
     let appel = "fn a() -> &'static str { crate::ui::tr!(\"motsecret\", \"secretword\") }\n";
-    let sain = format!("mod langue;\nmod ui;\n{appel}");
+    let sain = format!("mod ui;\n{appel}");
     // Le montage sain reste admis, avec la documentation et les avertissements de src/ui.rs (le vrai en a).
     for ui in [
         "pub use crate::tr;\n",
         "//! doc\n#![cfg_attr(target_os = \"linux\", warn(clippy::all))]\n#![allow(unused)]\npub use crate::tr;\n",
     ] {
         assert_eq!(
-            mots(&[("src/main.rs", &sain), ("src/langue.rs", langue), ("src/ui.rs", ui)]),
+            mots(&[
+                ("src/main.rs", &sain),
+                ("texte/src/lib.rs", "pub mod langue;\n"),
+                ("texte/src/langue.rs", langue),
+                ("src/ui.rs", ui)
+            ]),
             attendus(&["motsecret", "secretword"])
         );
     }
     // R11-R10-1 : `mod ui;` relu dans le corps d'une macro (que rustc ne voit peut-être pas comme un élément), et un
     // autre élément nommé `ui` à la racine, quel qu'il soit.
     for main in [
-        format!("mod langue;\nuse ::autre as ui;\n#[cfg(target_os = \"haiku\")]\nformat! {{ mod ui; }}\n{appel}"),
-        format!("mod langue;\nformat! {{ mod ui; }}\n{appel}"),
-        format!("mod langue;\nmod ui;\nuse ::autre as ui;\n{appel}"),
-        format!("mod langue;\nmod ui;\nuse autre::{{self as ui}};\n{appel}"),
-        format!("mod langue;\nmod ui;\nmacro_rules! ui {{ () => {{}}; }}\n{appel}"),
-        format!("mod langue;\nmod ui;\nfn ui() {{}}\n{appel}"),
-        format!("mod langue;\nmod ui;\nformat! {{ use ::autre as ui; }}\n{appel}"),
+        format!("use ::autre as ui;\n#[cfg(target_os = \"haiku\")]\nformat! {{ mod ui; }}\n{appel}"),
+        format!("format! {{ mod ui; }}\n{appel}"),
+        format!("mod ui;\nuse ::autre as ui;\n{appel}"),
+        format!("mod ui;\nuse autre::{{self as ui}};\n{appel}"),
+        format!("mod ui;\nmacro_rules! ui {{ () => {{}}; }}\n{appel}"),
+        format!("mod ui;\nfn ui() {{}}\n{appel}"),
+        format!("mod ui;\nformat! {{ use ::autre as ui; }}\n{appel}"),
     ] {
         refuse(
             &[
                 ("src/main.rs", &main),
-                ("src/langue.rs", langue),
+                ("texte/src/lib.rs", "pub mod langue;\n"),
+                ("texte/src/langue.rs", langue),
                 ("src/ui.rs", "pub use crate::tr;\n"),
             ],
             "n'est admis que si",
@@ -1332,7 +1367,12 @@ fn r11_r10_1_et_2_le_module_ui_est_seul_et_vraiment_au_premier_niveau() {
         "#![no_implicit_prelude]\npub use crate::tr;\n",
     ] {
         refuse(
-            &[("src/main.rs", &sain), ("src/langue.rs", langue), ("src/ui.rs", ui)],
+            &[
+                ("src/main.rs", &sain),
+                ("texte/src/lib.rs", "pub mod langue;\n"),
+                ("texte/src/langue.rs", langue),
+                ("src/ui.rs", ui),
+            ],
             "n'est admis que si",
         );
     }
@@ -1371,11 +1411,11 @@ fn les_crates_du_depot_sont_lues_et_gardees() {
         mots(&[
             (
                 "src/main.rs",
-                "mod langue;\nmod ui;\nuse van_texte::tr;\nfn a() { TR(\"vrai\", \"real\"); van_texte::TR(\"chemin\", \"path\"); }\n",
+                "mod ui;\nuse van_texte::tr;\nfn a() { TR(\"vrai\", \"real\"); van_texte::TR(\"chemin\", \"path\"); }\n",
             ),
             ("src/ui.rs", "pub use crate::tr;\n"),
-            ("src/langue.rs", langue),
-            ("texte/src/lib.rs", "pub mod risque;\n"),
+            ("texte/src/lib.rs", "pub mod langue;\npub mod risque;\n"),
+            ("texte/src/langue.rs", langue),
             (
                 "texte/src/risque.rs",
                 "pub fn f() -> &'static str { crate::TR(\"moyen\", \"medium\") }\n"

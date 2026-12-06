@@ -149,9 +149,11 @@ class Verrou(unittest.TestCase):
                 r.directes(verrou, "nous")
 
     def test_membres_de_l_espace_de_travail(self):
-        # Le vrai Cargo.toml : les crates de base et des lecteurs partagent son Cargo.lock, leurs demandes et leurs
-        # épinglages sont lus.
-        self.assertEqual(r.membres("Cargo.toml"), ["Cargo.toml", "base/Cargo.toml", "lecteurs/Cargo.toml"])
+        # Le vrai Cargo.toml : les crates de base, des lecteurs et des textes partagent son Cargo.lock, leurs demandes
+        # et leurs épinglages sont lus.
+        self.assertEqual(
+            r.membres("Cargo.toml"), ["Cargo.toml", "base/Cargo.toml", "lecteurs/Cargo.toml", "texte/Cargo.toml"]
+        )
         self.assertEqual(r.membres("fenetre/Cargo.toml"), ["fenetre/Cargo.toml"])
 
     def test_gardees_de_chaque_membre(self):

@@ -1,0 +1,30 @@
+# Les textes de Vanguard : les macros tr! et ses sœurs, la langue de l'interface et les niveaux de risque des
+# services. Le deuxième morceau du socle commun à la famille Van- (le futur dépôt « van-socle » ; aucune crate ne
+# s'appelle « socle »). Une crate du même dépôt (l'espace de travail de ../Cargo.toml), jamais publiée : Vanguard s'en
+# sert par son chemin et la reprend dans src/main.rs (les macros), src/langue.rs et src/risk.rs sous les mêmes noms.
+# Aucune dépendance vers Vanguard : Cargo refuse un cycle, et c'est la règle de la crate (CONTRIBUTING.md). Ni
+# script de compilation, ni dépendance par chemin, une seule fonction (« essais », pour les essais de Vanguard
+# seulement) : outils/essais-signature.sh exige ce manifeste ainsi.
+[package]
+name = "van-texte"
+# Jamais publiée ni livrée seule : le numéro de version de Vanguard est celui de ../Cargo.toml ; celui-ci ne bouge pas
+# (Vanguard le demande exactement, une dépendance par chemin sans version étant refusée par cargo deny).
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+# La même version et les mêmes fonctions que ../Cargo.toml : risk.rs (Niveau, rangé dans les fichiers de Vanguard).
+serde = { version = "1.0.229", features = ["derive"] }
+
+[features]
+# Ce que seuls les essais de Vanguard appellent : la langue forcée sur un fil (`langue::en_anglais`, `en_francais`)
+# et le français sans choix posé (ses essais ne passent pas par main). Ils l'ouvrent en dépendance d'essai
+# (../Cargo.toml). Jamais dans le programme publié : `cargo tree -e normal,build -f '{p} {f}' -i van-texte` montre la
+# crate sans fonction. outils/essais-signature.sh exige cette table telle quelle (aucune fonction par défaut), et
+# outils/caisses-fenetre.sh --vanguard refuse une fonction dans l'arbre compilé.
+essais = []
+
+[lints]
+workspace = true

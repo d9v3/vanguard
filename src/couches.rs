@@ -57,15 +57,19 @@ const LECTEURS: &str = "lecteurs";
 /// Les sources des deux crates du bas, depuis la racine du dépôt : la base (base/, van-base) et les lecteurs.
 const BASE_SRC: &str = "base/src";
 const LECTEURS_SRC: &str = "lecteurs/src";
+/// Les sources de la crate des textes (texte/, van-texte) : la seule crate qui porte des macros de texte, lue par
+/// build.rs et outils/textes.py comme src/.
+const TEXTE_SRC: &str = "texte/src";
+
+/// Le pseudo-module des macros de texte que src/main.rs reprend de la crate des textes (`pub use van_texte::{tr, …}`) :
+/// il est du bas.
+const TEXTE: &str = "texte";
 
 /// Les modules du bas : ils n'importent que d'autres modules du bas.
-const BAS: [&str; 4] = [LECTEURS, "langue", "risk", "socle"];
+const BAS: [&str; 5] = [LECTEURS, TEXTE, "langue", "risk", "socle"];
 
 /// Les liens qui montent du bas aujourd'hui (de, vers) : chacun est une dette à retirer, jamais à agrandir.
 const MONTANTS: &[(&str, &str)] = &[
-    // langue : `trp!` imprime par `crate::ui`, l'écran du programme qui l'appelle (lien qui tombe quand la macro sort
-    // de src/ avec sa crate).
-    ("langue", "ui"),
     // socle : la descente sans lien de la Console (ouvrir_console.rs : `machine::linux::garde::ouvrir`, poignées de
     // Windows), propre à Vanguard et laissée là exprès ; le profil de Windows lu par personnel.rs
     // (`machine::windows::environnement`).
@@ -659,6 +663,13 @@ fn lire_le_programme() -> Programme {
         etoiles.is_empty(),
         "`use …::*` vers la racine, qui cache ses liens : {etoiles:?}"
     );
+    // Les macros de texte reprises de leur crate comptent pour le pseudo-module `texte`, du bas, comme une macro
+    // exportée compte pour son module.
+    macros.extend(
+        noms_repris(&main, "van_texte")
+            .into_iter()
+            .map(|nom| (nom, TEXTE.to_string())),
+    );
     Programme {
         liens: resoudre(&liens, &noms_de_tete, &macros, &lecteurs),
         reexports: resoudre(&reexports, &noms_de_tete, &macros, &lecteurs),
@@ -707,7 +718,7 @@ fn le_bas_n_importe_pas_le_haut() {
         noms_de_tete.len(),
         liens.len()
     );
-    for m in BAS.iter().filter(|m| **m != LECTEURS).chain(&VANTOOLS) {
+    for m in BAS.iter().filter(|m| ![LECTEURS, TEXTE].contains(*m)).chain(&VANTOOLS) {
         assert!(
             noms_de_tete.contains(*m),
             "{m} n'est plus un module de tête : mettre la liste à jour"
@@ -920,9 +931,9 @@ fn chaque_crate_membre_est_lue() {
         ecarts.join("\n")
     );
     // Les bornes, sur des listes inventées : une 3e crate oubliée, une racine en trop.
-    let trois = "[package]\nname = \"x\"\n\n[workspace]\nresolver = \"3\"\nmembers = [\".\", \"base\", \"lecteurs\", \"voisin\"]\n\n[dependencies]\n";
+    let trois = "[package]\nname = \"x\"\n\n[workspace]\nresolver = \"3\"\nmembers = [\".\", \"base\", \"lecteurs\", \"texte\", \"voisin\"]\n\n[dependencies]\n";
     let membres = membres_de_l_espace(trois);
-    assert_eq!(membres, [".", "base", "lecteurs", "voisin"]);
+    assert_eq!(membres, [".", "base", "lecteurs", "texte", "voisin"]);
     assert_eq!(
         racines_hors_des_membres(&membres, &racines),
         ["voisin/src : membre de l'espace de travail que les essais ne lisent pas"]
@@ -930,21 +941,24 @@ fn chaque_crate_membre_est_lue() {
     let deux = [".".to_string(), "base".to_string()];
     assert_eq!(
         racines_hors_des_membres(&deux, &racines),
-        ["lecteurs/src : lu sans être un membre"]
+        [
+            "lecteurs/src : lu sans être un membre",
+            "texte/src : lu sans être un membre"
+        ]
     );
     let sur_plusieurs_lignes = "[workspace]\nmembers = [\n  \".\",\n  \"base\",\n]\n";
     assert_eq!(membres_de_l_espace(&format!("\n{sur_plusieurs_lignes}")), [".", "base"]);
 }
 
 // Les macros de texte que build.rs lit pour le vocabulaire de la porte MCP (comme outils/textes.py), sa liste même
-// (une seule, B2-gardes-06). build.rs et textes.py ne lisent que src/ : un texte dans base/src ou lecteurs/src leur
-// échapperait. Aucune n'y est appelée (Cargo les rend d'ailleurs inaccessibles : elles sont dans Vanguard) ; une
-// macro locale du même nom se verrait ici, appelée directement ou dans les jetons d'une autre macro, et sa
-// définition (`macro_rules!`) aussi.
+// (une seule, B2-gardes-06). Elles n'ont qu'une crate, texte/src (van-texte) ; base/src et lecteurs/src n'en portent
+// aucune (Cargo les leur rend d'ailleurs inaccessibles : elles ne dépendent pas de van-texte) ; une macro locale du
+// même nom se verrait ici, appelée directement ou dans les jetons d'une autre macro, et sa définition (`macro_rules!`)
+// aussi.
 //
 // raccourci : seuls les noms des macros de texte sont lus ; un texte bilingue écrit autrement dans base/src ou
 // lecteurs/src (macro locale sous un autre nom, fonction qui choisit entre deux chaînes) ne se voit pas ; à revoir
-// quand une crate portera des textes.
+// quand une de ces crates portera des textes.
 use crate::porte_mcp::sources::MACROS_DE_TEXTE;
 
 /// Les macros de texte appelées ou définies dans `texte` (le fichier `fichier`), « fichier : nom! » : à l'arbre, et
@@ -1019,13 +1033,14 @@ fn textes_hors_de_src(dossier: &str) -> Vec<String> {
     vus
 }
 
-/// Ce que build.rs (vocabulaire de la porte MCP) et outils/textes.py ne lisent pas ne porte aucun texte.
+/// Les macros de texte n'ont qu'une crate, celle des textes : aucune autre crate du programme n'en porte ni n'en
+/// définit (build.rs et outils/textes.py les lisent toutes, mais la porte MCP ne connaît que celles de texte/src).
 #[test]
 fn aucun_texte_hors_de_src() {
     let crates: Vec<&str> = crate::essais::RACINES_DU_PROGRAMME
         .iter()
         .map(|(d, _)| *d)
-        .filter(|d| *d != "src")
+        .filter(|d| !["src", TEXTE_SRC].contains(d))
         .collect();
     assert_eq!(crates, [BASE_SRC, LECTEURS_SRC]);
     for dossier in crates {
@@ -1470,8 +1485,8 @@ fn ed25519_dans_le_manifeste(texte: &str) -> Vec<String> {
 /// appelle bien `verify_strict` et n'a aucun chemin hors de ses racines admises ; hors essais, seuls ces fichiers et
 /// ceux de `AUTRES_VERIFICATEURS` nomment ed25519_dalek dans le programme (une vérification refaite ailleurs, qui écrit
 /// ce nom, rougit ; raccourci : un type rendu ou ré-exporté hors de `SANS_SOCLE` ne se voit pas, voir
-/// `AUTRES_VERIFICATEURS`) ; et aucun Cargo.toml de base/ ni de lecteurs/ ne nomme ed25519 (alerte rapide, voir
-/// `ed25519_dans_le_manifeste`). base/src et lecteurs/src ne sont pas lus ici : l'arbre résolu leur refuse
+/// `AUTRES_VERIFICATEURS`) ; et aucun Cargo.toml de base/, lecteurs/ ni texte/ ne nomme ed25519 (alerte rapide, voir
+/// `ed25519_dans_le_manifeste`). base/src, lecteurs/src et texte/src ne sont pas lus ici : l'arbre résolu leur refuse
 /// ed25519-dalek (outils/essais-signature.sh), ils ne peuvent donc pas le nommer.
 #[test]
 fn la_signature_ne_passe_pas_par_le_socle() {
@@ -1502,7 +1517,7 @@ fn la_signature_ne_passe_pas_par_le_socle() {
         "écrits qui ne nomment plus ed25519_dalek hors essais (les retirer de la liste) : {disparus:?}"
     );
     let mut manifestes = Vec::new();
-    let mut a_voir = vec![racine.join("base"), racine.join("lecteurs")];
+    let mut a_voir = vec![racine.join("base"), racine.join("lecteurs"), racine.join(TEXTE)];
     while let Some(d) = a_voir.pop() {
         for e in std::fs::read_dir(&d).unwrap() {
             let p = e.unwrap().path();
@@ -1514,8 +1529,8 @@ fn la_signature_ne_passe_pas_par_le_socle() {
         }
     }
     assert!(
-        manifestes.len() >= 2,
-        "Cargo.toml de base/ et lecteurs/ introuvables : {manifestes:?}"
+        manifestes.len() >= 3,
+        "Cargo.toml de base/, lecteurs/ et texte/ introuvables : {manifestes:?}"
     );
     for m in &manifestes {
         for l in ed25519_dans_le_manifeste(&std::fs::read_to_string(m).unwrap()) {
@@ -1707,7 +1722,7 @@ fn attribut_kani(m: &syn::ItemMod) -> Option<&syn::Attribute> {
     .then_some(chemin)
 }
 
-/// La lecture d'un fichier de lecteurs/src ou de base/src pour `forme_d_une_crate`.
+/// La lecture d'un fichier de lecteurs/src, de base/src ou de texte/src pour `forme_d_une_crate`.
 struct Forme<'a> {
     /// Son chemin depuis la racine du dépôt (« lecteurs/src/pe.rs »), pour les messages.
     fichier: &'a str,
@@ -1954,8 +1969,12 @@ fn chaque_crate_garde_sa_forme() {
     );
     for dossier in crates {
         let (ecarts, lus, kani) = forme_du_dossier(dossier);
-        // B3-garde-04 : lecteurs/src compte 11 fichiers, base/src 8 ; un fichier de moins lu se voit.
-        let plancher = if dossier == LECTEURS_SRC { 10 } else { 8 };
+        // B3-garde-04 : lecteurs/src compte 11 fichiers, base/src 8, texte/src 3 ; un fichier de moins lu se voit.
+        let plancher = match dossier {
+            LECTEURS_SRC => 10,
+            TEXTE_SRC => 3,
+            _ => 8,
+        };
         assert!(
             lus >= plancher,
             "trop peu de fichiers lus dans {dossier} : {lus} (au moins {plancher})"

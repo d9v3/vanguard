@@ -58,10 +58,12 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.8
-# La GPL, seulement pour Vanguard lui-même, sa crate de base (base/) et celle des lecteurs (lecteurs/), du même dépôt.
+# La GPL, seulement pour Vanguard lui-même, ses crates de base (base/), des lecteurs (lecteurs/) et des textes
+# (texte/), du même dépôt.
 exceptions = [
     { crate = "vanguard", allow = ["GPL-3.0-or-later"] },
     { crate = "van-base", allow = ["GPL-3.0-or-later"] },
+    { crate = "van-texte", allow = ["GPL-3.0-or-later"] },
     { crate = "vanguard-lecteurs", allow = ["GPL-3.0-or-later"] },
 ]
 unused-license-exception = "deny"

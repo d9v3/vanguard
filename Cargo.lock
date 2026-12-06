@@ -4005,6 +4005,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "van-texte"
+version = "0.0.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "vanguard"
 version = "0.106.0"
 dependencies = [
@@ -4043,6 +4050,7 @@ dependencies = [
  "syn 3.0.9",
  "tokio",
  "van-base",
+ "van-texte",
  "vanguard-lecteurs",
  "windows",
  "winreg",

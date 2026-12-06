@@ -793,7 +793,7 @@ mod tests {
             return crate::essais::saute("systemd-analyze absent ou muet : le filtre n'est pas comparé au code");
         };
         let mut noms = std::collections::BTreeSet::new();
-        // Les trois racines du programme (B2-gardes-03) : base/src et lecteurs/src n'appellent aujourd'hui aucune
+        // Les racines du programme (B2-gardes-03) : base/src, lecteurs/src et texte/src n'appellent aujourd'hui aucune
         // fonction de libc (leur forbid(unsafe_code) de racine), mais rien d'autre ne le dirait si cela changeait.
         for (racine, _) in crate::essais::sources_du_programme() {
             appels_du_code(&racine, &mut noms);

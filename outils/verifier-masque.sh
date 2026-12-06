@@ -70,9 +70,9 @@ else
     exit 1
   fi
   BINAIRES=("$LINUX_DEBUG")
-  # Le .exe et le release seulement s'ils sont là ET plus récents que src/, base/src/ et lecteurs/src/ : un binaire plus ancien ne reflète plus
+  # Le .exe et le release seulement s'ils sont là ET plus récents que src/, base/src/, lecteurs/src/ et texte/src/ : un binaire plus ancien ne reflète plus
   # le code (il sera recompilé avant d'être livré), l'inspecter ferait échouer à tort sur un vieux reste.
-  NEUF_SRC=$(find src base/src lecteurs/src -name '*.rs' -printf '%T@\n' | sort -n | tail -1)
+  NEUF_SRC=$(find src base/src lecteurs/src texte/src -name '*.rs' -printf '%T@\n' | sort -n | tail -1)
   for autre in \
     "$CIBLE_DIR/$CIBLE_LINUX/release/vanguard" \
     "$CIBLE_DIR/x86_64-pc-windows-gnu/release/vanguard.exe" \

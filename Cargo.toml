@@ -4,8 +4,8 @@ version = "0.106.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 
-# Un espace de travail : Vanguard, ses lecteurs purs (lecteurs/, la crate vanguard-lecteurs) et sa base (base/, la
-# crate van-base), un seul Cargo.lock. Les trois sont membres par défaut : cargo test, clippy, doc et build, lancés
+# Un espace de travail : Vanguard, ses lecteurs purs (lecteurs/, la crate vanguard-lecteurs), sa base (base/, la
+# crate van-base) et ses textes (texte/, la crate van-texte), un seul Cargo.lock. Les quatre sont membres par défaut : cargo test, clippy, doc et build, lancés
 # d'ici, les prennent ensemble. Les autres crates du dépôt gardent leur propre espace de travail (fenêtre, banc de
 # fuzzing, preuves de Kani, extensions) : exclues, elles ne deviennent pas membres par erreur.
 [workspace]
@@ -13,8 +13,8 @@ license = "GPL-3.0-or-later"
 # (vanguard-lecteurs, plus bas) ne rejoint jamais celles du programme ; le résolveur 1 les réunirait.
 # outils/essais-signature.sh l'exige, et caisses-fenetre.sh --vanguard lit les fonctions dans l'arbre compilé.
 resolver = "3"
-members = [".", "base", "lecteurs"]
-default-members = [".", "base", "lecteurs"]
+members = [".", "base", "lecteurs", "texte"]
+default-members = [".", "base", "lecteurs", "texte"]
 exclude = ["fenetre", "fuzz", "outils/preuves", "extensions/sdk", "extensions/exemples/rust-exemple"]
 
 [dependencies]
@@ -24,6 +24,10 @@ vanguard-lecteurs = { path = "lecteurs", version = "0.0.0" }
 # src/socle/mod.rs. Sans fonction ici (« essais » seulement en dépendance d'essai, plus bas) :
 # outils/essais-signature.sh l'exige.
 van-base = { path = "base", version = "0.0.0" }
+# Les textes (macros tr! et ses sœurs, langue de l'interface, niveaux de risque), repris dans src/main.rs (les macros),
+# src/langue.rs et src/risk.rs sous leurs noms. Sans fonction ici (« essais » seulement en dépendance d'essai, plus
+# bas) : outils/essais-signature.sh l'exige.
+van-texte = { path = "texte", version = "0.0.0" }
 argon2 = "0.6.0"
 blake3 = { version = "1.8.7", default-features = false, features = ["pure", "std"] }
 chacha20poly1305 = "0.11.0"
@@ -223,6 +227,8 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(kani)"] }
 vanguard-lecteurs = { path = "lecteurs", version = "0.0.0", features = ["essais"] }
 # Un vrai emplacement de la base (src/journal.rs, lieu d'une panique) : jamais dans le programme.
 van-base = { path = "base", version = "0.0.0", features = ["essais"] }
+# La langue forcée sur un fil (`langue::en_anglais`) et le français sans choix posé : jamais dans le programme.
+van-texte = { path = "texte", version = "0.0.0", features = ["essais"] }
 proptest = "1.12.0"
 # La même lecture des sources pour le vocabulaire de la porte MCP (src/porte_mcp/sources.rs, par build.rs et par ses essais) :
 # l'arbre syntaxique, comme le compilateur, au lieu d'une lecture du texte faite à la main. Déjà dans l'arbre des

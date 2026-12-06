@@ -1383,7 +1383,7 @@ fn chaque_cible_du_banc_refuse_unsafe() {
 /// modules que lit le banc de fuzzing (`modules_fuzzes`, les lecteurs de données hostiles) le refusent sans
 /// recours, et chaque module ou élément qui appelle le système le lève pour lui seul, en disant pourquoi. Aucune
 /// exception : un lecteur fuzzé qui aurait besoin d'`unsafe` le confierait à un petit module voisin, hors du banc.
-/// Les racines des crates bibliothèques (base/src/lib.rs, lecteurs/src/lib.rs) le refusent sans recours, comme un
+/// Les racines des crates bibliothèques (base/src/lib.rs, lecteurs/src/lib.rs, texte/src/lib.rs) le refusent sans recours, comme un
 /// module fuzzé. Un `forbid` ôté, un module ajouté au banc sans lui, ou une levée sans raison arrêtent ce test.
 #[test]
 fn chaque_module_fuzze_refuse_unsafe() {
@@ -1395,7 +1395,7 @@ fn chaque_module_fuzze_refuse_unsafe() {
         .into_iter()
         .map(|(d, _)| d.canonicalize().unwrap())
         .collect();
-    // La racine de chaque crate bibliothèque (base/src/lib.rs, lecteurs/src/lib.rs) refuse l'unsafe sans recours :
+    // La racine de chaque crate bibliothèque (base/src/lib.rs, lecteurs/src/lib.rs, texte/src/lib.rs) refuse l'unsafe sans recours :
     // sans elle, un `unsafe` y passerait sans aucune levée (aucun lint de l'espace de travail ne le refuse).
     let bibliotheques: Vec<std::path::PathBuf> = racines
         .iter()

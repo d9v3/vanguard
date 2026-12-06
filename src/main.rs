@@ -111,6 +111,9 @@ mod voulues;
 // chemins `crate::archives::…` et les macros de masquage (`crate::mot_masque`) restent ceux d'avant.
 use vanguard_lecteurs::{archives, pe, progression, sqlite};
 use vanguard_lecteurs::{liste_masquee, mot_masque};
+// Les macros de texte, de la crate des textes (texte/, van-texte) : `crate::tr!` et `use crate::{tr, trf}` partout
+// dans le programme les nomment ici.
+pub use van_texte::{tr, tre, trf, trp, trpr, trw, trwln};
 
 use clap::FromArgMatches;
 

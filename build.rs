@@ -251,7 +251,7 @@ fn fonctionnalites() -> std::collections::BTreeSet<String> {
 
 /// Les dossiers lus pour le vocabulaire, depuis la racine du paquet : le programme et chaque crate du dépôt qu'il
 /// compile (les mêmes que `essais::RACINES_DU_PROGRAMME`) ; un texte ne peut se cacher dans aucune.
-const SOURCES_DU_VOCABULAIRE: [&str; 3] = ["src", "base/src", "lecteurs/src"];
+const SOURCES_DU_VOCABULAIRE: [&str; 4] = ["src", "base/src", "lecteurs/src", "texte/src"];
 
 /// Les fichiers `.rs` sous `dossier`, sans les fichiers tests.rs ni les dossiers tests/ (les autres essais sont
 /// retirés à la lecture). Un lien symbolique n'est ni suivi ni lu : le type de l'entrée est le sien, pas celui de sa

@@ -4,8 +4,8 @@
 
 Deux questions, deux réponses différentes :
   - une nouvelle version existe-t-elle ? Cargo le dit lui-même (`cargo update --dry-run --verbose`, aucun outil de
-    plus) pour chaque Cargo.lock du dépôt (avec les Cargo.toml des membres de son espace de travail, base/ et
-    lecteurs/ pour celui de Vanguard). Ce n'est jamais un échec : la sortie d'une version ailleurs ne doit pas
+    plus) pour chaque Cargo.lock du dépôt (avec les Cargo.toml des membres de son espace de travail, base/,
+    lecteurs/ et texte/ pour celui de Vanguard). Ce n'est jamais un échec : la sortie d'une version ailleurs ne doit pas
     bloquer une livraison d'ici, et une version du jour n'est pas une version relue. Les bibliothèques demandées par
     nos Cargo.toml sont nommées, avec la date de parution ; les autres sont comptées, pour les versions que
     `cargo update` prendrait (Cargo ne dit pas leurs versions majeures). Une faille connue, elle, fait échouer (cargo
@@ -156,7 +156,8 @@ def charger(chemin: str) -> dict:
 
 def membres(manifeste: str) -> list[str]:
     """Le Cargo.toml et ceux des autres membres de son espace de travail ([workspace] members, sans motif), qui
-    partagent son Cargo.lock : base/Cargo.toml (van-base) et lecteurs/Cargo.toml (vanguard-lecteurs) avec celui de
+    partagent son Cargo.lock : base/Cargo.toml (van-base), lecteurs/Cargo.toml (vanguard-lecteurs) et texte/Cargo.toml
+    (van-texte) avec celui de
     Vanguard."""
     dossier = Path(manifeste).parent
     autres = [m for m in charger(manifeste).get("workspace", {}).get("members", []) if m != "."]
@@ -167,7 +168,7 @@ def membres(manifeste: str) -> list[str]:
 
 def gardees_de(liste: list[dict], manifeste: str) -> set[tuple[str, str]]:
     """Les versions gardées exprès d'un Cargo.lock : celles de outils/versions-gardees.toml écrites pour le Cargo.toml
-    de l'un des membres de son espace de travail (ecarts_gardees les y exige), base/Cargo.toml et lecteurs/Cargo.toml compris."""
+    de l'un des membres de son espace de travail (ecarts_gardees les y exige), base/Cargo.toml, lecteurs/Cargo.toml et texte/Cargo.toml compris."""
     lus = membres(manifeste)
     return {(g["nom"], g["version"]) for g in liste if g["manifeste"] in lus}
 

@@ -141,7 +141,8 @@ pub fn nom_unique(nom: &str) -> String {
 
 /// Les racines du code livré dans le programme, depuis la racine du dépôt, avec le préfixe de leurs noms relatifs :
 /// src (sans préfixe : les noms d'avant restent, « http/envois.rs »), puis chaque crate membre de l'espace de
-/// travail, base/src (van-base) et lecteurs/src (vanguard-lecteurs), sous « base/src/… » et « lecteurs/src/… ». Le
+/// travail, base/src (van-base), lecteurs/src (vanguard-lecteurs) et texte/src (van-texte), sous « base/src/… »,
+/// « lecteurs/src/… » et « texte/src/… ». Le
 /// seul endroit qui dit où est le code de Vanguard : les gardes générales qui le lisent comme du texte (réseau,
 /// commandes, /proc, sceau, baisses, unsafe, hygiène, appels système) partent d'ici, et
 /// `couches::chaque_crate_membre_est_lue` exige qu'une crate de plus y soit ajoutée. Les essais qui cherchent un nom
@@ -151,10 +152,11 @@ pub fn nom_unique(nom: &str) -> String {
     dead_code,
     reason = "ce fichier sert aussi à tests/programme.rs, qui ne s'en sert pas"
 )]
-pub const RACINES_DU_PROGRAMME: [(&str, &str); 3] = [
+pub const RACINES_DU_PROGRAMME: [(&str, &str); 4] = [
     ("src", ""),
     ("base/src", "base/src/"),
     ("lecteurs/src", "lecteurs/src/"),
+    ("texte/src", "texte/src/"),
 ];
 
 /// `RACINES_DU_PROGRAMME` en chemins absolus : (dossier, préfixe des noms relatifs).

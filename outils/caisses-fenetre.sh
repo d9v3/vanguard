@@ -49,11 +49,11 @@ MANIFESTE=$RACINE/fenetre/Cargo.toml
 CIBLES=(x86_64-unknown-linux-gnu x86_64-pc-windows-gnu)
 # Le paquet jugé, ôté de son propre arbre.
 PAQUET=vanguard-fenetre
-# --vanguard seulement : les deux crates du dépôt membres de l'espace de travail, « dossier:nom », une liste fermée ;
+# --vanguard seulement : les trois crates du dépôt membres de l'espace de travail, « dossier:nom », une liste fermée ;
 # chacune est ôtée de l'arbre sous sa seule forme admise (membres_admis), et toute autre ligne à son nom est refusée
 # (autres_sources, qui lit ses noms ici). Aucun motif (« van-* ») : une crate de plus s'ajoute ici nommément, à ce
 # seul endroit, avec sa garde dans outils/essais-signature.sh.
-MEMBRES_DU_DEPOT=(lecteurs:vanguard-lecteurs base:van-base)
+MEMBRES_DU_DEPOT=(lecteurs:vanguard-lecteurs base:van-base texte:van-texte)
 # Les noms de ces membres, « a|b », dérivés de la liste (B1-garde-signature-2 : écrits une 2e fois à la main, un 3e
 # membre oublié là n'était plus refusé sous son nom).
 NOMS_DES_MEMBRES=$(IFS='|' && echo "${MEMBRES_DU_DEPOT[*]#*:}")
@@ -244,12 +244,13 @@ fi
 if [[ ${1:-} == --vanguard ]]; then
   (($# == 3)) || { echo "outils/caisses-fenetre.sh --vanguard <vanguard Linux> <vanguard Windows>" >&2; exit 2; }
   MANIFESTE=$RACINE/Cargo.toml
-  # Les trois membres de l'espace de travail (Cargo.toml de la racine) : vanguard, sa crate des lecteurs (lecteurs/)
-  # et sa crate de base (base/), par leur chemin, voulu : ce ne sont pas des caisses tierces. Ces deux-là ne sont
-  # ôtées que sous leur forme admise (membres_admis), et sans aucune fonction (membres_sans_fonction).
+  # Les quatre membres de l'espace de travail (Cargo.toml de la racine) : vanguard, ses crates des lecteurs
+  # (lecteurs/), de base (base/) et des textes (texte/), par leur chemin, voulu : ce ne sont pas des caisses tierces.
+  # Ces trois-là ne sont ôtées que sous leur forme admise (membres_admis), et sans aucune fonction
+  # (membres_sans_fonction).
   PAQUET=vanguard
   MEMBRES=$(membres_admis) ||
-    { echo "✖ cargo metadata : la crate des lecteurs ou de base n'est pas lue, rien n'est conclu" >&2; exit 2; }
+    { echo "✖ cargo metadata : une crate du dépôt (lecteurs, base, textes) n'est pas lue, rien n'est conclu" >&2; exit 2; }
   CIBLES=(x86_64-unknown-linux-musl x86_64-pc-windows-gnu)
   set -- --programmes "$2" "$3"
 fi
