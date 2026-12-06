@@ -232,6 +232,27 @@ fn version() {
     assert_eq!(s.texte.trim(), format!("vanguard {}", env!("CARGO_PKG_VERSION")));
 }
 
+/// L'assistant élevé parle la langue du Vanguard qui l'a lancé (`--langue`), pas celle de son environnement : `forcer`
+/// l'emporte sur la langue déjà demandée (VANGUARD_LANG, que pkexec ne garderait pas). Dans les deux sens, quelle que
+/// soit la langue de la machine qui lance l'essai ; sans droits, l'assistant refuse tout de suite, et ce refus est le
+/// texte jugé.
+#[cfg(unix)]
+#[test]
+fn l_assistant_eleve_parle_la_langue_demandee() {
+    use std::os::unix::fs::MetadataExt;
+    if std::fs::metadata("/proc/self").is_ok_and(|m| m.uid() == 0) {
+        return essais::saute("lancé par root : l'assistant élevé ferait son travail au lieu de refuser");
+    }
+    for (environnement, demandee, attendu) in [
+        ("fr", "en", "This process has no administrator rights"),
+        ("en", "fr", "Ce processus n'a pas les droits d'administrateur"),
+    ] {
+        let s = vanguard(environnement, &["appliquer-eleve", "--langue", demandee], "", 30);
+        assert_eq!(s.code, Some(9), "{}{}", s.texte, s.erreurs);
+        assert!(s.erreurs.contains(attendu), "--langue {demandee} : {}", s.erreurs);
+    }
+}
+
 /// Un tube nommé ou un lien vers /dev/zero posé à la place d'un fichier d'état (par n'importe quel programme du
 /// compte) ne fige jamais Vanguard ni ne lui fait charger sans fin : ni au lancement (`--version` lit les réglages et
 /// les clés connues), ni pour « Ce que Vanguard a changé », ni pour les Paramètres, qui lisent la plupart d'entre eux.
