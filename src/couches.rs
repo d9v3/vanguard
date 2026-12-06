@@ -761,61 +761,97 @@ fn jetons_a_plat(flux: TokenStream, sortie: &mut Vec<String>) {
     }
 }
 
-/// T1-gardes-01 : une macro exportée de texte/src qui écrit `crate::` sans `$` atteint la crate qui l'appelle, hors
-/// de la vue de `le_bas_n_importe_pas_le_haut`. Clippy le refuse (`crate_in_macro_def`, groupe `suspicious`, actif par
-/// défaut, `-D warnings` de verifier.sh) ; seule `trp!` le fait taire, pour `MONTANT_DE_TRP`. Le nom du lint paraît
-/// une seule fois dans texte/src, dans un attribut de `trp` ; aucun attribut n'y fait taire son groupe
-/// (`clippy::suspicious`, `clippy::all`), ni aucun manifeste ; et le corps de `trp` écrit bien `crate::ui::` sans `$`,
-/// sinon la dette est à retirer.
+/// Les clés de manifeste qui font taire `crate_in_macro_def` (le lint, ses groupes, `warnings`) : un nom de `TAIRE`
+/// suivi de `=`, seul, guillemeté, au bout d'une clé pointée (`clippy.all`) ou dans une table en ligne.
+fn cles_qui_taisent(manifeste: &str) -> Vec<String> {
+    manifeste
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .filter(|l| {
+            TAIRE.iter().any(|nom| {
+                l.match_indices(nom).any(|(i, _)| {
+                    let avant = l[..i].chars().next_back();
+                    let apres = l[i + nom.len()..].trim_start_matches(['"', '\'', ' ']);
+                    !avant.is_some_and(|c| c.is_alphanumeric() || c == '_') && apres.starts_with('=')
+                })
+            })
+        })
+        .map(|l| l.trim().to_string())
+        .collect()
+}
+
+/// Ce qui fait taire `crate_in_macro_def` sans le nommer : son groupe, `clippy::all`, `warnings`.
+const TAIRE: [&str; 4] = ["crate_in_macro_def", "suspicious", "all", "warnings"];
+
+/// T1-gardes-01 : une macro exportée d'une crate du dépôt qui écrit `crate::` sans `$` atteint la crate qui l'appelle,
+/// hors de la vue de `le_bas_n_importe_pas_le_haut`. Clippy le refuse (`crate_in_macro_def`, groupe `suspicious`,
+/// actif par défaut, `-D warnings` de verifier.sh) ; seule `trp!` le fait taire, pour `MONTANT_DE_TRP`. Dans chaque
+/// racine de RACINES_DU_PROGRAMME hors de src : le nom du lint paraît une seule fois en tout, dans un attribut de
+/// `trp` ; aucun jeton n'y nomme `warnings`, `clippy::suspicious` ni `clippy::all` (G2 : `allow(warnings)` le tait
+/// aussi) ; aucune clé de `TAIRE` dans le manifeste de l'espace de travail ni dans ceux des crates. Dans le corps de
+/// `trp`, chaque `crate` sans `$` est suivi de `::ui::imprimer`, et il y en a un, sinon la dette est à retirer.
 #[test]
 fn seule_trp_nomme_l_appelant() {
     let depot = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut fichiers = Vec::new();
-    fichiers_rs(&depot.join(TEXTE_SRC), &mut fichiers);
+    let crates: Vec<&str> = crate::essais::RACINES_DU_PROGRAMME
+        .iter()
+        .map(|(d, _)| *d)
+        .filter(|d| *d != "src")
+        .collect();
     assert!(
-        fichiers.len() >= 3,
-        "trop peu de fichiers lus dans {TEXTE_SRC} : {fichiers:?}"
+        crates.contains(&TEXTE_SRC),
+        "texte/src n'est plus une racine : {crates:?}"
     );
-    let (mut mentions, mut ecarts, mut corps_de_trp) = (0, Vec::new(), None);
-    for f in &fichiers {
-        let texte = std::fs::read_to_string(f).unwrap();
-        let nom = f.strip_prefix(depot).unwrap().display().to_string();
-        mentions += texte.matches("crate_in_macro_def").count();
-        let serre: String = texte.chars().filter(|c| !c.is_whitespace()).collect();
-        for groupe in ["clippy::suspicious", "clippy::all"] {
-            let fin_du_mot =
-                |i: usize| !serre[i + groupe.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_');
-            if serre.match_indices(groupe).any(|(i, _)| fin_du_mot(i)) {
-                ecarts.push(format!("{nom} : `{groupe}` (fait taire crate_in_macro_def)"));
+    let (mut mentions, mut ecarts, mut corps_de_trp, mut lus) = (0, Vec::new(), None, 0);
+    let mut manifestes = vec!["Cargo.toml".to_string()];
+    for dossier in &crates {
+        let mut fichiers = Vec::new();
+        fichiers_rs(&depot.join(dossier), &mut fichiers);
+        lus += fichiers.len();
+        manifestes.push(format!("{}/Cargo.toml", dossier.trim_end_matches("/src")));
+        for f in &fichiers {
+            let texte = std::fs::read_to_string(f).unwrap();
+            let nom = f.strip_prefix(depot).unwrap().display().to_string();
+            mentions += texte.matches("crate_in_macro_def").count();
+            // Aux jetons : un commentaire ou une chaîne (une raison, un texte) ne comptent pas.
+            let mut mots = Vec::new();
+            jetons_a_plat(texte.parse().unwrap_or_else(|e| panic!("{nom} : {e:?}")), &mut mots);
+            for (i, mot) in mots.iter().enumerate() {
+                let groupe = matches!(mot.as_str(), "suspicious" | "all")
+                    && i.checked_sub(3)
+                        .and_then(|j| mots.get(j..i))
+                        .is_some_and(|a| a == ["clippy", ":", ":"]);
+                if mot == "warnings" || groupe {
+                    ecarts.push(format!("{nom} : `{mot}` (fait taire crate_in_macro_def)"));
+                }
             }
-        }
-        for i in syn::parse_file(&texte).unwrap().items {
-            if let Item::Macro(m) = i
-                && m.ident.as_ref().is_some_and(|n| n == "trp")
-            {
-                let taire = m
-                    .attrs
-                    .iter()
-                    .any(|a| matches!(&a.meta, Meta::List(l) if l.tokens.to_string().contains("crate_in_macro_def")));
-                corps_de_trp = Some((taire, m.mac.tokens));
+            for i in syn::parse_file(&texte).unwrap().items {
+                if let Item::Macro(m) = i
+                    && m.ident.as_ref().is_some_and(|n| n == "trp")
+                {
+                    let taire = m.attrs.iter().any(
+                        |a| matches!(&a.meta, Meta::List(l) if l.tokens.to_string().contains("crate_in_macro_def")),
+                    );
+                    corps_de_trp = Some((nom.clone(), taire, m.mac.tokens));
+                }
             }
         }
     }
-    for manifeste in ["Cargo.toml", "texte/Cargo.toml"] {
+    assert!(lus >= 20, "trop peu de fichiers lus dans {crates:?} : {lus}");
+    for manifeste in &manifestes {
         let texte = std::fs::read_to_string(depot.join(manifeste)).unwrap();
-        for ligne in texte.lines() {
-            let cle = ligne.split('=').next().unwrap_or_default().trim();
-            if ["crate_in_macro_def", "suspicious", "all"].contains(&cle) {
-                ecarts.push(format!("{manifeste} : `{}`", ligne.trim()));
-            }
-        }
+        ecarts.extend(
+            cles_qui_taisent(&texte)
+                .into_iter()
+                .map(|c| format!("{manifeste} : `{c}`")),
+        );
     }
-    let Some((taire, corps)) = corps_de_trp else {
-        panic!("{TEXTE_SRC} : plus de macro `trp` : retirer MONTANT_DE_TRP et cet essai")
+    let Some((ou, taire, corps)) = corps_de_trp else {
+        panic!("{crates:?} : plus de macro `trp` : retirer MONTANT_DE_TRP et cet essai")
     };
     assert!(
-        mentions == 1 && taire && ecarts.is_empty(),
-        "crate_in_macro_def nommé {mentions} fois dans {TEXTE_SRC} (une seule admise, sur trp : {taire}) ; \
+        mentions == 1 && taire && ou.starts_with(TEXTE_SRC) && ecarts.is_empty(),
+        "crate_in_macro_def nommé {mentions} fois dans {crates:?} (une seule admise, sur trp : {taire}, {ou}) ; \
          une autre macro exportée nommerait l'appelant sans que la garde des couches le voie :\n{}",
         ecarts.join("\n")
     );
@@ -823,14 +859,37 @@ fn seule_trp_nomme_l_appelant() {
     assert_eq!(de, TEXTE);
     let mut mots = Vec::new();
     jetons_a_plat(corps, &mut mots);
-    let lien = ["crate", ":", ":", vers, ":", ":", "imprimer"];
-    let ecrit = mots
-        .windows(lien.len() + 1)
-        .any(|w| w.first().is_some_and(|d| d != "$") && w.get(1..).is_some_and(|s| s == lien));
+    let suite = [":", ":", vers, ":", ":", "imprimer"];
+    let appelant: Vec<bool> = mots
+        .iter()
+        .enumerate()
+        .filter(|(i, m)| *m == "crate" && i.checked_sub(1).and_then(|j| mots.get(j)).is_none_or(|d| d != "$"))
+        .map(|(i, _)| mots.get(i + 1..i + 1 + suite.len()).is_some_and(|s| s == suite))
+        .collect();
     assert!(
-        ecrit,
-        "trp! n'écrit plus `crate::{vers}::imprimer` sans `$` : retirer MONTANT_DE_TRP (dette disparue)"
+        !appelant.is_empty() && appelant.iter().all(|b| *b),
+        "trp! doit écrire `crate::{vers}::imprimer` sans `$`, et aucun autre `crate::` sans `$` ({appelant:?}) : un \
+         autre nommerait un module de l'appelant hors de MONTANT_DE_TRP ; plus aucun, retirer la dette"
     );
+    // La lecture des manifestes, sur des textes inventés.
+    for cle in [
+        "all = \"allow\"",
+        "\"crate_in_macro_def\" = \"allow\"",
+        "clippy.all = \"allow\"",
+        "clippy = { suspicious = \"allow\" }",
+        "warnings='allow'",
+    ] {
+        assert_eq!(cles_qui_taisent(cle), [cle], "{cle}");
+    }
+    for cle in [
+        "features = [\"all\"]",
+        "# all = \"allow\"",
+        "tall = 1",
+        "all_x = 1",
+        "pedantic = \"warn\"",
+    ] {
+        assert!(cles_qui_taisent(cle).is_empty(), "{cle}");
+    }
 }
 
 #[test]
