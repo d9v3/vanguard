@@ -156,6 +156,15 @@ clippy() {
   cargo clippy -q --locked --all-targets --target "$1" "${@:2}" -- -D warnings &&
     cargo clippy -q --locked --target "$1" "${@:2}" -- -D warnings
 }
+# Linux en deux passes, pas quatre : les essais avec la réception (--all-targets vérifie aussi le programme lui-même,
+# donc le programme avec réception), et la forme publiée seule (sans réception ni essais). Aucun
+# `cfg(not(feature = "reception"))` dans le code : les essais sans réception n'ont rien que les essais avec elle
+# n'aient pas ; un élément d'essai qui ne servirait qu'à la réception (src/compte_rendu, commun aux deux systèmes)
+# reste vu mort par clippy Windows (--all-targets, sans réception).
+clippy_linux_publie() { cargo clippy -q --locked --target x86_64-unknown-linux-musl -- -D warnings; }
+clippy_linux_essais() {
+  cargo clippy -q --locked --all-targets --target x86_64-unknown-linux-musl --features reception -- -D warnings
+}
 
 # La régression de détection (src/modele/corpus.rs) : le corpus seul, pour que sa ligne se voie au résumé à côté des
 # passes complètes. Chaque cas fabriqué doit faire tirer sa règle, chaque cas propre la laisser muette, et la liste
@@ -754,8 +763,8 @@ fi
 
 # Pas d'exigence du veilleur dans la passe sans Internet, où le connecteur de processus n'existe pas.
 {
-  etape clippy-linux clippy x86_64-unknown-linux-musl &&
-    etape clippy-reception clippy x86_64-unknown-linux-musl --features reception && etape tests-linux tests_linux &&
+  etape clippy-linux clippy_linux_publie &&
+    etape clippy-reception clippy_linux_essais && etape tests-linux tests_linux &&
     { etape durcissement durcissement || true; } && etape regression-detection regression_linux &&
     if [[ $MODE != --rapide ]]; then etape tests-hors-ligne hors_ligne; fi
 } &
@@ -980,8 +989,8 @@ remarques_dependances() {
 
 echo
 ligne mise-en-forme "mise en forme"
-ligne clippy-linux "clippy Linux"
-ligne clippy-reception "clippy Linux, réception de l'auteur"
+ligne clippy-linux "clippy Linux, programme publié"
+ligne clippy-reception "clippy Linux, essais et réception"
 [[ -z $SEULEMENT ]] && compte_unsafe | tee -a "$RESUME"
 ligne tests-linux "tests Linux ($(passes tests-linux))"
 raisons_des_sautes tests-linux
