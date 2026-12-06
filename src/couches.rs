@@ -1234,10 +1234,16 @@ fn liste_ecrite(texte: &str, nom: &str, ouvre: &str, ferme: char) -> Vec<String>
 /// exactement celle de `essais::RACINES_DU_PROGRAMME`, dans le même ordre : une racine oubliée là sortirait ses textes
 /// de ces lectures, ou ses modules de ces chiffres, sans bruit.
 ///
-/// raccourci : d'autres listes des quatre racines restent écrites à la main sans être liées ici, parce qu'aucune ne
-/// nourrit un refus ni un chiffre publié : les `--sources` de verifier.sh et de compiler-version.sh (l'aide au message
-/// de outils/vocabulaire-binaire.py), le compte des lignes de Rust de page-fonctions.py (un ordre de grandeur, avec
-/// tests/) et la date des sources de verifier-masque.sh (quel binaire inspecter). À lier si l'une devient un contrôle.
+/// raccourci : d'autres listes des quatre racines restent écrites à la main sans être liées ici ; aucune ne nourrit
+/// un chiffre publié. Les `--sources` de verifier.sh et de compiler-version.sh (l'aide au message de
+/// outils/vocabulaire-binaire.py), le compte des lignes de Rust de page-fonctions.py (un ordre de grandeur, avec
+/// tests/), la date des sources de verifier-masque.sh (quel binaire inspecter) et `modules()`, `elements()` de
+/// compte_unsafe (verifier.sh : la ligne du résumé « unsafe_code levé … refusé sans recours », jamais publiée,
+/// comparée à rien) : une racine oubliée y serait sous-comptée sans bruit. Les préfixes de la flotte refusent, du
+/// côté sûr : `est_fichier` (src/compte_rendu/flotte.rs), `est_lieu` (src/compte_rendu/champs.rs) et
+/// outils/veille/references-flotte.sh ; une racine oubliée là ferait rejeter les comptes rendus qui la citent (une
+/// panique qui s'y produit), des données perdues, aucune protection baissée. À lier toutes avant d'ajouter une racine,
+/// ou dès qu'une des premières devient un contrôle.
 #[test]
 fn les_listes_des_racines_sont_les_memes() {
     let depot = Path::new(env!("CARGO_MANIFEST_DIR"));
