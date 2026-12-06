@@ -4,6 +4,7 @@
 //! Les noms internes (catégories des constats, clés JSON) restent en français : le code s'en sert pour décider.
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 static ANGLAIS: OnceLock<bool> = OnceLock::new();
 
@@ -65,17 +66,27 @@ fn choisir(choix: Option<&Choix>) -> bool {
     forcee.or_else(systeme).is_none_or(|c| c != "fr")
 }
 
-/// Fixe la langue avant tout affichage : l'assistant élevé reçoit celle du Vanguard qui l'a lancé (pkexec et run0
-/// lui donnent un environnement neuf, sans LANG). Sans effet si un texte a déjà été affiché.
+/// La langue demandée par `forcer` (0 : aucune, 1 : français, 2 : anglais), lue avant `ANGLAIS` : elle vaut même
+/// après un premier texte, qui a déjà figé `ANGLAIS` (un `OnceLock` ne se pose qu'une fois, et `forcer` y était muet).
+static DEMANDEE: AtomicU8 = AtomicU8::new(0);
+
+/// Fixe la langue : l'assistant élevé reçoit celle du Vanguard qui l'a lancé (pkexec et run0 lui donnent un
+/// environnement neuf, sans LANG). Vaut aussi après un texte déjà affiché (dans l'autre langue, lui) ; le dernier
+/// appel l'emporte.
 #[cfg(unix)]
 pub fn forcer(anglais: bool) {
-    let _ = ANGLAIS.set(anglais);
+    DEMANDEE.store(if anglais { 2 } else { 1 }, Ordering::Relaxed);
 }
 
 pub fn anglais() -> bool {
     #[cfg(any(test, feature = "essais"))]
     if let Some(forcee) = FORCEE.with(std::cell::Cell::get) {
         return forcee;
+    }
+    match DEMANDEE.load(Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
     }
     // Pendant la lecture des réglages du lancement (qui disent la langue), un texte se donne en français sans rien
     // retenir : sinon la langue attendrait sa propre réponse.
