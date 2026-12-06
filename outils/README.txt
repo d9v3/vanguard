@@ -42,7 +42,7 @@ Security of Vanguard and of the key
   - The program carries no publisher signature (Authenticode): SmartScreen may warn ("More info" >
     "Run anyway") and Microsoft Defender may flag it, because it scans ports. Its SHA-256 fingerprint, on
     each release page and in the signed history, proves that it is genuine. The source code is on the key and
-    on GitHub (d9v3/vanguard-beta).
+    on GitHub (d9v3/vanguard).
   - Kept on each computer, never on the key: the check history and the antivirus quarantine (so malware
     never travels on the key).
 

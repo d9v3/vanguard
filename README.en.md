@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="README.md">Français</a> · <b>English</b> ·
-  <a href="https://d9v3.github.io/vanguard-beta/">Project web page</a> (in French, with an English tour of the window)
+  <a href="https://d9v3.github.io/vanguard/">Project web page</a> (in French, with an English tour of the window)
 </p>
 
 <p align="center">

@@ -44,7 +44,7 @@ Sécurité de Vanguard et de la clé
   - Le programme n'a pas de signature d'éditeur (Authenticode) : SmartScreen peut avertir
     (« Informations complémentaires » > « Exécuter quand même ») et Microsoft Defender peut le signaler, car
     il scanne des ports. Son empreinte SHA-256, sur chaque page de version et dans l'historique signé, prouve
-    qu'il est authentique. Le code source est sur la clé et sur GitHub (d9v3/vanguard-beta).
+    qu'il est authentique. Le code source est sur la clé et sur GitHub (d9v3/vanguard).
   - Restent sur chaque ordinateur, jamais sur la clé : l'historique des bilans et la quarantaine de
     l'antivirus (pour ne jamais transporter de malware).
 

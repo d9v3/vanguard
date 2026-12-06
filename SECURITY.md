@@ -8,7 +8,7 @@ une, **ne l'écrivez pas dans un ticket public**, ni ailleurs en public, avant l
 ## Signaler une faille
 
 En privé, depuis l'onglet **Security** du dépôt, bouton **Report a vulnerability**
-([lien direct](https://github.com/d9v3/vanguard-beta/security/advisories/new), avec un compte GitHub). Seuls le
+([lien direct](https://github.com/d9v3/vanguard/security/advisories/new), avec un compte GitHub). Seuls le
 mainteneur et vous voyez le signalement et la discussion qui suit. C'est la seule voie : aucune adresse courriel,
 aucune personne à joindre ailleurs.
 
@@ -108,7 +108,8 @@ Par exemple :
   `vanguard` de chaque système (toutes les dépendances compilées, versions et licences), pas encore celle de la
   fenêtre ; elles décrivent leur code, pas le fichier publié. GitHub, qui les produit, les atteste (Sigstore), à
   vérifier avec la GitHub CLI connectée, le nom du fichier changé pour l'autre système :
-  `gh attestation verify vanguard-linux-x86_64.cdx.json -R d9v3/vanguard-beta --signer-workflow d9v3/vanguard-beta/.github/workflows/ci.yml --source-ref refs/heads/master`.
+  `gh attestation verify vanguard-linux-x86_64.cdx.json -R d9v3/vanguard --signer-workflow d9v3/vanguard/.github/workflows/ci.yml --source-ref refs/heads/master`.
+  Une version d'avant la 0.107 a été attestée sous l'ancien nom du dépôt : `d9v3/vanguard-beta` aux deux places.
   Les programmes Linux et Windows, compilés par l'auteur, ne sont pas attestés : la mise à jour intégrée les vérifie
   par la signature Ed25519 ci-dessus.
 - **Workflows de GitHub** relus par [zizmor](https://github.com/zizmorcore/zizmor) à chaque vérification (injections
@@ -126,7 +127,7 @@ write it in a public issue**, or anywhere public, before the advisory is publish
 ## Reporting a vulnerability
 
 Privately, from the repository's **Security** tab, **Report a vulnerability** button
-([direct link](https://github.com/d9v3/vanguard-beta/security/advisories/new), with a GitHub account). Only the
+([direct link](https://github.com/d9v3/vanguard/security/advisories/new), with a GitHub account). Only the
 maintainer and you see the report and the discussion that follows. It is the only channel: no email address, no one to
 reach elsewhere.
 
@@ -223,7 +224,8 @@ For example:
   program (every compiled dependency, versions and licenses), not yet the window's; they describe its code, not the
   published file. GitHub, which builds them, attests them (Sigstore); check with the GitHub CLI logged in, changing
   the file name for the other system:
-  `gh attestation verify vanguard-linux-x86_64.cdx.json -R d9v3/vanguard-beta --signer-workflow d9v3/vanguard-beta/.github/workflows/ci.yml --source-ref refs/heads/master`.
+  `gh attestation verify vanguard-linux-x86_64.cdx.json -R d9v3/vanguard --signer-workflow d9v3/vanguard/.github/workflows/ci.yml --source-ref refs/heads/master`.
+  A version older than 0.107 was attested under the repository's former name: `d9v3/vanguard-beta` in both places.
   The Linux and Windows programs, built by the author, are not attested: the built-in update checks them with the
   Ed25519 signature above.
 - **GitHub workflows** checked by [zizmor](https://github.com/zizmorcore/zizmor) at every verification (template

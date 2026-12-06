@@ -252,12 +252,12 @@ pub(crate) const PROGRAMMES: &[Fiche; 9] = &[
         programme: Programme::Vanguard,
         id: "vanguard",
         nom: "Vanguard",
-        adresse: "https://github.com/d9v3/vanguard-beta/security/advisories/new",
+        adresse: "https://github.com/d9v3/vanguard/security/advisories/new",
         compte: ("GitHub", "GitHub"),
         champs: &[Produit, Systeme, Etapes, Observe, Attendu, PreuveDeConcept],
         langue: None,
         preuve_exigee: false,
-        source: "https://github.com/d9v3/vanguard-beta/blob/master/SECURITY.md",
+        source: "https://github.com/d9v3/vanguard/blob/master/SECURITY.md",
     },
 ];
 

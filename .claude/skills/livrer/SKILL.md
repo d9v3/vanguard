@@ -54,7 +54,7 @@ ni envoi. Pour la clé entre-temps, sans rien envoyer : `VANGUARD_INTERMEDIAIRE=
    - liste des fonctions : README.md, README.en.md, outils/LISEZMOI.txt, outils/README.txt ; tableau Structure de
      CONTRIBUTING.md et CONTRIBUTING.en.md si un module change.
    - page des fonctions : `deployer.sh` l'a refaite tout seul pour la version (docs/index.html, servie par GitHub
-     Pages à https://d9v3.github.io/vanguard-beta/ : vérifier la ligne « Page des fonctions refaite »). Si des
+     Pages à https://d9v3.github.io/vanguard/ : vérifier la ligne « Page des fonctions refaite »). Si des
      fonctions changent, les écrire AVANT la livraison dans outils/page-fonctions.html (rangée par menace, à la main
      comme les README, avec les étiquettes « nouveau »). La section « Nouveautés » se remplit seule avec les points
      en gras (`- **…**`) du paragraphe de CHANGELOG.md qui nomme la version (« … : version X.Y.Z » ; refus s'il
