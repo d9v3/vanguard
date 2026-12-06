@@ -138,12 +138,12 @@ TELECHARGER="Un programme par système, à télécharger :
 
 Empreintes SHA-256 : \`SHA256SUMS.txt\` (\`sha256sum -c SHA256SUMS.txt\`).
 
-Sur la page de d9v3/vanguard-beta, les nomenclatures logicielles (SBOM CycloneDX : toutes les dépendances compilées,
+Sur la page de d9v3/vanguard, les nomenclatures logicielles (SBOM CycloneDX : toutes les dépendances compilées,
 versions et licences) : \`vanguard-<système>.cdx.json\`, une par programme Vanguard (pas encore pour la fenêtre) ;
 elles décrivent leur code, pas le fichier publié. Ces nomenclatures sont attestées par GitHub, qui les a produites, à vérifier avec la GitHub CLI
 connectée (\`gh auth login\`), le nom du fichier changé pour l'autre système :
 
-\`gh attestation verify vanguard-linux-x86_64.cdx.json -R d9v3/vanguard-beta --signer-workflow d9v3/vanguard-beta/.github/workflows/ci.yml --source-ref refs/heads/master\`
+\`gh attestation verify vanguard-linux-x86_64.cdx.json -R d9v3/vanguard --signer-workflow d9v3/vanguard/.github/workflows/ci.yml --source-ref refs/heads/master\`
 
 Les programmes Windows et Linux, compilés par l'auteur, ne sont pas attestés : la mise à jour intégrée de Vanguard
 les vérifie par la signature Ed25519 de l'auteur (dépôt d9v3/vanguard-update). \`SHA256SUMS.txt\` contrôle le
@@ -158,10 +158,10 @@ info” then “Run anyway”), \`vanguard-linux-x86_64\` (any distribution: \`c
 Optional window: \`vanguard-fenetre-linux-x86_64\` or \`vanguard-fenetre-windows-x86_64.exe\`, placed next to the program; it only
 launches the one built with it (its fingerprint is engraved in it), otherwise the menu in the terminal. The Linux
 window needs glibc (the program itself does not): on a distribution without glibc (Alpine), use the terminal menu.
-SHA-256 checksums: \`SHA256SUMS.txt\` (they check the download, not the origin). On the d9v3/vanguard-beta page,
+SHA-256 checksums: \`SHA256SUMS.txt\` (they check the download, not the origin). On the d9v3/vanguard page,
 software bills of materials (CycloneDX SBOM): \`vanguard-<system>.cdx.json\`, one per Vanguard program (not yet for
 the window); they describe its code, not the published file. The SBOMs are attested by GitHub, which built them; check with the GitHub CLI logged in
-(\`gh auth login\`), changing the file name for the other system: \`gh attestation verify vanguard-linux-x86_64.cdx.json -R d9v3/vanguard-beta --signer-workflow d9v3/vanguard-beta/.github/workflows/ci.yml --source-ref refs/heads/master\`. The Windows and Linux programs, built by the author, are not attested: Vanguard's built-in
+(\`gh auth login\`), changing the file name for the other system: \`gh attestation verify vanguard-linux-x86_64.cdx.json -R d9v3/vanguard --signer-workflow d9v3/vanguard/.github/workflows/ci.yml --source-ref refs/heads/master\`. The Windows and Linux programs, built by the author, are not attested: Vanguard's built-in
 update checks them with the author's Ed25519 signature (d9v3/vanguard-update repository). What earlier versions brought: \`CHANGELOG.en.md\` in the repository."
 
 # Jamais déduit d'un dépôt des versions vide : vidé par qui tient le compte GitHub (et le point sûr effacé), il ferait
@@ -715,7 +715,7 @@ fi
 # de GitHub. Exigée depuis la 0.89 : rien ne se publie sans. Linux et Windows ne sont pas attestés : compilés ici, pas
 # par GitHub ; la mise à jour intégrée les vérifie par la signature Ed25519 de l'auteur (outils/signer-versions.sh),
 # comme le disent les notes.
-DEPOT_CODE=d9v3/vanguard-beta
+DEPOT_CODE=d9v3/vanguard
 RELANCE="relancer la CI (gh workflow run ci.yml --ref master), puis outils/publier-version.sh"
 [[ -d $DOSSIER/ci/sbom ]] ||
   { echo "Le passage $RUN n'a pas de nomenclatures : rien de publié ; $RELANCE."; exit 1; }

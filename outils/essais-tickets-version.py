@@ -122,7 +122,7 @@ def depot_jetable(dossier, changelog=CHANGELOG, version="0.2.0"):
     git("commit", "-q", "--allow-empty", "-m", "Départ")
     git("tag", "v0.1.0")
     for message in ("Corrige le ticket #7", "Corrige le ticket #8", "Corrige le ticket #9",
-                    "Voir vanguard-beta#5 et &#64; et C#6, sans citation"):
+                    "Voir autre-depot#5 et &#64; et C#6, sans citation"):
         git("commit", "-q", "--allow-empty", "-m", message)
     with open(os.path.join(dossier, "Cargo.toml"), "w", encoding="utf-8") as f:
         f.write(f'[package]\nname = "essai"\nversion = "{version}"\n')
@@ -274,7 +274,7 @@ class Passage(unittest.TestCase):
         self.assertEqual(fermes, ["7"])
         self.assertRegex(gh.tickets["7"]["commentaires"][0], r"^Corrigé dans la version 0\.2\.0 \(commit [0-9a-f]+\)\.$")
         self.assertEqual(gh.tickets["8"]["state"], "OPEN")  # pas « journal »
-        self.assertEqual(gh.tickets["5"]["state"], "OPEN")  # vanguard-beta#5 : pas une citation
+        self.assertEqual(gh.tickets["5"]["state"], "OPEN")  # autre-depot#5 : pas une citation
         self.assertEqual(gh.tickets["6"]["state"], "OPEN")  # C#6
         self.assertIn("### 0.2 (livrées en 0.2.0", gh.tickets["1"]["body"])
         # Deuxième passe : corps inchangé, rien de plus envoyé.

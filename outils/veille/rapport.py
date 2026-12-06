@@ -353,7 +353,7 @@ def lire_liens(t, veille, jour):
 
 CI_CONCLUSIONS = {"success", "failure", "timed_out", "startup_failure", "action_required", "cancelled", "skipped",
                   "neutral", "stale"}
-CI_URL = r"(?a)https://github\.com/d9v3/vanguard-beta/actions/runs/\d{1,20}"
+CI_URL = r"(?a)https://github\.com/d9v3/vanguard/actions/runs/\d{1,20}"
 
 
 def lire_ci(t, jour):

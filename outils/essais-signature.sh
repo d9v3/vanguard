@@ -2877,16 +2877,16 @@ mkdir -p "$T/fil/.garde/outils"
 cp "$DEPOT/outils/fil-du-proprietaire.sh" "$T/fil/.garde/outils/"
 garde() { # numéro de la demande, dépôt d'où elle vient [, étiquettes] : la sortie « permis=… » du garde
   : >"$T/garde.sortie"
-  (cd "$T/fil" && PATH="$T/faux-gh-garde:$PATH" GITHUB_OUTPUT=$T/garde.sortie GITHUB_REPOSITORY=d9v3/vanguard-beta \
+  (cd "$T/fil" && PATH="$T/faux-gh-garde:$PATH" GITHUB_OUTPUT=$T/garde.sortie GITHUB_REPOSITORY=d9v3/vanguard \
     DEMANDE=$1 NUMERO=${1:-7} ESSAI_TETE=$2 ETIQUETTES=${3:-,} ESSAI_FIL=${ESSAI_FIL-} ESSAI_REVUES=${ESSAI_REVUES-} \
     ESSAI_PANNE=${ESSAI_PANNE-} ESSAI_APPELS=$T/gh.appels sh "$T/garde.sh" >/dev/null 2>&1)
   cat "$T/garde.sortie"
 }
-if [[ -s $T/garde.sh ]] && [[ $(garde 12 pirate/vanguard-beta) == permis=non ]] &&
-  [[ $(garde 12 d9v3/vanguard-beta) == permis=oui ]] && [[ $(garde "" "") == permis=oui ]]; then
+if [[ -s $T/garde.sh ]] && [[ $(garde 12 pirate/vanguard) == permis=non ]] &&
+  [[ $(garde 12 d9v3/vanguard) == permis=oui ]] && [[ $(garde "" "") == permis=oui ]]; then
   ok "claude.yml : une demande venue d'un fork est refusée ; du dépôt, ou un ticket, permis"
 else
-  ko "claude.yml : garde absent ou qui laisse passer un fork ($(garde 12 pirate/vanguard-beta))"
+  ko "claude.yml : garde absent ou qui laisse passer un fork ($(garde 12 pirate/vanguard))"
 fi
 # publier-version.sh ne passe --premier que tapé par l'auteur, jamais d'après un dépôt des versions vide.
 awk '/PREMIER=\(--premier\)/ { n++; if ($0 !~ /\$PREMIERE/) l = 1 } /^\[\[ \$\{1:-\} == --premier \]\] && PREMIERE=1$/ { t = 1 }
@@ -2896,15 +2896,15 @@ awk '/PREMIER=\(--premier\)/ { n++; if ($0 !~ /\$PREMIERE/) l = 1 } /^\[\[ \$\{1
 # Un ticket du journal de la clé (écrit depuis n'importe quel ordinateur) : refusé, seul ou parmi d'autres étiquettes,
 # ticket ou demande ; « journaux » n'est pas « journal ».
 if [[ $(garde "" "" "journal,") == permis=non && $(garde "" "" "bogue,journal,autotest,") == permis=non &&
-  $(garde 12 d9v3/vanguard-beta ",journal") == permis=non && $(garde "" "" "journaux,") == permis=oui ]]; then
+  $(garde 12 d9v3/vanguard ",journal") == permis=non && $(garde "" "" "journaux,") == permis=oui ]]; then
   ok "claude.yml : un ticket « journal » est refusé"
 else
   ko "claude.yml : un ticket « journal » passe le garde"
 fi
 # Un fil où un autre que le propriétaire a commenté (ticket ou demande), ou a laissé une revue ou un commentaire de
 # revue (demande) : refusé ; un fil illisible aussi (relecture adverse de la campagne 4).
-if [[ $(ESSAI_FIL=4242 garde "" "") == permis=non && $(ESSAI_FIL=4242 garde 12 d9v3/vanguard-beta) == permis=non &&
-  $(ESSAI_REVUES=4242 garde 12 d9v3/vanguard-beta) == permis=non && $(ESSAI_PANNE=1 garde "" "") == permis=non &&
+if [[ $(ESSAI_FIL=4242 garde "" "") == permis=non && $(ESSAI_FIL=4242 garde 12 d9v3/vanguard) == permis=non &&
+  $(ESSAI_REVUES=4242 garde 12 d9v3/vanguard) == permis=non && $(ESSAI_PANNE=1 garde "" "") == permis=non &&
   $(ESSAI_REVUES=4242 garde "" "") == permis=oui ]]; then
   ok "claude.yml : un fil où un autre a commenté ou relu est refusé, un fil illisible aussi"
 else
@@ -2932,16 +2932,16 @@ verrou() { # numéro de la demande : « code sortie appels »
   : >"$T/verrou.sortie"
   : >"$T/gh.appels"
   (cd "$T/fil" && rm -rf .garde && mkdir -p .garde/outils && cp "$DEPOT/outils/fil-du-proprietaire.sh" .garde/outils/ &&
-    PATH="$T/faux-gh-garde:$PATH" GITHUB_OUTPUT=$T/verrou.sortie GITHUB_REPOSITORY=d9v3/vanguard-beta DEMANDE=$1 \
+    PATH="$T/faux-gh-garde:$PATH" GITHUB_OUTPUT=$T/verrou.sortie GITHUB_REPOSITORY=d9v3/vanguard DEMANDE=$1 \
     NUMERO=${1:-7} ESSAI_FIL=${ESSAI_FIL-} ESSAI_REVUES=${ESSAI_REVUES-} ESSAI_PANNE=${ESSAI_PANNE-} \
     ESSAI_VERROUILLE=${ESSAI_VERROUILLE-} ESSAI_APPELS=$T/gh.appels sh -e "$T/verrou.sh" >/dev/null 2>&1)
   echo "$? $(cat "$T/verrou.sortie") $(paste -sd, "$T/gh.appels")"
 }
 mkdir -p "$T/fil/.garde/outils"
-if [[ -s $T/verrou.sh && $(verrou "") == "0 verrouille=oui PUT repos/d9v3/vanguard-beta/issues/7/lock" &&
-  $(ESSAI_FIL=4242 verrou "") == "1 verrouille=oui PUT repos/d9v3/vanguard-beta/issues/7/lock" &&
-  $(ESSAI_REVUES=4242 verrou 12) == "1 verrouille=oui PUT repos/d9v3/vanguard-beta/issues/12/lock" &&
-  $(ESSAI_PANNE=1 verrou "") == "2 verrouille=oui PUT repos/d9v3/vanguard-beta/issues/7/lock" &&
+if [[ -s $T/verrou.sh && $(verrou "") == "0 verrouille=oui PUT repos/d9v3/vanguard/issues/7/lock" &&
+  $(ESSAI_FIL=4242 verrou "") == "1 verrouille=oui PUT repos/d9v3/vanguard/issues/7/lock" &&
+  $(ESSAI_REVUES=4242 verrou 12) == "1 verrouille=oui PUT repos/d9v3/vanguard/issues/12/lock" &&
+  $(ESSAI_PANNE=1 verrou "") == "2 verrouille=oui PUT repos/d9v3/vanguard/issues/7/lock" &&
   $(ESSAI_VERROUILLE=true verrou "") == "0  " ]]; then
   ok "claude.yml : juste avant Claude, le fil est verrouillé puis relu ; un autre auteur arrivé entre-temps l'arrête"
 else

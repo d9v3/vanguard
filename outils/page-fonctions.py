@@ -382,11 +382,11 @@ def jetons(couleurs_rs: str, dessin_rs: str) -> dict[str, str]:
     return {"JETONS": css, "FOND_CLAIR": _hex(clair["fond"]), "FOND_SOMBRE": _hex(sombre["fond"])}
 
 
-# ── « À venir » : les cases non cochées du ticket public d9v3/vanguard-beta#1 ──────────────────────────────────────
+# ── « À venir » : les cases non cochées du ticket public d9v3/vanguard#1 ──────────────────────────────────────
 # Le texte du ticket est une donnée : échappé avant toute mise en forme (gras, code, liens réduits à leur texte),
 # jamais interprété ; passé par outils/confidentialite.py --texte avant d'entrer dans la page. Sans gh, sans Internet
 # ou refusé, la section le dit au lieu d'échouer ou d'inventer.
-TICKET = "d9v3/vanguard-beta"
+TICKET = "d9v3/vanguard"
 TICKET_URL = f"https://github.com/{TICKET}/issues/1"
 LONGUEUR_PISTE = 220
 

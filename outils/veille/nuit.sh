@@ -416,7 +416,7 @@ if [[ -n $ARBRE_OK ]]; then
   else
     ci_github() {
       local conclusion
-      if ! timeout 60 "$GH" run list -R d9v3/vanguard-beta --workflow ci.yml --event schedule --status completed -L 1 \
+      if ! timeout 60 "$GH" run list -R d9v3/vanguard --workflow ci.yml --event schedule --status completed -L 1 \
         --json conclusion,createdAt,headSha,url >"$TRAVAIL/ci-github.json" 2>"$TRAVAIL/ci-github.err"; then
         # La première ligne devient la raison de l'étape sautée ; l'erreur de gh suit, dans ci-github.log seulement.
         echo "gh n'a pas pu lire la CI de nuit (hors ligne ou jeton)"

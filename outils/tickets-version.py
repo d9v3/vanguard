@@ -2,7 +2,7 @@
 """Met à jour les tickets GitHub à chaque version publiée, tout seul (lancé par outils/deployer.sh après la page de la
 version) :
 
-1. le ticket épinglé des pistes (d9v3/vanguard-beta#1, « Fonctions et pistes d'amélioration ») : l'en-tête « État au
+1. le ticket épinglé des pistes (d9v3/vanguard#1, « Fonctions et pistes d'amélioration ») : l'en-tête « État au
    <date>, version **X** (dernière page publiée : X) » remis à jour, et une section « ### 0.x (livrées en 0.x.y, le
    <date>) » posée juste avant « ### Prochaine version », une case cochée par point gras du paragraphe de la version
    en tête de CHANGELOG.md. Une section « ### … en préparation … » qui annonce cette version, ou n'en annonce aucune
@@ -37,7 +37,7 @@ import shutil
 import subprocess
 import sys
 
-DEPOT = "d9v3/vanguard-beta"
+DEPOT = "d9v3/vanguard"
 TICKET_PISTES = "1"
 ETIQUETTE_JOURNAL = "journal"
 OUTILS = os.path.dirname(os.path.abspath(__file__))
@@ -51,7 +51,7 @@ MARQUE = "<!-- tickets-version.py -->"
 MOIS = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre",
         "décembre")
 EN_TETE = re.compile(r"État au [^,\n]+, version \*\*[^*\n]+\*\* \(dernière page publiée : [^)\n]+\)")
-# « #12 » cité dans un message, mais pas « vanguard-beta#1 » (un autre dépôt), « C#7 », « ##3 » ni « &#64; » (une
+# « #12 » cité dans un message, mais pas « autre-depot#1 » (un autre dépôt), « C#7 », « ##3 » ni « &#64; » (une
 # entité HTML, vue dans un vrai commit).
 CITATION = re.compile(r"(?<![\w/#&-])#(\d{1,7})\b")
 # Ce que gh dit quand le réseau manque (ou délai dépassé, code 124) : hors ligne, code 3.

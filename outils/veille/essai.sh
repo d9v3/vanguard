@@ -353,12 +353,12 @@ jour=${VANGUARD_VEILLE_JOUR:-2026-10-19}
 run() { jq -cn --arg c "$1" --arg d "$2" --arg s "$3" --arg u "$4" '[{conclusion: $c, createdAt: $d, headSha: $s, url: $u}]'; }
 sha=$(printf 'a%.0s' {1..40})
 case ${ESSAI_CI:-vert} in
-  vert) run success "${jour}T07:12:00Z" "$sha" https://github.com/d9v3/vanguard-beta/actions/runs/123 ;;
-  rouge) run failure "${jour}T07:12:00Z" "$sha" https://github.com/d9v3/vanguard-beta/actions/runs/456 ;;
-  vieille) run success 2026-01-01T07:12:00Z "$sha" https://github.com/d9v3/vanguard-beta/actions/runs/789 ;;
+  vert) run success "${jour}T07:12:00Z" "$sha" https://github.com/d9v3/vanguard/actions/runs/123 ;;
+  rouge) run failure "${jour}T07:12:00Z" "$sha" https://github.com/d9v3/vanguard/actions/runs/456 ;;
+  vieille) run success 2026-01-01T07:12:00Z "$sha" https://github.com/d9v3/vanguard/actions/runs/789 ;;
   panne) echo "error connecting to api.github.com" >&2; exit 1 ;;
-  futur) run success 2099-01-01T07:12:00Z "$sha" https://github.com/d9v3/vanguard-beta/actions/runs/790 ;;
-  datefausse) run success 2027-02-31T07:12:00Z "$sha" https://github.com/d9v3/vanguard-beta/actions/runs/791 ;;
+  futur) run success 2099-01-01T07:12:00Z "$sha" https://github.com/d9v3/vanguard/actions/runs/790 ;;
+  datefausse) run success 2027-02-31T07:12:00Z "$sha" https://github.com/d9v3/vanguard/actions/runs/791 ;;
   utf8) printf '[{"conclusion":"success","createdAt":"\xff"}]\n' ;;
   vide) echo "[]" ;;
   hostile) run "failure; $ESSAI_HOSTILE" "<script>${jour}</script>" "$ESSAI_HOSTILE" \
@@ -1679,7 +1679,7 @@ attendu 'grep -q -- "--event schedule" "$BANC/gh.log" && ! grep -qvE -e "^gh run
   -e "^gh api repos/Safety-Critical-Rust-Consortium/safety-critical-rust-coding-guidelines/git/trees/main\?recursive=1\$" \
   "$BANC/gh.log"' \
   "gh ne sert qu'à lire la liste des CI de nuit et l'arbre du guide SCRC"
-attendu 'jq -e ".ci.conclusion == \"success\" and .ci.url == \"https://github.com/d9v3/vanguard-beta/actions/runs/123\"" "$R/2026-10-19.json" >/dev/null' \
+attendu 'jq -e ".ci.conclusion == \"success\" and .ci.url == \"https://github.com/d9v3/vanguard/actions/runs/123\"" "$R/2026-10-19.json" >/dev/null' \
   "CI verte lue (nuit 1, sans notification)"
 : >"$BANC/notifications.log"
 ESSAI_CI=rouge nuit $J
