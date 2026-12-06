@@ -38,6 +38,11 @@ RACINE=$(cd "$(dirname "$0")/.." && pwd)
 OUTIL=$RACINE/outils/confidentialite.py
 TRAVAIL=$(mktemp -d "${TMPDIR:-/tmp}/essais-confidentialite.XXXXXX")
 trap 'rm -rf "$TRAVAIL"' EXIT
+# Le python3 du PATH peut être un relais (shim) de mise, qui lit HOME pour savoir quel python lancer ; ces essais
+# changent HOME (« python3 is not a valid shim », sous systemd-run). On met donc le vrai interprète en tête du PATH.
+PY_VRAI=$(python3 -I -c 'import sys; print(sys.executable)') && [[ -x $PY_VRAI ]] || { echo "✖ python3 introuvable" >&2; exit 2; }
+mkdir "$TRAVAIL/python" && ln -s "$PY_VRAI" "$TRAVAIL/python/python3" || exit 2
+export PATH=$TRAVAIL/python:$PATH
 # Ni la configuration de cet ordinateur ni ses crochets : un dépôt nu, au compte inventé.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=alice GIT_AUTHOR_EMAIL=alice@example.com GIT_COMMITTER_NAME=alice

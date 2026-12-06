@@ -13,6 +13,9 @@ prive=${XDG_RUNTIME_DIR:-}
 [[ -n $prive && -d $prive && -w $prive ]] || { prive=$HOME/.cache; mkdir -p "$prive"; }
 ESSAI=$(mktemp -d "$prive/vanguard-essais-claude.XXXXXX") || exit 1
 trap 'gpgconf --homedir "$ESSAI/gnupg" --kill gpg-agent 2>/dev/null; rm -rf "$ESSAI"' EXIT
+# Le python3 du PATH peut être un relais (shim) de mise, qui lit XDG_CONFIG_HOME pour savoir quel python lancer ; ces
+# essais le changent (« python3 is not a valid shim », sous systemd-run). Le vrai interprète, lu avant, est lié plus bas.
+PY_VRAI=$(python3 -I -c 'import sys; print(sys.executable)') && [[ -x $PY_VRAI ]] || { echo "✖ python3 introuvable" >&2; exit 1; }
 export VANGUARD_ESSAI=1 XDG_CONFIG_HOME=$ESSAI/config XDG_CACHE_HOME=$ESSAI/cache XDG_STATE_HOME=$ESSAI/etat
 export GNUPGHOME=$ESSAI/gnupg
 # Le verrou de claude-cle.sh (dans XDG_RUNTIME_DIR) : celui des essais, jamais celui de la vraie minuterie.
@@ -22,6 +25,7 @@ mkdir -p "$XDG_CONFIG_HOME/vanguard" "$ESSAI/bin" "$ESSAI/serveur" "$GNUPGHOME"
 chmod 700 "$GNUPGHOME"
 printf '#!/bin/sh\necho "$*" >>"%s/notifications"\n' "$ESSAI" >"$ESSAI/bin/notify-send"
 chmod +x "$ESSAI/bin/notify-send"
+ln -s "$PY_VRAI" "$ESSAI/bin/python3"
 # systemctl remplacé aussi : jamais une vraie unité touchée. is-enabled répond le contenu de $ESSAI/minuterie
 # (« enabled » sans lui) ; chaque appel noté.
 printf '#!/bin/sh\necho "$*" >>"%s/systemctl.log"\ncase "$*" in *is-enabled*) cat "%s/minuterie" 2>/dev/null || echo enabled ;; esac\n' \
