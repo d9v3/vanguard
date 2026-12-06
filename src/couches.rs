@@ -1206,9 +1206,17 @@ fn liste_ecrite(texte: &str, nom: &str, ouvre: &str, ferme: char) -> Vec<String>
 }
 
 /// T1-gardes-03 : build.rs (`SOURCES_DU_VOCABULAIRE`, le vocabulaire de la porte MCP) et outils/textes.py
-/// (`RACINES`, la relecture des textes) tiennent chacun leur liste des racines du programme. Chacune est exactement
-/// celle de `essais::RACINES_DU_PROGRAMME`, dans le même ordre : une racine oubliée là sortirait ses textes de ces
-/// lectures sans bruit.
+/// (`RACINES`, la relecture des textes) tiennent chacun leur liste des racines du programme, comme les deux comptes
+/// qui nourrissent un chiffre publié (T2-outils-listes-01) : l'unsafe du README (`unsafe()` de
+/// outils/chiffres-readme.py ; compte_unsafe de verifier.sh lui est lié par outils/essais-chiffres-readme.sh) et les
+/// modules refusés sans recours de la page des fonctions (`forbid` de outils/page-fonctions.py). Chacune est
+/// exactement celle de `essais::RACINES_DU_PROGRAMME`, dans le même ordre : une racine oubliée là sortirait ses textes
+/// de ces lectures, ou ses modules de ces chiffres, sans bruit.
+///
+/// raccourci : d'autres listes des quatre racines restent écrites à la main sans être liées ici, parce qu'aucune ne
+/// nourrit un refus ni un chiffre publié : les `--sources` de verifier.sh et de compiler-version.sh (l'aide au message
+/// de outils/vocabulaire-binaire.py), le compte des lignes de Rust de page-fonctions.py (un ordre de grandeur, avec
+/// tests/) et la date des sources de verifier-masque.sh (quel binaire inspecter). À lier si l'une devient un contrôle.
 #[test]
 fn les_listes_des_racines_sont_les_memes() {
     let depot = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1216,6 +1224,8 @@ fn les_listes_des_racines_sont_les_memes() {
     for (fichier, nom, ouvre, ferme) in [
         ("build.rs", "const SOURCES_DU_VOCABULAIRE:", "= [", ']'),
         ("outils/textes.py", "\nRACINES = ", "(", ')'),
+        ("outils/chiffres-readme.py", "def unsafe()", "for dossier in (", ')'),
+        ("outils/page-fonctions.py", "forbid = sum(", "for dossier in (", ')'),
     ] {
         let texte = std::fs::read_to_string(depot.join(fichier)).unwrap();
         assert_eq!(
