@@ -1428,7 +1428,9 @@ fn les_crates_du_depot_sont_lues_et_gardees() {
         &[("src/main.rs", ""), ("texte/src/lib.rs", ""), ("texte/src/seul.rs", "")],
         "qu'aucun module ne déclare",
     );
-    // Un module qui sort des sources de son paquet (vers src/, ou une autre crate) : arrêt.
+    // Un module qui sort des sources de son paquet (vers src/, ou une autre crate) : arrêt. Le message nomme le
+    // dossier comme le système l'écrit (« texte\src » sous Windows, où ces essais tournent aussi sous Wine).
+    let hors_de_texte = format!("hors de {}/", ["texte", "src"].iter().collect::<PathBuf>().display());
     for (racine, fichier) in [
         ("#[path = \"../../src/outil.rs\"] mod outil;\n", "src/outil.rs"),
         (
@@ -1438,7 +1440,7 @@ fn les_crates_du_depot_sont_lues_et_gardees() {
     ] {
         refuse(
             &[("src/main.rs", ""), ("texte/src/lib.rs", racine), (fichier, "")],
-            "hors de texte/src/",
+            &hors_de_texte,
         );
     }
     refuse(

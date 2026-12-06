@@ -458,10 +458,10 @@ impl Vue {
 mod tests {
     use super::*;
 
-    /// Les mêmes seuils que le menu et le rapport : `risk::note`, relu dans sa source.
+    /// Les mêmes seuils que le menu et le rapport : `risk::note`, relu dans sa source (texte/src/risk.rs).
     #[test]
     fn lettre_comme_le_menu() {
-        let source = include_str!("../../../src/risk.rs");
+        let source = include_str!("../../../texte/src/risk.rs");
         for (bas, haut, lettre) in [(90, 100, "A"), (75, 89, "B"), (60, 74, "C"), (40, 59, "D")] {
             assert_eq!((Vue::lettre(bas), Vue::lettre(haut)), (lettre, lettre));
             assert!(source.contains(&format!("{bas}..={haut} => \"{lettre}\"")), "{lettre}");
