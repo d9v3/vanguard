@@ -47,7 +47,7 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   contrôle des chiffres garde maintenant aussi les hôtes, les cas du corpus et les preuves de Kani, et lit les deux
   guides de la clé : annoncer moins d'hôtes qu'il n'y en a, c'est se tromper dans le mauvais sens.
 - Le dépôt s'appelle maintenant d9v3/vanguard ; la page est https://d9v3.github.io/vanguard/ (l'ancienne adresse de
-  la page ne répond plus).
+  la page y renvoie).
 - Banc d'essais : la nuit de fuzzing en six parts au lieu de quatre (la plus grosse prenait tout le délai, une part
   annulée perdait son corpus), et une garde qui refuse une répartition au-delà de 80 % du délai ; le travail Linux
   de la CI a 80 min au lieu de 60. L'oracle du fuzzing des gestes Windows oubliait cinq actes qui portent un nom

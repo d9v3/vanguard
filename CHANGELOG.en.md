@@ -45,7 +45,7 @@ example, finds it, to rebuild it if needed.
   number check now also guards the hosts, the corpus cases and the Kani proofs, and reads both key guides: announcing
   fewer hosts than there are is a mistake in the wrong direction.
 - The repository is now called d9v3/vanguard; the page is https://d9v3.github.io/vanguard/ (the page's former address
-  no longer answers).
+  redirects to it).
 - Test bench: the fuzzing night in six parts instead of four (the largest took the whole time limit, and a cancelled
   part lost its corpus), and a guard that refuses a split above 80 % of the limit; the CI's Linux job gets 80 min
   instead of 60. The oracle of the Windows actions fuzzing forgot five actions that carry a long name, which made the
