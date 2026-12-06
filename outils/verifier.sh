@@ -162,10 +162,15 @@ clippy() {
 # fermée tenir. Le code 0 de cargo ne suffit pas (un filtre qui ne trouve aucun test rend 0) : la ligne du corpus de
 # ce système est exigée. Sous Wine, dans le préfixe des tests Windows, juste après eux ; sans Wine, sautée et dite.
 corpus() {
-  local systeme=$1 cible=()
-  [[ $systeme == windows ]] && cible=(--target x86_64-pc-windows-gnu)
+  local systeme=$1 options=()
+  # Les options de la suite de ce système (tests_linux, tests_wine), à l'identique : cargo reprend le programme d'essai
+  # qu'elle vient de compiler. Sans --features reception, Linux en recompilait un autre (85 s contre 17 s sous Wine).
+  case $systeme in
+    linux) options=(--features reception) ;;
+    windows) options=(--target x86_64-pc-windows-gnu) ;;
+  esac
   shift
-  "$@" cargo test -q --locked --bin vanguard "${cible[@]}" modele::corpus:: -- --nocapture >"$TRAVAIL/corpus-$systeme.txt" 2>&1
+  "$@" cargo test -q --locked --bin vanguard "${options[@]}" modele::corpus:: -- --nocapture >"$TRAVAIL/corpus-$systeme.txt" 2>&1
   local code=$?
   cat "$TRAVAIL/corpus-$systeme.txt"
   ((code == 0)) || return 1
