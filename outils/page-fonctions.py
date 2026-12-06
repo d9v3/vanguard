@@ -15,7 +15,7 @@ la page prête. Rien n'est envoyé d'ici.
   - tests Linux et Wine : le résumé de la dernière vérification (outils/verifier.sh l'écrit dans
     ~/.cache/vanguard-dev/verifier-dernier.txt), ou --verifier SORTIE, ou les nombres donnés ;
   - vérifications sur le vrai Windows : la dernière passe réussie de la VM (son menu ou la file d'essais) ;
-  - captures : celles du README (assets/captures, déjà masquées par outils/captures.py), en WebP sans perte et
+  - captures : celles du README (assets/captures, sur des données inventées), en WebP sans perte et
     intégrées à la page (data:) : une seule page, sans fichier à côté, pour GitHub Pages comme pour claude.ai. Il y
     faut Pillow (python-pillow) ;
   - nouveautés : les points en gras du paragraphe de la version dans CHANGELOG.md ;
@@ -202,8 +202,8 @@ def verifications_vm() -> str:
 
 # Les captures du README gardées sur la page : nom dans assets/captures, et la partie gardée (gauche, haut, droite,
 # bas), None pour toute. Plus aucune de l'ancienne interface en terminal : le bilan et le réseau montrent la fenêtre.
-# rapport.png (le rapport HTML) n'est plus refait à chaque version : deployer.sh lance outils/captures-readme.sh,
-# qui ne fait que la fenêtre, depuis la 0.96.
+# rapport.png (le rapport HTML, de la 0.94) n'est plus refait : deployer.sh lance outils/captures-readme.sh, qui ne
+# fait que la fenêtre, depuis la 0.96 ; l'ancien outils/captures.py, qui la faisait, est retiré.
 CAPTURES = {
     "RAPPORT": ("rapport.png", None),
 }

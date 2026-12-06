@@ -5,8 +5,8 @@ l'auteur, ni dans une page de version, un ticket ou une capture d'écran.
 Lancé tout seul : à chaque commit et à chaque envoi (crochets outils/hooks/pre-commit, commit-msg, pre-merge-commit
 et pre-push, actifs avec `git config core.hooksPath outils/hooks`), au déploiement (outils/deployer.sh), dans la CI
 (--plage, sur ce que GitHub a reçu), avant chaque page de version
-(outils/publier-version.sh), avant chaque ticket du journal (outils/journal-vers-github.py) et avant d'écrire les
-captures du README (outils/captures.py).
+(outils/publier-version.sh) et avant chaque ticket du journal (outils/journal-vers-github.py). Les captures du README
+(outils/captures-readme.sh) sont dessinées sur des données inventées : rien de l'ordinateur n'y entre.
 
 Ce qui est personnel est lu sur cet ordinateur, jamais écrit dans le dépôt, qui le publierait lui-même :
 - ~/.config/confidentialite/confidentiel.txt (la liste commune à tous les projets) et
@@ -301,7 +301,7 @@ class Detecteur:
         return trouves
 
 
-# --- Masque : adresses remplacées (captures du README, tickets du journal) ------------------------------------------
+# --- Masque : adresses remplacées (tickets du journal) ----------------------------------------------------------------
 
 MAC_TIRETS = re.compile(r"(?<![0-9A-Fa-f-])[0-9A-Fa-f]{2}(?:-[0-9A-Fa-f]{2}){5}(?![0-9A-Fa-f-])")
 IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?!\w|\.\d)")
