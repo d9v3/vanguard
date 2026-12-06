@@ -783,7 +783,7 @@ fn botnets() -> (Botnets, Vec<String>) {
     let cle = abuse_ch::cle();
     let (feodo, export, api) = std::thread::scope(|s| {
         let feodo = crate::socle::fil::dans_ou_ici(s, "feodo", || {
-            let liste = crate::socle::cache::liste(
+            let liste = crate::cache::liste(
                 demande_feodo(),
                 ("feodo", "botnets.txt"),
                 URLHAUS_FRAICHE,
@@ -799,7 +799,7 @@ fn botnets() -> (Botnets, Vec<String>) {
                     taille_max: 256 << 20,
                     ..Demande::get("https://threatfox-api.abuse.ch/api/v1/", Duration::from_secs(40))
                 };
-                let liste = crate::socle::cache::liste(
+                let liste = crate::cache::liste(
                     demande,
                     ("threatfox", abuse_ch::FICHIER_API),
                     THREATFOX_CLE_FRAICHE,
@@ -897,7 +897,7 @@ impl ServeursDeCommande {
 #[cfg(target_os = "linux")]
 pub(crate) fn serveurs_gardes() -> (ServeursDeCommande, Vec<String>) {
     let (serveurs, mut absentes) = serveurs_gardes_dans("feodo", "threatfox");
-    if let Err(refus) = crate::socle::cache::gardee(
+    if let Err(refus) = crate::cache::gardee(
         ("malwarebazaar", "recentes.txt"),
         u64::try_from(crate::protection::empreintes::TEXTE_MAX).unwrap_or(u64::MAX),
     ) {
@@ -913,18 +913,16 @@ pub(crate) fn serveurs_gardes() -> (ServeursDeCommande, Vec<String>) {
 /// `serveurs_gardes`, les listes lues sous `feodo` et `threatfox` (des dossiers à eux dans les tests).
 #[cfg(target_os = "linux")]
 fn serveurs_gardes_dans(feodo: &str, threatfox: &str) -> (ServeursDeCommande, Vec<String>) {
-    // L'âge et le contenu d'après le sceau de la copie (`socle::cache::gardee`) : une liste vidée et datée dans le
+    // L'âge et le contenu d'après le sceau de la copie (`crate::cache::gardee`) : une liste vidée et datée dans le
     // futur par un autre programme ne passe plus pour vérifiée.
-    let garde = |sous_dossier: &str, nom: &str| {
-        crate::socle::cache::gardee((sous_dossier, nom), crate::socle::cache::LISTE_MAX)
-    };
+    let garde = |sous_dossier: &str, nom: &str| crate::cache::gardee((sous_dossier, nom), crate::cache::LISTE_MAX);
     let pas_encore = |nom: &str| {
         trf!(
             "liste de {nom} pas encore téléchargée : la surveillance ou le bilan la prennent",
             "{nom} list not downloaded yet: the monitoring or the check fetches it"
         )
     };
-    let refusee = |nom: &str, refus: crate::socle::cache::Refus| {
+    let refusee = |nom: &str, refus: crate::cache::Refus| {
         trf!(
             "liste de {nom} non vérifiée : {} (la surveillance ou le bilan la retéléchargent)",
             "{nom} list not checked: {} (the monitoring or the check downloads it again)",
@@ -2469,7 +2467,7 @@ mod tests {
             .unwrap();
         let (serveurs, absentes) = serveurs_gardes_dans(feodo, threatfox);
         assert!(serveurs.0.feodo.is_empty());
-        let refus = crate::socle::cache::Refus::SansSceau.raison();
+        let refus = crate::cache::Refus::SansSceau.raison();
         assert!(
             absentes
                 .iter()
@@ -2477,10 +2475,10 @@ mod tests {
             "{absentes:?}"
         );
         // Scellée par Vanguard puis effacée : pas « pas encore téléchargée », une copie effacée.
-        crate::socle::cache::garder((feodo, "botnets.txt"), b"# Feodo Tracker\n").unwrap();
+        crate::cache::garder((feodo, "botnets.txt"), b"# Feodo Tracker\n").unwrap();
         std::fs::remove_file(&fichier).unwrap();
         let (_, absentes) = serveurs_gardes_dans(feodo, threatfox);
-        let refus = crate::socle::cache::Refus::Effacee.raison();
+        let refus = crate::cache::Refus::Effacee.raison();
         assert!(absentes.iter().any(|a| a.contains(refus)), "{absentes:?}");
         let _ = std::fs::remove_dir_all(&d);
     }

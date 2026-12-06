@@ -560,7 +560,7 @@ pub(super) fn gravite(texte: &str) -> Niveau {
 
 /// Le suivi de sécurité d'Arch, que Vanguard télécharge lui-même (il lançait arch-audit, qui le téléchargeait sans
 /// tenir compte du travail sans Internet) : la liste entière, rien de cet ordinateur ne part. Copie scellée et garde
-/// de vraisemblance par `socle::cache`, lecture par `suivi_arch`, pur.
+/// de vraisemblance par `crate::cache`, lecture par `suivi_arch`, pur.
 const SUIVI_ADRESSE: &str = "https://security.archlinux.org/issues/all.json";
 /// La copie gardée : sous-dossier et nom, dans le dossier de Vanguard.
 const SUIVI_LIEU: (&str, &str) = ("arch", "suivi.json");
@@ -570,11 +570,11 @@ const SUIVI_TROP_VIEILLE: std::time::Duration = std::time::Duration::from_hours(
 /// Au-dessous, ce n'est pas le suivi : il compte 2 456 groupes en juin 2026 et n'en retire jamais.
 const SUIVI_PLANCHER: u64 = 1_000;
 
-/// La garde de vraisemblance du suivi (`socle::cache::Garde`) : la même pour le programme et pour les canaris de la
+/// La garde de vraisemblance du suivi (`crate::cache::Garde`) : la même pour le programme et pour les canaris de la
 /// veille de nuit (`canaris`). La liste n'écrit aucune date : sa mesure prend le 1er janvier de la plus grande année
 /// de ses CVE (`suivi_arch::Suivi::date`). Cet anti-recul est grossier, à l'année : une liste rejouée de la même
 /// année passe, une liste rejouée d'une année d'avant ou amputée de plus d'un cinquième de ses groupes est refusée.
-pub(crate) const GARDE_SUIVI: crate::socle::cache::Garde = crate::socle::cache::Garde {
+pub(crate) const GARDE_SUIVI: crate::cache::Garde = crate::cache::Garde {
     plancher: SUIVI_PLANCHER,
     gonflement_min: 0,
     // Comme le KEV : une liste fausse acceptée une fois ne bloque les vraies qu'un mois au plus.
@@ -596,9 +596,9 @@ pub(super) const CVE_RECENTES_MIN: usize = 100;
 pub(super) const GROUPES_RECENTS_MIN: usize = 20;
 
 /// La mesure du suivi pour sa garde : la date de ses CVE et ses groupes lus dans les bornes.
-pub(crate) fn mesurer_suivi(octets: &[u8]) -> Option<crate::socle::cache::Mesure> {
+pub(crate) fn mesurer_suivi(octets: &[u8]) -> Option<crate::cache::Mesure> {
     let suivi = super::suivi_arch::lire(octets)?;
-    Some(crate::socle::cache::Mesure {
+    Some(crate::cache::Mesure {
         date: suivi.date()?,
         entrees: u64::try_from(suivi.groupes_lus()).ok()?,
     })
@@ -634,10 +634,10 @@ fn duree_lisible(d: std::time::Duration) -> String {
 }
 
 /// Le suivi d'Arch, téléchargé au plus une fois par jour. `Err` : pourquoi il ne sert pas (pas de copie, copie de
-/// plus d'un mois, illisible), et rien n'est alors conclu. Sans Internet demandé, rien ne part (`socle::cache`) :
+/// plus d'un mois, illisible), et rien n'est alors conclu. Sans Internet demandé, rien ne part (`crate::cache`) :
 /// la copie gardée sert, avec son âge.
 pub(super) fn suivi() -> Result<SuiviLu, Panne> {
-    suivi_de(crate::socle::cache::liste_gardee(
+    suivi_de(crate::cache::liste_gardee(
         demande_suivi(),
         SUIVI_LIEU,
         SUIVI_FRAICHE,
@@ -646,15 +646,15 @@ pub(super) fn suivi() -> Result<SuiviLu, Panne> {
     ))
 }
 
-/// La liste se lit-elle comme le suivi ? (Ce que `socle::cache` garde.)
+/// La liste se lit-elle comme le suivi ? (Ce que `crate::cache` garde.)
 fn suivi_lisible(octets: &[u8]) -> bool {
     super::suivi_arch::lire(octets).is_some()
 }
 
-/// Le suivi tiré de ce que `socle::cache` a rendu (reçu, ou la copie gardée, avec ce qui a manqué) : les essais lui
+/// Le suivi tiré de ce que `crate::cache` a rendu (reçu, ou la copie gardée, avec ce qui a manqué) : les essais lui
 /// donnent leur serveur local et leur dossier jetable.
-pub(super) fn suivi_de(liste: crate::socle::cache::Liste) -> Result<SuiviLu, Panne> {
-    use crate::socle::cache::Echec;
+pub(super) fn suivi_de(liste: crate::cache::Liste) -> Result<SuiviLu, Panne> {
+    use crate::cache::Echec;
     let raison = |e: Echec| match e {
         Echec::Reponse(code) => trf!("le suivi d'Arch a répondu {code}", "the Arch tracker answered {code}"),
         Echec::SansReponse => tr!("pas d'Internet ?", "no Internet?").to_string(),
@@ -3160,8 +3160,8 @@ mod tests_environnement_du_compte {
 #[cfg(test)]
 mod tests_suivi_arch {
     use super::*;
+    use crate::cache::{Echec, Invraisemblance};
     use crate::protection::classement_epss::Classement;
-    use crate::socle::cache::{Echec, Invraisemblance};
     use std::io::{Read, Write};
     use std::time::Duration;
 
@@ -3301,9 +3301,9 @@ mod tests_suivi_arch {
     /// Le suivi demandé au serveur local (`None` : il se tait), la copie toujours à redemander (note d'un refus
     /// oubliée), gardé à `lieu`.
     fn recu(lieu: (&str, &str), reponse: Option<Vec<u8>>) -> Result<SuiviLu, String> {
-        crate::socle::cache::oublier_redemande_pour_essai(lieu);
+        crate::cache::oublier_redemande_pour_essai(lieu);
         let (adresse, fil) = serveur(reponse);
-        let l = crate::socle::cache::liste_gardee(
+        let l = crate::cache::liste_gardee(
             crate::http::Demande::get(&adresse, Duration::from_secs(1)),
             lieu,
             Duration::ZERO,
@@ -4238,7 +4238,7 @@ mod tests_suivi_arch {
         let l = recu(lieu, Some(reponse_200(&bonne))).unwrap();
         assert_eq!((l.reserve.as_deref(), l.refusee), (None, false));
         // Vieille de deux jours, puis 503 : elle sert, mais « aucune faille » devient « non vérifié », âge et raison dits.
-        crate::socle::cache::vieillir_pour_essai(lieu, Duration::from_hours(49));
+        crate::cache::vieillir_pour_essai(lieu, Duration::from_hours(49));
         let mal = b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
         let l = recu(lieu, Some(mal.clone())).unwrap();
         assert_eq!(
@@ -4247,7 +4247,7 @@ mod tests_suivi_arch {
         );
         let c = bilan(&l, &rien, 2026, Ok(Kev::default()));
         assert!(!c.verifie && c.message.contains("vieille de 2 jours"), "{}", c.message);
-        crate::socle::cache::vieillir_pour_essai(lieu, Duration::from_hours(49));
+        crate::cache::vieillir_pour_essai(lieu, Duration::from_hours(49));
         let en = crate::langue::en_anglais(|| recu(lieu, Some(mal.clone()))).unwrap();
         assert_eq!(
             en.reserve.as_deref(),
@@ -4255,7 +4255,7 @@ mod tests_suivi_arch {
         );
         anglais_pur(en.reserve.as_deref().unwrap());
         // Plus d'un mois : elle ne sert plus.
-        crate::socle::cache::vieillir_pour_essai(lieu, Duration::from_hours(31 * 24));
+        crate::cache::vieillir_pour_essai(lieu, Duration::from_hours(31 * 24));
         let e = recu(lieu, Some(mal.clone())).err().unwrap();
         assert_eq!(
             e,
@@ -4299,7 +4299,7 @@ mod tests_suivi_arch {
         // Relecture de FM-3 : le refus n'est pas retéléchargé à l'appel suivant (moins de 15 minutes), il est redit.
         let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let adresse = format!("http://{}/issues/all.json", ecoute.local_addr().unwrap());
-        let l = suivi_de(crate::socle::cache::liste_gardee(
+        let l = suivi_de(crate::cache::liste_gardee(
             crate::http::Demande::get(&adresse, Duration::from_secs(1)),
             lieu,
             Duration::ZERO,
@@ -4333,15 +4333,14 @@ mod tests_suivi_arch {
         let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let adresse = format!("http://{}/issues/all.json", ecoute.local_addr().unwrap());
         let demande = || crate::http::Demande::get(&adresse, Duration::from_secs(1));
-        let liste = || {
-            crate::socle::cache::liste_gardee_selon(true, demande(), lieu, Duration::ZERO, suivi_lisible, &GARDE_SUIVI)
-        };
+        let liste =
+            || crate::cache::liste_gardee_selon(true, demande(), lieu, Duration::ZERO, suivi_lisible, &GARDE_SUIVI);
         let l = liste();
         assert_eq!(l.manque, Some(Echec::HorsLigne));
         let e = suivi_de(l).err().unwrap().to_string();
         assert!(e.starts_with("suivi de sécurité d'Arch pas lu : "), "{e}");
-        crate::socle::cache::garder(lieu, &suivi_invente(1_200, &[(2020, 300)], &[])).unwrap();
-        crate::socle::cache::vieillir_pour_essai(lieu, Duration::from_hours(72));
+        crate::cache::garder(lieu, &suivi_invente(1_200, &[(2020, 300)], &[])).unwrap();
+        crate::cache::vieillir_pour_essai(lieu, Duration::from_hours(72));
         let l = suivi_de(liste()).unwrap();
         assert!(
             l.reserve.as_deref().is_some_and(|r| r.contains("vieille de 3 jours")),
@@ -4500,8 +4499,8 @@ mod tests_suivi_arch {
         if arch {
             assert!(ici.unwrap_err().to_string().contains(attendu));
         }
-        crate::socle::cache::garder(SUIVI_LIEU, &suivi_invente(1_200, &[(2020, 300)], &[])).unwrap();
-        crate::socle::cache::vieillir_pour_essai(SUIVI_LIEU, Duration::from_hours(72));
+        crate::cache::garder(SUIVI_LIEU, &suivi_invente(1_200, &[(2020, 300)], &[])).unwrap();
+        crate::cache::vieillir_pour_essai(SUIVI_LIEU, Duration::from_hours(72));
         let l = suivi().unwrap();
         let reserve = l.reserve.clone().unwrap();
         assert!(

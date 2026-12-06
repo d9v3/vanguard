@@ -440,7 +440,7 @@ fn constat_verrou(dossier: &Path) -> Option<Constat> {
             .filter(|n| *n != crate::socle::nom_systeme(crate::historique::VERROU))
             .filter(|n| crate::socle::verrou_remplace(dossier, n)),
     );
-    let copies = crate::socle::cache::verrous_remplaces(dossier);
+    let copies = crate::cache::verrous_remplaces(dossier);
     let des_copies = !copies.is_empty();
     remplaces.extend(copies);
     if !remplaces.is_empty() {

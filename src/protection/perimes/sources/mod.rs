@@ -6,7 +6,7 @@
 //! téléchargement ; les copies déjà gardées servent alors seules, et c'est dit.
 //!
 //! Une réponse qui n'a pas la forme attendue (page d'un portail Wi-Fi, format changé) ne remplace jamais la bonne
-//! copie (`crate::socle::cache::liste_validee`). Un fichier gzip est gardé tel que reçu, et relu par `degzip_controle` (CRC et
+//! copie (`crate::cache::liste_validee`). Un fichier gzip est gardé tel que reçu, et relu par `degzip_controle` (CRC et
 //! taille vérifiés) : un téléchargement coupé ne passe pas pour un fichier entier.
 
 // Sous Linux seulement : les parties Windows ne sont pas encore relues ; le lint y viendra avec elles.
@@ -537,7 +537,7 @@ fn obtenir(source: &Source, adresse: &str, mode: &Mode) -> Result<Copie, String>
     let lieu = (SOUS_DOSSIER, source.id);
     let (brut, age, manque) = match mode {
         Mode::Telecharger => {
-            let liste = crate::socle::cache::liste_validee(demande(source, adresse), lieu, FRAICHE, &|o| {
+            let liste = crate::cache::liste_validee(demande(source, adresse), lieu, FRAICHE, &|o| {
                 contenu(source, o).is_some()
             });
             let manque = liste.manque.map(raison);
@@ -546,7 +546,7 @@ fn obtenir(source: &Source, adresse: &str, mode: &Mode) -> Result<Copie, String>
         }
         Mode::CopieSeule(pourquoi) => {
             // Âge et contenu d'après le sceau de la copie : changée ou datée dans le futur, elle ne sert pas.
-            let (brut, age) = crate::socle::cache::gardee(lieu, crate::socle::cache::LISTE_MAX)
+            let (brut, age) = crate::cache::gardee(lieu, crate::cache::LISTE_MAX)
                 .map_err(|refus| trf!("{pourquoi} ; {}", "{pourquoi}; {}", refus.texte()))?
                 .ok_or_else(|| pourquoi.clone())?;
             let manque = (age >= FRAICHE).then(|| pourquoi.clone());
@@ -850,7 +850,7 @@ mod tests {
         // Une copie de moins d'un jour n'est pas redemandée : vieillie pour que la suite le soit.
         // L'âge vient du sceau de la copie : c'est lui qui est vieilli.
         let vieillir = |jours: u64| {
-            crate::socle::cache::vieillir_pour_essai((SOUS_DOSSIER, ESSAI.id), Duration::from_hours(24 * jours));
+            crate::cache::vieillir_pour_essai((SOUS_DOSSIER, ESSAI.id), Duration::from_hours(24 * jours));
         };
         vieillir(2);
         // Une page de portail Wi-Fi : la copie d'avant sert, le manque est dit.
@@ -888,9 +888,9 @@ mod tests {
         // Effacée sous son sceau : refusée, et dit.
         std::fs::remove_file(dossier.join(ESSAI.id)).unwrap();
         let refus = obtenir(&ESSAI, &adresse, &Mode::CopieSeule("coupé".into())).unwrap_err();
-        assert!(refus.contains(crate::socle::cache::Refus::Effacee.raison()), "{refus}");
+        assert!(refus.contains(crate::cache::Refus::Effacee.raison()), "{refus}");
         // Oubliée par Vanguard (copie et sceau) : aucune copie, la raison de la coupure.
-        crate::socle::cache::oublier((SOUS_DOSSIER, ESSAI.id)).unwrap();
+        crate::cache::oublier((SOUS_DOSSIER, ESSAI.id)).unwrap();
         assert_eq!(
             obtenir(&ESSAI, &adresse, &Mode::CopieSeule("coupé".into())).unwrap_err(),
             "coupé"

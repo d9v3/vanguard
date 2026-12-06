@@ -537,7 +537,7 @@ pub(crate) fn indicateurs(telecharger: bool, age_max: Duration) -> Result<(Indic
     let (octets, age) = if telecharger && !crate::parametres::hors_ligne() {
         use crate::protection::abuse_ch::Echec;
         // Validée avant de remplacer la copie : une page de blocage reçue avec un 200 ne l'efface pas.
-        crate::socle::cache::liste(demande(), ("echap", "ioc.yaml"), FRAICHE, |o| du_fichier(o).is_some())
+        crate::cache::liste(demande(), ("echap", "ioc.yaml"), FRAICHE, |o| du_fichier(o).is_some())
             .resultat(false)
             .map_err(|e| match e {
                 Echec::Reponse(code) => trf!("GitHub a répondu {code}", "GitHub answered {code}"),
@@ -617,10 +617,10 @@ pub(crate) fn comptes(octets: &[u8]) -> Option<[usize; 4]> {
     du_fichier(octets).map(|i| [i.entrees, i.serveurs.len(), i.ips.len(), i.sites.len()])
 }
 
-/// La copie gardée par un téléchargement d'avant, et son âge d'après son sceau (`socle::cache::gardee`) ; `Err` : la
+/// La copie gardée par un téléchargement d'avant, et son âge d'après son sceau (`crate::cache::gardee`) ; `Err` : la
 /// raison de son refus (changée hors de Vanguard, datée dans le futur…), jamais une liste crue.
-fn copie_gardee() -> Result<Option<(Vec<u8>, Duration)>, crate::socle::cache::Refus> {
-    crate::socle::cache::gardee(("echap", "ioc.yaml"), crate::socle::cache::LISTE_MAX)
+fn copie_gardee() -> Result<Option<(Vec<u8>, Duration)>, crate::cache::Refus> {
+    crate::cache::gardee(("echap", "ioc.yaml"), crate::cache::LISTE_MAX)
 }
 
 /// L'âge par défaut au-delà duquel `vanguard logiciels-espions` ne se sert plus d'une copie.

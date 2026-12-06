@@ -33,6 +33,7 @@ mod annulation;
 mod apprentissage;
 mod audit;
 mod autotest;
+mod cache;
 #[cfg(test)]
 mod canaris;
 mod changements;

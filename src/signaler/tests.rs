@@ -1469,7 +1469,7 @@ fn kev_sous_reserve_dit_dans_le_brouillon() {
 #[test]
 fn refus_du_catalogue_pas_cite_dans_le_brouillon() {
     let refus = crate::protection::kev::note_de_refus(
-        crate::socle::cache::Invraisemblance::Recul,
+        crate::cache::Invraisemblance::Recul,
         std::time::Duration::from_hours(24 * 10),
     );
     let figee =

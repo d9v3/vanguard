@@ -479,15 +479,15 @@ mod tests {
         );
     }
 
-    /// Les dossiers dont le bilan lit les verrous des copies (`socle::cache::DOSSIERS_DES_COPIES`) sont ceux que
-    /// l'inventaire dit tenus par `socle::cache`, et chaque lieu écrit en clair dans un appel au cache (hors essais)
+    /// Les dossiers dont le bilan lit les verrous des copies (`crate::cache::DOSSIERS_DES_COPIES`) sont ceux que
+    /// l'inventaire dit tenus par `crate::cache`, et chaque lieu écrit en clair dans un appel au cache (hors essais)
     /// y range sa copie : un dossier oublié taisait son verrou remplacé.
     #[test]
     fn les_verrous_des_copies_sont_tous_lus() {
-        let copies: BTreeSet<&str> = crate::socle::cache::DOSSIERS_DES_COPIES.into_iter().collect();
+        let copies: BTreeSet<&str> = crate::cache::DOSSIERS_DES_COPIES.into_iter().collect();
         let inventoriees: BTreeSet<&str> = NON_SCELLES
             .iter()
-            .filter(|(_, r)| r.contains("par socle::cache"))
+            .filter(|(_, r)| r.contains("par crate::cache"))
             .map(|(n, _)| *n)
             .collect();
         assert_eq!(copies, inventoriees);
@@ -612,7 +612,7 @@ mod tests {
         ),
         (
             "versions",
-            "copies des listes de versions, chacune scellée avec sa date par socle::cache ; plus-haute-vue et la \
+            "copies des listes de versions, chacune scellée avec sa date par crate::cache ; plus-haute-vue et la \
              révocation, scellées sous leur nom",
         ),
         ("raccourci-retrait", "dossier jetable d'un essai seulement"),
@@ -648,7 +648,7 @@ mod tests {
         ("accessibilite", "dossier jetable d'un essai seulement"),
         (
             "loldrivers",
-            "copie de la liste des pilotes vulnérables, scellée avec sa date par socle::cache",
+            "copie de la liste des pilotes vulnérables, scellée avec sa date par crate::cache",
         ),
         (
             "veilleur-voulu",
@@ -690,42 +690,42 @@ mod tests {
         ),
         (
             "empreintes",
-            "copies des listes d'empreintes, chacune scellée avec sa date par socle::cache",
+            "copies des listes d'empreintes, chacune scellée avec sa date par crate::cache",
         ),
         (
             "malwarebazaar",
-            "copies de MalwareBazaar, chacune scellée avec sa date par socle::cache",
+            "copies de MalwareBazaar, chacune scellée avec sa date par crate::cache",
         ),
         (
             "echap",
-            "copie de la liste d'Échap, scellée avec sa date par socle::cache",
+            "copie de la liste d'Échap, scellée avec sa date par crate::cache",
         ),
-        ("kev", "copie du catalogue KEV, scellée avec sa date par socle::cache"),
+        ("kev", "copie du catalogue KEV, scellée avec sa date par crate::cache"),
         (
             "epss",
-            "copie de la liste EPSS de FIRST, scellée avec sa date par socle::cache",
+            "copie de la liste EPSS de FIRST, scellée avec sa date par crate::cache",
         ),
         (
             "cna",
-            "copie de la liste des CNA du programme CVE, scellée avec sa date par socle::cache",
+            "copie de la liste des CNA du programme CVE, scellée avec sa date par crate::cache",
         ),
         (
             "arch",
-            "copie du suivi de sécurité d'Arch, scellée avec sa date par socle::cache",
+            "copie du suivi de sécurité d'Arch, scellée avec sa date par crate::cache",
         ),
         (
             "osv",
-            "copies des exports d'OSV et index des fiches MAL- de npm, scellés avec leur date par socle::cache",
+            "copies des exports d'OSV et index des fiches MAL- de npm, scellés avec leur date par crate::cache",
         ),
         (
             "feodo",
-            "copie de la liste des botnets, scellée avec sa date par socle::cache",
+            "copie de la liste des botnets, scellée avec sa date par crate::cache",
         ),
         (
             "threatfox",
-            "copies de ThreatFox, scellées avec leur date par socle::cache ; la clé d'abuse.ch, vérifiée par sa forme",
+            "copies de ThreatFox, scellées avec leur date par crate::cache ; la clé d'abuse.ch, vérifiée par sa forme",
         ),
-        ("urlhaus", "copies d'URLhaus, scellées avec leur date par socle::cache"),
+        ("urlhaus", "copies d'URLhaus, scellées avec leur date par crate::cache"),
         (
             "signalements",
             "brouillons de signalement : rien ne part (aucun code réseau)",

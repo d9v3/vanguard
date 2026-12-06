@@ -2,7 +2,7 @@
 //! inventées), servis par un serveur local qui note chaque chemin demandé ; jamais Internet.
 
 use super::*;
-use crate::socle::cache::Invraisemblance;
+use crate::cache::Invraisemblance;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::{Read, Write};
@@ -57,7 +57,7 @@ fn liste_inventee(vieilles: usize, lignes: &[(i64, &str)]) -> Vec<u8> {
     for &(date, id) in lignes {
         let _ = writeln!(l, "{},{id}", rfc(date));
     }
-    let un_an = crate::socle::cache::maintenant_signe() - 365 * 86_400;
+    let un_an = crate::cache::maintenant_signe() - 365 * 86_400;
     for i in 0..vieilles {
         let _ = writeln!(
             l,
@@ -116,8 +116,8 @@ fn serveur(repondre: std::sync::Arc<Repondre>) -> (String, std::sync::Arc<Mutex<
 
 /// L'index écrit sous son verrou, comme le bilan.
 fn garder_index_au(lieu: Lieu, i: &mut IndexNpm) {
-    let tenue = crate::socle::cache::tenir(lieu).unwrap();
-    garder_index(&tenue, i, crate::socle::cache::maintenant_signe()).unwrap();
+    let tenue = crate::cache::tenir(lieu).unwrap();
+    garder_index(&tenue, i, crate::cache::maintenant_signe()).unwrap();
 }
 
 /// L'index gardé, s'il est lu (ni absent, ni refusé).
@@ -177,9 +177,9 @@ fn mesure_des_exports() {
 /// La garde de chaque export et de la liste de npm : plancher, recul, rétrécissement, gonflement.
 #[test]
 fn garde_des_exports() {
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     let d = maintenant - 86_400;
-    let juger = |g: &Garde, base, octets: &[u8]| crate::socle::cache::juger(g, base, octets, maintenant);
+    let juger = |g: &Garde, base, octets: &[u8]| crate::cache::juger(g, base, octets, maintenant);
     let crates = export_invente("crates.io", 2_600, d, 0);
     assert_eq!(
         juger(&CRATES.garde, None, &crates),
@@ -272,7 +272,7 @@ fn rafraichi_puis_garde() {
     let dossier = "essai-osv-rafraichi";
     propre(dossier);
     let (exports, liste, index) = lieux(dossier);
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     let h = move |heures: i64| maintenant - heures * 3_600;
     let panne = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let retrecir = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -363,9 +363,7 @@ fn rafraichi_puis_garde() {
     );
     assert_eq!(i.fiches[0].touches[0].nom, "paquet-invente");
     for (e, lieu) in EXPORTS.iter().zip(exports) {
-        let (copie, _) = crate::socle::cache::gardee(lieu, crate::socle::cache::LISTE_MAX)
-            .unwrap()
-            .unwrap();
+        let (copie, _) = crate::cache::gardee(lieu, crate::cache::LISTE_MAX).unwrap().unwrap();
         assert!(mesurer_export(&copie).is_some(), "{}", e.ecosysteme);
     }
     // Le bilan suivant : copies fraîches, rien de redemandé, sauf les deux fiches pas lues ; la panne passée, 103
@@ -410,29 +408,29 @@ fn rafraichi_puis_garde() {
     assert!(chemins.lock().unwrap().is_empty());
     // Un jour plus tard, crates.io rétréci de plus d'un cinquième (au-dessus du plancher) : refusé, la copie d'avant sert.
     retrecir.store(true, std::sync::atomic::Ordering::SeqCst);
-    crate::socle::cache::vieillir_pour_essai(exports[0], Duration::from_hours(25));
+    crate::cache::vieillir_pour_essai(exports[0], Duration::from_hours(25));
     let r = rafraichir_sous(&base, exports, liste, index);
     assert_eq!(
         r.exports,
         [Some(Echec::Invraisemblable(Invraisemblance::Retrecie)), None, None]
     );
     assert_eq!(*chemins.lock().unwrap(), ["/osv-vulnerabilities/crates.io/all.zip"]);
-    let (copie, _) = crate::socle::cache::gardee(exports[0], crate::socle::cache::LISTE_MAX)
+    let (copie, _) = crate::cache::gardee(exports[0], crate::cache::LISTE_MAX)
         .unwrap()
         .unwrap();
     assert_eq!(mesurer_export(&copie).map(|m| m.entrees), Some(3_300));
-    // Le bilan d'après, aussitôt : rien ne repart avant le plancher de `socle::cache` (15 minutes), le refus est redit.
+    // Le bilan d'après, aussitôt : rien ne repart avant le plancher de `crate::cache` (15 minutes), le refus est redit.
     chemins.lock().unwrap().clear();
     let r = rafraichir_sous(&base, exports, liste, index);
     assert_eq!(r.exports[0], Some(Echec::Invraisemblable(Invraisemblance::Retrecie)));
     assert!(chemins.lock().unwrap().is_empty(), "redemandé avant le plancher");
     // Le plancher passé, gonflé de plus d'un quart d'un coup : refusé aussi, la copie d'avant sert encore.
     gonfler.store(true, std::sync::atomic::Ordering::SeqCst);
-    crate::socle::cache::oublier_redemande_pour_essai(exports[0]);
+    crate::cache::oublier_redemande_pour_essai(exports[0]);
     let r = rafraichir_sous(&base, exports, liste, index);
     assert_eq!(r.exports[0], Some(Echec::Invraisemblable(Invraisemblance::Gonflee)));
     assert_eq!(*chemins.lock().unwrap(), ["/osv-vulnerabilities/crates.io/all.zip"]);
-    let (copie, _) = crate::socle::cache::gardee(exports[0], crate::socle::cache::LISTE_MAX)
+    let (copie, _) = crate::cache::gardee(exports[0], crate::cache::LISTE_MAX)
         .unwrap()
         .unwrap();
     assert_eq!(mesurer_export(&copie).map(|m| m.entrees), Some(3_300));
@@ -449,7 +447,7 @@ fn sans_liste_aucune_fiche() {
         if chemin.ends_with("modified_id.csv") {
             (
                 200,
-                liste_inventee(10, &[(crate::socle::cache::maintenant_signe(), "MAL-2026-1")]),
+                liste_inventee(10, &[(crate::cache::maintenant_signe(), "MAL-2026-1")]),
             )
         } else {
             (500, Vec::new())
@@ -470,7 +468,7 @@ fn fiches_par_bilan_bornees() {
     let dossier = "essai-osv-borne";
     propre(dossier);
     let (_, _, index) = lieux(dossier);
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     let ids: Vec<String> = (0..FICHES_PAR_BILAN + 5).map(|i| format!("MAL-2026-{i}")).collect();
     let lignes: Vec<(i64, &str)> = ids
         .iter()
@@ -524,7 +522,7 @@ fn index_change_pas_cru() {
     let dossier = "essai-osv-index";
     propre(dossier);
     let (exports, liste_lieu, index) = lieux(dossier);
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     let mut i = IndexNpm::neuf(maintenant - 90 * 86_400);
     i.fiches.push(FicheNpm {
         id: "MAL-2026-1".into(),
@@ -535,12 +533,12 @@ fn index_change_pas_cru() {
     // Un index d'une version d'avant (sans les champs ajoutés depuis) reste lu.
     let mut ancien = serde_json::to_value(&i).unwrap();
     ancien.as_object_mut().unwrap().remove("refait");
-    crate::socle::cache::garder_derivee(index, &serde_json::to_vec(&ancien).unwrap()).unwrap();
+    crate::cache::garder_derivee(index, &serde_json::to_vec(&ancien).unwrap()).unwrap();
     assert_eq!(index_lu(index), Some(i));
     std::fs::write(crate::socle::dossier_local().join(index.0).join(index.1), b"{}").unwrap();
     assert!(matches!(index_npm_au(index), IndexLu::Refuse(RaisonRefait::Copie(_))));
     let liste = liste_inventee(0, &[(maintenant - 3_600, "MAL-2026-2")]);
-    crate::socle::cache::garder_derivee(liste_lieu, &liste).unwrap();
+    crate::cache::garder_derivee(liste_lieu, &liste).unwrap();
     let reserve = |r: &Rafraichi| match source_sous(Ecosysteme::Npm, exports, liste_lieu, index, r) {
         Source::Manque(m) => m,
         Source::Lue(b) => b.refus.join(" ; "),
@@ -582,7 +580,7 @@ fn index_date_dans_le_futur_garde() {
     let dossier = "essai-osv-futur";
     propre(dossier);
     let (exports, liste_lieu, index) = lieux(dossier);
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     let mut i = IndexNpm::neuf(maintenant - 90 * 86_400);
     i.fiches.push(FicheNpm {
         id: "MAL-2026-1".into(),
@@ -591,17 +589,17 @@ fn index_date_dans_le_futur_garde() {
         touches: Vec::new(),
     });
     garder_index_au(index, &mut i);
-    crate::socle::cache::dater_dans_le_futur_pour_essai(index, Duration::from_hours(1));
+    crate::cache::dater_dans_le_futur_pour_essai(index, Duration::from_hours(1));
     let fichier = crate::socle::dossier_local().join(index.0).join(index.1);
     let avant = std::fs::read(&fichier).unwrap();
     let liste = liste_inventee(0, &[(maintenant - 3_600, "MAL-2026-2")]);
-    crate::socle::cache::garder_derivee(liste_lieu, &liste).unwrap();
+    crate::cache::garder_derivee(liste_lieu, &liste).unwrap();
     let (base, _) = serveur_de_fiches(maintenant - 3_600, |_| None);
     lire_fiches_npm(&base, &liste, index, maintenant);
     assert_eq!(std::fs::read(&fichier).unwrap(), avant, "l'index d'avant, intact");
     assert!(matches!(
         index_npm_au(index),
-        IndexLu::Refuse(RaisonRefait::Copie(crate::socle::cache::Refus::DateFuture(_)))
+        IndexLu::Refuse(RaisonRefait::Copie(crate::cache::Refus::DateFuture(_)))
     ));
     match source_sous(Ecosysteme::Npm, exports, liste_lieu, index, &Rafraichi::RIEN) {
         // Passe finale (textes-04) : la sortie est dite.
@@ -613,14 +611,14 @@ fn index_date_dans_le_futur_garde() {
     }
     // Passe finale (npm-3) : daté 72 h dans le futur (une horloge qui avançait de jours), il est refusé comme les
     // autres : mis de côté, refait, dit.
-    crate::socle::cache::dater_dans_le_futur_pour_essai(index, Duration::from_hours(72));
+    crate::cache::dater_dans_le_futur_pour_essai(index, Duration::from_hours(72));
     lire_fiches_npm(&base, &liste, index, maintenant);
     let refait = index_lu(index).expect("refait");
     assert!(
         matches!(
             refait.refait,
             Some(Refait {
-                raison: RaisonRefait::Copie(crate::socle::cache::Refus::DateFuture(_)),
+                raison: RaisonRefait::Copie(crate::cache::Refus::DateFuture(_)),
                 de_cote: Some(MiseDeCote::Posee),
                 ..
             })
@@ -642,7 +640,7 @@ fn mandataire_sans_temoin_aucun_echec() {
     let dossier = "essai-osv-mandataire";
     propre(dossier);
     let (exports, liste_lieu, index) = lieux(dossier);
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     let d = maintenant - 3_600;
     // Une fiche déjà lue saine : le témoin qu'un bilan sans fiche saine redemande.
     let (sain, _) = serveur_de_fiches(d - 60, |_| None);
@@ -655,7 +653,7 @@ fn mandataire_sans_temoin_aucun_echec() {
         (d, "MAL-2026-4"),
     ];
     let liste = liste_inventee(0, &ids);
-    crate::socle::cache::garder_derivee(liste_lieu, &liste).unwrap();
+    crate::cache::garder_derivee(liste_lieu, &liste).unwrap();
     let (page, chemins) = serveur(std::sync::Arc::new(|_: &str| (200, b"<html>bloque</html>".to_vec())));
     for bilan in 0..=ESSAIS_NPM {
         let e = lire_fiches_npm(&page, &liste, index, maintenant);
@@ -685,7 +683,7 @@ fn mandataire_sans_temoin_aucun_echec() {
 /// grosse », nommées), jamais les vraies ; `depuis` n'avance pas pour elles.
 #[test]
 fn index_plein_coupe_les_grosses_d_abord() {
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     let reelle = fiche_npm(
         "MAL-2025-123456",
         maintenant,
@@ -753,7 +751,7 @@ fn index_plein_coupe_les_grosses_d_abord() {
 /// si.
 #[test]
 fn index_plein_garde_le_refus_dit() {
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     let plein = |refus_le: i64| {
         let mut i = IndexNpm::neuf(maintenant);
         i.depuis = 0;
@@ -767,7 +765,7 @@ fn index_plein_garde_le_refus_dit() {
             .collect();
         i.refait = Some(Refait {
             le: refus_le,
-            raison: RaisonRefait::Copie(crate::socle::cache::Refus::HorsVanguard),
+            raison: RaisonRefait::Copie(crate::cache::Refus::HorsVanguard),
             de_cote: Some(MiseDeCote::Posee),
         });
         i.garder_les_plus_recentes(2, maintenant);
@@ -776,7 +774,7 @@ fn index_plein_garde_le_refus_dit() {
     };
     assert_eq!(
         plein(maintenant - 86_400),
-        Some(RaisonRefait::Copie(crate::socle::cache::Refus::HorsVanguard))
+        Some(RaisonRefait::Copie(crate::cache::Refus::HorsVanguard))
     );
     let vieux = maintenant - i64::try_from(REFAIT_DIT.as_secs()).unwrap() - 1;
     assert_eq!(plein(vieux), Some(RaisonRefait::Plein));
@@ -846,7 +844,7 @@ fn juge_sur_les_copies() {
     let dossier = "essai-osv-juge";
     propre(dossier);
     let (exports, liste, index) = lieux(dossier);
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     let fichiers = {
         // Deux fiches de failles, au vrai format de RustSec : l'une touche la version de chez nous (et sa CVE est
         // au catalogue KEV inventé), l'autre est un avis informatif.
@@ -1058,7 +1056,7 @@ fn hors_ligne_rien_ne_part() {
     assert_eq!(r.npm, None);
     crate::parametres::forcer_hors_ligne();
     for lieu in exports.into_iter().chain([liste]) {
-        crate::socle::cache::oublier_redemande_pour_essai(lieu);
+        crate::cache::oublier_redemande_pour_essai(lieu);
     }
     let r = rafraichir_sous(BASE, exports, liste, index);
     assert_eq!(r.exports, [Some(Echec::HorsLigne); 3]);
@@ -1066,9 +1064,9 @@ fn hors_ligne_rien_ne_part() {
     // Une liste déjà là : ses fiches ne partent pas non plus.
     let e = lire_fiches_npm(
         BASE,
-        &liste_inventee(0, &[(crate::socle::cache::maintenant_signe(), "MAL-2026-1")]),
+        &liste_inventee(0, &[(crate::cache::maintenant_signe(), "MAL-2026-1")]),
         index,
-        crate::socle::cache::maintenant_signe(),
+        crate::cache::maintenant_signe(),
     );
     assert_eq!((e.restantes, e.echec), (1, Some(Echec::HorsLigne)));
     // Le jugement non plus : il ne lit que les copies (ici absentes : réserve, jamais sain).
@@ -1272,7 +1270,7 @@ fn sans_reponse_jamais_en_echec_meme_avec_temoin() {
     let dossier = "essai-osv-sans-reponse";
     propre(dossier);
     let (_, _, index) = lieux(dossier);
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     let d = maintenant - 3_600;
     let (base, _) = serveur_de_fiches(d, |id| (id == "MAL-2026-2").then_some(0));
     let liste = liste_inventee(0, &[(d, "MAL-2026-1"), (d, "MAL-2026-2")]);
@@ -1292,7 +1290,7 @@ fn meme_seconde_au_dela_du_plafond() {
     let dossier = "essai-osv-meme-seconde";
     propre(dossier);
     let (_, _, index) = lieux(dossier);
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     let d = maintenant - 3_600;
     let ids: Vec<String> = (0..FICHES_PAR_BILAN + 5).map(|i| format!("MAL-2026-{i}")).collect();
     let lignes: Vec<(i64, &str)> = ids.iter().map(|id| (d, id.as_str())).collect();
@@ -1319,7 +1317,7 @@ fn panne_au_milieu_d_une_seconde() {
     let dossier = "essai-osv-panne-seconde";
     propre(dossier);
     let (_, _, index) = lieux(dossier);
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     let d = maintenant - 3_600;
     let liste = liste_inventee(0, &[(d, "MAL-2026-1"), (d, "MAL-2026-2"), (d, "MAL-2026-3")]);
     let panne = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -1346,7 +1344,7 @@ fn ecriture_tardive_lue() {
     let dossier = "essai-osv-tardive";
     propre(dossier);
     let (_, _, index) = lieux(dossier);
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     let d = maintenant - 3_600;
     let (base, chemins) = serveur_de_fiches(d - 50, |_| None);
     let veille = liste_inventee(0, &[(d, "GHSA-aaaa-bbbb-cccc"), (d - 50, "MAL-2026-1")]);
@@ -1377,7 +1375,7 @@ fn echec_durable_nomme_puis_sorti() {
     let dossier = "essai-osv-durable";
     propre(dossier);
     let (exports, liste_lieu, index) = lieux(dossier);
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     let d = maintenant - 3_600;
     let absente = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let a = std::sync::Arc::clone(&absente);
@@ -1401,7 +1399,7 @@ fn echec_durable_nomme_puis_sorti() {
     assert_eq!(lire_fiches_npm(&base, &liste, index, maintenant).restantes, 0);
     assert!(chemins.lock().unwrap().is_empty(), "plus redemandée");
     // Nommée en réserve par le jugement, d'après les copies seules.
-    crate::socle::cache::garder_derivee(liste_lieu, &liste).unwrap();
+    crate::cache::garder_derivee(liste_lieu, &liste).unwrap();
     let Source::Lue(b) = source_sous(Ecosysteme::Npm, exports, liste_lieu, index, &Rafraichi::RIEN) else {
         panic!("index lu")
     };
@@ -1422,7 +1420,7 @@ fn echec_durable_nomme_puis_sorti() {
     assert_eq!(index_lu(index).unwrap().en_echec, Vec::new());
     // Hors ligne (rien de ce bilan), une ligne nouvelle de la liste gardée reste « pas encore lue ».
     let liste = liste_inventee(0, &[(d + 120, "MAL-2026-10"), (d + 60, "MAL-2026-7")]);
-    crate::socle::cache::garder_derivee(liste_lieu, &liste).unwrap();
+    crate::cache::garder_derivee(liste_lieu, &liste).unwrap();
     let Source::Lue(b) = source_sous(Ecosysteme::Npm, exports, liste_lieu, index, &Rafraichi::RIEN) else {
         panic!("index lu")
     };
@@ -1532,9 +1530,9 @@ fn refus_du_bilan_dit() {
     let dossier = "essai-osv-refus-dit";
     propre(dossier);
     let (exports, liste, index) = lieux(dossier);
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     std::fs::create_dir_all(crate::socle::dossier_local().join(dossier)).unwrap();
-    crate::socle::cache::garder_derivee(exports[0], &export_invente("crates.io", 30, maintenant - 3_600, 0)).unwrap();
+    crate::cache::garder_derivee(exports[0], &export_invente("crates.io", 30, maintenant - 3_600, 0)).unwrap();
     let r = Rafraichi {
         exports: [Some(Echec::Invraisemblable(Invraisemblance::Retrecie)), None, None],
         ..Rafraichi::RIEN
@@ -1583,7 +1581,7 @@ fn panne_du_transport_jamais_durable() {
     let dossier = "essai-osv-transport";
     propre(dossier);
     let (_, _, index) = lieux(dossier);
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     let d = maintenant - 3_600;
     let ids = ["MAL-2026-1", "MAL-2026-2", "MAL-2026-3"];
     let liste = liste_inventee(0, &ids.map(|id| (d, id)));
@@ -1624,7 +1622,7 @@ fn echec_durable_relu_une_fois_par_jour() {
     let dossier = "essai-osv-relu";
     propre(dossier);
     let (_, _, index) = lieux(dossier);
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     let d = maintenant - 3_600;
     let absente = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let a = std::sync::Arc::clone(&absente);
@@ -1673,7 +1671,7 @@ fn ligne_ancienne_rendue_lue() {
     let dossier = "essai-osv-rendue";
     propre(dossier);
     let (exports, liste_lieu, index) = lieux(dossier);
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     let d = maintenant - 3_600;
     let ancienne = maintenant - 10 * 86_400;
     let absente = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -1709,7 +1707,7 @@ fn ligne_ancienne_rendue_lue() {
     let mut i = index_lu(index).unwrap();
     i.fiches[0].touches.clear();
     garder_index_au(index, &mut i);
-    crate::socle::cache::garder_derivee(liste_lieu, &renommee).unwrap();
+    crate::cache::garder_derivee(liste_lieu, &renommee).unwrap();
     let Source::Lue(b) = source_sous(Ecosysteme::Npm, exports, liste_lieu, index, &Rafraichi::RIEN) else {
         panic!("index lu")
     };
@@ -1747,7 +1745,7 @@ fn index_borne_en_octets() {
     let dossier = "essai-osv-octets";
     propre(dossier);
     let (_, _, index) = lieux(dossier);
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     let reelle = fiche_npm(
         "MAL-2025-123456",
         maintenant,

@@ -133,7 +133,7 @@ pub(crate) fn json() {
 }
 
 fn relever() -> Releve {
-    let cache = crate::socle::cache::age;
+    let cache = crate::cache::age;
     let yara = crate::protection::yara::regles()
         .map(|r| (r.nombre(), r.refus().len()))
         .map_err(str::to_string);

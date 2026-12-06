@@ -87,7 +87,7 @@ pub(crate) fn demande_suivi_arch() -> crate::http::Demande<'static> {
 /// fonctions, pour les canaris de la veille de nuit.
 #[cfg(test)]
 pub(crate) fn suivi_arch_accepte(octets: &[u8]) -> bool {
-    suivi_arch_garde(octets, None, crate::socle::cache::maintenant_signe())
+    suivi_arch_garde(octets, None, crate::cache::maintenant_signe())
         .is_some_and(|g| g.ignores == 0 && g.jugement.is_ok())
 }
 
@@ -99,13 +99,13 @@ pub(crate) struct SuiviArchGarde {
     pub ignores: usize,
     /// La date que la garde mesure (secondes depuis 1970), `None` si elle ne se mesure pas.
     pub date: Option<i64>,
-    pub jugement: Result<(), crate::socle::cache::Invraisemblance>,
+    pub jugement: Result<(), crate::cache::Invraisemblance>,
 }
 
 /// `None` : le lecteur ne lit pas ce suivi.
 #[cfg(test)]
 pub(crate) fn suivi_arch_garde(octets: &[u8], hier: Option<&[u8]>, maintenant: i64) -> Option<SuiviArchGarde> {
-    use crate::socle::cache::juger;
+    use crate::cache::juger;
     let suivi = suivi_arch::lire(octets)?;
     let garde = &maj::GARDE_SUIVI;
     Some(SuiviArchGarde {

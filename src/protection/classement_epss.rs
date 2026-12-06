@@ -1,5 +1,5 @@
 //! Le classement des failles par l'EPSS de FIRST : la probabilité, prévue sur 30 jours, qu'une CVE soit exploitée.
-//! La liste entière (un gzip d'environ 3 Mio) est téléchargée une fois par jour par `socle::cache`, le seul endroit
+//! La liste entière (un gzip d'environ 3 Mio) est téléchargée une fois par jour par `crate::cache`, le seul endroit
 //! qui télécharge : rien de cet ordinateur ne part (on prend la liste entière), et sans Internet demandé rien ne
 //! part du tout. Elle est lue en flux par `epss` (lecteur pur, fuzzé), qui ne garde que les CVE demandées.
 //!
@@ -24,9 +24,9 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use super::epss::{self, SEUIL};
+use crate::cache::{Echec, Garde, Liste, Mesure};
 use crate::modele::raison::Echec as Panne;
 use crate::protection::kev::Indisponible;
-use crate::socle::cache::{Echec, Garde, Liste, Mesure};
 use crate::{tr, trf};
 
 /// L'adresse officielle du fichier courant. FIRST l'a confié à Empirical Security en 2025 : l'ancien domaine
@@ -48,7 +48,7 @@ const PLANCHER: u64 = 200_000;
 /// Le contexte de ses échecs (`modele::raison::Echec`, ici `Panne` : `Echec` est celui du cache).
 const CONTEXTE: &str = "protection/epss";
 
-/// La garde de vraisemblance de la liste (`socle::cache::Garde`) : la même pour le programme et pour les canaris de
+/// La garde de vraisemblance de la liste (`crate::cache::Garde`) : la même pour le programme et pour les canaris de
 /// la veille de nuit (`canaris`), qui voient ainsi un changement de format avant les utilisateurs.
 pub(crate) const GARDE: Garde = Garde {
     plancher: PLANCHER,
@@ -121,13 +121,7 @@ impl Classement {
     /// qui s'en servent.
     #[cfg(test)]
     pub(crate) fn de_liste_pour_essai(octets: Vec<u8>, cves: &HashSet<String>) -> Result<Classement, Panne> {
-        lire_copie(
-            (octets, Duration::ZERO),
-            None,
-            cves,
-            crate::socle::cache::maintenant_signe(),
-        )
-        .map_err(|i| i.raison)
+        lire_copie((octets, Duration::ZERO), None, cves, crate::cache::maintenant_signe()).map_err(|i| i.raison)
     }
 
     /// Tout ce qui est à dire du classement, dans l'ordre : les réserves, puis les CVE sans score.
@@ -232,14 +226,14 @@ pub(crate) fn classement_selon(
     if cves.is_empty() {
         return Ok(Classement::default());
     }
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     match coupure {
         None => classement_de(
-            crate::socle::cache::liste_gardee(demande(), LIEU, FRAICHE, lisible, &GARDE),
+            crate::cache::liste_gardee(demande(), LIEU, FRAICHE, lisible, &GARDE),
             cves,
             maintenant,
         ),
-        Some(pourquoi) => match crate::socle::cache::gardee(LIEU, crate::socle::cache::LISTE_MAX) {
+        Some(pourquoi) => match crate::cache::gardee(LIEU, crate::cache::LISTE_MAX) {
             Ok(Some(copie)) => lire_copie(copie, None, cves, maintenant),
             Ok(None) => Err(manque(false, pourquoi)),
             Err(refus) => Err(manque(true, trf!("{pourquoi} ; {}", "{pourquoi}; {}", refus.texte()))),
@@ -308,7 +302,7 @@ fn lire_copie(
         )
     })?;
     // Une date au-delà de la marge d'horloge ne vaut rien : jamais une liste qui ne vieillirait pas.
-    if lu.date > crate::socle::cache::limite_du_futur(maintenant) {
+    if lu.date > crate::cache::limite_du_futur(maintenant) {
         return Err(self::manque(
             true,
             tr!(
@@ -415,8 +409,8 @@ pub(crate) use tests::{anglais_pur, liste_inventee};
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cache::Invraisemblance;
     use crate::protection::epss::tests::{csv_invente, ensemble, gzip};
-    use crate::socle::cache::Invraisemblance;
     use std::io::{Read, Write};
 
     /// Une liste inventée au format réel, compressée : `n` CVE (`CVE-2099-1000000` et suivantes), datée `date`, et
@@ -436,8 +430,8 @@ mod tests {
         copie: &crate::protection::kev::CopieDEssai,
     ) -> Result<Classement, Indisponible> {
         copie.poser(lieu, |h| liste_inventee(&il_y_a(h), 100, ""));
-        let l = crate::socle::cache::liste_gardee(demande(), lieu, FRAICHE, lisible, &GARDE);
-        classement_de(l, &HashSet::new(), crate::socle::cache::maintenant_signe()).map_err(Indisponible::en_phrase)
+        let l = crate::cache::liste_gardee(demande(), lieu, FRAICHE, lisible, &GARDE);
+        classement_de(l, &HashSet::new(), crate::cache::maintenant_signe()).map_err(Indisponible::en_phrase)
     }
 
     /// La date d'il y a `heures` heures, au format de `score_date`.
@@ -473,9 +467,9 @@ mod tests {
     /// La liste demandée au serveur local (copie toujours à redemander, note d'un refus oubliée), gardée à `lieu`,
     /// puis classée.
     fn recu(lieu: (&str, &str), reponse: Vec<u8>, cves: &HashSet<String>) -> Result<Classement, String> {
-        crate::socle::cache::oublier_redemande_pour_essai(lieu);
+        crate::cache::oublier_redemande_pour_essai(lieu);
         let (adresse, fil) = serveur(reponse);
-        let l = crate::socle::cache::liste_gardee(
+        let l = crate::cache::liste_gardee(
             crate::http::Demande::get(&adresse, Duration::from_secs(5)),
             lieu,
             Duration::ZERO,
@@ -483,7 +477,7 @@ mod tests {
             &GARDE,
         );
         fil.join().unwrap();
-        classement_de(l, cves, crate::socle::cache::maintenant_signe()).map_err(String::from)
+        classement_de(l, cves, crate::cache::maintenant_signe()).map_err(String::from)
     }
 
     fn propre(lieu: (&str, &str)) {
@@ -506,14 +500,14 @@ mod tests {
     /// écartée, rejouée (plus ancienne que la copie) ou rétrécie : refusée.
     #[test]
     fn garde_de_la_liste() {
-        let maintenant = crate::socle::cache::maintenant_signe();
+        let maintenant = crate::cache::maintenant_signe();
         let gz = liste_inventee(&il_y_a(2), 200_000, "");
         let m = mesurer(&gz).unwrap();
         assert_eq!(m.entrees, 200_000);
-        assert_eq!(crate::socle::cache::juger(&GARDE, None, &gz, maintenant), Ok(m));
+        assert_eq!(crate::cache::juger(&GARDE, None, &gz, maintenant), Ok(m));
         let court = liste_inventee(&il_y_a(2), 199_999, "");
         assert_eq!(
-            crate::socle::cache::juger(&GARDE, None, &court, maintenant),
+            crate::cache::juger(&GARDE, None, &court, maintenant),
             Err(Invraisemblance::SousPlancher)
         );
         // Plus d'une ligne sur cent écartée : mesure illisible ; une sur cent : crue.
@@ -527,7 +521,7 @@ mod tests {
             entrees: 200_000,
         };
         assert_eq!(
-            crate::socle::cache::juger(&GARDE, Some(base), &gz, maintenant),
+            crate::cache::juger(&GARDE, Some(base), &gz, maintenant),
             Err(Invraisemblance::Recul)
         );
         // Rétrécie : plus d'un cinquième de moins que la base.
@@ -536,7 +530,7 @@ mod tests {
             entrees: 300_000,
         };
         assert_eq!(
-            crate::socle::cache::juger(&GARDE, Some(base), &gz, maintenant),
+            crate::cache::juger(&GARDE, Some(base), &gz, maintenant),
             Err(Invraisemblance::Retrecie)
         );
         // Gonflée : plus d'un quart de plus que la base (elle deviendrait la base et bloquerait les vraies).
@@ -545,20 +539,20 @@ mod tests {
             entrees: 150_000,
         };
         assert_eq!(
-            crate::socle::cache::juger(&GARDE, Some(base), &gz, maintenant),
+            crate::cache::juger(&GARDE, Some(base), &gz, maintenant),
             Err(Invraisemblance::Gonflee)
         );
         let base = Mesure {
             date: m.date,
             entrees: 160_000,
         };
-        assert!(crate::socle::cache::juger(&GARDE, Some(base), &gz, maintenant).is_ok());
+        assert!(crate::cache::juger(&GARDE, Some(base), &gz, maintenant).is_ok());
         // Datée dans le futur.
         let futur = (chrono::Utc::now() + chrono::Duration::hours(2))
             .format("%Y-%m-%dT%H:%M:%SZ")
             .to_string();
         assert_eq!(
-            crate::socle::cache::juger(&GARDE, None, &liste_inventee(&futur, 200_000, ""), maintenant),
+            crate::cache::juger(&GARDE, None, &liste_inventee(&futur, 200_000, ""), maintenant),
             Err(Invraisemblance::DateFuture)
         );
         // Sans en-tête : illisible, jamais une liste vide.
@@ -593,10 +587,7 @@ mod tests {
             c.reserves[0]
         );
         assert_eq!(
-            crate::socle::cache::gardee(lieu, crate::socle::cache::LISTE_MAX)
-                .unwrap()
-                .unwrap()
-                .0,
+            crate::cache::gardee(lieu, crate::cache::LISTE_MAX).unwrap().unwrap().0,
             neuve,
             "la copie gardée n'a pas changé"
         );
@@ -633,7 +624,7 @@ mod tests {
     #[test]
     fn reserves_hors_reseau_marquees() {
         let cves = ensemble(&[UNE]);
-        let maintenant = crate::socle::cache::maintenant_signe();
+        let maintenant = crate::cache::maintenant_signe();
         let lire = |octets: Vec<u8>, age_h: u64, manque| {
             lire_copie((octets, Duration::from_hours(age_h)), manque, &cves, maintenant).unwrap()
         };
@@ -658,7 +649,7 @@ mod tests {
     #[test]
     fn copie_vieille_ou_figee() {
         let cves = ensemble(&[UNE]);
-        let maintenant = crate::socle::cache::maintenant_signe();
+        let maintenant = crate::cache::maintenant_signe();
         let lire = |date: &str, age_h: u64, manque| {
             lire_copie(
                 (liste_inventee(date, 10, ""), Duration::from_hours(age_h)),
@@ -766,7 +757,7 @@ mod tests {
     #[test]
     fn figes_a_la_prise_un_seul_seuil() {
         let cves = ensemble(&[UNE]);
-        let maintenant = crate::socle::cache::maintenant_signe();
+        let maintenant = crate::cache::maintenant_signe();
         let lire = |jours_source: i64, jours_copie: u64| {
             lire_copie(
                 (
@@ -863,7 +854,7 @@ mod tests {
             (liste_inventee(&il_y_a(252), 100, ""), Duration::from_hours(240)),
             Some(Echec::HorsLigne),
             &cves,
-            crate::socle::cache::maintenant_signe(),
+            crate::cache::maintenant_signe(),
         )
         .unwrap();
         assert_eq!(
@@ -926,7 +917,7 @@ mod tests {
         let adresse = format!("http://{}/epss_scores-current.csv.gz", ecoute.local_addr().unwrap());
         let cves = ensemble(&[UNE]);
         let classe = || {
-            let l = crate::socle::cache::liste_gardee_selon(
+            let l = crate::cache::liste_gardee_selon(
                 true,
                 crate::http::Demande::get(&adresse, Duration::from_secs(1)),
                 lieu,
@@ -934,12 +925,12 @@ mod tests {
                 lisible,
                 &GARDE,
             );
-            classement_de(l, &cves, crate::socle::cache::maintenant_signe())
+            classement_de(l, &cves, crate::cache::maintenant_signe())
         };
         let e = classe().unwrap_err().to_string();
         assert_ne!(e, "");
-        crate::socle::cache::garder(lieu, &liste_inventee(&il_y_a(1), 100, "")).unwrap();
-        crate::socle::cache::vieillir_pour_essai(lieu, Duration::from_hours(72));
+        crate::cache::garder(lieu, &liste_inventee(&il_y_a(1), 100, "")).unwrap();
+        crate::cache::vieillir_pour_essai(lieu, Duration::from_hours(72));
         let c = classe().unwrap();
         assert_eq!(c.score(UNE), Some(0.000_42));
         assert!(c.reserves[0].contains("vieille de 3 jours"), "{:?}", c.reserves);
@@ -989,8 +980,8 @@ mod tests {
         // Le dossier des essais est propre à ce processus : aucune copie.
         assert_eq!(classement(&cves).unwrap_err().to_string(), attendu);
         assert_eq!(classement(&HashSet::new()).unwrap().reserves, Vec::<String>::new());
-        crate::socle::cache::garder(LIEU, &liste_inventee(&il_y_a(1), 100, "")).unwrap();
-        crate::socle::cache::vieillir_pour_essai(LIEU, Duration::from_hours(72));
+        crate::cache::garder(LIEU, &liste_inventee(&il_y_a(1), 100, "")).unwrap();
+        crate::cache::vieillir_pour_essai(LIEU, Duration::from_hours(72));
         let c = classement(&cves).unwrap();
         assert_eq!(c.score(UNE), Some(0.000_42));
         assert_eq!(

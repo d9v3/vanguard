@@ -364,7 +364,7 @@ pub(crate) enum Panne {
     /// Aucune autorité de certification lue dans le magasin du système (`pq::verificateur`) : rien ne serait cru,
     /// donc rien ne part. raccourci : seules les mises à jour disent cette cause (`cause`) ; `envoyer`, le cache des
     /// listes et l'audit du HTTPS intercepté la rangent encore avec « pas de réponse » (jamais sain) ; à porter jusqu'à
-    /// `socle::cache` (un `Echec` à elle) quand un ordinateur sans magasin sera rencontré.
+    /// `crate::cache` (un `Echec` à elle) quand un ordinateur sans magasin sera rencontré.
     Autorites,
     /// Tout le reste : adresse hors de `HOTES`, hors ligne, délai, connexion coupée.
     Autre,

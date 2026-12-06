@@ -1,10 +1,10 @@
 //! La liste des CNA du programme CVE, pour le contact du fournisseur dans un brouillon de `signaler` : téléchargée
-//! par `socle::cache` (le seul endroit qui télécharge) avec sa garde de vraisemblance, gardée scellée, lue par `cna`
+//! par `crate::cache` (le seul endroit qui télécharge) avec sa garde de vraisemblance, gardée scellée, lue par `cna`
 //! (lecteur pur, fuzzé).
 //!
 //! QUAND elle part : au bilan seulement (`rafraichir`, appelé par `machine::audit` avec les autres règles, au même
 //! moment neutre que le catalogue KEV), quand la copie a une semaine ou plus ; après un échec ou une liste refusée,
-//! à un bilan suivant (pas avant un quart d'heure, `socle::cache`). Jamais pendant un signalement : `signaler` ne
+//! à un bilan suivant (pas avant un quart d'heure, `crate::cache`). Jamais pendant un signalement : `signaler` ne
 //! télécharge rien (`pour_signaler` lit la copie gardée seule), si bien que le moment d'une demande à GitHub ne dit
 //! pas qu'un rapport se prépare. Sans Internet demandé, rien ne part du tout.
 //!
@@ -26,7 +26,7 @@
 use std::time::Duration;
 
 use super::cna::{self, Annuaire, Manque, Reserve};
-use crate::socle::cache::{Garde, Liste, Mesure};
+use crate::cache::{Garde, Liste, Mesure};
 
 /// Le fichier de cve.org, dans son dépôt (branche `dev`, celle que le site publie). Le seul chemin permis de ce dépôt
 /// (`http::CHEMINS`).
@@ -44,7 +44,7 @@ pub(crate) const LIEU: (&str, &str) = ("cna", "CNAsList.json");
 /// fausse alarme sur des retraits en lot ordinaires (quelques entrées).
 const PLANCHER: u64 = 450;
 
-/// La garde de vraisemblance de la liste (`socle::cache::Garde`) : la même pour le programme et pour les canaris de
+/// La garde de vraisemblance de la liste (`crate::cache::Garde`) : la même pour le programme et pour les canaris de
 /// la veille de nuit (`canaris`).
 pub(crate) const GARDE: Garde = Garde {
     plancher: PLANCHER,
@@ -83,7 +83,7 @@ pub(crate) fn demande() -> crate::http::Demande<'static> {
 }
 
 /// Rafraîchit la copie gardée au bilan (`machine::audit`), en même temps que ses règles : redemandée à GitHub quand
-/// elle a `FRAICHE` ou plus, jamais hors ligne (`socle::cache`), rien pendant les essais (qui passent par
+/// elle a `FRAICHE` ou plus, jamais hors ligne (`crate::cache`), rien pendant les essais (qui passent par
 /// `rafraichir_par`, vers un serveur local). Ce que la demande a donné n'est pas dit ici : le brouillon le dira, par
 /// l'âge de la copie.
 pub(crate) fn rafraichir() {
@@ -95,7 +95,7 @@ pub(crate) fn rafraichir() {
 
 /// `rafraichir`, la demande et le lieu donnés.
 fn rafraichir_par(demande: crate::http::Demande, lieu: (&str, &str)) -> Liste {
-    crate::socle::cache::liste_gardee(demande, lieu, FRAICHE, lisible, &GARDE)
+    crate::cache::liste_gardee(demande, lieu, FRAICHE, lisible, &GARDE)
 }
 
 /// La liste pour un brouillon de `signaler` : la copie gardée seule, rien ne part jamais d'ici (c'est le bilan qui
@@ -107,7 +107,7 @@ pub(crate) fn pour_signaler() -> Result<Annuaire, Manque> {
 
 /// `pour_signaler`, la copie lue à `lieu`.
 fn lire_au(lieu: (&str, &str)) -> Result<Annuaire, Manque> {
-    match crate::socle::cache::gardee(lieu, crate::socle::cache::LISTE_MAX) {
+    match crate::cache::gardee(lieu, crate::cache::LISTE_MAX) {
         Ok(Some(copie)) => lire_copie(copie),
         Ok(None) => Err(Manque::PasEncore),
         Err(_) => Err(Manque::NonCrue),
@@ -143,8 +143,8 @@ fn lire_copie((octets, age): (Vec<u8>, Duration)) -> Result<Annuaire, Manque> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cache::{Echec, Invraisemblance};
     use crate::protection::cna::{entree_inventee, liste_inventee};
-    use crate::socle::cache::{Echec, Invraisemblance};
     use std::io::{Read, Write};
 
     /// Un serveur local qui répond `reponse` à une demande.
@@ -173,11 +173,11 @@ mod tests {
     /// Le rafraîchissement du bilan vers le serveur local (copie toujours à redemander, note d'un refus oubliée),
     /// gardé à `lieu`, puis ce qu'un brouillon en lit (`lire_au`, comme `pour_signaler`).
     fn recu(lieu: (&str, &str), reponse: Vec<u8>) -> Result<Annuaire, Manque> {
-        crate::socle::cache::oublier_redemande_pour_essai(lieu);
+        crate::cache::oublier_redemande_pour_essai(lieu);
         let (adresse, fil) = serveur(reponse);
         let mut demande = crate::http::Demande::get(&adresse, Duration::from_secs(5));
         demande.taille_max = u64::try_from(cna::TAILLE_MAX).unwrap();
-        let _ = crate::socle::cache::liste_gardee(demande, lieu, Duration::ZERO, lisible, &GARDE);
+        let _ = crate::cache::liste_gardee(demande, lieu, Duration::ZERO, lisible, &GARDE);
         fil.join().unwrap();
         lire_au(lieu)
     }
@@ -190,8 +190,8 @@ mod tests {
     /// rétrécissement et le gonflement, si.
     #[test]
     fn garde_de_la_liste() {
-        let maintenant = crate::socle::cache::maintenant_signe();
-        let juger = |base, octets: &[u8]| crate::socle::cache::juger(&GARDE, base, octets, maintenant);
+        let maintenant = crate::cache::maintenant_signe();
+        let juger = |base, octets: &[u8]| crate::cache::juger(&GARDE, base, octets, maintenant);
         let l = liste_inventee(450, &[]);
         assert_eq!(juger(None, &l), Ok(Mesure { date: 0, entrees: 450 }));
         assert_eq!(
@@ -283,7 +283,7 @@ mod tests {
         );
         let lieu = ("essai-cna-changee", "CNAsList.json");
         propre(lieu);
-        crate::socle::cache::garder(lieu, &liste_inventee(450, &[])).unwrap();
+        crate::cache::garder(lieu, &liste_inventee(450, &[])).unwrap();
         assert_eq!(lire_au(lieu).unwrap().cnas.len(), 450);
         std::fs::write(
             crate::socle::dossier_local().join(lieu.0).join(lieu.1),
@@ -301,7 +301,7 @@ mod tests {
         propre(lieu);
         let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let adresse = format!("http://{}/CNAsList.json", ecoute.local_addr().unwrap());
-        let l = crate::socle::cache::liste_gardee_selon(
+        let l = crate::cache::liste_gardee_selon(
             true,
             crate::http::Demande::get(&adresse, Duration::from_secs(1)),
             lieu,
@@ -375,8 +375,8 @@ mod tests {
         // Le dossier des essais est propre à ce processus : aucune copie.
         assert!(!crate::parametres::hors_ligne());
         assert_eq!(pour_signaler(), Err(Manque::PasEncore));
-        crate::socle::cache::garder(LIEU, &liste_inventee(450, &[])).unwrap();
-        crate::socle::cache::vieillir_pour_essai(LIEU, Duration::from_hours(9 * 24));
+        crate::cache::garder(LIEU, &liste_inventee(450, &[])).unwrap();
+        crate::cache::vieillir_pour_essai(LIEU, Duration::from_hours(9 * 24));
         let a = pour_signaler().unwrap();
         assert_eq!(a.cnas.len(), 450);
         assert_eq!(a.reserves, [Reserve::Vieille { heures: 9 * 24 }]);
@@ -388,7 +388,7 @@ mod tests {
         assert!(l.manque.is_some() && l.copie.is_none());
         // Hors ligne par le vrai réglage : plus rien, même pour le bilan.
         crate::parametres::forcer_hors_ligne();
-        crate::socle::cache::oublier_redemande_pour_essai(LIEU);
+        crate::cache::oublier_redemande_pour_essai(LIEU);
         let l = rafraichir_par(super::demande(), LIEU);
         assert!(matches!(l.manque, Some(Echec::HorsLigne)), "{:?}", l.manque);
         println!("sans-demande-verifie");

@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use chrono::NaiveDate;
 
+use crate::cache::{Garde, Invraisemblance, Mesure};
 use crate::modele::raison::Echec;
-use crate::socle::cache::{Garde, Invraisemblance, Mesure};
 use crate::{tr, trf};
 
 mod resultat;
@@ -37,7 +37,7 @@ const LIEU: (&str, &str) = ("kev", "kev.json");
 /// Au-dessous, ce n'est pas le catalogue : il en compte 1 808 le 27 nov. 2026, et n'en retire presque jamais.
 const PLANCHER: u64 = 1_000;
 
-/// La garde de vraisemblance du catalogue (`socle::cache::Garde`) : la même pour le programme et pour les canaris de
+/// La garde de vraisemblance du catalogue (`crate::cache::Garde`) : la même pour le programme et pour les canaris de
 /// la veille de nuit (`canaris`), qui voient ainsi un changement de format avant les utilisateurs.
 pub(crate) const GARDE: Garde = Garde {
     plancher: PLANCHER,
@@ -287,13 +287,7 @@ fn reserves_et_genres(lu: &Lu) -> Vec<(GenreDeReserve, String)> {
 /// injoignable) peut manquer les derniers ajouts, au lieu de la croire complète, et pourquoi une liste reçue a été
 /// refusée. L'échec se montre par sa phrase seule (`Raison::Echoue`), comme avant le canal d'erreur commun.
 fn catalogue_et_age(coupure: Option<&str>) -> Result<Lu, Indisponible<Echec>> {
-    catalogue_par(
-        demande(),
-        LIEU,
-        FRAICHE,
-        coupure,
-        crate::socle::cache::maintenant_signe(),
-    )
+    catalogue_par(demande(), LIEU, FRAICHE, coupure, crate::cache::maintenant_signe())
 }
 
 /// `catalogue_et_age`, la demande, le lieu de la copie, l'âge où elle se redemande et l'heure donnés (les essais : un
@@ -313,7 +307,7 @@ fn catalogue_par(
     };
     let ((octets, age), refus) = match coupure {
         None => {
-            let liste = crate::socle::cache::liste_gardee(demande, lieu, fraiche, |o| analyser(o).is_some(), &GARDE);
+            let liste = crate::cache::liste_gardee(demande, lieu, fraiche, |o| analyser(o).is_some(), &GARDE);
             // `resultat` rend la copie d'avant sans son manque : le refus de la garde se garde ici, pour être dit.
             let refus = match liste.manque {
                 Some(Liste::Invraisemblable(i)) => Some(i),
@@ -334,8 +328,8 @@ fn catalogue_par(
             })?;
             (copie, refus)
         }
-        // L'âge vient du sceau de la copie, pas de la date du fichier (`socle::cache::gardee`).
-        Some(pourquoi) => match crate::socle::cache::gardee(lieu, crate::socle::cache::LISTE_MAX) {
+        // L'âge vient du sceau de la copie, pas de la date du fichier (`crate::cache::gardee`).
+        Some(pourquoi) => match crate::cache::gardee(lieu, crate::cache::LISTE_MAX) {
             Ok(Some(copie)) => (copie, None),
             Ok(None) => return Err(manque(false, pourquoi.to_string())),
             Err(refus) => {
@@ -358,7 +352,7 @@ fn catalogue_par(
     }
     // L'âge de la liste chez la CISA ; une date au-delà de la marge d'horloge ne vaut rien (`None`, dit).
     let age_source = date_de(&octets)
-        .filter(|d| *d <= crate::socle::cache::limite_du_futur(maintenant))
+        .filter(|d| *d <= crate::cache::limite_du_futur(maintenant))
         .map(|d| Duration::from_secs(u64::try_from(maintenant.saturating_sub(d)).unwrap_or(0)));
     // Une liste que la CISA n'a pas republiée depuis plus d'un mois, même copiée hier : comme une copie d'un mois.
     // Figée ou rejouée seulement si elle l'était déjà quand la copie a été prise (`Lu::a_la_prise`), dite par la phrase
@@ -731,7 +725,7 @@ mod tests {
     /// un `count` faux ou absent, une date absente ou illisible, et moins de 1 000 entrées.
     #[test]
     fn mesure_et_garde_du_catalogue() {
-        let juge = |o: &[u8]| crate::socle::cache::juger(&GARDE, None, o, crate::socle::cache::maintenant_signe());
+        let juge = |o: &[u8]| crate::cache::juger(&GARDE, None, o, crate::cache::maintenant_signe());
         let m = juge(&catalogue_invente(1_000, Some(1_000), Some(DATE))).unwrap();
         assert_eq!(m.entrees, 1_000);
         assert_eq!(m.date, chrono::DateTime::parse_from_rfc3339(DATE).unwrap().timestamp());
@@ -797,8 +791,8 @@ mod tests {
                 let _ = prise.write_all(&[tete.as_bytes(), &corps].concat());
             });
             // Un refus n'est pas redemandé avant 15 minutes : la note oubliée, chaque réponse est bien demandée.
-            crate::socle::cache::oublier_redemande_pour_essai(lieu);
-            let l = crate::socle::cache::liste_gardee(
+            crate::cache::oublier_redemande_pour_essai(lieu);
+            let l = crate::cache::liste_gardee(
                 crate::http::Demande::get(&adresse, Duration::from_secs(5)),
                 lieu,
                 Duration::ZERO,
@@ -829,14 +823,14 @@ mod tests {
             ),
         ] {
             let l = recu(corps);
-            assert_eq!(l.manque, Some(crate::socle::cache::Echec::Invraisemblable(refus)));
+            assert_eq!(l.manque, Some(crate::cache::Echec::Invraisemblable(refus)));
             assert_eq!(l.copie.map(|c| c.0), Some(bonne.clone()));
         }
         // Relecture de FM-3 : le refus n'est pas retéléchargé à l'appel suivant (moins de 15 minutes) ; il est redit,
         // la copie d'avant sert.
         let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let adresse = format!("http://{}/kev.json", ecoute.local_addr().unwrap());
-        let l = crate::socle::cache::liste_gardee(
+        let l = crate::cache::liste_gardee(
             crate::http::Demande::get(&adresse, Duration::from_secs(5)),
             lieu,
             Duration::ZERO,
@@ -850,7 +844,7 @@ mod tests {
         );
         assert_eq!(
             l.manque,
-            Some(crate::socle::cache::Echec::Invraisemblable(Invraisemblance::Retrecie))
+            Some(crate::cache::Echec::Invraisemblable(Invraisemblance::Retrecie))
         );
         assert_eq!(l.copie.map(|c| c.0), Some(bonne));
         let _ = std::fs::remove_dir_all(crate::socle::dossier_local().join(lieu.0));
@@ -1052,10 +1046,10 @@ mod tests {
     impl CopieDEssai {
         /// La copie posée à `lieu` (le dossier vidé d'abord), `liste(h)` donnant une liste datée d'il y a `h` heures.
         pub(crate) fn poser(&self, lieu: (&str, &str), liste: impl Fn(i64) -> Vec<u8>) {
-            use crate::socle::cache::{garder, vieillir_pour_essai};
+            use crate::cache::{garder, vieillir_pour_essai};
             let dossier = crate::socle::dossier_local().join(lieu.0);
             let _ = std::fs::remove_dir_all(&dossier);
-            crate::socle::cache::oublier_redemande_pour_essai(lieu);
+            crate::cache::oublier_redemande_pour_essai(lieu);
             match *self {
                 CopieDEssai::Aucune => {}
                 CopieDEssai::Saine { copie, liste: l } => {
@@ -1082,7 +1076,7 @@ mod tests {
         lieu: (&str, &str),
         copie: &CopieDEssai,
     ) -> Result<Catalogue, Indisponible> {
-        let ici = crate::socle::cache::maintenant_signe();
+        let ici = crate::cache::maintenant_signe();
         copie.poser(lieu, |h| {
             let date = chrono::DateTime::from_timestamp(ici - h * 3600, 0)
                 .unwrap()
@@ -1143,14 +1137,14 @@ mod tests {
     /// jours : pas lue, comme une copie de plus d'un mois.
     #[test]
     fn cablage_de_la_garde_jusqu_au_json() {
-        let ici = crate::socle::cache::maintenant_signe();
+        let ici = crate::cache::maintenant_signe();
         let date = |jours: i64| {
             chrono::DateTime::from_timestamp(ici - jours * 86_400, 0)
                 .unwrap()
                 .to_rfc3339()
         };
         let lu_par = |lieu: (&'static str, &'static str), corps: Vec<u8>| {
-            crate::socle::cache::oublier_redemande_pour_essai(lieu);
+            crate::cache::oublier_redemande_pour_essai(lieu);
             let (adresse, fil) = servir(corps);
             let lu = catalogue_par(
                 crate::http::Demande::get(&adresse, Duration::from_secs(5)),

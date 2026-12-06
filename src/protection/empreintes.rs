@@ -212,8 +212,8 @@ pub(crate) fn gardees() -> Chargees {
 #[cfg(target_os = "linux")]
 pub(crate) fn recentes_gardees() -> Option<Empreintes> {
     // Borné comme une liste : le veilleur tient en 128 Mo, un fichier creux de plusieurs Gio ne s'y charge pas.
-    // La copie scellée seule (`socle::cache::gardee`) : changée hors de Vanguard, aucune liste, jamais une liste vide.
-    let (octets, _) = crate::socle::cache::gardee(
+    // La copie scellée seule (`crate::cache::gardee`) : changée hors de Vanguard, aucune liste, jamais une liste vide.
+    let (octets, _) = crate::cache::gardee(
         ("malwarebazaar", "recentes.txt"),
         u64::try_from(TEXTE_MAX).unwrap_or(u64::MAX),
     )
@@ -234,8 +234,7 @@ pub(crate) fn pas_rafraichies() -> Option<String> {
     if abuse_ch::cle().is_none() || gardees().is_err() {
         return None;
     }
-    let vieille =
-        |nom: &str, apres: Duration| crate::socle::cache::age(("malwarebazaar", nom)).is_none_or(|a| a > apres);
+    let vieille = |nom: &str, apres: Duration| crate::cache::age(("malwarebazaar", nom)).is_none_or(|a| a > apres);
     (vieille("complete.zip", SEMAINE) || vieille("recentes.txt", JOUR)).then(|| {
         tr!(
             "empreintes de MalwareBazaar : copie gardée plus vieille que son rafraîchissement, pas retéléchargée ici (rien n'est téléchargé avec --json) ; les plus récentes ne sont pas reconnues",
@@ -253,7 +252,7 @@ fn charger(telecharger: bool) -> Result<Empreintes, String> {
         let _ = std::fs::create_dir_all(&d);
         // L'âge d'après le sceau de la copie, comme le téléchargement qui suit : la date du fichier faisait taire
         // l'annonce d'une copie sans sceau (ou datée dans le futur), retéléchargée quand même.
-        if crate::socle::cache::age(("malwarebazaar", "complete.zip")).is_none_or(|a| a > SEMAINE) {
+        if crate::cache::age(("malwarebazaar", "complete.zip")).is_none_or(|a| a > SEMAINE) {
             trp!(
                 "  {GRIS}Empreintes de MalwareBazaar : liste complète (environ 43 Mo, une fois par semaine)…{RESET}",
                 "  {GRIS}MalwareBazaar fingerprints: full list (about 43 MB, once a week)…{RESET}"
@@ -278,10 +277,10 @@ fn charger(telecharger: bool) -> Result<Empreintes, String> {
             }
         }
     }
-    // Les copies scellées seules (`socle::cache::gardee`) : une copie vidée ou datée dans le futur par un autre
+    // Les copies scellées seules (`crate::cache::gardee`) : une copie vidée ou datée dans le futur par un autre
     // programme ne compte pas, et son refus est dit comme un rafraîchissement manqué.
     let mut refus = None;
-    let mut gardee = |nom: &str, max: u64| match crate::socle::cache::gardee(("malwarebazaar", nom), max) {
+    let mut gardee = |nom: &str, max: u64| match crate::cache::gardee(("malwarebazaar", nom), max) {
         Ok(copie) => copie.map(|(o, _)| o),
         Err(r) => {
             refus.get_or_insert(r);
@@ -291,7 +290,7 @@ fn charger(telecharger: bool) -> Result<Empreintes, String> {
     // Une liste complète gardée qui ne s'ouvre pas (abîmée, ou plus longue à décompresser que l'échéance) n'est pas
     // une liste vide : dite comme un refus (campagne 6, B6).
     let mut illisible = false;
-    let mut triees = match gardee("complete.zip", crate::socle::cache::LISTE_MAX) {
+    let mut triees = match gardee("complete.zip", crate::cache::LISTE_MAX) {
         Some(a) => premier_fichier_zip(&a, TEXTE_MAX).map_or_else(
             || {
                 illisible = true;
@@ -334,7 +333,7 @@ fn charger(telecharger: bool) -> Result<Empreintes, String> {
 
 /// Ce qui a manqué aux copies : la clé manquante d'abord (sans elle, rien ne se retélécharge jamais), puis le refus
 /// d'une copie et ce qui la retélécharge, sinon l'échec du téléchargement.
-fn raison_des_copies(echec: Option<Echec>, refus: Option<crate::socle::cache::Refus>) -> Option<String> {
+fn raison_des_copies(echec: Option<Echec>, refus: Option<crate::cache::Refus>) -> Option<String> {
     match (echec, refus) {
         (Some(Echec::Manquante), Some(r)) => Some(trf!("{} ; {}", "{}; {}", Echec::Manquante.raison(), r.texte())),
         (_, Some(r)) => Some(trf!(
@@ -420,13 +419,13 @@ mod tests {
         let lieu = |nom| ("malwarebazaar", nom);
         let _ = std::fs::remove_dir_all(dossier());
         let e = "9edfda3b77b3973f37708add497130d44cd88374c85812926f7974687006e3e5";
-        crate::socle::cache::garder(lieu("recentes.txt"), format!("# MalwareBazaar\n{e}\n").as_bytes()).unwrap();
-        crate::socle::cache::garder(lieu("complete.zip"), b"PK archive d'essai").unwrap();
+        crate::cache::garder(lieu("recentes.txt"), format!("# MalwareBazaar\n{e}\n").as_bytes()).unwrap();
+        crate::cache::garder(lieu("complete.zip"), b"PK archive d'essai").unwrap();
         std::fs::remove_file(dossier().join("complete.zip")).unwrap();
         let chargees = charger(false).unwrap();
         assert_eq!(chargees.triees.len(), 1);
         let avertissement = chargees.avertissement.expect("la liste amputée doit se dire");
-        let refus = crate::socle::cache::Refus::Effacee.raison();
+        let refus = crate::cache::Refus::Effacee.raison();
         assert!(avertissement.contains(refus), "{avertissement}");
         // Sans promesse d'un téléchargement qui ne viendra pas : sans clé, la clé manquante est dite d'abord ; avec,
         // la commande qui retélécharge.
@@ -437,7 +436,7 @@ mod tests {
         );
         // B6 (campagne 6) : la liste complète gardée, sous son sceau, mais qui ne s'ouvre pas : dite, jamais une liste
         // vide en silence.
-        crate::socle::cache::garder(lieu("complete.zip"), b"PK archive d'essai").unwrap();
+        crate::cache::garder(lieu("complete.zip"), b"PK archive d'essai").unwrap();
         let chargees = charger(false).unwrap();
         assert_eq!(chargees.triees.len(), 1);
         let avertissement = chargees.avertissement.expect("la liste illisible doit se dire");

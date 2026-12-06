@@ -455,7 +455,7 @@ pub(crate) fn limite_du_futur(maintenant: i64) -> i64 {
 /// copie : sans date sûre, elle ne vaut rien.
 fn sceau_de(lieu: (&str, &str)) -> Result<Option<Sceau>, Refus> {
     use crate::sceau::Lecture;
-    let dossier = super::dossier_local();
+    let dossier = crate::socle::dossier_local();
     let copie_la = || std::fs::symlink_metadata(dossier.join(lieu.0).join(lieu.1)).is_ok();
     let octets = match crate::sceau::lire_sans_ecrire(&dossier, &nom_du_sceau(lieu)) {
         Lecture::Intact(o) => o,
@@ -495,11 +495,11 @@ pub(crate) fn gardee(lieu: (&str, &str), max: u64) -> Result<Option<(Vec<u8>, Du
     let Some(sceau) = sceau_de(lieu)? else {
         return Ok(None);
     };
-    let fichier = super::dossier_local().join(lieu.0).join(lieu.1);
+    let fichier = crate::socle::dossier_local().join(lieu.0).join(lieu.1);
     // Un simple fichier, borné : un tube ou un lien vers /dev/zero posé à sa place ne fige ni ne remplit rien. Et
     // ne se lit pas : sous un sceau intact, c'est une copie effacée ou remplacée, jamais « pas encore de copie »
     // (effacer la liste complète de MalwareBazaar réduisait sinon l'antivirus aux 48 dernières heures, sans un mot).
-    let Ok(octets) = super::lire_ordinaire(&fichier, max) else {
+    let Ok(octets) = crate::socle::lire_ordinaire(&fichier, max) else {
         return Err(Refus::Effacee);
     };
     if u64::try_from(octets.len()).ok() != Some(sceau.taille) || empreinte(&octets) != sceau.empreinte {
@@ -511,10 +511,10 @@ pub(crate) fn gardee(lieu: (&str, &str), max: u64) -> Result<Option<(Vec<u8>, Du
 /// Le verrou d'une copie : la copie et son sceau s'écrivent ensemble. Sans lui, la surveillance et un bilan qui
 /// téléchargent la même liste en même temps laissaient le sceau de l'un sur la copie de l'autre : lue changée, donc
 /// redemandée pour rien.
-fn verrou(lieu: (&str, &str)) -> std::io::Result<super::Verrou> {
-    let dossier = super::dossier_local().join(lieu.0);
+fn verrou(lieu: (&str, &str)) -> std::io::Result<crate::socle::Verrou> {
+    let dossier = crate::socle::dossier_local().join(lieu.0);
     let nom = format!("{}.verrou", lieu.1);
-    super::Verrou::prendre(&dossier, &nom, false, super::ATTENTE_ECRITURE).map_err(|e| e.erreur(&nom))
+    crate::socle::Verrou::prendre(&dossier, &nom, false, crate::socle::ATTENTE_ECRITURE).map_err(|e| e.erreur(&nom))
 }
 
 /// Les dossiers où le code garde ses copies (le premier membre de leur lieu), liste fermée : la quarantaine, elle,
@@ -555,8 +555,8 @@ pub(crate) fn verrous_remplaces(dossier: &std::path::Path) -> Vec<String> {
             // Comparé et ouvert sous son vrai nom : converti avec pertes, un nom qui n'est pas en UTF-8 désignait un
             // autre fichier, absent, et le verrou remplacé passait pour sain. Montré échappé (`nom_montre`).
             let nom = nom.file_name();
-            if nom.as_encoded_bytes().ends_with(b".verrou") && super::verrou_remplace(&chemin, &nom) {
-                remplaces.push(format!("{lieu}/{}", super::nom_montre(&nom)));
+            if nom.as_encoded_bytes().ends_with(b".verrou") && crate::socle::verrou_remplace(&chemin, &nom) {
+                remplaces.push(format!("{lieu}/{}", crate::socle::nom_montre(&nom)));
             }
         }
     }
@@ -575,7 +575,7 @@ pub(crate) fn garder(lieu: (&str, &str), octets: &[u8]) -> std::io::Result<()> {
 /// sous son verrou (`Tenue::garder`) ; les essais, ainsi.
 #[cfg(test)]
 pub(crate) fn garder_derivee(lieu: (&str, &str), octets: &[u8]) -> std::io::Result<()> {
-    std::fs::create_dir_all(super::dossier_local().join(lieu.0))?;
+    std::fs::create_dir_all(crate::socle::dossier_local().join(lieu.0))?;
     garder_jugee(lieu, octets, None).map(|_| ())
 }
 
@@ -584,13 +584,13 @@ pub(crate) fn garder_derivee(lieu: (&str, &str), octets: &[u8]) -> std::io::Resu
 /// Vanguard »), et un autre processus ne la réécrit pas entre les deux.
 pub(crate) struct Tenue<'a> {
     lieu: (&'a str, &'a str),
-    _verrou: super::Verrou,
+    _verrou: crate::socle::Verrou,
 }
 
 /// Prend le verrou de la copie de `lieu` (`Err` : le disque refuse, ou un autre processus la tient au-delà de
 /// l'attente d'une écriture).
 pub(crate) fn tenir<'a>(lieu: (&'a str, &'a str)) -> std::io::Result<Tenue<'a>> {
-    std::fs::create_dir_all(super::dossier_local().join(lieu.0))?;
+    std::fs::create_dir_all(crate::socle::dossier_local().join(lieu.0))?;
     Ok(Tenue {
         lieu,
         _verrou: verrou(lieu)?,
@@ -612,7 +612,7 @@ impl Tenue<'_> {
     /// refaite : gardée pour examen ; elle ne se remet pas telle quelle (le sceau sera celui de la copie refaite, et
     /// elle serait refusée pour la même raison). `Ok(true)` : posée ; `Ok(false)` : rien à mettre de côté (effacée).
     pub(crate) fn mettre_de_cote(&self) -> std::io::Result<bool> {
-        let dossier = super::dossier_local().join(self.lieu.0);
+        let dossier = crate::socle::dossier_local().join(self.lieu.0);
         match std::fs::rename(
             dossier.join(self.lieu.1),
             dossier.join(format!("{}.refuse", self.lieu.1)),
@@ -666,8 +666,8 @@ fn garder_jugee(
 
 /// La copie, puis son sceau daté d'aujourd'hui, sous le verrou de la copie (tenu par l'appelant).
 fn ecrire_scellee(lieu: (&str, &str), octets: &[u8], mesure: Option<Mesure>) -> std::io::Result<()> {
-    let dossier = super::dossier_local();
-    super::ecrire_atomique(&dossier.join(lieu.0).join(lieu.1), octets)?;
+    let dossier = crate::socle::dossier_local();
+    crate::socle::ecrire_atomique(&dossier.join(lieu.0).join(lieu.1), octets)?;
     let sceau = Sceau {
         telecharge: maintenant(),
         taille: u64::try_from(octets.len()).unwrap_or(u64::MAX),
@@ -685,7 +685,7 @@ fn ecrire_scellee(lieu: (&str, &str), octets: &[u8], mesure: Option<Mesure>) -> 
 /// sceau sans copie, que `gardee` lit comme une copie effacée hors de Vanguard.
 pub(crate) fn oublier(lieu: (&str, &str)) -> std::io::Result<()> {
     let _verrou = verrou(lieu)?;
-    let dossier = super::dossier_local();
+    let dossier = crate::socle::dossier_local();
     match std::fs::remove_file(dossier.join(lieu.0).join(lieu.1)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
         _ => {}
@@ -746,7 +746,7 @@ struct Redemandee {
 /// La dernière redemande notée il y a moins de `PLANCHER` (`Some`). D'après une note scellée : effacée ou changée,
 /// elle ne retient rien (la demande part, comme avant ce plancher).
 fn redemande_recente(lieu: (&str, &str)) -> Option<Redemandee> {
-    let dossier = super::dossier_local();
+    let dossier = crate::socle::dossier_local();
     let crate::sceau::Lecture::Intact(o) = crate::sceau::lire_sans_ecrire(&dossier, &nom_de_la_demande(lieu)) else {
         return None;
     };
@@ -769,14 +769,18 @@ fn noter_redemande(lieu: (&str, &str), issue: Option<Issue>) {
     if let Some(issue) = issue {
         note = format!("{note} {}", issue.ecrire());
     }
-    let _ = crate::sceau::ecrire_dans(&super::dossier_local(), &nom_de_la_demande(lieu), note.as_bytes());
+    let _ = crate::sceau::ecrire_dans(
+        &crate::socle::dossier_local(),
+        &nom_de_la_demande(lieu),
+        note.as_bytes(),
+    );
 }
 
 /// Les tests : une copie scellée vieillie de `age` (son sceau réécrit par Vanguard, comme s'il l'avait téléchargée
 /// alors).
 #[cfg(test)]
 pub(crate) fn vieillir_pour_essai(lieu: (&str, &str), age: Duration) {
-    let dossier = super::dossier_local();
+    let dossier = crate::socle::dossier_local();
     let octets = std::fs::read(dossier.join(lieu.0).join(lieu.1)).unwrap();
     let sceau = Sceau {
         telecharge: maintenant().saturating_sub(age.as_secs()),
@@ -790,7 +794,7 @@ pub(crate) fn vieillir_pour_essai(lieu: (&str, &str), age: Duration) {
 /// Les tests : une copie scellée datée de `avance` dans le futur (une horloge qui retarde au bilan suivant).
 #[cfg(test)]
 pub(crate) fn dater_dans_le_futur_pour_essai(lieu: (&str, &str), avance: Duration) {
-    let dossier = super::dossier_local();
+    let dossier = crate::socle::dossier_local();
     let octets = std::fs::read(dossier.join(lieu.0).join(lieu.1)).unwrap();
     let sceau = Sceau {
         telecharge: maintenant().saturating_add(avance.as_secs()),
@@ -804,7 +808,7 @@ pub(crate) fn dater_dans_le_futur_pour_essai(lieu: (&str, &str), avance: Duratio
 /// Les tests : la note de la dernière redemande oubliée (la demande suivante part tout de suite, même après un refus).
 #[cfg(test)]
 pub(crate) fn oublier_redemande_pour_essai(lieu: (&str, &str)) {
-    let _ = crate::sceau::effacer_dans(&super::dossier_local(), &nom_de_la_demande(lieu));
+    let _ = crate::sceau::effacer_dans(&crate::socle::dossier_local(), &nom_de_la_demande(lieu));
 }
 
 /// Une adresse vers cette machine, dans les tests seulement (le petit serveur local, `http::permise`) : rien ne sort
@@ -902,7 +906,7 @@ fn liste_selon(
         // pas retéléchargée à chaque appel (2,9 Mo pour l'EPSS, deux ou trois lectures), la même raison redite.
         manque = Some(note.echec());
         redemande = Redemande::Attente;
-    } else if std::fs::create_dir_all(super::dossier_local().join(lieu.0)).is_ok() {
+    } else if std::fs::create_dir_all(crate::socle::dossier_local().join(lieu.0)).is_ok() {
         if refusee.is_some() {
             noter_redemande(lieu, None);
         }
@@ -930,7 +934,7 @@ fn liste_selon(
                 Ok(garde) => {
                     if garde.is_ok() {
                         // Remplacée : un refus à venir repart sans attente.
-                        let _ = crate::sceau::effacer_dans(&super::dossier_local(), &nom_de_la_demande(lieu));
+                        let _ = crate::sceau::effacer_dans(&crate::socle::dossier_local(), &nom_de_la_demande(lieu));
                     }
                     copie = Some((r.corps, Duration::ZERO));
                     (garde.err().map(|_| Echec::Ecriture), Redemande::Ecriture)
@@ -1002,7 +1006,7 @@ fn gardee_sans_lire(sceau: &Result<Option<Sceau>, Refus>, lieu: (&str, &str)) ->
         Err(r) => Some(*r),
         Ok(None) => None,
         Ok(Some(_)) => {
-            let fichier = super::dossier_local().join(lieu.0).join(lieu.1);
+            let fichier = crate::socle::dossier_local().join(lieu.0).join(lieu.1);
             let ordinaire = std::fs::symlink_metadata(fichier).is_ok_and(|m| m.file_type().is_file());
             (!ordinaire).then_some(Refus::Effacee)
         }
@@ -1058,7 +1062,7 @@ mod tests {
     }
 
     fn propre(lieu: (&str, &str)) {
-        let _ = std::fs::remove_dir_all(super::super::dossier_local().join(lieu.0));
+        let _ = std::fs::remove_dir_all(crate::socle::dossier_local().join(lieu.0));
     }
 
     /// Personne ne doit s'être connecté à `ecoute` (rien n'est parti).
@@ -1082,7 +1086,7 @@ mod tests {
     fn copie_forgee_refusee() {
         let lieu = ("essai-cache-forge", "liste.txt");
         propre(lieu);
-        let dossier = super::super::dossier_local();
+        let dossier = crate::socle::dossier_local();
         let fichier = dossier.join(lieu.0).join(lieu.1);
         assert_eq!(gardee(lieu, LISTE_MAX), Ok(None));
         garder(lieu, b"# liste\n1.2.3.4\n").unwrap();
@@ -1177,7 +1181,7 @@ mod tests {
     fn copie_refusee_redemandee_sinon_non_verifiee() {
         let lieu = ("essai-cache-refusee", "liste.txt");
         propre(lieu);
-        let fichier = super::super::dossier_local().join(lieu.0).join(lieu.1);
+        let fichier = crate::socle::dossier_local().join(lieu.0).join(lieu.1);
         let jour = Duration::from_hours(24);
         // Fraîche et scellée : rien n'est demandé (personne n'écoute), la copie sert.
         garder(lieu, b"# liste\n1.2.3.4\n").unwrap();
@@ -1241,7 +1245,7 @@ mod tests {
         assert_eq!(l.manque, Some(Echec::HorsLigne));
         assert!(l.copie.is_some_and(|(_, age)| age >= jour * 2));
         // Une copie d'une version d'avant, sans sceau : refusée, rien ne part, non vérifiée.
-        crate::sceau::effacer_dans(&super::super::dossier_local(), &nom_du_sceau(lieu)).unwrap();
+        crate::sceau::effacer_dans(&crate::socle::dossier_local(), &nom_du_sceau(lieu)).unwrap();
         let l = liste_selon(true, demande(&adresse), lieu, jour, &|_| true, None);
         let echec = l.resultat(false).unwrap_err();
         assert_eq!(echec, Echec::CopieRefusee(Refus::SansSceau, Redemande::HorsLigne));
@@ -1521,7 +1525,7 @@ mod tests {
         assert_eq!(l.manque, Some(Echec::Reponse(503)));
         assert!(l.copie.is_some());
         // Une note changée hors de Vanguard ne retient rien : la demande repart.
-        let dossier = super::super::dossier_local();
+        let dossier = crate::socle::dossier_local();
         std::fs::write(dossier.join(nom_de_la_demande(lieu)), b"1 refusee:recul").unwrap();
         let (adresse, fil) = serveur_200(&liste_datee(d + JOUR, 10));
         let l = liste_gardee(demande(&adresse), lieu, jour, |_| true, &GARDE);
@@ -1545,7 +1549,7 @@ mod tests {
         propre(lieu);
         let d = 20_000 * JOUR;
         garder(lieu, &liste_datee(d, 10)).unwrap();
-        let brut = std::fs::read(super::super::dossier_local().join(nom_du_sceau(lieu))).unwrap();
+        let brut = std::fs::read(crate::socle::dossier_local().join(nom_du_sceau(lieu))).unwrap();
         assert!(
             !String::from_utf8_lossy(&brut).contains("mesure"),
             "le sceau d'avant n'a pas de mesure"
@@ -1578,7 +1582,7 @@ mod tests {
         propre(lieu);
         let jour = Duration::from_hours(24);
         garder(lieu, b"# liste\n1.2.3.4\n").unwrap();
-        std::fs::write(super::super::dossier_local().join(lieu.0).join(lieu.1), b"# liste\n").unwrap();
+        std::fs::write(crate::socle::dossier_local().join(lieu.0).join(lieu.1), b"# liste\n").unwrap();
         let l = liste(demande(&personne()), lieu, jour, |_| true);
         assert_eq!(
             l.manque,
@@ -1602,7 +1606,7 @@ mod tests {
     /// Les tests : la copie de `lieu` rescellée comme téléchargée il y a `age`, sa mesure scellée remplacée par
     /// `mesure` (une liste acceptée autrefois datée dans le futur, ou au compte gonflé).
     fn sceller_pour_essai(lieu: (&str, &str), age: Duration, mesure: Mesure) {
-        let dossier = super::super::dossier_local();
+        let dossier = crate::socle::dossier_local();
         let octets = std::fs::read(dossier.join(lieu.0).join(lieu.1)).unwrap();
         let sceau = Sceau {
             telecharge: maintenant() - age.as_secs(),
@@ -1737,7 +1741,7 @@ mod tests {
         let lieu = ("essai-cache-base-scellee", "liste.txt");
         propre(lieu);
         let d = 20_000 * JOUR;
-        let fichier = super::super::dossier_local().join(lieu.0).join(lieu.1);
+        let fichier = crate::socle::dossier_local().join(lieu.0).join(lieu.1);
         assert_eq!(gardee_recue(lieu, &liste_datee(d, 10)).manque, None);
         for (refus, abimer) in [
             (
@@ -1778,9 +1782,9 @@ mod tests {
     fn dossier_impossible_a_creer_dit_ecriture() {
         let lieu = ("essai-cache-dossier-bouche", "liste.txt");
         propre(lieu);
-        let bouchon = super::super::dossier_local().join(lieu.0);
+        let bouchon = crate::socle::dossier_local().join(lieu.0);
         let _ = std::fs::remove_file(&bouchon);
-        std::fs::create_dir_all(super::super::dossier_local()).unwrap();
+        std::fs::create_dir_all(crate::socle::dossier_local()).unwrap();
         std::fs::write(&bouchon, b"pas un dossier").unwrap();
         let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let adresse = format!("http://{}/liste.txt", ecoute.local_addr().unwrap());

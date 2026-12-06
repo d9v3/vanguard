@@ -66,15 +66,12 @@ const MONTANTS: &[(&str, &str)] = &[
     // langue : la langue forcée et la lecture seule lues dans les paramètres ; `trp!` imprime par `ui`.
     ("langue", "parametres"),
     ("langue", "ui"),
-    // socle : le cache (sceau, HTTP, hors ligne des paramètres), les fils qui notent leurs pannes au journal, les
-    // fichiers qui obéissent à la lecture seule de l'autotest, l'identité qui pose le dossier de root (machine).
+    // socle : les fils qui notent leurs pannes au journal, les fichiers qui obéissent à la lecture seule de
+    // l'autotest, l'identité qui pose le dossier de root (machine).
     ("socle", "autotest"),
     ("socle", "compte_rendu"),
-    ("socle", "http"),
     ("socle", "journal"),
     ("socle", "machine"),
-    ("socle", "parametres"),
-    ("socle", "sceau"),
 ];
 
 /// Les modules promis à Vantools (dépannage, optimisation, nettoyage…), d'après l'étude de la famille du 19 nov.

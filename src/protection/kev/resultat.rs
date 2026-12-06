@@ -17,7 +17,7 @@
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
 #[cfg(test)]
-use crate::socle::cache::Invraisemblance;
+use crate::cache::Invraisemblance;
 use std::collections::HashSet;
 use std::fmt::Write;
 #[cfg(test)]

@@ -6,7 +6,6 @@
 //! ci-dessous sous le même nom, et les appels `crate::socle::…` ne changent pas. « van-socle » ne nomme que le futur
 //! dépôt commun de la famille Van- ; aucune crate ne s'appelle « socle ».
 
-pub(crate) mod cache;
 pub(crate) mod canal_stdio;
 mod fichiers;
 pub(crate) mod fil;

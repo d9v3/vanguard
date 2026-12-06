@@ -1657,7 +1657,7 @@ elseif ($y -match '(?:Empreintes de MalwareBazaar|MalwareBazaar fingerprints) (.
 else { Bug 'Empreintes de MalwareBazaar : rien dit' }
 Etape 'Empreintes de MalwareBazaar : une copie gardée changée hors de Vanguard refusée, rien mis en quarantaine'
 # Depuis le lot S2a, une copie gardée ne compte que sous le sceau que Vanguard écrit en la téléchargeant
-# (src/socle/cache.rs, sceau_de et gardee) : aucune variable ni aucun fichier ne fait reconnaître une empreinte d'essai
+# (src/cache.rs, sceau_de et gardee) : aucune variable ni aucun fichier ne fait reconnaître une empreinte d'essai
 # hors ligne sans forger ce sceau, ce que l'essai ne fait pas. Il plante donc l'empreinte du fichier d'essai dans la
 # copie des 48 dernières heures (posée si elle manque : sans sceau ; complétée sinon : changée sous son sceau) et
 # vérifie que l'analyse hors ligne la refuse en le disant, sans rien reconnaître ni mettre en quarantaine. La copie est

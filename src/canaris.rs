@@ -64,11 +64,11 @@ const AUTRES: &[Canari] = &[
         lecteur: |b| {
             tel_quel(
                 crate::protection::kev::analyser(b).is_some()
-                    && crate::socle::cache::juger(
+                    && crate::cache::juger(
                         &crate::protection::kev::GARDE,
                         None,
                         b,
-                        crate::socle::cache::maintenant_signe(),
+                        crate::cache::maintenant_signe(),
                     )
                     .is_ok(),
                 b,
@@ -100,11 +100,11 @@ const AUTRES: &[Canari] = &[
         // copie d'hier vient de `canaris_epss`, que le rapport exige « acceptee ».
         lecteur: |b| {
             tel_quel(
-                crate::socle::cache::juger(
+                crate::cache::juger(
                     &crate::protection::classement_epss::GARDE,
                     None,
                     b,
-                    crate::socle::cache::maintenant_signe(),
+                    crate::cache::maintenant_signe(),
                 )
                 .is_ok(),
                 b,
@@ -119,11 +119,11 @@ const AUTRES: &[Canari] = &[
         lecteur: |b| {
             tel_quel(
                 crate::protection::cna::lire(b).is_some()
-                    && crate::socle::cache::juger(
+                    && crate::cache::juger(
                         &crate::protection::liste_cna::GARDE,
                         None,
                         b,
-                        crate::socle::cache::maintenant_signe(),
+                        crate::cache::maintenant_signe(),
                     )
                     .is_ok(),
                 b,
@@ -150,7 +150,7 @@ struct CanariOsv {
     id: &'static str,
     adresse: fn() -> String,
     demande: fn(&str) -> Demande<'_>,
-    garde: &'static crate::socle::cache::Garde,
+    garde: &'static crate::cache::Garde,
     copie: &'static str,
     avant: &'static str,
     /// L'écosystème d'un export zip (sa lecture par le jugement est comptée : octets décompressés et retenus,
@@ -331,7 +331,7 @@ fn canaris_telecharger() {
                 let adresse = (c.adresse)();
                 let lecteur = |b: &[u8]| {
                     tel_quel(
-                        crate::socle::cache::juger(c.garde, None, b, crate::socle::cache::maintenant_signe()).is_ok(),
+                        crate::cache::juger(c.garde, None, b, crate::cache::maintenant_signe()).is_ok(),
                         b,
                     )
                 };
@@ -448,7 +448,7 @@ fn garde_du_kev(brut: &[u8], hier: Option<&[u8]>, maintenant: i64) -> GardeDuKev
     let count = serde_json::from_slice::<serde_json::Value>(brut)
         .ok()
         .and_then(|v| v.get("count")?.as_u64());
-    let verdict = match crate::socle::cache::juger(&kev::GARDE, hier.and_then(kev::mesurer), brut, maintenant) {
+    let verdict = match crate::cache::juger(&kev::GARDE, hier.and_then(kev::mesurer), brut, maintenant) {
         Ok(_) => "acceptee",
         Err(i) => i.code(),
     };
@@ -523,7 +523,7 @@ fn canaris_arch() {
         "VANGUARD_CANARIS_AVANT_ARCH",
         &crate::machine::linux::suivi_arch_mesurable,
     );
-    let mut g = garde_du_suivi(&brut, hier.octets(), crate::socle::cache::maintenant_signe());
+    let mut g = garde_du_suivi(&brut, hier.octets(), crate::cache::maintenant_signe());
     g.verdict = hier.verdict(g.verdict);
     // Acceptée, la copie devient celle face à laquelle la nuit suivante juge la sienne (comme kev.json).
     if g.verdict == "acceptee" {
@@ -573,7 +573,7 @@ fn garde_du_epss(brut: &[u8], hier: Option<&[u8]>, maintenant: i64) -> GardeDuEp
     };
     let figee =
         u64::try_from(maintenant.saturating_sub(lu.date)).is_ok_and(|s| s > classement_epss::SOURCE_FIGEE.as_secs());
-    let verdict = match crate::socle::cache::juger(
+    let verdict = match crate::cache::juger(
         &classement_epss::GARDE,
         hier.and_then(classement_epss::mesurer),
         brut,
@@ -607,7 +607,7 @@ fn canaris_epss() {
     let hier = Avant::de("VANGUARD_CANARIS_AVANT_EPSS", &|o| {
         crate::protection::classement_epss::mesurer(o).is_some()
     });
-    let mut g = garde_du_epss(&brut, hier.octets(), crate::socle::cache::maintenant_signe());
+    let mut g = garde_du_epss(&brut, hier.octets(), crate::cache::maintenant_signe());
     g.verdict = hier.verdict(g.verdict);
     // Acceptée, la copie devient celle face à laquelle la nuit suivante juge la sienne (comme kev.json).
     if g.verdict == "acceptee" {
@@ -655,12 +655,11 @@ fn garde_du_cna(brut: &[u8], hier: Option<&[u8]>, maintenant: i64) -> GardeDuCna
             verdict: "illisible",
         };
     };
-    let verdict =
-        match crate::socle::cache::juger(&liste_cna::GARDE, hier.and_then(liste_cna::mesurer), brut, maintenant) {
-            Ok(_) if lu.ecartees > 0 => "ecartees",
-            Ok(_) => "acceptee",
-            Err(i) => i.code(),
-        };
+    let verdict = match crate::cache::juger(&liste_cna::GARDE, hier.and_then(liste_cna::mesurer), brut, maintenant) {
+        Ok(_) if lu.ecartees > 0 => "ecartees",
+        Ok(_) => "acceptee",
+        Err(i) => i.code(),
+    };
     GardeDuCna {
         entrees: u64::try_from(lu.cnas.len()).unwrap_or(u64::MAX),
         ecartees: lu.ecartees,
@@ -684,7 +683,7 @@ fn canaris_cna() {
     let hier = Avant::de("VANGUARD_CANARIS_AVANT_CNA", &|o| {
         crate::protection::liste_cna::mesurer(o).is_some()
     });
-    let mut g = garde_du_cna(&brut, hier.octets(), crate::socle::cache::maintenant_signe());
+    let mut g = garde_du_cna(&brut, hier.octets(), crate::cache::maintenant_signe());
     g.verdict = hier.verdict(g.verdict);
     // Acceptée, la copie devient celle face à laquelle la nuit suivante juge la sienne (comme epss.csv.gz).
     if g.verdict == "acceptee" {
@@ -719,12 +718,7 @@ struct GardeDeLOsv {
 /// Un fichier d'OSV jugé par les mêmes fonctions que le programme (la mesure de sa garde, `cache::juger`) : un export
 /// qui changerait de forme, maigrirait, reculerait ou grossirait d'un coup se voit dans le rapport de la nuit avant
 /// chez quiconque. `maintenant` : l'heure du jugement.
-fn garde_de_l_osv(
-    garde: &crate::socle::cache::Garde,
-    brut: &[u8],
-    hier: Option<&[u8]>,
-    maintenant: i64,
-) -> GardeDeLOsv {
+fn garde_de_l_osv(garde: &crate::cache::Garde, brut: &[u8], hier: Option<&[u8]>, maintenant: i64) -> GardeDeLOsv {
     let Some(mesure) = (garde.mesurer)(brut) else {
         return GardeDeLOsv {
             entrees: 0,
@@ -732,7 +726,7 @@ fn garde_de_l_osv(
             verdict: "illisible",
         };
     };
-    let verdict = match crate::socle::cache::juger(garde, hier.and_then(garde.mesurer), brut, maintenant) {
+    let verdict = match crate::cache::juger(garde, hier.and_then(garde.mesurer), brut, maintenant) {
         Ok(_) => "acceptee",
         Err(i) => i.code(),
     };
@@ -791,7 +785,7 @@ fn canaris_osv() {
         };
         lus += 1;
         let hier = Avant::de(c.avant, &|o| (c.garde.mesurer)(o).is_some());
-        let mut g = garde_de_l_osv(c.garde, &brut, hier.octets(), crate::socle::cache::maintenant_signe());
+        let mut g = garde_de_l_osv(c.garde, &brut, hier.octets(), crate::cache::maintenant_signe());
         g.verdict = hier.verdict(g.verdict);
         let lecture = c.export.map(|eco| lecture_de_l_export(eco, &brut));
         // Acceptée, la copie devient celle face à laquelle la nuit suivante juge la sienne (comme CNAsList.json).
@@ -841,7 +835,7 @@ fn canaris_kev() {
         .octets()
         .and_then(crate::protection::kev::analyser)
         .map_or_default(|l| l.into_iter().map(|e| e.cve).collect());
-    let mut garde = garde_du_kev(&brut, avant.octets(), crate::socle::cache::maintenant_signe());
+    let mut garde = garde_du_kev(&brut, avant.octets(), crate::cache::maintenant_signe());
     garde.verdict = avant.verdict(garde.verdict);
     // Sans copie d'hier (première nuit), rien n'est « nouveau » : la copie du jour sert de point de départ.
     let nouvelles: Vec<_> = if hier.is_empty() {

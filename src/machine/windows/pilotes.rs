@@ -280,22 +280,22 @@ fn lire_pilotes() -> Option<Vec<Pilote>> {
 /// La liste LOLDrivers, rafraîchie une fois par semaine ; la copie d'avant sert hors ligne. Seule une réponse qui
 /// contient des empreintes la remplace : une page de maintenance ou d'erreur reçue avec un 200 effaçait la bonne
 /// copie, et la semaine d'attente laissait la vérification des pilotes vulnérables tomber sept jours.
-/// Rend aussi pourquoi la copie gardée ne sert pas, quand elle est refusée (`socle::cache::Refus`).
+/// Rend aussi pourquoi la copie gardée ne sert pas, quand elle est refusée (`crate::cache::Refus`).
 fn liste_loldrivers() -> (Option<HashSet<[u8; 32]>>, Option<String>) {
     let lieu = ("loldrivers", "drivers.csv");
     // Les tests ne téléchargent jamais la vraie liste ; hors ligne, le cache lui-même n'envoie rien.
     let copie = if cfg!(test) {
-        crate::socle::cache::gardee(lieu, LISTE_MAX)
+        crate::cache::gardee(lieu, LISTE_MAX)
             .map(|c| c.map(|(o, _)| o))
-            .map_err(crate::socle::cache::Refus::texte)
+            .map_err(crate::cache::Refus::texte)
     } else {
         let demande = crate::http::Demande {
             taille_max: LISTE_MAX,
             ..crate::http::Demande::get(LOLDRIVERS, Duration::from_secs(120))
         };
-        match crate::socle::cache::liste(demande, lieu, SEMAINE, liste_valide).resultat(false) {
+        match crate::cache::liste(demande, lieu, SEMAINE, liste_valide).resultat(false) {
             Ok((o, _)) => Ok(Some(o)),
-            Err(e @ crate::socle::cache::Echec::CopieRefusee(..)) => Err(e.raison()),
+            Err(e @ crate::cache::Echec::CopieRefusee(..)) => Err(e.raison()),
             Err(_) => Ok(None),
         }
     };
@@ -525,7 +525,7 @@ mod tests {
         );
         assert!(c.iter().all(|c| c.probleme.is_none() && c.verifie));
         // La copie gardée refusée (changée hors de Vanguard) : non vérifié, et la raison dite, pas « sans Internet ».
-        let refus = crate::socle::cache::Refus::HorsVanguard.texte();
+        let refus = crate::cache::Refus::HorsVanguard.texte();
         let c = juger_pilotes(&sains, None, Some(&refus));
         assert!(!c[1].verifie && c[1].message.contains(&refus), "{}", c[1].message);
         assert_eq!(

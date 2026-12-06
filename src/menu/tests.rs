@@ -1999,7 +1999,7 @@ fn erreurs_standard() {
     fn dite(e: &dyn std::error::Error) {
         assert!(!e.to_string().trim().is_empty(), "{e:?}");
     }
-    use crate::socle::cache;
+    use crate::cache;
     dite(&crate::compte_rendu::envoi::Refus::TropGros);
     dite(&crate::protection::manifeste::PasEcrit::SansReference);
     dite(&crate::modele::Echec::new("essai", crate::modele::Raison::Droits));

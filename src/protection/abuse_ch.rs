@@ -12,13 +12,13 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::cache::liste;
 use crate::selection::{Ligne, choisir};
-use crate::socle::cache::liste;
 use crate::ui::*;
 
-// Le cache des listes vit dans le socle (`socle::cache`) : seuls les mots de ses échecs, qui nomment abuse.ch, sont
+// Le cache des listes vit dans le socle (`crate::cache`) : seuls les mots de ses échecs, qui nomment abuse.ch, sont
 // ici.
-pub(crate) use crate::socle::cache::Echec;
+pub(crate) use crate::cache::Echec;
 
 /// La réponse de l'API de ThreatFox, gardée à côté de la clé : effacée quand la clé change, pour que la nouvelle serve
 /// aussitôt.
@@ -78,7 +78,7 @@ impl Echec {
             .into(),
             // Les mots restent neutres : ces variants servent à toutes les sources du cache (CISA, GitHub, abuse.ch…).
             Echec::HorsLigne => crate::parametres::raison_hors_ligne().to_string(),
-            Echec::CopieRefusee(refus, redemande) => crate::socle::cache::texte_copie_refusee(refus, redemande),
+            Echec::CopieRefusee(refus, redemande) => crate::cache::texte_copie_refusee(refus, redemande),
             Echec::Invraisemblable(i) => i.texte(),
         }
     }
@@ -215,10 +215,10 @@ fn enregistrer_dans(chemin: &Path, cle: &str) -> std::io::Result<()> {
 fn oublier_de(chemin: &Path) {
     let _ = std::fs::remove_file(chemin);
     if let Some(dossier) = chemin.parent() {
-        // La réponse de l'API part avec son sceau (`socle::cache::oublier`) : effacée seule, elle se lirait effacée
+        // La réponse de l'API part avec son sceau (`crate::cache::oublier`) : effacée seule, elle se lirait effacée
         // hors de Vanguard. Ailleurs que dans le dossier de Vanguard (les tests), le fichier seul.
         if dossier == crate::socle::dossier_local().join("threatfox") {
-            let _ = crate::socle::cache::oublier(("threatfox", FICHIER_API));
+            let _ = crate::cache::oublier(("threatfox", FICHIER_API));
         } else {
             let _ = std::fs::remove_file(dossier.join(FICHIER_API));
         }
@@ -353,7 +353,7 @@ pub(crate) fn menu() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::socle::cache::{Liste, liste_validee};
+    use crate::cache::{Liste, liste_validee};
     use std::io::{Read, Write};
 
     /// Une clé inventée, à la forme de celles d'abuse.ch (48 lettres et chiffres).
@@ -510,7 +510,7 @@ mod tests {
         let lieu = ("essai-manque-abuse-ch", "liste.txt");
         let dossier = crate::socle::dossier_local().join(lieu.0);
         let _ = std::fs::remove_dir_all(&dossier);
-        crate::socle::cache::garder(lieu, b"# d'avant\n").unwrap();
+        crate::cache::garder(lieu, b"# d'avant\n").unwrap();
         let due = (Duration::ZERO, Duration::from_secs(5));
         for (reponse, attendu) in [
             (
@@ -589,7 +589,7 @@ mod tests {
         let lieu = ("essai-illisible-abuse-ch", "liste.txt");
         let dossier = crate::socle::dossier_local().join(lieu.0);
         let _ = std::fs::remove_dir_all(&dossier);
-        crate::socle::cache::garder(lieu, b"# d'avant\n").unwrap();
+        crate::cache::garder(lieu, b"# d'avant\n").unwrap();
         let (base, fil) =
             serveur(b"HTTP/1.1 200 OK\r\nContent-Length: 21\r\nConnection: close\r\n\r\n<html>Bloque</html>\r\n");
         let adresse = format!("{base}liste.txt");

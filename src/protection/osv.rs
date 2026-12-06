@@ -1,5 +1,5 @@
 //! Les exports d'OSV (osv.dev, la base ouverte des failles et des paquets malveillants des bibliothèques), pour la
-//! chaîne de développement : téléchargés par `socle::cache` (le seul endroit qui télécharge) avec leur garde de
+//! chaîne de développement : téléchargés par `crate::cache` (le seul endroit qui télécharge) avec leur garde de
 //! vraisemblance, gardés scellés, lus fiche par fiche (`archives::zip::fiches_avant`, `fiche`).
 //!
 //! CE QUI part : des fichiers entiers, toujours les mêmes, sur le serveur de fichiers d'OSV chez Google
@@ -13,14 +13,14 @@
 //!
 //! QUAND : au bilan seulement (`rafraichir`, appelé par ses règles, comme le catalogue KEV), une fois par bilan, que
 //! des projets soient trouvés ou non. Les archives et la liste : au plus une fois par jour par fichier (`FRAICHE`) ;
-//! après un échec ou une liste refusée, à un bilan suivant (pas avant un quart d'heure, `socle::cache`). Les fiches
+//! après un échec ou une liste refusée, à un bilan suivant (pas avant un quart d'heure, `crate::cache`). Les fiches
 //! `MAL-` de npm : à chaque bilan tant qu'il en reste à lire, 1 000 au plus par bilan (une part aux plus récentes) ;
 //! une fiche en échec par sa faute (404, illisible, trop grosse) redemandée aux bilans suivants, nommée en réserve au
 //! troisième échec puis relue au plus une fois par jour ; une panne du transport ne compte pas, la fiche reste à lire.
 //! Sans Internet demandé, rien ne part. Le moment
 //! d'une demande ne dit donc rien de ce que fait la personne.
 //!
-//! LA GARDE (`socle::cache::Garde`) : la date de la fiche la plus récente (`modified`) ne recule pas, le nombre de
+//! LA GARDE (`crate::cache::Garde`) : la date de la fiche la plus récente (`modified`) ne recule pas, le nombre de
 //! fiches ne passe pas sous le plancher de l'écosystème, ne perd pas plus d'un cinquième ni ne gagne plus d'un quart
 //! d'un coup (VS Code, 21 fiches : et plus de 50 fiches de plus), et plus d'une fiche sur vingt illisible fait refuser
 //! l'export. Ce qu'elle n'arrête pas : un export forgé sous TLS, de taille et de date vraisemblables (ou une liste de
@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 
 use self::verrous::{Ecosysteme, Paquet};
 use crate::archives::{Bornes, zip};
-use crate::socle::cache::{Echec, Garde, Mesure};
+use crate::cache::{Echec, Garde, Mesure};
 use crate::ui::{tr, trf};
 
 /// Le seau d'OSV : chaque adresse demandée en part (`http::CHEMINS` n'en permet pas d'autre).
@@ -57,7 +57,7 @@ const FRAICHE: Duration = Duration::from_hours(24);
 /// Au-delà, la copie gardée ne sert plus de base à la garde (`Garde::base_max`) : un export faux accepté une fois ne
 /// bloque les vrais que ce temps au plus.
 const BASE_MAX: Duration = Duration::from_hours(30 * 24);
-/// Le dossier des copies, sous le dossier de Vanguard (`socle::cache::DOSSIERS_DES_COPIES`).
+/// Le dossier des copies, sous le dossier de Vanguard (`crate::cache::DOSSIERS_DES_COPIES`).
 const DOSSIER: &str = "osv";
 
 /// Les bornes d'un export : 300 000 fiches, 1 Mio par fiche, 512 Mio décompressés en tout.
@@ -437,7 +437,7 @@ impl EchecNpm {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum RaisonRefait {
     /// Le sceau des copies le refuse (changé, effacé sous son sceau, sans sceau, daté dans le futur).
-    Copie(crate::socle::cache::Refus),
+    Copie(crate::cache::Refus),
     /// Pas un index lisible (abîmé, ou d'une forme que cette version ne lit pas).
     Illisible,
     /// Hors de ses bornes (`INDEX_MAX`, `EN_ECHEC_MAX`).
@@ -721,11 +721,11 @@ enum IndexLu {
 /// la fenêtre ; effacé sous son sceau, il est refait ; la perte est dite. Daté dans le futur de moins
 /// d'`AVANCE_INDEX_MAX`, il est gardé tel quel.
 fn index_npm_au(lieu: (&str, &str)) -> IndexLu {
-    index_npm_de(crate::socle::cache::gardee(lieu, INDEX_OCTETS_MAX))
+    index_npm_de(crate::cache::gardee(lieu, INDEX_OCTETS_MAX))
 }
 
 /// L'index d'après la lecture de sa copie.
-fn index_npm_de(lue: Result<Option<(Vec<u8>, Duration)>, crate::socle::cache::Refus>) -> IndexLu {
+fn index_npm_de(lue: Result<Option<(Vec<u8>, Duration)>, crate::cache::Refus>) -> IndexLu {
     let octets = match lue {
         Ok(None) => return IndexLu::Absent,
         Ok(Some((octets, _))) => octets,
@@ -743,7 +743,7 @@ fn index_npm_de(lue: Result<Option<(Vec<u8>, Duration)>, crate::socle::cache::Re
 
 /// Écrit l'index, scellé, sous le verrou tenu depuis sa lecture, borné d'abord en octets (`INDEX_OCTETS_MAX`) ; `Err`
 /// seulement si le disque refuse.
-fn garder_index(tenue: &crate::socle::cache::Tenue<'_>, index: &mut IndexNpm, maintenant: i64) -> std::io::Result<()> {
+fn garder_index(tenue: &crate::cache::Tenue<'_>, index: &mut IndexNpm, maintenant: i64) -> std::io::Result<()> {
     index.borner_en_octets(maintenant);
     let octets = serde_json::to_vec(index).map_err(std::io::Error::other)?;
     if u64::try_from(octets.len()).unwrap_or(u64::MAX) > INDEX_OCTETS_MAX {
@@ -874,7 +874,7 @@ fn lire_fiches_npm(base: &str, liste: &[u8], lieu: (&str, &str), maintenant: i64
     };
     // L'index lu et réécrit sous son verrou : jamais lu entre sa copie et son sceau (refusé à tort, puis écrasé), ni
     // réécrit par un autre bilan entre les deux. Tenu ailleurs au-delà de l'attente : rien n'est lu ni écrit, dit.
-    let Ok(tenue) = crate::socle::cache::tenir(lieu) else {
+    let Ok(tenue) = crate::cache::tenir(lieu) else {
         etat.non_garde = true;
         return etat;
     };
@@ -883,9 +883,7 @@ fn lire_fiches_npm(base: &str, liste: &[u8], lieu: (&str, &str), maintenant: i64
         IndexLu::Absent => (IndexNpm::neuf(maintenant), true),
         // Daté dans le futur de peu (une horloge qui retarde) : rien n'est réécrit ; l'index resservira quand
         // l'horloge l'aura rattrapé, et `source_npm` le dit. Au-delà d'`AVANCE_INDEX_MAX`, refusé comme les autres.
-        IndexLu::Refuse(RaisonRefait::Copie(crate::socle::cache::Refus::DateFuture(avance)))
-            if avance <= AVANCE_INDEX_MAX =>
-        {
+        IndexLu::Refuse(RaisonRefait::Copie(crate::cache::Refus::DateFuture(avance))) if avance <= AVANCE_INDEX_MAX => {
             return etat;
         }
         // Refusé autrement : mis de côté (`.refuse`, gardé pour examen ; il ne se remet pas tel quel), refait depuis
@@ -1036,7 +1034,7 @@ fn demander_fiches_npm(base: &str, a_lire: &[(i64, &str)]) -> Vec<Recue> {
                         return;
                     };
                     let recue = match adresse_fiche_npm(base, id) {
-                        Some(adresse) => crate::socle::cache::fiche(demande_fiche_npm(&adresse)),
+                        Some(adresse) => crate::cache::fiche(demande_fiche_npm(&adresse)),
                         None => Err(Echec::Illisible),
                     };
                     if matches!(recue, Err(Echec::HorsLigne)) {
@@ -1078,7 +1076,7 @@ impl Rafraichi {
 static DU_BILAN: crate::machine::ParBilan<Arc<Rafraichi>> = crate::machine::ParBilan::new();
 
 /// Rafraîchit les copies au bilan (les règles d'OSV l'appellent, une fois par bilan pour toutes) : chaque fichier
-/// redemandé quand sa copie a `FRAICHE` ou plus, jamais hors ligne (`socle::cache`), rien pendant les essais (qui
+/// redemandé quand sa copie a `FRAICHE` ou plus, jamais hors ligne (`crate::cache`), rien pendant les essais (qui
 /// passent par `rafraichir_sous`, vers un serveur local).
 pub(crate) fn rafraichir() -> Arc<Rafraichi> {
     DU_BILAN.lire(|| {
@@ -1112,13 +1110,12 @@ fn rafraichir_sous(base: &str, lieux: [(&str, &str); 3], liste_npm: (&str, &str)
             .map(|(e, lieu)| {
                 crate::socle::fil::dans_ou_ici(portee, "osv", move || {
                     let adresse = adresse_export(base, e);
-                    crate::socle::cache::liste_gardee(demande_export(&adresse), lieu, FRAICHE, export_lisible, &e.garde)
-                        .manque
+                    crate::cache::liste_gardee(demande_export(&adresse), lieu, FRAICHE, export_lisible, &e.garde).manque
                 })
             })
             .collect();
         let adresse = adresse_liste_npm(base);
-        let l = crate::socle::cache::liste_gardee(
+        let l = crate::cache::liste_gardee(
             demande_liste_npm(&adresse),
             liste_npm,
             FRAICHE,
@@ -1134,7 +1131,7 @@ fn rafraichir_sous(base: &str, lieux: [(&str, &str); 3], liste_npm: (&str, &str)
     // Hors ligne, aucune fiche n'est demandée ; sans liste, aucune n'est connue.
     let npm = copie_npm
         .filter(|_| !matches!(manque_npm, Some(Echec::HorsLigne)))
-        .map(|(octets, _)| lire_fiches_npm(base, &octets, index, crate::socle::cache::maintenant_signe()));
+        .map(|(octets, _)| lire_fiches_npm(base, &octets, index, crate::cache::maintenant_signe()));
     Rafraichi {
         exports,
         liste_npm: manque_npm,
@@ -1259,7 +1256,7 @@ struct Posee<'a> {
 }
 
 /// La phrase d'une copie qui manque ou ne peut pas être crue.
-fn phrase_de_refus(r: crate::socle::cache::Refus) -> String {
+fn phrase_de_refus(r: crate::cache::Refus) -> String {
     trf!("copie gardée refusée, {}", "kept copy refused, {}", r.raison())
 }
 
@@ -1281,7 +1278,7 @@ fn phrase_rafraichi(e: Echec) -> String {
         )
         .to_string(),
         Echec::Invraisemblable(i) => trf!("refusée par sa garde : {}", "refused by its guard: {}", i.raison()),
-        Echec::CopieRefusee(r, d) => crate::socle::cache::texte_copie_refusee(r, d),
+        Echec::CopieRefusee(r, d) => crate::cache::texte_copie_refusee(r, d),
         Echec::Manquante | Echec::Refusee => tr!("refusée", "refused").to_string(),
     };
     trf!("copie non rafraîchie ({pourquoi})", "copy not refreshed ({pourquoi})")
@@ -1347,7 +1344,7 @@ fn poser_l_export(base: &mut Base, eco: Ecosysteme, octets: &[u8], echeance: Ins
 
 /// La copie de l'export de `lieu`, pour `eco` ; `echec` : pourquoi ce bilan ne l'a pas rafraîchie.
 fn source_export(lieu: (&str, &str), eco: Ecosysteme, echec: Option<Echec>) -> Source {
-    let (octets, age) = match crate::socle::cache::gardee(lieu, EXPORT_MAX) {
+    let (octets, age) = match crate::cache::gardee(lieu, EXPORT_MAX) {
         Ok(Some(c)) => c,
         Ok(None) => return Source::Manque(tr!("pas encore de copie", "no copy yet").to_string()),
         Err(r) => return Source::Manque(phrase_de_refus(r)),
@@ -1373,7 +1370,7 @@ fn source_export(lieu: (&str, &str), eco: Ecosysteme, echec: Option<Echec>) -> S
 /// L'index des fiches `MAL-` de npm, daté par la copie de la liste ; les fiches pas encore lues comptées d'après les
 /// copies (la liste gardée face à l'index), jamais d'après ce bilan seul : hors ligne aussi, elles sont dites.
 fn source_npm(liste: (&str, &str), index: (&str, &str), r: &Rafraichi) -> Source {
-    let (octets, age) = match crate::socle::cache::gardee(liste, u64::try_from(npm::CSV_MAX).unwrap_or(u64::MAX)) {
+    let (octets, age) = match crate::cache::gardee(liste, u64::try_from(npm::CSV_MAX).unwrap_or(u64::MAX)) {
         Ok(Some(c)) => c,
         Ok(None) => return Source::Manque(tr!("pas encore de copie", "no copy yet").to_string()),
         Err(r) => return Source::Manque(phrase_de_refus(r)),
@@ -1385,7 +1382,7 @@ fn source_npm(liste: (&str, &str), index: (&str, &str), r: &Rafraichi) -> Source
     // Lu « changé hors de Vanguard » : un autre bilan a pu l'écrire entre sa copie et son sceau ; relu une fois.
     if matches!(
         lu,
-        IndexLu::Refuse(RaisonRefait::Copie(crate::socle::cache::Refus::HorsVanguard))
+        IndexLu::Refuse(RaisonRefait::Copie(crate::cache::Refus::HorsVanguard))
     ) {
         std::thread::sleep(PAUSE_RELECTURE_INDEX);
         lu = index_npm_au(index);
@@ -1397,7 +1394,7 @@ fn source_npm(liste: (&str, &str), index: (&str, &str), r: &Rafraichi) -> Source
         }
         // Daté dans le futur de peu : gardé tel quel, jamais refait par-dessus (l'horloge le rattrapera) ; la sortie
         // est dite.
-        IndexLu::Refuse(raison @ RaisonRefait::Copie(crate::socle::cache::Refus::DateFuture(avance)))
+        IndexLu::Refuse(raison @ RaisonRefait::Copie(crate::cache::Refus::DateFuture(avance)))
             if avance <= AVANCE_INDEX_MAX =>
         {
             return Source::Manque(trf!(
@@ -1457,7 +1454,7 @@ fn source_npm(liste: (&str, &str), index: (&str, &str), r: &Rafraichi) -> Source
             .to_string(),
         );
     }
-    let maintenant = crate::socle::cache::maintenant_signe();
+    let maintenant = crate::cache::maintenant_signe();
     if let Some(r) = i
         .refait
         .filter(|r| maintenant.saturating_sub(r.le) < i64::try_from(REFAIT_DIT.as_secs()).unwrap_or(i64::MAX))
