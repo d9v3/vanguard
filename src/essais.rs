@@ -146,8 +146,9 @@ pub fn nom_unique(nom: &str) -> String {
 /// qui le lisent comme du texte (réseau, commandes, /proc, sceau, baisses, unsafe, hygiène, appels système) partent
 /// d'ici, et `couches::chaque_crate_membre_est_lue` exige qu'une crate de plus y soit ajoutée. Les essais qui
 /// cherchent un nom propre à Vanguard (le mode discret, `regle!`, les contextes du journal…) lisent src/ seul : les
-/// crates ne peuvent pas le nommer (Cargo refuse le cycle), sauf une macro exportée par `crate::`, que seule `trp!`
-/// écrit (`crate::ui::imprimer`, `couches::seule_trp_nomme_l_appelant`).
+/// crates ne peuvent pas l'importer (Cargo refuse le cycle) ; une macro exportée se développe chez l'appelant, et seule
+/// `trp!` y écrit `crate` sans `$` (`crate::ui::imprimer`, `couches::seule_trp_nomme_l_appelant`, qui ne lit que
+/// cette forme).
 #[allow(
     dead_code,
     reason = "ce fichier sert aussi à tests/programme.rs, qui ne s'en sert pas"

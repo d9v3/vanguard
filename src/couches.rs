@@ -35,8 +35,8 @@
 //! régime de forme. Ce que src/main.rs en reprend (`pub use van_texte::{tr, …}`) compte pour le pseudo-module
 //! `texte`, du bas. Une exception à « rien de Vanguard » : `trp!` écrit `crate::ui::imprimer` sans `$`, que rustc lit
 //! dans la crate qui l'appelle. Ce lien ne se voit pas depuis src/main.rs : il est écrit à part (`MONTANT_DE_TRP`),
-//! et `seule_trp_nomme_l_appelant` refuse qu'une autre macro fasse taire clippy (`crate_in_macro_def`) pour en faire
-//! autant.
+//! et `seule_trp_nomme_l_appelant` refuse qu'une autre macro écrive `crate` sans `$` ou fasse taire clippy
+//! (`crate_in_macro_def`) ; un chemin sans `crate` n'y est pas lu (son `raccourci :`).
 //!
 //! raccourci : un attribut engendré par une macro à métavariable (`#[$a]`, `#[$($t)*]`, appelée avec
 //! `path = "…"`) ne se voit pas à l'arbre et n'est pas chassé ; une macro d'une dépendance qui lirait un fichier non
@@ -785,6 +785,30 @@ fn crate_sans_dollar(corps: TokenStream, vers: &str) -> Vec<bool> {
         .collect()
 }
 
+/// Les `macro_rules!` d'un fichier, à toute profondeur : leur nom, si un de leurs attributs nomme
+/// `crate_in_macro_def`, leur corps.
+#[derive(Default)]
+struct Macros(Vec<(String, bool, TokenStream)>);
+
+impl<'ast> Visit<'ast> for Macros {
+    fn visit_item_macro(&mut self, m: &'ast syn::ItemMacro) {
+        if m.mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident.unraw() == "macro_rules")
+        {
+            let taire = m
+                .attrs
+                .iter()
+                .any(|a| matches!(&a.meta, Meta::List(l) if l.tokens.to_string().contains("crate_in_macro_def")));
+            let nom = m.ident.as_ref().map_or_default(|n| n.unraw().to_string());
+            self.0.push((nom, taire, m.mac.tokens.clone()));
+        }
+        visit::visit_item_macro(self, m);
+    }
+}
+
 /// Les clés de manifeste qui font taire `crate_in_macro_def` (le lint, ses groupes, `warnings`) : un nom de `TAIRE`
 /// suivi, après ses guillemets et tout blanc, de `=` (seul, au bout d'une clé pointée `clippy.all`, dans une table en
 /// ligne), de `.` (clé pointée `suspicious.level`) ou de `]` sur une ligne d'en-tête (`[workspace.lints.clippy.all]`,
@@ -812,13 +836,21 @@ fn cles_qui_taisent(manifeste: &str) -> Vec<String> {
 /// Ce qui fait taire `crate_in_macro_def` sans le nommer : son groupe, `clippy::all`, `warnings`.
 const TAIRE: [&str; 4] = ["crate_in_macro_def", "suspicious", "all", "warnings"];
 
-/// T1-gardes-01 : une macro exportée d'une crate du dépôt qui écrit `crate::` sans `$` atteint la crate qui l'appelle,
-/// hors de la vue de `le_bas_n_importe_pas_le_haut`. Clippy le refuse (`crate_in_macro_def`, groupe `suspicious`,
-/// actif par défaut, `-D warnings` de verifier.sh) ; seule `trp!` le fait taire, pour `MONTANT_DE_TRP`. Dans chaque
-/// racine de RACINES_DU_PROGRAMME hors de src : le nom du lint paraît une seule fois en tout, dans un attribut de
-/// `trp` ; aucun jeton n'y nomme `warnings`, `clippy::suspicious` ni `clippy::all` (G2 : `allow(warnings)` le tait
-/// aussi) ; aucune clé de `TAIRE` dans le manifeste de l'espace de travail ni dans ceux des crates. Dans le corps de
-/// `trp`, chaque `crate` sans `$` est suivi de `::ui::imprimer`, et il y en a un, sinon la dette est à retirer.
+/// T1-gardes-01 : une macro exportée d'une crate du dépôt qui écrit `crate` sans `$` atteint la crate qui l'appelle,
+/// hors de la vue de `le_bas_n_importe_pas_le_haut`. Dans chaque racine de RACINES_DU_PROGRAMME hors de src, le corps
+/// de chaque `macro_rules!` est lu, à toute profondeur (module en ligne, corps de fonction ; T2-gardes-macros-03) :
+/// hors de `trp`, aucun `crate` qui ne soit un `$crate`, quelle que soit la suite (`use crate as a;` compris) ; une
+/// seule `trp`, dont chaque `crate` sans `$` est suivi de `::ui::imprimer`, et il y en a un, sinon la dette est à
+/// retirer. Clippy refuse aussi `crate::` (`crate_in_macro_def`, groupe `suspicious`, `-D warnings` de verifier.sh),
+/// et seule `trp!` le fait taire : le nom du lint paraît une seule fois en tout, dans un attribut de `trp` ; aucun
+/// jeton n'y nomme `warnings`, `clippy::suspicious` ni `clippy::all` (G2 : `allow(warnings)` le tait aussi), ni
+/// `clippy` hors d'un chemin `clippy::` (un `cfg(clippy)` montrerait à clippy une autre macro que celle compilée) ;
+/// aucune clé de `TAIRE` dans le manifeste de l'espace de travail ni dans ceux des crates.
+///
+/// raccourci : un chemin sans `crate` (`ui::imprimer`, `self::`, `super::`) dans le corps d'une macro se lit lui aussi
+/// dans le module de l'appel, et une `macro_rules!` engendrée par l'appel d'une autre macro n'est pas lue : ni l'un ni
+/// l'autre ne rougit ici. À fermer par une lecture de chaque chemin des corps de macro quand une de ces crates
+/// exportera une macro de plus que celles des textes et du masque.
 #[test]
 fn seule_trp_nomme_l_appelant() {
     let depot = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -831,7 +863,8 @@ fn seule_trp_nomme_l_appelant() {
         crates.contains(&TEXTE_SRC),
         "texte/src n'est plus une racine : {crates:?}"
     );
-    let (mut mentions, mut ecarts, mut corps_de_trp, mut lus) = (0, Vec::new(), None, 0);
+    let (de, vers) = MONTANT_DE_TRP;
+    let (mut mentions, mut ecarts, mut trp, mut lus) = (0, Vec::new(), Vec::new(), 0);
     let mut manifestes = vec!["Cargo.toml".to_string()];
     for dossier in &crates {
         let mut fichiers = Vec::new();
@@ -853,15 +886,21 @@ fn seule_trp_nomme_l_appelant() {
                 if mot == "warnings" || groupe {
                     ecarts.push(format!("{nom} : `{mot}` (fait taire crate_in_macro_def)"));
                 }
+                if mot == "clippy" && mots.get(i + 1..i + 3).is_none_or(|s| s != [":", ":"]) {
+                    ecarts.push(format!(
+                        "{nom} : `clippy` seul (un cfg(clippy) cache à clippy la macro compilée)"
+                    ));
+                }
             }
-            for i in syn::parse_file(&texte).unwrap().items {
-                if let Item::Macro(m) = i
-                    && m.ident.as_ref().is_some_and(|n| n == "trp")
-                {
-                    let taire = m.attrs.iter().any(
-                        |a| matches!(&a.meta, Meta::List(l) if l.tokens.to_string().contains("crate_in_macro_def")),
-                    );
-                    corps_de_trp = Some((nom.clone(), taire, m.mac.tokens));
+            let mut macros = Macros::default();
+            macros.visit_file(&syn::parse_file(&texte).unwrap());
+            for (macro_, taire, corps) in macros.0 {
+                if macro_ == "trp" {
+                    trp.push((nom.clone(), taire, corps));
+                } else if !crate_sans_dollar(corps, vers).is_empty() {
+                    ecarts.push(format!(
+                        "{nom} : macro `{macro_}` : `crate` sans `$` (se lit dans la crate qui l'appelle)"
+                    ));
                 }
             }
         }
@@ -875,8 +914,9 @@ fn seule_trp_nomme_l_appelant() {
                 .map(|c| format!("{manifeste} : `{c}`")),
         );
     }
-    let Some((ou, taire, corps)) = corps_de_trp else {
-        panic!("{crates:?} : plus de macro `trp` : retirer MONTANT_DE_TRP et cet essai")
+    let n = trp.len();
+    let Ok([(ou, taire, corps)]) = <[_; 1]>::try_from(trp) else {
+        panic!("{crates:?} : {n} macro(s) `trp`, une seule admise ; plus aucune : retirer MONTANT_DE_TRP et cet essai")
     };
     assert!(
         mentions == 1 && taire && ou.starts_with(TEXTE_SRC) && ecarts.is_empty(),
@@ -884,13 +924,22 @@ fn seule_trp_nomme_l_appelant() {
          une autre macro exportée nommerait l'appelant sans que la garde des couches le voie :\n{}",
         ecarts.join("\n")
     );
-    let (de, vers) = MONTANT_DE_TRP;
     assert_eq!(de, TEXTE);
     let appelant = crate_sans_dollar(corps, vers);
     assert!(
         !appelant.is_empty() && appelant.iter().all(|b| *b),
         "trp! doit écrire `crate::{vers}::imprimer` sans `$`, et aucun autre `crate::` sans `$` ({appelant:?}) : un \
          autre nommerait un module de l'appelant hors de MONTANT_DE_TRP ; plus aucun, retirer la dette"
+    );
+    // Les macros d'un fichier, à toute profondeur : module en ligne, corps de fonction.
+    let mut vues = Macros::default();
+    vues.visit_file(
+        &syn::parse_file("mod a { mod b { macro_rules! m { () => {} } } }\nfn f() { macro_rules! n { () => {} } }")
+            .unwrap(),
+    );
+    assert_eq!(
+        vues.0.iter().map(|(n, _, _)| n.as_str()).collect::<Vec<_>>(),
+        ["m", "n"]
     );
     // Le corps de trp!, sur des corps inventés : `crate` en tête d'une répétition `$( … )*` n'est pas un `$crate`.
     let lire = |corps: &str| crate_sans_dollar(corps.parse().unwrap(), "ui");
