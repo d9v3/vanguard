@@ -1366,6 +1366,21 @@ pub fn rattraper<R>(f: impl FnOnce() -> R + std::panic::UnwindSafe) -> std::thre
     resultat
 }
 
+/// Ce que le journal prête aux fils du socle (`socle::fil::poser_journal`, posé par main avant tout le reste) : le
+/// socle ne connaît pas le journal (src/couches.rs). Un refus de fil est noté comme erreur interne, sauf pendant une
+/// note (L-1, relecture 0.95 : noté, il rentrerait dans le journal par lui-même, une initialisation en cours,
+/// `OnceLock`, reprise par le même fil : figé pour toujours) ; le travail fait sur le fil appelant l'est sous une garde.
+pub(crate) fn pour_les_fils() -> crate::socle::fil::Journal {
+    crate::socle::fil::Journal {
+        noter: |texte| {
+            if !dans_noter() {
+                erreur(crate::compte_rendu::Contexte::ErreurInterne, texte);
+            }
+        },
+        rattraper: |travail| rattraper(std::panic::AssertUnwindSafe(travail)),
+    }
+}
+
 /// Une garde est-elle ouverte sur ce fil ? Non, si le fil est déjà en train de finir (ses variables sont parties).
 pub(crate) fn sous_garde() -> bool {
     GARDES.try_with(|g| g.get() > 0).unwrap_or(false)

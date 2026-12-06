@@ -345,6 +345,9 @@ fn arreter_sans_origine_dans_la_fenetre() {
 
 #[tokio::main]
 async fn main() {
+    // Le journal prêté aux fils du socle (le socle ne connaît pas le journal : src/couches.rs), avant tout le reste :
+    // un fil refusé plus bas est noté comme avant.
+    socle::fil::poser_journal(journal::pour_les_fils());
     // Les enfants de ce processus avant qu'il ait rien lancé : un exec garde le numéro et les enfants du programme
     // d'avant, qui ne sont pas de Vanguard (le bilan et le veilleur ne les écartent pas, voir `chasse::de_vanguard`).
     #[cfg(target_os = "linux")]

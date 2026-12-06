@@ -7,11 +7,53 @@
 //! sortie des commandes en `--json`) et au journal des erreurs. `clippy.toml` interdit les deux appels qui paniquent
 //! (`disallowed-methods`).
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{Builder, JoinHandle, Scope, ScopedJoinHandle};
 
 /// Le mode réduit a déjà été dit à l'écran : une fois suffit, un refus vient rarement seul.
 static DIT: AtomicBool = AtomicBool::new(false);
+
+/// Ce que le journal de Vanguard prête aux fils, posé au démarrage (main, `poser_journal`) : le socle ne connaît pas
+/// le journal (src/couches.rs, lot 2 de van-socle). Absent, rien n'est avalé : le refus reste dit à l'écran (sortie
+/// d'erreur), et la panique d'un travail fait ici reste rattrapée (sans garde ouverte, le crochet la dit comme un
+/// plantage, jamais moins).
+#[derive(Clone, Copy)]
+pub(crate) struct Journal {
+    /// Note un refus au journal des erreurs (rien pendant une note au journal : voir `refuse`).
+    pub(crate) noter: fn(&str),
+    /// Fait le travail sous une garde du journal (`journal::rattraper`) : le crochet de panique la sait rattrapée.
+    pub(crate) rattraper: fn(&mut dyn FnMut()) -> std::thread::Result<()>,
+}
+
+static JOURNAL: OnceLock<Journal> = OnceLock::new();
+
+/// Pose le journal des fils, une fois, au démarrage (main) ; un second appel ne change rien.
+pub(crate) fn poser_journal(journal: Journal) {
+    let _ = JOURNAL.set(journal);
+}
+
+/// Le journal posé au démarrage, s'il l'a été.
+#[cfg(not(test))]
+fn journal() -> Option<&'static Journal> {
+    JOURNAL.get()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Ce fil fait comme si le journal n'avait pas été posé (`sans_journal`).
+    static SANS_JOURNAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sous `cargo test`, `main` ne tourne pas : le journal est posé au premier besoin, par le même constructeur que main
+/// (`journal::pour_les_fils`), sauf sur un fil qui joue son absence.
+#[cfg(test)]
+fn journal() -> Option<&'static Journal> {
+    if SANS_JOURNAL.get() {
+        return None;
+    }
+    Some(JOURNAL.get_or_init(crate::journal::pour_les_fils))
+}
 
 /// Le refus du système, dit (écran une fois, journal chaque fois sauf pour le journal lui-même) et rendu en erreur
 /// lisible.
@@ -20,10 +62,10 @@ fn refuse(nom: &str, e: &std::io::Error, noter: bool) -> std::io::Error {
         "le système refuse un fil de plus ({nom}) : {e}",
         "the system refuses one more thread ({nom}): {e}"
     );
-    // Pendant une note au journal (L-1, relecture 0.95), le refus n'est dit qu'à l'écran : noté, il rentrerait dans le
-    // journal par lui-même (une initialisation en cours, `OnceLock`, reprise par le même fil : figé pour toujours).
-    if noter && !crate::journal::dans_noter() {
-        crate::journal::erreur(crate::compte_rendu::Contexte::ErreurInterne, &texte);
+    // Pendant une note au journal (L-1, relecture 0.95), le refus n'est dit qu'à l'écran : `noter` le tait (voir
+    // `journal::pour_les_fils`).
+    if noter && let Some(journal) = journal() {
+        (journal.noter)(&texte);
     }
     if !DIT.swap(true, Ordering::Relaxed) {
         use std::io::Write as _;
@@ -178,7 +220,18 @@ fn ici<F, T>(f: Option<F>) -> std::thread::Result<T>
 where
     F: FnOnce() -> T,
 {
-    sans_travail(f).and_then(|f| crate::journal::rattraper(std::panic::AssertUnwindSafe(f)))
+    let mut f = Some(sans_travail(f)?);
+    let mut sortie = None;
+    let mut travail = || {
+        if let Some(f) = f.take() {
+            sortie = Some(f());
+        }
+    };
+    match journal() {
+        Some(journal) => (journal.rattraper)(&mut travail),
+        None => std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut travail)),
+    }?;
+    sans_travail(sortie)
 }
 
 #[cfg(test)]
@@ -194,6 +247,15 @@ fn refus_simule() -> std::io::Error {
         std::io::ErrorKind::WouldBlock,
         "Resource temporarily unavailable (essai)",
     )
+}
+
+/// Pendant `f`, ce fil fait comme si le journal des fils n'avait pas été posé au démarrage.
+#[cfg(test)]
+fn sans_journal<R>(f: impl FnOnce() -> R) -> R {
+    SANS_JOURNAL.set(true);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    SANS_JOURNAL.set(false);
+    r.unwrap_or_else(|p| std::panic::resume_unwind(p))
 }
 
 /// Pendant `f`, ce fil se voit refuser chaque nouveau fil, comme sous une limite de processus atteinte.
@@ -228,6 +290,19 @@ mod tests {
                 let a = dans_ou_ici(s, "essai-a", || 40);
                 let b = dans_ou_ici(s, "essai-b", || 2);
                 assert_eq!(a.join().unwrap() + b.join().unwrap(), 42);
+            });
+        });
+        // Sans le journal des fils (un démarrage qui l'aurait oublié) : le refus est rendu pareil, le travail fait
+        // ici, sa panique toujours rattrapée.
+        sans_journal(|| {
+            refuser_les_fils(|| {
+                assert!(lancer("essai-sans-journal", || 1).is_err());
+                assert_eq!(lancer_ou_ici("essai-sans-journal-ici", || 3).join().unwrap(), 3);
+                assert!(
+                    lancer_ou_ici("essai-sans-journal-panique", || -> u8 { panic!("essai") })
+                        .join()
+                        .is_err()
+                );
             });
         });
         // Hors du refus : de vrais fils.
