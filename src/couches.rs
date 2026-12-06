@@ -2184,7 +2184,7 @@ fn forme_des_lecteurs_aux_bornes() {
         ("sqlite.rs", kani.as_str()),
         // `unsafe` dans une chaîne, un commentaire ou un autre nom n'est pas le mot ; une macro appelée, pas définie.
         ("lib.rs", "macro_rules! m { () => { \"unsafe\" }; }"),
-        ("lib.rs", "// macro_rules! m { () => { unsafe {} }; }\nfn f() {}"),
+        ("lib.rs", "// macro_rules! m { () => { unsafe{} }; }\nfn f() {}"),
         ("lib.rs", "macro_rules! m { () => { non_unsafe() }; }"),
         ("lib.rs", "fn f() { m!(1); }"),
     ] {
@@ -2284,24 +2284,25 @@ fn forme_des_lecteurs_aux_bornes() {
             "`include_str`",
         ),
         ("lib.rs", "m! { include_str!(\"x\") }", "`include_str`"),
-        // `unsafe` dans une `macro_rules!`, exportée ou non, à toute profondeur, `r#` compris (T1-gardes-02).
+        // `unsafe` dans une `macro_rules!`, exportée ou non, à toute profondeur, `r#` compris (T1-gardes-02). Écrit
+        // `unsafe{` et `unsafe\nfn` : le compte de l'unsafe de verifier.sh lit le texte, et syn lit le même arbre.
         (
             "lib.rs",
-            "#[macro_export]\nmacro_rules! m { () => { unsafe { f() } }; }",
+            "#[macro_export]\nmacro_rules! m { () => { unsafe{ f() } }; }",
             unsafe_,
         ),
         (
             "lib.rs",
-            "macro_rules! m { ($e:expr) => { { g(unsafe { $e }) } }; }",
+            "macro_rules! m { ($e:expr) => { { g(unsafe{ $e }) } }; }",
             unsafe_,
         ),
-        ("lib.rs", "macro_rules! m { () => { unsafe fn g() {} }; }", unsafe_),
+        ("lib.rs", "macro_rules! m { () => { unsafe\nfn g() {} }; }", unsafe_),
         ("lib.rs", "macro_rules! m { () => { r#unsafe }; }", unsafe_),
-        ("lib.rs", "mod a { macro_rules! m { () => { unsafe {} }; } }", unsafe_),
-        ("lib.rs", "fn f() { macro_rules! m { () => { unsafe {} }; } }", unsafe_),
+        ("lib.rs", "mod a { macro_rules! m { () => { unsafe{} }; } }", unsafe_),
+        ("lib.rs", "fn f() { macro_rules! m { () => { unsafe{} }; } }", unsafe_),
         (
             "lib.rs",
-            "#[cfg(test)]\nmod tests { macro_rules! m { () => { unsafe {} }; } }",
+            "#[cfg(test)]\nmod tests { macro_rules! m { () => { unsafe{} }; } }",
             unsafe_,
         ),
         // `macro_use`, `r#` compris.
