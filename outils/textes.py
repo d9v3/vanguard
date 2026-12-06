@@ -15,8 +15,8 @@ import subprocess
 import sys
 
 # Les sources du code livré : le programme et chaque crate du dépôt qu'il compile (les mêmes que
-# essais::RACINES_DU_PROGRAMME et les SOURCES_DU_VOCABULAIRE de build.rs). Une racine absente de la référence n'y
-# compte pour rien.
+# essais::RACINES_DU_PROGRAMME et les SOURCES_DU_VOCABULAIRE de build.rs, même ordre : src/couches.rs,
+# les_listes_des_racines_sont_les_memes). Une racine absente de la référence n'y compte pour rien.
 RACINES = ('src', 'base/src', 'lecteurs/src', 'texte/src')
 MACRO = re.compile(r'\btr(?:f|p|e|w|wln|pr)?!\s*\(')
 

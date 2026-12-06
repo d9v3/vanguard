@@ -1049,6 +1049,46 @@ fn chaque_crate_membre_est_lue() {
     assert_eq!(membres_de_l_espace(&format!("\n{sur_plusieurs_lignes}")), [".", "base"]);
 }
 
+/// La liste écrite après `nom` dans `texte`, entre `ouvre` et le premier `ferme` qui suit : ses chaînes, sans leurs
+/// guillemets (simples ou doubles).
+fn liste_ecrite(texte: &str, nom: &str, ouvre: &str, ferme: char) -> Vec<String> {
+    let reste = &texte[texte.find(nom).unwrap_or_else(|| panic!("{nom} introuvable"))..];
+    let reste = &reste[reste.find(ouvre).unwrap_or_else(|| panic!("{nom} sans « {ouvre} »")) + ouvre.len()..];
+    reste[..reste.find(ferme).unwrap_or_else(|| panic!("{nom} sans « {ferme} »"))]
+        .split(',')
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(|m| m.trim_matches(['"', '\'']).to_string())
+        .collect()
+}
+
+/// T1-gardes-03 : build.rs (`SOURCES_DU_VOCABULAIRE`, le vocabulaire de la porte MCP) et outils/textes.py
+/// (`RACINES`, la relecture des textes) tiennent chacun leur liste des racines du programme. Chacune est exactement
+/// celle de `essais::RACINES_DU_PROGRAMME`, dans le même ordre : une racine oubliée là sortirait ses textes de ces
+/// lectures sans bruit.
+#[test]
+fn les_listes_des_racines_sont_les_memes() {
+    let depot = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let attendues: Vec<&str> = crate::essais::RACINES_DU_PROGRAMME.iter().map(|(d, _)| *d).collect();
+    for (fichier, nom, ouvre, ferme) in [
+        ("build.rs", "const SOURCES_DU_VOCABULAIRE:", "= [", ']'),
+        ("outils/textes.py", "\nRACINES = ", "(", ')'),
+    ] {
+        let texte = std::fs::read_to_string(depot.join(fichier)).unwrap();
+        assert_eq!(
+            liste_ecrite(&texte, nom, ouvre, ferme),
+            attendues,
+            "{fichier} : la liste des racines n'est plus celle de essais::RACINES_DU_PROGRAMME"
+        );
+    }
+    // La lecture, sur des textes inventés : guillemets simples ou doubles, sur plusieurs lignes, virgule finale.
+    assert_eq!(
+        liste_ecrite("X: [&str; 2] = [\"a\",\n  \"b/c\",\n];", "X:", "= [", ']'),
+        ["a", "b/c"]
+    );
+    assert_eq!(liste_ecrite("\nR = ('a', 'b')", "\nR = ", "(", ')'), ["a", "b"]);
+}
+
 // Les macros de texte que build.rs lit pour le vocabulaire de la porte MCP (comme outils/textes.py), sa liste même
 // (une seule, B2-gardes-06). Elles n'ont qu'une crate, texte/src (van-texte) ; base/src et lecteurs/src n'en portent
 // aucune (Cargo les leur rend d'ailleurs inaccessibles : elles ne dépendent pas de van-texte) ; une macro locale du
