@@ -142,12 +142,12 @@ pub fn nom_unique(nom: &str) -> String {
 /// Les racines du code livré dans le programme, depuis la racine du dépôt, avec le préfixe de leurs noms relatifs :
 /// src (sans préfixe : les noms d'avant restent, « http/envois.rs »), puis chaque crate membre de l'espace de
 /// travail, base/src (van-base), lecteurs/src (vanguard-lecteurs) et texte/src (van-texte), sous « base/src/… »,
-/// « lecteurs/src/… » et « texte/src/… ». Le
-/// seul endroit qui dit où est le code de Vanguard : les gardes générales qui le lisent comme du texte (réseau,
-/// commandes, /proc, sceau, baisses, unsafe, hygiène, appels système) partent d'ici, et
-/// `couches::chaque_crate_membre_est_lue` exige qu'une crate de plus y soit ajoutée. Les essais qui cherchent un nom
-/// propre à Vanguard (le mode discret, `regle!`, les contextes du journal…) lisent src/ seul : les crates ne peuvent pas le nommer
-/// (Cargo refuse le cycle).
+/// « lecteurs/src/… » et « texte/src/… ». Le seul endroit qui dit où est le code de Vanguard : les gardes générales
+/// qui le lisent comme du texte (réseau, commandes, /proc, sceau, baisses, unsafe, hygiène, appels système) partent
+/// d'ici, et `couches::chaque_crate_membre_est_lue` exige qu'une crate de plus y soit ajoutée. Les essais qui
+/// cherchent un nom propre à Vanguard (le mode discret, `regle!`, les contextes du journal…) lisent src/ seul : les
+/// crates ne peuvent pas le nommer (Cargo refuse le cycle), sauf une macro exportée par `crate::`, que seule `trp!`
+/// écrit (`crate::ui::imprimer`, `couches::seule_trp_nomme_l_appelant`).
 #[allow(
     dead_code,
     reason = "ce fichier sert aussi à tests/programme.rs, qui ne s'en sert pas"

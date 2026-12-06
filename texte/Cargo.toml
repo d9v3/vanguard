@@ -1,10 +1,11 @@
 # Les textes de Vanguard : les macros tr! et ses sœurs, la langue de l'interface et les niveaux de risque des
-# services. Le deuxième morceau du socle commun à la famille Van- (le futur dépôt « van-socle » ; aucune crate ne
-# s'appelle « socle »). Une crate du même dépôt (l'espace de travail de ../Cargo.toml), jamais publiée : Vanguard s'en
-# sert par son chemin et la reprend dans src/main.rs (les macros), src/langue.rs et src/risk.rs sous les mêmes noms.
-# Aucune dépendance vers Vanguard : Cargo refuse un cycle, et c'est la règle de la crate (CONTRIBUTING.md). Ni
-# script de compilation, ni dépendance par chemin, une seule fonction (« essais », pour les essais de Vanguard
-# seulement) : outils/essais-signature.sh exige ce manifeste ainsi.
+# services. Le lot 3 du socle commun à la famille Van- (le futur dépôt « van-socle » ; aucune crate ne s'appelle
+# « socle »). Une crate du même dépôt (l'espace de travail de ../Cargo.toml), jamais publiée : Vanguard s'en sert par
+# son chemin et la reprend dans src/main.rs (les macros), src/langue.rs et src/risk.rs sous les mêmes noms. Aucune
+# dépendance vers Vanguard : Cargo refuse un cycle, et c'est la règle de la crate (CONTRIBUTING.md), sauf trp!, qui
+# imprime par l'écran de l'appelant (`crate::ui::imprimer`, lu dans la crate qui l'appelle). Ni script de
+# compilation, ni dépendance par chemin, une seule fonction (« essais », pour les essais de Vanguard seulement) :
+# outils/essais-signature.sh exige ce manifeste ainsi.
 [package]
 name = "van-texte"
 # Jamais publiée ni livrée seule : le numéro de version de Vanguard est celui de ../Cargo.toml ; celui-ci ne bouge pas

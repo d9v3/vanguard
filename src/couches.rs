@@ -17,8 +17,9 @@
 //! La crate des lecteurs purs (lecteurs/, vanguard-lecteurs : archives, PE, SQLite, masque, progression) est le bas
 //! le plus bas : ses fichiers ne peuvent rien importer de Vanguard, Cargo l'impose (une dépendance de Vanguard ne
 //! le voit pas, et un cycle entre crates est refusé) ; ils ne sont donc pas lus ici. Ce que src/main.rs en reprend
-//! (`use vanguard_lecteurs::…`) compte pour le pseudo-module `lecteurs`, du bas. build.rs ne lit que src/ : les
-//! fichiers de lecteurs/src gardent ici des règles de forme (`forme_des_lecteurs`, lue à l'arbre de `syn`, mots
+//! (`use vanguard_lecteurs::…`) compte pour le pseudo-module `lecteurs`, du bas. build.rs lit les quatre racines de
+//! `SOURCES_DU_VOCABULAIRE` pour le vocabulaire, sans juger leur forme : les fichiers de lecteurs/src gardent ici des
+//! règles de forme (`forme_des_lecteurs`, lue à l'arbre de `syn`, mots
 //! comparés sans leur `r#`) : aucun attribut `path` (direct, par `cfg_attr`, dans les jetons d'une macro, vers quelque
 //! fichier que ce soit), sauf la preuve de Kani de sqlite.rs vérifiée à l'arbre ; ni `include!`, ni `macro_use` ;
 //! `include_str!` et `include_bytes!` dans un module `#[cfg(test)]` seulement (des données d'essai).
@@ -28,6 +29,13 @@
 //! règles de forme, sans aucune exception (`forme_d_une_crate`). Elle n'a pas de pseudo-module à elle :
 //! src/socle/mod.rs la reprend (`pub(crate) use van_base::{…};`), et ce qu'on y appelle par `crate::socle::…`
 //! compte pour `socle`, déjà du bas.
+//!
+//! La crate des textes (texte/, van-texte : macros de texte, langue, niveaux de risque) est du bas sous le même
+//! régime de forme. Ce que src/main.rs en reprend (`pub use van_texte::{tr, …}`) compte pour le pseudo-module
+//! `texte`, du bas. Une exception à « rien de Vanguard » : `trp!` écrit `crate::ui::imprimer` sans `$`, que rustc lit
+//! dans la crate qui l'appelle. Ce lien ne se voit pas depuis src/main.rs : il est écrit à part (`MONTANT_DE_TRP`),
+//! et `seule_trp_nomme_l_appelant` refuse qu'une autre macro fasse taire clippy (`crate_in_macro_def`) pour en faire
+//! autant.
 //!
 //! raccourci : un attribut engendré par une macro à métavariable (`#[$a]`, `#[$($t)*]`, appelée avec
 //! `path = "…"`) ne se voit pas à l'arbre et n'est pas chassé ; une macro d'une dépendance qui lirait un fichier non
@@ -75,6 +83,12 @@ const MONTANTS: &[(&str, &str)] = &[
     // (`machine::windows::environnement`).
     ("socle", "machine"),
 ];
+
+/// La dette de `trp!` (texte/src/langue.rs), comme une ligne de MONTANTS (de, vers) : son corps écrit
+/// `crate::ui::imprimer` sans `$`, que rustc lit dans la crate qui l'appelle ; van-texte dépend ainsi, par le nom, du
+/// module `ui` de Vanguard. La lecture part de src/main.rs et ne voit pas ce lien : il est écrit ici, à part, et ne
+/// fait que disparaître (le jour où `trp!` reçoit son écran autrement). `seule_trp_nomme_l_appelant` le tient.
+const MONTANT_DE_TRP: (&str, &str) = (TEXTE, "ui");
 
 /// Les modules promis à Vantools (dépannage, optimisation, nettoyage…), d'après l'étude de la famille du 19 nov.
 const VANTOOLS: [&str; 11] = [
@@ -731,6 +745,90 @@ fn le_bas_n_importe_pas_le_haut() {
          Liens écrits qui n'existent plus (les retirer de MONTANTS) :\n{}",
         nouveaux.join("\n"),
         disparus.join("\n"),
+    );
+}
+
+/// Les mots et signes de `flux` à plat (les groupes ouverts, un littéral pour un mot vide), les mots sans leur `r#`.
+fn jetons_a_plat(flux: TokenStream, sortie: &mut Vec<String>) {
+    for t in flux {
+        match t {
+            TokenTree::Group(g) => jetons_a_plat(g.stream(), sortie),
+            TokenTree::Ident(id) => sortie.push(id.unraw().to_string()),
+            TokenTree::Punct(p) => sortie.push(p.as_char().to_string()),
+            TokenTree::Literal(_) => sortie.push(String::new()),
+        }
+    }
+}
+
+/// T1-gardes-01 : une macro exportée de texte/src qui écrit `crate::` sans `$` atteint la crate qui l'appelle, hors
+/// de la vue de `le_bas_n_importe_pas_le_haut`. Clippy le refuse (`crate_in_macro_def`, groupe `suspicious`, actif par
+/// défaut, `-D warnings` de verifier.sh) ; seule `trp!` le fait taire, pour `MONTANT_DE_TRP`. Le nom du lint paraît
+/// une seule fois dans texte/src, dans un attribut de `trp` ; aucun attribut n'y fait taire son groupe
+/// (`clippy::suspicious`, `clippy::all`), ni aucun manifeste ; et le corps de `trp` écrit bien `crate::ui::` sans `$`,
+/// sinon la dette est à retirer.
+#[test]
+fn seule_trp_nomme_l_appelant() {
+    let depot = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut fichiers = Vec::new();
+    fichiers_rs(&depot.join(TEXTE_SRC), &mut fichiers);
+    assert!(
+        fichiers.len() >= 3,
+        "trop peu de fichiers lus dans {TEXTE_SRC} : {fichiers:?}"
+    );
+    let (mut mentions, mut ecarts, mut corps_de_trp) = (0, Vec::new(), None);
+    for f in &fichiers {
+        let texte = std::fs::read_to_string(f).unwrap();
+        let nom = f.strip_prefix(depot).unwrap().display().to_string();
+        mentions += texte.matches("crate_in_macro_def").count();
+        let serre: String = texte.chars().filter(|c| !c.is_whitespace()).collect();
+        for groupe in ["clippy::suspicious", "clippy::all"] {
+            let fin_du_mot =
+                |i: usize| !serre[i + groupe.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_');
+            if serre.match_indices(groupe).any(|(i, _)| fin_du_mot(i)) {
+                ecarts.push(format!("{nom} : `{groupe}` (fait taire crate_in_macro_def)"));
+            }
+        }
+        for i in syn::parse_file(&texte).unwrap().items {
+            if let Item::Macro(m) = i
+                && m.ident.as_ref().is_some_and(|n| n == "trp")
+            {
+                let taire = m
+                    .attrs
+                    .iter()
+                    .any(|a| matches!(&a.meta, Meta::List(l) if l.tokens.to_string().contains("crate_in_macro_def")));
+                corps_de_trp = Some((taire, m.mac.tokens));
+            }
+        }
+    }
+    for manifeste in ["Cargo.toml", "texte/Cargo.toml"] {
+        let texte = std::fs::read_to_string(depot.join(manifeste)).unwrap();
+        for ligne in texte.lines() {
+            let cle = ligne.split('=').next().unwrap_or_default().trim();
+            if ["crate_in_macro_def", "suspicious", "all"].contains(&cle) {
+                ecarts.push(format!("{manifeste} : `{}`", ligne.trim()));
+            }
+        }
+    }
+    let Some((taire, corps)) = corps_de_trp else {
+        panic!("{TEXTE_SRC} : plus de macro `trp` : retirer MONTANT_DE_TRP et cet essai")
+    };
+    assert!(
+        mentions == 1 && taire && ecarts.is_empty(),
+        "crate_in_macro_def nommé {mentions} fois dans {TEXTE_SRC} (une seule admise, sur trp : {taire}) ; \
+         une autre macro exportée nommerait l'appelant sans que la garde des couches le voie :\n{}",
+        ecarts.join("\n")
+    );
+    let (de, vers) = MONTANT_DE_TRP;
+    assert_eq!(de, TEXTE);
+    let mut mots = Vec::new();
+    jetons_a_plat(corps, &mut mots);
+    let lien = ["crate", ":", ":", vers, ":", ":", "imprimer"];
+    let ecrit = mots
+        .windows(lien.len() + 1)
+        .any(|w| w.first().is_some_and(|d| d != "$") && w.get(1..).is_some_and(|s| s == lien));
+    assert!(
+        ecrit,
+        "trp! n'écrit plus `crate::{vers}::imprimer` sans `$` : retirer MONTANT_DE_TRP (dette disparue)"
     );
 }
 
@@ -1858,13 +1956,13 @@ impl<'ast> Visit<'ast> for Forme<'ast> {
 }
 
 /// Les écarts de forme d'un fichier de la crate des lecteurs (`fichier` : son chemin sous lecteurs/src), et le nombre
-/// de fois où la sortie de Kani y est prise. build.rs ne lit que src/ : sans ces règles, un fichier des lecteurs
-/// pourrait tirer du code d'ailleurs sans qu'aucune lecture le voie. Lu à l'arbre de `syn` (un commentaire ou une
-/// chaîne ne comptent pas), les mots comparés sans leur `r#`. Refusés, quel que soit le fichier visé (.rs ou non,
-/// dans lecteurs/src ou non : P2-reste-1) : tout attribut `path` (direct, par `cfg_attr` ou dans les jetons d'une
-/// macro), sauf `SORTIE_KANI` vérifiée à l'arbre ; `macro_use` ; `include!` partout, `include_str!` et
-/// `include_bytes!` hors d'un module `#[cfg(test)]` (appelées ou renommées par un `use`) ; un module dont le nom
-/// contient « tests » ou un module-fichier `essais` hors de `#[cfg(test)]`, tout élément après un module
+/// de fois où la sortie de Kani y est prise. build.rs lit ces fichiers pour le vocabulaire sans juger leur forme : sans
+/// ces règles, un fichier des lecteurs pourrait tirer du code d'ailleurs sans qu'aucune lecture le voie. Lu à l'arbre
+/// de `syn` (un commentaire ou une chaîne ne comptent pas), les mots comparés sans leur `r#`. Refusés, quel que soit le
+/// fichier visé (.rs ou non, dans lecteurs/src ou non : P2-reste-1) : tout attribut `path` (direct, par `cfg_attr` ou
+/// dans les jetons d'une macro), sauf `SORTIE_KANI` vérifiée à l'arbre ; `macro_use` ; `include!` partout,
+/// `include_str!` et `include_bytes!` hors d'un module `#[cfg(test)]` (appelées ou renommées par un `use`) ; un module
+/// dont le nom contient « tests » ou un module-fichier `essais` hors de `#[cfg(test)]`, tout élément après un module
 /// `#[cfg(test)]` (sauf la preuve de Kani, sous `#[cfg(kani)]`), et une coupe du texte brut imitée (`coupe_imitee`).
 /// `path` n'est lu que dans un attribut (`let path = …` est du code). Limite dans l'en-tête de ce fichier
 /// (`raccourci :`).
@@ -1926,23 +2024,25 @@ fn coupe_imitee(fichier: &str, texte: &str, arbre: &syn::File) -> Vec<String> {
         .collect()
 }
 
+/// Les fichiers `.rs` de `dossier` et de ses sous-dossiers.
+fn fichiers_rs(dossier: &Path, liste: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dossier).unwrap() {
+        let e = e.unwrap();
+        let genre = e.file_type().unwrap();
+        if genre.is_dir() {
+            fichiers_rs(&e.path(), liste);
+        } else if e.path().extension().is_some_and(|x| x == "rs") {
+            liste.push(e.path());
+        }
+    }
+}
+
 /// Les écarts de forme de chaque fichier d'un dossier de crate (`LECTEURS_SRC` ou `BASE_SRC`), le nombre de
 /// fichiers lus et celui des sorties de Kani prises.
 fn forme_du_dossier(dossier: &str) -> (Vec<String>, usize, usize) {
-    fn fichiers(dossier: &Path, liste: &mut Vec<PathBuf>) {
-        for e in std::fs::read_dir(dossier).unwrap() {
-            let e = e.unwrap();
-            let genre = e.file_type().unwrap();
-            if genre.is_dir() {
-                fichiers(&e.path(), liste);
-            } else if e.path().extension().is_some_and(|x| x == "rs") {
-                liste.push(e.path());
-            }
-        }
-    }
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join(dossier);
     let mut liste = Vec::new();
-    fichiers(&src, &mut liste);
+    fichiers_rs(&src, &mut liste);
     let (mut ecarts, mut kani) = (Vec::new(), 0);
     for f in &liste {
         let nom = f.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
