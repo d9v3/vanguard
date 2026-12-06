@@ -9,7 +9,7 @@ other in their day's paragraph. Only the latest version has its download page an
 Each version's commit carries its number at the end of its title: `git log --oneline -F --grep '(v0.62.0)'`, for
 example, finds it, to rebuild it if needed.
 
-## 0.107 (in preparation)
+## December 6, 2026: versions 0.107.0 and 0.108.0
 
 - **Linux: Vanguard's HTTPS no longer trusts a certificate authority chosen by a program of the account.** The
   SSL_CERT_FILE and SSL_CERT_DIR variables, which any program of the account can set, replaced the system's

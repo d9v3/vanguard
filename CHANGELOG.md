@@ -9,7 +9,7 @@ jour est permise ; elles se suivent dans le paragraphe de leur journée. Seule l
 téléchargement et garde son étiquette dans le dépôt. Le commit de chaque version porte son numéro à la fin de son
 titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pour la recompiler au besoin.
 
-## 0.107 (en préparation)
+## 6 décembre 2026 : versions 0.107.0 et 0.108.0
 
 - **Linux : le HTTPS de Vanguard ne croit plus une autorité de certification choisie par un programme du compte.**
   Les variables SSL_CERT_FILE et SSL_CERT_DIR, que n'importe quel programme du compte peut poser, remplaçaient les
