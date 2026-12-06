@@ -42,7 +42,8 @@ def page_fonctions():
 def unsafe() -> list[int]:
     """Les cinq comptes de compte_unsafe (outils/verifier.sh) : les lignes de src/, base/src/, lecteurs/src/ et texte/src/ qui contiennent
     « unsafe », sans celles qui commencent par un commentaire, et chaque forme précédée d'autre chose qu'une lettre,
-    un chiffre ou _."""
+    un chiffre ou _. raccourci : la limite de compte_unsafe (cinq formes du texte ; ni `unsafe trait`, ni `unsafe{` sans
+    espace dans une macro_rules! ou sous #[rustfmt::skip]), dite au-dessus de lui ; à changer avec lui."""
     lignes = [ligne for dossier in ("src", "base/src", "lecteurs/src", "texte/src") for f in sorted((RACINE / dossier).rglob("*.rs"))
               for ligne in f.read_text(encoding="utf-8").splitlines()
               if "unsafe" in ligne and not re.match(r"\s*//", ligne)]

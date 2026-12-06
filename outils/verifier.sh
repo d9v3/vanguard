@@ -931,6 +931,11 @@ ligne() {
 # L'unsafe de Vanguard (src/ et ses crates de base, des lecteurs et des textes, base/src/, lecteurs/src/ et texte/src/), compté à chaque passe : un bloc de plus se voit au résumé, et clippy exige son
 # `// SAFETY:`. Compté ici plutôt que par cargo-geiger, qui ne voit pas les blocs `unsafe extern` de l'édition 2024
 # (0.14.0), la forme de presque tous nos appels au système ; celui des dépendances relève de cargo vet.
+# raccourci : un compte du texte, ligne par ligne, de cinq formes (`unsafe {`, `unsafe extern`, `unsafe fn`,
+# `unsafe impl`, `#[unsafe(`) ; `unsafe trait` n'y entre pas (un seul, src/machine/windows/comptes.rs, dont
+# l'`unsafe impl` est compté), ni `unsafe{` sans espace, que cargo fmt laisse dans le corps d'une macro_rules! ou sous
+# #[rustfmt::skip]. À remplacer par un compte sur l'arbre de syn quand une de ces formes servira hors des chaînes
+# d'essai.
 compte_unsafe() {
   local lignes
   lignes=$(grep -rh --include='*.rs' 'unsafe' src base/src lecteurs/src texte/src | grep -vE '^[[:space:]]*//')
