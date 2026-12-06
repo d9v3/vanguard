@@ -22,7 +22,8 @@
 //! règles de forme (`forme_des_lecteurs`, lue à l'arbre de `syn`, mots
 //! comparés sans leur `r#`) : aucun attribut `path` (direct, par `cfg_attr`, dans les jetons d'une macro, vers quelque
 //! fichier que ce soit), sauf la preuve de Kani de sqlite.rs vérifiée à l'arbre ; ni `include!`, ni `macro_use` ;
-//! `include_str!` et `include_bytes!` dans un module `#[cfg(test)]` seulement (des données d'essai).
+//! `include_str!` et `include_bytes!` dans un module `#[cfg(test)]` seulement (des données d'essai) ; aucun `unsafe`
+//! dans une `macro_rules!`, que le refus de l'unsafe de la crate ne juge pas.
 //!
 //! La crate de base (base/, van-base : adresses, chemins, empreintes, JSONC, nombres, fiche du système, fenêtre
 //! unique) est du bas sous le même régime : Cargo l'empêche d'importer Vanguard, et ses fichiers suivent les mêmes
@@ -1945,6 +1946,31 @@ impl<'ast> Visit<'ast> for Forme<'ast> {
         self.mot(&id.unraw().to_string(), false);
     }
 
+    // T1-gardes-02 : le corps d'une `macro_rules!` n'est jugé que là où on la développe. Le `forbid(unsafe_code)`
+    // d'une crate ne voit pas une macro exportée qu'elle n'appelle pas elle-même, et rustc tait `unsafe_code` dans le
+    // code venu de la macro d'une autre crate : un bloc `unsafe` dans `trp!` passait clippy et la compilation des deux
+    // cibles le 6 déc. 2026, sans aucune levée. Le mot est refusé dans toute `macro_rules!` (`r#` compris).
+    fn visit_item_macro(&mut self, m: &'ast syn::ItemMacro) {
+        if m.mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident.unraw() == "macro_rules")
+        {
+            let mut mots = Vec::new();
+            jetons_a_plat(m.mac.tokens.clone(), &mut mots);
+            if mots.iter().any(|w| w == "unsafe") {
+                let nom = m.ident.as_ref().map_or_default(|n| n.unraw().to_string());
+                self.ecarts.push(format!(
+                    "{} : `unsafe` dans la macro `{nom}` (jugé seulement où on la développe ; rustc n'en dit rien \
+                     dans une autre crate)",
+                    self.fichier
+                ));
+            }
+        }
+        visit::visit_item_macro(self, m);
+    }
+
     fn visit_meta_list(&mut self, l: &'ast syn::MetaList) {
         self.visit_path(&l.path);
         self.jetons(l.tokens.clone(), true);
@@ -1963,9 +1989,9 @@ impl<'ast> Visit<'ast> for Forme<'ast> {
 /// dans les jetons d'une macro), sauf `SORTIE_KANI` vérifiée à l'arbre ; `macro_use` ; `include!` partout,
 /// `include_str!` et `include_bytes!` hors d'un module `#[cfg(test)]` (appelées ou renommées par un `use`) ; un module
 /// dont le nom contient « tests » ou un module-fichier `essais` hors de `#[cfg(test)]`, tout élément après un module
-/// `#[cfg(test)]` (sauf la preuve de Kani, sous `#[cfg(kani)]`), et une coupe du texte brut imitée (`coupe_imitee`).
-/// `path` n'est lu que dans un attribut (`let path = …` est du code). Limite dans l'en-tête de ce fichier
-/// (`raccourci :`).
+/// `#[cfg(test)]` (sauf la preuve de Kani, sous `#[cfg(kani)]`), une coupe du texte brut imitée (`coupe_imitee`), et
+/// le mot `unsafe` dans une `macro_rules!` (T1-gardes-02). `path` n'est lu que dans un attribut (`let path = …` est
+/// du code). Limite dans l'en-tête de ce fichier (`raccourci :`).
 fn forme_des_lecteurs(fichier: &str, texte: &str) -> (Vec<String>, usize) {
     forme_d_une_crate(LECTEURS_SRC, fichier, texte)
 }
@@ -2114,6 +2140,11 @@ fn forme_des_lecteurs_aux_bornes() {
             "#[cfg(test)]\nmod tests { mod a { const S: &str = include_str!(\"x\"); } }",
         ),
         ("sqlite.rs", kani.as_str()),
+        // `unsafe` dans une chaîne, un commentaire ou un autre nom n'est pas le mot ; une macro appelée, pas définie.
+        ("lib.rs", "macro_rules! m { () => { \"unsafe\" }; }"),
+        ("lib.rs", "// macro_rules! m { () => { unsafe {} }; }\nfn f() {}"),
+        ("lib.rs", "macro_rules! m { () => { non_unsafe() }; }"),
+        ("lib.rs", "fn f() { m!(1); }"),
     ] {
         assert_eq!(
             forme_des_lecteurs(fichier, texte).0,
@@ -2137,6 +2168,7 @@ fn forme_des_lecteurs_aux_bornes() {
     );
     let path = "attribut `path`";
     let path_jetons = "`path` dans un attribut";
+    let unsafe_ = "`unsafe` dans la macro";
     for (fichier, texte, attendu) in [
         // Tout `path`, même vers un fichier de lecteurs/src ou qui n'est pas en .rs (P2-reste-1), même `r#path`.
         ("archives/zip.rs", "#[path = \"../pe.rs\"] mod voisin;", path),
@@ -2210,6 +2242,26 @@ fn forme_des_lecteurs_aux_bornes() {
             "`include_str`",
         ),
         ("lib.rs", "m! { include_str!(\"x\") }", "`include_str`"),
+        // `unsafe` dans une `macro_rules!`, exportée ou non, à toute profondeur, `r#` compris (T1-gardes-02).
+        (
+            "lib.rs",
+            "#[macro_export]\nmacro_rules! m { () => { unsafe { f() } }; }",
+            unsafe_,
+        ),
+        (
+            "lib.rs",
+            "macro_rules! m { ($e:expr) => { { g(unsafe { $e }) } }; }",
+            unsafe_,
+        ),
+        ("lib.rs", "macro_rules! m { () => { unsafe fn g() {} }; }", unsafe_),
+        ("lib.rs", "macro_rules! m { () => { r#unsafe }; }", unsafe_),
+        ("lib.rs", "mod a { macro_rules! m { () => { unsafe {} }; } }", unsafe_),
+        ("lib.rs", "fn f() { macro_rules! m { () => { unsafe {} }; } }", unsafe_),
+        (
+            "lib.rs",
+            "#[cfg(test)]\nmod tests { macro_rules! m { () => { unsafe {} }; } }",
+            unsafe_,
+        ),
         // `macro_use`, `r#` compris.
         ("lib.rs", "#[macro_use] extern crate x;", "`macro_use`"),
         ("lib.rs", "#[r#macro_use] extern crate x;", "`macro_use`"),

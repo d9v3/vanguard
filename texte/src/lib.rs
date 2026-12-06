@@ -10,6 +10,8 @@
 //! raccourci : un `pub` de bibliothèque échappe au contrôle du code mort de rustc (un appelant disparu de Vanguard ne
 //! se voit plus) ; à remplacer par une vérification des noms quand le socle aura son dépôt (lot 8 de van-socle).
 
+// Ne juge pas le corps d'une macro exportée que la crate n'appelle pas elle-même (trp!…) : src/couches.rs refuse le
+// mot `unsafe` dans toute `macro_rules!` (`Forme`).
 #![forbid(unsafe_code)]
 // Deux règles de clippy pour les bibliothèques publiées, qui ne visaient pas ce code tant qu'il était dans Vanguard :
 // un `#[must_use]` et une section « # Errors » sur chaque fonction `pub`. Son seul appelant est Vanguard, dans ce
