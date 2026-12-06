@@ -25,7 +25,7 @@ mkdir -p "$XDG_CONFIG_HOME/vanguard" "$ESSAI/bin" "$ESSAI/serveur" "$GNUPGHOME"
 chmod 700 "$GNUPGHOME"
 printf '#!/bin/sh\necho "$*" >>"%s/notifications"\n' "$ESSAI" >"$ESSAI/bin/notify-send"
 chmod +x "$ESSAI/bin/notify-send"
-ln -s "$PY_VRAI" "$ESSAI/bin/python3"
+ln -s "$PY_VRAI" "$ESSAI/bin/python3" || { echo "✖ lien vers le vrai python3 impossible" >&2; exit 2; }
 # systemctl remplacé aussi : jamais une vraie unité touchée. is-enabled répond le contenu de $ESSAI/minuterie
 # (« enabled » sans lui) ; chaque appel noté.
 printf '#!/bin/sh\necho "$*" >>"%s/systemctl.log"\ncase "$*" in *is-enabled*) cat "%s/minuterie" 2>/dev/null || echo enabled ;; esac\n' \

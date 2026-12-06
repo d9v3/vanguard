@@ -36,7 +36,7 @@
 set -uo pipefail
 RACINE=$(cd "$(dirname "$0")/.." && pwd)
 OUTIL=$RACINE/outils/confidentialite.py
-TRAVAIL=$(mktemp -d "${TMPDIR:-/tmp}/essais-confidentialite.XXXXXX")
+TRAVAIL=$(mktemp -d "${TMPDIR:-/tmp}/essais-confidentialite.XXXXXX") || { echo "✖ mktemp a échoué" >&2; exit 2; }
 trap 'rm -rf "$TRAVAIL"' EXIT
 # Le python3 du PATH peut être un relais (shim) de mise, qui lit HOME pour savoir quel python lancer ; ces essais
 # changent HOME (« python3 is not a valid shim », sous systemd-run). On met donc le vrai interprète en tête du PATH.
