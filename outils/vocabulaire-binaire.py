@@ -189,6 +189,8 @@ def controler(args: argparse.Namespace) -> int:
             "programme (src/porte_mcp/sources.rs)"
         )
         fichiers = {}
+        # raccourci : un --sources absent ou un sous-dossier illisible se tait (rglob n'en dit rien), là où un fichier
+        # illisible se dit ; à dire aussi si cette aide devient plus qu'une aide au message.
         for dossier in args.sources:
             for f in sorted(Path(dossier).rglob("*.rs")):
                 try:

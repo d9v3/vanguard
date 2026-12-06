@@ -813,7 +813,12 @@ impl<'ast> Visit<'ast> for Macros {
 /// Les clés de manifeste qui font taire `crate_in_macro_def` (le lint, ses groupes, `warnings`) : un nom de `TAIRE`
 /// suivi, après ses guillemets et tout blanc, de `=` (seul, au bout d'une clé pointée `clippy.all`, dans une table en
 /// ligne), de `.` (clé pointée `suspicious.level`) ou de `]` sur une ligne d'en-tête (`[workspace.lints.clippy.all]`,
-/// que cargo lit comme la forme en ligne ; T2-gardes-macros-02). `features = ["all"]` n'est pas un en-tête.
+/// que cargo lit comme la forme en ligne ; T2-gardes-macros-02). `features = ["all"]` n'est pas un en-tête. Faux refus
+/// prudent : une valeur `["all"]` en tête de ligne (tableau sur plusieurs lignes), une fonction nommée `all`.
+///
+/// raccourci : une clé entre guillemets écrite avec un échappement TOML (`\u` suivi du code d'une lettre) vaut le même
+/// nom pour cargo, mais le texte n'en contient pas les lettres : elle n'est pas vue (seule la ligne clippy tombe, la
+/// lecture des corps de macro reste). À refuser (une barre oblique inverse dans une clé) si une telle clé paraît.
 fn cles_qui_taisent(manifeste: &str) -> Vec<String> {
     manifeste
         .lines()
@@ -847,8 +852,8 @@ const CORPS_DE_TRP: &str = "($fr:literal, $en:literal $(, $arg:expr)* $(,)?) => 
 /// T1-gardes-01 : une macro exportée d'une crate du dépôt qui écrit `crate` sans `$` atteint la crate qui l'appelle,
 /// hors de la vue de `le_bas_n_importe_pas_le_haut`. Dans chaque racine de RACINES_DU_PROGRAMME hors de src, le corps
 /// de chaque `macro_rules!` est lu, à toute profondeur (module en ligne, corps de fonction ; T2-gardes-macros-03) :
-/// hors de `trp`, aucun `crate` qui ne soit un `$crate`, quelle que soit la suite (`use crate as a;` compris).
-/// Une seule `trp`, au corps
+/// hors de `trp`, aucun `crate` qui ne soit un `$crate`, quelle que soit la suite (`use crate as a;` compris), dans
+/// une macro exportée ou non, `pub(crate)` compris : refusé par prudence, écrire `$crate`. Une seule `trp`, au corps
 /// épinglé (`CORPS_DE_TRP`), dont chaque `crate` sans `$` est suivi de `::ui::imprimer`, et il y en a un, sinon la
 /// dette est à retirer. Clippy refuse aussi `crate::` (`crate_in_macro_def`, groupe `suspicious`, `-D warnings` de
 /// verifier.sh), et seule `trp!` le fait taire : le nom du lint paraît une seule fois en tout, dans un attribut de

@@ -3,17 +3,19 @@
 //! la famille Van- : ces fichiers ne savent rien de Vanguard, et ici ils ne peuvent plus l'importer (Cargo refuse un
 //! cycle entre crates). Une macro exportée, elle, se développe chez l'appelant : `trp!` imprime par son écran,
 //! `crate::ui::imprimer` écrit sans `$` (dette tenue par src/couches.rs, `MONTANT_DE_TRP`) ; tout autre `crate` sans
-//! `$` dans une macro de cette crate est refusé (`seule_trp_nomme_l_appelant`). Ce que la langue demande au
-//! programme (la langue des réglages, celle de Windows, la lecture des réglages en cours) lui est prêté au démarrage
-//! (`langue::poser_choix`). Vanguard reprend les macros dans src/main.rs, la langue et les niveaux sous leur ancien
-//! nom (src/langue.rs, src/risk.rs) : ses appels n'ont pas changé.
+//! `$` dans une `macro_rules!` écrite telle quelle dans cette crate est refusé, et le corps de `trp!` est épinglé
+//! (`seule_trp_nomme_l_appelant`). Ce que la langue demande au programme (la langue des réglages, celle de Windows,
+//! la lecture des réglages en cours) lui est prêté au démarrage (`langue::poser_choix`). Vanguard reprend les macros
+//! dans src/main.rs, la langue et les niveaux sous leur ancien nom (src/langue.rs, src/risk.rs) : ses appels n'ont
+//! pas changé.
 //!
 //! raccourci : un `pub` de bibliothèque échappe au contrôle du code mort de rustc (un appelant disparu de Vanguard ne
 //! se voit plus) ; à remplacer par une vérification des noms quand le socle aura son dépôt (lot 8 de van-socle).
 //!
 //! raccourci : un chemin sans `crate` (`ui::x`, `self::`, `super::`) écrit dans une macro d'ici se lit lui aussi chez
-//! l'appelant, et rien ne le refuse (seul `crate` est lu) ; à fermer par une lecture de chaque chemin des corps de
-//! macro quand une macro de plus que celles des textes en écrira un.
+//! l'appelant, et rien ne le refuse (seul `crate` est lu), ni une `macro_rules!` engendrée par l'appel d'une autre
+//! macro ; à fermer par une lecture de chaque chemin des corps de macro quand une macro de plus que celles des textes
+//! en écrira un.
 
 // Ne juge pas le corps d'une macro exportée que la crate n'appelle pas elle-même (trp!…) : src/couches.rs refuse le
 // mot `unsafe` dans les jetons de toute macro, définie ou appelée (`Forme`).
