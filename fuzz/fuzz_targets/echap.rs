@@ -5,6 +5,8 @@
 // Aucun unsafe ici ni dans ce que la cible inclut (src/, cales) : refusé sans recours, un allow ne compile pas.
 #![forbid(unsafe_code)]
 
+#[path = "../cale/cache.rs"]
+mod cache;
 #[path = "../cale/langue.rs"]
 mod langue;
 #[path = "../cale/protection.rs"]
