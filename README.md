@@ -24,7 +24,7 @@ placer sous sa protection, chacun avec un seul métier :
 | Logiciel | Son métier |
 |---|---|
 | **Vanguard** | Le gardien : il protège l'ordinateur et tient la famille. |
-| **Vantools** | La trousse de dépannage : nettoyer, réparer, optimiser. |
+| **Vantools** | La trousse de dépannage : nettoyer, réparer, optimiser. Pas encore sortie : le dépannage est pour l'instant dans Vanguard (plus bas). |
 | **Vancommand** | Le poste de commande des agents d'IA locaux : les agents proposent, du code fixe décide. |
 | **Vanmind** | L'IA personnelle, enfermée dans un compartiment de Vancommand. |
 | **Vandesk** | La gestion d'une petite entreprise et de ses dossiers. |

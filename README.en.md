@@ -24,7 +24,7 @@ protection, each with a single job:
 | Program | Its job |
 |---|---|
 | **Vanguard** | The guardian: it protects the computer and keeps the family in line. |
-| **Vantools** | The repair kit: clean up, repair, optimize. |
+| **Vantools** | The repair kit: clean up, repair, optimize. Not split out yet: troubleshooting still lives in Vanguard (below). |
 | **Vancommand** | The control room for local AI agents: agents propose, fixed code decides. |
 | **Vanmind** | The personal AI, locked in a compartment of Vancommand. |
 | **Vandesk** | Running a small business and its records. |
