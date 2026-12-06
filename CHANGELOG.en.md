@@ -54,7 +54,7 @@ example, finds it, to rebuild it if needed.
   The source check's tests give their certificates the key identifiers that Python 3.14.10 requires.
 - Architecture: a layer guard, a first step towards separate crates (the readers, van-socle, Vantools). A lower
   module (format readers, `socle`, `langue`…) imports no new upper module, and the rest of Vanguard calls no new
-  module bound for Vantools: Cargo refuses a cycle between crates. Today's links (9 going up, 45 into Vantools, 11 of them from the command dispatch) are
+  module bound for Vantools: Cargo refuses a cycle between crates. Today's links (1 going up, from socle to machine, plus the trp! debt toward ui; 45 into Vantools, 11 of them from the command dispatch) are
   listed one by one, and the list can only shrink.
 - Architecture: the first separate crate, `vanguard-lecteurs` (folder `lecteurs/`, same repository, still one
   shipped program): the archives, the PE and SQLite readers, the masking of attack words and the progress line no

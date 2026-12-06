@@ -5,6 +5,12 @@ antivirus, scan du réseau, clé USB portable. Linux, puis Windows ; français e
 GPL-3.0-or-later, double licence possible).
 Réponses à l'utilisateur en français, claires, avec le pourquoi.
 
+## Place dans la famille Van-
+Vanguard est le gardien des six logiciels de la famille (Vancommand, Vantools, Vanmind, Vandesk, Vantrade), au-dessus
+d'eux, jamais un pair. Un seul canal local prévu (van-socle : socket Unix, named pipe sous Windows ; catalogue fermé et
+typé, Vanguard juge chaque appel), pas encore écrit. Le dépannage est encore ici ; il sortira vers Vantools
+(src/couches.rs tient la liste). Les crates van-base, van-texte et vanguard-lecteurs sont le début du socle commun.
+
 ## Commandes
 
 - Tout vérifier en une commande : `outils/verifier.sh` (mise en forme, clippy ×2, tests Linux et Wine, la suite Linux
