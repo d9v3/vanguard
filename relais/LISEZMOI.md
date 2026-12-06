@@ -135,8 +135,9 @@ L'ordre, quand un motif s'élargit (par exemple le lieu `lecteurs/src/…` de la
 les nouveaux fichiers) ; ensuite seulement on publie la version de Vanguard qui l'émet. Dans l'autre ordre, le relais
 juge le lot d'un bloc : un seul champ hors de l'ancien motif, et il répond 422 ; le programme prend 422 pour un refus
 du contrat et jette tout le lot du jour (règles, outils, causes), justement le jour d'un plantage. Tant que `RELAIS`
-vaut `None` (`src/envoi/mod.rs`), rien ne part et cet ordre n'a pas encore d'effet. Le lieu `base/src/…` (crate
-van-base) suit le même ordre : le relais et la veille déployés avant la version qui l'émet.
+vaut `None` (`src/envoi/mod.rs`), rien ne part et cet ordre n'a pas encore d'effet. Les lieux `base/src/…` (crate
+van-base) et `texte/src/…` (crate van-texte) suivent le même ordre : le relais et la veille déployés avant la version
+qui les émet.
 
 **Quand le détecteur change** (`src/amelioration/texte.rs`) : recopier ses listes dans le bloc
 `MOTIFS DU DÉTECTEUR` de `worker.js` (`outils/relais-schema.py` dit lesquelles diffèrent), porter le changement de

@@ -222,7 +222,7 @@
             "string",
             "null"
           ],
-          "pattern": "^(?=[^:]{1,120}:)(?:lecteurs/|base/)?src/(?:[a-z0-9_]+/)*[a-z0-9_]+\\.rs:\\d{1,6}:\\d{1,5}$",
+          "pattern": "^(?=[^:]{1,120}:)(?:lecteurs/|base/|texte/)?src/(?:[a-z0-9_]+/)*[a-z0-9_]+\\.rs:\\d{1,6}:\\d{1,5}$",
           "maxLength": 133
         },
         "code": {

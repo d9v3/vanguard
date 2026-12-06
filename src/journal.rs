@@ -1437,7 +1437,8 @@ pub fn installer() {
 }
 
 /// L'emplacement d'une panique dans le code de Vanguard (`src/….rs:L:C`), dans sa crate des lecteurs
-/// (`lecteurs/src/….rs:L:C`) ou dans sa crate de base (`base/src/….rs:L:C`), sinon rien : une panique dans la
+/// (`lecteurs/src/….rs:L:C`), dans sa crate de base (`base/src/….rs:L:C`) ou dans celle des textes
+/// (`texte/src/….rs:L:C`), sinon rien : une panique dans la
 /// bibliothèque standard ou une dépendance externe n'a pas d'emplacement à elle dans le compte rendu.
 fn lieu_de(l: &std::panic::Location<'_>) -> Option<Lieu> {
     Lieu::new(&format!("{}:{}:{}", l.file().replace('\\', "/"), l.line(), l.column()))
@@ -1540,6 +1541,18 @@ mod tests {
         assert!(
             lieu.as_str().starts_with("base/src/"),
             "emplacement hors de base/src : {lieu}"
+        );
+    }
+
+    /// Lot van-texte : de même pour la crate des textes, un vrai emplacement pris dans texte/src garde son lieu
+    /// « texte/src/… ». Même raccourci que pour les lecteurs (forme dans le programme publié).
+    #[test]
+    fn lieu_d_une_panique_dans_les_textes() {
+        let ici = van_texte::emplacement_d_ici();
+        let lieu = lieu_de(ici).unwrap_or_else(|| panic!("emplacement des textes refusé : {}", ici.file()));
+        assert!(
+            lieu.as_str().starts_with("texte/src/"),
+            "emplacement hors de texte/src : {lieu}"
         );
     }
 

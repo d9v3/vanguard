@@ -638,13 +638,14 @@ fn references_lues_et_refusees() {
     // La crate des lecteurs (lecteurs/src/) est de l'arbre : une panique y porte ce chemin.
     std::fs::write(
         a.join("fichiers.txt"),
-        "src/main.rs\nlecteurs/src/pe.rs\nbase/src/jsonc.rs\n",
+        "src/main.rs\nlecteurs/src/pe.rs\nbase/src/jsonc.rs\ntexte/src/langue.rs\n",
     )
     .unwrap();
     let r = References::lire(&d).unwrap();
     assert!(r.arbres[&v("0.89.1")].regles.contains("LNX-MAJ-001"));
     assert!(r.arbres[&v("0.89.1")].fichiers.contains("lecteurs/src/pe.rs"));
     assert!(r.arbres[&v("0.89.1")].fichiers.contains("base/src/jsonc.rs"));
+    assert!(r.arbres[&v("0.89.1")].fichiers.contains("texte/src/langue.rs"));
     assert!(!r.arbres.contains_key(&v("0.89.0")));
     for (fichier, mauvais) in [
         ("regles.txt", "lnx-maj-1\n"),
@@ -656,6 +657,9 @@ fn references_lues_et_refusees() {
         ("fichiers.txt", "base/x/jsonc.rs\n"),
         ("fichiers.txt", "baseX/src/jsonc.rs\n"),
         ("fichiers.txt", "../base/src/jsonc.rs\n"),
+        ("fichiers.txt", "texte/x/langue.rs\n"),
+        ("fichiers.txt", "texteX/src/langue.rs\n"),
+        ("fichiers.txt", "../texte/src/langue.rs\n"),
     ] {
         let garde = std::fs::read(a.join(fichier)).unwrap();
         std::fs::write(a.join(fichier), mauvais).unwrap();

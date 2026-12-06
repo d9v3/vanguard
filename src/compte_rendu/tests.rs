@@ -58,6 +58,9 @@ fn motifs_des_champs() {
         // La crate de base, de même (lot van-base).
         "base/src/jsonc.rs:40:17",
         "base/src/lib.rs:1:1",
+        // Et celle des textes (lot van-texte).
+        "texte/src/langue.rs:120:9",
+        "texte/src/lib.rs:1:1",
     ] {
         assert!(Lieu::new(bon).is_some(), "{bon}");
     }
@@ -88,6 +91,15 @@ fn motifs_des_champs() {
         "../base/src/jsonc.rs:1:1",
         "base/src/../jsonc.rs:1:1",
         "/base/src/jsonc.rs:1:1",
+        "texte/x/langue.rs:1:1",
+        "texteX/src/langue.rs:1:1",
+        "texte/langue.rs:1:1",
+        "texte/texte/src/langue.rs:1:1",
+        "texte/base/src/jsonc.rs:1:1",
+        "base/texte/src/langue.rs:1:1",
+        "../texte/src/langue.rs:1:1",
+        "texte/src/../langue.rs:1:1",
+        "/texte/src/langue.rs:1:1",
     ] {
         assert!(Lieu::new(mauvais).is_none(), "{mauvais:?}");
     }
@@ -105,6 +117,12 @@ fn motifs_des_champs() {
     assert!(Lieu::new(&format!("base/src/{}.rs:1:1", "a".repeat(108))).is_some());
     assert!(
         Lieu::new(&format!("base/src/{}.rs:1:1", "a".repeat(109))).is_none(),
+        "chemin trop long"
+    );
+    // Et pour la crate des textes.
+    assert!(Lieu::new(&format!("texte/src/{}.rs:1:1", "a".repeat(107))).is_some());
+    assert!(
+        Lieu::new(&format!("texte/src/{}.rs:1:1", "a".repeat(108))).is_none(),
         "chemin trop long"
     );
     assert_eq!(Lieu::new("src/x.rs:12:5").unwrap().sans_colonne(), "src/x.rs:12");

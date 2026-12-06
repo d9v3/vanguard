@@ -1866,20 +1866,22 @@ attendu '[[ $(coupure -900 borner 5 echo fait) == fait ]]' "plus de temps du tou
 attendu '[[ $(coupure 500 etape court "$BANC/l.log" borner 1 sleep 20) == "court echec 124"* ]]' "commande courte coupée : étape en échec"
 nettoyer
 
-# B2-gardes-04 : la liste des fichiers d'une version (fichiers.txt) prend src/, lecteurs/src/ et base/src/, jamais
-# un voisin au nom proche (baseX/src, base/x) ; sans elle, chaque lot qui nomme un lieu de la base serait refusé.
-echo "Références de la flotte : les fichiers des trois racines, aucun voisin"
+# B2-gardes-04 : la liste des fichiers d'une version (fichiers.txt) prend src/, lecteurs/src/, base/src/ et
+# texte/src/ (lot van-texte), jamais un voisin au nom proche (baseX/src, base/x, texteX/src, texte/x) ; sans elle,
+# chaque lot qui nomme un lieu de la base ou des textes serait refusé.
+echo "Références de la flotte : les fichiers des quatre racines, aucun voisin"
 RF=$BANC/references-flotte
-mkdir -p "$RF"/depot/{src,tests,lecteurs/src,base/src,baseX/src,base/x}
+mkdir -p "$RF"/depot/{src,tests,lecteurs/src,base/src,baseX/src,base/x,texte/src,texteX/src,texte/x}
 printf 'fn main() { m!(commande: "x"); }\n' >"$RF/depot/src/main.rs"
 printf 'ABC-DEF-001 une règle inventée\n' >"$RF/depot/tests/regles-connues.txt"
-for f in lecteurs/src/pe.rs base/src/jsonc.rs baseX/src/a.rs base/x/a.rs; do echo '// essai' >"$RF/depot/$f"; done
+for f in lecteurs/src/pe.rs base/src/jsonc.rs baseX/src/a.rs base/x/a.rs texte/src/langue.rs texteX/src/a.rs \
+  texte/x/a.rs; do echo '// essai' >"$RF/depot/$f"; done
 git -C "$RF/depot" init -q && git -C "$RF/depot" add . && git -C "$RF/depot" commit -qm essai &&
   git -C "$RF/depot" tag v0.1.0 && "$ICI/references-flotte.sh" "$RF/depot" "$RF/sortie" >"$RF/sortie.log" 2>&1
 # shellcheck disable=SC2034 # lu par attendu (eval)
-RF_ATTENDUS=$(printf '%s\n' base/src/jsonc.rs lecteurs/src/pe.rs src/main.rs)
+RF_ATTENDUS=$(printf '%s\n' base/src/jsonc.rs lecteurs/src/pe.rs src/main.rs texte/src/langue.rs)
 attendu '[[ $(cat "$RF/sortie/0.1.0/fichiers.txt" 2>/dev/null) == "$RF_ATTENDUS" ]]' \
-  "fichiers.txt : base/src, lecteurs/src et src seulement (ni baseX/src ni base/x)"
+  "fichiers.txt : base/src, lecteurs/src, src et texte/src seulement (ni baseX/src, base/x, texteX/src ni texte/x)"
 
 if ((ECHECS)); then
   echo "$ECHECS vérification(s) en échec ; journaux : $BANC/nuits.log"

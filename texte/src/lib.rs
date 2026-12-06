@@ -19,3 +19,11 @@
 
 pub mod langue;
 pub mod risk;
+
+/// Pour les essais de Vanguard (src/journal.rs) : un vrai emplacement de cette crate, celui que porterait une panique
+/// des textes. Sans `#[track_caller]`, `Location::caller()` rend la ligne d'ici, dans texte/src : l'essai prouve que
+/// rustc la nomme « texte/src/… » et que le journal la garde (lot van-texte, comme pour van-base).
+#[cfg(feature = "essais")]
+pub fn emplacement_d_ici() -> &'static std::panic::Location<'static> {
+    std::panic::Location::caller()
+}

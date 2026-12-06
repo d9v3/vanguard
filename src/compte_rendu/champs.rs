@@ -85,8 +85,9 @@ pub(crate) fn est_regle(s: &str) -> bool {
     [l1, l2, l3, l4, l5, l6].iter().all(|x| x.is_ascii_uppercase()) && [c1, c2, c3].iter().all(|x| x.is_ascii_digit())
 }
 
-/// Un emplacement dans le code de Vanguard : `src/…\.rs:L:C`, ou `lecteurs/src/…\.rs:L:C` pour la crate des lecteurs
-/// et `base/src/…\.rs:L:C` pour la crate de base (une panique y porte ce chemin-là) ; `[a-z0-9_]` par segment, 120
+/// Un emplacement dans le code de Vanguard : `src/…\.rs:L:C`, ou `lecteurs/src/…\.rs:L:C` pour la crate des lecteurs,
+/// `base/src/…\.rs:L:C` pour la crate de base et `texte/src/…\.rs:L:C` pour celle des textes (une panique y porte ce
+/// chemin-là) ; `[a-z0-9_]` par segment, 120
 /// caractères au plus pour le chemin, préfixe compris ; ligne de 1 à 6 chiffres, colonne de 1 à 5.
 pub(crate) fn est_lieu(s: &str) -> bool {
     let mut parties = s.rsplitn(3, ':');
@@ -96,6 +97,7 @@ pub(crate) fn est_lieu(s: &str) -> bool {
     let code = chemin
         .strip_prefix("lecteurs/")
         .or_else(|| chemin.strip_prefix("base/"))
+        .or_else(|| chemin.strip_prefix("texte/"))
         .unwrap_or(chemin);
     let Some(milieu) = code.strip_prefix("src/").and_then(|c| c.strip_suffix(".rs")) else {
         return false;

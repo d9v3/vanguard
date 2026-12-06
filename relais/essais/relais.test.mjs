@@ -202,12 +202,15 @@ describe("réception d'un lot", () => {
 
   // Passe 3 du lot lecteurs (P2-lieu-relais-03) : le motif Lieu jugé par le vrai moteur JavaScript (RegExp, drapeau
   // u), pas seulement par l'interpréteur des essais Rust : un lieu dans la crate des lecteurs passe, borne de 120
-  // caractères du chemin comprise (préfixe compté). Lot van-base : de même dans la crate de base (base/src/).
+  // caractères du chemin comprise (préfixe compté). Lot van-base : de même dans la crate de base (base/src/) ; lot van-texte : dans
+  // celle des textes (texte/src/).
   for (const [nom, lieu] of [
     ["lecteurs/src/pe.rs:12:5", "lecteurs/src/pe.rs:12:5"],
     ["un chemin des lecteurs de 120 caractères tout juste", `lecteurs/src/${"a".repeat(104)}.rs:1:1`],
     ["base/src/jsonc.rs:40:17", "base/src/jsonc.rs:40:17"],
     ["un chemin de la base de 120 caractères tout juste", `base/src/${"a".repeat(108)}.rs:1:1`],
+    ["texte/src/langue.rs:120:9", "texte/src/langue.rs:120:9"],
+    ["un chemin des textes de 120 caractères tout juste", `texte/src/${"a".repeat(107)}.rs:1:1`],
   ]) {
     it(`accepte un lieu dans une crate du dépôt : ${nom}`, async (t) => {
       const { db, appeler } = await relais(t);
@@ -263,6 +266,12 @@ describe("réception d'un lot", () => {
     ["un lieu qui remonte par ../", (l) => (l.causes[0].lieu = "../base/src/a.rs:1:1")],
     ["un lieu des deux préfixes", (l) => (l.causes[0].lieu = "base/lecteurs/src/a.rs:1:1")],
     ["un lieu de la base au chemin de plus de 120 caractères", (l) => (l.causes[0].lieu = `base/src/${"a".repeat(109)}.rs:1:1`)],
+    ["un lieu au préfixe texte/ doublé", (l) => (l.causes[0].lieu = "texte/texte/src/langue.rs:1:1")],
+    ["un lieu dans texte/ hors de src/", (l) => (l.causes[0].lieu = "texte/x/a.rs:1:1")],
+    ["un lieu dans texteX/src/", (l) => (l.causes[0].lieu = "texteX/src/a.rs:1:1")],
+    ["un lieu des textes qui remonte par ../", (l) => (l.causes[0].lieu = "../texte/src/a.rs:1:1")],
+    ["un lieu des textes et de la base", (l) => (l.causes[0].lieu = "texte/base/src/a.rs:1:1")],
+    ["un lieu des textes au chemin de plus de 120 caractères", (l) => (l.causes[0].lieu = `texte/src/${"a".repeat(108)}.rs:1:1`)],
     ["un code inconnu", (l) => (l.causes[0].code = "acces-refuse")],
     ["un compte au-delà de 1 000", (l) => (l.causes[0].n = 1001)],
     ["un compte à zéro", (l) => (l.regles[0].n = 0)],
