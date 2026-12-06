@@ -837,16 +837,24 @@ fn cles_qui_taisent(manifeste: &str) -> Vec<String> {
 /// Ce qui fait taire `crate_in_macro_def` sans le nommer : son groupe, `clippy::all`, `warnings`.
 const TAIRE: [&str; 4] = ["crate_in_macro_def", "suspicious", "all", "warnings"];
 
+/// Le corps de `trp!` (texte/src/langue.rs), épinglé (T3-gardes-macros-01) : son `crate` sans `$` peut être relayé à
+/// une macro d'aide (`$crate::relais!(crate::ui::imprimer(…))`) qui le recevrait en jeton et écrirait sans le mot
+/// `crate` un autre module de l'appelant. Comparé jeton par jeton, la mise en page ne compte pas.
+const CORPS_DE_TRP: &str = "($fr:literal, $en:literal $(, $arg:expr)* $(,)?) => {
+    crate::ui::imprimer(&if $crate::langue::anglais() { format!($en $(, $arg)*) } else { format!($fr $(, $arg)*) })
+};";
+
 /// T1-gardes-01 : une macro exportée d'une crate du dépôt qui écrit `crate` sans `$` atteint la crate qui l'appelle,
 /// hors de la vue de `le_bas_n_importe_pas_le_haut`. Dans chaque racine de RACINES_DU_PROGRAMME hors de src, le corps
 /// de chaque `macro_rules!` est lu, à toute profondeur (module en ligne, corps de fonction ; T2-gardes-macros-03) :
-/// hors de `trp`, aucun `crate` qui ne soit un `$crate`, quelle que soit la suite (`use crate as a;` compris) ; une
-/// seule `trp`, dont chaque `crate` sans `$` est suivi de `::ui::imprimer`, et il y en a un, sinon la dette est à
-/// retirer. Clippy refuse aussi `crate::` (`crate_in_macro_def`, groupe `suspicious`, `-D warnings` de verifier.sh),
-/// et seule `trp!` le fait taire : le nom du lint paraît une seule fois en tout, dans un attribut de `trp` ; aucun
-/// jeton n'y nomme `warnings`, `clippy::suspicious` ni `clippy::all` (G2 : `allow(warnings)` le tait aussi), ni
-/// `clippy` hors d'un chemin `clippy::` (un `cfg(clippy)` montrerait à clippy une autre macro que celle compilée) ;
-/// aucune clé de `TAIRE` dans le manifeste de l'espace de travail ni dans ceux des crates.
+/// hors de `trp`, aucun `crate` qui ne soit un `$crate`, quelle que soit la suite (`use crate as a;` compris).
+/// Une seule `trp`, au corps
+/// épinglé (`CORPS_DE_TRP`), dont chaque `crate` sans `$` est suivi de `::ui::imprimer`, et il y en a un, sinon la
+/// dette est à retirer. Clippy refuse aussi `crate::` (`crate_in_macro_def`, groupe `suspicious`, `-D warnings` de
+/// verifier.sh), et seule `trp!` le fait taire : le nom du lint paraît une seule fois en tout, dans un attribut de
+/// `trp` ; aucun jeton n'y nomme `warnings`, `clippy::suspicious` ni `clippy::all` (G2 : `allow(warnings)` le tait
+/// aussi), ni `clippy` hors d'un chemin `clippy::` (un `cfg(clippy)` montrerait à clippy une autre macro que celle
+/// compilée) ; aucune clé de `TAIRE` dans le manifeste de l'espace de travail ni dans ceux des crates.
 ///
 /// raccourci : un niveau de lint réglé hors des fichiers lus n'est pas vu : `rustflags` de .cargo/config.toml, la
 /// variable RUSTFLAGS, un `-A` ajouté à la commande clippy de verifier.sh (fonction `clippy`) ; chacun tairait
@@ -929,6 +937,13 @@ fn seule_trp_nomme_l_appelant() {
         "crate_in_macro_def nommé {mentions} fois dans {crates:?} (une seule admise, sur trp : {taire}, {ou}) ; \
          une autre macro exportée nommerait l'appelant sans que la garde des couches le voie :\n{}",
         ecarts.join("\n")
+    );
+    let attendu: TokenStream = CORPS_DE_TRP.parse().unwrap();
+    assert_eq!(
+        corps.to_string(),
+        attendu.to_string(),
+        "le corps de trp! (texte/src/langue.rs) a changé : CORPS_DE_TRP en est la copie épinglée, à reprendre après \
+         relecture ; un `crate` passé à une autre macro y nommerait un module de l'appelant hors de MONTANT_DE_TRP"
     );
     let appelant = crate_sans_dollar(corps, vers);
     assert!(
