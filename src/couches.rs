@@ -66,9 +66,7 @@ const MONTANTS: &[(&str, &str)] = &[
     // langue : la langue forcée et la lecture seule lues dans les paramètres ; `trp!` imprime par `ui`.
     ("langue", "parametres"),
     ("langue", "ui"),
-    // socle : les fichiers qui obéissent à la lecture seule de l'autotest, l'identité qui pose le dossier de root
-    // (machine).
-    ("socle", "autotest"),
+    // socle : l'identité qui pose le dossier de root (machine).
     ("socle", "machine"),
 ];
 

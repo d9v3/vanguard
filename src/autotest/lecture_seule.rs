@@ -173,6 +173,18 @@ pub(crate) fn refuse_dossier() -> bool {
     active() && EXEMPTE.get().is_none()
 }
 
+/// Ce que l'interrupteur dit au socle (`socle::poser_lecture_seule`, posé par main avant tout le reste) : le socle ne
+/// connaît pas l'autotest (src/couches.rs) ; ses points d'entrée (`ecrire_atomique`, `ecriture_sure`, l'attente d'un
+/// verrou) le consultent par là.
+pub(crate) fn pour_le_socle() -> crate::socle::LectureSeule {
+    crate::socle::LectureSeule {
+        refuse_fichier,
+        refuse_dossier,
+        sans_attente,
+        refus,
+    }
+}
+
 /// L'erreur rendue à une écriture refusée : ses appelants l'ignorent ou la notent, comme un disque en lecture seule.
 pub(crate) fn refus() -> std::io::Error {
     std::io::Error::new(

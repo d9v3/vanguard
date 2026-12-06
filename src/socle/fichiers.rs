@@ -7,8 +7,77 @@
 #![cfg_attr(target_os = "linux", warn(clippy::arithmetic_side_effects, clippy::as_conversions))]
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use crate::{tr, trf};
+
+/// La lecture seule de l'autotest telle que le socle la consulte, posée au démarrage (main, `poser_lecture_seule`) :
+/// le socle ne connaît pas l'autotest (src/couches.rs, lot 2 de van-socle). C'est une promesse (l'autotest, l'aperçu
+/// d'une correction, la porte des assistants : rien ne change) : absente, elle est tenue pour posée, et toute écriture
+/// d'état est refusée (fermé sur l'inconnu), jamais permise.
+#[derive(Clone, Copy)]
+pub(crate) struct LectureSeule {
+    /// L'écriture de ce fichier est-elle refusée ?
+    pub(crate) refuse_fichier: fn(&std::path::Path) -> bool,
+    /// Écrire dans un dossier d'état est-il refusé ?
+    pub(crate) refuse_dossier: fn() -> bool,
+    /// Un verrou tenu ailleurs doit-il être laissé tout de suite (l'aperçu d'une correction) ?
+    pub(crate) sans_attente: fn() -> bool,
+    /// L'erreur rendue à une écriture refusée.
+    pub(crate) refus: fn() -> std::io::Error,
+}
+
+static LECTURE_SEULE: OnceLock<LectureSeule> = OnceLock::new();
+
+/// Pose la lecture seule de l'autotest, une fois, au démarrage (main) ; un second appel ne change rien.
+pub(crate) fn poser_lecture_seule(lecture_seule: LectureSeule) {
+    let _ = LECTURE_SEULE.set(lecture_seule);
+}
+
+/// La lecture seule posée au démarrage, si elle l'a été.
+#[cfg(not(test))]
+fn lecture_seule() -> Option<&'static LectureSeule> {
+    LECTURE_SEULE.get()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Ce fil fait comme si la lecture seule n'avait pas été posée (`sans_lecture_seule`).
+    static SANS_LECTURE_SEULE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sous `cargo test`, `main` ne tourne pas : la lecture seule est posée au premier besoin, par le même constructeur
+/// que main (`autotest::lecture_seule::pour_le_socle`), sauf sur un fil qui joue son absence.
+#[cfg(test)]
+fn lecture_seule() -> Option<&'static LectureSeule> {
+    if SANS_LECTURE_SEULE.get() {
+        return None;
+    }
+    Some(LECTURE_SEULE.get_or_init(crate::autotest::lecture_seule::pour_le_socle))
+}
+
+/// L'écriture de `chemin` est-elle refusée ? Toujours, sans lecture seule posée.
+fn refuse_fichier(chemin: &std::path::Path) -> bool {
+    lecture_seule().is_none_or(|l| (l.refuse_fichier)(chemin))
+}
+
+/// Écrire dans un dossier d'état est-il refusé ? Toujours, sans lecture seule posée.
+fn refuse_dossier() -> bool {
+    lecture_seule().is_none_or(|l| (l.refuse_dossier)())
+}
+
+/// L'erreur d'une écriture refusée ; sans lecture seule posée, la sienne, qui dit pourquoi.
+fn refus() -> std::io::Error {
+    lecture_seule().map_or_else(
+        || {
+            std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "lecture seule inconnue (non posée au démarrage) / read only unknown (not set at startup)",
+            )
+        },
+        |l| (l.refus)(),
+    )
+}
 
 /// Écrit d'abord un fichier temporaire, le force sur le disque, puis le renomme à la place de l'ancien :
 /// une coupure, un Ctrl-C ou une clé arrachée laissent soit l'ancienne base, soit la nouvelle, jamais une
@@ -33,8 +102,8 @@ pub(crate) fn ecrire_atomique_date(
     // volaient leur fichier temporaire, et le second renommage échouait (vu dans les tests sous Wine).
     static ECRITURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     // Pendant un autotest, aucune écriture d'état ne passe (une règle y apprendrait son « déjà vu »).
-    if crate::autotest::lecture_seule::refuse_fichier(chemin) {
-        return Err(crate::autotest::lecture_seule::refus());
+    if refuse_fichier(chemin) {
+        return Err(refus());
     }
     if let Some(d) = chemin.parent() {
         std::fs::create_dir_all(d)?;
@@ -282,7 +351,7 @@ fn trop_gros(max: u64) -> std::io::Error {
 /// prépare d'avance liens et fichiers.
 pub(crate) fn ecriture_sure(dossier: &std::path::Path) -> bool {
     // Pendant un autotest, rien ne s'écrit (sauf ses propres fichiers, dans le fil qui les écrit).
-    if crate::autotest::lecture_seule::refuse_dossier() {
+    if refuse_dossier() {
         return false;
     }
     // Les tests écrivent dans leurs dossiers jetables, même lancés en root dans `unshare -r` (verifier.sh), où /tmp
@@ -632,9 +701,10 @@ impl Verrou {
 }
 
 /// L'attente d'un verrou tenu ailleurs : aucune pour l'aperçu d'une correction (un seul essai), qui lit sans verrou
-/// plutôt que de faire attendre la fenêtre une dizaine de secondes ; `attente` sinon.
+/// plutôt que de faire attendre la fenêtre une dizaine de secondes ; `attente` sinon, et aussi sans lecture seule
+/// posée (l'écriture, elle, y est déjà refusée).
 fn attente_permise(attente: std::time::Duration) -> std::time::Duration {
-    if crate::autotest::lecture_seule::sans_attente() {
+    if lecture_seule().is_some_and(|l| (l.sans_attente)()) {
         std::time::Duration::ZERO
     } else {
         attente
@@ -916,6 +986,27 @@ mod tests {
         drop((l1, l2));
         assert!(Verrou::prendre(&dossier, "appareils.verrou", false, court).is_ok());
         std::fs::remove_dir_all(&dossier).unwrap();
+    }
+
+    /// Lot 2 de van-socle : sans lecture seule posée au démarrage, rien ne s'écrit (fermé sur l'inconnu) ; posée et
+    /// relevée, la même écriture passe, le refus venait donc bien de l'absence.
+    #[test]
+    fn lecture_seule_absente_refuse_l_ecriture() {
+        let dossier = crate::essais::Jetable::nouveau("sans-lecture-seule");
+        let fichier = dossier.join("etat.json");
+        SANS_LECTURE_SEULE.set(true);
+        let ecrit = ecrire_atomique(&fichier, b"{}");
+        let sure = ecriture_sure(&dossier);
+        SANS_LECTURE_SEULE.set(false);
+        assert_eq!(
+            ecrit.map_err(|e| e.kind()),
+            Err(std::io::ErrorKind::PermissionDenied),
+            "écriture permise sans lecture seule posée"
+        );
+        assert!(!sure, "dossier d'état écrivable sans lecture seule posée");
+        assert!(std::fs::symlink_metadata(&fichier).is_err(), "fichier créé");
+        ecrire_atomique(&fichier, b"{}").unwrap();
+        assert!(ecriture_sure(&dossier));
     }
 
     /// Vérification de Fable n° 2, lecture L1 et L8 : sous l'interrupteur de l'aperçu d'une correction, un verrou
