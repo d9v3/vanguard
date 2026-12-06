@@ -348,7 +348,8 @@ async fn main() {
     // Le journal prêté aux fils du socle (le socle ne connaît pas le journal : src/couches.rs), avant tout le reste :
     // un fil refusé plus bas est noté comme avant.
     socle::fil::poser_journal(journal::pour_les_fils());
-    // La lecture seule de l'autotest prêtée au socle, avant toute écriture : absente, le socle refuserait tout.
+    // La lecture seule de l'autotest prêtée au socle, avant toute écriture : absente, le socle refuserait ses
+    // écritures d'état.
     socle::poser_lecture_seule(autotest::lecture_seule::pour_le_socle());
     // Les enfants de ce processus avant qu'il ait rien lancé : un exec garde le numéro et les enfants du programme
     // d'avant, qui ne sont pas de Vanguard (le bilan et le veilleur ne les écartent pas, voir `chasse::de_vanguard`).

@@ -15,9 +15,9 @@ use std::thread::{Builder, JoinHandle, Scope, ScopedJoinHandle};
 static DIT: AtomicBool = AtomicBool::new(false);
 
 /// Ce que le journal de Vanguard prête aux fils, posé au démarrage (main, `poser_journal`) : le socle ne connaît pas
-/// le journal (src/couches.rs, lot 2 de van-socle). Absent, rien n'est avalé : le refus reste dit à l'écran (sortie
-/// d'erreur), et la panique d'un travail fait ici reste rattrapée (sans garde ouverte, le crochet la dit comme un
-/// plantage, jamais moins).
+/// le journal (src/couches.rs, lot 2 de van-socle). Absent, rien n'est avalé : le refus est dit une fois à l'écran
+/// (sortie d'erreur), puis rendu en erreur à l'appelant, et la panique d'un travail fait ici reste rattrapée (sans
+/// garde ouverte, le crochet la dit comme un plantage, jamais moins).
 #[derive(Clone, Copy)]
 pub(crate) struct Journal {
     /// Note un refus au journal des erreurs (rien pendant une note au journal : voir `refuse`).

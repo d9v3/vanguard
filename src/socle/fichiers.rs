@@ -13,8 +13,9 @@ use crate::{tr, trf};
 
 /// La lecture seule de l'autotest telle que le socle la consulte, posée au démarrage (main, `poser_lecture_seule`) :
 /// le socle ne connaît pas l'autotest (src/couches.rs, lot 2 de van-socle). C'est une promesse (l'autotest, l'aperçu
-/// d'une correction, la porte des assistants : rien ne change) : absente, elle est tenue pour posée, et toute écriture
-/// d'état est refusée (fermé sur l'inconnu), jamais permise.
+/// d'une correction, la porte des assistants : rien ne change) : absente, elle est tenue pour posée (fermé sur
+/// l'inconnu) : `ecrire_atomique` et `ecriture_sure` refusent ; un verrou exclusif, une marque et la protection du
+/// dossier local se font comme en lecture seule active (ils ne la consultaient pas avant le lot non plus).
 #[derive(Clone, Copy)]
 pub(crate) struct LectureSeule {
     /// L'écriture de ce fichier est-elle refusée ?
