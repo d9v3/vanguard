@@ -786,17 +786,22 @@ fn crate_sans_dollar(corps: TokenStream, vers: &str) -> Vec<bool> {
 }
 
 /// Les clés de manifeste qui font taire `crate_in_macro_def` (le lint, ses groupes, `warnings`) : un nom de `TAIRE`
-/// suivi de `=`, seul, guillemeté, au bout d'une clé pointée (`clippy.all`) ou dans une table en ligne.
+/// suivi, après ses guillemets et tout blanc, de `=` (seul, au bout d'une clé pointée `clippy.all`, dans une table en
+/// ligne), de `.` (clé pointée `suspicious.level`) ou de `]` sur une ligne d'en-tête (`[workspace.lints.clippy.all]`,
+/// que cargo lit comme la forme en ligne ; T2-gardes-macros-02). `features = ["all"]` n'est pas un en-tête.
 fn cles_qui_taisent(manifeste: &str) -> Vec<String> {
     manifeste
         .lines()
         .filter(|l| !l.trim_start().starts_with('#'))
         .filter(|l| {
+            let en_tete = l.trim_start().starts_with('[');
             TAIRE.iter().any(|nom| {
                 l.match_indices(nom).any(|(i, _)| {
                     let avant = l[..i].chars().next_back();
-                    let apres = l[i + nom.len()..].trim_start_matches(['"', '\'', ' ']);
-                    !avant.is_some_and(|c| c.is_alphanumeric() || c == '_') && apres.starts_with('=')
+                    let apres =
+                        l[i + nom.len()..].trim_start_matches(|c: char| c == '"' || c == '\'' || c.is_whitespace());
+                    !avant.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                        && (apres.starts_with(['=', '.']) || (en_tete && apres.starts_with(']')))
                 })
             })
         })
@@ -901,6 +906,11 @@ fn seule_trp_nomme_l_appelant() {
         "clippy.all = \"allow\"",
         "clippy = { suspicious = \"allow\" }",
         "warnings='allow'",
+        "[workspace.lints.clippy.suspicious]",
+        "[workspace.lints.clippy.\"crate_in_macro_def\"]",
+        "suspicious.level = \"allow\"",
+        "[workspace.lints.rust.warnings]",
+        "all\t= \"allow\"",
     ] {
         assert_eq!(cles_qui_taisent(cle), [cle], "{cle}");
     }
@@ -910,6 +920,8 @@ fn seule_trp_nomme_l_appelant() {
         "tall = 1",
         "all_x = 1",
         "pedantic = \"warn\"",
+        "[workspace.lints.clippy]",
+        "x = [ \"all\" ]",
     ] {
         assert!(cles_qui_taisent(cle).is_empty(), "{cle}");
     }
