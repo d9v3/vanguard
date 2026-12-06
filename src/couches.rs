@@ -66,7 +66,9 @@ const MONTANTS: &[(&str, &str)] = &[
     // langue : la langue forcée et la lecture seule lues dans les paramètres ; `trp!` imprime par `ui`.
     ("langue", "parametres"),
     ("langue", "ui"),
-    // socle : l'identité qui pose le dossier de root (machine).
+    // socle : la descente sans lien de la Console (ouvrir_console.rs : `machine::linux::garde::ouvrir`, poignées de
+    // Windows), propre à Vanguard et laissée là exprès ; le profil de Windows lu par personnel.rs
+    // (`machine::windows::environnement`).
     ("socle", "machine"),
 ];
 
