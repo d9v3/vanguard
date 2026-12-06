@@ -749,16 +749,40 @@ fn le_bas_n_importe_pas_le_haut() {
     );
 }
 
-/// Les mots et signes de `flux` à plat (les groupes ouverts, un littéral pour un mot vide), les mots sans leur `r#`.
+/// Les mots et signes de `flux` à plat (les groupes ouverts entre leurs délimiteurs, un littéral pour un mot vide), les
+/// mots sans leur `r#`. Les délimiteurs gardent chaque voisin dans son groupe : `$( crate::x )*` donne `$`, `(`,
+/// `crate`, jamais `$`, `crate` (T2-gardes-macros-01).
 fn jetons_a_plat(flux: TokenStream, sortie: &mut Vec<String>) {
     for t in flux {
         match t {
-            TokenTree::Group(g) => jetons_a_plat(g.stream(), sortie),
+            TokenTree::Group(g) => {
+                let (ouvre, ferme) = match g.delimiter() {
+                    proc_macro2::Delimiter::Parenthesis => ("(", ")"),
+                    proc_macro2::Delimiter::Brace => ("{", "}"),
+                    proc_macro2::Delimiter::Bracket => ("[", "]"),
+                    proc_macro2::Delimiter::None => ("", ""),
+                };
+                sortie.push(ouvre.to_string());
+                jetons_a_plat(g.stream(), sortie);
+                sortie.push(ferme.to_string());
+            }
             TokenTree::Ident(id) => sortie.push(id.unraw().to_string()),
             TokenTree::Punct(p) => sortie.push(p.as_char().to_string()),
             TokenTree::Literal(_) => sortie.push(String::new()),
         }
     }
+}
+
+/// Pour chaque `crate` sans `$` de `corps` (le corps d'une macro) : suivi ou non de `::{vers}::imprimer`.
+fn crate_sans_dollar(corps: TokenStream, vers: &str) -> Vec<bool> {
+    let mut mots = Vec::new();
+    jetons_a_plat(corps, &mut mots);
+    let suite = [":", ":", vers, ":", ":", "imprimer"];
+    mots.iter()
+        .enumerate()
+        .filter(|(i, m)| *m == "crate" && i.checked_sub(1).and_then(|j| mots.get(j)).is_none_or(|d| d != "$"))
+        .map(|(i, _)| mots.get(i + 1..i + 1 + suite.len()).is_some_and(|s| s == suite))
+        .collect()
 }
 
 /// Les clés de manifeste qui font taire `crate_in_macro_def` (le lint, ses groupes, `warnings`) : un nom de `TAIRE`
@@ -857,19 +881,18 @@ fn seule_trp_nomme_l_appelant() {
     );
     let (de, vers) = MONTANT_DE_TRP;
     assert_eq!(de, TEXTE);
-    let mut mots = Vec::new();
-    jetons_a_plat(corps, &mut mots);
-    let suite = [":", ":", vers, ":", ":", "imprimer"];
-    let appelant: Vec<bool> = mots
-        .iter()
-        .enumerate()
-        .filter(|(i, m)| *m == "crate" && i.checked_sub(1).and_then(|j| mots.get(j)).is_none_or(|d| d != "$"))
-        .map(|(i, _)| mots.get(i + 1..i + 1 + suite.len()).is_some_and(|s| s == suite))
-        .collect();
+    let appelant = crate_sans_dollar(corps, vers);
     assert!(
         !appelant.is_empty() && appelant.iter().all(|b| *b),
         "trp! doit écrire `crate::{vers}::imprimer` sans `$`, et aucun autre `crate::` sans `$` ({appelant:?}) : un \
          autre nommerait un module de l'appelant hors de MONTANT_DE_TRP ; plus aucun, retirer la dette"
+    );
+    // Le corps de trp!, sur des corps inventés : `crate` en tête d'une répétition `$( … )*` n'est pas un `$crate`.
+    let lire = |corps: &str| crate_sans_dollar(corps.parse().unwrap(), "ui");
+    assert_eq!(lire("crate::ui::imprimer(&$a); $crate::x()"), [true]);
+    assert_eq!(
+        lire("crate::ui::imprimer(&$a); $(crate::journal::x(&$arg);)*"),
+        [true, false]
     );
     // La lecture des manifestes, sur des textes inventés.
     for cle in [
