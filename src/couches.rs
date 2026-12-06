@@ -23,7 +23,7 @@
 //! comparés sans leur `r#`) : aucun attribut `path` (direct, par `cfg_attr`, dans les jetons d'une macro, vers quelque
 //! fichier que ce soit), sauf la preuve de Kani de sqlite.rs vérifiée à l'arbre ; ni `include!`, ni `macro_use` ;
 //! `include_str!` et `include_bytes!` dans un module `#[cfg(test)]` seulement (des données d'essai) ; aucun `unsafe`
-//! dans une `macro_rules!`, que le refus de l'unsafe de la crate ne juge pas.
+//! dans les jetons d'une macro, définie ou appelée, ou d'un attribut, que le refus de l'unsafe de la crate ne juge pas.
 //!
 //! La crate de base (base/, van-base : adresses, chemins, empreintes, JSONC, nombres, fiche du système, fenêtre
 //! unique) est du bas sous le même régime : Cargo l'empêche d'importer Vanguard, et ses fichiers suivent les mêmes
@@ -773,11 +773,12 @@ fn jetons_a_plat(flux: TokenStream, sortie: &mut Vec<String>) {
     }
 }
 
-/// Pour chaque `crate` sans `$` de `corps` (le corps d'une macro) : suivi ou non de `::{vers}::imprimer`.
+/// Pour chaque `crate` sans `$` de `corps` (le corps d'une macro) : suivi ou non de `::{vers}::imprimer(`, l'appel
+/// même (`crate::ui::imprimer::autre` n'en est pas un).
 fn crate_sans_dollar(corps: TokenStream, vers: &str) -> Vec<bool> {
     let mut mots = Vec::new();
     jetons_a_plat(corps, &mut mots);
-    let suite = [":", ":", vers, ":", ":", "imprimer"];
+    let suite = [":", ":", vers, ":", ":", "imprimer", "("];
     mots.iter()
         .enumerate()
         .filter(|(i, m)| *m == "crate" && i.checked_sub(1).and_then(|j| mots.get(j)).is_none_or(|d| d != "$"))
@@ -847,6 +848,11 @@ const TAIRE: [&str; 4] = ["crate_in_macro_def", "suspicious", "all", "warnings"]
 /// `clippy` hors d'un chemin `clippy::` (un `cfg(clippy)` montrerait à clippy une autre macro que celle compilée) ;
 /// aucune clé de `TAIRE` dans le manifeste de l'espace de travail ni dans ceux des crates.
 ///
+/// raccourci : un niveau de lint réglé hors des fichiers lus n'est pas vu : `rustflags` de .cargo/config.toml, la
+/// variable RUSTFLAGS, un `-A` ajouté à la commande clippy de verifier.sh (fonction `clippy`) ; chacun tairait
+/// crate_in_macro_def sans rien rougir ici (la lecture des corps de macro, elle, ne dépend pas de clippy). À lire ici
+/// si l'un d'eux règle un jour un niveau de lint.
+///
 /// raccourci : un chemin sans `crate` (`ui::imprimer`, `self::`, `super::`) dans le corps d'une macro se lit lui aussi
 /// dans le module de l'appel, et une `macro_rules!` engendrée par l'appel d'une autre macro n'est pas lue : ni l'un ni
 /// l'autre ne rougit ici. À fermer par une lecture de chaque chemin des corps de macro quand une de ces crates
@@ -863,7 +869,7 @@ fn seule_trp_nomme_l_appelant() {
         crates.contains(&TEXTE_SRC),
         "texte/src n'est plus une racine : {crates:?}"
     );
-    let (de, vers) = MONTANT_DE_TRP;
+    let (_, vers) = MONTANT_DE_TRP;
     let (mut mentions, mut ecarts, mut trp, mut lus) = (0, Vec::new(), Vec::new(), 0);
     let mut manifestes = vec!["Cargo.toml".to_string()];
     for dossier in &crates {
@@ -905,7 +911,7 @@ fn seule_trp_nomme_l_appelant() {
             }
         }
     }
-    assert!(lus >= 20, "trop peu de fichiers lus dans {crates:?} : {lus}");
+    assert!(lus >= 22, "trop peu de fichiers lus dans {crates:?} : {lus}");
     for manifeste in &manifestes {
         let texte = std::fs::read_to_string(depot.join(manifeste)).unwrap();
         ecarts.extend(
@@ -924,7 +930,6 @@ fn seule_trp_nomme_l_appelant() {
          une autre macro exportée nommerait l'appelant sans que la garde des couches le voie :\n{}",
         ecarts.join("\n")
     );
-    assert_eq!(de, TEXTE);
     let appelant = crate_sans_dollar(corps, vers);
     assert!(
         !appelant.is_empty() && appelant.iter().all(|b| *b),
@@ -944,6 +949,7 @@ fn seule_trp_nomme_l_appelant() {
     // Le corps de trp!, sur des corps inventés : `crate` en tête d'une répétition `$( … )*` n'est pas un `$crate`.
     let lire = |corps: &str| crate_sans_dollar(corps.parse().unwrap(), "ui");
     assert_eq!(lire("crate::ui::imprimer(&$a); $crate::x()"), [true]);
+    assert_eq!(lire("crate::ui::imprimer::autre(&$a)"), [false]);
     assert_eq!(
         lire("crate::ui::imprimer(&$a); $(crate::journal::x(&$arg);)*"),
         [true, false]
@@ -2048,6 +2054,20 @@ impl Forme<'_> {
             self.ecarts.push(format!(
                 "{fichier} : `path` dans un attribut (cfg_attr ou jetons d'une macro) : refusé"
             ));
+        } else if nom == "unsafe" {
+            // T1-gardes-02 : des jetons de macro ne sont jugés que là où on les développe. Le `forbid(unsafe_code)`
+            // d'une crate ne voit pas une macro exportée qu'elle n'appelle pas elle-même, et rustc tait `unsafe_code`
+            // dans le code venu de la macro d'une autre crate : un bloc `unsafe` dans `trp!` passait clippy et la
+            // compilation des deux cibles le 6 déc. 2026, sans aucune levée. Le mot est refusé dans tous les jetons
+            // opaques (corps d'une `macro_rules!`, appel de macro, attribut ; `r#` compris), donc aussi dans une
+            // `macro_rules!` engendrée par un appel, `m! { macro_rules! x { … } }` (T2-gardes-macros-04) : ces crates
+            // refusent l'unsafe, aucun jeton légitime n'y porte ce mot.
+            // raccourci : une macro d'une dépendance appelée dans un corps, qui écrirait elle-même `unsafe`, n'est pas
+            // lue ; à fermer si une de ces crates prend une dépendance à macros.
+            self.ecarts.push(format!(
+                "{fichier} : `unsafe` dans la macro ou l'attribut (jetons jugés seulement où on les développe ; rustc \
+                 n'en dit rien dans une autre crate)"
+            ));
         }
     }
 
@@ -2139,33 +2159,6 @@ impl<'ast> Visit<'ast> for Forme<'ast> {
         self.mot(&id.unraw().to_string(), false);
     }
 
-    // T1-gardes-02 : le corps d'une `macro_rules!` n'est jugé que là où on la développe. Le `forbid(unsafe_code)`
-    // d'une crate ne voit pas une macro exportée qu'elle n'appelle pas elle-même, et rustc tait `unsafe_code` dans le
-    // code venu de la macro d'une autre crate : un bloc `unsafe` dans `trp!` passait clippy et la compilation des deux
-    // cibles le 6 déc. 2026, sans aucune levée. Le mot est refusé dans toute `macro_rules!` (`r#` compris).
-    // raccourci : une `macro_rules!` engendrée par l'appel d'une autre macro (`m! { macro_rules! x { … } }`), ou une
-    // macro d'une dépendance appelée dans le corps, ne sont pas lues ; à fermer si une crate du dépôt en écrit une.
-    fn visit_item_macro(&mut self, m: &'ast syn::ItemMacro) {
-        if m.mac
-            .path
-            .segments
-            .last()
-            .is_some_and(|s| s.ident.unraw() == "macro_rules")
-        {
-            let mut mots = Vec::new();
-            jetons_a_plat(m.mac.tokens.clone(), &mut mots);
-            if mots.iter().any(|w| w == "unsafe") {
-                let nom = m.ident.as_ref().map_or_default(|n| n.unraw().to_string());
-                self.ecarts.push(format!(
-                    "{} : `unsafe` dans la macro `{nom}` (jugé seulement où on la développe ; rustc n'en dit rien \
-                     dans une autre crate)",
-                    self.fichier
-                ));
-            }
-        }
-        visit::visit_item_macro(self, m);
-    }
-
     fn visit_meta_list(&mut self, l: &'ast syn::MetaList) {
         self.visit_path(&l.path);
         self.jetons(l.tokens.clone(), true);
@@ -2185,8 +2178,8 @@ impl<'ast> Visit<'ast> for Forme<'ast> {
 /// `include_str!` et `include_bytes!` hors d'un module `#[cfg(test)]` (appelées ou renommées par un `use`) ; un module
 /// dont le nom contient « tests » ou un module-fichier `essais` hors de `#[cfg(test)]`, tout élément après un module
 /// `#[cfg(test)]` (sauf la preuve de Kani, sous `#[cfg(kani)]`), une coupe du texte brut imitée (`coupe_imitee`), et
-/// le mot `unsafe` dans une `macro_rules!` (T1-gardes-02). `path` n'est lu que dans un attribut (`let path = …` est
-/// du code). Limite dans l'en-tête de ce fichier (`raccourci :`).
+/// le mot `unsafe` dans les jetons d'une macro ou d'un attribut (T1-gardes-02). `path` n'est lu que dans un attribut
+/// (`let path = …` est du code). Limite dans l'en-tête de ce fichier (`raccourci :`).
 fn forme_des_lecteurs(fichier: &str, texte: &str) -> (Vec<String>, usize) {
     forme_d_une_crate(LECTEURS_SRC, fichier, texte)
 }
@@ -2437,8 +2430,10 @@ fn forme_des_lecteurs_aux_bornes() {
             "`include_str`",
         ),
         ("lib.rs", "m! { include_str!(\"x\") }", "`include_str`"),
-        // `unsafe` dans une `macro_rules!`, exportée ou non, à toute profondeur, `r#` compris (T1-gardes-02). Écrit
-        // `unsafe{` et `unsafe\nfn` : le compte de l'unsafe de verifier.sh lit le texte, et syn lit le même arbre.
+        // `unsafe` dans une `macro_rules!`, exportée ou non, à toute profondeur, `r#` compris (T1-gardes-02), ou
+        // engendrée par l'appel d'une autre macro (T2-gardes-macros-04). Écrit `unsafe{` et `unsafe\nfn` : le compte
+        // de l'unsafe de verifier.sh lit le texte, et syn lit le même arbre.
+        ("lib.rs", "m! { macro_rules! x { () => { unsafe{} }; } }", unsafe_),
         (
             "lib.rs",
             "#[macro_export]\nmacro_rules! m { () => { unsafe{ f() } }; }",

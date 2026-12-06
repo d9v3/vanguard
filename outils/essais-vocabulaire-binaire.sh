@@ -12,7 +12,8 @@
 #      texte d'une fonction jamais appelée et le nom d'une variable lue par env! n'y sont pas (absents nommés) ; le
 #      texte vivant y est. C'est ce que le contrôle attrape d'une ruse : un texte que rustc ne garde pas.
 #   6. Branché dans outils/compiler-version.sh avant l'écriture du repère (le bloc lu tel quel, l'outil remplacé par un
-#      faux) : un refus arrête le script, un vert le laisse continuer avec les deux programmes et chaque OUT_DIR.
+#      faux) : un refus arrête le script, un vert le laisse continuer avec les quatre racines (--sources), les deux
+#      programmes et chaque OUT_DIR.
 # Lancé par outils/verifier.sh (étape « vocabulaire-binaire ») ; code 77 (sauté) sans rustc pour le cas 5.
 #   outils/essais-vocabulaire-binaire.sh
 set -uo pipefail
@@ -85,8 +86,9 @@ attendre "« bloqué » dans aucun programme" 1 "« bloqué »" "$T/src/porte/a.
 if grep -qF "« alerte »" "$T/sortie"; then ko "un morceau présent nommé absent"; else ok "seul l'absent est nommé"; fi
 # --sources répété (une racine par crate) : chaque dossier est lu, pas le dernier seul (G3 de la passe 2 de van-texte).
 mkdir -p "$T/autre"
+printf 'fn c() { tr!("Accès bloqué", "x"); }\n' >"$T/autre/c.rs"
 lancer --sources "$T/src" --sources "$T/autre" --vocabulaire "$T/voc.txt" -- "$T/linux" "$T/windows"
-attendre "« bloqué » cherché dans chaque --sources" 1 "$T/src/porte/a.rs"
+attendre "« bloqué » cherché dans chaque --sources" 1 "$T/src/porte/a.rs" "$T/autre/c.rs"
 # Le seul « bloqué » est celui du bloc : effacé, il ne compte pas.
 programme "$T/linux" "$T/voc.txt" "…alerte…pare-feu…bloqu"
 lancer --vocabulaire "$T/voc.txt" -- "$T/linux"
@@ -230,8 +232,9 @@ else
   if [ "$CODE" = 0 ] && grep -qx apres "$T/sortie" &&
     grep -qF -- "--vocabulaire $T/cibles/x86_64-pc-windows-gnu/release/build/vanguard-b/out/vocabulaire.txt" "$T/appel" &&
     grep -qF -- "--vocabulaire $T/cibles/x86_64-unknown-linux-musl/release/build/vanguard/a/out/vocabulaire.txt" "$T/appel" &&
+    grep -qF -- "--sources src --sources base/src --sources lecteurs/src --sources texte/src " "$T/appel" &&
     grep -qE -- '-- [^ ]+/x86_64-unknown-linux-musl/release/vanguard [^ ]+/x86_64-pc-windows-gnu/release/vanguard\.exe$' "$T/appel"; then
-    ok "un vert laisse continuer, les deux programmes et chaque OUT_DIR donnés"
+    ok "un vert laisse continuer, les quatre racines, les deux programmes et chaque OUT_DIR donnés"
   else
     ko "le contrôle de compiler-version.sh n'est pas appelé comme il faut (code $CODE) : $(cat "$T/appel" 2>/dev/null)"
   fi

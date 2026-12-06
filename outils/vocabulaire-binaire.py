@@ -193,7 +193,9 @@ def controler(args: argparse.Namespace) -> int:
             for f in sorted(Path(dossier).rglob("*.rs")):
                 try:
                     fichiers[f] = f.read_text(encoding="utf-8", errors="replace")
-                except OSError:
+                except OSError as e:
+                    # Une aide au message seulement : le refus est déjà décidé ; un fichier sauté se dit.
+                    print(f"  · {f} illisible ({e.strerror or e}) : sauté, il ne nomme aucun absent", file=sys.stderr)
                     continue
         for m in absents:
             texte = m.decode("utf-8")

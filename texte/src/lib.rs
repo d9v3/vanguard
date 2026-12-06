@@ -16,7 +16,7 @@
 //! macro quand une macro de plus que celles des textes en écrira un.
 
 // Ne juge pas le corps d'une macro exportée que la crate n'appelle pas elle-même (trp!…) : src/couches.rs refuse le
-// mot `unsafe` dans toute `macro_rules!` (`Forme`).
+// mot `unsafe` dans les jetons de toute macro, définie ou appelée (`Forme`).
 #![forbid(unsafe_code)]
 // Deux règles de clippy pour les bibliothèques publiées, qui ne visaient pas ce code tant qu'il était dans Vanguard :
 // un `#[must_use]` et une section « # Errors » sur chaque fonction `pub`. Son seul appelant est Vanguard, dans ce
