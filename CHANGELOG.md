@@ -27,6 +27,8 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
 - **README et guides de la clé : 31 hôtes joints en HTTPS (28 écrits) et 77 cas de régression (74 écrits).** Le
   contrôle des chiffres garde maintenant aussi les hôtes, les cas du corpus et les preuves de Kani, et lit les deux
   guides de la clé : annoncer moins d'hôtes qu'il n'y en a, c'est se tromper dans le mauvais sens.
+- Le dépôt s'appelle maintenant d9v3/vanguard ; la page est https://d9v3.github.io/vanguard/ (l'ancienne adresse de
+  la page ne répond plus).
 - Banc d'essais : la nuit de fuzzing en six parts au lieu de quatre (la plus grosse prenait tout le délai, une part
   annulée perdait son corpus), et une garde qui refuse une répartition au-delà de 80 % du délai ; le travail Linux
   de la CI a 80 min au lieu de 60. L'oracle du fuzzing des gestes Windows oubliait cinq actes qui portent un nom
@@ -2909,7 +2911,7 @@ La 0.95 n'a pas été publiée : tout son travail est dans cette version.
   un programme qui n'a pas cette garde.
 - **PowerShell en fenêtre cachée** dans un lancement automatique : dit en information, plus en alerte.
 - **Une relecture de sécurité** a corrigé de nombreux faux « sain » ; la page des fonctions se publie toute seule
-  à chaque version (https://d9v3.github.io/vanguard-beta/).
+  à chaque version (https://d9v3.github.io/vanguard/).
 
 ## 20 octobre 2026 : version 0.81
 

@@ -26,6 +26,8 @@ example, finds it, to rebuild it if needed.
 - **README and key guides: 31 hosts reached over HTTPS (28 written) and 77 regression cases (74 written).** The
   number check now also guards the hosts, the corpus cases and the Kani proofs, and reads both key guides: announcing
   fewer hosts than there are is a mistake in the wrong direction.
+- The repository is now called d9v3/vanguard; the page is https://d9v3.github.io/vanguard/ (the page's former address
+  no longer answers).
 - Test bench: the fuzzing night in six parts instead of four (the largest took the whole time limit, and a cancelled
   part lost its corpus), and a guard that refuses a split above 80 % of the limit; the CI's Linux job gets 80 min
   instead of 60. The oracle of the Windows actions fuzzing forgot five actions that carry a long name, which made the
@@ -2743,7 +2745,7 @@ Version 0.95 was not published: all its work is in this version.
   (PE DependentLoadFlags), even when run from a USB key or Downloads; deployment refuses a program without this guard.
 - **PowerShell in a hidden window** in an automatic start: reported as information, no longer as an alert.
 - **A security review** fixed many false "safe" results; the features page now publishes itself with each version
-  (https://d9v3.github.io/vanguard-beta/).
+  (https://d9v3.github.io/vanguard/).
 
 ## October 20, 2026: version 0.81
 
