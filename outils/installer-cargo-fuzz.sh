@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# cargo-fuzz pour la CI (outils/fuzz.sh, étape fuzz de verifier.sh) : le programme que ses auteurs publient, à
-# l'empreinte épinglée ici (celle que GitHub a notée pour la publication), dans ~/.cargo/bin. taiki-e/install-action
-# ne connaît pas cargo-fuzz : « fallback: none » refusait, et la CI tombait avant les tests.
+# cargo-fuzz pour le fuzzing de nuit de la CI (travail « fuzzing », outils/fuzz.sh) : le programme que ses auteurs
+# publient, à l'empreinte épinglée ici (celle que GitHub a notée pour la publication), dans ~/.cargo/bin.
+# taiki-e/install-action ne connaît pas cargo-fuzz : « fallback: none » refusait, et la CI tombait avant les tests.
 # Monter la version : la nouvelle empreinte se lit avec
 #   gh api repos/rust-fuzz/cargo-fuzz/releases/tags/<version> -q '.assets[]|select(.name|test("linux-musl"))|.digest'
 set -euo pipefail

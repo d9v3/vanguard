@@ -61,7 +61,7 @@ Réponses à l'utilisateur en français, claires, avec le pourquoi.
 - Vanguard ne vise plus macOS (ni code, ni compilation, ni binaire publié). Nomenclatures : sur master, le travail
   « nomenclatures » de ci.yml les produit et les atteste (actions/attest) ; `publier-version.sh` les refait ici, les
   compare et vérifie l'attestation avant de publier.
-- CI (`.github/workflows/ci.yml`) : à chaque envoi sur master, `outils/verifier.sh --ci` (tout sauf Wine), vraies
+- CI (`.github/workflows/ci.yml`) : à chaque envoi sur master, `outils/verifier.sh --ci` (tout sauf Wine et le fuzzing), vraies
   distributions, vrai Windows, compilation reproductible et le .exe livré essayé sur Windows ; la nuit, les mêmes si
   le code a changé (`.github/hors-code.txt`), et toujours cargo audit, cargo deny et 5 min de fuzzing par cible. GitHub
   lance la nuit avec souvent des heures de retard : `gh run list --workflow ci.yml --event schedule` avant de la croire

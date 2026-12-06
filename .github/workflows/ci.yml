@@ -1,7 +1,7 @@
 # Intégration continue. Le travail principal lance outils/verifier.sh, la vérification complète de l'ordinateur de
 # l'auteur (mise en forme, clippy sans remarque sur les deux cibles, tests, la suite refaite sans Internet, scripts
-# PowerShell, shell et Python, extensions, essais des outils de la clé, liens internes, dépendances, failles connues,
-# banc de fuzzing), sauf Wine : une seule logique, la même ici et là-bas, au lieu d'une copie qui divergeait. Il tourne
+# PowerShell, shell et Python, extensions, essais des outils de la clé, liens internes, dépendances, failles connues),
+# sauf Wine et le fuzzing (celui de la nuit, plus bas) : une seule logique, la même ici et là-bas, au lieu d'une copie qui divergeait. Il tourne
 # à chaque envoi sur master (la publication du jour) et à chaque demande de fusion, avec le garde-fou de
 # confidentialité. Sur un vrai Windows de GitHub (PowerShell, registre, winget) : à chaque envoi et à chaque demande de
 # fusion, la nuit si le code a changé, et à la demande (gh workflow run ci.yml) ; la compilation reproductible et
@@ -58,11 +58,11 @@ jobs:
           fetch-depth: 0
       # Compilateurs C : YARA-X (par wasmtime) compile un petit fichier C pour chaque cible ; musl-gcc pour Linux, le
       # gcc de MinGW pour Windows (et le préprocesseur de windres, pour l'icône et le manifeste). La chaîne Rust est
-      # celle de rust-toolchain.toml, avec ses cibles et ses composants ; nightly pour le banc de fuzzing seulement.
+      # celle de rust-toolchain.toml, avec ses cibles et ses composants. Ni nightly ni cargo-fuzz : le fuzzing tourne
+      # la nuit (travail « fuzzing ») ; verifier.sh --ci dit son étape sautée, sans échouer (EXCLUES_CI).
       - name: Rust, cibles et outils de compilation croisée
         run: |
           rustup toolchain install
-          rustup toolchain install nightly --profile minimal
           sudo apt-get update -qq
           sudo apt-get install -y -qq musl-tools gcc-mingw-w64-x86-64 shellcheck
           git branch -f master origin/master 2>/dev/null || true
@@ -81,8 +81,6 @@ jobs:
         with:
           tool: cargo-audit@0.22.2,cargo-deny@0.20.2,zizmor@1.31.1,cargo-vet@0.10.3,cargo-cyclonedx@0.5.9
           fallback: none
-      - name: cargo-fuzz
-        run: outils/installer-cargo-fuzz.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # La vérification de l'ordinateur de l'auteur, sans Wine (pas de Wine ici ; le vrai Windows est plus bas).
       - name: outils/verifier.sh

@@ -173,15 +173,17 @@ else
   ko "passage complet : une étape sautée ou jamais lancée n'y est pas un échec (juger_etape de verifier.sh)"
 fi
 # Sous --ci : une étape sautée est un échec (nomenclatures, relectures…), sauf les exclusions nommées
-# (preuves-compilees, Kani absent de la CI) ; une étape absente aussi (oubliée, tuée), sauf celles que --ci ne lance
-# pas exprès (Wine) ; une exclusion d'un genre ne vaut pas pour l'autre.
+# (preuves-compilees, Kani absent de la CI ; fuzzing, fait la nuit), et seulement sous --ci ; une étape absente aussi
+# (oubliée, tuée), sauf celles que --ci ne lance pas exprès (Wine) ; une exclusion d'un genre ne vaut pas pour l'autre.
 if [[ -s $juge && $(juger --ci "" sautee nomenclatures) == echec && $(juger --ci "" sautee relectures) == echec &&
   $(juger --ci "" sautee) == echec && $(juger --ci "" sautee preuves-compilees) == partiel &&
+  $(juger --ci "" sautee fuzzing) == partiel && $(juger --ci "" absente fuzzing) == echec &&
+  $(juger "" "" sautee fuzzing) == echec &&
   $(juger --ci "" absente tests-windows) == partiel && $(juger --ci "" absente regression-detection-windows) == partiel &&
   $(juger --ci "" absente nomenclatures) == echec && $(juger --ci "" absente) == echec &&
   $(juger --ci "" absente preuves-compilees) == echec && $(juger --ci "" sautee tests-windows) == echec &&
   $(juger --ci "" ok nomenclatures) == vert ]]; then
-  ok "--ci : une étape sautée ou absente est un échec, sauf les exclusions nommées (preuves-compilees ; Wine)"
+  ok "--ci : une étape sautée ou absente est un échec, sauf les exclusions nommées (preuves-compilees, fuzzing ; Wine)"
 else
   ko "--ci : une étape sautée ou absente n'y est pas un échec, ou une exclusion nommée l'est (juger_etape)"
 fi

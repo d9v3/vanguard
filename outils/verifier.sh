@@ -340,7 +340,7 @@ rejeu_powershell() {
 # Le banc de fuzzing (fuzz/) compilé, puis chaque cible passée quelques secondes (VANGUARD_FUZZ_SECONDES, 5 par
 # défaut) : une cible que la moindre modification de src/ a cassée se voit à la vérification suivante, pas au
 # prochain lancement à la main ; la CI y passe cinq minutes par cible chaque nuit. Sautée sans cargo-fuzz ou sans la
-# chaîne nightly (outils/fuzz.sh le dit).
+# chaîne nightly (outils/fuzz.sh le dit) : c'est le cas du travail linux de la CI, à chaque envoi (EXCLUES_CI).
 fuzzing() { budget_fuzz_ci && bash outils/fuzz.sh tout "${VANGUARD_FUZZ_SECONDES:-5}"; }
 
 # La nuit de fuzzing de la CI tient dans son délai : la plus grosse part (cibles ÷ parts, arrondi au-dessus) fois la
@@ -862,12 +862,15 @@ raisons_des_sautes() {
 # avec leur raison, EXCLUES_CI. Lue telle quelle par outils/essais-verifier.sh.
 #   preuves-compilees : Kani n'est pas installé dans la CI (lourd) ; le passage complet de la livraison l'exige, et
 #                       outils/preuves.sh lance les preuves chaque jeudi (veille de nuit).
+#   fuzzing           : le travail linux de ci.yml n'installe plus cargo-fuzz (13 min de runner par envoi pour 5 s
+#                       par cible) ; le travail « fuzzing » de la nuit y passe 5 min par cible, et le passage complet
+#                       de la livraison l'exige. Le budget de la nuit (budget_fuzz_ci) est encore jugé à chaque envoi.
 # Sous --ci, une étape absente (jamais lancée, ou tuée avant d'écrire son état) est aussi un échec : une étape
 # oubliée dans la liste laisserait sinon la CI verte (relecture 0.95, V-8). Seules exceptions, celles que --ci ne
 # lance pas exprès, nommées dans ABSENTES_CI :
 #   tests-windows, regression-detection-windows, fenetre-windows : pas de Wine dans la CI ; le travail Windows (vrai
 #                       Windows) fait tourner leur cargo test.
-EXCLUES_CI=(preuves-compilees)
+EXCLUES_CI=(preuves-compilees fuzzing)
 ABSENTES_CI=(tests-windows regression-detection-windows fenetre-windows)
 juger_etape() { # état [nom de l'étape]
   case $1 in
