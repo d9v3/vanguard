@@ -212,6 +212,8 @@ def serveur(nom):
     s = Serveur(("127.0.0.1", 0), Gestion)
     s.daemon_threads = True
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    # TLS 1.2 au moins, écrit : le défaut d'OpenSSL le fait déjà ici, mais un Python plus vieux pourrait descendre.
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(os.path.join(TRAVAIL, f"{nom}.pem"), os.path.join(TRAVAIL, f"{nom}.key"))
     s.socket = ctx.wrap_socket(s.socket, server_side=True)
     threading.Thread(target=s.serve_forever, daemon=True).start()
