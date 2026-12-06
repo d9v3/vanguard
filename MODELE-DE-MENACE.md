@@ -1226,7 +1226,7 @@ commande refuse de démarrer (code 2) tant qu'elle n'a pas été essayée sur un
   que la lecture reconnaît à son nom (macros de texte, liste blanche, macros d'essais, `concat`, `include`, `test`,
   `bench`) donné à autre chose : définition (`macro_rules!`, `macro`), `use` qui le renomme ou le tire d'un autre
   paquet, appel par le chemin d'un autre paquet (seules les macros de texte elles-mêmes, au premier niveau de
-  `src/langue.rs`, sont définies sous leur nom), le nom
+  `texte/src/langue.rs`, sont définies sous leur nom, et appelées de leur crate, `van_texte`, lue elle aussi), le nom
   d'un paquet admis pris par un module, un `use` ou un `extern crate` (`mod alloc`), un `extern crate` d'un paquet
   non admis, un chemin du programme vers un nom réservé qui passe par un module (`crate::pont::tr!`, où `pont` peut
   être un autre paquet ; seule exception, `crate::ui::tr`, admis si `src/ui.rs` réexporte la vraie macro), et, dans
@@ -1241,7 +1241,7 @@ commande refuse de démarrer (code 2) tant qu'elle n'a pas été essayée sur un
   par son profil publié (`overflow-checks = true`, aucun réglage pour un seul paquet ni pour la compilation)
   (`outils/essais-signature.sh`) : un changement y demande une relecture voulue. Un profil posé par une configuration
   de cargo hors du dépôt (`~/.cargo/config.toml`, un dossier parent) n'est pas vérifié : prévu au lot Signature. Les crates des lecteurs (`lecteurs/`,
-  `vanguard-lecteurs`) et de base (`base/`, `van-base`) sont les seules
+  `vanguard-lecteurs`), de base (`base/`, `van-base`) et des textes (`texte/`, `van-texte`) sont les seules
   dépendances par chemin admises, nommées une à une (aucun motif `van-*`) : chacune membre de l'espace de travail, sa bibliothèque
   seule, sans script ni paquet de compilation, sans fonction dans le programme (`essais` réservée aux essais, résolveur
   3 lu par un vrai lecteur de TOML, l'arbre compilé relu par `outils/caisses-fenetre.sh --vanguard`, et la recette

@@ -1164,7 +1164,7 @@ to start (code 2) until it has been tried on a real Windows.
   as a name the reading recognises by its name (text macros, allow-list, test macros, `concat`, `include`, `test`,
   `bench`) given to something else: a definition (`macro_rules!`, `macro`), a `use` that renames it or takes it from
   another package, a call through another package's path (only the text macros themselves, at the top level of
-  `src/langue.rs`, are defined under their name), an
+  `texte/src/langue.rs`, are defined under their name, and called from their crate, `van_texte`, read too), an
   allowed package's name taken by a module, a `use` or an `extern crate` (`mod alloc`), an `extern crate` of a package
   that is not allowed, a program path to a reserved name that goes through a module (`crate::bridge::tr!`, where
   `bridge` can be another package; only exception, `crate::ui::tr`, allowed if `src/ui.rs` re-exports the real
@@ -1179,7 +1179,8 @@ to start (code 2) until it has been tried on a real Windows.
   package or for the build) (`outils/essais-signature.sh`): a change there calls for a deliberate review. A profile
   set by a cargo configuration outside the repository (`~/.cargo/config.toml`, a parent folder) is not checked:
   planned for the Signature batch. The
-  readers crate (`lecteurs/`, `vanguard-lecteurs`) and the base crate (`base/`, `van-base`) are the only path
+  readers crate (`lecteurs/`, `vanguard-lecteurs`), the base crate (`base/`, `van-base`) and the text crate
+  (`texte/`, `van-texte`) are the only path
   dependencies allowed, named one by one (no `van-*` pattern): each a workspace
   member, its library
   only, with no build script or build dependency, and no feature in the program (`essais` kept for the tests,
