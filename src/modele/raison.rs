@@ -370,7 +370,7 @@ mod tests {
             }
             n
         }
-        // Tout le programme : src/, base/src/, lecteurs/src/.
+        // Tout le programme : chaque racine de RACINES_DU_PROGRAMME.
         let n: usize = crate::essais::sources_du_programme()
             .iter()
             .map(|(d, _)| compter(d))

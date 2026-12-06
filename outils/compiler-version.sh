@@ -197,7 +197,7 @@ rm -f "$REPERE"
 COMMIT=$(git rev-parse HEAD 2>/dev/null || echo inconnu)
 PROPRE=non
 # Ce que les programmes intègrent : vanguard, sa fenêtre (fenetre/, dont l'empreinte est gravée dans vanguard), sa
-# crate des lecteurs (lecteurs/) et sa crate de base (base/).
+# crate des lecteurs (lecteurs/), sa crate de base (base/) et sa crate des textes (texte/).
 ARBRE=(src build.rs assets Cargo.toml Cargo.lock .cargo rust-toolchain.toml fenetre base lecteurs texte)
 if [[ $COMMIT != inconnu && -z $(git status --porcelain -- "${ARBRE[@]}" 2>/dev/null) ]]; then
   PROPRE=oui

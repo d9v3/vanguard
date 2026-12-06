@@ -47,7 +47,7 @@ example, finds it, to rebuild it if needed.
   addresses, Windows paths, fingerprints, JSON with comments, numbers, the system's record and the single-window
   rule, with nothing of Vanguard; the check of release signatures never goes through this base. A crash in one of
   its files keeps its location (`base/src/…`) in the report and in the batch sent.
-- Architecture: the third crate, `van-texte` (folder `texte/`), second batch of the common base: the bilingual text
+- Architecture: the third crate, `van-texte` (folder `texte/`), third batch of the common base: the bilingual text
   macros, the interface language and the services' risk levels. The language no longer reads Vanguard's settings:
   they are lent to it at startup (the requested language, otherwise the system's, as before); the display does not
   change. It is admitted by the same closed guards as `van-base`, and a crash in one of its files keeps its location

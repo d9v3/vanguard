@@ -174,7 +174,8 @@ winresource = "0.1.34"
 syn = { version = "3.0.9", default-features = false, features = ["full", "parsing", "visit"] }
 proc-macro2 = { version = "1.0.107", default-features = false }
 
-# Les lints de tout l'espace de travail (Vanguard, base/ et lecteurs/, chacun par `[lints] workspace = true`) : une seule liste.
+# Les lints de tout l'espace de travail (Vanguard et chaque crate du dépôt, chacune par `[lints] workspace = true`) :
+# une seule liste.
 [lints]
 workspace = true
 

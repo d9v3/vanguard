@@ -372,8 +372,8 @@ const EXTERNES: &[(&str, &str)] = &[(
     "flatpak, dépôt Flathub ajouté avant une installation acceptée",
 )];
 
-/// Les sources du programme hors tests (`essais::sources_du_programme` : src/, base/src/, lecteurs/src/), par chemin
-/// relatif préfixé : (chemin, code sans le module de tests ni les commentaires).
+/// Les sources du programme hors tests (`essais::sources_du_programme` : chaque racine de RACINES_DU_PROGRAMME), par
+/// chemin relatif préfixé : (chemin, code sans le module de tests ni les commentaires).
 fn sources() -> Vec<(String, String)> {
     fn parcourir(base: &Path, prefixe: &str, dossier: &Path, sortie: &mut Vec<(String, String)>) {
         let mut entrees: Vec<_> = std::fs::read_dir(dossier)

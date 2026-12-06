@@ -1572,7 +1572,9 @@ mkdir -p "$T/cargo-noeuds-vides" && printf '#!/bin/sh\nprintf %%s %q\n' \
   '{"packages":[{"id":"v","name":"vanguard","source":null,"targets":[],"dependencies":[]},{"id":"b","name":"van-base","source":null,"targets":[],"dependencies":[]},{"id":"l","name":"vanguard-lecteurs","source":null,"targets":[],"dependencies":[]},{"id":"t","name":"van-texte","source":null,"targets":[],"dependencies":[]}],"resolve":{"nodes":[]}}' \
   >"$T/cargo-noeuds-vides/cargo" && chmod +x "$T/cargo-noeuds-vides/cargo"
 garde_copie && { vu=$(PATH="$T/cargo-noeuds-vides:$PATH" garde_compilation "$G") || :; } &&
-  [[ $vu == *"arbre résolu : van-base sans nœud ni dépendance lue"* && $vu == *"arbre résolu non vérifié"* ]] &&
+  [[ $vu == *"arbre résolu : van-base sans nœud ni dépendance lue"* &&
+    $vu == *"arbre résolu : vanguard-lecteurs sans nœud ni dépendance lue"* &&
+    $vu == *"arbre résolu : van-texte sans nœud ni dépendance lue"* && $vu == *"arbre résolu non vérifié"* ]] &&
   ok "garde de compilation : cargo metadata aux nœuds résolus vides : non vérifié" ||
   ko "garde de compilation : nœuds résolus vides pas vus ($vu)"
 # Passe 2 du lot van-base (B1-garde-signature-5) : le profil du programme publié, lu par tomllib.

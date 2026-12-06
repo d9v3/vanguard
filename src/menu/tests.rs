@@ -1201,17 +1201,17 @@ fn levable(element: &str) -> bool {
     }
 }
 
-/// Les fautes d'un fichier de src/ envers le refus de l'`unsafe` (`unsafe_code`), lues sur le texte blanchi
-/// (`blanchi`) : un commentaire ou une chaîne n'y fait ni attribut, ni module, ni accolade. `fuzze` dit si le banc
-/// de fuzzing le lit, `racine` si c'est la racine de la crate. La racine refuse (`deny`) ; un module fuzzé refuse
-/// sans recours (`forbid`) et ne lève rien : c'est la seconde ceinture, le banc imposant déjà ce refus par le
-/// compilateur (`chaque_cible_du_banc_refuse_unsafe`). Ailleurs, le refus se lève par `allow` seul sur sa ligne,
-/// sous une ligne de commentaire qui dit pourquoi : en tête d'un fichier (pas la racine), ou sur une fonction, un
-/// `impl`, un bloc `extern`, un `static` ou un module écrit sur place (`levable`). Jamais sur du code écrit
-/// ailleurs, qui en hériterait sans la montrer : ni module hors ligne, ni `include!`, ni macro définie sous la
-/// levée (`heritiers`). Nulle part une macro qui écrirait un module, un `include!` ou une levée là où on l'appelle,
-/// ni `include` renommé ; nulle part un `cfg_attr`, un `expect` ou un `warn` : la levée doit se lire telle quelle,
-/// sur toutes les plateformes.
+/// Les fautes d'un fichier du programme (chaque racine de RACINES_DU_PROGRAMME) envers le refus de l'`unsafe`
+/// (`unsafe_code`), lues sur le texte blanchi (`blanchi`) : un commentaire ou une chaîne n'y fait ni attribut, ni
+/// module, ni accolade. `fuzze` dit si le banc de fuzzing le lit, `racine` si c'est la racine de la crate. La racine
+/// refuse (`deny`) ; un module fuzzé refuse sans recours (`forbid`) et ne lève rien : c'est la seconde ceinture, le
+/// banc imposant déjà ce refus par le compilateur (`chaque_cible_du_banc_refuse_unsafe`). Ailleurs, le refus se lève
+/// par `allow` seul sur sa ligne, sous une ligne de commentaire qui dit pourquoi : en tête d'un fichier (pas la
+/// racine), ou sur une fonction, un `impl`, un bloc `extern`, un `static` ou un module écrit sur place (`levable`).
+/// Jamais sur du code écrit ailleurs, qui en hériterait sans la montrer : ni module hors ligne, ni `include!`, ni macro
+/// définie sous la levée (`heritiers`). Nulle part une macro qui écrirait un module, un `include!` ou une levée là où
+/// on l'appelle, ni `include` renommé ; nulle part un `cfg_attr`, un `expect` ou un `warn` : la levée doit se lire
+/// telle quelle, sur toutes les plateformes.
 fn fautes_envers_l_unsafe(texte: &str, fuzze: bool, racine: bool) -> Vec<String> {
     const NOM: &str = "unsafe_code";
     const DENY: &str = "#![deny(unsafe_code)]";
@@ -1380,11 +1380,12 @@ fn chaque_cible_du_banc_refuse_unsafe() {
 }
 
 /// Le compilateur refuse l'`unsafe` partout où il ne sert pas (`fautes_envers_l_unsafe`) : la racine le refuse, les
-/// modules que lit le banc de fuzzing (`modules_fuzzes`, les lecteurs de données hostiles) le refusent sans
-/// recours, et chaque module ou élément qui appelle le système le lève pour lui seul, en disant pourquoi. Aucune
-/// exception : un lecteur fuzzé qui aurait besoin d'`unsafe` le confierait à un petit module voisin, hors du banc.
-/// Les racines des crates bibliothèques (base/src/lib.rs, lecteurs/src/lib.rs, texte/src/lib.rs) le refusent sans recours, comme un
-/// module fuzzé. Un `forbid` ôté, un module ajouté au banc sans lui, ou une levée sans raison arrêtent ce test.
+/// modules que lit le banc de fuzzing (`modules_fuzzes`, les lecteurs de données hostiles) le refusent sans recours, et
+/// chaque module ou élément qui appelle le système le lève pour lui seul, en disant pourquoi. Aucune exception : un
+/// lecteur fuzzé qui aurait besoin d'`unsafe` le confierait à un petit module voisin, hors du banc. Les racines des
+/// crates bibliothèques (le lib.rs de chaque racine de RACINES_DU_PROGRAMME hors de src) le refusent sans recours,
+/// comme un module fuzzé. Un `forbid` ôté, un module ajouté au banc sans lui, ou une levée sans raison arrêtent ce
+/// test.
 #[test]
 fn chaque_module_fuzze_refuse_unsafe() {
     let racine = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1395,8 +1396,9 @@ fn chaque_module_fuzze_refuse_unsafe() {
         .into_iter()
         .map(|(d, _)| d.canonicalize().unwrap())
         .collect();
-    // La racine de chaque crate bibliothèque (base/src/lib.rs, lecteurs/src/lib.rs, texte/src/lib.rs) refuse l'unsafe sans recours :
-    // sans elle, un `unsafe` y passerait sans aucune levée (aucun lint de l'espace de travail ne le refuse).
+    // La racine de chaque crate bibliothèque (le lib.rs de chaque racine de RACINES_DU_PROGRAMME hors de src) refuse
+    // l'unsafe sans recours : sans elle, un `unsafe` y passerait sans aucune levée (aucun lint de l'espace de travail
+    // ne le refuse).
     let bibliotheques: Vec<std::path::PathBuf> = racines
         .iter()
         .filter(|d| **d != src)
@@ -1420,7 +1422,7 @@ fn chaque_module_fuzze_refuse_unsafe() {
     );
     assert!(
         fuzzes.keys().all(|m| fichiers.contains(m)),
-        "un module fuzzé hors de src/, base/src/ et lecteurs/src/"
+        "un module fuzzé hors de chaque racine de RACINES_DU_PROGRAMME"
     );
     let racine = racine.canonicalize().unwrap();
     let mut fautes = Vec::new();
@@ -1503,7 +1505,7 @@ fn les_essais_n_ecrivent_pas_dans_le_dossier_temporaire() {
     .collect();
     let racine = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut trouves = std::collections::BTreeMap::new();
-    // Le programme (src/, base/src/, lecteurs/src/) et ses essais du dehors (tests/), par nom depuis le dépôt.
+    // Le programme (chaque racine de RACINES_DU_PROGRAMME) et ses essais du dehors (tests/), par nom depuis le dépôt.
     let mut a_voir: Vec<_> = crate::essais::sources_du_programme()
         .into_iter()
         .map(|(d, _)| d)
@@ -1932,9 +1934,10 @@ fn le_mode_d_emploi_de_la_cle_cite_chaque_outil() {
     assert_eq!(manquants, Vec::<String>::new());
 }
 
-/// Le tableau Structure de CONTRIBUTING.md et CONTRIBUTING.en.md nomme chaque fichier de src/, base/src/ et lecteurs/src/ : par son chemin,
-/// son nom seul dans une ligne qui en groupe plusieurs (`dns.rs`, `wifi.rs`), ou un dossier qui le contient quand
-/// la ligne vaut pour tout ce dossier (`src/machine/linux/`). Un module ajouté sans sa ligne arrête ce test.
+/// Le tableau Structure de CONTRIBUTING.md et CONTRIBUTING.en.md nomme chaque fichier de chaque racine de
+/// RACINES_DU_PROGRAMME : par son chemin, son nom seul dans une ligne qui en groupe plusieurs (`dns.rs`, `wifi.rs`), ou
+/// un dossier qui le contient quand la ligne vaut pour tout ce dossier (`src/machine/linux/`). Un module ajouté sans sa
+/// ligne arrête ce test.
 #[test]
 fn le_tableau_structure_nomme_chaque_module() {
     let fichiers: Vec<String> = {

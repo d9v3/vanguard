@@ -527,7 +527,7 @@ pub(crate) mod tests {
     #[test]
     fn aucun_source_n_a_de_morceau_de_la_marque() {
         let m = marque_d_essai();
-        // Le programme (src/, base/src/, lecteurs/src/) et ses essais du dehors (tests/).
+        // Le programme (chaque racine de RACINES_DU_PROGRAMME) et ses essais du dehors (tests/).
         let mut a_lire: Vec<_> = crate::essais::sources_du_programme()
             .into_iter()
             .map(|(d, _)| d)

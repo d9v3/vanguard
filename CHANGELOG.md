@@ -50,7 +50,7 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   adresses IP, chemins de Windows, empreintes, JSON à commentaires, nombres, fiche du système et règle de la fenêtre
   unique, sans rien de Vanguard ; la vérification des signatures des versions, elle, ne passe jamais par ce socle. Un
   plantage dans l'un de ses fichiers garde son emplacement (`base/src/…`) dans le compte rendu et le lot envoyé.
-- Architecture : la troisième crate, `van-texte` (dossier `texte/`), deuxième lot du socle : les macros de texte
+- Architecture : la troisième crate, `van-texte` (dossier `texte/`), troisième lot du socle : les macros de texte
   bilingues, la langue de l'interface et les niveaux de risque des services. La langue n'y lit plus les réglages de
   Vanguard : ils lui sont prêtés au démarrage (langue demandée, sinon celle du système, comme avant) ; l'affichage
   ne change pas. Elle est admise par les mêmes gardes fermées que `van-base`, et un plantage dans l'un de ses

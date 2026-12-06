@@ -1015,13 +1015,13 @@ fn racines_hors_des_membres(membres: &[String], racines: &[&str]) -> Vec<String>
 /// B1-demenagement-couverture : chaque crate membre de l'espace de travail a ses sources dans
 /// `essais::RACINES_DU_PROGRAMME`, que reprennent les gardes générales qui lisent le code comme du texte (adresses
 /// et prises réseau, commandes lancées, lectures de /proc, sceau, baisses, unsafe, hygiène, appels système ; les
-/// essais qui cherchent un nom propre à Vanguard lisent src/ seul). Une 3e crate ajoutée aux membres sans y être
+/// essais qui cherchent un nom propre à Vanguard lisent src/ seul). Une crate de plus ajoutée aux membres sans y être
 /// échapperait à toutes ces gardes sans bruit : elle arrête cet essai.
 #[test]
 fn chaque_crate_membre_est_lue() {
     let manifeste = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
     let membres = membres_de_l_espace(&manifeste);
-    assert!(membres.len() >= 3, "membres lus : {membres:?}");
+    assert!(membres.len() >= 4, "membres lus : {membres:?}");
     let racines: Vec<&str> = crate::essais::RACINES_DU_PROGRAMME.iter().map(|(d, _)| *d).collect();
     let ecarts = racines_hors_des_membres(&membres, &racines);
     assert!(
@@ -2036,8 +2036,8 @@ fn forme_des_lecteurs(fichier: &str, texte: &str) -> (Vec<String>, usize) {
     forme_d_une_crate(LECTEURS_SRC, fichier, texte)
 }
 
-/// Les mêmes règles de forme pour un fichier de `dossier` (`LECTEURS_SRC` ou `BASE_SRC`) : la crate de base n'a pas
-/// d'exception, la sortie de Kani n'est admise que dans lecteurs/src/sqlite.rs.
+/// Les mêmes règles de forme pour un fichier de `dossier` (chaque racine de RACINES_DU_PROGRAMME hors de src) : seule
+/// la sortie de Kani est admise, dans lecteurs/src/sqlite.rs ; aucune autre exception.
 fn forme_d_une_crate(dossier: &str, fichier: &str, texte: &str) -> (Vec<String>, usize) {
     let chemin = format!("{dossier}/{fichier}");
     let arbre = syn::parse_file(texte).unwrap_or_else(|e| panic!("{chemin} : illisible ({e:?})"));
@@ -2103,8 +2103,8 @@ fn fichiers_rs(dossier: &Path, liste: &mut Vec<PathBuf>) {
     }
 }
 
-/// Les écarts de forme de chaque fichier d'un dossier de crate (`LECTEURS_SRC` ou `BASE_SRC`), le nombre de
-/// fichiers lus et celui des sorties de Kani prises.
+/// Les écarts de forme de chaque fichier d'un dossier de crate (chaque racine de RACINES_DU_PROGRAMME hors de src), le
+/// nombre de fichiers lus et celui des sorties de Kani prises.
 fn forme_du_dossier(dossier: &str) -> (Vec<String>, usize, usize) {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join(dossier);
     let mut liste = Vec::new();
