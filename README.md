@@ -16,6 +16,38 @@
 
 <p align="center"><b>Version de développement : pas encore prête pour un usage réel · défensif seulement</b></p>
 
+## Vanguard et la famille Van-
+
+Vanguard est le premier logiciel d'une famille, et il en est le gardien. Les autres, en préparation, viendront se
+placer sous sa protection, chacun avec un seul métier :
+
+| Logiciel | Son métier |
+|---|---|
+| **Vanguard** | Le gardien : il protège l'ordinateur et tient la famille. |
+| **Vantools** | La trousse de dépannage : nettoyer, réparer, optimiser. |
+| **Vancommand** | Le poste de commande des agents d'IA locaux : les agents proposent, du code fixe décide. |
+| **Vanmind** | L'IA personnelle, enfermée dans un compartiment de Vancommand. |
+| **Vandesk** | La gestion d'une petite entreprise et de ses dossiers. |
+| **Vantrade** | Le suivi des placements. |
+
+Un seul maître, des règles écrites avant la première ligne de code :
+
+- **Vanguard est au-dessus, jamais un égal.** Les logiciels de la famille ne se parlent que par un seul canal local
+  qu'il tient (socket Unix sous Linux, canal nommé sous Windows) : aucun n'ouvre de port réseau pour les autres.
+- **Chacun annonce d'avance une liste fermée de ce qu'il sait faire.** Vanguard juge chaque demande et peut la
+  refuser ; aucun texte libre n'est exécuté.
+- **Seuls les programmes signés de la famille sont admis**, reconnus par le système, pas par ce qu'ils disent d'eux.
+- **Aucune baisse de protection en douce.** Ce qui affaiblit la sécurité demande l'accord de la personne, par le mot
+  de passe administrateur, un geste à la fois, et s'annule.
+- **Même allure partout** : même fenêtre, mêmes couleurs de gravité, mêmes réglages ; chacun garde sa couleur.
+
+Pourquoi : chaque logiciel de plus est une porte de plus. La famille Van- les fait toutes passer par un seul gardien,
+qui sait ce qui est normal chez chacun et le dit quand ça ne l'est plus.
+
+Aujourd'hui, seul Vanguard est publié, et il se suffit à lui-même : aucun autre logiciel de la famille n'est
+nécessaire pour s'en servir. Sa base commune est déjà en place dans ce dépôt (`base/`, `texte/`) : elle servira à
+toute la famille.
+
 ## Sécurité de Vanguard lui-même
 
 Un outil de défense qui tourne sur des ordinateurs à protéger doit d'abord être sûr lui-même. Ce qui est en place

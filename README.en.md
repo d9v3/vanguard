@@ -16,6 +16,37 @@
 
 <p align="center"><b>Development version: not ready for real-world use yet · defensive only</b></p>
 
+## Vanguard and the Van- family
+
+Vanguard is the first program of a family, and its guardian. The others, in the works, will come under its
+protection, each with a single job:
+
+| Program | Its job |
+|---|---|
+| **Vanguard** | The guardian: it protects the computer and keeps the family in line. |
+| **Vantools** | The repair kit: clean up, repair, optimize. |
+| **Vancommand** | The control room for local AI agents: agents propose, fixed code decides. |
+| **Vanmind** | The personal AI, locked in a compartment of Vancommand. |
+| **Vandesk** | Running a small business and its records. |
+| **Vantrade** | Keeping track of investments. |
+
+One master, with rules written before the first line of code:
+
+- **Vanguard stands above, never as a peer.** The programs of the family only talk through one local channel that it
+  holds (a Unix socket on Linux, a named pipe on Windows): none of them opens a network port for the others.
+- **Each one declares up front a closed list of what it can do.** Vanguard judges every request and can refuse it;
+  no free text is ever executed.
+- **Only signed programs of the family are let in**, recognized by the system, not by what they claim to be.
+- **No silent lowering of protection.** Anything that weakens security needs the person's consent, through the
+  administrator password, one step at a time, and can be undone.
+- **The same look everywhere**: same window, same severity colors, same settings; each keeps its own color.
+
+Why: every extra program is an extra door. The Van- family sends them all through one guardian, which knows what is
+normal for each and says so when it no longer is.
+
+Today only Vanguard is published, and it stands on its own: no other program of the family is needed to use it. Its
+shared foundation is already in this repository (`base/`, `texte/`) and will serve the whole family.
+
 ## Security of Vanguard itself
 
 A defense tool that runs on computers to be protected must first be safe itself. What is in place in this version,
