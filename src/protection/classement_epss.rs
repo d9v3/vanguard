@@ -447,7 +447,7 @@ mod tests {
         let adresse = format!("http://{}/epss_scores-current.csv.gz", ecoute.local_addr().unwrap());
         let fil = std::thread::spawn(move || {
             let (mut prise, _) = ecoute.accept().unwrap();
-            prise.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            prise.set_read_timeout(Some(crate::essais::LECTURE_SERVEUR)).unwrap();
             let _ = prise.read(&mut [0u8; 4096]);
             let _ = prise.write_all(&reponse);
         });
@@ -465,9 +465,8 @@ mod tests {
     }
 
     /// La liste demandée au serveur local (copie toujours à redemander, note d'un refus oubliée), gardée à `lieu`,
-    /// puis classée. Le serveur répond toujours : 60 s ne ralentissent aucun essai sain. Avec 5 s, sous Wine, la
-    /// machine chargée, une liste de 240 000 lignes est arrivée trop tard : prise pour une panne, la copie d'avant a
-    /// servi sans réserve et `telechargee_puis_rejeu_refuse` a échoué (`reserves` vide, 7 déc. 2026).
+    /// puis classée. Le serveur répond toujours : 60 s ne ralentissent aucun essai sain, et sous Wine, la machine
+    /// chargée, une liste de 240 000 lignes met du temps à passer.
     fn recu(lieu: (&str, &str), reponse: Vec<u8>, cves: &HashSet<String>) -> Result<Classement, String> {
         crate::cache::oublier_redemande_pour_essai(lieu);
         let (adresse, fil) = serveur(reponse);

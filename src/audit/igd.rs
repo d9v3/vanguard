@@ -641,7 +641,7 @@ mod tests {
                     continue;
                 };
                 c.set_nonblocking(false).unwrap();
-                c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                c.set_read_timeout(Some(crate::essais::LECTURE_SERVEUR)).unwrap();
                 let mut brut = Vec::new();
                 let mut tampon = [0u8; 4096];
                 // La demande entière : les en-têtes, puis le corps de la longueur annoncée.

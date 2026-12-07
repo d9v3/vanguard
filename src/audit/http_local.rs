@@ -321,7 +321,7 @@ mod tests {
         let port = ecoute.local_addr().unwrap().port();
         let serveur = std::thread::spawn(move || {
             let (mut c, _) = ecoute.accept().unwrap();
-            c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            c.set_read_timeout(Some(crate::essais::LECTURE_SERVEUR)).unwrap();
             let mut brut = Vec::new();
             let mut tampon = [0u8; 4096];
             // La demande entière, même arrivée en plusieurs morceaux : jusqu'au corps annoncé (4 octets).

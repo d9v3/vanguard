@@ -1040,7 +1040,7 @@ mod tests {
         let adresse = format!("http://{}/liste.txt", ecoute.local_addr().unwrap());
         let fil = std::thread::spawn(move || {
             let (mut prise, _) = ecoute.accept().unwrap();
-            prise.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            prise.set_read_timeout(Some(crate::essais::LECTURE_SERVEUR)).unwrap();
             let mut recu = vec![0u8; 4096];
             let _ = prise.read(&mut recu);
             let _ = prise.write_all(reponse);
@@ -1709,7 +1709,7 @@ mod tests {
         let adresse = format!("http://{}/liste.txt", ecoute.local_addr().unwrap());
         let fil = std::thread::spawn(move || {
             let (mut prise, _) = ecoute.accept().unwrap();
-            prise.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            prise.set_read_timeout(Some(crate::essais::LECTURE_SERVEUR)).unwrap();
             let _ = prise.read(&mut [0u8; 4096]);
             // L'autre passe, pendant la demande.
             garder_jugee(LIEU, &liste_datee(d + 2 * JOUR, 10), Some(&GARDE))

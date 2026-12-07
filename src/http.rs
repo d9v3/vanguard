@@ -670,7 +670,7 @@ mod tests {
         let adresse = format!("http://{}/", ecoute.local_addr().unwrap());
         let fil = std::thread::Builder::new().spawn(move || {
             let (mut prise, _) = ecoute.accept().unwrap();
-            prise.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            prise.set_read_timeout(Some(crate::essais::LECTURE_SERVEUR)).unwrap();
             let mut recu = vec![0u8; 65_536];
             let n = prise.read(&mut recu).unwrap_or(0);
             let _ = prise.write_all(reponse);

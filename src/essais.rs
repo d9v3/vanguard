@@ -160,6 +160,16 @@ pub const RACINES_DU_PROGRAMME: [(&str, &str); 4] = [
     ("texte/src", "texte/src/"),
 ];
 
+/// Combien un faux serveur local d'essai attend la demande de son client. Sous Wine, la machine chargée (verifier.sh
+/// lance Linux et Windows en même temps), le client a mis plus de 2 s à écrire sa demande : le serveur, lassé, répondait
+/// au chemin vide (404) ou fermait sans réponse, et cinq essais d'OSV et d'EPSS ont échoué (7 déc. 2026). Le serveur
+/// répond dès que la demande arrive : cette borne ne ralentit aucun essai sain, elle n'arrête qu'un client muet.
+#[allow(
+    dead_code,
+    reason = "ce fichier sert aussi à tests/programme.rs, qui ne s'en sert pas"
+)]
+pub const LECTURE_SERVEUR: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// `RACINES_DU_PROGRAMME` en chemins absolus : (dossier, préfixe des noms relatifs).
 #[allow(
     dead_code,
