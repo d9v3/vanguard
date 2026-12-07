@@ -9,7 +9,8 @@
 #   3. un fichier binaire et un renommage pur (aucune ligne « +++ » dans le diff) : leur nom est lu ;
 #   4. dans l'historique seul (--depot) : l'ancien nom d'un fichier renommé, un nom coupé par un retour à la ligne ;
 #   5. ce que git ne montre pas ligne à ligne : un caractère qui coupe la ligne (retour chariot, saut de page,
-#      U+2028), un fichier dit binaire (.gitattributes, ancienne version binaire, gros fichier), l'UTF-16 ;
+#      U+2028), un fichier dit binaire (.gitattributes, ancienne version binaire, gros fichier), l'UTF-16,
+#      le Latin-1 (cp1252) ;
 #   6. les réglages du dépôt qui changent ce que git affiche (textconv, encodage, sous-modules, signatures,
 #      git replace) : l'outil lit ce que git push envoie ;
 #   7. l'objet brut d'un commit ou d'une étiquette (en-tête « encoding » menteur, en-tête en plus, message après un
@@ -214,6 +215,13 @@ for forme in utf-16le utf-16be bom; do
   juger 1 "fichier en UTF-16 ($forme)"
 done
 
+# Latin-1 (cp1252) : lu en UTF-8, « é » devient U+FFFD et le compte « émile » disparaît ; la lecture cp1252 le voit.
+depot latin1
+printf 'journal : /%s/\xe9mile/x\r\n' home >journal.txt && git add journal.txt
+juger 1 "dossier personnel accentué dans un fichier Latin-1"
+depot latin1-propre
+printf 'caf\xe9 cr\xe8me, \x80 5\n' >menu.txt && git add menu.txt
+juger 0 "témoin : un fichier Latin-1 sans rien de personnel passe"
 
 depot vrai-binaire
 head -c 4096 /dev/urandom >image.bin && printf '\0\0\0' >>image.bin && git add image.bin

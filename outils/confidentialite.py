@@ -696,6 +696,34 @@ def texte_lisible(brut: bytes) -> str:
     return chaines_d_octets(brut)
 
 
+def utf8_valide(brut: bytes) -> bool:
+    try:
+        brut.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def textes_lisibles(brut: bytes) -> list:
+    """Les lectures d'un contenu : texte_lisible ; si ses octets ne sont ni de l'UTF-8 ni de l'UTF-16 (aucun NUL),
+    aussi la lecture cp1252 (Latin-1 et ses ajouts de Windows), comme pour les objets de git (lectures) : un
+    dossier personnel au nom accentué écrit en Latin-1 (« zoé ») se lit « zo » et U+FFFD en UTF-8 : le nom du compte
+    n'est plus le bon. Les deux lectures gardent les mêmes retours à la ligne : un numéro de ligne vaut pour l'une
+    comme pour l'autre."""
+    textes = [texte_lisible(brut)]
+    if b"\0" not in brut and not brut.startswith((b"\xff\xfe", b"\xfe\xff")) and not utf8_valide(brut):
+        textes.append(brut.decode("cp1252", "replace"))
+    return textes
+
+
+def trouver_partout(detecteur, textes, courriels=True):
+    """detecteur.trouver sur chaque lecture d'un contenu (textes_lisibles) ; une trouvaille de la lecture cp1252 déjà
+    faite par la première (le même terme à la même ligne) n'est pas comptée deux fois."""
+    trouves = detecteur.trouver(textes[0], courriels=courriels)
+    return trouves + [t for texte in textes[1:] for t in detecteur.trouver(texte, courriels=courriels)
+                      if t not in trouves]
+
+
 def dans_un_nom(detecteur, nom):
     """Les détails personnels d'un nom de fichier, de dossier ou de référence. Lu depuis la racine (« /nom ») : un
     dossier « home/<compte>/ » posé à la racine du dépôt est un dossier personnel comme un autre."""
@@ -786,12 +814,13 @@ def chercher_diff(detecteur, diff, brut, prefixe=""):
         if mode[:2] in ("10", "12"):
             a_lire.setdefault(sha, []).append(nom)
     for sha, _, contenu in objets(a_lire):
-        etrange = b"\0" in contenu or contenu.startswith((b"\xff\xfe", b"\xfe\xff"))
-        texte = texte_lisible(contenu)
+        # Hors UTF-8 (Latin-1…), les lignes montrées par git sont lues avec des U+FFFD : relu en entier, cp1252 aussi.
+        etrange = b"\0" in contenu or contenu.startswith((b"\xff\xfe", b"\xfe\xff")) or not utf8_valide(contenu)
+        textes = textes_lisibles(contenu)
         for nom in a_lire[sha]:
             if etrange or nom not in lus:
                 trouves += [(f"{prefixe}{nom}:{n}", terme)
-                            for terme, n in detecteur.trouver(texte, courriels=not tiers(nom))]
+                            for terme, n in trouver_partout(detecteur, textes, courriels=not tiers(nom))]
     return trouves
 
 
@@ -976,12 +1005,12 @@ def lire_objets(detecteur, shas, noms, prefixe):
             for nom in noms_d_arbre(contenu, len(sha) // 2):
                 vus.update((f"{prefixe}{nom} (nom dans un arbre)", t) for t in dans_un_nom(detecteur, nom))
         elif genre == "blob":
-            texte = texte_lisible(contenu)
             # Permis comme tiers seulement si TOUS ses noms le sont : un nom ordinaire garde la lecture stricte.
             tous = noms.get(sha, set())
             permis = bool(tous) and all(tiers(n) for n in tous)
-            for terme, _ in detecteur.trouver(texte, courriels=not permis):
-                vus.add((f"{prefixe}{min(tous) if tous else sha[:9]}", terme))
+            for texte in textes_lisibles(contenu):
+                for terme, _ in detecteur.trouver(texte, courriels=not permis):
+                    vus.add((f"{prefixe}{min(tous) if tous else sha[:9]}", terme))
     return vus
 
 
@@ -1006,7 +1035,7 @@ def depot_entier(detecteur):
         else:
             continue  # retiré du dossier de travail, ou sous-module : l'historique le lit
         trouves += [(f"{chemin}:{n}", t)
-                    for t, n in detecteur.trouver(texte_lisible(brut), courriels=not tiers(chemin))]
+                    for t, n in trouver_partout(detecteur, textes_lisibles(brut), courriels=not tiers(chemin))]
     vus = set()
     for ref in git("for-each-ref", "--format=%(refname)").split("\n"):
         vus.update(nom_de_ref(detecteur, ref) if ref else ())
