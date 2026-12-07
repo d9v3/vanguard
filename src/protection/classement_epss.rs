@@ -465,12 +465,14 @@ mod tests {
     }
 
     /// La liste demandée au serveur local (copie toujours à redemander, note d'un refus oubliée), gardée à `lieu`,
-    /// puis classée.
+    /// puis classée. Le serveur répond toujours : 60 s ne ralentissent aucun essai sain. Avec 5 s, sous Wine, la
+    /// machine chargée, une liste de 240 000 lignes est arrivée trop tard : prise pour une panne, la copie d'avant a
+    /// servi sans réserve et `telechargee_puis_rejeu_refuse` a échoué (`reserves` vide, 7 déc. 2026).
     fn recu(lieu: (&str, &str), reponse: Vec<u8>, cves: &HashSet<String>) -> Result<Classement, String> {
         crate::cache::oublier_redemande_pour_essai(lieu);
         let (adresse, fil) = serveur(reponse);
         let l = crate::cache::liste_gardee(
-            crate::http::Demande::get(&adresse, Duration::from_secs(5)),
+            crate::http::Demande::get(&adresse, Duration::from_secs(60)),
             lieu,
             Duration::ZERO,
             lisible,
