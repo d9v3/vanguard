@@ -12,8 +12,8 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
 ## 7 décembre 2026 : version 0.108.1
 
 - **Lecture du JSON : serde_json 1.0.157, qui corrige deux failles publiées le 6 décembre.** Un JSON hostile pouvait
-  épuiser la pile lu en valeur générique (RUSTSEC-2026-0649), et un morceau brut (`RawValue`) tiré d'une table
-  n'était pas validé (RUSTSEC-2026-0650). Vanguard, la fenêtre et le banc de fuzzing passent à la version corrigée.
+  épuiser la pile lu en valeur générique (RUSTSEC-2026-0650), et un morceau brut (`RawValue`) tiré d'une table
+  n'était pas validé (RUSTSEC-2026-0649). Vanguard, la fenêtre et le banc de fuzzing passent à la version corrigée.
 - Garde-fou de confidentialité (ce qui empêche un renseignement personnel d'arriver sur GitHub) : lancé en
   `python3 -I -S`, il ne peut plus être désarmé par un fichier `.pth` d'un environnement Python avant d'avoir
   commencé ; un fichier en Latin-1 est lu aussi en cp1252, pour qu'un dossier personnel au nom accentué ne passe

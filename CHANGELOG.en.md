@@ -12,8 +12,8 @@ example, finds it, to rebuild it if needed.
 ## December 7, 2026: version 0.108.1
 
 - **JSON reading: serde_json 1.0.157, which fixes two flaws published on December 6.** Hostile JSON could exhaust
-  the stack when read as a generic value (RUSTSEC-2026-0649), and a raw piece (`RawValue`) taken from a map was not
-  validated (RUSTSEC-2026-0650). Vanguard, the window and the fuzzing bench move to the fixed version.
+  the stack when read as a generic value (RUSTSEC-2026-0650), and a raw piece (`RawValue`) taken from a map was not
+  validated (RUSTSEC-2026-0649). Vanguard, the window and the fuzzing bench move to the fixed version.
 - Privacy guard (what keeps personal information off GitHub): run as `python3 -I -S`, it can no longer be disarmed
   by a `.pth` file of a Python environment before it starts; a Latin-1 file is also read as cp1252, so a home folder
   with an accented name no longer gets through.
