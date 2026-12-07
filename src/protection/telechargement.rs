@@ -175,9 +175,9 @@ impl Ouvert {
         })
     }
 
-    /// Le fichier que la Console a ouvert et jugé (`socle::ouvrir_console`), lu par ce même descripteur.
+    /// Le fichier que la Console a ouvert et jugé (`crate::ouvrir_console`), lu par ce même descripteur.
     #[cfg(any(target_os = "linux", windows))]
-    fn du_juge(juge: &crate::socle::ouvrir_console::FichierJuge) -> std::io::Result<Ouvert> {
+    fn du_juge(juge: &crate::ouvrir_console::FichierJuge) -> std::io::Result<Ouvert> {
         if juge.taille > EMPREINTE_MAX {
             return Err(std::io::Error::from(std::io::ErrorKind::FileTooLarge));
         }
@@ -241,7 +241,7 @@ pub(crate) fn calculer_donne(fichier: &Path, algo: Algo) -> Result<String, Echec
 
 /// L'empreinte d'un fichier que la Console a ouvert et jugé, lue par ce même descripteur.
 #[cfg(any(target_os = "linux", windows))]
-pub(crate) fn calculer_juge(juge: &crate::socle::ouvrir_console::FichierJuge, algo: Algo) -> Result<String, Echec> {
+pub(crate) fn calculer_juge(juge: &crate::ouvrir_console::FichierJuge, algo: Algo) -> Result<String, Echec> {
     let mut ouvert =
         Ouvert::du_juge(juge).map_err(|e| Echec::echoue(CONTEXTE_EMPREINTE, affichable(&e.to_string())))?;
     calculer_ouvert(&mut ouvert, algo)
@@ -537,7 +537,7 @@ pub fn json(fichier: &Path, empreinte: Option<&str>) {
 /// Console a ouvert et jugé. Tout est lu par ce qui est ouvert : le fichier par son descripteur, la liste
 /// d'empreintes voisine par le dossier tenu, le moteur sur le même descripteur ; aucun chemin n'est rouvert.
 #[cfg(any(target_os = "linux", windows))]
-pub(crate) fn json_juge(juge: &crate::socle::ouvrir_console::FichierJuge) {
+pub(crate) fn json_juge(juge: &crate::ouvrir_console::FichierJuge) {
     let debut = (chrono::Utc::now(), std::time::Instant::now());
     let mut v = Verification {
         muet: true,

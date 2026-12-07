@@ -10,7 +10,7 @@
 //! dans un dossier caché et sans aucun lien sur le chemin : une fenêtre prise ou un adjoint abusé ne fait pas lire
 //! ~/.ssh ni ~/.config/vanguard avec les droits du compte. Le jugement se fait d'abord sur le texte seul (hors des
 //! endroits permis, rien n'est regardé sur le disque), puis `vanguard` ouvre le fichier une seule fois, sans suivre de
-//! lien, et juge ce qu'il a ouvert (`socle::ouvrir_console`).
+//! lien, et juge ce qu'il a ouvert (`crate::ouvrir_console`).
 
 // Ni débordement ni `as` : module lu par le banc de fuzzing, sur des données hostiles (Cargo.toml, [lints.clippy]).
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
@@ -1045,7 +1045,7 @@ fn refus_d_erreur(e: &std::io::Error) -> Refus {
 /// réelle, regardé sans suivre de lien. Un lien, où qu'il soit, est refusé ; le dernier doit être un fichier
 /// ordinaire à un seul nom. Rend le chemin depuis la racine réelle. Sert au relais de la fenêtre, qui ne transmet
 /// qu'une valeur jugée ; `vanguard` ne lit jamais par ce chemin : il rouvre une fois, en descendant sans suivre de
-/// lien, et juge ce qu'il a ouvert (`socle::ouvrir_console`), car le disque peut changer entre les deux.
+/// lien, et juge ce qu'il a ouvert (`crate::ouvrir_console`), car le disque peut changer entre les deux.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn juger_chemin(texte: &str, maison: &Path, racines: &[Racine]) -> Result<PathBuf, Refus> {
     let (racine, reste) = juger_lexical(texte, maison, racines)?;

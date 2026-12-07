@@ -79,9 +79,8 @@ const BAS: [&str; 5] = [LECTEURS, TEXTE, "langue", "risk", "socle"];
 
 /// Les liens qui montent du bas aujourd'hui (de, vers) : chacun est une dette à retirer, jamais à agrandir.
 const MONTANTS: &[(&str, &str)] = &[
-    // socle : la descente sans lien de la Console (ouvrir_console.rs : `machine::linux::garde::ouvrir`, poignées de
-    // Windows), propre à Vanguard et laissée là exprès ; le profil de Windows lu par personnel.rs
-    // (`machine::windows::environnement`).
+    // socle : le profil de Windows lu par personnel.rs (`machine::windows::environnement`). La descente de la Console
+    // (src/ouvrir_console.rs), qui le portait aussi, est sortie du socle le 7 déc. 2026.
     ("socle", "machine"),
 ];
 

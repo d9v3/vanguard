@@ -702,7 +702,7 @@ fn rejuger(lancement: &Lancement, compte: &Compte) -> Result<Lancement, String> 
 /// regarder sur le disque), puis chaque élément regardé sans suivre de lien : aucun lien, aucun dossier caché, un
 /// fichier ordinaire à un seul nom (`valeur::juger_chemin`). Rend son chemin sous l'endroit réel. Ce jugement ne vaut
 /// que pour l'instant où il est fait : `vanguard` ne le croit pas, il rejuge le texte puis ouvre le fichier une seule
-/// fois en descendant sans suivre de lien, et juge ce qui est ouvert (`socle::ouvrir_console`) ; ce qui change entre
+/// fois en descendant sans suivre de lien, et juge ce qui est ouvert (ouvrir_console.rs) ; ce qui change entre
 /// les deux est refusé là, jamais lu.
 fn rejuger_valeur(av: &AvecValeur, compte: &Compte) -> Result<AvecValeur, Refus> {
     let av = AvecValeur::nouvelle(av.commande(), av.valeur())?;

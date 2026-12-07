@@ -17,9 +17,6 @@ pub(crate) mod processus;
 // 64 bits seulement : il lit les en-têtes en Elf64_Phdr, et seul un programme x86-64 est livré.
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod relro;
-// Linux et Windows seulement : la descente sans lien de la Console (openat ; FILE_FLAG_OPEN_REPARSE_POINT).
-#[cfg(any(target_os = "linux", windows))]
-pub(crate) mod ouvrir_console;
 pub(crate) mod valeur_console;
 
 // Partis dans la crate de base (base/src), repris sous leur nom. Une seule fenêtre (une_fenetre) : la règle partagée

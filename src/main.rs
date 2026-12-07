@@ -84,6 +84,10 @@ mod optimiser;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod options_defense;
 mod ordinateurs;
+// Linux et Windows seulement : la descente sans lien de la Console (openat ; FILE_FLAG_OPEN_REPARSE_POINT). Hors du
+// socle : propre à la Console de Vanguard, elle se sert de `machine` (poignées de Windows, garde de Linux).
+#[cfg(any(target_os = "linux", windows))]
+mod ouvrir_console;
 mod parametres;
 mod passage;
 mod plugins;

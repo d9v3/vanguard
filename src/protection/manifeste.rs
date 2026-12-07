@@ -1545,7 +1545,7 @@ fn historique_sans_question() -> resultat::Historique {
 /// est lue sur le fichier que la Console a ouvert et jugé, par ce même descripteur ; jamais rouvert par son chemin.
 /// Rien n'est versé (voir `verifier_moi_json`).
 #[cfg(any(target_os = "linux", windows))]
-pub(crate) fn verifier_copie_json(juge: &crate::socle::ouvrir_console::FichierJuge) {
+pub(crate) fn verifier_copie_json(juge: &crate::ouvrir_console::FichierJuge) {
     let debut = (chrono::Utc::now(), std::time::Instant::now());
     let moi = resultat::Moi {
         version: None,

@@ -1086,7 +1086,7 @@ LancerAvec 'verifier-faux' @('verifier-fichier', $fichier, ('0' * 64)) "n`nn`nn`
 if ((Sortie 'verifier-faux') -match 'ne correspond pas|does not match') { Ok 'Mauvaise empreinte signalée' } else { Bug 'Mauvaise empreinte PAS signalée' }
 Remove-Item $fichier -Force -ErrorAction SilentlyContinue
 
-# Ouverture de la Console (0.97, src/socle/ouvrir_console.rs) : trois cas que Wine ne sait pas montrer, chacun à part
+# Ouverture de la Console (0.97, src/ouvrir_console.rs) : trois cas que Wine ne sait pas montrer, chacun à part
 # (l'échec de l'un ne saute pas les autres). Chaque changement du système est remis dans un finally, et la remise
 # est relue : sinon un Bug « état NON remis », avec la commande qui le remet.
 # Le C# (P/Invoke) est écrit en C# 5 : PowerShell 5.1 le compile avec le compilateur du .NET Framework, 7 avec Roslyn.

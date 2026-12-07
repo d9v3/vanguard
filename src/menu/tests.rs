@@ -1499,7 +1499,7 @@ fn les_essais_n_ecrivent_pas_dans_le_dossier_temporaire() {
         ("src/socle/valeur_console.rs", 2),
         // La descente de la Console sous Windows : elle part d'une lettre de lecteur, et `essais::temporaire` passe
         // sous Wine par Z:, la racine Unix montée par Wine.
-        ("src/socle/ouvrir_console.rs", 1),
+        ("src/ouvrir_console.rs", 1),
     ]
     .into_iter()
     .collect();

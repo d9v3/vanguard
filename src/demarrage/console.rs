@@ -41,7 +41,7 @@ pub(crate) enum Jugee {
     /// Un fichier ouvert une seule fois, sans suivre de lien, et jugé sur ce qui est ouvert : seul ce descripteur est
     /// passé à la commande, qui ne rouvre rien par son chemin.
     #[cfg(any(target_os = "linux", windows))]
-    Fichier(crate::socle::ouvrir_console::FichierJuge),
+    Fichier(crate::ouvrir_console::FichierJuge),
     /// Un nombre de jours, de 1 à 3650.
     Jours(u32),
     /// Un texte dont la forme est bonne (mots, lien, incident).
@@ -53,7 +53,7 @@ pub(crate) fn juger(commande: &str, valeur: &str, maison: &Path, racines: &[Raci
     let sorte = sorte(commande).ok_or(Refus::Forme)?;
     match sorte {
         #[cfg(any(target_os = "linux", windows))]
-        Argument::Chemin => crate::socle::ouvrir_console::ouvrir_juge(valeur, maison, racines).map(Jugee::Fichier),
+        Argument::Chemin => crate::ouvrir_console::ouvrir_juge(valeur, maison, racines).map(Jugee::Fichier),
         // Ailleurs, aucune descente sans lien n'est écrite : rien n'est ouvert.
         #[cfg(not(any(target_os = "linux", windows)))]
         Argument::Chemin => valeur_console::juger_lexical(valeur, maison, racines).and(Err(Refus::NonVerifie)),

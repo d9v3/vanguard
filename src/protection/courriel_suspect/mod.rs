@@ -931,19 +931,19 @@ pub fn json(chemin: &Path) {
 /// `vanguard console courriel-suspect -- <fichier>` : comme `json`, pour le fichier que la Console a ouvert et jugé,
 /// lu par ce même descripteur, depuis le début ; jamais rouvert par son chemin.
 #[cfg(any(target_os = "linux", windows))]
-pub(crate) fn json_juge(juge: &crate::socle::ouvrir_console::FichierJuge) {
+pub(crate) fn json_juge(juge: &crate::ouvrir_console::FichierJuge) {
     json_de(lire_juge(juge));
 }
 
 /// Le courriel d'un fichier que la Console a ouvert et jugé.
 /// Pour les essais de la Console : les octets lus d'un fichier jugé, comme les lit `json_juge`.
 #[cfg(all(test, any(target_os = "linux", windows)))]
-pub(crate) fn octets_juges(juge: &crate::socle::ouvrir_console::FichierJuge) -> Option<Vec<u8>> {
+pub(crate) fn octets_juges(juge: &crate::ouvrir_console::FichierJuge) -> Option<Vec<u8>> {
     lire_juge(juge).ok()
 }
 
 #[cfg(any(target_os = "linux", windows))]
-fn lire_juge(juge: &crate::socle::ouvrir_console::FichierJuge) -> Result<Vec<u8>, Refus> {
+fn lire_juge(juge: &crate::ouvrir_console::FichierJuge) -> Result<Vec<u8>, Refus> {
     if juge.taille > u64::try_from(mime::BORNES.octets).unwrap_or(u64::MAX) {
         return Err(Refus::TropGros);
     }
