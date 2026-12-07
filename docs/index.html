@@ -327,7 +327,7 @@ details > summary::after { display: none; }
 </header>
 <div class="console" role="note" aria-label="État de la version">
 <div class="cadre">
-<p class="console-etat"><span>Version <b>0.108.0</b></span><span>publiée le <b>6 décembre 2026</b></span><span><b>5 985</b> tests sous Linux · <b>4 522</b> sous Windows</span><span><b>31</b> hôtes joints, liste fermée</span></p>
+<p class="console-etat"><span>Version <b>0.108.1</b></span><span>publiée le <b>7 décembre 2026</b></span><span><b>5 985</b> tests sous Linux · <b>4 522</b> sous Windows</span><span><b>31</b> hôtes joints, liste fermée</span></p>
 <form class="invite recherche" id="recherche" role="search" hidden>
 <label for="cherche"><b>vanguard ›</b><span class="cache-lecteur"> Chercher dans la page / Search this page</span></label>
 <input id="cherche" type="search" placeholder="chercher : rançongiciel, Wi-Fi, clé…  ( / )" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-describedby="cherche-etat">
@@ -1081,12 +1081,10 @@ vanguard yara --complet</pre>
 <div class="tete-section">
 <p class="surtitre">Nouveautés de la version 0.108</p>
 <h2>Ce qui vient d'arriver</h2>
-<p>3 changements dans la version 0.108.0, tirés de son <a href="https://github.com/d9v3/vanguard/blob/master/CHANGELOG.md">historique des versions</a>, où chacun se lit en entier.</p>
+<p>1 changements dans la version 0.108.1, tirés de son <a href="https://github.com/d9v3/vanguard/blob/master/CHANGELOG.md">historique des versions</a>, où chacun se lit en entier.</p>
     </div>
     <ul class="nouveautes">
-      <li><b>Linux : le HTTPS de Vanguard ne croit plus une autorité de certification choisie par un programme du compte</b></li>
-      <li><b>Fenêtre : « Diagnostic du réseau » s&#x27;appelle « Diagnostic du matériel », dans la rubrique Cet ordinateur</b><span>Il lisait déjà le matériel, le système et les problèmes récents (plantages, écrans bleus), pas le réseau : son nom et sa phrase sont maintenant ceux du menu du terminal.</span></li>
-      <li><b>README et guides de la clé : 31 hôtes joints en HTTPS (28 écrits) et 77 cas de régression (74 écrits)</b></li>
+      <li><b>Lecture du JSON : serde_json 1.0.157, qui corrige deux failles publiées le 6 décembre</b><span>Un JSON hostile pouvait épuiser la pile lu en valeur générique (RUSTSEC-2026-0649), et un morceau brut (<code>RawValue</code>) tiré d&#x27;une table n&#x27;était pas validé (RUSTSEC-2026-0650).</span></li>
     </ul>
 </section>
 <section id="en-cours">
@@ -1255,7 +1253,7 @@ vanguard yara --complet</pre>
 </section>
 </main>
 <footer>
-<div class="cadre"><span>Vanguard 0.108.0 · 6 décembre 2026</span><span><a href="https://github.com/d9v3/vanguard">Logiciel libre · GPL-3.0-or-later</a></span></div>
+<div class="cadre"><span>Vanguard 0.108.1 · 7 décembre 2026</span><span><a href="https://github.com/d9v3/vanguard">Logiciel libre · GPL-3.0-or-later</a></span></div>
 </footer>
 <script>
 // Le bouton n'apparaît qu'avec le script : sans lui, la page suit l'appareil, comme avant.
