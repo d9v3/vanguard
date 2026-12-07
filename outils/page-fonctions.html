@@ -131,8 +131,9 @@ a.pastille:hover { color: var(--encre); background: var(--surface-2); border-col
 /* Sections : grand titre, phrase grise. */
 main { display: grid; gap: 5rem; padding-block: 4rem; }
 main > section { min-width: 0; }
-/* Loin sous l'écran, mises en page seulement en approchant : plus rapide sur téléphone. */
-main > section + section { content-visibility: auto; contain-intrinsic-size: auto 1200px; }
+/* Pas de content-visibility: auto sur les sections : leur hauteur estimée faisait manquer la cible d'un lien du menu
+   de plusieurs milliers de pixels (le défilement doux visait une place que les sections, dessinées en route,
+   déplaçaient ; 7 déc. 2026). */
 .tete-section { display: grid; gap: .5rem; margin-bottom: 2rem; }
 .tete-section > * { max-width: 48rem; }
 .tete-section h2 { font-size: clamp(1.5rem, 2.4vw, 1.75rem); line-height: 1.2; letter-spacing: -.01em; }
@@ -334,7 +335,6 @@ footer a:hover { color: var(--encre); }
 /* À l'impression : sans la barre ni la console, chaque menu déroulant déplié (le script ouvre aussi chacun). */
 @media print {
   .barre-app, .console, .theme, body::before { display: none; }
-  main > section + section { content-visibility: visible; }
   details::details-content { content-visibility: visible; display: contents; }
   details > summary::after { display: none; }
   .carte, .replie, .os article, .nouveautes li, .etapes li { box-shadow: none; }
