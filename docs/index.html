@@ -112,7 +112,6 @@ a.pastille:hover { color: var(--encre); background: var(--surface-2); border-col
 .rubriques h2 { font-size: 1rem; }
 main { display: grid; gap: 5rem; padding-block: 4rem; }
 main > section { min-width: 0; }
-main > section + section { content-visibility: auto; contain-intrinsic-size: auto 1200px; }
 .tete-section { display: grid; gap: .5rem; margin-bottom: 2rem; }
 .tete-section > * { max-width: 48rem; }
 .tete-section h2 { font-size: clamp(1.5rem, 2.4vw, 1.75rem); line-height: 1.2; letter-spacing: -.01em; }
@@ -297,7 +296,6 @@ a, .bouton, .theme, summary, .onglets a { transition: color .15s var(--sortie), 
 }
 @media print {
 .barre-app, .console, .theme, body::before { display: none; }
-main > section + section { content-visibility: visible; }
 details::details-content { content-visibility: visible; display: contents; }
 details > summary::after { display: none; }
 .carte, .replie, .os article, .nouveautes li, .etapes li { box-shadow: none; }
