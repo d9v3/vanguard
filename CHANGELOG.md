@@ -9,6 +9,25 @@ jour est permise ; elles se suivent dans le paragraphe de leur journée. Seule l
 téléchargement et garde son étiquette dans le dépôt. Le commit de chaque version porte son numéro à la fin de son
 titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pour la recompiler au besoin.
 
+## 7 décembre 2026 : version 0.108.1
+
+- **Lecture du JSON : serde_json 1.0.157, qui corrige deux failles publiées le 6 décembre.** Un JSON hostile pouvait
+  épuiser la pile lu en valeur générique (RUSTSEC-2026-0649), et un morceau brut (`RawValue`) tiré d'une table
+  n'était pas validé (RUSTSEC-2026-0650). Vanguard, la fenêtre et le banc de fuzzing passent à la version corrigée.
+- Garde-fou de confidentialité (ce qui empêche un renseignement personnel d'arriver sur GitHub) : lancé en
+  `python3 -I -S`, il ne peut plus être désarmé par un fichier `.pth` d'un environnement Python avant d'avoir
+  commencé ; un fichier en Latin-1 est lu aussi en cp1252, pour qu'un dossier personnel au nom accentué ne passe
+  plus.
+- Licences tierces : la liste livrée avec Vanguard suit de nouveau Cargo.lock (pin-project-lite 0.2.19) et
+  verifier.sh refuse maintenant une liste en retard ; les textes types d'Apache-2.0 et de BSL-1.0 viennent du dépôt,
+  pour que la CI écrive le même fichier qu'ici.
+- Architecture : la descente sans lien de la Console sort du socle (`src/ouvrir_console.rs`), un pas de plus vers
+  des crates à part.
+- Banc d'essais : les faux serveurs locaux des essais attendent la demande 30 s au lieu de 2, et celui d'OSV sert
+  chaque connexion dans son fil : sous Wine, la machine chargée, cinq essais échouaient sans défaut du programme.
+  verifier.sh passe clippy Linux en deux passes au lieu de quatre ; la CI ne compile plus le banc de fuzzing à chaque
+  envoi, seulement la nuit ; outils/captures.py est retiré, remplacé par captures-readme.sh.
+
 ## 6 décembre 2026 : versions 0.107.0 et 0.108.0
 
 - **Linux : le HTTPS de Vanguard ne croit plus une autorité de certification choisie par un programme du compte.**
