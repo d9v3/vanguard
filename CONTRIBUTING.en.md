@@ -436,9 +436,9 @@ of Vanguard's database, the saved Wi-Fi networks. Other people's data (the key v
 comes back here) is recognized by its shape: account of a home folder, email, Windows SID; a journal issue is masked
 before it is sent, MAC and IP addresses included. On GitHub, the CI runs it again on the commits of each push and each
 pull request (`--generique --plage`): only data recognized by its shape, without the identity of the machine running it.
-`python3 -I outils/confidentialite.py --depot` rereads the whole repository and its history. In tests, made-up values:
-MAC addresses keeping the vendor prefix, network “Salon”, accounts “alice”, “bob”, “Zoé”, “Jean Dupont”, emails
-`@example.com`. The build folder (`CARGO_TARGET_DIR`) also becomes `/vanguard/target` in the programs, and `python3
+`python3 -I -S outils/confidentialite.py --depot` rereads the whole repository and its history. In tests, made-up
+values: MAC addresses keeping the vendor prefix, network “Salon”, accounts “alice”, “bob”, “Zoé”, “Jean Dupont”, emails
+`@example.com`. The build folder (`CARGO_TARGET_DIR`) also becomes `/vanguard/target` in the programs, and `python3 -I -S
 outils/confidentialite.py --compilation <build folder> [--dossier <folder>]… <programs…>`, run by
 `outils/compiler-version.sh` before the fingerprint and the build marker, refuses a program that contains the home
 folder, the account name (`USER`, or the one the system gives, and the last component of the home folder), the build

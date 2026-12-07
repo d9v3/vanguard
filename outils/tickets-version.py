@@ -77,9 +77,9 @@ def gh_reel(args, entree=None):
 
 
 def confidentialite_reelle(texte):
-    """outils/confidentialite.py --texte, en Python isolé (-I) : (permis, ce qu'il a dit)."""
+    """outils/confidentialite.py --texte, en Python isolé (-I -S) : (permis, ce qu'il a dit)."""
     try:
-        r = subprocess.run([sys.executable, "-I", os.path.join(OUTILS, "confidentialite.py"), "--texte"],
+        r = subprocess.run([sys.executable, "-I", "-S", os.path.join(OUTILS, "confidentialite.py"), "--texte"],
                            input=texte, capture_output=True, text=True, cwd=RACINE, timeout=120)
     except (OSError, subprocess.TimeoutExpired) as e:
         return False, f"garde de confidentialité pas lancée : {e}"

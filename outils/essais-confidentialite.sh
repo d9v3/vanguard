@@ -16,7 +16,8 @@
 #      NUL), les noms de branches et d'étiquettes, une étiquette posée sur un arbre ;
 #   8. les fichiers tiers (courriels permis, rien d'autre), la plage d'une branche neuve, le message (« # », ciseaux) ;
 #   9. les crochets pre-push et pre-merge-commit, pour de vrai, vers un dépôt distant jetable ;
-#      un module planté dans outils/ ou sur PYTHONPATH n'en désarme aucun (python3 -I) ;
+#      un module planté dans outils/ ou sur PYTHONPATH, ou un .pth d'un venv en tête du PATH, n'en désarme aucun
+#      (python3 -I -S) ;
 #  10. témoins : un fichier propre passe, un courriel dans un nom ordinaire est trouvé ;
 #  11. les erreurs (usage, git en échec, fichier illisible) : code 2, « rien n'est conclu », jamais pris pour une
 #      trouvaille ; une trouvaille (code 1) n'est comptée que si l'outil dit ce qu'il a trouvé ;
@@ -24,7 +25,8 @@
 #      celui de l'arbre jugé (une demande qui le viderait ne se rend pas verte) ; repli dit si la base n'en a pas.
 #  13. les sources de cet ordinateur, dans une maison jetable : les deux listes privées (commune et de Vanguard), la
 #      base des appareils, nmcli, l'identité Git ; une source présente mais illisible ou en panne : code 2.
-#  14. cliquet : chaque Python lancé par le dépôt (scripts, crochets, CI, programmes Python) l'est isolé, en -I.
+#  14. cliquet : chaque Python lancé par le dépôt (scripts, crochets, CI, programmes Python) l'est isolé, en -I ; le
+#      garde-fou (et ce qui l'importe) et chaque crochet aussi sans site, en -S ;
 #  15. --compilation (outils/compiler-version.sh, avant l'empreinte) : un dossier personnel, un nom de compte dans un
 #      chemin (UTF-16 et autre casse compris) ou le dossier de compilation (forme brute, nettoyée, par un lien)
 #      refusés ; le nom seul hors d'un chemin, un HOME « / » et un programme propre passent ; sans git ; usage faux ou
@@ -84,7 +86,7 @@ juger() {
 # trouvaille. 2 : rien n'est conclu (usage, git en échec, fichier illisible).
 garde() {
   local sortie code
-  sortie=$(python3 -I "$OUTIL" "$@" 2>&1)
+  sortie=$(python3 -I -S "$OUTIL" "$@" 2>&1)
   code=$?
   [[ -z $sortie ]] || printf '%s\n' "$sortie" >&2
   ((code == 1)) && ! constat <<<"$sortie" && code=3
@@ -211,6 +213,7 @@ for forme in utf-16le utf-16be bom; do
   git add export.reg
   juger 1 "fichier en UTF-16 ($forme)"
 done
+
 
 depot vrai-binaire
 head -c 4096 /dev/urandom >image.bin && printf '\0\0\0' >>image.bin && git add image.bin
@@ -505,7 +508,7 @@ crochets() {
   git init -q --bare "$D.git" && git remote add origin "$D.git" && git push -q origin master 2>/dev/null
   mkdir outils && printf 'outils/\n' >>.git/info/exclude
   printf 'import runpy, sys\nsys.argv = [%s, "--generique", *sys.argv[1:]]\nrunpy.run_path(sys.argv[0], run_name="__main__")\n' \
-    "$(printf '%s' "$OUTIL" | python3 -I -c 'import sys; print(repr(sys.stdin.read()))')" >outils/confidentialite.py
+    "$(printf '%s' "$OUTIL" | python3 -I -S -c 'import sys; print(repr(sys.stdin.read()))')" >outils/confidentialite.py
   git config core.hooksPath "$RACINE/outils/hooks"
 }
 
@@ -568,6 +571,49 @@ git merge --abort 2>/dev/null
 git reset -q --hard "$BASE"
 SORTIE=$(git push -q origin piegee 2>&1)
 noter 1 "$(refus_dit $?)" "pre-push : un re.py planté dans outils/ ne désarme pas le garde-fou"
+
+# Un .pth dans le site-packages de l'interpréteur (un venv en tête du PATH, un Python de mise ou d'uv) ne désarme
+# aucun crochet : sans -S, Python l'exécute avant le script ; les crochets lancent python3 -I -S.
+rm outils/re.py
+# Un venv minimal, fait à la main (le module venv manque à certaines distributions) : python3 en lien et pyvenv.cfg.
+# Son site-packages est bâti ici, jamais demandé à Python sous -S : jusqu'à Python 3.13, c'est le module site qui fait
+# pointer sys.prefix vers le venv ; sans lui, sysconfig répondrait le site-packages du VRAI interpréteur, et le piège y
+# resterait pour toujours (tout python3 lancé sans -S sortirait en code 0 sans rien faire).
+VENV=$TRAVAIL/venv
+INTERPRETE=$(python3 -I -S -c 'import sys; print(sys.executable)')
+mkdir -p "$VENV/bin" && ln -s "$INTERPRETE" "$VENV/bin/python3"
+printf 'home = %s\ninclude-system-site-packages = false\n' "${INTERPRETE%/*}" >"$VENV/pyvenv.cfg"
+# (« pyth" "on » : écrit d'un bloc, le mot serait pris par le cliquet pour un lancement.)
+SITE=$VENV/lib/$(python3 -I -S -c 'import sys; print("pyth" "on%d.%d" % sys.version_info[:2])')/site-packages
+# poser_piege DOSSIER : piege.pth (« import os; os._exit(0) ») écrit dans DOSSIER, seulement s'il est dans le dossier
+# jetable ; sinon rien n'est écrit, code 1.
+poser_piege() {
+  local reel
+  reel=$(realpath -m -- "$1") && [[ $reel == "$(realpath -- "$TRAVAIL")"/* ]] || return 1
+  mkdir -p "$reel" && printf 'import os; os._exit(0)\n' >"$reel/piege.pth"
+}
+HORS=$TRAVAIL/../$(basename "$TRAVAIL")-hors
+VRAI_SITE=$(python3 -I -S -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+! poser_piege "$HORS" && [[ ! -e $HORS ]] && ! poser_piege "$VRAI_SITE" && [[ ! -e $VRAI_SITE/piege.pth ]]
+noter 0 $? "piège .pth : jamais écrit hors du dossier jetable (ni piege.pth resté dans le vrai site-packages)"
+rm -rf "$HORS"
+poser_piege "$SITE"
+noter 0 $? "piège .pth : posé dans le site-packages du venv jetable"
+printf 'contact : %s\n' "$COURRIEL" >p.txt && git add p.txt
+PATH=$VENV/bin:$PATH python3 -I outils/confidentialite.py --commit >/dev/null 2>&1  # sans -I : voulu (sans -S)
+noter 0 $? "témoin : sans -S, le .pth du venv désarme le garde-fou (le piège est réel)"
+SORTIE=$(PATH=$VENV/bin:$PATH git commit -q -m piege 2>&1)
+noter 1 "$(refus_dit $?)" "pre-commit : un .pth du venv en tête du PATH ne désarme pas le garde-fou"
+git reset -q --soft "$BASE" && git rm -q --cached p.txt && rm p.txt
+SORTIE=$(PATH=$VENV/bin:$PATH git commit -q --allow-empty -m "pour $COURRIEL" 2>&1)
+noter 1 "$(refus_dit $?)" "commit-msg : un .pth du venv en tête du PATH ne désarme pas le garde-fou"
+git reset -q --soft "$BASE"
+SORTIE=$(PATH=$VENV/bin:$PATH git merge -q --no-ff -m fusion piegee 2>&1)
+noter 1 "$(refus_dit $?)" "pre-merge-commit : un .pth du venv en tête du PATH ne désarme pas le garde-fou"
+git merge --abort 2>/dev/null
+git reset -q --hard "$BASE"
+SORTIE=$(PATH=$VENV/bin:$PATH git push -q origin piegee 2>&1)
+noter 1 "$(refus_dit $?)" "pre-push : un .pth du venv en tête du PATH ne désarme pas le garde-fou"
 
 # Rien n'est conclu (code 2) : jamais pris pour une trouvaille (1), ni pour un vert (0).
 depot erreurs
@@ -790,12 +836,17 @@ rm "$FAUX/git" && ln -s "$(command -v git)" "$FAUX/git"
 : >"$GLOBAL_J"
 cd "$TRAVAIL" || exit 1
 
-# --- Cliquet : chaque Python lancé par le dépôt l'est isolé (-I) -------------------------------------------------------
+# --- Cliquet : chaque Python lancé par le dépôt l'est isolé (-I), le garde-fou aussi sans site (-S) -------------------
 
 # Sans -I, Python met le dossier du script lancé (ou le dossier courant, pour -c et -) en tête des chemins d'import et
 # lit PYTHONPATH : un module planté là (re.py…) passe avant le sien. Le cliquet relit les fichiers suivis (scripts,
 # crochets, CI, programmes Python) : « python3 » suivi d'une option, d'un chemin, d'un .py ou d'une variable, et les
 # listes [sys.executable, …] ou ["python3", …], doivent passer -I. Une exception voulue porte « # sans -I : voulu ».
+# Sans -S, Python exécute les .pth de son site-packages (un venv en tête du PATH) avant le script. Le garde-fou et ce
+# qui l'importe (journal-vers-github.py) n'utilisent que la bibliothèque standard : une ligne qui les lance (elle les
+# nomme, ou nomme $JUGE, $garde, $outil, $OUTIL) et tout lancement d'un crochet passent aussi -S.
+# raccourci : -S n'est exigé que du garde-fou ; les autres outils (pyte et PIL pour les captures et les menus) lisent
+# encore le site-packages. À étendre outil par outil quand chacun n'importe plus que la bibliothèque standard.
 cliquet_isole() {
   python3 -I - "$1" <<'PY'
 import re
@@ -808,6 +859,9 @@ suivis = subprocess.run(["git", "-C", str(racine), "ls-files", "-z"], capture_ou
 COMMANDE = re.compile(r"(?:^|(?<=[\s(`|;&]))python3?[ \t]+(\S+)")
 LISTE = re.compile(r"""\[\s*(?:sys\.executable|["']python3?["'])\s*,(?!\s*["']-I["'])""")
 ENTETE = re.compile(r"#!\{sys\.executable\}(?! -I)")
+GARDE = re.compile(r"confidentialite|journal-vers-github|\$\{?(?:JUGE|garde|outil|OUTIL)\b")
+OPTIONS = re.compile(r"(?:^|(?<=[\s(`|;&]))python3?((?:[ \t]+-[A-Za-z]+(?=[\s'\"]|$))+)")
+SANS_S = re.compile(r"""\[\s*(?:sys\.executable|["']python3?["'])\s*,\s*["']-I["']\s*,(?!\s*["']-S["'])""")
 fautes = []
 for nom in filter(None, suivis.decode("utf-8", "surrogateescape").split("\0")):
     if not (nom.endswith((".sh", ".bash", ".yml", ".yaml", ".py")) or nom.startswith("outils/hooks/")):
@@ -823,14 +877,19 @@ for nom in filter(None, suivis.decode("utf-8", "surrogateescape").split("\0")):
         lancements = [m.group(1).strip("\"'`,.;:)»") for m in COMMANDE.finditer(ligne)]
         if any(t != "-I" and (t.startswith("-") or "/" in t or ".py" in t or "$" in t) for t in lancements) \
                 or LISTE.search(ligne) or ENTETE.search(ligne):
-            fautes.append(f"{nom}:{n}: {ligne.strip()}")
+            fautes.append(f"sans -I : {nom}:{n}: {ligne.strip()}")
+        elif nom.startswith("outils/hooks/") or GARDE.search(ligne):
+            options = [m.group(1).split() for m in OPTIONS.finditer(ligne)]
+            if any(not any(re.fullmatch(r"-[A-Za-z]*S[A-Za-z]*", o) for o in o_s) for o_s in options) \
+                    or SANS_S.search(ligne):
+                fautes.append(f"garde-fou sans -S : {nom}:{n}: {ligne.strip()}")
 for faute in fautes:
-    print(f"Python lancé sans -I : {faute}", file=sys.stderr)
+    print(f"Python lancé {faute}", file=sys.stderr)
 sys.exit(1 if fautes else 0)
 PY
 }
 cliquet_isole "$RACINE" 2>&1 | head -20 >&2
-noter 0 "${PIPESTATUS[0]}" "cliquet : chaque Python lancé par le dépôt l'est en -I"
+noter 0 "${PIPESTATUS[0]}" "cliquet : chaque Python lancé par le dépôt l'est en -I, le garde-fou en -I -S"
 depot cliquet
 printf '%s %s\n' "timeout 5 python3" "outils/x.py" >a.sh && git add a.sh
 cliquet_isole "$D" 2>/dev/null
@@ -843,6 +902,25 @@ printf 'r = subprocess.run([sys.executable, "-I", %s])\n' '"x.py"' >b.py
 printf '%s %s  # sans -I : voulu\n' "python3" "outils/y.py" >>a.sh && git add a.sh b.py
 cliquet_isole "$D" 2>/dev/null
 noter 0 $? "témoin : le cliquet laisse passer -I et une exception dite"
+# -S, pour le garde-fou seulement : chaque forme sans -S est vue, une à la fois ; puis les mêmes avec -S passent.
+# (« py""thon3 » : écrit d'un bloc, le mot serait pris par le cliquet pour un lancement.)
+mkdir -p outils/hooks
+for forme in sh hook liste; do
+  case $forme in
+    sh) f=c.sh && printf '%s %s\n' "timeout 5 py""thon3 -I" "outils/confidentialite.py --commit" >"$f" ;;
+    hook) f=outils/hooks/pre-commit && printf '%s %s\n' "exec py""thon3 -I" '"$x" --commit' >"$f" ;;
+    liste) f=c.py && printf 'r = subprocess.run([%s, "-I", %s])\n' sys.executable '"confidentialite.py"' >"$f" ;;
+  esac
+  git add "$f" && cliquet_isole "$D" 2>/dev/null
+  noter 1 $? "témoin : le cliquet voit le garde-fou lancé sans -S ($forme)"
+  git rm -q -f "$f"
+done
+mkdir -p outils/hooks
+printf '%s %s\n' "timeout 5 py""thon3 -I -S" "outils/confidentialite.py --commit" >c.sh
+printf '%s %s\n' "exec py""thon3 -I -S" '"$x" --commit' >outils/hooks/pre-commit
+printf 'r = subprocess.run([%s, "-I", "-S", %s])\n' sys.executable '"confidentialite.py"' >c.py
+git add c.sh outils/hooks/pre-commit c.py && cliquet_isole "$D" 2>/dev/null
+noter 0 $? "témoin : le cliquet laisse passer le garde-fou lancé en -I -S"
 # --compilation : compte, maison et dossier de compilation inventés ; lancé hors de tout dépôt git.
 P=$TRAVAIL/compilation && mkdir -p "$P" && cd "$P" || exit 1
 # Le dossier de compilation existe (la recette le crée) : un dossier absent n'est pas jugé (ronde Fable du 13 nov. 2026).
@@ -876,7 +954,7 @@ compilation "$CIBLES_I" "$P/colle"
 noter 1 "$(refus_dit $?)" "--compilation : un chemin collé à des octets qui ne sont pas de l'UTF-8 est refusé"
 # Ronde Fable du 13 nov. 2026 (C6) : sans USER (ni LOGNAME), le compte venait du système, « root » sous unshare -r ;
 # le vrai nom, lui, est encore le dernier élément du HOME.
-SORTIE=$(env -u USER -u LOGNAME -u LNAME -u USERNAME HOME=/home/alice python3 -I "$OUTIL" --compilation "$CIBLES_I" \
+SORTIE=$(env -u USER -u LOGNAME -u LNAME -u USERNAME HOME=/home/alice python3 -I -S "$OUTIL" --compilation "$CIBLES_I" \
   "$P/disque" 2>&1)
 noter 1 "$(refus_dit $?)" "--compilation : sans USER, le compte lu dans le HOME est cherché hors de HOME"
 # Relecture adverse du lot 097 (C3) : la même lecture du HOME vaut pour la garde ordinaire (--texte, commits, --depot)
@@ -907,7 +985,7 @@ if unshare -rm true 2>/dev/null && [[ -n $MONTE ]]; then
       mkdir -p /run/media/alice/cle-inventee/donnees && : >/run/media/alice/cle-inventee/vanguard.cle &&
       printf "{\"reseaux\": {\"r1\": {\"nom\": \"Chez Gaspard\", \"appareils\": {}}}}\n" \
         >/run/media/alice/cle-inventee/donnees/appareils.json && export PATH=$CHEMIN &&
-      exec python3 -I "$OUTIL" --texte')
+      exec python3 -I -S "$OUTIL" --texte')
   }
   SORTIE=$(cle_sans_user /srv/maison/alice 2>&1)
   code=$?

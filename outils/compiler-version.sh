@@ -228,7 +228,7 @@ bash outils/caisses-fenetre.sh --programmes "$FENETRE_LINUX" "$FENETRE_WINDOWS" 
   { echo "✖ la fenêtre compilée n'est pas celle que cargo deny, clippy et les essais jugent" >&2; exit 1; }
 # Aucun chemin de cet ordinateur dans ce qui est publié (dossier personnel, nom du compte dans un chemin, dossier de
 # compilation) : un remplacement manqué (ci-dessus) est refusé avant que l'empreinte soit gravée dans vanguard.
-python3 -I outils/confidentialite.py --compilation "$CIBLES_DONNEES" "${DOSSIERS_CHAINE[@]}" "$FENETRE_LINUX" \
+python3 -I -S outils/confidentialite.py --compilation "$CIBLES_DONNEES" "${DOSSIERS_CHAINE[@]}" "$FENETRE_LINUX" \
   "$FENETRE_WINDOWS" ||
   { echo "✖ la fenêtre compilée garde un chemin de cet ordinateur : rien n'est gravé ni publié" >&2; exit 1; }
 VANGUARD_FENETRE_SHA256_LINUX=$(sha256sum "$FENETRE_LINUX" | cut -d' ' -f1)
@@ -261,7 +261,7 @@ bash outils/caisses-fenetre.sh --vanguard "$CIBLES/x86_64-unknown-linux-musl/rel
   "$CIBLES/x86_64-pc-windows-gnu/release/vanguard.exe" ||
   { echo "✖ vanguard compilé n'est pas celui que cargo deny, clippy et les essais jugent : aucun repère" >&2; exit 1; }
 # De même pour vanguard, avant que le repère le désigne pour la publication.
-python3 -I outils/confidentialite.py --compilation "$CIBLES_DONNEES" "${DOSSIERS_CHAINE[@]}" \
+python3 -I -S outils/confidentialite.py --compilation "$CIBLES_DONNEES" "${DOSSIERS_CHAINE[@]}" \
   "$CIBLES/x86_64-unknown-linux-musl/release/vanguard" "$CIBLES/x86_64-pc-windows-gnu/release/vanguard.exe" ||
   { echo "✖ vanguard compilé garde un chemin de cet ordinateur : aucun repère, rien n'est publié" >&2; exit 1; }
 # Le contrôle croisé du vocabulaire de la porte MCP (lot V1) : chaque mot qu'une réponse de la porte peut laisser sortir

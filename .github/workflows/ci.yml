@@ -146,7 +146,7 @@ jobs:
             echo "::warning::Garde-fou de confidentialité pris dans l'arbre jugé (base sans garde-fou, sans --generique/--plage, ou commit jugé)"
             cp outils/confidentialite.py "$garde"
           fi
-          python3 -I "$garde" --generique --plage "$AVANT" "$APRES"
+          python3 -I -S "$garde" --generique --plage "$AVANT" "$APRES"
 
   # Failles connues dans les dépendances (base RustSec, cargo audit et cargo deny) : chaque nuit, même sans changement
   # de code, car les failles arrivent sans lui ; et à la demande. Les étapes « dépendances » et « failles connues » de

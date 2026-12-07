@@ -87,14 +87,14 @@ SHA=$(git rev-parse HEAD)
 # d'envoyer master).
 # Code 1 avec son constat (« N détail(s) personnel(s) dans ») : un détail trouvé ; tout autre code (2 : rien conclu),
 # ou un code 1 sans constat (Python qui plante, sa trace) : le garde-fou n'a pas pu juger, dit tel quel (N-1).
-# Le garde-fou pris dans master, lancé isolé (python3 -I) depuis le worktree : celui du lot pourrait avoir été
+# Le garde-fou pris dans master, lancé isolé (python3 -I -S) depuis le worktree : celui du lot pourrait avoir été
 # vidé par le lot même. Introuvable dans master : refus, jamais un repli sur celui du lot.
 JUGE=$(mktemp "$JOURNAUX/confidentialite-master.XXXXXX")
 trap 'rm -f "$JUGE"' EXIT
 git -C "$DEPOT" show master:outils/confidentialite.py >"$JUGE" 2>/dev/null ||
   { echo "✖ master n'a pas de outils/confidentialite.py lisible : rien n'est jugé, rien n'est fusionné"; exit 1; }
 GARDE=0
-SORTIE_GARDE=$(python3 -I "$JUGE" --plage origin/master "$SHA" 2>&1) || GARDE=$?
+SORTIE_GARDE=$(python3 -I -S "$JUGE" --plage origin/master "$SHA" 2>&1) || GARDE=$?
 [[ -z $SORTIE_GARDE ]] || printf '%s\n' "$SORTIE_GARDE" >&2
 if ((GARDE == 1)) && grep -q '^Confidentialité : [0-9]* détail(s) personnel(s) dans' <<<"$SORTIE_GARDE"; then
   echo "✖ détail personnel : rien n'est fusionné"

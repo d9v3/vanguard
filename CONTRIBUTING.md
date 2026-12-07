@@ -440,11 +440,12 @@ adresses MAC de la base de Vanguard, les réseaux Wi-Fi enregistrés. Les donné
 et leur journal d'erreurs revient ici) sont reconnues à leur forme : compte d'un dossier personnel, courriel, SID de
 Windows ; un ticket du journal est masqué avant l'envoi, adresses MAC et IP comprises. Sur GitHub, la CI le repasse sur
 les commits de chaque envoi et de chaque demande de fusion (`--generique --plage`) : seulement les données reconnues à
-leur forme, sans l'identité de la machine qui le lance. `python3 -I outils/confidentialite.py --depot` relit tout le
-dépôt et son historique. Dans les tests, des valeurs inventées : adresses MAC au préfixe du fabricant gardé, réseau «
+leur forme, sans l'identité de la machine qui le lance. `python3 -I -S outils/confidentialite.py --depot` relit tout
+le dépôt et son historique. Dans les tests, des valeurs inventées : adresses MAC au préfixe du fabricant gardé, réseau «
 Salon », comptes « alice », « bob », « Zoé », « Jean Dupont », courriels `@example.com`. Le dossier de compilation
-(`CARGO_TARGET_DIR`) devient lui aussi `/vanguard/target` dans les programmes, et `python3 -I outils/confidentialite.py
---compilation <dossier de compilation> [--dossier <dossier>]… <programmes…>`, lancé par `outils/compiler-version.sh`
+(`CARGO_TARGET_DIR`) devient lui aussi `/vanguard/target` dans les programmes, et `python3 -I -S
+outils/confidentialite.py --compilation <dossier de compilation> [--dossier <dossier>]… <programmes…>`,
+lancé par `outils/compiler-version.sh`
 avant l'empreinte et le repère, refuse un programme qui contient le dossier personnel, le nom du compte (`USER`, ou
 celui que donne le système, et le dernier élément du dossier personnel), le dossier de compilation ou un dossier donné
 par `--dossier` (la recette donne le dépôt, `CARGO_HOME` et `RUSTUP_HOME`, que le dossier personnel ne couvre pas quand

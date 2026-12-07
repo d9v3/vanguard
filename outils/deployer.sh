@@ -133,7 +133,7 @@ rapatrier_journal() { # $1 : journal à vider, $2 : d'où il vient, $3 : sa copi
 }
 envoyer_journal() {
   [[ -z $LOCAL && -s $RETOURS/a-envoyer-github.txt ]] && command -v gh >/dev/null || return 0
-  timeout 300 python3 -I outils/journal-vers-github.py "$RETOURS/a-envoyer-github.txt" ||
+  timeout 300 python3 -I -S outils/journal-vers-github.py "$RETOURS/a-envoyer-github.txt" ||
     echo "Journal : envoi sur GitHub impossible, il repartira au prochain déploiement."
 }
 
@@ -538,7 +538,7 @@ elif git remote get-url origin >/dev/null 2>&1; then
   # qui plante, sa trace) : le garde-fou n'a pas pu juger, dit tel quel (relecture 0.94, N-1).
   GARDE=0
   # La tête notée, exactement ce qui part : de ce que GitHub a déjà (ou tout, sur un dépôt neuf) jusqu'à elle.
-  SORTIE_GARDE=$(python3 -I outils/confidentialite.py --plage "$(git rev-parse -q --verify refs/remotes/origin/master || true)" \
+  SORTIE_GARDE=$(python3 -I -S outils/confidentialite.py --plage "$(git rev-parse -q --verify refs/remotes/origin/master || true)" \
     "$TETE" refs/heads/master 2>&1) || GARDE=$?
   [[ -z $SORTIE_GARDE ]] || printf '%s\n' "$SORTIE_GARDE" >&2
   if ((GARDE == 1)) && grep -q '^Confidentialité : [0-9]* détail(s) personnel(s) dans' <<<"$SORTIE_GARDE"; then

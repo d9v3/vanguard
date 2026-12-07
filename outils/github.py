@@ -82,7 +82,8 @@ def voulu(version):
         raise SystemExit(f"GitHub : rien n'est changé, {VOULU} à corriger : " + " ; ".join(erreurs) + ".")
     # Le garde-fou relit tout ce qui partirait : une page de dépôt se lit sans être connecté, une fois public.
     texte = "\n".join([description, page.get("accueil", ""), *sujets])
-    if subprocess.run([sys.executable, "-I", "outils/confidentialite.py", "--texte"], input=texte, text=True).returncode:
+    if subprocess.run([sys.executable, "-I", "-S", "outils/confidentialite.py", "--texte"], input=texte,
+                      text=True).returncode:
         raise SystemExit(f"GitHub : rien n'est changé (un détail personnel dans {VOULU}).")
     return description, page.get("accueil", ""), sujets, options
 

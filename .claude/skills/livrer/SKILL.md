@@ -62,5 +62,5 @@ ni envoi. Pour la clé entre-temps, sans rien envoyer : `VANGUARD_INTERMEDIAIRE=
      tests, VM) et la liste des commandes se remplissent seuls aussi. À CHAQUE version publiée, sans qu'on le
      demande. Puis la même page sur claude.ai (https://claude.ai/artifact/NG3P6Gq6XQaWRXqVvEFDMC, partagée par
      lien) : `python3 -I outils/page-fonctions.py` (le fragment, sans --complet),
-     `python3 -I outils/confidentialite.py --texte` dessus, puis l'outil Artifact à la même adresse (`url`).
+     `python3 -I -S outils/confidentialite.py --texte` dessus, puis l'outil Artifact à la même adresse (`url`).
 6. Compte rendu : la version, ce qui a changé, ce qui est vérifié, ce qui ne l'est pas encore (Windows réel…).

@@ -780,9 +780,9 @@ NOTES=$(notes)
 
 # Rien de personnel dans la page de la version ni dans les programmes : chemins du dossier personnel, nom dans les
 # métadonnées du .exe… (outils/confidentialite.py).
-printf '%s\n' "$NOTES" | python3 -I outils/confidentialite.py --texte || { echo "Notes de la version : rien de publié."; exit 1; }
+printf '%s\n' "$NOTES" | python3 -I -S outils/confidentialite.py --texte || { echo "Notes de la version : rien de publié."; exit 1; }
 printf '%s\n' "$NOTES" | python3 -I outils/liens.py --texte || { echo "Liens des notes : rien de publié."; exit 1; }
-python3 -I outils/confidentialite.py --binaire "$DOSSIER/vanguard-windows-x86_64.exe" "$DOSSIER/vanguard-linux-x86_64" \
+python3 -I -S outils/confidentialite.py --binaire "$DOSSIER/vanguard-windows-x86_64.exe" "$DOSSIER/vanguard-linux-x86_64" \
   "$DOSSIER/vanguard-fenetre-linux-x86_64" "$DOSSIER/vanguard-fenetre-windows-x86_64.exe" "$DOSSIER/"*.cdx.json || { echo "Programmes : rien de publié."; exit 1; }
 # La page du code à créer à la main, la mise à jour signée étant déjà en ligne : la commande entière, prête à coller, et
 # DOSSIER gardé (ses fichiers). Avant, les programmes d'ici comparés à ceux de la page signée (SHA256SUMS.txt, vu par

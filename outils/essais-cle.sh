@@ -1942,7 +1942,7 @@ journal_force() { # nombre d'erreurs distinctes, chacune deux fois, numéro de l
 }
 envoyer() { # arguments… : sortie dans $BANC/sortie
   rm -f "$BANC/gh.log" "$BANC/notifications.log"
-  PATH=$BANC/faux-gh:$PATH python3 -I outils/journal-vers-github.py "$@" "$BANC/retours/a-envoyer-github.txt" \
+  PATH=$BANC/faux-gh:$PATH python3 -I -S outils/journal-vers-github.py "$@" "$BANC/retours/a-envoyer-github.txt" \
     >"$BANC/sortie" 2>&1
 }
 tickets() { cat "$BANC/gh.log" 2>/dev/null | grep -c '^issue create' || true; } # aucun appel à gh : 0

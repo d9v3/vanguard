@@ -449,8 +449,8 @@ def pistes(texte: str) -> list[tuple[str, list[str]]]:
 def confidentiel(texte: str) -> bool:
     """Vrai si outils/confidentialite.py refuse ce texte (ou ne peut pas le lire) : rien n'entre dans la page."""
     try:
-        r = subprocess.run([sys.executable, "-I", str(RACINE / "outils/confidentialite.py"), "--texte"], input=texte,
-                           capture_output=True, text=True, timeout=120, cwd=RACINE)
+        r = subprocess.run([sys.executable, "-I", "-S", str(RACINE / "outils/confidentialite.py"), "--texte"],
+                           input=texte, capture_output=True, text=True, timeout=120, cwd=RACINE)
     except (OSError, subprocess.TimeoutExpired):
         return True
     if r.returncode != 0:

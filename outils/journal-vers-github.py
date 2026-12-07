@@ -4,8 +4,8 @@ vérifications impossibles, scans ratés. Un ticket par erreur ; quand elle revi
 ouvert. Lancé par outils/deployer.sh avec gh, déjà connecté sur l'ordinateur de développement : aucun mot de passe
 dans le programme ni sur la clé.
 
-    python3 -I outils/journal-vers-github.py <fichier des entrées à envoyer>
-    python3 -I outils/journal-vers-github.py --accord <fichier>   l'auteur a regardé ce qui attend : plafonds élargis
+    python3 -I -S outils/journal-vers-github.py <fichier des entrées à envoyer>
+    python3 -I -S outils/journal-vers-github.py --accord <fichier>   l'auteur a regardé ce qui attend : plafonds élargis
 
 Le journal de la clé s'écrit sur n'importe quel ordinateur (la partition VANGUARDLOG est modifiable partout) : un
 journal forgé ne doit pas devenir des centaines de tickets publics sous le compte de l'auteur. D'où des plafonds :
@@ -330,7 +330,7 @@ def main():
         dire("Vanguard : entrées d'une version d'avant à regarder",
              f"{len(anciennes)} entrée(s) écrite(s) avant la {'.'.join(map(str, MASQUE_COMMUN_DEPUIS))}, sans le "
              f"masquage commun : gardée(s), pas envoyée(s). À regarder : {chemin} ; pour les envoyer quand même : "
-             f"python3 -I outils/journal-vers-github.py --accord {chemin}")
+             f"python3 -I -S outils/journal-vers-github.py --accord {chemin}")
     if not liste:
         return
     gh("label", "create", ETIQUETTE, "--color", "B60205",
@@ -368,7 +368,7 @@ def main():
         dire("Vanguard : journal à regarder avant tout envoi",
              f"{len(groupes)} erreurs distinctes ({len(liste)} entrées) : plus que les {SIGNATURES_MAX} d'un vrai "
              f"journal ; peut-être forgé sur un autre ordinateur. Rien n'est envoyé sur GitHub. À regarder : {chemin} ; "
-             f"pour l'envoyer quand même : python3 -I outils/journal-vers-github.py --accord {chemin}")
+             f"pour l'envoyer quand même : python3 -I -S outils/journal-vers-github.py --accord {chemin}")
         return
     compteurs_chemin = os.path.join(dossier, COMPTEURS)
     compteurs = lire_compteurs(compteurs_chemin, datetime.date.today().isoformat())

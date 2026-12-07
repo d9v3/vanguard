@@ -42,7 +42,7 @@ programme() { # sortie vocabulaire|- octets|@fichier…
 
 # Lance l'outil ; le code dans $CODE, la sortie (stdout et stderr) dans $T/sortie.
 lancer() {
-  python3 -I "$OUTIL" "$@" >"$T/sortie" 2>&1
+  python3 -I -S "$OUTIL" "$@" >"$T/sortie" 2>&1
   CODE=$?
 }
 
