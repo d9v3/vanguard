@@ -36,6 +36,15 @@
       "raison": "Paquet signalé en retard sur Arch depuis quelques heures ; pour la 0.106 seulement.",
       "date": "2026-12-04",
       "jusqu_au": "2026-12-18"
+    },
+    {
+      "source": "arch",
+      "identifiant": "proton-vpn-gtk-app",
+      "constat": "perime",
+      "detail": "extra/proton-vpn-gtk-app 4.20.0 depuis le 2026-12-07T12:39:04.346Z",
+      "raison": "Paquet signalé en retard sur Arch le jour même ; pour la 0.108.1 seulement.",
+      "date": "2026-12-07",
+      "jusqu_au": "2026-12-21"
     }
   ]
 }
