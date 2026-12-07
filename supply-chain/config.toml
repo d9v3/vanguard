@@ -1017,8 +1017,9 @@ version = "1.0.229"
 criteria = "safe-to-deploy"
 
 [[exemptions.serde_json]]
-version = "1.0.154"
+version = "1.0.157"
 criteria = "safe-to-deploy"
+notes = "Correctif de RUSTSEC-2026-0649 et RUSTSEC-2026-0650 (débordement de pile sur un JSON hostile, RawValue non validé) ; même éditeur (dtolnay) que 1.0.154 ; diff de 405 lignes, relu en surface le 7 déc. 2026"
 
 [[exemptions.serde_spanned]]
 version = "1.1.2"

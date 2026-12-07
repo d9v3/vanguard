@@ -1020,9 +1020,9 @@ criteria = "safe-to-deploy"
 notes = "Famille serde (dtolnay) : lit les réponses JSON de `vanguard` ; ces lecteurs sont fuzzés (fenetre_donnees) et n'acceptent qu'une taille bornée. Exemptée à ce numéro au lot 1b : aucune relecture publiée chez Mozilla, Google, Bytecode Alliance, ISRG ou Zcash (imports ci-dessus) ; la relecture viendra par eux (cargo vet suggest)."
 
 [[exemptions.serde_json]]
-version = "1.0.154"
+version = "1.0.157"
 criteria = "safe-to-deploy"
-notes = "Famille serde (dtolnay) : lit les réponses JSON de `vanguard` ; ces lecteurs sont fuzzés (fenetre_donnees) et n'acceptent qu'une taille bornée. Exemptée à ce numéro au lot 1b : aucune relecture publiée chez Mozilla, Google, Bytecode Alliance, ISRG ou Zcash (imports ci-dessus) ; la relecture viendra par eux (cargo vet suggest)."
+notes = "Correctif de RUSTSEC-2026-0649 et RUSTSEC-2026-0650 (débordement de pile sur un JSON hostile, RawValue non validé) ; même éditeur (dtolnay) que 1.0.154 ; diff de 405 lignes, relu en surface le 7 déc. 2026"
 
 [[exemptions.serde_repr]]
 version = "0.1.21"

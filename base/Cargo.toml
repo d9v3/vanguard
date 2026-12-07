@@ -16,7 +16,7 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 # Les mêmes versions et fonctions que ../Cargo.toml : hachage.rs (SHA-1, et le trait Digest de sha2), jsonc.rs.
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 sha1 = { version = "0.11.0", default-features = false }
 sha2 = { version = "0.11.1", default-features = false }
 

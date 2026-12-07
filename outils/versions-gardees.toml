@@ -41,7 +41,7 @@ raison = "empreintes des bases ClamAV, la version du programme"
 [[gardee]]
 manifeste = "fuzz/Cargo.toml"
 nom = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 comme = "Cargo.lock"
 raison = "états et journal de l'Agent, la version du programme"
 
