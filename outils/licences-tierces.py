@@ -24,9 +24,10 @@ PROGRAMMES = [
 ]
 SORTIE = Path("LICENCES-TIERCES.txt")
 FICHIERS_LICENCE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE)", re.IGNORECASE)
-# Textes types : ceux du dépôt d'abord (le paquet licenses d'Arch n'a ni MIT, ni BSD-3-Clause, ni LLVM-exception,
-# propres à chaque projet), puis ceux du système.
-TYPES = [Path("outils/licences-types"), Path("/usr/share/licenses/spdx")]
+# Textes types : ceux du dépôt seulement. Ceux du système (/usr/share/licenses/spdx d'Arch) manquaient à la CI
+# (Ubuntu), qui écrivait un autre fichier que l'ordinateur de l'auteur : --verifier y échouait (7 déc.). Une licence
+# sans texte ici est dite (« Sans texte de licence trouvé ») : copier son texte SPDX dans outils/licences-types/.
+TYPES = [Path("outils/licences-types")]
 # Données intégrées au programme qui ne sont pas des bibliothèques Rust : (nom, licence, source, texte de la licence).
 DONNEES = [
     (
@@ -226,7 +227,7 @@ def main():
         # Un fichier généré mais committé devient faux en silence quand une dépendance change (0.108.0 : resté à
         # pin-project-lite 0.2.17) : verifier.sh le compare ici à ce que ce script écrirait.
         if not SORTIE.is_file() or SORTIE.read_text(encoding="utf-8") != texte:
-            print(f"{SORTIE} en retard sur Cargo.lock : python3 -I outils/licences-tierces.py, puis committer")
+            print(f"{SORTIE} différent de ce que ce script écrit (Cargo.lock, textes de licence) : relancer, committer")
             sys.exit(1)
         return
     SORTIE.write_text(texte, encoding="utf-8")
