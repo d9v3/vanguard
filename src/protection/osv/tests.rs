@@ -72,7 +72,11 @@ fn liste_inventee(vieilles: usize, lignes: &[(i64, &str)]) -> Vec<u8> {
 /// Ce que répond le serveur local à un chemin : (code, corps).
 type Repondre = dyn Fn(&str) -> (u16, Vec<u8>) + Send + Sync;
 
-/// Un serveur local qui répond par `repondre` et note chaque chemin demandé ; la base d'OSV qu'il sert.
+/// Un serveur local qui répond par `repondre` et note chaque chemin demandé ; la base d'OSV qu'il sert. Chaque
+/// connexion a son fil, comme chez un vrai serveur : servies une à une, les 8 demandes simultanées de npm
+/// attendaient chacune les autres (jusqu'à 2 s de lecture par prise). Cause la plus probable de l'échec de
+/// `fiches_par_bilan_bornees` sous Wine, la machine chargée : une demande au-delà de ses 20 s (7 déc. 2026). Le
+/// chemin est noté avant la réponse : l'ordre des demandes faites l'une après l'autre ne change pas.
 fn serveur(repondre: std::sync::Arc<Repondre>) -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
     let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}/osv-vulnerabilities", ecoute.local_addr().unwrap());
@@ -81,34 +85,37 @@ fn serveur(repondre: std::sync::Arc<Repondre>) -> (String, std::sync::Arc<Mutex<
     std::thread::spawn(move || {
         for prise in ecoute.incoming() {
             let Ok(mut prise) = prise else { continue };
-            let _ = prise.set_read_timeout(Some(Duration::from_secs(2)));
-            let mut recu = Vec::new();
-            let mut morceau = [0u8; 4096];
-            while !recu.windows(4).any(|f| f == b"\r\n\r\n") && recu.len() < 65_536 {
-                match prise.read(&mut morceau) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => recu.extend_from_slice(&morceau[..n]),
+            let (repondre, notes) = (std::sync::Arc::clone(&repondre), std::sync::Arc::clone(&notes));
+            std::thread::spawn(move || {
+                let _ = prise.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut recu = Vec::new();
+                let mut morceau = [0u8; 4096];
+                while !recu.windows(4).any(|f| f == b"\r\n\r\n") && recu.len() < 65_536 {
+                    match prise.read(&mut morceau) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => recu.extend_from_slice(&morceau[..n]),
+                    }
                 }
-            }
-            let ligne = String::from_utf8_lossy(&recu)
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_string();
-            let chemin = ligne.split(' ').nth(1).unwrap_or_default().to_string();
-            notes.lock().unwrap().push(chemin.clone());
-            let (code, corps) = repondre(&chemin);
-            // Code 0 : la prise fermée sans réponse (une panne du transport).
-            if code == 0 {
-                continue;
-            }
-            let mut r = format!(
-                "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                corps.len()
-            )
-            .into_bytes();
-            r.extend_from_slice(&corps);
-            let _ = prise.write_all(&r);
+                let ligne = String::from_utf8_lossy(&recu)
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                let chemin = ligne.split(' ').nth(1).unwrap_or_default().to_string();
+                notes.lock().unwrap().push(chemin.clone());
+                let (code, corps) = repondre(&chemin);
+                // Code 0 : la prise fermée sans réponse (une panne du transport).
+                if code == 0 {
+                    return;
+                }
+                let mut r = format!(
+                    "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    corps.len()
+                )
+                .into_bytes();
+                r.extend_from_slice(&corps);
+                let _ = prise.write_all(&r);
+            });
         }
     });
     (base, chemins)
