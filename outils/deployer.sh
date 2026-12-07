@@ -835,8 +835,9 @@ partie_cle() {
       cp -f "outils/cle/$systeme/LISEZMOI.txt" "outils/cle/$systeme/README.txt" "$CLE/$systeme/"
     fi
   done
-  # Avis de licence des bibliothèques incluses dans les binaires (MIT, Apache… demandent de les joindre).
-  python3 -I outils/licences-tierces.py >/dev/null
+  # Avis de licence des bibliothèques incluses dans les binaires (MIT, Apache… demandent de les joindre). Copié tel que
+  # committé, jamais régénéré ici : l'arbre principal resterait modifié et refuserait la livraison suivante (7 déc.) ;
+  # verifier.sh (étape licences) garantit qu'il suit Cargo.lock.
   cp -f LICENSE "$CLE/LICENSE.txt"
   cp -f LICENCES-TIERCES.txt "$CLE/LICENCES-TIERCES.txt"
   # Icône et nom du lecteur dans l'Explorateur, lanceurs à la racine. (Windows ne lance plus rien tout seul depuis une

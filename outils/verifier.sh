@@ -787,6 +787,7 @@ if [[ $MODE != --rapide ]]; then
   etape liens python3 -I outils/liens.py --hors-ligne &
   etape carte-attack python3 -I outils/couverture-attack.py --verifier &
   etape table-cf python3 -I outils/table-cf.py --verifier &
+  etape licences python3 -I outils/licences-tierces.py --verifier &
   etape chiffres-readme chiffres_readme &
   etape workflows workflows &
   etape nomenclatures nomenclatures &
@@ -1025,6 +1026,7 @@ if [[ $MODE != --rapide ]]; then
   ligne liens "liens internes"
   ligne carte-attack "carte ATT&CK à jour (COUVERTURE-ATTACK.md)"
   ligne table-cf "invisibles d'Unicode : table Cf à jour (ui::piege)"
+  ligne licences "licences tierces à jour (Cargo.lock)"
   ligne chiffres-readme "nombres des README à jour"
   ligne workflows "workflows de GitHub (zizmor)"
   ligne nomenclatures "nomenclatures (SBOM)"

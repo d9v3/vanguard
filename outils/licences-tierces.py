@@ -7,12 +7,14 @@ ce script rassemble ces textes dans LICENCES-TIERCES.txt, copié sur la clé par
 Ne garde que ce qui finit dans le binaire : les dépendances normales (pas celles des tests ni des scripts de
 compilation, comme winresource). Lancer depuis la racine du dépôt :
     python3 -I outils/licences-tierces.py
+    python3 -I outils/licences-tierces.py --verifier  # échoue si le fichier committé n'est plus à jour (verifier.sh)
 """
 
 import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 # Chaque programme livré, avec ses cibles : Vanguard (Cargo.toml de la racine) et la fenêtre, crate à part.
@@ -219,7 +221,15 @@ def main():
         texte = fichier.read_text(encoding="utf-8").strip()
         blocs.append(f"{'=' * 80}\n{nom} — {licence}\n{source}\n{'=' * 80}\n\n--- {fichier.name} ---\n\n{texte}")
 
-    SORTIE.write_text("\n\n\n".join(blocs) + "\n", encoding="utf-8")
+    texte = "\n\n\n".join(blocs) + "\n"
+    if "--verifier" in sys.argv[1:]:
+        # Un fichier généré mais committé devient faux en silence quand une dépendance change (0.108.0 : resté à
+        # pin-project-lite 0.2.17) : verifier.sh le compare ici à ce que ce script écrirait.
+        if not SORTIE.is_file() or SORTIE.read_text(encoding="utf-8") != texte:
+            print(f"{SORTIE} en retard sur Cargo.lock : python3 -I outils/licences-tierces.py, puis committer")
+            sys.exit(1)
+        return
+    SORTIE.write_text(texte, encoding="utf-8")
     print(f"{SORTIE} : {len(embarques)} bibliothèques")
     if sans_texte:
         print("Sans texte de licence trouvé :", ", ".join(sans_texte))
