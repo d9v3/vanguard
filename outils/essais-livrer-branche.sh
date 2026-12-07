@@ -756,7 +756,7 @@ page_version() {
     { [[ -z ${2:-} ]] || declare "${2%%=*}=${2#*=}"; } &&
     page_en_ligne() { local v=${VUS%%,*}; VUS=${VUS#*,}; return "$v"; } &&
     version_deja_publiee() { echo comparée; } && duree() { :; } && git() { :; } &&
-    timeout() { echo captures >>"$CAS/refait"; } && python3() { echo fonctions >>"$CAS/refait"; } &&
+    timeout() { echo captures >>"$CAS/refait"; } && python_pillow() { echo fonctions >>"$CAS/refait"; } &&
     set -e && eval "$PAGE_BLOC" >"$CAS/avant" && eval "$SANS_PAGE" >"$CAS/apres" &&
     echo "$A_PUBLIER/$PUBLIER/$(paste -sd, "$CAS/refait" 2>/dev/null)/$(grep '^⚠' "$CAS/avant")/$(cat "$CAS/apres")")
 }

@@ -99,6 +99,9 @@ duree() { DUREES+="${DUREES:+ · }$1 $((SECONDS - $2)) s"; }
 dire_durees() { [[ -z $DUREES ]] || echo "Durées : $DUREES (en tout $SECONDS s)."; }
 # Copié seulement s'il a changé : une clé USB écrit lentement, et chaque écriture l'use un peu.
 copier() { cmp -s "$1" "$2" 2>/dev/null || cp -f "$1" "$2"; }
+# Le Python du système, qui a Pillow (python-pillow) : `python3` peut être celui de mise (shims en tête du PATH des
+# unités de systemd), sans Pillow, et -I lui cache celui de ~/.local (page des fonctions pas refaite à la 0.108.1).
+python_pillow() { /usr/bin/python3 "$@"; }
 
 # Erreurs du journal de Vanguard (plantages, PowerShell en échec…) : celles de cet ordinateur et celles que la clé
 # rapporte des autres sont gardées dans retours/, puis envoyées en tickets GitHub avec gh (un ticket par erreur, les
@@ -461,7 +464,7 @@ if [[ -z $MODE ]]; then
   # du code, du programme compilé et de la dernière vérification, puis committée à part. En cas d'échec, GitHub
   # Pages garde celle d'avant.
   if [[ -n $A_PUBLIER && $PAGE_VUE != 2 ]]; then
-    if python3 -I outils/page-fonctions.py --complet --programme "$LINUX" --sortie docs/index.html >/dev/null; then
+    if python_pillow -I outils/page-fonctions.py --complet --programme "$LINUX" --sortie docs/index.html >/dev/null; then
       git add docs/index.html
       if git diff --quiet --cached -- docs/index.html; then
         echo "Page des fonctions déjà à jour."

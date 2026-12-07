@@ -43,7 +43,9 @@ for ligne in "${ECRANS[@]}"; do
     cp -- "$f" "$SORTIE/${paire#*:}.png"
   done
 done
-python3 -I - "$SOURCE/accueil-en-sombre-1280x800.png" "$SORTIE/partage.png" <<'PY'
+# Le Python du système, qui a Pillow (python-pillow) : `python3` peut être celui de mise (shims en tête du PATH des
+# unités de systemd), sans Pillow, et -I lui cache celui de ~/.local (captures pas refaites à la 0.108.1).
+/usr/bin/python3 -I - "$SOURCE/accueil-en-sombre-1280x800.png" "$SORTIE/partage.png" <<'PY'
 import sys
 from PIL import Image
 
