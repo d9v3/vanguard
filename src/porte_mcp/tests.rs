@@ -42,12 +42,18 @@ fn courtes() -> Bornes {
     }
 }
 
-/// Les bornes des essais qui jugent les réponses, pas le rythme (le rythme a ses propres essais, avec `courtes`) :
-/// le temps de traitement compte dans le silence du client, et sous Wine chargé (verifier.sh avec le fuzzing) une
-/// réponse passait 400 ms, la session finissait alors par « inactivité » au lieu de « fin du flot ».
+/// Les bornes des essais qui jugent les réponses, pas le rythme (le rythme a ses propres essais, avec `courtes`).
+/// Aucune horloge serrée ici : le temps de traitement compte dans le silence du client, et sous Wine chargé une
+/// réponse a passé 400 ms (verifier.sh avec le fuzzing), puis 10 s (deux vérifications en même temps, 7 déc. 2026) ;
+/// la session finissait alors par « inactivité » au lieu de « fin du flot ». Ces bornes ne sont qu'un filet contre un
+/// essai bloqué : une session qui finit normalement ne les attend jamais.
 fn de_contenu() -> Bornes {
+    const FILET: Duration = Duration::from_mins(5);
     Bornes {
-        inactivite: Duration::from_secs(10),
+        delai_message: FILET,
+        inactivite: FILET,
+        duree_max: FILET,
+        delai_ecriture: FILET,
         ..courtes()
     }
 }
