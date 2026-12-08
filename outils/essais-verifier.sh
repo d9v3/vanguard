@@ -30,7 +30,8 @@
 #   9. Les dépendances (cargo deny) hors ligne : sautée avec sa raison, jamais un vert ; un refus reste un échec.
 #  10. Le second avis (cargo audit, failles-programmes.sh --depot) : chaque Cargo.lock suivi par git est lu, chacun
 #      avec les seules exceptions de son deny.toml (lues ici sans outils/exceptions-rustsec.py), jamais celles de
-#      Vanguard pour une crate à part ; une faille dans l'une fait échouer (faux cargo-audit). Les programmes de la
+#      Vanguard pour une crate à part ; une faille dans l'une fait échouer (faux cargo-audit) ; une base RustSec pas
+#      récupérée : un seul nouvel essai, et s'il échoue aussi, un échec. Les programmes de la
 #      fenêtre (--fenetre) : les exceptions de fenetre/deny.toml seulement, ses avis hors cibles écartés seulement si
 #      cargo tree les dit absents de ses deux cibles, et ses caisses lues dans les octets dans la liste de leur
 #      cible (caisses-fenetre.sh --publies) ; sinon rien n'est audité et elle ne part pas. L'étape « fenêtre » :
@@ -391,6 +392,13 @@ cat >"$faux/cargo-audit" <<FAUX
 #!/usr/bin/env bash
 [[ \$1 == --version ]] && { echo "cargo-audit $version"; exit 0; }
 echo "\$*" >>"$faux/appels"
+# « injoignable » : le nombre d'appels qui échouent encore à récupérer la base RustSec, comme la CI n° 228.
+n=\$(cat "$faux/injoignable" 2>/dev/null || echo 0)
+if ((n > 0)); then
+  echo \$((n - 1)) >"$faux/injoignable"
+  echo "error: couldn't fetch advisory database: git operation failed: failed to prepare fetch"
+  exit 1
+fi
 [[ -s "$faux/refuse" && "\$*" == *"\$(cat "$faux/refuse")"* ]] && exit 1
 exit 0
 FAUX
@@ -433,6 +441,21 @@ auditer "fuzz/Cargo.lock"
 [[ $audit_vert == 0 && -n $attendus && $lus == "$attendus" && -z $mal_places && $CODE == 1 ]] &&
   ok "cargo audit : chaque Cargo.lock du dépôt lu, chacun avec les exceptions de son deny.toml, une faille fait échouer" ||
   ko "cargo audit (vert $audit_vert, refus $CODE, exceptions mal placées :${mal_places:- aucune}) : lus « $lus », attendus « $attendus » $(tail -n 1 <<<"$SORTIE")"
+# La base RustSec injoignable un instant au premier appel (CI n° 228, 7 déc. 2026, réseau) : un seul nouvel essai,
+# dit ; vert s'il réussit. S'il échoue aussi, l'étape est rouge et l'erreur montrée, jamais avalée ni lue comme une
+# base à jour. Dans les deux cas, un appel de plus que de verrous, pas davantage.
+verrous=$(git ls-files '*Cargo.lock' | wc -l)
+echo 1 >"$faux/injoignable"
+auditer ""
+reprise_code=$CODE reprise_appels=$(wc -l <"$faux/appels") reprise_dite=$(grep -c "nouvel essai" <<<"$SORTIE")
+echo 2 >"$faux/injoignable"
+auditer ""
+rm -f "$faux/injoignable"
+[[ $reprise_code == 0 && $reprise_appels == $((verrous + 1)) && $reprise_dite == 1 && $CODE == 1 &&
+  $(wc -l <"$faux/appels") == $((verrous + 1)) && $SORTIE == *"couldn't fetch advisory database"* ]] &&
+  ok "cargo audit : base RustSec injoignable, un seul nouvel essai ; s'il échoue aussi, l'étape échoue" ||
+  ko "cargo audit, base injoignable (reprise : code $reprise_code, $reprise_appels appels, dite $reprise_dite ; double" \
+    "échec : code $CODE, $(wc -l <"$faux/appels") appels pour $verrous verrous) $(tail -n 1 <<<"$SORTIE")"
 rm -rf "$faux"
 
 # La fenêtre (failles-programmes.sh --fenetre) : sa liste gravée compte des bibliothèques qu'elle ne compile pas

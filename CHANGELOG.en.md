@@ -9,6 +9,12 @@ other in their day's paragraph. Only the latest version has its download page an
 Each version's commit carries its number at the end of its title: `git log --oneline -F --grep '(v0.62.0)'`, for
 example, finds it, to rebuild it if needed.
 
+## 0.109 (in preparation)
+
+- Test bench: the "known flaws" step (cargo audit) now fetches the RustSec database once more, 5 s later, when GitHub
+  did not answer; a second failure is still a failure, and says so. The December 7 CI was red over a single failed
+  download (network), with no flaw and no race with cargo deny, which keeps its own copy of the database.
+
 ## December 7, 2026: version 0.108.1
 
 - **JSON reading: serde_json 1.0.157, which fixes two flaws published on December 6.** Hostile JSON could exhaust

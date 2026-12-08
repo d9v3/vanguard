@@ -149,6 +149,27 @@ mkdir "$TRAVAIL/.cargo"
 echo "# outils/failles-programmes.sh : aucune exception ici, seulement celles des deny.toml (--ignore)." \
   >"$TRAVAIL/.cargo/audit.toml"
 
+# cargo audit dans son dossier à lui, relancé une seule fois, 5 s après, si la base RustSec n'a pas pu être récupérée.
+# Cause prouvée le 7 déc. 2026 (CI n° 228, seul cas en 228 passages) : l'un des six téléchargements de la base de
+# --depot n'a pas joint GitHub (« error sending request », réseau), et l'étape était rouge sans faille ni défaut. Ce
+# n'était pas une course : cargo deny garde sa copie ailleurs (~/.cargo/advisory-dbs), et deux cargo audit attendent
+# leur tour (verrou ~/.cargo/advisory-db..lock) ; le « advisory-db is locked » écrit après « Updating crates.io index »
+# parle en fait du verrou des paquets de cargo (~/.cargo/.package-cache), tenu par les compilations voisines, et
+# l'attente a toujours abouti. Le second échec reste un échec, les deux sorties montrées ; la base n'est jamais lue
+# sans avoir été mise à jour (pas de --no-fetch ici, sauf hors ligne, et c'est dit).
+cargo_audit() {
+  local sortie code=0
+  sortie=$(cd "$TRAVAIL" && cargo-audit audit "$@" 2>&1) || code=$?
+  if ((code != 0)) && grep -qF "couldn't fetch advisory database" <<<"$sortie"; then
+    printf '%s\n%s\n' "$sortie" "⚠ base RustSec pas récupérée : nouvel essai dans 5 s"
+    sleep 5
+    code=0
+    sortie=$(cd "$TRAVAIL" && cargo-audit audit "$@" 2>&1) || code=$?
+  fi
+  printf '%s\n' "$sortie"
+  return "$code"
+}
+
 # Les erreurs de cargo tree, gardées pour la fin : écrites après la sortie de cargo audit, juste avant le code de
 # retour, elles restent dans les dernières lignes que montre outils/verifier.sh. Une erreur identique pour plusieurs
 # cibles ou crates n'est écrite qu'une fois, sous tous ses titres (montrer_erreurs_arbre).
@@ -278,16 +299,16 @@ fi
 # Le Cargo.lock du dépôt, lu depuis ce dossier-là (son audit.toml vide) : même jugement que pour les programmes.
 if [[ $1 == --depot ]]; then
   CODE=0 ECARTEES=1
-  SORTIE=$(cd "$TRAVAIL" && cargo-audit audit "${OPTIONS[@]}" --file "$RACINE/Cargo.lock" 2>&1) || CODE=$?
+  SORTIE=$(cargo_audit "${OPTIONS[@]}" --file "$RACINE/Cargo.lock") || CODE=$?
   hors_cibles_prouvees || { CODE=1 ECARTEES=0; }
-  SORTIE+=$'\n'"fenetre/Cargo.lock :"$'\n'$(cd "$TRAVAIL" && cargo-audit audit "${OPTIONS_FENETRE[@]}" \
-    --file "$RACINE/fenetre/Cargo.lock" 2>&1) || CODE=1
+  SORTIE+=$'\n'"fenetre/Cargo.lock :"$'\n'$(cargo_audit "${OPTIONS_FENETRE[@]}" \
+    --file "$RACINE/fenetre/Cargo.lock") || CODE=1
   for crate in "${A_PART[@]}"; do
     verrou=${crate%%:*}
     options_crate=("${OPTIONS_A_PART[@]}")
     [[ -z ${crate#*:} ]] || ajouter_exceptions "${crate#*:}" options_crate
-    SORTIE+=$'\n'"$verrou :"$'\n'$(cd "$TRAVAIL" && cargo-audit audit "${options_crate[@]}" \
-      --file "$RACINE/$verrou" 2>&1) || CODE=1
+    SORTIE+=$'\n'"$verrou :"$'\n'$(cargo_audit "${options_crate[@]}" \
+      --file "$RACINE/$verrou") || CODE=1
   done
   printf '%s\n' "$SORTIE"
   # cargo audit n'a pas d'option pour refuser une « notice » : comptée ici (une version retirée de crates.io reste un
@@ -341,7 +362,7 @@ for programme in "$@"; do
 done
 
 CODE=0
-SORTIE=$(cd "$TRAVAIL" && cargo-audit audit "${OPTIONS[@]}" bin "${CHEMINS[@]}" 2>&1) || CODE=$?
+SORTIE=$(cargo_audit "${OPTIONS[@]}" bin "${CHEMINS[@]}") || CODE=$?
 # « Found 'cargo auditable' data in <programme> (N dependencies) » : la liste complète a été lue.
 liste_lue() { grep -qF "'cargo auditable' data in $1 (" <<<"$SORTIE"; }
 SANS_LISTE=0

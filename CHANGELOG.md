@@ -9,6 +9,12 @@ jour est permise ; elles se suivent dans le paragraphe de leur journée. Seule l
 téléchargement et garde son étiquette dans le dépôt. Le commit de chaque version porte son numéro à la fin de son
 titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pour la recompiler au besoin.
 
+## 0.109 (en préparation)
+
+- Banc d'essais : quand GitHub ne répond pas, l'étape « failles connues » (cargo audit) retente une fois, 5 s après,
+  de récupérer la base RustSec ; un second échec reste un échec, dit. La CI du 7 décembre était rouge pour
+  un seul téléchargement raté (réseau), sans faille ni course avec cargo deny, qui garde sa propre copie de la base.
+
 ## 7 décembre 2026 : version 0.108.1
 
 - **Lecture du JSON : serde_json 1.0.157, qui corrige deux failles publiées le 6 décembre.** Un JSON hostile pouvait
