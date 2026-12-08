@@ -17,6 +17,10 @@ example, finds it, to rebuild it if needed.
 - Test bench: the "known flaws" step (cargo audit) now fetches the RustSec database once more, 5 s later, when GitHub
   did not answer; a second failure is still a failure, and says so. The December 7 CI was red over a single failed
   download (network), with no flaw and no race with cargo deny, which keeps its own copy of the database.
+- Linux check-up, passwordless sudo: in a user namespace (`unshare -r`, unprivileged container), Vanguard no longer
+  runs sudo, which has no real rights there, cannot read /etc/sudoers and left an error in the system log on every
+  check-up (“unable to open /etc/sudoers”); the finding says it is unverified (“isolated namespace”), never healthy.
+  The offline test suite of verifier.sh left 128 such lines per run.
 
 ## December 7, 2026: version 0.108.1
 

@@ -17,6 +17,10 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
 - Banc d'essais : quand GitHub ne répond pas, l'étape « failles connues » (cargo audit) retente une fois, 5 s après,
   de récupérer la base RustSec ; un second échec reste un échec, dit. La CI du 7 décembre était rouge pour
   un seul téléchargement raté (réseau), sans faille ni course avec cargo deny, qui garde sa propre copie de la base.
+- Bilan Linux, sudo sans mot de passe : dans un espace de noms d'utilisateur (`unshare -r`, conteneur sans droits),
+  Vanguard ne lance plus sudo, qui n'y a aucun droit réel, ne lit pas /etc/sudoers et laissait à chaque bilan une
+  erreur dans le journal du système (« unable to open /etc/sudoers ») ; le constat le dit non vérifié (« espace de
+  noms isolé »), jamais sain. La suite d'essais sans réseau de verifier.sh y laissait 128 lignes par passage.
 
 ## 7 décembre 2026 : version 0.108.1
 

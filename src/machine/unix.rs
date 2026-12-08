@@ -394,11 +394,14 @@ pub(crate) fn defauts_sudo(liste: &str) -> (bool, Option<f64>) {
 }
 
 pub(super) fn sudo_sans_mot_de_passe(tout_permis: &str) -> Vec<Constat> {
+    let carte = crate::socle::lire_texte("/proc/self/uid_map").ok();
     // -n : jamais de demande de mot de passe. Sans règle NOPASSWD (ni sudo récent), la liste est refusée : rien à dire.
     // sudo par son chemin : un faux sudo du compte répondrait ce qu'il veut.
-    let Some(liste) = crate::commande::outil_systeme("sudo").and_then(|s| sortie(&s.to_string_lossy(), &["-n", "-l"]))
-    else {
-        return Vec::new();
+    let lancer = || crate::commande::outil_systeme("sudo").and_then(|s| sortie(&s.to_string_lossy(), &["-n", "-l"]));
+    let liste = match liste_sudo(carte.as_deref(), lancer) {
+        Ok(Some(liste)) => liste,
+        Ok(None) => return Vec::new(),
+        Err(raison) => return vec![super::impossible("Sudo", raison)],
     };
     let constats = juger_sudo(&liste, tout_permis);
     #[cfg(target_os = "linux")]
@@ -407,6 +410,18 @@ pub(super) fn sudo_sans_mot_de_passe(tout_permis: &str) -> Vec<Constat> {
         durcir_sudo(constats, &liste, moi.as_deref())
     };
     constats
+}
+
+/// La sortie de `sudo -n -l` (par `lancer`), sauf dans un espace de noms d'utilisateur remappé (`uid_map`, « unshare
+/// -r » : la suite d'essais sans réseau de verifier.sh, un conteneur sans droits). Son root n'en est pas un pour
+/// l'ordinateur : sudo, setuid, n'y lit pas /etc/sudoers, ne dit rien du compte et laisse à chaque appel une erreur
+/// dans le journal du système (« unable to open /etc/sudoers », une par bilan des essais). Non vérifié, dit, comme la
+/// plateforme (`linux::plateforme`) : `Err(raison)`. `Ok(None)` : sudo absent ou liste refusée, rien à dire.
+fn liste_sudo(uid_map: Option<&str>, lancer: impl FnOnce() -> Option<String>) -> Result<Option<String>, &'static str> {
+    if uid_map.is_some_and(|m| !super::bluetooth::identite(m)) {
+        return Err(tr!("espace de noms isolé", "isolated namespace"));
+    }
+    Ok(lancer())
 }
 
 /// Linux (D7a) : le premier constat de sudo à corriger reçoit le geste qui pose le complément de sudo de ce compte
@@ -781,6 +796,29 @@ mod tests_dossiers_de_commandes {
         // /tmp dans le PATH avec un dossier pris : à la main.
         let v = [d("/usr/local/bin", 0o755, 1000, true), d("/tmp", 0o1777, 0, false)];
         assert!(!juger(&v).correctif.unwrap().automatique);
+    }
+}
+
+#[cfg(test)]
+mod tests_liste_sudo {
+    use super::liste_sudo;
+
+    /// Dans un espace de noms remappé (unshare -rn : la suite sans réseau de verifier.sh), le vrai sudo n'est jamais
+    /// lancé : il y laissait une erreur dans le journal du système par bilan (128 par verifier), sans rien vérifier.
+    /// La raison du constat non vérifié (jamais sain) est rendue.
+    #[test]
+    fn jamais_lance_dans_un_espace_de_noms() {
+        for carte in ["         0       1000          1\n", "0 100000 65536\n"] {
+            let Err(raison) = liste_sudo(Some(carte), || panic!("le vrai sudo lancé dans un espace de noms")) else {
+                panic!("{carte:?} : pas de raison de non vérifié");
+            };
+            assert_eq!(raison, "espace de noms isolé");
+        }
+        // Le compte vu tel qu'il est, ou une carte illisible : sudo est lancé comme avant.
+        for carte in [Some("         0          0 4294967295\n"), None] {
+            let lu = liste_sudo(carte, || Some("liste".into())).ok().flatten();
+            assert_eq!(lu.as_deref(), Some("liste"), "{carte:?}");
+        }
     }
 }
 
