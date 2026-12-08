@@ -11,6 +11,18 @@ example, finds it, to rebuild it if needed.
 
 ## 0.109 (in preparation)
 
+- **AI agents: an agent started with an “allow everything” flag is seen, in the check and as it starts.** Claude Code
+  (`--dangerously-skip-permissions`), Gemini CLI (`--yolo`), Codex CLI (`--yolo`, `--sandbox danger-full-access`…),
+  Grok Build (`--always-approve`), cursor-agent and OpenCode, in every form of their flags, recognized by their command
+  line and program (Omarchy and mise relays, `node …/gemini.js` included). An alert when a package installer (npm,
+  pip, cargo, mise…) is higher up in the lineage: this is the shape of the s1ngularity attack, a booby-trapped package
+  having the agent search the computer; information otherwise. New rule COM-AGT-007; the watcher judges each start
+  with the same function. Nothing is stopped.
+- **`vanguard agents --tables` shows the table of recognized agents**: programs, flags, variables that move their
+  folder or API address, settings files on Linux and Windows, installers. A single table for every rule, to read
+  over: no rule names an agent, and a test fails if one does.
+- **The check says when Vanguard was started from an AI agent**: that agent runs it, like the terminal, and will not
+  be stopped by it.
 - **Terminal: colors only in a terminal, and NO_COLOR honored.** Through a pipe, into a file or a log, Vanguard's
   output no longer carries color codes; NO_COLOR set and not empty (no-color.org) removes them from a terminal too,
   keeping bold. On Windows, a console that does not understand these codes no longer receives them.

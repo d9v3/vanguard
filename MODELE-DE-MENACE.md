@@ -29,7 +29,7 @@ clé USB ou de la mise à jour) relèvent d'une autre page : [SECURITY.md](SECUR
 | Un intrus sur le réseau local ou le Wi-Fi | Inventaire des appareils et des nouveaux venus, faux point d'accès, DNS et certificats détournés ; mode Wi-Fi public en déplacement. |
 | Un proche qui surveille la personne | Logiciels espions, prise de contrôle à distance (faux technicien). |
 | Une arnaque | Liens examinés sans les ouvrir, fichiers téléchargés vérifiés, fuites de comptes. |
-| Un agent d'IA qui agit trop | Serveurs d'IA ouverts au réseau, agents qui agissent sans demander, serveurs MCP mal protégés. La porte que Vanguard ouvre lui-même aux assistants est en lecture seule (voir [La porte de lecture pour les assistants d'IA](#la-porte-de-lecture-pour-les-assistants-dia)). |
+| Un agent d'IA qui agit trop | Serveurs d'IA ouverts au réseau, agents qui agissent sans demander, serveurs MCP mal protégés, agents lancés avec un drapeau « tout permettre » (au bilan et à leur lancement ; alerte si un installeur de paquets les a lancés). La porte que Vanguard ouvre lui-même aux assistants est en lecture seule (voir [La porte de lecture pour les assistants d'IA](#la-porte-de-lecture-pour-les-assistants-dia)). |
 
 Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace par menace](README.md#fonctions-de-sécurité-menace-par-menace).
 
@@ -1288,6 +1288,9 @@ commande refuse de démarrer (code 2) tant qu'elle n'a pas été essayée sur un
 - **Un client reconnu n'est jamais exempté.** La porte répond pareil à tout client et ne change rien à la
   surveillance : pas de liste blanche, pas d'alerte adoucie. L'audit des agents d'IA juge la configuration de
   l'assistant qui la lance avec les mêmes règles que les autres.
+- **Un agent qui lance Vanguard le fait tourner.** Comme le terminal ou la session, il n'est jamais arrêté par ce
+  Vanguard-là (ses ancêtres sont protégés contre l'arrêt, pour ne pas couper la session en cours) ; le bilan le dit
+  en une phrase, avec le nom de l'agent. Le veilleur, service à part, n'a pas cet agent pour ancêtre.
 
 ## Baisses par choix
 
