@@ -675,6 +675,23 @@ impl Table {
         self.fiches.get(&pid).and_then(|f| f.parent)
     }
 
+    /// Les ancêtres de `pid` connus de la table (numéro, nom), du parent au plus ancien : `CHAINE_MAX` au plus,
+    /// arrêtée sur une boucle de parents ou une fiche manquante.
+    fn ancetres(&self, pid: u32) -> Vec<(u32, String)> {
+        let mut trouves = Vec::new();
+        let mut vus = HashSet::from([pid]);
+        let mut courant = self.parent(pid);
+        while let Some(p) = courant
+            && trouves.len() < CHAINE_MAX
+            && vus.insert(p)
+        {
+            let Some(f) = self.fiches.get(&p) else { break };
+            trouves.push((p, f.nom.clone()));
+            courant = f.parent;
+        }
+        trouves
+    }
+
     /// Les noms de la lignée, de l'ancêtre au programme : quatre au plus, arrêtée sur une boucle de parents.
     fn lignee(&self, pid: u32) -> Vec<String> {
         let mut noms = Vec::new();
@@ -1115,6 +1132,9 @@ pub(crate) struct Lance {
     pub parent: Option<u32>,
     pub lecture: Lecture,
     pub lignee: Vec<String>,
+    /// Ses ancêtres connus de la table (numéro, nom court), du parent au plus ancien, `CHAINE_MAX` au plus : ce que
+    /// le jugement d'un agent (`juger_agent`) remonte pour trouver un installeur.
+    pub ancetres: Vec<(u32, String)>,
     /// Vanguard ou lancé par lui : jamais jugé.
     pub de_vanguard: bool,
     /// Le programme lancé, tenu par son inode avec le départ du processus (`processus::tenir`) : ce qui est haché et,
@@ -1433,6 +1453,7 @@ fn porter_lancement(
         pid,
         parent: en_marche.and_then(|p| p.parent).or_else(|| table.parent(pid)),
         lignee: table.lignee(pid),
+        ancetres: table.ancetres(pid),
         de_vanguard: table.de_vanguard(pid),
         lecture,
         tenu,
@@ -1547,6 +1568,110 @@ fn surveille_de_pres(l: &Lance, fichiers: &mut crate::protection::sources::Fichi
         titre: titre.to_string(),
         texte,
     })
+}
+
+/// COM-AGT-007 au lancement : un agent de la table lancé avec un drapeau « tout permettre », jugé par la même
+/// fonction que le bilan (`agents_ia::lancement::juger`). Alerte (notifiée) si un installeur est dans sa lignée,
+/// information (au journal seulement) sinon. Rien n'est arrêté ni gelé. Les ancêtres sont relus dans /proc
+/// (`lire` : exe, cmdline et status, comme tout lancement ; `argv` : cmdline, découpée) seulement pour un agent
+/// reconnu, et seulement s'ils portent encore le nom que la table leur connaît : sinon leur numéro a pu être repris,
+/// et seul ce nom compte. Celui qui n'a laissé que son nom court, parti ou non lu, n'est pas jugé (ses arguments
+/// manquent).
+fn juger_agent(
+    l: &Lance,
+    lire: &dyn Fn(u32) -> Option<EnMarche>,
+    argv: &dyn Fn(u32) -> Option<Vec<String>>,
+) -> Option<Alerte> {
+    use crate::machine::agents_ia::lancement::{self, Processus};
+    if l.de_vanguard {
+        return None;
+    }
+    let Lecture::Complet(p) = &l.lecture else { return None };
+    let rapide = p.ligne.as_deref().map_or_default(lancement::decouper);
+    lancement::agent_de(Processus {
+        nom: &p.nom,
+        chemin: p.chemin.as_deref(),
+        argv: &rapide,
+    })?;
+    let ses_argv = argv(l.pid).unwrap_or(rapide);
+    let relus: Vec<(String, Option<String>, Vec<String>)> = l
+        .ancetres
+        .iter()
+        .map(|(pid, nom)| match lire(*pid).filter(|q| q.nom == *nom) {
+            Some(q) => {
+                let a = argv(*pid).unwrap_or_else(|| q.ligne.as_deref().map_or_default(lancement::decouper));
+                (q.nom, q.chemin, a)
+            }
+            None => (nom.clone(), None, Vec::new()),
+        })
+        .collect();
+    let ancetres: Vec<Processus> = relus
+        .iter()
+        .map(|(nom, chemin, a)| Processus {
+            nom,
+            chemin: chemin.as_deref(),
+            argv: a,
+        })
+        .collect();
+    let j = lancement::juger(
+        Processus {
+            nom: &p.nom,
+            chemin: p.chemin.as_deref(),
+            argv: &ses_argv,
+        },
+        &ancetres,
+    )?;
+    let lignee = lignee_montree(&l.lignee);
+    let nom = chasse::nom_montre(&p.nom);
+    let drapeau = j.drapeau.texte();
+    let (grave, titre, texte) = match j.installeur {
+        Some(installeur) => (
+            true,
+            tr!(
+                "Vanguard : agent d'IA lancé sans garde-fou par un installeur",
+                "Vanguard: AI agent started without safeguards by an installer"
+            ),
+            trf!(
+                "« {nom} » (PID {}) : {} avec {drapeau}, sous {installeur} ; lignée : {lignee} ; vu au lancement par le veilleur. C'est la forme de l'attaque s1ngularity : un paquet piégé qui fait fouiller l'ordinateur par l'agent. Ne rien arrêter à la hâte : vanguard depanner traces garde ses traces.",
+                "“{nom}” (PID {}): {} with {drapeau}, under {installeur}; lineage: {lignee}; seen at start by the watcher. This is the shape of the s1ngularity attack: a booby-trapped package having the agent search the computer. Do not stop anything in a hurry: vanguard depanner traces keeps its traces.",
+                l.pid,
+                j.agent.nom
+            ),
+        ),
+        None => (
+            false,
+            tr!(
+                "Vanguard : agent d'IA lancé sans garde-fou",
+                "Vanguard: AI agent started without safeguards"
+            ),
+            trf!(
+                "« {nom} » (PID {}) : {} avec {drapeau} ; lignée : {lignee} ; vu au lancement par le veilleur. Il agit sans rien demander.",
+                "“{nom}” (PID {}): {} with {drapeau}; lineage: {lignee}; seen at start by the watcher. It acts without asking anything.",
+                l.pid,
+                j.agent.nom
+            ),
+        ),
+    };
+    Some(Alerte {
+        cle: format!("agent|{}|{}", j.agent.nom, j.installeur.unwrap_or("-")),
+        grave,
+        genre: Genre::Veilleur,
+        titre: titre.to_string(),
+        texte,
+    })
+}
+
+/// `juger_agent` sur ce qui est lu de /proc à l'instant : les ancêtres par `lire_proc`, les arguments par
+/// `argv_de_proc`.
+fn juger_agent_lu(l: &Lance) -> Option<Alerte> {
+    juger_agent(
+        l,
+        &|pid| match lire_proc(pid) {
+            Lecture::Complet(p) => Some(p),
+            _ => None,
+        },
+        &crate::machine::agents_ia::lancement::argv_de_proc,
+    )
 }
 
 // ───────────────────────────── Arrêt du certain au lancement ─────────────────────────────
@@ -2988,6 +3113,10 @@ fn traiter(
                     etat.derniers_partis.push((l.pid, l.parent));
                 }
             }
+            // COM-AGT-007 : à part, il ne cache ni n'est caché par une autre alerte du même lancement.
+            if let Some(a) = juger_agent_lu(&l) {
+                noter(&a, etat, debit);
+            }
             match juger_lance_avec(&l, fichiers) {
                 Some(Juge::Certain(c)) => {
                     repondre_certain(&l, c, etat, debit);
@@ -2999,7 +3128,14 @@ fn traiter(
             }
         }
     };
-    let Some(a) = alerte else { return };
+    if let Some(a) = alerte {
+        noter(&a, etat, debit);
+    }
+}
+
+/// Une alerte du veilleur notée selon le débit : déclarée normale, répétée ou tue, sinon au journal du tableau de
+/// bord, et notifiée si elle est grave.
+fn noter(a: &Alerte, etat: &mut Etat, debit: &mut Debit) {
     let cle = crate::protection::normales::cle_veilleur(&a.cle);
     // Déclarée normale ici (« Ce que Vanguard a appris ») : ni notée ni notifiée, tant que le choix vaut. Lu
     // seulement quand le débit la laisserait passer : une alerte répétée mille fois ne relit pas mille fois la liste.
@@ -4743,6 +4879,106 @@ mod tests {
         }
     }
 
+    /// COM-AGT-007 au lancement, sur des lectures fabriquées : un installeur plus haut fait une alerte notifiée (sa
+    /// clé nomme l'agent et l'installeur, jamais la ligne) ; lancé d'un terminal, une information ; un ancêtre dont
+    /// le numéro a été repris (son nom a changé) ne compte que par le nom que la table lui connaît ; un agent sans
+    /// drapeau, un nom seul ou un lancement de Vanguard : rien.
+    #[test]
+    fn agent_sans_garde_fou_au_lancement() {
+        use std::collections::HashMap;
+        let lance = |ligne: &str, ancetres: &[(u32, &str)]| Lance {
+            ancetres: ancetres.iter().map(|(p, n)| (*p, (*n).to_string())).collect(),
+            ..lance(
+                Lecture::Complet(en_marche(300, "claude", Some(ligne))),
+                &["npm", "sh", "claude"],
+                false,
+            )
+        };
+        let proc_: HashMap<u32, EnMarche> = [
+            (299, en_marche(299, "sh", Some("sh -c claude"))),
+            (298, en_marche(298, "node", Some("node /usr/bin/npm install"))),
+            (297, en_marche(297, "bash", Some("-bash"))),
+        ]
+        .into_iter()
+        .collect();
+        let lire = |pid: u32| proc_.get(&pid).cloned();
+        let argv = |pid: u32| match pid {
+            300 => Some(vec!["claude".to_string(), "--dangerously-skip-permissions".to_string()]),
+            _ => None,
+        };
+        let a = juger_agent(
+            &lance(
+                "claude --dangerously-skip-permissions",
+                &[(299, "sh"), (298, "node"), (297, "bash")],
+            ),
+            &lire,
+            &argv,
+        )
+        .unwrap();
+        assert!(a.grave && a.cle == "agent|Claude Code|npm", "{a:?}");
+        assert!(a.texte.contains("(PID 300)") && a.texte.contains("npm"), "{}", a.texte);
+        // Sans installeur : une information, au journal seulement.
+        let a = juger_agent(
+            &lance("claude --dangerously-skip-permissions", &[(297, "bash")]),
+            &lire,
+            &argv,
+        )
+        .unwrap();
+        assert!(!a.grave && a.cle == "agent|Claude Code|-", "{a:?}");
+        // Le numéro 298 repris par un autre programme (« bash » pour la table) : sa ligne relue ne compte pas.
+        let a = juger_agent(
+            &lance("claude --dangerously-skip-permissions", &[(298, "bash")]),
+            &lire,
+            &argv,
+        )
+        .unwrap();
+        assert!(!a.grave, "{a:?}");
+        // Parti avant d'être relu, l'ancêtre compte par son nom de la table.
+        let a = juger_agent(
+            &lance("claude --dangerously-skip-permissions", &[(42, "npm")]),
+            &lire,
+            &argv,
+        )
+        .unwrap();
+        assert!(a.grave, "{a:?}");
+        let sans = |_: u32| None;
+        assert!(juger_agent(&lance("claude -p bonjour", &[(298, "node")]), &lire, &sans).is_none());
+        let mut l = lance("claude --dangerously-skip-permissions", &[(298, "node")]);
+        l.de_vanguard = true;
+        assert!(juger_agent(&l, &lire, &argv).is_none());
+        let nom_seul = Lance {
+            ancetres: vec![(298, "node".to_string())],
+            ..lance_nom_seul()
+        };
+        assert!(juger_agent(&nom_seul, &lire, &argv).is_none());
+    }
+
+    fn lance_nom_seul() -> Lance {
+        lance(Lecture::NomSeul(en_marche(300, "claude", None)), &["claude"], false)
+    }
+
+    /// Le faux agent de la chasse (un script « claude » lancé par un script « npm »), lancé pour de vrai, vu par le
+    /// jugement du veilleur sur ce que /proc donne à l'instant.
+    #[test]
+    fn faux_agent_vu_au_lancement() {
+        let Some(faux) = crate::machine::chasse::agents_en_marche::faux_agent_sous_npm("veilleur") else {
+            return crate::essais::saute("/bin/sh absent, ou script impossible à lancer dans le dossier des essais");
+        };
+        let l = Lance {
+            pid: faux.agent_pid,
+            parent: Some(faux.npm_pid),
+            lecture: lire_proc(faux.agent_pid),
+            lignee: vec!["npm".to_string(), "claude".to_string()],
+            ancetres: vec![(faux.npm_pid, "npm".to_string())],
+            de_vanguard: false,
+            tenu: None,
+        };
+        let a = juger_agent_lu(&l);
+        drop(faux);
+        let a = a.unwrap();
+        assert!(a.grave && a.cle == "agent|Claude Code|npm", "{a:?}");
+    }
+
     /// Un programme lancé dont l'empreinte est connue (MalwareBazaar) est certain, jugé sur l'inode qu'il tourne ; un
     /// programme de Vanguard, jamais ; sans l'inode tenu (parti, non lu), le jugement de COM-PRG-001 seul.
     #[test]
@@ -5263,6 +5499,7 @@ mod tests {
             parent: Some(299),
             lecture,
             lignee: lignee.iter().map(|n| (*n).to_string()).collect(),
+            ancetres: Vec::new(),
             de_vanguard,
             tenu: None,
         }
