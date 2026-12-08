@@ -87,7 +87,7 @@ Citing a technique does not mean seeing all of it: a rule may see only some of t
 | T1189 | Drive-by Compromise | — |
 | T1190 | Exploit Public-Facing Application | — |
 | T1195 | Supply Chain Compromise | — |
-| ↳ T1195.001 | Compromise Software Dependencies and Development Tools | `COM-CHN-001` |
+| ↳ T1195.001 | Compromise Software Dependencies and Development Tools | `COM-AGT-007`, `COM-CHN-001` |
 | | *1 of 3 sub-techniques cited* | |
 | T1199 | Trusted Relationship | — |
 | T1200 | Hardware Additions | — |
@@ -105,7 +105,7 @@ Citing a technique does not mean seeing all of it: a rule may see only some of t
 | ↳ T1053.003 | Cron | `COM-INT-001`, `LNX-PRS-002` |
 | ↳ T1053.005 | Scheduled Task | `EVT-TAC-001`, `WIN-JRN-003`, `WIN-PRS-001` |
 | | *2 of 5 sub-techniques cited* | |
-| T1059 | Command and Scripting Interpreter | `EVT-PRC-001`, `WIN-JRN-003` |
+| T1059 | Command and Scripting Interpreter | `COM-AGT-007`, `EVT-PRC-001`, `WIN-JRN-003` |
 | ↳ T1059.001 | PowerShell | `COM-PRG-001`, `EVT-PSH-001` |
 | | *1 of 13 sub-techniques cited* | |
 | T1072 | Software Deployment Tools | — |
@@ -616,7 +616,7 @@ The ATT&CK mitigations that the hardening rules apply or check.
 
 ## Rules without an ATT&CK identifier
 
-42 rules out of 182 cite neither a technique nor a mitigation yet (this is not required: a check of the computer's state does not always have a technique). The rules by family:
+42 rules out of 183 cite neither a technique nor a mitigation yet (this is not required: a check of the computer's state does not always have a technique). The rules by family:
 
 - **common and network audit** (32): COM-APP-003, COM-APP-005, COM-ARP-003, COM-CHN-002, COM-CLE-001, COM-CLE-003, COM-DNS-001, COM-DNS-002, COM-DNS-003, COM-DNS-005, COM-ESP-001, COM-ETA-001, COM-EXP-002, COM-HEU-001, COM-HIS-001, COM-LOG-001, COM-MAT-001, COM-NAV-003, COM-NAV-004, COM-PQC-001, COM-PQC-002, COM-PQC-003, COM-PQC-004, COM-PUB-001, COM-SUR-001, COM-SUR-002, COM-SUR-003, COM-TLS-002, COM-TLS-004, COM-TLS-005, COM-WIF-001, COM-WIF-005
 - **Linux** (7): LNX-MAJ-006, LNX-MAT-001, LNX-SES-001, LNX-SES-002, LNX-SRV-001, LNX-SUR-001, LNX-WIF-001

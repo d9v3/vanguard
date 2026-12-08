@@ -351,6 +351,23 @@ regle!(
 );
 
 regle!(
+    "COM-AGT-007",
+    Os::Tous,
+    745,
+    (
+        "agents d'IA lancés avec un drapeau « tout permettre »",
+        "AI agents started with an “allow everything” flag"
+    ),
+    &[
+        "CIS Controls v8 2.7",
+        "OWASP Top 10 for LLM Applications",
+        "MITRE ATT&CK T1195.001",
+        "MITRE ATT&CK T1059"
+    ],
+    super::chasse::agents_sans_garde_fou
+);
+
+regle!(
     "COM-CHN-001",
     Os::Tous,
     750,

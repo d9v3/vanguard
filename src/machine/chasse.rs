@@ -1206,6 +1206,185 @@ fn programmes_suspects() -> Vec<Constat> {
     juger_programmes(&liste, Os::actuel(), &ecartes, partiel)
 }
 
+// ───────────────────────────── Agents d'IA sans garde-fou (COM-AGT-007) ─────────────────────────────
+
+const CAT_AGENTS: &str = "Agents d'IA";
+
+/// Les arguments d'un programme en marche : sous Linux, relus dans /proc (séparés par des NUL, un argument qui
+/// contient une espace reste entier) ; sinon, ou s'il est parti, sa ligne coupée aux espaces hors guillemets.
+fn argv_de(p: &EnMarche) -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    if let Some(argv) = super::agents_ia::lancement::argv_de_proc(p.pid) {
+        return argv;
+    }
+    p.ligne.as_deref().map_or_default(super::agents_ia::lancement::decouper)
+}
+
+/// La lignée montrée d'un programme : ses trois ancêtres les plus proches puis lui, chaque nom par `nom_montre`.
+fn lignee_de(p: &EnMarche, ancetres: &[&EnMarche]) -> String {
+    let mut noms: Vec<String> = ancetres.iter().take(3).rev().map(|a| nom_montre(&a.nom)).collect();
+    noms.push(nom_montre(&p.nom));
+    noms.join(" → ")
+}
+
+/// Un agent lancé sans garde-fou au bilan : le programme, ses ancêtres (du parent au plus ancien), le jugement.
+type Trouve<'a> = (
+    &'a EnMarche,
+    Vec<&'a EnMarche>,
+    super::agents_ia::lancement::SansGardeFou,
+);
+
+/// La ligne d'un agent trouvé : son nom de programme (`nom_montre`) et son numéro, puis l'agent, le drapeau et
+/// l'installeur tels que la table les écrit (rien de la ligne de commande), puis la lignée.
+fn ligne_d_agent((p, ancetres, j): &Trouve) -> String {
+    let sous = j.installeur.map_or_default(|i| trf!(", sous {i}", ", under {i}"));
+    trf!(
+        "« {} » (PID {}) : {} avec {}{sous} ; lignée : {}",
+        "“{}” (PID {}): {} with {}{sous}; lineage: {}",
+        nom_montre(&p.nom),
+        p.pid,
+        j.agent.nom,
+        j.drapeau.texte(),
+        lignee_de(p, ancetres)
+    )
+}
+
+/// COM-AGT-007 au bilan : chaque programme en marche jugé par `agents_ia::lancement::juger`, avec sa lignée ; puis,
+/// si Vanguard lui-même a été lancé depuis un agent de la table, le dire (cet agent fait partie de ce qui le fait
+/// tourner : il ne sera pas arrêté, comme le terminal). `argv` : les arguments d'un programme (`argv_de`) ; `moi` :
+/// ce processus.
+pub(crate) fn juger_agents(
+    liste: &[EnMarche],
+    moi: u32,
+    partiel: Option<&str>,
+    argv: &dyn Fn(&EnMarche) -> Vec<String>,
+) -> Vec<Constat> {
+    use super::agents_ia::lancement::{Processus, agent_de, decouper, juger};
+    let par_pid: HashMap<u32, &EnMarche> = liste.iter().map(|p| (p.pid, p)).collect();
+    let processus = |p: &EnMarche, a: &[String]| -> Option<&'static super::agents_ia::table::Agent> {
+        agent_de(Processus {
+            nom: &p.nom,
+            chemin: p.chemin.as_deref(),
+            argv: a,
+        })
+    };
+    // Le premier tri sur la ligne déjà lue : seuls les agents reconnus sont relus et remontés.
+    let candidats: Vec<&EnMarche> = liste
+        .iter()
+        .filter(|p| processus(p, &p.ligne.as_deref().map_or_default(decouper)).is_some())
+        .collect();
+    let mut trouves: Vec<Trouve> = Vec::new();
+    for p in &candidats {
+        let ancetres: Vec<&EnMarche> = ancetres(liste, p.pid)
+            .into_iter()
+            .filter_map(|a| par_pid.get(&a).copied())
+            .collect();
+        let lignee: Vec<&EnMarche> = std::iter::once(*p).chain(ancetres.iter().copied()).collect();
+        let argvs: Vec<Vec<String>> = lignee.iter().map(|q| argv(q)).collect();
+        let vus: Vec<Processus> = lignee
+            .iter()
+            .zip(&argvs)
+            .map(|(q, a)| Processus {
+                nom: &q.nom,
+                chemin: q.chemin.as_deref(),
+                argv: a,
+            })
+            .collect();
+        let Some((lance, plus_haut)) = vus.split_first() else {
+            continue;
+        };
+        if let Some(j) = juger(*lance, plus_haut) {
+            trouves.push((*p, ancetres, j));
+        }
+    }
+    // Un relais qui ne s'est pas remplacé (exec) a les mêmes drapeaux que l'agent qu'il lance : seul le plus haut
+    // des deux est montré.
+    let pids: Vec<(u32, &str)> = trouves.iter().map(|(p, _, j)| (p.pid, j.agent.nom)).collect();
+    trouves.retain(|(_, ancetres, j)| !ancetres.iter().any(|a| pids.contains(&(a.pid, j.agent.nom))));
+    let mut constats = Vec::new();
+    let de_niveau =
+        |n: Niveau| -> Vec<String> { trouves.iter().filter(|t| t.2.niveau == n).map(ligne_d_agent).collect() };
+    let eleves = de_niveau(Niveau::Eleve);
+    if !eleves.is_empty() {
+        constats.push(
+            alerte(
+                CAT_AGENTS,
+                Niveau::Eleve,
+                trf!(
+                    "Agent d'IA lancé sans garde-fou par un installeur de paquets : {}. C'est la forme de l'attaque s1ngularity : un paquet piégé fait fouiller l'ordinateur par l'agent, sans que rien ne soit demandé.",
+                    "AI agent started without safeguards by a package installer: {}. This is the shape of the s1ngularity attack: a booby-trapped package has the agent search the computer, with nothing asked.",
+                    resume(&eleves, 4, tr!(" ; ", "; "))
+                ),
+            )
+            .manuel(
+                tr!(
+                    "Ne rien arrêter à la hâte : garder les traces (vanguard depanner traces), chercher le paquet en cours d'installation dans la lignée, puis Dépanner › Après une infection s'il n'est pas à vous",
+                    "Do not stop anything in a hurry: keep the traces (vanguard depanner traces), look for the package being installed in the lineage, then Troubleshoot › After an infection if it is not yours"
+                ),
+                &["vanguard depanner traces", "vanguard depanner infection"],
+            ),
+        );
+    }
+    let infos = de_niveau(Niveau::Info);
+    if !infos.is_empty() {
+        constats.push(alerte(
+            CAT_AGENTS,
+            Niveau::Info,
+            trf!(
+                "Agent d'IA lancé avec un drapeau « tout permettre » : {}. Il agit sans rien demander : à garder pour un dossier de confiance, jamais pour un dépôt cloné.",
+                "AI agent started with an “allow everything” flag: {}. It acts without asking anything: keep it for a trusted folder, never for a cloned repository.",
+                resume(&infos, 4, tr!(" ; ", "; "))
+            ),
+        ));
+    }
+    if constats.is_empty() {
+        let n = candidats.len();
+        let mut texte = trf!(
+            "Aucun agent d'IA en marche avec un drapeau « tout permettre » ({n} programme(s) d'agent en marche).",
+            "No AI agent running with an “allow everything” flag ({n} agent program(s) running)."
+        );
+        if let Some(p) = partiel {
+            texte.push(' ');
+            texte.push_str(p);
+        }
+        constats.push(ok(CAT_AGENTS, texte));
+    }
+    // Le trou des ancêtres : un agent qui a lancé ce Vanguard fait partie de ce qui le fait tourner (`en_marche`,
+    // `gardes::processus_intouchable`) et ne sera jamais arrêté par lui. Dit ici ; le comportement ne change pas.
+    let agent_ancetre = ancetres(liste, moi).into_iter().find_map(|a| {
+        let p = par_pid.get(&a).copied()?;
+        Some((p, processus(p, &argv(p))?))
+    });
+    if let Some((p, agent)) = agent_ancetre {
+        constats.push(alerte(
+            CAT_AGENTS,
+            Niveau::Info,
+            trf!(
+                "Vanguard a été lancé depuis {}, « {} » (PID {}) : cet agent ne sera pas arrêté par Vanguard, comme le terminal ou la session qui le font tourner.",
+                "Vanguard was started from {}, “{}” (PID {}): this agent will not be stopped by Vanguard, like the terminal or session running it.",
+                agent.nom,
+                nom_montre(&p.nom),
+                p.pid
+            ),
+        ));
+    }
+    constats
+}
+
+/// La vérification COM-AGT-007 : les programmes en marche, lus par le système (comme COM-PRG-001).
+pub(crate) fn agents_sans_garde_fou() -> Vec<Constat> {
+    let Some((liste, partiel)) = programmes_en_marche().filter(|(l, _)| !l.is_empty()) else {
+        return vec![impossible(
+            CAT_AGENTS,
+            tr!(
+                "liste des programmes en marche illisible",
+                "list of running programs unreadable"
+            ),
+        )];
+    };
+    juger_agents(&liste, std::process::id(), partiel, &argv_de)
+}
+
 /// Sous Linux, les programmes d'une alerte arrêtés par des gestes de défense : leurs traces copiées d'abord (dans
 /// /var/lib/vanguard/traces), puis chacun arrêté sur confirmation, rejugé par l'enfant root (non annulable). Tous ou
 /// aucun : un seul que le blocage ne touche jamais (vital, Vanguard ou ce qui le fait tourner, programme du
@@ -2535,5 +2714,235 @@ mod entrees_hostiles {
             prop_assert!(tentatives.len() <= lignes.len());
             let _ = intrusions(&tentatives.into_iter().map(|((), t)| t).collect::<Vec<_>>());
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod agents_en_marche {
+    use super::*;
+    use crate::machine::agents_ia::lancement::decouper;
+
+    fn p(pid: u32, parent: u32, nom: &str, chemin: Option<&str>, ligne: &str) -> EnMarche {
+        EnMarche {
+            pid,
+            parent: (parent != 0).then_some(parent),
+            nom: nom.into(),
+            chemin: chemin.map(str::to_string),
+            ligne: Some(ligne.to_string()),
+            ..EnMarche::default()
+        }
+    }
+
+    fn argv_ecrit(q: &EnMarche) -> Vec<String> {
+        q.ligne.as_deref().map_or_default(decouper)
+    }
+
+    fn tous(c: &[Constat]) -> Vec<&str> {
+        c.iter().map(|c| c.message.as_str()).collect()
+    }
+
+    fn textes(c: &[Constat], n: Option<Niveau>) -> Vec<String> {
+        c.iter()
+            .filter(|c| c.probleme == n)
+            .map(|c| c.message.clone())
+            .collect()
+    }
+
+    /// Lignées fabriquées : npm → node → claude sans garde-fou (alerte), terminal → bash → codex --yolo
+    /// (information), un relais qui ne s'est pas remplacé (montré une fois), et l'agent dont ce Vanguard descend (le
+    /// trou des ancêtres, dit).
+    #[test]
+    fn lignees_fabriquees() {
+        let liste = vec![
+            p(1, 0, "systemd", Some("/usr/lib/systemd/systemd"), "/sbin/init"),
+            p(100, 1, "bash", Some("/usr/bin/bash"), "-bash"),
+            p(
+                200,
+                100,
+                "node",
+                Some("/usr/bin/node"),
+                "node /usr/bin/npm install paquet-piege",
+            ),
+            p(201, 200, "sh", Some("/usr/bin/dash"), "sh -c node install.js"),
+            p(202, 201, "node", Some("/usr/bin/node"), "node install.js"),
+            p(
+                203,
+                202,
+                "claude",
+                Some("/usr/lib/claude-code/claude"),
+                "claude -p cherche --dangerously-skip-permissions",
+            ),
+            p(
+                300,
+                100,
+                "codex",
+                Some("/usr/lib/openai-codex/bin/codex"),
+                "/usr/lib/openai-codex/bin/codex --yolo",
+            ),
+            p(
+                500,
+                100,
+                "bash",
+                Some("/usr/bin/bash"),
+                "/bin/bash /home/alice/.local/state/omarchy/agent-accounts/bin/gemini --yolo",
+            ),
+            p(
+                501,
+                500,
+                "node",
+                Some("/usr/bin/node"),
+                "node /x/@google/gemini-cli/bundle/gemini.js --yolo",
+            ),
+            p(400, 100, "claude", Some("/usr/lib/claude-code/claude"), "claude"),
+            p(401, 400, "vanguard", Some("/usr/bin/vanguard"), "vanguard bilan"),
+        ];
+        let c = juger_agents(&liste, 401, None, &argv_ecrit);
+        let eleves = textes(&c, Some(Niveau::Eleve));
+        assert_eq!(eleves.len(), 1, "{:?}", tous(&c));
+        assert!(
+            eleves[0].contains("(PID 203)") && eleves[0].contains("npm"),
+            "{}",
+            eleves[0]
+        );
+        assert!(!eleves[0].contains("PID 300"), "{}", eleves[0]);
+        let infos = textes(&c, Some(Niveau::Info));
+        assert_eq!(infos.len(), 2, "{:?}", tous(&c));
+        assert!(
+            infos[0].contains("(PID 300)") && infos[0].contains("(PID 500)"),
+            "{}",
+            infos[0]
+        );
+        // Le relais et l'agent qu'il lance : une seule ligne, celle du plus haut.
+        assert!(!infos[0].contains("PID 501"), "{}", infos[0]);
+        // Le trou des ancêtres : l'agent qui a lancé ce Vanguard est nommé, rien d'autre ne change.
+        assert!(
+            infos[1].contains("Claude Code") && infos[1].contains("(PID 400)") && !infos[1].contains("PID 401"),
+            "{}",
+            infos[1]
+        );
+        assert!(c.iter().all(|c| c.verifie));
+    }
+
+    /// Un agent sans drapeau, et aucun agent : sain, compté ; la lecture partielle est dite.
+    #[test]
+    fn sans_drapeau_sain() {
+        let liste = vec![
+            p(100, 1, "bash", None, "-bash"),
+            p(200, 100, "node", None, "node /usr/bin/npm install"),
+            p(201, 200, "claude", None, "claude -p bonjour"),
+        ];
+        let c = juger_agents(&liste, 9999, Some("partiel."), &argv_ecrit);
+        assert_eq!(c.len(), 1, "{:?}", tous(&c));
+        assert!(c[0].probleme.is_none() && c[0].message.contains('1') && c[0].message.ends_with("partiel."));
+    }
+
+    /// Un faux agent pour de vrai : un script nommé « claude », lancé avec --dangerously-skip-permissions par un
+    /// script nommé « npm ». Les deux tournent jusqu'à ce que `FauxAgent` soit lâché.
+    #[cfg(target_os = "linux")]
+    pub(crate) struct FauxAgent {
+        dossier: std::path::PathBuf,
+        npm: std::process::Child,
+        pub npm_pid: u32,
+        pub agent_pid: u32,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for FauxAgent {
+        fn drop(&mut self) {
+            // Le faux agent guette son parent : il s'arrête de lui-même dès que « npm » est parti.
+            let _ = self.npm.kill();
+            let _ = self.npm.wait();
+            let _ = std::fs::remove_dir_all(&self.dossier);
+        }
+    }
+
+    /// `None` : /bin/sh absent, ou le dossier des essais ne permet pas de lancer un script (noexec).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn faux_agent_sous_npm(etiquette: &str) -> Option<FauxAgent> {
+        use std::os::unix::fs::PermissionsExt;
+        if !std::path::Path::new("/bin/sh").exists() {
+            return None;
+        }
+        let dossier =
+            crate::essais::temporaire().join(format!("vanguard-agent-faux-{etiquette}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dossier);
+        std::fs::create_dir_all(&dossier).ok()?;
+        let agent = dossier.join("claude");
+        let npm = dossier.join("npm");
+        let ecrire = |f: &std::path::Path, texte: String| {
+            std::fs::write(f, texte).unwrap();
+            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        ecrire(
+            &agent,
+            "#!/bin/sh\nwhile kill -0 \"$PPID\" 2>/dev/null; do sleep 0.1; done\n:\n".to_string(),
+        );
+        ecrire(
+            &npm,
+            format!(
+                "#!/bin/sh\n'{}' -p cherche --dangerously-skip-permissions\n:\n",
+                agent.display()
+            ),
+        );
+        let mut lance = None;
+        for _ in 0..50 {
+            match std::process::Command::new(&npm)
+                .stdin(std::process::Stdio::null())
+                .spawn()
+            {
+                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                r => {
+                    lance = r.ok();
+                    break;
+                }
+            }
+        }
+        let Some(enfant) = lance else {
+            let _ = std::fs::remove_dir_all(&dossier);
+            return None;
+        };
+        let npm_pid = enfant.id();
+        let mut faux = FauxAgent {
+            dossier,
+            npm: enfant,
+            npm_pid,
+            agent_pid: 0,
+        };
+        let voulu = agent.to_string_lossy().into_owned();
+        for _ in 0..100 {
+            if let Some(q) = crate::socle::processus::enfants(npm_pid)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|q| super::super::agents_ia::lancement::argv_de_proc(*q).is_some_and(|a| a.contains(&voulu)))
+            {
+                faux.agent_pid = q;
+                return Some(faux);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("le faux agent ne s'est pas lancé");
+    }
+
+    /// Le faux agent est vu par le bilan, avec l'installeur de sa lignée, lue dans /proc comme pour de vrai.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn faux_agent_lance_pour_de_vrai() {
+        let Some(faux) = faux_agent_sous_npm("bilan") else {
+            return crate::essais::saute("/bin/sh absent, ou script impossible à lancer dans le dossier des essais");
+        };
+        let (liste, _) = programmes_en_marche().unwrap();
+        let c = juger_agents(&liste, std::process::id(), None, &argv_de);
+        let eleves = textes(&c, Some(Niveau::Eleve));
+        let ligne = format!("(PID {})", faux.agent_pid);
+        assert!(
+            eleves
+                .iter()
+                .any(|t| t.contains(&ligne) && t.contains("npm") && t.contains("Claude Code")),
+            "{:?}",
+            tous(&c)
+        );
+        drop(faux);
     }
 }
