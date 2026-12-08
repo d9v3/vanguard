@@ -604,7 +604,13 @@ async fn main() {
     // l'attend.
     if !matches!(
         args.commande,
-        Some(Commande::Autotest { .. } | Commande::Surveiller | Commande::Agent { .. } | Commande::Console { .. })
+        Some(
+            Commande::Autotest { .. }
+                | Commande::Surveiller
+                | Commande::Agent { .. }
+                | Commande::Agents { .. }
+                | Commande::Console { .. }
+        )
     ) {
         crate::envoi::en_fond(false);
     }
@@ -1152,6 +1158,11 @@ async fn main() {
         Some(Commande::Desinstaller { liste, .. }) => desinstaller::commande(liste),
         Some(Commande::Regles { json: false }) => machine::regles::afficher(),
         Some(Commande::Regles { json: true }) => machine::regles::json(),
+        // La table seule, sans rien lire d'autre : ni envoi en fond (plus haut), ni tour de sortie (plus bas).
+        Some(Commande::Agents { tables: _ }) => {
+            machine::agents_ia::table::afficher();
+            return;
+        }
         // En lecture seule : ni envoi en fond (plus haut), ni tour de sortie de l'agent (plus bas), qui écriraient.
         Some(Commande::Agent { json }) => {
             if json {

@@ -991,6 +991,14 @@ pub(crate) enum Commande {
         #[arg(long)]
         json: bool,
     },
+    /// Les agents d'IA que Vanguard reconnaît (Claude Code, Gemini CLI, Codex CLI, Grok Build…) : leur table de
+    /// données, la même pour toutes les règles, à relire. Rien n'est lu de l'ordinateur ni changé.
+    Agents {
+        /// La table : programmes, drapeaux « tout permettre », variables, fichiers de réglages, installeurs (sans
+        /// option : la même, seule vue pour l'instant).
+        #[arg(long)]
+        tables: bool,
+    },
     /// Les comptes rendus pour Claude, lus par la veille de nuit (outils/veille/) : seulement des champs validés.
     #[command(name = "compte-rendu", hide = true)]
     CompteRendu {

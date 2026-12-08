@@ -639,6 +639,10 @@ const LIGNE_DE_COMMANDE_SEULEMENT: &[(&str, &str)] = &[
         "Paramètres › Agent Vanguard montre la même vue et en tient les interrupteurs",
     ),
     (
+        "agents",
+        "une table de données à relire, sans geste : COM-AGT-007 et le veilleur s'en servent",
+    ),
+    (
         "protection",
         "l'état de tous les interrupteurs d'un coup ; chacun a aussi sa ligne dans son groupe",
     ),

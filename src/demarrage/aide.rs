@@ -201,6 +201,8 @@ pub(crate) const AIDES_EN: &[(&str, &str)] = &[
     ("agent", "The Vanguard Agent (no AI), read-only: its missions (time limits, cache, local record, notes on \
                fixes), their last run and its journal, without any personal data. Nothing is changed or sent. \
                Its switches are in Settings (“settings auto-tuning”)"),
+    ("agents", "The AI agents Vanguard recognizes (Claude Code, Gemini CLI, Codex CLI, Grok Build…): their data \
+                table, the same for every rule, to read over. Nothing is read from the computer or changed"),
     ("optimiser", "Optimize: the recommended settings, the privacy, performance and comfort ones, each \
                    shown, accepted, then exactly undoable; “undo” puts everything back as it was. No argument: the \
                    Optimize menu"),
@@ -342,6 +344,8 @@ pub(crate) const OPTIONS_EN: &[(&str, &str, &str)] = &[
     ("plugins", "quoi", "add <folder>, approve <name>, list, remove <name>, or <name> [--report] [arguments]"),
     ("labo", "quoi", "open, list, or <file> [arguments]"),
     ("agent", "json", "The view in JSON (schema 1): nothing but closed names, rule identifiers, numbers and dates"),
+    ("agents", "tables", "The table: programs, “allow everything” flags, variables, settings files, installers \
+                          (without the option: the same, the only view for now)"),
     ("extensions", "sans_restrictions", "on: the extensions' restrictions turned off (no consent, fingerprint or scan, \
                                          with all your rights); off: back on. The extensions folder must stay yours \
                                          alone"),
@@ -438,6 +442,7 @@ const RUBRIQUE_DES_AUTRES: &[(&str, Groupe)] = &[
     ("plugins", Groupe::Vanguard),
     ("labo", Groupe::Vanguard),
     ("agent", Groupe::Vanguard),
+    ("agents", Groupe::Vanguard),
 ];
 
 /// Le nom d'une commande dans la langue de l'interface : son alias anglais visible en anglais, s'il en a un.
