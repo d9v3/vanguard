@@ -10,9 +10,15 @@
 //! de Gemini CLI, en JSON ou en JSONC (commentaires et virgules finales, que VS Code accepte) ; un fichier présent
 //! mais illisible rend l'outil « non vérifié », jamais « aucun agent ». Aucune valeur secrète n'est affichée ni
 //! gardée : seulement le nom du serveur et celui de la clé. Rien ne se corrige tout seul.
+//!
+//! Les agents en marche : `table` (les données : noms, drapeaux, variables, chemins de réglages) et `lancement`
+//! (COM-AGT-007, un agent lancé avec un drapeau « tout permettre », jugé au bilan et par le veilleur).
 
 // Sous Linux seulement : les parties Windows ne sont pas encore relues ; le lint y viendra avec elles.
 #![cfg_attr(target_os = "linux", warn(clippy::arithmetic_side_effects, clippy::as_conversions))]
+
+pub(crate) mod lancement;
+pub(crate) mod table;
 
 #[cfg(test)]
 use crate::socle::jsonc::json_sans_jsonc;

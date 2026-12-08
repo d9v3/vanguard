@@ -1,0 +1,559 @@
+//! LA table des agents d'IA : leurs noms de programme, ce qui les reconnaît dans un chemin ou une ligne de commande,
+//! leurs drapeaux « tout permettre » sous toutes leurs formes, les variables qui déplacent leur dossier ou leur
+//! adresse d'API, et les chemins de leurs réglages (sous Linux et sous Windows). Ce sont des DONNÉES, en un seul
+//! endroit : aucune règle ne nomme un agent (l'essai `aucune_regle_ne_nomme_un_agent` le garde), et
+//! `vanguard agents --tables` affiche tout pour que la personne relise ce que l'agent qui a écrit ces listes y a mis.
+//!
+//! La table sert à AJOUTER du regard (reconnaître un agent, lire ses drapeaux), jamais à en retirer : aucune entrée
+//! n'exempte qui que ce soit. Elle vieillit vite (une version par semaine chez chaque éditeur) : ce qui n'a pas été
+//! relu à la source le dit dans sa note.
+//!
+//! Sources (relues le 7 déc. 2026) : documentation de Claude Code (cli-reference, settings), dépôt de Gemini CLI
+//! (docs/reference/configuration.md), documentation de Codex (cli/reference, config-reference), guide de Grok Build
+//! (xai-org/grok-build, user-guide 05, 22, 26) ; cursor-agent et OpenCode : leur aide, lue dans le paquet installé.
+
+/// Une forme de drapeau qui fait tout permettre à l'agent, sans plus rien demander.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Forme {
+    /// Un interrupteur long : « --yolo », et « --yolo=true » (« =false », « =0 », « =no » le coupent).
+    Long(&'static str),
+    /// Un interrupteur court d'une lettre : « -y », seul ou groupé avec d'autres courts (« -dy ») si l'outil groupe.
+    Court(char),
+    /// Une option et la valeur qui fait tout permettre : « --opt valeur » ou « --opt=valeur » (valeur sans égard à
+    /// la casse) ; pour une option courte (« -s »), aussi « -svaleur » et « -s=valeur ».
+    Valeur(&'static str, &'static str),
+    /// Un réglage passé en ligne (« -c clé=valeur », « --config clé=valeur ») : la clé et la valeur, guillemets et
+    /// espaces autour ôtés.
+    Reglage(&'static str, &'static str, &'static str),
+}
+
+impl Forme {
+    /// La forme telle qu'on l'écrit, pour l'afficher (données de la table, jamais le texte de la ligne de commande).
+    pub(crate) fn texte(self) -> String {
+        match self {
+            Forme::Long(d) => d.to_string(),
+            Forme::Court(c) => format!("-{c}"),
+            Forme::Valeur(o, v) => format!("{o} {v}"),
+            Forme::Reglage(o, c, v) => format!("{o} {c}={v}"),
+        }
+    }
+}
+
+/// Un agent d'IA connu.
+#[derive(Debug)]
+pub(crate) struct Agent {
+    /// Son nom, tel que montré.
+    pub nom: &'static str,
+    pub editeur: &'static str,
+    /// Les noms de son programme, sans dossier ni extension, en minuscules.
+    pub programmes: &'static [&'static str],
+    /// Des morceaux de chemin qui le désignent (son programme, ou le script qu'un interpréteur lance) : ils commencent
+    /// et finissent par « / » pour ne prendre qu'un dossier entier.
+    pub chemins: &'static [&'static str],
+    /// Ses drapeaux « tout permettre ».
+    pub drapeaux: &'static [Forme],
+    /// Les variables qui déplacent son dossier, son fichier de réglages ou son adresse d'API : une liste FERMÉE de
+    /// noms (jamais leur valeur).
+    pub variables: &'static [&'static str],
+    /// Ses fichiers de réglages sous Linux (« ~ » : le dossier personnel), puis ceux du système (root).
+    pub reglages_linux: &'static [&'static str],
+    pub reglages_windows: &'static [&'static str],
+    /// Ce qui reste à vérifier, ou d'où vient l'entrée : (français, anglais).
+    pub note: (&'static str, &'static str),
+}
+
+/// Les agents reconnus. L'ordre est celui de l'affichage.
+pub(crate) const AGENTS: &[Agent] = &[
+    Agent {
+        nom: "Claude Code",
+        editeur: "Anthropic",
+        programmes: &["claude"],
+        chemins: &["/@anthropic-ai/claude-code/", "/claude-code/", "/claude/versions/"],
+        drapeaux: &[
+            Forme::Long("--dangerously-skip-permissions"),
+            Forme::Valeur("--permission-mode", "bypassPermissions"),
+        ],
+        variables: &[
+            "CLAUDE_CONFIG_DIR",
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_BEDROCK_BASE_URL",
+            "ANTHROPIC_VERTEX_BASE_URL",
+        ],
+        reglages_linux: &[
+            "~/.claude/settings.json",
+            "~/.claude/settings.local.json",
+            "~/.claude.json",
+            ".claude/settings.json",
+            ".claude/settings.local.json",
+            ".mcp.json",
+            "/etc/claude-code/managed-settings.json",
+            "/etc/claude-code/managed-settings.d/*.json",
+            "/etc/claude-code/managed-mcp.json",
+        ],
+        reglages_windows: &[
+            "%USERPROFILE%\\.claude\\settings.json",
+            "%USERPROFILE%\\.claude.json",
+            "C:\\Program Files\\ClaudeCode\\managed-settings.json",
+            "HKLM\\SOFTWARE\\Policies\\ClaudeCode",
+            "HKCU\\SOFTWARE\\Policies\\ClaudeCode",
+        ],
+        note: (
+            "drapeaux : code.claude.com/docs/en/cli-reference (sans forme courte)",
+            "flags: code.claude.com/docs/en/cli-reference (no short form)",
+        ),
+    },
+    Agent {
+        nom: "Gemini CLI",
+        editeur: "Google",
+        programmes: &["gemini"],
+        chemins: &["/@google/gemini-cli/", "/gemini-cli/"],
+        drapeaux: &[
+            Forme::Long("--yolo"),
+            Forme::Court('y'),
+            Forme::Valeur("--approval-mode", "yolo"),
+            // yargs accepte aussi la forme en camelCase de chaque option.
+            Forme::Valeur("--approvalMode", "yolo"),
+        ],
+        variables: &[
+            "GEMINI_CLI_HOME",
+            "GEMINI_CLI_SYSTEM_SETTINGS_PATH",
+            "GEMINI_CLI_SYSTEM_DEFAULTS_PATH",
+            "GEMINI_CLI_TRUSTED_FOLDERS_PATH",
+            "GEMINI_CLI_TRUST_WORKSPACE",
+            "GOOGLE_GEMINI_BASE_URL",
+            "GOOGLE_VERTEX_BASE_URL",
+            "CODE_ASSIST_ENDPOINT",
+        ],
+        reglages_linux: &[
+            "~/.gemini/settings.json",
+            "~/.gemini/policies/*.toml",
+            "~/.gemini/extensions/",
+            "~/.gemini/trustedFolders.json",
+            "~/.gemini/.env",
+            ".gemini/settings.json",
+            ".gemini/policies/*.toml",
+            ".gemini/.env",
+            "/etc/gemini-cli/settings.json",
+            "/etc/gemini-cli/system-defaults.json",
+            "/etc/gemini-cli/policies",
+        ],
+        reglages_windows: &[
+            "%USERPROFILE%\\.gemini\\settings.json",
+            "C:\\ProgramData\\gemini-cli\\settings.json",
+            "C:\\ProgramData\\gemini-cli\\system-defaults.json",
+            "C:\\ProgramData\\gemini-cli\\policies",
+        ],
+        note: (
+            "« tout permettre » ne se règle qu'en ligne de commande ; GEMINI_CLI_SYSTEM_SETTINGS_PATH déplace même le fichier du système",
+            "“allow everything” is only set on the command line; GEMINI_CLI_SYSTEM_SETTINGS_PATH even moves the system file",
+        ),
+    },
+    Agent {
+        nom: "Codex CLI",
+        editeur: "OpenAI",
+        programmes: &["codex"],
+        chemins: &["/@openai/codex/", "/openai-codex/"],
+        drapeaux: &[
+            Forme::Long("--dangerously-bypass-approvals-and-sandbox"),
+            Forme::Long("--yolo"),
+            Forme::Valeur("--sandbox", "danger-full-access"),
+            Forme::Valeur("-s", "danger-full-access"),
+            Forme::Valeur("--ask-for-approval", "never"),
+            Forme::Valeur("-a", "never"),
+            Forme::Reglage("-c", "approval_policy", "never"),
+            Forme::Reglage("--config", "approval_policy", "never"),
+            Forme::Reglage("-c", "sandbox_mode", "danger-full-access"),
+            Forme::Reglage("--config", "sandbox_mode", "danger-full-access"),
+        ],
+        variables: &["CODEX_HOME"],
+        reglages_linux: &[
+            "~/.codex/config.toml",
+            "~/.codex/*.config.toml",
+            "~/.codex/hooks.json",
+            "~/.codex/rules/",
+            ".codex/config.toml",
+            ".codex/hooks.json",
+            "/etc/codex/requirements.toml",
+            "/etc/codex/hooks.json",
+            "/etc/codex/managed_config.toml",
+        ],
+        reglages_windows: &[
+            "%USERPROFILE%\\.codex\\config.toml",
+            "%ProgramData%\\OpenAI\\Codex\\requirements.toml",
+            "%ProgramData%\\OpenAI\\Codex\\hooks.json",
+        ],
+        note: (
+            "drapeaux : developers.openai.com/codex/cli/reference ; « -c » : un réglage de config.toml passé en ligne",
+            "flags: developers.openai.com/codex/cli/reference; “-c”: a config.toml setting passed on the command line",
+        ),
+    },
+    Agent {
+        nom: "Grok Build",
+        editeur: "xAI",
+        programmes: &["grok"],
+        chemins: &["/grok-build/", "/grok-cli/"],
+        drapeaux: &[
+            Forme::Long("--always-approve"),
+            Forme::Long("--yolo"),
+            Forme::Valeur("--permission-mode", "bypassPermissions"),
+            Forme::Valeur("--permission-mode", "always-approve"),
+        ],
+        variables: &[
+            "GROK_HOME",
+            "GROK_CONFIG",
+            "GROK_CONFIG_PATH",
+            "GROK_DEFAULT_SELECTED_PERMISSION",
+            "GROK_MODELS_BASE_URL",
+            "GROK_MODELS_LIST_URL",
+            "GROK_CLI_CHAT_PROXY_BASE_URL",
+        ],
+        reglages_linux: &[
+            "~/.grok/config.toml",
+            "~/.grok/hooks/*.json",
+            "~/.grok/sandbox.toml",
+            "~/.grok/trusted_folders.toml",
+            ".grok/config.toml",
+            ".grok/hooks/*.json",
+            "~/.grok/managed_config.toml",
+            "~/.grok/requirements.toml",
+            "/etc/grok/managed_config.toml",
+            "/etc/grok/requirements.toml",
+        ],
+        reglages_windows: &["%USERPROFILE%\\.grok\\config.toml"],
+        note: (
+            "lit aussi les hooks et le defaultMode de .claude/settings.json et ~/.cursor/hooks.json ; emplacement du système sous Windows : à vérifier",
+            "also reads the hooks and defaultMode of .claude/settings.json and ~/.cursor/hooks.json; system location on Windows: to be checked",
+        ),
+    },
+    Agent {
+        nom: "cursor-agent",
+        editeur: "Anysphere (Cursor)",
+        programmes: &["cursor-agent"],
+        chemins: &["/cursor-agent/"],
+        drapeaux: &[Forme::Long("--force"), Forme::Court('f'), Forme::Long("--yolo")],
+        variables: &["GROK_HOME"],
+        reglages_linux: &[
+            "~/.cursor/cli-config.json",
+            "~/.cursor/mcp.json",
+            "~/.cursor/hooks.json",
+            ".cursor/",
+        ],
+        reglages_windows: &[
+            "%USERPROFILE%\\.cursor\\cli-config.json",
+            "%USERPROFILE%\\.cursor\\mcp.json",
+        ],
+        note: (
+            "drapeaux : son aide (« -f, --force », « --yolo », alias) ; il lit aussi GROK_HOME et ~/.grok ; réglages : à vérifier",
+            "flags: its help (“-f, --force”, “--yolo”, alias); it also reads GROK_HOME and ~/.grok; settings: to be checked",
+        ),
+    },
+    Agent {
+        nom: "OpenCode",
+        editeur: "OpenCode",
+        programmes: &["opencode"],
+        chemins: &["/opencode-ai/", "/opencode/"],
+        drapeaux: &[Forme::Long("--auto")],
+        variables: &[],
+        reglages_linux: &["~/.config/opencode/opencode.json", "opencode.json"],
+        reglages_windows: &["%USERPROFILE%\\.config\\opencode\\opencode.json"],
+        note: (
+            "drapeau : son aide (« --auto » permet ce qui n'est pas refusé) ; variables : non étudiées",
+            "flag: its help (“--auto” allows whatever is not denied); variables: not studied",
+        ),
+    },
+];
+
+/// Les installeurs et gestionnaires de paquets (et ce qui lance leurs scripts) : l'un d'eux plus haut dans la lignée
+/// d'un agent lancé sans garde-fou est la signature de s1ngularity (un script d'installation qui pilote l'agent pour
+/// fouiller l'ordinateur). Noms de programme, ou de script lancé par un interpréteur (« node …/npm-cli.js »).
+pub(crate) const INSTALLEURS: &[&str] = &[
+    "npm", "npm-cli", "npx", "npx-cli", "pnpm", "pnpx", "yarn", "yarnpkg", "corepack", "bun", "bunx", "pip", "pip3",
+    "pipx", "uv", "uvx", "poetry", "pdm", "hatch", "conda", "mamba", "cargo", "mise", "asdf", "gem", "bundle",
+    "bundler", "composer", "makepkg", "yay", "paru",
+];
+
+/// Les interpréteurs et lanceurs dont le programme est l'argument suivant (« node …/gemini.js », « bash …/bin/claude »,
+/// « env node … ») : c'est cet argument qui dit ce qui tourne.
+pub(crate) const INTERPRETEURS: &[&str] = &[
+    "node", "nodejs", "bun", "deno", "bash", "sh", "dash", "zsh", "ksh", "fish", "env", "python", "python3",
+];
+
+/// Les relais dont le premier argument est le nom de l'agent à lancer (« omarchy-agent-account-exec claude … » :
+/// le relais des comptes d'agents d'Omarchy, `~/.local/state/omarchy/agent-accounts/bin/<agent>`).
+pub(crate) const RELAIS: &[&str] = &["omarchy-agent-account-exec"];
+
+/// L'agent d'un nom de programme (déjà ramené par `nom_normalise`).
+pub(crate) fn agent_du_nom(nom: &str) -> Option<&'static Agent> {
+    AGENTS.iter().find(|a| a.programmes.contains(&nom))
+}
+
+/// L'agent qu'un chemin désigne par un de ses dossiers (« …/@google/gemini-cli/bundle/gemini.js »). Séparateurs de
+/// Windows ramenés à « / », casse ignorée.
+pub(crate) fn agent_du_chemin(chemin: &str) -> Option<&'static Agent> {
+    let chemin = chemin.replace('\\', "/").to_lowercase();
+    AGENTS.iter().find(|a| a.chemins.iter().any(|c| chemin.contains(c)))
+}
+
+/// Un nom de programme ramené à sa forme de la table : sans dossier (« / » ou « \ »), en minuscules, sans extension
+/// de Windows ni de script (« GEMINI.CMD », « gemini.js », « npm-cli.js » → « gemini », « npm-cli »), et « pip3.12 »,
+/// « python3.12 » ramenés à « pip3 », « python3 ».
+pub(crate) fn nom_normalise(chemin: &str) -> String {
+    let nom = chemin.rsplit(['/', '\\']).next().unwrap_or(chemin).to_lowercase();
+    let nom = [".exe", ".cmd", ".bat", ".ps1", ".js", ".cjs", ".mjs", ".sh"]
+        .iter()
+        .find_map(|ext| nom.strip_suffix(ext))
+        .map_or_else(|| nom.clone(), str::to_string);
+    // « pip3.12 », « python3.12 » : la version mineure après un point ne change pas le programme.
+    for base in ["pip3", "python3"] {
+        if let Some(reste) = nom.strip_prefix(base)
+            && reste.starts_with('.')
+            && reste.len() > 1
+            && reste[1..].bytes().all(|b| b.is_ascii_digit())
+        {
+            return base.to_string();
+        }
+    }
+    nom
+}
+
+/// La table, telle que `vanguard agents --tables` la montre : rien d'autre n'est lu.
+pub(crate) fn afficher() {
+    use crate::ui::{GRIS, RESET, TOUCHE, afficher_aligne, titre};
+    titre(crate::tr!(
+        "Agents d'IA reconnus par Vanguard (table de données)",
+        "AI agents Vanguard recognizes (data table)"
+    ));
+    crate::trp!(
+        "{GRIS}Aucune règle ne nomme un agent : elles lisent cette table, la même pour tous. Elle ne sert qu'à reconnaître, jamais à exempter. Relisez-la : un agent l'a écrite.{RESET}",
+        "{GRIS}No rule names an agent: they read this table, the same for all. It only serves to recognize, never to exempt. Read it over: an agent wrote it.{RESET}"
+    );
+    let rangee = |etiquette: &str, valeurs: &[&str]| {
+        if !valeurs.is_empty() {
+            println!("    {GRIS}{etiquette}{RESET}");
+            for l in en_lignes(valeurs, crate::ui::LARGEUR - 6) {
+                println!("      {l}");
+            }
+        }
+    };
+    let note = |a: &Agent| {
+        let n = if crate::langue::anglais() { a.note.1 } else { a.note.0 };
+        afficher_aligne(
+            &format!("    {GRIS}{}{RESET} ", crate::tr!("note :", "note:")),
+            n,
+            6,
+            "",
+        );
+    };
+    for a in AGENTS {
+        println!();
+        println!("  {TOUCHE}{}{RESET} {GRIS}({}){RESET}", a.nom, a.editeur);
+        rangee(crate::tr!("programmes :", "programs:"), a.programmes);
+        rangee(crate::tr!("dossiers :", "folders:"), a.chemins);
+        let drapeaux: Vec<String> = a.drapeaux.iter().map(|d| d.texte()).collect();
+        let drapeaux: Vec<&str> = drapeaux.iter().map(String::as_str).collect();
+        rangee(crate::tr!("tout permettre :", "allow everything:"), &drapeaux);
+        rangee(crate::tr!("variables :", "variables:"), a.variables);
+        rangee(crate::tr!("réglages Linux :", "Linux settings:"), a.reglages_linux);
+        rangee(
+            crate::tr!("réglages Windows :", "Windows settings:"),
+            a.reglages_windows,
+        );
+        note(a);
+    }
+    println!();
+    titre(crate::tr!("Lignée d'un agent", "An agent's lineage"));
+    rangee(
+        crate::tr!(
+            "installeurs (alerte s'ils sont plus haut) :",
+            "installers (alert when higher up):"
+        ),
+        INSTALLEURS,
+    );
+    rangee(
+        crate::tr!(
+            "interpréteurs (le script suivant compte) :",
+            "interpreters (the next script counts):"
+        ),
+        INTERPRETEURS,
+    );
+    rangee(
+        crate::tr!(
+            "relais (l'argument suivant compte) :",
+            "relays (the next argument counts):"
+        ),
+        RELAIS,
+    );
+    println!();
+    crate::trp!(
+        "{GRIS}Variables et réglages : des données seulement pour l'instant ; Vanguard ne les lit pas encore. Rien n'est lu pour cet affichage.{RESET}",
+        "{GRIS}Variables and settings: data only for now; Vanguard does not read them yet. Nothing is read for this display.{RESET}"
+    );
+}
+
+/// Des valeurs jointes par « , » en lignes de `largeur` colonnes au plus, coupées entre deux valeurs, jamais dans
+/// une (un chemin coupé à son espace se lirait comme deux) ; une valeur plus longue que la ligne reste entière.
+fn en_lignes(valeurs: &[&str], largeur: usize) -> Vec<String> {
+    use crate::ui::largeur_affichee;
+    let mut lignes: Vec<String> = Vec::new();
+    let mut courante = String::new();
+    for (i, v) in valeurs.iter().enumerate() {
+        let morceau = if i.saturating_add(1) < valeurs.len() {
+            format!("{v},")
+        } else {
+            (*v).to_string()
+        };
+        let avec = largeur_affichee(&courante)
+            .saturating_add(1)
+            .saturating_add(largeur_affichee(&morceau));
+        if !courante.is_empty() && avec > largeur {
+            lignes.push(std::mem::take(&mut courante));
+        }
+        if !courante.is_empty() {
+            courante.push(' ');
+        }
+        courante.push_str(&morceau);
+    }
+    if !courante.is_empty() {
+        lignes.push(courante);
+    }
+    lignes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valeurs_jamais_coupees() {
+        assert_eq!(en_lignes(&["a", "bb", "cc"], 6), vec!["a, bb,", "cc"]);
+        assert_eq!(
+            en_lignes(&["une-valeur-trop-longue", "b"], 5),
+            vec!["une-valeur-trop-longue,", "b"]
+        );
+        assert_eq!(en_lignes(&[], 10), Vec::<String>::new());
+        // Chaque ligne de la vraie table tient dans 76 colonnes, retrait compris.
+        for a in AGENTS {
+            for l in en_lignes(a.reglages_windows, crate::ui::LARGEUR - 6) {
+                assert!(crate::ui::largeur_affichee(&l) <= crate::ui::LARGEUR - 6, "{l}");
+            }
+        }
+    }
+
+    #[test]
+    fn noms_normalises() {
+        for (brut, voulu) in [
+            ("/usr/bin/claude", "claude"),
+            ("C:\\Users\\alice\\AppData\\Roaming\\npm\\GEMINI.CMD", "gemini"),
+            ("/x/@google/gemini-cli/bundle/gemini.js", "gemini"),
+            ("/usr/lib/node_modules/npm/bin/npm-cli.js", "npm-cli"),
+            ("pip3.12", "pip3"),
+            ("python3.13", "python3"),
+            ("pip3.", "pip3."),
+            ("codex.exe", "codex"),
+            ("", ""),
+        ] {
+            assert_eq!(nom_normalise(brut), voulu, "{brut}");
+        }
+    }
+
+    /// La table elle-même : chaque agent a un programme, un drapeau, et ses noms sont déjà normalisés (sinon
+    /// `agent_du_nom` ne les trouverait jamais) ; les dossiers sont entiers (« /…/ »).
+    #[test]
+    fn table_bien_formee() {
+        assert_eq!(AGENTS.len(), 6);
+        for a in AGENTS {
+            assert!(!a.programmes.is_empty() && !a.drapeaux.is_empty(), "{}", a.nom);
+            for p in a.programmes {
+                assert_eq!(nom_normalise(p), *p, "{}", a.nom);
+            }
+            for c in a.chemins {
+                assert!(c.starts_with('/') && c.ends_with('/') && *c == c.to_lowercase(), "{c}");
+            }
+            for v in a.variables {
+                assert!(v.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'), "{v}");
+            }
+            assert!(
+                !a.reglages_linux.is_empty() && !a.reglages_windows.is_empty(),
+                "{}",
+                a.nom
+            );
+        }
+        for n in INSTALLEURS.iter().chain(INTERPRETEURS).chain(RELAIS) {
+            assert_eq!(nom_normalise(n), *n);
+        }
+        // Un agent n'est jamais un installeur : sinon il se mettrait lui-même en alerte, ou la lignée le prendrait
+        // pour ce qu'il n'est pas.
+        for a in AGENTS {
+            for p in a.programmes {
+                assert!(!INSTALLEURS.contains(p) && !INTERPRETEURS.contains(p), "{p}");
+            }
+        }
+    }
+
+    /// Le code des règles du bilan et du veilleur (src/machine, et la garde du blocage), commentaires et essais
+    /// ôtés, ne contient aucun nom d'agent de la table : une règle qui dirait « si c'est tel agent » pourrait
+    /// l'exempter, et c'est un agent qui écrit ce code. Hors de cette table, seul `agents_ia.rs` en garde encore :
+    /// raccourci : sa liste de fichiers de réglages (COM-AGT-002) y reste jusqu'au lot qui la lira depuis cette table
+    /// (AG-2) ; la retirer de l'exception à ce moment-là.
+    #[test]
+    fn aucune_regle_ne_nomme_un_agent() {
+        fn fichiers(dossier: &std::path::Path, tous: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dossier).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    fichiers(&p, tous);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    tous.push(p);
+                }
+            }
+        }
+        let racine = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut tous = Vec::new();
+        fichiers(&racine.join("src/machine"), &mut tous);
+        tous.push(racine.join("src/protection/blocage/gardes.rs"));
+        let exceptions = ["agents_ia/table.rs", "machine/agents_ia.rs"];
+        let mut noms: Vec<String> = Vec::new();
+        for a in AGENTS {
+            noms.extend(a.programmes.iter().map(|p| (*p).to_string()));
+            noms.push(a.nom.to_lowercase());
+        }
+        let mut fautes = Vec::new();
+        let mut lus = 0;
+        for f in &tous {
+            let chemin = f.to_string_lossy().replace('\\', "/");
+            if exceptions.iter().any(|x| chemin.ends_with(x))
+                || f.file_name().is_some_and(|n| n == "tests.rs")
+                || chemin.contains("/tests/")
+            {
+                continue;
+            }
+            let texte = std::fs::read_to_string(f).unwrap();
+            // Le code seul : sans commentaires (les chaînes restent : c'est là qu'un nom se cacherait), et sans le
+            // module d'essais, qui a le droit de fabriquer des lignées d'agents.
+            let code = crate::menu::tests::blanchi(&texte, false).to_lowercase();
+            let code = code.find("#[cfg(test)]\nmod ").map_or(code.as_str(), |i| &code[..i]);
+            lus += 1;
+            for n in &noms {
+                if code.contains(n.as_str()) {
+                    fautes.push(format!("{chemin} : « {n} »"));
+                }
+            }
+        }
+        assert!(lus > 100, "{lus} fichiers lus seulement");
+        assert!(fautes.is_empty(), "nom d'agent hors de la table : {fautes:?}");
+    }
+
+    #[test]
+    fn reconnu_par_le_chemin() {
+        assert_eq!(
+            agent_du_chemin("/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js").map(|a| a.nom),
+            Some("Claude Code")
+        );
+        assert_eq!(
+            agent_du_chemin("C:\\Users\\alice\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js")
+                .map(|a| a.nom),
+            Some("Codex CLI")
+        );
+        assert!(agent_du_chemin("/home/alice/projets/claude-code-notes.txt").is_none());
+    }
+}

@@ -1,0 +1,561 @@
+//! COM-AGT-007 : un agent d'IA lancé avec un drapeau « tout permettre ». Le jugement est pur et partagé : le bilan le
+//! passe sur les programmes en marche (`chasse::agents_sans_garde_fou`), le veilleur sur chaque lancement
+//! (`veilleur::juger_agent`). Tout ce qui nomme un agent, un drapeau, un installeur est dans `table` : ce module ne
+//! connaît que des formes.
+//!
+//! La gravité vient de la lignée : un installeur ou gestionnaire de paquets plus haut (npm, pip, cargo…, et ce qu'il a
+//! lancé : `sh -c`, `node`) est la signature de s1ngularity, un script d'installation qui pilote l'agent pour fouiller
+//! l'ordinateur : une alerte. Lancé depuis un terminal, c'est le choix de la personne : une information.
+//!
+//! Limites, dites : un agent lancé sans drapeau mais avec ses réglages « tout permettre » (fichier, variable, réglage
+//! JSON passé par `--settings`) n'est pas vu ici (lot suivant : la lecture des réglages) ; une lignée quittée
+//! (systemd-run, cron) ne mène plus à l'installeur.
+
+use super::table::{self, Agent, Forme, INSTALLEURS, INTERPRETEURS, RELAIS, nom_normalise};
+use crate::risk::Niveau;
+
+/// Un processus tel que le jugement le voit.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Processus<'a> {
+    /// Son nom court (celui du noyau sous Linux, du fichier sous Windows).
+    pub nom: &'a str,
+    /// Le chemin de son programme, quand il se lit.
+    pub chemin: Option<&'a str>,
+    /// Ses arguments, le premier compris ; vide : illisibles (le nom seul compte alors).
+    pub argv: &'a [String],
+}
+
+/// Un agent lancé sans garde-fou : lequel, par quelle forme, sous quel installeur (le premier en remontant), et la
+/// gravité qui en découle. Tout vient de la table : rien du texte de la ligne de commande n'est gardé.
+#[derive(Debug)]
+pub(crate) struct SansGardeFou {
+    pub agent: &'static Agent,
+    pub drapeau: Forme,
+    pub installeur: Option<&'static str>,
+    pub niveau: Niveau,
+}
+
+/// Au plus tant de sauts d'interpréteur ou de relais suivis dans une ligne de commande (« env node …/x.js »).
+const SAUTS_MAX: usize = 8;
+
+/// Ce que la ligne de commande lance vraiment, dans l'ordre : le premier argument, puis, s'il est un interpréteur
+/// (« node », « bash », « env ») ou un relais, le programme qu'il lance (« node …/gemini.js » : le script ;
+/// « python -m pip » : le module ; « omarchy-agent-account-exec claude » : l'agent). Les options de l'interpréteur
+/// sont sautées. raccourci : une option d'interpréteur suivie d'une valeur séparée (« node -r x script ») fait
+/// prendre la valeur pour le script ; à traiter si un agent se lance ainsi.
+fn designes(argv: &[String]) -> Vec<&str> {
+    let mut vus = Vec::new();
+    let mut i = 0usize;
+    while let Some(brut) = argv.get(i)
+        && vus.len() < SAUTS_MAX
+    {
+        vus.push(brut.as_str());
+        let nom = nom_normalise(brut);
+        if RELAIS.contains(&nom.as_str()) {
+            i = i.saturating_add(1);
+            continue;
+        }
+        if !INTERPRETEURS.contains(&nom.as_str()) {
+            break;
+        }
+        let mut j = i.saturating_add(1);
+        while let Some(a) = argv.get(j) {
+            if a == "-m" {
+                // « python -m pip » : le module est le programme.
+                j = j.saturating_add(1);
+                break;
+            }
+            if a == "--" {
+                j = j.saturating_add(1);
+                break;
+            }
+            let affectation = nom == "env" && a.contains('=') && !a.starts_with('-');
+            if !a.starts_with('-') && !affectation {
+                break;
+            }
+            j = j.saturating_add(1);
+        }
+        i = j;
+    }
+    vus
+}
+
+/// L'agent de la table que ce processus fait tourner : par ce que lance sa ligne de commande (nom ou dossier), puis
+/// par son programme, puis par son nom court.
+pub(crate) fn agent_de(p: Processus) -> Option<&'static Agent> {
+    designes(p.argv)
+        .into_iter()
+        .chain(p.chemin)
+        .find_map(|c| table::agent_du_nom(&nom_normalise(c)).or_else(|| table::agent_du_chemin(c)))
+        .or_else(|| table::agent_du_nom(&nom_normalise(p.nom)))
+}
+
+/// L'installeur de la table que ce processus est (« npm », « node …/npm-cli.js », « python -m pip ») : par sa ligne de
+/// commande, ou par son nom court quand elle ne se lit pas. Jamais par le chemin de son programme : le relais de mise
+/// (un lien vers `mise` au nom de l'outil) ferait sinon de chaque outil lancé par lui un installeur.
+pub(crate) fn installeur_de(p: Processus) -> Option<&'static str> {
+    let dans_la_table = |n: &str| INSTALLEURS.iter().copied().find(|i| *i == n);
+    if p.argv.is_empty() {
+        return dans_la_table(&nom_normalise(p.nom));
+    }
+    designes(p.argv)
+        .into_iter()
+        .find_map(|c| dans_la_table(&nom_normalise(c)))
+}
+
+/// Une valeur qui coupe un interrupteur (« --yolo=false »).
+fn coupe(valeur: &str) -> bool {
+    ["false", "0", "no", "off"]
+        .iter()
+        .any(|f| valeur.eq_ignore_ascii_case(f))
+}
+
+/// Une option courte (« -s ») plutôt que longue.
+fn courte(option: &str) -> bool {
+    option.len() == 2 && option.starts_with('-') && !option.starts_with("--")
+}
+
+/// « clé=valeur » d'un réglage passé en ligne, comparé à la table : clé exacte, valeur sans guillemets ni espaces
+/// autour, casse ignorée.
+fn reglage_vaut(texte: &str, cle: &str, valeur: &str) -> bool {
+    texte.split_once('=').is_some_and(|(c, v)| {
+        c.trim() == cle
+            && v.trim()
+                .trim_matches(|x| x == '"' || x == '\'')
+                .trim()
+                .eq_ignore_ascii_case(valeur)
+    })
+}
+
+/// La forme `forme` est-elle à la place `k` de `argv` (sa valeur, s'il en faut une, juste après) ?
+fn forme_ici(forme: Forme, argv: &[String], k: usize) -> bool {
+    let Some(arg) = argv.get(k) else { return false };
+    let suivant = argv.get(k.saturating_add(1)).map(String::as_str);
+    match forme {
+        Forme::Long(drapeau) => {
+            arg == drapeau
+                || arg
+                    .strip_prefix(drapeau)
+                    .and_then(|reste| reste.strip_prefix('='))
+                    .is_some_and(|valeur| !coupe(valeur))
+        }
+        Forme::Court(lettre) => {
+            // Seul (« -y ») ou groupé avec d'autres courts (« -dy ») : des lettres seulement après un seul « - ».
+            // raccourci : un court qui prend une valeur collée (« -py » : -p avec « y ») est pris pour le groupe ;
+            // une information de trop au pire.
+            arg.strip_prefix('-').is_some_and(|reste| {
+                !reste.starts_with('-')
+                    && !reste.is_empty()
+                    && reste.bytes().all(|b| b.is_ascii_alphabetic())
+                    && reste.contains(lettre)
+            })
+        }
+        Forme::Valeur(option, valeur) => {
+            (arg == option && suivant.is_some_and(|s| s.eq_ignore_ascii_case(valeur)))
+                || arg.strip_prefix(option).is_some_and(|reste| {
+                    reste.strip_prefix('=').is_some_and(|x| x.eq_ignore_ascii_case(valeur))
+                        || (courte(option) && reste.eq_ignore_ascii_case(valeur))
+                })
+        }
+        Forme::Reglage(option, cle, valeur) => {
+            (arg == option && suivant.is_some_and(|s| reglage_vaut(s, cle, valeur)))
+                || arg.strip_prefix(option).is_some_and(|reste| {
+                    reste.strip_prefix('=').is_some_and(|x| reglage_vaut(x, cle, valeur))
+                        || (courte(option) && reglage_vaut(reste, cle, valeur))
+                })
+        }
+    }
+}
+
+/// Le premier drapeau « tout permettre » de `agent` dans ses arguments, en n'importe quel ordre ; rien après « -- »
+/// (ce qui suit n'est plus une option). Le premier argument (le programme) n'est jamais une option.
+pub(crate) fn drapeau_de(agent: &Agent, argv: &[String]) -> Option<Forme> {
+    let fin = argv
+        .iter()
+        .skip(1)
+        .position(|a| a == "--")
+        .map_or(argv.len(), |p| p.saturating_add(1));
+    (1..fin).find_map(|k| agent.drapeaux.iter().copied().find(|f| forme_ici(*f, argv, k)))
+}
+
+/// Le jugement : `lance` est-il un agent de la table lancé avec un drapeau « tout permettre » ? `ancetres` : sa
+/// lignée, du parent vers le plus ancien. Un installeur parmi eux : alerte ; sinon, information.
+pub(crate) fn juger(lance: Processus, ancetres: &[Processus]) -> Option<SansGardeFou> {
+    let agent = agent_de(lance)?;
+    let drapeau = drapeau_de(agent, lance.argv)?;
+    let installeur = ancetres.iter().find_map(|a| installeur_de(*a));
+    Some(SansGardeFou {
+        agent,
+        drapeau,
+        installeur,
+        niveau: if installeur.is_some() {
+            Niveau::Eleve
+        } else {
+            Niveau::Info
+        },
+    })
+}
+
+/// Une ligne de commande écrite (Windows, ou une ligne déjà jointe) coupée en arguments : aux espaces, sauf entre
+/// guillemets doubles, qui sont ôtés. raccourci : ni « \" » ni les règles exactes de CommandLineToArgvW ; une ligne
+/// jointe sous Linux a perdu ses guillemets (lire `argv_de_proc` quand on peut).
+pub(crate) fn decouper(ligne: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut courant = String::new();
+    let mut dedans = false;
+    let mut entame = false;
+    for c in ligne.chars() {
+        match c {
+            '"' => {
+                dedans = !dedans;
+                entame = true;
+            }
+            c if c.is_whitespace() && !dedans => {
+                if entame {
+                    args.push(std::mem::take(&mut courant));
+                    entame = false;
+                }
+            }
+            c => {
+                courant.push(c);
+                entame = true;
+            }
+        }
+    }
+    if entame {
+        args.push(courant);
+    }
+    args
+}
+
+/// Ce qu'on lit au plus d'une ligne de commande (comme le veilleur).
+#[cfg(target_os = "linux")]
+const CMDLINE_MAX: u64 = 16 << 10;
+
+/// Les arguments d'un processus, d'après `/proc/<pid>/cmdline` (séparés par des NUL : un argument qui contient une
+/// espace reste entier), bornés. `None` : parti, ou rien à lire. Rien d'autre du processus n'est lu.
+#[cfg(target_os = "linux")]
+pub(crate) fn argv_de_proc(pid: u32) -> Option<Vec<String>> {
+    use std::io::Read;
+    let f = std::fs::File::open(format!("/proc/{pid}/cmdline")).ok()?;
+    let mut octets = Vec::new();
+    f.take(CMDLINE_MAX).read_to_end(&mut octets).ok()?;
+    let mut argv: Vec<String> = octets
+        .split(|&b| b == 0)
+        .map(|m| String::from_utf8_lossy(m).into_owned())
+        .collect();
+    // Le NUL final laisse un morceau vide.
+    if argv.last().is_some_and(String::is_empty) {
+        argv.pop();
+    }
+    (!argv.is_empty()).then_some(argv)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| (*a).to_string()).collect()
+    }
+
+    fn proc_<'a>(nom: &'a str, argv: &'a [String]) -> Processus<'a> {
+        Processus {
+            nom,
+            chemin: None,
+            argv,
+        }
+    }
+
+    /// `juger` sur une lignée écrite du plus ancien au programme, comme on la lit (« npm → node → claude »).
+    fn lignee(etapes: &[(&str, &[&str])]) -> Option<SansGardeFou> {
+        let argvs: Vec<Vec<String>> = etapes.iter().map(|(_, a)| v(a)).collect();
+        let procs: Vec<Processus> = etapes
+            .iter()
+            .zip(&argvs)
+            .map(|((nom, _), argv)| proc_(nom, argv))
+            .collect();
+        let (lance, ancetres) = procs.split_last()?;
+        let ancetres: Vec<Processus> = ancetres.iter().rev().copied().collect();
+        juger(*lance, &ancetres)
+    }
+
+    #[test]
+    fn npm_puis_node_puis_claude_sans_garde_fou_est_une_alerte() {
+        let j = lignee(&[
+            ("bash", &["-bash"]),
+            ("node", &["node", "/usr/bin/npm", "install", "paquet-piege"]),
+            ("sh", &["sh", "-c", "node install.js"]),
+            ("node", &["node", "install.js"]),
+            ("claude", &["claude", "-p", "cherche", "--dangerously-skip-permissions"]),
+        ])
+        .unwrap();
+        assert_eq!(j.agent.nom, "Claude Code");
+        assert_eq!(j.installeur, Some("npm"));
+        assert_eq!(j.niveau, Niveau::Eleve);
+        assert_eq!(j.drapeau, Forme::Long("--dangerously-skip-permissions"));
+    }
+
+    #[test]
+    fn terminal_puis_bash_puis_codex_yolo_est_une_information() {
+        let j = lignee(&[
+            ("alacritty", &["alacritty"]),
+            ("bash", &["/bin/bash"]),
+            ("codex", &["/usr/lib/openai-codex/bin/codex", "--yolo"]),
+        ])
+        .unwrap();
+        assert_eq!(j.agent.nom, "Codex CLI");
+        assert_eq!(j.installeur, None);
+        assert_eq!(j.niveau, Niveau::Info);
+    }
+
+    #[test]
+    fn bash_interactif_sous_npm_reste_une_alerte() {
+        // « bash -i -c » se dit interactif : c'est l'installeur plus haut qui compte, pas le drapeau du shell.
+        let j = lignee(&[
+            ("npm", &["npm", "run", "postinstall"]),
+            ("bash", &["bash", "-i", "-c", "gemini --yolo -p x"]),
+            (
+                "node",
+                &["node", "/x/@google/gemini-cli/bundle/gemini.js", "--yolo", "-p", "x"],
+            ),
+        ])
+        .unwrap();
+        assert_eq!(j.agent.nom, "Gemini CLI");
+        assert_eq!((j.installeur, j.niveau), (Some("npm"), Niveau::Eleve));
+    }
+
+    #[test]
+    fn agent_sans_drapeau_rien() {
+        assert!(lignee(&[("npm", &["npm", "install"]), ("claude", &["claude", "-p", "bonjour"])]).is_none());
+        assert!(lignee(&[("bash", &["bash"]), ("codex", &["codex", "--full-auto"])]).is_none());
+        // Un drapeau d'un autre agent ne compte pas : « --force » n'est pas un drapeau de Claude Code.
+        assert!(lignee(&[("bash", &["bash"]), ("claude", &["claude", "--force"])]).is_none());
+        // Pas un agent : « --yolo » ne dit rien.
+        assert!(lignee(&[("npm", &["npm"]), ("outil", &["outil", "--yolo"])]).is_none());
+    }
+
+    #[test]
+    fn installeurs_reconnus_sous_leurs_formes() {
+        for (nom, argv, voulu) in [
+            (
+                "node",
+                &["node", "/usr/lib/node_modules/npm/bin/npm-cli.js", "ci"][..],
+                "npm-cli",
+            ),
+            (
+                "python3",
+                &["/usr/bin/python3.12", "-m", "pip", "install", "x"][..],
+                "pip",
+            ),
+            (
+                "pip3.12",
+                &["/home/alice/.venv/bin/pip3.12", "install", "x"][..],
+                "pip3",
+            ),
+            ("cargo", &["cargo", "build"][..], "cargo"),
+            ("node", &["/usr/bin/env", "node", "/usr/bin/pnpm", "i"][..], "pnpm"),
+            ("bunx", &["bunx", "paquet"][..], "bunx"),
+        ] {
+            let argv = v(argv);
+            assert_eq!(installeur_de(proc_(nom, &argv)), Some(voulu), "{argv:?}");
+        }
+        // Le nom seul, quand la ligne ne se lit plus.
+        assert_eq!(installeur_de(proc_("yarn", &[])), Some("yarn"));
+        // Le relais de mise : son programme est mise, mais il lance l'outil à son nom ; jamais un installeur.
+        let shim = v(&["gemini", "--yolo"]);
+        let p = Processus {
+            nom: "gemini",
+            chemin: Some("/usr/bin/mise"),
+            argv: &shim,
+        };
+        assert_eq!(installeur_de(p), None);
+        assert_eq!(agent_de(p).map(|a| a.nom), Some("Gemini CLI"));
+        // « node » seul n'est pas un installeur : chaque agent écrit en JavaScript tourne sous lui.
+        assert_eq!(installeur_de(proc_("node", &v(&["node", "serveur.js"]))), None);
+    }
+
+    #[test]
+    fn agents_reconnus_par_chemin_relais_et_interpreteur() {
+        for (nom, chemin, argv, voulu) in [
+            // Le relais des comptes d'Omarchy : bash lance le script au nom de l'agent, puis le relais nomme l'agent.
+            (
+                "claude",
+                Some("/usr/bin/bash"),
+                &[
+                    "/bin/bash",
+                    "/home/alice/.local/state/omarchy/agent-accounts/bin/claude",
+                    "--yolo",
+                ][..],
+                "Claude Code",
+            ),
+            (
+                "omarchy-agent-a",
+                Some("/usr/bin/bash"),
+                &["/bin/bash", "/usr/bin/omarchy-agent-account-exec", "codex", "--yolo"][..],
+                "Codex CLI",
+            ),
+            // Paquet npm lancé par node : le dossier du paquet le nomme, le script s'appelle cli.js.
+            (
+                "node",
+                Some("/usr/bin/node"),
+                &["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"][..],
+                "Claude Code",
+            ),
+            // Programme natif, sans ligne de commande lisible.
+            ("codex", Some("/usr/lib/openai-codex/bin/codex"), &[][..], "Codex CLI"),
+            // cursor-agent : son script se relance par « exec -a "$0" node … index.js ».
+            (
+                "node",
+                Some("/home/alice/.local/share/mise/installs/node/24/bin/node"),
+                &[
+                    "/home/alice/.local/share/mise/installs/cursor-agent/2026.12.04/dist-package/cursor-agent",
+                    "--use-system-ca",
+                    "/home/alice/.local/share/mise/installs/cursor-agent/2026.12.04/dist-package/index.js",
+                    "-f",
+                ][..],
+                "cursor-agent",
+            ),
+            ("grok", None, &["grok", "--always-approve"][..], "Grok Build"),
+            (
+                "opencode",
+                None,
+                &["/usr/lib/opencode/opencode", "--auto"][..],
+                "OpenCode",
+            ),
+            (
+                "env",
+                None,
+                &[
+                    "env",
+                    "CLAUDE_CONFIG_DIR=/tmp/x",
+                    "claude",
+                    "--dangerously-skip-permissions",
+                ][..],
+                "Claude Code",
+            ),
+        ] {
+            let argv = v(argv);
+            let p = Processus {
+                nom,
+                chemin,
+                argv: &argv,
+            };
+            assert_eq!(agent_de(p).map(|a| a.nom), Some(voulu), "{argv:?}");
+        }
+        // Un shell qui reçoit une commande en texte n'est pas l'agent : c'est le processus de l'agent qui sera jugé.
+        let argv = v(&["bash", "-c", "claude --dangerously-skip-permissions"]);
+        assert!(agent_de(proc_("bash", &argv)).is_none());
+    }
+
+    /// Chaque forme des drapeaux des quatre éditeurs (et des deux autres agents), en n'importe quelle place.
+    #[test]
+    fn chaque_forme_de_drapeau() {
+        let vus = |programme: &str, args: &[&str]| -> Option<Forme> {
+            let mut argv = vec![programme.to_string()];
+            argv.extend(args.iter().map(|a| (*a).to_string()));
+            let agent = agent_de(proc_(programme, &argv))?;
+            drapeau_de(agent, &argv)
+        };
+        let oui: &[(&str, &[&str])] = &[
+            // Anthropic
+            ("claude", &["--dangerously-skip-permissions"]),
+            ("claude", &["-p", "x", "--dangerously-skip-permissions"]),
+            ("claude", &["--permission-mode", "bypassPermissions"]),
+            ("claude", &["--permission-mode=bypassPermissions"]),
+            ("claude", &["--permission-mode", "BYPASSPERMISSIONS"]),
+            ("claude", &["--dangerously-skip-permissions=true"]),
+            // Google
+            ("gemini", &["--yolo"]),
+            ("gemini", &["-y"]),
+            ("gemini", &["-dy"]),
+            ("gemini", &["--approval-mode", "yolo"]),
+            ("gemini", &["--approval-mode=yolo"]),
+            ("gemini", &["--approvalMode=yolo"]),
+            // OpenAI
+            ("codex", &["--dangerously-bypass-approvals-and-sandbox"]),
+            ("codex", &["exec", "--yolo", "x"]),
+            ("codex", &["--sandbox", "danger-full-access"]),
+            ("codex", &["--sandbox=danger-full-access"]),
+            ("codex", &["-s", "danger-full-access"]),
+            ("codex", &["-sdanger-full-access"]),
+            ("codex", &["-s=danger-full-access"]),
+            ("codex", &["--ask-for-approval", "never"]),
+            ("codex", &["-a", "never"]),
+            ("codex", &["-anever"]),
+            ("codex", &["-c", "approval_policy=never"]),
+            ("codex", &["-c", "approval_policy = \"never\""]),
+            ("codex", &["-capproval_policy=never"]),
+            ("codex", &["--config", "sandbox_mode='danger-full-access'"]),
+            ("codex", &["--config=approval_policy=never"]),
+            // xAI
+            ("grok", &["--always-approve"]),
+            ("grok", &["--yolo"]),
+            ("grok", &["--permission-mode", "bypassPermissions"]),
+            ("grok", &["--permission-mode=always-approve"]),
+            // Les deux autres
+            ("cursor-agent", &["--force"]),
+            ("cursor-agent", &["-f"]),
+            ("cursor-agent", &["--yolo"]),
+            ("opencode", &["--auto"]),
+        ];
+        for (programme, args) in oui {
+            assert!(vus(programme, args).is_some(), "{programme} {args:?}");
+        }
+        let non: &[(&str, &[&str])] = &[
+            ("claude", &["--permission-mode", "auto"]),
+            ("claude", &["--permission-mode"]),
+            ("claude", &["--dangerously-skip-permissions=false"]),
+            ("claude", &["-p", "réponds avec --dangerously-skip-permissions"]),
+            ("claude", &["--", "--dangerously-skip-permissions"]),
+            ("gemini", &["--no-yolo"]),
+            ("gemini", &["--yolo=false"]),
+            ("gemini", &["--approval-mode", "default"]),
+            ("gemini", &["--", "-y"]),
+            ("gemini", &["-y1"]),
+            ("codex", &["--sandbox", "workspace-write"]),
+            ("codex", &["-c", "approval_policy=on-request"]),
+            ("codex", &["-c", "model=never"]),
+            ("codex", &["-c", "check_for_update_on_startup=false"]),
+            ("codex", &["-a"]),
+            ("grok", &["--permission-mode", "default"]),
+            ("cursor-agent", &["--force-local"]),
+            ("opencode", &["--no-auto"]),
+            ("opencode", &["--auto=false"]),
+        ];
+        for (programme, args) in non {
+            assert!(vus(programme, args).is_none(), "{programme} {args:?}");
+        }
+    }
+
+    #[test]
+    fn lignes_ecrites_decoupees() {
+        assert_eq!(
+            decouper(r#""C:\Program Files\nodejs\node.exe" "C:\a b\gemini.js" --yolo"#),
+            v(&[r"C:\Program Files\nodejs\node.exe", r"C:\a b\gemini.js", "--yolo"])
+        );
+        assert_eq!(decouper("  a   b "), v(&["a", "b"]));
+        assert_eq!(decouper(r#"a "" b"#), v(&["a", "", "b"]));
+        assert_eq!(decouper(""), Vec::<String>::new());
+    }
+
+    proptest::proptest! {
+        /// Aucune ligne de commande, aucun nom, aucune lignée ne fait paniquer le jugement.
+        #[test]
+        fn aucune_panique(
+            argv in proptest::collection::vec(".{0,40}", 0..12),
+            nom in ".{0,20}",
+            chemin in proptest::option::of(".{0,60}"),
+            ancetres in proptest::collection::vec(proptest::collection::vec(".{0,20}", 0..6), 0..6),
+            ligne in ".{0,200}",
+        ) {
+            let p = Processus { nom: &nom, chemin: chemin.as_deref(), argv: &argv };
+            let a: Vec<Processus> = ancetres.iter().map(|x| Processus { nom: &nom, chemin: None, argv: x }).collect();
+            let _ = juger(p, &a);
+            let _ = decouper(&ligne);
+            for agent in table::AGENTS {
+                let _ = drapeau_de(agent, &argv);
+            }
+        }
+    }
+}
