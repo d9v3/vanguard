@@ -11,7 +11,7 @@ use super::*;
 use crate::machine::choix_avant::{self, Lecture, Note};
 use crate::machine::gestes::{self, ChoixAsr, EmpreinteElement, Sens};
 use crate::selection::Ligne;
-use crate::ui::{GRAS, LARGEUR, couper, envelopper, ligne_titre};
+use crate::ui::{GRAS, LARGEUR, SANS_STYLE, Style, couper, envelopper, ligne_titre};
 
 mod pare_feu;
 // Hors de Windows, seuls les essais lisent l'écran du pare-feu.
@@ -109,7 +109,7 @@ fn majuscule(t: &str) -> String {
 }
 
 /// Un texte en gris, coupé à la largeur de l'écran sous un retrait de deux colonnes.
-fn paragraphe(l: &mut Vec<Ligne>, texte: &str, style: &str) {
+fn paragraphe(l: &mut Vec<Ligne>, texte: &str, style: Style) {
     for x in envelopper(texte, LARGEUR - 2) {
         l.push(Ligne::Texte(format!("  {style}{x}{RESET}")));
     }
@@ -130,14 +130,14 @@ pub(super) fn en_tete(e: &Etat) -> Vec<String> {
         ModeDefender::Coupe => (tr!("antivirus coupé", "antivirus off"), ACCENT),
         ModeDefender::Illisible => (
             tr!("état non vérifié (illisible)", "state not checked (unreadable)"),
-            "",
+            SANS_STYLE,
         ),
     };
     let statut = e.statut.as_ref();
     let (falsif, s2) = match statut.and_then(|s| s.falsifications) {
         Some(true) => (tr!("ACTIVE", "ON"), VERT),
         Some(false) => (tr!("coupée", "off"), ACCENT),
-        None => (tr!("non vérifiée", "not checked"), ""),
+        None => (tr!("non vérifiée", "not checked"), SANS_STYLE),
     };
     let mut l = vec![
         format!("  Microsoft Defender — {s1}{mode}{RESET}"),
@@ -1904,8 +1904,8 @@ mod tests {
 
     /// Le texte des paragraphes remis sur une ligne, sans couleurs : pour y chercher une phrase coupée.
     fn a_plat(t: &str) -> String {
-        t.replace(GRIS, "")
-            .replace(RESET, "")
+        t.replace(GRIS.ansi(), "")
+            .replace(RESET.ansi(), "")
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
@@ -2479,7 +2479,7 @@ mod tests {
             dans_l_ecran(&l);
             assert_eq!(touches(&l), ["1", "2", "3", "↵"]);
             // L'avertissement est en couleur d'alerte : retirée pour y chercher la phrase.
-            let t = a_plat(&tout_texte(&l).replace(ACCENT, ""));
+            let t = a_plat(&tout_texte(&l).replace(ACCENT.ansi(), ""));
             assert!(t.contains(tr!("Essayez d'abord Audit.", "Try Audit first.")), "{t}");
             assert!(!t.contains(tr!("cloud (ligne 2) est coupée", "(line 2) is off")), "{t}");
             // Absente : Désactiver ne change rien, Bloquer n'est pas dit « la valeur sûre » pour une règle écartée.

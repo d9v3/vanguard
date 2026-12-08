@@ -1480,7 +1480,7 @@ mod tests {
                 .map(|t| {
                     [crate::ui::GRAS, crate::ui::GRIS, crate::ui::RESET]
                         .iter()
-                        .fold(t.clone(), |t, c| t.replace(c, ""))
+                        .fold(t.clone(), |t, c| t.replace(c.ansi(), ""))
                 })
                 .collect();
             for t in &sans_couleurs {

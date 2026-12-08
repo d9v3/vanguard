@@ -277,7 +277,7 @@ pub(crate) fn lignes(lus: &[Lu]) -> Vec<String> {
         );
     }
     for x in installes {
-        l.push(super::pointilles(x.p.mot(), &texte_etat(x), ""));
+        l.push(super::pointilles(x.p.mot(), &texte_etat(x), crate::ui::SANS_STYLE));
         if let Some(d) = &x.detail {
             l.push(format!("      {GRIS}{d}{RESET}"));
         }

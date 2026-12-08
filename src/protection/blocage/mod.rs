@@ -2122,7 +2122,7 @@ fn toute_la_suite(
                 true,
             ),
         };
-        afficher_aligne(&format!("    {n}. "), &texte, 7, if gris { GRIS } else { "" });
+        afficher_aligne(&format!("    {n}. "), &texte, 7, if gris { GRIS } else { SANS_STYLE });
         if *e == suites::Etape::Suspendre
             && *plan == suites::Plan::Faire
             && let menaces::Geste::Programme {

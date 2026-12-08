@@ -377,7 +377,7 @@ pub fn note_bufferbloat(hausse: f64) -> (&'static str, Niveau) {
 }
 
 /// Couleur d'une latence pour le jeu : vert sous 30 ms, jaune sous 60, orange sous 100, rouge au-delà.
-fn couleur_ping(ms: f64) -> &'static str {
+fn couleur_ping(ms: f64) -> Style {
     match ms {
         m if m < 30.0 => VERT,
         m if m < 60.0 => couleur(Niveau::Moyen),
@@ -386,7 +386,7 @@ fn couleur_ping(ms: f64) -> &'static str {
     }
 }
 
-fn couleur_gigue(ms: f64) -> &'static str {
+fn couleur_gigue(ms: f64) -> Style {
     match ms {
         m if m < 5.0 => VERT,
         m if m < 10.0 => couleur(Niveau::Moyen),
@@ -394,7 +394,7 @@ fn couleur_gigue(ms: f64) -> &'static str {
     }
 }
 
-fn couleur_pertes(p: f64) -> &'static str {
+fn couleur_pertes(p: f64) -> Style {
     match p {
         p if p <= 0.0 => VERT,
         p if p <= 1.0 => couleur(Niveau::Moyen),
@@ -584,7 +584,7 @@ pub async fn tester() {
     if let Some(h) = &habituel {
         section(tr!("PAR RAPPORT À D'HABITUDE", "COMPARED WITH USUAL"));
         let moins_bon = couleur(Niveau::Moyen);
-        let ping = if ping_degrade(h, repos) { moins_bon } else { "" };
+        let ping = if ping_degrade(h, repos) { moins_bon } else { SANS_STYLE };
         trp!(
             "  {} {ping}{repos:>5.0}{RESET} ms       d'habitude {:.0} ms",
             "  {} {ping}{repos:>5.0}{RESET} ms       usually {:.0} ms",
@@ -596,7 +596,11 @@ pub async fn tester() {
             (tr!("↑ Envoi", "↑ Upload"), h.montant, debit_haut),
         ] {
             if let (Some(hab), Some(m)) = (habituel, mesure) {
-                let teinte = if debit_degrade(habituel, mesure) { moins_bon } else { "" };
+                let teinte = if debit_degrade(habituel, mesure) {
+                    moins_bon
+                } else {
+                    SANS_STYLE
+                };
                 trp!(
                     "  {} {teinte}{m:>5.0}{RESET} Mbit/s   d'habitude {hab:.0}",
                     "  {} {teinte}{m:>5.0}{RESET} Mbit/s   usually {hab:.0}",
@@ -844,9 +848,9 @@ mod tests {
             assert_eq!(pleines(&b), attendu, "{debit} Mbit/s");
             assert_eq!(pleines(&b) + vides(&b), 10, "{debit} Mbit/s");
         }
-        assert!(barre_debit(50.0).starts_with(VERT));
-        assert!(barre_debit(15.0).starts_with(couleur(Niveau::Moyen)));
-        assert!(barre_debit(14.9).starts_with(couleur(Niveau::Eleve)));
+        assert!(barre_debit(50.0).starts_with(VERT.ansi()));
+        assert!(barre_debit(15.0).starts_with(couleur(Niveau::Moyen).ansi()));
+        assert!(barre_debit(14.9).starts_with(couleur(Niveau::Eleve).ansi()));
     }
 
     #[test]

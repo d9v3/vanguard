@@ -1533,7 +1533,7 @@ mod tests {
             couleur(Niveau::Eleve),
         ]
         .iter()
-        .fold(texte.to_string(), |t, c| t.replace(c, ""))
+        .fold(texte.to_string(), |t, c| t.replace(c.ansi(), ""))
     }
 
     /// Les pièges posés dans un historique.json par un programme du compte : effacer la ligne et remonter (CSI), le

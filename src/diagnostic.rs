@@ -972,7 +972,7 @@ fn a_l_ecran(l: &Ligne) -> Vec<String> {
     let (marque, couleur_valeur) = match l.niveau {
         Some(n) => (format!("{}●{RESET}", couleur(n)), couleur(n)),
         None if !l.verifie => (format!("{GRIS}?{RESET}"), GRIS),
-        None => (format!("{VERT}●{RESET}"), ""),
+        None => (format!("{VERT}●{RESET}"), SANS_STYLE),
     };
     let debut = format!("  {marque} {GRAS}{}{RESET} ", ajuster(&l.libelle, 22));
     let mut morceaux = envelopper(&l.valeur, LARGEUR - RETRAIT);
@@ -1088,10 +1088,10 @@ mod tests {
             "erreurs-journal",
         ));
         assert!(
-            !illisible[0].contains(VERT) && illisible[0].contains('?'),
+            !illisible[0].contains(VERT.ansi()) && illisible[0].contains('?'),
             "{illisible:?}"
         );
-        assert!(a_l_ecran(&ligne("Nom", "portable"))[0].contains(VERT));
+        assert!(a_l_ecran(&ligne("Nom", "portable"))[0].contains(VERT.ansi()));
         assert_eq!(
             points_illisibles("ecrans-bleus, plantages,inconnu,"),
             ["ecrans-bleus", "plantages"]

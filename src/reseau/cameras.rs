@@ -405,7 +405,7 @@ pub async fn chercher_cameras() {
             };
             println!("  {teinte}●{RESET} {:<16} {teinte}{etiquette}{RESET}", ip.to_string());
             for (texte, niveau) in lignes_indices(i) {
-                afficher_aligne("      ", &texte, 6, niveau.map_or("", couleur));
+                afficher_aligne("      ", &texte, 6, niveau.map_or(SANS_STYLE, couleur));
             }
         }
         tr!(

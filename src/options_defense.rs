@@ -15,7 +15,7 @@
 use crate::machine::gestes::{
     ActionRegle, ChoixAsr, ChoixDefender, GenreExclusion, IdChoix, ProfilPareFeu, ReglageDefender, ReglagePareFeu,
 };
-use crate::ui::{ACCENT, DISCRET, GRIS, RESET, VERT, largeur_affichee};
+use crate::ui::{ACCENT, DISCRET, GRIS, RESET, SANS_STYLE, Style, VERT, largeur_affichee};
 use crate::{tr, trf};
 
 /// Les options de Defender lues dans `MSFT_MpPreference`, dans l'ordre de l'écran.
@@ -196,7 +196,7 @@ impl EtatOpt {
 
     /// Vert quand l'option protège ; gris discret quand elle est coupée ou faible, sans alarme : c'est un état, pas
     /// un constat du bilan.
-    fn couleur(self) -> &'static str {
+    fn couleur(self) -> Style {
         match self {
             EtatOpt::Allumee
             | EtatOpt::Avancee
@@ -204,7 +204,7 @@ impl EtatOpt {
             | EtatOpt::BloqueDisques
             | EtatOpt::TousSansDemander => VERT,
             EtatOpt::Coupee | EtatOpt::Jamais => ACCENT,
-            _ => "",
+            _ => SANS_STYLE,
         }
     }
 }
@@ -902,7 +902,7 @@ fn nom_du_tiers(e: &Etat) -> String {
 }
 
 /// Une ligne « libellé ···· valeur », la valeur à la colonne 42.
-fn pointilles(libelle: &str, valeur: &str, style: &str) -> String {
+fn pointilles(libelle: &str, valeur: &str, style: Style) -> String {
     const COLONNE: usize = 40;
     let points = COLONNE
         .saturating_sub(largeur_affichee(libelle).saturating_add(3))
@@ -914,7 +914,7 @@ fn pointilles(libelle: &str, valeur: &str, style: &str) -> String {
 }
 
 /// Un texte en retrait, coupé à la largeur de l'écran.
-fn note(lignes: &mut Vec<String>, texte: &str, style: &str) {
+fn note(lignes: &mut Vec<String>, texte: &str, style: Style) {
     for l in crate::ui::envelopper(texte, crate::ui::LARGEUR - 6) {
         lignes.push(format!("      {style}{l}{RESET}"));
     }
@@ -993,7 +993,7 @@ fn section_defender(l: &mut Vec<String>, e: &Etat) {
         ModeDefender::Passif => (tr!("en mode passif", "in passive mode"), ACCENT),
         ModeDefender::BlocageEdr => (tr!("passif, blocage EDR", "passive, EDR block mode"), ACCENT),
         ModeDefender::Coupe => (tr!("coupé", "off"), ACCENT),
-        ModeDefender::Illisible => (tr!("non vérifié (illisible)", "not checked (unreadable)"), ""),
+        ModeDefender::Illisible => (tr!("non vérifié (illisible)", "not checked (unreadable)"), SANS_STYLE),
     };
     l.push(pointilles(
         tr!("Antivirus Defender", "Defender antivirus"),
@@ -1008,7 +1008,7 @@ fn section_defender(l: &mut Vec<String>, e: &Etat) {
     let (texte, style) = match falsif {
         Some(true) => (tr!("active", "on"), VERT),
         Some(false) => (tr!("coupée", "off"), ACCENT),
-        None => (tr!("non vérifiée", "not checked"), ""),
+        None => (tr!("non vérifiée", "not checked"), SANS_STYLE),
     };
     l.push(pointilles(
         tr!("Contre les falsifications", "Tamper protection"),
@@ -1052,7 +1052,7 @@ fn section_defender(l: &mut Vec<String>, e: &Etat) {
     let (texte, style) = match exclusions {
         None => (
             tr!("non vérifiées (illisibles)", "not checked (unreadable)").to_string(),
-            "",
+            SANS_STYLE,
         ),
         Some(c) if c.contains(&Compte::Masque) => (
             tr!("visibles avec l'accord admin.", "visible with admin approval").to_string(),
@@ -1091,7 +1091,7 @@ fn section_defender(l: &mut Vec<String>, e: &Etat) {
     let (texte, style) = match e.preferences.as_ref().map(|p| p.applis_permises) {
         None => (
             tr!("non vérifiés (illisibles)", "not checked (unreadable)").to_string(),
-            "",
+            SANS_STYLE,
         ),
         Some(Compte::Masque) => (
             tr!("visibles avec l'accord admin.", "visible with admin approval").to_string(),
@@ -1146,7 +1146,7 @@ fn section_asr(l: &mut Vec<String>, e: &Etat) {
         let style = match action {
             _ if gris => GRIS,
             ActionAsr::Bloque => VERT,
-            _ => "",
+            _ => SANS_STYLE,
         };
         let etoile = if imposees.contains(&id) {
             une_imposee = true;
@@ -1344,7 +1344,7 @@ fn section_pare_feu(l: &mut Vec<String>, e: &Etat) {
         let (texte, style) = match p.actif {
             Some(true) => (tr!("allumé", "on"), VERT),
             Some(false) => (tr!("coupé", "off"), ACCENT),
-            None => (tr!("non vérifié", "not checked"), ""),
+            None => (tr!("non vérifié", "not checked"), SANS_STYLE),
         };
         l.push(pointilles(&nom, texte, style));
         if p.actif == Some(true) {
@@ -1395,7 +1395,7 @@ fn section_pare_feu(l: &mut Vec<String>, e: &Etat) {
         l.push(pointilles(
             tr!("Règles du pare-feu", "Firewall rules"),
             &n.to_string(),
-            "",
+            SANS_STYLE,
         ));
     }
 }
@@ -1464,7 +1464,7 @@ fn section_gestion(l: &mut Vec<String>, e: &Etat) {
             g.mdm,
         ),
     ] {
-        l.push(pointilles(libelle, oui_non(valeur), ""));
+        l.push(pointilles(libelle, oui_non(valeur), SANS_STYLE));
     }
     let texte = match g.geree() {
         Some(true) => tr!(
@@ -2496,7 +2496,7 @@ mod tests {
                 .map_or_default(|x| {
                     [RESET, VERT, GRIS, ACCENT, DISCRET]
                         .iter()
-                        .fold(x, |t, c| t.replace(c, ""))
+                        .fold(x, |t, c| t.replace(c.ansi(), ""))
                 })
         };
         let mut e = courant();
@@ -2678,7 +2678,7 @@ mod tests {
         let l = lignes(&Etat::default()).join("\n");
         assert!(l.contains("non vérifié"));
         for mot in ["actif", "allumé", "bloque", "aucune", "active", "n'est géré par aucune"] {
-            let sans_couleur: String = l.replace(RESET, "");
+            let sans_couleur: String = l.replace(RESET.ansi(), "");
             assert!(
                 !sans_couleur
                     .lines()
@@ -2752,7 +2752,7 @@ mod tests {
         // Le pare-feu se lit à part : seules les sections de Defender sont grises.
         let defender = l.split("Pare-feu").next().unwrap_or_default();
         assert!(defender.contains("Règles ASR"), "{l}");
-        assert!(!defender.contains(VERT), "{l}");
+        assert!(!defender.contains(VERT.ansi()), "{l}");
     }
 
     #[test]

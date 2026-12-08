@@ -11,7 +11,7 @@ use crate::{tr, trf, trp};
 const MONTRES: usize = 40;
 
 /// Ce que dit l'état du journal, en une phrase.
-fn etat(l: &Lecture) -> (String, &'static str) {
+fn etat(l: &Lecture) -> (String, Style) {
     match l {
         Lecture::Vide => (
             tr!("journal vide : rien de noté encore", "empty log: nothing recorded yet").into(),

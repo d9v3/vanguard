@@ -11,6 +11,9 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
 
 ## 0.109 (en préparation)
 
+- **Terminal : les couleurs seulement dans un terminal, et NO_COLOR respecté.** Par un tube, dans un fichier ou un
+  journal, la sortie de Vanguard n'a plus de codes de couleur ; NO_COLOR posé et non vide (no-color.org) les retire
+  aussi d'un terminal, en gardant le gras. Sous Windows, une console qui ne comprend pas ces codes ne les reçoit plus.
 - Banc d'essais : quand GitHub ne répond pas, l'étape « failles connues » (cargo audit) retente une fois, 5 s après,
   de récupérer la base RustSec ; un second échec reste un échec, dit. La CI du 7 décembre était rouge pour
   un seul téléchargement raté (réseau), sans faille ni course avec cargo deny, qui garde sa propre copie de la base.

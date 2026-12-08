@@ -399,7 +399,7 @@ fn rendu_trouve(c: &Choisissable<'_>, largeur_touche: usize, en_cours: bool) -> 
     let (marque, gras) = if en_cours {
         (format!("{ACCENT}►{RESET}"), GRAS)
     } else {
-        (" ".to_string(), "")
+        (" ".to_string(), SANS_STYLE)
     };
     let dispo = LARGEUR.saturating_sub(largeur_touche.saturating_add(5));
     let texte = couper(&c.texte, dispo);
@@ -462,7 +462,7 @@ fn rendu(touche: &str, texte: &str, precision: &str, colonne: usize, en_cours: b
     let (marque, gras) = if en_cours {
         (format!("{ACCENT}►{RESET}"), GRAS)
     } else {
-        (" ".to_string(), "")
+        (" ".to_string(), SANS_STYLE)
     };
     if precision.is_empty() {
         format!(" {marque} {TOUCHE}{touche:>2}{RESET}  {gras}{texte}{RESET}")
@@ -681,7 +681,7 @@ fn apercu(lignes: &[Ligne], ligne: &Ligne, largeur: usize, hauteur: usize) -> Ve
         Ligne::Texte(_) | Ligne::Cadre { .. } => return Vec::new(),
     };
     // Chaque rangée coupée au besoin : `envelopper` laisse entier un mot plus long que la largeur.
-    let rangees = |t: &str, style: &str| -> Vec<String> {
+    let rangees = |t: &str, style: Style| -> Vec<String> {
         envelopper(t, largeur)
             .iter()
             .map(|l| format!("{style}{}{RESET}", couper(l, largeur)))
@@ -695,7 +695,7 @@ fn apercu(lignes: &[Ligne], ligne: &Ligne, largeur: usize, hauteur: usize) -> Ve
     panneau.extend(rangees(&simplement_affiche(precision), GRIS));
     if !description.is_empty() {
         panneau.push(String::new());
-        panneau.extend(rangees(description, ""));
+        panneau.extend(rangees(description, SANS_STYLE));
     }
     let ouvre = ce_qu_elle_ouvre(lignes, ligne);
     if !ouvre.is_empty() {
@@ -1807,7 +1807,7 @@ fn rendu_case(n: usize, c: &Case, cochee: bool, colonne: usize, en_cours: bool) 
     let (marque, gras) = if en_cours {
         (format!("{ACCENT}►{RESET}"), GRAS)
     } else {
-        (" ".to_string(), "")
+        (" ".to_string(), SANS_STYLE)
     };
     let case = if c.fixe {
         format!("{VERT}[✔]{RESET}")

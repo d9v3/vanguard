@@ -379,7 +379,8 @@ async fn main() {
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     let relro = crate::socle::relro::proteger();
     // Couleurs ANSI dans l'ancienne console Windows (Windows Terminal les gère déjà) : crossterm ouvre CONOUT$ et y
-    // active ENABLE_VIRTUAL_TERMINAL_PROCESSING, le même appel que faisait une crate à part pour cela seul.
+    // active ENABLE_VIRTUAL_TERMINAL_PROCESSING, le même appel que faisait une crate à part pour cela seul. Son verdict
+    // est relu par ui (rendu des styles) : une console qui refuse ne reçoit aucun code.
     #[cfg(windows)]
     let _ = crossterm::ansi_support::supports_ansi();
     // « vanguard --version » (ou -V) seul : la version, rien d'autre. Ni réglages, ni journal, ni sceaux : un verrou

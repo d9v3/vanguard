@@ -7,17 +7,116 @@ pub use crate::langue::Reponse;
 use crate::risk::Niveau;
 pub use crate::{tr, tre, trf, trp};
 
-pub const RESET: &str = "\x1b[0m";
-pub const GRAS: &str = "\x1b[1m";
+/// Un style du terminal (couleur, gras, inversé) : son code ANSI ne s'écrit que si la sortie est un terminal, et une
+/// couleur cède devant NO_COLOR (no-color.org), où il ne reste que son gras. Décidé une fois pour tout le programme
+/// (`rendu_du_programme`). S'écrit comme un texte (`{VERT}`, `{}`) ; `ansi` donne le code tel qu'il s'écrit, vide au besoin.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Style {
+    /// Le code complet, couleur comprise.
+    code: &'static str,
+    /// Ce qui reste sous NO_COLOR : le gras, ou rien.
+    sans_couleur: &'static str,
+}
+
+impl Style {
+    /// Une couleur, et ce qu'il en reste sans couleur (`""` ou `"\x1b[1m"`).
+    const fn couleur(code: &'static str, sans_couleur: &'static str) -> Self {
+        Style { code, sans_couleur }
+    }
+
+    /// Un style qui n'est pas une couleur (gras, retour au texte normal) : gardé sous NO_COLOR.
+    const fn forme(code: &'static str) -> Self {
+        Style {
+            code,
+            sans_couleur: code,
+        }
+    }
+
+    /// Le code tel que la sortie le reçoit : complet, sans couleur ou vide.
+    pub fn ansi(self) -> &'static str {
+        self.selon(rendu_du_programme())
+    }
+
+    fn selon(self, r: Rendu) -> &'static str {
+        match r {
+            Rendu::Complet => self.code,
+            Rendu::SansCouleur => self.sans_couleur,
+            Rendu::Brut => "",
+        }
+    }
+}
+
+impl std::fmt::Display for Style {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.ansi())
+    }
+}
+
+/// Ce que la sortie reçoit des styles.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Rendu {
+    /// Couleurs et formes : un terminal, sans NO_COLOR.
+    Complet,
+    /// Formes seulement (gras, inversé) : un terminal, NO_COLOR posé et non vide.
+    SansCouleur,
+    /// Aucun code : un tube, un fichier, un journal, ou une console Windows qui ne comprend pas l'ANSI.
+    Brut,
+}
+
+/// Décidé au premier style écrit, d'après la sortie standard : un seul rendu pour tout le programme. Sous `cfg(test)`,
+/// complet : les essais de l'affichage regardent les couleurs, quelle que soit la sortie de `cargo test`.
+/// raccourci : la sortie des erreurs suit la sortie standard (deux lignes en couleur seulement y écrivent) ; décider
+/// pour chacune si `vanguard 2>fichier` en garde des codes.
+fn rendu_du_programme() -> Rendu {
+    static RENDU: std::sync::OnceLock<Rendu> = std::sync::OnceLock::new();
+    *RENDU.get_or_init(|| {
+        use std::io::IsTerminal as _;
+        if cfg!(test) {
+            return Rendu::Complet;
+        }
+        let terminal = std::io::stdout().is_terminal();
+        // Sous Windows, une console qui refuse le traitement des séquences (ancienne console d'avant Windows 10) les
+        // afficherait telles quelles : crossterm l'a déjà demandé au démarrage (main), son verdict est gardé.
+        #[cfg(windows)]
+        let terminal = terminal && crossterm::ansi_support::supports_ansi();
+        rendu_voulu(terminal, std::env::var_os("NO_COLOR").as_deref())
+    })
+}
+
+/// Le rendu d'après la sortie (un terminal qui comprend l'ANSI ?) et NO_COLOR : posé et non vide, quelle que soit sa
+/// valeur, il retire les couleurs (no-color.org) ; posé vide, il ne compte pas.
+fn rendu_voulu(terminal: bool, no_color: Option<&std::ffi::OsStr>) -> Rendu {
+    if !terminal {
+        Rendu::Brut
+    } else if no_color.is_some_and(|v| !v.is_empty()) {
+        Rendu::SansCouleur
+    } else {
+        Rendu::Complet
+    }
+}
+
+/// Aucun style : le texte tel quel, là où une couleur est attendue.
+pub const SANS_STYLE: Style = Style::forme("");
+pub const RESET: Style = Style::forme("\x1b[0m");
+pub const GRAS: Style = Style::forme("\x1b[1m");
 /// Texte secondaire : un gris clair, lisible sur un fond noir (le « gris atténué » du terminal l'était mal).
-pub const GRIS: &str = "\x1b[38;5;250m";
-pub const VERT: &str = "\x1b[1;92m";
+pub const GRIS: Style = Style::couleur("\x1b[38;5;250m", "");
+pub const VERT: Style = Style::couleur("\x1b[1;92m", "\x1b[1m");
 /// Titres de section et touches du menu.
-pub const ACCENT: &str = "\x1b[1;96m";
+pub const ACCENT: Style = Style::couleur("\x1b[1;96m", "\x1b[1m");
 /// Touches du menu : blanc vif.
-pub const TOUCHE: &str = "\x1b[1;97m";
+pub const TOUCHE: Style = Style::couleur("\x1b[1;97m", "\x1b[1m");
 /// Précisions à côté d'un texte : un cran sous le gris clair, pour qu'on les distingue du texte principal.
-pub const DISCRET: &str = "\x1b[38;5;245m";
+pub const DISCRET: Style = Style::couleur("\x1b[38;5;245m", "");
+/// Les teintes des niveaux et des notes (`couleur`, `couleur_note`).
+const CYAN: Style = Style::couleur("\x1b[96m", "");
+const JAUNE: Style = Style::couleur("\x1b[93m", "");
+const ORANGE: Style = Style::couleur("\x1b[38;5;214m", "\x1b[1m");
+pub const ROUGE: Style = Style::couleur("\x1b[1;91m", "\x1b[1m");
+pub const JAUNE_VIF: Style = Style::couleur("\x1b[1;93m", "\x1b[1m");
+/// Texte inversé (fond et texte échangés) et son retour : une forme, gardée sous NO_COLOR.
+pub const INVERSE: Style = Style::forme("\x1b[7m");
+pub const FIN_INVERSE: Style = Style::forme("\x1b[27m");
 
 /// Largeur des titres et des cadres (tient dans un terminal de 80 colonnes).
 pub const LARGEUR: usize = 76;
@@ -61,20 +160,20 @@ fn ancienne_console_windows() -> bool {
             .all(|v| std::env::var_os(v).is_none())
 }
 
-pub fn couleur(niveau: Niveau) -> &'static str {
+pub fn couleur(niveau: Niveau) -> Style {
     match niveau {
-        Niveau::Info => "\x1b[96m",
-        Niveau::Moyen => "\x1b[93m",
-        Niveau::Eleve => "\x1b[38;5;214m",
-        Niveau::Critique => "\x1b[1;91m",
+        Niveau::Info => CYAN,
+        Niveau::Moyen => JAUNE,
+        Niveau::Eleve => ORANGE,
+        Niveau::Critique => ROUGE,
     }
 }
 
-pub fn couleur_note(n: &str) -> &'static str {
+pub fn couleur_note(n: &str) -> Style {
     match n {
         "A" | "B" => VERT,
-        "C" => "\x1b[1;93m",
-        _ => "\x1b[1;91m",
+        "C" => JAUNE_VIF,
+        _ => ROUGE,
     }
 }
 
@@ -535,7 +634,7 @@ pub fn imprimer(texte: &str) {
 /// Affiche `debut` (déjà mis en forme) puis `texte` dans la couleur `style`, coupé pour tenir dans `LARGEUR`, la
 /// suite alignée à `retrait` colonnes. Sans cela, le terminal coupe les longues lignes au milieu d'un mot et les
 /// reprend au bord gauche.
-pub fn afficher_aligne(debut: &str, texte: &str, retrait: usize, style: &str) {
+pub fn afficher_aligne(debut: &str, texte: &str, retrait: usize, style: impl std::fmt::Display) {
     for l in lignes_alignees(debut, texte, retrait, style) {
         println!("{l}");
     }
@@ -543,19 +642,9 @@ pub fn afficher_aligne(debut: &str, texte: &str, retrait: usize, style: &str) {
 
 /// Les codes de couleur de Vanguard (`couleur`, `couleur_note` et ceux du haut de ce module) : les seuls qu'une ligne
 /// alignée garde.
-const PALETTE: &[&str] = &[
-    RESET,
-    GRAS,
-    GRIS,
-    VERT,
-    ACCENT,
-    TOUCHE,
-    DISCRET,
-    "\x1b[96m",
-    "\x1b[93m",
-    "\x1b[38;5;214m",
-    "\x1b[1;91m",
-    "\x1b[1;93m",
+/// Reconnus par leur code complet, puis rendus comme le reste (`Style::ansi` : sans couleur ou retirés au besoin).
+const PALETTE: &[Style] = &[
+    RESET, GRAS, GRIS, VERT, ACCENT, TOUCHE, DISCRET, CYAN, JAUNE, ORANGE, ROUGE, JAUNE_VIF,
 ];
 
 /// `affichable`, sauf les codes de la palette de Vanguard, gardés tels quels : un texte aligné mêle souvent ses
@@ -566,7 +655,9 @@ fn affichable_en_couleurs(texte: &str) -> String {
     let mut reste = texte;
     loop {
         if reste.starts_with('\x1b')
-            && let Some((code, apres)) = PALETTE.iter().find_map(|p| reste.strip_prefix(*p).map(|a| (*p, a)))
+            && let Some((code, apres)) = PALETTE
+                .iter()
+                .find_map(|p| reste.strip_prefix(p.code).map(|a| (p.ansi(), a)))
         {
             sortie.push_str(code);
             reste = apres;
@@ -587,7 +678,7 @@ fn affichable_en_couleurs(texte: &str) -> String {
 
 /// Les lignes qu'`afficher_aligne` imprime. Le début et le texte passent par `affichable_en_couleurs` : sans cela,
 /// un chemin ou un nom piégé dans le message d'un constat effacerait la ligne et en écrirait une autre.
-fn lignes_alignees(debut: &str, texte: &str, retrait: usize, style: &str) -> Vec<String> {
+fn lignes_alignees(debut: &str, texte: &str, retrait: usize, style: impl std::fmt::Display) -> Vec<String> {
     let (debut, texte) = (affichable_en_couleurs(debut), affichable_en_couleurs(texte));
     let (debut, texte) = (debut.as_str(), texte.as_str());
     let premiere = LARGEUR.saturating_sub(largeur_affichee(debut)).max(12);
@@ -651,7 +742,7 @@ pub fn etirer_filets(rangees: &mut [String], largeur: usize) {
 /// `rangee` refaite sur `largeur` colonnes si c'est un titre ou un sous-titre ; son texte est retrouvé entre le
 /// début et le filet de la ligne, telle que `ligne_titre_sur` ou `ligne_section_sur` l'a faite.
 fn filet_sur(rangee: &str, largeur: usize) -> Option<String> {
-    let corps = rangee.strip_suffix(RESET)?;
+    let corps = rangee.strip_suffix(RESET.ansi())?;
     if let Some(t) = corps.strip_prefix(&format!("{ACCENT}━━ ")) {
         let t = t.trim_end_matches('━').strip_suffix(' ')?;
         return Some(ligne_titre_sur(t, largeur));
@@ -772,7 +863,7 @@ fn couper_en_couleur(t: &str, n: usize) -> String {
         }
     }
     if t.contains('\x1b') {
-        court.push_str(RESET);
+        court.push_str(RESET.ansi());
     }
     court.push('…');
     court
@@ -1042,6 +1133,41 @@ mod tests {
         }
         for note in ["A", "C", "F"] {
             assert!(PALETTE.contains(&couleur_note(note)));
+        }
+    }
+
+    /// NO_COLOR (no-color.org) : posé et non vide, quelle que soit sa valeur, il retire les couleurs d'un terminal et
+    /// garde le gras ; vide, il ne compte pas. Hors d'un terminal (tube, fichier), aucun code, NO_COLOR ou pas.
+    #[test]
+    fn le_rendu_suit_la_sortie_et_no_color() {
+        use std::ffi::OsStr;
+        assert_eq!(rendu_voulu(true, None), Rendu::Complet);
+        assert_eq!(rendu_voulu(true, Some(OsStr::new(""))), Rendu::Complet);
+        for v in ["1", "0", "non", "false"] {
+            assert_eq!(
+                rendu_voulu(true, Some(OsStr::new(v))),
+                Rendu::SansCouleur,
+                "NO_COLOR={v}"
+            );
+        }
+        for v in [None, Some(OsStr::new("")), Some(OsStr::new("1"))] {
+            assert_eq!(rendu_voulu(false, v), Rendu::Brut, "{v:?}");
+        }
+        let teintes = [
+            GRIS, VERT, ACCENT, TOUCHE, DISCRET, CYAN, JAUNE, ORANGE, ROUGE, JAUNE_VIF,
+        ];
+        for s in teintes.into_iter().chain([RESET, GRAS]) {
+            assert_eq!(s.selon(Rendu::Brut), "", "{s:?}");
+            // Sans couleur : rien, ou le gras seul ; le retour au texte normal et le gras restent.
+            assert!(
+                ["", GRAS.code].contains(&s.selon(Rendu::SansCouleur)) || s == RESET,
+                "{s:?}"
+            );
+            assert_eq!(s.selon(Rendu::Complet), s.code);
+        }
+        assert_eq!(RESET.selon(Rendu::SansCouleur), RESET.code);
+        for s in teintes {
+            assert_ne!(s.selon(Rendu::SansCouleur), s.code, "{s:?} garde sa couleur");
         }
     }
 

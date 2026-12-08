@@ -121,8 +121,8 @@ fn barre_gene(gene: f64, maximum: f64) -> String {
     let n = (0..=10u8).rfind(|&n| f64::from(n) <= dixiemes + 0.5).unwrap_or(0);
     let teinte = match n {
         0..=3 => VERT,
-        4..=6 => "\x1b[1;93m",
-        _ => "\x1b[1;91m",
+        4..=6 => JAUNE_VIF,
+        _ => ROUGE,
     };
     let (pleines, vides) = (
         "▰".repeat(usize::from(n)),

@@ -629,13 +629,13 @@ pub fn afficher_section(constats: &[Constat]) {
     for c in constats {
         let (icone, etiquette, style) = match c.probleme {
             _ if !c.verifie => (format!("{DISCRET}·{RESET}"), String::new(), DISCRET),
-            None => (format!("{VERT}✔{RESET}"), String::new(), ""),
+            None => (format!("{VERT}✔{RESET}"), String::new(), SANS_STYLE),
             // Une simple information n'est pas un problème : pas de croix.
-            Some(Niveau::Info) => (format!("{}ℹ{RESET}", couleur(Niveau::Info)), String::new(), ""),
+            Some(Niveau::Info) => (format!("{}ℹ{RESET}", couleur(Niveau::Info)), String::new(), SANS_STYLE),
             Some(n) => (
                 format!("{}✖{RESET}", couleur(n)),
                 format!("{}[{}]{RESET} ", couleur(n), n.libelle()),
-                "",
+                SANS_STYLE,
             ),
         };
         afficher_aligne(&format!("  {icone} {etiquette}"), &c.message, 4, style);

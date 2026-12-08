@@ -11,6 +11,9 @@ example, finds it, to rebuild it if needed.
 
 ## 0.109 (in preparation)
 
+- **Terminal: colors only in a terminal, and NO_COLOR honored.** Through a pipe, into a file or a log, Vanguard's
+  output no longer carries color codes; NO_COLOR set and not empty (no-color.org) removes them from a terminal too,
+  keeping bold. On Windows, a console that does not understand these codes no longer receives them.
 - Test bench: the "known flaws" step (cargo audit) now fetches the RustSec database once more, 5 s later, when GitHub
   did not answer; a second failure is still a failure, and says so. The December 7 CI was red over a single failed
   download (network), with no flaw and no race with cargo deny, which keeps its own copy of the database.

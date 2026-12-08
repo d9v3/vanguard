@@ -173,7 +173,7 @@ pub(super) fn lignes_plugins(plugins: &[Plugin], reglages: &super::reglages::Reg
 fn lignes_choix(l: &mut Vec<Ligne>, touche: &str, texte: &str, etat: &str) {
     let texte = if largeur_affichee(texte) > 38 {
         // Coupé sans ses couleurs : une coupure au milieu d'un code de couleur laisserait la suite en gris.
-        let nu: String = texte.replace(GRIS, "").replace(RESET, "");
+        let nu: String = texte.replace(GRIS.ansi(), "").replace(RESET.ansi(), "");
         couper(&nu, 38)
     } else {
         texte.to_string()

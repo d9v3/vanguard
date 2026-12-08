@@ -535,6 +535,60 @@ fn aide_dans_les_deux_langues() {
     assert!(en.texte.contains("--liste") && en.texte.contains("deleting nothing"));
 }
 
+/// Les codes ANSI de `t` qui posent une couleur (texte ou fond : 30 à 49, 90 à 107, dont 38;5;n), chacun une fois, dans
+/// l'ordre ; le gras, l'inversé et le retour au texte normal n'en sont pas. Lus dans un pseudo-terminal (Linux).
+#[cfg(target_os = "linux")]
+fn codes_de_couleur(t: &str) -> Vec<String> {
+    let mut vus: Vec<String> = Vec::new();
+    for morceau in t.split('\x1b').skip(1) {
+        let Some(code) = morceau
+            .strip_prefix('[')
+            .and_then(|m| m.split_once('m'))
+            .map(|(c, _)| c)
+        else {
+            continue;
+        };
+        let couleur = code.split(';').any(|p| {
+            p.parse::<u8>()
+                .is_ok_and(|n| (30..=49).contains(&n) || (90..=107).contains(&n))
+        });
+        if couleur && code.chars().all(|c| c.is_ascii_digit() || c == ';') && !vus.iter().any(|v| v == code) {
+            vus.push(code.to_string());
+        }
+    }
+    vus
+}
+
+/// Les couleurs ne vont qu'à un terminal (no-color.org) : par un tube ou dans un fichier, aucun code ANSI, NO_COLOR ou
+/// pas. `parametres` les écrit dans un terminal (`menus_dans_un_terminal::no_color_retire_les_couleurs_du_terminal`).
+#[test]
+fn sans_terminal_aucun_code_de_couleur() {
+    let maison = maison_jetable();
+    let programme = Path::new(env!("CARGO_BIN_EXE_vanguard"));
+    for env in [&[][..], &[("NO_COLOR", "1")][..]] {
+        let s = vanguard_dans_env(programme, &maison, "fr", &["parametres"], "", 60, env);
+        assert_eq!(s.code, Some(0), "{env:?} : {}", s.erreurs);
+        assert!(s.texte.contains("temps-reel"), "{env:?} : {}", s.texte);
+        assert!(
+            !s.texte.contains('\x1b') && !s.erreurs.contains('\x1b'),
+            "{env:?} : {:?}",
+            s.texte
+        );
+    }
+    // Dans un fichier, comme `vanguard parametres > fichier` : le shell pose le fichier en sortie, puis le remplace
+    // par Vanguard (exec), avec le même environnement que les autres lancements.
+    #[cfg(unix)]
+    {
+        let fichier = maison.join("sortie.txt");
+        let script = r#"exec "$0" parametres >"$1""#;
+        let args = ["-c", script, programme.to_str().unwrap(), fichier.to_str().unwrap()];
+        let s = vanguard_dans_env(Path::new("/bin/sh"), &maison, "fr", &args, "", 60, &[]);
+        assert_eq!(s.code, Some(0), "{}", s.erreurs);
+        let texte = std::fs::read_to_string(&fichier).unwrap();
+        assert!(texte.contains("temps-reel") && !texte.contains('\x1b'), "{texte:?}");
+    }
+}
+
 /// R-7 (recontrôle 0.95) : une aide n'écrit rien. Dans une maison vide, « --help » créait déjà sceaux.json,
 /// sceaux.temoin et sceaux.verrou (les réglages, le journal et le passage tournaient avant elle). Chaque forme
 /// d'aide (courte, longue, d'une commande, « help ») laisse la maison vide, et l'aide se montre quand même.
@@ -8151,6 +8205,16 @@ mod menus_dans_un_terminal {
         args: &[&str],
         langue: &str,
     ) -> (std::process::Child, Terminal, std::thread::JoinHandle<()>) {
+        lancer_avec(maison, args, langue, &[])
+    }
+
+    /// `lancer_en`, avec des variables d'environnement en plus.
+    fn lancer_avec(
+        maison: &std::path::Path,
+        args: &[&str],
+        langue: &str,
+        env: &[(&str, &str)],
+    ) -> (std::process::Child, Terminal, std::thread::JoinHandle<()>) {
         let (maitre, esclave) = ouvrir(80, 40);
         let mut commande = Command::new(env!("CARGO_BIN_EXE_vanguard"));
         commande
@@ -8169,6 +8233,7 @@ mod menus_dans_un_terminal {
             .env("XDG_CACHE_HOME", maison.join("cache"))
             // Rien ne doit partir sur Internet pendant l'essai (l'annonce d'une version plus récente, par exemple).
             .env("VANGUARD_HORS_LIGNE", "1")
+            .envs(env.iter().copied())
             .stdin(Stdio::from(esclave.try_clone().unwrap()))
             .stdout(Stdio::from(esclave.try_clone().unwrap()))
             .stderr(Stdio::from(esclave));
@@ -8205,6 +8270,46 @@ mod menus_dans_un_terminal {
             repondu: 0,
         };
         (enfant, t, lecteur)
+    }
+
+    /// Dans un terminal, les couleurs restent ; NO_COLOR posé et non vide, quelle que soit sa valeur, les retire et
+    /// garde le gras ; posé vide, il ne compte pas (no-color.org). Par un tube ou dans un fichier :
+    /// `sans_terminal_aucun_code_de_couleur`.
+    #[test]
+    fn no_color_retire_les_couleurs_du_terminal() {
+        let maison = maison_jetable();
+        let ecran = |env: &[(&str, &str)]| {
+            let (mut enfant, mut t, lecteur) = lancer_avec(&maison, &["parametres"], "fr", env);
+            t.attendre("temps-reel", 60);
+            let fin = Instant::now() + Duration::from_secs(60);
+            let statut = loop {
+                if let Some(s) = enfant.try_wait().unwrap() {
+                    break s;
+                }
+                if Instant::now() > fin {
+                    let _ = enfant.kill();
+                    panic!("Vanguard n'a pas fini en 60 s :\n{}", t.attendre("", 0));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            assert!(statut.success(), "{env:?} : {statut:?}");
+            let ecrit = String::from_utf8_lossy(&t.ecrit.lock().unwrap()).into_owned();
+            drop(t);
+            let _ = lecteur.join();
+            ecrit
+        };
+        let couleurs = super::codes_de_couleur(&ecran(&[]));
+        assert!(!couleurs.is_empty(), "aucune couleur dans le terminal");
+        assert_eq!(
+            super::codes_de_couleur(&ecran(&[("NO_COLOR", "")])),
+            couleurs,
+            "NO_COLOR vide a compté"
+        );
+        for valeur in ["1", "0"] {
+            let t = ecran(&[("NO_COLOR", valeur)]);
+            assert!(super::codes_de_couleur(&t).is_empty(), "NO_COLOR={valeur} : {t:?}");
+            assert!(t.contains("\x1b[1m"), "NO_COLOR={valeur} : le gras est parti : {t:?}");
+        }
     }
 
     /// Vanguard lancé dans le terminal avec `args`, `touche` tapée à la question [o/N] ou [y/N] ; rend tout l'écran

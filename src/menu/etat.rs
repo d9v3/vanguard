@@ -356,7 +356,7 @@ mod tests {
             ..historique::Bilan::default()
         };
         let ligne = ligne_du_dernier_bilan(Some(&[b]));
-        let sans_couleurs = ligne.replace(GRIS, "").replace(RESET, "");
+        let sans_couleurs = ligne.replace(GRIS.ansi(), "").replace(RESET.ansi(), "");
         assert!(!crate::ui::contient_un_piege(&sans_couleurs), "{sans_couleurs:?}");
         assert!(sans_couleurs.contains("2026-11-26"), "{sans_couleurs:?}");
     }

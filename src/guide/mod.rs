@@ -1099,7 +1099,7 @@ fn ligne_des_pastilles(c: &Commande) -> Option<String> {
             } else {
                 GRIS
             };
-            format!("{teinte}\x1b[7m {} \x1b[27m{RESET}", x.texte())
+            format!("{teinte}{INVERSE} {} {FIN_INVERSE}{RESET}", x.texte())
         })
         .collect();
     Some(format!("  {}", rendues.join(" ")))
