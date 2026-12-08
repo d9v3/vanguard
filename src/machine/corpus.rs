@@ -4,11 +4,12 @@
 use std::collections::HashSet;
 
 use super::Constat;
-use super::chasse::{EnMarche, juger_lues, juger_programmes, tentatives_ssh_datees};
+use super::chasse::{EnMarche, juger_agents, juger_lues, juger_programmes, tentatives_ssh_datees};
 use super::regles::Os;
 use crate::modele::corpus::{Entree, Juge};
 
 pub(crate) const CAS: &[(&str, Juge)] = &[
+    ("COM-AGT-007", agents),
     ("COM-CPT-001", super::administrateurs::corpus),
     ("COM-CPT-003", connexion_forcee),
     ("COM-CHN-001", super::chaine_dev::corpus),
@@ -48,6 +49,26 @@ fn programmes(e: &Entree) -> Vec<Constat> {
         })
         .collect();
     juger_programmes(&liste, Os::Linux, &HashSet::new(), None)
+}
+
+/// COM-AGT-007 : `pid|parent|nom|chemin|ligne de commande` (parent 0 : aucun), les arguments découpés de la ligne.
+fn agents(e: &Entree) -> Vec<Constat> {
+    let liste: Vec<EnMarche> = e
+        .champs()
+        .iter()
+        .map(|c| EnMarche {
+            pid: c[0].parse().unwrap(),
+            parent: c[1].parse().ok().filter(|&p: &u32| p != 0),
+            nom: c[2].to_string(),
+            chemin: Some(c[3].to_string()),
+            ligne: Some(c[4].to_string()),
+            sans_fichier: false,
+            ne: None,
+        })
+        .collect();
+    juger_agents(&liste, 0, None, &|p| {
+        p.ligne.as_deref().map_or_default(super::agents_ia::lancement::decouper)
+    })
 }
 
 /// LNX-PRV-004 : `chemin|mode en octal|uid|root` (« oui » : root y cherche ses commandes).

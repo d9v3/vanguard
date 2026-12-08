@@ -374,6 +374,13 @@ const FILS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "COM-AGT-007",
+        &[
+            ("machine/chasse.rs", "agents_sans_garde_fou"),
+            ("machine/chasse.rs", "juger_agents"),
+        ],
+    ),
+    (
         "COM-PRG-001",
         &[
             ("machine/chasse.rs", "programmes_suspects"),

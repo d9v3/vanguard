@@ -1,0 +1,7 @@
+# pid|parent|nom|chemin|ligne de commande : npm → node → sh → node → claude sans garde-fou (la forme de s1ngularity).
+1|0|systemd|/usr/lib/systemd/systemd|/sbin/init
+4100|1|bash|/usr/bin/bash|-bash
+4200|4100|node|/usr/bin/node|node /usr/bin/npm install paquet-corpus
+4201|4200|sh|/usr/bin/dash|sh -c node install.js
+4202|4201|node|/usr/bin/node|node install.js
+4203|4202|claude|/usr/lib/claude-code/claude|claude -p cherche --dangerously-skip-permissions
