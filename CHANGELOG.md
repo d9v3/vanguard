@@ -48,6 +48,25 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   changé.
 - **Le bilan dit quand Vanguard a été lancé depuis un agent d'IA** : cet agent le fait tourner, comme le terminal,
   et ne sera pas arrêté par ce Vanguard-là.
+- **Une note qui dit vrai : un seul calcul, les projets de code à part, et ce qui la fait monter sans rien corriger
+  dit sous elle.** Bilan de la machine, note des projets et audit du réseau suivent le même calcul (`audit::score`) :
+  une vérification qui n'a pas pu se faire ne retire plus aucun point (elle en retirait au bilan de la machine) et
+  n'est jamais comptée saine : « N non vérifié(s) », dont ceux qui portent un doute, sous la note, et au-delà d'un
+  tiers, pas de note. Ce que Vanguard PROUVE reste un problème vérifié qui garde ses points : liste des
+  fichiers-pièges ou référence des fichiers critiques changée hors de Vanguard (élevé), manifeste d'une clé changé ou
+  illisible, identifiant de volume d'une clé changé, pertes du veilleur pas reprises ; un doute ajouté ne défait plus
+  un problème du veilleur déjà prouvé. Une règle retire au plus la pénalité du niveau au-dessus de son pire constat
+  (moyens : 15, élevés : 30, critiques : 30 et 15 par critique de plus), jamais moins que son pire constat : sept
+  bibliothèques vieillies ne pèsent plus davantage qu'un pare-feu éteint. Les failles des bibliothèques des `Cargo.lock`
+  de vos projets (COM-CHN-002) ont leur note, « Projets de code », affichée à côté de celle de la machine et comptée
+  dans le Global (terminal, rapports HTML et Markdown, `audit --json` : `note_projets`) ; un paquet ou une extension
+  malveillants restent dans la note de la machine. Un avis RustSec « plus maintenue » seul est une information ; une
+  vraie faille, un code non sûr ou une note gardent leur gravité, une CVE du catalogue KEV reste critique. Un
+  changement de /etc/sudoers, sudoers.d ou PAM est élevé, nommé en tête. Sous les notes : les points rendus par les
+  choix « c'est normal chez moi » (rien n'est corrigé), les points des vérifications nouvelles depuis le dernier
+  bilan, et une fois, que le calcul a changé. Limites : un changement de sudo ou de PAM fait par une mise à jour est
+  aussi élevé, faute de le rapprocher de son paquet ; la fenêtre ne montre pas encore la note des projets ; le scan
+  du réseau (note par appareil) garde son calcul.
 - **Terminal : les couleurs seulement dans un terminal, et NO_COLOR respecté.** Par un tube, dans un fichier ou un
   journal, la sortie de Vanguard n'a plus de codes de couleur ; NO_COLOR posé et non vide (no-color.org) les retire
   aussi d'un terminal, en gardant le gras. Sous Windows, une console qui ne comprend pas ces codes ne les reçoit plus.

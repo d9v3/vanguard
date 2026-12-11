@@ -46,6 +46,24 @@ example, finds it, to rebuild it if needed.
   shown as is: nothing from the computer is shown in it, nothing is changed.
 - **The check says when Vanguard was started from an AI agent**: that agent runs it, like the terminal, and will not
   be stopped by this Vanguard.
+- **A grade that tells the truth: one calculation, code projects apart, and what raises it without fixing anything
+  stated under it.** The computer's check, the code projects grade and the network audit follow the same calculation
+  (`audit::score`): a check that could not be done no longer takes any points (it did in the computer's check) and is
+  never counted as safe: “N not checked”, including those carrying a doubt, under the grade, and beyond a third, no
+  grade. What Vanguard PROVES stays a checked problem that keeps its points: the decoy file list or the critical file
+  reference changed outside Vanguard (high), a key's manifest changed or unreadable, a key's volume identifier
+  changed, watcher losses not caught up; an added doubt no longer undoes a watcher problem already proven. A rule
+  takes at most the penalty of the level above its worst finding (mediums: 15, highs: 30, criticals: 30 and 15 per
+  extra critical), never less than its worst finding: seven aging libraries no longer outweigh a firewall turned off.
+  Flaws in the libraries of your projects' `Cargo.lock` files (COM-CHN-002) have their own grade, “Code projects”,
+  shown next to the computer's and counted in the Overall (terminal, HTML and Markdown reports, `audit --json`:
+  `note_projets`); a malicious package or extension stays in the computer's grade. A RustSec “unmaintained” notice
+  alone is information; a real flaw, unsound code or a notice keep their severity, a CVE in the KEV catalog stays
+  critical. A change to /etc/sudoers, sudoers.d or PAM is high, named first. Under the grades: the points given back
+  by “this is normal for me” choices (nothing is fixed), the points of checks new since the last check, and once,
+  that the calculation changed. Limits: a sudo or PAM change made by an update is high too, as it is not yet matched
+  to its package; the window does not show the code projects grade yet; the network scan (grade per device) keeps its
+  calculation.
 - **Terminal: colors only in a terminal, and NO_COLOR honored.** Through a pipe, into a file or a log, Vanguard's
   output no longer carries color codes; NO_COLOR set and not empty (no-color.org) removes them from a terminal too,
   keeping bold. On Windows, a console that does not understand these codes no longer receives them.

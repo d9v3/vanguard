@@ -106,6 +106,16 @@ drafts, stripped of anything personal; the person reviews and sends them persona
 
 **Security check** — a grade from A to F, then each problem with its fix.
 
+How the grade is calculated (one calculation for the computer, code projects and the network audit): 100 minus 5 per
+medium problem, 15 per high, 30 per critical. A check that could not be done takes no points and never counts as
+safe: it is stated apart (“N not checked”), and beyond a third, there is no grade. A rule that finds many objects of
+the same kind takes at most the penalty of the level above its worst finding (mediums: 15; highs: 30; criticals: 30,
+plus 15 per extra critical): ten aging libraries no longer outweigh a firewall turned off, and every finding stays
+shown. Flaws in your code projects' libraries (`Cargo.lock`) have their own grade, “Code projects”, next to the
+computer's and counted in the Overall; a malicious package stays in the computer's grade. Under the grade, the check
+says how many points come from your “this is normal for me” choices (nothing is fixed) and from checks new since the
+last check (a computer that did not change).
+
 - Firewall, open ports (TCP and UDP), updates and known vulnerabilities, disk encryption, Secure Boot, screen lock,
   accounts (and their lockout after wrong passwords, minimum length: Linux, Windows), automatic proxy discovery
   (WPAD: Windows), SSH (and its failed login attempts, from the Internet or from the local network, and a
@@ -431,7 +441,8 @@ later), none exempts one by its name.
 **Development tool chain** — a known malicious package (OSV `MAL-` records) in a project: `Cargo.lock`,
 `package-lock.json`, `requirements*.txt` (`==` versions), under ~/Projects, ~/src, ~/code and ~/dev (or the folders of
 `VANGUARD_DOSSIERS_DE_PROJETS`), or in Cargo's registry, critical and named with its file; a Rust library hit by a
-RustSec or GHSA flaw, judged by its version; a known malicious VS Code, VSCodium or Cursor extension. OSV's public
+RustSec or GHSA flaw, judged by its version (an “unmaintained” notice alone is information; these flaws count in
+the “Code projects” grade, not the computer's); a known malicious VS Code, VSCodium or Cursor extension. OSV's public
 exports are downloaded at the check, at most once a day, without sending anything from the projects; nothing is run or
 followed outside the folders, and what could not be read is stated as a reservation. The lock files of yarn, pnpm, Bun,
 Poetry, uv, Pipenv, PDM, Deno, pylock and conda-lock (`yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`,
@@ -467,7 +478,8 @@ sshguard or CrowdSec already blocks the addresses that keep trying.
   optional second opinion (Linux) or Microsoft Defender (Windows), on the computer or on a chosen USB key / folder,
   with the tricks of USB worms (shortcut posing as a folder, autorun.inf, scripts).
 - Integrity of critical files (accounts, sudo, SSH, PAM, cron, services, autostart): BLAKE3 fingerprints, what changed
-  since the reference, and live monitoring.
+  since the reference, and live monitoring. A change to sudoers, sudoers.d or PAM (what grants administrator rights or
+  opens a session) is high and named first; so is a reference changed outside Vanguard.
 - Who talks to the Internet?: each program's current connections, with the server's name; a program started from a
   temporary folder or Downloads, a remote access tool's port, a server without a name or a known botnet command
   server (Feodo Tracker and ThreatFox lists, abuse.ch; ThreatFox's with the free abuse.ch key) are flagged.
