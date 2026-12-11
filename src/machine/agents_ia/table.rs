@@ -1,8 +1,8 @@
 //! LA table des agents d'IA : leurs noms de programme, ce qui les reconnaît dans un chemin ou une ligne de commande,
 //! leurs drapeaux « tout permettre » connus, les variables qui déplacent leur dossier ou leur adresse d'API (ou
-//! choisissent leurs permissions), et les chemins de leurs réglages (sous Linux et sous Windows). Ce sont des DONNÉES, en un seul
-//! endroit : aucune règle ne nomme un agent (l'essai `aucune_regle_ne_nomme_un_agent` le garde, sur src/machine et
-//! src/protection ; sauf `agents_ia.rs`, la liste de COM-AGT-002, jusqu'au lot AG-2), et
+//! choisissent leurs permissions), et les chemins de leurs réglages (sous Linux et sous Windows). Ce sont des
+//! DONNÉES, en un seul endroit : aucune règle ne nomme un agent (l'essai `aucune_regle_ne_nomme_un_agent` le garde,
+//! sur src/machine et src/protection ; sauf `agents_ia.rs`, la liste de COM-AGT-002, jusqu'au lot AG-2), et
 //! `vanguard agents --tables` affiche tout pour que la personne relise ce que l'agent qui a écrit ces listes y a mis.
 //!
 //! La table sert à AJOUTER du regard (reconnaître un agent, lire ses drapeaux), jamais à en retirer : aucune entrée

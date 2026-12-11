@@ -116,8 +116,9 @@ const SAUTS_MAX: usize = 8;
 /// (« node », « bash », « env ») ou un relais, le programme qu'il lance (« node …/gemini.js » : le script ;
 /// « python -m pip » : le module ; « omarchy-agent-account-exec claude » : l'agent). Les options de l'interpréteur
 /// sont sautées. raccourci : une option d'interpréteur suivie d'une valeur séparée (« node -r x script ») fait
-/// prendre la valeur pour le script ; `agent_de` cherche alors les dossiers de la table dans chaque argument. Le texte
-/// qui suit le « -c » d'un shell est une commande, jamais un chemin : rien n'est désigné après lui.
+/// prendre la valeur pour le script ; `agent_de` passe alors au repli `script_d_interpreteur`, qui saute la valeur
+/// des options à fichier et ne rend que le premier script. Le texte qui suit le « -c » d'un shell est une commande,
+/// jamais un chemin : rien n'est désigné après lui.
 fn designes(argv: &[String]) -> Vec<&str> {
     let mut vus = Vec::new();
     let mut i = 0usize;
@@ -192,8 +193,12 @@ fn forme_de_script(a: &str) -> bool {
 /// ni la valeur d'une option à fichier, et qui a la forme d'un script ou désigne un dossier de la table. Ce qui le
 /// suit est donnée du script, jamais regardé (« node build.js --out /src/opencode/dist » n'est pas OpenCode). Rien
 /// après le « -c » d'un shell : le texte qui suit est une commande. raccourci : une autre option à valeur séparée
-/// dont la valeur a une extension de script est prise pour le script ; l'agent n'est alors pas reconnu par ce repli
-/// (ajouter l'option à `OPTIONS_A_FICHIER` si un vrai lancement le montre).
+/// dont la valeur a une extension de script (« node --title a.js …/gemini.js --yolo ») est prise pour le script ; et
+/// « -c » arrête la recherche pour tout interpréteur, pas seulement un shell (« bun -c x … ») : l'agent n'est alors
+/// pas reconnu par ce repli, un contournement à la portée d'un paquet piégé (ajouter l'option à `OPTIONS_A_FICHIER`,
+/// ou réserver « -c » aux coquilles, si un vrai lancement le montre). raccourci : un script sans extension ni dossier
+/// de la table (« bash ~/bin/deployer -f …/cursor-agent/x ») est sauté, et un chemin de données plus loin peut
+/// désigner un agent : une information de trop au pire, une alerte sous un installeur.
 fn script_d_interpreteur(argv: &[String]) -> Option<&str> {
     let mut valeur = false;
     for a in argv.iter().skip(1) {
@@ -217,6 +222,10 @@ fn script_d_interpreteur(argv: &[String]) -> Option<&str> {
 /// L'agent de la table que ce processus fait tourner : par ce que lance sa ligne de commande (nom ou dossier, et le
 /// premier mot d'un titre réécrit), puis par son programme ; pour un interpréteur (« bun run …/gemini.js »,
 /// « exec -a x node … »), par le dossier de son script (`script_d_interpreteur`) ; enfin par son nom court.
+/// raccourci : le premier qui désigne un agent gagne, et un seul agent est jugé ; un premier argument menteur
+/// (« exec -a gemini claude --dangerously-skip-permissions », ou un lien nommé gemini) fait juger Claude Code avec
+/// les drapeaux de Gemini CLI : rien n'est vu. À améliorer : rendre tous les agents désignés et essayer les
+/// drapeaux de chacun.
 pub(crate) fn agent_de(p: Processus) -> Option<&'static Agent> {
     designes(p.argv)
         .into_iter()
@@ -362,15 +371,30 @@ pub(crate) fn installeur_dans(ancetres: &[Processus]) -> Option<(usize, &'static
         .find_map(|(k, a)| Some((k, installeur_de(*a)?)))
 }
 
+/// Tous les installeurs de la lignée, chacun une fois, dans l'ordre de leur nom (« npx », « pip ») : la clé sous
+/// laquelle le veilleur tait une alerte déclarée normale les nomme tous, pour qu'un maillon « npx » glissé sous pip
+/// ne reprenne pas la normale de « claude sous npx ».
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // la clé du veilleur, sous Linux seulement
+pub(crate) fn installeurs_dans(ancetres: &[Processus]) -> Vec<&'static str> {
+    let mut tous: Vec<&'static str> = ancetres.iter().filter_map(|a| installeur_de(*a)).collect();
+    tous.sort_unstable();
+    tous.dedup();
+    tous
+}
+
 /// Un agent de la table sans drapeau vu, mais dont les arguments ne se lisent pas en entier (`EtatArgv`) : ni
 /// « sans drapeau » ni sain, « non vérifié » ; rendu avec l'état qui le dit. `None` : pas un agent, un drapeau vu
 /// (c'est `juger`), ou lu en entier. Un seul argument avec une espace, pour un agent reconnu par autre chose que lui
 /// (son programme, son nom court) : un titre réécrit qui a pris toute la place, ses vrais arguments perdus
-/// (`EtatArgv::Reecrit`). Un chemin à espace qui désigne lui-même l'agent (« /opt/Mes outils/claude ») reste complet.
+/// (`EtatArgv::Reecrit`). Un chemin à espace reste complet : qu'il désigne lui-même l'agent (« /opt/Mes outils/claude »)
+/// ou un lien d'un autre nom (« /home/alice/Mes scripts/ia »), son premier mot a un « / » (`premier_mot_du_titre`).
+/// raccourci : un titre réécrit d'un seul mot qui remplit toute la zone des arguments reste « complet » ; aucun agent
+/// connu ne le fait, et le veilleur lit les arguments à l'exec, avant toute réécriture.
 pub(crate) fn non_verifie(lance: Processus) -> Option<(&'static Agent, EtatArgv)> {
     let agent = agent_de(lance)?;
-    let titre_seul = matches!(lance.argv, [seul] if seul.contains(char::is_whitespace)
-        && table::agent_du_nom(&nom_normalise(seul)).or_else(|| table::agent_du_chemin(seul)).is_none());
+    let titre_seul = premier_mot_du_titre(lance.argv).is_some()
+        && matches!(lance.argv, [seul]
+            if table::agent_du_nom(&nom_normalise(seul)).or_else(|| table::agent_du_chemin(seul)).is_none());
     let etat = if lance.etat == EtatArgv::Complet && titre_seul {
         EtatArgv::Reecrit
     } else {
@@ -821,6 +845,10 @@ mod tests {
             ),
             None
         );
+        // Un chemin à espace vers un lien d'un autre nom (l'agent reconnu par son programme) : lu en entier, pas un
+        // titre réécrit.
+        assert_eq!(juge("ia", claude, &["/home/alice/Mes scripts/ia"]), None);
+        assert_eq!(juge("ia", claude, &["C:\\Mes outils\\ia.exe"]), None);
         // Un seul argument sans espace : lu en entier.
         assert_eq!(juge("claude", claude, &["claude"]), None);
     }

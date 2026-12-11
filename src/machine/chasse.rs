@@ -1240,7 +1240,9 @@ fn ligne_d_agent((p, ancetres, j): &Trouve) -> String {
 /// Au plus tant de programmes d'agent jugés au bilan (chacun remonte sa lignée) : au-delà, « non vérifiés », dit.
 const AGENTS_JUGES_MAX: usize = 256;
 
-/// Les ancêtres de `pid` (`ancetres`), sur une table des programmes déjà faite.
+/// Les ancêtres de `pid` (`ancetres`), sur une table des programmes déjà faite. raccourci : remontée arrêtée à 1000
+/// ancêtres sans le dire ; un agent à drapeau sous 1000 shells emboîtés sort en information « aucun installeur vu »
+/// (le veilleur, lui, dit sa lignée non lue au-delà de 64). À améliorer avec un drapeau « plafond atteint » rendu ici.
 fn ancetres_par(par_pid: &HashMap<u32, &EnMarche>, pid: u32) -> Vec<u32> {
     let mut trouves = Vec::new();
     let mut courant = pid;
@@ -1296,6 +1298,12 @@ fn sans_les_relais(trouves: &mut Vec<Trouve>) {
 pub(crate) fn pourquoi_non_lu(etat: super::agents_ia::lancement::EtatArgv, borne: usize) -> String {
     use super::agents_ia::lancement::EtatArgv;
     match etat {
+        // Comme le CHANGELOG : « 2 Mio », pas « 2048 Kio ».
+        EtatArgv::Coupe if borne >= 1 << 20 && borne.is_multiple_of(1 << 20) => trf!(
+            "arguments au-delà de {} Mio, non jugés",
+            "arguments beyond {} MiB, not judged",
+            borne >> 20
+        ),
         EtatArgv::Coupe => trf!(
             "arguments au-delà de {} Kio, non jugés",
             "arguments beyond {} KiB, not judged",
@@ -1354,11 +1362,15 @@ pub(crate) fn juger_agents(
     let mut trouves: Vec<Trouve> = Vec::new();
     let mut non_lus: Vec<String> = Vec::new();
     let mut non_lus_sous_installeur: Vec<String> = Vec::new();
+    // Ce qui a empêché de lire, sous un installeur : coupés (un long texte avant le drapeau), ou autre chose.
+    let (mut coupes, mut illisibles) = (false, false);
     for (p, ses_argv, _) in &candidats {
         let ancetres: Vec<&EnMarche> = ancetres_par(&par_pid, p.pid)
             .into_iter()
             .filter_map(|a| par_pid.get(&a).copied())
             .collect();
+        // raccourci : les arguments de chaque ancêtre sont recopiés pour chaque candidat (jusqu'à 256 × 1000 copies,
+        // 2 Mio pour un agent) ; borné, mais lent contre une chaîne fabriquée. À améliorer : une table par PID.
         let argvs: Vec<Argv> = ancetres.iter().map(|q| argv(q)).collect();
         let lance = Processus {
             nom: &p.nom,
@@ -1383,14 +1395,21 @@ pub(crate) fn juger_agents(
             // Sous un installeur, des arguments non lus en entier sont la forme qu'un paquet piégé choisirait pour
             // cacher son drapeau (un long texte avant lui) : Élevé, jamais une information.
             match installeur_dans(&plus_haut) {
-                Some((_, installeur)) => non_lus_sous_installeur.push(trf!(
-                    "« {} » (PID {}) : {}, lancé par {installeur}, {pourquoi} ; lignée : {}",
-                    "“{}” (PID {}): {}, started by {installeur}, {pourquoi}; lineage: {}",
-                    nom_montre(&p.nom),
-                    p.pid,
-                    agent.nom,
-                    lignee_de(p, &ancetres)
-                )),
+                Some((_, installeur)) => {
+                    if etat == EtatArgv::Coupe {
+                        coupes = true;
+                    } else {
+                        illisibles = true;
+                    }
+                    non_lus_sous_installeur.push(trf!(
+                        "« {} » (PID {}) : {}, lancé par {installeur}, {pourquoi} ; lignée : {}",
+                        "“{}” (PID {}): {}, started by {installeur}, {pourquoi}; lineage: {}",
+                        nom_montre(&p.nom),
+                        p.pid,
+                        agent.nom,
+                        lignee_de(p, &ancetres)
+                    ));
+                }
                 None => non_lus.push(trf!(
                     "« {} » (PID {}) : {}, {pourquoi}",
                     "“{}” (PID {}): {}, {pourquoi}",
@@ -1401,7 +1420,9 @@ pub(crate) fn juger_agents(
             }
         }
     }
+    let avant_relais = trouves.len();
     sans_les_relais(&mut trouves);
+    let relais = avant_relais.saturating_sub(trouves.len());
     let mut constats = Vec::new();
     let de_niveau =
         |n: Niveau| -> Vec<String> { trouves.iter().filter(|t| t.2.niveau == n).map(ligne_d_agent).collect() };
@@ -1427,16 +1448,25 @@ pub(crate) fn juger_agents(
         );
     }
     if !non_lus_sous_installeur.is_empty() {
+        let mut texte = trf!(
+            "Agent d'IA lancé par un installeur de paquets, arguments non lus en entier : {}. Ses drapeaux ne sont pas vérifiés ; sous un installeur, c'est la forme de l'attaque s1ngularity (un paquet piégé fait fouiller l'ordinateur par l'agent).",
+            "AI agent started by a package installer, arguments not read in full: {}. Its flags are not checked; under an installer, this is the shape of the s1ngularity attack (a booby-trapped package has the agent search the computer).",
+            resume(&non_lus_sous_installeur, 4, tr!(" ; ", "; "))
+        );
+        if coupes {
+            texte.push_str(tr!(
+                " Arguments coupés : un long texte placé avant le drapeau suffit à le cacher.",
+                " Arguments cut: a long text placed before the flag is enough to hide it."
+            ));
+        }
+        if illisibles {
+            texte.push_str(tr!(
+                " Arguments illisibles : drapeaux non vérifiés.",
+                " Arguments unreadable: flags not checked."
+            ));
+        }
         constats.push(
-            alerte(
-                CAT_AGENTS,
-                Niveau::Eleve,
-                trf!(
-                    "Agent d'IA lancé par un installeur de paquets, arguments non lus en entier : {}. Ses drapeaux ne sont pas vérifiés ; sous un installeur, c'est la forme de l'attaque s1ngularity (un paquet piégé fait fouiller l'ordinateur par l'agent), et un long texte placé avant le drapeau suffit à le cacher.",
-                    "AI agent started by a package installer, arguments not read in full: {}. Its flags are not checked; under an installer, this is the shape of the s1ngularity attack (a booby-trapped package has the agent search the computer), and a long text placed before the flag is enough to hide it.",
-                    resume(&non_lus_sous_installeur, 4, tr!(" ; ", "; "))
-                ),
-            )
+            alerte(CAT_AGENTS, Niveau::Eleve, texte)
             .manuel(
                 tr!(
                     "Ne rien arrêter à la hâte : garder les traces (vanguard depanner traces), chercher le paquet en cours d'installation dans la lignée, puis Dépanner › Après une infection s'il n'est pas à vous",
@@ -1448,15 +1478,19 @@ pub(crate) fn juger_agents(
     }
     let infos = de_niveau(Niveau::Info);
     if !infos.is_empty() {
-        constats.push(alerte(
-            CAT_AGENTS,
-            Niveau::Info,
-            trf!(
-                "Agent d'IA lancé avec un drapeau « tout permettre », aucun installeur vu dans sa lignée : {}. Il agit sans rien demander : à garder pour un dossier de confiance, jamais pour un dépôt cloné. Une lignée coupée (&, setsid, nohup, systemd-run, cron) ne montre plus l'installeur : ce n'est pas la preuve d'un lancement voulu.",
-                "AI agent started with an “allow everything” flag, no installer seen in its lineage: {}. It acts without asking anything: keep it for a trusted folder, never for a cloned repository. A cut lineage (&, setsid, nohup, systemd-run, cron) no longer shows the installer: this does not prove it was started on purpose.",
-                resume(&infos, 4, tr!(" ; ", "; "))
-            ),
-        ));
+        let mut texte = trf!(
+            "Agent d'IA lancé avec un drapeau « tout permettre », aucun installeur vu dans sa lignée : {}. Il agit sans rien demander : à garder pour un dossier de confiance, jamais pour un dépôt cloné. Une lignée coupée (&, setsid, nohup, systemd-run, cron) ne montre plus l'installeur : ce n'est pas la preuve d'un lancement voulu.",
+            "AI agent started with an “allow everything” flag, no installer seen in its lineage: {}. It acts without asking anything: keep it for a trusted folder, never for a cloned repository. A cut lineage (&, setsid, nohup, systemd-run, cron) no longer shows the installer: this does not prove it was started on purpose.",
+            resume(&infos, 4, tr!(" ; ", "; "))
+        );
+        // Un sous-agent au même drapeau sous un autre (`sans_les_relais`) n'est pas montré : son compte l'est.
+        if relais > 0 {
+            texte.push_str(&trf!(
+                " {relais} relais du même agent au même drapeau, sous lui, non montré(s).",
+                " {relais} relay(s) of the same agent with the same flag, under it, not shown."
+            ));
+        }
+        constats.push(alerte(CAT_AGENTS, Niveau::Info, texte));
     }
     if !non_lus.is_empty() || au_dela > 0 {
         let mut phrases = Vec::new();
@@ -1474,20 +1508,27 @@ pub(crate) fn juger_agents(
                 "{au_dela} agent program(s) beyond {AGENTS_JUGES_MAX}, not judged (lineage not followed)"
             );
             if au_dela_avec_drapeau > 0 {
+                // raccourci : 256 leurres AVEC drapeau (d'un autre compte aussi) font passer le vrai agent lancé par un
+                // installeur au-delà de la borne ; il n'est alors pas jugé Élevé, seulement compté ici, en Moyen.
+                // À améliorer : juger sans borne les candidats à drapeau, la lignée remontée une fois par PID.
                 phrase.push_str(&trf!(
-                    ", dont {au_dela_avec_drapeau} avec un drapeau « tout permettre »",
-                    ", {au_dela_avec_drapeau} of them with an “allow everything” flag"
+                    ", dont {au_dela_avec_drapeau} avec un drapeau « tout permettre » : un installeur dans leur lignée n'est pas vérifié.",
+                    ", {au_dela_avec_drapeau} of them with an “allow everything” flag: an installer in their lineage is not checked."
                 ));
+                constats.push(alerte(CAT_AGENTS, Niveau::Moyen, phrase));
+            } else {
+                phrases.push(phrase);
             }
-            phrases.push(phrase);
         }
-        let mut texte = phrases.join(". ");
-        texte.push('.');
-        constats.push(super::impossible_par(
-            CAT_AGENTS,
-            crate::modele::Raison::Illisible(tr!("arguments des agents d'IA", "AI agents' arguments").to_string()),
-            texte,
-        ));
+        if !phrases.is_empty() {
+            let mut texte = phrases.join(". ");
+            texte.push('.');
+            constats.push(super::impossible_par(
+                CAT_AGENTS,
+                crate::modele::Raison::Illisible(tr!("arguments des agents d'IA", "AI agents' arguments").to_string()),
+                texte,
+            ));
+        }
     }
     if trouves.is_empty() && non_lus.is_empty() && non_lus_sous_installeur.is_empty() && au_dela == 0 {
         let n = candidats.len();
@@ -1500,11 +1541,12 @@ pub(crate) fn juger_agents(
             texte.push_str(p);
         }
         constats.push(ok(CAT_AGENTS, texte));
-    } else if let Some(p) = partiel
-        && let Some(dernier) = constats.last_mut()
-    {
-        dernier.message.push(' ');
-        dernier.message.push_str(p);
+    } else if let Some(p) = partiel {
+        // Chaque constat de la règle le dit, l'Élevé « non vérifié » compris : pas seulement le dernier.
+        for c in &mut constats {
+            c.message.push(' ');
+            c.message.push_str(p);
+        }
     }
     // Le trou des ancêtres : un agent qui a lancé ce Vanguard fait partie de ce qui le fait tourner (`en_marche`,
     // `gardes::processus_intouchable`) et ne sera jamais arrêté par lui. Dit ici ; le comportement ne change pas.
@@ -1585,19 +1627,43 @@ pub(crate) fn arreter_les_programmes(
     )
 }
 
+/// Les arguments d'un programme au bilan, lus en octets (`/proc/<pid>/cmdline`, au plus `CMDLINE_AGENT_MAX` + 1) :
+/// jugés sur `CMDLINE_MAX` ; coupés là, la version longue (`CMDLINE_AGENT_MAX`) est découpée aussi, et l'agent cherché
+/// sur les deux : gardée si l'un des deux en reconnaît un. Sur la courte seule, « node --title=<17 Kio>
+/// …/gemini.js --yolo » perdrait le script, et l'agent avec lui.
+#[cfg(any(test, target_os = "linux"))]
+fn argv_au_bilan(octets: &[u8], nom: &str, chemin: Option<&str>) -> super::agents_ia::lancement::Argv {
+    use super::agents_ia::lancement::{
+        Argv, CMDLINE_AGENT_MAX, EtatArgv, Processus, agent_de, argv_des_octets, argv_des_octets_jusqu_a,
+    };
+    let court = argv_des_octets(octets);
+    if court.etat != EtatArgv::Coupe {
+        return court;
+    }
+    let long = argv_des_octets_jusqu_a(octets, CMDLINE_AGENT_MAX);
+    let agent = |a: &Argv| {
+        agent_de(Processus {
+            nom,
+            chemin,
+            argv: &a.args,
+            etat: a.etat,
+        })
+        .is_some()
+    };
+    if agent(&long) || agent(&court) { long } else { court }
+}
+
 /// Un programme en marche d'après /proc (`programmes_en_marche`) ; `None` : parti, fini, ou un fil du noyau.
 #[cfg(target_os = "linux")]
 pub(crate) fn en_marche_de(pid: u32) -> Option<EnMarche> {
-    use super::agents_ia::lancement::{
-        CMDLINE_AGENT_MAX, EtatArgv, Processus, agent_de, argv_des_octets, argv_des_octets_jusqu_a,
-    };
+    use super::agents_ia::lancement::CMDLINE_AGENT_MAX;
     let racine = std::path::PathBuf::from(format!("/proc/{pid}"));
     let status = crate::socle::lire_texte(racine.join("status")).ok()?;
     let champ = |nom: &str| status.lines().find_map(|l| l.strip_prefix(nom)).map(str::trim);
     let nom = champ("Name:")?.to_string();
     let parent = champ("PPid:").and_then(|p| p.parse().ok());
-    // Bornée : un agent est jugé sur `CMDLINE_AGENT_MAX` octets (un long texte placé avant le drapeau ne le cache
-    // pas), tout autre programme sur `CMDLINE_MAX`.
+    // Bornée : un agent est jugé sur `CMDLINE_AGENT_MAX` octets (un long texte placé avant le drapeau, ou avant le
+    // script qu'un interpréteur lance, ne le cache pas en deçà), tout autre programme sur `CMDLINE_MAX`.
     let octets = std::fs::File::open(racine.join("cmdline")).ok().and_then(|f| {
         use std::io::Read as _;
         let mut octets = Vec::new();
@@ -1618,20 +1684,11 @@ pub(crate) fn en_marche_de(pid: u32) -> Option<EnMarche> {
         .ok()
         .map(|l| l.to_string_lossy().into_owned());
     let argv = octets.as_deref().map(|o| {
-        let court = argv_des_octets(o);
-        let agent = court.etat == EtatArgv::Coupe
-            && agent_de(Processus {
-                nom: &nom,
-                chemin: lien.as_deref().map(|l| l.strip_suffix(" (deleted)").unwrap_or(l)),
-                argv: &court.args,
-                etat: court.etat,
-            })
-            .is_some();
-        if agent {
-            argv_des_octets_jusqu_a(o, CMDLINE_AGENT_MAX)
-        } else {
-            court
-        }
+        argv_au_bilan(
+            o,
+            &nom,
+            lien.as_deref().map(|l| l.strip_suffix(" (deleted)").unwrap_or(l)),
+        )
     });
     let stat = crate::socle::lire_texte(racine.join("stat")).ok();
     // Ni ligne ni programme : un fil du noyau, ou un processus fini. Mais aussi un programme d'un autre compte
@@ -1729,8 +1786,8 @@ fn programmes_en_marche() -> Option<(Vec<EnMarche>, Option<&'static str>)> {
             .collect(),
         _ => {
             partiel = Some(tr!(
-                "Lignes de commande non lues (WMI indisponible) : un programme lancé par un interpréteur (node, bun, python), un agent d'IA compris, n'est reconnu que par son nom.",
-                "Command lines not read (WMI unavailable): a program started by an interpreter (node, bun, python), an AI agent included, is only recognized by its name."
+                "Lignes de commande non lues (WMI indisponible) : un programme n'est reconnu que par son nom ; un agent d'IA ou un installeur de paquets lancé par node, bun ou python n'est pas reconnu.",
+                "Command lines not read (WMI unavailable): a program is only recognized by its name; an AI agent or a package installer started by node, bun or python is not recognized."
             ));
             processus::liste()
                 .into_iter()
@@ -3196,6 +3253,31 @@ pub(crate) mod agents_en_marche {
         }
     }
 
+    /// npm → node --title=« 17 Kio » …/gemini.js --yolo : le script est au-delà de 16 Kio ; l'agent se cherche aussi
+    /// sur la version longue (`argv_au_bilan`) : Élevé. Sur la courte seule, rien ne désignerait Gemini CLI.
+    #[test]
+    fn long_texte_avant_le_script_d_un_interpreteur() {
+        let mut o = b"node\0--title=".to_vec();
+        o.extend(std::iter::repeat_n(b'x', 17 << 10));
+        o.extend(b"\0/home/alice/.npm/_npx/1/node_modules/@google/gemini-cli/bundle/gemini.js\0--yolo\0");
+        let lu = argv_au_bilan(&o, "node", Some("/usr/bin/node"));
+        assert!(lu.args.iter().any(|a| a == "--yolo"), "{:?}", lu.etat);
+        let liste = vec![
+            p(100, 1, "bash", None, "-bash"),
+            p(200, 100, "node", None, "node /usr/bin/npm install paquet-piege"),
+            p(201, 200, "node", None, "node"),
+        ];
+        let argv = |q: &EnMarche| if q.pid == 201 { lu.clone() } else { argv_ecrit(q) };
+        let c = juger_agents(&liste, 9999, None, &argv);
+        let eleves = textes(&c, Some(Niveau::Eleve));
+        assert_eq!(eleves.len(), 1, "{:?}", tous(&c));
+        assert!(
+            eleves[0].contains("Gemini CLI") && eleves[0].contains("(PID 201)"),
+            "{}",
+            eleves[0]
+        );
+    }
+
     /// Deux Élevés du même agent séparés par un interpréteur (npm → claude → bash -c → claude) : la garde « jamais un
     /// Élevé » les garde tous les deux, même avec le même drapeau.
     #[test]
@@ -3278,6 +3360,73 @@ pub(crate) mod agents_en_marche {
             tous(&c).iter().any(|m| m.contains("45") && !m.contains("dont")),
             "{:?}",
             tous(&c)
+        );
+    }
+
+    /// 256 agents lus en entier sans drapeau, nés avant (PID plus petits), puis npm → claude aux arguments réécrits :
+    /// la seconde clé du tri (lus en partie avant lus en entier) le garde sous la borne : Élevé « non vérifié », dit
+    /// par sa cause (illisibles, pas un long texte), et la lecture partielle collée à lui aussi.
+    #[test]
+    fn agents_complets_ne_cachent_pas_le_non_verifie() {
+        use crate::machine::agents_ia::lancement::Argv;
+        let mut liste: Vec<EnMarche> = (0..256u32).map(|k| p(1000 + k, 1, "claude", None, "claude")).collect();
+        liste.push(p(5000, 1, "node", None, "node /usr/bin/npm install paquet-piege"));
+        liste.push(p(5001, 5000, "claude", None, "claude"));
+        let argv = |q: &EnMarche| {
+            if q.pid == 5001 {
+                Argv::de(vec!["claude".to_string(), String::new(), String::new()])
+            } else {
+                argv_ecrit(q)
+            }
+        };
+        let c = juger_agents(&liste, 9999, Some("partiel."), &argv);
+        let eleves = textes(&c, Some(Niveau::Eleve));
+        assert_eq!(eleves.len(), 1, "{:?}", tous(&c));
+        let e = &eleves[0];
+        assert!(
+            e.contains("(PID 5001)") && e.contains("arguments non lus en entier"),
+            "{e}"
+        );
+        assert!(e.contains("Arguments illisibles") && !e.contains("long texte"), "{e}");
+        assert!(e.ends_with("partiel."), "{e}");
+    }
+
+    /// 300 leurres AVEC drapeau, nés avant : le vrai agent lancé par npm passe au-delà de la borne (limite dite) ; le
+    /// compte au-delà monte alors à Moyen et dit qu'un installeur n'y est pas vérifié, jamais une information muette.
+    #[test]
+    fn leurres_a_drapeau_comptes_en_moyen() {
+        let mut liste: Vec<EnMarche> = (0..300u32)
+            .map(|k| p(1000 + k, 1, "claude", None, "claude --dangerously-skip-permissions"))
+            .collect();
+        liste.push(p(5000, 1, "node", None, "node /usr/bin/npm install paquet-piege"));
+        liste.push(p(5001, 5000, "claude", None, "claude --dangerously-skip-permissions"));
+        let c = juger_agents(&liste, 9999, None, &argv_ecrit);
+        let moyens = textes(&c, Some(Niveau::Moyen));
+        assert_eq!(moyens.len(), 1, "{:?}", tous(&c));
+        assert!(
+            moyens[0].contains("45") && moyens[0].contains("dont 45"),
+            "{}",
+            moyens[0]
+        );
+    }
+
+    /// Un sous-agent au même drapeau lancé par le premier (claude → zsh -c → claude) est pris pour un relais : non
+    /// montré, mais compté dans le constat.
+    #[test]
+    fn relais_au_meme_drapeau_comptes() {
+        let liste = vec![
+            p(100, 1, "bash", None, "-bash"),
+            p(201, 100, "claude", None, "claude --dangerously-skip-permissions"),
+            p(202, 201, "zsh", None, "zsh -c claude"),
+            p(203, 202, "claude", None, "claude -p x --dangerously-skip-permissions"),
+        ];
+        let c = juger_agents(&liste, 9999, None, &argv_ecrit);
+        let infos = textes(&c, Some(Niveau::Info));
+        assert!(
+            infos
+                .iter()
+                .any(|m| m.contains("(PID 201)") && m.contains("1 relais") && !m.contains("(PID 203)")),
+            "{infos:?}"
         );
     }
 
