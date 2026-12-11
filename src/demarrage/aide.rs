@@ -202,7 +202,8 @@ pub(crate) const AIDES_EN: &[(&str, &str)] = &[
                fixes), their last run and its journal, without any personal data. Nothing is changed or sent. \
                Its switches are in Settings (“settings auto-tuning”)"),
     ("agents", "The AI agents Vanguard recognizes (Claude Code, Gemini CLI, Codex CLI, Grok Build…): their data \
-                table, the same for every rule, to read over. Nothing is read from the computer or changed"),
+                table, to read over, read by every rule (except agents_ia.rs, the COM-AGT-002 list, until lot AG-2). \
+                The table is shown as is: nothing from the computer is shown in it, nothing is changed"),
     ("optimiser", "Optimize: the recommended settings, the privacy, performance and comfort ones, each \
                    shown, accepted, then exactly undoable; “undo” puts everything back as it was. No argument: the \
                    Optimize menu"),
