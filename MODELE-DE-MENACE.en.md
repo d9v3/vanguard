@@ -1229,12 +1229,15 @@ to start (code 2) until it has been tried on a real Windows.
 - **An agent that starts Vanguard runs it.** Like the terminal or the session, it is never stopped by that Vanguard
   (its ancestors are protected from stopping, so the current session is not cut); the check says so in one sentence,
   with the agent's name. The watcher, a separate service, does not have that agent as an ancestor.
-- **The alert for an agent started by an installer is declared normal by the person, for that agent under that
-  installer.** “Claude Code under npx”, declared normal in “What Vanguard has learned”, goes quiet under every npx;
-  Claude Code under pip, or another agent under npx, still alerts. It is the person's choice, shown and recorded like
-  the other alerts declared normal: without it, an ordinary use (an agent started by npx with its flag) would notify
-  at every start and take the other watcher alerts' place in its rate limit. The price is said: a booby-trapped
-  package going through the same installer for the same agent is also silent, while the choice holds.
+- **The alert for an agent started by an installer is declared normal by the person, for that agent under those
+  installers.** The key names every installer read in the lineage: “Claude Code under npx”, declared normal in “What
+  Vanguard has learned”, goes quiet under every npx with no other installer above it; Claude Code under pip, under
+  pip then npx, or another agent under npx, still alerts. It is the person's choice, shown, confirmed separately and
+  recorded like the other alerts declared normal: without it, an ordinary use (an agent started by npx with its flag)
+  would notify at every start. An alert declared normal is set aside before the watcher's rate limit: it does not
+  take the other alerts' place. The price is said on screen, before the confirmation: every start of that agent by
+  the same path, a booby-trapped package included, is silent for 90 days; the check still shows the agent if it runs
+  during a check.
 
 ## Lowered by choice
 

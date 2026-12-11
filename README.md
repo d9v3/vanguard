@@ -445,8 +445,9 @@ avec le veilleur allumé (coupé par défaut), à son lancement : une alerte si 
 lignée, une information sinon (aucun installeur vu) ; les arguments d'un agent reconnu coupés, vides, réécrits ou
 illisibles le font dire « non vérifié », jamais sain, et une alerte sous un installeur. Limites : réglages, variables
 et `--settings` pas encore lus ; une lignée coupée (`&`, setsid, nohup, systemd-run, cron) fait retomber l'alerte en
-information ; un agent copié ou lié sous un autre nom, hors de ses dossiers connus, n'est pas reconnu ; sous Windows,
-le jugement est essayé sous Wine, mais la lecture des programmes en marche n'a encore vu aucun agent.
+information ; un agent copié ou lié sous un autre nom, hors de ses dossiers connus, n'est pas reconnu ; au veilleur,
+un long texte placé avant le script d'un interpréteur (node, bun) cache l'agent (le bilan le voit jusqu'à 2 Mio) ;
+sous Windows, le jugement est essayé sous Wine, mais la lecture des programmes en marche n'a encore vu aucun agent.
 `vanguard agents --tables` montre la table des agents reconnus, celle que lit COM-AGT-007 : aucune règle ne nomme un
 agent (sauf la liste de réglages de COM-AGT-002, qui la rejoindra plus tard), aucune n'en exempte un par son nom.
 

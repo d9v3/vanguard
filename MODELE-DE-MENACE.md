@@ -1291,12 +1291,15 @@ commande refuse de démarrer (code 2) tant qu'elle n'a pas été essayée sur un
 - **Un agent qui lance Vanguard le fait tourner.** Comme le terminal ou la session, il n'est jamais arrêté par ce
   Vanguard-là (ses ancêtres sont protégés contre l'arrêt, pour ne pas couper la session en cours) ; le bilan le dit
   en une phrase, avec le nom de l'agent. Le veilleur, service à part, n'a pas cet agent pour ancêtre.
-- **L'alerte d'un agent lancé par un installeur se déclare normale par la personne, pour cet agent sous cet
-  installeur.** « Claude Code sous npx », déclaré normal dans « Ce que Vanguard a appris », se tait sous chaque npx ;
-  Claude Code sous pip, ou un autre agent sous npx, alerte toujours. C'est son choix, montré et noté comme les autres
-  alertes déclarées normales : sans lui, un usage ordinaire (un agent lancé par npx avec son drapeau) notifierait à
-  chaque lancement et prendrait la place des autres alertes du veilleur dans son débit. Le prix est dit : un paquet
-  piégé qui passe par le même installeur pour le même agent se tait aussi, pendant que le choix vaut.
+- **L'alerte d'un agent lancé par un installeur se déclare normale par la personne, pour cet agent sous ces
+  installeurs.** La clé nomme tous les installeurs lus dans la lignée : « Claude Code sous npx », déclaré normal dans
+  « Ce que Vanguard a appris », se tait sous chaque npx sans autre installeur au-dessus ; Claude Code sous pip, sous
+  pip puis npx, ou un autre agent sous npx, alerte toujours. C'est son choix, montré, confirmé à part et noté comme
+  les autres alertes déclarées normales : sans lui, un usage ordinaire (un agent lancé par npx avec son drapeau)
+  notifierait à chaque lancement. Une alerte déclarée normale est écartée avant le débit du veilleur : elle ne prend
+  pas la place des autres alertes. Le prix est dit à l'écran, avant la confirmation : tout lancement de cet agent par
+  le même chemin, un paquet piégé compris, se tait 90 jours ; le bilan montre encore l'agent s'il tourne pendant un
+  bilan.
 
 ## Baisses par choix
 

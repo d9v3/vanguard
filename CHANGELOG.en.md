@@ -19,15 +19,23 @@ example, finds it, to rebuild it if needed.
   the lineage, even when npm rewrites its title: this is the shape of the s1ngularity attack, a booby-trapped package
   having the agent search the computer; information otherwise (no installer seen in the lineage). The arguments of a
   recognized agent cut (in the check beyond 2 MiB, in the watcher beyond 16 KiB), empty, rewritten or unreadable: the
-  agent is “not checked”, never counted as safe, and an alert when an installer is in its lineage (a long text placed
-  before the flag does not hide it). In the watcher, a lineage that could not be read to the end (more than 64
-  ancestors) is said, never “no installer seen”. The alert for an agent started by an installer can be declared
-  normal by the person for that agent under that installer (“What Vanguard has learned”); another installer still
-  alerts. New rule COM-AGT-007; the watcher judges each start with the same function. Nothing is stopped. Limits:
-  settings, variables and `--settings` not read yet; a cut lineage (`&`, setsid, nohup, systemd-run, cron) drops the
-  alert to information; an agent copied or linked under another name, outside its known folders, is not recognized.
-  On Windows: the judgment is tried under Wine; reading the running programs has not yet seen any agent (neither under
-  Wine nor on a real Windows).
+  agent is “not checked”, never counted as safe, and an alert when an installer is in its lineage; in the check, a
+  long text placed before the flag, or before the script an interpreter starts, does not hide it below 2 MiB. In the
+  watcher, a lineage that could not be read to the end (more than 64 ancestors, or too many starts at once) is said,
+  never “no installer seen”, and alerts, unchecked arguments included. The alert for an agent started by an installer
+  can be declared normal by the person for that agent under those installers, all those of its lineage (“What
+  Vanguard has learned”), after a separate confirmation that states the price: every start by the same path, a
+  booby-trapped package included, is silent for 90 days; another set of installers still alerts, and an alert declared
+  normal no longer takes room in the watcher's rate limit. A normal set by an earlier work version (the nearest
+  installer only) no longer matches: the alert comes back. New rule COM-AGT-007; the watcher judges each start with
+  the same function. Nothing is stopped. Limits: settings, variables and `--settings` not read yet; a cut lineage
+  (`&`, setsid, nohup, systemd-run, cron) drops the alert to information; an agent copied or linked under another
+  name, outside its known folders, is not recognized; a lying first argument (`exec -a gemini claude …`) has the agent
+  judged with another one's flags; in the watcher, a long text placed before an interpreter's script (node, bun) still
+  hides the agent, and a lineage stopped on a record lost from its table counts as read; in the check, beyond 256
+  running agents, those with a flag are counted as Medium, their lineage not followed. On Windows: the judgment is
+  tried under Wine; reading the running programs has not yet seen any agent (neither under Wine nor on a real
+  Windows); without WMI, an agent or an installer started by node, bun or python is not recognized.
 - **`vanguard agents --tables` shows the table of recognized agents**: programs, flags, variables that move their
   folder or API address (or choose their permissions), settings files on Linux and Windows, installers. The table
   COM-AGT-007 reads (check and watcher), to read over: no rule names an agent, except the COM-AGT-002 settings list,

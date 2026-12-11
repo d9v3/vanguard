@@ -20,14 +20,23 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   s1ngularity, un paquet piégé qui fait fouiller l'ordinateur par l'agent ; une information sinon (aucun installeur vu
   dans la lignée). Les arguments d'un agent reconnu coupés (au bilan au-delà de 2 Mio, au veilleur au-delà de
   16 Kio), vides, réécrits ou illisibles : l'agent est « non vérifié », jamais compté sain, et une alerte si un
-  installeur est dans sa lignée (un long texte placé avant le drapeau ne le cache pas). Au veilleur, une lignée qui
-  n'a pas pu être lue jusqu'au bout (plus de 64 ancêtres) est dite, jamais « aucun installeur vu ». L'alerte d'un agent
-  lancé par un installeur peut être déclarée normale par la personne pour cet agent sous cet installeur (« Ce que
-  Vanguard a appris ») ; un autre installeur alerte toujours. Nouvelle règle COM-AGT-007 ; le veilleur juge chaque
-  lancement avec la même fonction. Rien n'est arrêté. Limites : réglages, variables et `--settings` pas encore lus ;
-  une lignée coupée (`&`, setsid, nohup, systemd-run, cron) fait retomber l'alerte en information ; un agent copié ou
-  lié sous un autre nom, hors de ses dossiers connus, n'est pas reconnu. Sous Windows : le jugement est essayé sous
-  Wine ; la lecture des programmes en marche n'a encore vu aucun agent (ni sous Wine, ni sur un vrai Windows).
+  installeur est dans sa lignée ; au bilan, un long texte placé avant le drapeau, ou avant le script qu'un
+  interpréteur lance, ne le cache pas en deçà de 2 Mio. Au veilleur, une lignée qui n'a pas pu être lue jusqu'au bout
+  (plus de 64 ancêtres, ou trop de lancements à la fois) est dite, jamais « aucun installeur vu », et alerte, des
+  arguments non vérifiés compris. L'alerte d'un agent lancé par un installeur peut être déclarée normale par la
+  personne pour cet agent sous ces installeurs, tous ceux de sa lignée (« Ce que Vanguard a appris »), après une
+  confirmation à part qui dit le prix : tout lancement par le même chemin, un paquet piégé compris, se tait 90 jours ;
+  une autre suite d'installeurs alerte toujours, et une alerte déclarée normale ne prend plus de place dans le débit
+  du veilleur. Une normale posée par une version de travail d'avant (l'installeur le plus proche seul) ne correspond
+  plus : l'alerte revient. Nouvelle règle COM-AGT-007 ; le veilleur juge chaque lancement avec la même fonction. Rien
+  n'est arrêté. Limites : réglages, variables et `--settings` pas encore lus ; une lignée coupée (`&`, setsid, nohup,
+  systemd-run, cron) fait retomber l'alerte en information ; un agent copié ou lié sous un autre nom, hors de ses
+  dossiers connus, n'est pas reconnu ; un premier argument menteur (`exec -a gemini claude …`) fait juger l'agent
+  avec les drapeaux d'un autre ; au veilleur, un long texte placé avant le script d'un interpréteur (node, bun) cache
+  encore l'agent, et une lignée arrêtée sur une fiche perdue de sa table compte pour lue ; au bilan, au-delà de 256
+  agents en marche, ceux qui ont un drapeau sont comptés en Moyen, leur lignée non remontée. Sous Windows : le
+  jugement est essayé sous Wine ; la lecture des programmes en marche n'a encore vu aucun agent (ni sous Wine, ni sur
+  un vrai Windows) ; sans WMI, un agent ou un installeur lancé par node, bun ou python n'est pas reconnu.
 - **`vanguard agents --tables` montre la table des agents reconnus** : programmes, drapeaux, variables qui déplacent
   leur dossier ou leur adresse d'API (ou choisissent leurs permissions), fichiers de réglages sous Linux et Windows,
   installeurs. La table que lit COM-AGT-007 (bilan et veilleur), à relire : aucune règle ne nomme un agent, sauf la
