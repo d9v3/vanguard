@@ -588,6 +588,9 @@ fn confirmer_le_prix(titre: &str, prix: &str) -> bool {
         "↵",
         tr!("non", "no"),
     );
+    // Échap ou ← disent « non » ici, pas « revenir » : la suite (« Non retenue », VOS CHOIX) s'affiche, et la pause
+    // du menu doit rester pour la lire.
+    crate::ui::noter_retour(false);
     let retenue = r.is_some_and(|r| r == oui || crate::langue::oui(&r));
     if !retenue {
         afficher_aligne(
