@@ -158,6 +158,29 @@ pub(crate) fn age_depuis(depart: u64, tops: u64, demarrage: std::time::Duration)
     demarrage.checked_sub(std::time::Duration::new(secondes, nanos))
 }
 
+/// La naissance d'un processus en UTC, d'après son départ (`debut_du_stat`, en tops depuis le démarrage) et l'heure du
+/// démarrage (`btime` de /proc/stat, lue une fois). Exacte au top près entre deux processus, à la seconde près dans
+/// l'absolu (`btime` est arrondie) : assez pour voir qu'un « parent » est né après son enfant (numéro repris).
+/// `None` : illisible.
+#[cfg(target_os = "linux")]
+pub(crate) fn naissance_utc(depart: u64) -> Option<chrono::NaiveDateTime> {
+    static DEMARRAGE: std::sync::OnceLock<Option<i64>> = std::sync::OnceLock::new();
+    let demarrage = (*DEMARRAGE.get_or_init(|| {
+        crate::socle::lire_texte("/proc/stat")
+            .ok()?
+            .lines()
+            .find_map(|l| l.strip_prefix("btime "))?
+            .trim()
+            .parse()
+            .ok()
+    }))?;
+    let tops = tops_par_seconde()?;
+    let ms = i64::try_from(depart.checked_mul(1000)?.checked_div(tops)?).ok()?;
+    chrono::DateTime::from_timestamp(demarrage, 0)?
+        .checked_add_signed(chrono::TimeDelta::milliseconds(ms))
+        .map(|d| d.naive_utc())
+}
+
 /// Les tops d'horloge par seconde (`_SC_CLK_TCK`), l'unité des temps de `/proc/<pid>/stat`. `None` : le système ne la
 /// donne pas (jamais deviné ici : l'âge d'un accord en dépend).
 #[cfg(target_os = "linux")]

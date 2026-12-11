@@ -294,6 +294,9 @@ pub(crate) struct EnMarche {
     pub chemin: Option<String>,
     /// Sa ligne de commande, quand elle se lit sans droits.
     pub ligne: Option<String>,
+    /// Ses arguments découpés aux NUL (Linux, `/proc/<pid>/cmdline`), bornés, avec ce qu'on en sait ; `None` : pas lus
+    /// ainsi (Windows, données fabriquées), `ligne` seule compte.
+    pub argv: Option<super::agents_ia::lancement::Argv>,
     /// Son programme n'est plus sur le disque : effacé après son lancement.
     pub sans_fichier: bool,
     /// Sa naissance (UTC), quand le système la donne. Sous Windows, le numéro d'un parent mort peut passer à un
@@ -980,22 +983,7 @@ fn descendants_ecartes() -> bool {
 /// parent (numéro repris, voir `de_vanguard`) : la remontée s'arrête là. 1 000 au plus, contre une boucle.
 pub(crate) fn ancetres(liste: &[EnMarche], pid: u32) -> Vec<u32> {
     let par_pid: HashMap<u32, &EnMarche> = liste.iter().map(|p| (p.pid, p)).collect();
-    let mut trouves = Vec::new();
-    let mut courant = pid;
-    while let Some(p) = par_pid.get(&courant)
-        && let Some(parent) = p.parent
-        && trouves.len() < 1000
-    {
-        let repris =
-            p.ne.zip(par_pid.get(&parent).and_then(|q| q.ne))
-                .is_some_and(|(enfant, parent)| parent > enfant);
-        if repris || parent == courant || trouves.contains(&parent) || parent == pid {
-            break;
-        }
-        trouves.push(parent);
-        courant = parent;
-    }
-    trouves
+    ancetres_par(&par_pid, pid)
 }
 
 /// Le programme en marche `p` est-il ce Vanguard (`Soi::est_moi`) ?
@@ -1210,14 +1198,14 @@ fn programmes_suspects() -> Vec<Constat> {
 
 const CAT_AGENTS: &str = "Agents d'IA";
 
-/// Les arguments d'un programme en marche : sous Linux, relus dans /proc (séparés par des NUL, un argument qui
-/// contient une espace reste entier) ; sinon, ou s'il est parti, sa ligne coupée aux espaces hors guillemets.
-fn argv_de(p: &EnMarche) -> Vec<String> {
-    #[cfg(target_os = "linux")]
-    if let Some(argv) = super::agents_ia::lancement::argv_de_proc(p.pid) {
-        return argv;
-    }
-    p.ligne.as_deref().map_or_default(super::agents_ia::lancement::decouper)
+/// Les arguments d'un programme en marche : sous Linux, ceux lus dans /proc avec lui (séparés par des NUL, un argument
+/// qui contient une espace reste entier, bornés) ; sinon sa ligne coupée aux espaces hors guillemets ; sinon rien
+/// (« vide » : jamais compté sans drapeau).
+fn argv_de(p: &EnMarche) -> super::agents_ia::lancement::Argv {
+    use super::agents_ia::lancement::{Argv, decouper};
+    p.argv
+        .clone()
+        .unwrap_or_else(|| Argv::de(p.ligne.as_deref().map_or_default(decouper)))
 }
 
 /// La lignée montrée d'un programme : ses trois ancêtres les plus proches puis lui, chaque nom par `nom_montre`.
@@ -1249,58 +1237,143 @@ fn ligne_d_agent((p, ancetres, j): &Trouve) -> String {
     )
 }
 
-/// COM-AGT-007 au bilan : chaque programme en marche jugé par `agents_ia::lancement::juger`, avec sa lignée ; puis,
-/// si Vanguard lui-même a été lancé depuis un agent de la table, le dire (cet agent fait partie de ce qui le fait
-/// tourner : il ne sera pas arrêté, comme le terminal). `argv` : les arguments d'un programme (`argv_de`) ; `moi` :
-/// ce processus.
+/// Au plus tant de programmes d'agent jugés au bilan (chacun remonte sa lignée) : au-delà, « non vérifiés », dit.
+const AGENTS_JUGES_MAX: usize = 256;
+
+/// Les ancêtres de `pid` (`ancetres`), sur une table des programmes déjà faite.
+fn ancetres_par(par_pid: &HashMap<u32, &EnMarche>, pid: u32) -> Vec<u32> {
+    let mut trouves = Vec::new();
+    let mut courant = pid;
+    while let Some(p) = par_pid.get(&courant)
+        && let Some(parent) = p.parent
+        && trouves.len() < 1000
+    {
+        let repris =
+            p.ne.zip(par_pid.get(&parent).and_then(|q| q.ne))
+                .is_some_and(|(enfant, parent)| parent > enfant);
+        if repris || parent == courant || trouves.contains(&parent) || parent == pid {
+            break;
+        }
+        trouves.push(parent);
+        courant = parent;
+    }
+    trouves
+}
+
+/// Un relais qui ne s'est pas remplacé (exec) a les mêmes drapeaux que l'agent qu'il lance : seul le plus haut des
+/// deux est montré. Un trouvé n'est retiré que si un trouvé du même agent et du même niveau est son parent, ou n'en
+/// est séparé que par des interpréteurs et relais de la table ; jamais un Élevé (un agent plus haut, lancé depuis un
+/// terminal, ne cache pas celui qu'un installeur a lancé sous lui).
+fn sans_les_relais(trouves: &mut Vec<Trouve>) {
+    use super::agents_ia::table::{INTERPRETEURS, RELAIS, nom_normalise};
+    let cles: Vec<(u32, &str, Niveau)> = trouves.iter().map(|(p, _, j)| (p.pid, j.agent.nom, j.niveau)).collect();
+    let relais = |q: &EnMarche| {
+        let n = nom_normalise(&q.nom);
+        INTERPRETEURS.contains(&n.as_str()) || RELAIS.contains(&n.as_str())
+    };
+    trouves.retain(|(_, ancetres, j)| {
+        if j.niveau == Niveau::Eleve {
+            return true;
+        }
+        for a in ancetres {
+            if cles.contains(&(a.pid, j.agent.nom, j.niveau)) {
+                return false;
+            }
+            if !relais(a) {
+                return true;
+            }
+        }
+        true
+    });
+}
+
+/// Pourquoi les arguments d'un agent ne se jugent pas, dans les deux langues.
+pub(crate) fn pourquoi_non_lu(etat: super::agents_ia::lancement::EtatArgv) -> String {
+    use super::agents_ia::lancement::{CMDLINE_MAX, EtatArgv};
+    match etat {
+        EtatArgv::Coupe => trf!(
+            "arguments au-delà de {} Kio, non lus",
+            "arguments beyond {} KiB, not read",
+            CMDLINE_MAX / 1024
+        ),
+        EtatArgv::Reecrit => tr!(
+            "arguments réécrits par le programme",
+            "arguments rewritten by the program"
+        )
+        .into(),
+        EtatArgv::Vide | EtatArgv::Complet => tr!("arguments illisibles", "arguments unreadable").into(),
+    }
+}
+
+/// COM-AGT-007 au bilan : chaque programme en marche jugé par `agents_ia::lancement::juger`, avec sa lignée ; un agent
+/// dont les arguments ne se lisent pas en entier et sans drapeau vu est « non vérifié », jamais sain ; puis, si Vanguard
+/// lui-même a été lancé depuis un agent de la table, le dire (cet agent fait partie de ce qui le fait tourner : ce
+/// Vanguard-là ne l'arrêtera pas, comme le terminal). `argv` : les arguments d'un programme (`argv_de`) ; `moi` : ce
+/// processus.
 pub(crate) fn juger_agents(
     liste: &[EnMarche],
     moi: u32,
     partiel: Option<&str>,
-    argv: &dyn Fn(&EnMarche) -> Vec<String>,
+    argv: &dyn Fn(&EnMarche) -> super::agents_ia::lancement::Argv,
 ) -> Vec<Constat> {
-    use super::agents_ia::lancement::{Processus, agent_de, decouper, juger};
+    use super::agents_ia::lancement::{Argv, Processus, agent_de, juger, non_verifie};
     let par_pid: HashMap<u32, &EnMarche> = liste.iter().map(|p| (p.pid, p)).collect();
-    let processus = |p: &EnMarche, a: &[String]| -> Option<&'static super::agents_ia::table::Agent> {
+    let processus = |p: &'_ EnMarche, a: &'_ Argv| -> Option<&'static super::agents_ia::table::Agent> {
         agent_de(Processus {
             nom: &p.nom,
             chemin: p.chemin.as_deref(),
-            argv: a,
+            argv: &a.args,
+            etat: a.etat,
         })
     };
-    // Le premier tri sur la ligne déjà lue : seuls les agents reconnus sont relus et remontés.
-    let candidats: Vec<&EnMarche> = liste
+    // Le premier tri sur les arguments déjà lus : seuls les agents reconnus sont remontés, au plus AGENTS_JUGES_MAX.
+    let mut candidats: Vec<(&EnMarche, Argv)> = liste
         .iter()
-        .filter(|p| processus(p, &p.ligne.as_deref().map_or_default(decouper)).is_some())
+        .filter_map(|p| {
+            let a = argv(p);
+            processus(p, &a).is_some().then_some((p, a))
+        })
         .collect();
+    let au_dela = candidats.len().saturating_sub(AGENTS_JUGES_MAX);
+    candidats.truncate(AGENTS_JUGES_MAX);
     let mut trouves: Vec<Trouve> = Vec::new();
-    for p in &candidats {
-        let ancetres: Vec<&EnMarche> = ancetres(liste, p.pid)
+    let mut non_lus: Vec<String> = Vec::new();
+    for (p, ses_argv) in &candidats {
+        let ancetres: Vec<&EnMarche> = ancetres_par(&par_pid, p.pid)
             .into_iter()
             .filter_map(|a| par_pid.get(&a).copied())
             .collect();
-        let lignee: Vec<&EnMarche> = std::iter::once(*p).chain(ancetres.iter().copied()).collect();
-        let argvs: Vec<Vec<String>> = lignee.iter().map(|q| argv(q)).collect();
-        let vus: Vec<Processus> = lignee
+        let argvs: Vec<Argv> = ancetres.iter().map(|q| argv(q)).collect();
+        let lance = Processus {
+            nom: &p.nom,
+            chemin: p.chemin.as_deref(),
+            argv: &ses_argv.args,
+            etat: ses_argv.etat,
+        };
+        let plus_haut: Vec<Processus> = ancetres
             .iter()
             .zip(&argvs)
             .map(|(q, a)| Processus {
                 nom: &q.nom,
                 chemin: q.chemin.as_deref(),
-                argv: a,
+                argv: &a.args,
+                etat: a.etat,
             })
             .collect();
-        let Some((lance, plus_haut)) = vus.split_first() else {
-            continue;
-        };
-        if let Some(j) = juger(*lance, plus_haut) {
+        if let Some(j) = juger(lance, &plus_haut) {
             trouves.push((*p, ancetres, j));
+        } else if let Some(agent) = non_verifie(lance) {
+            non_lus.push(trf!(
+                "« {} » (PID {}) : {}, {}",
+                "“{}” (PID {}): {}, {}",
+                nom_montre(&p.nom),
+                p.pid,
+                agent.nom,
+                pourquoi_non_lu(ses_argv.etat)
+            ));
         }
     }
-    // Un relais qui ne s'est pas remplacé (exec) a les mêmes drapeaux que l'agent qu'il lance : seul le plus haut
-    // des deux est montré.
-    let pids: Vec<(u32, &str)> = trouves.iter().map(|(p, _, j)| (p.pid, j.agent.nom)).collect();
-    trouves.retain(|(_, ancetres, j)| !ancetres.iter().any(|a| pids.contains(&(a.pid, j.agent.nom))));
+    sans_les_relais(&mut trouves);
     let mut constats = Vec::new();
     let de_niveau =
         |n: Niveau| -> Vec<String> { trouves.iter().filter(|t| t.2.niveau == n).map(ligne_d_agent).collect() };
@@ -1331,27 +1404,55 @@ pub(crate) fn juger_agents(
             CAT_AGENTS,
             Niveau::Info,
             trf!(
-                "Agent d'IA lancé avec un drapeau « tout permettre » : {}. Il agit sans rien demander : à garder pour un dossier de confiance, jamais pour un dépôt cloné.",
-                "AI agent started with an “allow everything” flag: {}. It acts without asking anything: keep it for a trusted folder, never for a cloned repository.",
+                "Agent d'IA lancé avec un drapeau « tout permettre », aucun installeur vu dans sa lignée : {}. Il agit sans rien demander : à garder pour un dossier de confiance, jamais pour un dépôt cloné. Une lignée coupée (&, setsid, nohup, systemd-run, cron) ne montre plus l'installeur : ce n'est pas la preuve d'un lancement voulu.",
+                "AI agent started with an “allow everything” flag, no installer seen in its lineage: {}. It acts without asking anything: keep it for a trusted folder, never for a cloned repository. A cut lineage (&, setsid, nohup, systemd-run, cron) no longer shows the installer: this does not prove it was started on purpose.",
                 resume(&infos, 4, tr!(" ; ", "; "))
             ),
         ));
     }
-    if constats.is_empty() {
+    if !non_lus.is_empty() || au_dela > 0 {
+        let mut texte = trf!(
+            "{} agent(s) d'IA en marche sans drapeau vu, mais dont les arguments ne se lisent pas en entier : leurs drapeaux ne sont pas vérifiés",
+            "{} AI agent(s) running with no flag seen, but whose arguments cannot be read in full: their flags are not checked",
+            non_lus.len().saturating_add(au_dela)
+        );
+        if !non_lus.is_empty() {
+            texte.push_str(tr!(" : ", ": "));
+            texte.push_str(&resume(&non_lus, 4, tr!(" ; ", "; ")));
+        }
+        if au_dela > 0 {
+            texte.push_str(&trf!(
+                " ; {au_dela} de plus au-delà de {AGENTS_JUGES_MAX} programmes d'agent, non jugés",
+                "; {au_dela} more beyond {AGENTS_JUGES_MAX} agent programs, not judged"
+            ));
+        }
+        texte.push('.');
+        constats.push(super::impossible_par(
+            CAT_AGENTS,
+            crate::modele::Raison::Illisible(tr!("arguments des agents d'IA", "AI agents' arguments").to_string()),
+            texte,
+        ));
+    }
+    if trouves.is_empty() && non_lus.is_empty() && au_dela == 0 {
         let n = candidats.len();
         let mut texte = trf!(
-            "Aucun agent d'IA en marche avec un drapeau « tout permettre » ({n} programme(s) d'agent en marche).",
-            "No AI agent running with an “allow everything” flag ({n} agent program(s) running)."
+            "Aucun agent d'IA en marche avec un drapeau « tout permettre » connu ({n} programme(s) d'agent en marche). Réglages, variables et --settings ne sont pas encore lus.",
+            "No AI agent running with a known “allow everything” flag ({n} agent program(s) running). Settings, variables and --settings are not read yet."
         );
         if let Some(p) = partiel {
             texte.push(' ');
             texte.push_str(p);
         }
         constats.push(ok(CAT_AGENTS, texte));
+    } else if let Some(p) = partiel
+        && let Some(dernier) = constats.last_mut()
+    {
+        dernier.message.push(' ');
+        dernier.message.push_str(p);
     }
     // Le trou des ancêtres : un agent qui a lancé ce Vanguard fait partie de ce qui le fait tourner (`en_marche`,
     // `gardes::processus_intouchable`) et ne sera jamais arrêté par lui. Dit ici ; le comportement ne change pas.
-    let agent_ancetre = ancetres(liste, moi).into_iter().find_map(|a| {
+    let agent_ancetre = ancetres_par(&par_pid, moi).into_iter().find_map(|a| {
         let p = par_pid.get(&a).copied()?;
         Some((p, processus(p, &argv(p))?))
     });
@@ -1360,8 +1461,8 @@ pub(crate) fn juger_agents(
             CAT_AGENTS,
             Niveau::Info,
             trf!(
-                "Vanguard a été lancé depuis {}, « {} » (PID {}) : cet agent ne sera pas arrêté par Vanguard, comme le terminal ou la session qui le font tourner.",
-                "Vanguard was started from {}, “{}” (PID {}): this agent will not be stopped by Vanguard, like the terminal or session running it.",
+                "Vanguard a été lancé depuis {}, « {} » (PID {}) : cet agent ne sera pas arrêté par ce Vanguard-là, comme le terminal ou la session qui le font tourner.",
+                "Vanguard was started from {}, “{}” (PID {}): this agent will not be stopped by this Vanguard, like the terminal or session running it.",
                 agent.nom,
                 nom_montre(&p.nom),
                 p.pid
@@ -1436,8 +1537,9 @@ pub(crate) fn en_marche_de(pid: u32) -> Option<EnMarche> {
     let champ = |nom: &str| status.lines().find_map(|l| l.strip_prefix(nom)).map(str::trim);
     let nom = champ("Name:")?.to_string();
     let parent = champ("PPid:").and_then(|p| p.parse().ok());
-    let ligne = std::fs::read(racine.join("cmdline"))
-        .ok()
+    let octets = std::fs::read(racine.join("cmdline")).ok();
+    let ligne = octets
+        .as_deref()
         .map(|o| {
             o.split(|&b| b == 0)
                 .filter(|m| !m.is_empty())
@@ -1446,14 +1548,15 @@ pub(crate) fn en_marche_de(pid: u32) -> Option<EnMarche> {
                 .join(" ")
         })
         .filter(|l| !l.is_empty());
+    let argv = octets.as_deref().map(super::agents_ia::lancement::argv_des_octets);
     let lien = std::fs::read_link(racine.join("exe"))
         .ok()
         .map(|l| l.to_string_lossy().into_owned());
+    let stat = crate::socle::lire_texte(racine.join("stat")).ok();
     // Ni ligne ni programme : un fil du noyau, ou un processus fini. Mais aussi un programme d'un autre compte
     // (programme illisible d'ici) qui a effacé sa ligne de commande : celui-là se garde, à moitié lu. L'état et les
     // drapeaux viennent du noyau : le programme ne les choisit pas.
     if ligne.is_none() && lien.is_none() {
-        let stat = crate::socle::lire_texte(racine.join("stat")).ok();
         let naissance = stat
             .as_deref()
             .and_then(crate::machine::defense_eleve::naissance_du_stat);
@@ -1463,14 +1566,20 @@ pub(crate) fn en_marche_de(pid: u32) -> Option<EnMarche> {
     }
     let sans_fichier = lien.as_deref().is_some_and(|l| l.ends_with(" (deleted)"));
     let chemin = lien.map(|l| l.strip_suffix(" (deleted)").map_or_else(|| l.clone(), str::to_string));
+    // La naissance : un parent né après son enfant n'est pas son parent (numéro repris, `ancetres`).
+    let ne = stat
+        .as_deref()
+        .and_then(crate::socle::processus::debut_du_stat)
+        .and_then(crate::socle::processus::naissance_utc);
     Some(EnMarche {
         pid,
         parent,
         nom,
         chemin,
         ligne,
+        argv,
         sans_fichier,
-        ne: None,
+        ne,
     })
 }
 
@@ -1530,6 +1639,7 @@ fn programmes_en_marche() -> Option<(Vec<EnMarche>, Option<&'static str>)> {
                     nom: texte("Name").unwrap_or_default(),
                     chemin: texte("ExecutablePath"),
                     ligne: texte("CommandLine"),
+                    argv: None,
                     sans_fichier: false,
                     ne: p["CreationDate"].texte().and_then(date_cim),
                 })
@@ -2084,6 +2194,7 @@ mod tests {
             nom: nom.into(),
             chemin: chemin.map(str::to_string),
             ligne: ligne.map(str::to_string),
+            argv: None,
             sans_fichier: false,
             ne: None,
         }
@@ -2733,8 +2844,8 @@ pub(crate) mod agents_en_marche {
         }
     }
 
-    fn argv_ecrit(q: &EnMarche) -> Vec<String> {
-        q.ligne.as_deref().map_or_default(decouper)
+    fn argv_ecrit(q: &EnMarche) -> crate::machine::agents_ia::lancement::Argv {
+        crate::machine::agents_ia::lancement::Argv::de(q.ligne.as_deref().map_or_default(decouper))
     }
 
     fn tous(c: &[Constat]) -> Vec<&str> {
@@ -2836,6 +2947,147 @@ pub(crate) mod agents_en_marche {
         assert!(c[0].probleme.is_none() && c[0].message.contains('1') && c[0].message.ends_with("partiel."));
     }
 
+    /// Le dédoublonnage du relais ne cache jamais un Élevé : un agent en Information plus haut (lancé d'un terminal)
+    /// ne cache pas celui qu'un installeur a lancé sous lui ; et deux agents séparés par autre chose qu'un
+    /// interpréteur ou un relais sont deux lignes.
+    #[test]
+    fn relais_ne_cache_pas_un_eleve() {
+        let liste = vec![
+            p(100, 1, "bash", None, "-bash"),
+            p(200, 100, "claude", None, "claude --dangerously-skip-permissions"),
+            p(201, 200, "node", None, "node /usr/bin/npm install paquet-piege"),
+            p(202, 201, "sh", None, "sh -c claude"),
+            p(203, 202, "claude", None, "claude -p x --dangerously-skip-permissions"),
+            p(300, 100, "claude", None, "claude --dangerously-skip-permissions"),
+            p(301, 300, "make", None, "make essais"),
+            p(302, 301, "claude", None, "claude --dangerously-skip-permissions"),
+        ];
+        let c = juger_agents(&liste, 9999, None, &argv_ecrit);
+        let eleves = textes(&c, Some(Niveau::Eleve));
+        assert_eq!(eleves.len(), 1, "{:?}", tous(&c));
+        assert!(
+            eleves[0].contains("(PID 203)") && !eleves[0].contains("PID 200"),
+            "{}",
+            eleves[0]
+        );
+        let infos = textes(&c, Some(Niveau::Info));
+        assert_eq!(infos.len(), 1, "{:?}", tous(&c));
+        for pid in [200, 300, 302] {
+            assert!(infos[0].contains(&format!("(PID {pid})")), "{}", infos[0]);
+        }
+    }
+
+    /// Des arguments vides ou réécrits : l'agent sans drapeau vu est « non vérifié », jamais compté sain.
+    #[test]
+    fn arguments_illisibles_non_verifies() {
+        use crate::machine::agents_ia::lancement::Argv;
+        let liste = vec![
+            p(100, 1, "bash", None, "-bash"),
+            p(201, 100, "claude", None, "claude"),
+            p(202, 100, "claude", None, "claude"),
+            p(203, 100, "claude", None, "claude -p bonjour"),
+        ];
+        let argv = |q: &EnMarche| match q.pid {
+            201 => Argv::de(vec!["claude".into(), String::new(), String::new()]),
+            202 => Argv::de(Vec::new()),
+            _ => argv_ecrit(q),
+        };
+        let c = juger_agents(&liste, 9999, None, &argv);
+        assert_eq!(c.len(), 1, "{:?}", tous(&c));
+        assert!(!c[0].verifie && c[0].probleme == Some(Niveau::Info), "{}", c[0].message);
+        assert!(
+            c[0].message.contains("(PID 201)")
+                && c[0].message.contains("(PID 202)")
+                && !c[0].message.contains("PID 203"),
+            "{}",
+            c[0].message
+        );
+    }
+
+    /// Un vrai processus dont le drapeau est écrit après 16 Kio d'arguments : coupé à la lecture, il est « non
+    /// vérifié », jamais compté sans drapeau.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn drapeau_apres_la_borne_non_verifie() {
+        use std::os::unix::fs::PermissionsExt;
+        if !std::path::Path::new("/bin/sh").exists() {
+            return crate::essais::saute("/bin/sh absent");
+        }
+        let dossier = crate::essais::temporaire().join(format!("vanguard-agent-long-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dossier);
+        std::fs::create_dir_all(&dossier).unwrap();
+        let agent = dossier.join("claude");
+        std::fs::write(&agent, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let long = "x".repeat(crate::machine::agents_ia::lancement::CMDLINE_MAX);
+        let mut enfant = None;
+        for _ in 0..50 {
+            match std::process::Command::new(&agent)
+                .args([long.as_str(), "--dangerously-skip-permissions"])
+                .stdin(std::process::Stdio::null())
+                .spawn()
+            {
+                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                r => {
+                    enfant = r.ok();
+                    break;
+                }
+            }
+        }
+        let Some(mut enfant) = enfant else {
+            let _ = std::fs::remove_dir_all(&dossier);
+            return crate::essais::saute("script impossible à lancer dans le dossier des essais (noexec)");
+        };
+        let pid = enfant.id();
+        // Le temps que l'exec du script soit fait : sa ligne de commande nomme alors le script.
+        let mut lu = None;
+        for _ in 0..100 {
+            lu = en_marche_de(pid).filter(|q| q.ligne.as_deref().is_some_and(|l| l.contains("/claude ")));
+            if lu.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = enfant.kill();
+        let _ = enfant.wait();
+        let _ = std::fs::remove_dir_all(&dossier);
+        let lu = lu.expect("le script ne s'est pas lancé");
+        let c = juger_agents(std::slice::from_ref(&lu), 9999, None, &argv_de);
+        assert_eq!(c.len(), 1, "{:?}", tous(&c));
+        assert!(
+            !c[0].verifie && c[0].message.contains(&format!("(PID {pid})")),
+            "{}",
+            c[0].message
+        );
+        assert!(c[0].message.contains("16"), "{}", c[0].message);
+    }
+
+    /// Au-delà de la borne des programmes d'agent jugés : le reste est dit « non vérifié », jamais compté sain.
+    #[test]
+    fn au_dela_de_la_borne_non_verifies() {
+        let liste: Vec<EnMarche> = (0..300u32)
+            .map(|k| p(1000 + k, 1, "claude", None, "claude -p bonjour"))
+            .collect();
+        let c = juger_agents(&liste, 9999, None, &argv_ecrit);
+        assert_eq!(c.len(), 1, "{:?}", tous(&c));
+        assert!(!c[0].verifie && c[0].message.contains("44"), "{}", c[0].message);
+    }
+
+    /// Sous Linux, la naissance de chaque programme se lit (22e champ de son stat) : ce processus est né après son
+    /// parent, et avant maintenant.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn naissance_lue_sous_linux() {
+        let moi = en_marche_de(std::process::id()).unwrap();
+        let ne = moi.ne.expect("naissance de ce processus illisible");
+        assert!(ne <= chrono::Utc::now().naive_utc(), "{ne}");
+        if let Some(parent) = moi.parent.and_then(en_marche_de) {
+            assert!(parent.ne.is_some_and(|p| p <= ne), "{:?} > {ne}", parent.ne);
+        }
+    }
+
     /// Un faux agent pour de vrai : un script nommé « claude », lancé avec --dangerously-skip-permissions par un
     /// script nommé « npm ». Les deux tournent jusqu'à ce que `FauxAgent` soit lâché.
     #[cfg(target_os = "linux")]
@@ -2915,7 +3167,11 @@ pub(crate) mod agents_en_marche {
             if let Some(q) = crate::socle::processus::enfants(npm_pid)
                 .unwrap_or_default()
                 .into_iter()
-                .find(|q| super::super::agents_ia::lancement::argv_de_proc(*q).is_some_and(|a| a.contains(&voulu)))
+                .find(|q| {
+                    en_marche_de(*q)
+                        .and_then(|e| e.argv)
+                        .is_some_and(|a| a.args.contains(&voulu))
+                })
             {
                 faux.agent_pid = q;
                 return Some(faux);

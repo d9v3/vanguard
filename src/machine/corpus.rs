@@ -44,6 +44,7 @@ fn programmes(e: &Entree) -> Vec<Constat> {
             nom: c[1].to_string(),
             chemin: Some(c[2].to_string()),
             ligne: Some(c[3].to_string()),
+            argv: None,
             sans_fichier: false,
             ne: None,
         })
@@ -62,12 +63,13 @@ fn agents(e: &Entree) -> Vec<Constat> {
             nom: c[2].to_string(),
             chemin: Some(c[3].to_string()),
             ligne: Some(c[4].to_string()),
+            argv: None,
             sans_fichier: false,
             ne: None,
         })
         .collect();
     juger_agents(&liste, 0, None, &|p| {
-        p.ligne.as_deref().map_or_default(super::agents_ia::lancement::decouper)
+        super::agents_ia::lancement::Argv::de(p.ligne.as_deref().map_or_default(super::agents_ia::lancement::decouper))
     })
 }
 

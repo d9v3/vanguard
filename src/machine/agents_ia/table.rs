@@ -98,8 +98,8 @@ pub(crate) const AGENTS: &[Agent] = &[
             "HKCU\\SOFTWARE\\Policies\\ClaudeCode",
         ],
         note: (
-            "drapeaux : code.claude.com/docs/en/cli-reference (sans forme courte)",
-            "flags: code.claude.com/docs/en/cli-reference (no short form)",
+            "drapeaux : code.claude.com/docs/en/cli-reference (sans forme courte) ; non lu par COM-AGT-007 : --settings (un réglage defaultMode passé en ligne)",
+            "flags: code.claude.com/docs/en/cli-reference (no short form); not read by COM-AGT-007: --settings (a defaultMode setting passed on the command line)",
         ),
     },
     Agent {
@@ -183,8 +183,8 @@ pub(crate) const AGENTS: &[Agent] = &[
             "%ProgramData%\\OpenAI\\Codex\\hooks.json",
         ],
         note: (
-            "drapeaux : developers.openai.com/codex/cli/reference ; « -c » : un réglage de config.toml passé en ligne",
-            "flags: developers.openai.com/codex/cli/reference; “-c”: a config.toml setting passed on the command line",
+            "drapeaux : developers.openai.com/codex/cli/reference ; « -c » : un réglage de config.toml passé en ligne ; non lus par COM-AGT-007 : --profile, le profil de permissions :danger-full-access, --dangerously-bypass-hook-trust",
+            "flags: developers.openai.com/codex/cli/reference; “-c”: a config.toml setting passed on the command line; not read by COM-AGT-007: --profile, the :danger-full-access permission profile, --dangerously-bypass-hook-trust",
         ),
     },
     Agent {
@@ -221,8 +221,8 @@ pub(crate) const AGENTS: &[Agent] = &[
         ],
         reglages_windows: &["%USERPROFILE%\\.grok\\config.toml"],
         note: (
-            "lit aussi les hooks et le defaultMode de .claude/settings.json et ~/.cursor/hooks.json ; emplacement du système sous Windows : à vérifier",
-            "also reads the hooks and defaultMode of .claude/settings.json and ~/.cursor/hooks.json; system location on Windows: to be checked",
+            "drapeaux tirés de l'étude du guide, paquet installé non lu ; lit aussi les hooks et le defaultMode de .claude/settings.json et ~/.cursor/hooks.json ; GROK_DEFAULT_SELECTED_PERMISSION (choisit la permission par défaut) non lue par COM-AGT-007 ; emplacement du système sous Windows : à vérifier",
+            "flags taken from the study of the guide, installed package not read; also reads the hooks and defaultMode of .claude/settings.json and ~/.cursor/hooks.json; GROK_DEFAULT_SELECTED_PERMISSION (picks the default permission) not read by COM-AGT-007; system location on Windows: to be checked",
         ),
     },
     Agent {
@@ -243,8 +243,8 @@ pub(crate) const AGENTS: &[Agent] = &[
             "%USERPROFILE%\\.cursor\\mcp.json",
         ],
         note: (
-            "drapeaux : son aide (« -f, --force », « --yolo », alias) ; il lit aussi GROK_HOME et ~/.grok ; réglages : à vérifier",
-            "flags: its help (“-f, --force”, “--yolo”, alias); it also reads GROK_HOME and ~/.grok; settings: to be checked",
+            "drapeaux : son aide (« -f, --force », « --yolo », alias) ; il lit aussi GROK_HOME et ~/.grok ; réglages : à vérifier, non lus par COM-AGT-007",
+            "flags: its help (“-f, --force”, “--yolo”, alias); it also reads GROK_HOME and ~/.grok; settings: to be checked, not read by COM-AGT-007",
         ),
     },
     Agent {
@@ -252,13 +252,17 @@ pub(crate) const AGENTS: &[Agent] = &[
         editeur: "OpenCode",
         programmes: &["opencode"],
         chemins: &["/opencode-ai/", "/opencode/"],
-        drapeaux: &[Forme::Long("--auto")],
+        drapeaux: &[
+            Forme::Long("--auto"),
+            Forme::Long("--yolo"),
+            Forme::Long("--dangerously-skip-permissions"),
+        ],
         variables: &[],
         reglages_linux: &["~/.config/opencode/opencode.json", "opencode.json"],
         reglages_windows: &["%USERPROFILE%\\.config\\opencode\\opencode.json"],
         note: (
-            "drapeau : son aide (« --auto » permet ce qui n'est pas refusé) ; variables : non étudiées",
-            "flag: its help (“--auto” allows whatever is not denied); variables: not studied",
+            "drapeaux : son aide (« --auto » permet ce qui n'est pas refusé) ; « --yolo » et « --dangerously-skip-permissions », ses alias, lus dans le programme installé ; variables : non étudiées",
+            "flags: its help (“--auto” allows whatever is not denied); “--yolo” and “--dangerously-skip-permissions”, its aliases, read in the installed program; variables: not studied",
         ),
     },
 ];
@@ -277,6 +281,9 @@ pub(crate) const INSTALLEURS: &[&str] = &[
 pub(crate) const INTERPRETEURS: &[&str] = &[
     "node", "nodejs", "bun", "deno", "bash", "sh", "dash", "zsh", "ksh", "fish", "env", "python", "python3",
 ];
+
+/// Les shells, parmi les interpréteurs : le texte qui suit leur « -c » est une commande, pas le chemin d'un programme.
+pub(crate) const COQUILLES: &[&str] = &["bash", "sh", "dash", "zsh", "ksh", "fish"];
 
 /// Les relais dont le premier argument est le nom de l'agent à lancer (« omarchy-agent-account-exec claude … » :
 /// le relais des comptes d'agents d'Omarchy, `~/.local/state/omarchy/agent-accounts/bin/<agent>`).
@@ -480,6 +487,9 @@ mod tests {
         }
         for n in INSTALLEURS.iter().chain(INTERPRETEURS).chain(RELAIS) {
             assert_eq!(nom_normalise(n), *n);
+        }
+        for c in COQUILLES {
+            assert!(INTERPRETEURS.contains(c), "{c}");
         }
         // Un agent n'est jamais un installeur : sinon il se mettrait lui-même en alerte, ou la lignée le prendrait
         // pour ce qu'il n'est pas.
