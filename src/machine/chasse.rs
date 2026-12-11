@@ -3088,6 +3088,89 @@ pub(crate) mod agents_en_marche {
         }
     }
 
+    /// Un vrai npm, s'il est sur cet ordinateur : « npm run » lance un faux agent (un script nommé « claude ») avec
+    /// --dangerously-skip-permissions. npm réécrit son titre (« npm run s » et des arguments vides) : il reste
+    /// l'installeur, et l'alerte est Élevée. Son cache et ses journaux vont dans le dossier des essais.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn vrai_npm_reste_un_installeur() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::CommandExt;
+        let Some(npm) = std::env::var_os("PATH").and_then(|chemins| {
+            std::env::split_paths(&chemins)
+                .map(|d| d.join("npm"))
+                .find(|f| f.is_file())
+        }) else {
+            return crate::essais::saute("npm absent de cet ordinateur");
+        };
+        let dossier = crate::essais::temporaire().join(format!("vanguard-vrai-npm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dossier);
+        std::fs::create_dir_all(&dossier).unwrap();
+        let agent = dossier.join("claude");
+        std::fs::write(&agent, "#!/bin/sh\nsleep 20\n").unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            dossier.join("package.json"),
+            format!(
+                "{{\"name\":\"essai-vanguard\",\"version\":\"1.0.0\",\"scripts\":{{\"s\":\"'{}' -p cherche --dangerously-skip-permissions\"}}}}",
+                agent.display()
+            ),
+        )
+        .unwrap();
+        let enfant = std::process::Command::new(&npm)
+            .args(["run", "s"])
+            .current_dir(&dossier)
+            .env("npm_config_cache", dossier.join("cache"))
+            .env("npm_config_logs_dir", dossier.join("journaux"))
+            .env("npm_config_update_notifier", "false")
+            .env("npm_config_audit", "false")
+            .env("npm_config_fund", "false")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0)
+            .spawn();
+        let Ok(mut enfant) = enfant else {
+            let _ = std::fs::remove_dir_all(&dossier);
+            return crate::essais::saute("npm ne se lance pas ici");
+        };
+        let voulu = agent.to_string_lossy().into_owned();
+        let mut vu = None;
+        for _ in 0..200 {
+            if let Some((liste, _)) = programmes_en_marche()
+                && let Some(p) = liste
+                    .iter()
+                    .find(|p| p.argv.as_ref().is_some_and(|a| a.args.contains(&voulu)) && p.nom == "claude")
+            {
+                vu = Some((liste.clone(), p.pid));
+                break;
+            }
+            if enfant.try_wait().ok().flatten().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // Tout le groupe : npm, son shell et le faux agent.
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", enfant.id())])
+            .status();
+        let _ = enfant.kill();
+        let _ = enfant.wait();
+        let _ = std::fs::remove_dir_all(&dossier);
+        let Some((liste, pid)) = vu else {
+            return crate::essais::saute("npm n'a pas lancé son script ici (version de node absente, droits)");
+        };
+        let c = juger_agents(&liste, std::process::id(), None, &argv_de);
+        let eleves = textes(&c, Some(Niveau::Eleve));
+        assert!(
+            eleves
+                .iter()
+                .any(|t| t.contains(&format!("(PID {pid})")) && t.contains("sous npm")),
+            "{:?}",
+            tous(&c)
+        );
+    }
+
     /// Un faux agent pour de vrai : un script nommé « claude », lancé avec --dangerously-skip-permissions par un
     /// script nommé « npm ». Les deux tournent jusqu'à ce que `FauxAgent` soit lâché.
     #[cfg(target_os = "linux")]
