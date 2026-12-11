@@ -1,0 +1,6 @@
+# COM-AGT-007, sans installeur : un agent lancé depuis un terminal avec un drapeau « tout permettre » est une
+# information (aucun installeur vu dans sa lignée).
+gravite = "info"
+mots = ["claude"]
+propre = "aucun"
+systemes = ["linux", "windows"]

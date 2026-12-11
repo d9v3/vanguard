@@ -1,4 +1,8 @@
-# pid|parent|nom|chemin|ligne de commande : le même agent lancé depuis un terminal, sans drapeau « tout permettre ».
+# pid|parent|nom|chemin|ligne de commande : le même agent lancé depuis un terminal, sans drapeau « tout permettre » ;
+# et lancé par npm (titre réécrit) puis sh, sans drapeau non plus : rien.
 1|0|systemd|/usr/lib/systemd/systemd|/sbin/init
 4100|1|bash|/usr/bin/bash|-bash
 4203|4100|claude|/usr/lib/claude-code/claude|claude -p cherche
+4300|4100|npm install paq|/usr/bin/node|"npm install paquet-corpus" "" ""
+4301|4300|sh|/usr/bin/dash|sh -c claude -p cherche
+4302|4301|claude|/usr/lib/claude-code/claude|claude -p cherche

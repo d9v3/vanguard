@@ -1,0 +1,4 @@
+# pid|parent|nom|chemin|ligne de commande : bash → claude --dangerously-skip-permissions, aucun installeur.
+1|0|systemd|/usr/lib/systemd/systemd|/sbin/init
+4100|1|bash|/usr/bin/bash|-bash
+4203|4100|claude|/usr/lib/claude-code/claude|claude --dangerously-skip-permissions

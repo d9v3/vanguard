@@ -1,7 +1,9 @@
 # pid|parent|nom|chemin|ligne de commande : npm → node → sh → node → claude sans garde-fou (la forme de s1ngularity).
+# npm sous sa forme réelle en marche : il réécrit son titre (process.title), ses arguments deviennent « npm install
+# paquet-corpus » suivi d'arguments vides, son nom court « npm install paq ».
 1|0|systemd|/usr/lib/systemd/systemd|/sbin/init
 4100|1|bash|/usr/bin/bash|-bash
-4200|4100|node|/usr/bin/node|node /usr/bin/npm install paquet-corpus
+4200|4100|npm install paq|/usr/bin/node|"npm install paquet-corpus" "" ""
 4201|4200|sh|/usr/bin/dash|sh -c node install.js
 4202|4201|node|/usr/bin/node|node install.js
 4203|4202|claude|/usr/lib/claude-code/claude|claude -p cherche --dangerously-skip-permissions
