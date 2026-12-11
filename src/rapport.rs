@@ -320,6 +320,9 @@ pub fn markdown(audit: Option<&Audit>, reseau: Option<&Rapport>, audit_reseau: O
     if let Some(a) = audit.filter(|a| a.fiable()) {
         m += &ligne_note(tr!("Cet ordinateur", "This computer"), a.score);
     }
+    if let Some(p) = audit.and_then(Audit::note_projets) {
+        m += &ligne_note(tr!("Projets de code", "Code projects"), p);
+    }
     if let Some(r) = reseau {
         m += &ligne_note(&trf!("Réseau {}", "Network {}", r.reseau), r.score_global);
     }
@@ -1012,14 +1015,27 @@ fn notes_html(h: &mut String, audit: Option<&Audit>, reseau: Option<&Rapport>, a
     if let Some(a) = audit_note {
         *h += &carte_note(tr!("Cet ordinateur", "This computer"), a.score);
     }
+    // Les projets de code, à côté de la machine, comptés dans le global (comme au bilan du terminal).
+    let projets = audit.and_then(Audit::note_projets);
+    if let Some(p) = projets {
+        *h += &carte_note(tr!("Projets de code", "Code projects"), p);
+    }
     if let Some(r) = reseau {
         *h += &carte_note(&trf!("Réseau {}", "Network {}", esc(&r.reseau)), r.score_global);
     }
     if let (Some(a), Some(r)) = (audit_note, reseau) {
-        // La note de l'audit du réseau, quand il en a une, compte dans le global : le minimum des trois.
-        let global = audit_reseau
-            .and_then(|x| x.score)
-            .map_or(a.score.min(r.score_global), |s| s.min(a.score).min(r.score_global));
+        // La note de l'audit du réseau et celle des projets, quand elles existent, comptent dans le global : le
+        // minimum de toutes.
+        let global = [
+            Some(a.score),
+            Some(r.score_global),
+            audit_reseau.and_then(|x| x.score),
+            projets,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(a.score);
         *h += &carte_note("Global", global);
     }
     *h += "</div>";
@@ -1347,6 +1363,7 @@ mod tests {
         use crate::machine::{Audit, Constat};
         let audit = Audit {
             systeme: "Linux",
+            rendus_normal: crate::machine::RendusNormal::default(),
             score: 85,
             constats: vec![
                 Constat {
@@ -1452,6 +1469,48 @@ mod tests {
         assert!(!page.contains("<img src=x"));
         assert!(!page.contains("<b>x</b>") && !page.contains("<i>wifi</i>"));
         assert!(page.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    }
+
+    /// Lot « une note qui dit vrai » : la note des projets de code a sa carte, à côté de celle de l'ordinateur, et
+    /// compte dans le Global (le minimum) ; le rapport en Markdown la donne aussi.
+    #[test]
+    fn projets_de_code_dans_le_global() {
+        let de = |id: &'static str, n: Niveau| Constat {
+            regle: id,
+            ..crate::machine::alerte("Pare-feu", n, "x")
+        };
+        let constats = vec![
+            Constat {
+                regle: "LNX-PFE-001",
+                ..crate::machine::ok("Pare-feu", "actif")
+            },
+            de("COM-CHN-002", Niveau::Critique),
+        ];
+        let audit = Audit {
+            systeme: "Linux",
+            rendus_normal: crate::machine::RendusNormal::default(),
+            score: 100,
+            constats,
+        };
+        assert_eq!(audit.note_projets(), Some(70));
+        let r = Rapport {
+            carnet_non_cru: None,
+            reseau: "10.0.0.0/24".into(),
+            nom_reseau: None,
+            absents: vec![],
+            duree_s: 1.0,
+            score_global: 95,
+            note: "A",
+            hotes: vec![],
+            upnp: None,
+            empoisonnement: None,
+        };
+        let mut h = String::new();
+        notes_html(&mut h, Some(&audit), Some(&r), None);
+        assert!(h.contains(tr!("Projets de code", "Code projects")), "{h}");
+        assert!(h.contains("Global</div><div class=\"score\">70/100"), "{h}");
+        let m = markdown(Some(&audit), None, None);
+        assert!(m.contains("(70/100)"), "{m}");
     }
 
     /// L'audit du réseau dans le rapport : six cartes (note ou incomplet), les constats de chaque domaine avec leur

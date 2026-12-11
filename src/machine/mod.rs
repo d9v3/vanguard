@@ -262,11 +262,45 @@ impl Serialize for Constat {
 #[derive(Serialize)]
 pub struct Audit {
     pub systeme: &'static str,
+    /// La note de la machine (`score` : sans les projets de code).
     pub score: u32,
     pub constats: Vec<Constat>,
+    /// Les points que les choix « c'est normal chez moi » rendent aux notes : dits sous chaque note, jamais comptés
+    /// comme un progrès.
+    #[serde(skip)]
+    pub rendus_normal: RendusNormal,
+}
+
+/// Les points rendus par les choix « c'est normal chez moi » (`apprentissage`) : ces alertes n'ont pas été corrigées,
+/// la personne a dit les connaître. À la note de la machine, et à celle des projets de code.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RendusNormal {
+    pub machine: u32,
+    pub projets: u32,
 }
 
 impl Audit {
+    /// La note des projets de code (`REGLES_PROJETS`), à côté de celle de la machine : `None` quand aucune de ces
+    /// règles n'a rien jugé ici (aucun projet, absence prouvée), ou quand un tiers ou plus de leurs vérifications n'a
+    /// pas pu se faire (comme `fiable`).
+    pub fn note_projets(&self) -> Option<u32> {
+        let juges: Vec<Constat> = self
+            .constats
+            .iter()
+            .filter(|c| des_projets(c) && !matches!(c.etat(), Etat::SansObjet(_)))
+            .cloned()
+            .collect();
+        crate::audit::score::noter(&juges)
+    }
+
+    /// Les non vérifiés qui portent un doute (moyen ou plus) : ils ne retirent aucun point, mais sont dits à part.
+    pub fn impossibles_avec_doute(&self) -> usize {
+        self.constats
+            .iter()
+            .filter(|c| !c.verifie && c.probleme.is_some_and(|n| n >= Niveau::Moyen))
+            .count()
+    }
+
     /// Nombre de vérifications qui n'ont pas pu se faire.
     pub fn impossibles(&self) -> usize {
         self.constats.iter().filter(|c| !c.verifie).count()
@@ -811,6 +845,7 @@ fn audit(systeme: &'static str) -> Audit {
         systeme,
         score: score(&constats),
         constats,
+        rendus_normal: crate::machine::RendusNormal::default(),
     }
 }
 
@@ -883,8 +918,27 @@ impl<T: Clone> ParBilan<T> {
     }
 }
 
+/// Les règles dont les constats jugent les projets de code de la personne, pas cet ordinateur : les failles des
+/// bibliothèques de ses `Cargo.lock` (COM-CHN-002). Elles ont leur note à part (`Audit::note_projets`), affichée à
+/// côté et comptée dans le Global : une bibliothèque vieillie dans un projet ne tourne pas sur la machine. Un paquet
+/// ou une extension MALVEILLANT (COM-CHN-001, COM-CHN-003) reste dans la note de la machine : ses scripts tournent à
+/// la compilation, ou dans l'éditeur.
+pub(crate) const REGLES_PROJETS: &[&str] = &["COM-CHN-002"];
+
+/// Ce constat juge-t-il les projets de code (`REGLES_PROJETS`) ?
+pub(crate) fn des_projets(c: &Constat) -> bool {
+    REGLES_PROJETS.contains(&c.regle)
+}
+
+/// La note de la machine pour ces constats (`score`), pour l'historique.
+pub(crate) fn note_machine(constats: &[Constat]) -> u32 {
+    score(constats)
+}
+
+/// La note de la machine : le calcul commun (`audit::score::score` : vérifiés seulement, plafond par règle), sans les
+/// constats des projets de code.
 fn score(constats: &[Constat]) -> u32 {
-    100u32.saturating_sub(constats.iter().filter_map(|c| c.probleme).map(Niveau::penalite).sum())
+    crate::audit::score::score(constats.iter().filter(|c| !des_projets(c)))
 }
 
 /// Un port ouvert sur le réseau par un programme, sous Linux : (niveau qu'il vaut derrière ce pare-feu,
@@ -2563,9 +2617,7 @@ pub fn auditer(bavard: bool) -> Audit {
     }
     let mut a = os::auditer();
     // Alertes que tu as déclarées normales : au niveau info, sans correction proposée (apprentissage.rs).
-    if crate::apprentissage::appliquer(&mut a.constats) > 0 {
-        a.score = score(&a.constats);
-    }
+    appliquer_normales(&mut a, crate::apprentissage::appliquer);
     // Une règle dont la lecture croisée a divergé au dernier autotest : ses constats sains le disent (jamais ses
     // problèmes), sans changer la note.
     crate::autotest::annoter(&mut a.constats);
@@ -2595,6 +2647,23 @@ pub fn auditer(bavard: bool) -> Audit {
         }
     }
     a
+}
+
+/// Les choix « normal » (`appliquer` : `apprentissage::appliquer` hors essais) posés sur le bilan, la note refaite,
+/// et les points qu'ils rendent comptés à part (`RendusNormal`). Rabaisser une alerte à Info ne peut que rendre des
+/// points (`audit::score` : aucune note ne baisse quand un constat s'allège).
+fn appliquer_normales(a: &mut Audit, appliquer: impl FnOnce(&mut [Constat]) -> usize) {
+    let (avant, projets_avant) = (a.score, a.note_projets());
+    if appliquer(&mut a.constats) > 0 {
+        a.score = score(&a.constats);
+        a.rendus_normal = RendusNormal {
+            machine: a.score.saturating_sub(avant),
+            projets: a
+                .note_projets()
+                .unwrap_or(0)
+                .saturating_sub(projets_avant.unwrap_or(100)),
+        };
+    }
 }
 
 /// Les constats non vérifiés à noter au journal des erreurs : ceux dont la raison typée n'est pas attendue
@@ -2666,6 +2735,7 @@ pub fn auditer_seulement(garder: impl Fn(&str) -> bool) -> Audit {
     );
     Audit {
         systeme: os::NOM,
+        rendus_normal: crate::machine::RendusNormal::default(),
         score: score(&constats),
         constats,
     }
@@ -2710,12 +2780,43 @@ pub fn afficher(a: &Audit) {
             couleur(Niveau::Eleve)
         );
     }
-    if a.impossibles() > 0 {
+    afficher_rendus(a.rendus_normal.machine);
+    if let Some(p) = a.note_projets() {
+        afficher_note(tr!("Note des projets de code", "Code projects grade"), p);
+        afficher_rendus(a.rendus_normal.projets);
+    }
+    afficher_non_verifies(a);
+}
+
+/// « dont N points rendus par vos choix normal » sous une note : ce qui n'a pas été corrigé ne passe pas pour un
+/// progrès.
+fn afficher_rendus(points: u32) {
+    if points > 0 {
         trp!(
-            "  {}⚠ {} vérification(s) impossible(s) : résultat incomplet.{RESET}",
-            "  {}⚠ {} check(s) could not be done: incomplete result.{RESET}",
-            couleur(Niveau::Moyen),
-            a.impossibles()
+            "  {GRIS}dont {points} point(s) rendu(s) par vos choix « normal » : rien n'est corrigé{RESET}",
+            "  {GRIS}of which {points} point(s) given back by your “normal” choices: nothing fixed{RESET}"
+        );
+    }
+}
+
+/// Les non vérifiés, à part : ils ne retirent aucun point et ne comptent jamais comme sains ; ceux qui portent un
+/// doute sont comptés.
+pub(crate) fn afficher_non_verifies(a: &Audit) {
+    if a.impossibles() == 0 {
+        return;
+    }
+    trp!(
+        "  {}⚠ {} non vérifié(s) : aucun point retiré, jamais compté sain.{RESET}",
+        "  {}⚠ {} not checked: no points taken, never counted as safe.{RESET}",
+        couleur(Niveau::Moyen),
+        a.impossibles()
+    );
+    let doutes = a.impossibles_avec_doute();
+    if doutes > 0 {
+        trp!(
+            "  {}  dont {doutes} avec un doute à lever (marqué MOYEN ci-dessus).{RESET}",
+            "  {}  of which {doutes} with a doubt to clear (marked MEDIUM above).{RESET}",
+            couleur(Niveau::Moyen)
         );
     }
 }
@@ -2758,6 +2859,11 @@ struct AuditJson<'a> {
     systeme: &'static str,
     score: u32,
     fiable: bool,
+    /// La note des projets de code (`Audit::note_projets`), à part de `score`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note_projets: Option<u32>,
+    /// Les points rendus par les choix « normal » à `score`, puis à `note_projets`.
+    rendus_normal: [u32; 2],
     constats: Vec<ConstatJson<'a>>,
 }
 
@@ -2777,6 +2883,8 @@ impl<'a> AuditJson<'a> {
             systeme: a.systeme,
             score: a.score,
             fiable: a.fiable(),
+            note_projets: a.note_projets(),
+            rendus_normal: [a.rendus_normal.machine, a.rendus_normal.projets],
             constats: a
                 .constats
                 .iter()
@@ -3171,6 +3279,7 @@ mod tests {
             .collect();
         Audit {
             systeme: "test",
+            rendus_normal: crate::machine::RendusNormal::default(),
             score: score(&constats),
             constats,
         }
@@ -3976,6 +4085,101 @@ mod tests_etat {
         );
     }
 
+    /// Lot « une note qui dit vrai » : les failles des bibliothèques des projets de code (COM-CHN-002) ne baissent
+    /// plus la note de la machine, elles ont la leur (`note_projets`) ; un paquet malveillant d'un projet
+    /// (COM-CHN-001) reste dans celle de la machine. Sans projet (absence prouvée), pas de note des projets ; un
+    /// non vérifié ne retire aucun point, à la machine comme aux projets, et la note des projets n'existe pas quand un
+    /// tiers ou plus de ses vérifications manque.
+    #[test]
+    fn projets_de_code_a_part() {
+        let de = |id: &'static str, n: Option<Niveau>| Constat {
+            regle: id,
+            probleme: n,
+            ..ok("Chaîne de développement", "x")
+        };
+        let audit = |constats: Vec<Constat>| Audit {
+            systeme: "Linux",
+            rendus_normal: RendusNormal::default(),
+            score: score(&constats),
+            constats,
+        };
+        let mut constats = vec![de("LNX-PFE-001", None)];
+        constats.extend((0..7).map(|_| de("COM-CHN-002", Some(Niveau::Moyen))));
+        let a = audit(constats.clone());
+        assert_eq!((a.score, a.note_projets()), (100, Some(85)));
+        // Un paquet malveillant reste dans la note de la machine.
+        constats.push(de("COM-CHN-001", Some(Niveau::Critique)));
+        let a = audit(constats.clone());
+        assert_eq!((a.score, a.note_projets()), (70, Some(85)));
+        // Un élevé hors des projets retire ses points à la machine, jamais aux projets.
+        constats.push(de("LNX-MAJ-001", Some(Niveau::Eleve)));
+        assert_eq!(audit(constats).score, 55);
+        // Aucun Cargo.lock : rien à juger, pas de note des projets.
+        let sans = sans_objet("Chaîne de développement", Absence::Logiciel, "aucun");
+        let a = audit(vec![
+            de("LNX-PFE-001", None),
+            Constat {
+                regle: "COM-CHN-002",
+                ..sans
+            },
+        ]);
+        assert_eq!(a.note_projets(), None);
+        // Trop de non vérifiés aux projets : pas de note des projets ; un non vérifié ne retire rien.
+        let mut nv = de("COM-CHN-002", Some(Niveau::Moyen));
+        nv.verifie = false;
+        nv.precision = Precision::NonVerifie(Raison::NonPrecisee);
+        let a = audit(vec![de("COM-CHN-002", None), nv.clone()]);
+        assert_eq!(a.note_projets(), None);
+        let a = audit(vec![
+            de("COM-CHN-002", None),
+            de("COM-CHN-002", None),
+            de("COM-CHN-002", None),
+            nv,
+        ]);
+        assert_eq!(a.note_projets(), Some(100));
+        assert_eq!(a.impossibles_avec_doute(), 1);
+    }
+
+    /// Les points rendus par les choix « normal » sont comptés à part, à la machine et aux projets : la note monte,
+    /// et le bilan dit de combien, sans que rien ne soit corrigé.
+    #[test]
+    fn points_rendus_par_normal_comptes() {
+        let de = |id: &'static str, n: Niveau| Constat {
+            regle: id,
+            ..alerte("Ports en écoute", n, "x")
+        };
+        let constats = vec![
+            de("LNX-PRS-002", Niveau::Eleve),
+            de("LNX-RES-001", Niveau::Moyen),
+            de("COM-CHN-002", Niveau::Moyen),
+        ];
+        let mut a = Audit {
+            systeme: "Linux",
+            rendus_normal: RendusNormal::default(),
+            score: score(&constats),
+            constats,
+        };
+        assert_eq!((a.score, a.note_projets()), (80, Some(95)));
+        // Deux alertes déclarées normales : l'élevé de la machine et celle des projets.
+        appliquer_normales(&mut a, |c| {
+            for i in [0, 2] {
+                c[i].probleme = Some(Niveau::Info);
+            }
+            2
+        });
+        assert_eq!((a.score, a.note_projets()), (95, Some(100)));
+        assert_eq!(a.rendus_normal, RendusNormal { machine: 15, projets: 5 });
+        // Aucune déclarée : rien n'est dit.
+        let mut b = Audit {
+            systeme: "Linux",
+            rendus_normal: RendusNormal::default(),
+            score: 90,
+            constats: vec![de("LNX-RES-001", Niveau::Moyen)],
+        };
+        appliquer_normales(&mut b, |_| 0);
+        assert_eq!(b.rendus_normal, RendusNormal::default());
+    }
+
     /// Un « sans objet » ne dilue pas les non vérifiés : deux non vérifiés sur six constats laissent une note, pas
     /// sur trois constats jugés et trois sans objet.
     #[test]
@@ -3987,6 +4191,7 @@ mod tests_etat {
         ];
         let jugee = |c: Vec<Constat>| Audit {
             systeme: "Linux",
+            rendus_normal: crate::machine::RendusNormal::default(),
             score: score(&c),
             constats: c,
         };
@@ -4021,6 +4226,7 @@ mod tests_etat {
         tous.extend_from_slice(c);
         let a = Audit {
             systeme: "Linux",
+            rendus_normal: crate::machine::RendusNormal::default(),
             score: score(&tous),
             constats: tous,
         };

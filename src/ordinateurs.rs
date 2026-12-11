@@ -471,6 +471,7 @@ mod tests {
     fn audit() -> Audit {
         Audit {
             systeme: "Linux",
+            rendus_normal: crate::machine::RendusNormal::default(),
             score: 72,
             constats: vec![
                 constat("Pare-feu", Some(Niveau::Eleve), "Pare-feu inactif."),

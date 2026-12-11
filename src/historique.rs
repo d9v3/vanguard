@@ -66,6 +66,26 @@ pub struct Bilan {
     pub empreinte_v2: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub precedent_v2: Option<String>,
+    /// Les règles qui ont jugé la machine à ce bilan (leurs identifiants), pour dire au suivant ce que pèsent les
+    /// vérifications nouvelles (`nouvelles_regles`). Hors des deux empreintes, comme `calcul` : elles ne changent
+    /// qu'une phrase d'explication, jamais une note ni la liste des problèmes. Raccourci : un programme du compte
+    /// qui les réécrit change cette phrase ; les signer demanderait une troisième chaîne, à faire si elles venaient
+    /// à décider de quelque chose.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub regles: Vec<String>,
+    /// La version du calcul de la note (`CALCUL`) ; 0 pour les bilans d'avant ce champ.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub calcul: u32,
+}
+
+/// La version du calcul de la note : 1 avant 0.109 (toute pénalité comptait, non vérifiés compris, sans plafond) ;
+/// 2 : un seul calcul (`audit::score`), vérifiés seulement, plafond par règle, projets de code à part. Un bilan
+/// d'un autre calcul ne se compare pas tel quel : le bilan le dit une fois.
+pub const CALCUL: u32 = 2;
+
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "signature imposée par serde")]
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl Bilan {
@@ -554,6 +574,12 @@ fn bilan(audit: Option<&Audit>, reseau: Option<&Rapport>, audit_reseau: Option<&
             .map(|c| format!("{} : {}", c.categorie, c.message))
             .collect(),
         audit: audit_reseau.map(AuditReseau::notes),
+        regles: audit.map_or_default(|a| {
+            let ids: std::collections::BTreeSet<&str> =
+                a.constats.iter().map(|c| c.regle).filter(|r| !r.is_empty()).collect();
+            ids.into_iter().map(str::to_string).collect()
+        }),
+        calcul: CALCUL,
         // Aucune clé : rien à écrire, le bilan garde la forme d'avant.
         cles: if cles.iter().all(Option::is_none) {
             Vec::new()
@@ -1002,6 +1028,44 @@ fn evolution(nom: &str, avant: Option<u32>, apres: Option<u32>) -> Option<String
     Some(format!("  {nom:<14} {a} → {b} ({signe})"))
 }
 
+/// Les vérifications nouvelles de ce bilan : les règles qui ont jugé la machine sans avoir jugé au bilan d'avant, et
+/// les points qu'elles retirent à la note de la machine (la note sans elles, moins la note). `None` quand le bilan
+/// d'avant ne le dit pas (écrit avant ce champ), ou qu'aucune règle nouvelle ne retire de point.
+pub fn nouvelles_regles(avant: &Bilan, audit: &Audit) -> Option<(usize, u32)> {
+    if avant.regles.is_empty() {
+        return None;
+    }
+    let connue = |r: &str| r.is_empty() || avant.regles.iter().any(|v| v == r);
+    let nouvelles: std::collections::BTreeSet<&str> =
+        audit.constats.iter().map(|c| c.regle).filter(|r| !connue(r)).collect();
+    let sans: Vec<crate::machine::Constat> = audit
+        .constats
+        .iter()
+        .filter(|c| !nouvelles.contains(c.regle))
+        .cloned()
+        .collect();
+    let points = crate::machine::note_machine(&sans).saturating_sub(crate::machine::note_machine(&audit.constats));
+    (points > 0).then_some((nouvelles.len(), points))
+}
+
+/// Ce qui change la lecture des notes depuis le bilan d'avant : un autre calcul (dit une fois, au premier bilan du
+/// nouveau calcul), et les vérifications nouvelles. Ce n'est jamais un progrès ni une baisse de la machine.
+pub fn afficher_lecture(avant: &Bilan, audit: Option<&Audit>) {
+    if avant.calcul < CALCUL && avant.machine.is_some() {
+        trp!(
+            "  {GRIS}Calcul de la note changé (Vanguard {}) : l'écart avec le dernier\n  bilan vient en partie du calcul, pas de l'ordinateur.{RESET}",
+            "  {GRIS}Grade calculation changed (Vanguard {}): the gap with the last\n  check comes partly from the calculation, not the computer.{RESET}",
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+    if let Some((n, points)) = audit.and_then(|a| nouvelles_regles(avant, a)) {
+        trp!(
+            "  {GRIS}{n} vérification(s) nouvelle(s) depuis le dernier bilan : −{points} point(s)\n  à la machine : des vérifications de plus, pas un ordinateur moins sûr.{RESET}",
+            "  {GRIS}{n} new check(s) since the last check: −{points} point(s) to the\n  computer: these are more checks, not a less safe computer.{RESET}"
+        );
+    }
+}
+
 pub fn afficher_changements(avant: &Bilan, apres: &Bilan) {
     let (titre_, lignes) = changements(avant, apres);
     titre(&titre_);
@@ -1181,6 +1245,53 @@ fn esc_court(date: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lot « une note qui dit vrai » : les règles d'un bilan sont gardées ; au suivant, celles qui jugent pour la
+    /// première fois disent ce qu'elles retirent à la machine. Un bilan d'avant ce champ ne dit rien (jamais un
+    /// compte inventé), et une règle déjà connue ne compte pas comme nouvelle.
+    #[test]
+    fn verifications_nouvelles_comptees() {
+        let regle = |id: &'static str, n: Option<Niveau>| crate::machine::Constat {
+            regle: id,
+            probleme: n,
+            ..crate::machine::ok("Ports en écoute", "x")
+        };
+        let audit = |constats: Vec<crate::machine::Constat>| Audit {
+            systeme: "Linux",
+            rendus_normal: crate::machine::RendusNormal::default(),
+            score: crate::machine::note_machine(&constats),
+            constats,
+        };
+        let a = audit(vec![
+            regle("LNX-PFE-001", None),
+            regle("LNX-RES-001", Some(Niveau::Moyen)),
+        ]);
+        let premier = bilan(Some(&a), None, None);
+        assert_eq!(premier.regles, ["LNX-PFE-001", "LNX-RES-001"]);
+        assert_eq!(premier.calcul, CALCUL);
+        let b = audit(vec![
+            regle("LNX-PFE-001", None),
+            regle("LNX-RES-001", Some(Niveau::Moyen)),
+            regle("LNX-PRS-002", Some(Niveau::Eleve)),
+            regle("COM-AGT-001", Some(Niveau::Moyen)),
+            regle("COM-NAV-001", None),
+        ]);
+        assert_eq!(nouvelles_regles(&premier, &b), Some((3, 20)));
+        // Rien de nouveau qui retire : rien à dire.
+        assert_eq!(nouvelles_regles(&premier, &a), None);
+        // Un bilan écrit avant ce champ : on ne sait pas, on ne dit rien.
+        let ancien = Bilan {
+            regles: Vec::new(),
+            ..premier.clone()
+        };
+        assert_eq!(nouvelles_regles(&ancien, &b), None);
+        // Les champs ajoutés restent hors des empreintes : un bilan d'avant ne devient pas « rompu ».
+        let mut avec = premier.clone();
+        avec.regles.push("LNX-XXX-001".into());
+        avec.calcul = 7;
+        assert_eq!(empreinte_de(&avec), empreinte_de(&premier));
+        assert_eq!(empreinte_v2_de(&avec), empreinte_v2_de(&premier));
+    }
 
     fn b(machine: u32, problemes: &[&str]) -> Bilan {
         Bilan {

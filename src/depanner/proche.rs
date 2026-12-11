@@ -426,6 +426,7 @@ fn dans_l_ordre(audit: &Audit, priorite: &[Sujet]) -> Audit {
     constats.sort_by_key(rang);
     Audit {
         systeme: audit.systeme,
+        rendus_normal: audit.rendus_normal,
         score: audit.score,
         constats,
     }
@@ -751,6 +752,7 @@ mod tests {
     fn corrections_dans_l_ordre_du_resume() {
         let audit = Audit {
             systeme: "test",
+            rendus_normal: crate::machine::RendusNormal::default(),
             score: 60,
             constats: vec![
                 alerte("Pare-feu", Niveau::Eleve, "Pare-feu coupé."),

@@ -257,6 +257,7 @@ mod tests {
     fn page_simple_et_sans_piege() {
         let a = Audit {
             systeme: "test",
+            rendus_normal: crate::machine::RendusNormal::default(),
             score: 72,
             constats: vec![
                 ok("Pare-feu", "Pare-feu actif."),
@@ -283,6 +284,7 @@ mod tests {
         // Une catégorie dite une fois, et jamais « bien » quand une de ses vérifications signale quelque chose.
         let b = Audit {
             systeme: "test",
+            rendus_normal: crate::machine::RendusNormal::default(),
             score: 90,
             constats: vec![
                 ok("Comptes", "Mot de passe partout."),

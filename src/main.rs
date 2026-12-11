@@ -246,6 +246,8 @@ impl Session {
         plugins::avec_le_bilan();
         titre(tr!("Bilan global", "Overall result"));
         let m = self.audit.as_ref().filter(|a| a.fiable()).map(|a| a.score);
+        // Les projets de code, à côté de la machine et comptés dans le Global : leurs failles ne disparaissent pas.
+        let projets = self.audit.as_ref().and_then(Audit::note_projets);
         let r = self.reseau.as_ref().map(|r| r.score_global);
         let audit_reseau = self.audit_reseau.as_ref().and_then(|a| a.score);
         match m {
@@ -254,6 +256,9 @@ impl Session {
                 "  Cet ordinateur : pas de note (vérifications impossibles)",
                 "  This computer: no grade (checks could not be done)"
             ),
+        }
+        if let Some(p) = projets {
+            afficher_note(tr!("Projets de code", "Code projects"), p);
         }
         if let Some(r) = r {
             afficher_note(tr!("Réseau", "Network"), r);
@@ -266,7 +271,7 @@ impl Session {
             ),
             (None, _) => {}
         }
-        if let Some(g) = [m, r, audit_reseau].into_iter().flatten().min() {
+        if let Some(g) = [m, projets, r, audit_reseau].into_iter().flatten().min() {
             afficher_note(tr!("Global", "Overall"), g);
         }
         let (precedent, nouveau) =
@@ -275,6 +280,7 @@ impl Session {
         ordinateurs::noter(self.audit.as_ref(), self.reseau.as_ref());
         if let Some(p) = precedent {
             historique::afficher_changements(&p, &nouveau);
+            historique::afficher_lecture(&p, self.audit.as_ref());
         }
         // Les menaces à bloquer : le certain tout seul si la protection active est en marche, le reste d'un clic.
         protection::blocage::au_bilan();
