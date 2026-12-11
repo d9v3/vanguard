@@ -27,7 +27,9 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   personne pour cet agent sous ces installeurs, tous ceux de sa lignée (« Ce que Vanguard a appris »), après une
   confirmation à part qui dit le prix : tout lancement par le même chemin, un paquet piégé compris, se tait 90 jours ;
   une autre suite d'installeurs alerte toujours, et une alerte déclarée normale ne prend plus de place dans le débit
-  du veilleur. Une normale posée par une version de travail d'avant (l'installeur le plus proche seul) ne correspond
+  du veilleur. L'alerte d'un agent dont la lignée n'a pas été lue en entier ne se déclare jamais normale (une forme
+  qu'un paquet piégé peut fabriquer sous n'importe quel installeur) : montrée sans être proposée, et jamais tue, même
+  par une normale écrite à la main. Une normale posée par une version de travail d'avant (l'installeur le plus proche seul) ne correspond
   plus : l'alerte revient. Nouvelle règle COM-AGT-007 ; le veilleur juge chaque lancement avec la même fonction. Rien
   n'est arrêté. Limites : réglages, variables et `--settings` pas encore lus ; une lignée coupée (`&`, setsid, nohup,
   systemd-run, cron) fait retomber l'alerte en information ; un agent copié ou lié sous un autre nom, hors de ses

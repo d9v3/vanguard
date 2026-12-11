@@ -1638,7 +1638,9 @@ const AGENT: &str = "agent|";
 /// l'alerte déclarée normale l'est sans lui. Une alerte grave d'agent y met le numéro et le départ de son installeur :
 /// une alerte n'en cache pas une autre, d'un autre installeur, pendant six heures ; mais « claude sous npx », déclaré
 /// normal par la personne, se tait sous chaque npx sans autre installeur dans la lignée, et claude sous pip, ou sous
-/// pip puis npx, alerte toujours (la clé des normales nomme tous les installeurs). Une lignée non lue y met sa cause.
+/// pip puis npx, alerte toujours (la clé des normales nomme tous les installeurs). Une lignée non lue y met sa cause ;
+/// sa clé des normales ne nomme alors aucun installeur, et elle ne se déclare jamais normale
+/// (`normales::jamais_normale`).
 const POUR_LE_DEBIT: &str = "|@";
 
 /// COM-AGT-007 au lancement : un agent de la table lancé avec un drapeau « tout permettre », jugé par la même
@@ -5686,6 +5688,61 @@ mod tests {
         let b = juger_agent(&l(301), Some(100), &|_| None).unwrap();
         assert_eq!(a.cle, b.cle);
         assert!(a.cle.ends_with("|@rafale"), "{}", a.cle);
+    }
+
+    /// Une normale posée à la main (ou par une version d'avant) pour une alerte d'agent à la lignée non lue, sous ses
+    /// deux formes, ne la tait pas : elle est notée quand même.
+    #[test]
+    fn lignee_non_lue_jamais_tue_par_une_normale() {
+        let ancetres = vec![
+            (299, "bash".to_string()),
+            (298, "sh".to_string()),
+            (297, "bash".to_string()),
+        ];
+        let drapeau = Lance {
+            pid: 9611,
+            ancetres: ancetres.clone(),
+            relectures: 0,
+            ..lance(
+                Lecture::Complet(en_marche(9611, "claude", Some("claude --dangerously-skip-permissions"))),
+                &["bash", "claude"],
+                false,
+            )
+        };
+        let mut agent = en_marche(9612, "claude", Some("claude -p x"));
+        agent.argv = Some(crate::machine::agents_ia::lancement::Argv {
+            args: vec!["claude".to_string(), "-p".to_string()],
+            etat: crate::machine::agents_ia::lancement::EtatArgv::Coupe,
+        });
+        let coupe = Lance {
+            pid: 9612,
+            ancetres,
+            relectures: 0,
+            ..lance(Lecture::Complet(agent), &["bash", "claude"], false)
+        };
+        let mut etat = Etat::default();
+        let mut debit = Debit::default();
+        for (l, cle) in [
+            (drapeau, "agent|Claude Code|lignee-non-lue"),
+            (coupe, "agent|Claude Code|non-verifie|lignee-non-lue"),
+        ] {
+            let a = juger_agent(&l, Some(100), &|_| None).unwrap();
+            assert!(a.grave && cle_des_normales(&a.cle) == cle, "{a:?}");
+            crate::protection::normales::declarer(
+                &crate::protection::normales::cle_veilleur(cle),
+                "veilleur",
+                &a.titre,
+                &a.texte,
+            )
+            .unwrap();
+            noter(&a, &mut etat, &mut debit);
+            assert!(
+                tableau::alertes()
+                    .iter()
+                    .any(|x| x.texte.contains(&format!("(PID {})", l.pid))),
+                "{cle} : tue par une normale posée à la main"
+            );
+        }
     }
 
     /// Un programme lancé dont l'empreinte est connue (MalwareBazaar) est certain, jugé sur l'inode qu'il tourne ; un

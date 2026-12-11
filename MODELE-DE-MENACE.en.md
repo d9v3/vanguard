@@ -1237,7 +1237,10 @@ to start (code 2) until it has been tried on a real Windows.
   would notify at every start. An alert declared normal is set aside before the watcher's rate limit: it does not
   take the other alerts' place. The price is said on screen, before the confirmation: every start of that agent by
   the same path, a booby-trapped package included, is silent for 90 days; the check still shows the agent if it runs
-  during a check.
+  during a check. The alert for an agent whose lineage was not read in full, however, is never declared normal: its
+  key names no installer, and it is a shape a booby-trapped package can produce under any installer (lengthening the
+  lineage, starting in bursts). “What Vanguard has learned” shows it without offering it, and the watcher does not
+  silence it even if the list holds one (written by hand, or by an earlier version).
 
 ## Lowered by choice
 

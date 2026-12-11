@@ -89,7 +89,35 @@ fn en_vigueur(n: &Normale, jour: NaiveDate) -> bool {
 }
 
 fn est_normale_dans(n: &Normales, cle: &str, jour: NaiveDate) -> bool {
-    n.alertes.get(cle).is_some_and(|x| en_vigueur(x, jour))
+    // Une clé qui ne se déclare pas normale ne se tait pas non plus si le fichier en a une (écrite à la main, ou par
+    // une version d'avant) : la liste n'est pas la seule garde.
+    !jamais_normale(cle) && n.alertes.get(cle).is_some_and(|x| en_vigueur(x, jour))
+}
+
+/// Une alerte d'agent d'IA du veilleur dont la cause est retirée de la clé des normales (`veilleur::juger_agent`) :
+/// aujourd'hui la lignée non lue en entier (`…|lignee-non-lue`, `…|non-verifie|lignee-non-lue`). Sa clé ne nomme ni
+/// installeur ni chemin : c'est une forme qu'un paquet piégé peut fabriquer sous n'importe quel installeur (allonger
+/// la lignée, lancer en rafale). Elle ne se déclare jamais normale.
+fn jamais_normale(cle: &str) -> bool {
+    cle.strip_prefix("veilleur|agent|")
+        .is_some_and(|suite| suite.ends_with("|lignee-non-lue"))
+}
+
+/// Pourquoi une alerte (`jamais_normale`) n'est pas proposée.
+fn pourquoi_jamais_normale() -> &'static str {
+    tr!(
+        "Forme qu'un paquet piégé peut fabriquer sous n'importe quel installeur : ne se déclare pas normale.",
+        "A shape a booby-trapped package can produce under any installer: it cannot be declared normal."
+    )
+}
+
+/// Les alertes récentes proposées au choix, dans l'ordre de l'écran : toutes, sauf celles qui ne se déclarent pas
+/// normales (`jamais_normale`), montrées sans numéro.
+fn proposees(recentes: &[crate::reseau::tableau::Alerte]) -> Vec<&crate::reseau::tableau::Alerte> {
+    recentes
+        .iter()
+        .filter(|a| a.cle.as_deref().is_some_and(|c| !jamais_normale(c)))
+        .collect()
 }
 
 /// Cette alerte a-t-elle été déclarée normale ici, et le choix vaut-il encore ? Liste changée hors de Vanguard ou
@@ -340,9 +368,14 @@ pub(crate) fn section() {
     let mut i = 0usize;
     if !declarees.is_empty() {
         trp!("  Déclarées normales :\n", "  Declared normal:\n");
-        for (_, a) in &declarees {
+        for (cle, a) in &declarees {
             i = i.saturating_add(1);
             let etat = match date(&a.le).and_then(|le| le.checked_add_signed(chrono::Duration::days(DUREE_JOURS))) {
+                _ if jamais_normale(cle) => tr!(
+                    "sans effet : ne se déclare pas normale",
+                    "no effect: cannot be declared normal"
+                )
+                .to_string(),
                 Some(f) if f > jour => trf!("jusqu'au {}", "until {}", f.format(tr!("%d/%m/%Y", "%Y-%m-%d"))),
                 _ => tr!("expiré : elle revient", "expired: it comes back").to_string(),
             };
@@ -363,9 +396,16 @@ pub(crate) fn section() {
     if !recentes.is_empty() {
         trp!("\n  Alertes récentes :\n", "\n  Recent alerts:\n");
         for a in &recentes {
-            i = i.saturating_add(1);
+            // Une alerte qui ne se déclare pas normale se lit, sans numéro à choisir.
+            let jamais = a.cle.as_deref().is_some_and(jamais_normale);
+            let marque = if jamais {
+                format!("  {GRIS} ·{RESET} ")
+            } else {
+                i = i.saturating_add(1);
+                format!("  {TOUCHE}{i:>2}{RESET} ")
+            };
             afficher_aligne(
-                &format!("  {TOUCHE}{i:>2}{RESET} "),
+                &marque,
                 &format!(
                     "{} · {} · {} : {}",
                     a.date.get(..16).unwrap_or(&a.date),
@@ -378,7 +418,14 @@ pub(crate) fn section() {
             );
             if let Some(cle) = &a.cle {
                 afficher_aligne("     ", &trf!("Concerne : {}", "Concerns: {}", concerne(cle)), 5, GRIS);
-                if let Some(p) = prix(cle) {
+                if jamais {
+                    afficher_aligne(
+                        &format!("     {}⚠{RESET} ", couleur(crate::risk::Niveau::Eleve)),
+                        pourquoi_jamais_normale(),
+                        7,
+                        "",
+                    );
+                } else if let Some(p) = prix(cle) {
                     afficher_aligne(
                         &format!("     {}⚠{RESET} ", couleur(crate::risk::Niveau::Eleve)),
                         &p,
@@ -388,6 +435,10 @@ pub(crate) fn section() {
                 }
             }
         }
+    }
+    // Rien de numéroté (des alertes qui ne se déclarent pas normales seulement) : rien à demander.
+    if i == 0 {
+        return;
     }
     let reponse = demander(tr!(
         "\n  Numéro(s) : une alerte normale s'oublie, une récente devient\n  normale pour 90 jours ; Entrée pour passer : ",
@@ -403,6 +454,7 @@ pub(crate) fn section() {
     if choix.is_empty() {
         return;
     }
+    let proposees = proposees(&recentes);
     let mut faits = Vec::new();
     for c in &choix {
         // Un numéro 0 ne désigne rien (la liste commence à 1).
@@ -411,7 +463,7 @@ pub(crate) fn section() {
             faits.push((cle.clone(), None));
         } else if let Some(a) = rang
             .and_then(|r| r.checked_sub(declarees.len()))
-            .and_then(|r| recentes.get(r))
+            .and_then(|r| proposees.get(r))
             && let Some(cle) = &a.cle
         {
             faits.push((
@@ -454,9 +506,13 @@ pub(crate) fn section() {
 }
 
 /// Le prix de déclarer normale une alerte d'agent d'IA du veilleur (`veilleur|agent|<agent>|<suite>`, voir
-/// `veilleur::juger_agent`) : ce qui se taira avec elle, dit là où la personne décide. `None` : une autre alerte. Le
-/// bilan ne lit pas cette liste : il montre encore l'agent s'il tourne pendant un bilan (`chasse::juger_agents`).
+/// `veilleur::juger_agent`) : ce qui se taira avec elle, dit là où la personne décide. `None` : une autre alerte, ou
+/// une qui ne se déclare pas normale (`jamais_normale`). Le bilan ne lit pas cette liste : il montre encore l'agent
+/// s'il tourne pendant un bilan (`chasse::juger_agents`).
 fn prix(cle: &str) -> Option<String> {
+    if jamais_normale(cle) {
+        return None;
+    }
     let (agent, suite) = cle.strip_prefix("veilleur|agent|")?.split_once('|')?;
     let agent = affichable(agent);
     let forme = match suite {
@@ -468,12 +524,6 @@ fn prix(cle: &str) -> Option<String> {
         "non-verifie" => tr!(
             "aux arguments non vérifiés, sans installeur vu",
             "with unchecked arguments, no installer seen"
-        )
-        .to_string(),
-        "lignee-non-lue" => tr!("à la lignée non lue en entier", "whose lineage is not read in full").to_string(),
-        "non-verifie|lignee-non-lue" => tr!(
-            "aux arguments et à la lignée non vérifiés",
-            "with unchecked arguments and lineage"
         )
         .to_string(),
         autre => match autre.strip_suffix("|non-verifie") {
@@ -492,7 +542,7 @@ fn prix(cle: &str) -> Option<String> {
 }
 
 /// Les choix gardés : une alerte d'agent à déclarer normale (`prix`) ne l'est que si `confirmer(titre, prix)` le
-/// dit ; un oubli, ou une autre alerte, passe tel quel.
+/// dit, une qui ne se déclare pas normale (`jamais_normale`) jamais ; un oubli, ou une autre alerte, passe tel quel.
 fn confirmes(
     faits: Vec<(String, Option<Normale>)>,
     mut confirmer: impl FnMut(&str, &str) -> bool,
@@ -500,6 +550,7 @@ fn confirmes(
     faits
         .into_iter()
         .filter(|(cle, choix)| match (choix, prix(cle)) {
+            (Some(_), _) if jamais_normale(cle) => false,
             (Some(a), Some(p)) => confirmer(&a.titre, &p),
             _ => true,
         })
@@ -608,11 +659,6 @@ mod tests {
                 .unwrap()
                 .contains("non vérifiés sous npm")
         );
-        assert!(
-            prix("veilleur|agent|Claude Code|lignee-non-lue")
-                .unwrap()
-                .contains("lignée non lue")
-        );
         assert_eq!(prix("veilleur|dossier temporaire|/tmp/a"), None);
         assert_eq!(prix("blocage|agent|x|y"), None);
         let faits = || {
@@ -640,6 +686,41 @@ mod tests {
             ["veilleur|programme suspect|/tmp/a", "veilleur|agent|Gemini CLI|npm"]
         );
         assert_eq!(confirmes(faits(), |_, _| true).len(), 3);
+    }
+
+    /// Une alerte d'agent à la lignée non lue (ses deux formes) ne se déclare pas normale : visible parmi les
+    /// récentes, même avec une normale posée à la main pour elle, mais sans numéro ni prix, et jamais retenue, même
+    /// « confirmée » ; une normale posée à la main ne la tait pas. L'alerte d'agent sous npx, elle, reste proposée.
+    #[test]
+    fn lignee_non_lue_jamais_normale() {
+        let lignee = "veilleur|agent|Claude Code|lignee-non-lue";
+        let deux = "veilleur|agent|Claude Code|non-verifie|lignee-non-lue";
+        let npx = "veilleur|agent|Claude Code|npx";
+        let ligne = |cle: &str| crate::reseau::tableau::Alerte {
+            gravite: None,
+            date: "2026-12-10 10:00:00".into(),
+            genre: "veilleur".into(),
+            titre: "t".into(),
+            texte: cle.into(),
+            cle: Some(cle.into()),
+        };
+        let journal = vec![ligne(npx), ligne(lignee), ligne(deux)];
+        let jour = NaiveDate::parse_from_str("2026-12-11", "%Y-%m-%d").unwrap();
+        let mut n = Normales::default();
+        n.alertes.insert(lignee.into(), normale("2026-12-10"));
+        n.alertes.insert(deux.into(), normale("2026-12-10"));
+        assert!(!est_normale_dans(&n, lignee, jour) && !est_normale_dans(&n, deux, jour));
+        let r = recentes(&journal, &n, jour);
+        assert_eq!(r.len(), 3, "visibles : {r:?}");
+        let p: Vec<&str> = proposees(&r).iter().filter_map(|a| a.cle.as_deref()).collect();
+        assert_eq!(p, [npx]);
+        assert_eq!((prix(lignee), prix(deux)), (None, None));
+        let faits = [lignee, deux, npx]
+            .iter()
+            .map(|c| ((*c).to_string(), Some(normale("2026-12-11"))))
+            .collect();
+        let gardes: Vec<String> = confirmes(faits, |_, _| true).into_iter().map(|(c, _)| c).collect();
+        assert_eq!(gardes, [npx]);
     }
 
     /// Un choix vaut 90 jours, pour sa clé seulement ; daté du futur (horloge reculée, fichier retouché), il ne

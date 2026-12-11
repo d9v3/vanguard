@@ -1299,7 +1299,10 @@ commande refuse de démarrer (code 2) tant qu'elle n'a pas été essayée sur un
   notifierait à chaque lancement. Une alerte déclarée normale est écartée avant le débit du veilleur : elle ne prend
   pas la place des autres alertes. Le prix est dit à l'écran, avant la confirmation : tout lancement de cet agent par
   le même chemin, un paquet piégé compris, se tait 90 jours ; le bilan montre encore l'agent s'il tourne pendant un
-  bilan.
+  bilan. L'alerte d'un agent dont la lignée n'a pas été lue en entier, elle, ne se déclare jamais normale : sa clé ne
+  nomme aucun installeur, et c'est une forme qu'un paquet piégé peut fabriquer sous n'importe quel installeur
+  (allonger la lignée, lancer en rafale). « Ce que Vanguard a appris » la montre sans la proposer, et le veilleur ne
+  la tait pas même si la liste en contient une (écrite à la main, ou par une version d'avant).
 
 ## Baisses par choix
 

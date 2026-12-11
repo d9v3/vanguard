@@ -26,7 +26,9 @@ example, finds it, to rebuild it if needed.
   can be declared normal by the person for that agent under those installers, all those of its lineage (“What
   Vanguard has learned”), after a separate confirmation that states the price: every start by the same path, a
   booby-trapped package included, is silent for 90 days; another set of installers still alerts, and an alert declared
-  normal no longer takes room in the watcher's rate limit. A normal set by an earlier work version (the nearest
+  normal no longer takes room in the watcher's rate limit. The alert for an agent whose lineage was not read in full
+  is never declared normal (a shape a booby-trapped package can produce under any installer): shown without being
+  offered, and never silenced, even by a normal written by hand. A normal set by an earlier work version (the nearest
   installer only) no longer matches: the alert comes back. New rule COM-AGT-007; the watcher judges each start with
   the same function. Nothing is stopped. Limits: settings, variables and `--settings` not read yet; a cut lineage
   (`&`, setsid, nohup, systemd-run, cron) drops the alert to information; an agent copied or linked under another
