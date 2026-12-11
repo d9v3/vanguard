@@ -134,8 +134,9 @@ enum Reference {
     /// (COM-ETA-001, et ici), et elle n'est jamais refaite sans accord.
     Adoptee(Etat),
     /// Là, mais elle ne peut pas servir : abîmée, ou changée hors de Vanguard (`sceau`). Un programme qui réécrit la
-    /// référence rend son propre changement « de référence » : elle n'est alors ni crue, ni refaite sans accord.
-    Douteuse(String),
+    /// référence rend son propre changement « de référence » : elle n'est alors ni crue, ni refaite sans accord. Le
+    /// booléen : changée hors de Vanguard, ce que le sceau PROUVE (`douteuse`).
+    Douteuse(String, bool),
 }
 
 fn reference() -> Reference {
@@ -151,14 +152,14 @@ fn reference() -> Reference {
 fn reference_lue(lu: crate::sceau::Lecture, repris: impl FnOnce() -> bool) -> Reference {
     use crate::sceau::Lecture;
     match lu {
-        Lecture::Adopte(_) if !repris() => Reference::Douteuse(crate::sceau::Doute::Adopte.texte().to_string()),
+        Lecture::Adopte(_) if !repris() => Reference::Douteuse(crate::sceau::Doute::Adopte.texte().to_string(), false),
         Lecture::Absent => Reference::Absente,
         Lecture::Intact(o) => serde_json::from_slice(&o).map_or_else(
-            |_| Reference::Douteuse(tr!("elle ne se lit plus", "it can no longer be read").into()),
+            |_| Reference::Douteuse(tr!("elle ne se lit plus", "it can no longer be read").into(), false),
             Reference::Valable,
         ),
         Lecture::Adopte(o) => serde_json::from_slice(&o).map_or_else(
-            |_| Reference::Douteuse(tr!("elle ne se lit plus", "it can no longer be read").into()),
+            |_| Reference::Douteuse(tr!("elle ne se lit plus", "it can no longer be read").into(), false),
             Reference::Adoptee,
         ),
         Lecture::Falsifie(_) => Reference::Douteuse(
@@ -167,8 +168,9 @@ fn reference_lue(lu: crate::sceau::Lecture, repris: impl FnOnce() -> bool) -> Re
                 "it was changed or deleted outside Vanguard"
             )
             .into(),
+            true,
         ),
-        Lecture::Illisible(e) => Reference::Douteuse(e),
+        Lecture::Illisible(e) => Reference::Douteuse(e, false),
         // Les sceaux ont été refaits sans elle : peut-être supprimée pour que la prochaine soit prise sur des
         // fichiers déjà changés. Jamais « pas encore de référence ».
         Lecture::Inconnu => Reference::Douteuse(
@@ -177,6 +179,7 @@ fn reference_lue(lu: crate::sceau::Lecture, repris: impl FnOnce() -> bool) -> Re
                 "it is missing while Vanguard's seals were remade: perhaps deleted outside Vanguard"
             )
             .into(),
+            false,
         ),
     }
 }
@@ -186,13 +189,16 @@ fn enregistrer(etat: &Etat) -> bool {
 }
 
 /// Le constat d'une référence qui ne peut pas servir : rien n'est comparé, et c'est dit, jamais « pas encore de
-/// référence » (qui ne compte pas comme un problème).
-fn douteuse(pourquoi: &str) -> Constat {
+/// référence » (qui ne compte pas comme un problème). Abîmée, illisible ou adoptée : non vérifié, sans point retiré
+/// (`audit::score`). Changée hors de Vanguard (`falsifiee`) : c'est un fait prouvé par le sceau, un problème ÉLEVÉ
+/// et vérifié ; sinon un programme qui change /etc/sudoers (élevé, `juger`) puis la référence ferait disparaître le
+/// risque de la note.
+fn douteuse(pourquoi: &str, falsifiee: bool) -> Constat {
     Constat {
-        verifie: false,
+        verifie: falsifiee,
         ..crate::machine::alerte(
             CAT,
-            Niveau::Moyen,
+            if falsifiee { Niveau::Eleve } else { Niveau::Moyen },
             trf!(
                 "La référence des fichiers critiques ne peut pas servir ({}) : leur intégrité n'est pas vérifiée. Après examen, « vanguard integrite --accepter » la refait.",
                 "The critical file reference cannot be used ({}): their integrity is not checked. After a look, “vanguard integrity --accept” remakes it.",
@@ -246,7 +252,7 @@ fn constat_de(reference: Reference, actuel: impl FnOnce() -> Etat) -> Constat {
     let (reference, adoptee) = match reference {
         Reference::Valable(r) => (r, false),
         Reference::Adoptee(r) => (r, true),
-        Reference::Douteuse(pourquoi) => return douteuse(&pourquoi),
+        Reference::Douteuse(pourquoi, falsifiee) => return douteuse(&pourquoi, falsifiee),
         Reference::Absente => {
             return Constat {
                 categorie: CAT,
@@ -277,6 +283,15 @@ fn constat_de(reference: Reference, actuel: impl FnOnce() -> Etat) -> Constat {
 /// Catégorie du constat.
 const CAT: &str = "Intégrité";
 
+/// Un fichier qui donne les droits d'administrateur (sudo) ou décide qui ouvre une session (PAM) : son changement est
+/// ÉLEVÉ, pas moyen comme celui d'un fichier banal. Raccourci : aucun changement n'est encore expliqué par le paquet
+/// qui l'a posé (lot « Intégrité expliquée ») ; une mise à jour de sudo ou de PAM monte donc aussi à élevé, jusqu'à
+/// « vanguard integrite --accepter ». Sous Windows, aucun de ces fichiers.
+fn donne_des_droits(chemin: &str) -> bool {
+    cfg!(target_os = "linux")
+        && (chemin == "/etc/sudoers" || chemin.starts_with("/etc/sudoers.d/") || chemin.starts_with("/etc/pam.d/"))
+}
+
 /// Le constat d'après les écarts avec une référence de `total` fichiers. Les chemins restent tels quels pour comparer ;
 /// montrés, ils sont rendus inoffensifs : un fichier ajouté dans un dossier suivi porte le nom que son auteur a choisi.
 fn juger(total: usize, e: &Ecarts) -> Constat {
@@ -296,13 +311,30 @@ fn juger(total: usize, e: &Ecarts) -> Constat {
             precision: crate::modele::Precision::Aucune,
         };
     }
-    let exemples: Vec<String> = e
-        .modifies
-        .iter()
-        .chain(&e.ajoutes)
-        .chain(&e.supprimes)
+    let changes = || e.modifies.iter().chain(&e.ajoutes).chain(&e.supprimes);
+    let exemples: Vec<String> = changes().map(|f| affichable(f)).collect();
+    let droits: Vec<String> = changes()
+        .filter(|f| donne_des_droits(f))
         .map(|f| affichable(f))
         .collect();
+    if !droits.is_empty() {
+        // Nommés en tête : 78 changements banals ne noient pas celui de sudo.
+        return Constat {
+            categorie: CAT,
+            probleme: Some(Niveau::Eleve),
+            message: trf!(
+                "{} fichier(s) critique(s) changé(s) depuis la référence, dont ce qui donne les droits d'administrateur ou ouvre une session : {}. Si ce n'est ni vous ni une mise à jour que vous avez faite, quelqu'un a pu se donner l'accès root ; à examiner (« vanguard integrite »).",
+                "{} critical file(s) changed since the reference, including what grants administrator rights or opens a session: {}. If it was neither you nor an update you ran, someone may have given themselves root access; worth a look (“vanguard integrity”).",
+                e.total(),
+                resume(&droits, 3, ", ")
+            ),
+            correctif: None,
+            verifie: true,
+            regle: "",
+            objet: crate::modele::Objet::NonMigre,
+            precision: crate::modele::Precision::Aucune,
+        };
+    }
     Constat {
         categorie: CAT,
         probleme: Some(Niveau::Moyen),
@@ -403,7 +435,7 @@ pub fn verifier(accepter: bool) {
     let reference = reference();
     let adoptee = matches!(reference, Reference::Adoptee(_));
     match reference {
-        Reference::Douteuse(pourquoi) if !accepter => trp!(
+        Reference::Douteuse(pourquoi, _) if !accepter => trp!(
             "  ✖ La référence ne peut pas servir : rien n'est comparé ni remplacé.\n    {GRIS}{}{RESET}\n  {DISCRET}Après examen, « vanguard integrite --accepter » prend l'état\n  actuel comme référence.{RESET}",
             "  ✖ The reference cannot be used: nothing is compared or replaced.\n    {GRIS}{}{RESET}\n  {DISCRET}After a look, “vanguard integrity --accept” takes the current\n  state as the reference.{RESET}",
             affichable(&pourquoi)
@@ -508,7 +540,7 @@ pub fn temps_reel() {
             );
             return;
         }
-        Reference::Douteuse(pourquoi) => {
+        Reference::Douteuse(pourquoi, _) => {
             trp!(
                 "  ✖ La référence ne peut pas servir : « vanguard integrite »\n    le détaille. {GRIS}({}){RESET}",
                 "  ✖ The reference cannot be used: “vanguard integrity” details\n    it. {GRIS}({}){RESET}",
@@ -665,17 +697,62 @@ mod tests {
         let e = comparer(&reference, &actuel);
         assert_eq!(e.ajoutes.len(), 2);
         let c = juger(reference.len(), &e);
-        assert_eq!(c.probleme, Some(Niveau::Moyen));
+        // /etc/sudoers.d/x ajouté : élevé sous Linux (`donne_des_droits`).
+        let attendu = if cfg!(target_os = "linux") {
+            Niveau::Eleve
+        } else {
+            Niveau::Moyen
+        };
+        assert_eq!(c.probleme, Some(attendu));
         assert!(!crate::ui::contient_un_piege(&c.message), "{}", c.message);
         assert_eq!(juger(3, &Ecarts::default()).probleme, None);
     }
 
+    /// Lot « une note qui dit vrai » : un changement de ce qui donne les droits d'administrateur ou ouvre une session
+    /// (sudoers, sudoers.d, PAM) est élevé, nommé en tête même noyé dans des changements banals ; un fichier voisin au
+    /// nom proche (/etc/sudoers.bak, /etc/pam.conf) reste moyen.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sudoers_et_pam_changes_sont_eleves() {
+        let ecarts = |modifies: &[&str], ajoutes: &[&str]| Ecarts {
+            modifies: modifies.iter().map(|f| (*f).to_string()).collect(),
+            ajoutes: ajoutes.iter().map(|f| (*f).to_string()).collect(),
+            supprimes: Vec::new(),
+        };
+        let banals = [
+            "/etc/hosts",
+            "/etc/fstab",
+            "/etc/systemd/system/a.service",
+            "/etc/profile",
+        ];
+        for (modifies, ajoutes, attendu) in [
+            (&["/etc/sudoers"][..], &[][..], "/etc/sudoers"),
+            (&banals[..], &["/etc/sudoers.d/10-x"][..], "/etc/sudoers.d/10-x"),
+            (&["/etc/hosts", "/etc/pam.d/greetd"][..], &[][..], "/etc/pam.d/greetd"),
+        ] {
+            let c = juger(10, &ecarts(modifies, ajoutes));
+            assert_eq!((c.probleme, c.verifie), (Some(Niveau::Eleve), true), "{}", c.message);
+            assert!(c.message.contains(attendu), "{}", c.message);
+        }
+        for voisins in [&["/etc/sudoers.bak"][..], &["/etc/pam.conf"][..], &banals[..]] {
+            assert_eq!(
+                juger(10, &ecarts(voisins, &[])).probleme,
+                Some(Niveau::Moyen),
+                "{voisins:?}"
+            );
+        }
+    }
+
     /// Une référence réécrite à côté de Vanguard (pour rendre un changement « de référence »), abîmée ou supprimée ne
-    /// passe jamais pour saine ni pour « pas encore de référence » : non vérifié, et c'est dit.
+    /// passe jamais pour saine ni pour « pas encore de référence » : abîmée, non vérifié, et c'est dit ; changée hors
+    /// de Vanguard, un problème élevé et vérifié, qui retire ses points (un non vérifié n'en retire aucun).
     #[test]
     fn reference_douteuse_jamais_saine() {
-        let c = douteuse("elle a été changée ou supprimée hors de Vanguard");
+        let c = douteuse("elle ne se lit plus", false);
         assert_eq!((c.probleme, c.verifie), (Some(Niveau::Moyen), false));
+        let c = douteuse("elle a été changée ou supprimée hors de Vanguard", true);
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Eleve), true));
+        assert!(c.coherent());
         assert!(
             c.message.contains("--accepter") || c.message.contains("--accept"),
             "{}",
@@ -685,20 +762,21 @@ mod tests {
         assert!(enregistrer(&etat));
         assert!(matches!(reference(), Reference::Valable(r) if r == etat));
         std::fs::write(crate::socle::dossier_local().join(crate::sceau::INTEGRITE), "{}").unwrap();
-        assert!(matches!(reference(), Reference::Douteuse(_)));
-        assert!(!constat().verifie);
+        assert!(matches!(reference(), Reference::Douteuse(_, true)));
+        let c = constat();
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Eleve), true));
         assert_eq!(changements_a_signaler(), None);
         std::fs::remove_file(crate::socle::dossier_local().join(crate::sceau::INTEGRITE)).unwrap();
-        assert!(matches!(reference(), Reference::Douteuse(_)));
+        assert!(matches!(reference(), Reference::Douteuse(..)));
         crate::sceau::effacer(crate::sceau::INTEGRITE).unwrap();
         assert!(matches!(reference(), Reference::Absente));
         // Acceptée telle quelle mais abîmée : douteuse.
         let lu = crate::sceau::Lecture::Adopte(b"pas du json".to_vec());
-        assert!(matches!(reference_lue(lu, || true), Reference::Douteuse(_)));
+        assert!(matches!(reference_lue(lu, || true), Reference::Douteuse(..)));
         // Manquante alors que les sceaux ont été refaits : douteuse, jamais « pas encore de référence ».
         assert!(matches!(
             reference_lue(crate::sceau::Lecture::Inconnu, || true),
-            Reference::Douteuse(_)
+            Reference::Douteuse(..)
         ));
     }
 
@@ -718,7 +796,7 @@ mod tests {
         // S2c : acceptée telle quelle autrement (premier usage, sceaux refaits : réécrite par qui les a effacés), elle
         // ne sert pas.
         let lu = crate::sceau::Lecture::Adopte(serde_json::to_vec(&etat).unwrap());
-        assert!(matches!(reference_lue(lu, || false), Reference::Douteuse(_)));
+        assert!(matches!(reference_lue(lu, || false), Reference::Douteuse(..)));
         let c = constat_de(Reference::Adoptee(etat.clone()), || etat.clone());
         assert_eq!((c.probleme, c.verifie), (None, true), "{}", c.message);
         assert!(

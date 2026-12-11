@@ -40,14 +40,14 @@ fn juger(reference: Reference, lire: impl FnOnce() -> Lecture) -> (Vec<Constat>,
     let (reference, adoptee) = match reference {
         Reference::Valable(r) => (r, false),
         Reference::Adoptee(r) => (r, true),
-        Reference::Douteuse(pourquoi) => {
+        Reference::Douteuse(pourquoi, falsifiee) => {
             let manque = trf!(
                 "la référence ne peut pas servir : {}",
                 "the reference cannot be used: {}",
                 pourquoi
             );
             return (
-                vec![douteuse(&pourquoi)],
+                vec![douteuse(&pourquoi, falsifiee)],
                 Couverture {
                     verifies: 0,
                     non_verifies: vec![manque],
@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn reference_douteuse_non_verifiee() {
         let r = resultat(
-            Reference::Douteuse("abîmée".into()),
+            Reference::Douteuse("abîmée".into(), false),
             || panic!("rien à comparer"),
             debut(),
         );

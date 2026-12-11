@@ -608,13 +608,13 @@ fn constat_douteux(refus: Refus, trouves: usize) -> Option<Constat> {
     if refus == Refus::Douteuse(Doute::Inconnu) && trouves == 0 {
         return None;
     }
-    let niveau = if refus == Refus::Douteuse(Doute::HorsVanguard) {
-        Niveau::Eleve
-    } else {
-        Niveau::Moyen
-    };
+    // Changée hors de Vanguard : un fait prouvé par le sceau, élevé et vérifié (un non vérifié ne retire aucun point,
+    // `audit::score` : un rançongiciel qui touche la liste ne doit pas faire monter la note). Illisible, adoptée ou
+    // perdue avec des sceaux refaits : un doute, moyen et non vérifié.
+    let prouve = refus == Refus::Douteuse(Doute::HorsVanguard);
+    let niveau = if prouve { Niveau::Eleve } else { Niveau::Moyen };
     Some(Constat {
-        verifie: false,
+        verifie: prouve,
         ..constat_de(
             Some(niveau),
             trf!(
@@ -1206,7 +1206,9 @@ mod tests {
         let trouves = trouves_dans(std::slice::from_ref(&maison));
         assert_eq!(trouves.len(), 2);
         let c = constat_douteux(Refus::Douteuse(crate::sceau::Doute::HorsVanguard), trouves.len()).unwrap();
-        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Eleve), false));
+        // Changée hors de Vanguard : un fait prouvé, qui retire ses points (un non vérifié n'en retire aucun).
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Eleve), true));
+        assert!(c.coherent());
         assert!(c.message.contains("pieges.json"), "{}", c.message);
         let (restes, preuves) = retirer_tous(&reconnus(&trouves), &d);
         assert!(restes.is_empty() && preuves.is_empty());

@@ -4463,7 +4463,9 @@ fn constat() -> Constat {
     if let Some(i) = identite {
         c.message.push(' ');
         c.message.push_str(&i.message);
-        c.verifie &= i.verifie;
+        // Un doute sur le programme s'ajoute sans défaire un problème déjà prouvé : un non vérifié ne retire aucun
+        // point (`audit::score`), le problème garde les siens.
+        c.verifie &= i.verifie || c.probleme.is_some_and(|n| n >= Niveau::Moyen);
         c.probleme = c.probleme.max(i.probleme);
     }
     relecture_au_bilan(rallumer_si_coupe(c, vivant, etat.as_ref()), vivant, etat.as_ref())
@@ -4478,14 +4480,17 @@ fn relecture_au_bilan(c: Constat, vivant: bool, etat: Option<&Etat>) -> Constat 
     };
     // Une perte pas reprise (même abandonnée, dossier trop grand) est un problème ; un dossier trop grand pour être
     // relu (sans perte) est seulement dit non vérifié, la passe horaire le couvre en partie.
+    // Une perte est un fait (vérifié, moyen au moins) ; sans perte, ce qui n'est pas relu rend le constat non
+    // vérifié, sauf un problème déjà prouvé, qui garde ses points (un non vérifié n'en retire aucun, `audit::score`).
     let probleme = if f.en_retard() {
         c.probleme.max(Some(Niveau::Moyen))
     } else {
         c.probleme
     };
+    let prouve = c.verifie && (f.en_retard() || c.probleme.is_some_and(|n| n >= Niveau::Moyen));
     Constat {
         probleme,
-        verifie: false,
+        verifie: prouve,
         ..c
     }
 }
@@ -7908,7 +7913,8 @@ mod tests {
     }
 
     /// A (relecture AV5) : des fichiers arrivés sans être vus et pas encore repris : le bilan le compte comme un
-    /// problème, pas vérifié ; repris, ou un veilleur mort (déjà dit autrement), rien ne change.
+    /// problème vérifié (la perte est un fait : ses points comptent) ; repris, ou un veilleur mort (déjà dit
+    /// autrement), rien ne change ; un dossier trop grand sans perte : non vérifié.
     #[test]
     fn pertes_pas_reprises_au_bilan() {
         let mut e = etat_vivant();
@@ -7921,7 +7927,7 @@ mod tests {
         let base = juger_bool(true, Some(true), Some(&e), true, Some(true));
         let c = relecture_au_bilan(base.clone(), true, Some(&e));
         assert_eq!(c.probleme, base.probleme.max(Some(Niveau::Moyen)), "{}", c.message);
-        assert!(!c.verifie);
+        assert!(c.verifie && c.coherent());
         assert!(c.message.contains("~/Salon"), "{}", c.message);
         assert_eq!(
             relecture_au_bilan(base.clone(), false, Some(&e)).probleme,
@@ -7942,7 +7948,7 @@ mod tests {
         let base = juger_bool(true, Some(true), Some(&e), true, Some(true));
         let c = relecture_au_bilan(base.clone(), true, Some(&e));
         assert_eq!(c.probleme, base.probleme.max(Some(Niveau::Moyen)));
-        assert!(!c.verifie);
+        assert!(c.verifie);
     }
 
     /// G (relecture AV5) : au démarrage, la relecture part un peu avant le dernier moment à jour, sept jours au plus ;

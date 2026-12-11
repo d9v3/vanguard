@@ -202,6 +202,9 @@ fn presente_ou_effacee(base: &Path, nom: &str) -> bool {
 struct Douteuse {
     raison: String,
     ancienne: Option<String>,
+    /// Changée hors de Vanguard, ou illisible (un dossier ou un lien à sa place) : prouvé par le sceau, pas un simple
+    /// doute (`reference_douteuse`).
+    prouvee: bool,
 }
 
 /// Pourquoi la référence `reference` ne peut pas être crue, s'il le faut. Illisible (un dossier ou un lien à sa
@@ -209,16 +212,20 @@ struct Douteuse {
 fn douteuse(reference: &Path) -> Option<Douteuse> {
     use crate::sceau::Juge;
     let (base, nom) = emplacement(reference);
-    let (raison, contenu) = match crate::sceau::juge_dans(&base, &nom) {
-        Juge::Douteux(d, contenu) => (d.texte().to_string(), contenu),
-        Juge::Illisible(e) => (e, None),
+    let (raison, contenu, prouvee) = match crate::sceau::juge_dans(&base, &nom) {
+        Juge::Douteux(d, contenu) => (d.texte().to_string(), contenu, d == crate::sceau::Doute::HorsVanguard),
+        Juge::Illisible(e) => (e, None, true),
         Juge::Absent | Juge::Cru(_) => return None,
     };
     let ancienne = contenu
         .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o).ok())
         .and_then(|v| v.get("version_vanguard")?.as_str().map(str::to_string))
         .filter(|v| plus_ancienne(v, env!("CARGO_PKG_VERSION")));
-    Some(Douteuse { raison, ancienne })
+    Some(Douteuse {
+        raison,
+        ancienne,
+        prouvee,
+    })
 }
 
 /// `a` est-elle une version plus ancienne que `b` (« 0.87.0 » avant « 0.88.0 ») ?
@@ -1226,13 +1233,14 @@ fn reference_douteuse(d: &Douteuse) -> Constat {
             " Likely cause: it carries version {v}, older than this program, which writes without a seal; the tool that writes the key (deployer.sh, images-cle.sh) must use an up-to-date Vanguard."
         );
     }
-    let niveau = if d.ancienne.is_some() {
-        Niveau::Moyen
-    } else {
-        Niveau::Eleve
-    };
+    // Changée ou illisible sans cause probable : un fait prouvé (le sceau ne colle plus), élevé et vérifié ; un
+    // non vérifié ne retire aucun point (`audit::score`), et un programme qui réécrit la référence ne doit pas faire
+    // monter la note. Réécrite par un Vanguard plus ancien (cause probable) ou seulement douteuse (adoptée, sceaux
+    // refaits) : un doute, moyen et non vérifié.
+    let prouve = d.prouvee && d.ancienne.is_none();
+    let niveau = if prouve { Niveau::Eleve } else { Niveau::Moyen };
     Constat {
-        verifie: false,
+        verifie: prouve,
         ..alerte(CAT, niveau, message)
         .manuel(
             tr!(
@@ -1265,6 +1273,9 @@ fn sans_reference(d_autres: bool, sans: SansReference) -> Option<Constat> {
     if !d_autres {
         return None;
     }
+    // L'identifiant changé sous le jeton d'une clé d'ici est un fait (élevé, vérifié : ses points comptent, un non
+    // vérifié n'en retire aucun, `audit::score`) ; une clé inconnue ou un identifiant illisible, un doute.
+    let prouve = matches!(sans, SansReference::IdentifiantChange);
     let (niveau, message, consigne) = match sans {
         SansReference::IdentifiantChange => (
             Niveau::Eleve,
@@ -1301,7 +1312,7 @@ fn sans_reference(d_autres: bool, sans: SansReference) -> Option<Constat> {
         ),
     };
     Some(Constat {
-        verifie: false,
+        verifie: prouve,
         ..alerte(CAT, niveau, message).manuel(consigne, &[])
     })
 }
@@ -1991,7 +2002,7 @@ mod tests {
         assert!(sans_reference(false, SansReference::IdentifiantChange).is_none());
         assert!(sans_reference(false, SansReference::Inconnue).is_none());
         let c = sans_reference(true, SansReference::IdentifiantChange).unwrap();
-        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Eleve), false));
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Eleve), true));
         assert!(
             c.message.contains("identifiant") || c.message.contains("identifier"),
             "{}",
@@ -2397,7 +2408,7 @@ mod tests {
         let d = douteuse(&reference).unwrap();
         assert!(d.ancienne.is_none(), "{d:?}");
         let c = reference_douteuse(&d);
-        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Eleve), false));
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Eleve), true));
         // Effacée hors de Vanguard : toujours la sienne (douteuse), et l'ordinateur a toujours des références.
         std::fs::remove_file(&reference).unwrap();
         assert_eq!(reference_lue(&base, Some("1A2B-3C4D")), Some(reference.clone()));
