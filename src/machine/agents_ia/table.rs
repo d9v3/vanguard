@@ -1,6 +1,6 @@
 //! LA table des agents d'IA : leurs noms de programme, ce qui les reconnaît dans un chemin ou une ligne de commande,
-//! leurs drapeaux « tout permettre » sous toutes leurs formes, les variables qui déplacent leur dossier ou leur
-//! adresse d'API, et les chemins de leurs réglages (sous Linux et sous Windows). Ce sont des DONNÉES, en un seul
+//! leurs drapeaux « tout permettre » connus, les variables qui déplacent leur dossier ou leur adresse d'API (ou
+//! choisissent leurs permissions), et les chemins de leurs réglages (sous Linux et sous Windows). Ce sont des DONNÉES, en un seul
 //! endroit : aucune règle ne nomme un agent (l'essai `aucune_regle_ne_nomme_un_agent` le garde, sur src/machine et
 //! src/protection ; sauf `agents_ia.rs`, la liste de COM-AGT-002, jusqu'au lot AG-2), et
 //! `vanguard agents --tables` affiche tout pour que la personne relise ce que l'agent qui a écrit ces listes y a mis.
@@ -18,7 +18,8 @@
 pub(crate) enum Forme {
     /// Un interrupteur long : « --yolo », et « --yolo=true » (« =false », « =0 », « =no » le coupent).
     Long(&'static str),
-    /// Un interrupteur court d'une lettre : « -y », seul ou groupé avec d'autres courts (« -dy ») si l'outil groupe.
+    /// Un interrupteur court d'une lettre : « -y », seul ou groupé avec d'autres courts (« -dy ») si l'outil groupe ;
+    /// avec une valeur (« -y=true », « -dy=1 ») : la dernière lettre avant « = », que « =false » coupe.
     Court(char),
     /// Une option et la valeur qui fait tout permettre : « --opt valeur » ou « --opt=valeur » (valeur sans égard à
     /// la casse) ; pour une option courte (« -s »), aussi « -svaleur » et « -s=valeur ».
@@ -53,8 +54,8 @@ pub(crate) struct Agent {
     pub chemins: &'static [&'static str],
     /// Ses drapeaux « tout permettre ».
     pub drapeaux: &'static [Forme],
-    /// Les variables qui déplacent son dossier, son fichier de réglages ou son adresse d'API : une liste FERMÉE de
-    /// noms (jamais leur valeur).
+    /// Les variables qui déplacent son dossier, son fichier de réglages ou son adresse d'API, ou choisissent ses
+    /// permissions : une liste FERMÉE de noms (jamais leur valeur).
     pub variables: &'static [&'static str],
     /// Ses fichiers de réglages sous Linux (« ~ » : le dossier personnel), puis ceux du système (root).
     pub reglages_linux: &'static [&'static str],
@@ -111,6 +112,10 @@ pub(crate) const AGENTS: &[Agent] = &[
         drapeaux: &[
             Forme::Long("--yolo"),
             Forme::Court('y'),
+            // L'alias court écrit avec deux tirets : yargs pose la clé quelle que soit sa longueur, et l'alias vaut
+            // dans les deux sens. raccourci : alias yargs, non vérifié en vrai (le yargs-parser fondu dans le paquet
+            // de Gemini n'a pas été lancé) ; gardé dans le sens sûr, une information de trop au pire.
+            Forme::Long("--y"),
             Forme::Valeur("--approval-mode", "yolo"),
             // yargs accepte aussi la forme en camelCase de chaque option.
             Forme::Valeur("--approvalMode", "yolo"),
@@ -145,8 +150,8 @@ pub(crate) const AGENTS: &[Agent] = &[
             "C:\\ProgramData\\gemini-cli\\policies",
         ],
         note: (
-            "« tout permettre » ne se règle qu'en ligne de commande ; GEMINI_CLI_SYSTEM_SETTINGS_PATH déplace même le fichier du système",
-            "“allow everything” is only set on the command line; GEMINI_CLI_SYSTEM_SETTINGS_PATH even moves the system file",
+            "« tout permettre » ne se règle qu'en ligne de commande ; « --y » : alias yargs, non vérifié en vrai ; GEMINI_CLI_SYSTEM_SETTINGS_PATH déplace même le fichier du système",
+            "“allow everything” is only set on the command line; “--y”: yargs alias, not checked for real; GEMINI_CLI_SYSTEM_SETTINGS_PATH even moves the system file",
         ),
     },
     Agent {
@@ -299,7 +304,19 @@ pub(crate) fn agent_du_nom(nom: &str) -> Option<&'static Agent> {
 /// Windows ramenés à « / », casse ignorée.
 pub(crate) fn agent_du_chemin(chemin: &str) -> Option<&'static Agent> {
     let chemin = chemin.replace('\\', "/").to_lowercase();
-    AGENTS.iter().find(|a| a.chemins.iter().any(|c| chemin.contains(c)))
+    let chemin = chemin.as_str();
+    // Le dossier trouvé le plus loin dans le chemin gagne, pas le premier agent de la table : le paquet le plus
+    // profond est celui qui tourne (« …/claude-code/node_modules/@google/gemini-cli/dist/index.js » est Gemini, lancé
+    // depuis un dépôt nommé claude-code). À égalité de fin, le dossier le plus long.
+    AGENTS
+        .iter()
+        .flat_map(|a| {
+            a.chemins
+                .iter()
+                .filter_map(move |c| chemin.rfind(c).map(|i| (i.saturating_add(c.len()), c.len(), a)))
+        })
+        .max_by_key(|(fin, long, _)| (*fin, *long))
+        .map(|(_, _, a)| a)
 }
 
 /// Un nom de programme ramené à sa forme de la table : sans dossier (« / » ou « \ »), en minuscules, sans extension
@@ -332,8 +349,8 @@ pub(crate) fn afficher() {
         "AI agents Vanguard recognizes (data table)"
     ));
     crate::trp!(
-        "{GRIS}Aucune règle ne nomme un agent (sauf agents_ia.rs, la liste de COM-AGT-002, jusqu'au lot AG-2) : elles lisent cette table, la même pour tous. Elle ne sert qu'à reconnaître, jamais à exempter. Relisez-la : un agent l'a écrite.{RESET}",
-        "{GRIS}No rule names an agent (except agents_ia.rs, the COM-AGT-002 list, until lot AG-2): they read this table, the same for all. It only serves to recognize, never to exempt. Read it over: an agent wrote it.{RESET}"
+        "{GRIS}COM-AGT-007 (bilan et veilleur) lit cette table, la même pour tous. Aucune règle ne nomme un agent, sauf la liste de réglages de COM-AGT-002, qui la rejoindra plus tard. Elle ne sert qu'à reconnaître, jamais à exempter. Relisez-la : un agent l'a écrite.{RESET}",
+        "{GRIS}COM-AGT-007 (check and watcher) reads this table, the same for all. No rule names an agent, except the COM-AGT-002 settings list, which will join it later. It only serves to recognize, never to exempt. Read it over: an agent wrote it.{RESET}"
     );
     let rangee = |etiquette: &str, valeurs: &[&str]| {
         if !valeurs.is_empty() {
@@ -379,8 +396,8 @@ pub(crate) fn afficher() {
     );
     rangee(
         crate::tr!(
-            "interpréteurs (le script suivant compte) :",
-            "interpreters (the next script counts):"
+            "interpréteurs (le dossier de leur script compte, rien après -c) :",
+            "interpreters (their script's folder counts, nothing after -c):"
         ),
         INTERPRETEURS,
     );
@@ -393,8 +410,8 @@ pub(crate) fn afficher() {
     );
     println!();
     crate::trp!(
-        "{GRIS}Variables et réglages : des données seulement pour l'instant ; COM-AGT-007 ne les lit pas encore (COM-AGT-002 lit en partie les réglages, par sa propre liste). La table s'affiche telle quelle : rien de l'ordinateur n'y est montré, rien n'est changé.{RESET}",
-        "{GRIS}Variables and settings: data only for now; COM-AGT-007 does not read them yet (COM-AGT-002 partly reads the settings, from its own list). The table is shown as is: nothing from the computer is shown in it, nothing is changed.{RESET}"
+        "{GRIS}Variables et réglages : des données seulement pour l'instant ; COM-AGT-007 ne les lit pas encore (COM-AGT-002 lit en partie les réglages, par sa propre liste). Un agent copié ou lié sous un autre nom, hors de ses dossiers connus, n'est pas reconnu. La table s'affiche telle quelle : rien de l'ordinateur n'y est montré, rien n'est changé.{RESET}",
+        "{GRIS}Variables and settings: data only for now; COM-AGT-007 does not read them yet (COM-AGT-002 partly reads the settings, from its own list). An agent copied or linked under another name, outside its known folders, is not recognized. The table is shown as is: nothing from the computer is shown in it, nothing is changed.{RESET}"
     );
 }
 
@@ -582,7 +599,7 @@ mod tests {
             (
                 "protection/manifeste.rs",
                 "claude",
-                "les fichiers de l'agent posés sur la clé (outils/claude-cle.sh), comptés au manifeste",
+                "chemins des fichiers de l'agent posés sur la clé par le déploiement (outils/claude-cle.sh), écartés de la comparaison et reposés, comme les binaires de Vanguard",
             ),
             (
                 "protection/manifeste.rs",

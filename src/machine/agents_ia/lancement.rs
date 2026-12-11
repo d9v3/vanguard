@@ -69,13 +69,17 @@ impl Argv {
 }
 
 /// Le premier mot d'un titre réécrit (« npm install paquet » → « npm ») : quand le premier argument contient une
-/// espace et que tous les autres sont vides. Le titre commence par le nom du programme qui l'a posé.
+/// espace et que tous les autres sont vides. Le titre commence par le nom nu du programme qui l'a posé : un premier
+/// mot avec « / » ou « \ » est un chemin à espace (« /home/alice/Mise en place/terminal »), pas un titre.
 fn premier_mot_du_titre(argv: &[String]) -> Option<&str> {
     let (premier, reste) = argv.split_first()?;
     if !premier.contains(char::is_whitespace) || !reste.iter().all(String::is_empty) {
         return None;
     }
-    premier.split_whitespace().next()
+    premier
+        .split_whitespace()
+        .next()
+        .filter(|mot| !mot.contains(['/', '\\']))
 }
 
 /// Le premier mot d'un nom court qui contient une espace (le noyau le reçoit du titre réécrit : « npm install paq »).
@@ -164,21 +168,55 @@ fn interprete(p: Processus) -> bool {
         .any(|c| INTERPRETEURS.contains(&nom_normalise(c).as_str()))
 }
 
-/// Les arguments d'un interpréteur où chercher un dossier de la table : tous, sauf le texte qui suit un « -c » (une
-/// commande ou du code, jamais un chemin).
-fn arguments_d_interpreteur(argv: &[String]) -> impl Iterator<Item = &str> {
-    argv.iter().enumerate().skip(1).filter_map(move |(k, a)| {
-        let texte = k
-            .checked_sub(1)
-            .and_then(|avant| argv.get(avant))
-            .is_some_and(|avant| option_de_commande(avant));
-        (!texte).then_some(a.as_str())
-    })
+/// Les options de node, bun et deno dont la valeur est l'argument suivant, un fichier chargé AVANT le script
+/// (« node -r ./crochet.js …/gemini.js ») : cette valeur n'est pas le script.
+const OPTIONS_A_FICHIER: &[&str] = &[
+    "-r",
+    "--require",
+    "--import",
+    "--loader",
+    "--experimental-loader",
+    "--preload",
+];
+
+/// Un argument qui a la forme d'un script lancé par un interpréteur (son extension).
+fn forme_de_script(a: &str) -> bool {
+    let a = a.to_lowercase();
+    [".js", ".mjs", ".cjs", ".ts", ".mts", ".py", ".sh"]
+        .iter()
+        .any(|ext| a.ends_with(ext))
+}
+
+/// Le script qu'un interpréteur lance, cherché autrement que par `designes` (« bun run …/gemini.js »,
+/// « exec -a x node … », « node -r x …/gemini.js ») : le premier argument après le programme qui n'est ni une option,
+/// ni la valeur d'une option à fichier, et qui a la forme d'un script ou désigne un dossier de la table. Ce qui le
+/// suit est donnée du script, jamais regardé (« node build.js --out /src/opencode/dist » n'est pas OpenCode). Rien
+/// après le « -c » d'un shell : le texte qui suit est une commande. raccourci : une autre option à valeur séparée
+/// dont la valeur a une extension de script est prise pour le script ; l'agent n'est alors pas reconnu par ce repli
+/// (ajouter l'option à `OPTIONS_A_FICHIER` si un vrai lancement le montre).
+fn script_d_interpreteur(argv: &[String]) -> Option<&str> {
+    let mut valeur = false;
+    for a in argv.iter().skip(1) {
+        if std::mem::take(&mut valeur) {
+            continue;
+        }
+        if option_de_commande(a) {
+            return None;
+        }
+        if a.starts_with('-') {
+            valeur = OPTIONS_A_FICHIER.contains(&a.as_str());
+            continue;
+        }
+        if forme_de_script(a) || table::agent_du_chemin(a).is_some() {
+            return Some(a.as_str());
+        }
+    }
+    None
 }
 
 /// L'agent de la table que ce processus fait tourner : par ce que lance sa ligne de commande (nom ou dossier, et le
 /// premier mot d'un titre réécrit), puis par son programme ; pour un interpréteur (« bun run …/gemini.js »,
-/// « exec -a x node … »), par un dossier de la table dans n'importe lequel de ses arguments ; enfin par son nom court.
+/// « exec -a x node … »), par le dossier de son script (`script_d_interpreteur`) ; enfin par son nom court.
 pub(crate) fn agent_de(p: Processus) -> Option<&'static Agent> {
     designes(p.argv)
         .into_iter()
@@ -187,7 +225,7 @@ pub(crate) fn agent_de(p: Processus) -> Option<&'static Agent> {
         .find_map(|c| table::agent_du_nom(&nom_normalise(c)).or_else(|| table::agent_du_chemin(c)))
         .or_else(|| {
             interprete(p)
-                .then(|| arguments_d_interpreteur(p.argv).find_map(table::agent_du_chemin))
+                .then(|| script_d_interpreteur(p.argv).and_then(table::agent_du_chemin))
                 .flatten()
         })
         .or_else(|| table::agent_du_nom(&nom_normalise(p.nom)))
@@ -302,11 +340,7 @@ pub(crate) fn drapeau_de(agent: &Agent, argv: &[String]) -> Option<Forme> {
 pub(crate) fn juger(lance: Processus, ancetres: &[Processus]) -> Option<SansGardeFou> {
     let agent = agent_de(lance)?;
     let drapeau = drapeau_de(agent, lance.argv)?;
-    let (rang_installeur, installeur) = ancetres
-        .iter()
-        .enumerate()
-        .find_map(|(k, a)| Some((k, installeur_de(*a)?)))
-        .unzip();
+    let (rang_installeur, installeur) = installeur_dans(ancetres).unzip();
     Some(SansGardeFou {
         agent,
         drapeau,
@@ -320,11 +354,29 @@ pub(crate) fn juger(lance: Processus, ancetres: &[Processus]) -> Option<SansGard
     })
 }
 
+/// Le premier installeur de la lignée (du parent vers le plus ancien) et sa place (0 : le parent).
+pub(crate) fn installeur_dans(ancetres: &[Processus]) -> Option<(usize, &'static str)> {
+    ancetres
+        .iter()
+        .enumerate()
+        .find_map(|(k, a)| Some((k, installeur_de(*a)?)))
+}
+
 /// Un agent de la table sans drapeau vu, mais dont les arguments ne se lisent pas en entier (`EtatArgv`) : ni
-/// « sans drapeau » ni sain, « non vérifié ». `None` : pas un agent, un drapeau vu (c'est `juger`), ou lu en entier.
-pub(crate) fn non_verifie(lance: Processus) -> Option<&'static Agent> {
+/// « sans drapeau » ni sain, « non vérifié » ; rendu avec l'état qui le dit. `None` : pas un agent, un drapeau vu
+/// (c'est `juger`), ou lu en entier. Un seul argument avec une espace, pour un agent reconnu par autre chose que lui
+/// (son programme, son nom court) : un titre réécrit qui a pris toute la place, ses vrais arguments perdus
+/// (`EtatArgv::Reecrit`). Un chemin à espace qui désigne lui-même l'agent (« /opt/Mes outils/claude ») reste complet.
+pub(crate) fn non_verifie(lance: Processus) -> Option<(&'static Agent, EtatArgv)> {
     let agent = agent_de(lance)?;
-    (lance.etat != EtatArgv::Complet && drapeau_de(agent, lance.argv).is_none()).then_some(agent)
+    let titre_seul = matches!(lance.argv, [seul] if seul.contains(char::is_whitespace)
+        && table::agent_du_nom(&nom_normalise(seul)).or_else(|| table::agent_du_chemin(seul)).is_none());
+    let etat = if lance.etat == EtatArgv::Complet && titre_seul {
+        EtatArgv::Reecrit
+    } else {
+        lance.etat
+    };
+    (etat != EtatArgv::Complet && drapeau_de(agent, lance.argv).is_none()).then_some((agent, etat))
 }
 
 /// Une ligne de commande écrite (Windows, ou une ligne déjà jointe) coupée en arguments : aux espaces, sauf entre
@@ -359,29 +411,47 @@ pub(crate) fn decouper(ligne: &str) -> Vec<String> {
     args
 }
 
-/// Ce qu'on juge au plus d'une ligne de commande (comme le veilleur) : 16 Kio.
+/// Ce qu'on juge au plus d'une ligne de commande (le veilleur, et au bilan tout programme qui n'est pas un agent) :
+/// 16 Kio.
+#[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))] // lue aux NUL sous Linux seulement
 pub(crate) const CMDLINE_MAX: usize = 16 << 10;
 /// Ce qu'on en lit (le veilleur) : un octet de plus que `CMDLINE_MAX`, pour savoir si elle a été coupée.
 #[cfg(target_os = "linux")]
-pub(crate) const CMDLINE_LU: u64 = 16_385;
+#[allow(clippy::as_conversions)] // usize → u64, sans perte sur les cibles de Vanguard (64 bits) ; try_from n'est pas const
+pub(crate) const CMDLINE_LU: u64 = CMDLINE_MAX as u64 + 1;
+/// Ce qu'on juge au plus de la ligne d'un agent au bilan (`chasse::en_marche_de`) : 2 Mio, pour qu'un long texte
+/// placé avant le drapeau (« claude -p "<17 Kio>" --dangerously-skip-permissions ») ne le cache pas.
+pub(crate) const CMDLINE_AGENT_MAX: usize = 2 << 20;
 
 /// Les arguments d'une ligne de commande lue en octets (séparés par des NUL : un argument qui contient une espace
-/// reste entier), jugés sur `CMDLINE_MAX` octets au plus. Au-delà, coupée : le dernier morceau, peut-être coupé, est
-/// retiré.
+/// reste entier), jugés sur `CMDLINE_MAX` octets au plus (`argv_des_octets_jusqu_a`).
 #[cfg(any(test, target_os = "linux"))]
 pub(crate) fn argv_des_octets(octets: &[u8]) -> Argv {
-    let coupee = octets.len() > CMDLINE_MAX;
-    let octets = octets.get(..CMDLINE_MAX).unwrap_or(octets);
+    argv_des_octets_jusqu_a(octets, CMDLINE_MAX)
+}
+
+/// `argv_des_octets` sur `borne` octets au plus. Au-delà, coupée : le dernier morceau, peut-être coupé, est retiré ;
+/// si la coupe tombe juste après un NUL, le dernier argument lu est entier et reste.
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn argv_des_octets_jusqu_a(octets: &[u8], borne: usize) -> Argv {
+    let coupee = octets.len() > borne;
+    let octets = octets.get(..borne).unwrap_or(octets);
+    if octets.is_empty() {
+        return Argv::de(Vec::new());
+    }
     let mut args: Vec<String> = octets
         .split(|&b| b == 0)
         .map(|m| String::from_utf8_lossy(m).into_owned())
         .collect();
-    // Le NUL final laisse un morceau vide.
-    if args.last().is_some_and(String::is_empty) {
+    // Le NUL final laisse un morceau vide : sans lui, le dernier morceau est coupé en plein argument.
+    let fin_sur_un_nul = octets.last() == Some(&0);
+    if fin_sur_un_nul {
         args.pop();
     }
     if coupee {
-        args.pop();
+        if !fin_sur_un_nul {
+            args.pop();
+        }
         return Argv {
             args,
             etat: EtatArgv::Coupe,
@@ -614,6 +684,9 @@ mod tests {
             ("gemini", &["--approval-mode", "yolo"]),
             ("gemini", &["--approval-mode=yolo"]),
             ("gemini", &["--approvalMode=yolo"]),
+            // L'alias court écrit avec deux tirets (yargs) : non vérifié en vrai, gardé dans le sens sûr.
+            ("gemini", &["--y"]),
+            ("gemini", &["--y", "-p", "x"]),
             // OpenAI
             ("codex", &["--dangerously-bypass-approvals-and-sandbox"]),
             ("codex", &["exec", "--yolo", "x"]),
@@ -701,6 +774,55 @@ mod tests {
         // Un titre ne compte que si les autres arguments sont vides : « npm install » écrit en texte n'est pas npm.
         assert_eq!(installeur_de(proc_("outil", &v(&["outil", "npm install x"]))), None);
         assert_eq!(installeur_de(proc_("outil", &v(&["npm install x", "y"]))), None);
+        // Un chemin à espace n'est pas un titre : « /home/alice/Mise en place/terminal » n'est pas mise.
+        for chemin in [
+            "/home/alice/Mise en place/terminal",
+            "/opt/uv tools/bin/x",
+            r"C:\npm outils\x.exe",
+        ] {
+            assert_eq!(installeur_de(proc_("terminal", &v(&[chemin]))), None, "{chemin}");
+            assert_eq!(
+                installeur_de(proc_("terminal", &v(&[chemin, "", ""]))),
+                None,
+                "{chemin}"
+            );
+        }
+    }
+
+    /// Un seul argument avec une espace, pour un agent reconnu par son programme ou son nom court : un titre qui a
+    /// pris toute la place, « non vérifié ». Un chemin à espace qui désigne l'agent lui-même reste lu en entier.
+    #[test]
+    fn titre_seul_non_verifie() {
+        let juge = |nom: &str, chemin: Option<&str>, argv: &[&str]| {
+            let argv = v(argv);
+            non_verifie(Processus {
+                nom,
+                chemin,
+                argv: &argv,
+                etat: Argv::de(argv.clone()).etat,
+            })
+            .map(|(a, e)| (a.nom, e))
+        };
+        let claude = Some("/usr/lib/claude-code/claude");
+        assert_eq!(
+            juge("claude", claude, &["claude cherche partout"]),
+            Some(("Claude Code", EtatArgv::Reecrit))
+        );
+        assert_eq!(
+            juge("claude", None, &["un titre quelconque"]),
+            Some(("Claude Code", EtatArgv::Reecrit))
+        );
+        assert_eq!(juge("claude", None, &["/opt/Mes outils/claude"]), None);
+        assert_eq!(
+            juge(
+                "node",
+                None,
+                &["/home/alice/Mes outils/node_modules/@anthropic-ai/claude-code/cli.js"]
+            ),
+            None
+        );
+        // Un seul argument sans espace : lu en entier.
+        assert_eq!(juge("claude", claude, &["claude"]), None);
     }
 
     /// Des arguments qui ne se lisent pas en entier : l'agent sans drapeau vu n'est pas sain, il est « non vérifié ».
@@ -714,7 +836,7 @@ mod tests {
                 argv: &argv,
                 etat,
             })
-            .map(|a| a.nom)
+            .map(|(a, _)| a.nom)
         };
         assert_eq!(Argv::de(v(&["claude", "", ""])).etat, EtatArgv::Reecrit);
         assert_eq!(Argv::de(Vec::new()).etat, EtatArgv::Vide);
@@ -757,6 +879,26 @@ mod tests {
         let mut pile = b"claude\0".to_vec();
         pile.resize(CMDLINE_MAX, b'y');
         assert_eq!(argv_des_octets(&pile).etat, EtatArgv::Complet);
+        // La coupe tombe juste après un NUL : le dernier argument lu est entier, il reste (le drapeau est vu).
+        let drapeau = "--dangerously-skip-permissions";
+        let mut juste = b"claude\0-p\0".to_vec();
+        juste.resize(CMDLINE_MAX - drapeau.len() - 2, b'x');
+        juste.push(0);
+        juste.extend(drapeau.as_bytes());
+        juste.push(0);
+        assert_eq!(juste.len(), CMDLINE_MAX);
+        juste.extend(b"suite\0");
+        let a = argv_des_octets(&juste);
+        assert_eq!(a.etat, EtatArgv::Coupe);
+        assert_eq!(a.args.last().map(String::as_str), Some(drapeau), "{:?}", a.args.len());
+        assert_eq!(a.args.len(), 4);
+        // Au bilan, un agent est lu jusqu'à 2 Mio.
+        assert_eq!(
+            argv_des_octets_jusqu_a(&long, CMDLINE_AGENT_MAX).etat,
+            EtatArgv::Complet
+        );
+        #[cfg(target_os = "linux")]
+        assert_eq!(CMDLINE_LU, u64::try_from(CMDLINE_MAX).unwrap() + 1);
     }
 
     /// Un interpréteur lancé autrement que « node script » : le dossier de l'agent dans n'importe quel argument.
@@ -810,11 +952,64 @@ mod tests {
             ),
             Some("Claude Code")
         );
+        // « node -r ./crochet.js …/cli.js » : la valeur de -r est chargée avant, ce n'est pas le script.
+        assert_eq!(
+            cas(
+                "node",
+                Some("/usr/bin/node"),
+                &[
+                    "x",
+                    "-r",
+                    "./crochet.js",
+                    "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+                    "--dangerously-skip-permissions"
+                ]
+            ),
+            Some("Claude Code")
+        );
         // Le texte qui suit le « -c » d'un shell est une commande : ni désigné, ni cherché.
         let texte = v(&["sh", "-c", "/usr/lib/claude-code/claude --yolo"]);
         assert!(agent_de(proc_("sh", &texte)).is_none());
         let texte = v(&["bash", "-lc", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"]);
         assert!(agent_de(proc_("bash", &texte)).is_none());
+        // Une donnée du script n'est pas l'agent : seul le script compte, ce qui le suit est à lui.
+        for argv in [
+            &[
+                "bash",
+                "/home/alice/install.sh",
+                "-f",
+                "/home/alice/.local/share/mise/installs/cursor-agent/x",
+            ][..],
+            &["node", "build.js", "--out", "/src/opencode/dist", "--auto"][..],
+            &["python3", "outil.py", "-xf", "/tmp/cursor-agent/a.tar"][..],
+        ] {
+            let argv = v(argv);
+            assert!(agent_de(proc_(&argv[0], &argv)).is_none(), "{argv:?}");
+        }
+    }
+
+    /// Un chemin qui nomme deux agents : le dossier trouvé le plus loin gagne (le paquet le plus profond tourne).
+    #[test]
+    fn correspondance_la_plus_profonde() {
+        let nom = |c: &str| table::agent_du_chemin(c).map(|a| a.nom);
+        assert_eq!(
+            nom("/home/alice/claude-code/node_modules/@google/gemini-cli/dist/index.js"),
+            Some("Gemini CLI")
+        );
+        assert_eq!(
+            nom("/home/alice/gemini-cli/node_modules/@anthropic-ai/claude-code/cli.js"),
+            Some("Claude Code")
+        );
+        let argv = v(&[
+            "node",
+            "/home/alice/claude-code/node_modules/@google/gemini-cli/dist/index.js",
+            "--yolo",
+        ]);
+        let agent = agent_de(proc_("node", &argv)).unwrap();
+        assert_eq!(
+            (agent.nom, drapeau_de(agent, &argv)),
+            ("Gemini CLI", Some(Forme::Long("--yolo")))
+        );
     }
 
     #[test]
