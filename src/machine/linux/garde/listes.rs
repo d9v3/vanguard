@@ -546,9 +546,10 @@ mod tests {
         std::fs::write(&bonne, [[1u8; 32], [2u8; 32]].concat()).unwrap();
         match lire(&bonne, moi) {
             Ok(l) => assert_eq!(l.nombre(), 2),
-            Err(e) if e.contains("os error 38") || e.contains("non local") => {
+            Err(e) if e.contains("os error 38") || e.contains("non local") || e.contains("os error 18") => {
                 return crate::essais::saute(
-                    "openat2 absent, ou dossier des essais sur un système de fichiers non local",
+                    "openat2 absent, ou dossier des essais sur un système de fichiers non local ou monté sous \
+                     un parent au compte (sous-volume : EXDEV)",
                 );
             }
             Err(e) => panic!("{e}"),
@@ -613,8 +614,10 @@ mod tests {
         };
         let sig = match lire_sous(&depart_, &relatif.join("l.bin"), moi, None) {
             Ok((sig, _)) => sig,
-            Err(e) if e.contains("os error 38") || e.contains("non local") => {
-                return crate::essais::saute("openat2 absent, ou système de fichiers non local");
+            Err(e) if e.contains("os error 38") || e.contains("non local") || e.contains("os error 18") => {
+                return crate::essais::saute(
+                    "openat2 absent, ou système de fichiers non local ou monté sous un parent au compte (EXDEV)",
+                );
             }
             Err(e) => panic!("{e}"),
         };

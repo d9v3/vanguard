@@ -936,7 +936,17 @@ mod tests {
         let moi = crate::socle::uid();
         let (depart, relatif) = super::super::listes::depart(&dossier, moi).unwrap();
         let relue = |nom: &str| super::super::listes::lire_sous(&depart, &relatif.join(nom), moi, None);
-        assert_eq!(relue(LISTE_SHA256).unwrap().1.unwrap().nombre(), 2);
+        match relue(LISTE_SHA256) {
+            Ok((_, l)) => assert_eq!(l.unwrap().nombre(), 2),
+            // EXDEV : un parent au compte est sur un autre système de fichiers (le garde refuse de le traverser).
+            Err(e) if e.contains("os error 38") || e.contains("non local") || e.contains("os error 18") => {
+                return crate::essais::saute(
+                    "openat2 absent, ou dossier des essais sur un système de fichiers non local ou monté sous \
+                     un parent au compte (sous-volume : EXDEV)",
+                );
+            }
+            Err(e) => panic!("{e}"),
+        }
         assert!(relue(LISTE_MD5).unwrap().1.is_some());
         assert_eq!(std::fs::metadata(&dossier).unwrap().mode() & 0o777, 0o700);
     }
