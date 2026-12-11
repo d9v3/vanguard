@@ -1,7 +1,8 @@
 //! LA table des agents d'IA : leurs noms de programme, ce qui les reconnaît dans un chemin ou une ligne de commande,
 //! leurs drapeaux « tout permettre » sous toutes leurs formes, les variables qui déplacent leur dossier ou leur
 //! adresse d'API, et les chemins de leurs réglages (sous Linux et sous Windows). Ce sont des DONNÉES, en un seul
-//! endroit : aucune règle ne nomme un agent (l'essai `aucune_regle_ne_nomme_un_agent` le garde), et
+//! endroit : aucune règle ne nomme un agent (l'essai `aucune_regle_ne_nomme_un_agent` le garde, sur src/machine et
+//! src/protection ; sauf `agents_ia.rs`, la liste de COM-AGT-002, jusqu'au lot AG-2), et
 //! `vanguard agents --tables` affiche tout pour que la personne relise ce que l'agent qui a écrit ces listes y a mis.
 //!
 //! La table sert à AJOUTER du regard (reconnaître un agent, lire ses drapeaux), jamais à en retirer : aucune entrée
@@ -331,8 +332,8 @@ pub(crate) fn afficher() {
         "AI agents Vanguard recognizes (data table)"
     ));
     crate::trp!(
-        "{GRIS}Aucune règle ne nomme un agent : elles lisent cette table, la même pour tous. Elle ne sert qu'à reconnaître, jamais à exempter. Relisez-la : un agent l'a écrite.{RESET}",
-        "{GRIS}No rule names an agent: they read this table, the same for all. It only serves to recognize, never to exempt. Read it over: an agent wrote it.{RESET}"
+        "{GRIS}Aucune règle ne nomme un agent (sauf agents_ia.rs, la liste de COM-AGT-002, jusqu'au lot AG-2) : elles lisent cette table, la même pour tous. Elle ne sert qu'à reconnaître, jamais à exempter. Relisez-la : un agent l'a écrite.{RESET}",
+        "{GRIS}No rule names an agent (except agents_ia.rs, the COM-AGT-002 list, until lot AG-2): they read this table, the same for all. It only serves to recognize, never to exempt. Read it over: an agent wrote it.{RESET}"
     );
     let rangee = |etiquette: &str, valeurs: &[&str]| {
         if !valeurs.is_empty() {
@@ -392,8 +393,8 @@ pub(crate) fn afficher() {
     );
     println!();
     crate::trp!(
-        "{GRIS}Variables et réglages : des données seulement pour l'instant ; Vanguard ne les lit pas encore. Rien n'est lu pour cet affichage.{RESET}",
-        "{GRIS}Variables and settings: data only for now; Vanguard does not read them yet. Nothing is read for this display.{RESET}"
+        "{GRIS}Variables et réglages : des données seulement pour l'instant ; COM-AGT-007 ne les lit pas encore (COM-AGT-002 lit en partie les réglages, par sa propre liste). La table s'affiche telle quelle : rien de l'ordinateur n'y est montré, rien n'est changé.{RESET}",
+        "{GRIS}Variables and settings: data only for now; COM-AGT-007 does not read them yet (COM-AGT-002 partly reads the settings, from its own list). The table is shown as is: nothing from the computer is shown in it, nothing is changed.{RESET}"
     );
 }
 
@@ -426,6 +427,10 @@ fn en_lignes(valeurs: &[&str], largeur: usize) -> Vec<String> {
     lignes
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "essais : un débordement y fait échouer l'essai"
+)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -500,11 +505,56 @@ mod tests {
         }
     }
 
-    /// Le code des règles du bilan et du veilleur (src/machine, et la garde du blocage), commentaires et essais
-    /// ôtés, ne contient aucun nom d'agent de la table : une règle qui dirait « si c'est tel agent » pourrait
-    /// l'exempter, et c'est un agent qui écrit ce code. Hors de cette table, seul `agents_ia.rs` en garde encore :
-    /// raccourci : sa liste de fichiers de réglages (COM-AGT-002) y reste jusqu'au lot qui la lira depuis cette table
-    /// (AG-2) ; la retirer de l'exception à ce moment-là.
+    /// Le code `code` sans ses modules d'essais (`#[cfg(test)] mod x { … }`), qui ont le droit de fabriquer des
+    /// lignées d'agents ; le reste du fichier, après eux compris, est gardé. `structure` : le même texte sans
+    /// commentaires ni chaînes (même longueur), où les accolades se comptent sans se tromper.
+    fn sans_modules_d_essais(code: &str, structure: &str) -> String {
+        let mut garde = code.as_bytes().to_vec();
+        let s = structure.as_bytes();
+        let mut depuis = 0;
+        while let Some(i) = structure.get(depuis..).and_then(|r| r.find("#[cfg(test)]")) {
+            let i = depuis + i;
+            let Some(fin) = structure[i..].find(['{', ';']).map(|k| i + k) else {
+                break;
+            };
+            depuis = fin + 1;
+            if s[fin] == b';' || !structure[i..fin].split_whitespace().any(|m| m == "mod") {
+                continue;
+            }
+            let mut profondeur = 0usize;
+            let mut k = fin;
+            while k < s.len() {
+                match s[k] {
+                    b'{' => profondeur += 1,
+                    b'}' => {
+                        profondeur -= 1;
+                        if profondeur == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                k += 1;
+            }
+            assert!(profondeur == 0, "module d'essais sans fin");
+            for b in &mut garde[i..=k] {
+                if *b != b'\n' {
+                    *b = b' ';
+                }
+            }
+            depuis = k + 1;
+        }
+        String::from_utf8_lossy(&garde).into_owned()
+    }
+
+    /// Le code des règles (src/machine et src/protection), commentaires et modules d'essais ôtés, ne contient aucun
+    /// nom d'agent de la table (en mot entier), ni son éditeur, ni un morceau de ses dossiers (« @anthropic-ai »,
+    /// « gemini-cli ») : une règle qui dirait « si c'est tel agent » pourrait l'exempter, et c'est un agent qui écrit
+    /// ce code. Hors de cette table, seul `agents_ia.rs` en garde encore : raccourci : sa liste de fichiers de
+    /// réglages (COM-AGT-002) y reste jusqu'au lot qui la lira depuis cette table (AG-2) ; la retirer de l'exception à
+    /// ce moment-là. Les autres exceptions sont nommées une à une, fichier et mot, avec leur raison. « google » en mot
+    /// seul n'est pas cherché (DNS, navigateurs, adresses : partout ailleurs) ; « @google » l'est. Une chaîne
+    /// construite morceau par morceau (« cl » + « aude ») échappe à cet essai : la relecture la voit.
     #[test]
     fn aucune_regle_ne_nomme_un_agent() {
         fn fichiers(dossier: &std::path::Path, tous: &mut Vec<std::path::PathBuf>) {
@@ -520,13 +570,59 @@ mod tests {
         let racine = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut tous = Vec::new();
         fichiers(&racine.join("src/machine"), &mut tous);
-        tous.push(racine.join("src/protection/blocage/gardes.rs"));
+        fichiers(&racine.join("src/protection"), &mut tous);
         let exceptions = ["agents_ia/table.rs", "machine/agents_ia.rs"];
+        // (fichier, mot, raison) : ce qui nomme un agent sans être une règle qui le juge.
+        let admis: &[(&str, &str, &str)] = &[
+            (
+                "protection/blocage/gestes.rs",
+                "claude",
+                "la copie d'un réglage de .claude corrigé par COM-AGT-002 : un refus de plus, pas une exemption",
+            ),
+            (
+                "protection/manifeste.rs",
+                "claude",
+                "les fichiers de l'agent posés sur la clé (outils/claude-cle.sh), comptés au manifeste",
+            ),
+            (
+                "protection/manifeste.rs",
+                "claude-code",
+                "même chose : sa clé de signature",
+            ),
+            (
+                "protection/manifeste.rs",
+                "claude code",
+                "même chose : son nom dans un message",
+            ),
+            (
+                "protection/secrets_git.rs",
+                "anthropic",
+                "le préfixe d'une clé d'API, cherchée comme secret",
+            ),
+            (
+                "protection/secrets_git.rs",
+                "openai",
+                "le préfixe d'une clé d'API, cherchée comme secret",
+            ),
+        ];
         let mut noms: Vec<String> = Vec::new();
         for a in AGENTS {
             noms.extend(a.programmes.iter().map(|p| (*p).to_string()));
             noms.push(a.nom.to_lowercase());
+            noms.extend(
+                a.editeur
+                    .split_whitespace()
+                    .next()
+                    .map(str::to_lowercase)
+                    .filter(|e| e != "google"),
+            );
+            for c in a.chemins {
+                noms.push(c.trim_matches('/').to_string());
+                noms.extend(c.split('/').filter(|m| m.starts_with('@')).map(str::to_string));
+            }
         }
+        noms.sort();
+        noms.dedup();
         let mut fautes = Vec::new();
         let mut lus = 0;
         for f in &tous {
@@ -538,19 +634,48 @@ mod tests {
                 continue;
             }
             let texte = std::fs::read_to_string(f).unwrap();
-            // Le code seul : sans commentaires (les chaînes restent : c'est là qu'un nom se cacherait), et sans le
-            // module d'essais, qui a le droit de fabriquer des lignées d'agents.
-            let code = crate::menu::tests::blanchi(&texte, false).to_lowercase();
-            let code = code.find("#[cfg(test)]\nmod ").map_or(code.as_str(), |i| &code[..i]);
+            // Le code seul : sans commentaires (les chaînes restent : c'est là qu'un nom se cacherait), et sans les
+            // modules d'essais.
+            let code = sans_modules_d_essais(
+                &crate::menu::tests::blanchi(&texte, false),
+                &crate::menu::tests::blanchi(&texte, true),
+            )
+            .to_lowercase();
             lus += 1;
             for n in &noms {
-                if code.contains(n.as_str()) {
+                if contient_mot(&code, n) && !admis.iter().any(|(f, m, _)| chemin.ends_with(f) && m == n) {
                     fautes.push(format!("{chemin} : « {n} »"));
                 }
             }
         }
-        assert!(lus > 100, "{lus} fichiers lus seulement");
+        assert!(lus > 200, "{lus} fichiers lus seulement");
         assert!(fautes.is_empty(), "nom d'agent hors de la table : {fautes:?}");
+    }
+
+    /// `mot` dans `texte`, entier : ni lettre, ni chiffre, ni « _ » collé devant ou derrière (« ngrok » n'est pas
+    /// « grok », « .claude » est « claude »).
+    fn contient_mot(texte: &str, mot: &str) -> bool {
+        let de_mot = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        texte
+            .match_indices(mot)
+            .any(|(i, _)| !de_mot(texte[..i].chars().next_back()) && !de_mot(texte[i + mot.len()..].chars().next()))
+    }
+
+    /// Seuls les modules d'essais sont ôtés : le code qui les suit reste lu.
+    #[test]
+    fn modules_d_essais_seuls_otes() {
+        let texte = "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn b() { let x = \"}\"; }\n}\nfn apres() { \"claude\" }\n#[cfg(test)]\nuse x;\n";
+        let code = sans_modules_d_essais(
+            &crate::menu::tests::blanchi(texte, false),
+            &crate::menu::tests::blanchi(texte, true),
+        );
+        assert!(
+            code.contains("fn a()") && code.contains("\"claude\"") && code.contains("use x;"),
+            "{code}"
+        );
+        assert!(!code.contains("fn b()"), "{code}");
+        assert!(contient_mot("x(\".claude\")", "claude") && !contient_mot("ngrok.io", "grok"));
+        assert!(!contient_mot("dans_claude", "claude") && contient_mot("claude", "claude"));
     }
 
     #[test]
