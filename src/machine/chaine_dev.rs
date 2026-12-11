@@ -782,11 +782,22 @@ struct Touchee<'a> {
 }
 
 impl Touchee<'_> {
+    /// Critique au catalogue KEV ; Info quand tous ses avis disent seulement « plus maintenue » (RustSec
+    /// `unmaintained` : aucune faille connue, un conseil de remplacement) ; moyen sinon. Une vraie faille garde sa
+    /// gravité, et un avis « code non sûr » (mémoire) ou une note informative restent moyens : ils peuvent cacher
+    /// une faille.
     fn niveau(&self) -> Niveau {
-        if self.au_kev.is_empty() {
-            Niveau::Moyen
-        } else {
+        if !self.au_kev.is_empty() {
             Niveau::Critique
+        } else if !self.avis.is_empty()
+            && self
+                .avis
+                .iter()
+                .all(|a| a.touche.informatif == Some(Informatif::NonMaintenu))
+        {
+            Niveau::Info
+        } else {
+            Niveau::Moyen
         }
     }
 
@@ -1001,9 +1012,12 @@ pub(crate) fn juger_failles(
         }
     }
     reserves.extend(recherche);
-    // Celle du catalogue KEV d'abord, puis la plus probable selon l'EPSS, puis par nom.
+    // Celle du catalogue KEV d'abord, puis les failles avant les « plus maintenue » (Info) : une faille n'est jamais
+    // poussée dans le résumé du reste par des avis informatifs ; puis la plus probable selon l'EPSS, puis par nom.
     touchees.sort_by(|a, b| {
-        classement_epss::comparer(!a.au_kev.is_empty(), a.score(), !b.au_kev.is_empty(), b.score())
+        b.niveau()
+            .cmp(&a.niveau())
+            .then_with(|| classement_epss::comparer(!a.au_kev.is_empty(), a.score(), !b.au_kev.is_empty(), b.score()))
             .then(a.paquet.cmp(b.paquet))
     });
     let reste = touchees.split_off(touchees.len().min(ALERTES_MAX));
@@ -1048,19 +1062,24 @@ pub(crate) fn juger_failles(
             ),
         ));
     } else if constats.is_empty() {
-        constats.push(ok(
-            CAT,
-            if locks == 0 {
-                trf!("Aucun Cargo.lock dans : {dossiers}.", "No Cargo.lock in: {dossiers}.")
-            } else {
+        constats.push(if locks == 0 {
+            // Aucun projet Rust : rien à juger, et c'est prouvé ; pas de note des projets de code (`note_projets`).
+            super::sans_objet(
+                CAT,
+                crate::modele::Absence::Logiciel,
+                trf!("Aucun Cargo.lock dans : {dossiers}.", "No Cargo.lock in: {dossiers}."),
+            )
+        } else {
+            ok(
+                CAT,
                 trf!(
                     "Aucune faille connue (RustSec, GHSA) parmi {juges} bibliothèques Rust de {locks} Cargo.lock \
                      ({dossiers}){notes}.",
                     "No known flaw (RustSec, GHSA) among {juges} Rust libraries in {locks} Cargo.lock files \
                      ({dossiers}){notes}."
-                )
-            },
-        ));
+                ),
+            )
+        });
     }
     constats
 }

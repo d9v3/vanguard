@@ -983,7 +983,8 @@ fn juge_sur_les_copies() {
             c[0].message
         );
         assert!(c[0].message.contains("CVE-2026-0099"));
-        assert_eq!(c[1].probleme, Some(crate::risk::Niveau::Moyen));
+        // « Plus maintenue » seul : une information, pas une faille (lot « une note qui dit vrai »).
+        assert_eq!(c[1].probleme, Some(crate::risk::Niveau::Info));
         let informatif = if anglais {
             "no longer maintained"
         } else {

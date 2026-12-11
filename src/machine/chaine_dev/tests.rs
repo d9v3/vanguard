@@ -563,17 +563,43 @@ fn reserves_du_catalogue_kev() {
     assert!(en[1].message.contains("KEV catalog: copie"), "{}", en[1].message);
 }
 
-/// Un avis informatif de RustSec (plus maintenue, code non sûr) n'est pas dit « faille » ; au moins moyen.
+/// Un avis informatif de RustSec (plus maintenue, code non sûr) n'est pas dit « faille ». Lot « une note qui dit
+/// vrai » : « plus maintenue » seul est une information (aucune faille connue) ; « code non sûr », une note, ou un
+/// « plus maintenue » à côté d'une vraie faille restent moyens, et une CVE du catalogue KEV, critique.
 #[test]
 fn informatif_dit_autrement() {
+    use crate::protection::osv::fiche::Informatif;
     let mut a = faille("RUSTSEC-2026-0030", "vieille-inventee", "0", "9.0.0", &[]);
-    a.touche.informatif = Some(crate::protection::osv::fiche::Informatif::NonMaintenu);
+    a.touche.informatif = Some(Informatif::NonMaintenu);
     let r = recherche(vec![(
         "/p/Cargo.lock",
         vec![paquet(Ecosysteme::Crates, "vieille-inventee", Some("1.0.0"))],
     )]);
+    let c = juger_failles(&r, || Source::Lue(base_failles(vec![a.clone()])), &mut |_| panic!());
+    assert_eq!(c[0].probleme, Some(Niveau::Info));
+    for genre in [Informatif::NonSur, Informatif::Note] {
+        let mut autre = a.clone();
+        autre.touche.informatif = Some(genre);
+        let c = juger_failles(&r, || Source::Lue(base_failles(vec![autre])), &mut |_| panic!());
+        assert_eq!(c[0].probleme, Some(Niveau::Moyen), "{genre:?}");
+    }
+    let vraie = faille("RUSTSEC-2026-0031", "vieille-inventee", "0", "9.0.0", &[]);
+    let c = juger_failles(
+        &r,
+        || Source::Lue(base_failles(vec![a.clone(), vraie])),
+        &mut |_| panic!(),
+    );
+    assert_eq!(c[0].probleme, Some(Niveau::Moyen), "une vraie faille garde sa gravité");
+    let mut au_kev = a.clone();
+    au_kev.cves = vec!["CVE-2026-4005".into()];
+    let mut demandees = Vec::new();
+    let c = juger_failles(
+        &r,
+        || Source::Lue(base_failles(vec![au_kev])),
+        &mut sources_inventees(&["CVE-2026-4005"], &[], &mut demandees),
+    );
+    assert_eq!(c[0].probleme, Some(Niveau::Critique));
     let c = juger_failles(&r, || Source::Lue(base_failles(vec![a])), &mut |_| panic!());
-    assert_eq!(c[0].probleme, Some(Niveau::Moyen));
     assert!(
         c[0].message.contains("signalée par RustSec (plus maintenue)"),
         "{}",
