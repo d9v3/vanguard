@@ -1373,20 +1373,15 @@ impl Veilleur {
             self.table.revoir_les_racines(&toujours_vanguard);
             return None;
         }
-        let maintenant = Instant::now();
-        if maintenant.duration_since(self.rafale.0) >= Duration::from_secs(1) {
-            self.rafale = (maintenant, 0);
-        }
-        self.rafale.1 = self.rafale.1.saturating_add(1);
         // Le programme tenu d'abord (il part vite), puis ses enfants, puis ce qui se lit de lui.
-        let lu = if self.rafale.1 > LECTURES_PAR_SECONDE {
+        let lu = if compter_lancement(&mut self.rafale, Instant::now()) {
+            lire_un_lancement(pid)
+        } else {
             Lu {
                 lecture: Lecture::NonLu,
                 tenu: None,
                 enfants: None,
             }
-        } else {
-            lire_un_lancement(pid)
         };
         let soi = crate::protection::cle::soi::Soi::courant();
         let mut l = porter_lancement(
@@ -1396,16 +1391,29 @@ impl Veilleur {
             &|p, chemin| soi.est_moi(p, chemin),
             &toujours_vanguard,
         );
-        // Les relectures des ancêtres d'un agent comptent dans la rafale, comme un lancement lu : 500 lancements
-        // d'agent par seconde ne font pas 32 000 lectures de /proc. Au-delà, l'ancêtre compte par son nom, et c'est dit.
-        let reste = usize::try_from(LECTURES_PAR_SECONDE.saturating_sub(self.rafale.1)).unwrap_or(0);
-        l.relectures = l.relectures.min(reste);
-        self.rafale.1 = self
-            .rafale
-            .1
-            .saturating_add(u32::try_from(l.relectures).unwrap_or(u32::MAX));
+        l.relectures = debiter_relectures(&mut self.rafale, l.relectures);
         Some(l)
     }
+}
+
+/// Compte un lancement dans la rafale de la seconde (`(début, compte)`) : `true` s'il se lit encore (au plus
+/// `LECTURES_PAR_SECONDE` lectures de /proc par seconde, relectures d'ancêtres comprises).
+fn compter_lancement(rafale: &mut (Instant, u32), maintenant: Instant) -> bool {
+    if maintenant.duration_since(rafale.0) >= Duration::from_secs(1) {
+        *rafale = (maintenant, 0);
+    }
+    rafale.1 = rafale.1.saturating_add(1);
+    rafale.1 <= LECTURES_PAR_SECONDE
+}
+
+/// Les relectures d'ancêtres voulues (`Lance::relectures`), débitées de la rafale comme des lancements lus : 500
+/// lancements d'agent par seconde ne font pas 32 000 lectures de /proc. Rend celles qui restent permises ; au-delà,
+/// l'ancêtre compte par son nom, et c'est dit.
+fn debiter_relectures(rafale: &mut (Instant, u32), voulues: usize) -> usize {
+    let reste = usize::try_from(LECTURES_PAR_SECONDE.saturating_sub(rafale.1)).unwrap_or(0);
+    let permises = voulues.min(reste);
+    rafale.1 = rafale.1.saturating_add(u32::try_from(permises).unwrap_or(u32::MAX));
+    permises
 }
 
 /// Ce qui est lu d'un programme lancé, dans cet ordre.
@@ -1467,15 +1475,20 @@ fn porter_lancement(
         table.noter_debut(pid, tenu.as_ref().map(|t| t.debut));
     }
     table.revoir_les_racines(encore);
-    // Les ancêtres ne servent qu'au jugement d'un agent d'IA : copiés pour lui seul, maintenant que leurs fiches
-    // existent encore.
-    let agent = matches!(&lecture, Lecture::Complet(p) if agent_lu(p).is_some());
+    // Les ancêtres ne servent qu'au jugement d'un agent d'IA qui a quelque chose à juger (un drapeau, ou des
+    // arguments lus en partie) : copiés pour lui seul, maintenant que leurs fiches existent encore, et seuls ceux-là
+    // sont débités de la rafale. Un agent sans drapeau, lu en entier, ne coûte qu'un lancement : huit d'entre eux
+    // dans la seconde ne rendent plus le veilleur aveugle aux lancements suivants.
+    let ancetres = match &lecture {
+        Lecture::Complet(p) if agent_a_juger(p) => table.ancetres(pid),
+        _ => Vec::new(),
+    };
     Lance {
         pid,
         parent: en_marche.and_then(|p| p.parent).or_else(|| table.parent(pid)),
         lignee: table.lignee(pid),
-        ancetres: if agent { table.ancetres(pid) } else { Vec::new() },
-        relectures: if agent { ANCETRES_RELUS_MAX } else { 0 },
+        relectures: ancetres.len().min(ANCETRES_RELUS_MAX),
+        ancetres,
         de_vanguard: table.de_vanguard(pid),
         lecture,
         tenu,
@@ -1592,15 +1605,19 @@ fn surveille_de_pres(l: &Lance, fichiers: &mut crate::protection::sources::Fichi
     })
 }
 
-/// L'agent de la table qu'un lancement lu fait tourner (`agents_ia::lancement::agent_de`), ou `None`.
-fn agent_lu(p: &EnMarche) -> Option<&'static crate::machine::agents_ia::table::Agent> {
+/// Un lancement lu qui est un agent de la table avec quelque chose à juger : un drapeau « tout permettre »
+/// (`lancement::juger`), ou des arguments lus en partie (`lancement::non_verifie`). Le même test que la tête de
+/// `juger_agent`.
+fn agent_a_juger(p: &EnMarche) -> bool {
+    use crate::machine::agents_ia::lancement::{self, Processus};
     let a = chasse::argv_de(p);
-    crate::machine::agents_ia::lancement::agent_de(crate::machine::agents_ia::lancement::Processus {
+    let lance = Processus {
         nom: &p.nom,
         chemin: p.chemin.as_deref(),
         argv: &a.args,
         etat: a.etat,
-    })
+    };
+    lancement::juger(lance, &[]).is_some() || lancement::non_verifie(lance).is_some()
 }
 
 /// Au plus tant d'ancêtres relus dans /proc pour juger un agent (autant que la table en remonte, `CHAINE_MAX`) : les
@@ -1617,10 +1634,11 @@ struct Relu {
 /// Le début de la clé d'une alerte d'agent d'IA.
 const AGENT: &str = "agent|";
 
-/// Ce qui suit ce séparateur dans une clé ne compte que pour le débit (`noter`) : l'alerte déclarée normale l'est
-/// sans lui. Une alerte grave d'agent y met le numéro et le départ de son installeur : une alerte n'en cache pas une
-/// autre, d'un autre installeur, pendant six heures ; mais « claude sous npx », déclaré normal par la personne, se tait
-/// sous chaque npx, et claude sous pip alerte toujours.
+/// Ce qui suit ce séparateur dans la clé d'une alerte d'agent (`AGENT`) ne compte que pour le débit (`noter`) :
+/// l'alerte déclarée normale l'est sans lui. Une alerte grave d'agent y met le numéro et le départ de son installeur :
+/// une alerte n'en cache pas une autre, d'un autre installeur, pendant six heures ; mais « claude sous npx », déclaré
+/// normal par la personne, se tait sous chaque npx sans autre installeur dans la lignée, et claude sous pip, ou sous
+/// pip puis npx, alerte toujours (la clé des normales nomme tous les installeurs). Une lignée non lue y met sa cause.
 const POUR_LE_DEBIT: &str = "|@";
 
 /// COM-AGT-007 au lancement : un agent de la table lancé avec un drapeau « tout permettre », jugé par la même
@@ -1628,8 +1646,12 @@ const POUR_LE_DEBIT: &str = "|@";
 /// information (au journal seulement) sinon ; un agent sans drapeau vu dont les arguments ne se lisent pas en entier
 /// est dit « non vérifié » : une alerte si un installeur est dans sa lignée (un long texte avant le drapeau suffirait à
 /// le cacher), une information sinon. Une lignée qui n'a pas pu être lue jusqu'au bout (plus de `CHAINE_MAX`
-/// ancêtres, ou relectures retenues par la rafale) n'est jamais « aucun installeur vu » : un agent à drapeau y fait une
-/// alerte « non vérifiée ». Rien n'est arrêté ni gelé.
+/// ancêtres, ou relectures retenues par la rafale) n'est jamais « aucun installeur vu » : un agent à drapeau, ou aux
+/// arguments non vérifiés, y fait une alerte « non vérifiée ». Rien n'est arrêté ni gelé.
+/// raccourci : les arguments sont lus sur 16 Kio (`CMDLINE_LU`) ; un interpréteur dont le script est au-delà (un long
+/// texte avant lui : « node --title=<17 Kio> …/gemini.js --yolo ») n'est pas reconnu comme agent au lancement, et
+/// rien n'est dit. Le bilan le voit (2 Mio, `chasse::argv_au_bilan`) ; relire 2 Mio à chaque lancement coupé
+/// coûterait trop sous une rafale. À améliorer avec un budget de relectures longues à part.
 ///
 /// Les ancêtres (`Lance::relectures` au plus) sont relus dans /proc (`relire` : exe, cmdline et status, son départ lu
 /// avant et après) seulement pour un agent avec un drapeau ou des arguments lus en partie, et ne comptent par ce qui
@@ -1646,6 +1668,10 @@ fn juger_agent(l: &Lance, debut_lance: Option<u64>, relire: &dyn Fn(u32) -> Opti
         return None;
     }
     let Lecture::Complet(p) = &l.lecture else { return None };
+    // Rien à juger (pas un agent, ou lu en entier sans drapeau) : aucun ancêtre relu.
+    if !agent_a_juger(p) {
+        return None;
+    }
     let ses_argv = chasse::argv_de(p);
     let lance = Processus {
         nom: &p.nom,
@@ -1653,10 +1679,6 @@ fn juger_agent(l: &Lance, debut_lance: Option<u64>, relire: &dyn Fn(u32) -> Opti
         argv: &ses_argv.args,
         etat: ses_argv.etat,
     };
-    // Rien à juger (pas un agent, ou lu en entier sans drapeau) : aucun ancêtre relu.
-    if lancement::juger(lance, &[]).is_none() && lancement::non_verifie(lance).is_none() {
-        return None;
-    }
     let relus_max = l.relectures.min(ANCETRES_RELUS_MAX);
     let mut borne = debut_lance;
     let relus: Vec<(String, Option<String>, Argv, Option<u64>)> = l
@@ -1688,15 +1710,34 @@ fn juger_agent(l: &Lance, debut_lance: Option<u64>, relire: &dyn Fn(u32) -> Opti
         })
         .collect();
     // La lignée lue jusqu'au bout : chaque ancêtre relu, et la table remontée jusqu'à init (ou moins de `CHAINE_MAX`).
+    // raccourci : une lignée arrêtée sur une fiche manquante de la table (éviction, course), pendant des pertes
+    // d'événements, ou un ancêtre dont la relecture a échoué (il compte alors par son nom) passe pour lue en entier ;
+    // un installeur au-dessus n'est pas vu, sans que ce soit dit. À améliorer au lot AG-2, après avoir vérifié sur une
+    // vraie session que la lignée ordinaire arrive bien à init.
     let non_relus = l.ancetres.len().saturating_sub(relus_max);
     let tronquee = l.ancetres.len() >= CHAINE_MAX && l.ancetres.last().is_some_and(|(pid, _)| *pid != 1);
     let lignee_entiere = non_relus == 0 && !tronquee;
+    // La cause d'une lignée non lue, pour le texte et pour le débit (une alerte par agent et par cause en 6 heures,
+    // pas une par lancement) : trop longue, ou la rafale a retenu les relectures.
+    let cause = if tronquee { "longue" } else { "rafale" };
     let pas_lue = || {
-        trf!(
+        let mut texte = trf!(
             " Lignée non lue en entier ({} ancêtre(s) remonté(s), {non_relus} non relu(s)) : un installeur plus haut n'est pas vérifié.",
             " Lineage not read in full ({} ancestor(s) followed, {non_relus} not reread): an installer higher up is not checked.",
             l.ancetres.len()
-        )
+        );
+        texte.push_str(if tronquee {
+            tr!(
+                " Une lignée aussi longue n'est pas ordinaire : un paquet piégé peut l'allonger exprès pour cacher son installeur.",
+                " Such a long lineage is not ordinary: a booby-trapped package can lengthen it on purpose to hide its installer."
+            )
+        } else {
+            tr!(
+                " Trop de lancements à la fois : les ancêtres comptent par leur nom seulement.",
+                " Too many starts at once: the ancestors count by their name only."
+            )
+        });
+        texte
     };
     let lignee = lignee_montree(&l.lignee);
     let nom = chasse::nom_montre(&p.nom);
@@ -1709,12 +1750,27 @@ fn juger_agent(l: &Lance, debut_lance: Option<u64>, relire: &dyn Fn(u32) -> Opti
             .map_or_else(|| "-".to_string(), |d| d.to_string());
         format!("{POUR_LE_DEBIT}{pid}-{debut}")
     };
+    // La clé des normales d'un agent sous installeur nomme TOUS les installeurs lus dans sa lignée (« npx+pip ») :
+    // « claude sous npx », déclaré normal, ne tait pas claude sous pip puis npx.
+    let installeurs = lancement::installeurs_dans(&ancetres).join("+");
     let Some(j) = lancement::juger(lance, &ancetres) else {
         let (agent, etat) = lancement::non_verifie(lance)?;
         let pourquoi = chasse::pourquoi_non_lu(etat, lancement::CMDLINE_MAX);
+        // Un long texte avant le drapeau ne cache que des arguments coupés ; vides ou réécrits, ils sont illisibles.
+        let cache = if etat == lancement::EtatArgv::Coupe {
+            tr!(
+                " Un long texte placé avant le drapeau suffit à le cacher.",
+                " A long text placed before the flag is enough to hide it."
+            )
+        } else {
+            tr!(
+                " Arguments illisibles : drapeaux non vérifiés.",
+                " Arguments unreadable: flags not checked."
+            )
+        };
         if let Some((k, installeur)) = lancement::installeur_dans(&ancetres) {
             return Some(Alerte {
-                cle: format!("{AGENT}{}|{installeur}|non-verifie{}", agent.nom, installeur_vu(k)),
+                cle: format!("{AGENT}{}|{installeurs}|non-verifie{}", agent.nom, installeur_vu(k)),
                 grave: true,
                 genre: Genre::Veilleur,
                 titre: tr!(
@@ -1723,8 +1779,8 @@ fn juger_agent(l: &Lance, debut_lance: Option<u64>, relire: &dyn Fn(u32) -> Opti
                 )
                 .to_string(),
                 texte: trf!(
-                    "« {nom} » (PID {}) : {}, lancé par {installeur}, {pourquoi} : ses drapeaux ne sont pas vérifiés ; lignée : {lignee} ; vu au lancement par le veilleur. Sous un installeur, c'est la forme de l'attaque s1ngularity, et un long texte placé avant le drapeau suffit à le cacher. Ne rien arrêter à la hâte : vanguard depanner traces garde ses traces.",
-                    "“{nom}” (PID {}): {}, started by {installeur}, {pourquoi}: its flags are not checked; lineage: {lignee}; seen at start by the watcher. Under an installer, this is the shape of the s1ngularity attack, and a long text placed before the flag is enough to hide it. Do not stop anything in a hurry: vanguard depanner traces keeps its traces.",
+                    "« {nom} » (PID {}) : {}, lancé par {installeur}, {pourquoi} : ses drapeaux ne sont pas vérifiés ; lignée : {lignee} ; vu au lancement par le veilleur. Sous un installeur, c'est la forme de l'attaque s1ngularity.{cache} Ne rien arrêter à la hâte : vanguard depanner traces garde ses traces.",
+                    "“{nom}” (PID {}): {}, started by {installeur}, {pourquoi}: its flags are not checked; lineage: {lignee}; seen at start by the watcher. Under an installer, this is the shape of the s1ngularity attack.{cache} Do not stop anything in a hurry: vanguard depanner traces keeps its traces.",
                     l.pid,
                     agent.nom
                 ),
@@ -1736,16 +1792,29 @@ fn juger_agent(l: &Lance, debut_lance: Option<u64>, relire: &dyn Fn(u32) -> Opti
             l.pid,
             agent.nom
         );
-        if !lignee_entiere {
-            texte.push_str(&pas_lue());
+        if lignee_entiere {
+            return Some(Alerte {
+                cle: format!("{AGENT}{}|non-verifie", agent.nom),
+                grave: false,
+                genre: Genre::Veilleur,
+                titre: tr!(
+                    "Vanguard : agent d'IA aux arguments non vérifiés",
+                    "Vanguard: AI agent with unchecked arguments"
+                )
+                .to_string(),
+                texte,
+            });
         }
+        // Arguments ET lignée non lus : deux inconnues ne pèsent jamais moins qu'une seule (chacune seule alerte).
+        texte.push_str(&pas_lue());
+        texte.push_str(cache);
         return Some(Alerte {
-            cle: format!("{AGENT}{}|non-verifie", agent.nom),
-            grave: false,
+            cle: format!("{AGENT}{}|non-verifie|lignee-non-lue{POUR_LE_DEBIT}{cause}", agent.nom),
+            grave: true,
             genre: Genre::Veilleur,
             titre: tr!(
-                "Vanguard : agent d'IA aux arguments non vérifiés",
-                "Vanguard: AI agent with unchecked arguments"
+                "Vanguard : agent d'IA, arguments et lignée non vérifiés",
+                "Vanguard: AI agent, arguments and lineage not checked"
             )
             .to_string(),
             texte,
@@ -1754,8 +1823,9 @@ fn juger_agent(l: &Lance, debut_lance: Option<u64>, relire: &dyn Fn(u32) -> Opti
     let drapeau = j.drapeau.texte();
     let (cle, grave, titre, texte) = match (j.installeur, j.rang_installeur) {
         (Some(installeur), Some(k)) => (
-            // Grave : la clé des normales nomme l'agent et l'installeur ; celle du débit, l'installeur lui-même.
-            format!("{AGENT}{}|{installeur}{}", j.agent.nom, installeur_vu(k)),
+            // Grave : la clé des normales nomme l'agent et les installeurs de la lignée ; celle du débit, le plus
+            // proche lui-même.
+            format!("{AGENT}{}|{installeurs}{}", j.agent.nom, installeur_vu(k)),
             true,
             tr!(
                 "Vanguard : agent d'IA lancé sans garde-fou par un installeur",
@@ -1769,15 +1839,15 @@ fn juger_agent(l: &Lance, debut_lance: Option<u64>, relire: &dyn Fn(u32) -> Opti
             ),
         ),
         _ if !lignee_entiere => (
-            format!("{AGENT}{}|lignee-non-lue{POUR_LE_DEBIT}{}", j.agent.nom, l.pid),
+            format!("{AGENT}{}|lignee-non-lue{POUR_LE_DEBIT}{cause}", j.agent.nom),
             true,
             tr!(
                 "Vanguard : agent d'IA lancé sans garde-fou, lignée non vérifiée",
                 "Vanguard: AI agent started without safeguards, lineage not checked"
             ),
             trf!(
-                "« {nom} » (PID {}) : {} avec {drapeau}, aucun installeur vu dans ce qui a été lu ; lignée : {lignee} ; vu au lancement par le veilleur.{} Une lignée aussi longue n'est pas ordinaire : un paquet piégé peut l'allonger exprès pour cacher son installeur.",
-                "“{nom}” (PID {}): {} with {drapeau}, no installer seen in what was read; lineage: {lignee}; seen at start by the watcher.{} Such a long lineage is not ordinary: a booby-trapped package can lengthen it on purpose to hide its installer.",
+                "« {nom} » (PID {}) : {} avec {drapeau}, aucun installeur vu dans ce qui a été lu ; lignée : {lignee} ; vu au lancement par le veilleur.{}",
+                "“{nom}” (PID {}): {} with {drapeau}, no installer seen in what was read; lineage: {lignee}; seen at start by the watcher.{}",
                 l.pid,
                 j.agent.nom,
                 pas_lue()
@@ -3287,6 +3357,12 @@ fn noter(a: &Alerte, etat: &mut Etat, debit: &mut Debit) {
     // Déclarée normale ici (« Ce que Vanguard a appris ») : ni notée ni notifiée, tant que le choix vaut. Lu
     // seulement quand le débit la laisserait passer : une alerte répétée mille fois ne relit pas mille fois la liste.
     let normale = || crate::protection::normales::est_normale(&cle);
+    // Sauf une alerte d'agent à clé du débit à part (une par installeur lancé) : la normale est lue AVANT le débit,
+    // sinon chaque lancement déclaré normal prendrait une place du journal et des notifications aux autres alertes.
+    // Une lecture de la liste par lancement d'agent à juger, bornée par la rafale.
+    if debit_a_part(&a.cle).is_some() && normale() {
+        return;
+    }
     let quand = maintenant();
     let rapprochee = a.cle.starts_with(RAPPROCHEE);
     match debit.decider(&cle_du_debit(&a.cle, quand), a.grave, quand) {
@@ -3305,9 +3381,15 @@ fn noter(a: &Alerte, etat: &mut Etat, debit: &mut Debit) {
 }
 
 /// La clé sous laquelle une alerte se déclare normale : la sienne, sans ce qui ne compte que pour le débit
-/// (`POUR_LE_DEBIT`).
+/// (`POUR_LE_DEBIT`, dans une alerte d'agent seulement).
 fn cle_des_normales(cle: &str) -> &str {
-    cle.split_once(POUR_LE_DEBIT).map_or(cle, |(c, _)| c)
+    debit_a_part(cle).map_or(cle, |(c, _)| c)
+}
+
+/// Une clé d'alerte d'agent (`AGENT`) coupée au marqueur du débit : (clé des normales, part du débit). Une autre
+/// alerte garde sa clé entière : un chemin ou un nom choisi par le processus (« /tmp/outil|@x ») n'est jamais coupé.
+fn debit_a_part(cle: &str) -> Option<(&str, &str)> {
+    cle.starts_with(AGENT).then(|| cle.split_once(POUR_LE_DEBIT)).flatten()
 }
 
 /// Le début de la clé d'une alerte de surveillance rapprochée (`blocage::surveiller::alerte`).
@@ -5343,6 +5425,267 @@ mod tests {
         let vue = |pid: u32| alertes.iter().any(|a| a.texte.contains(&format!("(PID {pid})")));
         assert!(!vue(7201), "claude sous npx, déclaré normal, se tait");
         assert!(vue(7301), "claude sous pip alerte toujours");
+    }
+
+    /// 25 lancements d'un agent déclaré normal (chacun sous un autre npx : une autre clé du débit) ne prennent aucune
+    /// place du débit : une alerte grave d'une autre clé, ensuite, est encore notée et notifiée.
+    #[test]
+    fn normales_hors_debit() {
+        let relire = |_: u32| None;
+        let sous = |pid: u32| Lance {
+            pid,
+            ancetres: vec![(pid - 1, "pnpm".to_string())],
+            ..lance(
+                Lecture::Complet(en_marche(pid, "codex", Some("codex --yolo"))),
+                &["pnpm", "codex"],
+                false,
+            )
+        };
+        let premiere = juger_agent(&sous(8101), Some(100), &relire).unwrap();
+        assert!(
+            premiere.grave && premiere.cle.starts_with("agent|Codex CLI|pnpm|@8100-"),
+            "{premiere:?}"
+        );
+        crate::protection::normales::declarer(
+            &crate::protection::normales::cle_veilleur(cle_des_normales(&premiere.cle)),
+            "veilleur",
+            &premiere.titre,
+            &premiere.texte,
+        )
+        .unwrap();
+        let mut etat = Etat::default();
+        let mut debit = Debit::default();
+        for k in 0..25u32 {
+            let a = juger_agent(&sous(8201 + 2 * k), Some(100), &relire).unwrap();
+            noter(&a, &mut etat, &mut debit);
+        }
+        assert_eq!(
+            debit.decider("programme suspect|/tmp/inventee", true, maintenant()),
+            Decision::Noter { notifier: true },
+            "le débit a été pris par des alertes déclarées normales : {debit:?}"
+        );
+    }
+
+    /// La clé des normales nomme tous les installeurs de la lignée : « Gemini CLI sous npx » déclaré normal tait
+    /// npx → gemini, jamais pip → npx → gemini (un maillon « npx » glissé sous pip).
+    #[test]
+    fn normale_par_tous_les_installeurs() {
+        let relire = |_: u32| None;
+        let sous = |pid: u32, installeurs: &[&str]| Lance {
+            pid,
+            ancetres: installeurs
+                .iter()
+                .zip(1u32..)
+                .map(|(n, k)| (pid - k, (*n).to_string()))
+                .collect(),
+            ..lance(
+                Lecture::Complet(en_marche(pid, "gemini", Some("gemini --yolo"))),
+                &["gemini"],
+                false,
+            )
+        };
+        let npx = juger_agent(&sous(9101, &["npx"]), Some(100), &relire).unwrap();
+        assert_eq!(cle_des_normales(&npx.cle), "agent|Gemini CLI|npx");
+        crate::protection::normales::declarer(
+            &crate::protection::normales::cle_veilleur(cle_des_normales(&npx.cle)),
+            "veilleur",
+            &npx.titre,
+            &npx.texte,
+        )
+        .unwrap();
+        let deux = juger_agent(&sous(9301, &["npx", "pip"]), Some(100), &relire).unwrap();
+        assert!(
+            deux.grave && cle_des_normales(&deux.cle) == "agent|Gemini CLI|npx+pip",
+            "{deux:?}"
+        );
+        let mut etat = Etat::default();
+        let mut debit = Debit::default();
+        noter(
+            &juger_agent(&sous(9201, &["npx"]), Some(100), &relire).unwrap(),
+            &mut etat,
+            &mut debit,
+        );
+        noter(&deux, &mut etat, &mut debit);
+        let alertes = tableau::alertes();
+        let vue = |pid: u32| alertes.iter().any(|a| a.texte.contains(&format!("(PID {pid})")));
+        assert!(!vue(9201), "npx → gemini, déclaré normal, se tait");
+        assert!(vue(9301), "pip → npx → gemini alerte");
+    }
+
+    /// Seule une clé d'agent se coupe au marqueur du débit : un chemin choisi par le processus qui contient « |@ »
+    /// garde sa clé entière, et la normale de « /tmp/a » ne le tait pas.
+    #[test]
+    fn cle_entiere_hors_des_agents() {
+        assert_eq!(
+            cle_des_normales("dossier temporaire|/tmp/a|@b"),
+            "dossier temporaire|/tmp/a|@b"
+        );
+        assert_eq!(cle_des_normales("agent|Claude Code|npm|@42-7"), "agent|Claude Code|npm");
+        crate::protection::normales::declarer(
+            &crate::protection::normales::cle_veilleur("dossier temporaire|/tmp/inventee-a"),
+            "veilleur",
+            "titre",
+            "texte",
+        )
+        .unwrap();
+        let a = Alerte {
+            cle: "dossier temporaire|/tmp/inventee-a|@b".to_string(),
+            grave: false,
+            genre: Genre::Veilleur,
+            titre: "Vanguard : programme suspect lancé".to_string(),
+            texte: "« inventee » (PID 9901) lancé depuis /tmp".to_string(),
+        };
+        noter(&a, &mut Etat::default(), &mut Debit::default());
+        assert!(
+            tableau::alertes().iter().any(|x| x.texte.contains("(PID 9901)")
+                && x.cle.as_deref() == Some("veilleur|dossier temporaire|/tmp/inventee-a|@b")),
+            "la clé entière est notée, pas tue par la normale de /tmp/inventee-a"
+        );
+    }
+
+    /// Neuf agents sans drapeau, lus en entier, avec trois ancêtres chacun, dans la même seconde : rien à juger, donc
+    /// aucune relecture débitée ; le lancement ordinaire qui suit se lit encore (pas `NonLu`).
+    #[test]
+    fn agent_sans_drapeau_ne_prend_pas_le_budget() {
+        let tous = |_: u32| true;
+        let non = |_: u32, _: Option<&str>| false;
+        let encore = |_: u32, _: Option<u64>| false;
+        let mut t = Table::default();
+        let lu = |pid: u32, parent: u32, nom: &str| EnMarche {
+            parent: Some(parent),
+            ..en_marche(pid, nom, Some(nom))
+        };
+        t.lancement(10, Some(&lu(10, 1, "bash")), false, false, &tous);
+        t.lancement(11, Some(&lu(11, 10, "sh")), false, false, &tous);
+        t.lancement(12, Some(&lu(12, 11, "sh")), false, false, &tous);
+        let mut rafale = (Instant::now(), 0u32);
+        let quand = rafale.0;
+        // Les 491 premiers lancements de la seconde, ordinaires.
+        for _ in 0..491 {
+            assert!(compter_lancement(&mut rafale, quand));
+        }
+        for k in 0..9u32 {
+            assert!(compter_lancement(&mut rafale, quand));
+            let agent = EnMarche {
+                parent: Some(12),
+                ..en_marche(100 + k, "claude", Some("claude -p bonjour"))
+            };
+            let l = porter_lancement(
+                &mut t,
+                100 + k,
+                Lu {
+                    tenu: None,
+                    enfants: None,
+                    lecture: Lecture::Complet(agent),
+                },
+                &non,
+                &encore,
+            );
+            assert_eq!((l.relectures, l.ancetres.len()), (0, 0), "rien à juger, rien à relire");
+            assert_eq!(debiter_relectures(&mut rafale, l.relectures), 0);
+        }
+        assert!(
+            !compter_lancement(&mut rafale, quand),
+            "le 501e de la seconde n'est pas lu"
+        );
+        // Un agent à drapeau, lui, débite ses ancêtres (trois, pas 64).
+        let mut rafale = (quand, 0u32);
+        let agent = EnMarche {
+            parent: Some(12),
+            ..en_marche(200, "claude", Some("claude --dangerously-skip-permissions"))
+        };
+        let l = porter_lancement(
+            &mut t,
+            200,
+            Lu {
+                tenu: None,
+                enfants: None,
+                lecture: Lecture::Complet(agent),
+            },
+            &non,
+            &encore,
+        );
+        assert_eq!(l.relectures, 3);
+        assert_eq!(debiter_relectures(&mut rafale, l.relectures), 3);
+        assert_eq!(rafale.1, 3);
+    }
+
+    /// 70 shells emboîtés ET des arguments coupés sans drapeau vu : deux inconnues font une alerte grave, jamais une
+    /// information muette.
+    #[test]
+    fn arguments_et_lignee_non_lus_grave() {
+        use crate::machine::agents_ia::lancement::{Argv, EtatArgv};
+        let tous = |_: u32| true;
+        let mut t = Table::default();
+        let lu = |pid: u32, parent: u32, nom: &str| EnMarche {
+            parent: Some(parent),
+            ..en_marche(pid, nom, Some(nom))
+        };
+        t.lancement(10, Some(&lu(10, 1, "npm")), false, false, &tous);
+        for pid in 11..=80u32 {
+            t.lancement(pid, Some(&lu(pid, pid - 1, "sh")), false, false, &tous);
+        }
+        let mut agent = EnMarche {
+            parent: Some(80),
+            ..en_marche(81, "claude", Some("claude -p x"))
+        };
+        agent.argv = Some(Argv {
+            args: vec!["claude".to_string(), "-p".to_string()],
+            etat: EtatArgv::Coupe,
+        });
+        t.lancement(81, Some(&agent), false, false, &tous);
+        let relire = |pid: u32| {
+            Some(Relu {
+                p: en_marche(pid, "sh", Some("sh -c x")),
+                debut: u64::from(pid),
+            })
+        };
+        let l = Lance {
+            ancetres: t.ancetres(81),
+            relectures: ANCETRES_RELUS_MAX,
+            ..lance(Lecture::Complet(agent), &["sh", "claude"], false)
+        };
+        let a = juger_agent(&l, Some(1000), &relire).unwrap();
+        assert!(a.grave, "{a:?}");
+        assert_eq!(cle_des_normales(&a.cle), "agent|Claude Code|non-verifie|lignee-non-lue");
+        assert!(
+            a.texte.contains("aussi longue") && a.texte.contains("long texte"),
+            "{}",
+            a.texte
+        );
+    }
+
+    /// Une lignée courte que la rafale n'a pas laissé relire : le texte dit la rafale, pas une lignée « aussi
+    /// longue » ; la clé du débit nomme la cause, pas le numéro de l'agent (une alerte par cause en 6 heures).
+    #[test]
+    fn lignee_non_relue_par_la_rafale() {
+        let l = |pid: u32| Lance {
+            pid,
+            ancetres: vec![
+                (299, "bash".to_string()),
+                (298, "sh".to_string()),
+                (297, "bash".to_string()),
+            ],
+            relectures: 0,
+            ..lance(
+                Lecture::Complet(en_marche(pid, "claude", Some("claude --dangerously-skip-permissions"))),
+                &["bash", "claude"],
+                false,
+            )
+        };
+        let a = juger_agent(&l(300), Some(100), &|_| None).unwrap();
+        assert!(
+            a.grave && a.cle.starts_with("agent|Claude Code|lignee-non-lue"),
+            "{a:?}"
+        );
+        assert!(
+            !a.texte.contains("aussi longue") && a.texte.contains("Trop de lancements à la fois"),
+            "{}",
+            a.texte
+        );
+        let b = juger_agent(&l(301), Some(100), &|_| None).unwrap();
+        assert_eq!(a.cle, b.cle);
+        assert!(a.cle.ends_with("|@rafale"), "{}", a.cle);
     }
 
     /// Un programme lancé dont l'empreinte est connue (MalwareBazaar) est certain, jugé sur l'inode qu'il tourne ; un
