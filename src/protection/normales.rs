@@ -510,10 +510,15 @@ fn confirmes(
 /// ou une autre réponse : rien ne change pour elle.
 fn confirmer_le_prix(titre: &str, prix: &str) -> bool {
     use crate::selection::{Ligne, choisir_sans_defaut};
-    println!();
-    afficher_aligne("  ", &format!("{} : {prix}", affichable(titre)), 2, "");
     let oui = tr!("o", "y");
-    let lignes = vec![
+    // Le titre et le prix DANS le menu : imprimés avant, ils disparaîtraient quand le menu se dessine.
+    let mut lignes = vec![Ligne::Texte(String::new())];
+    lignes.extend(
+        envelopper(&trf!("{} : {prix}", "{}: {prix}", affichable(titre)), LARGEUR - 2)
+            .into_iter()
+            .map(|l| Ligne::Texte(format!("  {l}"))),
+    );
+    lignes.extend([
         Ligne::Texte(String::new()),
         Ligne::choix(
             oui,
@@ -522,7 +527,7 @@ fn confirmer_le_prix(titre: &str, prix: &str) -> bool {
         ),
         Ligne::choix("↵", tr!("Non", "No"), tr!("rien ne change", "nothing changes")),
         Ligne::Texte(String::new()),
-    ];
+    ]);
     let r = choisir_sans_defaut(
         &lignes,
         tr!(
