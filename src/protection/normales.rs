@@ -378,6 +378,14 @@ pub(crate) fn section() {
             );
             if let Some(cle) = &a.cle {
                 afficher_aligne("     ", &trf!("Concerne : {}", "Concerns: {}", concerne(cle)), 5, GRIS);
+                if let Some(p) = prix(cle) {
+                    afficher_aligne(
+                        &format!("     {}⚠{RESET} ", couleur(crate::risk::Niveau::Eleve)),
+                        &p,
+                        7,
+                        "",
+                    );
+                }
             }
         }
     }
@@ -417,6 +425,12 @@ pub(crate) fn section() {
             ));
         }
     }
+    // Une alerte d'agent ne se tait qu'après une confirmation à part, son prix redit : jamais par un numéro tapé
+    // parmi d'autres.
+    let faits = confirmes(faits, confirmer_le_prix);
+    if faits.is_empty() {
+        return;
+    }
     // Les choix seuls, posés sur la liste relue sous le verrou : celle lue avant la question a pu changer depuis.
     match sous_verrou(&crate::socle::dossier_local(), "normales/section", |n| {
         appliquer(n, &faits);
@@ -437,6 +451,97 @@ pub(crate) fn section() {
         }
         Err(e) => trp!("  ✖ Impossible d'enregistrer ({e}).", "  ✖ Could not save ({e})."),
     }
+}
+
+/// Le prix de déclarer normale une alerte d'agent d'IA du veilleur (`veilleur|agent|<agent>|<suite>`, voir
+/// `veilleur::juger_agent`) : ce qui se taira avec elle, dit là où la personne décide. `None` : une autre alerte. Le
+/// bilan ne lit pas cette liste : il montre encore l'agent s'il tourne pendant un bilan (`chasse::juger_agents`).
+fn prix(cle: &str) -> Option<String> {
+    let (agent, suite) = cle.strip_prefix("veilleur|agent|")?.split_once('|')?;
+    let agent = affichable(agent);
+    let forme = match suite {
+        "-" => tr!(
+            "sans installeur vu dans sa lignée",
+            "with no installer seen in its lineage"
+        )
+        .to_string(),
+        "non-verifie" => tr!(
+            "aux arguments non vérifiés, sans installeur vu",
+            "with unchecked arguments, no installer seen"
+        )
+        .to_string(),
+        "lignee-non-lue" => tr!("à la lignée non lue en entier", "whose lineage is not read in full").to_string(),
+        "non-verifie|lignee-non-lue" => tr!(
+            "aux arguments et à la lignée non vérifiés",
+            "with unchecked arguments and lineage"
+        )
+        .to_string(),
+        autre => match autre.strip_suffix("|non-verifie") {
+            Some(installeurs) => trf!(
+                "aux arguments non vérifiés sous {}",
+                "with unchecked arguments under {}",
+                affichable(installeurs)
+            ),
+            None => trf!("sous {}", "under {}", affichable(autre)),
+        },
+    };
+    Some(trf!(
+        "Prix : tout lancement de {agent} {forme} se taira {DUREE_JOURS} jours, un paquet piégé qui passe par le même chemin aussi ; le bilan le montre encore s'il tourne pendant un bilan.",
+        "Cost: every start of {agent} {forme} will be silent for {DUREE_JOURS} days, a booby-trapped package taking the same path too; the check still shows it if it runs during a check."
+    ))
+}
+
+/// Les choix gardés : une alerte d'agent à déclarer normale (`prix`) ne l'est que si `confirmer(titre, prix)` le
+/// dit ; un oubli, ou une autre alerte, passe tel quel.
+fn confirmes(
+    faits: Vec<(String, Option<Normale>)>,
+    mut confirmer: impl FnMut(&str, &str) -> bool,
+) -> Vec<(String, Option<Normale>)> {
+    faits
+        .into_iter()
+        .filter(|(cle, choix)| match (choix, prix(cle)) {
+            (Some(a), Some(p)) => confirmer(&a.titre, &p),
+            _ => true,
+        })
+        .collect()
+}
+
+/// La confirmation à part du prix d'une alerte d'agent : seule « Oui » la retient ; Échap, Entrée, une fin de lecture
+/// ou une autre réponse : rien ne change pour elle.
+fn confirmer_le_prix(titre: &str, prix: &str) -> bool {
+    use crate::selection::{Ligne, choisir_sans_defaut};
+    println!();
+    afficher_aligne("  ", &format!("{} : {prix}", affichable(titre)), 2, "");
+    let oui = tr!("o", "y");
+    let lignes = vec![
+        Ligne::Texte(String::new()),
+        Ligne::choix(
+            oui,
+            tr!("Oui, la déclarer normale", "Yes, declare it normal"),
+            tr!("ce prix accepté", "this cost accepted"),
+        ),
+        Ligne::choix("↵", tr!("Non", "No"), tr!("rien ne change", "nothing changes")),
+        Ligne::Texte(String::new()),
+    ];
+    let r = choisir_sans_defaut(
+        &lignes,
+        tr!(
+            "\n  Déclarer normale ? o (oui) ou Entrée (non) : ",
+            "\n  Declare it normal? y (yes) or Enter (no): "
+        ),
+        "↵",
+        tr!("non", "no"),
+    );
+    let retenue = r.is_some_and(|r| r == oui || crate::langue::oui(&r));
+    if !retenue {
+        afficher_aligne(
+            "  ",
+            tr!("Non retenue : elle alerte toujours.", "Not saved: it still alerts."),
+            2,
+            GRIS,
+        );
+    }
+    retenue
 }
 
 /// Les choix du menu sur la liste : `Some` la déclare normale, `None` l'oublie.
@@ -480,6 +585,56 @@ mod tests {
             texte: "« outil » (PID 4242) lancé depuis /tmp".into(),
             le: le.into(),
         }
+    }
+
+    /// Le prix d'une alerte d'agent du veilleur nomme l'agent et ses installeurs, les 90 jours et le paquet piégé ;
+    /// une autre alerte n'en a pas. Sans confirmation, une alerte d'agent n'est pas retenue ; un oubli et une autre
+    /// alerte passent tels quels.
+    #[test]
+    fn prix_d_une_alerte_d_agent() {
+        let p = prix("veilleur|agent|Claude Code|npx+pip").unwrap();
+        assert!(
+            p.contains("Claude Code sous npx+pip") && p.contains("90 jours") && p.contains("paquet piégé"),
+            "{p}"
+        );
+        assert!(p.contains("le bilan le montre encore"), "{p}");
+        assert!(
+            prix("veilleur|agent|Claude Code|npm|non-verifie")
+                .unwrap()
+                .contains("non vérifiés sous npm")
+        );
+        assert!(
+            prix("veilleur|agent|Claude Code|lignee-non-lue")
+                .unwrap()
+                .contains("lignée non lue")
+        );
+        assert_eq!(prix("veilleur|dossier temporaire|/tmp/a"), None);
+        assert_eq!(prix("blocage|agent|x|y"), None);
+        let faits = || {
+            vec![
+                (
+                    "veilleur|agent|Claude Code|npx".to_string(),
+                    Some(normale("2026-12-01")),
+                ),
+                (
+                    "veilleur|programme suspect|/tmp/a".to_string(),
+                    Some(normale("2026-12-01")),
+                ),
+                ("veilleur|agent|Gemini CLI|npm".to_string(), None),
+            ]
+        };
+        let mut vus = Vec::new();
+        let gardes = confirmes(faits(), |_, p| {
+            vus.push(p.to_string());
+            false
+        });
+        assert_eq!(vus.len(), 1, "une seule confirmation : l'alerte d'agent à taire");
+        let cles: Vec<&str> = gardes.iter().map(|(c, _)| c.as_str()).collect();
+        assert_eq!(
+            cles,
+            ["veilleur|programme suspect|/tmp/a", "veilleur|agent|Gemini CLI|npm"]
+        );
+        assert_eq!(confirmes(faits(), |_, _| true).len(), 3);
     }
 
     /// Un choix vaut 90 jours, pour sa clé seulement ; daté du futur (horloge reculée, fichier retouché), il ne
