@@ -442,11 +442,13 @@ agent réglé pour tout faire sans demander, un serveur MCP lancé sans version 
 une clé écrite en clair (le nom de la clé seulement, jamais sa valeur). Un agent lancé avec un drapeau « tout
 permettre » (`--dangerously-skip-permissions`, `--yolo`…) est vu, par ses drapeaux connus, au bilan et, sous Linux
 avec le veilleur allumé (coupé par défaut), à son lancement : une alerte si un installeur de paquets est dans sa
-lignée, une information sinon (aucun installeur vu) ; des arguments coupés, réécrits ou illisibles le font dire « non
-vérifié », jamais sain. Limites : réglages, variables et `--settings` pas encore lus ; une lignée coupée (`&`,
-setsid, nohup, systemd-run, cron) fait retomber l'alerte en information ; sous Windows, vérifié sous Wine seulement.
-`vanguard agents --tables` montre la table des agents reconnus, la même pour toutes les règles (sauf la liste de
-COM-AGT-002, jusqu'au lot AG-2) : aucune n'exempte un agent par son nom.
+lignée, une information sinon (aucun installeur vu) ; les arguments d'un agent reconnu coupés, vides, réécrits ou
+illisibles le font dire « non vérifié », jamais sain, et une alerte sous un installeur. Limites : réglages, variables
+et `--settings` pas encore lus ; une lignée coupée (`&`, setsid, nohup, systemd-run, cron) fait retomber l'alerte en
+information ; un agent copié ou lié sous un autre nom, hors de ses dossiers connus, n'est pas reconnu ; sous Windows,
+le jugement est essayé sous Wine, mais la lecture des programmes en marche n'a encore vu aucun agent.
+`vanguard agents --tables` montre la table des agents reconnus, celle que lit COM-AGT-007 : aucune règle ne nomme un
+agent (sauf la liste de réglages de COM-AGT-002, qui la rejoindra plus tard), aucune n'en exempte un par son nom.
 
 **Chaîne de développement** — un paquet connu malveillant (fiches `MAL-` d'OSV) dans un projet : `Cargo.lock`,
 `package-lock.json`, `requirements*.txt` (versions `==`), sous ~/Projects, ~/src, ~/code et ~/dev (ou les dossiers de
@@ -1062,7 +1064,7 @@ Presque toutes les commandes acceptent aussi `--json` ; la liste complète des o
 | `vanguard plugins [ajouter <dossier\|archive.zip>\|approuver <nom>\|liste\|retirer <nom>\|<nom> [--rapport] [--isole]]` | plugins : ajouté après analyse (YARA, MalwareBazaar) et approuvé par ses empreintes SHA-256, lancé, réapprouvé après un changement, retiré ; hors de la note |
 | `vanguard labo [ouvrir\|liste\|<fichier> [--isole] [arguments]]` | laboratoire : un script posé tel quel, montré et approuvé par son empreinte au premier lancement ; hors de la note |
 | `vanguard agent [--json]` | l'Agent Vanguard (sans IA), en lecture seule : ses missions, leur dernier tour et son journal ; `--json` pour un script, sans aucune donnée personnelle ; ses interrupteurs sont dans Paramètres |
-| `vanguard agents [--tables]` | les agents d'IA reconnus (Claude Code, Gemini CLI, Codex CLI, Grok Build, cursor-agent, OpenCode) : leur table de données, la même pour toutes les règles (sauf la liste de COM-AGT-002, jusqu'au lot AG-2), à relire ; la table s'affiche telle quelle : rien de l'ordinateur n'y est montré, rien n'est changé |
+| `vanguard agents [--tables]` | les agents d'IA reconnus (Claude Code, Gemini CLI, Codex CLI, Grok Build, cursor-agent, OpenCode) : leur table de données, celle que lit COM-AGT-007 (aucune règle ne nomme un agent, sauf la liste de réglages de COM-AGT-002, qui la rejoindra plus tard), à relire ; la table s'affiche telle quelle : rien de l'ordinateur n'y est montré, rien n'est changé |
 
 Pour la fenêtre, cachées de l'aide en ligne ([modèle de menace](MODELE-DE-MENACE.md)) :
 - `vanguard correction --voir <jeton> [--json]`, `--appliquer <jeton> --accord <accord>` : montrer une correction du bilan (jeton de `audit --json`) et son accord ; puis appliquer, une à la fois, seulement une correction du compte qui s'annule (droits de fichiers du dossier personnel), avec l'accord de l'aperçu, de 2 s à 10 min après lui ; tout est relu et rejugé au moment d'agir

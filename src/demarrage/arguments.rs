@@ -992,8 +992,9 @@ pub(crate) enum Commande {
         json: bool,
     },
     /// Les agents d'IA que Vanguard reconnaît (Claude Code, Gemini CLI, Codex CLI, Grok Build…) : leur table de
-    /// données, à relire, que lisent toutes les règles (sauf agents_ia.rs, la liste de COM-AGT-002, jusqu'au lot
-    /// AG-2). La table s'affiche telle quelle : rien de l'ordinateur n'y est montré, rien n'est changé.
+    /// données, à relire, que lit COM-AGT-007 (bilan et veilleur) ; aucune règle ne nomme un agent, sauf la liste de
+    /// réglages de COM-AGT-002, qui la rejoindra plus tard. La table s'affiche telle quelle : rien de l'ordinateur n'y
+    /// est montré, rien n'est changé.
     Agents {
         /// La table : programmes, drapeaux « tout permettre », variables, fichiers de réglages, installeurs (sans
         /// option : la même, seule vue pour l'instant).

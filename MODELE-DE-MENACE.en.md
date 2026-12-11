@@ -28,7 +28,7 @@ program, the USB key or the update) belong on another page: [SECURITY.md](SECURI
 | An intruder on the local network or the Wi-Fi | Inventory of the devices and of newcomers, fake access point, hijacked DNS and certificates; public Wi-Fi mode when traveling. |
 | Someone close who spies on the person | Spyware, remote control (fake technician). |
 | A scam | Links examined without opening them, downloaded files checked, leaked accounts. |
-| An AI agent that does too much | AI servers open to the network, agents that act without asking, poorly protected MCP servers, agents started with an “allow everything” flag (by their known flags, in the check and, on Linux with the watcher on, off by default, as they start; an alert when a package installer started them and the lineage still leads to it: a lineage cut by `&`, setsid, nohup, systemd-run or cron drops the alert to information; settings, variables and `--settings` not read yet; arguments cut, rewritten or unreadable: “not checked”). The door Vanguard itself opens to assistants is read-only (see [The read-only door for AI assistants](#the-read-only-door-for-ai-assistants)). |
+| An AI agent that does too much | AI servers open to the network, agents that act without asking, poorly protected MCP servers, agents started with an “allow everything” flag (by their known flags, in the check and, on Linux with the watcher on, off by default, as they start; an alert when a package installer started them and the lineage still leads to it: a lineage cut by `&`, setsid, nohup, systemd-run or cron drops the alert to information; settings, variables and `--settings` not read yet; the arguments of a recognized agent cut, empty, rewritten or unreadable: “not checked”, an alert under an installer; an agent copied or linked under another name, outside its known folders, is not recognized). The door Vanguard itself opens to assistants is read-only (see [The read-only door for AI assistants](#the-read-only-door-for-ai-assistants)). |
 
 Each threat in detail, menu by menu: [Security functions, threat by threat](README.en.md#security-functions-threat-by-threat).
 
@@ -1229,6 +1229,12 @@ to start (code 2) until it has been tried on a real Windows.
 - **An agent that starts Vanguard runs it.** Like the terminal or the session, it is never stopped by that Vanguard
   (its ancestors are protected from stopping, so the current session is not cut); the check says so in one sentence,
   with the agent's name. The watcher, a separate service, does not have that agent as an ancestor.
+- **The alert for an agent started by an installer is declared normal by the person, for that agent under that
+  installer.** “Claude Code under npx”, declared normal in “What Vanguard has learned”, goes quiet under every npx;
+  Claude Code under pip, or another agent under npx, still alerts. It is the person's choice, shown and recorded like
+  the other alerts declared normal: without it, an ordinary use (an agent started by npx with its flag) would notify
+  at every start and take the other watcher alerts' place in its rate limit. The price is said: a booby-trapped
+  package going through the same installer for the same agent is also silent, while the choice holds.
 
 ## Lowered by choice
 

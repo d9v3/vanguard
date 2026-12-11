@@ -18,16 +18,22 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   (relais d'Omarchy et de mise, `node …/gemini.js`, `bun run` compris). Une alerte si un installeur de paquets (npm,
   pip, cargo, mise…) est plus haut dans la lignée, même quand npm réécrit son titre : c'est la forme de l'attaque
   s1ngularity, un paquet piégé qui fait fouiller l'ordinateur par l'agent ; une information sinon (aucun installeur vu
-  dans la lignée). Des arguments coupés au-delà de 16 Kio, réécrits ou illisibles : l'agent est « non vérifié »,
-  jamais compté sain. Nouvelle règle COM-AGT-007 ; le veilleur juge chaque lancement avec la même fonction. Rien
-  n'est arrêté. Limites : réglages, variables et `--settings` pas encore lus ; une lignée coupée (`&`, setsid, nohup,
-  systemd-run, cron) fait retomber l'alerte en information. Sous Windows, vérifié sous Wine seulement, pas encore sur
-  un vrai Windows.
+  dans la lignée). Les arguments d'un agent reconnu coupés (au bilan au-delà de 2 Mio, au veilleur au-delà de
+  16 Kio), vides, réécrits ou illisibles : l'agent est « non vérifié », jamais compté sain, et une alerte si un
+  installeur est dans sa lignée (un long texte placé avant le drapeau ne le cache pas). Au veilleur, une lignée qui
+  n'a pas pu être lue jusqu'au bout (plus de 64 ancêtres) est dite, jamais « aucun installeur vu ». L'alerte d'un agent
+  lancé par un installeur peut être déclarée normale par la personne pour cet agent sous cet installeur (« Ce que
+  Vanguard a appris ») ; un autre installeur alerte toujours. Nouvelle règle COM-AGT-007 ; le veilleur juge chaque
+  lancement avec la même fonction. Rien n'est arrêté. Limites : réglages, variables et `--settings` pas encore lus ;
+  une lignée coupée (`&`, setsid, nohup, systemd-run, cron) fait retomber l'alerte en information ; un agent copié ou
+  lié sous un autre nom, hors de ses dossiers connus, n'est pas reconnu. Sous Windows : le jugement est essayé sous
+  Wine ; la lecture des programmes en marche n'a encore vu aucun agent (ni sous Wine, ni sur un vrai Windows).
 - **`vanguard agents --tables` montre la table des agents reconnus** : programmes, drapeaux, variables qui déplacent
-  leur dossier ou leur adresse d'API, fichiers de réglages sous Linux et Windows, installeurs. Une seule table pour
-  toutes les règles, à relire : aucune règle ne nomme un agent (sauf agents_ia.rs, la liste de COM-AGT-002, jusqu'au
-  lot AG-2), et un essai échoue si l'une le fait. La table s'affiche telle quelle : rien de l'ordinateur n'y est
-  montré, rien n'est changé.
+  leur dossier ou leur adresse d'API (ou choisissent leurs permissions), fichiers de réglages sous Linux et Windows,
+  installeurs. La table que lit COM-AGT-007 (bilan et veilleur), à relire : aucune règle ne nomme un agent, sauf la
+  liste de réglages de COM-AGT-002, qui la rejoindra plus tard, et un essai échoue si l'une le fait (règles de
+  src/machine et src/protection). La table s'affiche telle quelle : rien de l'ordinateur n'y est montré, rien n'est
+  changé.
 - **Le bilan dit quand Vanguard a été lancé depuis un agent d'IA** : cet agent le fait tourner, comme le terminal,
   et ne sera pas arrêté par ce Vanguard-là.
 - **Terminal : les couleurs seulement dans un terminal, et NO_COLOR respecté.** Par un tube, dans un fichier ou un

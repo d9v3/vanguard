@@ -419,10 +419,13 @@ set to do everything without asking, an MCP server started without a pinned vers
 with a key written in clear text (the key's name only, never its value). An agent started with an “allow everything”
 flag (`--dangerously-skip-permissions`, `--yolo`…) is seen, by its known flags, in the check and, on Linux with the
 watcher on (off by default), as it starts: an alert when a package installer is in its lineage, information
-otherwise (no installer seen); arguments cut, rewritten or unreadable make it “not checked”, never safe. Limits:
-settings, variables and `--settings` not read yet; a cut lineage (`&`, setsid, nohup, systemd-run, cron) drops the
-alert to information; on Windows, checked under Wine only. `vanguard agents --tables` shows the table of recognized
-agents, the same for every rule (except the COM-AGT-002 list, until lot AG-2): none exempts an agent by its name.
+otherwise (no installer seen); the arguments of a recognized agent cut, empty, rewritten or unreadable make it “not
+checked”, never safe, and an alert under an installer. Limits: settings, variables and `--settings` not read yet; a
+cut lineage (`&`, setsid, nohup, systemd-run, cron) drops the alert to information; an agent copied or linked under
+another name, outside its known folders, is not recognized; on Windows, the judgment is tried under Wine, but reading
+the running programs has not yet seen any agent. `vanguard agents --tables` shows the table of recognized agents,
+the one COM-AGT-007 reads: no rule names an agent (except the COM-AGT-002 settings list, which will join it later),
+none exempts one by its name.
 
 **Development tool chain** — a known malicious package (OSV `MAL-` records) in a project: `Cargo.lock`,
 `package-lock.json`, `requirements*.txt` (`==` versions), under ~/Projects, ~/src, ~/code and ~/dev (or the folders of
@@ -1007,7 +1010,7 @@ Almost every command also accepts `--json`; its full list of options: `vanguard 
 | `vanguard plugins [add <folder\|archive.zip>\|approve <name>\|list\|remove <name>\|<name> [--report] [--isolated]]` | plugins: added after a scan (YARA, MalwareBazaar) and approved by their SHA-256 fingerprints, run, approved again after a change, removed; outside the grade |
 | `vanguard lab [open\|list\|<file> [--isolated] [arguments]]` | lab: a script dropped as it is, shown and approved by its fingerprint at its first run; outside the grade |
 | `vanguard agent [--json]` | the Vanguard Agent (no AI), read-only: its missions, their last run and its journal; `--json` for a script, without any personal data; its switches are in Settings |
-| `vanguard agents [--tables]` | the recognized AI agents (Claude Code, Gemini CLI, Codex CLI, Grok Build, cursor-agent, OpenCode): their data table, the same for every rule (except the COM-AGT-002 list, until lot AG-2), to read over; the table is shown as is: nothing from the computer is shown in it, nothing is changed |
+| `vanguard agents [--tables]` | the recognized AI agents (Claude Code, Gemini CLI, Codex CLI, Grok Build, cursor-agent, OpenCode): their data table, the one COM-AGT-007 reads (no rule names an agent, except the COM-AGT-002 settings list, which will join it later), to read over; the table is shown as is: nothing from the computer is shown in it, nothing is changed |
 
 For the window, hidden from the online help ([threat model](MODELE-DE-MENACE.en.md)):
 - `vanguard correction --show <token> [--json]`, `--apply <token> --agreement <consent>`: show an audit fix (token from `audit --json`) and its consent; then apply, one at a time, only an account fix that undoes (permissions of home folder files), with the preview's consent, 2 s to 10 min after it; everything is read and judged again when acting

@@ -29,7 +29,7 @@ clé USB ou de la mise à jour) relèvent d'une autre page : [SECURITY.md](SECUR
 | Un intrus sur le réseau local ou le Wi-Fi | Inventaire des appareils et des nouveaux venus, faux point d'accès, DNS et certificats détournés ; mode Wi-Fi public en déplacement. |
 | Un proche qui surveille la personne | Logiciels espions, prise de contrôle à distance (faux technicien). |
 | Une arnaque | Liens examinés sans les ouvrir, fichiers téléchargés vérifiés, fuites de comptes. |
-| Un agent d'IA qui agit trop | Serveurs d'IA ouverts au réseau, agents qui agissent sans demander, serveurs MCP mal protégés, agents lancés avec un drapeau « tout permettre » (par leurs drapeaux connus, au bilan et, sous Linux avec le veilleur allumé, coupé par défaut, à leur lancement ; alerte si un installeur de paquets les a lancés et que la lignée mène encore à lui : une lignée coupée par `&`, setsid, nohup, systemd-run ou cron fait retomber l'alerte en information ; réglages, variables et `--settings` pas encore lus ; des arguments coupés, réécrits ou illisibles : « non vérifié »). La porte que Vanguard ouvre lui-même aux assistants est en lecture seule (voir [La porte de lecture pour les assistants d'IA](#la-porte-de-lecture-pour-les-assistants-dia)). |
+| Un agent d'IA qui agit trop | Serveurs d'IA ouverts au réseau, agents qui agissent sans demander, serveurs MCP mal protégés, agents lancés avec un drapeau « tout permettre » (par leurs drapeaux connus, au bilan et, sous Linux avec le veilleur allumé, coupé par défaut, à leur lancement ; alerte si un installeur de paquets les a lancés et que la lignée mène encore à lui : une lignée coupée par `&`, setsid, nohup, systemd-run ou cron fait retomber l'alerte en information ; réglages, variables et `--settings` pas encore lus ; les arguments d'un agent reconnu coupés, vides, réécrits ou illisibles : « non vérifié », une alerte sous un installeur ; un agent copié ou lié sous un autre nom, hors de ses dossiers connus, n'est pas reconnu). La porte que Vanguard ouvre lui-même aux assistants est en lecture seule (voir [La porte de lecture pour les assistants d'IA](#la-porte-de-lecture-pour-les-assistants-dia)). |
 
 Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace par menace](README.md#fonctions-de-sécurité-menace-par-menace).
 
@@ -1291,6 +1291,12 @@ commande refuse de démarrer (code 2) tant qu'elle n'a pas été essayée sur un
 - **Un agent qui lance Vanguard le fait tourner.** Comme le terminal ou la session, il n'est jamais arrêté par ce
   Vanguard-là (ses ancêtres sont protégés contre l'arrêt, pour ne pas couper la session en cours) ; le bilan le dit
   en une phrase, avec le nom de l'agent. Le veilleur, service à part, n'a pas cet agent pour ancêtre.
+- **L'alerte d'un agent lancé par un installeur se déclare normale par la personne, pour cet agent sous cet
+  installeur.** « Claude Code sous npx », déclaré normal dans « Ce que Vanguard a appris », se tait sous chaque npx ;
+  Claude Code sous pip, ou un autre agent sous npx, alerte toujours. C'est son choix, montré et noté comme les autres
+  alertes déclarées normales : sans lui, un usage ordinaire (un agent lancé par npx avec son drapeau) notifierait à
+  chaque lancement et prendrait la place des autres alertes du veilleur dans son débit. Le prix est dit : un paquet
+  piégé qui passe par le même installeur pour le même agent se tait aussi, pendant que le choix vaut.
 
 ## Baisses par choix
 
