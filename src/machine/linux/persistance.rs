@@ -27973,7 +27973,8 @@ mod tests {
             assert!(c.message.contains("générateur"), "{}", c.message);
             assert!(c.message.contains("/agent"), "{}", c.message);
             assert!(
-                !c.message.contains("note") && !c.message.contains("masque"),
+                // Par le chemin entier : le dossier de l'essai peut lui-même contenir « note ».
+                !c.message.contains(&format!("{dossier}/note")) && !c.message.contains(&format!("{dossier}/masque")),
                 "{}",
                 c.message
             );
