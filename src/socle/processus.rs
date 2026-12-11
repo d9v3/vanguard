@@ -164,6 +164,9 @@ pub(crate) fn age_depuis(depart: u64, tops: u64, demarrage: std::time::Duration)
 /// `None` : illisible.
 #[cfg(target_os = "linux")]
 pub(crate) fn naissance_utc(depart: u64) -> Option<chrono::NaiveDateTime> {
+    // raccourci : btime est lu une fois par processus ; une horloge reculée après (RTC à l'heure locale corrigée par
+    // NTP) laisse un Vanguard ouvert longtemps voir les processus nés trop tard. À relire à chaque instantané si la
+    // fenêtre reste ouverte des jours ou si un « né après l'alerte » faux est rapporté.
     static DEMARRAGE: std::sync::OnceLock<Option<i64>> = std::sync::OnceLock::new();
     let demarrage = (*DEMARRAGE.get_or_init(|| {
         crate::socle::lire_texte("/proc/stat")

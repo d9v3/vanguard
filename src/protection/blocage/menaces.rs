@@ -381,8 +381,10 @@ fn designer<'a>(
     liste: &'a [EnMarche],
     intouchables: &HashSet<u32>,
 ) -> Result<Option<&'a EnMarche>, (Vec<u32>, bool)> {
+    // À la seconde : l'heure de l'alerte est écrite tronquée à la seconde, la naissance lue à la milliseconde. Un
+    // processus né dans la seconde de l'alerte (un ouvrier lancé par le coupable) reste donc candidat.
     let avant_l_alerte = |p: &&EnMarche| match (p.ne, alerte) {
-        (Some(ne), Some(a)) => ne <= a,
+        (Some(ne), Some(a)) => chrono::Timelike::with_nanosecond(&ne, 0).unwrap_or(ne) <= a,
         _ => true,
     };
     let candidats = liste
@@ -1267,6 +1269,15 @@ mod tests {
         assert_eq!(pid(designer("rafale", alerte, &liste, &rien)), Ok(None));
         // Heure de l'alerte illisible : la naissance ne départage plus, le reste tient.
         assert_eq!(pid(designer("pid:16", None, &liste, &rien)), Ok(Some(16)));
+        // L'alerte est écrite à la seconde, la naissance lue à la milliseconde : né 600 ms « après » l'heure écrite,
+        // c'est dans la même seconde, il reste le coupable possible ; né 2 s après, il est écarté.
+        let a = heure(10);
+        let ouvriers = vec![
+            p(20, "", Some(a + chrono::TimeDelta::milliseconds(600))),
+            p(21, "", Some(a + chrono::TimeDelta::seconds(2))),
+        ];
+        assert_eq!(pid(designer("pid:20", Some(a), &ouvriers, &rien)), Ok(Some(20)));
+        assert_eq!(pid(designer("pid:21", Some(a), &ouvriers, &rien)), Ok(None));
     }
 
     /// Certain : un outil d'attaque connu, une empreinte connue. Douteux : le reste de COM-PRG-001. Rien sinon.
