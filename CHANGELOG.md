@@ -12,30 +12,31 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
 ## 0.109 (en préparation)
 
 - **Agents d'IA : un agent lancé avec un drapeau « tout permettre » est vu, au bilan et, sous Linux avec le veilleur
-  allumé (coupé par défaut), à son lancement.** Claude Code (`--dangerously-skip-permissions`), Gemini CLI
-  (`--yolo`), Codex CLI (`--yolo`, `--sandbox danger-full-access`…), Grok Build (`--always-approve`), cursor-agent et
-  OpenCode (`--auto`, `--yolo`), par leurs drapeaux connus, reconnus par leur ligne de commande et leur programme
-  (relais d'Omarchy et de mise, `node …/gemini.js`, `bun run` compris). Une alerte si un installeur de paquets (npm,
-  pip, cargo, mise…) est plus haut dans la lignée, même quand npm réécrit son titre : c'est la forme de l'attaque
+  allumé (coupé par défaut), à son lancement.** Claude Code (`--dangerously-skip-permissions`), Gemini CLI (`--yolo`),
+  Codex CLI (`--yolo`, `--sandbox danger-full-access`…), Grok Build (`--always-approve`), cursor-agent et OpenCode
+  (`--auto`, `--yolo`), par leurs drapeaux connus, reconnus par leur ligne de commande et leur programme (relais
+  d'Omarchy et de mise, `node …/gemini.js`, `bun run` compris). Une alerte si un installeur de paquets (npm, pip,
+  cargo, mise…) est plus haut dans la lignée, même quand npm réécrit son titre : c'est la forme de l'attaque
   s1ngularity, un paquet piégé qui fait fouiller l'ordinateur par l'agent ; une information sinon (aucun installeur vu
-  dans la lignée). Les arguments d'un agent reconnu coupés (au bilan au-delà de 2 Mio, au veilleur au-delà de
-  16 Kio), vides, réécrits ou illisibles : l'agent est « non vérifié », jamais compté sain, et une alerte si un
-  installeur est dans sa lignée ; au bilan, un long texte placé avant le drapeau, ou avant le script qu'un
-  interpréteur lance, ne le cache pas en deçà de 2 Mio. Au veilleur, une lignée qui n'a pas pu être lue jusqu'au bout
-  (plus de 64 ancêtres, ou trop de lancements à la fois) est dite, jamais « aucun installeur vu », et alerte, des
-  arguments non vérifiés compris. L'alerte d'un agent lancé par un installeur peut être déclarée normale par la
-  personne pour cet agent sous ces installeurs, tous ceux de sa lignée (« Ce que Vanguard a appris »), après une
-  confirmation à part qui dit le prix : tout lancement par le même chemin, un paquet piégé compris, se tait 90 jours ;
-  une autre suite d'installeurs alerte toujours, et une alerte déclarée normale ne prend plus de place dans le débit
-  du veilleur. L'alerte d'un agent dont la lignée n'a pas été lue en entier ne se déclare jamais normale (une forme
-  qu'un paquet piégé peut fabriquer sous n'importe quel installeur) : montrée sans être proposée, et jamais tue, même
-  par une normale écrite à la main. Une normale posée par une version de travail d'avant (l'installeur le plus proche seul) ne correspond
-  plus : l'alerte revient. Nouvelle règle COM-AGT-007 ; le veilleur juge chaque lancement avec la même fonction. Rien
-  n'est arrêté. Limites : réglages, variables et `--settings` pas encore lus ; une lignée coupée (`&`, setsid, nohup,
-  systemd-run, cron) fait retomber l'alerte en information ; un agent copié ou lié sous un autre nom, hors de ses
-  dossiers connus, n'est pas reconnu ; un premier argument menteur (`exec -a gemini claude …`) fait juger l'agent
-  avec les drapeaux d'un autre ; au veilleur, un long texte placé avant le script d'un interpréteur (node, bun) cache
-  encore l'agent, et une lignée arrêtée sur une fiche perdue de sa table compte pour lue ; au bilan, au-delà de 256
+  dans la lignée). Les arguments d'un agent reconnu coupés (au bilan au-delà de 2 Mio, au veilleur au-delà de 16 Kio),
+  vides, réécrits ou illisibles : l'agent est « non vérifié », jamais compté sain, et une alerte si un installeur est
+  dans sa lignée ; au bilan, un long texte placé avant le drapeau, ou avant le script qu'un interpréteur lance, ne le
+  cache pas en deçà de 2 Mio. Au veilleur, une lignée qui n'a pas pu être lue jusqu'au bout (plus de 64 ancêtres, ou
+  trop de lancements à la fois) est dite, jamais « aucun installeur vu », et alerte, des arguments non vérifiés
+  compris. L'alerte d'un agent lancé par un installeur peut être déclarée normale par la personne pour cet agent sous
+  ces installeurs, tous ceux de sa lignée (« Ce que Vanguard a appris »), après une confirmation à part qui dit le
+  prix : tout lancement par le même chemin, un paquet piégé compris, se tait 90 jours ; une autre suite d'installeurs
+  alerte toujours, et une alerte d'agent lancé par un installeur et déclarée normale ne prend plus de place dans le
+  débit du veilleur. L'alerte d'un agent dont la lignée n'a pas été lue en entier ne se déclare jamais normale (une
+  forme qu'un paquet piégé peut fabriquer sous n'importe quel installeur) : montrée sans être proposée, et jamais tue,
+  même par une normale écrite à la main. Nouvelle règle COM-AGT-007 ; le veilleur juge chaque lancement avec la même
+  fonction. Rien n'est arrêté. Limites : réglages, variables et `--settings` pas encore lus ; une lignée coupée (`&`,
+  setsid, nohup, systemd-run, cron) fait retomber l'alerte en information ; un agent copié ou lié sous un autre nom,
+  hors de ses dossiers connus, n'est pas reconnu ; un premier argument menteur (`exec -a gemini claude …`) fait juger
+  l'agent avec les drapeaux d'un autre ; au veilleur, un long texte placé avant le script d'un interpréteur (node,
+  bun) cache encore l'agent ; une lignée arrêtée sur une fiche perdue de sa table, lue pendant des pertes d'événements
+  ou dont un ancêtre n'a pas pu être relu compte pour lue ; l'alerte d'une lignée non lue est dite une fois par agent
+  et par cause en 6 heures, les lancements suivants du même cas ne sont ni notés ni comptés ; au bilan, au-delà de 256
   agents en marche, ceux qui ont un drapeau sont comptés en Moyen, leur lignée non remontée. Sous Windows : le
   jugement est essayé sous Wine ; la lecture des programmes en marche n'a encore vu aucun agent (ni sous Wine, ni sur
   un vrai Windows) ; sans WMI, un agent ou un installeur lancé par node, bun ou python n'est pas reconnu.

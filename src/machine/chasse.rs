@@ -1486,8 +1486,8 @@ pub(crate) fn juger_agents(
         // Un sous-agent au même drapeau sous un autre (`sans_les_relais`) n'est pas montré : son compte l'est.
         if relais > 0 {
             texte.push_str(&trf!(
-                " {relais} relais du même agent au même drapeau, sous lui, non montré(s).",
-                " {relais} relay(s) of the same agent with the same flag, under it, not shown."
+                " {relais} relais du même agent au même drapeau, lancé(s) sous un agent montré, non montré(s).",
+                " {relais} relay(s) of the same agent with the same flag, started under a shown agent, not shown."
             ));
         }
         constats.push(alerte(CAT_AGENTS, Niveau::Info, texte));

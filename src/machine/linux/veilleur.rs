@@ -1663,7 +1663,7 @@ const POUR_LE_DEBIT: &str = "|@";
 /// relu. Sinon, parti ou plus loin, il compte par ce nom.
 /// raccourci : un numéro repris par un processus né avant l'agent (le vrai ancêtre parti, le numéro aussitôt reporté
 /// à un aîné) passe ; le noyau ne donne rien de plus sans pidfd tenu à chaque lancement.
-#[allow(clippy::too_many_lines)] // un seul jugement, ses quatre issues et leurs textes FR/EN côte à côte
+#[allow(clippy::too_many_lines)] // un seul jugement, ses six issues et leurs textes FR/EN côte à côte
 fn juger_agent(l: &Lance, debut_lance: Option<u64>, relire: &dyn Fn(u32) -> Option<Relu>) -> Option<Alerte> {
     use crate::machine::agents_ia::lancement::{self, Argv, Processus};
     if l.de_vanguard {
@@ -1721,6 +1721,10 @@ fn juger_agent(l: &Lance, debut_lance: Option<u64>, relire: &dyn Fn(u32) -> Opti
     let lignee_entiere = non_relus == 0 && !tronquee;
     // La cause d'une lignée non lue, pour le texte et pour le débit (une alerte par agent et par cause en 6 heures,
     // pas une par lancement) : trop longue, ou la rafale a retenu les relectures.
+    // raccourci : un 2e lancement du même agent pour la même cause dans les 6 heures (`Decision::Repete`) n'est ni
+    // noté ni compté au résumé : seule la première alerte est dite, et un paquet piégé lancé après un agent ordinaire
+    // de même cause ne laisse aucune trace. À améliorer au lot AG-2 : par cause et par heure, comme `rapprochee|`
+    // (`cle_du_debit`).
     let cause = if tronquee { "longue" } else { "rafale" };
     let pas_lue = || {
         let mut texte = trf!(
@@ -5546,7 +5550,8 @@ mod tests {
     }
 
     /// Neuf agents sans drapeau, lus en entier, avec trois ancêtres chacun, dans la même seconde : rien à juger, donc
-    /// aucune relecture débitée ; le lancement ordinaire qui suit se lit encore (pas `NonLu`).
+    /// aucune relecture débitée. Les 500 lectures de la seconde sont alors 500 lancements (491 ordinaires et les neuf
+    /// agents) : seul le 501e n'est plus lu. Un agent à drapeau, lui, débite ses trois ancêtres (pas 64).
     #[test]
     fn agent_sans_drapeau_ne_prend_pas_le_budget() {
         let tous = |_: u32| true;

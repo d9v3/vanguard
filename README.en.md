@@ -422,11 +422,11 @@ watcher on (off by default), as it starts: an alert when a package installer is 
 otherwise (no installer seen); the arguments of a recognized agent cut, empty, rewritten or unreadable make it “not
 checked”, never safe, and an alert under an installer. Limits: settings, variables and `--settings` not read yet; a
 cut lineage (`&`, setsid, nohup, systemd-run, cron) drops the alert to information; an agent copied or linked under
-another name, outside its known folders, is not recognized; in the watcher, a long text placed before an
-interpreter's script (node, bun) hides the agent (the check sees it up to 2 MiB); on Windows, the judgment is tried
-under Wine, but reading the running programs has not yet seen any agent. `vanguard agents --tables` shows the table of recognized agents,
-the one COM-AGT-007 reads: no rule names an agent (except the COM-AGT-002 settings list, which will join it later),
-none exempts one by its name.
+another name, outside its known folders, is not recognized; in the watcher, a long text placed before an interpreter's
+script (node, bun) hides the agent (the check sees it up to 2 MiB); on Windows, the judgment is tried under Wine, but
+reading the running programs has not yet seen any agent. `vanguard agents --tables` shows the table of recognized
+agents, the one COM-AGT-007 reads: no rule names an agent (except the COM-AGT-002 settings list, which will join it
+later), none exempts one by its name.
 
 **Development tool chain** — a known malicious package (OSV `MAL-` records) in a project: `Cargo.lock`,
 `package-lock.json`, `requirements*.txt` (`==` versions), under ~/Projects, ~/src, ~/code and ~/dev (or the folders of
