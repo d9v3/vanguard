@@ -11,18 +11,25 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
 
 ## 0.109 (en préparation)
 
-- **Agents d'IA : un agent lancé avec un drapeau « tout permettre » est vu, au bilan et à son lancement.** Claude
-  Code (`--dangerously-skip-permissions`), Gemini CLI (`--yolo`), Codex CLI (`--yolo`, `--sandbox
-  danger-full-access`…), Grok Build (`--always-approve`), cursor-agent et OpenCode, sous toutes les formes de leurs
-  drapeaux, reconnus par leur ligne de commande et leur programme (relais d'Omarchy et de mise, `node …/gemini.js`
-  compris). Une alerte si un installeur de paquets (npm, pip, cargo, mise…) est plus haut dans la lignée : c'est la
-  forme de l'attaque s1ngularity, un paquet piégé qui fait fouiller l'ordinateur par l'agent ; une information sinon.
-  Nouvelle règle COM-AGT-007 ; le veilleur juge chaque lancement avec la même fonction. Rien n'est arrêté.
+- **Agents d'IA : un agent lancé avec un drapeau « tout permettre » est vu, au bilan et, sous Linux avec le veilleur
+  allumé (coupé par défaut), à son lancement.** Claude Code (`--dangerously-skip-permissions`), Gemini CLI
+  (`--yolo`), Codex CLI (`--yolo`, `--sandbox danger-full-access`…), Grok Build (`--always-approve`), cursor-agent et
+  OpenCode (`--auto`, `--yolo`), par leurs drapeaux connus, reconnus par leur ligne de commande et leur programme
+  (relais d'Omarchy et de mise, `node …/gemini.js`, `bun run` compris). Une alerte si un installeur de paquets (npm,
+  pip, cargo, mise…) est plus haut dans la lignée, même quand npm réécrit son titre : c'est la forme de l'attaque
+  s1ngularity, un paquet piégé qui fait fouiller l'ordinateur par l'agent ; une information sinon (aucun installeur vu
+  dans la lignée). Des arguments coupés au-delà de 16 Kio, réécrits ou illisibles : l'agent est « non vérifié »,
+  jamais compté sain. Nouvelle règle COM-AGT-007 ; le veilleur juge chaque lancement avec la même fonction. Rien
+  n'est arrêté. Limites : réglages, variables et `--settings` pas encore lus ; une lignée coupée (`&`, setsid, nohup,
+  systemd-run, cron) fait retomber l'alerte en information. Sous Windows, vérifié sous Wine seulement, pas encore sur
+  un vrai Windows.
 - **`vanguard agents --tables` montre la table des agents reconnus** : programmes, drapeaux, variables qui déplacent
   leur dossier ou leur adresse d'API, fichiers de réglages sous Linux et Windows, installeurs. Une seule table pour
-  toutes les règles, à relire : aucune règle ne nomme un agent, et un essai échoue si l'une le fait.
+  toutes les règles, à relire : aucune règle ne nomme un agent (sauf agents_ia.rs, la liste de COM-AGT-002, jusqu'au
+  lot AG-2), et un essai échoue si l'une le fait. La table s'affiche telle quelle : rien de l'ordinateur n'y est
+  montré, rien n'est changé.
 - **Le bilan dit quand Vanguard a été lancé depuis un agent d'IA** : cet agent le fait tourner, comme le terminal,
-  et ne sera pas arrêté par lui.
+  et ne sera pas arrêté par ce Vanguard-là.
 - **Terminal : les couleurs seulement dans un terminal, et NO_COLOR respecté.** Par un tube, dans un fichier ou un
   journal, la sortie de Vanguard n'a plus de codes de couleur ; NO_COLOR posé et non vide (no-color.org) les retire
   aussi d'un terminal, en gardant le gras. Sous Windows, une console qui ne comprend pas ces codes ne les reçoit plus.

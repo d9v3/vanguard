@@ -28,7 +28,7 @@ program, the USB key or the update) belong on another page: [SECURITY.md](SECURI
 | An intruder on the local network or the Wi-Fi | Inventory of the devices and of newcomers, fake access point, hijacked DNS and certificates; public Wi-Fi mode when traveling. |
 | Someone close who spies on the person | Spyware, remote control (fake technician). |
 | A scam | Links examined without opening them, downloaded files checked, leaked accounts. |
-| An AI agent that does too much | AI servers open to the network, agents that act without asking, poorly protected MCP servers, agents started with an “allow everything” flag (in the check and as they start; an alert when a package installer started them). The door Vanguard itself opens to assistants is read-only (see [The read-only door for AI assistants](#the-read-only-door-for-ai-assistants)). |
+| An AI agent that does too much | AI servers open to the network, agents that act without asking, poorly protected MCP servers, agents started with an “allow everything” flag (by their known flags, in the check and, on Linux with the watcher on, off by default, as they start; an alert when a package installer started them and the lineage still leads to it: a lineage cut by `&`, setsid, nohup, systemd-run or cron drops the alert to information; settings, variables and `--settings` not read yet; arguments cut, rewritten or unreadable: “not checked”). The door Vanguard itself opens to assistants is read-only (see [The read-only door for AI assistants](#the-read-only-door-for-ai-assistants)). |
 
 Each threat in detail, menu by menu: [Security functions, threat by threat](README.en.md#security-functions-threat-by-threat).
 
