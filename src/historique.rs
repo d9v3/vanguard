@@ -86,6 +86,11 @@ pub struct Bilan {
     /// fait les a, pour que « Depuis le dernier bilan » ne les dise pas « réglés » (`changements`).
     #[serde(skip)]
     pub en_information: Vec<(String, Option<String>)>,
+    /// Ce qui n'a pas pu être vérifié à ce bilan : (catégorie, règle) de chaque constat non vérifié. Jamais écrit ;
+    /// un problème d'avant qui n'est plus là, mais dont la règle (ou, sans clé, la catégorie) n'a pas pu vérifier
+    /// cette fois, n'est pas dit « réglé » (`changements`).
+    #[serde(skip)]
+    pub non_verifies: Vec<(String, String)>,
 }
 
 /// La version du calcul de la note : 1 avant 0.109 (toute pénalité comptait, non vérifiés compris, sans plafond) ;
@@ -585,16 +590,29 @@ fn bilan(audit: Option<&Audit>, reseau: Option<&Rapport>, audit_reseau: Option<&
             .collect(),
         audit: audit_reseau.map(AuditReseau::notes),
         registre: audit.map_or_default(|a| registre_de(&a.constats)),
+        // Le message sans la note qu'ajoute un choix « normal » (`apprentissage::sans_note_normal`) : il se compare
+        // au problème d'avant, que ce choix n'a pas changé, même sans clé.
         en_information: audit.map_or_default(|a| {
             a.constats
                 .iter()
                 .filter(|c| c.probleme == Some(Niveau::Info))
                 .map(|c| {
                     (
-                        format!("{} : {}", c.categorie, c.message),
+                        format!(
+                            "{} : {}",
+                            c.categorie,
+                            crate::apprentissage::sans_note_normal(&c.message)
+                        ),
                         c.cle().map(|k| k.to_string()),
                     )
                 })
+                .collect()
+        }),
+        non_verifies: audit.map_or_default(|a| {
+            a.constats
+                .iter()
+                .filter(|c| !c.verifie)
+                .map(|c| (c.categorie.to_string(), c.regle.to_string()))
                 .collect()
         }),
         calcul: CALCUL,
@@ -1026,9 +1044,23 @@ fn meme_probleme(a: (&str, Option<&str>), b: (&str, Option<&str>)) -> bool {
     }
 }
 
-/// (nouveaux, réglés) entre deux bilans.
+/// Un problème d'un bilan : son texte (« catégorie : message ») et sa clé crue, s'il en a une.
+type ProblemeLu<'a> = (&'a str, Option<&'a str>);
+
+/// (nouveaux, réglés) entre deux bilans, en texte.
+#[cfg(test)]
 fn differences<'a>(avant: &'a Bilan, apres: &'a Bilan) -> (Vec<&'a str>, Vec<&'a str>) {
-    let lus = |b: &'a Bilan| -> Vec<(&'a str, Option<&'a str>)> {
+    let (nouveaux, regles) = differences_avec_cles(avant, apres);
+    (
+        nouveaux.into_iter().map(|p| p.0).collect(),
+        regles.into_iter().map(|p| p.0).collect(),
+    )
+}
+
+/// (nouveaux, réglés) entre deux bilans, chacun avec sa propre clé : deux problèmes au même texte ne partagent pas
+/// celle du premier.
+fn differences_avec_cles<'a>(avant: &'a Bilan, apres: &'a Bilan) -> (Vec<ProblemeLu<'a>>, Vec<ProblemeLu<'a>>) {
+    let lus = |b: &'a Bilan| -> Vec<ProblemeLu<'a>> {
         b.problemes
             .iter()
             .enumerate()
@@ -1036,13 +1068,18 @@ fn differences<'a>(avant: &'a Bilan, apres: &'a Bilan) -> (Vec<&'a str>, Vec<&'a
             .collect()
     };
     let (av, ap) = (lus(avant), lus(apres));
-    let absents = |de: &[(&'a str, Option<&'a str>)], dans: &[(&'a str, Option<&'a str>)]| -> Vec<&'a str> {
+    let absents = |de: &[ProblemeLu<'a>], dans: &[ProblemeLu<'a>]| -> Vec<ProblemeLu<'a>> {
         de.iter()
             .filter(|p| !dans.iter().any(|q| meme_probleme(**p, *q)))
-            .map(|p| p.0)
+            .copied()
             .collect()
     };
     (absents(&ap, &av), absents(&av, &ap))
+}
+
+/// La catégorie d'un problème « catégorie : message ».
+fn categorie_de(p: &str) -> &str {
+    p.split_once(" : ").map_or(p, |(c, _)| c)
 }
 
 fn evolution(nom: &str, avant: Option<u32>, apres: Option<u32>) -> Option<String> {
@@ -1086,7 +1123,7 @@ pub fn nouvelles_regles(avant: &Bilan, audit: &Audit) -> Option<(usize, u32, boo
 /// calcul : à dire au premier bilan du nouveau calcul, quel que soit le chemin qui le fait (bilan complet, dépannage
 /// d'un proche).
 pub fn calcul_change(avant: &Bilan) -> bool {
-    avant.calcul < CALCUL && avant.machine.is_some()
+    avant.calcul < CALCUL && (avant.machine.is_some() || avant.note_audit().is_some())
 }
 
 /// « Calcul de la note changé », quand il l'est (`calcul_change`) : en gris, sous les changements depuis le dernier
@@ -1152,7 +1189,7 @@ fn changements(avant: &Bilan, apres: &Bilan) -> (String, Vec<String>) {
             apres.note_audit(),
         ));
     }
-    let (nouveaux, regles) = differences(avant, apres);
+    let (nouveaux, regles) = differences_avec_cles(avant, apres);
     let traduire = |p: &str| {
         let p = affichable(p);
         match p.split_once(" : ") {
@@ -1161,26 +1198,54 @@ fn changements(avant: &Bilan, apres: &Bilan) -> (String, Vec<String>) {
         }
     };
     // « Réglé » seulement quand le problème n'est plus là du tout : encore là en information (déclaré normal, ou
-    // reclassé par Vanguard), il n'est pas corrigé.
-    let cle_d_avant = |p: &str| {
-        avant
-            .problemes
-            .iter()
-            .position(|q| q == p)
-            .and_then(|i| avant.cle_crue(i))
-    };
-    let encore_la = |p: &&str| {
+    // reclassé par Vanguard), il n'est pas corrigé. Chaque problème garde sa propre clé.
+    let encore_la = |p: &ProblemeLu<'_>| {
         apres
             .en_information
             .iter()
-            .any(|(texte, cle)| meme_probleme((p, cle_d_avant(p)), (texte.as_str(), cle.as_deref())))
+            .any(|(texte, cle)| meme_probleme(*p, (texte.as_str(), cle.as_deref())))
     };
-    let (en_info, regles): (Vec<&str>, Vec<&str>) = regles.into_iter().partition(encore_la);
+    // Et seulement si sa vérification a pu se faire cette fois : sa règle (tirée de sa clé), ou sans clé sa catégorie,
+    // n'a rendu aucun « non vérifié ». Sinon le problème a pu disparaître parce que rien n'a été lu.
+    let pas_verifie = |p: &ProblemeLu<'_>| match p.1.map(|k| k.split('|').next().unwrap_or(k)) {
+        Some(regle) => apres.non_verifies.iter().any(|(_, r)| r == regle),
+        None => apres.non_verifies.iter().any(|(c, _)| c == categorie_de(p.0)),
+    };
+    let (en_info, regles): (Vec<ProblemeLu<'_>>, Vec<ProblemeLu<'_>>) = regles.into_iter().partition(encore_la);
+    let (non_revus, regles): (Vec<ProblemeLu<'_>>, Vec<ProblemeLu<'_>>) = regles.into_iter().partition(pas_verifie);
+    // Premier bilan d'un nouveau calcul : des textes ont changé avec la version. Un problème d'avant sans clé dont la
+    // catégorie a encore un constat aujourd'hui (problème ou information), et un nouveau de la même catégorie, ne
+    // sont ni « réglés » ni « nouveaux » à coup sûr : dits « reformulés », la ligne « calcul changé » dit pourquoi.
+    let (reformules, regles, nouveaux) = if avant.calcul < CALCUL {
+        let encore = |cat: &str| {
+            apres.problemes.iter().any(|q| categorie_de(q) == cat)
+                || apres.en_information.iter().any(|(q, _)| categorie_de(q) == cat)
+        };
+        let (reformules, regles): (Vec<ProblemeLu<'_>>, Vec<ProblemeLu<'_>>) = regles
+            .into_iter()
+            .partition(|p| p.1.is_none() && encore(categorie_de(p.0)));
+        let cats: Vec<&str> = reformules.iter().map(|p| categorie_de(p.0)).collect();
+        let (nouveaux_reformules, nouveaux): (Vec<ProblemeLu<'_>>, Vec<ProblemeLu<'_>>) =
+            nouveaux.into_iter().partition(|q| cats.contains(&categorie_de(q.0)));
+        let mut reformules = reformules;
+        reformules.extend(nouveaux_reformules);
+        (reformules, regles, nouveaux)
+    } else {
+        (Vec::new(), regles, nouveaux)
+    };
     for p in regles.iter().take(8) {
         lignes.push(trf!(
             "  {VERT}✔ réglé{RESET}   {}",
             "  {VERT}✔ fixed{RESET}   {}",
-            traduire(p)
+            traduire(p.0)
+        ));
+    }
+    for p in non_revus.iter().take(8) {
+        lignes.push(trf!(
+            "  {}? pas vérifié cette fois{RESET} {} (absent, mais sa vérification n'a pas pu se faire : pas réglé)",
+            "  {}? not checked this time{RESET} {} (absent, but its check could not be done: not fixed)",
+            couleur(Niveau::Moyen),
+            traduire(p.0)
         ));
     }
     for p in en_info.iter().take(8) {
@@ -1188,7 +1253,15 @@ fn changements(avant: &Bilan, apres: &Bilan) -> (String, Vec<String>) {
             "  {}ℹ en info{RESET} {} (déclaré normal ou reclassé en information : pas corrigé)",
             "  {}ℹ as info{RESET} {} (declared normal or reclassified as information: not fixed)",
             couleur(Niveau::Info),
-            traduire(p)
+            traduire(p.0)
+        ));
+    }
+    for p in reformules.iter().take(8) {
+        lignes.push(trf!(
+            "  {}~ reformulé{RESET} {} (texte changé avec le calcul de la note : ni réglé ni nouveau à coup sûr)",
+            "  {}~ reworded{RESET} {} (text changed with the grade calculation: neither surely fixed nor new)",
+            couleur(Niveau::Info),
+            traduire(p.0)
         ));
     }
     for p in nouveaux.iter().take(8) {
@@ -1196,10 +1269,10 @@ fn changements(avant: &Bilan, apres: &Bilan) -> (String, Vec<String>) {
             "  {}✖ nouveau{RESET} {}",
             "  {}✖ new{RESET}     {}",
             couleur(Niveau::Moyen),
-            traduire(p)
+            traduire(p.0)
         ));
     }
-    if nouveaux.is_empty() && regles.is_empty() && en_info.is_empty() {
+    if nouveaux.is_empty() && regles.is_empty() && en_info.is_empty() && non_revus.is_empty() && reformules.is_empty() {
         lignes.push(trf!(
             "  {GRIS}Aucun problème nouveau ni réglé.{RESET}",
             "  {GRIS}No new or fixed problem.{RESET}"
@@ -1411,6 +1484,17 @@ mod tests {
         assert!(!calcul_change(&avant(CALCUL, Some(80))));
         // Sans note d'avant, aucun écart à expliquer.
         assert!(!calcul_change(&avant(0, None)));
+        // La note de l'audit du réseau seule (machine sans note) : elle a aussi changé de calcul (plafond par règle).
+        let audit_seul = Bilan {
+            audit: Some(
+                crate::audit::Domaine::TOUS
+                    .iter()
+                    .map(|d| (d.nom().to_string(), 70))
+                    .collect(),
+            ),
+            ..avant(0, None)
+        };
+        assert!(calcul_change(&audit_seul));
     }
 
     /// « Réglé » seulement quand le problème n'est plus là du tout : encore là en information (déclaré normal, ou
@@ -1452,6 +1536,99 @@ mod tests {
         apres_cle.en_information = vec![("Firewall : off".into(), Some("pare-feu:coupe".into()))];
         let (_, lignes) = changements(&avant_cle, &apres_cle);
         assert!(!lignes.iter().any(|l| sans_couleurs(l).contains("réglé")), "{lignes:?}");
+    }
+
+    /// Note NOTE-1, passe 3 : « réglé » seulement si le problème n'est plus là ET que sa vérification a pu se faire
+    /// cette fois. Une alerte sans clé déclarée normale, passée par le vrai chemin (le suffixe « normal chez vous »
+    /// ajouté), reste « en info » ; un problème dont la règle (par sa clé) ou la catégorie (sans clé) n'a pas pu
+    /// vérifier est « pas vérifié cette fois » ; deux problèmes au même texte gardent chacun leur clé.
+    #[test]
+    fn regle_seulement_si_verifie_cette_fois() {
+        use crate::machine::{Audit, Constat, RendusNormal};
+        let lignes_de = |avant: &Bilan, apres: &Bilan| -> Vec<String> {
+            changements(avant, apres).1.iter().map(|l| sans_couleurs(l)).collect()
+        };
+        let audit = |constats: Vec<Constat>| Audit {
+            systeme: "Linux",
+            rendus_normal: RendusNormal::default(),
+            score: 100,
+            constats,
+        };
+        let mut avant = b(80, &["Ports en écoute : 8080 ouvert"]);
+        avant.calcul = CALCUL;
+        // Déclarée normale par le vrai chemin, sans clé : le message porte la note « normal chez vous ».
+        let declaree = crate::apprentissage::essai_declare_normal(&crate::machine::alerte(
+            "Ports en écoute",
+            Niveau::Moyen,
+            "8080 ouvert",
+        ));
+        assert!(declaree.message.contains("normal chez vous"), "{}", declaree.message);
+        let apres = bilan(Some(&audit(vec![declaree])), None, None);
+        let l = lignes_de(&avant, &apres);
+        assert!(l.iter().any(|l| l.contains("en info") && l.contains("8080")), "{l:?}");
+        assert!(!l.iter().any(|l| l.contains("✔ réglé")), "{l:?}");
+        // Disparu, mais sa catégorie n'a pas pu vérifier (sans clé) : pas réglé.
+        let apres = bilan(
+            Some(&audit(vec![crate::machine::impossible("Ports en écoute", "ss absent")])),
+            None,
+            None,
+        );
+        let l = lignes_de(&avant, &apres);
+        assert!(
+            l.iter()
+                .any(|l| l.contains("pas vérifié cette fois") && l.contains("8080")),
+            "{l:?}"
+        );
+        assert!(!l.iter().any(|l| l.contains("✔ réglé")), "{l:?}");
+        // Par sa clé : la règle qui n'a pas pu vérifier, pas une autre de la catégorie.
+        let mut avant_cle = b(80, &["Pare-feu : coupé"]);
+        avant_cle.calcul = CALCUL;
+        avant_cle.cles = vec![Some("LNX-PFE-001|pare-feu".into())];
+        avant_cle.empreinte_v2 = Some(empreinte_v2_de(&avant_cle));
+        let mut autre = b(95, &[]);
+        autre.non_verifies = vec![("Pare-feu".into(), "LNX-PFE-002".into())];
+        assert!(lignes_de(&avant_cle, &autre).iter().any(|l| l.contains("✔ réglé")));
+        autre.non_verifies = vec![("Pare-feu".into(), "LNX-PFE-001".into())];
+        let l = lignes_de(&avant_cle, &autre);
+        assert!(l.iter().any(|l| l.contains("pas vérifié cette fois")), "{l:?}");
+        // Deux problèmes au même texte, deux clés : K1 disparu, K2 déclaré normal. Chacun cherche avec sa clé.
+        let mut deux = b(80, &["Journaux : effacé", "Journaux : effacé"]);
+        deux.calcul = CALCUL;
+        deux.cles = vec![
+            Some("LNX-JRN-001|journal:a".into()),
+            Some("LNX-JRN-001|journal:b".into()),
+        ];
+        deux.empreinte_v2 = Some(empreinte_v2_de(&deux));
+        let mut apres = b(95, &[]);
+        apres.en_information = vec![("Logs : erased".into(), Some("LNX-JRN-001|journal:b".into()))];
+        let l = lignes_de(&deux, &apres);
+        assert_eq!(l.iter().filter(|l| l.contains("✔ réglé")).count(), 1, "{l:?}");
+        assert_eq!(l.iter().filter(|l| l.contains("en info")).count(), 1, "{l:?}");
+    }
+
+    /// Note NOTE-1, passe 3 : au premier bilan d'un nouveau calcul, un problème sans clé reformulé par la version
+    /// (« Et N autres bibliothèques… ») n'est ni « réglé » ni « nouveau » : « reformulé ». Au calcul courant, un vrai
+    /// changement reste dit.
+    #[test]
+    fn reformule_au_changement_de_calcul() {
+        let avant = b(
+            80,
+            &["Chaîne de développement : Et 3 autres bibliothèques Rust avec une faille connue."],
+        );
+        let apres = b(
+            85,
+            &["Chaîne de développement : Et 3 autres bibliothèques Rust avec une faille connue ou un avis."],
+        );
+        let l: Vec<String> = changements(&avant, &apres).1.iter().map(|l| sans_couleurs(l)).collect();
+        assert_eq!(l.iter().filter(|l| l.contains("reformulé")).count(), 2, "{l:?}");
+        assert!(!l.iter().any(|l| l.contains("✔ réglé") || l.contains("✖ nouveau")), "{l:?}");
+        let mut avant = avant;
+        avant.calcul = CALCUL;
+        let l: Vec<String> = changements(&avant, &apres).1.iter().map(|l| sans_couleurs(l)).collect();
+        assert!(
+            l.iter().any(|l| l.contains("✔ réglé")) && l.iter().any(|l| l.contains("nouveau")),
+            "{l:?}"
+        );
     }
 
     fn b(machine: u32, problemes: &[&str]) -> Bilan {

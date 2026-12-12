@@ -113,13 +113,15 @@ of the same kind takes at most the penalty of the level above its worst finding 
 30, plus 15 per extra critical): ten libraries hit by a medium flaw no longer outweigh a firewall turned off, and
 every finding stays shown; when a rule reaches its cap, it is said under the grade (“rule cap reached: N more
 finding(s) without points”). Flaws in your code projects' libraries (`Cargo.lock`) have their own grade, “Code
-projects”, next to the computer's and counted in the Overall; as soon as a flaw there is checked, that grade is
-calculated, and without a grade (checks could not be done) this is said; a malicious package stays in the computer's
-grade. The Overall is the lowest grade, and there is none as soon as an expected grade is missing. Under the
+projects”, next to the computer's and counted in the Overall; when part of the libraries could not be judged (Git
+source, link, offline), the grade is calculated on the others and called “partial”, with what is missing; when none
+could be, there is no grade, and this is said; a malicious package stays in the computer's grade. The Overall is the
+lowest grade, and there is none as soon as an expected grade is missing: the missing grade is named. Under the
 computer's grade and the projects' (in the terminal as in the HTML and Markdown reports), the check says how many
 points come from your “this is normal for me” choices (nothing is fixed); after “Since the last check” (full
-check), what the rules added to Vanguard since then take, and once, that the calculation changed. A problem still
-there as information (declared normal, or reclassified) is never called “fixed” there.
+check), what the rules added to Vanguard since then take, and once, that the calculation changed. “Fixed” only when
+the problem is gone and its check could be done this time: still there as information (declared normal, or
+reclassified), it is “as info”; its check failed, “not checked this time”.
 
 - Firewall, open ports (TCP and UDP), updates and known vulnerabilities, disk encryption, Secure Boot, screen lock,
   accounts (and their lockout after wrong passwords, minimum length: Linux, Windows), automatic proxy discovery

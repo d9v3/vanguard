@@ -115,13 +115,16 @@ constat (moyens : 15 ; élevés : 30 ; critiques : 30, plus 15 par critique de p
 une faille moyenne ne pèsent plus davantage qu'un pare-feu éteint, et chaque constat reste affiché ; quand une règle
 atteint son plafond, c'est dit sous la note (« plafond de la règle atteint : N constat(s) de plus sans points »).
 Les failles des bibliothèques de vos projets de code (`Cargo.lock`) ont leur propre note, « Projets de code », à
-côté de celle de la machine et comptée dans le Global ; dès qu'une faille y est vérifiée, cette note se calcule, et
-sans note (vérifications impossibles) c'est dit ; un paquet malveillant reste dans la note de la machine. Le Global
-est la plus basse des notes, et aucune dès qu'une note attendue manque. Sous la note de la machine et celle des
+côté de celle de la machine et comptée dans le Global ; quand une partie des bibliothèques n'a pas pu être jugée
+(source Git, lien, hors ligne), la note se calcule sur les autres et se dit « partielle », avec ce qui manque ; quand
+aucune ne l'a été, pas de note, et c'est dit ; un paquet malveillant reste dans la note de la machine. Le Global est
+la plus basse des notes, et aucune dès qu'une note attendue manque : la note qui manque est nommée. Sous la note de
+la machine et celle des
 projets (au terminal comme dans les rapports HTML et Markdown), le bilan dit combien de points viennent de vos choix
 « c'est normal chez moi » (rien n'est corrigé) ; après « Depuis le dernier bilan » (bilan complet), ce que retirent
-les règles ajoutées à Vanguard depuis, et une fois, que le calcul a changé. Un problème encore là en information
-(déclaré normal, ou reclassé) n'y est jamais dit « réglé ».
+les règles ajoutées à Vanguard depuis, et une fois, que le calcul a changé. « Réglé » seulement quand le problème
+n'est plus là et que sa vérification a pu se faire cette fois : encore là en information (déclaré normal, ou
+reclassé), c'est « en info » ; sa vérification ratée, « pas vérifié cette fois ».
 
 - Pare-feu, ports ouverts (TCP et UDP), mises à jour et failles connues, chiffrement du disque, Secure Boot,
   verrouillage de l'écran, comptes (et leur blocage après des mots de passe faux, longueur minimale : Linux, Windows),

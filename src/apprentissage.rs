@@ -570,6 +570,18 @@ pub(crate) fn essai_tait(declare: &Constat, plus_tard: &Constat) -> bool {
     appliquer_le(&a, &mut c, aujourd_hui()) == 1
 }
 
+/// `c` déclaré normal aujourd'hui, puis le bilan d'après passé au vrai chemin (`appliquer_avec`) : le constat tel
+/// que l'historique le reçoit. Pour les essais d'autres modules.
+#[cfg(test)]
+pub(crate) fn essai_declare_normal(c: &Constat) -> Constat {
+    let mut a = Appris::default();
+    retenir(&mut a, c, c.probleme.unwrap_or(Niveau::Moyen), aujourd_hui());
+    let mut constats = [c.clone()];
+    assert_eq!(appliquer_le(&a, &mut constats, aujourd_hui()), 1);
+    let [rabaisse] = constats;
+    rabaisse
+}
+
 #[cfg(test)]
 fn appliquer_le(appris: &Appris, constats: &mut [Constat], jour: NaiveDate) -> usize {
     appliquer_avec(appris, constats, jour, &mut Vec::new())
@@ -724,6 +736,21 @@ fn appliquer_avec(
     }
     a_completer.extend(sans_ambigues(constats, &trouvees));
     n
+}
+
+/// Le message d'un constat sans la note qu'y ajoute un choix « normal » (« (normal chez vous, selon votre choix du
+/// …) », dans l'une ou l'autre langue) : l'historique le compare au problème d'avant, que ce choix n'a pas changé.
+pub(crate) fn sans_note_normal(message: &str) -> &str {
+    [
+        " (normal chez vous, selon votre choix du ",
+        " (normal for you, as you chose on ",
+    ]
+    .iter()
+    .find_map(|debut| {
+        let i = message.rfind(debut)?;
+        message.ends_with(')').then(|| message.get(..i)).flatten()
+    })
+    .unwrap_or(message)
 }
 
 /// Les lignes nouvelles d'une alerte à témoins qu'aucun choix ne tait, quand un choix de sa catégorie liait des
