@@ -6507,15 +6507,23 @@ mod tests {
                 .any(|a| a.texte.contains("7342") || a.cle.as_deref() == Some(cle_rancon(pid).as_str())),
             "une alerte pour une lignée déclarée normale"
         );
-        // Au tour suivant, la même lignée n'est pas regelée : gelée à la main, elle le reste (rien n'y touche).
-        crate::socle::processus::geler(pid);
-        repondre_quasi_certain(pid, &[pid], &s, &mut etat, &mut debit, true);
-        assert_eq!(
-            crate::socle::processus::est_gele(pid),
-            Some(true),
-            "regelée puis reprise"
-        );
-        crate::socle::processus::reprendre(pid);
+        // Au tour suivant, la même lignée n'est pas regelée : avec un débit neuf (qui laisserait noter une 2e
+        // reprise), le journal de ce fil ne dit toujours qu'un seul « gelée … puis reprise » pour elle.
+        let reprises = || {
+            crate::modele::journal::ecrire_differes();
+            crate::modele::journal::ecrits_du_fil()
+                .iter()
+                .filter(|e| {
+                    matches!(&e.quoi, crate::modele::evenement::Genre::Action { quoi, .. }
+                        if quoi.contains(&format!(" {pid} "))
+                            && (quoi.contains("puis reprise") || quoi.contains("then resumed")))
+                })
+                .count()
+        };
+        assert_eq!(reprises(), 1, "la reprise n'est pas notée");
+        repondre_quasi_certain(pid, &[pid], &s, &mut etat, &mut Debit::default(), true);
+        assert_eq!(reprises(), 1, "regelée puis reprise au tour suivant");
+        assert_eq!(crate::socle::processus::est_gele(pid), Some(false), "laissée gelée");
     }
 
     /// ES-1 passe 3 (gel-1) : un rançongiciel arrêté ou laissé gelé se dit toujours, même sous une clé déclarée normale.
