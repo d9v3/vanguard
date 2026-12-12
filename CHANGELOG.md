@@ -51,22 +51,33 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
 - **Une note qui dit vrai : un seul calcul, les projets de code à part, et ce qui la fait monter sans rien corriger
   dit sous elle.** Bilan de la machine, note des projets et audit du réseau suivent le même calcul (`audit::score`) :
   une vérification qui n'a pas pu se faire ne retire plus aucun point (elle en retirait au bilan de la machine) et
-  n'est jamais comptée saine : « N non vérifié(s) », dont ceux qui portent un doute, sous la note, et au-delà d'un
-  tiers, pas de note. Ce que Vanguard PROUVE reste un problème vérifié qui garde ses points : liste des
-  fichiers-pièges ou référence des fichiers critiques changée hors de Vanguard (élevé), manifeste d'une clé changé ou
-  illisible, identifiant de volume d'une clé changé, pertes du veilleur pas reprises ; un doute ajouté ne défait plus
-  un problème du veilleur déjà prouvé. Une règle retire au plus la pénalité du niveau au-dessus de son pire constat
-  (moyens : 15, élevés : 30, critiques : 30 et 15 par critique de plus), jamais moins que son pire constat : sept
-  bibliothèques vieillies ne pèsent plus davantage qu'un pare-feu éteint. Les failles des bibliothèques des `Cargo.lock`
-  de vos projets (COM-CHN-002) ont leur note, « Projets de code », affichée à côté de celle de la machine et comptée
-  dans le Global (terminal, rapports HTML et Markdown, `audit --json` : `note_projets`) ; un paquet ou une extension
-  malveillants restent dans la note de la machine. Un avis RustSec « plus maintenue » seul est une information ; une
-  vraie faille, un code non sûr ou une note gardent leur gravité, une CVE du catalogue KEV reste critique. Un
-  changement de /etc/sudoers, sudoers.d ou PAM est élevé, nommé en tête. Sous les notes : les points rendus par les
-  choix « c'est normal chez moi » (rien n'est corrigé), les points des vérifications nouvelles depuis le dernier
-  bilan, et une fois, que le calcul a changé. Limites : un changement de sudo ou de PAM fait par une mise à jour est
-  aussi élevé, faute de le rapprocher de son paquet ; la fenêtre ne montre pas encore la note des projets ; le scan
-  du réseau (note par appareil) garde son calcul.
+  n'est jamais comptée saine : « N non vérifié(s) », dont ceux qui portent un doute, sous la note (badge « non
+  vérifié » dans les rapports), et dès un tiers, pas de note. Ce que Vanguard PROUVE reste un problème vérifié qui
+  garde ses points : liste des fichiers-pièges ou référence des fichiers critiques changée hors de Vanguard, ou
+  attendue par son sceau et rendue illisible (élevé), manifeste d'une clé changé ou illisible (la version qu'il dit
+  porter n'y change rien), identifiant de volume d'une clé changé, programme du veilleur ou de l'entretien remplacé
+  même quand l'historique signé ne répond pas (moyen), veilleur voulu mais arrêté (moyen), pertes du veilleur pas
+  reprises, quel que soit l'ordre des doutes ajoutés. Une règle retire au plus la pénalité du niveau au-dessus de son
+  pire constat (moyens : 15, élevés : 30, critiques : 30 et 15 par critique de plus : trois critiques d'une règle
+  retirent 60 au lieu de 90), jamais moins que son pire constat : sept bibliothèques touchées par une faille moyenne
+  ne pèsent plus davantage qu'un pare-feu éteint ; une règle au plafond est dite sous la note. Les failles des
+  bibliothèques des `Cargo.lock` de vos projets (COM-CHN-002) ont leur note, « Projets de code », affichée à côté de
+  celle de la machine et comptée dans le Global (terminal, rapports HTML et Markdown, `audit --json` :
+  `note_projets`) ; dès qu'une faille y est vérifiée, la note se calcule, même avec une réserve (hors ligne) ; sans
+  note, « Projets de code : pas de note (vérifications impossibles) » partout (`projets_sans_note`) ; une critique
+  se notifie à l'heure ; un paquet ou une extension malveillants restent dans la note de la machine. Le Global (le
+  même au terminal, en HTML et en Markdown) est la plus basse des notes, et aucune dès qu'une note attendue manque.
+  Un avis RustSec « plus maintenue » seul, sans CVE, est une information ; une vraie faille, un code non sûr, une
+  note ou un avis qui porte une CVE gardent leur gravité, une CVE du catalogue KEV reste critique. Un changement de
+  /etc/sudoers, sudoers.d ou PAM est élevé, nommé en tête, quand Vanguard peut les lire : sans droits
+  d'administrateur, sudoers.d ne se liste pas et sudoers n'est suivi que par sa taille et sa date, et le bilan le dit
+  à part, non vérifié. Sous les notes de la machine et des projets (terminal, HTML, Markdown) : les points rendus par
+  les choix « c'est normal chez moi » (rien n'est corrigé) ; après « Depuis le dernier bilan », ce que retirent les
+  règles ajoutées à Vanguard depuis (le registre des règles de chaque bilan est gardé), et une fois, que le calcul a
+  changé (aussi au dépannage d'un proche). Un problème encore là en information n'est plus dit « réglé ». Limites :
+  un changement de sudo ou de PAM fait par une mise à jour est aussi élevé, faute de le rapprocher de son paquet ; la
+  fenêtre ne montre pas encore la note des projets, ni l'historique ni « Mes ordinateurs » ne la gardent ; le scan du
+  réseau (note par appareil) garde son calcul.
 - **Terminal : les couleurs seulement dans un terminal, et NO_COLOR respecté.** Par un tube, dans un fichier ou un
   journal, la sortie de Vanguard n'a plus de codes de couleur ; NO_COLOR posé et non vide (no-color.org) les retire
   aussi d'un terminal, en gardant le gras. Sous Windows, une console qui ne comprend pas ces codes ne les reçoit plus.

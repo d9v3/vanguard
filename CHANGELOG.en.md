@@ -49,20 +49,31 @@ example, finds it, to rebuild it if needed.
 - **A grade that tells the truth: one calculation, code projects apart, and what raises it without fixing anything
   stated under it.** The computer's check, the code projects grade and the network audit follow the same calculation
   (`audit::score`): a check that could not be done no longer takes any points (it did in the computer's check) and is
-  never counted as safe: “N not checked”, including those carrying a doubt, under the grade, and beyond a third, no
-  grade. What Vanguard PROVES stays a checked problem that keeps its points: the decoy file list or the critical file
-  reference changed outside Vanguard (high), a key's manifest changed or unreadable, a key's volume identifier
-  changed, watcher losses not caught up; an added doubt no longer undoes a watcher problem already proven. A rule
-  takes at most the penalty of the level above its worst finding (mediums: 15, highs: 30, criticals: 30 and 15 per
-  extra critical), never less than its worst finding: seven aging libraries no longer outweigh a firewall turned off.
-  Flaws in the libraries of your projects' `Cargo.lock` files (COM-CHN-002) have their own grade, “Code projects”,
-  shown next to the computer's and counted in the Overall (terminal, HTML and Markdown reports, `audit --json`:
-  `note_projets`); a malicious package or extension stays in the computer's grade. A RustSec “unmaintained” notice
-  alone is information; a real flaw, unsound code or a notice keep their severity, a CVE in the KEV catalog stays
-  critical. A change to /etc/sudoers, sudoers.d or PAM is high, named first. Under the grades: the points given back
-  by “this is normal for me” choices (nothing is fixed), the points of checks new since the last check, and once,
-  that the calculation changed. Limits: a sudo or PAM change made by an update is high too, as it is not yet matched
-  to its package; the window does not show the code projects grade yet; the network scan (grade per device) keeps its
+  never counted as safe: “N not checked”, including those carrying a doubt, under the grade (a “not checked” badge
+  in the reports), and from a third up, no grade. What Vanguard PROVES stays a checked problem that keeps its
+  points: the decoy file list or the critical file reference changed outside Vanguard, or expected by its seal and
+  made unreadable (high), a key's manifest changed or unreadable (the version it claims changes nothing), a key's
+  volume identifier changed, the watcher's or maintenance program replaced even when the signed history does not
+  answer (medium), the watcher wanted but stopped (medium), watcher losses not caught up, whatever the order of the
+  doubts added. A rule takes at most the penalty of the level above its worst finding (mediums: 15, highs: 30,
+  criticals: 30 and 15 per extra critical: three criticals of one rule take 60 instead of 90), never less than its
+  worst finding: seven libraries hit by a medium flaw no longer outweigh a firewall turned off; a rule at its cap is
+  stated under the grade. Flaws in the libraries of your projects' `Cargo.lock` files (COM-CHN-002) have their own
+  grade, “Code projects”, shown next to the computer's and counted in the Overall (terminal, HTML and Markdown
+  reports, `audit --json`: `note_projets`); as soon as a flaw there is checked, the grade is calculated, even with a
+  reservation (offline); without a grade, “Code projects: no grade (checks could not be done)” everywhere
+  (`projets_sans_note`); a critical one is notified within the hour; a malicious package or extension stays in the
+  computer's grade. The Overall (the same in the terminal, HTML and Markdown) is the lowest grade, and there is none
+  as soon as an expected grade is missing. A RustSec “unmaintained” notice alone, without a CVE, is information; a
+  real flaw, unsound code, a notice or an advisory carrying a CVE keep their severity, a CVE in the KEV catalog stays
+  critical. A change to /etc/sudoers, sudoers.d or PAM is high, named first, when Vanguard can read them: without
+  administrator rights, sudoers.d cannot be listed and sudoers is tracked by size and date only, and the check says
+  so apart, not checked. Under the computer's and projects' grades (terminal, HTML, Markdown): the points given back
+  by “this is normal for me” choices (nothing is fixed); after “Since the last check”, what the rules added to
+  Vanguard since then take (each check keeps its rule registry), and once, that the calculation changed (also when
+  helping a relative). A problem still there as information is no longer called “fixed”. Limits: a sudo or PAM change
+  made by an update is high too, as it is not yet matched to its package; the window does not show the code projects
+  grade yet, and neither the history nor “My computers” keep it; the network scan (grade per device) keeps its
   calculation.
 - **Terminal: colors only in a terminal, and NO_COLOR honored.** Through a pipe, into a file or a log, Vanguard's
   output no longer carries color codes; NO_COLOR set and not empty (no-color.org) removes them from a terminal too,

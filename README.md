@@ -109,14 +109,19 @@ brouillon, débarrassés de ce qui est personnel ; la personne les relit et les 
 
 Comment la note se calcule (un seul calcul pour la machine, les projets de code et l'audit du réseau) : 100 moins
 5 par problème moyen, 15 par élevé, 30 par critique. Une vérification qui n'a pas pu se faire ne retire aucun point
-et ne compte jamais comme saine : elle est dite à part (« N non vérifiés »), et au-delà d'un tiers, pas de note. Une
+et ne compte jamais comme saine : elle est dite à part (« N non vérifiés »), et dès un tiers, pas de note. Une
 règle qui trouve beaucoup d'objets de la même sorte retire au plus la pénalité du niveau au-dessus de son pire
-constat (moyens : 15 ; élevés : 30 ; critiques : 30, plus 15 par critique de plus) : dix bibliothèques vieillies ne
-pèsent plus qu'un pare-feu éteint, et chaque constat reste affiché. Les failles des bibliothèques de vos projets de
-code (`Cargo.lock`) ont leur propre note, « Projets de code », à côté de celle de la machine et comptée dans le
-Global ; un paquet malveillant reste dans la note de la machine. Sous la note, le bilan dit combien de points
-viennent de vos choix « c'est normal chez moi » (rien n'est corrigé) et des vérifications nouvelles depuis le dernier
-bilan (un ordinateur qui n'a pas changé).
+constat (moyens : 15 ; élevés : 30 ; critiques : 30, plus 15 par critique de plus) : dix bibliothèques touchées par
+une faille moyenne ne pèsent plus davantage qu'un pare-feu éteint, et chaque constat reste affiché ; quand une règle
+atteint son plafond, c'est dit sous la note (« plafond de la règle atteint : N constat(s) de plus sans points »).
+Les failles des bibliothèques de vos projets de code (`Cargo.lock`) ont leur propre note, « Projets de code », à
+côté de celle de la machine et comptée dans le Global ; dès qu'une faille y est vérifiée, cette note se calcule, et
+sans note (vérifications impossibles) c'est dit ; un paquet malveillant reste dans la note de la machine. Le Global
+est la plus basse des notes, et aucune dès qu'une note attendue manque. Sous la note de la machine et celle des
+projets (au terminal comme dans les rapports HTML et Markdown), le bilan dit combien de points viennent de vos choix
+« c'est normal chez moi » (rien n'est corrigé) ; après « Depuis le dernier bilan » (bilan complet), ce que retirent
+les règles ajoutées à Vanguard depuis, et une fois, que le calcul a changé. Un problème encore là en information
+(déclaré normal, ou reclassé) n'y est jamais dit « réglé ».
 
 - Pare-feu, ports ouverts (TCP et UDP), mises à jour et failles connues, chiffrement du disque, Secure Boot,
   verrouillage de l'écran, comptes (et leur blocage après des mots de passe faux, longueur minimale : Linux, Windows),
@@ -465,8 +470,9 @@ agent (sauf la liste de réglages de COM-AGT-002, qui la rejoindra plus tard), a
 **Chaîne de développement** — un paquet connu malveillant (fiches `MAL-` d'OSV) dans un projet : `Cargo.lock`,
 `package-lock.json`, `requirements*.txt` (versions `==`), sous ~/Projects, ~/src, ~/code et ~/dev (ou les dossiers de
 `VANGUARD_DOSSIERS_DE_PROJETS`), ou dans le registre de Cargo, critique et nommé avec son fichier ; une bibliothèque
-Rust touchée par une faille RustSec ou GHSA, jugée par sa version (un avis « plus maintenue » seul est une
-information ; ces failles comptent dans la note « Projets de code », pas dans celle de la machine) ; une extension malveillante connue de VS Code,
+Rust touchée par une faille RustSec ou GHSA, jugée par sa version (un avis « plus maintenue » seul, sans CVE, est
+une information ; ces failles comptent dans la note « Projets de code », pas dans celle de la machine, et une
+critique se notifie à l'heure) ; une extension malveillante connue de VS Code,
 VSCodium ou Cursor. Les exports publics d'OSV sont téléchargés au bilan, au plus une fois par jour, sans rien envoyer
 des projets ; rien n'est exécuté ni suivi hors des dossiers, et ce qui n'a pas pu être lu est dit en réserve. Les
 verrous de yarn, pnpm, Bun, Poetry, uv, Pipenv, PDM, Deno, pylock et conda-lock (`yarn.lock`, `pnpm-lock.yaml`,
@@ -505,8 +511,10 @@ fail2ban, sshguard ou CrowdSec bloque déjà les adresses qui insistent.
   choisi, avec les pièges des vers de clé (raccourci qui imite un dossier, autorun.inf, scripts).
 - Intégrité des fichiers critiques (comptes, sudo, SSH, PAM, cron, services, démarrage automatique) : empreintes
   BLAKE3, ce qui a changé depuis la référence, et surveillance en direct. Un changement de sudoers, sudoers.d ou PAM
-  (ce qui donne les droits d'administrateur ou ouvre une session) est élevé et nommé en tête ; une référence changée
-  hors de Vanguard aussi.
+  (ce qui donne les droits d'administrateur ou ouvre une session) est élevé et nommé en tête, quand Vanguard peut les
+  lire ; sans droits d'administrateur, /etc/sudoers.d ne se liste pas et /etc/sudoers n'est suivi que par sa taille
+  et sa date : le bilan le dit à part, non vérifié, jamais « identique ». Une référence changée hors de Vanguard, ou
+  rendue illisible, est élevée aussi.
 - Qui parle à Internet ? : les connexions en cours de chaque programme, avec le nom du serveur ; un programme lancé
   depuis un dossier temporaire ou les Téléchargements, un port de logiciel d'accès à distance, un serveur sans nom ou
   un serveur de commande de botnet connu (listes de Feodo Tracker et de ThreatFox, abuse.ch ; celles de ThreatFox
