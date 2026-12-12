@@ -63,21 +63,37 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   ne pèsent plus davantage qu'un pare-feu éteint ; une règle au plafond est dite sous la note. Les failles des
   bibliothèques des `Cargo.lock` de vos projets (COM-CHN-002) ont leur note, « Projets de code », affichée à côté de
   celle de la machine et comptée dans le Global (terminal, rapports HTML et Markdown, `audit --json` :
-  `note_projets`) ; dès qu'une faille y est vérifiée, la note se calcule, même avec une réserve (hors ligne) ; sans
-  note, « Projets de code : pas de note (vérifications impossibles) » partout (`projets_sans_note`) ; une critique
-  se notifie à l'heure ; un paquet ou une extension malveillants restent dans la note de la machine. Le Global (le
-  même au terminal, en HTML et en Markdown) est la plus basse des notes, et aucune dès qu'une note attendue manque.
-  Un avis RustSec « plus maintenue » seul, sans CVE, est une information ; une vraie faille, un code non sûr, une
+  `note_projets`) ; avec une réserve partielle (des bibliothèques jugées, d'autres non : hors ligne, copie des avis
+  absente pour un écosystème), la note se calcule sur les bibliothèques jugées seulement et se dit « partielle »
+  dessous ; une réserve totale (rien de jugé) ne donne pas de note : « Projets de code : pas de note (vérifications
+  impossibles) » partout (`projets_sans_note`) ; une critique se notifie à l'heure, une fois (la surveillance la
+  reconnaît par son paquet et sa version, avec ou sans réserve) ; un paquet ou une extension malveillants restent dans la note de la machine. Le Global (le
+  même au terminal, en HTML et en Markdown) est la plus basse des notes, et aucune dès qu'une note attendue manque :
+  « Global : pas de note, il manque la note des projets de code » (la note qui manque nommée, dans la couleur d'un
+  avertissement, la même phrase partout). Un avis RustSec « plus maintenue » seul, sans CVE, sans identifiant GHSA
+  (alias ou avis liés) ni gravité, est une information ; une vraie faille, un code non sûr, une
   note ou un avis qui porte une CVE gardent leur gravité, une CVE du catalogue KEV reste critique. Un changement de
   /etc/sudoers, sudoers.d ou PAM est élevé, nommé en tête, quand Vanguard peut les lire : sans droits
   d'administrateur, sudoers.d ne se liste pas et sudoers n'est suivi que par sa taille et sa date, et le bilan le dit
-  à part, non vérifié. Sous les notes de la machine et des projets (terminal, HTML, Markdown) : les points rendus par
+  à part, non vérifié. `vanguard integrite` dit lui aussi la partie qu'il n'a pas lue (fichiers suivis par leur
+  date, dossiers illisibles, /etc/shadow et gshadow comptés à part) au lieu d'un « identiques » pour tout, et garde
+  l'avis d'une référence adoptée sans sceau d'avant. Une liste des pièges, une référence ou un manifeste attendus par
+  leur sceau ne sont élevés, illisibles, que quand le système de fichiers le prouve (droits refusés, pas un simple
+  fichier, taille au-delà de sa borne), après une seconde lecture ; sinon un doute non vérifié. Un programme posé
+  dont la liste des copies est elle-même en doute est dit tel quel (moyen). Sous les notes de la machine et des projets (terminal, HTML, Markdown) : les points rendus par
   les choix « c'est normal chez moi » (rien n'est corrigé) ; après « Depuis le dernier bilan », ce que retirent les
   règles ajoutées à Vanguard depuis (le registre des règles de chaque bilan est gardé), et une fois, que le calcul a
-  changé (aussi au dépannage d'un proche). Un problème encore là en information n'est plus dit « réglé ». Limites :
+  changé (aussi au dépannage d'un proche), aussi pour la note de l'audit du réseau ; la courbe du rapport HTML marque
+  d'un trait pointillé le bilan où le calcul a changé. « Depuis le dernier bilan » ne dit « réglé » que ce qui a été
+  vérifié cette fois (sinon « pas vérifié cette fois ») ; un problème encore là en information est « en info », un
+  problème au texte changé par le nouveau calcul « reformulé ». Dans les rapports, un doute moyen ou élevé garde son
+  niveau à côté du badge « non vérifié ». Limites :
   un changement de sudo ou de PAM fait par une mise à jour est aussi élevé, faute de le rapprocher de son paquet ; la
   fenêtre ne montre pas encore la note des projets, ni l'historique ni « Mes ordinateurs » ne la gardent ; le scan du
-  réseau (note par appareil) garde son calcul.
+  réseau (note par appareil) garde son calcul ; les points rendus par les choix « normal » ne sont pas encore dits sous
+  les notes de l'audit du réseau ; à la machine, la règle du tiers compte les constats, pas les règles (un problème
+  vérifié de plus peut y rendre une note) ; un fichier rendu illisible après que les sceaux ont été refaits sans lui
+  reste un doute non vérifié (« sceaux refaits » n'est élevé que 30 jours).
 - **Terminal : les couleurs seulement dans un terminal, et NO_COLOR respecté.** Par un tube, dans un fichier ou un
   journal, la sortie de Vanguard n'a plus de codes de couleur ; NO_COLOR posé et non vide (no-color.org) les retire
   aussi d'un terminal, en gardant le gras. Sous Windows, une console qui ne comprend pas ces codes ne les reçoit plus.

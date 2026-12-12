@@ -369,7 +369,7 @@ impl Audit {
         self.constats.iter().filter(|c| !c.verifie).count()
     }
 
-    /// Une note n'a de sens que si le pare-feu a été vérifié et qu'au plus un tiers des vérifications a échoué :
+    /// Une note n'a de sens que si le pare-feu a été vérifié et que moins d'un tiers des vérifications a échoué :
     /// sinon une machine peu vérifiée obtiendrait un « A » rassurant (vu en test sur Fedora en conteneur). Il faut un
     /// constat du pare-feu vérifié, pas seulement l'absence d'un non vérifié : une règle du pare-feu qui plante rend
     /// une « erreur interne » d'une autre catégorie, reconnue à son identifiant (« LNX-PFE-001 »). Un constat

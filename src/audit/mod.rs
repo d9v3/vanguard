@@ -339,6 +339,8 @@ impl AuditReseau {
             .into_iter()
             .map(|(d, mut constats)| {
                 // Alertes déclarées normales : au niveau info, comme au bilan de la machine (apprentissage.rs).
+                // raccourci : les points rendus par « normal » ne sont pas dits sous la note de l'audit du réseau
+                // (la machine et les projets ont leur ligne) ; à faire quand l'audit aura sa ligne comme la machine.
                 crate::apprentissage::appliquer(&mut constats);
                 DomaineAudite::de(d, constats)
             })

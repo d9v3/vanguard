@@ -60,21 +60,37 @@ example, finds it, to rebuild it if needed.
   worst finding: ten libraries hit by a medium flaw no longer outweigh a firewall turned off; a rule at its cap is
   stated under the grade. Flaws in the libraries of your projects' `Cargo.lock` files (COM-CHN-002) have their own
   grade, “Code projects”, shown next to the computer's and counted in the Overall (terminal, HTML and Markdown
-  reports, `audit --json`: `note_projets`); as soon as a flaw there is checked, the grade is calculated, even with a
-  reservation (offline); without a grade, “Code projects: no grade (checks could not be done)” everywhere
-  (`projets_sans_note`); a critical one is notified within the hour; a malicious package or extension stays in the
+  reports, `audit --json`: `note_projets`); with a partial reservation (some libraries judged, others not: offline,
+  advisory copy missing for an ecosystem), the grade is calculated on the judged libraries only and called “partial”
+  under it; a full reservation (nothing judged) gives no grade: “Code projects: no grade (checks could not be done)”
+  everywhere (`projets_sans_note`); a critical one is notified within the hour, once (the watch recognizes it by its
+  package and version, with or without a reservation); a malicious package or extension stays in the
   computer's grade. The Overall (the same in the terminal, HTML and Markdown) is the lowest grade, and there is none
-  as soon as an expected grade is missing. A RustSec “unmaintained” notice alone, without a CVE, is information; a
+  as soon as an expected grade is missing: “Overall: no grade, the code projects grade is missing” (the missing grade
+  named, in a warning color, the same sentence everywhere). A RustSec “unmaintained” notice alone, without a CVE, a
+  GHSA identifier (aliases or related advisories) or a severity, is information; a
   real flaw, unsound code, a notice or an advisory carrying a CVE keep their severity, a CVE in the KEV catalog stays
   critical. A change to /etc/sudoers, sudoers.d or PAM is high, named first, when Vanguard can read them: without
   administrator rights, sudoers.d cannot be listed and sudoers is tracked by size and date only, and the check says
-  so apart, not checked. Under the computer's and projects' grades (terminal, HTML, Markdown): the points given back
+  so apart, not checked. `vanguard integrite` also states the part it did not read (files tracked by their date,
+  unreadable folders, /etc/shadow and gshadow counted apart) instead of “identical” for everything, and keeps the
+  notice of a reference adopted without an earlier seal. A decoy list, a reference or a manifest expected by its seal
+  is high, as unreadable, only when the file system proves it (permission denied, not a plain file, size beyond its
+  bound), after a second read; otherwise an unchecked doubt. An installed program whose list of copies is itself in
+  doubt is stated as such (medium). Under the computer's and projects' grades (terminal, HTML, Markdown): the points given back
   by “this is normal for me” choices (nothing is fixed); after “Since the last check”, what the rules added to
   Vanguard since then take (each check keeps its rule registry), and once, that the calculation changed (also when
-  helping a relative). A problem still there as information is no longer called “fixed”. Limits: a sudo or PAM change
+  helping a relative), also for the network audit grade; the HTML report's curve marks with a dashed line the check
+  where the calculation changed. “Since the last check” calls “fixed” only what was checked this time (otherwise “not
+  checked this time”); a problem still there as information is “as info”, a problem whose text changed with the new
+  calculation “reworded”. In the reports, a medium or high doubt keeps its level next to the “not checked” badge.
+  Limits: a sudo or PAM change
   made by an update is high too, as it is not yet matched to its package; the window does not show the code projects
   grade yet, and neither the history nor “My computers” keep it; the network scan (grade per device) keeps its
-  calculation.
+  calculation; the points given back by “normal” choices are not yet stated under the network audit grades; on the
+  computer, the one-third rule counts findings, not rules (one more checked problem can give it a grade back); a file
+  made unreadable after the seals were remade without it stays an unchecked doubt (“seals remade” is high for 30 days
+  only).
 - **Terminal: colors only in a terminal, and NO_COLOR honored.** Through a pipe, into a file or a log, Vanguard's
   output no longer carries color codes; NO_COLOR set and not empty (no-color.org) removes them from a terminal too,
   keeping bold. On Windows, a console that does not understand these codes no longer receives them.
