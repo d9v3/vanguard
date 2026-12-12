@@ -129,22 +129,29 @@ pub(crate) fn isolement_demande(protection_auto: bool, accord: &crate::voulues::
     protection_auto && matches!(accord, crate::voulues::Souvenir::Voulue(_))
 }
 
-/// Comme `geler_et_arreter`, pour un rançongiciel quasi certain : après le gel et avant l'arrêt, l'ordinateur est
-/// isolé du réseau si la protection active agit seule et que la personne l'a accepté (défense R5, P1). L'isolement
-/// court pendant l'arrêt (sa fenêtre de mot de passe ne le retarde pas) ; son issue est attendue au plus
-/// `ATTENTE_ISOLEMENT`.
+/// L'isolement est-il demandé maintenant (protection active qui agit seule et accord noté) ?
 #[cfg(target_os = "linux")]
-pub(crate) fn geler_isoler_et_arreter(cible: &Cible, lignee: impl Fn() -> Vec<Membre>) -> (Issue, Isolement) {
-    let demande = isolement_demande(
+fn isolement_voulu() -> bool {
+    isolement_demande(
         blocage::arret_automatique_programmes_permis(),
         &crate::voulues::souvenir(crate::voulues::Defense::IsolementRancon),
-    );
-    if !demande {
-        return (geler_et_arreter(cible, lignee), Isolement::NonDemande);
+    )
+}
+
+/// Comme `geler_et_arreter`, pour un rançongiciel quasi certain dont la lignée est déjà gelée (`geler_lignee`) : après
+/// le gel et avant l'arrêt, l'ordinateur est isolé du réseau si la protection active agit seule et que la personne
+/// l'a accepté (défense R5, P1). L'isolement court pendant l'arrêt (sa fenêtre de mot de passe ne le retarde pas) ; son
+/// issue est attendue au plus `ATTENTE_ISOLEMENT`.
+#[cfg(target_os = "linux")]
+pub(crate) fn isoler_et_arreter(cible: &Cible, gel: Gel) -> (Issue, Isolement) {
+    if !isolement_voulu() {
+        return (arreter_gel(cible, gel, None).0, Isolement::NonDemande);
     }
     let cle = cible.cle.clone();
     let isoler = move || crate::protection::isolement::isoler_sans_question(Some(&cle));
-    repondre(cible, lignee, Some(Box::new(isoler)))
+    let (issue, rx) = arreter_gel(cible, gel, Some(Box::new(isoler)));
+    let isolement = rx.map_or(Isolement::NonDemande, |rx| issue_isolement(&rx, ATTENTE_ISOLEMENT));
+    (issue, isolement)
 }
 
 /// L'isolement à lancer après le gel : `Ok` la précision, `Err` la raison.
@@ -192,55 +199,87 @@ fn geler_puis_arreter(
     lignee: impl Fn() -> Vec<Membre>,
     isoler: Option<Isoler>,
 ) -> (Issue, Option<std::sync::mpsc::Receiver<Result<String, Echec>>>) {
+    match geler_lignee(cible, lignee) {
+        Ok(gel) => arreter_gel(cible, gel, isoler),
+        Err(raison) => (Issue::Refuse(raison), None),
+    }
+}
+
+/// Une lignée gelée par `geler_lignee`, pas encore arrêtée : `arreter_gel` la poursuit, `Gel::reprendre` la défait.
+pub(crate) struct Gel {
+    /// Les intouchables lus au gel (Vanguard, ce qu'il a lancé, ce qui le fait tourner).
+    intouchables: HashSet<u32>,
+    /// Chaque membre gelé, avec son départ lu une fois gelé.
+    geles: HashMap<u32, Option<u64>>,
+    /// Ceux qui étaient déjà gelés avant ce gel (Ctrl-Z, un autre programme) : `reprendre` ne les relance pas.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "lu par `reprendre`, du veilleur (Linux)")
+    )]
+    deja: HashSet<u32>,
+}
+
+impl Gel {
+    /// Défait ce gel (un choix « normal » vu après lui) : reprend chaque membre qu'il a gelé, encore gelé et encore le
+    /// même processus (son départ) ; jamais ce qui était gelé avant lui.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn reprendre(self) {
+        for (pid, debut) in self.geles {
+            if !self.deja.contains(&pid)
+                && processus::est_gele(pid) == Some(true)
+                && let Some(debut) = debut
+            {
+                processus::reprendre_si(pid, debut);
+            }
+        }
+    }
+}
+
+/// Gèle la lignée de `cible` (la racine d'abord, puis `lignee()` relue à chaque passe), sans rien arrêter : la clé du
+/// choix « normal » se calcule ensuite, lignée figée (`veilleur::repondre_quasi_certain`). `Err` : rien n'est gelé,
+/// pourquoi.
+pub(crate) fn geler_lignee(cible: &Cible, lignee: impl Fn() -> Vec<Membre>) -> Result<Gel, String> {
     // Les mêmes intouchables que le blocage (Vanguard, ce qu'il a lancé, ce qui le fait tourner) : un ensemble vide
     // laissait geler puis tuer le terminal ou la session d'où Vanguard tourne, s'ils tombaient dans la lignée.
     let Some((_, intouchables)) = crate::machine::chasse::en_marche() else {
-        return (
-            Issue::Refuse(
-                tr!(
-                    "la liste des programmes en marche ne se lit pas : rien n'est gelé à l'aveugle",
-                    "the list of running programs cannot be read: nothing is frozen blindly"
-                )
-                .to_string(),
-            ),
-            None,
-        );
+        return Err(tr!(
+            "la liste des programmes en marche ne se lit pas : rien n'est gelé à l'aveugle",
+            "the list of running programs cannot be read: nothing is frozen blindly"
+        )
+        .to_string());
     };
     let chemin_racine = cible.chemin.as_ref().map(|c| c.to_string_lossy().into_owned());
     // La racine doit pouvoir être gelée : sinon rien (alerte seulement).
     if let Some(raison) = blocage::processus_gelable(cible.racine, &cible.nom, chemin_racine.as_deref(), &intouchables)
     {
-        return (Issue::Refuse(raison.to_string()), None);
+        return Err(raison.to_string());
     }
 
     // Chaque membre gelé avec son départ, lu une fois gelé : regelé ou tué plus tard par un pidfd seulement s'il est
     // encore ce processus-là (un numéro libéré puis repris, même gelé par Ctrl-Z, n'est jamais touché).
     let mut geles: HashMap<u32, Option<u64>> = HashMap::new();
+    let mut deja: HashSet<u32> = HashSet::new();
+    if processus::est_gele(cible.racine) == Some(true) {
+        deja.insert(cible.racine);
+    }
     match cible.debut {
         #[cfg(target_os = "linux")]
         Some(debut) => {
             if !processus::geler_si(cible.racine, debut) {
-                return (Issue::Refuse(
-                    tr!(
-                        "le processus jugé n'est plus là (parti, ou son numéro repris par un autre) : rien n'est gelé",
-                        "the judged process is gone (exited, or its number reused by another): nothing is frozen"
-                    )
-                    .to_string(),
-                ), None);
+                return Err(tr!(
+                    "le processus jugé n'est plus là (parti, ou son numéro repris par un autre) : rien n'est gelé",
+                    "the judged process is gone (exited, or its number reused by another): nothing is frozen"
+                )
+                .to_string());
             }
         }
         #[cfg(not(target_os = "linux"))]
         Some(_) => {
-            return (
-                Issue::Refuse(
-                    tr!(
-                        "le départ d'un processus ne se vérifie pas ici : rien n'est gelé",
-                        "a process start cannot be checked here: nothing is frozen"
-                    )
-                    .to_string(),
-                ),
-                None,
-            );
+            return Err(tr!(
+                "le départ d'un processus ne se vérifie pas ici : rien n'est gelé",
+                "a process start cannot be checked here: nothing is frozen"
+            )
+            .to_string());
         }
         None => {
             processus::geler(cible.racine);
@@ -267,8 +306,13 @@ fn geler_puis_arreter(
             let c = chemin.as_ref().map(|c| c.to_string_lossy().into_owned());
             if blocage::processus_gelable(pid, &nom, c.as_deref(), &intouchables).is_none()
                 && hors_session(pid, sessions.as_ref())
-                && processus::geler(pid)
             {
+                if processus::est_gele(pid) == Some(true) {
+                    deja.insert(pid);
+                }
+                if !processus::geler(pid) {
+                    continue;
+                }
                 geles.insert(pid, processus::debut(pid));
                 nouveau = true;
             }
@@ -279,6 +323,26 @@ fn geler_puis_arreter(
         }
     }
 
+    Ok(Gel {
+        intouchables,
+        geles,
+        deja,
+    })
+}
+
+/// La suite d'un gel (`geler_lignee`) : regel de ce qu'un tiers a repris, l'isolement lancé (si `isoler`), puis l'arrêt
+/// et la quarantaine de la racine ; l'issue, et de quoi attendre l'isolement s'il a été lancé.
+fn arreter_gel(
+    cible: &Cible,
+    gel: Gel,
+    isoler: Option<Isoler>,
+) -> (Issue, Option<std::sync::mpsc::Receiver<Result<String, Echec>>>) {
+    let Gel {
+        intouchables, geles, ..
+    } = gel;
+    let hors_session = |pid: u32, sessions: Option<&blocage::gardes::Sessions>| {
+        blocage::gardes::lignee_de_session_sous(pid, cible.racine, sessions).is_none()
+    };
     // Un tiers a pu envoyer SIGCONT : regeler ce qui n'est plus « T », s'il est encore ce processus-là.
     for (&pid, &debut) in &geles {
         if processus::est_gele(pid) == Some(false)

@@ -135,9 +135,15 @@ pub(crate) enum NonLie {
     /// Un interpréteur dont le script ne se lit pas sans ambiguïté (code dans la ligne, module, entrée standard,
     /// script effacé, arguments trop longs) : l'interpréteur seul ferait taire tous ses scripts.
     Script,
-    /// Un programme qui en fait tourner un autre (chargeur ld.so, wine, qemu, busybox, lanceur) : il porterait le
-    /// choix pour tout ce qu'il lance.
+    /// Un programme qui en fait tourner un autre (chargeur ld.so, wine, qemu, electron, busybox, lanceur, ou un script
+    /// lanceur : ipython, npm, tsx, pytest) : il porterait le choix pour tout ce qu'il lance.
     Porteur,
+    /// Du code chargé à côté du programme et de son script (LD_PRELOAD, PYTHONPATH, BASH_ENV, NODE_OPTIONS…), un
+    /// traceur (ptrace), ou un environnement illisible : la clé ne dirait pas ce qui tourne.
+    Chargement,
+    /// Vu autrement par lui que par Vanguard : un autre espace de montage, ou un fichier servi par FUSE, dont le démon
+    /// peut montrer un contenu à Vanguard et en faire tourner un autre.
+    Vue,
 }
 
 impl NonLie {
@@ -147,13 +153,22 @@ impl NonLie {
             NonLie::Efface => "efface",
             NonLie::Script => "script",
             NonLie::Porteur => "porteur",
+            NonLie::Chargement => "chargement",
+            NonLie::Vue => "vue",
         }
     }
 
     fn du_code(code: &str) -> Option<NonLie> {
-        [NonLie::Illisible, NonLie::Efface, NonLie::Script, NonLie::Porteur]
-            .into_iter()
-            .find(|n| n.code() == code)
+        [
+            NonLie::Illisible,
+            NonLie::Efface,
+            NonLie::Script,
+            NonLie::Porteur,
+            NonLie::Chargement,
+            NonLie::Vue,
+        ]
+        .into_iter()
+        .find(|n| n.code() == code)
     }
 
     fn pourquoi(self) -> &'static str {
@@ -171,8 +186,16 @@ impl NonLie {
                 "Interpreter whose script cannot be read (inline code, module, deleted script): all its scripts would go quiet, cannot be declared normal."
             ),
             NonLie::Porteur => tr!(
-                "Programme qui en fait tourner d'autres (chargeur, wine, qemu, busybox) : tout ce qu'il lance se tairait, ne se déclare pas normale.",
-                "Program that runs others (loader, wine, qemu, busybox): everything it runs would go quiet, cannot be declared normal."
+                "Programme qui en fait tourner d'autres (chargeur, wine, qemu, electron, ou un script lanceur : ipython, npm, tsx, pytest ; reconnus à leur nom) : tout ce qu'il lance se tairait, ne se déclare pas normale.",
+                "Program that runs others (loader, wine, qemu, electron, or a launcher script: ipython, npm, tsx, pytest; recognized by name): everything it runs would go quiet, cannot be declared normal."
+            ),
+            NonLie::Chargement => tr!(
+                "Du code se charge à côté du programme (LD_PRELOAD, PYTHONPATH, BASH_ENV, NODE_OPTIONS…), ou il est suivi par un débogueur : la clé ne dirait pas ce qui tourne, ne se déclare pas normale. Lancé sans ces variables, il le pourra.",
+                "Code is loaded next to the program (LD_PRELOAD, PYTHONPATH, BASH_ENV, NODE_OPTIONS…), or a debugger follows it: the key would not say what runs, cannot be declared normal. Started without these variables, it can be."
+            ),
+            NonLie::Vue => tr!(
+                "Programme ou script vu autrement par lui que par Vanguard (autre espace de montage, fichier servi par FUSE) : ce que Vanguard lit n'est peut-être pas ce qui tourne, ne se déclare pas normale.",
+                "Program or script seen differently by itself than by Vanguard (another mount namespace, a file served by FUSE): what Vanguard reads may not be what runs, cannot be declared normal."
             ),
         }
     }

@@ -406,24 +406,55 @@ fn borne<T: Send + 'static>(delai: Duration, travail: impl FnOnce() -> Option<T>
     reception.recv_timeout(delai).ok().flatten()
 }
 
+/// Un fichier servi par FUSE (`statfs`) : le démon, un programme du compte, peut montrer à Vanguard un autre contenu
+/// qu'à qui l'exécute ; son empreinte ne lie rien.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SurFuse;
+
+/// Le numéro magique de FUSE (`FUSE_SUPER_MAGIC`, fuse et fuseblk) dans `f_type`.
+#[cfg(target_os = "linux")]
+const FUSE_MAGIC: u64 = 0x6573_5546;
+
+/// Le descripteur `fd` est-il sur FUSE ? `None` : `fstatfs` refusé (rien de sûr).
+#[cfg(target_os = "linux")]
+fn sur_fuse(fd: std::os::fd::BorrowedFd<'_>) -> Option<bool> {
+    crate::machine::linux::garde::ouvrir::type_fs(fd)
+        .ok()
+        .map(|t| t == FUSE_MAGIC)
+}
+
 /// L'empreinte de ce que tourne un processus tenu (`processus::Tenu`, haché depuis son inode, même effacé ou réécrit
-/// depuis), `taille_max` octets au plus, en `delai` au plus ; `None` : trop gros, illisible ou pas à temps.
+/// depuis), `taille_max` octets au plus, en `delai` au plus ; `None` : trop gros, illisible ou pas à temps ;
+/// `Err(SurFuse)` : servi par FUSE, pas haché. Le type du système de fichiers est lu dans le fil borné : `fstatfs` sur
+/// FUSE interroge le démon, qui peut ne jamais répondre.
 #[cfg(target_os = "linux")]
 pub(crate) fn empreinte_lancee(
     tenu: &crate::socle::processus::Tenu,
     taille_max: u64,
     delai: Duration,
-) -> Option<[u8; 32]> {
+) -> Option<Result<[u8; 32], SurFuse>> {
+    use std::os::fd::AsFd;
     let exe = tenu.exe().try_clone().ok()?;
-    borne(delai, move || hacher_lance(&exe, taille_max).map(|h| h.empreinte))
+    borne(delai, move || {
+        if sur_fuse(exe.as_fd())? {
+            return Some(Err(SurFuse));
+        }
+        hacher_lance(&exe, taille_max).map(|h| Ok(h.empreinte))
+    })
 }
 
 /// Le fichier `chemin`, ses liens suivis (`canonicalize`), et son empreinte : un fichier ordinaire de `taille_max`
 /// octets au plus, haché depuis ce qui a été ouvert, en `delai` au plus (la résolution comprise) ; `None` : absent,
-/// pas un fichier ordinaire, trop gros, illisible ou pas à temps.
+/// pas un fichier ordinaire, trop gros, illisible ou pas à temps ; `Err(SurFuse)` : servi par FUSE, pas haché.
 #[cfg(target_os = "linux")]
-pub(crate) fn chemin_et_empreinte(chemin: PathBuf, taille_max: u64, delai: Duration) -> Option<(PathBuf, [u8; 32])> {
+pub(crate) fn chemin_et_empreinte(
+    chemin: PathBuf,
+    taille_max: u64,
+    delai: Duration,
+) -> Option<Result<(PathBuf, [u8; 32]), SurFuse>> {
     use std::io::Read;
+    use std::os::fd::AsFd;
     use std::os::unix::fs::OpenOptionsExt;
     borne(delai, move || {
         let reel = chemin.canonicalize().ok()?;
@@ -432,12 +463,15 @@ pub(crate) fn chemin_et_empreinte(chemin: PathBuf, taille_max: u64, delai: Durat
             .custom_flags(libc::O_NONBLOCK)
             .open(&reel)
             .ok()?;
+        if sur_fuse(f.as_fd())? {
+            return Some(Err(SurFuse));
+        }
         let m = f.metadata().ok()?;
         if !m.is_file() || m.len() > taille_max {
             return None;
         }
         let e = empreintes::sha256_de(f.take(taille_max))?;
-        Some((reel, e))
+        Some(Ok((reel, e)))
     })
 }
 
