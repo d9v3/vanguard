@@ -80,6 +80,10 @@ pub(super) const DURCISSEMENT: &[(&str, i64, (&str, &str))] = &[
 /// démarrage). Hors routage, une redirection est acceptée si `all` ou l'interface le permet : il faut les deux à 0.
 /// Le filtre des adresses d'origine prend le plus fort de `all` et de l'interface : `default` à 2 (souple, ce que
 /// systemd pose) suffit, et `all` à 2 relâcherait une interface réglée exprès en strict (1).
+/// Le routage par la source n'est accepté que si `all` ET l'interface le permettent (ip-sysctl.rst) : `all` à 0
+/// suffirait, `default` l'est aussi pour qu'un `all` remis à 1 plus tard ne rouvre pas les interfaces à venir.
+/// `dev.tty.ldisc_autoload` à 0 : seul un programme qui a le droit de charger des modules (CAP_SYS_MODULE) fait encore
+/// charger une discipline de ligne de terminal absente (drivers/tty/tty_ldisc.c), une porte connue des failles.
 pub(super) const INTERDITS: &[(&str, i64, i64, (&str, &str))] = &[
     (
         "fs/suid_dumpable",
@@ -97,6 +101,15 @@ pub(super) const INTERDITS: &[(&str, i64, i64, (&str, &str))] = &[
         (
             "les touches magiques du noyau ne tuent ni ne vident la mémoire",
             "the kernel's magic keys neither kill programs nor dump memory",
+        ),
+    ),
+    (
+        "dev/tty/ldisc_autoload",
+        1,
+        0,
+        (
+            "un programme ne fait pas charger au noyau de vieux modules de terminal",
+            "a program cannot make the kernel load old terminal modules",
         ),
     ),
     (
@@ -124,6 +137,24 @@ pub(super) const INTERDITS: &[(&str, i64, i64, (&str, &str))] = &[
         (
             "pareil en IPv6 pour les interfaces à venir",
             "the same in IPv6 for interfaces to come",
+        ),
+    ),
+    (
+        "net/ipv4/conf/all/accept_source_route",
+        1,
+        0,
+        (
+            "un paquet ne choisit pas lui-même son chemin à travers l'ordinateur (routage par la source)",
+            "a packet cannot choose its own path through the computer (source routing)",
+        ),
+    ),
+    (
+        "net/ipv4/conf/default/accept_source_route",
+        1,
+        0,
+        (
+            "pareil pour chaque interface réseau",
+            "the same for each network interface",
         ),
     ),
     (
@@ -209,11 +240,13 @@ pub(super) fn reglages_faibles(lire: impl Fn(&str) -> Option<i64>) -> Vec<(&'sta
 /// un réglage précis ni citer sa référence.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Groupe {
-    /// LNX-NOY-003 : mémoire et processus (ASLR, adresses du noyau, ptrace, journal du noyau, compteurs, vidages).
+    /// LNX-NOY-003 : mémoire et processus (ASLR, adresses du noyau, ptrace, journal du noyau, compteurs, vidages,
+    /// modules de terminal chargés à la demande).
     Memoire,
     /// LNX-NOY-007 : liens, tubes et fichiers des dossiers partagés comme /tmp.
     FichiersPartages,
-    /// LNX-RES-003 : la pile réseau (inondations SYN, redirections ICMP, filtre des adresses d'origine).
+    /// LNX-RES-003 : la pile réseau (inondations SYN, redirections ICMP, filtre des adresses d'origine, routage par la
+    /// source).
     Reseau,
 }
 
@@ -239,8 +272,8 @@ impl Groupe {
                 "Links, pipes and files in /tmp protected by the kernel."
             ),
             Groupe::Reseau => tr!(
-                "Réglages réseau du noyau corrects (SYN, redirections ICMP, filtre d'origine).",
-                "Kernel network settings are correct (SYN, ICMP redirects, source filter)."
+                "Réglages réseau du noyau corrects (SYN, redirections ICMP, filtre d'origine, routage par la source).",
+                "Kernel network settings are correct (SYN, ICMP redirects, source filter, source routing)."
             ),
         }
     }
@@ -512,6 +545,56 @@ mod tests {
         for g in [Groupe::Memoire, Groupe::FichiersPartages, Groupe::Reseau] {
             assert!(DURCISSEMENT.iter().any(|(c, _, _)| Groupe::de(c) == g) || g == Groupe::Reseau);
         }
+    }
+
+    /// Lot ES-2 : les vieux modules de terminal chargés à la demande de n'importe quel programme, et le routage par la
+    /// source (IPv4, `all` et `default`), sont des réglages faibles, corrigés comme les autres (dans le fichier de
+    /// Vanguard, jamais défaits) ; leur valeur sûre seule est admise dans ce fichier.
+    #[test]
+    fn terminal_et_routage_par_la_source() {
+        let lu = |ldisc: i64, source: i64| {
+            move |c: &str| {
+                Some(match c {
+                    "dev/tty/ldisc_autoload" => ldisc,
+                    "net/ipv4/conf/all/accept_source_route" | "net/ipv4/conf/default/accept_source_route" => source,
+                    "net/ipv4/conf/all/rp_filter" => 1,
+                    "fs/suid_dumpable" | "net/ipv4/conf/all/accept_redirects" => 0,
+                    "net/ipv4/conf/default/accept_redirects" | "net/ipv6/conf/default/accept_redirects" => 0,
+                    "kernel/sysrq" => 176,
+                    _ => 2,
+                })
+            }
+        };
+        assert_eq!(reglages_faibles(lu(0, 0)), []);
+        let noms: Vec<(&str, i64)> = reglages_faibles(lu(1, 1)).iter().map(|f| (f.0, f.2)).collect();
+        assert_eq!(
+            noms,
+            [
+                ("dev/tty/ldisc_autoload", 0),
+                ("net/ipv4/conf/all/accept_source_route", 0),
+                ("net/ipv4/conf/default/accept_source_route", 0)
+            ]
+        );
+        assert_eq!(Groupe::de("dev/tty/ldisc_autoload"), Groupe::Memoire);
+        assert_eq!(Groupe::de("net/ipv4/conf/all/accept_source_route"), Groupe::Reseau);
+        for cle in [
+            "dev/tty/ldisc_autoload",
+            "net/ipv4/conf/all/accept_source_route",
+            "net/ipv4/conf/default/accept_source_route",
+        ] {
+            assert!(cle_durcie(cle), "{cle}");
+            assert!(valeur_durcie(cle, 0) && !valeur_durcie(cle, 1), "{cle}");
+        }
+        let c = juger_noyau(Groupe::Memoire, &reglages_faibles(lu(1, 0)), false);
+        assert_eq!(c.probleme, Some(Niveau::Info), "{}", c.message);
+        assert!(c.message.contains("dev.tty.ldisc_autoload = 1"), "{}", c.message);
+        let k = c.correctif.expect("une correction");
+        assert!(
+            k.commandes[0].contains("dev.tty.ldisc_autoload = 0"),
+            "{:?}",
+            k.commandes
+        );
+        assert_eq!(k.comment_defaire(), crate::machine::Defaire::Protection);
     }
 
     #[test]
