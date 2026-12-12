@@ -182,8 +182,8 @@ impl NonLie {
                 "Program deleted or replaced since it started: another file at the same path would benefit, cannot be declared normal."
             ),
             NonLie::Script => tr!(
-                "Interpréteur dont le script ne se lit pas (code dans la ligne, module, script effacé) : tous ses scripts se tairaient, ne se déclare pas normale.",
-                "Interpreter whose script cannot be read (inline code, module, deleted script): all its scripts would go quiet, cannot be declared normal."
+                "Interpréteur dont le script ne se lit pas (code dans la ligne, module, script effacé) : tous ses scripts se tairaient, ne se déclare pas normale. Lancé par le chemin de son script (python3 /chemin/outil.py plutôt que python3 -m outil), il le pourra.",
+                "Interpreter whose script cannot be read (inline code, module, deleted script): all its scripts would go quiet, cannot be declared normal. Started by its script's path (python3 /path/tool.py rather than python3 -m tool), it can be."
             ),
             NonLie::Porteur => tr!(
                 "Programme qui en fait tourner d'autres (chargeur, wine, qemu, electron, ou un script lanceur : ipython, npm, tsx, pytest ; reconnus à leur nom) : tout ce qu'il lance se tairait, ne se déclare pas normale.",
