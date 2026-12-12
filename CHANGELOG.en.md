@@ -57,7 +57,7 @@ example, finds it, to rebuild it if needed.
   answer (medium), the watcher wanted but stopped (medium), watcher losses not caught up, whatever the order of the
   doubts added. A rule takes at most the penalty of the level above its worst finding (mediums: 15, highs: 30,
   criticals: 30 and 15 per extra critical: three criticals of one rule take 60 instead of 90), never less than its
-  worst finding: seven libraries hit by a medium flaw no longer outweigh a firewall turned off; a rule at its cap is
+  worst finding: ten libraries hit by a medium flaw no longer outweigh a firewall turned off; a rule at its cap is
   stated under the grade. Flaws in the libraries of your projects' `Cargo.lock` files (COM-CHN-002) have their own
   grade, “Code projects”, shown next to the computer's and counted in the Overall (terminal, HTML and Markdown
   reports, `audit --json`: `note_projets`); as soon as a flaw there is checked, the grade is calculated, even with a

@@ -59,7 +59,7 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   même quand l'historique signé ne répond pas (moyen), veilleur voulu mais arrêté (moyen), pertes du veilleur pas
   reprises, quel que soit l'ordre des doutes ajoutés. Une règle retire au plus la pénalité du niveau au-dessus de son
   pire constat (moyens : 15, élevés : 30, critiques : 30 et 15 par critique de plus : trois critiques d'une règle
-  retirent 60 au lieu de 90), jamais moins que son pire constat : sept bibliothèques touchées par une faille moyenne
+  retirent 60 au lieu de 90), jamais moins que son pire constat : dix bibliothèques touchées par une faille moyenne
   ne pèsent plus davantage qu'un pare-feu éteint ; une règle au plafond est dite sous la note. Les failles des
   bibliothèques des `Cargo.lock` de vos projets (COM-CHN-002) ont leur note, « Projets de code », affichée à côté de
   celle de la machine et comptée dans le Global (terminal, rapports HTML et Markdown, `audit --json` :
