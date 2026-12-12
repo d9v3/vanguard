@@ -49,6 +49,10 @@ pub(super) enum Releve {
     TrivyAncien {
         images: usize,
     },
+    /// trivy n'a pas répondu à son aide (pas lancé, délai dépassé, échec) : rien n'est analysé.
+    TrivyPasLance {
+        images: usize,
+    },
     /// Le dossier vide d'où trivy est lancé n'a pas pu être créé : pas lancé.
     SansDossierNeutre {
         images: usize,
@@ -87,6 +91,14 @@ pub(super) fn trivy_ancien() -> &'static str {
     tr!(
         "trivy est trop ancien : il ne connaît pas --skip-version-check et --disable-telemetry, et enverrait à chaque analyse une requête avec un identifiant de cet ordinateur. Il n'est pas lancé ; mettez-le à jour.",
         "trivy is too old: it does not know --skip-version-check and --disable-telemetry, and would send a request with an identifier of this computer at each scan. It is not run; update it."
+    )
+}
+
+/// Pourquoi trivy n'a pas analysé quand son aide n'a pas répondu, à l'écran comme dans le résultat.
+pub(super) fn trivy_pas_lance() -> &'static str {
+    tr!(
+        "trivy n'a pas pu être lancé : il n'a pas répondu à son aide (programme qui ne s'exécute pas, délai dépassé ou échec). Rien n'est analysé.",
+        "trivy could not be run: it did not answer its help (program that does not execute, time limit exceeded or failure). Nothing is scanned."
     )
 }
 
@@ -172,6 +184,19 @@ fn juger(r: &Releve, maintenant: DateTime<Utc>) -> (Vec<Constat>, Couverture) {
                 CAT,
                 Raison::Echoue(pourquoi.clone()),
                 format!("{pourquoi}. {}", trivy_ancien()),
+            );
+            manque(c, pourquoi, &mut constats, &mut non_verifies);
+        }
+        Releve::TrivyPasLance { images } => {
+            let pourquoi = trf!(
+                "{} : trivy n'a pas pu être lancé",
+                "{}: trivy could not be run",
+                non_analysees(*images)
+            );
+            let c = impossible_par(
+                CAT,
+                Raison::Echoue(pourquoi.clone()),
+                format!("{pourquoi}. {}", trivy_pas_lance()),
             );
             manque(c, pourquoi, &mut constats, &mut non_verifies);
         }
@@ -309,6 +334,7 @@ mod tests {
             Releve::SansTrivy { images: 3 },
             Releve::SansBase { images: 1 },
             Releve::TrivyAncien { images: 2 },
+            Releve::TrivyPasLance { images: 2 },
             Releve::SansDossierNeutre { images: 1 },
         ] {
             assert_eq!(verdict(&r), "non-verifie", "{r:?}");

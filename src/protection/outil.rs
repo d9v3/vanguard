@@ -25,7 +25,8 @@ pub(crate) struct Externe {
 }
 
 /// Le programme, dans le PATH ou, sous Windows, dans le dossier de liens de winget : juste après une installation, le
-/// PATH de ce programme ne le connaît pas encore.
+/// PATH de ce programme ne le connaît pas encore. Un dossier relatif du PATH est ignoré : il dépend du dossier courant,
+/// et trivy ou gitleaks sont lancés depuis un autre (un dossier neutre), où le chemin trouvé ne mènerait plus à lui.
 pub(crate) fn trouver(nom: &str) -> Option<PathBuf> {
     let fichier = if cfg!(windows) {
         format!("{nom}.exe")
@@ -41,7 +42,16 @@ pub(crate) fn trouver(nom: &str) -> Option<PathBuf> {
             dossiers.extend(std::env::var_os(variable).map(|d| PathBuf::from(d).join(sous)));
         }
     }
-    dossiers.into_iter().map(|d| d.join(&fichier)).find(|f| f.is_file())
+    premier_absolu(dossiers, &fichier)
+}
+
+/// Le premier `dossier/fichier` qui est un fichier, parmi les `dossiers` absolus seulement.
+fn premier_absolu(dossiers: Vec<PathBuf>, fichier: &str) -> Option<PathBuf> {
+    dossiers
+        .into_iter()
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join(fichier))
+        .find(|f| f.is_file())
 }
 
 /// La commande qui installe l'outil sur ce système ; `None` s'il n'y en a pas d'officielle ici.
@@ -153,5 +163,27 @@ mod tests {
         assert_eq!(chemin_affiche(std::path::Path::new("/srv/depot"), maison), "/srv/depot");
         // Un nom de dossier piégé ne pilote pas le terminal.
         assert!(!chemin_affiche(std::path::Path::new("/home/alice/\x1b[2Jx"), maison).contains('\x1b'));
+    }
+
+    /// ES-1 passe 2 (externes-3) : un dossier relatif du PATH ne donne pas l'outil (lancé depuis un dossier neutre, ce
+    /// chemin relatif ne mènerait plus à lui : « trop ancien » ou « a échoué » pour rien).
+    #[test]
+    fn dossier_relatif_du_path_ignore() {
+        let d = crate::essais::Jetable::nouveau("outil-relatif");
+        std::fs::write(d.join("outil"), "x").unwrap();
+        let ici = std::env::current_dir().unwrap();
+        let relatif: PathBuf = ici
+            .components()
+            .skip(1)
+            .map(|_| std::path::Component::ParentDir)
+            .collect::<PathBuf>()
+            .join(d.strip_prefix("/").unwrap());
+        assert!(
+            relatif.is_relative() && relatif.join("outil").is_file(),
+            "{}",
+            relatif.display()
+        );
+        assert_eq!(premier_absolu(vec![relatif], "outil"), None, "dossier relatif suivi");
+        assert_eq!(premier_absolu(vec![d.to_path_buf()], "outil"), Some(d.join("outil")));
     }
 }

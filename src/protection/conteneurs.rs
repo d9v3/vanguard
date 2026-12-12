@@ -173,6 +173,10 @@ const OPTIONS_PROPRES: [&str; 6] = [
 /// de `environnement` (trivy lit chacune comme son option : `TRIVY_IGNOREFILE`, `TRIVY_IGNORE_POLICY`,
 /// `TRIVY_DISABLE_TELEMETRY=false`…, posées par n'importe quel programme du compte). Les noms comparés en majuscules :
 /// Windows ne distingue pas la casse des variables. Le modèle : `secrets_git::garder`.
+/// raccourci : la base des failles et le cache d'analyse de trivy restent ceux du compte (`~/.cache/trivy`, par HOME
+/// ou XDG_CACHE_HOME, hérités) : un programme du compte peut vider ou remplacer la base, et une image se lit alors
+/// « aucune faille grave connue » ; en mode interactif, un cache d'analyse préparé aussi. À améliorer par un cache
+/// propre à Vanguard (étude P7).
 fn trivy_propre(trivy: &Path, neutre: &Path, environnement: impl IntoIterator<Item = std::ffi::OsString>) -> Command {
     let mut c = Command::new(trivy);
     c.current_dir(neutre);
@@ -211,12 +215,28 @@ impl Drop for Neutre {
     }
 }
 
+/// Ce que dit l'aide de `trivy image` (`trivy_propre_possible`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Propre {
+    /// Il connaît les deux options : il analyse.
+    Oui,
+    /// Trop ancien : son aide ne les nomme pas, ou il les refuse (« unknown flag »).
+    Ancien,
+    /// Pas lancé (programme qui ne s'exécute pas, délai dépassé) ou en échec pour une autre raison : rien sur sa
+    /// version, rien à mettre à jour.
+    PasLance,
+}
+
 /// Ce trivy connaît-il les deux options qui coupent sa requête (`OPTIONS_PROPRES`) ? Lu dans l'aide de `trivy image`
 /// (sans requête : seule une analyse la fait). Une version plus ancienne refuserait l'option : elle n'est pas lancée,
-/// et c'est dit (`TrivyAncien`), plutôt qu'une analyse qui échouerait sans raison.
-fn trivy_propre_possible(trivy: &Path, neutre: &Path) -> bool {
-    crate::commande::lancer(&mut trivy_image(trivy, neutre, &["--help"]), 30)
-        .is_some_and(|r| r.code == Some(0) && aide_propre(&r.sortie))
+/// et c'est dit (`TrivyAncien`), plutôt qu'une analyse qui échouerait sans raison ; un trivy qui ne répond pas l'est
+/// autrement (`TrivyPasLance`) : « mettez-le à jour » y enverrait la personne au mauvais endroit.
+fn trivy_propre_possible(trivy: &Path, neutre: &Path) -> Propre {
+    match crate::commande::lancer(&mut trivy_image(trivy, neutre, &["--help"]), 30) {
+        Some(r) if r.code == Some(0) && aide_propre(&r.sortie) => Propre::Oui,
+        Some(r) if r.code == Some(0) || r.erreurs.contains("unknown flag") => Propre::Ancien,
+        _ => Propre::PasLance,
+    }
 }
 
 /// L'aide de `trivy image` nomme-t-elle les deux options ? Pur.
@@ -304,8 +324,10 @@ fn relever() -> resultat::Releve {
     let Some(neutre) = Neutre::nouveau() else {
         return Releve::SansDossierNeutre { images: total };
     };
-    if !trivy_propre_possible(&trivy, &neutre.0) {
-        return Releve::TrivyAncien { images: total };
+    match trivy_propre_possible(&trivy, &neutre.0) {
+        Propre::Oui => {}
+        Propre::Ancien => return Releve::TrivyAncien { images: total },
+        Propre::PasLance => return Releve::TrivyPasLance { images: total },
     }
     let Some(base) = base_de(&trivy, &neutre.0) else {
         return Releve::SansBase { images: total };
@@ -374,13 +396,20 @@ pub fn analyser() {
         );
         return;
     };
-    if !trivy_propre_possible(&trivy, &neutre.0) {
-        println!("  ✖ {}", resultat::trivy_ancien());
-        return;
+    match trivy_propre_possible(&trivy, &neutre.0) {
+        Propre::Oui => {}
+        Propre::Ancien => {
+            println!("  ✖ {}", resultat::trivy_ancien());
+            return;
+        }
+        Propre::PasLance => {
+            println!("  ✖ {}", resultat::trivy_pas_lance());
+            return;
+        }
     }
     trp!(
-        "  Base des failles de trivy : mise à jour (plusieurs dizaines de Mo la première fois)…",
-        "  trivy's flaw database: updating (several tens of MB the first time)…"
+        "  Base des failles de trivy : mise à jour (plusieurs dizaines de Mo la première fois ; sa base Java s'y ajoute à la première image qui contient du Java)…",
+        "  trivy's flaw database: updating (several tens of MB the first time; its Java database is added at the first image that contains Java)…"
     );
     if !telecharger_base(&trivy, &neutre.0) {
         trp!(
@@ -496,6 +525,48 @@ mod tests {
         assert!(!aide_propre("  --disable-telemetry-x  --skip-version-check"));
     }
 
+    /// ES-1 passe 2 (externes-3) : trois issues à l'aide de trivy. Les deux options nommées : il analyse ; une aide
+    /// sans elles ou « unknown flag » : trop ancien ; un trivy qui ne s'exécute pas ou échoue autrement : « pas pu être
+    /// lancé », jamais « trop ancien, mettez-le à jour ».
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn trivy_trois_issues() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::essais::Jetable::nouveau("trivy-issues");
+        let neutre = d.join("neutre");
+        std::fs::create_dir(&neutre).unwrap();
+        let cas = [
+            (
+                "echo '      --disable-telemetry  x'; echo '      --skip-version-check  y'",
+                0o700,
+                Propre::Oui,
+            ),
+            ("echo '      --quiet  x'", 0o700, Propre::Ancien),
+            (
+                "echo 'Error: unknown flag: --skip-version-check' >&2; exit 1",
+                0o700,
+                Propre::Ancien,
+            ),
+            ("echo 'panic: boom' >&2; exit 2", 0o700, Propre::PasLance),
+            ("exit 0", 0o600, Propre::PasLance),
+        ];
+        for (i, (corps, mode, attendu)) in cas.into_iter().enumerate() {
+            let faux = d.join(format!("trivy{i}"));
+            std::fs::write(&faux, format!("#!/bin/sh\n{corps}\n")).unwrap();
+            std::fs::set_permissions(&faux, std::fs::Permissions::from_mode(mode)).unwrap();
+            // Un fichier tout juste écrit peut être encore ouvert par un fork d'un autre essai (ETXTBSY) : attendu.
+            for _ in 0..50 {
+                match std::process::Command::new(&faux).output() {
+                    Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    _ => break,
+                }
+            }
+            assert_eq!(trivy_propre_possible(&faux, &neutre), attendu, "{corps}");
+        }
+    }
+
     /// Posée dans le processus relancé par l'essai de trivy lancé propre : le faux trivy à appeler.
     #[cfg(target_os = "linux")]
     const RELANCE_TRIVY: &str = "VANGUARD_ESSAI_TRIVY_PROPRE";
@@ -544,7 +615,7 @@ echo '{{"SchemaVersion":2,"Results":[]}}'
         if let Some(faux) = std::env::var_os(RELANCE_TRIVY) {
             let faux = PathBuf::from(faux);
             let neutre = Neutre::nouveau().unwrap();
-            let propre = trivy_propre_possible(&faux, &neutre.0);
+            let propre = trivy_propre_possible(&faux, &neutre.0) == Propre::Oui;
             let hors_ligne = analyser_image(&faux, &neutre.0, "docker", "inventee:1", true, 30);
             let en_ligne = analyser_image(&faux, &neutre.0, "docker", "inventee:1", false, 30);
             let base = base_de(&faux, &neutre.0).is_some();
