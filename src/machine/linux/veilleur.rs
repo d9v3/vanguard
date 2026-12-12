@@ -6564,6 +6564,19 @@ mod tests {
             "un zombie qui n'a ni écrit ni été gelé fait geler la racine déclarée normale"
         );
         let cle = format!("veilleur|rancongiciel|{objet}");
+        // Le zombie qui n'a rien écrit n'est pas gelé (rien à figer) : sous la protection active, la racine seule
+        // écrivain, déclarée normale, est gelée, jugée normale, puis reprise, sans alerte.
+        let tu = score::Signaux {
+            reecrits: 7347,
+            dossiers: 3,
+            ..score::Signaux::default()
+        };
+        repondre_quasi_certain(r, &[r], &tu, &mut Etat::default(), &mut Debit::default(), true);
+        assert_eq!(crate::socle::processus::est_gele(r), Some(false), "laissée gelée");
+        assert!(
+            !tableau::alertes().iter().any(|a| a.texte.contains("7347")),
+            "un zombie gelé fait alerter la racine déclarée normale"
+        );
         let s = score::Signaux {
             reecrits: 7345,
             dossiers: 3,
