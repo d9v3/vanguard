@@ -3158,6 +3158,118 @@ fn programme_du_groupe(pid: u32) -> (String, Option<PathBuf>) {
     (nom, chemin)
 }
 
+/// Au plus autant d'octets de /proc/<pid>/cmdline relus pour trouver le script d'un interpréteur : au-delà, le script
+/// n'est pas lu (`NonLie::Script`).
+const CMDLINE_RANCON: u64 = 64 << 10;
+
+/// Un programme qui en fait tourner un autre sans en être l'interpréteur connu (`designes::script_lance`) : le chargeur
+/// dynamique (« ld-linux-x86-64.so.2 /tmp/x »), wine (un .exe), qemu, box64. Un choix posé sur lui vaudrait pour tout
+/// ce qu'il lance.
+fn porteur(nom: &str) -> bool {
+    [
+        "ld-linux", "ld-musl", "ld.so", "ld-2.", "wine", "qemu-", "box64", "box86",
+    ]
+    .iter()
+    .any(|p| nom.starts_with(p))
+}
+
+/// L'objet de la clé d'une alerte de rançongiciel pour le groupe `pid` : le programme exact qui tourne
+/// (`normales::objet_rancon_exact` : son chemin et l'empreinte de son inode, et pour un interpréteur le script lu, ses
+/// liens suivis, et son empreinte), seul objet qu'un choix « normal » peut taire ; sinon un objet non lié
+/// (`normales::NonLie`), qui ne se déclare jamais normal : programme illisible ou trop gros (64 Mio, 2 s par
+/// empreinte), effacé ou remplacé depuis son lancement, porteur d'un autre (`porteur`, lanceur), interpréteur sans
+/// script lisible (code dans la ligne, module, script effacé, arguments de plus de 64 Kio).
+/// raccourci : le script vient des arguments du processus (/proc/<pid>/cmdline), que le processus peut réécrire
+/// lui-même (setproctitle) ; un script piégé qui connaît le script déclaré normal peut s'en donner le nom et l'emprunter
+/// tant que ce script est à son chemin, inchangé. Le noyau n'atteste que l'interpréteur. À améliorer en liant aussi un
+/// descripteur ouvert du script (/proc/<pid>/fd), quand l'interpréteur le garde (bash le fait, python non).
+fn objet_rancon(pid: u32) -> String {
+    use crate::protection::normales::{NonLie, objet_rancon_exact, objet_rancon_non_lie};
+    use crate::protection::sources::{DELAI_VEILLEUR, TAILLE_MAX_VEILLEUR};
+    let Some(lien) = crate::socle::processus::programme(pid) else {
+        return objet_rancon_non_lie(NonLie::Illisible, &format!("pid:{pid}"));
+    };
+    let lien = lien.to_string_lossy().into_owned();
+    if let Some(efface) = lien.strip_suffix(" (deleted)") {
+        return objet_rancon_non_lie(NonLie::Efface, efface);
+    }
+    let non_lie = |cause| objet_rancon_non_lie(cause, &lien);
+    // Un octet qui n'est pas de l'UTF-8 (U+FFFD) : deux chemins différents s'écriraient pareil.
+    if !lien.starts_with('/') || lien.contains(char::REPLACEMENT_CHARACTER) {
+        return non_lie(NonLie::Illisible);
+    }
+    let nom = lien.rsplit('/').next().unwrap_or_default();
+    if porteur(nom) {
+        return non_lie(NonLie::Porteur);
+    }
+    let Some(empreinte) = crate::socle::processus::tenir(pid)
+        .and_then(|t| crate::protection::sources::empreinte_lancee(&t, TAILLE_MAX_VEILLEUR, DELAI_VEILLEUR))
+    else {
+        return non_lie(NonLie::Illisible);
+    };
+    // Relu après le hachage : un fichier effacé ou remplacé entre-temps a l'inode haché, plus son chemin.
+    if crate::socle::processus::programme(pid).map(|p| p.to_string_lossy().into_owned()) != Some(lien.clone()) {
+        return non_lie(NonLie::Efface);
+    }
+    if crate::machine::linux::designes::interpreteur(&lien).is_none()
+        && !crate::machine::linux::designes::lanceur(&lien)
+    {
+        return objet_rancon_exact(&lien, &empreinte, None);
+    }
+    let Some(args) = arguments_bornes(pid) else {
+        return non_lie(NonLie::Script);
+    };
+    let mot = match crate::machine::linux::designes::script_lance(&lien, args.get(1..).unwrap_or_default()) {
+        Ok(Some(mot)) => mot.to_string(),
+        Ok(None) => return objet_rancon_exact(&lien, &empreinte, None),
+        Err(crate::machine::linux::designes::Flou::Lanceur) => return non_lie(NonLie::Porteur),
+        Err(_) => return non_lie(NonLie::Script),
+    };
+    let chemin = if mot.starts_with('/') {
+        PathBuf::from(&mot)
+    } else {
+        match std::fs::read_link(format!("/proc/{pid}/cwd")) {
+            Ok(d) if !d.to_string_lossy().ends_with(" (deleted)") => d.join(&mot),
+            _ => return non_lie(NonLie::Script),
+        }
+    };
+    // /proc et /dev désignent un fichier selon le processus qui les lit : Vanguard lirait le sien.
+    let mouvant = |c: &std::path::Path| c.starts_with("/proc") || c.starts_with("/dev");
+    if mouvant(&chemin) {
+        return non_lie(NonLie::Script);
+    }
+    match crate::protection::sources::chemin_et_empreinte(chemin, TAILLE_MAX_VEILLEUR, DELAI_VEILLEUR) {
+        Some((reel, e)) if !mouvant(&reel) && !reel.to_string_lossy().contains(char::REPLACEMENT_CHARACTER) => {
+            objet_rancon_exact(&lien, &empreinte, Some((&reel.to_string_lossy(), &e)))
+        }
+        _ => non_lie(NonLie::Script),
+    }
+}
+
+/// Les arguments du processus `pid` (/proc/<pid>/cmdline, vides compris, à leur place) ; `None` : illisibles, pas de
+/// l'UTF-8, ou plus de `CMDLINE_RANCON` octets (le script peut être au-delà).
+fn arguments_bornes(pid: u32) -> Option<Vec<String>> {
+    use std::io::Read;
+    let mut octets = Vec::new();
+    std::fs::File::open(format!("/proc/{pid}/cmdline"))
+        .ok()?
+        .take(CMDLINE_RANCON)
+        .read_to_end(&mut octets)
+        .ok()?;
+    if octets.is_empty() || u64::try_from(octets.len()).ok()? >= CMDLINE_RANCON {
+        return None;
+    }
+    let texte = String::from_utf8(octets).ok()?;
+    Some(
+        texte
+            .strip_suffix('\0')
+            .unwrap_or(&texte)
+            .split('\0')
+            .map(String::from)
+            .collect(),
+    )
+}
+
 /// La lignée d'un programme lancé (ses ancêtres, du plus vieux au plus jeune), chaque nom par `chasse::nom_montre` :
 /// choisi par qui a lancé le programme, un faux « (PID 5) ( » cacherait sinon le reste de l'alerte à la porte MCP
 /// (9e passe, R9-VUES-1).
@@ -3185,9 +3297,7 @@ pub(crate) fn texte_rancongiciel(nom: &str, s: &score::Signaux) -> String {
 /// « Bloquer » proposé au prochain bilan.
 fn repondre_quasi_certain(groupe: u32, s: &score::Signaux, etat: &mut Etat, debit: &mut Debit) {
     let (nom, chemin) = programme_du_groupe(groupe);
-    let objet = chemin
-        .as_ref()
-        .map_or_else(|| format!("pid:{groupe}"), |c| c.to_string_lossy().into_owned());
+    let objet = objet_rancon(groupe);
     let cle = format!("veilleur|rancongiciel|{objet}");
     // Choisi par qui a lancé le programme : sans parenthèse ni guillemet à lui (9e passe, R9-VUES-1).
     let nom_aff = chasse::nom_montre(&nom);
@@ -3262,12 +3372,13 @@ fn repondre_quasi_certain(groupe: u32, s: &score::Signaux, etat: &mut Etat, debi
 /// Suspect ou Grave sans attribution sûre : une alerte, nommée si un seul groupe est connu, « non attribué » sinon.
 fn alerter_rafale(verdict: Verdict, s: &score::Signaux, groupe: Option<u32>, debit: &mut Debit) {
     let grave = verdict >= Verdict::Grave;
-    let (cle, texte) = match groupe.map(programme_du_groupe) {
-        Some((nom, chemin)) => {
-            let objet = chemin
-                .as_ref()
-                .map_or_else(|| "rafale".to_string(), |c| c.to_string_lossy().into_owned());
-            (format!("veilleur|rancongiciel|{objet}"), texte_rancongiciel(&nom, s))
+    let (cle, texte) = match groupe.map(|g| (g, programme_du_groupe(g))) {
+        Some((g, (nom, _))) => {
+            // L'objet exact, comme au quasi-certain : un outil voulu peut s'y déclarer normal, et seulement lui.
+            (
+                format!("veilleur|rancongiciel|{}", objet_rancon(g)),
+                texte_rancongiciel(&nom, s),
+            )
         }
         None => (
             "veilleur|rancongiciel|rafale".to_string(),
@@ -5549,6 +5660,176 @@ mod tests {
         let vue = |pid: u32| alertes.iter().any(|a| a.texte.contains(&format!("(PID {pid})")));
         assert!(!vue(9201), "npx → gemini, déclaré normal, se tait");
         assert!(vue(9301), "pip → npx → gemini alerte");
+    }
+
+    /// Un processus lancé par l'essai, tué et attendu quoi qu'il arrive.
+    struct Tourne(std::process::Child);
+
+    impl Drop for Tourne {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// Lance `programme args…` et attend que son exec soit fini (`/proc/<pid>/exe` ne désigne plus Vanguard).
+    fn tourne(programme: &std::path::Path, args: &[&std::path::Path]) -> Tourne {
+        let mut enfant = None;
+        for _ in 0..50 {
+            match std::process::Command::new(programme).args(args).spawn() {
+                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                r => {
+                    enfant = Some(r.unwrap());
+                    break;
+                }
+            }
+        }
+        let t = Tourne(enfant.expect("ne se lance pas (ETXTBSY)"));
+        let moi = std::fs::read_link("/proc/self/exe").unwrap();
+        for _ in 0..200 {
+            if crate::socle::processus::programme(t.0.id()).is_some_and(|p| p != moi) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        t
+    }
+
+    /// La clé des normales d'un rançongiciel pris sur le processus `pid`, telle que `repondre_quasi_certain` la lit.
+    fn cle_rancon(pid: u32) -> String {
+        format!("veilleur|rancongiciel|{}", objet_rancon(pid))
+    }
+
+    fn declarer_rancon(cle: &str) {
+        crate::protection::normales::declarer(cle, "rancongiciel", "Vanguard : rançongiciel possible", "inventé")
+            .unwrap();
+    }
+
+    /// ES-1 A : deux scripts du même interpréteur. Déclarer normal le rançongiciel de l'un (un outil de chiffrement
+    /// voulu) ne doit pas taire l'autre : la clé visait le chemin de l'interpréteur (/proc/<pid>/exe), et un « normal »
+    /// taisait tout rançongiciel du même interpréteur 90 jours. Le même script réécrit (autre empreinte) non plus.
+    #[test]
+    fn rancongiciel_normal_ne_tait_pas_un_autre_script() {
+        let Some(sh) = ["/usr/bin/sh", "/bin/sh"]
+            .into_iter()
+            .map(std::path::Path::new)
+            .find(|c| c.is_file())
+        else {
+            return crate::essais::saute("sh absent");
+        };
+        let d = crate::essais::Jetable::nouveau("rancon-scripts");
+        let (voulu, autre) = (d.join("chiffrer-voulu.sh"), d.join("chiffrer-autre.sh"));
+        std::fs::write(&voulu, "sleep 30\n# outil voulu\n").unwrap();
+        std::fs::write(&autre, "sleep 30\n# autre\n").unwrap();
+        let a = tourne(sh, &[&voulu]);
+        let b = tourne(sh, &[&autre]);
+        let cle_voulu = cle_rancon(a.0.id());
+        declarer_rancon(&cle_voulu);
+        assert!(
+            crate::protection::normales::est_normale(&cle_voulu),
+            "le script voulu, déclaré normal, se tait : {cle_voulu}"
+        );
+        let cle_autre = cle_rancon(b.0.id());
+        assert!(
+            !crate::protection::normales::est_normale(&cle_autre),
+            "un autre script du même interpréteur se tait : {cle_autre}"
+        );
+        drop(a);
+        std::fs::write(&voulu, "sleep 30\n# outil voulu, réécrit\n").unwrap();
+        let a2 = tourne(sh, &[&voulu]);
+        let cle_reecrit = cle_rancon(a2.0.id());
+        assert!(
+            !crate::protection::normales::est_normale(&cle_reecrit),
+            "le script réécrit garde le choix : {cle_reecrit}"
+        );
+    }
+
+    /// ES-1 A : un programme effacé puis remplacé au même chemin n'hérite pas du choix « normal » de l'ancien (la clé
+    /// retirait « (deleted) ») ; l'ancien, effacé, ne se déclare pas normal non plus.
+    #[test]
+    fn rancongiciel_normal_pas_herite_au_meme_chemin() {
+        use crate::protection::sources::tests as s;
+        let d = crate::essais::Jetable::nouveau("rancon-remplace");
+        let Some(f) = s::programme_jetable(&d, "outil", b"version voulue") else {
+            return crate::essais::saute("sleep absent");
+        };
+        let a = tourne(&f, &[std::path::Path::new("30")]);
+        let cle_voulu = cle_rancon(a.0.id());
+        declarer_rancon(&cle_voulu);
+        assert!(crate::protection::normales::est_normale(&cle_voulu), "{cle_voulu}");
+        std::fs::remove_file(&f).unwrap();
+        assert!(s::programme_jetable(&d, "outil", b"version piegee").is_some());
+        let b = tourne(&f, &[std::path::Path::new("30")]);
+        for (quoi, pid) in [("remplaçant", b.0.id()), ("effacé", a.0.id())] {
+            let cle = cle_rancon(pid);
+            assert!(
+                !crate::protection::normales::est_normale(&cle),
+                "{quoi} : hérite du choix : {cle}"
+            );
+            declarer_rancon(&cle);
+            if quoi == "effacé" {
+                assert!(
+                    !crate::protection::normales::est_normale(&cle),
+                    "un programme effacé se déclare normal : {cle}"
+                );
+            }
+        }
+    }
+
+    /// ES-1 A : le script d'un interpréteur nommé relatif se lit depuis le dossier courant du processus (ses liens
+    /// suivis) ; du code dans la ligne (« sh -c ») ne lie rien : l'alerte ne se déclare pas normale, et le dit.
+    #[test]
+    fn rancongiciel_script_relatif_et_code_dans_la_ligne() {
+        let Some(sh) = ["/usr/bin/sh", "/bin/sh"]
+            .into_iter()
+            .map(std::path::Path::new)
+            .find(|c| c.is_file())
+        else {
+            return crate::essais::saute("sh absent");
+        };
+        let d = crate::essais::Jetable::nouveau("rancon-relatif");
+        std::fs::write(d.join("chiffrer.sh"), "sleep 30\n").unwrap();
+        let relatif = {
+            let mut c = std::process::Command::new(sh);
+            c.arg("chiffrer.sh").current_dir(&d);
+            Tourne(c.spawn().unwrap())
+        };
+        let ligne = tourne(
+            sh,
+            &[std::path::Path::new("-c"), std::path::Path::new("sleep 30; true")],
+        );
+        // L'exec fini (/proc/<pid>/exe n'est plus Vanguard) avant de lire.
+        let moi = std::fs::read_link("/proc/self/exe").unwrap();
+        for _ in 0..200 {
+            if crate::socle::processus::programme(relatif.0.id()).is_some_and(|p| p != moi) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let reel = d.join("chiffrer.sh").canonicalize().unwrap();
+        let cle = cle_rancon(relatif.0.id());
+        assert!(
+            cle.contains(&format!("|script:{}|sha256:", reel.display())),
+            "script relatif pas résolu : {cle}"
+        );
+        declarer_rancon(&cle);
+        assert!(crate::protection::normales::est_normale(&cle), "{cle}");
+        let cle = cle_rancon(ligne.0.id());
+        assert!(cle.starts_with("veilleur|rancongiciel|non-lie|script|"), "{cle}");
+        declarer_rancon(&cle);
+        assert!(!crate::protection::normales::est_normale(&cle), "{cle}");
+    }
+
+    /// ES-1 A : une clé qui ne désigne rien de stable (`pid:N`, la rafale non attribuée) ne se tait jamais, même
+    /// déclarée normale (à la main, ou par une version d'avant).
+    #[test]
+    fn rancongiciel_sans_programme_jamais_normal() {
+        for cle in ["veilleur|rancongiciel|pid:4242", "veilleur|rancongiciel|rafale"] {
+            declarer_rancon(cle);
+            assert!(!crate::protection::normales::est_normale(cle), "{cle}");
+        }
     }
 
     /// Seule une clé d'agent se coupe au marqueur du débit : un chemin choisi par le processus qui contient « |@ »

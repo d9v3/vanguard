@@ -391,6 +391,10 @@ fn designer<'a>(
         .iter()
         .filter(|p| !intouchables.contains(&p.pid))
         .filter(avant_l_alerte);
+    // Depuis la 0.109, l'objet lie le programme à son empreinte (`normales::objet_rancon_exact`) ou dit pourquoi il ne
+    // le peut pas : seul son programme (ou son numéro) désigne le processus.
+    let objet = crate::protection::normales::objet_designe(objet);
+    let objet = objet.as_str();
     if let Some(n) = objet.strip_prefix("pid:") {
         let Ok(n) = n.parse::<u32>() else {
             return Ok(None);

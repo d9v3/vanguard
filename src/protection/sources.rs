@@ -24,13 +24,13 @@ use crate::{tr, trf};
 const TAILLE_MAX: u64 = 256 << 20;
 /// Le veilleur hache chaque programme lancé : plus petit, et pas plus de tant de fichiers retenus.
 #[cfg(any(target_os = "linux", test))]
-const TAILLE_MAX_VEILLEUR: u64 = 64 << 20;
+pub(crate) const TAILLE_MAX_VEILLEUR: u64 = 64 << 20;
 const RETENUS_MAX: usize = 4096;
 /// Le temps laissé à un hachage. Le veilleur, une seule boucle, ne doit jamais rester pris sur un fichier qui ne
 /// répond pas (un montage FUSE d'un programme du compte) : il ne lirait plus aucun lancement. Le bilan et le
 /// blocage hachent jusqu'à 256 Mio, sur un disque parfois lent.
 #[cfg(any(target_os = "linux", test))]
-const DELAI_VEILLEUR: Duration = Duration::from_secs(2);
+pub(crate) const DELAI_VEILLEUR: Duration = Duration::from_secs(2);
 const DELAI: Duration = Duration::from_secs(30);
 
 /// La liste d'empreintes d'une source.
@@ -389,6 +389,55 @@ fn hacher_lance(exe: &std::fs::File, taille_max: u64) -> Option<Hache> {
     Some(Hache {
         empreinte,
         essai: g.marque(),
+    })
+}
+
+/// `travail` dans un fil à part, attendu au plus `delai` ; `None` : pas fini à temps (le fil est laissé à lui-même :
+/// une lecture figée sur un montage FUSE ne fige pas l'appelant), ou rien rendu.
+#[cfg(target_os = "linux")]
+fn borne<T: Send + 'static>(delai: Duration, travail: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
+    let (envoi, reception) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("vanguard-hachage".into())
+        .spawn(move || {
+            let _ = envoi.send(travail());
+        })
+        .ok()?;
+    reception.recv_timeout(delai).ok().flatten()
+}
+
+/// L'empreinte de ce que tourne un processus tenu (`processus::Tenu`, haché depuis son inode, même effacé ou réécrit
+/// depuis), `taille_max` octets au plus, en `delai` au plus ; `None` : trop gros, illisible ou pas à temps.
+#[cfg(target_os = "linux")]
+pub(crate) fn empreinte_lancee(
+    tenu: &crate::socle::processus::Tenu,
+    taille_max: u64,
+    delai: Duration,
+) -> Option<[u8; 32]> {
+    let exe = tenu.exe().try_clone().ok()?;
+    borne(delai, move || hacher_lance(&exe, taille_max).map(|h| h.empreinte))
+}
+
+/// Le fichier `chemin`, ses liens suivis (`canonicalize`), et son empreinte : un fichier ordinaire de `taille_max`
+/// octets au plus, haché depuis ce qui a été ouvert, en `delai` au plus (la résolution comprise) ; `None` : absent,
+/// pas un fichier ordinaire, trop gros, illisible ou pas à temps.
+#[cfg(target_os = "linux")]
+pub(crate) fn chemin_et_empreinte(chemin: PathBuf, taille_max: u64, delai: Duration) -> Option<(PathBuf, [u8; 32])> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    borne(delai, move || {
+        let reel = chemin.canonicalize().ok()?;
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&reel)
+            .ok()?;
+        let m = f.metadata().ok()?;
+        if !m.is_file() || m.len() > taille_max {
+            return None;
+        }
+        let e = empreintes::sha256_de(f.take(taille_max))?;
+        Some((reel, e))
     })
 }
 

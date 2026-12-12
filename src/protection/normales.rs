@@ -98,17 +98,190 @@ fn est_normale_dans(n: &Normales, cle: &str, jour: NaiveDate) -> bool {
 /// aujourd'hui la lignée non lue en entier (`…|lignee-non-lue`, `…|non-verifie|lignee-non-lue`). Sa clé ne nomme ni
 /// installeur ni chemin : c'est une forme qu'un paquet piégé peut fabriquer sous n'importe quel installeur (allonger
 /// la lignée, lancer en rafale). Elle ne se déclare jamais normale.
+/// Aussi l'alerte d'un rançongiciel qui ne désigne pas un programme exact (`rancon_non_exacte`) : un choix posé sur
+/// elle tairait le voisin (tous les scripts d'un interpréteur, un autre fichier au même chemin, un numéro repris).
 fn jamais_normale(cle: &str) -> bool {
     cle.strip_prefix("veilleur|agent|")
         .is_some_and(|suite| suite.ends_with("|lignee-non-lue"))
+        || rancon_non_exacte(cle).is_some()
 }
 
 /// Pourquoi une alerte (`jamais_normale`) n'est pas proposée.
-fn pourquoi_jamais_normale() -> &'static str {
-    tr!(
-        "Forme qu'un paquet piégé peut fabriquer sous n'importe quel installeur : ne se déclare pas normale.",
-        "A shape a booby-trapped package can produce under any installer: it cannot be declared normal."
-    )
+fn pourquoi_jamais_normale(cle: &str) -> &'static str {
+    rancon_non_exacte(cle).unwrap_or_else(|| {
+        tr!(
+            "Forme qu'un paquet piégé peut fabriquer sous n'importe quel installeur : ne se déclare pas normale.",
+            "A shape a booby-trapped package can produce under any installer: it cannot be declared normal."
+        )
+    })
+}
+
+/// Le début de la clé d'une alerte du veilleur anti-rançongiciel ; ce qui suit est son objet (`objet_rancon_exact`,
+/// `objet_rancon_non_lie`, ou une forme d'avant la 0.109 : un chemin seul, `pid:N`, `rafale`).
+pub(crate) const RANCON: &str = "veilleur|rancongiciel|";
+
+/// Le début de l'objet d'une alerte de rançongiciel qui ne désigne pas un programme exact : suivi de sa cause
+/// (`NonLie::code`), d'un « | », puis de ce qui retrouve le processus (chemin du programme ou `pid:N`).
+const NON_LIE: &str = "non-lie|";
+
+/// Pourquoi l'alerte d'un rançongiciel ne désigne pas un programme exact : elle ne se déclare jamais normale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NonLie {
+    /// Le programme ne se lit pas (autre compte, parti, trop gros, pas haché à temps) : rien à quoi lier le choix.
+    Illisible,
+    /// Effacé ou remplacé sur le disque depuis son lancement (« (deleted) ») : un autre fichier au même chemin
+    /// hériterait du choix.
+    Efface,
+    /// Un interpréteur dont le script ne se lit pas sans ambiguïté (code dans la ligne, module, entrée standard,
+    /// script effacé, arguments trop longs) : l'interpréteur seul ferait taire tous ses scripts.
+    Script,
+    /// Un programme qui en fait tourner un autre (chargeur ld.so, wine, qemu, busybox, lanceur) : il porterait le
+    /// choix pour tout ce qu'il lance.
+    Porteur,
+}
+
+impl NonLie {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            NonLie::Illisible => "illisible",
+            NonLie::Efface => "efface",
+            NonLie::Script => "script",
+            NonLie::Porteur => "porteur",
+        }
+    }
+
+    fn du_code(code: &str) -> Option<NonLie> {
+        [NonLie::Illisible, NonLie::Efface, NonLie::Script, NonLie::Porteur]
+            .into_iter()
+            .find(|n| n.code() == code)
+    }
+
+    fn pourquoi(self) -> &'static str {
+        match self {
+            NonLie::Illisible => tr!(
+                "Programme illisible (autre compte, parti ou trop gros) : rien à quoi lier le choix, ne se déclare pas normale.",
+                "Program unreadable (another account, gone or too large): nothing to tie the choice to, cannot be declared normal."
+            ),
+            NonLie::Efface => tr!(
+                "Programme effacé ou remplacé depuis son lancement : un autre fichier au même chemin en profiterait, ne se déclare pas normale.",
+                "Program deleted or replaced since it started: another file at the same path would benefit, cannot be declared normal."
+            ),
+            NonLie::Script => tr!(
+                "Interpréteur dont le script ne se lit pas (code dans la ligne, module, script effacé) : tous ses scripts se tairaient, ne se déclare pas normale.",
+                "Interpreter whose script cannot be read (inline code, module, deleted script): all its scripts would go quiet, cannot be declared normal."
+            ),
+            NonLie::Porteur => tr!(
+                "Programme qui en fait tourner d'autres (chargeur, wine, qemu, busybox) : tout ce qu'il lance se tairait, ne se déclare pas normale.",
+                "Program that runs others (loader, wine, qemu, busybox): everything it runs would go quiet, cannot be declared normal."
+            ),
+        }
+    }
+}
+
+/// Un chemin dans l'objet d'une clé de rançongiciel : « % » et « | » codés (`%25`, `%7C`), pour qu'un chemin choisi
+/// par le programme (« /tmp/x|sha256:… ») ne se lise jamais comme un autre champ.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn coder_chemin(chemin: &str) -> String {
+    chemin.replace('%', "%25").replace('|', "%7C")
+}
+
+/// `coder_chemin` à l'envers ; `None` : une autre suite après « % », ou un « | » laissé tel quel.
+fn decoder_chemin(code: &str) -> Option<String> {
+    let mut sortie = String::with_capacity(code.len());
+    let mut reste = code;
+    while let Some(i) = reste.find(['%', '|']) {
+        sortie.push_str(reste.get(..i)?);
+        let suite = reste.get(i..)?;
+        let (c, r) = match suite.strip_prefix("%25") {
+            Some(r) => ('%', r),
+            None => ('|', suite.strip_prefix("%7C")?),
+        };
+        sortie.push(c);
+        reste = r;
+    }
+    sortie.push_str(reste);
+    Some(sortie)
+}
+
+/// L'objet exact d'un programme pris à chiffrer : son chemin et l'empreinte de ce qui tourne, et pour un
+/// interpréteur, le script qu'il lit et son empreinte (« `<programme>|sha256:<hex>[|script:<script>|sha256:<hex>]` »).
+/// Un choix « normal » posé sur lui ne vaut que pour ce contenu-là, à ce chemin-là.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn objet_rancon_exact(programme: &str, empreinte: &[u8; 32], script: Option<(&str, &[u8; 32])>) -> String {
+    let hex = crate::protection::empreintes::hex;
+    let programme = format!("{}|sha256:{}", coder_chemin(programme), hex(empreinte));
+    match script {
+        Some((s, e)) => format!("{programme}|script:{}|sha256:{}", coder_chemin(s), hex(e)),
+        None => programme,
+    }
+}
+
+/// L'objet d'une alerte de rançongiciel qui ne désigne pas un programme exact (`NonLie`) : `objet` (chemin du
+/// programme ou `pid:N`) ne sert qu'à retrouver le processus pour le bloquer.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn objet_rancon_non_lie(cause: NonLie, objet: &str) -> String {
+    format!("{NON_LIE}{}|{objet}", cause.code())
+}
+
+/// Une empreinte telle qu'elle s'écrit dans l'objet : « sha256: » et 64 chiffres hexadécimaux minuscules.
+fn champ_empreinte(champ: &str) -> bool {
+    champ
+        .strip_prefix("sha256:")
+        .is_some_and(|h| h.len() == 64 && h.bytes().all(|o| o.is_ascii_digit() || (b'a'..=b'f').contains(&o)))
+}
+
+/// Le chemin du programme d'un objet exact (`objet_rancon_exact`), décodé ; `None` : pas cette forme.
+fn programme_exact(objet: &str) -> Option<String> {
+    let champs: Vec<&str> = objet.split('|').collect();
+    let bon = match champs.as_slice() {
+        [_, e] => champ_empreinte(e),
+        [_, e, s, es] => {
+            champ_empreinte(e)
+                && champ_empreinte(es)
+                && s.strip_prefix("script:")
+                    .and_then(decoder_chemin)
+                    .is_some_and(|c| c.starts_with('/'))
+        }
+        _ => false,
+    };
+    let programme = decoder_chemin(champs.first()?)?;
+    (bon && programme.starts_with('/')).then_some(programme)
+}
+
+/// Ce que désigne l'objet d'une clé de rançongiciel pour retrouver le processus (`blocage::menaces::designer`) : le
+/// chemin du programme, ou `pid:N` ; une forme d'avant la 0.109 telle quelle.
+pub(crate) fn objet_designe(objet: &str) -> String {
+    if let Some(p) = programme_exact(objet) {
+        return p;
+    }
+    objet
+        .strip_prefix(NON_LIE)
+        .and_then(|r| r.split_once('|'))
+        .filter(|(cause, _)| NonLie::du_code(cause).is_some())
+        .map_or_else(|| objet.to_string(), |(_, o)| o.to_string())
+}
+
+/// L'alerte de rançongiciel ne se déclare pas normale, et pourquoi : tout objet qui n'est pas exact
+/// (`objet_rancon_exact`). Une forme d'avant la 0.109 (le chemin seul : pour un script, celui de l'interpréteur),
+/// `pid:N`, `rafale` ou un programme non lié. `None` : une clé exacte, ou pas une clé de rançongiciel.
+fn rancon_non_exacte(cle: &str) -> Option<&'static str> {
+    let objet = cle.strip_prefix(RANCON)?;
+    if programme_exact(objet).is_some() {
+        return None;
+    }
+    let cause = objet
+        .strip_prefix(NON_LIE)
+        .and_then(|r| r.split_once('|'))
+        .and_then(|(c, _)| NonLie::du_code(c));
+    Some(cause.map_or_else(
+        || {
+            tr!(
+                "Ne désigne pas un programme exact (aucun, un numéro de processus, ou une forme d'avant la 0.109 : le chemin seul, celui de l'interpréteur pour un script) : ne se déclare pas normale.",
+                "Does not designate an exact program (none, a process number, or a form from before 0.109: the path alone, the interpreter's for a script): cannot be declared normal."
+            )
+        },
+        NonLie::pourquoi,
+    ))
 }
 
 /// Les alertes récentes proposées au choix, dans l'ordre de l'écran : toutes, sauf celles qui ne se déclarent pas
@@ -421,7 +594,7 @@ pub(crate) fn section() {
                 if jamais {
                     afficher_aligne(
                         &format!("     {}⚠{RESET} ", couleur(crate::risk::Niveau::Eleve)),
-                        pourquoi_jamais_normale(),
+                        pourquoi_jamais_normale(cle),
                         7,
                         "",
                     );
@@ -931,6 +1104,101 @@ mod tests {
         assert_eq!(cles, ["veilleur|203.0.113.8:443", "blocage|connexion:203.0.113.7"]);
         assert_eq!(concerne("blocage|x\x1b[2Jy"), affichable("blocage|x\x1b[2Jy"));
         assert!(concerne(&"a".repeat(400)).ends_with('…'));
+    }
+
+    /// ES-1 A : la forme des clés de rançongiciel. Un chemin choisi par le programme (« | », « % ») ne fabrique jamais
+    /// un autre champ ; seule une clé exacte se déclare normale ; chaque autre forme dit pourquoi ; le blocage retrouve
+    /// le programme (ou le numéro) sous chaque forme, une clé d'avant la 0.109 comprise.
+    #[test]
+    fn cles_de_rancongiciel() {
+        let (e, f) = ([0xab; 32], [0x01; 32]);
+        let piege = "/tmp/a|sha256:0000|%7C";
+        assert_eq!(decoder_chemin(&coder_chemin(piege)).as_deref(), Some(piege));
+        assert_eq!(decoder_chemin("/tmp/a%41"), None);
+        assert_eq!(decoder_chemin("/tmp/a|b"), None);
+        let seul = objet_rancon_exact(piege, &e, None);
+        let script = objet_rancon_exact("/usr/bin/python3.13", &e, Some(("/home/alice/chiffrer.py", &f)));
+        assert_eq!(objet_designe(&seul), piege);
+        assert_eq!(objet_designe(&script), "/usr/bin/python3.13");
+        for o in [&seul, &script] {
+            assert_eq!(rancon_non_exacte(&format!("{RANCON}{o}")), None, "{o}");
+        }
+        assert_eq!(seul.matches('|').count(), 1, "{seul}");
+        let non_lies = [
+            (
+                objet_rancon_non_lie(NonLie::Efface, "/tmp/outil"),
+                "/tmp/outil",
+                NonLie::Efface.pourquoi(),
+            ),
+            (
+                objet_rancon_non_lie(NonLie::Illisible, "pid:42"),
+                "pid:42",
+                NonLie::Illisible.pourquoi(),
+            ),
+            (
+                objet_rancon_non_lie(NonLie::Script, "/usr/bin/bash"),
+                "/usr/bin/bash",
+                NonLie::Script.pourquoi(),
+            ),
+            (
+                objet_rancon_non_lie(NonLie::Porteur, "/usr/lib/ld-linux-x86-64.so.2"),
+                "/usr/lib/ld-linux-x86-64.so.2",
+                NonLie::Porteur.pourquoi(),
+            ),
+        ];
+        for (o, designe, pourquoi) in &non_lies {
+            assert_eq!(objet_designe(o), *designe);
+            assert_eq!(rancon_non_exacte(&format!("{RANCON}{o}")), Some(*pourquoi));
+        }
+        for vieille in [
+            "/usr/bin/python3",
+            "pid:42",
+            "rafale",
+            "non-lie|inconnue|/x",
+            "/x|sha256:ab",
+        ] {
+            let cle = format!("{RANCON}{vieille}");
+            assert!(jamais_normale(&cle), "{cle}");
+            assert_eq!(objet_designe(vieille), vieille);
+        }
+        let jour = NaiveDate::parse_from_str("2026-12-11", "%Y-%m-%d").unwrap();
+        let mut n = Normales::default();
+        let (exacte, vieille) = (format!("{RANCON}{script}"), format!("{RANCON}/usr/bin/python3.13"));
+        n.alertes.insert(exacte.clone(), normale("2026-12-10"));
+        n.alertes.insert(vieille.clone(), normale("2026-12-10"));
+        assert!(est_normale_dans(&n, &exacte, jour));
+        assert!(
+            !est_normale_dans(&n, &vieille, jour),
+            "un vieux choix sur l'interpréteur tait encore"
+        );
+    }
+
+    /// ES-1 A : à l'écran, une alerte de rançongiciel non exacte est montrée sans numéro, avec sa raison ; l'exacte est
+    /// proposée.
+    #[test]
+    fn rancongiciel_non_exact_montre_sans_numero() {
+        let ligne = |cle: String| crate::reseau::tableau::Alerte {
+            gravite: None,
+            date: "2026-12-10 10:00:00".into(),
+            genre: "rancongiciel".into(),
+            titre: "t".into(),
+            texte: "x".into(),
+            cle: Some(cle),
+        };
+        let exacte = format!("{RANCON}{}", objet_rancon_exact("/usr/bin/outil", &[7; 32], None));
+        let script = format!("{RANCON}{}", objet_rancon_non_lie(NonLie::Script, "/usr/bin/bash"));
+        let jour = NaiveDate::parse_from_str("2026-12-11", "%Y-%m-%d").unwrap();
+        let r = recentes(
+            &[ligne(exacte.clone()), ligne(script.clone())],
+            &Normales::default(),
+            jour,
+        );
+        assert_eq!(r.len(), 2);
+        let p: Vec<&str> = proposees(&r).iter().filter_map(|a| a.cle.as_deref()).collect();
+        assert_eq!(p, [exacte.as_str()]);
+        assert_eq!(pourquoi_jamais_normale(&script), NonLie::Script.pourquoi());
+        let faits = vec![(script, Some(normale("2026-12-11")))];
+        assert_eq!(confirmes(faits, |_, _| true), []);
     }
 
     /// Un outil de chiffrement voulu, alerté par la veille des fichiers : son alerte (genre « rancongiciel », clé du

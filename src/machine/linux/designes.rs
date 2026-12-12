@@ -466,6 +466,38 @@ fn option_sure(f: Famille, mot: &str) -> bool {
 /// Le script d'un interpréteur : sa place dans `args` (après le programme) ; `Err(Interprete)` si la ligne ne le
 /// nomme pas comme un chemin (code dans la ligne, module, entrée standard, nom nu).
 fn place_du_script(f: Famille, args: &[String]) -> Result<usize, Flou> {
+    let i = place_du_mot(f, args)?;
+    match args.get(i) {
+        // « - » : l'entrée standard ; une option après « -jar » ou « run » : pas un script.
+        Some(m) if m.starts_with('/') || m.starts_with("%h/") => Ok(i),
+        Some(m) if m.starts_with('~') || m.starts_with("$HOME") || m.starts_with("${HOME}") => Err(Flou::Maison),
+        _ => Err(Flou::Interprete),
+    }
+}
+
+/// Le script que lit un interpréteur qui tourne (`programme` : son fichier ; `args` : ses arguments relus, après le
+/// premier), tel qu'il est écrit : `Ok(None)` : `programme` n'est pas un interpréteur connu ; `Ok(Some(mot))` : un
+/// chemin, relatif possible (au dossier courant du processus) ; `Err` : un lanceur, ou un interpréteur sans script lié
+/// (code dans la ligne, module, entrée standard, « ~ »). Les mêmes options permises que pour une ligne (`option_sure`).
+pub(crate) fn script_lance<'a>(programme: &str, args: &'a [String]) -> Result<Option<&'a str>, Flou> {
+    let nom = nom_de_fichier(programme);
+    if LANCEURS.contains(&nom) {
+        return Err(Flou::Lanceur);
+    }
+    let Some(f) = famille(nom) else {
+        return Ok(None);
+    };
+    let i = place_du_mot(f, args)?;
+    match args.get(i).map(String::as_str) {
+        Some(m) if m.starts_with('~') || m.starts_with('$') => Err(Flou::Maison),
+        Some(m) if !m.is_empty() && !m.starts_with('-') => Ok(Some(m)),
+        _ => Err(Flou::Interprete),
+    }
+}
+
+/// La place du mot qu'un interpréteur lit comme son script, après ses options permises et son mot-clé ; `Err` : une
+/// autre option, ou le mot-clé manque.
+fn place_du_mot(f: Famille, args: &[String]) -> Result<usize, Flou> {
     let mut i = 0usize;
     // Le mot-clé qui précède le script : « deno run », « bun run », « java -jar », « awk -f », « php -f ».
     let attendu = match f {
@@ -501,12 +533,7 @@ fn place_du_script(f: Famille, args: &[String]) -> Result<usize, Flou> {
     if !vu {
         return Err(Flou::Interprete);
     }
-    match args.get(i) {
-        // « - » : l'entrée standard ; une option après « -jar » ou « run » : pas un script.
-        Some(m) if m.starts_with('/') || m.starts_with("%h/") => Ok(i),
-        Some(m) if m.starts_with('~') || m.starts_with("$HOME") || m.starts_with("${HOME}") => Err(Flou::Maison),
-        _ => Err(Flou::Interprete),
-    }
+    Ok(i)
 }
 
 /// Les fichiers que désigne une commande lancée (« ExecStart=… », « Exec=… », « exec-once = … », sans sa clé) : le
@@ -673,6 +700,39 @@ pub(crate) fn prechargement(ligne: &str) -> Designe {
 
 #[cfg(test)]
 mod tests {
+    /// Le script d'un interpréteur qui tourne (ES-1 A), tel qu'il est écrit, relatif compris ; rien pour un programme
+    /// qui n'est pas un interpréteur ; une erreur sans script lié ou pour un lanceur.
+    #[test]
+    fn script_d_un_interpreteur_lance() {
+        let a = |mots: &[&str]| mots.iter().map(|m| (*m).to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            script_lance("/usr/bin/python3.13", &a(&["-u", "chiffrer.py", "x"])),
+            Ok(Some("chiffrer.py"))
+        );
+        assert_eq!(
+            script_lance("/usr/bin/bash", &a(&["/home/alice/c.sh"])),
+            Ok(Some("/home/alice/c.sh"))
+        );
+        assert_eq!(
+            script_lance("/usr/bin/java", &a(&["-jar", "outil.jar"])),
+            Ok(Some("outil.jar"))
+        );
+        assert_eq!(script_lance("/usr/bin/sleep", &a(&["30"])), Ok(None));
+        for (prog, mots) in [
+            ("/usr/bin/bash", &["-c", "sleep 1"][..]),
+            ("/usr/bin/python3", &["-m", "chiffre"][..]),
+            ("/usr/bin/python3", &[][..]),
+            ("/usr/bin/python3", &["-"][..]),
+            ("/usr/bin/node", &["-e", "x"][..]),
+            ("/usr/bin/java", &["Main"][..]),
+            ("/usr/bin/bash", &["~/c.sh"][..]),
+            ("/usr/bin/bash", &[""][..]),
+        ] {
+            assert!(script_lance(prog, &a(mots)).is_err(), "{prog} {mots:?}");
+        }
+        assert_eq!(script_lance("/usr/bin/busybox", &a(&["sh", "x"])), Err(Flou::Lanceur));
+    }
+
     use super::*;
 
     const M: &str = "/home/alice";
