@@ -135,6 +135,12 @@ pub(crate) fn objet_rancon_lignee(objet_racine: &str) -> String {
     format!("{LIGNEE}{objet_racine}")
 }
 
+/// L'objet est-il celui d'une lignée mêlée (`objet_rancon_lignee`) ?
+#[cfg(target_os = "linux")]
+pub(crate) fn objet_est_lignee(objet: &str) -> bool {
+    objet.starts_with(LIGNEE)
+}
+
 /// Pourquoi l'alerte d'un rançongiciel ne désigne pas un programme exact : elle ne se déclare jamais normale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NonLie {
@@ -322,8 +328,8 @@ fn rancon_non_exacte(cle: &str) -> Option<&'static str> {
     let objet = cle.strip_prefix(RANCON)?;
     if objet.starts_with(LIGNEE) {
         return Some(tr!(
-            "Sous un programme déclaré normal tourne un autre programme (lignée mêlée) : le choix ne vaut pas pour lui, ne se déclare pas normale.",
-            "Another program runs under a program declared normal (mixed lineage): the choice does not cover it, cannot be declared normal."
+            "Lignée mêlée sous un programme déclaré normal : un autre programme y tourne, elle a plus de 32 processus, ou un programme qui a écrit les fichiers en est sorti ou a disparu ; le choix ne vaut pas pour elle, ne se déclare pas normale.",
+            "Mixed lineage under a program declared normal: another program runs in it, it has more than 32 processes, or a program that wrote the files left it or disappeared; the choice does not cover it, cannot be declared normal."
         ));
     }
     if programme_exact(objet).is_some() {
@@ -535,10 +541,13 @@ const CHEMIN_MAX: usize = 200;
 /// (`ui::affichable`) retirerait ou changerait (sélecteur de variante, espace insécable ou fine, invisible), et le
 /// sélecteur des émojis (U+FE0F), devient « � ». Indulgent, l'affichage montrait « sauvegarde<U+FE00>.py » comme
 /// « sauvegarde.py » : la personne aurait déclaré normal un autre fichier que celui qu'elle croit lire.
+/// Une espace ordinaire à la fin du chemin devient « � » elle aussi : le chemin finit sa ligne, et
+/// « sauvegarde.py␠ » s'y montrait comme « sauvegarde.py » (relecture ES-1 passe 3, choix-1).
 /// raccourci : une lettre d'une autre écriture qui a l'air latine (« а » cyrillique) reste telle quelle ; l'empreinte
 /// seule la départage.
 fn chemin_montre(chemin: &str) -> String {
-    let montre: String = chemin
+    let fin = chemin.trim_end_matches(' ');
+    let montre: String = fin
         .chars()
         .map(|c| {
             if c == '\u{FE0F}' || crate::ui::rendu(c) != Some(c) {
@@ -547,6 +556,7 @@ fn chemin_montre(chemin: &str) -> String {
                 c
             }
         })
+        .chain(std::iter::repeat_n('\u{FFFD}', chemin.len().saturating_sub(fin.len())))
         .collect();
     let n = montre.chars().count();
     if n <= CHEMIN_MAX {
@@ -898,13 +908,13 @@ fn prix(cle: &str) -> Option<String> {
     if let Some(e) = cle.strip_prefix(RANCON).and_then(exact) {
         return Some(if e.script.is_some() {
             trf!(
-                "Prix : ce programme exact et ce script, tant qu'ils restent inchangés, ne seront plus arrêtés pendant {DUREE_JOURS} jours, même s'ils chiffrent vos fichiers ; ils sont seulement gelés un instant le temps de relire leur clé (un travail lancé d'un terminal y passe en arrière-plan). S'il lance un autre programme, le tout reste gelé.",
-                "Cost: this exact program and this script, as long as they stay unchanged, will no longer be stopped for {DUREE_JOURS} days, even if they encrypt your files; they are only frozen for a moment while their key is read again (a job started from a terminal goes to the background). If it starts another program, everything is still frozen."
+                "Prix : ce programme exact et ce script, tant qu'ils restent inchangés, ne seront plus arrêtés pendant {DUREE_JOURS} jours, même s'ils chiffrent vos fichiers ; sous la protection active, ils sont seulement gelés un instant le temps de relire leur clé (un travail lancé d'un terminal y passe en arrière-plan). S'il lance un autre programme, la lignée est alertée comme un rançongiciel et, sous la protection active, gelée puis arrêtée et mise en quarantaine.",
+                "Cost: this exact program and this script, as long as they stay unchanged, will no longer be stopped for {DUREE_JOURS} days, even if they encrypt your files; under active protection, they are only frozen for a moment while their key is read again (a job started from a terminal goes to the background). If it starts another program, the lineage is alerted as ransomware and, under active protection, frozen then stopped and quarantined."
             )
         } else {
             trf!(
-                "Prix : ce programme exact, tant qu'il reste inchangé, ne sera plus arrêté pendant {DUREE_JOURS} jours, même s'il chiffre vos fichiers ; il est seulement gelé un instant le temps de relire sa clé (un travail lancé d'un terminal y passe en arrière-plan). S'il lance un autre programme, le tout reste gelé.",
-                "Cost: this exact program, as long as it stays unchanged, will no longer be stopped for {DUREE_JOURS} days, even if it encrypts your files; it is only frozen for a moment while its key is read again (a job started from a terminal goes to the background). If it starts another program, everything is still frozen."
+                "Prix : ce programme exact, tant qu'il reste inchangé, ne sera plus arrêté pendant {DUREE_JOURS} jours, même s'il chiffre vos fichiers ; sous la protection active, il est seulement gelé un instant le temps de relire sa clé (un travail lancé d'un terminal y passe en arrière-plan). S'il lance un autre programme, la lignée est alertée comme un rançongiciel et, sous la protection active, gelée puis arrêtée et mise en quarantaine.",
+                "Cost: this exact program, as long as it stays unchanged, will no longer be stopped for {DUREE_JOURS} days, even if it encrypts your files; under active protection, it is only frozen for a moment while its key is read again (a job started from a terminal goes to the background). If it starts another program, the lineage is alerted as ransomware and, under active protection, frozen then stopped and quarantined."
             )
         });
     }
@@ -1473,6 +1483,9 @@ mod tests {
             "/home/alice/sauvegarde\u{FE0F}.py",
             "/home/alice/sauve\u{00A0}garde.py",
             "/home/alice/sauvegarde\u{200B}.py",
+            // ES-1 passe 4 (choix-1) : une espace ordinaire finale, le chemin étant le dernier champ de sa ligne.
+            "/home/alice/sauvegarde.py ",
+            "/home/alice/sauvegarde.py   ",
         ] {
             let montre = chemin_montre(piege);
             assert_ne!(montre, chemin_montre(vrai), "{piege:?} se montre comme le vrai");
@@ -1542,6 +1555,11 @@ mod tests {
             assert!(
                 (p.contains("ne seront plus arrêtés") && p.contains("gelés un instant"))
                     || (p.contains("ne sera plus arrêté") && p.contains("gelé un instant")),
+                "{p}"
+            );
+            // ES-1 passe 4 (choix-4) : une lignée mêlée est arrêtée et mise en quarantaine, pas « reste gelée ».
+            assert!(
+                p.contains("arrêtée et mise en quarantaine") && !p.contains("reste gelé"),
                 "{p}"
             );
             let faits = vec![(cle.clone(), Some(normale("2026-12-11")))];

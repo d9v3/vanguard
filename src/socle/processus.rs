@@ -116,6 +116,16 @@ pub(crate) fn est_gele(pid: u32) -> Option<bool> {
     etat_du_stat(&stat).map(|e| e == 'T' || e == 't')
 }
 
+/// `pid` est-il un zombie (état « Z » ou « X ») : fini, il n'exécute plus rien ni n'écrit, et son numéro n'est pas
+/// repris avant sa récolte. Illisible : non.
+#[cfg(target_os = "linux")]
+pub(crate) fn est_zombie(pid: u32) -> bool {
+    crate::socle::lire_texte(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|s| etat_du_stat(&s))
+        .is_some_and(|e| e == 'Z' || e == 'X')
+}
+
 /// Le champ « état » de `/proc/<pid>/stat` (3e champ), après le nom entre parenthèses — qui peut contenir des espaces
 /// et des parenthèses, d'où la recherche de la DERNIÈRE « ) ».
 #[cfg(target_os = "linux")]

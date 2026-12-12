@@ -2411,23 +2411,9 @@ struct Debit {
 
 impl Debit {
     fn decider(&mut self, cle: &str, grave: bool, maintenant: i64) -> Decision {
-        if self
-            .deja
-            .get(cle)
-            .is_some_and(|&quand| maintenant.saturating_sub(quand) < REDIRE_APRES && quand <= maintenant)
-        {
+        if self.repete(cle, maintenant) {
             return Decision::Repete;
         }
-        if self.deja.len() >= DEJA_MAX && !self.deja.contains_key(cle) {
-            self.deja
-                .retain(|_, &mut quand| maintenant.saturating_sub(quand) < REDIRE_APRES);
-            if self.deja.len() >= DEJA_MAX
-                && let Some(plus_vieille) = self.deja.iter().min_by_key(|(_, q)| **q).map(|(c, _)| c.clone())
-            {
-                self.deja.remove(&plus_vieille);
-            }
-        }
-        self.deja.insert(cle.to_string(), maintenant);
         self.journal.retain(|&q| maintenant.saturating_sub(q) < 24 * 3600);
         let derniere_heure = self
             .journal
@@ -2446,6 +2432,39 @@ impl Debit {
             self.notifications.push_back(maintenant);
         }
         Decision::Noter { notifier }
+    }
+
+    /// Une alerte de rançongiciel grave : seulement pas redite pour la même clé dans les 6 heures (`repete`), jamais tue
+    /// par le plafond du journal ni par celui des notifications, qu'un programme du compte remplirait d'abord.
+    fn decider_rancon(&mut self, cle: &str, maintenant: i64) -> Decision {
+        if self.repete(cle, maintenant) {
+            Decision::Repete
+        } else {
+            Decision::Noter { notifier: true }
+        }
+    }
+
+    /// La clé a-t-elle été dite il y a moins de 6 heures ? Sinon elle est retenue maintenant (au plus `DEJA_MAX`, la
+    /// plus vieille chassée).
+    fn repete(&mut self, cle: &str, maintenant: i64) -> bool {
+        if self
+            .deja
+            .get(cle)
+            .is_some_and(|&quand| maintenant.saturating_sub(quand) < REDIRE_APRES && quand <= maintenant)
+        {
+            return true;
+        }
+        if self.deja.len() >= DEJA_MAX && !self.deja.contains_key(cle) {
+            self.deja
+                .retain(|_, &mut quand| maintenant.saturating_sub(quand) < REDIRE_APRES);
+            if self.deja.len() >= DEJA_MAX
+                && let Some(plus_vieille) = self.deja.iter().min_by_key(|(_, q)| **q).map(|(c, _)| c.clone())
+            {
+                self.deja.remove(&plus_vieille);
+            }
+        }
+        self.deja.insert(cle.to_string(), maintenant);
+        false
     }
 
     /// Le nombre d'alertes tues à dire maintenant, au plus une fois par heure.
@@ -3434,41 +3453,35 @@ fn objet_rancon(pid: u32) -> String {
 /// au-delà, la lignée n'est pas déclarée normale (sens sûr).
 const LIGNEE_NORMALE_MAX: usize = 32;
 
-/// `pid` est-il un zombie (état « Z » ou « X ») : fini, il n'exécute plus rien ni n'écrit, et son numéro n'est pas
-/// repris avant sa récolte. Illisible : non.
-fn zombie(pid: u32) -> bool {
-    crate::socle::lire_texte(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|s| crate::socle::processus::etat_du_stat(&s))
-        .is_some_and(|e| e == 'Z' || e == 'X')
-}
-
 /// Les membres vivants de la lignée de `groupe` (`veille::lignee_de`), zombies retirés.
 fn membres_vivants(groupe: u32) -> Vec<u32> {
     veille::lignee_de(groupe)
         .into_iter()
         .map(|(pid, _, _)| pid)
-        .filter(|&pid| !zombie(pid))
+        .filter(|&pid| !crate::socle::processus::est_zombie(pid))
         .collect()
 }
 
 /// L'objet de l'alerte de la lignée de `groupe`, et si un choix « normal » la tait : seulement si l'objet de la racine
 /// (`objet_rancon`) est déclaré normal ET que chaque membre vivant de sa lignée (`veille::lignee_de` : elle et ses
-/// descendants, zombies sautés) a le même objet exact, ET qu'aucun écrivain de l'attribution (`ecrivains`) encore là
-/// n'en est sorti. Sinon un programme du compte se placerait sous un programme déclaré normal (un `fork`, puis l'`exec`
-/// de l'outil voulu dans le parent) et chiffrerait dans l'enfant, tu ; ou l'enfant qui chiffre quitterait la lignée
-/// (son parent intermédiaire mort entre l'attribution et le gel). Une lignée mêlée sous une racine déclarée normale a
-/// son propre objet (`normales::objet_rancon_lignee`), qui ne se déclare jamais normal : sous celui de la racine,
-/// déclaré, son alerte serait tue.
-fn lignee_normale(groupe: u32, ecrivains: &[u32]) -> (String, bool) {
+/// descendants, zombies sautés) a le même objet exact, ET que chaque écrivain de l'attribution (`ecrivains`) et chaque
+/// membre gelé (`geles`, sous la protection active) est encore parmi ces membres vivants. Sinon un programme du compte
+/// se placerait sous un programme déclaré normal (un `fork`, puis l'`exec` de l'outil voulu dans le parent) et
+/// chiffrerait dans l'enfant, tu ; ou l'enfant qui chiffre quitterait la lignée (son parent intermédiaire mort entre
+/// l'attribution et le gel) ; ou un aide du même compte le tuerait pendant le gel, avant le jugement (relecture ES-1
+/// passe 3, gel-1) : un écrivain mort, zombie ou parti n'a plus d'objet à vérifier, donc ne tait rien. Le saut des
+/// zombies ne vaut que pour les non-écrivains (un enfant fini avant tout cela, sans rien écrire). Une lignée mêlée
+/// sous une racine déclarée normale a son propre objet (`normales::objet_rancon_lignee`), qui ne se déclare jamais
+/// normal : sous celui de la racine, déclaré, son alerte serait tue. Sens sûr voulu : un outil voulu dont un enfant
+/// qui a écrit finit juste avant le jugement est alerté (gelé puis arrêté sous la protection active).
+fn lignee_normale(groupe: u32, ecrivains: &[u32], geles: &[u32]) -> (String, bool) {
     let objet = objet_rancon(groupe);
     let cle = crate::protection::normales::cle_veilleur(&format!("rancongiciel|{objet}"));
     if !crate::protection::normales::est_normale(&cle) {
         return (objet, false);
     }
     let membres = membres_vivants(groupe);
-    let sorti = |e: &u32| !membres.contains(e) && std::path::Path::new(&format!("/proc/{e}")).exists() && !zombie(*e);
-    let tous = !ecrivains.iter().any(sorti)
+    let tous = ecrivains.iter().chain(geles).all(|e| membres.contains(e))
         && membres.len() <= LIGNEE_NORMALE_MAX
         && membres.iter().all(|&pid| pid == groupe || objet_rancon(pid) == objet);
     if tous {
@@ -3512,32 +3525,37 @@ fn lignee_vue(groupe: u32) -> Vec<MembreVu> {
 #[derive(Debug, Clone)]
 pub(crate) struct LigneeTue {
     racine: u32,
+    /// La clé des normales qui l'a tue (`lignee_normale`) : un choix retiré ou échu la fait rejuger au tour suivant.
+    cle: String,
     membres: Vec<MembreVu>,
     jusqu: Instant,
 }
 
 impl LigneeTue {
     /// La lignée de `racine` est-elle encore celle jugée normale, à temps : mêmes membres (numéro, départ, inode,
-    /// arguments), et chaque écrivain de l'attribution parmi eux ?
+    /// arguments), chaque écrivain de l'attribution parmi eux, et son choix « normal » toujours là ?
+    /// raccourci : un script réécrit en place après le jugement n'est pas rehaché avant la fin de la fenêtre (10 s) ;
+    /// qui peut l'écrire a déjà la limite du script remplacé puis remis (`objet_rancon`).
     fn encore(&self, racine: u32, ecrivains: &[u32], maintenant: Instant) -> bool {
         self.racine == racine
             && maintenant < self.jusqu
+            && crate::protection::normales::est_normale(&self.cle)
             && ecrivains.iter().all(|e| self.membres.iter().any(|m| m.pid == *e))
             && lignee_vue(racine) == self.membres
     }
 }
 
-/// Geler d'abord : `geler` fige la lignée, PUIS `juger` calcule la clé (des hachages, jusqu'à 2 s chacun, qu'un
+/// Geler d'abord : `geler` fige la lignée, PUIS `juger` (qui voit le gel) calcule la clé (des hachages, jusqu'à 2 s chacun, qu'un
 /// programme peut ralentir exprès, par FUSE) et dit si un choix « normal » la tait. Normale : `reprendre` défait le
 /// gel, `None`. Sinon : l'objet et le gel, à poursuivre. Un calcul qui échoue rend un objet non lié, jamais normal :
 /// la lignée n'est jamais reprise par erreur.
 fn geler_puis_juger<G>(
     geler: impl FnOnce() -> G,
-    juger: impl FnOnce() -> (String, bool),
+    juger: impl FnOnce(&G) -> (String, bool),
     reprendre: impl FnOnce(G),
 ) -> Option<(String, G)> {
     let gel = geler();
-    let (objet, normale) = juger();
+    let (objet, normale) = juger(&gel);
     if normale {
         reprendre(gel);
         return None;
@@ -3580,15 +3598,40 @@ pub(crate) fn lignee_montree(lignee: &[String]) -> String {
         .join(" → ")
 }
 
-/// L'alerte d'un rançongiciel attribué à un programme (quasi certain sans arrêt permis, ou rafale) : son nom par
-/// `chasse::nom_montre`, comme ci-dessus (9e passe, R9-VUES-1).
-pub(crate) fn texte_rancongiciel(nom: &str, s: &score::Signaux) -> String {
-    let nom_aff = chasse::nom_montre(nom);
+/// L'alerte d'un rançongiciel attribué à un programme (quasi certain sans arrêt permis, ou rafale) : `nom_aff`, son nom
+/// déjà passé par `chasse::nom_montre` (9e passe, R9-VUES-1), ou le sujet d'une lignée mêlée (`sujet_rancon`).
+pub(crate) fn texte_rancongiciel(nom_aff: &str, s: &score::Signaux) -> String {
     trf!(
         "{nom_aff} a réécrit {} de vos fichiers dans {} dossiers, et leur contenu ne ressemble plus à leur format (chiffré). Coupez Internet et débranchez vos disques de sauvegarde, puis ouvrez Vanguard pour le bloquer.",
         "{nom_aff} rewrote {} of your files across {} folders, and their content no longer matches their format (encrypted). Cut the Internet and unplug your backup drives, then open Vanguard to block it.",
         s.reecrits,
         s.dossiers
+    )
+}
+
+/// Qui a chiffré, dit dans l'alerte : la racine `nom_aff`, ou pour une lignée mêlée (`normales::objet_est_lignee`)
+/// « un programme de sa lignée », suivi de la phrase qui dit pourquoi son choix « normal » ne la tait pas
+/// (`note_lignee`). Sous le seul nom de la racine, l'alerte disait que l'outil déclaré normal chiffrait (relecture ES-1
+/// passe 3, gel-7).
+fn sujet_rancon(nom_aff: &str, lignee: bool) -> String {
+    if lignee {
+        trf!(
+            "Un programme de la lignée de {nom_aff}",
+            "A program in the lineage of {nom_aff}"
+        )
+    } else {
+        nom_aff.to_string()
+    }
+}
+
+/// La phrase ajoutée à l'alerte d'une lignée mêlée (vide sinon) : ses trois causes (`lignee_normale`).
+fn note_lignee(nom_aff: &str, lignee: bool) -> String {
+    if !lignee {
+        return String::new();
+    }
+    trf!(
+        " {nom_aff} est déclaré normal, mais ce choix ne vaut pas pour sa lignée : un autre programme y tourne, elle a plus de 32 processus, ou un programme qui a écrit les fichiers en est sorti ou a disparu.",
+        " {nom_aff} is declared normal, but this choice does not cover its lineage: another program runs in it, it has more than 32 processes, or a program that wrote the files left it or disappeared."
     )
 }
 
@@ -3610,12 +3653,16 @@ fn repondre_quasi_certain(
     let (nom, chemin) = programme_du_groupe(groupe);
     if !permis {
         // Alerte Grave, « Bloquer » proposé au bilan ; jamais de gel ni d'arrêt sans la protection active.
-        let (objet, normale) = lignee_normale(groupe, ecrivains);
+        let (objet, normale) = lignee_normale(groupe, ecrivains, &[]);
         if normale {
             return;
         }
         let titre = tr!("Vanguard : rançongiciel possible", "Vanguard: possible ransomware");
-        let texte = texte_rancongiciel(&nom, s);
+        let (nom_aff, lignee) = (
+            chasse::nom_montre(&nom),
+            crate::protection::normales::objet_est_lignee(&objet),
+        );
+        let texte = texte_rancongiciel(&sujet_rancon(&nom_aff, lignee), s) + &note_lignee(&nom_aff, lignee);
         noter_rancon(debit, &format!("veilleur|rancongiciel|{objet}"), true, titre, &texte);
         return;
     }
@@ -3649,10 +3696,12 @@ fn repondre_quasi_certain(
     let mut vue = None;
     let Some((objet, gel)) = geler_puis_juger(
         || reponse::geler_lignee(&cible, || veille::lignee_de(groupe)),
-        || {
-            let juge = lignee_normale(groupe, ecrivains);
+        |gel| {
+            let geles = gel.as_ref().map_or_else(|_| Vec::new(), reponse::Gel::pids);
+            let juge = lignee_normale(groupe, ecrivains, &geles);
             if juge.1 {
-                vue = Some(lignee_vue(groupe));
+                let cle = crate::protection::normales::cle_veilleur(&format!("rancongiciel|{}", juge.0));
+                vue = Some((cle, lignee_vue(groupe)));
             }
             juge
         },
@@ -3669,8 +3718,9 @@ fn repondre_quasi_certain(
     ) else {
         // Une horloge au bout de sa plage (impossible) : rien n'est retenu, la lignée sera rejugée.
         let jusqu = Instant::now().checked_add(crate::protection::rancongiciel::fenetre::FENETRE);
-        etat.lignee_tue = vue.zip(jusqu).map(|(membres, jusqu)| LigneeTue {
+        etat.lignee_tue = vue.zip(jusqu).map(|((cle, membres), jusqu)| LigneeTue {
             racine: groupe,
+            cle,
             membres,
             jusqu,
         });
@@ -3678,13 +3728,15 @@ fn repondre_quasi_certain(
     };
     let cle = format!("veilleur|rancongiciel|{objet}");
     cible.cle.clone_from(&cle);
+    let lignee = crate::protection::normales::objet_est_lignee(&objet);
+    let (sujet, note) = (sujet_rancon(&nom_aff, lignee), note_lignee(&nom_aff, lignee));
     let gel = match gel {
         Ok(gel) => gel,
         Err(raison) => {
             let titre = tr!("Vanguard : rançongiciel possible", "Vanguard: possible ransomware");
             let texte = trf!(
-                "Des fichiers sont chiffrés en rafale, mais Vanguard ne peut pas geler le programme ({raison}) : rien n'est arrêté tout seul. Coupez Internet et ouvrez Vanguard.",
-                "Files are being encrypted in a burst, but Vanguard cannot freeze the program ({raison}): nothing is stopped automatically. Cut the Internet and open Vanguard."
+                "Des fichiers sont chiffrés en rafale, mais Vanguard ne peut pas geler le programme ({raison}) : rien n'est arrêté tout seul. Coupez Internet et ouvrez Vanguard.{note}",
+                "Files are being encrypted in a burst, but Vanguard cannot freeze the program ({raison}): nothing is stopped automatically. Cut the Internet and open Vanguard.{note}"
             );
             noter_rancon(debit, &cle, true, titre, &texte);
             return;
@@ -3699,8 +3751,8 @@ fn repondre_quasi_certain(
             etat.rancon_rafales = etat.rancon_rafales.saturating_add(1);
             let titre = tr!("Vanguard : rançongiciel arrêté", "Vanguard: ransomware stopped");
             let texte = trf!(
-                "{nom_aff} chiffrait vos fichiers et a touché un fichier-piège. Vanguard l'a gelé, a relevé la preuve, puis l'a arrêté et mis en quarantaine. {} fichiers ont été touchés avant l'arrêt : la liste est dans « Ce que Vanguard a changé ».{isolement}",
-                "{nom_aff} was encrypting your files and touched a decoy file. Vanguard froze it, recorded the evidence, then stopped and quarantined it. {} files were touched before the stop: the list is in “What Vanguard changed”.{isolement}",
+                "{sujet} chiffrait vos fichiers et a touché un fichier-piège. Vanguard l'a gelé, a relevé la preuve, puis l'a arrêté et mis en quarantaine. {} fichiers ont été touchés avant l'arrêt : la liste est dans « Ce que Vanguard a changé ».{note}{isolement}",
+                "{sujet} was encrypting your files and touched a decoy file. Vanguard froze it, recorded the evidence, then stopped and quarantined it. {} files were touched before the stop: the list is in “What Vanguard changed”.{note}{isolement}",
                 s.reecrits
             );
             // Toujours notifier un arrêt automatique, même si la clé a été dite normale avant.
@@ -3719,8 +3771,8 @@ fn repondre_quasi_certain(
             let titre = tr!("Vanguard : rançongiciel gelé", "Vanguard: ransomware frozen");
             // Seul ce qui existe est proposé : aucun écran n'offre encore « Reprendre » ni « Arrêter » à part.
             let texte = trf!(
-                "{nom_aff} est gelé, pas arrêté : {raison}. Si c'est vous : vanguard veilleur rancongiciel off le reprend (et coupe la surveillance des fichiers).{isolement}",
-                "{nom_aff} is frozen, not stopped: {raison}. If it was you: vanguard watcher ransomware off resumes it (and turns file watching off).{isolement}"
+                "{sujet} est gelé, pas arrêté : {raison}. Si c'est vous : vanguard veilleur rancongiciel off le reprend (et coupe la surveillance des fichiers).{note}{isolement}",
+                "{sujet} is frozen, not stopped: {raison}. If it was you: vanguard watcher ransomware off resumes it (and turns file watching off).{note}{isolement}"
             );
             // Toujours notifier un programme laissé gelé : jamais gelé en silence (`reponse`).
             crate::reseau::surveillance::alerter_cle_toujours(
@@ -3733,8 +3785,8 @@ fn repondre_quasi_certain(
         reponse::Issue::Refuse(raison) => {
             let titre = tr!("Vanguard : rançongiciel possible", "Vanguard: possible ransomware");
             let texte = trf!(
-                "Des fichiers sont chiffrés en rafale, mais Vanguard ne peut pas geler le programme ({raison}) : rien n'est arrêté tout seul. Coupez Internet et ouvrez Vanguard.",
-                "Files are being encrypted in a burst, but Vanguard cannot freeze the program ({raison}): nothing is stopped automatically. Cut the Internet and open Vanguard."
+                "Des fichiers sont chiffrés en rafale, mais Vanguard ne peut pas geler le programme ({raison}) : rien n'est arrêté tout seul. Coupez Internet et ouvrez Vanguard.{note}",
+                "Files are being encrypted in a burst, but Vanguard cannot freeze the program ({raison}): nothing is stopped automatically. Cut the Internet and open Vanguard.{note}"
             );
             noter_rancon(debit, &cle, true, titre, &texte);
         }
@@ -3770,13 +3822,24 @@ fn noter_repris(groupe: u32, non_repris: &[u32], debit: &mut Debit) {
         ),
         false,
     );
+    // Jamais gelé en silence (`reponse`) : un programme déclaré normal laissé figé se dit et se notifie, toujours.
+    crate::reseau::surveillance::alerter_cle_toujours(
+        crate::reseau::tableau::Genre::Rancongiciel,
+        &format!("veilleur|rancongiciel|non-repris|{groupe}"),
+        tr!("Vanguard : programme resté gelé", "Vanguard: program left frozen"),
+        &trf!(
+            "Un programme déclaré normal a été gelé le temps de relire sa clé, mais Vanguard n'a pas pu tout reprendre : {pids} restent peut-être gelés. vanguard veilleur rancongiciel off les reprend (et coupe la surveillance des fichiers).",
+            "A program declared normal was frozen while its key was read again, but Vanguard could not resume all of it: {pids} may still be frozen. vanguard watcher ransomware off resumes them (and turns file watching off)."
+        ),
+    );
 }
 
 /// Une lignée qu'un choix « normal » tait, mais que Vanguard n'a pas pu geler (`reponse::geler_lignee` : `raison`) :
-/// sa clé a été lue sans gel ; noté au journal, une fois par lignée au débit du veilleur, sans rien dire de « reprise ».
+/// sa clé a été lue sans gel ; noté au journal en échec (le gel n'a pas eu lieu), une fois par lignée au débit du
+/// veilleur, sous sa propre clé (celle d'une reprise la tairait), sans rien dire de « reprise ».
 fn noter_non_gele(groupe: u32, raison: &str, debit: &mut Debit) {
     if matches!(
-        debit.decider(&format!("rancongiciel|repris|{groupe}"), false, maintenant()),
+        debit.decider(&format!("rancongiciel|non-gele|{groupe}"), false, maintenant()),
         Decision::Noter { .. }
     ) {
         noter_geste(
@@ -3784,7 +3847,7 @@ fn noter_non_gele(groupe: u32, raison: &str, debit: &mut Debit) {
                 "rançongiciel déclaré normal : lignée {groupe} non gelée ({raison}), clé lue sans gel",
                 "ransomware declared normal: lineage {groupe} not frozen ({raison}), key read without a freeze"
             ),
-            true,
+            false,
         );
     }
 }
@@ -3820,13 +3883,21 @@ fn alerter_rafale(verdict: Verdict, s: &score::Signaux, debit: &mut Debit) {
     noter_rancon(debit, "veilleur|rancongiciel|rafale", grave, titre, &texte);
 }
 
-/// Note une alerte de la veille des fichiers, au débit du veilleur ; notifie si grave.
+/// Note une alerte de la veille des fichiers ; notifie si grave. Grave (un rançongiciel quasi certain non arrêté, une
+/// rafale grave) : hors du débit du veilleur (`Debit::decider_rancon`), seulement pas redite pour la même clé dans les
+/// 6 heures ; un programme du compte qui ferait d'abord monter le débit par d'autres alertes ne la tait plus (relecture
+/// ES-1 passe 3, gel-3). Sinon au débit.
 fn noter_rancon(debit: &mut Debit, cle: &str, grave: bool, titre: &str, texte: &str) {
     use crate::reseau::tableau::Genre;
     if crate::protection::normales::est_normale(cle) {
         return;
     }
-    match debit.decider(cle, grave, maintenant()) {
+    let decision = if grave {
+        debit.decider_rancon(cle, maintenant())
+    } else {
+        debit.decider(cle, grave, maintenant())
+    };
+    match decision {
         Decision::Noter { notifier: true } => {
             crate::reseau::surveillance::alerter_cle(Genre::Rancongiciel, cle, titre, texte);
         }
@@ -6304,7 +6375,7 @@ mod tests {
         let seul = tourne(sleep, &[std::path::Path::new("30")]);
         declarer_rancon(&cle_rancon(seul.0.id()));
         assert!(
-            lignee_normale(seul.0.id(), &[]).1,
+            lignee_normale(seul.0.id(), &[], &[]).1,
             "la racine seule, déclarée normale, ne se tait pas"
         );
         let d = crate::essais::Jetable::nouveau("rancon-lignee");
@@ -6316,7 +6387,7 @@ mod tests {
         declarer_rancon(&cle);
         assert!(crate::protection::normales::est_normale(&cle), "{cle}");
         assert!(
-            !lignee_normale(racine.0.id(), &[]).1,
+            !lignee_normale(racine.0.id(), &[], &[]).1,
             "un enfant d'un autre programme se tait sous la racine déclarée normale : {cle}"
         );
     }
@@ -6378,6 +6449,12 @@ mod tests {
                     .collect::<Vec<_>>()
             );
         }
+        // La lignée laissée gelée (protection active) : son enfant survivrait gelé à la racine tuée par `Tourne`.
+        for (p, _, _) in veille::lignee_de(pid) {
+            if let Some(d) = crate::socle::processus::debut(p) {
+                crate::socle::processus::tuer_si(p, d);
+            }
+        }
     }
 
     /// ES-1 passe 3 (gel-4, gel-8) : un écrivain de l'attribution encore là mais sorti de la lignée (son parent
@@ -6395,10 +6472,10 @@ mod tests {
         let pid = seul.0.id();
         declarer_rancon(&cle_rancon(pid));
         assert!(
-            lignee_normale(pid, &[pid]).1,
+            lignee_normale(pid, &[pid], &[]).1,
             "la racine seule, écrivain, ne se tait pas"
         );
-        let (objet, normale) = lignee_normale(pid, &[pid, autre.0.id()]);
+        let (objet, normale) = lignee_normale(pid, &[pid, autre.0.id()], &[]);
         assert!(
             !normale,
             "un écrivain sorti de la lignée se tait sous la racine déclarée normale"
@@ -6411,7 +6488,9 @@ mod tests {
         let mut vu_zombie = false;
         for _ in 0..300 {
             let sleep_lance = crate::socle::processus::programme(r).is_some_and(|p| p.ends_with("sleep"));
-            vu_zombie = veille::lignee_de(r).iter().any(|(p, _, _)| *p != r && zombie(*p));
+            vu_zombie = veille::lignee_de(r)
+                .iter()
+                .any(|(p, _, _)| *p != r && crate::socle::processus::est_zombie(*p));
             if sleep_lance && vu_zombie {
                 break;
             }
@@ -6422,8 +6501,146 @@ mod tests {
         }
         declarer_rancon(&cle_rancon(r));
         assert!(
-            lignee_normale(r, &[r]).1,
+            lignee_normale(r, &[r], &[]).1,
             "un enfant zombie fait geler la racine déclarée normale"
+        );
+    }
+
+    /// ES-1 passe 4 (gel-1) : un écrivain de l'attribution tué avant le jugement (zombie, sa racine ne le récolte pas)
+    /// ne tait plus rien : la lignée n'est pas normale, et l'alerte est NOTÉE sous la clé de la lignée, dans les deux
+    /// branches (alerte seule, protection active). Un membre gelé disparu pendant le gel fait de même, même s'il n'a
+    /// pas écrit ; un zombie qui n'a rien écrit ni n'a été gelé reste sauté.
+    #[test]
+    fn rancongiciel_ecrivain_disparu_alerte() {
+        let (Some(sh), Some(sleep)) = (
+            trouve(&["/usr/bin/sh", "/bin/sh"]),
+            trouve(&["/usr/bin/sleep", "/bin/sleep"]),
+        ) else {
+            return crate::essais::saute("sh ou sleep absent");
+        };
+        // L'enfant (« sleep 31 », l'écrivain) et la racine (« sleep 30 ») : le même programme exact.
+        let ligne = format!("{} 31 & exec {} 30", sleep.display(), sleep.display());
+        let racine = tourne(sh, &[std::path::Path::new("-c"), std::path::Path::new(&ligne)]);
+        let r = racine.0.id();
+        let mut enfant = None;
+        for _ in 0..300 {
+            let sleep_lance = crate::socle::processus::programme(r).is_some_and(|p| p.ends_with("sleep"));
+            enfant = veille::lignee_de(r)
+                .iter()
+                .map(|(p, _, _)| *p)
+                .find(|&p| p != r && crate::socle::processus::programme(p).is_some_and(|c| c.ends_with("sleep")));
+            if sleep_lance && enfant.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let Some(c) = enfant else {
+            return crate::essais::saute("l'enfant de « sh -c » n'est pas vu ici");
+        };
+        declarer_rancon(&cle_rancon(r));
+        assert!(
+            lignee_normale(r, &[c], &[r, c]).1,
+            "la lignée d'un même programme exact, écrivain vivant, ne se tait pas"
+        );
+        assert!(crate::socle::processus::tuer_si(
+            c,
+            crate::socle::processus::debut(c).unwrap()
+        ));
+        for _ in 0..200 {
+            if crate::socle::processus::est_zombie(c) || crate::socle::processus::debut(c).is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let (objet, normale) = lignee_normale(r, &[c], &[]);
+        assert!(!normale, "un écrivain tué avant le jugement fait taire la lignée");
+        assert!(objet.starts_with("lignee|"), "{objet}");
+        assert!(
+            !lignee_normale(r, &[], &[r, c]).1,
+            "un membre gelé disparu pendant le gel fait taire la lignée"
+        );
+        assert!(
+            lignee_normale(r, &[r], &[r]).1,
+            "un zombie qui n'a ni écrit ni été gelé fait geler la racine déclarée normale"
+        );
+        let cle = format!("veilleur|rancongiciel|{objet}");
+        let s = score::Signaux {
+            reecrits: 7345,
+            dossiers: 3,
+            ..score::Signaux::default()
+        };
+        for (permis, textes) in [
+            (false, ["7345", "7345"]),
+            (true, ["est gelé, pas arrêté", "is frozen, not stopped"]),
+        ] {
+            let (mut etat, mut debit) = (Etat::default(), Debit::default());
+            repondre_quasi_certain(r, &[c], &s, &mut etat, &mut debit, permis);
+            assert!(
+                alerte_notee(&cle, &textes) && alerte_notee(&cle, &["lignée de", "lineage of"]),
+                "protection active {permis} : écrivain disparu, aucune alerte de lignée notée : {:?}",
+                tableau::alertes()
+                    .iter()
+                    .filter(|a| a.cle.as_deref() == Some(cle.as_str()))
+                    .map(|a| a.texte.clone())
+                    .collect::<Vec<_>>()
+            );
+        }
+        crate::socle::processus::reprendre(r);
+    }
+
+    /// ES-1 passe 4 (gel-3) : l'alerte d'un rançongiciel quasi certain non arrêté n'est jamais tue par le débit du
+    /// veilleur (qu'un programme du compte peut remplir d'abord) ; seule la même clé dans les 6 heures n'est pas redite.
+    #[test]
+    fn rancongiciel_alerte_hors_du_debit() {
+        let mut debit = Debit::default();
+        let instant = maintenant();
+        for i in 0..40 {
+            let _ = debit.decider(&format!("veilleur|essai|bruit-{i}"), true, instant);
+        }
+        assert_eq!(debit.decider("veilleur|essai|autre", true, instant), Decision::Taire);
+        assert_eq!(
+            debit.decider_rancon("veilleur|rancongiciel|essai-debit", instant),
+            Decision::Noter { notifier: true },
+            "débit plein : l'alerte de rançongiciel est tue ou pas notifiée"
+        );
+        assert_eq!(
+            debit.decider_rancon("veilleur|rancongiciel|essai-debit", instant),
+            Decision::Repete
+        );
+        // Un programme à lui (une copie de sleep, son contenu propre) : sleep lui-même est déclaré normal par d'autres
+        // essais, qui partagent la liste des normales.
+        let d = crate::essais::Jetable::nouveau("rancon-hors-debit");
+        let Some(f) = crate::protection::sources::tests::programme_jetable(&d, "outil", b"hors du debit") else {
+            return crate::essais::saute("sleep absent");
+        };
+        let outil = tourne(&f, &[std::path::Path::new("30")]);
+        let pid = outil.0.id();
+        let s = score::Signaux {
+            reecrits: 7346,
+            dossiers: 3,
+            ..score::Signaux::default()
+        };
+        repondre_quasi_certain(pid, &[pid], &s, &mut Etat::default(), &mut debit, false);
+        assert!(
+            alerte_notee(&cle_rancon(pid), &["7346"]),
+            "débit plein : l'alerte du rançongiciel n'est pas notée"
+        );
+    }
+
+    /// ES-1 passe 4 (gel-2) : un membre d'une lignée déclarée normale qui n'a pas pu être repris se dit au tableau des
+    /// alertes (et se notifie), pas seulement au journal des gestes.
+    #[test]
+    fn membre_non_repris_alerte() {
+        noter_repris(424_242, &[424_243, 424_244], &mut Debit::default());
+        assert!(
+            alerte_notee(
+                "veilleur|rancongiciel|non-repris|424242",
+                &[
+                    "424243, 424244 restent peut-être gelés",
+                    "424243, 424244 may still be frozen"
+                ]
+            ),
+            "un membre resté gelé n'est pas dit"
         );
     }
 
@@ -6445,8 +6662,11 @@ mod tests {
         let pid = racine.0.id();
         attendre_enfant(pid);
         let maintenant = Instant::now();
+        let cle = cle_rancon(pid);
+        declarer_rancon(&cle);
         let t = LigneeTue {
             racine: pid,
+            cle,
             membres: lignee_vue(pid),
             jusqu: maintenant + std::time::Duration::from_secs(10),
         };
@@ -6454,6 +6674,15 @@ mod tests {
         assert!(
             t.encore(pid, &[pid], maintenant),
             "la même lignée est regelée à chaque tour"
+        );
+        // ES-1 passe 4 (gel-6) : un choix « normal » qui ne vaut plus (retiré, échu) ne tait plus la lignée retenue.
+        let sans_choix = LigneeTue {
+            cle: format!("veilleur|rancongiciel|/essai/jamais-declare|sha256:{}", "cd".repeat(32)),
+            ..t.clone()
+        };
+        assert!(
+            !sans_choix.encore(pid, &[pid], maintenant),
+            "une lignée retenue reste tue sans son choix « normal »"
         );
         assert!(!t.encore(pid, &[pid], t.jusqu), "retenue au-delà de la fenêtre");
         assert!(
@@ -6557,7 +6786,7 @@ mod tests {
             let mut vu_pendant = None;
             let suite = geler_puis_juger(
                 || crate::socle::processus::geler(pid),
-                || {
+                |_| {
                     // SIGSTOP s'applique quand le noyau reprend le processus, pas à l'envoi : sous une forte charge,
                     // l'état « T » se lit quelques millisecondes plus tard. Gelé jamais (ordre inversé) : 2 s, puis
                     // `Some(false)`.
@@ -7504,7 +7733,7 @@ mod tests {
                     dossiers: 3,
                     ..score::Signaux::default()
                 };
-                let texte = langue(&|| texte_rancongiciel(nom, &s));
+                let texte = langue(&|| texte_rancongiciel(&chasse::nom_montre(nom), &s));
                 let lu = lu_par_la_porte(&texte);
                 assert!(lu.contains(suite_rancon), "{texte:?} : {lu:?}");
             }

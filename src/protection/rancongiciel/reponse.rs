@@ -220,26 +220,59 @@ pub(crate) struct Gel {
 }
 
 impl Gel {
-    /// Défait ce gel (un choix « normal » vu après lui) : SIGCONT à chaque membre qu'il a gelé, s'il est encore le même
-    /// processus (son départ, par un pidfd) ; jamais à ce qui était gelé avant lui. Sans regarder s'il paraît gelé : un
-    /// SIGSTOP reçu pendant un appel qui ne s'interrompt pas (état « D ») attend encore, et sans SIGCONT il le figerait
-    /// pour de bon au retour de l'appel ; un SIGCONT à un processus qui tourne ne change rien. Rend les membres qui
-    /// n'ont pas pu être repris (départ non lu au gel, ou signal refusé alors qu'il est encore là) ; un membre parti
-    /// depuis n'y est pas.
+    /// Défait ce gel (un choix « normal » vu après lui) : `reprendre_geles`. Rend les membres qui n'ont pas pu être
+    /// repris.
     #[cfg(target_os = "linux")]
     pub(crate) fn reprendre(self) -> Vec<u32> {
-        let mut non_repris: Vec<u32> = self
-            .geles
-            .into_iter()
-            .filter(|(pid, _)| !self.deja.contains(pid))
-            .filter(|&(pid, debut)| match debut {
-                Some(debut) => !processus::reprendre_si(pid, debut) && processus::debut(pid) == Some(debut),
-                None => processus::debut(pid).is_some(),
-            })
-            .map(|(pid, _)| pid)
-            .collect();
-        non_repris.sort_unstable();
-        non_repris
+        reprendre_geles(self.geles, &self.deja)
+    }
+
+    /// Les numéros gelés (ceux qui l'étaient déjà compris) : chacun doit être encore là quand la lignée est jugée
+    /// (`veilleur::lignee_normale`), un membre gelé qui disparaît pendant le gel a été tué par un tiers.
+    pub(crate) fn pids(&self) -> Vec<u32> {
+        let mut v: Vec<u32> = self.geles.keys().copied().collect();
+        v.sort_unstable();
+        v
+    }
+}
+
+/// SIGCONT à chaque membre de `geles` qu'un gel a gelé, s'il est encore le même processus (son départ, par un
+/// pidfd) ; jamais à ce qui était gelé avant lui (`deja` : Ctrl-Z, un autre programme). Sans regarder s'il paraît
+/// gelé : un SIGSTOP reçu pendant un appel qui ne s'interrompt pas (état « D ») attend encore, et sans SIGCONT il le
+/// figerait pour de bon au retour de l'appel ; un SIGCONT à un processus qui tourne ne change rien. Rend les membres
+/// qui n'ont pas pu être repris (départ non lu au gel, ou signal refusé alors qu'il est encore là) ; un membre parti
+/// depuis n'y est pas.
+#[cfg(target_os = "linux")]
+fn reprendre_geles(geles: HashMap<u32, Option<u64>>, deja: &HashSet<u32>) -> Vec<u32> {
+    let mut non_repris: Vec<u32> = geles
+        .into_iter()
+        .filter(|(pid, _)| !deja.contains(pid))
+        .filter(|&(pid, debut)| match debut {
+            Some(debut) => !processus::reprendre_si(pid, debut) && processus::debut(pid) == Some(debut),
+            None => processus::debut(pid).is_some(),
+        })
+        .map(|(pid, _)| pid)
+        .collect();
+    non_repris.sort_unstable();
+    non_repris
+}
+
+/// L'arrêt refusé (`raison`) après un gel : la lignée reprise (`reprendre_geles`). Tout repris : `Issue::Refuse`.
+/// Sinon `Issue::Gele` avec les membres restés gelés, pour qu'ils soient dits et que « vanguard veilleur
+/// rancongiciel off » les reprenne : jamais gelé en silence.
+#[cfg(target_os = "linux")]
+fn refuser_et_reprendre(raison: String, geles: HashMap<u32, Option<u64>>, deja: &HashSet<u32>) -> Issue {
+    let non_repris = reprendre_geles(geles, deja);
+    if non_repris.is_empty() {
+        return Issue::Refuse(raison);
+    }
+    let pids = non_repris.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+    Issue::Gele {
+        raison: trf!(
+            "{raison} ; mais pas reprise en entier : {pids} restent peut-être gelés",
+            "{raison}; but not fully resumed: {pids} may still be frozen"
+        ),
+        geles: non_repris,
     }
 }
 
@@ -312,8 +345,11 @@ pub(crate) fn geler_lignee(cible: &Cible, lignee: impl Fn() -> Vec<Membre>) -> R
                 continue;
             }
             let c = chemin.as_ref().map(|c| c.to_string_lossy().into_owned());
+            // Un zombie (fini, pas encore récolté) n'exécute plus rien : pas gelé. Gelé, il passerait pour un membre
+            // disparu pendant le gel, et la lignée ne serait jamais normale (`veilleur::lignee_normale`).
             if blocage::processus_gelable(pid, &nom, c.as_deref(), &intouchables).is_none()
                 && hors_session(pid, sessions.as_ref())
+                && !processus::est_zombie(pid)
             {
                 if processus::est_gele(pid) == Some(true) {
                     deja.insert(pid);
@@ -346,7 +382,9 @@ fn arreter_gel(
     isoler: Option<Isoler>,
 ) -> (Issue, Option<std::sync::mpsc::Receiver<Result<String, Echec>>>) {
     let Gel {
-        intouchables, geles, ..
+        intouchables,
+        geles,
+        deja,
     } = gel;
     let hors_session = |pid: u32, sessions: Option<&blocage::gardes::Sessions>| {
         blocage::gardes::lignee_de_session_sous(pid, cible.racine, sessions).is_none()
@@ -366,16 +404,14 @@ fn arreter_gel(
     if let Some(debut) = cible.debut
         && processus::debut(cible.racine) != Some(debut)
     {
-        let mut v: Vec<u32> = geles.into_keys().filter(|&p| p != cible.racine).collect();
-        v.sort_unstable();
-        reprendre(&v);
-        return (Issue::Refuse(
-            tr!(
-                "le processus jugé n'est plus là (son numéro repris par un autre) : rien n'est arrêté, sa lignée est reprise",
-                "the judged process is gone (its number reused by another): nothing is stopped, its lineage is resumed"
-            )
-            .to_string(),
-        ), None);
+        // La racine n'est plus celle qui a été jugée : sous son numéro tourne un autre processus, jamais signalé.
+        let mut reste = geles;
+        reste.remove(&cible.racine);
+        let raison = tr!(
+            "le processus jugé n'est plus là (son numéro repris par un autre) : rien n'est arrêté, sa lignée est reprise",
+            "the judged process is gone (its number reused by another): nothing is stopped, its lineage is resumed"
+        );
+        return (refuser_et_reprendre(raison.to_string(), reste, &deja), None);
     }
 
     // Défense R5 : la lignée gelée et encore celle qui a été jugée, l'ordinateur est isolé du réseau AVANT l'arrêt
@@ -417,16 +453,12 @@ fn arreter_gel(
             Issue::Arrete(quoi)
         }
         Err(Fin::Garde(raison)) => {
-            let mut v: Vec<u32> = geles.into_keys().collect();
+            // Ce qui était gelé avant ce gel n'est pas à lui : ni rendu, ni repris par « off ».
+            let mut v: Vec<u32> = geles.into_keys().filter(|p| !deja.contains(p)).collect();
             v.sort_unstable();
             Issue::Gele { raison, geles: v }
         }
-        Err(Fin::Autre(raison)) => {
-            let mut v: Vec<u32> = geles.into_keys().collect();
-            v.sort_unstable();
-            reprendre(&v);
-            Issue::Refuse(raison)
-        }
+        Err(Fin::Autre(raison)) => refuser_et_reprendre(raison, geles, &deja),
     };
     (issue, isolement)
 }
@@ -546,6 +578,96 @@ pub(crate) fn reprendre(pids: &[u32]) {
 #[cfg(test)]
 mod tests {
     use crate::protection::blocage::suites::{Etape, Type, defaut, plancher_tenu};
+
+    /// ES-1 passe 4 (gel-4) : quand l'arrêt est refusé après le gel (la racine n'est plus celle jugée, ou ne tourne
+    /// plus le programme jugé), la lignée est reprise comme par `Gel::reprendre` : jamais un processus gelé AVANT ce
+    /// gel (Ctrl-Z) ; et quand un garde-fou la laisse gelée, la liste rendue (que « off » reprendra) ne le contient pas.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn refus_ne_reprend_pas_le_deja_gele() {
+        use crate::socle::processus;
+        use std::collections::{HashMap, HashSet};
+        use std::os::unix::fs::MetadataExt;
+        let Some(sleep) = ["/usr/bin/sleep", "/bin/sleep"]
+            .into_iter()
+            .map(std::path::Path::new)
+            .find(|c| c.is_file())
+        else {
+            return crate::essais::saute("sleep absent");
+        };
+        let inode = std::fs::metadata(sleep).map(|m| (m.dev(), m.ino())).unwrap();
+        for cas in 0..3 {
+            let mut enfants: Vec<std::process::Child> = (0..3)
+                .map(|_| std::process::Command::new(sleep).arg("30").spawn().unwrap())
+                .collect();
+            let pids: Vec<u32> = enfants.iter().map(std::process::Child::id).collect();
+            let (racine, membre, deja) = (pids[0], pids[1], pids[2]);
+            for &p in &pids {
+                processus::geler(p);
+            }
+            for _ in 0..200 {
+                if pids.iter().all(|&p| processus::est_gele(p) == Some(true)) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let debut = processus::debut(racine).unwrap();
+            let gel = super::Gel {
+                intouchables: if cas == 2 {
+                    HashSet::from([racine])
+                } else {
+                    HashSet::new()
+                },
+                geles: pids
+                    .iter()
+                    .map(|&p| (p, processus::debut(p)))
+                    .collect::<HashMap<_, _>>(),
+                deja: HashSet::from([deja]),
+            };
+            let cible = super::Cible {
+                racine,
+                nom: "sleep".into(),
+                chemin: Some(sleep.to_path_buf()),
+                fichier: Some(sleep.to_path_buf()),
+                detection: "essai".into(),
+                cle: "veilleur|rancongiciel|essai-refus".into(),
+                // 0 : un autre départ (numéro repris) ; 1 : un autre inode (plus le programme jugé) ; 2 : intouchable.
+                debut: Some(if cas == 0 { debut.wrapping_add(1) } else { debut }),
+                inode: Some(if cas == 1 { (0, 0) } else { inode }),
+            };
+            let (issue, _) = super::arreter_gel(&cible, gel, None);
+            let mut etats = Vec::new();
+            for _ in 0..200 {
+                etats = pids.iter().map(|&p| processus::est_gele(p)).collect();
+                if cas == 2 || etats[1] == Some(false) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            for e in &mut enfants {
+                let _ = e.kill();
+                let _ = e.wait();
+            }
+            match cas {
+                0 | 1 => {
+                    assert!(matches!(issue, super::Issue::Refuse(_)), "cas {cas} : {issue:?}");
+                    assert_eq!(etats[1], Some(false), "cas {cas} : le membre gelé n'est pas repris");
+                    assert_eq!(
+                        etats[2],
+                        Some(true),
+                        "cas {cas} : SIGCONT à un processus gelé avant le gel"
+                    );
+                }
+                _ => match issue {
+                    super::Issue::Gele { geles, .. } => {
+                        assert!(!geles.contains(&deja), "le déjà gelé rendu à « off » : {geles:?}");
+                        assert!(geles.contains(&racine) && geles.contains(&membre), "{geles:?}");
+                    }
+                    autre => panic!("intouchable : {autre:?}"),
+                },
+            }
+        }
+    }
 
     /// ES-1 passe 3 (gel-2) : la reprise envoie SIGCONT à chaque membre que ce gel a gelé, jamais à ce qui l'était
     /// avant lui, et rend ceux qui n'ont pas pu être repris (ici, un départ non lu au gel) ; un numéro dont le départ a
