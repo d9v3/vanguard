@@ -1,0 +1,6 @@
+# COM-INT-001, cas 2 : une règle udev ajoutée (root la lance à chaque appareil branché), données inventées et
+# inoffensives : élevée, nommée.
+gravite = "eleve"
+mots = ["/etc/udev/rules.d/99-corpus.rules"]
+propre = "aucun"
+systemes = ["linux"]

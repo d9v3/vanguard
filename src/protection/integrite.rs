@@ -1,5 +1,7 @@
-//! Intégrité des fichiers critiques (comptes, sudo, SSH, PAM, cron, services, démarrage automatique, hosts) :
-//! une référence d'empreintes BLAKE3, puis la liste de ce qui a été modifié, ajouté ou supprimé depuis.
+//! Intégrité des fichiers critiques (comptes, sudo, SSH, PAM, cron, services, démarrage automatique, hosts, et sous
+//! Linux ce que root lance de lui-même : réglages et modules du noyau, règles udev, crochets de pacman, scripts de
+//! NetworkManager, configuration de Limine, programmes de /usr/local) : une référence d'empreintes BLAKE3, puis la
+//! liste de ce qui a été modifié, ajouté ou supprimé depuis.
 //! Les fichiers illisibles sans droits root sont suivis par leur taille et leur date de modification.
 //! « --temps-reel » surveille ces fichiers en direct ; « --accepter » prend l'état actuel comme référence
 //! (après une mise à jour du système, qui modifie légitimement certains d'entre eux).
@@ -21,10 +23,13 @@ pub(crate) use resultat::corpus as corpus_examen;
 
 /// Fichiers et dossiers suivis (un dossier : les fichiers qu'il contient directement).
 /// Raccourci : d'autres chemins donnent root ou ouvrent une session sans être suivis, ou seulement en moyen
-/// (`donne_des_droits`) : /etc/group, /etc/passwd, /etc/shadow, /etc/gshadow et /etc/ld.so.preload (moyen),
+/// (`sensible`) : /etc/group, /etc/passwd, /etc/shadow, /etc/gshadow et /etc/ld.so.preload (moyen),
 /// /usr/lib/pam.d, /etc/security, /etc/polkit-1/rules.d, /usr/share/polkit-1/rules.d et /etc/doas.conf (pas suivis),
 /// les sous-dossiers des dossiers suivis, et ce qu'un `@include` de sudoers ou un `include` de PAM vise hors d'eux. À
-/// faire dans le lot « Intégrité étendue » (une référence à refaire sur chaque poste, risque de casse moyen).
+/// faire dans le lot « Intégrité étendue » (une référence à refaire sur chaque poste, risque de casse moyen). De même,
+/// ce que root lance déjà suivi avant le lot ES-2 reste moyen (/etc/crontab, /etc/cron.d, /etc/systemd/system,
+/// /etc/profile), et les dossiers des paquets qui doublent ceux de /etc ne sont pas suivis (/usr/lib/sysctl.d,
+/// /usr/lib/modprobe.d, /usr/lib/udev/rules.d, /usr/lib/NetworkManager/dispatcher.d) : à trancher avec ce lot.
 fn cibles() -> Vec<PathBuf> {
     let maison = crate::socle::maison();
     #[cfg(target_os = "linux")]
@@ -48,6 +53,10 @@ fn cibles() -> Vec<PathBuf> {
         "/etc/systemd/system",
         "/etc/xdg/autostart",
     ];
+    #[cfg(target_os = "linux")]
+    let demarrage = LANCES_PAR_ROOT.iter().map(PathBuf::from).chain(limine_conf_candidats());
+    #[cfg(windows)]
+    let demarrage = std::iter::empty::<PathBuf>();
     #[cfg(target_os = "linux")]
     let utilisateur: &[&str] = &[
         ".bashrc",
@@ -84,9 +93,75 @@ fn cibles() -> Vec<PathBuf> {
     systeme
         .iter()
         .map(PathBuf::from)
+        .chain(demarrage)
         .chain(utilisateur.iter().map(|u| maison.join(u)))
         .collect()
 }
+
+/// Ce que root lit ou lance de lui-même, au démarrage ou à un événement (lot ES-2), un dossier pour les fichiers qu'il
+/// contient directement : réglages du noyau (`kernel.core_pattern = |programme` y fait lancer un programme en root),
+/// modules du noyau (une ligne `install` lance une commande), règles udev (`RUN+=`), crochets de pacman (`Exec`, à
+/// chaque installation), scripts de NetworkManager (lancés en root à chaque changement de réseau, sous-dossiers
+/// compris : `man NetworkManager-dispatcher`), réglages de Limine qui écrivent la ligne de démarrage du noyau
+/// (`/usr/lib/limine/limine-common-functions`), programmes de /usr/local (avant /usr/bin dans le PATH, celui de sudo
+/// compris). Leur changement est élevé (`lance_du_code_en_root`).
+#[cfg(target_os = "linux")]
+const LANCES_PAR_ROOT: &[&str] = &[
+    "/etc/sysctl.d",
+    "/etc/modprobe.d",
+    "/etc/udev/rules.d",
+    "/etc/pacman.d/hooks",
+    "/usr/share/libalpm/hooks",
+    "/etc/NetworkManager/dispatcher.d",
+    "/etc/NetworkManager/dispatcher.d/pre-up.d",
+    "/etc/NetworkManager/dispatcher.d/pre-down.d",
+    "/etc/NetworkManager/dispatcher.d/no-wait.d",
+    "/etc/default/limine",
+    "/etc/limine-entry-tool.conf",
+    "/etc/limine-entry-tool.d",
+    "/usr/local/sbin",
+    "/usr/local/bin",
+];
+
+/// Où la partition de démarrage (EFI) se monte d'ordinaire : /boot, /efi (systemd) et /boot/efi.
+#[cfg(target_os = "linux")]
+const MONTAGES_EFI: [&str; 3] = ["/boot", "/efi", "/boot/efi"];
+
+/// Où Limine cherche sa configuration sur un volume (CONFIG.md de Limine 12, « Location of the config file ») : le
+/// dossier de son programme EFI (EFI/limine ou EFI/BOOT, les deux qu'il cherche quand il ne sait pas d'où il part),
+/// puis boot/limine, boot, limine et la racine du volume.
+#[cfg(target_os = "linux")]
+const LIMINE_SUR_LE_VOLUME: [&str; 6] = [
+    "EFI/limine/limine.conf",
+    "EFI/BOOT/limine.conf",
+    "boot/limine/limine.conf",
+    "boot/limine.conf",
+    "limine/limine.conf",
+    "limine.conf",
+];
+
+/// Les emplacements connus de limine.conf : chaque nom que Limine cherche, sous chaque point de montage connu de la
+/// partition de démarrage. Rien n'est deviné ailleurs : une partition montée autre part n'est pas vue (dit dans
+/// MODELE-DE-MENACE.md).
+#[cfg(target_os = "linux")]
+fn limine_conf_candidats() -> Vec<PathBuf> {
+    MONTAGES_EFI
+        .iter()
+        .flat_map(|m| LIMINE_SUR_LE_VOLUME.iter().map(move |n| Path::new(m).join(n)))
+        .collect()
+}
+
+/// Limine est installé (le dossier de ses programmes de démarrage, que son paquet pose) : sa configuration est
+/// attendue à l'un des emplacements connus.
+#[cfg(target_os = "linux")]
+fn limine_installe() -> bool {
+    Path::new("/usr/share/limine").is_dir()
+}
+
+/// Ce qui tient la place d'un dossier non lu quand Limine est installé mais que sa configuration n'est à aucun
+/// emplacement connu, sans dossier fermé qui l'expliquerait (partition de démarrage non montée) : dit non vérifié
+/// (`libelle_non_lu`), jamais tu.
+const LIMINE_INTROUVABLE: &str = "limine.conf";
 
 /// Fichiers réels derrière les cibles (dossiers développés d'un niveau), dans l'ordre.
 fn fichiers(cibles: &[PathBuf]) -> Vec<PathBuf> {
@@ -357,10 +432,10 @@ fn partie_non_lue(actuel: &Etat, dossiers_non_lus: &[String]) -> Vec<String> {
         .filter(|(_, h)| h.starts_with("meta:"))
         .map(|(f, _)| f)
         .collect();
-    meta.sort_by_key(|f| !donne_des_droits(f));
+    meta.sort_by_key(|f| !sensible(f));
     dossiers_non_lus
         .iter()
-        .map(|d| trf!("{} (dossier non listé)", "{} (folder not listed)", affichable(d)))
+        .map(|d| libelle_non_lu(d))
         .chain(meta.into_iter().map(|f| {
             trf!(
                 "{} (taille et date seulement)",
@@ -412,8 +487,31 @@ fn constat_de(reference: Reference, actuel: impl FnOnce() -> Etat) -> Constat {
 /// Catégorie du constat.
 const CAT: &str = "Intégrité";
 
-/// Un fichier qui donne les droits d'administrateur (sudo) ou décide qui ouvre une session (PAM) : son changement est
-/// ÉLEVÉ, pas moyen comme celui d'un fichier banal. Raccourci : aucun changement n'est encore expliqué par le paquet
+/// Un fichier dont le changement est ÉLEVÉ, pas moyen comme celui d'un fichier banal : il donne les droits
+/// d'administrateur, ouvre une session (`donne_des_droits`), ou fait lancer du code par root (`lance_du_code_en_root`).
+fn sensible(chemin: &str) -> bool {
+    donne_des_droits(chemin) || lance_du_code_en_root(chemin)
+}
+
+/// Un fichier de `LANCES_PAR_ROOT` (lui-même, ou directement dans l'un de ses dossiers) ou un emplacement connu de
+/// limine.conf. Sous Windows, aucun.
+fn lance_du_code_en_root(chemin: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let p = Path::new(chemin);
+        LANCES_PAR_ROOT
+            .iter()
+            .any(|d| p == Path::new(d) || p.parent() == Some(Path::new(d)))
+            || limine_conf_candidats().iter().any(|c| c == p)
+    }
+    #[cfg(windows)]
+    {
+        let _ = chemin;
+        false
+    }
+}
+
+/// Un fichier qui donne les droits d'administrateur (sudo) ou décide qui ouvre une session (PAM). Raccourci : aucun changement n'est encore expliqué par le paquet
 /// qui l'a posé (lot « Intégrité expliquée ») ; une mise à jour de sudo ou de PAM monte donc aussi à élevé, jusqu'à
 /// « vanguard integrite --accepter ». Sous Windows, aucun de ces fichiers.
 fn donne_des_droits(chemin: &str) -> bool {
@@ -442,18 +540,15 @@ fn juger(total: usize, e: &Ecarts) -> Constat {
     }
     let changes = || e.modifies.iter().chain(&e.ajoutes).chain(&e.supprimes);
     let exemples: Vec<String> = changes().map(|f| affichable(f)).collect();
-    let droits: Vec<String> = changes()
-        .filter(|f| donne_des_droits(f))
-        .map(|f| affichable(f))
-        .collect();
+    let droits: Vec<String> = changes().filter(|f| sensible(f)).map(|f| affichable(f)).collect();
     if !droits.is_empty() {
         // Nommés en tête : 78 changements banals ne noient pas celui de sudo.
         return Constat {
             categorie: CAT,
             probleme: Some(Niveau::Eleve),
             message: trf!(
-                "{} fichier(s) critique(s) changé(s) depuis la référence, dont ce qui donne les droits d'administrateur ou ouvre une session : {}. Si ce n'est ni vous ni une mise à jour que vous avez faite, quelqu'un a pu se donner l'accès root ; à examiner (« vanguard integrite »).",
-                "{} critical file(s) changed since the reference, including what grants administrator rights or opens a session: {}. If it was neither you nor an update you ran, someone may have given themselves root access; worth a look (“vanguard integrity”).",
+                "{} fichier(s) critique(s) changé(s) depuis la référence, dont ce qui donne les droits d'administrateur, ouvre une session ou fait lancer du code par root : {}. Si ce n'est ni vous ni une mise à jour que vous avez faite, quelqu'un a pu se donner l'accès root ; à examiner (« vanguard integrite »).",
+                "{} critical file(s) changed since the reference, including what grants administrator rights, opens a session or makes root run code: {}. If it was neither you nor an update you ran, someone may have given themselves root access; worth a look (“vanguard integrity”).",
                 e.total(),
                 resume(&droits, 3, ", ")
             ),
@@ -646,14 +741,67 @@ fn suivis_par_taille_et_date(n: usize, linux: bool) -> String {
     }
 }
 
-/// Les dossiers suivis qui existent mais ne se listent pas (/etc/sudoers.d sans droits root) : `fichiers` les saute,
-/// leurs fichiers ne sont donc pas comparés, et `--json` le dit au lieu de les compter sains.
+/// Les dossiers suivis qui existent mais ne se listent pas (/etc/sudoers.d sans droits root), et ceux qui cachent un
+/// fichier suivi (/boot réservé à root, au-dessus de limine.conf : `dossier_ferme_au_dessus`), chacun une fois :
+/// `fichiers` saute ce qu'ils contiennent, qui n'est donc pas comparé, et c'est dit au lieu d'être compté sain. Sous
+/// Linux, Limine installé sans configuration trouvée ni dossier fermé qui l'explique y ajoute `LIMINE_INTROUVABLE`.
 fn dossiers_illisibles(cibles: &[PathBuf]) -> Vec<String> {
-    cibles
-        .iter()
-        .filter(|c| c.is_dir() && std::fs::read_dir(c).is_err())
-        .map(|c| c.display().to_string())
-        .collect()
+    let mut fermes: Vec<String> = Vec::new();
+    for c in cibles {
+        let ferme = if c.is_dir() {
+            std::fs::read_dir(c).is_err().then(|| c.clone())
+        } else {
+            dossier_ferme_au_dessus(c)
+        };
+        if let Some(d) = ferme.map(|d| d.display().to_string())
+            && !fermes.contains(&d)
+        {
+            fermes.push(d);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if limine_introuvable(limine_installe(), &limine_conf_candidats()) {
+        fermes.push(LIMINE_INTROUVABLE.to_string());
+    }
+    fermes
+}
+
+/// Limine est installé, et aucun des `candidats` n'est là ni caché par un dossier fermé (déjà dit à part).
+#[cfg(target_os = "linux")]
+fn limine_introuvable(installe: bool, candidats: &[PathBuf]) -> bool {
+    installe
+        && !candidats
+            .iter()
+            .any(|c| c.is_file() || dossier_ferme_au_dessus(c).is_some())
+}
+
+/// Le dossier qui empêche de savoir si `cible` existe : elle ne se lit pas pour une autre raison que son absence
+/// (un dossier parent sans droit de passage), alors le plus proche dossier parent qui existe et ne se liste pas.
+/// Une cible simplement absente, ou lisible : rien.
+fn dossier_ferme_au_dessus(cible: &Path) -> Option<PathBuf> {
+    match std::fs::metadata(cible) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {}
+        _ => return None,
+    }
+    cible
+        .ancestors()
+        .skip(1)
+        .find(|a| std::fs::metadata(a).is_ok())
+        .filter(|a| a.is_dir() && std::fs::read_dir(a).is_err())
+        .map(Path::to_path_buf)
+}
+
+/// Comment dire une entrée de `dossiers_illisibles`, au bilan et à « vanguard integrite ».
+fn libelle_non_lu(d: &str) -> String {
+    if d == LIMINE_INTROUVABLE {
+        tr!(
+            "configuration de Limine (introuvable aux emplacements connus : partition de démarrage non montée ?)",
+            "Limine configuration (not found in the known places: boot partition not mounted?)"
+        )
+        .to_string()
+    } else {
+        trf!("{} (dossier non listé)", "{} (folder not listed)", affichable(d))
+    }
 }
 
 /// La comparaison de `--json` dans `dossier` : la référence lue sans rien écrire (`sceau::lire_sans_ecrire`), jamais
@@ -1187,6 +1335,118 @@ mod tests {
         ] {
             assert!(!ailleurs.contains("root") && ailleurs.contains(attendu), "{ailleurs}");
         }
+    }
+
+    /// Lot ES-2 : ce que root lit ou lance de lui-même (réglages et modules du noyau, règles udev, crochets de pacman,
+    /// scripts de NetworkManager, configuration de Limine, programmes de /usr/local) est suivi, et son changement est
+    /// élevé, nommé en tête, comme celui de sudoers ou de PAM. Un voisin au nom proche reste moyen.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ce_que_root_lance_est_suivi_et_eleve() {
+        let suivies: Vec<String> = cibles().iter().map(|c| c.display().to_string()).collect();
+        for attendu in [
+            "/etc/sysctl.d",
+            "/etc/modprobe.d",
+            "/etc/udev/rules.d",
+            "/etc/pacman.d/hooks",
+            "/usr/share/libalpm/hooks",
+            "/etc/NetworkManager/dispatcher.d",
+            "/etc/NetworkManager/dispatcher.d/pre-up.d",
+            "/etc/NetworkManager/dispatcher.d/pre-down.d",
+            "/etc/NetworkManager/dispatcher.d/no-wait.d",
+            "/etc/default/limine",
+            "/etc/limine-entry-tool.conf",
+            "/etc/limine-entry-tool.d",
+            "/boot/limine.conf",
+            "/boot/limine/limine.conf",
+            "/boot/EFI/limine/limine.conf",
+            "/boot/EFI/BOOT/limine.conf",
+            "/efi/EFI/BOOT/limine.conf",
+            "/boot/efi/EFI/limine/limine.conf",
+            "/usr/local/sbin",
+            "/usr/local/bin",
+        ] {
+            assert!(suivies.iter().any(|s| s == attendu), "{attendu} non suivi");
+        }
+        // Le lot « Intégrité étendue » n'est pas accepté : ses chemins ne viennent pas avec celui-ci.
+        for pas_ici in ["/etc/polkit-1/rules.d", "/usr/lib/pam.d", "/etc/doas.conf"] {
+            assert!(!suivies.iter().any(|s| s == pas_ici), "{pas_ici}");
+        }
+        let ajoute = |f: &str| Ecarts {
+            ajoutes: vec![f.to_string()],
+            ..Ecarts::default()
+        };
+        for f in [
+            "/etc/sysctl.d/50-x.conf",
+            "/etc/modprobe.d/x.conf",
+            "/etc/udev/rules.d/99-x.rules",
+            "/etc/pacman.d/hooks/x.hook",
+            "/usr/share/libalpm/hooks/x.hook",
+            "/etc/NetworkManager/dispatcher.d/90-x",
+            "/etc/NetworkManager/dispatcher.d/pre-up.d/x",
+            "/etc/default/limine",
+            "/etc/limine-entry-tool.d/x.conf",
+            "/boot/limine.conf",
+            "/efi/EFI/BOOT/limine.conf",
+            "/usr/local/bin/sudo",
+            "/usr/local/sbin/x",
+        ] {
+            let c = juger(10, &ajoute(f));
+            assert_eq!(
+                (c.probleme, c.verifie),
+                (Some(Niveau::Eleve), true),
+                "{f} : {}",
+                c.message
+            );
+            assert!(c.message.contains(f), "{}", c.message);
+        }
+        for voisin in [
+            "/etc/sysctl.conf.bak",
+            "/etc/udev/rules.d.old",
+            "/usr/local/share/x",
+            "/etc/limine-entry-tool.conf.pacnew",
+        ] {
+            assert_eq!(juger(10, &ajoute(voisin)).probleme, Some(Niveau::Moyen), "{voisin}");
+        }
+    }
+
+    /// Lot ES-2 : un fichier suivi qu'on ne peut même pas chercher (la partition de démarrage montée sur /boot,
+    /// réservée à root) est dit non vérifié par son dossier fermé, une fois, jamais tu ; un fichier simplement
+    /// absent ne dit rien.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dossier_ferme_au_dessus_d_une_cible_dit_non_verifie() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::essais::Jetable::nouveau("integrite-ferme");
+        let ferme = d.join("boot");
+        std::fs::create_dir_all(ferme.join("EFI/BOOT")).unwrap();
+        std::fs::write(ferme.join("limine.conf"), "timeout: 1\n").unwrap();
+        std::fs::set_permissions(&ferme, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&ferme, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&ferme).is_ok() {
+            return crate::essais::saute("un dossier sans droit se liste quand même (root) : rien de fermé");
+        }
+        let ouvert = d.join("ouvert");
+        std::fs::create_dir(&ouvert).unwrap();
+        let cibles = [
+            ferme.join("limine.conf"),
+            ferme.join("EFI/BOOT/limine.conf"),
+            ouvert.join("absent.conf"),
+            d.join("absent/limine.conf"),
+        ];
+        assert_eq!(dossiers_illisibles(&cibles), [ferme.display().to_string()]);
+        // Rien dans l'état actuel : ces fichiers ne sont ni lus ni comptés.
+        assert_eq!(fichiers(&cibles), [] as [PathBuf; 0]);
+        // Limine installé : sa configuration cachée par le dossier fermé est déjà dite ; trouvée, rien à dire ; nulle
+        // part (partition de démarrage non montée), dite à part, jamais tue. Pas installé : rien n'est attendu.
+        assert!(!limine_introuvable(true, &cibles));
+        let absents = [ouvert.join("limine.conf"), d.join("efi/EFI/BOOT/limine.conf")];
+        assert!(limine_introuvable(true, &absents));
+        assert!(!limine_introuvable(false, &absents));
+        std::fs::write(ouvert.join("limine.conf"), "timeout: 1\n").unwrap();
+        assert!(!limine_introuvable(true, &absents));
+        let dit = partie_non_lue(&Etat::new(), &[LIMINE_INTROUVABLE.to_string()]);
+        assert!(dit[0].contains("Limine") && dit[0].contains("non montée"), "{dit:?}");
     }
 
     #[test]

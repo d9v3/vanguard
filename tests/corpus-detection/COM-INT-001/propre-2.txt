@@ -1,0 +1,4 @@
+reference|/etc/hosts|b3:aa
+reference|/etc/udev/rules.d/99-corpus.rules|b3:bb
+actuel|/etc/hosts|b3:aa
+actuel|/etc/udev/rules.d/99-corpus.rules|b3:bb

@@ -91,11 +91,19 @@ fn juger(reference: Reference, lire: impl FnOnce() -> Lecture) -> (Vec<Constat>,
         ));
     }
     for d in &dossiers_illisibles {
-        non_verifies.push(trf!(
-            "dossier illisible sans droits root, ses fichiers ne sont pas comparés : {}",
-            "folder unreadable without root rights, its files are not compared: {}",
-            nom_sans_piege(d, 120)
-        ));
+        non_verifies.push(if d == super::LIMINE_INTROUVABLE {
+            tr!(
+                "configuration de Limine introuvable aux emplacements connus (partition de démarrage non montée ?) : non comparée",
+                "Limine configuration not found in the known places (boot partition not mounted?): not compared"
+            )
+            .to_string()
+        } else {
+            trf!(
+                "dossier illisible sans droits root, ses fichiers ne sont pas comparés : {}",
+                "folder unreadable without root rights, its files are not compared: {}",
+                nom_sans_piege(d, 120)
+            )
+        });
     }
     if adoptee {
         non_verifies.push(

@@ -637,8 +637,10 @@ mod tests {
                     "dev/tty/ldisc_autoload" => ldisc,
                     "net/ipv4/conf/all/accept_source_route" | "net/ipv4/conf/default/accept_source_route" => source,
                     "net/ipv4/conf/all/rp_filter" => 1,
-                    "fs/suid_dumpable" | "net/ipv4/conf/all/accept_redirects" => 0,
-                    "net/ipv4/conf/default/accept_redirects" | "net/ipv6/conf/default/accept_redirects" => 0,
+                    "fs/suid_dumpable"
+                    | "net/ipv4/conf/all/accept_redirects"
+                    | "net/ipv4/conf/default/accept_redirects"
+                    | "net/ipv6/conf/default/accept_redirects" => 0,
                     "kernel/sysrq" => 176,
                     _ => 2,
                 })
