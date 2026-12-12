@@ -1805,6 +1805,11 @@ fn alerte_designe(m: &Menace, cle: &str) -> bool {
     let menaces::Geste::Programme { chemin: Some(c), .. } = &m.geste else {
         return false;
     };
+    // L'alerte d'un rançongiciel finit par l'empreinte depuis la 0.109 (`normales::objet_rancon_exact`) : son
+    // programme se lit dans son objet.
+    if let Some(objet) = cle.strip_prefix(crate::protection::normales::RANCON) {
+        return crate::protection::normales::objet_designe(objet) == c.to_string_lossy();
+    }
     cle.starts_with("veilleur|") && cle.ends_with(&format!("|{}", c.to_string_lossy()))
 }
 

@@ -987,6 +987,10 @@ fn autres_identifiants(e: &EvenementWindows) -> Option<Indice> {
         (Libelle::Serveur, serveur.to_string()),
         (Libelle::Auteur, auteur(e)),
     ];
+    // raccourci : l'objet nomme le programme par son chemin seul (le journal n'en donne pas le contenu) : pour un
+    // interpréteur (powershell.exe), déclaré normal, il tait tout script de cet interpréteur qui se sert des mêmes
+    // identifiants vers le même serveur (vu au lot ES-1 ; compte et serveur le restreignent, une critique ne se tait
+    // jamais). À lier à la ligne de commande du processus quand un journal la porte.
     let objet = format!("{bas}|{}|{}", cible.to_lowercase(), serveur.to_lowercase());
     // Un programme installé pour un seul compte (Chrome, Teams, Zoom dans le profil) n'est qu'à savoir ; un
     // interpréteur, ou un programme d'un dossier temporaire, des téléchargements ou public, ce que font les outils.

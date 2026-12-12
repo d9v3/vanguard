@@ -114,6 +114,10 @@ impl Menace {
     /// La clé « c'est normal ici » : liée à l'empreinte du fichier du programme quand elle se lit
     /// (« `blocage|sha256:<hex>|<clé normale>` »), pour qu'un autre fichier posé au même chemin n'hérite pas du
     /// silence ; sinon (pas de fichier, une connexion, un fichier illisible), `cle_normale`. Le chemin reste en dernier.
+    /// raccourci : un interpréteur sans script (« bash -c … », « python3 -m … ») ou un fichier illisible n'a pas
+    /// d'empreinte, et sa clé n'est que « détection|chemin » : déclaré normal (douteux seulement, jamais un certain), il
+    /// tait la même détection pour tout ce que lance cet interpréteur. Même défaut que le rançongiciel (ES-1), laissé
+    /// ici : à refuser comme `normales::NonLie` au lot qui suit, après avoir compté les choix que l'auteur perdrait.
     pub(crate) fn cle_normale_ici(&self) -> String {
         self.cle_normale_avec(self.empreinte().as_ref())
     }

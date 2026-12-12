@@ -1539,6 +1539,10 @@ fn juger_lance(l: &Lance) -> Option<Alerte> {
         ""
     };
     Some(Alerte {
+        // raccourci : la clé d'un signe ne lie que le chemin (ou le nom court), pas le contenu ni le script : déclarer
+        // normal « commande qui télécharge » pour /usr/bin/bash le tait pour tout bash 90 jours (alerte seulement,
+        // rien n'est arrêté sur un signe). Même défaut que le rançongiciel (ES-1), laissé : hacher chaque lancement
+        // signalé coûterait sous une rafale. À lier à l'empreinte et au script comme `objet_rancon` au lot qui suit.
         cle: format!("{}|{}", s.raison, p.chemin.as_deref().unwrap_or(&p.nom)),
         grave: s.niveau == Niveau::Eleve,
         genre: Genre::Veilleur,
@@ -1560,8 +1564,9 @@ fn juger_lance(l: &Lance) -> Option<Alerte> {
 enum Juge {
     /// Une alerte, rien d'arrêté (COM-PRG-001, outil offensif connu).
     Alerte(Alerte),
-    /// Certain par l'inode qu'il a lancé (P10, P23) : arrêté si tout le permet (`decider`), sinon une alerte.
-    Certain(crate::protection::sources::Certitude),
+    /// Certain par l'inode qu'il a lancé (P10, P23) : arrêté si tout le permet (`decider`), sinon une alerte. Avec
+    /// l'empreinte de cet inode (`None` : pas lue), à laquelle se lie un choix « normal » de son alerte.
+    Certain(crate::protection::sources::Certitude, Option<[u8; 32]>),
 }
 
 /// Un programme lancé, jugé par la voie unique des sources de menaces (`protection::sources`) : d'abord ce qu'il a
@@ -1577,7 +1582,7 @@ fn juger_lance_avec(l: &Lance, fichiers: &mut crate::protection::sources::Fichie
         // jugé comme un autre programme, jamais arrêté comme certain.
         && !empreinte.is_some_and(|e| crate::protection::blocage::confiance_accordee(&e))
     {
-        return Some(Juge::Certain(c));
+        return Some(Juge::Certain(c, empreinte));
     }
     juger_lance(l).map(Juge::Alerte)
 }
@@ -2221,14 +2226,31 @@ fn pourquoi_pas_arrete(e: Exception) -> &'static str {
     }
 }
 
+/// La clé d'un programme lancé certain, avant le préfixe du veilleur : liée à l'empreinte de l'inode lancé, pour qu'un
+/// choix « normal » de son alerte ne taise pas un autre programme certain posé au même chemin (ES-1 : la clé n'avait
+/// que le chemin). Le chemin reste en dernier (`blocage::alerte_designe`). Sans empreinte (jamais pour un certain,
+/// jugé par elle), la forme d'avant.
+fn cle_brute_certain(raison: &str, objet: &str, empreinte: Option<&[u8; 32]>) -> String {
+    match empreinte {
+        Some(e) => format!("{raison}|sha256:{}|{objet}", crate::protection::empreintes::hex(e)),
+        None => format!("{raison}|{objet}"),
+    }
+}
+
 /// Un programme lancé certain : arrêté si tout le permet (`decider`), sinon une alerte qui dit pourquoi pas. Un arrêt
 /// est toujours notifié ; le reste passe par le débit et « Ce que Vanguard a appris » comme les autres alertes.
-fn repondre_certain(l: &Lance, c: crate::protection::sources::Certitude, etat: &mut Etat, debit: &mut Debit) {
+fn repondre_certain(
+    l: &Lance,
+    c: crate::protection::sources::Certitude,
+    empreinte: Option<&[u8; 32]>,
+    etat: &mut Etat,
+    debit: &mut Debit,
+) {
     let Lecture::Complet(p) = &l.lecture else { return };
     let Some(tenu) = &l.tenu else { return };
     let raison = c.raison();
     let objet = p.chemin.as_deref().unwrap_or(&p.nom);
-    let cle_brute = format!("{raison}|{objet}");
+    let cle_brute = cle_brute_certain(raison, objet, empreinte);
     let cle = crate::protection::normales::cle_veilleur(&cle_brute);
     // Déclaré normal par la personne : l'alerte d'un programme non arrêté se tait, mais un certain est arrêté quand
     // même (comme le blocage, « sauf une menace certaine ») et l'arrêt est dit : une alerte déclarée normale ne doit
@@ -3452,8 +3474,8 @@ fn traiter(
                 noter(&a, etat, debit);
             }
             match juger_lance_avec(&l, fichiers) {
-                Some(Juge::Certain(c)) => {
-                    repondre_certain(&l, c, etat, debit);
+                Some(Juge::Certain(c, empreinte)) => {
+                    repondre_certain(&l, c, empreinte.as_ref(), etat, debit);
                     return;
                 }
                 // Surveillé de près : son alerte passe avant celle des signes (elle dit pourquoi on la reçoit).
@@ -5822,6 +5844,20 @@ mod tests {
         assert!(!crate::protection::normales::est_normale(&cle), "{cle}");
     }
 
+    /// ES-1, même défaut ailleurs : l'alerte d'un programme certain non arrêté (pas d'accord, protection active
+    /// coupée), déclarée normale, ne tait pas un autre programme certain posé au même chemin : la clé lie l'empreinte de
+    /// l'inode lancé. Le chemin reste en dernier (`blocage::alerte_designe` relie par lui l'alerte à la menace).
+    #[test]
+    fn certain_normal_lie_a_son_empreinte() {
+        let raison = crate::protection::sources::raison_empreinte();
+        let (a, b) = (
+            cle_brute_certain(raison, "/tmp/x", Some(&[1; 32])),
+            cle_brute_certain(raison, "/tmp/x", Some(&[2; 32])),
+        );
+        assert_ne!(a, b, "un autre contenu au même chemin a la même clé : {a}");
+        assert!(a.ends_with("|/tmp/x"), "{a}");
+    }
+
     /// ES-1 A : une clé qui ne désigne rien de stable (`pid:N`, la rafale non attribuée) ne se tait jamais, même
     /// déclarée normale (à la main, ou par une version d'avant).
     #[test]
@@ -6096,7 +6132,10 @@ mod tests {
         let _ = enfant.kill();
         let _ = enfant.wait();
         let _ = std::fs::remove_dir_all(&dossier);
-        assert_eq!(verdicts, (Some(Juge::Certain(Certitude::Empreinte)), None, None));
+        assert_eq!(
+            verdicts,
+            (Some(Juge::Certain(Certitude::Empreinte, Some(empreinte))), None, None)
+        );
     }
 
     /// La décision d'arrêter : les garde-fous (système, critique, session) passent avant tout, puis le compte, puis
@@ -6335,7 +6374,10 @@ mod tests {
         let encore_la = f.exists();
         nettoyer();
         let _ = std::fs::remove_dir_all(&d);
-        assert_eq!(juge, Some(Juge::Certain(Certitude::Essai)));
+        assert!(
+            matches!(juge, Some(Juge::Certain(Certitude::Essai, Some(_)))),
+            "{juge:?}"
+        );
         assert!(faits.du_compte && !faits.systeme && !faits.critique, "{faits:?}");
         assert_eq!(decision, Ok(()));
         assert!(matches!(issue, reponse::Issue::Arrete(_)), "{issue:?}");
