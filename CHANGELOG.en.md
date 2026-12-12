@@ -106,6 +106,24 @@ example, finds it, to rebuild it if needed.
 - **Terminal: colors only in a terminal, and NO_COLOR honored.** Through a pipe, into a file or a log, Vanguard's
   output no longer carries color codes; NO_COLOR set and not empty (no-color.org) removes them from a terminal too,
   keeping bold. On Windows, a console that does not understand these codes no longer receives them.
+- **Ransomware declared normal: the choice now only covers the exact program.** A file-watch alert (almost certain or
+  burst) declared normal targeted the path of the running program: for a script, the interpreter's (python3, bash,
+  node…), so a Python encryption tool declared normal silenced every Python ransomware for 90 days; a program deleted
+  then replaced at the same path inherited the choice, and an unreadable program gave a `pid:N` key that designated
+  nothing stable. The key now ties the program to the fingerprint of what is running and, for an interpreter, to the
+  script it reads (relative included, links followed) and its fingerprint: another script, or the same one rewritten,
+  alerts again. A program deleted or replaced since it started, unreadable or over 64 MiB, an interpreter without a
+  readable script (inline code, module), a program that runs others (ld.so loader, wine, qemu, busybox), an
+  unattributed burst: the alert can never be declared normal, shown without a number with its reason in “What
+  Vanguard learned”. Protection raised: **your earlier “normal” ransomware choices, stored under a path alone (an
+  interpreter's included), no longer apply**; the alert comes back once, to be declared again. Same flaw elsewhere:
+  the alert of known malware the watcher did not stop (no consent, active protection off), declared normal, is now
+  tied to the fingerprint of what is running: another known program placed at the same path alerts again. Limits:
+  the script comes from the process's arguments, which it can rewrite itself; a booby-trapped script that knows the
+  script declared normal can borrow its name as long as that script is at its path, unchanged. The watcher's signs
+  (program started from /tmp, command that downloads…), blocking an interpreter without a script (doubtful only) and
+  credential use in the Windows logs keep a path key: declared normal for an interpreter, they go quiet for all its
+  scripts (alerts only).
 - **Flaws in Docker images: trivy now only talks to its flaw database.** Vanguard only turned off the version check,
   and only with `--json`: trivy still sent check.trivy.dev, for each image scanned, an identifier derived from the
   computer's name and MAC address (it takes `--skip-version-check` AND `--disable-telemetry`). Every call now gets

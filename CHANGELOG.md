@@ -110,6 +110,25 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
 - **Terminal : les couleurs seulement dans un terminal, et NO_COLOR respecté.** Par un tube, dans un fichier ou un
   journal, la sortie de Vanguard n'a plus de codes de couleur ; NO_COLOR posé et non vide (no-color.org) les retire
   aussi d'un terminal, en gardant le gras. Sous Windows, une console qui ne comprend pas ces codes ne les reçoit plus.
+- **Rançongiciel déclaré normal : le choix ne vaut plus que pour le programme exact.** Une alerte de la veille des
+  fichiers (quasi certain ou rafale) déclarée normale visait le chemin du programme qui tourne : pour un script, celui
+  de l'interpréteur (python3, bash, node…), si bien qu'un outil de chiffrement en Python déclaré normal taisait 90
+  jours tout rançongiciel en Python ; un programme effacé puis remplacé au même chemin héritait du choix, et un
+  programme illisible donnait une clé `pid:N` qui ne désignait rien de stable. La clé lie maintenant le programme à
+  l'empreinte de ce qui tourne et, pour un interpréteur, au script qu'il lit (relatif compris, ses liens suivis) et à
+  son empreinte : un autre script, ou le même réécrit, alerte de nouveau. Un programme effacé ou remplacé depuis son
+  lancement, illisible ou de plus de 64 Mio, un interpréteur sans script lisible (code dans la ligne, module), un
+  programme qui en fait tourner d'autres (chargeur ld.so, wine, qemu, busybox), une rafale non attribuée : l'alerte
+  ne se déclare jamais normale, montrée sans numéro avec sa raison dans « Ce que Vanguard a appris ». Hausse de
+  protection : **vos anciens choix « normal » du rançongiciel, rangés sous un chemin seul (celui d'un interpréteur
+  compris), ne valent plus** ; l'alerte revient une fois, à déclarer de nouveau. Même défaut ailleurs : l'alerte
+  d'un logiciel malveillant connu que le veilleur n'a pas arrêté (sans accord, protection active coupée), déclarée
+  normale, est maintenant liée à l'empreinte de ce qui tourne : un autre programme connu posé au même chemin alerte
+  de nouveau. Limites : le script vient des arguments du processus, qu'il peut réécrire lui-même ; un script piégé
+  qui connaît le script déclaré normal peut s'en donner le nom tant que ce script est à son chemin, inchangé. Les
+  signes du veilleur (programme lancé de /tmp, commande qui télécharge…), le blocage d'un interpréteur sans script
+  (douteux seulement) et l'usage d'identifiants des journaux de Windows gardent une clé de chemin : déclarés normaux
+  pour un interpréteur, ils se taisent pour tous ses scripts (alertes seulement).
 - **Failles des images Docker : trivy ne parle plus qu'à sa base des failles.** Vanguard ne coupait que la
   vérification de version, et seulement en `--json` : trivy envoyait quand même à check.trivy.dev, à chaque image
   analysée, un identifiant tiré du nom et de l'adresse MAC de l'ordinateur (il faut `--skip-version-check` ET
