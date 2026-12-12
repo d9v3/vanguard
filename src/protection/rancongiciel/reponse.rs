@@ -579,6 +579,65 @@ pub(crate) fn reprendre(pids: &[u32]) {
 mod tests {
     use crate::protection::blocage::suites::{Etape, Type, defaut, plancher_tenu};
 
+    /// ES-1 passe 4 (gel-1) : un membre listé avec son chemin puis devenu zombie avant le gel (la course : le chemin est
+    /// lu à la liste) n'est pas gelé ; gelé, il passerait pour un membre disparu pendant le gel, et la lignée d'un outil
+    /// déclaré normal ne serait jamais normale.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn zombie_jamais_gele() {
+        use crate::socle::processus;
+        let (Some(sh), Some(sleep)) = (
+            ["/usr/bin/sh", "/bin/sh"]
+                .into_iter()
+                .find(|c| std::path::Path::new(c).is_file()),
+            ["/usr/bin/sleep", "/bin/sleep"]
+                .into_iter()
+                .find(|c| std::path::Path::new(c).is_file()),
+        ) else {
+            return crate::essais::saute("sh ou sleep absent");
+        };
+        let ligne = format!("{sleep} 0 & exec {sleep} 30");
+        let mut racine = std::process::Command::new(sh).args(["-c", &ligne]).spawn().unwrap();
+        let r = racine.id();
+        let mut zombie = None;
+        for _ in 0..300 {
+            zombie = crate::protection::rancongiciel::veille::lignee_de(r)
+                .into_iter()
+                .map(|(p, _, _)| p)
+                .find(|&p| p != r && processus::est_zombie(p));
+            if zombie.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let Some(z) = zombie else {
+            let _ = racine.kill();
+            let _ = racine.wait();
+            return crate::essais::saute("aucun zombie vu sous « sh -c » ici");
+        };
+        let cible = super::Cible {
+            racine: r,
+            nom: "sleep".into(),
+            chemin: Some(sleep.into()),
+            fichier: None,
+            detection: "essai".into(),
+            cle: "veilleur|rancongiciel|essai-zombie".into(),
+            debut: None,
+            inode: None,
+        };
+        let gel = super::geler_lignee(&cible, || {
+            vec![
+                (r, "sleep".to_string(), Some(sleep.into())),
+                (z, "sleep".to_string(), Some(sleep.into())),
+            ]
+        });
+        let _ = racine.kill();
+        let _ = racine.wait();
+        let pids = gel.map(|g| g.pids()).unwrap_or_default();
+        assert!(pids.contains(&r), "la racine n'est pas gelée : {pids:?}");
+        assert!(!pids.contains(&z), "un zombie gelé : {pids:?}");
+    }
+
     /// ES-1 passe 4 (gel-4) : quand l'arrêt est refusé après le gel (la racine n'est plus celle jugée, ou ne tourne
     /// plus le programme jugé), la lignée est reprise comme par `Gel::reprendre` : jamais un processus gelé AVANT ce
     /// gel (Ctrl-Z) ; et quand un garde-fou la laisse gelée, la liste rendue (que « off » reprendra) ne le contient pas.
