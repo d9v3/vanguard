@@ -115,9 +115,13 @@ example, finds it, to rebuild it if needed.
   rewritten, alerts again. The choice only applies if every program of the lineage (the root and everything it started)
   is that same exact program: a program placed under a tool declared normal (a `fork`, then the wanted tool started in
   the parent) no longer hides there, and a wanted tool that starts another program (gpg, tar) alerts as before (under
-  active protection: frozen, then stopped and quarantined); a program that wrote the files and is no longer in it (it
+  active protection: the lineage frozen, then its root, the tool declared normal, stopped and quarantined unless it is
+  a system program, the rest of the lineage stopped; otherwise left frozen, and reported); a program that wrote the
+  files and is no longer in it (it
   left, its intermediate parent died; it finished or was killed before the judgment) also defeats the choice, like a
-  frozen member that disappears during the freeze; a finished child not yet reaped (zombie) that wrote nothing does not.
+  frozen member that disappears during the freeze; a finished child not yet reaped (zombie) that wrote nothing does not
+  (a process whose main
+  thread finished while another thread still runs it is not a zombie: frozen and counted).
   Such a mixed lineage alerts under its own key, which can never be declared
   normal (under the key of the declared tool, its alert was silenced, and under active protection it was frozen and
   stopped without a word), and ransomware that is stopped or left frozen is always reported, like a program declared
@@ -133,7 +137,8 @@ example, finds it, to rebuild it if needed.
   program (and this script), as long as they stay unchanged, will no longer be stopped for 90 days, even if they encrypt
   your files, under active protection only frozen for a moment while their key is read again (a job started from a
   terminal goes to the background), and if they start another program, the lineage alerts and, under active protection,
-  is frozen then stopped and quarantined; before saving the choice, Vanguard reads the program and the script again at
+  is frozen, then its root (this program) stopped and quarantined unless it is a system program (otherwise left frozen,
+  and reported); before saving the choice, Vanguard reads the program and the script again at
   their path and refuses,
   saying so, a file that is no longer the one in the alert, named (an alert forged in the log could tie the real path of
   one of your scripts to the fingerprint of a booby-trapped version). “Concerns” shows the program and the script each

@@ -1428,7 +1428,8 @@ it has already won (see above). The same goes, on Linux, for a program already r
 **Alerts declared normal.** "This is normal for me" silences an alert for 90 days (it comes back sooner if it gets more
 serious), in a list sealed like the rest of Vanguard's state; a date in the future extends nothing. A ransomware alert
 (file watch) can only be declared normal for the exact program at the root of the encrypting lineage, and only applies
-if every member of the lineage (32 at most, a zombie skipped) is that same program, and every program that wrote the
+if every member of the lineage (32 at most, a zombie skipped, not a process with a thread still running) is that same
+program, and every program that wrote the
 files is still in it, alive (one that left, finished or was killed before the judgment defeats the choice, like a frozen
 member that disappears during the freeze): its path and the fingerprint of what is running, and for an interpreter the
 script read and its fingerprint
@@ -1441,7 +1442,9 @@ again; the program and
 the script are read again at their path before the choice is saved. The lineage is frozen before its key is computed,
 then resumed if the choice silences it (logged, a failed resume named), and not frozen again for 10 seconds as long as
 it stays the same; a mixed lineage under a program declared normal alerts under its own key, never declarable, frozen
-then stopped under active protection, and ransomware that is stopped or left frozen is always reported, like a program
+under active protection, then its root (the tool declared normal) stopped and quarantined unless it is a system
+program (otherwise left frozen, and reported), and ransomware that is stopped or left frozen is always reported, like a
+program
 declared normal that stayed frozen after its resume; the alert of ransomware that is not stopped is never silenced by
 the watcher's rate limit, only not repeated within 6 hours for the same key. Program deleted or replaced, unreadable,
 carrying another

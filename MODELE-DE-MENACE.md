@@ -1497,7 +1497,8 @@ qui tourne déjà en root.
 **Les alertes déclarées normales.** « C'est normal chez moi » tait une alerte 90 jours (elle revient plus tôt si elle
 devient plus grave), dans une liste scellée comme le reste de l'état de Vanguard ; une date à venir ne prolonge rien.
 L'alerte d'un rançongiciel (veille des fichiers) ne se déclare normale que pour le programme exact à la racine de la
-lignée qui chiffre, et ne vaut que si chaque membre de la lignée (32 au plus, un zombie sauté) est ce même programme, et
+lignée qui chiffre, et ne vaut que si chaque membre de la lignée (32 au plus, un zombie sauté, pas un processus dont un
+fil tourne encore) est ce même programme, et
 que chaque programme qui a écrit les fichiers y est encore, vivant (sorti, fini ou tué avant le jugement, il fait tomber
 le choix, comme un membre gelé qui disparaît pendant le gel) : son chemin et l'empreinte de ce qui tourne, et pour un
 interpréteur le script lu et son empreinte (depuis la 0.109 ; un choix d'avant, rangé sous un chemin seul, ne vaut
@@ -1509,7 +1510,9 @@ seulement gelés un instant le temps de relire leur clé ; le programme et le sc
 choix soit retenu. La lignée
 est gelée avant que sa clé se calcule, puis reprise si le choix la tait (noté au journal, un échec de reprise nommé), et
 pas regelée pendant 10 secondes tant qu'elle reste la même ; une lignée mêlée sous un programme déclaré normal alerte
-sous sa propre clé, jamais déclarable, gelée puis arrêtée sous la protection active, et un rançongiciel arrêté ou laissé
+sous sa propre clé, jamais déclarable, gelée sous la protection active, puis sa racine (l'outil déclaré normal)
+arrêtée et mise en quarantaine si ce n'est pas un programme du système (sinon laissée gelée, et dit), et un rançongiciel
+arrêté ou laissé
 gelé se dit toujours, comme un programme déclaré normal resté gelé après sa reprise ; l'alerte d'un rançongiciel non
 arrêté n'est jamais tue par le débit du veilleur, seulement pas redite avant 6 heures pour la même clé. Programme effacé
 ou

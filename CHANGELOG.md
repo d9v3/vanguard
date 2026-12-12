@@ -119,10 +119,13 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   son empreinte : un autre script, ou le même réécrit, alerte de nouveau. Le choix ne vaut que si chaque programme de la
   lignée (la racine et tout ce qu'elle a lancé) est ce même programme exact : un programme placé sous un outil déclaré
   normal (un `fork`, puis l'outil voulu lancé dans le parent) ne s'y cache plus, et un outil voulu qui lance un autre
-  programme (gpg, tar) alerte comme avant (sous la protection active : gelé, puis arrêté et mis en quarantaine) ; un
+  programme (gpg, tar) alerte comme avant (sous la protection active : la lignée gelée, puis sa racine, l'outil déclaré
+  normal, arrêtée et mise en quarantaine si ce n'est pas un programme du système, le reste de la lignée arrêté ; sinon
+  laissée gelée, et dit) ; un
   programme qui a écrit les fichiers et qui n'y est plus (sorti, son parent intermédiaire mort ; fini ou tué avant le
   jugement) fait aussi tomber le choix, comme un membre gelé qui disparaît pendant le gel ; un enfant fini pas encore
-  récolté (zombie) qui n'a rien écrit, non. Une telle
+  récolté (zombie) qui n'a rien écrit, non (un processus dont le fil principal est fini mais qu'un autre fil fait
+  encore tourner n'est pas un zombie : gelé et compté). Une telle
   lignée mêlée alerte sous sa propre clé, qui ne se déclare jamais normale (sous celle de l'outil déclaré, son alerte
   était tue, et sous la protection active elle était gelée et arrêtée sans rien dire), et un rançongiciel arrêté ou
   laissé gelé se dit toujours, comme un programme déclaré normal resté gelé après sa reprise ; l'alerte d'un
@@ -137,7 +140,8 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   de leur empreinte, puis son prix : ce programme exact (et ce script), tant qu'ils restent inchangés, ne seront plus
   arrêtés pendant 90 jours, même s'ils chiffrent vos fichiers, sous la protection active seulement gelés un instant le
   temps de relire leur clé (un travail lancé d'un terminal y passe en arrière-plan), et s'ils lancent un autre
-  programme, la lignée alerte et, sous la protection active, est gelée puis arrêtée et mise en quarantaine ; avant de
+  programme, la lignée alerte et, sous la protection active, est gelée, puis sa racine (ce programme) arrêtée et mise
+  en quarantaine si ce n'est pas un programme du système (sinon laissée gelée, et dit) ; avant de
   retenir le choix, Vanguard relit le programme et
   le script à leur chemin et refuse, en le disant, un fichier qui n'est plus celui de l'alerte, nommée (une alerte
   forgée dans le journal pouvait lier le vrai chemin d'un de vos scripts à l'empreinte d'une version piégée). « Concerne
