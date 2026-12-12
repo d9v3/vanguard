@@ -63,13 +63,14 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   ne pèsent plus davantage qu'un pare-feu éteint ; une règle au plafond est dite sous la note. Les failles des
   bibliothèques des `Cargo.lock` de vos projets (COM-CHN-002) ont leur note, « Projets de code », affichée à côté de
   celle de la machine et comptée dans le Global (terminal, rapports HTML et Markdown, `audit --json` :
-  `note_projets`) ; avec une réserve partielle (des bibliothèques comparées à leurs fiches, d'autres non : catalogue
-  KEV ou EPSS injoignable, paquets d'une source distante), la note se calcule sur les bibliothèques comparées
-  seulement et se dit « partielle » dessous, à la ligne du Global (« Global (projets : note partielle) ») et dans
-  `audit --json` (`note_projets_partielle`) ; une réserve totale (rien de jugé) ne donne pas de note : « Projets de code : pas de note (vérifications
+  `note_projets`) ; avec une réserve partielle (des bibliothèques jugées, une partie non vérifiée : paquets d'une
+  source distante, versions que Vanguard ne sait pas comparer à leurs fiches, ou une liste injoignable, catalogue KEV
+  ou EPSS), la note se calcule sur les bibliothèques jugées seulement et se dit « partielle » dessous, à la ligne du Global (« Global (projets : note partielle) ») et dans
+  `audit --json` (`note_projets_partielle`) ; une réserve totale (rien de jugé, ou rien de lu sous une réserve de la recherche) ne donne pas de note : « Projets de code : pas de note (vérifications
   impossibles) » partout (`projets_sans_note`) ; une critique se notifie à l'heure, une fois (la surveillance la
   reconnaît par son paquet et sa version, avec ou sans réserve, et ne garde en mémoire une critique disparue que
-  quand les critiques n'ont pas pu être jugées : catalogue KEV non lu, réserve totale, règle tombée) ; un paquet ou une extension malveillants restent dans la note de la machine. Le Global (le
+  quand les critiques n'ont pas pu être jugées : catalogue KEV non lu, aucune bibliothèque comparée, règle tombée ;
+  une réserve de la recherche ou un catalogue lu sous réserve, copie pas rafraîchie, ne l'empêchent pas) ; un paquet ou une extension malveillants restent dans la note de la machine. Le Global (le
   même au terminal, en HTML et en Markdown) est la plus basse des notes, et aucune dès qu'une note attendue manque :
   « Global : pas de note, il manque la note des projets de code » (la note qui manque nommée, dans la couleur d'un
   avertissement, la même phrase partout). Un avis RustSec « plus maintenue » seul, sans CVE, sans identifiant GHSA
@@ -101,7 +102,8 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   tenu ouvert sans partage par un autre programme reste un doute à 0 point tant qu'il est tenu ; une deuxième faille
   du catalogue KEV sur la même bibliothèque et la même version n'est pas renotifiée à l'heure (le bilan la dit) ;
   à la création et à « --accepter », `vanguard integrite` ne nomme pas encore un dossier qu'il ne peut pas lister
-  (le bilan suivant le dit) ; quand une règle n'a pas tourné, tous les problèmes sans clé disparus sont « pas vérifié
+  (le bilan suivant le dit) et compte dans son total les fichiers suivis par leur seule taille et leur date (dits à
+  part, sous le total) ; quand une règle n'a pas tourné, tous les problèmes sans clé disparus sont « pas vérifié
   cette fois » ; « Depuis le dernier bilan » prend pour le même problème deux bibliothèques dont le nom ne diffère
   que par un chiffre (sha2, sha3), et au premier bilan du nouveau calcul, un nouveau problème d'une catégorie
   reformulée est dit « reformulé ».

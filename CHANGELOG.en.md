@@ -60,13 +60,15 @@ example, finds it, to rebuild it if needed.
   worst finding: ten libraries hit by a medium flaw no longer outweigh a firewall turned off; a rule at its cap is
   stated under the grade. Flaws in the libraries of your projects' `Cargo.lock` files (COM-CHN-002) have their own
   grade, “Code projects”, shown next to the computer's and counted in the Overall (terminal, HTML and Markdown
-  reports, `audit --json`: `note_projets`); with a partial reservation (some libraries compared with their records, others not: KEV catalog
-  or EPSS unreachable, packages from a remote source), the grade is calculated on the compared libraries only and
+  reports, `audit --json`: `note_projets`); with a partial reservation (libraries judged, a part not checked: packages
+  from a remote source, versions Vanguard cannot compare with their records, or an unreachable list, KEV catalog or
+  EPSS), the grade is calculated on the judged libraries only and
   called “partial” under it, on the Overall line (“Overall (code projects: partial grade)”) and in `audit --json`
-  (`note_projets_partielle`); a full reservation (nothing judged) gives no grade: “Code projects: no grade (checks could not be done)”
+  (`note_projets_partielle`); a full reservation (nothing judged, or nothing read under a reservation of the search) gives no grade: “Code projects: no grade (checks could not be done)”
   everywhere (`projets_sans_note`); a critical one is notified within the hour, once (the watch recognizes it by its
   package and version, with or without a reservation, and keeps a vanished critical one in memory only when the
-  critical ones could not be judged: KEV catalog not read, full reservation, rule down); a malicious package or extension stays in the
+  critical ones could not be judged: KEV catalog not read, no library compared, rule down; a reservation of the
+  search or a catalog read with a reservation, copy not refreshed, does not prevent it); a malicious package or extension stays in the
   computer's grade. The Overall (the same in the terminal, HTML and Markdown) is the lowest grade, and there is none
   as soon as an expected grade is missing: “Overall: no grade, missing the code projects grade” (the missing grade
   named, in a warning color, the same sentence everywhere). A RustSec “unmaintained” notice alone, without a CVE, a
@@ -97,7 +99,8 @@ example, finds it, to rebuild it if needed.
   only); on Windows, a Vanguard file held open without sharing by another program stays a 0-point doubt while it is
   held; a second KEV catalog flaw on the same library and version is not notified again within the hour (the check
   states it); when created and with “--accept”, `vanguard integrite` does not yet name a folder it cannot list (the
-  next check does); when a rule did not run, every vanished problem without a key is “not checked this time”;
+  next check does) and counts in its total the files tracked by size and date only (stated separately, under the
+  total); when a rule did not run, every vanished problem without a key is “not checked this time”;
   “Since the last check” takes two libraries whose names differ only by a digit (sha2, sha3) for the same problem,
   and on the first check of the new calculation, a new problem in a reworded category is called “reworded”.
 - **Terminal: colors only in a terminal, and NO_COLOR honored.** Through a pipe, into a file or a log, Vanguard's
