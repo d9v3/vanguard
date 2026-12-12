@@ -54,8 +54,12 @@ pub(crate) const LISTE: &str = crate::sceau::PIEGES;
 /// changée : les pièges restent attendus de la même façon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Refus {
-    /// Elle ne se lit plus.
+    /// Elle ne se lit plus (un JSON abîmé sous un sceau intact : un défaut de Vanguard ; ou illisible sans sceau qui
+    /// l'attende).
     Illisible,
+    /// Attendue par son sceau, et elle ne se lit plus (un dossier, un tube ou un lien à sa place, des droits retirés) :
+    /// Vanguard l'a écrite, un autre l'a rendue illisible. Un fait, comme « changée ».
+    IllisibleSousSceau,
     /// Changée, effacée ou acceptée telle quelle hors de Vanguard : jamais crue.
     Douteuse(crate::sceau::Doute),
 }
@@ -73,7 +77,7 @@ impl Refus {
     fn texte(self) -> &'static str {
         match self {
             Refus::Douteuse(d) => d.texte(),
-            Refus::Illisible => tr!(
+            Refus::Illisible | Refus::IllisibleSousSceau => tr!(
                 "illisible : pas un simple fichier, ou abîmé",
                 "unreadable: not a plain file, or damaged"
             ),
@@ -199,15 +203,18 @@ fn dossiers_en_plus(declares: &str, maison: &Path) -> Vec<PathBuf> {
 
 /// La liste du dossier de données `dossier`, d'après son sceau.
 fn charger_dans(dossier: &Path) -> Result<Vec<Piege>, Refus> {
-    juger_liste(crate::sceau::juge_dans(dossier, LISTE))
+    let (lu, attendue) = crate::sceau::juge_dans_attendu(dossier, LISTE);
+    juger_liste(lu, attendue)
 }
 
-fn juger_liste(lu: crate::sceau::Juge) -> Result<Vec<Piege>, Refus> {
+/// `attendue` : les sceaux attendaient la liste (`sceau::juge_dans_attendu`).
+fn juger_liste(lu: crate::sceau::Juge, attendue: bool) -> Result<Vec<Piege>, Refus> {
     use crate::sceau::Juge;
     match lu {
         Juge::Absent => Ok(Vec::new()),
         Juge::Cru(o) => serde_json::from_slice(&o).map_err(|_| Refus::Illisible),
         Juge::Douteux(d, _) => Err(Refus::Douteuse(d)),
+        Juge::Illisible(_) if attendue => Err(Refus::IllisibleSousSceau),
         Juge::Illisible(_) => Err(Refus::Illisible),
     }
 }
@@ -538,7 +545,7 @@ fn retirer_tous(pieges: &[Piege], dossier: &Path) -> (Vec<PathBuf>, Vec<PathBuf>
 /// Le nombre de fichiers-pièges posés, d'après la liste du dossier de données `donnees` ; `Err` si elle ne se lit plus.
 pub(crate) fn nombre_dans(donnees: &Path) -> usize {
     // Lu sans rien écrire : la désinstallation ne crée rien dans le dossier qu'elle recense.
-    match juger_liste(crate::sceau::juge_sans_ecrire_dans(donnees, LISTE)) {
+    match juger_liste(crate::sceau::juge_sans_ecrire_dans(donnees, LISTE), false) {
         Ok(p) => p.len(),
         // Liste douteuse ou illisible : ceux trouvés par leur nom, que seul leur contenu exact fait retirer.
         Err(_) => trouves_dans(&dossiers()).len(),
@@ -608,10 +615,11 @@ fn constat_douteux(refus: Refus, trouves: usize) -> Option<Constat> {
     if refus == Refus::Douteuse(Doute::Inconnu) && trouves == 0 {
         return None;
     }
-    // Changée hors de Vanguard : un fait prouvé par le sceau, élevé et vérifié (un non vérifié ne retire aucun point,
-    // `audit::score` : un rançongiciel qui touche la liste ne doit pas faire monter la note). Illisible, adoptée ou
-    // perdue avec des sceaux refaits : un doute, moyen et non vérifié.
-    let prouve = refus == Refus::Douteuse(Doute::HorsVanguard);
+    // Changée hors de Vanguard, ou attendue par son sceau et rendue illisible : un fait prouvé par le sceau, élevé et
+    // vérifié (un non vérifié ne retire aucun point, `audit::score` : un rançongiciel qui touche la liste ne doit pas
+    // faire monter la note). Abîmée sous un sceau intact (un défaut de Vanguard), adoptée ou perdue avec des sceaux
+    // refaits : un doute, moyen et non vérifié.
+    let prouve = matches!(refus, Refus::Douteuse(Doute::HorsVanguard) | Refus::IllisibleSousSceau);
     let niveau = if prouve { Niveau::Eleve } else { Niveau::Moyen };
     Some(Constat {
         verifie: prouve,
@@ -1262,6 +1270,9 @@ mod tests {
     }
 
     /// Relecture S2c (Fable 4) : un dossier posé à la place de la liste ne coupe pas plus la veille qu'une liste changée.
+    /// Note NOTE-1, passe 2 : attendue par son sceau, la liste rendue illisible (un dossier ou un tube à sa place) est
+    /// un fait prouvé, élevé et vérifié ; seule une liste abîmée sous un sceau intact (un défaut de Vanguard) reste un
+    /// doute.
     #[test]
     fn liste_remplacee_par_un_dossier_ne_coupe_rien() {
         let d = dossier_jetable("liste-dossier");
@@ -1270,10 +1281,26 @@ mod tests {
         std::fs::remove_file(d.join(LISTE)).unwrap();
         std::fs::create_dir(d.join(LISTE)).unwrap();
         let lu = charger_dans(&d);
-        assert_eq!(lu, Err(Refus::Illisible));
-        let c = constat_douteux(Refus::Illisible, 2).unwrap();
-        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Moyen), false));
+        assert_eq!(lu, Err(Refus::IllisibleSousSceau));
+        let c = constat_douteux(Refus::IllisibleSousSceau, 2).unwrap();
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Eleve), true));
         assert!(a_retirer(lu).1);
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir(d.join(LISTE)).unwrap();
+            crate::essais::tube_nomme(&d.join(LISTE)).unwrap();
+            let refus = charger_dans(&d).unwrap_err();
+            let c = constat_douteux(refus, 2).unwrap();
+            assert_eq!((c.probleme, c.verifie), (Some(Niveau::Eleve), true));
+            std::fs::remove_file(d.join(LISTE)).unwrap();
+        }
+        // Abîmée sous un sceau intact : un défaut de Vanguard, un doute.
+        let _ = std::fs::remove_dir(d.join(LISTE));
+        crate::sceau::ecrire_dans(&d, LISTE, b"pas du json").unwrap();
+        let refus = charger_dans(&d).unwrap_err();
+        assert_eq!(refus, Refus::Illisible);
+        let c = constat_douteux(refus, 2).unwrap();
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Moyen), false));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

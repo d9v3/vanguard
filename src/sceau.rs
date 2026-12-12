@@ -965,6 +965,18 @@ fn juger(nom: &str, lu: Result<Option<Vec<u8>>, String>, sceaux: Option<&Registr
 
 /// Un fichier d'état de `dossier`, jugé d'après ses sceaux.
 pub(crate) fn lire_dans(dossier: &Path, nom: &str) -> Lecture {
+    lire_dans_attendu(dossier, nom).0
+}
+
+/// Les sceaux attendaient-ils ce fichier (un sceau à son nom) ? Un fichier attendu qui ne se lit plus (un dossier, un
+/// tube ou un lien à sa place, des droits retirés, trop gros) n'est pas une lecture ratée ordinaire : Vanguard l'a
+/// écrit, un autre l'a rendu illisible. Pris dans le registre même qui a servi au jugement (`juger`).
+fn attendu(nom: &str, sceaux: Option<&Registre>) -> bool {
+    sceaux.is_some_and(|r| r.fichiers.contains_key(nom))
+}
+
+/// `lire_dans`, et si les sceaux attendaient ce fichier (`attendu`).
+pub(crate) fn lire_dans_attendu(dossier: &Path, nom: &str) -> (Lecture, bool) {
     let deja = deja_scelle(dossier);
     let (_verrou, ecrire) = verrou_lecture(dossier, true);
     let sceaux = match registre(dossier) {
@@ -983,7 +995,7 @@ pub(crate) fn lire_dans(dossier: &Path, nom: &str) -> Lecture {
     if ecrire && let Some(r) = sceaux.as_mut() {
         resoudre_attente(dossier, r, nom, &lu);
     }
-    juger(nom, lu, sceaux.as_ref())
+    (juger(nom, lu, sceaux.as_ref()), attendu(nom, sceaux.as_ref()))
 }
 
 /// Une écriture de `nom` restée en attente (Vanguard tué entre le fichier et son sceau) se tranche à la lecture qui
@@ -1086,6 +1098,11 @@ fn coupee() -> std::io::Error {
 /// le processus élevé. Le même jugement : un premier usage ou un fichier protégé tard s'y lit `Adopte`, sans être noté.
 /// Le verrou n'est pris que s'il existe déjà.
 pub(crate) fn lire_sans_ecrire(dossier: &Path, nom: &str) -> Lecture {
+    lire_sans_ecrire_attendu(dossier, nom).0
+}
+
+/// `lire_sans_ecrire`, et si les sceaux attendaient ce fichier (`attendu`).
+pub(crate) fn lire_sans_ecrire_attendu(dossier: &Path, nom: &str) -> (Lecture, bool) {
     let deja = deja_scelle(dossier);
     // Un verrou né depuis le témoin ne témoigne pas (`verrou_d_avant_le_temoin`), mais un autre Vanguard le tient
     // peut-être : attendu aussi.
@@ -1100,7 +1117,10 @@ pub(crate) fn lire_sans_ecrire(dossier: &Path, nom: &str) -> Lecture {
         Ok(None) => Some(adopter_si(dossier, deja, false)),
         Err(()) => None,
     };
-    juger(nom, contenu(&dossier.join(nom)), sceaux.as_ref())
+    (
+        juger(nom, contenu(&dossier.join(nom)), sceaux.as_ref()),
+        attendu(nom, sceaux.as_ref()),
+    )
 }
 
 /// Écrit un fichier d'état de `dossier` (d'un coup) et son sceau. Des sceaux illisibles repartent de celui-ci : les
@@ -1779,6 +1799,13 @@ pub(crate) fn juger_lecture(lu: Lecture, repris: impl FnOnce() -> bool) -> Juge 
 /// Un fichier d'état de `dossier`, jugé (`juger_lecture`).
 pub(crate) fn juge_dans(dossier: &Path, nom: &str) -> Juge {
     juger_lecture(lire_dans(dossier, nom), || repris_dans(dossier, nom))
+}
+
+/// `juge_dans`, et si les sceaux attendaient ce fichier (`attendu`) : `Juge::Illisible` d'un fichier attendu est un
+/// fait (Vanguard l'a écrit, il ne se lit plus), pas un simple doute.
+pub(crate) fn juge_dans_attendu(dossier: &Path, nom: &str) -> (Juge, bool) {
+    let (lu, attendu) = lire_dans_attendu(dossier, nom);
+    (juger_lecture(lu, || repris_dans(dossier, nom)), attendu)
 }
 
 /// `juge_dans`, sans rien écrire ni créer (`lire_sans_ecrire`).

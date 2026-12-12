@@ -184,7 +184,7 @@ regle!(
         "MITRE ATT&CK T1053.003",
         "MITRE ATT&CK T1543.002"
     ],
-    || vec![crate::protection::integrite::constat()]
+    crate::protection::integrite::constats
 );
 
 regle!(

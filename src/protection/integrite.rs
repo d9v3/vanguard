@@ -20,6 +20,11 @@ mod resultat;
 pub(crate) use resultat::corpus as corpus_examen;
 
 /// Fichiers et dossiers suivis (un dossier : les fichiers qu'il contient directement).
+/// Raccourci : d'autres chemins donnent root ou ouvrent une session sans être suivis, ou seulement en moyen
+/// (`donne_des_droits`) : /etc/group, /etc/passwd, /etc/shadow, /etc/gshadow et /etc/ld.so.preload (moyen),
+/// /usr/lib/pam.d, /etc/security, /etc/polkit-1/rules.d, /usr/share/polkit-1/rules.d et /etc/doas.conf (pas suivis),
+/// les sous-dossiers des dossiers suivis, et ce qu'un `@include` de sudoers ou un `include` de PAM vise hors d'eux. À
+/// faire dans le lot « Intégrité étendue » (une référence à refaire sur chaque poste, risque de casse moyen).
 fn cibles() -> Vec<PathBuf> {
     let maison = crate::socle::maison();
     #[cfg(target_os = "linux")]
@@ -140,16 +145,25 @@ enum Reference {
 }
 
 fn reference() -> Reference {
-    reference_lue(crate::sceau::lire(crate::sceau::INTEGRITE), || {
-        crate::sceau::repris_dans(&crate::socle::dossier_local(), crate::sceau::INTEGRITE)
+    reference_dans(&crate::socle::dossier_local())
+}
+
+/// La référence du dossier de données `dossier`, jugée d'après ses sceaux.
+fn reference_dans(dossier: &Path) -> Reference {
+    let (lu, attendue) = crate::sceau::lire_dans_attendu(dossier, crate::sceau::INTEGRITE);
+    reference_lue(lu, attendue, || {
+        crate::sceau::repris_dans(dossier, crate::sceau::INTEGRITE)
     })
 }
 
 /// `repris` : la référence, acceptée telle quelle, a-t-elle été reprise par une mise à jour connue
 /// (`sceau::repris_dans`) ? Alors elle sert (dite adoptée) ; acceptée autrement (premier usage, sceaux refaits), elle a
 /// pu être réécrite par qui a effacé les sceaux, avec le ~/.bashrc qu'il vient de changer : douteuse, elle ne sert à
-/// rien juger (`sceau::juge`).
-fn reference_lue(lu: crate::sceau::Lecture, repris: impl FnOnce() -> bool) -> Reference {
+/// rien juger (`sceau::juge`). `attendue` : les sceaux l'attendaient (`sceau::lire_dans_attendu`) ; alors illisible
+/// (un dossier, un tube ou un lien à sa place, des droits retirés), c'est un fait prouvé comme « changée » : sinon un
+/// programme qui change /etc/sudoers rendrait la référence illisible plutôt que de la réécrire, et le risque
+/// sortirait de la note.
+fn reference_lue(lu: crate::sceau::Lecture, attendue: bool, repris: impl FnOnce() -> bool) -> Reference {
     use crate::sceau::Lecture;
     match lu {
         Lecture::Adopte(_) if !repris() => Reference::Douteuse(crate::sceau::Doute::Adopte.texte().to_string(), false),
@@ -170,7 +184,7 @@ fn reference_lue(lu: crate::sceau::Lecture, repris: impl FnOnce() -> bool) -> Re
             .into(),
             true,
         ),
-        Lecture::Illisible(e) => Reference::Douteuse(e, false),
+        Lecture::Illisible(e) => Reference::Douteuse(e, attendue),
         // Les sceaux ont été refaits sans elle : peut-être supprimée pour que la prochaine soit prise sur des
         // fichiers déjà changés. Jamais « pas encore de référence ».
         Lecture::Inconnu => Reference::Douteuse(
@@ -189,9 +203,10 @@ fn enregistrer(etat: &Etat) -> bool {
 }
 
 /// Le constat d'une référence qui ne peut pas servir : rien n'est comparé, et c'est dit, jamais « pas encore de
-/// référence » (qui ne compte pas comme un problème). Abîmée, illisible ou adoptée : non vérifié, sans point retiré
-/// (`audit::score`). Changée hors de Vanguard (`falsifiee`) : c'est un fait prouvé par le sceau, un problème ÉLEVÉ
-/// et vérifié ; sinon un programme qui change /etc/sudoers (élevé, `juger`) puis la référence ferait disparaître le
+/// référence » (qui ne compte pas comme un problème). Abîmée sous un sceau intact (un défaut de Vanguard), adoptée,
+/// ou illisible sans sceau qui l'attende : non vérifié, sans point retiré (`audit::score`). Changée hors de Vanguard,
+/// ou attendue par son sceau et illisible (`falsifiee`) : c'est un fait prouvé par le sceau, un problème ÉLEVÉ et
+/// vérifié ; sinon un programme qui change /etc/sudoers (élevé, `juger`) puis la référence ferait disparaître le
 /// risque de la note.
 fn douteuse(pourquoi: &str, falsifiee: bool) -> Constat {
     Constat {
@@ -242,9 +257,66 @@ fn comparer(reference: &Etat, actuel: &Etat) -> Ecarts {
     e
 }
 
-/// Constat pour le bilan de la machine.
-pub fn constat() -> Constat {
-    constat_de(reference(), etat_actuel)
+/// Les constats du bilan : la comparaison, et ce qui n'a pas pu être lu (`partie_non_lue`), dit à part en non
+/// vérifié, jamais compté parmi les fichiers « identiques à la référence ».
+pub fn constats() -> Vec<Constat> {
+    let cibles = cibles();
+    constats_de(reference(), etat_actuel, &dossiers_illisibles(&cibles))
+}
+
+/// `constats`, d'après la référence retrouvée, l'état actuel (lu seulement s'il y a de quoi comparer) et les dossiers
+/// suivis qui ne se listent pas.
+fn constats_de(reference: Reference, actuel: impl FnOnce() -> Etat, dossiers_non_lus: &[String]) -> Vec<Constat> {
+    let mut lu = None;
+    let mut c = constat_de(reference, || {
+        let e = actuel();
+        lu = Some(e.clone());
+        e
+    });
+    let non_lus = lu.map_or_default(|e| partie_non_lue(&e, dossiers_non_lus));
+    if non_lus.is_empty() {
+        return vec![c];
+    }
+    if c.probleme.is_none() {
+        c.message = tr!(
+            "Les fichiers critiques que Vanguard peut lire sont identiques à la référence ; ceux qu'il ne peut pas lire sans droits d'administrateur ne sont pas vérifiés (dit à part).",
+            "The critical files Vanguard can read are identical to the reference; those it cannot read without administrator rights are not checked (stated separately)."
+        )
+        .to_string();
+    }
+    let non_lu = crate::machine::impossible_par(
+        CAT,
+        crate::modele::Raison::Droits,
+        trf!(
+            "Fichiers critiques non vérifiés sans droits d'administrateur : {}. Un fichier ajouté ou changé là n'est pas vu par ce bilan ; ce qui donne les droits d'administrateur (sudoers.d) en fait partie.",
+            "Critical files not checked without administrator rights: {}. A file added or changed there is not seen by this check; what grants administrator rights (sudoers.d) is part of it.",
+            resume(&non_lus, 4, ", ")
+        ),
+    );
+    vec![c, non_lu]
+}
+
+/// Ce que le bilan ne peut pas comparer : un dossier suivi qui ne se liste pas (/etc/sudoers.d sans droits root :
+/// ses fichiers ne sont ni dans la référence ni dans l'état actuel), et un fichier qui donne des droits
+/// (`donne_des_droits`) suivi seulement par sa taille et sa date (`meta:` : un changement qui garde la taille et
+/// remet la date passe). Montrés rendus inoffensifs.
+fn partie_non_lue(actuel: &Etat, dossiers_non_lus: &[String]) -> Vec<String> {
+    dossiers_non_lus
+        .iter()
+        .map(|d| trf!("{} (dossier non listé)", "{} (folder not listed)", affichable(d)))
+        .chain(
+            actuel
+                .iter()
+                .filter(|(f, h)| donne_des_droits(f) && h.starts_with("meta:"))
+                .map(|(f, _)| {
+                    trf!(
+                        "{} (taille et date seulement)",
+                        "{} (size and date only)",
+                        affichable(f)
+                    )
+                }),
+        )
+        .collect()
 }
 
 /// Le constat d'après la référence retrouvée ; l'état actuel n'est lu que s'il y a de quoi comparer.
@@ -505,7 +577,8 @@ fn examiner_dans(
     lire: impl FnOnce() -> resultat::Lecture,
     debut: (chrono::DateTime<chrono::Utc>, std::time::Instant),
 ) -> crate::modele::resultat::Resultat {
-    let reference = reference_lue(crate::sceau::lire_sans_ecrire(dossier, crate::sceau::INTEGRITE), || {
+    let (lu, attendue) = crate::sceau::lire_sans_ecrire_attendu(dossier, crate::sceau::INTEGRITE);
+    let reference = reference_lue(lu, attendue, || {
         crate::sceau::repris_dans(dossier, crate::sceau::INTEGRITE)
     });
     resultat::resultat(reference, lire, debut)
@@ -763,7 +836,7 @@ mod tests {
         assert!(matches!(reference(), Reference::Valable(r) if r == etat));
         std::fs::write(crate::socle::dossier_local().join(crate::sceau::INTEGRITE), "{}").unwrap();
         assert!(matches!(reference(), Reference::Douteuse(_, true)));
-        let c = constat();
+        let c = constats().remove(0);
         assert_eq!((c.probleme, c.verifie), (Some(Niveau::Eleve), true));
         assert_eq!(changements_a_signaler(), None);
         std::fs::remove_file(crate::socle::dossier_local().join(crate::sceau::INTEGRITE)).unwrap();
@@ -772,11 +845,40 @@ mod tests {
         assert!(matches!(reference(), Reference::Absente));
         // Acceptée telle quelle mais abîmée : douteuse.
         let lu = crate::sceau::Lecture::Adopte(b"pas du json".to_vec());
-        assert!(matches!(reference_lue(lu, || true), Reference::Douteuse(..)));
+        assert!(matches!(reference_lue(lu, false, || true), Reference::Douteuse(..)));
         // Manquante alors que les sceaux ont été refaits : douteuse, jamais « pas encore de référence ».
         assert!(matches!(
-            reference_lue(crate::sceau::Lecture::Inconnu, || true),
+            reference_lue(crate::sceau::Lecture::Inconnu, false, || true),
             Reference::Douteuse(..)
+        ));
+    }
+
+    /// Note NOTE-1, passe 2 : la référence que les sceaux attendent, rendue illisible (un dossier ou un tube à sa place)
+    /// plutôt que réécrite, est un fait prouvé : élevé et vérifié, comme « changée ». Sans sceau qui l'attende, une
+    /// lecture ratée reste un doute.
+    #[cfg(unix)]
+    #[test]
+    fn reference_illisible_sous_sceau_prouvee() {
+        let d = crate::essais::Jetable::nouveau("integrite-illisible");
+        let fichier = d.join(crate::sceau::INTEGRITE);
+        let etat: Etat = [("/etc/hosts".to_string(), "b3:aa".to_string())].into_iter().collect();
+        crate::sceau::ecrire_dans(&d, crate::sceau::INTEGRITE, &serde_json::to_vec(&etat).unwrap()).unwrap();
+        assert!(matches!(reference_dans(&d), Reference::Valable(r) if r == etat));
+        // Un dossier à sa place.
+        std::fs::remove_file(&fichier).unwrap();
+        std::fs::create_dir(&fichier).unwrap();
+        let c = constat_de(reference_dans(&d), Etat::new);
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Eleve), true), "{}", c.message);
+        // Un tube à sa place.
+        std::fs::remove_dir(&fichier).unwrap();
+        crate::essais::tube_nomme(&fichier).unwrap();
+        let c = constat_de(reference_dans(&d), Etat::new);
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Eleve), true), "{}", c.message);
+        // Sans sceau qui l'attende : un doute, jamais un fait.
+        let lu = crate::sceau::Lecture::Illisible("refusé".into());
+        assert!(matches!(
+            reference_lue(lu, false, || true),
+            Reference::Douteuse(_, false)
         ));
     }
 
@@ -792,11 +894,11 @@ mod tests {
         .into_iter()
         .collect();
         let lu = crate::sceau::Lecture::Adopte(serde_json::to_vec(&etat).unwrap());
-        assert!(matches!(reference_lue(lu, || true), Reference::Adoptee(ref r) if *r == etat));
+        assert!(matches!(reference_lue(lu, false, || true), Reference::Adoptee(ref r) if *r == etat));
         // S2c : acceptée telle quelle autrement (premier usage, sceaux refaits : réécrite par qui les a effacés), elle
         // ne sert pas.
         let lu = crate::sceau::Lecture::Adopte(serde_json::to_vec(&etat).unwrap());
-        assert!(matches!(reference_lue(lu, || false), Reference::Douteuse(..)));
+        assert!(matches!(reference_lue(lu, false, || false), Reference::Douteuse(..)));
         let c = constat_de(Reference::Adoptee(etat.clone()), || etat.clone());
         assert_eq!((c.probleme, c.verifie), (None, true), "{}", c.message);
         assert!(
@@ -854,6 +956,36 @@ mod tests {
         // La forme d'avant (sans état) ne renotifie pas à la mise à jour ; la passe la réécrit avec les états.
         let ancienne: BTreeMap<String, Option<String>> = [(bashrc, None)].into();
         assert_eq!(a_notifier(&e, &Etat::new(), &ancienne).0, Vec::<String>::new());
+    }
+
+    /// Note NOTE-1, passe 2 : sans droits root, /etc/sudoers.d ne se liste pas et /etc/sudoers n'a qu'une empreinte
+    /// de taille et de date. Le bilan le dit à part, en non vérifié, jamais « N fichiers critiques identiques ».
+    #[test]
+    fn partie_non_lue_dite_a_part() {
+        let etat: Etat = [
+            ("/etc/hosts".to_string(), "b3:aa".to_string()),
+            ("/etc/sudoers".to_string(), "meta:120:1700000000".to_string()),
+            ("/etc/fstab".to_string(), "meta:80:1700000000".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let non_lus = ["/etc/sudoers.d".to_string()];
+        let c = constats_de(Reference::Valable(etat.clone()), || etat.clone(), &non_lus);
+        assert_eq!(c.len(), 2, "{:?}", c.iter().map(|c| &c.message).collect::<Vec<_>>());
+        assert_eq!((c[0].probleme, c[0].verifie), (None, true), "{}", c[0].message);
+        assert!(!c[0].message.starts_with("3 "), "{}", c[0].message);
+        assert!(!c[1].verifie, "{}", c[1].message);
+        assert!(c[1].message.contains("/etc/sudoers.d"), "{}", c[1].message);
+        assert!(c[1].message.contains("/etc/sudoers (taille"), "{}", c[1].message);
+        // Un fichier banal suivi par sa taille n'est pas dit : seul ce qui donne des droits l'est.
+        assert!(!c[1].message.contains("/etc/fstab"), "{}", c[1].message);
+        // Tout lu : un seul constat, sain.
+        let lisible: Etat = [("/etc/hosts".to_string(), "b3:aa".to_string())].into_iter().collect();
+        let c = constats_de(Reference::Valable(lisible.clone()), || lisible.clone(), &[]);
+        assert_eq!(c.len(), 1);
+        assert!(c[0].message.contains("identiques"), "{}", c[0].message);
+        // Sans référence, rien n'est comparé : rien de plus à dire.
+        assert_eq!(constats_de(Reference::Absente, Etat::new, &non_lus).len(), 1);
     }
 
     #[test]
