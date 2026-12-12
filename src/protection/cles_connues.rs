@@ -353,6 +353,9 @@ fn constat_refus(refus: Refus) -> Constat {
 
 /// Deux volumes au jeton d'une même clé connue : une copie de la clé, l'original ou non, dont rien ne dit laquelle est
 /// la vraie (campagne d'attaque n° 4, C-B2) ; aucune n'est lue ni écrite, et rien n'a été comparé.
+/// Raccourci : non vérifié, donc sans point retiré (`audit::score`), alors que la copie est un fait ; rien ne dit
+/// encore si c'est la personne qui l'a faite (sauvegarde) ou un autre. À rendre vérifié (moyen) quand le carnet de
+/// la clé saura noter les copies faites par Vanguard (lot « Clés »).
 fn constat_en_double() -> Constat {
     Constat {
         verifie: false,
@@ -378,6 +381,8 @@ fn constat_en_double() -> Constat {
 /// de manifeste existe), changer le jeton (un simple fichier texte) et le numéro de série d'une clé qui a voyagé
 /// suffisait à la faire passer pour un volume étranger, en simple information : rien n'a été comparé, c'est un
 /// avertissement moyen. Sans aucune clé déployée ici, c'est le premier usage : information.
+/// Raccourci : non vérifié, donc sans point retiré (`audit::score`) : une clé étrangère n'est pas un problème prouvé
+/// de cet ordinateur. À revoir si une clé inconnue devait un jour se lancer d'ici (lot « Clés »).
 fn constat_inconnue(deja_deployees: bool) -> Constat {
     if deja_deployees {
         return Constat {

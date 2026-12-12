@@ -548,8 +548,11 @@ enum Signee {
     /// mise à jour.
     Ancienne(String),
     Non,
-    /// L'historique n'a pas répondu (hors ligne, pas encore publié) : la raison.
+    /// L'historique n'a pas répondu (hors ligne, pas encore publié) : la raison. Le remplacement, lui, est prouvé.
     Inconnu(String),
+    /// La liste des copies posées par Vanguard est en doute (R5-REGISTRE-4) : la version publiée et signée n'y est pas
+    /// crue, et le remplacement n'est pas prouvé non plus. La raison.
+    EnDoute(String),
 }
 
 /// Ce que l'historique signé dit d'une empreinte (le type de `mise_a_jour::version_signee`, qui n'est pas changé ici).
@@ -571,7 +574,7 @@ fn signee_dans(dossier: &Path, programme: &Path, vue: impl FnOnce(&[u8; 32]) -> 
 /// crue « au moins aussi récente » (`Oui`, renotée sans rien dire) : non vérifiée, dite à chaque bilan.
 fn sous_doute(s: Signee, doute: Option<Doute>) -> Signee {
     match (s, doute) {
-        (Signee::Oui(_), Some(d)) => Signee::Inconnu(trf!(
+        (Signee::Oui(_), Some(d)) => Signee::EnDoute(trf!(
             "la liste des copies posées par Vanguard {}",
             "the list of copies set up by Vanguard {}",
             d.texte()
@@ -650,15 +653,30 @@ fn constat_de(t: Tache, programme: &Path, j: &Jugement, signee: Option<&Signee>)
                 )
                 .manuel(remettre(), &[]),
             )),
+            // Le remplacement est prouvé (ce ne sont plus les octets notés) : un problème vérifié, même quand
+            // l'historique signé ne répond pas (hors ligne). Un programme qui remplace le veilleur et coupe le réseau
+            // ne rend pas la note meilleure.
             Some(Signee::Inconnu(e)) => refaire(Some(
+                crate::machine::alerte(
+                    CAT,
+                    Niveau::Moyen,
+                    trf!(
+                        "Le programme que lance {tache} ({chemin}) a été remplacé hors de Vanguard : ce ne sont plus les octets que Vanguard a posés, et sa version n'a pas pu être rapprochée de l'historique signé des versions ({e}).",
+                        "The program {tache} starts ({chemin}) was replaced outside Vanguard: these are no longer the bytes Vanguard placed, and its version could not be matched against the signed version history ({e})."
+                    ),
+                )
+                .manuel(remettre(), &[]),
+            )),
+            // La liste des copies en doute : rien n'est prouvé, un doute dit, non vérifié.
+            Some(Signee::EnDoute(e)) => refaire(Some(
                 crate::machine::Constat {
                     verifie: false,
                     ..crate::machine::alerte(
                         CAT,
                         Niveau::Moyen,
                         trf!(
-                            "Le programme que lance {tache} ({chemin}) a été remplacé hors de Vanguard, et l'historique signé des versions n'a pas pu dire si c'est une version publiée ({e}) : non vérifié.",
-                            "The program {tache} starts ({chemin}) was replaced outside Vanguard, and the signed version history could not tell whether it is a published version ({e}): not checked."
+                            "Le programme que lance {tache} ({chemin}) n'est plus celui noté, et la liste des copies posées par Vanguard ne peut pas être crue ({e}) : non vérifié.",
+                            "The program {tache} starts ({chemin}) is no longer the one noted, and the list of copies set up by Vanguard cannot be trusted ({e}): not checked."
                         ),
                     )
                 }
@@ -885,7 +903,9 @@ mod tests {
     }
 
     /// Remplacé par une version publiée et signée (mise à jour hors de Vanguard) : dit en information, pas en
-    /// élevé ; sans réponse de l'historique : moyen et non vérifié, jamais tu.
+    /// élevé ; sans réponse de l'historique : le remplacement reste prouvé, moyen et VÉRIFIÉ (note NOTE-1, passe 2 :
+    /// non vérifié, il ne retirait plus aucun point), et le texte dit que la version n'a pas pu être rapprochée de
+    /// l'historique. La liste des copies en doute : moyen et non vérifié, jamais tu.
     #[test]
     fn version_signee_posee_hors_de_vanguard() {
         let p = Path::new("/x/vanguard");
@@ -905,7 +925,20 @@ mod tests {
             Some(&Signee::Inconnu("hors ligne".into())),
         )
         .unwrap();
-        assert!(c.probleme == Some(Niveau::Moyen) && !c.verifie, "{}", c.message);
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Moyen), true), "{}", c.message);
+        assert!(
+            c.message.contains("rapprochée") && c.message.contains("hors ligne"),
+            "{}",
+            c.message
+        );
+        let c = constat_de(
+            Tache::Surveillance,
+            p,
+            &Jugement::Remplace,
+            Some(&Signee::EnDoute("adoptée".into())),
+        )
+        .unwrap();
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Moyen), false), "{}", c.message);
         // R3-C7 : une version signée plus ancienne que ce Vanguard est un retour en arrière, dit en moyen.
         let c = constat_de(
             Tache::Surveillance,
@@ -1361,7 +1394,7 @@ mod tests {
     fn version_signee_sous_doute_jamais_crue() {
         let oui = || Signee::Oui("99.0.0".into());
         assert!(
-            matches!(sous_doute(oui(), Some(Doute::Herite)), Signee::Inconnu(m) if m.contains(Doute::Herite.texte()))
+            matches!(sous_doute(oui(), Some(Doute::Herite)), Signee::EnDoute(m) if m.contains(Doute::Herite.texte()))
         );
         assert_eq!(sous_doute(oui(), None), oui());
         assert_eq!(sous_doute(Signee::Non, Some(Doute::Adopte)), Signee::Non);

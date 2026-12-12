@@ -197,7 +197,7 @@ fn presente_ou_effacee(base: &Path, nom: &str) -> bool {
 }
 
 /// Une référence qui ne peut pas être crue : pourquoi, et la version de Vanguard qu'elle porte si elle est plus
-/// ancienne que ce programme (une cause probable, jamais une preuve : le contenu n'est pas cru).
+/// ancienne que ce programme (une cause possible, jamais une preuve : le contenu n'est pas cru).
 #[derive(Debug, PartialEq, Eq)]
 struct Douteuse {
     raison: String,
@@ -1226,18 +1226,19 @@ fn reference_douteuse(d: &Douteuse) -> Constat {
         "This VANGUARD key's reference on this computer cannot be trusted (manifest {}): nothing was compared. A program of your account may have rewritten it to cover a file planted on the key.",
         d.raison
     );
-    // Comme pour les autres fichiers d'état : une copie plus ancienne qui l'écrit sans sceau est la cause probable.
+    // Comme pour les autres fichiers d'état : une copie plus ancienne qui l'écrit sans sceau est une cause possible.
+    // Elle est lue dans le contenu même qui n'est pas cru : dite, jamais une raison de baisser l'alerte.
     if let Some(v) = &d.ancienne {
         message += &trf!(
-            " Cause probable : elle porte la version {v}, plus ancienne que ce programme, qui écrit sans sceau ; l'outil qui écrit la clé (deployer.sh, images-cle.sh) doit prendre un Vanguard à jour.",
-            " Likely cause: it carries version {v}, older than this program, which writes without a seal; the tool that writes the key (deployer.sh, images-cle.sh) must use an up-to-date Vanguard."
+            " Cause possible : elle dit porter la version {v}, plus ancienne que ce programme, qui écrit sans sceau ; l'outil qui écrit la clé (deployer.sh, images-cle.sh) doit prendre un Vanguard à jour. Ce n'est pas une preuve : cette version est lue dans la référence même.",
+            " Possible cause: it claims version {v}, older than this program, which writes without a seal; the tool that writes the key (deployer.sh, images-cle.sh) must use an up-to-date Vanguard. This is no proof: that version is read from the reference itself."
         );
     }
-    // Changée ou illisible sans cause probable : un fait prouvé (le sceau ne colle plus), élevé et vérifié ; un
-    // non vérifié ne retire aucun point (`audit::score`), et un programme qui réécrit la référence ne doit pas faire
-    // monter la note. Réécrite par un Vanguard plus ancien (cause probable) ou seulement douteuse (adoptée, sceaux
-    // refaits) : un doute, moyen et non vérifié.
-    let prouve = d.prouvee && d.ancienne.is_none();
+    // Changée ou illisible : un fait prouvé (le sceau ne colle plus), élevé et vérifié, que la version qu'elle dit
+    // porter ne défait jamais (celui qui la réécrit choisit ce champ) ; un non vérifié ne retire aucun point
+    // (`audit::score`), et un programme qui réécrit la référence ne doit pas faire monter la note. Seulement
+    // douteuse (adoptée, sceaux refaits) : un doute, moyen et non vérifié.
+    let prouve = d.prouvee;
     let niveau = if prouve { Niveau::Eleve } else { Niveau::Moyen };
     Constat {
         verifie: prouve,
@@ -2422,7 +2423,7 @@ mod tests {
 
     /// Relecture S2c (Fable 3, Fable 4, Opus 7) : une référence remplacée par un dossier est douteuse comme une
     /// référence changée ; des sceaux refaits ne font jamais d'une clé « la première » ; une référence réécrite par un
-    /// Vanguard plus ancien le dit comme cause probable.
+    /// Vanguard plus ancien le dit comme cause possible, sans baisser l'alerte.
     #[test]
     fn reference_illisible_ou_d_un_vanguard_plus_ancien() {
         let base = dossier_jetable("ref-dossier");
@@ -2450,11 +2451,10 @@ mod tests {
         let d = douteuse(&reference).unwrap();
         assert_eq!(d.ancienne.as_deref(), Some("0.80.0"));
         let c = reference_douteuse(&d);
-        assert!(
-            c.message.contains("0.80.0") && c.probleme == Some(Niveau::Moyen),
-            "{}",
-            c.message
-        );
+        // Note NOTE-1, passe 2 : la version est lue dans la référence forgée elle-même ; dite comme cause possible,
+        // elle ne défait jamais le fait prouvé par le sceau (élevé et vérifié).
+        assert!(c.message.contains("0.80.0"), "{}", c.message);
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Eleve), true), "{}", c.message);
         assert!(plus_ancienne("0.87.0", "0.88.0") && !plus_ancienne("0.88.0", "0.88.0"));
         let _ = std::fs::remove_dir_all(&racine);
         let _ = std::fs::remove_dir_all(&base);

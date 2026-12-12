@@ -4461,14 +4461,22 @@ fn constat() -> Constat {
         &rancon,
     );
     if let Some(i) = identite {
-        c.message.push(' ');
-        c.message.push_str(&i.message);
-        // Un doute sur le programme s'ajoute sans défaire un problème déjà prouvé : un non vérifié ne retire aucun
-        // point (`audit::score`), le problème garde les siens.
-        c.verifie &= i.verifie || c.probleme.is_some_and(|n| n >= Niveau::Moyen);
-        c.probleme = c.probleme.max(i.probleme);
+        c = avec_identite(c, &i);
     }
     relecture_au_bilan(rallumer_si_coupe(c, vivant, etat.as_ref()), vivant, etat.as_ref())
+}
+
+/// Le constat du veilleur `c`, avec ce que dit l'identité de son programme (`programmes_poses`, jamais un élevé :
+/// celui-là passe avant tout). Un doute sur le programme s'ajoute sans défaire un problème déjà prouvé : un non
+/// vérifié ne retire aucun point (`audit::score`), le problème garde les siens. Un problème prouvé du programme (un
+/// remplacement vérifié) reste vérifié.
+fn avec_identite(mut c: Constat, i: &Constat) -> Constat {
+    c.message.push(' ');
+    c.message.push_str(&i.message);
+    let prouve = |x: &Constat| x.verifie && x.probleme.is_some_and(|n| n >= Niveau::Moyen);
+    c.verifie = prouve(&c) || prouve(i) || (c.verifie && i.verifie);
+    c.probleme = c.probleme.max(i.probleme);
+    c
 }
 
 /// A (relecture AV5) : des fichiers sont arrivés sans être vus (file pleine, débordement du noyau) et la relecture
@@ -4487,7 +4495,10 @@ fn relecture_au_bilan(c: Constat, vivant: bool, etat: Option<&Etat>) -> Constat 
     } else {
         c.probleme
     };
-    let prouve = c.verifie && (f.en_retard() || c.probleme.is_some_and(|n| n >= Niveau::Moyen));
+    // La perte est un fait quel que soit le doute déjà fusionné (identité du programme, veille anti-rançongiciel) :
+    // l'ordre des fusions ne la rend jamais « non vérifiée ». Un rapport de perte ne peut que baisser la note : le
+    // compter ne donne rien à qui sèmerait le doute.
+    let prouve = f.en_retard() || (c.verifie && c.probleme.is_some_and(|n| n >= Niveau::Moyen));
     Constat {
         probleme,
         verifie: prouve,
@@ -4778,16 +4789,24 @@ fn juger_etat(
             let raison = doute
                 .or_else(|| etat.and_then(|e| e.raison_arret.as_deref()))
                 .map_or_default(|r| format!(" ({r})"));
-            Constat {
-                verifie: false,
-                ..alerte(
-                    CAT,
-                    Niveau::Moyen,
-                    trf!(
-                        "Veilleur allumé mais à l'arrêt{raison} : non vérifié, rien n'est vu en ce moment.",
-                        "Watcher on but stopped{raison}: not checked, nothing is seen right now."
-                    ),
+            // L'état lu, sans doute, et pas vivant : un fait constaté (battement périmé, processus absent), moyen et
+            // vérifié ; l'arrêter ne fait pas monter la note. Non vérifié seulement quand l'état ne se lit pas ou
+            // n'est pas cru.
+            let constate = etat.is_some() && doute.is_none();
+            let message = if constate {
+                trf!(
+                    "Veilleur allumé mais à l'arrêt{raison} : rien n'est vu en ce moment.",
+                    "Watcher on but stopped{raison}: nothing is seen right now."
                 )
+            } else {
+                trf!(
+                    "Veilleur allumé mais à l'arrêt{raison} : non vérifié, rien n'est vu en ce moment.",
+                    "Watcher on but stopped{raison}: not checked, nothing is seen right now."
+                )
+            };
+            Constat {
+                verifie: constate,
+                ..alerte(CAT, Niveau::Moyen, message)
             }
             .manuel(
                 tr!(
@@ -7788,7 +7807,8 @@ mod tests {
             ..e
         };
         let a_l_arret = juger_bool(true, Some(true), Some(&arrete), false, Some(true));
-        assert!(!a_l_arret.verifie && a_l_arret.probleme == Some(Niveau::Moyen));
+        // L'état lu, pas vivant : un fait constaté (note NOTE-1, passe 2), moyen et vérifié.
+        assert!(a_l_arret.verifie && a_l_arret.probleme == Some(Niveau::Moyen));
         assert!(a_l_arret.message.contains("erreur de lecture"), "{}", a_l_arret.message);
         assert!(a_l_arret.correctif.is_some());
     }
@@ -7949,6 +7969,62 @@ mod tests {
         let c = relecture_au_bilan(base.clone(), true, Some(&e));
         assert_eq!(c.probleme, base.probleme.max(Some(Niveau::Moyen)));
         assert!(c.verifie);
+    }
+
+    /// Note NOTE-1, passe 2 : une perte de fichiers est un fait ; un doute fusionné (identité du programme, veille
+    /// anti-rançongiciel) ne la rend jamais « non vérifiée », quel que soit l'ordre des fusions. Et un remplacement
+    /// prouvé du programme reste vérifié une fois fusionné.
+    #[test]
+    fn perte_prouvee_dans_les_deux_ordres() {
+        let mut e = etat_vivant();
+        e.fichiers = fichiers::Releve {
+            actif: true,
+            a_reprendre: 3,
+            relectures: vec!["~/Salon".into()],
+            ..fichiers::Releve::default()
+        };
+        let base = juger_bool(true, Some(true), Some(&e), true, Some(true));
+        assert!(
+            base.verifie && base.probleme.is_none_or(|n| n < Niveau::Moyen),
+            "{}",
+            base.message
+        );
+        let doute = Constat {
+            verifie: false,
+            ..alerte("Surveillance", Niveau::Moyen, "programme en doute")
+        };
+        // Le doute d'abord, la perte ensuite (l'ordre du bilan).
+        let c = relecture_au_bilan(avec_identite(base.clone(), &doute), true, Some(&e));
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Moyen), true), "{}", c.message);
+        // La perte d'abord, le doute ensuite.
+        let c = avec_identite(relecture_au_bilan(base.clone(), true, Some(&e)), &doute);
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Moyen), true), "{}", c.message);
+        // Partir d'un constat déjà non vérifié (doute sur la veille anti-rançongiciel) : la perte reste un fait.
+        let incertain = Constat {
+            verifie: false,
+            ..base.clone()
+        };
+        let c = relecture_au_bilan(incertain, true, Some(&e));
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Moyen), true), "{}", c.message);
+        // Sans perte, un doute rend non vérifié un constat sain.
+        let sain = juger_bool(true, Some(true), Some(&etat_vivant()), true, Some(true));
+        assert!(!avec_identite(sain.clone(), &doute).verifie);
+        // Un remplacement prouvé (moyen vérifié) reste vérifié dans un constat sain.
+        let remplace = alerte("Surveillance", Niveau::Moyen, "programme remplacé");
+        let c = avec_identite(sain, &remplace);
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Moyen), true), "{}", c.message);
+    }
+
+    /// Note NOTE-1, passe 2 : le veilleur voulu, son unité allumée, son état lu mais pas vivant (tué, arrêté) : un
+    /// fait constaté, moyen et vérifié (il retire ses points) ; non vérifié seulement quand l'état ne se lit pas.
+    #[test]
+    fn veilleur_arrete_constate() {
+        let e = etat_vivant();
+        let c = juger_bool(true, Some(true), Some(&e), false, Some(true));
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Moyen), true), "{}", c.message);
+        assert!(!c.message.contains("non vérifié"), "{}", c.message);
+        let c = juger_bool(true, Some(true), None, false, Some(true));
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Moyen), false), "{}", c.message);
     }
 
     /// G (relecture AV5) : au démarrage, la relecture part un peu avant le dernier moment à jour, sept jours au plus ;
