@@ -438,7 +438,7 @@ pub fn markdown(audit: Option<&Audit>, reseau: Option<&Rapport>, audit_reseau: O
     if let Some(g) = note_globale(audit, reseau, audit_reseau) {
         m += &ligne_note(tr!("Global", "Overall"), g);
     } else if let Some(pourquoi) = global_sans_note(audit, reseau, audit_reseau) {
-        let _ = writeln!(m, "- **{} : {pourquoi}**", tr!("Global", "Overall"));
+        let _ = writeln!(m, "- **{}**", trf!("Global : {}", "Overall: {}", pourquoi));
     }
     for l in &non_verifies {
         let _ = writeln!(m, "\n{}", l.trim_start());
@@ -1789,6 +1789,12 @@ mod tests {
         assert!(
             h.contains(&format!("Global</div><div class=\"score\">{}", esc(&pourquoi))),
             "{h}"
+        );
+        // En anglais, sans l'espace française avant les deux-points.
+        let m_en = crate::langue::en_anglais(|| markdown(Some(&audit), None, None));
+        assert!(
+            m_en.contains("- **Overall: no grade, missing the code projects grade**"),
+            "{m_en}"
         );
         // Une réserve PARTIELLE : la note des projets existe, et les deux rapports la disent partielle sous la note.
         let mut partielle = audit.constats.clone();

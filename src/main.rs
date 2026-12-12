@@ -280,9 +280,9 @@ impl Session {
         } else if let Some(pourquoi) = rapport::global_sans_note(a, r, ar) {
             // Dans la couleur d'un avertissement, la note qui manque nommée : la même phrase que les rapports.
             println!(
-                "  {}{} : {pourquoi}{}",
+                "  {}{}{}",
                 ui::couleur(risk::Niveau::Moyen),
-                tr!("Global", "Overall"),
+                trf!("Global : {}", "Overall: {}", pourquoi),
                 ui::RESET
             );
         }
