@@ -94,8 +94,8 @@ pub(super) fn extensions_des_editeurs() -> Vec<Constat> {
 
 /// L'objet de la réserve de COM-CHN-002 quand une partie des bibliothèques a été jugée (« reserve:partielle »), ou
 /// aucune (« reserve:totale »). « reserve:partielle-critiques » : une partie jugée, mais ce qui rend une faille
-/// critique n'a pas été lu en entier (catalogue KEV non lu ou sous réserve, fiches de la copie écartées) ; une
-/// critique d'avant peut donc manquer sans avoir été corrigée.
+/// critique n'a pas été lu (catalogue KEV non lu ou sous réserve) ; une critique d'avant peut donc manquer sans avoir
+/// été corrigée.
 const RESERVE_PARTIELLE: &str = "partielle";
 const RESERVE_CRITIQUES: &str = "partielle-critiques";
 const RESERVE_TOTALE: &str = "totale";
@@ -111,9 +111,10 @@ pub(crate) fn reserve_partielle(c: &Constat) -> bool {
 }
 
 /// COM-CHN-002 n'a pas pu juger les critiques cette fois : la règle n'a pas tourné (plantage, délai : constat
-/// « Audit » à son nom), ou sa réserve est totale, ou elle n'a pas lu ce qui rend une faille critique. Une réserve
-/// de la recherche seule (paquets distants, liens, recherche coupée, EPSS, versions non comparées) n'en est pas une :
-/// les critiques ont été jugées. La surveillance horaire ne garde les critiques d'avant que dans ce cas.
+/// « Audit » à son nom), ou sa réserve est totale, ou elle n'a pas lu le catalogue KEV, qui rend une faille critique.
+/// Une autre réserve (paquets distants, liens, recherche coupée, EPSS, versions non comparées, copie vieille ou pas
+/// rafraîchie, fiches écartées) n'en est pas une : les critiques ont été jugées. La surveillance horaire ne garde les
+/// critiques d'avant que dans ce cas.
 pub(crate) fn critiques_pas_jugees(c: &Constat) -> bool {
     c.regle == "COM-CHN-002" && !c.verifie && c.objet.texte() != Some(&format!("reserve:{RESERVE_PARTIELLE}"))
 }
@@ -958,8 +959,9 @@ pub(crate) fn juger_failles(
                 "crates.io copy {jours} days old"
             ));
         }
+        // Des fiches écartées ne bloquent pas le jugement des critiques : l'export de crates.io en a presque toujours
+        // une ou deux, et la surveillance horaire garderait alors pour toujours une critique corrigée.
         if base.ecartees > 0 {
-            critiques_non_lues = true;
             reserves.push(trf!(
                 "crates.io : {} fiches illisibles",
                 "crates.io: {} unreadable records",

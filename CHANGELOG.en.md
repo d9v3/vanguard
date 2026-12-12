@@ -66,7 +66,7 @@ example, finds it, to rebuild it if needed.
   (`note_projets_partielle`); a full reservation (nothing judged) gives no grade: “Code projects: no grade (checks could not be done)”
   everywhere (`projets_sans_note`); a critical one is notified within the hour, once (the watch recognizes it by its
   package and version, with or without a reservation, and keeps a vanished critical one in memory only when the
-  critical ones could not be judged: KEV catalog or records not read, full reservation, rule down); a malicious package or extension stays in the
+  critical ones could not be judged: KEV catalog not read, full reservation, rule down); a malicious package or extension stays in the
   computer's grade. The Overall (the same in the terminal, HTML and Markdown) is the lowest grade, and there is none
   as soon as an expected grade is missing: “Overall: no grade, missing the code projects grade” (the missing grade
   named, in a warning color, the same sentence everywhere). A RustSec “unmaintained” notice alone, without a CVE, a

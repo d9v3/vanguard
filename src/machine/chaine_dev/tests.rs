@@ -553,6 +553,8 @@ fn reserves_des_failles() {
             )
         })
     });
+    // Fiches écartées, copie vieille, EPSS refusé : le catalogue KEV a été lu, les critiques jugées.
+    assert_eq!(c.last().unwrap().objet.texte(), Some("reserve:partielle"));
     let reserve = &c.last().unwrap().message;
     for attendu in [
         "crates.io copy",

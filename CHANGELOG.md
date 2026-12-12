@@ -69,7 +69,7 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   `audit --json` (`note_projets_partielle`) ; une réserve totale (rien de jugé) ne donne pas de note : « Projets de code : pas de note (vérifications
   impossibles) » partout (`projets_sans_note`) ; une critique se notifie à l'heure, une fois (la surveillance la
   reconnaît par son paquet et sa version, avec ou sans réserve, et ne garde en mémoire une critique disparue que
-  quand les critiques n'ont pas pu être jugées : catalogue KEV ou fiches non lus, réserve totale, règle tombée) ; un paquet ou une extension malveillants restent dans la note de la machine. Le Global (le
+  quand les critiques n'ont pas pu être jugées : catalogue KEV non lu, réserve totale, règle tombée) ; un paquet ou une extension malveillants restent dans la note de la machine. Le Global (le
   même au terminal, en HTML et en Markdown) est la plus basse des notes, et aucune dès qu'une note attendue manque :
   « Global : pas de note, il manque la note des projets de code » (la note qui manque nommée, dans la couleur d'un
   avertissement, la même phrase partout). Un avis RustSec « plus maintenue » seul, sans CVE, sans identifiant GHSA

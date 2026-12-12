@@ -422,7 +422,7 @@ fn score_retenu(avant: Option<u32>, apres: Option<u32>, repris: bool) -> Option<
 /// Failles pas vérifiées cette fois (hors ligne) : les critiques d'avant restent, sinon leur retour serait
 /// renotifié. Pour « Chaîne de développement », seulement les critiques de COM-CHN-002 (leur clé), et seulement quand
 /// COM-CHN-002 n'a pas pu juger les critiques (`chaine_dev::critiques_pas_jugees` : règle tombée, réserve totale,
-/// catalogue KEV ou fiches non lus) : une réserve de la recherche (paquets distants, liens), presque permanente,
+/// catalogue KEV non lu) : une réserve de la recherche (paquets distants, liens), presque permanente,
 /// gardait sinon pour toujours une critique corrigée, dont le retour n'était plus notifié ; et un paquet malveillant
 /// (COM-CHN-001) partage la catégorie sans être jugé par cette règle. Une alerte déjà là (même clé, ou même texte
 /// sans clé) n'est pas recopiée : l'état ne grossit pas d'une copie par heure.
