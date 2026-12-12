@@ -230,6 +230,19 @@ regle!(
 );
 
 regle!(
+    "LNX-NOY-009",
+    Os::Linux,
+    233,
+    ("io_uring ouvert à tous", "io_uring open to all"),
+    &[
+        "CIS Controls v8 10.5",
+        "kernel.org : sysctl/kernel (io_uring_disabled)",
+        "MITRE ATT&CK M1028"
+    ],
+    || vec![durcissement::io_uring()]
+);
+
+regle!(
     "LNX-NOY-004",
     Os::Linux,
     240,

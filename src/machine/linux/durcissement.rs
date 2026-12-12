@@ -353,6 +353,85 @@ fn commandes_noyau(faibles: &[(&str, i64, i64, &str)], ipv6: bool) -> Vec<String
     .collect()
 }
 
+/// Le fichier que la marche à suivre d'io_uring fait poser : à part de celui du durcissement (`SYSCTL_VANGUARD`), car ce
+/// n'est pas une protection posée par Vanguard mais un essai que la personne fait et défait elle-même.
+pub(crate) const IO_URING_VANGUARD: &str = "/etc/sysctl.d/80-vanguard-io-uring.conf";
+const POSER_IO_URING: &str =
+    "echo 'kernel.io_uring_disabled = 2' | sudo tee /etc/sysctl.d/80-vanguard-io-uring.conf >/dev/null";
+
+/// io_uring (`kernel.io_uring_disabled`, Linux 6.6 et suivants ; Documentation/admin-guide/sysctl/kernel.rst) : une
+/// partie du noyau qui a donné beaucoup de failles d'élévation de droits, ouverte à tous par défaut (0). Le couper (2)
+/// casse les programmes qui en ont besoin sans solution de rechange : c'est PROPOSÉ seulement, en marche à suivre
+/// (jamais dans « Tout corriger », jamais appliqué par Vanguard), avec ce que ça casse et comment revenir. 1 (réservé
+/// aux programmes du groupe `io_uring_group`, à root sinon) et 2 sont déjà fermés. Réglage absent : rien à proposer ;
+/// illisible ou d'une valeur inconnue : non vérifié, jamais sain.
+pub(super) fn juger_io_uring(lu: std::io::Result<String>) -> Constat {
+    const CAT: &str = "Noyau durci";
+    let texte = match lu {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return crate::machine::sans_objet(
+                CAT,
+                crate::modele::Absence::Plateforme,
+                tr!(
+                    "Ce noyau n'a pas le réglage io_uring_disabled (Linux d'avant la 6.6) : rien à proposer.",
+                    "This kernel has no io_uring_disabled setting (Linux before 6.6): nothing to offer."
+                ),
+            );
+        }
+        Err(e) => {
+            return crate::machine::impossible_par(
+                CAT,
+                crate::modele::Raison::Illisible(e.to_string()),
+                trf!(
+                    "Réglage io_uring_disabled illisible ({e}) : non vérifié.",
+                    "io_uring_disabled setting unreadable ({e}): not checked."
+                ),
+            );
+        }
+    };
+    match texte.trim() {
+        "1" | "2" => ok(
+            CAT,
+            tr!(
+                "io_uring fermé aux programmes ordinaires.",
+                "io_uring closed to ordinary programs."
+            ),
+        ),
+        "0" => alerte(
+            CAT,
+            Niveau::Info,
+            tr!(
+                "io_uring est ouvert à tous les programmes : une partie du noyau qui a donné beaucoup de failles d'élévation de droits. Le couper est proposé, jamais imposé.",
+                "io_uring is open to all programs: a part of the kernel that has had many privilege escalation flaws. Turning it off is offered, never imposed."
+            ),
+        )
+        .manuel(
+            trf!(
+                "À essayer, si vous le voulez : couper io_uring pour tous (fichier {IO_URING_VANGUARD}). Ce qui en a besoin sans solution de rechange ne démarre plus (certaines bases de données, QEMU réglé pour io_uring) ; la plupart des programmes (Node.js…) reviennent seuls à leur ancienne méthode. Pour revenir : supprimer {IO_URING_VANGUARD}, puis « sudo sysctl -w kernel.io_uring_disabled=0 »",
+                "To try, if you want: turn io_uring off for all (file {IO_URING_VANGUARD}). What needs it with no fallback no longer starts (some databases, QEMU set up for io_uring); most programs (Node.js…) go back to their older method by themselves. To go back: delete {IO_URING_VANGUARD}, then “sudo sysctl -w kernel.io_uring_disabled=0”"
+            ),
+            &[
+                POSER_IO_URING,
+                "sudo sysctl -w kernel.io_uring_disabled=2",
+            ],
+        ),
+        autre => crate::machine::impossible_par(
+            CAT,
+            crate::modele::Raison::Illisible(crate::ui::affichable(autre)),
+            trf!(
+                "Réglage io_uring_disabled d'une valeur inconnue ({}) : non vérifié.",
+                "io_uring_disabled setting with an unknown value ({}): not checked.",
+                crate::ui::affichable(autre)
+            ),
+        ),
+    }
+}
+
+pub(super) fn io_uring() -> Constat {
+    juger_io_uring(std::fs::read_to_string("/proc/sys/kernel/io_uring_disabled"))
+}
+
 /// Module de sécurité obligatoire (AppArmor, SELinux) : actif par défaut sur Ubuntu, Debian et Fedora.
 pub(super) fn module_securite() -> Constat {
     let lsm = std::fs::read_to_string("/sys/kernel/security/lsm").unwrap_or_default();
@@ -595,6 +674,63 @@ mod tests {
             k.commandes
         );
         assert_eq!(k.comment_defaire(), crate::machine::Defaire::Protection);
+    }
+
+    /// Lot ES-2 : io_uring ouvert à tous est dit, et le couper seulement PROPOSÉ (une marche à suivre, jamais dans
+    /// « Tout corriger » ni appliqué par Vanguard), avec ce que ça casse et comment revenir. Déjà fermé : sain. Réglage
+    /// absent (noyau d'avant la 6.6) : sans objet ; illisible ou d'une forme inconnue : non vérifié, jamais sain.
+    #[test]
+    fn io_uring_propose_jamais_impose() {
+        use std::io::{Error, ErrorKind};
+        let c = juger_io_uring(Ok("0\n".into()));
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), true), "{}", c.message);
+        assert!(c.message.contains("io_uring"), "{}", c.message);
+        let k = c.correctif.as_ref().expect("une marche à suivre");
+        assert!(!k.automatique, "jamais dans « Tout corriger »");
+        assert!(
+            k.commandes.iter().any(|l| l.contains("kernel.io_uring_disabled = 2")),
+            "{:?}",
+            k.commandes
+        );
+        // Ce que ça casse et comment revenir, dits en clair, dans les deux langues.
+        for action in [
+            k.action.clone(),
+            crate::langue::en_anglais(|| juger_io_uring(Ok("0".into())).correctif.unwrap().action),
+        ] {
+            assert!(
+                action.contains("QEMU") && action.contains(IO_URING_VANGUARD),
+                "{action}"
+            );
+            assert!(
+                action.contains("io_uring_disabled = 0") || action.contains("io_uring_disabled=0"),
+                "{action}"
+            );
+        }
+        for ferme in ["1", "2\n"] {
+            let c = juger_io_uring(Ok(ferme.into()));
+            assert_eq!(
+                (c.probleme, c.verifie, c.correctif.is_some()),
+                (None, true, false),
+                "{ferme}"
+            );
+        }
+        let absent = juger_io_uring(Err(Error::from(ErrorKind::NotFound)));
+        assert_eq!(
+            absent.precision,
+            crate::modele::Precision::SansObjet(crate::modele::Absence::Plateforme)
+        );
+        for douteux in [
+            juger_io_uring(Err(Error::from(ErrorKind::PermissionDenied))),
+            juger_io_uring(Ok("x".into())),
+            juger_io_uring(Ok("3".into())),
+        ] {
+            assert!(!douteux.verifie && douteux.correctif.is_none(), "{}", douteux.message);
+        }
+        // Son fichier n'est pas celui du durcissement : une note ne peut pas y poser la clé, et Défaire ne le confond
+        // pas avec une protection.
+        assert_ne!(IO_URING_VANGUARD, SYSCTL_VANGUARD);
+        assert!(POSER_IO_URING.contains(IO_URING_VANGUARD));
+        assert!(!cle_durcie("kernel/io_uring_disabled"));
     }
 
     #[test]

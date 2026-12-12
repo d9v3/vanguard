@@ -582,7 +582,7 @@ Les mesures d'ATT&CK que les règles de durcissement appliquent ou vérifient.
 | M1025 | Privileged Process Integrity | `WIN-DUR-001` |
 | M1026 | Privileged Account Management | `LNX-PRV-002`, `LNX-PRV-003`, `LNX-PRV-005`, `WIN-CPT-001` |
 | M1027 | Password Policies | `COM-APP-004`, `COM-MDP-001`, `LNX-CPT-002`, `LNX-SSH-003`, `WIN-CPT-002`, `WIN-SSH-002` |
-| M1028 | Operating System Configuration | `LNX-NOY-002`, `LNX-NOY-003`, `LNX-NOY-005`, `LNX-NOY-007`, `LNX-RES-003`, `WIN-DUR-002` |
+| M1028 | Operating System Configuration | `LNX-NOY-002`, `LNX-NOY-003`, `LNX-NOY-005`, `LNX-NOY-007`, `LNX-NOY-009`, `LNX-RES-003`, `WIN-DUR-002` |
 | M1029 | Remote Data Storage | — |
 | M1030 | Network Segmentation | `COM-SEG-001`, `COM-SEG-002` |
 | M1031 | Network Intrusion Prevention | — |
@@ -616,7 +616,7 @@ Les mesures d'ATT&CK que les règles de durcissement appliquent ou vérifient.
 
 ## Règles sans identifiant ATT&CK
 
-42 règles sur 183 ne citent encore ni technique ni mesure (ce n'est pas une obligation : une vérification de l'état de l'ordinateur n'a pas toujours sa technique). Les règles par famille :
+42 règles sur 184 ne citent encore ni technique ni mesure (ce n'est pas une obligation : une vérification de l'état de l'ordinateur n'a pas toujours sa technique). Les règles par famille :
 
 - **communes et audit du réseau** (32) : COM-APP-003, COM-APP-005, COM-ARP-003, COM-CHN-002, COM-CLE-001, COM-CLE-003, COM-DNS-001, COM-DNS-002, COM-DNS-003, COM-DNS-005, COM-ESP-001, COM-ETA-001, COM-EXP-002, COM-HEU-001, COM-HIS-001, COM-LOG-001, COM-MAT-001, COM-NAV-003, COM-NAV-004, COM-PQC-001, COM-PQC-002, COM-PQC-003, COM-PQC-004, COM-PUB-001, COM-SUR-001, COM-SUR-002, COM-SUR-003, COM-TLS-002, COM-TLS-004, COM-TLS-005, COM-WIF-001, COM-WIF-005
 - **Linux** (7) : LNX-MAJ-006, LNX-MAT-001, LNX-SES-001, LNX-SES-002, LNX-SRV-001, LNX-SUR-001, LNX-WIF-001
