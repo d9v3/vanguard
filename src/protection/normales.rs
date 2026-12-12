@@ -253,22 +253,38 @@ fn champ_empreinte(champ: &str) -> bool {
         .is_some_and(|h| h.len() == 64 && h.bytes().all(|o| o.is_ascii_digit() || (b'a'..=b'f').contains(&o)))
 }
 
+/// Un objet exact (`objet_rancon_exact`), ses chemins décodés et ses empreintes en hexadécimal.
+#[derive(Debug, PartialEq, Eq)]
+struct Exact {
+    programme: String,
+    empreinte: String,
+    /// Le script et son empreinte, pour un interpréteur.
+    script: Option<(String, String)>,
+}
+
+/// Les champs d'un objet exact ; `None` : pas cette forme (chaque chemin absolu, chaque empreinte entière).
+fn exact(objet: &str) -> Option<Exact> {
+    let champs: Vec<&str> = objet.split('|').collect();
+    let hex = |e: &str| champ_empreinte(e).then(|| e.trim_start_matches("sha256:").to_string());
+    let absolu = |c: &str| decoder_chemin(c).filter(|c| c.starts_with('/'));
+    match champs.as_slice() {
+        [p, e] => Some(Exact {
+            programme: absolu(p)?,
+            empreinte: hex(e)?,
+            script: None,
+        }),
+        [p, e, s, es] => Some(Exact {
+            programme: absolu(p)?,
+            empreinte: hex(e)?,
+            script: Some((absolu(s.strip_prefix("script:")?)?, hex(es)?)),
+        }),
+        _ => None,
+    }
+}
+
 /// Le chemin du programme d'un objet exact (`objet_rancon_exact`), décodé ; `None` : pas cette forme.
 fn programme_exact(objet: &str) -> Option<String> {
-    let champs: Vec<&str> = objet.split('|').collect();
-    let bon = match champs.as_slice() {
-        [_, e] => champ_empreinte(e),
-        [_, e, s, es] => {
-            champ_empreinte(e)
-                && champ_empreinte(es)
-                && s.strip_prefix("script:")
-                    .and_then(decoder_chemin)
-                    .is_some_and(|c| c.starts_with('/'))
-        }
-        _ => false,
-    };
-    let programme = decoder_chemin(champs.first()?)?;
-    (bon && programme.starts_with('/')).then_some(programme)
+    exact(objet).map(|e| e.programme)
 }
 
 /// Ce que désigne l'objet d'une clé de rançongiciel pour retrouver le processus (`blocage::menaces::designer`) : le
@@ -473,26 +489,76 @@ fn genre_de_la_cle(cle: &str, genre: &str) -> bool {
 }
 
 /// Ce que désigne la clé d'une alerte, à montrer avant de la déclarer normale : le titre et le texte se lisent
-/// dans un journal que tout programme du compte peut écrire, la clé dit ce qui sera vraiment tu.
-/// Une clé exacte de rançongiciel se montre coupée à ses « | » et chaque empreinte à ses 12 premiers chiffres : d'un
-/// seul tenant, elle débordait des 76 colonnes, et la coupe à 160 caractères cachait le script.
-fn concerne(cle: &str) -> String {
+/// dans un journal que tout programme du compte peut écrire, la clé dit ce qui sera vraiment tu. Une ligne par champ
+/// pour une clé exacte de rançongiciel (`concerne_exacte`) ; sinon la clé, coupée à 160 caractères.
+fn concerne(cle: &str) -> Vec<String> {
     const MAX: usize = 160;
-    let lisible = if cle.strip_prefix(RANCON).is_some_and(|o| programme_exact(o).is_some()) {
-        cle.split('|')
-            .map(|champ| match champ.strip_prefix("sha256:") {
-                Some(h) => format!("sha256:{}…", h.get(..12).unwrap_or(h)),
-                None => champ.to_string(),
-            })
-            .collect::<Vec<_>>()
-            .join(" | ")
-    } else {
-        cle.to_string()
-    };
-    let montre = affichable(&lisible);
-    match montre.char_indices().nth(MAX) {
+    if let Some(lignes) = concerne_exacte(cle) {
+        return lignes;
+    }
+    let montre = affichable(cle);
+    let montre = match montre.char_indices().nth(MAX) {
         Some((i, _)) => format!("{}…", &montre[..i]),
         None => montre,
+    };
+    vec![trf!("Concerne : {montre}", "Concerns: {montre}")]
+}
+
+/// Un chemin montré entier jusqu'à `CHEMIN_MAX` caractères ; au-delà, coupé au milieu, sa fin (le nom du fichier)
+/// gardée : deux scripts d'un même dossier profond ne se montrent jamais pareils.
+const CHEMIN_MAX: usize = 200;
+
+fn chemin_montre(chemin: &str) -> String {
+    let montre = affichable(chemin);
+    let n = montre.chars().count();
+    if n <= CHEMIN_MAX {
+        return montre;
+    }
+    let debut: String = montre.chars().take(40).collect();
+    let fin: String = montre
+        .chars()
+        .skip(n.saturating_sub(CHEMIN_MAX.saturating_sub(41)))
+        .collect();
+    format!("{debut}…{fin}")
+}
+
+/// Une clé exacte de rançongiciel, ligne par ligne : « Programme : » et « Script : », chacun son chemin décodé
+/// (`affichable`, `chemin_montre`) et le début de son empreinte. Un champ par ligne : un sosie de « | » dans un chemin
+/// ne fabrique pas de faux champ, et la coupe d'une longue ligne ne cache plus le script (relecture ES-1, passe 1).
+fn concerne_exacte(cle: &str) -> Option<Vec<String>> {
+    let e = exact(cle.strip_prefix(RANCON)?)?;
+    let court = |h: &str| format!("sha256:{}…", h.get(..12).unwrap_or(h));
+    let mut lignes = vec![
+        tr!(
+            "Concerne : veilleur | rancongiciel, programme exact",
+            "Concerns: watcher | ransomware, exact program"
+        )
+        .to_string(),
+        trf!(
+            "Programme : {} · {}",
+            "Program: {} · {}",
+            chemin_montre(&e.programme),
+            court(&e.empreinte)
+        ),
+    ];
+    if let Some((script, h)) = &e.script {
+        lignes.push(trf!(
+            "Script : {} · {}",
+            "Script: {} · {}",
+            chemin_montre(script),
+            court(h)
+        ));
+    }
+    Some(lignes)
+}
+
+/// Les lignes de `concerne`, en gris sous une alerte : coupées à la largeur, au milieu d'un chemin s'il le faut
+/// (`envelopper_exact`) ; rien ne dépasse `LARGEUR`.
+fn montrer_concerne(cle: &str) {
+    for ligne in concerne(cle) {
+        for l in envelopper_exact(&ligne, LARGEUR.saturating_sub(5)) {
+            println!("     {GRIS}{l}{RESET}");
+        }
     }
 }
 
@@ -599,6 +665,7 @@ pub(crate) fn section() {
                 5,
                 "",
             );
+            montrer_concerne(cle);
             println!("     {GRIS}{etat}{RESET}");
         }
     }
@@ -626,7 +693,7 @@ pub(crate) fn section() {
                 "",
             );
             if let Some(cle) = &a.cle {
-                afficher_aligne("     ", &trf!("Concerne : {}", "Concerns: {}", concerne(cle)), 5, GRIS);
+                montrer_concerne(cle);
                 if jamais {
                     afficher_aligne(
                         &format!("     {}⚠{RESET} ", couleur(crate::risk::Niveau::Eleve)),
@@ -686,8 +753,27 @@ pub(crate) fn section() {
             ));
         }
     }
-    // Une alerte d'agent ne se tait qu'après une confirmation à part, son prix redit : jamais par un numéro tapé
-    // parmi d'autres.
+    // Une clé exacte de rançongiciel se relit avant d'être déclarée : une alerte forgée dans le journal pouvait lier le
+    // vrai chemin d'un script de la personne à l'empreinte d'une version piégée.
+    let faits: Vec<_> = faits
+        .into_iter()
+        .filter(|(cle, choix)| {
+            choix.is_none() || encore_la(cle, empreinte_au_chemin) || {
+                afficher_aligne(
+                    "  ✖ ",
+                    tr!(
+                        "Le fichier à ce chemin n'est plus celui de l'alerte (ou ne se relit pas) : elle n'est pas déclarée normale.",
+                        "The file at this path is no longer the one in the alert (or cannot be read again): it is not declared normal."
+                    ),
+                    4,
+                    "",
+                );
+                false
+            }
+        })
+        .collect();
+    // Une alerte d'agent ou de rançongiciel ne se tait qu'après une confirmation à part, son prix redit : jamais par
+    // un numéro tapé parmi d'autres.
     let faits = confirmes(faits, confirmer_le_prix);
     if faits.is_empty() {
         return;
@@ -714,13 +800,53 @@ pub(crate) fn section() {
     }
 }
 
+/// Une clé exacte de rançongiciel désigne-t-elle encore les fichiers à leur chemin : `relire` redonne pour le
+/// programme et le script l'empreinte de la clé ? `true` aussi pour toute autre clé (rien à relire).
+fn encore_la(cle: &str, relire: impl Fn(&str) -> Option<[u8; 32]>) -> bool {
+    let Some(e) = cle.strip_prefix(RANCON).and_then(exact) else {
+        return true;
+    };
+    let pareil =
+        |chemin: &str, attendu: &str| relire(chemin).is_some_and(|h| crate::protection::empreintes::hex(&h) == attendu);
+    pareil(&e.programme, &e.empreinte) && e.script.as_ref().is_none_or(|(s, h)| pareil(s, h))
+}
+
+/// L'empreinte du fichier à `chemin`, liens suivis, comme le veilleur la prend (64 Mio et 2 s au plus, jamais sur
+/// FUSE) ; `None` : absent, trop gros, illisible. Hors de Linux, aucune clé exacte de rançongiciel n'existe : rien.
+#[cfg(target_os = "linux")]
+fn empreinte_au_chemin(chemin: &str) -> Option<[u8; 32]> {
+    use crate::protection::sources::{DELAI_VEILLEUR, TAILLE_MAX_VEILLEUR, chemin_et_empreinte};
+    match chemin_et_empreinte(std::path::PathBuf::from(chemin), TAILLE_MAX_VEILLEUR, DELAI_VEILLEUR)? {
+        Ok((_, e)) => Some(e),
+        Err(_) => None,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn empreinte_au_chemin(_: &str) -> Option<[u8; 32]> {
+    None
+}
+
 /// Le prix de déclarer normale une alerte d'agent d'IA du veilleur (`veilleur|agent|<agent>|<suite>`, voir
-/// `veilleur::juger_agent`) : ce qui se taira avec elle, dit là où la personne décide. `None` : une autre alerte, ou
-/// une qui ne se déclare pas normale (`jamais_normale`). Le bilan ne lit pas cette liste : il montre encore l'agent
-/// s'il tourne pendant un bilan (`chasse::juger_agents`).
+/// `veilleur::juger_agent`), ou une clé exacte de rançongiciel (plus de gel ni d'arrêt) : ce qui se taira avec elle,
+/// dit là où la personne décide. `None` : une autre alerte, ou une qui ne se déclare pas normale (`jamais_normale`).
+/// Le bilan ne lit pas cette liste : il montre encore l'agent s'il tourne pendant un bilan (`chasse::juger_agents`).
 fn prix(cle: &str) -> Option<String> {
     if jamais_normale(cle) {
         return None;
+    }
+    if let Some(e) = cle.strip_prefix(RANCON).and_then(exact) {
+        return Some(if e.script.is_some() {
+            trf!(
+                "Prix : ce programme exact et ce script, tant qu'ils restent inchangés, ne seront plus gelés ni arrêtés pendant {DUREE_JOURS} jours, même s'ils chiffrent vos fichiers (s'il lance un autre programme, le tout reste gelé).",
+                "Cost: this exact program and this script, as long as they stay unchanged, will no longer be frozen or stopped for {DUREE_JOURS} days, even if they encrypt your files (if it starts another program, everything is still frozen)."
+            )
+        } else {
+            trf!(
+                "Prix : ce programme exact, tant qu'il reste inchangé, ne sera plus gelé ni arrêté pendant {DUREE_JOURS} jours, même s'il chiffre vos fichiers (s'il lance un autre programme, le tout reste gelé).",
+                "Cost: this exact program, as long as it stays unchanged, will no longer be frozen or stopped for {DUREE_JOURS} days, even if it encrypts your files (if it starts another program, everything is still frozen)."
+            )
+        });
     }
     let (agent, suite) = cle.strip_prefix("veilleur|agent|")?.split_once('|')?;
     let agent = affichable(agent);
@@ -750,7 +876,7 @@ fn prix(cle: &str) -> Option<String> {
     ))
 }
 
-/// Les choix gardés : une alerte d'agent à déclarer normale (`prix`) ne l'est que si `confirmer(titre, prix)` le
+/// Les choix gardés : une alerte d'agent ou de rançongiciel à déclarer normale (`prix`) ne l'est que si `confirmer(titre, prix)` le
 /// dit, une qui ne se déclare pas normale (`jamais_normale`) jamais ; un oubli, ou une autre alerte, passe tel quel.
 fn confirmes(
     faits: Vec<(String, Option<Normale>)>,
@@ -766,7 +892,7 @@ fn confirmes(
         .collect()
 }
 
-/// La confirmation à part du prix d'une alerte d'agent : seule « Oui » la retient ; Échap, Entrée, une fin de lecture
+/// La confirmation à part du prix d'une alerte d'agent ou de rançongiciel : seule « Oui » la retient ; Échap, Entrée, une fin de lecture
 /// ou une autre réponse : rien ne change pour elle.
 fn confirmer_le_prix(titre: &str, prix: &str) -> bool {
     use crate::selection::{Ligne, choisir_sans_defaut};
@@ -1138,8 +1264,11 @@ mod tests {
         let r = recentes(&journal, &Normales::default(), jour);
         let cles: Vec<&str> = r.iter().filter_map(|a| a.cle.as_deref()).collect();
         assert_eq!(cles, ["veilleur|203.0.113.8:443", "blocage|connexion:203.0.113.7"]);
-        assert_eq!(concerne("blocage|x\x1b[2Jy"), affichable("blocage|x\x1b[2Jy"));
-        assert!(concerne(&"a".repeat(400)).ends_with('…'));
+        assert_eq!(
+            concerne("blocage|x\x1b[2Jy"),
+            [format!("Concerne : {}", affichable("blocage|x\x1b[2Jy"))]
+        );
+        assert!(concerne(&"a".repeat(400))[0].ends_with('…'));
     }
 
     /// ES-1 A : la forme des clés de rançongiciel. Un chemin choisi par le programme (« | », « % ») ne fabrique jamais
@@ -1235,10 +1364,92 @@ mod tests {
         assert_eq!(pourquoi_jamais_normale(&script), NonLie::Script.pourquoi());
         assert_eq!(
             concerne(&exacte),
-            "veilleur | rancongiciel | /usr/bin/outil | sha256:070707070707…"
+            [
+                "Concerne : veilleur | rancongiciel, programme exact",
+                "Programme : /usr/bin/outil · sha256:070707070707…"
+            ]
         );
         let faits = vec![(script, Some(normale("2026-12-11")))];
         assert_eq!(confirmes(faits, |_, _| true), []);
+    }
+
+    /// ES-1 passe 2 (cles-8, textes-01, textes-08) : une clé exacte se montre un champ par ligne, chemin entier ; un
+    /// script de 120 caractères garde son nom et son empreinte, un programme de plus de 200 caractères est coupé au
+    /// milieu, la fin gardée.
+    #[test]
+    fn rancongiciel_exact_montre_ligne_par_ligne() {
+        let script = format!("/home/alice/{}/sauvegarde-chiffree.py", "d".repeat(85));
+        assert_eq!(script.chars().count(), 120);
+        let programme = format!("/opt/{}/chiffreur", "p".repeat(220));
+        let cle = format!(
+            "{RANCON}{}",
+            objet_rancon_exact(&programme, &[1; 32], Some((&script, &[2; 32])))
+        );
+        let lignes = concerne(&cle);
+        assert_eq!(lignes.len(), 3, "{lignes:?}");
+        assert_eq!(lignes[2], format!("Script : {script} · sha256:020202020202…"));
+        assert!(lignes[1].starts_with("Programme : /opt/ppp") && lignes[1].contains("…pppp"));
+        assert!(
+            lignes[1].ends_with("/chiffreur · sha256:010101010101…"),
+            "{}",
+            lignes[1]
+        );
+        // Un sosie de « | » dans un chemin reste dans sa ligne.
+        let sosie = format!(
+            "{RANCON}{}",
+            objet_rancon_exact("/tmp/a\u{2502} script:/home/alice/x.py", &[3; 32], None)
+        );
+        assert_eq!(concerne(&sosie).len(), 2);
+    }
+
+    /// ES-1 passe 2 (textes-02) : déclarer normale une clé exacte de rançongiciel a son prix (plus de gel ni d'arrêt),
+    /// et passe par la confirmation à part.
+    #[test]
+    fn rancongiciel_exact_a_son_prix() {
+        let seul = format!("{RANCON}{}", objet_rancon_exact("/usr/bin/outil", &[7; 32], None));
+        let script = format!(
+            "{RANCON}{}",
+            objet_rancon_exact("/usr/bin/python3", &[7; 32], Some(("/home/alice/s.py", &[8; 32])))
+        );
+        for cle in [&seul, &script] {
+            let p = prix(cle).expect("pas de prix");
+            assert!(
+                p.contains("ne seront plus gelés ni arrêtés") || p.contains("ne sera plus gelé ni arrêté"),
+                "{p}"
+            );
+            let faits = vec![(cle.clone(), Some(normale("2026-12-11")))];
+            assert_eq!(confirmes(faits.clone(), |_, _| false), [], "retenue sans confirmation");
+            assert_eq!(confirmes(faits, |_, _| true).len(), 1);
+        }
+    }
+
+    /// ES-1 passe 2 (cles-6) : avant d'être déclarée, une clé exacte se relit à ses chemins ; une alerte forgée (le
+    /// vrai chemin, une autre empreinte) ou un fichier parti est refusé.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rancongiciel_relu_avant_le_choix() {
+        let d = crate::essais::Jetable::nouveau("normales-relu");
+        let (p, s) = (d.join("outil"), d.join("voulu.py"));
+        std::fs::write(&p, "programme").unwrap();
+        std::fs::write(&s, "script").unwrap();
+        let (p, s) = (p.canonicalize().unwrap(), s.canonicalize().unwrap());
+        let h =
+            |f: &std::path::Path| crate::protection::empreintes::sha256_de(std::fs::File::open(f).unwrap()).unwrap();
+        let (hp, hs) = (h(&p), h(&s));
+        let cle = |hs: &[u8; 32]| {
+            format!(
+                "{RANCON}{}",
+                objet_rancon_exact(&p.to_string_lossy(), &hp, Some((&s.to_string_lossy(), hs)))
+            )
+        };
+        assert!(encore_la(&cle(&hs), empreinte_au_chemin));
+        assert!(
+            !encore_la(&cle(&[0xab; 32]), empreinte_au_chemin),
+            "alerte forgée retenue"
+        );
+        assert!(encore_la("veilleur|203.0.113.8:443", empreinte_au_chemin));
+        std::fs::remove_file(&s).unwrap();
+        assert!(!encore_la(&cle(&hs), empreinte_au_chemin), "script parti, choix retenu");
     }
 
     /// Un outil de chiffrement voulu, alerté par la veille des fichiers : son alerte (genre « rancongiciel », clé du
