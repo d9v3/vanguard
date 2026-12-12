@@ -60,29 +60,33 @@ example, finds it, to rebuild it if needed.
   worst finding: ten libraries hit by a medium flaw no longer outweigh a firewall turned off; a rule at its cap is
   stated under the grade. Flaws in the libraries of your projects' `Cargo.lock` files (COM-CHN-002) have their own
   grade, “Code projects”, shown next to the computer's and counted in the Overall (terminal, HTML and Markdown
-  reports, `audit --json`: `note_projets`); with a partial reservation (some libraries judged, others not: offline,
-  advisory copy missing for an ecosystem), the grade is calculated on the judged libraries only and called “partial”
-  under it; a full reservation (nothing judged) gives no grade: “Code projects: no grade (checks could not be done)”
+  reports, `audit --json`: `note_projets`); with a partial reservation (some libraries compared with their records, others not: KEV catalog
+  or EPSS unreachable, packages from a remote source), the grade is calculated on the compared libraries only and
+  called “partial” under it, on the Overall line (“Overall (code projects: partial grade)”) and in `audit --json`
+  (`note_projets_partielle`); a full reservation (nothing judged) gives no grade: “Code projects: no grade (checks could not be done)”
   everywhere (`projets_sans_note`); a critical one is notified within the hour, once (the watch recognizes it by its
-  package and version, with or without a reservation); a malicious package or extension stays in the
+  package and version, with or without a reservation, and keeps a vanished critical one in memory only when the
+  critical ones could not be judged: KEV catalog or records not read, full reservation, rule down); a malicious package or extension stays in the
   computer's grade. The Overall (the same in the terminal, HTML and Markdown) is the lowest grade, and there is none
-  as soon as an expected grade is missing: “Overall: no grade, the code projects grade is missing” (the missing grade
+  as soon as an expected grade is missing: “Overall: no grade, missing the code projects grade” (the missing grade
   named, in a warning color, the same sentence everywhere). A RustSec “unmaintained” notice alone, without a CVE, a
   GHSA identifier (aliases or related advisories) or a severity, is information; a
   real flaw, unsound code, a notice or an advisory carrying a CVE keep their severity, a CVE in the KEV catalog stays
   critical. A change to /etc/sudoers, sudoers.d or PAM is high, named first, when Vanguard can read them: without
   administrator rights, sudoers.d cannot be listed and sudoers is tracked by size and date only, and the check says
   so apart, not checked. `vanguard integrite` also states the part it did not read (files tracked by their date,
-  unreadable folders, /etc/shadow and gshadow counted apart) instead of “identical” for everything, and keeps the
+  unreadable folders, /etc/shadow and gshadow counted apart; on Windows, without mentioning sudoers.d or
+  administrator rights) instead of “identical” for everything, and keeps the
   notice of a reference adopted without an earlier seal. A decoy list, a reference or a manifest expected by its seal
   is high, as unreadable, only when the file system proves it (permission denied, not a plain file, size beyond its
-  bound), after a second read; otherwise an unchecked doubt. An installed program whose list of copies is itself in
-  doubt is stated as such (medium). Under the computer's and projects' grades (terminal, HTML, Markdown): the points given back
+  bound), after a second read, in the check as in `vanguard integrite --json`; otherwise an unchecked doubt. Offline,
+  an installed program whose list of copies is itself in doubt is stated as such (medium); online, an unchecked
+  doubt. Under the computer's and projects' grades (terminal, HTML, Markdown): the points given back
   by “this is normal for me” choices (nothing is fixed); after “Since the last check”, what the rules added to
   Vanguard since then take (each check keeps its rule registry), and once, that the calculation changed (also when
   helping a relative), also for the network audit grade; the HTML report's curve marks with a dashed line the check
   where the calculation changed. “Since the last check” calls “fixed” only what was checked this time (otherwise “not
-  checked this time”); a problem still there as information is “as info”, a problem whose text changed with the new
+  checked this time”, also when a rule did not run); a problem still there as information is “as info”, a problem whose text changed with the new
   calculation “reworded”. In the reports, a medium or high doubt keeps its level next to the “not checked” badge.
   Limits: a sudo or PAM change
   made by an update is high too, as it is not yet matched to its package; the window does not show the code projects
@@ -90,7 +94,12 @@ example, finds it, to rebuild it if needed.
   calculation; the points given back by “normal” choices are not yet stated under the network audit grades; on the
   computer, the one-third rule counts findings, not rules (one more checked problem can give it a grade back); a file
   made unreadable after the seals were remade without it stays an unchecked doubt (“seals remade” is high for 30 days
-  only).
+  only); on Windows, a Vanguard file held open without sharing by another program stays a 0-point doubt while it is
+  held; a second KEV catalog flaw on the same library and version is not notified again within the hour (the check
+  states it); when created and with “--accept”, `vanguard integrite` does not yet name a folder it cannot list (the
+  next check does); when a rule did not run, every vanished problem without a key is “not checked this time”;
+  “Since the last check” takes two libraries whose names differ only by a digit (sha2, sha3) for the same problem,
+  and on the first check of the new calculation, a new problem in a reworded category is called “reworded”.
 - **Terminal: colors only in a terminal, and NO_COLOR honored.** Through a pipe, into a file or a log, Vanguard's
   output no longer carries color codes; NO_COLOR set and not empty (no-color.org) removes them from a terminal too,
   keeping bold. On Windows, a console that does not understand these codes no longer receives them.
