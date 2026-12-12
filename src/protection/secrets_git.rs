@@ -618,10 +618,37 @@ enum Partiel {
     SansGitleaks,
 }
 
+/// gitleaks prêt à relire `depot`, sans les réglages que le compte lui donnerait pour tous les dépôts : aucune
+/// variable `GITLEAKS_*` (`GITLEAKS_CONFIG`, `GITLEAKS_CONFIG_TOML` : ses règles et ses exceptions, lues avant tout
+/// fichier ; cmd/root.go de la 8.30), et lancé depuis le dossier des rapports, qui n'a que ceux de Vanguard : son
+/// `.gitleaksignore` du dossier courant (`-i`, « . » par défaut) n'est plus celui d'où Vanguard est lancé. Même garde
+/// que trivy (`conteneurs::trivy_propre`), avec celle de git (`garder`).
+/// raccourci : gitleaks lit encore le `.gitleaks.toml` et le `.gitleaksignore` du dépôt relu (sans option pour les
+/// couper) ; ils ne valent que pour ce dépôt, et les règles de Vanguard le relisent en entier quoi qu'ils disent. À
+/// améliorer si un dépôt cloné s'en sert pour cacher ses propres secrets : `--config` vers les règles par défaut.
+fn commande_gitleaks(
+    c: &Complement,
+    depot: &Path,
+    rapport: &Path,
+    environnement: impl IntoIterator<Item = OsString>,
+) -> Command {
+    let mut commande = Command::new(&c.gitleaks);
+    garder(&mut commande);
+    for nom in environnement {
+        if nom.to_string_lossy().to_ascii_uppercase().starts_with("GITLEAKS_") {
+            commande.env_remove(nom);
+        }
+    }
+    commande
+        .current_dir(&c.rapports)
+        .args(arguments(&c.aide, depot, rapport));
+    commande
+}
+
 fn par_gitleaks(c: &Complement, depot: &Path, rapport: &Path) -> Option<Vec<Fuite>> {
     // gitleaks lance lui-même git sur le dépôt, avec l'environnement qu'il reçoit : la même garde que `historique`.
     let lance = crate::commande::lancer(
-        garder(&mut Command::new(&c.gitleaks)).args(arguments(&c.aide, depot, rapport)),
+        &mut commande_gitleaks(c, depot, rapport, std::env::vars_os().map(|(nom, _)| nom)),
         300,
     );
     let lu = std::fs::read_to_string(rapport).ok().and_then(|t| lire_rapport(&t));
@@ -1455,6 +1482,73 @@ mod tests {
         let traces = std::fs::read_to_string(jetable.join("traces")).unwrap_or_default();
         assert_eq!(traces, "", "programmes lancés");
         let _ = std::fs::remove_dir_all(&jetable);
+    }
+
+    /// Posée dans le processus relancé par `gitleaks_sans_reglages_du_compte` : le faux gitleaks à appeler.
+    #[cfg(target_os = "linux")]
+    const RELANCE_GITLEAKS: &str = "VANGUARD_ESSAI_GITLEAKS_PROPRE";
+
+    /// Même défaut que trivy (ES-1) : gitleaks lit `GITLEAKS_CONFIG` et `GITLEAKS_CONFIG_TOML` (des règles et des
+    /// exceptions pour TOUS les dépôts relus), et le `.gitleaksignore` de son dossier courant (`-i`, « . » par défaut,
+    /// cmd/root.go de la 8.30). Lancé avec ces variables et depuis un dossier qui a ce fichier, le faux gitleaks ne doit
+    /// recevoir aucune `GITLEAKS_*`, ni tourner dans ce dossier.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn gitleaks_sans_reglages_du_compte() {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(faux) = std::env::var_os(RELANCE_GITLEAKS) {
+            let faux = PathBuf::from(faux);
+            let rapports = crate::protection::isoler::dossier_jetable().unwrap();
+            let depot = faux.parent().unwrap().to_path_buf();
+            let complement = Complement {
+                gitleaks: faux,
+                aide: "Available Commands:\n  git         scan git repositories for secrets\n".into(),
+                rapports,
+            };
+            let rapport = complement.rapports.join("0.json");
+            println!("gitleaks:{:?}", par_gitleaks(&complement, &depot, &rapport));
+            return;
+        }
+        let d = crate::essais::Jetable::nouveau("gitleaks-propre");
+        let trace = d.join("trace.txt");
+        let faux = d.join("gitleaks");
+        std::fs::write(
+            &faux,
+            format!(
+                "#!/bin/sh\n{{ echo \"cwd=$(pwd -P)\"; env | grep '^GITLEAKS_' | sed 's/^/env=/'; }} >> '{}'\n\
+                 prec=''\nfor a in \"$@\"; do\n  [ \"$prec\" = --report-path ] && echo '[]' > \"$a\"\n  prec=\"$a\"\ndone\n",
+                trace.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&faux, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let piege = d.join("projet");
+        std::fs::create_dir_all(&piege).unwrap();
+        std::fs::write(piege.join(".gitleaksignore"), "inventee:fichier:regle:1\n").unwrap();
+        let s = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "protection::secrets_git::tests::gitleaks_sans_reglages_du_compte",
+                "--nocapture",
+            ])
+            .current_dir(&piege)
+            .env(RELANCE_GITLEAKS, &faux)
+            .env("GITLEAKS_CONFIG", piege.join("regles.toml"))
+            .env("GITLEAKS_CONFIG_TOML", "title = \"inventee\"")
+            .output()
+            .unwrap();
+        let sortie = String::from_utf8_lossy(&s.stdout);
+        assert!(s.status.success() && sortie.contains("gitleaks:Some([])"), "{sortie}");
+        let trace = std::fs::read_to_string(&trace).unwrap();
+        assert!(
+            !trace.contains("env="),
+            "une variable GITLEAKS_ arrive à gitleaks : {trace}"
+        );
+        let cwd = trace.lines().find_map(|l| l.strip_prefix("cwd=")).unwrap_or_default();
+        assert!(
+            !cwd.is_empty() && Path::new(cwd) != piege.canonicalize().unwrap(),
+            "dossier courant hérité (son .gitleaksignore lu) : {trace}"
+        );
     }
 
     /// Le vrai gitleaks écrit son rapport même quand son git a échoué, puis sort avec le code 1 : ce rapport vide ne
