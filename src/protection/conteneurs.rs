@@ -482,11 +482,13 @@ mod tests {
             Path::new("/neutre"),
             ["TRIVY_IGNOREFILE", "trivy_cache_dir", "HOME", "XTRIVY_A"].map(OsString::from),
         );
-        let retirees: Vec<_> = c
+        // Triées : sous Windows, `get_envs` les rend dans l'ordre des noms sans tenir compte de la casse.
+        let mut retirees: Vec<_> = c
             .get_envs()
             .filter(|(_, v)| v.is_none())
             .map(|(n, _)| n.to_owned())
             .collect();
+        retirees.sort();
         assert_eq!(retirees, ["TRIVY_IGNOREFILE", "trivy_cache_dir"].map(OsString::from));
         assert_eq!(c.get_current_dir(), Some(Path::new("/neutre")));
         assert!(aide_propre("  --disable-telemetry   x\n  --skip-version-check  y"));

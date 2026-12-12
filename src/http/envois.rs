@@ -214,6 +214,11 @@ const PAS_DES_DESTINATIONS: &[(&str, &str, &str)] = &[
     ("audit/dns_tls.rs", "org.gnome.system.proxy", "réglages de GNOME, lus"),
     ("reseau/listes_noires.rs", "dnsbl.dronebl", "début de zone, comparé"),
     (
+        "machine/linux/veilleur.rs",
+        "ld.so",
+        "nom du chargeur dynamique, comparé au programme lancé",
+    ),
+    (
         "reseau/ping.rs",
         "8.0.0.0",
         "en-tête ICMP (type 8, écho), pas une adresse",

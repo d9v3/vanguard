@@ -3180,7 +3180,7 @@ fn programme_du_groupe(pid: u32) -> (String, Option<PathBuf>) {
     (nom, chemin)
 }
 
-/// Au plus autant d'octets de /proc/<pid>/cmdline relus pour trouver le script d'un interpréteur : au-delà, le script
+/// Au plus autant d'octets de `/proc/<pid>/cmdline` relus pour trouver le script d'un interpréteur : au-delà, le script
 /// n'est pas lu (`NonLie::Script`).
 const CMDLINE_RANCON: u64 = 64 << 10;
 
@@ -3201,10 +3201,10 @@ fn porteur(nom: &str) -> bool {
 /// (`normales::NonLie`), qui ne se déclare jamais normal : programme illisible ou trop gros (64 Mio, 2 s par
 /// empreinte), effacé ou remplacé depuis son lancement, porteur d'un autre (`porteur`, lanceur), interpréteur sans
 /// script lisible (code dans la ligne, module, script effacé, arguments de plus de 64 Kio).
-/// raccourci : le script vient des arguments du processus (/proc/<pid>/cmdline), que le processus peut réécrire
+/// raccourci : le script vient des arguments du processus (`/proc/<pid>/cmdline`), que le processus peut réécrire
 /// lui-même (setproctitle) ; un script piégé qui connaît le script déclaré normal peut s'en donner le nom et l'emprunter
 /// tant que ce script est à son chemin, inchangé. Le noyau n'atteste que l'interpréteur. À améliorer en liant aussi un
-/// descripteur ouvert du script (/proc/<pid>/fd), quand l'interpréteur le garde (bash le fait, python non).
+/// descripteur ouvert du script (`/proc/<pid>/fd`), quand l'interpréteur le garde (bash le fait, python non).
 fn objet_rancon(pid: u32) -> String {
     use crate::protection::normales::{NonLie, objet_rancon_exact, objet_rancon_non_lie};
     use crate::protection::sources::{DELAI_VEILLEUR, TAILLE_MAX_VEILLEUR};
@@ -3268,7 +3268,7 @@ fn objet_rancon(pid: u32) -> String {
     }
 }
 
-/// Les arguments du processus `pid` (/proc/<pid>/cmdline, vides compris, à leur place) ; `None` : illisibles, pas de
+/// Les arguments du processus `pid` (`/proc/<pid>/cmdline`, vides compris, à leur place) ; `None` : illisibles, pas de
 /// l'UTF-8, ou plus de `CMDLINE_RANCON` octets (le script peut être au-delà).
 fn arguments_bornes(pid: u32) -> Option<Vec<String>> {
     use std::io::Read;
@@ -5730,7 +5730,7 @@ mod tests {
     }
 
     /// ES-1 A : deux scripts du même interpréteur. Déclarer normal le rançongiciel de l'un (un outil de chiffrement
-    /// voulu) ne doit pas taire l'autre : la clé visait le chemin de l'interpréteur (/proc/<pid>/exe), et un « normal »
+    /// voulu) ne doit pas taire l'autre : la clé visait le chemin de l'interpréteur (`/proc/<pid>/exe`), et un « normal »
     /// taisait tout rançongiciel du même interpréteur 90 jours. Le même script réécrit (autre empreinte) non plus.
     #[test]
     fn rancongiciel_normal_ne_tait_pas_un_autre_script() {
