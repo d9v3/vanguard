@@ -27972,9 +27972,11 @@ mod tests {
             assert_eq!(c.probleme, Some(Niveau::Eleve), "{dossier} : {}", c.message);
             assert!(c.message.contains("générateur"), "{}", c.message);
             assert!(c.message.contains("/agent"), "{}", c.message);
+            // Par la fin du chemin telle que le message l'écrit (« ~/.config/systemd/user-generators/note » sous le
+            // dossier du compte, le chemin entier ailleurs) : le dossier de l'essai peut lui-même contenir « note »,
+            // jamais « generators/note ».
             assert!(
-                // Par le chemin entier : le dossier de l'essai peut lui-même contenir « note ».
-                !c.message.contains(&format!("{dossier}/note")) && !c.message.contains(&format!("{dossier}/masque")),
+                !c.message.contains("generators/note") && !c.message.contains("generators/masque"),
                 "{}",
                 c.message
             );
