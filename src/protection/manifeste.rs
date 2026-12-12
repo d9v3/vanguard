@@ -2503,10 +2503,10 @@ mod tests {
         crate::sceau::ecrire_dans(&base, crate::sceau::APPRIS, b"{}").unwrap();
         let reference = reference_ecrite(&base, Some("1A2B-3C4D"));
         std::fs::create_dir_all(&reference).unwrap();
-        if let Some(d) = douteuse(&reference) {
-            let c = reference_douteuse(&d);
-            assert!(!c.verifie, "{}", c.message);
-        }
+        // Un doute exigé (note NOTE-1, passe 4, verite-09) : un `None` y serait un silence, pas un cas légitime.
+        let d = douteuse(&reference).expect("un dossier à la place de la référence : un doute");
+        let c = reference_douteuse(&d);
+        assert!(!c.verifie, "{}", c.message);
         let _ = std::fs::remove_dir_all(&base);
         let _ = std::fs::remove_dir_all(&racine);
     }

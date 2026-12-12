@@ -1037,6 +1037,11 @@ fn cle(probleme: &str) -> String {
 /// encore au suivant, sans faire de tout un « nouveau » ; un logiciel dont la version change sans être à jour
 /// (« perimes:chrome@150.0.1.2 » puis « @150.0.1.9 ») reste le même problème, pas un « réglé » suivi d'un
 /// « nouveau ». L'apprentissage, lui, garde la clé exacte : déclarer normale une version ne tait pas la suivante.
+///
+/// raccourci : les chiffres du NOM tombent aussi, pas seulement ceux de la version : deux bibliothèques qui ne
+/// diffèrent que par un chiffre (« paquet:sha2@0.9.1 », « paquet:sha3@0.8.2 ») sont le même problème ici, le passage
+/// de l'une à l'autre n'est dit ni « réglé » ni « nouveau » (le bilan liste toujours la faille ; la surveillance
+/// horaire compare les clés exactement). À corriger en ne masquant que la partie après le dernier « @ ».
 fn meme_probleme(a: (&str, Option<&str>), b: (&str, Option<&str>)) -> bool {
     match (a.1, b.1) {
         (Some(x), Some(y)) => cle(x) == cle(y),
@@ -1130,10 +1135,10 @@ pub fn calcul_change(avant: &Bilan) -> bool {
 /// bilan.
 pub fn afficher_calcul_change(avant: &Bilan) {
     if calcul_change(avant) {
+        // Sans numéro de version : une version sautée ferait nommer celle-ci au lieu de celle du changement.
         trp!(
-            "  {GRIS}Calcul de la note changé (Vanguard {}) : l'écart avec le dernier\n  bilan vient en partie du calcul, pas de l'ordinateur.{RESET}",
-            "  {GRIS}Grade calculation changed (Vanguard {}): the gap with the last\n  check comes partly from the calculation, not the computer.{RESET}",
-            env!("CARGO_PKG_VERSION")
+            "  {GRIS}Calcul de la note changé depuis le dernier bilan : l'écart avec lui\n  vient en partie du calcul, pas de l'ordinateur.{RESET}",
+            "  {GRIS}Grade calculation changed since the last check: the gap with it\n  comes partly from the calculation, not the computer.{RESET}"
         );
     }
 }
@@ -1206,16 +1211,27 @@ fn changements(avant: &Bilan, apres: &Bilan) -> (String, Vec<String>) {
             .any(|(texte, cle)| meme_probleme(*p, (texte.as_str(), cle.as_deref())))
     };
     // Et seulement si sa vérification a pu se faire cette fois : sa règle (tirée de sa clé), ou sans clé sa catégorie,
-    // n'a rendu aucun « non vérifié ». Sinon le problème a pu disparaître parce que rien n'a été lu.
+    // n'a rendu aucun « non vérifié ». Sinon le problème a pu disparaître parce que rien n'a été lu. Sans clé, une
+    // règle qui n'a pas tourné (plantage, délai, muette : un non vérifié « Audit » à son nom) suffit aussi : le bilan
+    // ne garde pas la règle d'un problème sans clé, elle était peut-être la sienne (sens prudent).
+    // raccourci : sans clé, une seule règle tombée rend « pas vérifié cette fois » tous les problèmes sans clé
+    // disparus ; à affiner en gardant la règle de chaque problème dans le bilan, à côté de `cles`.
     let pas_verifie = |p: &ProblemeLu<'_>| match p.1.map(|k| k.split('|').next().unwrap_or(k)) {
         Some(regle) => apres.non_verifies.iter().any(|(_, r)| r == regle),
-        None => apres.non_verifies.iter().any(|(c, _)| c == categorie_de(p.0)),
+        None => apres
+            .non_verifies
+            .iter()
+            .any(|(c, _)| c == categorie_de(p.0) || c == "Audit"),
     };
     let (en_info, regles): (Vec<ProblemeLu<'_>>, Vec<ProblemeLu<'_>>) = regles.into_iter().partition(encore_la);
     let (non_revus, regles): (Vec<ProblemeLu<'_>>, Vec<ProblemeLu<'_>>) = regles.into_iter().partition(pas_verifie);
     // Premier bilan d'un nouveau calcul : des textes ont changé avec la version. Un problème d'avant sans clé dont la
     // catégorie a encore un constat aujourd'hui (problème ou information), et un nouveau de la même catégorie, ne
     // sont ni « réglés » ni « nouveaux » à coup sûr : dits « reformulés », la ligne « calcul changé » dit pourquoi.
+    // raccourci : tout nouveau de la catégorie est reclassé, même une critique au nom d'une clé que le bilan d'avant
+    // ne pouvait pas porter (dite « reformulée », pas « nouvelle », une fois, au premier bilan du nouveau calcul) ; et
+    // sans note d'avant, la ligne « calcul changé » (`calcul_change`) ne sort pas. À borner (pas plus de nouveaux
+    // reclassés que de reformulés d'avant) si un prochain changement de calcul reformule encore des textes.
     let (reformules, regles, nouveaux) = if avant.calcul < CALCUL {
         let encore = |cat: &str| {
             apres.problemes.iter().any(|q| categorie_de(q) == cat)
@@ -1600,6 +1616,20 @@ mod tests {
             "{l:?}"
         );
         assert!(!l.iter().any(|l| l.contains("✔ réglé")), "{l:?}");
+        // Disparu, sans clé, quand une règle n'a pas tourné (délai dépassé : un non vérifié « Audit » à son nom) :
+        // elle était peut-être la sienne, pas réglé.
+        let tombee = crate::machine::Constat {
+            regle: "LNX-XXX-001",
+            ..crate::machine::impossible_par("Audit", crate::modele::Raison::Delai, "règle trop lente")
+        };
+        let apres = bilan(Some(&audit(vec![tombee])), None, None);
+        let l = lignes_de(&avant, &apres);
+        assert!(
+            l.iter()
+                .any(|l| l.contains("pas vérifié cette fois") && l.contains("8080")),
+            "{l:?}"
+        );
+        assert!(!l.iter().any(|l| l.contains("✔ réglé")), "{l:?}");
         // Par sa clé : la règle qui n'a pas pu vérifier, pas une autre de la catégorie.
         let mut avant_cle = b(80, &["Pare-feu : coupé"]);
         avant_cle.calcul = CALCUL;
@@ -1652,6 +1682,38 @@ mod tests {
             l.iter().any(|l| l.contains("✔ réglé")) && l.iter().any(|l| l.contains("nouveau")),
             "{l:?}"
         );
+        // Note NOTE-1, passe 4 (verite-09) : un problème d'avant AVEC clé n'est jamais « reformulé » (sa clé le suit
+        // d'une version à l'autre) : disparu, il est réglé ; le résumé d'avant sans clé et le nouveau, qui en porte
+        // une, restent reformulés (le comportement voulu en 0.109).
+        let mut avant = b(
+            80,
+            &[
+                "Chaîne de développement : Et 3 autres bibliothèques Rust avec une faille connue.",
+                "Chaîne de développement : Bibliothèque Rust avec une faille connue : « lib-inventee » 1.0.0.",
+            ],
+        );
+        avant.cles = vec![None, Some("COM-CHN-002|paquet:lib-inventee@1.0.0".into())];
+        avant.empreinte_v2 = Some(empreinte_v2_de(&avant));
+        let mut apres = apres;
+        apres.cles = vec![Some("COM-CHN-002|reste:bibliotheques".into())];
+        apres.empreinte_v2 = Some(empreinte_v2_de(&apres));
+        let l: Vec<String> = changements(&avant, &apres).1.iter().map(|l| sans_couleurs(l)).collect();
+        assert_eq!(l.iter().filter(|l| l.contains("reformulé")).count(), 2, "{l:?}");
+        assert!(
+            l.iter().any(|l| l.contains("✔ réglé") && l.contains("lib-inventee")),
+            "{l:?}"
+        );
+    }
+
+    /// Note NOTE-1, passe 4 (verite-09) : le trait pointillé se pose sur le premier bilan du nouveau calcul, jamais
+    /// sur le dernier de l'ancien.
+    #[test]
+    fn premier_bilan_du_nouveau_calcul() {
+        let de = |calcul: u32| Bilan { calcul, ..b(80, &[]) };
+        assert_eq!(premier_du_nouveau_calcul(&[de(0), de(0), de(CALCUL)]), Some(2));
+        assert_eq!(premier_du_nouveau_calcul(&[de(0), de(CALCUL), de(CALCUL)]), Some(1));
+        assert_eq!(premier_du_nouveau_calcul(&[de(CALCUL), de(CALCUL)]), None);
+        assert_eq!(premier_du_nouveau_calcul(&[de(0), de(0)]), None);
     }
 
     fn b(machine: u32, problemes: &[&str]) -> Bilan {
