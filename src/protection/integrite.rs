@@ -205,8 +205,8 @@ fn enregistrer(etat: &Etat) -> bool {
 /// Le constat d'une référence qui ne peut pas servir : rien n'est comparé, et c'est dit, jamais « pas encore de
 /// référence » (qui ne compte pas comme un problème). Abîmée sous un sceau intact (un défaut de Vanguard), adoptée,
 /// ou illisible sans sceau qui l'attende : non vérifié, sans point retiré (`audit::score`). Changée hors de Vanguard,
-/// ou attendue par son sceau et illisible (`falsifiee`) : c'est un fait prouvé par le sceau, un problème ÉLEVÉ et
-/// vérifié ; sinon un programme qui change /etc/sudoers (élevé, `juger`) puis la référence ferait disparaître le
+/// ou attendue par son sceau et illisible, le système de fichiers le montrant (`sceau::illisible_prouve` :
+/// `falsifiee`) : c'est un fait prouvé, un problème ÉLEVÉ et vérifié ; sinon un programme qui change /etc/sudoers (élevé, `juger`) puis la référence ferait disparaître le
 /// risque de la note.
 fn douteuse(pourquoi: &str, falsifiee: bool) -> Constat {
     Constat {
@@ -295,11 +295,25 @@ fn constats_de(reference: Reference, actuel: impl FnOnce() -> Etat, dossiers_non
 
 /// La partie non lue, dite pareil au bilan et à « vanguard integrite ».
 fn phrase_non_lue(non_lus: &[String]) -> String {
-    trf!(
-        "Fichiers critiques non vérifiés sans droits d'administrateur : {}. Un fichier ajouté ou changé là n'est pas vu ici ; ce qui donne les droits d'administrateur (sudoers.d) en fait partie.",
-        "Critical files not checked without administrator rights: {}. A file added or changed there is not seen here; what grants administrator rights (sudoers.d) is part of it.",
-        resume(non_lus, 4, ", ")
-    )
+    phrase_non_lue_selon(non_lus, cfg!(target_os = "linux"))
+}
+
+/// `phrase_non_lue` pour Linux, ou pour Windows : là, ni sudoers.d ni cause affirmée (un fichier réservé aux
+/// administrateurs, ou tenu par un autre programme), seulement ce qui est suivi et ce qui échappe.
+fn phrase_non_lue_selon(non_lus: &[String], linux: bool) -> String {
+    if linux {
+        trf!(
+            "Fichiers critiques non vérifiés sans droits d'administrateur : {}. Un fichier ajouté ou changé là n'est pas vu ici ; ce qui donne les droits d'administrateur (sudoers.d) en fait partie.",
+            "Critical files not checked without administrator rights: {}. A file added or changed there is not seen here; what grants administrator rights (sudoers.d) is part of it.",
+            resume(non_lus, 4, ", ")
+        )
+    } else {
+        trf!(
+            "Fichiers critiques non lus en entier : {}. Ils ne sont suivis que par leur taille et leur date (ou pas du tout pour un dossier non listé) : un fichier changé là sans changer l'une ni l'autre n'est pas vu ici.",
+            "Critical files not read in full: {}. They are tracked by their size and date only (or not at all for a folder not listed): a file changed there without changing either is not seen here.",
+            resume(non_lus, 4, ", ")
+        )
+    }
 }
 
 /// « N fichiers identiques à la référence », à « vanguard integrite » : seulement ceux lus en entier quand une partie
@@ -580,6 +594,11 @@ pub fn verifier(accepter: bool) {
             }
         }
         _ => {
+            // raccourci : à la création et à « --accepter », la partie non lue n'est dite que par un compte discret
+            // des fichiers suivis par leur taille et leur date (comptés dans le total) ; un dossier suivi non listé
+            // (/etc/sudoers.d sans droits root) n'est pas nommé. Le bilan suivant le dit (`phrase_non_lue`). À
+            // aligner sur la branche de comparaison (`fichiers_lus`, `phrase_non_lue`) à la prochaine passe sur
+            // cette commande.
             if enregistrer(&actuel) {
                 trp!(
                     "  {VERT}✔{RESET} Référence enregistrée : {} fichiers critiques.",
@@ -1063,6 +1082,25 @@ mod tests {
             "1 fichiers lus identiques à la référence."
         );
         assert!(phrase_non_lue(&non_lus_cmd).contains("/etc/sudoers.d (dossier non listé)"));
+        // Note NOTE-1, passe 4 (risque-08, verite-06) : sudoers.d et les droits d'administrateur sous Linux
+        // seulement ; sous Windows, ce qui est suivi, sans cause affirmée.
+        let linux = phrase_non_lue_selon(&non_lus_cmd, true);
+        assert!(
+            linux.contains("(sudoers.d)") && linux.contains("droits d'administrateur"),
+            "{linux}"
+        );
+        let fenetres = ["C:\\ProgramData\\ssh\\administrators_authorized_keys (taille et date seulement)".to_string()];
+        for windows in [
+            phrase_non_lue_selon(&fenetres, false),
+            crate::langue::en_anglais(|| phrase_non_lue_selon(&fenetres, false)),
+        ] {
+            assert!(
+                !windows.contains("sudoers.d") && !windows.contains("droits d'administrateur"),
+                "{windows}"
+            );
+            assert!(!windows.contains("administrator rights"), "{windows}");
+            assert!(windows.contains("administrators_authorized_keys"), "{windows}");
+        }
         // Sans dossier non listé, un seul fichier « meta: » (shadow, sur un poste sans sudo) suffit à le dire.
         let ombre: Etat = [
             ("/etc/hosts".to_string(), "b3:aa".to_string()),
