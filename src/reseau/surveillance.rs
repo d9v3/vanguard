@@ -179,6 +179,14 @@ pub(crate) fn alerter_cle(genre: Genre, cle: &str, titre: &str, texte: &str) {
     notifier(titre, texte);
 }
 
+/// Comme `alerter_cle`, sans le filtre des alertes déclarées normales : un geste fait tout seul (un rançongiciel
+/// arrêté, ou laissé gelé) se dit toujours, même si sa clé a été déclarée normale avant.
+#[cfg(target_os = "linux")]
+pub(crate) fn alerter_cle_toujours(genre: Genre, cle: &str, titre: &str, texte: &str) {
+    tableau::noter_alerte_cle(genre, Some(cle), titre, texte);
+    notifier(titre, texte);
+}
+
 /// Appelé par le planificateur : scan silencieux, puis notification s'il y a du nouveau.
 /// Catégories surveillées sur cette machine : ce qui trahit une attaque ou une panne. Les mises à jour
 /// disponibles, qui changent tous les jours, n'en font pas partie.

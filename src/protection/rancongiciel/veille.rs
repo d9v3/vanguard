@@ -489,6 +489,7 @@ pub(crate) fn attribuer(v: &mut Veille, fichiers: &[PathBuf]) -> super::attribut
             (
                 pid,
                 Releve {
+                    pid,
                     avant: attribution::compteurs_io(pid).map(|c| c.ecrits),
                     ouverts: attribution::ouverts_en_ecriture(pid),
                     ..Releve::default()

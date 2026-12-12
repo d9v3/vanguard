@@ -14,6 +14,8 @@ use std::path::PathBuf;
 /// s'il tenait un descripteur en écriture sur un fichier de la rafale.
 #[derive(Debug, Clone)]
 pub(crate) struct Candidat {
+    /// Le processus relevé.
+    pub pid: u32,
     /// La racine de sa lignée : plusieurs processus d'un même rançongiciel partagent ce groupe.
     pub groupe: u32,
     /// Octets passés au stockage entre les deux relevés (`write_bytes`).
@@ -25,8 +27,10 @@ pub(crate) struct Candidat {
 /// À qui attribuer la rafale.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Attribution {
-    /// Un seul groupe candidat, sans ambiguïté : son identifiant (la racine de lignée).
-    Une(u32),
+    /// Un seul groupe candidat, sans ambiguïté : son identifiant (la racine de lignée), et les processus retenus qui
+    /// ont écrit (`ecrivains`) : un choix « normal » de la lignée ne vaut que s'ils en sont encore
+    /// (`veilleur::lignee_normale`), un écrivain sorti de la lignée entre l'attribution et le gel n'y échappe pas.
+    Une { groupe: u32, ecrivains: Vec<u32> },
     /// Plusieurs groupes candidats : on ne tranche pas (alerte, jamais d'arrêt).
     Plusieurs,
     /// Aucun candidat net, ou un processus illisible a pu faire le travail : non attribuée.
@@ -47,16 +51,21 @@ pub(crate) fn candidats(candidats: &[Candidat], octets_rafale: u64, un_illisible
         return Attribution::Aucune;
     }
     let seuil = (octets_rafale / FRACTION_OCTETS).max(1);
-    let mut groupes: Vec<u32> = candidats
+    let retenus: Vec<&Candidat> = candidats
         .iter()
         .filter(|c| c.descripteur_rafale && c.ecrits >= seuil)
-        .map(|c| c.groupe)
         .collect();
+    let mut groupes: Vec<u32> = retenus.iter().map(|c| c.groupe).collect();
     groupes.sort_unstable();
     groupes.dedup();
     match groupes.as_slice() {
         [] => Attribution::Aucune,
-        [un] => Attribution::Une(*un),
+        [un] => {
+            let mut ecrivains: Vec<u32> = retenus.iter().map(|c| c.pid).collect();
+            ecrivains.sort_unstable();
+            ecrivains.dedup();
+            Attribution::Une { groupe: *un, ecrivains }
+        }
         _ => Attribution::Plusieurs,
     }
 }
@@ -64,6 +73,8 @@ pub(crate) fn candidats(candidats: &[Candidat], octets_rafale: u64, un_illisible
 /// Ce qu'on a relevé d'un processus du compte, aux deux relevés.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Releve {
+    /// Le processus relevé.
+    pub pid: u32,
     /// La racine de sa lignée.
     pub groupe: u32,
     /// `write_bytes` au premier et au second relevé ; `None` : illisible.
@@ -87,6 +98,7 @@ pub(crate) fn juger_releves(releves: &[Releve], rafale: &HashSet<PathBuf>, octet
     for r in releves {
         match (r.avant, r.apres) {
             (Some(a), Some(b)) => liste.push(Candidat {
+                pid: r.pid,
                 groupe: r.groupe,
                 ecrits: b.saturating_sub(a),
                 descripteur_rafale: r.ouverts.iter().any(|f| rafale.contains(f)),
@@ -168,16 +180,26 @@ mod tests {
 
     fn cand(groupe: u32, ecrits: u64, descripteur: bool) -> Candidat {
         Candidat {
+            pid: groupe,
             groupe,
             ecrits,
             descripteur_rafale: descripteur,
         }
     }
 
+    /// Le groupe et ses écrivains retenus (`pid`), sans celui qui n'a presque rien écrit.
+    fn une(groupe: u32, ecrivains: &[u32]) -> Attribution {
+        Attribution::Une {
+            groupe,
+            ecrivains: ecrivains.to_vec(),
+        }
+    }
+
     #[test]
     fn un_seul_groupe() {
-        let c = [cand(10, 1_000_000, true), cand(10, 900_000, true)];
-        assert_eq!(candidats(&c, 2_000_000, false), Attribution::Une(10));
+        let mut c = [cand(10, 1_000_000, true), cand(10, 900_000, true), cand(10, 10, true)];
+        (c[1].pid, c[2].pid) = (12, 13);
+        assert_eq!(candidats(&c, 2_000_000, false), une(10, &[10, 12]));
     }
 
     #[test]
@@ -207,6 +229,7 @@ mod tests {
 
     fn releve(groupe: u32, avant: Option<u64>, apres: Option<u64>, ouverts: &[&str]) -> Releve {
         Releve {
+            pid: groupe,
             groupe,
             avant,
             apres,
@@ -225,7 +248,7 @@ mod tests {
             .map(PathBuf::from)
             .collect();
         let r = [releve(42, Some(0), Some(3_000_000), &["/home/alice/Documents/f1.docx"])];
-        assert_eq!(juger_releves(&r, &rafale, 2_000_000), Attribution::Une(42));
+        assert_eq!(juger_releves(&r, &rafale, 2_000_000), une(42, &[42]));
     }
 
     #[test]
@@ -236,7 +259,7 @@ mod tests {
         connu.illisible_connu = true;
         assert_eq!(
             juger_releves(&[chiffreur.clone(), connu], &rafale, 2_000_000),
-            Attribution::Une(42)
+            une(42, &[42])
         );
         let nouveau = releve(8, None, None, &[]);
         assert_eq!(
@@ -246,10 +269,7 @@ mod tests {
         // Parti entre les deux relevés : ignoré.
         let mut parti = releve(9, Some(10), None, &[]);
         parti.present = false;
-        assert_eq!(
-            juger_releves(&[chiffreur, parti], &rafale, 2_000_000),
-            Attribution::Une(42)
-        );
+        assert_eq!(juger_releves(&[chiffreur, parti], &rafale, 2_000_000), une(42, &[42]));
     }
 
     #[test]

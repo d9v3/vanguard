@@ -124,6 +124,17 @@ pub(crate) const RANCON: &str = "veilleur|rancongiciel|";
 /// (`NonLie::code`), d'un « | », puis de ce qui retrouve le processus (chemin du programme ou `pid:N`).
 const NON_LIE: &str = "non-lie|";
 
+/// Le début de l'objet d'une alerte de rançongiciel dont la racine est déclarée normale mais pas toute la lignée
+/// (`veilleur::lignee_normale`) : suivi de l'objet de la racine. Une autre clé que celle de la racine, qui ne se
+/// déclare jamais normale : sous la clé de la racine, le choix aurait tu l'alerte d'un enfant qui chiffre.
+const LIGNEE: &str = "lignee|";
+
+/// L'objet d'une alerte de rançongiciel pour une lignée mêlée sous une racine déclarée normale (`LIGNEE`).
+#[cfg(target_os = "linux")]
+pub(crate) fn objet_rancon_lignee(objet_racine: &str) -> String {
+    format!("{LIGNEE}{objet_racine}")
+}
+
 /// Pourquoi l'alerte d'un rançongiciel ne désigne pas un programme exact : elle ne se déclare jamais normale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NonLie {
@@ -138,11 +149,12 @@ pub(crate) enum NonLie {
     /// Un programme qui en fait tourner un autre (chargeur ld.so, wine, qemu, electron, busybox, lanceur, ou un script
     /// lanceur : ipython, npm, tsx, pytest) : il porterait le choix pour tout ce qu'il lance.
     Porteur,
-    /// Du code chargé à côté du programme et de son script (LD_PRELOAD, PYTHONPATH, BASH_ENV, NODE_OPTIONS…), un
-    /// traceur (ptrace), ou un environnement illisible : la clé ne dirait pas ce qui tourne.
+    /// Du code chargé à côté du programme et de son script (une variable connue : LD_PRELOAD, PYTHONPATH, BASH_ENV,
+    /// NODE_OPTIONS…, `veilleur::VARIABLES_DE_CHARGEMENT`), un traceur encore attaché (ptrace), ou un environnement
+    /// illisible : la clé ne dirait pas ce qui tourne.
     Chargement,
-    /// Vu autrement par lui que par Vanguard : un autre espace de montage, ou un fichier servi par FUSE, dont le démon
-    /// peut montrer un contenu à Vanguard et en faire tourner un autre.
+    /// Vu autrement par lui que par Vanguard : un autre espace de montage (Flatpak, snap, conteneur compris), ou un
+    /// fichier final servi par FUSE, dont le démon peut montrer un contenu à Vanguard et en faire tourner un autre.
     Vue,
 }
 
@@ -190,12 +202,12 @@ impl NonLie {
                 "Program that runs others (loader, wine, qemu, electron, or a launcher script: ipython, npm, tsx, pytest; recognized by name): everything it runs would go quiet, cannot be declared normal."
             ),
             NonLie::Chargement => tr!(
-                "Du code se charge à côté du programme (LD_PRELOAD, PYTHONPATH, BASH_ENV, NODE_OPTIONS…), ou il est suivi par un débogueur : la clé ne dirait pas ce qui tourne, ne se déclare pas normale. Lancé sans ces variables, il le pourra.",
-                "Code is loaded next to the program (LD_PRELOAD, PYTHONPATH, BASH_ENV, NODE_OPTIONS…), or a debugger follows it: the key would not say what runs, cannot be declared normal. Started without these variables, it can be."
+                "Du code peut se charger à côté du programme : une variable connue pour cela (LD_PRELOAD, LD_LIBRARY_PATH, PYTHONPATH, PYTHONHOME, NODE_OPTIONS, NODE_PATH, BASH_ENV, ENV, CLASSPATH, une fonction BASH_FUNC_… et d'autres), un débogueur attaché, ou un environnement illisible : la clé ne dirait pas ce qui tourne, ne se déclare pas normale. Lancé sans ces variables, il le pourra ; rien n'y fait pour un débogueur ou un environnement illisible.",
+                "Code may be loaded next to the program: a variable known for this (LD_PRELOAD, LD_LIBRARY_PATH, PYTHONPATH, PYTHONHOME, NODE_OPTIONS, NODE_PATH, BASH_ENV, ENV, CLASSPATH, a BASH_FUNC_… function and others), an attached debugger, or an unreadable environment: the key would not say what runs, cannot be declared normal. Started without these variables, it can be; nothing helps for a debugger or an unreadable environment."
             ),
             NonLie::Vue => tr!(
-                "Programme ou script vu autrement par lui que par Vanguard (autre espace de montage, fichier servi par FUSE) : ce que Vanguard lit n'est peut-être pas ce qui tourne, ne se déclare pas normale.",
-                "Program or script seen differently by itself than by Vanguard (another mount namespace, a file served by FUSE): what Vanguard reads may not be what runs, cannot be declared normal."
+                "Programme ou script vu autrement par lui que par Vanguard (autre espace de montage, dont tout programme Flatpak, snap ou en conteneur ; fichier final servi par FUSE) : ce que Vanguard lit n'est peut-être pas ce qui tourne, ne se déclare pas normale.",
+                "Program or script seen differently by itself than by Vanguard (another mount namespace, including any Flatpak, snap or container program; final file served by FUSE): what Vanguard reads may not be what runs, cannot be declared normal."
             ),
         }
     }
@@ -288,8 +300,11 @@ fn programme_exact(objet: &str) -> Option<String> {
 }
 
 /// Ce que désigne l'objet d'une clé de rançongiciel pour retrouver le processus (`blocage::menaces::designer`) : le
-/// chemin du programme, ou `pid:N` ; une forme d'avant la 0.109 telle quelle.
+/// chemin du programme, ou `pid:N` ; une forme d'avant la 0.109 telle quelle ; une lignée mêlée (`LIGNEE`) : celui
+/// de sa racine.
 pub(crate) fn objet_designe(objet: &str) -> String {
+    // L'objet de la racine (une clé forgée peut répéter le préfixe : retiré en boucle, jamais par récursion).
+    let objet = objet.trim_start_matches(LIGNEE);
     if let Some(p) = programme_exact(objet) {
         return p;
     }
@@ -305,6 +320,12 @@ pub(crate) fn objet_designe(objet: &str) -> String {
 /// `pid:N`, `rafale` ou un programme non lié. `None` : une clé exacte, ou pas une clé de rançongiciel.
 fn rancon_non_exacte(cle: &str) -> Option<&'static str> {
     let objet = cle.strip_prefix(RANCON)?;
+    if objet.starts_with(LIGNEE) {
+        return Some(tr!(
+            "Sous un programme déclaré normal tourne un autre programme (lignée mêlée) : le choix ne vaut pas pour lui, ne se déclare pas normale.",
+            "Another program runs under a program declared normal (mixed lineage): the choice does not cover it, cannot be declared normal."
+        ));
+    }
     if programme_exact(objet).is_some() {
         return None;
     }
@@ -838,13 +859,13 @@ fn prix(cle: &str) -> Option<String> {
     if let Some(e) = cle.strip_prefix(RANCON).and_then(exact) {
         return Some(if e.script.is_some() {
             trf!(
-                "Prix : ce programme exact et ce script, tant qu'ils restent inchangés, ne seront plus gelés ni arrêtés pendant {DUREE_JOURS} jours, même s'ils chiffrent vos fichiers (s'il lance un autre programme, le tout reste gelé).",
-                "Cost: this exact program and this script, as long as they stay unchanged, will no longer be frozen or stopped for {DUREE_JOURS} days, even if they encrypt your files (if it starts another program, everything is still frozen)."
+                "Prix : ce programme exact et ce script, tant qu'ils restent inchangés, ne seront plus arrêtés pendant {DUREE_JOURS} jours, même s'ils chiffrent vos fichiers ; ils sont seulement gelés un instant le temps de relire leur clé (un travail lancé d'un terminal y passe en arrière-plan). S'il lance un autre programme, le tout reste gelé.",
+                "Cost: this exact program and this script, as long as they stay unchanged, will no longer be stopped for {DUREE_JOURS} days, even if they encrypt your files; they are only frozen for a moment while their key is read again (a job started from a terminal goes to the background). If it starts another program, everything is still frozen."
             )
         } else {
             trf!(
-                "Prix : ce programme exact, tant qu'il reste inchangé, ne sera plus gelé ni arrêté pendant {DUREE_JOURS} jours, même s'il chiffre vos fichiers (s'il lance un autre programme, le tout reste gelé).",
-                "Cost: this exact program, as long as it stays unchanged, will no longer be frozen or stopped for {DUREE_JOURS} days, even if it encrypts your files (if it starts another program, everything is still frozen)."
+                "Prix : ce programme exact, tant qu'il reste inchangé, ne sera plus arrêté pendant {DUREE_JOURS} jours, même s'il chiffre vos fichiers ; il est seulement gelé un instant le temps de relire sa clé (un travail lancé d'un terminal y passe en arrière-plan). S'il lance un autre programme, le tout reste gelé.",
+                "Cost: this exact program, as long as it stays unchanged, will no longer be stopped for {DUREE_JOURS} days, even if it encrypts your files; it is only frozen for a moment while its key is read again (a job started from a terminal goes to the background). If it starts another program, everything is still frozen."
             )
         });
     }
@@ -1414,7 +1435,8 @@ mod tests {
         for cle in [&seul, &script] {
             let p = prix(cle).expect("pas de prix");
             assert!(
-                p.contains("ne seront plus gelés ni arrêtés") || p.contains("ne sera plus gelé ni arrêté"),
+                (p.contains("ne seront plus arrêtés") && p.contains("gelés un instant"))
+                    || (p.contains("ne sera plus arrêté") && p.contains("gelé un instant")),
                 "{p}"
             );
             let faits = vec![(cle.clone(), Some(normale("2026-12-11")))];

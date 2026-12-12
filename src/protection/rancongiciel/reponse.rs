@@ -220,18 +220,26 @@ pub(crate) struct Gel {
 }
 
 impl Gel {
-    /// Défait ce gel (un choix « normal » vu après lui) : reprend chaque membre qu'il a gelé, encore gelé et encore le
-    /// même processus (son départ) ; jamais ce qui était gelé avant lui.
+    /// Défait ce gel (un choix « normal » vu après lui) : SIGCONT à chaque membre qu'il a gelé, s'il est encore le même
+    /// processus (son départ, par un pidfd) ; jamais à ce qui était gelé avant lui. Sans regarder s'il paraît gelé : un
+    /// SIGSTOP reçu pendant un appel qui ne s'interrompt pas (état « D ») attend encore, et sans SIGCONT il le figerait
+    /// pour de bon au retour de l'appel ; un SIGCONT à un processus qui tourne ne change rien. Rend les membres qui
+    /// n'ont pas pu être repris (départ non lu au gel, ou signal refusé alors qu'il est encore là) ; un membre parti
+    /// depuis n'y est pas.
     #[cfg(target_os = "linux")]
-    pub(crate) fn reprendre(self) {
-        for (pid, debut) in self.geles {
-            if !self.deja.contains(&pid)
-                && processus::est_gele(pid) == Some(true)
-                && let Some(debut) = debut
-            {
-                processus::reprendre_si(pid, debut);
-            }
-        }
+    pub(crate) fn reprendre(self) -> Vec<u32> {
+        let mut non_repris: Vec<u32> = self
+            .geles
+            .into_iter()
+            .filter(|(pid, _)| !self.deja.contains(pid))
+            .filter(|&(pid, debut)| match debut {
+                Some(debut) => !processus::reprendre_si(pid, debut) && processus::debut(pid) == Some(debut),
+                None => processus::debut(pid).is_some(),
+            })
+            .map(|(pid, _)| pid)
+            .collect();
+        non_repris.sort_unstable();
+        non_repris
     }
 }
 
@@ -538,6 +546,67 @@ pub(crate) fn reprendre(pids: &[u32]) {
 #[cfg(test)]
 mod tests {
     use crate::protection::blocage::suites::{Etape, Type, defaut, plancher_tenu};
+
+    /// ES-1 passe 3 (gel-2) : la reprise envoie SIGCONT à chaque membre que ce gel a gelé, jamais à ce qui l'était
+    /// avant lui, et rend ceux qui n'ont pas pu être repris (ici, un départ non lu au gel) ; un numéro dont le départ a
+    /// changé (parti, repris par un autre) n'est ni signalé ni compté.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reprise_rend_les_non_repris() {
+        use crate::socle::processus;
+        use std::collections::{HashMap, HashSet};
+        let Some(sleep) = ["/usr/bin/sleep", "/bin/sleep"]
+            .into_iter()
+            .map(std::path::Path::new)
+            .find(|c| c.is_file())
+        else {
+            return crate::essais::saute("sleep absent");
+        };
+        let mut enfants: Vec<std::process::Child> = (0..4)
+            .map(|_| std::process::Command::new(sleep).arg("30").spawn().unwrap())
+            .collect();
+        let pids: Vec<u32> = enfants.iter().map(std::process::Child::id).collect();
+        let (repris, sans_debut, deja, autre) = (pids[0], pids[1], pids[2], pids[3]);
+        for &p in &pids {
+            processus::geler(p);
+        }
+        for _ in 0..200 {
+            if pids.iter().all(|&p| processus::est_gele(p) == Some(true)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let debut = |p| processus::debut(p);
+        let gel = super::Gel {
+            intouchables: HashSet::new(),
+            geles: HashMap::from([
+                (repris, debut(repris)),
+                (sans_debut, None),
+                (deja, debut(deja)),
+                (autre, debut(autre).map(|d| d.wrapping_add(1))),
+            ]),
+            deja: HashSet::from([deja]),
+        };
+        let non_repris = gel.reprendre();
+        let mut etats = Vec::new();
+        for _ in 0..200 {
+            etats = pids.iter().map(|&p| processus::est_gele(p)).collect();
+            if etats[0] == Some(false) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        for e in &mut enfants {
+            let _ = e.kill();
+            let _ = e.wait();
+        }
+        assert_eq!(non_repris, vec![sans_debut], "les non repris ne sont pas rendus");
+        assert_eq!(
+            etats,
+            vec![Some(false), Some(true), Some(true), Some(true)],
+            "repris, sans départ, déjà gelé, autre départ"
+        );
+    }
 
     /// Relecture 0.94, R-1 : le chemin du programme tenu garde ses octets, « (deleted) » retiré ; un nom qui n'est pas
     /// en UTF-8 se retrouve tel quel.
