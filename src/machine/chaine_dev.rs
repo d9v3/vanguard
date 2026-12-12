@@ -783,9 +783,10 @@ struct Touchee<'a> {
 
 impl Touchee<'_> {
     /// Critique au catalogue KEV ; Info quand tous ses avis disent seulement « plus maintenue » (RustSec
-    /// `unmaintained` : aucune faille connue, un conseil de remplacement) ; moyen sinon. Une vraie faille garde sa
-    /// gravité, et un avis « code non sûr » (mémoire) ou une note informative restent moyens : ils peuvent cacher
-    /// une faille.
+    /// `unmaintained` : aucune faille connue, un conseil de remplacement) et qu'aucun ne porte de CVE ; moyen sinon.
+    /// Une vraie faille garde sa gravité ; un avis « code non sûr » (mémoire), une note informative ou un avis « plus
+    /// maintenue » qui porte une CVE restent moyens : ils peuvent cacher une faille (et une CVE n'est pas jugée au
+    /// catalogue KEV quand il ne se lit pas).
     fn niveau(&self) -> Niveau {
         if !self.au_kev.is_empty() {
             Niveau::Critique
@@ -793,7 +794,7 @@ impl Touchee<'_> {
             && self
                 .avis
                 .iter()
-                .all(|a| a.touche.informatif == Some(Informatif::NonMaintenu))
+                .all(|a| a.touche.informatif == Some(Informatif::NonMaintenu) && a.cves.is_empty())
         {
             Niveau::Info
         } else {
@@ -1034,15 +1035,20 @@ pub(crate) fn juger_failles(
         premiere.message.push_str(&notes_apres);
     }
     if let Some(pire) = reste.iter().map(Touchee::niveau).max() {
-        constats.push(alerte(
-            CAT,
-            pire,
+        let texte = if pire == Niveau::Info {
             trf!(
-                "Et {} autres bibliothèques Rust avec une faille connue.",
-                "And {} more Rust libraries with a known flaw.",
+                "Et {} autres bibliothèques Rust avec un avis « plus maintenue », sans faille connue.",
+                "And {} more Rust libraries with a “no longer maintained” advisory, no known flaw.",
                 reste.len()
-            ),
-        ));
+            )
+        } else {
+            trf!(
+                "Et {} autres bibliothèques Rust avec une faille connue ou un avis.",
+                "And {} more Rust libraries with a known flaw or an advisory.",
+                reste.len()
+            )
+        };
+        constats.push(alerte(CAT, pire, texte));
     }
     // Sans la copie de crates.io, aucune bibliothèque n'a été jugée : la réserve compte celles qui ne l'ont pas été.
     let juges = if base.is_some() { juges } else { 0 };

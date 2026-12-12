@@ -380,6 +380,12 @@ fn faille_moyenne_par_semver() {
         "{}",
         c[0].message
     );
+    // « Sans objet » (absence prouvée), jamais un « sain » : sinon la note des projets serait A sans aucun projet.
+    assert!(
+        matches!(c[0].etat(), crate::modele::Etat::SansObjet(_)),
+        "{}",
+        c[0].message
+    );
 }
 
 /// Le catalogue KEV rend critique et passe en tête ; l'EPSS élevé nomme et range (moyen, jamais plus bas) ; en
@@ -606,6 +612,74 @@ fn informatif_dit_autrement() {
         c[0].message
     );
     assert!(!c[0].message.contains("faille"), "{}", c[0].message);
+}
+
+/// Note NOTE-1, passe 2 : un avis « plus maintenue » qui porte une CVE n'est pas une simple information : moyen,
+/// même quand le catalogue KEV ne se lit pas (hors ligne), et critique s'il y est.
+#[test]
+fn plus_maintenue_avec_une_cve_reste_moyen() {
+    use crate::protection::osv::fiche::Informatif;
+    let mut a = faille(
+        "RUSTSEC-2026-0032",
+        "vieille-inventee",
+        "0",
+        "9.0.0",
+        &["CVE-2026-4006"],
+    );
+    a.touche.informatif = Some(Informatif::NonMaintenu);
+    let r = recherche(vec![(
+        "/p/Cargo.lock",
+        vec![paquet(Ecosysteme::Crates, "vieille-inventee", Some("1.0.0"))],
+    )]);
+    let c = juger_failles(&r, || Source::Lue(base_failles(vec![a.clone()])), &mut |_| {
+        (Err("hors ligne".into()), Ok(Classement::default()))
+    });
+    assert_eq!(c[0].probleme, Some(Niveau::Moyen), "{}", c[0].message);
+    assert!(c[0].verifie, "{}", c[0].message);
+    let mut demandees = Vec::new();
+    let c = juger_failles(
+        &r,
+        || Source::Lue(base_failles(vec![a])),
+        &mut sources_inventees(&["CVE-2026-4006"], &[], &mut demandees),
+    );
+    assert_eq!(c[0].probleme, Some(Niveau::Critique), "{}", c[0].message);
+}
+
+/// Note NOTE-1, passe 2 : les failles passent avant les « plus maintenue » (Info) dans les alertes nommées : une vraie
+/// faille au nom rangé dernier n'est jamais poussée dans « Et N autres » par des avis informatifs ; ce reste-là le dit
+/// sans parler de faille.
+#[test]
+fn failles_avant_les_informations() {
+    use crate::protection::osv::fiche::Informatif;
+    let noms: Vec<String> = (0..ALERTES_MAX + 4).map(|i| format!("lib-{i:03}")).collect();
+    let mut fiches: Vec<Avis> = noms
+        .iter()
+        .map(|n| {
+            let mut a = faille("RUSTSEC-2026-0041", n, "0", "2.0.0", &[]);
+            a.touche.informatif = Some(Informatif::NonMaintenu);
+            a
+        })
+        .collect();
+    fiches.push(faille("RUSTSEC-2026-0042", "zz-vraie-inventee", "0", "2.0.0", &[]));
+    let r = recherche(vec![(
+        "/p/Cargo.lock",
+        noms.iter()
+            .map(String::as_str)
+            .chain(["zz-vraie-inventee"])
+            .map(|n| paquet(Ecosysteme::Crates, n, Some("1.0.0")))
+            .collect(),
+    )]);
+    let c = juger_failles(&r, || Source::Lue(base_failles(fiches)), &mut |_| panic!("aucune CVE"));
+    assert_eq!(c.len(), ALERTES_MAX + 1);
+    assert_eq!(c[0].probleme, Some(Niveau::Moyen), "{}", c[0].message);
+    assert!(c[0].message.contains("zz-vraie-inventee"), "{}", c[0].message);
+    let reste = &c[ALERTES_MAX];
+    assert_eq!(reste.probleme, Some(Niveau::Info), "{}", reste.message);
+    assert!(
+        reste.message.contains("plus maintenue") && !reste.message.contains("avec une faille connue"),
+        "{}",
+        reste.message
+    );
 }
 
 /// Au-delà de `ALERTES_MAX`, les suivantes sont comptées dans une alerte, au niveau de la pire.

@@ -209,6 +209,18 @@ const CATEGORIES_SURVEILLEES: &[&str] = &[
 /// une faille activement exploitée (catalogue KEV de la CISA) ou critique pour la distribution.
 const FAILLES_CRITIQUES: &str = "Failles connues";
 
+/// Les failles des projets de code (COM-CHN-002) et les paquets malveillants : depuis que les projets ont leur note à
+/// part, une faille critique d'un projet ne fait plus baisser la note de la machine ; elle se notifie donc à l'heure
+/// comme une faille critique de l'ordinateur (seules les critiques : une faille moyenne de plus chaque jour ne
+/// réveille personne). Raccourci : la note des projets n'est ni dans l'historique des bilans ni dans le tableau des
+/// ordinateurs (seule celle de la machine y est) ; à ajouter avec une troisième empreinte de l'historique.
+const CHAINE_CRITIQUE: &str = "Chaîne de développement";
+
+/// Une catégorie dont seules les critiques sont suivies à l'heure.
+fn critiques_seulement(categorie: &str) -> bool {
+    categorie == FAILLES_CRITIQUES || categorie == CHAINE_CRITIQUE
+}
+
 /// La génération des textes des alertes suivies, notée dans chaque état (ici et dans l'entretien du mois) : à monter
 /// quand un message suivi change de formulation (1 : vouvoiement de la 0.87). Un état écrit sous une autre génération
 /// se compare une passe sans la formulation (`sans_formulation`) : la mise à jour ne fait pas passer pour nouveau ce
@@ -292,12 +304,12 @@ fn etat_d_avant(lu: crate::sceau::Lecture) -> Option<EtatMachine> {
 /// (`autotest::cache`) n'en garde jamais un résultat, pour qu'un résultat repris ne puisse ni taire ni retarder une
 /// alerte.
 pub(crate) fn categorie_alertee(categorie: &str) -> bool {
-    CATEGORIES_SURVEILLEES.contains(&categorie) || categorie == FAILLES_CRITIQUES
+    CATEGORIES_SURVEILLEES.contains(&categorie) || critiques_seulement(categorie)
 }
 
 fn machine_surveillee(c: &crate::machine::Constat) -> bool {
     c.probleme.is_some_and(|n| n >= Niveau::Moyen) && CATEGORIES_SURVEILLEES.contains(&c.categorie)
-        || c.probleme == Some(Niveau::Critique) && c.categorie == FAILLES_CRITIQUES
+        || c.probleme == Some(Niveau::Critique) && critiques_seulement(c.categorie)
 }
 
 fn etat_machine(a: &crate::machine::Audit) -> EtatMachine {
@@ -416,15 +428,14 @@ fn veiller_machine() -> (crate::machine::Audit, bool) {
     let mut apres = etat_machine(&audit);
     let avant = etat_d_avant(crate::sceau::lire(crate::sceau::MACHINE));
     // Failles pas vérifiées cette fois (hors ligne) : celles d'avant restent, sinon leur retour serait renotifié.
-    if let Some(avant) = &avant
-        && audit
-            .constats
-            .iter()
-            .any(|c| c.categorie == FAILLES_CRITIQUES && !c.verifie)
-    {
-        for (i, (a, cle)) in avant.alertes_et_cles().enumerate() {
-            if a.starts_with(&format!("{FAILLES_CRITIQUES} : ")) {
-                apres.ajouter(a.to_string(), cle.map(str::to_string), avant.niveau(i));
+    if let Some(avant) = &avant {
+        for categorie in [FAILLES_CRITIQUES, CHAINE_CRITIQUE] {
+            if audit.constats.iter().any(|c| c.categorie == categorie && !c.verifie) {
+                for (i, (a, cle)) in avant.alertes_et_cles().enumerate() {
+                    if a.starts_with(&format!("{categorie} : ")) {
+                        apres.ajouter(a.to_string(), cle.map(str::to_string), avant.niveau(i));
+                    }
+                }
             }
         }
         apres.compacter();
@@ -3038,6 +3049,12 @@ mod tests {
             Niveau::Moyen,
             "coupé".to_string()
         )));
+        // Note NOTE-1, passe 2 : une faille critique d'un projet de code (hors de la note de la machine) se notifie
+        // aussi ; ses moyennes, non.
+        let projet = |n| crate::machine::alerte("Chaîne de développement", n, "lib : faille".to_string());
+        assert!(machine_surveillee(&projet(Niveau::Critique)));
+        assert!(!machine_surveillee(&projet(Niveau::Moyen)));
+        assert!(categorie_alertee("Chaîne de développement"));
     }
 
     /// Une alerte écrite d'avance dans l'état du passage d'avant, ou cet état effacé : rien n'est cru, l'alerte de

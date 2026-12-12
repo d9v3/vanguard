@@ -115,6 +115,8 @@ fn noter_dans(chemin: &Path, empreinte: &str, systeme: &str, modele: &str, audit
             systeme,
             modele,
             vu_le: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+            // Raccourci : la note des projets de code n'est pas gardée ici (seulement celle de la machine, sans les
+            // projets) ; ses problèmes, eux, sont dans `problemes`. À ajouter avec un champ lu par les versions d'avant.
             note_machine: audit.fiable().then_some(audit.score),
             note_reseau: reseau.map(|r| r.score_global),
             version: env!("CARGO_PKG_VERSION").to_string(),
