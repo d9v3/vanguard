@@ -110,36 +110,66 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
 - **Terminal : les couleurs seulement dans un terminal, et NO_COLOR respecté.** Par un tube, dans un fichier ou un
   journal, la sortie de Vanguard n'a plus de codes de couleur ; NO_COLOR posé et non vide (no-color.org) les retire
   aussi d'un terminal, en gardant le gras. Sous Windows, une console qui ne comprend pas ces codes ne les reçoit plus.
-- **Rançongiciel déclaré normal : le choix ne vaut plus que pour le programme exact.** Une alerte de la veille des
-  fichiers (quasi certain ou rafale) déclarée normale visait le chemin du programme qui tourne : pour un script, celui
-  de l'interpréteur (python3, bash, node…), si bien qu'un outil de chiffrement en Python déclaré normal taisait 90
-  jours tout rançongiciel en Python ; un programme effacé puis remplacé au même chemin héritait du choix, et un
-  programme illisible donnait une clé `pid:N` qui ne désignait rien de stable. La clé lie maintenant le programme à
-  l'empreinte de ce qui tourne et, pour un interpréteur, au script qu'il lit (relatif compris, ses liens suivis) et à
-  son empreinte : un autre script, ou le même réécrit, alerte de nouveau. Un programme effacé ou remplacé depuis son
-  lancement, illisible ou de plus de 64 Mio, un interpréteur sans script lisible (code dans la ligne, module), un
-  programme qui en fait tourner d'autres (chargeur ld.so, wine, qemu, busybox), une rafale non attribuée : l'alerte
-  ne se déclare jamais normale, montrée sans numéro avec sa raison dans « Ce que Vanguard a appris ». Hausse de
-  protection : **vos anciens choix « normal » du rançongiciel, rangés sous un chemin seul (celui d'un interpréteur
-  compris), ne valent plus** ; l'alerte revient une fois, à déclarer de nouveau. Même défaut ailleurs : l'alerte
-  d'un logiciel malveillant connu que le veilleur n'a pas arrêté (sans accord, protection active coupée), déclarée
-  normale, est maintenant liée à l'empreinte de ce qui tourne : un autre programme connu posé au même chemin alerte
-  de nouveau. Limites : le script vient des arguments du processus, qu'il peut réécrire lui-même ; un script piégé
-  qui connaît le script déclaré normal peut s'en donner le nom tant que ce script est à son chemin, inchangé. Les
-  signes du veilleur (programme lancé de /tmp, commande qui télécharge…), le blocage d'un interpréteur sans script
-  (douteux seulement) et l'usage d'identifiants des journaux de Windows gardent une clé de chemin : déclarés normaux
-  pour un interpréteur, ils se taisent pour tous ses scripts (alertes seulement).
-- **Failles des images Docker : trivy ne parle plus qu'à sa base des failles.** Vanguard ne coupait que la
-  vérification de version, et seulement en `--json` : trivy envoyait quand même à check.trivy.dev, à chaque image
-  analysée, un identifiant tiré du nom et de l'adresse MAC de l'ordinateur (il faut `--skip-version-check` ET
-  `--disable-telemetry`). Chaque appel les reçoit maintenant, sans aucune variable `TRIVY_*` du compte, depuis un
-  dossier vide à Vanguard, sans `trivy.yaml` ni `.trivyignore` (un `.trivyignore` du dossier d'où Vanguard était
-  lancé effaçait en silence des failles de toutes les images) et sans les modules WASM de `~/.trivy/modules`, qui
-  peuvent changer un résultat. Un trivy trop ancien pour ces options n'est pas lancé, et c'est dit (images « non
-  analysées », jamais saines). gitleaks, de même, ne reçoit plus les variables `GITLEAKS_*` (des règles et des
-  exceptions pour tous les dépôts) ni le `.gitleaksignore` du dossier d'où Vanguard est lancé. Limite : le
-  `.gitleaks.toml` et le `.gitleaksignore` d'un dépôt relu valent encore pour lui (les règles de Vanguard le relisent
-  en entier).
+- **Rançongiciel déclaré normal : le choix ne vaut plus que pour le programme exact, et pour toute sa lignée.** Une
+  alerte de la veille des fichiers (quasi certain) déclarée normale visait le chemin du programme qui tourne : pour un
+  script, celui de l'interpréteur (python3, bash, node…), si bien qu'un outil de chiffrement en Python déclaré normal
+  taisait 90 jours tout rançongiciel en Python ; un programme effacé puis remplacé au même chemin héritait du choix,
+  et un programme illisible donnait une clé `pid:N` qui ne désignait rien de stable. La clé lie maintenant le
+  programme à l'empreinte de ce qui tourne et, pour un interpréteur, au script qu'il lit (relatif compris, ses liens
+  suivis) et à son empreinte : un autre script, ou le même réécrit, alerte de nouveau. Le choix ne vaut que si chaque
+  programme de la lignée (la racine et tout ce qu'elle a lancé) est ce même programme exact : un programme placé
+  sous un outil déclaré normal (un `fork`, puis l'outil voulu lancé dans le parent) ne s'y cache plus, et un outil
+  voulu qui lance un autre programme (gpg, tar) est gelé comme avant. La lignée est gelée avant que sa clé se calcule
+  (des empreintes, qu'un programme peut rendre lentes exprès), puis reprise aussitôt si le choix la tait, et c'est
+  noté au journal. Déclarer normale une telle alerte se confirme à part, son prix dit : ce programme exact (et ce
+  script), tant qu'ils restent inchangés, ne seront plus gelés ni arrêtés pendant 90 jours, même s'ils chiffrent vos
+  fichiers ; avant de retenir le choix, Vanguard relit le programme et le script à leur chemin et refuse, en le
+  disant, un fichier qui n'est plus celui de l'alerte (une alerte forgée dans le journal pouvait lier le vrai chemin
+  d'un de vos scripts à l'empreinte d'une version piégée). « Concerne » montre le programme et le script chacun sur sa
+  ligne, chemin entier (coupé au milieu, la fin gardée, au-delà de 200 caractères), sous les alertes récentes comme
+  sous « Déclarées normales ». Un programme effacé ou remplacé depuis son lancement, illisible ou de plus de 64 Mio,
+  un interpréteur sans script lisible (code dans la ligne, module), un programme qui en fait tourner d'autres
+  (chargeur ld.so, wine, qemu, electron, busybox, ou un script lanceur : ipython, npm, tsx, pytest ; reconnus à leur
+  nom), du code chargé à côté (LD_PRELOAD, PYTHONPATH, BASH_ENV, NODE_OPTIONS… ou un débogueur), un programme vu
+  autrement par lui que par Vanguard (autre espace de montage, fichier servi par FUSE) : l'alerte ne se déclare
+  jamais normale, montrée sans numéro avec sa raison dans « Ce que Vanguard a appris ». Toute rafale Suspect ou Grave
+  (non attribuée) porte la clé « rafale », qui ne se déclare plus normale : aucun outil voulu ne se tait encore à ce
+  niveau. Hausse de protection : **vos anciens choix « normal » du rançongiciel, rangés sous un chemin seul (celui
+  d'un interpréteur compris), ne valent plus** ; l'alerte revient, à déclarer de nouveau, et aussi après chaque mise
+  à jour du programme ou du script ; un outil devenu non déclarable (lancé par un module, par wine, avec une option
+  inconnue ou des variables de chargement) ne l'est plus : lancez-le par le chemin de son script (`python3
+  /chemin/outil.py` plutôt que `python3 -m outil`), sans ces variables. Même défaut ailleurs : l'alerte d'un logiciel
+  malveillant connu que le veilleur n'a pas arrêté (sans accord, protection active coupée), déclarée normale, est
+  maintenant liée à l'empreinte de ce qui tourne : un autre programme connu posé au même chemin alerte de nouveau, et
+  vos anciens choix pour ces alertes ne valent plus non plus. Limites : la clé lie deux fichiers, celui du programme
+  et celui du script, tels que Vanguard les trouve au moment de l'alerte ; pas les arguments (un outil général déclaré
+  normal, gpg ou 7z, se tait quoi qu'on lui fasse chiffrer), ni les modules et bibliothèques chargés ensuite. Le
+  script vient des arguments du processus, et l'environnement se lit tel qu'il le garde : il peut réécrire les deux
+  (un script piégé qui connaît le script déclaré normal peut s'en donner le nom tant que ce script est à son chemin,
+  inchangé) ; un script relatif se lit depuis le dossier courant au moment de l'alerte, et un script remplacé le
+  temps du lancement puis remis donne l'empreinte de celui remis ; un interpréteur ou un lanceur que Vanguard ne
+  reconnaît pas à son nom (une copie de python renommée) est lié sans son script. La clé d'un logiciel malveillant
+  connu garde sa raison traduite : un choix fait en français ne vaut pas en anglais (sens sûr). Les signes du veilleur
+  (programme lancé de /tmp, commande qui télécharge…), le blocage d'un interpréteur sans script (douteux seulement) et
+  l'usage d'identifiants des journaux de Windows gardent une clé de chemin : déclarés normaux pour un interpréteur,
+  ils se taisent pour tous ses scripts (l'alerte, et pour le blocage la proposition de bloquer ; jamais un certain ni
+  une critique).
+- **Failles des images Docker : trivy ne parle plus qu'à ses bases des failles (Java comprise).** Vanguard ne coupait
+  que la vérification de version, et seulement en `--json` : trivy envoyait quand même à check.trivy.dev, à chaque
+  image analysée, un identifiant tiré du nom et de l'adresse MAC de l'ordinateur (il faut `--skip-version-check` ET
+  `--disable-telemetry`). Chaque analyse et chaque téléchargement de base les reçoit maintenant, sans aucune variable
+  `TRIVY_*` du compte, depuis un dossier vide à Vanguard, sans `trivy.yaml` ni `.trivyignore` (un `.trivyignore` du
+  dossier d'où Vanguard était lancé effaçait en silence des failles de toutes les images) et sans les modules WASM de
+  `~/.trivy/modules`, qui peuvent changer un résultat. Un trivy trop ancien pour ces options n'analyse rien, et c'est
+  dit (images « non analysées », jamais saines) ; un trivy qui ne répond pas à son aide est dit « pas pu être lancé »,
+  plus « trop ancien ». Un dossier relatif du PATH n'est plus suivi pour trouver trivy ou gitleaks (lancés depuis un
+  autre dossier, ils n'y étaient plus). gitleaks, de même, ne reçoit plus les variables `GITLEAKS_*` (des règles et
+  des exceptions pour tous les dépôts) ni le `.gitleaksignore` du dossier d'où Vanguard est lancé, et ses règles sont
+  maintenant celles de Vanguard (ses règles par défaut, par `--config`) : le `.gitleaks.toml` d'un dépôt relu, qui
+  pouvait les couper, n'est plus lu. Limites : la base des failles et le cache de trivy restent ceux du compte, qu'un
+  programme du compte peut vider ou remplacer ; le `.gitleaksignore` d'un dépôt relu vaut encore pour lui (ses
+  empreintes nomment des commits d'en amont), et un commentaire « gitleaks:allow » sur la ligne d'un secret le tait ;
+  les règles de Vanguard relisent le dépôt en entier.
 - Banc d'essais : quand GitHub ne répond pas, l'étape « failles connues » (cargo audit) retente une fois, 5 s après,
   de récupérer la base RustSec ; un second échec reste un échec, dit. La CI du 7 décembre était rouge pour
   un seul téléchargement raté (réseau), sans faille ni course avec cargo deny, qui garde sa propre copie de la base.
