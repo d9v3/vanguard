@@ -1621,7 +1621,10 @@ mod tests {
         );
         let l: Vec<String> = changements(&avant, &apres).1.iter().map(|l| sans_couleurs(l)).collect();
         assert_eq!(l.iter().filter(|l| l.contains("reformulé")).count(), 2, "{l:?}");
-        assert!(!l.iter().any(|l| l.contains("✔ réglé") || l.contains("✖ nouveau")), "{l:?}");
+        assert!(
+            !l.iter().any(|l| l.contains("✔ réglé") || l.contains("✖ nouveau")),
+            "{l:?}"
+        );
         let mut avant = avant;
         avant.calcul = CALCUL;
         let l: Vec<String> = changements(&avant, &apres).1.iter().map(|l| sans_couleurs(l)).collect();
