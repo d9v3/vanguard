@@ -93,12 +93,15 @@ pub(super) fn extensions_des_editeurs() -> Vec<Constat> {
 }
 
 /// L'objet de la réserve de COM-CHN-002 quand une partie des bibliothèques a été jugée (« reserve:partielle »), ou
-/// aucune (« reserve:totale »). « reserve:partielle-critiques » : une partie jugée, mais ce qui rend une faille
-/// critique n'a pas été lu (catalogue KEV non lu ou sous réserve) ; une critique d'avant peut donc manquer sans avoir
-/// été corrigée.
+/// aucune (« reserve:totale »). « reserve:partielle-critiques » : une partie jugée, mais le catalogue KEV, qui rend
+/// une faille critique, n'a pas pu être lu ; une critique d'avant peut donc manquer sans avoir été corrigée.
+/// « reserve:recherche » : aucune bibliothèque lue dans un `Cargo.lock`, et seulement une réserve de la recherche
+/// (lien, dossier absent ou non lu, recherche coupée) : pas de note des projets, comme une réserve totale, mais rien
+/// de ce qui a été lu n'avait de critique à juger.
 const RESERVE_PARTIELLE: &str = "partielle";
 const RESERVE_CRITIQUES: &str = "partielle-critiques";
 const RESERVE_TOTALE: &str = "totale";
+const RESERVE_RECHERCHE: &str = "recherche";
 
 /// Ce constat est-il la réserve PARTIELLE de COM-CHN-002 (des bibliothèques jugées, le reste non vérifié) ? La note
 /// des projets se calcule alors sur ce qui a été jugé, dite « partielle » ; toute autre vérification ratée de la
@@ -111,12 +114,17 @@ pub(crate) fn reserve_partielle(c: &Constat) -> bool {
 }
 
 /// COM-CHN-002 n'a pas pu juger les critiques cette fois : la règle n'a pas tourné (plantage, délai : constat
-/// « Audit » à son nom), ou sa réserve est totale, ou elle n'a pas lu le catalogue KEV, qui rend une faille critique.
-/// Une autre réserve (paquets distants, liens, recherche coupée, EPSS, versions non comparées, copie vieille ou pas
-/// rafraîchie, fiches écartées) n'en est pas une : les critiques ont été jugées. La surveillance horaire ne garde les
-/// critiques d'avant que dans ce cas.
+/// « Audit » à son nom), ou sa réserve est totale (copie de crates.io non lue, aucune version comparée), ou elle n'a
+/// pas lu du tout le catalogue KEV, qui rend une faille critique. Une autre réserve n'en est pas une : celles de la
+/// recherche (paquets distants, liens, recherche coupée, même sans aucune bibliothèque lue : `reserve:recherche`),
+/// l'EPSS, des versions non comparées, une copie vieille ou pas rafraîchie, des fiches écartées, un catalogue KEV lu
+/// sous réserve ; les critiques ont été jugées. La surveillance horaire ne garde les critiques d'avant que dans ce cas.
 pub(crate) fn critiques_pas_jugees(c: &Constat) -> bool {
-    c.regle == "COM-CHN-002" && !c.verifie && c.objet.texte() != Some(&format!("reserve:{RESERVE_PARTIELLE}"))
+    c.regle == "COM-CHN-002"
+        && !c.verifie
+        && ![RESERVE_PARTIELLE, RESERVE_RECHERCHE]
+            .iter()
+            .any(|r| c.objet.texte() == Some(&format!("reserve:{r}")))
 }
 
 /// COM-CHN-002 : les bibliothèques Rust des projets touchées par une faille connue (RustSec, GHSA), jugées par leur
@@ -949,7 +957,9 @@ pub(crate) fn juger_failles(
     };
     let mut touchees: Vec<Touchee<'_>> = Vec::new();
     let mut a_verifier: Vec<String> = Vec::new();
-    // Ce qui rend une faille critique (le catalogue KEV, les fiches elles-mêmes) n'a pas été lu en entier.
+    // Les bibliothèques dont aucune fiche n'a pu être comparée, sans fiche qui les touche : pas jugées.
+    let mut non_jugees = 0usize;
+    // Le catalogue KEV, qui rend une faille critique, n'a pas pu être lu du tout (pas seulement sous réserve).
     let mut critiques_non_lues = false;
     if let Some(base) = &base {
         if base.age > osv::AGE_MAX {
@@ -984,6 +994,10 @@ pub(crate) fn juger_failles(
             }
             if douteux {
                 a_verifier.push(format!("{} {}", affichable(&paquet.nom), version(paquet)));
+                // Touchée par une autre fiche : elle a été jugée (et le dit), une fiche non comparée n'y change rien.
+                if avis.is_empty() {
+                    non_jugees = non_jugees.saturating_add(1);
+                }
             }
             if !avis.is_empty() {
                 touchees.push(Touchee {
@@ -1013,7 +1027,9 @@ pub(crate) fn juger_failles(
         match &kev {
             Ok((kev, reserves_kev)) => {
                 // Sous réserve, une CVE absente du catalogue ne prouve rien : une réserve, comme celles de l'EPSS.
-                critiques_non_lues |= !reserves_kev.is_empty();
+                // Mais le catalogue a été lu : une bibliothèque qui y est reste critique, les critiques sont jugées
+                // (`reserve:partielle`). Sinon une copie pas rafraîchie, presque permanente hors ligne, garderait pour
+                // toujours une critique corrigée dans la surveillance horaire, et son retour ne serait plus notifié.
                 reserves.extend(
                     reserves_kev
                         .iter()
@@ -1100,9 +1116,10 @@ pub(crate) fn juger_failles(
         constats.push(alerte(CAT, pire, texte).avec_objet(crate::modele::Objet::de("reste", "bibliotheques")));
     }
     // Sans la copie de crates.io, aucune bibliothèque n'a été jugée : la réserve compte celles qui ne l'ont pas été.
-    // Une version non comparée à ses fiches n'est pas jugée non plus : toutes ainsi, la réserve est totale.
+    // Une version non comparée à ses fiches n'est pas jugée non plus, sauf si une autre fiche la touche : toutes
+    // ainsi, la réserve est totale.
     let juges = if base.is_some() {
-        juges.saturating_sub(a_verifier.len())
+        juges.saturating_sub(non_jugees)
     } else {
         0
     };
@@ -1112,6 +1129,9 @@ pub(crate) fn juger_failles(
         // « partielle » (`Audit::note_projets`) ; totale sinon (aucune jugée) : pas de note. Ce constat en résume
         // plusieurs : jamais compté comme une seule vérification sur trois.
         let reserve = match (juges > 0, critiques_non_lues) {
+            // Aucune bibliothèque lue : rien n'a été demandé à la copie ni au catalogue, seule la recherche a des
+            // réserves. Pas de note, mais pas de critique non jugée non plus.
+            (false, _) if paquets.is_empty() => RESERVE_RECHERCHE,
             (false, _) => RESERVE_TOTALE,
             (true, true) => RESERVE_CRITIQUES,
             (true, false) => RESERVE_PARTIELLE,
@@ -1231,6 +1251,7 @@ fn corpus_selon(e: &crate::modele::corpus::Entree, sujet: Sujet) -> Vec<Constat>
     })
 }
 
+// Ouvert à la crate pour `failles_sous_reserve_kev`, que les essais de la surveillance horaire passent d'heure en heure.
 #[cfg(test)]
 #[allow(clippy::arithmetic_side_effects, reason = "essais")]
-mod tests;
+pub(crate) mod tests;

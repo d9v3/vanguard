@@ -1652,3 +1652,117 @@ fn dossiers_par_defaut_absents_nommes() {
         en[0].message
     );
 }
+
+/// Deux bibliothèques d'un `Cargo.lock` : « a-inventee » à `version_a` (critique si sa version est touchée : sa CVE est
+/// au catalogue KEV) et « b-inventee » 1.0.0 (moyenne), jugées par `juger_failles` avec un catalogue KEV LU sous la
+/// réserve « copie pas rafraîchie ». Les constats portent le nom de la règle, comme au bilan. La surveillance horaire
+/// (`reseau::surveillance`) les passe d'heure en heure.
+pub(crate) fn failles_sous_reserve_kev(version_a: &str) -> Vec<Constat> {
+    let r = recherche(vec![(
+        "/p/Cargo.lock",
+        vec![
+            paquet(Ecosysteme::Crates, "a-inventee", Some(version_a)),
+            paquet(Ecosysteme::Crates, "b-inventee", Some("1.0.0")),
+        ],
+    )]);
+    let fiches = base_failles(vec![
+        faille("RUSTSEC-2026-0030", "a-inventee", "0", "2.0.0", &["CVE-2026-3001"]),
+        faille("RUSTSEC-2026-0031", "b-inventee", "0", "2.0.0", &["CVE-2026-3002"]),
+    ]);
+    juger_failles(&r, || Source::Lue(fiches), &mut |_| {
+        (
+            Ok((
+                HashSet::from(["CVE-2026-3001".to_string()]),
+                vec![
+                    "copie du catalogue vieille de 3 jours (pas rafraîchie) : les derniers ajouts peuvent manquer"
+                        .into(),
+                ],
+            )),
+            Ok(Classement::default()),
+        )
+    })
+    .into_iter()
+    .map(|c| Constat {
+        regle: "COM-CHN-002",
+        ..c
+    })
+    .collect()
+}
+
+/// Note NOTE-1, finition de la passe 4 : un catalogue KEV LU sous réserve (copie pas rafraîchie) a jugé les
+/// critiques : la bibliothèque au catalogue reste critique, la réserve est `partielle` (pas `partielle-critiques`),
+/// et rien ne dit « critiques pas jugées », critique présente ou corrigée.
+#[test]
+fn kev_sous_reserve_critiques_jugees() {
+    let c = failles_sous_reserve_kev("1.0.0");
+    assert_eq!(c[0].probleme, Some(Niveau::Critique), "{}", c[0].message);
+    let reserve = c.last().unwrap();
+    assert_eq!(reserve.objet.texte(), Some("reserve:partielle"), "{}", reserve.message);
+    assert!(reserve.message.contains("catalogue KEV : copie"), "{}", reserve.message);
+    assert!(!c.iter().any(critiques_pas_jugees));
+    // Corrigée : la moyenne seule, le catalogue toujours lu sous réserve.
+    let c = failles_sous_reserve_kev("2.0.0");
+    assert_eq!(critiques(&c), 0);
+    assert_eq!(c.last().unwrap().objet.texte(), Some("reserve:partielle"));
+    assert!(!c.iter().any(critiques_pas_jugees));
+}
+
+/// Note NOTE-1, finition de la passe 4 : aucune bibliothèque lue, seulement des réserves de la recherche (un lien,
+/// une recherche coupée) : `reserve:recherche`. Pas de note des projets (comme une réserve totale), mais pas de
+/// « critiques pas jugées » : la surveillance horaire ne garde pas pour toujours une critique corrigée.
+#[test]
+fn recherche_seule_sans_bibliotheque() {
+    let mut r = recherche(Vec::new());
+    r.liens = 1;
+    r.coupee = Some(Coupure::Duree);
+    let c = juger_failles(&r, || unreachable!("aucun Cargo.lock lu"), &mut |_| unreachable!());
+    assert_eq!(c.len(), 1);
+    let c = Constat {
+        regle: "COM-CHN-002",
+        ..c[0].clone()
+    };
+    assert!(!c.verifie, "{}", c.message);
+    assert_eq!(c.objet.texte(), Some("reserve:recherche"), "{}", c.message);
+    assert!(!reserve_partielle(&c));
+    assert!(!critiques_pas_jugees(&c));
+    let a = crate::machine::Audit {
+        systeme: "Linux",
+        rendus_normal: crate::machine::RendusNormal::default(),
+        score: 100,
+        constats: vec![c],
+    };
+    assert_eq!(a.note_projets(), None);
+}
+
+/// Note NOTE-1, finition de la passe 4 (Q3) : une bibliothèque touchée par une fiche et non comparée à une autre a été
+/// jugée (son alerte le dit) : elle reste parmi les « jugées », la réserve est partielle.
+#[test]
+fn touchee_et_non_comparee_reste_jugee() {
+    let r = recherche(vec![(
+        "/p/Cargo.lock",
+        vec![paquet(Ecosysteme::Crates, "c-inventee", Some("1.0.0"))],
+    )]);
+    let fiches = base_failles(vec![
+        faille("RUSTSEC-2026-0040", "c-inventee", "0", "2.0.0", &["CVE-2026-4001"]),
+        faille("RUSTSEC-2026-0041", "c-inventee", "pas-une-version", "2.0.0", &[]),
+    ]);
+    let c = juger_failles(&r, || Source::Lue(fiches), &mut |_| {
+        (Ok((HashSet::new(), Vec::new())), Ok(Classement::default()))
+    });
+    assert_eq!(c.len(), 2);
+    assert_eq!(c[0].probleme, Some(Niveau::Moyen), "{}", c[0].message);
+    let reserve = &c[1];
+    assert_eq!(reserve.objet.texte(), Some("reserve:partielle"), "{}", reserve.message);
+    assert!(
+        reserve.message.contains("(1 bibliothèques Rust jugées"),
+        "{}",
+        reserve.message
+    );
+    assert!(
+        reserve
+            .message
+            .contains("1 versions non comparées à leurs fiches : c-inventee 1.0.0"),
+        "{}",
+        reserve.message
+    );
+}

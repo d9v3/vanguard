@@ -421,9 +421,10 @@ fn score_retenu(avant: Option<u32>, apres: Option<u32>, repris: bool) -> Option<
 
 /// Failles pas vérifiées cette fois (hors ligne) : les critiques d'avant restent, sinon leur retour serait
 /// renotifié. Pour « Chaîne de développement », seulement les critiques de COM-CHN-002 (leur clé), et seulement quand
-/// COM-CHN-002 n'a pas pu juger les critiques (`chaine_dev::critiques_pas_jugees` : règle tombée, réserve totale,
-/// catalogue KEV non lu) : une réserve de la recherche (paquets distants, liens), presque permanente,
-/// gardait sinon pour toujours une critique corrigée, dont le retour n'était plus notifié ; et un paquet malveillant
+/// COM-CHN-002 n'a pas pu juger les critiques (`chaine_dev::critiques_pas_jugees` : règle tombée, aucune bibliothèque
+/// comparée, catalogue KEV pas lu du tout) : une réserve de la recherche (paquets distants, liens, même sans aucune
+/// bibliothèque lue) ou un catalogue lu sous réserve (copie pas rafraîchie), presque permanents, gardaient sinon pour
+/// toujours une critique corrigée, dont le retour n'était plus notifié ; et un paquet malveillant
 /// (COM-CHN-001) partage la catégorie sans être jugé par cette règle. Une alerte déjà là (même clé, ou même texte
 /// sans clé) n'est pas recopiée : l'état ne grossit pas d'une copie par heure.
 fn reprendre_les_non_verifiees(audit: &crate::machine::Audit, avant: &EtatMachine, apres: &mut EtatMachine) {
@@ -3190,6 +3191,35 @@ mod tests {
             serde_json::to_string(&etat).unwrap(),
             serde_json::to_string(&passe(&toujours, &etat)).unwrap()
         );
+    }
+
+    /// Note NOTE-1, finition de la passe 4 : un catalogue KEV LU sous réserve (copie pas rafraîchie, presque
+    /// permanente hors ligne) a jugé les critiques : une critique corrigée sort de l'état, son retour se notifie. Par
+    /// le vrai jugement (`chaine_dev::juger_failles`), pas par un constat fabriqué.
+    #[test]
+    fn kev_sous_reserve_ne_garde_pas_une_critique_corrigee() {
+        use crate::machine::chaine_dev::tests::failles_sous_reserve_kev as failles;
+        use crate::machine::{Audit, RendusNormal};
+        let audit = |constats| Audit {
+            systeme: "Linux",
+            rendus_normal: RendusNormal::default(),
+            score: 100,
+            constats,
+        };
+        let passe = |a: &Audit, avant: &EtatMachine| {
+            let mut apres = etat_machine(a);
+            reprendre_les_non_verifiees(a, avant, &mut apres);
+            apres
+        };
+        let presente = audit(failles("1.0.0"));
+        let corrigee = audit(failles("2.0.0"));
+        let un = passe(&presente, &EtatMachine::default());
+        let cles: Vec<Option<&str>> = un.alertes_et_cles().map(|(_, k)| k).collect();
+        assert_eq!(cles, vec![Some("COM-CHN-002|paquet:a-inventee@1.0.0")]);
+        let deux = passe(&corrigee, &un);
+        assert_eq!(deux.alertes_et_cles().count(), 0, "la critique corrigée sort");
+        let trois = passe(&presente, &deux);
+        assert_eq!(nouveautes_machine(&deux, &trois).len(), 1, "son retour se notifie");
     }
 
     /// Une alerte écrite d'avance dans l'état du passage d'avant, ou cet état effacé : rien n'est cru, l'alerte de
