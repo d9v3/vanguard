@@ -206,8 +206,8 @@ fn enregistrer(etat: &Etat) -> bool {
 /// référence » (qui ne compte pas comme un problème). Abîmée sous un sceau intact (un défaut de Vanguard), adoptée,
 /// ou illisible sans sceau qui l'attende : non vérifié, sans point retiré (`audit::score`). Changée hors de Vanguard,
 /// ou attendue par son sceau et illisible, le système de fichiers le montrant (`sceau::illisible_prouve` :
-/// `falsifiee`) : c'est un fait prouvé, un problème ÉLEVÉ et vérifié ; sinon un programme qui change /etc/sudoers (élevé, `juger`) puis la référence ferait disparaître le
-/// risque de la note.
+/// `falsifiee`) : c'est un fait prouvé, un problème ÉLEVÉ et vérifié ; sinon un programme qui change /etc/sudoers
+/// (élevé, `juger`) puis la référence ferait disparaître le risque de la note.
 fn douteuse(pourquoi: &str, falsifiee: bool) -> Constat {
     Constat {
         verifie: falsifiee,
@@ -299,12 +299,19 @@ fn phrase_non_lue(non_lus: &[String]) -> String {
 }
 
 /// `phrase_non_lue` pour Linux, ou pour Windows : là, ni sudoers.d ni cause affirmée (un fichier réservé aux
-/// administrateurs, ou tenu par un autre programme), seulement ce qui est suivi et ce qui échappe.
+/// administrateurs, ou tenu par un autre programme), seulement ce qui est suivi et ce qui échappe. Sous Linux,
+/// sudoers.d n'est cité que s'il est dans la liste (sans sudo, il n'existe pas : rien à en dire).
 fn phrase_non_lue_selon(non_lus: &[String], linux: bool) -> String {
-    if linux {
+    if linux && non_lus.iter().any(|n| n.contains("/etc/sudoers.d")) {
         trf!(
             "Fichiers critiques non vérifiés sans droits d'administrateur : {}. Un fichier ajouté ou changé là n'est pas vu ici ; ce qui donne les droits d'administrateur (sudoers.d) en fait partie.",
             "Critical files not checked without administrator rights: {}. A file added or changed there is not seen here; what grants administrator rights (sudoers.d) is part of it.",
+            resume(non_lus, 4, ", ")
+        )
+    } else if linux {
+        trf!(
+            "Fichiers critiques non vérifiés sans droits d'administrateur : {}. Un fichier changé là sans changer sa taille ni sa date, ou ajouté dans un dossier non listé, n'est pas vu ici.",
+            "Critical files not checked without administrator rights: {}. A file changed there without changing its size or date, or added in a folder not listed, is not seen here.",
             resume(non_lus, 4, ", ")
         )
     } else {
@@ -605,11 +612,11 @@ pub fn verifier(accepter: bool) {
                     "  {VERT}✔{RESET} Reference saved: {} critical files.",
                     actuel.len()
                 );
-                let illisibles = actuel.values().filter(|h| h.starts_with("meta:")).count();
-                if illisibles > 0 {
-                    trp!(
-                        "  {DISCRET}{illisibles} fichier(s) illisible(s) sans droits root, suivi(s) par leur taille et leur date.{RESET}",
-                        "  {DISCRET}{illisibles} file(s) unreadable without root rights, tracked by size and date.{RESET}"
+                let meta = actuel.values().filter(|h| h.starts_with("meta:")).count();
+                if meta > 0 {
+                    println!(
+                        "  {DISCRET}{}{RESET}",
+                        suivis_par_taille_et_date(meta, cfg!(target_os = "linux"))
                     );
                 }
             } else {
@@ -619,6 +626,23 @@ pub fn verifier(accepter: bool) {
                 );
             }
         }
+    }
+}
+
+/// Le compte des fichiers suivis par leur seule taille et leur date (`meta:`), à la création et à « --accepter ».
+/// Sous Linux, ce sont ceux qui ne se lisent pas sans droits root ; ailleurs, aucune cause n'est affirmée (un fichier
+/// réservé aux administrateurs, ou tenu par un autre programme), comme dans `phrase_non_lue_selon`.
+fn suivis_par_taille_et_date(n: usize, linux: bool) -> String {
+    if linux {
+        trf!(
+            "{n} fichier(s) illisible(s) sans droits root, suivi(s) par leur taille et leur date.",
+            "{n} file(s) unreadable without root rights, tracked by size and date."
+        )
+    } else {
+        trf!(
+            "{n} fichier(s) suivi(s) par leur taille et leur date seulement.",
+            "{n} file(s) tracked by size and date only."
+        )
     }
 }
 
@@ -1126,6 +1150,43 @@ mod tests {
         assert_eq!(identiques(&lisible, &[]), "1 fichiers identiques à la référence.");
         // Sans référence, rien n'est comparé : rien de plus à dire.
         assert_eq!(constats_de(Reference::Absente, Etat::new, &non_lus).len(), 1);
+    }
+
+    /// Note NOTE-1, finition de la passe 4 (Q4, Q6) : sous Linux, sudoers.d n'est cité que s'il est dans la liste ;
+    /// à la création et à « --accepter », pas de « sans droits root » hors Linux.
+    #[test]
+    fn phrases_de_la_partie_non_lue_selon_le_systeme() {
+        let ombre = ["/etc/shadow (taille et date seulement)".to_string()];
+        let sudoers = ["/etc/sudoers.d (dossier non listé)".to_string()];
+        for (linux, sans, avec) in [
+            (
+                "droits d'administrateur",
+                phrase_non_lue_selon(&ombre, true),
+                phrase_non_lue_selon(&sudoers, true),
+            ),
+            (
+                "administrator rights",
+                crate::langue::en_anglais(|| phrase_non_lue_selon(&ombre, true)),
+                crate::langue::en_anglais(|| phrase_non_lue_selon(&sudoers, true)),
+            ),
+        ] {
+            assert!(sans.contains("/etc/shadow") && sans.contains(linux), "{sans}");
+            assert!(!sans.contains("sudoers.d"), "{sans}");
+            assert!(avec.contains("(sudoers.d)"), "{avec}");
+        }
+        assert_eq!(
+            suivis_par_taille_et_date(2, true),
+            "2 fichier(s) illisible(s) sans droits root, suivi(s) par leur taille et leur date."
+        );
+        for (ailleurs, attendu) in [
+            (suivis_par_taille_et_date(2, false), "taille et leur date"),
+            (
+                crate::langue::en_anglais(|| suivis_par_taille_et_date(2, false)),
+                "size and date",
+            ),
+        ] {
+            assert!(!ailleurs.contains("root") && ailleurs.contains(attendu), "{ailleurs}");
+        }
     }
 
     #[test]
