@@ -44,6 +44,15 @@ pub(super) enum Releve {
     SansBase {
         images: usize,
     },
+    /// Ce trivy ne connaît pas `--skip-version-check` et `--disable-telemetry` (`super::trivy_propre_possible`) : pas
+    /// lancé, il enverrait sa requête de version et de télémétrie.
+    TrivyAncien {
+        images: usize,
+    },
+    /// Le dossier vide d'où trivy est lancé n'a pas pu être créé : pas lancé.
+    SansDossierNeutre {
+        images: usize,
+    },
     Analyse {
         images: usize,
         /// La date de la base des failles de trivy.
@@ -70,6 +79,14 @@ pub(super) fn demon_non_lu(origine: &str) -> String {
     trf!(
         "Non vérifié : le démon désigné par {origine} n'est pas lu : Vanguard ne suit pas un démon choisi par le compte (variable ou fichier de réglage), et ses images ne sont pas analysées.",
         "Not checked: the daemon set by {origine} is not read: Vanguard does not follow a daemon chosen by the account (variable or settings file), and its images are not scanned."
+    )
+}
+
+/// Pourquoi un trivy trop ancien n'est pas lancé, à l'écran comme dans le résultat.
+pub(super) fn trivy_ancien() -> &'static str {
+    tr!(
+        "trivy est trop ancien : il ne connaît pas --skip-version-check et --disable-telemetry, et enverrait à chaque analyse une requête avec un identifiant de cet ordinateur. Il n'est pas lancé ; mettez-le à jour.",
+        "trivy is too old: it does not know --skip-version-check and --disable-telemetry, and would send a request with an identifier of this computer at each scan. It is not run; update it."
     )
 }
 
@@ -140,6 +157,28 @@ fn juger(r: &Releve, maintenant: DateTime<Utc>) -> (Vec<Constat>, Couverture) {
             let pourquoi = trf!(
                 "{} : la base des failles de trivy est absente ou illisible ; « vanguard conteneurs » la télécharge",
                 "{}: trivy's flaw database is missing or unreadable; “vanguard containers” downloads it",
+                non_analysees(*images)
+            );
+            let c = impossible_par(CAT, Raison::Echoue(pourquoi.clone()), format!("{pourquoi}."));
+            manque(c, pourquoi, &mut constats, &mut non_verifies);
+        }
+        Releve::TrivyAncien { images } => {
+            let pourquoi = trf!(
+                "{} : trivy trop ancien, pas lancé (il enverrait un identifiant de cet ordinateur)",
+                "{}: trivy too old, not run (it would send an identifier of this computer)",
+                non_analysees(*images)
+            );
+            let c = impossible_par(
+                CAT,
+                Raison::Echoue(pourquoi.clone()),
+                format!("{pourquoi}. {}", trivy_ancien()),
+            );
+            manque(c, pourquoi, &mut constats, &mut non_verifies);
+        }
+        Releve::SansDossierNeutre { images } => {
+            let pourquoi = trf!(
+                "{} : le dossier de travail de trivy n'a pas pu être créé",
+                "{}: trivy's working folder could not be created",
                 non_analysees(*images)
             );
             let c = impossible_par(CAT, Raison::Echoue(pourquoi.clone()), format!("{pourquoi}."));
@@ -269,6 +308,8 @@ mod tests {
             Releve::ListeIllisible,
             Releve::SansTrivy { images: 3 },
             Releve::SansBase { images: 1 },
+            Releve::TrivyAncien { images: 2 },
+            Releve::SansDossierNeutre { images: 1 },
         ] {
             assert_eq!(verdict(&r), "non-verifie", "{r:?}");
         }

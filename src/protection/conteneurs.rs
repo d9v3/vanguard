@@ -154,49 +154,131 @@ fn cli_des_images(_: &str, moteur: &Path) -> Command {
     Command::new(moteur)
 }
 
-/// `hors_ligne` (pour `--json`) : rien ne se télécharge (ni la base Java, ni les dépendances en ligne), rien ne
-/// s'écrit dans le cache de trivy, et trivy ne cherche pas sa propre mise à jour.
-fn analyser_image(trivy: &Path, source: &str, image: &str, hors_ligne: bool, secondes: u64) -> Option<Vec<Faille>> {
-    let mut commande = Command::new(trivy);
-    if hors_ligne {
-        commande
-            .args(["--skip-java-db-update", "--offline-scan", "--cache-backend", "memory"])
-            .env("TRIVY_SKIP_VERSION_CHECK", "true");
+/// Les options qui font parler trivy à sa base seulement, sur chaque `trivy image` : sans `--skip-version-check` ET
+/// `--disable-telemetry`, trivy 0.77 envoie à check.trivy.dev, à chaque analyse, un identifiant tiré du nom et de
+/// l'adresse MAC de l'ordinateur (`pkg/notification/notice.go` : un seul des deux ne suffit pas). `--config ""` et
+/// `--ignorefile ""` : ni `trivy.yaml` ni `.trivyignore` d'un dossier (une chaîne vide coupe leur lecture) ; un
+/// `.trivyignore` à côté effaçait en silence des failles de toutes les images. `--module-dir` vers le dossier neutre :
+/// aucun module WASM de `~/.trivy/modules`, qui peut changer le résultat après l'analyse (`pkg/module`).
+const OPTIONS_PROPRES: [&str; 6] = [
+    "--skip-version-check",
+    "--disable-telemetry",
+    "--config",
+    "",
+    "--ignorefile",
+    "",
+];
+
+/// trivy prêt à lancer, propre : depuis `neutre` (un dossier vide à Vanguard, `Neutre`), sans aucune variable `TRIVY_*`
+/// de `environnement` (trivy lit chacune comme son option : `TRIVY_IGNOREFILE`, `TRIVY_IGNORE_POLICY`,
+/// `TRIVY_DISABLE_TELEMETRY=false`…, posées par n'importe quel programme du compte). Les noms comparés en majuscules :
+/// Windows ne distingue pas la casse des variables. Le modèle : `secrets_git::garder`.
+fn trivy_propre(trivy: &Path, neutre: &Path, environnement: impl IntoIterator<Item = std::ffi::OsString>) -> Command {
+    let mut c = Command::new(trivy);
+    c.current_dir(neutre);
+    for nom in environnement {
+        if nom.to_string_lossy().to_ascii_uppercase().starts_with("TRIVY_") {
+            c.env_remove(nom);
+        }
     }
-    let r = crate::commande::lancer(
-        commande.args([
-            "image",
-            "--quiet",
-            "--skip-db-update",
-            "--scanners",
-            "vuln",
-            "--severity",
-            "HIGH,CRITICAL",
-            "--format",
-            "json",
-            "--image-src",
-            source,
-            image,
-        ]),
-        secondes,
-    )?;
+    c
+}
+
+/// `trivy image` propre (`trivy_propre`, `OPTIONS_PROPRES`, ses modules dans `neutre`), suivi de `args`.
+fn trivy_image(trivy: &Path, neutre: &Path, args: &[&str]) -> Command {
+    let mut c = trivy_propre(trivy, neutre, std::env::vars_os().map(|(nom, _)| nom));
+    c.arg("image")
+        .args(OPTIONS_PROPRES)
+        .arg("--module-dir")
+        .arg(neutre)
+        .args(args);
+    c
+}
+
+/// Un dossier vide créé pour Vanguard seul (`isoler::dossier_jetable` : nom imprévisible, 0700), d'où trivy est lancé
+/// et où il cherche ses modules ; retiré à la fin, même sur une sortie anticipée.
+struct Neutre(PathBuf);
+
+impl Neutre {
+    fn nouveau() -> Option<Neutre> {
+        crate::protection::isoler::dossier_jetable().ok().map(Neutre)
+    }
+}
+
+impl Drop for Neutre {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Ce trivy connaît-il les deux options qui coupent sa requête (`OPTIONS_PROPRES`) ? Lu dans l'aide de `trivy image`
+/// (sans requête : seule une analyse la fait). Une version plus ancienne refuserait l'option : elle n'est pas lancée,
+/// et c'est dit (`TrivyAncien`), plutôt qu'une analyse qui échouerait sans raison.
+fn trivy_propre_possible(trivy: &Path, neutre: &Path) -> bool {
+    crate::commande::lancer(&mut trivy_image(trivy, neutre, &["--help"]), 30)
+        .is_some_and(|r| r.code == Some(0) && aide_propre(&r.sortie))
+}
+
+/// L'aide de `trivy image` nomme-t-elle les deux options ? Pur.
+fn aide_propre(aide: &str) -> bool {
+    ["--skip-version-check", "--disable-telemetry"]
+        .iter()
+        .all(|o| aide.split_whitespace().any(|m| m.trim_end_matches(',') == *o))
+}
+
+/// `hors_ligne` (pour `--json`) : rien ne se télécharge (ni la base Java, ni les dépendances en ligne), rien ne
+/// s'écrit dans le cache de trivy. Toujours propre (`trivy_image`) : ni vérification de version ni télémétrie.
+fn analyser_image(
+    trivy: &Path,
+    neutre: &Path,
+    source: &str,
+    image: &str,
+    hors_ligne: bool,
+    secondes: u64,
+) -> Option<Vec<Faille>> {
+    let mut args = Vec::new();
+    if hors_ligne {
+        args.extend(["--skip-java-db-update", "--offline-scan", "--cache-backend", "memory"]);
+    }
+    args.extend([
+        "--quiet",
+        "--skip-db-update",
+        "--scanners",
+        "vuln",
+        "--severity",
+        "HIGH,CRITICAL",
+        "--format",
+        "json",
+        "--image-src",
+        source,
+        image,
+    ]);
+    let r = crate::commande::lancer(&mut trivy_image(trivy, neutre, &args), secondes)?;
     if r.code != Some(0) {
         return None;
     }
     lire_rapport(&r.sortie)
 }
 
-/// La date de la base des failles de trivy, sans rien télécharger ; `None` : pas de base, ou illisible.
-fn base_de(trivy: &Path) -> Option<chrono::DateTime<chrono::Utc>> {
+/// La date de la base des failles de trivy, sans rien télécharger ; `None` : pas de base, ou illisible. `trivy
+/// version` ne prend que les options globales (`--skip-version-check` y serait refusé) et ne fait pas la requête de
+/// version : `--config ""` seulement, depuis le dossier neutre et sans `TRIVY_*` (`TRIVY_CACHE_DIR` montrerait la
+/// date d'une autre base que celle des analyses).
+fn base_de(trivy: &Path, neutre: &Path) -> Option<chrono::DateTime<chrono::Utc>> {
     let r = crate::commande::lancer(
-        Command::new(trivy)
-            .args(["version", "--format", "json"])
-            .env("TRIVY_SKIP_VERSION_CHECK", "true"),
+        trivy_propre(trivy, neutre, std::env::vars_os().map(|(nom, _)| nom))
+            .args(["version", "--config", "", "--format", "json"]),
         30,
     )?;
     (r.code == Some(0))
         .then(|| resultat::date_de_la_base(&r.sortie))
         .flatten()
+}
+
+/// La base des failles téléchargée (ou mise à jour) par trivy, propre (`trivy_image`) ; `false` : pas téléchargée.
+fn telecharger_base(trivy: &Path, neutre: &Path) -> bool {
+    crate::commande::lancer(&mut trivy_image(trivy, neutre, &["--download-db-only", "--quiet"]), 600)
+        .is_some_and(|r| r.code == Some(0))
 }
 
 /// Ce que voit l'examen de `--json`, sans rien proposer, installer ni télécharger.
@@ -219,7 +301,13 @@ fn relever() -> resultat::Releve {
     let Some(trivy) = outil::trouver("trivy") else {
         return Releve::SansTrivy { images: total };
     };
-    let Some(base) = base_de(&trivy) else {
+    let Some(neutre) = Neutre::nouveau() else {
+        return Releve::SansDossierNeutre { images: total };
+    };
+    if !trivy_propre_possible(&trivy, &neutre.0) {
+        return Releve::TrivyAncien { images: total };
+    }
+    let Some(base) = base_de(&trivy, &neutre.0) else {
         return Releve::SansBase { images: total };
     };
     let depart = std::time::Instant::now();
@@ -230,7 +318,7 @@ fn relever() -> resultat::Releve {
         if reste < 10 {
             break;
         }
-        let failles = analyser_image(&trivy, source, image, true, reste.min(PAR_IMAGE_S));
+        let failles = analyser_image(&trivy, &neutre.0, source, image, true, reste.min(PAR_IMAGE_S));
         analysees.push((affichable(image), failles));
     }
     Releve::Analyse {
@@ -279,15 +367,22 @@ pub fn analyser() {
     let Some(trivy) = outil::trouver("trivy").or_else(|| outil::proposer(&TRIVY)) else {
         return;
     };
+    let Some(neutre) = Neutre::nouveau() else {
+        trp!(
+            "  ✖ Dossier de travail de trivy impossible à créer : rien n'est analysé.",
+            "  ✖ trivy's working folder could not be created: nothing is scanned."
+        );
+        return;
+    };
+    if !trivy_propre_possible(&trivy, &neutre.0) {
+        println!("  ✖ {}", resultat::trivy_ancien());
+        return;
+    }
     trp!(
         "  Base des failles de trivy : mise à jour (plusieurs dizaines de Mo la première fois)…",
         "  trivy's flaw database: updating (several tens of MB the first time)…"
     );
-    let base = crate::commande::lancer(
-        Command::new(&trivy).args(["image", "--download-db-only", "--quiet"]),
-        600,
-    );
-    if base.is_none_or(|r| r.code != Some(0)) {
+    if !telecharger_base(&trivy, &neutre.0) {
         trp!(
             "  ✖ Base des failles impossible à télécharger (Internet ?) : rien n'est conclu.",
             "  ✖ Flaw database could not be downloaded (Internet?): nothing is concluded."
@@ -298,7 +393,7 @@ pub fn analyser() {
     let mut a_mettre_a_jour = 0usize;
     for image in &images {
         let nom = affichable(image);
-        let Some(failles) = analyser_image(&trivy, source, image, false, 600) else {
+        let Some(failles) = analyser_image(&trivy, &neutre.0, source, image, false, 600) else {
             println!(
                 "  ⚠ {}",
                 trf!(
@@ -375,6 +470,149 @@ mod tests {
         assert_eq!(lire_rapport(r#"{"SchemaVersion":2,"ArtifactName":"x"}"#).unwrap(), []);
         assert_eq!(lire_rapport(r#"{"Results":[{"Target":"x"}]}"#).unwrap(), []);
         assert!(lire_rapport("").is_none() && lire_rapport(r#"{"Results":3}"#).is_none());
+    }
+
+    /// Les variables `TRIVY_*` de l'environnement donné sont retirées (toute casse), les autres gardées ; un trivy dont
+    /// l'aide ne nomme pas les deux options qui coupent sa requête n'est pas propre.
+    #[test]
+    fn trivy_sans_ses_variables_et_aide_lue() {
+        use std::ffi::OsString;
+        let c = trivy_propre(
+            Path::new("/usr/bin/trivy"),
+            Path::new("/neutre"),
+            ["TRIVY_IGNOREFILE", "trivy_cache_dir", "HOME", "XTRIVY_A"].map(OsString::from),
+        );
+        let retirees: Vec<_> = c
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(n, _)| n.to_owned())
+            .collect();
+        assert_eq!(retirees, ["TRIVY_IGNOREFILE", "trivy_cache_dir"].map(OsString::from));
+        assert_eq!(c.get_current_dir(), Some(Path::new("/neutre")));
+        assert!(aide_propre("  --disable-telemetry   x\n  --skip-version-check  y"));
+        assert!(!aide_propre("  --skip-version-check  y"));
+        assert!(!aide_propre("  --disable-telemetry-x  --skip-version-check"));
+    }
+
+    /// Posée dans le processus relancé par l'essai de trivy lancé propre : le faux trivy à appeler.
+    #[cfg(target_os = "linux")]
+    const RELANCE_TRIVY: &str = "VANGUARD_ESSAI_TRIVY_PROPRE";
+
+    /// Un faux trivy (script) qui note, à chaque appel, son dossier courant, ses arguments (un vide se voit) et les
+    /// variables `TRIVY_*` qu'il reçoit, puis répond comme trivy : l'aide de `image`, la base de `version`, un
+    /// rapport sans faille sinon.
+    #[cfg(target_os = "linux")]
+    fn faux_trivy(dossier: &Path) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let trace = dossier.join("trace.txt");
+        let programme = dossier.join("trivy");
+        let script = format!(
+            r#"#!/bin/sh
+{{
+  echo "---"
+  echo "cwd=$(pwd -P)"
+  for a in "$@"; do printf 'arg=[%s]\n' "$a"; done
+  env | grep '^TRIVY_' | sed 's/^/env=/'
+}} >> '{}'
+case " $* " in
+  *" --help "*) echo "      --disable-telemetry      disable sending anonymous usage data to Aqua"
+                echo "      --skip-version-check     suppress notices about version updates"; exit 0 ;;
+  " version "*) echo '{{"VulnerabilityDB":{{"UpdatedAt":"2026-12-01T00:00:00Z"}}}}'; exit 0 ;;
+esac
+echo '{{"SchemaVersion":2,"Results":[]}}'
+"#,
+            trace.display()
+        );
+        std::fs::write(&programme, script).unwrap();
+        std::fs::set_permissions(&programme, std::fs::Permissions::from_mode(0o700)).unwrap();
+        (programme, trace)
+    }
+
+    /// trivy lancé propre (ES-1, étude des scanners du 9 déc.) : trivy 0.77 n'arrête sa requête à check.trivy.dev
+    /// (version et télémétrie, avec un identifiant de la machine) que si `--skip-version-check` ET
+    /// `--disable-telemetry` sont donnés (`pkg/notification/notice.go`) ; il lit aussi `trivy.yaml` et `.trivyignore`
+    /// du dossier courant, et toute variable `TRIVY_*` (un `.trivyignore` à côté efface des failles de toutes les
+    /// images). Lancé avec des `TRIVY_*` et depuis un dossier qui a les deux fichiers, chaque appel de Vanguard au faux
+    /// trivy doit avoir les deux options, `--config ""`, `--ignorefile ""`, son propre dossier de modules, un dossier
+    /// courant à lui, et aucune `TRIVY_*`. `version` n'accepte que les options globales (et ne fait pas la requête) :
+    /// `--config ""` seulement.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn trivy_lance_propre() {
+        if let Some(faux) = std::env::var_os(RELANCE_TRIVY) {
+            let faux = PathBuf::from(faux);
+            let neutre = Neutre::nouveau().unwrap();
+            let propre = trivy_propre_possible(&faux, &neutre.0);
+            let hors_ligne = analyser_image(&faux, &neutre.0, "docker", "inventee:1", true, 30);
+            let en_ligne = analyser_image(&faux, &neutre.0, "docker", "inventee:1", false, 30);
+            let base = base_de(&faux, &neutre.0).is_some();
+            let telechargee = telecharger_base(&faux, &neutre.0);
+            println!("analyses:{hors_ligne:?}|{en_ligne:?}|base:{base:?}|propre:{propre}|telechargee:{telechargee}");
+            return;
+        }
+        let d = crate::essais::Jetable::nouveau("trivy-propre");
+        let (faux, trace) = faux_trivy(&d);
+        let piege = d.join("projet");
+        std::fs::create_dir_all(&piege).unwrap();
+        std::fs::write(piege.join(".trivyignore"), "CVE-2022-1292\n").unwrap();
+        std::fs::write(piege.join("trivy.yaml"), "severity: LOW\n").unwrap();
+        let s = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "protection::conteneurs::tests::trivy_lance_propre",
+                "--nocapture",
+            ])
+            .current_dir(&piege)
+            .env(RELANCE_TRIVY, &faux)
+            .env("TRIVY_IGNOREFILE", piege.join(".trivyignore"))
+            .env("TRIVY_IGNORE_POLICY", piege.join("politique.rego"))
+            .env("TRIVY_DISABLE_TELEMETRY", "false")
+            .output()
+            .unwrap();
+        let sortie = String::from_utf8_lossy(&s.stdout);
+        assert!(s.status.success() && sortie.contains("1 passed"), "{sortie}");
+        assert!(
+            sortie.contains("analyses:Some([])|Some([])|base:true|propre:true|telechargee:true"),
+            "le faux trivy n'a pas répondu comme attendu : {sortie}"
+        );
+        let trace = std::fs::read_to_string(&trace).unwrap();
+        let appels: Vec<&str> = trace.split("---\n").filter(|a| !a.is_empty()).collect();
+        assert!(appels.len() >= 5, "{trace}");
+        for appel in &appels {
+            let args: Vec<&str> = appel.lines().filter_map(|l| l.strip_prefix("arg=")).collect();
+            let suivi_de = |option: &str, valeur: &str| args.windows(2).any(|w| w[0] == option && w[1] == valeur);
+            assert!(
+                !appel.lines().any(|l| l.starts_with("env=")),
+                "une variable TRIVY_ arrive à trivy : {appel}"
+            );
+            let cwd = appel.lines().find_map(|l| l.strip_prefix("cwd=")).unwrap_or_default();
+            assert!(
+                !cwd.is_empty()
+                    && Path::new(cwd) != piege.canonicalize().unwrap()
+                    && Path::new(cwd) != std::env::current_dir().unwrap().canonicalize().unwrap(),
+                "dossier courant hérité : {appel}"
+            );
+            assert!(
+                suivi_de("[--config]", "[]"),
+                "trivy.yaml du dossier courant lu : {appel}"
+            );
+            if args.first() == Some(&"[version]") {
+                continue;
+            }
+            assert_eq!(args.first(), Some(&"[image]"), "{appel}");
+            for option in ["[--skip-version-check]", "[--disable-telemetry]"] {
+                assert!(args.contains(&option), "{option} manque : {appel}");
+            }
+            if args.contains(&"[--help]") {
+                continue;
+            }
+            assert!(suivi_de("[--ignorefile]", "[]"), ".trivyignore lu : {appel}");
+            assert!(
+                args.windows(2)
+                    .any(|w| w[0] == "[--module-dir]" && w[1] != "[]" && !w[1].contains("/.trivy/")),
+                "modules WASM du compte chargés : {appel}"
+            );
+        }
     }
 
     /// Posée dans le processus relancé par l'essai V-3 : « releve » (`relever`) ou « cli » (`images_par_la_cli`).
