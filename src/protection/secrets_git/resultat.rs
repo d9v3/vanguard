@@ -98,6 +98,24 @@ pub(crate) fn resultat(r: &Recherche, debut: Debut) -> Resultat {
                     "gitleaks is installed: its rules were added to Vanguard's."
                 ),
             )
+        } else if r.gitleaks_trop_ancien {
+            impossible_par(
+                CAT,
+                Raison::VersionAncienne,
+                tr!(
+                    "gitleaks est installé mais pas lancé : trop ancien (avant la 8.9) ou sa version ne se lit pas. Seules les règles de Vanguard ont relu l'historique.",
+                    "gitleaks is installed but not run: too old (before 8.9) or its version cannot be read. Only Vanguard's rules read the history."
+                ),
+            )
+        } else if r.gitleaks_non_lance {
+            impossible_par(
+                CAT,
+                Raison::Echoue(tr!("règles non écrites", "rules not written").to_string()),
+                tr!(
+                    "gitleaks est installé mais n'a pas pu être lancé (son dossier ou ses règles n'ont pas pu être écrits) : seules les règles de Vanguard ont relu l'historique.",
+                    "gitleaks is installed but could not be run (its folder or its rules could not be written): only Vanguard's rules read the history."
+                ),
+            )
         } else if r.gitleaks_ecarte {
             sans_objet(
                 CAT,
@@ -205,6 +223,27 @@ mod tests {
                 .any(|c| c.message.contains("pas installé") || c.message.contains("not installed"))
         );
         r.gitleaks_ecarte = false;
+        // gitleaks trop ancien ou pas lancé (règles non écrites) : dit, jamais « s'ajoutent », lecture incomplète.
+        for champ in [0, 1] {
+            if champ == 0 {
+                r.gitleaks_trop_ancien = true;
+            } else {
+                r.gitleaks_non_lance = true;
+            }
+            let res = resultat(&r, debut());
+            assert_eq!(res.verdict(), "non-verifie");
+            assert!(
+                !res.constats.iter().any(|c| c.message.contains("ajout")),
+                "{:?}",
+                res.constats
+            );
+            assert!(
+                res.constats
+                    .iter()
+                    .any(|c| c.message.contains("pas lancé") || c.message.contains("pas pu être lancé"))
+            );
+            (r.gitleaks_trop_ancien, r.gitleaks_non_lance) = (false, false);
+        }
         r.tronques.push("~/projet".into());
         let res = resultat(&r, debut());
         assert_eq!(res.verdict(), "non-verifie");

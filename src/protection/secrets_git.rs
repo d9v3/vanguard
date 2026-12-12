@@ -621,6 +621,53 @@ fn ecrire_regles(rapports: &Path) -> bool {
         .is_ok()
 }
 
+/// Pur : la sortie de « gitleaks version » dit-elle une version qui comprend le fichier de règles de Vanguard
+/// (`[extend] useDefault`, depuis la 8.9) ? « 8.16.0 » ou « v8.30.1 » ; plus ancien, ou illisible (« version is set by
+/// build process ») : non. Une 8.8 lirait le fichier comme une configuration sans aucune règle, et rendrait « rien
+/// trouvé » partout.
+fn config_comprise(sortie: &str) -> bool {
+    let Some(mot) = sortie.split_whitespace().find_map(|m| {
+        let m = m.strip_prefix('v').unwrap_or(m);
+        m.starts_with(|c: char| c.is_ascii_digit()).then_some(m)
+    }) else {
+        return false;
+    };
+    let mut nombres = mot.split(['.', '-', '+']).map(|n| n.parse::<u32>().ok());
+    match (nombres.next().flatten(), nombres.next().flatten()) {
+        (Some(majeure), Some(mineure)) => (majeure, mineure) >= (8, 9),
+        _ => false,
+    }
+}
+
+/// gitleaks prêt à servir de complément (`Complement`), ou pourquoi pas, noté dans `r` : trop ancien ou version
+/// illisible (`gitleaks_trop_ancien`), dossier ou règles non écrits (`gitleaks_non_lance`). Jamais lancé sans les
+/// règles de Vanguard.
+fn preparer(gitleaks: PathBuf, r: &mut Recherche) -> Option<Complement> {
+    let version = crate::commande::lancer(Command::new(&gitleaks).arg("version"), 10)
+        .filter(|v| v.code == Some(0))
+        .map_or_default(|v| v.sortie);
+    if !config_comprise(&version) {
+        r.gitleaks_trop_ancien = true;
+        return None;
+    }
+    let aide =
+        crate::commande::lancer(Command::new(&gitleaks).arg("--help"), 10).map_or_default(|r| r.sortie + &r.erreurs);
+    let Ok(rapports) = crate::protection::isoler::dossier_jetable() else {
+        r.gitleaks_non_lance = true;
+        return None;
+    };
+    let c = Complement {
+        gitleaks,
+        aide,
+        rapports,
+    };
+    if !ecrire_regles(&c.rapports) {
+        r.gitleaks_non_lance = true;
+        return None;
+    }
+    Some(c)
+}
+
 /// Le dossier des rapports nomme les auteurs des commits : il est effacé quoi qu'il arrive, même si la recherche
 /// s'interrompt.
 impl Drop for Complement {
@@ -645,9 +692,10 @@ enum Partiel {
 /// que trivy (`conteneurs::trivy_propre`), avec celle de git (`garder`).
 /// Ses règles viennent du fichier de Vanguard (`ecrire_regles`, par `--config`) : le `.gitleaks.toml` du dépôt relu,
 /// qui pouvait les couper (`useDefault = false`, une liste d'exceptions), n'est plus lu.
-/// raccourci : gitleaks lit encore le `.gitleaksignore` du dépôt relu (aucune option ne le coupe) ; ses empreintes
-/// portent le SHA du commit, il ne tait donc qu'un secret de commits d'en amont, jamais un secret ajouté ensuite. Un
-/// commentaire « gitleaks:allow » sur la ligne même d'un secret le tait aussi (écrit par qui a écrit le secret) ;
+/// raccourci : gitleaks lit encore le `.gitleaksignore` du dépôt relu (aucune option ne le coupe) ; une entrée sans
+/// commit (« fichier:règle:ligne ») y tait aussi un secret ajouté plus tard à cette place, dans n'importe quel commit
+/// (detect.go de la 8.30). Un commentaire « gitleaks:allow » sur la ligne même d'un secret le tait aussi (écrit par qui
+/// a écrit le secret) ;
 /// `--ignore-gitleaks-allow` le couperait, à passer quand toutes les versions suivies (8.16 de Debian 12) le
 /// connaîtront. Les règles de Vanguard relisent le dépôt en entier quoi qu'ils disent.
 fn commande_gitleaks(
@@ -723,6 +771,7 @@ fn examiner(
 /// Ce que la recherche a relevé, sans l'écran : `analyser` l'affiche, `json` en tire le résultat commun. Les dépôts
 /// sont nommés comme à l'écran (`outil::chemin_affiche`) ; aucun secret n'y est, seulement le genre, le fichier, la
 /// ligne et le commit de chacun (`Fuite`).
+#[allow(clippy::struct_excessive_bools)] // un fait relevé par drapeau : chacun se dit à part (`bornes`, `resultat`)
 #[derive(Default, Debug)]
 pub(crate) struct Recherche {
     /// Les dépôts trouvés.
@@ -734,6 +783,11 @@ pub(crate) struct Recherche {
     /// gitleaks est installé mais n'a pas été lancé : ce git, plus ancien que 2.31, ne le garderait pas d'un dépôt
     /// piégé (`garde_par_l_environnement`).
     pub gitleaks_ecarte: bool,
+    /// gitleaks est installé mais n'a pas été lancé : plus ancien que la 8.9, ou sa version ne se lit pas
+    /// (`config_comprise`) ; il tournerait sans aucune règle.
+    pub gitleaks_trop_ancien: bool,
+    /// gitleaks est installé mais n'a pas été lancé : son dossier ou son fichier de règles n'a pas pu être écrit.
+    pub gitleaks_non_lance: bool,
     pub sains: usize,
     pub illisibles: Vec<String>,
     pub avec: Vec<(String, Vec<Fuite>)>,
@@ -755,6 +809,8 @@ impl Recherche {
             || !self.tronques.is_empty()
             || !self.sans_vanguard.is_empty()
             || !self.sans_gitleaks.is_empty()
+            || self.gitleaks_trop_ancien
+            || self.gitleaks_non_lance
             || self.hors_temps > 0
     }
 }
@@ -777,17 +833,10 @@ pub(crate) fn chercher(git: &Path, maison: &Path, trouves: &[PathBuf], compteur:
     r.gitleaks_ecarte = gitleaks.is_some()
         && !crate::commande::lancer(garder(&mut Command::new(git)).arg("--version"), 10)
             .is_some_and(|v| garde_par_l_environnement(&v.sortie));
-    let complement = gitleaks.filter(|_| !r.gitleaks_ecarte).and_then(|gitleaks| {
-        let aide = crate::commande::lancer(Command::new(&gitleaks).arg("--help"), 10)
-            .map_or_default(|r| r.sortie + &r.erreurs);
-        let rapports = crate::protection::isoler::dossier_jetable().ok()?;
-        let c = Complement {
-            gitleaks,
-            aide,
-            rapports,
-        };
-        ecrire_regles(&c.rapports).then_some(c)
-    });
+    let complement = match gitleaks {
+        Some(gitleaks) if !r.gitleaks_ecarte => preparer(gitleaks, &mut r),
+        _ => None,
+    };
     r.gitleaks = complement.is_some();
     let debut = std::time::Instant::now();
     for (i, depot) in trouves.iter().enumerate() {
@@ -946,6 +995,24 @@ pub(crate) fn bornes(r: &Recherche) -> Vec<String> {
             "{d}: git could not read its history; only gitleaks's rules read it, not Vanguard's."
         )
     }));
+    if r.gitleaks_trop_ancien {
+        b.push(
+            tr!(
+                "gitleaks est installé mais pas lancé : trop ancien (avant la 8.9) ou sa version ne se lit pas, il tournerait sans aucune règle. Seules les règles de Vanguard ont relu l'historique.",
+                "gitleaks is installed but not run: too old (before 8.9) or its version cannot be read, it would run with no rule at all. Only Vanguard's rules read the history."
+            )
+            .to_string(),
+        );
+    }
+    if r.gitleaks_non_lance {
+        b.push(
+            tr!(
+                "gitleaks est installé mais n'a pas pu être lancé (son dossier ou ses règles n'ont pas pu être écrits) : seules les règles de Vanguard ont relu l'historique.",
+                "gitleaks is installed but could not be run (its folder or its rules could not be written): only Vanguard's rules read the history."
+            )
+            .to_string(),
+        );
+    }
     b.extend(r.sans_gitleaks.iter().map(|d| {
         trf!(
             "{d} : gitleaks a échoué ; seules les règles de Vanguard l'ont relu.",
@@ -1341,6 +1408,62 @@ mod tests {
             "git {args:?} : {}",
             String::from_utf8_lossy(&sortie.stderr)
         );
+    }
+
+    /// ES-1 passe 3 (choix-5, choix-6) : gitleaks ne reçoit les règles de Vanguard (« [extend] useDefault », par
+    /// `--config`) que depuis la 8.9 ; une 8.8 les lirait comme une configuration sans aucune règle. Plus ancien ou
+    /// version illisible : pas lancé, dit, et la lecture est incomplète (jamais « ses règles s'ajoutent »).
+    #[cfg(unix)]
+    #[test]
+    fn gitleaks_trop_ancien_pas_lance() {
+        use std::os::unix::fs::PermissionsExt;
+        for (sortie, comprise) in [
+            ("8.16.0\n", true),
+            ("v8.30.1", true),
+            ("8.9.0", true),
+            ("8.8.0", false),
+            ("v8.8.2", false),
+            ("7.6.1", false),
+            ("", false),
+            ("version is set by build process", false),
+        ] {
+            assert_eq!(config_comprise(sortie), comprise, "{sortie:?}");
+        }
+        let d = crate::essais::Jetable::nouveau("gitleaks-version");
+        for (i, (sortie, lance)) in [
+            ("8.8.0", false),
+            ("8.16.0", true),
+            ("version is set by build process", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let faux = d.join(format!("gitleaks-{i}"));
+            std::fs::write(
+                &faux,
+                format!("#!/bin/sh\n[ \"$1\" = version ] && echo '{sortie}'\nexit 0\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&faux, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mut r = Recherche::default();
+            let c = super::preparer(faux, &mut r);
+            assert_eq!(c.is_some(), lance, "{sortie}");
+            assert_eq!(r.gitleaks_trop_ancien, !lance, "{sortie}");
+            assert_eq!(r.incomplete(), !lance, "{sortie}");
+            assert_eq!(
+                bornes(&r).iter().any(|b| b.contains("8.9")),
+                !lance,
+                "{sortie} : {:?}",
+                bornes(&r)
+            );
+        }
+        // Règles non écrites : pas lancé, dit, lecture incomplète.
+        let r = Recherche {
+            gitleaks_non_lance: true,
+            ..Recherche::default()
+        };
+        assert!(r.incomplete());
+        assert!(bornes(&r).iter().any(|b| b.contains("gitleaks")), "{:?}", bornes(&r));
     }
 
     /// Un script qui laisse une trace (son nom) dans `traces` s'il est lancé.
