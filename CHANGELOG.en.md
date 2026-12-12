@@ -114,24 +114,33 @@ example, finds it, to rebuild it if needed.
   to the script it reads (relative included, links followed) and its fingerprint: another script, or the same one
   rewritten, alerts again. The choice only applies if every program of the lineage (the root and everything it started)
   is that same exact program: a program placed under a tool declared normal (a `fork`, then the wanted tool started in
-  the parent) no longer hides there, and a wanted tool that starts another program (gpg, tar) is frozen as before; a
-  program that wrote the files and left the lineage (its intermediate parent died) also defeats the choice, a finished
-  child not yet reaped (zombie) does not. Such a mixed lineage alerts under its own key, which can never be declared
+  the parent) no longer hides there, and a wanted tool that starts another program (gpg, tar) alerts as before (under
+  active protection: frozen, then stopped and quarantined); a program that wrote the files and is no longer in it (it
+  left, its intermediate parent died; it finished or was killed before the judgment) also defeats the choice, like a
+  frozen member that disappears during the freeze; a finished child not yet reaped (zombie) that wrote nothing does not.
+  Such a mixed lineage alerts under its own key, which can never be declared
   normal (under the key of the declared tool, its alert was silenced, and under active protection it was frozen and
-  stopped without a word), and ransomware that is stopped or left frozen is always reported. The lineage is frozen
+  stopped without a word), and ransomware that is stopped or left frozen is always reported, like a program declared
+  normal that stayed frozen after its resume; the alert of ransomware that is not stopped (and of a serious burst) is no
+  longer silenced by the watcher's rate limit, which a program of the account can fill first: only the same alert is not
+  repeated within 6 hours. The lineage is frozen
   before its key is computed (fingerprints, which a program can make slow on purpose), then resumed at once if the
   choice silences it, each process frozen by this freeze getting what it needs to run again, even if it did not look
-  frozen yet; this is logged, once per lineage, and a process that could not be resumed is named there, as a failure; a
+  frozen yet, and never a process suspended before it (Ctrl-Z), also when the stop is refused; this is logged, once per
+  lineage, and a process that could not be resumed is named there, as a failure; a
   resumed lineage is not frozen again for 10 seconds as long as it stays the same. Declaring such an alert normal is
   confirmed separately, the program and the script shown with the start of their fingerprint, then its cost: this exact
   program (and this script), as long as they stay unchanged, will no longer be stopped for 90 days, even if they encrypt
-  your files, only frozen for a moment while their key is read again (a job started from a terminal goes to the
-  background); before saving the choice, Vanguard reads the program and the script again at their path and refuses,
+  your files, under active protection only frozen for a moment while their key is read again (a job started from a
+  terminal goes to the background), and if they start another program, the lineage alerts and, under active protection,
+  is frozen then stopped and quarantined; before saving the choice, Vanguard reads the program and the script again at
+  their path and refuses,
   saying so, a file that is no longer the one in the alert, named (an alert forged in the log could tie the real path of
   one of your scripts to the fingerprint of a booby-trapped version). “Concerns” shows the program and the script each
   on its own line, the start of the fingerprint then the full path (cut in the middle, the end kept, beyond 200
-  characters; the rest of a cut line marked “↳”; an invisible or misleading character, variation selector or no-break
-  space, shown as “�”), under recent alerts as under “Declared normal”. A program deleted or replaced since it started,
+  characters; the rest of a cut line marked “↳”; an invisible or misleading character, variation selector, no-break
+  space or space at the end of the path, shown as “�”), under recent alerts as under “Declared normal”. A program
+  deleted or replaced since it started,
   unreadable or over 64 MiB, an interpreter without a readable script (inline code, module), a program that runs others
   (ld.so loader, wine, qemu, electron, busybox, or a launcher script: ipython, npm, tsx, pytest; recognized by their
   exact name, or followed by a digit, a “-” or a “.”), code that may be loaded alongside (a variable known for this:
@@ -177,9 +186,13 @@ example, finds it, to rebuild it if needed.
   longer there. Likewise, gitleaks no longer receives the `GITLEAKS_*` variables (rules and exceptions for every
   repository) or the `.gitleaksignore` of the folder Vanguard is started from, and its rules are now Vanguard's (its
   default rules, through `--config`): a scanned repository's own `.gitleaks.toml`, which could turn them off, is no
-  longer read; a gitleaks older than 8.9, or whose version cannot be read, would read that file as a list without rules:
-  it is not run, and this is stated, like a gitleaks that could not be prepared (folder or rules not written); the
-  search is then reported incomplete. Limits: trivy's flaw database and cache stay the account's, which a program of the
+  longer read; gitleaks is only run if, with these rules, it finds the fake secrets of a small test project that
+  Vanguard writes in its own folder (a version that cannot be read, or an 8.9 to 8.15 never tried, is no longer enough);
+  a gitleaks older than 8.9, which would read that file as a list without rules, is refused without a test. Not run,
+  this is stated, like a gitleaks that could not be prepared (folder, rules or test project not written) or that a git
+  older than 2.31 rules out: the search is then reported incomplete. “Its rules add” is only said if it read at least
+  one project, with the number of projects where it failed. Limits: trivy's flaw database and cache stay the account's,
+  which a program of the
   account can empty or replace; a scanned repository's `.gitleaksignore` still applies to it (an entry without a commit,
   “file:rule:line”, also silences a secret added later at that place), and a “gitleaks:allow” comment on a secret's line
   silences it; Vanguard's own rules read the repository in full.

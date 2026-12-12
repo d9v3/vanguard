@@ -119,23 +119,32 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   son empreinte : un autre script, ou le même réécrit, alerte de nouveau. Le choix ne vaut que si chaque programme de la
   lignée (la racine et tout ce qu'elle a lancé) est ce même programme exact : un programme placé sous un outil déclaré
   normal (un `fork`, puis l'outil voulu lancé dans le parent) ne s'y cache plus, et un outil voulu qui lance un autre
-  programme (gpg, tar) est gelé comme avant ; un programme qui a écrit les fichiers et qui est sorti de la lignée (son
-  parent intermédiaire mort) fait aussi tomber le choix, un enfant fini pas encore récolté (zombie) non. Une telle
+  programme (gpg, tar) alerte comme avant (sous la protection active : gelé, puis arrêté et mis en quarantaine) ; un
+  programme qui a écrit les fichiers et qui n'y est plus (sorti, son parent intermédiaire mort ; fini ou tué avant le
+  jugement) fait aussi tomber le choix, comme un membre gelé qui disparaît pendant le gel ; un enfant fini pas encore
+  récolté (zombie) qui n'a rien écrit, non. Une telle
   lignée mêlée alerte sous sa propre clé, qui ne se déclare jamais normale (sous celle de l'outil déclaré, son alerte
   était tue, et sous la protection active elle était gelée et arrêtée sans rien dire), et un rançongiciel arrêté ou
-  laissé gelé se dit toujours. La lignée est gelée avant que sa clé se calcule (des empreintes, qu'un programme peut
+  laissé gelé se dit toujours, comme un programme déclaré normal resté gelé après sa reprise ; l'alerte d'un
+  rançongiciel non arrêté (et d'une rafale grave) n'est plus tue par le débit du veilleur, qu'un programme du compte
+  peut remplir d'abord : seule la même alerte n'est pas redite avant 6 heures. La lignée est gelée avant que sa clé se
+  calcule (des empreintes, qu'un programme peut
   rendre lentes exprès), puis reprise aussitôt si le choix la tait, chaque processus gelé par ce gel recevant de quoi
-  repartir, même s'il ne paraissait pas encore gelé ; c'est noté au journal, une fois par lignée, et un processus qui
+  repartir, même s'il ne paraissait pas encore gelé, et jamais un processus suspendu avant lui (Ctrl-Z), aussi quand
+  l'arrêt est refusé ; c'est noté au journal, une fois par lignée, et un processus qui
   n'a pas pu être repris y est nommé, en échec ; une lignée reprise n'est pas regelée pendant 10 secondes tant qu'elle
   reste la même. Déclarer normale une telle alerte se confirme à part, le programme et le script montrés avec le début
   de leur empreinte, puis son prix : ce programme exact (et ce script), tant qu'ils restent inchangés, ne seront plus
-  arrêtés pendant 90 jours, même s'ils chiffrent vos fichiers, seulement gelés un instant le temps de relire leur clé
-  (un travail lancé d'un terminal y passe en arrière-plan) ; avant de retenir le choix, Vanguard relit le programme et
+  arrêtés pendant 90 jours, même s'ils chiffrent vos fichiers, sous la protection active seulement gelés un instant le
+  temps de relire leur clé (un travail lancé d'un terminal y passe en arrière-plan), et s'ils lancent un autre
+  programme, la lignée alerte et, sous la protection active, est gelée puis arrêtée et mise en quarantaine ; avant de
+  retenir le choix, Vanguard relit le programme et
   le script à leur chemin et refuse, en le disant, un fichier qui n'est plus celui de l'alerte, nommée (une alerte
   forgée dans le journal pouvait lier le vrai chemin d'un de vos scripts à l'empreinte d'une version piégée). « Concerne
   » montre le programme et le script chacun sur sa ligne, le début de l'empreinte puis le chemin entier (coupé au
   milieu, la fin gardée, au-delà de 200 caractères ; la suite d'une ligne coupée marquée « ↳ » ; un caractère invisible
-  ou trompeur, sélecteur de variante ou espace insécable, montré « � »), sous les alertes récentes comme sous «
+  ou trompeur, sélecteur de variante, espace insécable ou espace en fin de chemin, montré « � »), sous les alertes
+  récentes comme sous «
   Déclarées normales ». Un programme effacé ou remplacé depuis son lancement, illisible ou de plus de 64 Mio, un
   interpréteur sans script lisible (code dans la ligne, module), un programme qui en fait tourner d'autres (chargeur
   ld.so, wine, qemu, electron, busybox, ou un script lanceur : ipython, npm, tsx, pytest ; reconnus à leur nom exact, ou
@@ -183,9 +192,13 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   docker…) : lancé depuis un autre dossier, il n'y était plus. gitleaks, de même, ne reçoit plus les variables
   `GITLEAKS_*` (des règles et des exceptions pour tous les dépôts) ni le `.gitleaksignore` du dossier d'où Vanguard est
   lancé, et ses règles sont maintenant celles de Vanguard (ses règles par défaut, par `--config`) : le `.gitleaks.toml`
-  d'un dépôt relu, qui pouvait les couper, n'est plus lu ; un gitleaks d'avant la 8.9, ou dont la version ne se lit pas,
-  lirait ce fichier comme une liste sans règle : il n'est pas lancé, et c'est dit, comme un gitleaks qui n'a pas pu être
-  préparé (dossier ou règles non écrits) ; la recherche est alors dite incomplète. Limites : la base des failles et le
+  d'un dépôt relu, qui pouvait les couper, n'est plus lu ; gitleaks n'est lancé que s'il trouve, avec ces règles, les
+  faux secrets d'un petit projet d'essai que Vanguard écrit dans son propre dossier (une version qui ne se lit pas, ou
+  une 8.9 à 8.15 jamais essayée, ne suffit plus) ; un gitleaks d'avant la 8.9, qui lirait ce fichier comme une liste
+  sans règle, est refusé sans essai. Pas lancé, c'est dit, comme un gitleaks qui n'a pas pu être préparé (dossier,
+  règles ou projet d'essai non écrits) ou qu'un git plus ancien que la 2.31 écarte : la recherche est alors dite
+  incomplète. « Ses règles s'ajoutent » n'est dit que s'il a relu au moins un projet, avec le nombre de projets où il a
+  échoué. Limites : la base des failles et le
   cache de trivy restent ceux du compte, qu'un programme du compte peut vider ou remplacer ; le `.gitleaksignore` d'un
   dépôt relu vaut encore pour lui (une entrée sans commit, « fichier:règle:ligne », y tait aussi un secret ajouté plus
   tard à cette place), et un commentaire « gitleaks:allow » sur la ligne d'un secret le tait ; les règles de Vanguard

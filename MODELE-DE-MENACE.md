@@ -223,7 +223,8 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   lancés sans les réglages que le compte leur donnerait pour tout : trivy sans variable `TRIVY_*`, ni `trivy.yaml`, ni
   `.trivyignore`, ni module WASM de `~/.trivy/modules`, depuis un dossier vide ; gitleaks sans variable `GITLEAKS_*`, ni
   le `.gitleaksignore` du dossier d'où Vanguard est lancé, ni le `.gitleaks.toml` d'un dépôt relu (ses règles sont
-  celles de Vanguard, par `--config`, et il n'est lancé qu'à partir de la 8.9, qui les comprend ; le `.gitleaksignore`
+  celles de Vanguard, par `--config`, et il n'est lancé que s'il trouve, avec elles, les faux secrets d'un petit projet
+  d'essai écrit par Vanguard, une version lue d'avant la 8.9 refusée sans essai ; le `.gitleaksignore`
   d'un dépôt relu, dont une entrée sans commit tait aussi un secret ajouté plus tard à cette place, et un «
   gitleaks:allow » sur la ligne d'un secret valent encore pour ce dépôt, que les règles de Vanguard relisent en entier)
   ; la base des failles de trivy et son cache restent ceux du compte, qu'un programme du compte peut vider ou remplacer
@@ -1497,15 +1498,21 @@ qui tourne déjà en root.
 devient plus grave), dans une liste scellée comme le reste de l'état de Vanguard ; une date à venir ne prolonge rien.
 L'alerte d'un rançongiciel (veille des fichiers) ne se déclare normale que pour le programme exact à la racine de la
 lignée qui chiffre, et ne vaut que si chaque membre de la lignée (32 au plus, un zombie sauté) est ce même programme, et
-qu'aucun programme qui a écrit les fichiers n'en est sorti : son chemin et l'empreinte de ce qui tourne, et pour un
+que chaque programme qui a écrit les fichiers y est encore, vivant (sorti, fini ou tué avant le jugement, il fait tomber
+le choix, comme un membre gelé qui disparaît pendant le gel) : son chemin et l'empreinte de ce qui tourne, et pour un
 interpréteur le script lu et son empreinte (depuis la 0.109 ; un choix d'avant, rangé sous un chemin seul, ne vaut
 plus). Le choix se confirme à part, le programme et le script montrés (le début de l'empreinte, puis le chemin, tout
-caractère invisible ou trompeur montré « � »), puis son prix : ce programme exact (et ce script), tant qu'ils restent
-inchangés, ne seront plus arrêtés pendant 90 jours, même s'ils chiffrent vos fichiers, seulement gelés un instant le
-temps de relire leur clé ; le programme et le script sont relus à leur chemin avant que le choix soit retenu. La lignée
+caractère invisible ou trompeur, une espace finale comprise, montré « � »), puis son prix : ce programme exact (et ce
+script), tant qu'ils restent
+inchangés, ne seront plus arrêtés pendant 90 jours, même s'ils chiffrent vos fichiers, sous la protection active
+seulement gelés un instant le temps de relire leur clé ; le programme et le script sont relus à leur chemin avant que le
+choix soit retenu. La lignée
 est gelée avant que sa clé se calcule, puis reprise si le choix la tait (noté au journal, un échec de reprise nommé), et
 pas regelée pendant 10 secondes tant qu'elle reste la même ; une lignée mêlée sous un programme déclaré normal alerte
-sous sa propre clé, jamais déclarable, et un rançongiciel arrêté ou laissé gelé se dit toujours. Programme effacé ou
+sous sa propre clé, jamais déclarable, gelée puis arrêtée sous la protection active, et un rançongiciel arrêté ou laissé
+gelé se dit toujours, comme un programme déclaré normal resté gelé après sa reprise ; l'alerte d'un rançongiciel non
+arrêté n'est jamais tue par le débit du veilleur, seulement pas redite avant 6 heures pour la même clé. Programme effacé
+ou
 remplacé, illisible, porteur d'un autre (ld.so, wine, qemu, electron, busybox, script lanceur : reconnus à leur nom),
 code qui peut se charger à côté (une variable connue : LD_PRELOAD, LD_LIBRARY_PATH, PYTHONPATH, BASH_ENV, NODE_OPTIONS,
 CLASSPATH, BASH_FUNC_…, et d'autres ; un débogueur encore attaché ; un environnement illisible), vu autrement (autre

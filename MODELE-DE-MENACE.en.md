@@ -214,7 +214,8 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   without the settings the account would give them for everything: trivy without any `TRIVY_*` variable, `trivy.yaml`,
   `.trivyignore` or WASM module from `~/.trivy/modules`, from an empty folder; gitleaks without any `GITLEAKS_*`
   variable, the `.gitleaksignore` of the folder Vanguard is started from or a scanned repository's `.gitleaks.toml` (its
-  rules are Vanguard's, through `--config`, and it is only run from 8.9 on, which understands them; a scanned
+  rules are Vanguard's, through `--config`, and it is only run if, with them, it finds the fake secrets of a small test
+  project written by Vanguard, a version read as older than 8.9 refused without a test; a scanned
   repository's `.gitleaksignore`, where an entry without a commit also silences a secret added later at that place, and
   a “gitleaks:allow” on a secret's line still apply to that repository, which Vanguard's own rules read in full);
   trivy's flaw database and cache stay the account's, which a program of the account can empty or replace; a list that
@@ -1427,16 +1428,23 @@ it has already won (see above). The same goes, on Linux, for a program already r
 **Alerts declared normal.** "This is normal for me" silences an alert for 90 days (it comes back sooner if it gets more
 serious), in a list sealed like the rest of Vanguard's state; a date in the future extends nothing. A ransomware alert
 (file watch) can only be declared normal for the exact program at the root of the encrypting lineage, and only applies
-if every member of the lineage (32 at most, a zombie skipped) is that same program, and no program that wrote the files
-has left it: its path and the fingerprint of what is running, and for an interpreter the script read and its fingerprint
+if every member of the lineage (32 at most, a zombie skipped) is that same program, and every program that wrote the
+files is still in it, alive (one that left, finished or was killed before the judgment defeats the choice, like a frozen
+member that disappears during the freeze): its path and the fingerprint of what is running, and for an interpreter the
+script read and its fingerprint
 (since 0.109; an earlier choice, stored under a path alone, no longer applies). The choice is confirmed separately, the
-program and the script shown (the start of the fingerprint, then the path, any invisible or misleading character shown
-as “�”), then its cost: this exact program (and this script), as long as they stay unchanged, will no longer be stopped
-for 90 days, even if they encrypt your files, only frozen for a moment while their key is read again; the program and
+program and the script shown (the start of the fingerprint, then the path, any invisible or misleading character, a
+trailing space included, shown as “�”), then its cost: this exact program (and this script), as long as they stay
+unchanged, will no longer be stopped
+for 90 days, even if they encrypt your files, under active protection only frozen for a moment while their key is read
+again; the program and
 the script are read again at their path before the choice is saved. The lineage is frozen before its key is computed,
 then resumed if the choice silences it (logged, a failed resume named), and not frozen again for 10 seconds as long as
-it stays the same; a mixed lineage under a program declared normal alerts under its own key, never declarable, and
-ransomware that is stopped or left frozen is always reported. Program deleted or replaced, unreadable, carrying another
+it stays the same; a mixed lineage under a program declared normal alerts under its own key, never declarable, frozen
+then stopped under active protection, and ransomware that is stopped or left frozen is always reported, like a program
+declared normal that stayed frozen after its resume; the alert of ransomware that is not stopped is never silenced by
+the watcher's rate limit, only not repeated within 6 hours for the same key. Program deleted or replaced, unreadable,
+carrying another
 (ld.so, wine, qemu, electron, busybox, launcher script: recognized by name), code that may be loaded alongside (a known
 variable: LD_PRELOAD, LD_LIBRARY_PATH, PYTHONPATH, BASH_ENV, NODE_OPTIONS, CLASSPATH, BASH_FUNC_…, and others; a
 debugger still attached; an unreadable environment), seen differently (another mount namespace, Flatpak, snap and
