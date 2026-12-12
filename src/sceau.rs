@@ -984,6 +984,15 @@ fn attendu(nom: &str, sceaux: Option<&Registre>) -> bool {
 /// : dossier, tube, lien ; plus gros que sa borne ; droits refusés). Une autre erreur d'entrée-sortie (un disque qui
 /// hoquette ; sous Windows, un fichier tenu sans partage par un antivirus ou une sauvegarde) reste un doute, jamais
 /// « prouvé » : un cas légitime ne devient pas une alerte élevée.
+///
+/// raccourci : sous Windows, un programme du compte qui tient le fichier ouvert sans partage (codes 32 et 33) le
+/// garde « illisible non prouvé » aussi longtemps qu'il le tient : un doute moyen à 0 point, sans limite de temps ;
+/// à améliorer en notant la première vue de ce verrou et en le comptant prouvé après quelques bilans de suite.
+///
+/// raccourci : la preuve se prend sur le chemin, regardé APRÈS la lecture ratée, pas sur l'erreur de cette lecture
+/// (`contenu` n'en garde que le texte) : un programme du compte qui remet un simple fichier lisible entre la lecture
+/// et ce regard (quelques microsecondes, à regagner à chaque bilan) obtient un doute à 0 point au lieu d'un élevé ;
+/// à corriger en faisant remonter le genre de l'erreur de `socle::lire_ordinaire`.
 fn illisible_prouve(chemin: &Path) -> bool {
     match std::fs::symlink_metadata(chemin) {
         Ok(m) if !m.file_type().is_file() => true,
@@ -1013,18 +1022,31 @@ pub(crate) fn lire_dans_attendu(dossier: &Path, nom: &str) -> (Lecture, bool) {
         Err(()) => None,
     };
     let chemin = dossier.join(nom);
-    let mut lu = contenu(&chemin);
-    // Attendu et illisible : relu une fois avant de conclure, une erreur passagère ne devient pas un fait.
-    if lu.is_err() && attendu(nom, sceaux.as_ref()) {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        lu = contenu(&chemin);
-    }
+    let lu = contenu_attendu(&chemin, attendu(nom, sceaux.as_ref()));
     let mut sceaux = sceaux;
     if ecrire && let Some(r) = sceaux.as_mut() {
         resoudre_attente(dossier, r, nom, &lu);
     }
     let prouve = attendu(nom, sceaux.as_ref()) && (lu.is_ok() || illisible_prouve(&chemin));
     (juger(nom, lu, sceaux.as_ref()), prouve)
+}
+
+/// Le contenu d'un fichier d'état, relu une fois avant de conclure s'il est attendu et illisible : une erreur
+/// passagère ne devient pas un fait. Les deux lectures attendues (`lire_dans_attendu`, celle du bilan, et
+/// `lire_sans_ecrire_attendu`, celle de `vanguard integrite --json`) passent par elle : un même état, un même verdict.
+fn contenu_attendu(chemin: &Path, attendu: bool) -> Result<Option<Vec<u8>>, String> {
+    let lire = || {
+        if coupe("lecture") {
+            return Err("essai : lecture ratée".to_string());
+        }
+        contenu(chemin)
+    };
+    let lu = lire();
+    if lu.is_err() && attendu {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        return lire();
+    }
+    lu
 }
 
 /// Une écriture de `nom` restée en attente (Vanguard tué entre le fichier et son sceau) se tranche à la lecture qui
@@ -1146,10 +1168,11 @@ pub(crate) fn lire_sans_ecrire_attendu(dossier: &Path, nom: &str) -> (Lecture, b
         Ok(None) => Some(adopter_si(dossier, deja, false)),
         Err(()) => None,
     };
-    (
-        juger(nom, contenu(&dossier.join(nom)), sceaux.as_ref()),
-        attendu(nom, sceaux.as_ref()),
-    )
+    let chemin = dossier.join(nom);
+    let attendu = attendu(nom, sceaux.as_ref());
+    let lu = contenu_attendu(&chemin, attendu);
+    let prouve = attendu && (lu.is_ok() || illisible_prouve(&chemin));
+    (juger(nom, lu, sceaux.as_ref()), prouve)
 }
 
 /// Écrit un fichier d'état de `dossier` (d'un coup) et son sceau. Des sceaux illisibles repartent de celui-ci : les
@@ -1923,6 +1946,25 @@ mod tests {
             std::os::unix::fs::symlink(&g, &lien).unwrap();
             assert!(illisible_prouve(&lien));
         }
+    }
+
+    /// Note NOTE-1, passe 4 (risque-03) : la lecture du bilan et celle de `vanguard integrite --json` rendent le même
+    /// verdict pour un fichier attendu : une lecture ratée que le système de fichiers ne montre pas reste un doute
+    /// dans les deux, un dossier à sa place est un fait dans les deux.
+    #[test]
+    fn lecture_attendue_meme_verdict_au_bilan_et_en_json() {
+        let d = jetable("attendu-json");
+        ecrire_dans(&d, INTEGRITE, b"{}").unwrap();
+        let bilan = coupe_a("lecture", || lire_dans_attendu(&d, INTEGRITE));
+        let json = coupe_a("lecture", || lire_sans_ecrire_attendu(&d, INTEGRITE));
+        assert!(matches!(bilan.0, Lecture::Illisible(_)), "{:?}", bilan.0);
+        assert!(!bilan.1, "lecture ratée non prouvée : un doute");
+        assert_eq!(json, bilan);
+        std::fs::remove_file(d.join(INTEGRITE)).unwrap();
+        std::fs::create_dir(d.join(INTEGRITE)).unwrap();
+        let bilan = lire_dans_attendu(&d, INTEGRITE);
+        assert!(bilan.1, "un dossier à sa place : un fait");
+        assert_eq!(lire_sans_ecrire_attendu(&d, INTEGRITE), bilan);
     }
 
     /// Retiré à la fin de l'essai, même fermé ou après une panique (M-1 de la relecture des restes c6).
