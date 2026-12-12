@@ -4168,7 +4168,13 @@ mod tests_etat {
             2
         });
         assert_eq!((a.score, a.note_projets()), (95, Some(100)));
-        assert_eq!(a.rendus_normal, RendusNormal { machine: 15, projets: 5 });
+        assert_eq!(
+            a.rendus_normal,
+            RendusNormal {
+                machine: 15,
+                projets: 5
+            }
+        );
         // Aucune déclarée : rien n'est dit.
         let mut b = Audit {
             systeme: "Linux",
