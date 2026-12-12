@@ -90,8 +90,8 @@ const OPTIONS_LOG: &str =
 /// Les arguments de gitleaks pour un dépôt : la commande « git » depuis la 8.19, « detect --source » avant (Debian 12
 /// et Ubuntu 24.04 ont la 8.16), reconnue dans son aide. Le rapport en JSON, les secrets masqués, le code de retour à 0
 /// même quand il trouve : tout autre code est un échec ou une lecture partielle, et son rapport ne compte pas
-/// (`par_gitleaks`).
-pub(crate) fn arguments(aide: &str, depot: &Path, rapport: &Path) -> Vec<OsString> {
+/// (`par_gitleaks`). `regles` : le fichier de règles de Vanguard (`ecrire_regles`), passé par `--config`.
+pub(crate) fn arguments(aide: &str, depot: &Path, rapport: &Path, regles: &Path) -> Vec<OsString> {
     let recent = aide.lines().any(|l| l.trim_start().starts_with("git "));
     let mut a: Vec<OsString> = if recent {
         vec!["git".into()]
@@ -109,11 +109,15 @@ pub(crate) fn arguments(aide: &str, depot: &Path, rapport: &Path) -> Vec<OsStrin
             "--exit-code",
             "0",
             OPTIONS_LOG,
-            "--report-path",
         ]
         .map(OsString::from),
     );
-    a.push(rapport.into());
+    a.extend([
+        OsString::from("--config"),
+        regles.into(),
+        OsString::from("--report-path"),
+        rapport.into(),
+    ]);
     if recent {
         a.push(depot.into());
     }
@@ -601,6 +605,22 @@ struct Complement {
     rapports: PathBuf,
 }
 
+/// Le fichier de règles de gitleaks écrit par Vanguard dans le dossier des rapports : ses règles par défaut, rien
+/// d'autre.
+const FICHIER_REGLES: &str = "regles-vanguard.toml";
+
+/// Écrit `FICHIER_REGLES` dans `rapports` (un dossier neuf à Vanguard : jamais par-dessus un fichier déjà là) ; `false` : pas
+/// écrit, gitleaks n'est pas lancé.
+fn ecrire_regles(rapports: &Path) -> bool {
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(rapports.join(FICHIER_REGLES))
+        .and_then(|mut f| f.write_all(b"[extend]\nuseDefault = true\n"))
+        .is_ok()
+}
+
 /// Le dossier des rapports nomme les auteurs des commits : il est effacé quoi qu'il arrive, même si la recherche
 /// s'interrompt.
 impl Drop for Complement {
@@ -623,9 +643,13 @@ enum Partiel {
 /// fichier ; cmd/root.go de la 8.30), et lancé depuis le dossier des rapports, qui n'a que ceux de Vanguard : son
 /// `.gitleaksignore` du dossier courant (`-i`, « . » par défaut) n'est plus celui d'où Vanguard est lancé. Même garde
 /// que trivy (`conteneurs::trivy_propre`), avec celle de git (`garder`).
-/// raccourci : gitleaks lit encore le `.gitleaks.toml` et le `.gitleaksignore` du dépôt relu (sans option pour les
-/// couper) ; ils ne valent que pour ce dépôt, et les règles de Vanguard le relisent en entier quoi qu'ils disent. À
-/// améliorer si un dépôt cloné s'en sert pour cacher ses propres secrets : `--config` vers les règles par défaut.
+/// Ses règles viennent du fichier de Vanguard (`ecrire_regles`, par `--config`) : le `.gitleaks.toml` du dépôt relu,
+/// qui pouvait les couper (`useDefault = false`, une liste d'exceptions), n'est plus lu.
+/// raccourci : gitleaks lit encore le `.gitleaksignore` du dépôt relu (aucune option ne le coupe) ; ses empreintes
+/// portent le SHA du commit, il ne tait donc qu'un secret de commits d'en amont, jamais un secret ajouté ensuite. Un
+/// commentaire « gitleaks:allow » sur la ligne même d'un secret le tait aussi (écrit par qui a écrit le secret) ;
+/// `--ignore-gitleaks-allow` le couperait, à passer quand toutes les versions suivies (8.16 de Debian 12) le
+/// connaîtront. Les règles de Vanguard relisent le dépôt en entier quoi qu'ils disent.
 fn commande_gitleaks(
     c: &Complement,
     depot: &Path,
@@ -641,7 +665,7 @@ fn commande_gitleaks(
     }
     commande
         .current_dir(&c.rapports)
-        .args(arguments(&c.aide, depot, rapport));
+        .args(arguments(&c.aide, depot, rapport, &c.rapports.join(FICHIER_REGLES)));
     commande
 }
 
@@ -757,11 +781,12 @@ pub(crate) fn chercher(git: &Path, maison: &Path, trouves: &[PathBuf], compteur:
         let aide = crate::commande::lancer(Command::new(&gitleaks).arg("--help"), 10)
             .map_or_default(|r| r.sortie + &r.erreurs);
         let rapports = crate::protection::isoler::dossier_jetable().ok()?;
-        Some(Complement {
+        let c = Complement {
             gitleaks,
             aide,
             rapports,
-        })
+        };
+        ecrire_regles(&c.rapports).then_some(c)
     });
     r.gitleaks = complement.is_some();
     let debut = std::time::Instant::now();
@@ -1029,15 +1054,29 @@ mod tests {
         let rapport = Path::new("/tmp/r.json");
         let ancienne =
             "Available Commands:\n  completion  ...\n  detect      detect secrets in code\n  protect     ...\n";
-        let a = arguments(ancienne, depot, rapport);
+        let regles = Path::new("/tmp/regles.toml");
+        let a = arguments(ancienne, depot, rapport, regles);
         assert_eq!(a[..3], ["detect", "--source", "/home/alice/projet"].map(OsString::from));
         assert!(a.contains(&"--redact".into()) && a.last() == Some(&OsString::from("/tmp/r.json")));
         assert!(a.contains(&OPTIONS_LOG.into()));
         let recente = "Available Commands:\n  dir         scan directories or files for secrets\n  git         scan git repositories for secrets\n";
-        let a = arguments(recente, depot, rapport);
+        let a = arguments(recente, depot, rapport, regles);
         assert_eq!(a[0], "git");
         assert_eq!(a.last(), Some(&OsString::from("/home/alice/projet")));
         assert!(a.contains(&OPTIONS_LOG.into()));
+        let i = a.iter().position(|x| x == "--config").expect("--config absent");
+        assert_eq!(a.get(i + 1), Some(&OsString::from("/tmp/regles.toml")));
+    }
+
+    /// ES-1 passe 2 (externes-1) : les règles de gitleaks sont celles de Vanguard, ses règles par défaut, écrites dans
+    /// le dossier des rapports, jamais par-dessus un fichier déjà là.
+    #[test]
+    fn regles_de_vanguard() {
+        let d = crate::essais::Jetable::nouveau("gitleaks-regles");
+        assert!(ecrire_regles(&d));
+        let regles = std::fs::read_to_string(d.join(FICHIER_REGLES)).unwrap();
+        assert_eq!(regles, "[extend]\nuseDefault = true\n");
+        assert!(!ecrire_regles(&d), "réécrit par-dessus un fichier déjà là");
     }
 
     #[test]
@@ -1515,7 +1554,7 @@ mod tests {
         std::fs::write(
             &faux,
             format!(
-                "#!/bin/sh\n{{ echo \"cwd=$(pwd -P)\"; env | grep '^GITLEAKS_' | sed 's/^/env=/'; }} >> '{}'\n\
+                "#!/bin/sh\n{{ echo \"cwd=$(pwd -P)\"; echo \"args=$*\"; env | grep '^GITLEAKS_' | sed 's/^/env=/'; }} >> '{}'\n\
                  prec=''\nfor a in \"$@\"; do\n  [ \"$prec\" = --report-path ] && echo '[]' > \"$a\"\n  prec=\"$a\"\ndone\n",
                 trace.display()
             ),
@@ -1548,6 +1587,12 @@ mod tests {
         assert!(
             !cwd.is_empty() && Path::new(cwd) != piege.canonicalize().unwrap(),
             "dossier courant hérité (son .gitleaksignore lu) : {trace}"
+        );
+        // Les règles de Vanguard par --config : le .gitleaks.toml du dépôt relu ne l'est plus.
+        let args = trace.lines().find_map(|l| l.strip_prefix("args=")).unwrap_or_default();
+        assert!(
+            args.contains(&format!("/{FICHIER_REGLES} --report-path ")) && args.contains("--config /"),
+            "gitleaks sans --config vers les règles de Vanguard (le .gitleaks.toml du dépôt lu) : {trace}"
         );
     }
 
