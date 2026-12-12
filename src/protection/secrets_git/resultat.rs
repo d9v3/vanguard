@@ -90,7 +90,7 @@ pub(crate) fn resultat(r: &Recherche, debut: Debut) -> Resultat {
         });
     }
     if r.depots > 0 {
-        constats.push(if r.gitleaks {
+        constats.push(if r.gitleaks && r.echecs_gitleaks() == 0 {
             ok(
                 CAT,
                 tr!(
@@ -98,13 +98,43 @@ pub(crate) fn resultat(r: &Recherche, debut: Debut) -> Resultat {
                     "gitleaks is installed: its rules were added to Vanguard's."
                 ),
             )
+        } else if r.gitleaks {
+            // Lancé, mais en échec sur des projets (nommés dans les bornes) : jamais « se sont ajoutées » seul.
+            let n = r.echecs_gitleaks();
+            let lus = r.relus_par_gitleaks();
+            impossible_par(
+                CAT,
+                Raison::Echoue(tr!("gitleaks a échoué", "gitleaks failed").to_string()),
+                trf!(
+                    "gitleaks a été lancé mais a échoué sur {n} projet(s) ; ses règles ne se sont ajoutées que sur {lus} projet(s).",
+                    "gitleaks was run but failed on {n} project(s); its rules were added on {lus} project(s) only."
+                ),
+            )
+        } else if r.gitleaks_ecarte {
+            impossible_par(
+                CAT,
+                Raison::VersionAncienne,
+                tr!(
+                    "gitleaks est installé mais pas lancé : ce git, plus ancien que la version 2.31, ne peut pas l'empêcher de lancer un programme choisi par un projet reçu. Seules les règles de Vanguard ont relu l'historique.",
+                    "gitleaks is installed but not run: this git, older than version 2.31, cannot stop it from starting a program chosen by a received project. Only Vanguard's rules read the history."
+                ),
+            )
         } else if r.gitleaks_trop_ancien {
             impossible_par(
                 CAT,
                 Raison::VersionAncienne,
                 tr!(
-                    "gitleaks est installé mais pas lancé : trop ancien (avant la 8.9) ou sa version ne se lit pas. Seules les règles de Vanguard ont relu l'historique.",
-                    "gitleaks is installed but not run: too old (before 8.9) or its version cannot be read. Only Vanguard's rules read the history."
+                    "gitleaks est installé mais pas lancé : trop ancien (avant la 8.9). Seules les règles de Vanguard ont relu l'historique.",
+                    "gitleaks is installed but not run: too old (before 8.9). Only Vanguard's rules read the history."
+                ),
+            )
+        } else if r.gitleaks_sans_temoin {
+            impossible_par(
+                CAT,
+                Raison::Echoue(tr!("essai témoin manqué", "test project missed").to_string()),
+                tr!(
+                    "gitleaks est installé mais pas lancé : avec les règles de Vanguard, il n'a pas trouvé les faux secrets d'un projet d'essai. Seules les règles de Vanguard ont relu l'historique.",
+                    "gitleaks is installed but not run: with Vanguard's rules, it did not find the fake secrets of a test project. Only Vanguard's rules read the history."
                 ),
             )
         } else if r.gitleaks_non_lance {
@@ -112,17 +142,8 @@ pub(crate) fn resultat(r: &Recherche, debut: Debut) -> Resultat {
                 CAT,
                 Raison::Echoue(tr!("règles non écrites", "rules not written").to_string()),
                 tr!(
-                    "gitleaks est installé mais n'a pas pu être lancé (son dossier ou ses règles n'ont pas pu être écrits) : seules les règles de Vanguard ont relu l'historique.",
-                    "gitleaks is installed but could not be run (its folder or its rules could not be written): only Vanguard's rules read the history."
-                ),
-            )
-        } else if r.gitleaks_ecarte {
-            sans_objet(
-                CAT,
-                Absence::Plateforme,
-                tr!(
-                    "gitleaks est installé mais pas lancé : ce git, plus ancien que la version 2.31, ne peut pas l'empêcher de lancer un programme choisi par un projet reçu. Seules les règles de Vanguard ont relu l'historique.",
-                    "gitleaks is installed but not run: this git, older than version 2.31, cannot stop it from starting a program chosen by a received project. Only Vanguard's rules read the history."
+                    "gitleaks est installé mais n'a pas pu être lancé (son dossier, ses règles ou son projet d'essai n'ont pas pu être écrits) : seules les règles de Vanguard ont relu l'historique.",
+                    "gitleaks is installed but could not be run (its folder, its rules or its test project could not be written): only Vanguard's rules read the history."
                 ),
             )
         } else {
@@ -212,10 +233,11 @@ mod tests {
         assert_eq!(res.verdict(), "sain");
         assert_eq!(res.outil, ID);
         assert!(res.constats.iter().any(|c| c.message.contains("gitleaks")));
-        // gitleaks écarté (git trop ancien) : dit, sans « pas installé », et le reste relu reste sain.
+        // gitleaks écarté (git trop ancien) : dit, sans « pas installé », et compté (ES-1 passe 4, choix-6) : la lecture
+        // est incomplète, comme pour tout gitleaks installé et pas lancé.
         r.gitleaks_ecarte = true;
         let res = resultat(&r, debut());
-        assert_eq!(res.verdict(), "sain");
+        assert_eq!(res.verdict(), "non-verifie");
         assert!(res.constats.iter().any(|c| c.message.contains("2.31")));
         assert!(
             !res.constats
@@ -223,12 +245,13 @@ mod tests {
                 .any(|c| c.message.contains("pas installé") || c.message.contains("not installed"))
         );
         r.gitleaks_ecarte = false;
-        // gitleaks trop ancien ou pas lancé (règles non écrites) : dit, jamais « s'ajoutent », lecture incomplète.
-        for champ in [0, 1] {
-            if champ == 0 {
-                r.gitleaks_trop_ancien = true;
-            } else {
-                r.gitleaks_non_lance = true;
+        // gitleaks trop ancien, témoin manqué ou pas lancé (règles non écrites) : dit, jamais « s'ajoutent », lecture
+        // incomplète.
+        for champ in [0, 1, 2] {
+            match champ {
+                0 => r.gitleaks_trop_ancien = true,
+                1 => r.gitleaks_sans_temoin = true,
+                _ => r.gitleaks_non_lance = true,
             }
             let res = resultat(&r, debut());
             assert_eq!(res.verdict(), "non-verifie");
@@ -242,8 +265,41 @@ mod tests {
                     .iter()
                     .any(|c| c.message.contains("pas lancé") || c.message.contains("pas pu être lancé"))
             );
-            (r.gitleaks_trop_ancien, r.gitleaks_non_lance) = (false, false);
+            (r.gitleaks_trop_ancien, r.gitleaks_sans_temoin, r.gitleaks_non_lance) = (false, false, false);
         }
+        // ES-1 passe 4 (choix-7) : gitleaks lancé mais en échec sur un projet : jamais « se sont ajoutées » seul, le
+        // nombre dit ; en échec partout, aucune règle de lui ne s'est ajoutée.
+        r.gitleaks = true;
+        assert!(
+            resultat(&r, debut())
+                .constats
+                .iter()
+                .any(|c| c.message.contains("se sont ajoutées"))
+        );
+        r.sans_gitleaks.push("~/projet".into());
+        let res = resultat(&r, debut());
+        assert_eq!(res.verdict(), "non-verifie");
+        assert!(
+            res.constats
+                .iter()
+                .any(|c| c.message.contains("échoué sur 1 projet") && c.message.contains("sur 1 projet(s)")),
+            "{:?}",
+            res.constats
+        );
+        assert_eq!(
+            super::super::phrase_gitleaks(&r).as_deref(),
+            Some(
+                "gitleaks est installé : ses règles s'ajoutent à celles de Vanguard, sauf sur 1 projet(s) où il a échoué."
+            )
+        );
+        r.sans_gitleaks.push("~/autre".into());
+        assert!(
+            super::super::phrase_gitleaks(&r).is_some_and(|p| p.contains("a échoué sur les 2 projet(s)")),
+            "{:?}",
+            super::super::phrase_gitleaks(&r)
+        );
+        r.sans_gitleaks.clear();
+        r.gitleaks = false;
         r.tronques.push("~/projet".into());
         let res = resultat(&r, debut());
         assert_eq!(res.verdict(), "non-verifie");
