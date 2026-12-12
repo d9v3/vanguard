@@ -518,6 +518,10 @@ fn genre_de_la_cle(cle: &str, genre: &str) -> bool {
 /// Ce que désigne la clé d'une alerte, à montrer avant de la déclarer normale : le titre et le texte se lisent
 /// dans un journal que tout programme du compte peut écrire, la clé dit ce qui sera vraiment tu. Une ligne par champ
 /// pour une clé exacte de rançongiciel (`concerne_exacte`) ; sinon la clé, coupée à 160 caractères.
+/// raccourci : une clé d'agent (`veilleur|agent|…`) passe par l'affichage indulgent, aussi dans la confirmation du prix :
+/// deux clés qui ne diffèrent que par un sélecteur de variante, ou après le 160e caractère, s'y montrent pareilles (le
+/// prix redit l'agent et ses installeurs). Sans gain pour un programme du compte, qui peut prendre le vrai nom ; à
+/// passer par le filtre strict de `chemin_montre` si une clé d'agent devient un jour plus qu'un nom.
 fn concerne(cle: &str) -> Vec<String> {
     const MAX: usize = 160;
     if let Some(lignes) = concerne_exacte(cle) {
