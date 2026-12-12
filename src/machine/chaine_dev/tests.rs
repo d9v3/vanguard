@@ -356,6 +356,8 @@ fn faille_moyenne_par_semver() {
         assert!(c[0].message.contains(attendu), "{attendu} : {}", c[0].message);
     }
     assert!(!c[0].message.contains("registry"), "{}", c[0].message);
+    // Une clé stable (bibliothèque et version), pas le texte : la surveillance horaire et l'historique la suivent.
+    assert_eq!(c[0].objet.texte(), Some("paquet:lib-inventee@1.1.9"));
     assert!(demandees.is_empty(), "sans CVE, rien n'est demandé");
     let c = juger_failles(&r("1.2.0"), || Source::Lue(base_failles(fiches())), &mut |_| {
         panic!("aucune CVE")

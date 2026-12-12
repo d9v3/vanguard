@@ -874,7 +874,13 @@ fn alerte_de_faille(t: &Touchee<'_>) -> Constat {
             liste(&t.au_kev.iter().map(|c| (*c).to_string()).collect::<Vec<_>>())
         );
     }
-    alerte(CAT, t.niveau(), message)
+    // La clé : la bibliothèque et sa version, jamais le texte, qui change avec les réserves (la note de fin), l'EPSS,
+    // le résumé de l'avis ou les projets qui l'embarquent : la même faille ne se renotifie pas à l'heure, et
+    // « Depuis le dernier bilan » la suit d'un bilan à l'autre.
+    alerte(CAT, t.niveau(), message).avec_objet(crate::modele::Objet::de(
+        "paquet",
+        &format!("{}@{version}", couper(&affichable(&t.paquet.nom), 80)),
+    ))
 }
 
 /// Le jugement des failles des bibliothèques Rust d'une recherche : les fiches de crates.io données par `source`
@@ -1060,7 +1066,8 @@ pub(crate) fn juger_failles(
                 reste.len()
             )
         };
-        constats.push(alerte(CAT, pire, texte));
+        // Un objet fixe : reformulé d'une version à l'autre, ce résumé reste le même problème (clé, pas texte).
+        constats.push(alerte(CAT, pire, texte).avec_objet(crate::modele::Objet::de("reste", "bibliotheques")));
     }
     // Sans la copie de crates.io, aucune bibliothèque n'a été jugée : la réserve compte celles qui ne l'ont pas été.
     let juges = if base.is_some() { juges } else { 0 };

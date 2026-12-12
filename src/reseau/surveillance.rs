@@ -299,7 +299,6 @@ fn etat_d_avant(lu: crate::sceau::Lecture) -> Option<EtatMachine> {
     }
 }
 
-/// Un constat que la surveillance notifie quand il apparaît.
 /// Une catégorie que la surveillance peut notifier, à un niveau ou à un autre : la cache des passages automatiques
 /// (`autotest::cache`) n'en garde jamais un résultat, pour qu'un résultat repris ne puisse ni taire ni retarder une
 /// alerte.
@@ -307,6 +306,7 @@ pub(crate) fn categorie_alertee(categorie: &str) -> bool {
     CATEGORIES_SURVEILLEES.contains(&categorie) || critiques_seulement(categorie)
 }
 
+/// Un constat que la surveillance notifie quand il apparaît.
 fn machine_surveillee(c: &crate::machine::Constat) -> bool {
     c.probleme.is_some_and(|n| n >= Niveau::Moyen) && CATEGORIES_SURVEILLEES.contains(&c.categorie)
         || c.probleme == Some(Niveau::Critique) && critiques_seulement(c.categorie)
@@ -419,6 +419,28 @@ fn score_retenu(avant: Option<u32>, apres: Option<u32>, repris: bool) -> Option<
     }
 }
 
+/// Failles pas vérifiées cette fois (hors ligne) : les critiques d'avant restent, sinon leur retour serait
+/// renotifié. Pour « Chaîne de développement », seulement quand c'est la règle de ces critiques (COM-CHN-002) qui n'a
+/// pas pu vérifier : un paquet malveillant (COM-CHN-001) ou une extension (COM-CHN-003) non vérifiés partagent la
+/// catégorie, et gardaient en mémoire une critique corrigée, dont le retour n'était plus notifié.
+fn reprendre_les_non_verifiees(audit: &crate::machine::Audit, avant: &EtatMachine, apres: &mut EtatMachine) {
+    for categorie in [FAILLES_CRITIQUES, CHAINE_CRITIQUE] {
+        let non_verifiee = audit.constats.iter().any(|c| {
+            c.categorie == categorie
+                && !c.verifie
+                && (categorie != CHAINE_CRITIQUE || crate::machine::REGLES_PROJETS.contains(&c.regle))
+        });
+        if non_verifiee {
+            for (i, (a, cle)) in avant.alertes_et_cles().enumerate() {
+                if a.starts_with(&format!("{categorie} : ")) {
+                    apres.ajouter(a.to_string(), cle.map(str::to_string), avant.niveau(i));
+                }
+            }
+        }
+    }
+    apres.compacter();
+}
+
 /// Audit silencieux de cette machine, comparé au passage précédent. Le premier passage mémorise seulement. Rend le
 /// bilan, et si des résultats y ont été repris : l'audit du réseau reprend ses constats réseau sans relancer ces
 /// règles.
@@ -427,20 +449,8 @@ fn veiller_machine() -> (crate::machine::Audit, bool) {
     let (audit, repris) = crate::machine::auditer_automatique();
     let mut apres = etat_machine(&audit);
     let avant = etat_d_avant(crate::sceau::lire(crate::sceau::MACHINE));
-    // Failles pas vérifiées cette fois (hors ligne) : celles d'avant restent, sinon leur retour serait renotifié.
     if let Some(avant) = &avant {
-        for categorie in [FAILLES_CRITIQUES, CHAINE_CRITIQUE] {
-            if audit.constats.iter().any(|c| c.categorie == categorie && !c.verifie) {
-                for (i, (a, cle)) in avant.alertes_et_cles().enumerate() {
-                    if a.starts_with(&format!("{categorie} : ")) {
-                        apres.ajouter(a.to_string(), cle.map(str::to_string), avant.niveau(i));
-                    }
-                }
-            }
-        }
-        apres.compacter();
-    }
-    if let Some(avant) = &avant {
+        reprendre_les_non_verifiees(&audit, avant, &mut apres);
         for (titre, texte) in nouveautes_machine(avant, &apres) {
             alerter(Genre::Machine, &titre, &texte);
         }
@@ -3055,6 +3065,54 @@ mod tests {
         assert!(machine_surveillee(&projet(Niveau::Critique)));
         assert!(!machine_surveillee(&projet(Niveau::Moyen)));
         assert!(categorie_alertee("Chaîne de développement"));
+    }
+
+    /// Note NOTE-1, passe 3 : la même critique d'un projet de code, avec puis sans réserve (son texte perd ou gagne
+    /// la note de fin), ne se renotifie pas : elle se compare par sa clé (bibliothèque et version). La reprise des
+    /// critiques d'avant ne vaut que si COM-CHN-002 n'a pas pu vérifier : un non vérifié de COM-CHN-001 ne garde pas
+    /// une critique corrigée, dont le retour se notifie.
+    #[test]
+    fn critique_des_projets_stable_avec_ou_sans_reserve() {
+        use crate::machine::{Audit, Constat, RendusNormal};
+        let critique = |message: &str| Constat {
+            regle: "COM-CHN-002",
+            objet: crate::modele::Objet::de("paquet", "lib-inventee@1.0.0"),
+            ..crate::machine::alerte("Chaîne de développement", Niveau::Critique, message.to_string())
+        };
+        let audit = |constats: Vec<Constat>| Audit {
+            systeme: "Linux",
+            rendus_normal: RendusNormal::default(),
+            score: 100,
+            constats,
+        };
+        let sans_reserve = critique(
+            "Activement exploitée (catalogue KEV de la CISA) : CVE-2026-0001. « lib-inventee » 1.0.0, dans /p/Cargo.lock. (note : 3 paquets locaux hors registre)",
+        );
+        let avec_reserve = critique(
+            "Activement exploitée (catalogue KEV de la CISA) : CVE-2026-0001. Probabilité d'exploitation élevée selon l'EPSS de FIRST : CVE-2026-0001 (97 %). « lib-inventee » 1.0.0, dans /p/Cargo.lock et /q/Cargo.lock.",
+        );
+        let reserve = Constat {
+            regle: "COM-CHN-002",
+            ..crate::machine::impossible("Chaîne de développement", "classement EPSS non disponible")
+        };
+        let un = etat_machine(&audit(vec![sans_reserve.clone()]));
+        let deux = etat_machine(&audit(vec![avec_reserve, reserve.clone()]));
+        assert_eq!(nouveautes_machine(&un, &deux), Vec::<(String, String)>::new());
+        assert_eq!(nouveautes_machine(&deux, &un), Vec::<(String, String)>::new());
+        // COM-CHN-002 hors ligne : la critique d'avant reste en mémoire, son retour ne se renotifie pas.
+        let hors_ligne = audit(vec![reserve]);
+        let mut apres = etat_machine(&hors_ligne);
+        reprendre_les_non_verifiees(&hors_ligne, &un, &mut apres);
+        assert_eq!(apres.alertes_et_cles().count(), 1);
+        // Corrigée, avec seulement un non vérifié de COM-CHN-001 : rien n'est gardé, son retour se notifie.
+        let malveillants = audit(vec![Constat {
+            regle: "COM-CHN-001",
+            ..crate::machine::impossible("Chaîne de développement", "copie absente")
+        }]);
+        let mut apres = etat_machine(&malveillants);
+        reprendre_les_non_verifiees(&malveillants, &un, &mut apres);
+        assert_eq!(apres.alertes_et_cles().count(), 0);
+        assert_eq!(nouveautes_machine(&apres, &un).len(), 1);
     }
 
     /// Une alerte écrite d'avance dans l'état du passage d'avant, ou cet état effacé : rien n'est cru, l'alerte de
