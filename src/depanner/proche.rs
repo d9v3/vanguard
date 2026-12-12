@@ -538,10 +538,15 @@ pub(super) fn proche() {
     let scan = (reseau == 1).then(scanner_le_reseau);
     let rapport = scan.as_ref().and_then(|s| s.as_ref().ok());
     // Le bilan d'arrivée au carnet : la page à laisser dira « à l'arrivée » si les corrections changent la note.
-    crate::historique::enregistrer(Some(&audit), rapport);
+    let (precedent, _) = crate::historique::enregistrer(Some(&audit), rapport);
     crate::ordinateurs::noter(Some(&audit), rapport);
     let r = resume(&audit.constats, rapport.map(appareils_a_regler), &priorite);
     afficher_resume(&audit, &r, scan.as_ref().and_then(|s| s.as_ref().err()));
+    // Le premier bilan d'un nouveau calcul peut passer par ici : le dire ici aussi, sinon le bilan complet suivant
+    // ne le dirait jamais.
+    if let Some(p) = &precedent {
+        crate::historique::afficher_calcul_change(p);
+    }
 
     let mut a_savoir_ici = Vec::new();
     if raison == Raison::Virus {

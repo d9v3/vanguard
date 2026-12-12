@@ -37,7 +37,9 @@ const HISTORIQUE_MAX: u64 = 64 << 20;
 pub struct Bilan {
     /// « AAAA-MM-JJ HH:MM ».
     pub date: String,
-    /// Note de la machine, quand l'audit était fiable.
+    /// Note de la machine, quand l'audit était fiable. Raccourci : la note des projets de code n'est pas gardée (ses
+    /// problèmes, eux, sont dans `problemes`, donc dans « Depuis le dernier bilan ») ; à ajouter dans une troisième
+    /// empreinte, avec une ligne d'évolution.
     pub machine: Option<u32>,
     pub reseau: Option<u32>,
     /// Réseau noté (adresse du réseau) : deux réseaux différents ne se comparent pas.
@@ -66,16 +68,24 @@ pub struct Bilan {
     pub empreinte_v2: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub precedent_v2: Option<String>,
-    /// Les règles qui ont jugé la machine à ce bilan (leurs identifiants), pour dire au suivant ce que pèsent les
-    /// vérifications nouvelles (`nouvelles_regles`). Hors des deux empreintes, comme `calcul` : elles ne changent
-    /// qu'une phrase d'explication, jamais une note ni la liste des problèmes. Raccourci : un programme du compte
-    /// qui les réécrit change cette phrase ; les signer demanderait une troisième chaîne, à faire si elles venaient
-    /// à décider de quelque chose.
+    /// Le registre des règles de ce Vanguard à ce bilan (leurs identifiants : celles qui ont TOURNÉ, pas seulement
+    /// celles qui ont rendu un constat), pour dire au suivant ce que pèsent les règles ajoutées à Vanguard depuis
+    /// (`nouvelles_regles`). Une règle muette quand tout va bien y est donc : le jour où elle trouve un problème, il
+    /// n'est jamais excusé comme « règle ajoutée ». Nom « registre » : la liste écrite avant (règles qui avaient rendu
+    /// un constat, nommée « regles ») n'est pas reprise, un bilan qui l'a ne dit rien. Hors des deux empreintes,
+    /// comme `calcul` : ils ne changent qu'une phrase d'explication, jamais une note ni la liste des problèmes, et
+    /// cette phrase ne dit rien de rassurant. Raccourci : un programme du compte qui les réécrit change cette phrase ;
+    /// les signer demanderait une troisième chaîne, à faire si elles venaient à décider de quelque chose.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub regles: Vec<String>,
+    pub registre: Vec<String>,
     /// La version du calcul de la note (`CALCUL`) ; 0 pour les bilans d'avant ce champ.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub calcul: u32,
+    /// Les problèmes de ce bilan encore là, mais en information (déclarés normaux, ou reclassés : une bibliothèque
+    /// seulement « plus maintenue ») : (« catégorie : message », clé). Jamais écrit ; seul le bilan qui vient d'être
+    /// fait les a, pour que « Depuis le dernier bilan » ne les dise pas « réglés » (`changements`).
+    #[serde(skip)]
+    pub en_information: Vec<(String, Option<String>)>,
 }
 
 /// La version du calcul de la note : 1 avant 0.109 (toute pénalité comptait, non vérifiés compris, sans plafond) ;
@@ -574,10 +584,18 @@ fn bilan(audit: Option<&Audit>, reseau: Option<&Rapport>, audit_reseau: Option<&
             .map(|c| format!("{} : {}", c.categorie, c.message))
             .collect(),
         audit: audit_reseau.map(AuditReseau::notes),
-        regles: audit.map_or_default(|a| {
-            let ids: std::collections::BTreeSet<&str> =
-                a.constats.iter().map(|c| c.regle).filter(|r| !r.is_empty()).collect();
-            ids.into_iter().map(str::to_string).collect()
+        registre: audit.map_or_default(|a| registre_de(&a.constats)),
+        en_information: audit.map_or_default(|a| {
+            a.constats
+                .iter()
+                .filter(|c| c.probleme == Some(Niveau::Info))
+                .map(|c| {
+                    (
+                        format!("{} : {}", c.categorie, c.message),
+                        c.cle().map(|k| k.to_string()),
+                    )
+                })
+                .collect()
         }),
         calcul: CALCUL,
         // Aucune clé : rien à écrire, le bilan garde la forme d'avant.
@@ -588,6 +606,19 @@ fn bilan(audit: Option<&Audit>, reseau: Option<&Rapport>, audit_reseau: Option<&
         },
         ..Bilan::default()
     }
+}
+
+/// Le registre des règles de ce Vanguard pour ce système (`machine::regles::regles`), plus celles des constats
+/// (une règle d'un constat hors du registre) : ce qui a tourné à ce bilan. Un bilan partiel y met aussi les règles
+/// qu'il n'a pas lancées : le suivant compte alors moins de règles « ajoutées », jamais plus.
+fn registre_de(constats: &[crate::machine::Constat]) -> Vec<String> {
+    let ids: std::collections::BTreeSet<&str> = crate::machine::regles::regles(crate::machine::regles::Os::actuel())
+        .into_iter()
+        .map(|r| r.id)
+        .chain(constats.iter().map(|c| c.regle))
+        .filter(|r| !r.is_empty())
+        .collect();
+    ids.into_iter().map(str::to_string).collect()
 }
 
 /// Ajoute ce bilan à l'historique ; rend le précédent, s'il y en a un.
@@ -1028,41 +1059,65 @@ fn evolution(nom: &str, avant: Option<u32>, apres: Option<u32>) -> Option<String
     Some(format!("  {nom:<14} {a} → {b} ({signe})"))
 }
 
-/// Les vérifications nouvelles de ce bilan : les règles qui ont jugé la machine sans avoir jugé au bilan d'avant, et
-/// les points qu'elles retirent à la note de la machine (la note sans elles, moins la note). `None` quand le bilan
-/// d'avant ne le dit pas (écrit avant ce champ), ou qu'aucune règle nouvelle ne retire de point.
-pub fn nouvelles_regles(avant: &Bilan, audit: &Audit) -> Option<(usize, u32)> {
-    if avant.regles.is_empty() {
+/// Les règles ajoutées à Vanguard depuis le bilan d'avant : celles de ce bilan qui n'étaient pas dans le registre du
+/// bilan d'avant (`Bilan::registre`), les points qu'elles retirent à la note de la machine (la note sans elles, moins
+/// la note), et si l'une rend un problème élevé ou critique. `None` quand le bilan d'avant n'a pas de registre
+/// (écrit avant ce champ : jamais un compte inventé), ou qu'aucune règle ajoutée ne retire de point.
+pub fn nouvelles_regles(avant: &Bilan, audit: &Audit) -> Option<(usize, u32, bool)> {
+    if avant.registre.is_empty() {
         return None;
     }
-    let connue = |r: &str| r.is_empty() || avant.regles.iter().any(|v| v == r);
+    let connue = |r: &str| r.is_empty() || avant.registre.iter().any(|v| v == r);
     let nouvelles: std::collections::BTreeSet<&str> =
         audit.constats.iter().map(|c| c.regle).filter(|r| !connue(r)).collect();
-    let sans: Vec<crate::machine::Constat> = audit
+    let (de_nouvelles, sans): (Vec<crate::machine::Constat>, Vec<crate::machine::Constat>) = audit
         .constats
         .iter()
-        .filter(|c| !nouvelles.contains(c.regle))
         .cloned()
-        .collect();
+        .partition(|c| nouvelles.contains(c.regle));
     let points = crate::machine::note_machine(&sans).saturating_sub(crate::machine::note_machine(&audit.constats));
-    (points > 0).then_some((nouvelles.len(), points))
+    let grave = de_nouvelles
+        .iter()
+        .any(|c| c.probleme.is_some_and(|n| n >= Niveau::Eleve));
+    (points > 0).then_some((nouvelles.len(), points, grave))
 }
 
-/// Ce qui change la lecture des notes depuis le bilan d'avant : un autre calcul (dit une fois, au premier bilan du
-/// nouveau calcul), et les vérifications nouvelles. Ce n'est jamais un progrès ni une baisse de la machine.
-pub fn afficher_lecture(avant: &Bilan, audit: Option<&Audit>) {
-    if avant.calcul < CALCUL && avant.machine.is_some() {
+/// Le bilan d'avant a-t-il été noté sous un autre calcul (`CALCUL`) ? Alors l'écart avec lui vient en partie du
+/// calcul : à dire au premier bilan du nouveau calcul, quel que soit le chemin qui le fait (bilan complet, dépannage
+/// d'un proche).
+pub fn calcul_change(avant: &Bilan) -> bool {
+    avant.calcul < CALCUL && avant.machine.is_some()
+}
+
+/// « Calcul de la note changé », quand il l'est (`calcul_change`) : en gris, sous les changements depuis le dernier
+/// bilan.
+pub fn afficher_calcul_change(avant: &Bilan) {
+    if calcul_change(avant) {
         trp!(
             "  {GRIS}Calcul de la note changé (Vanguard {}) : l'écart avec le dernier\n  bilan vient en partie du calcul, pas de l'ordinateur.{RESET}",
             "  {GRIS}Grade calculation changed (Vanguard {}): the gap with the last\n  check comes partly from the calculation, not the computer.{RESET}",
             env!("CARGO_PKG_VERSION")
         );
     }
-    if let Some((n, points)) = audit.and_then(|a| nouvelles_regles(avant, a)) {
+}
+
+/// Ce qui change la lecture des notes depuis le bilan d'avant : un autre calcul (`afficher_calcul_change`), et les
+/// règles ajoutées à Vanguard. Rien de rassurant : un problème élevé ou critique d'une règle ajoutée est un vrai
+/// problème, dit comme tel.
+pub fn afficher_lecture(avant: &Bilan, audit: Option<&Audit>) {
+    afficher_calcul_change(avant);
+    if let Some((n, points, grave)) = audit.and_then(|a| nouvelles_regles(avant, a)) {
         trp!(
-            "  {GRIS}{n} vérification(s) nouvelle(s) depuis le dernier bilan : −{points} point(s)\n  à la machine : des vérifications de plus, pas un ordinateur moins sûr.{RESET}",
-            "  {GRIS}{n} new check(s) since the last check: −{points} point(s) to the\n  computer: these are more checks, not a less safe computer.{RESET}"
+            "  {GRIS}{n} règle(s) ajoutée(s) à Vanguard depuis le dernier bilan : −{points} point(s).{RESET}",
+            "  {GRIS}{n} rule(s) added to Vanguard since the last check: −{points} point(s).{RESET}"
         );
+        if grave {
+            trp!(
+                "  {}Dont un problème élevé ou critique : à traiter comme tout autre.{RESET}",
+                "  {}Including a high or critical problem: to handle like any other.{RESET}",
+                couleur(Niveau::Eleve)
+            );
+        }
     }
 }
 
@@ -1105,10 +1160,34 @@ fn changements(avant: &Bilan, apres: &Bilan) -> (String, Vec<String>) {
             None => p,
         }
     };
+    // « Réglé » seulement quand le problème n'est plus là du tout : encore là en information (déclaré normal, ou
+    // reclassé par Vanguard), il n'est pas corrigé.
+    let cle_d_avant = |p: &str| {
+        avant
+            .problemes
+            .iter()
+            .position(|q| q == p)
+            .and_then(|i| avant.cle_crue(i))
+    };
+    let encore_la = |p: &&str| {
+        apres
+            .en_information
+            .iter()
+            .any(|(texte, cle)| meme_probleme((p, cle_d_avant(p)), (texte.as_str(), cle.as_deref())))
+    };
+    let (en_info, regles): (Vec<&str>, Vec<&str>) = regles.into_iter().partition(encore_la);
     for p in regles.iter().take(8) {
         lignes.push(trf!(
             "  {VERT}✔ réglé{RESET}   {}",
             "  {VERT}✔ fixed{RESET}   {}",
+            traduire(p)
+        ));
+    }
+    for p in en_info.iter().take(8) {
+        lignes.push(trf!(
+            "  {}ℹ en info{RESET} {} (déclaré normal ou reclassé en information : pas corrigé)",
+            "  {}ℹ as info{RESET} {} (declared normal or reclassified as information: not fixed)",
+            couleur(Niveau::Info),
             traduire(p)
         ));
     }
@@ -1120,7 +1199,7 @@ fn changements(avant: &Bilan, apres: &Bilan) -> (String, Vec<String>) {
             traduire(p)
         ));
     }
-    if nouveaux.is_empty() && regles.is_empty() {
+    if nouveaux.is_empty() && regles.is_empty() && en_info.is_empty() {
         lignes.push(trf!(
             "  {GRIS}Aucun problème nouveau ni réglé.{RESET}",
             "  {GRIS}No new or fixed problem.{RESET}"
@@ -1246,11 +1325,13 @@ fn esc_court(date: &str) -> String {
 mod tests {
     use super::*;
 
-    /// Lot « une note qui dit vrai » : les règles d'un bilan sont gardées ; au suivant, celles qui jugent pour la
-    /// première fois disent ce qu'elles retirent à la machine. Un bilan d'avant ce champ ne dit rien (jamais un
-    /// compte inventé), et une règle déjà connue ne compte pas comme nouvelle.
+    /// Lot « une note qui dit vrai » : le registre des règles d'un bilan est gardé ; au suivant, les règles AJOUTÉES
+    /// à Vanguard depuis disent ce qu'elles retirent à la machine. Une règle muette quand tout va bien (COM-AGT-001)
+    /// qui trouve son premier problème n'est jamais une règle ajoutée : c'est un vrai problème nouveau. Un bilan sans
+    /// registre (écrit avant ce champ, ou par la passe d'avant, qui gardait les règles ayant rendu un constat) ne dit
+    /// rien : jamais un compte inventé.
     #[test]
-    fn verifications_nouvelles_comptees() {
+    fn regles_ajoutees_comptees() {
         let regle = |id: &'static str, n: Option<Niveau>| crate::machine::Constat {
             regle: id,
             probleme: n,
@@ -1267,30 +1348,110 @@ mod tests {
             regle("LNX-RES-001", Some(Niveau::Moyen)),
         ]);
         let premier = bilan(Some(&a), None, None);
-        assert_eq!(premier.regles, ["LNX-PFE-001", "LNX-RES-001"]);
+        // Le registre : les règles qui ont tourné, muettes comprises.
+        for id in ["LNX-PFE-001", "LNX-RES-001", "COM-AGT-001", "COM-ETA-001"] {
+            assert!(
+                premier.registre.iter().any(|r| r == id),
+                "{id} : {:?}",
+                premier.registre
+            );
+        }
         assert_eq!(premier.calcul, CALCUL);
-        let b = audit(vec![
+        // Une règle muette au bilan d'avant qui alerte : pas une règle ajoutée.
+        let muette = audit(vec![
             regle("LNX-PFE-001", None),
             regle("LNX-RES-001", Some(Niveau::Moyen)),
-            regle("LNX-PRS-002", Some(Niveau::Eleve)),
             regle("COM-AGT-001", Some(Niveau::Moyen)),
-            regle("COM-NAV-001", None),
+            regle("COM-ETA-001", Some(Niveau::Eleve)),
         ]);
-        assert_eq!(nouvelles_regles(&premier, &b), Some((3, 20)));
-        // Rien de nouveau qui retire : rien à dire.
+        assert_eq!(nouvelles_regles(&premier, &muette), None);
+        // Une règle qui n'était pas au registre (ajoutée à Vanguard) : comptée ; élevée, dite grave.
+        let ajoutee = audit(vec![
+            regle("LNX-PFE-001", None),
+            regle("LNX-RES-001", Some(Niveau::Moyen)),
+            regle("LNX-ZZZ-901", Some(Niveau::Moyen)),
+        ]);
+        assert_eq!(nouvelles_regles(&premier, &ajoutee), Some((1, 5, false)));
+        let grave = audit(vec![
+            regle("LNX-PFE-001", None),
+            regle("LNX-ZZZ-901", Some(Niveau::Eleve)),
+        ]);
+        assert_eq!(nouvelles_regles(&premier, &grave), Some((1, 15, true)));
+        // Rien d'ajouté qui retire : rien à dire.
         assert_eq!(nouvelles_regles(&premier, &a), None);
-        // Un bilan écrit avant ce champ : on ne sait pas, on ne dit rien.
+        // Un bilan sans registre : on ne sait pas, on ne dit rien.
         let ancien = Bilan {
-            regles: Vec::new(),
+            registre: Vec::new(),
             ..premier.clone()
         };
-        assert_eq!(nouvelles_regles(&ancien, &b), None);
+        assert_eq!(nouvelles_regles(&ancien, &ajoutee), None);
+        // La liste de la passe d'avant (« regles ») n'est pas reprise comme registre.
+        let passe_d_avant: Bilan =
+            serde_json::from_str(r#"{"date":"2026-12-10 10:00","machine":90,"reseau":null,"regles":["LNX-PFE-001"]}"#)
+                .unwrap();
+        assert_eq!(passe_d_avant.registre, Vec::<String>::new());
         // Les champs ajoutés restent hors des empreintes : un bilan d'avant ne devient pas « rompu ».
         let mut avec = premier.clone();
-        avec.regles.push("LNX-XXX-001".into());
+        avec.registre.push("LNX-XXX-001".into());
         avec.calcul = 7;
         assert_eq!(empreinte_de(&avec), empreinte_de(&premier));
         assert_eq!(empreinte_v2_de(&avec), empreinte_v2_de(&premier));
+    }
+
+    /// « Calcul de la note changé » : dit quand le bilan d'avant a une note d'un autre calcul, jamais sinon.
+    #[test]
+    fn calcul_change_au_premier_bilan_du_nouveau_calcul() {
+        let avant = |calcul: u32, machine: Option<u32>| Bilan {
+            machine,
+            calcul,
+            ..Bilan::default()
+        };
+        assert!(calcul_change(&avant(0, Some(80))));
+        assert!(calcul_change(&avant(CALCUL - 1, Some(80))));
+        assert!(!calcul_change(&avant(CALCUL, Some(80))));
+        // Sans note d'avant, aucun écart à expliquer.
+        assert!(!calcul_change(&avant(0, None)));
+    }
+
+    /// « Réglé » seulement quand le problème n'est plus là du tout : encore là en information (déclaré normal, ou
+    /// une bibliothèque seulement « plus maintenue »), il est dit pas corrigé.
+    #[test]
+    fn regle_seulement_s_il_n_est_plus_la() {
+        let avant = b(
+            80,
+            &[
+                "Ports en écoute : 8080 ouvert",
+                "Chaîne de développement : vieille bibliothèque",
+            ],
+        );
+        let mut apres = b(90, &[]);
+        apres.en_information = vec![("Ports en écoute : 8080 ouvert".into(), None)];
+        let (_, lignes) = changements(&avant, &apres);
+        let lignes: Vec<String> = lignes.iter().map(|l| sans_couleurs(l)).collect();
+        assert!(
+            lignes
+                .iter()
+                .any(|l| l.contains("en info") && l.contains("8080") && l.contains("pas corrigé")),
+            "{lignes:?}"
+        );
+        assert!(
+            !lignes.iter().any(|l| l.contains("réglé") && l.contains("8080")),
+            "{lignes:?}"
+        );
+        assert!(
+            lignes
+                .iter()
+                .any(|l| l.contains("réglé") && l.contains("vieille bibliothèque")),
+            "{lignes:?}"
+        );
+        // Par sa clé : un texte changé (autre langue) reste le même problème.
+        let mut avant_cle = b(80, &["Pare-feu : coupé"]);
+        avant_cle.cles = vec![Some("pare-feu:coupe".into())];
+        avant_cle.empreinte_v2 = Some(empreinte_v2_de(&avant_cle));
+        let mut apres_cle = b(95, &[]);
+        apres_cle.en_information = vec![("Firewall : off".into(), Some("pare-feu:coupe".into()))];
+        let (_, lignes) = changements(&avant_cle, &apres_cle);
+        assert!(!lignes.iter().any(|l| sans_couleurs(l).contains("réglé")), "{lignes:?}");
     }
 
     fn b(machine: u32, problemes: &[&str]) -> Bilan {
@@ -1633,7 +1794,6 @@ mod tests {
 
     /// Le texte montré, sans les couleurs que Vanguard y met lui-même : ce qui reste ne doit rien contenir qui pilote
     /// le terminal.
-    #[cfg(unix)]
     fn sans_couleurs(texte: &str) -> String {
         [
             VERT,
