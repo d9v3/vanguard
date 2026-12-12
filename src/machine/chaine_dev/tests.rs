@@ -476,6 +476,9 @@ fn reserves_des_failles() {
     let c = juger_failles(&r, || Source::Manque("copie absente".into()), &mut |_| panic!());
     assert_eq!(c.len(), 1);
     assert!(!c[0].verifie);
+    // Aucune bibliothèque jugée : réserve TOTALE, la note des projets manque (`Audit::note_projets`).
+    assert!(!super::reserve_partielle(&c[0]));
+    assert_eq!(c[0].objet.texte(), Some("reserve:totale"));
     assert!(
         c[0].message.contains("2 bibliothèques non jugées (copie absente)"),
         "{}",
@@ -495,6 +498,8 @@ fn reserves_des_failles() {
     assert!(c[0].message.contains("a-inventee"));
     let reserve = &c[1].message;
     assert!(!c[1].verifie);
+    // Des bibliothèques jugées : réserve PARTIELLE, la note se calcule sur elles.
+    assert!(super::reserve_partielle(&c[1]));
     for attendu in [
         "1 versions non comparées à leurs fiches : b-inventee 1.0.0",
         "catalogue KEV) pas vérifiées : catalogue refusé",

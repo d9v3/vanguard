@@ -73,7 +73,7 @@ main{max-width:960px;margin:0 auto;padding:24px 16px 64px}h1{font-size:26px;marg
 .sous{color:var(--doux);margin:0 0 20px}.notes{display:flex;gap:12px;flex-wrap:wrap}
 .note{display:flex;gap:14px;align-items:center;background:var(--carte);border:1px solid var(--bord);border-radius:12px;padding:14px 18px;flex:1;min-width:200px}
 .lettre{font-size:38px;font-weight:800;width:52px;text-align:center}.nA .lettre,.nB .lettre{color:var(--ok)}.nC .lettre{color:var(--moyen)}.nD .lettre,.nF .lettre{color:var(--critique)}
-.etiq{color:var(--doux);font-size:13px}.score{font-weight:600}.nonote .lettre{color:var(--doux);font-size:22px}.carte h3{margin:0 0 4px;font-size:16px}
+.etiq{color:var(--doux);font-size:13px}.score{font-weight:600}.nonote .lettre{color:var(--doux);font-size:22px}.avert .lettre,.avert .score{color:var(--moyen)}.carte h3{margin:0 0 4px;font-size:16px}
 .carte{background:var(--carte);border:1px solid var(--bord);border-radius:12px;padding:14px 18px;margin:10px 0}
 .ligne{display:flex;gap:10px;align-items:baseline;padding:6px 0;border-top:1px solid var(--bord)}.ligne:first-child{border-top:0}
 .cat{font-weight:600;min-width:130px}.badge{font-size:11px;font-weight:700;padding:2px 7px;border-radius:6px;color:#fff;white-space:nowrap}
@@ -322,6 +322,38 @@ pub(crate) fn notes_du_bilan(
     ]
 }
 
+/// Pourquoi le bilan n'a pas de Global, la même phrase au terminal, dans le HTML et dans le Markdown : la ou les
+/// notes attendues qui manquent, nommées. `None` quand le Global existe, ou quand il n'y a aucune note du tout
+/// (rien à dire de plus que l'absence de chaque note).
+pub(crate) fn global_sans_note(
+    audit: Option<&Audit>,
+    reseau: Option<&Rapport>,
+    audit_reseau: Option<&AuditReseau>,
+) -> Option<String> {
+    if note_globale(audit, reseau, audit_reseau).is_some() {
+        return None;
+    }
+    let noms = [
+        tr!("la note de cet ordinateur", "the computer grade"),
+        tr!("la note des projets de code", "the code projects grade"),
+        tr!("la note du réseau", "the network grade"),
+        tr!("la note de l'audit du réseau", "the network audit grade"),
+    ];
+    let manquent: Vec<&str> = notes_du_bilan(audit, reseau, audit_reseau)
+        .iter()
+        .zip(noms)
+        .filter(|(n, _)| **n == NoteDuBilan::Manque)
+        .map(|(_, nom)| nom)
+        .collect();
+    (!manquent.is_empty()).then(|| {
+        trf!(
+            "pas de note, il manque {}",
+            "no grade, missing {}",
+            manquent.join(tr!(" et ", " and "))
+        )
+    })
+}
+
 /// Le Global du bilan, le même au terminal, dans le HTML et dans le Markdown (`audit::score::globale_du_bilan`).
 pub(crate) fn note_globale(
     audit: Option<&Audit>,
@@ -340,7 +372,7 @@ fn lignes_sous_les_notes(a: &Audit) -> (Vec<String>, Vec<String>, Vec<String>) {
         Vec::new()
     };
     let projets = if a.note_projets().is_some() {
-        crate::machine::sous_la_note(a.rendus_normal.projets, a.sans_points_projets())
+        a.sous_la_note_projets()
     } else {
         Vec::new()
     };
@@ -403,16 +435,10 @@ pub fn markdown(audit: Option<&Audit>, reseau: Option<&Rapport>, audit_reseau: O
         }
         None => {}
     }
-    match note_globale(audit, reseau, audit_reseau) {
-        Some(g) => m += &ligne_note(tr!("Global", "Overall"), g),
-        None if audit.is_some() || reseau.is_some() => {
-            let _ = trwln!(
-                m,
-                "- Global : pas de note (une des notes manque)",
-                "- Overall: no grade (one of the grades is missing)"
-            );
-        }
-        None => {}
+    if let Some(g) = note_globale(audit, reseau, audit_reseau) {
+        m += &ligne_note(tr!("Global", "Overall"), g);
+    } else if let Some(pourquoi) = global_sans_note(audit, reseau, audit_reseau) {
+        let _ = writeln!(m, "- **{} : {pourquoi}**", tr!("Global", "Overall"));
     }
     for l in &non_verifies {
         let _ = writeln!(m, "\n{}", l.trim_start());
@@ -1139,18 +1165,11 @@ fn notes_html(h: &mut String, audit: Option<&Audit>, reseau: Option<&Rapport>, a
     if let Some(r) = reseau {
         *h += &carte_note(&trf!("Réseau {}", "Network {}", esc(&r.reseau)), r.score_global);
     }
-    match note_globale(audit, reseau, audit_reseau) {
-        Some(g) => *h += &carte_note("Global", g),
-        None if audit.is_some() || reseau.is_some() => {
-            *h += &carte_sans_note(
-                "Global",
-                tr!(
-                    "pas de note (une des notes manque)",
-                    "no grade (one of the grades is missing)"
-                ),
-            );
-        }
-        None => {}
+    if let Some(g) = note_globale(audit, reseau, audit_reseau) {
+        *h += &carte_note(tr!("Global", "Overall"), g);
+    } else if let Some(pourquoi) = global_sans_note(audit, reseau, audit_reseau) {
+        // Dans la couleur d'un avertissement, comme au terminal : une note qui manque ne passe pas pour neutre.
+        *h += &carte_sans_note(tr!("Global", "Overall"), &pourquoi).replacen("nonote", "nonote avert", 1);
     }
     *h += "</div>";
     if let Some(a) = audit {
@@ -1695,8 +1714,36 @@ mod tests {
             h.contains("Projets de code") && h.contains("pas de note (vérifications impossibles)"),
             "{h}"
         );
-        assert!(m.contains("Global : pas de note"), "{m}");
-        assert!(h.contains("Global</div><div class=\"score\">pas de note"), "{h}");
+        // Le Global absent nomme la note qui manque, la même phrase dans les deux rapports.
+        let pourquoi = global_sans_note(Some(&audit), None, None).unwrap();
+        assert!(pourquoi.contains("la note des projets de code"), "{pourquoi}");
+        assert!(m.contains(&format!("Global : {pourquoi}")), "{m}");
+        assert!(
+            h.contains(&format!("Global</div><div class=\"score\">{}", esc(&pourquoi))),
+            "{h}"
+        );
+        // Une réserve PARTIELLE : la note des projets existe, et les deux rapports la disent partielle sous la note.
+        let mut partielle = audit.constats.clone();
+        partielle.pop();
+        partielle.push(Constat {
+            regle: "COM-CHN-002",
+            objet: crate::modele::Objet::de("reserve", "partielle"),
+            ..crate::machine::impossible("Chaîne de développement", "hors ligne")
+        });
+        let audit = Audit {
+            constats: partielle,
+            ..audit
+        };
+        assert_eq!(audit.note_projets(), Some(100));
+        let mut h = String::new();
+        notes_html(&mut h, Some(&audit), None, None);
+        let m = markdown(Some(&audit), None, None);
+        assert!(h.contains("Projets de code : note partielle"), "{h}");
+        assert!(
+            m.contains("  - note partielle, sur les bibliothèques jugées seulement"),
+            "{m}"
+        );
+        assert_eq!(global_sans_note(Some(&audit), None, None), None);
     }
 
     /// L'audit du réseau dans le rapport : six cartes (note ou incomplet), les constats de chaque domaine avec leur
@@ -1800,7 +1847,12 @@ mod tests {
         // Six cartes de l'audit, plus celle du réseau en tête, et le Global : sans note, l'audit du réseau n'en ayant
         // pas (une note attendue qui manque n'est jamais ignorée).
         assert_eq!(page.matches("<div class=\"note ").count(), 8);
-        assert_eq!(page.matches("class=\"note nonote\"").count(), 6);
+        assert_eq!(page.matches("class=\"note nonote\"").count(), 5);
+        // Le Global absent, dans la couleur d'un avertissement, nomme la note qui manque.
+        assert!(
+            page.contains("class=\"note nonote avert\"") && page.contains("il manque la note de l'audit du réseau"),
+            "{page}"
+        );
         assert!(page.contains("<h3>Appareils — C (70/100)</h3>"));
         assert!(page.contains("NON VÉRIFIÉ") && page.contains("<h3>Non vérifié (6)</h3>"));
         assert!(page.contains("COM-APP-001 · objet joignable depuis Internet"), "{page}");

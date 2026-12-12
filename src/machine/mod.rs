@@ -289,21 +289,40 @@ impl Audit {
     }
 
     /// La note des projets de code (`REGLES_PROJETS`), à côté de celle de la machine : `None` quand aucune de ces
-    /// règles n'a rien jugé ici (aucun projet, absence prouvée), ou quand rien n'y est prouvé et qu'un tiers ou plus
-    /// de leurs vérifications n'a pas pu se faire (comme `fiable`). Dès qu'un problème y est VÉRIFIÉ, la note se
-    /// calcule : une note basse prouvée reste vraie, même quand le reste n'a pas pu être vérifié ; sinon une faille
-    /// du catalogue KEV accompagnée d'une simple réserve (hors ligne) ne pesait sur aucune note.
+    /// règles n'a rien jugé ici (aucun projet, absence prouvée), ou quand une de leurs vérifications a échoué en
+    /// entier (réserve totale : aucune bibliothèque jugée ; règle qui plante ou dépasse son délai). Une réserve
+    /// PARTIELLE (quelques paquets distants, liens, recherche coupée, une source hors ligne :
+    /// `chaine_dev::reserve_partielle`) laisse la note se calculer sur ce qui a été jugé, dite « partielle » sous la
+    /// note (`sous_la_note_projets`). Pas de règle du tiers ici : la réserve résume plusieurs vérifications en un seul
+    /// constat, et l'y compter faisait revenir la note quand une faille vérifiée s'ajoutait (la note montait avec le
+    /// risque). Ajouter un problème vérifié ne fait donc jamais apparaître ni monter cette note.
     pub fn note_projets(&self) -> Option<u32> {
         let juges = self.juges_projets();
-        let prouve = juges
-            .iter()
-            .any(|c| c.verifie && c.probleme.is_some_and(|n| n >= Niveau::Moyen));
-        if prouve {
-            Some(crate::audit::score::score(juges))
-        } else {
-            let juges: Vec<Constat> = juges.into_iter().cloned().collect();
-            crate::audit::score::noter(&juges)
+        let rate = juges.iter().any(|c| !c.verifie && !chaine_dev::reserve_partielle(c));
+        (!juges.is_empty() && !rate).then(|| crate::audit::score::score(juges))
+    }
+
+    /// La note des projets n'a pu juger qu'une partie des bibliothèques : la réserve partielle, s'il y en a une.
+    fn reserve_projets(&self) -> Option<&Constat> {
+        self.juges_projets()
+            .into_iter()
+            .find(|c| chaine_dev::reserve_partielle(c))
+    }
+
+    /// Ce qui se dit sous la note des projets : les points « normal », le plafond atteint, et « note partielle » avec
+    /// ce qui n'a pas été vérifié. Le terminal et les rapports passent par elle.
+    pub(crate) fn sous_la_note_projets(&self) -> Vec<String> {
+        let mut lignes = sous_la_note(self.rendus_normal.projets, self.sans_points_projets());
+        if self.note_projets().is_some()
+            && let Some(r) = self.reserve_projets()
+        {
+            lignes.push(trf!(
+                "note partielle, sur les bibliothèques jugées seulement : {}",
+                "partial grade, on the judged libraries only: {}",
+                r.message
+            ));
         }
+        lignes
     }
 
     /// La note des projets telle que le Bilan global l'attend (`audit::score::globale_du_bilan`) : sans objet sans
@@ -359,12 +378,18 @@ impl Audit {
             |c: &&Constat| c.regle.ends_with("-PFE-001") || (c.regle.is_empty() && c.categorie == "Pare-feu");
         let mut constats_pare_feu = self.constats.iter().filter(pare_feu);
         let pare_feu_verifie = constats_pare_feu.clone().any(|c| c.verifie) && constats_pare_feu.all(|c| c.verifie);
-        let juges = self
-            .constats
-            .iter()
+        // Les projets de code ont leur note (`note_projets`) : ni leurs réserves ni leurs failles ne jouent sur la
+        // fiabilité de celle de la machine (une faille d'un projet la rendait fiable, et le Global apparaissait).
+        let machine = self.constats.iter().filter(|c| !des_projets(c));
+        let juges = machine
+            .clone()
             .filter(|c| !matches!(c.etat(), Etat::SansObjet(_)))
             .count();
-        pare_feu_verifie && self.impossibles().saturating_mul(3) < juges
+        let impossibles = machine.filter(|c| !c.verifie).count();
+        // raccourci : un problème VÉRIFIÉ de la machine compte parmi les vérifications du tiers, et peut donc rendre
+        // une note à une machine qui n'en avait pas (même effet que celui retiré aux projets) ; à revoir avec le
+        // tiers lui-même (compter les vérifications par règle, pas par constat), lot à part.
+        pare_feu_verifie && impossibles.saturating_mul(3) < juges
     }
 }
 
@@ -2824,7 +2849,7 @@ pub fn afficher(a: &Audit) {
     match a.note_projets_attendue() {
         crate::audit::score::NoteDuBilan::Valeur(p) => {
             afficher_note(tr!("Note des projets de code", "Code projects grade"), p);
-            afficher_gris(&sous_la_note(a.rendus_normal.projets, a.sans_points_projets()));
+            afficher_gris(&a.sous_la_note_projets());
         }
         crate::audit::score::NoteDuBilan::Manque => {
             println!("  {}{}{RESET}", couleur(Niveau::Eleve), projets_sans_note());
@@ -4205,7 +4230,8 @@ mod tests_etat {
             },
         ]);
         assert_eq!(a.note_projets(), None);
-        // Trop de non vérifiés aux projets : pas de note des projets ; un non vérifié ne retire rien.
+        // Une vérification des projets ratée en entier (réserve totale, plantage) : pas de note des projets, quel
+        // que soit le nombre de constats sains à côté ; un non vérifié ne retire rien.
         let mut nv = de("COM-CHN-002", Some(Niveau::Moyen));
         nv.verifie = false;
         nv.precision = Precision::NonVerifie(Raison::NonPrecisee);
@@ -4217,8 +4243,72 @@ mod tests_etat {
             de("COM-CHN-002", None),
             nv,
         ]);
-        assert_eq!(a.note_projets(), Some(100));
+        assert_eq!(a.note_projets(), None);
         assert_eq!(a.impossibles_avec_doute(), 1);
+    }
+
+    /// La réserve de COM-CHN-002 telle que `chaine_dev::juger_failles` la rend : partielle (des bibliothèques
+    /// jugées) ou totale (aucune).
+    fn reserve_des_projets(partielle: bool) -> Constat {
+        Constat {
+            regle: "COM-CHN-002",
+            objet: Objet::de("reserve", if partielle { "partielle" } else { "totale" }),
+            ..impossible("Chaîne de développement", "catalogue KEV injoignable")
+        }
+    }
+
+    /// Note NOTE-1, passe 3 : une réserve PARTIELLE (un lien, une source Git, hors ligne pour une partie) laisse la
+    /// note des projets se calculer sur ce qui a été jugé, dite « partielle » ; la règle du tiers ne s'applique pas
+    /// à ce constat qui en résume plusieurs. Une réserve TOTALE (aucune bibliothèque jugée) : pas de note, et pas
+    /// de Global. Ajouter une faille vérifiée ne fait jamais revenir la note.
+    #[test]
+    fn reserve_partielle_ou_totale_des_projets() {
+        use crate::audit::score::NoteDuBilan;
+        let de = |id: &'static str, n: Option<Niveau>| Constat {
+            regle: id,
+            probleme: n,
+            ..ok("Chaîne de développement", "x")
+        };
+        let audit = |constats: Vec<Constat>| Audit {
+            systeme: "Linux",
+            rendus_normal: RendusNormal::default(),
+            score: score(&constats),
+            constats,
+        };
+        let pare_feu = de("LNX-PFE-001", None);
+        // Partielle seule : note 100, dite partielle, et le Global existe.
+        let a = audit(vec![pare_feu.clone(), reserve_des_projets(true)]);
+        assert_eq!(a.note_projets(), Some(100));
+        let sous = a.sous_la_note_projets();
+        assert!(
+            sous.iter()
+                .any(|l| l.contains("note partielle") && l.contains("catalogue KEV injoignable")),
+            "{sous:?}"
+        );
+        assert_eq!(crate::rapport::note_globale(Some(&a), None, None), Some(100));
+        // Partielle + une faille vérifiée : la note baisse, jamais ne monte.
+        let a = audit(vec![
+            pare_feu.clone(),
+            reserve_des_projets(true),
+            de("COM-CHN-002", Some(Niveau::Moyen)),
+        ]);
+        assert_eq!(a.note_projets(), Some(95));
+        // Totale : pas de note, même avec une faille vérifiée ou des avis Info à côté ; pas de Global.
+        for plus in [
+            vec![],
+            vec![de("COM-CHN-002", Some(Niveau::Moyen))],
+            vec![de("COM-CHN-002", Some(Niveau::Info)); 3],
+        ] {
+            let mut c = vec![pare_feu.clone(), reserve_des_projets(false)];
+            c.extend(plus);
+            let a = audit(c);
+            assert_eq!(a.note_projets_attendue(), NoteDuBilan::Manque);
+            assert_eq!(crate::rapport::note_globale(Some(&a), None, None), None);
+            assert!(a.sous_la_note_projets().iter().all(|l| !l.contains("partielle")));
+        }
+        // Sans réserve, rien de « partiel » sous la note.
+        let a = audit(vec![pare_feu, de("COM-CHN-002", None)]);
+        assert_eq!(a.sous_la_note_projets(), Vec::<String>::new());
     }
 
     /// Note NOTE-1, passe 2 : une faille VÉRIFIÉE des projets (un critique du catalogue KEV) accompagnée d'une simple
@@ -4232,10 +4322,7 @@ mod tests_etat {
             probleme: n,
             ..ok("Chaîne de développement", "x")
         };
-        let reserve = Constat {
-            regle: "COM-CHN-002",
-            ..impossible("Chaîne de développement", "catalogue KEV injoignable")
-        };
+        let reserve = reserve_des_projets(true);
         let audit = |constats: Vec<Constat>| Audit {
             systeme: "Linux",
             rendus_normal: RendusNormal::default(),
@@ -4251,10 +4338,10 @@ mod tests_etat {
         assert_eq!(a.note_projets(), Some(70));
         let global = crate::rapport::note_globale(Some(&a), None, None);
         assert!(global.is_some_and(|g| g <= 70), "{global:?}");
-        // Rien de prouvé aux projets, une réserve sur deux : pas de note, dit, et pas de Global.
+        // Rien de jugé aux projets (réserve totale) : pas de note, dit, et pas de Global.
         let mut constats = sain.clone();
         constats.push(de("COM-CHN-002", None));
-        constats.push(reserve);
+        constats.push(reserve_des_projets(false));
         let a = audit(constats);
         assert_eq!(a.note_projets_attendue(), NoteDuBilan::Manque);
         assert_eq!(crate::rapport::note_globale(Some(&a), None, None), None);
@@ -4347,6 +4434,40 @@ mod tests_etat {
             let apres = crate::rapport::note_globale(Some(&audit_tire(&plus)), None, None);
             if let Some(g) = apres {
                 prop_assert!(avant.is_some_and(|a| g <= a), "{avant:?} → {apres:?}");
+            }
+        }
+
+        /// Note NOTE-1, passe 3 : ajouter un problème VÉRIFIÉ aux projets de code ne fait jamais apparaître ni monter
+        /// leur note ni le Global, avec ou sans réserve (partielle, totale) parmi eux. Seul cas où la note des
+        /// projets apparaît : il n'y avait aucun projet jugé (sans objet), et le Global n'y monte pas pour autant.
+        #[test]
+        fn un_probleme_verifie_ne_fait_jamais_monter_les_projets(
+            base in prop::collection::vec((0usize..4, prop::option::of(niveau_tire()), any::<bool>()), 0..12),
+            reserve in prop::option::of(any::<bool>()),
+            n in niveau_tire(),
+        ) {
+            let avec_reserve = |t: &[TireGlobal]| {
+                let mut a = audit_tire(t);
+                a.constats.extend(reserve.map(reserve_des_projets));
+                a.score = score(&a.constats);
+                a
+            };
+            let mut plus = base.clone();
+            plus.push((1, Some(n), true));
+            let (avant, apres) = (avec_reserve(&base), avec_reserve(&plus));
+            let attendue = avant.note_projets_attendue();
+            match (attendue, apres.note_projets()) {
+                (crate::audit::score::NoteDuBilan::Valeur(a), Some(b)) => prop_assert!(b <= a, "{a} → {b}"),
+                (crate::audit::score::NoteDuBilan::Manque, p) => prop_assert!(p.is_none(), "Manque → {p:?}"),
+                (crate::audit::score::NoteDuBilan::SansObjet, _) => {}
+                (crate::audit::score::NoteDuBilan::Valeur(a), None) => prop_assert!(false, "{a} → None"),
+            }
+            let (g_avant, g_apres) = (
+                crate::rapport::note_globale(Some(&avant), None, None),
+                crate::rapport::note_globale(Some(&apres), None, None),
+            );
+            if let Some(g) = g_apres {
+                prop_assert!(g_avant.is_some_and(|a| g <= a), "{g_avant:?} → {g_apres:?}");
             }
         }
     }

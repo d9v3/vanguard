@@ -92,6 +92,18 @@ pub(super) fn extensions_des_editeurs() -> Vec<Constat> {
     juger_selon(&r, Sujet::Editeurs, &mut |eco| osv::source(eco, &rafraichi))
 }
 
+/// L'objet de la réserve de COM-CHN-002 quand une partie des bibliothèques a été jugée (« reserve:partielle »), ou
+/// aucune (« reserve:totale »).
+const RESERVE_PARTIELLE: &str = "partielle";
+const RESERVE_TOTALE: &str = "totale";
+
+/// Ce constat est-il la réserve PARTIELLE de COM-CHN-002 (des bibliothèques jugées, le reste non vérifié) ? La note
+/// des projets se calcule alors sur ce qui a été jugé, dite « partielle » ; toute autre vérification ratée de la
+/// règle (réserve totale, plantage, délai) laisse les projets sans note.
+pub(crate) fn reserve_partielle(c: &Constat) -> bool {
+    !c.verifie && c.objet.texte() == Some(&format!("reserve:{RESERVE_PARTIELLE}"))
+}
+
 /// COM-CHN-002 : les bibliothèques Rust des projets touchées par une faille connue (RustSec, GHSA), jugées par leur
 /// version ; le catalogue KEV et l'EPSS (listes entières, au bilan) ne font que monter ou ranger.
 pub(super) fn failles_des_bibliotheques() -> Vec<Constat> {
@@ -1054,19 +1066,26 @@ pub(crate) fn juger_failles(
     let juges = if base.is_some() { juges } else { 0 };
     if !reserves.is_empty() {
         let dossiers = couper(&dossiers, EN_TETE_MAX);
-        constats.push(impossible(
-            CAT,
-            &couper(
-                &trf!(
-                    "{juges} bibliothèques Rust jugées dans {locks} Cargo.lock ({dossiers}) ; non vérifié : \
+        // Partielle quand des bibliothèques ont été jugées : la note des projets se calcule sur elles et se dit
+        // « partielle » (`Audit::note_projets`) ; totale sinon (aucune jugée) : pas de note. Ce constat en résume
+        // plusieurs : jamais compté comme une seule vérification sur trois.
+        let reserve = if juges > 0 { RESERVE_PARTIELLE } else { RESERVE_TOTALE };
+        constats.push(Constat {
+            objet: crate::modele::Objet::de("reserve", reserve),
+            ..impossible(
+                CAT,
+                &couper(
+                    &trf!(
+                        "{juges} bibliothèques Rust jugées dans {locks} Cargo.lock ({dossiers}) ; non vérifié : \
                      {}{notes_apres}",
-                    "{juges} Rust libraries judged in {locks} Cargo.lock files ({dossiers}); not checked: \
+                        "{juges} Rust libraries judged in {locks} Cargo.lock files ({dossiers}); not checked: \
                      {}{notes_apres}",
-                    reserves.join(" ; ")
+                        reserves.join(" ; ")
+                    ),
+                    PHRASE_MAX,
                 ),
-                PHRASE_MAX,
-            ),
-        ));
+            )
+        });
     } else if constats.is_empty() {
         constats.push(if locks == 0 {
             // Aucun projet Rust : rien à juger, et c'est prouvé ; pas de note des projets de code (`note_projets`).

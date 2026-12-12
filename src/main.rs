@@ -274,12 +274,17 @@ impl Session {
             (None, _) => {}
         }
         // Le Global, calculé comme dans les rapports : aucune dès qu'une note attendue manque, jamais ignorée en silence.
-        match rapport::note_globale(self.audit.as_ref(), self.reseau.as_ref(), self.audit_reseau.as_ref()) {
-            Some(g) => afficher_note(tr!("Global", "Overall"), g),
-            None => trp!(
-                "  Global : pas de note (une des notes manque)",
-                "  Overall: no grade (one of the grades is missing)"
-            ),
+        let (a, r, ar) = (self.audit.as_ref(), self.reseau.as_ref(), self.audit_reseau.as_ref());
+        if let Some(g) = rapport::note_globale(a, r, ar) {
+            afficher_note(tr!("Global", "Overall"), g);
+        } else if let Some(pourquoi) = rapport::global_sans_note(a, r, ar) {
+            // Dans la couleur d'un avertissement, la note qui manque nommée : la même phrase que les rapports.
+            println!(
+                "  {}{} : {pourquoi}{}",
+                ui::couleur(risk::Niveau::Moyen),
+                tr!("Global", "Overall"),
+                ui::RESET
+            );
         }
         let (precedent, nouveau) =
             historique::enregistrer_complet(self.audit.as_ref(), self.reseau.as_ref(), self.audit_reseau.as_ref());
