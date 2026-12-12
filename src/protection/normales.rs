@@ -451,9 +451,22 @@ fn genre_de_la_cle(cle: &str, genre: &str) -> bool {
 
 /// Ce que désigne la clé d'une alerte, à montrer avant de la déclarer normale : le titre et le texte se lisent
 /// dans un journal que tout programme du compte peut écrire, la clé dit ce qui sera vraiment tu.
+/// Une clé exacte de rançongiciel se montre coupée à ses « | » et chaque empreinte à ses 12 premiers chiffres : d'un
+/// seul tenant, elle débordait des 76 colonnes, et la coupe à 160 caractères cachait le script.
 fn concerne(cle: &str) -> String {
     const MAX: usize = 160;
-    let montre = affichable(cle);
+    let lisible = if cle.strip_prefix(RANCON).is_some_and(|o| programme_exact(o).is_some()) {
+        cle.split('|')
+            .map(|champ| match champ.strip_prefix("sha256:") {
+                Some(h) => format!("sha256:{}…", h.get(..12).unwrap_or(h)),
+                None => champ.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(" | ")
+    } else {
+        cle.to_string()
+    };
+    let montre = affichable(&lisible);
     match montre.char_indices().nth(MAX) {
         Some((i, _)) => format!("{}…", &montre[..i]),
         None => montre,
@@ -1197,6 +1210,10 @@ mod tests {
         let p: Vec<&str> = proposees(&r).iter().filter_map(|a| a.cle.as_deref()).collect();
         assert_eq!(p, [exacte.as_str()]);
         assert_eq!(pourquoi_jamais_normale(&script), NonLie::Script.pourquoi());
+        assert_eq!(
+            concerne(&exacte),
+            "veilleur | rancongiciel | /usr/bin/outil | sha256:070707070707…"
+        );
         let faits = vec![(script, Some(normale("2026-12-11")))];
         assert_eq!(confirmes(faits, |_, _| true), []);
     }
