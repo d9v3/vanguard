@@ -171,8 +171,8 @@ example, finds it, to rebuild it if needed.
   every database download now gets both, without any `TRIVY_*` variable from the account, from an empty folder of
   Vanguard's own, without `trivy.yaml` or `.trivyignore` (a `.trivyignore` in the folder Vanguard was started from
   silently erased flaws from every image) and without the WASM modules of `~/.trivy/modules`, which can change a result.
-  A trivy too old for these options scans nothing, and this is stated (images "not scanned", never healthy); a trivy
-  that does not answer its help is reported as "could not be run", no longer "too old". A relative folder of the PATH is
+  A trivy too old for these options scans nothing, and this is stated (images “not scanned”, never healthy); a trivy
+  that does not answer its help is reported as “could not be run”, no longer “too old”. A relative folder of the PATH is
   no longer followed to find an external tool (trivy, gitleaks, git, docker…): started from another folder, it was no
   longer there. Likewise, gitleaks no longer receives the `GITLEAKS_*` variables (rules and exceptions for every
   repository) or the `.gitleaksignore` of the folder Vanguard is started from, and its rules are now Vanguard's (its
