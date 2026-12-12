@@ -150,9 +150,12 @@ debug = "line-tables-only"
 
 # Les programmes de test eux aussi : avec les informations complètes de Vanguard lui-même, celui de Windows pesait
 # 520 Mo le 23 oct. 2026, à 97 % de TAILLE_MAX, et ce test aurait échoué sous Wine et dans la VM au premier module de
-# plus. `cargo run` et le programme de mise au point gardent tout pour le débogueur (profil dev).
+# plus. Le 11 déc. 2026, celui de Linux (--features reception) a passé la borne avec ses seuls numéros de ligne
+# (537 Mo) : Vanguard n'en a plus aucune dans les tests (413 Mo). Un échec garde son fichier et sa ligne (le message
+# de panique ne vient pas des informations de débogage) ; seule une trace complète perd les lignes de Vanguard.
+# `cargo run` et le programme de mise au point gardent tout pour le débogueur (profil dev).
 [profile.test]
-debug = "line-tables-only"
+debug = false
 
 # SHA-256 optimisé même en développement : sans cela, les empreintes des traces (programmes en marche, fichiers récents)
 # prenaient plus d'une minute dans `cargo run` et dans les tests, contre quelques secondes une fois optimisé.
