@@ -894,6 +894,10 @@ fn alerte_de_faille(t: &Touchee<'_>) -> Constat {
     // La clé : la bibliothèque et sa version, jamais le texte, qui change avec les réserves (la note de fin), l'EPSS,
     // le résumé de l'avis ou les projets qui l'embarquent : la même faille ne se renotifie pas à l'heure, et
     // « Depuis le dernier bilan » la suit d'un bilan à l'autre.
+    // raccourci : une deuxième CVE du catalogue KEV sur la même bibliothèque et la même version garde la même clé et
+    // le même niveau : la surveillance horaire ne la renotifie pas (le bilan la dit ; le remède, mettre à jour, est le
+    // même). À corriger en mettant les CVE du catalogue KEV, triées, dans l'objet, comme la tête de « Failles
+    // connues ».
     alerte(CAT, t.niveau(), message).avec_objet(crate::modele::Objet::de(
         "paquet",
         &format!("{}@{version}", couper(&affichable(&t.paquet.nom), 80)),
@@ -1094,7 +1098,12 @@ pub(crate) fn juger_failles(
         constats.push(alerte(CAT, pire, texte).avec_objet(crate::modele::Objet::de("reste", "bibliotheques")));
     }
     // Sans la copie de crates.io, aucune bibliothèque n'a été jugée : la réserve compte celles qui ne l'ont pas été.
-    let juges = if base.is_some() { juges } else { 0 };
+    // Une version non comparée à ses fiches n'est pas jugée non plus : toutes ainsi, la réserve est totale.
+    let juges = if base.is_some() {
+        juges.saturating_sub(a_verifier.len())
+    } else {
+        0
+    };
     if !reserves.is_empty() {
         let dossiers = couper(&dossiers, EN_TETE_MAX);
         // Partielle quand des bibliothèques ont été jugées : la note des projets se calcule sur elles et se dit

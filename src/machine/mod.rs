@@ -302,6 +302,12 @@ impl Audit {
         (!juges.is_empty() && !rate).then(|| crate::audit::score::score(juges))
     }
 
+    /// La note des projets existe et ne repose que sur une partie des bibliothèques (réserve partielle) : dit sous
+    /// elle, à la ligne du Global et dans `audit --json` (`note_projets_partielle`).
+    pub(crate) fn note_projets_partielle(&self) -> bool {
+        self.note_projets().is_some() && self.reserve_projets().is_some()
+    }
+
     /// La note des projets n'a pu juger qu'une partie des bibliothèques : la réserve partielle, s'il y en a une.
     fn reserve_projets(&self) -> Option<&Constat> {
         self.juges_projets()
@@ -2972,6 +2978,9 @@ struct AuditJson<'a> {
     /// Des projets de code jugés, mais sans note (vérifications impossibles) : dit, jamais tu.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     projets_sans_note: bool,
+    /// `note_projets` ne repose que sur une partie des bibliothèques (réserve partielle, parmi `constats`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    note_projets_partielle: bool,
     /// Les points rendus par les choix « normal » à `score`, puis à `note_projets`.
     rendus_normal: [u32; 2],
     constats: Vec<ConstatJson<'a>>,
@@ -2995,6 +3004,7 @@ impl<'a> AuditJson<'a> {
             fiable: a.fiable(),
             note_projets: a.note_projets(),
             projets_sans_note: a.note_projets_attendue() == crate::audit::score::NoteDuBilan::Manque,
+            note_projets_partielle: a.note_projets_partielle(),
             rendus_normal: [a.rendus_normal.machine, a.rendus_normal.projets],
             constats: a
                 .constats
@@ -4291,6 +4301,18 @@ mod tests_etat {
             "{sous:?}"
         );
         assert_eq!(crate::rapport::note_globale(Some(&a), None, None), Some(100));
+        // Note NOTE-1, passe 4 : dite partielle aussi dans `audit --json` et à la ligne du Global.
+        assert!(a.note_projets_partielle());
+        let json = serde_json::to_value(AuditJson::de(&a)).unwrap();
+        assert_eq!(json["note_projets_partielle"], serde_json::json!(true), "{json}");
+        assert_eq!(
+            crate::rapport::titre_du_global(Some(&a)),
+            "Global (projets : note partielle)"
+        );
+        assert_eq!(
+            crate::langue::en_anglais(|| crate::rapport::titre_du_global(Some(&a))),
+            "Overall (code projects: partial grade)"
+        );
         // Partielle + une faille vérifiée : la note baisse, jamais ne monte.
         let a = audit(vec![
             pare_feu.clone(),
@@ -4314,6 +4336,10 @@ mod tests_etat {
         // Sans réserve, rien de « partiel » sous la note.
         let a = audit(vec![pare_feu, de("COM-CHN-002", None)]);
         assert_eq!(a.sous_la_note_projets(), Vec::<String>::new());
+        assert!(!a.note_projets_partielle());
+        let json = serde_json::to_value(AuditJson::de(&a)).unwrap();
+        assert!(json.get("note_projets_partielle").is_none(), "{json}");
+        assert_eq!(crate::rapport::titre_du_global(Some(&a)), "Global");
     }
 
     /// Note NOTE-1, passe 2 : une faille VÉRIFIÉE des projets (un critique du catalogue KEV) accompagnée d'une simple

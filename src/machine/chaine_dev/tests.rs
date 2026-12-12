@@ -511,18 +511,16 @@ fn reserves_des_failles() {
         ..c[1].clone()
     }));
     // Le catalogue lu, seul l'EPSS manque : les critiques ont été jugées.
-    let c = juger_failles(&r, || Source::Lue(fiches()), &mut |_| {
+    let epss_seul = juger_failles(&r, || Source::Lue(fiches()), &mut |_| {
         (Ok((HashSet::new(), Vec::new())), Err("liste absente".into()))
     });
-    assert_eq!(c[1].objet.texte(), Some("reserve:partielle"));
-    assert!(super::reserve_partielle(&c[1]));
+    assert_eq!(epss_seul[1].objet.texte(), Some("reserve:partielle"));
+    assert!(super::reserve_partielle(&epss_seul[1]));
     assert!(!super::critiques_pas_jugees(&Constat {
         regle: "COM-CHN-002",
-        ..c[1].clone()
+        ..epss_seul[1].clone()
     }));
-    let c = juger_failles(&r, || Source::Lue(fiches()), &mut |_| {
-        (Err("catalogue refusé".into()), Err("liste absente".into()))
-    });
+    assert!(reserve.contains("(1 bibliothèques Rust jugées"), "{reserve}");
     for attendu in [
         "1 versions non comparées à leurs fiches : b-inventee 1.0.0",
         "catalogue KEV) pas vérifiées : catalogue refusé",
@@ -530,6 +528,20 @@ fn reserves_des_failles() {
     ] {
         assert!(reserve.contains(attendu), "{attendu} : {reserve}");
     }
+    // Note NOTE-1, passe 4 (risque-06) : « jugées » = lues moins les versions non comparées ; la seule bibliothèque à
+    // fiche dont la version ne se compare pas : rien de jugé, réserve TOTALE, pas de note.
+    let seule = recherche(vec![(
+        "/p/Cargo.lock",
+        vec![paquet(Ecosysteme::Crates, "b-inventee", Some("1.0.0"))],
+    )]);
+    let c = juger_failles(&seule, || Source::Lue(fiches()), &mut |_| panic!());
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].objet.texte(), Some("reserve:totale"), "{}", c[0].message);
+    assert!(
+        c[0].message.contains("(0 bibliothèques Rust jugées"),
+        "{}",
+        c[0].message
+    );
     let mut vieille = fiches();
     vieille.age = AGE_MAX + Duration::from_hours(48);
     vieille.ecartees = 3;

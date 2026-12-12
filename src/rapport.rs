@@ -354,6 +354,20 @@ pub(crate) fn global_sans_note(
     })
 }
 
+/// Le titre de la ligne du Global, le même au terminal, dans le HTML et dans le Markdown : il dit quand la note des
+/// projets, comptée dans le Global, ne repose que sur une partie des bibliothèques (`Audit::note_projets_partielle`).
+pub(crate) fn titre_du_global(audit: Option<&Audit>) -> String {
+    if audit.is_some_and(Audit::note_projets_partielle) {
+        tr!(
+            "Global (projets : note partielle)",
+            "Overall (code projects: partial grade)"
+        )
+        .to_string()
+    } else {
+        tr!("Global", "Overall").to_string()
+    }
+}
+
 /// Le Global du bilan, le même au terminal, dans le HTML et dans le Markdown (`audit::score::globale_du_bilan`).
 pub(crate) fn note_globale(
     audit: Option<&Audit>,
@@ -436,7 +450,7 @@ pub fn markdown(audit: Option<&Audit>, reseau: Option<&Rapport>, audit_reseau: O
         None => {}
     }
     if let Some(g) = note_globale(audit, reseau, audit_reseau) {
-        m += &ligne_note(tr!("Global", "Overall"), g);
+        m += &ligne_note(&titre_du_global(audit), g);
     } else if let Some(pourquoi) = global_sans_note(audit, reseau, audit_reseau) {
         let _ = writeln!(m, "- **{}**", trf!("Global : {}", "Overall: {}", pourquoi));
     }
@@ -1168,7 +1182,7 @@ fn notes_html(h: &mut String, audit: Option<&Audit>, reseau: Option<&Rapport>, a
         *h += &carte_note(&trf!("Réseau {}", "Network {}", esc(&r.reseau)), r.score_global);
     }
     if let Some(g) = note_globale(audit, reseau, audit_reseau) {
-        *h += &carte_note(tr!("Global", "Overall"), g);
+        *h += &carte_note(&esc(&titre_du_global(audit)), g);
     } else if let Some(pourquoi) = global_sans_note(audit, reseau, audit_reseau) {
         // Dans la couleur d'un avertissement, comme au terminal : une note qui manque ne passe pas pour neutre.
         *h += &carte_sans_note(tr!("Global", "Overall"), &pourquoi).replacen("nonote", "nonote avert", 1);
@@ -1215,11 +1229,12 @@ fn courbe_html(h: &mut String, historique: &[crate::historique::Bilan]) {
         .get(historique.len().saturating_sub(30)..)
         .unwrap_or_default();
     let calcul = if crate::historique::premier_du_nouveau_calcul(derniers).is_some() {
-        trf!(
-            "<div class=meta>Trait pointillé : calcul de la note changé (Vanguard {}) ; l'écart avant/après vient en partie du calcul, pas de l'ordinateur.</div>",
-            "<div class=meta>Dashed line: grade calculation changed (Vanguard {}); the gap before/after comes partly from the calculation, not the computer.</div>",
-            env!("CARGO_PKG_VERSION")
+        // Sans numéro de version : celle qui écrit le rapport n'est pas celle du changement.
+        tr!(
+            "<div class=meta>Trait pointillé : calcul de la note changé à ce bilan ; l'écart avant/après vient en partie du calcul, pas de l'ordinateur.</div>",
+            "<div class=meta>Dashed line: grade calculation changed at that check; the gap before/after comes partly from the calculation, not the computer.</div>"
         )
+        .to_string()
     } else {
         String::new()
     };
@@ -1818,6 +1833,12 @@ mod tests {
             "{m}"
         );
         assert_eq!(global_sans_note(Some(&audit), None, None), None);
+        // La ligne du Global le dit aussi, dans les deux rapports (note NOTE-1, passe 4).
+        assert!(
+            h.contains("<div class=\"etiq\">Global (projets : note partielle)</div>"),
+            "{h}"
+        );
+        assert!(m.contains("- Global (projets : note partielle) : **"), "{m}");
     }
 
     /// L'audit du réseau dans le rapport : six cartes (note ou incomplet), les constats de chaque domaine avec leur

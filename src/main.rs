@@ -276,7 +276,7 @@ impl Session {
         // Le Global, calculé comme dans les rapports : aucune dès qu'une note attendue manque, jamais ignorée en silence.
         let (a, r, ar) = (self.audit.as_ref(), self.reseau.as_ref(), self.audit_reseau.as_ref());
         if let Some(g) = rapport::note_globale(a, r, ar) {
-            afficher_note(tr!("Global", "Overall"), g);
+            afficher_note(&rapport::titre_du_global(a), g);
         } else if let Some(pourquoi) = rapport::global_sans_note(a, r, ar) {
             // Dans la couleur d'un avertissement, la note qui manque nommée : la même phrase que les rapports.
             println!(
