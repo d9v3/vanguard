@@ -316,10 +316,14 @@ impl Audit {
         if self.note_projets().is_some()
             && let Some(r) = self.reserve_projets()
         {
+            // La raison sans son habit d'« impossible » (`impossible`) : la ligne dit déjà ce qui n'est pas vérifié.
+            let raison = [tr!("Impossible de vérifier (", "Could not check (")]
+                .iter()
+                .find_map(|debut| r.message.strip_prefix(debut)?.strip_suffix(")."))
+                .unwrap_or(&r.message);
             lignes.push(trf!(
-                "note partielle, sur les bibliothèques jugées seulement : {}",
-                "partial grade, on the judged libraries only: {}",
-                r.message
+                "note partielle, sur les bibliothèques jugées seulement : {raison}",
+                "partial grade, on the judged libraries only: {raison}"
             ));
         }
         lignes
@@ -2868,10 +2872,11 @@ pub(crate) fn projets_sans_note() -> &'static str {
     )
 }
 
-/// Des lignes en gris, sous une note.
+/// Des lignes en gris, sous une note, coupées à la largeur et rendues inoffensives (`afficher_aligne`) : la réserve
+/// des projets porte des chemins du disque.
 fn afficher_gris(lignes: &[String]) {
     for l in lignes {
-        println!("  {GRIS}{l}{RESET}");
+        afficher_aligne("  ", l, 4, GRIS);
     }
 }
 
@@ -4282,7 +4287,7 @@ mod tests_etat {
         let sous = a.sous_la_note_projets();
         assert!(
             sous.iter()
-                .any(|l| l.contains("note partielle") && l.contains("catalogue KEV injoignable")),
+                .any(|l| l.ends_with("seulement : catalogue KEV injoignable")),
             "{sous:?}"
         );
         assert_eq!(crate::rapport::note_globale(Some(&a), None, None), Some(100));
