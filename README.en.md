@@ -448,7 +448,8 @@ later), none exempts one by its name.
 **Development tool chain** — a known malicious package (OSV `MAL-` records) in a project: `Cargo.lock`,
 `package-lock.json`, `requirements*.txt` (`==` versions), under ~/Projects, ~/src, ~/code and ~/dev (or the folders of
 `VANGUARD_DOSSIERS_DE_PROJETS`), or in Cargo's registry, critical and named with its file; a Rust library hit by a
-RustSec or GHSA flaw, judged by its version (an “unmaintained” notice alone, without a CVE, is information; these
+RustSec or GHSA flaw, judged by its version (an “unmaintained” notice alone, without a CVE, a GHSA or a
+severity, is information; these
 flaws count in the “Code projects” grade, not the computer's, and a critical one is notified within the hour); a known malicious VS Code, VSCodium or Cursor extension. OSV's public
 exports are downloaded at the check, at most once a day, without sending anything from the projects; nothing is run or
 followed outside the folders, and what could not be read is stated as a reservation. The lock files of yarn, pnpm, Bun,

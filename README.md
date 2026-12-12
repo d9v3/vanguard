@@ -473,8 +473,8 @@ agent (sauf la liste de réglages de COM-AGT-002, qui la rejoindra plus tard), a
 **Chaîne de développement** — un paquet connu malveillant (fiches `MAL-` d'OSV) dans un projet : `Cargo.lock`,
 `package-lock.json`, `requirements*.txt` (versions `==`), sous ~/Projects, ~/src, ~/code et ~/dev (ou les dossiers de
 `VANGUARD_DOSSIERS_DE_PROJETS`), ou dans le registre de Cargo, critique et nommé avec son fichier ; une bibliothèque
-Rust touchée par une faille RustSec ou GHSA, jugée par sa version (un avis « plus maintenue » seul, sans CVE, est
-une information ; ces failles comptent dans la note « Projets de code », pas dans celle de la machine, et une
+Rust touchée par une faille RustSec ou GHSA, jugée par sa version (un avis « plus maintenue » seul, sans CVE, sans GHSA ni
+gravité, est une information ; ces failles comptent dans la note « Projets de code », pas dans celle de la machine, et une
 critique se notifie à l'heure) ; une extension malveillante connue de VS Code,
 VSCodium ou Cursor. Les exports publics d'OSV sont téléchargés au bilan, au plus une fois par jour, sans rien envoyer
 des projets ; rien n'est exécuté ni suivi hors des dossiers, et ce qui n'a pas pu être lu est dit en réserve. Les
