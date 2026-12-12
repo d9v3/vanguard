@@ -3308,7 +3308,7 @@ fn traceur(status: &str) -> Option<u32> {
 /// traceur (par ptrace, un parent injecte ce qu'il veut), ou l'un des deux illisible (sens sûr).
 /// raccourci : l'environnement se lit tel que le processus le garde, et il peut le réécrire après son départ (comme ses
 /// arguments) : un durcissement, pas une preuve. Seul un débogueur encore attaché se voit : du code écrit dans la
-/// mémoire du programme par son parent (ptrace puis détaché, /proc/<pid>/mem, process_vm_writev) ne se voit pas. À
+/// mémoire du programme par son parent (ptrace puis détaché, `/proc/<pid>/mem`, `process_vm_writev`) ne se voit pas. À
 /// améliorer par un relevé fait au lancement (fanotify), s'il vient.
 fn chargement_non_lie(pid: u32) -> bool {
     use std::io::Read;
