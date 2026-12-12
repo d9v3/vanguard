@@ -502,8 +502,27 @@ fn reserves_des_failles() {
     assert!(c[0].message.contains("a-inventee"));
     let reserve = &c[1].message;
     assert!(!c[1].verifie);
-    // Des bibliothèques jugées : réserve PARTIELLE, la note se calcule sur elles.
+    // Des bibliothèques jugées : réserve PARTIELLE, la note se calcule sur elles. Le catalogue KEV non lu : les
+    // critiques n'ont pas été jugées (la surveillance horaire garde celles d'avant).
     assert!(super::reserve_partielle(&c[1]));
+    assert_eq!(c[1].objet.texte(), Some("reserve:partielle-critiques"));
+    assert!(super::critiques_pas_jugees(&Constat {
+        regle: "COM-CHN-002",
+        ..c[1].clone()
+    }));
+    // Le catalogue lu, seul l'EPSS manque : les critiques ont été jugées.
+    let c = juger_failles(&r, || Source::Lue(fiches()), &mut |_| {
+        (Ok((HashSet::new(), Vec::new())), Err("liste absente".into()))
+    });
+    assert_eq!(c[1].objet.texte(), Some("reserve:partielle"));
+    assert!(super::reserve_partielle(&c[1]));
+    assert!(!super::critiques_pas_jugees(&Constat {
+        regle: "COM-CHN-002",
+        ..c[1].clone()
+    }));
+    let c = juger_failles(&r, || Source::Lue(fiches()), &mut |_| {
+        (Err("catalogue refusé".into()), Err("liste absente".into()))
+    });
     for attendu in [
         "1 versions non comparées à leurs fiches : b-inventee 1.0.0",
         "catalogue KEV) pas vérifiées : catalogue refusé",

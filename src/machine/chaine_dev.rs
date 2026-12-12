@@ -93,15 +93,29 @@ pub(super) fn extensions_des_editeurs() -> Vec<Constat> {
 }
 
 /// L'objet de la réserve de COM-CHN-002 quand une partie des bibliothèques a été jugée (« reserve:partielle »), ou
-/// aucune (« reserve:totale »).
+/// aucune (« reserve:totale »). « reserve:partielle-critiques » : une partie jugée, mais ce qui rend une faille
+/// critique n'a pas été lu en entier (catalogue KEV non lu ou sous réserve, fiches de la copie écartées) ; une
+/// critique d'avant peut donc manquer sans avoir été corrigée.
 const RESERVE_PARTIELLE: &str = "partielle";
+const RESERVE_CRITIQUES: &str = "partielle-critiques";
 const RESERVE_TOTALE: &str = "totale";
 
 /// Ce constat est-il la réserve PARTIELLE de COM-CHN-002 (des bibliothèques jugées, le reste non vérifié) ? La note
 /// des projets se calcule alors sur ce qui a été jugé, dite « partielle » ; toute autre vérification ratée de la
 /// règle (réserve totale, plantage, délai) laisse les projets sans note.
 pub(crate) fn reserve_partielle(c: &Constat) -> bool {
-    !c.verifie && c.objet.texte() == Some(&format!("reserve:{RESERVE_PARTIELLE}"))
+    !c.verifie
+        && [RESERVE_PARTIELLE, RESERVE_CRITIQUES]
+            .iter()
+            .any(|r| c.objet.texte() == Some(&format!("reserve:{r}")))
+}
+
+/// COM-CHN-002 n'a pas pu juger les critiques cette fois : la règle n'a pas tourné (plantage, délai : constat
+/// « Audit » à son nom), ou sa réserve est totale, ou elle n'a pas lu ce qui rend une faille critique. Une réserve
+/// de la recherche seule (paquets distants, liens, recherche coupée, EPSS, versions non comparées) n'en est pas une :
+/// les critiques ont été jugées. La surveillance horaire ne garde les critiques d'avant que dans ce cas.
+pub(crate) fn critiques_pas_jugees(c: &Constat) -> bool {
+    c.regle == "COM-CHN-002" && !c.verifie && c.objet.texte() != Some(&format!("reserve:{RESERVE_PARTIELLE}"))
 }
 
 /// COM-CHN-002 : les bibliothèques Rust des projets touchées par une faille connue (RustSec, GHSA), jugées par leur
@@ -930,6 +944,8 @@ pub(crate) fn juger_failles(
     };
     let mut touchees: Vec<Touchee<'_>> = Vec::new();
     let mut a_verifier: Vec<String> = Vec::new();
+    // Ce qui rend une faille critique (le catalogue KEV, les fiches elles-mêmes) n'a pas été lu en entier.
+    let mut critiques_non_lues = false;
     if let Some(base) = &base {
         if base.age > osv::AGE_MAX {
             let jours = base.age.as_secs().checked_div(86_400).unwrap_or(0);
@@ -939,6 +955,7 @@ pub(crate) fn juger_failles(
             ));
         }
         if base.ecartees > 0 {
+            critiques_non_lues = true;
             reserves.push(trf!(
                 "crates.io : {} fiches illisibles",
                 "crates.io: {} unreadable records",
@@ -990,6 +1007,7 @@ pub(crate) fn juger_failles(
         match &kev {
             Ok((kev, reserves_kev)) => {
                 // Sous réserve, une CVE absente du catalogue ne prouve rien : une réserve, comme celles de l'EPSS.
+                critiques_non_lues |= !reserves_kev.is_empty();
                 reserves.extend(
                     reserves_kev
                         .iter()
@@ -1007,10 +1025,13 @@ pub(crate) fn juger_failles(
                     t.au_kev = au_kev;
                 }
             }
-            Err(raison) => reserves.push(trf!(
-                "failles exploitées (catalogue KEV) pas vérifiées : {raison}",
-                "exploited flaws (KEV catalog) not checked: {raison}"
-            )),
+            Err(raison) => {
+                critiques_non_lues = true;
+                reserves.push(trf!(
+                    "failles exploitées (catalogue KEV) pas vérifiées : {raison}",
+                    "exploited flaws (KEV catalog) not checked: {raison}"
+                ));
+            }
         }
         match &epss {
             Ok(classement) => {
@@ -1079,7 +1100,11 @@ pub(crate) fn juger_failles(
         // Partielle quand des bibliothèques ont été jugées : la note des projets se calcule sur elles et se dit
         // « partielle » (`Audit::note_projets`) ; totale sinon (aucune jugée) : pas de note. Ce constat en résume
         // plusieurs : jamais compté comme une seule vérification sur trois.
-        let reserve = if juges > 0 { RESERVE_PARTIELLE } else { RESERVE_TOTALE };
+        let reserve = match (juges > 0, critiques_non_lues) {
+            (false, _) => RESERVE_TOTALE,
+            (true, true) => RESERVE_CRITIQUES,
+            (true, false) => RESERVE_PARTIELLE,
+        };
         constats.push(Constat {
             objet: crate::modele::Objet::de("reserve", reserve),
             ..impossible(

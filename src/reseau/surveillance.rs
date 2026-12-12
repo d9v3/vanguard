@@ -420,21 +420,35 @@ fn score_retenu(avant: Option<u32>, apres: Option<u32>, repris: bool) -> Option<
 }
 
 /// Failles pas vérifiées cette fois (hors ligne) : les critiques d'avant restent, sinon leur retour serait
-/// renotifié. Pour « Chaîne de développement », seulement quand c'est la règle de ces critiques (COM-CHN-002) qui n'a
-/// pas pu vérifier : un paquet malveillant (COM-CHN-001) ou une extension (COM-CHN-003) non vérifiés partagent la
-/// catégorie, et gardaient en mémoire une critique corrigée, dont le retour n'était plus notifié.
+/// renotifié. Pour « Chaîne de développement », seulement les critiques de COM-CHN-002 (leur clé), et seulement quand
+/// COM-CHN-002 n'a pas pu juger les critiques (`chaine_dev::critiques_pas_jugees` : règle tombée, réserve totale,
+/// catalogue KEV ou fiches non lus) : une réserve de la recherche (paquets distants, liens), presque permanente,
+/// gardait sinon pour toujours une critique corrigée, dont le retour n'était plus notifié ; et un paquet malveillant
+/// (COM-CHN-001) partage la catégorie sans être jugé par cette règle. Une alerte déjà là (même clé, ou même texte
+/// sans clé) n'est pas recopiée : l'état ne grossit pas d'une copie par heure.
 fn reprendre_les_non_verifiees(audit: &crate::machine::Audit, avant: &EtatMachine, apres: &mut EtatMachine) {
     for categorie in [FAILLES_CRITIQUES, CHAINE_CRITIQUE] {
-        let non_verifiee = audit.constats.iter().any(|c| {
-            c.categorie == categorie
-                && !c.verifie
-                && (categorie != CHAINE_CRITIQUE || crate::machine::REGLES_PROJETS.contains(&c.regle))
-        });
-        if non_verifiee {
-            for (i, (a, cle)) in avant.alertes_et_cles().enumerate() {
-                if a.starts_with(&format!("{categorie} : ")) {
-                    apres.ajouter(a.to_string(), cle.map(str::to_string), avant.niveau(i));
-                }
+        let non_verifiee = if categorie == CHAINE_CRITIQUE {
+            audit
+                .constats
+                .iter()
+                .any(crate::machine::chaine_dev::critiques_pas_jugees)
+        } else {
+            audit.constats.iter().any(|c| c.categorie == categorie && !c.verifie)
+        };
+        if !non_verifiee {
+            continue;
+        }
+        for (i, (a, cle)) in avant.alertes_et_cles().enumerate() {
+            let reprise = a.starts_with(&format!("{categorie} : "))
+                && (categorie != CHAINE_CRITIQUE || cle.is_some_and(|k| k.starts_with("COM-CHN-002|")));
+            let deja_la = apres.alertes_et_cles().any(|(b, cle_b)| match (cle, cle_b) {
+                (Some(x), Some(y)) => x == y,
+                (None, None) => a == b,
+                _ => false,
+            });
+            if reprise && !deja_la {
+                apres.ajouter(a.to_string(), cle.map(str::to_string), avant.niveau(i));
             }
         }
     }
@@ -3113,6 +3127,69 @@ mod tests {
         reprendre_les_non_verifiees(&malveillants, &un, &mut apres);
         assert_eq!(apres.alertes_et_cles().count(), 0);
         assert_eq!(nouveautes_machine(&apres, &un).len(), 1);
+    }
+
+    /// Note NOTE-1, passe 4 : une réserve de la recherche (paquets distants), presque permanente, ne garde pas une
+    /// critique corrigée : son retour se notifie. Sous une réserve qui empêche de juger les critiques (totale), les
+    /// critiques de COM-CHN-002 restent, celles d'une autre règle non ; et l'état ne grossit pas d'une passe à l'autre.
+    #[test]
+    fn reprise_seulement_si_les_critiques_ne_sont_pas_jugees() {
+        use crate::machine::{Audit, Constat, RendusNormal};
+        let critique = |regle: &'static str, objet: &str| Constat {
+            regle,
+            objet: crate::modele::Objet::de("paquet", objet),
+            ..crate::machine::alerte(
+                "Chaîne de développement",
+                Niveau::Critique,
+                format!("Activement exploitée (catalogue KEV de la CISA) : CVE-2026-0001. « {objet} »."),
+            )
+        };
+        let reserve = |genre: &str| Constat {
+            regle: "COM-CHN-002",
+            objet: crate::modele::Objet::de("reserve", genre),
+            ..crate::machine::impossible("Chaîne de développement", "3 paquets d'une source distante")
+        };
+        let audit = |constats: Vec<Constat>| Audit {
+            systeme: "Linux",
+            rendus_normal: RendusNormal::default(),
+            score: 100,
+            constats,
+        };
+        let passe = |a: &Audit, avant: &EtatMachine| {
+            let mut apres = etat_machine(a);
+            reprendre_les_non_verifiees(a, avant, &mut apres);
+            apres
+        };
+        let lib = critique("COM-CHN-002", "lib-inventee@1.0.0");
+        let presente = audit(vec![lib.clone(), reserve("partielle")]);
+        let corrigee = audit(vec![reserve("partielle")]);
+        let un = passe(&presente, &EtatMachine::default());
+        let deux = passe(&corrigee, &un);
+        assert_eq!(
+            deux.alertes_et_cles().count(),
+            0,
+            "réserve de recherche : la critique corrigée sort"
+        );
+        let trois = passe(&presente, &deux);
+        assert_eq!(nouveautes_machine(&deux, &trois).len(), 1, "son retour se notifie");
+        // Réserve totale : la critique de COM-CHN-002 reste, celle de COM-CHN-001 (même catégorie) non.
+        let malveillant = critique("COM-CHN-001", "paquet-inventee@2.0.0");
+        let avant = passe(&audit(vec![lib.clone(), malveillant]), &EtatMachine::default());
+        let totale = audit(vec![reserve("totale")]);
+        let apres = passe(&totale, &avant);
+        let cles: Vec<Option<&str>> = apres.alertes_et_cles().map(|(_, k)| k).collect();
+        assert_eq!(cles, vec![Some("COM-CHN-002|paquet:lib-inventee@1.0.0")]);
+        // Dix passes sous réserve totale, la critique encore là : une seule copie.
+        let toujours = audit(vec![lib, reserve("totale")]);
+        let mut etat = apres;
+        for _ in 0..10 {
+            etat = passe(&toujours, &etat);
+        }
+        assert_eq!(etat.alertes.len(), 1);
+        assert_eq!(
+            serde_json::to_string(&etat).unwrap(),
+            serde_json::to_string(&passe(&toujours, &etat)).unwrap()
+        );
     }
 
     /// Une alerte écrite d'avance dans l'état du passage d'avant, ou cet état effacé : rien n'est cru, l'alerte de
