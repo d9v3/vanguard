@@ -571,8 +571,8 @@ const FILS: &[(&str, &[(&str, &str)])] = &[
     (
         "COM-INT-001",
         &[
-            ("protection/integrite.rs", "constat"),
-            ("protection/integrite.rs", "constat_de"),
+            ("protection/integrite.rs", "constats"),
+            ("protection/integrite.rs", "constats_de"),
         ],
     ),
     // Les fiches de l'audit du réseau n'ont pas de regle! : leur fil part du `constats` de leur domaine, et la fiche

@@ -976,7 +976,10 @@ mod tests {
         assert!(!c[0].message.starts_with("3 "), "{}", c[0].message);
         assert!(!c[1].verifie, "{}", c[1].message);
         assert!(c[1].message.contains("/etc/sudoers.d"), "{}", c[1].message);
-        assert!(c[1].message.contains("/etc/sudoers (taille"), "{}", c[1].message);
+        // Les fichiers qui donnent des droits ne sont nommés que sous Linux (`donne_des_droits`).
+        if cfg!(target_os = "linux") {
+            assert!(c[1].message.contains("/etc/sudoers (taille"), "{}", c[1].message);
+        }
         // Un fichier banal suivi par sa taille n'est pas dit : seul ce qui donne des droits l'est.
         assert!(!c[1].message.contains("/etc/fstab"), "{}", c[1].message);
         // Tout lu : un seul constat, sain.
