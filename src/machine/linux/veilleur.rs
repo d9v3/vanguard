@@ -6558,7 +6558,16 @@ mod tests {
             let suite = geler_puis_juger(
                 || crate::socle::processus::geler(pid),
                 || {
-                    vu_pendant = crate::socle::processus::est_gele(pid);
+                    // SIGSTOP s'applique quand le noyau reprend le processus, pas à l'envoi : sous une forte charge,
+                    // l'état « T » se lit quelques millisecondes plus tard. Gelé jamais (ordre inversé) : 2 s, puis
+                    // `Some(false)`.
+                    for _ in 0..200 {
+                        vu_pendant = crate::socle::processus::est_gele(pid);
+                        if vu_pendant == Some(true) {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
                     // Un lecteur lent : le chiffrement ne doit pas courir pendant ce temps.
                     std::thread::sleep(std::time::Duration::from_millis(200));
                     ("objet".to_string(), normale)
