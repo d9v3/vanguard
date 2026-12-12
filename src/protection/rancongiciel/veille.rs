@@ -539,7 +539,9 @@ fn depart_du_stat(stat: &str) -> Option<u64> {
     apres.split_whitespace().nth(19)?.parse().ok()
 }
 
-/// La lignée d'une racine (elle-même et ses descendants vivants), avec nom et chemin : ce que la réponse gèle.
+/// La lignée d'une racine (elle-même et ses descendants vivants), avec nom et chemin : ce que la réponse gèle. Le
+/// chemin d'un membre dont le fil principal est fini mais qu'un autre fil fait encore tourner se lit par ce fil
+/// (`programme_par_un_fil`) : sans chemin, il n'était pas gelé (`processus_gelable`).
 pub(crate) fn lignee_de(racine: u32) -> Vec<super::reponse::Membre> {
     let parents: Vec<(u32, u32)> = crate::socle::processus::pids()
         .unwrap_or_default()
@@ -553,7 +555,7 @@ pub(crate) fn lignee_de(racine: u32) -> Vec<super::reponse::Membre> {
             (
                 pid,
                 comm(pid).unwrap_or_default(),
-                crate::socle::processus::programme(pid),
+                crate::socle::processus::programme(pid).or_else(|| crate::socle::processus::programme_par_un_fil(pid)),
             )
         })
         .collect()

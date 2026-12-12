@@ -103,6 +103,10 @@ pub(crate) fn juger_releves(releves: &[Releve], rafale: &HashSet<PathBuf>, octet
                 ecrits: b.saturating_sub(a),
                 descripteur_rafale: r.ouverts.iter().any(|f| rafale.contains(f)),
             }),
+            // raccourci : un écrivain parti entre les deux relevés (il a chiffré puis fini) est ignoré comme un
+            // processus qui n'a rien fait : la rafale va alors à un autre groupe ou à aucun, et la vraie lignée n'est
+            // pas nommée (relecture ES-1 passe 4, P4-2). À garder ses compteurs du premier relevé et son groupe pour
+            // l'attribuer quand même (sans gel possible, il est fini) au prochain lot du veilleur.
             _ if !r.present || r.illisible_connu => {}
             _ => un_illisible = true,
         }
@@ -141,6 +145,9 @@ pub(crate) fn lire_compteurs(texte: &str) -> Option<ComptesIo> {
 
 /// Les fichiers que le processus tient ouverts en écriture (Linux : `/proc/<pid>/fd` et fdinfo), en chemins absolus.
 /// Vide si rien ne se lit : un processus parti ou illisible n'a rien à montrer.
+/// raccourci : lus par le fil principal seulement ; quand il est fini alors qu'un autre fil tourne encore (`exit` seul,
+/// voir `processus::est_zombie`), `/proc/<pid>/fd` est vide et le processus ne tient rien en apparence. À lire aussi
+/// par `/proc/<pid>/task/*/fd` quand une attribution manquée de cette façon sera rapportée ou au prochain lot.
 #[cfg(target_os = "linux")]
 pub(crate) fn ouverts_en_ecriture(pid: u32) -> HashSet<PathBuf> {
     let mut ouverts = HashSet::new();

@@ -3474,6 +3474,10 @@ fn membres_vivants(groupe: u32) -> Vec<u32> {
 /// sous une racine déclarée normale a son propre objet (`normales::objet_rancon_lignee`), qui ne se déclare jamais
 /// normal : sous celui de la racine, déclaré, son alerte serait tue. Sens sûr voulu : un outil voulu dont un enfant
 /// qui a écrit finit juste avant le jugement est alerté (gelé puis arrêté sous la protection active).
+/// raccourci : les écrivains sont des numéros seuls : un écrivain mort et récolté dont le numéro est repris, avant le
+/// jugement, par un nouveau membre de la lignée au même objet exact passe pour lui (il faut que le numéro revienne
+/// dans cette lignée, en quelques secondes). À lier chaque écrivain à son départ (`processus::debut`, relevé avec
+/// l'attribution) au prochain lot du veilleur.
 fn lignee_normale(groupe: u32, ecrivains: &[u32], geles: &[u32]) -> (String, bool) {
     let objet = objet_rancon(groupe);
     let cle = crate::protection::normales::cle_veilleur(&format!("rancongiciel|{objet}"));
@@ -3880,6 +3884,10 @@ fn alerter_rafale(verdict: Verdict, s: &score::Signaux, debit: &mut Debit) {
         s.dossiers
     );
     let titre = tr!("Vanguard : rançongiciel possible", "Vanguard: possible ransomware");
+    // raccourci : une seule clé pour toute rafale non attribuée : une première rafale notée (même d'un outil voulu)
+    // fait que la suivante, une vraie rafale grave non attribuée comprise, n'est pas redite pendant 6 heures
+    // (`Decision::Repete`, relecture ES-1 passe 4, P4-3). À lier la clé à ce qui distingue une rafale (dossiers
+    // touchés, extensions) quand une rafale tue de cette façon sera rapportée ou au prochain lot du veilleur.
     noter_rancon(debit, "veilleur|rancongiciel|rafale", grave, titre, &texte);
 }
 
@@ -6599,6 +6607,92 @@ mod tests {
             );
         }
         crate::socle::processus::reprendre(r);
+    }
+
+    /// ES-1 finition (P4-1) : un membre dont le fil principal est fini (`syscall(SYS_exit)`, pas `exit_group`) alors
+    /// qu'un autre fil tourne encore paraît « Z » dans `/proc/<pid>/stat`, mais n'est pas un zombie : il est gelé par
+    /// le vrai `lignee_de` (son chemin lu par un fil), dit gelé, compté parmi les membres vivants, et sous une racine
+    /// déclarée normale, la lignée ne l'est pas (son objet ne se relit pas comme celui de la racine).
+    #[test]
+    fn rancongiciel_fil_principal_fini_pas_zombie() {
+        use crate::socle::processus;
+        let (Some(sh), Some(sleep), Some(python)) = (
+            trouve(&["/usr/bin/sh", "/bin/sh"]),
+            trouve(&["/usr/bin/sleep", "/bin/sleep"]),
+            trouve(&["/usr/bin/python3", "/bin/python3"]),
+        ) else {
+            return crate::essais::saute("sh, sleep ou python3 absent");
+        };
+        // Le fil principal sort seul (SYS_exit de cette architecture) ; l'autre fil dort encore 30 s.
+        let code = format!(
+            "import ctypes,threading,time\nthreading.Thread(target=time.sleep,args=(30,)).start()\nctypes.CDLL(None).syscall({},0)",
+            libc::SYS_exit
+        );
+        let racine = tourne(
+            sh,
+            &[
+                std::path::Path::new("-c"),
+                std::path::Path::new("\"$0\" -I -c \"$1\" & exec \"$2\" 30"),
+                python,
+                std::path::Path::new(&code),
+                sleep,
+            ],
+        );
+        let r = racine.0.id();
+        let fil_principal_fini = |p: u32| {
+            crate::socle::lire_texte(format!("/proc/{p}/stat"))
+                .ok()
+                .and_then(|s| processus::etat_du_stat(&s))
+                == Some('Z')
+                && std::fs::read_dir(format!("/proc/{p}/task")).is_ok_and(|d| d.count() >= 2)
+        };
+        let mut membre = None;
+        for _ in 0..300 {
+            let sleep_lance = processus::programme(r).is_some_and(|p| p.ends_with("sleep"));
+            membre = veille::lignee_de(r)
+                .iter()
+                .map(|(p, _, _)| *p)
+                .find(|&p| p != r && fil_principal_fini(p));
+            if sleep_lance && membre.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let Some(p) = membre else {
+            return crate::essais::saute("aucun fil principal fini seul vu ici");
+        };
+        let debut_p = processus::debut(p);
+        let zombie = processus::est_zombie(p);
+        let vivant = membres_vivants(r).contains(&p);
+        declarer_rancon(&cle_rancon(r));
+        let normale = lignee_normale(r, &[r], &[]).1;
+        let cible = crate::protection::rancongiciel::reponse::Cible {
+            racine: r,
+            nom: "sleep".into(),
+            chemin: Some(sleep.into()),
+            fichier: None,
+            detection: "essai".into(),
+            cle: "veilleur|rancongiciel|essai-fil-principal".into(),
+            debut: None,
+            inode: None,
+        };
+        let gel = crate::protection::rancongiciel::reponse::geler_lignee(&cible, || veille::lignee_de(r));
+        let gele = processus::est_gele(p);
+        if let Some(d) = debut_p {
+            processus::tuer_si(p, d);
+        }
+        let pids = gel.map_or_default(|g| g.pids());
+        assert!(
+            !zombie,
+            "un processus dont un fil tourne encore est pris pour un zombie"
+        );
+        assert!(vivant, "il n'est pas compté parmi les membres vivants");
+        assert!(
+            !normale,
+            "sous la racine déclarée normale, il ne fait pas tomber le choix"
+        );
+        assert!(pids.contains(&p), "il n'est pas gelé : {pids:?}");
+        assert_eq!(gele, Some(true), "gelé, il n'est pas dit gelé (il ne serait pas tué)");
     }
 
     /// ES-1 passe 4 (gel-3) : l'alerte d'un rançongiciel quasi certain non arrêté n'est jamais tue par le débit du

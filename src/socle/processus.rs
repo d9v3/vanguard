@@ -108,22 +108,61 @@ pub(crate) fn reprendre(pid: u32) -> bool {
     envoyer_signal(pid, libc::SIGCONT)
 }
 
-/// Un processus est-il gelé ? (son état est « T » dans `/proc/<pid>/stat`) : sert à regeler ce qu'un SIGCONT d'un tiers
-/// aurait repris. `None` : parti ou illisible.
+/// Un processus est-il gelé ? (son état, `etat`, est « T ») : sert à regeler ce qu'un SIGCONT d'un tiers aurait
+/// repris. `None` : parti ou illisible.
 #[cfg(target_os = "linux")]
 pub(crate) fn est_gele(pid: u32) -> Option<bool> {
-    let stat = crate::socle::lire_texte(format!("/proc/{pid}/stat")).ok()?;
-    etat_du_stat(&stat).map(|e| e == 'T' || e == 't')
+    etat(pid).map(|e| e == 'T' || e == 't')
 }
 
-/// `pid` est-il un zombie (état « Z » ou « X ») : fini, il n'exécute plus rien ni n'écrit, et son numéro n'est pas
-/// repris avant sa récolte. Illisible : non.
+/// `pid` est-il un zombie (son état, `etat`, est « Z » ou « X ») : fini, il n'exécute plus rien ni n'écrit, et son
+/// numéro n'est pas repris avant sa récolte. Un fil principal fini sous lequel un autre fil tourne encore n'en fait
+/// pas un. Illisible : non.
 #[cfg(target_os = "linux")]
 pub(crate) fn est_zombie(pid: u32) -> bool {
-    crate::socle::lire_texte(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|s| etat_du_stat(&s))
-        .is_some_and(|e| e == 'Z' || e == 'X')
+    etat(pid).is_some_and(|e| e == 'Z' || e == 'X')
+}
+
+/// L'état du processus `pid` (`etat_du_stat`) : celui de son fil principal (`/proc/<pid>/stat`), sauf quand ce fil
+/// est fini (« Z » ou « X ») alors qu'un autre fil tourne encore (le fil principal a fait `exit` seul, pas
+/// `exit_group`) : c'est alors l'état de cet autre fil, car le processus, lui, tourne encore et peut écrire ; pris
+/// pour un zombie, il n'était ni gelé ni tué, et un choix « normal » le sautait sans relire son objet (relecture
+/// ES-1 passe 4, P4-1). `None` : parti ou illisible, la liste des fils d'un fil principal fini comprise.
+#[cfg(target_os = "linux")]
+fn etat(pid: u32) -> Option<char> {
+    let principal = etat_du_stat(&crate::socle::lire_texte(format!("/proc/{pid}/stat")).ok()?)?;
+    if principal != 'Z' && principal != 'X' {
+        return Some(principal);
+    }
+    let lui = pid.to_string();
+    for fil in std::fs::read_dir(format!("/proc/{pid}/task")).ok()? {
+        let fil = fil.ok()?;
+        if fil.file_name().to_str() == Some(lui.as_str()) {
+            continue;
+        }
+        match crate::socle::lire_texte(fil.path().join("stat")) {
+            Ok(stat) => match etat_du_stat(&stat)? {
+                'Z' | 'X' => {}
+                e => return Some(e),
+            },
+            // Un fil fini entre la liste et sa lecture ne compte plus ; un fil encore là mais illisible : on ne sait
+            // pas (sens sûr : pas un zombie).
+            Err(_) if !fil.path().exists() => {}
+            Err(_) => return None,
+        }
+    }
+    Some(principal)
+}
+
+/// Le programme de `pid` lu par un de ses fils (`/proc/<pid>/task/<fil>/exe`), quand `/proc/<pid>/exe` ne se lit plus
+/// parce que le fil principal est fini alors qu'un autre tourne encore (`etat`) : tous les fils d'un processus font
+/// tourner le même programme. `None` : aucun fil ne le dit (zombie, parti, illisible).
+#[cfg(target_os = "linux")]
+pub(crate) fn programme_par_un_fil(pid: u32) -> Option<PathBuf> {
+    std::fs::read_dir(format!("/proc/{pid}/task"))
+        .ok()?
+        .flatten()
+        .find_map(|fil| std::fs::read_link(fil.path().join("exe")).ok())
 }
 
 /// Le champ « état » de `/proc/<pid>/stat` (3e champ), après le nom entre parenthèses — qui peut contenir des espaces
