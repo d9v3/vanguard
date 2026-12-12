@@ -133,8 +133,8 @@ pub(crate) fn resultat(r: &Recherche, debut: Debut) -> Resultat {
                 CAT,
                 Raison::Echoue(tr!("essai témoin manqué", "test project missed").to_string()),
                 tr!(
-                    "gitleaks est installé mais pas lancé : avec les règles de Vanguard, il n'a pas trouvé les faux secrets d'un projet d'essai. Seules les règles de Vanguard ont relu l'historique.",
-                    "gitleaks is installed but not run: with Vanguard's rules, it did not find the fake secrets of a test project. Only Vanguard's rules read the history."
+                    "gitleaks est installé mais pas lancé sur vos projets : avec les règles de Vanguard, il n'a trouvé aucun des faux secrets d'un projet d'essai. Seules les règles de Vanguard ont relu l'historique.",
+                    "gitleaks is installed but not run on your projects: with Vanguard's rules, it found none of the fake secrets of a test project. Only Vanguard's rules read the history."
                 ),
             )
         } else if r.gitleaks_non_lance {
@@ -142,8 +142,17 @@ pub(crate) fn resultat(r: &Recherche, debut: Debut) -> Resultat {
                 CAT,
                 Raison::Echoue(tr!("règles non écrites", "rules not written").to_string()),
                 tr!(
-                    "gitleaks est installé mais n'a pas pu être lancé (son dossier, ses règles ou son projet d'essai n'ont pas pu être écrits) : seules les règles de Vanguard ont relu l'historique.",
-                    "gitleaks is installed but could not be run (its folder, its rules or its test project could not be written): only Vanguard's rules read the history."
+                    "gitleaks est installé mais n'a pas pu être lancé (son dossier ou ses règles n'ont pas pu être écrits) : seules les règles de Vanguard ont relu l'historique.",
+                    "gitleaks is installed but could not be run (its folder or its rules could not be written): only Vanguard's rules read the history."
+                ),
+            )
+        } else if r.gitleaks_temoin_non_ecrit {
+            impossible_par(
+                CAT,
+                Raison::Echoue(tr!("projet d'essai non écrit", "test project not written").to_string()),
+                tr!(
+                    "gitleaks est installé mais n'a pas pu être lancé : son projet d'essai (de faux secrets, pour voir s'il comprend les règles de Vanguard) n'a pas pu être écrit. Seules les règles de Vanguard ont relu l'historique.",
+                    "gitleaks is installed but could not be run: its test project (fake secrets, to see whether it understands Vanguard's rules) could not be written. Only Vanguard's rules read the history."
                 ),
             )
         } else {
@@ -247,11 +256,12 @@ mod tests {
         r.gitleaks_ecarte = false;
         // gitleaks trop ancien, témoin manqué ou pas lancé (règles non écrites) : dit, jamais « s'ajoutent », lecture
         // incomplète.
-        for champ in [0, 1, 2] {
+        for champ in [0, 1, 2, 3] {
             match champ {
                 0 => r.gitleaks_trop_ancien = true,
                 1 => r.gitleaks_sans_temoin = true,
-                _ => r.gitleaks_non_lance = true,
+                2 => r.gitleaks_non_lance = true,
+                _ => r.gitleaks_temoin_non_ecrit = true,
             }
             let res = resultat(&r, debut());
             assert_eq!(res.verdict(), "non-verifie");
@@ -265,7 +275,21 @@ mod tests {
                     .iter()
                     .any(|c| c.message.contains("pas lancé") || c.message.contains("pas pu être lancé"))
             );
-            (r.gitleaks_trop_ancien, r.gitleaks_sans_temoin, r.gitleaks_non_lance) = (false, false, false);
+            // Le projet d'essai non écrit a sa propre raison, pas celle des règles.
+            assert_eq!(
+                res.constats
+                    .iter()
+                    .any(|c| c.message.contains("projet d'essai") && c.message.contains("pas pu être écrit")),
+                champ == 3,
+                "{:?}",
+                res.constats
+            );
+            (
+                r.gitleaks_trop_ancien,
+                r.gitleaks_sans_temoin,
+                r.gitleaks_non_lance,
+                r.gitleaks_temoin_non_ecrit,
+            ) = (false, false, false, false);
         }
         // ES-1 passe 4 (choix-7) : gitleaks lancé mais en échec sur un projet : jamais « se sont ajoutées » seul, le
         // nombre dit ; en échec partout, aucune règle de lui ne s'est ajoutée.

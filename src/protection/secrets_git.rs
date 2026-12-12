@@ -686,7 +686,7 @@ fn ecrire_temoin(git: &Path, rapports: &Path) -> Option<PathBuf> {
 }
 
 /// gitleaks, avec les règles de Vanguard (`--config`) et les mêmes options que pour un vrai projet (`par_gitleaks`),
-/// trouve-t-il les faux jetons du projet témoin ? Seule cette preuve dit qu'il a bien chargé ses règles par défaut :
+/// trouve-t-il au moins un des faux jetons du projet témoin ? Seule cette preuve dit qu'il a bien chargé ses règles par défaut :
 /// une version illisible ou une 8.9 à 8.15 jamais essayée ne suffit plus. `None` : le témoin n'a pas pu être écrit.
 fn temoin_trouve(git: &Path, c: &Complement) -> Option<bool> {
     let depot = ecrire_temoin(git, &c.rapports)?;
@@ -696,9 +696,9 @@ fn temoin_trouve(git: &Path, c: &Complement) -> Option<bool> {
 }
 
 /// gitleaks prêt à servir de complément (`Complement`), ou pourquoi pas, noté dans `r` : version lue plus ancienne
-/// que la 8.9 (`gitleaks_trop_ancien`, sans essai) ; faux jetons du projet témoin pas trouvés avec les règles de
-/// Vanguard (`gitleaks_sans_temoin` : règles non comprises, option inconnue, échec) ; dossier, règles ou témoin non
-/// écrits (`gitleaks_non_lance`). Jamais lancé sans les règles de Vanguard, ni sans avoir trouvé le témoin.
+/// que la 8.9 (`gitleaks_trop_ancien`, sans essai) ; aucun faux jeton du projet témoin trouvé avec les règles de
+/// Vanguard (`gitleaks_sans_temoin` : règles non comprises, option inconnue, échec) ; dossier ou règles non écrits
+/// (`gitleaks_non_lance`) ; projet témoin non écrit (`gitleaks_temoin_non_ecrit`). Jamais lancé sans les règles de Vanguard, ni sans avoir trouvé le témoin.
 fn preparer(gitleaks: PathBuf, git: &Path, r: &mut Recherche) -> Option<Complement> {
     let version = crate::commande::lancer(Command::new(&gitleaks).arg("version"), 10)
         .filter(|v| v.code == Some(0))
@@ -729,7 +729,7 @@ fn preparer(gitleaks: PathBuf, git: &Path, r: &mut Recherche) -> Option<Compleme
             None
         }
         None => {
-            r.gitleaks_non_lance = true;
+            r.gitleaks_temoin_non_ecrit = true;
             None
         }
     }
@@ -853,12 +853,14 @@ pub(crate) struct Recherche {
     /// gitleaks est installé mais n'a pas été lancé : sa version lue est plus ancienne que la 8.9
     /// (`version_trop_ancienne`) ; il tournerait sans aucune règle.
     pub gitleaks_trop_ancien: bool,
-    /// gitleaks est installé mais n'a pas été lancé : avec les règles de Vanguard, il n'a pas trouvé les faux jetons
-    /// du projet témoin (`temoin_trouve`).
+    /// gitleaks est installé mais n'a pas été lancé sur les projets : avec les règles de Vanguard, il n'a trouvé aucun
+    /// des faux jetons du projet témoin (`temoin_trouve`).
     pub gitleaks_sans_temoin: bool,
-    /// gitleaks est installé mais n'a pas été lancé : son dossier, son fichier de règles ou le projet témoin n'a pas pu
-    /// être écrit.
+    /// gitleaks est installé mais n'a pas été lancé : son dossier ou son fichier de règles n'a pas pu être écrit.
     pub gitleaks_non_lance: bool,
+    /// gitleaks est installé mais n'a pas été lancé : le projet témoin n'a pas pu être écrit (`ecrire_temoin`), si
+    /// bien que rien ne dit qu'il comprend les règles de Vanguard.
+    pub gitleaks_temoin_non_ecrit: bool,
     pub sains: usize,
     pub illisibles: Vec<String>,
     pub avec: Vec<(String, Vec<Fuite>)>,
@@ -884,6 +886,7 @@ impl Recherche {
             || self.gitleaks_trop_ancien
             || self.gitleaks_sans_temoin
             || self.gitleaks_non_lance
+            || self.gitleaks_temoin_non_ecrit
             || self.hors_temps > 0
     }
 
@@ -1125,8 +1128,8 @@ pub(crate) fn bornes(r: &Recherche) -> Vec<String> {
     if r.gitleaks_sans_temoin {
         b.push(
             tr!(
-                "gitleaks est installé mais pas lancé : avec les règles de Vanguard, il n'a pas trouvé les faux secrets d'un projet d'essai (règles non comprises, ou il a échoué). Seules les règles de Vanguard ont relu l'historique.",
-                "gitleaks is installed but not run: with Vanguard's rules, it did not find the fake secrets of a test project (rules not understood, or it failed). Only Vanguard's rules read the history."
+                "gitleaks est installé mais pas lancé sur vos projets : avec les règles de Vanguard, il n'a trouvé aucun des faux secrets d'un projet d'essai (règles non comprises, ou il a échoué). Seules les règles de Vanguard ont relu l'historique.",
+                "gitleaks is installed but not run on your projects: with Vanguard's rules, it found none of the fake secrets of a test project (rules not understood, or it failed). Only Vanguard's rules read the history."
             )
             .to_string(),
         );
@@ -1134,8 +1137,17 @@ pub(crate) fn bornes(r: &Recherche) -> Vec<String> {
     if r.gitleaks_non_lance {
         b.push(
             tr!(
-                "gitleaks est installé mais n'a pas pu être lancé (son dossier, ses règles ou son projet d'essai n'ont pas pu être écrits) : seules les règles de Vanguard ont relu l'historique.",
-                "gitleaks is installed but could not be run (its folder, its rules or its test project could not be written): only Vanguard's rules read the history."
+                "gitleaks est installé mais n'a pas pu être lancé (son dossier ou ses règles n'ont pas pu être écrits) : seules les règles de Vanguard ont relu l'historique.",
+                "gitleaks is installed but could not be run (its folder or its rules could not be written): only Vanguard's rules read the history."
+            )
+            .to_string(),
+        );
+    }
+    if r.gitleaks_temoin_non_ecrit {
+        b.push(
+            tr!(
+                "gitleaks est installé mais n'a pas pu être lancé : son projet d'essai (de faux secrets, pour voir s'il comprend les règles de Vanguard) n'a pas pu être écrit. Seules les règles de Vanguard ont relu l'historique.",
+                "gitleaks is installed but could not be run: its test project (fake secrets, to see whether it understands Vanguard's rules) could not be written. Only Vanguard's rules read the history."
             )
             .to_string(),
         );
@@ -1597,7 +1609,10 @@ mod tests {
             let quoi = format!("{sortie:?}, trouve {trouve}");
             assert_eq!(c.is_some(), lance, "{quoi} : {r:?}");
             assert_eq!(r.incomplete(), !lance, "{quoi}");
-            assert!(!r.gitleaks_non_lance, "{quoi} : le témoin n'a pas pu être écrit");
+            assert!(
+                !r.gitleaks_non_lance && !r.gitleaks_temoin_non_ecrit,
+                "{quoi} : règles ou témoin pas écrits"
+            );
             assert_eq!(r.gitleaks_trop_ancien, sortie == "8.8.0", "{quoi}");
             assert_eq!(r.gitleaks_sans_temoin, !lance && sortie != "8.8.0", "{quoi}");
             assert_eq!(
@@ -1617,6 +1632,10 @@ mod tests {
         for r in [
             Recherche {
                 gitleaks_non_lance: true,
+                ..Recherche::default()
+            },
+            Recherche {
+                gitleaks_temoin_non_ecrit: true,
                 ..Recherche::default()
             },
             Recherche {
