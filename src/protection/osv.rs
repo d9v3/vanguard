@@ -1149,6 +1149,8 @@ pub(crate) struct Avis {
     pub resume: String,
     /// Ses alias CVE (pour le catalogue KEV et l'EPSS) ; vide pour une fiche `MAL-`.
     pub cves: Vec<String>,
+    /// La fiche nomme une faille (`fiche::Fiche::faille_nommee`).
+    pub faille_nommee: bool,
     pub touche: fiche::Touche,
 }
 
@@ -1240,6 +1242,7 @@ impl Base {
                     id: f.id.to_string(),
                     resume: f.resume.to_string(),
                     cves: if malveillante { Vec::new() } else { f.cves.to_vec() },
+                    faille_nommee: f.faille_nommee,
                     touche: t,
                 });
         }
@@ -1252,6 +1255,7 @@ struct Posee<'a> {
     resume: &'a str,
     retiree: bool,
     cves: &'a [String],
+    faille_nommee: bool,
     touches: Vec<fiche::Touche>,
 }
 
@@ -1336,6 +1340,7 @@ fn poser_l_export(base: &mut Base, eco: Ecosysteme, octets: &[u8], echeance: Ins
                 resume: &f.resume,
                 retiree: f.retiree,
                 cves: &f.cves,
+                faille_nommee: f.faille_nommee,
                 touches: f.touches,
             },
         );
@@ -1509,6 +1514,7 @@ fn source_npm(liste: (&str, &str), index: (&str, &str), r: &Rafraichi) -> Source
                 resume: "",
                 retiree: f.retiree,
                 cves: &[],
+                faille_nommee: false,
                 touches: f.touches,
             },
         );

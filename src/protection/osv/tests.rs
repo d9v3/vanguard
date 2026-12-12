@@ -1490,6 +1490,7 @@ fn base_bornee_en_memoire() {
         resume: "",
         retiree: false,
         cves: &[],
+        faille_nommee: false,
         touches: vec![t.clone()],
     };
     let mut b = Base::default();
@@ -1518,6 +1519,7 @@ fn base_bornee_en_memoire() {
                 resume: "",
                 retiree: false,
                 cves,
+                faille_nommee: true,
                 touches: touches.clone(),
             },
         );

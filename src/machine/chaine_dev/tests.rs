@@ -53,6 +53,7 @@ fn base_mal(eco: Ecosysteme, id: &str, nom: &str, versions: &[&str]) -> Base {
             id: id.into(),
             resume: "Paquet invente".into(),
             cves: Vec::new(),
+            faille_nommee: false,
             touche: ToucheOsv {
                 ecosysteme: eco.nom_osv().into(),
                 nom: nom.into(),
@@ -265,6 +266,7 @@ fn faille(id: &str, nom: &str, introduite: &str, corrigee: &str, cves: &[&str]) 
         id: id.into(),
         resume: String::new(),
         cves: cves.iter().map(|c| (*c).to_string()).collect(),
+        faille_nommee: !cves.is_empty(),
         touche: ToucheOsv {
             ecosysteme: "crates.io".into(),
             nom: nom.into(),
@@ -650,6 +652,15 @@ fn plus_maintenue_avec_une_cve_reste_moyen() {
         &mut sources_inventees(&["CVE-2026-4006"], &[], &mut demandees),
     );
     assert_eq!(c[0].probleme, Some(Niveau::Critique), "{}", c[0].message);
+    // Passe 3 : un avis « plus maintenue » qui nomme une faille sans CVE (un GHSA, une CVE en `related`, une gravité
+    // déclarée : `faille_nommee`) reste moyen ; sans rien de tout cela, une information.
+    let mut ghsa = faille("RUSTSEC-2026-0033", "vieille-inventee", "0", "9.0.0", &[]);
+    ghsa.touche.informatif = Some(Informatif::NonMaintenu);
+    let c = juger_failles(&r, || Source::Lue(base_failles(vec![ghsa.clone()])), &mut |_| panic!());
+    assert_eq!(c[0].probleme, Some(Niveau::Info), "{}", c[0].message);
+    ghsa.faille_nommee = true;
+    let c = juger_failles(&r, || Source::Lue(base_failles(vec![ghsa])), &mut |_| panic!());
+    assert_eq!(c[0].probleme, Some(Niveau::Moyen), "{}", c[0].message);
 }
 
 /// Note NOTE-1, passe 2 : les failles passent avant les « plus maintenue » (Info) dans les alertes nommées : une vraie

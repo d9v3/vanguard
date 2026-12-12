@@ -39,6 +39,10 @@ pub(crate) struct Fiche {
     pub retiree: bool,
     /// Les alias de la forme CVE-AAAA-NNNN seulement.
     pub cves: Vec<String>,
+    /// La fiche nomme une faille : un identifiant CVE ou GHSA en alias ou en `related`, ou une gravité déclarée
+    /// (`severity`). Un avis « plus maintenue » qui en porte une n'est pas une simple information
+    /// (`chaine_dev::Touchee::niveau`).
+    pub faille_nommee: bool,
     /// `summary`, vide s'il manque ou dépasse `RESUME_MAX` (le jugement nomme alors la fiche par son identifiant).
     pub resume: String,
     pub touches: Vec<Touche>,
@@ -105,6 +109,12 @@ struct Brute {
     withdrawn: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     aliases: Vec<String>,
+    /// Seulement compté : un identifiant de faille y est-il ? Jamais gardé ni montré.
+    #[serde(default)]
+    related: Vec<String>,
+    /// Seulement compté : une gravité est-elle déclarée ?
+    #[serde(default)]
+    severity: Vec<serde::de::IgnoredAny>,
     #[serde(default)]
     summary: Option<String>,
     #[serde(default)]
@@ -264,7 +274,10 @@ pub(crate) fn lire(octets: &[u8]) -> Option<Fiche> {
     let modifiee = date(&b.modified)?;
     let touches = b.affected.into_iter().map(touche).collect::<Option<Vec<_>>>()?;
     let resume = b.summary.filter(|s| texte_sur(s, RESUME_MAX)).unwrap_or_default();
+    let nomme = |a: &String| cve_sure(a) || a.starts_with("GHSA-");
+    let faille_nommee = !b.severity.is_empty() || b.aliases.iter().chain(&b.related).any(nomme);
     Some(Fiche {
+        faille_nommee,
         id: b.id,
         modifiee,
         retiree: b.withdrawn.is_some(),
@@ -287,6 +300,28 @@ pub(crate) mod tests {
             "affected":[{{"package":{{"ecosystem":"{eco}","name":"{nom}"}},
             "ranges":[{{"type":"SEMVER","events":[{evenements}]}}],"versions":["1.0.0"]}}]}}"#
         )
+    }
+
+    /// Note NOTE-1, passe 3 : une fiche nomme une faille par une CVE ou un GHSA, en alias ou en `related`, ou par une
+    /// gravité déclarée ; un autre identifiant (RUSTSEC seul) n'en nomme pas.
+    #[test]
+    fn faille_nommee_par_alias_related_ou_gravite() {
+        let fiche = |extra: &str| {
+            lire(
+                format!(
+                    r#"{{"id":"RUSTSEC-2026-0099","modified":"2026-11-30T10:00:00Z",{extra}
+                    "affected":[{{"package":{{"ecosystem":"crates.io","name":"lib-inventee"}},"ranges":[],
+                    "database_specific":{{"informational":"unmaintained"}}}}]}}"#
+                )
+                .as_bytes(),
+            )
+            .unwrap()
+        };
+        assert!(!fiche("").faille_nommee);
+        assert!(!fiche(r#""aliases":["RUSTSEC-2025-0001"],"#).faille_nommee);
+        assert!(fiche(r#""aliases":["GHSA-aaaa-bbbb-cccc"],"#).faille_nommee);
+        assert!(fiche(r#""related":["CVE-2026-0001"],"#).faille_nommee);
+        assert!(fiche(r#""severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N"}],"#).faille_nommee);
     }
 
     #[test]

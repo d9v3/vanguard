@@ -795,7 +795,10 @@ struct Touchee<'a> {
 
 impl Touchee<'_> {
     /// Critique au catalogue KEV ; Info quand tous ses avis disent seulement « plus maintenue » (RustSec
-    /// `unmaintained` : aucune faille connue, un conseil de remplacement) et qu'aucun ne porte de CVE ; moyen sinon.
+    /// `unmaintained` : aucune faille connue, un conseil de remplacement) et qu'aucun ne nomme de faille (CVE ou GHSA,
+    /// en alias ou en `related`, ni gravité déclarée : `faille_nommee`) ; moyen sinon. Relevé du 12 déc. 2026 sur
+    /// l'export de crates.io : 293 avis « unmaintained », 3 avec un GHSA seul (moyens désormais), aucun avec une
+    /// gravité sans CVE.
     /// Une vraie faille garde sa gravité ; un avis « code non sûr » (mémoire), une note informative ou un avis « plus
     /// maintenue » qui porte une CVE restent moyens : ils peuvent cacher une faille (et une CVE n'est pas jugée au
     /// catalogue KEV quand il ne se lit pas).
@@ -806,7 +809,7 @@ impl Touchee<'_> {
             && self
                 .avis
                 .iter()
-                .all(|a| a.touche.informatif == Some(Informatif::NonMaintenu) && a.cves.is_empty())
+                .all(|a| a.touche.informatif == Some(Informatif::NonMaintenu) && a.cves.is_empty() && !a.faille_nommee)
         {
             Niveau::Info
         } else {
@@ -1153,6 +1156,7 @@ fn corpus_selon(e: &crate::modele::corpus::Entree, sujet: Sujet) -> Vec<Constat>
                 id: c[1].into(),
                 resume: String::new(),
                 cves: Vec::new(),
+                faille_nommee: false,
                 touche: ToucheOsv {
                     ecosysteme: c[0].into(),
                     nom: c[2].into(),
