@@ -219,6 +219,21 @@ const PAS_DES_DESTINATIONS: &[(&str, &str, &str)] = &[
         "nom du chargeur dynamique, comparé au programme lancé",
     ),
     (
+        "machine/linux/veilleur.rs",
+        "pnpm.cjs",
+        "nom d'un script lanceur, comparé au script lu",
+    ),
+    (
+        "machine/linux/veilleur.rs",
+        "py.test",
+        "nom d'un script lanceur, comparé au script lu",
+    ),
+    (
+        "machine/linux/veilleur.rs",
+        "yarn.cjs",
+        "nom d'un script lanceur, comparé au script lu",
+    ),
+    (
         "reseau/ping.rs",
         "8.0.0.0",
         "en-tête ICMP (type 8, écho), pas une adresse",

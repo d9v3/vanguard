@@ -167,6 +167,7 @@ mod tests {
 
     /// ES-1 passe 2 (externes-3) : un dossier relatif du PATH ne donne pas l'outil (lancé depuis un dossier neutre, ce
     /// chemin relatif ne mènerait plus à lui : « trop ancien » ou « a échoué » pour rien).
+    #[cfg(unix)]
     #[test]
     fn dossier_relatif_du_path_ignore() {
         let d = crate::essais::Jetable::nouveau("outil-relatif");
