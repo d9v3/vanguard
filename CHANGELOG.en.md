@@ -109,60 +109,80 @@ example, finds it, to rebuild it if needed.
 - **Ransomware declared normal: the choice now only covers the exact program, and its whole lineage.** A file-watch
   alert (almost certain) declared normal targeted the path of the running program: for a script, the interpreter's
   (python3, bash, node…), so a Python encryption tool declared normal silenced every Python ransomware for 90 days; a
-  program deleted then replaced at the same path inherited the choice, and an unreadable program gave a `pid:N` key
-  that designated nothing stable. The key now ties the program to the fingerprint of what is running and, for an
-  interpreter, to the script it reads (relative included, links followed) and its fingerprint: another script, or the
-  same one rewritten, alerts again. The choice only applies if every program of the lineage (the root and everything
-  it started) is that same exact program: a program placed under a tool declared normal (a `fork`, then the wanted
-  tool started in the parent) no longer hides there, and a wanted tool that starts another program (gpg, tar) is
-  frozen as before. The lineage is frozen before its key is computed (fingerprints, which a program can make slow on
-  purpose), then resumed at once if the choice silences it, and this is logged. Declaring such an alert normal is
-  confirmed separately, its cost stated: this exact program (and this script), as long as they stay unchanged, will no
-  longer be frozen or stopped for 90 days, even if they encrypt your files; before saving the choice, Vanguard reads
-  the program and the script again at their path and refuses, saying so, a file that is no longer the one in the
-  alert (an alert forged in the log could tie the real path of one of your scripts to the fingerprint of a
-  booby-trapped version). “Concerns” shows the program and the script each on its own line, full path (cut in the
-  middle, the end kept, beyond 200 characters), under recent alerts as under “Declared normal”. A program deleted or
-  replaced since it started, unreadable or over 64 MiB, an interpreter without a readable script (inline code,
-  module), a program that runs others (ld.so loader, wine, qemu, electron, busybox, or a launcher script: ipython,
-  npm, tsx, pytest; recognized by name), code loaded alongside (LD_PRELOAD, PYTHONPATH, BASH_ENV, NODE_OPTIONS… or a
-  debugger), a program seen differently by itself than by Vanguard (another mount namespace, a file served by FUSE):
-  the alert can never be declared normal, shown without a number with its reason in “What Vanguard learned”. Every
-  Suspect or Serious burst (unattributed) carries the “burst” key, which can no longer be declared normal: no wanted
-  tool can be silenced at that level yet. Protection raised: **your earlier “normal” ransomware choices, stored under
-  a path alone (an interpreter's included), no longer apply**; the alert comes back, to be declared again, and also
-  after each update of the program or the script; a tool that became non-declarable (started through a module, through
-  wine, with an unknown option or loading variables) no longer is: start it by its script's path (`python3
-  /path/tool.py` rather than `python3 -m tool`), without those variables. Same flaw elsewhere: the alert of known
-  malware the watcher did not stop (no consent, active protection off), declared normal, is now tied to the
-  fingerprint of what is running: another known program placed at the same path alerts again, and your earlier
-  choices for these alerts no longer apply either. Limits: the key ties two files, the program's and the script's, as
-  Vanguard finds them at the time of the alert; not the arguments (a general tool declared normal, gpg or 7z, goes
-  quiet whatever it is made to encrypt), nor the modules and libraries loaded afterwards. The script comes from the
-  process's arguments, and the environment is read as the process keeps it: it can rewrite both (a booby-trapped
-  script that knows the script declared normal can borrow its name as long as that script is at its path, unchanged);
-  a relative script is read from the current folder at the time of the alert, and a script swapped for the start
-  then put back gives the fingerprint of the one put back; an interpreter or a launcher Vanguard does not recognize by
-  name (a renamed copy of python) is tied without its script. The key of known malware keeps its translated reason: a
-  choice made in French does not apply in English (safe direction). The watcher's signs (program started from /tmp,
-  command that downloads…), blocking an interpreter without a script (doubtful only) and credential use in the Windows
-  logs keep a path key: declared normal for an interpreter, they go quiet for all its scripts (the alert, and for
-  blocking the offer to block; never a certain one or a critical one).
-- **Flaws in Docker images: trivy now only talks to its flaw databases (Java included).** Vanguard only turned off
-  the version check, and only with `--json`: trivy still sent check.trivy.dev, for each image scanned, an identifier
-  derived from the computer's name and MAC address (it takes `--skip-version-check` AND `--disable-telemetry`). Every
-  scan and every database download now gets both, without any `TRIVY_*` variable from the account, from an empty
-  folder of Vanguard's own, without `trivy.yaml` or `.trivyignore` (a `.trivyignore` in the folder Vanguard was
-  started from silently erased flaws from every image) and without the WASM modules of `~/.trivy/modules`, which can
-  change a result. A trivy too old for these options scans nothing, and this is stated (images "not scanned", never
-  healthy); a trivy that does not answer its help is reported as "could not be run", no longer "too old". A relative
-  folder of the PATH is no longer followed to find trivy or gitleaks (started from another folder, they were no longer
-  there). Likewise, gitleaks no longer receives the `GITLEAKS_*` variables (rules and exceptions for every
+  program deleted then replaced at the same path inherited the choice, and an unreadable program gave a `pid:N` key that
+  designated nothing stable. The key now ties the program to the fingerprint of what is running and, for an interpreter,
+  to the script it reads (relative included, links followed) and its fingerprint: another script, or the same one
+  rewritten, alerts again. The choice only applies if every program of the lineage (the root and everything it started)
+  is that same exact program: a program placed under a tool declared normal (a `fork`, then the wanted tool started in
+  the parent) no longer hides there, and a wanted tool that starts another program (gpg, tar) is frozen as before; a
+  program that wrote the files and left the lineage (its intermediate parent died) also defeats the choice, a finished
+  child not yet reaped (zombie) does not. Such a mixed lineage alerts under its own key, which can never be declared
+  normal (under the key of the declared tool, its alert was silenced, and under active protection it was frozen and
+  stopped without a word), and ransomware that is stopped or left frozen is always reported. The lineage is frozen
+  before its key is computed (fingerprints, which a program can make slow on purpose), then resumed at once if the
+  choice silences it, each process frozen by this freeze getting what it needs to run again, even if it did not look
+  frozen yet; this is logged, once per lineage, and a process that could not be resumed is named there, as a failure; a
+  resumed lineage is not frozen again for 10 seconds as long as it stays the same. Declaring such an alert normal is
+  confirmed separately, the program and the script shown with the start of their fingerprint, then its cost: this exact
+  program (and this script), as long as they stay unchanged, will no longer be stopped for 90 days, even if they encrypt
+  your files, only frozen for a moment while their key is read again (a job started from a terminal goes to the
+  background); before saving the choice, Vanguard reads the program and the script again at their path and refuses,
+  saying so, a file that is no longer the one in the alert, named (an alert forged in the log could tie the real path of
+  one of your scripts to the fingerprint of a booby-trapped version). “Concerns” shows the program and the script each
+  on its own line, the start of the fingerprint then the full path (cut in the middle, the end kept, beyond 200
+  characters; the rest of a cut line marked “↳”; an invisible or misleading character, variation selector or no-break
+  space, shown as “�”), under recent alerts as under “Declared normal”. A program deleted or replaced since it started,
+  unreadable or over 64 MiB, an interpreter without a readable script (inline code, module), a program that runs others
+  (ld.so loader, wine, qemu, electron, busybox, or a launcher script: ipython, npm, tsx, pytest; recognized by their
+  exact name, or followed by a digit, a “-” or a “.”), code that may be loaded alongside (a variable known for this:
+  LD_PRELOAD, LD_LIBRARY_PATH, PYTHONPATH, PYTHONHOME, NODE_OPTIONS, NODE_PATH, BASH_ENV, ENV, CLASSPATH, a BASH_FUNC_…
+  function and others; a debugger still attached; an unreadable environment), a program seen differently by itself than
+  by Vanguard (another mount namespace, including any Flatpak, snap or container program; final file served by FUSE), a
+  lineage of more than 32 programs: the alert can never be declared normal, shown without a number with its reason in
+  “What Vanguard learned”. Every Suspect or Serious burst (unattributed) carries the “burst” key, which can no longer be
+  declared normal: no wanted tool can be silenced at that level yet. Protection raised: **your earlier “normal”
+  ransomware choices, stored under a path alone (an interpreter's included), no longer apply**; the alert comes back, to
+  be declared again, and also after each update of the program or the script; a tool that became non-declarable (started
+  through a module, through wine, with an unknown option or loading variables) no longer is: start it by its script's
+  path (`python3 /path/tool.py` rather than `python3 -m tool`), without those variables. Same flaw elsewhere: the alert
+  of known malware the watcher did not stop (no consent, active protection off), declared normal, is now tied to the
+  fingerprint of what is running: another known program placed at the same path alerts again, and your earlier choices
+  for these alerts no longer apply either. Limits: the key ties two files, the program's and the script's, as Vanguard
+  finds them at the time of the alert; not the arguments (a general tool declared normal, gpg or 7z, goes quiet whatever
+  it is made to encrypt), nor the modules and libraries loaded afterwards. The script comes from the process's
+  arguments, and the environment is read as the process keeps it: it can rewrite both (a booby-trapped script that knows
+  the script declared normal can borrow its name as long as that script is at its path, unchanged); a relative script is
+  read from the current folder at the time of the alert, and a script swapped for the start then put back gives the
+  fingerprint of the one put back; an interpreter or a launcher Vanguard does not recognize by name (a renamed copy of
+  python) is tied without its script. A session environment that sets one of these variables (LD_LIBRARY_PATH for CUDA
+  or Steam, NODE_PATH…) prevents any declaration; only a debugger still attached is seen, not code written into the
+  program's memory by its parent and then detached; a letter from another script that looks Latin (Cyrillic “а”) stays
+  as it is in the path shown, and two paths over 200 characters that differ only in the middle look the same (only the
+  fingerprint tells them apart); the check before the choice proves the file is at its path at that moment, not that it
+  is the one you know: a program that can write your script can put its own version there for the time of the choice.
+  The key of known malware keeps its translated reason: a choice made in French does not apply in English (safe
+  direction). The watcher's signs (program started from /tmp, command that downloads…), blocking an interpreter without
+  a script (doubtful only) and credential use in the Windows logs keep a path key: declared normal for an interpreter,
+  they go quiet for all its scripts (the alert, and for blocking the offer to block; never a certain one or a critical
+  one).
+- **Flaws in Docker images: trivy now only talks to its flaw databases (Java included).** Vanguard only turned off the
+  version check, and only with `--json`: trivy still sent check.trivy.dev, for each image scanned, an identifier derived
+  from the computer's name and MAC address (it takes `--skip-version-check` AND `--disable-telemetry`). Every scan and
+  every database download now gets both, without any `TRIVY_*` variable from the account, from an empty folder of
+  Vanguard's own, without `trivy.yaml` or `.trivyignore` (a `.trivyignore` in the folder Vanguard was started from
+  silently erased flaws from every image) and without the WASM modules of `~/.trivy/modules`, which can change a result.
+  A trivy too old for these options scans nothing, and this is stated (images "not scanned", never healthy); a trivy
+  that does not answer its help is reported as "could not be run", no longer "too old". A relative folder of the PATH is
+  no longer followed to find an external tool (trivy, gitleaks, git, docker…): started from another folder, it was no
+  longer there. Likewise, gitleaks no longer receives the `GITLEAKS_*` variables (rules and exceptions for every
   repository) or the `.gitleaksignore` of the folder Vanguard is started from, and its rules are now Vanguard's (its
   default rules, through `--config`): a scanned repository's own `.gitleaks.toml`, which could turn them off, is no
-  longer read. Limits: trivy's flaw database and cache stay the account's, which a program of the account can empty
-  or replace; a scanned repository's `.gitleaksignore` still applies to it (its fingerprints name upstream commits),
-  and a “gitleaks:allow” comment on a secret's line silences it; Vanguard's own rules read the repository in full.
+  longer read; a gitleaks older than 8.9, or whose version cannot be read, would read that file as a list without rules:
+  it is not run, and this is stated, like a gitleaks that could not be prepared (folder or rules not written); the
+  search is then reported incomplete. Limits: trivy's flaw database and cache stay the account's, which a program of the
+  account can empty or replace; a scanned repository's `.gitleaksignore` still applies to it (an entry without a commit,
+  “file:rule:line”, also silences a secret added later at that place), and a “gitleaks:allow” comment on a secret's line
+  silences it; Vanguard's own rules read the repository in full.
 - Test bench: the "known flaws" step (cargo audit) now fetches the RustSec database once more, 5 s later, when GitHub
   did not answer; a second failure is still a failure, and says so. The December 7 CI was red over a single failed
   download (network), with no flaw and no race with cargo deny, which keeps its own copy of the database.
