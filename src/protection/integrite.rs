@@ -925,6 +925,38 @@ mod tests {
         ));
     }
 
+    /// Note NOTE-1, passe 3 (risque-06) : les cas légitimes ne font jamais un élevé vérifié. Premier lancement (rien
+    /// d'écrit), référence réécrite par Vanguard lui-même, mise à jour depuis une version d'avant les sceaux ou d'une
+    /// forme d'avant : au pire un doute, jamais « prouvé ».
+    #[test]
+    fn cas_legitimes_jamais_eleve_verifie() {
+        let etat: Etat = [("/etc/hosts".to_string(), "b3:aa".to_string())].into_iter().collect();
+        let octets = serde_json::to_vec(&etat).unwrap();
+        let jamais_prouve = |r: Reference, cas: &str| {
+            let c = constat_de(r, || etat.clone());
+            assert!(
+                !(c.verifie && c.probleme.is_some_and(|n| n >= Niveau::Eleve)),
+                "{cas} : {}",
+                c.message
+            );
+        };
+        // Premier lancement.
+        let d = crate::essais::Jetable::nouveau("integrite-premier");
+        assert!(matches!(reference_dans(&d), Reference::Absente));
+        // Réécrite par Vanguard lui-même (« --accepter » deux fois).
+        crate::sceau::ecrire_dans(&d, crate::sceau::INTEGRITE, &octets).unwrap();
+        crate::sceau::ecrire_dans(&d, crate::sceau::INTEGRITE, &octets).unwrap();
+        jamais_prouve(reference_dans(&d), "réécrite par Vanguard");
+        // Mise à jour depuis une version d'avant les sceaux : la référence était là, sans sceau.
+        let d = crate::essais::Jetable::nouveau("integrite-avant-sceaux");
+        std::fs::write(d.join(crate::sceau::INTEGRITE), &octets).unwrap();
+        jamais_prouve(reference_dans(&d), "version d'avant les sceaux");
+        // Mise à jour depuis une version qui scellait déjà (sceaux d'une forme d'avant).
+        let d = crate::essais::Jetable::nouveau("integrite-forme-avant");
+        crate::sceau::sceaux_d_une_version_d_avant_avec(&d, crate::sceau::INTEGRITE, &octets);
+        jamais_prouve(reference_dans(&d), "sceaux d'une forme d'avant");
+    }
+
     /// Montée depuis une version d'avant les sceaux (vu dans la VM, de la 0.85.0) : la référence, acceptée telle
     /// quelle, sert encore à comparer. La refuser coupait la vérification, la surveillance horaire et le temps réel
     /// jusqu'à un « --accepter » ; son origine reste dite, et un écart avec elle reste un écart.

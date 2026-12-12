@@ -971,8 +971,30 @@ pub(crate) fn lire_dans(dossier: &Path, nom: &str) -> Lecture {
 /// Les sceaux attendaient-ils ce fichier (un sceau à son nom) ? Un fichier attendu qui ne se lit plus (un dossier, un
 /// tube ou un lien à sa place, des droits retirés, trop gros) n'est pas une lecture ratée ordinaire : Vanguard l'a
 /// écrit, un autre l'a rendu illisible. Pris dans le registre même qui a servi au jugement (`juger`).
+///
+/// raccourci : un fichier rendu illisible APRÈS que les sceaux ont été effacés puis refaits sans lui n'est jamais
+/// « attendu » (le registre refait ne connaît que les fichiers lisibles à son adoption) : un doute moyen non vérifié,
+/// 0 point, que « sceaux refaits » (élevé) couvre 30 jours seulement ; à faire, noter aussi un fichier illisible à
+/// l'adoption (`adopter_si`, dans `inconnus`) quand une relecture adverse le justifiera.
 fn attendu(nom: &str, sceaux: Option<&Registre>) -> bool {
     sceaux.is_some_and(|r| r.fichiers.contains_key(nom))
+}
+
+/// Un fichier attendu qui ne se lit pas : un fait seulement si le système de fichiers le montre (pas un simple fichier
+/// : dossier, tube, lien ; plus gros que sa borne ; droits refusés). Une autre erreur d'entrée-sortie (un disque qui
+/// hoquette ; sous Windows, un fichier tenu sans partage par un antivirus ou une sauvegarde) reste un doute, jamais
+/// « prouvé » : un cas légitime ne devient pas une alerte élevée.
+fn illisible_prouve(chemin: &Path) -> bool {
+    match std::fs::symlink_metadata(chemin) {
+        Ok(m) if !m.file_type().is_file() => true,
+        Ok(m) if m.len() > taille_max(chemin) => true,
+        Ok(_) => std::fs::File::open(chemin).is_err_and(|e| {
+            // ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33) : tenu par un autre programme, passager.
+            e.kind() == std::io::ErrorKind::PermissionDenied
+                && !(cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)))
+        }),
+        Err(_) => false,
+    }
 }
 
 /// `lire_dans`, et si les sceaux attendaient ce fichier (`attendu`).
@@ -990,12 +1012,19 @@ pub(crate) fn lire_dans_attendu(dossier: &Path, nom: &str) -> (Lecture, bool) {
         Ok(None) => Some(adopter_si(dossier, deja, ecrire)),
         Err(()) => None,
     };
-    let lu = contenu(&dossier.join(nom));
+    let chemin = dossier.join(nom);
+    let mut lu = contenu(&chemin);
+    // Attendu et illisible : relu une fois avant de conclure, une erreur passagère ne devient pas un fait.
+    if lu.is_err() && attendu(nom, sceaux.as_ref()) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        lu = contenu(&chemin);
+    }
     let mut sceaux = sceaux;
     if ecrire && let Some(r) = sceaux.as_mut() {
         resoudre_attente(dossier, r, nom, &lu);
     }
-    (juger(nom, lu, sceaux.as_ref()), attendu(nom, sceaux.as_ref()))
+    let prouve = attendu(nom, sceaux.as_ref()) && (lu.is_ok() || illisible_prouve(&chemin));
+    (juger(nom, lu, sceaux.as_ref()), prouve)
 }
 
 /// Une écriture de `nom` restée en attente (Vanguard tué entre le fichier et son sceau) se tranche à la lecture qui
@@ -1830,6 +1859,19 @@ pub(crate) fn sceaux_d_une_version_d_avant(dossier: &Path) {
     std::fs::write(dossier.join(REGISTRE), serde_json::to_vec(&r).unwrap()).unwrap();
 }
 
+/// `sceaux_d_une_version_d_avant`, qui scellait aussi `nom` (ses `octets`, écrits) : la mise à jour d'une version qui
+/// scellait déjà ce fichier. Pour les essais des cas légitimes.
+#[cfg(test)]
+pub(crate) fn sceaux_d_une_version_d_avant_avec(dossier: &Path, nom: &str, octets: &[u8]) {
+    sceaux_d_une_version_d_avant(dossier);
+    let tete = crate::modele::journal::TETE;
+    let o = std::fs::read(dossier.join(tete)).unwrap();
+    std::fs::write(dossier.join(nom), octets).unwrap();
+    let r = serde_json::json!({"depuis": "2026-10-01",
+        "fichiers": {tete: empreinte(tete, &o), nom: empreinte(nom, octets)}});
+    std::fs::write(dossier.join(REGISTRE), serde_json::to_vec(&r).unwrap()).unwrap();
+}
+
 /// Les fichiers repris sous `sous` (« `manifestes-cle/<id>.json` »).
 fn reprises_sous(dossier: &Path, sous: &str) -> Vec<String> {
     let prefixe = format!("{sous}/");
@@ -1853,6 +1895,35 @@ pub(crate) fn connus_sous(dossier: &Path, sous: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Note NOTE-1, passe 3 (risque-06) : un fichier attendu illisible n'est un fait que si le système de fichiers le
+    /// montre (un dossier, un lien, des droits refusés) ; un simple fichier qui se lit n'en est jamais un.
+    #[test]
+    fn illisible_prouve_par_le_systeme_de_fichiers() {
+        let d = crate::essais::Jetable::nouveau("sceau-illisible-prouve");
+        let f = d.join("integrite.json");
+        std::fs::write(&f, b"{}").unwrap();
+        assert!(!illisible_prouve(&f));
+        assert!(!illisible_prouve(&d.join("absent.json")));
+        std::fs::remove_file(&f).unwrap();
+        std::fs::create_dir(&f).unwrap();
+        assert!(illisible_prouve(&f));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let g = d.join("pieges.json");
+            std::fs::write(&g, b"[]").unwrap();
+            std::fs::set_permissions(&g, std::fs::Permissions::from_mode(0o000)).unwrap();
+            // root lit tout : seul un compte ordinaire voit le refus.
+            if crate::socle::euid() != 0 {
+                assert!(illisible_prouve(&g));
+            }
+            std::fs::set_permissions(&g, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let lien = d.join("lien.json");
+            std::os::unix::fs::symlink(&g, &lien).unwrap();
+            assert!(illisible_prouve(&lien));
+        }
+    }
 
     /// Retiré à la fin de l'essai, même fermé ou après une panique (M-1 de la relecture des restes c6).
     fn jetable(nom: &str) -> crate::essais::Jetable {

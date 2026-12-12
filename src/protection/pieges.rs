@@ -1269,6 +1269,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Note NOTE-1, passe 3 (risque-06) : les cas légitimes ne font jamais un élevé vérifié pour la liste des pièges
+    /// (premier lancement, liste réécrite par Vanguard, mise à jour depuis une version d'avant les sceaux ou d'une
+    /// forme d'avant).
+    #[test]
+    fn cas_legitimes_jamais_eleve_verifie() {
+        let jamais_prouve = |d: &Path, cas: &str| {
+            if let Err(refus) = charger_dans(d)
+                && let Some(c) = constat_douteux(refus, 0)
+            {
+                assert!(
+                    !(c.verifie && c.probleme.is_some_and(|n| n >= Niveau::Eleve)),
+                    "{cas} : {}",
+                    c.message
+                );
+            }
+        };
+        let d = crate::essais::Jetable::nouveau("pieges-premier");
+        assert_eq!(charger_dans(&d), Ok(Vec::new()));
+        crate::sceau::ecrire_dans(&d, LISTE, b"[]").unwrap();
+        crate::sceau::ecrire_dans(&d, LISTE, b"[]").unwrap();
+        assert_eq!(charger_dans(&d), Ok(Vec::new()));
+        let d = crate::essais::Jetable::nouveau("pieges-avant-sceaux");
+        std::fs::write(d.join(LISTE), b"[]").unwrap();
+        jamais_prouve(&d, "version d'avant les sceaux");
+        let d = crate::essais::Jetable::nouveau("pieges-forme-avant");
+        crate::sceau::sceaux_d_une_version_d_avant_avec(&d, LISTE, b"[]");
+        jamais_prouve(&d, "sceaux d'une forme d'avant");
+    }
+
     /// Relecture S2c (Fable 4) : un dossier posé à la place de la liste ne coupe pas plus la veille qu'une liste changée.
     /// Note NOTE-1, passe 2 : attendue par son sceau, la liste rendue illisible (un dossier ou un tube à sa place) est
     /// un fait prouvé, élevé et vérifié ; seule une liste abîmée sous un sceau intact (un défaut de Vanguard) reste un

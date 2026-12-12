@@ -553,6 +553,10 @@ enum Signee {
     /// La liste des copies posées par Vanguard est en doute (R5-REGISTRE-4) : la version publiée et signée n'y est pas
     /// crue, et le remplacement n'est pas prouvé non plus. La raison.
     EnDoute(String),
+    /// L'historique n'a pas répondu ET la liste des copies est en doute : (raison, doute). Le programme ne correspond
+    /// plus à la liste, mais la liste elle-même n'est pas crue : le texte ne dit pas « ce ne sont plus les octets que
+    /// Vanguard a posés ». Reste moyen et vérifié, pour qu'un doute semé hors ligne ne rende pas les points.
+    InconnuEnDoute(String, String),
 }
 
 /// Ce que l'historique signé dit d'une empreinte (le type de `mise_a_jour::version_signee`, qui n'est pas changé ici).
@@ -579,6 +583,7 @@ fn sous_doute(s: Signee, doute: Option<Doute>) -> Signee {
             "the list of copies set up by Vanguard {}",
             d.texte()
         )),
+        (Signee::Inconnu(e), Some(d)) => Signee::InconnuEnDoute(e, d.texte().to_string()),
         (s, _) => s,
     }
 }
@@ -663,6 +668,19 @@ fn constat_de(t: Tache, programme: &Path, j: &Jugement, signee: Option<&Signee>)
                     trf!(
                         "Le programme que lance {tache} ({chemin}) a été remplacé hors de Vanguard : ce ne sont plus les octets que Vanguard a posés, et sa version n'a pas pu être rapprochée de l'historique signé des versions ({e}).",
                         "The program {tache} starts ({chemin}) was replaced outside Vanguard: these are no longer the bytes Vanguard placed, and its version could not be matched against the signed version history ({e})."
+                    ),
+                )
+                .manuel(remettre(), &[]),
+            )),
+            // Hors ligne ET la liste des copies en doute : le programme ne lui correspond plus, mais la liste n'est
+            // pas crue ; dit tel quel, moyen et vérifié (un doute semé hors ligne ne rend pas les points).
+            Some(Signee::InconnuEnDoute(e, doute)) => refaire(Some(
+                crate::machine::alerte(
+                    CAT,
+                    Niveau::Moyen,
+                    trf!(
+                        "Le programme que lance {tache} ({chemin}) ne correspond plus à la liste des copies posées par Vanguard, elle-même en doute ({doute}), et sa version n'a pas pu être rapprochée de l'historique signé des versions ({e}).",
+                        "The program {tache} starts ({chemin}) no longer matches the list of copies set up by Vanguard, itself in doubt ({doute}), and its version could not be matched against the signed version history ({e})."
                     ),
                 )
                 .manuel(remettre(), &[]),
@@ -1397,6 +1415,27 @@ mod tests {
             matches!(sous_doute(oui(), Some(Doute::Herite)), Signee::EnDoute(m) if m.contains(Doute::Herite.texte()))
         );
         assert_eq!(sous_doute(oui(), None), oui());
+        // Note NOTE-1, passe 3 : hors ligne sous une liste en doute, le texte ne prétend plus que ce ne sont plus « les
+        // octets que Vanguard a posés » ; il reste moyen et vérifié.
+        let inconnu = sous_doute(Signee::Inconnu("hors ligne".into()), Some(Doute::Adopte));
+        assert!(matches!(&inconnu, Signee::InconnuEnDoute(e, d) if e == "hors ligne" && d == Doute::Adopte.texte()));
+        let c = constat_de(
+            Tache::Veilleur,
+            Path::new("/opt/inventee/vanguard"),
+            &Jugement::Remplace,
+            Some(&inconnu),
+        )
+        .unwrap();
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Moyen), true), "{}", c.message);
+        assert!(
+            c.message.contains("elle-même en doute") && !c.message.contains("octets"),
+            "{}",
+            c.message
+        );
+        assert_eq!(
+            sous_doute(Signee::Inconnu("hors ligne".into()), None),
+            Signee::Inconnu("hors ligne".into())
+        );
         assert_eq!(sous_doute(Signee::Non, Some(Doute::Adopte)), Signee::Non);
         assert_eq!(
             sous_doute(Signee::Ancienne("0.1.0".into()), Some(Doute::Adopte)),

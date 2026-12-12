@@ -212,9 +212,12 @@ struct Douteuse {
 fn douteuse(reference: &Path) -> Option<Douteuse> {
     use crate::sceau::Juge;
     let (base, nom) = emplacement(reference);
-    let (raison, contenu, prouvee) = match crate::sceau::juge_dans(&base, &nom) {
+    let (juge, attendue) = crate::sceau::juge_dans_attendu(&base, &nom);
+    let (raison, contenu, prouvee) = match juge {
         Juge::Douteux(d, contenu) => (d.texte().to_string(), contenu, d == crate::sceau::Doute::HorsVanguard),
-        Juge::Illisible(e) => (e, None, true),
+        // Illisible : un fait seulement si son sceau l'attendait et que le système de fichiers le montre
+        // (`sceau::lire_dans_attendu`) ; une lecture ratée ordinaire reste un doute.
+        Juge::Illisible(e) => (e, None, attendue),
         Juge::Absent | Juge::Cru(_) => return None,
     };
     let ancienne = contenu
@@ -2458,6 +2461,54 @@ mod tests {
         assert!(plus_ancienne("0.87.0", "0.88.0") && !plus_ancienne("0.88.0", "0.88.0"));
         let _ = std::fs::remove_dir_all(&racine);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Note NOTE-1, passe 3 (risque-06) : les cas légitimes ne font jamais un élevé vérifié pour la référence d'une
+    /// clé : premier passage (aucune référence), référence réécrite par Vanguard lui-même, mise à jour depuis des
+    /// sceaux d'une forme d'avant qui ne la portaient pas. Un dossier à sa place, attendu par son sceau, reste prouvé.
+    #[test]
+    fn cas_legitimes_jamais_eleve_verifie() {
+        let racine = dossier_jetable("legitime-cle");
+        std::fs::write(racine.join("LISEZMOI.txt"), b"lis-moi").unwrap();
+        let base = dossier_jetable("legitime-ref");
+        let reference = reference_ecrite(&base, Some("1A2B-3C4D"));
+        assert!(douteuse(&reference).is_none(), "premier passage");
+        ecrire_dans(&racine, &reference, GROS, true).unwrap();
+        ecrire_dans(&racine, &reference, GROS, true).unwrap();
+        assert!(douteuse(&reference).is_none(), "réécrite par Vanguard");
+        let octets = std::fs::read(&reference).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        // Mise à jour : des sceaux d'une forme d'avant, la référence posée sans sceau.
+        let base = dossier_jetable("legitime-forme-avant");
+        crate::sceau::sceaux_d_une_version_d_avant(&base);
+        let reference = reference_ecrite(&base, Some("1A2B-3C4D"));
+        std::fs::create_dir_all(reference.parent().unwrap()).unwrap();
+        std::fs::write(&reference, &octets).unwrap();
+        if let Some(d) = douteuse(&reference) {
+            let c = reference_douteuse(&d);
+            assert!(!(c.verifie && c.probleme == Some(Niveau::Eleve)), "{}", c.message);
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        // Attendue par son sceau, un dossier à sa place : un fait (le système de fichiers le montre).
+        let base = dossier_jetable("legitime-dossier");
+        let reference = reference_ecrite(&base, Some("1A2B-3C4D"));
+        ecrire_dans(&racine, &reference, GROS, true).unwrap();
+        std::fs::remove_file(&reference).unwrap();
+        std::fs::create_dir(&reference).unwrap();
+        let c = reference_douteuse(&douteuse(&reference).unwrap());
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Eleve), true), "{}", c.message);
+        let _ = std::fs::remove_dir_all(&base);
+        // Sans sceau qui l'attende (des sceaux qui ne la connaissent pas), illisible : un doute, jamais un fait.
+        let base = dossier_jetable("legitime-sans-sceau");
+        crate::sceau::ecrire_dans(&base, crate::sceau::APPRIS, b"{}").unwrap();
+        let reference = reference_ecrite(&base, Some("1A2B-3C4D"));
+        std::fs::create_dir_all(&reference).unwrap();
+        if let Some(d) = douteuse(&reference) {
+            let c = reference_douteuse(&d);
+            assert!(!c.verifie, "{}", c.message);
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&racine);
     }
 
     #[test]
