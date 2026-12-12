@@ -4392,6 +4392,7 @@ fn constat() -> Constat {
     let activee = crate::machine::linux::natif::unite_activee(UNITE, true);
     let dossier = crate::socle::dossier_local();
     let (etat, doute_etat) = lire_etat_dans(&dossier);
+    let etat_cru = doute_etat.is_none();
     let maintenant = maintenant();
     let programme = programme_de_l_unite();
     let vivant = etat
@@ -4463,7 +4464,11 @@ fn constat() -> Constat {
     if let Some(i) = identite {
         c = avec_identite(c, &i);
     }
-    relecture_au_bilan(rallumer_si_coupe(c, vivant, etat.as_ref()), vivant, etat.as_ref())
+    relecture_au_bilan(
+        rallumer_si_coupe(c, vivant, etat.as_ref(), etat_cru),
+        vivant,
+        etat.as_ref(),
+    )
 }
 
 /// Le constat du veilleur `c`, avec ce que dit l'identité de son programme (`programmes_poses`, jamais un élevé :
@@ -4508,13 +4513,17 @@ fn relecture_au_bilan(c: Constat, vivant: bool, etat: Option<&Etat>) -> Constat 
 
 /// F3 (relecture AV5) : un veilleur vivant dont le temps réel des fichiers a été coupé par le filtre d'appels système
 /// (une unité d'avant une mise à jour) n'est pas « allumé ✔ » : la personne avait dit oui au temps réel, c'est un
-/// problème, avec son remède. Seulement si rien de plus grave n'a déjà sa correction.
-fn rallumer_si_coupe(c: Constat, vivant: bool, etat: Option<&Etat>) -> Constat {
+/// problème, avec son remède. Seulement si rien de plus grave n'a déjà sa correction. `etat_cru` : l'état lui-même
+/// n'est pas en doute ; la coupure qu'il dit est alors un fait, vérifié quel que soit le doute déjà fusionné (identité
+/// du programme, veille anti-rançongiciel) : l'ordre des fusions ne la rend jamais « non vérifiée », et un programme
+/// qui sème le doute sur la liste des copies ne rend pas ses points.
+fn rallumer_si_coupe(c: Constat, vivant: bool, etat: Option<&Etat>, etat_cru: bool) -> Constat {
     if !vivant || etat.is_none_or(|e| e.fichiers.coupure.is_none()) || c.correctif.is_some() {
         return c;
     }
     let probleme = c.probleme.max(Some(Niveau::Moyen));
-    Constat { probleme, ..c }.manuel(
+    let verifie = c.verifie || etat_cru;
+    Constat { probleme, verifie, ..c }.manuel(
         tr!(
             "Rallumer le temps réel des fichiers (l'unité remise à jour, un accord)",
             "Turn real-time file scanning back on (the unit updated, one consent)"
@@ -7922,14 +7931,32 @@ mod tests {
             coupure: Some(fichiers::Coupure::VersionAvant),
             ..fichiers::Releve::default()
         };
-        let c = rallumer_si_coupe(juger_bool(true, Some(true), Some(&e), true, Some(true)), true, Some(&e));
+        let c = rallumer_si_coupe(
+            juger_bool(true, Some(true), Some(&e), true, Some(true)),
+            true,
+            Some(&e),
+            true,
+        );
         assert_eq!(c.probleme, Some(Niveau::Moyen), "{}", c.message);
+        // Note NOTE-1, passe 3 : un doute fusionné avant (identité du programme) ne rend pas la coupure, lue dans un
+        // état cru, non vérifiée ; dans les deux ordres. Un état lui-même en doute : la coupure n'est pas un fait.
+        let doute = Constat {
+            verifie: false,
+            ..alerte("Surveillance", Niveau::Info, "liste des copies en doute")
+        };
+        let base = juger_bool(true, Some(true), Some(&e), true, Some(true));
+        let c = rallumer_si_coupe(avec_identite(base.clone(), &doute), true, Some(&e), true);
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Moyen), true), "{}", c.message);
+        let c = avec_identite(rallumer_si_coupe(base.clone(), true, Some(&e), true), &doute);
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Moyen), true), "{}", c.message);
+        let c = rallumer_si_coupe(avec_identite(base, &doute), true, Some(&e), false);
+        assert!(!c.verifie, "{}", c.message);
         let k = c.correctif.expect("remède");
         assert!(!k.automatique && k.commandes == ["vanguard veilleur on"]);
         e.fichiers.coupure = None;
         let autre = juger_bool(true, Some(true), Some(&e), true, Some(true));
         let probleme = autre.probleme;
-        assert_eq!(rallumer_si_coupe(autre, true, Some(&e)).probleme, probleme);
+        assert_eq!(rallumer_si_coupe(autre, true, Some(&e), true).probleme, probleme);
     }
 
     /// A (relecture AV5) : des fichiers arrivés sans être vus et pas encore repris : le bilan le compte comme un
