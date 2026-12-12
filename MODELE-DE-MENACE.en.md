@@ -210,8 +210,12 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
 - **The system answers truthfully at the time of the check.** A computer already compromised at the administrator
   level can deceive all of its readings (see above).
 - **The lists and third-party tools are right.** The threat, version and vulnerability lists (abuse.ch, CISA, vendors)
-  and the tools Vanguard runs without having written them (ClamAV, trivy, gitleaks) are trusted as they are; a list that
-  is too old is reported as not checked. For the CISA catalog, a guard also refuses a response older than the kept copy
+  and the tools Vanguard runs without having written them (ClamAV, trivy, gitleaks) are trusted as they are, but run
+  without the settings the account would give them for everything: trivy without any `TRIVY_*` variable, `trivy.yaml`,
+  `.trivyignore` or WASM module from `~/.trivy/modules`, from an empty folder; gitleaks without any `GITLEAKS_*`
+  variable or the `.gitleaksignore` of the folder Vanguard is started from (the `.gitleaks.toml` and `.gitleaksignore`
+  of a scanned repository still apply to that repository, which Vanguard's own rules read in full); a list that is too
+  old is reported as not checked. For the CISA catalog, a guard also refuses a response older than the kept copy
   (yesterday's catalog replayed by a mirror or a proxy), a response that loses more than a fifth of its entries or gains
   more than a quarter at once, a `count` that does not match the number of distinct CVEs, an entry without a CVE of the
   form `CVE-YYYY-NNNN`, a publication date in the future (beyond ten minutes), or fewer than 1,000 entries: the previous
@@ -1582,7 +1586,9 @@ During the check, without separate consent, Vanguard asks the system's tools for
 repositories: checkupdates, dnf, apt, zypper, flatpak, snap, fwupdmgr (firmware, LVFS); yay or paru only with the AUR
 consent. On request or after consent, it runs programs that reach their own servers: the package manager (pacman, apt,
 dnf, winget), flatpak (`dl.flathub.org`), freshclam for ClamAV, the Defender signature update, trivy for containers
-(its vulnerability database); nmap only queries devices on the local network. A page opened in the browser after
+(its vulnerability database only: run with `--skip-version-check` and `--disable-telemetry`, it does not reach
+check.trivy.dev, which otherwise received at each scan an identifier derived from the computer's name and MAC address;
+a trivy too old for these two options is not run); nmap only queries devices on the local network. A page opened in the browser after
 consent (“Report” pages, public Wi-Fi portal: the system probe's address, NetworkManager's on Linux, shown first) is
 reached by the browser. An extension added by the person has the computer's network, unless run isolated (Linux).
 These destinations depend on those programs, not on Vanguard.

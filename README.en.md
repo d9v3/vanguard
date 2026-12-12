@@ -463,7 +463,8 @@ is not covered, whether still published or removed from npm; the date is stated 
 
 **Recognized open source tools, when installed** — Vanguard runs them and explains what they find, without
 changing anything; when missing, it offers to install them with the system's tool. trivy tells the known serious or
-critical flaws in Docker or Podman images: an image does not update by itself. And when someone fails SSH logins, the check tells whether fail2ban,
+critical flaws in Docker or Podman images: an image does not update by itself; it is run without the version request
+or telemetry, and without the account's settings (`TRIVY_*`, `.trivyignore`). And when someone fails SSH logins, the check tells whether fail2ban,
 sshguard or CrowdSec already blocks the addresses that keep trying.
 
 - What hides: programs started at boot, scheduled tasks, library preloading, modified privileged programs. On

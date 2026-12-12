@@ -106,6 +106,16 @@ example, finds it, to rebuild it if needed.
 - **Terminal: colors only in a terminal, and NO_COLOR honored.** Through a pipe, into a file or a log, Vanguard's
   output no longer carries color codes; NO_COLOR set and not empty (no-color.org) removes them from a terminal too,
   keeping bold. On Windows, a console that does not understand these codes no longer receives them.
+- **Flaws in Docker images: trivy now only talks to its flaw database.** Vanguard only turned off the version check,
+  and only with `--json`: trivy still sent check.trivy.dev, for each image scanned, an identifier derived from the
+  computer's name and MAC address (it takes `--skip-version-check` AND `--disable-telemetry`). Every call now gets
+  both, without any `TRIVY_*` variable from the account, from an empty folder of Vanguard's own, without `trivy.yaml`
+  or `.trivyignore` (a `.trivyignore` in the folder Vanguard was started from silently erased flaws from every image)
+  and without the WASM modules of `~/.trivy/modules`, which can change a result. A trivy too old for these options is
+  not run, and this is stated (images "not scanned", never healthy). Likewise, gitleaks no longer receives the
+  `GITLEAKS_*` variables (rules and exceptions for every repository) or the `.gitleaksignore` of the folder Vanguard
+  is started from. Limit: a scanned repository's own `.gitleaks.toml` and `.gitleaksignore` still apply to it
+  (Vanguard's own rules read it in full).
 - Test bench: the "known flaws" step (cargo audit) now fetches the RustSec database once more, 5 s later, when GitHub
   did not answer; a second failure is still a failure, and says so. The December 7 CI was red over a single failed
   download (network), with no flaw and no race with cargo deny, which keeps its own copy of the database.

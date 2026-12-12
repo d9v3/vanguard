@@ -488,7 +488,8 @@ pas changé depuis plus longtemps n'est pas couvert, qu'il soit encore publié o
 
 **Outils libres reconnus, s'ils sont installés** — Vanguard les lance et explique ce qu'ils trouvent, sans rien
 modifier ; absents, il propose de les installer par l'outil du système. trivy dit les failles connues, graves ou
-critiques, des images Docker ou Podman : une image ne se met pas à jour toute seule. Et quand quelqu'un rate des connexions SSH, le bilan dit si
+critiques, des images Docker ou Podman : une image ne se met pas à jour toute seule ; il est lancé sans requête de
+version ni télémétrie, et sans les réglages du compte (`TRIVY_*`, `.trivyignore`). Et quand quelqu'un rate des connexions SSH, le bilan dit si
 fail2ban, sshguard ou CrowdSec bloque déjà les adresses qui insistent.
 
 - Ce qui se cache : programmes lancés au démarrage, tâches planifiées, préchargement de bibliothèques, programmes

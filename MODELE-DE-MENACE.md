@@ -219,8 +219,11 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
 - **Le système répond juste au moment du bilan.** Un poste déjà compromis en administrateur peut tromper toutes ses
   lectures (voir plus haut).
 - **Les listes et les outils tiers sont justes.** Les listes de menaces, de versions et de failles (abuse.ch, CISA,
-  éditeurs) et les outils que Vanguard lance sans les avoir écrits (ClamAV, trivy, gitleaks) sont crus tels quels ; une
-  liste trop vieille est dite non vérifiée. Pour le catalogue de la CISA, une garde refuse en plus une réponse plus
+  éditeurs) et les outils que Vanguard lance sans les avoir écrits (ClamAV, trivy, gitleaks) sont crus tels quels, mais
+  lancés sans les réglages que le compte leur donnerait pour tout : trivy sans variable `TRIVY_*`, ni `trivy.yaml`, ni
+  `.trivyignore`, ni module WASM de `~/.trivy/modules`, depuis un dossier vide ; gitleaks sans variable `GITLEAKS_*`, ni
+  le `.gitleaksignore` du dossier d'où Vanguard est lancé (le `.gitleaks.toml` et le `.gitleaksignore` d'un dépôt relu
+  valent encore pour ce dépôt, que les règles de Vanguard relisent en entier) ; une liste trop vieille est dite non vérifiée. Pour le catalogue de la CISA, une garde refuse en plus une réponse plus
   ancienne que la copie gardée (un catalogue d'hier rejoué par un miroir ou un proxy), une réponse qui perd plus d'un
   cinquième de ses entrées ou en gagne plus d'un quart d'un coup, un `count` qui ne correspond pas au nombre de CVE
   distinctes, une entrée sans CVE de la forme `CVE-AAAA-NNNN`, une date de publication dans le futur (au-delà de dix
@@ -1656,7 +1659,10 @@ Pendant le bilan, sans accord à part, Vanguard demande les mises à jour en att
 interrogent leurs dépôts : checkupdates, dnf, apt, zypper, flatpak, snap, fwupdmgr (micrologiciels, LVFS) ; yay ou
 paru seulement avec l'accord pour l'AUR. Sur demande ou après accord, il lance des programmes qui joignent leurs
 propres serveurs : le gestionnaire de paquets (pacman, apt, dnf, winget), flatpak (`dl.flathub.org`), freshclam pour
-ClamAV, la mise à jour des signatures de Defender, trivy pour les conteneurs (sa base de failles) ; nmap, lui,
+ClamAV, la mise à jour des signatures de Defender, trivy pour les conteneurs (sa base de failles seulement : lancé avec
+`--skip-version-check` et `--disable-telemetry`, il ne joint pas check.trivy.dev, qui recevait sinon à chaque analyse
+un identifiant tiré du nom et de l'adresse MAC de l'ordinateur ; un trivy trop ancien pour ces deux options n'est pas
+lancé) ; nmap, lui,
 n'interroge que les appareils du réseau local. Une page ouverte dans le navigateur après accord (pages de
 « Signaler », portail du Wi-Fi public : l'adresse de la sonde du système, celle de NetworkManager sous Linux, montrée
 avant) est jointe par le navigateur. Une extension ajoutée par la personne a le réseau de l'ordinateur, sauf lancée

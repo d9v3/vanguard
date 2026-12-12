@@ -110,6 +110,17 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
 - **Terminal : les couleurs seulement dans un terminal, et NO_COLOR respecté.** Par un tube, dans un fichier ou un
   journal, la sortie de Vanguard n'a plus de codes de couleur ; NO_COLOR posé et non vide (no-color.org) les retire
   aussi d'un terminal, en gardant le gras. Sous Windows, une console qui ne comprend pas ces codes ne les reçoit plus.
+- **Failles des images Docker : trivy ne parle plus qu'à sa base des failles.** Vanguard ne coupait que la
+  vérification de version, et seulement en `--json` : trivy envoyait quand même à check.trivy.dev, à chaque image
+  analysée, un identifiant tiré du nom et de l'adresse MAC de l'ordinateur (il faut `--skip-version-check` ET
+  `--disable-telemetry`). Chaque appel les reçoit maintenant, sans aucune variable `TRIVY_*` du compte, depuis un
+  dossier vide à Vanguard, sans `trivy.yaml` ni `.trivyignore` (un `.trivyignore` du dossier d'où Vanguard était
+  lancé effaçait en silence des failles de toutes les images) et sans les modules WASM de `~/.trivy/modules`, qui
+  peuvent changer un résultat. Un trivy trop ancien pour ces options n'est pas lancé, et c'est dit (images « non
+  analysées », jamais saines). gitleaks, de même, ne reçoit plus les variables `GITLEAKS_*` (des règles et des
+  exceptions pour tous les dépôts) ni le `.gitleaksignore` du dossier d'où Vanguard est lancé. Limite : le
+  `.gitleaks.toml` et le `.gitleaksignore` d'un dépôt relu valent encore pour lui (les règles de Vanguard le relisent
+  en entier).
 - Banc d'essais : quand GitHub ne répond pas, l'étape « failles connues » (cargo audit) retente une fois, 5 s après,
   de récupérer la base RustSec ; un second échec reste un échec, dit. La CI du 7 décembre était rouge pour
   un seul téléchargement raté (réseau), sans faille ni course avec cargo deny, qui garde sa propre copie de la base.
