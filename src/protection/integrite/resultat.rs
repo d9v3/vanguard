@@ -149,6 +149,16 @@ fn juger(reference: Reference, lire: impl FnOnce() -> Lecture) -> (Vec<Constat>,
                 "Normal after a system update; otherwise, worth a look. After a look, the reference is remade from the menu."
             ),
         ));
+    } else if lus > 0 && (par_date > 0 || !dossiers_illisibles.is_empty()) {
+        // Une partie n'est pas lue en entier (dite dans la couverture) : seuls les fichiers lus sont comptés, comme au
+        // bilan et à la commande.
+        constats.push(ok(
+            CAT,
+            trf!(
+                "{lus} fichiers critiques lus identiques à la référence ; le reste n'est pas vérifié (voir la couverture).",
+                "{lus} critical files read identical to the reference; the rest is not checked (see the coverage)."
+            ),
+        ));
     } else if lus > 0 {
         constats.push(ok(
             CAT,
@@ -232,6 +242,15 @@ mod tests {
         let e = etat(&[("/etc/hosts", "b3:aa"), ("/etc/shadow", "meta:10:1")]);
         let r = resultat(Reference::Valable(e.clone()), || (e.clone(), vec![]), debut());
         assert_eq!((r.couverture.verifies, r.verdict()), (1, "non-verifie"));
+        // Jamais « 2 fichiers identiques » : seul le fichier lu en entier est compté.
+        let (constats, _) = juger(Reference::Valable(e.clone()), || (e.clone(), vec![]));
+        let sains: Vec<&str> = constats.iter().map(|c| c.message.as_str()).collect();
+        assert!(
+            sains
+                .iter()
+                .any(|m| m.starts_with("1 fichiers critiques lus identiques")),
+            "{sains:?}"
+        );
         let r = resultat(
             Reference::Valable(etat(&[("/etc/hosts", "b3:aa")])),
             || (etat(&[("/etc/hosts", "b3:aa")]), vec!["/etc/sudoers.d".into()]),

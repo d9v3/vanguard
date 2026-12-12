@@ -267,56 +267,95 @@ pub fn constats() -> Vec<Constat> {
 /// `constats`, d'après la référence retrouvée, l'état actuel (lu seulement s'il y a de quoi comparer) et les dossiers
 /// suivis qui ne se listent pas.
 fn constats_de(reference: Reference, actuel: impl FnOnce() -> Etat, dossiers_non_lus: &[String]) -> Vec<Constat> {
+    let adoptee = matches!(reference, Reference::Adoptee(_));
     let mut lu = None;
     let mut c = constat_de(reference, || {
         let e = actuel();
         lu = Some(e.clone());
         e
     });
+    let lus = lu.as_ref().map_or(0, fichiers_lus);
     let non_lus = lu.map_or_default(|e| partie_non_lue(&e, dossiers_non_lus));
     if non_lus.is_empty() {
         return vec![c];
     }
     if c.probleme.is_none() {
-        c.message = tr!(
-            "Les fichiers critiques que Vanguard peut lire sont identiques à la référence ; ceux qu'il ne peut pas lire sans droits d'administrateur ne sont pas vérifiés (dit à part).",
-            "The critical files Vanguard can read are identical to the reference; those it cannot read without administrator rights are not checked (stated separately)."
-        )
-        .to_string();
+        c.message = trf!(
+            "{lus} fichiers critiques lus par Vanguard identiques à la référence ; ceux qu'il ne peut pas lire sans droits d'administrateur ne sont pas vérifiés (dit à part).",
+            "{lus} critical files read by Vanguard identical to the reference; those it cannot read without administrator rights are not checked (stated separately)."
+        );
+        // L'avis d'une référence prise sans sceau d'avant reste dit : la phrase du compte change, pas lui.
+        if adoptee {
+            c.message += avis_adoptee();
+        }
     }
-    let non_lu = crate::machine::impossible_par(
-        CAT,
-        crate::modele::Raison::Droits,
-        trf!(
-            "Fichiers critiques non vérifiés sans droits d'administrateur : {}. Un fichier ajouté ou changé là n'est pas vu par ce bilan ; ce qui donne les droits d'administrateur (sudoers.d) en fait partie.",
-            "Critical files not checked without administrator rights: {}. A file added or changed there is not seen by this check; what grants administrator rights (sudoers.d) is part of it.",
-            resume(&non_lus, 4, ", ")
-        ),
-    );
+    let non_lu = crate::machine::impossible_par(CAT, crate::modele::Raison::Droits, phrase_non_lue(&non_lus));
     vec![c, non_lu]
 }
 
-/// Ce que le bilan ne peut pas comparer : un dossier suivi qui ne se liste pas (/etc/sudoers.d sans droits root :
-/// ses fichiers ne sont ni dans la référence ni dans l'état actuel), et un fichier qui donne des droits
-/// (`donne_des_droits`) suivi seulement par sa taille et sa date (`meta:` : un changement qui garde la taille et
-/// remet la date passe). Montrés rendus inoffensifs.
+/// La partie non lue, dite pareil au bilan et à « vanguard integrite ».
+fn phrase_non_lue(non_lus: &[String]) -> String {
+    trf!(
+        "Fichiers critiques non vérifiés sans droits d'administrateur : {}. Un fichier ajouté ou changé là n'est pas vu ici ; ce qui donne les droits d'administrateur (sudoers.d) en fait partie.",
+        "Critical files not checked without administrator rights: {}. A file added or changed there is not seen here; what grants administrator rights (sudoers.d) is part of it.",
+        resume(non_lus, 4, ", ")
+    )
+}
+
+/// « N fichiers identiques à la référence », à « vanguard integrite » : seulement ceux lus en entier quand une partie
+/// n'a pas pu l'être (`partie_non_lue`, dite juste après).
+fn identiques(actuel: &Etat, non_lus: &[String]) -> String {
+    if non_lus.is_empty() {
+        trf!(
+            "{} fichiers identiques à la référence.",
+            "{} files identical to the reference.",
+            actuel.len()
+        )
+    } else {
+        trf!(
+            "{} fichiers lus identiques à la référence.",
+            "{} files read identical to the reference.",
+            fichiers_lus(actuel)
+        )
+    }
+}
+
+/// Les fichiers lus en entier (empreinte BLAKE3), sans ceux suivis par leur taille et leur date (`meta:`).
+fn fichiers_lus(actuel: &Etat) -> usize {
+    actuel.values().filter(|h| !h.starts_with("meta:")).count()
+}
+
+/// Ce que Vanguard ne peut pas comparer en entier : un dossier suivi qui ne se liste pas (/etc/sudoers.d sans droits
+/// root : ses fichiers ne sont ni dans la référence ni dans l'état actuel), et tout fichier suivi seulement par sa
+/// taille et sa date (`meta:` : /etc/shadow, /etc/gshadow, /etc/sudoers sans droits root ; un changement qui garde
+/// la taille et remet la date passe). Ceux qui donnent des droits (`donne_des_droits`) d'abord. Montrés rendus
+/// inoffensifs.
 fn partie_non_lue(actuel: &Etat, dossiers_non_lus: &[String]) -> Vec<String> {
+    let mut meta: Vec<&String> = actuel
+        .iter()
+        .filter(|(_, h)| h.starts_with("meta:"))
+        .map(|(f, _)| f)
+        .collect();
+    meta.sort_by_key(|f| !donne_des_droits(f));
     dossiers_non_lus
         .iter()
         .map(|d| trf!("{} (dossier non listé)", "{} (folder not listed)", affichable(d)))
-        .chain(
-            actuel
-                .iter()
-                .filter(|(f, h)| donne_des_droits(f) && h.starts_with("meta:"))
-                .map(|(f, _)| {
-                    trf!(
-                        "{} (taille et date seulement)",
-                        "{} (size and date only)",
-                        affichable(f)
-                    )
-                }),
-        )
+        .chain(meta.into_iter().map(|f| {
+            trf!(
+                "{} (taille et date seulement)",
+                "{} (size and date only)",
+                affichable(f)
+            )
+        }))
         .collect()
+}
+
+/// L'avis d'une référence acceptée sans sceau d'avant (`Reference::Adoptee`).
+fn avis_adoptee() -> &'static str {
+    tr!(
+        " Référence acceptée telle quelle, sans sceau d'avant (voir l'état de Vanguard).",
+        " Reference accepted as it was, without an earlier seal (see Vanguard's state)."
+    )
 }
 
 /// Le constat d'après la référence retrouvée ; l'état actuel n'est lu que s'il y a de quoi comparer.
@@ -344,10 +383,7 @@ fn constat_de(reference: Reference, actuel: impl FnOnce() -> Etat) -> Constat {
     };
     let mut c = juger(reference.len(), &comparer(&reference, &actuel()));
     if adoptee {
-        c.message += tr!(
-            " Référence acceptée telle quelle, sans sceau d'avant (voir l'état de Vanguard).",
-            " Reference accepted as it was, without an earlier seal (see Vanguard's state)."
-        );
+        c.message += avis_adoptee();
     }
     c
 }
@@ -514,17 +550,24 @@ pub fn verifier(accepter: bool) {
         ),
         Reference::Valable(r) | Reference::Adoptee(r) if !accepter => {
             let e = comparer(&r, &actuel);
+            // La partie non lue dite comme au bilan : jamais « N fichiers identiques » en comptant ce qui n'a pas pu
+            // être lu en entier (`partie_non_lue`).
+            let non_lus = partie_non_lue(&actuel, &dossiers_illisibles(&cibles()));
             if e.vide() {
-                trp!(
-                    "  {VERT}✔{RESET} {} fichiers identiques à la référence.",
-                    "  {VERT}✔{RESET} {} files identical to the reference.",
-                    actuel.len()
-                );
+                println!("  {VERT}✔{RESET} {}", identiques(&actuel, &non_lus));
             } else {
                 afficher(&e);
                 trp!(
                     "\n  {DISCRET}Après une mise à jour du système, c'est normal : « vanguard integrite --accepter » prend cet état comme nouvelle référence.{RESET}",
                     "\n  {DISCRET}After a system update, this is normal: “vanguard integrity --accept” takes this state as the new reference.{RESET}"
+                );
+            }
+            if !non_lus.is_empty() {
+                afficher_aligne(
+                    &format!("  {}⚠{RESET} ", couleur(Niveau::Moyen)),
+                    &phrase_non_lue(&non_lus),
+                    4,
+                    "",
                 );
             }
             // Jamais refaite toute seule : identique à l'état actuel, une référence réécrite par un programme serait
@@ -976,17 +1019,41 @@ mod tests {
         assert!(!c[0].message.starts_with("3 "), "{}", c[0].message);
         assert!(!c[1].verifie, "{}", c[1].message);
         assert!(c[1].message.contains("/etc/sudoers.d"), "{}", c[1].message);
-        // Les fichiers qui donnent des droits ne sont nommés que sous Linux (`donne_des_droits`).
-        if cfg!(target_os = "linux") {
-            assert!(c[1].message.contains("/etc/sudoers (taille"), "{}", c[1].message);
-        }
-        // Un fichier banal suivi par sa taille n'est pas dit : seul ce qui donne des droits l'est.
-        assert!(!c[1].message.contains("/etc/fstab"), "{}", c[1].message);
+        // Tout fichier suivi par sa taille et sa date seulement est nommé (shadow, gshadow, sudoers), et compté à
+        // part : « 1 fichiers critiques lus », pas 3.
+        assert!(c[1].message.contains("/etc/sudoers (taille"), "{}", c[1].message);
+        assert!(c[1].message.contains("/etc/fstab (taille"), "{}", c[1].message);
+        assert!(c[0].message.starts_with("1 fichiers critiques lus"), "{}", c[0].message);
+        // La commande dit la même chose : jamais « 3 fichiers identiques » quand une partie n'est pas lue.
+        let non_lus_cmd = partie_non_lue(&etat, &non_lus);
+        assert_eq!(
+            identiques(&etat, &non_lus_cmd),
+            "1 fichiers lus identiques à la référence."
+        );
+        assert!(phrase_non_lue(&non_lus_cmd).contains("/etc/sudoers.d (dossier non listé)"));
+        // Sans dossier non listé, un seul fichier « meta: » (shadow, sur un poste sans sudo) suffit à le dire.
+        let ombre: Etat = [
+            ("/etc/hosts".to_string(), "b3:aa".to_string()),
+            ("/etc/shadow".to_string(), "meta:10:1".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let c = constats_de(Reference::Valable(ombre.clone()), || ombre.clone(), &[]);
+        assert_eq!(c.len(), 2, "{:?}", c.iter().map(|c| &c.message).collect::<Vec<_>>());
+        assert!(c[1].message.contains("/etc/shadow (taille"), "{}", c[1].message);
+        assert_eq!(
+            identiques(&ombre, &partie_non_lue(&ombre, &[])),
+            "1 fichiers lus identiques à la référence."
+        );
+        // Une référence adoptée (sans sceau d'avant) garde son avis quand une partie n'est pas lue.
+        let c = constats_de(Reference::Adoptee(etat.clone()), || etat.clone(), &non_lus);
+        assert!(c[0].message.contains("sans sceau d'avant"), "{}", c[0].message);
         // Tout lu : un seul constat, sain.
         let lisible: Etat = [("/etc/hosts".to_string(), "b3:aa".to_string())].into_iter().collect();
         let c = constats_de(Reference::Valable(lisible.clone()), || lisible.clone(), &[]);
         assert_eq!(c.len(), 1);
         assert!(c[0].message.contains("identiques"), "{}", c[0].message);
+        assert_eq!(identiques(&lisible, &[]), "1 fichiers identiques à la référence.");
         // Sans référence, rien n'est comparé : rien de plus à dire.
         assert_eq!(constats_de(Reference::Absente, Etat::new, &non_lus).len(), 1);
     }
