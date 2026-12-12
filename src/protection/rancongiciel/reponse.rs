@@ -633,7 +633,7 @@ mod tests {
         });
         let _ = racine.kill();
         let _ = racine.wait();
-        let pids = gel.map(|g| g.pids()).unwrap_or_default();
+        let pids = gel.map_or_default(|g| g.pids());
         assert!(pids.contains(&r), "la racine n'est pas gelée : {pids:?}");
         assert!(!pids.contains(&z), "un zombie gelé : {pids:?}");
     }
