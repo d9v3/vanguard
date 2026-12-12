@@ -595,10 +595,12 @@ fn plugins_html(h: &mut String, gardes: &[crate::plugins::sortie::Gardes]) {
 /// La ligne d'un constat : badge, catégorie, message, marche à suivre. Un constat non vérifié (de la machine comme de
 /// l'audit du réseau) porte son propre badge : jamais « OK », jamais une simple information.
 fn ligne_constat(h: &mut String, c: &Constat) {
-    let badge = if c.verifie {
-        badge(c.probleme)
-    } else {
-        badge_non_verifie()
+    // Un non vérifié qui porte un doute (moyen ou plus) garde son niveau à côté du badge, comme le Markdown
+    // (« NON VÉRIFIÉ, ÉLEVÉ ») : le rapport partagé dit lesquels sont des doutes à lever.
+    let badge = match (c.verifie, c.probleme) {
+        (true, n) => badge(n),
+        (false, Some(n)) if n >= Niveau::Moyen => format!("{}{}", badge_non_verifie(), badge(Some(n))),
+        (false, _) => badge_non_verifie(),
     };
     let _ = write!(
         h,
@@ -1188,13 +1190,7 @@ fn notes_html(h: &mut String, audit: Option<&Audit>, reseau: Option<&Rapport>, a
 /// Le suivi d'un bilan à l'autre : la courbe des notes, l'état de la chaîne de l'historique et ce que Vanguard a
 /// changé.
 fn suivi_html(h: &mut String) {
-    if let Some(svg) = crate::historique::courbe(&crate::historique::charger()) {
-        let _ = trw!(
-            h,
-            "<h2>Évolution des notes</h2><div class=carte>{svg}<div class=meta><span style=\"color:var(--info)\">●</span> cet ordinateur · <span style=\"color:var(--ok)\">●</span> réseau (30 derniers bilans complets)</div></div>",
-            "<h2>Grade history</h2><div class=carte>{svg}<div class=meta><span style=\"color:var(--info)\">●</span> this computer · <span style=\"color:var(--ok)\">●</span> network (last 30 full checks)</div></div>"
-        );
-    }
+    courbe_html(h, &crate::historique::charger());
 
     if let Some(etat) = crate::historique::etat_chaine() {
         let _ = write!(h, "<p class=meta>{}</p>", esc(&etat));
@@ -1207,6 +1203,31 @@ fn suivi_html(h: &mut String) {
             esc(&derniere)
         );
     }
+}
+
+/// La courbe « Évolution des notes » de `historique`, et sous elle, quand elle mêle deux calculs de la note, que l'écart
+/// avant/après le trait pointillé vient en partie du calcul (le terminal le dit une fois, le rapport à chaque fois).
+fn courbe_html(h: &mut String, historique: &[crate::historique::Bilan]) {
+    let Some(svg) = crate::historique::courbe(historique) else {
+        return;
+    };
+    let derniers = historique
+        .get(historique.len().saturating_sub(30)..)
+        .unwrap_or_default();
+    let calcul = if crate::historique::premier_du_nouveau_calcul(derniers).is_some() {
+        trf!(
+            "<div class=meta>Trait pointillé : calcul de la note changé (Vanguard {}) ; l'écart avant/après vient en partie du calcul, pas de l'ordinateur.</div>",
+            "<div class=meta>Dashed line: grade calculation changed (Vanguard {}); the gap before/after comes partly from the calculation, not the computer.</div>",
+            env!("CARGO_PKG_VERSION")
+        )
+    } else {
+        String::new()
+    };
+    let _ = trw!(
+        h,
+        "<h2>Évolution des notes</h2><div class=carte>{svg}<div class=meta><span style=\"color:var(--info)\">●</span> cet ordinateur · <span style=\"color:var(--ok)\">●</span> réseau (30 derniers bilans complets)</div>{calcul}</div>",
+        "<h2>Grade history</h2><div class=carte>{svg}<div class=meta><span style=\"color:var(--info)\">●</span> this computer · <span style=\"color:var(--ok)\">●</span> network (last 30 full checks)</div>{calcul}</div>"
+    );
 }
 
 /// La section du réseau : son titre, une carte par appareil, puis les compléments du scan.
@@ -1692,6 +1713,53 @@ mod tests {
         }
         assert!(m.contains("[NON VÉRIFIÉ]"), "{m}");
         assert!(html(Some(&audit), None, None).contains("NON VÉRIFIÉ"));
+        // Un doute (non vérifié, moyen) garde son niveau à côté du badge, comme dans le Markdown.
+        let mut h = String::new();
+        ligne_constat(
+            &mut h,
+            &Constat {
+                verifie: false,
+                ..crate::machine::alerte("Clés SSH", Niveau::Moyen, "clé inconnue")
+            },
+        );
+        assert!(
+            h.contains(&format!("{}{}", badge_non_verifie(), badge(Some(Niveau::Moyen)))),
+            "{h}"
+        );
+        let mut h = String::new();
+        ligne_constat(&mut h, &crate::machine::impossible("SSH", "illisible"));
+        assert!(
+            h.contains(&badge_non_verifie()) && !h.contains(&badge(Some(Niveau::Info))),
+            "{h}"
+        );
+        // La courbe qui mêle deux calculs le marque (trait pointillé) et le dit dessous ; d'un seul calcul, rien.
+        let bilan = |calcul: u32, machine: u32| crate::historique::Bilan {
+            date: "2026-12-01 12:00".into(),
+            machine: Some(machine),
+            calcul,
+            ..crate::historique::Bilan::default()
+        };
+        let mut h = String::new();
+        courbe_html(
+            &mut h,
+            &[bilan(0, 20), bilan(0, 25), bilan(crate::historique::CALCUL, 45)],
+        );
+        assert!(
+            h.contains("stroke-dasharray") && h.contains("calcul de la note changé"),
+            "{h}"
+        );
+        let mut h = String::new();
+        courbe_html(
+            &mut h,
+            &[
+                bilan(crate::historique::CALCUL, 40),
+                bilan(crate::historique::CALCUL, 45),
+            ],
+        );
+        assert!(
+            !h.contains("stroke-dasharray") && !h.contains("calcul de la note changé"),
+            "{h}"
+        );
         // Des projets jugés, rien de prouvé, une réserve sur deux : « pas de note », et pas de Global.
         let mut sans_note = audit.constats.clone();
         sans_note.push(Constat {

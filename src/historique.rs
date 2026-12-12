@@ -1145,8 +1145,8 @@ pub fn afficher_lecture(avant: &Bilan, audit: Option<&Audit>) {
     afficher_calcul_change(avant);
     if let Some((n, points, grave)) = audit.and_then(|a| nouvelles_regles(avant, a)) {
         trp!(
-            "  {GRIS}{n} règle(s) ajoutée(s) à Vanguard depuis le dernier bilan : −{points} point(s).{RESET}",
-            "  {GRIS}{n} rule(s) added to Vanguard since the last check: −{points} point(s).{RESET}"
+            "  {GRIS}{n} règle(s) ajoutée(s) à Vanguard depuis le dernier bilan : −{points} point(s) à la note de cet ordinateur.{RESET}",
+            "  {GRIS}{n} rule(s) added to Vanguard since the last check: −{points} point(s) from this computer's grade.{RESET}"
         );
         if grave {
             trp!(
@@ -1281,6 +1281,15 @@ fn changements(avant: &Bilan, apres: &Bilan) -> (String, Vec<String>) {
     (titre_, lignes)
 }
 
+/// Dans les bilans tracés, le premier du calcul courant (`CALCUL`) qui suit un bilan d'un autre calcul : là où la
+/// courbe mêle deux calculs.
+pub fn premier_du_nouveau_calcul(bilans: &[Bilan]) -> Option<usize> {
+    bilans
+        .windows(2)
+        .position(|p| matches!(p, [avant, apres] if avant.calcul < CALCUL && apres.calcul == CALCUL))
+        .map(|i| i.saturating_add(1))
+}
+
 /// Courbe des notes (SVG intégré, couleurs du thème clair ou sombre) ; `None` s'il y a moins de deux bilans.
 /// Le réseau et son audit ne sont tracés que pour le réseau du dernier bilan.
 pub fn courbe(historique: &[Bilan]) -> Option<String> {
@@ -1320,6 +1329,17 @@ pub fn courbe(historique: &[Bilan]) -> Option<String> {
             "<line x1={marge} x2={} y1={y0:.1} y2={y0:.1} style=\"stroke:var(--bord)\"/><text x=4 y={:.1} style=\"fill:var(--doux);font-size:11px\">{lettre}</text>",
             largeur - marge,
             y0 + 4.0
+        );
+    }
+    // Le changement de calcul de la note (`CALCUL`) : un trait pointillé au premier bilan du nouveau calcul, pour que
+    // l'écart qui en vient ne passe pas pour un changement de l'ordinateur (dit aussi sous la courbe).
+    if let Some(i) = premier_du_nouveau_calcul(derniers) {
+        let x = marge + f64::from(u32::try_from(i).unwrap_or(u32::MAX)) * pas;
+        let _ = write!(
+            svg,
+            "<line x1={x:.1} x2={x:.1} y1={marge} y2={} style=\"stroke:var(--doux);stroke-dasharray:4 3\"><title>{}</title></line>",
+            hauteur - marge,
+            tr!("Calcul de la note changé", "Grade calculation changed")
         );
     }
     let mut serie = |valeurs: Vec<Option<u32>>, couleur: &str, nom: &str| {
