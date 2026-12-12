@@ -6,6 +6,7 @@ use std::fmt::Write;
 use std::path::PathBuf;
 
 use crate::audit::AuditReseau;
+use crate::audit::score::NoteDuBilan;
 use crate::machine::{Audit, Constat};
 use crate::reseau::Rapport;
 use crate::risk::{Niveau, note};
@@ -306,6 +307,46 @@ fn complements_scan_markdown(m: &mut String, r: &Rapport) {
     }
 }
 
+/// Les notes du Bilan global, dans l'ordre (cet ordinateur, projets de code, réseau, audit du réseau), telles que
+/// `audit::score::globale_du_bilan` les attend.
+pub(crate) fn notes_du_bilan(
+    audit: Option<&Audit>,
+    reseau: Option<&Rapport>,
+    audit_reseau: Option<&AuditReseau>,
+) -> [NoteDuBilan; 4] {
+    [
+        audit.map_or(NoteDuBilan::SansObjet, Audit::note_machine_attendue),
+        audit.map_or(NoteDuBilan::SansObjet, Audit::note_projets_attendue),
+        reseau.map_or(NoteDuBilan::SansObjet, |r| NoteDuBilan::Valeur(r.score_global)),
+        audit_reseau.map_or(NoteDuBilan::SansObjet, |a| NoteDuBilan::attendue(a.score)),
+    ]
+}
+
+/// Le Global du bilan, le même au terminal, dans le HTML et dans le Markdown (`audit::score::globale_du_bilan`).
+pub(crate) fn note_globale(
+    audit: Option<&Audit>,
+    reseau: Option<&Rapport>,
+    audit_reseau: Option<&AuditReseau>,
+) -> Option<u32> {
+    crate::audit::score::globale_du_bilan(&notes_du_bilan(audit, reseau, audit_reseau))
+}
+
+/// Ce qui se dit sous les notes de la machine et des projets, en texte simple : points rendus par les choix
+/// « normal », plafond atteint (sous chaque note), puis les non vérifiés de la machine, comme au terminal.
+fn lignes_sous_les_notes(a: &Audit) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let machine = if a.fiable() {
+        crate::machine::sous_la_note(a.rendus_normal.machine, a.sans_points_machine())
+    } else {
+        Vec::new()
+    };
+    let projets = if a.note_projets().is_some() {
+        crate::machine::sous_la_note(a.rendus_normal.projets, a.sans_points_projets())
+    } else {
+        Vec::new()
+    };
+    (machine, projets, crate::machine::texte_non_verifies(a))
+}
+
 /// Rapport en Markdown, sans couleur ni code : il se lit avec `cat`, un éditeur de texte ou sur un téléphone.
 pub fn markdown(audit: Option<&Audit>, reseau: Option<&Rapport>, audit_reseau: Option<&AuditReseau>) -> String {
     let mut m = String::new();
@@ -317,17 +358,64 @@ pub fn markdown(audit: Option<&Audit>, reseau: Option<&Rapport>, audit_reseau: O
         env!("CARGO_PKG_VERSION")
     );
     let ligne_note = |quoi: &str, score: u32| format!("- {quoi} : **{}** ({score}/100)\n", note(score));
-    if let Some(a) = audit.filter(|a| a.fiable()) {
-        m += &ligne_note(tr!("Cet ordinateur", "This computer"), a.score);
+    let sous = |lignes: &[String]| -> String {
+        lignes.iter().fold(String::new(), |mut t, l| {
+            let _ = writeln!(t, "  - {l}");
+            t
+        })
+    };
+    let (sous_machine, sous_projets, non_verifies) = audit.map_or_default(lignes_sous_les_notes);
+    match audit.map_or(NoteDuBilan::SansObjet, Audit::note_machine_attendue) {
+        NoteDuBilan::Valeur(n) => {
+            m += &ligne_note(tr!("Cet ordinateur", "This computer"), n);
+            m += &sous(&sous_machine);
+        }
+        NoteDuBilan::Manque => {
+            let _ = trwln!(
+                m,
+                "- Cet ordinateur : pas de note (vérifications impossibles)",
+                "- This computer: no grade (checks could not be done)"
+            );
+        }
+        NoteDuBilan::SansObjet => {}
     }
-    if let Some(p) = audit.and_then(Audit::note_projets) {
-        m += &ligne_note(tr!("Projets de code", "Code projects"), p);
+    match audit.map_or(NoteDuBilan::SansObjet, Audit::note_projets_attendue) {
+        NoteDuBilan::Valeur(p) => {
+            m += &ligne_note(tr!("Projets de code", "Code projects"), p);
+            m += &sous(&sous_projets);
+        }
+        NoteDuBilan::Manque => {
+            let _ = writeln!(m, "- {}", crate::machine::projets_sans_note());
+        }
+        NoteDuBilan::SansObjet => {}
     }
     if let Some(r) = reseau {
         m += &ligne_note(&trf!("Réseau {}", "Network {}", r.reseau), r.score_global);
     }
-    if let Some(s) = audit_reseau.and_then(|a| a.score) {
-        m += &ligne_note(tr!("Audit du réseau", "Network audit"), s);
+    match audit_reseau.map(|a| a.score) {
+        Some(Some(s)) => m += &ligne_note(tr!("Audit du réseau", "Network audit"), s),
+        Some(None) => {
+            let _ = trwln!(
+                m,
+                "- Audit du réseau : pas de note (domaines non vérifiés)",
+                "- Network audit: no grade (domains not checked)"
+            );
+        }
+        None => {}
+    }
+    match note_globale(audit, reseau, audit_reseau) {
+        Some(g) => m += &ligne_note(tr!("Global", "Overall"), g),
+        None if audit.is_some() || reseau.is_some() => {
+            let _ = trwln!(
+                m,
+                "- Global : pas de note (une des notes manque)",
+                "- Overall: no grade (one of the grades is missing)"
+            );
+        }
+        None => {}
+    }
+    for l in &non_verifies {
+        let _ = writeln!(m, "\n{}", l.trim_start());
     }
     if let Some(a) = audit {
         let _ = trwln!(m, "\n## Cet ordinateur ({})\n", "\n## This computer ({})\n", a.systeme);
@@ -335,7 +423,15 @@ pub fn markdown(audit: Option<&Audit>, reseau: Option<&Rapport>, audit_reseau: O
         let mut constats: Vec<_> = a.constats.iter().collect();
         constats.sort_by_key(|c| std::cmp::Reverse(c.probleme));
         for c in constats {
-            let etiquette = c.probleme.map_or("OK", Niveau::libelle);
+            // Un non vérifié ne retire aucun point : jamais un simple « MOYEN » ni « OK » sans le dire.
+            let etiquette = if c.verifie {
+                c.probleme.map_or("OK", Niveau::libelle).to_string()
+            } else {
+                match c.probleme.filter(|n| *n >= Niveau::Moyen) {
+                    Some(n) => format!("{}, {}", tr!("NON VÉRIFIÉ", "NOT CHECKED"), n.libelle()),
+                    None => tr!("NON VÉRIFIÉ", "NOT CHECKED").to_string(),
+                }
+            };
             let _ = writeln!(
                 m,
                 "- [{etiquette}] **{}** : {}",
@@ -470,13 +566,13 @@ fn plugins_html(h: &mut String, gardes: &[crate::plugins::sortie::Gardes]) {
     }
 }
 
-/// La ligne d'un constat : badge, catégorie, message, marche à suivre. Dans l'audit du réseau, un constat non vérifié
-/// porte son propre badge (jamais « OK », jamais une simple information).
-fn ligne_constat(h: &mut String, c: &Constat, audit: bool) {
-    let badge = if audit && !c.verifie {
-        badge_non_verifie()
-    } else {
+/// La ligne d'un constat : badge, catégorie, message, marche à suivre. Un constat non vérifié (de la machine comme de
+/// l'audit du réseau) porte son propre badge : jamais « OK », jamais une simple information.
+fn ligne_constat(h: &mut String, c: &Constat) {
+    let badge = if c.verifie {
         badge(c.probleme)
+    } else {
+        badge_non_verifie()
     };
     let _ = write!(
         h,
@@ -568,7 +664,7 @@ fn audit_html(h: &mut String, a: &AuditReseau) {
             esc(domaine.precision())
         );
         for c in &d.constats {
-            ligne_constat(h, c, true);
+            ligne_constat(h, c);
         }
         for f in crate::audit::references_du_domaine(d) {
             let _ = write!(
@@ -977,8 +1073,9 @@ fn html(audit: Option<&Audit>, reseau: Option<&Rapport>, audit_reseau: Option<&A
             "<h2>Cet ordinateur</h2><div class=carte>",
             "<h2>This computer</h2><div class=carte>"
         );
+        // Un non vérifié porte son badge, comme dans l'audit du réseau : il ne retire aucun point.
         for c in &a.constats {
-            ligne_constat(&mut h, c, false);
+            ligne_constat(&mut h, c);
         }
         h += "</div>";
     }
@@ -1008,37 +1105,65 @@ fn entete_html(h: &mut String) {
     );
 }
 
-/// Les cartes des notes : cet ordinateur, le réseau et le global (le minimum des notes).
+/// Les cartes des notes : cet ordinateur, les projets de code, le réseau et le global (`note_globale`, le même qu'au
+/// terminal) ; sous elles, ce que dit le terminal sous ses notes (points « normal », plafond, non vérifiés).
 fn notes_html(h: &mut String, audit: Option<&Audit>, reseau: Option<&Rapport>, audit_reseau: Option<&AuditReseau>) {
     // Une note de machine n'est montrée que si l'audit a vraiment pu se faire.
-    let audit_note = audit.filter(|a| a.fiable());
-    if let Some(a) = audit_note {
-        *h += &carte_note(tr!("Cet ordinateur", "This computer"), a.score);
+    match audit.map_or(NoteDuBilan::SansObjet, Audit::note_machine_attendue) {
+        NoteDuBilan::Valeur(n) => *h += &carte_note(tr!("Cet ordinateur", "This computer"), n),
+        NoteDuBilan::Manque => {
+            *h += &carte_sans_note(
+                tr!("Cet ordinateur", "This computer"),
+                tr!(
+                    "pas de note (vérifications impossibles)",
+                    "no grade (checks could not be done)"
+                ),
+            );
+        }
+        NoteDuBilan::SansObjet => {}
     }
     // Les projets de code, à côté de la machine, comptés dans le global (comme au bilan du terminal).
-    let projets = audit.and_then(Audit::note_projets);
-    if let Some(p) = projets {
-        *h += &carte_note(tr!("Projets de code", "Code projects"), p);
+    match audit.map_or(NoteDuBilan::SansObjet, Audit::note_projets_attendue) {
+        NoteDuBilan::Valeur(p) => *h += &carte_note(tr!("Projets de code", "Code projects"), p),
+        NoteDuBilan::Manque => {
+            *h += &carte_sans_note(
+                tr!("Projets de code", "Code projects"),
+                tr!(
+                    "pas de note (vérifications impossibles)",
+                    "no grade (checks could not be done)"
+                ),
+            );
+        }
+        NoteDuBilan::SansObjet => {}
     }
     if let Some(r) = reseau {
         *h += &carte_note(&trf!("Réseau {}", "Network {}", esc(&r.reseau)), r.score_global);
     }
-    if let (Some(a), Some(r)) = (audit_note, reseau) {
-        // La note de l'audit du réseau et celle des projets, quand elles existent, comptent dans le global : le
-        // minimum de toutes.
-        let global = [
-            Some(a.score),
-            Some(r.score_global),
-            audit_reseau.and_then(|x| x.score),
-            projets,
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-        .unwrap_or(a.score);
-        *h += &carte_note("Global", global);
+    match note_globale(audit, reseau, audit_reseau) {
+        Some(g) => *h += &carte_note("Global", g),
+        None if audit.is_some() || reseau.is_some() => {
+            *h += &carte_sans_note(
+                "Global",
+                tr!(
+                    "pas de note (une des notes manque)",
+                    "no grade (one of the grades is missing)"
+                ),
+            );
+        }
+        None => {}
     }
     *h += "</div>";
+    if let Some(a) = audit {
+        let (machine, projets, non_verifies) = lignes_sous_les_notes(a);
+        let mut dire = |quoi: &str, lignes: &[String]| {
+            for l in lignes {
+                let _ = write!(h, "<p class=meta>{quoi}{}</p>", esc(l.trim_start()));
+            }
+        };
+        dire(tr!("Cet ordinateur : ", "This computer: "), &machine);
+        dire(tr!("Projets de code : ", "Code projects: "), &projets);
+        dire("", &non_verifies);
+    }
 }
 
 /// Le suivi d'un bilan à l'autre : la courbe des notes, l'état de la chaîne de l'historique et ce que Vanguard a
@@ -1513,6 +1638,67 @@ mod tests {
         assert!(m.contains("(70/100)"), "{m}");
     }
 
+    /// Note NOTE-1, passe 2 : les rapports HTML et Markdown disent sous les notes ce que dit le terminal (points
+    /// rendus par « normal », plafond atteint, non vérifiés), un non vérifié de la machine porte son badge, et des
+    /// projets jugés sans note le disent (« pas de note »), sans Global.
+    #[test]
+    fn rapports_disent_ce_que_dit_le_terminal() {
+        let de = |id: &'static str, n: Niveau| Constat {
+            regle: id,
+            ..crate::machine::alerte("Persistance", n, "x")
+        };
+        let mut constats = vec![Constat {
+            regle: "LNX-PFE-001",
+            ..crate::machine::ok("Pare-feu", "actif")
+        }];
+        constats.extend((0..4).map(|_| de("LNX-PRS-002", Niveau::Eleve)));
+        constats.extend((0..6).map(|_| de("LNX-RES-001", Niveau::Info)));
+        constats.push(crate::machine::impossible("SSH", "illisible"));
+        let audit = Audit {
+            systeme: "Linux",
+            rendus_normal: crate::machine::RendusNormal {
+                machine: 15,
+                projets: 0,
+            },
+            score: 70,
+            constats,
+        };
+        let mut h = String::new();
+        notes_html(&mut h, Some(&audit), None, None);
+        let m = markdown(Some(&audit), None, None);
+        for texte in [&h, &m] {
+            assert!(texte.contains("15 point(s) rendu(s)"), "{texte}");
+            assert!(texte.contains("plafond de la règle atteint : 2 constat(s)"), "{texte}");
+            assert!(texte.contains("1 non vérifié(s)"), "{texte}");
+        }
+        assert!(m.contains("[NON VÉRIFIÉ]"), "{m}");
+        assert!(html(Some(&audit), None, None).contains("NON VÉRIFIÉ"));
+        // Des projets jugés, rien de prouvé, une réserve sur deux : « pas de note », et pas de Global.
+        let mut sans_note = audit.constats.clone();
+        sans_note.push(Constat {
+            regle: "COM-CHN-002",
+            ..crate::machine::ok("Chaîne de développement", "x")
+        });
+        sans_note.push(Constat {
+            regle: "COM-CHN-002",
+            ..crate::machine::impossible("Chaîne de développement", "hors ligne")
+        });
+        let audit = Audit {
+            constats: sans_note,
+            ..audit
+        };
+        let mut h = String::new();
+        notes_html(&mut h, Some(&audit), None, None);
+        let m = markdown(Some(&audit), None, None);
+        assert!(m.contains(crate::machine::projets_sans_note()), "{m}");
+        assert!(
+            h.contains("Projets de code") && h.contains("pas de note (vérifications impossibles)"),
+            "{h}"
+        );
+        assert!(m.contains("Global : pas de note"), "{m}");
+        assert!(h.contains("Global</div><div class=\"score\">pas de note"), "{h}");
+    }
+
     /// L'audit du réseau dans le rapport : six cartes (note ou incomplet), les constats de chaque domaine avec leur
     /// badge (« non vérifié » à part), les références des règles qui ont alerté, puis les redirections UPnP et
     /// l'empoisonneur du scan, absents du rapport jusqu'ici ; un texte piégé reste du texte.
@@ -1611,9 +1797,10 @@ mod tests {
             page.contains("<h2>Audit du réseau « &lt;i&gt;Salon&lt;/i&gt; »</h2>"),
             "{page}"
         );
-        // Six cartes de l'audit, plus celle du réseau en tête.
-        assert_eq!(page.matches("<div class=\"note ").count(), 7);
-        assert_eq!(page.matches("class=\"note nonote\"").count(), 5);
+        // Six cartes de l'audit, plus celle du réseau en tête, et le Global : sans note, l'audit du réseau n'en ayant
+        // pas (une note attendue qui manque n'est jamais ignorée).
+        assert_eq!(page.matches("<div class=\"note ").count(), 8);
+        assert_eq!(page.matches("class=\"note nonote\"").count(), 6);
         assert!(page.contains("<h3>Appareils — C (70/100)</h3>"));
         assert!(page.contains("NON VÉRIFIÉ") && page.contains("<h3>Non vérifié (6)</h3>"));
         assert!(page.contains("COM-APP-001 · objet joignable depuis Internet"), "{page}");

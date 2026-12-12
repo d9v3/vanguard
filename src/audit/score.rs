@@ -1,6 +1,6 @@
 //! La note, en un seul calcul pour le bilan de la machine, la note des projets de code et chaque domaine de l'audit
 //! du réseau : 100 moins les pénalités des constats VÉRIFIÉS (`Niveau::penalite`), plafonnées par règle, bornée à 0 ;
-//! et pas de note quand plus du tiers des vérifications n'a pas pu se faire (le garde-fou d'`Audit::fiable`), sinon
+//! et pas de note dès qu'un tiers des vérifications n'a pas pu se faire (le garde-fou d'`Audit::fiable`), sinon
 //! un domaine peu vérifié obtiendrait un « A » rassurant. La note de l'audit est la plus basse des six, et aucune dès
 //! qu'un domaine n'en a pas.
 //!
@@ -19,11 +19,12 @@ use crate::risk::Niveau;
 
 /// Ce qu'une règle retire au plus, d'après son pire constat vérifié et son nombre de critiques : la pénalité du
 /// niveau au-dessus. Une règle rend un constat par objet (un par port, par clé, par bibliothèque) : sans plafond, dix
-/// bibliothèques vieillies d'une même règle (10 × 5) pesaient plus qu'un pare-feu éteint (30). Le plafond dit
+/// bibliothèques touchées par une faille moyenne, d'une même règle (10 × 5), pesaient plus qu'un pare-feu éteint (30). Le plafond dit
 /// « beaucoup de moyens d'une même sorte valent un élevé, beaucoup d'élevés valent un critique » :
 /// - moyen : 15 (un élevé) ;
 /// - élevé : 30 (un critique) ;
-/// - critique : 30, plus 15 par critique de plus : plusieurs critiques d'une même règle mènent toujours à F.
+/// - critique : 30, plus 15 par critique de plus : deux critiques d'une même règle retirent 45, trois 60 (D), quatre
+///   75 (F) ; sans plafond, trois en retiraient 90.
 ///
 /// Le plafond n'est jamais sous la pénalité du pire constat : un élevé vérifié retire toujours au moins 15 points,
 /// un critique au moins 30. Chaque constat reste affiché.
@@ -62,6 +63,71 @@ pub fn score<'a>(constats: impl IntoIterator<Item = &'a Constat>) -> u32 {
         .map(|&(somme, pire, critiques)| somme.min(plafond(pire, critiques)))
         .fold(sans_regle, u32::saturating_add);
     100u32.saturating_sub(retire)
+}
+
+/// Les constats vérifiés qui ne retirent plus aucun point parce que leur règle a atteint son plafond (`plafond`) :
+/// rangés du plus grave au moins grave, ceux qui arrivent quand la règle a déjà retiré tout son plafond. Dits sous
+/// la note (« plafond de la règle atteint »), pour qu'un constat de plus sous une règle pleine ne passe pas pour
+/// pesé. Un constat sans règle n'est jamais plafonné.
+pub fn sans_points<'a>(constats: impl IntoIterator<Item = &'a Constat>) -> usize {
+    let mut par_regle: BTreeMap<&str, Vec<Niveau>> = BTreeMap::new();
+    for c in constats.into_iter().filter(|c| c.verifie && !c.regle.is_empty()) {
+        if let Some(n) = c.probleme.filter(|n| n.penalite() > 0) {
+            par_regle.entry(c.regle).or_default().push(n);
+        }
+    }
+    par_regle
+        .into_values()
+        .map(|mut niveaux| {
+            niveaux.sort_unstable_by(|a, b| b.cmp(a));
+            let critiques = niveaux.iter().filter(|n| **n == Niveau::Critique).count();
+            let pire = niveaux.first().copied().unwrap_or(Niveau::Info);
+            let plafond = plafond(pire, u32::try_from(critiques).unwrap_or(u32::MAX));
+            let mut retire = 0u32;
+            niveaux
+                .iter()
+                .filter(|n| {
+                    let plein = retire >= plafond;
+                    retire = retire.saturating_add(n.penalite());
+                    plein
+                })
+                .count()
+        })
+        .fold(0, usize::saturating_add)
+}
+
+/// Une note du Bilan global : sans objet ici (pas de scan du réseau, aucun projet de code), attendue mais qui manque
+/// (trop de vérifications impossibles), ou sa valeur.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteDuBilan {
+    SansObjet,
+    Manque,
+    Valeur(u32),
+}
+
+impl NoteDuBilan {
+    /// `Valeur(n)` pour `Some(n)`, `Manque` pour `None` : une note attendue.
+    pub fn attendue(note: Option<u32>) -> NoteDuBilan {
+        note.map_or(NoteDuBilan::Manque, NoteDuBilan::Valeur)
+    }
+}
+
+/// La note du Bilan global : le minimum des notes ; aucune dès qu'une note attendue manque (une note absente n'est
+/// jamais ignorée en silence : le Global d'une machine sans note serait celui des seuls projets), ni sans aucune
+/// note. Le terminal, le rapport HTML et le Markdown passent tous par elle.
+pub fn globale_du_bilan(notes: &[NoteDuBilan]) -> Option<u32> {
+    let mut presentes = Vec::new();
+    for n in notes {
+        match n {
+            NoteDuBilan::SansObjet => {}
+            NoteDuBilan::Manque => return None,
+            NoteDuBilan::Valeur(v) => presentes.push(Some(*v)),
+        }
+    }
+    if presentes.is_empty() {
+        return None;
+    }
+    globale(&presentes)
 }
 
 /// Le nombre de vérifications qui n'ont pas pu se faire.
@@ -274,6 +340,43 @@ mod tests {
             Some(95)
         );
         assert_eq!(noter(&[ok("Postes", "a")]), Some(100));
+    }
+
+    /// Ce qui est dit sous la note : les constats au-delà du plafond de leur règle.
+    #[test]
+    fn constats_sans_points_au_plafond() {
+        // Sept moyens d'une règle : trois remplissent les 15 points, quatre de plus sans points.
+        assert_eq!(sans_points(&plusieurs("COM-CHN-002", Niveau::Moyen, 7)), 4);
+        // Deux moyens : sous le plafond.
+        assert_eq!(sans_points(&plusieurs("COM-CHN-002", Niveau::Moyen, 2)), 0);
+        // Un critique et deux élevés : le critique remplit le plafond, les deux élevés ne pèsent pas.
+        let mut c = plusieurs("LNX-PRS-002", Niveau::Eleve, 2);
+        c.push(de("LNX-PRS-002", Niveau::Critique));
+        assert_eq!(sans_points(&c), 2);
+        // Sans règle, non vérifié ou information : jamais compté.
+        assert_eq!(sans_points(&plusieurs("", Niveau::Moyen, 7)), 0);
+        let mut doutes = plusieurs("COM-CHN-002", Niveau::Moyen, 7);
+        for d in &mut doutes {
+            d.verifie = false;
+        }
+        assert_eq!(sans_points(&doutes), 0);
+        assert_eq!(sans_points(&plusieurs("COM-CHN-002", Niveau::Info, 9)), 0);
+    }
+
+    /// Le Global : le minimum des notes, aucune dès qu'une note attendue manque, aucune sans note du tout.
+    #[test]
+    fn global_du_bilan_jamais_une_note_ignoree() {
+        use NoteDuBilan::{Manque, SansObjet, Valeur};
+        assert_eq!(
+            globale_du_bilan(&[Valeur(85), Valeur(70), SansObjet, SansObjet]),
+            Some(70)
+        );
+        // La machine sans note : pas de Global avec la seule note des projets.
+        assert_eq!(globale_du_bilan(&[Manque, Valeur(100), SansObjet, SansObjet]), None);
+        // Les projets attendus sans note : pas de Global non plus.
+        assert_eq!(globale_du_bilan(&[Valeur(85), Manque, SansObjet, SansObjet]), None);
+        assert_eq!(globale_du_bilan(&[SansObjet, SansObjet]), None);
+        assert_eq!(NoteDuBilan::attendue(None), Manque);
     }
 
     #[test]

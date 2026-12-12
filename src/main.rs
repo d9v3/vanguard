@@ -247,7 +247,7 @@ impl Session {
         titre(tr!("Bilan global", "Overall result"));
         let m = self.audit.as_ref().filter(|a| a.fiable()).map(|a| a.score);
         // Les projets de code, à côté de la machine et comptés dans le Global : leurs failles ne disparaissent pas.
-        let projets = self.audit.as_ref().and_then(Audit::note_projets);
+        let projets = self.audit.as_ref().map(Audit::note_projets_attendue);
         let r = self.reseau.as_ref().map(|r| r.score_global);
         let audit_reseau = self.audit_reseau.as_ref().and_then(|a| a.score);
         match m {
@@ -257,8 +257,10 @@ impl Session {
                 "  This computer: no grade (checks could not be done)"
             ),
         }
-        if let Some(p) = projets {
-            afficher_note(tr!("Projets de code", "Code projects"), p);
+        match projets {
+            Some(audit::score::NoteDuBilan::Valeur(p)) => afficher_note(tr!("Projets de code", "Code projects"), p),
+            Some(audit::score::NoteDuBilan::Manque) => println!("  {}", machine::projets_sans_note()),
+            Some(audit::score::NoteDuBilan::SansObjet) | None => {}
         }
         if let Some(r) = r {
             afficher_note(tr!("Réseau", "Network"), r);
@@ -271,8 +273,13 @@ impl Session {
             ),
             (None, _) => {}
         }
-        if let Some(g) = [m, projets, r, audit_reseau].into_iter().flatten().min() {
-            afficher_note(tr!("Global", "Overall"), g);
+        // Le Global, calculé comme dans les rapports : aucune dès qu'une note attendue manque, jamais ignorée en silence.
+        match rapport::note_globale(self.audit.as_ref(), self.reseau.as_ref(), self.audit_reseau.as_ref()) {
+            Some(g) => afficher_note(tr!("Global", "Overall"), g),
+            None => trp!(
+                "  Global : pas de note (une des notes manque)",
+                "  Overall: no grade (one of the grades is missing)"
+            ),
         }
         let (precedent, nouveau) =
             historique::enregistrer_complet(self.audit.as_ref(), self.reseau.as_ref(), self.audit_reseau.as_ref());

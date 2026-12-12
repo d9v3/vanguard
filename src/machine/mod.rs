@@ -280,17 +280,57 @@ pub struct RendusNormal {
 }
 
 impl Audit {
-    /// La note des projets de code (`REGLES_PROJETS`), à côté de celle de la machine : `None` quand aucune de ces
-    /// règles n'a rien jugé ici (aucun projet, absence prouvée), ou quand un tiers ou plus de leurs vérifications n'a
-    /// pas pu se faire (comme `fiable`).
-    pub fn note_projets(&self) -> Option<u32> {
-        let juges: Vec<Constat> = self
-            .constats
+    /// Les constats qui jugent les projets de code (`REGLES_PROJETS`), sans les « sans objet » (aucun projet).
+    fn juges_projets(&self) -> Vec<&Constat> {
+        self.constats
             .iter()
             .filter(|c| des_projets(c) && !matches!(c.etat(), Etat::SansObjet(_)))
-            .cloned()
-            .collect();
-        crate::audit::score::noter(&juges)
+            .collect()
+    }
+
+    /// La note des projets de code (`REGLES_PROJETS`), à côté de celle de la machine : `None` quand aucune de ces
+    /// règles n'a rien jugé ici (aucun projet, absence prouvée), ou quand rien n'y est prouvé et qu'un tiers ou plus
+    /// de leurs vérifications n'a pas pu se faire (comme `fiable`). Dès qu'un problème y est VÉRIFIÉ, la note se
+    /// calcule : une note basse prouvée reste vraie, même quand le reste n'a pas pu être vérifié ; sinon une faille
+    /// du catalogue KEV accompagnée d'une simple réserve (hors ligne) ne pesait sur aucune note.
+    pub fn note_projets(&self) -> Option<u32> {
+        let juges = self.juges_projets();
+        let prouve = juges
+            .iter()
+            .any(|c| c.verifie && c.probleme.is_some_and(|n| n >= Niveau::Moyen));
+        if prouve {
+            Some(crate::audit::score::score(juges))
+        } else {
+            let juges: Vec<Constat> = juges.into_iter().cloned().collect();
+            crate::audit::score::noter(&juges)
+        }
+    }
+
+    /// La note des projets telle que le Bilan global l'attend (`audit::score::globale_du_bilan`) : sans objet sans
+    /// projet jugé ici, `Manque` quand des projets sont jugés mais sans note (vérifications impossibles).
+    pub fn note_projets_attendue(&self) -> crate::audit::score::NoteDuBilan {
+        if self.juges_projets().is_empty() {
+            crate::audit::score::NoteDuBilan::SansObjet
+        } else {
+            crate::audit::score::NoteDuBilan::attendue(self.note_projets())
+        }
+    }
+
+    /// La note de la machine telle que le Bilan global l'attend : toujours attendue, `Manque` quand elle n'est pas
+    /// fiable (`fiable`).
+    pub fn note_machine_attendue(&self) -> crate::audit::score::NoteDuBilan {
+        crate::audit::score::NoteDuBilan::attendue(self.fiable().then_some(self.score))
+    }
+
+    /// Les constats vérifiés de la machine (sans les projets) qui ne retirent plus de points, leur règle au plafond
+    /// (`audit::score::sans_points`).
+    pub fn sans_points_machine(&self) -> usize {
+        crate::audit::score::sans_points(self.constats.iter().filter(|c| !des_projets(c)))
+    }
+
+    /// Ceux des projets de code.
+    pub fn sans_points_projets(&self) -> usize {
+        crate::audit::score::sans_points(self.juges_projets())
     }
 
     /// Les non vérifiés qui portent un doute (moyen ou plus) : ils ne retirent aucun point, mais sont dits à part.
@@ -2773,6 +2813,7 @@ pub fn afficher(a: &Audit) {
     println!();
     if a.fiable() {
         afficher_note(tr!("Note de la machine", "Machine grade"), a.score);
+        afficher_gris(&sous_la_note(a.rendus_normal.machine, a.sans_points_machine()));
     } else {
         trp!(
             "  Note de la machine : {}aucune{RESET} (pare-feu ou trop de vérifications impossibles à faire ici)",
@@ -2780,44 +2821,80 @@ pub fn afficher(a: &Audit) {
             couleur(Niveau::Eleve)
         );
     }
-    afficher_rendus(a.rendus_normal.machine);
-    if let Some(p) = a.note_projets() {
-        afficher_note(tr!("Note des projets de code", "Code projects grade"), p);
-        afficher_rendus(a.rendus_normal.projets);
+    match a.note_projets_attendue() {
+        crate::audit::score::NoteDuBilan::Valeur(p) => {
+            afficher_note(tr!("Note des projets de code", "Code projects grade"), p);
+            afficher_gris(&sous_la_note(a.rendus_normal.projets, a.sans_points_projets()));
+        }
+        crate::audit::score::NoteDuBilan::Manque => {
+            println!("  {}{}{RESET}", couleur(Niveau::Eleve), projets_sans_note());
+        }
+        crate::audit::score::NoteDuBilan::SansObjet => {}
     }
     afficher_non_verifies(a);
 }
 
-/// « dont N points rendus par vos choix normal » sous une note : ce qui n'a pas été corrigé ne passe pas pour un
-/// progrès.
-fn afficher_rendus(points: u32) {
-    if points > 0 {
-        trp!(
-            "  {GRIS}dont {points} point(s) rendu(s) par vos choix « normal » : rien n'est corrigé{RESET}",
-            "  {GRIS}of which {points} point(s) given back by your “normal” choices: nothing fixed{RESET}"
-        );
+/// « Projets de code : pas de note (vérifications impossibles) » : des projets jugés sans note ne se taisent pas
+/// (terminal, rapports HTML et Markdown ; `projets_sans_note` dans `audit --json`).
+pub(crate) fn projets_sans_note() -> &'static str {
+    tr!(
+        "Projets de code : pas de note (vérifications impossibles)",
+        "Code projects: no grade (checks could not be done)"
+    )
+}
+
+/// Des lignes en gris, sous une note.
+fn afficher_gris(lignes: &[String]) {
+    for l in lignes {
+        println!("  {GRIS}{l}{RESET}");
     }
 }
 
-/// Les non vérifiés, à part : ils ne retirent aucun point et ne comptent jamais comme sains ; ceux qui portent un
-/// doute sont comptés.
-pub(crate) fn afficher_non_verifies(a: &Audit) {
-    if a.impossibles() == 0 {
-        return;
+/// Ce qui se dit sous une note, en texte simple (terminal, rapports HTML et Markdown) : les points rendus par les
+/// choix « normal » (ce qui n'a pas été corrigé ne passe pas pour un progrès), et les constats qui ne pèsent plus,
+/// leur règle au plafond (`audit::score::sans_points`).
+pub(crate) fn sous_la_note(rendus: u32, sans_points: usize) -> Vec<String> {
+    let mut lignes = Vec::new();
+    if rendus > 0 {
+        lignes.push(trf!(
+            "dont {rendus} point(s) rendu(s) par vos choix « normal » : rien n'est corrigé",
+            "of which {rendus} point(s) given back by your “normal” choices: nothing fixed"
+        ));
     }
-    trp!(
-        "  {}⚠ {} non vérifié(s) : aucun point retiré, jamais compté sain.{RESET}",
-        "  {}⚠ {} not checked: no points taken, never counted as safe.{RESET}",
-        couleur(Niveau::Moyen),
+    if sans_points > 0 {
+        lignes.push(trf!(
+            "plafond de la règle atteint : {sans_points} constat(s) de plus sans points (chacun reste affiché)",
+            "rule cap reached: {sans_points} more finding(s) without points (each one stays listed)"
+        ));
+    }
+    lignes
+}
+
+/// Les non vérifiés, en texte simple : ils ne retirent aucun point et ne comptent jamais comme sains ; ceux qui
+/// portent un doute sont comptés. Rien quand tout a été vérifié.
+pub(crate) fn texte_non_verifies(a: &Audit) -> Vec<String> {
+    if a.impossibles() == 0 {
+        return Vec::new();
+    }
+    let mut lignes = vec![trf!(
+        "⚠ {} non vérifié(s) : aucun point retiré, jamais compté sain.",
+        "⚠ {} not checked: no points taken, never counted as safe.",
         a.impossibles()
-    );
+    )];
     let doutes = a.impossibles_avec_doute();
     if doutes > 0 {
-        trp!(
-            "  {}  dont {doutes} avec un doute à lever (marqué MOYEN ci-dessus).{RESET}",
-            "  {}  of which {doutes} with a doubt to clear (marked MEDIUM above).{RESET}",
-            couleur(Niveau::Moyen)
-        );
+        lignes.push(trf!(
+            "  dont {doutes} avec un doute à lever (moyen ou plus).",
+            "  of which {doutes} with a doubt to clear (medium or higher)."
+        ));
+    }
+    lignes
+}
+
+/// Les non vérifiés, à part, au terminal (`texte_non_verifies`).
+pub(crate) fn afficher_non_verifies(a: &Audit) {
+    for l in texte_non_verifies(a) {
+        println!("  {}{l}{RESET}", couleur(Niveau::Moyen));
     }
 }
 
@@ -2862,6 +2939,9 @@ struct AuditJson<'a> {
     /// La note des projets de code (`Audit::note_projets`), à part de `score`.
     #[serde(skip_serializing_if = "Option::is_none")]
     note_projets: Option<u32>,
+    /// Des projets de code jugés, mais sans note (vérifications impossibles) : dit, jamais tu.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    projets_sans_note: bool,
     /// Les points rendus par les choix « normal » à `score`, puis à `note_projets`.
     rendus_normal: [u32; 2],
     constats: Vec<ConstatJson<'a>>,
@@ -2884,6 +2964,7 @@ impl<'a> AuditJson<'a> {
             score: a.score,
             fiable: a.fiable(),
             note_projets: a.note_projets(),
+            projets_sans_note: a.note_projets_attendue() == crate::audit::score::NoteDuBilan::Manque,
             rendus_normal: [a.rendus_normal.machine, a.rendus_normal.projets],
             constats: a
                 .constats
@@ -4138,6 +4219,136 @@ mod tests_etat {
         ]);
         assert_eq!(a.note_projets(), Some(100));
         assert_eq!(a.impossibles_avec_doute(), 1);
+    }
+
+    /// Note NOTE-1, passe 2 : une faille VÉRIFIÉE des projets (un critique du catalogue KEV) accompagnée d'une simple
+    /// réserve (hors ligne) garde sa note, et pèse dans le Global ; des projets jugés sans rien de prouvé et trop de
+    /// réserves n'ont pas de note, et le Global ne se calcule pas sans elle ; une machine sans note non plus.
+    #[test]
+    fn faille_prouvee_des_projets_jamais_hors_note() {
+        use crate::audit::score::NoteDuBilan;
+        let de = |id: &'static str, n: Option<Niveau>| Constat {
+            regle: id,
+            probleme: n,
+            ..ok("Chaîne de développement", "x")
+        };
+        let reserve = Constat {
+            regle: "COM-CHN-002",
+            ..impossible("Chaîne de développement", "catalogue KEV injoignable")
+        };
+        let audit = |constats: Vec<Constat>| Audit {
+            systeme: "Linux",
+            rendus_normal: RendusNormal::default(),
+            score: score(&constats),
+            constats,
+        };
+        let mut sain: Vec<Constat> = (0..5).map(|_| de("LNX-RES-001", None)).collect();
+        sain.push(de("LNX-PFE-001", None));
+        let mut constats = sain.clone();
+        constats.push(de("COM-CHN-002", Some(Niveau::Critique)));
+        constats.push(reserve.clone());
+        let a = audit(constats);
+        assert_eq!(a.note_projets(), Some(70));
+        let global = crate::rapport::note_globale(Some(&a), None, None);
+        assert!(global.is_some_and(|g| g <= 70), "{global:?}");
+        // Rien de prouvé aux projets, une réserve sur deux : pas de note, dit, et pas de Global.
+        let mut constats = sain.clone();
+        constats.push(de("COM-CHN-002", None));
+        constats.push(reserve);
+        let a = audit(constats);
+        assert_eq!(a.note_projets_attendue(), NoteDuBilan::Manque);
+        assert_eq!(crate::rapport::note_globale(Some(&a), None, None), None);
+        // Aucun projet : sans objet, le Global est celui de la machine.
+        let a = audit(sain.clone());
+        assert_eq!(a.note_projets_attendue(), NoteDuBilan::SansObjet);
+        assert_eq!(crate::rapport::note_globale(Some(&a), None, None), Some(100));
+        // La machine sans note (pare-feu non vérifié) : pas de Global avec la seule note des projets.
+        let mut sans_pare_feu: Vec<Constat> = (0..5).map(|_| de("LNX-RES-001", None)).collect();
+        sans_pare_feu.push(de("COM-CHN-002", None));
+        let a = audit(sans_pare_feu);
+        assert!(!a.fiable());
+        assert_eq!(a.note_projets(), Some(100));
+        assert_eq!(crate::rapport::note_globale(Some(&a), None, None), None);
+    }
+
+    /// Ce qui se dit sous la note : les points « normal » et le plafond atteint, en texte simple, pour le terminal et
+    /// les rapports.
+    #[test]
+    fn sous_la_note_dit_normal_et_plafond() {
+        assert_eq!(sous_la_note(0, 0), Vec::<String>::new());
+        let l = sous_la_note(15, 4);
+        assert_eq!(l.len(), 2, "{l:?}");
+        assert!(l[0].contains("15 point(s)") && l[0].contains("normal"), "{l:?}");
+        assert!(
+            l[1].contains("plafond de la règle atteint : 4 constat(s) de plus sans points"),
+            "{l:?}"
+        );
+        let de = |n: Niveau| Constat {
+            regle: "LNX-PRS-002",
+            ..alerte("Persistance", n, "x")
+        };
+        let constats: Vec<Constat> = (0..4).map(|_| de(Niveau::Eleve)).collect();
+        let a = Audit {
+            systeme: "Linux",
+            rendus_normal: RendusNormal::default(),
+            score: score(&constats),
+            constats,
+        };
+        assert_eq!(a.sans_points_machine(), 2);
+    }
+
+    /// Un constat tiré au hasard pour le Global : (règle, problème, vérifié). Le pare-feu vérifié est toujours là.
+    type TireGlobal = (usize, Option<Niveau>, bool);
+
+    const REGLES_GLOBAL: [&str; 4] = ["LNX-RES-001", "COM-CHN-002", "LNX-PRS-002", "COM-CHN-001"];
+
+    fn niveau_tire() -> impl Strategy<Value = Niveau> {
+        prop_oneof![
+            Just(Niveau::Info),
+            Just(Niveau::Moyen),
+            Just(Niveau::Eleve),
+            Just(Niveau::Critique)
+        ]
+    }
+
+    fn audit_tire(t: &[TireGlobal]) -> Audit {
+        let mut constats = vec![Constat {
+            regle: "LNX-PFE-001",
+            ..ok("Pare-feu", "actif")
+        }];
+        constats.extend(t.iter().map(|&(r, probleme, verifie)| Constat {
+            regle: REGLES_GLOBAL[r],
+            probleme,
+            verifie,
+            ..ok("Postes", "x")
+        }));
+        Audit {
+            systeme: "Linux",
+            rendus_normal: RendusNormal::default(),
+            score: score(&constats),
+            constats,
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
+
+        /// Note NOTE-1, passe 2 : ajouter un constat non vérifié (une réserve, un doute) ne fait jamais monter le
+        /// Global : ni une note plus haute, ni une note là où il n'y en avait pas.
+        #[test]
+        fn un_non_verifie_ne_fait_jamais_monter_le_global(
+            base in prop::collection::vec((0usize..4, prop::option::of(niveau_tire()), any::<bool>()), 0..12),
+            r in 0usize..4,
+            n in prop::option::of(niveau_tire()),
+        ) {
+            let mut plus = base.clone();
+            plus.push((r, n, false));
+            let avant = crate::rapport::note_globale(Some(&audit_tire(&base)), None, None);
+            let apres = crate::rapport::note_globale(Some(&audit_tire(&plus)), None, None);
+            if let Some(g) = apres {
+                prop_assert!(avant.is_some_and(|a| g <= a), "{avant:?} → {apres:?}");
+            }
+        }
     }
 
     /// Les points rendus par les choix « normal » sont comptés à part, à la machine et aux projets : la note monte,
