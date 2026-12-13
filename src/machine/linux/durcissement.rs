@@ -198,14 +198,14 @@ pub(super) fn redirections_ipv4(interfaces: &[(String, i64)]) -> Vec<String> {
 pub(super) enum Lu {
     Valeur(i64),
     Absent,
-    NonLu,
+    Illisible,
 }
 
 impl Lu {
     fn valeur(self) -> Option<i64> {
         match self {
             Lu::Valeur(v) => Some(v),
-            Lu::Absent | Lu::NonLu => None,
+            Lu::Absent | Lu::Illisible => None,
         }
     }
 }
@@ -213,9 +213,9 @@ impl Lu {
 /// Un réglage de /proc/sys, lu.
 fn lire_proc(chemin: impl AsRef<Path>) -> Lu {
     match crate::socle::lire_texte(chemin) {
-        Ok(t) => t.trim().parse().map_or(Lu::NonLu, Lu::Valeur),
+        Ok(t) => t.trim().parse().map_or(Lu::Illisible, Lu::Valeur),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Lu::Absent,
-        Err(_) => Lu::NonLu,
+        Err(_) => Lu::Illisible,
     }
 }
 
@@ -255,7 +255,7 @@ fn interfaces_dans(racine: &Path, famille: &str) -> Interfaces {
         match lire_proc(e.path().join("accept_redirects")) {
             Lu::Valeur(v) => r.lues.push((nom, v)),
             Lu::Absent => {}
-            Lu::NonLu => r.non_lues.push(format!(
+            Lu::Illisible => r.non_lues.push(format!(
                 "net.{famille}.conf.{}.accept_redirects",
                 crate::ui::affichable(&nom)
             )),
@@ -404,7 +404,7 @@ fn noyau_selon(groupe: Groupe, lire: impl Fn(&str) -> Lu, ipv6_lues: &Interfaces
             .map(|c| c.replace('/', "."))
             .collect()
     };
-    let (mut non_lus, absents) = (selon(Lu::NonLu), selon(Lu::Absent));
+    let (mut non_lus, absents) = (selon(Lu::Illisible), selon(Lu::Absent));
     let mut interfaces_faibles = Vec::new();
     if reseau {
         non_lus.extend(ipv6_lues.non_lues.iter().cloned());
@@ -415,7 +415,7 @@ fn noyau_selon(groupe: Groupe, lire: impl Fn(&str) -> Lu, ipv6_lues: &Interfaces
                 Lu::Valeur(0) => interfaces_faibles = a_un,
                 // Un routeur : l'interface ne suit les redirections que si `all` le permet aussi (déjà lu).
                 Lu::Valeur(_) => {}
-                Lu::Absent | Lu::NonLu => non_lus.push("net.ipv4.ip_forward".to_string()),
+                Lu::Absent | Lu::Illisible => non_lus.push("net.ipv4.ip_forward".to_string()),
             }
         }
     }
@@ -834,7 +834,7 @@ mod tests {
     fn reglage_du_noyau_non_lu_jamais_sain() {
         let vide = Interfaces::default();
         for groupe in [Groupe::Memoire, Groupe::FichiersPartages, Groupe::Reseau] {
-            let c = noyau_selon(groupe, |_| Lu::NonLu, &vide, &vide);
+            let c = noyau_selon(groupe, |_| Lu::Illisible, &vide, &vide);
             assert!(c.probleme.is_some() && !c.verifie, "{groupe:?} : {}", c.message);
             assert!(
                 matches!(
@@ -851,7 +851,7 @@ mod tests {
                 .find(|d| d.0 == c)
                 .map(|d| d.1)
                 .or_else(|| INTERDITS.iter().find(|i| i.0 == c).map(|i| i.2))
-                .map_or(Lu::NonLu, Lu::Valeur)
+                .map_or(Lu::Illisible, Lu::Valeur)
         };
         assert!(noyau_selon(Groupe::Reseau, sur, &vide, &vide).probleme.is_none());
         // Le routage par la source seul non lu : nommé, non vérifié, jamais « corrects ».
@@ -859,7 +859,7 @@ mod tests {
             Groupe::Reseau,
             |c| {
                 if c == "net/ipv4/conf/all/accept_source_route" {
-                    Lu::NonLu
+                    Lu::Illisible
                 } else {
                     sur(c)
                 }
@@ -878,7 +878,7 @@ mod tests {
         let c = noyau_selon(
             Groupe::Memoire,
             |c| match c {
-                "kernel/yama/ptrace_scope" => Lu::NonLu,
+                "kernel/yama/ptrace_scope" => Lu::Illisible,
                 "kernel/dmesg_restrict" => Lu::Valeur(0),
                 _ => sur(c),
             },
@@ -898,7 +898,7 @@ mod tests {
                 Groupe::Reseau,
                 |c| {
                     if c == "net/ipv4/tcp_syncookies" {
-                        Lu::NonLu
+                        Lu::Illisible
                     } else {
                         sur(c)
                     }
@@ -948,7 +948,7 @@ mod tests {
             Groupe::Memoire,
             |c| match c {
                 "kernel/sysrq" => Lu::Absent,
-                "kernel/kptr_restrict" => Lu::NonLu,
+                "kernel/kptr_restrict" => Lu::Illisible,
                 _ => sur(c),
             },
             &vide,
@@ -1015,7 +1015,7 @@ mod tests {
                     .find(|d| d.0 == c)
                     .map(|d| d.1)
                     .or_else(|| INTERDITS.iter().find(|i| i.0 == c).map(|i| i.2))
-                    .map_or(Lu::NonLu, Lu::Valeur)
+                    .map_or(Lu::Illisible, Lu::Valeur)
             }
         };
         let lues = Interfaces {
@@ -1037,7 +1037,7 @@ mod tests {
                 .probleme
                 .is_none()
         );
-        let c = noyau_selon(Groupe::Reseau, sur(Lu::NonLu), &vide, &lues);
+        let c = noyau_selon(Groupe::Reseau, sur(Lu::Illisible), &vide, &lues);
         assert!(!c.verifie && c.message.contains("net.ipv4.ip_forward"), "{}", c.message);
         // Une interface IPv6 illisible, ou une interface IPv4 : jamais « corrects ».
         for (ipv6, ipv4) in [

@@ -2299,6 +2299,7 @@ mod tests {
     #[test]
     fn partie_non_lue_dite_avec_sa_cause() {
         use crate::modele::{Precision, Raison};
+        use std::os::unix::fs::PermissionsExt;
         let etat: Etat = [
             ("/etc/hosts".to_string(), "b3:aa".to_string()),
             ("/etc/udev/rules.d/x".to_string(), "special:tube".to_string()),
@@ -2400,7 +2401,6 @@ mod tests {
         );
         // Sur cet ordinateur : un fichier sans droit de lecture est refusé par les droits ; un dossier sans droit de
         // passage, non examinable.
-        use std::os::unix::fs::PermissionsExt;
         let d = crate::essais::Jetable::nouveau("integrite-refus");
         let ferme = d.join("ferme");
         std::fs::write(&ferme, "x").unwrap();
@@ -3147,8 +3147,8 @@ mod tests {
             fin.starts_with("Les changements sans explication sont à examiner"),
             "{fin}"
         );
-        let tout: Expliques = [(hosts.clone(), Explication::Paquet("filesystem".into()))].into();
-        assert!(phrase_de_fin(&banal, &tout).contains("c'est normal"));
+        let entier: Expliques = [(hosts.clone(), Explication::Paquet("filesystem".into()))].into();
+        assert!(phrase_de_fin(&banal, &entier).contains("c'est normal"));
         let fin = crate::langue::en_anglais(|| phrase_de_fin(&e, &paquet));
         assert!(fin.contains("before accepting") && !fin.contains("normal"), "{fin}");
     }
@@ -3324,26 +3324,26 @@ mod tests {
         symlink(&cible, &crochet).unwrap();
         let nom = crochet.display().to_string();
         let b3 = format!("b3:{}", blake3::hash(contenu).to_hex());
-        let h = empreinte(&crochet).unwrap();
-        assert_eq!(h, format!("{b3};lien:{}", cible.display()));
-        assert!(lu_en_entier(&h) && sans_la_cible(&h) == b3);
+        let pesee = empreinte(&crochet).unwrap();
+        assert_eq!(pesee, format!("{b3};lien:{}", cible.display()));
+        assert!(lu_en_entier(&pesee) && sans_la_cible(&pesee) == b3);
         let suivis = [crochet.clone()];
         let avant = avec_les_cibles(&etat_de(&suivis), &suivis);
         // Redirigé vers une copie identique : changé, au bilan comme en temps réel.
         std::fs::remove_file(&crochet).unwrap();
         symlink(&copie, &crochet).unwrap();
         let apres = etat_de(&suivis);
-        assert_eq!(comparer(&avant, &apres).modifies, [nom.clone()]);
+        assert_eq!(comparer(&avant, &apres).modifies, std::slice::from_ref(&nom));
         assert!(!meme_empreinte(&avant[&nom], &apres[&nom], false));
         // Une référence d'avant la 0.109 (contenu seul) : pas de fausse alerte si le contenu est le même ; un autre
         // contenu reste un changement.
         let ancienne: Etat = [(nom.clone(), b3.clone())].into();
         assert!(comparer(&ancienne, &apres).vide());
         let autre: Etat = [(nom.clone(), format!("b3:{}", blake3::hash(b"x").to_hex()))].into();
-        assert_eq!(comparer(&autre, &apres).modifies, [nom.clone()]);
+        assert_eq!(comparer(&autre, &apres).modifies, std::slice::from_ref(&nom));
         // Un fichier ordinaire remplacé par un lien sous une référence de la 0.109 : changé.
         let ordinaire: Etat = avec_les_cibles(&[(nom.clone(), b3.clone())].into(), &suivis);
-        assert_eq!(comparer(&ordinaire, &apres).modifies, [nom.clone()]);
+        assert_eq!(comparer(&ordinaire, &apres).modifies, std::slice::from_ref(&nom));
         // L'explication : seulement le lien que le paquet pose (mtree fabriqué, cible avec une espace échappée).
         std::fs::remove_file(&crochet).unwrap();
         symlink(&cible, &crochet).unwrap();
@@ -3359,9 +3359,9 @@ mod tests {
         let base = |b: crate::machine::linux::EmpreinteDuPaquet| {
             move |f: &[PathBuf]| vec![Some(("p".to_string(), b)); f.len()]
         };
-        let x = expliquer_selon(&e, &etat, base(Lien(pose)));
-        assert_eq!(x.get(&nom), Some(&Explication::LienDuPaquet("p".into())));
-        assert_eq!(texte_de(&e, &nom, &x[&nom]), "lien posé par le paquet p");
+        let explique = expliquer_selon(&e, &etat, base(Lien(pose)));
+        assert_eq!(explique.get(&nom), Some(&Explication::LienDuPaquet("p".into())));
+        assert_eq!(texte_de(&e, &nom, &explique[&nom]), "lien posé par le paquet p");
         // Une autre cible écrite que celle du paquet : rien.
         let ailleurs = format!("#mtree\n.{nom} type=link link={}\n", copie.display());
         let autre = crate::machine::linux::lien_mtree(&ailleurs, &crochet).unwrap();

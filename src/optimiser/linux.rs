@@ -242,7 +242,7 @@ fn contenu_admis(forme: Forme, t: &str) -> bool {
                         // Une clé qui mêle « . » et « / » se lit autrement pour sysctl (une clé à « / » garde ses
                         // points : un nom d'interface « eth0.100 ») : jamais admise.
                         !k.is_empty()
-                            && !(k.contains('.') && k.contains('/'))
+                            && (!k.contains('.') || !k.contains('/'))
                             && k.chars().all(|c| c.is_ascii_alphanumeric() || "._-/*".contains(c))
                             && !v.is_empty()
                             && v.chars().all(|c| c.is_ascii_digit() || " \t-".contains(c))
