@@ -95,7 +95,27 @@ fn juger(
     // Comparés par leur contenu : les seuls qui comptent comme vérifiés.
     let lus = actuel.values().filter(|h| super::lu_en_entier(h)).count();
     let speciaux = actuel.values().filter(|h| h.starts_with("special:")).count();
-    let par_date = actuel.len().saturating_sub(lus).saturating_sub(speciaux);
+    // Un lien dont la cible ne s'examine pas : seule sa cible écrite est comparée, ni taille ni date.
+    let liens = actuel.values().filter(|h| h.starts_with("meta:lien:")).count();
+    let par_date: Vec<&String> = actuel
+        .iter()
+        .filter(|(_, h)| !super::lu_en_entier(h) && !h.starts_with("special:") && !h.starts_with("meta:lien:"))
+        .map(|(f, _)| f)
+        .collect();
+    // « sans droits root » seulement pour ce que les droits refusent (`super::refus_ici`), jamais sous root.
+    let par_les_droits = |f: &str, dossier: bool| {
+        matches!(
+            super::refus_ici(f, dossier),
+            super::Refus::Droits | super::Refus::NonExaminable
+        )
+    };
+    if liens > 0 {
+        non_verifies.push(trf!(
+            "{} lien(s) dont la cible ne s'examine pas : seule leur cible écrite est comparée",
+            "{} link(s) whose target cannot be examined: only their written target is compared",
+            liens
+        ));
+    }
     if speciaux > 0 {
         non_verifies.push(trf!(
             "{} fichier(s) spécial(aux) (tube, périphérique) dans un dossier suivi : jamais lus",
@@ -103,12 +123,20 @@ fn juger(
             speciaux
         ));
     }
-    if par_date > 0 {
-        non_verifies.push(trf!(
-            "{} fichier(s) illisible(s) sans droits root : seules leur taille et leur date sont comparées",
-            "{} file(s) unreadable without root rights: only their size and date are compared",
-            par_date
-        ));
+    if !par_date.is_empty() {
+        non_verifies.push(if par_date.iter().all(|f| par_les_droits(f, false)) {
+            trf!(
+                "{} fichier(s) illisible(s) sans droits root : seules leur taille et leur date sont comparées",
+                "{} file(s) unreadable without root rights: only their size and date are compared",
+                par_date.len()
+            )
+        } else {
+            trf!(
+                "{} fichier(s) non lu(s) en entier : seules leur taille et leur date sont comparées",
+                "{} file(s) not read in full: only their size and date are compared",
+                par_date.len()
+            )
+        });
     }
     for d in &dossiers_illisibles {
         non_verifies.push(if d == super::LIMINE_INTROUVABLE {
@@ -117,10 +145,16 @@ fn juger(
                 "Limine configuration not found in the known places (boot partition not mounted?): not compared"
             )
             .to_string()
-        } else {
+        } else if par_les_droits(d, true) {
             trf!(
                 "dossier illisible sans droits root, ses fichiers ne sont pas comparés : {}",
                 "folder unreadable without root rights, its files are not compared: {}",
+                nom_sans_piege(d, 120)
+            )
+        } else {
+            trf!(
+                "dossier non lu en entier, ses fichiers ne sont pas comparés : {}",
+                "folder not read in full, its files are not compared: {}",
                 nom_sans_piege(d, 120)
             )
         });
@@ -212,7 +246,7 @@ fn juger(
             }
         };
         constats.push(alerte(CAT, Niveau::Info, message));
-    } else if lus > 0 && (par_date > 0 || speciaux > 0 || !dossiers_illisibles.is_empty()) {
+    } else if lus > 0 && (!par_date.is_empty() || speciaux > 0 || liens > 0 || !dossiers_illisibles.is_empty()) {
         // Une partie n'est pas lue en entier (dite dans la couverture) : seuls les fichiers lus sont comptés, comme au
         // bilan et à la commande.
         constats.push(ok(

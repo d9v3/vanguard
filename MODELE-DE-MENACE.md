@@ -120,7 +120,9 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   /etc/sudoers.d ne se liste pas, /etc/shadow et /etc/sudoers ne sont suivis que par leur taille et leur date, et une
   partition de démarrage réservée à root (montée sur /boot, comme sur Arch) cache la configuration de Limine ; Limine
   installé sans configuration trouvée (partition non montée) est dit aussi, à part, avec sa vraie cause, même sous
-  root. Depuis la 0.109, ce que root lance de lui-même est suivi (réglages et modules du noyau de /etc, règles udev,
+  root. Chaque partie non lue l'est avec sa cause : « sans droits d'administrateur » seulement pour ce que les droits
+  refusent ; un fichier spécial, la cible illisible d'un lien, une erreur du disque, et tout ce qui n'est pas lu sous
+  root sont dits « non lus en entier », sans cause affirmée. Depuis la 0.109, ce que root lance de lui-même est suivi (réglages et modules du noyau de /etc, règles udev,
   crochets de pacman, scripts de NetworkManager, réglages et crochets de Limine, programmes de /usr/local) et un
   changement inexpliqué y est élevé. Les comptes (/etc/passwd, /etc/group, /etc/shadow, /etc/gshadow) et
   /etc/ld.so.preload sont suivis mais restent moyens. Limine est reconnu installé par le dossier /usr/share/limine ;

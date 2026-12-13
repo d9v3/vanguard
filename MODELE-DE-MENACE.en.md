@@ -111,7 +111,9 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   it does not read is said not checked, never counted healthy: without administrator rights, /etc/sudoers.d cannot be
   listed, /etc/shadow and /etc/sudoers are tracked by size and date only, and a boot partition reserved for root
   (mounted on /boot, as on Arch) hides the Limine configuration; Limine installed with no configuration found
-  (partition not mounted) is said too, apart, with its true cause, even as root. Since 0.109, what root runs by itself
+  (partition not mounted) is said too, apart, with its true cause, even as root. Each part not read is said with its
+  cause: “without administrator rights” only for what the rights refuse; a special file, a link's unreadable target, a
+  disk error, and all that is not read as root are said “not read in full”, with no cause asserted. Since 0.109, what root runs by itself
   is tracked (kernel settings and modules in /etc, udev rules, pacman hooks, NetworkManager scripts, Limine settings
   and hooks, programs in /usr/local) and an unexplained change there is high. Accounts (/etc/passwd, /etc/group,
   /etc/shadow, /etc/gshadow) and /etc/ld.so.preload are tracked but stay medium. Limine is recognised as installed by

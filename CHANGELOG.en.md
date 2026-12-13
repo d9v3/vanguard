@@ -225,7 +225,9 @@ example, finds it, to rebuild it if needed.
   instead of going up to high at each update of the package. A boot partition reserved for root that hides
   limine.conf is said not checked, never healthy;
   Limine installed with no configuration found is too, in a separate finding that gives its true cause (not found in
-  the known places), never “without administrator rights”. Creating the reference and “vanguard integrity --accept”
+  the known places), never “without administrator rights”; more generally, each part not read is said with its cause
+  (a special file, a link's unreadable target, a disk error, or anything as root: “not read in full”, never “without
+  administrator rights”). Creating the reference and “vanguard integrity --accept”
   also state what they did not read in full, like the comparison. Limits (MODELE-DE-MENACE.en.md): root can rewrite
   the package database or install its own package; package folders (/usr/lib/sysctl.d…) are not tracked. The check-up,
   “vanguard integrity” and the `--json` output give each file the same level, with its package; a file added by a

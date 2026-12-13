@@ -505,16 +505,24 @@ fn avec_les_nouveaux_suivis(e: &Ecarts, mut expliques: Expliques) -> Expliques {
 /// vérifié, jamais compté parmi les fichiers « identiques à la référence ».
 pub fn constats() -> Vec<Constat> {
     let cibles = cibles();
-    constats_de(reference(), etat_actuel, &dossiers_illisibles(&cibles), expliquer)
+    constats_de(
+        reference(),
+        etat_actuel,
+        &dossiers_illisibles(&cibles),
+        expliquer,
+        refus_ici,
+    )
 }
 
 /// `constats`, d'après la référence retrouvée, l'état actuel (lu seulement s'il y a de quoi comparer), les dossiers
-/// suivis qui ne se listent pas, et ce qui explique les changements (`expliquer`).
+/// suivis qui ne se listent pas, ce qui explique les changements (`expliquer`) et pourquoi ce qui n'est pas lu ne
+/// l'est pas (`refus`, comme `refus_ici`).
 fn constats_de(
     reference: Reference,
     actuel: impl FnOnce() -> Etat,
     dossiers_non_lus: &[String],
     expliquer: impl FnOnce(&Ecarts, &Etat) -> Expliques,
+    refus: impl Fn(&str, bool) -> Refus,
 ) -> Vec<Constat> {
     let adoptee = matches!(reference, Reference::Adoptee(_));
     let mut lu = None;
@@ -532,22 +540,38 @@ fn constats_de(
     // Limine introuvable n'est pas une affaire de droits : dit à part, sa cause vraie, même sous root.
     let limine = (limine && lu.is_some())
         .then(|| crate::machine::impossible_par(CAT, crate::modele::Raison::Introuvable, phrase_limine_introuvable()));
-    let non_lus = lu.map_or_default(|e| partie_non_lue(&e, &dossiers));
-    if non_lus.is_empty() {
+    let non_lus = lu.map_or_default(|e| partie_non_lue_selon(&e, &dossiers, refus));
+    if non_lus.est_vide() {
         return std::iter::once(c).chain(limine).collect();
     }
     if c.probleme.is_none() {
-        c.message = trf!(
-            "{lus} fichiers critiques lus par Vanguard identiques à la référence ; ceux qu'il ne peut pas lire sans droits d'administrateur ne sont pas vérifiés (dit à part).",
-            "{lus} critical files read by Vanguard identical to the reference; those it cannot read without administrator rights are not checked (stated separately)."
-        );
+        c.message = if non_lus.droits.is_empty() {
+            trf!(
+                "{lus} fichiers critiques lus par Vanguard identiques à la référence ; ceux qu'il n'a pas pu lire en entier ne sont pas vérifiés (dit à part).",
+                "{lus} critical files read by Vanguard identical to the reference; those it could not read in full are not checked (stated separately)."
+            )
+        } else {
+            trf!(
+                "{lus} fichiers critiques lus par Vanguard identiques à la référence ; ceux qu'il ne peut pas lire sans droits d'administrateur ne sont pas vérifiés (dit à part).",
+                "{lus} critical files read by Vanguard identical to the reference; those it cannot read without administrator rights are not checked (stated separately)."
+            )
+        };
         // L'avis d'une référence prise sans sceau d'avant reste dit : la phrase du compte change, pas lui.
         if adoptee {
             c.message += avis_adoptee();
         }
     }
-    let non_lu = crate::machine::impossible_par(CAT, crate::modele::Raison::Droits, phrase_non_lue(&non_lus));
-    [c, non_lu].into_iter().chain(limine).collect()
+    // Chaque partie avec sa vraie cause : « sans droits d'administrateur » seulement pour ce que les droits refusent.
+    let droits = (!non_lus.droits.is_empty())
+        .then(|| crate::machine::impossible_par(CAT, crate::modele::Raison::Droits, phrase_non_lue(&non_lus.droits)));
+    let autres = (!non_lus.autres.is_empty()).then(|| {
+        crate::machine::impossible_par(
+            CAT,
+            crate::modele::Raison::Illisible(resume(&non_lus.autres, 4, ", ")),
+            phrase_non_lue_autre(&non_lus.autres),
+        )
+    });
+    std::iter::once(c).chain(droits).chain(autres).chain(limine).collect()
 }
 
 /// Les dossiers non lus sans `LIMINE_INTROUVABLE`, et s'il y était.
@@ -569,17 +593,34 @@ fn phrase_limine_introuvable() -> &'static str {
 
 /// À « vanguard integrite », ce que Vanguard n'a pas pu lire en entier (`partie_non_lue`) et Limine introuvable, dits
 /// comme au bilan, en dessous de la comparaison ou de la référence enregistrée.
-fn dire_le_non_lu(non_lus: &[String], limine: bool) {
+fn dire_le_non_lu(non_lus: &NonLus, limine: bool) {
     let signe = format!("  {}⚠{RESET} ", couleur(Niveau::Moyen));
-    if !non_lus.is_empty() {
-        afficher_aligne(&signe, &phrase_non_lue(non_lus), 4, "");
+    if !non_lus.droits.is_empty() {
+        afficher_aligne(&signe, &phrase_non_lue(&non_lus.droits), 4, "");
+    }
+    if !non_lus.autres.is_empty() {
+        afficher_aligne(&signe, &phrase_non_lue_autre(&non_lus.autres), 4, "");
     }
     if limine {
         afficher_aligne(&signe, phrase_limine_introuvable(), 4, "");
     }
 }
 
-/// La partie non lue, dite pareil au bilan et à « vanguard integrite ».
+/// Ce qui n'a pas été lu pour une autre cause que les droits (`NonLus::autres`), dit pareil au bilan et à « vanguard
+/// integrite » : sans cause affirmée, sauf celle de chaque entrée (son libellé).
+fn phrase_non_lue_autre(autres: &[String]) -> String {
+    if cfg!(target_os = "linux") {
+        trf!(
+            "Fichiers critiques non lus en entier : {}. Un fichier changé ou ajouté là n'est pas vu ici, ou seulement en partie.",
+            "Critical files not read in full: {}. A file changed or added there is not seen here, or only in part.",
+            resume(autres, 4, ", ")
+        )
+    } else {
+        phrase_non_lue_selon(autres, false)
+    }
+}
+
+/// La partie refusée par les droits (`NonLus::droits`), dite pareil au bilan et à « vanguard integrite ».
 fn phrase_non_lue(non_lus: &[String]) -> String {
     phrase_non_lue_selon(non_lus, cfg!(target_os = "linux"))
 }
@@ -611,8 +652,8 @@ fn phrase_non_lue_selon(non_lus: &[String], linux: bool) -> String {
 
 /// « N fichiers identiques à la référence », à « vanguard integrite » : seulement ceux lus en entier quand une partie
 /// n'a pas pu l'être (`partie_non_lue`, dite juste après).
-fn identiques(actuel: &Etat, non_lus: &[String]) -> String {
-    if non_lus.is_empty() {
+fn identiques(actuel: &Etat, non_lus: &NonLus) -> String {
+    if non_lus.est_vide() {
         trf!(
             "{} fichiers identiques à la référence.",
             "{} files identical to the reference.",
@@ -633,33 +674,123 @@ fn fichiers_lus(actuel: &Etat) -> usize {
     actuel.values().filter(|h| lu_en_entier(h)).count()
 }
 
+/// Ce que Vanguard ne peut pas comparer en entier, chaque entrée avec sa cause : ce que les droits refusent (lancé en
+/// administrateur, Vanguard le lirait), et le reste.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct NonLus {
+    /// Refusé par les droits (EACCES, EPERM), Vanguard n'étant pas root : /etc/sudoers.d qui ne se liste pas,
+    /// /etc/shadow suivi par sa taille et sa date, un dossier sans droit de passage.
+    droits: Vec<String>,
+    /// Le reste, jamais dit « sans droits d'administrateur » : un fichier spécial, la cible illisible d'un lien, une
+    /// erreur du disque, et tout ce qui n'est pas lu sous root.
+    autres: Vec<String>,
+}
+
+impl NonLus {
+    fn est_vide(&self) -> bool {
+        self.droits.is_empty() && self.autres.is_empty()
+    }
+}
+
+/// Pourquoi un fichier ou un dossier suivi ne s'est pas lu en entier, tel que Vanguard le revoit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refus {
+    /// Les droits le refusent (EACCES, EPERM).
+    Droits,
+    /// Un dossier qui se liste, mais dont une entrée ne s'examine pas faute de droit de passage (r sans x).
+    NonExaminable,
+    /// Autre chose : une erreur du disque, un fichier qui a changé entre-temps.
+    Autre,
+}
+
+/// `Refus` de `chemin` (un dossier si `dossier`), revu sans attendre : un fichier rouvert sans bloquer (un tube posé à
+/// sa place ne fige rien), un dossier relisté. Sous root (euid 0), rien n'est une affaire de droits.
+fn refus_ici(chemin: &str, dossier: bool) -> Refus {
+    #[cfg(unix)]
+    if crate::socle::euid() == 0 {
+        return Refus::Autre;
+    }
+    let refuse = |e: &std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied;
+    if dossier {
+        return match std::fs::read_dir(chemin) {
+            Err(e) if refuse(&e) => Refus::Droits,
+            Err(_) => Refus::Autre,
+            Ok(entrees) => {
+                if entrees.flatten().any(|e| e.metadata().is_err_and(|e| refuse(&e))) {
+                    Refus::NonExaminable
+                } else {
+                    Refus::Autre
+                }
+            }
+        };
+    }
+    let mut ouvrir = std::fs::OpenOptions::new();
+    ouvrir.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        ouvrir.custom_flags(libc::O_NONBLOCK);
+    }
+    match ouvrir.open(chemin) {
+        Err(e) if refuse(&e) => Refus::Droits,
+        _ => Refus::Autre,
+    }
+}
+
+/// `partie_non_lue_selon`, les causes revues sur cet ordinateur (`refus_ici`).
+fn partie_non_lue(actuel: &Etat, dossiers_non_lus: &[String]) -> NonLus {
+    partie_non_lue_selon(actuel, dossiers_non_lus, refus_ici)
+}
+
 /// Ce que Vanguard ne peut pas comparer en entier : un dossier suivi qui ne se liste pas (/etc/sudoers.d sans droits
-/// root : ses fichiers ne sont ni dans la référence ni dans l'état actuel), et tout fichier suivi seulement par sa
-/// taille et sa date (`meta:` : /etc/shadow, /etc/gshadow, /etc/sudoers sans droits root ; un changement qui garde
-/// la taille et remet la date passe). Ceux qui donnent des droits (`donne_des_droits`) d'abord. Montrés rendus
-/// inoffensifs.
-fn partie_non_lue(actuel: &Etat, dossiers_non_lus: &[String]) -> Vec<String> {
+/// root : ses fichiers ne sont ni dans la référence ni dans l'état actuel) ou dont les entrées ne s'examinent pas, tout
+/// fichier suivi seulement par sa taille et sa date (`meta:` : /etc/shadow, /etc/gshadow, /etc/sudoers sans droits
+/// root ; un changement qui garde la taille et remet la date passe), un lien dont la cible ne s'examine pas (seule sa
+/// cible écrite est comparée) et un fichier spécial. Chacun avec sa cause (`refus`, pour les fichiers `meta:` et les
+/// dossiers ; le genre de l'empreinte pour les autres). Ceux qui donnent des droits (`donne_des_droits`) d'abord.
+/// Montrés rendus inoffensifs.
+fn partie_non_lue_selon(actuel: &Etat, dossiers_non_lus: &[String], refus: impl Fn(&str, bool) -> Refus) -> NonLus {
     let mut meta: Vec<(&String, &String)> = actuel.iter().filter(|(_, h)| !lu_en_entier(h)).collect();
     meta.sort_by_key(|(f, _)| !sensible(f));
-    dossiers_non_lus
-        .iter()
-        .map(|d| libelle_non_lu(d))
-        .chain(meta.into_iter().map(|(f, h)| {
-            if h.starts_with("special:") {
-                trf!(
-                    "{} (fichier spécial, jamais lu)",
-                    "{} (special file, never read)",
-                    affichable(f)
-                )
+    let mut non_lus = NonLus::default();
+    for d in dossiers_non_lus {
+        match refus(d, true) {
+            Refus::Droits => non_lus.droits.push(libelle_non_lu(d)),
+            Refus::NonExaminable => non_lus.droits.push(trf!(
+                "{} (dossier non examinable)",
+                "{} (folder not examinable)",
+                affichable(d)
+            )),
+            Refus::Autre => non_lus.autres.push(libelle_non_lu(d)),
+        }
+    }
+    for (f, h) in meta {
+        if h.starts_with("special:") {
+            non_lus.autres.push(trf!(
+                "{} (fichier spécial, jamais lu)",
+                "{} (special file, never read)",
+                affichable(f)
+            ));
+        } else if h.starts_with("meta:lien:") {
+            non_lus.autres.push(trf!(
+                "{} (cible illisible : seule la cible écrite est comparée)",
+                "{} (unreadable target: only the written target is compared)",
+                affichable(f)
+            ));
+        } else {
+            let libelle = trf!(
+                "{} (taille et date seulement)",
+                "{} (size and date only)",
+                affichable(f)
+            );
+            if refus(f, false) == Refus::Droits {
+                non_lus.droits.push(libelle);
             } else {
-                trf!(
-                    "{} (taille et date seulement)",
-                    "{} (size and date only)",
-                    affichable(f)
-                )
+                non_lus.autres.push(libelle);
             }
-        }))
-        .collect()
+        }
+    }
+    non_lus
 }
 
 /// L'avis d'une référence acceptée sans sceau d'avant (`Reference::Adoptee`).
@@ -674,6 +805,12 @@ fn avis_adoptee() -> &'static str {
 #[cfg(test)]
 fn constat_de(reference: Reference, actuel: impl FnOnce() -> Etat) -> Constat {
     constat_explique(reference, actuel, sans_explication)
+}
+
+/// Tout ce qui n'est pas lu l'est faute de droits (`Refus::Droits`), comme sans root sur un poste ordinaire.
+#[cfg(test)]
+fn tout_refuse(_: &str, _: bool) -> Refus {
+    Refus::Droits
 }
 
 /// Rien n'explique les changements.
@@ -2027,6 +2164,7 @@ mod tests {
             || etat.clone(),
             &non_lus,
             sans_explication,
+            tout_refuse,
         );
         assert_eq!(c.len(), 2, "{:?}", c.iter().map(|c| &c.message).collect::<Vec<_>>());
         assert_eq!((c[0].probleme, c[0].verifie), (None, true), "{}", c[0].message);
@@ -2039,15 +2177,15 @@ mod tests {
         assert!(c[1].message.contains("/etc/fstab (taille"), "{}", c[1].message);
         assert!(c[0].message.starts_with("1 fichiers critiques lus"), "{}", c[0].message);
         // La commande dit la même chose : jamais « 3 fichiers identiques » quand une partie n'est pas lue.
-        let non_lus_cmd = partie_non_lue(&etat, &non_lus);
+        let non_lus_cmd = partie_non_lue_selon(&etat, &non_lus, tout_refuse);
         assert_eq!(
             identiques(&etat, &non_lus_cmd),
             "1 fichiers lus identiques à la référence."
         );
-        assert!(phrase_non_lue(&non_lus_cmd).contains("/etc/sudoers.d (dossier non listé)"));
+        assert!(phrase_non_lue(&non_lus_cmd.droits).contains("/etc/sudoers.d (dossier non listé)"));
         // Note NOTE-1, passe 4 (risque-08, verite-06) : sudoers.d et les droits d'administrateur sous Linux
         // seulement ; sous Windows, ce qui est suivi, sans cause affirmée.
-        let linux = phrase_non_lue_selon(&non_lus_cmd, true);
+        let linux = phrase_non_lue_selon(&non_lus_cmd.droits, true);
         assert!(
             linux.contains("(sudoers.d)") && linux.contains("droits d'administrateur"),
             "{linux}"
@@ -2076,11 +2214,12 @@ mod tests {
             || ombre.clone(),
             &[],
             sans_explication,
+            tout_refuse,
         );
         assert_eq!(c.len(), 2, "{:?}", c.iter().map(|c| &c.message).collect::<Vec<_>>());
         assert!(c[1].message.contains("/etc/shadow (taille"), "{}", c[1].message);
         assert_eq!(
-            identiques(&ombre, &partie_non_lue(&ombre, &[])),
+            identiques(&ombre, &partie_non_lue_selon(&ombre, &[], tout_refuse)),
             "1 fichiers lus identiques à la référence."
         );
         // Une référence adoptée (sans sceau d'avant) garde son avis quand une partie n'est pas lue.
@@ -2089,6 +2228,7 @@ mod tests {
             || etat.clone(),
             &non_lus,
             sans_explication,
+            tout_refuse,
         );
         assert!(c[0].message.contains("sans sceau d'avant"), "{}", c[0].message);
         // Tout lu : un seul constat, sain.
@@ -2098,15 +2238,149 @@ mod tests {
             || lisible.clone(),
             &[],
             sans_explication,
+            tout_refuse,
         );
         assert_eq!(c.len(), 1);
         assert!(c[0].message.contains("identiques"), "{}", c[0].message);
-        assert_eq!(identiques(&lisible, &[]), "1 fichiers identiques à la référence.");
+        assert_eq!(
+            identiques(&lisible, &NonLus::default()),
+            "1 fichiers identiques à la référence."
+        );
         // Sans référence, rien n'est comparé : rien de plus à dire.
         assert_eq!(
-            constats_de(Reference::Absente, Etat::new, &non_lus, sans_explication).len(),
+            constats_de(Reference::Absente, Etat::new, &non_lus, sans_explication, tout_refuse).len(),
             1
         );
+    }
+
+    /// Lot ES-2, passe 3 (P2-couverture-03, P2-noyau-textes-09) : chaque partie non lue est dite avec sa vraie cause.
+    /// « Sans droits d'administrateur » (raison Droits) seulement pour ce que les droits refusent ; un fichier spécial,
+    /// la cible illisible d'un lien, une erreur du disque, et tout sous root : une phrase neutre, raison illisible.
+    /// Jamais compté sain.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn partie_non_lue_dite_avec_sa_cause() {
+        use crate::modele::{Precision, Raison};
+        let etat: Etat = [
+            ("/etc/hosts".to_string(), "b3:aa".to_string()),
+            ("/etc/udev/rules.d/x".to_string(), "special:tube".to_string()),
+            ("/etc/pacman.d/hooks/y.hook".to_string(), "meta:lien:/z".to_string()),
+            ("/etc/shadow".to_string(), "meta:10:1".to_string()),
+            ("/etc/fstab".to_string(), "meta:80:1".to_string()),
+        ]
+        .into();
+        let dossiers = [
+            "/etc/sudoers.d".to_string(),
+            "/etc/rx".to_string(),
+            "/etc/disque".to_string(),
+        ];
+        let refus = |c: &str, _: bool| match c {
+            "/etc/sudoers.d" | "/etc/shadow" => Refus::Droits,
+            "/etc/rx" => Refus::NonExaminable,
+            _ => Refus::Autre,
+        };
+        let c = constats_de(
+            Reference::Valable(etat.clone()),
+            || etat.clone(),
+            &dossiers,
+            sans_explication,
+            refus,
+        );
+        let messages: Vec<&str> = c.iter().map(|c| c.message.as_str()).collect();
+        assert_eq!(c.len(), 3, "{messages:?}");
+        assert!(
+            c[0].probleme.is_none() && c[0].message.starts_with("1 fichiers critiques lus"),
+            "{messages:?}"
+        );
+        let (droits, autres) = (&c[1], &c[2]);
+        assert_eq!(
+            droits.precision,
+            Precision::NonVerifie(Raison::Droits),
+            "{}",
+            droits.message
+        );
+        for attendu in [
+            "sans droits d'administrateur",
+            "/etc/sudoers.d (dossier non listé)",
+            "/etc/rx (dossier non examinable)",
+            "/etc/shadow (taille et date seulement)",
+        ] {
+            assert!(droits.message.contains(attendu), "{attendu} : {}", droits.message);
+        }
+        assert!(
+            matches!(autres.precision, Precision::NonVerifie(Raison::Illisible(_))) && !autres.verifie,
+            "{}",
+            autres.message
+        );
+        for attendu in [
+            "non lus en entier",
+            "/etc/udev/rules.d/x (fichier spécial, jamais lu)",
+            "/etc/pacman.d/hooks/y.hook (cible illisible : seule la cible écrite est comparée)",
+            "/etc/fstab (taille et date seulement)",
+            "/etc/disque (dossier non listé)",
+        ] {
+            assert!(autres.message.contains(attendu), "{attendu} : {}", autres.message);
+        }
+        assert!(!autres.message.contains("droits"), "{}", autres.message);
+        // Sous root (rien n'est une affaire de droits) : une seule phrase neutre, jamais « sans droits ».
+        let sous_root = constats_de(
+            Reference::Valable(etat.clone()),
+            || etat.clone(),
+            &dossiers,
+            sans_explication,
+            |_, _| Refus::Autre,
+        );
+        assert_eq!(
+            sous_root.len(),
+            2,
+            "{:?}",
+            sous_root.iter().map(|c| &c.message).collect::<Vec<_>>()
+        );
+        assert!(
+            sous_root.iter().all(|c| !c.message.contains("droits d'administrateur")),
+            "{:?}",
+            sous_root.iter().map(|c| &c.message).collect::<Vec<_>>()
+        );
+        let en = crate::langue::en_anglais(|| partie_non_lue_selon(&etat, &dossiers, refus));
+        assert!(
+            en.autres
+                .iter()
+                .any(|l| l.ends_with("(unreadable target: only the written target is compared)"))
+                && en.droits.iter().any(|l| l.ends_with("(folder not examinable)")),
+            "{en:?}"
+        );
+        // --json : la cible illisible d'un lien n'est pas comptée « taille et date ».
+        let (_, couverture) = resultat::juger_pour_essai(etat.clone(), etat.clone(), Expliques::new());
+        assert!(
+            couverture
+                .non_verifies
+                .iter()
+                .any(|n| n.starts_with("1 lien(s) dont la cible"))
+                && couverture.non_verifies.iter().any(|n| n.starts_with("2 fichier(s)")),
+            "{:?}",
+            couverture.non_verifies
+        );
+        // Sur cet ordinateur : un fichier sans droit de lecture est refusé par les droits ; un dossier sans droit de
+        // passage, non examinable.
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::essais::Jetable::nouveau("integrite-refus");
+        let ferme = d.join("ferme");
+        std::fs::write(&ferme, "x").unwrap();
+        std::fs::set_permissions(&ferme, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let rx = d.join("rx");
+        std::fs::create_dir(&rx).unwrap();
+        std::fs::write(rx.join("a"), "x").unwrap();
+        std::fs::set_permissions(&rx, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let vus = (
+            refus_ici(&ferme.display().to_string(), false),
+            refus_ici(&rx.display().to_string(), true),
+            refus_ici(&d.join("absent").display().to_string(), false),
+        );
+        std::fs::set_permissions(&rx, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if crate::socle::euid() == 0 || std::fs::read(&ferme).is_ok() {
+            return crate::essais::saute("root (ou root d'un espace de noms) lit tout : aucun refus des droits");
+        }
+        assert_eq!(vus, (Refus::Droits, Refus::NonExaminable, Refus::Autre));
     }
 
     /// Note NOTE-1, finition de la passe 4 (Q4, Q6) : sous Linux, sudoers.d n'est cité que s'il est dans la liste ;
@@ -2265,6 +2539,7 @@ mod tests {
             || etat.clone(),
             &[LIMINE_INTROUVABLE.to_string()],
             sans_explication,
+            tout_refuse,
         );
         assert_eq!(c.len(), 2, "{:?}", c.iter().map(|c| &c.message).collect::<Vec<_>>());
         assert_eq!((c[0].probleme, c[0].verifie), (None, true), "{}", c[0].message);
@@ -2281,6 +2556,7 @@ mod tests {
             || etat.clone(),
             &["/etc/sudoers.d".to_string(), LIMINE_INTROUVABLE.to_string()],
             sans_explication,
+            tout_refuse,
         );
         assert_eq!(c.len(), 3, "{:?}", c.iter().map(|c| &c.message).collect::<Vec<_>>());
         assert!(
@@ -2376,7 +2652,7 @@ mod tests {
         assert!(!etat.keys().any(|k| k.ends_with("sous-dossier")), "{etat:?}");
         // Le tube n'est jamais compté lu : dit à part ; les liens le sont (leur cible écrite est comparée).
         assert_eq!(fichiers_lus(&etat), 6);
-        let non_lus = partie_non_lue(&etat, &[]);
+        let non_lus = partie_non_lue(&etat, &[]).autres;
         assert!(
             non_lus.len() == 1 && non_lus[0].contains("tube.hook (fichier spécial, jamais lu)"),
             "{non_lus:?}"
