@@ -996,8 +996,13 @@ fn juger_le_fichier(id: &str, fichier: &str, juge: Juge, entree: &Entree) -> Res
 fn faute_du_cas(id: &str, juge: Juge) -> Option<String> {
     let dossier = racine_du_corpus().join(id);
     let mut fautes = Vec::new();
+    // Les systèmes du cas même : illisible, sa propre variante le dit en faute.
+    let systemes_du_cas = std::fs::read_to_string(dossier.join("attendu.toml"))
+        .ok()
+        .and_then(|t| lire_attendu(&t).ok())
+        .map(|a| a.systemes);
     for n in variantes(&dossier) {
-        if let Some(f) = faute_de_la_variante(id, juge, &n) {
+        if let Some(f) = faute_de_la_variante(id, juge, &n, systemes_du_cas.as_deref()) {
             fautes.push(f);
         }
     }
@@ -1026,7 +1031,16 @@ fn variantes(dossier: &Path) -> Vec<String> {
         .collect()
 }
 
-fn faute_de_la_variante(id: &str, juge: Juge, n: &str) -> Option<String> {
+/// Une variante tourne-t-elle ici ? Elle peut se limiter à une partie des systèmes de son cas (une règle udev : Linux
+/// seulement), jamais en nommer un autre : l'adaptateur n'y étant pas, elle n'y tournerait nulle part, sans le dire.
+fn variante_ici(variante: &[String], cas: &[String], ici: &str) -> Result<bool, String> {
+    if let Some(s) = variante.iter().find(|s| !cas.contains(s)) {
+        return Err(format!("systemes : {s}, absent du cas même ({})", cas.join(", ")));
+    }
+    Ok(variante.iter().any(|s| s == ici))
+}
+
+fn faute_de_la_variante(id: &str, juge: Juge, n: &str, systemes_du_cas: Option<&[String]>) -> Option<String> {
     let dossier = racine_du_corpus().join(id);
     let lire = |f: &str| std::fs::read_to_string(dossier.join(f)).map_err(|e| format!("{id}/{f} : {e}"));
     let attendu = match lire(&format!("attendu{n}.toml"))
@@ -1035,6 +1049,13 @@ fn faute_de_la_variante(id: &str, juge: Juge, n: &str) -> Option<String> {
         Ok(a) => a,
         Err(e) => return Some(e),
     };
+    if let Some(cas) = systemes_du_cas {
+        match variante_ici(&attendu.systemes, cas, ce_systeme()) {
+            Err(e) => return Some(format!("{id}/attendu{n}.toml : {e}")),
+            Ok(false) => return None,
+            Ok(true) => {}
+        }
+    }
     let entree = |f: &str| {
         lire(f).map(|texte| Entree {
             dossier: dossier.clone(),
@@ -1814,6 +1835,18 @@ fn variantes_d_un_cas() {
     }
     assert_eq!(variantes(&d), ["", "-2", "-3"]);
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Lot ES-2 : une variante propre à Linux (COM-INT-001, règle udev) ne tourne pas sous Windows, là où son cas tourne
+/// pourtant ; une variante qui nomme un système que son cas n'a pas est une faute, jamais sautée sans bruit.
+#[test]
+fn variante_limitee_a_un_systeme() {
+    let v = |l: &[&str]| l.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let deux = v(&["linux", "windows"]);
+    assert_eq!(variante_ici(&v(&["linux"]), &deux, "windows"), Ok(false));
+    assert_eq!(variante_ici(&v(&["linux"]), &deux, "linux"), Ok(true));
+    assert_eq!(variante_ici(&deux, &deux, "windows"), Ok(true));
+    assert!(variante_ici(&v(&["windows"]), &v(&["linux"]), "linux").is_err());
 }
 
 #[cfg(unix)]
