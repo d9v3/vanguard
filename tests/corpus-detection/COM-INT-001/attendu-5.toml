@@ -1,0 +1,7 @@
+# COM-INT-001, cas 5 : sous une référence d'avant la 0.109 (sans liste de cibles), /etc/hosts changé sans explication
+# et la règle udev ajoutée : moyen ; la règle est dite nouvellement suivie, jamais comparée, et les changements sans
+# explication à examiner, jamais « normal après une mise à jour » (données inventées).
+gravite = "moyen"
+mots = ["/etc/udev/rules.d/99-corpus.rules", "nouvellement suivi", "jamais comparé", "sans explication"]
+propre = "aucun"
+systemes = ["linux"]

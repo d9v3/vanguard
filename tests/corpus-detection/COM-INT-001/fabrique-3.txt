@@ -2,3 +2,5 @@ reference|/etc/hosts|b3:aa
 actuel|/etc/hosts|b3:aa
 actuel|/etc/udev/rules.d/99-corpus.rules|b3:bb
 paquet|/etc/udev/rules.d/99-corpus.rules|corpus-paquet
+cible|/etc/hosts
+cible|/etc/udev/rules.d

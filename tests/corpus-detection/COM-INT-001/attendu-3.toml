@@ -1,5 +1,6 @@
-# COM-INT-001, cas 3 : la même règle udev, mais identique à ce que son paquet a installé (une mise à jour) :
-# expliquée, moyenne, jamais alarmée comme une attaque ; le paquet est nommé.
+# COM-INT-001, cas 3 : la même règle udev, sous une référence qui suivait déjà /etc/udev/rules.d (lignes « cible| »),
+# mais identique à ce que son paquet a installé (une mise à jour) : expliquée, moyenne, jamais alarmée comme une
+# attaque ; le paquet est nommé. Sans l'explication, elle serait élevée (cas 2).
 gravite = "moyen"
 mots = ["/etc/udev/rules.d/99-corpus.rules", "corpus-paquet"]
 propre = "aucun"
