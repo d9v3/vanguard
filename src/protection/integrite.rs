@@ -264,20 +264,20 @@ fn empreinte(f: &Path) -> Option<String> {
     }
 }
 
-/// Un chemin (nom suivi, cible écrite d'un lien) en texte, sans perte : tel quel s'il est en UTF-8 sans « \ » ; sinon
-/// « \ » doublé et chaque octet hors UTF-8 écrit « \xNN ». `display()` rendait tout octet hors UTF-8 en U+FFFD : deux
-/// noms différents donnaient la même clé (un seul pesé), deux cibles la même empreinte (re-pointer ne se voyait pas).
-/// Sous Windows (UTF-16), un chemin en Unicode valide reste tel quel (ses « \ » sont des séparateurs) ; une moitié de
-/// paire seule s'écrit « `<dXXX>` » (« `<` » n'est jamais dans un chemin de Windows).
+/// Un chemin (nom suivi, cible écrite d'un lien) en texte, sans perte. En UTF-8 (presque toujours) : tel quel, comme
+/// `display()` l'écrivait avant la 0.109, « \ » compris (les unités systemd échappées, « mnt-a\x2db.mount », gardent
+/// la clé d'une référence déjà prise). Hors UTF-8 : « \ » doublé, chaque octet invalide écrit « \xNN », et
+/// `HORS_UTF8` au bout. `display()` rendait tout octet hors UTF-8 en U+FFFD : deux noms différents donnaient la même
+/// clé (un seul pesé), deux cibles la même empreinte (re-pointer ne se voyait pas). Sous Windows (UTF-16), un chemin
+/// en Unicode valide reste tel quel (ses « \ » sont des séparateurs) ; une moitié de paire seule s'écrit
+/// « `<dXXX>` » (« `<` » n'est jamais dans un chemin de Windows). Le vrai chemin se retrouve par `chemin_de`.
 fn sans_perte(nom: &std::ffi::OsStr) -> String {
     #[cfg(unix)]
     {
         use std::fmt::Write as _;
         use std::os::unix::ffi::OsStrExt;
         let octets = nom.as_bytes();
-        if let Ok(t) = std::str::from_utf8(octets)
-            && !t.contains('\\')
-        {
+        if let Ok(t) = std::str::from_utf8(octets) {
             return t.to_string();
         }
         let mut texte = String::new();
@@ -287,6 +287,7 @@ fn sans_perte(nom: &std::ffi::OsStr) -> String {
                 let _ = write!(texte, "\\x{o:02x}");
             }
         }
+        texte.push(HORS_UTF8);
         texte
     }
     #[cfg(windows)]
@@ -306,6 +307,74 @@ fn sans_perte(nom: &std::ffi::OsStr) -> String {
             }
         }
         texte
+    }
+}
+
+/// La marque, au bout, de la forme échappée d'un chemin hors UTF-8 (`sans_perte`) : l'octet NUL, le seul qu'aucun
+/// chemin d'Unix ne peut contenir (ni un nom ni la cible écrite d'un lien). Un nom en UTF-8, gardé tel quel, ne
+/// produit donc jamais une forme échappée, et deux noms hors UTF-8 ont deux formes distinctes (« \\ » et « \xNN » se
+/// relisent sans ambiguïté). Au bout plutôt qu'en tête : le dossier d'un tel fichier (`Path::parent`, le préfixe
+/// « /etc/sudoers.d/ ») reste celui du vrai chemin. Montrée par `affichable` comme « � », le signe d'un nom hors
+/// UTF-8.
+#[cfg(unix)]
+const HORS_UTF8: char = '\0';
+
+/// Le vrai chemin d'une clé de l'état (`sans_perte`), octet pour octet : ce que toute relecture du fichier ouvre
+/// (explication, cause du non-lu), jamais `PathBuf::from(clé)`, qui viserait un autre fichier pour un nom hors UTF-8.
+fn chemin_de(cle: &str) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let Some(echappe) = cle.strip_suffix(HORS_UTF8) else {
+            return PathBuf::from(cle);
+        };
+        let mut octets = Vec::with_capacity(echappe.len());
+        let mut reste = echappe.as_bytes();
+        while let Some((&o, suite)) = reste.split_first() {
+            reste = suite;
+            if o != b'\\' {
+                octets.push(o);
+            } else if let Some(suite) = reste.strip_prefix(b"\\") {
+                octets.push(b'\\');
+                reste = suite;
+            } else if let Some((hexa, suite)) = reste.strip_prefix(b"x").and_then(|r| r.split_at_checked(2))
+                && let Some(v) = std::str::from_utf8(hexa)
+                    .ok()
+                    .and_then(|h| u8::from_str_radix(h, 16).ok())
+            {
+                octets.push(v);
+                reste = suite;
+            } else {
+                octets.push(o);
+            }
+        }
+        PathBuf::from(std::ffi::OsString::from_vec(octets))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        if !cle.contains('<') {
+            return PathBuf::from(cle);
+        }
+        let mut large: Vec<u16> = Vec::with_capacity(cle.len());
+        let mut reste = cle;
+        while let Some(i) = reste.find('<') {
+            let (avant, apres) = reste.split_at(i);
+            large.extend(avant.encode_utf16());
+            let demi = apres
+                .get(1..6)
+                .and_then(|m| m.strip_suffix('>'))
+                .and_then(|h| u16::from_str_radix(h, 16).ok());
+            if let Some(d) = demi {
+                large.push(d);
+                reste = apres.get(6..).unwrap_or_default();
+            } else {
+                large.push(u16::from(b'<'));
+                reste = apres.get(1..).unwrap_or_default();
+            }
+        }
+        large.extend(reste.encode_utf16());
+        PathBuf::from(std::ffi::OsString::from_wide(&large))
     }
 }
 
@@ -489,11 +558,12 @@ fn fichiers_de_reference(reference: &Etat) -> usize {
 /// examiner), jamais élevé. Aucune date de première passe n'est gardée ; à améliorer (garder, sous le sceau, l'heure
 /// du premier passage de la version et rendre élevé ce qui change après) si l'auteur veut réduire cette fenêtre.
 fn nouvellement_suivi(f: &str, reference: &Etat) -> bool {
-    let p = Path::new(f);
+    let p = chemin_de(f);
     match reference.get(CLE_CIBLES) {
         Some(liste) => !liste
             .lines()
-            .any(|c| p == Path::new(c) || p.parent() == Some(Path::new(c))),
+            .map(chemin_de)
+            .any(|c| p == c || p.parent() == Some(c.as_path())),
         None => lance_du_code_en_root(f),
     }
 }
@@ -786,15 +856,17 @@ enum Refus {
 }
 
 /// `Refus` de `chemin` (un dossier si `dossier`), revu sans attendre : un fichier rouvert sans bloquer (un tube posé à
-/// sa place ne fige rien), un dossier relisté. Sous root (euid 0), rien n'est une affaire de droits.
+/// sa place ne fige rien), un dossier relisté, chacun par son vrai chemin (`chemin_de` : une clé de l'état). Sous root
+/// (euid 0), rien n'est une affaire de droits.
 fn refus_ici(chemin: &str, dossier: bool) -> Refus {
+    let chemin = chemin_de(chemin);
     #[cfg(unix)]
     let root = crate::socle::euid() == 0;
     #[cfg(windows)]
     let root = false;
     let refuse = |e: &std::io::Error| !root && e.kind() == std::io::ErrorKind::PermissionDenied;
     if dossier {
-        return match std::fs::read_dir(chemin) {
+        return match std::fs::read_dir(&chemin) {
             Err(e) if refuse(&e) => Refus::Droits,
             Err(_) => Refus::Autre,
             Ok(entrees) => {
@@ -816,7 +888,7 @@ fn refus_ici(chemin: &str, dossier: bool) -> Refus {
         use std::os::unix::fs::OpenOptionsExt;
         ouvrir.custom_flags(libc::O_NONBLOCK);
     }
-    match ouvrir.open(chemin) {
+    match ouvrir.open(&chemin) {
         Err(e) if refuse(&e) => Refus::Droits,
         _ => Refus::Autre,
     }
@@ -965,11 +1037,11 @@ fn sensible(chemin: &str) -> bool {
 fn lance_du_code_en_root(chemin: &str) -> bool {
     #[cfg(target_os = "linux")]
     {
-        let p = Path::new(chemin);
+        let p = chemin_de(chemin);
         LANCES_PAR_ROOT
             .iter()
             .any(|d| p == Path::new(d) || p.parent() == Some(Path::new(d)))
-            || limine_conf_candidats().iter().any(|c| c == p)
+            || limine_conf_candidats().contains(&p)
     }
     #[cfg(windows)]
     {
@@ -1459,7 +1531,8 @@ fn expliquer_selon(
     empreintes: impl FnOnce(&[PathBuf]) -> Vec<Option<(String, crate::machine::linux::EmpreinteDuPaquet)>>,
 ) -> Expliques {
     let mut expliques = Expliques::new();
-    let mut a_verifier: Vec<(PathBuf, &str)> = Vec::new();
+    // Chaque fichier sous sa clé et son vrai chemin (`chemin_de`) : c'est lui qui est relu, jamais la clé.
+    let mut a_verifier: Vec<(&String, PathBuf, &str)> = Vec::new();
     for f in e.modifies.iter().chain(&e.ajoutes) {
         // Ce que Vanguard n'a pas lu (« meta: », taille et date) : son contenu n'est pas connu, rien ne l'explique.
         let Some(h) = actuel.get(f).filter(|h| h.starts_with("b3:")) else {
@@ -1471,15 +1544,15 @@ fn expliquer_selon(
         {
             expliques.insert(f.clone(), Explication::Vanguard(pourquoi));
         } else {
-            a_verifier.push((PathBuf::from(f), h));
+            a_verifier.push((f, chemin_de(f), h));
         }
     }
-    let mut chemins: Vec<PathBuf> = a_verifier.iter().map(|(f, _)| f.clone()).collect();
+    let mut chemins: Vec<PathBuf> = a_verifier.iter().map(|(_, f, _)| f.clone()).collect();
     // La cible résolue de chaque lien, demandée dans le même passage : son contenu ne s'explique que par le paquet qui
     // l'a installée. Sa place dans `chemins`.
     let resolues: Vec<Option<(PathBuf, usize)>> = a_verifier
         .iter()
-        .map(|(f, h)| {
+        .map(|(_, f, h)| {
             let resolue = std::fs::canonicalize(f).ok().filter(|_| h.contains(SEP_LIEN))?;
             let place = chemins.len();
             chemins.push(resolue.clone());
@@ -1487,7 +1560,7 @@ fn expliquer_selon(
         })
         .collect();
     let trouves = empreintes(&chemins);
-    for (((f, h), trouve), resolue) in a_verifier.iter().zip(&trouves).zip(&resolues) {
+    for (((cle, f, h), trouve), resolue) in a_verifier.iter().zip(&trouves).zip(&resolues) {
         use crate::machine::linux::EmpreinteDuPaquet;
         let Some((paquet, base)) = trouve else {
             continue;
@@ -1516,7 +1589,7 @@ fn expliquer_selon(
             (Some(_), _) | (None, EmpreinteDuPaquet::Lien(_)) => None,
         };
         if let Some(x) = x {
-            expliques.insert(f.display().to_string(), x);
+            expliques.insert((*cle).clone(), x);
         }
     }
     expliques
@@ -1595,7 +1668,7 @@ fn pose_par_vanguard_ici(f: &str, empreinte_lue: &str) -> Option<&'static str> {
     if !chemin_pose(f) {
         return None;
     }
-    pose_par_vanguard_tel_que_pese(f, empreinte_lue, &relire_ordinaire(Path::new(f))?)
+    pose_par_vanguard_tel_que_pese(f, empreinte_lue, &relire_ordinaire(&chemin_de(f))?)
 }
 
 /// Les 64 premiers Kio d'un fichier ordinaire, ouvert sans attendre (O_NONBLOCK : un tube posé à sa place ne bloque
@@ -3632,8 +3705,9 @@ mod tests {
     }
 
     /// Lot ES-2, passe 4 (P3-liens-02) : un nom ou une cible de lien qui n'est pas en UTF-8 se garde sans perte
-    /// (« \xNN », « \\ » doublé) : deux noms qui ne diffèrent que par ces octets sont deux entrées, et re-pointer un
-    /// lien vers une cible qui ne diffère que par eux se voit (display() les rendait tous en U+FFFD).
+    /// (« \xNN », « \\ » doublé, NUL au bout : passe 5) : deux noms qui ne diffèrent que par ces octets sont deux
+    /// entrées, et re-pointer un lien vers une cible qui ne diffère que par eux se voit (display() les rendait tous en
+    /// U+FFFD).
     #[cfg(target_os = "linux")]
     #[test]
     fn noms_non_utf8_gardes_sans_perte() {
@@ -3653,15 +3727,22 @@ mod tests {
         let etat = etat_de(std::slice::from_ref(&suivi));
         assert_eq!(etat.len(), 2, "{etat:?}");
         let base = suivi.display().to_string();
-        assert!(etat.contains_key(&format!("{base}/\\xfe.rules")), "{etat:?}");
-        assert!(etat.contains_key(&format!("{base}/\\xff.rules")), "{etat:?}");
-        // Un nom en UTF-8 sans « \\ » reste tel quel ; un « \\ » est doublé (aucune collision possible).
+        assert!(etat.contains_key(&format!("{base}/\\xfe.rules\0")), "{etat:?}");
+        assert!(etat.contains_key(&format!("{base}/\\xff.rules\0")), "{etat:?}");
+        // Passe 5 : un nom en UTF-8 reste tel quel, ses « \ » compris ; seul un nom hors UTF-8 prend la forme
+        // échappée, marquée d'un NUL qu'aucun chemin ne contient (aucune collision possible), et le vrai chemin se
+        // retrouve octet pour octet.
         assert_eq!(sans_perte(OsStr::new("/etc/a b")), "/etc/a b");
-        assert_eq!(sans_perte(OsStr::new("/etc/a\\xfe")), "/etc/a\\\\xfe");
+        assert_eq!(sans_perte(OsStr::new("/etc/a\\xfe")), "/etc/a\\xfe");
         assert_ne!(
             sans_perte(OsStr::from_bytes(b"/etc/a\xfe")),
             sans_perte(OsStr::new("/etc/a\\xfe"))
         );
+        assert!(affichable(&sans_perte(fe.as_os_str())).ends_with("/\\xfe.rules\u{fffd}"));
+        for brut in [&b"/etc/a\\b\xfe"[..], b"/etc/a\\xfe", b"/etc/\xff\\\\x", b"/etc/a b"] {
+            let vrai = OsStr::from_bytes(brut);
+            assert_eq!(chemin_de(&sans_perte(vrai)).as_os_str(), vrai, "{}", vrai.display());
+        }
         // Un lien vers un fichier, re-pointé vers une copie identique qui ne diffère que par un octet hors UTF-8 :
         // changé. Pareil pour un lien cassé (forme « lien: »).
         let lien = d.join("90-x");
@@ -3680,6 +3761,88 @@ mod tests {
             [lien.display().to_string(), casse.display().to_string()],
             "{avant:?}"
         );
+    }
+
+    /// Lot ES-2, passe 5 : sous Windows, une moitié de paire seule (« `<dXXX>` ») se relit en son vrai chemin, et un
+    /// chemin en Unicode valide reste tel quel.
+    #[cfg(windows)]
+    #[test]
+    fn chemin_de_inverse_sous_windows() {
+        use std::os::windows::ffi::OsStringExt;
+        let vrai = std::ffi::OsString::from_wide(&[0x43, 0x3a, 0x5c, 0xd800, 0x61, 0xdfff]);
+        let cle = sans_perte(&vrai);
+        assert_eq!(cle, "C:\\<d800>a<dfff>");
+        assert_eq!(chemin_de(&cle).as_os_str(), vrai.as_os_str());
+        assert_eq!(chemin_de("C:\\Windows\\a b"), PathBuf::from("C:\\Windows\\a b"));
+    }
+
+    /// Lot ES-2, passe 5 (P4-textes-01, P4-liens-03) : un nom en UTF-8 garde la forme qu'il avait dans une référence
+    /// d'avant la passe 4 (display()), « \ » compris : une unité systemd échappée (« a\x2db.mount ») et la cible
+    /// écrite d'un lien qui en porte un ne sortent ni supprimées ni ajoutées ni modifiées.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nom_utf8_avec_barre_garde_sa_forme() {
+        use std::os::unix::fs::symlink;
+        let d = crate::essais::Jetable::nouveau("integrite-barre");
+        let suivi = d.join("system");
+        std::fs::create_dir_all(&suivi).unwrap();
+        let unite = suivi.join("a\\x2db.mount");
+        std::fs::write(&unite, b"[Mount]\nWhat=/dev/x\n").unwrap();
+        let lien = suivi.join("b\\x2dc.mount");
+        symlink(&unite, &lien).unwrap();
+        let actuel = etat_de(std::slice::from_ref(&suivi));
+        // La référence telle que la 0.108 l'écrivait : chaque nom et chaque cible par display().
+        let ancienne: Etat = [
+            (unite.display().to_string(), empreinte(&unite).unwrap()),
+            (
+                lien.display().to_string(),
+                format!("{}{SEP_LIEN}{}", empreinte(&unite).unwrap(), unite.display()),
+            ),
+        ]
+        .into();
+        let e = comparer(&ancienne, &actuel);
+        assert!(e.vide(), "{e:?}");
+        let d_avant = avec_les_cibles(&ancienne, std::slice::from_ref(&suivi));
+        assert!(comparer(&d_avant, &actuel).vide());
+    }
+
+    /// Lot ES-2, passe 5 (P4-liens-02) : l'explication relit le VRAI fichier pesé, jamais un chemin refait depuis la
+    /// clé : un fichier de paquet au nom hors UTF-8, identique à son paquet, est expliqué ; la cause du non-lu est
+    /// cherchée sur lui aussi.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fichier_hors_utf8_explique_par_son_vrai_chemin() {
+        use crate::machine::linux::EmpreinteDuPaquet::{self, Sha256};
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let d = crate::essais::Jetable::nouveau("integrite-vrai-chemin");
+        let contenu = b"# x\n";
+        let vrai = d.join(OsStr::from_bytes(b"\xfe.rules"));
+        if std::fs::write(&vrai, contenu).is_err() {
+            return crate::essais::saute("ce système de fichiers refuse un nom hors UTF-8");
+        }
+        let cle = sans_perte(vrai.as_os_str());
+        let etat: Etat = [(cle.clone(), empreinte(&vrai).unwrap())].into();
+        let e = Ecarts {
+            modifies: vec![cle.clone()],
+            ..Ecarts::default()
+        };
+        let sha = crate::socle::hachage::hexa(&<sha2::Sha256 as sha2::Digest>::digest(contenu));
+        // Le paquet fabriqué ne connaît que le vrai chemin, octet pour octet.
+        let base = |chemins: &[PathBuf]| -> Vec<Option<(String, EmpreinteDuPaquet)>> {
+            chemins
+                .iter()
+                .map(|c| (*c == vrai).then(|| ("p".to_string(), Sha256(sha.clone()))))
+                .collect()
+        };
+        let x = expliquer_selon(&e, &etat, base);
+        assert_eq!(x.get(&cle), Some(&Explication::Paquet("p".into())), "{x:?}");
+        // La cause du non-lu : le vrai fichier rendu illisible est un refus de droits (sans root).
+        if crate::socle::euid() != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&vrai, std::fs::Permissions::from_mode(0o000)).unwrap();
+            assert_eq!(refus_ici(&cle, false), Refus::Droits);
+        }
     }
 
     /// Lot ES-2, passe 4 (P3-liens-01, P3-textes-01) : un lien posé tel quel par son paquet ne s'explique que si le
