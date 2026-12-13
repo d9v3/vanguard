@@ -704,6 +704,9 @@ enum Refus {
     Droits,
     /// Un dossier qui se liste, mais dont une entrée ne s'examine pas faute de droit de passage (r sans x).
     NonExaminable,
+    /// Un dossier qui se liste, dont une entrée ne s'examine pas pour une autre raison (une erreur du disque, ou tout
+    /// cas sous root) : lu en partie, jamais « non listé ».
+    EnPartie,
     /// Autre chose : une erreur du disque, un fichier qui a changé entre-temps.
     Autre,
 }
@@ -712,10 +715,10 @@ enum Refus {
 /// sa place ne fige rien), un dossier relisté. Sous root (euid 0), rien n'est une affaire de droits.
 fn refus_ici(chemin: &str, dossier: bool) -> Refus {
     #[cfg(unix)]
-    if crate::socle::euid() == 0 {
-        return Refus::Autre;
-    }
-    let refuse = |e: &std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied;
+    let root = crate::socle::euid() == 0;
+    #[cfg(windows)]
+    let root = false;
+    let refuse = |e: &std::io::Error| !root && e.kind() == std::io::ErrorKind::PermissionDenied;
     if dossier {
         return match std::fs::read_dir(chemin) {
             Err(e) if refuse(&e) => Refus::Droits,
@@ -724,10 +727,13 @@ fn refus_ici(chemin: &str, dossier: bool) -> Refus {
                 if entrees.flatten().any(|e| e.metadata().is_err_and(|e| refuse(&e))) {
                     Refus::NonExaminable
                 } else {
-                    Refus::Autre
+                    Refus::EnPartie
                 }
             }
         };
+    }
+    if root {
+        return Refus::Autre;
     }
     let mut ouvrir = std::fs::OpenOptions::new();
     ouvrir.read(true);
@@ -764,6 +770,11 @@ fn partie_non_lue_selon(actuel: &Etat, dossiers_non_lus: &[String], refus: impl 
             Refus::NonExaminable => non_lus.droits.push(trf!(
                 "{} (dossier non examinable)",
                 "{} (folder not examinable)",
+                affichable(d)
+            )),
+            Refus::EnPartie => non_lus.autres.push(trf!(
+                "{} (dossier lu en partie)",
+                "{} (folder read in part)",
                 affichable(d)
             )),
             Refus::Autre => non_lus.autres.push(libelle_non_lu(d)),
@@ -2361,10 +2372,12 @@ mod tests {
             "/etc/sudoers.d".to_string(),
             "/etc/rx".to_string(),
             "/etc/disque".to_string(),
+            "/etc/partiel".to_string(),
         ];
         let refus = |c: &str, _: bool| match c {
             "/etc/sudoers.d" | "/etc/shadow" => Refus::Droits,
             "/etc/rx" => Refus::NonExaminable,
+            "/etc/partiel" => Refus::EnPartie,
             _ => Refus::Autre,
         };
         let c = constats_de(
@@ -2404,11 +2417,28 @@ mod tests {
             "non lus en entier",
             "/etc/udev/rules.d/x (fichier spécial, jamais lu)",
             "/etc/pacman.d/hooks/y.hook (cible illisible : seule la cible écrite est comparée)",
-            "/etc/fstab (taille et date seulement)",
             "/etc/disque (dossier non listé)",
         ] {
             assert!(autres.message.contains(attendu), "{attendu} : {}", autres.message);
         }
+        assert!(autres.message.contains("(et 1 autre(s))"), "{}", autres.message);
+        // Passe 4 (P3-liens-06) : un dossier qui se liste, dont une entrée ne s'examine pas (erreur du disque, ou
+        // sous root) : « lu en partie », jamais « non listé » (la liste entière : le message en montre quatre).
+        let parties = partie_non_lue_selon(&etat, &dossiers, refus);
+        assert!(
+            parties
+                .autres
+                .iter()
+                .any(|l| l == "/etc/partiel (dossier lu en partie)"),
+            "{parties:?}"
+        );
+        assert!(
+            parties
+                .autres
+                .iter()
+                .any(|l| l == "/etc/fstab (taille et date seulement)"),
+            "{parties:?}"
+        );
         assert!(!autres.message.contains("droits"), "{}", autres.message);
         // Sous root (rien n'est une affaire de droits) : une seule phrase neutre, jamais « sans droits ».
         let sous_root = constats_de(
@@ -2458,6 +2488,14 @@ mod tests {
         std::fs::create_dir(&rx).unwrap();
         std::fs::write(rx.join("a"), "x").unwrap();
         std::fs::set_permissions(&rx, std::fs::Permissions::from_mode(0o644)).unwrap();
+        // Un dossier qui se liste n'est jamais dit « non listé » (sous root non plus).
+        assert_eq!(refus_ici(&d.display().to_string(), true), Refus::EnPartie);
+        assert!(
+            crate::langue::en_anglais(|| partie_non_lue_selon(&etat, &dossiers, refus))
+                .autres
+                .iter()
+                .any(|l| l == "/etc/partiel (folder read in part)")
+        );
         let vus = (
             refus_ici(&ferme.display().to_string(), false),
             refus_ici(&rx.display().to_string(), true),
