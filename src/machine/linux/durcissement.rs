@@ -82,7 +82,8 @@ pub(super) enum Risque {
     /// include/linux/inetdevice.h) et en accepte tout entier ; 2 ou -1 y valent 1.
     NonNul,
     /// Toute valeur à ce seuil ou en dessous : rp_filter, dont le noyau prend le plus grand de `all` et de l'interface
-    /// (IN_DEV_RPFILTER) ; il garde un négatif tel quel (preuves/es-2-p6-noyau-03.txt), qui ne filtre rien.
+    /// (IN_DEV_RPFILTER) ; il garde un négatif tel quel (noyau 7.3 :
+    /// `unshare -rn sh -c 'echo -1 > /proc/sys/net/ipv4/conf/default/rp_filter; cat /proc/sys/net/ipv4/conf/default/rp_filter'` rend -1), qui ne filtre rien.
     AuPlus(i64),
     /// Un masque de bits (kernel.sysrq, Documentation/admin-guide/sysrq.rst : 1 permet toutes les fonctions, au-delà
     /// chaque bit en permet une ; le noyau teste `sysrq_enabled == 1 || (sysrq_enabled & masque)`) : risqué si la
@@ -692,8 +693,9 @@ fn juger_noyau(
             " Vanguard ne corrige pas encore le réglage propre d'une interface : à remettre à 0 là où il a été posé (un fichier de /etc/sysctl.d, l'outil réseau).",
             " Vanguard does not fix an interface's own setting yet: set it back to 0 where it was set (a file in /etc/sysctl.d, the network tool)."
         );
-    } else if !interfaces.is_empty() && faibles.is_empty() {
-        // Dite sans correction ni réglage propre prouvé (`default` absent ou illisible) : quoi faire, sans commande.
+    } else if !interfaces.is_empty() && !faibles.iter().any(|f| f.0 == "net/ipv4/conf/default/accept_redirects") {
+        // Dite sans correction ni réglage propre prouvé (`default` absent ou illisible) : quoi faire, sans commande,
+        // même quand un autre réglage faible a sa correction (elle ne touche pas l'interface).
         message += tr!(
             " Vanguard ne corrige pas encore une interface : la remettre à 0 là où son réglage a été posé (un fichier de /etc/sysctl.d, l'outil réseau), ou par `default` si elle n'a pas de réglage propre.",
             " Vanguard does not fix an interface yet: set it back to 0 where its setting was made (a file in /etc/sysctl.d, the network tool), or through `default` if it has no setting of its own."
@@ -1131,7 +1133,8 @@ mod tests {
             })
         });
         assert_eq!(all_strict, []);
-        // Passe 6 (P5-noyau-03) : le noyau garde -1 dans rp_filter (preuves/es-2-p6-noyau-03.txt) et prend le plus
+        // Passe 6 (P5-noyau-03) : le noyau garde -1 dans rp_filter (noyau 7.3 :
+        // `unshare -rn sh -c 'echo -1 > /proc/sys/net/ipv4/conf/default/rp_filter; cat /proc/sys/net/ipv4/conf/default/rp_filter'` rend -1) et prend le plus
         // grand de all et de l'interface : -1 avec all à 0, aucun filtre ; avec all à 2, filtré.
         let filtre = |default: i64, all: i64| {
             reglages_faibles(move |c| {
@@ -1543,6 +1546,20 @@ mod tests {
                 c.message
             );
         }
+        // Fin de passe 6 (cv-09) : un autre réglage faible, lui corrigé, ne fait pas taire la phrase de l'interface.
+        let syncookies_faible = |c: &str| {
+            if c == "net/ipv4/tcp_syncookies" {
+                Lu::Valeur(0)
+            } else {
+                avec_default(Lu::Absent)(c)
+            }
+        };
+        let c = noyau_selon(Groupe::Reseau, syncookies_faible, &vide, &eth0(Lu::Valeur(0)));
+        assert!(
+            c.message.contains("net.ipv4.tcp_syncookies = 0") && c.message.contains(neutre) && c.correctif.is_some(),
+            "{}",
+            c.message
+        );
         let c = noyau_selon(Groupe::Reseau, avec_default(Lu::Illisible), &vide, &eth0(Lu::Valeur(0)));
         assert!(
             c.message.contains("Non lus") && c.message.contains("net.ipv4.conf.default.accept_redirects"),
