@@ -2502,6 +2502,7 @@ mod tests {
             &b""[..],
             b"# rien\n",
             b"kernel.yama.ptrace_scope = 1\n",
+            b"kernel.threads-max = 100000\n",
             b"vm.max_map_count = 2147483642\nkernel.kptr_restrict = 2\n",
             b"vm.max_map_count = +262144\n",
             b"vm/max_map_count = 262144\n",
