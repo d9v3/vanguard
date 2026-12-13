@@ -253,9 +253,11 @@ example, finds it, to rebuild it if needed.
   terminal no longer starts, and how to go back (“note this path before trying”). io_uring reserved to a group
   (`kernel.io_uring_group`) names that group, and says it is open to your programs (information, same steps offered)
   if you are a member of it; closed by the file of those steps, the way back is recalled. A kernel setting Vanguard
-  cannot read (unreadable, not a number, in a container) is no longer counted correct: the rule is not checked and
-  names it; a setting missing from this kernel (IPv6 turned off at boot, kernel without Yama) is named with no alert,
-  nothing to set. LNX-RES-003 reads each network interface, in IPv6 as in IPv4 (an unreadable interface is named not
+  cannot read (unreadable, not a number, /proc/sys hidden by a sandbox or a container) is no longer counted correct:
+  the rule is not checked and names it; a feature missing from this kernel (IPv6 turned off at boot, magic keys,
+  processor counters) is named with no alert, nothing to set; a missing protection (kernel without Yama, without
+  `protected_*`, `ldisc_autoload`, `kptr_restrict` or `tcp_syncookies`) is said “not covered” (information, no fix),
+  never counted correct. LNX-RES-003 reads each network interface, in IPv6 as in IPv4 (an unreadable interface is named not
   read); an IPv4 interface set on its own to follow ICMP redirects (`default` at 0), which does not route itself (its own
   `forwarding`, as the kernel judges it; unreadable: named not read), is reported without being fixed (not yet: fixing it would change the command run as administrator). It now names all it covers
   (SYN, ICMP redirects, source filter, source routing).

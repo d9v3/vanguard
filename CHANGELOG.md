@@ -263,8 +263,11 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   revenir (« notez ce chemin avant d'essayer »). io_uring réservé à un groupe (`kernel.io_uring_group`) nomme ce
   groupe, et le dit ouvert à vos programmes (information, même marche proposée) si vous en êtes membre ; fermé par le
   fichier de cette marche, le chemin du retour est rappelé. Un réglage du noyau que Vanguard ne peut pas lire
-  (illisible, non numérique, dans un conteneur) n'est plus compté correct : la règle est non vérifiée et le nomme ; un
-  réglage absent de ce noyau (IPv6 coupé au démarrage, noyau sans Yama) est nommé sans alerte, rien à régler.
+  (illisible, non numérique, /proc/sys caché par un bac à sable ou un conteneur) n'est plus compté correct : la règle
+  est non vérifiée et le nomme ; une fonction absente de ce noyau (IPv6 coupé au démarrage, touches magiques,
+  compteurs du processeur) est nommée sans alerte, rien à régler ; une protection absente (noyau sans Yama, sans
+  `protected_*`, `ldisc_autoload`, `kptr_restrict` ou `tcp_syncookies`) est dite « non couverte » (information,
+  sans correction), jamais comptée correcte.
   LNX-RES-003 lit chaque interface réseau, en IPv6 comme en IPv4 (une interface illisible est nommée non lue) ; une
   interface IPv4 réglée elle-même pour suivre les redirections ICMP (`default` à 0), qui ne route pas elle-même (son
   propre `forwarding`, comme le noyau en juge ; illisible : nommé non lu), est signalée sans être corrigée (pas encore : la corriger changerait la commande lancée en administrateur). Elle dit maintenant tout

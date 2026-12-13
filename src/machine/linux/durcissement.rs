@@ -440,7 +440,8 @@ fn noyau_selon(groupe: Groupe, lire: impl Fn(&str) -> Lu, ipv6_lues: &Interfaces
         faibles.push((REDIRECTIONS_IPV6, 1, 0, role));
     }
     // Un réglage que la lecture n'a pas donné n'est ni faible ni sûr : absent de ce noyau, il est nommé (rien à y
-    // régler) ; illisible, il rend le constat non vérifié, jamais sain.
+    // régler si la fonction manque, protection non couverte sinon : `fonction_absente`) ; illisible, il rend le
+    // constat non vérifié, jamais sain.
     let selon = |etat: Lu| -> Vec<String> {
         cles.iter()
             .filter(|c| lu(c) == etat)
@@ -472,6 +473,8 @@ fn noyau_selon(groupe: Groupe, lire: impl Fn(&str) -> Lu, ipv6_lues: &Interfaces
     }
     if faibles.is_empty() && interfaces_faibles.is_empty() {
         let absents_dits = dire_absents(&absents);
+        // Une protection absente de ce noyau n'est pas « correcte » : elle est dite à part, sans correction.
+        let protection_absente = absents.iter().any(|a| !fonction_absente(a));
         if !non_lus.is_empty() {
             return crate::machine::impossible_par(
                 "Noyau durci",
@@ -484,7 +487,7 @@ fn noyau_selon(groupe: Groupe, lire: impl Fn(&str) -> Lu, ipv6_lues: &Interfaces
                 ),
             );
         }
-        if !cles.is_empty() && absents.len() == cles.len() {
+        if !cles.is_empty() && absents.len() == cles.len() && !protection_absente {
             return crate::machine::sans_objet(
                 "Noyau durci",
                 crate::modele::Absence::Plateforme,
@@ -495,22 +498,65 @@ fn noyau_selon(groupe: Groupe, lire: impl Fn(&str) -> Lu, ipv6_lues: &Interfaces
                 ),
             );
         }
+        if protection_absente {
+            return alerte(
+                "Noyau durci",
+                Niveau::Info,
+                trf!(
+                    "{} Les autres réglages lus sont corrects.",
+                    "{} The other settings read are correct.",
+                    absents_dits.trim_start()
+                ),
+            );
+        }
         return ok("Noyau durci", format!("{}{absents_dits}", groupe.sain()));
     }
     juger_noyau(&faibles, ipv6, &interfaces_faibles, &non_lus, &absents)
 }
 
-/// « Absents de ce noyau, rien à régler : … », après une phrase ; rien sans clé absente.
+/// Une clé dont l'absence veut dire que la FONCTION n'existe pas dans ce noyau (IPv6 coupé au démarrage, compteurs
+/// du processeur, touches magiques) : rien à régler. L'absence de toute autre clé (Yama, `protected_*`,
+/// `ldisc_autoload`, `kptr_restrict`, `tcp_syncookies`…) veut dire que la PROTECTION manque : elle n'est jamais
+/// comptée correcte.
+fn fonction_absente(cle: &str) -> bool {
+    let cle = cle.replace('.', "/");
+    cle.starts_with("net/ipv6/") || matches!(cle.as_str(), "kernel/perf_event_paranoid" | "kernel/sysrq")
+}
+
+/// Ce qui suit une phrase pour les clés absentes de ce noyau : « Protection absente de ce noyau, non couverte : … »
+/// (avec son rôle), puis « Absents de ce noyau, rien à régler : … » ; rien sans clé absente.
 fn dire_absents(absents: &[String]) -> String {
-    if absents.is_empty() {
-        String::new()
-    } else {
-        trf!(
+    let (fonctions, protections): (Vec<&String>, Vec<&String>) = absents.iter().partition(|a| fonction_absente(a));
+    let mut texte = String::new();
+    if !protections.is_empty() {
+        let langue = |(fr, en): (&'static str, &'static str)| if crate::langue::anglais() { en } else { fr };
+        let avec_role: Vec<String> = protections
+            .iter()
+            .map(|a| {
+                let cle = a.replace('.', "/");
+                DURCISSEMENT
+                    .iter()
+                    .find(|d| d.0 == cle)
+                    .map(|d| d.2)
+                    .or_else(|| INTERDITS.iter().find(|i| i.0 == cle).map(|i| i.3))
+                    .map_or_else(|| (*a).clone(), |r| format!("{a} ({})", langue(r)))
+            })
+            .collect();
+        texte += &trf!(
+            " Protection absente de ce noyau, non couverte : {}.",
+            " Protection missing from this kernel, not covered: {}.",
+            avec_role.join(", ")
+        );
+    }
+    if !fonctions.is_empty() {
+        let noms: Vec<&str> = fonctions.iter().map(|a| a.as_str()).collect();
+        texte += &trf!(
             " Absents de ce noyau, rien à régler : {}.",
             " Missing from this kernel, nothing to set: {}.",
-            absents.join(", ")
-        )
+            noms.join(", ")
+        );
     }
+    texte
 }
 
 /// Le constat d'après les réglages faibles lus (et les redirections IPv6 suivies), les interfaces IPv4 qui suivent les
@@ -995,6 +1041,39 @@ mod tests {
             "{}",
             c.message
         );
+        let c = noyau_selon(Groupe::Memoire, absent(&["kernel/sysrq"]), &vide, &vide);
+        assert!(
+            c.probleme.is_none() && c.message.contains("kernel.sysrq"),
+            "{}",
+            c.message
+        );
+        // Passe 4 (P3-noyau-04, P3-textes-03) : une PROTECTION absente (Yama, protected_*, ldisc_autoload,
+        // kptr_restrict, tcp_syncookies) n'est jamais « correcte » : Info, sans correction, nommée avec son rôle ;
+        // une fonction absente (sysrq, perf, IPv6) reste « rien à régler ».
+        for (groupe, cle, nom) in [
+            (
+                Groupe::Memoire,
+                &["kernel/yama/ptrace_scope"],
+                "kernel.yama.ptrace_scope",
+            ),
+            (Groupe::Memoire, &["kernel/kptr_restrict"], "kernel.kptr_restrict"),
+            (Groupe::Memoire, &["dev/tty/ldisc_autoload"], "dev.tty.ldisc_autoload"),
+            (Groupe::FichiersPartages, &["fs/protected_fifos"], "fs.protected_fifos"),
+            (Groupe::Reseau, &["net/ipv4/tcp_syncookies"], "net.ipv4.tcp_syncookies"),
+        ] {
+            let c = noyau_selon(groupe, absent(cle), &vide, &vide);
+            assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), true), "{}", c.message);
+            assert!(c.correctif.is_none(), "{}", c.message);
+            assert!(
+                c.message
+                    .contains(&format!("Protection absente de ce noyau, non couverte : {nom} ("))
+                    && c.message.contains("Les autres réglages lus sont corrects")
+                    && !c.message.contains("rien à régler")
+                    && !c.message.contains(groupe.sain()),
+                "{}",
+                c.message
+            );
+        }
         let c = noyau_selon(
             Groupe::Memoire,
             absent(&["kernel/sysrq", "kernel/yama/ptrace_scope"]),
@@ -1002,16 +1081,24 @@ mod tests {
             &vide,
         );
         assert!(
-            c.probleme.is_none() && c.message.contains("kernel.sysrq"),
+            c.probleme == Some(Niveau::Info)
+                && c.message
+                    .contains("non couverte : kernel.yama.ptrace_scope (un programme ne peut pas espionner")
+                && c.message.contains("rien à régler : kernel.sysrq")
+                && !c.message.contains("ptrace, dmesg"),
             "{}",
             c.message
         );
         let c = noyau_selon(Groupe::FichiersPartages, |_| Lu::Absent, &vide, &vide);
-        assert_eq!(
-            c.precision,
-            crate::modele::Precision::SansObjet(crate::modele::Absence::Plateforme),
-            "{}",
-            c.message
+        assert_eq!(c.probleme, Some(Niveau::Info), "{}", c.message);
+        assert!(c.message.contains("fs.protected_symlinks"), "{}", c.message);
+        let en = crate::langue::en_anglais(|| {
+            noyau_selon(Groupe::Memoire, absent(&["kernel/yama/ptrace_scope"]), &vide, &vide).message
+        });
+        assert!(
+            en.contains("Protection missing from this kernel, not covered: kernel.yama.ptrace_scope (")
+                && en.contains("The other settings read are correct"),
+            "{en}"
         );
         // Absente et une autre illisible : non vérifié, les deux nommées.
         let c = noyau_selon(
