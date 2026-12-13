@@ -735,40 +735,104 @@ fn montre_explique(f: &str, pourquoi: &str) -> String {
 }
 
 /// Les changements (modifiés et ajoutés) que Vanguard sait expliquer, sous Linux : identiques à ce que leur paquet a
-/// installé (`machine::linux::installes_par_un_paquet`), ou posés par Vanguard avec ses seules valeurs sûres
-/// (`pose_par_vanguard`, contenu relu et comparé à l'empreinte de l'état). Un fichier supprimé ne s'explique jamais ;
-/// sous Windows, rien ne s'explique encore.
+/// installé (`tel_que_son_paquet`), ou posés par Vanguard avec ses seules valeurs sûres (`pose_par_vanguard`), chaque
+/// fois sur les octets relus et comparés à l'empreinte de l'état. Un fichier supprimé, ou que Vanguard n'a pas lu
+/// (« meta: »), ne s'explique jamais ; sous Windows, rien ne s'explique encore.
 fn expliquer(e: &Ecarts, actuel: &Etat) -> Expliques {
     #[cfg(target_os = "linux")]
     {
-        let changes: Vec<&String> = e.modifies.iter().chain(&e.ajoutes).collect();
-        let mut expliques = Expliques::new();
-        let mut a_verifier = Vec::new();
-        for f in changes {
-            if actuel.get(f).is_some_and(|h| pose_par_vanguard_ici(f, h)) {
-                expliques.insert(
-                    f.clone(),
-                    tr!("tel que Vanguard l'écrit", "as Vanguard writes it").to_string(),
-                );
-            } else {
-                a_verifier.push(PathBuf::from(f));
-            }
-        }
-        for (f, paquet) in a_verifier
-            .iter()
-            .zip(crate::machine::linux::installes_par_un_paquet(&a_verifier))
-        {
-            if let Some(p) = paquet {
-                expliques.insert(f.display().to_string(), trf!("paquet {p}", "package {p}"));
-            }
-        }
-        expliques
+        expliquer_selon(e, actuel, crate::machine::linux::empreintes_des_paquets)
     }
     #[cfg(windows)]
     {
         let _ = (e, actuel);
         Expliques::new()
     }
+}
+
+/// `expliquer`, avec l'empreinte que la base de leur paquet garde pour les fichiers demandés (`empreintes`).
+#[cfg(target_os = "linux")]
+fn expliquer_selon(
+    e: &Ecarts,
+    actuel: &Etat,
+    empreintes: impl FnOnce(&[PathBuf]) -> Vec<Option<(String, crate::machine::linux::EmpreinteDuPaquet)>>,
+) -> Expliques {
+    let mut expliques = Expliques::new();
+    let mut a_verifier: Vec<(PathBuf, &str)> = Vec::new();
+    for f in e.modifies.iter().chain(&e.ajoutes) {
+        // Ce que Vanguard n'a pas lu (« meta: », taille et date) : son contenu n'est pas connu, rien ne l'explique.
+        let Some(h) = actuel.get(f).filter(|h| h.starts_with("b3:")) else {
+            continue;
+        };
+        if pose_par_vanguard_ici(f, h) {
+            expliques.insert(
+                f.clone(),
+                tr!("tel que Vanguard l'écrit", "as Vanguard writes it").to_string(),
+            );
+        } else {
+            a_verifier.push((PathBuf::from(f), h));
+        }
+    }
+    let chemins: Vec<PathBuf> = a_verifier.iter().map(|(f, _)| f.clone()).collect();
+    for ((f, h), trouve) in a_verifier.iter().zip(empreintes(&chemins)) {
+        if let Some((paquet, base)) = trouve
+            && tel_que_son_paquet(f, h, &base)
+        {
+            expliques.insert(f.display().to_string(), trf!("paquet {paquet}", "package {paquet}"));
+        }
+    }
+    expliques
+}
+
+/// Le fichier, lu une fois, porte-t-il à la fois l'empreinte que l'état a pesée (`b3`) et celle que la base de son
+/// paquet garde (`base`) ? Les deux sur les mêmes octets : un fichier remplacé entre la pesée et cette lecture ne
+/// s'explique pas, et ce qui est montré « paquet X » est bien ce que l'état retient. Un fichier ordinaire seulement,
+/// ouvert sans attendre (une FIFO posée à sa place figerait la lecture).
+#[cfg(target_os = "linux")]
+fn tel_que_son_paquet(f: &Path, b3: &str, base: &crate::machine::linux::EmpreinteDuPaquet) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    let Ok(h) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(f)
+    else {
+        return false;
+    };
+    h.metadata().is_ok_and(|m| m.is_file()) && memes_octets(h, b3, base)
+}
+
+/// `tel_que_son_paquet` sur ce qui se lit de `lecteur` : BLAKE3 et l'empreinte de la base calculés ensemble.
+#[cfg(target_os = "linux")]
+fn memes_octets(mut lecteur: impl std::io::Read, b3: &str, base: &crate::machine::linux::EmpreinteDuPaquet) -> bool {
+    use crate::machine::linux::EmpreinteDuPaquet;
+    use sha2::Digest;
+    let mut blake = blake3::Hasher::new();
+    let mut sha = sha2::Sha256::new();
+    let mut md5 = md5::Md5::new();
+    let mut tampon = vec![0u8; 64 << 10];
+    loop {
+        match lecteur.read(&mut tampon) {
+            Ok(0) => break,
+            Ok(n) => {
+                // `read` ne rend jamais plus que le tampon ; s'il le faisait, rien ne serait sûr : pas expliqué.
+                let Some(lu) = tampon.get(..n) else {
+                    return false;
+                };
+                blake.update(lu);
+                match base {
+                    EmpreinteDuPaquet::Sha256(_) => sha.update(lu),
+                    EmpreinteDuPaquet::Md5(_) => md5.update(lu),
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return false,
+        }
+    }
+    let (calculee, attendue) = match base {
+        EmpreinteDuPaquet::Sha256(a) => (crate::socle::hachage::hexa(&sha.finalize()), a),
+        EmpreinteDuPaquet::Md5(a) => (crate::socle::hachage::hexa(&md5.finalize()), a),
+    };
+    b3 == format!("b3:{}", blake.finalize().to_hex()) && !attendue.is_empty() && calculee.eq_ignore_ascii_case(attendue)
 }
 
 /// `pose_par_vanguard` sur le fichier tel qu'il est : relu (64 Kio au plus), et seulement si ce qui est relu est ce
@@ -1760,6 +1824,50 @@ mod tests {
         assert!(!pose_par_vanguard(jeux, b"vm.max_map_count = 1\n\xff\n"));
     }
 
+    /// Lot ES-2, passe 2 (P1-explique-01, -05, P1-textes-01) : un changement ne s'explique par son paquet que si les
+    /// octets relus ont à la fois l'empreinte de l'état et celle de la base du paquet. Remplacé entre la pesée et la
+    /// vérification, différent de la base, sans empreinte de base (rpm), ou non lu par Vanguard (« meta: ») : jamais.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn explique_par_son_paquet_seulement_sur_les_octets_peses() {
+        use crate::machine::linux::EmpreinteDuPaquet::{Md5, Sha256};
+        use sha2::Digest;
+        let d = crate::essais::Jetable::nouveau("integrite-explique");
+        let regle = d.join("60-x.rules");
+        let contenu = b"ACTION==\"add\", GOTO=\"fin\"\n";
+        std::fs::write(&regle, contenu).unwrap();
+        let nom = regle.display().to_string();
+        let b3 = |o: &[u8]| format!("b3:{}", blake3::hash(o).to_hex());
+        let sha = crate::socle::hachage::hexa(&sha2::Sha256::digest(contenu));
+        let md5 = crate::socle::hachage::hexa(&md5::Md5::digest(contenu));
+        let e = Ecarts {
+            modifies: vec![nom.clone()],
+            ..Ecarts::default()
+        };
+        let etat = |h: &str| -> Etat { [(nom.clone(), h.to_string())].into() };
+        let base = |b| move |f: &[PathBuf]| vec![Some(("udev-x".to_string(), b)); f.len()];
+        // Pesé, relu pareil, égal à la base (SHA-256 de pacman, MD5 de dpkg) : expliqué, le paquet nommé.
+        for b in [Sha256(sha.clone()), Md5(md5.clone()), Sha256(sha.to_uppercase())] {
+            let x = expliquer_selon(&e, &etat(&b3(contenu)), base(b));
+            assert_eq!(x.get(&nom).map(String::as_str), Some("paquet udev-x"));
+        }
+        // Remplacé entre la pesée et la vérification : l'état a pesé autre chose que ce qui est relu.
+        assert!(expliquer_selon(&e, &etat(&b3(b"RUN+=\"/tmp/x\"\n")), base(Sha256(sha.clone()))).is_empty());
+        // Différent de la base, ou base sans empreinte : jamais.
+        assert!(expliquer_selon(&e, &etat(&b3(contenu)), base(Md5(sha.clone()))).is_empty());
+        assert!(expliquer_selon(&e, &etat(&b3(contenu)), base(Sha256(String::new()))).is_empty());
+        assert!(expliquer_selon(&e, &etat(&b3(contenu)), |f: &[PathBuf]| vec![None; f.len()]).is_empty());
+        // Non lu par Vanguard (taille et date) : jamais envoyé à l'explication, même si la base le dirait intact.
+        let x = expliquer_selon(&e, &etat("meta:28:1700000000"), |f: &[PathBuf]| {
+            assert!(f.is_empty(), "{f:?}");
+            Vec::new()
+        });
+        assert!(x.is_empty());
+        // Un fichier qui n'est plus là : rien.
+        std::fs::remove_file(&regle).unwrap();
+        assert!(expliquer_selon(&e, &etat(&b3(contenu)), base(Sha256(sha))).is_empty());
+    }
+
     /// Lot ES-2 : le lien avec le paquet, sur le vrai gestionnaire de paquets (lecture seule) : un programme du système
     /// intact s'explique par son paquet ; un fichier d'aucun paquet, jamais.
     #[cfg(target_os = "linux")]
@@ -1768,18 +1876,26 @@ mod tests {
         let d = crate::essais::Jetable::nouveau("integrite-paquet");
         let a_moi = d.join("x.rules");
         std::fs::write(&a_moi, "# rien\n").unwrap();
-        assert_eq!(
-            crate::machine::linux::installes_par_un_paquet(std::slice::from_ref(&a_moi)),
-            [None]
-        );
+        let ls = ["/usr/bin/ls", "/bin/ls"]
+            .map(PathBuf::from)
+            .into_iter()
+            .find(|p| p.is_file());
+        let mut actuel = Etat::new();
+        let mut chemins = vec![a_moi.display().to_string()];
+        chemins.extend(ls.iter().map(|l| l.display().to_string()));
+        for f in &chemins {
+            actuel.insert(f.clone(), empreinte(Path::new(f)).unwrap());
+        }
+        let e = Ecarts {
+            modifies: chemins.clone(),
+            ..Ecarts::default()
+        };
+        let x = expliquer(&e, &actuel);
+        assert!(!x.contains_key(&chemins[0]), "{x:?}");
         let Some(gestion) = crate::machine::linux::Paquets::detecter() else {
             return crate::essais::saute("aucun gestionnaire de paquets reconnu ici");
         };
-        let Some(ls) = ["/usr/bin/ls", "/bin/ls"]
-            .map(PathBuf::from)
-            .into_iter()
-            .find(|p| p.is_file())
-        else {
+        let Some(ls) = ls else {
             return crate::essais::saute("pas de ls ici");
         };
         let Some(paquet) = gestion.proprietaire(&ls) else {
@@ -1788,9 +1904,16 @@ mod tests {
         if gestion.modifies(&paquet, std::slice::from_ref(&ls)) != [Some(false)] {
             return crate::essais::saute("ls ne se vérifie pas contre son paquet ici");
         }
+        if !matches!(
+            gestion,
+            crate::machine::linux::Paquets::Pacman | crate::machine::linux::Paquets::Apt
+        ) {
+            return crate::essais::saute("rpm : aucune explication par le paquet (raccourci dit)");
+        }
         assert_eq!(
-            crate::machine::linux::installes_par_un_paquet(&[a_moi, ls]),
-            [None, Some(paquet)]
+            x.get(&ls.display().to_string()).map(String::as_str),
+            Some(format!("paquet {paquet}").as_str()),
+            "{x:?}"
         );
     }
 

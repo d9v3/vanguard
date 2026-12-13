@@ -1843,31 +1843,76 @@ pub(crate) fn etat_paquet(fichier: &Path) -> EtatPaquet {
     }
 }
 
-/// Le paquet de chaque fichier dont le contenu est exactement celui que ce paquet a installé, dans l'ordre (lot ES-2 :
-/// l'intégrité explique ainsi ce qu'une mise à jour a changé, au lieu de l'alarmer comme une attaque). `None` pour un
-/// fichier d'aucun paquet, modifié depuis son installation, ou qui ne se vérifie pas (gestionnaire inconnu, base ou
-/// fichier illisible, empreinte absente) : jamais expliqué par défaut. Les propriétaires en un passage, puis chaque
-/// paquet une fois. Limite : root peut réécrire la base du gestionnaire, ou installer son propre paquet ; le paquet
-/// est alors nommé, rien de plus.
-pub(crate) fn installes_par_un_paquet(fichiers: &[PathBuf]) -> Vec<Option<String>> {
+/// L'empreinte qu'un gestionnaire de paquets a gardée pour un fichier, telle que Vanguard la compare lui-même aux octets
+/// qu'il lit (lot ES-2 : l'intégrité explique ainsi ce qu'une mise à jour a changé).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum EmpreinteDuPaquet {
+    /// SHA-256, du mtree de pacman.
+    Sha256(String),
+    /// MD5, des md5sums et conffiles de dpkg, lus par Vanguard.
+    Md5(String),
+}
+
+impl Paquets {
+    /// L'empreinte que la base du paquet garde pour chacun de ses `fichiers`, dans l'ordre, sans les lire : pacman
+    /// (mtree) et dpkg lu par Vanguard sous `base_dpkg`. Un chemin à part de `modifies`, qui reste tel quel pour ce
+    /// qui accuse (persistance, `EtatPaquet`) : là, « rien de signalé » vaut « pas modifié », ce qui est prudent pour
+    /// accuser mais ne prouve rien pour excuser.
+    fn empreintes_de_la_base(
+        self,
+        base_dpkg: &Path,
+        paquet: &str,
+        fichiers: &[PathBuf],
+    ) -> Vec<Option<EmpreinteDuPaquet>> {
+        match self {
+            Paquets::Pacman => {
+                let mtree = mtree_pacman(paquet);
+                fichiers
+                    .iter()
+                    .map(|f| empreinte_mtree(mtree.as_deref()?, f).map(EmpreinteDuPaquet::Sha256))
+                    .collect()
+            }
+            Paquets::Apt if let Some(e) = dpkg_verifier::empreintes(base_dpkg, paquet) => fichiers
+                .iter()
+                .map(|f| {
+                    dpkg_verifier::attendue(&e, f, chemin_hors_usr(f).as_deref())
+                        .map(|m| EmpreinteDuPaquet::Md5(m.clone()))
+                })
+                .collect(),
+            // raccourci : rpm -V et dpkg --verify ne donnent pas l'empreinte, seulement ce qu'ils signalent ; un fichier
+            // illisible (« ? »), %ghost, %verify(not md5) ou sans ligne n'y est pas signalé sans être prouvé intact.
+            // Sous Fedora et openSUSE, et quand la base de dpkg ne se lit pas, aucun changement n'est donc expliqué par
+            // son paquet (dit dans MODELE-DE-MENACE.md). À améliorer en lisant l'empreinte de rpm
+            // (`rpm -q --qf '[%{FILENAMES}\t%{FILEDIGESTS}\n]'`, sans %ghost), comparée par Vanguard comme le mtree.
+            Paquets::Apt | Paquets::Dnf | Paquets::Zypper => vec![None; fichiers.len()],
+        }
+    }
+}
+
+/// Le paquet de chaque fichier et l'empreinte que sa base garde pour lui, dans l'ordre (lot ES-2). `None` pour un
+/// fichier d'aucun paquet, ou dont la base ne donne pas d'empreinte que Vanguard puisse comparer lui-même (gestionnaire
+/// inconnu, rpm, base illisible, empreinte absente) : jamais expliqué par défaut. Les propriétaires en un passage,
+/// puis chaque paquet une fois. Limite : root peut réécrire la base du gestionnaire, ou installer son propre paquet ;
+/// le paquet est alors nommé, rien de plus.
+pub(crate) fn empreintes_des_paquets(fichiers: &[PathBuf]) -> Vec<Option<(String, EmpreinteDuPaquet)>> {
     match Paquets::detecter() {
         Some(gestion) if !fichiers.is_empty() => {
             apparier_aux_paquets(fichiers, &gestion.proprietaires(fichiers), |p, f| {
-                gestion.modifies(p, f)
+                gestion.empreintes_de_la_base(Path::new(dpkg_verifier::BASE), p, f)
             })
         }
         _ => vec![None; fichiers.len()],
     }
 }
 
-/// `installes_par_un_paquet` d'après les propriétaires lus et la vérification de chaque paquet (`modifies`) : seul un
-/// « pas modifié » prouvé (`Some(false)`) explique ; illisible (`None`), modifié, ou sans réponse, jamais.
-fn apparier_aux_paquets(
+/// `empreintes_des_paquets` d'après les propriétaires lus et l'empreinte que la base de chaque paquet donne
+/// (`empreintes`) : un fichier sans propriétaire, sans empreinte ou sans réponse n'a rien.
+fn apparier_aux_paquets<T>(
     fichiers: &[PathBuf],
     proprietaires: &[Option<String>],
-    modifies: impl Fn(&str, &[PathBuf]) -> Vec<Option<bool>>,
-) -> Vec<Option<String>> {
-    let mut expliques = vec![None; fichiers.len()];
+    empreintes: impl Fn(&str, &[PathBuf]) -> Vec<Option<T>>,
+) -> Vec<Option<(String, T)>> {
+    let mut trouves: Vec<Option<(String, T)>> = fichiers.iter().map(|_| None).collect();
     let mut par_paquet: std::collections::BTreeMap<&String, Vec<usize>> = std::collections::BTreeMap::new();
     for (i, proprietaire) in proprietaires.iter().enumerate().take(fichiers.len()) {
         if let Some(p) = proprietaire {
@@ -1876,15 +1921,15 @@ fn apparier_aux_paquets(
     }
     for (paquet, places) in par_paquet {
         let siens: Vec<PathBuf> = places.iter().filter_map(|&i| fichiers.get(i).cloned()).collect();
-        for (&i, etat) in places.iter().zip(modifies(paquet, &siens)) {
-            if etat == Some(false)
-                && let Some(e) = expliques.get_mut(i)
+        for (&i, empreinte) in places.iter().zip(empreintes(paquet, &siens)) {
+            if let Some(e) = empreinte
+                && let Some(t) = trouves.get_mut(i)
             {
-                *e = Some(paquet.clone());
+                *t = Some((paquet.clone(), e));
             }
         }
     }
-    expliques
+    trouves
 }
 
 /// `rpm -qf` d'un fichier : `Ok(None)` seulement sur la phrase de rpm qui dit qu'aucun paquet ne l'a.
@@ -4639,10 +4684,10 @@ mod tests {
         }
     }
 
-    /// Lot ES-2 : un fichier ne s'explique par son paquet que si sa vérification dit « intact » ; modifié, d'aucun
-    /// paquet, illisible ou sans réponse : jamais.
+    /// Lot ES-2 : un fichier n'est rapproché de son paquet qu'avec l'empreinte que la base de ce paquet donne ; d'aucun
+    /// paquet, sans empreinte ou sans réponse : rien.
     #[test]
-    fn apparies_seulement_si_intacts() {
+    fn apparies_seulement_avec_une_empreinte() {
         let f = |n: &str| PathBuf::from(format!("/etc/udev/rules.d/{n}"));
         let fichiers = [f("a"), f("b"), f("c"), f("d"), f("e")];
         let proprietaires = [
@@ -4652,16 +4697,52 @@ mod tests {
             Some("autre".to_string()),
             Some("court".to_string()),
         ];
-        // a intact, b modifié, c d'aucun paquet, d illisible, e sans réponse (liste trop courte).
+        // a avec empreinte, b sans, c d'aucun paquet, d sans empreinte, e sans réponse (liste trop courte).
         let r = apparier_aux_paquets(&fichiers, &proprietaires, |p, siens| match p {
             "udev-x" => {
                 assert_eq!(siens, [f("a"), f("b")]);
-                vec![Some(false), Some(true)]
+                vec![Some("h-a"), None]
             }
             "autre" => vec![None],
             _ => Vec::new(),
         });
-        assert_eq!(r, [Some("udev-x".to_string()), None, None, None, None]);
+        assert_eq!(r, [Some(("udev-x".to_string(), "h-a")), None, None, None, None]);
+    }
+
+    /// Lot ES-2, passe 2 (P1-explique-01) : l'explication ne prend que l'empreinte gardée par la base du paquet, que
+    /// Vanguard compare lui-même. rpm (Fedora, openSUSE) et dpkg sans base lisible n'en donnent pas : rien n'y est
+    /// expliqué, même quand leur vérification ne signale rien (« ? » d'un fichier illisible, sortie vide).
+    #[test]
+    fn explication_seulement_par_une_empreinte_de_la_base() {
+        use md5::Digest;
+        let d = crate::essais::Jetable::nouveau("paquet-empreinte");
+        let sudoers = d.join("sudoers");
+        std::fs::write(&sudoers, "root ALL=(ALL) ALL\n").unwrap();
+        // Ce que l'ancien chemin prenait pour « intact » : aucune ligne n'y porte « 5 ».
+        for sortie in ["..?......  c /etc/sudoers", "S.?....T.  c /etc/sudoers", ""] {
+            assert!(!contenu_modifie(sortie, Path::new("/etc/sudoers")), "{sortie}");
+        }
+        let sans_base = d.join("sans-dpkg");
+        for gestion in [Paquets::Dnf, Paquets::Zypper, Paquets::Apt] {
+            assert_eq!(
+                gestion.empreintes_de_la_base(&sans_base, "sudo", std::slice::from_ref(&sudoers)),
+                [None]
+            );
+        }
+        // dpkg lu par Vanguard : l'empreinte de sa base, telle quelle.
+        let base = d.join("dpkg");
+        std::fs::create_dir_all(base.join("info")).unwrap();
+        let md5 = crate::socle::hachage::hexa(&md5::Md5::digest(b"autre contenu\n"));
+        std::fs::write(
+            base.join("info/sudo.md5sums"),
+            format!("{md5}  {}\n", sudoers.display().to_string().trim_start_matches('/')),
+        )
+        .unwrap();
+        std::fs::write(base.join("status"), "Package: sudo\nStatus: install ok installed\n").unwrap();
+        assert_eq!(
+            Paquets::Apt.empreintes_de_la_base(&base, "sudo", std::slice::from_ref(&sudoers)),
+            [Some(EmpreinteDuPaquet::Md5(md5))]
+        );
     }
 
     /// Sur cet ordinateur, le mtree d'un paquet pacman se lit comme zcat le lit, quand les deux sont là.

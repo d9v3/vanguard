@@ -213,14 +213,16 @@ example, finds it, to rebuild it if needed.
   /usr/share/libalpm/hooks), NetworkManager scripts (dispatcher.d and its subfolders), the Limine configuration
   (limine.conf in the places where Limine looks for it, under /boot, /efi and /boot/efi; /etc/default/limine and the
   limine-entry-tool settings, which write the kernel's boot line), /usr/local/sbin and /usr/local/bin. An unexplained
-  change there is high and named first, like sudoers and PAM. A file identical to what its package installed (checked
-  against the package manager's database: pacman, dpkg, rpm), or set by Vanguard with its safe values only, is shown
-  with its package and stays medium, never raised as an attack; this also holds for sudoers and PAM, which went up to
-  high on every update. A boot partition reserved for root that hides limine.conf, or Limine installed with no
-  configuration found, is said not checked, never healthy. Limits (MODELE-DE-MENACE.en.md): root can rewrite the package
-  database or install its own package; package folders (/usr/lib/sysctl.d…) are not tracked; the `--json` output
-  does not name the package yet. On a computer that already had its reference, these files show up as “added” at the
-  first check-up: after a look, “vanguard integrity --accept” takes them into the reference.
+  change there is high and named first, like sudoers and PAM. A file identical to what its package installed (Vanguard
+  itself compares the bytes it reads with the fingerprint kept by the pacman or dpkg database; under Fedora and
+  openSUSE, and when the dpkg database cannot be read, no change is explained by its package yet), or set by Vanguard
+  with its safe values only, is shown with its package and stays medium, never raised as an attack; this also holds
+  for sudoers and PAM, which went up to high on every update. A boot partition reserved for root that hides
+  limine.conf, or Limine installed with no configuration found, is said not checked, never healthy. Limits
+  (MODELE-DE-MENACE.en.md): root can rewrite the package database or install its own package; package folders
+  (/usr/lib/sysctl.d…) are not tracked; the `--json` output does not name the package yet. On a computer that already
+  had its reference, these files show up as “added” at the first check-up: after a look, “vanguard integrity --accept”
+  takes them into the reference.
 - **Kernel (Linux): two more settings in the hardening, and io_uring offered.** `dev.tty.ldisc_autoload` (a program
   can no longer make the kernel load old terminal modules) and `net.ipv4.conf.all/default.accept_source_route` (source
   routing) join the offered hardening, fixed like the others in /etc/sysctl.d/99-vanguard.conf. New rule LNX-NOY-009:

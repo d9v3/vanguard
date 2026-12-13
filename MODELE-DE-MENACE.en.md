@@ -107,18 +107,20 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   arrives there in between is not seen. Deleted, it is reported as "no longer watched" until it comes back. The hourly
   pass goes over this week's files placed in these folders again (64 MiB at most, 300 files, one minute in all); the
   "Quick" scan goes over all of them. Malware in the account can switch the watcher off, like the others.
-- **What critical file integrity does not see.** It compares fingerprints with a reference the person accepted;
-  what it does not read is said not checked, never counted healthy: without administrator rights, /etc/sudoers.d
-  cannot be listed, /etc/shadow and /etc/sudoers are tracked by size and date only, and a boot partition reserved for
-  root (mounted on /boot, as on Arch) hides the Limine configuration; Limine installed with no configuration found
+- **What critical file integrity does not see.** It compares fingerprints with a reference the person accepted; what
+  it does not read is said not checked, never counted healthy: without administrator rights, /etc/sudoers.d cannot be
+  listed, /etc/shadow and /etc/sudoers are tracked by size and date only, and a boot partition reserved for root
+  (mounted on /boot, as on Arch) hides the Limine configuration; Limine installed with no configuration found
   (partition not mounted) is said too. Since 0.109, what root runs by itself is tracked (kernel settings and modules
   in /etc, udev rules, pacman hooks, NetworkManager scripts, Limine settings, programs in /usr/local) and an
   unexplained change there is high. Not tracked: the package folders that double those of /etc (/usr/lib/sysctl.d,
   /usr/lib/udev/rules.d…), subfolders of tracked folders, a boot partition mounted elsewhere than /boot, /efi or
   /boot/efi; cron, services in /etc/systemd/system and /etc/profile stay medium. A change identical to what its
   package installed, or set by Vanguard with its safe values only, is explained (medium, its package named): this
-  explanation trusts the package manager's database, which root can rewrite, and a package root installs on purpose
-  is explained too; it is named, not excused. A removed file is never explained.
+  explanation trusts the package manager's database, which root can rewrite, and a package root installs on purpose is
+  explained too; it is named, not excused. A removed file is never explained, nor a file Vanguard does not read in
+  full (size and date only). Under Fedora/openSUSE, and when the dpkg database cannot be read, no change is explained
+  by its package yet: rpm and dpkg --verify say what they report, not the fingerprint Vanguard would compare itself.
 - **The page being visited.** Vanguard has no browser extension: the open page is not examined. It examines a link
   it is given, blocks known dangerous sites through the hosts file after consent (`vanguard sites-dangereux`), and
   public Wi-Fi mode switches to a filtering DNS.

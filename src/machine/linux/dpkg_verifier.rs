@@ -170,8 +170,18 @@ fn md5_de(chemin: &Path) -> Option<String> {
 /// Le fichier a-t-il changé depuis l'installation ? Son empreinte (ou celle de son chemin d'avant la fusion de
 /// /usr) comparée à la sienne sur le disque. `None` : pas d'empreinte connue, ou fichier illisible.
 pub(crate) fn modifie(empreintes: &HashMap<PathBuf, String>, fichier: &Path, ancien: Option<&Path>) -> Option<bool> {
-    let attendue = empreintes.get(fichier).or_else(|| empreintes.get(ancien?))?;
+    let attendue = attendue(empreintes, fichier, ancien)?;
     Some(md5_de(fichier)? != *attendue)
+}
+
+/// L'empreinte MD5 que dpkg a gardée pour ce fichier (ou pour son chemin d'avant la fusion de /usr), sans lire le
+/// fichier : l'intégrité la compare elle-même aux octets qu'elle pèse.
+pub(crate) fn attendue<'a>(
+    empreintes: &'a HashMap<PathBuf, String>,
+    fichier: &Path,
+    ancien: Option<&Path>,
+) -> Option<&'a String> {
+    empreintes.get(fichier).or_else(|| empreintes.get(ancien?))
 }
 
 #[cfg(test)]
