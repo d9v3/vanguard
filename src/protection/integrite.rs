@@ -279,8 +279,40 @@ fn reference_lue(lu: crate::sceau::Lecture, attendue: bool, repris: impl FnOnce(
     }
 }
 
+/// La clé de la référence qui garde la liste des cibles suivies quand elle a été prise, une par ligne (lot ES-2) :
+/// jamais un chemin (ni « / » ni lettre de lecteur en tête), et scellée avec le reste. Un fichier ajouté sous une
+/// cible absente de cette liste n'a jamais été comparé : il est « nouvellement suivi », pas ajouté par quelqu'un.
+const CLE_CIBLES: &str = "#cibles";
+
+/// La référence telle qu'elle s'enregistre : l'état, et la liste des cibles suivies (`CLE_CIBLES`).
+fn avec_les_cibles(etat: &Etat, cibles: &[PathBuf]) -> Etat {
+    let mut r = etat.clone();
+    let liste: Vec<String> = cibles.iter().map(|c| c.display().to_string()).collect();
+    r.insert(CLE_CIBLES.to_string(), liste.join("\n"));
+    r
+}
+
 fn enregistrer(etat: &Etat) -> bool {
-    serde_json::to_string_pretty(etat).is_ok_and(|t| crate::sceau::ecrire(crate::sceau::INTEGRITE, t).is_ok())
+    serde_json::to_string_pretty(&avec_les_cibles(etat, &cibles()))
+        .is_ok_and(|t| crate::sceau::ecrire(crate::sceau::INTEGRITE, t).is_ok())
+}
+
+/// Les fichiers d'une référence, sans la liste de ses cibles.
+fn fichiers_de_reference(reference: &Etat) -> usize {
+    reference.keys().filter(|k| *k != CLE_CIBLES).count()
+}
+
+/// Un fichier ajouté sous une cible que la référence ne suivait pas (`CLE_CIBLES`) : jamais comparé. Une référence
+/// sans liste, d'avant la 0.109, suivait tout sauf ce que root lance de lui-même (`lance_du_code_en_root`), arrivé à
+/// la 0.109.
+fn nouvellement_suivi(f: &str, reference: &Etat) -> bool {
+    let p = Path::new(f);
+    match reference.get(CLE_CIBLES) {
+        Some(liste) => !liste
+            .lines()
+            .any(|c| p == Path::new(c) || p.parent() == Some(Path::new(c))),
+        None => lance_du_code_en_root(f),
+    }
 }
 
 /// Le constat d'une référence qui ne peut pas servir : rien n'est comparé, et c'est dit, jamais « pas encore de
@@ -304,12 +336,16 @@ fn douteuse(pourquoi: &str, falsifiee: bool) -> Constat {
     }
 }
 
-/// Différences avec la référence : (modifiés, ajoutés, supprimés).
+/// Différences avec la référence : (modifiés, ajoutés, supprimés), et parmi les ajoutés, ceux qu'elle ne suivait pas
+/// encore (`nouvellement_suivi`), avec la façon de le dire.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Ecarts {
     modifies: Vec<String>,
     ajoutes: Vec<String>,
     supprimes: Vec<String>,
+    nouveaux_suivis: Vec<String>,
+    /// La référence n'avait pas de liste de cibles : prise avant la 0.109.
+    reference_d_avant: bool,
 }
 
 impl Ecarts {
@@ -326,7 +362,10 @@ impl Ecarts {
 }
 
 fn comparer(reference: &Etat, actuel: &Etat) -> Ecarts {
-    let mut e = Ecarts::default();
+    let mut e = Ecarts {
+        reference_d_avant: !reference.contains_key(CLE_CIBLES),
+        ..Ecarts::default()
+    };
     for (f, h) in actuel {
         match reference.get(f) {
             None => e.ajoutes.push(f.clone()),
@@ -334,8 +373,28 @@ fn comparer(reference: &Etat, actuel: &Etat) -> Ecarts {
             Some(_) => {}
         }
     }
-    e.supprimes = reference.keys().filter(|f| !actuel.contains_key(*f)).cloned().collect();
+    e.supprimes = reference
+        .keys()
+        .filter(|f| *f != CLE_CIBLES && !actuel.contains_key(*f))
+        .cloned()
+        .collect();
+    e.nouveaux_suivis = e
+        .ajoutes
+        .iter()
+        .filter(|f| nouvellement_suivi(f, reference))
+        .cloned()
+        .collect();
     e
+}
+
+/// Les explications, et pour un fichier nouvellement suivi qu'aucune n'explique, ce fait : dit, moyen, à examiner.
+fn avec_les_nouveaux_suivis(e: &Ecarts, mut expliques: Expliques) -> Expliques {
+    for f in &e.nouveaux_suivis {
+        expliques
+            .entry(f.clone())
+            .or_insert(Explication::NouvellementSuivi(e.reference_d_avant));
+    }
+    expliques
 }
 
 /// Les constats du bilan : la comparaison, et ce qui n'a pas pu être lu (`partie_non_lue`), dit à part en non
@@ -514,9 +573,9 @@ fn constat_explique(
     let pourquoi = if e.vide() {
         Expliques::new()
     } else {
-        expliquer(&e, &actuel)
+        avec_les_nouveaux_suivis(&e, expliquer(&e, &actuel))
     };
-    let mut c = juger_explique(reference.len(), &e, &pourquoi);
+    let mut c = juger_explique(fichiers_de_reference(&reference), &e, &pourquoi);
     if adoptee {
         c.message += avis_adoptee();
     }
@@ -588,7 +647,7 @@ fn juger_explique(total: usize, e: &Ecarts, expliques: &Expliques) -> Constat {
         };
     }
     let changes = || e.modifies.iter().chain(&e.ajoutes).chain(&e.supprimes);
-    let inexplique = |f: &&String| !expliques.contains_key(*f);
+    let inexplique = |f: &&String| !est_explique(expliques, f);
     let par_un_paquet = |f: &&String| ajoute_par_un_paquet(e, expliques, f);
     let montre = |f: &String| Some(montre_explique(e, f, expliques.get(f)?));
     // Les inexpliqués d'abord, puis ce qu'un paquet installé depuis a ajouté : ce qui reste à examiner n'est pas noyé
@@ -625,8 +684,28 @@ fn juger_explique(total: usize, e: &Ecarts, expliques: &Expliques) -> Constat {
             precision: crate::modele::Precision::Aucune,
         };
     }
+    let nouveaux = e.nouveaux_suivis.len();
+    if nouveaux > 0 && changes().all(|f| expliques.contains_key(f)) {
+        return Constat {
+            categorie: CAT,
+            probleme: Some(Niveau::Moyen),
+            message: trf!(
+                "{} fichier(s) critique(s) changé(s) depuis la référence, dont {} {} : {}. À examiner, puis « vanguard integrite --accepter » les prend dans la référence.",
+                "{} critical file(s) changed since the reference, including {} {}: {}. Worth a look, then “vanguard integrity --accept” takes them into the reference.",
+                e.total(),
+                nouveaux,
+                Explication::NouvellementSuivi(e.reference_d_avant).texte(true),
+                resume(&exemples, 3, ", ")
+            ),
+            correctif: None,
+            verifie: true,
+            regle: "",
+            objet: crate::modele::Objet::NonMigre,
+            precision: crate::modele::Precision::Aucune,
+        };
+    }
     let ajoutes = changes().filter(par_un_paquet).count();
-    if ajoutes > 0 && changes().all(|f| expliques.contains_key(f)) {
+    if ajoutes > 0 && changes().all(|f| est_explique(expliques, f)) {
         return Constat {
             categorie: CAT,
             probleme: Some(Niveau::Moyen),
@@ -644,7 +723,7 @@ fn juger_explique(total: usize, e: &Ecarts, expliques: &Expliques) -> Constat {
             precision: crate::modele::Precision::Aucune,
         };
     }
-    if changes().all(|f| expliques.contains_key(f)) {
+    if changes().all(|f| est_explique(expliques, f)) {
         return Constat {
             categorie: CAT,
             probleme: Some(Niveau::Moyen),
@@ -782,6 +861,9 @@ enum Explication {
     Paquet(String),
     /// Posé par Vanguard (ou d'après sa marche à suivre) : ce qui en est prouvé (`pose_par_vanguard`).
     Vanguard(&'static str),
+    /// Pas une explication : ajouté sous une cible que la référence ne suivait pas, jamais comparé (vrai : la
+    /// référence date d'avant la 0.109, sans liste de cibles).
+    NouvellementSuivi(bool),
 }
 
 impl Explication {
@@ -795,8 +877,24 @@ impl Explication {
             ),
             Explication::Paquet(p) => trf!("paquet {p}", "package {p}"),
             Explication::Vanguard(texte) => (*texte).to_string(),
+            Explication::NouvellementSuivi(true) => {
+                tr!("nouvellement suivi depuis la 0.109", "newly tracked since 0.109").to_string()
+            }
+            Explication::NouvellementSuivi(false) => {
+                tr!("nouvellement suivi par cette version", "newly tracked by this version").to_string()
+            }
         }
     }
+
+    /// Une vraie explication (un paquet, une correction de Vanguard), pas un fichier seulement nouvellement suivi.
+    fn explique(&self) -> bool {
+        !matches!(self, Explication::NouvellementSuivi(_))
+    }
+}
+
+/// Le changement de `f` a une vraie explication (`Explication::explique`).
+fn est_explique(expliques: &Expliques, f: &str) -> bool {
+    expliques.get(f).is_some_and(Explication::explique)
 }
 
 /// Un fichier ajouté depuis la référence et expliqué par un paquet : un paquet installé depuis, pas une mise à jour.
@@ -836,7 +934,7 @@ fn phrase_de_fin(e: &Ecarts, expliques: &Expliques) -> String {
             "The changes with no explanation are worth a look before accepting, first what grants administrator rights or makes root run code: {}.",
             resume(&sensibles, 3, ", ")
         )
-    } else if changes().any(|f| !expliques.contains_key(f)) {
+    } else if changes().any(|f| !est_explique(expliques, f)) {
         tr!(
             "Les changements sans explication sont à examiner avant d'accepter ; après examen, « vanguard integrite --accepter » prend cet état comme nouvelle référence.",
             "The changes with no explanation are worth a look before accepting; after a look, “vanguard integrity --accept” takes this state as the new reference."
@@ -1079,7 +1177,7 @@ pub fn verifier(accepter: bool) {
             if e.vide() {
                 println!("  {VERT}✔{RESET} {}", identiques(&actuel, &non_lus));
             } else {
-                let expliques = expliquer(&e, &actuel);
+                let expliques = avec_les_nouveaux_suivis(&e, expliquer(&e, &actuel));
                 afficher(&e, &expliques);
                 println!();
                 afficher_aligne("  ", &phrase_de_fin(&e, &expliques), 2, DISCRET);
@@ -1292,7 +1390,7 @@ pub fn temps_reel() {
         "  {VERT}●{RESET} {} dossiers surveillés, {} fichiers de référence. Ctrl-C pour arrêter.\n",
         "  {VERT}●{RESET} {} folders watched, {} reference files. Ctrl-C to stop.\n",
         suivis,
-        reference.len()
+        fichiers_de_reference(&reference)
     );
     let cibles = cibles();
     let concerne = |p: &Path| cibles.iter().any(|c| p == c || p.parent() == Some(c.as_path()));
@@ -1350,7 +1448,27 @@ pub(crate) fn corpus(e: &crate::modele::corpus::Entree) -> Constat {
         .iter()
         .map(|c| (c[0].to_string(), Explication::Paquet(c[1].to_string())))
         .collect();
-    constat_explique(Reference::Valable(etat("reference")), || etat("actuel"), |_, _| paquets)
+    constat_explique(
+        Reference::Valable(reference_du_corpus(e)),
+        || etat("actuel"),
+        |_, _| paquets,
+    )
+}
+
+/// La référence d'un cas du corpus : `reference|fichier|empreinte`, et la liste de ses cibles (`cible|chemin`) si le
+/// cas en donne une ; sinon, une référence d'avant la 0.109.
+#[cfg(test)]
+pub(crate) fn reference_du_corpus(e: &crate::modele::corpus::Entree) -> Etat {
+    let mut r: Etat = e
+        .de("reference")
+        .iter()
+        .map(|c| (c[0].to_string(), c[1].to_string()))
+        .collect();
+    let cibles: Vec<&str> = e.de("cible").iter().map(|c| c[0]).collect();
+    if !cibles.is_empty() {
+        r.insert(CLE_CIBLES.to_string(), cibles.join("\n"));
+    }
+    r
 }
 
 /// SUR-FIC-001 au corpus de détection : la même référence et le même état que COM-INT-001, et
@@ -1437,6 +1555,7 @@ mod tests {
             modifies: modifies.iter().map(|f| (*f).to_string()).collect(),
             ajoutes: ajoutes.iter().map(|f| (*f).to_string()).collect(),
             supprimes: Vec::new(),
+            ..Ecarts::default()
         };
         let banals = [
             "/etc/hosts",
@@ -1479,7 +1598,19 @@ mod tests {
         );
         let etat: Etat = [("/etc/hosts".to_string(), "b3:aa".to_string())].into_iter().collect();
         assert!(enregistrer(&etat));
-        assert!(matches!(reference(), Reference::Valable(r) if r == etat));
+        // Lot ES-2, passe 2 : la liste des cibles suivies est enregistrée avec l'état, sous le même sceau.
+        let attendue = avec_les_cibles(&etat, &cibles());
+        assert!(matches!(reference(), Reference::Valable(r) if r == attendue));
+        // La liste est sous le sceau : en retirer une cible (pour qu'un ajout y passe pour « nouvellement suivi ») rend
+        // la référence douteuse, changée hors de Vanguard.
+        let mut sans_udev = attendue.clone();
+        sans_udev.insert(CLE_CIBLES.to_string(), "/etc/hosts".to_string());
+        std::fs::write(
+            crate::socle::dossier_local().join(crate::sceau::INTEGRITE),
+            serde_json::to_string_pretty(&sans_udev).unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(reference(), Reference::Douteuse(_, true)));
         std::fs::write(crate::socle::dossier_local().join(crate::sceau::INTEGRITE), "{}").unwrap();
         assert!(matches!(reference(), Reference::Douteuse(_, true)));
         let c = constats().remove(0);
@@ -1910,6 +2041,7 @@ mod tests {
             modifies: vec![crochet.clone(), "/etc/hosts".into()],
             ajoutes: vec![regle.clone()],
             supprimes: Vec::new(),
+            ..Ecarts::default()
         };
         let paquet = |fichiers: &[&String]| -> Expliques {
             fichiers
@@ -2189,6 +2321,7 @@ mod tests {
             modifies: vec![hosts.clone(), sudoers.clone()],
             ajoutes: vec![regle.clone()],
             supprimes: Vec::new(),
+            ..Ecarts::default()
         };
         let paquet: Expliques = [(sudoers.clone(), Explication::Paquet("sudo".into()))].into();
         assert_eq!(niveau_du_changement(&regle, &paquet), Niveau::Eleve);
@@ -2203,7 +2336,14 @@ mod tests {
             c.message
         );
         // --json : le même niveau par fichier, l'élevé en tête, le paquet nommé.
-        let reference: Etat = [(hosts.clone(), "b3:aa".into()), (sudoers.clone(), "b3:bb".into())].into();
+        let reference = avec_les_cibles(
+            &[(hosts.clone(), "b3:aa".into()), (sudoers.clone(), "b3:bb".into())].into(),
+            &[
+                PathBuf::from(&hosts),
+                PathBuf::from(&sudoers),
+                PathBuf::from("/etc/udev/rules.d"),
+            ],
+        );
         let actuel: Etat = [
             (hosts.clone(), "b3:cc".into()),
             (sudoers.clone(), "b3:dd".into()),
@@ -2252,6 +2392,78 @@ mod tests {
         assert!(phrase_de_fin(&banal, &tout).contains("c'est normal"));
         let fin = crate::langue::en_anglais(|| phrase_de_fin(&e, &paquet));
         assert!(fin.contains("before accepting") && !fin.contains("normal"), "{fin}");
+    }
+
+    /// Lot ES-2, passe 2 (P1-couverture-04, P1-textes-03) : la référence garde la liste des cibles qu'elle suivait,
+    /// sous son sceau. Un fichier ajouté sous une cible qu'elle ne suivait pas (pour une référence d'avant la 0.109,
+    /// sans liste : ce que root lance de lui-même) n'a jamais été comparé : « nouvellement suivi », moyen, à examiner
+    /// puis accepter, jamais « quelqu'un a pu se donner l'accès root ». Sous une cible qu'elle suivait, ajouté reste
+    /// élevé ; une ancienne référence se lit toujours, sans perte, et ce qui y était déjà suivi reste élevé.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cibles_nouvellement_suivies() {
+        let regle = "/etc/udev/rules.d/99-x.rules".to_string();
+        let sudo = "/etc/sudoers.d/10-x".to_string();
+        let actuel: Etat = [
+            ("/etc/hosts".to_string(), "b3:aa".to_string()),
+            (regle.clone(), "b3:bb".to_string()),
+        ]
+        .into();
+        let ancienne: Etat = [("/etc/hosts".to_string(), "b3:aa".to_string())].into();
+        // Référence d'avant la 0.109 : la règle udev n'a jamais été comparée.
+        let e = comparer(&ancienne, &actuel);
+        assert_eq!(
+            (e.nouveaux_suivis.clone(), e.reference_d_avant),
+            (vec![regle.clone()], true)
+        );
+        let c = constat_de(Reference::Valable(ancienne.clone()), || actuel.clone());
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Moyen), true), "{}", c.message);
+        assert!(
+            c.message.contains("nouvellement suivi depuis la 0.109")
+                && c.message.contains("--accepter")
+                && !c.message.contains("root"),
+            "{}",
+            c.message
+        );
+        let c = crate::langue::en_anglais(|| constat_de(Reference::Valable(ancienne.clone()), || actuel.clone()));
+        assert!(c.message.contains("newly tracked since 0.109"), "{}", c.message);
+        // Ce qu'une ancienne référence suivait déjà (sudoers.d) reste élevé.
+        let mut avec_sudo = actuel.clone();
+        avec_sudo.insert(sudo.clone(), "b3:cc".into());
+        let c = constat_de(Reference::Valable(ancienne.clone()), || avec_sudo.clone());
+        assert_eq!(c.probleme, Some(Niveau::Eleve), "{}", c.message);
+        assert!(
+            c.message.contains(&sudo) && !c.message.contains(&regle),
+            "{}",
+            c.message
+        );
+        // Une référence qui suivait déjà /etc/udev/rules.d : un ajout y est élevé.
+        let liste = [PathBuf::from("/etc/hosts"), PathBuf::from("/etc/udev/rules.d")];
+        let nouvelle = avec_les_cibles(&ancienne, &liste);
+        let e = comparer(&nouvelle, &actuel);
+        assert!(e.nouveaux_suivis.is_empty() && !e.reference_d_avant, "{e:?}");
+        assert!(e.supprimes.is_empty(), "la liste n'est pas un fichier supprimé : {e:?}");
+        assert_eq!(fichiers_de_reference(&nouvelle), 1);
+        let c = constat_de(Reference::Valable(nouvelle.clone()), || actuel.clone());
+        assert_eq!(c.probleme, Some(Niveau::Eleve), "{}", c.message);
+        // Une cible arrivée après la référence (une version suivante) : nouvellement suivie, dite pour cette version.
+        let sans_udev = avec_les_cibles(&ancienne, &liste[..1]);
+        let e = comparer(&sans_udev, &actuel);
+        assert_eq!(
+            (e.nouveaux_suivis.clone(), e.reference_d_avant),
+            (vec![regle.clone()], false)
+        );
+        let x = avec_les_nouveaux_suivis(&e, Expliques::new());
+        assert_eq!(x[&regle].texte(true), "nouvellement suivi par cette version");
+        assert_eq!(niveau_du_changement(&regle, &x), Niveau::Moyen);
+        assert!(!est_explique(&x, &regle));
+        assert!(phrase_de_fin(&e, &x).starts_with("Les changements sans explication"));
+        // Expliqué par son paquet, il garde cette explication.
+        let paquet: Expliques = [(regle.clone(), Explication::Paquet("udev-x".into()))].into();
+        assert_eq!(
+            avec_les_nouveaux_suivis(&e, paquet)[&regle],
+            Explication::Paquet("udev-x".into())
+        );
     }
 
     /// Lot ES-2 : le lien avec le paquet, sur le vrai gestionnaire de paquets (lecture seule) : un programme du système

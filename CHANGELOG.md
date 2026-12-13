@@ -230,9 +230,10 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   installer son propre paquet ; les dossiers des paquets (/usr/lib/sysctl.d…) ne sont pas suivis. Le bilan, « vanguard
   integrite » et la sortie `--json` donnent le même niveau à chaque fichier, avec son paquet ; un fichier ajouté par
   un paquet installé depuis la référence est dit tel quel, à examiner si vous ne l'avez pas installé, et « vanguard
-  integrite » ne dit « c'est normal » que si tout est expliqué. Sur un poste qui avait déjà sa référence, ces fichiers
-  apparaissent « ajoutés » au premier bilan : après examen, « vanguard integrite --accepter » les prend dans la
-  référence.
+  integrite » ne dit « c'est normal » que si tout est expliqué. La référence garde maintenant, sous son sceau, la
+  liste de ce qu'elle suit : sur un poste qui avait déjà sa référence, ces fichiers sont dits « nouvellement suivis
+  depuis la 0.109 » au premier bilan (moyen, jamais comparés, sans fausse alerte élevée) ; après examen, « vanguard
+  integrite --accepter » les prend dans la référence.
 - **Noyau (Linux) : deux réglages de plus dans le durcissement, et io_uring proposé.** `dev.tty.ldisc_autoload` (un
   programme ne fait plus charger de vieux modules de terminal) et `net.ipv4.conf.all/default.accept_source_route`
   (routage par la source) rejoignent le durcissement proposé, corrigés comme les autres dans

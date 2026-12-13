@@ -128,10 +128,12 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   montée ailleurs que /boot, /efi ou /boot/efi ; cron, les services de /etc/systemd/system et /etc/profile restent
   moyens. Un changement identique à ce que son paquet a installé, ou posé par Vanguard avec ses seules valeurs sûres,
   est expliqué (moyen, son paquet nommé) : cette explication se fie à la base du gestionnaire de paquets, que root
-  peut réécrire, et un paquet que root installe exprès s'explique aussi ; il est nommé, pas excusé. Un fichier
-  supprimé ne s'explique jamais, ni un fichier que Vanguard ne lit pas en entier (taille et date seulement). Sous
-  Fedora/openSUSE, et quand la base dpkg ne se lit pas, aucun changement n'est encore expliqué par son paquet : rpm et
-  dpkg --verify disent ce qu'ils signalent, pas l'empreinte que Vanguard comparerait lui-même.
+  peut réécrire, et un paquet que root installe exprès s'explique aussi ; il est nommé, pas excusé. Sous une référence
+  prise avant la 0.109, un fichier de ce que root lance est « nouvellement suivi » (moyen, jamais comparé), y compris
+  un ajout malveillant fait avant le premier bilan : à examiner avant d'accepter. Un fichier supprimé ne s'explique
+  jamais, ni un fichier que Vanguard ne lit pas en entier (taille et date seulement). Sous Fedora/openSUSE, et quand
+  la base dpkg ne se lit pas, aucun changement n'est encore expliqué par son paquet : rpm et dpkg --verify disent ce
+  qu'ils signalent, pas l'empreinte que Vanguard comparerait lui-même.
 - **La page visitée.** Vanguard n'a pas d'extension de navigateur : la page ouverte n'est pas examinée. Il examine un
   lien qu'on lui donne, bloque après accord des sites dangereux connus par le fichier hosts
   (`vanguard sites-dangereux`), et le mode Wi-Fi public passe à un DNS qui filtre.

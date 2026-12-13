@@ -130,7 +130,7 @@ fn juger(
     let raisons = if e.vide() {
         Expliques::new()
     } else {
-        expliquer(&e, &actuel)
+        super::avec_les_nouveaux_suivis(&e, expliquer(&e, &actuel))
     };
     let mut constats: Vec<Constat> = Vec::new();
     let changes = e
@@ -181,7 +181,7 @@ fn juger(
             .iter()
             .chain(&e.ajoutes)
             .chain(&e.supprimes)
-            .all(|f| raisons.contains_key(f) && !super::ajoute_par_un_paquet(&e, &raisons, f));
+            .all(|f| super::est_explique(&raisons, f) && !super::ajoute_par_un_paquet(&e, &raisons, f));
         constats.push(alerte(
             CAT,
             Niveau::Info,
@@ -237,7 +237,7 @@ pub(crate) fn corpus(e: &crate::modele::corpus::Entree) -> Vec<Constat> {
         .map(|c| (c[0].to_string(), super::Explication::Paquet(c[1].to_string())))
         .collect();
     juger(
-        Reference::Valable(etat("reference")),
+        Reference::Valable(super::reference_du_corpus(e)),
         || (etat("actuel"), Vec::new()),
         |_, _| paquets,
     )

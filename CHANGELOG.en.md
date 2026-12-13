@@ -223,9 +223,10 @@ example, finds it, to rebuild it if needed.
   package database or install its own package; package folders (/usr/lib/sysctl.d…) are not tracked. The check-up,
   “vanguard integrity” and the `--json` output give each file the same level, with its package; a file added by a
   package installed since the reference is said as such, worth a look if you did not install it, and “vanguard
-  integrity” only says “this is normal” when everything is explained. On a computer that already had its reference,
-  these files show up as “added” at the first check-up: after a look, “vanguard integrity --accept” takes them into
-  the reference.
+  integrity” only says “this is normal” when everything is explained. The reference now keeps, under its seal, the
+  list of what it tracks: on a computer that already had its reference, these files are said “newly tracked since
+  0.109” at the first check-up (medium, never compared, no false high alert); after a look, “vanguard integrity
+  --accept” takes them into the reference.
 - **Kernel (Linux): two more settings in the hardening, and io_uring offered.** `dev.tty.ldisc_autoload` (a program
   can no longer make the kernel load old terminal modules) and `net.ipv4.conf.all/default.accept_source_route` (source
   routing) join the offered hardening, fixed like the others in /etc/sysctl.d/99-vanguard.conf. New rule LNX-NOY-009:

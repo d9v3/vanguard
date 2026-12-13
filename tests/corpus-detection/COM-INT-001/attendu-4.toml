@@ -1,0 +1,6 @@
+# COM-INT-001, cas 4 : la même règle udev ajoutée, sous une référence d'avant la 0.109 (sans liste de cibles) :
+# jamais comparée, dite « nouvellement suivie », moyenne, à examiner puis accepter (données inventées).
+gravite = "moyen"
+mots = ["/etc/udev/rules.d/99-corpus.rules", "nouvellement suivi"]
+propre = "aucun"
+systemes = ["linux"]
