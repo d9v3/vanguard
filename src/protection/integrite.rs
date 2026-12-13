@@ -1316,9 +1316,9 @@ type Expliques = BTreeMap<String, Explication>;
 enum Explication {
     /// Identique à ce que ce paquet a installé.
     Paquet(String),
-    /// Un lien que ce paquet (le premier) pose lui-même, vers la même cible écrite, et dont la cible résolue est
-    /// identique à ce que son paquet (le second) a installé, sur les octets pesés.
-    LienDuPaquet(String, String),
+    /// Un lien que ce paquet (le premier) pose lui-même, vers la même cible écrite, qui désigne directement sa cible
+    /// résolue (le troisième, montré), identique à ce que son paquet (le second) a installé, sur les octets pesés.
+    LienDuPaquet(String, String, String),
     /// Posé par Vanguard (ou d'après sa marche à suivre) : ce qui en est prouvé (`pose_par_vanguard`).
     Vanguard(&'static str),
     /// Pas une explication : ajouté sous une cible que la référence ne suivait pas, jamais comparé (vrai : la
@@ -1336,13 +1336,13 @@ impl Explication {
                 "added by package {p}, installed since the reference"
             ),
             Explication::Paquet(p) => trf!("paquet {p}", "package {p}"),
-            Explication::LienDuPaquet(p, q) if ajoute => trf!(
-                "lien ajouté par le paquet {p}, installé depuis la référence, cible identique au paquet {q}",
-                "link added by package {p}, installed since the reference, target identical to package {q}"
+            Explication::LienDuPaquet(p, q, c) if ajoute => trf!(
+                "lien ajouté par le paquet {p}, installé depuis la référence, cible {c} identique au paquet {q}",
+                "link added by package {p}, installed since the reference, target {c} identical to package {q}"
             ),
-            Explication::LienDuPaquet(p, q) => trf!(
-                "lien posé par le paquet {p}, cible identique au paquet {q}",
-                "link set by package {p}, target identical to package {q}"
+            Explication::LienDuPaquet(p, q, c) => trf!(
+                "lien posé par le paquet {p}, cible {c} identique au paquet {q}",
+                "link set by package {p}, target {c} identical to package {q}"
             ),
             Explication::Vanguard(texte) => (*texte).to_string(),
             Explication::NouvellementSuivi(true) => {
@@ -1394,9 +1394,9 @@ fn texte_de(e: &Ecarts, f: &str, x: &Explication) -> String {
             "{}, {t}",
             Explication::NouvellementSuivi(e.reference_d_avant).texte(true)
         ),
-        Explication::LienDuPaquet(p, de_la_cible) if nouveau => trf!(
-            "{}, lien posé par le paquet {p}, cible identique au paquet {de_la_cible}",
-            "{}, link set by package {p}, target identical to package {de_la_cible}",
+        Explication::LienDuPaquet(p, de_la_cible, resolue) if nouveau => trf!(
+            "{}, lien posé par le paquet {p}, cible {resolue} identique au paquet {de_la_cible}",
+            "{}, link set by package {p}, target {resolue} identical to package {de_la_cible}",
             Explication::NouvellementSuivi(e.reference_d_avant).texte(true)
         ),
         _ => x.texte(e.ajoutes.iter().any(|a| a == f)),
@@ -1575,9 +1575,15 @@ fn expliquer_selon(
                     .and_then(|(r, i)| Some((r, trouves.get(*i)?.as_ref()?)));
                 match de_la_cible {
                     Some((r, (paquet_cible, base_cible)))
-                        if lien_tel_que_pose(f, cible, posee) && tel_que_son_paquet(r, contenu, base_cible) =>
+                        if lien_tel_que_pose(f, cible, posee)
+                            && cible_directe(f, r)
+                            && tel_que_son_paquet(r, contenu, base_cible) =>
                     {
-                        Some(Explication::LienDuPaquet(paquet.clone(), paquet_cible.clone()))
+                        Some(Explication::LienDuPaquet(
+                            paquet.clone(),
+                            paquet_cible.clone(),
+                            sans_perte(r.as_os_str()),
+                        ))
                     }
                     _ => None,
                 }
@@ -1604,6 +1610,24 @@ fn expliquer_selon(
 fn lien_tel_que_pose(f: &Path, cible_lue: &str, posee: &[u8]) -> bool {
     use std::os::unix::ffi::OsStrExt;
     std::fs::read_link(f).is_ok_and(|c| c.as_os_str().as_bytes() == posee && sans_perte(c.as_os_str()) == cible_lue)
+}
+
+/// La cible écrite du lien `f`, prise depuis son dossier comme le noyau la prend, désigne-t-elle DIRECTEMENT le fichier
+/// vérifié (`resolue`, son chemin canonique) ? Elle doit être elle-même un fichier ordinaire, pas un autre lien : une
+/// cible écrite remplacée par un lien vers un autre programme de paquet, intact, changerait ce que le crochet lance
+/// sans qu'aucun contenu ne change. Seul ce dernier maillon est exigé : les dossiers au-dessus de la cible peuvent être
+/// des liens du système (/bin vers usr/bin, /lib vers usr/lib) que le paquet ne pose pas comme lien de ce fichier, et
+/// les refuser rendrait inexplicable tout lien écrit vers /bin. Un dossier parent re-pointé vers un autre dossier de
+/// paquet reste possible (dit dans MODELE-DE-MENACE).
+#[cfg(target_os = "linux")]
+fn cible_directe(f: &Path, resolue: &Path) -> bool {
+    let Ok(ecrite) = std::fs::read_link(f) else {
+        return false;
+    };
+    // Une cible absolue remplace le dossier (`join`) ; une relative part du dossier du lien.
+    let chemin = f.parent().map_or_else(|| ecrite.clone(), |d| d.join(&ecrite));
+    std::fs::symlink_metadata(&chemin).is_ok_and(|m| m.file_type().is_file())
+        && std::fs::canonicalize(&chemin).is_ok_and(|c| c == resolue)
 }
 
 /// Le fichier, lu une fois, porte-t-il à la fois l'empreinte que l'état a pesée (`b3`) et celle que la base de son
@@ -3664,11 +3688,18 @@ mod tests {
         let explique = expliquer_selon(&e, &etat, les_deux);
         assert_eq!(
             explique.get(&nom),
-            Some(&Explication::LienDuPaquet("p".into(), "q".into()))
+            Some(&Explication::LienDuPaquet(
+                "p".into(),
+                "q".into(),
+                resolue.display().to_string()
+            ))
         );
         assert_eq!(
             texte_de(&e, &nom, &explique[&nom]),
-            "lien posé par le paquet p, cible identique au paquet q"
+            format!(
+                "lien posé par le paquet p, cible {} identique au paquet q",
+                resolue.display()
+            )
         );
         // Le même paquet pour le lien et sa cible, qui le dit lien : jamais d'explication du contenu.
         assert!(expliquer_selon(&e, &etat, base(Lien(pose))).is_empty());
@@ -3893,7 +3924,10 @@ mod tests {
         assert!(x.contains_key(&nom), "{x:?}");
         assert_eq!(
             texte_de(&e, &nom, &x[&nom]),
-            "lien posé par le paquet limine, cible identique au paquet limine-x"
+            format!(
+                "lien posé par le paquet limine, cible {} identique au paquet limine-x",
+                resolue.display()
+            )
         );
         // Cible d'aucun paquet, ou que son paquet dit lien (elle est résolue : jamais un lien) : pas expliqué.
         assert!(expliquer_selon(&e, &etat, bases(None)).is_empty());
@@ -3930,6 +3964,74 @@ mod tests {
             assert!(m.contains("à examiner"), "{m}");
             assert!(!m.contains("normal") && !m.contains("l'explique"), "{m}");
         }
+    }
+
+    /// Lot ES-2, passe 5 (P4-liens-01) : un lien n'est expliqué que si sa cible écrite désigne DIRECTEMENT le fichier
+    /// vérifié. La cible écrite d'un crochet remplacée par un lien vers un autre programme de paquet, intact (le
+    /// crochet neutralisé), n'est jamais « lien posé par le paquet » ; le texte montre le chemin résolu.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lien_explique_seulement_par_sa_cible_directe() {
+        use crate::machine::linux::EmpreinteDuPaquet::{self, Lien, Sha256};
+        use std::os::unix::fs::symlink;
+        let d = crate::essais::Jetable::nouveau("integrite-lien-direct");
+        let installe = b"#!/bin/sh\nexec limine-enroll\n";
+        let autre = b"#!/bin/sh\nexit 0\n";
+        let cible = d.join("limine-enroll-config");
+        let vrai = d.join("true");
+        std::fs::write(&cible, installe).unwrap();
+        std::fs::write(&vrai, autre).unwrap();
+        let crochet = d.join("90-limine-enroll-config");
+        symlink(&cible, &crochet).unwrap();
+        let nom = crochet.display().to_string();
+        let mtree = format!("#mtree\n.{nom} type=link link={}\n", cible.display());
+        let pose = crate::machine::linux::lien_mtree(&mtree, &crochet).expect("type=link lu");
+        let sha = |o: &[u8]| crate::socle::hachage::hexa(&<sha2::Sha256 as sha2::Digest>::digest(o));
+        // La base fabriquée : le lien au paquet « limine », la cible écrite à « limine-x », l'autre programme à
+        // « coreutils », chacun intact.
+        let (c_cible, c_vrai) = (
+            std::fs::canonicalize(&cible).unwrap(),
+            std::fs::canonicalize(&vrai).unwrap(),
+        );
+        let (sha_cible, sha_vrai) = (sha(installe), sha(autre));
+        let base = |chemins: &[PathBuf]| -> Vec<Option<(String, EmpreinteDuPaquet)>> {
+            chemins
+                .iter()
+                .map(|c| {
+                    if *c == crochet {
+                        Some(("limine".to_string(), Lien(pose.clone())))
+                    } else if *c == c_cible {
+                        Some(("limine-x".to_string(), Sha256(sha_cible.clone())))
+                    } else if *c == c_vrai {
+                        Some(("coreutils".to_string(), Sha256(sha_vrai.clone())))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        let e = Ecarts {
+            modifies: vec![nom.clone()],
+            ..Ecarts::default()
+        };
+        // Tel que posé : expliqué, le chemin résolu montré.
+        let etat: Etat = [(nom.clone(), empreinte(&crochet).unwrap())].into();
+        let x = expliquer_selon(&e, &etat, base);
+        assert!(x.contains_key(&nom), "{x:?}");
+        assert_eq!(
+            texte_de(&e, &nom, &x[&nom]),
+            format!(
+                "lien posé par le paquet limine, cible {} identique au paquet limine-x",
+                c_cible.display()
+            )
+        );
+        // La cible écrite remplacée par un lien vers l'autre programme, intact : jamais expliqué.
+        std::fs::remove_file(&cible).unwrap();
+        symlink(&vrai, &cible).unwrap();
+        let detourne: Etat = [(nom.clone(), empreinte(&crochet).unwrap())].into();
+        assert_eq!(std::fs::read_link(&crochet).unwrap(), cible);
+        let x = expliquer_selon(&e, &detourne, base);
+        assert!(x.is_empty(), "{x:?}");
     }
 
     /// Lot ES-2 : le lien avec le paquet, sur le vrai gestionnaire de paquets (lecture seule) : un programme du système

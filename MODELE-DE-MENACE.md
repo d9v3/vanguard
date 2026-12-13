@@ -154,8 +154,11 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   n'est comparée qu'après « --accepter » ; raccourci : d'ici là, un fichier ordinaire remplacé par un lien vers une
   copie identique ne se voit pas non plus, cette référence ne disant pas ce qui était un lien). Il ne s'explique que si deux choses tiennent : le paquet le pose lui-même
   en lien vers la même cible (pacman : `type=link` du mtree), et le contenu pesé de sa cible résolue est celui que le
-  paquet de cette cible a installé (mêmes octets, comme un fichier) ; il est alors dit « lien posé par le paquet X,
-  cible identique au paquet Y ». Une cible d'aucun paquet, sans empreinte dans sa base ou changée hors paquet (un
+  paquet de cette cible a installé (mêmes octets, comme un fichier), sa cible écrite désignant directement ce fichier
+  (un fichier ordinaire, pas un autre lien) ; il est alors dit « lien posé par le paquet X, cible C identique au
+  paquet Y », le chemin résolu montré. Raccourci : seul ce dernier maillon est exigé, car les dossiers du système
+  sont souvent des liens (/bin vers usr/bin) ; un dossier au-dessus de la cible re-pointé par root vers un autre
+  dossier où un fichier de paquet intact porte le même nom n'est pas vu, sinon par le chemin montré. Une cible d'aucun paquet, sans empreinte dans sa base ou changée hors paquet (un
   crochet de Limine dont le programme est remplacé, le lien intact) n'explique rien : élevé si root le lance. Sous
   dpkg, un lien n'est jamais expliqué. Un lien vers autre chose qu'un fichier ordinaire (un masque vers
   /dev/null, un lien cassé) est suivi par sa cible écrite, jamais ouverte ; un fichier spécial (tube, périphérique) est nommé, jamais lu, et dit non lu ; un même

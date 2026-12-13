@@ -224,8 +224,9 @@ example, finds it, to rebuild it if needed.
   notification still names the file without explaining it); this also holds for sudoers and PAM, which went up to high
   on every update. A link to a regular file is tracked by its content and by its written target (redirecting it to
   an identical copy is seen; a name or target outside UTF-8 is kept without loss, “\xNN”, shown with a “�” at the end, never mistaken for another name; a UTF-8 name keeps its form, “\” included: an escaped systemd unit, “a\x2db.mount”, compares with no difference to a reference already taken; only a name or target outside UTF-8 from an earlier reference comes out changed once, removed then added or modified, until “vanguard integrity --accept”); a link set by its package (pacman, like Limine's hooks) whose target is identical to what its
-  own package installed is said “link set by package X, target identical to package Y” instead of going up to high at
-  each update of the package; a hook's program replaced outside its package, the link intact, stays high. A boot partition reserved for root that hides
+  own package installed is said “link set by package X, target C identical to package Y”, the resolved path shown, instead of going up to high at
+  each update of the package; a hook's program replaced outside its package, the link intact, stays high, like its written target replaced by a link to another package's program (the
+  written target must be the checked file itself). A boot partition reserved for root that hides
   limine.conf is said not checked, never healthy;
   Limine installed with no configuration found is too, in a separate finding that gives its true cause (not found in
   the known places), never “without administrator rights”; more generally, each part not read is said with its cause
