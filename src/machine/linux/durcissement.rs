@@ -217,6 +217,16 @@ pub(crate) fn valeur_durcie(cle: &str, v: i64) -> bool {
     ipv6 && v == 0
 }
 
+/// La valeur exacte que la correction du noyau écrit pour `cle` (`commandes_noyau`) : la valeur sûre du durcissement,
+/// celle d'un réglage interdit, 0 pour les redirections IPv6. Plus stricte que `valeur_durcie` (qui admet plus fort
+/// pour une note) : l'intégrité n'explique par Vanguard que ce qu'il écrit lui-même.
+pub(crate) fn valeur_ecrite(cle: &str, v: i64) -> bool {
+    match DURCISSEMENT.iter().find(|(c, _, _)| *c == cle) {
+        Some((_, sure, _)) => v == *sure,
+        None => valeur_durcie(cle, v),
+    }
+}
+
 /// Réglages trop faibles parmi les valeurs lues : (chemin, valeur lue, valeur sûre, rôle).
 pub(super) fn reglages_faibles(lire: impl Fn(&str) -> Option<i64>) -> Vec<(&'static str, i64, i64, &'static str)> {
     let langue = |(fr, en): (&'static str, &'static str)| if crate::langue::anglais() { en } else { fr };

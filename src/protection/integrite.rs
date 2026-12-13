@@ -617,8 +617,8 @@ fn juger_explique(total: usize, e: &Ecarts, expliques: &Expliques) -> Constat {
             categorie: CAT,
             probleme: Some(Niveau::Moyen),
             message: trf!(
-                "{} fichier(s) critique(s) changé(s) depuis la référence, chacun tel que son paquet l'a installé ou tel que Vanguard l'écrit : {}. Une mise à jour l'explique ; après examen, « vanguard integrite --accepter » prend cet état comme référence.",
-                "{} critical file(s) changed since the reference, each as its package installed it or as Vanguard writes it: {}. An update explains it; after a look, “vanguard integrity --accept” takes this state as the reference.",
+                "{} fichier(s) critique(s) changé(s) depuis la référence, chacun tel que son paquet l'a installé ou avec les seuls réglages de Vanguard : {}. Une mise à jour ou une correction de Vanguard l'explique ; après examen, « vanguard integrite --accepter » prend cet état comme référence.",
+                "{} critical file(s) changed since the reference, each as its package installed it or with Vanguard's settings only: {}. An update or a fix by Vanguard explains it; after a look, “vanguard integrity --accept” takes this state as the reference.",
                 e.total(),
                 resume(&exemples, 3, ", ")
             ),
@@ -764,11 +764,8 @@ fn expliquer_selon(
         let Some(h) = actuel.get(f).filter(|h| h.starts_with("b3:")) else {
             continue;
         };
-        if pose_par_vanguard_ici(f, h) {
-            expliques.insert(
-                f.clone(),
-                tr!("tel que Vanguard l'écrit", "as Vanguard writes it").to_string(),
-            );
+        if let Some(pourquoi) = pose_par_vanguard_ici(f, h) {
+            expliques.insert(f.clone(), pourquoi.to_string());
         } else {
             a_verifier.push((PathBuf::from(f), h));
         }
@@ -838,60 +835,105 @@ fn memes_octets(mut lecteur: impl std::io::Read, b3: &str, base: &crate::machine
 /// `pose_par_vanguard` sur le fichier tel qu'il est : relu (64 Kio au plus), et seulement si ce qui est relu est ce
 /// que l'état a pesé (`empreinte`) : un fichier changé entre-temps ne s'explique pas.
 #[cfg(target_os = "linux")]
-fn pose_par_vanguard_ici(f: &str, empreinte_lue: &str) -> bool {
+fn pose_par_vanguard_ici(f: &str, empreinte_lue: &str) -> Option<&'static str> {
     use std::io::Read;
     let mut octets = Vec::new();
-    let lu = std::fs::File::open(f).and_then(|h| h.take(64 << 10).read_to_end(&mut octets));
-    lu.is_ok() && pose_par_vanguard_tel_que_pese(f, empreinte_lue, &octets)
+    std::fs::File::open(f)
+        .and_then(|h| h.take(64 << 10).read_to_end(&mut octets))
+        .ok()?;
+    pose_par_vanguard_tel_que_pese(f, empreinte_lue, &octets)
 }
 
 /// `pose_par_vanguard`, pour ce contenu relu seulement s'il est celui que l'état a pesé.
 #[cfg(target_os = "linux")]
-fn pose_par_vanguard_tel_que_pese(f: &str, empreinte_lue: &str, octets: &[u8]) -> bool {
-    empreinte_lue == format!("b3:{}", blake3::hash(octets).to_hex()) && pose_par_vanguard(f, octets)
-}
-
-/// Un fichier que Vanguard pose dans un dossier suivi, avec exactement ce qu'il y écrit : ses réglages du noyau à leur
-/// valeur sûre (`valeur_durcie`), BPF réservé à root, io_uring coupé (posé par la personne d'après la marche à
-/// suivre de Vanguard, au contenu exact), un module du noyau bloqué (« failles du moment »), la limite de mémoire des
-/// jeux. Rien d'autre : ce contenu ne peut que fermer, il ne lance rien.
-#[cfg(target_os = "linux")]
-fn pose_par_vanguard(chemin: &str, contenu: &[u8]) -> bool {
-    use crate::machine::defense_eleve::{BPF_CONTENU, BPF_DURABLE, contenu_module, fichier_module};
-    use crate::machine::gestes_unix::ModuleNoyau;
-    use crate::machine::linux::{IO_URING_VANGUARD, SYSCTL_VANGUARD};
-    if chemin == SYSCTL_VANGUARD {
-        std::str::from_utf8(contenu).is_ok_and(sysctl_durci)
-    } else if chemin == IO_URING_VANGUARD {
-        contenu == b"kernel.io_uring_disabled = 2\n"
-    } else if chemin == BPF_DURABLE {
-        contenu == BPF_CONTENU
+fn pose_par_vanguard_tel_que_pese(f: &str, empreinte_lue: &str, octets: &[u8]) -> Option<&'static str> {
+    if empreinte_lue == format!("b3:{}", blake3::hash(octets).to_hex()) {
+        pose_par_vanguard(f, octets)
     } else {
-        crate::optimiser::linux::sysctl_pose_par_vanguard(chemin, contenu)
-            || ModuleNoyau::TOUS
-                .into_iter()
-                .any(|m| fichier_module(m) == Path::new(chemin) && contenu == contenu_module(m).as_slice())
+        None
     }
 }
 
-/// Le fichier de durcissement du noyau tel que Vanguard l'écrit : des lignes « clé = valeur » d'une clé du durcissement
-/// à sa valeur sûre (`valeur_durcie`), des commentaires et des lignes vides, rien d'autre. Que de l'ASCII, sans
-/// caractère de contrôle caché (`texte_sysctl_sur`) : sinon un commentaire pourrait cacher une ligne que
-/// systemd-sysctl applique.
+/// Un fichier que Vanguard pose dans un dossier suivi, avec ce qu'il peut y écrire, et l'explication de ce qui est
+/// prouvé : ses réglages du noyau à leur valeur sûre (`sysctl_durci`), BPF réservé à root, io_uring coupé (posé par la
+/// personne d'après la marche à suivre de Vanguard, `io_uring_coupe`), un module du noyau bloqué (« failles du
+/// moment »), la limite de mémoire des jeux. Rien d'autre : ce contenu ne peut que fermer, il ne lance rien.
+#[cfg(target_os = "linux")]
+fn pose_par_vanguard(chemin: &str, contenu: &[u8]) -> Option<&'static str> {
+    use crate::machine::defense_eleve::{BPF_CONTENU, BPF_DURABLE, contenu_module, fichier_module};
+    use crate::machine::gestes_unix::ModuleNoyau;
+    use crate::machine::linux::{IO_URING_VANGUARD, SYSCTL_VANGUARD};
+    let surs = tr!(
+        "seulement des réglages sûrs de Vanguard",
+        "only Vanguard's safe settings"
+    );
+    let ecrit = tr!("tel que Vanguard l'écrit", "as Vanguard writes it");
+    let texte = std::str::from_utf8(contenu);
+    if chemin == SYSCTL_VANGUARD {
+        texte.is_ok_and(sysctl_durci).then_some(surs)
+    } else if chemin == IO_URING_VANGUARD {
+        texte.is_ok_and(io_uring_coupe).then_some(tr!(
+            "tel que la marche à suivre de Vanguard le donne",
+            "as Vanguard's steps give it"
+        ))
+    } else if chemin == BPF_DURABLE {
+        (contenu == BPF_CONTENU).then_some(ecrit)
+    } else if crate::optimiser::linux::sysctl_pose_par_vanguard(chemin, contenu) {
+        Some(surs)
+    } else {
+        ModuleNoyau::TOUS
+            .into_iter()
+            .any(|m| fichier_module(m) == Path::new(chemin) && contenu == contenu_module(m).as_slice())
+            .then_some(ecrit)
+    }
+}
+
+/// Les lignes actives « clé = valeur » d'un fichier de réglages du noyau (la clé écrite avec des « / », la valeur
+/// telle quelle), ou rien si l'une n'a pas cette forme, si le texte n'est pas en ASCII (Vanguard n'écrit rien
+/// d'autre) ou s'il porte un caractère de contrôle (`texte_sysctl_sur` : sinon un commentaire pourrait cacher une
+/// ligne que systemd-sysctl applique). Les lignes vides et les commentaires « # » sont sautés.
+#[cfg(target_os = "linux")]
+fn lignes_sysctl(t: &str) -> Option<Vec<(String, &str)>> {
+    if t.len() > 8 << 10 || !t.is_ascii() || !crate::optimiser::linux::texte_sysctl_sur(t) {
+        return None;
+    }
+    t.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| l.split_once('=').map(|(k, v)| (k.trim().replace('.', "/"), v.trim())))
+        .collect()
+}
+
+/// Une valeur écrite en chiffres seuls, sans signe : comme Vanguard l'écrit (« +1 » se lit en Rust, pas forcément
+/// pour le noyau).
+#[cfg(target_os = "linux")]
+fn chiffres(v: &str) -> Option<i64> {
+    (!v.is_empty() && v.bytes().all(|o| o.is_ascii_digit()))
+        .then(|| v.parse().ok())
+        .flatten()
+}
+
+/// Le fichier de durcissement du noyau ne contient que des réglages sûrs de Vanguard : au moins une ligne « clé =
+/// valeur », chacune d'une clé du durcissement à la valeur exacte que Vanguard écrit (`valeur_ecrite` : ni plus forte,
+/// ni hors des bornes du noyau), des commentaires et des lignes vides, rien d'autre.
+/// raccourci : des lignes retirées de ce fichier ne se voient pas ici (le contenu d'avant n'est pas connu) ; le
+/// contrôle du noyau durci signale ensuite la valeur redevenue faible. À améliorer avec la note de la correction (les
+/// lignes que Vanguard a écrites) quand elle sera relue ici.
 #[cfg(target_os = "linux")]
 fn sysctl_durci(t: &str) -> bool {
-    t.len() <= 8 << 10
-        && t.is_ascii()
-        && crate::optimiser::linux::texte_sysctl_sur(t)
-        && t.lines().map(str::trim).all(|l| {
-            l.is_empty()
-                || l.starts_with('#')
-                || l.split_once('=').is_some_and(|(k, v)| {
-                    v.trim()
-                        .parse::<i64>()
-                        .is_ok_and(|v| crate::machine::linux::valeur_durcie(&k.trim().replace('.', "/"), v))
-                })
-        })
+    lignes_sysctl(t).is_some_and(|l| {
+        !l.is_empty()
+            && l.iter()
+                .all(|(k, v)| chiffres(v).is_some_and(|n| crate::machine::linux::valeur_ecrite(k, n)))
+    })
+}
+
+/// Le fichier d'io_uring tel que la marche à suivre de Vanguard le donne : la seule clé `kernel.io_uring_disabled` à 2
+/// (espaces autour de « = », commentaires et fin de ligne libres), rien d'autre.
+#[cfg(target_os = "linux")]
+fn io_uring_coupe(t: &str) -> bool {
+    lignes_sysctl(t)
+        .is_some_and(|l| matches!(l.as_slice(), [(k, v)] if k == "kernel/io_uring_disabled" && chiffres(v) == Some(2)))
 }
 
 /// « vanguard integrite » : crée la référence au premier passage, puis compare.
@@ -1789,43 +1831,36 @@ mod tests {
         use crate::machine::gestes_unix::ModuleNoyau;
         use crate::machine::linux::{IO_URING_VANGUARD, SYSCTL_VANGUARD};
         let durci = "kernel.kptr_restrict = 1\ndev.tty.ldisc_autoload = 0\n\n# Vanguard\nnet.ipv6.conf.*.accept_redirects = 0\n";
-        assert!(pose_par_vanguard(SYSCTL_VANGUARD, durci.as_bytes()));
+        assert!(pose_par_vanguard(SYSCTL_VANGUARD, durci.as_bytes()).is_some());
         for faux in [
             "kernel.core_pattern = |/tmp/x\n",
             "kernel.yama.ptrace_scope = 0\n",
             "kernel.kptr_restrict = 1\nkernel.modprobe = /tmp/x\n",
             "kernel.kptr_restrict\n",
         ] {
-            assert!(!pose_par_vanguard(SYSCTL_VANGUARD, faux.as_bytes()), "{faux}");
+            assert!(pose_par_vanguard(SYSCTL_VANGUARD, faux.as_bytes()).is_none(), "{faux}");
         }
-        assert!(!pose_par_vanguard("/etc/sysctl.d/98-autre.conf", durci.as_bytes()));
-        assert!(pose_par_vanguard(IO_URING_VANGUARD, b"kernel.io_uring_disabled = 2\n"));
-        assert!(!pose_par_vanguard(IO_URING_VANGUARD, b"kernel.io_uring_disabled = 0\n"));
-        assert!(pose_par_vanguard(BPF_DURABLE, BPF_CONTENU));
-        assert!(!pose_par_vanguard(
-            BPF_DURABLE,
-            b"kernel.unprivileged_bpf_disabled = 0\n"
-        ));
+        assert!(pose_par_vanguard("/etc/sysctl.d/98-autre.conf", durci.as_bytes()).is_none());
+        assert!(pose_par_vanguard(IO_URING_VANGUARD, b"kernel.io_uring_disabled = 2\n").is_some());
+        assert!(pose_par_vanguard(IO_URING_VANGUARD, b"kernel.io_uring_disabled = 0\n").is_none());
+        assert!(pose_par_vanguard(BPF_DURABLE, BPF_CONTENU).is_some());
+        assert!(pose_par_vanguard(BPF_DURABLE, b"kernel.unprivileged_bpf_disabled = 0\n").is_none());
         let m = ModuleNoyau::Esp4;
         let chemin = fichier_module(m).display().to_string();
-        assert!(pose_par_vanguard(&chemin, &contenu_module(m)));
+        assert!(pose_par_vanguard(&chemin, &contenu_module(m)).is_some());
         let mut piege = contenu_module(m);
         piege.extend_from_slice(b"install tls /tmp/x\n");
-        assert!(!pose_par_vanguard(&chemin, &piege));
-        assert!(!pose_par_vanguard(&chemin, &contenu_module(ModuleNoyau::Tls)));
+        assert!(pose_par_vanguard(&chemin, &piege).is_none());
+        assert!(pose_par_vanguard(&chemin, &contenu_module(ModuleNoyau::Tls)).is_none());
         // Relu autrement que l'état ne l'a pesé (changé entre-temps) : pas expliqué, même avec le bon contenu.
         let b3 = |o: &[u8]| format!("b3:{}", blake3::hash(o).to_hex());
-        assert!(pose_par_vanguard_tel_que_pese(
-            BPF_DURABLE,
-            &b3(BPF_CONTENU),
-            BPF_CONTENU
-        ));
-        assert!(!pose_par_vanguard_tel_que_pese(BPF_DURABLE, &b3(b"autre"), BPF_CONTENU));
+        assert!(pose_par_vanguard_tel_que_pese(BPF_DURABLE, &b3(BPF_CONTENU), BPF_CONTENU).is_some());
+        assert!(pose_par_vanguard_tel_que_pese(BPF_DURABLE, &b3(b"autre"), BPF_CONTENU).is_none());
         // Le réglage des jeux (son nom vient de gaming, promis à Vantools : écrit ici en clair).
         let jeux = "/etc/sysctl.d/80-vanguard-jeux.conf";
-        assert!(pose_par_vanguard(jeux, b"vm.max_map_count = 2147483642\n"));
-        assert!(!pose_par_vanguard(jeux, b"kernel.core_pattern = |/tmp/x\n"));
-        assert!(!pose_par_vanguard(jeux, b"vm.max_map_count = 1\n\xff\n"));
+        assert!(pose_par_vanguard(jeux, b"vm.max_map_count = 2147483642\n").is_some());
+        assert!(pose_par_vanguard(jeux, b"kernel.core_pattern = |/tmp/x\n").is_none());
+        assert!(pose_par_vanguard(jeux, b"vm.max_map_count = 1\n\xff\n").is_none());
     }
 
     /// Lot ES-2, passe 2 (P1-explique-01, -05, P1-textes-01) : un changement ne s'explique par son paquet que si les
@@ -1884,19 +1919,101 @@ mod tests {
             (SYSCTL_VANGUARD, "kernel.kptr_restrict = 1\n"),
             (jeux, "vm.max_map_count = 2147483642\n"),
         ] {
-            assert!(pose_par_vanguard(chemin, sain.as_bytes()), "{chemin}");
+            assert!(pose_par_vanguard(chemin, sain.as_bytes()).is_some(), "{chemin}");
             for cache in ["\r", "\0", "\x0b", "\x0c", "\x1b", "\x7f"] {
                 let piege = format!("# x{cache}kernel.core_pattern=|/x\n{sain}");
-                assert!(!pose_par_vanguard(chemin, piege.as_bytes()), "{chemin} {piege:?}");
+                assert!(
+                    pose_par_vanguard(chemin, piege.as_bytes()).is_none(),
+                    "{chemin} {piege:?}"
+                );
             }
             let accent = format!("# réglé\n{sain}");
-            assert!(!pose_par_vanguard(chemin, accent.as_bytes()), "{chemin}");
+            assert!(pose_par_vanguard(chemin, accent.as_bytes()).is_none(), "{chemin}");
             let tabulation = format!("#\tVanguard\n{}", sain.replace(" = ", "\t=\t"));
             assert!(
-                pose_par_vanguard(chemin, tabulation.as_bytes()),
+                pose_par_vanguard(chemin, tabulation.as_bytes()).is_some(),
                 "{chemin} {tabulation:?}"
             );
         }
+    }
+
+    /// Lot ES-2, passe 2 (P1-explique-03, -07, P1-noyau-4, P1-textes-07) : le fichier du durcissement ne s'explique
+    /// par Vanguard qu'avec au moins un réglage, chacun à la valeur exacte que Vanguard écrit, en chiffres seuls ;
+    /// celui d'io_uring par sa seule clé à 2 (espaces, commentaires et fin de ligne libres). Chacun dit ce qui est
+    /// prouvé.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reglages_du_noyau_poses_par_vanguard_lus_strictement() {
+        use crate::machine::linux::{IO_URING_VANGUARD, SYSCTL_VANGUARD};
+        let explique = |c: &str, t: &str| pose_par_vanguard(c, t.as_bytes());
+        assert_eq!(
+            explique(SYSCTL_VANGUARD, "kernel.kptr_restrict = 1\n"),
+            Some("seulement des réglages sûrs de Vanguard")
+        );
+        for faux in [
+            "",
+            "\n\n",
+            "# Vanguard\n",
+            "kernel.kptr_restrict = 5\n",
+            "kernel.kptr_restrict = +1\n",
+            "kernel.kptr_restrict = 01x\n",
+            "kernel.yama.ptrace_scope = 3\n",
+            "fs.protected_symlinks = 9\n",
+            "kernel.kptr_restrict = 1\nkernel.kptr_restrict = 2\n",
+            "-kernel.kptr_restrict = 1\n",
+        ] {
+            assert_eq!(explique(SYSCTL_VANGUARD, faux), None, "{faux:?}");
+        }
+        assert_eq!(
+            crate::langue::en_anglais(|| explique(SYSCTL_VANGUARD, "fs.suid_dumpable = 0\n")),
+            Some("only Vanguard's safe settings")
+        );
+        for bon in [
+            "kernel.io_uring_disabled = 2\n",
+            "kernel.io_uring_disabled=2",
+            "# coupe par la marche a suivre\n\n  kernel.io_uring_disabled\t=  2  \n",
+        ] {
+            assert_eq!(
+                explique(IO_URING_VANGUARD, &bon),
+                Some("tel que la marche à suivre de Vanguard le donne"),
+                "{bon:?}"
+            );
+        }
+        for faux in [
+            "",
+            "# rien\n",
+            "kernel.io_uring_disabled = 1\n",
+            "kernel.io_uring_disabled = 0\n",
+            "kernel.io_uring_disabled = 2\nkernel.kptr_restrict = 1\n",
+            "kernel.io_uring_disabled = 2\nkernel.core_pattern = |/tmp/x\n",
+            "# x\rkernel.core_pattern=|/x\nkernel.io_uring_disabled = 2\n",
+            "kernel.io_uring_disabled = +2\n",
+        ] {
+            assert_eq!(explique(IO_URING_VANGUARD, faux), None, "{faux:?}");
+        }
+        // Le bilan d'un changement tout expliqué nomme aussi les corrections de Vanguard.
+        let e = Ecarts {
+            modifies: vec![SYSCTL_VANGUARD.to_string()],
+            ..Ecarts::default()
+        };
+        let x: Expliques = [(
+            SYSCTL_VANGUARD.to_string(),
+            "seulement des réglages sûrs de Vanguard".to_string(),
+        )]
+        .into();
+        let c = juger_explique(10, &e, &x);
+        assert!(
+            c.message
+                .contains("Une mise à jour ou une correction de Vanguard l'explique"),
+            "{}",
+            c.message
+        );
+        let c = crate::langue::en_anglais(|| juger_explique(10, &e, &x));
+        assert!(
+            c.message.contains("An update or a fix by Vanguard explains it"),
+            "{}",
+            c.message
+        );
     }
 
     /// Lot ES-2 : le lien avec le paquet, sur le vrai gestionnaire de paquets (lecture seule) : un programme du système
