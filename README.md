@@ -133,7 +133,9 @@ reclassé), c'est « en info » ; sa vérification ratée, « pas vérifié cett
   l'affichage X11 renvoyé, trop d'essais de mot de passe ; les algorithmes cassés, SHA-1, CBC, 3DES, MD5 ou DSA,
   rouverts dans sshd, retirés après `sshd -t` sans couper aucune connexion), sudo, groupes qui valent root (docker,
   lxd, libvirt, disk), dossiers de commandes que d'autres comptes peuvent modifier, durcissement du noyau (sous
-  Linux : redirections ICMP en IPv4 et IPv6, adresses d'origine impossibles, espaces de noms ouverts à tous),
+  Linux : redirections ICMP en IPv4 et IPv6, adresses d'origine impossibles, routage par la source, vieux modules de
+  terminal chargés à la demande, espaces de noms ouverts à tous, io_uring ouvert à tous : le couper est proposé, avec
+  ce que ça casse, jamais imposé),
   fichiers secrets mal protégés, sauvegardes, partages de fichiers ouverts à tout le monde (Samba, NFS, partages
   Windows : l'accès sans mot de passe est fermé après accord, les comptes nommés gardent le leur).
 - Heure réglée automatiquement ; fin de support : Windows 10 et les versions de Windows 11 qui ne reçoivent
@@ -513,12 +515,15 @@ fail2ban, sshguard ou CrowdSec bloque déjà les adresses qui insistent.
 - Antivirus : le moteur de Vanguard (empreintes, YARA, base de ClamAV installée, heuristiques), avec clamscan en
   second avis facultatif (Linux) ou Microsoft Defender (Windows), sur l'ordinateur ou sur une clé USB / un dossier
   choisi, avec les pièges des vers de clé (raccourci qui imite un dossier, autorun.inf, scripts).
-- Intégrité des fichiers critiques (comptes, sudo, SSH, PAM, cron, services, démarrage automatique) : empreintes
-  BLAKE3, ce qui a changé depuis la référence, et surveillance en direct. Un changement de sudoers, sudoers.d ou PAM
-  (ce qui donne les droits d'administrateur ou ouvre une session) est élevé et nommé en tête, quand Vanguard peut les
-  lire ; sans droits d'administrateur, /etc/sudoers.d ne se liste pas et /etc/sudoers n'est suivi que par sa taille
-  et sa date : le bilan le dit à part, non vérifié, jamais « identique ». Une référence changée hors de Vanguard, ou
-  rendue illisible, est élevée aussi.
+- Intégrité des fichiers critiques (comptes, sudo, SSH, PAM, cron, services, démarrage automatique, et sous Linux ce
+  que root lance de lui-même : réglages et modules du noyau, règles udev, crochets de pacman, scripts de
+  NetworkManager, configuration de Limine, programmes de /usr/local) : empreintes BLAKE3, ce qui a changé depuis la
+  référence, et surveillance en direct. Un changement de sudoers, sudoers.d, PAM ou de ce que root lance est élevé et
+  nommé en tête, quand Vanguard peut les lire ; un changement identique à ce que son paquet a installé (une mise à
+  jour), ou posé par Vanguard avec ses seules valeurs sûres, est montré avec son paquet et reste moyen, jamais alarmé
+  comme une attaque. Sans droits d'administrateur, /etc/sudoers.d ne se liste pas, /etc/sudoers n'est suivi que par
+  sa taille et sa date, et une partition de démarrage réservée à root cache limine.conf : le bilan le dit à part, non
+  vérifié, jamais « identique ». Une référence changée hors de Vanguard, ou rendue illisible, est élevée aussi.
 - Qui parle à Internet ? : les connexions en cours de chaque programme, avec le nom du serveur ; un programme lancé
   depuis un dossier temporaire ou les Téléchargements, un port de logiciel d'accès à distance, un serveur sans nom ou
   un serveur de commande de botnet connu (listes de Feodo Tracker et de ThreatFox, abuse.ch ; celles de ThreatFox

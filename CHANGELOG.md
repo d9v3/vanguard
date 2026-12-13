@@ -214,6 +214,27 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   Vanguard ne lance plus sudo, qui n'y a aucun droit réel, ne lit pas /etc/sudoers et laissait à chaque bilan une
   erreur dans le journal du système (« unable to open /etc/sudoers ») ; le constat le dit non vérifié (« espace de
   noms isolé »), jamais sain. La suite d'essais sans réseau de verifier.sh y laissait 128 lignes par passage.
+- **Intégrité des fichiers critiques (Linux) : ce que root lance de lui-même est suivi, et un changement fait par
+  une mise à jour s'explique.** Suivis en plus : /etc/sysctl.d, /etc/modprobe.d, /etc/udev/rules.d, les crochets de
+  pacman (/etc/pacman.d/hooks, /usr/share/libalpm/hooks), les scripts de NetworkManager (dispatcher.d et ses
+  sous-dossiers), la configuration de Limine (limine.conf aux emplacements où Limine la cherche, sous /boot, /efi et
+  /boot/efi ; /etc/default/limine et les réglages de limine-entry-tool, qui écrivent la ligne de démarrage du noyau),
+  /usr/local/sbin et /usr/local/bin. Un changement inexpliqué là est élevé et nommé en tête, comme sudoers et PAM.
+  Un fichier identique à ce que son paquet a installé (vérifié contre la base du gestionnaire de paquets : pacman,
+  dpkg, rpm), ou posé par Vanguard avec ses seules valeurs sûres, est montré avec son paquet et reste moyen, jamais
+  alarmé comme une attaque ; cela vaut aussi pour sudoers et PAM, qui montaient à élevé à chaque mise à jour. Une
+  partition de démarrage réservée à root qui cache limine.conf, ou Limine installé sans configuration trouvée, est
+  dit non vérifié, jamais sain. Limites (MODELE-DE-MENACE.md) : root peut réécrire la base des paquets ou installer
+  son propre paquet ; les dossiers des paquets (/usr/lib/sysctl.d…) ne sont pas suivis ; la sortie `--json` ne
+  nomme pas encore le paquet. Sur un poste qui avait déjà sa référence, ces fichiers apparaissent « ajoutés » au
+  premier bilan : après examen, « vanguard integrite --accepter » les prend dans la référence.
+- **Noyau (Linux) : deux réglages de plus dans le durcissement, et io_uring proposé.** `dev.tty.ldisc_autoload`
+  (un programme ne fait plus charger de vieux modules de terminal) et `net.ipv4.conf.all/default.accept_source_route`
+  (routage par la source) rejoignent le durcissement proposé, corrigés comme les autres dans
+  /etc/sysctl.d/99-vanguard.conf. Nouvelle règle LNX-NOY-009 : io_uring ouvert à tous est dit (information) ; le
+  couper (`kernel.io_uring_disabled = 2`) est proposé en marche à suivre, jamais appliqué par « Tout corriger », avec
+  ce que ça casse (ce qui n'a pas de solution de rechange : certaines bases de données, QEMU réglé pour io_uring) et
+  comment revenir.
 
 ## 7 décembre 2026 : version 0.108.1
 

@@ -129,8 +129,9 @@ reclassified), it is “as info”; its check failed, “not checked this time�
   client that does not check servers; forwarded ports open to the network, forwarded X11 display, too many password
   attempts; broken algorithms, SHA-1, CBC, 3DES, MD5 or DSA, reopened in sshd, removed after `sshd -t` without
   cutting any connection), sudo, groups worth root (docker, lxd, libvirt, disk), command folders other accounts can
-  change, kernel hardening (on Linux: ICMP redirects in IPv4 and IPv6, impossible source addresses, user namespaces
-  open to all), badly protected secret files, backups, file shares open to everyone (Samba, NFS, Windows shares: the
+  change, kernel hardening (on Linux: ICMP redirects in IPv4 and IPv6, impossible source addresses, source routing,
+  old terminal modules loaded on demand, user namespaces open to all, io_uring open to all: turning it off is offered,
+  with what it breaks, never imposed), badly protected secret files, backups, file shares open to everyone (Samba, NFS, Windows shares: the
   password-less access is closed after your consent, named accounts keep theirs).
 - Clock set automatically; end of support: Windows 10 and the Windows 11 versions that no longer get fixes,
   programs abandoned by their publisher (Flash, Java 7, Office 2016…), browsers that no longer update; forgotten
@@ -486,11 +487,14 @@ sshguard or CrowdSec already blocks the addresses that keep trying.
 - Antivirus: the Vanguard engine (fingerprints, YARA, installed ClamAV database, heuristics), with clamscan as an
   optional second opinion (Linux) or Microsoft Defender (Windows), on the computer or on a chosen USB key / folder,
   with the tricks of USB worms (shortcut posing as a folder, autorun.inf, scripts).
-- Integrity of critical files (accounts, sudo, SSH, PAM, cron, services, autostart): BLAKE3 fingerprints, what changed
-  since the reference, and live monitoring. A change to sudoers, sudoers.d or PAM (what grants administrator rights or
-  opens a session) is high and named first, when Vanguard can read them; without administrator rights,
-  /etc/sudoers.d cannot be listed and /etc/sudoers is tracked by size and date only: the check says so apart, not
-  checked, never “identical”. A reference changed outside Vanguard, or made unreadable, is high too.
+- Integrity of critical files (accounts, sudo, SSH, PAM, cron, services, autostart, and on Linux what root runs by
+  itself: kernel settings and modules, udev rules, pacman hooks, NetworkManager scripts, Limine configuration,
+  programs in /usr/local): BLAKE3 fingerprints, what changed since the reference, and live monitoring. A change to
+  sudoers, sudoers.d, PAM or what root runs is high and named first, when Vanguard can read them; a change identical
+  to what its package installed (an update), or set by Vanguard with its safe values only, is shown with its package
+  and stays medium, never raised as an attack. Without administrator rights, /etc/sudoers.d cannot be listed,
+  /etc/sudoers is tracked by size and date only, and a boot partition reserved for root hides limine.conf: the check
+  says so apart, not checked, never “identical”. A reference changed outside Vanguard, or made unreadable, is high too.
 - Who talks to the Internet?: each program's current connections, with the server's name; a program started from a
   temporary folder or Downloads, a remote access tool's port, a server without a name or a known botnet command
   server (Feodo Tracker and ThreatFox lists, abuse.ch; ThreatFox's with the free abuse.ch key) are flagged.

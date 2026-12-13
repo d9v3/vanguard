@@ -115,6 +115,19 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   « plus surveillé » jusqu'à son retour. La passe horaire reprend les fichiers de la semaine posés dans ces dossiers
   (64 Mio au plus, 300 fichiers, une minute en tout) ; l'analyse « Rapide » les reprend tous. Un programme malveillant
   du compte peut éteindre le veilleur, comme les autres.
+- **Ce que l'intégrité des fichiers critiques ne voit pas.** Elle compare des empreintes à une référence que la
+  personne a acceptée ; ce qu'elle ne lit pas est dit non vérifié, jamais compté sain : sans droits d'administrateur,
+  /etc/sudoers.d ne se liste pas, /etc/shadow et /etc/sudoers ne sont suivis que par leur taille et leur date, et une
+  partition de démarrage réservée à root (montée sur /boot, comme sur Arch) cache la configuration de Limine ; Limine
+  installé sans configuration trouvée (partition non montée) est dit aussi. Depuis la 0.109, ce que root lance de
+  lui-même est suivi (réglages et modules du noyau de /etc, règles udev, crochets de pacman, scripts de
+  NetworkManager, réglages de Limine, programmes de /usr/local) et un changement inexpliqué y est élevé. Ne sont pas
+  suivis : les dossiers des paquets qui doublent ceux de /etc (/usr/lib/sysctl.d, /usr/lib/udev/rules.d…), les
+  sous-dossiers des dossiers suivis, une partition de démarrage montée ailleurs que /boot, /efi ou /boot/efi ; cron,
+  les services de /etc/systemd/system et /etc/profile restent moyens. Un changement identique à ce que son paquet a
+  installé, ou posé par Vanguard avec ses seules valeurs sûres, est expliqué (moyen, son paquet nommé) : cette
+  explication se fie à la base du gestionnaire de paquets, que root peut réécrire, et un paquet que root installe
+  exprès s'explique aussi ; il est nommé, pas excusé. Un fichier supprimé ne s'explique jamais.
 - **La page visitée.** Vanguard n'a pas d'extension de navigateur : la page ouverte n'est pas examinée. Il examine un
   lien qu'on lui donne, bloque après accord des sites dangereux connus par le fichier hosts
   (`vanguard sites-dangereux`), et le mode Wi-Fi public passe à un DNS qui filtre.
