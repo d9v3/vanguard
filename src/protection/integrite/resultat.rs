@@ -161,7 +161,7 @@ fn juger(
     for (f, quoi) in changes.into_iter().take(FICHIERS_MONTRES) {
         let pourquoi = raisons
             .get(f)
-            .map_or_default(|x| format!(" ({})", nom_sans_piege(&x.texte(e.ajoutes.contains(f)), 120)));
+            .map_or_default(|x| format!(" ({})", nom_sans_piege(&super::texte_de(&e, f, x), 120)));
         constats.push(
             alerte(
                 CAT,

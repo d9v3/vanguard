@@ -725,9 +725,9 @@ fn lance_du_code_en_root(chemin: &str) -> bool {
     }
 }
 
-/// Un fichier qui donne les droits d'administrateur (sudo) ou décide qui ouvre une session (PAM). Raccourci : aucun changement n'est encore expliqué par le paquet
-/// qui l'a posé (lot « Intégrité expliquée ») ; une mise à jour de sudo ou de PAM monte donc aussi à élevé, jusqu'à
-/// « vanguard integrite --accepter ». Sous Windows, aucun de ces fichiers.
+/// Un fichier qui donne les droits d'administrateur (sudo) ou décide qui ouvre une session (PAM). Son changement sans
+/// explication est élevé (`niveau_du_changement`) ; identique à ce que son paquet a installé (une mise à jour de sudo
+/// ou de PAM), il reste moyen, son paquet nommé. Sous Windows, aucun de ces fichiers.
 fn donne_des_droits(chemin: &str) -> bool {
     cfg!(target_os = "linux")
         && (chemin == "/etc/sudoers" || chemin.starts_with("/etc/sudoers.d/") || chemin.starts_with("/etc/pam.d/"))
@@ -956,7 +956,7 @@ fn afficher(e: &Ecarts, expliques: &Expliques) {
             let marque = couleur(niveau_du_changement(f, expliques));
             let pourquoi = expliques
                 .get(f)
-                .map_or_default(|x| format!(" {GRIS}({}){RESET}", affichable(&x.texte(e.ajoutes.contains(f)))));
+                .map_or_default(|x| format!(" {GRIS}({}){RESET}", affichable(&texte_de(e, f, x))));
             afficher_aligne(
                 &format!("  {marque}{}{RESET} ", ajuster(libelle, 10)),
                 &format!("{}{pourquoi}", affichable(f)),
@@ -1015,13 +1015,28 @@ fn est_explique(expliques: &Expliques, f: &str) -> bool {
 
 /// Un fichier ajouté depuis la référence et expliqué par un paquet : un paquet installé depuis, pas une mise à jour.
 fn ajoute_par_un_paquet(e: &Ecarts, expliques: &Expliques, f: &str) -> bool {
-    e.ajoutes.iter().any(|a| a == f) && matches!(expliques.get(f), Some(Explication::Paquet(_)))
+    e.ajoutes.iter().any(|a| a == f)
+        && !e.nouveaux_suivis.iter().any(|n| n == f)
+        && matches!(expliques.get(f), Some(Explication::Paquet(_)))
 }
 
 /// Un fichier expliqué, tel qu'un constat le nomme.
 fn montre_explique(e: &Ecarts, f: &str, pourquoi: &Explication) -> String {
-    let ajoute = e.ajoutes.iter().any(|a| a == f);
-    format!("{} ({})", affichable(f), affichable(&pourquoi.texte(ajoute)))
+    format!("{} ({})", affichable(f), affichable(&texte_de(e, f, pourquoi)))
+}
+
+/// Ce qui est montré à côté d'un fichier expliqué, au bilan, à la commande et dans --json. Un fichier nouvellement
+/// suivi le reste, même identique à son paquet : celui-ci a pu être installé bien avant la référence, jamais « depuis ».
+fn texte_de(e: &Ecarts, f: &str, x: &Explication) -> String {
+    let nouveau = e.nouveaux_suivis.iter().any(|n| n == f);
+    match x {
+        Explication::Paquet(p) if nouveau => trf!(
+            "{}, identique au paquet {p}",
+            "{}, identical to package {p}",
+            Explication::NouvellementSuivi(e.reference_d_avant).texte(true)
+        ),
+        _ => x.texte(e.ajoutes.iter().any(|a| a == f)),
+    }
 }
 
 /// Le niveau d'un changement, la seule règle du bilan, de « vanguard integrite » et de `--json` : ce qui donne les
@@ -2662,9 +2677,19 @@ mod tests {
         assert!(phrase_de_fin(&e, &x).starts_with("Les changements sans explication"));
         // Expliqué par son paquet, il garde cette explication.
         let paquet: Expliques = [(regle.clone(), Explication::Paquet("udev-x".into()))].into();
+        let x = avec_les_nouveaux_suivis(&e, paquet);
+        assert_eq!(x[&regle], Explication::Paquet("udev-x".into()));
+        // Passe 2 (vu en pty) : nouvellement suivi, il n'est jamais dit « ajouté par le paquet, installé depuis la
+        // référence » (le paquet a pu être installé bien avant) ; les deux faits sont dits.
         assert_eq!(
-            avec_les_nouveaux_suivis(&e, paquet)[&regle],
-            Explication::Paquet("udev-x".into())
+            texte_de(&e, &regle, &x[&regle]),
+            "nouvellement suivi par cette version, identique au paquet udev-x"
+        );
+        assert!(!ajoute_par_un_paquet(&e, &x, &regle));
+        assert!(
+            !juger_explique(1, &e, &x).message.contains("installé depuis"),
+            "{}",
+            juger_explique(1, &e, &x).message
         );
     }
 
