@@ -1352,24 +1352,43 @@ fn a_dire(nouveaux: Vec<String>, e: &Ecarts) -> Option<(String, String)> {
 /// Les changements, un par ligne, chacun dans la couleur de son niveau (`niveau_du_changement`) et avec son
 /// explication s'il en a une (en gris), coupés pour tenir dans 76 colonnes.
 fn afficher(e: &Ecarts, expliques: &Expliques) {
+    for (niveau, libelle, f, pourquoi) in changements_montres(e, expliques) {
+        let marque = couleur(niveau);
+        let pourquoi = pourquoi.map_or_default(|x| format!(" {GRIS}({x}){RESET}"));
+        afficher_aligne(
+            &format!("  {marque}{}{RESET} ", ajuster(libelle, 12)),
+            &format!("{f}{pourquoi}"),
+            15,
+            "",
+        );
+    }
+}
+
+/// Ce que `afficher` montre de chaque changement : son niveau, son mot, le fichier et son explication, rendus
+/// inoffensifs. Un fichier nouvellement suivi (`Ecarts::nouveaux_suivis`) n'a jamais été comparé : il est dit « non
+/// comparé », jamais « ajouté » (comme au bilan et dans --json).
+fn changements_montres(e: &Ecarts, expliques: &Expliques) -> Vec<(Niveau, &'static str, String, Option<String>)> {
+    let mut lignes = Vec::new();
     for (liste, libelle) in [
         (&e.modifies, tr!("modifié", "modified")),
         (&e.ajoutes, tr!("ajouté", "added")),
         (&e.supprimes, tr!("supprimé", "removed")),
     ] {
         for f in liste {
-            let marque = couleur(niveau_du_changement(f, expliques));
-            let pourquoi = expliques
-                .get(f)
-                .map_or_default(|x| format!(" {GRIS}({}){RESET}", affichable(&texte_de(e, f, x))));
-            afficher_aligne(
-                &format!("  {marque}{}{RESET} ", ajuster(libelle, 10)),
-                &format!("{}{pourquoi}", affichable(f)),
-                13,
-                "",
-            );
+            let libelle = if e.nouveaux_suivis.contains(f) {
+                tr!("non comparé", "uncompared")
+            } else {
+                libelle
+            };
+            lignes.push((
+                niveau_du_changement(f, expliques),
+                libelle,
+                affichable(f),
+                expliques.get(f).map(|x| affichable(&texte_de(e, f, x))),
+            ));
         }
     }
+    lignes
 }
 
 /// Pourquoi un fichier changé l'a été, quand Vanguard le prouve : chemin → explication montrée à côté.
@@ -3693,6 +3712,40 @@ mod tests {
         .into();
         let e = comparer(&nouvelle, &actuel);
         assert!(e.nouveaux_suivis.is_empty() && e.ajoutes == [masque.clone()], "{e:?}");
+    }
+
+    /// Lot ES-2, fin de passe 6 (P6-cv-02) : à « vanguard integrite », un fichier nouvellement suivi est dit « non
+    /// comparé » avec « nouvellement suivi depuis la 0.109 » à côté, jamais « ajouté » ; un vrai ajout reste « ajouté ».
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nouvellement_suivi_jamais_affiche_ajoute() {
+        let masque = "/etc/systemd/system/x.service".to_string();
+        let vrai = "/etc/systemd/system/y.service".to_string();
+        let ancienne: Etat = [("/etc/hosts".to_string(), "b3:aa".to_string())].into();
+        let actuel: Etat = [
+            ("/etc/hosts".to_string(), "b3:aa".to_string()),
+            (masque.clone(), "lien:/dev/null".to_string()),
+            (vrai.clone(), "b3:bb".to_string()),
+        ]
+        .into();
+        let e = comparer(&ancienne, &actuel);
+        let x = avec_les_nouveaux_suivis(&e, Expliques::new());
+        let lignes = changements_montres(&e, &x);
+        assert_eq!(
+            lignes,
+            [
+                (
+                    Niveau::Moyen,
+                    "non comparé",
+                    masque.clone(),
+                    Some("nouvellement suivi depuis la 0.109".to_string())
+                ),
+                (Niveau::Moyen, "ajouté", vrai.clone(), None),
+            ]
+        );
+        let en = crate::langue::en_anglais(|| changements_montres(&e, &x));
+        assert_eq!((en[0].1, en[1].1), ("uncompared", "added"));
+        assert_eq!(en[0].3.as_deref(), Some("newly tracked since 0.109"));
     }
 
     /// Lot ES-2, fin de passe 6 (P6-cv-01) : la 0.108 suivait déjà /etc/pam.d et /etc/sudoers.d. Un lien posé là sous

@@ -213,6 +213,13 @@ fn juger_selon(
     let mut changes: Vec<(&String, &str)> = changes.collect();
     changes.sort_by_key(|(f, _)| niveau_du_changement(f, &raisons) != Niveau::Eleve);
     for (f, quoi) in changes.into_iter().take(FICHIERS_MONTRES) {
+        // Un fichier nouvellement suivi n'a jamais été comparé : jamais « ajouté depuis la référence » (son explication
+        // dit « nouvellement suivi », comme au bilan et à « vanguard integrite »).
+        let quoi = if e.nouveaux_suivis.contains(f) {
+            tr!("jamais comparé à la référence", "never compared with the reference")
+        } else {
+            quoi
+        };
         let pourquoi = raisons
             .get(f)
             .map_or_default(|x| format!(" ({})", nom_sans_piege(&super::texte_de(&e, f, x), 120)));
@@ -469,6 +476,52 @@ mod tests {
         );
         assert!(r.constats.iter().all(|c| !c.message.contains('\u{202e}')));
         assert!(r.constats.len() <= FICHIERS_MONTRES + 2);
+    }
+
+    /// Lot ES-2, fin de passe 6 (P6-cv-02) : dans --json, un fichier nouvellement suivi (référence d'avant la 0.109,
+    /// unité masquée) est « jamais comparé à la référence (nouvellement suivi depuis la 0.109) », jamais « ajouté
+    /// depuis la référence » ; un vrai ajout le reste.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nouvellement_suivi_jamais_dit_ajoute() {
+        let ancienne = etat(&[("/etc/hosts", "b3:aa")]);
+        let actuel = etat(&[
+            ("/etc/hosts", "b3:aa"),
+            ("/etc/systemd/system/x.service", "lien:/dev/null"),
+            ("/etc/systemd/system/y.service", "b3:bb"),
+        ]);
+        let messages = || {
+            let r = resultat(
+                Reference::Valable(ancienne.clone()),
+                || (actuel.clone(), vec![]),
+                super::super::sans_explication,
+                debut(),
+            );
+            let de = |objet: &str| {
+                r.constats
+                    .iter()
+                    .find(|c| c.objet.as_deref() == Some(objet))
+                    .map(|c| c.message.clone())
+            };
+            (
+                de("fichier:/etc/systemd/system/x.service"),
+                de("fichier:/etc/systemd/system/y.service"),
+            )
+        };
+        let (x, y) = messages();
+        assert_eq!(
+            x.as_deref(),
+            Some("/etc/systemd/system/x.service : jamais comparé à la référence (nouvellement suivi depuis la 0.109)")
+        );
+        assert_eq!(
+            y.as_deref(),
+            Some("/etc/systemd/system/y.service : ajouté depuis la référence")
+        );
+        let (x, _) = crate::langue::en_anglais(messages);
+        assert_eq!(
+            x.as_deref(),
+            Some("/etc/systemd/system/x.service : never compared with the reference (newly tracked since 0.109)")
+        );
     }
 
     /// Le fil entier, comme `vanguard integrite --json` : dans un dossier sans référence, rien n'est écrit ; une
