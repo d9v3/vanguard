@@ -169,41 +169,119 @@ fn limine_installe() -> bool {
 /// (`libelle_non_lu`), jamais tu.
 const LIMINE_INTROUVABLE: &str = "limine.conf";
 
-/// Fichiers réels derrière les cibles (dossiers développés d'un niveau), dans l'ordre.
+/// Ce qui est derrière les cibles (dossiers développés d'un niveau, sans leurs sous-dossiers), dans l'ordre : fichiers
+/// ordinaires, liens (pesés par leur cible écrite quand elle n'est pas un fichier ordinaire, `empreinte`) et fichiers
+/// spéciaux (dits, jamais lus). Un même fichier vu sous deux noms (même périphérique, même inode : une partition vfat,
+/// qui ne tient pas compte de la casse) n'est compté qu'une fois.
 fn fichiers(cibles: &[PathBuf]) -> Vec<PathBuf> {
     let mut liste = Vec::new();
+    let mut vus = std::collections::HashSet::new();
+    let mut garder = |p: PathBuf, liste: &mut Vec<PathBuf>| {
+        if identite(&p).is_none_or(|id| vus.insert(id)) {
+            liste.push(p);
+        }
+    };
     for c in cibles {
         if c.is_dir() {
+            // Le genre de l'entrée vient du dossier lui-même (sans suivre les liens) : un dossier lisible sans droit de
+            // passage donne encore ses noms, que `empreinte` ne pourra pas peser (dit par `dossiers_illisibles`).
             let mut contenu: Vec<PathBuf> = std::fs::read_dir(c)
                 .into_iter()
                 .flatten()
                 .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
                 .map(|e| e.path())
-                .filter(|p| p.is_file())
                 .collect();
             contenu.sort();
-            liste.extend(contenu);
-        } else if c.is_file() {
-            liste.push(c.clone());
+            for p in contenu {
+                garder(p, &mut liste);
+            }
+        } else if std::fs::symlink_metadata(c).is_ok() {
+            garder(c.clone(), &mut liste);
         }
     }
     liste
 }
 
-/// Empreinte d'un fichier : « `b3:<BLAKE3>` » s'il est lisible, sinon « `meta:<taille>:<date>` ».
-fn empreinte(f: &Path) -> Option<String> {
-    if let Ok(octets) = std::fs::read(f) {
-        return Some(format!("b3:{}", blake3::hash(&octets).to_hex()));
+/// Le périphérique et l'inode d'un fichier ordinaire (liens suivis), pour ne pas le compter deux fois. Sous Windows,
+/// rien : chaque nom compte.
+fn identite(f: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(f).ok().filter(std::fs::Metadata::is_file)?;
+        Some((m.dev(), m.ino()))
     }
-    let m = std::fs::metadata(f).ok()?;
+    #[cfg(windows)]
+    {
+        let _ = f;
+        None
+    }
+}
+
+/// Empreinte d'un fichier : « `b3:<BLAKE3>` » s'il est lisible (lu en flux : mémoire constante, quelle que soit sa
+/// taille), sinon « `meta:<taille>:<date>` ». Un lien vers autre chose qu'un fichier ordinaire (le masque d'une règle
+/// vers /dev/null, un lien cassé, vers un dossier ou un tube) : « `lien:<cible>` », sa cible écrite, jamais ouverte ;
+/// sa cible illisible : « `meta:lien:<cible>` » (non lu en entier). Un fichier spécial (tube, périphérique) :
+/// « `special:<genre>` », jamais ouvert, dit non lu (`partie_non_lue`).
+fn empreinte(f: &Path) -> Option<String> {
+    let propre = std::fs::symlink_metadata(f).ok()?;
+    let m = if propre.file_type().is_symlink() {
+        match std::fs::metadata(f) {
+            Ok(m) if m.is_file() => m,
+            Ok(_) => return Some(format!("lien:{}", std::fs::read_link(f).ok()?.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Some(format!("lien:{}", std::fs::read_link(f).ok()?.display()));
+            }
+            Err(_) => return Some(format!("meta:lien:{}", std::fs::read_link(f).ok()?.display())),
+        }
+    } else {
+        propre
+    };
+    if !m.is_file() {
+        return Some(format!("special:{}", genre_special(&m)));
+    }
+    let mut h = blake3::Hasher::new();
+    if std::fs::File::open(f).is_ok_and(|lu| h.update_reader(lu).is_ok()) {
+        return Some(format!("b3:{}", h.finalize().to_hex()));
+    }
     let date = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
     Some(format!("meta:{}:{date}", m.len()))
+}
+
+/// Le genre d'un fichier qui n'est ni ordinaire ni un lien, tel que l'empreinte le garde.
+fn genre_special(m: &std::fs::Metadata) -> &'static str {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        let t = m.file_type();
+        if t.is_fifo() {
+            return "tube";
+        } else if t.is_char_device() || t.is_block_device() {
+            return "peripherique";
+        } else if t.is_socket() {
+            return "socket";
+        }
+    }
+    if m.is_dir() { "dossier" } else { "autre" }
+}
+
+/// Un fichier comparé par ce qu'il contient : son contenu (BLAKE3), ou la cible écrite d'un lien qui ne mène pas à un
+/// fichier ordinaire. Le reste (taille et date, fichier spécial) n'est pas lu en entier.
+fn lu_en_entier(empreinte: &str) -> bool {
+    empreinte.starts_with("b3:") || empreinte.starts_with("lien:")
 }
 
 type Etat = BTreeMap<String, String>;
 
 fn etat_actuel() -> Etat {
-    fichiers(&cibles())
+    etat_de(&cibles())
+}
+
+/// L'état de ces cibles : chaque fichier et son empreinte ; ce qui ne se pèse pas du tout (un nom vu dans un dossier
+/// sans droit de passage) n'y est pas, et `dossiers_illisibles` le dit.
+fn etat_de(cibles: &[PathBuf]) -> Etat {
+    fichiers(cibles)
         .into_iter()
         .filter_map(|f| Some((f.display().to_string(), empreinte(&f)?)))
         .collect()
@@ -490,9 +568,10 @@ fn identiques(actuel: &Etat, non_lus: &[String]) -> String {
     }
 }
 
-/// Les fichiers lus en entier (empreinte BLAKE3), sans ceux suivis par leur taille et leur date (`meta:`).
+/// Les fichiers lus en entier (`lu_en_entier`), sans ceux suivis par leur taille et leur date (`meta:`) ni les
+/// fichiers spéciaux.
 fn fichiers_lus(actuel: &Etat) -> usize {
-    actuel.values().filter(|h| !h.starts_with("meta:")).count()
+    actuel.values().filter(|h| lu_en_entier(h)).count()
 }
 
 /// Ce que Vanguard ne peut pas comparer en entier : un dossier suivi qui ne se liste pas (/etc/sudoers.d sans droits
@@ -501,21 +580,25 @@ fn fichiers_lus(actuel: &Etat) -> usize {
 /// la taille et remet la date passe). Ceux qui donnent des droits (`donne_des_droits`) d'abord. Montrés rendus
 /// inoffensifs.
 fn partie_non_lue(actuel: &Etat, dossiers_non_lus: &[String]) -> Vec<String> {
-    let mut meta: Vec<&String> = actuel
-        .iter()
-        .filter(|(_, h)| h.starts_with("meta:"))
-        .map(|(f, _)| f)
-        .collect();
-    meta.sort_by_key(|f| !sensible(f));
+    let mut meta: Vec<(&String, &String)> = actuel.iter().filter(|(_, h)| !lu_en_entier(h)).collect();
+    meta.sort_by_key(|(f, _)| !sensible(f));
     dossiers_non_lus
         .iter()
         .map(|d| libelle_non_lu(d))
-        .chain(meta.into_iter().map(|f| {
-            trf!(
-                "{} (taille et date seulement)",
-                "{} (size and date only)",
-                affichable(f)
-            )
+        .chain(meta.into_iter().map(|(f, h)| {
+            if h.starts_with("special:") {
+                trf!(
+                    "{} (fichier spécial, jamais lu)",
+                    "{} (special file, never read)",
+                    affichable(f)
+                )
+            } else {
+                trf!(
+                    "{} (taille et date seulement)",
+                    "{} (size and date only)",
+                    affichable(f)
+                )
+            }
         }))
         .collect()
 }
@@ -1253,7 +1336,7 @@ fn dossiers_illisibles(cibles: &[PathBuf]) -> Vec<String> {
     let mut fermes: Vec<String> = Vec::new();
     for c in cibles {
         let ferme = if c.is_dir() {
-            std::fs::read_dir(c).is_err().then(|| c.clone())
+            dossier_non_lu(c).then(|| c.clone())
         } else {
             dossier_ferme_au_dessus(c)
         };
@@ -1270,6 +1353,21 @@ fn dossiers_illisibles(cibles: &[PathBuf]) -> Vec<String> {
     fermes
 }
 
+/// Un dossier suivi qui ne se lit pas en entier : il ne se liste pas, ou l'une de ses entrées ne se laisse pas
+/// examiner pour une autre raison que sa disparition (un dossier lisible sans droit de passage, r sans x : ses noms se
+/// listent, aucun ne se pèse ; une erreur de lecture du disque). Ce qu'il contient n'est alors jamais compté sain.
+fn dossier_non_lu(d: &Path) -> bool {
+    let Ok(entrees) = std::fs::read_dir(d) else {
+        return true;
+    };
+    entrees.into_iter().any(|e| match e {
+        Err(_) => true,
+        Ok(e) => e
+            .metadata()
+            .is_err_and(|err| err.kind() != std::io::ErrorKind::NotFound),
+    })
+}
+
 /// Limine est installé, et aucun des `candidats` n'est là ni caché par un dossier fermé (déjà dit à part).
 #[cfg(target_os = "linux")]
 fn limine_introuvable(installe: bool, candidats: &[PathBuf]) -> bool {
@@ -1279,19 +1377,23 @@ fn limine_introuvable(installe: bool, candidats: &[PathBuf]) -> bool {
             .any(|c| c.is_file() || dossier_ferme_au_dessus(c).is_some())
 }
 
-/// Le dossier qui empêche de savoir si `cible` existe : elle ne se lit pas pour une autre raison que son absence
-/// (un dossier parent sans droit de passage), alors le plus proche dossier parent qui existe et ne se liste pas.
-/// Une cible simplement absente, ou lisible : rien.
+/// Le dossier qui empêche de savoir si `cible` existe : elle ne s'examine pas pour une autre raison que son absence
+/// (un dossier parent sans droit de passage, même lisible), alors le plus proche dossier parent qui existe. Une cible
+/// simplement absente (ou sous un fichier qui n'est pas un dossier), ou lisible : rien.
 fn dossier_ferme_au_dessus(cible: &Path) -> Option<PathBuf> {
-    match std::fs::metadata(cible) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {}
+    match std::fs::symlink_metadata(cible) {
+        Err(e)
+            if !matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) => {}
         _ => return None,
     }
     cible
         .ancestors()
         .skip(1)
         .find(|a| std::fs::metadata(a).is_ok())
-        .filter(|a| a.is_dir() && std::fs::read_dir(a).is_err())
+        .filter(|a| a.is_dir())
         .map(Path::to_path_buf)
 }
 
@@ -2025,6 +2127,87 @@ mod tests {
         assert!(!limine_introuvable(true, &absents));
         let dit = partie_non_lue(&Etat::new(), &[LIMINE_INTROUVABLE.to_string()]);
         assert!(dit[0].contains("Limine") && dit[0].contains("non montée"), "{dit:?}");
+    }
+
+    /// Lot ES-2, passe 2 (P1-couverture-07) : un dossier lisible sans droit de passage (r sans x) donne ses noms
+    /// mais aucun ne se pèse : dit fermé, une fois, jamais compté ; une cible dessous aussi, par ce dossier.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dossier_sans_droit_de_passage_dit_non_verifie() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::essais::Jetable::nouveau("integrite-sans-passage");
+        let rx = d.join("rules.d");
+        std::fs::create_dir(&rx).unwrap();
+        std::fs::write(rx.join("99-x.rules"), "RUN+=\"/tmp/x\"\n").unwrap();
+        std::fs::set_permissions(&rx, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let passe = std::fs::metadata(rx.join("99-x.rules")).is_ok();
+        let remettre = || std::fs::set_permissions(&rx, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if passe {
+            remettre();
+            return crate::essais::saute(
+                "un dossier sans droit de passage se traverse quand même (root) : rien de fermé",
+            );
+        }
+        assert!(std::fs::read_dir(&rx).is_ok(), "r sans x : le dossier se liste");
+        let cibles = [rx.clone(), rx.join("limine.conf")];
+        let fermes = dossiers_illisibles(&cibles);
+        let etat = etat_de(&cibles);
+        remettre();
+        assert_eq!(fermes, [rx.display().to_string()]);
+        assert!(etat.is_empty(), "{etat:?}");
+    }
+
+    /// Lot ES-2, passe 2 (P1-couverture-10, -09, -03) : dans un dossier suivi, un lien vers autre chose qu'un fichier
+    /// ordinaire (masque vers /dev/null, lien cassé, lien vers un dossier) est suivi par sa cible écrite, jamais
+    /// ouverte ; un tube est dit, jamais lu ni compté sain ; un même fichier sous deux noms compte une fois ; un fichier
+    /// se pèse en flux.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn liens_et_fichiers_speciaux_suivis_sans_ouvrir() {
+        use std::os::unix::fs::symlink;
+        let d = crate::essais::Jetable::nouveau("integrite-liens");
+        let suivi = d.join("hooks");
+        std::fs::create_dir_all(suivi.join("sous-dossier")).unwrap();
+        std::fs::write(suivi.join("a.hook"), b"[Trigger]\n").unwrap();
+        std::fs::hard_link(suivi.join("a.hook"), suivi.join("b.hook")).unwrap();
+        symlink("/dev/null", suivi.join("masque.hook")).unwrap();
+        symlink(d.join("nulle-part"), suivi.join("casse.hook")).unwrap();
+        symlink(suivi.join("sous-dossier"), suivi.join("dossier.hook")).unwrap();
+        symlink(suivi.join("a.hook"), suivi.join("vers-a.hook")).unwrap();
+        let tube = suivi.join("tube.hook");
+        let fait = std::process::Command::new("mkfifo").arg(&tube).status();
+        if !fait.is_ok_and(|s| s.success()) {
+            return crate::essais::saute("mkfifo absent ici");
+        }
+        let etat = etat_de(std::slice::from_ref(&suivi));
+        let h = |n: &str| etat.get(&suivi.join(n).display().to_string()).cloned();
+        let contenu = format!("b3:{}", blake3::hash(b"[Trigger]\n").to_hex());
+        assert_eq!(h("a.hook").as_deref(), Some(contenu.as_str()));
+        // Le lien physique b.hook est le même fichier : compté une fois ; un lien symbolique vers lui aussi.
+        assert_eq!((h("b.hook"), h("vers-a.hook")), (None, None), "{etat:?}");
+        assert_eq!(h("masque.hook").as_deref(), Some("lien:/dev/null"));
+        assert_eq!(
+            h("casse.hook"),
+            Some(format!("lien:{}", d.join("nulle-part").display()))
+        );
+        assert_eq!(
+            h("dossier.hook"),
+            Some(format!("lien:{}", suivi.join("sous-dossier").display()))
+        );
+        assert_eq!(h("tube.hook").as_deref(), Some("special:tube"));
+        assert!(!etat.keys().any(|k| k.ends_with("sous-dossier")), "{etat:?}");
+        // Le tube n'est jamais compté lu : dit à part ; les liens le sont (leur cible écrite est comparée).
+        assert_eq!(fichiers_lus(&etat), 4);
+        let non_lus = partie_non_lue(&etat, &[]);
+        assert!(
+            non_lus.len() == 1 && non_lus[0].contains("tube.hook (fichier spécial, jamais lu)"),
+            "{non_lus:?}"
+        );
+        // Masquer autrement se voit.
+        std::fs::remove_file(suivi.join("masque.hook")).unwrap();
+        symlink("/dev/zero", suivi.join("masque.hook")).unwrap();
+        let e = comparer(&etat, &etat_de(std::slice::from_ref(&suivi)));
+        assert_eq!(e.modifies, [suivi.join("masque.hook").display().to_string()]);
     }
 
     /// Lot ES-2 : un changement que fait une mise à jour (identique à ce que son paquet a installé) ou que Vanguard

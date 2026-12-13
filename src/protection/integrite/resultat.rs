@@ -93,8 +93,16 @@ fn juger(
     let (actuel, dossiers_illisibles) = lire();
     let mut non_verifies = Vec::new();
     // Comparés par leur contenu : les seuls qui comptent comme vérifiés.
-    let lus = actuel.values().filter(|h| h.starts_with("b3:")).count();
-    let par_date = actuel.len().saturating_sub(lus);
+    let lus = actuel.values().filter(|h| super::lu_en_entier(h)).count();
+    let speciaux = actuel.values().filter(|h| h.starts_with("special:")).count();
+    let par_date = actuel.len().saturating_sub(lus).saturating_sub(speciaux);
+    if speciaux > 0 {
+        non_verifies.push(trf!(
+            "{} fichier(s) spécial(aux) (tube, périphérique) dans un dossier suivi : jamais lus",
+            "{} special file(s) (pipe, device) in a tracked folder: never read",
+            speciaux
+        ));
+    }
     if par_date > 0 {
         non_verifies.push(trf!(
             "{} fichier(s) illisible(s) sans droits root : seules leur taille et leur date sont comparées",
@@ -197,7 +205,7 @@ fn juger(
                 )
             },
         ));
-    } else if lus > 0 && (par_date > 0 || !dossiers_illisibles.is_empty()) {
+    } else if lus > 0 && (par_date > 0 || speciaux > 0 || !dossiers_illisibles.is_empty()) {
         // Une partie n'est pas lue en entier (dite dans la couverture) : seuls les fichiers lus sont comptés, comme au
         // bilan et à la commande.
         constats.push(ok(
