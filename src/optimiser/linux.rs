@@ -180,6 +180,16 @@ const DIRECTIVES_SSHD: [&str; 16] = [
     "HostbasedAcceptedAlgorithms",
 ];
 
+/// Un fichier de réglages du noyau que Vanguard pose (forme `Sysctl` de `POSES` : celui des jeux), sous son nom
+/// d'aujourd'hui, avec un contenu qu'il a pu y écrire : l'intégrité des fichiers critiques le reconnaît sans alarmer.
+/// Un contenu qui n'est pas du texte n'en est jamais un (`valeur_admise(None)`, elle, admet un fichier absent).
+pub(crate) fn sysctl_pose_par_vanguard(chemin: &str, contenu: &[u8]) -> bool {
+    POSES
+        .iter()
+        .any(|f| matches!(f.forme, Forme::Sysctl) && f.chemin == chemin)
+        && std::str::from_utf8(contenu).is_ok_and(|t| contenu_admis(Forme::Sysctl, t))
+}
+
 /// Un contenu noté pour un fichier posé : une forme que ce fichier peut avoir, sans rien que sudo écrirait d'autre.
 fn contenu_admis(forme: Forme, t: &str) -> bool {
     let lignes_admises = |ligne: &dyn Fn(&str) -> bool| {
@@ -2429,6 +2439,24 @@ pub fn catalogue() -> Vec<Reglage> {
 mod tests {
     use super::*;
     use std::process::Command;
+
+    /// Lot ES-2 : le réglage des jeux, reconnu par l'intégrité seulement sous son nom et avec des lignes sûres ; un
+    /// contenu qui n'est pas du texte n'est jamais « posé par Vanguard ».
+    #[test]
+    fn sysctl_des_jeux_reconnu_seulement_sain() {
+        let jeux = crate::gaming::linux::SYSCTL_JEUX;
+        assert!(sysctl_pose_par_vanguard(jeux, b"vm.max_map_count = 2147483642\n"));
+        assert!(!sysctl_pose_par_vanguard(jeux, b"kernel.core_pattern = |/tmp/x\n"));
+        assert!(!sysctl_pose_par_vanguard(jeux, b"vm.max_map_count = 1\n\xff\n"));
+        assert!(!sysctl_pose_par_vanguard(
+            "/etc/sysctl.d/99-autre.conf",
+            b"vm.max_map_count = 1\n"
+        ));
+        assert!(!sysctl_pose_par_vanguard(
+            crate::gaming::linux::NTSYNC_CONF,
+            b"ntsync\n"
+        ));
+    }
 
     /// Un service activé mais arrêté (ou désactivé mais en marche) ne se note pas : « enable/disable --now » ne
     /// ramènerait pas son état d'avant, et la relecture le dirait revenu.

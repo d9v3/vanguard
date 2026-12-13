@@ -617,8 +617,8 @@ fn juger_explique(total: usize, e: &Ecarts, expliques: &Expliques) -> Constat {
             categorie: CAT,
             probleme: Some(Niveau::Moyen),
             message: trf!(
-                "{} fichier(s) critique(s) changé(s) depuis la référence, chacun tel que son paquet l'a installé ou posé par Vanguard : {}. Une mise à jour l'explique ; après examen, « vanguard integrite --accepter » prend cet état comme référence.",
-                "{} critical file(s) changed since the reference, each as its package installed it or as Vanguard set it: {}. An update explains it; after a look, “vanguard integrity --accept” takes this state as the reference.",
+                "{} fichier(s) critique(s) changé(s) depuis la référence, chacun tel que son paquet l'a installé ou tel que Vanguard l'écrit : {}. Une mise à jour l'explique ; après examen, « vanguard integrite --accepter » prend cet état comme référence.",
+                "{} critical file(s) changed since the reference, each as its package installed it or as Vanguard writes it: {}. An update explains it; after a look, “vanguard integrity --accept” takes this state as the reference.",
                 e.total(),
                 resume(&exemples, 3, ", ")
             ),
@@ -746,7 +746,10 @@ fn expliquer(e: &Ecarts, actuel: &Etat) -> Expliques {
         let mut a_verifier = Vec::new();
         for f in changes {
             if actuel.get(f).is_some_and(|h| pose_par_vanguard_ici(f, h)) {
-                expliques.insert(f.clone(), tr!("posé par Vanguard", "set by Vanguard").to_string());
+                expliques.insert(
+                    f.clone(),
+                    tr!("tel que Vanguard l'écrit", "as Vanguard writes it").to_string(),
+                );
             } else {
                 a_verifier.push(PathBuf::from(f));
             }
@@ -785,27 +788,25 @@ fn pose_par_vanguard_tel_que_pese(f: &str, empreinte_lue: &str, octets: &[u8]) -
 }
 
 /// Un fichier que Vanguard pose dans un dossier suivi, avec exactement ce qu'il y écrit : ses réglages du noyau à leur
-/// valeur sûre (`valeur_durcie`), BPF réservé à root, io_uring coupé, un module du noyau bloqué (« failles du
-/// moment »), la limite de mémoire des jeux. Rien d'autre : ce contenu ne peut que fermer, il ne lance rien.
+/// valeur sûre (`valeur_durcie`), BPF réservé à root, io_uring coupé (posé par la personne d'après la marche à
+/// suivre de Vanguard, au contenu exact), un module du noyau bloqué (« failles du moment »), la limite de mémoire des
+/// jeux. Rien d'autre : ce contenu ne peut que fermer, il ne lance rien.
 #[cfg(target_os = "linux")]
 fn pose_par_vanguard(chemin: &str, contenu: &[u8]) -> bool {
     use crate::machine::defense_eleve::{BPF_CONTENU, BPF_DURABLE, contenu_module, fichier_module};
     use crate::machine::gestes_unix::ModuleNoyau;
     use crate::machine::linux::{IO_URING_VANGUARD, SYSCTL_VANGUARD};
-    let texte = std::str::from_utf8(contenu).ok();
     if chemin == SYSCTL_VANGUARD {
-        texte.is_some_and(sysctl_durci)
+        std::str::from_utf8(contenu).is_ok_and(sysctl_durci)
     } else if chemin == IO_URING_VANGUARD {
         contenu == b"kernel.io_uring_disabled = 2\n"
     } else if chemin == BPF_DURABLE {
         contenu == BPF_CONTENU
-    } else if chemin == crate::gaming::linux::SYSCTL_JEUX {
-        crate::optimiser::linux::Changement::depuis_geste(&format!("fichier|{chemin}"))
-            .is_some_and(|c| c.valeur_admise(texte))
     } else {
-        ModuleNoyau::TOUS
-            .into_iter()
-            .any(|m| fichier_module(m) == Path::new(chemin) && contenu == contenu_module(m).as_slice())
+        crate::optimiser::linux::sysctl_pose_par_vanguard(chemin, contenu)
+            || ModuleNoyau::TOUS
+                .into_iter()
+                .any(|m| fichier_module(m) == Path::new(chemin) && contenu == contenu_module(m).as_slice())
     }
 }
 
@@ -1752,9 +1753,11 @@ mod tests {
             BPF_CONTENU
         ));
         assert!(!pose_par_vanguard_tel_que_pese(BPF_DURABLE, &b3(b"autre"), BPF_CONTENU));
-        let jeux = crate::gaming::linux::SYSCTL_JEUX;
+        // Le réglage des jeux (son nom vient de gaming, promis à Vantools : écrit ici en clair).
+        let jeux = "/etc/sysctl.d/80-vanguard-jeux.conf";
         assert!(pose_par_vanguard(jeux, b"vm.max_map_count = 2147483642\n"));
         assert!(!pose_par_vanguard(jeux, b"kernel.core_pattern = |/tmp/x\n"));
+        assert!(!pose_par_vanguard(jeux, b"vm.max_map_count = 1\n\xff\n"));
     }
 
     /// Lot ES-2 : le lien avec le paquet, sur le vrai gestionnaire de paquets (lecture seule) : un programme du système
