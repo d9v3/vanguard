@@ -145,8 +145,9 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   n'est comparée qu'après « --accepter »). Il ne s'explique que par le paquet qui le pose lui-même en lien vers la
   même cible (pacman : `type=link` du mtree), dit « lien posé par le paquet X », sans rien dire du contenu de la
   cible ; sous dpkg, un lien n'est jamais expliqué. Un lien vers autre chose qu'un fichier ordinaire (un masque vers
-  /dev/null, un lien cassé) est suivi par sa cible écrite, jamais ouverte ; un fichier spécial (tube, périphérique) est nommé, jamais lu, et dit non lu ; un fichier atteint
-  par deux noms compte une fois. Des lignes retirées du fichier de durcissement du noyau de Vanguard ne se voient pas
+  /dev/null, un lien cassé) est suivi par sa cible écrite, jamais ouverte ; un fichier spécial (tube, périphérique) est nommé, jamais lu, et dit non lu ; un même
+  fichier atteint par deux noms parmi les emplacements de limine.conf (une partition vfat ne tient pas compte de la
+  casse) compte une fois ; dans un dossier suivi, chaque nom compte. Des lignes retirées du fichier de durcissement du noyau de Vanguard ne se voient pas
   à l'intégrité (le contenu d'avant n'est pas connu) : le contrôle du noyau durci signale ensuite la valeur redevenue
   faible. L'explication vaut au bilan et dans « vanguard integrite » ; la notification horaire de la surveillance
   nomme les fichiers changés sans les expliquer (ce qui donne root ou fait lancer du code par root en tête). Sous

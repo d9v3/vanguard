@@ -171,8 +171,10 @@ const LIMINE_INTROUVABLE: &str = "limine.conf";
 
 /// Ce qui est derrière les cibles (dossiers développés d'un niveau, sans leurs sous-dossiers), dans l'ordre : fichiers
 /// ordinaires, liens (pesés par leur cible écrite quand elle n'est pas un fichier ordinaire, `empreinte`) et fichiers
-/// spéciaux (dits, jamais lus). Un même fichier vu sous deux noms (même périphérique, même inode : une partition vfat,
-/// qui ne tient pas compte de la casse) n'est compté qu'une fois.
+/// spéciaux (dits, jamais lus). Parmi les cibles qui ne sont pas des dossiers (les emplacements de limine.conf), un même
+/// fichier vu sous deux noms (même périphérique, même inode : une partition vfat, qui ne tient pas compte de la casse)
+/// n'est compté qu'une fois. Dans un dossier suivi, chaque nom compte : le nom y porte le sens (un service de PAM, une
+/// unité, une commande du PATH), et un nom ajouté vers un contenu déjà suivi est un ajout.
 fn fichiers(cibles: &[PathBuf]) -> Vec<PathBuf> {
     let mut liste = Vec::new();
     let mut vus = std::collections::HashSet::new();
@@ -193,9 +195,7 @@ fn fichiers(cibles: &[PathBuf]) -> Vec<PathBuf> {
                 .map(|e| e.path())
                 .collect();
             contenu.sort();
-            for p in contenu {
-                garder(p, &mut liste);
-            }
+            liste.extend(contenu);
         } else if std::fs::symlink_metadata(c).is_ok() {
             garder(c.clone(), &mut liste);
         }
@@ -2352,8 +2352,17 @@ mod tests {
         let h = |n: &str| etat.get(&suivi.join(n).display().to_string()).cloned();
         let contenu = format!("b3:{}", blake3::hash(b"[Trigger]\n").to_hex());
         assert_eq!(h("a.hook").as_deref(), Some(contenu.as_str()));
-        // Le lien physique b.hook est le même fichier : compté une fois ; un lien symbolique vers lui aussi.
-        assert_eq!((h("b.hook"), h("vers-a.hook")), (None, None), "{etat:?}");
+        // Passe 3 (P2-couverture-02) : dans un dossier suivi, chaque nom compte (là, le nom porte le sens : un service
+        // PAM, une commande du PATH) : le lien physique b.hook et le lien symbolique vers a.hook sont suivis.
+        assert_eq!(h("b.hook").as_deref(), Some(contenu.as_str()), "{etat:?}");
+        assert_eq!(
+            h("vers-a.hook"),
+            Some(format!("{contenu};lien:{}", suivi.join("a.hook").display()))
+        );
+        // Seuls les candidats de limine.conf (des cibles qui ne sont pas des dossiers : deux noms d'une partition vfat
+        // qui ne tient pas compte de la casse) se comptent une fois.
+        let candidats = [suivi.join("a.hook"), suivi.join("b.hook"), suivi.join("vers-a.hook")];
+        assert_eq!(fichiers(&candidats), [suivi.join("a.hook")]);
         assert_eq!(h("masque.hook").as_deref(), Some("lien:/dev/null"));
         assert_eq!(
             h("casse.hook"),
@@ -2366,7 +2375,7 @@ mod tests {
         assert_eq!(h("tube.hook").as_deref(), Some("special:tube"));
         assert!(!etat.keys().any(|k| k.ends_with("sous-dossier")), "{etat:?}");
         // Le tube n'est jamais compté lu : dit à part ; les liens le sont (leur cible écrite est comparée).
-        assert_eq!(fichiers_lus(&etat), 4);
+        assert_eq!(fichiers_lus(&etat), 6);
         let non_lus = partie_non_lue(&etat, &[]);
         assert!(
             non_lus.len() == 1 && non_lus[0].contains("tube.hook (fichier spécial, jamais lu)"),

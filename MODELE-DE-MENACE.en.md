@@ -135,8 +135,9 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   compared after “--accept”). It is only explained by the package that sets it itself as a link to the same target
   (pacman: the mtree's `type=link`), said “link set by package X”, saying nothing of the target's content; under
   dpkg, a link is never explained. A link to something other than a regular file (a mask to /dev/null, a broken link)
-  is tracked by its written target, never opened; a special file (pipe, device) is named, never read, and said not read; a file reached by two names counts
-  once. Lines removed from Vanguard's kernel hardening file are not seen by the integrity check (the earlier content
+  is tracked by its written target, never opened; a special file (pipe, device) is named, never read, and said not read; one file
+  reached by two names among the places of limine.conf (a vfat partition ignores case) counts once; in a tracked
+  folder, each name counts. Lines removed from Vanguard's kernel hardening file are not seen by the integrity check (the earlier content
   is not known): the hardened kernel check then reports the value that became weak again. The explanation holds in the
   check-up and in “vanguard integrity”; the hourly notification of the watch names the changed files without
   explaining them (what grants root or makes root run code first). On Windows, nothing is explained or raised high
