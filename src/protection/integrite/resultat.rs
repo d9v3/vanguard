@@ -184,27 +184,34 @@ fn juger(
         ));
     }
     if !e.vide() {
-        let tout_explique = e
-            .modifies
-            .iter()
-            .chain(&e.ajoutes)
-            .chain(&e.supprimes)
-            .all(|f| super::est_explique(&raisons, f) && !super::ajoute_par_un_paquet(&e, &raisons, f));
-        constats.push(alerte(
-            CAT,
-            Niveau::Info,
-            if tout_explique {
-                tr!(
-                    "Une mise à jour du système ou une correction de Vanguard l'explique. Après examen, la référence se refait depuis le menu.",
-                    "A system update or a fix by Vanguard explains it. After a look, the reference is remade from the menu."
-                )
-            } else {
-                tr!(
-                    "Les changements sans explication, ou ajoutés par un paquet installé depuis, sont à examiner avant de refaire la référence (depuis le menu).",
-                    "The changes with no explanation, or added by a package installed since, are worth a look before remaking the reference (from the menu)."
-                )
-            },
-        ));
+        // La phrase d'ensemble, du même cas que le bilan et « vanguard integrite » (`super::ensemble`).
+        let dont = super::dont_nouvellement_suivis(&e)
+            .map_or_default(|d| trf!("{} changement(s), {d}", "{} change(s), {d}", e.total()));
+        let message = match super::ensemble(&e, &raisons) {
+            super::Ensemble::ToutExplique => tr!(
+                "Une mise à jour du système ou une correction de Vanguard l'explique. Après examen, la référence se refait depuis le menu.",
+                "A system update or a fix by Vanguard explains it. After a look, the reference is remade from the menu."
+            )
+            .to_string(),
+            super::Ensemble::AjoutesParUnPaquet => tr!(
+                "Des fichiers ont été ajoutés par un paquet installé depuis la référence : à examiner si vous ne l'avez pas installé, avant de refaire la référence (depuis le menu).",
+                "Files were added by a package installed since the reference: worth a look if you did not install it, before remaking the reference (from the menu)."
+            )
+            .to_string(),
+            super::Ensemble::NouvellementSuivis => trf!(
+                "{dont} : à examiner avant de refaire la référence (depuis le menu).",
+                "{dont}: worth a look before remaking the reference (from the menu)."
+            ),
+            super::Ensemble::Eleve | super::Ensemble::SansExplication => {
+                let debut = if dont.is_empty() { dont } else { format!("{dont}. ") };
+                debut
+                    + tr!(
+                        "Les changements sans explication sont à examiner avant de refaire la référence (depuis le menu).",
+                        "The changes with no explanation are worth a look before remaking the reference (from the menu)."
+                    )
+            }
+        };
+        constats.push(alerte(CAT, Niveau::Info, message));
     } else if lus > 0 && (par_date > 0 || speciaux > 0 || !dossiers_illisibles.is_empty()) {
         // Une partie n'est pas lue en entier (dite dans la couverture) : seuls les fichiers lus sont comptés, comme au
         // bilan et à la commande.

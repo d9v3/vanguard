@@ -763,108 +763,80 @@ fn juger_explique(total: usize, e: &Ecarts, expliques: &Expliques) -> Constat {
         };
     }
     let changes = || e.modifies.iter().chain(&e.ajoutes).chain(&e.supprimes);
-    let inexplique = |f: &&String| !est_explique(expliques, f);
+    let inexplique = |f: &&String| !expliques.contains_key(f.as_str());
+    let nouveau = |f: &&String| e.nouveaux_suivis.contains(f);
     let par_un_paquet = |f: &&String| ajoute_par_un_paquet(e, expliques, f);
     let montre = |f: &String| Some(montre_explique(e, f, expliques.get(f)?));
-    // Les inexpliqués d'abord, puis ce qu'un paquet installé depuis a ajouté : ce qui reste à examiner n'est pas noyé
-    // sous ce qu'une mise à jour a fait.
+    // Les vrais changements sans explication d'abord, puis les fichiers nouvellement suivis (jamais comparés, dits
+    // tels), ce qu'un paquet installé depuis a ajouté, et ce qu'une mise à jour a fait : ce qui reste à examiner n'est
+    // pas noyé sous le reste.
     let exemples: Vec<String> = changes()
         .filter(inexplique)
         .map(|f| affichable(f))
+        .chain(changes().filter(nouveau).filter_map(montre))
         .chain(changes().filter(par_un_paquet).filter_map(montre))
         .chain(
             changes()
-                .filter(|f| !inexplique(f) && !par_un_paquet(f))
+                .filter(|f| !inexplique(f) && !nouveau(f) && !par_un_paquet(f))
                 .filter_map(montre),
         )
         .collect();
-    let droits: Vec<String> = changes()
-        .filter(|f| niveau_du_changement(f, expliques) == Niveau::Eleve)
-        .map(|f| affichable(f))
-        .collect();
-    if !droits.is_empty() {
-        // Nommés en tête : 78 changements banals ne noient pas celui de sudo.
-        return Constat {
-            categorie: CAT,
-            probleme: Some(Niveau::Eleve),
-            message: trf!(
-                "{} fichier(s) critique(s) changé(s) depuis la référence, dont ce qui donne les droits d'administrateur, ouvre une session ou fait lancer du code par root : {}. Si ce n'est ni vous ni une mise à jour que vous avez faite, quelqu'un a pu se donner l'accès root ; à examiner (« vanguard integrite »).",
-                "{} critical file(s) changed since the reference, including what grants administrator rights, opens a session or makes root run code: {}. If it was neither you nor an update you ran, someone may have given themselves root access; worth a look (“vanguard integrity”).",
-                e.total(),
-                resume(&droits, 3, ", ")
-            ),
-            correctif: None,
-            verifie: true,
-            regle: "",
-            objet: crate::modele::Objet::NonMigre,
-            precision: crate::modele::Precision::Aucune,
-        };
-    }
-    let nouveaux = e.nouveaux_suivis.len();
-    if nouveaux > 0 && changes().all(|f| expliques.contains_key(f)) {
-        return Constat {
-            categorie: CAT,
-            probleme: Some(Niveau::Moyen),
-            message: trf!(
-                "{} fichier(s) critique(s) changé(s) depuis la référence, dont {} {} : {}. À examiner, puis « vanguard integrite --accepter » les prend dans la référence.",
-                "{} critical file(s) changed since the reference, including {} {}: {}. Worth a look, then “vanguard integrity --accept” takes them into the reference.",
-                e.total(),
-                nouveaux,
-                Explication::NouvellementSuivi(e.reference_d_avant).texte(true),
-                resume(&exemples, 3, ", ")
-            ),
-            correctif: None,
-            verifie: true,
-            regle: "",
-            objet: crate::modele::Objet::NonMigre,
-            precision: crate::modele::Precision::Aucune,
-        };
-    }
-    let ajoutes = changes().filter(par_un_paquet).count();
-    if ajoutes > 0 && changes().all(|f| est_explique(expliques, f)) {
-        return Constat {
-            categorie: CAT,
-            probleme: Some(Niveau::Moyen),
-            message: trf!(
-                "{} fichier(s) critique(s) changé(s) depuis la référence, dont {} ajouté(s) par un paquet installé depuis : {}. À examiner si vous n'avez pas installé ce paquet ; après examen, « vanguard integrite --accepter » prend cet état comme référence.",
-                "{} critical file(s) changed since the reference, including {} added by a package installed since: {}. Worth a look if you did not install that package; after a look, “vanguard integrity --accept” takes this state as the reference.",
-                e.total(),
-                ajoutes,
-                resume(&exemples, 3, ", ")
-            ),
-            correctif: None,
-            verifie: true,
-            regle: "",
-            objet: crate::modele::Objet::NonMigre,
-            precision: crate::modele::Precision::Aucune,
-        };
-    }
-    if changes().all(|f| est_explique(expliques, f)) {
-        return Constat {
-            categorie: CAT,
-            probleme: Some(Niveau::Moyen),
-            message: trf!(
-                "{} fichier(s) critique(s) changé(s) depuis la référence, chacun tel que son paquet l'a installé ou avec les seuls réglages de Vanguard : {}. Une mise à jour ou une correction de Vanguard l'explique ; après examen, « vanguard integrite --accepter » prend cet état comme référence.",
-                "{} critical file(s) changed since the reference, each as its package installed it or with Vanguard's settings only: {}. An update or a fix by Vanguard explains it; after a look, “vanguard integrity --accept” takes this state as the reference.",
-                e.total(),
-                resume(&exemples, 3, ", ")
-            ),
-            correctif: None,
-            verifie: true,
-            regle: "",
-            objet: crate::modele::Objet::NonMigre,
-            precision: crate::modele::Precision::Aucune,
-        };
-    }
-    Constat {
-        categorie: CAT,
-        probleme: Some(Niveau::Moyen),
-        message: trf!(
-            "{} fichier(s) critique(s) changé(s) depuis la référence : {}. Normal après une mise à jour ; sinon, à examiner (« vanguard integrite »).",
-            "{} critical file(s) changed since the reference: {}. Normal after an update; otherwise, worth a look (“vanguard integrity”).",
+    let dont = dont_nouvellement_suivis(e).map_or_default(|d| format!(", {d}"));
+    let message = match ensemble(e, expliques) {
+        Ensemble::Eleve => {
+            let droits: Vec<String> = changes()
+                .filter(|f| niveau_du_changement(f, expliques) == Niveau::Eleve)
+                .map(|f| affichable(f))
+                .collect();
+            // Nommés en tête : 78 changements banals ne noient pas celui de sudo.
+            return Constat {
+                categorie: CAT,
+                probleme: Some(Niveau::Eleve),
+                message: trf!(
+                    "{} fichier(s) critique(s) changé(s) depuis la référence, dont ce qui donne les droits d'administrateur, ouvre une session ou fait lancer du code par root : {}. Si ce n'est ni vous ni une mise à jour que vous avez faite, quelqu'un a pu se donner l'accès root ; à examiner (« vanguard integrite »).",
+                    "{} critical file(s) changed since the reference, including what grants administrator rights, opens a session or makes root run code: {}. If it was neither you nor an update you ran, someone may have given themselves root access; worth a look (“vanguard integrity”).",
+                    e.total(),
+                    resume(&droits, 3, ", ")
+                ),
+                correctif: None,
+                verifie: true,
+                regle: "",
+                objet: crate::modele::Objet::NonMigre,
+                precision: crate::modele::Precision::Aucune,
+            };
+        }
+        Ensemble::SansExplication => trf!(
+            "{} fichier(s) critique(s) changé(s) depuis la référence{} : {}. Les changements sans explication sont à examiner (« vanguard integrite ») avant d'accepter.",
+            "{} critical file(s) changed since the reference{}: {}. The changes with no explanation are worth a look (“vanguard integrity”) before accepting.",
+            e.total(),
+            dont,
+            resume(&exemples, 3, ", ")
+        ),
+        Ensemble::NouvellementSuivis => trf!(
+            "{} fichier(s) critique(s) changé(s) depuis la référence{} : {}. À examiner avant d'accepter ; après examen, « vanguard integrite --accepter » les prend dans la référence.",
+            "{} critical file(s) changed since the reference{}: {}. Worth a look before accepting; after a look, “vanguard integrity --accept” takes them into the reference.",
+            e.total(),
+            dont,
+            resume(&exemples, 3, ", ")
+        ),
+        Ensemble::AjoutesParUnPaquet => trf!(
+            "{} fichier(s) critique(s) changé(s) depuis la référence, dont {} ajouté(s) par un paquet installé depuis : {}. À examiner si vous n'avez pas installé ce paquet ; après examen, « vanguard integrite --accepter » prend cet état comme référence.",
+            "{} critical file(s) changed since the reference, including {} added by a package installed since: {}. Worth a look if you did not install that package; after a look, “vanguard integrity --accept” takes this state as the reference.",
+            e.total(),
+            changes().filter(par_un_paquet).count(),
+            resume(&exemples, 3, ", ")
+        ),
+        Ensemble::ToutExplique => trf!(
+            "{} fichier(s) critique(s) changé(s) depuis la référence, chacun tel que son paquet l'a installé ou avec les seuls réglages de Vanguard : {}. Une mise à jour ou une correction de Vanguard l'explique ; après examen, « vanguard integrite --accepter » prend cet état comme référence.",
+            "{} critical file(s) changed since the reference, each as its package installed it or with Vanguard's settings only: {}. An update or a fix by Vanguard explains it; after a look, “vanguard integrity --accept” takes this state as the reference.",
             e.total(),
             resume(&exemples, 3, ", ")
         ),
+    };
+    Constat {
+        categorie: CAT,
+        probleme: Some(Niveau::Moyen),
+        message,
         correctif: None,
         verifie: true,
         regle: "",
@@ -1057,35 +1029,91 @@ fn niveau_du_changement(f: &str, expliques: &Expliques) -> Niveau {
 /// donne root ou lance du code en root nommé d'abord.
 fn phrase_de_fin(e: &Ecarts, expliques: &Expliques) -> String {
     let changes = || e.modifies.iter().chain(&e.ajoutes).chain(&e.supprimes);
-    let sensibles: Vec<String> = changes()
-        .filter(|f| niveau_du_changement(f, expliques) == Niveau::Eleve)
-        .map(|f| affichable(f))
-        .collect();
-    if !sensibles.is_empty() {
-        trf!(
-            "Les changements sans explication sont à examiner avant d'accepter, d'abord ce qui donne les droits d'administrateur ou fait lancer du code par root : {}.",
-            "The changes with no explanation are worth a look before accepting, first what grants administrator rights or makes root run code: {}.",
-            resume(&sensibles, 3, ", ")
-        )
-    } else if changes().any(|f| !est_explique(expliques, f)) {
-        tr!(
+    let dont = dont_nouvellement_suivis(e)
+        .map_or_default(|d| trf!("{} changement(s), {d}. ", "{} change(s), {d}. ", e.total()));
+    match ensemble(e, expliques) {
+        Ensemble::Eleve => {
+            let sensibles: Vec<String> = changes()
+                .filter(|f| niveau_du_changement(f, expliques) == Niveau::Eleve)
+                .map(|f| affichable(f))
+                .collect();
+            trf!(
+                "Les changements sans explication sont à examiner avant d'accepter, d'abord ce qui donne les droits d'administrateur ou fait lancer du code par root : {}.",
+                "The changes with no explanation are worth a look before accepting, first what grants administrator rights or makes root run code: {}.",
+                resume(&sensibles, 3, ", ")
+            )
+        }
+        Ensemble::SansExplication => dont + tr!(
             "Les changements sans explication sont à examiner avant d'accepter ; après examen, « vanguard integrite --accepter » prend cet état comme nouvelle référence.",
             "The changes with no explanation are worth a look before accepting; after a look, “vanguard integrity --accept” takes this state as the new reference."
-        )
-        .to_string()
-    } else if changes().any(|f| ajoute_par_un_paquet(e, expliques, f)) {
-        tr!(
+        ),
+        Ensemble::NouvellementSuivis => dont + tr!(
+            "Ils sont à examiner avant d'accepter ; après examen, « vanguard integrite --accepter » les prend dans la référence.",
+            "They are worth a look before accepting; after a look, “vanguard integrity --accept” takes them into the reference."
+        ),
+        Ensemble::AjoutesParUnPaquet => tr!(
             "Un paquet installé depuis la référence a ajouté des fichiers : à examiner si vous ne l'avez pas installé ; après examen, « vanguard integrite --accepter » prend cet état comme nouvelle référence.",
             "A package installed since the reference added files: worth a look if you did not install it; after a look, “vanguard integrity --accept” takes this state as the new reference."
         )
-        .to_string()
-    } else {
-        tr!(
+        .to_string(),
+        Ensemble::ToutExplique => tr!(
             "Après une mise à jour du système ou une correction de Vanguard, c'est normal : « vanguard integrite --accepter » prend cet état comme nouvelle référence.",
             "After a system update or a fix by Vanguard, this is normal: “vanguard integrity --accept” takes this state as the new reference."
         )
-        .to_string()
+        .to_string(),
     }
+}
+
+/// Le cas d'ensemble d'une comparaison : la seule règle de la phrase qui accompagne les changements, au bilan
+/// (`juger_explique`), à « vanguard integrite » (`phrase_de_fin`) et dans --json (resultat.rs). « Normal » seulement
+/// quand tout est expliqué et que rien n'est nouvellement suivi (jamais comparé).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ensemble {
+    /// Ce qui donne root ou fait lancer du code par root a changé sans explication (`niveau_du_changement`).
+    Eleve,
+    /// Au moins un changement sans explication, à côté peut-être de fichiers nouvellement suivis.
+    SansExplication,
+    /// Des fichiers nouvellement suivis (jamais comparés), le reste expliqué.
+    NouvellementSuivis,
+    /// Tout expliqué, dont des fichiers ajoutés par un paquet installé depuis la référence.
+    AjoutesParUnPaquet,
+    /// Tout expliqué par une mise à jour ou une correction de Vanguard, rien de nouvellement suivi.
+    ToutExplique,
+}
+
+/// `Ensemble` d'après les écarts et leurs explications (`avec_les_nouveaux_suivis` compris).
+fn ensemble(e: &Ecarts, expliques: &Expliques) -> Ensemble {
+    let changes = || e.modifies.iter().chain(&e.ajoutes).chain(&e.supprimes);
+    if changes().any(|f| niveau_du_changement(f, expliques) == Niveau::Eleve) {
+        Ensemble::Eleve
+    } else if changes().any(|f| !e.nouveaux_suivis.contains(f) && !est_explique(expliques, f)) {
+        Ensemble::SansExplication
+    } else if !e.nouveaux_suivis.is_empty() {
+        Ensemble::NouvellementSuivis
+    } else if changes().any(|f| ajoute_par_un_paquet(e, expliques, f)) {
+        Ensemble::AjoutesParUnPaquet
+    } else {
+        Ensemble::ToutExplique
+    }
+}
+
+/// « dont N nouvellement suivi(s) …, jamais comparé(s) », dit pareil dans les trois sorties ; rien sans fichier
+/// nouvellement suivi.
+fn dont_nouvellement_suivis(e: &Ecarts) -> Option<String> {
+    let n = e.nouveaux_suivis.len();
+    (n > 0).then(|| {
+        if e.reference_d_avant {
+            trf!(
+                "dont {n} nouvellement suivi(s) depuis la 0.109, jamais comparé(s)",
+                "including {n} newly tracked since 0.109, never compared"
+            )
+        } else {
+            trf!(
+                "dont {n} nouvellement suivi(s) par cette version, jamais comparé(s)",
+                "including {n} newly tracked by this version, never compared"
+            )
+        }
+    })
 }
 
 /// Les changements (modifiés et ajoutés) que Vanguard sait expliquer, sous Linux : identiques à ce que leur paquet a
@@ -2680,7 +2708,11 @@ mod tests {
         assert_eq!(x[&regle].texte(true), "nouvellement suivi par cette version");
         assert_eq!(niveau_du_changement(&regle, &x), Niveau::Moyen);
         assert!(!est_explique(&x, &regle));
-        assert!(phrase_de_fin(&e, &x).starts_with("Les changements sans explication"));
+        assert!(
+            phrase_de_fin(&e, &x).starts_with("1 changement(s), dont 1 nouvellement suivi(s) par cette version"),
+            "{}",
+            phrase_de_fin(&e, &x)
+        );
         // Expliqué par son paquet, il garde cette explication.
         let paquet: Expliques = [(regle.clone(), Explication::Paquet("udev-x".into()))].into();
         let x = avec_les_nouveaux_suivis(&e, paquet);
@@ -2697,6 +2729,71 @@ mod tests {
             "{}",
             juger_explique(1, &e, &x).message
         );
+    }
+
+    /// Lot ES-2, passe 3 (P2-migration-01, -03, P2-explique-01, -02, P2-noyau-textes-08) : le cas d'ensemble d'une
+    /// comparaison se dit pareil au bilan, à « vanguard integrite » et dans --json. « normal » ou « l'explique »
+    /// seulement si tout est expliqué et rien n'est nouvellement suivi ; un mélange dit les fichiers nouvellement
+    /// suivis, jamais comparés, ET que les changements sans explication sont à examiner.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cas_d_ensemble_dit_pareil_partout() {
+        let regle = "/etc/udev/rules.d/99-x.rules".to_string();
+        let hosts = "/etc/hosts".to_string();
+        let ancienne: Etat = [(hosts.clone(), "b3:aa".to_string())].into();
+        // Les trois sorties d'un même état : le bilan, la fin de « vanguard integrite », la phrase d'ensemble de --json.
+        let trois = |actuel: &Etat, x: &Expliques| -> [String; 3] {
+            let e = comparer(&ancienne, actuel);
+            let tout = avec_les_nouveaux_suivis(&e, x.clone());
+            let (constats, _) = resultat::juger_pour_essai(ancienne.clone(), actuel.clone(), x.clone());
+            let json = constats
+                .iter()
+                .filter(|c| c.probleme == Some(Niveau::Info))
+                .map(|c| c.message.clone())
+                .collect::<Vec<_>>()
+                .join(" | ");
+            [juger_explique(1, &e, &tout).message, phrase_de_fin(&e, &tout), json]
+        };
+        // Nouvellement suivi et identique à son paquet, seul : jamais « normal » ni « l'explique ».
+        let seul: Etat = [(hosts.clone(), "b3:aa".into()), (regle.clone(), "b3:bb".into())].into();
+        let paquet: Expliques = [(regle.clone(), Explication::Paquet("udev-x".into()))].into();
+        for m in trois(&seul, &paquet) {
+            assert!(m.contains("nouvellement suivi") && m.contains("jamais comparé"), "{m}");
+            assert!(!m.contains("normal") && !m.contains("l'explique"), "{m}");
+        }
+        // /etc/hosts changé sans explication et une règle udev nouvellement suivie : les deux faits, partout.
+        let melange: Etat = [(hosts.clone(), "b3:cc".into()), (regle.clone(), "b3:bb".into())].into();
+        for m in trois(&melange, &Expliques::new()) {
+            assert!(
+                m.contains("dont 1 nouvellement suivi(s) depuis la 0.109, jamais comparé(s)")
+                    && m.contains("sans explication sont à examiner"),
+                "{m}"
+            );
+            assert!(!m.contains("Normal") && !m.contains("normal"), "{m}");
+        }
+        let bilan = &trois(&melange, &Expliques::new())[0];
+        assert!(
+            bilan.contains(&format!("{regle} (nouvellement suivi depuis la 0.109)")),
+            "{bilan}"
+        );
+        for m in crate::langue::en_anglais(|| trois(&melange, &Expliques::new())) {
+            assert!(
+                m.contains("including 1 newly tracked since 0.109, never compared")
+                    && m.contains("with no explanation are worth a look"),
+                "{m}"
+            );
+        }
+        // Un changement banal sans explication, rien de nouvellement suivi : « sans explication », jamais « normal ».
+        let banal: Etat = [(hosts.clone(), "b3:cc".into())].into();
+        for m in trois(&banal, &Expliques::new()) {
+            assert!(m.contains("sans explication sont à examiner"), "{m}");
+            assert!(!m.contains("nouvellement") && !m.contains("ormal"), "{m}");
+        }
+        // Tout expliqué, rien de nouvellement suivi : là seulement, une mise à jour l'explique.
+        let maj: Expliques = [(hosts.clone(), Explication::Paquet("filesystem".into()))].into();
+        let [bilan, fin, json] = trois(&banal, &maj);
+        assert!(bilan.contains("l'explique") && fin.contains("c'est normal") && json.contains("l'explique"));
+        assert_eq!(ensemble(&comparer(&ancienne, &banal), &maj), Ensemble::ToutExplique);
     }
 
     /// Lot ES-2 : le lien avec le paquet, sur le vrai gestionnaire de paquets (lecture seule) : un programme du système
