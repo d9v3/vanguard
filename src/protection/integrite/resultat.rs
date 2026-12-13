@@ -49,6 +49,16 @@ fn juger(
     lire: impl FnOnce() -> Lecture,
     expliquer: impl FnOnce(&Ecarts, &Etat) -> Expliques,
 ) -> (Vec<Constat>, Couverture) {
+    juger_selon(reference, lire, expliquer, super::refus_ici)
+}
+
+/// `juger`, la cause de ce qui n'est pas lu revue par `refus` (comme `super::refus_ici`).
+fn juger_selon(
+    reference: Reference,
+    lire: impl FnOnce() -> Lecture,
+    expliquer: impl FnOnce(&Ecarts, &Etat) -> Expliques,
+    refus: impl Fn(&str, bool) -> super::Refus,
+) -> (Vec<Constat>, Couverture) {
     let (reference, adoptee) = match reference {
         Reference::Valable(r) => (r, false),
         Reference::Adoptee(r) => (r, true),
@@ -103,12 +113,8 @@ fn juger(
         .map(|(f, _)| f)
         .collect();
     // « sans droits root » seulement pour ce que les droits refusent (`super::refus_ici`), jamais sous root.
-    let par_les_droits = |f: &str, dossier: bool| {
-        matches!(
-            super::refus_ici(f, dossier),
-            super::Refus::Droits | super::Refus::NonExaminable
-        )
-    };
+    let par_les_droits =
+        |f: &str, dossier: bool| matches!(refus(f, dossier), super::Refus::Droits | super::Refus::NonExaminable);
     if liens > 0 {
         non_verifies.push(trf!(
             "{} lien(s) dont la cible ne s'examine pas : seule leur cible écrite est comparée",
@@ -139,24 +145,34 @@ fn juger(
         });
     }
     for d in &dossiers_illisibles {
-        non_verifies.push(if d == super::LIMINE_INTROUVABLE {
-            tr!(
-                "configuration de Limine introuvable aux emplacements connus (partition de démarrage non montée ?) : non comparée",
-                "Limine configuration not found in the known places (boot partition not mounted?): not compared"
-            )
-            .to_string()
-        } else if par_les_droits(d, true) {
-            trf!(
+        if d == super::LIMINE_INTROUVABLE {
+            non_verifies.push(
+                tr!(
+                    "configuration de Limine introuvable aux emplacements connus (partition de démarrage non montée ?) : non comparée",
+                    "Limine configuration not found in the known places (boot partition not mounted?): not compared"
+                )
+                .to_string(),
+            );
+            continue;
+        }
+        // La cause revue une fois par dossier, comme au bilan (`super::partie_non_lue_selon`).
+        non_verifies.push(match refus(d, true) {
+            super::Refus::Droits | super::Refus::NonExaminable => trf!(
                 "dossier illisible sans droits root, ses fichiers ne sont pas comparés : {}",
                 "folder unreadable without root rights, its files are not compared: {}",
                 nom_sans_piege(d, 120)
-            )
-        } else {
-            trf!(
+            ),
+            // Il se liste : ses fichiers lus sont comparés, comme au bilan (« dossier lu en partie »).
+            super::Refus::EnPartie => trf!(
+                "dossier lu en partie, ce qui n'a pas pu être examiné n'est pas comparé : {}",
+                "folder read in part, what could not be examined is not compared: {}",
+                nom_sans_piege(d, 120)
+            ),
+            super::Refus::Autre => trf!(
                 "dossier non lu en entier, ses fichiers ne sont pas comparés : {}",
                 "folder not read in full, its files are not compared: {}",
                 nom_sans_piege(d, 120)
-            )
+            ),
         });
     }
     if adoptee {
@@ -291,6 +307,23 @@ pub(crate) fn corpus(e: &crate::modele::corpus::Entree) -> Vec<Constat> {
         |_, _| paquets,
     )
     .0
+}
+
+/// La couverture de `juger` pour cet état, ces dossiers non lus et ces causes (`refus`), la référence identique.
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn couverture_pour_essai(
+    actuel: Etat,
+    dossiers: Vec<String>,
+    refus: impl Fn(&str, bool) -> super::Refus,
+) -> Couverture {
+    let reference = actuel.clone();
+    juger_selon(
+        Reference::Valable(reference),
+        || (actuel, dossiers),
+        |_, _| Expliques::new(),
+        refus,
+    )
+    .1
 }
 
 /// `juger` d'une référence et d'un état donnés, avec ces explications.

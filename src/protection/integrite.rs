@@ -2639,6 +2639,27 @@ mod tests {
                 && en.droits.iter().any(|l| l.ends_with("(folder not examinable)")),
             "{en:?}"
         );
+        // Passe 5 (P4-baisse-02) : --json dit le dossier lu en partie comme le bilan, chaque cause à sa place.
+        let couverture = resultat::couverture_pour_essai(etat.clone(), dossiers.to_vec(), refus);
+        for attendu in [
+            "dossier lu en partie, ce qui n'a pas pu être examiné n'est pas comparé : /etc/partiel",
+            "dossier illisible sans droits root, ses fichiers ne sont pas comparés : /etc/sudoers.d",
+            "dossier non lu en entier, ses fichiers ne sont pas comparés : /etc/disque",
+        ] {
+            assert!(
+                couverture.non_verifies.iter().any(|n| n == attendu),
+                "{attendu} : {:?}",
+                couverture.non_verifies
+            );
+        }
+        let en = crate::langue::en_anglais(|| {
+            resultat::couverture_pour_essai(etat.clone(), dossiers.to_vec(), refus).non_verifies
+        });
+        assert!(
+            en.iter()
+                .any(|n| n == "folder read in part, what could not be examined is not compared: /etc/partiel"),
+            "{en:?}"
+        );
         // --json : la cible illisible d'un lien n'est pas comptée « taille et date ».
         let (_, couverture) = resultat::juger_pour_essai(etat.clone(), etat.clone(), Expliques::new());
         assert!(

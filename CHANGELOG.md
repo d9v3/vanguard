@@ -239,7 +239,8 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   sans configuration trouvée l'est aussi, dans un constat à part qui dit sa vraie cause (introuvable aux emplacements
   connus), jamais « sans droits d'administrateur » ; plus généralement, chaque partie non lue est dite avec sa cause
   (un fichier spécial, la cible illisible d'un lien, une erreur du disque, ou tout sous root : « non lus en entier »,
-  jamais « sans droits d'administrateur »). La création de la référence et « vanguard integrite --accepter »
+  jamais « sans droits d'administrateur » ; un dossier qui se liste mais dont une entrée ne s'examine pas : « lu en
+  partie », au bilan, à « vanguard integrite » et dans --json). La création de la référence et « vanguard integrite --accepter »
   disent eux aussi ce qu'ils n'ont pas lu en entier, comme la comparaison. Limites (MODELE-DE-MENACE.md) : root peut
   réécrire la base des paquets ou installer son propre paquet ; les dossiers des paquets (/usr/lib/sysctl.d…) ne sont
   pas suivis. Le bilan, « vanguard integrite » et la sortie `--json` donnent le même niveau à chaque fichier, avec son
