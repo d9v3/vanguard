@@ -122,15 +122,16 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   installé sans configuration trouvée (partition non montée) est dit aussi. Depuis la 0.109, ce que root lance de
   lui-même est suivi (réglages et modules du noyau de /etc, règles udev, crochets de pacman, scripts de
   NetworkManager, réglages de Limine, programmes de /usr/local) et un changement inexpliqué y est élevé. Ne sont pas
-  suivis : les dossiers des paquets qui doublent ceux de /etc (/usr/lib/sysctl.d, /usr/lib/udev/rules.d…), les
-  sous-dossiers des dossiers suivis, une partition de démarrage montée ailleurs que /boot, /efi ou /boot/efi ; cron,
-  les services de /etc/systemd/system et /etc/profile restent moyens. Un changement identique à ce que son paquet a
-  installé, ou posé par Vanguard avec ses seules valeurs sûres, est expliqué (moyen, son paquet nommé) : cette
-  explication se fie à la base du gestionnaire de paquets, que root peut réécrire, et un paquet que root installe
-  exprès s'explique aussi ; il est nommé, pas excusé. Un fichier supprimé ne s'explique jamais, ni un fichier que
-  Vanguard ne lit pas en entier (taille et date seulement). Sous Fedora/openSUSE, et quand la base dpkg ne se lit pas,
-  aucun changement n'est encore expliqué par son paquet : rpm et dpkg --verify disent ce qu'ils signalent, pas
-  l'empreinte que Vanguard comparerait lui-même.
+  suivis : les dossiers des paquets qui doublent ceux de /etc (/usr/lib/sysctl.d, /usr/lib/udev/rules.d…),
+  /etc/pacman.conf (son HookDir peut déplacer les crochets de pacman hors des dossiers suivis), /etc/kernel/cmdline,
+  /etc/mkinitcpio.conf et /etc/mkinitcpio.conf.d, les sous-dossiers des dossiers suivis, une partition de démarrage
+  montée ailleurs que /boot, /efi ou /boot/efi ; cron, les services de /etc/systemd/system et /etc/profile restent
+  moyens. Un changement identique à ce que son paquet a installé, ou posé par Vanguard avec ses seules valeurs sûres,
+  est expliqué (moyen, son paquet nommé) : cette explication se fie à la base du gestionnaire de paquets, que root
+  peut réécrire, et un paquet que root installe exprès s'explique aussi ; il est nommé, pas excusé. Un fichier
+  supprimé ne s'explique jamais, ni un fichier que Vanguard ne lit pas en entier (taille et date seulement). Sous
+  Fedora/openSUSE, et quand la base dpkg ne se lit pas, aucun changement n'est encore expliqué par son paquet : rpm et
+  dpkg --verify disent ce qu'ils signalent, pas l'empreinte que Vanguard comparerait lui-même.
 - **La page visitée.** Vanguard n'a pas d'extension de navigateur : la page ouverte n'est pas examinée. Il examine un
   lien qu'on lui donne, bloque après accord des sites dangereux connus par le fichier hosts
   (`vanguard sites-dangereux`), et le mode Wi-Fi public passe à un DNS qui filtre.

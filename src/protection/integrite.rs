@@ -103,8 +103,12 @@ fn cibles() -> Vec<PathBuf> {
 /// modules du noyau (une ligne `install` lance une commande), règles udev (`RUN+=`), crochets de pacman (`Exec`, à
 /// chaque installation), scripts de NetworkManager (lancés en root à chaque changement de réseau, sous-dossiers
 /// compris : `man NetworkManager-dispatcher`), réglages de Limine qui écrivent la ligne de démarrage du noyau
-/// (`/usr/lib/limine/limine-common-functions`), programmes de /usr/local (avant /usr/bin dans le PATH, celui de sudo
-/// compris). Leur changement est élevé (`lance_du_code_en_root`).
+/// (`/usr/lib/limine/limine-common-functions`) et ses crochets (/etc/boot/hooks/pre.d et post.d, que `run_boot_hooks`
+/// lance en root avant et après chaque noyau installé, depuis limine-entry-tool, limine-install et
+/// limine-snapper-sync), programmes de /usr/local (avant /usr/bin dans le PATH, celui de sudo compris). Leur changement
+/// est élevé (`lance_du_code_en_root`). Ne sont pas suivis, dits dans MODELE-DE-MENACE.md : /etc/pacman.conf (son
+/// `HookDir` peut déplacer les crochets de pacman), /etc/kernel/cmdline, /etc/mkinitcpio.conf et mkinitcpio.conf.d (lot
+/// « Intégrité étendue »).
 #[cfg(target_os = "linux")]
 const LANCES_PAR_ROOT: &[&str] = &[
     "/etc/sysctl.d",
@@ -119,6 +123,8 @@ const LANCES_PAR_ROOT: &[&str] = &[
     "/etc/default/limine",
     "/etc/limine-entry-tool.conf",
     "/etc/limine-entry-tool.d",
+    "/etc/boot/hooks/pre.d",
+    "/etc/boot/hooks/post.d",
     "/usr/local/sbin",
     "/usr/local/bin",
 ];
@@ -1786,6 +1792,8 @@ mod tests {
             "/etc/default/limine",
             "/etc/limine-entry-tool.conf",
             "/etc/limine-entry-tool.d",
+            "/etc/boot/hooks/pre.d",
+            "/etc/boot/hooks/post.d",
             "/boot/limine.conf",
             "/boot/limine/limine.conf",
             "/boot/EFI/limine/limine.conf",
@@ -1798,7 +1806,14 @@ mod tests {
             assert!(suivies.iter().any(|s| s == attendu), "{attendu} non suivi");
         }
         // Le lot « Intégrité étendue » n'est pas accepté : ses chemins ne viennent pas avec celui-ci.
-        for pas_ici in ["/etc/polkit-1/rules.d", "/usr/lib/pam.d", "/etc/doas.conf"] {
+        for pas_ici in [
+            "/etc/polkit-1/rules.d",
+            "/usr/lib/pam.d",
+            "/etc/doas.conf",
+            "/etc/pacman.conf",
+            "/etc/kernel/cmdline",
+            "/etc/mkinitcpio.conf",
+        ] {
             assert!(!suivies.iter().any(|s| s == pas_ici), "{pas_ici}");
         }
         let ajoute = |f: &str| Ecarts {
@@ -1815,6 +1830,8 @@ mod tests {
             "/etc/NetworkManager/dispatcher.d/pre-up.d/x",
             "/etc/default/limine",
             "/etc/limine-entry-tool.d/x.conf",
+            "/etc/boot/hooks/pre.d/10-x",
+            "/etc/boot/hooks/post.d/90-x",
             "/boot/limine.conf",
             "/efi/EFI/BOOT/limine.conf",
             "/usr/local/bin/sudo",
@@ -1834,6 +1851,7 @@ mod tests {
             "/etc/udev/rules.d.old",
             "/usr/local/share/x",
             "/etc/limine-entry-tool.conf.pacnew",
+            "/etc/boot/hooks/x",
         ] {
             assert_eq!(juger(10, &ajoute(voisin)).probleme, Some(Niveau::Moyen), "{voisin}");
         }
