@@ -3619,6 +3619,51 @@ mod tests {
                 "{m}"
             );
         }
+        // Passe 5 (P4-baisse-03) : une référence de la 0.109 ou plus (sa liste de cibles) qui ne suivait pas encore
+        // /etc/udev/rules.d : « par cette version » dans les trois sorties ET la notification, en moyen comme en
+        // élevé, jamais « depuis la 0.109 » ; en élevé, /etc/sudoers.d/x est nommé.
+        let recente = avec_les_cibles(&ancienne, &[PathBuf::from(&hosts), PathBuf::from("/etc/sudoers.d")]);
+        let quatre = |actuel: &Etat| -> [String; 4] {
+            let e = comparer(&recente, actuel);
+            assert!(!e.reference_d_avant && e.nouveaux_suivis == [regle.clone()], "{e:?}");
+            let tout = avec_les_nouveaux_suivis(&e, Expliques::new());
+            let (constats, _) = resultat::juger_pour_essai(recente.clone(), actuel.clone(), Expliques::new());
+            let json = constats
+                .iter()
+                .filter(|c| c.probleme == Some(Niveau::Info))
+                .map(|c| c.message.clone())
+                .collect::<Vec<_>>()
+                .join(" | ");
+            let nouveaux: Vec<String> = e.modifies.iter().chain(&e.ajoutes).cloned().collect();
+            let (_, notification) = a_dire(nouveaux, &e).expect("une notification");
+            [
+                juger_explique(1, &e, &tout).message,
+                phrase_de_fin(&e, &tout),
+                json,
+                notification,
+            ]
+        };
+        for actuel in [&melange, &eleve] {
+            for m in quatre(actuel) {
+                assert!(
+                    m.contains("1 nouvellement suivi(s) par cette version, jamais comparé(s)")
+                        || m.contains("1 fichier(s) nouvellement suivi(s) par cette version, jamais comparé(s)"),
+                    "{m}"
+                );
+                assert!(!m.contains("depuis la 0.109") && !m.contains("ormal"), "{m}");
+            }
+        }
+        let [bilan, fin, _, notification] = quatre(&eleve);
+        assert_eq!(
+            juger_explique(1, &comparer(&recente, &eleve), &Expliques::new()).probleme,
+            Some(Niveau::Eleve)
+        );
+        for m in [bilan, fin, notification] {
+            assert!(m.contains(&sudo), "{m}");
+        }
+        for m in crate::langue::en_anglais(|| quatre(&eleve)) {
+            assert!(m.contains("newly tracked by this version, never compared"), "{m}");
+        }
         // Un changement banal sans explication, rien de nouvellement suivi : « sans explication », jamais « normal ».
         let banal: Etat = [(hosts.clone(), "b3:cc".into())].into();
         for m in trois(&banal, &Expliques::new()) {
