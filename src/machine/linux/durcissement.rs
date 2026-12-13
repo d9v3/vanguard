@@ -664,13 +664,14 @@ pub(crate) const IO_URING_VANGUARD: &str = "/etc/sysctl.d/80-vanguard-io-uring.c
 /// (jamais dans « Tout corriger », jamais appliqué par Vanguard), avec ce que ça casse et comment revenir. 1 (réservé
 /// aux programmes du groupe `io_uring_group`, à root sinon ; ce groupe, s'il est réglé, est nommé, et dit ouvert à vos
 /// programmes si le processus en est membre : `membre`) et 2 sont déjà fermés ; 2 avec le fichier de la marche à
-/// suivre présent (`pose`) rappelle comment revenir. Réglage absent : rien à proposer ; illisible ou d'une valeur
-/// inconnue : non vérifié, jamais sain.
+/// suivre (`pose` : `None` sans lui, `Some(vrai)` s'il porte bien la ligne, relu strictement) rappelle comment revenir.
+/// Réglage absent : rien à proposer ; illisible ou d'une valeur inconnue, groupe illisible, appartenance non lue :
+/// non vérifié, jamais sain.
 pub(super) fn juger_io_uring(
     lu: std::io::Result<String>,
     groupe: impl FnOnce() -> std::io::Result<String>,
-    membre: impl FnOnce(u32) -> bool,
-    pose: impl FnOnce() -> bool,
+    membre: impl FnOnce(u32) -> Membre,
+    pose: impl FnOnce() -> Option<bool>,
 ) -> Constat {
     const CAT: &str = "Noyau durci";
     let texte = match lu {
@@ -716,34 +717,27 @@ pub(super) fn juger_io_uring(
         )
     };
     match texte.trim() {
-        // Fermé par le fichier de la marche à suivre : le chemin du retour reste dit, là où il servira.
-        "2" if pose() => ok(
-            CAT,
-            trf!(
-                "io_uring fermé aux programmes ordinaires, posé par {IO_URING_VANGUARD} ; pour revenir, supprimer ce fichier en administrateur puis redémarrer.",
-                "io_uring closed to ordinary programs, set by {IO_URING_VANGUARD}; to go back, delete that file as administrator then restart."
-            ),
-        ),
-        "2" => ferme(),
-        // 1 : réservé à root et aux membres de `io_uring_group` ; -1 (aucun groupe) ou illisible : le texte d'avant.
-        "1" => match groupe().ok().and_then(|g| g.trim().parse::<i64>().ok()) {
-            Some(g) if u32::try_from(g).is_ok_and(membre) => proposer(alerte(
-                CAT,
-                Niveau::Info,
-                trf!(
-                    "io_uring est ouvert à vos programmes (groupe n° {g}, dont vous êtes membre) : une partie du noyau qui a donné beaucoup de failles d'élévation de droits. Le couper est proposé, jamais imposé.",
-                    "io_uring is open to your programs (group no. {g}, which you are a member of): a part of the kernel that has had many privilege escalation flaws. Turning it off is offered, never imposed."
-                ),
-            )),
-            Some(g) if g >= 0 => ok(
+        // Fermé : le chemin du retour reste dit, là où il servira, et « posé par » seulement si le fichier relu porte
+        // bien la ligne ; un autre réglage peut le couper aussi.
+        "2" => match pose() {
+            Some(true) => ok(
                 CAT,
                 trf!(
-                    "io_uring réservé à root et au groupe n° {g}.",
-                    "io_uring reserved to root and group no. {g}."
+                    "io_uring fermé aux programmes ordinaires, posé par {IO_URING_VANGUARD} ; pour revenir, supprimer ce fichier (et tout autre réglage qui le coupe) en administrateur, puis redémarrer.",
+                    "io_uring closed to ordinary programs, set by {IO_URING_VANGUARD}; to go back, delete that file (and any other setting that turns it off) as administrator, then restart."
                 ),
             ),
-            _ => ferme(),
+            Some(false) => ok(
+                CAT,
+                trf!(
+                    "io_uring fermé aux programmes ordinaires ; le fichier {IO_URING_VANGUARD} est présent. Pour revenir, s'il en est la cause : supprimer ce fichier (et tout autre réglage qui le coupe) en administrateur, puis redémarrer.",
+                    "io_uring closed to ordinary programs; the file {IO_URING_VANGUARD} is present. To go back, if it is the cause: delete that file (and any other setting that turns it off) as administrator, then restart."
+                ),
+            ),
+            None => ferme(),
         },
+        // 1 : réservé à root et aux membres de `io_uring_group` ; -1 (aucun groupe) ou réglage absent : fermé.
+        "1" => juger_groupe_io_uring(groupe(), membre, proposer, ferme),
         "0" => proposer(alerte(
             CAT,
             Niveau::Info,
@@ -764,6 +758,78 @@ pub(super) fn juger_io_uring(
     }
 }
 
+/// Le processus est-il membre du groupe d'io_uring ? Sous root, ses groupes ne disent rien de ceux du compte de la
+/// personne : ce n'est pas lu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Membre {
+    Oui,
+    Non,
+    /// La liste des groupes du processus ne s'est pas lue.
+    NonLu,
+    /// Lancé en root : l'appartenance du compte de la personne n'est pas vérifiée.
+    SousRoot,
+}
+
+/// io_uring à 1 : réservé à root et au groupe `io_uring_group` (`lu`). Un groupe illisible (autre erreur que
+/// « introuvable ») ou non numérique, ou une appartenance non lue : non vérifié, jamais « fermé ».
+fn juger_groupe_io_uring(
+    lu: std::io::Result<String>,
+    membre: impl FnOnce(u32) -> Membre,
+    proposer: impl FnOnce(Constat) -> Constat,
+    ferme: impl FnOnce() -> Constat,
+) -> Constat {
+    const CAT: &str = "Noyau durci";
+    let non_verifie = |pourquoi: String| {
+        crate::machine::impossible_par(CAT, crate::modele::Raison::Illisible(pourquoi.clone()), pourquoi)
+    };
+    let texte = match lu {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ferme(),
+        Err(e) => {
+            return non_verifie(trf!(
+                "io_uring réservé à root et à un groupe illisible ({e}) : non vérifié.",
+                "io_uring reserved to root and an unreadable group ({e}): not checked."
+            ));
+        }
+    };
+    let Ok(g) = texte.trim().parse::<i64>() else {
+        return non_verifie(trf!(
+            "io_uring réservé à root et à un groupe d'une valeur inconnue ({}) : non vérifié.",
+            "io_uring reserved to root and a group with an unknown value ({}): not checked.",
+            crate::ui::affichable(texte.trim())
+        ));
+    };
+    // Négatif (-1) : aucun groupe, root seul.
+    let Ok(numero) = u32::try_from(g) else {
+        return ferme();
+    };
+    match membre(numero) {
+        Membre::Oui => proposer(alerte(
+            CAT,
+            Niveau::Info,
+            trf!(
+                "io_uring est ouvert à vos programmes (groupe n° {g}, dont vous êtes membre) : une partie du noyau qui a donné beaucoup de failles d'élévation de droits. Le couper est proposé, jamais imposé.",
+                "io_uring is open to your programs (group no. {g}, which you are a member of): a part of the kernel that has had many privilege escalation flaws. Turning it off is offered, never imposed."
+            ),
+        )),
+        Membre::Non => ok(
+            CAT,
+            trf!(
+                "io_uring réservé à root et au groupe n° {g}.",
+                "io_uring reserved to root and group no. {g}."
+            ),
+        ),
+        Membre::NonLu => non_verifie(trf!(
+            "io_uring réservé à root et au groupe n° {g} ; les groupes de ce programme ne se lisent pas : non vérifié.",
+            "io_uring reserved to root and group no. {g}; this program's groups cannot be read: not checked."
+        )),
+        Membre::SousRoot => non_verifie(trf!(
+            "io_uring réservé à root et au groupe n° {g} (appartenance de votre compte non vérifiée sous root).",
+            "io_uring reserved to root and group no. {g} (your account's membership not checked as root)."
+        )),
+    }
+}
+
 pub(super) fn io_uring() -> Constat {
     io_uring_dans(Path::new(PROC_SYS))
 }
@@ -776,8 +842,29 @@ fn io_uring_dans(racine: &Path) -> Constat {
     juger_io_uring(
         crate::socle::lire_texte(racine.join("kernel/io_uring_disabled")),
         || crate::socle::lire_texte(racine.join("kernel/io_uring_group")),
-        |g| super::natif::gids().is_some_and(|l| l.contains(&g)),
-        || Path::new(IO_URING_VANGUARD).exists(),
+        |g| {
+            if crate::socle::euid() == 0 {
+                Membre::SousRoot
+            } else {
+                match super::natif::gids() {
+                    Some(l) if l.contains(&g) => Membre::Oui,
+                    Some(_) => Membre::Non,
+                    None => Membre::NonLu,
+                }
+            }
+        },
+        || io_uring_pose(Path::new(IO_URING_VANGUARD)),
+    )
+}
+
+/// Le fichier de la marche à suivre d'io_uring : `None` s'il n'est pas là, `Some(vrai)` s'il porte bien la seule
+/// ligne « kernel.io_uring_disabled = 2 », relu comme un fichier ordinaire et par le lecteur strict de l'intégrité
+/// (`io_uring_coupe`) ; présent mais autre (vide, commenté, illisible) : `Some(faux)`.
+fn io_uring_pose(f: &Path) -> Option<bool> {
+    std::fs::symlink_metadata(f).ok()?;
+    Some(
+        crate::protection::integrite::relire_ordinaire(f)
+            .is_some_and(|o| std::str::from_utf8(&o).is_ok_and(crate::protection::integrite::io_uring_coupe)),
     )
 }
 
@@ -1443,7 +1530,7 @@ mod tests {
 
     /// `juger_io_uring` hors d'un groupe réglé et sans le fichier de la marche à suivre.
     fn io(lu: std::io::Result<String>, groupe: impl FnOnce() -> std::io::Result<String>) -> Constat {
-        juger_io_uring(lu, groupe, |_| false, || false)
+        juger_io_uring(lu, groupe, |_| Membre::Non, || None)
     }
 
     // La forme du lecteur de /proc que `juger_io_uring` attend : aucun groupe réglé (-1).
@@ -1452,8 +1539,9 @@ mod tests {
         Ok("-1\n".into())
     }
 
-    /// Lot ES-2, passe 2 (P1-noyau-3) : io_uring_disabled à 1 le réserve aussi au groupe `io_uring_group` ; un groupe
-    /// réglé est nommé, jamais « fermé aux programmes ordinaires ». -1 ou illisible : le texte d'avant.
+    /// Lot ES-2, passe 2 (P1-noyau-3), passe 4 (P3-noyau-05) : io_uring_disabled à 1 le réserve aussi au groupe
+    /// `io_uring_group` ; un groupe réglé est nommé, jamais « fermé aux programmes ordinaires ». -1 ou réglage absent :
+    /// fermé ; groupe illisible ou non numérique : non vérifié, jamais sain.
     #[test]
     fn io_uring_reserve_a_un_groupe_dit() {
         use std::io::{Error, ErrorKind};
@@ -1465,13 +1553,22 @@ mod tests {
         );
         let en = crate::langue::en_anglais(|| io(Ok("1".into()), || Ok("1234".into())).message);
         assert!(en.contains("group no. 1234"), "{en}");
-        for groupe in [
-            Ok("-1\n".to_string()),
-            Err(Error::from(ErrorKind::PermissionDenied)),
-            Ok("x".into()),
-        ] {
+        for groupe in [Ok("-1\n".to_string()), Err(Error::from(ErrorKind::NotFound))] {
             let c = io(Ok("1".into()), || groupe);
             assert!(c.message.contains("fermé aux programmes ordinaires"), "{}", c.message);
+        }
+        for groupe in [
+            Err(Error::from(ErrorKind::PermissionDenied)),
+            Ok("x".into()),
+            Ok(String::new()),
+        ] {
+            let c = io(Ok("1".into()), || groupe);
+            assert!(
+                c.probleme.is_some() && !c.verifie && c.message.contains("non vérifié"),
+                "{}",
+                c.message
+            );
+            assert!(!c.message.contains("fermé"), "{}", c.message);
         }
         // 2 : fermé à tous, le groupe n'est pas lu.
         let c = io(Ok("2".into()), || panic!("groupe lu pour 2"));
@@ -1543,12 +1640,15 @@ mod tests {
         assert!(!cle_durcie("kernel/io_uring_disabled"));
     }
 
-    /// Lot ES-2, passe 3 (P2-noyau-textes-05, -06) : io_uring à 1 avec un groupe dont le processus est membre est
-    /// ouvert à ses programmes (Info, la marche proposée) ; à 2 avec le fichier de la marche présent, le chemin du
-    /// retour est rappelé. La marche dit de noter le chemin avant d'essayer.
+    /// Lot ES-2, passe 3 (P2-noyau-textes-05, -06), passe 4 (P3-noyau-05, -06, P3-textes-05, -08) : io_uring à 1
+    /// avec un groupe dont le processus est membre est ouvert à ses programmes (Info, la marche proposée) ;
+    /// appartenance non lue, ou lancé en root : non vérifié, jamais « réservé ». À 2, « posé par » seulement si le
+    /// fichier de la marche porte bien la ligne ; présent sans elle : « présent » ; le retour dit aussi « tout autre
+    /// réglage qui le coupe ». La marche dit de noter le chemin avant d'essayer.
     #[test]
     fn io_uring_membre_et_retour() {
-        let c = juger_io_uring(Ok("1\n".into()), || Ok("1234\n".into()), |g| g == 1234, || false);
+        let membre_de = |n: u32| move |g: u32| if g == n { Membre::Oui } else { Membre::Non };
+        let c = juger_io_uring(Ok("1\n".into()), || Ok("1234\n".into()), membre_de(1234), || None);
         assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), true), "{}", c.message);
         assert!(
             c.message.contains("1234") && c.message.contains("membre"),
@@ -1559,26 +1659,66 @@ mod tests {
         assert!(!k.automatique && k.commandes.is_empty(), "{:?}", k.commandes);
         assert!(k.action.contains("notez ce chemin avant d'essayer"), "{}", k.action);
         // Un autre groupe : réservé, sain.
-        let c = juger_io_uring(Ok("1".into()), || Ok("1234".into()), |g| g == 99, || true);
+        let c = juger_io_uring(Ok("1".into()), || Ok("1234".into()), membre_de(99), || None);
         assert!(c.probleme.is_none() && c.message.contains("1234"), "{}", c.message);
-        // 2 posé par le fichier de la marche : le retour rappelé ; sans lui, le texte d'avant.
-        let c = juger_io_uring(Ok("2".into()), sans_groupe, |_| true, || true);
+        // Les groupes du processus non lus, ou lancé en root : non vérifié, jamais « réservé » sain.
+        for (membre, attendu) in [
+            (Membre::NonLu, "ne se lisent pas"),
+            (Membre::SousRoot, "appartenance de votre compte non vérifiée sous root"),
+        ] {
+            let c = juger_io_uring(Ok("1".into()), || Ok("1234".into()), |_| membre, || None);
+            assert!(
+                c.probleme.is_some() && !c.verifie && c.message.contains("1234") && c.message.contains(attendu),
+                "{}",
+                c.message
+            );
+        }
+        // 2 posé par le fichier de la marche (relu, la ligne y est) : le retour rappelé, avec les autres réglages.
+        let c = juger_io_uring(Ok("2".into()), sans_groupe, |_| Membre::Oui, || Some(true));
         assert!(c.probleme.is_none(), "{}", c.message);
         assert!(
-            c.message.contains(IO_URING_VANGUARD) && c.message.contains("supprimer ce fichier"),
+            c.message.contains(&format!("posé par {IO_URING_VANGUARD}"))
+                && c.message
+                    .contains("supprimer ce fichier (et tout autre réglage qui le coupe)"),
+            "{}",
+            c.message
+        );
+        // Présent sans la ligne : jamais « posé par ».
+        let c = juger_io_uring(Ok("2".into()), sans_groupe, |_| Membre::Oui, || Some(false));
+        assert!(
+            c.message
+                .contains(&format!("le fichier {IO_URING_VANGUARD} est présent"))
+                && !c.message.contains("posé par"),
             "{}",
             c.message
         );
         assert!(!io(Ok("2".into()), sans_groupe).message.contains(IO_URING_VANGUARD));
+        // Le fichier relu pour de vrai : la ligne seule, ou autre chose.
+        let d = crate::essais::Jetable::nouveau("io-uring-pose");
+        let f = d.join("80-x.conf");
+        assert_eq!(io_uring_pose(&f), None);
+        std::fs::write(&f, "kernel.io_uring_disabled = 2\n").unwrap();
+        assert_eq!(io_uring_pose(&f), Some(true));
+        for autre in ["", "# kernel.io_uring_disabled = 2\n", "kernel.io_uring_disabled = 0\n"] {
+            std::fs::write(&f, autre).unwrap();
+            assert_eq!(io_uring_pose(&f), Some(false), "{autre:?}");
+        }
         crate::langue::en_anglais(|| {
-            let c = juger_io_uring(Ok("1".into()), || Ok("1234".into()), |_| true, || false);
+            let c = juger_io_uring(Ok("1".into()), || Ok("1234".into()), |_| Membre::Oui, || None);
             assert!(c.message.contains("which you are a member of"), "{}", c.message);
             assert!(
                 c.correctif.unwrap().action.contains("note this path before trying"),
                 "en"
             );
-            let c = juger_io_uring(Ok("2".into()), sans_groupe, |_| false, || true);
-            assert!(c.message.contains("delete that file"), "{}", c.message);
+            let c = juger_io_uring(Ok("2".into()), sans_groupe, |_| Membre::Non, || Some(true));
+            assert!(
+                c.message
+                    .contains("delete that file (and any other setting that turns it off)"),
+                "{}",
+                c.message
+            );
+            let c = juger_io_uring(Ok("1".into()), || Ok("7".into()), |_| Membre::SousRoot, || None);
+            assert!(c.message.contains("not checked as root"), "{}", c.message);
         });
     }
 

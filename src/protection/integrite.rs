@@ -1498,7 +1498,7 @@ fn pose_par_vanguard_ici(f: &str, empreinte_lue: &str) -> Option<&'static str> {
 /// Les 64 premiers Kio d'un fichier ordinaire, ouvert sans attendre (O_NONBLOCK : un tube posé à sa place ne bloque
 /// pas la passe) et vérifié ordinaire sur le descripteur ouvert, comme `tel_que_son_paquet`.
 #[cfg(target_os = "linux")]
-fn relire_ordinaire(f: &Path) -> Option<Vec<u8>> {
+pub(crate) fn relire_ordinaire(f: &Path) -> Option<Vec<u8>> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     let h = std::fs::OpenOptions::new()
@@ -1619,7 +1619,7 @@ fn sysctl_durci(t: &str) -> bool {
 /// Le fichier d'io_uring tel que la marche à suivre de Vanguard le donne : la seule clé `kernel.io_uring_disabled` à 2
 /// (espaces autour de « = », commentaires et fin de ligne libres), rien d'autre.
 #[cfg(target_os = "linux")]
-fn io_uring_coupe(t: &str) -> bool {
+pub(crate) fn io_uring_coupe(t: &str) -> bool {
     lignes_sysctl(t)
         .is_some_and(|l| matches!(l.as_slice(), [(k, v)] if k == "kernel/io_uring_disabled" && chiffres(v) == Some(2)))
 }

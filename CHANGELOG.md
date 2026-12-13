@@ -261,8 +261,9 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   ce que ça casse (ce qui n'a pas de solution de rechange : certaines bases de données, QEMU réglé pour io_uring), les
   droits d'administrateur qu'il faut, la console texte (Ctrl+Alt+F3) si même le terminal ne démarre plus, et comment
   revenir (« notez ce chemin avant d'essayer »). io_uring réservé à un groupe (`kernel.io_uring_group`) nomme ce
-  groupe, et le dit ouvert à vos programmes (information, même marche proposée) si vous en êtes membre ; fermé par le
-  fichier de cette marche, le chemin du retour est rappelé. Un réglage du noyau que Vanguard ne peut pas lire
+  groupe, et le dit ouvert à vos programmes (information, même marche proposée) si vous en êtes membre (un groupe illisible, des
+  groupes non lus ou un bilan lancé en root : non vérifié) ; fermé par le fichier de cette marche, relu et portant
+  bien sa ligne, le chemin du retour est rappelé (« et tout autre réglage qui le coupe »). Un réglage du noyau que Vanguard ne peut pas lire
   (illisible, non numérique, /proc/sys caché par un bac à sable ou un conteneur) n'est plus compté correct : la règle
   est non vérifiée et le nomme ; une fonction absente de ce noyau (IPv6 coupé au démarrage, touches magiques,
   compteurs du processeur) est nommée sans alerte, rien à régler ; une protection absente (noyau sans Yama, sans

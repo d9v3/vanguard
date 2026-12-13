@@ -252,7 +252,9 @@ example, finds it, to rebuild it if needed.
   databases, QEMU set up for io_uring), the administrator rights it takes, the text console (Ctrl+Alt+F3) if even the
   terminal no longer starts, and how to go back (“note this path before trying”). io_uring reserved to a group
   (`kernel.io_uring_group`) names that group, and says it is open to your programs (information, same steps offered)
-  if you are a member of it; closed by the file of those steps, the way back is recalled. A kernel setting Vanguard
+  if you are a member of it (an unreadable group, groups not read or a check-up run as root: not checked); closed by
+  the file of those steps, read again and carrying its line, the way back is recalled (“and any other setting that
+  turns it off”). A kernel setting Vanguard
   cannot read (unreadable, not a number, /proc/sys hidden by a sandbox or a container) is no longer counted correct:
   the rule is not checked and names it; a feature missing from this kernel (IPv6 turned off at boot, magic keys,
   processor counters) is named with no alert, nothing to set; a missing protection (kernel without Yama, without
