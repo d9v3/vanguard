@@ -2185,10 +2185,14 @@ mod tests {
             );
         }
         assert!(std::fs::read_dir(&rx).is_ok(), "r sans x : le dossier se liste");
+        // Le dossier seul : ses noms se listent, aucun ne se pèse, il est dit fermé par lui-même (sans la cible d'en
+        // dessous, qui le nommerait aussi par `dossier_ferme_au_dessus`).
+        let seul = dossiers_illisibles(std::slice::from_ref(&rx));
         let cibles = [rx.clone(), rx.join("limine.conf")];
         let fermes = dossiers_illisibles(&cibles);
         let etat = etat_de(&cibles);
         remettre();
+        assert_eq!(seul, [rx.display().to_string()]);
         assert_eq!(fermes, [rx.display().to_string()]);
         assert!(etat.is_empty(), "{etat:?}");
     }
