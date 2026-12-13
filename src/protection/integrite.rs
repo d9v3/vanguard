@@ -1233,6 +1233,10 @@ fn texte_de(e: &Ecarts, f: &str, x: &Explication) -> String {
             "{}, identical to package {p}",
             Explication::NouvellementSuivi(e.reference_d_avant).texte(true)
         ),
+        Explication::Vanguard(t) if nouveau => format!(
+            "{}, {t}",
+            Explication::NouvellementSuivi(e.reference_d_avant).texte(true)
+        ),
         Explication::LienDuPaquet(p, de_la_cible) if nouveau => trf!(
             "{}, lien posé par le paquet {p}, cible identique au paquet {de_la_cible}",
             "{}, link set by package {p}, target identical to package {de_la_cible}",
@@ -3291,6 +3295,12 @@ mod tests {
         assert_eq!(
             texte_de(&e, &regle, &x[&regle]),
             "nouvellement suivi par cette version, identique au paquet udev-x"
+        );
+        // Passe 4 (P3-baisse-03) : reconnu posé par Vanguard, il garde aussi sa mention « nouvellement suivi ».
+        let vanguard = Explication::Vanguard("seulement des réglages sûrs de Vanguard");
+        assert_eq!(
+            texte_de(&e, &regle, &vanguard),
+            "nouvellement suivi par cette version, seulement des réglages sûrs de Vanguard"
         );
         assert!(!ajoute_par_un_paquet(&e, &x, &regle));
         assert!(
