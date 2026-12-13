@@ -502,9 +502,13 @@ fn constats_de(
         expliquer,
     );
     let lus = lu.as_ref().map_or(0, fichiers_lus);
-    let non_lus = lu.map_or_default(|e| partie_non_lue(&e, dossiers_non_lus));
+    let (dossiers, limine) = separer_limine(dossiers_non_lus);
+    // Limine introuvable n'est pas une affaire de droits : dit à part, sa cause vraie, même sous root.
+    let limine = (limine && lu.is_some())
+        .then(|| crate::machine::impossible_par(CAT, crate::modele::Raison::Introuvable, phrase_limine_introuvable()));
+    let non_lus = lu.map_or_default(|e| partie_non_lue(&e, &dossiers));
     if non_lus.is_empty() {
-        return vec![c];
+        return std::iter::once(c).chain(limine).collect();
     }
     if c.probleme.is_none() {
         c.message = trf!(
@@ -517,7 +521,36 @@ fn constats_de(
         }
     }
     let non_lu = crate::machine::impossible_par(CAT, crate::modele::Raison::Droits, phrase_non_lue(&non_lus));
-    vec![c, non_lu]
+    [c, non_lu].into_iter().chain(limine).collect()
+}
+
+/// Les dossiers non lus sans `LIMINE_INTROUVABLE`, et s'il y était.
+fn separer_limine(dossiers: &[String]) -> (Vec<String>, bool) {
+    let limine = dossiers.iter().any(|d| d == LIMINE_INTROUVABLE);
+    (
+        dossiers.iter().filter(|d| *d != LIMINE_INTROUVABLE).cloned().collect(),
+        limine,
+    )
+}
+
+/// Limine installé sans configuration trouvée : la cause vraie, que Vanguard soit lancé en root ou non.
+fn phrase_limine_introuvable() -> &'static str {
+    tr!(
+        "Limine est installé, mais sa configuration (limine.conf) est introuvable aux emplacements connus (partition de démarrage non montée, ou Limine posé sans servir au démarrage) : elle n'est pas vérifiée.",
+        "Limine is installed, but its configuration (limine.conf) is not found in the known places (boot partition not mounted, or Limine installed without being used to boot): it is not checked."
+    )
+}
+
+/// À « vanguard integrite », ce que Vanguard n'a pas pu lire en entier (`partie_non_lue`) et Limine introuvable, dits
+/// comme au bilan, en dessous de la comparaison ou de la référence enregistrée.
+fn dire_le_non_lu(non_lus: &[String], limine: bool) {
+    let signe = format!("  {}⚠{RESET} ", couleur(Niveau::Moyen));
+    if !non_lus.is_empty() {
+        afficher_aligne(&signe, &phrase_non_lue(non_lus), 4, "");
+    }
+    if limine {
+        afficher_aligne(&signe, phrase_limine_introuvable(), 4, "");
+    }
 }
 
 /// La partie non lue, dite pareil au bilan et à « vanguard integrite ».
@@ -1256,7 +1289,8 @@ pub fn verifier(accepter: bool) {
             let e = comparer(&r, &actuel);
             // La partie non lue dite comme au bilan : jamais « N fichiers identiques » en comptant ce qui n'a pas pu
             // être lu en entier (`partie_non_lue`).
-            let non_lus = partie_non_lue(&actuel, &dossiers_illisibles(&cibles()));
+            let (dossiers, limine) = separer_limine(&dossiers_illisibles(&cibles()));
+            let non_lus = partie_non_lue(&actuel, &dossiers);
             if e.vide() {
                 println!("  {VERT}✔{RESET} {}", identiques(&actuel, &non_lus));
             } else {
@@ -1265,14 +1299,7 @@ pub fn verifier(accepter: bool) {
                 println!();
                 afficher_aligne("  ", &phrase_de_fin(&e, &expliques), 2, DISCRET);
             }
-            if !non_lus.is_empty() {
-                afficher_aligne(
-                    &format!("  {}⚠{RESET} ", couleur(Niveau::Moyen)),
-                    &phrase_non_lue(&non_lus),
-                    4,
-                    "",
-                );
-            }
+            dire_le_non_lu(&non_lus, limine);
             // Jamais refaite toute seule : identique à l'état actuel, une référence réécrite par un programme serait
             // ainsi blanchie.
             if adoptee {
@@ -1283,24 +1310,17 @@ pub fn verifier(accepter: bool) {
             }
         }
         _ => {
-            // raccourci : à la création et à « --accepter », la partie non lue n'est dite que par un compte discret
-            // des fichiers suivis par leur taille et leur date (comptés dans le total) ; un dossier suivi non listé
-            // (/etc/sudoers.d sans droits root) n'est pas nommé. Le bilan suivant le dit (`phrase_non_lue`). À
-            // aligner sur la branche de comparaison (`fichiers_lus`, `phrase_non_lue`) à la prochaine passe sur
-            // cette commande.
+            // Au moment d'accepter, ce qui n'entre pas en entier dans la référence est dit comme à la comparaison : un
+            // dossier non listé (/etc/sudoers.d sans droits root, /boot fermé), un fichier suivi par sa taille et sa
+            // date, Limine introuvable.
             if enregistrer(&actuel) {
                 trp!(
                     "  {VERT}✔{RESET} Référence enregistrée : {} fichiers critiques.",
                     "  {VERT}✔{RESET} Reference saved: {} critical files.",
                     actuel.len()
                 );
-                let meta = actuel.values().filter(|h| h.starts_with("meta:")).count();
-                if meta > 0 {
-                    println!(
-                        "  {DISCRET}{}{RESET}",
-                        suivis_par_taille_et_date(meta, cfg!(target_os = "linux"))
-                    );
-                }
+                let (dossiers, limine) = separer_limine(&dossiers_illisibles(&cibles()));
+                dire_le_non_lu(&partie_non_lue(&actuel, &dossiers), limine);
             } else {
                 trp!(
                     "  ✖ Référence impossible à enregistrer.",
@@ -1308,23 +1328,6 @@ pub fn verifier(accepter: bool) {
                 );
             }
         }
-    }
-}
-
-/// Le compte des fichiers suivis par leur seule taille et leur date (`meta:`), à la création et à « --accepter ».
-/// Sous Linux, ce sont ceux qui ne se lisent pas sans droits root ; ailleurs, aucune cause n'est affirmée (un fichier
-/// réservé aux administrateurs, ou tenu par un autre programme), comme dans `phrase_non_lue_selon`.
-fn suivis_par_taille_et_date(n: usize, linux: bool) -> String {
-    if linux {
-        trf!(
-            "{n} fichier(s) illisible(s) sans droits root, suivi(s) par leur taille et leur date.",
-            "{n} file(s) unreadable without root rights, tracked by size and date."
-        )
-    } else {
-        trf!(
-            "{n} fichier(s) suivi(s) par leur taille et leur date seulement.",
-            "{n} file(s) tracked by size and date only."
-        )
     }
 }
 
@@ -1399,15 +1402,7 @@ fn dossier_ferme_au_dessus(cible: &Path) -> Option<PathBuf> {
 
 /// Comment dire une entrée de `dossiers_illisibles`, au bilan et à « vanguard integrite ».
 fn libelle_non_lu(d: &str) -> String {
-    if d == LIMINE_INTROUVABLE {
-        tr!(
-            "configuration de Limine (introuvable aux emplacements connus : partition de démarrage non montée ?)",
-            "Limine configuration (not found in the known places: boot partition not mounted?)"
-        )
-        .to_string()
-    } else {
-        trf!("{} (dossier non listé)", "{} (folder not listed)", affichable(d))
-    }
+    trf!("{} (dossier non listé)", "{} (folder not listed)", affichable(d))
 }
 
 /// La comparaison de `--json` dans `dossier` : la référence lue sans rien écrire (`sceau::lire_sans_ecrire`), jamais
@@ -1990,19 +1985,6 @@ mod tests {
             assert!(!sans.contains("sudoers.d"), "{sans}");
             assert!(avec.contains("(sudoers.d)"), "{avec}");
         }
-        assert_eq!(
-            suivis_par_taille_et_date(2, true),
-            "2 fichier(s) illisible(s) sans droits root, suivi(s) par leur taille et leur date."
-        );
-        for (ailleurs, attendu) in [
-            (suivis_par_taille_et_date(2, false), "taille et leur date"),
-            (
-                crate::langue::en_anglais(|| suivis_par_taille_et_date(2, false)),
-                "size and date",
-            ),
-        ] {
-            assert!(!ailleurs.contains("root") && ailleurs.contains(attendu), "{ailleurs}");
-        }
     }
 
     /// Lot ES-2 : ce que root lit ou lance de lui-même (réglages et modules du noyau, règles udev, crochets de pacman,
@@ -2125,8 +2107,45 @@ mod tests {
         assert!(!limine_introuvable(false, &absents));
         std::fs::write(ouvert.join("limine.conf"), "timeout: 1\n").unwrap();
         assert!(!limine_introuvable(true, &absents));
-        let dit = partie_non_lue(&Etat::new(), &[LIMINE_INTROUVABLE.to_string()]);
-        assert!(dit[0].contains("Limine") && dit[0].contains("non montée"), "{dit:?}");
+    }
+
+    /// Lot ES-2, passe 2 (P1-couverture-06) : Limine installé sans configuration trouvée est un constat à part, sa
+    /// cause vraie (introuvable), jamais « sans droits d'administrateur », même sous root.
+    #[test]
+    fn limine_introuvable_dit_a_part() {
+        let etat: Etat = [("/etc/hosts".to_string(), "b3:aa".to_string())].into();
+        let c = constats_de(
+            Reference::Valable(etat.clone()),
+            || etat.clone(),
+            &[LIMINE_INTROUVABLE.to_string()],
+            sans_explication,
+        );
+        assert_eq!(c.len(), 2, "{:?}", c.iter().map(|c| &c.message).collect::<Vec<_>>());
+        assert_eq!((c[0].probleme, c[0].verifie), (None, true), "{}", c[0].message);
+        assert!(
+            !c[1].verifie
+                && c[1].message.contains("limine.conf")
+                && c[1].message.contains("introuvable")
+                && !c[1].message.contains("droits"),
+            "{}",
+            c[1].message
+        );
+        let c = constats_de(
+            Reference::Valable(etat.clone()),
+            || etat.clone(),
+            &["/etc/sudoers.d".to_string(), LIMINE_INTROUVABLE.to_string()],
+            sans_explication,
+        );
+        assert_eq!(c.len(), 3, "{:?}", c.iter().map(|c| &c.message).collect::<Vec<_>>());
+        assert!(
+            !c[1].message.contains("Limine") && c[2].message.contains("Limine"),
+            "{:?}",
+            c.iter().map(|c| &c.message).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            separer_limine(&["/boot".to_string(), LIMINE_INTROUVABLE.to_string()]),
+            (vec!["/boot".to_string()], true)
+        );
     }
 
     /// Lot ES-2, passe 2 (P1-couverture-07) : un dossier lisible sans droit de passage (r sans x) donne ses noms
