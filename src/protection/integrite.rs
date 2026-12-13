@@ -961,10 +961,15 @@ fn juger_explique(total: usize, e: &Ecarts, expliques: &Expliques) -> Constat {
                 categorie: CAT,
                 probleme: Some(Niveau::Eleve),
                 message: trf!(
-                    "{} fichier(s) critique(s) changé(s) depuis la référence, dont ce qui donne les droits d'administrateur, ouvre une session ou fait lancer du code par root : {}. Si ce n'est ni vous ni une mise à jour que vous avez faite, quelqu'un a pu se donner l'accès root ; à examiner (« vanguard integrite »).",
-                    "{} critical file(s) changed since the reference, including what grants administrator rights, opens a session or makes root run code: {}. If it was neither you nor an update you ran, someone may have given themselves root access; worth a look (“vanguard integrity”).",
+                    "{} fichier(s) critique(s) changé(s) depuis la référence, dont ce qui donne les droits d'administrateur, ouvre une session ou fait lancer du code par root : {}. Si ce n'est ni vous ni une mise à jour que vous avez faite, quelqu'un a pu se donner l'accès root ; à examiner (« vanguard integrite »).{}",
+                    "{} critical file(s) changed since the reference, including what grants administrator rights, opens a session or makes root run code: {}. If it was neither you nor an update you ran, someone may have given themselves root access; worth a look (“vanguard integrity”).{}",
                     e.total(),
-                    resume(&droits, 3, ", ")
+                    resume(&droits, 3, ", "),
+                    dont_nouvellement_suivis(e).map_or_default(|d| trf!(
+                        " {} changement(s), {d}.",
+                        " {} change(s), {d}.",
+                        e.total()
+                    ))
                 ),
                 correctif: None,
                 verifie: true,
@@ -1252,7 +1257,7 @@ fn phrase_de_fin(e: &Ecarts, expliques: &Expliques) -> String {
                 .filter(|f| niveau_du_changement(f, expliques) == Niveau::Eleve)
                 .map(|f| affichable(f))
                 .collect();
-            trf!(
+            dont + &trf!(
                 "Les changements sans explication sont à examiner avant d'accepter, d'abord ce qui donne les droits d'administrateur ou fait lancer du code par root : {}.",
                 "The changes with no explanation are worth a look before accepting, first what grants administrator rights or makes root run code: {}.",
                 resume(&sensibles, 3, ", ")
@@ -3326,6 +3331,29 @@ mod tests {
             assert!(
                 m.contains("including 1 newly tracked since 0.109, never compared")
                     && m.contains("with no explanation are worth a look"),
+                "{m}"
+            );
+        }
+        // Passe 4 (P3-baisse-02, P3-textes-06) : élevé (sudoers changé sans explication) ET une règle nouvellement
+        // suivie : le « dont » est dit pareil dans les trois sorties, avec ce qui est à examiner.
+        let sudo = "/etc/sudoers.d/x".to_string();
+        let eleve: Etat = [
+            (hosts.clone(), "b3:aa".into()),
+            (regle.clone(), "b3:bb".into()),
+            (sudo.clone(), "b3:dd".into()),
+        ]
+        .into();
+        for m in trois(&eleve, &Expliques::new()) {
+            assert!(
+                m.contains("dont 1 nouvellement suivi(s) depuis la 0.109, jamais comparé(s)")
+                    && m.contains("à examiner"),
+                "{m}"
+            );
+            assert!(!m.contains("ormal"), "{m}");
+        }
+        for m in crate::langue::en_anglais(|| trois(&eleve, &Expliques::new())) {
+            assert!(
+                m.contains("including 1 newly tracked since 0.109, never compared"),
                 "{m}"
             );
         }
