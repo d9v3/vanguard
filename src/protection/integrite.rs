@@ -2813,7 +2813,9 @@ mod tests {
         let vus = dossiers_illisibles(std::slice::from_ref(&ferme));
         let refus = vus.first().map(|cle| refus_ici(cle, true));
         std::fs::set_permissions(&ferme, std::fs::Permissions::from_mode(0o755)).unwrap();
-        if crate::socle::euid() == 0 || refus.is_none() {
+        // Sauté sous root seulement (root d'un espace de noms compris : `unshare -r`) ; ailleurs, le dossier fermé
+        // doit être vu.
+        if crate::socle::euid() == 0 {
             return crate::essais::saute("root (ou root d'un espace de noms) lit tout : aucun dossier fermé");
         }
         assert_eq!(vus, [sans_perte(ferme.as_os_str())]);
