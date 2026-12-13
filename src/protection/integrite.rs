@@ -106,7 +106,9 @@ fn cibles() -> Vec<PathBuf> {
 /// (`/usr/lib/limine/limine-common-functions` : `load_config` lit aussi /usr/share/limine-entry-tool.d, en premier, et
 /// exporte toute variable qu'on y écrit, LD_PRELOAD comprise, aux crochets lancés en root) et ses crochets
 /// (/etc/boot/hooks/pre.d et post.d, que `run_boot_hooks` lance en root avant et après chaque noyau installé, depuis
-/// limine-entry-tool, limine-install et limine-snapper-sync), programmes de /usr/local (avant /usr/bin dans le PATH, celui de sudo compris). Leur changement
+/// limine-entry-tool, limine-install et limine-snapper-sync), /etc/limine-snapper-sync.conf (lu en root par
+/// limine-snapper-sync 1.33, dont les clés COMMANDS_BEFORE_SAVE et COMMANDS_AFTER_SAVE, dépréciées mais encore lues,
+/// font lancer des commandes avant et après chaque écriture de limine.conf), programmes de /usr/local (avant /usr/bin dans le PATH, celui de sudo compris). Leur changement
 /// est élevé (`lance_du_code_en_root`). Ne sont pas suivis, dits dans MODELE-DE-MENACE.md : /etc/pacman.conf (son
 /// `HookDir` peut déplacer les crochets de pacman), /etc/kernel/cmdline, /etc/mkinitcpio.conf et mkinitcpio.conf.d (lot
 /// « Intégrité étendue »).
@@ -125,6 +127,7 @@ const LANCES_PAR_ROOT: &[&str] = &[
     "/etc/limine-entry-tool.conf",
     "/etc/limine-entry-tool.d",
     "/usr/share/limine-entry-tool.d",
+    "/etc/limine-snapper-sync.conf",
     "/etc/boot/hooks/pre.d",
     "/etc/boot/hooks/post.d",
     "/usr/local/sbin",
@@ -2495,6 +2498,7 @@ mod tests {
             "/etc/limine-entry-tool.conf",
             "/etc/limine-entry-tool.d",
             "/usr/share/limine-entry-tool.d",
+            "/etc/limine-snapper-sync.conf",
             "/etc/boot/hooks/pre.d",
             "/etc/boot/hooks/post.d",
             "/boot/limine.conf",
@@ -2534,6 +2538,7 @@ mod tests {
             "/etc/default/limine",
             "/etc/limine-entry-tool.d/x.conf",
             "/usr/share/limine-entry-tool.d/x.conf",
+            "/etc/limine-snapper-sync.conf",
             "/etc/boot/hooks/pre.d/10-x",
             "/etc/boot/hooks/post.d/90-x",
             "/boot/limine.conf",

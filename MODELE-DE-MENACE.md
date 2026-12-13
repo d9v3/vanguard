@@ -128,7 +128,7 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   refusent ; un fichier spécial, la cible illisible d'un lien, une erreur du disque, et tout ce qui n'est pas lu sous
   root sont dits « non lus en entier », sans cause affirmée. Depuis la 0.109, ce que root lance de lui-même est suivi (réglages et modules du noyau de /etc, règles udev,
   crochets de pacman, scripts de NetworkManager, réglages et crochets de Limine, /usr/share/limine-entry-tool.d
-  compris, programmes de /usr/local) et un changement inexpliqué y est élevé. Les comptes (/etc/passwd, /etc/group, /etc/shadow, /etc/gshadow) et
+  et /etc/limine-snapper-sync.conf compris, programmes de /usr/local) et un changement inexpliqué y est élevé. Les comptes (/etc/passwd, /etc/group, /etc/shadow, /etc/gshadow) et
   /etc/ld.so.preload sont suivis mais restent moyens. Limine est reconnu installé par le dossier /usr/share/limine ;
   les autres chargeurs de démarrage (GRUB, systemd-boot…) ne sont pas suivis. Ne sont pas suivis : /usr/lib/pam.d,
   /etc/security, les règles de polkit (/etc/polkit-1/rules.d, /usr/share/polkit-1/rules.d), /etc/doas.conf, ce qu'un

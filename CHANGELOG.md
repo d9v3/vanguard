@@ -219,7 +219,8 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   (/etc/pacman.d/hooks, /usr/share/libalpm/hooks), les scripts de NetworkManager (dispatcher.d et ses sous-dossiers),
   la configuration de Limine (limine.conf sous EFI/limine, EFI/BOOT, boot/limine, boot, limine ou à la racine de
   /boot, /efi et /boot/efi ; un programme EFI de Limine placé dans un autre dossier de EFI/ n'est pas suivi ;
-  /etc/default/limine et les réglages de limine-entry-tool (/usr/share/limine-entry-tool.d compris), qui écrivent la ligne de démarrage du noyau, et ses
+  /etc/default/limine et les réglages de limine-entry-tool (/usr/share/limine-entry-tool.d compris), qui écrivent la ligne de démarrage du noyau,
+  /etc/limine-snapper-sync.conf (ses commandes d'avant et d'après l'écriture de limine.conf sont lancées en root), et ses
   crochets /etc/boot/hooks/pre.d et post.d, lancés en root à chaque noyau installé), /usr/local/sbin et
   /usr/local/bin. Un changement inexpliqué là est élevé et nommé en tête, comme sudoers et PAM. Un fichier identique à
   ce que son paquet a installé (Vanguard compare lui-même les octets qu'il lit à l'empreinte que garde la base de
