@@ -269,7 +269,10 @@ example, finds it, to rebuild it if needed.
   `forwarding`, as the kernel judges it; unreadable: named not read), is reported with its value, except when
   `default`, weak itself, covers it by its fix, and without being fixed (not yet: fixing it would change the command run as administrator). It now names all it covers
   (SYN, ICMP redirects, source filter, source routing). ICMP redirects and source routing are judged as the kernel
-  reads them, as yes or no: 2 or -1 count as 1, weak like it.
+  reads them, as yes or no: 2 or -1 count as 1, weak like it. The source filter (`rp_filter` of `default`) is weak
+  at 0 or below (the kernel keeps -1, which filters nothing), and the magic keys (`kernel.sysrq`, a bit mask) as soon
+  as they allow everything (1, or a negative) or a function outside the safe value 176 (sync, remount read-only,
+  reboot).
 
 ## December 7, 2026: version 0.108.1
 

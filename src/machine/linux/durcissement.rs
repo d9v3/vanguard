@@ -75,12 +75,20 @@ pub(super) const DURCISSEMENT: &[(&str, i64, (&str, &str))] = &[
 /// Quand la valeur lue d'un réglage de `INTERDITS` est risquée.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Risque {
-    /// Cette valeur exacte : les autres en sont d'autres réglages (sysrq à 176 ou 16, suid_dumpable à 2,
-    /// rp_filter à 1 ou 2).
+    /// Cette valeur exacte : les autres en sont d'autres réglages (suid_dumpable à 2 ; ldisc_autoload n'admet que 0
+    /// et 1).
     Exacte(i64),
     /// Toute valeur non nulle : le noyau lit ce réglage en booléen (IN_DEV_ANDCONF, IN_DEV_ORCONF de
     /// include/linux/inetdevice.h) et en accepte tout entier ; 2 ou -1 y valent 1.
     NonNul,
+    /// Toute valeur à ce seuil ou en dessous : rp_filter, dont le noyau prend le plus grand de `all` et de l'interface
+    /// (IN_DEV_RPFILTER) ; il garde un négatif tel quel (preuves/es-2-p6-noyau-03.txt), qui ne filtre rien.
+    AuPlus(i64),
+    /// Un masque de bits (kernel.sysrq, Documentation/admin-guide/sysrq.rst : 1 permet toutes les fonctions, au-delà
+    /// chaque bit en permet une ; le noyau teste `sysrq_enabled == 1 || (sysrq_enabled & masque)`) : risqué si la
+    /// valeur vaut 1 ou lève un bit hors de ce masque sûr (176 : sync, remontage en lecture seule, redémarrage) ; un
+    /// négatif lève tous les bits.
+    HorsMasque(i64),
 }
 
 impl Risque {
@@ -89,6 +97,8 @@ impl Risque {
         match self {
             Risque::Exacte(r) => v == r,
             Risque::NonNul => v != 0,
+            Risque::AuPlus(r) => v <= r,
+            Risque::HorsMasque(sur) => v == 1 || v & !sur != 0,
         }
     }
 }
@@ -117,7 +127,7 @@ pub(super) const INTERDITS: &[(&str, Risque, i64, (&str, &str))] = &[
     ),
     (
         "kernel/sysrq",
-        Risque::Exacte(1),
+        Risque::HorsMasque(176),
         176,
         (
             "les touches magiques du noyau ne tuent ni ne vident la mémoire",
@@ -180,7 +190,7 @@ pub(super) const INTERDITS: &[(&str, Risque, i64, (&str, &str))] = &[
     ),
     (
         "net/ipv4/conf/default/rp_filter",
-        Risque::Exacte(0),
+        Risque::AuPlus(0),
         2,
         (
             "les paquets à l'adresse d'origine impossible sont écartés",
@@ -1030,10 +1040,13 @@ mod tests {
 
     #[test]
     fn reglages_du_noyau() {
-        // 2 partout, sauf les réglages lus en booléen (`Risque::NonNul`), où 0 seul est sûr.
+        // 2 partout, sauf les réglages lus en booléen (`Risque::NonNul`), où 0 seul est sûr, et sysrq (un masque de
+        // bits), à sa valeur sûre.
         let fort = |c: &str| {
             if INTERDITS.iter().any(|i| i.0 == c && i.1 == Risque::NonNul) {
                 0
+            } else if c == "kernel/sysrq" {
+                176
             } else {
                 2
             }
@@ -1074,6 +1087,18 @@ mod tests {
         let faibles = reglages_faibles(lu(1, 1));
         let noms: Vec<(&str, i64)> = faibles.iter().map(|f| (f.0, f.2)).collect();
         assert_eq!(noms, [("fs/suid_dumpable", 0), ("kernel/sysrq", 176)]);
+        // Passe 6 (P5-noyau-03) : sysrq est un masque de bits (sysrq.rst) ; un bit hors de 176 (tuer, vider la mémoire,
+        // 0x1ff : tout) ou un négatif (tous les bits) est faible ; 0, 16, 176 et leurs sous-masques non.
+        for (sysrq, faible) in [
+            (-1, true),
+            (0x1ff, true),
+            (64, true),
+            (8, true),
+            (0, false),
+            (128, false),
+        ] {
+            assert_eq!(!reglages_faibles(lu(0, sysrq)).is_empty(), faible, "sysrq = {sysrq}");
+        }
         // Réseau : valeurs d'origine du noyau (redirections acceptées, filtre coupé) contre celles d'un système durci ;
         // le filtre strict (1) n'est jamais relâché.
         let reseau = |redirections: i64, filtre: i64| {
@@ -1097,6 +1122,22 @@ mod tests {
             })
         });
         assert_eq!(all_strict, []);
+        // Passe 6 (P5-noyau-03) : le noyau garde -1 dans rp_filter (preuves/es-2-p6-noyau-03.txt) et prend le plus
+        // grand de all et de l'interface : -1 avec all à 0, aucun filtre ; avec all à 2, filtré.
+        let filtre = |default: i64, all: i64| {
+            reglages_faibles(move |c| {
+                Some(match c {
+                    "net/ipv4/conf/default/rp_filter" => default,
+                    "net/ipv4/conf/all/rp_filter" => all,
+                    _ => fort(c),
+                })
+            })
+        };
+        assert_eq!(
+            filtre(-1, 0).iter().map(|f| f.0).collect::<Vec<_>>(),
+            ["net/ipv4/conf/default/rp_filter"]
+        );
+        assert!(filtre(-1, 2).is_empty() && filtre(3, 0).is_empty());
         let noms: Vec<(&str, i64)> = reseau(1, 0).iter().map(|f| (f.0, f.2)).collect();
         assert_eq!(
             noms,
@@ -1566,8 +1607,9 @@ mod tests {
                 );
             }
         }
-        // Les autres gardent leur valeur exacte.
-        for (cle, v) in [("kernel/sysrq", 2), ("fs/suid_dumpable", 2)] {
+        // Les autres gardent leur jugement : suid_dumpable sa valeur exacte, sysrq son masque (16, sous-masque de 176,
+        // est sûr ; 2, la console, hors de lui, ne l'est plus depuis la passe 6).
+        for (cle, v) in [("kernel/sysrq", 16), ("fs/suid_dumpable", 2)] {
             let c = noyau_selon(Groupe::Memoire, avec(cle, v), &vide, &vide);
             assert!(c.probleme.is_none(), "{cle} = {v} : {}", c.message);
         }

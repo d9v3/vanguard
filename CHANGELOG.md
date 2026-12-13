@@ -280,6 +280,9 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   `default`, lui-même faible, la couvre par sa correction, et sans être corrigée (pas encore : la corriger changerait la commande lancée en administrateur). Elle dit maintenant tout
   ce qu'elle couvre (SYN, redirections ICMP, filtre d'origine, routage par la source). Les redirections ICMP et le
   routage par la source sont jugés comme le noyau les lit, en oui ou non : 2 ou -1 y valent 1, faibles comme lui.
+  Le filtre d'origine (`rp_filter` de `default`) est faible à 0 ou en dessous (le noyau garde -1, qui ne filtre rien),
+  et les touches magiques (`kernel.sysrq`, un masque de bits) dès qu'elles permettent tout (1, ou un négatif) ou une
+  fonction hors de la valeur sûre 176 (synchroniser, remonter en lecture seule, redémarrer).
 
 ## 7 décembre 2026 : version 0.108.1
 
