@@ -187,7 +187,16 @@ pub(crate) fn sysctl_pose_par_vanguard(chemin: &str, contenu: &[u8]) -> bool {
     POSES
         .iter()
         .any(|f| matches!(f.forme, Forme::Sysctl) && f.chemin == chemin)
-        && std::str::from_utf8(contenu).is_ok_and(|t| contenu_admis(Forme::Sysctl, t))
+        && std::str::from_utf8(contenu).is_ok_and(|t| t.is_ascii() && contenu_admis(Forme::Sysctl, t))
+}
+
+/// Un texte de réglages du noyau qui se coupe en lignes pareil en Rust et pour systemd-sysctl : aucun caractère de
+/// contrôle autre que la tabulation et la fin de ligne. systemd coupe aussi une ligne sur \r et sur \0 (vu avec
+/// systemd 262), pas `str::lines` : un commentaire qui en porte un cacherait une ligne appliquée au démarrage. Les
+/// lettres accentuées d'un commentaire restent admises ici (une note remet le fichier d'avant de la personne tel
+/// quel) ; ce que l'intégrité reconnaît comme posé par Vanguard est en plus en ASCII, comme Vanguard l'écrit.
+pub(crate) fn texte_sysctl_sur(t: &str) -> bool {
+    !t.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
 }
 
 /// Un contenu noté pour un fichier posé : une forme que ce fichier peut avoir, sans rien que sudo écrirait d'autre.
@@ -201,16 +210,19 @@ fn contenu_admis(forme: Forme, t: &str) -> bool {
     };
     match forme {
         Forme::Exact(c) => t == c,
-        Forme::Sysctl => lignes_admises(&|l| {
-            l.split_once('=').is_some_and(|(k, v)| {
-                let (k, v) = (k.trim(), v.trim());
-                !k.is_empty()
-                    && k.chars().all(|c| c.is_ascii_alphanumeric() || "._-/*".contains(c))
-                    && !v.is_empty()
-                    && v.chars().all(|c| c.is_ascii_digit() || " \t-".contains(c))
-                    && ligne_sysctl_posee(&k.replace('.', "/"), v)
-            })
-        }),
+        Forme::Sysctl => {
+            texte_sysctl_sur(t)
+                && lignes_admises(&|l| {
+                    l.split_once('=').is_some_and(|(k, v)| {
+                        let (k, v) = (k.trim(), v.trim());
+                        !k.is_empty()
+                            && k.chars().all(|c| c.is_ascii_alphanumeric() || "._-/*".contains(c))
+                            && !v.is_empty()
+                            && v.chars().all(|c| c.is_ascii_digit() || " \t-".contains(c))
+                            && ligne_sysctl_posee(&k.replace('.', "/"), v)
+                    })
+                })
+        }
         Forme::Sshd => lignes_admises(&|l| {
             l.split_once(' ').is_some_and(|(d, v)| {
                 !v.is_empty()

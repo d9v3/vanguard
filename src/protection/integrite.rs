@@ -875,10 +875,14 @@ fn pose_par_vanguard(chemin: &str, contenu: &[u8]) -> bool {
 }
 
 /// Le fichier de durcissement du noyau tel que Vanguard l'écrit : des lignes « clé = valeur » d'une clé du durcissement
-/// à sa valeur sûre (`valeur_durcie`), des commentaires et des lignes vides, rien d'autre.
+/// à sa valeur sûre (`valeur_durcie`), des commentaires et des lignes vides, rien d'autre. Que de l'ASCII, sans
+/// caractère de contrôle caché (`texte_sysctl_sur`) : sinon un commentaire pourrait cacher une ligne que
+/// systemd-sysctl applique.
 #[cfg(target_os = "linux")]
 fn sysctl_durci(t: &str) -> bool {
     t.len() <= 8 << 10
+        && t.is_ascii()
+        && crate::optimiser::linux::texte_sysctl_sur(t)
         && t.lines().map(str::trim).all(|l| {
             l.is_empty()
                 || l.starts_with('#')
@@ -1866,6 +1870,33 @@ mod tests {
         // Un fichier qui n'est plus là : rien.
         std::fs::remove_file(&regle).unwrap();
         assert!(expliquer_selon(&e, &etat(&b3(contenu)), base(Sha256(sha))).is_empty());
+    }
+
+    /// Lot ES-2, passe 2 (P1-explique-02) : systemd-sysctl coupe une ligne sur \r et sur \0 (preuve : systemd 262), pas
+    /// Rust. Un commentaire qui en porte un cache une ligne appliquée au démarrage : jamais reconnu comme posé par
+    /// Vanguard, ni dans son fichier du noyau, ni dans celui des jeux ; rien d'autre que de l'ASCII non plus.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sysctl_coupe_comme_systemd() {
+        use crate::machine::linux::SYSCTL_VANGUARD;
+        let jeux = "/etc/sysctl.d/80-vanguard-jeux.conf";
+        for (chemin, sain) in [
+            (SYSCTL_VANGUARD, "kernel.kptr_restrict = 1\n"),
+            (jeux, "vm.max_map_count = 2147483642\n"),
+        ] {
+            assert!(pose_par_vanguard(chemin, sain.as_bytes()), "{chemin}");
+            for cache in ["\r", "\0", "\x0b", "\x0c", "\x1b", "\x7f"] {
+                let piege = format!("# x{cache}kernel.core_pattern=|/x\n{sain}");
+                assert!(!pose_par_vanguard(chemin, piege.as_bytes()), "{chemin} {piege:?}");
+            }
+            let accent = format!("# réglé\n{sain}");
+            assert!(!pose_par_vanguard(chemin, accent.as_bytes()), "{chemin}");
+            let tabulation = format!("#\tVanguard\n{}", sain.replace(" = ", "\t=\t"));
+            assert!(
+                pose_par_vanguard(chemin, tabulation.as_bytes()),
+                "{chemin} {tabulation:?}"
+            );
+        }
     }
 
     /// Lot ES-2 : le lien avec le paquet, sur le vrai gestionnaire de paquets (lecture seule) : un programme du système
