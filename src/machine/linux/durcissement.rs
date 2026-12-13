@@ -72,6 +72,27 @@ pub(super) const DURCISSEMENT: &[(&str, i64, (&str, &str))] = &[
     ),
 ];
 
+/// Quand la valeur lue d'un réglage de `INTERDITS` est risquée.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Risque {
+    /// Cette valeur exacte : les autres en sont d'autres réglages (sysrq à 176 ou 16, suid_dumpable à 2,
+    /// rp_filter à 1 ou 2).
+    Exacte(i64),
+    /// Toute valeur non nulle : le noyau lit ce réglage en booléen (IN_DEV_ANDCONF, IN_DEV_ORCONF de
+    /// include/linux/inetdevice.h) et en accepte tout entier ; 2 ou -1 y valent 1.
+    NonNul,
+}
+
+impl Risque {
+    /// La valeur lue `v` est-elle risquée ?
+    pub(super) fn risquee(self, v: i64) -> bool {
+        match self {
+            Risque::Exacte(r) => v == r,
+            Risque::NonNul => v != 0,
+        }
+    }
+}
+
 /// Réglages dont une valeur précise est risquée, sans que « plus haut » veuille dire « plus sûr » : (réglage, valeur
 /// risquée, valeur sûre écrite à sa place, rôle).
 ///
@@ -84,10 +105,10 @@ pub(super) const DURCISSEMENT: &[(&str, i64, (&str, &str))] = &[
 /// suffirait, `default` l'est aussi pour qu'un `all` remis à 1 plus tard ne rouvre pas les interfaces à venir.
 /// `dev.tty.ldisc_autoload` à 0 : seul un programme qui a le droit de charger des modules (CAP_SYS_MODULE) fait encore
 /// charger une discipline de ligne de terminal absente (drivers/tty/tty_ldisc.c), une porte connue des failles.
-pub(super) const INTERDITS: &[(&str, i64, i64, (&str, &str))] = &[
+pub(super) const INTERDITS: &[(&str, Risque, i64, (&str, &str))] = &[
     (
         "fs/suid_dumpable",
-        1,
+        Risque::Exacte(1),
         0,
         (
             "un programme root qui plante ne laisse pas sa mémoire lisible par tous",
@@ -96,7 +117,7 @@ pub(super) const INTERDITS: &[(&str, i64, i64, (&str, &str))] = &[
     ),
     (
         "kernel/sysrq",
-        1,
+        Risque::Exacte(1),
         176,
         (
             "les touches magiques du noyau ne tuent ni ne vident la mémoire",
@@ -105,7 +126,7 @@ pub(super) const INTERDITS: &[(&str, i64, i64, (&str, &str))] = &[
     ),
     (
         "dev/tty/ldisc_autoload",
-        1,
+        Risque::Exacte(1),
         0,
         (
             "un programme ne fait pas charger au noyau de vieux modules de terminal ; rare : un outil de ligne série lancé sans root doit avoir son module déjà chargé",
@@ -114,7 +135,7 @@ pub(super) const INTERDITS: &[(&str, i64, i64, (&str, &str))] = &[
     ),
     (
         "net/ipv4/conf/all/accept_redirects",
-        1,
+        Risque::NonNul,
         0,
         (
             "le réseau ne peut pas détourner le trafic par des redirections ICMP",
@@ -123,7 +144,7 @@ pub(super) const INTERDITS: &[(&str, i64, i64, (&str, &str))] = &[
     ),
     (
         "net/ipv4/conf/default/accept_redirects",
-        1,
+        Risque::NonNul,
         0,
         (
             "les interfaces réseau sans réglage propre (et celles à venir) suivent les redirections ICMP",
@@ -132,7 +153,7 @@ pub(super) const INTERDITS: &[(&str, i64, i64, (&str, &str))] = &[
     ),
     (
         "net/ipv6/conf/default/accept_redirects",
-        1,
+        Risque::NonNul,
         0,
         (
             "pareil en IPv6 pour les interfaces à venir",
@@ -141,7 +162,7 @@ pub(super) const INTERDITS: &[(&str, i64, i64, (&str, &str))] = &[
     ),
     (
         "net/ipv4/conf/all/accept_source_route",
-        1,
+        Risque::NonNul,
         0,
         (
             "un paquet ne choisit pas lui-même son chemin à travers l'ordinateur (routage par la source)",
@@ -150,7 +171,7 @@ pub(super) const INTERDITS: &[(&str, i64, i64, (&str, &str))] = &[
     ),
     (
         "net/ipv4/conf/default/accept_source_route",
-        1,
+        Risque::NonNul,
         0,
         (
             "valeur reprise par les interfaces sans réglage propre ; sans effet tant que all reste à 0",
@@ -159,7 +180,7 @@ pub(super) const INTERDITS: &[(&str, i64, i64, (&str, &str))] = &[
     ),
     (
         "net/ipv4/conf/default/rp_filter",
-        0,
+        Risque::Exacte(0),
         2,
         (
             "les paquets à l'adresse d'origine impossible sont écartés",
@@ -174,21 +195,23 @@ pub(super) const INTERDITS: &[(&str, i64, i64, (&str, &str))] = &[
 /// le saute sans erreur avec --system. Tout de suite, une boucle sur /proc le fait partout.
 pub(super) const REDIRECTIONS_IPV6: &str = "net/ipv6/conf/*/accept_redirects";
 
-/// Une interface IPv6 qui accepte les redirections, parmi (nom, valeur) ; `all`, `default` et la boucle locale à part.
-pub(super) fn redirections_ipv6(interfaces: &[(String, i64)]) -> bool {
+/// Une interface IPv6 qui accepte les redirections (toute valeur non nulle : `Risque::NonNul`), parmi (nom,
+/// valeur) ; `all`, `default` et la boucle locale à part. La première valeur ainsi lue, pour la dire.
+pub(super) fn redirections_ipv6(interfaces: &[(String, i64)]) -> Option<i64> {
     interfaces
         .iter()
-        .any(|(nom, v)| *v == 1 && !matches!(nom.as_str(), "all" | "default" | "lo"))
+        .find(|(nom, v)| Risque::NonNul.risquee(*v) && !matches!(nom.as_str(), "all" | "default" | "lo"))
+        .map(|(_, v)| *v)
 }
 
-/// Une interface IPv4 réglée elle-même pour suivre les redirections ICMP, parmi (nom, valeur) ; `all`, `default` et la
-/// boucle locale à part (lus clé par clé). Hors routage, le noyau les suit si `all` OU l'interface le permet : `all` et
-/// `default` à 0 ne la ferment pas.
-pub(super) fn redirections_ipv4(interfaces: &[(String, i64)]) -> Vec<String> {
+/// Les interfaces IPv4 réglées pour suivre les redirections ICMP (toute valeur non nulle : `Risque::NonNul`), avec
+/// leur valeur, parmi (nom, valeur) ; `all`, `default` et la boucle locale à part (lus clé par clé). Hors routage, le
+/// noyau les suit si `all` OU l'interface le permet : `all` et `default` à 0 ne la ferment pas.
+pub(super) fn redirections_ipv4(interfaces: &[(String, i64)]) -> Vec<(String, i64)> {
     interfaces
         .iter()
-        .filter(|(nom, v)| *v == 1 && !matches!(nom.as_str(), "all" | "default" | "lo"))
-        .map(|(nom, _)| nom.clone())
+        .filter(|(nom, v)| Risque::NonNul.risquee(*v) && !matches!(nom.as_str(), "all" | "default" | "lo"))
+        .cloned()
         .collect()
 }
 
@@ -210,14 +233,34 @@ impl Lu {
     }
 }
 
-/// Un réglage de /proc/sys (`racine`), lu. Un « introuvable » ne vaut « absent de ce noyau » que si /proc/sys se
-/// lit (`proc_sys_lu`) : sans lui, rien n'est prouvé absent, le réglage est illisible.
+/// Un réglage de /proc/sys (`racine`), lu. Un « introuvable » ne vaut « absent de ce noyau » que si la famille de la
+/// clé se lit (`famille_lue`) : sans elle, rien n'est prouvé absent, le réglage est illisible.
 fn lire_proc(racine: &Path, chemin: impl AsRef<Path>) -> Lu {
-    match crate::socle::lire_texte(racine.join(chemin)) {
+    let chemin = racine.join(chemin);
+    match crate::socle::lire_texte(&chemin) {
         Ok(t) => t.trim().parse().map_or(Lu::Illisible, Lu::Valeur),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && proc_sys_lu(racine) => Lu::Absent,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && famille_lue(racine, &chemin) => Lu::Absent,
         Err(_) => Lu::Illisible,
     }
+}
+
+/// Le dossier de /proc/sys (`racine`) qui doit se lister, non vide, pour qu'une clé introuvable soit absente de ce
+/// noyau, avec le témoin (`proc_sys_lu`) : net/ipv4 pour une clé IPv4 ; net pour une clé IPv6 (le noyau retire
+/// net/ipv6 entier quand IPv6 est coupé au démarrage : l'exiger rendrait ce réglage voulu « non vérifié » à
+/// jamais) ; sinon le premier dossier (kernel pour Yama, fs, dev). Un /proc/sys/net caché seul (un tmpfs vide posé
+/// dessus) ne fait plus passer le réseau pour absent.
+/// raccourci : un dossier plus bas caché seul (kernel/yama, net/ipv6 sous un net qui se lit) fait encore dire ses
+/// clés absentes de ce noyau ; il faut pour cela poser un bac à sable autour de Vanguard (même principal) ; à
+/// améliorer avec un témoin propre à chaque dossier si un cas réel le demande.
+fn famille_lue(racine: &Path, chemin: &Path) -> bool {
+    let relatif = chemin.strip_prefix(racine).unwrap_or(chemin);
+    let mut parties = relatif.components().map(std::path::Component::as_os_str);
+    let famille = match (parties.next(), parties.next()) {
+        (Some(net), Some(ipv4)) if net == "net" && ipv4 == "ipv4" => racine.join("net/ipv4"),
+        (Some(premier), Some(_)) => racine.join(premier),
+        _ => return false,
+    };
+    proc_sys_lu(racine) && std::fs::read_dir(famille).is_ok_and(|mut e| e.next().is_some())
 }
 
 /// /proc/sys se lit sous `racine` : son témoin, `kernel/ostype`, est dans tout noyau Linux. Sans lui (bac à sable
@@ -235,20 +278,20 @@ fn proc_sys_illisible() -> Constat {
         "Noyau durci",
         crate::modele::Raison::Illisible(PROC_SYS.to_string()),
         tr!(
-            "Réglages du noyau non vérifiés : /proc/sys illisible (caché à Vanguard par un bac à sable ou un conteneur).",
-            "Kernel settings not checked: /proc/sys unreadable (hidden from Vanguard by a sandbox or a container)."
+            "Réglages du noyau non vérifiés : /proc/sys illisible (par exemple caché par un bac à sable ou un conteneur).",
+            "Kernel settings not checked: /proc/sys unreadable (for example hidden by a sandbox or a container)."
         ),
     )
 }
 
 /// Les interfaces réseau d'une famille (« ipv4 », « ipv6 ») et leur `accept_redirects` : celles lues, et le nom de ce
-/// qui n'a pas pu l'être, jamais compté sain. Sans leur dossier (IPv6 coupé au démarrage), aucune, si /proc/sys se lit
-/// (`proc_sys_lu`) ; une interface partie entre-temps, rien.
+/// qui n'a pas pu l'être, jamais compté sain. Sans leur dossier (IPv6 coupé au démarrage), aucune, si leur famille se
+/// lit (`famille_lue`) ; une interface partie entre-temps, rien.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Interfaces {
     pub(super) lues: Vec<(String, i64)>,
     pub(super) non_lues: Vec<String>,
-    /// En IPv4, le `forwarding` propre de chaque interface à `accept_redirects` = 1 : le noyau juge par lui
+    /// En IPv4, le `forwarding` propre de chaque interface à `accept_redirects` non nul : le noyau juge par lui
     /// (IN_DEV_RX_REDIRECTS), pas par `ip_forward`.
     pub(super) forwarding: Vec<(String, Lu)>,
 }
@@ -257,9 +300,10 @@ pub(super) struct Interfaces {
 fn interfaces_dans(racine: &Path, famille: &str) -> Interfaces {
     let toutes = format!("net.{famille}.conf.*.accept_redirects");
     let mut r = Interfaces::default();
-    let entrees = match std::fs::read_dir(racine.join("net").join(famille).join("conf")) {
+    let conf = racine.join("net").join(famille).join("conf");
+    let entrees = match std::fs::read_dir(&conf) {
         Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && proc_sys_lu(racine) => return r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && famille_lue(racine, &conf) => return r,
         Err(_) => {
             r.non_lues.push(toutes);
             return r;
@@ -275,7 +319,7 @@ fn interfaces_dans(racine: &Path, famille: &str) -> Interfaces {
         let nom = e.file_name().to_string_lossy().into_owned();
         match lire_proc(racine, e.path().join("accept_redirects")) {
             Lu::Valeur(v) => {
-                if famille == "ipv4" && v == 1 {
+                if famille == "ipv4" && Risque::NonNul.risquee(v) {
                     r.forwarding
                         .push((nom.clone(), lire_proc(racine, e.path().join("forwarding"))));
                 }
@@ -338,7 +382,7 @@ pub(super) fn reglages_faibles(lire: impl Fn(&str) -> Option<i64>) -> Vec<(&'sta
         if cle == "net/ipv4/conf/default/rp_filter" && lire("net/ipv4/conf/all/rp_filter").is_some_and(|a| a > 0) {
             return None;
         }
-        (v == risquee).then(|| (cle, v, sure, langue(role)))
+        risquee.risquee(v).then(|| (cle, v, sure, langue(role)))
     });
     trop_bas.chain(interdits).collect()
 }
@@ -430,14 +474,15 @@ fn noyau_selon(groupe: Groupe, lire: impl Fn(&str) -> Lu, ipv6_lues: &Interfaces
             None
         }
     });
-    let ipv6 = reseau && redirections_ipv6(&ipv6_lues.lues);
-    if ipv6 {
+    let ipv6_lue = redirections_ipv6(&ipv6_lues.lues).filter(|_| reseau);
+    let ipv6 = ipv6_lue.is_some();
+    if let Some(v) = ipv6_lue {
         let role = if crate::langue::anglais() {
             "network interfaces in IPv6 do not follow ICMP redirects"
         } else {
             "les interfaces réseau en IPv6 ne suivent pas les redirections ICMP"
         };
-        faibles.push((REDIRECTIONS_IPV6, 1, 0, role));
+        faibles.push((REDIRECTIONS_IPV6, v, 0, role));
     }
     // Un réglage que la lecture n'a pas donné n'est ni faible ni sûr : absent de ce noyau, il est nommé (rien à y
     // régler si la fonction manque, protection non couverte sinon : `fonction_absente`) ; illisible, il rend le
@@ -454,18 +499,21 @@ fn noyau_selon(groupe: Groupe, lire: impl Fn(&str) -> Lu, ipv6_lues: &Interfaces
         non_lus.extend(ipv6_lues.non_lues.iter().cloned());
         non_lus.extend(ipv4_lues.non_lues.iter().cloned());
         // Le noyau juge chaque interface par son propre `forwarding` (IN_DEV_RX_REDIRECTS) : à 0, elle suit une
-        // redirection si `all` OU elle le permet ; à 1, seulement si `all` ET elle (`all` déjà jugé). Si `default`
-        // vaut 1, l'interface à 1 le suit peut-être seulement : la correction de `default` la ferme, elle n'est pas
-        // dite à part. « Réglage propre » seulement quand `default` est lu à 0.
+        // redirection si `all` OU elle le permet ; non nul, seulement si `all` ET elle (`all` déjà jugé). Elle est
+        // dite, sauf dans le seul cas où `default`, lu « oui », est déjà compté faible : l'interface le suit peut-être
+        // seulement, et sa correction la ferme. Toute autre valeur de `default` (0, absent, illisible) ne la couvre
+        // pas. « Réglage propre » seulement quand `default` est lu à 0.
         let default = lu("net/ipv4/conf/default/accept_redirects");
-        for nom in redirections_ipv4(&ipv4_lues.lues) {
+        let couverte = matches!(default, Lu::Valeur(v) if Risque::NonNul.risquee(v))
+            && faibles.iter().any(|f| f.0 == "net/ipv4/conf/default/accept_redirects");
+        for (nom, v) in redirections_ipv4(&ipv4_lues.lues) {
             let forwarding = ipv4_lues.forwarding.iter().find(|(n, _)| *n == nom).map(|(_, f)| *f);
-            match (forwarding, default) {
-                (Some(Lu::Valeur(0)), Lu::Valeur(0)) => interfaces_faibles.push((nom, true)),
-                (Some(Lu::Valeur(0)), Lu::Absent | Lu::Illisible) => interfaces_faibles.push((nom, false)),
-                // L'interface route (son forwarding à 1), ou `default` à 1 que sa correction ferme.
-                (Some(Lu::Valeur(_)), _) => {}
-                (None | Some(Lu::Absent | Lu::Illisible), _) => {
+            match forwarding {
+                Some(Lu::Valeur(0)) if couverte => {}
+                Some(Lu::Valeur(0)) => interfaces_faibles.push((nom, v, default == Lu::Valeur(0))),
+                // L'interface route (son forwarding non nul).
+                Some(Lu::Valeur(_)) => {}
+                None | Some(Lu::Absent | Lu::Illisible) => {
                     non_lus.push(format!("net.ipv4.conf.{}.forwarding", crate::ui::affichable(&nom)));
                 }
             }
@@ -499,15 +547,17 @@ fn noyau_selon(groupe: Groupe, lire: impl Fn(&str) -> Lu, ipv6_lues: &Interfaces
             );
         }
         if protection_absente {
-            return alerte(
-                "Noyau durci",
-                Niveau::Info,
+            // « Les autres réglages lus » seulement s'il y en a un : tout le groupe absent n'a rien de correct.
+            let message = if absents.len() < cles.len() {
                 trf!(
                     "{} Les autres réglages lus sont corrects.",
                     "{} The other settings read are correct.",
                     absents_dits.trim_start()
-                ),
-            );
+                )
+            } else {
+                absents_dits.trim_start().to_string()
+            };
+            return alerte("Noyau durci", Niveau::Info, message);
         }
         return ok("Noyau durci", format!("{}{absents_dits}", groupe.sain()));
     }
@@ -569,7 +619,7 @@ fn dire_absents(absents: &[String]) -> String {
 fn juger_noyau(
     faibles: &[(&str, i64, i64, &str)],
     ipv6: bool,
-    interfaces: &[(String, bool)],
+    interfaces: &[(String, i64, bool)],
     non_lus: &[String],
     absents: &[String],
 ) -> Constat {
@@ -594,16 +644,16 @@ fn juger_noyau(
     let liste: Vec<String> = faibles
         .iter()
         .map(|(c, v, _, r)| format!("{} = {v} ({r})", c.replace('/', ".")))
-        .chain(interfaces.iter().map(|(i, propre)| {
+        .chain(interfaces.iter().map(|(i, v, propre)| {
             format!(
-                "net.ipv4.conf.{}.accept_redirects = 1 ({})",
+                "net.ipv4.conf.{}.accept_redirects = {v} ({})",
                 crate::ui::affichable(i),
                 role(*propre)
             )
         }))
         .collect();
     let mut message = trf!("Réglages faibles : {}.", "Weak settings: {}.", liste.join(", "));
-    if interfaces.iter().any(|(_, propre)| *propre) {
+    if interfaces.iter().any(|(_, _, propre)| *propre) {
         message += tr!(
             " Vanguard ne corrige pas encore le réglage propre d'une interface : à remettre à 0 là où il a été posé (un fichier de /etc/sysctl.d, l'outil réseau).",
             " Vanguard does not fix an interface's own setting yet: set it back to 0 where it was set (a file in /etc/sysctl.d, the network tool)."
@@ -959,7 +1009,15 @@ mod tests {
 
     #[test]
     fn reglages_du_noyau() {
-        let lu = |c: &str| Some(if c == "kernel/kptr_restrict" { 0 } else { 2 });
+        // 2 partout, sauf les réglages lus en booléen (`Risque::NonNul`), où 0 seul est sûr.
+        let fort = |c: &str| {
+            if INTERDITS.iter().any(|i| i.0 == c && i.1 == Risque::NonNul) {
+                0
+            } else {
+                2
+            }
+        };
+        let lu = |c: &str| Some(if c == "kernel/kptr_restrict" { 0 } else { fort(c) });
         let faibles = reglages_faibles(lu);
         assert_eq!(faibles.len(), 1);
         assert_eq!(faibles[0].0, "kernel/kptr_restrict");
@@ -969,14 +1027,15 @@ mod tests {
                 if c.starts_with("fs/protected_") && c != "fs/protected_symlinks" && c != "fs/protected_hardlinks" {
                     0
                 } else {
-                    2
+                    fort(c)
                 },
             )
         });
         let noms: Vec<&str> = tmp.iter().map(|f| f.0).collect();
         assert_eq!(noms, ["fs/protected_fifos", "fs/protected_regular"]);
         // Compteurs du processeur : 2 (noyau d'origine) et 3 (Debian) suffisent, 1 ou moins non.
-        let compteurs = |v: i64| reglages_faibles(|c| Some(if c == "kernel/perf_event_paranoid" { v } else { 2 }));
+        let compteurs =
+            |v: i64| reglages_faibles(|c| Some(if c == "kernel/perf_event_paranoid" { v } else { fort(c) }));
         assert!(compteurs(2).is_empty() && compteurs(3).is_empty());
         assert_eq!(compteurs(1)[0].0, "kernel/perf_event_paranoid");
         assert_eq!(compteurs(-1)[0].2, 2);
@@ -986,7 +1045,7 @@ mod tests {
                 Some(match c {
                     "fs/suid_dumpable" => suid,
                     "kernel/sysrq" => sysrq,
-                    _ => 2,
+                    _ => fort(c),
                 })
             }
         };
@@ -1001,7 +1060,7 @@ mod tests {
                 Some(match c {
                     "net/ipv4/conf/all/accept_redirects" | "net/ipv4/conf/default/accept_redirects" => redirections,
                     "net/ipv4/conf/default/rp_filter" | "net/ipv4/conf/all/rp_filter" => filtre,
-                    _ => 2,
+                    _ => fort(c),
                 })
             })
         };
@@ -1013,7 +1072,7 @@ mod tests {
                 "net/ipv4/conf/default/rp_filter"
                 | "net/ipv4/conf/all/accept_redirects"
                 | "net/ipv4/conf/default/accept_redirects" => 0,
-                _ => 2,
+                _ => fort(c),
             })
         });
         assert_eq!(all_strict, []);
@@ -1313,12 +1372,13 @@ mod tests {
                 forwarding: vec![("eth0".into(), Lu::Valeur(0)), ("lo".into(), Lu::Absent)],
             }
         );
-        assert_eq!(redirections_ipv4(&ipv4.lues), ["eth0"]);
+        assert_eq!(redirections_ipv4(&ipv4.lues), [("eth0".to_string(), 1)]);
         assert!(interfaces_dans(&d, "ipv6").forwarding.is_empty(), "IPv4 seulement");
         // Sans le dossier (IPv6 coupé), /proc/sys lisible : rien ; sans /proc/sys (pas de témoin), ou un dossier qui
         // ne se lit pas : nommé.
         let sans_ipv6 = d.join("sans-ipv6");
         std::fs::create_dir_all(sans_ipv6.join("kernel")).unwrap();
+        std::fs::create_dir_all(sans_ipv6.join("net/ipv4")).unwrap();
         std::fs::write(sans_ipv6.join("kernel/ostype"), "Linux\n").unwrap();
         assert_eq!(interfaces_dans(&sans_ipv6, "ipv6"), Interfaces::default());
         assert_eq!(
@@ -1446,6 +1506,153 @@ mod tests {
         assert!(c.message.contains("eth0"), "{}", c.message);
         let en = crate::langue::en_anglais(|| noyau_selon(Groupe::Reseau, sur, &vide, &eth0(Lu::Valeur(0))).message);
         assert!(en.contains("by its own setting") && en.contains("does not fix"), "{en}");
+    }
+
+    /// Lot ES-2, passe 5 (P4-noyau-01, P4-noyau-02, P4-textes-02) : le noyau lit `accept_redirects` (IPv4 et IPv6)
+    /// et `accept_source_route` en booléen (IN_DEV_ANDCONF, IN_DEV_ORCONF) : 2 ou -1 valent « oui », jugés faibles
+    /// comme 1, la valeur lue affichée. Une interface IPv4 à une valeur non nulle, son forwarding à 0, est toujours
+    /// dite, sauf quand `default`, lu « oui », est déjà faible (sa correction la couvre). sysrq et suid_dumpable
+    /// gardent leur valeur exacte.
+    #[test]
+    fn cles_booleennes_jugees_comme_le_noyau() {
+        let sur = |c: &str| {
+            DURCISSEMENT
+                .iter()
+                .find(|d| d.0 == c)
+                .map(|d| d.1)
+                .or_else(|| INTERDITS.iter().find(|i| i.0 == c).map(|i| i.2))
+                .map_or(Lu::Illisible, Lu::Valeur)
+        };
+        let vide = Interfaces::default();
+        let avec = |cle: &'static str, v: i64| move |c: &str| if c == cle { Lu::Valeur(v) } else { sur(c) };
+        for cle in [
+            "net/ipv4/conf/all/accept_redirects",
+            "net/ipv4/conf/default/accept_redirects",
+            "net/ipv6/conf/default/accept_redirects",
+            "net/ipv4/conf/all/accept_source_route",
+            "net/ipv4/conf/default/accept_source_route",
+        ] {
+            for v in [2, -1] {
+                let c = noyau_selon(Groupe::Reseau, avec(cle, v), &vide, &vide);
+                assert_eq!(c.probleme, Some(Niveau::Info), "{cle} = {v} : {}", c.message);
+                assert!(
+                    c.message.contains(&format!("{} = {v} (", cle.replace('/', "."))) && c.correctif.is_some(),
+                    "{}",
+                    c.message
+                );
+            }
+        }
+        // Les autres gardent leur valeur exacte.
+        for (cle, v) in [("kernel/sysrq", 2), ("fs/suid_dumpable", 2)] {
+            let c = noyau_selon(Groupe::Memoire, avec(cle, v), &vide, &vide);
+            assert!(c.probleme.is_none(), "{cle} = {v} : {}", c.message);
+        }
+        // Les interfaces : une valeur non nulle compte, en IPv6 comme en IPv4.
+        let i = |nom: &str, v: i64| (nom.to_string(), v);
+        assert_eq!(redirections_ipv6(&[i("wlan0", 2)]), Some(2));
+        assert_eq!(redirections_ipv6(&[i("lo", 1), i("wlan0", -1)]), Some(-1));
+        assert_eq!(
+            redirections_ipv4(&[i("eth0", 2), i("wlan0", -1), i("lo", 3), i("eth1", 0)]),
+            [("eth0".to_string(), 2), ("wlan0".to_string(), -1)]
+        );
+        let d = crate::essais::Jetable::nouveau("noyau-booleen");
+        for (chemin, valeur) in [
+            ("kernel/ostype", "Linux\n"),
+            ("net/ipv4/conf/eth0/accept_redirects", "2\n"),
+            ("net/ipv4/conf/eth0/forwarding", "0\n"),
+        ] {
+            std::fs::create_dir_all(d.join(chemin).parent().unwrap()).unwrap();
+            std::fs::write(d.join(chemin), valeur).unwrap();
+        }
+        let ipv4 = interfaces_dans(&d, "ipv4");
+        assert_eq!(ipv4.forwarding, [("eth0".to_string(), Lu::Valeur(0))]);
+        // Le cas de la régression : `default` à 2 ou -1, eth0 à 1, son forwarding à 0 : faible, jamais « corrects ».
+        let eth0 = |v: i64| Interfaces {
+            lues: vec![i("eth0", v)],
+            non_lues: Vec::new(),
+            forwarding: vec![("eth0".into(), Lu::Valeur(0))],
+        };
+        for v in [2, -1] {
+            let c = noyau_selon(
+                Groupe::Reseau,
+                avec("net/ipv4/conf/default/accept_redirects", v),
+                &vide,
+                &eth0(1),
+            );
+            assert_eq!(c.probleme, Some(Niveau::Info), "{}", c.message);
+            assert!(
+                c.message
+                    .contains(&format!("net.ipv4.conf.default.accept_redirects = {v} ("))
+                    && !c.message.contains("propre réglage"),
+                "{}",
+                c.message
+            );
+        }
+        // eth0 à 2, `default` à 0 : dite avec sa valeur, « par son propre réglage ».
+        let c = noyau_selon(Groupe::Reseau, sur, &vide, &eth0(2));
+        assert!(
+            c.message
+                .contains("net.ipv4.conf.eth0.accept_redirects = 2 (cette interface suit les redirections ICMP par son propre réglage)"),
+            "{}",
+            c.message
+        );
+    }
+
+    /// Lot ES-2, passe 5 (P4-noyau-03, P4-textes-03, P4-textes-04) : une clé introuvable n'est « absente de ce
+    /// noyau » que si le témoin se lit ET que le dossier de sa famille se liste, non vide (net/ipv4 pour une clé
+    /// IPv4 ; net pour IPv6, que le noyau retire entier quand IPv6 est coupé ; kernel pour Yama ; fs ; dev). Un
+    /// /proc/sys/net caché (vide) rend le réseau non vérifié. « Les autres réglages lus sont corrects » seulement si un
+    /// autre réglage a été lu ; la cause de /proc/sys illisible n'est qu'un exemple.
+    #[test]
+    fn temoin_par_famille() {
+        let d = crate::essais::Jetable::nouveau("noyau-famille");
+        std::fs::create_dir_all(d.join("kernel")).unwrap();
+        std::fs::write(d.join("kernel/ostype"), "Linux\n").unwrap();
+        std::fs::create_dir_all(d.join("net")).unwrap();
+        // net vide (un tmpfs posé dessus) : rien n'y est absent.
+        for cle in ["net/ipv4/tcp_syncookies", "net/ipv6/conf/default/accept_redirects"] {
+            assert_eq!(lire_proc(&d, cle), Lu::Illisible, "{cle}");
+        }
+        assert_eq!(lire_proc(&d, "fs/protected_fifos"), Lu::Illisible);
+        let c = noyau_dans(Groupe::Reseau, &d);
+        assert!(c.probleme.is_some() && !c.verifie, "{}", c.message);
+        assert!(
+            !c.message.contains("absent") && !c.message.contains("corrects"),
+            "{}",
+            c.message
+        );
+        assert_eq!(
+            interfaces_dans(&d, "ipv4").non_lues,
+            ["net.ipv4.conf.*.accept_redirects"]
+        );
+        // net/ipv4 là, sans IPv6 : IPv6 absent de ce noyau, rien à régler ; une clé IPv4 introuvable, absente.
+        std::fs::create_dir_all(d.join("net/ipv4/conf/lo")).unwrap();
+        std::fs::write(d.join("net/ipv4/conf/lo/accept_redirects"), "1\n").unwrap();
+        assert_eq!(lire_proc(&d, "net/ipv6/conf/default/accept_redirects"), Lu::Absent);
+        assert_eq!(lire_proc(&d, "net/ipv4/tcp_syncookies"), Lu::Absent);
+        assert_eq!(interfaces_dans(&d, "ipv6"), Interfaces::default());
+        assert_eq!(lire_proc(&d, "kernel/yama/ptrace_scope"), Lu::Absent);
+        // Tout un groupe absent : la protection est dite, sans « les autres réglages lus ».
+        let vide = Interfaces::default();
+        let c = noyau_selon(Groupe::FichiersPartages, |_| Lu::Absent, &vide, &vide);
+        assert!(
+            c.message.contains("Protection absente de ce noyau") && !c.message.contains("autres réglages"),
+            "{}",
+            c.message
+        );
+        let en =
+            crate::langue::en_anglais(|| noyau_selon(Groupe::FichiersPartages, |_| Lu::Absent, &vide, &vide).message);
+        assert!(!en.contains("other settings"), "{en}");
+        // La cause de /proc/sys illisible : un exemple, pas une certitude.
+        let sans = d.join("sans-proc");
+        let c = noyau_dans(Groupe::Memoire, &sans);
+        assert!(
+            c.message.contains("par exemple caché par un bac à sable"),
+            "{}",
+            c.message
+        );
+        let en = crate::langue::en_anglais(|| noyau_dans(Groupe::Memoire, &sans).message);
+        assert!(en.contains("for example hidden by a sandbox"), "{en}");
     }
 
     /// Chaque correction ajoute ses lignes (jamais le fichier réécrit) : deux règles corrigées ensemble ne
@@ -1744,13 +1951,11 @@ mod tests {
     #[test]
     fn redirections_en_ipv6() {
         let i = |nom: &str, v: i64| (nom.to_string(), v);
-        assert!(!redirections_ipv6(&[
-            i("all", 1),
-            i("default", 1),
-            i("lo", 1),
-            i("eth0", 0)
-        ]));
-        assert!(redirections_ipv6(&[i("all", 0), i("wlan0", 1)]));
-        assert!(!redirections_ipv6(&[]));
+        assert_eq!(
+            redirections_ipv6(&[i("all", 1), i("default", 1), i("lo", 1), i("eth0", 0)]),
+            None
+        );
+        assert_eq!(redirections_ipv6(&[i("all", 0), i("wlan0", 1)]), Some(1));
+        assert_eq!(redirections_ipv6(&[]), None);
     }
 }

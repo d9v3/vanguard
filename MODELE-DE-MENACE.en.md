@@ -42,10 +42,13 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   processes, kernel modules that hide or are unsigned), but a well-made rootkit can lie to the system that asks it.
   Secure Boot is checked and the firmware (BIOS, UEFI) updated after consent, but nothing watches it live. The offered
   kernel hardening (Linux) fixes its global settings; the own setting of an IPv4 interface that follows ICMP redirects
-  (`net.ipv4.conf.<interface>.accept_redirects = 1`, on an interface that does not route itself: its `forwarding` at
+  (`net.ipv4.conf.<interface>.accept_redirects` not zero, on an interface that does not route itself: its `forwarding` at
   0) is reported, not fixed
   (shortcut: fixing it would change the command run as administrator and what the hardening file admits; to do with
-  a step reviewed on its own). io_uring is never turned off by Vanguard: it offers it as steps to follow.
+  a step reviewed on its own). io_uring is never turned off by Vanguard: it offers it as steps to follow. A setting
+  that cannot be found is said missing from this kernel only if /proc/sys and the folder of its family can be read
+  (net/ipv4, net for IPv6, kernel, fs, dev); shortcut: a lower folder hidden alone (kernel/yama, net/ipv6 under a
+  readable net, by a sandbox set around Vanguard) still makes its settings said missing from this kernel.
 - **A new threat, still without a signature.** Detection relies mostly on known lists; what is not on them yet can get
   through. Vanguard complements the system antivirus (Microsoft Defender, ClamAV): it does not replace it.
 - **What Vanguard's engine does not see.** Its verdict (certain, family, suspicious, clean, not checked) comes from

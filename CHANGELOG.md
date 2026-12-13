@@ -264,15 +264,18 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   groupe, et le dit ouvert à vos programmes (information, même marche proposée) si vous en êtes membre (un groupe illisible, des
   groupes non lus ou un bilan lancé en root : non vérifié) ; fermé par le fichier de cette marche, relu et portant
   bien sa ligne, le chemin du retour est rappelé (« et tout autre réglage qui le coupe »). Un réglage du noyau que Vanguard ne peut pas lire
-  (illisible, non numérique, /proc/sys caché par un bac à sable ou un conteneur) n'est plus compté correct : la règle
+  (illisible, non numérique, /proc/sys illisible, par exemple caché par un bac à sable ou un conteneur, ou le dossier
+  de sa famille vide) n'est plus compté correct : la règle
   est non vérifiée et le nomme ; une fonction absente de ce noyau (IPv6 coupé au démarrage, touches magiques,
   compteurs du processeur) est nommée sans alerte, rien à régler ; une protection absente (noyau sans Yama, sans
   `protected_*`, `ldisc_autoload`, `kptr_restrict` ou `tcp_syncookies`) est dite « non couverte » (information,
-  sans correction), jamais comptée correcte.
+  sans correction), jamais comptée correcte, et « les autres réglages lus sont corrects » n'est dit que s'il y en a un.
   LNX-RES-003 lit chaque interface réseau, en IPv6 comme en IPv4 (une interface illisible est nommée non lue) ; une
-  interface IPv4 réglée elle-même pour suivre les redirections ICMP (`default` à 0), qui ne route pas elle-même (son
-  propre `forwarding`, comme le noyau en juge ; illisible : nommé non lu), est signalée sans être corrigée (pas encore : la corriger changerait la commande lancée en administrateur). Elle dit maintenant tout
-  ce qu'elle couvre (SYN, redirections ICMP, filtre d'origine, routage par la source).
+  interface IPv4 réglée elle-même pour suivre les redirections ICMP, qui ne route pas elle-même (son
+  propre `forwarding`, comme le noyau en juge ; illisible : nommé non lu), est signalée avec sa valeur, sauf quand
+  `default`, lui-même faible, la couvre par sa correction, et sans être corrigée (pas encore : la corriger changerait la commande lancée en administrateur). Elle dit maintenant tout
+  ce qu'elle couvre (SYN, redirections ICMP, filtre d'origine, routage par la source). Les redirections ICMP et le
+  routage par la source sont jugés comme le noyau les lit, en oui ou non : 2 ou -1 y valent 1, faibles comme lui.
 
 ## 7 décembre 2026 : version 0.108.1
 
