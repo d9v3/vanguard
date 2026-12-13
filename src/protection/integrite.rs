@@ -657,6 +657,10 @@ fn comparer(reference: &Etat, actuel: &Etat) -> Ecarts {
 /// n'a jamais été comparé : nouvellement suivi, pas « ajouté depuis la référence ». Jamais pour ce qui donne des
 /// droits (`donne_des_droits`, appliqué dans `comparer`) : la 0.108 suivait déjà /etc/sudoers.d et /etc/pam.d, et y
 /// poser un lien reste un ajout élevé, jamais adouci en « nouvellement suivi » (moyen).
+/// raccourci : la règle ne regarde que la forme de l'empreinte, pas la date de l'ajout ; un lien ou un fichier spécial
+/// posé APRÈS la mise à jour (hors de ce qui donne des droits) est aussi dit « nouvellement suivi » (moyen, à
+/// examiner), jamais « ajouté », jusqu'au prochain « vanguard integrite --accepter », qui donne à la référence sa liste
+/// de cibles. À améliorer si la référence apprend un jour la date de la mise à jour.
 fn inconnu_avant_la_0_109(empreinte: &str) -> bool {
     ["lien:", "meta:lien:", "special:"]
         .iter()

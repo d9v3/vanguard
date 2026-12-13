@@ -140,7 +140,12 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   explained too; it is named, not excused. Under a reference taken before 0.109, a file of what root runs is “newly
   tracked” (medium, never compared): as long as “vanguard integrity --accept” has not remade the reference, a file
   added or changed under a newly tracked target, a malicious one included, is said newly tracked (medium) and “worth a
-  look”, never high, even weeks after the update; the hourly notification states it apart, never “modified”. A removed
+  look”, never high, even weeks after the update; the hourly notification states it apart, never “modified”. Likewise,
+  in a folder already tracked, a link to something other than a regular file (a unit's mask, a broken link) or a
+  special file, which 0.108 did not keep, is “newly tracked”, never “added”; shortcut: the rule only sees the form of
+  the fingerprint, not when it was added, so it also holds for such an addition made after the update, until
+  “--accept”; never for what grants rights (sudoers, PAM), which 0.108 already tracked: such an addition there stays
+  “added”, high. A removed
   file is never explained, nor a file Vanguard does not read in full (size and date only). A link
   to a regular file is tracked by its target's content and by its written target: redirecting it to an identical copy
   elsewhere is seen (under a reference taken before 0.109, which only kept the content, its written target is only

@@ -150,7 +150,12 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   Sous une référence prise avant la 0.109, un fichier de ce que root lance est « nouvellement suivi » (moyen, jamais
   comparé) : tant que « vanguard integrite --accepter » n'a pas refait la référence, un fichier ajouté ou changé sous
   une cible nouvellement suivie, malveillant compris, est dit nouvellement suivi (moyen) et « à examiner », jamais
-  élevé, même des semaines après la mise à jour ; la notification horaire le dit à part, jamais « modifié ». Un fichier
+  élevé, même des semaines après la mise à jour ; la notification horaire le dit à part, jamais « modifié ». De même,
+  dans un dossier déjà suivi, un lien vers autre chose qu'un fichier ordinaire (le masque d'une unité, un lien cassé)
+  ou un fichier spécial, que la 0.108 ne gardait pas, est « nouvellement suivi », jamais « ajouté » ; raccourci : la
+  règle ne voit que la forme de l'empreinte, pas la date de l'ajout, et vaut donc aussi pour un tel ajout fait après la
+  mise à jour, jusqu'à « --accepter » ; jamais pour ce qui donne des droits (sudoers, PAM), que la 0.108 suivait déjà :
+  un tel ajout y reste « ajouté », élevé. Un fichier
   supprimé ne s'explique jamais, ni un fichier que Vanguard ne lit pas en entier (taille et date seulement). Un lien
   vers un fichier ordinaire est suivi par le contenu de sa cible et par sa cible écrite : le rediriger vers une copie
   identique ailleurs se voit (sous une référence d'avant la 0.109, qui ne gardait que le contenu, sa cible écrite
