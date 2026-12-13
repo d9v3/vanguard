@@ -341,6 +341,8 @@ fn chemin_de(cle: &str) -> PathBuf {
             } else if let Some((hexa, suite)) = reste.strip_prefix(b"x").and_then(|r| r.split_at_checked(2))
                 && let Some(v) = std::str::from_utf8(hexa)
                     .ok()
+                    // Deux chiffres hexadécimaux exactement : `from_str_radix` admettrait un « + » en tête.
+                    .filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit()))
                     .and_then(|h| u8::from_str_radix(h, 16).ok())
             {
                 octets.push(v);
@@ -365,6 +367,7 @@ fn chemin_de(cle: &str) -> PathBuf {
             let demi = apres
                 .get(1..6)
                 .and_then(|m| m.strip_suffix('>'))
+                .filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit()))
                 .and_then(|h| u16::from_str_radix(h, 16).ok());
             if let Some(d) = demi {
                 large.push(d);
@@ -1676,8 +1679,10 @@ fn lien_tel_que_pose(f: &Path, cible_lue: &str, posee: &[u8]) -> bool {
 /// cible écrite remplacée par un lien vers un autre programme de paquet, intact, changerait ce que le crochet lance
 /// sans qu'aucun contenu ne change. Seul ce dernier maillon est exigé : les dossiers au-dessus de la cible peuvent être
 /// des liens du système (/bin vers usr/bin, /lib vers usr/lib) que le paquet ne pose pas comme lien de ce fichier, et
-/// les refuser rendrait inexplicable tout lien écrit vers /bin. Un dossier parent re-pointé vers un autre dossier de
-/// paquet reste possible (dit dans MODELE-DE-MENACE).
+/// les refuser rendrait inexplicable tout lien écrit vers /bin.
+/// raccourci : un dossier au-dessus de la cible, ou le dossier du lien lui-même pour une cible relative, re-pointé
+/// par root vers un autre dossier de paquet n'est pas vu, sinon par le chemin montré (dit dans MODELE-DE-MENACE) ;
+/// peser le fait qu'un dossier suivi est devenu un lien serait un autre lot.
 #[cfg(target_os = "linux")]
 fn cible_directe(f: &Path, resolue: &Path) -> bool {
     let Ok(ecrite) = std::fs::read_link(f) else {
@@ -4051,6 +4056,9 @@ mod tests {
             let vrai = OsStr::from_bytes(brut);
             assert_eq!(chemin_de(&sans_perte(vrai)).as_os_str(), vrai, "{}", vrai.display());
         }
+        // Passe 6 (P5-noms-liens-07) : deux chiffres hexadécimaux exactement, jamais un « + » (forme que `sans_perte`
+        // ne produit pas) : gardé tel quel.
+        assert_eq!(chemin_de("/etc/a\\x+f\0").as_os_str(), OsStr::new("/etc/a\\x+f"));
         // Un lien vers un fichier, re-pointé vers une copie identique qui ne diffère que par un octet hors UTF-8 :
         // changé. Pareil pour un lien cassé (forme « lien: »).
         let lien = d.join("90-x");
@@ -4082,6 +4090,8 @@ mod tests {
         assert_eq!(cle, "C:\\<d800>a<dfff>");
         assert_eq!(chemin_de(&cle).as_os_str(), vrai.as_os_str());
         assert_eq!(chemin_de("C:\\Windows\\a b"), PathBuf::from("C:\\Windows\\a b"));
+        // Passe 6 (P5-noms-liens-07) : quatre chiffres hexadécimaux exactement, jamais un « + ».
+        assert_eq!(chemin_de("C:\\<+d80>"), PathBuf::from("C:\\<+d80>"));
     }
 
     /// Lot ES-2, passe 5 (P4-textes-01, P4-liens-03) : un nom en UTF-8 garde la forme qu'il avait dans une référence
@@ -4099,7 +4109,8 @@ mod tests {
         let lien = suivi.join("b\\x2dc.mount");
         symlink(&unite, &lien).unwrap();
         let actuel = etat_de(std::slice::from_ref(&suivi));
-        // La référence telle que la 0.108 l'écrivait : chaque nom et chaque cible par display().
+        // Noms et cibles écrits par display(), comme avant la passe 4 (la 0.108, elle, ne gardait que le contenu d'un
+        // lien, « b3:… » seul : ce cas passe par la tolérance de `meme_empreinte`, essayée à part).
         let ancienne: Etat = [
             (unite.display().to_string(), empreinte(&unite).unwrap()),
             (

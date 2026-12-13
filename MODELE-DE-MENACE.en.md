@@ -151,7 +151,7 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   package installed (same bytes, like a file), its written target pointing directly at that file (a regular file, not
   another link); it is then said “link set by package X, target C identical to package Y”, the resolved path shown.
   Shortcut: only this last link of the chain is required, as system folders are often links (/bin to usr/bin); a
-  folder above the target pointed by root at another folder where an intact package file has the same name is not
+  folder above the target, or the link's own folder for a relative target, pointed by root at another folder where an intact package file has the same name is not
   seen, except through the path shown. A target of no package, without a fingerprint in its database or changed outside its package (a Limine hook
   whose program is replaced, the link intact) explains nothing: high if root runs it. Under dpkg, a link is never
   explained. A link to something other than a regular file (a mask to /dev/null, a broken link)
