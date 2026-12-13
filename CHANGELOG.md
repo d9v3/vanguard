@@ -238,12 +238,17 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   sa référence, ces fichiers sont dits « nouvellement suivis depuis la 0.109 » au premier bilan (moyen, jamais
   comparés, sans fausse alerte élevée) ; après examen, « vanguard integrite --accepter » les prend dans la référence.
 - **Noyau (Linux) : deux réglages de plus dans le durcissement, et io_uring proposé.** `dev.tty.ldisc_autoload` (un
-  programme ne fait plus charger de vieux modules de terminal) et `net.ipv4.conf.all/default.accept_source_route`
-  (routage par la source) rejoignent le durcissement proposé, corrigés comme les autres dans
-  /etc/sysctl.d/99-vanguard.conf. Nouvelle règle LNX-NOY-009 : io_uring ouvert à tous est dit (information) ; le
-  couper (`kernel.io_uring_disabled = 2`) est proposé en marche à suivre que la personne fait elle-même (Vanguard ne
-  l'applique jamais, « Tout corriger » non plus), avec ce que ça casse (ce qui n'a pas de solution de rechange :
-  certaines bases de données, QEMU réglé pour io_uring) et comment revenir.
+  programme ne fait plus charger de vieux modules de terminal ; rare : un outil de ligne série lancé sans root doit
+  alors avoir son module déjà chargé) et `net.ipv4.conf.all/default.accept_source_route` (routage par la source)
+  rejoignent le durcissement proposé, corrigés comme les autres dans /etc/sysctl.d/99-vanguard.conf. Nouvelle règle
+  LNX-NOY-009 : io_uring ouvert à tous est dit (information) ; le couper (`kernel.io_uring_disabled = 2`) est proposé
+  en marche à suivre que la personne fait elle-même (Vanguard ne l'applique jamais, « Tout corriger » non plus), avec
+  ce que ça casse (ce qui n'a pas de solution de rechange : certaines bases de données, QEMU réglé pour io_uring), les
+  droits d'administrateur qu'il faut, la console texte (Ctrl+Alt+F3) si même le terminal ne démarre plus, et comment
+  revenir. io_uring réservé à un groupe (`kernel.io_uring_group`) nomme ce groupe. Un réglage du noyau que Vanguard ne
+  peut pas lire (absent de ce noyau, illisible, dans un conteneur) n'est plus compté correct : aucun lu, la règle est
+  non vérifiée ; certains seulement, une information les nomme. LNX-RES-003 dit maintenant tout ce qu'elle couvre
+  (SYN, redirections ICMP, filtre d'origine, routage par la source).
 
 ## 7 décembre 2026 : version 0.108.1
 

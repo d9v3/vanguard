@@ -218,8 +218,8 @@ regle!(
     Os::Linux,
     230,
     (
-        "réglages réseau du noyau (SYN, redirections ICMP)",
-        "kernel network settings (SYN, ICMP redirects)"
+        "réglages réseau du noyau (SYN, redirections ICMP, filtre d'origine, routage par la source)",
+        "kernel network settings (SYN, ICMP redirects, source filter, source routing)"
     ),
     &[
         "CIS Controls v8 4.1",

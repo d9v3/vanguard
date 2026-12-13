@@ -231,11 +231,16 @@ example, finds it, to rebuild it if needed.
   0.109” at the first check-up (medium, never compared, no false high alert); after a look, “vanguard integrity
   --accept” takes them into the reference.
 - **Kernel (Linux): two more settings in the hardening, and io_uring offered.** `dev.tty.ldisc_autoload` (a program
-  can no longer make the kernel load old terminal modules) and `net.ipv4.conf.all/default.accept_source_route` (source
-  routing) join the offered hardening, fixed like the others in /etc/sysctl.d/99-vanguard.conf. New rule LNX-NOY-009:
-  io_uring open to all is reported (information); turning it off (`kernel.io_uring_disabled = 2`) is offered as steps
-  the person takes themselves (Vanguard never applies it, nor does “Fix all”), with what it breaks (what has no
-  fallback: some databases, QEMU set up for io_uring) and how to go back.
+  can no longer make the kernel load old terminal modules; rare: a serial line tool run without root then needs its
+  module already loaded) and `net.ipv4.conf.all/default.accept_source_route` (source routing) join the offered
+  hardening, fixed like the others in /etc/sysctl.d/99-vanguard.conf. New rule LNX-NOY-009: io_uring open to all is
+  reported (information); turning it off (`kernel.io_uring_disabled = 2`) is offered as steps the person takes
+  themselves (Vanguard never applies it, nor does “Fix all”), with what it breaks (what has no fallback: some
+  databases, QEMU set up for io_uring), the administrator rights it takes, the text console (Ctrl+Alt+F3) if even the
+  terminal no longer starts, and how to go back. io_uring reserved to a group (`kernel.io_uring_group`) names that
+  group. A kernel setting Vanguard cannot read (missing from this kernel, unreadable, in a container) is no longer
+  counted correct: none read, the rule is not checked; only some, an information names them. LNX-RES-003 now names all
+  it covers (SYN, ICMP redirects, source filter, source routing).
 
 ## December 7, 2026: version 0.108.1
 
