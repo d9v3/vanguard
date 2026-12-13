@@ -255,8 +255,8 @@ example, finds it, to rebuild it if needed.
   cannot read (unreadable, not a number, in a container) is no longer counted correct: the rule is not checked and
   names it; a setting missing from this kernel (IPv6 turned off at boot, kernel without Yama) is named with no alert,
   nothing to set. LNX-RES-003 reads each network interface, in IPv6 as in IPv4 (an unreadable interface is named not
-  read); an IPv4 interface set on its own to follow ICMP redirects, on a computer that does not route, is reported
-  without being fixed (not yet: fixing it would change the command run as administrator). It now names all it covers
+  read); an IPv4 interface set on its own to follow ICMP redirects (`default` at 0), which does not route itself (its own
+  `forwarding`, as the kernel judges it; unreadable: named not read), is reported without being fixed (not yet: fixing it would change the command run as administrator). It now names all it covers
   (SYN, ICMP redirects, source filter, source routing).
 
 ## December 7, 2026: version 0.108.1

@@ -248,6 +248,9 @@ fn proc_sys_illisible() -> Constat {
 pub(super) struct Interfaces {
     pub(super) lues: Vec<(String, i64)>,
     pub(super) non_lues: Vec<String>,
+    /// En IPv4, le `forwarding` propre de chaque interface à `accept_redirects` = 1 : le noyau juge par lui
+    /// (IN_DEV_RX_REDIRECTS), pas par `ip_forward`.
+    pub(super) forwarding: Vec<(String, Lu)>,
 }
 
 /// Les interfaces d'une famille sous `racine` (/proc/sys) : à part pour l'essayer sans /proc.
@@ -271,7 +274,13 @@ fn interfaces_dans(racine: &Path, famille: &str) -> Interfaces {
         };
         let nom = e.file_name().to_string_lossy().into_owned();
         match lire_proc(racine, e.path().join("accept_redirects")) {
-            Lu::Valeur(v) => r.lues.push((nom, v)),
+            Lu::Valeur(v) => {
+                if famille == "ipv4" && v == 1 {
+                    r.forwarding
+                        .push((nom.clone(), lire_proc(racine, e.path().join("forwarding"))));
+                }
+                r.lues.push((nom, v));
+            }
             Lu::Absent => {}
             Lu::Illisible => r.non_lues.push(format!(
                 "net.{famille}.conf.{}.accept_redirects",
@@ -408,12 +417,10 @@ fn noyau_selon(groupe: Groupe, lire: impl Fn(&str) -> Lu, ipv6_lues: &Interfaces
         .collect();
     // Chaque clé lue UNE fois : une valeur qui change entre deux lectures ne passe pas entre « faible », « non lu »
     // et « absent » pour finir comptée correcte.
-    let a_lire = cles.iter().copied().chain(
-        reseau
-            .then_some(["net/ipv4/conf/all/rp_filter", "net/ipv4/ip_forward"])
-            .into_iter()
-            .flatten(),
-    );
+    let a_lire = cles
+        .iter()
+        .copied()
+        .chain(reseau.then_some("net/ipv4/conf/all/rp_filter"));
     let lus: std::collections::BTreeMap<&str, Lu> = a_lire.map(|c| (c, lire(c))).collect();
     let lu = |c: &str| lus.get(c).copied().unwrap_or(Lu::Illisible);
     let mut faibles = reglages_faibles(|cle| {
@@ -445,13 +452,21 @@ fn noyau_selon(groupe: Groupe, lire: impl Fn(&str) -> Lu, ipv6_lues: &Interfaces
     if reseau {
         non_lus.extend(ipv6_lues.non_lues.iter().cloned());
         non_lus.extend(ipv4_lues.non_lues.iter().cloned());
-        let a_un = redirections_ipv4(&ipv4_lues.lues);
-        if !a_un.is_empty() {
-            match lu("net/ipv4/ip_forward") {
-                Lu::Valeur(0) => interfaces_faibles = a_un,
-                // Un routeur : l'interface ne suit les redirections que si `all` le permet aussi (déjà lu).
-                Lu::Valeur(_) => {}
-                Lu::Absent | Lu::Illisible => non_lus.push("net.ipv4.ip_forward".to_string()),
+        // Le noyau juge chaque interface par son propre `forwarding` (IN_DEV_RX_REDIRECTS) : à 0, elle suit une
+        // redirection si `all` OU elle le permet ; à 1, seulement si `all` ET elle (`all` déjà jugé). Si `default`
+        // vaut 1, l'interface à 1 le suit peut-être seulement : la correction de `default` la ferme, elle n'est pas
+        // dite à part. « Réglage propre » seulement quand `default` est lu à 0.
+        let default = lu("net/ipv4/conf/default/accept_redirects");
+        for nom in redirections_ipv4(&ipv4_lues.lues) {
+            let forwarding = ipv4_lues.forwarding.iter().find(|(n, _)| *n == nom).map(|(_, f)| *f);
+            match (forwarding, default) {
+                (Some(Lu::Valeur(0)), Lu::Valeur(0)) => interfaces_faibles.push((nom, true)),
+                (Some(Lu::Valeur(0)), Lu::Absent | Lu::Illisible) => interfaces_faibles.push((nom, false)),
+                // L'interface route (son forwarding à 1), ou `default` à 1 que sa correction ferme.
+                (Some(Lu::Valeur(_)), _) => {}
+                (None | Some(Lu::Absent | Lu::Illisible), _) => {
+                    non_lus.push(format!("net.ipv4.conf.{}.forwarding", crate::ui::affichable(&nom)));
+                }
             }
         }
     }
@@ -498,8 +513,9 @@ fn dire_absents(absents: &[String]) -> String {
     }
 }
 
-/// Le constat d'après les réglages faibles lus (et les redirections IPv6 suivies), les interfaces IPv4 réglées
-/// elles-mêmes pour suivre les redirections (`interfaces`), ceux qui n'ont pas pu être lus et ceux absents de ce noyau.
+/// Le constat d'après les réglages faibles lus (et les redirections IPv6 suivies), les interfaces IPv4 qui suivent les
+/// redirections (`interfaces` : vrai si c'est leur réglage propre, `default` lu à 0), ceux qui n'ont pas pu être lus
+/// et ceux absents de ce noyau.
 /// raccourci : le réglage propre d'une interface IPv4 est signalé, pas corrigé. Le modèle de l'IPv6 (une ligne
 /// « net.ipv4.conf.*.accept_redirects = 0 » et une boucle sur /proc lancée en root) changerait la commande élevée et
 /// ce que le fichier de durcissement admet (`valeur_durcie`, relu par l'intégrité) : à faire avec un geste de
@@ -507,7 +523,7 @@ fn dire_absents(absents: &[String]) -> String {
 fn juger_noyau(
     faibles: &[(&str, i64, i64, &str)],
     ipv6: bool,
-    interfaces: &[String],
+    interfaces: &[(String, bool)],
     non_lus: &[String],
     absents: &[String],
 ) -> Constat {
@@ -516,22 +532,32 @@ fn juger_noyau(
     } else {
         Niveau::Info
     };
-    let role = tr!(
-        "cette interface suit les redirections ICMP par son propre réglage",
-        "this interface follows ICMP redirects by its own setting"
-    );
+    let role = |propre: bool| {
+        if propre {
+            tr!(
+                "cette interface suit les redirections ICMP par son propre réglage",
+                "this interface follows ICMP redirects by its own setting"
+            )
+        } else {
+            tr!(
+                "cette interface suit les redirections ICMP",
+                "this interface follows ICMP redirects"
+            )
+        }
+    };
     let liste: Vec<String> = faibles
         .iter()
         .map(|(c, v, _, r)| format!("{} = {v} ({r})", c.replace('/', ".")))
-        .chain(interfaces.iter().map(|i| {
+        .chain(interfaces.iter().map(|(i, propre)| {
             format!(
-                "net.ipv4.conf.{}.accept_redirects = 1 ({role})",
-                crate::ui::affichable(i)
+                "net.ipv4.conf.{}.accept_redirects = 1 ({})",
+                crate::ui::affichable(i),
+                role(*propre)
             )
         }))
         .collect();
     let mut message = trf!("Réglages faibles : {}.", "Weak settings: {}.", liste.join(", "));
-    if !interfaces.is_empty() {
+    if interfaces.iter().any(|(_, propre)| *propre) {
         message += tr!(
             " Vanguard ne corrige pas encore le réglage propre d'une interface : à remettre à 0 là où il a été posé (un fichier de /etc/sysctl.d, l'outil réseau).",
             " Vanguard does not fix an interface's own setting yet: set it back to 0 where it was set (a file in /etc/sysctl.d, the network tool)."
@@ -1051,36 +1077,42 @@ mod tests {
         );
     }
 
-    /// Lot ES-2, passe 3 (P2-noyau-textes-02, -07) : chaque interface est lue, en IPv6 comme en IPv4. Une interface
-    /// ou un dossier illisible est nommé non lu, jamais sain ; une interface IPv4 réglée elle-même à 1, sur un poste
-    /// qui ne route pas, est faible (dite, sans correction : raccourci) ; sur un routeur, non.
+    /// Lot ES-2, passe 3 (P2-noyau-textes-02, -07), passe 4 (P3-noyau-02, -07, P3-textes-02, -08) : chaque interface
+    /// est lue, en IPv6 comme en IPv4. Une interface ou un dossier illisible est nommé non lu, jamais sain. Une
+    /// interface IPv4 à `accept_redirects` = 1 est jugée comme le noyau, par son propre `forwarding` : à 0, faible
+    /// (dite, sans correction : raccourci), « par son propre réglage » seulement si `default` est lu à 0, pas dite à
+    /// part si `default` vaut 1 (sa correction la ferme) ; à 1, rien ; illisible, nommé non lu.
     #[test]
     fn interfaces_lues_une_a_une() {
         let d = crate::essais::Jetable::nouveau("noyau-interfaces");
-        for (famille, nom, valeur) in [
-            ("ipv4", "eth0", "1\n"),
-            ("ipv4", "lo", "1\n"),
-            ("ipv4", "all", "0\n"),
-            ("ipv4", "wlan0", "x\n"),
-            ("ipv6", "eth0", "0\n"),
+        for (famille, nom, fichier, valeur) in [
+            ("ipv4", "eth0", "accept_redirects", "1\n"),
+            ("ipv4", "eth0", "forwarding", "0\n"),
+            ("ipv4", "lo", "accept_redirects", "1\n"),
+            ("ipv4", "all", "accept_redirects", "0\n"),
+            ("ipv4", "wlan0", "accept_redirects", "x\n"),
+            ("ipv6", "eth0", "accept_redirects", "0\n"),
         ] {
             let dossier = d.join("net").join(famille).join("conf").join(nom);
             std::fs::create_dir_all(&dossier).unwrap();
-            std::fs::write(dossier.join("accept_redirects"), valeur).unwrap();
+            std::fs::write(dossier.join(fichier), valeur).unwrap();
         }
         std::fs::create_dir_all(d.join("kernel")).unwrap();
         std::fs::write(d.join("kernel/ostype"), "Linux\n").unwrap();
         std::fs::create_dir_all(d.join("net/ipv4/conf/partie")).unwrap();
         let mut ipv4 = interfaces_dans(&d, "ipv4");
         ipv4.lues.sort();
+        ipv4.forwarding.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(
             ipv4,
             Interfaces {
                 lues: vec![("all".into(), 0), ("eth0".into(), 1), ("lo".into(), 1)],
                 non_lues: vec!["net.ipv4.conf.wlan0.accept_redirects".into()],
+                forwarding: vec![("eth0".into(), Lu::Valeur(0)), ("lo".into(), Lu::Absent)],
             }
         );
         assert_eq!(redirections_ipv4(&ipv4.lues), ["eth0"]);
+        assert!(interfaces_dans(&d, "ipv6").forwarding.is_empty(), "IPv4 seulement");
         // Sans le dossier (IPv6 coupé), /proc/sys lisible : rien ; sans /proc/sys (pas de témoin), ou un dossier qui
         // ne se lit pas : nommé.
         let sans_ipv6 = d.join("sans-ipv6");
@@ -1098,53 +1130,99 @@ mod tests {
             interfaces_dans(&d.join("bloque"), "ipv6").non_lues,
             ["net.ipv6.conf.*.accept_redirects"]
         );
-        // Le constat : tout le reste sûr.
-        let sur = |forward: Lu| {
+        // Le constat : tout le reste sûr (`default` à 0), sauf `default` donné.
+        let sur = |c: &str| {
+            DURCISSEMENT
+                .iter()
+                .find(|d| d.0 == c)
+                .map(|d| d.1)
+                .or_else(|| INTERDITS.iter().find(|i| i.0 == c).map(|i| i.2))
+                .map_or(Lu::Illisible, Lu::Valeur)
+        };
+        let avec_default = |default: Lu| {
             move |c: &str| {
-                if c == "net/ipv4/ip_forward" {
-                    return forward;
+                if c == "net/ipv4/conf/default/accept_redirects" {
+                    default
+                } else {
+                    sur(c)
                 }
-                DURCISSEMENT
-                    .iter()
-                    .find(|d| d.0 == c)
-                    .map(|d| d.1)
-                    .or_else(|| INTERDITS.iter().find(|i| i.0 == c).map(|i| i.2))
-                    .map_or(Lu::Illisible, Lu::Valeur)
             }
         };
-        let lues = Interfaces {
+        let eth0 = |forwarding: Lu| Interfaces {
             lues: ipv4.lues.clone(),
             non_lues: Vec::new(),
+            forwarding: vec![("eth0".into(), forwarding)],
         };
         let vide = Interfaces::default();
-        let c = noyau_selon(Groupe::Reseau, sur(Lu::Valeur(0)), &vide, &lues);
+        let propre = "eth0.accept_redirects = 1 (cette interface suit les redirections ICMP par son propre réglage)";
+        let c = noyau_selon(Groupe::Reseau, sur, &vide, &eth0(Lu::Valeur(0)));
         assert_eq!(c.probleme, Some(Niveau::Info), "{}", c.message);
         assert!(
-            c.message.contains("net.ipv4.conf.eth0.accept_redirects = 1") && !c.message.contains("conf.lo."),
+            c.message.contains(propre)
+                && c.message.contains("ne corrige pas encore")
+                && !c.message.contains("conf.lo."),
             "{}",
             c.message
         );
         assert!(c.correctif.is_none(), "raccourci : signalé, pas corrigé");
-        // Un routeur : l'interface ne suit les redirections que si `all` le permet aussi.
+        // L'interface route elle-même (son forwarding à 1) : elle ne suit les redirections que si `all` le permet
+        // aussi, quel que soit ip_forward.
         assert!(
-            noyau_selon(Groupe::Reseau, sur(Lu::Valeur(1)), &vide, &lues)
+            noyau_selon(Groupe::Reseau, sur, &vide, &eth0(Lu::Valeur(1)))
                 .probleme
                 .is_none()
         );
-        let c = noyau_selon(Groupe::Reseau, sur(Lu::Illisible), &vide, &lues);
-        assert!(!c.verifie && c.message.contains("net.ipv4.ip_forward"), "{}", c.message);
+        // Son forwarding illisible ou absent : nommé, non vérifié, jamais « corrects ».
+        for f in [Lu::Illisible, Lu::Absent] {
+            let c = noyau_selon(Groupe::Reseau, sur, &vide, &eth0(f));
+            assert!(
+                !c.verifie && c.message.contains("net.ipv4.conf.eth0.forwarding"),
+                "{}",
+                c.message
+            );
+        }
+        // `default` à 1 : sa correction ferme l'interface, qui n'est pas dite à part, et rien ne dit « réglage
+        // propre ».
+        let c = noyau_selon(Groupe::Reseau, avec_default(Lu::Valeur(1)), &vide, &eth0(Lu::Valeur(0)));
+        assert!(
+            c.message.contains("net.ipv4.conf.default.accept_redirects = 1")
+                && !c.message.contains("eth0")
+                && !c.message.contains("propre réglage")
+                && !c.message.contains("ne corrige pas encore"),
+            "{}",
+            c.message
+        );
+        // `default` illisible : l'interface est dite, sans « réglage propre », et `default` nommé non lu.
+        let c = noyau_selon(Groupe::Reseau, avec_default(Lu::Illisible), &vide, &eth0(Lu::Valeur(0)));
+        assert!(
+            c.message.contains("Non lus")
+                && c.message.contains("net.ipv4.conf.default.accept_redirects")
+                && c.message
+                    .contains("eth0.accept_redirects = 1 (cette interface suit les redirections ICMP)")
+                && !c.message.contains("ne corrige pas encore"),
+            "{}",
+            c.message
+        );
         // Une interface IPv6 illisible, ou une interface IPv4 : jamais « corrects ».
         for (ipv6, ipv4) in [
             (
                 Interfaces {
                     lues: Vec::new(),
                     non_lues: vec!["net.ipv6.conf.eth0.accept_redirects".into()],
+                    forwarding: Vec::new(),
                 },
                 vide.clone(),
             ),
-            (vide.clone(), ipv4.clone()),
+            // eth0 route elle-même : seul wlan0, illisible, reste.
+            (
+                vide.clone(),
+                Interfaces {
+                    forwarding: vec![("eth0".into(), Lu::Valeur(1))],
+                    ..ipv4.clone()
+                },
+            ),
         ] {
-            let c = noyau_selon(Groupe::Reseau, sur(Lu::Valeur(1)), &ipv6, &ipv4);
+            let c = noyau_selon(Groupe::Reseau, sur, &ipv6, &ipv4);
             assert!(!c.verifie && c.probleme.is_some(), "{}", c.message);
             assert!(c.message.contains(".accept_redirects"), "{}", c.message);
         }
@@ -1155,15 +1233,17 @@ mod tests {
                 if c == "net/ipv4/tcp_syncookies" {
                     Lu::Valeur(0)
                 } else {
-                    sur(Lu::Valeur(0))(c)
+                    sur(c)
                 }
             },
             &vide,
-            &lues,
+            &eth0(Lu::Valeur(0)),
         );
         let k = c.correctif.expect("la correction du réglage faible");
         assert!(!k.commandes.concat().contains("eth0"), "{:?}", k.commandes);
         assert!(c.message.contains("eth0"), "{}", c.message);
+        let en = crate::langue::en_anglais(|| noyau_selon(Groupe::Reseau, sur, &vide, &eth0(Lu::Valeur(0))).message);
+        assert!(en.contains("by its own setting") && en.contains("does not fix"), "{en}");
     }
 
     /// Chaque correction ajoute ses lignes (jamais le fichier réécrit) : deux règles corrigées ensemble ne

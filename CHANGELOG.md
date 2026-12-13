@@ -265,8 +265,8 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   (illisible, non numérique, dans un conteneur) n'est plus compté correct : la règle est non vérifiée et le nomme ; un
   réglage absent de ce noyau (IPv6 coupé au démarrage, noyau sans Yama) est nommé sans alerte, rien à régler.
   LNX-RES-003 lit chaque interface réseau, en IPv6 comme en IPv4 (une interface illisible est nommée non lue) ; une
-  interface IPv4 réglée elle-même pour suivre les redirections ICMP, sur un poste qui ne route pas, est signalée sans
-  être corrigée (pas encore : la corriger changerait la commande lancée en administrateur). Elle dit maintenant tout
+  interface IPv4 réglée elle-même pour suivre les redirections ICMP (`default` à 0), qui ne route pas elle-même (son
+  propre `forwarding`, comme le noyau en juge ; illisible : nommé non lu), est signalée sans être corrigée (pas encore : la corriger changerait la commande lancée en administrateur). Elle dit maintenant tout
   ce qu'elle couvre (SYN, redirections ICMP, filtre d'origine, routage par la source).
 
 ## 7 décembre 2026 : version 0.108.1

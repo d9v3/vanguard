@@ -42,7 +42,8 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   processes, kernel modules that hide or are unsigned), but a well-made rootkit can lie to the system that asks it.
   Secure Boot is checked and the firmware (BIOS, UEFI) updated after consent, but nothing watches it live. The offered
   kernel hardening (Linux) fixes its global settings; the own setting of an IPv4 interface that follows ICMP redirects
-  (`net.ipv4.conf.<interface>.accept_redirects = 1`, on a computer that does not route) is reported, not fixed
+  (`net.ipv4.conf.<interface>.accept_redirects = 1`, on an interface that does not route itself: its `forwarding` at
+  0) is reported, not fixed
   (shortcut: fixing it would change the command run as administrator and what the hardening file admits; to do with
   a step reviewed on its own). io_uring is never turned off by Vanguard: it offers it as steps to follow.
 - **A new threat, still without a signature.** Detection relies mostly on known lists; what is not on them yet can get
