@@ -520,9 +520,10 @@ fail2ban, sshguard ou CrowdSec bloque déjà les adresses qui insistent.
   NetworkManager, configuration de Limine, programmes de /usr/local) : empreintes BLAKE3, ce qui a changé depuis la
   référence, et surveillance en direct. Un changement de sudoers, sudoers.d, PAM ou de ce que root lance est élevé et
   nommé en tête, quand Vanguard peut les lire ; un changement identique à ce que son paquet a installé (une mise à
-  jour), ou posé par Vanguard avec ses seules valeurs sûres, est montré avec son paquet et reste moyen, jamais alarmé
-  comme une attaque. Sans droits d'administrateur, /etc/sudoers.d ne se liste pas, /etc/sudoers n'est suivi que par
-  sa taille et sa date, et une partition de démarrage réservée à root cache limine.conf : le bilan le dit à part, non
+  jour), ou posé par Vanguard avec ses seules valeurs sûres, est montré avec son paquet et reste moyen au bilan et
+  dans « vanguard integrite », jamais alarmé comme une attaque (la notification horaire, elle, nomme le fichier sans
+  l'expliquer). Sans droits d'administrateur, /etc/sudoers.d ne se liste pas, /etc/sudoers n'est suivi que par sa
+  taille et sa date, et une partition de démarrage réservée à root cache limine.conf : le bilan le dit à part, non
   vérifié, jamais « identique ». Une référence changée hors de Vanguard, ou rendue illisible, est élevée aussi.
 - Qui parle à Internet ? : les connexions en cours de chaque programme, avec le nom du serveur ; un programme lancé
   depuis un dossier temporaire ou les Téléchargements, un port de logiciel d'accès à distance, un serveur sans nom ou

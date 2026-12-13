@@ -492,9 +492,10 @@ sshguard or CrowdSec already blocks the addresses that keep trying.
   programs in /usr/local): BLAKE3 fingerprints, what changed since the reference, and live monitoring. A change to
   sudoers, sudoers.d, PAM or what root runs is high and named first, when Vanguard can read them; a change identical
   to what its package installed (an update), or set by Vanguard with its safe values only, is shown with its package
-  and stays medium, never raised as an attack. Without administrator rights, /etc/sudoers.d cannot be listed,
-  /etc/sudoers is tracked by size and date only, and a boot partition reserved for root hides limine.conf: the check
-  says so apart, not checked, never “identical”. A reference changed outside Vanguard, or made unreadable, is high too.
+  and stays medium in the check-up and in “vanguard integrity”, never raised as an attack (the hourly notification
+  names the file without explaining it). Without administrator rights, /etc/sudoers.d cannot be listed, /etc/sudoers
+  is tracked by size and date only, and a boot partition reserved for root hides limine.conf: the check says so apart,
+  not checked, never “identical”. A reference changed outside Vanguard, or made unreadable, is high too.
 - Who talks to the Internet?: each program's current connections, with the server's name; a program started from a
   temporary folder or Downloads, a remote access tool's port, a server without a name or a known botnet command
   server (Feodo Tracker and ThreatFox lists, abuse.ch; ThreatFox's with the free abuse.ch key) are flagged.

@@ -122,20 +122,31 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   installé sans configuration trouvée (partition non montée) est dit aussi, à part, avec sa vraie cause, même sous
   root. Depuis la 0.109, ce que root lance de lui-même est suivi (réglages et modules du noyau de /etc, règles udev,
   crochets de pacman, scripts de NetworkManager, réglages et crochets de Limine, programmes de /usr/local) et un
-  changement inexpliqué y est élevé. Ne sont pas suivis : les dossiers des paquets qui doublent ceux de /etc
-  (/usr/lib/sysctl.d, /usr/lib/udev/rules.d…), /etc/pacman.conf (son HookDir peut déplacer les crochets de pacman hors
-  des dossiers suivis), /etc/kernel/cmdline, /etc/mkinitcpio.conf et /etc/mkinitcpio.conf.d, les sous-dossiers des
-  dossiers suivis, une partition de démarrage montée ailleurs que /boot, /efi ou /boot/efi, un programme EFI de Limine
-  placé dans un autre dossier de EFI/ que EFI/limine ou EFI/BOOT (le limine.conf posé à côté de lui n'est pas cherché)
-  ; cron, les services de /etc/systemd/system et /etc/profile restent moyens. Un changement identique à ce que son
-  paquet a installé, ou posé par Vanguard avec ses seules valeurs sûres, est expliqué (moyen, son paquet nommé) :
-  cette explication se fie à la base du gestionnaire de paquets, que root peut réécrire, et un paquet que root
-  installe exprès s'explique aussi ; il est nommé, pas excusé. Sous une référence prise avant la 0.109, un fichier de
-  ce que root lance est « nouvellement suivi » (moyen, jamais comparé), y compris un ajout malveillant fait avant le
-  premier bilan : à examiner avant d'accepter. Un fichier supprimé ne s'explique jamais, ni un fichier que Vanguard ne
-  lit pas en entier (taille et date seulement). Sous Fedora/openSUSE, et quand la base dpkg ne se lit pas, aucun
-  changement n'est encore expliqué par son paquet : rpm et dpkg --verify disent ce qu'ils signalent, pas l'empreinte
-  que Vanguard comparerait lui-même.
+  changement inexpliqué y est élevé. Les comptes (/etc/passwd, /etc/group, /etc/shadow, /etc/gshadow) et
+  /etc/ld.so.preload sont suivis mais restent moyens. Limine est reconnu installé par le dossier /usr/share/limine ;
+  les autres chargeurs de démarrage (GRUB, systemd-boot…) ne sont pas suivis. Ne sont pas suivis : /usr/lib/pam.d,
+  /etc/security, les règles de polkit (/etc/polkit-1/rules.d, /usr/share/polkit-1/rules.d), /etc/doas.conf, ce qu'un
+  `@include` de sudoers ou un `include` de PAM vise hors des dossiers suivis, les dossiers des paquets qui doublent
+  ceux de /etc (/usr/lib/sysctl.d, /usr/lib/udev/rules.d…), /etc/pacman.conf (son HookDir peut déplacer les crochets
+  de pacman hors des dossiers suivis), /etc/kernel/cmdline, /etc/mkinitcpio.conf et /etc/mkinitcpio.conf.d, les
+  sous-dossiers des dossiers suivis (sauf les trois sous-dossiers de dispatcher.d), une partition de démarrage montée
+  ailleurs que /boot, /efi ou /boot/efi, un programme EFI de Limine placé dans un autre dossier de EFI/ que EFI/limine
+  ou EFI/BOOT (le limine.conf posé à côté de lui n'est pas cherché) ; cron, les services de /etc/systemd/system et
+  /etc/profile restent moyens. Un changement identique à ce que son paquet a installé, ou posé par Vanguard avec ses
+  seules valeurs sûres, est expliqué (moyen, son paquet nommé) : cette explication se fie à la base du gestionnaire de
+  paquets, que root peut réécrire, et un paquet que root installe exprès s'explique aussi ; il est nommé, pas excusé.
+  Sous une référence prise avant la 0.109, un fichier de ce que root lance est « nouvellement suivi » (moyen, jamais
+  comparé), y compris un ajout malveillant fait avant le premier bilan : à examiner avant d'accepter. Un fichier
+  supprimé ne s'explique jamais, ni un fichier que Vanguard ne lit pas en entier (taille et date seulement). Un lien
+  vers autre chose qu'un fichier ordinaire (un masque vers /dev/null, un lien cassé) est suivi par sa cible écrite,
+  jamais ouverte ; un fichier spécial (tube, périphérique) est nommé, jamais lu, et dit non lu ; un fichier atteint
+  par deux noms compte une fois. Des lignes retirées du fichier de durcissement du noyau de Vanguard ne se voient pas
+  à l'intégrité (le contenu d'avant n'est pas connu) : le contrôle du noyau durci signale ensuite la valeur redevenue
+  faible. L'explication vaut au bilan et dans « vanguard integrite » ; la notification horaire de la surveillance
+  nomme les fichiers changés sans les expliquer (ce qui donne root ou fait lancer du code par root en tête). Sous
+  Windows, rien n'est expliqué ni élevé de cette façon : chaque changement y est moyen. Sous Fedora/openSUSE, et quand
+  la base dpkg ne se lit pas, aucun changement n'est encore expliqué par son paquet : rpm et dpkg --verify disent ce
+  qu'ils signalent, pas l'empreinte que Vanguard comparerait lui-même.
 - **La page visitée.** Vanguard n'a pas d'extension de navigateur : la page ouverte n'est pas examinée. Il examine un
   lien qu'on lui donne, bloque après accord des sites dangereux connus par le fichier hosts
   (`vanguard sites-dangereux`), et le mode Wi-Fi public passe à un DNS qui filtre.

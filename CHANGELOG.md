@@ -225,18 +225,20 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   ce que son paquet a installé (Vanguard compare lui-même les octets qu'il lit à l'empreinte que garde la base de
   pacman ou de dpkg ; sous Fedora et openSUSE, et quand la base de dpkg ne se lit pas, aucun changement n'est encore
   expliqué par son paquet), ou posé par Vanguard avec ses seules valeurs sûres, est montré avec son paquet et reste
-  moyen, jamais alarmé comme une attaque ; cela vaut aussi pour sudoers et PAM, qui montaient à élevé à chaque mise à
-  jour. Une partition de démarrage réservée à root qui cache limine.conf est dite non vérifiée, jamais saine ; Limine
-  installé sans configuration trouvée l'est aussi, dans un constat à part qui dit sa vraie cause (introuvable aux
-  emplacements connus), jamais « sans droits d'administrateur ». La création de la référence et « vanguard integrite
-  --accepter » disent eux aussi ce qu'ils n'ont pas lu en entier, comme la comparaison. Limites (MODELE-DE-MENACE.md)
-  : root peut réécrire la base des paquets ou installer son propre paquet ; les dossiers des paquets
-  (/usr/lib/sysctl.d…) ne sont pas suivis. Le bilan, « vanguard integrite » et la sortie `--json` donnent le même
-  niveau à chaque fichier, avec son paquet ; un fichier ajouté par un paquet installé depuis la référence est dit tel
-  quel, à examiner si vous ne l'avez pas installé, et « vanguard integrite » ne dit « c'est normal » que si tout est
-  expliqué. La référence garde maintenant, sous son sceau, la liste de ce qu'elle suit : sur un poste qui avait déjà
-  sa référence, ces fichiers sont dits « nouvellement suivis depuis la 0.109 » au premier bilan (moyen, jamais
-  comparés, sans fausse alerte élevée) ; après examen, « vanguard integrite --accepter » les prend dans la référence.
+  moyen au bilan et dans « vanguard integrite », jamais alarmé comme une attaque (la notification horaire nomme encore
+  le fichier sans l'expliquer) ; cela vaut aussi pour sudoers et PAM, qui montaient à élevé à chaque mise à jour. Une
+  partition de démarrage réservée à root qui cache limine.conf est dite non vérifiée, jamais saine ; Limine installé
+  sans configuration trouvée l'est aussi, dans un constat à part qui dit sa vraie cause (introuvable aux emplacements
+  connus), jamais « sans droits d'administrateur ». La création de la référence et « vanguard integrite --accepter »
+  disent eux aussi ce qu'ils n'ont pas lu en entier, comme la comparaison. Limites (MODELE-DE-MENACE.md) : root peut
+  réécrire la base des paquets ou installer son propre paquet ; les dossiers des paquets (/usr/lib/sysctl.d…) ne sont
+  pas suivis. Le bilan, « vanguard integrite » et la sortie `--json` donnent le même niveau à chaque fichier, avec son
+  paquet ; un fichier ajouté par un paquet installé depuis la référence est dit tel quel, à examiner si vous ne l'avez
+  pas installé, et « vanguard integrite » ne dit « c'est normal » que si tout est expliqué. La référence garde
+  maintenant, sous son sceau, la liste de ce qu'elle suit : sur un poste qui avait déjà sa référence, ces fichiers
+  sont dits « nouvellement suivis depuis la 0.109 » au premier bilan (moyen, jamais comparés, sans fausse alerte
+  élevée ; identiques à leur paquet, celui-ci est nommé, jamais dit « installé depuis la référence ») ; après examen,
+  « vanguard integrite --accepter » les prend dans la référence.
 - **Noyau (Linux) : deux réglages de plus dans le durcissement, et io_uring proposé.** `dev.tty.ldisc_autoload` (un
   programme ne fait plus charger de vieux modules de terminal ; rare : un outil de ligne série lancé sans root doit
   alors avoir son module déjà chargé) et `net.ipv4.conf.all/default.accept_source_route` (routage par la source)

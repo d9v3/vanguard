@@ -113,19 +113,30 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   (mounted on /boot, as on Arch) hides the Limine configuration; Limine installed with no configuration found
   (partition not mounted) is said too, apart, with its true cause, even as root. Since 0.109, what root runs by itself
   is tracked (kernel settings and modules in /etc, udev rules, pacman hooks, NetworkManager scripts, Limine settings
-  and hooks, programs in /usr/local) and an unexplained change there is high. Not tracked: the package folders that
-  double those of /etc (/usr/lib/sysctl.d, /usr/lib/udev/rules.d…), /etc/pacman.conf (its HookDir can move pacman
-  hooks out of the tracked folders), /etc/kernel/cmdline, /etc/mkinitcpio.conf and /etc/mkinitcpio.conf.d, subfolders
-  of tracked folders, a boot partition mounted elsewhere than /boot, /efi or /boot/efi, a Limine EFI program placed in
-  another folder of EFI/ than EFI/limine or EFI/BOOT (the limine.conf set next to it is not looked for); cron,
-  services in /etc/systemd/system and /etc/profile stay medium. A change identical to what its package installed, or
-  set by Vanguard with its safe values only, is explained (medium, its package named): this explanation trusts the
-  package manager's database, which root can rewrite, and a package root installs on purpose is explained too; it is
-  named, not excused. Under a reference taken before 0.109, a file of what root runs is “newly tracked” (medium, never
-  compared), a malicious addition made before the first check-up included: worth a look before accepting. A removed
-  file is never explained, nor a file Vanguard does not read in full (size and date only). Under Fedora/openSUSE, and
-  when the dpkg database cannot be read, no change is explained by its package yet: rpm and dpkg --verify say what
-  they report, not the fingerprint Vanguard would compare itself.
+  and hooks, programs in /usr/local) and an unexplained change there is high. Accounts (/etc/passwd, /etc/group,
+  /etc/shadow, /etc/gshadow) and /etc/ld.so.preload are tracked but stay medium. Limine is recognised as installed by
+  the /usr/share/limine folder; other boot loaders (GRUB, systemd-boot…) are not tracked. Not tracked: /usr/lib/pam.d,
+  /etc/security, polkit rules (/etc/polkit-1/rules.d, /usr/share/polkit-1/rules.d), /etc/doas.conf, what a sudoers
+  `@include` or a PAM `include` points to outside the tracked folders, the package folders that double those of /etc
+  (/usr/lib/sysctl.d, /usr/lib/udev/rules.d…), /etc/pacman.conf (its HookDir can move pacman hooks out of the tracked
+  folders), /etc/kernel/cmdline, /etc/mkinitcpio.conf and /etc/mkinitcpio.conf.d, subfolders of tracked folders
+  (except the three subfolders of dispatcher.d), a boot partition mounted elsewhere than /boot, /efi or /boot/efi, a
+  Limine EFI program placed in another folder of EFI/ than EFI/limine or EFI/BOOT (the limine.conf set next to it is
+  not looked for); cron, services in /etc/systemd/system and /etc/profile stay medium. A change identical to what its
+  package installed, or set by Vanguard with its safe values only, is explained (medium, its package named): this
+  explanation trusts the package manager's database, which root can rewrite, and a package root installs on purpose is
+  explained too; it is named, not excused. Under a reference taken before 0.109, a file of what root runs is “newly
+  tracked” (medium, never compared), a malicious addition made before the first check-up included: worth a look before
+  accepting. A removed file is never explained, nor a file Vanguard does not read in full (size and date only). A link
+  to something other than a regular file (a mask to /dev/null, a broken link) is tracked by its written target, never
+  opened; a special file (pipe, device) is named, never read, and said not read; a file reached by two names counts
+  once. Lines removed from Vanguard's kernel hardening file are not seen by the integrity check (the earlier content
+  is not known): the hardened kernel check then reports the value that became weak again. The explanation holds in the
+  check-up and in “vanguard integrity”; the hourly notification of the watch names the changed files without
+  explaining them (what grants root or makes root run code first). On Windows, nothing is explained or raised high
+  this way: every change there is medium. Under Fedora/openSUSE, and when the dpkg database cannot be read, no change
+  is explained by its package yet: rpm and dpkg --verify say what they report, not the fingerprint Vanguard would
+  compare itself.
 - **The page being visited.** Vanguard has no browser extension: the open page is not examined. It examines a link
   it is given, blocks known dangerous sites through the hosts file after consent (`vanguard sites-dangereux`), and
   public Wi-Fi mode switches to a filtering DNS.

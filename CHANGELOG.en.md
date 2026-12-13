@@ -218,18 +218,20 @@ example, finds it, to rebuild it if needed.
   sudoers and PAM. A file identical to what its package installed (Vanguard itself compares the bytes it reads with
   the fingerprint kept by the pacman or dpkg database; under Fedora and openSUSE, and when the dpkg database cannot be
   read, no change is explained by its package yet), or set by Vanguard with its safe values only, is shown with its
-  package and stays medium, never raised as an attack; this also holds for sudoers and PAM, which went up to high on
-  every update. A boot partition reserved for root that hides limine.conf is said not checked, never healthy; Limine
-  installed with no configuration found is too, in a separate finding that gives its true cause (not found in the
-  known places), never “without administrator rights”. Creating the reference and “vanguard integrity --accept” also
-  state what they did not read in full, like the comparison. Limits (MODELE-DE-MENACE.en.md): root can rewrite the
-  package database or install its own package; package folders (/usr/lib/sysctl.d…) are not tracked. The check-up,
+  package and stays medium in the check-up and in “vanguard integrity”, never raised as an attack (the hourly
+  notification still names the file without explaining it); this also holds for sudoers and PAM, which went up to high
+  on every update. A boot partition reserved for root that hides limine.conf is said not checked, never healthy;
+  Limine installed with no configuration found is too, in a separate finding that gives its true cause (not found in
+  the known places), never “without administrator rights”. Creating the reference and “vanguard integrity --accept”
+  also state what they did not read in full, like the comparison. Limits (MODELE-DE-MENACE.en.md): root can rewrite
+  the package database or install its own package; package folders (/usr/lib/sysctl.d…) are not tracked. The check-up,
   “vanguard integrity” and the `--json` output give each file the same level, with its package; a file added by a
   package installed since the reference is said as such, worth a look if you did not install it, and “vanguard
   integrity” only says “this is normal” when everything is explained. The reference now keeps, under its seal, the
   list of what it tracks: on a computer that already had its reference, these files are said “newly tracked since
-  0.109” at the first check-up (medium, never compared, no false high alert); after a look, “vanguard integrity
-  --accept” takes them into the reference.
+  0.109” at the first check-up (medium, never compared, no false high alert; identical to their package, it is named,
+  never said “installed since the reference”); after a look, “vanguard integrity --accept” takes them into the
+  reference.
 - **Kernel (Linux): two more settings in the hardening, and io_uring offered.** `dev.tty.ldisc_autoload` (a program
   can no longer make the kernel load old terminal modules; rare: a serial line tool run without root then needs its
   module already loaded) and `net.ipv4.conf.all/default.accept_source_route` (source routing) join the offered
