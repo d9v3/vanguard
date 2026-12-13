@@ -267,7 +267,8 @@ example, finds it, to rebuild it if needed.
   never counted correct, and “the other settings read are correct” is said only if there is one. LNX-RES-003 reads each network interface, in IPv6 as in IPv4 (an unreadable interface is named not
   read); an IPv4 interface set on its own to follow ICMP redirects, which does not route itself (its own
   `forwarding`, as the kernel judges it; unreadable: named not read), is reported with its value, except when
-  `default`, weak itself, covers it by its fix, and without being fixed (not yet: fixing it would change the command run as administrator). It now names all it covers
+  `default`, weak itself, is to be fixed first (if the interface also has its own setting, it is stated at the next
+  check-up), and without being fixed (not yet: fixing it would change the command run as administrator). It now names all it covers
   (SYN, ICMP redirects, source filter, source routing). ICMP redirects and source routing are judged as the kernel
   reads them, as yes or no: 2 or -1 count as 1, weak like it. The source filter (`rp_filter` of `default`) is weak
   at 0 or below (the kernel keeps -1, which filters nothing), and the magic keys (`kernel.sysrq`, a bit mask) as soon

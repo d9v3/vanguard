@@ -277,7 +277,8 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   LNX-RES-003 lit chaque interface réseau, en IPv6 comme en IPv4 (une interface illisible est nommée non lue) ; une
   interface IPv4 réglée elle-même pour suivre les redirections ICMP, qui ne route pas elle-même (son
   propre `forwarding`, comme le noyau en juge ; illisible : nommé non lu), est signalée avec sa valeur, sauf quand
-  `default`, lui-même faible, la couvre par sa correction, et sans être corrigée (pas encore : la corriger changerait la commande lancée en administrateur). Elle dit maintenant tout
+  `default`, lui-même faible, est à corriger d'abord (si l'interface a aussi son réglage propre, elle est dite au
+  bilan suivant), et sans être corrigée (pas encore : la corriger changerait la commande lancée en administrateur). Elle dit maintenant tout
   ce qu'elle couvre (SYN, redirections ICMP, filtre d'origine, routage par la source). Les redirections ICMP et le
   routage par la source sont jugés comme le noyau les lit, en oui ou non : 2 ou -1 y valent 1, faibles comme lui.
   Le filtre d'origine (`rp_filter` de `default`) est faible à 0 ou en dessous (le noyau garde -1, qui ne filtre rien),
