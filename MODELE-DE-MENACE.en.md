@@ -47,9 +47,10 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   (shortcut: fixing it would change the command run as administrator and what the hardening file admits; to do with
   a step reviewed on its own). io_uring is never turned off by Vanguard: it offers it as steps to follow. A setting
   that cannot be found is said missing from this kernel only if /proc/sys and the folder of its family can be read
-  (net/ipv4, net for IPv6, kernel, fs, dev), and if the closest existing folder of the key lists, not empty
-  (net/ipv6 or kernel/yama empty, masked: not checked); shortcut: a fake /proc/sys built whole (by a sandbox set
-  around Vanguard) still makes a setting said missing from this kernel.
+  (net/ipv4, net for IPv6, kernel, fs, dev), and if the closest existing folder of the key is its direct parent or
+  that family and lists, not empty (net/ipv6 or kernel/yama empty, masked, or net/ipv6 present without conf: not
+  checked); shortcut: a fake /proc/sys built (by a sandbox set around Vanguard: marker, family and direct parent not
+  empty, without the key) still makes a setting said missing from this kernel.
 - **A new threat, still without a signature.** Detection relies mostly on known lists; what is not on them yet can get
   through. Vanguard complements the system antivirus (Microsoft Defender, ClamAV): it does not replace it.
 - **What Vanguard's engine does not see.** Its verdict (certain, family, suspicious, clean, not checked) comes from

@@ -259,11 +259,12 @@ fn lire_proc(racine: &Path, chemin: impl AsRef<Path>) -> Lu {
 /// net/ipv6 entier quand IPv6 est coupé au démarrage : l'exiger rendrait ce réglage voulu « non vérifié » à
 /// jamais) ; sinon le premier dossier (kernel pour Yama, fs, dev). Un /proc/sys/net caché seul (un tmpfs vide posé
 /// dessus) ne fait plus passer le réseau pour absent. De plus, le dossier le plus proche de la clé qui existe doit
-/// se lister, non vide (`plus_proche_non_vide`) : net/ipv6 ou kernel/yama vides (un masque posé dessus) ne prouvent
-/// rien ; net/ipv6 retiré (ipv6.disable=1) remonte à net, qui se lit : absent, rien à régler.
-/// raccourci : un faux /proc/sys fabriqué entier (témoin et dossiers non vides, sans la clé) fait encore dire une clé
-/// absente de ce noyau ; il faut pour cela poser un bac à sable autour de Vanguard (même principal) ; à améliorer si
-/// un cas réel le demande.
+/// être son parent direct ou cette famille, et se lister, non vide (`plus_proche_non_vide`) : net/ipv6 ou kernel/yama
+/// vides (un masque posé dessus) ne prouvent rien, ni net/ipv6 présent sans conf (le noyau le montre toujours avec
+/// IPv6) ; net/ipv6 retiré (ipv6.disable=1) remonte à net, la famille, qui se lit : absent, rien à régler.
+/// raccourci : un faux /proc/sys fabriqué (témoin, famille et parent direct non vides, sans la clé) fait encore dire
+/// une clé absente de ce noyau ; il faut pour cela poser un bac à sable autour de Vanguard (même principal) ; à
+/// améliorer si un cas réel le demande.
 fn famille_lue(racine: &Path, chemin: &Path) -> bool {
     let relatif = chemin.strip_prefix(racine).unwrap_or(chemin);
     let mut parties = relatif.components().map(std::path::Component::as_os_str);
@@ -272,7 +273,7 @@ fn famille_lue(racine: &Path, chemin: &Path) -> bool {
         (Some(premier), Some(_)) => racine.join(premier),
         _ => return false,
     };
-    proc_sys_lu(racine) && non_vide(&famille) && plus_proche_non_vide(racine, chemin)
+    proc_sys_lu(racine) && non_vide(&famille) && plus_proche_non_vide(racine, chemin, &famille)
 }
 
 /// Le dossier se liste et n'est pas vide.
@@ -280,13 +281,15 @@ fn non_vide(dossier: &Path) -> bool {
     std::fs::read_dir(dossier).is_ok_and(|mut e| e.next().is_some())
 }
 
-/// Le dossier le plus proche de `chemin` qui existe, en remontant jusqu'à `racine`, se liste et n'est pas vide. Un
-/// dossier qui ne s'examine pas (autre erreur qu'« introuvable ») arrête la remontée : rien n'est prouvé.
-fn plus_proche_non_vide(racine: &Path, chemin: &Path) -> bool {
-    let mut dossier = chemin.parent();
+/// Le dossier le plus proche de `chemin` qui existe, en remontant jusqu'à `racine`, est son parent direct ou
+/// `famille`, se liste et n'est pas vide. Un dossier intermédiaire présent sans son enfant (net/ipv6 sans conf) ne
+/// prouve rien ; un dossier qui ne s'examine pas (autre erreur qu'« introuvable ») arrête la remontée.
+fn plus_proche_non_vide(racine: &Path, chemin: &Path, famille: &Path) -> bool {
+    let parent = chemin.parent();
+    let mut dossier = parent;
     while let Some(d) = dossier.filter(|d| d.starts_with(racine)) {
         match std::fs::metadata(d) {
-            Ok(_) => return non_vide(d),
+            Ok(_) => return (Some(d) == parent || d == famille) && non_vide(d),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => dossier = d.parent(),
             Err(_) => return false,
         }
@@ -1786,6 +1789,31 @@ mod tests {
         assert_eq!(lire_proc(&d, "kernel/yama/ptrace_scope"), Lu::Absent);
         std::fs::create_dir_all(d.join("kernel/yama")).unwrap();
         assert_eq!(lire_proc(&d, "kernel/yama/ptrace_scope"), Lu::Illisible);
+    }
+
+    /// Lot ES-2, fin de passe 6 (P6-cv-04) : une clé n'est absente que si le dossier le plus proche qui existe est
+    /// son parent direct ou sa famille (net pour IPv6 : ipv6.disable=1). Un dossier intermédiaire présent, non vide,
+    /// sans son enfant (net/ipv6 sans conf, que le noyau montre toujours avec IPv6) ne prouve rien : non vérifié.
+    #[test]
+    fn dossier_intermediaire_sans_enfant_non_verifie() {
+        let d = crate::essais::Jetable::nouveau("noyau-intermediaire");
+        let ecrire = |cle: &str, v: &str| {
+            let f = d.join(cle);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, format!("{v}\n")).unwrap();
+        };
+        ecrire("kernel/ostype", "Linux");
+        ecrire("net/ipv4/tcp_syncookies", "1");
+        ecrire("net/ipv6/route/flush", "0");
+        assert_eq!(lire_proc(&d, "net/ipv6/conf/default/accept_redirects"), Lu::Illisible);
+        // Le parent direct là, sans la clé : absente de ce noyau.
+        ecrire("net/ipv6/conf/default/autre", "0");
+        assert_eq!(lire_proc(&d, "net/ipv6/conf/default/accept_redirects"), Lu::Absent);
+        // conf là sans « default » : conf n'est ni le parent direct ni la famille.
+        assert_eq!(lire_proc(&d, "net/ipv6/conf/lo/accept_redirects"), Lu::Illisible);
+        // net/ipv6 retiré entier (ipv6.disable=1) : la famille, net, est le plus proche : absente.
+        std::fs::remove_dir_all(d.join("net/ipv6")).unwrap();
+        assert_eq!(lire_proc(&d, "net/ipv6/conf/default/accept_redirects"), Lu::Absent);
     }
 
     /// Chaque correction ajoute ses lignes (jamais le fichier réécrit) : deux règles corrigées ensemble ne

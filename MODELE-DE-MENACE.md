@@ -48,9 +48,10 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   et ce que le fichier de durcissement admet ; à faire avec un geste relu à part). io_uring n'est jamais coupé par
   Vanguard : il le propose en marche à suivre. Un réglage introuvable n'est dit absent de ce noyau que si /proc/sys
   et le dossier de sa famille se lisent (net/ipv4, net pour IPv6, kernel, fs, dev), et si le dossier le plus proche
-  de la clé qui existe se liste, non vide (net/ipv6 ou kernel/yama vides, masqués : non vérifiés) ; raccourci : un
-  faux /proc/sys fabriqué entier (par un bac à sable posé autour de Vanguard) fait encore dire un réglage absent de
-  ce noyau.
+  de la clé qui existe est son parent direct ou cette famille et se liste, non vide (net/ipv6 ou kernel/yama vides,
+  masqués, ou net/ipv6 présent sans conf : non vérifiés) ; raccourci : un faux /proc/sys fabriqué (par un bac à sable
+  posé autour de Vanguard : témoin, famille et parent direct non vides, sans la clé) fait encore dire un réglage
+  absent de ce noyau.
 - **Une menace nouvelle, encore sans signature.** Les détections reposent surtout sur des listes connues ; ce qui n'y
   est pas encore peut passer. Vanguard complète l'antivirus du système (Microsoft Defender, ClamAV) : il ne le
   remplace pas.
