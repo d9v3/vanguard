@@ -222,8 +222,9 @@ example, finds it, to rebuild it if needed.
   package and stays medium in the check-up and in “vanguard integrity”, never raised as an attack (the hourly
   notification still names the file without explaining it); this also holds for sudoers and PAM, which went up to high
   on every update. A link to a regular file is tracked by its content and by its written target (redirecting it to
-  an identical copy is seen); a link set by its package (pacman, like Limine's hooks) is said “link set by package X”
-  instead of going up to high at each update of the package. A boot partition reserved for root that hides
+  an identical copy is seen); a link set by its package (pacman, like Limine's hooks) whose target is identical to what its
+  own package installed is said “link set by package X, target identical to package Y” instead of going up to high at
+  each update of the package; a hook's program replaced outside its package, the link intact, stays high. A boot partition reserved for root that hides
   limine.conf is said not checked, never healthy;
   Limine installed with no configuration found is too, in a separate finding that gives its true cause (not found in
   the known places), never “without administrator rights”; more generally, each part not read is said with its cause

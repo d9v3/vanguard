@@ -148,9 +148,12 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   supprimé ne s'explique jamais, ni un fichier que Vanguard ne lit pas en entier (taille et date seulement). Un lien
   vers un fichier ordinaire est suivi par le contenu de sa cible et par sa cible écrite : le rediriger vers une copie
   identique ailleurs se voit (sous une référence d'avant la 0.109, qui ne gardait que le contenu, sa cible écrite
-  n'est comparée qu'après « --accepter »). Il ne s'explique que par le paquet qui le pose lui-même en lien vers la
-  même cible (pacman : `type=link` du mtree), dit « lien posé par le paquet X », sans rien dire du contenu de la
-  cible ; sous dpkg, un lien n'est jamais expliqué. Un lien vers autre chose qu'un fichier ordinaire (un masque vers
+  n'est comparée qu'après « --accepter »). Il ne s'explique que si deux choses tiennent : le paquet le pose lui-même
+  en lien vers la même cible (pacman : `type=link` du mtree), et le contenu pesé de sa cible résolue est celui que le
+  paquet de cette cible a installé (mêmes octets, comme un fichier) ; il est alors dit « lien posé par le paquet X,
+  cible identique au paquet Y ». Une cible d'aucun paquet, sans empreinte dans sa base ou changée hors paquet (un
+  crochet de Limine dont le programme est remplacé, le lien intact) n'explique rien : élevé si root le lance. Sous
+  dpkg, un lien n'est jamais expliqué. Un lien vers autre chose qu'un fichier ordinaire (un masque vers
   /dev/null, un lien cassé) est suivi par sa cible écrite, jamais ouverte ; un fichier spécial (tube, périphérique) est nommé, jamais lu, et dit non lu ; un même
   fichier atteint par deux noms parmi les emplacements de limine.conf (une partition vfat ne tient pas compte de la
   casse) compte une fois ; dans un dossier suivi, chaque nom compte. Des lignes retirées du fichier de durcissement du noyau de Vanguard ne se voient pas

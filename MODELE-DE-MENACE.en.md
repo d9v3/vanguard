@@ -138,9 +138,12 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   file is never explained, nor a file Vanguard does not read in full (size and date only). A link
   to a regular file is tracked by its target's content and by its written target: redirecting it to an identical copy
   elsewhere is seen (under a reference taken before 0.109, which only kept the content, its written target is only
-  compared after “--accept”). It is only explained by the package that sets it itself as a link to the same target
-  (pacman: the mtree's `type=link`), said “link set by package X”, saying nothing of the target's content; under
-  dpkg, a link is never explained. A link to something other than a regular file (a mask to /dev/null, a broken link)
+  compared after “--accept”). It is only explained when two things hold: the package sets it itself as a link to the
+  same target (pacman: the mtree's `type=link`), and the weighed content of its resolved target is what that target's
+  package installed (same bytes, like a file); it is then said “link set by package X, target identical to package
+  Y”. A target of no package, without a fingerprint in its database or changed outside its package (a Limine hook
+  whose program is replaced, the link intact) explains nothing: high if root runs it. Under dpkg, a link is never
+  explained. A link to something other than a regular file (a mask to /dev/null, a broken link)
   is tracked by its written target, never opened; a special file (pipe, device) is named, never read, and said not read; one file
   reached by two names among the places of limine.conf (a vfat partition ignores case) counts once; in a tracked
   folder, each name counts. Lines removed from Vanguard's kernel hardening file are not seen by the integrity check (the earlier content

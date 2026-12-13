@@ -229,8 +229,10 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   moyen au bilan et dans « vanguard integrite », jamais alarmé comme une attaque (la notification horaire nomme encore
   le fichier sans l'expliquer) ; cela vaut aussi pour sudoers et PAM, qui montaient à élevé à chaque mise à jour. Un
   lien vers un fichier ordinaire est suivi par son contenu et par sa cible écrite (le rediriger vers une copie
-  identique se voit) ; un lien posé par son paquet (pacman, comme les crochets de Limine) est dit « lien posé par le
-  paquet X » au lieu de monter à élevé à chaque mise à jour du paquet. Une
+  identique se voit) ; un lien posé par son paquet (pacman, comme les crochets de Limine) dont la cible est identique
+  à ce que son propre paquet a installé est dit « lien posé par le paquet X, cible identique au paquet Y » au lieu de
+  monter à élevé à chaque mise à jour du paquet ; le programme d'un crochet remplacé hors paquet, le lien intact,
+  reste élevé. Une
   partition de démarrage réservée à root qui cache limine.conf est dite non vérifiée, jamais saine ; Limine installé
   sans configuration trouvée l'est aussi, dans un constat à part qui dit sa vraie cause (introuvable aux emplacements
   connus), jamais « sans droits d'administrateur » ; plus généralement, chaque partie non lue est dite avec sa cause
