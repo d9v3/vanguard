@@ -210,35 +210,53 @@ impl Lu {
     }
 }
 
-/// Un réglage de /proc/sys, lu.
-fn lire_proc(chemin: impl AsRef<Path>) -> Lu {
-    match crate::socle::lire_texte(chemin) {
+/// Un réglage de /proc/sys (`racine`), lu. Un « introuvable » ne vaut « absent de ce noyau » que si /proc/sys se
+/// lit (`proc_sys_lu`) : sans lui, rien n'est prouvé absent, le réglage est illisible.
+fn lire_proc(racine: &Path, chemin: impl AsRef<Path>) -> Lu {
+    match crate::socle::lire_texte(racine.join(chemin)) {
         Ok(t) => t.trim().parse().map_or(Lu::Illisible, Lu::Valeur),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Lu::Absent,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && proc_sys_lu(racine) => Lu::Absent,
         Err(_) => Lu::Illisible,
     }
 }
 
+/// /proc/sys se lit sous `racine` : son témoin, `kernel/ostype`, est dans tout noyau Linux. Sans lui (bac à sable
+/// ou unité sans /proc, conteneur qui le cache), une clé introuvable ne dit rien du noyau.
+fn proc_sys_lu(racine: &Path) -> bool {
+    crate::socle::lire_texte(racine.join("kernel/ostype")).is_ok()
+}
+
+/// Où le noyau montre ses réglages.
+const PROC_SYS: &str = "/proc/sys";
+
+/// Le constat d'une règle du noyau quand /proc/sys ne se lit pas : non vérifié, jamais « absent de ce noyau ».
+fn proc_sys_illisible() -> Constat {
+    crate::machine::impossible_par(
+        "Noyau durci",
+        crate::modele::Raison::Illisible(PROC_SYS.to_string()),
+        tr!(
+            "Réglages du noyau non vérifiés : /proc/sys illisible (caché à Vanguard par un bac à sable ou un conteneur).",
+            "Kernel settings not checked: /proc/sys unreadable (hidden from Vanguard by a sandbox or a container)."
+        ),
+    )
+}
+
 /// Les interfaces réseau d'une famille (« ipv4 », « ipv6 ») et leur `accept_redirects` : celles lues, et le nom de ce
-/// qui n'a pas pu l'être, jamais compté sain. Sans leur dossier (IPv6 coupé au démarrage), aucune ; une interface
-/// partie entre-temps, rien.
+/// qui n'a pas pu l'être, jamais compté sain. Sans leur dossier (IPv6 coupé au démarrage), aucune, si /proc/sys se lit
+/// (`proc_sys_lu`) ; une interface partie entre-temps, rien.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Interfaces {
     pub(super) lues: Vec<(String, i64)>,
     pub(super) non_lues: Vec<String>,
 }
 
-fn interfaces(famille: &str) -> Interfaces {
-    interfaces_dans(Path::new("/proc/sys/net"), famille)
-}
-
-/// `interfaces`, sous `racine` (/proc/sys/net) : à part pour l'essayer sans /proc.
+/// Les interfaces d'une famille sous `racine` (/proc/sys) : à part pour l'essayer sans /proc.
 fn interfaces_dans(racine: &Path, famille: &str) -> Interfaces {
     let toutes = format!("net.{famille}.conf.*.accept_redirects");
     let mut r = Interfaces::default();
-    let entrees = match std::fs::read_dir(racine.join(famille).join("conf")) {
+    let entrees = match std::fs::read_dir(racine.join("net").join(famille).join("conf")) {
         Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && proc_sys_lu(racine) => return r,
         Err(_) => {
             r.non_lues.push(toutes);
             return r;
@@ -252,7 +270,7 @@ fn interfaces_dans(racine: &Path, famille: &str) -> Interfaces {
             continue;
         };
         let nom = e.file_name().to_string_lossy().into_owned();
-        match lire_proc(e.path().join("accept_redirects")) {
+        match lire_proc(racine, e.path().join("accept_redirects")) {
             Lu::Valeur(v) => r.lues.push((nom, v)),
             Lu::Absent => {}
             Lu::Illisible => r.non_lues.push(format!(
@@ -361,26 +379,50 @@ impl Groupe {
 }
 
 pub(super) fn durcissement_noyau(groupe: Groupe) -> Constat {
+    noyau_dans(groupe, Path::new(PROC_SYS))
+}
+
+/// `durcissement_noyau` sous `racine` (/proc/sys) : à part pour l'essayer sur un faux /proc.
+fn noyau_dans(groupe: Groupe, racine: &Path) -> Constat {
+    if !proc_sys_lu(racine) {
+        return proc_sys_illisible();
+    }
     let (ipv6, ipv4) = if groupe == Groupe::Reseau {
-        (interfaces("ipv6"), interfaces("ipv4"))
+        (interfaces_dans(racine, "ipv6"), interfaces_dans(racine, "ipv4"))
     } else {
         (Interfaces::default(), Interfaces::default())
     };
-    noyau_selon(groupe, |cle| lire_proc(format!("/proc/sys/{cle}")), &ipv6, &ipv4)
+    noyau_selon(groupe, |cle| lire_proc(racine, cle), &ipv6, &ipv4)
 }
 
 /// Le constat d'un groupe d'après une lecture des réglages (`Lu`) et les interfaces IPv6 et IPv4 : à part pour
 /// l'essayer sans /proc. Une clé absente de ce noyau est nommée, ni saine ni en alerte ; une clé ou une interface non
 /// lue rend le constat non vérifié (sauf s'il y a des réglages faibles, dits avec elle).
 fn noyau_selon(groupe: Groupe, lire: impl Fn(&str) -> Lu, ipv6_lues: &Interfaces, ipv4_lues: &Interfaces) -> Constat {
+    let reseau = groupe == Groupe::Reseau;
+    let cles: Vec<&str> = DURCISSEMENT
+        .iter()
+        .map(|d| d.0)
+        .chain(INTERDITS.iter().map(|i| i.0))
+        .filter(|c| Groupe::de(c) == groupe)
+        .collect();
+    // Chaque clé lue UNE fois : une valeur qui change entre deux lectures ne passe pas entre « faible », « non lu »
+    // et « absent » pour finir comptée correcte.
+    let a_lire = cles.iter().copied().chain(
+        reseau
+            .then_some(["net/ipv4/conf/all/rp_filter", "net/ipv4/ip_forward"])
+            .into_iter()
+            .flatten(),
+    );
+    let lus: std::collections::BTreeMap<&str, Lu> = a_lire.map(|c| (c, lire(c))).collect();
+    let lu = |c: &str| lus.get(c).copied().unwrap_or(Lu::Illisible);
     let mut faibles = reglages_faibles(|cle| {
         if Groupe::de(cle) == groupe {
-            lire(cle).valeur()
+            lu(cle).valeur()
         } else {
             None
         }
     });
-    let reseau = groupe == Groupe::Reseau;
     let ipv6 = reseau && redirections_ipv6(&ipv6_lues.lues);
     if ipv6 {
         let role = if crate::langue::anglais() {
@@ -392,15 +434,9 @@ fn noyau_selon(groupe: Groupe, lire: impl Fn(&str) -> Lu, ipv6_lues: &Interfaces
     }
     // Un réglage que la lecture n'a pas donné n'est ni faible ni sûr : absent de ce noyau, il est nommé (rien à y
     // régler) ; illisible, il rend le constat non vérifié, jamais sain.
-    let cles: Vec<&str> = DURCISSEMENT
-        .iter()
-        .map(|d| d.0)
-        .chain(INTERDITS.iter().map(|i| i.0))
-        .filter(|c| Groupe::de(c) == groupe)
-        .collect();
     let selon = |etat: Lu| -> Vec<String> {
         cles.iter()
-            .filter(|c| lire(c) == etat)
+            .filter(|c| lu(c) == etat)
             .map(|c| c.replace('/', "."))
             .collect()
     };
@@ -411,7 +447,7 @@ fn noyau_selon(groupe: Groupe, lire: impl Fn(&str) -> Lu, ipv6_lues: &Interfaces
         non_lus.extend(ipv4_lues.non_lues.iter().cloned());
         let a_un = redirections_ipv4(&ipv4_lues.lues);
         if !a_un.is_empty() {
-            match lire("net/ipv4/ip_forward") {
+            match lu("net/ipv4/ip_forward") {
                 Lu::Valeur(0) => interfaces_faibles = a_un,
                 // Un routeur : l'interface ne suit les redirections que si `all` le permet aussi (déjà lu).
                 Lu::Valeur(_) => {}
@@ -657,9 +693,17 @@ pub(super) fn juger_io_uring(
 }
 
 pub(super) fn io_uring() -> Constat {
+    io_uring_dans(Path::new(PROC_SYS))
+}
+
+/// `io_uring` sous `racine` (/proc/sys) : sans /proc/sys lisible, non vérifié, jamais « Linux d'avant la 6.6 ».
+fn io_uring_dans(racine: &Path) -> Constat {
+    if !proc_sys_lu(racine) {
+        return proc_sys_illisible();
+    }
     juger_io_uring(
-        crate::socle::lire_texte("/proc/sys/kernel/io_uring_disabled"),
-        || crate::socle::lire_texte("/proc/sys/kernel/io_uring_group"),
+        crate::socle::lire_texte(racine.join("kernel/io_uring_disabled")),
+        || crate::socle::lire_texte(racine.join("kernel/io_uring_group")),
         |g| super::natif::gids().is_some_and(|l| l.contains(&g)),
         || Path::new(IO_URING_VANGUARD).exists(),
     )
@@ -967,6 +1011,46 @@ mod tests {
         );
     }
 
+    /// Lot ES-2, passe 4 (P3-noyau-01, P3-textes-04) : sans /proc/sys lisible (bac à sable, conteneur qui le cache),
+    /// une clé introuvable ne prouve rien : les trois règles du noyau et io_uring sont non vérifiées, « /proc/sys
+    /// illisible », jamais « absent de ce noyau » ni « rien à régler ». Avec son témoin, une clé introuvable est
+    /// bien absente.
+    #[test]
+    fn sans_proc_sys_rien_n_est_absent() {
+        let d = crate::essais::Jetable::nouveau("noyau-sans-proc");
+        for c in [
+            noyau_dans(Groupe::Memoire, &d),
+            noyau_dans(Groupe::FichiersPartages, &d),
+            noyau_dans(Groupe::Reseau, &d),
+            io_uring_dans(&d),
+        ] {
+            assert!(c.probleme.is_some() && !c.verifie, "{}", c.message);
+            assert!(
+                c.message.contains("/proc/sys illisible")
+                    && !c.message.contains("absent")
+                    && !c.message.contains("rien à"),
+                "{}",
+                c.message
+            );
+        }
+        assert_eq!(lire_proc(&d, "kernel/sysrq"), Lu::Illisible);
+        let en = crate::langue::en_anglais(|| noyau_dans(Groupe::Memoire, &d).message);
+        assert!(en.contains("/proc/sys unreadable"), "{en}");
+        // Le témoin là : une clé introuvable est absente de ce noyau, une autre se lit.
+        std::fs::create_dir_all(d.join("kernel")).unwrap();
+        std::fs::write(d.join("kernel/ostype"), "Linux\n").unwrap();
+        std::fs::write(d.join("kernel/sysrq"), "176\n").unwrap();
+        assert_eq!(lire_proc(&d, "kernel/yama/ptrace_scope"), Lu::Absent);
+        assert_eq!(lire_proc(&d, "kernel/sysrq"), Lu::Valeur(176));
+        let c = io_uring_dans(&d);
+        assert_eq!(
+            c.precision,
+            crate::modele::Precision::SansObjet(crate::modele::Absence::Plateforme),
+            "{}",
+            c.message
+        );
+    }
+
     /// Lot ES-2, passe 3 (P2-noyau-textes-02, -07) : chaque interface est lue, en IPv6 comme en IPv4. Une interface
     /// ou un dossier illisible est nommé non lu, jamais sain ; une interface IPv4 réglée elle-même à 1, sur un poste
     /// qui ne route pas, est faible (dite, sans correction : raccourci) ; sur un routeur, non.
@@ -980,11 +1064,13 @@ mod tests {
             ("ipv4", "wlan0", "x\n"),
             ("ipv6", "eth0", "0\n"),
         ] {
-            let dossier = d.join(famille).join("conf").join(nom);
+            let dossier = d.join("net").join(famille).join("conf").join(nom);
             std::fs::create_dir_all(&dossier).unwrap();
             std::fs::write(dossier.join("accept_redirects"), valeur).unwrap();
         }
-        std::fs::create_dir_all(d.join("ipv4/conf/partie")).unwrap();
+        std::fs::create_dir_all(d.join("kernel")).unwrap();
+        std::fs::write(d.join("kernel/ostype"), "Linux\n").unwrap();
+        std::fs::create_dir_all(d.join("net/ipv4/conf/partie")).unwrap();
         let mut ipv4 = interfaces_dans(&d, "ipv4");
         ipv4.lues.sort();
         assert_eq!(
@@ -995,11 +1081,19 @@ mod tests {
             }
         );
         assert_eq!(redirections_ipv4(&ipv4.lues), ["eth0"]);
-        // Sans le dossier (IPv6 coupé) : rien ; un dossier qui ne se lit pas : nommé.
-        assert_eq!(interfaces_dans(&d.join("absent"), "ipv6"), Interfaces::default());
+        // Sans le dossier (IPv6 coupé), /proc/sys lisible : rien ; sans /proc/sys (pas de témoin), ou un dossier qui
+        // ne se lit pas : nommé.
+        let sans_ipv6 = d.join("sans-ipv6");
+        std::fs::create_dir_all(sans_ipv6.join("kernel")).unwrap();
+        std::fs::write(sans_ipv6.join("kernel/ostype"), "Linux\n").unwrap();
+        assert_eq!(interfaces_dans(&sans_ipv6, "ipv6"), Interfaces::default());
+        assert_eq!(
+            interfaces_dans(&d.join("absent"), "ipv6").non_lues,
+            ["net.ipv6.conf.*.accept_redirects"]
+        );
         std::fs::write(d.join("fichier"), "").unwrap();
-        std::fs::create_dir_all(d.join("bloque")).unwrap();
-        std::os::unix::fs::symlink(d.join("fichier"), d.join("bloque/ipv6")).unwrap();
+        std::fs::create_dir_all(d.join("bloque/net")).unwrap();
+        std::os::unix::fs::symlink(d.join("fichier"), d.join("bloque/net/ipv6")).unwrap();
         assert_eq!(
             interfaces_dans(&d.join("bloque"), "ipv6").non_lues,
             ["net.ipv6.conf.*.accept_redirects"]
