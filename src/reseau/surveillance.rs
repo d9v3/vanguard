@@ -810,15 +810,8 @@ fn controles_legers() {
     // Une baisse que root tient encore sans le compte : remontée chez lui ici aussi, donc avant l'attente de la passe
     // et chaque heure de celle-ci, pas seulement après (jusqu'à 6 heures plus tard sous une charge).
     crate::etat_root::a_la_passe();
-    if let Some(fichiers) = crate::protection::integrite::changements_a_signaler() {
-        alerter(
-            Genre::Fichiers,
-            tr!(
-                "Vanguard : fichiers critiques modifiés",
-                "Vanguard: critical files changed"
-            ),
-            &fichiers,
-        );
+    if let Some((titre, fichiers)) = crate::protection::integrite::changements_a_signaler() {
+        alerter(Genre::Fichiers, &titre, &fichiers);
     }
     for (titre, texte) in crate::protection::telechargement::nouveaux_a_signaler() {
         alerter(Genre::Telechargement, &titre, &texte);

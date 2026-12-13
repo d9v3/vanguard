@@ -891,8 +891,9 @@ fn a_notifier(e: &Ecarts, actuel: &Etat, signales: &BTreeMap<String, Option<Stri
     (nouveaux, tous)
 }
 
-/// Changements pas encore signalés par la surveillance horaire (pour ne prévenir qu'une fois par changement).
-pub fn changements_a_signaler() -> Option<String> {
+/// Changements pas encore signalés par la surveillance horaire (pour ne prévenir qu'une fois par changement) : le
+/// titre de la notification et son texte (`a_dire`).
+pub fn changements_a_signaler() -> Option<(String, String)> {
     // Une référence douteuse ne sert pas à juger : le bilan la signale (COM-INT-001), et les sceaux qui la disent
     // changée hors de Vanguard, la surveillance (COM-ETA-001).
     let (Reference::Valable(reference) | Reference::Adoptee(reference)) = reference() else {
@@ -905,15 +906,42 @@ pub fn changements_a_signaler() -> Option<String> {
     if let Ok(t) = serde_json::to_string(&tous) {
         let _ = crate::sceau::ecrire(crate::sceau::INTEGRITE_SIGNALE, t);
     }
-    a_dire(nouveaux)
+    a_dire(nouveaux, &e)
 }
 
-/// Le texte de la notification horaire : ce qui donne root ou fait lancer du code par root en tête (tri stable), pour
-/// ne pas finir dans « et N autres » derrière des dizaines de crochets mis à jour.
-fn a_dire(mut nouveaux: Vec<String>) -> Option<String> {
-    nouveaux.sort_by_key(|f| !sensible(f));
-    let nouveaux: Vec<String> = nouveaux.iter().map(|f| affichable(f)).collect();
-    (!nouveaux.is_empty()).then(|| resume(&nouveaux, 3, ", "))
+/// Le titre et le texte de la notification horaire. Les vrais changements d'abord, ce qui donne root ou fait lancer du
+/// code par root en tête (tri stable) ; puis, à part, les fichiers nouvellement suivis (`Ecarts::nouveaux_suivis`) :
+/// jamais comparés, ils ne sont pas annoncés « modifiés » et ne font pas passer un vrai changement de sudoers dans
+/// « et N autres ». Le titre le dit quand il y en a.
+fn a_dire(nouveaux: Vec<String>, e: &Ecarts) -> Option<(String, String)> {
+    let (mut vrais, suivis): (Vec<String>, Vec<String>) =
+        nouveaux.into_iter().partition(|f| !e.nouveaux_suivis.contains(f));
+    vrais.sort_by_key(|f| !sensible(f));
+    let montres = |l: &[String]| -> Vec<String> { l.iter().map(|f| affichable(f)).collect() };
+    let mut parties = Vec::new();
+    if !vrais.is_empty() {
+        parties.push(resume(&montres(&vrais), 3, ", "));
+    }
+    if !suivis.is_empty() {
+        parties.push(trf!(
+            "{} fichier(s) nouvellement suivi(s) par cette version, jamais comparé(s) : {}",
+            "{} file(s) newly tracked by this version, never compared: {}",
+            suivis.len(),
+            resume(&montres(&suivis), 3, ", ")
+        ));
+    }
+    let titre = if suivis.is_empty() {
+        tr!(
+            "Vanguard : fichiers critiques modifiés",
+            "Vanguard: critical files changed"
+        )
+    } else {
+        tr!(
+            "Vanguard : fichiers critiques changés ou nouvellement suivis",
+            "Vanguard: critical files changed or newly tracked"
+        )
+    };
+    (!parties.is_empty()).then(|| (titre.to_string(), parties.join(". ")))
 }
 
 /// Les changements, un par ligne, chacun dans la couleur de son niveau (`niveau_du_changement`) et avec son
@@ -2621,9 +2649,38 @@ mod tests {
         // La notification horaire : les sensibles en tête, même derrière beaucoup d'autres.
         let mut nouveaux: Vec<String> = (0..9).map(|i| format!("/etc/cron.d/x{i}")).collect();
         nouveaux.push("/usr/local/sbin/x".into());
-        let dit = a_dire(nouveaux).unwrap();
+        let (titre, dit) = a_dire(nouveaux.clone(), &Ecarts::default()).unwrap();
         assert!(dit.starts_with("/usr/local/sbin/x"), "{dit}");
-        assert_eq!(a_dire(Vec::new()), None);
+        assert_eq!(titre, "Vanguard : fichiers critiques modifiés");
+        assert_eq!(a_dire(Vec::new(), &Ecarts::default()), None);
+        // Passe 3 (P2-migration-04, P2-noyau-textes-10) : au passage à la 0.109, les fichiers nouvellement suivis
+        // (jamais comparés) sont dits à part, après les vrais changements, jamais « modifiés » ; un vrai changement de
+        // sudoers reste en tête, même derrière des dizaines de crochets.
+        let crochets: Vec<String> = (0..40).map(|i| format!("/etc/boot/hooks/post.d/{i:02}-x")).collect();
+        let migration = Ecarts {
+            ajoutes: crochets.clone(),
+            nouveaux_suivis: crochets.clone(),
+            reference_d_avant: true,
+            ..Ecarts::default()
+        };
+        let mut tous = crochets.clone();
+        tous.extend(["/etc/hosts".to_string(), "/etc/sudoers.d/90-x".to_string()]);
+        let (titre, dit) = a_dire(tous, &migration).unwrap();
+        assert_eq!(titre, "Vanguard : fichiers critiques changés ou nouvellement suivis");
+        assert!(
+            dit.starts_with("/etc/sudoers.d/90-x, /etc/hosts. 40 fichier(s) nouvellement suivi(s) par cette version, jamais comparé(s) : /etc/boot/hooks/post.d/00-x"),
+            "{dit}"
+        );
+        let (titre, dit) = a_dire(crochets.clone(), &migration).unwrap();
+        assert!(
+            titre.contains("nouvellement suivis") && dit.starts_with("40 fichier(s) nouvellement"),
+            "{dit}"
+        );
+        let (titre, dit) = crate::langue::en_anglais(|| a_dire(crochets, &migration)).unwrap();
+        assert!(
+            titre.contains("newly tracked") && dit.contains("never compared"),
+            "{titre} {dit}"
+        );
         // La fin de « vanguard integrite » : « c'est normal » seulement tout expliqué.
         let fin = phrase_de_fin(&e, &paquet);
         assert!(
