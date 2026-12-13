@@ -111,7 +111,8 @@ fn cibles() -> Vec<PathBuf> {
 /// font lancer des commandes avant et après chaque écriture de limine.conf), programmes de /usr/local (avant /usr/bin dans le PATH, celui de sudo compris). Leur changement
 /// est élevé (`lance_du_code_en_root`). Ne sont pas suivis, dits dans MODELE-DE-MENACE.md : /etc/pacman.conf (son
 /// `HookDir` peut déplacer les crochets de pacman), /etc/kernel/cmdline, /etc/mkinitcpio.conf et mkinitcpio.conf.d (lot
-/// « Intégrité étendue »).
+/// « Intégrité étendue »), /tmp/limine-snapper-sync.conf (limine-snapper-sync ne le lit que démarré sur un instantané
+/// btrfs, et seulement s'il appartient à root).
 #[cfg(target_os = "linux")]
 const LANCES_PAR_ROOT: &[&str] = &[
     "/etc/sysctl.d",
@@ -393,8 +394,8 @@ fn sans_la_cible(empreinte: &str) -> &str {
 /// comparée qu'à partir de la référence suivante (« --accepter »). Seulement pour le contenu d'un fichier (« b3: »,
 /// « meta: » de taille et date) : la forme « lien: » (et « meta:lien: ») gardait déjà sa cible écrite.
 /// raccourci : sous une référence d'avant la 0.109, un fichier ordinaire remplacé par un lien vers une copie
-/// identique ne se voit pas avant « --accepter » (cette référence ne disait pas ce qui était un lien) ; à retirer
-/// quand plus aucune référence d'avant la 0.109 ne sert.
+/// identique n'est jamais montré : « --accepter » le prend tel quel (cette référence ne disait pas ce qui était un
+/// lien) ; à retirer quand plus aucune référence d'avant la 0.109 ne sert.
 fn meme_empreinte(reference: &str, actuelle: &str, reference_d_avant: bool) -> bool {
     let contenu =
         reference.starts_with("b3:") || (reference.starts_with("meta:") && !reference.starts_with("meta:lien:"));

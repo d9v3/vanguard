@@ -129,7 +129,8 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   /etc/security, polkit rules (/etc/polkit-1/rules.d, /usr/share/polkit-1/rules.d), /etc/doas.conf, what a sudoers
   `@include` or a PAM `include` points to outside the tracked folders, the package folders that double those of /etc
   (/usr/lib/sysctl.d, /usr/lib/udev/rules.d…), /etc/pacman.conf (its HookDir can move pacman hooks out of the tracked
-  folders), /etc/kernel/cmdline, /etc/mkinitcpio.conf and /etc/mkinitcpio.conf.d, subfolders of tracked folders
+  folders), /etc/kernel/cmdline, /etc/mkinitcpio.conf and /etc/mkinitcpio.conf.d, /tmp/limine-snapper-sync.conf
+  (read by limine-snapper-sync only when started on a snapshot and if root owns it), subfolders of tracked folders
   (except the three subfolders of dispatcher.d), a boot partition mounted elsewhere than /boot, /efi or /boot/efi, a
   Limine EFI program placed in another folder of EFI/ than EFI/limine or EFI/BOOT (the limine.conf set next to it is
   not looked for); cron, services in /etc/systemd/system and /etc/profile stay medium. A change identical to what its
@@ -142,8 +143,8 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   file is never explained, nor a file Vanguard does not read in full (size and date only). A link
   to a regular file is tracked by its target's content and by its written target: redirecting it to an identical copy
   elsewhere is seen (under a reference taken before 0.109, which only kept the content, its written target is only
-  compared after “--accept”; shortcut: until then, a regular file replaced by a link to an identical copy is not seen
-  either, as that reference did not say what was a link). It is only explained when two things hold: the package sets it itself as a link to the
+  compared after “--accept”; shortcut: a regular file replaced by a link to an identical copy under such a reference
+  is never shown: “--accept” takes it as it is, as that reference did not say what was a link). It is only explained when two things hold: the package sets it itself as a link to the
   same target (pacman: the mtree's `type=link`), and the weighed content of its resolved target is what that target's
   package installed (same bytes, like a file), its written target pointing directly at that file (a regular file, not
   another link); it is then said “link set by package X, target C identical to package Y”, the resolved path shown.

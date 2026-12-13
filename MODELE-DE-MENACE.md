@@ -137,7 +137,9 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   /etc/security, les règles de polkit (/etc/polkit-1/rules.d, /usr/share/polkit-1/rules.d), /etc/doas.conf, ce qu'un
   `@include` de sudoers ou un `include` de PAM vise hors des dossiers suivis, les dossiers des paquets qui doublent
   ceux de /etc (/usr/lib/sysctl.d, /usr/lib/udev/rules.d…), /etc/pacman.conf (son HookDir peut déplacer les crochets
-  de pacman hors des dossiers suivis), /etc/kernel/cmdline, /etc/mkinitcpio.conf et /etc/mkinitcpio.conf.d, les
+  de pacman hors des dossiers suivis), /etc/kernel/cmdline, /etc/mkinitcpio.conf et /etc/mkinitcpio.conf.d,
+  /tmp/limine-snapper-sync.conf (lu par limine-snapper-sync seulement démarré sur un instantané et s'il appartient à
+  root), les
   sous-dossiers des dossiers suivis (sauf les trois sous-dossiers de dispatcher.d), une partition de démarrage montée
   ailleurs que /boot, /efi ou /boot/efi, un programme EFI de Limine placé dans un autre dossier de EFI/ que EFI/limine
   ou EFI/BOOT (le limine.conf posé à côté de lui n'est pas cherché) ; cron, les services de /etc/systemd/system et
@@ -151,8 +153,9 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   supprimé ne s'explique jamais, ni un fichier que Vanguard ne lit pas en entier (taille et date seulement). Un lien
   vers un fichier ordinaire est suivi par le contenu de sa cible et par sa cible écrite : le rediriger vers une copie
   identique ailleurs se voit (sous une référence d'avant la 0.109, qui ne gardait que le contenu, sa cible écrite
-  n'est comparée qu'après « --accepter » ; raccourci : d'ici là, un fichier ordinaire remplacé par un lien vers une
-  copie identique ne se voit pas non plus, cette référence ne disant pas ce qui était un lien). Il ne s'explique que si deux choses tiennent : le paquet le pose lui-même
+  n'est comparée qu'après « --accepter » ; raccourci : un fichier ordinaire remplacé par un lien vers une copie
+  identique sous une telle référence n'est jamais montré : « --accepter » le prend tel quel, cette référence ne disant
+  pas ce qui était un lien). Il ne s'explique que si deux choses tiennent : le paquet le pose lui-même
   en lien vers la même cible (pacman : `type=link` du mtree), et le contenu pesé de sa cible résolue est celui que le
   paquet de cette cible a installé (mêmes octets, comme un fichier), sa cible écrite désignant directement ce fichier
   (un fichier ordinaire, pas un autre lien) ; il est alors dit « lien posé par le paquet X, cible C identique au
