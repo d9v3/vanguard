@@ -1096,12 +1096,21 @@ fn a_dire(nouveaux: Vec<String>, e: &Ecarts) -> Option<(String, String)> {
         parties.push(resume(&montres(&vrais), 3, ", "));
     }
     if !suivis.is_empty() {
-        parties.push(trf!(
-            "{} fichier(s) nouvellement suivi(s) par cette version, jamais comparé(s) : {}",
-            "{} file(s) newly tracked by this version, never compared: {}",
-            suivis.len(),
-            resume(&montres(&suivis), 3, ", ")
-        ));
+        // Le même choix que les autres sorties (`dont_nouvellement_suivis`).
+        let liste = resume(&montres(&suivis), 3, ", ");
+        parties.push(if e.reference_d_avant {
+            trf!(
+                "{} fichier(s) nouvellement suivi(s) depuis la 0.109, jamais comparé(s) : {liste}",
+                "{} file(s) newly tracked since 0.109, never compared: {liste}",
+                suivis.len()
+            )
+        } else {
+            trf!(
+                "{} fichier(s) nouvellement suivi(s) par cette version, jamais comparé(s) : {liste}",
+                "{} file(s) newly tracked by this version, never compared: {liste}",
+                suivis.len()
+            )
+        });
     }
     let titre = if suivis.is_empty() {
         tr!(
@@ -1942,14 +1951,13 @@ pub(crate) fn corpus_signaler(e: &crate::modele::corpus::Entree) -> Vec<Constat>
         .iter()
         .map(|c| (c[0].to_string(), Some(c[1].to_string())))
         .collect();
-    let (fichiers, _) = a_notifier(&comparer(&reference, &actuel), &actuel, &signales);
-    if fichiers.is_empty() {
-        return vec![crate::machine::ok(CAT, "rien à signaler")];
+    let ecarts = comparer(&reference, &actuel);
+    let (fichiers, _) = a_notifier(&ecarts, &actuel, &signales);
+    // Le titre et le texte de la vraie notification (`a_dire`).
+    match a_dire(fichiers, &ecarts) {
+        Some((titre, texte)) => vec![crate::modele::corpus::notification(&titre, &texte)],
+        None => vec![crate::machine::ok(CAT, "rien à signaler")],
     }
-    vec![crate::modele::corpus::notification(
-        "fichiers critiques modifiés",
-        &fichiers.join(", "),
-    )]
 }
 
 #[allow(
@@ -3161,7 +3169,18 @@ mod tests {
         let (titre, dit) = a_dire(tous, &migration).unwrap();
         assert_eq!(titre, "Vanguard : fichiers critiques changés ou nouvellement suivis");
         assert!(
-            dit.starts_with("/etc/sudoers.d/90-x, /etc/hosts. 40 fichier(s) nouvellement suivi(s) par cette version, jamais comparé(s) : /etc/boot/hooks/post.d/00-x"),
+            dit.starts_with("/etc/sudoers.d/90-x, /etc/hosts. 40 fichier(s) nouvellement suivi(s) depuis la 0.109, jamais comparé(s) : /etc/boot/hooks/post.d/00-x"),
+            "{dit}"
+        );
+        // Passe 4 (P3-baisse-05, P3-textes-07) : le même choix que les autres sorties (`dont_nouvellement_suivis`) :
+        // « par cette version » seulement sous une référence qui gardait déjà sa liste de cibles.
+        let recente = Ecarts {
+            reference_d_avant: false,
+            ..migration.clone()
+        };
+        let (_, dit) = a_dire(crochets.clone(), &recente).unwrap();
+        assert!(
+            dit.starts_with("40 fichier(s) nouvellement suivi(s) par cette version"),
             "{dit}"
         );
         let (titre, dit) = a_dire(crochets.clone(), &migration).unwrap();
@@ -3171,7 +3190,7 @@ mod tests {
         );
         let (titre, dit) = crate::langue::en_anglais(|| a_dire(crochets, &migration)).unwrap();
         assert!(
-            titre.contains("newly tracked") && dit.contains("never compared"),
+            titre.contains("newly tracked") && dit.contains("newly tracked since 0.109, never compared"),
             "{titre} {dit}"
         );
         // La fin de « vanguard integrite » : « c'est normal » seulement tout expliqué.
