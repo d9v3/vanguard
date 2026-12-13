@@ -8,7 +8,7 @@
 
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
-use super::{CAT, Etat, Reference, comparer, douteuse};
+use super::{CAT, Ecarts, Etat, Expliques, Reference, comparer, douteuse, niveau_du_changement};
 use crate::machine::{Constat, alerte, impossible_par, ok};
 use crate::modele::resultat::{Couverture, Resultat, nom_pour_cle, nom_sans_piege};
 use crate::modele::{Objet, Raison};
@@ -29,14 +29,26 @@ type Debut = (chrono::DateTime<chrono::Utc>, std::time::Instant);
 /// dossiers suivis qui existent mais ne se listent pas.
 pub(super) type Lecture = (Etat, Vec<String>);
 
-/// Le résultat d'après la référence retrouvée et l'état actuel (lu par `lire`, seulement s'il y a de quoi comparer).
-pub(super) fn resultat(reference: Reference, lire: impl FnOnce() -> Lecture, debut: Debut) -> Resultat {
-    let (constats, couverture) = juger(reference, lire);
+/// Le résultat d'après la référence retrouvée et l'état actuel (lu par `lire`, seulement s'il y a de quoi comparer),
+/// les changements expliqués par `expliquer` (`super::expliquer`) comme au bilan.
+pub(super) fn resultat(
+    reference: Reference,
+    lire: impl FnOnce() -> Lecture,
+    expliquer: impl FnOnce(&Ecarts, &Etat) -> Expliques,
+    debut: Debut,
+) -> Resultat {
+    let (constats, couverture) = juger(reference, lire, expliquer);
     Resultat::nouveau(ID, debut, &constats, couverture)
 }
 
-/// Le jugement seul, sans l'heure : ce que le corpus de détection exerce (`corpus`).
-fn juger(reference: Reference, lire: impl FnOnce() -> Lecture) -> (Vec<Constat>, Couverture) {
+/// Le jugement seul, sans l'heure : ce que le corpus de détection exerce (`corpus`). Chaque fichier changé a le niveau
+/// du bilan (`niveau_du_changement` : ce qui donne root ou lance du code en root, sans explication, élevé), et son
+/// explication.
+fn juger(
+    reference: Reference,
+    lire: impl FnOnce() -> Lecture,
+    expliquer: impl FnOnce(&Ecarts, &Etat) -> Expliques,
+) -> (Vec<Constat>, Couverture) {
     let (reference, adoptee) = match reference {
         Reference::Valable(r) => (r, false),
         Reference::Adoptee(r) => (r, true),
@@ -115,6 +127,11 @@ fn juger(reference: Reference, lire: impl FnOnce() -> Lecture) -> (Vec<Constat>,
         );
     }
     let e = comparer(&reference, &actuel);
+    let raisons = if e.vide() {
+        Expliques::new()
+    } else {
+        expliquer(&e, &actuel)
+    };
     let mut constats: Vec<Constat> = Vec::new();
     let changes = e
         .modifies
@@ -130,10 +147,20 @@ fn juger(reference: Reference, lire: impl FnOnce() -> Lecture) -> (Vec<Constat>,
                 .iter()
                 .map(|f| (f, tr!("supprimé depuis la référence", "removed since the reference"))),
         );
-    for (f, quoi) in changes.take(FICHIERS_MONTRES) {
+    // Les élevés d'abord (tri stable) : plafonnée, la liste ne les laisse pas dans le résumé.
+    let mut changes: Vec<(&String, &str)> = changes.collect();
+    changes.sort_by_key(|(f, _)| niveau_du_changement(f, &raisons) != Niveau::Eleve);
+    for (f, quoi) in changes.into_iter().take(FICHIERS_MONTRES) {
+        let pourquoi = raisons
+            .get(f)
+            .map_or_default(|x| format!(" ({})", nom_sans_piege(&x.texte(e.ajoutes.contains(f)), 120)));
         constats.push(
-            alerte(CAT, Niveau::Moyen, format!("{} : {quoi}", nom_sans_piege(f, 200)))
-                .avec_objet(Objet::de("fichier", &nom_pour_cle(f))),
+            alerte(
+                CAT,
+                niveau_du_changement(f, &raisons),
+                format!("{} : {quoi}{pourquoi}", nom_sans_piege(f, 200)),
+            )
+            .avec_objet(Objet::de("fichier", &nom_pour_cle(f))),
         );
     }
     let reste = e.total().saturating_sub(FICHIERS_MONTRES);
@@ -149,13 +176,26 @@ fn juger(reference: Reference, lire: impl FnOnce() -> Lecture) -> (Vec<Constat>,
         ));
     }
     if !e.vide() {
+        let tout_explique = e
+            .modifies
+            .iter()
+            .chain(&e.ajoutes)
+            .chain(&e.supprimes)
+            .all(|f| raisons.contains_key(f) && !super::ajoute_par_un_paquet(&e, &raisons, f));
         constats.push(alerte(
             CAT,
             Niveau::Info,
-            tr!(
-                "Normal après une mise à jour du système ; sinon, à examiner. Après examen, la référence se refait depuis le menu.",
-                "Normal after a system update; otherwise, worth a look. After a look, the reference is remade from the menu."
-            ),
+            if tout_explique {
+                tr!(
+                    "Une mise à jour du système ou une correction de Vanguard l'explique. Après examen, la référence se refait depuis le menu.",
+                    "A system update or a fix by Vanguard explains it. After a look, the reference is remade from the menu."
+                )
+            } else {
+                tr!(
+                    "Les changements sans explication, ou ajoutés par un paquet installé depuis, sont à examiner avant de refaire la référence (depuis le menu).",
+                    "The changes with no explanation, or added by a package installed since, are worth a look before remaking the reference (from the menu)."
+                )
+            },
         ));
     } else if lus > 0 && (par_date > 0 || !dossiers_illisibles.is_empty()) {
         // Une partie n'est pas lue en entier (dite dans la couverture) : seuls les fichiers lus sont comptés, comme au
@@ -191,7 +231,23 @@ pub(crate) fn corpus(e: &crate::modele::corpus::Entree) -> Vec<Constat> {
             .map(|c| (c[0].to_string(), c[1].to_string()))
             .collect()
     };
-    juger(Reference::Valable(etat("reference")), || (etat("actuel"), Vec::new())).0
+    let paquets: Expliques = e
+        .de("paquet")
+        .iter()
+        .map(|c| (c[0].to_string(), super::Explication::Paquet(c[1].to_string())))
+        .collect();
+    juger(
+        Reference::Valable(etat("reference")),
+        || (etat("actuel"), Vec::new()),
+        |_, _| paquets,
+    )
+    .0
+}
+
+/// `juger` d'une référence et d'un état donnés, avec ces explications.
+#[cfg(test)]
+pub(super) fn juger_pour_essai(reference: Etat, actuel: Etat, expliques: Expliques) -> (Vec<Constat>, Couverture) {
+    juger(Reference::Valable(reference), || (actuel, Vec::new()), |_, _| expliques)
 }
 
 #[allow(
@@ -215,7 +271,12 @@ mod tests {
     /// Sans référence : rien n'est lu ni comparé, couverture nulle, jamais sain.
     #[test]
     fn sans_reference_couverture_nulle() {
-        let r = resultat(Reference::Absente, || panic!("rien à lire sans référence"), debut());
+        let r = resultat(
+            Reference::Absente,
+            || panic!("rien à lire sans référence"),
+            super::super::sans_explication,
+            debut(),
+        );
         assert_eq!(r.outil, ID);
         assert_eq!(r.couverture.verifies, 0);
         assert_eq!(r.verdict(), "non-verifie");
@@ -229,6 +290,7 @@ mod tests {
         let r = resultat(
             Reference::Douteuse("abîmée".into(), false),
             || panic!("rien à comparer"),
+            super::super::sans_explication,
             debut(),
         );
         assert_eq!((r.couverture.verifies, r.verdict()), (0, "non-verifie"));
@@ -239,7 +301,12 @@ mod tests {
     #[test]
     fn tout_identique_sain() {
         let e = etat(&[("/etc/hosts", "b3:aa"), ("/etc/passwd", "b3:bb")]);
-        let r = resultat(Reference::Valable(e.clone()), || (e, vec![]), debut());
+        let r = resultat(
+            Reference::Valable(e.clone()),
+            || (e, vec![]),
+            super::super::sans_explication,
+            debut(),
+        );
         assert_eq!((r.couverture.verifies, r.verdict()), (2, "sain"));
     }
 
@@ -248,10 +315,19 @@ mod tests {
     #[test]
     fn partiel_jamais_sain() {
         let e = etat(&[("/etc/hosts", "b3:aa"), ("/etc/shadow", "meta:10:1")]);
-        let r = resultat(Reference::Valable(e.clone()), || (e.clone(), vec![]), debut());
+        let r = resultat(
+            Reference::Valable(e.clone()),
+            || (e.clone(), vec![]),
+            super::super::sans_explication,
+            debut(),
+        );
         assert_eq!((r.couverture.verifies, r.verdict()), (1, "non-verifie"));
         // Jamais « 2 fichiers identiques » : seul le fichier lu en entier est compté.
-        let (constats, _) = juger(Reference::Valable(e.clone()), || (e.clone(), vec![]));
+        let (constats, _) = juger(
+            Reference::Valable(e.clone()),
+            || (e.clone(), vec![]),
+            super::super::sans_explication,
+        );
         let sains: Vec<&str> = constats.iter().map(|c| c.message.as_str()).collect();
         assert!(
             sains
@@ -262,6 +338,7 @@ mod tests {
         let r = resultat(
             Reference::Valable(etat(&[("/etc/hosts", "b3:aa")])),
             || (etat(&[("/etc/hosts", "b3:aa")]), vec!["/etc/sudoers.d".into()]),
+            super::super::sans_explication,
             debut(),
         );
         assert_eq!(r.verdict(), "non-verifie");
@@ -269,6 +346,7 @@ mod tests {
         let r = resultat(
             Reference::Adoptee(etat(&[("/etc/hosts", "b3:aa")])),
             || (etat(&[("/etc/hosts", "b3:aa")]), vec![]),
+            super::super::sans_explication,
             debut(),
         );
         assert_eq!(r.verdict(), "non-verifie");
@@ -283,7 +361,12 @@ mod tests {
         for i in 0..30 {
             actuel.insert(format!("/etc/cron.d/essai{i}\u{202e}"), "b3:dd".into());
         }
-        let r = resultat(Reference::Valable(reference), || (actuel, vec![]), debut());
+        let r = resultat(
+            Reference::Valable(reference),
+            || (actuel, vec![]),
+            super::super::sans_explication,
+            debut(),
+        );
         assert_eq!(r.verdict(), "probleme");
         let fichiers: Vec<_> = r
             .constats

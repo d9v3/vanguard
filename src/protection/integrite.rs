@@ -299,7 +299,7 @@ fn douteuse(pourquoi: &str, falsifiee: bool) -> Constat {
 }
 
 /// Différences avec la référence : (modifiés, ajoutés, supprimés).
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Ecarts {
     modifies: Vec<String>,
     ajoutes: Vec<String>,
@@ -583,15 +583,22 @@ fn juger_explique(total: usize, e: &Ecarts, expliques: &Expliques) -> Constat {
     }
     let changes = || e.modifies.iter().chain(&e.ajoutes).chain(&e.supprimes);
     let inexplique = |f: &&String| !expliques.contains_key(*f);
-    // Les inexpliqués d'abord : ce qui reste à examiner n'est pas noyé sous ce qu'une mise à jour a fait.
+    let par_un_paquet = |f: &&String| ajoute_par_un_paquet(e, expliques, f);
+    let montre = |f: &String| Some(montre_explique(e, f, expliques.get(f)?));
+    // Les inexpliqués d'abord, puis ce qu'un paquet installé depuis a ajouté : ce qui reste à examiner n'est pas noyé
+    // sous ce qu'une mise à jour a fait.
     let exemples: Vec<String> = changes()
         .filter(inexplique)
         .map(|f| affichable(f))
-        .chain(changes().filter_map(|f| Some(montre_explique(f, expliques.get(f)?))))
+        .chain(changes().filter(par_un_paquet).filter_map(montre))
+        .chain(
+            changes()
+                .filter(|f| !inexplique(f) && !par_un_paquet(f))
+                .filter_map(montre),
+        )
         .collect();
     let droits: Vec<String> = changes()
-        .filter(|f| sensible(f))
-        .filter(inexplique)
+        .filter(|f| niveau_du_changement(f, expliques) == Niveau::Eleve)
         .map(|f| affichable(f))
         .collect();
     if !droits.is_empty() {
@@ -604,6 +611,25 @@ fn juger_explique(total: usize, e: &Ecarts, expliques: &Expliques) -> Constat {
                 "{} critical file(s) changed since the reference, including what grants administrator rights, opens a session or makes root run code: {}. If it was neither you nor an update you ran, someone may have given themselves root access; worth a look (“vanguard integrity”).",
                 e.total(),
                 resume(&droits, 3, ", ")
+            ),
+            correctif: None,
+            verifie: true,
+            regle: "",
+            objet: crate::modele::Objet::NonMigre,
+            precision: crate::modele::Precision::Aucune,
+        };
+    }
+    let ajoutes = changes().filter(par_un_paquet).count();
+    if ajoutes > 0 && changes().all(|f| expliques.contains_key(f)) {
+        return Constat {
+            categorie: CAT,
+            probleme: Some(Niveau::Moyen),
+            message: trf!(
+                "{} fichier(s) critique(s) changé(s) depuis la référence, dont {} ajouté(s) par un paquet installé depuis : {}. À examiner si vous n'avez pas installé ce paquet ; après examen, « vanguard integrite --accepter » prend cet état comme référence.",
+                "{} critical file(s) changed since the reference, including {} added by a package installed since: {}. Worth a look if you did not install that package; after a look, “vanguard integrity --accept” takes this state as the reference.",
+                e.total(),
+                ajoutes,
+                resume(&exemples, 3, ", ")
             ),
             correctif: None,
             verifie: true,
@@ -706,32 +732,123 @@ pub fn changements_a_signaler() -> Option<String> {
     if let Ok(t) = serde_json::to_string(&tous) {
         let _ = crate::sceau::ecrire(crate::sceau::INTEGRITE_SIGNALE, t);
     }
+    a_dire(nouveaux)
+}
+
+/// Le texte de la notification horaire : ce qui donne root ou fait lancer du code par root en tête (tri stable), pour
+/// ne pas finir dans « et N autres » derrière des dizaines de crochets mis à jour.
+fn a_dire(mut nouveaux: Vec<String>) -> Option<String> {
+    nouveaux.sort_by_key(|f| !sensible(f));
     let nouveaux: Vec<String> = nouveaux.iter().map(|f| affichable(f)).collect();
     (!nouveaux.is_empty()).then(|| resume(&nouveaux, 3, ", "))
 }
 
-/// Les changements, un par ligne, chacun avec son explication s'il en a une (en gris).
+/// Les changements, un par ligne, chacun dans la couleur de son niveau (`niveau_du_changement`) et avec son
+/// explication s'il en a une (en gris), coupés pour tenir dans 76 colonnes.
 fn afficher(e: &Ecarts, expliques: &Expliques) {
-    for (liste, marque, libelle) in [
-        (&e.modifies, couleur(Niveau::Eleve), tr!("modifié", "modified")),
-        (&e.ajoutes, couleur(Niveau::Moyen), tr!("ajouté", "added")),
-        (&e.supprimes, couleur(Niveau::Moyen), tr!("supprimé", "removed")),
+    for (liste, libelle) in [
+        (&e.modifies, tr!("modifié", "modified")),
+        (&e.ajoutes, tr!("ajouté", "added")),
+        (&e.supprimes, tr!("supprimé", "removed")),
     ] {
         for f in liste {
+            let marque = couleur(niveau_du_changement(f, expliques));
             let pourquoi = expliques
                 .get(f)
-                .map_or_default(|x| format!(" {GRIS}({}){RESET}", affichable(x)));
-            println!("  {marque}{}{RESET} {}{pourquoi}", ajuster(libelle, 10), affichable(f));
+                .map_or_default(|x| format!(" {GRIS}({}){RESET}", affichable(&x.texte(e.ajoutes.contains(f)))));
+            afficher_aligne(
+                &format!("  {marque}{}{RESET} ", ajuster(libelle, 10)),
+                &format!("{}{pourquoi}", affichable(f)),
+                13,
+                "",
+            );
         }
     }
 }
 
 /// Pourquoi un fichier changé l'a été, quand Vanguard le prouve : chemin → explication montrée à côté.
-type Expliques = BTreeMap<String, String>;
+type Expliques = BTreeMap<String, Explication>;
+
+/// Ce qui explique un changement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Explication {
+    /// Identique à ce que ce paquet a installé.
+    Paquet(String),
+    /// Posé par Vanguard (ou d'après sa marche à suivre) : ce qui en est prouvé (`pose_par_vanguard`).
+    Vanguard(&'static str),
+}
+
+impl Explication {
+    /// Ce qui est montré à côté du fichier : un fichier AJOUTÉ par un paquet vient d'un paquet installé depuis la
+    /// référence, pas d'une mise à jour, et c'est dit tel quel.
+    fn texte(&self, ajoute: bool) -> String {
+        match self {
+            Explication::Paquet(p) if ajoute => trf!(
+                "ajouté par le paquet {p}, installé depuis la référence",
+                "added by package {p}, installed since the reference"
+            ),
+            Explication::Paquet(p) => trf!("paquet {p}", "package {p}"),
+            Explication::Vanguard(texte) => (*texte).to_string(),
+        }
+    }
+}
+
+/// Un fichier ajouté depuis la référence et expliqué par un paquet : un paquet installé depuis, pas une mise à jour.
+fn ajoute_par_un_paquet(e: &Ecarts, expliques: &Expliques, f: &str) -> bool {
+    e.ajoutes.iter().any(|a| a == f) && matches!(expliques.get(f), Some(Explication::Paquet(_)))
+}
 
 /// Un fichier expliqué, tel qu'un constat le nomme.
-fn montre_explique(f: &str, pourquoi: &str) -> String {
-    format!("{} ({})", affichable(f), affichable(pourquoi))
+fn montre_explique(e: &Ecarts, f: &str, pourquoi: &Explication) -> String {
+    let ajoute = e.ajoutes.iter().any(|a| a == f);
+    format!("{} ({})", affichable(f), affichable(&pourquoi.texte(ajoute)))
+}
+
+/// Le niveau d'un changement, la seule règle du bilan, de « vanguard integrite » et de `--json` : ce qui donne les
+/// droits d'administrateur, ouvre une session ou fait lancer du code par root (`sensible`), sans explication, est
+/// élevé ; le reste, expliqué (son paquet ou la correction de Vanguard nommés) ou banal, est moyen.
+fn niveau_du_changement(f: &str, expliques: &Expliques) -> Niveau {
+    if sensible(f) && !expliques.contains_key(f) {
+        Niveau::Eleve
+    } else {
+        Niveau::Moyen
+    }
+}
+
+/// La phrase qui suit la liste des changements de « vanguard integrite » : « c'est normal » seulement quand tout est
+/// expliqué par une mise à jour ou une correction de Vanguard ; sinon ce qui reste à examiner avant d'accepter, ce qui
+/// donne root ou lance du code en root nommé d'abord.
+fn phrase_de_fin(e: &Ecarts, expliques: &Expliques) -> String {
+    let changes = || e.modifies.iter().chain(&e.ajoutes).chain(&e.supprimes);
+    let sensibles: Vec<String> = changes()
+        .filter(|f| niveau_du_changement(f, expliques) == Niveau::Eleve)
+        .map(|f| affichable(f))
+        .collect();
+    if !sensibles.is_empty() {
+        trf!(
+            "Les changements sans explication sont à examiner avant d'accepter, d'abord ce qui donne les droits d'administrateur ou fait lancer du code par root : {}.",
+            "The changes with no explanation are worth a look before accepting, first what grants administrator rights or makes root run code: {}.",
+            resume(&sensibles, 3, ", ")
+        )
+    } else if changes().any(|f| !expliques.contains_key(f)) {
+        tr!(
+            "Les changements sans explication sont à examiner avant d'accepter ; après examen, « vanguard integrite --accepter » prend cet état comme nouvelle référence.",
+            "The changes with no explanation are worth a look before accepting; after a look, “vanguard integrity --accept” takes this state as the new reference."
+        )
+        .to_string()
+    } else if changes().any(|f| ajoute_par_un_paquet(e, expliques, f)) {
+        tr!(
+            "Un paquet installé depuis la référence a ajouté des fichiers : à examiner si vous ne l'avez pas installé ; après examen, « vanguard integrite --accepter » prend cet état comme nouvelle référence.",
+            "A package installed since the reference added files: worth a look if you did not install it; after a look, “vanguard integrity --accept” takes this state as the new reference."
+        )
+        .to_string()
+    } else {
+        tr!(
+            "Après une mise à jour du système ou une correction de Vanguard, c'est normal : « vanguard integrite --accepter » prend cet état comme nouvelle référence.",
+            "After a system update or a fix by Vanguard, this is normal: “vanguard integrity --accept” takes this state as the new reference."
+        )
+        .to_string()
+    }
 }
 
 /// Les changements (modifiés et ajoutés) que Vanguard sait expliquer, sous Linux : identiques à ce que leur paquet a
@@ -765,7 +882,7 @@ fn expliquer_selon(
             continue;
         };
         if let Some(pourquoi) = pose_par_vanguard_ici(f, h) {
-            expliques.insert(f.clone(), pourquoi.to_string());
+            expliques.insert(f.clone(), Explication::Vanguard(pourquoi));
         } else {
             a_verifier.push((PathBuf::from(f), h));
         }
@@ -775,7 +892,7 @@ fn expliquer_selon(
         if let Some((paquet, base)) = trouve
             && tel_que_son_paquet(f, h, &base)
         {
-            expliques.insert(f.display().to_string(), trf!("paquet {paquet}", "package {paquet}"));
+            expliques.insert(f.display().to_string(), Explication::Paquet(paquet));
         }
     }
     expliques
@@ -956,11 +1073,10 @@ pub fn verifier(accepter: bool) {
             if e.vide() {
                 println!("  {VERT}✔{RESET} {}", identiques(&actuel, &non_lus));
             } else {
-                afficher(&e, &expliquer(&e, &actuel));
-                trp!(
-                    "\n  {DISCRET}Après une mise à jour du système, c'est normal : « vanguard integrite --accepter » prend cet état comme nouvelle référence.{RESET}",
-                    "\n  {DISCRET}After a system update, this is normal: “vanguard integrity --accept” takes this state as the new reference.{RESET}"
-                );
+                let expliques = expliquer(&e, &actuel);
+                afficher(&e, &expliques);
+                println!();
+                afficher_aligne("  ", &phrase_de_fin(&e, &expliques), 2, DISCRET);
             }
             if !non_lus.is_empty() {
                 afficher_aligne(
@@ -1099,7 +1215,7 @@ fn examiner_dans(
     let reference = reference_lue(lu, attendue, || {
         crate::sceau::repris_dans(dossier, crate::sceau::INTEGRITE)
     });
-    resultat::resultat(reference, lire, debut)
+    resultat::resultat(reference, lire, expliquer, debut)
 }
 
 /// `vanguard integrite --json` : la comparaison avec la référence, jugée en résultat et versée au rapport. Rien n'est
@@ -1226,7 +1342,7 @@ pub(crate) fn corpus(e: &crate::modele::corpus::Entree) -> Constat {
     let paquets: Expliques = e
         .de("paquet")
         .iter()
-        .map(|c| (c[0].to_string(), trf!("paquet {}", "package {}", c[1])))
+        .map(|c| (c[0].to_string(), Explication::Paquet(c[1].to_string())))
         .collect();
     constat_explique(Reference::Valable(etat("reference")), || etat("actuel"), |_, _| paquets)
 }
@@ -1780,7 +1896,7 @@ mod tests {
         let paquet = |fichiers: &[&String]| -> Expliques {
             fichiers
                 .iter()
-                .map(|f| ((*f).clone(), "paquet systemd".to_string()))
+                .map(|f| ((*f).clone(), Explication::Paquet("systemd".to_string())))
                 .collect()
         };
         // Tout expliqué : moyen, chaque paquet nommé, jamais « quelqu'un a pu se donner l'accès root ».
@@ -1801,7 +1917,7 @@ mod tests {
             c.message
         );
         // Un sensible inexpliqué parmi des expliqués : élevé, et c'est lui qui est nommé.
-        let mut e2 = Ecarts { ..e };
+        let mut e2 = Ecarts { ..e.clone() };
         e2.ajoutes.push(local.clone());
         let c = juger_explique(10, &e2, &paquet(&[&regle, &crochet]));
         assert_eq!(c.probleme, Some(Niveau::Eleve), "{}", c.message);
@@ -1810,8 +1926,33 @@ mod tests {
             "{}",
             c.message
         );
+        // Lot ES-2, passe 2 (P1-explique-04) : un fichier AJOUTÉ par un paquet vient d'un paquet installé depuis, pas
+        // d'une mise à jour : dit tel quel, nommé en tête des expliqués, moyen, et jamais « une mise à jour l'explique ».
+        let c = juger_explique(10, &e, &tout);
+        assert!(
+            c.message.contains("dont 1 ajouté(s) par un paquet installé depuis")
+                && c.message
+                    .contains("(ajouté par le paquet systemd, installé depuis la référence)")
+                && !c.message.contains("Une mise à jour"),
+            "{}",
+            c.message
+        );
+        assert!(
+            c.message.find(regle.as_str()) < c.message.find(crochet.as_str()),
+            "{}",
+            c.message
+        );
+        assert!(phrase_de_fin(&e, &tout).starts_with("Un paquet installé depuis la référence a ajouté"));
+        let c = crate::langue::en_anglais(|| juger_explique(10, &e, &tout));
+        assert!(
+            c.message
+                .contains("(added by package systemd, installed since the reference)")
+                && !c.message.contains("An update"),
+            "{}",
+            c.message
+        );
         // Une explication piégée sort inoffensive.
-        let piege: Expliques = [(regle.clone(), "paquet x\u{1b}[2K\u{202e}".to_string())].into();
+        let piege: Expliques = [(regle.clone(), Explication::Paquet("x\u{1b}[2K\u{202e}".to_string()))].into();
         let seul = Ecarts {
             ajoutes: vec![regle.clone()],
             ..Ecarts::default()
@@ -1888,7 +2029,7 @@ mod tests {
         // Pesé, relu pareil, égal à la base (SHA-256 de pacman, MD5 de dpkg) : expliqué, le paquet nommé.
         for b in [Sha256(sha.clone()), Md5(md5.clone()), Sha256(sha.to_uppercase())] {
             let x = expliquer_selon(&e, &etat(&b3(contenu)), base(b));
-            assert_eq!(x.get(&nom).map(String::as_str), Some("paquet udev-x"));
+            assert_eq!(x.get(&nom), Some(&Explication::Paquet("udev-x".to_string())));
         }
         // Remplacé entre la pesée et la vérification : l'état a pesé autre chose que ce qui est relu.
         assert!(expliquer_selon(&e, &etat(&b3(b"RUN+=\"/tmp/x\"\n")), base(Sha256(sha.clone()))).is_empty());
@@ -1974,7 +2115,7 @@ mod tests {
             "# coupe par la marche a suivre\n\n  kernel.io_uring_disabled\t=  2  \n",
         ] {
             assert_eq!(
-                explique(IO_URING_VANGUARD, &bon),
+                explique(IO_URING_VANGUARD, bon),
                 Some("tel que la marche à suivre de Vanguard le donne"),
                 "{bon:?}"
             );
@@ -1998,7 +2139,7 @@ mod tests {
         };
         let x: Expliques = [(
             SYSCTL_VANGUARD.to_string(),
-            "seulement des réglages sûrs de Vanguard".to_string(),
+            Explication::Vanguard("seulement des réglages sûrs de Vanguard"),
         )]
         .into();
         let c = juger_explique(10, &e, &x);
@@ -2014,6 +2155,85 @@ mod tests {
             "{}",
             c.message
         );
+    }
+
+    /// Lot ES-2, passe 2 (P1-explique-06, P1-couverture-08, P1-textes-04) : une seule règle décide du niveau d'un
+    /// changement, au bilan, à « vanguard integrite » et dans --json : sensible et inexpliqué, élevé ; expliqué ou
+    /// banal, moyen. La notification horaire nomme les sensibles en tête ; la fin de « vanguard integrite » ne dit
+    /// « c'est normal » que si tout est expliqué.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn un_seul_niveau_partout() {
+        let regle = "/etc/udev/rules.d/99-x.rules".to_string();
+        let sudoers = "/etc/sudoers".to_string();
+        let hosts = "/etc/hosts".to_string();
+        let e = Ecarts {
+            modifies: vec![hosts.clone(), sudoers.clone()],
+            ajoutes: vec![regle.clone()],
+            supprimes: Vec::new(),
+        };
+        let paquet: Expliques = [(sudoers.clone(), Explication::Paquet("sudo".into()))].into();
+        assert_eq!(niveau_du_changement(&regle, &paquet), Niveau::Eleve);
+        assert_eq!(niveau_du_changement(&sudoers, &paquet), Niveau::Moyen);
+        assert_eq!(niveau_du_changement(&hosts, &paquet), Niveau::Moyen);
+        assert_eq!(niveau_du_changement(&sudoers, &Expliques::new()), Niveau::Eleve);
+        let c = juger_explique(10, &e, &paquet);
+        assert_eq!(c.probleme, Some(Niveau::Eleve), "{}", c.message);
+        assert!(
+            c.message.contains(&regle) && !c.message.contains("/etc/sudoers,"),
+            "{}",
+            c.message
+        );
+        // --json : le même niveau par fichier, l'élevé en tête, le paquet nommé.
+        let reference: Etat = [(hosts.clone(), "b3:aa".into()), (sudoers.clone(), "b3:bb".into())].into();
+        let actuel: Etat = [
+            (hosts.clone(), "b3:cc".into()),
+            (sudoers.clone(), "b3:dd".into()),
+            (regle.clone(), "b3:ee".into()),
+        ]
+        .into();
+        let (constats, _) = resultat::juger_pour_essai(reference, actuel, paquet.clone());
+        let fichiers: Vec<(&str, Option<Niveau>)> = constats
+            .iter()
+            .filter(|c| c.objet.texte().is_some_and(|o| o.starts_with("fichier:")))
+            .map(|c| (c.message.as_str(), c.probleme))
+            .collect();
+        assert_eq!(fichiers.len(), 3, "{fichiers:?}");
+        assert!(
+            fichiers[0].0.starts_with(regle.as_str()) && fichiers[0].1 == Some(Niveau::Eleve),
+            "{fichiers:?}"
+        );
+        assert!(
+            fichiers.iter().any(|(m, n)| m.starts_with("/etc/sudoers")
+                && m.contains("(paquet sudo)")
+                && *n == Some(Niveau::Moyen)),
+            "{fichiers:?}"
+        );
+        // La notification horaire : les sensibles en tête, même derrière beaucoup d'autres.
+        let mut nouveaux: Vec<String> = (0..9).map(|i| format!("/etc/cron.d/x{i}")).collect();
+        nouveaux.push("/usr/local/sbin/x".into());
+        let dit = a_dire(nouveaux).unwrap();
+        assert!(dit.starts_with("/usr/local/sbin/x"), "{dit}");
+        assert_eq!(a_dire(Vec::new()), None);
+        // La fin de « vanguard integrite » : « c'est normal » seulement tout expliqué.
+        let fin = phrase_de_fin(&e, &paquet);
+        assert!(
+            fin.contains("avant d'accepter") && fin.contains(&regle) && !fin.contains("normal"),
+            "{fin}"
+        );
+        let banal = Ecarts {
+            modifies: vec![hosts.clone()],
+            ..Ecarts::default()
+        };
+        let fin = phrase_de_fin(&banal, &Expliques::new());
+        assert!(
+            fin.starts_with("Les changements sans explication sont à examiner"),
+            "{fin}"
+        );
+        let tout: Expliques = [(hosts.clone(), Explication::Paquet("filesystem".into()))].into();
+        assert!(phrase_de_fin(&banal, &tout).contains("c'est normal"));
+        let fin = crate::langue::en_anglais(|| phrase_de_fin(&e, &paquet));
+        assert!(fin.contains("before accepting") && !fin.contains("normal"), "{fin}");
     }
 
     /// Lot ES-2 : le lien avec le paquet, sur le vrai gestionnaire de paquets (lecture seule) : un programme du système
@@ -2059,8 +2279,8 @@ mod tests {
             return crate::essais::saute("rpm : aucune explication par le paquet (raccourci dit)");
         }
         assert_eq!(
-            x.get(&ls.display().to_string()).map(String::as_str),
-            Some(format!("paquet {paquet}").as_str()),
+            x.get(&ls.display().to_string()),
+            Some(&Explication::Paquet(paquet)),
             "{x:?}"
         );
     }

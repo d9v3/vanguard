@@ -226,10 +226,12 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   avec son paquet et reste moyen, jamais alarmé comme une attaque ; cela vaut aussi pour sudoers et PAM, qui montaient
   à élevé à chaque mise à jour. Une partition de démarrage réservée à root qui cache limine.conf, ou Limine installé
   sans configuration trouvée, est dit non vérifié, jamais sain. Limites (MODELE-DE-MENACE.md) : root peut réécrire la
-  base des paquets ou installer son propre paquet ; les dossiers des paquets (/usr/lib/sysctl.d…) ne sont pas suivis ;
-  la sortie `--json` ne nomme pas encore le paquet. Sur un poste qui avait déjà sa référence, ces fichiers
-  apparaissent « ajoutés » au premier bilan : après examen, « vanguard integrite --accepter » les prend dans la
-  référence.
+  base des paquets ou installer son propre paquet ; les dossiers des paquets (/usr/lib/sysctl.d…) ne sont pas suivis.
+  Le bilan, « vanguard integrite » et la sortie `--json` donnent le même niveau à chaque fichier, avec son paquet ; un
+  fichier ajouté par un paquet installé depuis la référence est dit tel quel, à examiner si vous ne l'avez pas
+  installé, et « vanguard integrite » ne dit « c'est normal » que si tout est expliqué. Sur un poste qui avait déjà sa
+  référence, ces fichiers apparaissent « ajoutés » au premier bilan : après examen, « vanguard integrite --accepter »
+  les prend dans la référence.
 - **Noyau (Linux) : deux réglages de plus dans le durcissement, et io_uring proposé.** `dev.tty.ldisc_autoload` (un
   programme ne fait plus charger de vieux modules de terminal) et `net.ipv4.conf.all/default.accept_source_route`
   (routage par la source) rejoignent le durcissement proposé, corrigés comme les autres dans
