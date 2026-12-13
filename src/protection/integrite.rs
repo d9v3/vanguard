@@ -220,26 +220,48 @@ fn identite(f: &Path) -> Option<(u64, u64)> {
 }
 
 /// Empreinte d'un fichier : « `b3:<BLAKE3>` » s'il est lisible (lu en flux : mémoire constante, quelle que soit sa
-/// taille), sinon « `meta:<taille>:<date>` ». Un lien vers autre chose qu'un fichier ordinaire (le masque d'une règle
-/// vers /dev/null, un lien cassé, vers un dossier ou un tube) : « `lien:<cible>` », sa cible écrite, jamais ouverte ;
-/// sa cible illisible : « `meta:lien:<cible>` » (non lu en entier). Un fichier spécial (tube, périphérique) :
-/// « `special:<genre>` », jamais ouvert, dit non lu (`partie_non_lue`).
+/// taille), sinon « `meta:<taille>:<date>` ». Un lien vers un fichier ordinaire : l'empreinte de son contenu suivie de
+/// sa cible écrite (`SEP_LIEN`) : le rediriger vers une copie identique ailleurs est un changement. Un lien vers autre
+/// chose qu'un fichier ordinaire (le masque d'une règle vers /dev/null, un lien cassé, vers un dossier ou un tube) :
+/// « `lien:<cible>` », sa cible écrite, jamais ouverte ; sa cible illisible : « `meta:lien:<cible>` » (non lu en
+/// entier). Un fichier spécial (tube, périphérique) : « `special:<genre>` », jamais ouvert, dit non lu
+/// (`partie_non_lue`).
 fn empreinte(f: &Path) -> Option<String> {
     let propre = std::fs::symlink_metadata(f).ok()?;
-    let m = if propre.file_type().is_symlink() {
-        match std::fs::metadata(f) {
-            Ok(m) if m.is_file() => m,
-            Ok(_) => return Some(format!("lien:{}", std::fs::read_link(f).ok()?.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Some(format!("lien:{}", std::fs::read_link(f).ok()?.display()));
-            }
-            Err(_) => return Some(format!("meta:lien:{}", std::fs::read_link(f).ok()?.display())),
-        }
-    } else {
-        propre
-    };
+    if !propre.file_type().is_symlink() {
+        return empreinte_du_contenu(f, &propre);
+    }
+    let cible = std::fs::read_link(f).ok()?;
+    match std::fs::metadata(f) {
+        Ok(m) if m.is_file() => Some(format!("{}{SEP_LIEN}{}", empreinte_du_contenu(f, &m)?, cible.display())),
+        Ok(_) => Some(format!("lien:{}", cible.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(format!("lien:{}", cible.display())),
+        Err(_) => Some(format!("meta:lien:{}", cible.display())),
+    }
+}
+
+/// Ce qui sépare, dans l'empreinte d'un lien vers un fichier ordinaire, celle de son contenu (« `b3:` » ou
+/// « `meta:` », qui n'ont jamais de « ; ») de sa cible écrite.
+const SEP_LIEN: &str = ";lien:";
+
+/// L'empreinte du contenu seule, sans la cible écrite d'un lien (`SEP_LIEN`) : ce que l'explication compare aux
+/// octets relus.
+fn sans_la_cible(empreinte: &str) -> &str {
+    empreinte.split_once(SEP_LIEN).map_or(empreinte, |(contenu, _)| contenu)
+}
+
+/// La même empreinte qu'à la référence. Une référence d'avant la 0.109 (`reference_d_avant`) ne gardait pas la cible
+/// d'un lien vers un fichier ordinaire : son contenu inchangé ne donne pas de fausse alerte, sa cible écrite n'est
+/// comparée qu'à partir de la référence suivante (« --accepter »).
+fn meme_empreinte(reference: &str, actuelle: &str, reference_d_avant: bool) -> bool {
+    reference == actuelle
+        || (reference_d_avant && !reference.contains(SEP_LIEN) && sans_la_cible(actuelle) == reference)
+}
+
+/// L'empreinte du contenu d'un fichier (`m` : ce que `metadata` en dit, liens suivis).
+fn empreinte_du_contenu(f: &Path, m: &std::fs::Metadata) -> Option<String> {
     if !m.is_file() {
-        return Some(format!("special:{}", genre_special(&m)));
+        return Some(format!("special:{}", genre_special(m)));
     }
     let mut h = blake3::Hasher::new();
     if std::fs::File::open(f).is_ok_and(|lu| h.update_reader(lu).is_ok()) {
@@ -451,7 +473,7 @@ fn comparer(reference: &Etat, actuel: &Etat) -> Ecarts {
     for (f, h) in actuel {
         match reference.get(f) {
             None => e.ajoutes.push(f.clone()),
-            Some(r) if r != h => e.modifies.push(f.clone()),
+            Some(r) if !meme_empreinte(r, h, e.reference_d_avant) => e.modifies.push(f.clone()),
             Some(_) => {}
         }
     }
@@ -981,6 +1003,8 @@ type Expliques = BTreeMap<String, Explication>;
 enum Explication {
     /// Identique à ce que ce paquet a installé.
     Paquet(String),
+    /// Un lien que ce paquet pose lui-même, vers la même cible écrite : rien n'est dit du contenu de cette cible.
+    LienDuPaquet(String),
     /// Posé par Vanguard (ou d'après sa marche à suivre) : ce qui en est prouvé (`pose_par_vanguard`).
     Vanguard(&'static str),
     /// Pas une explication : ajouté sous une cible que la référence ne suivait pas, jamais comparé (vrai : la
@@ -998,6 +1022,11 @@ impl Explication {
                 "added by package {p}, installed since the reference"
             ),
             Explication::Paquet(p) => trf!("paquet {p}", "package {p}"),
+            Explication::LienDuPaquet(p) if ajoute => trf!(
+                "lien ajouté par le paquet {p}, installé depuis la référence",
+                "link added by package {p}, installed since the reference"
+            ),
+            Explication::LienDuPaquet(p) => trf!("lien posé par le paquet {p}", "link set by package {p}"),
             Explication::Vanguard(texte) => (*texte).to_string(),
             Explication::NouvellementSuivi(true) => {
                 tr!("nouvellement suivi depuis la 0.109", "newly tracked since 0.109").to_string()
@@ -1023,7 +1052,10 @@ fn est_explique(expliques: &Expliques, f: &str) -> bool {
 fn ajoute_par_un_paquet(e: &Ecarts, expliques: &Expliques, f: &str) -> bool {
     e.ajoutes.iter().any(|a| a == f)
         && !e.nouveaux_suivis.iter().any(|n| n == f)
-        && matches!(expliques.get(f), Some(Explication::Paquet(_)))
+        && matches!(
+            expliques.get(f),
+            Some(Explication::Paquet(_) | Explication::LienDuPaquet(_))
+        )
 }
 
 /// Un fichier expliqué, tel qu'un constat le nomme.
@@ -1039,6 +1071,11 @@ fn texte_de(e: &Ecarts, f: &str, x: &Explication) -> String {
         Explication::Paquet(p) if nouveau => trf!(
             "{}, identique au paquet {p}",
             "{}, identical to package {p}",
+            Explication::NouvellementSuivi(e.reference_d_avant).texte(true)
+        ),
+        Explication::LienDuPaquet(p) if nouveau => trf!(
+            "{}, lien posé par le paquet {p}",
+            "{}, link set by package {p}",
             Explication::NouvellementSuivi(e.reference_d_avant).texte(true)
         ),
         _ => x.texte(e.ajoutes.iter().any(|a| a == f)),
@@ -1178,7 +1215,10 @@ fn expliquer_selon(
         let Some(h) = actuel.get(f).filter(|h| h.starts_with("b3:")) else {
             continue;
         };
-        if let Some(pourquoi) = pose_par_vanguard_ici(f, h) {
+        // Vanguard ne pose jamais de lien : un lien ne s'explique que par le paquet qui l'a posé tel quel.
+        if !h.contains(SEP_LIEN)
+            && let Some(pourquoi) = pose_par_vanguard_ici(f, h)
+        {
             expliques.insert(f.clone(), Explication::Vanguard(pourquoi));
         } else {
             a_verifier.push((PathBuf::from(f), h));
@@ -1186,13 +1226,37 @@ fn expliquer_selon(
     }
     let chemins: Vec<PathBuf> = a_verifier.iter().map(|(f, _)| f.clone()).collect();
     for ((f, h), trouve) in a_verifier.iter().zip(empreintes(&chemins)) {
-        if let Some((paquet, base)) = trouve
-            && tel_que_son_paquet(f, h, &base)
-        {
-            expliques.insert(f.display().to_string(), Explication::Paquet(paquet));
+        use crate::machine::linux::EmpreinteDuPaquet;
+        let Some((paquet, base)) = trouve else {
+            continue;
+        };
+        let x = match (h.split_once(SEP_LIEN), &base) {
+            // Un lien : seulement si le paquet pose ce chemin en lien (`type=link`), vers la cible écrite là.
+            (Some((_, cible)), EmpreinteDuPaquet::Lien(posee)) => {
+                lien_tel_que_pose(f, cible, posee).then_some(Explication::LienDuPaquet(paquet))
+            }
+            (None, EmpreinteDuPaquet::Sha256(_) | EmpreinteDuPaquet::Md5(_)) => {
+                tel_que_son_paquet(f, h, &base).then_some(Explication::Paquet(paquet))
+            }
+            // Un lien que le paquet dit fichier (ou dpkg, qui ne garde rien d'un lien), un fichier qu'il dit lien.
+            (Some(_), _) | (None, EmpreinteDuPaquet::Lien(_)) => None,
+        };
+        if let Some(x) = x {
+            expliques.insert(f.display().to_string(), x);
         }
     }
     expliques
+}
+
+/// Le lien `f` mène encore là où l'état l'a lu (`cible_lue`), et c'est la cible que son paquet y écrit (`posee`),
+/// octet pour octet.
+/// raccourci : sous dpkg, un lien n'a pas d'empreinte dans md5sums : il n'est jamais expliqué par son paquet (moyen
+/// s'il est banal, élevé s'il fait lancer du code par root) ; à améliorer en lisant la cible que dpkg garde, s'il en
+/// garde une.
+#[cfg(target_os = "linux")]
+fn lien_tel_que_pose(f: &Path, cible_lue: &str, posee: &[u8]) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    std::fs::read_link(f).is_ok_and(|c| c.as_os_str().as_bytes() == posee && c.display().to_string() == cible_lue)
 }
 
 /// Le fichier, lu une fois, porte-t-il à la fois l'empreinte que l'état a pesée (`b3`) et celle que la base de son
@@ -1233,6 +1297,8 @@ fn memes_octets(mut lecteur: impl std::io::Read, b3: &str, base: &crate::machine
                 match base {
                     EmpreinteDuPaquet::Sha256(_) => sha.update(lu),
                     EmpreinteDuPaquet::Md5(_) => md5.update(lu),
+                    // Un lien posé par le paquet ne dit rien du contenu : jamais « identique au paquet ».
+                    EmpreinteDuPaquet::Lien(_) => return false,
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
@@ -1242,6 +1308,7 @@ fn memes_octets(mut lecteur: impl std::io::Read, b3: &str, base: &crate::machine
     let (calculee, attendue) = match base {
         EmpreinteDuPaquet::Sha256(a) => (crate::socle::hachage::hexa(&sha.finalize()), a),
         EmpreinteDuPaquet::Md5(a) => (crate::socle::hachage::hexa(&md5.finalize()), a),
+        EmpreinteDuPaquet::Lien(_) => return false,
     };
     b3 == format!("b3:{}", blake.finalize().to_hex()) && !attendue.is_empty() && calculee.eq_ignore_ascii_case(attendue)
 }
@@ -1568,6 +1635,8 @@ pub fn temps_reel() {
     );
     let cibles = cibles();
     let concerne = |p: &Path| cibles.iter().any(|c| p == c || p.parent() == Some(c.as_path()));
+    // Comparé comme au bilan (`meme_empreinte`).
+    let d_avant = !reference.contains_key(CLE_CIBLES);
     // Dernier état signalé par fichier : lire un fichier pour calculer son empreinte produit lui-même un
     // événement ; sans ce garde-fou, la surveillance se relançait sans fin (vu en test : 1 500 alertes en 4 s).
     let mut signale: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
@@ -1584,7 +1653,7 @@ pub fn temps_reel() {
             }
             let deja_vu = signale.insert(cle.clone(), maintenant.clone()).flatten().is_some();
             let etat = match (reference.get(&cle), &maintenant) {
-                (Some(r), Some(h)) if r == h => continue,
+                (Some(r), Some(h)) if meme_empreinte(r, h, d_avant) => continue,
                 (Some(_), Some(_)) => tr!("modifié", "modified"),
                 (None, Some(_)) if deja_vu => tr!("modifié", "modified"),
                 (None, Some(_)) => tr!("ajouté", "added"),
@@ -2855,6 +2924,85 @@ mod tests {
         let [bilan, fin, json] = trois(&banal, &maj);
         assert!(bilan.contains("l'explique") && fin.contains("c'est normal") && json.contains("l'explique"));
         assert_eq!(ensemble(&comparer(&ancienne, &banal), &maj), Ensemble::ToutExplique);
+    }
+
+    /// Lot ES-2, passe 3 (P2-couverture-01, -04) : un lien vers un fichier ordinaire garde aussi sa cible écrite ; le
+    /// rediriger vers une copie identique est un changement, et une référence d'avant ne donne pas de fausse alerte.
+    /// Il ne s'explique que par le paquet qui le pose en lien (`type=link` du mtree), vers la même cible : jamais par
+    /// l'empreinte d'un fichier, ni par une autre cible.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lien_vers_un_fichier_garde_sa_cible() {
+        use crate::machine::linux::EmpreinteDuPaquet::{Lien, Sha256};
+        use std::os::unix::fs::symlink;
+        let d = crate::essais::Jetable::nouveau("integrite-lien-cible");
+        let contenu = b"#!/bin/sh\nexit 0\n";
+        let cible = d.join("cible un");
+        let copie = d.join("copie");
+        std::fs::write(&cible, contenu).unwrap();
+        std::fs::write(&copie, contenu).unwrap();
+        let crochet = d.join("90-x");
+        symlink(&cible, &crochet).unwrap();
+        let nom = crochet.display().to_string();
+        let b3 = format!("b3:{}", blake3::hash(contenu).to_hex());
+        let h = empreinte(&crochet).unwrap();
+        assert_eq!(h, format!("{b3};lien:{}", cible.display()));
+        assert!(lu_en_entier(&h) && sans_la_cible(&h) == b3);
+        let suivis = [crochet.clone()];
+        let avant = avec_les_cibles(&etat_de(&suivis), &suivis);
+        // Redirigé vers une copie identique : changé, au bilan comme en temps réel.
+        std::fs::remove_file(&crochet).unwrap();
+        symlink(&copie, &crochet).unwrap();
+        let apres = etat_de(&suivis);
+        assert_eq!(comparer(&avant, &apres).modifies, [nom.clone()]);
+        assert!(!meme_empreinte(&avant[&nom], &apres[&nom], false));
+        // Une référence d'avant la 0.109 (contenu seul) : pas de fausse alerte si le contenu est le même ; un autre
+        // contenu reste un changement.
+        let ancienne: Etat = [(nom.clone(), b3.clone())].into();
+        assert!(comparer(&ancienne, &apres).vide());
+        let autre: Etat = [(nom.clone(), format!("b3:{}", blake3::hash(b"x").to_hex()))].into();
+        assert_eq!(comparer(&autre, &apres).modifies, [nom.clone()]);
+        // Un fichier ordinaire remplacé par un lien sous une référence de la 0.109 : changé.
+        let ordinaire: Etat = avec_les_cibles(&[(nom.clone(), b3.clone())].into(), &suivis);
+        assert_eq!(comparer(&ordinaire, &apres).modifies, [nom.clone()]);
+        // L'explication : seulement le lien que le paquet pose (mtree fabriqué, cible avec une espace échappée).
+        std::fs::remove_file(&crochet).unwrap();
+        symlink(&cible, &crochet).unwrap();
+        let e = Ecarts {
+            modifies: vec![nom.clone()],
+            ..Ecarts::default()
+        };
+        let etat: Etat = [(nom.clone(), empreinte(&crochet).unwrap())].into();
+        let ecrite = cible.display().to_string().replace(' ', "\\040");
+        let mtree =
+            format!("#mtree\n/set type=file uid=0 gid=0 mode=644\n.{nom} time=1.0 mode=777 type=link link={ecrite}\n");
+        let pose = crate::machine::linux::lien_mtree(&mtree, &crochet).expect("type=link lu");
+        let base = |b: crate::machine::linux::EmpreinteDuPaquet| {
+            move |f: &[PathBuf]| vec![Some(("p".to_string(), b)); f.len()]
+        };
+        let x = expliquer_selon(&e, &etat, base(Lien(pose)));
+        assert_eq!(x.get(&nom), Some(&Explication::LienDuPaquet("p".into())));
+        assert_eq!(texte_de(&e, &nom, &x[&nom]), "lien posé par le paquet p");
+        // Une autre cible écrite que celle du paquet : rien.
+        let ailleurs = format!("#mtree\n.{nom} type=link link={}\n", copie.display());
+        let autre = crate::machine::linux::lien_mtree(&ailleurs, &crochet).unwrap();
+        assert!(expliquer_selon(&e, &etat, base(Lien(autre))).is_empty());
+        // Le paquet dit fichier (type=file) : pas de lien lu, et l'empreinte d'un fichier n'explique jamais un lien,
+        // même égale à son contenu.
+        let fichier = format!("#mtree\n.{nom} type=file mode=755 sha256digest=00\n");
+        assert_eq!(crate::machine::linux::lien_mtree(&fichier, &crochet), None);
+        let sha = crate::socle::hachage::hexa(&<sha2::Sha256 as sha2::Digest>::digest(contenu));
+        assert!(expliquer_selon(&e, &etat, base(Sha256(sha))).is_empty());
+        // Un fichier ordinaire que le paquet dit lien : rien.
+        let vrai = d.join("vrai");
+        std::fs::write(&vrai, contenu).unwrap();
+        let v = vrai.display().to_string();
+        let ev = Ecarts {
+            modifies: vec![v.clone()],
+            ..Ecarts::default()
+        };
+        let etat_vrai: Etat = [(v.clone(), b3.clone())].into();
+        assert!(expliquer_selon(&ev, &etat_vrai, base(Lien(cible.display().to_string().into_bytes()))).is_empty());
     }
 
     /// Lot ES-2 : le lien avec le paquet, sur le vrai gestionnaire de paquets (lecture seule) : un programme du système

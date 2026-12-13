@@ -140,8 +140,12 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   une cible nouvellement suivie, malveillant compris, est dit nouvellement suivi (moyen) et « à examiner », jamais
   élevé, même des semaines après la mise à jour ; la notification horaire le dit à part, jamais « modifié ». Un fichier
   supprimé ne s'explique jamais, ni un fichier que Vanguard ne lit pas en entier (taille et date seulement). Un lien
-  vers autre chose qu'un fichier ordinaire (un masque vers /dev/null, un lien cassé) est suivi par sa cible écrite,
-  jamais ouverte ; un fichier spécial (tube, périphérique) est nommé, jamais lu, et dit non lu ; un fichier atteint
+  vers un fichier ordinaire est suivi par le contenu de sa cible et par sa cible écrite : le rediriger vers une copie
+  identique ailleurs se voit (sous une référence d'avant la 0.109, qui ne gardait que le contenu, sa cible écrite
+  n'est comparée qu'après « --accepter »). Il ne s'explique que par le paquet qui le pose lui-même en lien vers la
+  même cible (pacman : `type=link` du mtree), dit « lien posé par le paquet X », sans rien dire du contenu de la
+  cible ; sous dpkg, un lien n'est jamais expliqué. Un lien vers autre chose qu'un fichier ordinaire (un masque vers
+  /dev/null, un lien cassé) est suivi par sa cible écrite, jamais ouverte ; un fichier spécial (tube, périphérique) est nommé, jamais lu, et dit non lu ; un fichier atteint
   par deux noms compte une fois. Des lignes retirées du fichier de durcissement du noyau de Vanguard ne se voient pas
   à l'intégrité (le contenu d'avant n'est pas connu) : le contrôle du noyau durci signale ensuite la valeur redevenue
   faible. L'explication vaut au bilan et dans « vanguard integrite » ; la notification horaire de la surveillance

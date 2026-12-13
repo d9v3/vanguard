@@ -130,8 +130,12 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   added or changed under a newly tracked target, a malicious one included, is said newly tracked (medium) and “worth a
   look”, never high, even weeks after the update; the hourly notification states it apart, never “modified”. A removed
   file is never explained, nor a file Vanguard does not read in full (size and date only). A link
-  to something other than a regular file (a mask to /dev/null, a broken link) is tracked by its written target, never
-  opened; a special file (pipe, device) is named, never read, and said not read; a file reached by two names counts
+  to a regular file is tracked by its target's content and by its written target: redirecting it to an identical copy
+  elsewhere is seen (under a reference taken before 0.109, which only kept the content, its written target is only
+  compared after “--accept”). It is only explained by the package that sets it itself as a link to the same target
+  (pacman: the mtree's `type=link`), said “link set by package X”, saying nothing of the target's content; under
+  dpkg, a link is never explained. A link to something other than a regular file (a mask to /dev/null, a broken link)
+  is tracked by its written target, never opened; a special file (pipe, device) is named, never read, and said not read; a file reached by two names counts
   once. Lines removed from Vanguard's kernel hardening file are not seen by the integrity check (the earlier content
   is not known): the hardened kernel check then reports the value that became weak again. The explanation holds in the
   check-up and in “vanguard integrity”; the hourly notification of the watch names the changed files without

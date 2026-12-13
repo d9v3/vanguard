@@ -138,7 +138,8 @@ use maj::*;
 use persistance::*;
 // La liste des dossiers d'unités du compte, partagée avec `vanguard demarrage` (relecture 0.94, C-1).
 pub(crate) use persistance::{
-    complement_change_le_lancement, complements_d_unite, dossiers_d_unites_du_compte, exec_start_effectif, noms_d_unite,
+    complement_change_le_lancement, complements_d_unite, dossiers_d_unites_du_compte, exec_start_effectif, lien_mtree,
+    noms_d_unite,
 };
 use privileges::*;
 
@@ -1851,6 +1852,9 @@ pub(crate) enum EmpreinteDuPaquet {
     Sha256(String),
     /// MD5, des md5sums et conffiles de dpkg, lus par Vanguard.
     Md5(String),
+    /// Un lien symbolique que le paquet pose lui-même (mtree de pacman : `type=link`), et la cible qu'il y écrit
+    /// (`link=`, échappements du mtree décodés). Il ne dit rien du contenu de cette cible.
+    Lien(Vec<u8>),
 }
 
 impl Paquets {
@@ -1869,7 +1873,12 @@ impl Paquets {
                 let mtree = mtree_pacman(paquet);
                 fichiers
                     .iter()
-                    .map(|f| empreinte_mtree(mtree.as_deref()?, f).map(EmpreinteDuPaquet::Sha256))
+                    .map(|f| {
+                        let mtree = mtree.as_deref()?;
+                        empreinte_mtree(mtree, f)
+                            .map(EmpreinteDuPaquet::Sha256)
+                            .or_else(|| lien_mtree(mtree, f).map(EmpreinteDuPaquet::Lien))
+                    })
                     .collect()
             }
             Paquets::Apt if let Some(e) = dpkg_verifier::empreintes(base_dpkg, paquet) => fichiers

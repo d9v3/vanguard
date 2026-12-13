@@ -220,7 +220,10 @@ example, finds it, to rebuild it if needed.
   read, no change is explained by its package yet), or set by Vanguard with its safe values only, is shown with its
   package and stays medium in the check-up and in “vanguard integrity”, never raised as an attack (the hourly
   notification still names the file without explaining it); this also holds for sudoers and PAM, which went up to high
-  on every update. A boot partition reserved for root that hides limine.conf is said not checked, never healthy;
+  on every update. A link to a regular file is tracked by its content and by its written target (redirecting it to
+  an identical copy is seen); a link set by its package (pacman, like Limine's hooks) is said “link set by package X”
+  instead of going up to high at each update of the package. A boot partition reserved for root that hides
+  limine.conf is said not checked, never healthy;
   Limine installed with no configuration found is too, in a separate finding that gives its true cause (not found in
   the known places), never “without administrator rights”. Creating the reference and “vanguard integrity --accept”
   also state what they did not read in full, like the comparison. Limits (MODELE-DE-MENACE.en.md): root can rewrite

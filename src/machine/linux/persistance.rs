@@ -39,6 +39,22 @@ pub(super) fn empreinte_mtree(mtree: &str, fichier: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
+/// La cible écrite d'un lien que le paquet pose lui-même, d'après sa ligne du mtree de pacman
+/// (« ./etc/x … type=link link=/usr/bin/y ») : seulement si cette ligne dit `type=link`, la cible avec ses
+/// échappements octaux décodés (« \040 » pour l'espace), comme ceux de /proc/mounts. Une ligne sans type écrit (qui
+/// le tiendrait d'un « /set ») n'en donne pas : jamais expliqué par défaut.
+pub(crate) fn lien_mtree(mtree: &str, fichier: &Path) -> Option<Vec<u8>> {
+    let debut = format!(".{} ", fichier.display());
+    let ligne = mtree.lines().find(|l| l.starts_with(&debut))?;
+    let mut champs = ligne.split_whitespace();
+    if !champs.clone().any(|c| c == "type=link") {
+        return None;
+    }
+    champs
+        .find_map(|c| c.strip_prefix("link="))
+        .map(|l| crate::copier::octets_sans_echappements(l.as_bytes()))
+}
+
 /// Sortie de dpkg --verify ou rpm -V : le 3e caractère vaut « 5 » quand le contenu (empreinte) a changé.
 /// Les autres différences (date, droits) ne prouvent pas un remplacement du programme.
 pub(super) fn contenu_modifie(verif: &str, fichier: &Path) -> bool {
