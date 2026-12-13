@@ -1958,7 +1958,9 @@ fn dossiers_illisibles(cibles: &[PathBuf]) -> Vec<String> {
         } else {
             dossier_ferme_au_dessus(c)
         };
-        if let Some(d) = ferme.map(|d| d.display().to_string())
+        // Sans perte (`sans_perte`) : `refus_ici` relit ce dossier par `chemin_de` ; `display()` aurait visé un autre
+        // chemin pour un nom hors UTF-8 (cause dite « non listé » au lieu de « sans droits »).
+        if let Some(d) = ferme.map(|d| sans_perte(d.as_os_str()))
             && !fermes.contains(&d)
         {
             fermes.push(d);
@@ -2762,6 +2764,29 @@ mod tests {
             return crate::essais::saute("root (ou root d'un espace de noms) lit tout : aucun refus des droits");
         }
         assert_eq!(vus, (Refus::Droits, Refus::NonExaminable, Refus::Autre));
+    }
+
+    /// Lot ES-2, passe 6 (P5-noms-liens-05) : un dossier suivi fermé, au nom hors UTF-8, garde sa vraie cause : sa clé
+    /// est sans perte (`sans_perte`), et `refus_ici` relit ce dossier-là, jamais un autre (« non listé » à tort).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dossier_hors_utf8_garde_sa_cause() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::essais::Jetable::nouveau("integrite-dossier-hors-utf8");
+        let ferme = d.join(std::ffi::OsStr::from_bytes(b"ferm\xe9"));
+        std::fs::create_dir(&ferme).unwrap();
+        std::fs::write(ferme.join("a"), "x").unwrap();
+        std::fs::set_permissions(&ferme, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let vus = dossiers_illisibles(std::slice::from_ref(&ferme));
+        let refus = vus.first().map(|cle| refus_ici(cle, true));
+        std::fs::set_permissions(&ferme, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if crate::socle::euid() == 0 || refus.is_none() {
+            return crate::essais::saute("root (ou root d'un espace de noms) lit tout : aucun dossier fermé");
+        }
+        assert_eq!(vus, [sans_perte(ferme.as_os_str())]);
+        assert_eq!(chemin_de(&vus[0]), ferme);
+        assert_eq!(refus, Some(Refus::Droits));
     }
 
     /// Note NOTE-1, finition de la passe 4 (Q4, Q6) : sous Linux, sudoers.d n'est cité que s'il est dans la liste ;
