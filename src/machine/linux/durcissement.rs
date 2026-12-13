@@ -1037,6 +1037,34 @@ mod tests {
         );
     }
 
+    /// Lot ES-2, passe 4 (P3-noyau-03) : chaque clé d'un groupe est lue UNE fois ; une lecture qui changerait entre
+    /// deux passes (illisible puis faible) ne finit pas comptée correcte. Ici, une clé lue « illisible » la première
+    /// fois et faible ensuite reste non lue.
+    #[test]
+    fn chaque_cle_lue_une_fois() {
+        use std::cell::RefCell;
+        use std::collections::BTreeMap;
+        let vide = Interfaces::default();
+        for groupe in [Groupe::Memoire, Groupe::FichiersPartages, Groupe::Reseau] {
+            let lectures: RefCell<BTreeMap<String, u32>> = RefCell::new(BTreeMap::new());
+            let c = noyau_selon(
+                groupe,
+                |cle| {
+                    let mut l = lectures.borrow_mut();
+                    let n = l.entry(cle.to_string()).or_insert(0);
+                    *n += 1;
+                    // La première lecture échoue, les suivantes rendent une valeur faible.
+                    if *n == 1 { Lu::Illisible } else { Lu::Valeur(0) }
+                },
+                &vide,
+                &vide,
+            );
+            let l = lectures.borrow();
+            assert!(!l.is_empty() && l.values().all(|n| *n == 1), "{groupe:?} : {l:?}");
+            assert!(c.probleme.is_some() && !c.verifie, "{groupe:?} : {}", c.message);
+        }
+    }
+
     /// Lot ES-2, passe 4 (P3-noyau-01, P3-textes-04) : sans /proc/sys lisible (bac à sable, conteneur qui le cache),
     /// une clé introuvable ne prouve rien : les trois règles du noyau et io_uring sont non vérifiées, « /proc/sys
     /// illisible », jamais « absent de ce noyau » ni « rien à régler ». Avec son témoin, une clé introuvable est
