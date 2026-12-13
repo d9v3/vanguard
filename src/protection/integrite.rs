@@ -253,10 +253,59 @@ fn empreinte(f: &Path) -> Option<String> {
     }
     let cible = std::fs::read_link(f).ok()?;
     match std::fs::metadata(f) {
-        Ok(m) if m.is_file() => Some(format!("{}{SEP_LIEN}{}", empreinte_du_contenu(f, &m)?, cible.display())),
-        Ok(_) => Some(format!("lien:{}", cible.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(format!("lien:{}", cible.display())),
-        Err(_) => Some(format!("meta:lien:{}", cible.display())),
+        Ok(m) if m.is_file() => Some(format!(
+            "{}{SEP_LIEN}{}",
+            empreinte_du_contenu(f, &m)?,
+            sans_perte(cible.as_os_str())
+        )),
+        Ok(_) => Some(format!("lien:{}", sans_perte(cible.as_os_str()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(format!("lien:{}", sans_perte(cible.as_os_str()))),
+        Err(_) => Some(format!("meta:lien:{}", sans_perte(cible.as_os_str()))),
+    }
+}
+
+/// Un chemin (nom suivi, cible écrite d'un lien) en texte, sans perte : tel quel s'il est en UTF-8 sans « \ » ; sinon
+/// « \ » doublé et chaque octet hors UTF-8 écrit « \xNN ». `display()` rendait tout octet hors UTF-8 en U+FFFD : deux
+/// noms différents donnaient la même clé (un seul pesé), deux cibles la même empreinte (re-pointer ne se voyait pas).
+/// Sous Windows (UTF-16), un chemin en Unicode valide reste tel quel (ses « \ » sont des séparateurs) ; une moitié de
+/// paire seule s'écrit « <dXXX> » (« < » n'est jamais dans un chemin de Windows).
+fn sans_perte(nom: &std::ffi::OsStr) -> String {
+    #[cfg(unix)]
+    {
+        use std::fmt::Write as _;
+        use std::os::unix::ffi::OsStrExt;
+        let octets = nom.as_bytes();
+        if let Ok(t) = std::str::from_utf8(octets)
+            && !t.contains('\\')
+        {
+            return t.to_string();
+        }
+        let mut texte = String::new();
+        for morceau in octets.utf8_chunks() {
+            texte.push_str(&morceau.valid().replace('\\', "\\\\"));
+            for o in morceau.invalid() {
+                let _ = write!(texte, "\\x{o:02x}");
+            }
+        }
+        texte
+    }
+    #[cfg(windows)]
+    {
+        use std::fmt::Write as _;
+        use std::os::windows::ffi::OsStrExt;
+        if let Some(t) = nom.to_str() {
+            return t.to_string();
+        }
+        let mut texte = String::new();
+        for c in char::decode_utf16(nom.encode_wide()) {
+            match c {
+                Ok(c) => texte.push(c),
+                Err(e) => {
+                    let _ = write!(texte, "<{:04x}>", e.unpaired_surrogate());
+                }
+            }
+        }
+        texte
     }
 }
 
@@ -335,7 +384,7 @@ fn etat_actuel() -> Etat {
 fn etat_de(cibles: &[PathBuf]) -> Etat {
     fichiers(cibles)
         .into_iter()
-        .filter_map(|f| Some((f.display().to_string(), empreinte(&f)?)))
+        .filter_map(|f| Some((sans_perte(f.as_os_str()), empreinte(&f)?)))
         .collect()
 }
 
@@ -417,7 +466,7 @@ const CLE_CIBLES: &str = "#cibles";
 /// La référence telle qu'elle s'enregistre : l'état, et la liste des cibles suivies (`CLE_CIBLES`).
 fn avec_les_cibles(etat: &Etat, cibles: &[PathBuf]) -> Etat {
     let mut r = etat.clone();
-    let liste: Vec<String> = cibles.iter().map(|c| c.display().to_string()).collect();
+    let liste: Vec<String> = cibles.iter().map(|c| sans_perte(c.as_os_str())).collect();
     r.insert(CLE_CIBLES.to_string(), liste.join("\n"));
     r
 }
@@ -1481,7 +1530,7 @@ fn expliquer_selon(
 #[cfg(target_os = "linux")]
 fn lien_tel_que_pose(f: &Path, cible_lue: &str, posee: &[u8]) -> bool {
     use std::os::unix::ffi::OsStrExt;
-    std::fs::read_link(f).is_ok_and(|c| c.as_os_str().as_bytes() == posee && c.display().to_string() == cible_lue)
+    std::fs::read_link(f).is_ok_and(|c| c.as_os_str().as_bytes() == posee && sans_perte(c.as_os_str()) == cible_lue)
 }
 
 /// Le fichier, lu une fois, porte-t-il à la fois l'empreinte que l'état a pesée (`b3`) et celle que la base de son
@@ -1907,7 +1956,7 @@ pub fn temps_reel() {
             continue;
         }
         for p in evenement.paths.iter().filter(|p| concerne(p)) {
-            let cle = p.display().to_string();
+            let cle = sans_perte(p.as_os_str());
             let maintenant = empreinte(p);
             if signale.get(&cle) == Some(&maintenant) {
                 continue;
@@ -3580,6 +3629,57 @@ mod tests {
         };
         let etat_vrai: Etat = [(v.clone(), b3.clone())].into();
         assert!(expliquer_selon(&ev, &etat_vrai, base(Lien(cible.display().to_string().into_bytes()))).is_empty());
+    }
+
+    /// Lot ES-2, passe 4 (P3-liens-02) : un nom ou une cible de lien qui n'est pas en UTF-8 se garde sans perte
+    /// (« \xNN », « \\ » doublé) : deux noms qui ne diffèrent que par ces octets sont deux entrées, et re-pointer un
+    /// lien vers une cible qui ne diffère que par eux se voit (display() les rendait tous en U+FFFD).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn noms_non_utf8_gardes_sans_perte() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::symlink;
+        let d = crate::essais::Jetable::nouveau("integrite-non-utf8");
+        let suivi = d.join("rules.d");
+        std::fs::create_dir_all(&suivi).unwrap();
+        let fe = suivi.join(OsStr::from_bytes(b"\xfe.rules"));
+        let ff = suivi.join(OsStr::from_bytes(b"\xff.rules"));
+        for f in [&fe, &ff] {
+            if std::fs::write(f, b"# x\n").is_err() {
+                return crate::essais::saute("ce système de fichiers refuse un nom hors UTF-8");
+            }
+        }
+        let etat = etat_de(std::slice::from_ref(&suivi));
+        assert_eq!(etat.len(), 2, "{etat:?}");
+        let base = suivi.display().to_string();
+        assert!(etat.contains_key(&format!("{base}/\\xfe.rules")), "{etat:?}");
+        assert!(etat.contains_key(&format!("{base}/\\xff.rules")), "{etat:?}");
+        // Un nom en UTF-8 sans « \\ » reste tel quel ; un « \\ » est doublé (aucune collision possible).
+        assert_eq!(sans_perte(OsStr::new("/etc/a b")), "/etc/a b");
+        assert_eq!(sans_perte(OsStr::new("/etc/a\\xfe")), "/etc/a\\\\xfe");
+        assert_ne!(
+            sans_perte(OsStr::from_bytes(b"/etc/a\xfe")),
+            sans_perte(OsStr::new("/etc/a\\xfe"))
+        );
+        // Un lien vers un fichier, re-pointé vers une copie identique qui ne diffère que par un octet hors UTF-8 :
+        // changé. Pareil pour un lien cassé (forme « lien: »).
+        let lien = d.join("90-x");
+        let casse = d.join("91-x");
+        symlink(&fe, &lien).unwrap();
+        symlink(d.join(OsStr::from_bytes(b"\xfe-absent")), &casse).unwrap();
+        let suivis = [lien.clone(), casse.clone()];
+        let avant = etat_de(&suivis);
+        std::fs::remove_file(&lien).unwrap();
+        std::fs::remove_file(&casse).unwrap();
+        symlink(&ff, &lien).unwrap();
+        symlink(d.join(OsStr::from_bytes(b"\xff-absent")), &casse).unwrap();
+        let e = comparer(&avant, &etat_de(&suivis));
+        assert_eq!(
+            e.modifies,
+            [lien.display().to_string(), casse.display().to_string()],
+            "{avant:?}"
+        );
     }
 
     /// Lot ES-2, passe 4 (P3-liens-01, P3-textes-01) : un lien posé tel quel par son paquet ne s'explique que si le

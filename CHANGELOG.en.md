@@ -223,7 +223,7 @@ example, finds it, to rebuild it if needed.
   package and stays medium in the check-up and in “vanguard integrity”, never raised as an attack (the hourly
   notification still names the file without explaining it); this also holds for sudoers and PAM, which went up to high
   on every update. A link to a regular file is tracked by its content and by its written target (redirecting it to
-  an identical copy is seen); a link set by its package (pacman, like Limine's hooks) whose target is identical to what its
+  an identical copy is seen; a name or target outside UTF-8 is kept without loss, “\xNN”); a link set by its package (pacman, like Limine's hooks) whose target is identical to what its
   own package installed is said “link set by package X, target identical to package Y” instead of going up to high at
   each update of the package; a hook's program replaced outside its package, the link intact, stays high. A boot partition reserved for root that hides
   limine.conf is said not checked, never healthy;
