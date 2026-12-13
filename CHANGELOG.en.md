@@ -219,7 +219,7 @@ example, finds it, to rebuild it if needed.
   sudoers and PAM. A file identical to what its package installed (Vanguard itself compares the bytes it reads with
   the fingerprint kept by the pacman or dpkg database; under Fedora and openSUSE, and when the dpkg database cannot be
   read, no change is explained by its package yet), or set by Vanguard with its safe values only (read again only
-  under a name Vanguard sets, as an ordinary file; a key that mixes “.” and “/” never is), is shown with its
+  under a name Vanguard sets, as an ordinary file; a key that mixes “.” and “/” never is, nor a value with a leading zero, which the kernel reads in octal), is shown with its
   package and stays medium in the check-up and in “vanguard integrity”, never raised as an attack (the hourly
   notification still names the file without explaining it); this also holds for sudoers and PAM, which went up to high
   on every update. A link to a regular file is tracked by its content and by its written target (redirecting it to

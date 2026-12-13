@@ -268,6 +268,10 @@ const MAX_MAP_COUNT_MIN: u64 = 65_530;
 /// jeux, ou une clé du durcissement à sa valeur sûre. Ces fichiers sont lus en root à chaque démarrage, et la remise
 /// se fait en root : une clé libre ou une valeur affaiblie viendrait d'ailleurs que de Vanguard.
 fn ligne_sysctl_posee(cle: &str, v: &str) -> bool {
+    // Un zéro de tête se lit en octal pour le noyau (« 0176 » vaut 126) : jamais ce que Vanguard écrit.
+    if !sans_zero_de_tete(v) {
+        return false;
+    }
     match cle {
         // Un plancher : la valeur par défaut du noyau (65 530). Plus bas, plus aucun programme ne démarre.
         "vm/max_map_count" => v
@@ -277,6 +281,12 @@ fn ligne_sysctl_posee(cle: &str, v: &str) -> bool {
             .parse::<i64>()
             .is_ok_and(|n| crate::machine::linux::valeur_durcie(cle, n)),
     }
+}
+
+/// Une valeur écrite sans zéro de tête (« 0 » seul compris) : le noyau lit « 0176 » en octal (126), Rust en décimal
+/// (176). Vanguard n'en écrit jamais.
+pub(crate) fn sans_zero_de_tete(v: &str) -> bool {
+    v == "0" || !v.starts_with('0')
 }
 
 /// Une directive de sshd à une valeur que Vanguard écrit : celles qui ferment (« no »), la connexion root sans mot
@@ -2509,6 +2519,8 @@ mod tests {
             b"vm.max_map_count = 65529\n",
             b"vm.max_map_count = 2147483648\n",
             b"vm.max_map_count = 262144\r\n",
+            // Passe 4 (P3-baisse-01) : le noyau lit un zéro de tête en octal (« 065530 » vaut 27 480).
+            b"vm.max_map_count = 065530\n",
         ] {
             assert!(
                 !sysctl_pose_par_vanguard(jeux, refuse),
@@ -2516,9 +2528,22 @@ mod tests {
                 String::from_utf8_lossy(refuse)
             );
         }
-        // `contenu_admis`, qui juge les notes de remise, reste tel quel.
+        // `contenu_admis`, qui juge les notes de remise, reste tel quel, sauf le zéro de tête (lu en octal par le
+        // noyau : « 0176 » vaut 126, pas 176).
         assert!(contenu_admis(Forme::Sysctl, ""));
         assert!(contenu_admis(Forme::Sysctl, "kernel.yama.ptrace_scope = 1\n"));
+        assert!(contenu_admis(
+            Forme::Sysctl,
+            "kernel.sysrq = 176\nfs.suid_dumpable = 0\n"
+        ));
+        for octal in [
+            "kernel.sysrq = 0176\n",
+            "vm.max_map_count = 065530\n",
+            "fs.suid_dumpable = 00\n",
+        ] {
+            assert!(!contenu_admis(Forme::Sysctl, octal), "{octal}");
+        }
+        assert!(!ligne_sysctl_posee("kernel/sysrq", "0176"));
     }
 
     /// Lot ES-2, passe 3 (P2-explique-05) : une clé qui mêle « . » et « / » n'est jamais admise (sysctl la lit

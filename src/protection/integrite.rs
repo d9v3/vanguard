@@ -1592,11 +1592,11 @@ fn lignes_sysctl(t: &str) -> Option<Vec<(String, &str)>> {
         .collect()
 }
 
-/// Une valeur écrite en chiffres seuls, sans signe : comme Vanguard l'écrit (« +1 » se lit en Rust, pas forcément
-/// pour le noyau).
+/// Une valeur écrite en chiffres seuls, sans signe ni zéro de tête : comme Vanguard l'écrit (« +1 » se lit en Rust,
+/// pas forcément pour le noyau ; « 0176 » vaut 126 pour lui, en octal).
 #[cfg(target_os = "linux")]
 fn chiffres(v: &str) -> Option<i64> {
-    (!v.is_empty() && v.bytes().all(|o| o.is_ascii_digit()))
+    (!v.is_empty() && v.bytes().all(|o| o.is_ascii_digit()) && crate::optimiser::linux::sans_zero_de_tete(v))
         .then(|| v.parse().ok())
         .flatten()
 }
@@ -3016,6 +3016,9 @@ mod tests {
             "fs.protected_symlinks = 9\n",
             "kernel.kptr_restrict = 1\nkernel.kptr_restrict = 2\n",
             "-kernel.kptr_restrict = 1\n",
+            // Passe 4 (P3-baisse-01) : un zéro de tête se lit en octal pour le noyau (« 0176 » vaut 126).
+            "kernel.sysrq = 0176\n",
+            "kernel.kptr_restrict = 01\n",
         ] {
             assert_eq!(explique(SYSCTL_VANGUARD, faux), None, "{faux:?}");
         }
