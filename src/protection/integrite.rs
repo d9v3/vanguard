@@ -268,7 +268,7 @@ fn empreinte(f: &Path) -> Option<String> {
 /// « \ » doublé et chaque octet hors UTF-8 écrit « \xNN ». `display()` rendait tout octet hors UTF-8 en U+FFFD : deux
 /// noms différents donnaient la même clé (un seul pesé), deux cibles la même empreinte (re-pointer ne se voyait pas).
 /// Sous Windows (UTF-16), un chemin en Unicode valide reste tel quel (ses « \ » sont des séparateurs) ; une moitié de
-/// paire seule s'écrit « <dXXX> » (« < » n'est jamais dans un chemin de Windows).
+/// paire seule s'écrit « `<dXXX>` » (« `<` » n'est jamais dans un chemin de Windows).
 fn sans_perte(nom: &std::ffi::OsStr) -> String {
     #[cfg(unix)]
     {
