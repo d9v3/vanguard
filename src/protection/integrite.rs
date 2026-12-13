@@ -272,10 +272,20 @@ fn sans_la_cible(empreinte: &str) -> &str {
 
 /// La même empreinte qu'à la référence. Une référence d'avant la 0.109 (`reference_d_avant`) ne gardait pas la cible
 /// d'un lien vers un fichier ordinaire : son contenu inchangé ne donne pas de fausse alerte, sa cible écrite n'est
-/// comparée qu'à partir de la référence suivante (« --accepter »).
+/// comparée qu'à partir de la référence suivante (« --accepter »). Seulement pour le contenu d'un fichier (« b3: »,
+/// « meta: » de taille et date) : la forme « lien: » (et « meta:lien: ») gardait déjà sa cible écrite.
+/// raccourci : sous une référence d'avant la 0.109, un fichier ordinaire remplacé par un lien vers une copie
+/// identique ne se voit pas avant « --accepter » (cette référence ne disait pas ce qui était un lien) ; à retirer
+/// quand plus aucune référence d'avant la 0.109 ne sert.
 fn meme_empreinte(reference: &str, actuelle: &str, reference_d_avant: bool) -> bool {
+    let contenu =
+        reference.starts_with("b3:") || (reference.starts_with("meta:") && !reference.starts_with("meta:lien:"));
     reference == actuelle
-        || (reference_d_avant && !reference.contains(SEP_LIEN) && sans_la_cible(actuelle) == reference)
+        || (reference_d_avant
+            && contenu
+            && !reference.contains(SEP_LIEN)
+            && !actuelle.starts_with("lien:")
+            && sans_la_cible(actuelle) == reference)
 }
 
 /// L'empreinte du contenu d'un fichier (`m` : ce que `metadata` en dit, liens suivis).
@@ -3490,6 +3500,12 @@ mod tests {
         assert!(comparer(&ancienne, &apres).vide());
         let autre: Etat = [(nom.clone(), format!("b3:{}", blake3::hash(b"x").to_hex()))].into();
         assert_eq!(comparer(&autre, &apres).modifies, std::slice::from_ref(&nom));
+        // Passe 4 (P3-liens-03) : la tolérance ne vaut que pour le contenu d'un fichier (« b3: », « meta: » de
+        // taille et date), jamais pour la forme « lien: » ni « meta:lien: » : leur cible écrite se compare toujours.
+        for (reference, actuelle) in [("lien:/x", "lien:/x;lien:/y"), ("meta:lien:/x", "meta:lien:/x;lien:/y")] {
+            assert!(!meme_empreinte(reference, actuelle, true), "{reference}");
+        }
+        assert!(meme_empreinte("meta:10:1", "meta:10:1;lien:/y", true));
         // Un fichier ordinaire remplacé par un lien sous une référence de la 0.109 : changé.
         let ordinaire: Etat = avec_les_cibles(&[(nom.clone(), b3.clone())].into(), &suivis);
         assert_eq!(comparer(&ordinaire, &apres).modifies, std::slice::from_ref(&nom));

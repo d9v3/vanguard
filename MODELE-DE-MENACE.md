@@ -148,7 +148,8 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   supprimé ne s'explique jamais, ni un fichier que Vanguard ne lit pas en entier (taille et date seulement). Un lien
   vers un fichier ordinaire est suivi par le contenu de sa cible et par sa cible écrite : le rediriger vers une copie
   identique ailleurs se voit (sous une référence d'avant la 0.109, qui ne gardait que le contenu, sa cible écrite
-  n'est comparée qu'après « --accepter »). Il ne s'explique que si deux choses tiennent : le paquet le pose lui-même
+  n'est comparée qu'après « --accepter » ; raccourci : d'ici là, un fichier ordinaire remplacé par un lien vers une
+  copie identique ne se voit pas non plus, cette référence ne disant pas ce qui était un lien). Il ne s'explique que si deux choses tiennent : le paquet le pose lui-même
   en lien vers la même cible (pacman : `type=link` du mtree), et le contenu pesé de sa cible résolue est celui que le
   paquet de cette cible a installé (mêmes octets, comme un fichier) ; il est alors dit « lien posé par le paquet X,
   cible identique au paquet Y ». Une cible d'aucun paquet, sans empreinte dans sa base ou changée hors paquet (un

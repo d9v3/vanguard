@@ -139,7 +139,8 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   file is never explained, nor a file Vanguard does not read in full (size and date only). A link
   to a regular file is tracked by its target's content and by its written target: redirecting it to an identical copy
   elsewhere is seen (under a reference taken before 0.109, which only kept the content, its written target is only
-  compared after “--accept”). It is only explained when two things hold: the package sets it itself as a link to the
+  compared after “--accept”; shortcut: until then, a regular file replaced by a link to an identical copy is not seen
+  either, as that reference did not say what was a link). It is only explained when two things hold: the package sets it itself as a link to the
   same target (pacman: the mtree's `type=link`), and the weighed content of its resolved target is what that target's
   package installed (same bytes, like a file); it is then said “link set by package X, target identical to package
   Y”. A target of no package, without a fingerprint in its database or changed outside its package (a Limine hook
