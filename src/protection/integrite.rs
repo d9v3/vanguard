@@ -642,7 +642,9 @@ fn comparer(reference: &Etat, actuel: &Etat) -> Ecarts {
         .iter()
         .filter(|f| {
             nouvellement_suivi(f, reference)
-                || (e.reference_d_avant && actuel.get(*f).is_some_and(|h| inconnu_avant_la_0_109(h)))
+                || (e.reference_d_avant
+                    && !donne_des_droits(f)
+                    && actuel.get(*f).is_some_and(|h| inconnu_avant_la_0_109(h)))
         })
         .cloned()
         .collect();
@@ -652,7 +654,9 @@ fn comparer(reference: &Etat, actuel: &Etat) -> Ecarts {
 /// Une empreinte qu'une référence d'avant la 0.109 ne pouvait pas avoir : la 0.108 ne gardait que les fichiers
 /// ordinaires (liens suivis), jamais un lien vers autre chose (« lien: », « meta:lien: » : le masque d'une unité vers
 /// /dev/null, un lien cassé ou vers un dossier) ni un fichier spécial (« special: »). Absent d'une telle référence, il
-/// n'a jamais été comparé : nouvellement suivi, pas « ajouté depuis la référence ».
+/// n'a jamais été comparé : nouvellement suivi, pas « ajouté depuis la référence ». Jamais pour ce qui donne des
+/// droits (`donne_des_droits`, appliqué dans `comparer`) : la 0.108 suivait déjà /etc/sudoers.d et /etc/pam.d, et y
+/// poser un lien reste un ajout élevé, jamais adouci en « nouvellement suivi » (moyen).
 fn inconnu_avant_la_0_109(empreinte: &str) -> bool {
     ["lien:", "meta:lien:", "special:"]
         .iter()
@@ -3689,6 +3693,38 @@ mod tests {
         .into();
         let e = comparer(&nouvelle, &actuel);
         assert!(e.nouveaux_suivis.is_empty() && e.ajoutes == [masque.clone()], "{e:?}");
+    }
+
+    /// Lot ES-2, fin de passe 6 (P6-cv-01) : la 0.108 suivait déjà /etc/pam.d et /etc/sudoers.d. Un lien posé là sous
+    /// une de ses références est un vrai ajout de ce qui donne des droits : « ajouté », élevé, jamais adouci en
+    /// « nouvellement suivi » (moyen) par la règle des formes inconnues de la 0.108.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn droits_jamais_nouvellement_suivis_sous_la_0_108() {
+        let ancienne: Etat = [("/etc/hosts".to_string(), "b3:aa".to_string())].into();
+        for (f, empreinte) in [
+            ("/etc/pam.d/x", "meta:lien:/root/x"),
+            ("/etc/sudoers.d/x", "lien:/root/x"),
+            ("/etc/sudoers", "special:tube"),
+        ] {
+            let f = f.to_string();
+            let actuel: Etat = [
+                ("/etc/hosts".to_string(), "b3:aa".to_string()),
+                (f.clone(), empreinte.to_string()),
+            ]
+            .into();
+            let e = comparer(&ancienne, &actuel);
+            assert!(
+                e.reference_d_avant && e.nouveaux_suivis.is_empty() && e.ajoutes == [f.clone()],
+                "{e:?}"
+            );
+            let x = avec_les_nouveaux_suivis(&e, Expliques::new());
+            assert_eq!(niveau_du_changement(&f, &x), Niveau::Eleve, "{f}");
+            assert_eq!(ensemble(&e, &x), Ensemble::Eleve, "{f}");
+            let c = constat_de(Reference::Valable(ancienne.clone()), || actuel.clone());
+            assert_eq!(c.probleme, Some(Niveau::Eleve), "{}", c.message);
+            assert!(!c.message.contains("nouvellement suivi"), "{f} : {}", c.message);
+        }
     }
 
     /// Lot ES-2, passe 6 (P5-noms-liens-02) : sous une référence d'avant la 0.109, un lien vers un fichier ordinaire au

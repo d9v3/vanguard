@@ -246,7 +246,8 @@ example, finds it, to rebuild it if needed.
   only say “normal” when everything is explained and nothing is newly tracked; the hourly notification states them
   apart, after the real changes, never “modified”. Likewise, in a folder already tracked, what 0.108 did not keep (a
   masked unit, a link to /dev/null; a broken link or one to a folder; a special file) is said “newly tracked since
-  0.109”, never “added since the reference”.
+  0.109”, never “added since the reference”, except in what grants rights (sudoers, PAM), which 0.108 already
+  tracked: such an addition there stays “added”, high.
 - **Kernel (Linux): two more settings in the hardening, and io_uring offered.** `dev.tty.ldisc_autoload` (a program
   can no longer make the kernel load old terminal modules; rare: a serial line tool run without root then needs its
   module already loaded) and `net.ipv4.conf.all/default.accept_source_route` (source routing) join the offered
