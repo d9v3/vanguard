@@ -213,7 +213,7 @@ example, finds it, to rebuild it if needed.
   /usr/share/libalpm/hooks), NetworkManager scripts (dispatcher.d and its subfolders), the Limine configuration
   (limine.conf under EFI/limine, EFI/BOOT, boot/limine, boot, limine or at the root of /boot, /efi and /boot/efi; a
   Limine EFI program placed in another folder of EFI/ is not tracked; /etc/default/limine and the limine-entry-tool
-  settings, which write the kernel's boot line, and its hooks /etc/boot/hooks/pre.d and post.d, run as root on each
+  settings (/usr/share/limine-entry-tool.d included), which write the kernel's boot line, and its hooks /etc/boot/hooks/pre.d and post.d, run as root on each
   kernel installed), /usr/local/sbin and /usr/local/bin. An unexplained change there is high and named first, like
   sudoers and PAM. A file identical to what its package installed (Vanguard itself compares the bytes it reads with
   the fingerprint kept by the pacman or dpkg database; under Fedora and openSUSE, and when the dpkg database cannot be

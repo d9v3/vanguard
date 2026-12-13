@@ -115,7 +115,7 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   cause: “without administrator rights” only for what the rights refuse; a special file, a link's unreadable target, a
   disk error, and all that is not read as root are said “not read in full”, with no cause asserted. Since 0.109, what root runs by itself
   is tracked (kernel settings and modules in /etc, udev rules, pacman hooks, NetworkManager scripts, Limine settings
-  and hooks, programs in /usr/local) and an unexplained change there is high. Accounts (/etc/passwd, /etc/group,
+  and hooks, /usr/share/limine-entry-tool.d included, programs in /usr/local) and an unexplained change there is high. Accounts (/etc/passwd, /etc/group,
   /etc/shadow, /etc/gshadow) and /etc/ld.so.preload are tracked but stay medium. Limine is recognised as installed by
   the /usr/share/limine folder; other boot loaders (GRUB, systemd-boot…) are not tracked. Not tracked: /usr/lib/pam.d,
   /etc/security, polkit rules (/etc/polkit-1/rules.d, /usr/share/polkit-1/rules.d), /etc/doas.conf, what a sudoers
