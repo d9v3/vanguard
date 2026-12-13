@@ -181,6 +181,17 @@ const LIMINE_INTROUVABLE: &str = "limine.conf";
 /// n'est compté qu'une fois. Dans un dossier suivi, chaque nom compte : le nom y porte le sens (un service de PAM, une
 /// unité, une commande du PATH), et un nom ajouté vers un contenu déjà suivi est un ajout.
 fn fichiers(cibles: &[PathBuf]) -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let candidats = limine_conf_candidats();
+    #[cfg(windows)]
+    let candidats: Vec<PathBuf> = Vec::new();
+    fichiers_selon(cibles, |c| candidats.iter().any(|k| k == c))
+}
+
+/// `fichiers`, le même fichier sous deux noms compté une fois seulement parmi les cibles que `dedoublonner` désigne
+/// (les emplacements de limine.conf) : toute autre cible fichier garde son nom (~/.profile lien vers ~/.bashrc : les
+/// deux suivis).
+fn fichiers_selon(cibles: &[PathBuf], dedoublonner: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut liste = Vec::new();
     let mut vus = std::collections::HashSet::new();
     let mut garder = |p: PathBuf, liste: &mut Vec<PathBuf>| {
@@ -202,7 +213,11 @@ fn fichiers(cibles: &[PathBuf]) -> Vec<PathBuf> {
             contenu.sort();
             liste.extend(contenu);
         } else if std::fs::symlink_metadata(c).is_ok() {
-            garder(c.clone(), &mut liste);
+            if dedoublonner(c) {
+                garder(c.clone(), &mut liste);
+            } else {
+                liste.push(c.clone());
+            }
         }
     }
     liste
@@ -2767,7 +2782,9 @@ mod tests {
         // Seuls les candidats de limine.conf (des cibles qui ne sont pas des dossiers : deux noms d'une partition vfat
         // qui ne tient pas compte de la casse) se comptent une fois.
         let candidats = [suivi.join("a.hook"), suivi.join("b.hook"), suivi.join("vers-a.hook")];
-        assert_eq!(fichiers(&candidats), [suivi.join("a.hook")]);
+        assert_eq!(fichiers_selon(&candidats, |_| true), [suivi.join("a.hook")]);
+        // Passe 4 (P3-liens-05) : une autre cible fichier (~/.profile lien vers ~/.bashrc) garde chaque nom.
+        assert_eq!(fichiers(&candidats), candidats);
         assert_eq!(h("masque.hook").as_deref(), Some("lien:/dev/null"));
         assert_eq!(
             h("casse.hook"),
