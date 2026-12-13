@@ -392,7 +392,8 @@ fn sans_la_cible(empreinte: &str) -> &str {
 /// La même empreinte qu'à la référence. Une référence d'avant la 0.109 (`reference_d_avant`) ne gardait pas la cible
 /// d'un lien vers un fichier ordinaire : son contenu inchangé ne donne pas de fausse alerte, sa cible écrite n'est
 /// comparée qu'à partir de la référence suivante (« --accepter »). Seulement pour le contenu d'un fichier (« b3: »,
-/// « meta: » de taille et date) : la forme « lien: » (et « meta:lien: ») gardait déjà sa cible écrite.
+/// « meta: » de taille et date) : la forme « lien: » (et « meta:lien: ») garde sa cible écrite et n'existe que depuis
+/// la 0.109 ; une référence d'avant ne l'a jamais (un tel fichier y est nouvellement suivi, `inconnu_avant_la_0_109`).
 /// raccourci : sous une référence d'avant la 0.109, un fichier ordinaire remplacé par un lien vers une copie
 /// identique n'est jamais montré : « --accepter » le prend tel quel (cette référence ne disait pas ce qui était un
 /// lien) ; à retirer quand plus aucune référence d'avant la 0.109 ne sert.
@@ -635,10 +636,23 @@ fn comparer(reference: &Etat, actuel: &Etat) -> Ecarts {
     e.nouveaux_suivis = e
         .ajoutes
         .iter()
-        .filter(|f| nouvellement_suivi(f, reference))
+        .filter(|f| {
+            nouvellement_suivi(f, reference)
+                || (e.reference_d_avant && actuel.get(*f).is_some_and(|h| inconnu_avant_la_0_109(h)))
+        })
         .cloned()
         .collect();
     e
+}
+
+/// Une empreinte qu'une référence d'avant la 0.109 ne pouvait pas avoir : la 0.108 ne gardait que les fichiers
+/// ordinaires (liens suivis), jamais un lien vers autre chose (« lien: », « meta:lien: » : le masque d'une unité vers
+/// /dev/null, un lien cassé ou vers un dossier) ni un fichier spécial (« special: »). Absent d'une telle référence, il
+/// n'a jamais été comparé : nouvellement suivi, pas « ajouté depuis la référence ».
+fn inconnu_avant_la_0_109(empreinte: &str) -> bool {
+    ["lien:", "meta:lien:", "special:"]
+        .iter()
+        .any(|forme| empreinte.starts_with(forme))
 }
 
 /// Les explications, et pour un fichier nouvellement suivi qu'aucune n'explique, ce fait : dit, moyen, à examiner.
@@ -3541,6 +3555,61 @@ mod tests {
             "{}",
             juger_explique(1, &e, &x).message
         );
+    }
+
+    /// Lot ES-2, passe 6 (P5-noms-liens-01) : la 0.108 ne gardait que les fichiers ordinaires (liens suivis). Sous une
+    /// de ses références, une unité masquée (lien vers /dev/null), un lien cassé ou vers un dossier (« lien: »), un lien
+    /// à la cible illisible (« meta:lien: ») ou un fichier spécial (« special: ») d'un dossier déjà suivi n'a jamais été
+    /// comparé : nouvellement suivi depuis la 0.109 (moyen, à examiner), jamais « ajouté depuis la référence ». Un
+    /// fichier ordinaire ajouté reste ajouté, et sous une référence qui a sa liste, un masque ajouté aussi.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lien_inconnu_de_la_0_108_nouvellement_suivi() {
+        let masque = "/etc/systemd/system/x.service".to_string();
+        let ancienne: Etat = [("/etc/hosts".to_string(), "b3:aa".to_string())].into();
+        for empreinte in ["lien:/dev/null", "meta:lien:/x/y", "special:tube"] {
+            let actuel: Etat = [
+                ("/etc/hosts".to_string(), "b3:aa".to_string()),
+                (masque.clone(), empreinte.to_string()),
+            ]
+            .into();
+            let e = comparer(&ancienne, &actuel);
+            assert_eq!(
+                (e.ajoutes.clone(), e.nouveaux_suivis.clone(), e.reference_d_avant),
+                (vec![masque.clone()], vec![masque.clone()], true),
+                "{empreinte}"
+            );
+            let x = avec_les_nouveaux_suivis(&e, Expliques::new());
+            assert_eq!(texte_de(&e, &masque, &x[&masque]), "nouvellement suivi depuis la 0.109");
+            assert_eq!(niveau_du_changement(&masque, &x), Niveau::Moyen);
+            let c = constat_de(Reference::Valable(ancienne.clone()), || actuel.clone());
+            assert_eq!(c.probleme, Some(Niveau::Moyen), "{}", c.message);
+            assert!(
+                c.message.contains("nouvellement suivi depuis la 0.109") && !c.message.contains("ajouté"),
+                "{empreinte} : {}",
+                c.message
+            );
+            let (_, dit) = a_dire(vec![masque.clone()], &e).expect("dit");
+            assert!(dit.contains("nouvellement suivi(s) depuis la 0.109"), "{dit}");
+        }
+        // Un fichier ordinaire ajouté (la 0.108 l'aurait pesé) reste ajouté.
+        let actuel: Etat = [
+            ("/etc/hosts".to_string(), "b3:aa".to_string()),
+            (masque.clone(), "b3:bb".to_string()),
+        ]
+        .into();
+        let e = comparer(&ancienne, &actuel);
+        assert!(e.nouveaux_suivis.is_empty() && e.ajoutes == [masque.clone()], "{e:?}");
+        // Sous une référence qui a sa liste, le masque ajouté dans un dossier suivi est un vrai ajout.
+        let liste = [PathBuf::from("/etc/hosts"), PathBuf::from("/etc/systemd/system")];
+        let nouvelle = avec_les_cibles(&ancienne, &liste);
+        let actuel: Etat = [
+            ("/etc/hosts".to_string(), "b3:aa".to_string()),
+            (masque.clone(), "lien:/dev/null".to_string()),
+        ]
+        .into();
+        let e = comparer(&nouvelle, &actuel);
+        assert!(e.nouveaux_suivis.is_empty() && e.ajoutes == [masque.clone()], "{e:?}");
     }
 
     /// Lot ES-2, passe 3 (P2-migration-01, -03, P2-explique-01, -02, P2-noyau-textes-08) : le cas d'ensemble d'une

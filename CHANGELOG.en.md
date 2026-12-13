@@ -244,7 +244,9 @@ example, finds it, to rebuild it if needed.
   or changed there, a malicious one included, is said newly tracked (medium) and “worth a look”, never high. The
   check-up, “vanguard integrity” and `--json` say it the same way (“including N newly tracked, never compared”) and
   only say “normal” when everything is explained and nothing is newly tracked; the hourly notification states them
-  apart, after the real changes, never “modified”.
+  apart, after the real changes, never “modified”. Likewise, in a folder already tracked, what 0.108 did not keep (a
+  masked unit, a link to /dev/null; a broken link or one to a folder; a special file) is said “newly tracked since
+  0.109”, never “added since the reference”.
 - **Kernel (Linux): two more settings in the hardening, and io_uring offered.** `dev.tty.ldisc_autoload` (a program
   can no longer make the kernel load old terminal modules; rare: a serial line tool run without root then needs its
   module already loaded) and `net.ipv4.conf.all/default.accept_source_route` (source routing) join the offered

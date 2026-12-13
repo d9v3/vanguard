@@ -253,7 +253,9 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   nouvellement suivi (moyen) et « à examiner », jamais élevé. Le bilan, « vanguard integrite » et `--json` le disent
   pareil (« dont N nouvellement suivi(s), jamais comparé(s) ») et ne disent « normal » que si tout est expliqué et rien
   n'est nouvellement suivi ; la notification horaire les dit à part, après les vrais changements, jamais
-  « modifiés ».
+  « modifiés ». De même, dans un dossier déjà suivi, ce que la 0.108 ne gardait pas (une unité masquée, lien vers
+  /dev/null ; un lien cassé ou vers un dossier ; un fichier spécial) est dit « nouvellement suivi depuis la 0.109 »,
+  jamais « ajouté depuis la référence ».
 - **Noyau (Linux) : deux réglages de plus dans le durcissement, et io_uring proposé.** `dev.tty.ldisc_autoload` (un
   programme ne fait plus charger de vieux modules de terminal ; rare : un outil de ligne série lancé sans root doit
   alors avoir son module déjà chargé) et `net.ipv4.conf.all/default.accept_source_route` (routage par la source)
