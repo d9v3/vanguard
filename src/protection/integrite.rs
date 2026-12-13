@@ -970,8 +970,10 @@ fn afficher(e: &Ecarts, expliques: &Expliques) {
 /// Pourquoi un fichier changé l'a été, quand Vanguard le prouve : chemin → explication montrée à côté.
 type Expliques = BTreeMap<String, Explication>;
 
-/// Ce qui explique un changement.
+/// Ce qui explique un changement. Sous Windows, rien ne s'explique (`expliquer` rend une liste vide) : seuls les
+/// nouvellement suivis y sont construits.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(windows, allow(dead_code))]
 enum Explication {
     /// Identique à ce que ce paquet a installé.
     Paquet(String),

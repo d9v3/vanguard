@@ -253,7 +253,7 @@ pub(crate) fn corpus(e: &crate::modele::corpus::Entree) -> Vec<Constat> {
 }
 
 /// `juger` d'une référence et d'un état donnés, avec ces explications.
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(super) fn juger_pour_essai(reference: Etat, actuel: Etat, expliques: Expliques) -> (Vec<Constat>, Couverture) {
     juger(Reference::Valable(reference), || (actuel, Vec::new()), |_, _| expliques)
 }
