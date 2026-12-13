@@ -42,8 +42,11 @@ mod pose;
 mod programme;
 mod systeme;
 
+pub(crate) use module_noyau::{contenu_module, fichier_module};
 pub(crate) use programme::naissance_du_stat;
 pub(crate) use systeme::ligne_de_proxy;
+// Lus par l'intégrité (lot ES-2), qui reconnaît ainsi les fichiers que Vanguard pose : rien de plus.
+pub(crate) use systeme::{BPF_CONTENU, BPF_DURABLE};
 
 /// Le dossier des notes d'« avant », à root, ni lisible ni modifiable par les autres comptes. Il se traverse (0711) :
 /// le parent sans droits voit si la note de son geste existe (`optimiser::systeme::Changement::Defense`), sans pouvoir

@@ -336,19 +336,28 @@ fn comparer(reference: &Etat, actuel: &Etat) -> Ecarts {
 /// vérifié, jamais compté parmi les fichiers « identiques à la référence ».
 pub fn constats() -> Vec<Constat> {
     let cibles = cibles();
-    constats_de(reference(), etat_actuel, &dossiers_illisibles(&cibles))
+    constats_de(reference(), etat_actuel, &dossiers_illisibles(&cibles), expliquer)
 }
 
-/// `constats`, d'après la référence retrouvée, l'état actuel (lu seulement s'il y a de quoi comparer) et les dossiers
-/// suivis qui ne se listent pas.
-fn constats_de(reference: Reference, actuel: impl FnOnce() -> Etat, dossiers_non_lus: &[String]) -> Vec<Constat> {
+/// `constats`, d'après la référence retrouvée, l'état actuel (lu seulement s'il y a de quoi comparer), les dossiers
+/// suivis qui ne se listent pas, et ce qui explique les changements (`expliquer`).
+fn constats_de(
+    reference: Reference,
+    actuel: impl FnOnce() -> Etat,
+    dossiers_non_lus: &[String],
+    expliquer: impl FnOnce(&Ecarts, &Etat) -> Expliques,
+) -> Vec<Constat> {
     let adoptee = matches!(reference, Reference::Adoptee(_));
     let mut lu = None;
-    let mut c = constat_de(reference, || {
-        let e = actuel();
-        lu = Some(e.clone());
-        e
-    });
+    let mut c = constat_explique(
+        reference,
+        || {
+            let e = actuel();
+            lu = Some(e.clone());
+            e
+        },
+        expliquer,
+    );
     let lus = lu.as_ref().map_or(0, fichiers_lus);
     let non_lus = lu.map_or_default(|e| partie_non_lue(&e, dossiers_non_lus));
     if non_lus.is_empty() {
@@ -454,8 +463,25 @@ fn avis_adoptee() -> &'static str {
     )
 }
 
-/// Le constat d'après la référence retrouvée ; l'état actuel n'est lu que s'il y a de quoi comparer.
+/// `constat_explique` sans rien qui explique les changements (les essais, et COM-INT-001 au corpus sans paquet).
+#[cfg(test)]
 fn constat_de(reference: Reference, actuel: impl FnOnce() -> Etat) -> Constat {
+    constat_explique(reference, actuel, sans_explication)
+}
+
+/// Rien n'explique les changements.
+#[cfg(test)]
+fn sans_explication(_: &Ecarts, _: &Etat) -> Expliques {
+    Expliques::new()
+}
+
+/// Le constat d'après la référence retrouvée ; l'état actuel n'est lu que s'il y a de quoi comparer, et les
+/// changements ne sont expliqués (`expliquer`) que s'il y en a.
+fn constat_explique(
+    reference: Reference,
+    actuel: impl FnOnce() -> Etat,
+    expliquer: impl FnOnce(&Ecarts, &Etat) -> Expliques,
+) -> Constat {
     let (reference, adoptee) = match reference {
         Reference::Valable(r) => (r, false),
         Reference::Adoptee(r) => (r, true),
@@ -477,7 +503,14 @@ fn constat_de(reference: Reference, actuel: impl FnOnce() -> Etat) -> Constat {
             };
         }
     };
-    let mut c = juger(reference.len(), &comparer(&reference, &actuel()));
+    let actuel = actuel();
+    let e = comparer(&reference, &actuel);
+    let pourquoi = if e.vide() {
+        Expliques::new()
+    } else {
+        expliquer(&e, &actuel)
+    };
+    let mut c = juger_explique(reference.len(), &e, &pourquoi);
     if adoptee {
         c.message += avis_adoptee();
     }
@@ -519,9 +552,19 @@ fn donne_des_droits(chemin: &str) -> bool {
         && (chemin == "/etc/sudoers" || chemin.starts_with("/etc/sudoers.d/") || chemin.starts_with("/etc/pam.d/"))
 }
 
+/// `juger_explique`, sans rien d'expliqué.
+#[cfg(test)]
+fn juger(total: usize, e: &Ecarts) -> Constat {
+    juger_explique(total, e, &Expliques::new())
+}
+
 /// Le constat d'après les écarts avec une référence de `total` fichiers. Les chemins restent tels quels pour comparer ;
 /// montrés, ils sont rendus inoffensifs : un fichier ajouté dans un dossier suivi porte le nom que son auteur a choisi.
-fn juger(total: usize, e: &Ecarts) -> Constat {
+/// Un changement expliqué (`expliques` : identique à ce que son paquet a installé, ou posé par Vanguard avec ses
+/// seules valeurs sûres) est montré avec son explication et ne rend jamais le constat élevé : une mise à jour
+/// n'alarme pas comme une attaque. Il reste moyen, à examiner : l'explication se fie à la base du gestionnaire de
+/// paquets, que root peut réécrire, et un paquet que root installe exprès s'explique aussi (il est nommé).
+fn juger_explique(total: usize, e: &Ecarts, expliques: &Expliques) -> Constat {
     if e.vide() {
         return Constat {
             categorie: CAT,
@@ -539,8 +582,18 @@ fn juger(total: usize, e: &Ecarts) -> Constat {
         };
     }
     let changes = || e.modifies.iter().chain(&e.ajoutes).chain(&e.supprimes);
-    let exemples: Vec<String> = changes().map(|f| affichable(f)).collect();
-    let droits: Vec<String> = changes().filter(|f| sensible(f)).map(|f| affichable(f)).collect();
+    let inexplique = |f: &&String| !expliques.contains_key(*f);
+    // Les inexpliqués d'abord : ce qui reste à examiner n'est pas noyé sous ce qu'une mise à jour a fait.
+    let exemples: Vec<String> = changes()
+        .filter(inexplique)
+        .map(|f| affichable(f))
+        .chain(changes().filter_map(|f| Some(montre_explique(f, expliques.get(f)?))))
+        .collect();
+    let droits: Vec<String> = changes()
+        .filter(|f| sensible(f))
+        .filter(inexplique)
+        .map(|f| affichable(f))
+        .collect();
     if !droits.is_empty() {
         // Nommés en tête : 78 changements banals ne noient pas celui de sudo.
         return Constat {
@@ -551,6 +604,23 @@ fn juger(total: usize, e: &Ecarts) -> Constat {
                 "{} critical file(s) changed since the reference, including what grants administrator rights, opens a session or makes root run code: {}. If it was neither you nor an update you ran, someone may have given themselves root access; worth a look (“vanguard integrity”).",
                 e.total(),
                 resume(&droits, 3, ", ")
+            ),
+            correctif: None,
+            verifie: true,
+            regle: "",
+            objet: crate::modele::Objet::NonMigre,
+            precision: crate::modele::Precision::Aucune,
+        };
+    }
+    if changes().all(|f| expliques.contains_key(f)) {
+        return Constat {
+            categorie: CAT,
+            probleme: Some(Niveau::Moyen),
+            message: trf!(
+                "{} fichier(s) critique(s) changé(s) depuis la référence, chacun tel que son paquet l'a installé ou posé par Vanguard : {}. Une mise à jour l'explique ; après examen, « vanguard integrite --accepter » prend cet état comme référence.",
+                "{} critical file(s) changed since the reference, each as its package installed it or as Vanguard set it: {}. An update explains it; after a look, “vanguard integrity --accept” takes this state as the reference.",
+                e.total(),
+                resume(&exemples, 3, ", ")
             ),
             correctif: None,
             verifie: true,
@@ -640,16 +710,119 @@ pub fn changements_a_signaler() -> Option<String> {
     (!nouveaux.is_empty()).then(|| resume(&nouveaux, 3, ", "))
 }
 
-fn afficher(e: &Ecarts) {
+/// Les changements, un par ligne, chacun avec son explication s'il en a une (en gris).
+fn afficher(e: &Ecarts, expliques: &Expliques) {
     for (liste, marque, libelle) in [
         (&e.modifies, couleur(Niveau::Eleve), tr!("modifié", "modified")),
         (&e.ajoutes, couleur(Niveau::Moyen), tr!("ajouté", "added")),
         (&e.supprimes, couleur(Niveau::Moyen), tr!("supprimé", "removed")),
     ] {
         for f in liste {
-            println!("  {marque}{}{RESET} {}", ajuster(libelle, 10), affichable(f));
+            let pourquoi = expliques
+                .get(f)
+                .map_or_default(|x| format!(" {GRIS}({}){RESET}", affichable(x)));
+            println!("  {marque}{}{RESET} {}{pourquoi}", ajuster(libelle, 10), affichable(f));
         }
     }
+}
+
+/// Pourquoi un fichier changé l'a été, quand Vanguard le prouve : chemin → explication montrée à côté.
+type Expliques = BTreeMap<String, String>;
+
+/// Un fichier expliqué, tel qu'un constat le nomme.
+fn montre_explique(f: &str, pourquoi: &str) -> String {
+    format!("{} ({})", affichable(f), affichable(pourquoi))
+}
+
+/// Les changements (modifiés et ajoutés) que Vanguard sait expliquer, sous Linux : identiques à ce que leur paquet a
+/// installé (`machine::linux::installes_par_un_paquet`), ou posés par Vanguard avec ses seules valeurs sûres
+/// (`pose_par_vanguard`, contenu relu et comparé à l'empreinte de l'état). Un fichier supprimé ne s'explique jamais ;
+/// sous Windows, rien ne s'explique encore.
+fn expliquer(e: &Ecarts, actuel: &Etat) -> Expliques {
+    #[cfg(target_os = "linux")]
+    {
+        let changes: Vec<&String> = e.modifies.iter().chain(&e.ajoutes).collect();
+        let mut expliques = Expliques::new();
+        let mut a_verifier = Vec::new();
+        for f in changes {
+            if actuel.get(f).is_some_and(|h| pose_par_vanguard_ici(f, h)) {
+                expliques.insert(f.clone(), tr!("posé par Vanguard", "set by Vanguard").to_string());
+            } else {
+                a_verifier.push(PathBuf::from(f));
+            }
+        }
+        for (f, paquet) in a_verifier
+            .iter()
+            .zip(crate::machine::linux::installes_par_un_paquet(&a_verifier))
+        {
+            if let Some(p) = paquet {
+                expliques.insert(f.display().to_string(), trf!("paquet {p}", "package {p}"));
+            }
+        }
+        expliques
+    }
+    #[cfg(windows)]
+    {
+        let _ = (e, actuel);
+        Expliques::new()
+    }
+}
+
+/// `pose_par_vanguard` sur le fichier tel qu'il est : relu (64 Kio au plus), et seulement si ce qui est relu est ce
+/// que l'état a pesé (`empreinte`) : un fichier changé entre-temps ne s'explique pas.
+#[cfg(target_os = "linux")]
+fn pose_par_vanguard_ici(f: &str, empreinte_lue: &str) -> bool {
+    use std::io::Read;
+    let mut octets = Vec::new();
+    let lu = std::fs::File::open(f).and_then(|h| h.take(64 << 10).read_to_end(&mut octets));
+    lu.is_ok() && pose_par_vanguard_tel_que_pese(f, empreinte_lue, &octets)
+}
+
+/// `pose_par_vanguard`, pour ce contenu relu seulement s'il est celui que l'état a pesé.
+#[cfg(target_os = "linux")]
+fn pose_par_vanguard_tel_que_pese(f: &str, empreinte_lue: &str, octets: &[u8]) -> bool {
+    empreinte_lue == format!("b3:{}", blake3::hash(octets).to_hex()) && pose_par_vanguard(f, octets)
+}
+
+/// Un fichier que Vanguard pose dans un dossier suivi, avec exactement ce qu'il y écrit : ses réglages du noyau à leur
+/// valeur sûre (`valeur_durcie`), BPF réservé à root, io_uring coupé, un module du noyau bloqué (« failles du
+/// moment »), la limite de mémoire des jeux. Rien d'autre : ce contenu ne peut que fermer, il ne lance rien.
+#[cfg(target_os = "linux")]
+fn pose_par_vanguard(chemin: &str, contenu: &[u8]) -> bool {
+    use crate::machine::defense_eleve::{BPF_CONTENU, BPF_DURABLE, contenu_module, fichier_module};
+    use crate::machine::gestes_unix::ModuleNoyau;
+    use crate::machine::linux::{IO_URING_VANGUARD, SYSCTL_VANGUARD};
+    let texte = std::str::from_utf8(contenu).ok();
+    if chemin == SYSCTL_VANGUARD {
+        texte.is_some_and(sysctl_durci)
+    } else if chemin == IO_URING_VANGUARD {
+        contenu == b"kernel.io_uring_disabled = 2\n"
+    } else if chemin == BPF_DURABLE {
+        contenu == BPF_CONTENU
+    } else if chemin == crate::gaming::linux::SYSCTL_JEUX {
+        crate::optimiser::linux::Changement::depuis_geste(&format!("fichier|{chemin}"))
+            .is_some_and(|c| c.valeur_admise(texte))
+    } else {
+        ModuleNoyau::TOUS
+            .into_iter()
+            .any(|m| fichier_module(m) == Path::new(chemin) && contenu == contenu_module(m).as_slice())
+    }
+}
+
+/// Le fichier de durcissement du noyau tel que Vanguard l'écrit : des lignes « clé = valeur » d'une clé du durcissement
+/// à sa valeur sûre (`valeur_durcie`), des commentaires et des lignes vides, rien d'autre.
+#[cfg(target_os = "linux")]
+fn sysctl_durci(t: &str) -> bool {
+    t.len() <= 8 << 10
+        && t.lines().map(str::trim).all(|l| {
+            l.is_empty()
+                || l.starts_with('#')
+                || l.split_once('=').is_some_and(|(k, v)| {
+                    v.trim()
+                        .parse::<i64>()
+                        .is_ok_and(|v| crate::machine::linux::valeur_durcie(&k.trim().replace('.', "/"), v))
+                })
+        })
 }
 
 /// « vanguard integrite » : crée la référence au premier passage, puis compare.
@@ -672,7 +845,7 @@ pub fn verifier(accepter: bool) {
             if e.vide() {
                 println!("  {VERT}✔{RESET} {}", identiques(&actuel, &non_lus));
             } else {
-                afficher(&e);
+                afficher(&e, &expliquer(&e, &actuel));
                 trp!(
                     "\n  {DISCRET}Après une mise à jour du système, c'est normal : « vanguard integrite --accepter » prend cet état comme nouvelle référence.{RESET}",
                     "\n  {DISCRET}After a system update, this is normal: “vanguard integrity --accept” takes this state as the new reference.{RESET}"
@@ -938,7 +1111,13 @@ pub(crate) fn corpus(e: &crate::modele::corpus::Entree) -> Constat {
             .map(|c| (c[0].to_string(), c[1].to_string()))
             .collect()
     };
-    constat_de(Reference::Valable(etat("reference")), || etat("actuel"))
+    // `paquet|fichier|nom` : ce fichier est tel que ce paquet l'a installé.
+    let paquets: Expliques = e
+        .de("paquet")
+        .iter()
+        .map(|c| (c[0].to_string(), trf!("paquet {}", "package {}", c[1])))
+        .collect();
+    constat_explique(Reference::Valable(etat("reference")), || etat("actuel"), |_, _| paquets)
 }
 
 /// SUR-FIC-001 au corpus de détection : la même référence et le même état que COM-INT-001, et
@@ -1236,7 +1415,12 @@ mod tests {
         .into_iter()
         .collect();
         let non_lus = ["/etc/sudoers.d".to_string()];
-        let c = constats_de(Reference::Valable(etat.clone()), || etat.clone(), &non_lus);
+        let c = constats_de(
+            Reference::Valable(etat.clone()),
+            || etat.clone(),
+            &non_lus,
+            sans_explication,
+        );
         assert_eq!(c.len(), 2, "{:?}", c.iter().map(|c| &c.message).collect::<Vec<_>>());
         assert_eq!((c[0].probleme, c[0].verifie), (None, true), "{}", c[0].message);
         assert!(!c[0].message.starts_with("3 "), "{}", c[0].message);
@@ -1280,7 +1464,12 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let c = constats_de(Reference::Valable(ombre.clone()), || ombre.clone(), &[]);
+        let c = constats_de(
+            Reference::Valable(ombre.clone()),
+            || ombre.clone(),
+            &[],
+            sans_explication,
+        );
         assert_eq!(c.len(), 2, "{:?}", c.iter().map(|c| &c.message).collect::<Vec<_>>());
         assert!(c[1].message.contains("/etc/shadow (taille"), "{}", c[1].message);
         assert_eq!(
@@ -1288,16 +1477,29 @@ mod tests {
             "1 fichiers lus identiques à la référence."
         );
         // Une référence adoptée (sans sceau d'avant) garde son avis quand une partie n'est pas lue.
-        let c = constats_de(Reference::Adoptee(etat.clone()), || etat.clone(), &non_lus);
+        let c = constats_de(
+            Reference::Adoptee(etat.clone()),
+            || etat.clone(),
+            &non_lus,
+            sans_explication,
+        );
         assert!(c[0].message.contains("sans sceau d'avant"), "{}", c[0].message);
         // Tout lu : un seul constat, sain.
         let lisible: Etat = [("/etc/hosts".to_string(), "b3:aa".to_string())].into_iter().collect();
-        let c = constats_de(Reference::Valable(lisible.clone()), || lisible.clone(), &[]);
+        let c = constats_de(
+            Reference::Valable(lisible.clone()),
+            || lisible.clone(),
+            &[],
+            sans_explication,
+        );
         assert_eq!(c.len(), 1);
         assert!(c[0].message.contains("identiques"), "{}", c[0].message);
         assert_eq!(identiques(&lisible, &[]), "1 fichiers identiques à la référence.");
         // Sans référence, rien n'est comparé : rien de plus à dire.
-        assert_eq!(constats_de(Reference::Absente, Etat::new, &non_lus).len(), 1);
+        assert_eq!(
+            constats_de(Reference::Absente, Etat::new, &non_lus, sans_explication).len(),
+            1
+        );
     }
 
     /// Note NOTE-1, finition de la passe 4 (Q4, Q6) : sous Linux, sudoers.d n'est cité que s'il est dans la liste ;
@@ -1447,6 +1649,146 @@ mod tests {
         assert!(!limine_introuvable(true, &absents));
         let dit = partie_non_lue(&Etat::new(), &[LIMINE_INTROUVABLE.to_string()]);
         assert!(dit[0].contains("Limine") && dit[0].contains("non montée"), "{dit:?}");
+    }
+
+    /// Lot ES-2 : un changement que fait une mise à jour (identique à ce que son paquet a installé) ou que Vanguard
+    /// pose lui-même s'explique : montré avec son paquet, il reste moyen et n'alarme jamais comme une attaque. Ce qui
+    /// ne s'explique pas reste dit, et un changement inexpliqué de ce qui lance du code en root reste élevé, nommé
+    /// seul en tête.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn changement_explique_par_son_paquet() {
+        let regle = "/etc/udev/rules.d/60-x.rules".to_string();
+        let crochet = "/usr/share/libalpm/hooks/x.hook".to_string();
+        let local = "/usr/local/bin/x".to_string();
+        let e = Ecarts {
+            modifies: vec![crochet.clone(), "/etc/hosts".into()],
+            ajoutes: vec![regle.clone()],
+            supprimes: Vec::new(),
+        };
+        let paquet = |fichiers: &[&String]| -> Expliques {
+            fichiers
+                .iter()
+                .map(|f| ((*f).clone(), "paquet systemd".to_string()))
+                .collect()
+        };
+        // Tout expliqué : moyen, chaque paquet nommé, jamais « quelqu'un a pu se donner l'accès root ».
+        let tout = paquet(&[&regle, &crochet, &"/etc/hosts".to_string()]);
+        let c = juger_explique(10, &e, &tout);
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Moyen), true), "{}", c.message);
+        assert!(
+            c.message.contains("(paquet systemd)") && !c.message.contains("root"),
+            "{}",
+            c.message
+        );
+        // Les sensibles expliqués, un fichier banal non : moyen, l'inexpliqué en tête.
+        let c = juger_explique(10, &e, &paquet(&[&regle, &crochet]));
+        assert_eq!(c.probleme, Some(Niveau::Moyen), "{}", c.message);
+        assert!(
+            c.message.find("/etc/hosts") < c.message.find(regle.as_str()),
+            "{}",
+            c.message
+        );
+        // Un sensible inexpliqué parmi des expliqués : élevé, et c'est lui qui est nommé.
+        let mut e2 = Ecarts { ..e };
+        e2.ajoutes.push(local.clone());
+        let c = juger_explique(10, &e2, &paquet(&[&regle, &crochet]));
+        assert_eq!(c.probleme, Some(Niveau::Eleve), "{}", c.message);
+        assert!(
+            c.message.contains(&local) && !c.message.contains(&regle),
+            "{}",
+            c.message
+        );
+        // Une explication piégée sort inoffensive.
+        let piege: Expliques = [(regle.clone(), "paquet x\u{1b}[2K\u{202e}".to_string())].into();
+        let seul = Ecarts {
+            ajoutes: vec![regle.clone()],
+            ..Ecarts::default()
+        };
+        assert!(!crate::ui::contient_un_piege(
+            &juger_explique(10, &seul, &piege).message
+        ));
+    }
+
+    /// Lot ES-2 : seuls les fichiers que Vanguard pose, avec exactement ce qu'il y écrit (des valeurs qui ferment),
+    /// s'expliquent par lui. Une ligne de plus qui lance un programme en root, une valeur affaiblie ou un autre nom :
+    /// pas de Vanguard.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fichiers_poses_par_vanguard() {
+        use crate::machine::defense_eleve::{BPF_CONTENU, BPF_DURABLE, contenu_module, fichier_module};
+        use crate::machine::gestes_unix::ModuleNoyau;
+        use crate::machine::linux::{IO_URING_VANGUARD, SYSCTL_VANGUARD};
+        let durci = "kernel.kptr_restrict = 1\ndev.tty.ldisc_autoload = 0\n\n# Vanguard\nnet.ipv6.conf.*.accept_redirects = 0\n";
+        assert!(pose_par_vanguard(SYSCTL_VANGUARD, durci.as_bytes()));
+        for faux in [
+            "kernel.core_pattern = |/tmp/x\n",
+            "kernel.yama.ptrace_scope = 0\n",
+            "kernel.kptr_restrict = 1\nkernel.modprobe = /tmp/x\n",
+            "kernel.kptr_restrict\n",
+        ] {
+            assert!(!pose_par_vanguard(SYSCTL_VANGUARD, faux.as_bytes()), "{faux}");
+        }
+        assert!(!pose_par_vanguard("/etc/sysctl.d/98-autre.conf", durci.as_bytes()));
+        assert!(pose_par_vanguard(IO_URING_VANGUARD, b"kernel.io_uring_disabled = 2\n"));
+        assert!(!pose_par_vanguard(IO_URING_VANGUARD, b"kernel.io_uring_disabled = 0\n"));
+        assert!(pose_par_vanguard(BPF_DURABLE, BPF_CONTENU));
+        assert!(!pose_par_vanguard(
+            BPF_DURABLE,
+            b"kernel.unprivileged_bpf_disabled = 0\n"
+        ));
+        let m = ModuleNoyau::Esp4;
+        let chemin = fichier_module(m).display().to_string();
+        assert!(pose_par_vanguard(&chemin, &contenu_module(m)));
+        let mut piege = contenu_module(m);
+        piege.extend_from_slice(b"install tls /tmp/x\n");
+        assert!(!pose_par_vanguard(&chemin, &piege));
+        assert!(!pose_par_vanguard(&chemin, &contenu_module(ModuleNoyau::Tls)));
+        // Relu autrement que l'état ne l'a pesé (changé entre-temps) : pas expliqué, même avec le bon contenu.
+        let b3 = |o: &[u8]| format!("b3:{}", blake3::hash(o).to_hex());
+        assert!(pose_par_vanguard_tel_que_pese(
+            BPF_DURABLE,
+            &b3(BPF_CONTENU),
+            BPF_CONTENU
+        ));
+        assert!(!pose_par_vanguard_tel_que_pese(BPF_DURABLE, &b3(b"autre"), BPF_CONTENU));
+        let jeux = crate::gaming::linux::SYSCTL_JEUX;
+        assert!(pose_par_vanguard(jeux, b"vm.max_map_count = 2147483642\n"));
+        assert!(!pose_par_vanguard(jeux, b"kernel.core_pattern = |/tmp/x\n"));
+    }
+
+    /// Lot ES-2 : le lien avec le paquet, sur le vrai gestionnaire de paquets (lecture seule) : un programme du système
+    /// intact s'explique par son paquet ; un fichier d'aucun paquet, jamais.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lien_avec_le_paquet_sur_ce_systeme() {
+        let d = crate::essais::Jetable::nouveau("integrite-paquet");
+        let a_moi = d.join("x.rules");
+        std::fs::write(&a_moi, "# rien\n").unwrap();
+        assert_eq!(
+            crate::machine::linux::installes_par_un_paquet(std::slice::from_ref(&a_moi)),
+            [None]
+        );
+        let Some(gestion) = crate::machine::linux::Paquets::detecter() else {
+            return crate::essais::saute("aucun gestionnaire de paquets reconnu ici");
+        };
+        let Some(ls) = ["/usr/bin/ls", "/bin/ls"]
+            .map(PathBuf::from)
+            .into_iter()
+            .find(|p| p.is_file())
+        else {
+            return crate::essais::saute("pas de ls ici");
+        };
+        let Some(paquet) = gestion.proprietaire(&ls) else {
+            return crate::essais::saute("ls n'est à aucun paquet ici");
+        };
+        if gestion.modifies(&paquet, std::slice::from_ref(&ls)) != [Some(false)] {
+            return crate::essais::saute("ls ne se vérifie pas contre son paquet ici");
+        }
+        assert_eq!(
+            crate::machine::linux::installes_par_un_paquet(&[a_moi, ls]),
+            [None, Some(paquet)]
+        );
     }
 
     #[test]

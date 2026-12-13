@@ -431,8 +431,8 @@ pub(super) fn remettre_ssh(r: ReglageSsh, a: &mut dyn Acces, s: &mut dyn Service
 // ————— BPF —————
 
 const BPF: &str = "/proc/sys/kernel/unprivileged_bpf_disabled";
-const BPF_DURABLE: &str = "/etc/sysctl.d/90-vanguard-bpf.conf";
-const BPF_CONTENU: &[u8] = b"kernel.unprivileged_bpf_disabled = 2\n";
+pub(crate) const BPF_DURABLE: &str = "/etc/sysctl.d/90-vanguard-bpf.conf";
+pub(crate) const BPF_CONTENU: &[u8] = b"kernel.unprivileged_bpf_disabled = 2\n";
 
 fn sysctl_bpf(v: u8) -> Action {
     Action::Outils(vec![(

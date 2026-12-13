@@ -73,7 +73,7 @@ pub(crate) mod zstd;
 pub(crate) use algorithmes_ssh::{liste_sure, sshd_dans_l_ordre, sshd_en_marche, version_ssh, version_sshd};
 use docker::*;
 use durcissement::*;
-pub(crate) use durcissement::{SYSCTL_VANGUARD, cle_durcie, valeur_durcie};
+pub(crate) use durcissement::{IO_URING_VANGUARD, SYSCTL_VANGUARD, cle_durcie, valeur_durcie};
 pub use maj::mises_a_jour_completes;
 
 /// La demande du suivi de sécurité d'Arch, celle du programme : pour les canaris de la veille de nuit.
@@ -1841,6 +1841,50 @@ pub(crate) fn etat_paquet(fichier: &Path) -> EtatPaquet {
         Some(false) => EtatPaquet::Intact(nom),
         None => EtatPaquet::Illisible,
     }
+}
+
+/// Le paquet de chaque fichier dont le contenu est exactement celui que ce paquet a installé, dans l'ordre (lot ES-2 :
+/// l'intégrité explique ainsi ce qu'une mise à jour a changé, au lieu de l'alarmer comme une attaque). `None` pour un
+/// fichier d'aucun paquet, modifié depuis son installation, ou qui ne se vérifie pas (gestionnaire inconnu, base ou
+/// fichier illisible, empreinte absente) : jamais expliqué par défaut. Les propriétaires en un passage, puis chaque
+/// paquet une fois. Limite : root peut réécrire la base du gestionnaire, ou installer son propre paquet ; le paquet
+/// est alors nommé, rien de plus.
+pub(crate) fn installes_par_un_paquet(fichiers: &[PathBuf]) -> Vec<Option<String>> {
+    match Paquets::detecter() {
+        Some(gestion) if !fichiers.is_empty() => {
+            apparier_aux_paquets(fichiers, &gestion.proprietaires(fichiers), |p, f| {
+                gestion.modifies(p, f)
+            })
+        }
+        _ => vec![None; fichiers.len()],
+    }
+}
+
+/// `installes_par_un_paquet` d'après les propriétaires lus et la vérification de chaque paquet (`modifies`) : seul un
+/// « pas modifié » prouvé (`Some(false)`) explique ; illisible (`None`), modifié, ou sans réponse, jamais.
+fn apparier_aux_paquets(
+    fichiers: &[PathBuf],
+    proprietaires: &[Option<String>],
+    modifies: impl Fn(&str, &[PathBuf]) -> Vec<Option<bool>>,
+) -> Vec<Option<String>> {
+    let mut expliques = vec![None; fichiers.len()];
+    let mut par_paquet: std::collections::BTreeMap<&String, Vec<usize>> = std::collections::BTreeMap::new();
+    for (i, proprietaire) in proprietaires.iter().enumerate().take(fichiers.len()) {
+        if let Some(p) = proprietaire {
+            par_paquet.entry(p).or_default().push(i);
+        }
+    }
+    for (paquet, places) in par_paquet {
+        let siens: Vec<PathBuf> = places.iter().filter_map(|&i| fichiers.get(i).cloned()).collect();
+        for (&i, etat) in places.iter().zip(modifies(paquet, &siens)) {
+            if etat == Some(false)
+                && let Some(e) = expliques.get_mut(i)
+            {
+                *e = Some(paquet.clone());
+            }
+        }
+    }
+    expliques
 }
 
 /// `rpm -qf` d'un fichier : `Ok(None)` seulement sur la phrase de rpm qui dit qu'aucun paquet ne l'a.
@@ -4593,6 +4637,31 @@ mod tests {
                 f.display()
             );
         }
+    }
+
+    /// Lot ES-2 : un fichier ne s'explique par son paquet que si sa vérification dit « intact » ; modifié, d'aucun
+    /// paquet, illisible ou sans réponse : jamais.
+    #[test]
+    fn apparies_seulement_si_intacts() {
+        let f = |n: &str| PathBuf::from(format!("/etc/udev/rules.d/{n}"));
+        let fichiers = [f("a"), f("b"), f("c"), f("d"), f("e")];
+        let proprietaires = [
+            Some("udev-x".to_string()),
+            Some("udev-x".to_string()),
+            None,
+            Some("autre".to_string()),
+            Some("court".to_string()),
+        ];
+        // a intact, b modifié, c d'aucun paquet, d illisible, e sans réponse (liste trop courte).
+        let r = apparier_aux_paquets(&fichiers, &proprietaires, |p, siens| match p {
+            "udev-x" => {
+                assert_eq!(siens, [f("a"), f("b")]);
+                vec![Some(false), Some(true)]
+            }
+            "autre" => vec![None],
+            _ => Vec::new(),
+        });
+        assert_eq!(r, [Some("udev-x".to_string()), None, None, None, None]);
     }
 
     /// Sur cet ordinateur, le mtree d'un paquet pacman se lit comme zcat le lit, quand les deux sont là.

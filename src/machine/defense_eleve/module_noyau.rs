@@ -25,13 +25,13 @@ const INTEGRES_MAX: usize = 16 * 1024 * 1024;
 /// Les modules qui dépendent du module, nommés dans la question : les premiers, puis combien d'autres.
 const NOMMES_MAX: usize = 8;
 
-pub(super) fn fichier_module(m: ModuleNoyau) -> PathBuf {
+pub(crate) fn fichier_module(m: ModuleNoyau) -> PathBuf {
     PathBuf::from(format!("{MODPROBE_D}/vanguard-{}.conf", m.mot()))
 }
 
 /// Le contenu posé, en ASCII : `install` empêche aussi un chargement demandé par son nom (`modprobe <m>`),
 /// `blacklist` un chargement par alias (un programme qui ouvre un type de prise réseau).
-pub(super) fn contenu_module(m: ModuleNoyau) -> Vec<u8> {
+pub(crate) fn contenu_module(m: ModuleNoyau) -> Vec<u8> {
     let n = m.mot();
     format!(
         "# Vanguard : geste de defense / defense step. Defaire (Undo) le retire.\ninstall {n} /bin/false\nblacklist {n}\n"
