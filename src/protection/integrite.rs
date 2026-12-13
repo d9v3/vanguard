@@ -3370,6 +3370,17 @@ mod tests {
         // même égale à son contenu.
         let fichier = format!("#mtree\n.{nom} type=file mode=755 sha256digest=00\n");
         assert_eq!(crate::machine::linux::lien_mtree(&fichier, &crochet), None);
+        // Un champ link= sur une ligne qui n'est pas type=link (ou qui prend le type de « /set ») : pas un lien.
+        for sans_type in [
+            format!("#mtree\n.{nom} type=file mode=755 link={ecrite}\n"),
+            format!("#mtree\n/set type=file uid=0\n.{nom} mode=777 link={ecrite}\n"),
+        ] {
+            assert_eq!(
+                crate::machine::linux::lien_mtree(&sans_type, &crochet),
+                None,
+                "{sans_type}"
+            );
+        }
         let sha = crate::socle::hachage::hexa(&<sha2::Sha256 as sha2::Digest>::digest(contenu));
         assert!(expliquer_selon(&e, &etat, base(Sha256(sha))).is_empty());
         // Un fichier ordinaire que le paquet dit lien : rien.
