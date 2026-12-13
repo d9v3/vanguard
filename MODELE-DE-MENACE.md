@@ -136,7 +136,9 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   seules valeurs sûres, est expliqué (moyen, son paquet nommé) : cette explication se fie à la base du gestionnaire de
   paquets, que root peut réécrire, et un paquet que root installe exprès s'explique aussi ; il est nommé, pas excusé.
   Sous une référence prise avant la 0.109, un fichier de ce que root lance est « nouvellement suivi » (moyen, jamais
-  comparé), y compris un ajout malveillant fait avant le premier bilan : à examiner avant d'accepter. Un fichier
+  comparé) : tant que « vanguard integrite --accepter » n'a pas refait la référence, un fichier ajouté ou changé sous
+  une cible nouvellement suivie, malveillant compris, est dit nouvellement suivi (moyen) et « à examiner », jamais
+  élevé, même des semaines après la mise à jour ; la notification horaire le dit à part, jamais « modifié ». Un fichier
   supprimé ne s'explique jamais, ni un fichier que Vanguard ne lit pas en entier (taille et date seulement). Un lien
   vers autre chose qu'un fichier ordinaire (un masque vers /dev/null, un lien cassé) est suivi par sa cible écrite,
   jamais ouverte ; un fichier spécial (tube, périphérique) est nommé, jamais lu, et dit non lu ; un fichier atteint

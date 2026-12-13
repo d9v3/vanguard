@@ -126,8 +126,10 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   package installed, or set by Vanguard with its safe values only, is explained (medium, its package named): this
   explanation trusts the package manager's database, which root can rewrite, and a package root installs on purpose is
   explained too; it is named, not excused. Under a reference taken before 0.109, a file of what root runs is “newly
-  tracked” (medium, never compared), a malicious addition made before the first check-up included: worth a look before
-  accepting. A removed file is never explained, nor a file Vanguard does not read in full (size and date only). A link
+  tracked” (medium, never compared): as long as “vanguard integrity --accept” has not remade the reference, a file
+  added or changed under a newly tracked target, a malicious one included, is said newly tracked (medium) and “worth a
+  look”, never high, even weeks after the update; the hourly notification states it apart, never “modified”. A removed
+  file is never explained, nor a file Vanguard does not read in full (size and date only). A link
   to something other than a regular file (a mask to /dev/null, a broken link) is tracked by its written target, never
   opened; a special file (pipe, device) is named, never read, and said not read; a file reached by two names counts
   once. Lines removed from Vanguard's kernel hardening file are not seen by the integrity check (the earlier content

@@ -236,9 +236,13 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   paquet ; un fichier ajouté par un paquet installé depuis la référence est dit tel quel, à examiner si vous ne l'avez
   pas installé, et « vanguard integrite » ne dit « c'est normal » que si tout est expliqué. La référence garde
   maintenant, sous son sceau, la liste de ce qu'elle suit : sur un poste qui avait déjà sa référence, ces fichiers
-  sont dits « nouvellement suivis depuis la 0.109 » au premier bilan (moyen, jamais comparés, sans fausse alerte
-  élevée ; identiques à leur paquet, celui-ci est nommé, jamais dit « installé depuis la référence ») ; après examen,
-  « vanguard integrite --accepter » les prend dans la référence.
+  sont dits « nouvellement suivis depuis la 0.109 » (moyen, jamais comparés, sans fausse alerte élevée ; identiques à
+  leur paquet, celui-ci est nommé, jamais dit « installé depuis la référence ») jusqu'à ce que « vanguard integrite
+  --accepter » refasse la référence : d'ici là, un fichier ajouté ou changé là, malveillant compris, est dit
+  nouvellement suivi (moyen) et « à examiner », jamais élevé. Le bilan, « vanguard integrite » et `--json` le disent
+  pareil (« dont N nouvellement suivi(s), jamais comparé(s) ») et ne disent « normal » que si tout est expliqué et rien
+  n'est nouvellement suivi ; la notification horaire les dit à part, après les vrais changements, jamais
+  « modifiés ».
 - **Noyau (Linux) : deux réglages de plus dans le durcissement, et io_uring proposé.** `dev.tty.ldisc_autoload` (un
   programme ne fait plus charger de vieux modules de terminal ; rare : un outil de ligne série lancé sans root doit
   alors avoir son module déjà chargé) et `net.ipv4.conf.all/default.accept_source_route` (routage par la source)

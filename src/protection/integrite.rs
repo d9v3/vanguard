@@ -383,6 +383,10 @@ fn fichiers_de_reference(reference: &Etat) -> usize {
 /// Un fichier ajouté sous une cible que la référence ne suivait pas (`CLE_CIBLES`) : jamais comparé. Une référence
 /// sans liste, d'avant la 0.109, suivait tout sauf ce que root lance de lui-même (`lance_du_code_en_root`), arrivé à
 /// la 0.109.
+/// raccourci : cela dure jusqu'à « vanguard integrite --accepter », pas seulement au premier bilan après la mise à
+/// jour : un ajout malveillant fait des semaines plus tard sous une telle cible reste moyen (dit nouvellement suivi, à
+/// examiner), jamais élevé. Aucune date de première passe n'est gardée ; à améliorer (garder, sous le sceau, l'heure
+/// du premier passage de la version et rendre élevé ce qui change après) si l'auteur veut réduire cette fenêtre.
 fn nouvellement_suivi(f: &str, reference: &Etat) -> bool {
     let p = Path::new(f);
     match reference.get(CLE_CIBLES) {

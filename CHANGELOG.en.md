@@ -229,9 +229,12 @@ example, finds it, to rebuild it if needed.
   package installed since the reference is said as such, worth a look if you did not install it, and “vanguard
   integrity” only says “this is normal” when everything is explained. The reference now keeps, under its seal, the
   list of what it tracks: on a computer that already had its reference, these files are said “newly tracked since
-  0.109” at the first check-up (medium, never compared, no false high alert; identical to their package, it is named,
-  never said “installed since the reference”); after a look, “vanguard integrity --accept” takes them into the
-  reference.
+  0.109” (medium, never compared, no false high alert; identical to their package, it is named, never said
+  “installed since the reference”) until “vanguard integrity --accept” remakes the reference: until then, a file added
+  or changed there, a malicious one included, is said newly tracked (medium) and “worth a look”, never high. The
+  check-up, “vanguard integrity” and `--json` say it the same way (“including N newly tracked, never compared”) and
+  only say “normal” when everything is explained and nothing is newly tracked; the hourly notification states them
+  apart, after the real changes, never “modified”.
 - **Kernel (Linux): two more settings in the hardening, and io_uring offered.** `dev.tty.ldisc_autoload` (a program
   can no longer make the kernel load old terminal modules; rare: a serial line tool run without root then needs its
   module already loaded) and `net.ipv4.conf.all/default.accept_source_route` (source routing) join the offered
