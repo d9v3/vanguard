@@ -181,13 +181,37 @@ const DIRECTIVES_SSHD: [&str; 16] = [
 ];
 
 /// Un fichier de réglages du noyau que Vanguard pose (forme `Sysctl` de `POSES` : celui des jeux), sous son nom
-/// d'aujourd'hui, avec un contenu qu'il a pu y écrire : l'intégrité des fichiers critiques le reconnaît sans alarmer.
-/// Un contenu qui n'est pas du texte n'en est jamais un (`valeur_admise(None)`, elle, admet un fichier absent).
+/// d'aujourd'hui, avec ce que Vanguard y écrit : l'intégrité des fichiers critiques le reconnaît sans alarmer. Plus
+/// strict que `contenu_admis` (qui juge ce qu'une note peut faire remettre) : du texte ASCII, au moins une ligne
+/// active, chacune la seule clé `vm.max_map_count` écrite avec des points, en chiffres dans ses bornes. Un fichier
+/// vide, une clé du durcissement ou une valeur « +5 » n'en sont jamais (`valeur_admise(None)`, elle, admet un
+/// fichier absent).
 pub(crate) fn sysctl_pose_par_vanguard(chemin: &str, contenu: &[u8]) -> bool {
+    let ligne = |l: &str| {
+        l.split_once('=').is_some_and(|(k, v)| {
+            let v = v.trim();
+            k.trim() == "vm.max_map_count"
+                && !v.is_empty()
+                && v.bytes().all(|o| o.is_ascii_digit())
+                && ligne_sysctl_posee("vm/max_map_count", v)
+        })
+    };
+    chemin_sysctl_pose(chemin)
+        && std::str::from_utf8(contenu).is_ok_and(|t| {
+            let mut actives = t
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .peekable();
+            t.len() <= 8 << 10 && t.is_ascii() && texte_sysctl_sur(t) && actives.peek().is_some() && actives.all(ligne)
+        })
+}
+
+/// Un chemin de fichier de réglages du noyau que Vanguard pose (forme `Sysctl` de `POSES`), sous son nom d'aujourd'hui.
+pub(crate) fn chemin_sysctl_pose(chemin: &str) -> bool {
     POSES
         .iter()
         .any(|f| matches!(f.forme, Forme::Sysctl) && f.chemin == chemin)
-        && std::str::from_utf8(contenu).is_ok_and(|t| t.is_ascii() && contenu_admis(Forme::Sysctl, t))
 }
 
 /// Un texte de réglages du noyau qui se coupe en lignes pareil en Rust et pour systemd-sysctl : aucun caractère de
@@ -215,7 +239,10 @@ fn contenu_admis(forme: Forme, t: &str) -> bool {
                 && lignes_admises(&|l| {
                     l.split_once('=').is_some_and(|(k, v)| {
                         let (k, v) = (k.trim(), v.trim());
+                        // Une clé qui mêle « . » et « / » se lit autrement pour sysctl (une clé à « / » garde ses
+                        // points : un nom d'interface « eth0.100 ») : jamais admise.
                         !k.is_empty()
+                            && !(k.contains('.') && k.contains('/'))
                             && k.chars().all(|c| c.is_ascii_alphanumeric() || "._-/*".contains(c))
                             && !v.is_empty()
                             && v.chars().all(|c| c.is_ascii_digit() || " \t-".contains(c))
@@ -2468,6 +2495,42 @@ mod tests {
             crate::gaming::linux::NTSYNC_CONF,
             b"ntsync\n"
         ));
+        // Lot ES-2, passe 3 (P2-explique-04) : plus strict que `contenu_admis` : au moins une ligne active, la seule
+        // clé des jeux, en chiffres dans ses bornes.
+        assert!(sysctl_pose_par_vanguard(jeux, b"# jeux\n\nvm.max_map_count=65530\n"));
+        for refuse in [
+            &b""[..],
+            b"# rien\n",
+            b"kernel.yama.ptrace_scope = 1\n",
+            b"vm.max_map_count = 2147483642\nkernel.kptr_restrict = 2\n",
+            b"vm.max_map_count = +262144\n",
+            b"vm/max_map_count = 262144\n",
+            b"vm.max_map_count = 65529\n",
+            b"vm.max_map_count = 2147483648\n",
+            b"vm.max_map_count = 262144\r\n",
+        ] {
+            assert!(
+                !sysctl_pose_par_vanguard(jeux, refuse),
+                "{}",
+                String::from_utf8_lossy(refuse)
+            );
+        }
+        // `contenu_admis`, qui juge les notes de remise, reste tel quel.
+        assert!(contenu_admis(Forme::Sysctl, ""));
+        assert!(contenu_admis(Forme::Sysctl, "kernel.yama.ptrace_scope = 1\n"));
+    }
+
+    /// Lot ES-2, passe 3 (P2-explique-05) : une clé qui mêle « . » et « / » n'est jamais admise (sysctl la lit
+    /// autrement) ; tout le fichier est refusé.
+    #[test]
+    fn cle_sysctl_melee_refusee() {
+        assert!(contenu_admis(Forme::Sysctl, "kernel/yama/ptrace_scope = 1\n"));
+        for melee in [
+            "kernel.yama/ptrace_scope = 1\n",
+            "vm.max_map_count = 262144\nnet/ipv4.tcp_syncookies = 1\n",
+        ] {
+            assert!(!contenu_admis(Forme::Sysctl, melee), "{melee}");
+        }
     }
 
     /// Un service activé mais arrêté (ou désactivé mais en marche) ne se note pas : « enable/disable --now » ne

@@ -1452,16 +1452,47 @@ fn memes_octets(mut lecteur: impl std::io::Read, b3: &str, base: &crate::machine
     b3 == format!("b3:{}", blake.finalize().to_hex()) && !attendue.is_empty() && calculee.eq_ignore_ascii_case(attendue)
 }
 
-/// `pose_par_vanguard` sur le fichier tel qu'il est : relu (64 Kio au plus), et seulement si ce qui est relu est ce
-/// que l'état a pesé (`empreinte`) : un fichier changé entre-temps ne s'explique pas.
+/// `pose_par_vanguard` sur le fichier tel qu'il est : seulement sous un chemin que Vanguard pose (`chemin_pose`), relu
+/// comme un fichier ordinaire (`relire_ordinaire`), et seulement si ce qui est relu est ce que l'état a pesé
+/// (`empreinte`) : un fichier changé entre-temps ne s'explique pas.
 #[cfg(target_os = "linux")]
 fn pose_par_vanguard_ici(f: &str, empreinte_lue: &str) -> Option<&'static str> {
+    if !chemin_pose(f) {
+        return None;
+    }
+    pose_par_vanguard_tel_que_pese(f, empreinte_lue, &relire_ordinaire(Path::new(f))?)
+}
+
+/// Les 64 premiers Kio d'un fichier ordinaire, ouvert sans attendre (O_NONBLOCK : un tube posé à sa place ne bloque
+/// pas la passe) et vérifié ordinaire sur le descripteur ouvert, comme `tel_que_son_paquet`.
+#[cfg(target_os = "linux")]
+fn relire_ordinaire(f: &Path) -> Option<Vec<u8>> {
     use std::io::Read;
-    let mut octets = Vec::new();
-    std::fs::File::open(f)
-        .and_then(|h| h.take(64 << 10).read_to_end(&mut octets))
+    use std::os::unix::fs::OpenOptionsExt;
+    let h = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(f)
         .ok()?;
-    pose_par_vanguard_tel_que_pese(f, empreinte_lue, &octets)
+    if !h.metadata().is_ok_and(|m| m.is_file()) {
+        return None;
+    }
+    let mut octets = Vec::new();
+    h.take(64 << 10).read_to_end(&mut octets).ok()?;
+    Some(octets)
+}
+
+/// Un des chemins que `pose_par_vanguard` peut reconnaître : rien d'autre n'est relu pour lui.
+#[cfg(target_os = "linux")]
+fn chemin_pose(chemin: &str) -> bool {
+    use crate::machine::defense_eleve::{BPF_DURABLE, fichier_module};
+    use crate::machine::gestes_unix::ModuleNoyau;
+    use crate::machine::linux::{IO_URING_VANGUARD, SYSCTL_VANGUARD};
+    [SYSCTL_VANGUARD, IO_URING_VANGUARD, BPF_DURABLE].contains(&chemin)
+        || crate::optimiser::linux::chemin_sysctl_pose(chemin)
+        || ModuleNoyau::TOUS
+            .into_iter()
+            .any(|m| fichier_module(m) == Path::new(chemin))
 }
 
 /// `pose_par_vanguard`, pour ce contenu relu seulement s'il est celui que l'état a pesé.
@@ -1509,8 +1540,9 @@ fn pose_par_vanguard(chemin: &str, contenu: &[u8]) -> Option<&'static str> {
 }
 
 /// Les lignes actives « clé = valeur » d'un fichier de réglages du noyau (la clé écrite avec des « / », la valeur
-/// telle quelle), ou rien si l'une n'a pas cette forme, si le texte n'est pas en ASCII (Vanguard n'écrit rien
-/// d'autre) ou s'il porte un caractère de contrôle (`texte_sysctl_sur` : sinon un commentaire pourrait cacher une
+/// telle quelle), ou rien si l'une n'a pas cette forme ou mêle « . » et « / » dans sa clé (sysctl la lirait
+/// autrement : une clé à « / » garde ses points), si le texte n'est pas en ASCII (Vanguard n'écrit rien d'autre) ou
+/// s'il porte un caractère de contrôle (`texte_sysctl_sur` : sinon un commentaire pourrait cacher une
 /// ligne que systemd-sysctl applique). Les lignes vides et les commentaires « # » sont sautés.
 #[cfg(target_os = "linux")]
 fn lignes_sysctl(t: &str) -> Option<Vec<(String, &str)>> {
@@ -1520,7 +1552,11 @@ fn lignes_sysctl(t: &str) -> Option<Vec<(String, &str)>> {
     t.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| l.split_once('=').map(|(k, v)| (k.trim().replace('.', "/"), v.trim())))
+        .map(|l| {
+            let (k, v) = l.split_once('=')?;
+            let k = k.trim();
+            (!(k.contains('.') && k.contains('/'))).then(|| (k.replace('.', "/"), v.trim()))
+        })
         .collect()
 }
 
@@ -2793,6 +2829,36 @@ mod tests {
         assert!(pose_par_vanguard(jeux, b"vm.max_map_count = 2147483642\n").is_some());
         assert!(pose_par_vanguard(jeux, b"kernel.core_pattern = |/tmp/x\n").is_none());
         assert!(pose_par_vanguard(jeux, b"vm.max_map_count = 1\n\xff\n").is_none());
+        // Passe 3 (P2-explique-04) : celui des jeux par une règle stricte, sa seule clé dans ses bornes.
+        for faux in [
+            &b""[..],
+            b"kernel.kptr_restrict = 1\n",
+            b"vm.max_map_count = 2147483642\nkernel.kptr_restrict = 1\n",
+            b"vm.max_map_count = 1\n",
+        ] {
+            assert!(
+                pose_par_vanguard(jeux, faux).is_none(),
+                "{}",
+                String::from_utf8_lossy(faux)
+            );
+        }
+        // Passe 3 (P2-explique-05) : une clé qui mêle « . » et « / » (sysctl la lit autrement) : rien n'est reconnu.
+        for melee in [
+            "kernel.kptr_restrict = 1\nkernel/yama.ptrace_scope = 1\n",
+            "kernel.kptr_restrict = 1\nkernel.yama/ptrace_scope = 1\n",
+        ] {
+            assert!(
+                pose_par_vanguard(SYSCTL_VANGUARD, melee.as_bytes()).is_none(),
+                "{melee}"
+            );
+            assert!(lignes_sysctl(melee).is_none(), "{melee}");
+        }
+        assert!(pose_par_vanguard(IO_URING_VANGUARD, b"kernel/io_uring.disabled = 2\n").is_none());
+        assert!(pose_par_vanguard(SYSCTL_VANGUARD, b"kernel/kptr_restrict = 1\n").is_some());
+        // Passe 3 (P2-explique-06) : seuls les chemins que Vanguard pose sont relus, et seulement un fichier ordinaire.
+        assert!(chemin_pose(SYSCTL_VANGUARD) && chemin_pose(IO_URING_VANGUARD) && chemin_pose(BPF_DURABLE));
+        assert!(chemin_pose(jeux) && chemin_pose(&chemin));
+        assert!(!chemin_pose("/etc/sysctl.d/98-autre.conf") && !chemin_pose("/etc/pam.d/sudo"));
     }
 
     /// Lot ES-2, passe 2 (P1-explique-01, -05, P1-textes-01) : un changement ne s'explique par son paquet que si les
@@ -2837,6 +2903,29 @@ mod tests {
         // Un fichier qui n'est plus là : rien.
         std::fs::remove_file(&regle).unwrap();
         assert!(expliquer_selon(&e, &etat(&b3(contenu)), base(Sha256(sha))).is_empty());
+    }
+
+    /// Lot ES-2, passe 3 (P2-explique-06) : `pose_par_vanguard_ici` ne relit qu'un fichier ordinaire, ouvert sans
+    /// attendre (un tube à sa place ne bloque pas la passe) ; hors des chemins que Vanguard pose, rien n'est relu.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pose_relu_seulement_ordinaire() {
+        use crate::machine::defense_eleve::BPF_CONTENU;
+        let d = crate::essais::Jetable::nouveau("pose-ordinaire");
+        let ordinaire = d.join("ordinaire");
+        std::fs::write(&ordinaire, BPF_CONTENU).unwrap();
+        assert_eq!(relire_ordinaire(&ordinaire).as_deref(), Some(BPF_CONTENU));
+        // Hors des chemins posés, rien n'est relu.
+        let b3_ordinaire = format!("b3:{}", blake3::hash(BPF_CONTENU).to_hex());
+        assert!(pose_par_vanguard_ici(&ordinaire.display().to_string(), &b3_ordinaire).is_none());
+        // Un tube sans écrivain : ouvert sans attendre, refusé (sans O_NONBLOCK, l'ouverture bloquerait l'essai).
+        let tube = d.join("tube");
+        let fait = std::process::Command::new("mkfifo").arg(&tube).status();
+        if !fait.is_ok_and(|s| s.success()) {
+            return crate::essais::saute("mkfifo absent ici");
+        }
+        assert!(relire_ordinaire(&tube).is_none());
+        assert!(relire_ordinaire(&d).is_none(), "un dossier");
     }
 
     /// Lot ES-2, passe 2 (P1-explique-02) : systemd-sysctl coupe une ligne sur \r et sur \0 (preuve : systemd 262), pas
