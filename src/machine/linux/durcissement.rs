@@ -689,6 +689,12 @@ fn juger_noyau(
             " Vanguard ne corrige pas encore le réglage propre d'une interface : à remettre à 0 là où il a été posé (un fichier de /etc/sysctl.d, l'outil réseau).",
             " Vanguard does not fix an interface's own setting yet: set it back to 0 where it was set (a file in /etc/sysctl.d, the network tool)."
         );
+    } else if !interfaces.is_empty() && faibles.is_empty() {
+        // Dite sans correction ni réglage propre prouvé (`default` absent ou illisible) : quoi faire, sans commande.
+        message += tr!(
+            " Vanguard ne corrige pas encore une interface : la remettre à 0 là où son réglage a été posé (un fichier de /etc/sysctl.d, l'outil réseau), ou par `default` si elle n'a pas de réglage propre.",
+            " Vanguard does not fix an interface yet: set it back to 0 where its setting was made (a file in /etc/sysctl.d, the network tool), or through `default` if it has no setting of its own."
+        );
     }
     if !non_lus.is_empty() {
         message += &trf!(
@@ -1519,16 +1525,33 @@ mod tests {
             "{}",
             c.message
         );
-        // `default` illisible : l'interface est dite, sans « réglage propre », et `default` nommé non lu.
+        // `default` illisible : l'interface est dite, sans « réglage propre », et `default` nommé non lu. Passe 6
+        // (P5-noyau-04) : sans correction, une phrase neutre dit quoi faire, sans commande ; l'anglais aussi.
+        let neutre = " Vanguard ne corrige pas encore une interface : la remettre à 0 là où son réglage a été posé (un fichier de /etc/sysctl.d, l'outil réseau), ou par `default` si elle n'a pas de réglage propre.";
+        for default in [Lu::Illisible, Lu::Absent] {
+            let c = noyau_selon(Groupe::Reseau, avec_default(default), &vide, &eth0(Lu::Valeur(0)));
+            assert!(
+                c.message
+                    .contains("eth0.accept_redirects = 1 (cette interface suit les redirections ICMP)")
+                    && c.message.contains(neutre)
+                    && !c.message.contains("sudo")
+                    && c.correctif.is_none(),
+                "{}",
+                c.message
+            );
+        }
         let c = noyau_selon(Groupe::Reseau, avec_default(Lu::Illisible), &vide, &eth0(Lu::Valeur(0)));
         assert!(
-            c.message.contains("Non lus")
-                && c.message.contains("net.ipv4.conf.default.accept_redirects")
-                && c.message
-                    .contains("eth0.accept_redirects = 1 (cette interface suit les redirections ICMP)")
-                && !c.message.contains("ne corrige pas encore"),
+            c.message.contains("Non lus") && c.message.contains("net.ipv4.conf.default.accept_redirects"),
             "{}",
             c.message
+        );
+        let en = crate::langue::en_anglais(|| {
+            noyau_selon(Groupe::Reseau, avec_default(Lu::Illisible), &vide, &eth0(Lu::Valeur(0))).message
+        });
+        assert!(
+            en.contains("Vanguard does not fix an interface yet: set it back to 0"),
+            "{en}"
         );
         // Une interface IPv6 illisible, ou une interface IPv4 : jamais « corrects ».
         for (ipv6, ipv4) in [
