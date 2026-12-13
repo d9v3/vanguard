@@ -395,8 +395,9 @@ fn sans_la_cible(empreinte: &str) -> &str {
 /// « meta: » de taille et date) : la forme « lien: » (et « meta:lien: ») garde sa cible écrite et n'existe que depuis
 /// la 0.109 ; une référence d'avant ne l'a jamais (un tel fichier y est nouvellement suivi, `inconnu_avant_la_0_109`).
 /// raccourci : sous une référence d'avant la 0.109, un fichier ordinaire remplacé par un lien vers une copie
-/// identique n'est jamais montré : « --accepter » le prend tel quel (cette référence ne disait pas ce qui était un
-/// lien) ; à retirer quand plus aucune référence d'avant la 0.109 ne sert.
+/// identique n'est jamais montré comme un écart (seul le nombre de liens pas encore comparés est dit, non vérifié :
+/// `liens_d_avant`) : « --accepter » le prend tel quel (cette référence ne disait pas ce qui était un lien) ; à retirer
+/// quand plus aucune référence d'avant la 0.109 ne sert.
 fn meme_empreinte(reference: &str, actuelle: &str, reference_d_avant: bool) -> bool {
     let contenu =
         reference.starts_with("b3:") || (reference.starts_with("meta:") && !reference.starts_with("meta:lien:"));
@@ -689,6 +690,11 @@ fn constats_de(
     refus: impl Fn(&str, bool) -> Refus,
 ) -> Vec<Constat> {
     let adoptee = matches!(reference, Reference::Adoptee(_));
+    // Gardée seulement pour une référence d'avant la 0.109 (rare) : ses liens pas encore comparés (`liens_d_avant`).
+    let d_avant = match &reference {
+        Reference::Valable(r) | Reference::Adoptee(r) if !r.contains_key(CLE_CIBLES) => Some(r.clone()),
+        _ => None,
+    };
     let mut lu = None;
     let mut c = constat_explique(
         reference,
@@ -704,9 +710,20 @@ fn constats_de(
     // Limine introuvable n'est pas une affaire de droits : dit à part, sa cause vraie, même sous root.
     let limine = (limine && lu.is_some())
         .then(|| crate::machine::impossible_par(CAT, crate::modele::Raison::Introuvable, phrase_limine_introuvable()));
+    let liens = match (&d_avant, &lu) {
+        (Some(r), Some(e)) => liens_d_avant(r, e),
+        _ => 0,
+    };
+    let liens = (liens > 0).then(|| {
+        crate::machine::impossible_par(
+            CAT,
+            crate::modele::Raison::VersionAncienne,
+            phrase_liens_d_avant(liens) + ".",
+        )
+    });
     let non_lus = lu.map_or_default(|e| partie_non_lue_selon(&e, &dossiers, refus));
     if non_lus.est_vide() {
-        return std::iter::once(c).chain(limine).collect();
+        return std::iter::once(c).chain(liens).chain(limine).collect();
     }
     if c.probleme.is_none() {
         c.message = if non_lus.droits.is_empty() {
@@ -735,7 +752,34 @@ fn constats_de(
             phrase_non_lue_autre(&non_lus.autres),
         )
     });
-    std::iter::once(c).chain(droits).chain(autres).chain(limine).collect()
+    std::iter::once(c)
+        .chain(droits)
+        .chain(autres)
+        .chain(liens)
+        .chain(limine)
+        .collect()
+}
+
+/// Sous une référence d'avant la 0.109 (sans `CLE_CIBLES`), les liens vers un fichier ordinaire que `meme_empreinte`
+/// dit identiques sans avoir comparé leur cible écrite (cette référence ne la gardait pas) : leur nombre. Dit non
+/// vérifié au bilan, à « vanguard integrite » et dans --json, pour que « --accepter » ne les prenne pas sans examen.
+fn liens_d_avant(reference: &Etat, actuel: &Etat) -> usize {
+    if reference.contains_key(CLE_CIBLES) {
+        return 0;
+    }
+    actuel
+        .iter()
+        .filter(|(f, h)| reference.get(*f).is_some_and(|r| r != *h && meme_empreinte(r, h, true)))
+        .count()
+}
+
+/// La phrase de `liens_d_avant`, la même partout.
+fn phrase_liens_d_avant(n: usize) -> String {
+    trf!(
+        "{} lien(s) dont la cible écrite n'est pas encore comparée (référence d'avant la 0.109) : après examen, « vanguard integrite --accepter »",
+        "{} link(s) whose written target is not compared yet (reference from before 0.109): after a look, “vanguard integrity --accept”",
+        n
+    )
 }
 
 /// Les dossiers non lus sans `LIMINE_INTROUVABLE`, et s'il y était.
@@ -1866,6 +1910,11 @@ pub fn verifier(accepter: bool) {
                 afficher_aligne("  ", &phrase_de_fin(&e, &expliques), 2, DISCRET);
             }
             dire_le_non_lu(&non_lus, limine);
+            let liens = liens_d_avant(&r, &actuel);
+            if liens > 0 {
+                let signe = format!("  {}⚠{RESET} ", couleur(Niveau::Moyen));
+                afficher_aligne(&signe, &(phrase_liens_d_avant(liens) + "."), 4, "");
+            }
             // Jamais refaite toute seule : identique à l'état actuel, une référence réécrite par un programme serait
             // ainsi blanchie.
             if adoptee {
@@ -3610,6 +3659,73 @@ mod tests {
         .into();
         let e = comparer(&nouvelle, &actuel);
         assert!(e.nouveaux_suivis.is_empty() && e.ajoutes == [masque.clone()], "{e:?}");
+    }
+
+    /// Lot ES-2, passe 6 (P5-noms-liens-02) : sous une référence d'avant la 0.109, un lien vers un fichier ordinaire au
+    /// contenu inchangé ne sort pas en écart (tolérance de `meme_empreinte`), mais sa cible écrite n'est pas comparée :
+    /// c'est dit, non vérifié, au bilan et dans --json, avec « --accepter » ; jamais sous une référence qui a sa liste,
+    /// ni pour un fichier sans lien.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn liens_d_avant_dits_non_compares() {
+        let lien = "/etc/xdg/autostart/x.desktop".to_string();
+        let ancienne: Etat = [
+            ("/etc/hosts".to_string(), "b3:aa".to_string()),
+            (lien.clone(), "b3:bb".to_string()),
+        ]
+        .into();
+        let actuel: Etat = [
+            ("/etc/hosts".to_string(), "b3:aa".to_string()),
+            (lien.clone(), "b3:bb;lien:/usr/share/x.desktop".to_string()),
+        ]
+        .into();
+        let attendu = "1 lien(s) dont la cible écrite n'est pas encore comparée (référence d'avant la 0.109) : après examen, « vanguard integrite --accepter »";
+        let bilan = |reference: &Etat| {
+            constats_de(
+                Reference::Valable(reference.clone()),
+                || actuel.clone(),
+                &[],
+                sans_explication,
+                tout_refuse,
+            )
+        };
+        let c = bilan(&ancienne);
+        assert_eq!(c[0].probleme, None, "{}", c[0].message);
+        assert!(
+            c.iter().any(|c| !c.verifie && c.message == format!("{attendu}.")),
+            "{:?}",
+            c.iter().map(|c| &c.message).collect::<Vec<_>>()
+        );
+        let c = crate::langue::en_anglais(|| bilan(&ancienne));
+        assert!(
+            c.iter().any(|c| !c.verifie
+                && c.message
+                    .starts_with("1 link(s) whose written target is not compared yet")),
+            "{:?}",
+            c.iter().map(|c| &c.message).collect::<Vec<_>>()
+        );
+        let (constats, couverture) = resultat::juger_pour_essai(ancienne.clone(), actuel.clone(), Expliques::new());
+        assert!(couverture.non_verifies.iter().any(|n| n == attendu), "{couverture:?}");
+        assert!(
+            constats
+                .iter()
+                .any(|c| c.message.contains("le reste n'est pas vérifié")),
+            "{:?}",
+            constats.iter().map(|c| &c.message).collect::<Vec<_>>()
+        );
+        // Sous une référence qui a sa liste, la cible écrite se compare : le lien est un écart (modifié), jamais dit
+        // « pas encore comparé » ; identique, rien à dire.
+        let liste = [PathBuf::from("/etc/hosts"), PathBuf::from("/etc/xdg/autostart")];
+        for (reference, ecart) in [(&ancienne, true), (&actuel, false)] {
+            let nouvelle = avec_les_cibles(reference, &liste);
+            let c = bilan(&nouvelle);
+            assert_eq!((c.len(), c[0].probleme.is_some()), (1, ecart), "{}", c[0].message);
+            let (_, couverture) = resultat::juger_pour_essai(nouvelle, actuel.clone(), Expliques::new());
+            assert!(couverture.non_verifies.is_empty(), "{couverture:?}");
+        }
+        // Sans lien, rien à dire non plus.
+        let (_, couverture) = resultat::juger_pour_essai(ancienne.clone(), ancienne.clone(), Expliques::new());
+        assert!(couverture.non_verifies.is_empty(), "{couverture:?}");
     }
 
     /// Lot ES-2, passe 3 (P2-migration-01, -03, P2-explique-01, -02, P2-noyau-textes-08) : le cas d'ensemble d'une

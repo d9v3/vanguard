@@ -154,8 +154,9 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   vers un fichier ordinaire est suivi par le contenu de sa cible et par sa cible écrite : le rediriger vers une copie
   identique ailleurs se voit (sous une référence d'avant la 0.109, qui ne gardait que le contenu, sa cible écrite
   n'est comparée qu'après « --accepter » ; raccourci : un fichier ordinaire remplacé par un lien vers une copie
-  identique sous une telle référence n'est jamais montré : « --accepter » le prend tel quel, cette référence ne disant
-  pas ce qui était un lien). Il ne s'explique que si deux choses tiennent : le paquet le pose lui-même
+  identique sous une telle référence n'est jamais montré comme un écart (seul le nombre de liens dont la cible écrite
+  n'est pas encore comparée est dit, non vérifié) : « --accepter » le prend tel quel, cette référence ne disant pas ce
+  qui était un lien). Il ne s'explique que si deux choses tiennent : le paquet le pose lui-même
   en lien vers la même cible (pacman : `type=link` du mtree), et le contenu pesé de sa cible résolue est celui que le
   paquet de cette cible a installé (mêmes octets, comme un fichier), sa cible écrite désignant directement ce fichier
   (un fichier ordinaire, pas un autre lien) ; il est alors dit « lien posé par le paquet X, cible C identique au

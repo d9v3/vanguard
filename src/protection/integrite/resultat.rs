@@ -175,6 +175,10 @@ fn juger_selon(
             ),
         });
     }
+    let liens_d_avant = super::liens_d_avant(&reference, &actuel);
+    if liens_d_avant > 0 {
+        non_verifies.push(super::phrase_liens_d_avant(liens_d_avant));
+    }
     if adoptee {
         non_verifies.push(
             tr!(
@@ -262,7 +266,9 @@ fn juger_selon(
             }
         };
         constats.push(alerte(CAT, Niveau::Info, message));
-    } else if lus > 0 && (!par_date.is_empty() || speciaux > 0 || liens > 0 || !dossiers_illisibles.is_empty()) {
+    } else if lus > 0
+        && (!par_date.is_empty() || speciaux > 0 || liens > 0 || liens_d_avant > 0 || !dossiers_illisibles.is_empty())
+    {
         // Une partie n'est pas lue en entier (dite dans la couverture) : seuls les fichiers lus sont comptés, comme au
         // bilan et à la commande.
         constats.push(ok(

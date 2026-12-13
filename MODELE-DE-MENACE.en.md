@@ -144,7 +144,8 @@ Each threat in detail, menu by menu: [Security functions, threat by threat](READ
   to a regular file is tracked by its target's content and by its written target: redirecting it to an identical copy
   elsewhere is seen (under a reference taken before 0.109, which only kept the content, its written target is only
   compared after “--accept”; shortcut: a regular file replaced by a link to an identical copy under such a reference
-  is never shown: “--accept” takes it as it is, as that reference did not say what was a link). It is only explained when two things hold: the package sets it itself as a link to the
+  is never shown as a difference (only the number of links whose written target is not compared yet is stated, not
+  checked): “--accept” takes it as it is, as that reference did not say what was a link). It is only explained when two things hold: the package sets it itself as a link to the
   same target (pacman: the mtree's `type=link`), and the weighed content of its resolved target is what that target's
   package installed (same bytes, like a file), its written target pointing directly at that file (a regular file, not
   another link); it is then said “link set by package X, target C identical to package Y”, the resolved path shown.
