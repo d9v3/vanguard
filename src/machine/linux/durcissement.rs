@@ -354,10 +354,10 @@ fn commandes_noyau(faibles: &[(&str, i64, i64, &str)], ipv6: bool) -> Vec<String
 }
 
 /// Le fichier que la marche à suivre d'io_uring fait poser : à part de celui du durcissement (`SYSCTL_VANGUARD`), car ce
-/// n'est pas une protection posée par Vanguard mais un essai que la personne fait et défait elle-même.
+/// n'est pas une protection posée par Vanguard mais un essai que la personne fait et défait elle-même. Vanguard ne le
+/// pose pas : aucune commande élevée nouvelle hors des gestes de `machine::gestes_unix` (garde
+/// `aucune_nouvelle_commande_sudo`), et ce réglage, qui peut casser des programmes, n'en mérite pas un.
 pub(crate) const IO_URING_VANGUARD: &str = "/etc/sysctl.d/80-vanguard-io-uring.conf";
-const POSER_IO_URING: &str =
-    "echo 'kernel.io_uring_disabled = 2' | sudo tee /etc/sysctl.d/80-vanguard-io-uring.conf >/dev/null";
 
 /// io_uring (`kernel.io_uring_disabled`, Linux 6.6 et suivants ; Documentation/admin-guide/sysctl/kernel.rst) : une
 /// partie du noyau qui a donné beaucoup de failles d'élévation de droits, ouverte à tous par défaut (0). Le couper (2)
@@ -408,13 +408,10 @@ pub(super) fn juger_io_uring(lu: std::io::Result<String>) -> Constat {
         )
         .manuel(
             trf!(
-                "À essayer, si vous le voulez : couper io_uring pour tous (fichier {IO_URING_VANGUARD}). Ce qui en a besoin sans solution de rechange ne démarre plus (certaines bases de données, QEMU réglé pour io_uring) ; la plupart des programmes (Node.js…) reviennent seuls à leur ancienne méthode. Pour revenir : supprimer {IO_URING_VANGUARD}, puis « sudo sysctl -w kernel.io_uring_disabled=0 »",
-                "To try, if you want: turn io_uring off for all (file {IO_URING_VANGUARD}). What needs it with no fallback no longer starts (some databases, QEMU set up for io_uring); most programs (Node.js…) go back to their older method by themselves. To go back: delete {IO_URING_VANGUARD}, then “sudo sysctl -w kernel.io_uring_disabled=0”"
+                "À essayer, si vous le voulez : couper io_uring pour tous en créant le fichier {IO_URING_VANGUARD} avec la seule ligne « kernel.io_uring_disabled = 2 », puis en redémarrant. Ce qui en a besoin sans solution de rechange ne démarre plus (certaines bases de données, QEMU réglé pour io_uring) ; la plupart des programmes (Node.js…) reviennent seuls à leur ancienne méthode. Pour revenir : supprimer ce fichier, puis redémarrer.",
+                "To try, if you want: turn io_uring off for all by creating the file {IO_URING_VANGUARD} with the single line “kernel.io_uring_disabled = 2”, then restarting. What needs it with no fallback no longer starts (some databases, QEMU set up for io_uring); most programs (Node.js…) go back to their older method by themselves. To go back: delete that file, then restart."
             ),
-            &[
-                POSER_IO_URING,
-                "sudo sysctl -w kernel.io_uring_disabled=2",
-            ],
+            &[],
         ),
         autre => crate::machine::impossible_par(
             CAT,
@@ -429,7 +426,7 @@ pub(super) fn juger_io_uring(lu: std::io::Result<String>) -> Constat {
 }
 
 pub(super) fn io_uring() -> Constat {
-    juger_io_uring(std::fs::read_to_string("/proc/sys/kernel/io_uring_disabled"))
+    juger_io_uring(crate::socle::lire_texte("/proc/sys/kernel/io_uring_disabled"))
 }
 
 /// Module de sécurité obligatoire (AppArmor, SELinux) : actif par défaut sur Ubuntu, Debian et Fedora.
@@ -689,22 +686,21 @@ mod tests {
         assert!(c.message.contains("io_uring"), "{}", c.message);
         let k = c.correctif.as_ref().expect("une marche à suivre");
         assert!(!k.automatique, "jamais dans « Tout corriger »");
-        assert!(
-            k.commandes.iter().any(|l| l.contains("kernel.io_uring_disabled = 2")),
-            "{:?}",
-            k.commandes
-        );
-        // Ce que ça casse et comment revenir, dits en clair, dans les deux langues.
-        for action in [
-            k.action.clone(),
-            crate::langue::en_anglais(|| juger_io_uring(Ok("0".into())).correctif.unwrap().action),
+        // Vanguard ne lance rien : la personne pose le fichier elle-même.
+        assert!(k.commandes.is_empty(), "{:?}", k.commandes);
+        // Quoi poser, ce que ça casse et comment revenir, dits en clair, dans les deux langues.
+        for (action, revenir) in [
+            (k.action.clone(), "supprimer ce fichier, puis redémarrer"),
+            (
+                crate::langue::en_anglais(|| juger_io_uring(Ok("0".into())).correctif.unwrap().action),
+                "delete that file, then restart",
+            ),
         ] {
             assert!(
-                action.contains("QEMU") && action.contains(IO_URING_VANGUARD),
-                "{action}"
-            );
-            assert!(
-                action.contains("io_uring_disabled = 0") || action.contains("io_uring_disabled=0"),
+                action.contains("QEMU")
+                    && action.contains(IO_URING_VANGUARD)
+                    && action.contains("kernel.io_uring_disabled = 2")
+                    && action.contains(revenir),
                 "{action}"
             );
         }
@@ -731,7 +727,6 @@ mod tests {
         // Son fichier n'est pas celui du durcissement : une note ne peut pas y poser la clé, et Défaire ne le confond
         // pas avec une protection.
         assert_ne!(IO_URING_VANGUARD, SYSCTL_VANGUARD);
-        assert!(POSER_IO_URING.contains(IO_URING_VANGUARD));
         assert!(!cle_durcie("kernel/io_uring_disabled"));
     }
 

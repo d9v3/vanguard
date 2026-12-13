@@ -228,13 +228,13 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   son propre paquet ; les dossiers des paquets (/usr/lib/sysctl.d…) ne sont pas suivis ; la sortie `--json` ne
   nomme pas encore le paquet. Sur un poste qui avait déjà sa référence, ces fichiers apparaissent « ajoutés » au
   premier bilan : après examen, « vanguard integrite --accepter » les prend dans la référence.
-- **Noyau (Linux) : deux réglages de plus dans le durcissement, et io_uring proposé.** `dev.tty.ldisc_autoload`
-  (un programme ne fait plus charger de vieux modules de terminal) et `net.ipv4.conf.all/default.accept_source_route`
+- **Noyau (Linux) : deux réglages de plus dans le durcissement, et io_uring proposé.** `dev.tty.ldisc_autoload` (un
+  programme ne fait plus charger de vieux modules de terminal) et `net.ipv4.conf.all/default.accept_source_route`
   (routage par la source) rejoignent le durcissement proposé, corrigés comme les autres dans
   /etc/sysctl.d/99-vanguard.conf. Nouvelle règle LNX-NOY-009 : io_uring ouvert à tous est dit (information) ; le
-  couper (`kernel.io_uring_disabled = 2`) est proposé en marche à suivre, jamais appliqué par « Tout corriger », avec
-  ce que ça casse (ce qui n'a pas de solution de rechange : certaines bases de données, QEMU réglé pour io_uring) et
-  comment revenir.
+  couper (`kernel.io_uring_disabled = 2`) est proposé en marche à suivre que la personne fait elle-même (Vanguard ne
+  l'applique jamais, « Tout corriger » non plus), avec ce que ça casse (ce qui n'a pas de solution de rechange :
+  certaines bases de données, QEMU réglé pour io_uring) et comment revenir.
 
 ## 7 décembre 2026 : version 0.108.1
 

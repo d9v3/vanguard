@@ -222,11 +222,11 @@ example, finds it, to rebuild it if needed.
   does not name the package yet. On a computer that already had its reference, these files show up as “added” at the
   first check-up: after a look, “vanguard integrity --accept” takes them into the reference.
 - **Kernel (Linux): two more settings in the hardening, and io_uring offered.** `dev.tty.ldisc_autoload` (a program
-  can no longer make the kernel load old terminal modules) and `net.ipv4.conf.all/default.accept_source_route`
-  (source routing) join the offered hardening, fixed like the others in /etc/sysctl.d/99-vanguard.conf. New rule
-  LNX-NOY-009: io_uring open to all is reported (information); turning it off (`kernel.io_uring_disabled = 2`) is
-  offered as steps to follow, never applied by “Fix all”, with what it breaks (what has no fallback: some databases,
-  QEMU set up for io_uring) and how to go back.
+  can no longer make the kernel load old terminal modules) and `net.ipv4.conf.all/default.accept_source_route` (source
+  routing) join the offered hardening, fixed like the others in /etc/sysctl.d/99-vanguard.conf. New rule LNX-NOY-009:
+  io_uring open to all is reported (information); turning it off (`kernel.io_uring_disabled = 2`) is offered as steps
+  the person takes themselves (Vanguard never applies it, nor does “Fix all”), with what it breaks (what has no
+  fallback: some databases, QEMU set up for io_uring) and how to go back.
 
 ## December 7, 2026: version 0.108.1
 
