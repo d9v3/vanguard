@@ -247,10 +247,15 @@ example, finds it, to rebuild it if needed.
   reported (information); turning it off (`kernel.io_uring_disabled = 2`) is offered as steps the person takes
   themselves (Vanguard never applies it, nor does “Fix all”), with what it breaks (what has no fallback: some
   databases, QEMU set up for io_uring), the administrator rights it takes, the text console (Ctrl+Alt+F3) if even the
-  terminal no longer starts, and how to go back. io_uring reserved to a group (`kernel.io_uring_group`) names that
-  group. A kernel setting Vanguard cannot read (missing from this kernel, unreadable, in a container) is no longer
-  counted correct: none read, the rule is not checked; only some, an information names them. LNX-RES-003 now names all
-  it covers (SYN, ICMP redirects, source filter, source routing).
+  terminal no longer starts, and how to go back (“note this path before trying”). io_uring reserved to a group
+  (`kernel.io_uring_group`) names that group, and says it is open to your programs (information, same steps offered)
+  if you are a member of it; closed by the file of those steps, the way back is recalled. A kernel setting Vanguard
+  cannot read (unreadable, not a number, in a container) is no longer counted correct: the rule is not checked and
+  names it; a setting missing from this kernel (IPv6 turned off at boot, kernel without Yama) is named with no alert,
+  nothing to set. LNX-RES-003 reads each network interface, in IPv6 as in IPv4 (an unreadable interface is named not
+  read); an IPv4 interface set on its own to follow ICMP redirects, on a computer that does not route, is reported
+  without being fixed (not yet: fixing it would change the command run as administrator). It now names all it covers
+  (SYN, ICMP redirects, source filter, source routing).
 
 ## December 7, 2026: version 0.108.1
 

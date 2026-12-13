@@ -108,8 +108,8 @@ pub(super) const INTERDITS: &[(&str, i64, i64, (&str, &str))] = &[
         1,
         0,
         (
-            "un programme ne fait pas charger au noyau de vieux modules de terminal (rare : un outil de ligne série lancé sans root doit avoir son module déjà chargé)",
-            "a program cannot make the kernel load old terminal modules (rare: a serial line tool run without root needs its module already loaded)",
+            "un programme ne fait pas charger au noyau de vieux modules de terminal ; rare : un outil de ligne série lancé sans root doit avoir son module déjà chargé",
+            "a program cannot make the kernel load old terminal modules; rare: a serial line tool run without root needs its module already loaded",
         ),
     ),
     (
@@ -126,8 +126,8 @@ pub(super) const INTERDITS: &[(&str, i64, i64, (&str, &str))] = &[
         1,
         0,
         (
-            "pareil pour les interfaces réseau à venir",
-            "the same for network interfaces to come",
+            "les interfaces réseau sans réglage propre (et celles à venir) suivent les redirections ICMP",
+            "network interfaces with no setting of their own (and those to come) follow ICMP redirects",
         ),
     ),
     (
@@ -153,8 +153,8 @@ pub(super) const INTERDITS: &[(&str, i64, i64, (&str, &str))] = &[
         1,
         0,
         (
-            "pareil pour les interfaces réseau à venir",
-            "the same for network interfaces to come",
+            "valeur reprise par les interfaces sans réglage propre ; sans effet tant que all reste à 0",
+            "value taken by interfaces with no setting of their own; no effect as long as all stays at 0",
         ),
     ),
     (
@@ -181,16 +181,87 @@ pub(super) fn redirections_ipv6(interfaces: &[(String, i64)]) -> bool {
         .any(|(nom, v)| *v == 1 && !matches!(nom.as_str(), "all" | "default" | "lo"))
 }
 
-fn interfaces_ipv6() -> Vec<(String, i64)> {
-    std::fs::read_dir("/proc/sys/net/ipv6/conf")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let v = std::fs::read_to_string(e.path().join("accept_redirects")).ok()?;
-            Some((e.file_name().to_string_lossy().into_owned(), v.trim().parse().ok()?))
-        })
+/// Une interface IPv4 réglée elle-même pour suivre les redirections ICMP, parmi (nom, valeur) ; `all`, `default` et la
+/// boucle locale à part (lus clé par clé). Hors routage, le noyau les suit si `all` OU l'interface le permet : `all` et
+/// `default` à 0 ne la ferment pas.
+pub(super) fn redirections_ipv4(interfaces: &[(String, i64)]) -> Vec<String> {
+    interfaces
+        .iter()
+        .filter(|(nom, v)| *v == 1 && !matches!(nom.as_str(), "all" | "default" | "lo"))
+        .map(|(nom, _)| nom.clone())
         .collect()
+}
+
+/// Ce que la lecture d'un réglage du noyau a donné : sa valeur, son absence de ce noyau (rien à y régler : IPv6 coupé
+/// au démarrage, noyau sans Yama), ou rien de sûr (illisible, non numérique), jamais compté sain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Lu {
+    Valeur(i64),
+    Absent,
+    NonLu,
+}
+
+impl Lu {
+    fn valeur(self) -> Option<i64> {
+        match self {
+            Lu::Valeur(v) => Some(v),
+            Lu::Absent | Lu::NonLu => None,
+        }
+    }
+}
+
+/// Un réglage de /proc/sys, lu.
+fn lire_proc(chemin: impl AsRef<Path>) -> Lu {
+    match crate::socle::lire_texte(chemin) {
+        Ok(t) => t.trim().parse().map_or(Lu::NonLu, Lu::Valeur),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Lu::Absent,
+        Err(_) => Lu::NonLu,
+    }
+}
+
+/// Les interfaces réseau d'une famille (« ipv4 », « ipv6 ») et leur `accept_redirects` : celles lues, et le nom de ce
+/// qui n'a pas pu l'être, jamais compté sain. Sans leur dossier (IPv6 coupé au démarrage), aucune ; une interface
+/// partie entre-temps, rien.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Interfaces {
+    pub(super) lues: Vec<(String, i64)>,
+    pub(super) non_lues: Vec<String>,
+}
+
+fn interfaces(famille: &str) -> Interfaces {
+    interfaces_dans(Path::new("/proc/sys/net"), famille)
+}
+
+/// `interfaces`, sous `racine` (/proc/sys/net) : à part pour l'essayer sans /proc.
+fn interfaces_dans(racine: &Path, famille: &str) -> Interfaces {
+    let toutes = format!("net.{famille}.conf.*.accept_redirects");
+    let mut r = Interfaces::default();
+    let entrees = match std::fs::read_dir(racine.join(famille).join("conf")) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return r,
+        Err(_) => {
+            r.non_lues.push(toutes);
+            return r;
+        }
+    };
+    for e in entrees {
+        let Ok(e) = e else {
+            if !r.non_lues.contains(&toutes) {
+                r.non_lues.push(toutes.clone());
+            }
+            continue;
+        };
+        let nom = e.file_name().to_string_lossy().into_owned();
+        match lire_proc(e.path().join("accept_redirects")) {
+            Lu::Valeur(v) => r.lues.push((nom, v)),
+            Lu::Absent => {}
+            Lu::NonLu => r.non_lues.push(format!(
+                "net.{famille}.conf.{}.accept_redirects",
+                crate::ui::affichable(&nom)
+            )),
+        }
+    }
+    r
 }
 
 /// Une clé (« kernel/kptr_restrict ») que la correction du noyau durci peut changer : une note qui en désigne une
@@ -290,24 +361,27 @@ impl Groupe {
 }
 
 pub(super) fn durcissement_noyau(groupe: Groupe) -> Constat {
-    noyau_selon(
-        groupe,
-        |cle| {
-            crate::socle::lire_texte(format!("/proc/sys/{cle}"))
-                .ok()?
-                .trim()
-                .parse()
-                .ok()
-        },
-        &interfaces_ipv6(),
-    )
+    let (ipv6, ipv4) = if groupe == Groupe::Reseau {
+        (interfaces("ipv6"), interfaces("ipv4"))
+    } else {
+        (Interfaces::default(), Interfaces::default())
+    };
+    noyau_selon(groupe, |cle| lire_proc(format!("/proc/sys/{cle}")), &ipv6, &ipv4)
 }
 
-/// Le constat d'un groupe d'après une lecture des réglages (`None` : absent, illisible ou non numérique) et les
-/// interfaces IPv6 : à part pour l'essayer sans /proc.
-fn noyau_selon(groupe: Groupe, lire: impl Fn(&str) -> Option<i64>, interfaces: &[(String, i64)]) -> Constat {
-    let mut faibles = reglages_faibles(|cle| if Groupe::de(cle) == groupe { lire(cle) } else { None });
-    let ipv6 = groupe == Groupe::Reseau && redirections_ipv6(interfaces);
+/// Le constat d'un groupe d'après une lecture des réglages (`Lu`) et les interfaces IPv6 et IPv4 : à part pour
+/// l'essayer sans /proc. Une clé absente de ce noyau est nommée, ni saine ni en alerte ; une clé ou une interface non
+/// lue rend le constat non vérifié (sauf s'il y a des réglages faibles, dits avec elle).
+fn noyau_selon(groupe: Groupe, lire: impl Fn(&str) -> Lu, ipv6_lues: &Interfaces, ipv4_lues: &Interfaces) -> Constat {
+    let mut faibles = reglages_faibles(|cle| {
+        if Groupe::de(cle) == groupe {
+            lire(cle).valeur()
+        } else {
+            None
+        }
+    });
+    let reseau = groupe == Groupe::Reseau;
+    let ipv6 = reseau && redirections_ipv6(&ipv6_lues.lues);
     if ipv6 {
         let role = if crate::langue::anglais() {
             "network interfaces in IPv6 do not follow ICMP redirects"
@@ -316,71 +390,139 @@ fn noyau_selon(groupe: Groupe, lire: impl Fn(&str) -> Option<i64>, interfaces: &
         };
         faibles.push((REDIRECTIONS_IPV6, 1, 0, role));
     }
-    // Un réglage que la lecture n'a pas donné n'est ni faible ni sûr : il est nommé, jamais compté sain.
+    // Un réglage que la lecture n'a pas donné n'est ni faible ni sûr : absent de ce noyau, il est nommé (rien à y
+    // régler) ; illisible, il rend le constat non vérifié, jamais sain.
     let cles: Vec<&str> = DURCISSEMENT
         .iter()
         .map(|d| d.0)
         .chain(INTERDITS.iter().map(|i| i.0))
         .filter(|c| Groupe::de(c) == groupe)
         .collect();
-    let non_lus: Vec<String> = cles
-        .iter()
-        .filter(|c| lire(c).is_none())
-        .map(|c| c.replace('/', "."))
-        .collect();
-    if !cles.is_empty() && non_lus.len() == cles.len() && faibles.is_empty() {
-        return crate::machine::impossible_par(
-            "Noyau durci",
-            crate::modele::Raison::Illisible(non_lus.join(", ")),
-            trf!(
-                "Réglages du noyau illisibles ou absents ({}) : non vérifiés.",
-                "Kernel settings unreadable or missing ({}): not checked.",
-                non_lus.join(", ")
-            ),
-        );
+    let selon = |etat: Lu| -> Vec<String> {
+        cles.iter()
+            .filter(|c| lire(c) == etat)
+            .map(|c| c.replace('/', "."))
+            .collect()
+    };
+    let (mut non_lus, absents) = (selon(Lu::NonLu), selon(Lu::Absent));
+    let mut interfaces_faibles = Vec::new();
+    if reseau {
+        non_lus.extend(ipv6_lues.non_lues.iter().cloned());
+        non_lus.extend(ipv4_lues.non_lues.iter().cloned());
+        let a_un = redirections_ipv4(&ipv4_lues.lues);
+        if !a_un.is_empty() {
+            match lire("net/ipv4/ip_forward") {
+                Lu::Valeur(0) => interfaces_faibles = a_un,
+                // Un routeur : l'interface ne suit les redirections que si `all` le permet aussi (déjà lu).
+                Lu::Valeur(_) => {}
+                Lu::Absent | Lu::NonLu => non_lus.push("net.ipv4.ip_forward".to_string()),
+            }
+        }
     }
-    juger_noyau(groupe, &faibles, ipv6, &non_lus)
+    if faibles.is_empty() && interfaces_faibles.is_empty() {
+        let absents_dits = dire_absents(&absents);
+        if !non_lus.is_empty() {
+            return crate::machine::impossible_par(
+                "Noyau durci",
+                crate::modele::Raison::Illisible(non_lus.join(", ")),
+                trf!(
+                    "Réglages du noyau non lus (illisibles ou non numériques) : {}. Non vérifiés.{}",
+                    "Kernel settings not read (unreadable or not a number): {}. Not checked.{}",
+                    non_lus.join(", "),
+                    absents_dits
+                ),
+            );
+        }
+        if !cles.is_empty() && absents.len() == cles.len() {
+            return crate::machine::sans_objet(
+                "Noyau durci",
+                crate::modele::Absence::Plateforme,
+                trf!(
+                    "Réglages absents de ce noyau, rien à régler : {}.",
+                    "Settings missing from this kernel, nothing to set: {}.",
+                    absents.join(", ")
+                ),
+            );
+        }
+        return ok("Noyau durci", format!("{}{absents_dits}", groupe.sain()));
+    }
+    juger_noyau(&faibles, ipv6, &interfaces_faibles, &non_lus, &absents)
 }
 
-/// Le constat d'après les réglages faibles lus (et les redirections IPv6 suivies), et ceux qui n'ont pas pu être lus.
-fn juger_noyau(groupe: Groupe, faibles: &[(&str, i64, i64, &str)], ipv6: bool, non_lus: &[String]) -> Constat {
-    let non_lus_dits = (!non_lus.is_empty()).then(|| {
+/// « Absents de ce noyau, rien à régler : … », après une phrase ; rien sans clé absente.
+fn dire_absents(absents: &[String]) -> String {
+    if absents.is_empty() {
+        String::new()
+    } else {
         trf!(
-            "Non lus (absents de ce noyau ou illisibles), donc non vérifiés : {}.",
-            "Not read (missing from this kernel or unreadable), so not checked: {}.",
-            non_lus.join(", ")
+            " Absents de ce noyau, rien à régler : {}.",
+            " Missing from this kernel, nothing to set: {}.",
+            absents.join(", ")
         )
-    });
-    if faibles.is_empty() {
-        return match non_lus_dits {
-            None => ok("Noyau durci", groupe.sain()),
-            Some(m) => alerte("Noyau durci", Niveau::Info, m),
-        };
     }
+}
+
+/// Le constat d'après les réglages faibles lus (et les redirections IPv6 suivies), les interfaces IPv4 réglées
+/// elles-mêmes pour suivre les redirections (`interfaces`), ceux qui n'ont pas pu être lus et ceux absents de ce noyau.
+/// raccourci : le réglage propre d'une interface IPv4 est signalé, pas corrigé. Le modèle de l'IPv6 (une ligne
+/// « net.ipv4.conf.*.accept_redirects = 0 » et une boucle sur /proc lancée en root) changerait la commande élevée et
+/// ce que le fichier de durcissement admet (`valeur_durcie`, relu par l'intégrité) : à faire avec un geste de
+/// `machine::gestes_unix` relu à part.
+fn juger_noyau(
+    faibles: &[(&str, i64, i64, &str)],
+    ipv6: bool,
+    interfaces: &[String],
+    non_lus: &[String],
+    absents: &[String],
+) -> Constat {
     let niveau = if faibles.iter().any(|f| f.0 == "kernel/randomize_va_space") {
         Niveau::Moyen
     } else {
         Niveau::Info
     };
+    let role = tr!(
+        "cette interface suit les redirections ICMP par son propre réglage",
+        "this interface follows ICMP redirects by its own setting"
+    );
     let liste: Vec<String> = faibles
         .iter()
         .map(|(c, v, _, r)| format!("{} = {v} ({r})", c.replace('/', ".")))
+        .chain(interfaces.iter().map(|i| {
+            format!(
+                "net.ipv4.conf.{}.accept_redirects = 1 ({role})",
+                crate::ui::affichable(i)
+            )
+        }))
         .collect();
     let mut message = trf!("Réglages faibles : {}.", "Weak settings: {}.", liste.join(", "));
-    if let Some(m) = non_lus_dits {
-        message = format!("{message} {m}");
+    if !interfaces.is_empty() {
+        message += tr!(
+            " Vanguard ne corrige pas encore le réglage propre d'une interface : à remettre à 0 là où il a été posé (un fichier de /etc/sysctl.d, l'outil réseau).",
+            " Vanguard does not fix an interface's own setting yet: set it back to 0 where it was set (a file in /etc/sysctl.d, the network tool)."
+        );
     }
-    alerte("Noyau durci", niveau, message)
-        .corriger(
-            tr!(
-                "Appliquer les valeurs sûres (fichier /etc/sysctl.d/99-vanguard.conf, gardé au redémarrage)",
-                "Apply the safe values (file /etc/sysctl.d/99-vanguard.conf, kept after restart)"
-            ),
-            &commandes_noyau(faibles, ipv6),
-        )
-        // Une protection, comme le pare-feu ou SELinux : l'annuler rouvrirait ce qu'elle ferme (ptrace, ASLR, liens
-        // de /tmp), et une note de reglages.json, que tout programme du compte peut réécrire, n'en décide pas.
-        .protection()
+    if !non_lus.is_empty() {
+        message += &trf!(
+            " Non lus (illisibles ou non numériques), donc non vérifiés : {}.",
+            " Not read (unreadable or not a number), so not checked: {}.",
+            non_lus.join(", ")
+        );
+    }
+    message += &dire_absents(absents);
+    let c = alerte("Noyau durci", niveau, message);
+    if faibles.is_empty() {
+        return c;
+    }
+    c.corriger(
+        tr!(
+            "Appliquer les valeurs sûres (fichier /etc/sysctl.d/99-vanguard.conf, gardé au redémarrage)",
+            "Apply the safe values (file /etc/sysctl.d/99-vanguard.conf, kept after restart)"
+        ),
+        &commandes_noyau(faibles, ipv6),
+    )
+    // Une protection, comme le pare-feu ou SELinux : l'annuler rouvrirait ce qu'elle ferme (ptrace, ASLR, liens
+    // de /tmp), et une note de reglages.json, que tout programme du compte peut réécrire, n'en décide pas.
+    .protection()
 }
 
 /// Les commandes d'une correction du noyau. Ses lignes sont ajoutées au fichier, jamais le fichier réécrit : deux
@@ -412,9 +554,16 @@ pub(crate) const IO_URING_VANGUARD: &str = "/etc/sysctl.d/80-vanguard-io-uring.c
 /// partie du noyau qui a donné beaucoup de failles d'élévation de droits, ouverte à tous par défaut (0). Le couper (2)
 /// casse les programmes qui en ont besoin sans solution de rechange : c'est PROPOSÉ seulement, en marche à suivre
 /// (jamais dans « Tout corriger », jamais appliqué par Vanguard), avec ce que ça casse et comment revenir. 1 (réservé
-/// aux programmes du groupe `io_uring_group`, à root sinon ; ce groupe, s'il est réglé, est nommé) et 2 sont déjà fermés. Réglage absent : rien à proposer ;
-/// illisible ou d'une valeur inconnue : non vérifié, jamais sain.
-pub(super) fn juger_io_uring(lu: std::io::Result<String>, groupe: impl FnOnce() -> std::io::Result<String>) -> Constat {
+/// aux programmes du groupe `io_uring_group`, à root sinon ; ce groupe, s'il est réglé, est nommé, et dit ouvert à vos
+/// programmes si le processus en est membre : `membre`) et 2 sont déjà fermés ; 2 avec le fichier de la marche à
+/// suivre présent (`pose`) rappelle comment revenir. Réglage absent : rien à proposer ; illisible ou d'une valeur
+/// inconnue : non vérifié, jamais sain.
+pub(super) fn juger_io_uring(
+    lu: std::io::Result<String>,
+    groupe: impl FnOnce() -> std::io::Result<String>,
+    membre: impl FnOnce(u32) -> bool,
+    pose: impl FnOnce() -> bool,
+) -> Constat {
     const CAT: &str = "Noyau durci";
     let texte = match lu {
         Ok(t) => t,
@@ -448,10 +597,36 @@ pub(super) fn juger_io_uring(lu: std::io::Result<String>, groupe: impl FnOnce() 
             ),
         )
     };
+    // La marche à suivre, jamais lancée par Vanguard ni écrite en commande élevée (`aucune_nouvelle_commande_sudo`).
+    let proposer = |c: Constat| {
+        c.manuel(
+            trf!(
+                "À essayer, si vous le voulez (droits d'administrateur nécessaires) : couper io_uring pour tous en créant le fichier {IO_URING_VANGUARD} avec la seule ligne « kernel.io_uring_disabled = 2 », puis en redémarrant ; notez ce chemin avant d'essayer. Ce qui en a besoin sans solution de rechange ne démarre plus (certaines bases de données, QEMU réglé pour io_uring) ; la plupart des programmes reviennent seuls à leur ancienne méthode. Si un programme, même le terminal, ne démarre plus : ouvrir une console texte (Ctrl+Alt+F3), supprimer ce fichier en administrateur, puis redémarrer. Pour revenir : supprimer ce fichier, puis redémarrer.",
+                "To try, if you want (administrator rights needed): turn io_uring off for all by creating the file {IO_URING_VANGUARD} with the single line “kernel.io_uring_disabled = 2”, then restarting; note this path before trying. What needs it with no fallback no longer starts (some databases, QEMU set up for io_uring); most programs go back to their older method by themselves. If a program, even the terminal, no longer starts: open a text console (Ctrl+Alt+F3), delete that file as administrator, then restart. To go back: delete that file, then restart."
+            ),
+            &[],
+        )
+    };
     match texte.trim() {
+        // Fermé par le fichier de la marche à suivre : le chemin du retour reste dit, là où il servira.
+        "2" if pose() => ok(
+            CAT,
+            trf!(
+                "io_uring fermé aux programmes ordinaires, posé par {IO_URING_VANGUARD} ; pour revenir, supprimer ce fichier en administrateur puis redémarrer.",
+                "io_uring closed to ordinary programs, set by {IO_URING_VANGUARD}; to go back, delete that file as administrator then restart."
+            ),
+        ),
         "2" => ferme(),
         // 1 : réservé à root et aux membres de `io_uring_group` ; -1 (aucun groupe) ou illisible : le texte d'avant.
         "1" => match groupe().ok().and_then(|g| g.trim().parse::<i64>().ok()) {
+            Some(g) if u32::try_from(g).is_ok_and(membre) => proposer(alerte(
+                CAT,
+                Niveau::Info,
+                trf!(
+                    "io_uring est ouvert à vos programmes (groupe n° {g}, dont vous êtes membre) : une partie du noyau qui a donné beaucoup de failles d'élévation de droits. Le couper est proposé, jamais imposé.",
+                    "io_uring is open to your programs (group no. {g}, which you are a member of): a part of the kernel that has had many privilege escalation flaws. Turning it off is offered, never imposed."
+                ),
+            )),
             Some(g) if g >= 0 => ok(
                 CAT,
                 trf!(
@@ -461,21 +636,14 @@ pub(super) fn juger_io_uring(lu: std::io::Result<String>, groupe: impl FnOnce() 
             ),
             _ => ferme(),
         },
-        "0" => alerte(
+        "0" => proposer(alerte(
             CAT,
             Niveau::Info,
             tr!(
                 "io_uring est ouvert à tous les programmes : une partie du noyau qui a donné beaucoup de failles d'élévation de droits. Le couper est proposé, jamais imposé.",
                 "io_uring is open to all programs: a part of the kernel that has had many privilege escalation flaws. Turning it off is offered, never imposed."
             ),
-        )
-        .manuel(
-            trf!(
-                "À essayer, si vous le voulez (droits d'administrateur nécessaires) : couper io_uring pour tous en créant le fichier {IO_URING_VANGUARD} avec la seule ligne « kernel.io_uring_disabled = 2 », puis en redémarrant. Ce qui en a besoin sans solution de rechange ne démarre plus (certaines bases de données, QEMU réglé pour io_uring) ; la plupart des programmes reviennent seuls à leur ancienne méthode. Si un programme, même le terminal, ne démarre plus : ouvrir une console texte (Ctrl+Alt+F3), supprimer ce fichier en administrateur, puis redémarrer. Pour revenir : supprimer ce fichier, puis redémarrer.",
-                "To try, if you want (administrator rights needed): turn io_uring off for all by creating the file {IO_URING_VANGUARD} with the single line “kernel.io_uring_disabled = 2”, then restarting. What needs it with no fallback no longer starts (some databases, QEMU set up for io_uring); most programs go back to their older method by themselves. If a program, even the terminal, no longer starts: open a text console (Ctrl+Alt+F3), delete that file as administrator, then restart. To go back: delete that file, then restart."
-            ),
-            &[],
-        ),
+        )),
         autre => crate::machine::impossible_par(
             CAT,
             crate::modele::Raison::Illisible(crate::ui::affichable(autre)),
@@ -489,9 +657,12 @@ pub(super) fn juger_io_uring(lu: std::io::Result<String>, groupe: impl FnOnce() 
 }
 
 pub(super) fn io_uring() -> Constat {
-    juger_io_uring(crate::socle::lire_texte("/proc/sys/kernel/io_uring_disabled"), || {
-        crate::socle::lire_texte("/proc/sys/kernel/io_uring_group")
-    })
+    juger_io_uring(
+        crate::socle::lire_texte("/proc/sys/kernel/io_uring_disabled"),
+        || crate::socle::lire_texte("/proc/sys/kernel/io_uring_group"),
+        |g| super::natif::gids().is_some_and(|l| l.contains(&g)),
+        || Path::new(IO_URING_VANGUARD).exists(),
+    )
 }
 
 /// Module de sécurité obligatoire (AppArmor, SELinux) : actif par défaut sur Ubuntu, Debian et Fedora.
@@ -571,17 +742,13 @@ mod tests {
     /// Annulable, sa note remettait en root « ptrace_scope = 0 » ou l'ASLR coupée.
     #[test]
     fn noyau_durci_jamais_defait() {
-        for (groupe, faibles, ipv6) in [
-            (Groupe::Memoire, vec![("kernel/yama/ptrace_scope", 0, 1, "x")], false),
-            (Groupe::Memoire, vec![("kernel/randomize_va_space", 0, 2, "x")], false),
-            (
-                Groupe::FichiersPartages,
-                vec![("fs/protected_symlinks", 0, 1, "x")],
-                false,
-            ),
-            (Groupe::Reseau, vec![(REDIRECTIONS_IPV6, 1, 0, "x")], true),
+        for (faibles, ipv6) in [
+            (vec![("kernel/yama/ptrace_scope", 0, 1, "x")], false),
+            (vec![("kernel/randomize_va_space", 0, 2, "x")], false),
+            (vec![("fs/protected_symlinks", 0, 1, "x")], false),
+            (vec![(REDIRECTIONS_IPV6, 1, 0, "x")], true),
         ] {
-            let c = juger_noyau(groupe, &faibles, ipv6, &[]);
+            let c = juger_noyau(&faibles, ipv6, &[], &[], &[]);
             let k = c.correctif.expect("une correction");
             assert_eq!(k.comment_defaire(), crate::machine::Defaire::Protection, "{faibles:?}");
         }
@@ -660,12 +827,14 @@ mod tests {
         assert_eq!(reglages_faibles(|_| None), [] as [(&str, i64, i64, &str); 0]);
     }
 
-    /// Lot ES-2, passe 2 (P1-noyau-1) : un réglage du noyau non lu (absent, illisible, non numérique) n'est jamais
-    /// compté sain. Aucun lu : non vérifié ; certains seulement : une information qui les nomme, jamais « corrects ».
+    /// Lot ES-2, passe 2 (P1-noyau-1), passe 3 (P2-noyau-textes-03) : un réglage du noyau non lu (illisible, non
+    /// numérique) n'est jamais compté sain : le constat est non vérifié, sauf s'il y a des réglages faibles, dits avec
+    /// lui.
     #[test]
     fn reglage_du_noyau_non_lu_jamais_sain() {
+        let vide = Interfaces::default();
         for groupe in [Groupe::Memoire, Groupe::FichiersPartages, Groupe::Reseau] {
-            let c = noyau_selon(groupe, |_| None, &[]);
+            let c = noyau_selon(groupe, |_| Lu::NonLu, &vide, &vide);
             assert!(c.probleme.is_some() && !c.verifie, "{groupe:?} : {}", c.message);
             assert!(
                 matches!(
@@ -682,15 +851,23 @@ mod tests {
                 .find(|d| d.0 == c)
                 .map(|d| d.1)
                 .or_else(|| INTERDITS.iter().find(|i| i.0 == c).map(|i| i.2))
+                .map_or(Lu::NonLu, Lu::Valeur)
         };
-        assert!(noyau_selon(Groupe::Reseau, sur, &[]).probleme.is_none());
-        // Le routage par la source seul non lu : dit, nommé, jamais « corrects ».
+        assert!(noyau_selon(Groupe::Reseau, sur, &vide, &vide).probleme.is_none());
+        // Le routage par la source seul non lu : nommé, non vérifié, jamais « corrects ».
         let c = noyau_selon(
             Groupe::Reseau,
-            |c| (c != "net/ipv4/conf/all/accept_source_route").then(|| sur(c)).flatten(),
-            &[],
+            |c| {
+                if c == "net/ipv4/conf/all/accept_source_route" {
+                    Lu::NonLu
+                } else {
+                    sur(c)
+                }
+            },
+            &vide,
+            &vide,
         );
-        assert!(c.probleme == Some(Niveau::Info), "{}", c.message);
+        assert!(c.probleme.is_some() && !c.verifie, "{}", c.message);
         assert!(
             c.message.contains("net.ipv4.conf.all.accept_source_route"),
             "{}",
@@ -701,11 +878,12 @@ mod tests {
         let c = noyau_selon(
             Groupe::Memoire,
             |c| match c {
-                "kernel/yama/ptrace_scope" => None,
-                "kernel/dmesg_restrict" => Some(0),
+                "kernel/yama/ptrace_scope" => Lu::NonLu,
+                "kernel/dmesg_restrict" => Lu::Valeur(0),
                 _ => sur(c),
             },
-            &[],
+            &vide,
+            &vide,
         );
         assert!(c.probleme.is_some(), "{}", c.message);
         assert!(
@@ -718,11 +896,180 @@ mod tests {
         crate::langue::en_anglais(|| {
             let c = noyau_selon(
                 Groupe::Reseau,
-                |c| (c != "net/ipv4/tcp_syncookies").then(|| sur(c)).flatten(),
-                &[],
+                |c| {
+                    if c == "net/ipv4/tcp_syncookies" {
+                        Lu::NonLu
+                    } else {
+                        sur(c)
+                    }
+                },
+                &vide,
+                &vide,
             );
-            assert!(c.message.contains("Not read"), "{}", c.message);
+            assert!(c.message.contains("not read"), "{}", c.message);
         });
+        // Passe 3 (P2-noyau-textes-03) : une clé ABSENTE de ce noyau (IPv6 coupé au démarrage, noyau sans touches
+        // magiques) n'est ni saine ni une alerte permanente : nommée, sans alerte. Toutes absentes : sans objet.
+        let absent =
+            |absentes: &'static [&'static str]| move |c: &str| if absentes.contains(&c) { Lu::Absent } else { sur(c) };
+        let c = noyau_selon(
+            Groupe::Reseau,
+            absent(&["net/ipv6/conf/default/accept_redirects"]),
+            &vide,
+            &vide,
+        );
+        assert_eq!((c.probleme, c.verifie), (None, true), "{}", c.message);
+        assert!(
+            c.message
+                .contains("Absents de ce noyau, rien à régler : net.ipv6.conf.default.accept_redirects"),
+            "{}",
+            c.message
+        );
+        let c = noyau_selon(
+            Groupe::Memoire,
+            absent(&["kernel/sysrq", "kernel/yama/ptrace_scope"]),
+            &vide,
+            &vide,
+        );
+        assert!(
+            c.probleme.is_none() && c.message.contains("kernel.sysrq"),
+            "{}",
+            c.message
+        );
+        let c = noyau_selon(Groupe::FichiersPartages, |_| Lu::Absent, &vide, &vide);
+        assert_eq!(
+            c.precision,
+            crate::modele::Precision::SansObjet(crate::modele::Absence::Plateforme),
+            "{}",
+            c.message
+        );
+        // Absente et une autre illisible : non vérifié, les deux nommées.
+        let c = noyau_selon(
+            Groupe::Memoire,
+            |c| match c {
+                "kernel/sysrq" => Lu::Absent,
+                "kernel/kptr_restrict" => Lu::NonLu,
+                _ => sur(c),
+            },
+            &vide,
+            &vide,
+        );
+        assert!(
+            !c.verifie && c.message.contains("kernel.kptr_restrict") && c.message.contains("Absents de ce noyau"),
+            "{}",
+            c.message
+        );
+        let en =
+            crate::langue::en_anglais(|| noyau_selon(Groupe::Memoire, absent(&["kernel/sysrq"]), &vide, &vide).message);
+        assert!(
+            en.contains("Missing from this kernel, nothing to set: kernel.sysrq"),
+            "{en}"
+        );
+    }
+
+    /// Lot ES-2, passe 3 (P2-noyau-textes-02, -07) : chaque interface est lue, en IPv6 comme en IPv4. Une interface
+    /// ou un dossier illisible est nommé non lu, jamais sain ; une interface IPv4 réglée elle-même à 1, sur un poste
+    /// qui ne route pas, est faible (dite, sans correction : raccourci) ; sur un routeur, non.
+    #[test]
+    fn interfaces_lues_une_a_une() {
+        let d = crate::essais::Jetable::nouveau("noyau-interfaces");
+        for (famille, nom, valeur) in [
+            ("ipv4", "eth0", "1\n"),
+            ("ipv4", "lo", "1\n"),
+            ("ipv4", "all", "0\n"),
+            ("ipv4", "wlan0", "x\n"),
+            ("ipv6", "eth0", "0\n"),
+        ] {
+            let dossier = d.join(famille).join("conf").join(nom);
+            std::fs::create_dir_all(&dossier).unwrap();
+            std::fs::write(dossier.join("accept_redirects"), valeur).unwrap();
+        }
+        std::fs::create_dir_all(d.join("ipv4/conf/partie")).unwrap();
+        let mut ipv4 = interfaces_dans(&d, "ipv4");
+        ipv4.lues.sort();
+        assert_eq!(
+            ipv4,
+            Interfaces {
+                lues: vec![("all".into(), 0), ("eth0".into(), 1), ("lo".into(), 1)],
+                non_lues: vec!["net.ipv4.conf.wlan0.accept_redirects".into()],
+            }
+        );
+        assert_eq!(redirections_ipv4(&ipv4.lues), ["eth0"]);
+        // Sans le dossier (IPv6 coupé) : rien ; un dossier qui ne se lit pas : nommé.
+        assert_eq!(interfaces_dans(&d.join("absent"), "ipv6"), Interfaces::default());
+        std::fs::write(d.join("fichier"), "").unwrap();
+        std::fs::create_dir_all(d.join("bloque")).unwrap();
+        std::os::unix::fs::symlink(d.join("fichier"), d.join("bloque/ipv6")).unwrap();
+        assert_eq!(
+            interfaces_dans(&d.join("bloque"), "ipv6").non_lues,
+            ["net.ipv6.conf.*.accept_redirects"]
+        );
+        // Le constat : tout le reste sûr.
+        let sur = |forward: Lu| {
+            move |c: &str| {
+                if c == "net/ipv4/ip_forward" {
+                    return forward;
+                }
+                DURCISSEMENT
+                    .iter()
+                    .find(|d| d.0 == c)
+                    .map(|d| d.1)
+                    .or_else(|| INTERDITS.iter().find(|i| i.0 == c).map(|i| i.2))
+                    .map_or(Lu::NonLu, Lu::Valeur)
+            }
+        };
+        let lues = Interfaces {
+            lues: ipv4.lues.clone(),
+            non_lues: Vec::new(),
+        };
+        let vide = Interfaces::default();
+        let c = noyau_selon(Groupe::Reseau, sur(Lu::Valeur(0)), &vide, &lues);
+        assert_eq!(c.probleme, Some(Niveau::Info), "{}", c.message);
+        assert!(
+            c.message.contains("net.ipv4.conf.eth0.accept_redirects = 1") && !c.message.contains("conf.lo."),
+            "{}",
+            c.message
+        );
+        assert!(c.correctif.is_none(), "raccourci : signalé, pas corrigé");
+        // Un routeur : l'interface ne suit les redirections que si `all` le permet aussi.
+        assert!(
+            noyau_selon(Groupe::Reseau, sur(Lu::Valeur(1)), &vide, &lues)
+                .probleme
+                .is_none()
+        );
+        let c = noyau_selon(Groupe::Reseau, sur(Lu::NonLu), &vide, &lues);
+        assert!(!c.verifie && c.message.contains("net.ipv4.ip_forward"), "{}", c.message);
+        // Une interface IPv6 illisible, ou une interface IPv4 : jamais « corrects ».
+        for (ipv6, ipv4) in [
+            (
+                Interfaces {
+                    lues: Vec::new(),
+                    non_lues: vec!["net.ipv6.conf.eth0.accept_redirects".into()],
+                },
+                vide.clone(),
+            ),
+            (vide.clone(), ipv4.clone()),
+        ] {
+            let c = noyau_selon(Groupe::Reseau, sur(Lu::Valeur(1)), &ipv6, &ipv4);
+            assert!(!c.verifie && c.probleme.is_some(), "{}", c.message);
+            assert!(c.message.contains(".accept_redirects"), "{}", c.message);
+        }
+        // Avec un autre réglage faible : sa correction seule, jamais l'interface.
+        let c = noyau_selon(
+            Groupe::Reseau,
+            |c| {
+                if c == "net/ipv4/tcp_syncookies" {
+                    Lu::Valeur(0)
+                } else {
+                    sur(Lu::Valeur(0))(c)
+                }
+            },
+            &vide,
+            &lues,
+        );
+        let k = c.correctif.expect("la correction du réglage faible");
+        assert!(!k.commandes.concat().contains("eth0"), "{:?}", k.commandes);
+        assert!(c.message.contains("eth0"), "{}", c.message);
     }
 
     /// Chaque correction ajoute ses lignes (jamais le fichier réécrit) : deux règles corrigées ensemble ne
@@ -793,7 +1140,7 @@ mod tests {
             assert!(cle_durcie(cle), "{cle}");
             assert!(valeur_durcie(cle, 0) && !valeur_durcie(cle, 1), "{cle}");
         }
-        let c = juger_noyau(Groupe::Memoire, &reglages_faibles(lu(1, 0)), false, &[]);
+        let c = juger_noyau(&reglages_faibles(lu(1, 0)), false, &[], &[], &[]);
         assert_eq!(c.probleme, Some(Niveau::Info), "{}", c.message);
         assert!(c.message.contains("dev.tty.ldisc_autoload = 1"), "{}", c.message);
         let k = c.correctif.expect("une correction");
@@ -803,6 +1150,11 @@ mod tests {
             k.commandes
         );
         assert_eq!(k.comment_defaire(), crate::machine::Defaire::Protection);
+    }
+
+    /// `juger_io_uring` hors d'un groupe réglé et sans le fichier de la marche à suivre.
+    fn io(lu: std::io::Result<String>, groupe: impl FnOnce() -> std::io::Result<String>) -> Constat {
+        juger_io_uring(lu, groupe, |_| false, || false)
     }
 
     // La forme du lecteur de /proc que `juger_io_uring` attend : aucun groupe réglé (-1).
@@ -816,24 +1168,24 @@ mod tests {
     #[test]
     fn io_uring_reserve_a_un_groupe_dit() {
         use std::io::{Error, ErrorKind};
-        let c = juger_io_uring(Ok("1\n".into()), || Ok("1234\n".into()));
+        let c = io(Ok("1\n".into()), || Ok("1234\n".into()));
         assert!(
             c.message.contains("root") && c.message.contains("1234") && !c.message.contains("ordinaires"),
             "{}",
             c.message
         );
-        let en = crate::langue::en_anglais(|| juger_io_uring(Ok("1".into()), || Ok("1234".into())).message);
+        let en = crate::langue::en_anglais(|| io(Ok("1".into()), || Ok("1234".into())).message);
         assert!(en.contains("group no. 1234"), "{en}");
         for groupe in [
             Ok("-1\n".to_string()),
             Err(Error::from(ErrorKind::PermissionDenied)),
             Ok("x".into()),
         ] {
-            let c = juger_io_uring(Ok("1".into()), || groupe);
+            let c = io(Ok("1".into()), || groupe);
             assert!(c.message.contains("fermé aux programmes ordinaires"), "{}", c.message);
         }
         // 2 : fermé à tous, le groupe n'est pas lu.
-        let c = juger_io_uring(Ok("2".into()), || panic!("groupe lu pour 2"));
+        let c = io(Ok("2".into()), || panic!("groupe lu pour 2"));
         assert!(c.message.contains("fermé aux programmes ordinaires"), "{}", c.message);
     }
 
@@ -843,7 +1195,7 @@ mod tests {
     #[test]
     fn io_uring_propose_jamais_impose() {
         use std::io::{Error, ErrorKind};
-        let c = juger_io_uring(Ok("0\n".into()), sans_groupe);
+        let c = io(Ok("0\n".into()), sans_groupe);
         assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), true), "{}", c.message);
         assert!(c.message.contains("io_uring"), "{}", c.message);
         let k = c.correctif.as_ref().expect("une marche à suivre");
@@ -860,7 +1212,7 @@ mod tests {
                 "droits d'administrateur nécessaires",
             ),
             (
-                crate::langue::en_anglais(|| juger_io_uring(Ok("0".into()), sans_groupe).correctif.unwrap().action),
+                crate::langue::en_anglais(|| io(Ok("0".into()), sans_groupe).correctif.unwrap().action),
                 "delete that file, then restart",
                 "administrator rights needed",
             ),
@@ -877,22 +1229,22 @@ mod tests {
             );
         }
         for ferme in ["1", "2\n"] {
-            let c = juger_io_uring(Ok(ferme.into()), sans_groupe);
+            let c = io(Ok(ferme.into()), sans_groupe);
             assert_eq!(
                 (c.probleme, c.verifie, c.correctif.is_some()),
                 (None, true, false),
                 "{ferme}"
             );
         }
-        let absent = juger_io_uring(Err(Error::from(ErrorKind::NotFound)), sans_groupe);
+        let absent = io(Err(Error::from(ErrorKind::NotFound)), sans_groupe);
         assert_eq!(
             absent.precision,
             crate::modele::Precision::SansObjet(crate::modele::Absence::Plateforme)
         );
         for douteux in [
-            juger_io_uring(Err(Error::from(ErrorKind::PermissionDenied)), sans_groupe),
-            juger_io_uring(Ok("x".into()), sans_groupe),
-            juger_io_uring(Ok("3".into()), sans_groupe),
+            io(Err(Error::from(ErrorKind::PermissionDenied)), sans_groupe),
+            io(Ok("x".into()), sans_groupe),
+            io(Ok("3".into()), sans_groupe),
         ] {
             assert!(!douteux.verifie && douteux.correctif.is_none(), "{}", douteux.message);
         }
@@ -900,6 +1252,64 @@ mod tests {
         // pas avec une protection.
         assert_ne!(IO_URING_VANGUARD, SYSCTL_VANGUARD);
         assert!(!cle_durcie("kernel/io_uring_disabled"));
+    }
+
+    /// Lot ES-2, passe 3 (P2-noyau-textes-05, -06) : io_uring à 1 avec un groupe dont le processus est membre est
+    /// ouvert à ses programmes (Info, la marche proposée) ; à 2 avec le fichier de la marche présent, le chemin du
+    /// retour est rappelé. La marche dit de noter le chemin avant d'essayer.
+    #[test]
+    fn io_uring_membre_et_retour() {
+        let c = juger_io_uring(Ok("1\n".into()), || Ok("1234\n".into()), |g| g == 1234, || false);
+        assert_eq!((c.probleme, c.verifie), (Some(Niveau::Info), true), "{}", c.message);
+        assert!(
+            c.message.contains("1234") && c.message.contains("membre"),
+            "{}",
+            c.message
+        );
+        let k = c.correctif.expect("une marche à suivre");
+        assert!(!k.automatique && k.commandes.is_empty(), "{:?}", k.commandes);
+        assert!(k.action.contains("notez ce chemin avant d'essayer"), "{}", k.action);
+        // Un autre groupe : réservé, sain.
+        let c = juger_io_uring(Ok("1".into()), || Ok("1234".into()), |g| g == 99, || true);
+        assert!(c.probleme.is_none() && c.message.contains("1234"), "{}", c.message);
+        // 2 posé par le fichier de la marche : le retour rappelé ; sans lui, le texte d'avant.
+        let c = juger_io_uring(Ok("2".into()), sans_groupe, |_| true, || true);
+        assert!(c.probleme.is_none(), "{}", c.message);
+        assert!(
+            c.message.contains(IO_URING_VANGUARD) && c.message.contains("supprimer ce fichier"),
+            "{}",
+            c.message
+        );
+        assert!(!io(Ok("2".into()), sans_groupe).message.contains(IO_URING_VANGUARD));
+        crate::langue::en_anglais(|| {
+            let c = juger_io_uring(Ok("1".into()), || Ok("1234".into()), |_| true, || false);
+            assert!(c.message.contains("which you are a member of"), "{}", c.message);
+            assert!(
+                c.correctif.unwrap().action.contains("note this path before trying"),
+                "en"
+            );
+            let c = juger_io_uring(Ok("2".into()), sans_groupe, |_| false, || true);
+            assert!(c.message.contains("delete that file"), "{}", c.message);
+        });
+    }
+
+    /// Lot ES-2, passe 3 (P2-noyau-textes-04) : les libellés de `default` disent ce que fait la valeur faible, sans
+    /// parenthèse emboîtée dans celle du message.
+    #[test]
+    fn libelles_du_noyau() {
+        let libelle = |cle: &str| INTERDITS.iter().find(|d| d.0 == cle).map(|d| d.3).unwrap();
+        let (fr, en) = libelle("net/ipv4/conf/default/accept_redirects");
+        assert!(
+            fr.contains("sans réglage propre") && en.contains("no setting of their own"),
+            "{fr} / {en}"
+        );
+        let (fr, en) = libelle("net/ipv4/conf/default/accept_source_route");
+        assert!(
+            fr.contains("tant que all reste à 0") && en.contains("as long as all stays at 0"),
+            "{fr} / {en}"
+        );
+        let (fr, en) = libelle("dev/tty/ldisc_autoload");
+        assert!(!fr.contains('(') && !en.contains('('), "{fr} / {en}");
     }
 
     #[test]

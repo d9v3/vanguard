@@ -104,9 +104,9 @@ fn cibles() -> Vec<PathBuf> {
 /// chaque installation), scripts de NetworkManager (lancés en root à chaque changement de réseau, sous-dossiers
 /// compris : `man NetworkManager-dispatcher`), réglages de Limine qui écrivent la ligne de démarrage du noyau
 /// (`/usr/lib/limine/limine-common-functions` : `load_config` lit aussi /usr/share/limine-entry-tool.d, en premier, et
-/// exporte toute variable qu'on y écrit, LD_PRELOAD comprise, aux crochets lancés en root) et ses crochets (/etc/boot/hooks/pre.d et post.d, que `run_boot_hooks`
-/// lance en root avant et après chaque noyau installé, depuis limine-entry-tool, limine-install et
-/// limine-snapper-sync), programmes de /usr/local (avant /usr/bin dans le PATH, celui de sudo compris). Leur changement
+/// exporte toute variable qu'on y écrit, LD_PRELOAD comprise, aux crochets lancés en root) et ses crochets
+/// (/etc/boot/hooks/pre.d et post.d, que `run_boot_hooks` lance en root avant et après chaque noyau installé, depuis
+/// limine-entry-tool, limine-install et limine-snapper-sync), programmes de /usr/local (avant /usr/bin dans le PATH, celui de sudo compris). Leur changement
 /// est élevé (`lance_du_code_en_root`). Ne sont pas suivis, dits dans MODELE-DE-MENACE.md : /etc/pacman.conf (son
 /// `HookDir` peut déplacer les crochets de pacman), /etc/kernel/cmdline, /etc/mkinitcpio.conf et mkinitcpio.conf.d (lot
 /// « Intégrité étendue »).
@@ -173,8 +173,8 @@ const LIMINE_INTROUVABLE: &str = "limine.conf";
 
 /// Ce qui est derrière les cibles (dossiers développés d'un niveau, sans leurs sous-dossiers), dans l'ordre : fichiers
 /// ordinaires, liens (pesés par leur cible écrite quand elle n'est pas un fichier ordinaire, `empreinte`) et fichiers
-/// spéciaux (dits, jamais lus). Parmi les cibles qui ne sont pas des dossiers (les emplacements de limine.conf), un même
-/// fichier vu sous deux noms (même périphérique, même inode : une partition vfat, qui ne tient pas compte de la casse)
+/// spéciaux (dits, jamais lus). Parmi les cibles qui ne sont pas des dossiers (les emplacements de limine.conf), un
+/// même fichier vu sous deux noms (même périphérique, même inode : une partition vfat, qui ne tient pas compte de la casse)
 /// n'est compté qu'une fois. Dans un dossier suivi, chaque nom compte : le nom y porte le sens (un service de PAM, une
 /// unité, une commande du PATH), et un nom ajouté vers un contenu déjà suivi est un ajout.
 fn fichiers(cibles: &[PathBuf]) -> Vec<PathBuf> {
@@ -3160,7 +3160,8 @@ mod tests {
         let regle = "/etc/udev/rules.d/99-x.rules".to_string();
         let hosts = "/etc/hosts".to_string();
         let ancienne: Etat = [(hosts.clone(), "b3:aa".to_string())].into();
-        // Les trois sorties d'un même état : le bilan, la fin de « vanguard integrite », la phrase d'ensemble de --json.
+        // Les trois sorties d'un même état : le bilan, la fin de « vanguard integrite », la phrase d'ensemble de
+        // --json.
         let trois = |actuel: &Etat, x: &Expliques| -> [String; 3] {
             let e = comparer(&ancienne, actuel);
             let tout = avec_les_nouveaux_suivis(&e, x.clone());

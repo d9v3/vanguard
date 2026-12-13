@@ -256,10 +256,15 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   en marche à suivre que la personne fait elle-même (Vanguard ne l'applique jamais, « Tout corriger » non plus), avec
   ce que ça casse (ce qui n'a pas de solution de rechange : certaines bases de données, QEMU réglé pour io_uring), les
   droits d'administrateur qu'il faut, la console texte (Ctrl+Alt+F3) si même le terminal ne démarre plus, et comment
-  revenir. io_uring réservé à un groupe (`kernel.io_uring_group`) nomme ce groupe. Un réglage du noyau que Vanguard ne
-  peut pas lire (absent de ce noyau, illisible, dans un conteneur) n'est plus compté correct : aucun lu, la règle est
-  non vérifiée ; certains seulement, une information les nomme. LNX-RES-003 dit maintenant tout ce qu'elle couvre
-  (SYN, redirections ICMP, filtre d'origine, routage par la source).
+  revenir (« notez ce chemin avant d'essayer »). io_uring réservé à un groupe (`kernel.io_uring_group`) nomme ce
+  groupe, et le dit ouvert à vos programmes (information, même marche proposée) si vous en êtes membre ; fermé par le
+  fichier de cette marche, le chemin du retour est rappelé. Un réglage du noyau que Vanguard ne peut pas lire
+  (illisible, non numérique, dans un conteneur) n'est plus compté correct : la règle est non vérifiée et le nomme ; un
+  réglage absent de ce noyau (IPv6 coupé au démarrage, noyau sans Yama) est nommé sans alerte, rien à régler.
+  LNX-RES-003 lit chaque interface réseau, en IPv6 comme en IPv4 (une interface illisible est nommée non lue) ; une
+  interface IPv4 réglée elle-même pour suivre les redirections ICMP, sur un poste qui ne route pas, est signalée sans
+  être corrigée (pas encore : la corriger changerait la commande lancée en administrateur). Elle dit maintenant tout
+  ce qu'elle couvre (SYN, redirections ICMP, filtre d'origine, routage par la source).
 
 ## 7 décembre 2026 : version 0.108.1
 

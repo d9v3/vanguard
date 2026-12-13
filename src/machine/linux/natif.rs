@@ -1018,6 +1018,17 @@ fn chiffre_en(bloc: &Path, profondeur: u8) -> bool {
 /// (absent de /etc/group : le programme est lié à musl, qui ne consulte ni LDAP ni sssd) garde son numéro, comme
 /// `id` le fait ; `None` si la liste ne se lit pas.
 pub(crate) fn groupes() -> Option<Vec<String>> {
+    Some(
+        gids()?
+            .into_iter()
+            .map(|g| nom_du_groupe(g).unwrap_or_else(|| g.to_string()))
+            .collect(),
+    )
+}
+
+/// Les numéros des groupes du processus : le groupe effectif d'abord, puis les autres, chacun une fois ; `None` si la
+/// liste ne se lit pas.
+pub(crate) fn gids() -> Option<Vec<libc::gid_t>> {
     // SAFETY: avec 0 et un pointeur nul, getgroups ne fait que compter, sans rien écrire.
     let n = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
     let mut gids: Vec<libc::gid_t> = vec![0; usize::try_from(n).ok()?];
@@ -1031,7 +1042,6 @@ pub(crate) fn groupes() -> Option<Vec<String>> {
         std::iter::once(principal)
             .chain(gids)
             .filter(|g| vus.insert(*g))
-            .map(|g| nom_du_groupe(g).unwrap_or_else(|| g.to_string()))
             .collect(),
     )
 }

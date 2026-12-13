@@ -42,7 +42,11 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
 - **Le noyau et le micrologiciel.** Vanguard ne charge rien dans le noyau. Il relève les signes d'un rootkit
   (processus cachés, modules du noyau qui se cachent ou non signés), mais un rootkit bien fait peut mentir au
   système qui l'interroge. Secure Boot est vérifié et le micrologiciel (BIOS, UEFI) mis à jour après accord, mais rien
-  ne le surveille en direct.
+  ne le surveille en direct. Le durcissement du noyau proposé (Linux) corrige ses réglages globaux ; le réglage propre
+  d'une interface IPv4 qui suit les redirections ICMP (`net.ipv4.conf.<interface>.accept_redirects = 1`, sur un poste
+  qui ne route pas) est signalé, pas corrigé (raccourci : la corriger changerait la commande lancée en administrateur
+  et ce que le fichier de durcissement admet ; à faire avec un geste relu à part). io_uring n'est jamais coupé par
+  Vanguard : il le propose en marche à suivre.
 - **Une menace nouvelle, encore sans signature.** Les détections reposent surtout sur des listes connues ; ce qui n'y
   est pas encore peut passer. Vanguard complète l'antivirus du système (Microsoft Defender, ClamAV) : il ne le
   remplace pas.
