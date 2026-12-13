@@ -248,10 +248,12 @@ fn lire_proc(racine: &Path, chemin: impl AsRef<Path>) -> Lu {
 /// noyau, avec le témoin (`proc_sys_lu`) : net/ipv4 pour une clé IPv4 ; net pour une clé IPv6 (le noyau retire
 /// net/ipv6 entier quand IPv6 est coupé au démarrage : l'exiger rendrait ce réglage voulu « non vérifié » à
 /// jamais) ; sinon le premier dossier (kernel pour Yama, fs, dev). Un /proc/sys/net caché seul (un tmpfs vide posé
-/// dessus) ne fait plus passer le réseau pour absent.
-/// raccourci : un dossier plus bas caché seul (kernel/yama, net/ipv6 sous un net qui se lit) fait encore dire ses
-/// clés absentes de ce noyau ; il faut pour cela poser un bac à sable autour de Vanguard (même principal) ; à
-/// améliorer avec un témoin propre à chaque dossier si un cas réel le demande.
+/// dessus) ne fait plus passer le réseau pour absent. De plus, le dossier le plus proche de la clé qui existe doit
+/// se lister, non vide (`plus_proche_non_vide`) : net/ipv6 ou kernel/yama vides (un masque posé dessus) ne prouvent
+/// rien ; net/ipv6 retiré (ipv6.disable=1) remonte à net, qui se lit : absent, rien à régler.
+/// raccourci : un faux /proc/sys fabriqué entier (témoin et dossiers non vides, sans la clé) fait encore dire une clé
+/// absente de ce noyau ; il faut pour cela poser un bac à sable autour de Vanguard (même principal) ; à améliorer si
+/// un cas réel le demande.
 fn famille_lue(racine: &Path, chemin: &Path) -> bool {
     let relatif = chemin.strip_prefix(racine).unwrap_or(chemin);
     let mut parties = relatif.components().map(std::path::Component::as_os_str);
@@ -260,7 +262,26 @@ fn famille_lue(racine: &Path, chemin: &Path) -> bool {
         (Some(premier), Some(_)) => racine.join(premier),
         _ => return false,
     };
-    proc_sys_lu(racine) && std::fs::read_dir(famille).is_ok_and(|mut e| e.next().is_some())
+    proc_sys_lu(racine) && non_vide(&famille) && plus_proche_non_vide(racine, chemin)
+}
+
+/// Le dossier se liste et n'est pas vide.
+fn non_vide(dossier: &Path) -> bool {
+    std::fs::read_dir(dossier).is_ok_and(|mut e| e.next().is_some())
+}
+
+/// Le dossier le plus proche de `chemin` qui existe, en remontant jusqu'à `racine`, se liste et n'est pas vide. Un
+/// dossier qui ne s'examine pas (autre erreur qu'« introuvable ») arrête la remontée : rien n'est prouvé.
+fn plus_proche_non_vide(racine: &Path, chemin: &Path) -> bool {
+    let mut dossier = chemin.parent();
+    while let Some(d) = dossier.filter(|d| d.starts_with(racine)) {
+        match std::fs::metadata(d) {
+            Ok(_) => return non_vide(d),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => dossier = d.parent(),
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// /proc/sys se lit sous `racine` : son témoin, `kernel/ostype`, est dans tout noyau Linux. Sans lui (bac à sable
@@ -1360,7 +1381,10 @@ mod tests {
         }
         std::fs::create_dir_all(d.join("kernel")).unwrap();
         std::fs::write(d.join("kernel/ostype"), "Linux\n").unwrap();
+        // Une interface dont la clé manque (partie entre-temps) dans un dossier qui se lit : rien. Vide, son dossier ne
+        // prouverait rien (passe 6, P5-noyau-01) : le noyau n'en montre jamais un.
         std::fs::create_dir_all(d.join("net/ipv4/conf/partie")).unwrap();
+        std::fs::write(d.join("net/ipv4/conf/partie/forwarding"), "0\n").unwrap();
         let mut ipv4 = interfaces_dans(&d, "ipv4");
         ipv4.lues.sort();
         ipv4.forwarding.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1653,6 +1677,50 @@ mod tests {
         );
         let en = crate::langue::en_anglais(|| noyau_dans(Groupe::Memoire, &sans).message);
         assert!(en.contains("for example hidden by a sandbox"), "{en}");
+    }
+
+    /// Lot ES-2, passe 6 (P5-noyau-01) : une clé introuvable n'est absente de ce noyau que si son dossier le plus
+    /// proche qui existe se liste, non vide. net/ipv6 vide (un masque posé dessus) sous un net lisible : le réseau est
+    /// non vérifié, jamais « absent, rien à régler » ; kernel/yama vide : non lu. net/ipv6 retiré (ipv6.disable=1) :
+    /// absent, rien à régler.
+    #[test]
+    fn dossier_plus_bas_cache_non_verifie() {
+        let d = crate::essais::Jetable::nouveau("noyau-plus-bas");
+        let ecrire = |cle: &str, v: &str| {
+            let f = d.join(cle);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, format!("{v}\n")).unwrap();
+        };
+        ecrire("kernel/ostype", "Linux");
+        ecrire("net/ipv4/tcp_syncookies", "1");
+        for cle in ["accept_redirects", "accept_source_route"] {
+            for i in ["all", "default", "lo"] {
+                ecrire(&format!("net/ipv4/conf/{i}/{cle}"), "0");
+            }
+        }
+        ecrire("net/ipv4/conf/default/rp_filter", "2");
+        ecrire("net/ipv4/conf/all/rp_filter", "2");
+        // Sans IPv6 du tout : absent, rien à régler (le constat reste correct).
+        assert_eq!(lire_proc(&d, "net/ipv6/conf/default/accept_redirects"), Lu::Absent);
+        let c = noyau_dans(Groupe::Reseau, &d);
+        assert!(c.probleme.is_none() && c.verifie, "{}", c.message);
+        // net/ipv6 là, mais vide : rien n'est prouvé absent.
+        std::fs::create_dir_all(d.join("net/ipv6")).unwrap();
+        assert_eq!(lire_proc(&d, "net/ipv6/conf/default/accept_redirects"), Lu::Illisible);
+        assert_eq!(
+            interfaces_dans(&d, "ipv6").non_lues,
+            ["net.ipv6.conf.*.accept_redirects"]
+        );
+        let c = noyau_dans(Groupe::Reseau, &d);
+        assert!(
+            !c.verifie && !c.message.contains("Absents de ce noyau"),
+            "{}",
+            c.message
+        );
+        // kernel/yama vide : non lu ; absent seulement si kernel/yama n'existe pas.
+        assert_eq!(lire_proc(&d, "kernel/yama/ptrace_scope"), Lu::Absent);
+        std::fs::create_dir_all(d.join("kernel/yama")).unwrap();
+        assert_eq!(lire_proc(&d, "kernel/yama/ptrace_scope"), Lu::Illisible);
     }
 
     /// Chaque correction ajoute ses lignes (jamais le fichier réécrit) : deux règles corrigées ensemble ne

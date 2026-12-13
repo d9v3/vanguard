@@ -260,7 +260,7 @@ example, finds it, to rebuild it if needed.
   the file of those steps, read again and carrying its line, the way back is recalled (“and any other setting that
   turns it off”). A kernel setting Vanguard
   cannot read (unreadable, not a number, /proc/sys unreadable, for example hidden by a sandbox or a container, or the
-  folder of its family empty) is no longer counted correct:
+  folder of its family, or the closest one to the key, empty) is no longer counted correct:
   the rule is not checked and names it; a feature missing from this kernel (IPv6 turned off at boot, magic keys,
   processor counters) is named with no alert, nothing to set; a missing protection (kernel without Yama, without
   `protected_*`, `ldisc_autoload`, `kptr_restrict` or `tcp_syncookies`) is said “not covered” (information, no fix),

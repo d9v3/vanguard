@@ -269,7 +269,7 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   groupes non lus ou un bilan lancé en root : non vérifié) ; fermé par le fichier de cette marche, relu et portant
   bien sa ligne, le chemin du retour est rappelé (« et tout autre réglage qui le coupe »). Un réglage du noyau que Vanguard ne peut pas lire
   (illisible, non numérique, /proc/sys illisible, par exemple caché par un bac à sable ou un conteneur, ou le dossier
-  de sa famille vide) n'est plus compté correct : la règle
+  de sa famille, ou le plus proche de la clé, vide) n'est plus compté correct : la règle
   est non vérifiée et le nomme ; une fonction absente de ce noyau (IPv6 coupé au démarrage, touches magiques,
   compteurs du processeur) est nommée sans alerte, rien à régler ; une protection absente (noyau sans Yama, sans
   `protected_*`, `ldisc_autoload`, `kptr_restrict` ou `tcp_syncookies`) est dite « non couverte » (information,

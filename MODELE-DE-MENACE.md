@@ -47,9 +47,10 @@ Le détail de chaque menace, menu par menu : [Fonctions de sécurité, menace pa
   interface qui ne route pas elle-même : son `forwarding` à 0) est signalé, pas corrigé (raccourci : la corriger changerait la commande lancée en administrateur
   et ce que le fichier de durcissement admet ; à faire avec un geste relu à part). io_uring n'est jamais coupé par
   Vanguard : il le propose en marche à suivre. Un réglage introuvable n'est dit absent de ce noyau que si /proc/sys
-  et le dossier de sa famille se lisent (net/ipv4, net pour IPv6, kernel, fs, dev) ; raccourci : un dossier plus bas
-  caché seul (kernel/yama, net/ipv6 sous un net lisible, par un bac à sable posé autour de Vanguard) fait encore
-  dire ses réglages absents de ce noyau.
+  et le dossier de sa famille se lisent (net/ipv4, net pour IPv6, kernel, fs, dev), et si le dossier le plus proche
+  de la clé qui existe se liste, non vide (net/ipv6 ou kernel/yama vides, masqués : non vérifiés) ; raccourci : un
+  faux /proc/sys fabriqué entier (par un bac à sable posé autour de Vanguard) fait encore dire un réglage absent de
+  ce noyau.
 - **Une menace nouvelle, encore sans signature.** Les détections reposent surtout sur des listes connues ; ce qui n'y
   est pas encore peut passer. Vanguard complète l'antivirus du système (Microsoft Defender, ClamAV) : il ne le
   remplace pas.
