@@ -2,44 +2,78 @@
 //! Windows la donne à chaque compte ; sous Linux, systemd-resolved ne la donne qu'en root.
 //! Lecture seule : rien n'est vidé.
 
-/// Les noms en mémoire, en minuscules, sans le point final. `Err` : pourquoi ils n'ont pas pu être lus, à montrer.
-pub(crate) fn noms() -> Result<Vec<String>, String> {
+/// Les noms en mémoire et les limites de la lecture. Une entrée perdue n'efface pas les autres.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Cache {
+    pub noms: Vec<String>,
+    pub incomplet: bool,
+}
+
+impl Cache {
+    pub(crate) fn reserve(&self) -> Option<&'static str> {
+        self.incomplet.then_some(crate::tr!(
+            "Mémoire DNS lue en partie. Seuls les noms lisibles ont pu être comparés.",
+            "DNS cache partially read. Only readable names could be compared."
+        ))
+    }
+}
+
+/// Noms en minuscules, sans le point final. Une erreur empêche toute comparaison.
+pub(crate) fn noms() -> Result<Cache, String> {
     // Un nom que le hosts envoie nulle part (le blocage de Vanguard, ou celui de la personne) n'a mené à rien : sous
     // Windows, la mémoire DNS le garde pourtant comme demandé.
     let bloques = crate::protection::sites_bloques::noms_bloques_ici();
-    let mut noms: Vec<String> = lire()?
+    let mut cache = lire()?;
+    cache.noms = cache
+        .noms
         .into_iter()
         .map(|n| n.trim_end_matches('.').to_lowercase())
         .filter(|n| !n.is_empty() && !bloques.contains(n))
         .collect();
-    noms.sort();
-    noms.dedup();
-    Ok(noms)
+    cache.noms.sort();
+    cache.noms.dedup();
+    Ok(cache)
 }
 
 /// La réponse de DumpCache (systemd-resolved, protocole varlink) : les noms des entrées de chaque interface. `None` :
 /// une erreur, ou une réponse qui n'en est pas une ; `Some(Err(…))` : l'erreur nommée par systemd-resolved.
 #[cfg(any(target_os = "linux", test))]
-fn lire_dump(reponse: &str) -> Option<Result<Vec<String>, String>> {
+fn lire_dump(reponse: &str) -> Option<Result<Cache, String>> {
     let v: serde_json::Value = serde_json::from_str(reponse).ok()?;
     if let Some(erreur) = v.get("error").and_then(serde_json::Value::as_str) {
         return Some(Err(erreur.to_string()));
     }
-    let noms = v
-        .get("parameters")?
-        .get("dump")?
-        .as_array()?
-        .iter()
-        .filter_map(|interface| interface.get("cache")?.as_array())
-        .flatten()
-        .filter_map(|entree| entree.get("key")?.get("name")?.as_str().map(String::from))
-        .collect();
-    Some(Ok(noms))
+    let mut cache = Cache::default();
+    for interface in v.get("parameters")?.get("dump")?.as_array()? {
+        let Some(entrees) = interface.get("cache").and_then(serde_json::Value::as_array) else {
+            cache.incomplet = true;
+            continue;
+        };
+        for entree in entrees {
+            match entree.pointer("/key/name").and_then(serde_json::Value::as_str) {
+                Some(nom) if !nom.is_empty() => cache.noms.push(nom.to_string()),
+                _ => cache.incomplet = true,
+            }
+        }
+    }
+    Some(Ok(cache))
+}
+
+/// La limite inclut le zéro final de varlink. Une coupure juste après un JSON valide reste une coupure.
+#[cfg(any(target_os = "linux", test))]
+fn reponse(prise: impl std::io::Read, limite: u64) -> Option<String> {
+    use std::io::{BufRead, BufReader};
+    let mut octets = Vec::new();
+    BufReader::new(prise.take(limite)).read_until(0, &mut octets).ok()?;
+    if octets.pop() != Some(0) {
+        return None;
+    }
+    String::from_utf8(octets).ok()
 }
 
 #[cfg(target_os = "linux")]
-fn lire() -> Result<Vec<String>, String> {
-    use std::io::{Read, Write};
+fn lire() -> Result<Cache, String> {
+    use std::io::Write;
     const SOCKET: &str = "/run/systemd/resolve/io.systemd.Resolve.Monitor";
     let pas_de_resolved = || {
         crate::tr!(
@@ -69,21 +103,7 @@ fn lire() -> Result<Vec<String>, String> {
     prise
         .write_all(b"{\"method\":\"io.systemd.Resolve.Monitor.DumpCache\"}\0")
         .map_err(|_| pas_de_resolved())?;
-    // Une réponse varlink finit par un octet nul ; bornée à 32 Mo, une mémoire DNS en fait bien moins.
-    let mut reponse = Vec::new();
-    let mut morceau = vec![0u8; 65_536];
-    while !reponse.ends_with(&[0]) && reponse.len() < 32 << 20 {
-        match prise.read(&mut morceau) {
-            Ok(0) | Err(_) => break,
-            // Plus que le morceau donné : une lecture fausse, la réponse s'arrête là (et se relit incomplète).
-            Ok(n) => match morceau.get(..n) {
-                Some(lu) => reponse.extend_from_slice(lu),
-                None => break,
-            },
-        }
-    }
-    let texte = String::from_utf8_lossy(reponse.strip_suffix(&[0]).unwrap_or(&reponse)).into_owned();
-    match lire_dump(&texte) {
+    match reponse(prise, 32 << 20).as_deref().and_then(lire_dump) {
         Some(Ok(noms)) => Ok(noms),
         Some(Err(e)) if e.contains("Authentication") || e.contains("PermissionDenied") => Err(en_root()),
         Some(Err(e)) if e.contains("MethodNotFound") => Err(crate::tr!(
@@ -103,7 +123,7 @@ fn lire() -> Result<Vec<String>, String> {
 #[cfg(windows)]
 // FFI de dnsapi : DnsGetCacheDataTable et DnsFree.
 #[allow(unsafe_code)]
-fn lire() -> Result<Vec<String>, String> {
+fn lire() -> Result<Cache, String> {
     use std::ffi::c_void;
 
     /// DNS_CACHE_ENTRY (dnsapi) : une entrée de la mémoire, chaînée à la suivante.
@@ -128,7 +148,7 @@ fn lire() -> Result<Vec<String>, String> {
     // Bien au-delà de ce que garde d'ordinaire la mémoire DNS de Windows : une borne de durée, pas un tri.
     const MAILLONS: usize = 65_536;
     let mut entree: *mut Entree = std::ptr::null_mut();
-    let mut noms = Vec::new();
+    let mut cache = Cache::default();
     // SAFETY: DnsGetCacheDataTable (fonction de dnsapi sans documentation publique, la même depuis Windows XP, que
     // ipconfig /displaydns emploie) rend une liste chaînée allouée par Windows, ou rien. Chaque entrée est lue une fois,
     // son nom (chaîne terminée par un zéro) copié, puis le nom et l'entrée rendus par DnsFree, comme le font les outils
@@ -149,19 +169,29 @@ fn lire() -> Result<Vec<String>, String> {
         while !entree.is_null() && vues.len() < MAILLONS && vues.insert(entree.addr()) {
             let suivante = (*entree).suivante;
             let nom = (*entree).nom;
-            if !nom.is_null() {
+            if nom.is_null() {
+                cache.incomplet = true;
+            } else {
                 let mut fin = 0;
                 while fin < 1024 && *nom.add(fin) != 0 {
                     fin += 1;
                 }
-                noms.push(String::from_utf16_lossy(std::slice::from_raw_parts(nom, fin)));
+                if fin == 0 || fin == 1024 {
+                    cache.incomplet = true;
+                } else if let Ok(n) = String::from_utf16(std::slice::from_raw_parts(nom, fin)) {
+                    cache.noms.push(n);
+                } else {
+                    cache.incomplet = true;
+                }
                 DnsFree(nom.cast(), A_PLAT);
             }
             DnsFree(entree.cast(), A_PLAT);
             entree = suivante;
         }
     }
-    Ok(noms)
+    // Après une borne ou une boucle, ne pas déréférencer le maillon restant.
+    cache.incomplet |= !entree.is_null();
+    Ok(cache)
 }
 
 #[cfg(test)]
@@ -177,10 +207,10 @@ mod tests {
             {"protocol":"llmnr","cache":[]}]}}"#;
         assert_eq!(
             lire_dump(texte),
-            Some(Ok(vec![
-                "exemple.invalid".to_string(),
-                "Serveur.Exemple.invalid.".to_string()
-            ]))
+            Some(Ok(Cache {
+                incomplet: false,
+                noms: vec!["exemple.invalid".to_string(), "Serveur.Exemple.invalid.".to_string()]
+            }))
         );
         assert_eq!(
             lire_dump(r#"{"error":"io.systemd.InteractiveAuthenticationRequired"}"#),
@@ -190,11 +220,53 @@ mod tests {
         assert_eq!(lire_dump(r#"{"parameters":{}}"#), None);
     }
 
+    #[test]
+    fn cache_dns_mixte() {
+        for erreur in [
+            "{}",
+            r#"{"cache":null}"#,
+            r#"{"cache":[{}]}"#,
+            r#"{"cache":[{"key":{"name":5}}]}"#,
+            r#"{"cache":[{"key":{"name":""}}]}"#,
+        ] {
+            let texte = format!(
+                r#"{{"parameters":{{"dump":[{erreur},{{"cache":[{{"key":{{"name":"exemple.invalid"}}}}]}}]}}}}"#
+            );
+            let cache = lire_dump(&texte).unwrap().unwrap();
+            assert_eq!(cache.noms, ["exemple.invalid"]);
+            assert!(cache.incomplet, "{erreur}");
+        }
+    }
+
+    #[test]
+    fn cache_dns_vide_ou_incomplet() {
+        let vide = lire_dump(r#"{"parameters":{"dump":[{"cache":[]}]}}"#).unwrap().unwrap();
+        assert!(vide.noms.is_empty() && !vide.incomplet);
+        let incomplet = lire_dump(r#"{"parameters":{"dump":[{"cache":[{}]}]}}"#)
+            .unwrap()
+            .unwrap();
+        assert!(incomplet.noms.is_empty() && incomplet.incomplet);
+    }
+
+    #[test]
+    fn trame_dns_terminee() {
+        assert_eq!(reponse(&b"{}\0"[..], 3).as_deref(), Some("{}"));
+        assert!(reponse(&b"{}"[..], 3).is_none());
+        assert!(reponse(&b"\xff\0"[..], 2).is_none());
+    }
+
+    #[test]
+    fn trame_dns_bornee() {
+        let mut entree = &b"{}\0"[..];
+        assert!(reponse(&mut entree, 2).is_none());
+        assert_eq!(entree, b"\0");
+    }
+
     /// La vraie mémoire (Windows sous Wine, Linux sans root ici) : une réponse ou une raison, jamais un plantage.
     #[test]
     fn memoire_lue_ou_raison_dite() {
         match noms() {
-            Ok(noms) => assert!(noms.iter().all(|n| !n.ends_with('.') && *n == n.to_lowercase())),
+            Ok(cache) => assert!(cache.noms.iter().all(|n| !n.ends_with('.') && *n == n.to_lowercase())),
             Err(raison) => assert_ne!(raison, ""),
         }
     }

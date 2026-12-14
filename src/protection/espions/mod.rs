@@ -460,6 +460,21 @@ fn age_montre(age: Duration) -> String {
     }
 }
 
+fn comparer_dns(r: &mut Releve, ind: &Indicateurs, cache: &crate::protection::memoire_dns::Cache) {
+    if let Some(raison) = cache.reserve() {
+        r.non_verifie(raison);
+    } else if cache.noms.is_empty() {
+        r.non_verifie(tr!(
+            "Mémoire DNS vide, aucun nom comparé.",
+            "DNS cache empty, no names compared."
+        ));
+    } else {
+        r.verifies = r.verifies.saturating_add(1);
+        r.dns_lu = true;
+    }
+    memoire_espions(r, ind, &cache.noms);
+}
+
 /// Le relevé de l'écran : la liste d'Échap (téléchargée si besoin), les connexions et la mémoire DNS, puis le système.
 /// Rend aussi l'âge de la copie d'Échap quand elle a servi.
 fn relever_ecran() -> (Releve, Option<Duration>) {
@@ -497,11 +512,7 @@ fn relever_ecran() -> (Releve, Option<Duration>) {
             None => r.non_verifie(tr!("connexions illisibles", "connections unreadable")),
         }
         match crate::protection::memoire_dns::noms() {
-            Ok(noms) => {
-                r.verifies = r.verifies.saturating_add(1);
-                r.dns_lu = true;
-                memoire_espions(&mut r, ind, &noms);
-            }
+            Ok(cache) => comparer_dns(&mut r, ind, &cache),
             Err(raison) => r.non_verifie(trf!(
                 "mémoire DNS non vérifiée : {raison}",
                 "DNS cache not checked: {raison}"
@@ -909,6 +920,29 @@ mod tests {
             juger(&r),
             (Some(Niveau::Eleve), "Signes sérieux d'un logiciel espion.".into())
         );
+    }
+
+    #[test]
+    fn alerte_dns_meme_sur_lecture_partielle() {
+        let mut r = Releve {
+            echap: LectureEchap::Complete,
+            ..Releve::default()
+        };
+        let cache = crate::protection::memoire_dns::Cache {
+            noms: vec!["www.vendeur.example".into()],
+            incomplet: true,
+        };
+        comparer_dns(&mut r, &indicateurs(), &cache);
+        assert_eq!(r.trouvailles.len(), 1);
+        assert_eq!((r.dns_lu, r.verifies, r.non_verifies.len()), (false, 0, 1));
+        assert_eq!(rien_indicateurs(&r), None);
+        let mut vide = Releve::default();
+        comparer_dns(
+            &mut vide,
+            &indicateurs(),
+            &crate::protection::memoire_dns::Cache::default(),
+        );
+        assert_eq!((vide.dns_lu, vide.verifies, vide.non_verifies.len()), (false, 0, 1));
     }
 
     #[test]
