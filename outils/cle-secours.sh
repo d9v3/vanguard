@@ -181,11 +181,17 @@ a_install_wim() { # inventaire déjà contrôlé
   [[ $'\n'$1$'\n' == *$'\tsources/install.wim\n'* || $'\n'$1$'\n' == *$'/sources/install.wim\n'* ]]
 }
 
+# Garder le dernier Mio de la dernière commande, y compris en cas d’échec.
+# pipefail propage aussi le code de wimlib.
+journal_wim() {
+  mkdir -p -- "$ETAT" || return 1
+  wimlib-imagex "$@" 2>&1 | tail -c 1048576 >"$ETAT/wimlib.log"
+}
+
 # Les métadonnées du premier morceau ne garantissent pas la lecture des autres.
 verifier_morceaux() {
   [[ -f $1/install.swm ]] || return 1
-  mkdir -p -- "$ETAT" || return 1
-  wimlib-imagex verify "$1/install.swm" --ref="$1/install*.swm" >>"$ETAT/wimlib.log" 2>&1
+  journal_wim verify "$1/install.swm" --ref="$1/install*.swm"
 }
 
 # Partition WIN11 comparée à l'image : chaque fichier (sauf install.wim) présent à la même taille, les morceaux .swm
@@ -448,6 +454,10 @@ preparer_windows() { # dossier
   if [[ -e $prep ]]; then
     [[ -d $prep && ! -L $prep ]] || erreur "cache Windows inattendu."
     local ancien
+    for ancien in "$d"/windows-ancien.????????; do
+      [[ ! -e $ancien && ! -L $ancien ]] ||
+        erreur "Un cache est déjà conservé dans $ancien. Déplacez-le hors de ce dossier puis relancez."
+    done
     ancien=$(mktemp -d "$d/windows-ancien.XXXXXXXX") || erreur "cache impossible à écarter."
     mv -T -- "$prep" "$ancien/cache" || erreur "cache impossible à écarter."
     echo "Ancien cache conservé dans $ancien/cache." >&2
@@ -457,8 +467,7 @@ preparer_windows() { # dossier
     echo "Windows : install.wim découpé en morceaux de $MORCEAU_MIO Mio (quelques minutes)…" >&2
     7z e -y -o"$prep" "$iso" 'sources/install.wim' >/dev/null
     [[ -f $prep/install.wim ]] || erreur "install.wim ne s'extrait pas de l'image de Windows."
-    mkdir -p -- "$ETAT" || erreur "journal de wimlib inaccessible."
-    wimlib-imagex split "$prep/install.wim" "$prep/install.swm" "$MORCEAU_MIO" >>"$ETAT/wimlib.log" 2>&1 || erreur "découpage impossible (journal : $ETAT/wimlib.log)."
+    journal_wim split "$prep/install.wim" "$prep/install.swm" "$MORCEAU_MIO" || erreur "découpage impossible (journal : $ETAT/wimlib.log)."
     rm -f "$prep/install.wim"
     verifier_morceaux "$prep" ||
       erreur "les morceaux de install.wim ne se relisent pas."
@@ -727,7 +736,12 @@ ecrire() { # disque dossier
   fi
   sync
   # Une clé neuve, que l'auteur vient d'effacer : adoptée par cet ordinateur (deployer.sh refuse un jeton inconnu).
-  ((reference_ok)) || erreur "fichiers remis, référence VTOYEFI non confirmée. Clé non adoptée."
+  if ((!reference_ok)); then
+    local conseil
+    printf -v conseil 'Vérifier les droits et la place dans %q. Après contrôle indépendant de la clé et du démarrage, si tout est voulu, lancer outils/deployer.sh --accepter-cle %q puis, après réussite, outils/cle-secours.sh --accepter-vtoyefi.' "$REFERENCES_VTOYEFI" "$cle"
+    avertir "Clé non adoptée, référence VTOYEFI non confirmée" "$conseil"
+    erreur "fichiers remis, référence VTOYEFI non confirmée. Clé non adoptée. $conseil"
+  fi
   outils/deployer.sh --accepter-cle "$cle"
   lsblk -o NAME,SIZE,FSTYPE,LABEL,PARTLABEL,MOUNTPOINTS "$disque"
 }
@@ -858,7 +872,22 @@ SANS_VTOYEFI="SANS_VTOYEFI"
 reference_vtoyefi() { # disque : le chemin de sa référence, ou rien (numéro de série illisible)
   local serie
   serie=$(lsblk -dno SERIAL "$1" 2>/dev/null) || return 0
-  [[ $serie =~ ^[A-Za-z0-9._-]+$ && $serie != . && $serie != .. ]] && echo "$REFERENCES_VTOYEFI/$serie"
+  [[ $serie =~ [^[:space:]] && $serie != *$'\n'* ]] || return 0
+  local simple empreinte
+  simple=$(LC_ALL=C tr -cd 'A-Za-z0-9._-' <<<"$serie") || return 0
+  if [[ $serie == "$simple" && $simple != . && $simple != .. ]]; then
+    echo "$REFERENCES_VTOYEFI/$simple"
+    return 0
+  fi
+  empreinte=$(printf '%s' "$serie" | sha256sum) || return 0
+  local ref=$REFERENCES_VTOYEFI/@${empreinte%% *}
+  # Les anciennes séries filtrées pouvaient se confondre. Les consulter
+  # uniquement en lecture, sans jamais remplacer la référence d’une autre clé.
+  if [[ ${2:-} == lecture && ! -e $ref && ! -L $ref && -n $simple && $simple != . && $simple != .. &&
+    ( -e $REFERENCES_VTOYEFI/$simple || -L $REFERENCES_VTOYEFI/$simple ) ]]; then
+    ref=$REFERENCES_VTOYEFI/$simple
+  fi
+  echo "$ref"
   return 0
 }
 ecrire_reference() { # chemin contenu
@@ -886,7 +915,7 @@ noter_vtoyefi() { # disque version empreinte [référence déjà déterminée]
 }
 controler_vtoyefi() { # disque version empreinte : 1 si elle a changé ou ne se lit plus (dit)
   local ref
-  ref=$(reference_vtoyefi "$1")
+  ref=$(reference_vtoyefi "$1" lecture)
   if [[ -z $ref ]]; then
     echo "✖ Démarrage VTOYEFI : numéro de série absent ou inutilisable."
     return 1

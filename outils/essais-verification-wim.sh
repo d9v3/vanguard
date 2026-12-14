@@ -43,3 +43,12 @@ rm "$banc/windows-test/install.swm" "$banc/windows-test/install2.swm"
 [[ $(preparer_windows "$banc") == "$banc/windows-test" ]]
 [[ -s $banc/windows-test/install2.swm ]]
 echo "✔ Morceaux en cache et sur la copie"
+(
+  wimlib-imagex() { head -c 1100000 /dev/zero; echo fin; return 1; }
+  if verifier_morceaux "$banc/windows-test"; then erreur "échec masqué par le journal"; fi
+  (($(stat -c %s "$ETAT/wimlib.log") <= 1048576)) || erreur "journal sans limite"
+  grep -aq fin "$ETAT/wimlib.log"
+)
+rm "$banc/windows-test/install.swm" "$banc/windows-test/install2.swm"
+if (preparer_windows "$banc"); then erreur "ancien cache accumulé"; fi
+echo "✔ Limites du cache et du journal"

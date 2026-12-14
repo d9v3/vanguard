@@ -32,10 +32,27 @@ if (mv() { return 0; }; noter_vtoyefi disque 2 xyz); then erreur "relecture omis
 if controler_vtoyefi disque 2 xyz; then erreur "référence vide remplacée"; fi
 [[ ! -s $ref ]]
 grep -q -- '--accepter-vtoyefi' "$banc/alertes"
-point_cle() { echo simulé; }
+cle_connue() { echo simulé; }
 disque_de() { echo disque; }
 vtoyefi_de() { echo '? absente'; }
 accepter_vtoyefi
 [[ $(cat "$ref") == "$SANS_VTOYEFI" ]]
 controler_vtoyefi disque '?' absente
 echo "✔ Écriture et comparaison de la référence"
+(
+  # shellcheck disable=SC2329 # appelée par reference_vtoyefi
+  lsblk() { echo 'fic:tive'; }
+  echo '3 original' >"$ref"
+  controler_vtoyefi disque 3 original || erreur "ancienne référence perdue"
+  if controler_vtoyefi disque 3 autre; then erreur "ancienne référence ignorée"; fi
+  noter_vtoyefi disque 4 neuve
+  [[ $(cat "$ref") == '3 original' ]]
+  controler_vtoyefi disque 4 neuve
+)
+(
+  # shellcheck disable=SC2329 # appelée par point_cle
+  cle_connue() { return 3; }
+  if (accepter_vtoyefi) >"$banc/inconnue" 2>&1; then erreur "clé inconnue acceptée"; fi
+  grep -q 'jeton inconnu' "$banc/inconnue"
+)
+echo "✔ Référence ancienne et refus avant adoption"
