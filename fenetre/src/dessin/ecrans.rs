@@ -616,15 +616,27 @@ fn changements_liste(appli: &mut Appli, ui: &mut Ui, v: &changements::Vue) {
     let mut voir = None;
     carte(ui, 20, |ui| {
         ui.set_width(ui.available_width());
-        if v.lignes.is_empty() {
-            ui.label(texte(
-                crate::tr!(
-                    "Vanguard n'a encore rien changé.",
-                    "Vanguard has not changed anything yet."
-                ),
-                14.0,
-                p.doux,
-            ));
+        if v.lignes.is_empty() && v.illisibles == 0 && v.plus_anciens == 0 {
+            if v.releve_sain() && v.total == Some(0) {
+                ui.label(texte(
+                    crate::tr!(
+                        "Vanguard n'a encore rien changé.",
+                        "Vanguard has not changed anything yet."
+                    ),
+                    14.0,
+                    p.doux,
+                ));
+            } else {
+                signale(
+                    ui,
+                    p.jaune,
+                    crate::tr!(
+                        "Aucun changement lisible dans le relevé.",
+                        "No readable changes in the record."
+                    ),
+                    14.0,
+                );
+            }
         }
         for (i, l) in v.lignes.iter().enumerate() {
             if i > 0 {
@@ -637,7 +649,7 @@ fn changements_liste(appli: &mut Appli, ui: &mut Ui, v: &changements::Vue) {
                     Etat::Annulable | Etat::EnPlace | Etat::Fait => p.bon,
                     _ => p.discret,
                 };
-                ui.label(RichText::new(l.etat.nom()).font(moyenne(12.0)).color(couleur));
+                signale(ui, couleur, l.etat.nom(), 12.0);
             });
             ui.label(texte(&l.texte, 14.0, p.encre));
             if l.douteuse {
@@ -1409,6 +1421,85 @@ fn guide(appli: &mut Appli, ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn peindre_changements(json: &str, sombre: bool) -> Vec<(String, Color32)> {
+        use crate::couleurs::{Base, Choix, Jeu, Theme, Vif};
+        use eframe::egui::{self, Shape};
+        let v = changements::lire(json.as_bytes()).unwrap();
+        let ctx = egui::Context::default();
+        super::super::polices(&ctx);
+        let theme = Theme::depuis_sombre(sombre);
+        let mut choix = Choix::du_prereglage(Base::Vanguard, theme);
+        let fond = Jeu::de(theme, None).neutres.surface;
+        choix.poser(Vif::Bon, fond);
+        choix.poser(Vif::Jaune, fond);
+        let p = super::super::palette_de(&Jeu::de(theme, Some(&choix)), sombre);
+        super::super::appliquer_palette(&ctx, p, sombre);
+        assert_eq!((p.bon, p.jaune), (p.surface, p.surface));
+        let mut appli = Appli::pour_captures();
+        let mut sortie = ctx.run_ui(egui::RawInput::default(), |ui| changements_liste(&mut appli, ui, &v));
+        sortie.textures_delta.clear();
+        sortie
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                Shape::Text(t) => Some((t.galley.job.text.clone(), t.galley.job.sections.first()?.format.color)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn le_releve_illisible_ne_se_dit_pas_vide() {
+        for anglais in [false, true] {
+            crate::langue::choisir(Some(anglais));
+            let phrase = crate::tr!(
+                "Vanguard n'a encore rien changé.",
+                "Vanguard has not changed anything yet."
+            );
+            for (json, vide) in [
+                (r#"{"releve":"intact","total":0,"changements":[]}"#, true),
+                (r#"{"releve":"absent","total":0,"changements":[]}"#, true),
+                (r#"{"releve":"intact","total":1,"changements":[7]}"#, false),
+                (r#"{"releve":"intact","total":0,"changements":[7]}"#, false),
+                (r#"{"releve":"intact","total":1,"changements":[]}"#, false),
+                (r#"{"releve":"intact","total":0,"changements":null}"#, false),
+                (r#"{"releve":"intact","total":0}"#, false),
+                (r#"{"releve":"intact","changements":[]}"#, false),
+                (r#"{"releve":"in\u001b[2Ktact","total":0,"changements":[]}"#, false),
+            ] {
+                let textes = peindre_changements(json, true);
+                assert_eq!(textes.iter().any(|(t, _)| t == phrase), vide, "{json} : {textes:?}");
+            }
+        }
+        crate::langue::choisir(Some(false));
+    }
+
+    #[test]
+    fn la_ligne_douteuse_ne_dessine_pas_le_bouton_de_remise() {
+        let texte = crate::tr!("Remettre comme avant", "Restore as before");
+        for (origine, offert) in [(None, true), (Some("hors-vanguard"), false)] {
+            let json = serde_json::json!({"releve":"intact","total":1,"changements":[
+                {"etat":"annulable","origine":origine,"geste":{"sorte":"voir-annulation","jeton":"00112233445566778899aabbccddeeff"}}
+            ]});
+            let textes = peindre_changements(&json.to_string(), true);
+            assert_eq!(textes.iter().any(|(t, _)| t == texte), offert, "{textes:?}");
+        }
+    }
+
+    #[test]
+    fn les_etats_du_releve_sont_ecrits_a_l_encre() {
+        for sombre in [true, false] {
+            let textes = peindre_changements(
+                r#"{"releve":"intact","total":2,"changements":[{"etat":"annulable"},{"etat":"echoue"}]}"#,
+                sombre,
+            );
+            for etat in [Etat::Annulable, Etat::Echoue] {
+                let couleur = textes.iter().find(|(t, _)| t == etat.nom()).map(|(_, c)| *c);
+                assert_eq!(couleur, Some(pal().encre), "{textes:?}");
+            }
+        }
+    }
 
     /// G2, dans la vraie page : le thème en vigueur est le choix coché, l'autre ne l'est pas ; chaque choix à deux
     /// options (Thème, Langue, Animations) en a exactement un de coché, et le jeu de couleurs en vigueur aussi. Les
