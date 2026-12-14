@@ -96,6 +96,7 @@ pub(super) struct Releve {
     /// verte ne dit « rien ne correspond ».
     pub connexions_lues: bool,
     pub dns_lu: bool,
+    pub echap_partielle: bool,
     /// Une liste vide ne suffit pas si des processus sont cachés ou si X11 permet une autre lecture.
     pub clavier_verifie: bool,
 }
@@ -456,7 +457,13 @@ fn relever_ecran() -> (Releve, Option<Duration>) {
     let mut r = Releve::default();
     let echap = echap::indicateurs(true, echap::AGE_ECRAN);
     let (ind, age) = match echap {
-        Ok((ind, age)) => (Some(ind), Some(age)),
+        Ok((ind, age)) => {
+            if let Some(raison) = ind.reserve() {
+                r.echap_partielle = true;
+                r.non_verifie(raison);
+            }
+            (Some(ind), Some(age))
+        }
         Err(raison) => {
             r.non_verifie(trf!(
                 "liste d'Échap non vérifiée : {raison}",
@@ -496,6 +503,9 @@ fn relever_ecran() -> (Releve, Option<Duration>) {
 
 /// La ligne « rien ne correspond » des serveurs et sites : seulement pour ce qui a vraiment été comparé à la liste.
 fn rien_indicateurs(r: &Releve, echap_lue: bool) -> Option<&'static str> {
+    if r.echap_partielle {
+        return None;
+    }
     match (echap_lue, r.connexions_lues, r.dns_lu) {
         (true, true, true) => Some(tr!(
             "Aucune connexion ni aucun nom demandé ne correspond à la liste.",
@@ -516,7 +526,7 @@ fn rien_indicateurs(r: &Releve, echap_lue: bool) -> Option<&'static str> {
 /// La ligne « rien » des logiciels de surveillance : (texte, coche verte). Sans la liste d'Échap, les noms n'ont été
 /// comparés qu'aux logiciels que Vanguard connaît lui-même : une information, pas une coche.
 fn rien_programmes(r: &Releve, echap_lue: bool) -> Option<(String, bool)> {
-    if r.programmes_vus == 0 {
+    if r.programmes_vus == 0 || r.echap_partielle {
         return None;
     }
     Some(if echap_lue {
@@ -743,7 +753,11 @@ fn constats_avec(ind: Result<&Indicateurs, &String>, systeme: fn(&mut Releve, Op
         )),
     }
     systeme(&mut r, ind.ok());
-    constats_de(&r)
+    let mut constats = constats_de(&r);
+    if let Some(raison) = ind.ok().and_then(Indicateurs::reserve) {
+        constats.push(impossible(CAT, &raison));
+    }
+    constats
 }
 
 /// Les constats d'un relevé : un par trouvaille ; sinon « aucun signe » avec les points non vérifiés ; sinon, rien
@@ -985,6 +999,19 @@ mod tests {
         let raison = "aucune copie récente".to_string();
         let c = constats_avec(Err(&raison), systeme);
         assert!(c[0].message.contains("1 point(s) non vérifié(s)"), "{}", c[0].message);
+    }
+
+    #[test]
+    fn pas_de_coche_si_echap_partielle() {
+        let r = Releve {
+            echap_partielle: true,
+            programmes_vus: 3,
+            connexions_lues: true,
+            dns_lu: true,
+            ..Releve::default()
+        };
+        assert!(rien_indicateurs(&r, true).is_none());
+        assert!(rien_programmes(&r, true).is_none());
     }
 
     #[test]

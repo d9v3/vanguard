@@ -197,6 +197,9 @@ pub(crate) struct Indicateurs {
     sites: HashMap<String, String>,
     produits: HashMap<String, String>,
     pub entrees: usize,
+    sans_nom: usize,
+    ignorees: usize,
+    actualisation: Option<String>,
 }
 
 /// Ce que la liste a donné pour un nom ou une adresse.
@@ -209,6 +212,26 @@ pub(crate) enum Genre {
 }
 
 impl Indicateurs {
+    /// Une ancienne copie peut encore servir à détecter, sans pour autant tout dédouaner.
+    pub(super) fn reserve(&self) -> Option<String> {
+        let mut raisons = Vec::new();
+        if self.sans_nom > 0 || self.ignorees > 0 {
+            raisons.push(trf!(
+                "Liste d'Échap partielle. Fiches sans nom : {}. Lignes ou valeurs ignorées : {}.",
+                "Partial Échap list. Unnamed entries: {}. Lines or values skipped: {}.",
+                self.sans_nom,
+                self.ignorees
+            ));
+        }
+        if let Some(raison) = &self.actualisation {
+            raisons.push(trf!(
+                "Mise à jour incomplète de la liste d'Échap ({raison}).",
+                "Échap list update incomplete ({raison})."
+            ));
+        }
+        (!raisons.is_empty()).then(|| raisons.join(" "))
+    }
+
     /// Une adresse IP sur la liste. Une adresse IPv4 vue par une prise IPv6 (« ::ffff:192.0.2.1 ») est comparée sous
     /// sa forme IPv4, celle de la liste.
     pub(crate) fn ip(&self, ip: IpAddr) -> Option<(&str, Genre)> {
@@ -482,15 +505,14 @@ fn hote(ligne: &str) -> &str {
 
 /// Les indicateurs d'une liste lue ; `None` si elle est trop petite pour être celle d'Échap.
 pub(super) fn indicateurs_de(entrees: &[Entree]) -> Option<Indicateurs> {
-    let mut ind = Indicateurs {
-        entrees: entrees.len(),
-        ..Indicateurs::default()
-    };
+    let mut ind = Indicateurs::default();
     for e in entrees {
         let nom = crate::ui::affichable(e.nom.trim());
-        if nom.is_empty() {
+        if nom.trim().is_empty() {
+            ind.sans_nom = ind.sans_nom.saturating_add(1);
             continue;
         }
+        ind.entrees = ind.entrees.saturating_add(1);
         for d in e.domaines.iter().filter_map(|d| domaine(d)) {
             if !PLATEFORMES.contains(&d.as_str()) && !ecarte(&d) && !partage(&d) {
                 ind.serveurs.entry(d).or_insert_with(|| nom.clone());
@@ -534,16 +556,19 @@ pub(super) fn indicateurs_de(entrees: &[Entree]) -> Option<Indicateurs> {
 /// sinon, la copie gardée seulement, jamais de réseau (le bilan), et pas au-delà de `age_max`. `Err` : pourquoi elle
 /// ne sert pas, prêt à suivre « liste d'Échap non vérifiée : ».
 pub(crate) fn indicateurs(telecharger: bool, age_max: Duration) -> Result<(Indicateurs, Duration), String> {
+    let mut actualisation = None;
     let (octets, age) = if telecharger && !crate::parametres::hors_ligne() {
         use crate::protection::abuse_ch::Echec;
         // Validée avant de remplacer la copie : une page de blocage reçue avec un 200 ne l'efface pas.
-        crate::cache::liste(demande(), ("echap", "ioc.yaml"), FRAICHE, |o| du_fichier(o).is_some())
-            .resultat(false)
-            .map_err(|e| match e {
-                Echec::Reponse(code) => trf!("GitHub a répondu {code}", "GitHub answered {code}"),
-                Echec::SansReponse => tr!("pas d'Internet ?", "no Internet?").to_string(),
-                autre => autre.raison(),
-            })?
+        let liste = crate::cache::liste(demande(), ("echap", "ioc.yaml"), FRAICHE, |o| du_fichier(o).is_some());
+        // resultat() rend la copie précédente même après un refus de la nouvelle.
+        let expliquer = |e| match e {
+            Echec::Reponse(code) => trf!("GitHub a répondu {code}", "GitHub answered {code}"),
+            Echec::SansReponse => tr!("pas d'Internet ?", "no Internet?").to_string(),
+            autre => autre.raison(),
+        };
+        actualisation = liste.manque.map(expliquer);
+        liste.resultat(false).map_err(expliquer)?
     } else {
         copie_gardee()
             .map_err(|r| {
@@ -590,9 +615,8 @@ pub(crate) fn indicateurs(telecharger: bool, age_max: Duration) -> Result<(Indic
         )
         .to_string()
     };
-    let texte = std::str::from_utf8(&octets).map_err(|_| illisible())?;
-    let lecture = lire_yaml(texte).ok_or_else(illisible)?;
-    let ind = indicateurs_de(&lecture.entrees).ok_or_else(illisible)?;
+    let mut ind = de_la_copie(&octets).ok_or_else(illisible)?;
+    ind.actualisation = actualisation;
     Ok((ind, age))
 }
 
@@ -607,7 +631,15 @@ pub(crate) fn demande() -> crate::http::Demande<'static> {
 
 /// Les indicateurs d'un fichier reçu, s'il se lit en entier comme la liste d'Échap.
 fn du_fichier(octets: &[u8]) -> Option<Indicateurs> {
-    indicateurs_de(&lire_yaml(std::str::from_utf8(octets).ok()?)?.entrees)
+    de_la_copie(octets).filter(|i| i.ignorees == 0 && i.sans_nom == 0)
+}
+
+/// Le cache peut contenir une liste partielle acceptée par une version antérieure.
+fn de_la_copie(octets: &[u8]) -> Option<Indicateurs> {
+    let lecture = lire_yaml(std::str::from_utf8(octets).ok()?)?;
+    let mut ind = indicateurs_de(&lecture.entrees)?;
+    ind.ignorees = lecture.ignorees;
+    Some(ind)
 }
 
 /// Les comptes d'un fichier reçu (entrées, serveurs, adresses, sites), par le même lecteur que le programme : les
@@ -707,6 +739,35 @@ mod tests {
         assert_eq!(l.entrees.len(), 2);
         assert_eq!(l.entrees[1].nom, "");
         assert_eq!(l.ignorees, 1);
+    }
+
+    #[test]
+    fn fiches_sans_nom_et_lignes_perdues() {
+        use std::fmt::Write;
+        let mut liste = String::new();
+        for i in 0..ENTREES_MIN {
+            writeln!(liste, "- name: Produit{i}\n  c2:\n    domains:").unwrap();
+            for j in 0..3 {
+                writeln!(liste, "    - r{i}-{j}.example.com").unwrap();
+            }
+        }
+        let propre = du_fichier(liste.as_bytes()).unwrap();
+        assert_eq!(propre.entrees, ENTREES_MIN);
+        assert_eq!(propre.reserve(), None);
+        let courte = liste.replacen("- name: Produit0", "-", 1);
+        // Les 19 autres dépassent le minimum de 50 domaines à elles seules.
+        assert!(de_la_copie(courte.as_bytes()).is_none());
+        for fin in ["-\n", "\tligne\n"] {
+            let partielle = format!("{liste}{fin}");
+            assert!(comptes(partielle.as_bytes()).is_none());
+            let ind = de_la_copie(partielle.as_bytes()).unwrap();
+            assert_eq!(ind.entrees, ENTREES_MIN);
+            assert!(ind.reserve().unwrap().contains('1'));
+            assert!(ind.nom("r0-0.example.com").is_some());
+        }
+        let mut precedente = propre;
+        precedente.actualisation = Some("refus".into());
+        assert!(precedente.reserve().unwrap().contains("refus"));
     }
 
     #[test]
