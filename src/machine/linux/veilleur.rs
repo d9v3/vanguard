@@ -4347,6 +4347,9 @@ fn juger_etat(
                     e.rancon_gels
                 ));
             } else if let Some(r) = &e.rancon_sans {
+                // La veille n'a pas démarré : elle manque et les fichiers ne sont pas vérifiés.
+                rancon_manque = true;
+                rancon_doute = true;
                 ajouter(trf!(
                     "Veille anti-rançongiciel voulue mais inactive : {r}.",
                     "Ransomware watch wanted but inactive: {r}."
@@ -4377,10 +4380,15 @@ fn juger_etat(
                     e.pids_geles.len()
                 ));
             }
+            // La veille voulue mais absente vaut une alerte moyenne, même si son démarrage a échoué.
             // En pause, sans fins de prises, avec des pertes ou des listes manquantes : une partie n'est pas vérifiée.
             // Le signe n'est donc pas vert (la note ne change pas), comme pour la protection en temps réel coupée.
             if rancon_manque {
-                alerte(CAT, Niveau::Moyen, texte)
+                let base = alerte(CAT, Niveau::Moyen, texte);
+                Constat {
+                    verifie: base.verifie && !rancon_doute,
+                    ..base
+                }
             } else if rancon_doute {
                 Constat {
                     verifie: false,
@@ -6521,6 +6529,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
+    #[test]
+    fn veille_rancon_indisponible_jamais_verte() {
+        use voulues::Verdict as V;
+        let e = Etat {
+            rancon_sans: Some("inotify indisponible".into()),
+            ..etat_vivant()
+        };
+        let c = juger_etat(&V::Voulue, Some(true), Some(&e), true, Some(true), None, &V::Voulue);
+        assert_eq!(c.probleme, Some(Niveau::Moyen), "{}", c.message);
+        assert!(!c.verifie, "{}", c.message);
+        assert!(c.message.contains("inotify indisponible"), "{}", c.message);
+    }
+
     /// La veille anti-rançongiciel voulue et notée, mais absente du veilleur (sa note effacée avant un redémarrage) :
     /// dite, jamais tue ; l'état douteux : pas de signe vert.
     #[test]
@@ -6537,6 +6558,7 @@ mod tests {
             &V::CoupeeHors(Some("2026-10-01".into())),
         );
         assert_eq!(c.probleme, Some(Niveau::Moyen), "{}", c.message);
+        assert!(c.verifie, "{}", c.message);
         let c = juger_etat(
             &V::Voulue,
             Some(true),
