@@ -731,7 +731,7 @@ fn index_plein_coupe_les_grosses_d_abord() {
     assert!(serde_json::to_vec(&riche).unwrap().len() > FICHE_NPM_GROSSE);
     i.fiches.push(riche);
     assert!(serde_json::to_vec(&i).unwrap().len() > usize::try_from(INDEX_OCTETS_MAX).unwrap());
-    i.borner_en_octets(maintenant);
+    i.borner_en_octets(maintenant, INDEX_OCTETS_MAX);
     assert!(serde_json::to_vec(&i).unwrap().len() <= usize::try_from(INDEX_OCTETS_MAX).unwrap());
     let restees = i.fiches.iter().filter(|f| !f.id.contains('F')).count();
     assert_eq!(
@@ -840,6 +840,57 @@ fn recherche_inventee() -> projets::Recherche {
         ],
         ..projets::Recherche::default()
     }
+}
+
+/// Une liste utilisable peut contenir des lignes illisibles. Elles ne désignent
+/// aucune fiche à demander, mais limitent quand même le jugement hors ligne.
+#[test]
+fn lignes_npm_ecartees_au_bilan() {
+    let dossier = "essai-osv-lignes-npm";
+    propre(dossier);
+    let (_, liste, index) = lieux(dossier);
+    std::fs::create_dir_all(crate::socle::dossier_local().join(dossier)).unwrap();
+    let maintenant = crate::cache::maintenant_signe();
+    garder_index_au(index, &mut IndexNpm::neuf(maintenant));
+    let mut recherche = recherche_inventee();
+    recherche.fichiers.retain(|(p, _)| p.ends_with("package-lock.json"));
+    assert_eq!(recherche.fichiers.len(), 1);
+    let mut lignes = liste_inventee(40, &[]);
+    for n in 0..=2 {
+        assert_eq!(mesurer_liste_npm(&lignes).unwrap().entrees, 40);
+        crate::cache::garder_derivee(liste, &lignes).unwrap();
+        let source = || source_npm(liste, index, &Rafraichi::RIEN);
+        let Source::Lue(b) = source() else {
+            panic!("liste lisible")
+        };
+        assert_eq!((b.restantes, b.ecartees), (0, n));
+        let juger = || {
+            crate::machine::chaine_dev::juger(&recherche, &mut |eco| {
+                assert_eq!(eco, Ecosysteme::Npm);
+                source()
+            })
+        };
+        for (c, un, plusieurs) in [
+            (juger(), "1 ligne illisible", "2 lignes illisibles"),
+            (
+                crate::langue::en_anglais(juger),
+                "1 unreadable line",
+                "2 unreadable lines",
+            ),
+        ] {
+            assert_eq!(c.len(), 1);
+            assert_eq!(c[0].verifie, n == 0, "{}", c[0].message);
+            if n > 0 {
+                assert!(
+                    c[0].message.contains(if n == 1 { un } else { plusieurs }),
+                    "{}",
+                    c[0].message
+                );
+            }
+        }
+        lignes.extend_from_slice(b"\nligne-invalide\n");
+    }
+    propre(dossier);
 }
 
 /// De bout en bout : les copies rafraîchies au bilan (serveur local), puis le jugement sur elles seules. Chaque
@@ -1079,7 +1130,10 @@ fn hors_ligne_rien_ne_part() {
     let c = crate::machine::chaine_dev::juger(&recherche_inventee(), &mut |eco| {
         source_sous(eco, exports, liste, index, &Rafraichi::RIEN)
     });
-    assert!(c.iter().all(|c| !c.verifie), "copies absentes : réserve");
+    assert!(
+        !c.is_empty() && c.iter().all(|c| !c.verifie),
+        "copies absentes : réserve"
+    );
     println!("hors-ligne-verifie");
 }
 
@@ -1718,7 +1772,7 @@ fn ligne_ancienne_rendue_lue() {
         panic!("index lu")
     };
     assert!(
-        b.refus.iter().any(|r| r.contains("1 fiches MAL- sans paquet de npm")),
+        b.refus.iter().any(|r| r.contains("1 fiche MAL- sans paquet de npm")),
         "{:?}",
         b.refus
     );
@@ -1741,6 +1795,39 @@ fn ligne_ancienne_rendue_lue() {
     let duree = debut.elapsed();
     eprintln!("a_lire, 233 000 lignes : {duree:?} (binaire d'essai, non optimisé)");
     assert!(duree < Duration::from_secs(10), "{duree:?}");
+}
+
+/// Si les deux fiches les plus récentes tiennent tout juste sans la mention « plein »,
+/// l'écriture exige une coupe de plus. Avec la place exacte, elle les garde toutes deux.
+#[test]
+fn index_plein_compte_la_mention() {
+    let maintenant = 1_800_000_000;
+    let mut i = IndexNpm::neuf(maintenant);
+    i.fiches = (1..=3)
+        .map(|n| FicheNpm {
+            id: format!("MAL-2026-{n}"),
+            ligne: maintenant - n,
+            retiree: true,
+            touches: Vec::new(),
+        })
+        .collect();
+    let taille = |i: &IndexNpm| u64::try_from(serde_json::to_vec(i).unwrap().len()).unwrap();
+    let mut deux = i.clone();
+    deux.fiches.pop();
+    let sans_mention = taille(&deux);
+    deux = i.clone();
+    deux.garder_les_plus_recentes(2, maintenant);
+    let juste = taille(&deux);
+    assert!(sans_mention < juste && juste < taille(&i));
+    let mut exact = i.clone();
+    exact.borner_en_octets(maintenant, juste);
+    assert_eq!(exact, deux);
+
+    i.borner_en_octets(maintenant, sans_mention);
+    assert!(taille(&i) <= sans_mention, "index encore trop grand après la coupe");
+    assert_eq!(i.fiches, &deux.fiches[..1]);
+    assert_eq!(i.depuis, maintenant - 1);
+    assert_eq!(i.refait.map(|r| r.raison), Some(RaisonRefait::Plein));
 }
 
 /// Relecture de FM-4 (npm-5) : l'index borné reste lu au bilan suivant (même avec un trou ancien qui tient `jusqu_a`
