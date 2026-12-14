@@ -403,14 +403,22 @@ fn edge(i: &Installe, v: Version, f: &Faits) -> Verdict {
         return a_jour(derniere, "Microsoft", lu.age);
     }
     let ecart = derniere.majeur().saturating_sub(v.majeur());
-    let recente = stable
-        .publiee
-        .is_none_or(|p| f.maintenant.signed_duration_since(p) < EDGE_DEPLOIEMENT);
-    if recente && ecart <= 1 {
-        return Verdict::EnCours(trf!(
-            "déploiement de la {derniere} en cours",
-            "rollout of {derniere} in progress"
-        ));
+    if ecart <= 1 {
+        let Some(publiee) = stable.publiee else {
+            return sans_source("Microsoft", tr!("date de publication absente", "release date missing"));
+        };
+        if publiee > f.maintenant {
+            return sans_source(
+                "Microsoft",
+                tr!("date de publication future", "release date in the future"),
+            );
+        }
+        if f.maintenant.signed_duration_since(publiee) < EDGE_DEPLOIEMENT {
+            return Verdict::EnCours(trf!(
+                "déploiement de la {derniere} en cours",
+                "rollout of {derniere} in progress"
+            ));
+        }
     }
     Verdict::Depassee {
         derniere,
@@ -578,15 +586,22 @@ fn office(i: &Installe, v: Version, f: &Faits) -> Verdict {
         .map(|x| x.version)
         .filter(|x| *x < canal.derniere)
         .max();
-    let en_cours = derniere
-        .and_then(|d| d.disponible)
-        .is_some_and(|d| aujourd_hui.signed_duration_since(d) < OFFICE_DEPLOIEMENT);
-    if en_cours && precedente.is_some_and(|p| v >= p) {
-        return Verdict::EnCours(trf!(
-            "déploiement de la {} en cours",
-            "rollout of {} in progress",
-            canal.derniere
-        ));
+    if precedente.is_some_and(|p| v >= p)
+        && let Some(disponible) = derniere.and_then(|d| d.disponible)
+    {
+        if disponible > aujourd_hui {
+            return sans_source(
+                "Microsoft",
+                tr!("date de publication future", "release date in the future"),
+            );
+        }
+        if aujourd_hui.signed_duration_since(disponible) < OFFICE_DEPLOIEMENT {
+            return Verdict::EnCours(trf!(
+                "déploiement de la {} en cours",
+                "rollout of {} in progress",
+                canal.derniere
+            ));
+        }
     }
     depassee(canal.derniere)
 }
@@ -649,14 +664,34 @@ fn java(d: Distribution, v: Version, f: &Faits) -> Verdict {
     let Some(derniere) = derniere else {
         return sans_source(SOURCE, tr!("dernière version illisible", "unreadable latest version"));
     };
-    simple(
+    if derniere.majeur() != v.majeur() {
+        return sans_source(
+            SOURCE,
+            &trf!(
+                "version {derniere} incompatible avec la branche {nom}",
+                "version {derniere} does not belong to branch {nom}"
+            ),
+        );
+    }
+    // Un retard reste démontré. Atteindre la dernière version ne prouve pas
+    // que la branche reçoit encore des correctifs.
+    match simple(
         v.tronquee(3),
         Ok(Lu {
             valeur: derniere,
             age: lu.age,
         }),
         SOURCE,
-    )
+    ) {
+        Verdict::AJour { .. } if branche.finie.is_none() => sans_source(
+            SOURCE,
+            &trf!(
+                "dernière version {derniere} atteinte, maintenance de la branche {nom} inconnue",
+                "latest version {derniere} reached, maintenance status of branch {nom} unknown"
+            ),
+        ),
+        verdict => verdict,
+    }
 }
 
 #[allow(
@@ -955,6 +990,90 @@ pub(crate) mod tests {
                 source: "Microsoft"
             }
         );
+    }
+
+    #[test]
+    fn version_java_de_la_bonne_branche() {
+        let i = installe(
+            Produit::Java(Distribution::Temurin),
+            "21.0.1",
+            Branche::Release,
+            Plateforme::X64,
+        );
+        for version in ["17.0.2+2", "22.0.1+3"] {
+            let mut f = faits(Systeme::Windows);
+            f.eol.as_mut().unwrap().valeur[0].branches[0].derniere = Some(version.into());
+            let verdict = juger(&i, &f);
+            assert!(matches!(verdict, Verdict::NonVerifie(_)), "{verdict:?}");
+            assert!(raison(&verdict).contains("21") && raison(&verdict).contains("endoflife.date"));
+        }
+    }
+
+    #[test]
+    fn version_java_connue_maintenance_inconnue() {
+        let mut f = faits(Systeme::Windows);
+        f.eol.as_mut().unwrap().valeur[0].branches[0].finie = None;
+        let comparer = |version| {
+            let i = installe(
+                Produit::Java(Distribution::Temurin),
+                version,
+                Branche::Release,
+                Plateforme::X64,
+            );
+            juger(&i, &f)
+        };
+        assert!(est_depassee(&comparer("21.0.12")));
+        for version in ["21.0.13", "21.0.14"] {
+            let verdict = comparer(version);
+            assert!(matches!(verdict, Verdict::NonVerifie(_)), "{verdict:?}");
+            assert!(raison(&verdict).contains("21.0.13") && raison(&verdict).contains("maintenance"));
+        }
+    }
+
+    #[test]
+    fn deploiement_edge_exige_une_date_recente() {
+        let comparer = |age: Option<i64>| {
+            let mut f = faits(Systeme::Windows);
+            f.edge.as_mut().unwrap().valeur[0].publiee = age.map(|s| f.maintenant - chrono::TimeDelta::seconds(s));
+            juger(
+                &installe(Produit::Edge, "155.0.4283.61", Branche::Release, Plateforme::X64),
+                &f,
+            )
+        };
+        for age in [None, Some(-1)] {
+            let verdict = comparer(age);
+            assert!(matches!(verdict, Verdict::NonVerifie(_)), "{verdict:?}");
+            assert!(raison(&verdict).contains("Microsoft"));
+        }
+        for age in [0, 259_199] {
+            assert!(matches!(comparer(Some(age)), Verdict::EnCours(_)));
+        }
+        assert!(est_depassee(&comparer(Some(259_200))));
+    }
+
+    #[test]
+    fn deploiement_office_exige_une_date_recente() {
+        let comparer = |age| {
+            let mut f = faits(Systeme::Windows);
+            f.office.as_mut().unwrap().valeur[0].versions[0].disponible =
+                Some(f.maintenant.date() - chrono::TimeDelta::days(age));
+            juger(
+                &installe(
+                    Produit::Office,
+                    "16.0.20430.20182",
+                    Branche::Canal("Current".into()),
+                    Plateforme::X64,
+                ),
+                &f,
+            )
+        };
+        let verdict = comparer(-1);
+        assert!(matches!(verdict, Verdict::NonVerifie(_)), "{verdict:?}");
+        assert!(raison(&verdict).contains("Microsoft"));
+        for age in [0, 6] {
+            assert!(matches!(comparer(age), Verdict::EnCours(_)));
+        }
+        assert!(est_depassee(&comparer(7)));
     }
 
     #[test]
