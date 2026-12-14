@@ -590,7 +590,18 @@ fn port_ferme_verifie(en_premier: Option<bool>) -> Result<(), &'static str> {
 /// Fait le geste préparé, puis le note avec de quoi l'annuler. `Ok` : ce qui a été fait (vérifié ou non) ; `Err` : ce
 /// qui a échoué (noté aussi).
 pub(crate) fn faire(m: &Menace, pret: Pret, automatique: bool) -> Result<Fait, Echec> {
-    const OU: &str = "blocage/faire";
+    faire_avec_releve(m, pret, automatique).0
+}
+
+/// Une preuve peut avoir été recueillie même si le blocage échoue ensuite.
+#[derive(Clone, Copy)]
+pub(super) enum ReleveBlocage {
+    SansObjet,
+    Incomplet,
+    Note,
+}
+
+pub(super) fn faire_avec_releve(m: &Menace, pret: Pret, automatique: bool) -> (Result<Fait, Echec>, ReleveBlocage) {
     // La preuve d'abord, avant tout geste : ce que l'arrêt et la quarantaine vont effacer. Ce qui ne se lit pas y
     // est dit « impossible », et le geste se fait quand même (défensif d'abord).
     let preuve = preuve::relever(
@@ -598,6 +609,16 @@ pub(crate) fn faire(m: &Menace, pret: Pret, automatique: bool) -> Result<Fait, E
         &m.cle,
         crate::modele::evenement::Source::Blocage,
     );
+    let releve = match preuve.preuve() {
+        None => ReleveBlocage::SansObjet,
+        Some(p) if p.impossible.is_empty() && preuve.evenement().is_some() => ReleveBlocage::Note,
+        Some(_) => ReleveBlocage::Incomplet,
+    };
+    (faire_apres_releve(m, pret, automatique, preuve), releve)
+}
+
+fn faire_apres_releve(m: &Menace, pret: Pret, automatique: bool, preuve: preuve::PreuveFaite) -> Result<Fait, Echec> {
+    const OU: &str = "blocage/faire";
     let note = |annulation: Option<Annulation>| Blocage {
         id: changements::nouvel_id(),
         cle: m.cle.clone(),

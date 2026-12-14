@@ -196,7 +196,7 @@ pub(crate) fn defaut(t: Type) -> Vec<Etape> {
 /// Une suite tient-elle le plancher du blocage tout seul (une menace certaine, en automatique) ? Bloquer, puis
 /// prévenir (un geste fait tout seul est toujours dit après coup) ; le rançongiciel est gelé avant l'arrêt (le gel
 /// arrête le chiffrement pendant la preuve). Le reste se choisit : la coupure des connexions déjà ouvertes vers une
-/// adresse ou un port fait partie du geste Bloquer lui-même (R1), elle ne se retire pas avec l'étape.
+/// adresse sous Linux fait partie du geste Bloquer lui-même (R1), elle ne se retire pas avec l'étape.
 pub(crate) fn plancher_tenu(t: Type, s: &[Etape]) -> bool {
     let ou = |e: Etape| s.iter().position(|x| *x == e);
     let (Some(bloquer), Some(prevenir)) = (ou(Etape::Bloquer), ou(Etape::Prevenir)) else {
@@ -345,7 +345,7 @@ pub(crate) enum Cible {
 pub(crate) enum Plan {
     /// Fait à son tour.
     Faire,
-    /// Fait par le geste Bloquer de la même suite (la preuve relevée juste avant lui, les connexions coupées avec lui).
+    /// Prévu avec Bloquer. Seul le déroulement de la suite peut en donner le résultat.
     AvecBloquer(&'static str),
     /// Sans objet ici : sauté, et c'est dit.
     SansObjet(&'static str),
@@ -358,7 +358,7 @@ pub(crate) enum Plan {
     clippy::match_same_arms,
     reason = "un cas par geste et par cible, lu dans l'ordre : les fusionner mêlerait les gardes"
 )]
-pub(crate) fn planifier(s: &[Etape], c: Cible, surveillance_ici: bool, bloquer_possible: bool) -> Vec<(Etape, Plan)> {
+pub(crate) fn planifier(s: &[Etape], c: Cible, linux: bool, bloquer_possible: bool) -> Vec<(Etape, Plan)> {
     let bloquer = s.iter().position(|e| *e == Etape::Bloquer).filter(|_| bloquer_possible);
     let coupe_le_reseau = s.contains(&Etape::CouperReseau);
     s.iter()
@@ -367,8 +367,8 @@ pub(crate) fn planifier(s: &[Etape], c: Cible, surveillance_ici: bool, bloquer_p
             let plan = match (e, c) {
                 (Etape::CouperReseau, Cible::Programme { en_marche: true, .. }) if bloquer.is_some_and(|b| b < i) => {
                     Plan::SansObjet(tr!(
-                        "arrêté juste avant : plus rien à couper",
-                        "stopped just before: nothing left to cut"
+                        "aucune coupure après la tentative de blocage",
+                        "no network cut after the blocking attempt"
                     ))
                 }
                 (Etape::CouperReseau, Cible::Programme { en_marche: true, .. }) => Plan::Faire,
@@ -382,14 +382,14 @@ pub(crate) fn planifier(s: &[Etape], c: Cible, surveillance_ici: bool, bloquer_p
                 )),
                 (Etape::Bloquer | Etape::Prevenir, _) => Plan::Faire,
                 (Etape::Preuve, _) if bloquer.is_some() => Plan::AvecBloquer(tr!(
-                    "relevée par Bloquer, juste avant son geste",
-                    "recorded by Block, right before its action"
+                    "relevé prévu avec Bloquer",
+                    "collection planned with Block"
                 )),
                 (Etape::Preuve, _) => Plan::Faire,
                 (Etape::Suspendre, Cible::Programme { en_marche: true, .. }) if bloquer.is_some_and(|b| b < i) => {
                     Plan::SansObjet(tr!(
-                        "arrêté juste avant : plus rien à suspendre",
-                        "stopped just before: nothing left to suspend"
+                        "aucune suspension après la tentative de blocage",
+                        "no suspension after the blocking attempt"
                     ))
                 }
                 (Etape::Suspendre, Cible::Programme { en_marche: true, .. }) => Plan::Faire,
@@ -397,34 +397,40 @@ pub(crate) fn planifier(s: &[Etape], c: Cible, surveillance_ici: bool, bloquer_p
                     "aucun processus en marche à suspendre",
                     "no running process to suspend"
                 )),
-                (Etape::CouperConnexions, Cible::Adresse | Cible::Port) if bloquer.is_some() => {
-                    Plan::AvecBloquer(tr!(
-                        "coupées juste après la règle, avec elle",
-                        "cut right after the rule, with it"
-                    ))
-                }
+                (Etape::CouperConnexions, Cible::Adresse) if !linux => Plan::SansObjet(tr!(
+                    "pas de coupure des connexions existantes sur ce système",
+                    "existing connections are not cut on this system"
+                )),
+                (Etape::CouperConnexions, Cible::Adresse) if bloquer.is_some() => Plan::AvecBloquer(tr!(
+                    "coupure prévue après la pose de la règle",
+                    "cut planned after adding the rule"
+                )),
                 (Etape::CouperConnexions, Cible::Adresse) => Plan::Faire,
+                (Etape::CouperConnexions, Cible::Programme { en_marche: false, .. }) => Plan::SansObjet(tr!(
+                    "aucun processus en marche à couper",
+                    "no running process to cut"
+                )),
                 (Etape::CouperConnexions, Cible::Programme { .. }) if bloquer.is_some() => Plan::AvecBloquer(tr!(
-                    "un programme gelé n'envoie plus rien ; arrêté, ses connexions se ferment",
-                    "a frozen program sends nothing more; stopped, its connections close"
+                    "fermeture prévue à l'arrêt du programme",
+                    "expected to close when the program stops"
                 )),
                 (Etape::CouperConnexions, Cible::Programme { .. }) if coupe_le_reseau => Plan::SansObjet(tr!(
-                    "coupées par « Couper le réseau du programme », dans le même geste",
-                    "cut by “Cut the program's network”, in the same action"
+                    "coupure prévue dans le même geste que « Couper le réseau du programme »",
+                    "cut planned as part of the same action as “Cut the program's network”"
                 )),
                 (Etape::CouperConnexions, Cible::Programme { .. }) => Plan::SansObjet(tr!(
                     "seules, les connexions d'un programme se coupent avec « Couper le réseau du programme » : ajoutez-le à la suite",
                     "on their own, a program's connections are cut by “Cut the program's network”: add it to the suite"
                 )),
                 (Etape::CouperConnexions, Cible::Port) => Plan::SansObjet(tr!(
-                    "seules, celles d'un port se coupent avec la règle qui le ferme (Bloquer)",
-                    "on their own, a port's connections are cut with the rule that closes it (Block)"
+                    "la règle du port ne coupe pas les connexions existantes",
+                    "the port rule does not cut existing connections"
                 )),
                 (Etape::CouperConnexions, Cible::Reglage) => Plan::SansObjet(tr!(
                     "aucune connexion désignée",
                     "no connection designated"
                 )),
-                (Etape::Surveiller, Cible::Programme { empreinte: true, .. }) if surveillance_ici => Plan::Faire,
+                (Etape::Surveiller, Cible::Programme { empreinte: true, .. }) if linux => Plan::Faire,
                 (Etape::Surveiller, Cible::Programme { empreinte: true, .. }) => Plan::SansObjet(tr!(
                     "Linux seulement pour l'instant",
                     "Linux only for now"
@@ -472,6 +478,48 @@ mod tests {
     use super::*;
     use Etape::*;
     use serde_json::json;
+
+    #[test]
+    fn bilan_plan_sans_coupure() {
+        let etapes = [Bloquer, CouperConnexions];
+        for (cible, linux) in [(Cible::Adresse, false), (Cible::Port, false), (Cible::Port, true)] {
+            let p = planifier(&etapes, cible, linux, true);
+            assert!(matches!(p[1].1, Plan::SansObjet(_)), "{p:?}");
+        }
+        assert!(matches!(
+            planifier(&etapes, Cible::Adresse, true, true)[1].1,
+            Plan::AvecBloquer(_)
+        ));
+    }
+
+    #[test]
+    fn bilan_plan_sans_processus() {
+        let fini = Cible::Programme {
+            en_marche: false,
+            empreinte: true,
+        };
+        let p = planifier(&[CouperReseau, CouperConnexions], fini, true, false);
+        assert_eq!(p[1].1, p[0].1);
+        assert!(matches!(
+            planifier(&[Bloquer, CouperConnexions], fini, true, true)[1].1,
+            Plan::SansObjet(_)
+        ));
+    }
+
+    #[test]
+    fn bilan_plan_avant_arret() {
+        let prog = Cible::Programme {
+            en_marche: true,
+            empreinte: false,
+        };
+        let p = planifier(&[Bloquer, Suspendre, CouperReseau], prog, true, true);
+        for (_, plan) in &p[1..] {
+            assert!(
+                matches!(plan, Plan::SansObjet(r) if !r.contains(tr!("arrêté", "stopped"))),
+                "{plan:?}"
+            );
+        }
+    }
 
     /// Les défauts : le rançongiciel, dans l'ordre de `rancongiciel::reponse` ; chacun tient le plancher (la suite
     /// par défaut est toujours permise en automatique) ; chaque type en a un, la famille et le lancement refusé aussi.
@@ -646,10 +694,10 @@ mod tests {
         assert!(matches!(p[0].1, Plan::SansObjet(_)));
         assert!(matches!(p[1].1, Plan::SansObjet(_)));
         assert_eq!(p[2].1, Plan::Faire);
-        // Le port d'un serveur d'IA : ses connexions se coupent avec la règle qui le ferme, pas seules.
+        // Le port d'un serveur d'IA : la pose d'une règle ne prouve aucune coupure.
         assert!(matches!(
             planifier(&[Bloquer, CouperConnexions], Cible::Port, true, true)[1].1,
-            Plan::AvecBloquer(_)
+            Plan::SansObjet(_)
         ));
         assert!(matches!(
             planifier(&[CouperConnexions], Cible::Port, true, true)[0].1,
