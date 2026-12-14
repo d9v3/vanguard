@@ -275,11 +275,13 @@ impl Vue {
 }
 
 /// Les marques d'une baisse dans un état écrit par le programme, en français et en anglais (la lecture de secours).
-const MOTS_DE_BAISSE: [&str; 16] = [
+const MOTS_DE_BAISSE: [&str; 18] = [
     "illisible",
     "unreadable",
     "en pause",
     "paused",
+    "auto indisponible",
+    "auto unavailable",
     "à l'arrêt",
     "stopped",
     "relâché",
@@ -430,6 +432,8 @@ mod tests {
         assert_eq!(a("désactivé", "allume"), Allure::Eteint);
         assert_eq!(a("en pause", "allume"), Allure::Degrade);
         assert_eq!(a("en pause", "option"), Allure::Degrade);
+        assert_eq!(a("un clic (auto indisponible)", "allume"), Allure::Degrade);
+        assert_eq!(a("one click (auto unavailable)", "allume"), Allure::Degrade);
     }
 
     /// La lecture de secours (un programme sans le champ) : une coupure est éteinte, une baisse dite en mots est
@@ -450,6 +454,7 @@ mod tests {
             ("settings unreadable", Allure::Degrade),
             ("allumé, à l'arrêt", Allure::Degrade),
             ("on, stopped", Allure::Degrade),
+            ("un clic à confirmer", Allure::Nuance),
             ("quelque chose", Allure::Nuance),
             ("", Allure::Nuance),
         ] {
