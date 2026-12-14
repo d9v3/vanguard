@@ -79,8 +79,8 @@ pub(crate) fn venu_d_un_autre_compte(variables: bool, session: Option<u32>) -> O
 /// de cela n'a à tourner avec tous les droits dans le processus, chaque geste d'administrateur est demandé à part.
 /// Refusés quand Vanguard est déjà élevé depuis un compte ordinaire (`droits_demandables`) ; là où ce compte n'existe
 /// pas (root seul, Windows sans UAC), le refus ne protégerait rien : l'outil tourne, avec l'avertissement.
-pub(crate) fn optimiser_refuse(eleve: bool, demandables: bool) -> bool {
-    eleve && demandables
+pub(crate) fn optimiser_refuse(eleve: bool, demandables: Option<bool>) -> bool {
+    eleve && demandables == Some(true)
 }
 
 fn texte_refus_optimiser() -> &'static str {
@@ -99,7 +99,7 @@ fn texte_refus_optimiser() -> &'static str {
 
 /// Un outil d'Optimiser demandé alors qu'il est refusé (`optimiser_refuse`) : le refus est dit, et l'outil ne part pas.
 pub(crate) fn refuser_optimiser() -> bool {
-    if !optimiser_refuse(processus_eleve(), droits_demandables() == Some(true)) {
+    if !optimiser_refuse(processus_eleve(), droits_demandables()) {
         return false;
     }
     avertir(texte_refus_optimiser());
@@ -160,8 +160,8 @@ pub(crate) fn avertissement_eleve(windows: bool, origine: Option<bool>) -> &'sta
             "Vanguard is running as root (sudo): it does not need it, each fix asks for the password when needed (even without a graphical session), and a booby-trapped output would have full administrator rights here. Start it again without sudo; otherwise the Optimize tools will refuse."
         ),
         (false, None) => tr!(
-            "Vanguard tourne en root. L’origine de la session est inconnue. Une sortie piégée aurait tous les droits. Si possible, relancez Vanguard avec un compte ordinaire.",
-            "Vanguard is running as root. The session origin is unknown. A malicious output would have full privileges. If possible, restart Vanguard from an ordinary account."
+            "Vanguard tourne en root. L'origine de la session est inconnue. Les outils d'Optimiser restent actifs en root. Une sortie piégée aurait tous les droits. Si possible, relancez Vanguard avec un compte ordinaire.",
+            "Vanguard is running as root. The session origin is unknown. The Optimize tools still run as root. A booby-trapped output would have full privileges. If possible, restart Vanguard from an ordinary account."
         ),
         (false, Some(false)) => tr!(
             "Vanguard tourne en root, ouvert directement par ce compte (pas depuis un compte ordinaire) : il continue ainsi, mais une sortie piégée aurait ici tous les droits.",

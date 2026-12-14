@@ -101,11 +101,12 @@ fn commandes_d_optimiser() {
 
 #[test]
 fn optimiser_refuse_seulement_eleve_depuis_un_compte_ordinaire() {
-    assert!(optimiser_refuse(true, true));
+    assert!(optimiser_refuse(true, Some(true)));
     // Root seul (ssh root@, conteneur), Windows sans UAC : refuser ne protégerait rien.
-    assert!(!optimiser_refuse(true, false));
-    assert!(!optimiser_refuse(false, true));
-    assert!(!optimiser_refuse(false, false));
+    assert!(!optimiser_refuse(true, Some(false)));
+    assert!(!optimiser_refuse(true, None));
+    assert!(!optimiser_refuse(false, Some(true)));
+    assert!(!optimiser_refuse(false, Some(false)));
 }
 
 #[test]
@@ -123,10 +124,12 @@ fn origine_inconnue_ne_prouve_pas_une_session_root_directe() {
     let texte = |session| avertissement_eleve(false, venu_d_un_autre_compte(false, session));
     crate::langue::en_francais(|| {
         assert!(texte(None).contains("inconnue"));
+        assert!(texte(None).contains("Optimiser restent actifs en root"));
         assert!(texte(Some(0)).contains("directement"));
     });
     crate::langue::en_anglais(|| {
         assert!(texte(None).contains("unknown"));
+        assert!(texte(None).contains("Optimize tools still run as root"));
         assert!(texte(Some(0)).contains("directly"));
     });
 }
