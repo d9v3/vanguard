@@ -985,8 +985,15 @@ pub(crate) fn lire_dans(dossier: &Path, nom: &str) -> Lecture {
     };
     let lu = contenu(&dossier.join(nom));
     let mut sceaux = sceaux;
-    if ecrire && let Some(r) = sceaux.as_mut() {
-        resoudre_attente(dossier, r, nom, &lu);
+    if ecrire
+        && let Some(r) = sceaux.as_mut()
+        && let Ok(contenu) = &lu
+        && r.en_attente.contains_key(nom)
+    {
+        resoudre_attente(r, nom, contenu.as_deref());
+        if let Err(e) = enregistrer_registre(dossier, r) {
+            crate::modele::Echec::io("sceau/attente", &e).journaliser();
+        }
     }
     juger(nom, lu, sceaux.as_ref())
 }
@@ -994,10 +1001,7 @@ pub(crate) fn lire_dans(dossier: &Path, nom: &str) -> Lecture {
 /// Une écriture de `nom` restée en attente (Vanguard tué entre le fichier et son sceau) se tranche à la lecture qui
 /// peut écrire : le fichier a pris le contenu attendu (ou a été retiré comme attendu), son sceau devient celui-là ;
 /// sinon l'écriture n'a pas eu lieu, l'attente est oubliée et l'ancien sceau juge. Illisible : rien n'est tranché.
-fn resoudre_attente(dossier: &Path, r: &mut Registre, nom: &str, lu: &Result<Option<Vec<u8>>, String>) {
-    let Ok(lu) = lu else {
-        return;
-    };
+fn resoudre_attente(r: &mut Registre, nom: &str, lu: Option<&[u8]>) {
     let Some(attendu) = r.en_attente.remove(nom) else {
         return;
     };
@@ -1019,7 +1023,6 @@ fn resoudre_attente(dossier: &Path, r: &mut Registre, nom: &str, lu: &Result<Opt
         }
         _ => {}
     }
-    let _ = enregistrer_registre(dossier, r);
 }
 
 /// Essais seulement (binaire de débogage) : `VANGUARD_ESSAI_ARRET=sceau:<nom>` fige l'écriture de `nom` entre le
@@ -1130,6 +1133,12 @@ pub(crate) fn ecrire_dans(dossier: &Path, nom: &str, octets: &[u8]) -> std::io::
             ..Registre::default()
         },
     };
+    // Sous le même verrou, préserver le contenu déjà posé avant de remplacer son attente.
+    // La résolution et la nouvelle attente sont enregistrées ensemble, avant de toucher au fichier.
+    if sceaux.en_attente.contains_key(nom) {
+        let lu = contenu(&dossier.join(nom)).map_err(std::io::Error::other)?;
+        resoudre_attente(&mut sceaux, nom, lu.as_deref());
+    }
     // En deux temps : l'empreinte du nouveau contenu est notée « en attente » avant que le fichier change, puis
     // devient son sceau. Tué entre les deux, le fichier ancien ou nouveau est reconnu (`juger`), jamais dit falsifié :
     // un carnet mis de côté à tort perdait l'annulation d'un changement déjà fini.
@@ -1900,6 +1909,27 @@ mod tests {
         std::fs::write(d.join("parent"), b"fichier").unwrap();
         let avant = std::fs::read(d.join(REGISTRE)).unwrap();
         assert!(oublier_absents_dans(&d).is_err());
+        assert_eq!(std::fs::read(d.join(REGISTRE)).unwrap(), avant);
+    }
+
+    #[test]
+    fn attente_precedente_survit_a_une_seconde_coupure() {
+        let d = jetable("double-coupure");
+        ecrire_dans(&d, APPRIS, b"A").unwrap();
+        assert!(coupe_a("ecrire:avant-fichier", || ecrire_dans(&d, APPRIS, b"B")).is_err());
+        std::fs::write(d.join(APPRIS), b"B").unwrap();
+        assert!(coupe_a("ecrire:avant-fichier", || ecrire_dans(&d, APPRIS, b"C")).is_err());
+        assert_eq!(lire_sans_ecrire(&d, APPRIS), Lecture::Intact(b"B".to_vec()));
+        assert_eq!(lire_dans(&d, APPRIS), Lecture::Intact(b"B".to_vec()));
+    }
+
+    #[test]
+    fn attente_illisible_ne_se_remplace_pas() {
+        let d = jetable("attente-illisible");
+        assert!(coupe_a("ecrire:avant-fichier", || ecrire_dans(&d, APPRIS, b"B")).is_err());
+        std::fs::create_dir(d.join(APPRIS)).unwrap();
+        let avant = std::fs::read(d.join(REGISTRE)).unwrap();
+        assert!(ecrire_dans(&d, APPRIS, b"C").is_err());
         assert_eq!(std::fs::read(d.join(REGISTRE)).unwrap(), avant);
     }
 
