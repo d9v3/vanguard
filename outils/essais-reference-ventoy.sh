@@ -43,8 +43,9 @@ echo "✔ Écriture et comparaison de la référence"
   # shellcheck disable=SC2329 # appelée par reference_vtoyefi
   lsblk() { echo 'fic:tive'; }
   echo '3 original' >"$ref"
-  controler_vtoyefi disque 3 original || erreur "ancienne référence perdue"
   if controler_vtoyefi disque 3 autre; then erreur "ancienne référence ignorée"; fi
+  [[ ! -e $(reference_vtoyefi disque) ]] || erreur "référence créée malgré un écart"
+  controler_vtoyefi disque 3 original || erreur "ancienne référence perdue"
   noter_vtoyefi disque 4 neuve
   [[ $(cat "$ref") == '3 original' ]]
   controler_vtoyefi disque 4 neuve
