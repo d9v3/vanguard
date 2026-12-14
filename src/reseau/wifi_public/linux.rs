@@ -55,7 +55,11 @@ pub(crate) fn poser_nft(interface: &str) -> Option<String> {
 
 /// Retire la table (rejouable) : réussit seulement si elle n'est plus là ensuite.
 pub(crate) fn retirer_nft() -> String {
-    format!("sudo nft delete table inet {TABLE} 2>/dev/null; ! sudo nft list table inet {TABLE} >/dev/null 2>&1")
+    // Une erreur de lecture ne prouve jamais l’absence. Raccourci : un autre nom contenant le même
+    // texte garde la remise en attente. Passer au lecteur natif si ces noms se rencontrent.
+    format!(
+        r#"sudo nft delete table inet {TABLE} 2>/dev/null; tables=$(sudo nft list tables inet) && case "$tables" in *{TABLE}*) false;; *) true;; esac"#
+    )
 }
 
 /// Masque une unité de la liste fermée jusqu'au redémarrage, et l'arrête. Lot U3 : reste une commande, dans la même
@@ -422,10 +426,36 @@ mod tests {
     }
 
     #[test]
+    fn retrait_exige_une_liste_lisible_sans_la_table() {
+        // Aucun exécutable accessible au script. La fonction fictive ne rend que les réponses de cet essai.
+        let verifier = |liste: &str, statut: &str| {
+            let script = format!(
+                r#"sudo() {{ if [ "$2" = delete ]; then return 1; fi; printf '%s' "$liste"; return "$statut"; }}
+{}"#,
+                retirer_nft()
+            );
+            std::process::Command::new("/bin/bash")
+                .args(["--noprofile", "--norc", "-c", &script])
+                .env_clear()
+                .env("PATH", "/dev/null")
+                .env("liste", liste)
+                .env("statut", statut)
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(!verifier("", "1"));
+        assert!(!verifier("table inet autre", "1"));
+        assert!(!verifier("table inet autre\ntable inet vanguard_public\n", "0"));
+        assert!(verifier("table inet autre", "0"));
+        assert!(verifier("", "0"));
+    }
+
+    #[test]
     fn commandes_rejouables_et_fermees() {
         // Retirer deux fois : mêmes commandes, la seconde ne trouve rien et réussit quand même.
         assert_eq!(retirer_nft(), retirer_nft());
-        assert!(retirer_nft().contains("! sudo nft list table inet vanguard_public"));
+        assert!(retirer_nft().contains("sudo nft list tables inet"));
         assert_eq!(
             masquer("avahi-daemon.socket").as_deref(),
             Some("sudo systemctl mask --runtime --now avahi-daemon.socket")
@@ -591,9 +621,9 @@ mod tests {
         let fichier = d.join("public.nft");
         std::fs::write(&fichier, script_nft("wlan0").unwrap()).unwrap();
         // Posée deux fois (allumage interrompu puis refait), relue, puis retirée deux fois.
+        let retrait = retirer_nft().replace("sudo nft", nft);
         let script = format!(
-            "{nft} -f {f} && {nft} -f {f} && {nft} list table inet {TABLE} && {nft} delete table inet {TABLE} && \
-             {{ {nft} delete table inet {TABLE} 2>/dev/null; ! {nft} list table inet {TABLE} >/dev/null 2>&1; }}",
+            "{nft} -f {f} && {nft} -f {f} && {nft} list table inet {TABLE} && ( {retrait} ) && ( {retrait} )",
             f = fichier.display()
         );
         let r = std::process::Command::new("unshare")
