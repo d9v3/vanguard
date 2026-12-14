@@ -335,13 +335,19 @@ fn reponse_du_code(code: Option<i32>, erreurs: &str) -> Reponse {
 /// Une baisse restée sans réponse de root au délai du client (`DELAI_BAISSE`) : root a pu l'écrire encore un moment
 /// (jusqu'à `AGE_ACCORD_MAX` après le lancement de pkexec), et la remontée (`remontee`) a été redemandée après. Jamais
 /// « rien n'a changé » : ce n'est pas su.
-fn baisse_sans_reponse(remontee: &Reponse) -> Reponse {
+fn baisse_sans_reponse(remontee: &Reponse, noter: impl FnOnce(&str)) -> Reponse {
     let marge = AGE_ACCORD_MAX.as_secs().saturating_sub(DELAI_BAISSE);
     let issue = match remontee {
         Reponse::Fait => tr!("faite", "done"),
         // Le motif complet se prononce sur la seconde commande seulement.
         // Le reprendre ici ferait croire que la première n’a rien changé.
-        Reponse::Refuse(_) | Reponse::Limite | Reponse::SansCanal => tr!("non confirmée", "not confirmed"),
+        Reponse::Refuse(motif) => {
+            if !motif.is_empty() {
+                noter(motif);
+            }
+            tr!("non confirmée", "not confirmed")
+        }
+        Reponse::Limite | Reponse::SansCanal => tr!("non confirmée", "not confirmed"),
     };
     Reponse::Refuse(trf!(
         "Pas de réponse de root à temps : une baisse pouvait encore être écrite par root dans les {} s ; Vanguard a redemandé la remontée ensuite ({}).",
@@ -813,7 +819,13 @@ pub(crate) mod linux {
                     Some(&quoi) => self::pkexec(super::ARGV_REMONTER, &[quoi]),
                     None => super::Reponse::Refuse(String::new()),
                 };
-                super::baisse_sans_reponse(&remontee)
+                super::baisse_sans_reponse(&remontee, |motif| {
+                    crate::modele::Echec::echoue(
+                        "etat-root/passe",
+                        trf!("Remontée après délai : {motif}", "Raise after timeout: {motif}"),
+                    )
+                    .journaliser();
+                })
             }
             None => super::reponse_du_code(None, tr!("pkexec ne s'est pas lancé", "pkexec did not start")),
         }
@@ -938,9 +950,13 @@ mod tests {
     fn remontee_non_confirmee_apres_delai() {
         for c in [Some(code::REFUS), Some(code::ECHEC), Some(126), Some(127), None] {
             let message = || {
-                let Reponse::Refuse(t) = baisse_sans_reponse(&reponse_du_code(c, "motif")) else {
+                let reponse = reponse_du_code(c, "motif");
+                let mut journal = String::new();
+                let Reponse::Refuse(t) = baisse_sans_reponse(&reponse, |motif| journal.push_str(motif)) else {
                     panic!("refus attendu");
                 };
+                assert!(!journal.is_empty());
+                assert_eq!(reponse, Reponse::Refuse(journal));
                 t
             };
             let fr = crate::langue::en_francais(message);
@@ -966,7 +982,7 @@ mod tests {
             (Reponse::Refuse("x".into()), "(non confirmée)"),
             (Reponse::Refuse(String::new()), "(non confirmée)"),
         ] {
-            let Reponse::Refuse(t) = baisse_sans_reponse(&remontee) else {
+            let Reponse::Refuse(t) = baisse_sans_reponse(&remontee, |_| {}) else {
                 panic!("{remontee:?} : pas un refus");
             };
             assert!(!t.contains("rien n'a changé"), "{t}");
@@ -974,7 +990,9 @@ mod tests {
             assert!(t.contains("dans les 30 s"), "{t}");
             assert!(t.ends_with(&format!("{issue}.")), "{t}");
         }
-        let en = crate::langue::en_anglais(|| baisse_sans_reponse(&Reponse::Fait));
+        let en = crate::langue::en_anglais(|| {
+            baisse_sans_reponse(&Reponse::Fait, |_| panic!("succès journalisé comme refus"))
+        });
         assert_eq!(
             en,
             Reponse::Refuse(
