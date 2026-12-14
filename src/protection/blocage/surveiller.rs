@@ -50,24 +50,46 @@ pub(crate) fn hex(empreinte: &[u8; 32]) -> String {
     })
 }
 
-/// La liste ; changée hors de Vanguard : la raison (et le veilleur n'alerte sur rien de cette liste-là).
-fn charger() -> Result<Liste, &'static str> {
+enum Probleme {
+    Changee,
+    Format,
+    Illisible,
+}
+
+impl Probleme {
+    fn raison(&self) -> &'static str {
+        match self {
+            Self::Changee => tr!(
+                "Liste modifiée hors de Vanguard. Vérifiez la cause avant de réinscrire les programmes à surveiller.",
+                "List changed outside Vanguard. Check why before adding programs to close watch again."
+            ),
+            Self::Format => tr!(
+                "Format de liste inconnu. Conservez le fichier surveillance-rapprochee.json et restaurez une copie compatible.",
+                "Unknown list format. Keep surveillance-rapprochee.json and restore a compatible copy."
+            ),
+            Self::Illisible => illisible(),
+        }
+    }
+}
+
+fn charger() -> Result<Liste, Probleme> {
+    decoder(crate::sceau::lire(crate::sceau::SURVEILLES))
+}
+
+fn decoder(lecture: crate::sceau::Lecture) -> Result<Liste, Probleme> {
     use crate::sceau::Lecture;
-    match crate::sceau::lire(crate::sceau::SURVEILLES) {
+    match lecture {
         Lecture::Absent | Lecture::Inconnu => Ok(Liste::default()),
-        Lecture::Intact(o) => serde_json::from_slice(&o).map_err(|_| illisible()),
-        Lecture::Adopte(_) | Lecture::Falsifie(_) => Err(tr!(
-            "la liste des programmes surveillés de près a été changée hors de Vanguard",
-            "the list of closely watched programs was changed outside Vanguard"
-        )),
-        Lecture::Illisible(_) => Err(illisible()),
+        Lecture::Intact(o) => serde_json::from_slice(&o).map_err(|_| Probleme::Format),
+        Lecture::Adopte(_) | Lecture::Falsifie(_) => Err(Probleme::Changee),
+        Lecture::Illisible(_) => Err(Probleme::Illisible),
     }
 }
 
 fn illisible() -> &'static str {
     tr!(
-        "la liste des programmes surveillés de près ne se lit plus",
-        "the list of closely watched programs can no longer be read"
+        "Liste de surveillance illisible. Vérifiez les droits et le disque, puis réessayez.",
+        "Cannot read the watch list. Check permissions and storage, then try again."
     )
 }
 
@@ -104,23 +126,19 @@ fn designe<'a>(
     })
 }
 
+fn pour_inscrire(liste: Result<Liste, Probleme>) -> Result<(Liste, bool), Echec> {
+    match liste {
+        Ok(l) => Ok((l, false)),
+        Err(Probleme::Changee) => Ok((Liste::default(), true)),
+        Err(e) => Err(Echec::refuse(OU, e.raison())),
+    }
+}
+
 /// Inscrit le programme pour 7 jours ; rend la date de fin (à dire). `Err` : rien n'est inscrit, et pourquoi.
 ///
-/// Une liste changée hors de Vanguard (ou illisible) ne compte pas : elle est remplacée par une liste neuve, et c'est
-/// dit (ce qu'elle disait n'était déjà plus surveillé).
+/// Une liste changée hors de Vanguard ne compte plus. Une liste illisible peut redevenir lisible, on la conserve.
 pub(crate) fn ajouter(chemin: &str, empreinte: &[u8; 32], quoi: &str) -> Result<String, Echec> {
-    let l = charger().unwrap_or_else(|r| {
-        afficher_aligne(
-            &format!("  {}⚠{RESET} ", couleur(crate::risk::Niveau::Eleve)),
-            &trf!(
-                "{r} : elle ne comptait plus (rien de ce qu'elle disait n'était surveillé) ; une liste neuve la remplace.",
-                "{r}: it no longer counted (nothing it said was watched); a new list replaces it."
-            ),
-            4,
-            "",
-        );
-        Liste::default()
-    });
+    let (l, remplace) = pour_inscrire(charger())?;
     let quand = maintenant();
     let fin = quand
         .checked_add_signed(chrono::Duration::days(JOURS))
@@ -137,6 +155,17 @@ pub(crate) fn ajouter(chemin: &str, empreinte: &[u8; 32], quoi: &str) -> Result<
     let texte = serde_json::to_string_pretty(&Liste { surveilles })
         .map_err(|e| Echec::ecriture(OU, &std::io::Error::other(e)))?;
     crate::sceau::ecrire(crate::sceau::SURVEILLES, texte).map_err(|e| Echec::ecriture(OU, &e))?;
+    if remplace {
+        afficher_aligne(
+            &format!("  {}⚠{RESET} ", couleur(crate::risk::Niveau::Eleve)),
+            tr!(
+                "Une nouvelle liste remplace la liste modifiée hors de Vanguard. Réinscrivez les autres programmes à surveiller.",
+                "A new list replaces the list changed outside Vanguard. Add the other programs to watch again."
+            ),
+            4,
+            "",
+        );
+    }
     let ev = crate::modele::evenement::Evenement::action(
         crate::modele::evenement::Source::Utilisateur,
         &trf!(
@@ -151,29 +180,35 @@ pub(crate) fn ajouter(chemin: &str, empreinte: &[u8; 32], quoi: &str) -> Result<
     Ok(fin)
 }
 
-/// Les programmes surveillés en ce moment (rien si la liste a été changée hors de Vanguard ou ne se lit plus).
-#[cfg(target_os = "linux")]
-pub(crate) fn en_cours() -> Vec<Surveille> {
+type Actives = Result<Vec<Surveille>, &'static str>;
+
+fn actives(liste: Result<Liste, Probleme>) -> Actives {
     let quand = maintenant();
-    charger().map_or_default(|l| l.surveilles.into_iter().filter(|s| en_vigueur(s, quand)).collect())
+    liste
+        .map(|l| l.surveilles.into_iter().filter(|s| en_vigueur(s, quand)).collect())
+        .map_err(|e| e.raison())
 }
 
 /// Pour le veilleur : la liste relue au plus une fois par minute.
 #[cfg(target_os = "linux")]
-pub(crate) fn designe_par(chemin: Option<&str>, empreinte: Option<&[u8; 32]>) -> Option<Surveille> {
+pub(crate) fn designe_par(
+    chemin: Option<&str>,
+    empreinte: Option<&[u8; 32]>,
+) -> Result<Option<Surveille>, &'static str> {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
-    static RELUE: Mutex<Option<(Instant, Vec<Surveille>)>> = Mutex::new(None);
+    static RELUE: Mutex<Option<(Instant, Actives)>> = Mutex::new(None);
     let mut garde = RELUE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let fraiche = garde
         .as_ref()
         .is_some_and(|(t, _)| t.elapsed() < Duration::from_mins(1));
     if !fraiche {
-        *garde = Some((Instant::now(), en_cours()));
+        *garde = Some((Instant::now(), actives(charger())));
     }
-    let l = garde.as_ref().map_or_default(|(_, l)| l.as_slice());
+    let (_, l) = garde.as_ref().ok_or_else(illisible)?;
+    let l = l.as_ref().map_err(|r| *r)?;
     let empreinte = empreinte.map(hex);
-    designe(l, chemin, empreinte.as_deref(), maintenant()).cloned()
+    Ok(designe(l, chemin, empreinte.as_deref(), maintenant()).cloned())
 }
 
 /// La clé, le titre et le texte de l'alerte d'un lancement surveillé.
@@ -199,16 +234,15 @@ pub(crate) fn alerte(s: &Surveille, pid: u32, chemin: &str) -> (String, &'static
 
 /// Au bilan : ce qui est surveillé de près, et jusqu'à quand ; une liste changée hors de Vanguard est dite.
 pub(crate) fn rappeler() {
-    let quand = maintenant();
-    let l: Vec<Surveille> = match charger() {
-        Ok(l) => l.surveilles.into_iter().filter(|s| en_vigueur(s, quand)).collect(),
+    let l = match actives(charger()) {
+        Ok(l) => l,
         Err(r) => {
             crate::ui::section(tr!("SURVEILLÉS DE PRÈS", "CLOSELY WATCHED"));
             afficher_aligne(
                 &format!("  {}✖{RESET} ", couleur(crate::risk::Niveau::Eleve)),
                 &trf!(
-                    "{r} : plus rien n'est surveillé de près tant que « Surveiller de plus près » n'est pas choisi de nouveau.",
-                    "{r}: nothing is watched closely until “Watch more closely” is chosen again."
+                    "Surveillance rapprochée indisponible. {r}",
+                    "Close watch unavailable. {r}"
                 ),
                 4,
                 "",
@@ -243,6 +277,22 @@ pub(crate) fn rappeler() {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indisponible_ne_signifie_pas_vide() {
+        assert_eq!(actives(Err(Probleme::Changee)), Err(Probleme::Changee.raison()));
+        assert_eq!(actives(Ok(Liste::default())), Ok(vec![]));
+        assert_eq!(actives(Err(Probleme::Illisible)), Err(illisible()));
+    }
+
+    #[test]
+    fn inscription_preserve_les_listes_non_lues() {
+        use crate::sceau::Lecture;
+        assert!(pour_inscrire(decoder(Lecture::Illisible("disque".into()))).is_err());
+        assert!(pour_inscrire(decoder(Lecture::Intact(b"{".to_vec()))).is_err());
+        assert!(matches!(pour_inscrire(decoder(Lecture::Falsifie(None))), Ok((_, true))));
+        assert!(matches!(pour_inscrire(decoder(Lecture::Absent)), Ok((_, false))));
+    }
 
     fn le(t: &str) -> NaiveDateTime {
         NaiveDateTime::parse_from_str(t, FORMAT).unwrap()

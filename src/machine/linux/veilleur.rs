@@ -1529,14 +1529,37 @@ fn juger_lance_avec(l: &Lance, fichiers: &mut crate::protection::sources::Fichie
 /// Un programme que la personne a demandé de surveiller de plus près (`blocage::surveiller`, 7 jours) : une alerte
 /// quand il se lance (au plus une par heure : `cle_du_debit`), notifiée avec `vanguard alerte <id>`, reconnue par son
 /// chemin ou par l'empreinte de l'inode lancé. Rien n'est arrêté.
-fn surveille_de_pres(l: &Lance, fichiers: &mut crate::protection::sources::Fichiers) -> Option<Alerte> {
+fn surveille_de_pres(
+    etat: &mut Etat,
+    debit: &mut Debit,
+    l: &Lance,
+    fichiers: &mut crate::protection::sources::Fichiers,
+) -> Option<Alerte> {
     if l.de_vanguard {
         return None;
     }
     let Lecture::Complet(p) = &l.lecture else { return None };
     // L'empreinte est déjà dans le cache de `juger_tenu_avec_empreinte` : rien n'est haché deux fois.
     let empreinte = l.tenu.as_ref().and_then(|t| fichiers.juger_tenu_avec_empreinte(t).1);
-    let s = crate::protection::blocage::surveiller::designe_par(p.chemin.as_deref(), empreinte.as_ref())?;
+    let s = match crate::protection::blocage::surveiller::designe_par(p.chemin.as_deref(), empreinte.as_ref()) {
+        Ok(s) => s?,
+        Err(raison) => {
+            // Un défaut de protection ne peut pas être déclaré normal. Garder l’alerte du lancement.
+            let titre = tr!(
+                "Vanguard : surveillance rapprochée indisponible",
+                "Vanguard: close watch unavailable"
+            );
+            match debit.decider("surveillance-indisponible", true, maintenant()) {
+                Decision::Noter { notifier: true } => {
+                    crate::reseau::surveillance::alerter(Genre::Veilleur, titre, raison)
+                }
+                Decision::Noter { notifier: false } => tableau::noter_alerte(Genre::Veilleur, titre, raison),
+                Decision::Repete => {}
+                Decision::Taire => etat.tus = etat.tus.saturating_add(1),
+            }
+            return None;
+        }
+    };
     // Sans chemin, le nom que s'est donné le programme : montré sans guillemet ni parenthèse à lui (9e passe).
     let montre = p.chemin.clone().unwrap_or_else(|| chasse::nom_montre(&p.nom));
     let (cle, titre, texte) = crate::protection::blocage::surveiller::alerte(&s, l.pid, &montre);
@@ -2994,8 +3017,8 @@ fn traiter(
                     return;
                 }
                 // Surveillé de près : son alerte passe avant celle des signes (elle dit pourquoi on la reçoit).
-                Some(Juge::Alerte(a)) => surveille_de_pres(&l, fichiers).or(Some(a)),
-                None => surveille_de_pres(&l, fichiers),
+                Some(Juge::Alerte(a)) => surveille_de_pres(etat, debit, &l, fichiers).or(Some(a)),
+                None => surveille_de_pres(etat, debit, &l, fichiers),
             }
         }
     };
