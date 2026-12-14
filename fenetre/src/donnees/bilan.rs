@@ -179,6 +179,8 @@ pub struct Constat {
     pub action: String,
     pub gravite: Option<Gravite>,
     pub rang: Rang,
+    /// Un état contredit par les autres champs ne peut pas justifier une note.
+    incoherent: bool,
     /// Le changement que ce constat propose (un programme au démarrage), s'il est bien formé.
     pub geste: Option<Geste>,
     /// Le jeton du constat quand Vanguard offre d'en voir la correction (`audit --json`) ; sinon, la carte renvoie
@@ -188,12 +190,17 @@ pub struct Constat {
 
 impl From<ConstatBrut> for Constat {
     fn from(b: ConstatBrut) -> Constat {
-        let gravite = Gravite::lire(if b.probleme.is_empty() {
-            b.niveau.as_str()
-        } else {
-            b.probleme.as_str()
-        });
+        let gravite = Gravite::lire(b.probleme.as_str()).max(Gravite::lire(b.niveau.as_str()));
+        // Comme Etat::de dans Vanguard, une vérification manquée prime sur le niveau.
+        // Le résultat commun omet « verifie » : l'absence de ce champ n'est pas un démenti.
+        let incoherent = match b.etat.as_str() {
+            "sain" | "sans-objet" => b.verifie == Some(false) || gravite.is_some(),
+            "probleme" => b.verifie == Some(false),
+            "non-verifie" => b.verifie == Some(true),
+            _ => false,
+        };
         let rang = match b.etat.as_str() {
+            _ if incoherent => Rang::NonVerifie,
             "sain" => Rang::Sain,
             "sans-objet" => Rang::SansObjet,
             "probleme" => match gravite {
@@ -212,6 +219,7 @@ impl From<ConstatBrut> for Constat {
         };
         // Un jeton n'appartient qu'à « voir la correction » ; un changement au démarrage, qu'à sa forme.
         let (geste, correction) = match b.geste {
+            _ if incoherent => (None, None),
             Some(GesteLu::Offert(g)) => (
                 None,
                 g.lire()
@@ -225,14 +233,29 @@ impl From<ConstatBrut> for Constat {
         } else {
             crate::nettoyage::nom(b.categorie.as_str(), 60)
         };
+        // « Pas pu vérifier » ne montre que le message, sans la pastille de gravité.
+        let message = if incoherent {
+            let alerte = match gravite {
+                Some(g) => crate::trf!(
+                    "État incohérent, niveau signalé {}",
+                    "Inconsistent status, reported level {}",
+                    g.nom()
+                ),
+                None => crate::tr!("État incohérent", "Inconsistent status").to_string(),
+            };
+            crate::nettoyage::couper(&format!("{alerte}. {}", b.message.0), crate::nettoyage::TEXTE_MAX)
+        } else {
+            b.message.0
+        };
         Constat {
             categorie,
             regle: crate::nettoyage::nom(b.regle.as_str(), 40),
             objet: crate::nettoyage::nom(b.objet.as_str(), 120),
-            message: b.message.0,
+            message,
             action: b.correctif.map_or_default(|c| c.action.0),
             gravite,
             rang,
+            incoherent,
             correction,
             geste,
         }
@@ -243,7 +266,38 @@ impl From<ConstatBrut> for Constat {
 #[serde(default)]
 struct CouvertureBrute {
     verifies: Option<u64>,
-    non_verifies: Vec<Texte>,
+    #[serde(deserialize_with = "lire_manques")]
+    non_verifies: Liste<String>,
+}
+
+/// Ne garder que les manques utiles dès la lecture. Même une longue suite de chaînes
+/// vides ne prend ni la place d'un diagnostic ni un vecteur à sa taille.
+fn lire_manques<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Liste<String>, D::Error> {
+    struct Manques;
+
+    impl<'de> serde::de::Visitor<'de> for Manques {
+        type Value = Liste<String>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("une liste de manques")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut s: A) -> Result<Self::Value, A::Error> {
+            let mut l = Liste::default();
+            while let Some(Texte(t)) = s.next_element()? {
+                if t.trim().is_empty() {
+                    continue;
+                }
+                if l.elements.len() < super::ELEMENTS_MAX {
+                    l.elements.push(t);
+                } else {
+                    l.illisibles = l.illisibles.saturating_add(1);
+                }
+            }
+            Ok(l)
+        }
+    }
+    d.deserialize_seq(Manques)
 }
 
 /// Les deux formes relues : l'audit (`score`, `fiable`, `systeme`) et le résultat commun (`outil`, `couverture`).
@@ -268,7 +322,7 @@ pub struct Vue {
     /// Une note existait, mais Vanguard la dit non fiable (trop peu vérifié) : elle n'est pas montrée.
     pub note_retenue: bool,
     pub constats: Vec<Constat>,
-    /// Les constats qui ne se lisaient pas : comptés avec « pas pu vérifier ».
+    /// Les constats illisibles et les manques au-delà de la borne, comptés avec « pas pu vérifier ».
     pub illisibles: usize,
     /// Ce que l'outil dit n'avoir pas pu vérifier (sa couverture), en plus de ses constats.
     pub manques: Vec<String>,
@@ -278,23 +332,17 @@ pub struct Vue {
 pub fn lire(sortie: &[u8]) -> Result<Vue, String> {
     let b: Brut = super::lire(sortie)?;
     let note = b.score.and_then(|s| u32::try_from(s).ok()).filter(|s| *s <= 100);
-    let fiable = b.fiable == Some(true) && !b.constats.elements.is_empty();
-    let manques = b.couverture.map_or_default(|c| {
-        c.non_verifies
-            .into_iter()
-            .take(super::ELEMENTS_MAX)
-            .map(|t| t.0)
-            .filter(|t| !t.is_empty())
-            .collect()
-    });
+    let constats: Vec<_> = b.constats.elements.into_iter().map(Constat::from).collect();
+    let fiable = b.fiable == Some(true) && constats.iter().any(|c| !c.incoherent);
+    let manques = b.couverture.map_or_default(|c| c.non_verifies);
     Ok(Vue {
         systeme: crate::nettoyage::nom(b.systeme.as_str(), 80),
         outil: crate::nettoyage::nom(b.outil.as_str(), 40),
         note: note.filter(|_| fiable),
         note_retenue: note.is_some() && !fiable,
-        illisibles: b.constats.illisibles,
-        constats: b.constats.elements.into_iter().map(Constat::from).collect(),
-        manques,
+        illisibles: b.constats.illisibles.saturating_add(manques.illisibles),
+        constats,
+        manques: manques.elements,
     })
 }
 
@@ -353,11 +401,11 @@ pub fn lire_audit_reseau(sortie: &[u8]) -> Result<Vue, String> {
     } else {
         &b.nom_reseau
     };
-    // Une note sans aucun constat n'a rien jugé : pas montrée.
+    // Sans un seul constat cohérent, la note ne repose sur rien.
     let note = b
         .score
         .and_then(|s| u32::try_from(s).ok())
-        .filter(|s| *s <= 100 && !constats.is_empty());
+        .filter(|s| *s <= 100 && constats.iter().any(|c| !c.incoherent));
     Ok(Vue {
         systeme: crate::nettoyage::nom(nom.as_str(), 80),
         outil: "audit-reseau".into(),
@@ -591,6 +639,67 @@ mod tests {
         // Aucun constat : rien n'a été jugé, pas de note.
         let vide = lire(br#"{"score": 100, "fiable": true, "constats": []}"#).unwrap();
         assert_eq!(vide.note, None);
+    }
+
+    #[test]
+    fn un_etat_contradictoire_garde_le_risque_sans_rassurer() {
+        let constat = r#"{"etat":"sain","verifie":false,"probleme":"Critique","message":"SSH"}"#;
+        for (anglais, alerte, niveau) in [(false, "incohérent", "critique"), (true, "inconsistent", "critical")] {
+            crate::langue::choisir(Some(anglais));
+            let audit = format!(r#"{{"score":100,"fiable":true,"constats":[{constat}]}}"#);
+            let reseau = format!(r#"{{"reseau":"essai","score":100,"domaines":[{{"constats":[{constat}]}}]}}"#);
+            for v in [
+                lire(audit.as_bytes()).unwrap(),
+                lire_audit_reseau(reseau.as_bytes()).unwrap(),
+            ] {
+                assert_eq!(v.compte(Rang::Sain), 0);
+                assert_eq!(v.compte(Rang::NonVerifie), 1);
+                assert_eq!(v.note, None);
+                let c = &v.constats[0];
+                assert_eq!(c.gravite, Some(Gravite::Critique));
+                assert!(c.message.to_lowercase().contains(alerte), "{}", c.message);
+                assert!(c.message.contains(niveau) && c.message.contains("SSH"), "{}", c.message);
+            }
+        }
+    }
+
+    #[test]
+    fn un_seul_indice_contraire_suffit() {
+        let v = lire(
+            br#"{"score":90,"fiable":true,"constats":[
+                {"etat":"sain","verifie":false},
+                {"etat":"sain","niveau":"Eleve","geste":{"sorte":"retirer","empreinte":"0123456789abcdef0123456789abcdef"}},
+                {"etat":"sans-objet","probleme":"Moyen"},
+                {"etat":"probleme","verifie":false,"probleme":"Info","niveau":"Eleve",
+                 "geste":{"sorte":"voir-correction","jeton":"0123456789abcdef0123456789abcdef"}},
+                {"etat":"sain","verifie":true}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(v.compte(Rang::Sain), 1);
+        assert_eq!(v.compte(Rang::NonVerifie), 4);
+        assert_eq!(v.note_incomplete(), Some(4));
+        assert_eq!(v.constats[3].gravite, Some(Gravite::Elevee));
+        assert!(v.constats.iter().all(|c| c.geste.is_none() && c.correction.is_none()));
+    }
+
+    #[test]
+    fn les_vides_ne_masquent_pas_un_manque() {
+        let vides = r#""","#.repeat(crate::donnees::ELEMENTS_MAX);
+        let json = format!(r#"{{"couverture":{{"non_verifies":[{vides}"  ","Disque"]}}}}"#);
+        let v = lire(json.as_bytes()).unwrap();
+        assert_eq!(v.manques, ["Disque"]);
+        assert_eq!(v.compte(Rang::NonVerifie), 1);
+    }
+
+    #[test]
+    fn les_manques_en_trop_restent_comptes() {
+        let max = crate::donnees::ELEMENTS_MAX;
+        let lignes = r#""A","#.repeat(max);
+        let json = format!(r#"{{"couverture":{{"non_verifies":[{lignes}"","B","C"]}},"constats":[3]}}"#);
+        let v = lire(json.as_bytes()).unwrap();
+        assert_eq!(v.manques.len(), max);
+        assert_eq!(v.compte(Rang::NonVerifie), max + 3);
     }
 
     #[test]
