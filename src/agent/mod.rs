@@ -477,11 +477,26 @@ fn tic_avec(moment: Moment, bilan: Option<&forme::ResumeBilan>) {
     };
     match tic_dans(&ctx, moment, &missions, &appliquer) {
         Tour::Saute(_) => notes_rendues(notes),
-        Tour::JournalNonConfirme { appliquees, cause } => crate::tre!(
-            "Agent : journal non confirmé ({cause}). Réglages appliqués : {appliquees}.",
-            "Agent: journal unconfirmed ({cause}). Adjustments applied: {appliquees}."
-        ),
+        Tour::JournalNonConfirme { appliquees, cause } => {
+            let cause = cause_journal(cause);
+            crate::tre!(
+                "Agent : journal non confirmé ({cause}). Réglages appliqués : {appliquees}.",
+                "Agent: journal unconfirmed ({cause}). Adjustments applied: {appliquees}."
+            );
+        }
         Tour::Coupe | Tour::Fait { .. } => {}
+    }
+}
+
+fn cause_journal(cause: std::io::ErrorKind) -> &'static str {
+    use std::io::ErrorKind;
+    match cause {
+        ErrorKind::PermissionDenied => crate::tr!("accès refusé", "permission denied"),
+        ErrorKind::StorageFull => crate::tr!("disque plein", "disk full"),
+        ErrorKind::ReadOnlyFilesystem => crate::tr!("disque en lecture seule", "read-only filesystem"),
+        ErrorKind::NotFound => crate::tr!("chemin introuvable", "path not found"),
+        ErrorKind::IsADirectory => crate::tr!("dossier à la place du fichier", "directory instead of file"),
+        _ => crate::tr!("échec d’écriture", "write failed"),
     }
 }
 

@@ -1774,3 +1774,14 @@ fn journal_reessaie_une_seule_fois() {
     let mut essais = [Ok(())].into_iter();
     assert_eq!(noter_journal(|| essais.next().unwrap()), Ok(()));
 }
+
+#[test]
+fn cause_du_journal_traduite() {
+    use std::io::ErrorKind;
+    for cause in [ErrorKind::PermissionDenied, ErrorKind::StorageFull, ErrorKind::Other] {
+        let fr = crate::langue::en_francais(|| cause_journal(cause));
+        let en = crate::langue::en_anglais(|| cause_journal(cause));
+        assert_ne!(fr, en);
+        assert_ne!(fr, cause.to_string());
+    }
+}
