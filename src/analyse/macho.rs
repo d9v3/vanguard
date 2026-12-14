@@ -215,9 +215,25 @@ pub(crate) fn lire(octets: &[u8]) -> Option<MachO> {
 /// Une commande de chargement, lue dans ses propres octets (`commande`, sa taille annoncée).
 fn commande_de_chargement(o: Ordre, octets: &[u8], cmd: u32, commande: &[u8], m: &mut MachO) {
     let taille_fichier = en_u64(octets.len());
+    // Les huit octets communs ne garantissent pas la partie fixe de chaque commande
+    // (loader.h). Garder les champs lisibles : un cryptid non nul compte même si
+    // le remplissage manque, et une seconde signature invalide encore la première.
+    let minimum = match cmd {
+        LC_SEGMENT => 56,
+        LC_SEGMENT_64 => 72,
+        LC_LOAD_DYLINKER => 12,
+        LC_CODE_SIGNATURE => 16,
+        LC_ENCRYPTION_INFO => 20,
+        LC_MAIN | LC_ENCRYPTION_INFO_64 | LC_LOAD_DYLIB | LC_LOAD_WEAK_DYLIB | LC_REEXPORT_DYLIB => 24,
+        _ => 8,
+    };
+    m.commandes_illisibles |= commande.len() < minimum;
     // Une chaîne lc_str : sa position depuis le début de la commande, dans la commande.
     let lc_str = |a: usize| -> Option<String> {
         let decalage = usize::try_from(o.u32(commande, a)?).ok()?;
+        if decalage < minimum {
+            return None;
+        }
         let max = commande.len().checked_sub(decalage)?.min(NOM_MAX);
         chaine_c(commande, decalage, max)
     };
@@ -433,6 +449,72 @@ mod tests {
         let m = lire(&macho64(7, true)).unwrap();
         assert!(m.segments[0].ecrivable_executable());
         assert_eq!(m.chiffre, Some((0x200, 0x100)));
+    }
+
+    #[test]
+    fn point_entree_coupe_suivi_du_chiffrement() {
+        // LC_MAIN suit le segment, l'éditeur et la bibliothèque. La commande
+        // suivante reste entière et ne doit pas compléter le champ manquant.
+        let debut = 32 + 72 + 32 + 56;
+        for taille in [8usize, 12, 16, 20] {
+            let mut v = macho64(5, true);
+            v[debut + 4..debut + 8].copy_from_slice(&u32::try_from(taille).unwrap().to_le_bytes());
+            v.copy_within(debut + 24..debut + 48, debut + taille);
+            v[20..24].copy_from_slice(&u32::try_from(debut + taille + 24 - 32).unwrap().to_le_bytes());
+            let m = lire(&v).unwrap();
+            assert!(m.commandes_illisibles, "{taille}");
+            assert_eq!(m.point_entree, (taille >= 16).then_some(0x300));
+            assert_eq!(m.chiffre, Some((0x200, 0x100)));
+        }
+    }
+
+    #[test]
+    fn chiffrement_illisible_ou_explicitement_absent() {
+        let debut = 32 + 72 + 32 + 56 + 24;
+        for (cmd, minimum) in [(LC_ENCRYPTION_INFO, 20u32), (LC_ENCRYPTION_INFO_64, 24)] {
+            for taille in (8..=minimum).step_by(4) {
+                let mut v = macho64(5, true);
+                v[debut..debut + 4].copy_from_slice(&cmd.to_le_bytes());
+                v[debut + 4..debut + 8].copy_from_slice(&taille.to_le_bytes());
+                v[20..24].copy_from_slice(&(184 + taille).to_le_bytes());
+                let m = lire(&v).unwrap();
+                assert_eq!(m.commandes_illisibles, taille < minimum, "{cmd} / {taille}");
+                assert_eq!(m.chiffre, (taille >= 20).then_some((0x200, 0x100)));
+                v[debut + 16..debut + 20].fill(0);
+                let m = lire(&v).unwrap();
+                assert_eq!(m.commandes_illisibles, taille < minimum);
+                assert_eq!(m.chiffre, None);
+            }
+        }
+    }
+
+    #[test]
+    fn un_nom_de_bibliotheque_ne_commence_pas_dans_l_entete() {
+        let mut v = macho64(5, false);
+        let debut = 32 + 72 + 32;
+        v[debut + 8..debut + 12].copy_from_slice(&12u32.to_le_bytes());
+        let m = lire(&v).unwrap();
+        assert!(m.commandes_illisibles && m.bibliotheques.is_empty());
+        assert_eq!(m.point_entree, Some(0x300));
+    }
+
+    #[test]
+    fn une_seconde_signature_coupee_invalide_la_premiere() {
+        let mut v = macho64(5, false);
+        let debut = 32 + 72 + 32 + 56;
+        v[debut..debut + 4].copy_from_slice(&LC_CODE_SIGNATURE.to_le_bytes());
+        v[debut + 4..debut + 8].copy_from_slice(&16u32.to_le_bytes());
+        v[debut + 12..debut + 16].copy_from_slice(&32u32.to_le_bytes());
+        v[20..24].copy_from_slice(&176u32.to_le_bytes());
+        let m = lire(&v).unwrap();
+        assert!(m.signature_dans_le_fichier && !m.commandes_illisibles);
+        v[16..20].copy_from_slice(&5u32.to_le_bytes());
+        v[20..24].copy_from_slice(&184u32.to_le_bytes());
+        v[debut + 16..debut + 20].copy_from_slice(&LC_CODE_SIGNATURE.to_le_bytes());
+        v[debut + 20..debut + 24].copy_from_slice(&8u32.to_le_bytes());
+        let m = lire(&v).unwrap();
+        assert!(m.commandes_illisibles);
+        assert!(m.signature && !m.signature_dans_le_fichier);
     }
 
     #[test]
