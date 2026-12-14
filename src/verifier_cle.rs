@@ -5,9 +5,9 @@
 //! système (sinon on relirait la mémoire de l'ordinateur et une fausse clé passerait pour bonne : fsync puis
 //! `posix_fadvise DONTNEED` sous Linux, `FILE_FLAG_NO_BUFFERING` sous Windows), mesure les
 //! vitesses d'écriture et de lecture, puis efface tout. Une marge est laissée libre ; jamais sur la clé VANGUARD ni sur
-//! le disque du système ; rien n'est écrit sans être montré et accepté ; Échap ou Ctrl-C arrêtent et nettoient. Mode
+//! le disque du système ; rien n'est écrit sans être montré et accepté ; en mode brut, Échap ou Ctrl-C demandent l'arrêt. Mode
 //! rapide (un quart de l'espace libre : repère les fausses clés courantes, dont la vraie capacité est bien moindre
-//! que l'annoncée, et mesure la vitesse) ou complet (tout l'espace libre : la seule preuve).
+//! que l'annoncée, et mesure la vitesse) ou complet (espace libre moins la marge).
 
 // Sous Linux seulement : les parties Windows ne sont pas encore relues ; le lint y viendra avec elles.
 #![cfg_attr(target_os = "linux", warn(clippy::arithmetic_side_effects, clippy::as_conversions))]
@@ -152,8 +152,8 @@ pub enum Phase {
     Lecture,
 }
 
-/// Appelé à chaque bloc : la phase, ce qui est fait, le total. Rend `true` pour arrêter.
-type Controle<'a> = &'a mut dyn FnMut(Phase, u64, u64) -> bool;
+/// Appelé à chaque bloc : la phase, la position, le total, les octets transférés. Rend `true` pour arrêter.
+type Controle<'a> = &'a mut dyn FnMut(Phase, u64, u64, u64) -> bool;
 
 /// Ce que l'écriture a laissé.
 #[derive(Debug, Default)]
@@ -178,6 +178,8 @@ struct Lecture {
     faux: u64,
     /// Blocs que le disque n'a pas pu rendre (erreur de lecture, fichier raccourci).
     illisibles: u64,
+    /// Première erreur, sans le chemin du volume.
+    erreur: Option<String>,
     /// Position (en octets depuis le début de l'essai) du premier bloc qui n'est pas bon.
     premier_defaut: Option<u64>,
     arretee: bool,
@@ -234,7 +236,7 @@ fn ecrire(dossier: &Path, octets: u64, p: &Parametres, essai: u64, controle: Con
         let mut ecrit_ici = 0;
         let mut bloc: u32 = 0;
         while ecrit_ici < taille_fichier {
-            if controle(Phase::Ecriture, e.octets, octets) {
+            if controle(Phase::Ecriture, e.octets, octets, e.octets) {
                 e.arretee = true;
             }
             if e.arretee {
@@ -288,11 +290,15 @@ fn relire(fichiers: &[(PathBuf, u64)], p: &Parametres, essai: u64, controle: Con
     };
     'fichiers: for (numero, (chemin, taille)) in fichiers.iter().enumerate() {
         let numero = u32::try_from(numero).unwrap_or(u32::MAX);
-        let mut f = ouvrir_en_lecture(chemin).ok();
+        let mut f = ouvrir_en_lecture(chemin)
+            .inspect_err(|e| {
+                l.erreur.get_or_insert_with(|| e.to_string());
+            })
+            .ok();
         let mut lu_ici = 0u64;
         let mut bloc: u32 = 0;
         while lu_ici < *taille {
-            if controle(Phase::Lecture, l.octets, total) {
+            if controle(Phase::Lecture, position, total, l.octets) {
                 l.arretee = true;
                 break 'fichiers;
             }
@@ -302,11 +308,12 @@ fn relire(fichiers: &[(PathBuf, u64)], p: &Parametres, essai: u64, controle: Con
                 reason = "tampon() alloue p.bloc + ALIGNEMENT octets, decalage < ALIGNEMENT, taille_bloc <= p.bloc"
             )]
             let zone = &mut memoire[decalage..decalage.saturating_add(taille_bloc)];
-            let lu = f
-                .as_mut()
-                .map_or(Ok(false), |f| lire_exactement(f, zone))
-                .map_err(|_| ());
-            if lu == Ok(true) {
+            if let Some(f) = &mut f
+                && lire_exactement(f, zone, &mut l.octets).unwrap_or_else(|e| {
+                    l.erreur.get_or_insert_with(|| e.to_string());
+                    false
+                })
+            {
                 match juger(zone, essai, numero, bloc) {
                     Verdict::Bon => {}
                     Verdict::AutreBloc { .. } => {
@@ -325,11 +332,11 @@ fn relire(fichiers: &[(PathBuf, u64)], p: &Parametres, essai: u64, controle: Con
                     .saturating_add(taille.saturating_sub(lu_ici).div_ceil(p.bloc).max(1));
                 defaut(&mut l, position);
                 position = position.saturating_add((*taille).saturating_sub(lu_ici));
-                l.octets = l.octets.saturating_add((*taille).saturating_sub(lu_ici));
+                l.erreur
+                    .get_or_insert_with(|| tr!("Fin de fichier prématurée.", "Unexpected end of file.").to_string());
                 continue 'fichiers;
             }
             lu_ici = lu_ici.saturating_add(u64::try_from(taille_bloc).unwrap_or(u64::MAX));
-            l.octets = l.octets.saturating_add(u64::try_from(taille_bloc).unwrap_or(u64::MAX));
             position = position.saturating_add(u64::try_from(taille_bloc).unwrap_or(u64::MAX));
             bloc = bloc.saturating_add(1);
         }
@@ -339,12 +346,15 @@ fn relire(fichiers: &[(PathBuf, u64)], p: &Parametres, essai: u64, controle: Con
 }
 
 /// Remplit `t` en entier : `Ok(false)` si le fichier finit avant.
-fn lire_exactement(f: &mut File, t: &mut [u8]) -> std::io::Result<bool> {
+fn lire_exactement(f: &mut File, t: &mut [u8], octets: &mut u64) -> std::io::Result<bool> {
     let mut fait = 0;
     while let Some(reste) = t.get_mut(fait..).filter(|r| !r.is_empty()) {
         match f.read(reste) {
             Ok(0) => return Ok(false),
-            Ok(n) => fait = fait.saturating_add(n),
+            Ok(n) => {
+                fait = fait.saturating_add(n);
+                *octets = octets.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+            }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
@@ -362,12 +372,13 @@ fn fichier_d_essai(nom: &str) -> bool {
 /// Efface le dossier de l'essai : ses fichiers d'essai seulement, puis le dossier s'il est vide. Quelqu'un a pu ranger
 /// autre chose dans un dossier au nom de l'essai : cela reste, et l'effacement du dossier le dit (« pas vide »).
 fn nettoyer(dossier: &Path) -> std::io::Result<()> {
-    if !dossier.is_dir() {
-        return Ok(());
+    if !std::fs::symlink_metadata(dossier)?.is_dir() {
+        return Err(std::io::ErrorKind::NotADirectory.into());
     }
-    for e in std::fs::read_dir(dossier)?.flatten() {
+    for entree in std::fs::read_dir(dossier)? {
+        let e = entree?;
         let nom = e.file_name().to_string_lossy().into_owned();
-        if fichier_d_essai(&nom) && e.file_type().is_ok_and(|t| t.is_file()) {
+        if fichier_d_essai(&nom) && e.file_type()?.is_file() {
             std::fs::remove_file(e.path())?;
         }
     }
@@ -401,7 +412,7 @@ fn restes(racine: &Path) -> Vec<PathBuf> {
 /// Ce que l'essai conclut, à montrer.
 #[derive(Debug, PartialEq, Eq)]
 enum Conclusion {
-    /// Mode complet, tout bon : la capacité est prouvée (libre vérifié, déjà occupé non vérifié).
+    /// Mode complet, tout le volume prévu a été vérifié. Les fichiers déjà présents restent hors essai.
     Prouvee { verifie: u64, occupe: u64 },
     /// Mode rapide, tout bon : au moins ça de réel.
     AuMoins { verifie: u64, annonce: u64 },
@@ -409,8 +420,10 @@ enum Conclusion {
     FausseCle { vraie: u64, annonce: u64 },
     /// Des blocs faux ou illisibles sans recouvrement : la clé lâche.
     Defaillante { defauts: u64, premier: u64 },
-    /// La place a manqué bien avant ce qui était annoncé libre.
+    /// Le système a signalé un manque de place.
     PlaceManquante { ecrit: u64, prevu: u64 },
+    /// Erreur de création, de synchronisation ou volumes transférés incohérents.
+    Incomplete,
     /// Arrêté avant d'avoir conclu.
     Interrompue { verifie: u64 },
 }
@@ -431,9 +444,15 @@ fn conclure(mode: Mode, prevu: u64, occupe: u64, total: u64, e: &Ecriture, l: &L
     if e.arretee || l.arretee {
         return Conclusion::Interrompue { verifie: l.octets };
     }
-    // Une place qui manque de plus de 5 % par rapport à l'annonce : la table du disque ment ou est abîmée.
-    if e.erreur.is_some() && e.octets < prevu.saturating_sub(prevu / 20) {
+    if e.erreur
+        .as_ref()
+        .is_some_and(|err| err.kind() == std::io::ErrorKind::StorageFull)
+    {
         return Conclusion::PlaceManquante { ecrit: e.octets, prevu };
+    }
+    // Une synchronisation refusée peut laisser tous les octets lisibles dans le cache.
+    if e.erreur.is_some() || prevu == 0 || e.octets != prevu || l.octets != prevu {
+        return Conclusion::Incomplete;
     }
     match mode {
         Mode::Complete => Conclusion::Prouvee {
@@ -573,7 +592,7 @@ impl Avancement {
         }
     }
 
-    fn montrer(&mut self, phase: Phase, fait: u64, total: u64) {
+    fn montrer(&mut self, phase: Phase, fait: u64, total: u64, transferes: u64, clavier: bool) {
         if self.phase != Some(phase) {
             self.phase = Some(phase);
             self.debut_phase = Instant::now();
@@ -592,13 +611,15 @@ impl Avancement {
             "{nom} {} / {} · {}",
             taille_lisible(fait),
             taille_lisible(total),
-            debit(fait, ecoule)
+            debit(transferes, ecoule)
         );
         if fait > 0 && ecoule > Duration::from_secs(5) {
             let reste = entier(ecoule.as_secs_f64() * flottant(total.saturating_sub(fait)) / flottant(fait));
             texte.push_str(&trf!(" · reste {}", " · {} left", minutes(reste)));
         }
-        texte.push_str(&trf!("   {GRIS}Échap : arrêter{RESET}", "   {GRIS}Esc: stop{RESET}"));
+        if clavier {
+            texte.push_str(&trf!("   {GRIS}Échap : arrêter{RESET}", "   {GRIS}Esc: stop{RESET}"));
+        }
         print!("\r  {texte}\x1b[K");
         let _ = std::io::stdout().flush();
     }
@@ -833,8 +854,8 @@ fn presenter() {
     afficher_aligne(
         "  ",
         tr!(
-            "Une fausse clé annonce 1 To et n'en a que 16 Go : elle accepte tout et rend n'importe quoi au-delà. Vanguard écrit dans l'espace libre un contenu qu'il saura reconnaître, relit tout en contournant la mémoire de l'ordinateur, mesure les vitesses, puis efface tout. Vos fichiers ne sont pas touchés.",
-            "A fake drive claims 1 TB and has only 16 GB: it accepts everything and returns garbage beyond that. Vanguard writes recognizable content into the free space, reads it all back bypassing the computer's memory, measures the speeds, then erases everything. Your files are not touched."
+            "Une fausse clé annonce 1 To et n'en a que 16 Go : elle accepte tout et rend n'importe quoi au-delà. Vanguard écrit dans l'espace libre un contenu qu'il saura reconnaître, relit tout en contournant la mémoire de l'ordinateur, mesure les vitesses, puis efface ses fichiers d'essai. Une fausse clé peut écraser vos données pendant le test. Sauvegardez-les ailleurs avant de commencer.",
+            "A fake drive claims 1 TB and has only 16 GB: it accepts everything and returns garbage beyond that. Vanguard writes recognizable content into the free space, reads it all back bypassing the computer's memory, measures the speeds, then deletes its test files. A fake drive may overwrite your data during the test. Back it up elsewhere before starting."
         ),
         2,
         GRIS,
@@ -871,8 +892,8 @@ fn annoncer(disque: &crate::copier::Disque, mode: Mode, plan: &Plan, p: &Paramet
     afficher_aligne(
         "  ",
         &trf!(
-            "Écrire {} dans un dossier « {PREFIXE_DOSSIER}… » à la racine de « {} » ({} libres sur {}, {} déjà occupés), en laissant {} libres. Puis tout relire, puis tout effacer.",
-            "Write {} into a “{PREFIXE_DOSSIER}…” folder at the root of “{}” ({} free out of {}, {} already used), leaving {} free. Then read everything back, then erase everything.",
+            "Écrire {} dans un dossier « {PREFIXE_DOSSIER}… » à la racine de « {} » ({} libres sur {}, {} déjà occupés), en laissant {} libres. Puis relire et effacer les fichiers d'essai.",
+            "Write {} into a “{PREFIXE_DOSSIER}…” folder at the root of “{}” ({} free out of {}, {} already used), leaving {} free. Then read back and delete the test files.",
             taille_lisible(plan.octets),
             disque.nom,
             taille_lisible(libre),
@@ -886,8 +907,8 @@ fn annoncer(disque: &crate::copier::Disque, mode: Mode, plan: &Plan, p: &Paramet
     afficher_aligne(
         "  ",
         &trf!(
-            "Durée : {} pour une clé USB ordinaire (20 Mo/s), {} pour une clé USB 3 ou un disque dur (100 Mo/s). Échap ou Ctrl-C arrêtent et effacent ce qui a été écrit.",
-            "Duration: {} for an ordinary USB stick (20 MB/s), {} for a USB 3 stick or a hard disk (100 MB/s). Esc or Ctrl-C stop and erase what was written.",
+            "Durée : {} pour une clé USB ordinaire (20 Mo/s), {} pour une clé USB 3 ou un disque dur (100 Mo/s).",
+            "Duration: {} for an ordinary USB stick (20 MB/s), {} for a USB 3 stick or a hard disk (100 MB/s).",
             duree_estimee(plan.octets, 20 * MIO),
             duree_estimee(plan.octets, 100 * MIO)
         ),
@@ -898,8 +919,8 @@ fn annoncer(disque: &crate::copier::Disque, mode: Mode, plan: &Plan, p: &Paramet
         afficher_aligne(
             "  ",
             tr!(
-                "Rapide : repère une fausse clé dont la vraie capacité est inférieure au quart de l'annoncée (le cas courant) ; la vérification complète seule prouve toute la capacité.",
-                "Quick: spots a fake drive whose real capacity is below a quarter of the claimed one (the common case); only the full check proves the whole capacity."
+                "Le mode rapide teste une partie de l'espace libre. Il peut manquer une fausse clé.",
+                "Quick mode tests part of the free space. It may miss a fake drive."
             ),
             2,
             GRIS,
@@ -915,8 +936,8 @@ fn annoncer(disque: &crate::copier::Disque, mode: Mode, plan: &Plan, p: &Paramet
 fn essayer(dossier: &Path, plan: &Plan, p: &Parametres, essai: u64) -> (Ecriture, Lecture) {
     let clavier = Clavier::prendre();
     let mut avancement = Avancement::nouveau();
-    let mut controle = |phase: Phase, fait: u64, total: u64| {
-        avancement.montrer(phase, fait, total);
+    let mut controle = |phase: Phase, fait: u64, total: u64, transferes: u64| {
+        avancement.montrer(phase, fait, total, transferes, clavier.brut);
         clavier.arret_demande()
     };
     let ecriture = ecrire(dossier, plan.octets, p, essai, &mut controle);
@@ -937,14 +958,14 @@ fn annoncer_le_resultat(mode: Mode, prevu: u64, occupe: u64, total: u64, ecritur
     section(tr!("RÉSULTAT", "RESULT"));
     match conclure(mode, prevu, occupe, total, ecriture, lecture) {
         Conclusion::Prouvee { verifie, occupe } => bon(&trf!(
-            "Capacité confirmée : {} écrits et relus sans une erreur ({} déjà occupés par vos fichiers, non vérifiés).",
-            "Capacity confirmed: {} written and read back without a single error ({} already used by your files, not checked).",
+            "Espace libre testé : {} écrits et relus sans une erreur ({} déjà occupés par vos fichiers, non vérifiés).",
+            "Free space tested: {} written and read back without a single error ({} already used by your files, not checked).",
             taille_lisible(verifie),
             taille_lisible(occupe)
         )),
         Conclusion::AuMoins { verifie, annonce } => bon(&trf!(
-            "Au moins {} réels sur {} annoncés : {} écrits et relus sans erreur. La vérification complète prouverait le reste.",
-            "At least {} real out of {} claimed: {} written and read back without error. The full check would prove the rest.",
+            "Au moins {} réels sur {} annoncés : {} écrits et relus sans erreur. Le reste n'est pas vérifié.",
+            "At least {} real out of {} claimed: {} written and read back without error. The rest was not checked.",
             taille_lisible(verifie),
             taille_lisible(annonce),
             taille_lisible(verifie)
@@ -963,15 +984,19 @@ fn annoncer_le_resultat(mode: Mode, prevu: u64, occupe: u64, total: u64, ecritur
             ));
         }
         Conclusion::Defaillante { defauts, premier } => mauvais(&trf!(
-            "{defauts} bloc(s) faux ou illisibles (le premier vers {}) : la clé est en train de lâcher. Copiez ce qu'elle contient ailleurs dès maintenant, puis ne lui confie plus rien.",
-            "{defauts} wrong or unreadable block(s) (the first around {}): the drive is failing. Copy what it holds elsewhere right now, then trust it with nothing more.",
+            "{defauts} bloc(s) faux ou illisibles (le premier vers {}) : la capacité reste incertaine. Sauvegardez les données ailleurs.",
+            "{defauts} wrong or unreadable block(s) (the first around {}): capacity remains uncertain. Back up your data elsewhere.",
             taille_lisible(premier)
         )),
         Conclusion::PlaceManquante { ecrit, prevu } => mauvais(&trf!(
-            "La place a manqué après {} alors que {} devaient être libres : la table du disque ment ou est abîmée (fausse clé, ou système de fichiers à refaire).",
-            "Space ran out after {} while {} were supposed to be free: the disk's table lies or is damaged (fake drive, or file system to rebuild).",
+            "Espace insuffisant après {} sur {} prévus. Capacité non confirmée.",
+            "Not enough space after {} out of {} planned. Capacity not confirmed.",
             taille_lisible(ecrit),
             taille_lisible(prevu)
+        )),
+        Conclusion::Incomplete => mauvais(tr!(
+            "Essai incomplet. Capacité non confirmée.",
+            "Incomplete check. Capacity not confirmed."
         )),
         Conclusion::Interrompue { verifie } => info(&trf!(
             "Arrêté à votre demande : {} écrits, {} relus sans erreur. Rien n'est prouvé au-delà.",
@@ -979,6 +1004,9 @@ fn annoncer_le_resultat(mode: Mode, prevu: u64, occupe: u64, total: u64, ecritur
             taille_lisible(ecriture.octets),
             taille_lisible(verifie)
         )),
+    }
+    if let Some(e) = &lecture.erreur {
+        info(&trf!("Erreur de lecture : {e}", "Read error: {e}"));
     }
     if let Some(e) = &ecriture.erreur {
         info(&trf!(
@@ -1004,16 +1032,16 @@ fn annoncer_le_resultat(mode: Mode, prevu: u64, occupe: u64, total: u64, ecritur
     }
 }
 
-/// Ce que dit le ménage : la clé est comme avant, ou le dossier de l'essai est à effacer à la main.
+/// Ce que dit le ménage : seul le retrait du dossier est vérifié.
 fn annoncer_le_menage(menage: &std::io::Result<()>, dossier: &Path) {
     match menage {
         Ok(()) => bon(tr!(
-            "Tout ce que Vanguard a écrit est effacé ; la clé est comme avant.",
-            "Everything Vanguard wrote is erased; the drive is as before."
+            "Dossier d'essai supprimé. Vos fichiers existants n'ont pas été vérifiés.",
+            "Test folder removed. Your existing files were not checked."
         )),
         Err(e) => mauvais(&trf!(
-            "Le dossier de l'essai n'a pas pu être effacé ({e}) : supprimez {} vous-même.",
-            "The check folder could not be erased ({e}): delete {} yourself.",
+            "Suppression non confirmée ({e}). Vérifiez le dossier {} sur le disque d'origine.",
+            "Removal not confirmed ({e}). Check the folder {} on the original drive.",
             chemin_affichable(dossier)
         )),
     }
@@ -1044,7 +1072,7 @@ mod tests {
         d
     }
 
-    fn sans_arret(_: Phase, _: u64, _: u64) -> bool {
+    fn sans_arret(_: Phase, _: u64, _: u64, _: u64) -> bool {
         false
     }
 
@@ -1125,7 +1153,8 @@ mod tests {
         std::fs::create_dir(&dossier).unwrap();
         let octets = 640 * 1024; // 2 fichiers pleins et un demi
         let mut phases = Vec::new();
-        let mut controle = |phase: Phase, fait: u64, total: u64| {
+        let mut controle = |phase: Phase, fait: u64, total: u64, transferes: u64| {
+            assert_eq!(fait, transferes);
             phases.push((phase, fait, total));
             false
         };
@@ -1193,7 +1222,8 @@ mod tests {
         let l = relire(&e.fichiers, &PETIT, 42, &mut sans_arret);
         assert_eq!(l.illisibles, 3);
         assert_eq!(l.premier_defaut, Some(PETIT.bloc));
-        assert_eq!(l.octets, 512 * 1024);
+        assert_eq!(l.octets, 512 * 1024 - 3 * PETIT.bloc);
+        assert!(l.erreur.is_some());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1203,7 +1233,7 @@ mod tests {
         let dossier = base.join("essai");
         std::fs::create_dir(&dossier).unwrap();
         let mut blocs = 0;
-        let mut controle = |_: Phase, _: u64, _: u64| {
+        let mut controle = |_: Phase, _: u64, _: u64, _: u64| {
             blocs += 1;
             blocs > 3
         };
@@ -1221,6 +1251,66 @@ mod tests {
             Conclusion::Interrompue { verifie: 0 }
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn synchronisation_refusee_ou_relecture_partielle_ne_confirment_rien() {
+        let mut e = Ecriture {
+            octets: 1000,
+            erreur: Some(std::io::ErrorKind::PermissionDenied.into()),
+            ..Ecriture::default()
+        };
+        let mut l = Lecture {
+            octets: 1000,
+            ..Lecture::default()
+        };
+        for mode in [Mode::Complete, Mode::Rapide] {
+            assert!(!matches!(
+                conclure(mode, 1000, 0, 2000, &e, &l),
+                Conclusion::Prouvee { .. } | Conclusion::AuMoins { .. } | Conclusion::PlaceManquante { .. }
+            ));
+        }
+        e.octets = 0;
+        l.octets = 0;
+        assert_eq!(conclure(Mode::Complete, 1000, 0, 2000, &e, &l), Conclusion::Incomplete);
+        e.octets = 1000;
+        e.erreur = None;
+        l.octets = 999;
+        assert!(!matches!(
+            conclure(Mode::Complete, 1000, 0, 2000, &e, &l),
+            Conclusion::Prouvee { .. }
+        ));
+    }
+
+    #[test]
+    fn un_dossier_introuvable_ne_prouve_pas_le_menage() {
+        let d = jetable("disparu");
+        std::fs::remove_dir(&d).unwrap();
+        assert!(nettoyer(&d).is_err());
+    }
+
+    #[test]
+    fn lecture_partielle_compte_uniquement_les_octets_transferes() {
+        let d = jetable("partielle");
+        let chemin = d.join("court");
+        std::fs::write(&chemin, b"abc").unwrap();
+        let mut f = File::open(&chemin).unwrap();
+        let mut octets = 0;
+        assert!(!lire_exactement(&mut f, &mut [0; 8], &mut octets).unwrap());
+        assert_eq!(octets, 3);
+        drop(f);
+        std::fs::remove_file(chemin).unwrap();
+        std::fs::remove_dir(d).unwrap();
+    }
+
+    #[test]
+    fn un_fichier_absent_ne_compte_pas_dans_le_debit() {
+        let d = jetable("absent");
+        let l = relire(&[(d.join("absent"), PETIT.bloc)], &PETIT, 42, &mut sans_arret);
+        std::fs::remove_dir(&d).unwrap();
+        assert_eq!(l.illisibles, 1);
+        assert_eq!(l.octets, 0);
+        assert!(l.erreur.is_some());
     }
 
     #[test]
@@ -1247,14 +1337,24 @@ mod tests {
                 annonce: 2000
             }
         );
-        // La place a manqué bien avant : table abîmée ou fausse ; de peu : on conclut quand même.
+        // Une erreur de place interdit la confirmation, même à la fin.
         let courte = Ecriture {
             octets: 600,
             erreur: Some(std::io::Error::from(std::io::ErrorKind::StorageFull)),
             ..Ecriture::default()
         };
         assert_eq!(
-            conclure(Mode::Complete, 1000, 0, 2000, &courte, &bonne),
+            conclure(
+                Mode::Complete,
+                1000,
+                0,
+                2000,
+                &courte,
+                &Lecture {
+                    octets: 600,
+                    ..Lecture::default()
+                }
+            ),
             Conclusion::PlaceManquante {
                 ecrit: 600,
                 prevu: 1000
@@ -1266,8 +1366,18 @@ mod tests {
             ..Ecriture::default()
         };
         assert!(matches!(
-            conclure(Mode::Complete, 1000, 0, 2000, &presque, &bonne),
-            Conclusion::Prouvee { .. }
+            conclure(
+                Mode::Complete,
+                1000,
+                0,
+                2000,
+                &presque,
+                &Lecture {
+                    octets: 980,
+                    ..Lecture::default()
+                }
+            ),
+            Conclusion::PlaceManquante { .. }
         ));
         let abimee = Lecture {
             octets: 1000,
