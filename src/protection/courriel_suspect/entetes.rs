@@ -32,7 +32,7 @@ pub(crate) fn adresses(brut: &[u8], max: usize) -> (Vec<Adresse>, usize) {
     for morceau in decouper_hors_guillemets(&valeur, ',') {
         // Un groupe : « Nom du groupe: » avant les adresses, « ; » après.
         let morceau = match position_hors_guillemets(&morceau, ':') {
-            Some(i) if !morceau[..i].contains('<') => morceau[i.saturating_add(1)..].to_string(),
+            Ok(Some(i)) if !morceau[..i].contains('<') => morceau[i.saturating_add(1)..].to_string(),
             _ => morceau,
         };
         let morceau = morceau.trim().trim_end_matches(';').trim();
@@ -149,7 +149,10 @@ fn retirer_commentaires(t: &str) -> (String, String) {
     (sans, commentaires)
 }
 
-fn position_hors_guillemets(t: &str, cherche: char) -> Option<usize> {
+/// Comme dans retirer_commentaires, ignorer les signes entre parenthèses, même emboîtées.
+/// Un commentaire inachevé ne prouve pas que tout le reste appartient à la même adresse.
+fn position_hors_guillemets(t: &str, cherche: char) -> Result<Option<usize>, ()> {
+    let mut profondeur = 0usize;
     let mut guillemets = false;
     let mut angle = false;
     let mut echappe = false;
@@ -157,24 +160,39 @@ fn position_hors_guillemets(t: &str, cherche: char) -> Option<usize> {
         match c {
             _ if echappe => echappe = false,
             '\\' => echappe = true,
+            '(' if !guillemets => profondeur = profondeur.saturating_add(1),
+            ')' if profondeur > 0 => profondeur = profondeur.saturating_sub(1),
+            _ if profondeur > 0 => {}
             '"' => guillemets = !guillemets,
             '<' if !guillemets => angle = true,
             '>' if !guillemets => angle = false,
-            _ if c == cherche && !guillemets && !angle => return Some(i),
+            _ if c == cherche && !guillemets && !angle => return Ok(Some(i)),
             _ => {}
         }
     }
-    None
+    if profondeur == 0 { Ok(None) } else { Err(()) }
 }
 
 fn decouper_hors_guillemets(t: &str, sep: char) -> Vec<String> {
     let mut morceaux = Vec::new();
     let mut reste = t;
-    while let Some(i) = position_hors_guillemets(reste, sep) {
-        morceaux.push(reste[..i].to_string());
-        reste = &reste[i.saturating_add(sep.len_utf8())..];
+    loop {
+        match position_hors_guillemets(reste, sep) {
+            Ok(Some(i)) => {
+                morceaux.push(reste[..i].to_string());
+                reste = &reste[i.saturating_add(sep.len_utf8())..];
+            }
+            Ok(None) => {
+                morceaux.push(reste.to_string());
+                break;
+            }
+            Err(()) => {
+                // Syntaxe incertaine. Conserver les séparations possibles sans reparcourir chaque suffixe.
+                morceaux.extend(reste.split(sep).map(str::to_string));
+                break;
+            }
+        }
     }
-    morceaux.push(reste.to_string());
     morceaux
 }
 
@@ -447,8 +465,8 @@ pub(crate) fn lire_authentification(entetes: &[Entete]) -> (Option<(Authentifica
             };
         if confirme { Confiance::Forte } else { Confiance::Moyenne }
     };
-    // Le fournisseur retire normalement tout résultat qui porte son nom (RFC 8601 §5) : un autre plus bas, au même nom,
-    // a été écrit par l'expéditeur pour tromper.
+    // Un autre résultat au même nom peut avoir été ajouté par l'expéditeur. Un second passage
+    // ne prouve pas la falsification. On le signale sans lui accorder de confiance.
     // Seulement plus bas qu'un « Received » : au-dessus, c'est le même passage (un filtre par méthode).
     if let Some(serveur) = &a.serveur {
         for e in tous.iter().skip(1).filter(|e| separe(e)) {
@@ -456,8 +474,8 @@ pub(crate) fn lire_authentification(entetes: &[Entete]) -> (Option<(Authentifica
                 signes.push((
                     Niveau::Moyen,
                     trf!(
-                        "Faux résultat d'authentification glissé dans le courriel ({}) : ignoré.",
-                        "Fake authentication result slipped into the email ({}): ignored.",
+                        "Un autre résultat d'authentification plus bas dans le courriel porte le même nom de serveur ({}). Il est ignoré.",
+                        "Another authentication result further down the email names the same server ({}). It is ignored.",
                         crate::ui::affichable(serveur)
                     ),
                 ));
@@ -492,7 +510,7 @@ pub(crate) fn juger_authentification(
     };
     if let Some((_, Some(de))) = &a.dmarc
         && !domaine_from.is_empty()
-        && de != domaine_from
+        && de.strip_suffix('.').unwrap_or(de) != domaine_from
     {
         signes.push((
             Niveau::Moyen,
@@ -641,10 +659,17 @@ pub(crate) fn juger_authentification(
     if matches!(spf, Some(Resultat::Echec | Resultat::EchecLeger)) && dkim_aligne {
         signes.push((
             Niveau::Info,
-            tr!(
-                "SPF en échec mais signature DKIM valide : souvent un courriel transféré.",
-                "SPF failed but valid DKIM signature: often a forwarded email."
-            )
+            if *confiance == Confiance::Forte {
+                tr!(
+                    "SPF en échec mais signature DKIM valide : souvent un courriel transféré.",
+                    "SPF failed but valid DKIM signature: often a forwarded email."
+                )
+            } else {
+                tr!(
+                    "SPF en échec. Le résultat indique une réussite DKIM sans qu'on puisse confirmer sa provenance.",
+                    "SPF failed. The result reports a DKIM pass, but its source could not be confirmed."
+                )
+            }
             .to_string(),
         ));
     }
@@ -927,6 +952,89 @@ mod tests {
     }
 
     #[test]
+    fn commentaires_des_adresses() {
+        for t in [
+            "a@example.org (Équipe, Est)",
+            "a@example.org (Est: secteur (A, B), équipe)",
+            r"a@example.org (A \), B)",
+            r#"a@example.org ("<, B)"#,
+            r#""Nom (A, B)" <a@example.org>"#,
+        ] {
+            let (a, reste) = adresses(t.as_bytes(), 1);
+            assert_eq!((a.len(), reste), (1, 0), "{t}");
+            assert_eq!(a[0].courriel, "a@example.org", "{t}");
+            let deux = format!("{t}, b@example.net");
+            let (a, reste) = adresses(deux.as_bytes(), 1);
+            assert_eq!((a.len(), reste), (1, 1), "{deux}");
+        }
+        let (a, _) = adresses(b"Amis: a@example.org (A, B), b@example.net;", 2);
+        assert_eq!(
+            a.iter().map(|a| a.courriel.as_str()).collect::<Vec<_>>(),
+            ["a@example.org", "b@example.net"]
+        );
+        assert_eq!(a[0].nom_affiche, "A, B");
+        // Un commentaire inachevé ne doit pas masquer un autre expéditeur.
+        assert_eq!(adresses(b"a@example.org (A, b@example.net", 2).0.len(), 2);
+    }
+
+    #[test]
+    fn commentaire_au_verdict() {
+        let juger = |de: &str| {
+            let texte = format!("From: {de}\r\nTo: x@example.net\r\nSubject: Essai\r\n\r\nMessage de test.\r\n");
+            let m = mime::lire(texte.as_bytes());
+            let (c, _) = super::super::examiner(&m);
+            (c.pire(), super::super::verdict(c.pire(), &c.manques))
+        };
+        let de = "a@example.org (Équipe, Est)";
+        assert_eq!(juger(de), juger("a@example.org"));
+        assert_eq!(juger(de).0, None);
+        assert_eq!(juger(&format!("{de}, b@example.net")).0, Some(Niveau::Eleve));
+    }
+
+    #[test]
+    fn dkim_rapporte_et_confirme() {
+        let e = entetes(
+            "Received: by mx.example.net\nAuthentication-Results: mx.example.net; spf=fail smtp.mailfrom=example.org; dkim=pass header.d=example.org\nFrom: a@example.org",
+        );
+        let (a, c) = lire_authentification(&e).0.unwrap();
+        assert_eq!(c, Confiance::Moyenne);
+        let (s, manques) = juger_authentification(Some(&(a.clone(), c)), "example.org");
+        assert_eq!(manques.len(), 1);
+        assert!(s.iter().any(|(_, t)| t.contains("SPF")));
+        let valide = tr!("signature DKIM valide", "valid DKIM signature");
+        assert!(s.iter().all(|(_, t)| !t.contains(valide)), "{s:?}");
+        let (s, manques) = juger_authentification(Some(&(a, Confiance::Forte)), "example.org");
+        assert_eq!(manques.len(), 0);
+        assert!(s.iter().any(|(_, t)| t.contains(valide)), "{s:?}");
+    }
+
+    #[test]
+    fn domaine_dmarc_point_final() {
+        let e = entetes(
+            "Authentication-Results: mx.example.net; dmarc=pass header.from=Example.ORG.\nReceived: by mx.example.net\nFrom: a@example.org",
+        );
+        let a = lire_authentification(&e).0;
+        let (s, manques) = juger_authentification(a.as_ref(), "example.org");
+        assert_eq!(pire(&s), Some(Niveau::Info));
+        assert_eq!(manques.len(), 0);
+        let (s, manques) = juger_authentification(a.as_ref(), "autre.example.org");
+        assert_eq!(pire(&s), Some(Niveau::Moyen));
+        assert_eq!(manques.len(), 1);
+    }
+
+    #[test]
+    fn resultat_repris_a_un_autre_passage() {
+        let e = entetes(
+            "Received: by mx.example.net\nAuthentication-Results: mx.example.net; dmarc=pass\nReceived: by mx.example.org\nAuthentication-Results: mx.example.net; dmarc=pass\nFrom: a@example.org",
+        );
+        let (_, s) = lire_authentification(&e);
+        assert_eq!(pire(&s), Some(Niveau::Moyen));
+        assert!(s[0].1.contains("mx.example.net"));
+        assert!(s[0].1.contains(tr!("ignoré", "ignored")));
+        assert!(!s[0].1.contains(tr!("Faux", "Fake")));
+    }
+
+    #[test]
     fn authentification_du_fournisseur() {
         let e = entetes(
             "Received: from mail.example.org by mx.example.net with ESMTPS\n\
@@ -978,7 +1086,7 @@ From: a@example.org",
         );
         let (a, signes) = lire_authentification(&e);
         assert_eq!(pire(&signes), Some(Niveau::Moyen));
-        assert!(signes[0].1.contains("glissé"));
+        assert!(signes[0].1.contains(tr!("ignoré", "ignored")));
         let (s, _) = juger_authentification(a.as_ref(), "example.org");
         assert_eq!(pire(&s), Some(Niveau::Eleve));
     }
