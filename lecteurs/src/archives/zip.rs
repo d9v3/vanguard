@@ -630,15 +630,21 @@ fn central(octets: &[u8], fin: usize, entrees_max: usize, p: &mut Parcours) {
             p.limitees = true;
             return;
         }
-        let Some((vue, suivante)) = entree_vue(octets, i, decalage, n < annoncees) else {
+        // Même le dernier commentaire doit tenir avant la fin du répertoire (ordinaire ou zip64).
+        let Some((vue, suivante)) =
+            entree_vue(octets, i, decalage, n < annoncees).filter(|(_, suivante)| *suivante <= fin_du_central)
+        else {
             p.central_illisible = true;
             return;
         };
         let autre_lecture = vue.local_different.then(|| entree_locale(octets, vue.local)).flatten();
         p.entrees.push(vue);
-        if let Some(locale) = autre_lecture
-            && p.entrees.len() < entrees_max
-        {
+        if let Some(locale) = autre_lecture {
+            // La position est déjà connue, donc locales_seules ne retrouvera pas cette seconde vue.
+            if p.entrees.len() >= entrees_max {
+                p.limitees = true;
+                return;
+            }
             p.entrees.push(locale);
         }
         i = suivante;
@@ -1054,6 +1060,50 @@ mod tests {
         zip.extend(debut.to_le_bytes());
         zip.extend([0, 0]);
         zip
+    }
+
+    #[test]
+    fn parcours_limite_par_la_seconde_lecture() {
+        let mut zip = archive_controlee(&[("a", 0, b"abc")]);
+        // Une seule vue suffit tant que les deux en-têtes s'accordent.
+        assert!(!parcourir(&zip, 1).limitees);
+        zip[8] = 8; // L'en-tête local annonce une autre méthode.
+        let court = parcourir(&zip, 1);
+        assert_eq!(court.entrees.len(), 1);
+        assert!(court.entrees[0].local_different);
+        assert!(court.limitees);
+        let complet = parcourir(&zip, 2);
+        assert!(!complet.limitees && !complet.central_illisible);
+        assert_eq!(complet.entrees.len(), 2);
+        assert_eq!(complet.entrees[0], court.entrees[0]);
+        assert_eq!(complet.entrees[1].provenance, Provenance::LocaleSeule);
+        assert_eq!(complet.entrees[1].methode, 8);
+    }
+
+    #[test]
+    fn parcours_commentaire_du_dernier_en_tete() {
+        let mut zip = archive_controlee(&[("a", 0, b"abc")]);
+        let fin = zip.len() - 22;
+        let debut = usize::try_from(u32_a(&zip, fin + 16).unwrap()).unwrap();
+        // Un octet de commentaire juste avant la fin du répertoire.
+        let taille = u32_a(&zip, fin + 12).unwrap() + 1;
+        zip[fin + 12..fin + 16].copy_from_slice(&taille.to_le_bytes());
+        zip.insert(fin, b'x');
+        for longueur in [1u16, 2] {
+            zip[debut + 32..debut + 34].copy_from_slice(&longueur.to_le_bytes());
+            for archive in [&zip, &en_zip64(&zip, |_, _, _| {})] {
+                let p = parcourir(archive, 2);
+                assert_eq!(p.central_illisible, longueur == 2, "{p:?}");
+                // L'en-tête local reste lisible même quand le central déborde.
+                assert_eq!(p.entrees.len(), 1);
+                let source = if longueur == 1 {
+                    Provenance::Centrale
+                } else {
+                    Provenance::LocaleSeule
+                };
+                assert_eq!(p.entrees[0].provenance, source);
+            }
+        }
     }
 
     /// Relecture du lot correctifs-c6 : des octets devant l'archive, ses positions corrigées, et une entrée centrale
