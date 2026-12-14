@@ -487,10 +487,10 @@ mod tests {
         std::fs::create_dir(d.join(FICHIER_API)).unwrap();
         let autre = "x".repeat(48);
         assert!(enregistrer_dans(&fichier, &autre).is_err());
-        assert!(lire_de(&fichier).unwrap().as_deref() == Some(CLE));
+        assert_eq!(lire_de(&fichier).unwrap().as_deref(), Some(CLE));
         std::fs::remove_dir(d.join(FICHIER_API)).unwrap();
         enregistrer_dans(&fichier, &autre).unwrap();
-        assert!(lire_de(&fichier).unwrap().as_deref() == Some(autre.as_str()));
+        assert_eq!(lire_de(&fichier).unwrap().as_deref(), Some(autre.as_str()));
     }
 
     #[test]
@@ -505,7 +505,7 @@ mod tests {
         let retrait = oublier_de(&fichier);
         crate::autotest::lecture_seule::relever_pour_le_test();
         assert!(remplacement.is_err() && retrait.is_err());
-        assert!(lire_de(&fichier).unwrap().as_deref() == Some(CLE));
+        assert_eq!(lire_de(&fichier).unwrap().as_deref(), Some(CLE));
         assert_eq!(std::fs::read(&reponse).unwrap(), b"{}");
     }
 

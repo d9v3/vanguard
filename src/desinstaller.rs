@@ -2706,7 +2706,7 @@ mod tests {
         // Un nettoyage impossible ne doit pas annoncer que les sceaux gardés sont à jour.
         std::fs::write(l.donnees.join("sceaux.json"), b"{").unwrap();
         assert!(
-            matches!(retirer(&rec.elements[i], &mut x), Err(Echec::Echoue(m)) if m.contains("sceaux") || m.contains("Seal update"))
+            matches!(retirer(&rec.elements[i], &mut x), Err(Echec::Echoue(message)) if message.contains("sceaux") || message.contains("Seal update"))
         );
         // Sans rien de gardé : tout part, et le dossier est vérifié absent.
         x.gardes.clear();

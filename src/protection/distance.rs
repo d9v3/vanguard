@@ -2484,7 +2484,9 @@ pub fn menu() {
     let maintenant = relever_tout();
     let garde = garde_de_session();
     for place in (0..noms.len()).rev() {
-        let (i, nom) = noms[place];
+        let Some(&(i, nom)) = noms.get(place) else {
+            return; // Aucun retrait si on ne peut plus identifier le logiciel.
+        };
         if let Some(raison) = refus_avant_retrait(i, nom, fermes.contains(&i), maintenant.as_ref(), garde) {
             println!();
             dire(&raison);

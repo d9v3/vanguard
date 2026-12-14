@@ -82,14 +82,17 @@ fn edition() -> (Parametres, crate::sceau::Lecture) {
             "",
         );
     }
-    let p = lu.map(|(p, _)| p).unwrap_or_else(|e| {
-        trp!(
-            "  {}⚠{RESET} Réglages du blocage illisibles ({e}) : un clic partout, rien d'automatique.",
-            "  {}⚠{RESET} Blocking settings unreadable ({e}): one click everywhere, nothing automatic.",
-            couleur(crate::risk::Niveau::Moyen)
-        );
-        Parametres::default()
-    });
+    let p = lu.map_or_else(
+        |e| {
+            trp!(
+                "  {}⚠{RESET} Réglages du blocage illisibles ({e}) : un clic partout, rien d'automatique.",
+                "  {}⚠{RESET} Blocking settings unreadable ({e}): one click everywhere, nothing automatic.",
+                couleur(crate::risk::Niveau::Moyen)
+            );
+            Parametres::default()
+        },
+        |(p, _)| p,
+    );
     (p, avant)
 }
 

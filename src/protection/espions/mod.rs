@@ -77,6 +77,15 @@ pub(super) struct Trouvaille {
     pub objet: String,
 }
 
+/// Seule une liste complète permet d'annoncer qu'aucun indicateur ne correspond.
+#[derive(Debug, Default, PartialEq, Eq)]
+enum LectureEchap {
+    #[default]
+    Absente,
+    Partielle,
+    Complete,
+}
+
 /// Tout ce que le relevé a vu.
 #[derive(Debug, Default)]
 pub(super) struct Releve {
@@ -96,7 +105,7 @@ pub(super) struct Releve {
     /// verte ne dit « rien ne correspond ».
     pub connexions_lues: bool,
     pub dns_lu: bool,
-    pub echap_partielle: bool,
+    echap: LectureEchap,
     /// Une liste vide ne suffit pas si des processus sont cachés ou si X11 permet une autre lecture.
     pub clavier_verifie: bool,
 }
@@ -459,8 +468,10 @@ fn relever_ecran() -> (Releve, Option<Duration>) {
     let (ind, age) = match echap {
         Ok((ind, age)) => {
             if let Some(raison) = ind.reserve() {
-                r.echap_partielle = true;
+                r.echap = LectureEchap::Partielle;
                 r.non_verifie(raison);
+            } else {
+                r.echap = LectureEchap::Complete;
             }
             (Some(ind), Some(age))
         }
@@ -502,20 +513,20 @@ fn relever_ecran() -> (Releve, Option<Duration>) {
 }
 
 /// La ligne « rien ne correspond » des serveurs et sites : seulement pour ce qui a vraiment été comparé à la liste.
-fn rien_indicateurs(r: &Releve, echap_lue: bool) -> Option<&'static str> {
-    if r.echap_partielle {
+fn rien_indicateurs(r: &Releve) -> Option<&'static str> {
+    if r.echap != LectureEchap::Complete {
         return None;
     }
-    match (echap_lue, r.connexions_lues, r.dns_lu) {
-        (true, true, true) => Some(tr!(
+    match (r.connexions_lues, r.dns_lu) {
+        (true, true) => Some(tr!(
             "Aucune connexion ni aucun nom demandé ne correspond à la liste.",
             "No connection or name asked matches the list."
         )),
-        (true, true, false) => Some(tr!(
+        (true, false) => Some(tr!(
             "Aucune connexion en cours ne correspond à la liste.",
             "No current connection matches the list."
         )),
-        (true, false, true) => Some(tr!(
+        (false, true) => Some(tr!(
             "Aucun nom demandé ne correspond à la liste.",
             "No name asked matches the list."
         )),
@@ -525,11 +536,11 @@ fn rien_indicateurs(r: &Releve, echap_lue: bool) -> Option<&'static str> {
 
 /// La ligne « rien » des logiciels de surveillance : (texte, coche verte). Sans la liste d'Échap, les noms n'ont été
 /// comparés qu'aux logiciels que Vanguard connaît lui-même : une information, pas une coche.
-fn rien_programmes(r: &Releve, echap_lue: bool) -> Option<(String, bool)> {
-    if r.programmes_vus == 0 || r.echap_partielle {
+fn rien_programmes(r: &Releve) -> Option<(String, bool)> {
+    if r.programmes_vus == 0 || r.echap == LectureEchap::Partielle {
         return None;
     }
-    Some(if echap_lue {
+    Some(if r.echap == LectureEchap::Complete {
         (
             trf!(
                 "Aucun logiciel de surveillance connu parmi {} noms vérifiés.",
@@ -633,14 +644,13 @@ fn ecran() -> Option<Niveau> {
     let debut = (chrono::Utc::now(), std::time::Instant::now());
     let (r, age) = relever_ecran();
     crate::modele::resultat::verser(&resultat::resultat(&r, debut));
-    let echap_lue = age.is_some();
     afficher_section(
         &r,
         Section::Indicateurs,
         tr!("Serveurs et sites connus (Échap)", "Known servers and sites (Échap)"),
-        rien_indicateurs(&r, echap_lue).map(|t| (t, true)),
+        rien_indicateurs(&r).map(|t| (t, true)),
     );
-    let programmes_rien = rien_programmes(&r, echap_lue);
+    let programmes_rien = rien_programmes(&r);
     afficher_section(
         &r,
         Section::Programmes,
@@ -1004,39 +1014,45 @@ mod tests {
     #[test]
     fn pas_de_coche_si_echap_partielle() {
         let r = Releve {
-            echap_partielle: true,
+            echap: LectureEchap::Partielle,
             programmes_vus: 3,
             connexions_lues: true,
             dns_lu: true,
             ..Releve::default()
         };
-        assert!(rien_indicateurs(&r, true).is_none());
-        assert!(rien_programmes(&r, true).is_none());
+        assert!(rien_indicateurs(&r).is_none());
+        assert!(rien_programmes(&r).is_none());
     }
 
     #[test]
     fn rien_seulement_pour_ce_qui_a_ete_lu() {
-        let mut r = Releve::default();
+        let mut r = Releve {
+            echap: LectureEchap::Complete,
+            ..Releve::default()
+        };
         // Liste lue, mais ni connexions ni mémoire DNS (Linux sans root) : aucune ligne verte.
-        assert_eq!(rien_indicateurs(&r, true), None);
+        assert_eq!(rien_indicateurs(&r), None);
         r.dns_lu = true;
         assert_eq!(
-            rien_indicateurs(&r, true),
+            rien_indicateurs(&r),
             Some("Aucun nom demandé ne correspond à la liste.")
         );
         r.connexions_lues = true;
-        assert!(rien_indicateurs(&r, true).unwrap().starts_with("Aucune connexion ni"));
+        assert!(rien_indicateurs(&r).unwrap().starts_with("Aucune connexion ni"));
         r.dns_lu = false;
         assert_eq!(
-            rien_indicateurs(&r, true),
+            rien_indicateurs(&r),
             Some("Aucune connexion en cours ne correspond à la liste.")
         );
-        assert_eq!(rien_indicateurs(&r, false), None);
+        r.echap = LectureEchap::Absente;
+        assert_eq!(rien_indicateurs(&r), None);
+        r.echap = LectureEchap::Complete;
         // Sans la liste d'Échap, les noms ne sont comparés qu'à ceux de Vanguard : pas de coche verte.
-        assert_eq!(rien_programmes(&r, true), None);
+        assert_eq!(rien_programmes(&r), None);
         r.programmes_vus = 120;
-        assert!(rien_programmes(&r, true).unwrap().1);
-        let (texte, complet) = rien_programmes(&r, false).unwrap();
+        assert!(rien_programmes(&r).unwrap().1);
+        r.echap = LectureEchap::Absente;
+        let (texte, complet) = rien_programmes(&r).unwrap();
         assert!(!complet && texte.contains("liste de Vanguard seulement"), "{texte}");
         assert!(!rien_clavier(&r).1);
     }

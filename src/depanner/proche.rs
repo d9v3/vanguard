@@ -838,6 +838,6 @@ mod tests {
         assert_eq!(r.a_faire.len(), 5);
         assert_eq!(r.autres, 1);
         assert_eq!(r.critiques_restants, 1);
-        assert!(r.bien.is_empty());
+        assert_eq!(r.bien, Vec::<Point>::new());
     }
 }

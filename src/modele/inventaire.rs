@@ -1037,8 +1037,8 @@ mod tests {
         (
             "protection/blocage/parametres.rs",
             "blocage.json",
-            3,
-            "chemin passé au lecteur, qui en tire dossier et nom pour le sceau",
+            1,
+            "construction du chemin dans fichier(), lecture et écriture par le sceau",
         ),
         (
             "protection/cles_connues.rs",

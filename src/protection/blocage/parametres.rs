@@ -279,14 +279,13 @@ pub(super) fn edition() -> (ReglagesLus, Lecture) {
 fn decoder(chemin: &Path, lu: &Lecture) -> Result<(Parametres, Option<&'static str>), Echec> {
     const OU: &str = "blocage/reglages";
     let dossier = chemin.parent().unwrap_or_else(|| Path::new("."));
-    let nom = BLOCAGE;
     let (octets, douteux) = match lu {
         Lecture::Absent | Lecture::Inconnu | Lecture::Falsifie(None) => return Ok((Parametres::default(), None)),
         Lecture::Illisible(e) => return Err(Echec::new(OU, Raison::Illisible(e.clone()))),
         Lecture::Intact(o) => (o, None),
         // Repris d'une version d'avant à la mise à jour : le choix de la personne, gardé. Après des sceaux refaits :
         // rien ne prouve qui l'a écrit.
-        Lecture::Adopte(o) if crate::sceau::repris_dans(dossier, nom) => (o, None),
+        Lecture::Adopte(o) if crate::sceau::repris_dans(dossier, BLOCAGE) => (o, None),
         Lecture::Adopte(o) => (
             o,
             Some(tr!(

@@ -1407,7 +1407,7 @@ mod tests {
         std::fs::write(b.join("local.hsb"), ligne).unwrap();
         let base = charger_dans(&b, COMPLETE, &r).unwrap();
         assert_eq!(base.ecartes, ecartes);
-        assert!(base.sources.is_empty());
+        assert_eq!(base.sources, Vec::<Source>::new());
         assert_eq!(base.signatures.nombre(), 1);
     }
 

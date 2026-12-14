@@ -835,7 +835,7 @@ mod linux {
             let mut annonces = Vec::new();
             let groupes = executer_en_groupes(
                 &[vec!["pose", "coupure"], vec!["coupure"]],
-                |s| s.to_string(),
+                ToString::to_string,
                 |s| {
                     if *s == "pose" {
                         Resultat::ok()

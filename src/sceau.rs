@@ -585,7 +585,7 @@ fn enregistrer_registre(dossier: &Path, r: &Registre) -> std::io::Result<()> {
     // Seul le rattrapage terminé change la forme. Un retrait peut aussi enregistrer des sceaux d'avant.
     let octets = serde_json::to_vec_pretty(r).map_err(std::io::Error::other)?;
     // Garder le dernier registre lisible même si les noms échappés font dépasser la limite de lecture.
-    if octets.len() as u64 > TAILLE_MAX {
+    if !u64::try_from(octets.len()).is_ok_and(|taille| taille <= TAILLE_MAX) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             tr!("registre des sceaux trop grand", "seal register too large"),
@@ -808,8 +808,8 @@ fn rattraper_si(dossier: &Path, mut r: Registre, ecrire: bool) -> std::io::Resul
     let mut change = false;
     let avant = (r.format < FORMAT).then(|| forme_d_avant(dossier, &r));
     // Inventorier avant de changer la forme ou les noms vus. Une erreur de lecture ne vaut pas une absence.
-    let adopter = matches!(avant, Some(Avant::MiseAJour | Avant::Recule | Avant::SansJournal));
-    let references = if adopter {
+    let doit_adopter = matches!(avant, Some(Avant::MiseAJour | Avant::Recule | Avant::SansJournal));
+    let references = if doit_adopter {
         match references_a_adopter(dossier, &r) {
             Ok(references) => references,
             Err(e) => {
@@ -858,7 +858,7 @@ fn rattraper_si(dossier: &Path, mut r: Registre, ecrire: bool) -> std::io::Resul
     }
     let reprendre = avant == Some(Avant::MiseAJour);
     let adopter_tel_quel = |r: &mut Registre, nom: String| {
-        if adopter
+        if doit_adopter
             && !r.fichiers.contains_key(&nom)
             && let Ok(Some(o)) = contenu(&dossier.join(&nom))
         {
@@ -2002,10 +2002,10 @@ mod tests {
             ..Registre::default()
         };
         let taille = serde_json::to_vec_pretty(&r).unwrap().len();
-        r.depuis = "x".repeat(TAILLE_MAX as usize - taille);
+        r.depuis = "x".repeat(usize::try_from(TAILLE_MAX).unwrap() - taille);
         enregistrer_registre(&d, &r).unwrap();
         let avant = std::fs::read(d.join(REGISTRE)).unwrap();
-        assert_eq!(avant.len() as u64, TAILLE_MAX);
+        assert_eq!(u64::try_from(avant.len()).unwrap(), TAILLE_MAX);
         assert!(registre(&d).unwrap().is_some());
         r.depuis.push('x');
         assert!(enregistrer_registre(&d, &r).is_err());
@@ -2615,7 +2615,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join(REGISTRE), b"{").unwrap();
         let r = falsifies_dans(&d);
-        assert!(r.falsifies.is_empty());
+        assert_eq!(r.falsifies, Vec::<&str>::new());
         let c = juger_constat(&r.falsifies, r.illisibles, false).unwrap();
         assert!(c.probleme.is_some());
         assert!(!c.verifie && c.message.contains(REGISTRE));

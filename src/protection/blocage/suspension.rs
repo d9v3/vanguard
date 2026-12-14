@@ -1389,7 +1389,7 @@ mod tests {
         assert!(r.unwrap_err().to_string().contains("42"));
         let l: Liste = serde_json::from_slice(&disque.unwrap()).unwrap();
         assert_eq!(l.en_attente, [fictif(42)]);
-        assert!(l.suspendus.is_empty());
+        assert_eq!(l.suspendus, Vec::<Suspendu>::new());
         let mut fin = None;
         let r = reprendre_avec(
             l,

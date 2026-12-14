@@ -57,11 +57,11 @@ fn relever() -> (Lecture, Lecture) {
     (linux::camera(), linux::micro())
 }
 
-fn afficher(titre_appareil: &str, lecture: &Lecture, manque: &str) {
+fn afficher(titre_appareil: &str, lecture: &Lecture, avertissement: &str) {
     section(titre_appareil);
     let usages = &lecture.usages;
     if !lecture.complete {
-        afficher_aligne("  ? ", manque, 4, GRIS);
+        afficher_aligne("  ? ", avertissement, 4, GRIS);
     } else if usages.is_empty() {
         trp!("  {GRIS}Aucun programme.{RESET}", "  {GRIS}No program.{RESET}");
         return;
@@ -486,8 +486,7 @@ mod linux {
             5,
         )
         .filter(|r| r.code == Some(0))
-        .map(|r| super::lire_pactl(&r.sortie))
-        .unwrap_or_default()
+        .map_or_default(|r| super::lire_pactl(&r.sortie))
     }
 }
 
