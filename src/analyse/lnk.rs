@@ -140,27 +140,32 @@ impl Lnk {
             .or_else(|| self.chemin_relatif.clone().filter(|c| !c.is_empty()))
     }
 
-    /// La cible lue est-elle celle que Windows ouvrira ? Windows suit d'abord la liste d'identifiants (ou celle du bloc
-    /// 0xA000000C), qui n'est pas décodée ici : la cible lue n'est sûre que si cette liste n'existe pas, ou si ses
-    /// noms lisibles contiennent le dernier composant de la cible (un raccourci ordinaire). Sinon, une cible affichée
-    /// pourrait en cacher une autre.
+    /// La cible lue concorde-t-elle avec les noms lisibles de la liste d'identifiants ?
+    /// Windows peut suivre cette liste ou celle du bloc 0xA000000C. Sans les décoder,
+    /// retrouver le nom entier est un indice, jamais une preuve de l'identité du fichier.
     pub(crate) fn cible_coherente(&self) -> bool {
+        fn dernier(chemin: &str) -> &str {
+            chemin
+                .trim_end_matches(['\\', '/'])
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap_or("")
+        }
+
         if self.signatures_blocs.contains(&BLOC_LISTE_IDS) {
             return false;
         }
-        if self.liste_ids.is_none() {
+        let Some(ids) = &self.liste_ids else {
             return self.cible().is_some();
-        }
-        let (Some(cible), Some(approchee)) = (self.cible(), self.cible_approchee()) else {
+        };
+        let Some(cible) = self.cible() else {
             return false;
         };
-        let dernier = cible
-            .trim_end_matches(['\\', '/'])
-            .rsplit(['\\', '/'])
-            .next()
-            .unwrap_or("")
-            .to_lowercase();
-        !dernier.is_empty() && approchee.to_lowercase().contains(&dernier)
+        let nom = dernier(&cible);
+        !nom.is_empty()
+            && chaines_lisibles(ids)
+                .iter()
+                .any(|c| dernier(c).eq_ignore_ascii_case(nom))
     }
 
     /// Les noms lisibles de la liste d'identifiants (ASCII et UTF-16 d'au moins 3 caractères), joints par « \ » :
@@ -507,6 +512,29 @@ mod tests {
         assert_eq!(l.cible(), None);
         assert!(l.cible_approchee().unwrap().contains("mshta.exe"));
         assert_eq!(l.interpreteurs(), ["mshta.exe"]);
+    }
+
+    #[test]
+    fn le_nom_entier_doit_figurer_dans_les_identifiants() {
+        for (nom, coherent) in [
+            ("blocnote.txt", false),
+            ("note.txt.bak", false),
+            ("ma note.txt", false),
+            (r"C:\note.txt\autre", false),
+            ("NOTE.TXT", true),
+            (r"C:\Documents\Note.txt", true),
+        ] {
+            for texte in [
+                nom.as_bytes().to_vec(),
+                nom.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+            ] {
+                let mut ids = u16::try_from(texte.len() + 2).unwrap().to_le_bytes().to_vec();
+                ids.extend(texte);
+                let v = raccourci(Some(&ids), Some("C:/Documents/note.txt"), None, b"");
+                let l = lire(&v).unwrap();
+                assert_eq!(l.cible_coherente(), coherent, "{nom} {:?}", l.cible_approchee());
+            }
+        }
     }
 
     #[test]
