@@ -33,16 +33,44 @@ pub(crate) fn sockets() -> Option<Vec<Socket>> {
     Some(toutes)
 }
 
-/// Les connexions TCP établies, IPv4 puis IPv6 : le seul lecteur de GetExtendedTcpTable pour les connexions
-/// sortantes et la surveillance. `None` : aucune des deux tables ne se lit ; une seule lue suffit.
+/// Les connexions TCP établies, avec la certitude d'avoir lu les deux tables jusqu'au bout.
+pub(crate) struct ReleveTcp {
+    pub lignes: Vec<Socket>,
+    complet: bool,
+}
+
+impl ReleveTcp {
+    pub(crate) fn completes(self) -> Option<Vec<Socket>> {
+        self.complet.then_some(self.lignes)
+    }
+}
+
 #[cfg(windows)]
-pub(crate) fn tcp_etablies() -> Option<Vec<Socket>> {
-    let v4 = table(true, IPV4).map(|t| lire_tcp(&t, false));
-    let v6 = table(true, IPV6).map(|t| lire_tcp(&t, true));
+pub(crate) fn tcp_etablies() -> Option<ReleveTcp> {
+    etablies_lues(table(true, IPV4), table(true, IPV6))
+}
+
+/// Une famille manquante ou un compte de lignes incohérent laisse les lignes lisibles
+/// disponibles pour l'affichage, sans autoriser une décision qui exige les deux familles.
+fn etablies_lues(v4: Option<Vec<u8>>, v6: Option<Vec<u8>>) -> Option<ReleveTcp> {
     if v4.is_none() && v6.is_none() {
         return None;
     }
-    Some(etablies(v4.into_iter().chain(v6).flatten()))
+    let mut complet = true;
+    let mut lignes = Vec::new();
+    for (table, ipv6) in [(v4, false), (v6, true)] {
+        let Some(octets) = table else {
+            complet = false;
+            continue;
+        };
+        let lues = lire_tcp(&octets, ipv6);
+        complet &= u32_a(&octets, 0).and_then(|n| usize::try_from(n).ok()) == Some(lues.len());
+        lignes.extend(lues);
+    }
+    Some(ReleveTcp {
+        lignes: etablies(lignes.into_iter()),
+        complet,
+    })
 }
 
 /// Les connexions TCP à l'état établi (MIB_TCP_STATE_ESTAB).
@@ -224,6 +252,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn deux_tables_avant_fermeture() {
+        let vide = || Some(vec![0; 4]);
+        assert!(etablies_lues(None, None).is_none());
+        assert_eq!(etablies_lues(vide(), vide()).unwrap().completes(), Some(Vec::new()));
+        for absence in [None, Some(vec![]), Some(1u32.to_ne_bytes().to_vec())] {
+            assert!(etablies_lues(absence.clone(), vide()).unwrap().completes().is_none());
+            assert!(etablies_lues(vide(), absence).unwrap().completes().is_none());
+        }
+    }
+
+    #[test]
     fn tables_relues() {
         // Deux lignes TCP IPv4 annoncées, une seule rendue en entier : la seconde, coupée, est ignorée.
         let mut t = 2u32.to_ne_bytes().to_vec();
@@ -245,6 +284,9 @@ mod tests {
                 pid: 4242,
             }]
         );
+        let partiel = etablies_lues(Some(t), Some(vec![0; 4])).unwrap();
+        assert_eq!(partiel.lignes, l);
+        assert!(partiel.completes().is_none());
         // Une ligne UDP IPv6.
         let mut u = 1u32.to_ne_bytes().to_vec();
         u.extend_from_slice(&"2001:db8::1".parse::<Ipv6Addr>().unwrap().octets());

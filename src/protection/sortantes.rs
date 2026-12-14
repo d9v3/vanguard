@@ -179,28 +179,41 @@ fn connexions() -> Option<Vec<Connexion>> {
     )
 }
 
+/// Pour décider d'une fermeture, une seule table TCP lisible ne suffit pas.
+/// Si IPv6 est coupé, tcp6 et la liste des interfaces IPv6 sont toutes deux absentes.
+#[cfg(target_os = "linux")]
+fn prises_distantes(lire: impl Fn(&str) -> std::io::Result<String>) -> Option<std::collections::HashSet<u64>> {
+    use std::io::ErrorKind::NotFound;
+    let mut prises = std::collections::HashSet::new();
+    for fichier in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let texte = match lire(fichier) {
+            Ok(t) if !t.trim().is_empty() => t,
+            Err(e)
+                if fichier.ends_with("tcp6")
+                    && e.kind() == NotFound
+                    && lire("/proc/net/if_inet6").is_err_and(|err| err.kind() == NotFound) =>
+            {
+                continue;
+            }
+            _ => return None,
+        };
+        prises.extend(
+            lire_proc_net(&texte)
+                .into_iter()
+                .filter(|(ip, _, _)| !ip.to_canonical().is_loopback())
+                .map(|(_, _, inode)| inode),
+        );
+    }
+    Some(prises)
+}
+
 /// Les processus qui ont une connexion TCP établie vers une autre machine (ni 127.0.0.1 ni ::1, IPv4 dans IPv6
 /// comprise), lus dans /proc sans lancer ss : pour « Mon ordinateur est-il contrôlé ? ». Chaque processus qui tient la
 /// prise compte, comme ss les montre tous (un programme et l'enfant qui l'a reçue). Sans droits root, seuls ceux de
-/// ce compte se voient, comme avec ss. `None` : ni /proc/net/tcp ni tcp6 lisible.
+/// ce compte se voient, comme avec ss. `None` : relevé indisponible ou table manquante, essayer ss.
 #[cfg(target_os = "linux")]
 pub(crate) fn processus_connectes() -> Option<BTreeSet<u32>> {
-    let mut prises = std::collections::HashSet::new();
-    let mut lisible = false;
-    for fichier in ["tcp", "tcp6"] {
-        if let Ok(texte) = crate::socle::lire_texte(format!("/proc/net/{fichier}")) {
-            lisible = true;
-            prises.extend(
-                lire_proc_net(&texte)
-                    .into_iter()
-                    .filter(|(ip, _, _)| !ip.to_canonical().is_loopback())
-                    .map(|(_, _, inode)| inode),
-            );
-        }
-    }
-    if !lisible {
-        return None;
-    }
+    let prises = prises_distantes(|chemin| crate::socle::lire_texte(chemin))?;
     let mut pids = BTreeSet::new();
     if prises.is_empty() {
         return Some(pids);
@@ -225,12 +238,13 @@ pub(crate) fn processus_connectes() -> Option<BTreeSet<u32>> {
     Some(pids)
 }
 
-/// Les processus qui ont une connexion TCP établie vers une autre machine (ni 127.0.0.1 ni ::1), lus par Windows sans
-/// PowerShell : pour « Mon ordinateur est-il contrôlé ? ». `None` : aucune des deux tables lisible.
+/// Les processus qui ont une connexion TCP établie vers une autre machine, lus par Windows sans
+/// PowerShell. Une table manquante ou tronquée ne permet pas de conclure avant une fermeture.
 #[cfg(windows)]
 pub(crate) fn processus_connectes() -> Option<std::collections::BTreeSet<u32>> {
+    let connexions = crate::machine::windows::connexions::tcp_etablies()?.completes()?;
     Some(
-        crate::machine::windows::connexions::tcp_etablies()?
+        connexions
             .into_iter()
             .filter(|s| s.distante.is_some_and(|(ip, _)| !ip.is_loopback()))
             .map(|s| s.pid)
@@ -249,7 +263,10 @@ pub(crate) fn table_tcp(famille: u32) -> Option<Vec<u8>> {
 /// `None` : aucune des deux tables lisible.
 #[cfg(windows)]
 fn connexions() -> Option<Vec<Connexion>> {
+    // raccourci : cet écran garde les connexions visibles. Transmettre aussi les lectures
+    // partielles à l'écran et au JSON quand le relevé commun aux deux systèmes les distingue.
     let lues: Vec<(IpAddr, u16, u32)> = crate::machine::windows::connexions::tcp_etablies()?
+        .lignes
         .into_iter()
         .filter_map(|s| s.distante.map(|(ip, port)| (ip, port, s.pid)))
         .collect();
@@ -1889,6 +1906,51 @@ mod tests {
     fn connexions_lues_par_windows() {
         assert!(table_tcp(2).is_some());
         assert!(connexions().is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn familles_tcp_avant_fermeture() {
+        use std::io::ErrorKind::{NotFound, PermissionDenied};
+        let v4 = "/proc/net/tcp";
+        let v6 = "/proc/net/tcp6";
+        let vide = || Ok("en-tête".to_string());
+        for fichier in [v4, v6] {
+            assert!(
+                prises_distantes(|f| if f == fichier {
+                    Err(PermissionDenied.into())
+                } else {
+                    vide()
+                })
+                .is_none()
+            );
+            assert!(prises_distantes(|f| if f == fichier { Err(NotFound.into()) } else { vide() }).is_none());
+            assert!(prises_distantes(|f| if f == fichier { Ok(String::new()) } else { vide() }).is_none());
+        }
+        assert!(prises_distantes(|f| if f == v4 { vide() } else { Err(PermissionDenied.into()) }).is_none());
+        assert!(prises_distantes(|f| if f == v6 { vide() } else { Err(NotFound.into()) }).is_none());
+        // Une lecture refusée n'est jamais la preuve qu'IPv6 est désactivé.
+        for (table, interfaces) in [(PermissionDenied, NotFound), (NotFound, PermissionDenied)] {
+            let lues = prises_distantes(|f| {
+                if f == v4 {
+                    vide()
+                } else if f == v6 {
+                    Err(table.into())
+                } else {
+                    Err(interfaces.into())
+                }
+            });
+            assert!(lues.is_none());
+        }
+        let sans_ipv6 = prises_distantes(|f| {
+            if f == v4 {
+                Ok("en-tête\n0: x 016433C6:01BB 01 0 0 0 0 0 42".to_string())
+            } else {
+                Err(NotFound.into())
+            }
+        });
+        assert_eq!(sans_ipv6, Some([42].into()));
+        assert_eq!(prises_distantes(|_| vide()), Some(std::collections::HashSet::new()));
     }
 
     #[test]
