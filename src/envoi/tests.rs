@@ -204,13 +204,18 @@ fn plateforme_essai() -> (Plateforme, Activite) {
     )
 }
 
-/// Le POST des essais : le vrai, avec des délais courts (un serveur muet ne retient pas l'essai 10 s).
+/// Pour juger le code HTTP, garder les délais du programme. Sous Wine en charge, une réponse
+/// correcte de la boucle locale peut prendre plus d'une seconde.
 fn poster(adresse: &str, corps: Vec<u8>) -> Option<u16> {
-    crate::http::poster_sans_lire(adresse, corps, Duration::from_millis(500), Duration::from_secs(1))
+    crate::http::poster_sans_lire(adresse, corps, CONNEXION, DELAI)
 }
 
 /// Une passe où chaque jour de `avec_releve` a un relevé (le lot est sa base, telle quelle).
 fn passer(c: &Cadre, avec_releve: &[u32]) -> Bilan {
+    passer_avec(c, avec_releve, poster)
+}
+
+fn passer_avec(c: &Cadre, avec_releve: &[u32], poster: fn(&str, Vec<u8>) -> Option<u16>) -> Bilan {
     passe_dans(
         c,
         Sources {
@@ -395,8 +400,6 @@ fn un_lot_refuse_est_jete() {
     }
 }
 
-/// Un serveur muet ne retient pas l'envoi au-delà de son délai ; une coupure non plus. Le lot attend, la passe
-/// s'arrête au premier échec (un seul essai).
 /// Un autre 4xx (403 d'un pare-feu, 404 d'un chemin pas encore déployé, 408) ne dit rien du lot : il attend, et
 /// rien d'autre ne part ce jour-là.
 #[test]
@@ -471,6 +474,8 @@ fn les_restes_de_l_etat_sont_balayes() {
     assert!(!d.join("envoi").exists());
 }
 
+/// Un serveur muet ne retient pas l'envoi au-delà de son délai ; une coupure non plus. Le lot attend, la passe
+/// s'arrête au premier échec (un seul essai).
 #[test]
 fn serveur_muet_ou_coupure() {
     for mode in [Mode::Muet, Mode::Coupe] {
@@ -478,7 +483,9 @@ fn serveur_muet_ou_coupure() {
         let d = Jetable::nouveau("envoi-muet");
         let adresse = s.adresse();
         let debut = Instant::now();
-        let b = passer(&cadre(&d, Some(&adresse)), &[8, 9]);
+        let b = passer_avec(&cadre(&d, Some(&adresse)), &[8, 9], |adresse, corps| {
+            crate::http::poster_sans_lire(adresse, corps, Duration::from_millis(500), Duration::from_secs(1))
+        });
         assert!(debut.elapsed() < Duration::from_secs(5), "{:?}", debut.elapsed());
         assert_eq!((b.postes, b.recus), (1, 0));
         assert_eq!(s.connexions(), 1);
@@ -500,7 +507,7 @@ fn le_corps_de_la_reponse_n_est_jamais_lu() {
         Sources {
             plateforme: || Some(plateforme_essai()),
             du_jour: |j: NaiveDate, base: Lot| (j == jour(9)).then_some(base),
-            poster: |adresse: &str, corps| crate::http::poster_sans_lire(adresse, corps, CONNEXION, DELAI),
+            poster,
             encore: || true,
         },
     );
