@@ -99,9 +99,27 @@ fn designe<'a>(
     empreinte: Option<&str>,
     quand: NaiveDateTime,
 ) -> Option<&'a Surveille> {
-    l.iter().filter(|s| en_vigueur(s, quand)).find(|s| {
-        chemin.is_some_and(|c| c == s.chemin) || empreinte.is_some_and(|e| e.eq_ignore_ascii_case(&s.empreinte))
-    })
+    // Deux versions peuvent partager un chemin. L'empreinte départage les inscriptions.
+    // Sans empreinte reconnue, la première inscription active du chemin reste la règle d'alerte.
+    // Elle ne prouve pas la version lancée.
+    let mut par_empreinte = None;
+    let mut par_chemin = None;
+    for s in l {
+        let meme_chemin = chemin == Some(s.chemin.as_str());
+        let meme_empreinte = empreinte.is_some_and(|e| e.eq_ignore_ascii_case(&s.empreinte));
+        if !(meme_chemin || meme_empreinte) || !en_vigueur(s, quand) {
+            continue;
+        }
+        if meme_empreinte && meme_chemin {
+            return Some(s);
+        }
+        if meme_empreinte {
+            par_empreinte.get_or_insert(s);
+        } else {
+            par_chemin.get_or_insert(s);
+        }
+    }
+    par_empreinte.or(par_chemin)
 }
 
 /// Inscrit le programme pour 7 jours ; rend la date de fin (à dire). `Err` : rien n'est inscrit, et pourquoi.
@@ -283,6 +301,22 @@ mod tests {
         assert!(designe(&l, Some("/home/a/forge"), Some("cc"), quand).is_none());
         assert!(designe(&l, Some("/home/a/autre"), Some("dd"), quand).is_none());
         assert!(designe(&l, None, None, quand).is_none());
+    }
+
+    #[test]
+    fn priorite_de_la_version_et_repli_sur_le_chemin() {
+        let quand = le("2026-11-07 12:00");
+        let l = [
+            s("/x", "aa", "2026-11-10 12:00"),
+            s("/copie", "bb", "2026-11-11 12:00"),
+            s("/x", "bb", "2026-11-12 12:00"),
+            s("/x", "cc", "2026-11-06 12:00"),
+        ];
+        assert_eq!(designe(&l, Some("/x"), Some("BB"), quand), Some(&l[2]));
+        assert_eq!(designe(&l[..2], Some("/x"), Some("bb"), quand), Some(&l[1]));
+        for empreinte in [Some("cc"), Some("dd"), None] {
+            assert_eq!(designe(&l, Some("/x"), empreinte, quand), Some(&l[0]));
+        }
     }
 
     /// Inscrire : l'expiré part, le même programme est remplacé (sa date repart), le maximum tient.
