@@ -198,36 +198,49 @@ pub(crate) fn masquer(texte: &str, cle: &str) -> String {
 /// Garde la clé dans `chemin`, lisible par ce compte seul (600 sous Unix ; sous Windows, le dossier local du compte
 /// n'est ouvert qu'à lui). Le fichier est recréé : un ancien, plus ouvert, ne garde pas ses droits.
 fn enregistrer_dans(chemin: &Path, cle: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    if let Some(dossier) = chemin.parent() {
-        std::fs::create_dir_all(dossier)?;
-    }
-    oublier_de(chemin);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(chemin)?.write_all(format!("Auth-Key: {cle}\n").as_bytes())
+    // Si le cache ne peut pas partir, garder l'ancienne clé. Une panne d'écriture
+    // ensuite peut coûter une réponse téléchargeable, jamais la clé précédente.
+    autoriser_modification(chemin)?;
+    oublier_reponse(chemin)?;
+    crate::socle::ecrire_atomique_prive(chemin, format!("Auth-Key: {cle}\n").as_bytes())
 }
 
-/// Retire la clé de `chemin` et la réponse de l'API qu'elle a obtenue. Les listes téléchargées restent (des données
-/// publiques), mais ne servent plus sans clé.
-fn oublier_de(chemin: &Path) {
-    let _ = std::fs::remove_file(chemin);
-    if let Some(dossier) = chemin.parent() {
-        // La réponse de l'API part avec son sceau (`crate::cache::oublier`) : effacée seule, elle se lirait effacée
-        // hors de Vanguard. Ailleurs que dans le dossier de Vanguard (les tests), le fichier seul.
-        if dossier == crate::socle::dossier_local().join("threatfox") {
-            let _ = crate::cache::oublier(("threatfox", FICHIER_API));
-        } else {
-            let _ = std::fs::remove_file(dossier.join(FICHIER_API));
-        }
+fn autoriser_modification(chemin: &Path) -> std::io::Result<()> {
+    if crate::autotest::lecture_seule::refuse_fichier(chemin) {
+        return Err(crate::autotest::lecture_seule::refus());
+    }
+    Ok(())
+}
+
+fn retirer_si_present(chemin: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(chemin) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        autre => autre,
     }
 }
 
-/// Retire la clé de cet ordinateur.
-pub(crate) fn oublier() {
-    oublier_de(&fichier_cle());
+fn oublier_reponse(chemin: &Path) -> std::io::Result<()> {
+    let dossier = chemin.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    if dossier == crate::socle::dossier_local().join("threatfox") {
+        // Le cache retire aussi les sceaux de la réponse et de la demande.
+        crate::cache::oublier(("threatfox", FICHIER_API))
+    } else {
+        retirer_si_present(&dossier.join(FICHIER_API))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Retrait {
+    Cle,
+    Reponse,
+}
+
+/// Retirer la clé même si le nettoyage de la réponse échoue ensuite.
+fn oublier_de(chemin: &Path) -> Result<(), Retrait> {
+    autoriser_modification(chemin)
+        .and_then(|()| retirer_si_present(chemin))
+        .map_err(|_| Retrait::Cle)?;
+    oublier_reponse(chemin).map_err(|_| Retrait::Reponse)
 }
 
 /// La clé, telle que Paramètres la montre : masquée, absente ou illisible.
@@ -296,7 +309,20 @@ pub(crate) fn donner() -> bool {
 /// Retire la clé, en montrant ce qui change.
 pub(crate) fn retirer() {
     let avant = etat_court();
-    oublier();
+    if let Err(e) = oublier_de(&fichier_cle()) {
+        refus_dit();
+        match e {
+            Retrait::Cle => trp!(
+                "  ✖ Retrait de la clé abuse.ch impossible.",
+                "  ✖ Could not remove the abuse.ch key."
+            ),
+            Retrait::Reponse => trp!(
+                "  ✖ Clé abuse.ch retirée, nettoyage du cache incomplet. Réessayez avec « vanguard parametres abuse.ch retirer ».",
+                "  ✖ abuse.ch key removed, cache cleanup incomplete. Retry with “vanguard settings abuse.ch remove”."
+            ),
+        }
+        return;
+    }
     trp!(
         "  {VERT}✔{RESET} Clé abuse.ch : {avant} → {}. Pour la remettre : la redonner (https://auth.abuse.ch/ la montre).",
         "  {VERT}✔{RESET} abuse.ch key: {avant} → {}. To put it back: give it again (https://auth.abuse.ch/ shows it).",
@@ -388,10 +414,11 @@ mod tests {
     /// Tout ce qu'un sous-dossier de listes contient, en texte.
     fn contenu(sous_dossier: &str) -> String {
         std::fs::read_dir(crate::socle::dossier_local().join(sous_dossier))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|f| String::from_utf8_lossy(&std::fs::read(f.path()).unwrap_or_default()).into_owned())
+            .expect("dossier des listes")
+            .map(|f| {
+                String::from_utf8_lossy(&std::fs::read(f.expect("entrée").path()).expect("lecture de la liste"))
+                    .into_owned()
+            })
             .collect()
     }
 
@@ -426,9 +453,60 @@ mod tests {
         // Retirée, avec la réponse de l'API qu'elle avait obtenue.
         let reponse = fichier.with_file_name(FICHIER_API);
         std::fs::write(&reponse, "{}").unwrap();
-        oublier_de(&fichier);
+        oublier_de(&fichier).unwrap();
         assert!(!fichier.exists() && !reponse.exists());
         let _ = std::fs::remove_dir_all(fichier.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn suppression_de_cle_impossible_signalee() {
+        let d = crate::essais::Jetable::nouveau("retrait-cle");
+        let fichier = d.join("cle-entete");
+        std::fs::create_dir(&fichier).unwrap();
+        assert_eq!(oublier_de(&fichier), Err(Retrait::Cle));
+        assert!(fichier.is_dir());
+    }
+
+    #[test]
+    fn retrait_incomplet_si_reponse_inamovible() {
+        let d = crate::essais::Jetable::nouveau("retrait-cache");
+        let fichier = d.join("cle-entete");
+        enregistrer_dans(&fichier, CLE).unwrap();
+        std::fs::create_dir(d.join(FICHIER_API)).unwrap();
+        assert_eq!(oublier_de(&fichier), Err(Retrait::Reponse));
+        assert!(!fichier.try_exists().unwrap());
+        std::fs::remove_dir(d.join(FICHIER_API)).unwrap();
+        oublier_de(&fichier).unwrap();
+    }
+
+    #[test]
+    fn remplacement_refuse_conserve_la_cle() {
+        let d = crate::essais::Jetable::nouveau("remplacement-cle");
+        let fichier = d.join("cle-entete");
+        enregistrer_dans(&fichier, CLE).unwrap();
+        std::fs::create_dir(d.join(FICHIER_API)).unwrap();
+        let autre = "x".repeat(48);
+        assert!(enregistrer_dans(&fichier, &autre).is_err());
+        assert!(lire_de(&fichier).unwrap().as_deref() == Some(CLE));
+        std::fs::remove_dir(d.join(FICHIER_API)).unwrap();
+        enregistrer_dans(&fichier, &autre).unwrap();
+        assert!(lire_de(&fichier).unwrap().as_deref() == Some(autre.as_str()));
+    }
+
+    #[test]
+    fn apercu_ne_remplace_ni_ne_retire_la_cle_ou_sa_reponse() {
+        let d = crate::essais::Jetable::nouveau("cle-apercu");
+        let fichier = d.join("cle-entete");
+        enregistrer_dans(&fichier, CLE).unwrap();
+        let reponse = d.join(FICHIER_API);
+        std::fs::write(&reponse, "{}").unwrap();
+        crate::autotest::lecture_seule::poser_pour_un_apercu();
+        let remplacement = enregistrer_dans(&fichier, &"x".repeat(48));
+        let retrait = oublier_de(&fichier);
+        crate::autotest::lecture_seule::relever_pour_le_test();
+        assert!(remplacement.is_err() && retrait.is_err());
+        assert!(lire_de(&fichier).unwrap().as_deref() == Some(CLE));
+        assert_eq!(std::fs::read(&reponse).unwrap(), b"{}");
     }
 
     #[test]
