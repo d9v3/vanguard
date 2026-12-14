@@ -484,14 +484,16 @@ impl Etat<'_> {
             if section.executable() && section.ecrivable() {
                 self.fait(i, Fait::SectionEcrivableExecutable(section.nom.clone()));
             }
-            if section.entropie > ENTROPIE_ELEVEE {
-                self.fait(
+            match section.entropie {
+                Some(entropie) if entropie > ENTROPIE_ELEVEE => self.fait(
                     i,
                     Fait::SectionEntropieElevee {
                         nom: section.nom.clone(),
-                        entropie: section.entropie,
+                        entropie,
                     },
-                );
+                ),
+                None => self.manque(i, Raison::Illisible("entropie des sections PE")),
+                Some(_) => {}
             }
         }
         // UPX : ses sections (« UPX0 », « UPX1 ») ou sa marque « UPX! » dans les en-têtes, que renommer les sections
@@ -513,6 +515,9 @@ impl Etat<'_> {
             }
         }
         self.fait(i, Fait::Authenticode(s.authenticode));
+        if s.authenticode == crate::pe::Authenticode::Illisible {
+            self.manque(i, Raison::Illisible("table des certificats PE"));
+        }
         if s.dotnet {
             self.fait(i, Fait::Dotnet);
         }

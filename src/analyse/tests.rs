@@ -380,6 +380,31 @@ fn raccourci_elf_macho_et_scripts() {
 }
 
 #[test]
+fn les_mesures_pe_manquantes_sont_dites() {
+    let v = crate::pe::essais::pe_sections_chevauchantes();
+    let a = analyse(&v, "sections.exe");
+    assert_eq!(a.parties[0].manques, [Raison::Illisible("entropie des sections PE")]);
+    assert!(!a.entierement_lue());
+}
+
+#[test]
+fn un_certificat_pe_illisible_est_un_manque() {
+    let mut v = pe_wx(&[]);
+    let rep = 0x40 + 24 + 112 + 4 * 8;
+    let pos = u32::try_from(v.len()).unwrap();
+    v[rep..rep + 4].copy_from_slice(&pos.to_le_bytes());
+    v[rep + 4..rep + 8].copy_from_slice(&16u32.to_le_bytes());
+    v.extend([0xff, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let a = analyse(&v, "certificat.exe");
+    assert_eq!(a.parties[0].manques, [Raison::Illisible("table des certificats PE")]);
+    assert!(
+        a.parties[0]
+            .faits
+            .contains(&Fait::Authenticode(crate::pe::Authenticode::Illisible))
+    );
+}
+
+#[test]
 fn zip_colle_derriere_une_image() {
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
     png.extend([0u8; 40]);

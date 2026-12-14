@@ -234,7 +234,7 @@ fn paqueteur(p: &Partie) -> Option<String> {
         Details::Pe(s) => s
             .sections
             .iter()
-            .find(|s| s.executable() && s.entropie > ENTROPIE_PAQUETEUR)
+            .find(|s| s.executable() && s.entropie.is_some_and(|h| h > ENTROPIE_PAQUETEUR))
             .map(|s| s.nom.clone()),
         _ => None,
     }
@@ -590,6 +590,13 @@ mod tests {
         // Signé (une table de certificats PKCS#7 annoncée) : rien, même téléchargé.
         let signe = corpus::pe(&[(".text", corpus::RX, &[0x90; 512])], true);
         assert_eq!(heuristiques(&signe, "outil.exe", Lieu::Telechargements), []);
+        let mut illisible = signe;
+        let debut = illisible.len() - 16;
+        illisible[debut..debut + 4].fill(0);
+        assert_eq!(
+            heuristiques(&illisible, "outil.exe", Lieu::Telechargements),
+            [Heuristique::PeNonSigne]
+        );
         // Une DLL (drapeau IMAGE_FILE_DLL, Characteristics au décalage 0x84 + 18) : rien, elle ne se lance pas seule.
         let mut dll = pe.clone();
         dll[0x84 + 18..0x84 + 20].copy_from_slice(&(0x0022u16 | IMAGE_FILE_DLL).to_le_bytes());
