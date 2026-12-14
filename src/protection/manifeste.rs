@@ -677,6 +677,19 @@ fn relever(racine: &Path, fichiers: Vec<(String, u64)>, gros: u64) -> Vec<Entree
         .collect()
 }
 
+fn verifier_empreintes(fichiers: &[Entree], gros: u64) -> Result<(), String> {
+    // Un petit fichier dont l'empreinte ne se prend pas (remplacé entre-temps par un lien ou un tube, illisible) ne
+    // part pas dans la référence sans elle : il y serait ensuite jugé sur sa seule taille.
+    if let Some(e) = fichiers.iter().find(|e| e.taille < gros && e.blake3.is_none()) {
+        return Err(trf!(
+            "{} : empreinte impossible (pas un simple fichier, ou illisible)",
+            "{}: fingerprint impossible (not a plain file, or unreadable)",
+            affichable(&e.chemin)
+        ));
+    }
+    Ok(())
+}
+
 /// `garder_differentes` faux (`--forcer`, l'auteur accepte la clé telle qu'elle est) : une image notée différente
 /// n'est plus suivie par son empreinte d'avant (sa taille seulement, jusqu'à ce qu'images-cle.sh la repose ou la
 /// relise) ; sinon elle resterait « modifiée » pour toujours, et la clé refusée.
@@ -696,15 +709,7 @@ fn ecrire_dans(racine: &Path, reference: &Path, gros: u64, garder_differentes: b
         ));
     }
     let mut fichiers = relever(racine, releve.fichiers, gros);
-    // Un petit fichier dont l'empreinte ne se prend pas (remplacé entre-temps par un lien ou un tube, illisible) ne
-    // part pas dans la référence sans elle : il y serait ensuite jugé sur sa seule taille.
-    if let Some(e) = fichiers.iter().find(|e| e.taille < gros && e.blake3.is_none()) {
-        return Err(trf!(
-            "{} : empreinte impossible (pas un simple fichier, ou illisible)",
-            "{}: fingerprint impossible (not a plain file, or unreadable)",
-            e.chemin
-        ));
-    }
+    verifier_empreintes(&fichiers, gros)?;
     let mut incidents = Vec::new();
     if let Ok(avant) = lire(reference) {
         garder_empreintes(&mut fichiers, &avant.fichiers);
@@ -825,6 +830,7 @@ fn rafraichir_images_dans(
         })
         .collect::<Vec<_>>();
     m.fichiers.extend(en_attente);
+    verifier_empreintes(&m.fichiers, gros).map_err(std::io::Error::other)?;
     m.fichiers.sort_by(|a, b| a.chemin.cmp(&b.chemin));
     m.date = maintenant();
     enregistrer(reference, &m)?;
@@ -902,17 +908,22 @@ fn comparer_avec(racine: &Path, manifeste: &Manifeste, gros: u64) -> Ecart {
         match manifeste.fichiers.iter().find(|e| e.chemin == *chemin) {
             None => ecart.nouveaux.push(chemin.clone()),
             Some(attendu) => {
-                let pareil = !attendu.differente
-                    && attendu.taille == *taille
-                    && match &attendu.blake3 {
-                        Some(h) if *taille < gros => empreinte(&racine.join(chemin)).as_deref() == Some(h.as_str()),
-                        _ => true,
-                    };
-                if pareil {
-                    ecart.verifies = ecart.verifies.saturating_add(1);
-                } else {
+                if attendu.differente || attendu.taille != *taille {
                     ecart.modifies.push(chemin.clone());
+                    continue;
                 }
+                if *taille < gros {
+                    // Un ancien rafraîchissement pouvait enregistrer un menu sans empreinte.
+                    let Some((avant, lu)) = attendu.blake3.as_ref().zip(empreinte(&racine.join(chemin))) else {
+                        ecart.illisibles.push(chemin.clone());
+                        continue;
+                    };
+                    if *avant != lu {
+                        ecart.modifies.push(chemin.clone());
+                        continue;
+                    }
+                }
+                ecart.verifies = ecart.verifies.saturating_add(1);
             }
         }
     }
@@ -931,7 +942,8 @@ fn comparer_avec(racine: &Path, manifeste: &Manifeste, gros: u64) -> Ecart {
             }
         }
     }
-    ecart.illisibles = illisibles;
+    ecart.illisibles.extend(illisibles);
+    ecart.illisibles.sort();
     ecart
 }
 
@@ -1920,6 +1932,66 @@ mod tests {
         assert_ne!(empreinte(&racine.join("vrai")), manifeste.fichiers[0].blake3);
         assert!(!comparer_avec(&racine, &manifeste, 64).vide());
         let _ = std::fs::remove_dir_all(&racine);
+    }
+
+    /// Les noms et tailles se lisent encore quand le contenu est interdit. Ne pas remplacer
+    /// l'ancienne référence par une comparaison limitée à la taille.
+    #[cfg(unix)]
+    #[test]
+    fn rafraichissement_refuse_sans_empreinte() {
+        use std::os::unix::fs::PermissionsExt;
+        for chemin in ["ventoy/ventoy.json", "ISO/petite.iso"] {
+            let racine = crate::essais::Jetable::nouveau("actualisation");
+            let base = crate::essais::Jetable::nouveau("actualisation-ref");
+            let reference = base.join("ref.json");
+            let fichier = racine.join(chemin);
+            std::fs::create_dir_all(fichier.parent().unwrap()).unwrap();
+            std::fs::write(&fichier, b"avant").unwrap();
+            ecrire_dans(&racine, &reference, 10, true).unwrap();
+            let avant = std::fs::read(&reference).unwrap();
+            std::fs::write(&fichier, b"apres").unwrap();
+            std::fs::set_permissions(&fichier, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let acces = std::fs::File::open(&fichier);
+            if acces.is_ok() {
+                return crate::essais::saute("le compte peut lire un fichier sans droit de lecture");
+            }
+            assert_eq!(acces.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+            assert_eq!(parcourir(&racine, true).fichiers, [(chemin.to_string(), 5)]);
+            let ecart = comparer_avec(&racine, &lire(&reference).unwrap(), 10);
+            assert!(ecart.seulement_illisibles() && ecart.verifies == 0);
+            assert_eq!(ecart.illisibles, [chemin]);
+            let nouvelles = [("petite.iso".to_string(), None)];
+            let resultat = rafraichir_images_dans(&racine, &reference, &nouvelles, 10);
+            std::fs::set_permissions(&fichier, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(resultat.unwrap_err().to_string().contains(chemin));
+            assert_eq!(std::fs::read(&reference).unwrap(), avant);
+            assert_eq!(
+                comparer_avec(&racine, &lire(&reference).unwrap(), 10).modifies,
+                [chemin]
+            );
+            rafraichir_images_dans(&racine, &reference, &nouvelles, 10).unwrap();
+            assert!(comparer_avec(&racine, &lire(&reference).unwrap(), 10).vide());
+        }
+    }
+
+    #[test]
+    fn ancienne_reference_sans_empreinte_ne_verifie_pas_le_menu() {
+        let racine = crate::essais::Jetable::nouveau("ancienne-empreinte");
+        let base = crate::essais::Jetable::nouveau("ancienne-empreinte-ref");
+        let reference = base.join("ref.json");
+        let menu = "ventoy/ventoy.json";
+        std::fs::create_dir_all(racine.join("ventoy")).unwrap();
+        std::fs::write(racine.join(menu), b"avant").unwrap();
+        ecrire_dans(&racine, &reference, 10, true).unwrap();
+        let mut m = lire(&reference).unwrap();
+        m.fichiers[0].blake3 = None;
+        std::fs::write(racine.join(menu), b"apres").unwrap();
+        let ecart = comparer_avec(&racine, &m, 10);
+        assert_eq!(ecart.verifies, 0);
+        assert!(ecart.seulement_illisibles());
+        assert_eq!(ecart.illisibles, [menu]);
+        assert!(comparer_avant_deploiement(&racine, &m, true, 10).is_err());
+        assert_eq!(std::fs::read(racine.join(menu)).unwrap(), b"apres");
     }
 
     #[test]
