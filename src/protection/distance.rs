@@ -83,13 +83,20 @@ const LOGICIELS: &[Logiciel] = &[
     Logiciel { nom: ["xrdp", "xrdp"], motifs: &["xrdp"], integre: false },
 ];
 
+/// Une connexion vue suffit. Pour conclure à son absence, il faut pouvoir vérifier chaque trace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Connexion {
+    Ouverte,
+    Inconnue,
+    NonVue,
+}
+
 /// Comment un logiciel a été trouvé.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Trace {
     /// Installé : Programmes et fonctionnalités, gestionnaire de paquets.
     Installe,
-    /// En cours d'exécution ; `connecte` : avec une connexion réseau ouverte en ce moment.
-    EnCours { connecte: bool },
+    EnCours(Connexion),
     /// Lancé au démarrage : service, clé Run, autostart, LaunchAgent.
     Demarrage,
     /// Programme ou installateur posé dans Téléchargements, sur le Bureau ou dans un dossier temporaire.
@@ -193,12 +200,35 @@ enum Fermeture {
     Refus(String),
 }
 
-/// La fermeture d'un outil en cours (`connecte` : un de ses processus a une connexion ouverte en ce moment) selon la
-/// garde de session (`garde` : `None` quand les connexions de cet ordinateur se lisent et qu'aucune session à
-/// distance n'y est ouverte, sinon la raison). Jamais de question qui pourrait couper la session de la personne qui
-/// aide : connecté, c'est refusé, quoi qu'en dise la garde.
-fn fermeture(nom: &str, connecte: bool, garde: Option<&str>) -> Fermeture {
-    if connecte {
+fn connexion<'a>(traces: impl Iterator<Item = &'a Trouvaille>) -> Option<Connexion> {
+    let mut vue = None;
+    for t in traces {
+        if let Trace::EnCours(c) = t.trace {
+            match c {
+                Connexion::Ouverte => return Some(c),
+                Connexion::Inconnue => vue = Some(c),
+                Connexion::NonVue => {
+                    vue.get_or_insert(c);
+                }
+            }
+        }
+    }
+    vue
+}
+
+fn non_verifie() -> &'static str {
+    tr!(
+        "Processus ou connexions non vérifiées. Vanguard ne ferme ni ne retire ce programme. Refaites la vérification.",
+        "Processes or connections not verified. Vanguard will not close or remove this program. Check again."
+    )
+}
+
+/// La garde de session de la machine ne remplace jamais la vérification du logiciel.
+fn fermeture(nom: &str, etat: Connexion, garde: Option<&str>) -> Fermeture {
+    if etat == Connexion::Inconnue {
+        return Fermeture::Refus(format!("{nom} — {}", non_verifie()));
+    }
+    if etat == Connexion::Ouverte {
         return Fermeture::Refus(trf!(
             "{nom} a une connexion ouverte en ce moment : une session à distance est peut-être en cours par lui. Vanguard ne le ferme pas et ne le retire pas. Si vous n'avez rien demandé, débranchez Internet (câble, Wi-Fi), puis revenez ici.",
             "{nom} has a connection open right now: a remote session may be in progress through it. Vanguard does not close or remove it. If you did not ask for anything, unplug the Internet (cable, Wi-Fi), then come back here."
@@ -210,6 +240,32 @@ fn fermeture(nom: &str, connecte: bool, garde: Option<&str>) -> Fermeture {
             "{nom} is running and {raison}: Vanguard does not close or remove it, a session could go through it."
         )),
         None => Fermeture::Question,
+    }
+}
+
+/// Même un outil arrêté au premier relevé a pu démarrer depuis la question.
+fn refus_avant_retrait(
+    i: usize,
+    nom: &str,
+    accord_arret: bool,
+    r: Option<&Releve>,
+    garde: Option<&str>,
+) -> Option<String> {
+    let Some(r) = r.filter(|r| r.lu.en_cours) else {
+        return Some(format!("{nom} — {}", non_verifie()));
+    };
+    let etat = match connexion(r.trouvailles.iter().filter(|t| t.logiciel == i)) {
+        Some(c) => c,
+        None if accord_arret => Connexion::Inconnue,
+        None => return None,
+    };
+    match fermeture(nom, etat, garde) {
+        Fermeture::Refus(raison) => Some(raison),
+        Fermeture::Question if !accord_arret => Some(trf!(
+            "{nom} a démarré depuis la vérification. Vanguard le garde.",
+            "{nom} has started since the check. Vanguard keeps it."
+        )),
+        Fermeture::Question => None,
     }
 }
 
@@ -245,10 +301,11 @@ fn second_accord(nom: &str, console: bool, demander: impl FnOnce(&str) -> String
 }
 
 /// Les logiciels du relevé qui ont un processus connecté en ce moment.
+#[cfg(test)]
 fn connectes_du_releve(trouvailles: &[Trouvaille]) -> Vec<usize> {
     trouvailles
         .iter()
-        .filter(|t| t.trace == Trace::EnCours { connecte: true })
+        .filter(|t| t.trace == Trace::EnCours(Connexion::Ouverte))
         .map(|t| t.logiciel)
         .collect()
 }
@@ -495,19 +552,25 @@ fn pour_le_bilan(r: Option<Releve>) -> Option<Releve> {
 
 /// Les constats du bilan : un par logiciel trouvé, ou un seul « rien trouvé ». Un logiciel fourni avec le système
 /// (Assistance rapide) ne compte que s'il est ouvert.
+#[cfg(test)]
 fn juger(trouvailles: &[Trouvaille], aujourd_hui: NaiveDate) -> Vec<Constat> {
+    juger_selon(trouvailles, aujourd_hui, true)
+}
+
+fn juger_selon(trouvailles: &[Trouvaille], aujourd_hui: NaiveDate, processus_lus: bool) -> Vec<Constat> {
     let mut constats = Vec::new();
     for (i, logiciel) in LOGICIELS.iter().enumerate() {
         let siens: Vec<&Trouvaille> = trouvailles.iter().filter(|t| t.logiciel == i).collect();
         if siens.is_empty() {
             continue;
         }
-        let en_cours = siens.iter().any(|t| matches!(t.trace, Trace::EnCours { .. }));
+        let etat = connexion(siens.iter().copied());
+        let en_cours = etat.is_some();
         if logiciel.integre && !en_cours {
             continue;
         }
         let nom = logiciel.nom();
-        let connecte = siens.iter().any(|t| t.trace == Trace::EnCours { connecte: true });
+        let connecte = etat == Some(Connexion::Ouverte);
         let recent = siens.iter().any(|t| {
             matches!(t.trace, Trace::Installe | Trace::Fichier)
                 && t.depuis
@@ -573,6 +636,8 @@ fn juger(trouvailles: &[Trouvaille], aujourd_hui: NaiveDate) -> Vec<Constat> {
                 ),
                 &[],
             )
+        } else if !processus_lus || etat == Some(Connexion::Inconnue) {
+            constat.manuel(non_verifie(), &[])
         } else if en_cours {
             // Pas connecté au relevé : la fermeture se propose dans le parcours, qui relit les connexions et la garde
             // de session juste avant, et pose sa question (« non » par défaut) ; jamais depuis une liste de
@@ -713,16 +778,38 @@ fn fichiers_poses(t: &mut Vec<Trouvaille>, dossiers: &[PathBuf]) -> bool {
 /// Numéros des processus qui ont une connexion TCP établie hors de la machine, d'après `ss` (« pid=1234 » dans la
 /// dernière colonne). Une connexion locale (127.0.0.1, ::1) ne compte pas.
 #[cfg(any(target_os = "linux", test))]
-fn pids_dans_ss(sortie: &str) -> std::collections::BTreeSet<u32> {
-    sortie
+fn pids_dans_ss(sortie: &str) -> (std::collections::BTreeSet<u32>, bool) {
+    let mut pids = std::collections::BTreeSet::new();
+    let mut complet = true;
+    for l in sortie
         .lines()
-        .filter(|l| !l.contains(" 127.0.0.1:") && !l.contains(" [::1]:"))
-        .flat_map(|l| {
-            l.split("pid=")
-                .skip(1)
-                .filter_map(|m| m.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok())
-        })
-        .collect()
+        .filter(|l| !l.trim().is_empty() && !l.contains(" 127.0.0.1:") && !l.contains(" [::1]:"))
+    {
+        // ss peut montrer une connexion sans avoir le droit d'en donner le propriétaire.
+        let mut vu = false;
+        for champ in l.split("pid=").skip(1) {
+            if let Some(pid) = champ
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .and_then(|n| n.parse::<u32>().ok())
+            {
+                pids.insert(pid);
+                vu = true;
+            } else {
+                complet = false;
+            }
+        }
+        complet &= vu;
+    }
+    (pids, complet)
+}
+
+fn etat_du_pid(connectes: Option<&std::collections::BTreeSet<u32>>, pid: Option<u32>) -> Connexion {
+    match connectes.zip(pid) {
+        Some((liste, p)) if liste.contains(&p) => Connexion::Ouverte,
+        Some(_) => Connexion::NonVue,
+        None => Connexion::Inconnue,
+    }
 }
 
 // Même signature que sous Windows, où la lecture peut échouer.
@@ -893,7 +980,7 @@ fn services_en_marche(t: &mut Vec<Trouvaille>, en_marche: Option<&[String]>) -> 
         };
         t.push(Trouvaille {
             logiciel: i,
-            trace: Trace::EnCours { connecte: false },
+            trace: Trace::EnCours(Connexion::Inconnue),
             ou,
             depuis: None,
             retrait: Vec::new(),
@@ -1099,14 +1186,17 @@ fn dossiers_opt(t: &mut Vec<Trouvaille>) {
     }
 }
 
-/// Processus en cours, d'après /proc : le nom court (comm) et, quand il se lit, le programme lancé. `false` : /proc
+/// Processus en cours, d'après /proc : le nom court (comm) et, quand il se lit, le programme lancé. `false` : connexions inconnues ou /proc
 /// ne se lit pas (la liste vide d'avant passait pour « rien en cours »).
 #[cfg(target_os = "linux")]
 fn processus(t: &mut Vec<Trouvaille>) -> bool {
     // Lu dans /proc par le module des connexions sortantes ; ss en secours, quand /proc/net ne se lit pas.
-    let connectes = crate::protection::sortantes::processus_connectes()
-        .or_else(|| sortie_de("ss", &["-tnpH", "state", "established"], 15).map(|s| pids_dans_ss(&s)))
-        .unwrap_or_default();
+    let connectes = crate::protection::sortantes::processus_connectes().or_else(|| {
+        sortie_de("ss", &["-tnpH", "state", "established"], 15).and_then(|s| {
+            let (pids, complet) = pids_dans_ss(&s);
+            complet.then_some(pids)
+        })
+    });
     let Some(pids) = crate::socle::processus::pids() else {
         return false;
     };
@@ -1133,9 +1223,7 @@ fn processus(t: &mut Vec<Trouvaille>) -> bool {
         }
         t.push(Trouvaille {
             logiciel: i,
-            trace: Trace::EnCours {
-                connecte: connectes.contains(&pid),
-            },
+            trace: Trace::EnCours(etat_du_pid(connectes.as_ref(), Some(pid))),
             ou,
             depuis: None,
             retrait: Vec::new(),
@@ -1144,7 +1232,7 @@ fn processus(t: &mut Vec<Trouvaille>) -> bool {
             refuse: false,
         });
     }
-    true
+    connectes.is_some()
 }
 
 /// Arrêter une unité, ou ne plus la lancer au démarrage. Du système : le geste de l'assistant élevé, par le bus
@@ -1558,14 +1646,14 @@ fn installes_du_registre(sortie: &mut String) -> bool {
 
 /// Processus (« PRC|numéro|nom|chemin », le chemin quand Windows le donne et que le logiciel est reconnu ou que le
 /// processus est connecté) et ceux qui parlent à une autre machine
-/// (« CNX|numéro »), lus par les fonctions de Windows. `false` : Windows n'a rendu aucun processus (refus).
+/// (« CNX|numéro »), lus par les fonctions de Windows. `false` : liste des processus ou connexions indisponibles.
 #[cfg(windows)]
 fn processus_et_connexions(sortie: &mut String) -> bool {
     use crate::machine::windows::processus;
     use std::fmt::Write;
     let liste = processus::liste();
-    let lus = !liste.is_empty();
     let connectes = crate::protection::sortantes::processus_connectes();
+    let lus = !liste.is_empty() && connectes.is_some();
     for p in liste {
         // Le nom (celui du fichier du programme) suffit à reconnaître un logiciel : le chemin, qui coûte une ouverture
         // du processus, seulement pour ceux-là, au lieu des deux ou trois cents d'un Windows. Et pour ceux qui parlent
@@ -1777,7 +1865,7 @@ pub(crate) fn retrait_propose(ligne: &str) -> bool {
     let Some(r) = relever_tout_selon(crate::machine::windows::persistance::lignes_run_systeme) else {
         return false;
     };
-    propose_par(&juger(&r.trouvailles, aujourd_hui()), ligne)
+    r.lu.en_cours && propose_par(&juger_selon(&r.trouvailles, aujourd_hui(), true), ligne)
 }
 
 /// Un des constats corrige-t-il par exactement `ligne` ?
@@ -1872,20 +1960,22 @@ fn lire_windows(sortie: &str) -> Option<Vec<Trouvaille>> {
             a_la_main: false,
         });
     }
-    let connectes: std::collections::BTreeSet<u32> = section(Some(sortie), "CNX")
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|l| l.trim().parse().ok())
-        .collect();
+    let connectes = section(Some(sortie), "CNX").and_then(|lignes| {
+        lignes
+            .iter()
+            .map(|l| l.trim().parse::<u32>().ok())
+            .collect::<Option<_>>()
+    });
     let mut inconnus_connectes: Vec<(&str, &str)> = Vec::new();
     for l in section(Some(sortie), "PRC").unwrap_or_default() {
         let champs: Vec<&str> = l.splitn(3, '|').collect();
         let [pid, nom, chemin] = champs[..] else {
             continue;
         };
+        let etat = etat_du_pid(connectes.as_ref(), pid.trim().parse().ok());
         let fichier = chemin.rsplit(['\\', '/']).next().unwrap_or(chemin);
         let Some(i) = reconnu(nom).or_else(|| reconnu(fichier)) else {
-            if pid.trim().parse::<u32>().is_ok_and(|p| connectes.contains(&p)) {
+            if etat == Connexion::Ouverte {
                 inconnus_connectes.push((nom, chemin));
             }
             continue;
@@ -1894,7 +1984,7 @@ fn lire_windows(sortie: &str) -> Option<Vec<Trouvaille>> {
         // session qu'il tient.
         if jamais_retire(nom) || jamais_retire(fichier) {
             // Connecté depuis le dossier d'un outil, il peut tenir la session de cet outil.
-            if pid.trim().parse::<u32>().is_ok_and(|p| connectes.contains(&p)) {
+            if etat == Connexion::Ouverte {
                 inconnus_connectes.push((nom, chemin));
             }
             continue;
@@ -1902,9 +1992,7 @@ fn lire_windows(sortie: &str) -> Option<Vec<Trouvaille>> {
         dossiers.extend(dossier_du_programme(chemin).map(|d| (i, d)));
         t.push(Trouvaille {
             logiciel: i,
-            trace: Trace::EnCours {
-                connecte: pid.trim().parse::<u32>().is_ok_and(|p| connectes.contains(&p)),
-            },
+            trace: Trace::EnCours(etat),
             ou: affichable(if chemin.is_empty() { nom } else { chemin }),
             depuis: None,
             retrait: Vec::new(),
@@ -1931,7 +2019,7 @@ fn lire_windows(sortie: &str) -> Option<Vec<Trouvaille>> {
             vus.push(i);
             t.push(Trouvaille {
                 logiciel: i,
-                trace: Trace::EnCours { connecte: true },
+                trace: Trace::EnCours(Connexion::Ouverte),
                 ou: affichable(if chemin.is_empty() { nom } else { chemin }),
                 depuis: None,
                 retrait: Vec::new(),
@@ -2009,12 +2097,17 @@ fn decrire(t: &Trouvaille, aujourd_hui: NaiveDate) -> String {
     match (t.trace, date) {
         (Trace::Installe, Some(q)) => trf!("installé {q} : {}", "installed {q}: {}", t.ou),
         (Trace::Installe, None) => trf!("installé : {}", "installed: {}", t.ou),
-        (Trace::EnCours { connecte: true }, _) => trf!(
+        (Trace::EnCours(Connexion::Ouverte), _) => trf!(
             "en cours d'exécution, avec une connexion ouverte en ce moment : {}",
             "running, with a connection open right now: {}",
             t.ou
         ),
-        (Trace::EnCours { connecte: false }, _) => trf!("en cours d'exécution : {}", "running: {}", t.ou),
+        (Trace::EnCours(Connexion::Inconnue), _) => trf!(
+            "en cours, connexions non vérifiées — {}",
+            "running, connections not verified — {}",
+            t.ou
+        ),
+        (Trace::EnCours(Connexion::NonVue), _) => trf!("en cours d'exécution : {}", "running: {}", t.ou),
         (Trace::Demarrage, _) => trf!("lancé au démarrage : {}", "started at boot: {}", t.ou),
         (Trace::Fichier, Some(q)) => trf!("fichier déposé {q} : {}", "file dropped {q}: {}", t.ou),
         (Trace::Fichier, None) => trf!("fichier déposé : {}", "file dropped: {}", t.ou),
@@ -2046,11 +2139,12 @@ pub fn menu() {
         return;
     };
     let non_lus = resultat::non_lus(&releve);
+    let processus_lus = releve.lu.en_cours;
     let trouvailles = releve.trouvailles;
     let visibles: Vec<&Trouvaille> = trouvailles
         .iter()
         // Un rang hors de la liste (jamais : il vient d'elle) reste visible plutôt que d'être tu.
-        .filter(|t| LOGICIELS.get(t.logiciel).is_none_or(|l| !l.integre) || matches!(t.trace, Trace::EnCours { .. }))
+        .filter(|t| LOGICIELS.get(t.logiciel).is_none_or(|l| !l.integre) || matches!(t.trace, Trace::EnCours(_)))
         .collect();
     for texte in &non_lus {
         trp!("  ✖ Non vérifié : {texte}.", "  ✖ Not checked: {texte}.");
@@ -2120,6 +2214,10 @@ pub fn menu() {
         "Si c'est vous qui l'utilisez (pour aider quelqu'un, ou vous faire aider par une personne de confiance), gardez-le : répondez non.",
         "If you use it yourself (to help someone, or to be helped by someone you trust), keep it: answer no."
     ));
+    if !processus_lus {
+        dire(non_verifie());
+        return;
+    }
     if !demander(tr!(
         "\n  Retirer ces programmes ? [o/N] : ",
         "\n  Remove these programs? [y/N]: "
@@ -2131,15 +2229,15 @@ pub fn menu() {
     }
     let mut correctifs: Vec<Vec<String>> = Vec::new();
     let mut noms: Vec<(usize, &str)> = Vec::new();
-    // Les outils en cours dont la fermeture est acceptée, et la place de leur correctif.
-    let mut fermes: Vec<(usize, &str, usize)> = Vec::new();
+    // Les outils en cours dont la fermeture a été acceptée.
+    let mut fermes = Vec::new();
     for &(i, logiciel) in &presents {
         let nom = logiciel.nom();
         let siens: Vec<&Trouvaille> = visibles.iter().copied().filter(|t| t.logiciel == i).collect();
-        let en_cours = siens.iter().any(|t| matches!(t.trace, Trace::EnCours { .. }));
-        if en_cours {
-            let connecte = siens.iter().any(|t| t.trace == Trace::EnCours { connecte: true });
-            if let Fermeture::Refus(raison) = fermeture(nom, connecte, garde_de_session()) {
+        let etat = connexion(siens.iter().copied());
+        let en_cours = etat.is_some();
+        if let Some(c) = etat {
+            if let Fermeture::Refus(raison) = fermeture(nom, c, garde_de_session()) {
                 println!();
                 dire(&raison);
                 trp!("  {nom} : gardé.", "  {nom}: kept.");
@@ -2191,7 +2289,7 @@ pub fn menu() {
             continue;
         }
         if en_cours {
-            fermes.push((i, nom, correctifs.len()));
+            fermes.push(i);
         }
         correctifs.push(commandes);
         noms.push((i, nom));
@@ -2201,39 +2299,25 @@ pub fn menu() {
     }
     // Relu juste avant de fermer : un outil connecté depuis la question, ou une session ouverte entre-temps, n'est
     // ni fermé ni retiré (rien ne rejuge une commande de fermeture une fois partie).
-    if !fermes.is_empty() {
-        // Des processus qui ne se relisent pas : leur état n'est pas su, refusé comme une session.
-        let maintenant = relever_tout()
-            .filter(|r| r.lu.en_cours)
-            .map(|r| connectes_du_releve(&r.trouvailles));
-        let garde = garde_de_session();
-        let mut gardes_ici = Vec::new();
-        // De la dernière place à la première : retirer l'une ne déplace pas celles qui restent à voir.
-        for &(i, nom, place) in fermes.iter().rev() {
-            let connecte = maintenant.as_ref().is_some_and(|c| c.contains(&i));
-            let garde = garde.or_else(|| {
-                maintenant
-                    .is_none()
-                    .then_some(tr!("son état ne se relit pas", "its state cannot be read again"))
-            });
-            if let Fermeture::Refus(raison) = fermeture(nom, connecte, garde) {
-                gardes_ici.push(raison);
-                correctifs.remove(place);
-                noms.remove(place);
-            }
-        }
-        for raison in gardes_ici.iter().rev() {
+    let maintenant = relever_tout();
+    let garde = garde_de_session();
+    for place in (0..noms.len()).rev() {
+        let (i, nom) = noms[place];
+        if let Some(raison) = refus_avant_retrait(i, nom, fermes.contains(&i), maintenant.as_ref(), garde) {
             println!();
-            dire(raison);
+            dire(&raison);
+            correctifs.remove(place);
+            noms.remove(place);
+            fermes.retain(|&f| f != i);
         }
-        if correctifs.is_empty() {
-            return;
-        }
+    }
+    if correctifs.is_empty() {
+        return;
     }
     println!();
     let reussites = retirer_les_programmes(&correctifs);
     // Une commande d'arrêt « réussit » aussi quand elle n'a rien trouvé à arrêter : relu, jamais cru.
-    let a_fermer: Vec<usize> = fermes.iter().map(|f| f.0).collect();
+    let a_fermer = fermes;
     let en_marche = if a_fermer.is_empty() {
         Some(std::collections::BTreeSet::new())
     } else {
@@ -2269,7 +2353,7 @@ fn encore_en_marche(logiciels: &[usize]) -> Option<std::collections::BTreeSet<us
         restent = r
             .trouvailles
             .iter()
-            .filter(|t| matches!(t.trace, Trace::EnCours { .. }) && logiciels.contains(&t.logiciel))
+            .filter(|t| matches!(t.trace, Trace::EnCours(_)) && logiciels.contains(&t.logiciel))
             .map(|t| t.logiciel)
             .collect();
         if restent.is_empty() {
@@ -2541,7 +2625,7 @@ mod tests {
         assert_eq!(t.len(), 2);
         assert!(
             t.iter()
-                .all(|x| x.logiciel == xrdp && x.trace == Trace::EnCours { connecte: false })
+                .all(|x| x.logiciel == xrdp && x.trace == Trace::EnCours(Connexion::Inconnue))
         );
         assert_eq!(t[0].arret, [arreter("xrdp.service")]);
         let mut t = Vec::new();
@@ -2676,9 +2760,9 @@ mod tests {
         let mut demarrage = trouvaille("xrdp", Trace::Demarrage, None, &[]);
         demarrage.retrait = vec![retirer.clone()];
         demarrage.arret = vec![arreter.clone()];
-        let mut service = trouvaille("xrdp", Trace::EnCours { connecte: false }, None, &[]);
+        let mut service = trouvaille("xrdp", Trace::EnCours(Connexion::NonVue), None, &[]);
         service.arret = vec![arreter.clone()];
-        let mut processus = trouvaille("xrdp", Trace::EnCours { connecte: true }, None, &[]);
+        let mut processus = trouvaille("xrdp", Trace::EnCours(Connexion::Ouverte), None, &[]);
         processus.arret = vec!["pkill -x xrdp || true".to_string()];
         let siens = [&paquet, &demarrage, &service, &processus];
         assert_eq!(
@@ -2734,7 +2818,7 @@ mod tests {
         // Ouvert, il compte : quelqu'un est peut-être à l'autre bout.
         let ouvert = [trouvaille(
             "Assistance rapide",
-            Trace::EnCours { connecte: true },
+            Trace::EnCours(Connexion::Ouverte),
             None,
             &[],
         )];
@@ -2755,7 +2839,7 @@ mod tests {
             &juger(&ferme, aujourd_hui),
             "vanguard:run-retirer run 4200"
         ));
-        for trace in [Trace::EnCours { connecte: false }, Trace::EnCours { connecte: true }] {
+        for trace in [Trace::EnCours(Connexion::NonVue), Trace::EnCours(Connexion::Ouverte)] {
             let ouvert = [
                 trouvaille("AnyDesk", Trace::Demarrage, None, &[ligne]),
                 trouvaille("AnyDesk", trace, None, &[]),
@@ -2793,7 +2877,7 @@ mod tests {
 
         let en_cours = [
             trouvaille("RustDesk", Trace::Installe, Some(jour("2024-01-01")), &["x"]),
-            trouvaille("RustDesk", Trace::EnCours { connecte: false }, None, &[]),
+            trouvaille("RustDesk", Trace::EnCours(Connexion::NonVue), None, &[]),
         ];
         let c = &juger(&en_cours, aujourd_hui)[0];
         assert_eq!(c.probleme, Some(Niveau::Eleve));
@@ -3005,12 +3089,12 @@ mod tests {
             ["sc.exe delete 'ScreenConnect Client (abc)'"]
         );
         assert_eq!(
-            de("AnyDesk", Trace::EnCours { connecte: true }).arret,
+            de("AnyDesk", Trace::EnCours(Connexion::Ouverte)).arret,
             ["Stop-Process -Name 'AnyDesk' -Force -ErrorAction SilentlyContinue"]
         );
         assert!(
             t.iter()
-                .any(|x| x.logiciel == indice("Assistance rapide") && x.trace == Trace::EnCours { connecte: false })
+                .any(|x| x.logiciel == indice("Assistance rapide") && x.trace == Trace::EnCours(Connexion::NonVue))
         );
         // Sous la clé Run du compte : un geste du compte, fait par Vanguard non élevé dans le HKCU de la personne.
         assert_eq!(
@@ -3225,7 +3309,11 @@ mod tests {
             let (Some(avant), Some(apres)) = (avant, apres) else {
                 return crate::essais::saute("processus connectés illisibles");
             };
-            if pids_dans_ss(&ss).iter().all(|p| avant.contains(p) || apres.contains(p)) {
+            if pids_dans_ss(&ss)
+                .0
+                .iter()
+                .all(|p| avant.contains(p) || apres.contains(p))
+            {
                 return;
             }
         }
@@ -3238,7 +3326,7 @@ mod tests {
                       0 0 127.0.0.1:6000 127.0.0.1:51000 users:((\"x11vnc\",pid=99,fd=3))\n\
                       0 0 [::1]:5900 [::1]:51001 users:((\"vino\",pid=98,fd=3))\n\
                       0 0 10.0.0.2:40000 10.0.0.9:5938 users:((\"TeamViewer\",pid=55,fd=4),(\"TeamViewer\",pid=56,fd=4))\n";
-        let pids: Vec<u32> = pids_dans_ss(sortie).into_iter().collect();
+        let pids: Vec<u32> = pids_dans_ss(sortie).0.into_iter().collect();
         assert_eq!(pids, [55, 56, 1234]);
     }
 
@@ -3269,27 +3357,129 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn service_sans_etat_de_connexion() {
+        let mut t = Vec::new();
+        assert!(services_en_marche(&mut t, Some(&["xrdp.service".into()])));
+        let c = &juger(&t, jour("2026-10-18"))[0];
+        let k = c.correctif.as_ref().unwrap();
+        assert!(k.action.contains(tr!("non vérifiées", "not verified")), "{}", k.action);
+        assert_eq!(k.commandes, [] as [String; 0]);
+    }
+
+    #[test]
+    fn connexions_windows_non_lues() {
+        for fin in ["", "CNX|41\n", "CNX|illisible\nCNX_FIN\n"] {
+            let t = lire_windows(&format!("INS_FIN\nPRC|41|AnyDesk|\nPRC_FIN\n{fin}")).unwrap();
+            let c = &juger(&t, jour("2026-10-18"))[0];
+            let k = c.correctif.as_ref().unwrap();
+            assert!(k.action.contains(tr!("non vérifiées", "not verified")), "{}", k.action);
+            assert_eq!(k.commandes, [] as [String; 0]);
+        }
+    }
+
+    #[test]
+    fn connexions_windows_lues() {
+        for (lignes, texte) in [
+            ("", tr!("sans connexion", "no connection")),
+            ("CNX|41\n", tr!("ne coupe pas", "does not cut")),
+        ] {
+            let t = lire_windows(&format!("INS_FIN\nPRC|41|AnyDesk|\nPRC_FIN\n{lignes}CNX_FIN\n")).unwrap();
+            let c = &juger(&t, jour("2026-10-18"))[0];
+            let k = c.correctif.as_ref().unwrap();
+            assert!(k.action.contains(texte), "{}", k.action);
+        }
+    }
+
+    #[test]
+    fn refus_a_la_derniere_lecture() {
+        let i = indice("AnyDesk");
+        let mut r = Releve::default();
+        let refus = |accord, r: Option<&Releve>| refus_avant_retrait(i, "AnyDesk", accord, r, None).is_some();
+        assert!(refus(true, None));
+        assert!(refus(false, Some(&r)));
+        r.lu.en_cours = true;
+        assert!(!refus(false, Some(&r)));
+        assert!(refus(true, Some(&r)));
+        let trace = |c| trouvaille("AnyDesk", Trace::EnCours(c), None, &[]);
+        r.trouvailles.push(trace(Connexion::NonVue));
+        assert!(!refus(true, Some(&r)));
+        assert!(refus(false, Some(&r)));
+        assert!(refus_avant_retrait(i, "AnyDesk", true, Some(&r), Some("session")).is_some());
+        r.trouvailles.push(trace(Connexion::Inconnue));
+        assert!(refus(true, Some(&r)));
+        r.trouvailles.reverse();
+        assert!(refus(true, Some(&r)));
+        r.trouvailles.push(trace(Connexion::Ouverte));
+        assert_eq!(connexion(r.trouvailles.iter()), Some(Connexion::Ouverte));
+        assert!(refus(true, Some(&r)));
+    }
+
+    #[test]
+    fn connexion_inconnue_au_bilan() {
+        let t = trouvaille("AnyDesk", Trace::Installe, None, &["commande"]);
+        let mut r = Releve {
+            trouvailles: vec![t],
+            lu: Lu {
+                installes: true,
+                demarrage: true,
+                fichiers: true,
+                en_cours: false,
+            },
+            ..Releve::default()
+        };
+        let bilan = |r: &Releve| resultat::juger_releve(r, jour("2026-10-18"));
+        assert!(!propose_par(&bilan(&r), "commande"));
+        assert_eq!(resultat::non_lus(&r).len(), 1);
+        r.lu.en_cours = true;
+        assert!(propose_par(&bilan(&r), "commande"));
+        r.trouvailles
+            .push(trouvaille("AnyDesk", Trace::EnCours(Connexion::Inconnue), None, &[]));
+        assert!(!propose_par(&bilan(&r), "commande"));
+        assert_eq!(resultat::non_lus(&r).len(), 1);
+        assert!(decrire(&r.trouvailles[1], jour("2026-10-18")).contains(tr!("non vérifiées", "not verified")));
+    }
+
+    #[test]
+    fn ss_sans_proprietaire_incomplet() {
+        assert!(pids_dans_ss("").1);
+        assert!(!pids_dans_ss("0 0 192.0.2.2:12 192.0.2.3:80").1);
+        assert!(!pids_dans_ss("0 0 192.0.2.2:12 192.0.2.3:80 pid=31,pid=?").1);
+        assert!(pids_dans_ss("0 0 192.0.2.2:12 192.0.2.3:80 pid=31").1);
+        assert_eq!(etat_du_pid(None, Some(41)), Connexion::Inconnue);
+        assert_eq!(
+            etat_du_pid(Some(&std::collections::BTreeSet::new()), None),
+            Connexion::Inconnue
+        );
+    }
+
     /// Défense D6d : un outil connecté est refusé sans question, quoi qu'en dise la garde de session ; pas connecté,
     /// la question n'est posée que si les connexions se lisent et qu'aucune session à distance n'est ouverte.
     #[test]
     fn outil_connecte_refuse_sans_question_et_garde_de_session() {
-        let Fermeture::Refus(raison) = fermeture("AnyDesk", true, None) else {
+        let Fermeture::Refus(raison) = fermeture("AnyDesk", Connexion::Ouverte, None) else {
             panic!("connecté : jamais de question");
         };
         assert!(
             raison.contains("AnyDesk") && raison.contains("ne le ferme pas"),
             "{raison}"
         );
-        assert!(matches!(fermeture("AnyDesk", true, Some("x")), Fermeture::Refus(_)));
-        let Fermeture::Refus(raison) = fermeture("AnyDesk", false, Some("une session à distance est ouverte")) else {
+        assert!(matches!(
+            fermeture("AnyDesk", Connexion::Ouverte, Some("x")),
+            Fermeture::Refus(_)
+        ));
+        let Fermeture::Refus(raison) =
+            fermeture("AnyDesk", Connexion::NonVue, Some("une session à distance est ouverte"))
+        else {
             panic!("une session ouverte : jamais de question");
         };
         assert!(raison.contains("une session à distance est ouverte"), "{raison}");
-        assert_eq!(fermeture("AnyDesk", false, None), Fermeture::Question);
+        assert_eq!(fermeture("AnyDesk", Connexion::NonVue, None), Fermeture::Question);
         // Le relevé d'avant la fermeture : seuls les connectés y comptent.
         let releve = [
-            trouvaille("AnyDesk", Trace::EnCours { connecte: true }, None, &[]),
-            trouvaille("RustDesk", Trace::EnCours { connecte: false }, None, &[]),
+            trouvaille("AnyDesk", Trace::EnCours(Connexion::Ouverte), None, &[]),
+            trouvaille("RustDesk", Trace::EnCours(Connexion::NonVue), None, &[]),
             trouvaille("TeamViewer", Trace::Installe, None, &[]),
         ];
         assert_eq!(connectes_du_releve(&releve), [indice("AnyDesk")]);
@@ -3303,7 +3493,16 @@ mod tests {
         for (connecte, attendu) in [(true, "ne coupe pas"), (false, "sans connexion ouverte")] {
             let t = [
                 trouvaille("AnyDesk", Trace::Installe, None, &["x"]),
-                trouvaille("AnyDesk", Trace::EnCours { connecte }, None, &[]),
+                trouvaille(
+                    "AnyDesk",
+                    Trace::EnCours(if connecte {
+                        Connexion::Ouverte
+                    } else {
+                        Connexion::NonVue
+                    }),
+                    None,
+                    &[],
+                ),
             ];
             let k = juger(&t, aujourd_hui)[0].correctif.clone().unwrap();
             assert!(!k.automatique && k.commandes.is_empty(), "{}", k.action);
@@ -3361,7 +3560,7 @@ mod tests {
                 .any(|x| x.trace == Trace::Demarrage && x.ou.contains("AnyDesk"))
         );
         assert_eq!(
-            t.iter().filter(|x| matches!(x.trace, Trace::EnCours { .. })).count(),
+            t.iter().filter(|x| matches!(x.trace, Trace::EnCours(_))).count(),
             1,
             "{t:#?}"
         );
@@ -3372,7 +3571,7 @@ mod tests {
     fn cles_sans_langue() {
         let t = [
             trouvaille("AnyDesk", Trace::Installe, Some(jour("2026-10-03")), &["x"]),
-            trouvaille("Assistance rapide", Trace::EnCours { connecte: true }, None, &[]),
+            trouvaille("Assistance rapide", Trace::EnCours(Connexion::Ouverte), None, &[]),
         ];
         let cles = crate::machine::controler_regle("COM-DIS-001", || juger(&t, jour("2026-10-18")));
         assert_eq!(
