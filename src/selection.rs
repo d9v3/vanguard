@@ -1602,40 +1602,63 @@ pub fn attendre_retour(question: &str) {
     attendre_retour_avant(question, None);
 }
 
-/// La même pause, qui cesse d'attendre à `fin` : `false` si le temps est écoulé avant un appui. Hors d'un terminal,
-/// la ligne lue ne peut pas expirer.
+/// La même pause, qui cesse d'attendre à `fin` : `false` si le délai expire ou si le clavier ne répond plus. Hors d'un terminal,
+/// une pause limitée est refusée, car la lecture d’une ligne ne peut pas expirer.
 pub fn attendre_retour_avant(question: &str, fin: Option<std::time::Instant>) -> bool {
+    if fin.is_some_and(|f| std::time::Instant::now() >= f) {
+        return false;
+    }
+    let clavier = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if fin.is_some() && !clavier {
+        return false;
+    }
     // En route vers le menu principal : la pause est passée, comme d'un appui.
     if en_route() {
         return true;
     }
-    let clavier = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let mode = clavier.then(ModeClavier::activer).flatten();
     let mut sortie = std::io::stdout();
     let _ = write!(sortie, "{}", question_en_lignes(question));
     let _ = sortie.flush();
-    let Some(_mode) = clavier.then(ModeClavier::activer).flatten() else {
+    let Some(_mode) = mode else {
+        if fin.is_some() {
+            return false;
+        }
         demander("");
         return true;
     };
     noter_retour(false);
+    let retour = attendre_touche(fin, event::poll, event::read);
+    let _ = sortie.write_all(b"\r\n");
+    retour
+}
+
+fn attendre_touche(
+    fin: Option<std::time::Instant>,
+    mut sonder: impl FnMut(std::time::Duration) -> std::io::Result<bool>,
+    mut lire: impl FnMut() -> std::io::Result<Event>,
+) -> bool {
     loop {
         if let Some(f) = fin
-            && matches!(
-                event::poll(f.saturating_duration_since(std::time::Instant::now())),
-                Ok(false)
-            )
+            && (std::time::Instant::now() >= f
+                || !matches!(sonder(f.saturating_duration_since(std::time::Instant::now())), Ok(true)))
         {
-            let _ = sortie.write_all(b"\r\n");
             return false;
         }
-        let Ok(Event::Key(k)) = event::read() else {
-            continue;
+        let k = match lire() {
+            Ok(Event::Key(k)) => k,
+            Ok(_) => continue,
+            Err(_) => return false,
         };
         if k.kind == KeyEventKind::Release {
             continue;
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && matches!(k.code, KeyCode::Char('c' | 'd')) {
+            // Laisser l’appelant rétablir le DNS avant de quitter la pause.
+            if fin.is_some() {
+                return false;
+            }
             rendre_le_terminal();
             println!();
             crate::machine::quitter(if k.code == KeyCode::Char('c') { 130 } else { 0 });
@@ -1645,7 +1668,6 @@ pub fn attendre_retour_avant(question: &str, fin: Option<std::time::Instant>) ->
             KeyCode::Enter | KeyCode::Left | KeyCode::Esc | KeyCode::Backspace
         ) || (ctrl && matches!(k.code, KeyCode::Char('j' | 'm')))
         {
-            let _ = sortie.write_all(b"\r\n");
             return true;
         }
     }
@@ -1689,9 +1711,9 @@ pub fn choisir_en_ligne(options: &[(&str, &str)], invite: &str) -> Option<String
                 .collect()
         });
     loop {
-        let k = match event::read() {
-            Ok(Event::Key(k)) if k.kind != KeyEventKind::Release => k,
-            Ok(Event::Mouse(m)) => match souris::action(m, &zones) {
+        let k = match event::read().ok()? {
+            Event::Key(k) if k.kind != KeyEventKind::Release => k,
+            Event::Mouse(m) => match souris::action(m, &zones) {
                 Some(Action::Touche(k)) => k,
                 Some(Action::Viser(i)) if i != en_cours => {
                     en_cours = i;
@@ -1756,8 +1778,10 @@ fn lire_ou_revenir(question: &str) -> String {
     let _ = sortie.flush();
     let mut tape = String::new();
     loop {
-        let Ok(Event::Key(k)) = event::read() else {
-            continue;
+        let k = match event::read() {
+            Ok(Event::Key(k)) => k,
+            Ok(_) => continue,
+            Err(_) => return String::new(),
         };
         if k.kind == KeyEventKind::Release {
             continue;
@@ -2000,7 +2024,7 @@ fn geste_de_la_liste(grille: Option<(u16, u16)>, zones: &[Zone], etat: &mut Etat
 
 /// La liste sans terminal (réponses envoyées par un tube, fenêtre minuscule) : les numéros à inverser se tapent sur
 /// une ligne, et un mot cherche.
-fn cocher_par_ligne(liste: &Liste<'_>, mut etats: Vec<bool>) -> Option<Vec<bool>> {
+fn cocher_par_ligne(liste: &Liste<'_>, etats: Vec<bool>) -> Option<Vec<bool>> {
     let (cases, colonne) = (liste.cases, liste.colonne);
     let mut titre: Vec<String> = liste
         .titre
@@ -2014,8 +2038,13 @@ fn cocher_par_ligne(liste: &Liste<'_>, mut etats: Vec<bool>) -> Option<Vec<bool>
     for (i, c) in cases.iter().enumerate() {
         println!("{}", rendu_case(i.saturating_add(1), c, c.cochee, colonne, false));
     }
+    lire_cases(liste, etats, demander)
+}
+
+fn lire_cases(liste: &Liste<'_>, mut etats: Vec<bool>, mut lire: impl FnMut(&str) -> String) -> Option<Vec<bool>> {
+    let (cases, colonne) = (liste.cases, liste.colonne);
     loop {
-        let reponse = demander(tr!(
+        let reponse = lire(tr!(
             "\n  Numéros à (dé)cocher (ex. 1 4), r = recommandés, un mot = chercher.\n  Entrée = valider, q = revenir : ",
             "\n  Numbers to check or uncheck (e.g. 1 4), r = recommended, a word = search.\n  Enter = confirm, q = back: "
         ));
@@ -2044,6 +2073,18 @@ fn cocher_par_ligne(liste: &Liste<'_>, mut etats: Vec<bool>) -> Option<Vec<bool>
                     println!("{}", rendu_case(i.saturating_add(1), c, e, colonne, false));
                 }
             }
+            continue;
+        }
+        // Valider toute la ligne avant la première inversion, y compris avant « r ».
+        if (mots.is_empty() && !reponse.is_empty())
+            || mots
+                .iter()
+                .any(|m| m.parse::<usize>().is_ok_and(|n| n == 0 || n > cases.len()))
+        {
+            trp!(
+                "  Numéro invalide. Reprenez toute la ligne.",
+                "  Invalid number. Enter the whole line again."
+            );
             continue;
         }
         for mot in mots {
@@ -2269,6 +2310,66 @@ fn lignes_trouvees(recherche: &str, cherche: &[String]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ligne_invalide_ne_change_aucune_case() {
+        let cases = [case(true, false), case(false, false), case(true, true)];
+        let liste = Liste {
+            titre: &[],
+            cases: &cases,
+            colonne: 12,
+            cherche: vec!["mot".into()],
+        };
+        let saisir = |lignes: &[&str]| {
+            let mut lignes = lignes.iter();
+            lire_cases(&liste, vec![false; 3], |_| {
+                lignes.next().expect("réponse prévue").to_string()
+            })
+        };
+        for ligne in ["1 9", "r 4", "0", ",", "1 0"] {
+            assert_eq!(saisir(&[ligne, "q"]), None, "{ligne}");
+            assert_eq!(saisir(&[ligne, "2"]), Some(vec![false, true, false]), "{ligne}");
+        }
+        assert_eq!(saisir(&[""]), Some(vec![false; 3]));
+        assert_eq!(saisir(&["mot", "R,2 3"]), Some(vec![true, true, false]));
+    }
+
+    #[test]
+    fn lecture_en_erreur_annule_la_pause() {
+        let mut suite = [
+            Err(std::io::Error::other("lecture")),
+            Ok(Event::Key(touche(KeyCode::Enter))),
+        ]
+        .into_iter();
+        assert!(!attendre_touche(
+            None,
+            |_| unreachable!(),
+            || suite.next().expect("lecture bornée")
+        ));
+        let mut suite = [Event::Resize(80, 24), Event::Key(touche(KeyCode::Enter))].into_iter();
+        assert!(attendre_touche(
+            None,
+            |_| unreachable!(),
+            || Ok(suite.next().expect("lecture bornée"))
+        ));
+    }
+
+    #[test]
+    fn sonde_en_erreur_annule_la_pause() {
+        assert!(!attendre_touche(
+            Some(std::time::Instant::now()),
+            |_| unreachable!(),
+            || unreachable!()
+        ));
+        let fin = std::time::Instant::now()
+            .checked_add(std::time::Duration::from_secs(5))
+            .expect("délai");
+        assert!(!attendre_touche(
+            Some(fin),
+            |_| Err(std::io::Error::other("sonde")),
+            || panic!("lecture sans événement")
+        ));
+    }
 
     #[test]
     fn la_ligne_en_cours_se_voit_et_tout_reste_aligne() {
@@ -2664,7 +2765,7 @@ mod tests {
         lignes.extend((1..=30).map(|i| Ligne::choix(&i.to_string(), &format!("Outil {i}"), "précision")));
         lignes.push(Ligne::Texte(ligne_titre("Fin")));
         let colonne_panneau = format!("\x1b[{}G", LARGEUR + 2);
-        for colonnes in [40, 76, 120, 200] {
+        for colonnes in [40, 76, 109, 110, 119, 120, 200] {
             let cadre = largeur_du_cadre(Some(colonnes));
             assert_eq!(cadre, colonnes - 1);
             let mut rangees: Vec<String> = lignes
@@ -2677,7 +2778,7 @@ mod tests {
             }
             // Les titres prennent la largeur du cadre, ou s'arrêtent avant le filet du panneau quand il est là.
             let avec_apercu = largeur_apercu(colonnes).is_some();
-            assert_eq!(avec_apercu, colonnes >= COLONNES_AVEC_APERCU);
+            assert_eq!(avec_apercu, colonnes > LARGEUR + AVANT_APERCU + APERCU_MIN);
             let filets = if avec_apercu { LARGEUR } else { cadre };
             etirer_filets(&mut rangees, largeur_des_filets(cadre, avec_apercu));
             assert_eq!(rangees[4], ligne_section_sur("BILAN", filets));
