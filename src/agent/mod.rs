@@ -126,6 +126,10 @@ pub(crate) enum Tour {
     Saute(Saut),
     /// L'interrupteur de l'agent est à « non ».
     Coupe,
+    JournalNonConfirme {
+        appliquees: usize,
+        cause: std::io::ErrorKind,
+    },
     Fait {
         appliquees: usize,
         montrees: usize,
@@ -216,6 +220,10 @@ fn verifiee(lu: &Lecture<'_>, m: &dyn Tourne, d: &Decision) -> bool {
         }
 }
 
+fn noter_journal(mut ecrire: impl FnMut() -> std::io::Result<()>) -> Result<(), std::io::ErrorKind> {
+    ecrire().or_else(|_| ecrire()).map_err(|e| e.kind())
+}
+
 /// Un tour : voir le commentaire du module.
 pub(crate) fn tic_dans(ctx: &Contexte<'_>, moment: Moment, missions: &[&dyn Tourne], appliquer: Appliquer<'_>) -> Tour {
     let ecoutent: Vec<&dyn Tourne> = missions
@@ -303,13 +311,17 @@ pub(crate) fn tic_dans(ctx: &Contexte<'_>, moment: Moment, missions: &[&dyn Tour
         mission: *mission,
         decision: Decision::Ajuster(*a),
     }));
-    // Rien n'a été appliqué sans que l'état de sa mission, scellé dans le même dossier, vienne de s'écrire
-    // (`Tourne::tourner`) : l'écriture du journal réussit donc d'ordinaire. Si elle échoue quand même (disque plein
-    // entre-temps), rien ne peut plus défaire le changement, mais il reste dans `reglage.json`, scellé, que Paramètres
-    // montre et sait annuler.
     if !faits.is_empty() {
         let o = journal::ajouter(entrees, &faits, ctx.quand, empreinte);
-        let _ = crate::sceau::ecrire_dans(lu.dossier, journal::JOURNAL, &o);
+        // Sous le même verrou, réessayer les mêmes octets, jamais le réglage ni l’ajout de la ligne.
+        // Raccourci : si le disque reste plein, seul le réglage scellé reste disponible pour l’annulation.
+        // Une reprise après arrêt demanderait une transaction commune au réglage et au journal.
+        if let Err(cause) = noter_journal(|| crate::sceau::ecrire_dans(lu.dossier, journal::JOURNAL, &o)) {
+            return Tour::JournalNonConfirme {
+                cause,
+                appliquees: appliquees.len(),
+            };
+        }
     }
     Tour::Fait {
         appliquees: appliquees.len(),
@@ -463,8 +475,13 @@ fn tic_avec(moment: Moment, bilan: Option<&forme::ResumeBilan>) {
         en_marche: crate::autotest::reglage::en_marche_dans(&dossier),
         relever: &|lu, m| crate::amelioration::relever(lu.dossier, lu.aujourd_hui, lu.mesures, m),
     };
-    if let Tour::Saute(_) = tic_dans(&ctx, moment, &missions, &appliquer) {
-        notes_rendues(notes);
+    match tic_dans(&ctx, moment, &missions, &appliquer) {
+        Tour::Saute(_) => notes_rendues(notes),
+        Tour::JournalNonConfirme { appliquees, cause } => crate::tre!(
+            "Agent : journal non confirmé ({cause}). Réglages appliqués : {appliquees}.",
+            "Agent: journal unconfirmed ({cause}). Adjustments applied: {appliquees}."
+        ),
+        Tour::Coupe | Tour::Fait { .. } => {}
     }
 }
 

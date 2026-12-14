@@ -1741,3 +1741,36 @@ fn la_cache_sans_sa_mission_ne_sert_plus() {
         assert_eq!(cache(&d), None, "{nom}");
     }
 }
+
+#[test]
+fn journal_indisponible_apres_application() {
+    let d = Jetable::nouveau("agent-journal-indisponible");
+    let m = Essai {
+        id: MissionId::Reglage,
+        genre: Genre::Reglage,
+        moments: FIN,
+        decisions: vec![monte()],
+    };
+    let t = tic_dans(&contexte(&d), Moment::FinDeBilan, &[&m], &|lu, demandes| {
+        assert_eq!(demandes.len(), 1);
+        std::fs::create_dir(d.join(journal::JOURNAL)).unwrap();
+        tout_appliquer(lu, demandes)
+    });
+    assert!(matches!(t, Tour::JournalNonConfirme { appliquees: 1, .. }), "{t:?}");
+    assert!(matches!(
+        etat::lire_dans::<Compteurs>(&d, etat::ETAT_REGLAGE),
+        etat::Lu::Cru(c) if c.tours == 1
+    ));
+}
+
+#[test]
+fn journal_reessaie_une_seule_fois() {
+    use std::io::ErrorKind::{Interrupted, PermissionDenied};
+    for seconde in [Ok(()), Err(PermissionDenied)] {
+        let mut essais = [Err(Interrupted), seconde].into_iter();
+        assert_eq!(noter_journal(|| essais.next().unwrap().map_err(Into::into)), seconde);
+        assert_eq!(essais.len(), 0);
+    }
+    let mut essais = [Ok(())].into_iter();
+    assert_eq!(noter_journal(|| essais.next().unwrap()), Ok(()));
+}
