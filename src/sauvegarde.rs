@@ -50,6 +50,7 @@ pub enum MiseEnPlace {
 }
 
 #[derive(Serialize, Deserialize, Default, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 struct Notes {
     #[serde(default)]
     mise_en_place: Option<MiseEnPlace>,
@@ -64,17 +65,18 @@ fn dossier_notes() -> PathBuf {
 }
 
 /// La note de `dossier` ; `Err` si elle ne peut pas être crue (changée, effacée ou acceptée telle quelle hors de
-/// Vanguard) : rien ne s'annule ni ne se dit en place d'après elle. Illisible ou abîmée : aucune note.
-fn charger_dans(dossier: &Path) -> Result<Notes, crate::sceau::Doute> {
+/// Vanguard) : rien ne s'annule ni ne se dit en place d'après elle. Seule une absence certaine permet une nouvelle pose.
+fn charger_dans(dossier: &Path) -> Result<Notes, &'static str> {
     juger_notes(crate::sceau::juge_dans(dossier, NOTES))
 }
 
-fn juger_notes(lu: crate::sceau::Juge) -> Result<Notes, crate::sceau::Doute> {
+fn juger_notes(lu: crate::sceau::Juge) -> Result<Notes, &'static str> {
     use crate::sceau::Juge;
     match lu {
-        Juge::Cru(o) => Ok(serde_json::from_slice(&o).unwrap_or_default()),
-        Juge::Douteux(d, _) => Err(d),
-        Juge::Absent | Juge::Illisible(_) => Ok(Notes::default()),
+        Juge::Cru(o) => serde_json::from_slice(&o).map_err(|_| tr!("format de note invalide", "invalid note format")),
+        Juge::Douteux(d, _) => Err(d.texte()),
+        Juge::Illisible(_) => Err(tr!("lecture impossible", "read failed")),
+        Juge::Absent => Ok(Notes::default()),
     }
 }
 
@@ -85,11 +87,11 @@ fn charger_de(dossier: &Path) -> Notes {
 }
 
 /// Ce qui se dit quand la note ne peut pas être crue : rien n'est annulé d'après elle.
-fn note_douteuse(d: crate::sceau::Doute) -> String {
+fn note_douteuse(d: &str) -> String {
     trf!(
         "La note de ce que Vanguard a mis en place (sauvegarde.json) ne peut pas être crue ({}) : rien n'est annulé ni vérifié d'après elle. Si une sauvegarde automatique ne vous sert plus, retirez-la avec l'outil du système (Déjà Dup, minuterie de systemd).",
         "The note of what Vanguard set up (sauvegarde.json) cannot be trusted ({}): nothing is undone or checked from it. If an automatic backup is no longer useful to you, remove it with the system's tool (Déjà Dup, systemd timer).",
-        d.texte()
+        d
     )
 }
 
@@ -133,7 +135,7 @@ fn ecrire_dans(dossier: &Path, notes: &Notes) -> std::io::Result<()> {
     crate::sceau::ecrire_dans(
         dossier,
         NOTES,
-        serde_json::to_string_pretty(notes).unwrap_or_default().as_bytes(),
+        &serde_json::to_vec_pretty(notes).map_err(std::io::Error::other)?,
     )
 }
 
@@ -782,7 +784,7 @@ pub(crate) fn mise_en_place_de(donnees: &Path) -> Option<MiseEnPlace> {
 pub(crate) fn annuler_sans_question(m: &MiseEnPlace) -> (bool, Vec<PathBuf>) {
     let (ok, gardees) = annuler_mise_en_place(m);
     if ok && gardees.is_empty() {
-        let _ = ecrire_dans(&dossier_notes(), &Notes::default());
+        return (ecrire_dans(&dossier_notes(), &Notes::default()).is_ok(), gardees);
     }
     (ok, gardees)
 }
@@ -910,6 +912,40 @@ fn choisir_disque() -> Option<crate::copier::Disque> {
     )?;
     let i = choix.trim().parse::<usize>().ok()?.checked_sub(1)?;
     liste.into_iter().nth(i)
+}
+
+/// Les unités de Vanguard sont des fichiers texte ordinaires de quelques lignes.
+#[cfg(target_os = "linux")]
+fn lire_unite(chemin: &Path) -> std::io::Result<String> {
+    String::from_utf8(crate::socle::lire_ordinaire(chemin, 1024 * 1024)?)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+/// Réserver les deux noms sans écraser une installation existante, même sans note.
+#[cfg(target_os = "linux")]
+fn poser_unites(dossier: &Path, service: &str, timer: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+    let mut crees = Vec::new();
+    let resultat = (|| {
+        for (nom, texte) in [(SERVICE, service), (TIMER, timer)] {
+            let chemin = dossier.join(nom);
+            let mut fichier = std::fs::File::create_new(&chemin)?;
+            crees.push((chemin, fichier.metadata()?));
+            fichier.write_all(texte.as_bytes())?;
+            fichier.sync_all()?;
+        }
+        Ok(())
+    })();
+    if resultat.is_err() {
+        for (chemin, avant) in crees.into_iter().rev() {
+            let actuel = std::fs::symlink_metadata(&chemin)?;
+            if (avant.dev(), avant.ino()) == (actuel.dev(), actuel.ino()) {
+                std::fs::remove_file(chemin)?;
+            }
+        }
+    }
+    resultat
 }
 
 /// Linux : met en place la minuterie rsync ou Déjà Dup vers le disque choisi.
@@ -1111,8 +1147,7 @@ fn mettre_en_place() -> Option<MiseEnPlace> {
     let poser = || -> std::io::Result<()> {
         std::fs::create_dir_all(&destination)?;
         std::fs::create_dir_all(&dossier)?;
-        std::fs::write(dossier.join(SERVICE), &service)?;
-        std::fs::write(dossier.join(TIMER), &timer)
+        poser_unites(&dossier, &service, &timer)
     };
     if let Err(e) = poser() {
         mauvais(&trf!(
@@ -1247,9 +1282,10 @@ fn annuler_mise_en_place(m: &MiseEnPlace) -> (bool, Vec<PathBuf>) {
                 let mut gardees = Vec::new();
                 for (nom, attendu) in [(TIMER, empreinte_timer), (SERVICE, empreinte_service)] {
                     let chemin = dossier.join(nom);
-                    match std::fs::read_to_string(&chemin) {
+                    match lire_unite(&chemin) {
                         Ok(t) if &empreinte(&t) == attendu => {
                             if std::fs::remove_file(&chemin).is_err() {
+                                gardees.push(chemin);
                                 ok = false;
                             }
                         }
@@ -1261,10 +1297,17 @@ fn annuler_mise_en_place(m: &MiseEnPlace) -> (bool, Vec<PathBuf>) {
                             ));
                             gardees.push(chemin);
                         }
-                        Err(_) => {}
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::NotFound
+                                && std::fs::symlink_metadata(&chemin)
+                                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {}
+                        Err(_) => {
+                            ok = false;
+                            gardees.push(chemin);
+                        }
                     }
                 }
-                let _ = crate::machine::linux::dbus::actions::utilisateur(
+                ok &= crate::machine::linux::dbus::actions::utilisateur(
                     crate::machine::linux::dbus::actions::Geste::Recharger,
                     "",
                 );
@@ -1343,7 +1386,13 @@ pub fn annuler() {
                 .join(", ")
         ));
     } else if ok {
-        let _ = ecrire_dans(&chemin, &Notes::default());
+        if ecrire_dans(&chemin, &Notes::default()).is_err() {
+            mauvais(tr!(
+                "Retrait effectué, mais la mise à jour de la note n’a pas pu être confirmée.",
+                "Removed, but the note update could not be confirmed."
+            ));
+            return;
+        }
         bon(tr!(
             "Retiré. Les fichiers sauvegardés restent sur le disque externe.",
             "Removed. The backed-up files stay on the external disk."
@@ -1399,7 +1448,7 @@ pub fn menu() {
         Err(d) => {
             println!();
             mauvais(&note_douteuse(d));
-            Notes::default()
+            return;
         }
     };
     println!();
@@ -1408,7 +1457,7 @@ pub fn menu() {
             info(&decrire(m));
             #[cfg(target_os = "linux")]
             if matches!(m, MiseEnPlace::Systemd { .. }) {
-                let service = std::fs::read_to_string(dossier_unites().join(SERVICE));
+                let service = lire_unite(&dossier_unites().join(SERVICE));
                 if service.as_ref().is_ok_and(|s| !verifie_le_disque(s)) {
                     mauvais(tr!(
                         "Cette sauvegarde reconnaît son disque à son seul nom : un autre disque du même nom recevrait la copie de vos dossiers. Annulez-la, puis remettez-la en place : Vanguard vérifie maintenant l'identité du disque à chaque passage.",
@@ -1468,13 +1517,9 @@ pub fn menu() {
     };
     match choix.trim() {
         "1" if notes.mise_en_place.is_none() => {
-            if let Some(m) = mettre_en_place()
-                && let Err(e) = ecrire_dans(&chemin, &Notes { mise_en_place: Some(m) })
-            {
-                mauvais(&trf!(
-                    "La note de ce qui a été mis en place n'a pas pu être écrite ({e}) : l'annulation devra se faire à la main.",
-                    "The note of what was set up could not be written ({e}): undoing will have to be done by hand."
-                ));
+            // La pose systemd a déjà noté les unités avant la question du premier passage.
+            if let Some(m @ MiseEnPlace::DejaDup { .. }) = mettre_en_place() {
+                noter(&m);
             }
         }
         "2" if notes.mise_en_place.is_some() => annuler(),
@@ -1880,6 +1925,35 @@ fn vue_relecture_json(destination: &Path, date: &str) -> serde_json::Value {
 )]
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn minuterie_existante_preservee() {
+        let dossier = crate::essais::temporaire().join(format!("vg-pose-{}", std::process::id()));
+        std::fs::create_dir(&dossier).unwrap();
+        let timer = dossier.join(TIMER);
+        std::fs::write(&timer, "avant").unwrap();
+        assert!(poser_unites(&dossier, "nouveau", "apres").is_err());
+        assert_eq!(std::fs::read_to_string(&timer).unwrap(), "avant");
+        assert!(!dossier.join(SERVICE).try_exists().unwrap());
+        let service = dossier.join(SERVICE);
+        assert_eq!(lire_unite(&service).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        std::os::unix::fs::symlink(&timer, &service).unwrap();
+        assert_eq!(
+            lire_unite(&service).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        std::fs::remove_file(service).unwrap();
+        std::fs::remove_file(timer).unwrap();
+        std::fs::remove_dir(dossier).unwrap();
+    }
+    #[test]
+    fn note_inexploitable_bloque_la_pose() {
+        use crate::sceau::Juge;
+        assert!(juger_notes(Juge::Absent).is_ok());
+        assert!(juger_notes(Juge::Illisible(String::new())).is_err());
+        assert!(juger_notes(Juge::Cru(b"{".to_vec())).is_err());
+        assert!(juger_notes(Juge::Cru(br#"{"inconnu":true}"#.to_vec())).is_err());
+    }
     /// V-3 (relecture 0.95) : « env -i » vide l'environnement de rsync et de findmnt, pas celui d'env lui-même, que
     /// le chargeur lit (LD_*, GLIBC_TUNABLES). Le texte ne promet pas « sans aucune variable », et dit ce que le
     /// bilan ne voit pas : ce qu'un programme pose au gestionnaire en cours de session.
@@ -2517,9 +2591,9 @@ mod tests {
             }),
         };
         std::fs::write(f.join(NOTES), serde_json::to_vec(&forgee).unwrap()).unwrap();
-        assert_eq!(charger_dans(&f), Err(crate::sceau::Doute::HorsVanguard));
+        assert_eq!(charger_dans(&f), Err(crate::sceau::Doute::HorsVanguard.texte()));
         assert_eq!(mise_en_place_de(&f), None);
-        assert!(note_douteuse(crate::sceau::Doute::HorsVanguard).contains("sauvegarde.json"));
+        assert!(note_douteuse(crate::sceau::Doute::HorsVanguard.texte()).contains("sauvegarde.json"));
         // Relecture S2c (Opus 5) : la désinstallation le dit, avec quoi faire.
         assert!(note_douteuse_de(&f).is_some_and(|t| t.contains("sauvegarde.json")));
         // Effacée hors de Vanguard : pas crue non plus (rien n'est dit « en place » d'après elle).
