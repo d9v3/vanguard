@@ -27,8 +27,10 @@ pub(crate) struct Releve {
     pub manques: Vec<String>,
     /// Ce qui est laissé par choix (Vanguard lui-même, LSASS, images du système) : dit, sans changer le verdict.
     pub notes: Vec<String>,
-    /// Les processus lus : ce que l'analyse a vérifié.
+    /// Les processus lus, même en partie.
     pub lus: usize,
+    /// Parmi eux, ceux dont des régions ou images restent à vérifier.
+    pub incomplets: usize,
 }
 
 /// Le résultat : une alerte par correspondance (bornées), sinon « rien trouvé » quand tout a été lu, ou « non vérifié ».
@@ -41,7 +43,7 @@ pub(crate) fn resultat(r: &Releve, debut: Debut) -> Resultat {
     });
     let mut constats: Vec<Constat> = trouves.into_iter().map(|t| alerte(CAT, Niveau::Eleve, t)).collect();
     if constats.is_empty() {
-        constats.push(if r.manques.is_empty() && r.lus > 0 {
+        constats.push(if r.manques.is_empty() && r.incomplets == 0 && r.lus > 0 {
             ok(
                 CAT,
                 trf!(
@@ -77,7 +79,7 @@ pub(crate) fn resultat(r: &Releve, debut: Debut) -> Resultat {
         debut,
         &constats,
         Couverture {
-            verifies: u32::try_from(r.lus).unwrap_or(u32::MAX),
+            verifies: u32::try_from(r.lus.saturating_sub(r.incomplets)).unwrap_or(u32::MAX),
             non_verifies: bornees(&r.manques, MANQUES_MAX, |n| {
                 trf!(
                     "{n} autre(s) élément(s) non vérifié(s), non détaillé(s) ici.",
