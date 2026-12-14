@@ -227,7 +227,6 @@ pub(crate) mod lecture {
         e: &Element,
         pare_feu: Option<&[String; 3]>,
         en_direct: bool,
-        cible_dns: Option<&str>,
     ) -> Relu {
         match e {
             Element::Categorie { guid, avant } => {
@@ -243,7 +242,11 @@ pub(crate) mod lecture {
                 comparer(avant.as_str(), cible_profil(parametre), lu)
             }
             Element::NetBios { carte, avant } => comparer(*avant, Some(2), netbios(carte)),
-            Element::Dns { avant } => comparer(avant.as_str(), cible_dns, crate::optimiser::dns_relu(avant).as_deref()),
+            Element::Dns { avant, cible } => comparer(
+                avant.as_str(),
+                cible.as_deref(),
+                crate::optimiser::dns_relu(avant).as_deref(),
+            ),
             _ => Relu::Inconnu,
         }
     }

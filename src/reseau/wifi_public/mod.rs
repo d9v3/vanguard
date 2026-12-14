@@ -159,7 +159,7 @@ fn decrire(e: &Element) -> String {
                 "Encrypted DNS required on this network (DNS-over-TLS; before: {avant})"
             ),
         },
-        Element::Dns { avant } => trf!(
+        Element::Dns { avant, .. } => trf!(
             "DNS : Bouclier canadien « Protégé » (avant : {})",
             "DNS: Canadian Shield “Protected” (before: {})",
             serveurs_lisibles(avant)
@@ -206,8 +206,6 @@ struct Lot {
 
 /// Ce que le mode changerait ici, relevé sans rien changer.
 struct Plan {
-    // La cible dépend de la carte et de l’activation d’IPv6 au moment du plan.
-    cible_dns: Option<String>,
     reseau: Reseau,
     lots: Vec<Lot>,
     /// Ce qui ne change pas, et pourquoi (gardé, déjà en place, non disponible, non vérifié).
@@ -220,7 +218,6 @@ struct Plan {
 impl Plan {
     fn new(reseau: Reseau) -> Self {
         Plan {
-            cible_dns: None,
             reseau,
             lots: Vec::new(),
             notes: Vec::new(),
@@ -331,8 +328,10 @@ fn plan_dns(plan: &mut Plan, chiffre: bool, dot: impl FnOnce() -> Option<(String
             let mut elements = Vec::new();
             if avant != cible {
                 commandes.push(crate::optimiser::dns_commande(&cible));
-                plan.cible_dns = Some(cible);
-                elements.push(Element::Dns { avant });
+                elements.push(Element::Dns {
+                    avant,
+                    cible: Some(cible),
+                });
             }
             if let Some((c, e)) = dot() {
                 commandes.push(Some(c));
@@ -620,10 +619,9 @@ impl Relecture {
         }
     }
 
-    fn resultat(&self, e: &Element, cible_dns: Option<&str>) -> Relu {
+    fn resultat(&self, e: &Element) -> Relu {
         #[cfg(target_os = "linux")]
         {
-            let _ = cible_dns;
             match linux::lecture::a_l_avant(e, self.meme_demarrage) {
                 Some(true) => Relu::Avant,
                 Some(false) => Relu::Cible,
@@ -631,11 +629,11 @@ impl Relecture {
             }
         }
         #[cfg(windows)]
-        windows::lecture::resultat(e, self.pare_feu.as_ref(), self.en_direct, cible_dns)
+        windows::lecture::resultat(e, self.pare_feu.as_ref(), self.en_direct)
     }
 
     fn a_l_avant(&self, e: &Element) -> Option<bool> {
-        self.resultat(e, None).a_l_avant()
+        self.resultat(e).a_l_avant()
     }
 }
 
@@ -659,7 +657,7 @@ fn commande_remise(e: &Element) -> Option<String> {
     if !e.valide() || e.jamais_remis() {
         return None;
     }
-    if let Element::Dns { avant } = e {
+    if let Element::Dns { avant, .. } = e {
         return crate::optimiser::dns_commande(avant);
     }
     #[cfg(target_os = "linux")]
@@ -1057,7 +1055,7 @@ fn allumer() {
     println!();
     for (lot, ok) in lots.iter().zip(reussis.iter().chain(std::iter::repeat(&false))) {
         for x in &lot.elements {
-            match juger(r.resultat(x, plan.cible_dns.as_deref()), *ok, cfg!(windows)) {
+            match juger(r.resultat(x), *ok, cfg!(windows)) {
                 Pris::Oui => {
                     println!("  {VERT}✔{RESET} {}", decrire(x));
                     changes.push(x.cle());
@@ -1668,7 +1666,7 @@ fn profil_supprime(x: &Element) -> bool {
     #[cfg(target_os = "linux")]
     return match x {
         Element::Nm { uuid, .. } => linux::lecture::profil_absent(uuid),
-        Element::Dns { avant } => avant
+        Element::Dns { avant, .. } => avant
             .split_once('\n')
             .is_some_and(|(u, _)| linux::lecture::profil_absent(u)),
         _ => false,
@@ -1769,7 +1767,7 @@ fn menu() {
             let nom = affichable(&e.reseau.nom);
             // Relu une fois : l'en-tête et chaque ligne s'en servent.
             let r = Relecture::maintenant(e);
-            let valeurs: Vec<_> = e.elements.iter().map(|x| r.resultat(x, None)).collect();
+            let valeurs: Vec<_> = e.elements.iter().map(|x| r.resultat(x)).collect();
             let defaits: Vec<bool> = e
                 .elements
                 .iter()
@@ -2203,6 +2201,7 @@ mod tests {
                 avant: "default".into(),
             },
             Element::Dns {
+                cible: None,
                 avant: format!("{U}\n|no||no"),
             },
         ])
@@ -2497,7 +2496,10 @@ mod tests {
         assert!(ferme_les_entrees(&Element::NftTable {
             interface: "wlan0".into()
         }));
-        assert!(!ferme_les_entrees(&Element::Dns { avant: String::new() }));
+        assert!(!ferme_les_entrees(&Element::Dns {
+            avant: String::new(),
+            cible: None
+        }));
     }
 
     /// Windows : la catégorie Public ferme les entrées (le profil Public du pare-feu ne s'applique pas à un réseau
@@ -2599,6 +2601,7 @@ mod tests {
     #[test]
     fn descriptions_dans_les_deux_langues_et_sans_valeur_brute() {
         let d = decrire(&Element::Dns {
+            cible: None,
             avant: format!("{U}\n149.112.121.20#protected.canadianshield.cira.ca|yes|2620:10a:80bb::20|yes"),
         });
         assert!(

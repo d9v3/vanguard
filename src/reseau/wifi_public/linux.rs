@@ -360,7 +360,7 @@ pub(crate) mod lecture {
     pub(crate) fn defait(e: &Element) -> Option<bool> {
         match e {
             Element::Nm { uuid, propriete, .. } => nm(uuid, propriete).map(|v| v != super::cible_nm(propriete)),
-            Element::Dns { avant } => {
+            Element::Dns { avant, .. } => {
                 let (v4, v6) = crate::dns_rapide::bouclier_protege();
                 let relu = crate::optimiser::dns_relu(avant)?;
                 super::dns_du_mode(&relu, avant, v4, v6).map(|garde| !garde)
@@ -383,7 +383,7 @@ pub(crate) mod lecture {
                 Some(v) => Some(v == avant),
                 None => profil_absent(uuid).then_some(true),
             },
-            Element::Dns { avant } => match crate::optimiser::dns_relu(avant) {
+            Element::Dns { avant, .. } => match crate::optimiser::dns_relu(avant) {
                 Some(v) => Some(v == *avant),
                 None => avant
                     .split_once('\n')

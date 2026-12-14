@@ -45,7 +45,12 @@ pub(crate) enum Element {
     },
     /// Le DNS de la connexion, dans la forme de « DNS le plus rapide » (`optimiser`) : identité, saut de ligne,
     /// serveurs.
-    Dns { avant: String },
+    Dns {
+        avant: String,
+        /// Comparaison seulement, jamais exécutée. Les anciens états ne notaient pas la cible IPv6 incluse.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cible: Option<String>,
+    },
     /// Windows : la catégorie du profil réseau (« Private » avant ; le mode met « Public »).
     Categorie { guid: String, avant: String },
     /// Windows : un paramètre du profil Public du pare-feu, et sa valeur d'avant.
@@ -206,7 +211,7 @@ impl Element {
             Element::NftTable { interface } => interface_valide(interface),
             Element::UniteRuntime { unite, .. } => UNITES.contains(&unite.as_str()),
             Element::Nm { uuid, propriete, avant } => uuid_valide(uuid) && dans(&PROPRIETES_NM, propriete, avant),
-            Element::Dns { avant } => dns_valide(avant),
+            Element::Dns { avant, .. } => dns_valide(avant),
             Element::Categorie { guid, avant } => guid_valide(guid) && avant == "Private",
             Element::ProfilPublic { parametre, avant } => dans(&PARAMETRES_PROFIL, parametre, avant),
             Element::NetBios { carte, avant } => guid_valide(carte) && *avant <= 1,
@@ -219,7 +224,7 @@ impl Element {
             Element::NftTable { .. } => "nft".to_string(),
             Element::UniteRuntime { unite, .. } => format!("unite:{unite}"),
             Element::Nm { uuid, propriete, .. } => format!("nm:{uuid}:{propriete}"),
-            Element::Dns { avant } => format!("dns:{}", avant.split_once('\n').map_or("", |(id, _)| id)),
+            Element::Dns { avant, .. } => format!("dns:{}", avant.split_once('\n').map_or("", |(id, _)| id)),
             Element::Categorie { guid, .. } => format!("categorie:{guid}"),
             Element::ProfilPublic { parametre, .. } => format!("profil:{parametre}"),
             Element::NetBios { carte, .. } => format!("netbios:{carte}"),
@@ -245,7 +250,12 @@ impl Element {
 pub(crate) fn fusionner(anciens: &[Element], nouveaux: Vec<Element>) -> Vec<Element> {
     let mut tous: Vec<Element> = anciens.to_vec();
     for n in nouveaux {
-        if !tous.iter().any(|a| a.cle() == n.cle()) {
+        if let Some(a) = tous.iter_mut().find(|a| a.cle() == n.cle()) {
+            // Le premier avant reste la valeur de remise, la dernière cible sert à la relecture.
+            if let (Element::Dns { cible, .. }, Element::Dns { cible: nouvelle, .. }) = (a, n) {
+                *cible = nouvelle;
+            }
+        } else {
             tous.push(n);
         }
     }
@@ -398,6 +408,28 @@ mod tests {
         e.elements.push(refuses[0].clone());
         let (valides, invalides) = a_remettre(&e);
         assert_eq!((valides.len(), invalides.len()), (3, 1));
+    }
+
+    #[test]
+    fn dns_conserve_la_cible_et_le_premier_avant() {
+        let mut e = exemple();
+        let dns = |avant: &str, cible: &str| {
+            serde_json::json!({
+                "genre":"dns", "avant":format!("carte\n{avant}|"), "cible":format!("carte\n{cible}|")
+            })
+        };
+        let mut ancien = dns("192.0.2.1", "192.0.2.2");
+        ancien.as_object_mut().unwrap().remove("cible");
+        e.elements = vec![serde_json::from_value(ancien).unwrap()];
+        let relu = Etat::lire(&e.octets()).unwrap();
+        assert!(serde_json::to_value(&relu.elements[0]).unwrap()["cible"].is_null());
+        let nouveau = serde_json::from_value(dns("192.0.2.2", "192.0.2.3")).unwrap();
+        e.elements = fusionner(&relu.elements, vec![nouveau]);
+        let relu = Etat::lire(&e.octets()).unwrap();
+        assert_eq!(
+            serde_json::to_value(relu.elements).unwrap(),
+            serde_json::json!([dns("192.0.2.1", "192.0.2.3")])
+        );
     }
 
     #[test]
