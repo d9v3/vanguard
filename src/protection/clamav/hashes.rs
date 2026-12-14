@@ -202,7 +202,17 @@ impl Table {
         v
     }
 
-    /// Les MD5 et leur taille (`None` : `*`), triés, sans doublon.
+    /// Même règle que `trouver` pour le garde. Deux recherches bornées même si la même empreinte a beaucoup de
+    /// tailles. Comparer avant de convertir `*` en `None` : la sentinelle est triée en dernier, `None` en premier.
+    pub(crate) fn contient_md5(&self, md5: [u8; 16], taille: u32) -> bool {
+        [taille, TOUTE_TAILLE].into_iter().any(|t| {
+            self.md5
+                .binary_search_by_key(&(md5, t), |x| (x.empreinte, x.taille))
+                .is_ok()
+        })
+    }
+
+    /// Les MD5 et leur taille (`None` : `*`), sans doublon, taille libre en dernier pour chaque MD5.
     pub(crate) fn md5_et_tailles(&self) -> Vec<([u8; 16], Option<u32>)> {
         let mut v: Vec<([u8; 16], Option<u32>)> = self
             .md5
