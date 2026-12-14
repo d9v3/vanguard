@@ -637,10 +637,10 @@ pub(crate) fn cible_historique(xml: &str) -> Option<String> {
 /// Âge en jours d'une date FILETIME (centaines de nanosecondes depuis 1601) par rapport à maintenant (secondes
 /// Unix).
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn age_filetime_jours(filetime: u64, maintenant_unix: u64) -> u64 {
+pub(crate) fn age_filetime_jours(filetime: u64, maintenant_unix: u64) -> Option<u64> {
     const ECART_1601_1970: u64 = 11_644_473_600;
-    let secondes = (filetime / 10_000_000).saturating_sub(ECART_1601_1970);
-    maintenant_unix.saturating_sub(secondes) / 86_400
+    let secondes = (filetime / 10_000_000).checked_sub(ECART_1601_1970)?;
+    Some(maintenant_unix.checked_sub(secondes)? / 86_400)
 }
 
 /// Le constat « Sauvegardes » de Windows : l'Historique des fichiers configuré, et jusqu'à quand il a protégé.
@@ -677,8 +677,12 @@ fn historique_des_fichiers() -> Constat {
     };
     let maintenant = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    match protege.map(|p| age_filetime_jours(p, maintenant)) {
+        .ok()
+        .map(|d| d.as_secs());
+    match protege
+        .zip(maintenant)
+        .and_then(|(p, maintenant)| age_filetime_jours(p, maintenant))
+    {
         Some(jours) if jours > 7 => alerte(
             "Sauvegardes",
             Niveau::Moyen,
@@ -694,11 +698,11 @@ fn historique_des_fichiers() -> Constat {
                 "File History to “{cible}”, last backup {jours} day(s) ago."
             ),
         ),
-        None => ok(
+        None => crate::machine::impossible(
             "Sauvegardes",
-            trf!(
-                "Historique des fichiers configuré vers « {cible} » (pas encore de passage noté).",
-                "File History set up to “{cible}” (no run recorded yet)."
+            &trf!(
+                "Historique des fichiers configuré vers « {cible} » mais la date de la dernière sauvegarde est absente, illisible ou incohérente.",
+                "File History set up to “{cible}” but the last backup date is missing, unreadable or inconsistent."
             ),
         ),
     }
@@ -728,8 +732,24 @@ fn rsync_disparu() -> Option<Constat> {
     let Some(MiseEnPlace::Systemd { .. }) = notes.mise_en_place else {
         return None;
     };
-    let texte = std::fs::read_to_string(dossier_unites().join(SERVICE)).ok()?;
-    let rsync = rsync_de_l_unite(&texte)?;
+    verifier_service(&dossier_unites().join(SERVICE))
+}
+
+#[cfg(target_os = "linux")]
+fn verifier_service(chemin: &Path) -> Option<Constat> {
+    let Some(rsync) = std::fs::read_to_string(chemin)
+        .ok()
+        .as_deref()
+        .and_then(rsync_de_l_unite)
+    else {
+        return Some(crate::machine::impossible(
+            "Sauvegardes",
+            tr!(
+                "Impossible de lire ou de reconnaître la commande du service de sauvegarde.",
+                "Could not read or recognize the backup service command."
+            ),
+        ));
+    };
     juger_rsync(&rsync, rsync.is_file())
 }
 
@@ -1967,6 +1987,24 @@ mod tests {
         assert!(juger_notes(Juge::Cru(b"{".to_vec())).is_err());
         assert!(juger_notes(Juge::Cru(br#"{"inconnu":true}"#.to_vec())).is_err());
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn service_inexploitable_signale() {
+        let dossier = crate::essais::temporaire().join(format!("vg-service-{}", std::process::id()));
+        std::fs::create_dir(&dossier).unwrap();
+        let service = dossier.join(SERVICE);
+        assert!(verifier_service(&service).is_some());
+        std::fs::write(&service, "[Service]").unwrap();
+        assert!(verifier_service(&service).is_some());
+        std::fs::remove_file(service).unwrap();
+        std::fs::remove_dir(dossier).unwrap();
+    }
+    #[test]
+    fn date_future_non_verifiee() {
+        let demain = (11_644_473_600u64 + 86400) * 10_000_000;
+        assert_eq!(age_filetime_jours(demain, 0), None);
+    }
     /// V-3 (relecture 0.95) : « env -i » vide l'environnement de rsync et de findmnt, pas celui d'env lui-même, que
     /// le chargeur lit (LD_*, GLIBC_TUNABLES). Le texte ne promet pas « sans aucune variable », et dit ce que le
     /// bilan ne voit pas : ce qu'un programme pose au gestionnaire en cours de session.
@@ -2663,9 +2701,9 @@ mod tests {
         // 2026-10-18 00:00 UTC en FILETIME, vu trois jours plus tard.
         let unix_2026_10_18: u64 = 1_792_281_600;
         let filetime = (unix_2026_10_18 + 11_644_473_600) * 10_000_000;
-        assert_eq!(age_filetime_jours(filetime, unix_2026_10_18 + 3 * 86_400), 3);
-        assert_eq!(age_filetime_jours(filetime, unix_2026_10_18), 0);
-        assert_eq!(age_filetime_jours(0, unix_2026_10_18), unix_2026_10_18 / 86_400);
+        assert_eq!(age_filetime_jours(filetime, unix_2026_10_18 + 3 * 86_400), Some(3));
+        assert_eq!(age_filetime_jours(filetime, unix_2026_10_18), Some(0));
+        assert_eq!(age_filetime_jours(0, unix_2026_10_18), None);
     }
 
     /// La minuterie rsync de Vanguard qui lance un rsync parti : dit, avec la correction ; rsync là, rien à dire.
