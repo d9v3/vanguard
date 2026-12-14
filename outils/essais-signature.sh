@@ -2437,6 +2437,11 @@ r=$(fin "$T/fin-publication.sh" SIGNEE=1 PUBLIEE_SIGNEE=1 CREATION=HTTP VUE=true
   $r != *delete* ]] &&
   ok "publier : brouillon signalé, reprise manuelle après contrôle" ||
   ko "publier : brouillon incertain mal traité ($r)"
+r=$(fin "$T/fin-publication.sh" SIGNEE=1 PUBLIEE_SIGNEE=1 CREATION=HTTP VUE=true EMPREINTE= LISTE=)
+[[ $r == *"brouillon"*"n'a pas été lue"*"code 1 dossier gardé"* &&
+  $r != *"Discard draft"* && $r != *"gh release create"* && $r != *delete* ]] &&
+  ok "publier : brouillon et empreinte illisible, fichiers gardés" ||
+  ko "publier : brouillon sans preuve mal traité ($r)"
 r=$(fin "$T/fin-publication.sh" SIGNEE=1 PUBLIEE_SIGNEE=1 CREATION=HTTP VUE=absente EMPREINTE= LISTE=)
 r2=$(fin "$T/fin-publication.sh" SIGNEE=1 PUBLIEE_SIGNEE=1 CREATION=HTTP VUE=absente EMPREINTE=sha256:autre LISTE=)
 [[ $r == *"n'a pas été lue"*"code 1 "* && $r2 == *"avancer la version"*"code 1 "* &&

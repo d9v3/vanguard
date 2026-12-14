@@ -813,6 +813,10 @@ du code ; avancer la version et livrer de nouveau ; DOSSIER gardé : $DOSSIER."
   fi
   # Appelée avec « || » : set -e n'y vaut pas.
   printf '%s\n' "$NOTES" >"$DOSSIER/notes.md" || return 1
+  if [[ ${1:-} == 3 ]]; then
+    echo "Seulement si cette tentative interrompue est la vôtre, choisir Discard draft avant la commande ci-dessous."
+    echo "En cas de doute, ne rien retirer et ne pas lancer la commande."
+  fi
   echo "  Mêmes programmes ici (SHA256SUMS.txt comparé) ; DOSSIER gardé. Ce qui reste à faire, depuis $PWD :"
   printf '    gh release create %s --target %s --title %q --notes-file %q' "$TAG" "$COMPILE" "$NOM $VERSION" "$DOSSIER/notes.md"
   for f in "$DOSSIER/vanguard-windows-x86_64.exe" "$DOSSIER/vanguard-linux-x86_64" \
@@ -1152,14 +1156,14 @@ if ! gh release create "$TAG" --target "$COMPILE" --title "$NOM $VERSION" --note
   page_en_ligne "$TAG" || PAGE=$?
   if ((PAGE == 3)); then
     echo "Dans Releases du code, vérifier l’origine et les fichiers du brouillon $TAG."
-    echo "Seulement si cette tentative interrompue est la vôtre, choisir Discard draft avant la commande ci-dessous."
-    echo "En cas de doute, ne rien retirer et ne pas lancer la commande."
+    trap - EXIT
+    echo "Fichiers conservés dans $DOSSIER. Garder le brouillon tant que la comparaison est impossible."
   elif ((PAGE != 1)); then
     echo "Page ou brouillon de $TAG à vérifier avant toute reprise (DOSSIER gardé : $DOSSIER)."
     trap - EXIT
     exit 1
   fi
-  page_du_code_a_la_main || exit 1
+  page_du_code_a_la_main "$PAGE" || exit 1
   exit 4
 fi
 echo "Version $TAG publiée : $(gh release view "$TAG" --json url -q .url)"
