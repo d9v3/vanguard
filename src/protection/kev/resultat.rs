@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use chrono::NaiveDate;
 
-use super::{CvesIci, Exploitee, Lu, depuis, recentes, reserves};
+use super::{CvesIci, Exploitee, Lu, ajouts, depuis, reserves};
 use crate::machine::{Constat, alerte, impossible_par, ok};
 use crate::modele::raison::Echec;
 use crate::modele::resultat::{Couverture, Resultat, nom_sans_piege};
@@ -154,23 +154,31 @@ fn juger(
         (Some(_), None) => Ici::Connu,
     };
     let vide = HashSet::new();
-    let liste = recentes(&catalogue, depuis(aujourd_hui, jours), ici.as_ref().unwrap_or(&vide));
+    let choix = ajouts(
+        &catalogue,
+        depuis(aujourd_hui, jours),
+        aujourd_hui,
+        ici.as_ref().unwrap_or(&vide),
+    );
+    let liste = choix.liste;
+    if let Some(raison) = &choix.reserve {
+        non_verifies.push(raison.clone());
+    }
     let touche = |e: &Exploitee| ici.as_ref().is_some_and(|i| i.contains(&e.cve));
     let mut constats: Vec<Constat> = liste
         .iter()
         .take(FAILLES_MONTREES)
-        .map(|e| constat(e, touche(e), etat))
+        .map(|e| constat(e, touche(e), etat, aujourd_hui))
         .collect();
     let reste: Vec<&Exploitee> = liste.iter().skip(FAILLES_MONTREES).copied().collect();
     if !reste.is_empty() {
         let touchent = reste.iter().filter(|e| touche(e)).count();
+        // Le reste peut inclure des correspondances locales sans date.
         let texte = trf!(
-            "… et {} autre(s) faille(s) ajoutée(s) ces {} derniers jours : la liste entière dans « vanguard dernieres-failles ».",
-            "… and {} other flaw(s) added in the last {} days: the whole list in “vanguard latest-flaws”.",
-            reste.len(),
-            jours
+            "… et {} autre(s) faille(s). Liste entière dans « vanguard dernieres-failles ».",
+            "… and {} other flaw(s). Full list in “vanguard latest-flaws”.",
+            reste.len()
         );
-        // Celles d'ici passent en tête (`recentes`) : il n'en reste que si plus de 30 touchent cet ordinateur.
         constats.push(match etat {
             _ if touchent > 0 => alerte(CAT, Niveau::Critique, texte),
             Ici::Connu => ok(CAT, texte),
@@ -203,10 +211,15 @@ fn juger(
         }
     }
     if liste.is_empty() {
-        // « Aucune faille ajoutée » ne se dit que d'une liste crue et fraîche : avec une copie vieille, une liste
-        // refusée ou figée, les ajouts de la période peuvent manquer (non vérifié, la première réserve en raison).
-        constats.push(match reserves.first() {
-            None => ok(
+        // Une date d'ajout inconnue ne permet même pas de conclure
+        // qu'il n'y a pas d'ajout dans la copie lue.
+        constats.push(match (choix.reserve, reserves.first()) {
+            (Some(raison), _) => impossible_par(
+                CAT,
+                Raison::Illisible(raison.clone()),
+                trf!("{raison}. Période non vérifiée.", "{raison}. Period not verified."),
+            ),
+            (None, None) => ok(
                 CAT,
                 trf!(
                     "Aucune faille ajoutée au catalogue de la CISA ces {} derniers jours.",
@@ -214,7 +227,7 @@ fn juger(
                     jours
                 ),
             ),
-            Some(raison) => impossible_par(
+            (None, Some(raison)) => impossible_par(
                 CAT,
                 Raison::Illisible(raison.clone()),
                 trf!(
@@ -306,10 +319,10 @@ fn cves_inconnues() -> String {
 
 /// Le constat d'une faille listée : un problème critique si elle touche un paquet d'ici (exploitée pour de vrai) ;
 /// sinon sain seulement si les CVE d'ici sont toutes connues, sans réserve.
-fn constat(e: &Exploitee, touche: bool, ici: Ici<'_>) -> Constat {
-    let date = e.ajoutee.map_or_else(String::new, |d| format!("{d} · "));
+fn constat(e: &Exploitee, touche: bool, ici: Ici<'_>, aujourd_hui: NaiveDate) -> Constat {
+    let date = e.date_affichee(aujourd_hui);
     let mut texte = format!(
-        "{date}{} · {} {} : {}",
+        "{date} · {} · {} {} : {}",
         e.cve,
         nom_sans_piege(&e.editeur, 60),
         nom_sans_piege(&e.produit, 60),
@@ -414,6 +427,75 @@ mod tests {
             age_source: Some(UNE_HEURE),
             refus: None,
         }
+    }
+
+    #[test]
+    fn ajout_sans_date_ici_reste_critique() {
+        let juge = || {
+            let mut e = faille("CVE-2026-0123", "2026-11-09");
+            e.ajoutee = None;
+            super::resultat(
+                Ok(lu(vec![e], UNE_HEURE)),
+                7,
+                jour("2026-11-10"),
+                || Ok(ici(&["CVE-2026-0123"])),
+                |_| Ok(Classement::pour_essai(&[("CVE-2026-0123", 0.87)], &[])),
+                debut(),
+            )
+        };
+        for (r, mot) in [
+            (juge(), "date d'ajout"),
+            (crate::langue::en_anglais(juge), "date added"),
+        ] {
+            assert_eq!(r.pire(), Some(Niveau::Critique));
+            assert_eq!(r.constats.len(), 1);
+            let c = &r.constats[0];
+            assert_eq!(c.objet.as_deref(), Some("cve:CVE-2026-0123"));
+            assert!(c.message.contains(mot), "{}", c.message);
+            assert!(r.couverture.non_verifies.iter().any(|t| t.contains(mot)));
+            let json = crate::modele::resultat::json(&r);
+            assert!(json.contains(mot) && json.contains("CVE-2026-0123"));
+            assert!(!json.contains("Aucune faille") && !json.contains("No flaw added"));
+        }
+    }
+
+    #[test]
+    fn ajout_futur_ou_absent_hors_machine() {
+        for d in [None, Some(jour("2026-11-11"))] {
+            let mut e = faille("CVE-2026-0123", "2026-11-09");
+            e.ajoutee = d;
+            let r = resultat(
+                Ok(lu(vec![e], UNE_HEURE)),
+                7,
+                jour("2026-11-10"),
+                || Ok(ici(&[])),
+                debut(),
+            );
+            assert_eq!(r.verdict(), "non-verifie");
+            assert_eq!(r.constats[0].etat, "non-verifie");
+            assert!(r.constats[0].message.contains("date d'ajout"));
+            assert_eq!(r.couverture.non_verifies.len(), 1);
+            let json = crate::modele::resultat::json(&r);
+            assert!(!json.contains("Aucune faille") && !json.contains("2026-11-11 ·"));
+        }
+    }
+
+    #[test]
+    fn trente_et_une_locales_dont_une_sans_date() {
+        let mut cat: Vec<_> = (0..31)
+            .map(|i| faille(&format!("CVE-2026-{i:04}"), "2026-11-10"))
+            .collect();
+        cat[0].ajoutee = None;
+        let locales = CvesIci {
+            cves: cat.iter().map(|e| e.cve.clone()).collect(),
+            reserves: Vec::new(),
+        };
+        let r = resultat(Ok(lu(cat, UNE_HEURE)), 7, jour("2026-11-10"), || Ok(locales), debut());
+        assert_eq!(r.constats.len(), FAILLES_MONTREES + 1);
+        let reste = r.constats.last().unwrap();
+        assert_eq!(reste.niveau, Some(Niveau::Critique));
+        assert!(reste.message.contains(" 1 ") && !reste.message.contains("ajoutée(s) ces"));
+        assert_eq!(r.couverture.non_verifies.len(), 1);
     }
 
     /// Sans catalogue (pas d'Internet, sans copie) : couverture nulle, la raison dite, les CVE d'ici jamais lues.
