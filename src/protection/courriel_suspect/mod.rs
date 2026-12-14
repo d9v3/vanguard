@@ -144,6 +144,13 @@ fn anomalies(m: &Message) -> (Vec<Signe>, Vec<String>) {
                     ),
                 )
             }
+            Anomalie::ParametreIncomplet => (
+                Niveau::Moyen,
+                tr!(
+                    "Paramètre MIME incomplet ou ambigu. Le nom ou le type d'une pièce jointe peut différer.",
+                    "Incomplete or ambiguous MIME parameter. An attachment name or type may differ."
+                ).to_string(),
+            ),
             Anomalie::Base64Abime => (
                 Niveau::Info,
                 tr!(
@@ -166,16 +173,35 @@ fn anomalies(m: &Message) -> (Vec<Signe>, Vec<String>) {
             signes.push((niveau, texte));
         }
     }
+    if m.anomalies.contains(&Anomalie::Base64Abime) {
+        manques.push(tr!("le contenu en base64 abîmé", "damaged base64 content").into());
+    }
     if m.incomplet {
         manques.push(
             tr!(
-                "une partie du courriel (trop gros ou trop imbriqué)",
-                "part of the email (too big or too nested)"
+                "la lecture complète des parties MIME du courriel",
+                "the complete reading of the email's MIME parts"
             )
             .to_string(),
         );
     }
     (signes, manques)
+}
+
+/// Les liens restent recherchés dans le texte disponible, même quand sa lecture est incertaine.
+fn lire_texte(octets: &[u8], jeu: Option<&str>, manques: &mut Vec<String>) -> String {
+    let (texte, fidele) = mime::texte(octets, jeu);
+    if !fidele {
+        let manque = tr!(
+            "le texte et ses liens (encodage inconnu ou caractères invalides)",
+            "the text and its links (unknown encoding or invalid characters)"
+        )
+        .to_string();
+        if !manques.contains(&manque) {
+            manques.push(manque);
+        }
+    }
+    texte
 }
 
 /// Tout l'examen qui se fait sur l'ordinateur, sans rien envoyer ni lancer : expéditeur, authentification, forme,
@@ -218,8 +244,8 @@ fn examiner(m: &Message) -> (Constats, Vec<&[u8]>) {
                 // vaut plus pour ce texte-là.
                 let lu = if svg { pieces::texte_svg(&p.contenu) } else { None };
                 let texte = match &lu {
-                    Some(t) => mime::texte(t, None).0,
-                    None => mime::texte(&p.contenu, p.jeu.as_deref()).0,
+                    Some(t) => lire_texte(t, None, &mut c.manques),
+                    None => lire_texte(&p.contenu, p.jeu.as_deref(), &mut c.manques),
                 };
                 let h = corps::lire_html(&texte, reste, &source);
                 let ou = trf!(
@@ -250,17 +276,7 @@ fn examiner(m: &Message) -> (Constats, Vec<&[u8]>) {
             images = images.saturating_add(1);
             continue;
         }
-        let (texte, jeu_connu) = mime::texte(&p.contenu, p.jeu.as_deref());
-        if !jeu_connu {
-            c.structure.push((
-                Niveau::Info,
-                trf!(
-                    "Jeu de caractères {} lu au mieux : le texte peut être mal lu (les liens, eux, sont trouvés).",
-                    "Character set {} read as well as possible: the text may be misread (links are still found).",
-                    affichable(p.jeu.as_deref().unwrap_or(""))
-                ),
-            ));
-        }
+        let texte = lire_texte(&p.contenu, p.jeu.as_deref(), &mut c.manques);
         let source = if p.dans_piece_jointe {
             Source::Transfere
         } else {
@@ -1038,6 +1054,29 @@ pub(crate) fn corpus(e: &crate::modele::corpus::Entree) -> Vec<crate::machine::C
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pertes_mime_au_verdict() {
+        for (octets, motif) in [
+            (&b"Content-Type: multipart/mixed\n\nabc"[..], "MIME"),
+            (b"Content-Disposition: attachment; filename*1=b\n\nabc", "MIME"),
+            (b"Content-Type: text/plain; charset=utf-8\n\na\xff", "texte"),
+            (b"Content-Type: text/html; charset=koi8-r\n\nabc", "texte"),
+            (b"Content-Type: text/html; name=a.html\n\na\xff", "texte"),
+            (b"Content-Transfer-Encoding: base64\n\nYQ!!", "base64"),
+        ] {
+            let (c, _) = examiner(&mime::lire(octets));
+            let motif = if motif == "texte" { tr!("texte", "text") } else { motif };
+            assert!(
+                c.manques.iter().any(|s| s.contains(motif)),
+                "{octets:?} {:?}",
+                c.manques
+            );
+            assert!(verdict(c.pire(), &c.manques).contains(motif));
+        }
+        let (c, _) = examiner(&mime::lire(b"Content-Type: text/plain; charset=utf-8\n\nabc"));
+        assert!(!c.manques.iter().any(|s| s.contains("MIME") || s.contains("text")));
+    }
 
     const HAMECON: &str = "Received: from envoi.paypa1-secure.example by mx.example.net\r\n\
 Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=paypa1-secure.example; dkim=none; dmarc=none\r\n\
