@@ -83,10 +83,16 @@ fn applications_flatpak_si(flatpak_present: bool) -> Option<Vec<String>> {
     if !flatpak_present {
         return None;
     }
+    let (liste, complet) = releve_flatpak();
+    complet.then_some(liste)
+}
+
+/// Flatpak présent. Garder les applications déjà trouvées même si l'autre installation est illisible.
+pub(crate) fn releve_flatpak() -> (Vec<String>, bool) {
     if flatpak_par_defaut() {
-        return Some(natif::flatpak_apps());
+        return natif::flatpak_apps();
     }
-    crate::commande::lancer(
+    let liste = crate::commande::lancer(
         crate::commande::par_le_systeme("flatpak").args(["list", "--app", "--columns=application"]),
         30,
     )
@@ -98,16 +104,19 @@ fn applications_flatpak_si(flatpak_present: bool) -> Option<Vec<String>> {
             .filter(|l| !l.is_empty())
             .map(str::to_string)
             .collect()
-    })
+    });
+    liste.map_or_else(|| (Vec::new(), false), |apps| (apps, true))
 }
 
 /// Flatpak n'a-t-il que ses deux installations par défaut, celles que `natif` lit ?
 pub(crate) fn flatpak_par_defaut() -> bool {
-    let ajoutees = std::fs::read_dir("/etc/flatpak/installations.d")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|e| e.path().extension().is_some_and(|x| x == "conf"));
+    // Même en cas de doute sur les dossiers supplémentaires, passer par la commande.
+    let ajoutees = match std::fs::read_dir("/etc/flatpak/installations.d") {
+        Ok(mut fichiers) => {
+            fichiers.any(|e| e.is_err() || e.is_ok_and(|e| e.path().extension().is_some_and(|x| x == "conf")))
+        }
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    };
     !ajoutees && std::env::var_os("FLATPAK_USER_DIR").is_none() && std::env::var_os("FLATPAK_SYSTEM_DIR").is_none()
 }
 

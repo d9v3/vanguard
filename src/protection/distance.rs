@@ -731,13 +731,20 @@ fn pids_dans_ss(sortie: &str) -> std::collections::BTreeSet<u32> {
 fn relever_tout() -> Option<Releve> {
     let maison = crate::socle::maison();
     let mut t = Vec::new();
-    // Flatpak, Snap et /opt ne s'y ajoutent que là où ils existent : les paquets de la distribution disent seuls si
-    // les programmes installés ont été lus.
     // Lues avant les paquets : leur retrait en dépend (`retrait_garde`).
     let en_marche = unites_en_marche();
-    let installes = paquets(&mut t, en_marche.as_deref());
-    flatpaks(&mut t, &maison);
-    snaps(&mut t, en_marche.as_deref());
+    let mut installes = paquets(&mut t, en_marche.as_deref());
+    // Une source en échec ne doit ni masquer les suivantes ni passer pour une liste vide.
+    let flatpak = if crate::machine::linux::natif::present("flatpak") {
+        crate::machine::linux::paquets::releve_flatpak()
+    } else {
+        (Vec::new(), true)
+    };
+    let snap = liste_snaps(
+        crate::machine::linux::natif::present("snap"),
+        crate::machine::linux::natif::snaps,
+    );
+    installes &= complement(&mut t, &maison, en_marche.as_deref(), flatpak, snap);
     dossiers_opt(&mut t);
     // Les deux, toujours : l'un ne se lit pas sans que l'autre soit sauté.
     let en_cours = processus(&mut t) & services_en_marche(&mut t, en_marche.as_deref());
@@ -987,13 +994,14 @@ fn paquets(t: &mut Vec<Trouvaille>, en_marche: Option<&[String]>) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn flatpaks(t: &mut Vec<Trouvaille>, maison: &std::path::Path) {
-    // Lues dans les dossiers de Flatpak ; sa commande en secours, quand d'autres installations sont réglées.
-    // Sans le programme flatpak, `applications_flatpak` ne rend rien (voir là).
-    let Some(liste) = crate::machine::linux::paquets::applications_flatpak() else {
-        return;
-    };
-    for id in liste.iter().map(String::as_str) {
+fn complement(
+    t: &mut Vec<Trouvaille>,
+    maison: &std::path::Path,
+    en_marche: Option<&[String]>,
+    (flatpak, complet): (Vec<String>, bool),
+    snap: Option<Vec<String>>,
+) -> bool {
+    for id in &flatpak {
         let Some(i) = reconnu(id) else {
             continue;
         };
@@ -1014,16 +1022,8 @@ fn flatpaks(t: &mut Vec<Trouvaille>, maison: &std::path::Path) {
             a_la_main: false,
         });
     }
-}
-
-#[cfg(target_os = "linux")]
-fn snaps(t: &mut Vec<Trouvaille>, en_marche: Option<&[String]>) {
-    // Les fichiers de snapd disent les snaps installés ; `snap list` en secours, quand ils ne se lisent pas.
-    let natif = crate::machine::linux::natif::snaps;
-    let Some(liste) = liste_snaps(crate::machine::linux::natif::present("snap"), natif) else {
-        return;
-    };
-    for nom in liste.iter().map(String::as_str) {
+    let Some(liste) = snap else { return false };
+    for nom in &liste {
         let Some(i) = reconnu(nom) else {
             continue;
         };
@@ -1044,6 +1044,7 @@ fn snaps(t: &mut Vec<Trouvaille>, en_marche: Option<&[String]>) {
             arret: Vec::new(),
         });
     }
+    complet
 }
 
 /// Les noms des snaps installés. Sans le programme snap, rien : les fichiers restés dans /var/lib/snapd après
@@ -1055,19 +1056,32 @@ fn liste_snaps(
     lire: impl FnOnce() -> Option<Vec<crate::machine::linux::natif::Snap>>,
 ) -> Option<Vec<String>> {
     if !snap_present {
-        return None;
+        return Some(Vec::new());
     }
     if let Some(snaps) = lire() {
         return Some(snaps.into_iter().map(|s| s.nom).collect());
     }
-    let sortie = sortie_de("snap", &["list"], 60)?;
-    Some(
-        sortie
-            .lines()
-            .skip(1)
-            .filter_map(|l| Some(l.split_whitespace().next()?.to_string()))
-            .collect(),
-    )
+    noms_de_snap(&sortie_de("snap", &["list"], 60)?)
+}
+
+/// La commande est lancée en anglais. Ne pas perdre le premier nom si la sortie a été coupée.
+#[cfg(target_os = "linux")]
+fn noms_de_snap(sortie: &str) -> Option<Vec<String>> {
+    let mut lignes = sortie.lines().filter(|l| !l.trim().is_empty());
+    let Some(entete) = lignes.next() else {
+        return Some(Vec::new());
+    };
+    if entete.split_whitespace().next() != Some("Name") {
+        return None;
+    }
+    lignes
+        .map(|l| {
+            let mut champs = l.split_whitespace();
+            let nom = champs.next()?;
+            champs.next()?;
+            Some(nom.to_string())
+        })
+        .collect()
 }
 
 /// Installations à la main dans /opt (archive décompressée), quand aucun paquet ne les fournit.
@@ -3162,6 +3176,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn autres_paquets_et_couverture() {
+        for (lu, liste, attendu) in [
+            (false, Some(vec!["rustdesk".to_string()]), 2),
+            (true, None, 1),
+            (true, Some(Vec::new()), 1),
+        ] {
+            let complet = lu && liste.is_some();
+            let mut r = Releve::default();
+            let apps = (vec!["com.anydesk.Anydesk".to_string()], lu);
+            let dossier = crate::essais::temporaire();
+            r.lu.installes = complement(&mut r.trouvailles, &dossier, Some(&[]), apps, liste);
+            assert_eq!(r.lu.installes, complet);
+            assert_eq!(r.trouvailles.len(), attendu);
+            assert_eq!(resultat::non_lus(&r).len(), if complet { 3 } else { 4 });
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sortie_snap_incomplete() {
+        assert_eq!(noms_de_snap("anydesk 2.0"), None);
+        assert_eq!(noms_de_snap("Name Version\nanydesk"), None);
+        assert_eq!(noms_de_snap(""), Some(Vec::new()));
+        assert_eq!(
+            noms_de_snap("Name Version Rev\nanydesk 2.0 12"),
+            Some(vec!["anydesk".into()])
+        );
+    }
+
     /// Sans le programme snap, les fichiers restés dans /var/lib/snapd ne donnent aucun snap.
     #[cfg(target_os = "linux")]
     #[test]
@@ -3174,7 +3219,7 @@ mod tests {
                 revisions: vec!["12".into()],
             }])
         };
-        assert_eq!(liste_snaps(false, restes), None);
+        assert_eq!(liste_snaps(false, || panic!("snap absent")), Some(Vec::new()));
         assert_eq!(liste_snaps(true, restes), Some(vec!["anydesk".to_string()]));
     }
 

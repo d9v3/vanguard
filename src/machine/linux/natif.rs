@@ -646,22 +646,41 @@ fn installations_flatpak(racine: &Path) -> Vec<PathBuf> {
 }
 
 /// Les applications installées (`flatpak list --app`), triées, sans doublon.
-pub(crate) fn flatpak_apps() -> Vec<String> {
+pub(crate) fn flatpak_apps() -> (Vec<String>, bool) {
     flatpak_apps_dans(&installations_flatpak(Path::new(RACINE)))
 }
 
 /// Une application compte quand sa branche en service existe (`current/active`) : un dossier vide reste parfois
 /// après une désinstallation interrompue.
-fn flatpak_apps_dans(installations: &[PathBuf]) -> Vec<String> {
-    let mut apps: Vec<String> = installations
-        .iter()
-        .flat_map(|i| std::fs::read_dir(i.join("app")).into_iter().flatten().flatten())
-        .filter(|e| e.path().join("current/active").exists())
-        .filter_map(|e| e.file_name().to_str().map(str::to_string))
-        .collect();
+fn flatpak_apps_dans(installations: &[PathBuf]) -> (Vec<String>, bool) {
+    let mut apps = Vec::new();
+    let mut complet = true;
+    for installation in installations {
+        let entrees = match std::fs::read_dir(installation.join("app")) {
+            Ok(liste) => liste,
+            Err(e) => {
+                complet &= e.kind() == std::io::ErrorKind::NotFound;
+                continue;
+            }
+        };
+        for entree in entrees {
+            let Ok(e) = entree else {
+                complet = false;
+                continue;
+            };
+            match e.path().join("current/active").try_exists() {
+                Ok(true) => match e.file_name().into_string() {
+                    Ok(nom) => apps.push(nom),
+                    Err(_) => complet = false,
+                },
+                Ok(false) => (),
+                Err(_) => complet = false,
+            }
+        }
+    }
     apps.sort();
     apps.dedup();
-    apps
+    (apps, complet)
 }
 
 /// Un fichier ordinaire lu jusqu'à `max` octets. Les fichiers que le compte peut poser (unités de
@@ -748,11 +767,15 @@ pub(crate) fn snaps() -> Option<Vec<Snap>> {
 fn snaps_sous(racine: &Path) -> Option<Vec<Snap>> {
     let fichiers = std::fs::read_dir(sous(racine, "/var/lib/snapd/snaps")).ok()?;
     let mut parnom: HashMap<String, Vec<String>> = HashMap::new();
-    for f in fichiers.flatten() {
-        let n = f.file_name();
-        let Some((nom, revision)) = n.to_str().and_then(|n| n.strip_suffix(".snap")?.rsplit_once('_')) else {
+    for f in fichiers {
+        let n = f.ok()?.file_name();
+        if Path::new(&n).extension().is_none_or(|e| e != "snap") {
             continue;
-        };
+        }
+        let (nom, revision) = n.to_str()?.strip_suffix(".snap")?.rsplit_once('_')?;
+        if nom.is_empty() || revision.is_empty() {
+            return None;
+        }
         parnom.entry(nom.to_string()).or_default().push(revision.to_string());
     }
     let montages = [sous(racine, "/snap"), sous(racine, "/var/lib/snapd/snap")];
@@ -1483,11 +1506,37 @@ mod tests {
     }
 
     #[test]
+    fn flatpak_partiel() {
+        use std::os::unix::fs::symlink;
+        let d = jetable("flatpak-partiel");
+        let systeme = d.join("systeme");
+        let compte = d.join("compte");
+        std::fs::write(&systeme, "").unwrap();
+        std::fs::create_dir_all(compte.join("app/org.exemple.Salon/current/active")).unwrap();
+        let attendu = (vec!["org.exemple.Salon".to_string()], false);
+        assert_eq!(flatpak_apps_dans(&[systeme, compte.clone()]), attendu);
+        let boucle = compte.join("app/autre");
+        symlink(&boucle, &boucle).unwrap();
+        assert_eq!(flatpak_apps_dans(&[compte]), attendu);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn snap_partiel() {
+        let d = jetable("snap-partiel");
+        let dir = d.join("var/lib/snapd/snaps");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("incomplet.snap"), "").unwrap();
+        assert_eq!(snaps_sous(&d), None);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn flatpak_lit_les_dossiers_app() {
         let d = jetable("flatpak");
         let (systeme, compte) = (d.join("systeme"), d.join("compte"));
         let installations = [systeme.clone(), compte.clone()];
-        assert_eq!(flatpak_apps_dans(&installations), Vec::<String>::new());
+        assert_eq!(flatpak_apps_dans(&installations), (Vec::new(), true));
         let metadata = "[Application]\nname=org.exemple.Salon\n\n[Context]\nshared=network;ipc;\n\
                         sockets=x11;pulseaudio;\ndevices=all;\n# commentaire\n\n[Session Bus Policy]\na=talk\n";
         for (i, id) in [
@@ -1507,7 +1556,7 @@ mod tests {
         std::fs::create_dir_all(systeme.join("app/org.exemple.Fantome")).unwrap();
         assert_eq!(
             flatpak_apps_dans(&installations),
-            ["com.alice.Notes", "org.exemple.Salon"]
+            (vec!["com.alice.Notes".into(), "org.exemple.Salon".into()], true)
         );
         let m = flatpak_metadata_dans(&installations, "org.exemple.Salon").unwrap();
         assert!(m.contains("sockets=compte;"), "celle du compte d'abord : {m}");
