@@ -449,10 +449,6 @@ struct IssueBrute {
 /// annulation ; « refuse » avec le code 1 ou 2 et sa raison ; « echec » avec le code 1 et sa raison. Toute autre forme
 /// est illisible.
 pub fn lire_issue(famille: Famille, code: Option<i32>, sortie: &[u8]) -> IssueChange {
-    // La mise à jour a sa propre forme (`donnees::mise_a_jour`).
-    if famille == Famille::MiseAJour {
-        return super::mise_a_jour::lire_issue(code, sortie);
-    }
     let illisible = |r: &str| IssueChange::Illisible(r.to_string());
     let Some(ligne) = derniere_ligne(sortie) else {
         return illisible(crate::tr!("Vanguard n'a rien répondu", "Vanguard gave no answer"));

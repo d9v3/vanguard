@@ -210,6 +210,11 @@ fn chemin_bien_forme(chemin: &str, windows: bool) -> bool {
     }
 }
 
+fn distincts<'a>(mut chemins: impl Iterator<Item = &'a str>) -> bool {
+    let mut vus = std::collections::HashSet::new();
+    chemins.all(|c| vus.insert(c))
+}
+
 fn mise_a_jour(a: &ApercuBrut, accord: &str) -> Option<MiseAJour> {
     let accord = Accord::lire(accord).filter(|a| !a.nul())?;
     if Empreinte::lire(&a.jeton)? != Empreinte::MISE_A_JOUR || !matches!(a.langue.as_str(), "fr" | "en") {
@@ -231,7 +236,7 @@ fn mise_a_jour(a: &ApercuBrut, accord: &str) -> Option<MiseAJour> {
         .cibles
         .iter()
         .all(|c| chemin_bien_forme(&c.chemin, cfg!(windows)) && lisible(&c.chemin) && lisible(&c.version));
-    if !formes || !lisible(&a.visee) {
+    if !formes || !lisible(&a.visee) || !distincts(a.cibles.iter().map(|c| c.chemin.as_str())) {
         return None;
     }
     let (mut retouche, mut coupe) = (false, false);
@@ -283,8 +288,8 @@ struct CibleFaite {
 /// avec le code 0, une raison vide et chaque programme « fait » ; « fait » avec le code 1, une raison, et au moins
 /// un programme en « echec » avec la sienne (dit en échec : l'ancien reste en place là où c'est dit) ; « refuse »
 /// avec le code 1 ou 2, sa raison et aucun programme ; « echec » avec le code 1, sa raison et aucun programme. Toute
-/// autre forme est illisible.
-pub fn lire_issue(code: Option<i32>, sortie: &[u8]) -> IssueChange {
+/// autre forme est illisible. Le succès exige chaque chemin accepté une fois, dans n'importe quel ordre.
+pub fn lire_issue(code: Option<i32>, sortie: &[u8], attendues: &[Cible]) -> IssueChange {
     let illisible = |r: &str| IssueChange::Illisible(r.to_string());
     let contradictoire = || {
         illisible(crate::tr!(
@@ -304,13 +309,23 @@ pub fn lire_issue(code: Option<i32>, sortie: &[u8]) -> IssueChange {
     if b.geste != SorteGeste::MettreAJour.mot() {
         return illisible(crate::tr!("réponse d'un autre geste", "answer for another action"));
     }
-    if b.cibles.len() > CIBLES_MAX {
+    // L'aperçu accepté est intact et ses chemins sont distincts. Un échec peut ne reprendre qu'une
+    // partie des lignes (programme écarté avec sa fenêtre), mais ne peut en ajouter ni en répéter.
+    if b.cibles.len() > CIBLES_MAX
+        || !distincts(b.cibles.iter().map(|c| c.chemin.as_str()))
+        || !b.cibles.iter().all(|c| attendues.iter().any(|a| a.chemin == c.chemin))
+    {
         return contradictoire();
     }
     let faite = |c: &CibleFaite| c.issue == "fait" && c.raison.is_empty();
     let ratee = |c: &CibleFaite| c.issue == "echec" && raison(&c.raison).is_some();
     match (b.issue.as_str(), code) {
-        ("fait", Some(0)) if b.raison.is_empty() && !b.cibles.is_empty() && b.cibles.iter().all(faite) => {
+        ("fait", Some(0))
+            if b.raison.is_empty()
+                && !b.cibles.is_empty()
+                && b.cibles.len() == attendues.len()
+                && b.cibles.iter().all(faite) =>
+        {
             IssueChange::Fait {
                 relu: Relu::MisAJour,
                 annulation: None,
@@ -368,6 +383,37 @@ mod tests {
     }
 
     const CIBLES: &str = r#"[{"chemin":"~/.local/share/vanguard/bin/vanguard","version":"0.95.0"}]"#;
+
+    #[test]
+    fn un_chemin_en_double_rend_l_apercu_illisible() {
+        let cible = r#"{"chemin":"~/a/vanguard","version":"0.95.0"}"#;
+        let double = apercu("cle", &format!("[{cible},{cible}]"));
+        assert!(matches!(
+            lire_apercu(Some(0), proposee(&double).as_bytes()),
+            Vue::Illisible(_)
+        ));
+    }
+
+    #[test]
+    fn une_cible_vide_ou_en_double_ne_confirme_rien() {
+        let faite = |chemin: &str| serde_json::json!({"chemin":chemin, "issue":"fait", "raison":""});
+        let a = faite("~/a/vanguard");
+        let cible = |chemin: &str| Cible {
+            chemin: chemin.into(),
+            version: "0.95.0".into(),
+        };
+        let cibles_vues = [cible("~/a/vanguard"), cible("~/b/vanguard")];
+        for cibles in [vec![faite("")], vec![a.clone(), a.clone()], vec![faite("vanguard")]] {
+            let sortie = issue("fait", "", &serde_json::to_string(&cibles).unwrap());
+            assert!(
+                matches!(
+                    lire_issue(Some(0), sortie.as_bytes(), &cibles_vues[..cibles.len()]),
+                    IssueChange::Illisible(_)
+                ),
+                "{sortie}"
+            );
+        }
+    }
 
     fn refus(etat: &str, raison: &str) -> String {
         format!(r#"{{"geste":"voir-mise-a-jour","issue":"refuse","raison":"{raison}","etat":"{etat}"}}"#)
@@ -520,6 +566,12 @@ mod tests {
     /// échec qui la nomme ; seul « refuse » dit que rien n'a été fait ; toute autre forme est illisible.
     #[test]
     fn l_issue_ne_dit_fait_que_tout_remplace() {
+        let cible = |chemin: &str| Cible {
+            chemin: chemin.into(),
+            version: "0.95.0".into(),
+        };
+        let attendues = [cible("~/a/vanguard"), cible("/opt/b/vanguard"), cible("~/bin/fenetre")];
+        let lire_issue = |code, sortie: &[u8]| super::lire_issue(code, sortie, &attendues[..1]);
         let fait = r#"[{"chemin":"~/a/vanguard","issue":"fait","raison":""}]"#;
         let rate = r#"[{"chemin":"~/a/vanguard","issue":"fait","raison":""},{"chemin":"/opt/b/vanguard","issue":"echec","raison":"essai refusé"}]"#;
         assert_eq!(
@@ -529,7 +581,9 @@ mod tests {
                 annulation: None
             }
         );
-        let IssueChange::Echec(e) = lire_issue(Some(1), issue("fait", "pas tout remplacé", rate).as_bytes()) else {
+        let IssueChange::Echec(e) =
+            super::lire_issue(Some(1), issue("fait", "pas tout remplacé", rate).as_bytes(), &attendues)
+        else {
             panic!("pas un échec");
         };
         assert!(e.contains("/opt/b/vanguard") && e.contains("essai refusé"), "{e}");
