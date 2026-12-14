@@ -98,6 +98,19 @@ pub(crate) fn ecrire_atomique_date(
     contenu: &[u8],
     date: Option<std::time::SystemTime>,
 ) -> std::io::Result<()> {
+    ecrire_controle(chemin, contenu, date, None, |_, _| Ok(()))
+}
+
+/// Le temporaire privé est prêt avant le dernier contrôle, y compris à chaque nouvel essai Windows.
+/// raccourci : un éditeur indépendant peut encore écrire entre la lecture et le renommage.
+/// Utiliser un échange conditionnel si les systèmes le permettent un jour.
+pub(crate) fn ecrire_controle(
+    chemin: &std::path::Path,
+    contenu: &[u8],
+    date: Option<std::time::SystemTime>,
+    attendu: Option<&[u8]>,
+    droits: fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     use std::io::Write;
     // Un nom par écriture, pas seulement par processus : deux fils qui écrivent le même fichier en même temps se
     // volaient leur fichier temporaire, et le second renommage échouait (vu dans les tests sous Wine).
@@ -118,18 +131,23 @@ pub(crate) fn ecrire_atomique_date(
         u64::from_le_bytes(sel)
     ));
     let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    if attendu.is_some() {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
     // Pas créé (un lien ou un fichier déjà là sous ce nom) : rien à retirer, ce n'est pas le nôtre.
     let mut f = options.open(&temporaire)?;
     let resultat = (|| {
+        droits(chemin, &temporaire)?;
         f.write_all(contenu)?;
         if let Some(date) = date {
             f.set_modified(date)?;
         }
         f.sync_all()?;
-        remplacer(&temporaire, chemin)
+        remplacer(&temporaire, chemin, attendu)
     })();
     if resultat.is_err() {
         let _ = std::fs::remove_file(&temporaire);
@@ -397,9 +415,17 @@ pub(crate) fn ecriture_sure_pour(euid: libc::uid_t, dossier: &std::path::Path) -
 /// Renomme `de` à la place de `vers`. Sous Windows, le remplacement échoue tant qu'un autre programme tient `vers`
 /// ouvert : Defender qui analyse le fichier qu'on vient d'écrire, un autre fil qui le lit. Quelques essais
 /// rapprochés (une demi-seconde au plus) plutôt qu'une écriture perdue.
-fn remplacer(de: &std::path::Path, vers: &std::path::Path) -> std::io::Result<()> {
+fn remplacer(de: &std::path::Path, vers: &std::path::Path, attendu: Option<&[u8]>) -> std::io::Result<()> {
     let mut essais = 0usize;
     loop {
+        if let Some(avant) = attendu
+            && lire_ordinaire(vers, u64::try_from(avant.len()).unwrap_or(u64::MAX))? != avant
+        {
+            return Err(std::io::Error::other(crate::tr!(
+                "le fichier a changé avant son remplacement",
+                "the file changed before replacement"
+            )));
+        }
         match std::fs::rename(de, vers) {
             Err(_) if cfg!(windows) && essais < 10 => {
                 essais = essais.saturating_add(1);
