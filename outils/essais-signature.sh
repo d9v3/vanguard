@@ -2433,9 +2433,9 @@ awk '/^  page_en_ligne "\$TAG" -R "\$DEPOT_VERSIONS" \|\| PAGE=\$\?$/ && !v { v 
   awk '/^if ! gh release create "\$TAG" --target/ { p = 1 } /^command -v notify-send/ { p = 0 } p' \
     "$DEPOT/outils/publier-version.sh"; } >"$T/fin-publication.sh"
 r=$(fin "$T/fin-publication.sh" SIGNEE=1 PUBLIEE_SIGNEE=1 CREATION=HTTP VUE=true EMPREINTE="$EMP" LISTE=v0.0.0)
-[[ $r == *"elle, est en ligne"*"à vérifier"*"code 1 dossier gardé"* &&
-  $r != *delete* && $r != *"gh release create"* ]] &&
-  ok "publier : brouillon incertain, ni suppression ni relance suggérée" ||
+[[ $r == *"elle, est en ligne"*"Discard draft"*"gh release create"*"code 4 dossier gardé"* &&
+  $r != *delete* ]] &&
+  ok "publier : brouillon signalé, reprise manuelle après contrôle" ||
   ko "publier : brouillon incertain mal traité ($r)"
 r=$(fin "$T/fin-publication.sh" SIGNEE=1 PUBLIEE_SIGNEE=1 CREATION=HTTP VUE=absente EMPREINTE= LISTE=)
 r2=$(fin "$T/fin-publication.sh" SIGNEE=1 PUBLIEE_SIGNEE=1 CREATION=HTTP VUE=absente EMPREINTE=sha256:autre LISTE=)

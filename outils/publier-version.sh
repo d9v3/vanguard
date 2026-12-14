@@ -387,7 +387,8 @@ if ((PAGE == 2)); then
 fi
 if ((PAGE == 3)); then
   echo "✖ La page de $TAG n'est qu'un brouillon, que personne ne voit : rien de publié."
-  echo "  Vérifier son origine et ses fichiers avant de reprendre."
+  echo "  Dans Releases, ouvrir le brouillon $TAG et vérifier son origine et ses fichiers."
+  echo "  Seulement si cette tentative interrompue est la vôtre, choisir Discard draft puis relancer outils/deployer.sh."
   exit 1
 fi
 if ((PAGE == 0)); then
@@ -890,6 +891,7 @@ else
     1) ;;
     3)
       echo "✖ $TAG n'est qu'un brouillon dans $DEPOT_VERSIONS : rien n'est signé ni publié. Vérifier son origine avant de reprendre."
+      echo "Dans Releases de $DEPOT_VERSIONS, seulement pour votre tentative interrompue, choisir Discard draft sur $TAG puis relancer outils/deployer.sh."
       exit 1
       ;;
     *)
@@ -1020,7 +1022,7 @@ pages_stables() {
     if type == "array" and all(.[];
       .draft == false and .prerelease == false and
       (.id | type == "number") and (.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+$")))
-    then map({id,tag_name,updated_at,assets}) else error("pages incertaines") end'
+    then map({id,tag_name,assets:(.assets | map({name,digest}) | sort_by(.name,.digest))}) else error("pages incertaines") end'
 }
 
 page_precedente() {
@@ -1042,8 +1044,10 @@ pages_conformes() {
   done) || return 1
   pages=$(pages_stables "$depot") || return 1
   jq -e --argjson avant "$avant" --arg tag "$TAG" --arg fichiers "$attendus" '
-    length == 2 and .[1] == $avant and .[0].tag_name == $tag and .[0].id != $avant.id and
-    (.[0].assets | map(.name + " " + .digest) | sort) == ($fichiers | split("\n") | sort)
+    map(select(.tag_name == $tag)) as $nouvelle |
+    length == 2 and map(select(.tag_name == $avant.tag_name)) == [$avant] and
+    ($nouvelle | length) == 1 and $nouvelle[0].id != $avant.id and
+    ($nouvelle[0].assets | map(.name + " " + .digest) | sort) == ($fichiers | split("\n") | sort)
   ' <<<"$pages" >/dev/null || return 1
   [[ $(gh release view -R "$depot" --json tagName -q .tagName || echo erreur) == "$TAG" ]]
 }
@@ -1146,7 +1150,11 @@ if ! gh release create "$TAG" --target "$COMPILE" --title "$NOM $VERSION" --note
   echo "✖ Page du code non créée (la mise à jour signée, elle, est en ligne) ; les pages d'avant restent."
   PAGE=0
   page_en_ligne "$TAG" || PAGE=$?
-  if ((PAGE != 1)); then
+  if ((PAGE == 3)); then
+    echo "Dans Releases du code, vérifier l’origine et les fichiers du brouillon $TAG."
+    echo "Seulement si cette tentative interrompue est la vôtre, choisir Discard draft avant la commande ci-dessous."
+    echo "En cas de doute, ne rien retirer et ne pas lancer la commande."
+  elif ((PAGE != 1)); then
     echo "Page ou brouillon de $TAG à vérifier avant toute reprise (DOSSIER gardé : $DOSSIER)."
     trap - EXIT
     exit 1
