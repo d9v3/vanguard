@@ -62,6 +62,12 @@
     },
     {
       "interrupteur": "blocage",
+      "fr": "un clic (auto indisponible)",
+      "en": "one click (auto unavailable)",
+      "allure": "degrade"
+    },
+    {
+      "interrupteur": "blocage",
       "fr": "protection active",
       "en": "active protection",
       "allure": "allume"

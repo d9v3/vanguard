@@ -170,32 +170,42 @@ pub const RACINES_DU_PROGRAMME: [(&str, &str); 4] = [
 )]
 pub const LECTURE_SERVEUR: std::time::Duration = std::time::Duration::from_secs(30);
 
-// Si le cache répond seul, aucun client ne vient. La limite de lecture
-// de la prise ne couvre pas l'attente de cette première connexion.
-#[allow(dead_code, reason = "ce fichier sert aussi à tests/programme.rs")]
-pub fn accepter(ecoute: &std::net::TcpListener, delai: std::time::Duration) -> std::io::Result<std::net::TcpStream> {
-    use std::io::ErrorKind;
-    ecoute.set_nonblocking(true)?;
-    let debut = std::time::Instant::now();
-    loop {
-        match ecoute.accept() {
-            Ok((prise, _)) => {
-                prise.set_nonblocking(false)?;
-                prise.set_read_timeout(Some(LECTURE_SERVEUR))?;
-                prise.set_write_timeout(Some(LECTURE_SERVEUR))?;
-                return Ok(prise);
-            }
-            Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                let reste = delai.saturating_sub(debut.elapsed());
-                if reste.is_zero() {
-                    return Err(ErrorKind::TimedOut.into());
+#[cfg(test)]
+mod serveur {
+    use super::LECTURE_SERVEUR;
+
+    // Si le cache répond seul, aucun client ne vient. La limite de lecture
+    // de la prise ne couvre pas l'attente de cette première connexion.
+    pub fn accepter(
+        ecoute: &std::net::TcpListener,
+        delai: std::time::Duration,
+    ) -> std::io::Result<std::net::TcpStream> {
+        use std::io::ErrorKind;
+        ecoute.set_nonblocking(true)?;
+        let debut = std::time::Instant::now();
+        loop {
+            match ecoute.accept() {
+                Ok((prise, _)) => {
+                    prise.set_nonblocking(false)?;
+                    prise.set_read_timeout(Some(LECTURE_SERVEUR))?;
+                    prise.set_write_timeout(Some(LECTURE_SERVEUR))?;
+                    return Ok(prise);
                 }
-                std::thread::sleep(reste.min(std::time::Duration::from_millis(10)));
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    let reste = delai.saturating_sub(debut.elapsed());
+                    if reste.is_zero() {
+                        return Err(ErrorKind::TimedOut.into());
+                    }
+                    std::thread::sleep(reste.min(std::time::Duration::from_millis(10)));
+                }
+                Err(e) => return Err(e),
             }
-            Err(e) => return Err(e),
         }
     }
 }
+
+#[cfg(test)]
+pub use serveur::accepter;
 
 /// `RACINES_DU_PROGRAMME` en chemins absolus : (dossier, préfixe des noms relatifs).
 #[allow(
@@ -369,6 +379,30 @@ fn noter(fichier: &std::path::Path, nom: &str, raison: &str, ou: &std::panic::Lo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn serveur_sans_client() {
+        use std::time::Duration;
+
+        let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let adresse = ecoute.local_addr().unwrap();
+        let (envoi, fin) = std::sync::mpsc::channel();
+        let fil = std::thread::spawn(move || {
+            envoi
+                .send(super::accepter(&ecoute, Duration::ZERO).map(|_| ()))
+                .unwrap();
+        });
+        let recu = fin.recv_timeout(super::LECTURE_SERVEUR);
+        if recu.is_err() {
+            // Libérer aussi une ancienne version restée dans accept.
+            let _ = std::net::TcpStream::connect_timeout(&adresse, Duration::from_secs(1));
+        }
+        assert!(
+            matches!(recu, Ok(Err(ref e)) if e.kind() == std::io::ErrorKind::TimedOut),
+            "{recu:?}"
+        );
+        fil.join().unwrap();
+    }
+
     #[test]
     #[should_panic(expected = "impossible de consigner le saut")]
     fn un_saut_non_consigne_fait_echouer_l_essai() {

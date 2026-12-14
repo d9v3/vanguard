@@ -1657,9 +1657,7 @@ pub(crate) mod tests_sh_chaine {
         // geler : une liste de refus, aucun appel.
         ("protection/blocage/gardes.rs", 2),
         ("protection/blocage/pare_feu.rs", 9),
-        ("protection/conteneurs.rs", 2),
         ("protection/distance.rs", 3),
-        ("protection/espions/mod.rs", 2),
         ("protection/memoire_dns.rs", 2),
         ("protection/quarantaine.rs", 4),
         ("protection/rancongiciel/veille.rs", 2),

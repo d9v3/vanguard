@@ -814,7 +814,7 @@ fn rattraper_si(dossier: &Path, mut r: Registre, ecrire: bool) -> std::io::Resul
             Ok(references) => references,
             Err(e) => {
                 if ecrire && !r.inventaire_interrompu {
-                    crate::modele::Echec::io("sceau/inventaire", &e).journaliser();
+                    crate::modele::Echec::io("sceau/adopter", &e).journaliser();
                     r.inventaire_interrompu = true;
                     enregistrer_registre(dossier, &r)?;
                 }
@@ -894,7 +894,7 @@ fn rattraper_si(dossier: &Path, mut r: Registre, ecrire: bool) -> std::io::Resul
     if change && ecrire {
         r.inventaire_interrompu = false;
         if let Err(e) = enregistrer_registre(dossier, &r) {
-            crate::modele::Echec::io("sceau/rattraper", &e).journaliser();
+            crate::modele::Echec::io("sceau/ecrire", &e).journaliser();
             return Err(e);
         }
     }
@@ -1051,7 +1051,7 @@ pub(crate) fn lire_dans(dossier: &Path, nom: &str) -> Lecture {
     {
         resoudre_attente(r, nom, contenu.as_deref());
         if let Err(e) = enregistrer_registre(dossier, r) {
-            crate::modele::Echec::io("sceau/attente", &e).journaliser();
+            crate::modele::Echec::io("sceau/ecrire", &e).journaliser();
         }
     }
     juger(nom, lu, sceaux.as_ref())
@@ -1697,7 +1697,7 @@ fn resceller_si_dans(dossier: &Path, nom: &str, sans_risque: impl Fn(&[u8]) -> b
         r.versions
             .insert(nom.to_string(), crate::modele::inventaire::schema(nom));
         if let Err(e) = enregistrer_registre(dossier, &r) {
-            crate::modele::Echec::io("sceau/resceller", &e).journaliser();
+            crate::modele::Echec::io("sceau/ecrire", &e).journaliser();
         }
     }
 }
