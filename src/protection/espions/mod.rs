@@ -101,22 +101,22 @@ pub(super) struct Releve {
     pub clavier_illisibles: usize,
 }
 
-/// « Spyrix : logiciel vendu pour épier », avec ce qui rend un contrôle parental ou d'employeur normal.
+/// Un nom peut être emprunté. Il ne prouve ni l'identité d'un logiciel ni son utilisation.
 pub(super) fn texte_genre(s: &connus::Surveillance) -> String {
     match s.genre {
         connus::Genre::Espion => trf!(
-            "{} : logiciel vendu pour épier",
-            "{}: software sold to spy on people",
+            "{} : nom associé à un logiciel vendu pour épier",
+            "{}: name associated with software sold to spy on people",
             s.nom
         ),
         connus::Genre::Parental => trf!(
-            "{} : contrôle parental, normal s'il a été installé exprès (ordinateur d'un enfant) ; sinon, quelqu'un vous surveille",
-            "{}: parental control, normal if installed on purpose (a child's computer); otherwise, someone is watching you",
+            "{} : nom associé à un contrôle parental. Vérifiez si son installation était prévue.",
+            "{}: name associated with parental controls. Check whether the installation was intended.",
             s.nom
         ),
         connus::Genre::Employeur => trf!(
-            "{} : surveillance des employés, normale sur un ordinateur de travail ; sinon, quelqu'un vous surveille",
-            "{}: employee monitoring, normal on a work computer; otherwise, someone is watching you",
+            "{} : nom associé à la surveillance des employés. Vérifiez si son installation était prévue.",
+            "{}: name associated with employee monitoring. Check whether the installation was intended.",
             s.nom
         ),
     }
@@ -125,8 +125,8 @@ pub(super) fn texte_genre(s: &connus::Surveillance) -> String {
 /// Un logiciel espion nommé par la liste d'Échap.
 pub(super) fn texte_echap(entree: &str) -> String {
     trf!(
-        "{entree} : logiciel espion de la liste d'Échap",
-        "{entree}: spyware on Échap's list"
+        "{entree} : nom associé à un logiciel espion de la liste d'Échap",
+        "{entree}: name associated with spyware on Échap's list"
     )
 }
 
@@ -212,6 +212,11 @@ pub(super) fn juger(r: &Releve) -> (Option<Niveau>, String) {
             "Worth a look: nothing certain, but check these."
         )
         .to_string(),
+        None if r.verifies == 0 => tr!(
+            "Impossible de vérifier la présence de logiciels espions.",
+            "Could not check for spyware."
+        )
+        .to_string(),
         None => trf!(
             "Aucun signe parmi ce qui a été vérifié ({} point(s) non vérifié(s)).",
             "No sign among what was checked ({} item(s) not checked).",
@@ -219,6 +224,14 @@ pub(super) fn juger(r: &Releve) -> (Option<Niveau>, String) {
         ),
     };
     (pire, texte)
+}
+
+fn style_verdict(r: &Releve, pire: Option<Niveau>) -> &'static str {
+    match pire {
+        Some(n) => couleur(n.max(Niveau::Moyen)),
+        None if r.verifies > 0 && r.non_verifies.is_empty() => VERT,
+        None => GRIS,
+    }
 }
 
 /// Le programme d'une connexion est-il un navigateur ?
@@ -276,7 +289,7 @@ fn connexions_espions(r: &mut Releve, ind: &Indicateurs, connexions: &[Connexion
     }
 }
 
-/// Les noms demandés récemment (mémoire DNS) qui sont sur la liste : la connexion peut être fermée, le nom reste.
+/// Les noms demandés récemment (mémoire DNS) qui sont sur la liste : une demande peut précéder une connexion ou rester sans suite.
 fn memoire_espions(r: &mut Releve, ind: &Indicateurs, noms: &[String]) {
     for n in noms {
         let Some((entree, genre)) = ind.nom(n) else {
@@ -284,12 +297,12 @@ fn memoire_espions(r: &mut Releve, ind: &Indicateurs, noms: &[String]) {
         };
         let quoi = match genre {
             Genre::Serveur => trf!(
-                "cet ordinateur a contacté un serveur de {entree} (logiciel espion)",
-                "this computer contacted a server of {entree} (spyware)"
+                "demande DNS pour un serveur de {entree} (logiciel espion). La connexion reste à confirmer.",
+                "DNS request for a server associated with {entree} (spyware). A connection is unconfirmed."
             ),
             Genre::Site => trf!(
-                "site de vente ou tableau de bord de {entree} consulté : quelqu'un a pu s'en servir pour surveiller un téléphone depuis cet ordinateur, ou pour l'installer",
-                "sales site or dashboard of {entree} visited: someone may have used it to watch a phone from this computer, or to install it"
+                "demande DNS pour le site de vente ou le tableau de bord de {entree}. La visite reste à confirmer.",
+                "DNS request for the sales site or dashboard of {entree}. A visit is unconfirmed."
             ),
         };
         let objet = match genre {
@@ -652,7 +665,7 @@ fn ecran() -> Option<Niveau> {
     }
     let (pire, verdict) = juger(&r);
     println!();
-    let style = pire.map_or(VERT, |n| couleur(n.max(Niveau::Moyen)));
+    let style = style_verdict(&r, pire);
     afficher_aligne(&format!("  {style}{GRAS}"), &verdict, 2, "");
     if pire.is_some() {
         afficher_aligne(
@@ -827,10 +840,15 @@ mod tests {
         let mut r = Releve::default();
         let (pire, texte) = juger(&r);
         assert_eq!(pire, None);
-        assert!(texte.contains("0 point(s) non vérifié(s)"), "{texte}");
+        assert!(texte.starts_with("Impossible"), "{texte}");
+        assert_eq!(style_verdict(&r, pire), GRIS);
+        r.verifies = 1;
+        assert!(juger(&r).1.contains("0 point(s) non vérifié(s)"));
+        assert_eq!(style_verdict(&r, None), VERT);
         r.non_verifie("liste d'Échap non vérifiée : hors ligne");
         r.non_verifie("liste d'Échap non vérifiée : hors ligne");
         assert!(juger(&r).1.contains("(1 point(s) non vérifié(s))"));
+        assert_eq!(style_verdict(&r, None), GRIS);
         assert!(!juger(&r).1.to_lowercase().contains("aucun logiciel espion"));
         r.signe(
             Section::Programmes,
@@ -841,6 +859,7 @@ mod tests {
         );
         assert_eq!(juger(&r).0, Some(Niveau::Moyen));
         assert!(juger(&r).1.starts_with("À regarder"));
+        assert_eq!(style_verdict(&r, juger(&r).0), couleur(Niveau::Moyen));
         r.signe(
             Section::Programmes,
             Niveau::Eleve,
@@ -891,6 +910,12 @@ mod tests {
             ],
         );
         assert_eq!(dns.trouvailles.len(), 2);
+        assert!(
+            dns.trouvailles
+                .iter()
+                .all(|t| t.quoi.contains("demande DNS") && t.quoi.contains("reste à confirmer"))
+        );
+        assert!(!t.quoi.contains("demande DNS"));
         assert!(dns.trouvailles.iter().all(|t| t.niveau == Niveau::Moyen));
     }
 
@@ -913,6 +938,7 @@ mod tests {
         assert_eq!(niveaux[0].0, Niveau::Eleve);
         assert!(niveaux[1].1.starts_with("TheTruthSpy"), "{niveaux:?}");
         assert_eq!(niveaux[2].0, Niveau::Moyen);
+        assert!(niveaux.iter().all(|(_, t)| t.contains("nom associé")));
         assert_eq!(r.programmes_vus, 8);
         // Le bilan : une alerte par trouvaille.
         let c = constats_de(&r);
