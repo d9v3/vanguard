@@ -12,7 +12,18 @@ type Debut = (chrono::DateTime<chrono::Utc>, std::time::Instant);
 /// comparée comptés non vérifiés.
 #[cfg(any(windows, test))] // l'écran ne tourne que sous Windows
 pub(super) fn resultat(b: &super::rapport::Bilan, debut: Debut) -> Resultat {
-    let mut non_verifies = super::rapport::non_verifies(b);
+    // Les alertes d'âge ou de faille ne prouvent pas que la version a pu être comparée.
+    let mut verifies = 0u32;
+    let mut non_verifies = Vec::new();
+    for j in &b.juges {
+        if let Some(r) = j.version_non_verifiee() {
+            non_verifies.push(r);
+        } else {
+            verifies = verifies.saturating_add(1);
+        }
+    }
+    non_verifies.extend(b.non_lus.iter().map(super::inventaire::NonLu::texte));
+    non_verifies.extend(super::rapport::reserves_failles(b));
     // Le classement EPSS absent ou sous réserve : dit dans la couverture, sans constat « impossible » (les failles
     // restent critiques, rien n'est baissé).
     non_verifies.extend(b.epss.iter().cloned());
@@ -22,19 +33,14 @@ pub(super) fn resultat(b: &super::rapport::Bilan, debut: Debut) -> Resultat {
     }
     // Rien de suivi trouvé : le verdict reste « non vérifié » (un logiciel installé ailleurs n'est pas vu), mais il
     // dit pourquoi, comme l'écran ; sans cela le rapport disait « pas tout vérifié » sans aucune ligne « ? ».
-    if b.juges.is_empty() && non_verifies.is_empty() {
+    if b.juges.is_empty() && b.non_lus.is_empty() {
         non_verifies.push(super::rapport::aucun().to_string());
     }
-    // Les logiciels jugés dont la version a pu être comparée : les comptes et dossiers non lus ne s'en retirent pas.
-    let verifies = b.juges.iter().filter(|j| !j.non_verifie()).count();
     Resultat::nouveau(
         ID,
         debut,
         &super::rapport::constats_de(b),
-        Couverture {
-            verifies: u32::try_from(verifies).unwrap_or(u32::MAX),
-            non_verifies,
-        },
+        Couverture { verifies, non_verifies },
     )
 }
 
