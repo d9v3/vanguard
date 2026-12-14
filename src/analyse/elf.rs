@@ -14,7 +14,7 @@
 // Ni `unsafe` : refusé sans recours, aucun `allow` intérieur ne le lève (garde : chaque_module_fuzze_refuse_unsafe).
 #![forbid(unsafe_code)]
 
-use super::lecture::{Ordre, chaine_c, en_u64};
+use super::lecture::{Ordre, chaine_c, en_u64, tranche};
 
 pub(crate) const PT_LOAD: u32 = 1;
 pub(crate) const PT_DYNAMIC: u32 = 2;
@@ -221,40 +221,40 @@ pub(crate) fn lire(octets: &[u8]) -> Option<Elf> {
     let suite = octets.get(apres..)?;
     let ehsize = o.u16(suite, 4)?;
     let phentsize = usize::from(o.u16(suite, 6)?);
-    let mut phnum = usize::from(o.u16(suite, 8)?);
+    let phnum = usize::from(o.u16(suite, 8)?);
     let shentsize = usize::from(o.u16(suite, 10)?);
-    let mut shnum = usize::from(o.u16(suite, 12)?);
+    let shnum = usize::from(o.u16(suite, 12)?);
     let mut shstrndx = usize::from(o.u16(suite, 14)?);
     let taille_sh = if bits64 { 64 } else { 40 };
-    // Les comptes étendus, dans la section 0 (elf(5)).
+    // Les comptes étendus, dans la section 0 (elf(5)). Un compte illisible
+    // reste None jusqu'au lecteur de sa table : zéro voudrait dire « absente ».
     let entete_zero = (shoff != 0 && shentsize >= taille_sh)
-        .then(|| usize::try_from(shoff).ok())
+        .then(|| tranche(octets, usize::try_from(shoff).ok()?, shentsize))
         .flatten();
-    let champ0 = |decalage32: usize, decalage64: usize| -> Option<u64> {
-        let s = entete_zero?;
-        if bits64 {
-            o.u64(octets, s.checked_add(decalage64)?)
-        } else {
-            o.u32(octets, s.checked_add(decalage32)?).map(u64::from)
-        }
+    let champ32 = |decalage32, decalage64| -> Option<usize> {
+        let valeur = o.u32(entete_zero?, if bits64 { decalage64 } else { decalage32 })?;
+        usize::try_from(valeur).ok()
     };
-    if phnum == usize::from(PN_XNUM) {
+    let phnum = if phnum == usize::from(PN_XNUM) {
         // sh_info de la section 0 (32 bits dans les deux formes).
-        phnum = entete_zero
-            .and_then(|s| o.u32(octets, s.checked_add(if bits64 { 44 } else { 28 })?))
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(0);
-    }
-    if shnum == 0 && shoff != 0 {
+        champ32(28, 44).filter(|&n| n != 0)
+    } else {
+        Some(phnum)
+    };
+    let shnum = if shnum == 0 && shoff != 0 {
         // sh_size de la section 0.
-        shnum = champ0(20, 32).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
-    }
+        if bits64 {
+            entete_zero.and_then(|s| usize::try_from(o.u64(s, 32)?).ok())
+        } else {
+            champ32(20, 32)
+        }
+        .filter(|&n| n != 0)
+    } else {
+        Some(shnum)
+    };
     if shstrndx == usize::from(SHN_XINDEX) {
         // sh_link de la section 0.
-        shstrndx = entete_zero
-            .and_then(|s| o.u32(octets, s.checked_add(if bits64 { 40 } else { 24 })?))
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(usize::MAX);
+        shstrndx = champ32(24, 40).unwrap_or(usize::MAX);
     }
     let mut fin_des_donnees = u64::from(ehsize).min(en_u64(octets.len()));
     // Les segments.
@@ -310,7 +310,7 @@ pub(crate) fn lire(octets: &[u8]) -> Option<Elf> {
 #[derive(Clone, Copy)]
 struct Table {
     debut: u64,
-    nombre: usize,
+    nombre: Option<usize>,
     taille_entree: usize,
 }
 
@@ -324,14 +324,17 @@ fn lire_segments(
 ) -> (Vec<Segment>, bool) {
     let Table {
         debut: phoff,
-        nombre: phnum,
+        nombre: Some(phnum),
         taille_entree: phentsize,
-    } = table;
+    } = table
+    else {
+        return (Vec::new(), true);
+    };
     let taille_entree_ph = if bits64 { 56 } else { 32 };
     let mut segments = Vec::new();
     let mut segments_illisibles = false;
-    if phoff != 0 && phnum > 0 {
-        if phentsize < taille_entree_ph || phnum > SEGMENTS_MAX {
+    if phnum > 0 {
+        if phoff == 0 || phentsize < taille_entree_ph || phnum > SEGMENTS_MAX {
             segments_illisibles = true;
         } else {
             for k in 0..phnum {
@@ -374,6 +377,7 @@ fn lire_segments(
                 segments.push(segment);
             }
             let fin_table = phoff.saturating_add(en_u64(phnum).saturating_mul(en_u64(phentsize)));
+            segments_illisibles |= fin_table > en_u64(octets.len());
             *fin_des_donnees = (*fin_des_donnees).max(fin_table.min(en_u64(octets.len())));
         }
     }
@@ -519,14 +523,17 @@ fn lire_sections(
 ) -> (Vec<SectionElf>, bool) {
     let Table {
         debut: shoff,
-        nombre: shnum,
+        nombre: Some(shnum),
         taille_entree: shentsize,
-    } = table;
+    } = table
+    else {
+        return (Vec::new(), true);
+    };
     let taille_sh = if bits64 { 64 } else { 40 };
-    let mut sections_illisibles = false;
+    let mut sections_illisibles = shnum == 0 && shstrndx != 0;
     let mut sections = Vec::new();
-    if shoff != 0 && shnum > 0 {
-        if shentsize < taille_sh || shnum > SECTIONS_MAX {
+    if shnum > 0 {
+        if shoff == 0 || shentsize < taille_sh || shnum > SECTIONS_MAX {
             sections_illisibles = true;
         } else {
             let mut brutes = Vec::new();
@@ -564,22 +571,28 @@ fn lire_sections(
             let fin_table = shoff.saturating_add(en_u64(shnum).saturating_mul(en_u64(shentsize)));
             if fin_table <= en_u64(octets.len()) {
                 *fin_des_donnees = (*fin_des_donnees).max(fin_table);
-            }
-            let noms = brutes.get(shstrndx).copied();
-            if noms.is_none() && !brutes.is_empty() {
+            } else {
                 sections_illisibles = true;
             }
+            // SHN_UNDEF (zéro) : pas de table de noms. Ne jamais chercher le
+            // nul final dans les octets qui suivent la table.
+            let noms = brutes.get(shstrndx).and_then(|&(_, _, _, debut, taille)| {
+                if shstrndx == 0 {
+                    return None;
+                }
+                tranche(octets, usize::try_from(debut).ok()?, usize::try_from(taille).ok()?)
+            });
+            sections_illisibles |= shstrndx != 0 && noms.is_none();
             for &(nom, type_, drapeaux, position, taille) in &brutes {
-                let nom = noms
-                    .and_then(|(_, _, _, debut, taille_noms)| {
-                        let d = usize::try_from(debut).ok()?;
-                        let n = usize::try_from(nom).ok()?;
-                        if u64::from(nom) >= taille_noms {
-                            return None;
-                        }
-                        chaine_c(octets, d.checked_add(n)?, NOM_MAX)
-                    })
-                    .unwrap_or_default();
+                let nom = if nom == 0 {
+                    String::new()
+                } else {
+                    noms.and_then(|t| chaine_c(t, usize::try_from(nom).ok()?, NOM_MAX))
+                        .unwrap_or_else(|| {
+                            sections_illisibles = true;
+                            String::new()
+                        })
+                };
                 let fin = position.saturating_add(taille);
                 if type_ != SHT_NOBITS && taille > 0 {
                     if fin <= en_u64(octets.len()) {
@@ -885,6 +898,102 @@ mod tests {
         let mut v = elf64(5, false, 0, b"");
         v[56..58].copy_from_slice(&0xfff0u16.to_le_bytes());
         assert!(lire(&v).unwrap().segments_illisibles);
+    }
+
+    #[test]
+    fn compte_etendu_des_segments_illisible() {
+        let mut v = elf64(5, false, 0, b"");
+        // Un fichier sans sections est valide, sauf si la section zéro est nécessaire.
+        v[40..48].fill(0);
+        v[60..64].fill(0);
+        let elf = lire(&v).unwrap();
+        assert!(!elf.segments_illisibles && !elf.sections_illisibles);
+        v[56..58].copy_from_slice(&PN_XNUM.to_le_bytes());
+        let elf = lire(&v).unwrap();
+        assert!(elf.segments_illisibles && elf.segments.is_empty());
+        assert!(!elf.sections_illisibles);
+    }
+
+    #[test]
+    fn compte_etendu_des_sections_illisible() {
+        let mut v = elf64(5, false, 0, b"");
+        v[60..64].fill(0);
+        v[40..48].copy_from_slice(&0x1e0u64.to_le_bytes()); // sh_size juste après le fichier
+        let elf = lire(&v).unwrap();
+        assert!(elf.sections_illisibles && elf.sections.is_empty());
+        assert!(!elf.segments_illisibles && elf.segments.len() == 3);
+    }
+
+    #[test]
+    fn comptes_etendus_lisibles() {
+        let mut v = elf64(5, false, 0, b"");
+        v[56..58].copy_from_slice(&PN_XNUM.to_le_bytes());
+        v[60..62].fill(0);
+        v[62..64].copy_from_slice(&SHN_XINDEX.to_le_bytes());
+        v[0x160..0x168].copy_from_slice(&3u64.to_le_bytes());
+        v[0x168..0x16c].copy_from_slice(&2u32.to_le_bytes());
+        v[0x16c..0x170].copy_from_slice(&3u32.to_le_bytes());
+        let elf = lire(&v).unwrap();
+        assert!(!elf.segments_illisibles && !elf.sections_illisibles);
+        assert_eq!((elf.segments.len(), elf.sections.len()), (3, 3));
+        assert_eq!(elf.sections[1].nom, ".text");
+    }
+
+    #[test]
+    fn comptes_etendus_32_bits_gros_boutiste() {
+        let forme = essais::Forme {
+            bits64: false,
+            gros_boutiste: true,
+            machine: 3,
+        };
+        let mut v = essais::elf_durci(Durci::COMPLET, forme);
+        v[32..36].copy_from_slice(&0x300u32.to_be_bytes());
+        v[44..46].copy_from_slice(&PN_XNUM.to_be_bytes());
+        v[46..48].copy_from_slice(&40u16.to_be_bytes());
+        v[0x314..0x318].copy_from_slice(&1u32.to_be_bytes());
+        v[0x31c..0x320].copy_from_slice(&5u32.to_be_bytes());
+        let elf = lire(&v).unwrap();
+        assert_eq!((elf.segments.len(), elf.sections.len()), (5, 1));
+        assert!(!elf.segments_illisibles && !elf.sections_illisibles);
+    }
+
+    #[test]
+    fn indice_de_nom_hors_table() {
+        let mut v = elf64(5, false, 0, b"");
+        v[0x180..0x184].copy_from_slice(&17u32.to_le_bytes());
+        let elf = lire(&v).unwrap();
+        assert!(elf.sections_illisibles);
+        assert_eq!(elf.sections[1].nom, "");
+        assert_eq!(elf.sections[2].nom, ".shstrtab");
+        // L'indice zéro est le nom vide, y compris sans table de noms.
+        v[0x180..0x184].fill(0);
+        v[0x1c0..0x1c4].fill(0);
+        v[62..64].fill(0);
+        let elf = lire(&v).unwrap();
+        assert!(!elf.sections_illisibles && elf.sections.iter().all(|s| s.nom.is_empty()));
+    }
+
+    #[test]
+    fn le_nul_du_nom_doit_appartenir_a_la_table() {
+        let mut v = elf64(5, false, 0, b"");
+        // Le dernier nul de ".shstrtab" existe dans le fichier, mais juste hors de la table.
+        v[0x1e0..0x1e8].copy_from_slice(&16u64.to_le_bytes());
+        let elf = lire(&v).unwrap();
+        assert_eq!(elf.sections[2].nom, "");
+        assert!(elf.sections_illisibles);
+        assert_eq!(elf.sections[1].nom, ".text");
+    }
+
+    #[test]
+    fn la_derniere_entree_doit_tenir_en_entier() {
+        let mut v = elf64(5, false, 0, b"");
+        // Un octet de moins après le dernier champ lu, dans chacune des deux tables.
+        let elf = lire(&v[..0x1ff]).unwrap();
+        assert!(elf.sections_illisibles && !elf.segments_illisibles);
+        v[40..48].fill(0);
+        v[60..64].fill(0);
+        let elf = lire(&v[..0x40 + 3 * 56 - 1]).unwrap();
+        assert!(elf.segments_illisibles && !elf.sections_illisibles);
     }
 
     #[test]
