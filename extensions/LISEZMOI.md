@@ -43,7 +43,7 @@ titre_en = "My plugin"
 description_fr = "Ce qu'il vérifie, en une phrase."
 description_en = "What it checks, in one sentence."
 auteur = "alice"                   # facultatif, montré tel quel (non vérifié, sauf signé : voir plus bas)
-cle_auteur = "1f0c…"               # facultatif : clé publique Ed25519 de l'auteur, 64 chiffres hexadécimaux
+# cle_auteur = "…"                 # pour un plugin signé, mettre ici les 64 chiffres de la clé publique Ed25519
 source = "https://exemple.org/x"   # facultatif, montré tel quel (non vérifié)
 systemes = ["linux", "windows"]
 delai = 30                         # secondes, de 1 à 600 (60 par défaut)
@@ -87,22 +87,67 @@ fichier changé après la signature) fait refuser le plugin. La clé est notée 
 par une autre clé, ou plus signée du tout, est signalée en rouge à l'approbation suivante (quelqu'un a pu remplacer
 le plugin). La signature ne dit pas qui est l'auteur, seulement que c'est le même.
 
-La signature : Ed25519, sur « vanguard-plugin 1 », un saut de ligne, l'empreinte du dossier sans `plugin.sig` (le
-SHA-256 des lignes « empreinte  chemin » de `sha256sum`, triées par chemin, sans `target/` ni `.git/` à la racine)
-et un saut de ligne ; en hexadécimal dans `plugin.sig`. Une clé : `openssl genpkey -algorithm ed25519 -out
-auteur.pem` (à garder pour soi) ; la clé publique pour `cle_auteur` : `openssl pkey -in auteur.pem -pubout -outform
-DER | tail -c 32 | od -An -tx1 | tr -d ' \n'`. Puis, dans le dossier du plugin, après le dernier changement (Linux) :
+**Garde la clé privée hors du plugin dès sa création.** Tout fichier placé dans le dossier peut se retrouver
+dans la distribution. Si tu as déjà une clé, garde-la et passe à la lecture de la clé publique.
+Sinon, sous Linux avec Bash, crée une seule fois un dossier privé sur ton ordinateur. La commande s'arrête si ce
+dossier existe déjà. OpenSSL te demande une phrase pour protéger la clé.
 
-```sh
-# signer-plugin
-rm -f plugin.sig
-empreinte=$(find . -type f ! -path './target/*' ! -path './.git/*' | sed 's|^\./||' | LC_ALL=C sort |
-  while IFS= read -r f; do sha256sum "$f"; done | sha256sum | cut -d' ' -f1)
-message=$(mktemp)
-printf 'vanguard-plugin 1\n%s\n' "$empreinte" >"$message"
-openssl pkeyutl -sign -inkey auteur.pem -rawin -in "$message" | od -An -tx1 | tr -d ' \n' >plugin.sig
-rm -f "$message"
+```bash
+(
+  set -eu
+  umask 077
+  mkdir -p -- "$HOME/.local/share"
+  mkdir -m 700 -- "$HOME/.local/share/vanguard-auteur"
+  openssl genpkey -algorithm ed25519 -aes-256-cbc -out "$HOME/.local/share/vanguard-auteur/auteur.pem"
+)
 ```
+
+Dans le même terminal, indique le chemin absolu de ta clé. Lis sa partie publique et mets les 64 chiffres
+obtenus dans `cle_auteur` en retirant le `#` de cette ligne du manifeste.
+
+```bash
+CLE_AUTEUR="$HOME/.local/share/vanguard-auteur/auteur.pem"
+openssl pkey -in "$CLE_AUTEUR" -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n'
+printf '\n'
+```
+
+Prépare une **copie de distribution vide** puis ajoute uniquement `plugin.toml`, les programmes et les
+ressources à publier. Vérifie cette liste avant de signer. Une copie indépendante de ta clé pourrait avoir
+un autre nom. Le contrôle ci-dessous repère la clé désignée et ses liens, sans pouvoir reconnaître toutes les
+copies. Ne mets jamais les clés privées dans le dépôt, le paquet ou une clé USB.
+
+Place-toi dans cette copie, sans ancienne signature. La recette signe avec Ed25519 le texte `vanguard-plugin 1`
+suivi d'un saut de ligne, de l'empreinte du dossier et d'un dernier saut de ligne. L'empreinte est le SHA-256 des
+lignes « empreinte  chemin » triées par chemin, sans `plugin.sig`, `target/` ni `.git/` à la racine.
+
+```bash
+# signer-plugin
+(
+  set -euo pipefail
+  set -C
+  refuser() { printf '%s\n' "$1" >&2; exit 2; }
+  [[ "${CLE_AUTEUR:-}" == /* ]] || refuser "Indique un chemin absolu pour CLE_AUTEUR."
+  cle=$(realpath -e -- "$CLE_AUTEUR")
+  dossier=$(pwd -P)
+  [[ -f "$cle" && "$cle" != "$dossier"/* ]] || refuser "Garde la clé privée hors du plugin."
+  intrus=$(find . \( -samefile "$cle" -o ! -type f ! -type d \) -print -quit)
+  [[ -z "$intrus" ]] || refuser "La copie contient la clé, un lien ou un fichier spécial."
+  [[ -f plugin.toml && ! -e plugin.sig && ! -L plugin.sig ]] || refuser "Prépare une copie sans ancienne signature."
+  empreinte=$(find . \( -path ./target -o -path ./.git \) -prune -o -type f -printf '%P\0' |
+    LC_ALL=C sort -z | while IFS= read -r -d '' f; do
+      somme=$(sha256sum <"$f") || exit 1
+      printf '%s  %s\n' "${somme%% *}" "$f"
+    done | sha256sum | cut -d' ' -f1)
+  message=$(mktemp /tmp/vanguard-message.XXXXXXXX)
+  trap 'rm -f -- "$message"' EXIT
+  printf 'vanguard-plugin 1\n%s\n' "$empreinte" >|"$message"
+  signature=$(openssl pkeyutl -sign -inkey "$cle" -rawin -in "$message" | od -An -v -tx1 | tr -d ' \n')
+  [[ ${#signature} == 128 ]] || refuser "Signature incomplète."
+  printf '%s\n' "$signature" >plugin.sig
+)
+```
+
+Distribue cette copie avec `plugin.sig`. Toute modification du contenu signé demande une nouvelle signature.
 
 ## Le protocole
 
