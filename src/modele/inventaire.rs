@@ -1029,12 +1029,6 @@ mod tests {
             "celui des extensions : relu et écrit par le sceau sous plugins/reglages.json, ou mis de côté (renommé)",
         ),
         (
-            "protection/blocage/mod.rs",
-            "blocage.json",
-            1,
-            "mis de côté quand il ne se lit pas : jamais lu pour juger",
-        ),
-        (
             "protection/blocage/parametres.rs",
             "blocage.json",
             1,

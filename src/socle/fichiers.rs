@@ -1297,6 +1297,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn en_root_seulement_un_dossier_de_root() {
+        use std::os::unix::fs::MetadataExt;
+        use std::path::Path;
+
         let d = crate::essais::Jetable::nouveau("sur");
         if crate::socle::uid() == 0 {
             return crate::essais::saute("lancé en root : un dossier à soi est à root");
@@ -1304,8 +1307,19 @@ mod tests {
         assert!(ecriture_sure_pour(1000, &d));
         assert!(!ecriture_sure_pour(0, &d));
         assert!(!ecriture_sure_pour(0, &d.join("pas-encore/vanguard")));
-        assert!(ecriture_sure_pour(0, std::path::Path::new("/")));
         std::fs::remove_dir_all(&d).unwrap();
+
+        // Dans un espace de noms, même / peut appartenir au compte ou à un UID non représenté.
+        // Vérifier aussi le refus dans ce cas, puis chercher un vrai témoin positif.
+        for racine in [Path::new("/"), Path::new("/usr")] {
+            let meta = std::fs::symlink_metadata(racine).unwrap();
+            if meta.is_dir() && meta.uid() == 0 {
+                assert!(ecriture_sure_pour(0, racine));
+                return;
+            }
+            assert!(!ecriture_sure_pour(0, racine));
+        }
+        crate::essais::saute("aucun dossier à root parmi / et /usr pour vérifier le cas autorisé");
     }
 
     /// Un dossier (ancien) ou un tube posé à la place d'un verrou : jamais une boucle sans fin ni une attente à
