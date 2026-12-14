@@ -276,14 +276,12 @@ pub(super) struct Resume {
     pub bien: Vec<Point>,
     pub a_faire: Vec<Point>,
     pub autres: usize,
+    pub critiques_restants: usize,
 }
 
-/// Cinq points au plus : ce qui reste à faire d'abord (le critique en tête, puis selon la priorité), en gardant deux
-/// places à ce qui va bien quand il y en a, pour que la personne entende aussi ce qui est en ordre. Un sujet n'est
-/// « bien » que si l'une de ses vérifications a réussi et qu'aucune n'a rien signalé, pas même une information (un
-/// service inconnu au démarrage n'est pas « rien de louche ») : une vérification impossible n'est jamais comptée
-/// comme saine. `appareils` : les autres appareils de la maison à régler, si le
-/// réseau a été regardé.
+/// Cinq points au plus. Les critiques passent avant les deux places réservées aux bonnes nouvelles.
+/// Une phrase favorable exige un résultat sain pour chaque catégorie qu'elle résume.
+/// Le nombre d'appareils à régler est absent quand le réseau n'a pas été examiné.
 pub(super) fn resume(constats: &[Constat], appareils: Option<usize>, priorite: &[Sujet]) -> Resume {
     let rang = |s: Sujet| priorite.iter().position(|p| *p == s).unwrap_or(priorite.len());
     let a_regler = |c: &Constat| c.probleme.is_some_and(|n| n >= Niveau::Moyen);
@@ -304,8 +302,10 @@ pub(super) fn resume(constats: &[Constat], appareils: Option<usize>, priorite: &
             },
             (_, Some(n)) => a_faire.push((n == Niveau::Critique, rang(s), Point::Connu(s))),
             (_, None)
-                if siens.iter().any(|c| c.verifie && c.probleme.is_none())
-                    && siens.iter().all(|c| c.probleme.is_none()) =>
+                if s.categories()
+                    .iter()
+                    .all(|cat| siens.iter().any(|c| c.categorie == *cat))
+                    && siens.iter().all(|c| matches!(c.etat(), crate::modele::Etat::Sain)) =>
             {
                 bien.push((rang(s), Point::Connu(s)));
             }
@@ -325,9 +325,12 @@ pub(super) fn resume(constats: &[Constat], appareils: Option<usize>, priorite: &
     }
     a_faire.sort_by_key(|(critique, rang, _)| (!critique, *rang));
     bien.sort_by_key(|(rang, _)| *rang);
-    let n_faire = a_faire.len().min(5usize.saturating_sub(bien.len().min(2)));
+    let critiques = a_faire.iter().take_while(|(critique, _, _)| *critique).count();
+    let places = 5usize.saturating_sub(bien.len().min(2)).max(critiques.min(5));
+    let n_faire = a_faire.len().min(places);
     let n_bien = bien.len().min(5usize.saturating_sub(n_faire)).min(3);
     Resume {
+        critiques_restants: critiques.saturating_sub(n_faire),
         autres: a_faire.len().saturating_sub(n_faire),
         a_faire: a_faire.into_iter().take(n_faire).map(|(_, _, p)| p).collect(),
         bien: bien.into_iter().take(n_bien).map(|(_, p)| p).collect(),
@@ -423,11 +426,31 @@ fn dans_l_ordre(audit: &Audit, priorite: &[Sujet]) -> Audit {
             .unwrap_or(priorite.len())
     };
     let mut constats = audit.constats.clone();
-    constats.sort_by_key(rang);
+    constats.sort_by_key(|c| (c.probleme != Some(Niveau::Critique), rang(c)));
     Audit {
         systeme: audit.systeme,
         score: audit.score,
         constats,
+    }
+}
+
+fn conclusion(audit: &Audit, r: &Resume) -> (Etat, &'static str) {
+    if !audit.fiable() || audit.impossibles() != 0 || r.bien.is_empty() {
+        (
+            Etat::Info,
+            tr!(
+                "Résultats insuffisants pour conclure sur cet ordinateur.",
+                "Not enough results to assess this computer."
+            ),
+        )
+    } else {
+        (
+            Etat::Bon,
+            tr!(
+                "Aucun problème important parmi les points vérifiés.",
+                "No major issue among the items checked."
+            ),
+        )
     }
 }
 
@@ -451,18 +474,23 @@ fn afficher_resume(audit: &Audit, r: &Resume, maison_pas_vue: Option<&crate::mod
         "\n  {GRAS}What is left to do{RESET}"
     );
     if r.a_faire.is_empty() {
-        Etat::Bon.dire(tr!(
-            "Rien d'important : l'ordinateur est en ordre.",
-            "Nothing important: the computer is in order."
-        ));
+        let (etat, texte) = conclusion(audit, r);
+        etat.dire(texte);
     }
     for p in &r.a_faire {
         Etat::Mauvais.dire(&p.a_faire());
     }
+    if r.critiques_restants > 0 {
+        Etat::Mauvais.dire(&trf!(
+            "Parmi les autres points, {} alerte(s) critique(s) à examiner en priorité.",
+            "Among the remaining items, review {} critical alert(s) first.",
+            r.critiques_restants
+        ));
+    }
     if r.autres > 0 {
         Etat::Info.dire(&trf!(
-            "Et {} autre(s) point(s), montré(s) dans les corrections.",
-            "And {} other point(s), shown in the fixes.",
+            "{} autre(s) point(s) à examiner dans le bilan.",
+            "{} other item(s) to review in the report.",
             r.autres
         ));
     }
@@ -754,13 +782,62 @@ mod tests {
             score: 60,
             constats: vec![
                 alerte("Pare-feu", Niveau::Eleve, "Pare-feu coupé."),
-                alerte("SSH", Niveau::Moyen, "Connexion par mot de passe."),
+                alerte("SSH", Niveau::Critique, "Connexion par mot de passe."),
                 alerte("Accès à distance", Niveau::Eleve, "AnyDesk au démarrage."),
             ],
         };
         let ordre = dans_l_ordre(&audit, &priorite(Qui::Age, Raison::Virus));
         let categories: Vec<&str> = ordre.constats.iter().map(|c| c.categorie).collect();
-        assert_eq!(categories, ["Accès à distance", "Pare-feu", "SSH"]);
+        assert_eq!(categories, ["SSH", "Accès à distance", "Pare-feu"]);
         assert_eq!(ordre.score, 60);
+    }
+
+    #[test]
+    fn bilan_insuffisant_sans_feu_vert() {
+        let mut audit = Audit {
+            systeme: "test",
+            score: 100,
+            constats: vec![impossible("Antivirus", "absent")],
+        };
+        let r = resume(&audit.constats, None, &[]);
+        let (etat, texte) = conclusion(&audit, &r);
+        assert!(matches!(etat, Etat::Info) && texte.contains("insuffisant"));
+        audit.constats = vec![
+            ok("Pare-feu", "actif"),
+            ok("Antivirus", "actif"),
+            ok("Chiffrement", "actif"),
+        ];
+        let r = resume(&audit.constats, None, &[]);
+        assert!(matches!(conclusion(&audit, &r).0, Etat::Bon));
+        audit.constats.push(impossible("DNS", "absent"));
+        assert!(audit.fiable());
+        assert!(matches!(conclusion(&audit, &r).0, Etat::Info));
+    }
+
+    #[test]
+    fn categories_partielles() {
+        for cat in ["Bluetooth", "Wi-Fi", "Programmes", "Mises à jour"] {
+            assert!(resume(&[ok(cat, "ok")], None, &[]).bien.is_empty(), "{cat}");
+        }
+        assert_eq!(
+            resume(&[ok("Bluetooth", "ok"), ok("Wi-Fi", "ok")], None, &[]).bien,
+            [Point::Connu(Sujet::SansFil)]
+        );
+    }
+
+    #[test]
+    fn critiques_avant_les_bons_points() {
+        let mut c = vec![ok("Antivirus", "ok"), ok("Chiffrement", "ok")];
+        for cat in ["SSH", "Santé", "Comptes", "Pare-feu", "DNS", "Sauvegardes"] {
+            c.push(alerte(cat, Niveau::Critique, "alerte"));
+        }
+        let quatre = resume(&c[..6], None, &[]);
+        assert_eq!(quatre.a_faire.len(), 4);
+        assert_eq!(quatre.bien.len(), 1);
+        let r = resume(&c, None, &[]);
+        assert_eq!(r.a_faire.len(), 5);
+        assert_eq!(r.autres, 1);
+        assert_eq!(r.critiques_restants, 1);
+        assert!(r.bien.is_empty());
     }
 }
