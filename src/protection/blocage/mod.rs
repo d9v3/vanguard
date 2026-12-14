@@ -2176,6 +2176,7 @@ fn toute_la_suite(
     for (e, i) in &d.issues {
         let marque = match i {
             enchainer::Issue::Fait(_) | enchainer::Issue::AvecBloquer(_) => format!("  {VERT}✔{RESET} "),
+            enchainer::Issue::NonVerifie(_) => format!("  {}⚠{RESET} ", couleur(crate::risk::Niveau::Moyen)),
             enchainer::Issue::Saute(_) => format!("  {GRIS}–{RESET} "),
             enchainer::Issue::Echoue(_) => format!("  {}✖{RESET} ", couleur(crate::risk::Niveau::Eleve)),
         };

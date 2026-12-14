@@ -487,8 +487,19 @@ pub(crate) fn noter_blocage(
     blocage: Blocage,
     preuve: crate::protection::preuve::PreuveFaite,
 ) {
+    noter_resultat_blocage(commandes, reussi, true, blocage, preuve);
+}
+
+/// La pose décide de l'annulation. Le journal ne confirme la protection que si elle a été vérifiée.
+pub(crate) fn noter_resultat_blocage(
+    commandes: Vec<String>,
+    pose: bool,
+    verifie: bool,
+    blocage: Blocage,
+    preuve: crate::protection::preuve::PreuveFaite,
+) {
     use crate::modele::evenement::{Evenement, Genre, Source};
-    let mut ev = Evenement::action(Source::Blocage, &blocage.quoi, reussi, &commandes)
+    let mut ev = Evenement::action(Source::Blocage, &blocage.quoi, pose && verifie, &commandes)
         .cle(Some(&blocage.cle))
         .cause(preuve.evenement());
     if let Genre::Action {
@@ -504,7 +515,7 @@ pub(crate) fn noter_blocage(
     ecrire_blocage(
         &fichier(),
         commandes,
-        reussi,
+        pose,
         Blocage {
             preuve: preuve.en_preuve(),
             evenement,
@@ -1385,6 +1396,31 @@ mod tests {
             origine: None,
             preuve: None,
         }
+    }
+
+    #[test]
+    fn bilan_blocage_pose_non_verifie() {
+        use crate::modele::evenement::{Genre, Source};
+        use crate::protection::preuve::{Releve, relever};
+        let id = nouvel_id();
+        let b = blocage(
+            &id,
+            Some(Annulation::Commandes {
+                commandes: vec!["essai".into()],
+                port: None,
+                inverse: None,
+            }),
+        );
+        let preuve = relever(Releve::Rien, &b.cle, Source::Blocage);
+        noter_resultat_blocage(vec![], true, false, b, preuve);
+        let (_, b) = blocages_en_place().into_iter().find(|(_, b)| b.id == id).unwrap();
+        assert!(b.annulation.is_some());
+        assert!(
+            crate::modele::journal::lire()
+                .evenements
+                .iter()
+                .any(|e| matches!(&e.quoi, Genre::Action { blocage: Some(i), reussi: false, .. } if i == &id))
+        );
     }
 
     /// Garde-fou : chaque blocage est noté avec de quoi l'annuler, n'est jamais élagué tant qu'il est en place, et
