@@ -590,6 +590,12 @@ fn rendre_le_reseau(pid: Option<u32>) {
 fn reprendre_les_suspendus(pid: Option<u32>) {
     use suspension::Reprise;
     let r = suspension::reprendre(pid);
+    if let Some(texte) = &r.avertissement {
+        afficher_aligne("  ⚠ ", &affichable(texte), 4, "");
+        if r.faits.is_empty() {
+            return;
+        }
+    }
     if let Some((raison, nommes)) = &r.liste_refusee {
         let nommes = if nommes.is_empty() {
             String::new()
@@ -663,6 +669,11 @@ fn reprendre_les_suspendus(pid: Option<u32>) {
             Ok(Reprise::DejaRepris) => trp!(
                 "  {GRIS}·{RESET} Il tournait déjà (un autre programme l'avait repris) : {quoi}.",
                 "  {GRIS}·{RESET} It was already running (another program had resumed it): {quoi}."
+            ),
+            #[cfg(target_os = "linux")]
+            Ok(Reprise::Change) => trp!(
+                "  {eleve}⚠{RESET} Programme changé ou identité incertaine : {quoi}. Reprise non confirmée, entrée conservée.",
+                "  {eleve}⚠{RESET} Program changed or identity uncertain: {quoi}. Resume unconfirmed, entry kept."
             ),
             Ok(Reprise::Autre) => trp!(
                 "  {GRIS}·{RESET} Ce numéro est maintenant un autre programme : rien n'est touché ({quoi}).",

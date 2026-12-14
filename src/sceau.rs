@@ -139,6 +139,7 @@ pub(crate) const SURVEILLANCE_PASSE: &str = "surveillance-passe.txt";
 /// ou resuspendre un autre programme (la reprise relit toujours le programme du processus) ; changée, elle ne compte
 /// plus, et le bilan le dit.
 pub(crate) const SUSPENDUS: &str = "blocage-suspendus.json";
+pub(crate) const VERROU_SUSPENDUS: &str = "blocage-suspendus.verrou";
 /// Les programmes dont Vanguard a coupé le réseau (`protection::blocage::coupure`) : forgée, le bilan aurait tu un
 /// programme coupé, ou fait rendre le réseau à un autre (le retour relit toujours le processus) ; changée, elle ne
 /// compte plus, et le bilan le dit.
@@ -440,6 +441,10 @@ fn constat_verrou(dossier: &Path) -> Option<Constat> {
             .filter(|n| *n != crate::socle::nom_systeme(crate::historique::VERROU))
             .filter(|n| crate::socle::verrou_remplace(dossier, n)),
     );
+    // Les suspensions ne prennent que leur verrou du système.
+    if crate::socle::verrou_remplace(dossier, VERROU_SUSPENDUS) {
+        remplaces.push(VERROU_SUSPENDUS.to_string());
+    }
     let copies = crate::cache::verrous_remplaces(dossier);
     let des_copies = !copies.is_empty();
     remplaces.extend(copies);
@@ -471,6 +476,9 @@ fn constat_verrou(dossier: &Path) -> Option<Constat> {
                     "les changements de réglages (rien ne change sans ce verrou)",
                     "setting changes (nothing changes without this lock)"
                 ));
+            }
+            if remplaces.iter().any(|n| n == VERROU_SUSPENDUS) {
+                bases.push(tr!("le suivi des suspensions", "suspension tracking"));
             }
             if des_copies {
                 bases.push(tr!(
@@ -2004,6 +2012,7 @@ mod tests {
             ("reglages.verrou", "changements de réglages", "setting changes"),
             ("reglages.lock", "changements de réglages", "setting changes"),
             ("historique.verrou", "historique des bilans", "check history"),
+            (VERROU_SUSPENDUS, "suivi des suspensions", "suspension tracking"),
         ] {
             std::fs::create_dir(d.join(verrou)).unwrap();
             let c = constat_verrou(&d).unwrap();
