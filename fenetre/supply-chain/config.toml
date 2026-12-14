@@ -1007,17 +1007,17 @@ notes = "Seulement dans le Cargo.lock de vanguard-fenetre : pour un autre systè
 [[exemptions.serde]]
 version = "1.0.230"
 criteria = "safe-to-deploy"
-notes = "Remplace la 1.0.229 retirée du registre. Les relectures importées ne couvrent pas encore serde 1.0.230. Exemption limitée à ce numéro, à retirer dès que la relecture est disponible."
+notes = "La fenêtre lit les réponses JSON de Vanguard. Leur taille est bornée par lanceur::SORTIE_MAX et les lecteurs sont éprouvés par la cible de fuzzing fenetre_donnees. La 1.0.229 a été retirée du registre. Les relectures importées ne couvrent pas encore serde 1.0.230. Exemption limitée à ce numéro, à retirer dès que la relecture est disponible."
 
 [[exemptions.serde_core]]
 version = "1.0.230"
 criteria = "safe-to-deploy"
-notes = "Remplace la 1.0.229 retirée du registre. Les relectures importées ne couvrent pas encore serde_core 1.0.230. Exemption limitée à ce numéro, à retirer dès que la relecture est disponible."
+notes = "La fenêtre lit les réponses JSON de Vanguard. Leur taille est bornée par lanceur::SORTIE_MAX et les lecteurs sont éprouvés par la cible de fuzzing fenetre_donnees. La 1.0.229 a été retirée du registre. Les relectures importées ne couvrent pas encore serde_core 1.0.230. Exemption limitée à ce numéro, à retirer dès que la relecture est disponible."
 
 [[exemptions.serde_derive]]
 version = "1.0.230"
 criteria = "safe-to-deploy"
-notes = "Remplace la 1.0.229 retirée du registre. Les relectures importées ne couvrent pas encore serde_derive 1.0.230. Exemption limitée à ce numéro, à retirer dès que la relecture est disponible."
+notes = "La fenêtre lit les réponses JSON de Vanguard. Leur taille est bornée par lanceur::SORTIE_MAX et les lecteurs sont éprouvés par la cible de fuzzing fenetre_donnees. La 1.0.229 a été retirée du registre. Les relectures importées ne couvrent pas encore serde_derive 1.0.230. Exemption limitée à ce numéro, à retirer dès que la relecture est disponible."
 
 [[exemptions.serde_json]]
 version = "1.0.157"
