@@ -112,9 +112,21 @@ fn noter(m: &MiseEnPlace) {
 /// Les unités reprises sous le nouveau nom (`passage`) : leurs empreintes changent, la note suit pour que
 /// « Annuler » les retire encore.
 #[cfg(target_os = "linux")]
-pub(crate) fn reprendre_note(timer: &str, service: &str) {
-    let Ok(mut notes) = charger_dans(&dossier_notes()) else {
-        return;
+pub(crate) fn reprendre_note(timer: &str, service: &str) -> bool {
+    reprendre_note_dans(&dossier_notes(), timer, service)
+}
+
+#[cfg(target_os = "linux")]
+fn reprendre_note_dans(dossier: &Path, timer: &str, service: &str) -> bool {
+    use crate::sceau::Juge;
+    // Seule l'absence certaine autorise à poursuivre sans note d'annulation.
+    let mut notes: Notes = match crate::sceau::juge_dans(dossier, NOTES) {
+        Juge::Absent => return true,
+        Juge::Cru(o) => match serde_json::from_slice(&o) {
+            Ok(n) => n,
+            Err(_) => return false,
+        },
+        Juge::Douteux(..) | Juge::Illisible(_) => return false,
     };
     if let Some(MiseEnPlace::Systemd {
         empreinte_timer,
@@ -124,8 +136,9 @@ pub(crate) fn reprendre_note(timer: &str, service: &str) {
     {
         *empreinte_timer = empreinte(timer);
         *empreinte_service = empreinte(service);
-        let _ = ecrire_dans(&dossier_notes(), &notes);
+        return ecrire_dans(dossier, &notes).is_ok();
     }
+    true
 }
 
 /// La note de `dossier`, scellée.
@@ -2447,6 +2460,43 @@ mod tests {
             "le piège du témoin ne marche pas : l'essai ne prouve rien"
         );
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reprise_note_refusee() {
+        let d = crate::essais::temporaire().join(format!("reprise-note-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(reprendre_note_dans(&d, "t", "s"));
+        crate::sceau::ecrire_dans(&d, NOTES, b"{").unwrap();
+        assert!(!reprendre_note_dans(&d, "t", "s"));
+        let mut notes = Notes {
+            mise_en_place: Some(MiseEnPlace::Systemd {
+                date: "2026-01-01".into(),
+                destination: "/exemple".into(),
+                empreinte_timer: empreinte("avant"),
+                empreinte_service: empreinte("avant"),
+            }),
+        };
+        ecrire_dans(&d, &notes).unwrap();
+        let verrou = d.join("sceaux.verrou");
+        std::fs::remove_file(&verrou).unwrap();
+        std::fs::create_dir(&verrou).unwrap();
+        assert!(!reprendre_note_dans(&d, "t", "s"));
+        std::fs::remove_dir(&verrou).unwrap();
+        assert_eq!(charger_de(&d), notes);
+        assert!(reprendre_note_dans(&d, "t", "s"));
+        if let Some(MiseEnPlace::Systemd {
+            empreinte_timer,
+            empreinte_service,
+            ..
+        }) = &mut notes.mise_en_place
+        {
+            *empreinte_timer = empreinte("t");
+            *empreinte_service = empreinte("s");
+        }
+        assert_eq!(charger_de(&d), notes);
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
