@@ -1282,31 +1282,43 @@ enum Ecrit {
 
 /// Ajoute `entree` au journal de `dossier`, sinon (écriture impossible) à celui de `local` s'il est un autre dossier.
 fn ecrire_avec_repli(dossier: &std::path::Path, local: Option<&std::path::Path>, entree: &str) -> Ecrit {
-    if ajouter(&dossier.join(FICHIER), entree).is_ok() {
-        return Ecrit::Ici;
+    match ajouter(&dossier.join(FICHIER), entree) {
+        Ok(true) => return Ecrit::Ici,
+        Ok(false) => return Ecrit::Nulle,
+        Err(_) => {}
     }
     match local {
-        Some(l) if l != dossier && ajouter(&l.join(FICHIER), entree).is_ok() => Ecrit::Repli,
+        Some(l) if l != dossier && matches!(ajouter(&l.join(FICHIER), entree), Ok(true)) => Ecrit::Repli,
         _ => Ecrit::Nulle,
     }
 }
 
 /// Ajoute `entree` au fichier `chemin`. Le fichier lui-même : jamais la cible d'un lien, jamais un tube (ouvert en
 /// écriture, il attendait un lecteur pour toujours, et chaque erreur notée figeait Vanguard), jamais au-delà de
-/// `TAILLE_MAX` ; un tel fichier est laissé en silence (Ok), pas remplacé ailleurs.
-fn ajouter(chemin: &std::path::Path, entree: &str) -> std::io::Result<()> {
-    if std::fs::symlink_metadata(chemin).is_ok_and(|m| !m.file_type().is_file() || m.len() > TAILLE_MAX) {
-        return Ok(());
+/// `TAILLE_MAX` ; un fichier spécial est ignoré (Ok(false)), un journal plein permet le repli local.
+fn ajouter(chemin: &std::path::Path, entree: &str) -> std::io::Result<bool> {
+    if std::fs::symlink_metadata(chemin).is_ok_and(|m| !m.file_type().is_file()) {
+        return Ok(false);
     }
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    // Sous Windows, le verrou demande un accès en plus de l'ajout seul.
+    #[cfg(windows)]
+    options.read(true);
     let mut f = options.open(chemin)?;
     if !f.metadata()?.file_type().is_file() {
-        return Ok(());
+        return Ok(false);
     }
-    f.write_all(entree.as_bytes())
+    // Ne jamais attendre un autre rédacteur dans le crochet de panique.
+    f.try_lock()?;
+    let taille = f.metadata()?.len();
+    if taille.saturating_add(u64::try_from(entree.len()).unwrap_or(u64::MAX)) > TAILLE_MAX {
+        return Err(std::io::ErrorKind::FileTooLarge.into());
+    }
+    f.write_all(entree.as_bytes())?;
+    Ok(true)
 }
 
 thread_local! {
@@ -1358,7 +1370,7 @@ thread_local! {
 
 /// Lance `f` sous une garde (catch_unwind) : une panique n'arrête que `f`, et l'appelant en fait un résultat non
 /// vérifié (règle du bilan, domaine de l'audit du réseau, fichier analysé par YARA). Le crochet de panique, appelé
-/// avant que la garde ne la rattrape, le sait ainsi : pas de plantage affiché ni noté, le programme continue.
+/// avant que la garde ne la rattrape, le sait ainsi : l'erreur est notée sans afficher de plantage, le programme continue.
 pub fn rattraper<R>(f: impl FnOnce() -> R + std::panic::UnwindSafe) -> std::thread::Result<R> {
     GARDES.with(|g| g.set(g.get().saturating_add(1)));
     let resultat = std::panic::catch_unwind(f);
@@ -1452,6 +1464,31 @@ fn lieu_de(l: &std::panic::Location<'_>) -> Option<Lieu> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plafond_du_journal() {
+        let d = crate::essais::temporaire().join(format!("vanguard-plafond-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let chemin = d.join(FICHIER);
+        let f = std::fs::File::create(&chemin).unwrap();
+        f.set_len(TAILLE_MAX - 2).unwrap();
+        assert_eq!(ecrire_avec_repli(&d, None, "é"), Ecrit::Ici);
+        for taille in [TAILLE_MAX, TAILLE_MAX + 1, TAILLE_MAX - 1] {
+            f.set_len(taille).unwrap();
+            assert_eq!(ecrire_avec_repli(&d, None, "é"), Ecrit::Nulle);
+            assert_eq!(f.metadata().unwrap().len(), taille);
+        }
+        let local = d.join("local");
+        std::fs::create_dir(&local).unwrap();
+        assert_eq!(ecrire_avec_repli(&d, Some(&local), "é"), Ecrit::Repli);
+        assert_eq!(std::fs::read_to_string(local.join(FICHIER)).unwrap(), "é");
+        drop(f);
+        std::fs::remove_file(&chemin).unwrap();
+        std::fs::create_dir(&chemin).unwrap();
+        assert_eq!(ecrire_avec_repli(&d, Some(&local), "non"), Ecrit::Nulle);
+        assert_eq!(std::fs::read_to_string(local.join(FICHIER)).unwrap(), "é");
+        std::fs::remove_dir_all(d).unwrap();
+    }
 
     /// Ronde 5, bas : une maison n'est remplacée que suivie d'une barre, d'une espace, de « : », d'un guillemet ou
     /// de la fin ; « alice+bob » ou « alice's » sont un autre nom (valeurs inventées).
