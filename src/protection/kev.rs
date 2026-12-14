@@ -290,6 +290,13 @@ fn catalogue_et_age(coupure: Option<&str>) -> Result<Lu, Indisponible<Echec>> {
     catalogue_par(demande(), LIEU, FRAICHE, coupure, crate::cache::maintenant_signe())
 }
 
+fn manque(meme_hors_ligne: bool, phrase: String) -> Indisponible<Echec> {
+    Indisponible {
+        raison: Echec::echoue(LECTURE, phrase),
+        meme_hors_ligne,
+    }
+}
+
 /// `catalogue_et_age`, la demande, le lieu de la copie, l'âge où elle se redemande et l'heure donnés (les essais : un
 /// serveur local, un dossier jetable, une copie redemandée à chaque passe).
 fn catalogue_par(
@@ -300,11 +307,6 @@ fn catalogue_par(
     maintenant: i64,
 ) -> Result<Lu, Indisponible<Echec>> {
     use crate::protection::abuse_ch::Echec as Liste;
-    // Pas de copie, ou une copie seulement vieille : le réseau coupé l'explique. Le reste, non (`Indisponible`).
-    let manque = |meme_hors_ligne: bool, phrase: String| Indisponible {
-        raison: Echec::echoue(LECTURE, phrase),
-        meme_hors_ligne,
-    };
     let ((octets, age), refus) = match coupure {
         None => {
             let liste = crate::cache::liste_gardee(demande, lieu, fraiche, |o| analyser(o).is_some(), &GARDE);
@@ -337,21 +339,32 @@ fn catalogue_par(
             }
         },
     };
+    lire_copie(&octets, age, refus, maintenant)
+}
+
+fn lire_copie(
+    octets: &[u8],
+    age: Duration,
+    refus: Option<Invraisemblance>,
+    maintenant: i64,
+) -> Result<Lu, Indisponible<Echec>> {
+    // Le réseau coupé peut expliquer une copie périmée, jamais le refus
+    // d'une nouvelle liste. Le bilan d'Arch se fie à cette distinction.
+    let indisponible = |autre_cause: bool, raison: String| {
+        let Some(i) = refus else {
+            return manque(autre_cause, raison);
+        };
+        manque(true, trf!("{raison} ({})", "{raison} ({})", i.texte()))
+    };
     if age > TROP_VIEILLE {
         let vieille = tr!(
             "copie de plus d'un mois, rafraîchissement impossible",
             "copy more than a month old, could not refresh it"
         );
-        return Err(manque(
-            false,
-            match refus {
-                Some(i) => trf!("{vieille} ({})", "{vieille} ({})", i.texte()),
-                None => vieille.to_string(),
-            },
-        ));
+        return Err(indisponible(false, vieille.to_string()));
     }
     // L'âge de la liste chez la CISA ; une date au-delà de la marge d'horloge ne vaut rien (`None`, dit).
-    let age_source = date_de(&octets)
+    let age_source = date_de(octets)
         .filter(|d| *d <= crate::cache::limite_du_futur(maintenant))
         .map(|d| Duration::from_secs(u64::try_from(maintenant.saturating_sub(d)).unwrap_or(0)));
     // Une liste que la CISA n'a pas republiée depuis plus d'un mois, même copiée hier : comme une copie d'un mois.
@@ -360,7 +373,7 @@ fn catalogue_par(
     if let Some(a) = age_source.filter(|a| *a > TROP_VIEILLE) {
         let a_la_prise = a.saturating_sub(age);
         let figee = a_la_prise > SOURCE_FIGEE;
-        return Err(manque(
+        return Err(indisponible(
             figee,
             if figee {
                 figee_a_la_prise(a_la_prise)
@@ -373,7 +386,7 @@ fn catalogue_par(
             },
         ));
     }
-    analyser(&octets)
+    analyser(octets)
         .map(|failles| Lu {
             failles,
             age,
@@ -381,7 +394,7 @@ fn catalogue_par(
             refus,
         })
         .ok_or_else(|| {
-            manque(
+            indisponible(
                 true,
                 tr!(
                     "catalogue illisible (page d'un portail Wi-Fi ?)",
@@ -1086,6 +1099,38 @@ mod tests {
         catalogue_par(demande(), lieu, FRAICHE, None, ici)
             .map(Catalogue::de)
             .map_err(Indisponible::en_phrase)
+    }
+
+    fn copie_expiree(copie: u64, publication: u64, refus: Option<Invraisemblance>) -> Indisponible {
+        let date = chrono::DateTime::parse_from_rfc3339(DATE).unwrap().timestamp();
+        let octets = catalogue_invente(1, Some(1), Some(DATE));
+        let maintenant = date + i64::try_from(publication * 86_400).unwrap();
+        let Err(e) = lire_copie(&octets, Duration::from_hours(24 * copie), refus, maintenant) else {
+            panic!("catalogue périmé accepté");
+        };
+        e.en_phrase()
+    }
+
+    #[test]
+    fn refus_avec_copie_expiree() {
+        let refus = Invraisemblance::SousPlancher;
+        let e = copie_expiree(31, 32, Some(refus));
+        assert!(e.meme_hors_ligne);
+        assert!(e.raison.contains(&refus.texte()));
+        assert!(e.raison.contains(tr!("copie de plus", "copy more than")));
+        assert!(!copie_expiree(31, 32, None).meme_hors_ligne);
+    }
+
+    #[test]
+    fn refus_avec_publication_expiree() {
+        let refus = Invraisemblance::DateFuture;
+        for (copie, figee) in [(29, false), (2, true)] {
+            let e = copie_expiree(copie, 31, Some(refus));
+            assert!(e.meme_hors_ligne);
+            assert!(e.raison.contains(&refus.texte()));
+            assert_eq!(e.raison.contains(tr!("figée", "frozen")), figee);
+            assert_eq!(copie_expiree(copie, 31, None).meme_hors_ligne, figee);
+        }
     }
 
     /// Bloqué contre la copie gardée (recul, liste amputée) : la note dit depuis quand aucune liste n'est acceptée,
