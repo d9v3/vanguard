@@ -55,48 +55,48 @@ pub fn info_udp(port: u16) -> InfoPort {
             "DNS",
             Info,
             crate::tr!(
-                "Résout les noms : normal sur le routeur. Sur un autre appareil, à reconnaître (Pi-hole, serveur…).",
-                "Resolves names: normal on the router. On another device, make sure you know it (Pi-hole, server…)."
+                "Service DNS probable. Vérifiez si cet appareil doit résoudre les noms et pour quels clients.",
+                "This is likely a DNS service. Check whether this device should resolve names and for which clients."
             ),
         ),
         123 => (
             "NTP",
             Info,
             crate::tr!(
-                "Donne l'heure au réseau : sans danger.",
-                "Gives the time to the network: harmless."
+                "Service d’heure NTP probable. Vérifiez si cet appareil doit fournir l’heure et à quels clients.",
+                "This is likely an NTP time service. Check whether this device should serve time and to which clients."
             ),
         ),
         137 => (
             "NetBIOS",
             Moyen,
             crate::tr!(
-                "Vieux protocole Windows qui annonce le nom de l'appareil à tout le réseau. À couper s'il ne sert pas.",
-                "Old Windows protocol announcing the device name to the whole network. Turn it off if unused."
+                "Service NetBIOS probable. Vérifiez qui peut voir le nom de l’appareil. Désactivez le service s’il est inutile.",
+                "This is likely NetBIOS. Check who can see the device name. Turn the service off if unused."
             ),
         ),
         161 => (
             "SNMP",
             Eleve,
             crate::tr!(
-                "Répond avec le mot de passe par défaut « public » : livre sa configuration à tout le réseau, parfois la laisse modifier. Changez la communauté SNMP ou coupez SNMP dans l'appareil.",
-                "Answers with the default password “public”: gives its configuration to the whole network, sometimes lets it be changed. Change the SNMP community or turn SNMP off on the device."
+                "Service SNMP probable. Vérifiez les droits de lecture et d’écriture. Remplacez la communauté « public » si elle est active ou désactivez SNMP s’il est inutile.",
+                "This is likely SNMP. Check read and write permissions. Replace the “public” community if enabled or turn off SNMP if unused."
             ),
         ),
         1900 => (
             "SSDP / UPnP",
             Moyen,
             crate::tr!(
-                "Annonce l'appareil par UPnP ; sur le routeur, permet aux appareils d'ouvrir des ports vers Internet tout seuls. À couper s'il ne sert pas.",
-                "Announces the device over UPnP; on the router, lets devices open ports to the Internet by themselves. Turn it off if unused."
+                "Découverte UPnP probable. Vérifiez si le routeur autorise les ouvertures de ports automatiques. Désactivez cette fonction si elle est inutile.",
+                "This is likely UPnP discovery. Check whether the router allows automatic port forwarding. Turn it off if unused."
             ),
         ),
         5353 => (
             "mDNS (Bonjour)",
             Info,
             crate::tr!(
-                "Annonce ses services (AirPlay, imprimante, Chromecast) : normal sur un réseau domestique.",
-                "Announces its services (AirPlay, printer, Chromecast): normal on a home network."
+                "Découverte mDNS probable. Vérifiez quels services sont annoncés et qui peut les voir.",
+                "This is likely mDNS discovery. Check which services are advertised and who can see them."
             ),
         ),
         _ => (inconnu(), Info, ""),
@@ -152,18 +152,12 @@ pub fn info_port(port: u16) -> InfoPort {
             "SMTP",
             Moyen,
             crate::tr!(
-                "Serveur mail : vérifier qu'il n'est pas un relais ouvert.",
-                "Mail server: make sure it is not an open relay."
+                "Serveur de courriel probable. Vérifiez qui peut relayer du courrier et limitez ce droit aux utilisateurs autorisés.",
+                "This is likely a mail server. Check who can relay mail and restrict that permission to authorized users."
             ),
         ),
-        53 => (
-            "DNS",
-            Info,
-            crate::tr!(
-                "Normal sur le routeur ; suspect sur une autre machine.",
-                "Normal on the router; suspicious on another machine."
-            ),
-        ),
+        // Sur ces trois ports, la même présomption et le même niveau valent aussi pour l’audit local.
+        53 | 123 | 161 => return info_udp(port),
         80 | 81 => (
             "HTTP",
             Moyen,
@@ -242,8 +236,8 @@ pub fn info_port(port: u16) -> InfoPort {
             crate::tr!("Impression", "Printing"),
             Moyen,
             crate::tr!(
-                "Imprimante/CUPS : vérifier le firmware et l'accès admin.",
-                "Printer/CUPS: check the firmware and admin access."
+                "Service d’impression probable. Vérifiez qui peut imprimer ou administrer l’appareil et gardez son micrologiciel à jour.",
+                "This is likely a printing service. Check who can print or manage the device and keep its firmware up to date."
             ),
         ),
         548 => (
@@ -276,8 +270,8 @@ pub fn info_port(port: u16) -> InfoPort {
             "Proxy",
             Eleve,
             crate::tr!(
-                "Proxy ouvert : peut servir de rebond. Restreindre l'accès.",
-                "Open proxy: can be used as a relay. Restrict access."
+                "Serveur mandataire probable. Vérifiez qui peut s’en servir comme relais et limitez l’accès aux clients autorisés.",
+                "This is likely a proxy. Check who can use it as a relay and restrict access to authorized clients."
             ),
         ),
         1433 => (
@@ -480,8 +474,8 @@ pub fn info_port(port: u16) -> InfoPort {
             crate::tr!("Impression RAW", "RAW printing"),
             Moyen,
             crate::tr!(
-                "N'importe qui peut envoyer des impressions.",
-                "Anyone can send print jobs."
+                "Service d’impression RAW probable. Vérifiez qui peut imprimer et limitez l’accès aux appareils autorisés.",
+                "This is likely a RAW printing service. Check who can print and restrict access to authorized devices."
             ),
         ),
         9200 => (
@@ -546,25 +540,12 @@ pub fn info_port(port: u16) -> InfoPort {
                 "File transfer with no authentication at all. Disable it."
             ),
         ),
-        123 => (
-            "NTP",
-            Info,
-            crate::tr!("Synchronisation de l'heure.", "Time synchronization."),
-        ),
         137 | 138 => (
             "NetBIOS",
             Moyen,
             crate::tr!(
                 "Ancien partage Windows/Samba : à couper si inutile.",
                 "Old Windows/Samba sharing: turn it off if unused."
-            ),
-        ),
-        161 => (
-            "SNMP",
-            Eleve,
-            crate::tr!(
-                "Supervision réseau : avec la communauté « public », n'importe qui lit la configuration.",
-                "Network monitoring: with the “public” community, anyone can read the configuration."
             ),
         ),
         500 | 4500 => (
@@ -758,26 +739,68 @@ mod tests {
 
     #[test]
     fn chaque_port_scanne_a_son_service_et_son_conseil() {
-        // Un port de la liste scannée sans entrée dans la base serait montré « Inconnu », niveau moyen, à chaque scan.
-        for &port in PORTS_COURANTS {
-            let i = info_port(port);
-            assert_ne!(i.service, inconnu(), "port {port} scanné sans service connu");
-            assert!(!i.conseil.is_empty(), "port {port} sans conseil");
-            let en = crate::langue::en_anglais(|| info_port(port));
-            assert_ne!(
-                en.service,
-                crate::langue::en_anglais(inconnu),
-                "port {port} sans service en anglais"
+        let verifier = |ports: &[u16], info: fn(u16) -> InfoPort| {
+            for &port in ports {
+                let fr = crate::langue::en_francais(|| info(port));
+                let en = crate::langue::en_anglais(|| info(port));
+                assert_ne!(fr.service, crate::langue::en_francais(inconnu), "port {port}");
+                assert_ne!(en.service, crate::langue::en_anglais(inconnu), "port {port}");
+                assert!(!fr.conseil.trim().is_empty(), "port {port} sans conseil français");
+                assert!(!en.conseil.trim().is_empty(), "port {port} sans conseil anglais");
+                assert_eq!(en.niveau, fr.niveau, "le niveau du port {port} dépend de la langue");
+            }
+        };
+        verifier(PORTS_COURANTS, info_port);
+        verifier(PORTS_UDP, info_udp);
+    }
+
+    #[test]
+    fn la_reponse_udp_ne_certifie_ni_la_securite_ni_les_droits() {
+        for (port, niveau) in [
+            (53, Niveau::Info),
+            (123, Niveau::Info),
+            (137, Niveau::Moyen),
+            (161, Niveau::Eleve),
+            (1900, Niveau::Moyen),
+            (5353, Niveau::Info),
+        ] {
+            let fr = crate::langue::en_francais(|| info_udp(port));
+            let en = crate::langue::en_anglais(|| info_udp(port));
+            assert_eq!(fr.niveau, niveau);
+            assert!(
+                fr.conseil.contains("probable") && fr.conseil.contains("Vérifiez"),
+                "{port} FR"
             );
-            assert_eq!(
-                en.niveau, i.niveau,
-                "port {port} : le niveau ne dépend pas de la langue"
+            assert!(
+                en.conseil.contains("likely") && en.conseil.contains("Check"),
+                "{port} EN"
             );
+            assert!(!fr.conseil.contains("sans danger") && !en.conseil.contains("harmless"));
         }
-        for &port in PORTS_UDP {
-            let i = info_udp(port);
-            assert_ne!(i.service, inconnu(), "port UDP {port} sondé sans service connu");
-            assert!(!i.conseil.is_empty(), "port UDP {port} sans conseil");
+    }
+
+    #[test]
+    fn un_numero_de_port_ne_prouve_pas_qui_peut_utiliser_le_service() {
+        use Niveau::{Eleve, Moyen};
+        for (port, niveau, droit, right) in [
+            (25, Moyen, "relayer", "relay"),
+            (1080, Eleve, "relais", "relay"),
+            (3128, Eleve, "relais", "relay"),
+            (515, Moyen, "imprimer", "print"),
+            (631, Moyen, "imprimer", "print"),
+            (9100, Moyen, "imprimer", "print"),
+            (161, Eleve, "lecture", "read"),
+        ] {
+            let fr = crate::langue::en_francais(|| info_port(port));
+            let en = crate::langue::en_anglais(|| info_port(port));
+            assert_eq!((fr.niveau, en.niveau), (niveau, niveau));
+            assert!(
+                fr.conseil.contains("probable") && fr.conseil.contains(droit),
+                "{port} FR"
+            );
+            assert!(en.conseil.contains("likely") && en.conseil.contains(right), "{port} EN");
+            assert!(!fr.conseil.contains("Proxy ouvert") && !en.conseil.contains("Open proxy"));
+            assert!(!fr.conseil.contains("N'importe qui") && !en.conseil.contains("Anyone can"));
         }
     }
 
