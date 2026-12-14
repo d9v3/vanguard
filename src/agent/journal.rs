@@ -100,7 +100,21 @@ pub(crate) fn lire_de(octets: &[u8], h: Hacher) -> Lu {
 /// chaînés ; les plus vieilles lignes partent jusqu'à tenir dans 1 Mio.
 pub(crate) fn ajouter(mut entrees: Vec<Entree>, faits: &[Fait], quand: i64, h: Hacher) -> Vec<u8> {
     let limite = quand.saturating_sub(JOURS_GARDES.saturating_mul(86_400));
-    entrees.retain(|e| e.quand >= limite);
+    // Après un recul de l'horloge, une ligne peut expirer au milieu. Sur cette chaîne déjà vérifiée,
+    // refaire les liens touchés sans perdre les faits récents ni changer leurs dates. La première ligne
+    // gardée conserve son empreinte, même si la précédente est partie.
+    let mut precedent = None;
+    entrees.retain_mut(|e| {
+        if e.quand < limite {
+            return false;
+        }
+        if precedent.is_some() && e.precedent != precedent {
+            e.precedent = precedent;
+            e.empreinte = empreinte_de(h, e.quand, &e.fait, precedent.as_ref());
+        }
+        precedent = Some(e.empreinte);
+        true
+    });
     for f in faits {
         let precedent = entrees.last().map(|e| e.empreinte);
         entrees.push(Entree {
@@ -185,6 +199,36 @@ mod tests {
         let lu = lire_de(&std::fs::read(chemin).unwrap(), sha);
         assert!(lu.intact() && lu.entrees.len() == 2, "{lu:?}");
         assert_eq!(lu.entrees[1].fait, Fait::ToutRemis);
+    }
+
+    #[test]
+    fn recul_de_l_horloge_garde_une_suite_intacte() {
+        let mut octets = Vec::new();
+        for jour in [10, 8, 11, 12] {
+            octets = ajouter(lire_de(&octets, h).entrees, &[Fait::ToutRemis], jour * 86_400, h);
+        }
+        let avant = lire_de(&octets, h);
+        let apres = lire_de(&ajouter(avant.entrees.clone(), &[fait(1)], 99 * 86_400, h), h);
+        assert!(apres.intact());
+        assert_eq!(apres.entrees.len(), 4);
+        assert_eq!(apres.entrees[0], avant.entrees[0]);
+        for (e, jour) in apres.entrees.iter().zip([10, 11, 12, 99]) {
+            assert_eq!(e.quand, jour * 86_400);
+        }
+        assert_eq!(apres.entrees[3].fait, fait(1));
+    }
+
+    #[test]
+    fn derniere_ligne_expiree_preserve_les_precedentes_jusqua_la_limite() {
+        let mut octets = Vec::new();
+        for jour in [9, 10, 8] {
+            octets = ajouter(lire_de(&octets, h).entrees, &[Fait::ToutRemis], jour * 86_400, h);
+        }
+        let avant = lire_de(&octets, h);
+        let apres = lire_de(&ajouter(avant.entrees.clone(), &[fait(1)], 99 * 86_400, h), h);
+        assert!(apres.intact());
+        assert_eq!(apres.entrees.len(), 3);
+        assert_eq!(apres.entrees[..2], avant.entrees[..2]);
     }
 
     #[test]
