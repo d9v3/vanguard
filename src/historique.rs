@@ -949,23 +949,42 @@ fn meme_entree(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
     }
 }
 
-/// Un problème sans ses nombres (« 3 mises à jour » et « 4 mises à jour » sont le même problème).
-fn cle(probleme: &str) -> String {
-    probleme
-        .chars()
-        .map(|c| if c.is_ascii_digit() { '#' } else { c })
-        .collect()
+/// Comparaison historique seulement. Les chiffres d'un port, d'une règle ou d'un produit
+/// font partie de son identité. Seules les versions des logiciels périmés peuvent varier.
+fn memes_cles(x: &str, y: &str) -> bool {
+    if x == y {
+        return true;
+    }
+    let (Some((a, gauche)), Some((b, droite))) = (x.split_once("|perimes:"), y.split_once("|perimes:")) else {
+        return false;
+    };
+    fn produit(s: &str) -> &str {
+        match s.split_once('@') {
+            Some((nom, version)) if !nom.is_empty() && !version.is_empty() => nom,
+            _ => s,
+        }
+    }
+    a == b && gauche.split(',').map(produit).eq(droite.split(',').map(produit))
 }
 
-/// Deux problèmes sont-ils le même ? Par leur clé quand les deux en ont une crue (changer de langue ou de tournure ne
-/// fait rien), sinon par leur texte, l'une comme l'autre sans ses nombres : un bilan d'avant les clés se compare
-/// encore au suivant, sans faire de tout un « nouveau » ; un logiciel dont la version change sans être à jour
-/// (« perimes:chrome@150.0.1.2 » puis « @150.0.1.9 ») reste le même problème, pas un « réglé » suivi d'un
-/// « nouveau ». L'apprentissage, lui, garde la clé exacte : déclarer normale une version ne tait pas la suivante.
+/// Anciens bilans sans clé : ignorer uniquement un compteur de mises à jour reconnu.
+fn compteur(texte: &str) -> Option<(&str, &str)> {
+    let (categorie, message) = texte.split_once(" : ")?;
+    let (nombre, suite) = message.split_once(' ')?;
+    if nombre.is_empty() || !nombre.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    matches!(
+        suite.trim_end_matches('.'),
+        "mises à jour en attente" | "pending updates" | "mise(s) à jour en attente" | "update(s) pending"
+    )
+    .then_some((categorie, suite))
+}
+
 fn meme_probleme(a: (&str, Option<&str>), b: (&str, Option<&str>)) -> bool {
     match (a.1, b.1) {
-        (Some(x), Some(y)) => cle(x) == cle(y),
-        _ => cle(a.0) == cle(b.0),
+        (Some(x), Some(y)) => memes_cles(x, y),
+        _ => a.0 == b.0 || compteur(a.0).is_some_and(|c| Some(c) == compteur(b.0)),
     }
 }
 
@@ -1181,6 +1200,23 @@ fn esc_court(date: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identifiants_et_compteurs() {
+        assert!(!meme_probleme(
+            ("a", Some("LNX-RES-001|port:8080/tcp")),
+            ("a", Some("LNX-RES-001|port:8081/tcp"))
+        ));
+        assert!(!meme_probleme(("Ports : 8080/tcp", None), ("Ports : 8081/tcp", None)));
+        assert!(meme_probleme(
+            ("Mises à jour : 9 mises à jour en attente.", None),
+            ("Mises à jour : 10 mises à jour en attente.", None)
+        ));
+        assert!(!meme_probleme(
+            ("a", Some("WIN-MAJ-002|perimes:outil2@1")),
+            ("a", Some("WIN-MAJ-002|perimes:outil3@1"))
+        ));
+    }
 
     fn b(machine: u32, problemes: &[&str]) -> Bilan {
         Bilan {
@@ -2150,8 +2186,11 @@ mod tests {
         let tous = deux_bilans_a_cles();
         assert_eq!(differences(&tous[0], &tous[1]), (vec![], vec![]));
         assert!(meme_probleme(
-            ("a : 3 x", None),
-            ("a : 4 x", Some("LNX-RES-001|port:22/tcp"))
+            ("Mises à jour : 3 mises à jour en attente.", None),
+            (
+                "Mises à jour : 4 mises à jour en attente.",
+                Some("LNX-MAJ-001|maj:systeme")
+            )
         ));
         assert!(!meme_probleme(
             ("Ports en écoute : 22/tcp", Some("LNX-RES-001|port:22/tcp")),
