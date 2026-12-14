@@ -1126,6 +1126,31 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn esr_illisible_ne_prouve_pas_la_fin_de_sa_branche() {
+        use crate::protection::perimes::sources::{Copie, SOURCES};
+        let source = SOURCES.iter().find(|s| s.id == "mozilla").unwrap();
+        let i = installe(Produit::Firefox, "115.43.1esr", Branche::Esr, Plateforme::X64);
+        let juger_liste = |valeur: &str| {
+            let json = format!(
+                r#"{{"LATEST_FIREFOX_VERSION":"158.0.1","FIREFOX_ESR":"153.5.1esr","FIREFOX_ESR115":{valeur}}}"#
+            );
+            let copie = Copie {
+                octets: json.into_bytes(),
+                age: Duration::from_hours(1),
+                manque: None,
+            };
+            let releve = Releve {
+                sources: vec![(source, Ok(copie))],
+            };
+            let f = Faits::de(&releve, Systeme::Windows, faits(Systeme::Windows).maintenant);
+            juger(&i, &f)
+        };
+        assert!(est_a_jour(&juger_liste(r#""115.43.1esr""#)));
+        assert!(est_depassee(&juger_liste(r#""115.43.2esr""#)));
+        assert!(matches!(juger_liste("115"), Verdict::NonVerifie(_)));
+    }
+
     /// Les faits d'un relevé : chaque copie lue par son lecteur, la raison d'une source manquante gardée.
     #[test]
     fn faits_d_un_releve() {
