@@ -46,13 +46,12 @@ enum SecondAvis {
     Coupe,
     /// Windows : le second avis est Microsoft Defender, clamscan n'est pas lancé.
     Defender,
+    Vanguard,
 }
 
 /// Ce que l'écran a relevé, lu une fois puis mis en mots par `lignes` (pure, essayée).
 struct Releve {
     moteur: String,
-    /// Windows : Defender coupé sans choix noté, ou son état illisible (`PlaceDuMoteur::NonVerifie`).
-    manque_du_moteur: Option<String>,
     /// L'âge des copies gardées de MalwareBazaar : liste complète, récentes (48 heures).
     complete: Option<Duration>,
     recentes: Option<Duration>,
@@ -62,7 +61,8 @@ struct Releve {
     commit_yara: Option<&'static str>,
     second_avis: SecondAvis,
     pua: bool,
-    temps_reel: String,
+    /// État vérifié et phrase tirés de la même observation, y compris en cas de pause.
+    temps_reel: (bool, String),
 }
 
 /// L'écran entier.
@@ -117,19 +117,25 @@ pub(crate) fn montrer(detail: Detail) {
 pub(crate) fn json() {
     let debut = (chrono::Utc::now(), std::time::Instant::now());
     let r = relever();
-    let maintenant = chrono::Local::now();
-    let section_des_bases = tr!("Bases et leur date", "Databases and their date");
-    let notes = lignes(&r, maintenant)
-        .into_iter()
-        .filter(|(nom, _)| *nom != section_des_bases)
-        .flat_map(|(nom, l)| l.into_iter().map(move |l| trf!("{nom} : {l}", "{nom}: {l}")))
-        .collect();
-    let etat = resultat::Etat {
-        bases: bases(&r, maintenant),
-        notes,
-        manques: r.manque_du_moteur.into_iter().collect(),
-    };
+    let etat = etat_json(r, chrono::Local::now());
     println!("{}", crate::modele::resultat::json(&resultat::resultat(&etat, debut)));
+}
+
+fn etat_json(r: Releve, maintenant: chrono::DateTime<chrono::Local>) -> resultat::Etat {
+    let mut etat = resultat::Etat {
+        bases: bases(&r, maintenant),
+        notes: informations(&r)
+            .into_iter()
+            .flat_map(|(nom, l)| l.into_iter().map(move |l| trf!("{nom} : {l}", "{nom}: {l}")))
+            .collect(),
+        manques: Vec::new(),
+    };
+    if r.temps_reel.0 {
+        etat.notes.push(r.temps_reel.1);
+    } else {
+        etat.manques.push(r.temps_reel.1);
+    }
+    etat
 }
 
 fn relever() -> Releve {
@@ -145,19 +151,19 @@ fn relever() -> Releve {
     } else {
         SecondAvis::Absent
     };
-    #[cfg(windows)]
-    let second_avis = SecondAvis::Defender;
     #[cfg(unix)]
-    let manque_du_moteur = None;
+    let (moteur, temps_reel) = (moteur(), crate::machine::linux::veilleur::etat_des_fichiers());
     #[cfg(windows)]
-    let manque_du_moteur = {
-        use crate::protection::antivirus::PlaceDuMoteur;
-        let place = crate::protection::antivirus::place_actuelle();
-        (place == PlaceDuMoteur::NonVerifie).then(|| place.ce_qui_manque().to_string())
+    let (moteur, second_avis, temps_reel) = {
+        let (place, actif) = crate::protection::antivirus::place_et_temps_reel();
+        (
+            moteur_windows(place),
+            avis_windows(place),
+            temps_reel_windows(place, actif),
+        )
     };
     Releve {
-        moteur: moteur(),
-        manque_du_moteur,
+        moteur,
         complete: cache(("malwarebazaar", "complete.zip")),
         recentes: cache(("malwarebazaar", "recentes.txt")),
         clamav: base::en_tetes().map_err(|r| r.to_string()),
@@ -165,7 +171,7 @@ fn relever() -> Releve {
         commit_yara: crate::protection::yara::commit_des_regles(),
         second_avis,
         pua: crate::parametres::pua(),
-        temps_reel: temps_reel(),
+        temps_reel,
     }
 }
 
@@ -178,42 +184,63 @@ fn moteur() -> String {
     .to_string()
 }
 
-#[cfg(windows)]
-fn moteur() -> String {
-    use crate::protection::antivirus::PlaceDuMoteur;
-    let place = crate::protection::antivirus::place_actuelle();
-    let mut t = match place {
-        PlaceDuMoteur::SecondAvis => tr!(
-            "Microsoft Defender protège en temps réel et analyse d'abord ; le moteur de Vanguard (empreintes, règles YARA, base ClamAV installée, heuristiques) donne un second avis à chaque analyse.",
-            "Microsoft Defender protects in real time and scans first; the Vanguard engine (fingerprints, YARA rules, installed ClamAV database, heuristics) gives a second opinion on each scan."
-        )
-        .to_string(),
-        PlaceDuMoteur::Principal | PlaceDuMoteur::NonVerifie => tr!(
-            "Le moteur de Vanguard analyse d'abord (empreintes, règles YARA, base ClamAV installée, heuristiques) ; Defender donne un second avis, à la demande.",
-            "The Vanguard engine scans first (fingerprints, YARA rules, installed ClamAV database, heuristics); Defender gives a second opinion, on demand."
-        )
-        .to_string(),
-    };
-    let manque = place.ce_qui_manque();
-    if !manque.is_empty() {
-        t.push(' ');
-        t.push_str(manque);
+#[cfg(any(windows, test))]
+use crate::protection::antivirus::PlaceDuMoteur;
+
+#[cfg(any(windows, test))]
+fn avis_windows(place: PlaceDuMoteur) -> SecondAvis {
+    match place {
+        PlaceDuMoteur::SecondAvis => SecondAvis::Vanguard,
+        PlaceDuMoteur::Principal | PlaceDuMoteur::NonVerifie => SecondAvis::Defender,
     }
-    t
+}
+
+#[cfg(any(windows, test))]
+fn moteur_windows(place: PlaceDuMoteur) -> String {
+    match place {
+        PlaceDuMoteur::SecondAvis => tr!(
+            "Microsoft Defender analyse d'abord à la demande. Le moteur de Vanguard donne un second avis avec les empreintes, les règles YARA, la base ClamAV installée et les heuristiques.",
+            "Microsoft Defender scans first on demand. The Vanguard engine gives a second opinion using fingerprints, YARA rules, the installed ClamAV database and heuristics."
+        ),
+        PlaceDuMoteur::Principal | PlaceDuMoteur::NonVerifie => tr!(
+            "Le moteur de Vanguard analyse d'abord avec les empreintes, les règles YARA, la base ClamAV installée et les heuristiques.",
+            "The Vanguard engine scans first using fingerprints, YARA rules, the installed ClamAV database and heuristics."
+        ),
+    }.into()
+}
+
+#[cfg(any(windows, test))]
+fn temps_reel_windows(place: PlaceDuMoteur, actif: bool) -> (bool, String) {
+    match place {
+        PlaceDuMoteur::SecondAvis if actif => (
+            true,
+            tr!(
+                "Protection en temps réel de Microsoft Defender active.",
+                "Microsoft Defender real-time protection is on."
+            )
+            .into(),
+        ),
+        PlaceDuMoteur::SecondAvis => (
+            false,
+            tr!(
+                "Defender est en mode passif. La protection en temps réel d'un autre antivirus n'est pas vérifiée ici.",
+                "Defender is in passive mode. Real-time protection by another antivirus is not verified here."
+            )
+            .into(),
+        ),
+        _ => (false, place.ce_qui_manque().into()),
+    }
 }
 
 #[cfg(target_os = "linux")]
 pub(crate) fn temps_reel() -> String {
-    crate::machine::linux::veilleur::phrase_des_fichiers()
+    crate::machine::linux::veilleur::etat_des_fichiers().1
 }
 
 #[cfg(windows)]
 pub(crate) fn temps_reel() -> String {
-    tr!(
-        "Temps réel des fichiers : celui de Microsoft Defender. Celui de Vanguard n'existe pas encore sous Windows.",
-        "Real-time file scanning: Microsoft Defender's. Vanguard's does not exist on Windows yet."
-    )
-    .to_string()
+    let (place, actif) = crate::protection::antivirus::place_et_temps_reel();
+    temps_reel_windows(place, actif).1
 }
 
 /// La date d'une copie de `age`, vue `maintenant` (« 07/11/2026 »).
@@ -224,8 +251,7 @@ fn date_d_age(age: Duration, maintenant: chrono::DateTime<chrono::Local>) -> Str
         .map_or_else(|| "?".to_string(), |d| d.format("%d/%m/%Y").to_string())
 }
 
-/// Les lignes des bases, chacune avec son jugement : `true` quand la source est là, lisible, entière et à jour ;
-/// `false` : le moteur analyse sans elle, ou sans sa part récente (non vérifié pour `--json`).
+/// Les contrôles de l'écran portent sur les dates des copies, les en-têtes ClamAV et les règles YARA.
 fn bases(r: &Releve, maintenant: chrono::DateTime<chrono::Local>) -> Vec<(bool, String)> {
     let mut bases = Vec::new();
     bases.push(match (r.complete, r.recentes) {
@@ -240,16 +266,16 @@ fn bases(r: &Releve, maintenant: chrono::DateTime<chrono::Local>) -> Vec<(bool, 
         (c, rec) => {
             let date = |a: Option<Duration>| {
                 a.map_or_else(
-                    || tr!("aucune", "none").to_string(),
-                    |a| date_d_age(a, maintenant),
+                    || tr!("absente", "missing").to_string(),
+                    |a| trf!("du {}", "from {}", date_d_age(a, maintenant)),
                 )
             };
             let a_jour = c.is_some_and(|a| a <= SEMAINE) && rec.is_some_and(|a| a <= JOUR);
             (
                 a_jour,
                 trf!(
-                    "MalwareBazaar : liste complète du {}, récentes (48 heures) du {}.",
-                    "MalwareBazaar: full list from {}, recent ones (48 hours) from {}.",
+                    "MalwareBazaar : liste complète {}, copie récente (48 heures) {}.",
+                    "MalwareBazaar: full list {}, recent ones (48 hours) {}.",
                     date(c),
                     date(rec)
                 ),
@@ -258,17 +284,27 @@ fn bases(r: &Releve, maintenant: chrono::DateTime<chrono::Local>) -> Vec<(bool, 
     });
     match &r.clamav {
         Ok(a) => {
-            let lisible = !a.bases.is_empty() && a.bases.iter().all(|(_, e)| e.is_some());
+            let lisible = a.bases.iter().all(|(_, e)| e.is_some());
+            let principale = entete_retenu(a, "main").is_some_and(|e| e.signatures > 0);
             let recente = daily_recente(a, maintenant);
             let mut ligne = base_clamav(a);
-            if lisible && !recente {
-                ligne.push(' ');
+            ligne.push_str(tr!(
+                " En-têtes seulement, signatures non vérifiées.",
+                " Headers only, signatures not verified."
+            ));
+            if !principale {
                 ligne.push_str(tr!(
-                    "Sa partie daily a plus d'une semaine, ou pas de date lisible : freshclam ne la met plus à jour.",
-                    "Its daily part is more than a week old, or has no readable date: freshclam no longer updates it."
+                    " Partie main absente, vide ou illisible.",
+                    " The main part is missing, empty or unreadable."
                 ));
             }
-            bases.push((lisible && recente, ligne));
+            if !recente {
+                ligne.push_str(tr!(
+                    " Partie daily absente, vide, illisible, datée du futur ou de plus d'une semaine.",
+                    " The daily part is missing, empty, unreadable, dated in the future or over a week old."
+                ));
+            }
+            bases.push((lisible && principale && recente, ligne));
         }
         Err(raison) => bases.push((
             false,
@@ -310,6 +346,14 @@ fn bases(r: &Releve, maintenant: chrono::DateTime<chrono::Local>) -> Vec<(bool, 
 /// Les sections de l'écran et leurs lignes (à envelopper), d'après `r`, à la date `maintenant`.
 fn lignes(r: &Releve, maintenant: chrono::DateTime<chrono::Local>) -> Vec<(&'static str, Vec<String>)> {
     let bases: Vec<String> = bases(r, maintenant).into_iter().map(|(_, l)| l).collect();
+    let mut sections = informations(r);
+    sections.insert(1, (tr!("Bases et leur date", "Databases and their date"), bases));
+    sections.push((tr!("Temps réel", "Real time"), vec![r.temps_reel.1.clone()]));
+    sections
+}
+
+/// Les notes descriptives sont indépendantes du verdict et de la langue choisie.
+fn informations(r: &Releve) -> Vec<(&'static str, Vec<String>)> {
     let mut non_lus = vec![
         tr!(
             "Formats reconnus mais pas ouverts (7z, RAR, CAB, ISO, PDF, xz, zstd…) : le fichier est dit « non vérifié », jamais sain. clamscan, en second avis, ouvre 7z et RAR.",
@@ -339,9 +383,13 @@ fn lignes(r: &Releve, maintenant: chrono::DateTime<chrono::Local>) -> Vec<(&'sta
             "Second avis ClamAV (clamscan) : non, votre choix. Ce que clamscan lit de plus (bytecode, 7z, RAR) n'est pas vérifié.",
             "ClamAV second opinion (clamscan): no, your choice. What clamscan reads on top (bytecode, 7z, RAR) is not checked."
         ),
+        SecondAvis::Vanguard => tr!(
+            "Second avis : Vanguard, après Microsoft Defender.",
+            "Second opinion: Vanguard, after Microsoft Defender."
+        ),
         SecondAvis::Defender => tr!(
-            "Second avis : Microsoft Defender ; clamscan n'est pas lancé sous Windows.",
-            "Second opinion: Microsoft Defender; clamscan is not run on Windows."
+            "Second avis : Microsoft Defender, à la demande.",
+            "Second opinion: Microsoft Defender, on demand."
         ),
     };
     let pua = if r.pua {
@@ -355,13 +403,19 @@ fn lignes(r: &Releve, maintenant: chrono::DateTime<chrono::Local>) -> Vec<(&'sta
             "Unwanted programs (PUA): skipped, as by default."
         )
     };
-    let changer = tr!(
-        "Les changer : vanguard parametres second-avis oui|non, vanguard parametres pua oui|non, ou le menu Paramètres.",
-        "Change them: vanguard settings second-opinion yes|no, vanguard settings pua yes|no, or the Settings menu."
-    );
+    let changer = if matches!(r.second_avis, SecondAvis::Vanguard | SecondAvis::Defender) {
+        tr!(
+            "Pour changer le choix des PUA, utilisez vanguard parametres pua oui|non ou le menu Paramètres.",
+            "To change the PUA setting, use vanguard settings pua yes|no or the Settings menu."
+        )
+    } else {
+        tr!(
+            "Les changer : vanguard parametres second-avis oui|non, vanguard parametres pua oui|non, ou le menu Paramètres.",
+            "Change them: vanguard settings second-opinion yes|no, vanguard settings pua yes|no, or the Settings menu."
+        )
+    };
     vec![
         (tr!("Moteur", "Engine"), vec![r.moteur.clone()]),
-        (tr!("Bases et leur date", "Databases and their date"), bases),
         (
             tr!("Ce que le moteur ne lit pas", "What the engine does not read"),
             non_lus,
@@ -370,23 +424,27 @@ fn lignes(r: &Releve, maintenant: chrono::DateTime<chrono::Local>) -> Vec<(&'sta
             tr!("Vos choix", "Your choices"),
             vec![second.to_string(), pua.to_string(), changer.to_string()],
         ),
-        (tr!("Temps réel", "Real time"), vec![r.temps_reel.clone()]),
     ]
 }
 
-/// La base ClamAV installée, d'après ses en-têtes : chaque .cvd et .cld, sa version et sa date ; les fichiers à part.
-/// La partie daily (daily.cvd ou daily.cld) a moins d'une semaine : freshclam la refait plusieurs fois par jour, et
-/// une base qu'il ne met plus à jour lit ses en-têtes sans reconnaître ce qui est sorti depuis. Sa date est celle de
-/// l'en-tête (« 07 Nov 2026 06-24 +0000 ») ; une date illisible ou dans le futur n'est pas « récente ».
+/// Comme le chargeur de ClamAV, préférer la plus grande version et, à égalité, le premier nom dans l'ordre.
+/// Un vieux fichier resté à côté ne doit ni rajeunir ni vieillir celui qui servira.
+fn entete_retenu<'a>(a: &'a Apercu, partie: &str) -> Option<&'a crate::protection::clamav::cvd::EnTete> {
+    a.bases
+        .iter()
+        .rev()
+        .filter(|(nom, _)| nom.rsplit_once('.').is_some_and(|(racine, _)| racine == partie))
+        .filter_map(|(_, e)| e.as_ref())
+        .max_by_key(|e| e.version)
+}
+
 fn daily_recente(a: &Apercu, maintenant: chrono::DateTime<chrono::Local>) -> bool {
-    a.bases.iter().any(|(nom, e)| {
-        (nom == "daily.cvd" || nom == "daily.cld")
-            && e.as_ref().is_some_and(|e| {
-                chrono::DateTime::parse_from_str(e.date.trim(), "%d %b %Y %H-%M %z").is_ok_and(|d| {
-                    let age = maintenant.signed_duration_since(d);
-                    age >= chrono::Duration::zero()
-                        && chrono::Duration::from_std(SEMAINE).is_ok_and(|semaine| age <= semaine)
-                })
+    entete_retenu(a, "daily").is_some_and(|e| {
+        e.signatures > 0
+            && chrono::DateTime::parse_from_str(e.date.trim(), "%d %b %Y %H-%M %z").is_ok_and(|d| {
+                let age = maintenant.signed_duration_since(d);
+                age >= chrono::Duration::zero()
+                    && chrono::Duration::from_std(SEMAINE).is_ok_and(|semaine| age <= semaine)
             })
     })
 }
@@ -569,7 +627,6 @@ mod tests {
     fn releve(clamav: Result<Apercu, String>) -> Releve {
         Releve {
             moteur: "moteur".into(),
-            manque_du_moteur: None,
             complete: Some(Duration::from_hours(48)),
             recentes: None,
             clamav,
@@ -577,7 +634,7 @@ mod tests {
             commit_yara: Some("e0a0be54aa1e"),
             second_avis: SecondAvis::Absent,
             pua: false,
-            temps_reel: "Temps réel des fichiers : arrêté.".into(),
+            temps_reel: (false, "Temps réel des fichiers : arrêté.".into()),
         }
     }
 
@@ -612,7 +669,7 @@ mod tests {
         for attendu in [
             "Moteur",
             "liste complète du 07/11/2026",
-            "récentes (48 heures) du aucune",
+            "copie récente (48 heures) absente",
             "main.cvd version 62 du 07 Nov 2026",
             "daily.cld version 27812",
             "À part : local.hdb",
@@ -737,5 +794,94 @@ mod tests {
         for r in [NonLu::Bytecode, NonLu::Pcre, NonLu::Bornes, NonLu::Mode] {
             assert!(raison_non_lue(r).chars().count() <= 60, "{r:?}");
         }
+    }
+
+    #[test]
+    fn avis_quand_defender_commence() {
+        let mut r = releve(Err("essai".into()));
+        assert!(moteur_windows(PlaceDuMoteur::SecondAvis).contains("Defender analyse d'abord"));
+        assert!(temps_reel_windows(PlaceDuMoteur::SecondAvis, true).0);
+        assert!(!temps_reel_windows(PlaceDuMoteur::SecondAvis, false).0);
+        r.second_avis = avis_windows(PlaceDuMoteur::SecondAvis);
+        assert!(tout(&r).contains("Second avis : Vanguard"));
+        for place in [PlaceDuMoteur::Principal, PlaceDuMoteur::NonVerifie] {
+            assert!(moteur_windows(place).contains("Vanguard analyse d'abord"));
+            let (actif, phrase) = temps_reel_windows(place, false);
+            assert!(!actif);
+            assert!(phrase.contains(if place == PlaceDuMoteur::Principal {
+                "votre choix"
+            } else {
+                "non vérifié"
+            }));
+            r.second_avis = avis_windows(place);
+            assert!(tout(&r).contains("Second avis : Microsoft Defender"));
+        }
+    }
+
+    #[test]
+    fn temps_reel_dans_les_deux_langues() {
+        let verifier = || {
+            for actif in [false, true] {
+                let mut r = releve(Ok(paire()));
+                r.recentes = Some(Duration::from_hours(1));
+                r.temps_reel = (actif, "état témoin".into());
+                let etat = etat_json(r, maintenant());
+                assert_eq!(etat.notes.iter().any(|n| n.contains("état témoin")), actif);
+                let bilan = resultat::resultat(&etat, (chrono::Utc::now(), std::time::Instant::now()));
+                assert_eq!(bilan.verdict(), if actif { "sain" } else { "non-verifie" });
+            }
+        };
+        verifier();
+        crate::langue::en_anglais(verifier);
+    }
+
+    fn paire() -> Apercu {
+        Apercu {
+            dossier: "essai".into(),
+            bases: vec![
+                ("daily.cld".into(), Some(en_tete(7, 5))),
+                ("main.cvd".into(), Some(en_tete(2, 4))),
+            ],
+            a_part: vec![],
+        }
+    }
+
+    #[test]
+    fn arret_du_temps_reel_avec_bases_recentes() {
+        let mut r = releve(Ok(paire()));
+        r.recentes = Some(Duration::from_hours(1));
+        let etat = etat_json(r, maintenant());
+        let bilan = resultat::resultat(&etat, (chrono::Utc::now(), std::time::Instant::now()));
+        assert_eq!(bilan.couverture.verifies, 3);
+        assert_eq!(bilan.verdict(), "non-verifie");
+        assert!(bilan.couverture.non_verifies.iter().any(|m| m.contains("arrêté")));
+        assert!(!bilan.constats.iter().any(|c| c.message.contains("arrêté")));
+    }
+
+    #[test]
+    fn daily_seule_ne_suffit_pas() {
+        let mut a = paire();
+        a.bases.pop();
+        let (ok, ligne) = bases(&releve(Ok(a)), maintenant())[1].clone();
+        assert!(!ok);
+        assert!(ligne.contains("main"));
+    }
+
+    #[test]
+    fn age_de_la_version_retenue() {
+        let mut a = paire();
+        let mut autre = en_tete(8, 3);
+        autre.date = "01 Jan 2030 06-24 +0000".into();
+        a.bases.push(("daily.cvd".into(), Some(autre)));
+        let (ok, ligne) = bases(&releve(Ok(a)), maintenant())[1].clone();
+        assert!(!ok);
+        assert!(!ligne.contains("freshclam"));
+    }
+
+    #[test]
+    fn portee_des_entetes() {
+        let (ok, ligne) = bases(&releve(Ok(paire())), maintenant())[1].clone();
+        assert!(ok);
+        assert!(ligne.contains("signatures non vérifiées"));
     }
 }
