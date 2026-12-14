@@ -1603,32 +1603,49 @@ pub fn attendre_retour(question: &str) {
 }
 
 /// La même pause, qui cesse d'attendre à `fin` : `false` si le temps est écoulé avant un appui. Hors d'un terminal,
-/// la ligne lue ne peut pas expirer.
+/// une pause limitée est refusée, car la lecture d’une ligne ne peut pas expirer.
 pub fn attendre_retour_avant(question: &str, fin: Option<std::time::Instant>) -> bool {
+    if fin.is_some_and(|f| std::time::Instant::now() >= f) {
+        return false;
+    }
+    let clavier = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if fin.is_some() && !clavier {
+        return false;
+    }
     // En route vers le menu principal : la pause est passée, comme d'un appui.
     if en_route() {
         return true;
     }
-    let clavier = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let mode = clavier.then(ModeClavier::activer).flatten();
     let mut sortie = std::io::stdout();
     let _ = write!(sortie, "{}", question_en_lignes(question));
     let _ = sortie.flush();
-    let Some(_mode) = clavier.then(ModeClavier::activer).flatten() else {
+    let Some(_mode) = mode else {
+        if fin.is_some() {
+            return false;
+        }
         demander("");
         return true;
     };
     noter_retour(false);
+    let retour = attendre_touche(fin, event::poll, event::read);
+    let _ = sortie.write_all(b"\r\n");
+    retour
+}
+
+fn attendre_touche(
+    fin: Option<std::time::Instant>,
+    mut sonder: impl FnMut(std::time::Duration) -> std::io::Result<bool>,
+    mut lire: impl FnMut() -> std::io::Result<Event>,
+) -> bool {
     loop {
         if let Some(f) = fin
-            && matches!(
-                event::poll(f.saturating_duration_since(std::time::Instant::now())),
-                Ok(false)
-            )
+            && (std::time::Instant::now() >= f
+                || !matches!(sonder(f.saturating_duration_since(std::time::Instant::now())), Ok(true)))
         {
-            let _ = sortie.write_all(b"\r\n");
             return false;
         }
-        let Ok(Event::Key(k)) = event::read() else {
+        let Ok(Event::Key(k)) = lire() else {
             continue;
         };
         if k.kind == KeyEventKind::Release {
@@ -1636,6 +1653,10 @@ pub fn attendre_retour_avant(question: &str, fin: Option<std::time::Instant>) ->
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && matches!(k.code, KeyCode::Char('c' | 'd')) {
+            // Laisser l’appelant rétablir le DNS avant de quitter la pause.
+            if fin.is_some() {
+                return false;
+            }
             rendre_le_terminal();
             println!();
             crate::machine::quitter(if k.code == KeyCode::Char('c') { 130 } else { 0 });
@@ -1645,7 +1666,6 @@ pub fn attendre_retour_avant(question: &str, fin: Option<std::time::Instant>) ->
             KeyCode::Enter | KeyCode::Left | KeyCode::Esc | KeyCode::Backspace
         ) || (ctrl && matches!(k.code, KeyCode::Char('j' | 'm')))
         {
-            let _ = sortie.write_all(b"\r\n");
             return true;
         }
     }
@@ -2269,6 +2289,27 @@ fn lignes_trouvees(recherche: &str, cherche: &[String]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pause_limitee_rend_la_main_pour_le_dns_strict() {
+        use std::time::{Duration, Instant};
+        assert!(!attendre_retour_avant("", Some(Instant::now())));
+        let fin = Instant::now().checked_add(Duration::from_secs(60)).unwrap();
+        if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+            assert!(!attendre_retour_avant("", Some(fin)));
+        }
+        for (code, modif, attendu) in [
+            (KeyCode::Char('c'), KeyModifiers::CONTROL, false),
+            (KeyCode::Char('d'), KeyModifiers::CONTROL, false),
+            (KeyCode::Enter, KeyModifiers::NONE, true),
+        ] {
+            let mut touche = Some(Event::Key(event::KeyEvent::new(code, modif)));
+            assert_eq!(
+                attendre_touche(Some(fin), |_| Ok(true), || Ok(touche.take().unwrap())),
+                attendu
+            );
+        }
+    }
 
     #[test]
     fn la_ligne_en_cours_se_voit_et_tout_reste_aligne() {
