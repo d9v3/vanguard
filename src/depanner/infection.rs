@@ -85,8 +85,8 @@ pub(super) fn urgences(signe: Signe, internet: bool) -> Vec<&'static str> {
     }
     if signe == Signe::AntivirusAlerte {
         u.push(tr!(
-            "L'antivirus a isolé ce qu'il a trouvé : laissez-le en quarantaine. Ce qui compte maintenant, c'est ce qu'il n'a pas vu : ce qui se lance au démarrage et ce qui a changé.",
-            "The antivirus isolated what it found: leave it in quarantine. What matters now is what it did not see: what starts at boot and what changed."
+            "Vérifiez dans l'historique de l'antivirus si le fichier a été mis en quarantaine. Si oui, laissez-le en quarantaine. Si son état reste inconnu, ne l'ouvrez pas et poursuivez les analyses.",
+            "Check the antivirus history to see whether the file was quarantined. If so, leave it in quarantine. If its status is unknown, do not open it and continue the scans."
         ));
     }
     u
@@ -213,15 +213,7 @@ pub(crate) fn infection() {
         "Dans le courriel, vérifiez aussi les règles de transfert automatique et les adresses de secours : un intrus s'en sert pour garder l'accès après le changement de mot de passe.",
         "In the mailbox, also check the automatic forwarding rules and the recovery addresses: an intruder uses them to keep access after the password change."
     ));
-    if internet {
-        proposer_outil(
-            tr!(
-                "\n  Chercher vos anciens mots de passe dans les fuites connues ? [o/N] : ",
-                "\n  Check whether one of your old passwords is in the known leaks? [y/N]: "
-            ),
-            crate::protection::fuites::verifier,
-        );
-    }
+    conseil(super::compte::conseil_fuites());
     let mut conseils = Vec::new();
     if matches!(signe, Signe::Rancon | Signe::PriseDeControle) {
         conseils.push(tr!(
@@ -486,5 +478,21 @@ mod tests {
         assert_eq!(Signe::depuis(0), Signe::Rancon);
         assert_eq!(Signe::depuis(3), Signe::AntivirusAlerte);
         assert_eq!(Signe::depuis(9), Signe::Doute);
+    }
+
+    #[test]
+    fn alerte_sans_quarantaine_confirmee() {
+        for internet in [false, true] {
+            let texte = urgences(Signe::AntivirusAlerte, internet).join(" ");
+            assert!(texte.contains("Vérifiez") && texte.contains("quarantaine") && texte.contains("inconnu"));
+        }
+    }
+
+    #[test]
+    fn aucun_outil_de_saisie_dans_les_deux_parcours() {
+        for source in [include_str!("infection.rs"), include_str!("compte.rs")] {
+            let parcours = source.split("#[cfg(test)]").next().unwrap();
+            assert!(!parcours.contains("fuites::verifier"), "saisie locale proposée");
+        }
     }
 }
