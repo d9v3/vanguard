@@ -648,7 +648,7 @@ pub(crate) fn faire(m: &Menace, pret: Pret, automatique: bool) -> Result<Fait, E
             if !verifie {
                 b.quoi.clone_from(&fait);
             }
-            changements::noter_blocage(lancees, reussi, b, preuve);
+            changements::noter_resultat_blocage(lancees, reussi, verifie, b, preuve);
             if reussi {
                 Ok(Fait { quoi: fait, verifie })
             } else {

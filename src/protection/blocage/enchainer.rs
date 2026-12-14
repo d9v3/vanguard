@@ -23,6 +23,8 @@ use crate::{tr, trf};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Issue {
     Fait(String),
+    /// Posé, donc annulable, mais sans preuve de son effet.
+    NonVerifie(String),
     /// Fait par le geste Bloquer de la même suite (la preuve juste avant lui, les connexions avec lui).
     AvecBloquer(String),
     /// Sauté, sans objet ici : la suite continue.
@@ -36,6 +38,7 @@ impl Issue {
     pub(super) fn ligne(&self, e: Etape) -> String {
         let marque = match self {
             Issue::Fait(_) | Issue::AvecBloquer(_) => "✔",
+            Issue::NonVerifie(_) => "⚠",
             Issue::Saute(_) => "–",
             Issue::Echoue(_) => "✖",
         };
@@ -44,9 +47,23 @@ impl Issue {
 
     /// Le geste et ce qu'il est devenu, sans la marque.
     pub(super) fn phrase(&self, e: Etape) -> String {
-        let (Issue::Fait(t) | Issue::AvecBloquer(t) | Issue::Saute(t) | Issue::Echoue(t)) = self;
+        let (Issue::Fait(t) | Issue::NonVerifie(t) | Issue::AvecBloquer(t) | Issue::Saute(t) | Issue::Echoue(t)) = self;
         trf!("{} : {t}", "{}: {t}", e.texte())
     }
+}
+
+fn issue_blocage(fait: &Result<gestes::Fait, String>) -> Issue {
+    match fait {
+        Ok(f) if f.verifie => Issue::Fait(f.quoi.clone()),
+        Ok(f) => Issue::NonVerifie(trf!("{} (non vérifié)", "{} (not verified)", f.quoi)),
+        Err(e) => Issue::Echoue(e.clone()),
+    }
+}
+
+fn suite_reussie(issues: &[(Etape, Issue)]) -> bool {
+    !issues
+        .iter()
+        .any(|(_, i)| matches!(i, Issue::Echoue(_) | Issue::NonVerifie(_)))
 }
 
 /// Ce que la suite a fait jusqu'ici, pour le geste Prévenir.
@@ -139,11 +156,7 @@ pub(super) fn derouler(
                         Some(Err(e)) => Err(e.to_string()),
                         None => Err(tr!("déjà fait plus haut", "already done above").to_string()),
                     };
-                    let issue = match &fait {
-                        Ok(f) if f.verifie => Issue::Fait(f.quoi.clone()),
-                        Ok(f) => Issue::Fait(trf!("{} (non vérifié)", "{} (not verified)", f.quoi)),
-                        Err(e) => Issue::Echoue(e.clone()),
-                    };
+                    let issue = issue_blocage(&fait);
                     if fait.is_ok() {
                         arrete_apres_suspension(m, &mut d);
                     }
@@ -214,7 +227,7 @@ fn a_noter(issues: &[(Etape, Issue)], faire_appele: bool) -> bool {
 fn noter(m: &Menace, automatique: bool, d: &Deroule) {
     use crate::modele::evenement::{Evenement, Source};
     let lignes: Vec<String> = d.issues.iter().map(|(e, i)| i.ligne(*e)).collect();
-    let reussi = !d.issues.iter().any(|(_, i)| matches!(i, Issue::Echoue(_)));
+    let reussi = suite_reussie(&d.issues);
     let quoi = if automatique {
         trf!(
             "Suite de gestes faite toute seule (protection active) : {}",
@@ -369,6 +382,25 @@ fn couper(m: &Menace, ctx: &Contexte, automatique: bool) -> Issue {
 mod tests {
     use super::*;
     use crate::protection::blocage::parametres::Categorie;
+
+    #[test]
+    fn bilan_blocage_incertain() {
+        for verifie in [true, false] {
+            let resultat = Ok(gestes::Fait {
+                quoi: "essai".into(),
+                verifie,
+            });
+            let issue = issue_blocage(&resultat);
+            let ligne = issue.ligne(Etape::Bloquer);
+            let suite = [
+                (Etape::Bloquer, issue),
+                (Etape::Surveiller, Issue::Saute("essai".into())),
+            ];
+            assert!(a_noter(&suite, true));
+            assert_eq!(suite_reussie(&suite), verifie);
+            assert_eq!(ligne.starts_with('✔'), verifie);
+        }
+    }
 
     /// Une suite sans Bloquer sur un programme qui n'est plus là : rien ne se fait sur le système, chaque geste est
     /// sauté avec sa raison (« couper le réseau » : aucun processus en marche), Prévenir se fait quand même, à son
