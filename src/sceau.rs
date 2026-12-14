@@ -1402,6 +1402,8 @@ struct Releve {
     falsifies: Vec<&'static str>,
     /// Les sceaux eux-mêmes ne se lisent plus.
     illisibles: bool,
+    /// Une erreur de lecture ne prouve pas que le contenu a changé.
+    non_lus: Vec<&'static str>,
     /// Acceptés tels quels au premier usage, pas réécrits depuis.
     adoptes: Vec<&'static str>,
     /// Le jour de ce premier usage.
@@ -1423,6 +1425,7 @@ fn falsifies_dans(dossier: &Path) -> Releve {
         match lire_dans(dossier, nom) {
             Lecture::Falsifie(_) => r.falsifies.push(nom),
             Lecture::Adopte(_) => r.adoptes.push(nom),
+            Lecture::Illisible(_) => r.non_lus.push(nom),
             _ => {}
         }
     }
@@ -1544,11 +1547,35 @@ fn juger_refaits(adoptes: &[&str], depuis: &str, aujourd_hui: chrono::NaiveDate)
 /// La catégorie du constat.
 pub(crate) const CAT: &str = "État de Vanguard";
 
+fn juger_non_lus(non_lus: &[&str]) -> Option<Constat> {
+    if non_lus.is_empty() {
+        return None;
+    }
+    let liste = non_lus.join(", ");
+    Some(crate::machine::impossible_par(
+        CAT,
+        crate::modele::Raison::Illisible(liste.clone()),
+        trf!(
+            "Vanguard n’a pas pu vérifier ces fichiers d’état à cause d’une erreur de lecture : {liste}.",
+            "Vanguard could not verify these state files because of a read error: {liste}."
+        ),
+    ))
+}
+
 /// Le constat d'après les fichiers falsifiés ; `copie_ancienne` : la copie de cet ordinateur (celle que lancent la
 /// surveillance et l'entretien) est plus ancienne que ce programme, et elle écrit encore ces fichiers sans sceau.
 fn juger_constat(falsifies: &[&str], illisibles: bool, copie_ancienne: bool) -> Option<Constat> {
     if falsifies.is_empty() {
-        return None;
+        return illisibles.then(|| {
+            crate::machine::impossible_par(
+                CAT,
+                crate::modele::Raison::Illisible(REGISTRE.to_string()),
+                tr!(
+                    "Vanguard ne peut pas lire sceaux.json. Il ne peut pas vérifier l’intégrité de son état.",
+                    "Vanguard cannot read sceaux.json. It cannot verify the integrity of its state."
+                ),
+            )
+        });
     }
     let liste = falsifies.join(", ");
     let mut message = if illisibles {
@@ -1770,13 +1797,12 @@ pub(crate) fn constat() -> Vec<Constat> {
     } else {
         juger_adoptes(&r.adoptes, &r.depuis).into_iter().collect()
     };
-    if !r.falsifies.is_empty() {
-        constats.extend(juger_constat(
-            &r.falsifies,
-            r.illisibles,
-            crate::mise_a_jour::copie_plus_ancienne(),
-        ));
-    }
+    constats.extend(juger_constat(
+        &r.falsifies,
+        r.illisibles,
+        !r.falsifies.is_empty() && crate::mise_a_jour::copie_plus_ancienne(),
+    ));
+    constats.extend(juger_non_lus(&r.non_lus));
     if extensions {
         constats.extend(crate::plugins::constat_sceaux(extensions_falsifiees));
     }
@@ -2521,6 +2547,34 @@ mod tests {
         assert!(matches!(lire_sans_ecrire(&d, APPRIS), Lecture::Illisible(_)));
         assert!(ecrire_dans(&d, APPRIS, b"{}").is_err());
         assert!(registre(&d).unwrap().is_none());
+    }
+
+    #[test]
+    fn bilan_separe_erreur_de_lecture_et_falsification() {
+        let d = jetable("bilan-fichiers");
+        ecrire_dans(&d, APPRIS, b"{}").unwrap();
+        ecrire_dans(&d, BOTNETS, b"{}").unwrap();
+        std::fs::remove_file(d.join(APPRIS)).unwrap();
+        std::fs::create_dir(d.join(APPRIS)).unwrap();
+        std::fs::write(d.join(BOTNETS), b"autre").unwrap();
+        let r = falsifies_dans(&d);
+        assert_eq!(r.non_lus, [APPRIS]);
+        let c = juger_non_lus(&r.non_lus).unwrap();
+        assert!(!c.verifie && c.message.contains(APPRIS) && !c.message.contains(BOTNETS));
+        assert_eq!(r.falsifies, [BOTNETS]);
+        assert!(!r.illisibles);
+    }
+
+    #[test]
+    fn bilan_registre_illisible_sans_fichier() {
+        let d = jetable("bilan-registre");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(REGISTRE), b"{").unwrap();
+        let r = falsifies_dans(&d);
+        assert!(r.falsifies.is_empty());
+        let c = juger_constat(&r.falsifies, r.illisibles, false).unwrap();
+        assert!(c.probleme.is_some());
+        assert!(!c.verifie && c.message.contains(REGISTRE));
     }
 
     #[test]
