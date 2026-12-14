@@ -487,8 +487,19 @@ pub(crate) fn noter_blocage(
     blocage: Blocage,
     preuve: crate::protection::preuve::PreuveFaite,
 ) {
+    noter_resultat_blocage(commandes, reussi, true, blocage, preuve);
+}
+
+/// La pose décide de l'annulation. Le journal ne confirme la protection que si elle a été vérifiée.
+pub(crate) fn noter_resultat_blocage(
+    commandes: Vec<String>,
+    pose: bool,
+    verifie: bool,
+    blocage: Blocage,
+    preuve: crate::protection::preuve::PreuveFaite,
+) {
     use crate::modele::evenement::{Evenement, Genre, Source};
-    let mut ev = Evenement::action(Source::Blocage, &blocage.quoi, reussi, &commandes)
+    let mut ev = Evenement::action(Source::Blocage, &blocage.quoi, pose && verifie, &commandes)
         .cle(Some(&blocage.cle))
         .cause(preuve.evenement());
     if let Genre::Action {
@@ -504,7 +515,7 @@ pub(crate) fn noter_blocage(
     ecrire_blocage(
         &fichier(),
         commandes,
-        reussi,
+        pose,
         Blocage {
             preuve: preuve.en_preuve(),
             evenement,

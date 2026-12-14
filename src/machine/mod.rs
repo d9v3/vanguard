@@ -2222,6 +2222,38 @@ pub(crate) fn appliquer_sans_noter(commandes: &[String]) -> (bool, Vec<String>) 
     (resultats == [true], notes.into_iter().next().unwrap_or_default())
 }
 
+/// Une seule demande de droits, deux résultats : la pose (qui reste à défaire) et le groupe entier.
+/// Sous Windows aucune commande ne suit la pose. Le résultat par ligne existe sous Linux seulement.
+pub(crate) fn appliquer_blocage(commandes: &[String], apres: &[String]) -> (bool, bool, Vec<String>) {
+    if apres.is_empty() {
+        let (pose, notes) = appliquer_sans_noter(commandes);
+        return (pose, pose, notes);
+    }
+    #[cfg(windows)]
+    {
+        (false, false, Vec::new())
+    }
+    #[cfg(not(windows))]
+    {
+        let groupe = commandes.iter().chain(apres).cloned().collect::<Vec<_>>();
+        let total = groupe.len();
+        crate::autotest::cache::oublier();
+        let (resultats, notes) = lancer_lignes(&[groupe]);
+        crate::autotest::cache::oublier();
+        let (pose, complet) = bilan_pose(&resultats, commandes.len(), total);
+        (pose, complet, notes.into_iter().next().unwrap_or_default())
+    }
+}
+
+#[cfg(not(windows))]
+fn bilan_pose(resultats: &[Vec<bool>], pose: usize, total: usize) -> (bool, bool) {
+    let [lignes] = resultats else { return (false, false) };
+    if pose == 0 || lignes.len() != total || !lignes.get(..pose).is_some_and(|p| p.iter().all(|&ok| ok)) {
+        return (false, false);
+    }
+    (true, lignes.iter().all(|&ok| ok))
+}
+
 /// Comme `appliquer_sans_noter`, pour plusieurs groupes indépendants en une seule demande de droits : la réussite et
 /// les notes de chacun, dans l'ordre reçu.
 pub(crate) fn appliquer_chacune_sans_noter(correctifs: &[Vec<String>]) -> (Vec<bool>, Vec<Vec<String>>) {
@@ -2235,7 +2267,7 @@ fn note_d_ordre(ligne: &str, r: &crate::protection::blocage::ordres::Resultat) -
     match (&r.reussi, &r.note) {
         (true, Some(n)) => format!("{ligne} ({n})"),
         (true, None) => ligne.to_string(),
-        (false, _) => format!("{ligne} (échec : {})", r.raison),
+        (false, _) => trf!("{ligne} (échec : {})", "{ligne} (failed: {})", r.raison),
     }
 }
 
@@ -3015,6 +3047,26 @@ mod tests {
             (lot.iter().map(|c| vec![false; c.len()]).collect(), lot.to_vec())
         });
         assert_eq!((faits, lots), (vec![false], 1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bilan_coupure_apres_pose() {
+        use crate::protection::blocage::ordres::Resultat;
+        let groupe = ["pose".to_string(), "coupure".to_string()];
+        let refus = Resultat::echec("refus fictif");
+        for (reponses, attendu) in [
+            (vec![Resultat::ok(), refus.clone()], (true, false)),
+            (vec![Resultat::ok()], (true, false)),
+            (vec![refus.clone(), refus], (false, false)),
+            (vec![Resultat::ok(), Resultat::ok_note("2")], (true, true)),
+            (vec![Resultat::ok(); 3], (false, false)),
+        ] {
+            let (lignes, _) = lire_reponse(&groupe, 2, &reponses);
+            assert_eq!(bilan_pose(&[lignes], 1, 2), attendu);
+        }
+        assert_eq!(bilan_pose(&[vec![true, false, true]], 2, 3), (false, false));
+        assert_eq!(bilan_pose(&[], 1, 2), (false, false));
     }
 
     /// Une réponse de trop de l'assistant : rien n'est compté comme fait, et chaque ligne est notée « pas vérifié »
