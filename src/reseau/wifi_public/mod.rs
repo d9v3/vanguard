@@ -864,6 +864,10 @@ fn rien_a_changer(entrees_ouvertes: bool) -> &'static str {
     }
 }
 
+fn allumage_incertain(nouveaux: &[String], changes: &[String], non_confirmes: &[String]) -> bool {
+    !non_confirmes.is_empty() || changes.len() != nouveaux.len()
+}
+
 /// Rallumer un mode à moitié : un élément éphémère d'avant (parti au redémarrage), reprévu mais pas repris (commande
 /// refusée). Le démarrage noté reste alors l'ancien, pour que le mode se dise encore « à moitié ».
 fn rallumage_incomplet(anciens: &[Element], nouveaux: &[String], changes: &[String]) -> bool {
@@ -1141,7 +1145,7 @@ fn allumer() {
             4,
             "",
         );
-    } else if cfg!(windows) && (!non_confirmes.is_empty() || changes.len() != nouveaux.len()) {
+    } else if allumage_incertain(&nouveaux, &changes, &non_confirmes) {
         trp!(
             "  ⚠ Mode Wi-Fi public incomplet ou non vérifié.",
             "  ⚠ Public Wi-Fi mode incomplete or unverified."
@@ -2197,6 +2201,14 @@ pub(crate) fn constat() -> Vec<Constat> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn allumage_partiel_ne_confirme_pas_le_mode() {
+        let demandes = ["a".to_string(), "b".to_string()];
+        assert!(allumage_incertain(&demandes, &demandes[..1], &[]));
+        assert!(allumage_incertain(&demandes, &demandes, &demandes[..1]));
+        assert!(!allumage_incertain(&demandes, &demandes, &[]));
+    }
 
     const U: &str = "0b8c2f4e-1a2b-4c3d-9e8f-001122334455";
 
