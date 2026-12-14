@@ -327,9 +327,24 @@ fn raisons_du_refus(siens: &[&Trouvaille]) -> Option<String> {
     (!raisons.is_empty()).then(|| raisons.join(tr!(" ; ", "; ")))
 }
 
-/// Ce qu'aucune commande ne retire (`a_la_main`, la raison dans `ou`), joint ; `None` s'il n'y en a pas.
+/// Ce qui reste à faire, y compris une installation sans désinstalleur utilisable quand une autre
+/// commande du même logiciel a réussi. Une installation refusée reste couverte par le refus.
 fn reste_a_la_main(siens: &[&Trouvaille]) -> Option<String> {
-    let reste: Vec<&str> = siens.iter().filter(|t| t.a_la_main).map(|t| t.ou.as_str()).collect();
+    let autre_action = siens
+        .iter()
+        .any(|t| !t.retrait.is_empty() || matches!(t.trace, Trace::EnCours { .. }));
+    let mut reste = Vec::new();
+    for t in siens {
+        if t.a_la_main {
+            reste.push(t.ou.clone());
+        } else if t.trace == Trace::Installe && t.retrait.is_empty() && !t.refuse && autre_action {
+            reste.push(trf!(
+                "vérifier l’installation sans commande de désinstallation ({})",
+                "check the installation with no uninstall command ({})",
+                t.ou
+            ));
+        }
+    }
     (!reste.is_empty()).then(|| reste.join(tr!(" ; ", "; ")))
 }
 
@@ -371,23 +386,24 @@ fn issue_du_retrait(issue: crate::machine::IssueMelee) -> Result<(), Option<Stri
     }
 }
 
-/// Ce que les gestes faits ont déjà changé : le service arrêté, retiré du démarrage, ou les deux ; `None` sans aucun
-/// geste sur un service parmi elles.
+/// Les effets communs à tous les services concernés. Si les effets diffèrent ou si aucun service
+/// n'est reconnu, garder le décompte des étapes réussies.
 #[cfg(not(windows))]
 fn deja_fait(commandes: &[String]) -> Option<&'static str> {
     use crate::machine::gestes_unix::{ActionUnite, GesteUnix, analyser};
-    let mut noms: Vec<String> = Vec::new();
-    let (mut arrete, mut retire) = (false, false);
+    let mut services = std::collections::BTreeMap::new();
     for g in commandes.iter().filter_map(|c| analyser(c)) {
         if let GesteUnix::Designee(a, nom) = g {
-            arrete |= matches!(a, ActionUnite::Arreter | ActionUnite::Desactiver);
-            retire |= matches!(a, ActionUnite::DesactiverSansArreter | ActionUnite::Desactiver);
-            if !noms.iter().any(|n| n == nom.as_str()) {
-                noms.push(nom.as_str().to_string());
-            }
+            let (arrete, retire) = services.entry(nom.as_str().to_string()).or_insert((false, false));
+            *arrete |= matches!(a, ActionUnite::Arreter | ActionUnite::Desactiver);
+            *retire |= matches!(a, ActionUnite::DesactiverSansArreter | ActionUnite::Desactiver);
         }
     }
-    let plusieurs = noms.len() > 1;
+    let &(arrete, retire) = services.values().next()?;
+    if services.values().any(|effets| *effets != (arrete, retire)) {
+        return None;
+    }
+    let plusieurs = services.len() > 1;
     Some(match (arrete, retire, plusieurs) {
         (true, true, false) => tr!(
             "son service est arrêté et ne démarrera plus",
@@ -2246,10 +2262,7 @@ pub fn menu() {
         } else {
             Some(false)
         };
-        println!(
-            "{}",
-            suite_du_retrait(nom, issue, tourne, reste_a_la_main(&siens).as_deref())
-        );
+        println!("{}", suite_du_retrait(nom, issue, tourne, &siens));
     }
     dire(tr!(
         "Ensuite : changez vos mots de passe importants depuis un autre appareil, et refaites un bilan complet (menu principal, 1).",
@@ -2281,7 +2294,13 @@ fn encore_en_marche(logiciels: &[usize]) -> Option<std::collections::BTreeSet<us
 
 /// Ce qui se dit d'un retrait : la coche seulement quand tout est fait, qu'il ne tourne plus (`tourne`, `None` s'il ne
 /// se relit pas) et que rien ne reste à la main.
-fn suite_du_retrait(nom: &str, issue: Result<(), Option<String>>, tourne: Option<bool>, reste: Option<&str>) -> String {
+fn suite_du_retrait(
+    nom: &str,
+    issue: Result<(), Option<String>>,
+    tourne: Option<bool>,
+    siens: &[&Trouvaille],
+) -> String {
+    let reste = reste_a_la_main(siens);
     let mut dit = match issue {
         Ok(()) if tourne == Some(true) => trf!(
             "  ✖ {nom} : les étapes du retrait sont faites, mais il tourne encore : redémarrez l'ordinateur, puis refaites cette vérification.",
@@ -2291,8 +2310,42 @@ fn suite_du_retrait(nom: &str, issue: Result<(), Option<String>>, tourne: Option
             "  ✖ {nom} : les étapes du retrait sont faites, mais son arrêt ne se vérifie pas : redémarrez l'ordinateur, puis refaites cette vérification.",
             "  ✖ {nom}: the removal steps are done, but whether it stopped cannot be checked: restart the computer, then run this check again."
         ),
-        Ok(()) if reste.is_some() => trf!("  ⚠ {nom} : retiré en partie.", "  ⚠ {nom}: partly removed."),
-        Ok(()) => trf!("  {VERT}✔{RESET} {nom} retiré.", "  {VERT}✔{RESET} {nom} removed."),
+        Ok(()) => {
+            // Un arrêt confirmé ne dit rien sur la désinstallation. Les autres opérations
+            // sont connues par la réussite des commandes, sans nouvel inventaire complet.
+            let mut faits = Vec::new();
+            if siens.iter().any(|t| matches!(t.trace, Trace::EnCours { .. })) {
+                faits.push(tr!("arrêt confirmé", "stop confirmed"));
+            }
+            for (trace, effet) in [
+                (
+                    Trace::Demarrage,
+                    tr!("retrait du démarrage effectué", "startup entry removed"),
+                ),
+                (
+                    Trace::Fichier,
+                    tr!("suppression de fichier effectuée", "file deletion completed"),
+                ),
+                (
+                    Trace::Installe,
+                    tr!("commande de désinstallation exécutée", "uninstall command completed"),
+                ),
+            ] {
+                if siens.iter().any(|t| t.trace == trace && !t.retrait.is_empty()) {
+                    faits.push(effet);
+                }
+            }
+            if faits.is_empty() {
+                trf!("  ⚠ {nom}, effet non vérifié.", "  ⚠ {nom}, effect not verified.")
+            } else {
+                let marque = if reste.is_some() {
+                    "⚠".to_string()
+                } else {
+                    format!("{VERT}✔{RESET}")
+                };
+                format!("  {marque} {nom}, {}.", faits.join(", "))
+            }
+        }
         Err(None) => trf!(
             "  ✖ {nom} : le retrait a échoué (voir au-dessus).",
             "  ✖ {nom}: removal failed (see above)."
@@ -2436,7 +2489,42 @@ mod tests {
             ligne(ActionUnite::DesactiverSansArreter, "rustdesk.service"),
         ];
         let deux = deja_fait(&deux).unwrap();
-        assert!(deux.starts_with("ses ") || deux.starts_with("its services"));
+        assert_eq!(
+            deux,
+            tr!("ses services ne démarreront plus", "its services will not start again")
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn effets_distincts_par_service() {
+        use crate::machine::IssueMelee;
+        use crate::machine::gestes_unix::{ActionUnite, designee};
+        let ligne = |a, n: &str| designee(a, n).unwrap().ligne();
+        let mut faites = vec![
+            ligne(ActionUnite::DesactiverSansArreter, "xrdp.service"),
+            ligne(ActionUnite::Arreter, "xrdp-sesman.service"),
+        ];
+        assert_eq!(deja_fait(&faites), None);
+        faites.push(ligne(ActionUnite::Arreter, "xrdp.service"));
+        let issue = IssueMelee::EnPartie {
+            faites: faites.clone(),
+            pas_faites: vec!["désinstallation".to_string()],
+        };
+        assert_eq!(
+            issue_du_retrait(issue),
+            Err(Some(
+                tr!("3 étape(s) sur 4 faite(s)", "3 step(s) out of 4 done").to_string()
+            ))
+        );
+        faites.push(ligne(ActionUnite::DesactiverSansArreter, "xrdp-sesman.service"));
+        assert_eq!(
+            deja_fait(&faites),
+            Some(tr!(
+                "ses services sont arrêtés et ne démarreront plus",
+                "its services are stopped and will not start again"
+            ))
+        );
     }
 
     fn indice(nom: &str) -> usize {
@@ -2644,7 +2732,17 @@ mod tests {
     /// sans rien arrêter.
     #[test]
     fn retire_seulement_quand_il_ne_tourne_plus() {
-        assert!(suite_du_retrait("AnyDesk", Ok(()), Some(false), None).contains('✔'));
+        let mut paquet = trouvaille("AnyDesk", Trace::Installe, None, &["paquet"]);
+        paquet.ou = "/opt/x".to_string();
+        let dit = suite_du_retrait("AnyDesk", Ok(()), Some(false), &[&paquet]);
+        assert!(
+            dit.contains('✔')
+                && dit.contains(tr!(
+                    "commande de désinstallation exécutée",
+                    "uninstall command completed"
+                )),
+            "{dit}"
+        );
         for (issue, tourne, reste) in [
             (Ok(()), Some(true), None),
             (Ok(()), None, None),
@@ -2652,10 +2750,44 @@ mod tests {
             (Err(None), Some(false), None),
             (Err(Some("arrêté".to_string())), Some(false), Some("/opt/x")),
         ] {
-            let dit = suite_du_retrait("AnyDesk", issue, tourne, reste);
+            paquet.a_la_main = reste.is_some();
+            let dit = suite_du_retrait("AnyDesk", issue, tourne, &[&paquet]);
             assert!(!dit.contains('✔'), "{dit}");
             assert_eq!(dit.contains("/opt/x"), reste.is_some(), "{dit}");
         }
+    }
+
+    #[test]
+    fn un_arret_ne_desinstalle_pas() {
+        let nom = "Assistance rapide";
+        assert!(!suite_du_retrait(nom, Ok(()), Some(false), &[]).contains('✔'));
+        let processus = trouvaille(nom, Trace::EnCours { connecte: false }, None, &[]);
+        let dit = suite_du_retrait(nom, Ok(()), Some(false), &[&processus]);
+        assert_eq!(
+            dit,
+            trf!(
+                "  {VERT}✔{RESET} {nom}, arrêt confirmé.",
+                "  {VERT}✔{RESET} {nom}, stop confirmed."
+            )
+        );
+    }
+
+    #[test]
+    fn le_retrait_distingue_fichier_et_demarrage() {
+        let nom = "AnyDesk";
+        let demarrage = trouvaille(nom, Trace::Demarrage, None, &["désactiver"]);
+        let fichier = trouvaille(nom, Trace::Fichier, None, &["supprimer"]);
+        let dire = |siens: &[&Trouvaille]| suite_du_retrait(nom, Ok(()), Some(false), siens);
+        let lancement = tr!("retrait du démarrage effectué", "startup entry removed");
+        let suppression = tr!("suppression de fichier effectuée", "file deletion completed");
+        assert_eq!(dire(&[&demarrage]), format!("  {VERT}✔{RESET} {nom}, {lancement}."));
+        assert_eq!(dire(&[&fichier]), format!("  {VERT}✔{RESET} {nom}, {suppression}."));
+        let deux = dire(&[&demarrage, &fichier]);
+        assert!(deux.contains(lancement) && deux.contains(suppression), "{deux}");
+        let sans_commande = trouvaille(nom, Trace::Installe, None, &[]);
+        assert_eq!(reste_a_la_main(&[&sans_commande]), None);
+        let dit = dire(&[&sans_commande, &demarrage]);
+        assert!(!dit.contains('✔') && dit.contains(&sans_commande.ou), "{dit}");
     }
 
     /// L'ordre du retrait : le retrait du démarrage d'abord (fait même si l'arrêt est refusé), puis l'arrêt accepté,
