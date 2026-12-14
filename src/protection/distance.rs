@@ -1277,38 +1277,43 @@ fn demarrage_linux(t: &mut Vec<Trouvaille>, maison: &std::path::Path) -> Vec<Str
                 .filter_map(|l| Some(l.split_whitespace().next()?.to_string()))
                 .collect()
         };
-        for unite in liste.iter().map(String::as_str) {
-            let Some(i) = reconnu(unite) else {
-                continue;
-            };
-            // Sans geste admis, rien n'est proposé pour ce service, et la raison est dite là où il est montré.
-            let (ou, retrait, arret) = match (
-                action_sur_unite(prefixe, utilisateur, ActionUnite::DesactiverSansArreter, unite),
-                action_sur_unite(prefixe, utilisateur, ActionUnite::Arreter, unite),
-            ) {
-                (Ok(retrait), Ok(arret)) => (trf!("service {unite}", "service {unite}"), vec![retrait], vec![arret]),
-                (Err((fr, en)), _) | (_, Err((fr, en))) => (
-                    trf!(
-                        "service {unite} (Vanguard n'y touche pas : {fr})",
-                        "service {unite} (Vanguard leaves it alone: {en})"
-                    ),
-                    Vec::new(),
-                    Vec::new(),
-                ),
-            };
-            t.push(Trouvaille {
-                logiciel: i,
-                trace: Trace::Demarrage,
-                ou,
-                depuis: None,
-                retrait,
-                arret,
-                refuse: false,
-                a_la_main: false,
-            });
-        }
+        t.extend(
+            liste
+                .iter()
+                .filter_map(|unite| service_au_demarrage(unite, prefixe, utilisateur)),
+        );
     }
     non_lus
+}
+
+#[cfg(target_os = "linux")]
+fn service_au_demarrage(unite: &str, prefixe: &str, utilisateur: bool) -> Option<Trouvaille> {
+    let i = reconnu(unite)?;
+    // Sans geste admis, rien n'est proposé pour ce service, et la raison est dite là où il est montré.
+    let (ou, retrait, arret) = match (
+        action_sur_unite(prefixe, utilisateur, ActionUnite::DesactiverSansArreter, unite),
+        action_sur_unite(prefixe, utilisateur, ActionUnite::Arreter, unite),
+    ) {
+        (Ok(retrait), Ok(arret)) => (trf!("service {unite}", "service {unite}"), vec![retrait], vec![arret]),
+        (Err((fr, en)), _) | (_, Err((fr, en))) => (
+            trf!(
+                "service {unite} (Vanguard n'y touche pas : {fr})",
+                "service {unite} (Vanguard leaves it alone: {en})"
+            ),
+            Vec::new(),
+            Vec::new(),
+        ),
+    };
+    Some(Trouvaille {
+        logiciel: i,
+        trace: Trace::Demarrage,
+        ou,
+        depuis: None,
+        a_la_main: retrait.is_empty(),
+        retrait,
+        arret,
+        refuse: false,
+    })
 }
 
 /// Les unités activées, comme `systemctl [--user] list-unit-files --state=enabled`, lues dans les liens que
@@ -1380,19 +1385,28 @@ fn unites_activees(maison: &std::path::Path, utilisateur: bool) -> Option<Vec<St
 /// instance) ? Un lien d'activation resté après le retrait de son unité ne démarre rien, et systemctl ne la liste
 /// pas : sur Ubuntu 24.04, apport a cessé de fournir apport.service en laissant son lien dans multi-user.target.wants.
 #[cfg(target_os = "linux")]
-fn unite_existe(nom: &str, recherche: &[PathBuf]) -> bool {
+fn unite_existe(nom: &str, recherche: &[PathBuf]) -> Option<bool> {
     let modele = nom
         .split_once('@')
         .and_then(|(debut, reste)| Some(format!("{debut}@.{}", reste.rsplit_once('.')?.1)));
-    recherche
-        .iter()
-        .any(|d| d.join(nom).exists() || modele.as_ref().is_some_and(|m| d.join(m).exists()))
+    for d in recherche {
+        if d.join(nom).try_exists().ok()? {
+            return Some(true);
+        }
+        if let Some(m) = &modele
+            && d.join(m).try_exists().ok()?
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 /// Une unité est activée par un lien à son nom dans un dossier « *.wants », « *.requires » ou « *.upholds », ou
 /// par un alias (lien d'un autre nom vers son fichier, « display-manager.service » vers le gestionnaire de
 /// connexion). Masquée (lien vers /dev/null dans `masques`), elle ne démarre plus : elle ne compte pas ; absente de
 /// tous les dossiers de `recherche` non plus (`unite_existe`).
+/// Toute erreur de parcours rend la liste incertaine. Renvoyer `None` pour donner la main à systemctl.
 #[cfg(target_os = "linux")]
 fn unites_activees_dans(dossiers: &[PathBuf], masques: &[PathBuf], recherche: &[PathBuf]) -> Option<Vec<String>> {
     let null = std::path::Path::new("/dev/null");
@@ -1403,30 +1417,48 @@ fn unites_activees_dans(dossiers: &[PathBuf], masques: &[PathBuf], recherche: &[
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => return None,
         };
-        for e in entrees.flatten() {
-            let nom = e.file_name().to_string_lossy().into_owned();
+        for e in entrees {
+            let e = e.ok()?;
+            let nom = e.file_name().into_string().ok()?;
             if [".wants", ".requires", ".upholds"].iter().any(|s| nom.ends_with(s)) {
-                for l in std::fs::read_dir(e.path()).into_iter().flatten().flatten() {
-                    let lien = l.file_name().to_string_lossy().into_owned();
+                for l in std::fs::read_dir(e.path()).ok()? {
+                    let l = l.ok()?;
+                    let lien = l.file_name().into_string().ok()?;
                     activees.insert(nom_active(&lien, &l.path()));
                 }
-            } else if let Ok(cible) = std::fs::read_link(e.path())
-                && cible != null
-                && let Some(vrai) = cible.file_name().map(|n| n.to_string_lossy().into_owned())
-                && vrai != nom
-                && nom.contains('.')
-            {
-                activees.insert(vrai);
+            } else if nom.contains('.') && e.file_type().ok()?.is_symlink() {
+                let cible = std::fs::read_link(e.path()).ok()?;
+                if cible != null
+                    && let Some(vrai) = cible.file_name()
+                {
+                    let vrai = vrai.to_str()?;
+                    if vrai != nom {
+                        activees.insert(vrai.to_string());
+                    }
+                }
             }
         }
     }
-    activees.retain(|u| {
-        !masques
-            .iter()
-            .any(|m| std::fs::read_link(m.join(u)).is_ok_and(|c| c == null))
-            && unite_existe(u, recherche)
-    });
-    Some(activees.into_iter().collect())
+    let mut visibles = Vec::new();
+    'unite: for u in activees {
+        for m in masques {
+            match std::fs::read_link(m.join(&u)) {
+                Ok(cible) if cible == null => continue 'unite,
+                Ok(_) => {}
+                // Aucun masque si le chemin manque ou désigne un fichier ordinaire.
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput
+                    ) => {}
+                Err(_) => return None,
+            }
+        }
+        if unite_existe(&u, recherche)? {
+            visibles.push(u);
+        }
+    }
+    Some(visibles)
 }
 
 /// Le nom sous lequel systemctl range un lien d'activation. Une instance d'un modèle (« modele@instance »
@@ -3075,6 +3107,80 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn service_sans_geste_reste_a_verifier() {
+        let modele = instance("anydesk", "", "service");
+        let sans = service_au_demarrage(&modele, "", false).unwrap();
+        let admis = service_au_demarrage("anydesk.service", "", false).unwrap();
+        assert!(sans.retrait.is_empty() && sans.arret.is_empty());
+        assert!(!admis.retrait.is_empty() && !admis.arret.is_empty());
+        assert_eq!(reste_a_la_main(&[&admis, &sans]), Some(sans.ou.clone()));
+        assert_eq!(reste_a_la_main(&[&admis]), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sous_dossier_illisible_demande_le_secours() {
+        let d = jetable("incomplet");
+        let ici = std::slice::from_ref(&d);
+        let actifs = d.join("normal.target.wants");
+        std::fs::create_dir(&actifs).unwrap();
+        let nom = "anydesk.service";
+        std::fs::write(d.join(nom), "[Unit]").unwrap();
+        std::os::unix::fs::symlink(d.join(nom), actifs.join(nom)).unwrap();
+        assert_eq!(unites_activees_dans(ici, ici, ici), Some(vec![nom.to_string()]));
+        for suffixe in ["wants", "requires", "upholds"] {
+            // Un fichier en lieu de dossier échoue aussi avec les droits d'administrateur.
+            let obstacle = d.join(format!("incomplet.target.{suffixe}"));
+            std::fs::write(&obstacle, "").unwrap();
+            assert_eq!(unites_activees_dans(ici, ici, ici), None, "{suffixe}");
+            std::fs::remove_file(obstacle).unwrap();
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn erreur_de_recherche_ne_vaut_pas_absence() {
+        let d = jetable("recherche");
+        let ici = std::slice::from_ref(&d);
+        let nom = "anydesk.service";
+        let lien = d.join("alias.service");
+        std::os::unix::fs::symlink(d.join(nom), &lien).unwrap();
+        assert_eq!(unites_activees_dans(ici, &[], ici), Some(Vec::new()));
+        std::os::unix::fs::symlink(nom, d.join(nom)).unwrap();
+        assert_eq!(unites_activees_dans(ici, &[], ici), None);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn erreur_de_masque_demande_le_secours() {
+        let d = jetable("masque");
+        let ici = std::slice::from_ref(&d);
+        let nom = "anydesk.service";
+        std::fs::write(d.join(nom), "[Unit]").unwrap();
+        std::os::unix::fs::symlink(nom, d.join("alias.service")).unwrap();
+        let masques = [d.join(nom)];
+        assert_eq!(unites_activees_dans(ici, &masques, ici), None);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lien_non_utf8_sans_nom_invente() {
+        use std::os::unix::ffi::OsStrExt;
+        let d = jetable("octets");
+        let ici = std::slice::from_ref(&d);
+        let nom = std::ffi::OsStr::from_bytes(b"anydesk-\xff.service");
+        let actifs = d.join("normal.target.wants");
+        std::fs::create_dir(&actifs).unwrap();
+        std::os::unix::fs::symlink(d.join(nom), actifs.join(nom)).unwrap();
+        assert_eq!(unites_activees_dans(ici, ici, ici), None);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn unites_activees_lues_dans_les_liens() {
         use std::os::unix::fs::symlink;
         let d = jetable("unites");
@@ -3093,11 +3199,12 @@ mod tests {
             "[Install]\nDefaultInstance=tty1\nWantedBy=getty.target\n",
         )
         .unwrap();
-        for u in ["anydesk.service", "sddm.service", "vieux.service", "cache.service"] {
+        for u in ["anydesk.service", "vieux.service", "cache.service"] {
             std::fs::write(usr.join(u), "[Unit]\n").unwrap();
             symlink(usr.join(u), etc.join("multi-user.target.wants").join(u)).unwrap();
         }
-        // Alias : le gestionnaire de connexion compte pour activé.
+        // Seul cet alias active le gestionnaire de connexion.
+        std::fs::write(usr.join("sddm.service"), "[Unit]\n").unwrap();
         symlink(usr.join("sddm.service"), etc.join("display-manager.service")).unwrap();
         // L'instance par défaut range le modèle ; une autre garde son nom.
         symlink(
@@ -3116,7 +3223,8 @@ mod tests {
         symlink("/dev/null", etc.join("vieux.service")).unwrap();
         symlink("/dev/null", run.join("cache.service")).unwrap();
         // Lien d'une unité posée ailleurs (systemctl link) : « linked », pas activée.
-        symlink(usr.join("anydesk.service"), etc.join("anydesk.service")).unwrap();
+        std::fs::write(usr.join("lie.service"), "[Unit]\n").unwrap();
+        symlink(usr.join("lie.service"), etc.join("lie.service")).unwrap();
         // Le lien resté après le retrait de son unité (apport.service sur Ubuntu 24.04) : rien ne démarre, systemctl
         // ne la liste pas.
         symlink(
