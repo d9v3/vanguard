@@ -513,8 +513,8 @@ fn regler_gsettings(schema: &str, cle: &str, valeur: &str) -> bool {
 enum ReglageEchoue {
     /// La valeur d'avant de cette clé (« schéma clé ») ne se lit pas : rien n'est écrit.
     Illisible(String),
-    /// L'écriture de `cle` a échoué ; les clés écrites avant elle sont remises comme avant, sauf `restees`, que la
-    /// remise n'a pas pu écrire non plus : celles-là restent changées, et le message le dit.
+    /// L'écriture de `cle` a échoué ; les clés tentées sont remises comme avant, sauf `restees`, que la
+    /// remise n'a pas pu écrire non plus : leur état reste incertain, et le message le dit.
     Ecriture { cle: String, restees: Vec<String> },
 }
 
@@ -540,7 +540,11 @@ fn regler_les_cles(
             continue;
         }
         let mut restees = Vec::new();
-        for ((schema, cle, _), (nom, ancienne)) in cles.iter().zip(&avant).take(rang).rev() {
+        // dconf peut avoir écrit avant que la relecture échoue. Inclure la clé incertaine,
+        // sauf si une nouvelle lecture confirme qu’elle a déjà sa valeur d’origine.
+        let deja_remise = lire(schema, cle).is_some_and(|v| v.trim() == avant[rang].1);
+        let nombre = if deja_remise { rang } else { rang.saturating_add(1) };
+        for ((schema, cle, _), (nom, ancienne)) in cles.iter().zip(&avant).take(nombre).rev() {
             if !ecrire(schema, cle, ancienne) {
                 restees.push(nom.clone());
             }
@@ -1025,8 +1029,8 @@ fn mettre_en_place() -> Option<MiseEnPlace> {
             Err(ReglageEchoue::Ecriture { cle, restees }) => {
                 let restees = restees.join(", ");
                 mauvais(&trf!(
-                    "gsettings set {cle} a échoué, et ces réglages déjà faits n'ont pas pu être remis comme avant : {restees}. Remettez-les dans Déjà Dup (Préférences).",
-                    "gsettings set {cle} failed, and these settings already made could not be put back as before: {restees}. Set them back in Déjà Dup (Preferences)."
+                    "gsettings set {cle} a échoué. Vérifiez les valeurs de {restees} dans les préférences de Déjà Dup. Leur rétablissement reste incertain.",
+                    "gsettings set {cle} failed. Check {restees} in Déjà Dup preferences. Restoring their previous values could not be confirmed."
                 ));
                 return None;
             }
@@ -1880,6 +1884,28 @@ fn vue_relecture_json(destination: &Path, date: &str) -> serde_json::Value {
 )]
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn changement_non_confirme_remis() {
+        use std::cell::RefCell;
+        let valeur = RefCell::new(String::from("avant"));
+        let resultat = regler_les_cles(
+            &[("schema", "cle", "apres".to_string())],
+            |_, _| Some(valeur.borrow().clone()),
+            |_, _, v| {
+                *valeur.borrow_mut() = v.to_string();
+                v == "avant"
+            },
+        );
+        assert_eq!(valeur.into_inner(), "avant");
+        assert_eq!(
+            resultat,
+            Err(ReglageEchoue::Ecriture {
+                cle: "schema cle".to_string(),
+                restees: vec![]
+            })
+        );
+    }
     /// V-3 (relecture 0.95) : « env -i » vide l'environnement de rsync et de findmnt, pas celui d'env lui-même, que
     /// le chargeur lit (LD_*, GLIBC_TUNABLES). Le texte ne promet pas « sans aucune variable », et dit ce que le
     /// bilan ne voit pas : ce qu'un programme pose au gestionnaire en cours de session.
