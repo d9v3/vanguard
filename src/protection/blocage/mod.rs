@@ -1441,7 +1441,7 @@ fn bloquer_tout_seul(
     if ctx.interactif {
         dire_les_autres_gestes(&d);
     }
-    matches!(d.bloque, Some(Ok(_)))
+    matches!(d.bloque, Some(Ok(f)) if f.verifie)
 }
 
 /// Note la menace comme signalée (Bloquer refusé d'avance) et dit si elle l'était déjà au passage d'avant : la suite
@@ -1737,7 +1737,20 @@ fn proposer(menaces: Vec<Menace>, ctx: &Contexte, p: &Parametres) {
     }
     dire_si_pare_feu_coupe();
     let mut restantes = menaces;
+    // raccourci : rappels pour ce menu seulement. Le registre garde la pose pour l'annulation.
+    let mut rappels = Vec::new();
     loop {
+        for quoi in &rappels {
+            afficher_aligne(
+                "  ⚠ ",
+                &trf!(
+                    "Règle posée, à vérifier : {quoi}. Pour la retirer : vanguard blocage annuler.",
+                    "Rule added, verification pending: {quoi}. To remove it: vanguard blocking undo."
+                ),
+                4,
+                "",
+            );
+        }
         if restantes.is_empty() {
             return;
         }
@@ -1780,9 +1793,7 @@ fn proposer(menaces: Vec<Menace>, ctx: &Contexte, p: &Parametres) {
             return;
         };
         let m = restantes.remove(i);
-        if !agir(&m, ctx, p) {
-            restantes.insert(i, m);
-        }
+        agir(&m, ctx, p).classer(i, m, &mut restantes, &mut rappels);
     }
 }
 
@@ -1986,10 +1997,34 @@ fn faits_de(m: &Menace, ctx: &Contexte, pret: &Result<gestes::Pret, crate::model
     }
 }
 
-/// Le menu des gestes d'une menace, puis le geste choisi. `true` : la menace est traitée (bloquée, surveillée, tenue
-/// pour normale ou ignorée) et quitte la liste ; `false` : elle y reste (rien fait, refusé, ou suspendue : Bloquer
-/// reste à faire).
-fn agir(m: &Menace, ctx: &Contexte, p: &Parametres) -> bool {
+/// Le rappel d'une règle déjà posée ne doit jamais proposer de la poser à nouveau.
+#[derive(Debug, PartialEq, Eq)]
+enum Suivi {
+    AProposer,
+    AVerifier,
+    Traite,
+}
+
+impl Suivi {
+    fn selon_geste(traite: bool) -> Self {
+        if traite { Self::Traite } else { Self::AProposer }
+    }
+
+    fn pose(f: &gestes::Fait) -> Self {
+        if f.verifie { Self::Traite } else { Self::AVerifier }
+    }
+
+    fn classer(self, i: usize, m: Menace, restantes: &mut Vec<Menace>, rappels: &mut Vec<String>) {
+        match self {
+            Self::AProposer => restantes.insert(i, m),
+            Self::AVerifier => rappels.push(affichable(&m.quoi)),
+            Self::Traite => {}
+        }
+    }
+}
+
+/// Le menu des gestes d'une menace, puis le geste choisi.
+fn agir(m: &Menace, ctx: &Contexte, p: &Parametres) -> Suivi {
     let pret = gestes::preparer(m, ctx, false);
     let gestes_menu = choix::gestes(&faits_de(m, ctx, &pret));
     let mut lignes = vec![
@@ -2049,7 +2084,7 @@ fn agir(m: &Menace, ctx: &Contexte, p: &Parametres) -> bool {
         "1",
         tr!("revenir", "back"),
     ) else {
-        return false;
+        return Suivi::AProposer;
     };
     let reponse = reponse.trim();
     let reponse = if reponse.is_empty() { "1" } else { reponse };
@@ -2060,14 +2095,14 @@ fn agir(m: &Menace, ctx: &Contexte, p: &Parametres) -> bool {
         return toute_la_suite(m, ctx, t, &r, pret);
     }
     let Some((_, c, etat)) = permis.into_iter().find(|(t, _, _)| t == reponse) else {
-        return false;
+        return Suivi::AProposer;
     };
     if let choix::Etat::Confirmer(raison) = &etat {
         afficher_aligne("  ", &affichable(raison), 2, GRIS);
     }
-    match c {
+    let traite = match c {
         choix::Choix::Bloquer => match pret {
-            Ok(p) => bloquer(m, p),
+            Ok(p) => return bloquer(m, p),
             Err(e) => {
                 trp!("  ✖ {e}", "  ✖ {e}");
                 false
@@ -2085,19 +2120,18 @@ fn agir(m: &Menace, ctx: &Contexte, p: &Parametres) -> bool {
             );
             true
         }
-    }
+    };
+    Suivi::selon_geste(traite)
 }
 
-/// Toute la suite d'un type, proposée : chaque geste montré, fait ou sauté (avec pourquoi), le détail du blocage,
-/// puis une seule question pour toute la suite. `true` : la menace est traitée (bloquée, ou mise sous surveillance
-/// sans blocage dans la suite) ; une suspension seule la laisse dans la liste, Bloquer reste à faire.
+/// Une surveillance réussie ne confirme pas le blocage de la suite.
 fn toute_la_suite(
     m: &Menace,
     ctx: &Contexte,
     t: suites::Type,
     retenue: &suites::Retenue,
     pret: Result<gestes::Pret, crate::modele::Echec>,
-) -> bool {
+) -> Suivi {
     println!();
     afficher_aligne("  ", &trf!("Suite « {} »", "“{}” suite", t.titre()), 2, GRAS);
     if let Some(d) = &retenue.dit {
@@ -2166,7 +2200,7 @@ fn toute_la_suite(
     .oui()
     {
         trp!("  Rien n'a été fait.", "  Nothing was done.");
-        return false;
+        return Suivi::AProposer;
     }
     let d = enchainer::derouler(m, &retenue.etapes, ctx, false, pret, &mut |d| {
         let (titre, texte) = alerte_de_la_suite(m, d, retenue.dit.as_deref());
@@ -2181,21 +2215,30 @@ fn toute_la_suite(
         };
         afficher_aligne(&marque, &affichable(&i.phrase(*e)), 4, "");
     }
-    matches!(d.bloque, Some(Ok(_)))
-        || (d.bloque.is_none()
-            && d.issues
+    suivi_de_suite(&d)
+}
+
+fn suivi_de_suite(d: &enchainer::Deroule) -> Suivi {
+    match &d.bloque {
+        Some(Ok(f)) => Suivi::pose(f),
+        Some(Err(_)) => Suivi::AProposer,
+        None => Suivi::selon_geste(
+            d.issues
                 .iter()
-                .any(|(e, i)| *e == suites::Etape::Surveiller && matches!(i, enchainer::Issue::Fait(_))))
+                .any(|(e, i)| *e == suites::Etape::Surveiller && matches!(i, enchainer::Issue::Fait(_))),
+        ),
+    }
 }
 
 /// Bloquer : le geste montré, puis fait après accord.
-fn bloquer(m: &Menace, pret: gestes::Pret) -> bool {
+fn bloquer(m: &Menace, pret: gestes::Pret) -> Suivi {
     montrer(m, &pret);
     if !demander(tr!("\n  Bloquer ? [o/N] : ", "\n  Block? [y/N]: ")).oui() {
         trp!("  Rien n'a été fait.", "  Nothing was done.");
-        return false;
+        return Suivi::AProposer;
     }
-    match gestes::faire(m, pret, false) {
+    let resultat = gestes::faire(m, pret, false);
+    match &resultat {
         Ok(f) if f.verifie => trp!(
             "  {VERT}✔{RESET} Bloqué. Pour annuler : vanguard blocage annuler.",
             "  {VERT}✔{RESET} Blocked. To undo: vanguard blocking undo."
@@ -2211,10 +2254,9 @@ fn bloquer(m: &Menace, pret: gestes::Pret) -> bool {
         ),
         Err(e) => {
             trp!("  ✖ {e}", "  ✖ {e}");
-            return false;
         }
     }
-    true
+    resultat.as_ref().map_or(Suivi::AProposer, Suivi::pose)
 }
 
 /// Suspendre : montré, confirmé, puis fait sous les gardes du gel (rejugées juste avant). La menace reste dans la
@@ -2534,6 +2576,7 @@ pub fn annuler() {
         afficher_aligne("  ", &affichable(&b.quoi), 2, GRAS);
         if let Some(refus) = crate::changements::refus_d_origine(b) {
             afficher_aligne("    → ", &refus, 6, "");
+            continue;
         } else if let Some(a) = &b.annulation {
             afficher_aligne("    → ", &decrire_annulation(a), 6, "");
         }
@@ -2550,6 +2593,51 @@ pub fn annuler() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn suivi_de_pose() {
+        let m = Menace {
+            categorie: Categorie::Programmes,
+            certaine: false,
+            type_alerte: None,
+            quoi: "essai".into(),
+            cle: "essai".into(),
+            geste: menaces::Geste::Programme {
+                pid: None,
+                nom: "essai".into(),
+                chemin: None,
+                fichier: None,
+                detection: "x".into(),
+            },
+        };
+
+        let mut d = enchainer::Deroule {
+            issues: vec![(suites::Etape::Surveiller, enchainer::Issue::Fait("essai".into()))],
+            bloque: None,
+            a_reprendre: false,
+        };
+        assert_eq!(suivi_de_suite(&d), Suivi::Traite);
+        d.bloque = Some(Err("refus".into()));
+        assert_eq!(suivi_de_suite(&d), Suivi::AProposer);
+        let mut restantes = Vec::new();
+        let mut rappels = Vec::new();
+        suivi_de_suite(&d).classer(0, m.clone(), &mut restantes, &mut rappels);
+        assert_eq!(restantes.len(), 1);
+        assert_eq!(rappels, Vec::<String>::new());
+        for verifie in [true, false] {
+            let f = gestes::Fait {
+                quoi: "essai".into(),
+                verifie,
+            };
+            let individuel = Suivi::pose(&f);
+            d.bloque = Some(Ok(f));
+            assert_eq!(suivi_de_suite(&d), individuel);
+            individuel.classer(0, m.clone(), &mut restantes, &mut rappels);
+            assert_eq!(restantes.len(), 1);
+            assert_eq!(rappels.len(), usize::from(!verifie));
+        }
+        assert_eq!(rappels, ["essai"]);
+    }
+
     use super::*;
 
     /// Plusieurs processus à choisir : leurs numéros (dix au plus) et la commande pour dire lequel, l'interpréteur
