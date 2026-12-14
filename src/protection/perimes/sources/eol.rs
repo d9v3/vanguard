@@ -86,54 +86,68 @@ pub(crate) struct BrancheEol {
     pub date: Option<NaiveDate>,
 }
 
-/// Les produits gardés. `None` : pas le fichier attendu (`total` sous 100, JSON illisible).
+/// Les produits gardés. Le catalogue complet doit contenir le nombre de produits
+/// annoncé, avant filtrage, et donner au moins une branche suivie exploitable.
 pub(crate) fn lire(octets: &[u8]) -> Option<Vec<ProduitEol>> {
     let tout: Tout = serde_json::from_slice(octets).ok()?;
-    if tout.total < TOTAL_MIN {
+    if tout.total < TOTAL_MIN || usize::try_from(tout.total).ok()? != tout.result.1 {
         return None;
     }
     let date = |d: Option<Souple<String>>| {
         d.and_then(Souple::bon)
             .and_then(|t| NaiveDate::parse_from_str(t.get(..10)?, "%Y-%m-%d").ok())
     };
-    Some(
-        tout.result
-            .0
-            .into_iter()
-            .filter(|p| PRODUITS.contains(&p.name.as_str()))
-            .map(|p| ProduitEol {
-                branches: p
-                    .releases
-                    .and_then(Souple::bon)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|b| {
-                        // Sans nom lisible, la dernière version ne dit rien, sa date non plus.
-                        let (derniere, depuis) = match b.latest.and_then(Souple::bon) {
-                            Some(d) => match d.name.and_then(Souple::bon) {
-                                Some(nom) => (Some(nom), date(d.date)),
-                                None => (None, None),
-                            },
+    let produits: Vec<ProduitEol> = tout
+        .result
+        .0
+        .into_iter()
+        .filter(|p| PRODUITS.contains(&p.name.as_str()))
+        .map(|p| ProduitEol {
+            branches: p
+                .releases
+                .and_then(Souple::bon)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|b| {
+                    // Sans nom lisible, la dernière version ne dit rien, sa date non plus.
+                    let (derniere, depuis) = match b.latest.and_then(Souple::bon) {
+                        Some(d) => match d.name.and_then(Souple::bon) {
+                            Some(nom) => (Some(nom), date(d.date)),
                             None => (None, None),
-                        };
-                        Some(BrancheEol {
-                            nom: b.name.and_then(Souple::bon)?,
-                            // endoflife.date met isEol à la fin du support de base (Oracle 8, 11, 17), alors
-                            // que la branche reçoit encore des correctifs : isMaintained fait foi.
-                            finie: match b.is_maintained.and_then(Souple::bon) {
-                                Some(true) => Some(false),
-                                _ => b.is_eol.and_then(Souple::bon),
-                            },
-                            fin: date(b.eol_from),
-                            derniere,
-                            date: depuis,
-                        })
+                        },
+                        None => (None, None),
+                    };
+                    Some(BrancheEol {
+                        nom: b.name.and_then(Souple::bon)?,
+                        // endoflife.date met isEol à la fin du support de base (Oracle 8, 11, 17), alors
+                        // que la branche reçoit encore des correctifs : isMaintained fait foi.
+                        finie: match b.is_maintained.and_then(Souple::bon) {
+                            Some(true) => Some(false),
+                            _ => b.is_eol.and_then(Souple::bon),
+                        },
+                        fin: date(b.eol_from),
+                        derniere,
+                        date: depuis,
                     })
-                    .collect(),
-                nom: p.name,
-            })
-            .collect(),
-    )
+                })
+                .collect(),
+            nom: p.name,
+        })
+        .collect();
+    produits.iter().any(|p| !p.branches.is_empty()).then_some(produits)
+}
+
+/// Les extraits de test n'ont que quelques produits. Leur ajouter des produits
+/// étrangers jusqu'au total annoncé fait exercer le même contrôle qu'en production.
+#[cfg(test)]
+pub(super) fn completer(extrait: &[u8]) -> Vec<u8> {
+    let mut tout: serde_json::Value = serde_json::from_slice(extrait).unwrap();
+    let n = usize::try_from(tout["total"].as_u64().unwrap()).unwrap();
+    let l = tout["result"].as_array_mut().unwrap();
+    for k in l.len()..n {
+        l.push(serde_json::json!({"name":format!("produit-fictif-{k}")}));
+    }
+    serde_json::to_vec(&tout).unwrap()
 }
 
 #[cfg(test)]
@@ -145,8 +159,38 @@ mod tests {
     const EXTRAIT: &[u8] = include_bytes!("../../../../assets/essais/eol-extrait.json");
 
     #[test]
+    fn comptage_des_produits_avant_filtrage() {
+        assert_eq!(lire(br#"{"total":485,"result":[]}"#), None);
+        assert_eq!(lire(EXTRAIT), None);
+        let petit = br#"{"total":99,"result":[{"name":"python","releases":[{"name":"3"}]}]}"#;
+        assert_eq!(lire(&completer(petit)), None);
+        let juste = br#"{"total":100,"result":[{"name":"python","releases":[{"name":"3"}]}]}"#;
+        let cent = completer(juste);
+        assert_eq!(lire(&cent).unwrap().len(), 1);
+        let mut tout: serde_json::Value = serde_json::from_slice(&cent).unwrap();
+        tout["total"] = 101.into();
+        assert_eq!(lire(&serde_json::to_vec(&tout).unwrap()), None);
+        tout["total"] = 100.into();
+        tout["result"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"name":"autre"}));
+        assert_eq!(lire(&serde_json::to_vec(&tout).unwrap()), None);
+    }
+
+    #[test]
+    fn aucune_branche_suivie() {
+        for json in [
+            r#"{"total":100,"result":[]}"#,
+            r#"{"total":100,"result":[{"name":"python","releases":[]}]}"#,
+        ] {
+            assert_eq!(lire(&completer(json.as_bytes())), None);
+        }
+    }
+
+    #[test]
     fn copie_reduite_lue() {
-        let produits = lire(EXTRAIT).unwrap();
+        let produits = lire(&completer(EXTRAIT)).unwrap();
         let noms: Vec<&str> = produits.iter().map(|p| p.nom.as_str()).collect();
         // Firefox et Azul Zulu sont dans la copie, mais pas dans la liste fermée.
         assert!(!noms.contains(&"firefox") && !noms.contains(&"azul-zulu"), "{noms:?}");
@@ -197,7 +241,7 @@ mod tests {
             ]},
             {"name": "python", "releases": "aucune"}
         ]}"#;
-        let produits = lire(souple).unwrap();
+        let produits = lire(&completer(souple)).unwrap();
         assert_eq!(produits[0].branches.len(), 1);
         let b = &produits[0].branches[0];
         assert_eq!((b.finie, b.fin, b.date), (None, None, None));
@@ -217,11 +261,11 @@ mod tests {
                 {"name": "25", "isEol": false}
             ]}
         ]}"#;
-        let produits = lire(json).unwrap();
+        let produits = lire(&completer(json)).unwrap();
         let finie: Vec<Option<bool>> = produits[0].branches.iter().map(|b| b.finie).collect();
         assert_eq!(finie, [Some(false), Some(true), Some(true), Some(false)]);
         // La copie réduite du vrai fichier : Oracle 8 est dans ce cas.
-        let vraie = lire(EXTRAIT).unwrap();
+        let vraie = lire(&completer(EXTRAIT)).unwrap();
         let oracle = vraie.iter().find(|p| p.nom == "oracle-jdk").unwrap();
         assert_eq!(
             oracle.branches.iter().find(|b| b.nom == "8").unwrap().finie,
@@ -241,11 +285,14 @@ mod tests {
         assert_eq!(lus, None);
         assert!(alloue < 1 << 20, "{alloue} octets alloués");
         let branches = format!(
-            r#"{{"total": 485, "result": [{{"name": "python", "releases": [{}]}}]}}"#,
+            r#"{{"total": 485, "result": [{{"name":"python","releases":[{}]}},{{"name":"nodejs","releases":[{{"name":"22"}}]}}]}}"#,
             vec![r#"{"name":"3"}"#; n].join(",")
         );
-        let (lus, alloue) = super::super::tests::allocations(|| lire(branches.as_bytes()));
-        assert_eq!(lus.unwrap()[0].branches, []);
+        let branches = completer(branches.as_bytes());
+        let (lus, alloue) = super::super::tests::allocations(|| lire(&branches));
+        let lus = lus.unwrap();
+        assert_eq!(lus[0].branches, []);
+        assert_eq!(lus[1].branches.len(), 1);
         assert!(alloue < 2 << 20, "{alloue} octets alloués");
     }
 

@@ -835,14 +835,16 @@ mod tests {
     /// ne chasse pas la bonne copie, et c'est dit.
     #[test]
     fn gzip_garde_et_portail_refuse() {
+        let complet = eol::completer(EOL);
+        let eol = complet.as_slice();
         let dossier = crate::socle::dossier_local().join(SOUS_DOSSIER);
         let _ = std::fs::remove_file(dossier.join(ESSAI.id));
-        let (adresse, fil) = serveur(reponse(&gzip(EOL)));
+        let (adresse, fil) = serveur(reponse(&gzip(eol)));
         let copie = obtenir(&ESSAI, &adresse, &Mode::Telecharger).unwrap();
         let recu = fil.join().unwrap().to_lowercase();
         assert!(recu.contains("accept-encoding: gzip"), "{recu}");
         assert!(recu.contains("user-agent: vanguard\r\n"), "{recu}");
-        assert_eq!(copie.octets, EOL);
+        assert_eq!(copie.octets, eol);
         assert!(copie.manque.is_none());
         assert!(crate::archives::gzip::est_gzip(
             &std::fs::read(dossier.join(ESSAI.id)).unwrap()
@@ -852,12 +854,22 @@ mod tests {
         let vieillir = |jours: u64| {
             crate::cache::vieillir_pour_essai((SOUS_DOSSIER, ESSAI.id), Duration::from_hours(24 * jours));
         };
+        // Un total plausible et un tableau vide ne doivent pas évincer la bonne copie.
+        vieillir(2);
+        let invalide = br#"{"total":485,"result":[]}"#;
+        let (adresse, fil) = serveur(reponse(&gzip(invalide)));
+        let copie = obtenir(&ESSAI, &adresse, &Mode::Telecharger).unwrap();
+        fil.join().unwrap();
+        assert!(copie.manque.is_some(), "le catalogue incomplet a remplacé la copie");
+        assert_eq!(copie.octets, eol);
+        let gardee = obtenir(&ESSAI, &adresse, &Mode::CopieSeule("coupé".into())).unwrap();
+        assert_eq!(gardee.octets, eol);
         vieillir(2);
         // Une page de portail Wi-Fi : la copie d'avant sert, le manque est dit.
         let (adresse, fil) = serveur(reponse(b"<html>Connexion requise</html>"));
         let copie = obtenir(&ESSAI, &adresse, &Mode::Telecharger).unwrap();
         fil.join().unwrap();
-        assert_eq!(copie.octets, EOL);
+        assert_eq!(copie.octets, eol);
         assert!(
             copie
                 .manque
@@ -865,18 +877,18 @@ mod tests {
         );
         // Un gzip coupé ou abîmé non plus.
         vieillir(2);
-        let mut abime = gzip(EOL);
+        let mut abime = gzip(eol);
         let n = abime.len();
         abime[n - 6] ^= 0xff;
         let (adresse, fil) = serveur(reponse(&abime));
         let copie = obtenir(&ESSAI, &adresse, &Mode::Telecharger).unwrap();
         fil.join().unwrap();
-        assert_eq!(copie.octets, EOL);
+        assert_eq!(copie.octets, eol);
         assert!(copie.manque.is_some());
         // Sans téléchargement : la copie seule, et pourquoi elle n'est pas rafraîchie quand elle est vieille.
         vieillir(0);
         let copie = obtenir(&ESSAI, &adresse, &Mode::CopieSeule("coupé".into())).unwrap();
-        assert_eq!((copie.octets.as_slice(), copie.manque), (EOL, None));
+        assert_eq!((copie.octets.as_slice(), copie.manque), (eol, None));
         vieillir(2);
         let copie = obtenir(&ESSAI, &adresse, &Mode::CopieSeule("coupé".into())).unwrap();
         assert_eq!(copie.manque.as_deref(), Some("coupé"));
