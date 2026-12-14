@@ -11,6 +11,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 DEPOT=$PWD
+if [[ -z ${ESSAIS_CLE_DEDANS:-} ]]; then bash outils/essais-sauvegarde.sh secours preparation || exit 1; fi
 
 if [[ -z ${ESSAIS_CLE_DEDANS:-} ]]; then
   # La raison d'un essai sauté en première ligne : verifier.sh la montre.
@@ -459,6 +460,8 @@ echanger_au_plan() {
   windows_mio() { echo 8000; }
   taille_mio() { echo 7000; }
   fichier_windows() { echo fictif.iso; }
+  findmnt() { echo lecture >>"$BANC/acces-plan"; }
+  udisksctl() { echo action >>"$BANC/acces-plan"; }
   plan() { echo SERIE-B >"$BANC/disque/serie"; }
   ecrire /dev/sdz "$BANC" <<<EFFACER
 }
@@ -466,7 +469,7 @@ cle_simulee 1.1.10
 compte echanger_au_plan
 code=$?
 voir "clé remplacée pendant le plan : arrêt avant la sauvegarde" \
-  eval '((code == 1)) && dit "$BANC/sortie" "identité de la clé" && [[ ! -s $BANC/pkexec.log ]]' ||
+  eval '((code == 1)) && dit "$BANC/sortie" "identité de la clé" && [[ ! -s $BANC/pkexec.log && ! -s $BANC/acces-plan ]]' ||
   montrer "$BANC/sortie"
 
 echo "Proposition de Ventoy et --ventoy-maj :"

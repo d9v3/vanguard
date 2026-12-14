@@ -384,8 +384,8 @@ $(place_vanguard "$vanguard" "$iso_windows" || true)
 Commandes de --ecrire (rien n'est lancé ici) :
   avant d'effacer                 → images vérifiées ; install.wim découpé en morceaux de $MORCEAU_MIO Mio
                                     (wimlib-imagex split), à côté des images, et relu (wimlib-imagex verify)
-  sauvegarde de la clé montée     → ${XDG_DATA_HOME:-$HOME/.local/share}/vanguard/sauvegarde-cle-<date>/
-                                    (sans ISO/, ni la partition WIN11 : elle se refait)
+  sauvegarde de la clé montée     → ${XDG_DATA_HOME:-$HOME/.local/share}/vanguard/sauvegarde-cle-<identifiant>/
+                                    (toutes les partitions doivent être montées, images comprises)
   pkexec (une fenêtre)            → sh Ventoy2Disk.sh -I -g -r $reserve -L VANGUARD $disque
                                     sfdisk --append $disque   (VANGUARDLOG, WIN11)
                                     mkfs.exfat -L VANGUARDLOG $(partition "$disque" 3)
@@ -612,7 +612,9 @@ completer_windows() { # disque dossier
 }
 
 ecrire() { # disque dossier
-  local disque=$1 d=$2 serie
+  local disque=$1 d=$2 serie identite ancienne sauvegarde
+  local -a supports
+  source outils/sauvegarde-cle.sh
   bloc "$disque" && [[ $(lsblk -dno RM,TRAN "$disque" | tr -s ' ') == "1 usb" ]] ||
     erreur "$disque n'est pas une clé USB amovible : abandon."
   serie=$(lsblk -dno SERIAL "$disque") || erreur "numéro de série illisible."
@@ -639,25 +641,8 @@ ecrire() { # disque dossier
   read -rp "Tout le contenu de $disque va être effacé. Taper EFFACER pour continuer : " reponse
   [[ $reponse == EFFACER ]] || exit 1
   verifier_identite "$disque" "$serie" "$octets"
-  # Sauvegarde de ce qui est monté (la base donnees/ surtout), puis démontage. Sans ISO/ (une clé de secours déjà
-  # faite y garde ~15 Go d'images, qui se retéléchargent), ni la partition WIN11, qui se refait, ni la MACOS d'une
-  # clé écrite avant le retrait du Mac, qui disparaît.
-  local sauvegarde part point
-  sauvegarde="${XDG_DATA_HOME:-$HOME/.local/share}/vanguard/sauvegarde-cle-$(date +%Y%m%d-%H%M%S)"
-  while read -r part; do
-    point=$(findmnt -no TARGET -S "$part" | head -1 || true)
-    case $(lsblk -no PARTLABEL "$part") in
-      VTOYEFI | MACOS | WIN11) ;;
-      *)
-        if [[ -n $point ]]; then
-          mkdir -p "$sauvegarde/${part##*/}"
-          find "$point" -mindepth 1 -maxdepth 1 ! -name ISO -exec cp -r {} "$sauvegarde/${part##*/}/" \;
-        fi
-        ;;
-    esac
-    udisksctl unmount -b "$part" >/dev/null 2>&1 || true
-  done < <(lsblk -lnpo NAME "$disque" | tail -n +2)
-  [[ -d $sauvegarde ]] && echo "Sauvegarde : $sauvegarde"
+  identite="$serie $octets"
+  sauvegarder_support "$disque" "$identite" || erreur "Sauvegarde incomplète ou clé changée. Aucun effacement."
   verifier_identite "$disque" "$serie" "$octets"
   pkexec --keep-cwd "$PWD/outils/cle-secours.sh" --racine "$disque" "$serie" \
     "$octets" "$(realpath "$d")" "$windows"
@@ -687,16 +672,11 @@ ecrire() { # disque dossier
     echo "Pas la place pour Windows 11 en secours dans ISO/ : il démarre par sa partition WIN11 seulement."
   fi
   outils/images-cle.sh --menu "$cle"
-  # La base donnees/ : celle de cette sauvegarde, sinon celle de la plus récente sauvegarde qui en a une. Une passe
-  # interrompue après l'effacement laisse une clé vide, dont la sauvegarde suivante n'a plus de base.
-  local ancienne
-  ancienne=$(find "$sauvegarde" -maxdepth 2 -type d -name donnees -print -quit 2>/dev/null || true)
-  [[ -n $ancienne ]] || ancienne=$(find "${sauvegarde%/*}" -maxdepth 3 -type d \
-    \( -path '*/sauvegarde-cle-*/donnees' -o -path '*/sauvegarde-cle-*/*/donnees' \) 2>/dev/null | sort -r | head -1)
   if [[ -n $ancienne ]]; then
-    cp -r "$ancienne" "$cle/" && echo "Base remise sur la clé : $ancienne"
+    cp -r -- "$ancienne" "$cle/" || erreur "Restauration impossible depuis $ancienne."
+    echo "Base remise sur la clé : $ancienne"
   else
-    echo "Aucune base donnees/ trouvée dans les sauvegardes : la clé démarre sans base."
+    echo "Aucune base dans cette sauvegarde. Reprise d'une ancienne sauvegarde uniquement à la main."
   fi
   sync
   # Une clé neuve, que l'auteur vient d'effacer : adoptée par cet ordinateur (deployer.sh refuse un jeton inconnu).
