@@ -29,7 +29,7 @@ use crate::ui::*;
 mod resultat;
 
 const CAT: &str = "Accès à distance";
-/// Installé ou téléchargé depuis moins longtemps que ça : le scénario du faux technicien, qui agit tout de suite.
+/// Installé ou modifié depuis moins longtemps que ça : le scénario du faux technicien, qui agit tout de suite.
 const RECENT_JOURS: i64 = 30;
 
 /// Un logiciel de prise de contrôle à distance.
@@ -112,7 +112,7 @@ struct Trouvaille {
     trace: Trace,
     /// Où : « Programmes et fonctionnalités : AnyDesk », « paquet anydesk », « service AnyDesk », un chemin…
     ou: String,
-    /// Date d'installation ou du fichier, quand elle est connue.
+    /// Date d'installation ou de modification du fichier, quand elle est connue.
     depuis: Option<NaiveDate>,
     /// Commandes qui le retirent, sans l'arrêter (vides : à faire soi-même).
     retrait: Vec<String>,
@@ -316,7 +316,7 @@ fn aujourd_hui() -> NaiveDate {
     chrono::Local::now().date_naive()
 }
 
-/// La date d'un fichier (modification ou création), si le système la donne.
+/// La date de modification d'un fichier, si le système la donne.
 #[cfg(unix)]
 fn date_de(temps: std::io::Result<std::time::SystemTime>) -> Option<NaiveDate> {
     temps
@@ -634,8 +634,8 @@ fn juger_selon(trouvailles: &[Trouvaille], aujourd_hui: NaiveDate, processus_lus
         }
         if recent {
             etats.push(tr!(
-                "installé ou téléchargé depuis moins d'un mois",
-                "installed or downloaded less than a month ago"
+                "installation ou modification du fichier depuis moins d'un mois",
+                "installation or file modification less than a month ago"
             ));
         } else if installe {
             etats.push(tr!("installé", "installed"));
@@ -1786,25 +1786,39 @@ fn dossiers_nommes(candidats: impl IntoIterator<Item = Option<std::path::PathBuf
 
 /// Les programmes, installateurs et archives posés dans Téléchargements, sur le Bureau, dans le dossier temporaire et
 /// dans les programmes du compte, sous-dossiers compris (un niveau) : « FIC|chemin|date ». `false` : un de ces
-/// dossiers existe sans se lire, ou aucun n'a pu être nommé (service, environnement vidé) : rien n'a été lu.
+/// dossiers n'a pas pu être nommé ou lu en entier. Un dossier facultatif absent ne compte pas comme un refus.
 #[cfg(windows)]
 fn fichiers_poses_windows(sortie: &mut String) -> bool {
-    use std::fmt::Write;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     let profil = std::env::var_os("USERPROFILE").map(PathBuf::from);
     // Le Bureau peut être ailleurs (OneDrive) : son vrai chemin est dans le registre.
     let bureau = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
         .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders")
-        .and_then(|k| k.get_value::<String, _>("Desktop"))
+        .and_then(|k| k.get_value::<std::ffi::OsString, _>("Desktop"));
+    let bureau_lu = !bureau.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound);
+    let bureau = bureau
         .ok()
         .map(PathBuf::from)
         .or_else(|| profil.as_ref().map(|p| p.join("Desktop")));
-    let dossiers = dossiers_nommes([
+    let candidats = [
         profil.as_ref().map(|p| p.join("Downloads")),
         bureau,
         std::env::var_os("TEMP").map(PathBuf::from),
         std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Programs")),
-    ]);
+    ];
+    let attendus = candidats.len();
+    let dossiers = dossiers_nommes(candidats);
+    relever_fichiers_windows(sortie, &dossiers, |p| std::fs::read_dir(p)) && bureau_lu && dossiers.len() == attendus
+}
+
+#[cfg(any(windows, test))]
+fn relever_fichiers_windows(
+    sortie: &mut String,
+    dossiers: &[std::path::PathBuf],
+    mut lire: impl FnMut(&std::path::Path) -> std::io::Result<std::fs::ReadDir>,
+) -> bool {
+    use std::fmt::Write;
+    use std::path::Path;
     let a_garder = |c: &Path| {
         c.extension()
             .and_then(|e| e.to_str())
@@ -1812,25 +1826,43 @@ fn fichiers_poses_windows(sortie: &mut String) -> bool {
     };
     let mut lus = !dossiers.is_empty();
     for dossier in dossiers {
-        if let Err(e) = std::fs::read_dir(&dossier) {
-            lus &= e.kind() == std::io::ErrorKind::NotFound;
-        }
-        let mut a_lire = vec![(dossier, 0)];
-        while let Some((d, niveau)) = a_lire.pop() {
-            for entree in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+        let mut a_lire = vec![(dossier.clone(), true)];
+        while let Some((d, racine)) = a_lire.pop() {
+            let entrees = match lire(&d) {
+                Ok(liste) => liste,
+                // Un sous-dossier a déjà été vu. S'il disparaît, on ne sait pas ce qu'il contenait.
+                Err(e) => {
+                    lus &= racine && e.kind() == std::io::ErrorKind::NotFound;
+                    continue;
+                }
+            };
+            for entree in entrees {
+                let Ok(entree) = entree else {
+                    lus = false;
+                    continue;
+                };
                 let Ok(type_) = entree.file_type() else {
+                    lus = false;
                     continue;
                 };
                 let chemin = entree.path();
-                if type_.is_dir() && niveau == 0 {
-                    a_lire.push((chemin, 1));
+                if type_.is_dir() && racine {
+                    a_lire.push((chemin, false));
                 } else if type_.is_file() && a_garder(&chemin) {
-                    let date = entree.metadata().and_then(|m| m.modified()).map_or_default(|t| {
+                    // Le lecteur de FIC prépare un retrait par chemin exact. Ne jamais y mettre une approximation.
+                    let Some(nom) = chemin.to_str().filter(|n| !n.contains(['|', '\n', '\r'])) else {
+                        lus = false;
+                        continue;
+                    };
+                    let date = if let Ok(t) = entree.metadata().and_then(|m| m.modified()) {
                         chrono::DateTime::<chrono::Local>::from(t)
                             .format("%Y-%m-%d")
                             .to_string()
-                    });
-                    let _ = writeln!(sortie, "FIC|{}|{date}", sur_une_ligne(&chemin.to_string_lossy()));
+                    } else {
+                        lus = false;
+                        String::new()
+                    };
+                    let _ = writeln!(sortie, "FIC|{nom}|{date}");
                 }
             }
         }
@@ -2192,7 +2224,7 @@ fn decrire(t: &Trouvaille, aujourd_hui: NaiveDate) -> String {
         ),
         (Trace::EnCours(Connexion::NonVue), _) => trf!("en cours d'exécution : {}", "running: {}", t.ou),
         (Trace::Demarrage, _) => trf!("lancé au démarrage : {}", "started at boot: {}", t.ou),
-        (Trace::Fichier, Some(q)) => trf!("fichier déposé {q} : {}", "file dropped {q}: {}", t.ou),
+        (Trace::Fichier, Some(q)) => trf!("fichier modifié {q} : {}", "file modified {q}: {}", t.ou),
         (Trace::Fichier, None) => trf!("fichier déposé : {}", "file dropped: {}", t.ou),
         (Trace::Indice, _) => trf!("nom seul, {}", "name alone, {}", t.ou),
     }
@@ -2566,6 +2598,79 @@ mod tests {
         assert_eq!(aucun, Vec::<PathBuf>::new());
         let absolu = std::env::temp_dir();
         assert_eq!(dossiers_nommes([None, Some(absolu.clone())]), [absolu]);
+    }
+
+    #[test]
+    fn sous_dossier_windows_non_lu() {
+        let d = jetable("windows-lecture");
+        let refuse = d.join("prive");
+        let disparu = d.join("disparu");
+        std::fs::create_dir(&refuse).unwrap();
+        std::fs::create_dir(&disparu).unwrap();
+        std::fs::create_dir_all(d.join("ok/profond")).unwrap();
+        for nom in ["ok/anydesk.EXE", "ok/profond/anydesk.msi", "ok/rustdesk.txt"] {
+            std::fs::write(d.join(nom), "").unwrap();
+        }
+        for erreur in [std::io::ErrorKind::PermissionDenied, std::io::ErrorKind::NotFound] {
+            let mut sortie = String::from("INS_FIN\n");
+            let mut visites = Vec::new();
+            let lu = relever_fichiers_windows(&mut sortie, std::slice::from_ref(&d), |p| {
+                visites.push(p.to_path_buf());
+                if p == refuse || p == disparu {
+                    Err(erreur.into())
+                } else {
+                    std::fs::read_dir(p)
+                }
+            });
+            assert!(!lu);
+            assert_eq!(visites.len(), 4);
+            let t = lire_windows(&sortie).unwrap();
+            assert_eq!(t.len(), 1, "{sortie}");
+            assert_eq!(t[0].logiciel, indice("AnyDesk"));
+            assert!(decrire(&t[0], jour("2026-10-18")).contains(tr!("fichier modifié", "file modified")));
+            let r = Releve {
+                lu: Lu {
+                    installes: true,
+                    en_cours: true,
+                    demarrage: true,
+                    fichiers: lu,
+                },
+                trouvailles: t,
+                ..Releve::default()
+            };
+            assert_eq!(resultat::non_lus(&r).len(), 1);
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn racines_windows_facultatives() {
+        let d = jetable("windows-racines");
+        let mut s = String::new();
+        assert!(!relever_fichiers_windows(&mut s, &[], |_| panic!("aucun chemin")));
+        assert!(relever_fichiers_windows(&mut s, &[d.join("absent")], |p| {
+            std::fs::read_dir(p)
+        }));
+        assert!(!relever_fichiers_windows(&mut s, &[d.join("prive")], |_| Err(
+            std::io::ErrorKind::PermissionDenied.into()
+        )));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chemin_windows_non_reproductible() {
+        use std::os::unix::ffi::OsStrExt;
+        let d = jetable("windows-chemin");
+        for nom in [b"anydesk\xff.exe".as_slice(), b"anydesk\n.exe", b"anydesk|autre.exe"] {
+            std::fs::write(d.join(std::ffi::OsStr::from_bytes(nom)), "").unwrap();
+        }
+        let mut sortie = String::from("INS_FIN\n");
+        assert!(!relever_fichiers_windows(&mut sortie, std::slice::from_ref(&d), |p| {
+            std::fs::read_dir(p)
+        }));
+        assert_eq!(lire_windows(&sortie).unwrap(), []);
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     /// Lot U3 : une unité du système devient le geste désigné de l'assistant (jamais une commande sudo) ; un nom
@@ -3457,8 +3562,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
-    fn jetable(nom: &str) -> PathBuf {
+    fn jetable(nom: &str) -> std::path::PathBuf {
         let d = crate::essais::temporaire().join(format!("vanguard-distance-{nom}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -3765,7 +3869,7 @@ mod tests {
         let t = trouvaille("AnyDesk", Trace::Fichier, Some(jour("2026-10-15")), &[]);
         assert_eq!(
             decrire(&t, aujourd_hui),
-            "fichier déposé le 2026-10-15 (il y a 3 jours) : ici AnyDesk"
+            "fichier modifié le 2026-10-15 (il y a 3 jours) : ici AnyDesk"
         );
         let deux = sans_doublons(vec![
             t.clone(),
