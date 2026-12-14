@@ -135,7 +135,8 @@ pub struct FeuilleCorrection {
     /// lisiez ».
     pub avis: Option<String>,
     /// L'accord du geste refusé : un nouvel aperçu à l'accord différent dit que ça a changé pendant la lecture.
-    envoye: Option<Accord>,
+    /// Pour une mise à jour, garder aussi les cibles acceptées jusqu'au reçu.
+    envoye: Option<(Accord, Vec<mise_a_jour::Cible>)>,
 }
 
 impl FeuilleCorrection {
@@ -1102,9 +1103,13 @@ impl Appli {
             Some(Proposition::Correction(mut f)) => {
                 let accord = f.acceptable(Instant::now());
                 if let Some(accord) = accord {
+                    let cibles = match &mut f.etat {
+                        EtatFeuille::MiseAJour(mise_a_jour::Vue::Proposee(m)) => std::mem::take(&mut m.cibles),
+                        _ => Vec::new(),
+                    };
                     f.etat = EtatFeuille::Envoi;
                     f.avis = None;
-                    f.envoye = Some(accord);
+                    f.envoye = Some((accord, cibles));
                 }
                 let g = Geste::changer(f.famille, f.jeton, accord.unwrap_or(Accord::NUL));
                 self.confirmation = Some(Proposition::Correction(f));
@@ -1448,7 +1453,7 @@ impl Appli {
         {
             feuille.etat = etat;
             feuille.montre = lue.then(Instant::now);
-            if let Some(envoye) = feuille.envoye.take()
+            if let Some((envoye, _)) = feuille.envoye.take()
                 && accord.is_some_and(|a| a != envoye)
             {
                 feuille.avis = Some(
@@ -1468,7 +1473,18 @@ impl Appli {
     /// relus (ils montrent l'état réel). Seul un refus de Vanguard dit « rien n'a été fait ».
     fn finir_geste_qui_change(&mut self, g: Geste, f: &Fin) {
         let famille = g.sorte.famille();
+        let feuille = self.feuille_correction().filter(|feuille| {
+            feuille.famille == famille && feuille.jeton == g.jeton && feuille.etat == EtatFeuille::Envoi
+        });
+        let sienne = feuille.is_some();
         let issue = match &f.issue {
+            Issue::Terminee if famille == Famille::MiseAJour => {
+                let cibles = feuille
+                    .and_then(|f| f.envoye.as_ref())
+                    .filter(|(accord, _)| *accord == g.accord)
+                    .map_or(&[][..], |(_, cibles)| cibles.as_slice());
+                mise_a_jour::lire_issue(f.code, &f.sortie, cibles)
+            }
             Issue::Terminee => changements::lire_issue(famille, f.code, &f.sortie),
             Issue::Arretee => IssueChange::Illisible(crate::tr!("arrêté", "stopped").to_string()),
             Issue::DelaiDepasse => IssueChange::Illisible(crate::trf!(
@@ -1495,11 +1511,6 @@ impl Appli {
                 duree: f.duree,
                 echec: !matches!(issue, IssueChange::Fait { .. }),
             },
-        );
-        let sienne = matches!(
-            &self.confirmation,
-            Some(Proposition::Correction(feuille))
-                if feuille.famille == famille && feuille.jeton == g.jeton && feuille.etat == EtatFeuille::Envoi
         );
         if let IssueChange::Refuse(_) = issue {
             // Rien n'a été fait : un nouvel aperçu, lu comme le premier (2 s avant d'accepter à nouveau).
@@ -3207,6 +3218,58 @@ exit 0
         );
         assert_eq!(compter("audit --json"), bilans);
 
+        // Un nouvel aperçu à deux cibles. Même avec le code zéro, chaque chemin accepté doit revenir
+        // exactement une fois. L'ordre du reçu ne change rien.
+        let deux = apercu(&a2).replace(
+            r#""cibles":["#,
+            r#""cibles":[{"chemin":"~/bin/fenetre","version":"0.95.0"},"#,
+        );
+        ecrire("r-se-mettre-a-jour--voir", &deux);
+        let programme = "~/.local/share/vanguard/bin/vanguard";
+        let fenetre = "~/bin/fenetre";
+        for (chemins, bon) in [
+            (vec![programme], false),
+            (vec![programme, "~/bin/autre"], false),
+            (vec![programme, programme], false),
+            (vec![programme, fenetre, "~/bin/autre"], false),
+            (vec![programme, fenetre], true),
+        ] {
+            a.annuler();
+            a.voir_mise_a_jour();
+            finir_tout(&mut a);
+            assert!(
+                matches!(etat(&a), Some(EtatFeuille::MiseAJour(mise_a_jour::Vue::Proposee(m))) if m.cibles.len() == 2)
+            );
+            let cibles: Vec<_> = chemins
+                .iter()
+                .map(|c| serde_json::json!({"chemin":c,"issue":"fait","raison":""}))
+                .collect();
+            let sortie = serde_json::json!({"geste":"mettre-a-jour","issue":"fait","raison":"","cibles":cibles});
+            ecrire("r-se-mettre-a-jour--appliquer", &sortie.to_string());
+            a.vieillir_apercu();
+            a.accepter();
+            finir_tout(&mut a);
+            let Some(EtatFeuille::Recu(recu)) = etat(&a) else {
+                panic!("reçu attendu")
+            };
+            if bon {
+                assert!(
+                    matches!(
+                        recu,
+                        IssueChange::Fait {
+                            relu: changements::Relu::MisAJour,
+                            ..
+                        }
+                    ),
+                    "{recu:?}"
+                );
+            } else {
+                assert!(matches!(recu, IssueChange::Illisible(_)), "{chemins:?} : {recu:?}");
+            }
+        }
+        let avant_refus = compter("se-mettre-a-jour --appliquer");
+        assert_eq!(avant_refus, 7);
+
         // « Pas vérifié » (code 1) : jamais « à jour », jamais acceptable.
         a.annuler();
         ecrire(
@@ -3223,7 +3286,7 @@ exit 0
         a.vieillir_apercu();
         a.accepter();
         finir_tout(&mut a);
-        assert_eq!(compter("se-mettre-a-jour --appliquer"), 2);
+        assert_eq!(compter("se-mettre-a-jour --appliquer"), avant_refus);
         let _ = std::fs::remove_dir_all(&d);
     }
 
