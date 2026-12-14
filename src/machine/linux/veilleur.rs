@@ -3987,9 +3987,12 @@ pub(crate) fn etats_possibles() -> Vec<(&'static str, crate::protection::Allure)
 
 /// Le temps réel des fichiers en une phrase, pour l'écran de l'antivirus : l'état écrit par le veilleur s'il tourne,
 /// sinon pourquoi rien n'est surveillé. Des fichiers lus, rien de lancé.
-pub(crate) fn phrase_des_fichiers() -> String {
+pub(crate) fn etat_des_fichiers() -> (bool, String) {
     let (etat, doute) = lire_etat_dans(&crate::socle::dossier_local());
-    let mut phrase = match (doute, etat.filter(|e| vivant_d_apres(e, maintenant()))) {
+    let etat = etat.filter(|e| vivant_d_apres(e, maintenant()));
+    let pause = crate::protection::temps_reel::coupure();
+    let verifie = doute.is_none() && pause.is_none() && etat.as_ref().is_some_and(|e| fichiers_suivis(&e.fichiers));
+    let mut phrase = match (doute, etat) {
         (Some(d), _) => trf!(
             "Temps réel des fichiers : non vérifié, {d}.",
             "Real-time file scanning: not verified, {d}."
@@ -4006,7 +4009,7 @@ pub(crate) fn phrase_des_fichiers() -> String {
         )
         .to_string(),
     };
-    if let Some(c) = crate::protection::temps_reel::coupure() {
+    if let Some(c) = pause {
         phrase.push(' ');
         phrase.push_str(&trf!(
             "Temps réel en pause {} : rien n'est examiné.",
@@ -4014,7 +4017,18 @@ pub(crate) fn phrase_des_fichiers() -> String {
             crate::protection::temps_reel::echeance(&c)
         ));
     }
-    phrase
+    (verifie, phrase)
+}
+
+fn fichiers_suivis(f: &fichiers::Releve) -> bool {
+    f.actif
+        && f.coupure.is_none()
+        && f.sans.is_none()
+        && !f.dossiers.is_empty()
+        && f.refuses.is_empty()
+        && f.perdus.is_empty()
+        && !f.incomplet()
+        && f.non_verifies == 0
 }
 
 /// La précision de la ligne du menu : des fichiers lus, rien de lancé.
@@ -4459,6 +4473,23 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn suivi_des_fichiers_incomplet() {
+        let mut f = fichiers::Releve::default();
+        assert!(!fichiers_suivis(&f));
+        f.dossiers.push("essai".into());
+        f.actif = true;
+        assert!(fichiers_suivis(&f));
+        f.refuses.push("autre".into());
+        assert!(!fichiers_suivis(&f));
+        f.refuses.clear();
+        f.a_reprendre = 1;
+        assert!(!fichiers_suivis(&f));
+        f.a_reprendre = 0;
+        f.non_verifies = 1;
+        assert!(!fichiers_suivis(&f));
+    }
 
     /// Décidé : l'allumage dit en une ligne, dans les deux langues, que le veilleur surveille aussi les fichiers des
     /// dossiers à risque ; l'explication au-dessus les nomme.
