@@ -130,7 +130,12 @@ fn tenir() -> Result<crate::socle::Verrou, Echec> {
         &dossier,
         crate::sceau::VERROU_SUSPENDUS,
         false,
-        crate::socle::ATTENTE_ECRITURE,
+        // L'essai de concurrence tient lui-même le verrou jusqu'au retour du geste.
+        if cfg!(test) {
+            std::time::Duration::ZERO
+        } else {
+            crate::socle::ATTENTE_ECRITURE
+        },
     )
     .map_err(|e| {
         Echec::refuse(
@@ -500,8 +505,10 @@ pub(crate) fn suspendre(
     if let Some(raison) = ordres::juger(&o, &juge) {
         return Err(Echec::refuse(OU, raison));
     }
-    let _verrou = tenir()?;
-    let l = pour_suspension()?;
+    // Le suivi ne décide pas du gel. En cas de concurrence, ne jamais lire ni écrire
+    // la liste sans le verrou. S'il est acquis, le garder jusqu'au résultat du geste.
+    let verrou = tenir();
+    let suivi = verrou.as_ref().map_err(Clone::clone).and_then(|_| pour_suspension());
     let lu = lire(pid, chemin, avant);
     if lu == Lu::Gele {
         return Err(deja_gele(pid));
@@ -516,7 +523,7 @@ pub(crate) fn suspendre(
         quoi: quoi.to_string(),
         le: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
     };
-    let resultat = suspendre_avec(l, s, enregistrer, || {
+    let resultat = suspendre_avec(suivi, s, enregistrer, || {
         if lu != Lu::Illisible && sans_droits_de_plus(pid) {
             suspendre_ici(pid, chemin, avant, premiere)
         } else {
@@ -527,16 +534,17 @@ pub(crate) fn suspendre(
     resultat
 }
 
-/// Même si le programme s'arrête entre le geste et sa note, une reprise ciblée reste possible.
-/// Une réponse perdue ne prouve pas que le processus tourne encore : garder alors la demande.
+/// Noter d'abord la demande pour permettre une reprise ciblée en cas de réponse perdue.
+/// Un échec du suivi ne doit pas empêcher une défense déjà autorisée. À l'inverse,
+/// reprendre exige toujours le suivi avant d'agir.
 fn suspendre_avec(
-    mut l: Liste,
+    suivi: Result<Liste, Echec>,
     mut s: Suspendu,
     mut ecrire: impl FnMut(&Liste) -> std::io::Result<()>,
     agir: impl FnOnce() -> Result<Option<u64>, Echec>,
 ) -> Result<(), Echec> {
     let pid = s.pid;
-    if pleine(&l, pid) {
+    if suivi.as_ref().is_ok_and(|l| pleine(l, pid)) {
         return Err(Echec::refuse(
             OU,
             trf!(
@@ -545,11 +553,19 @@ fn suspendre_avec(
             ),
         ));
     }
-    l.suspendus.retain(|x| x.pid != pid);
-    l.en_attente.retain(|x| x.pid != pid);
-    l.en_attente.push(s.clone());
-    ecrire(&l).map_err(|e| Echec::ecriture(OU, &e))?;
+    let attente = suivi.and_then(|mut l| {
+        l.suspendus.retain(|x| x.pid != pid);
+        l.en_attente.retain(|x| x.pid != pid);
+        l.en_attente.push(s.clone());
+        ecrire(&l).map_err(|e| Echec::ecriture(OU, &e))?;
+        Ok(l)
+    });
     s.depart = agir()?;
+    // Sans intention enregistrée, aucune écriture tardive ni reprise à l'aveugle.
+    let mut l = attente.map_err(|e| Echec::echoue(OU, trf!(
+        "processus {pid} suspendu, suivi non enregistré ({e}). Vérifiez son identité avant « vanguard blocage reprendre {pid} ». Sans suivi, cette commande peut rester sans effet.",
+        "process {pid} suspended, tracking not saved ({e}). Check its identity before “vanguard blocking resume {pid}”. Without tracking, this command may have no effect."
+    )))?;
     l.en_attente.retain(|x| x.pid != pid);
     l.suspendus.push(s);
     ecrire(&l).map_err(|e| Echec::echoue(OU, trf!(
@@ -638,8 +654,8 @@ fn numeros(l: &[Suspendu]) -> String {
     n.join(", ")
 }
 
-/// Comme auparavant, aucune entrée d'une liste altérée ne commande un geste et elle ne peut
-/// bloquer les suspensions. Une erreur de lecture, elle, ne justifie pas d'écraser la liste.
+/// Une liste altérée ne commande aucun geste. Une liste illisible interdit d'écrire
+/// le suivi, sans empêcher la suspension ni autoriser une reprise.
 fn pour_suspension() -> Result<Liste, Echec> {
     match charger() {
         Ok(l) => Ok(l),
@@ -1313,7 +1329,7 @@ mod tests {
     }
 
     #[test]
-    fn suivi_suspension_avant_tout_geste() {
+    fn suivi_refuse_bloque_la_reprise_pas_le_gel() {
         let l = || Liste {
             suspendus: vec![fictif(42)],
             ..Liste::default()
@@ -1321,8 +1337,30 @@ mod tests {
         let refus = |_: &Liste| Err(std::io::ErrorKind::PermissionDenied.into());
         let r = reprendre_avec(l(), Some(42), refus, |_| panic!("reprise avant la note"));
         assert!(r.avertissement.is_some() && r.faits.is_empty());
-        let r = suspendre_avec(l(), fictif(43), refus, || panic!("gel avant la note"));
-        assert!(r.is_err());
+        let mut gele = false;
+        let mut ecritures = 0;
+        let r = suspendre_avec(
+            Ok(l()),
+            fictif(43),
+            |liste| {
+                ecritures += 1;
+                refus(liste)
+            },
+            || {
+                gele = true;
+                Ok(Some(7))
+            },
+        );
+        assert_eq!(ecritures, 1);
+        assert!(gele, "un refus de la première écriture ne doit pas empêcher le gel");
+        let message = r.unwrap_err().to_string();
+        assert!(
+            message.contains("suspendu") && message.contains("vanguard blocage reprendre 43"),
+            "{message}"
+        );
+
+        let r = suspendre_avec(Ok(l()), fictif(43), refus, || Err(refuse_par_le_systeme(43)));
+        assert_eq!(r.unwrap_err().to_string(), refuse_par_le_systeme(43).to_string());
     }
 
     #[test]
@@ -1375,7 +1413,7 @@ mod tests {
     fn suivi_suspension_apres_gel() {
         let mut disque = None;
         let r = suspendre_avec(
-            Liste::default(),
+            Ok(Liste::default()),
             fictif(42),
             |etat| {
                 if disque.is_some() {
@@ -1433,6 +1471,36 @@ mod tests {
         assert_eq!(dernier, [fictif(42)]);
     }
 
+    /// Exerce le vrai gel sur notre seul enfant, nettoyé même si une assertion échoue.
+    #[cfg(target_os = "linux")]
+    fn gel_sans_suivi() {
+        let enfant = crate::essais::AuNomHorsUtf8::lancer();
+        let pid = enfant.pid();
+        let chemin = super::super::gestes::chemin_du_processus(pid).unwrap();
+        assert!(sans_droits_de_plus(pid));
+        let geler = |proteges: &HashSet<u32>| {
+            suspendre(
+                pid,
+                &chemin,
+                "essai",
+                None,
+                proteges,
+                crate::modele::evenement::Source::Utilisateur,
+            )
+        };
+        assert!(geler(&HashSet::from([pid])).is_err());
+        assert_eq!(crate::socle::processus::est_gele(pid), Some(false));
+        let message = geler(&HashSet::new()).unwrap_err().to_string();
+        assert_eq!(crate::socle::processus::est_gele(pid), Some(true), "{message}");
+        assert!(
+            message.contains("suspendu") && message.contains(&format!("vanguard blocage reprendre {pid}")),
+            "{message}"
+        );
+        let r = reprendre(Some(pid));
+        assert!(r.avertissement.is_some() && r.faits.is_empty(), "reprise sans suivi");
+        assert_eq!(crate::socle::processus::est_gele(pid), Some(true));
+    }
+
     /// La liste se relit telle qu'écrite (dossier jetable des essais) ; un même numéro remplace l'ancien. Changée hors
     /// de Vanguard : elle ne compte plus, c'est dit (avec ses numéros), reprendre tout ne reprend rien sur sa foi et la
     /// remet à neuf, et retenir repart d'une liste neuve. Un seul essai : la liste est un fichier partagé.
@@ -1457,11 +1525,18 @@ mod tests {
             Some(crate::socle::SansVerrou::Occupe),
             "deux écritures de la liste en même temps"
         );
+        #[cfg(target_os = "linux")]
+        gel_sans_suivi();
         drop(verrou);
-        let retenir = |s| {
-            let l = pour_suspension()?;
-            suspendre_avec(l, s, enregistrer, || Ok(Some(7)))
-        };
+        #[cfg(target_os = "linux")]
+        {
+            let fichier = crate::socle::dossier_local().join(crate::sceau::SUSPENDUS);
+            std::fs::create_dir(&fichier).unwrap();
+            assert_eq!(lisible(), Err(illisible()));
+            gel_sans_suivi();
+            std::fs::remove_dir(&fichier).unwrap();
+        }
+        let retenir = |s| suspendre_avec(pour_suspension(), s, enregistrer, || Ok(Some(7)));
         retenir(s(4242, "a")).unwrap();
         retenir(s(4243, "b")).unwrap();
         retenir(s(4242, "c")).unwrap();
@@ -1529,6 +1604,15 @@ mod tests {
         l.en_attente.push(l.suspendus.pop().unwrap());
         assert!(pleine(&l, 1000));
         assert!(!pleine(&l, 64));
+        assert!(
+            suspendre_avec(
+                Ok(l),
+                fictif(1000),
+                |_| panic!("liste pleine"),
+                || panic!("gel en trop")
+            )
+            .is_err()
+        );
     }
 
     /// Après Suspendre puis Bloquer : seule l'entrée du processus arrêté (relu fini) est oubliée ; un processus
