@@ -295,7 +295,7 @@ fn sauvegarde_dans(
     dossier: &Path,
     systeme: impl Fn(&str, &[&str]) -> bool,
     active: impl Fn(&str) -> Option<bool>,
-    noter: impl Fn(&str, &str),
+    noter: impl Fn(&str, &str) -> bool,
 ) -> bool {
     let [timer, service] = ["vanguard-sauvegarde.timer", "vanguard-sauvegarde.service"];
     let (vieux_timer, vieux_service) = (dossier.join(ancien(timer)), dossier.join(ancien(service)));
@@ -335,6 +335,7 @@ fn sauvegarde_dans(
             && (!systeme("systemctl", &["--user", "enable", "--now", timer])
                 || active(timer) != Some(true)
                 || !systeme("systemctl", &["--user", "is-active", timer])))
+        || !noter(&t, &s)
         || !systeme("systemctl", &["--user", "disable", "--now", &ancien(timer)])
     {
         return false;
@@ -342,7 +343,6 @@ fn sauvegarde_dans(
     if std::fs::remove_file(vieux_timer).is_err() || std::fs::remove_file(vieux_service).is_err() {
         return false;
     }
-    noter(&t, &s);
     true
 }
 
@@ -852,18 +852,28 @@ mod tests {
         for n in [timer, service] {
             std::fs::write(d.join(ancien(n)), "avant").unwrap();
         }
-        for (commande, confirmee) in [(false, false), (true, false), (true, true)] {
+        for (commande, confirmee, ecrite) in [
+            (false, false, false),
+            (false, true, false),
+            (true, false, false),
+            (true, true, false),
+            (true, true, true),
+        ] {
+            let termine = commande && confirmee && ecrite;
             let note = std::cell::Cell::new(false);
             let ok = sauvegarde_dans(
                 &d,
                 |_, args| !args.contains(&"enable") || commande,
                 |n| Some(n == ancien(timer) || confirmee),
-                |_, _| note.set(true),
+                |_, _| {
+                    note.set(true);
+                    ecrite
+                },
             );
-            assert_eq!(ok, confirmee);
-            assert_eq!(note.get(), confirmee);
+            assert_eq!(ok, termine);
+            assert_eq!(note.get(), commande && confirmee);
             for n in [timer, service] {
-                assert_eq!(d.join(ancien(n)).exists(), !confirmee);
+                assert_eq!(d.join(ancien(n)).exists(), !termine);
             }
         }
         std::fs::remove_dir_all(d).unwrap();
