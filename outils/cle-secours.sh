@@ -570,19 +570,19 @@ verifier_identite() { # disque serie octets
 # Partie root, lancée par pkexec : Ventoy, partitions 3 et 4, formatage, lecture seule. Le disque est
 # revérifié ici (même numéro de série, même taille) : entre la question et la fenêtre de mot de passe, une autre
 # clé a pu prendre son nom.
-racine() { # disque serie octets dossier windows_mio
+racine() ( # disque serie octets dossier windows_mio
   local disque=$1 serie=$2 octets=$3 d=$4 windows=$5
   [[ $windows =~ ^[0-9]+$ ]] || erreur "tailles de partitions incomprises."
   [[ $(lsblk -dno RM,TRAN "$disque" | tr -s ' ') == "1 usb" ]] || erreur "$disque n'est plus une clé USB."
   verifier_identite "$disque" "$serie" "$octets"
   local tmp
-  tmp=$(mktemp -d)
+  tmp=$(mktemp -d) || exit 1
+  trap 'rm -r -- "${tmp:?}"' EXIT
   # Ventoy2Disk.sh va tourner en root : l'archive est recopiée ici, hors d'atteinte du compte, et c'est cette copie
   # qui est vérifiée puis ouverte. La vérification faite avant la fenêtre pkexec ne suffit pas : le fichier a pu
   # changer depuis.
   cp "$d/ventoy-$VENTOY-linux.tar.gz" "$tmp/ventoy.tar.gz"
   if ! empreinte_ok "$tmp/ventoy.tar.gz" "$VENTOY_SHA256"; then
-    rm -rf "$tmp"
     erreur "l'archive de Ventoy n'est plus celle vérifiée : abandon, rien n'a été effacé."
   fi
   tar -xzf "$tmp/ventoy.tar.gz" -C "$tmp"
@@ -605,8 +605,7 @@ racine() { # disque serie octets dossier windows_mio
   mkfs.fat -F 32 -n WIN11 "$(partition "$disque" 4)"
   sfdisk --no-reread --part-attrs "$disque" 1 GUID:60
   sync
-  rm -rf "$tmp"
-}
+)
 
 # Partie root : démonte les partitions d'un disque que le bureau a montées.
 demonter_partitions() { # disque
@@ -688,7 +687,7 @@ ecrire() { # disque dossier
   [[ $reponse == EFFACER ]] || exit 1
   verifier_identite "$disque" "$serie" "$octets"
   identite="$serie $octets"
-  sauvegarder_support "$disque" "$identite" || erreur "Sauvegarde incomplète ou clé changée. Aucun effacement."
+  sauvegarder_support "$disque" "$identite" || erreur "Préparation arrêtée. Aucun effacement."
   verifier_identite "$disque" "$serie" "$octets"
   pkexec --keep-cwd "$PWD/outils/cle-secours.sh" --racine "$disque" "$serie" \
     "$octets" "$(realpath "$d")" "$windows"
@@ -995,7 +994,11 @@ si le contenu est voulu), ou refaites la clé."
   # Plus de deuxième partition : plus de démarrage à comparer. Retenu (pas effacé) : une VTOYEFI qui revient alerte
   # au lieu d'être prise pour une première relève.
   if [[ $empreinte == absente && -n $ref ]]; then
-    [[ -f $ref && ! -L $ref ]] || erreur "VTOYEFI introuvable sur la clé, et aucune référence ici : rien à faire."
+    # L’ancien nom filtré peut être partagé. Le consulter sans jamais écrire dessus.
+    local existante
+    existante=$(reference_vtoyefi "$disque" lecture)
+    [[ $(reference_vtoyefi "$disque") == "$ref" ]] || erreur "numéro de série modifié."
+    [[ -f $existante && ! -L $existante ]] || erreur "VTOYEFI introuvable sur la clé, et aucune référence ici : rien à faire."
     ecrire_reference "$ref" "$SANS_VTOYEFI" || erreur "référence de démarrage non confirmée."
     echo "✔ Plus de partition VTOYEFI sur la clé : c'est retenu ici. Si une VTOYEFI y revient, elle sera signalée."
     return 0

@@ -20,7 +20,8 @@ lsblk() {
       echo '/dev/fausse1 part 8:1'
       echo '/dev/fausse2 part 8:2'
       [[ $cas != partiel ]] ;;
-    PARTLABEL) if [[ $cas == images && $3 == /dev/fausse1 ]]; then echo WIN11; else echo ""; fi ;;
+    FSTYPE) echo apfs ;;
+    PARTLABEL) if [[ $cas == absent ]]; then echo MACOS; elif [[ $cas == images && $3 == /dev/fausse1 ]]; then echo WIN11; else echo ""; fi ;;
     SERIAL) if [[ $cas == remplacee || -e $banc/change ]]; then echo AUTRE; else echo TEST; fi ;;
     SIZE) echo 123 ;;
     RM,TRAN) echo '1 usb' ;;
@@ -98,7 +99,9 @@ for script in "$@"; do
       [[ ! -s $banc/copies ]] || { echo "copie prématurée $cas"; exit 1; }
     fi
     if [[ $cas == partiel || $cas == remplacee ]]; then [[ ! -s $banc/lectures ]]; fi
+    if [[ $cas == absent ]]; then grep -q "macOS" "$banc/log" || { cat "$banc/log"; exit 1; }; fi
     if [[ $cas == refuse ]]; then
+      if ! grep -q "Démontage refusé" "$banc/log" || grep -q "Sauvegarde incomplète" "$banc/log"; then cat "$banc/log"; exit 1; fi
       ((code != 0)) && [[ $(cat "$banc/actions") == demontage ]] || exit 1
     elif [[ $cas == espace || $cas == images || $cas == vierge || $cas == normal || $cas == directe ]]; then
       if ((code != 0)) || ! grep -q suite "$banc/actions"; then cat "$banc/log"; exit 1; fi
@@ -127,3 +130,22 @@ cas=remplacee
 sauvegarder_support /dev/fausse "AUTRE 123"
 [[ -z $ancienne ]] || { echo "base étrangère"; exit 1; }
 echo "Reprise limitée à la même clé : OK"
+
+# Refus au second contrôle, avant toute commande de préparation réelle.
+sed -n '/^racine() (/,/^)/p' outils/cle-secours.sh >"$banc/racine"
+mkdir "$banc/temporaire"
+# shellcheck disable=SC2016
+if TMPDIR="$banc/temporaire" bash -euo pipefail -c '
+  source "$1/racine"
+  VENTOY=1 VENTOY_SHA256=test
+  lsblk() { echo "1 usb"; }
+  verifier_identite() { echo controle >>"$1"; [[ $(wc -l <"$1") == 1 ]] || exit 42; }
+  cp() { :; }
+  empreinte_ok() { return 0; }
+  tar() { :; }
+  racine "$1/controles" TEST 123 "$1" 100
+' _ "$banc" ; then exit 1; else [[ $? == 42 ]]; fi
+[[ $(wc -l <"$banc/controles") == 2 && -z $(ls -A "$banc/temporaire") ]] || {
+  echo "Dossier temporaire oublié après refus"; exit 1
+}
+echo "✔ Nettoyage au second refus d’identité"

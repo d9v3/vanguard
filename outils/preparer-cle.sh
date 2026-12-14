@@ -31,7 +31,7 @@ read -rp "Tout le contenu de $DISQUE va être effacé. Taper EFFACER pour contin
 
 udisks() { busctl call --timeout=120 org.freedesktop.UDisks2 "$@"; }
 
-sauvegarder_support "$DISQUE" "$identite" || { echo "Sauvegarde incomplète ou clé changée. Aucun effacement."; exit 1; }
+sauvegarder_support "$DISQUE" "$identite" || { echo "Préparation arrêtée. Aucun effacement."; exit 1; }
 verifier_support() {
   [[ $(identite_support "$DISQUE") == "$identite" ]] || { echo "Clé changée. Arrêt."; exit 1; }
 }

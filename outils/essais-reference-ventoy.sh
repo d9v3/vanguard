@@ -46,6 +46,8 @@ echo "✔ Écriture et comparaison de la référence"
   if controler_vtoyefi disque 3 autre; then erreur "ancienne référence ignorée"; fi
   [[ ! -e $(reference_vtoyefi disque) ]] || erreur "référence créée malgré un écart"
   controler_vtoyefi disque 3 original || erreur "ancienne référence perdue"
+  accepter_vtoyefi
+  [[ $(cat "$(reference_vtoyefi disque)") == "$SANS_VTOYEFI" && $(cat "$ref") == '3 original' ]]
   noter_vtoyefi disque 4 neuve
   [[ $(cat "$ref") == '3 original' ]]
   controler_vtoyefi disque 4 neuve

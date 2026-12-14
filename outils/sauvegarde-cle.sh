@@ -130,7 +130,11 @@ sauvegarder_support() {
       fi
       local format
       format=$(lsblk -dnro FSTYPE "$part") || return 1
-      if [[ -n $format ]]; then
+      etiquette=$(lsblk -dnro PARTLABEL "$part") || return 1
+      if [[ $etiquette == MACOS || $format == apfs || $format == hfsplus ]]; then
+        echo "$part non montée. Sur macOS, copier et vérifier ses données sur un autre disque." >&2
+        echo "Après vérification seulement, reformater cette partition en exFAT, la monter sous Linux et relancer." >&2
+      elif [[ -n $format ]]; then
         echo "Monter $part avec udisksctl mount -b $part puis relancer. Si déjà monté, garder un seul montage entier." >&2
       else
         echo "Contenu de $part non vérifié. Vérifier la sauvegarde précédente dans $parent." >&2
@@ -205,7 +209,10 @@ sauvegarder_support() {
   # raccourci : pas de verrou physique, garder la clé branchée et sans écriture pendant la préparation.
   for part in "${supports[@]}"; do
     [[ $(identite_support "$disque") == "$identite" ]] || return 1
-    udisksctl unmount -b "$part" >/dev/null || return 1
+    udisksctl unmount -b "$part" >/dev/null || {
+      echo "Démontage refusé pour $part après sauvegarde vérifiée. Fermer les fichiers ouverts, remonter les volumes déjà démontés puis relancer." >&2
+      return 1
+    }
   done
   [[ $(identite_support "$disque") == "$identite" ]]
 }
