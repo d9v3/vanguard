@@ -2718,6 +2718,7 @@ mod tests {
             assert!(plan.garder_entrees_distantes(p, None));
         }
         let dns = Element::Dns {
+            cible: None,
             avant: if cfg!(windows) {
                 format!("{{{U}}}\n|")
             } else {
