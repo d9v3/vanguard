@@ -28,7 +28,7 @@ const JOUR: Duration = Duration::from_hours(24);
 /// Au-delà, ce n'est pas la liste : la vraie fait 76 Mo de texte (oct. 2026) ; 1 Gio laissait une archive de 3,6 Mo
 /// faire monter la mémoire à 2,5 Go à chaque bilan.
 pub(crate) const TEXTE_MAX: usize = 256 << 20;
-/// Moins d'empreintes que cela, ce n'est pas la liste (une page d'erreur, une archive vide) : la copie gardée reste.
+/// Moins d'empreintes distinctes que cela, ce n'est pas la liste (une page d'erreur, une archive vide) : la copie gardée reste.
 /// La complète en a plus d'un million ; les récentes (48 heures), des centaines.
 const COMPLETE_MIN: usize = 10_000;
 const RECENTES_MIN: usize = 10;
@@ -81,13 +81,13 @@ fn lire_texte(texte: &str) -> Vec<[u8; 32]> {
 /// `lire_texte`, sur les octets mêmes : sans copie en texte de la liste entière (un seul octet qui n'est pas de
 /// l'UTF-8 forçait une seconde copie de tout le fichier).
 fn lire_octets(octets: &[u8]) -> Vec<[u8; 32]> {
-    let blanc = |b: &u8| b.is_ascii_whitespace();
+    decoder(octets).collect()
+}
+
+fn decoder(octets: &[u8]) -> impl Iterator<Item = [u8; 32]> {
     octets
         .split(|&b| b == b'\n')
-        .map(|l| match l.iter().position(|b| !blanc(b)) {
-            Some(debut) => l.split_at(debut).1,
-            None => &[],
-        })
+        .map(<[u8]>::trim_ascii_start)
         .filter(|l| !l.starts_with(b"#"))
         .filter_map(|l| {
             l.split(|&b| b == b',')
@@ -112,7 +112,13 @@ fn lire_octets(octets: &[u8]) -> Vec<[u8; 32]> {
             }
             e
         })
-        .collect()
+}
+
+/// Compter les octets décodés, pas les lignes. Deux écritures du même SHA-256 ne protègent
+/// pas contre deux fichiers différents. La vérification ne garde que le minimum demandé.
+fn assez_de_distinctes(texte: &[u8], minimum: usize) -> bool {
+    let mut vues = std::collections::HashSet::new();
+    decoder(texte).any(|e| vues.insert(e) && vues.len() >= minimum)
 }
 
 fn mot16(o: &[u8], i: usize) -> Option<usize> {
@@ -177,12 +183,12 @@ fn premier_fichier_zip_avant(archive: &[u8], max: usize, echeance: std::time::In
 /// La liste complète reçue est-elle la liste ? Une archive lisible, de taille raisonnable une fois ouverte, avec
 /// assez d'empreintes : sinon la copie gardée reste.
 fn complete_valide(archive: &[u8]) -> bool {
-    premier_fichier_zip(archive, TEXTE_MAX).is_some_and(|t| lire_octets(&t).len() >= COMPLETE_MIN)
+    premier_fichier_zip(archive, TEXTE_MAX).is_some_and(|t| assez_de_distinctes(&t, COMPLETE_MIN))
 }
 
 /// La liste des récentes reçue est-elle la liste ?
 fn recentes_valide(texte: &[u8]) -> bool {
-    texte.len() <= TEXTE_MAX && lire_octets(texte).len() >= RECENTES_MIN
+    texte.len() <= TEXTE_MAX && assez_de_distinctes(texte, RECENTES_MIN)
 }
 
 fn dossier() -> PathBuf {
@@ -501,6 +507,30 @@ mod tests {
         assert_eq!(lire_texte(&csv), lire_texte(e));
     }
 
+    #[test]
+    fn recentes_distinctes() {
+        let ligne = format!("{:064x}", 0xff);
+        let meme = format!("{ligne}\n\"{}\"\r\n", ligne.to_uppercase());
+        assert!(!recentes_valide(meme.repeat(RECENTES_MIN).as_bytes()));
+        let mut texte = meme;
+        for i in 1..RECENTES_MIN - 1 {
+            writeln!(texte, "{i:064x}").unwrap();
+        }
+        assert!(!recentes_valide(texte.as_bytes()));
+        writeln!(texte, "date,\"{:064X}\"", RECENTES_MIN - 1).unwrap();
+        assert!(recentes_valide(texte.as_bytes()));
+    }
+
+    #[test]
+    fn paires_hexadecimales() {
+        let ligne = format!("  0aFf{}01\r\n", "42".repeat(29));
+        let mut attendu = [0x42; 32];
+        attendu[0] = 0x0a;
+        attendu[1] = 0xff;
+        attendu[31] = 1;
+        assert_eq!(lire_octets(ligne.as_bytes()), [attendu]);
+    }
+
     /// Une archive zip faite ici, comme celle d'abuse.ch (un fichier, « deflate », tailles dans le répertoire central
     /// seulement) ; puis la même sans compression, et des archives abîmées.
     #[test]
@@ -595,7 +625,11 @@ mod tests {
             s
         });
         assert!(complete_valide(&archive(liste.as_bytes(), 8)));
-        assert!(recentes_valide(texte.as_bytes()) && !recentes_valide(b"<html>erreur</html>"));
+        let mut doublons = liste.lines().take(COMPLETE_MIN - 1).collect::<Vec<_>>().join("\n");
+        writeln!(doublons, "\n{:064X}", 1).unwrap();
+        assert!(!complete_valide(&archive(doublons.as_bytes(), 0)));
+        assert!(!recentes_valide(texte.as_bytes()));
+        assert!(!recentes_valide(b"<html>erreur</html>"));
     }
 
     /// La lecture sur les octets mêmes rend ce que rendait la lecture en texte, octet non UTF-8 compris.
