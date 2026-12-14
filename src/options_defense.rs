@@ -882,12 +882,14 @@ impl Etat {
     }
 
     /// L'état d'une option ; pour le temps réel, l'effet relu dans `MSFT_MpComputerStatus` passe avant la
-    /// préférence.
+    /// préférence. Sans mesure, la préférence seule ne prouve rien.
     fn etat_opt(&self, o: Opt) -> EtatOpt {
-        if o == Opt::TempsReel
-            && let Some(effet) = self.statut.as_ref().and_then(|s| s.temps_reel)
-        {
-            return if effet { EtatOpt::Allumee } else { EtatOpt::Coupee };
+        if o == Opt::TempsReel {
+            return match self.statut.as_ref().and_then(|s| s.temps_reel) {
+                Some(true) => EtatOpt::Allumee,
+                Some(false) => EtatOpt::Coupee,
+                None => EtatOpt::Illisible,
+            };
         }
         o.etat(self.preferences.as_ref().and_then(|p| p.valeur(o)))
     }
@@ -1063,7 +1065,7 @@ fn section_defender(l: &mut Vec<String>, e: &Etat) {
             .map(|x| if let Compte::Nombre(n) = x { *n } else { 0 })
             .sum::<usize>()
         {
-            0 => (tr!("aucune", "none").to_string(), VERT),
+            0 => (tr!("aucune", "none").to_string(), if gris { GRIS } else { VERT }),
             total => (total.to_string(), ACCENT),
         },
     };
@@ -1097,7 +1099,7 @@ fn section_defender(l: &mut Vec<String>, e: &Etat) {
             tr!("visibles avec l'accord admin.", "visible with admin approval").to_string(),
             GRIS,
         ),
-        Some(Compte::Nombre(0)) => (tr!("aucun", "none").to_string(), VERT),
+        Some(Compte::Nombre(0)) => (tr!("aucun", "none").to_string(), if gris { GRIS } else { VERT }),
         Some(Compte::Nombre(n)) => (n.to_string(), ACCENT),
     };
     l.push(pointilles(
@@ -1221,7 +1223,7 @@ pub(crate) fn effet_asr(e: &Etat) -> EffetAsr {
     } else if e.etat_opt(Opt::TempsReel) == EtatOpt::Coupee {
         // L'effet relu passe avant la préférence (`etat_opt`) : c'est ce que Defender applique.
         EffetAsr::TempsReelCoupe
-    } else if mode == ModeDefender::Illisible {
+    } else if mode == ModeDefender::Illisible || e.etat_opt(Opt::TempsReel) != EtatOpt::Allumee {
         // Avant l'édition : sans Defender relu, même sur Famille, rien n'est vérifié.
         EffetAsr::NonVerifie
     } else if e.edition == Some(Edition::Famille) {
@@ -1235,8 +1237,8 @@ pub(crate) fn effet_asr(e: &Etat) -> EffetAsr {
 pub(crate) fn texte_effet_asr(e: &Etat) -> String {
     match effet_asr(e) {
         EffetAsr::SAppliquent => tr!(
-            "Les règles s'appliquent : Defender est l'antivirus actif et la protection en temps réel est allumée.",
-            "The rules apply: Defender is the active antivirus and real-time protection is on."
+            "Defender et le temps réel sont actifs. L'application de chaque règle dépend aussi de ses conditions.",
+            "Defender and real-time protection are on. Each rule also depends on its own requirements."
         )
         .to_string(),
         EffetAsr::DefenderInactif if e.mode() == ModeDefender::Coupe => tr!(
@@ -1263,6 +1265,10 @@ pub(crate) fn texte_effet_asr(e: &Etat) -> String {
             "Windows Home: Microsoft now says ASR rules are available on any edition that has Defender; an older Windows Home may keep them noted without applying them. The reread shows the setting, not its effect."
         )
         .to_string(),
+        EffetAsr::NonVerifie if e.mode() == ModeDefender::Actif => tr!(
+            "Effet non vérifié : la protection en temps réel ne se lit pas.",
+            "Effect not checked: real-time protection could not be read."
+        ).to_string(),
         EffetAsr::NonVerifie => effet_non_verifie().to_string(),
     }
 }
@@ -1406,24 +1412,22 @@ fn section_centre(l: &mut Vec<String>, e: &Etat) {
         "Centre de sécurité Windows",
         "Windows Security Center"
     )));
-    let Some(av) = e.centre.antivirus.as_ref() else {
+    if e.centre.antivirus.is_none() {
         l.push(format!(
             "  {}",
             tr!(
-                "Inconnu : le Centre de sécurité ne répond pas (absent de Windows Server).",
-                "Unknown: Security Center does not answer (absent from Windows Server)."
+                "Antivirus inscrits : liste illisible.",
+                "Registered antivirus: list unreadable."
             )
         ));
-        return;
-    };
-    if av.is_empty() {
+    } else if e.centre.antivirus.as_ref().is_some_and(Vec::is_empty) {
         l.push(pointilles(
             tr!("Antivirus inscrits", "Registered antivirus"),
             tr!("aucun", "none"),
             ACCENT,
         ));
     }
-    for p in av {
+    for p in e.centre.antivirus.iter().flatten() {
         let etat = match p.actif {
             Some(true) => tr!("en marche", "running"),
             Some(false) => tr!("arrêté", "stopped"),
@@ -1537,7 +1541,23 @@ pub(crate) fn json(e: &Etat) -> serde_json::Value {
         2 => "entrant-bloque",
         _ => "autre",
     });
-    let actifs = |l: &Option<Vec<Produit>>| l.as_ref().map(|l| l.iter().filter(|p| p.actif == Some(true)).count());
+    let actifs = |l: &Option<Vec<Produit>>| {
+        l.as_ref()?
+            .iter()
+            .try_fold(0usize, |n, p| Some(n.saturating_add(usize::from(p.actif?))))
+    };
+    // Un seul actif suffit à prouver la présence, mais un seul inconnu empêche de conclure à l'absence.
+    let tiers = |l: &Option<Vec<Produit>>| {
+        let mut resultat = Some(false);
+        for p in l.as_ref()?.iter().filter(|p| !p.microsoft) {
+            match p.actif {
+                Some(true) => return Some(true),
+                None => resultat = None,
+                Some(false) => {}
+            }
+        }
+        resultat
+    };
     json!({
         "version": 1,
         "lecture_seule": true,
@@ -1574,8 +1594,8 @@ pub(crate) fn json(e: &Etat) -> serde_json::Value {
             "lu": e.centre.antivirus.is_some(),
             "antivirus_inscrits": e.centre.antivirus.as_ref().map(Vec::len),
             "antivirus_en_marche": actifs(&e.centre.antivirus),
-            "antivirus_tiers_en_marche": e.centre.antivirus.as_ref().map(|_| e.centre.antivirus_tiers().is_some()),
-            "pare_feu_tiers_en_marche": e.centre.pare_feu.as_ref().map(|_| e.centre.pare_feu_tiers().is_some()),
+            "antivirus_tiers_en_marche": tiers(&e.centre.antivirus),
+            "pare_feu_tiers_en_marche": tiers(&e.centre.pare_feu),
         },
         "gestion": {
             "domaine": e.gestion.domaine,
@@ -1744,72 +1764,72 @@ pub(crate) fn texte_choix(id: IdChoix, v: Option<Option<i64>>) -> String {
 pub(crate) fn protege_encore(id: IdChoix) -> &'static str {
     match id {
         IdChoix::Defender(ReglageDefender::TempsReel) => tr!(
-            "Ce qui protège encore : SmartScreen, le pare-feu, l'analyse à la demande, la protection de Vanguard. Ne protègent plus : les règles ASR, l'accès contrôlé aux dossiers, la protection réseau, le blocage à la première détection. Windows peut le rallumer de lui-même.",
-            "What still protects you: SmartScreen, the firewall, on-demand scans, Vanguard's protection. No longer protecting: ASR rules, controlled folder access, network protection, block at first sight. Windows may turn it back on by itself."
+            "Si ces protections sont actives, vous gardez : SmartScreen, le pare-feu, l'analyse à la demande, la protection de Vanguard. Ne protègent plus : les règles ASR, l'accès contrôlé aux dossiers, la protection réseau, le blocage à la première détection. Windows peut le rallumer de lui-même.",
+            "If enabled, you keep: SmartScreen, the firewall, on-demand scans, Vanguard's protection. No longer protecting: ASR rules, controlled folder access, network protection, block at first sight. Windows may turn it back on by itself."
         ),
         IdChoix::Defender(ReglageDefender::Maps) => tr!(
-            "Ce qui protège encore : les signatures locales, le temps réel, les règles ASR. Le blocage à la première détection ne marche plus.",
-            "What still protects you: local signatures, real-time protection, ASR rules. Block at first sight no longer works."
+            "Si ces protections sont actives, vous gardez : les signatures locales, le temps réel, les règles ASR. Le blocage à la première détection ne marche plus.",
+            "If enabled, you keep: local signatures, real-time protection, ASR rules. Block at first sight no longer works."
         ),
         IdChoix::Defender(ReglageDefender::Echantillons) => tr!(
-            "Ce qui protège encore : tout le reste. C'est surtout un choix de vie privée : seule l'analyse des fichiers inconnus par le cloud est plus lente ou absente.",
-            "What still protects you: everything else. It is mostly a privacy choice: only the cloud analysis of unknown files is slower or missing."
+            "Si ces protections sont actives, vous gardez : tout le reste. C'est surtout un choix de vie privée : seule l'analyse des fichiers inconnus par le cloud est plus lente ou absente.",
+            "If enabled, you keep: everything else. It is mostly a privacy choice: only the cloud analysis of unknown files is slower or missing."
         ),
         IdChoix::Defender(ReglageDefender::Pua) => tr!(
-            "Ce qui protège encore : le temps réel contre les vrais virus, le filtre de SmartScreen dans Edge (s'il est allumé).",
-            "What still protects you: real-time protection against real viruses, SmartScreen's filter in Edge (if on)."
+            "Si ces protections sont actives, vous gardez : le temps réel contre les vrais virus, le filtre de SmartScreen dans Edge (s'il est allumé).",
+            "If enabled, you keep: real-time protection against real viruses, SmartScreen's filter in Edge (if on)."
         ),
         IdChoix::Defender(ReglageDefender::Np) => tr!(
-            "Ce qui protège encore : SmartScreen dans Edge, le DNS protecteur de Vanguard s'il est posé, les listes noires de Vanguard.",
-            "What still protects you: SmartScreen in Edge, Vanguard's protective DNS if set, Vanguard's blocklists."
+            "Si ces protections sont actives, vous gardez : SmartScreen dans Edge, le DNS protecteur de Vanguard s'il est posé, les listes noires de Vanguard.",
+            "If enabled, you keep: SmartScreen in Edge, Vanguard's protective DNS if set, Vanguard's blocklists."
         ),
         IdChoix::Defender(ReglageDefender::Cfa) => tr!(
-            "Ce qui protège encore : le temps réel, les pièges contre les rançongiciels de Vanguard (canaris), vos sauvegardes.",
-            "What still protects you: real-time protection, Vanguard's ransomware traps (canaries), your backups."
+            "Si ces protections sont actives, vous gardez : le temps réel, les pièges contre les rançongiciels de Vanguard (canaris), vos sauvegardes.",
+            "If enabled, you keep: real-time protection, Vanguard's ransomware traps (canaries), your backups."
         ),
         IdChoix::DossiersAutorise(_) => tr!(
-            "Ce qui protège encore : le reste de l'accès contrôlé aux dossiers ; seul ce programme y écrit librement.",
-            "What still protects you: the rest of controlled folder access; only this program writes there freely."
+            "Si ces protections sont actives, vous gardez : le reste de l'accès contrôlé aux dossiers ; seul ce programme y écrit librement.",
+            "If enabled, you keep: the rest of controlled folder access; only this program writes there freely."
         ),
         IdChoix::Defender(ReglageDefender::Comportement) => tr!(
-            "Ce qui protège encore : les signatures, le cloud, les règles ASR (en partie).",
-            "What still protects you: signatures, the cloud, ASR rules (in part)."
+            "Si ces protections sont actives, vous gardez : les signatures, le cloud, les règles ASR (en partie).",
+            "If enabled, you keep: signatures, the cloud, ASR rules (in part)."
         ),
         IdChoix::Defender(ReglageDefender::Telechargements) => tr!(
-            "Ce qui protège encore : SmartScreen, le temps réel à l'ouverture du fichier.",
-            "What still protects you: SmartScreen, real-time protection when the file is opened."
+            "Si ces protections sont actives, vous gardez : SmartScreen, le temps réel à l'ouverture du fichier.",
+            "If enabled, you keep: SmartScreen, real-time protection when the file is opened."
         ),
         IdChoix::Defender(ReglageDefender::Scripts) => tr!(
-            "Ce qui protège encore : AMSI reste actif pour les autres moteurs ; le temps réel.",
-            "What still protects you: AMSI stays on for the other engines; real-time protection."
+            "Si ces protections sont actives, vous gardez : AMSI pour les autres moteurs et le temps réel.",
+            "If enabled, you keep: AMSI for other engines and real-time protection."
         ),
         IdChoix::Defender(ReglageDefender::PremiereVue) => tr!(
-            "Ce qui protège encore : le cloud (sans attente), les signatures.",
-            "What still protects you: the cloud (without waiting), signatures."
+            "Si ces protections sont actives, vous gardez : le cloud (sans attente), les signatures.",
+            "If enabled, you keep: the cloud (without waiting), signatures."
         ),
         IdChoix::Exclusion(..) => tr!(
-            "Ce qui protège encore : tout, sauf pour ce qui est exclu.",
-            "What still protects you: everything, except for what is excluded."
+            "Si ces protections sont actives, vous gardez : tout, sauf pour ce qui est exclu.",
+            "If enabled, you keep: everything, except for what is excluded."
         ),
         IdChoix::Asr(_) => tr!(
-            "Ce qui protège encore : la protection en temps réel, le pare-feu et les autres règles.",
-            "What still protects you: real-time protection, the firewall and the other rules."
+            "Si ces protections sont actives, vous gardez : la protection en temps réel, le pare-feu et les autres règles.",
+            "If enabled, you keep: real-time protection, the firewall and the other rules."
         ),
         IdChoix::PareFeu(_, ReglagePareFeu::Actif) => tr!(
-            "Ce qui protège encore : le routeur (NAT) contre les entrées venues d'Internet, Defender, SmartScreen. Ne marchent plus sur ce profil : les blocages de Vanguard et le mode Wi-Fi public.",
-            "What still protects you: the router (NAT) against connections coming from the Internet, Defender, SmartScreen. No longer working on this profile: Vanguard's blocks and public Wi-Fi mode."
+            "Si ces protections sont actives, vous gardez : le routeur (NAT) contre les entrées venues d'Internet, Defender, SmartScreen. Ne marchent plus sur ce profil : les blocages de Vanguard et le mode Wi-Fi public.",
+            "If enabled, you keep: the router (NAT) against connections coming from the Internet, Defender, SmartScreen. No longer working on this profile: Vanguard's blocks and public Wi-Fi mode."
         ),
         IdChoix::PareFeu(_, ReglagePareFeu::Entrant | ReglagePareFeu::ToutBloquer) => tr!(
-            "Ce qui protège encore : le routeur (NAT), les règles qui bloquent, les programmes qui n'écoutent pas.",
-            "What still protects you: the router (NAT), the rules that block, programs that do not listen."
+            "Si ces protections sont actives, vous gardez : le routeur (NAT), les règles qui bloquent, les programmes qui n'écoutent pas.",
+            "If enabled, you keep: the router (NAT), the rules that block, programs that do not listen."
         ),
         IdChoix::PareFeu(_, ReglagePareFeu::Sortant) => tr!(
-            "Ce qui protège encore : les règles qui bloquent en sortie (dont les blocages de Vanguard), Defender.",
-            "What still protects you: the outbound rules that block (Vanguard's blocks among them), Defender."
+            "Si ces protections sont actives, vous gardez : les règles qui bloquent en sortie (dont les blocages de Vanguard), Defender.",
+            "If enabled, you keep: the outbound rules that block (Vanguard's blocks among them), Defender."
         ),
         IdChoix::PareFeuRegle(..) => tr!(
-            "Ce qui protège encore : le reste du pare-feu ; seule cette règle change.",
-            "What still protects you: the rest of the firewall; only this rule changes."
+            "Si ces protections sont actives, vous gardez : le reste du pare-feu ; seule cette règle change.",
+            "If enabled, you keep: the rest of the firewall; only this rule changes."
         ),
     }
 }
@@ -2085,11 +2105,16 @@ pub fn choisir(id: &str, valeur: &str) -> bool {
         });
     }
     let Some(ligne) = ligne_choix(id, valeur) else {
-        eprintln!(
-            "{}\n{}",
-            tr!("Choix inconnu. Admis :", "Unknown choice. Allowed:"),
-            aide_choix()
-        );
+        eprintln!("{}\n{}", tr!("Choix inconnu. Admis :", "Unknown choice. Allowed:"), {
+            #[cfg(target_os = "linux")]
+            {
+                linux::aide()
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                aide_choix()
+            }
+        });
         return false;
     };
     appliquer_choix(ligne)
@@ -2195,7 +2220,7 @@ pub fn afficher() {
     #[cfg(windows)]
     use std::io::IsTerminal as _;
     #[cfg(windows)]
-    if rapport_seul(std::io::stdout().is_terminal()) {
+    if rapport_seul(std::io::stdout().is_terminal() && std::io::stdin().is_terminal()) {
         crate::ui::titre(titre());
         for l in lignes(&crate::machine::windows::defense_etat::lire()) {
             println!("{l}");
@@ -2595,6 +2620,7 @@ mod tests {
         for o in Opt::TOUTES {
             let s = strategies_de(o);
             assert_ne!(s.len(), 0);
+            assert_eq!(s.iter().collect::<std::collections::HashSet<_>>().len(), s.len());
             for (cle, valeur) in s {
                 assert!(cle.starts_with(r"SOFTWARE\"), "{cle}");
                 assert!(!valeur.is_empty() && !valeur.contains('\\'));
@@ -2739,11 +2765,50 @@ mod tests {
         }
     }
 
+    #[test]
+    fn mesure_temps_reel_requise() {
+        let mut e = courant();
+        e.statut.as_mut().unwrap().temps_reel = None;
+        for valeur in [Some(0), None] {
+            e.preferences.as_mut().unwrap().valeurs[0] = valeur;
+            assert_eq!(json(&e)["asr"]["effet"], "non-verifie");
+            assert!(texte_effet_asr(&e).contains("non vérifié"));
+        }
+    }
+
+    #[test]
+    fn mesure_tiers_incomplete() {
+        let mut e = courant();
+        let inconnu = || Produit::depuis(Some("Exemple"), None, None);
+        e.centre.antivirus = Some(vec![inconnu()]);
+        e.centre.pare_feu = Some(vec![inconnu()]);
+        let j = &json(&e)["centre_securite"];
+        for cle in [
+            "antivirus_en_marche",
+            "antivirus_tiers_en_marche",
+            "pare_feu_tiers_en_marche",
+        ] {
+            assert_eq!(j[cle], serde_json::Value::Null, "{cle}");
+        }
+        let actif = || Produit::depuis(Some("TestActif"), Some(0x1000), None);
+        e.centre.antivirus = Some(vec![actif(), inconnu()]);
+        e.centre.pare_feu = Some(vec![inconnu(), actif()]);
+        let j = &json(&e)["centre_securite"];
+        assert_eq!(j["antivirus_tiers_en_marche"], true);
+        assert_eq!(j["pare_feu_tiers_en_marche"], true);
+        assert!(j["antivirus_en_marche"].is_null());
+        e.centre.antivirus = None;
+        assert!(lignes(&e).join("\n").contains("TestActif"));
+    }
+
     /// L'état de Defender ne se lit pas, ses réglages oui : rien en vert, et l'effet dit non vérifié.
     #[test]
     fn mode_illisible_rien_en_vert() {
         let mut e = courant();
         e.statut = None;
+        let p = e.preferences.as_mut().unwrap();
+        p.exclusions = [Compte::Nombre(0); 3];
+        p.applis_permises = Compte::Nombre(0);
         let l = lignes(&e).join("\n");
         assert!(
             l.contains("Effet non vérifié : l'état de Defender ne se lit pas."),
