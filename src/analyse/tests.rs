@@ -307,6 +307,21 @@ fn macros_vba_d_un_document_97_et_d_un_docx() {
 }
 
 #[test]
+fn le_fichier_compose_respecte_la_limite_d_entrees() {
+    let fichier = cfb::essais::fichier(&[("Un", Some(b"a")), ("Deux", Some(b"b")), ("Trois", Some(b"c"))]);
+    for entrees in 0..=4 {
+        let bornes = Bornes {
+            entrees,
+            ..Bornes::default()
+        };
+        let a = analyser(&fichier, "doc", &bornes, &mut |_, _| {});
+        // L'entrée zéro du répertoire désigne la racine.
+        assert_eq!(a.parties.len(), entrees.max(1), "{entrees}");
+        assert_eq!(a.parties[0].manques.contains(&Raison::EntreesLimitees), entrees < 4);
+    }
+}
+
+#[test]
 fn documents_chiffres_et_xlm() {
     // Un docx protégé par mot de passe : un fichier composé EncryptionInfo + EncryptedPackage.
     let chiffre = cfb::essais::fichier(&[
