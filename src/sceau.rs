@@ -1106,6 +1106,17 @@ pub(crate) fn lire_sans_ecrire(dossier: &Path, nom: &str) -> Lecture {
 /// Écrit un fichier d'état de `dossier` (d'un coup) et son sceau. Des sceaux illisibles repartent de celui-ci : les
 /// autres fichiers restent falsifiés jusqu'à ce que Vanguard les réécrive.
 pub(crate) fn ecrire_dans(dossier: &Path, nom: &str, octets: &[u8]) -> std::io::Result<()> {
+    ecrire_si_inchange(dossier, nom, octets, None)
+}
+
+/// Compare sous le même verrou que la pose. Raccourci : protège entre écrivains Vanguard,
+/// pas contre un processus ignorant le verrou qui remplace le fichier après ce contrôle.
+pub(crate) fn ecrire_si_inchange(
+    dossier: &Path,
+    nom: &str,
+    octets: &[u8],
+    avant: Option<&Lecture>,
+) -> std::io::Result<()> {
     if !crate::socle::ecriture_sure(dossier) {
         return Err(dossier_d_un_autre());
     }
@@ -1125,6 +1136,15 @@ pub(crate) fn ecrire_dans(dossier: &Path, nom: &str, octets: &[u8]) -> std::io::
             ..Registre::default()
         },
     };
+    if let Some(attendu) = avant
+        && (matches!(attendu, Lecture::Illisible(_))
+            || &juger(nom, contenu(&dossier.join(nom)), Some(&sceaux)) != attendu)
+    {
+        return Err(std::io::Error::other(tr!(
+            "fichier modifié ou illisible, relisez les réglages",
+            "file changed or unreadable, reload settings"
+        )));
+    }
     // En deux temps : l'empreinte du nouveau contenu est notée « en attente » avant que le fichier change, puis
     // devient son sceau. Tué entre les deux, le fichier ancien ou nouveau est reconnu (`juger`), jamais dit falsifié :
     // un carnet mis de côté à tort perdait l'annulation d'un changement déjà fini.
