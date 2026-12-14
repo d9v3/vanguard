@@ -96,9 +96,8 @@ pub(super) struct Releve {
     /// verte ne dit « rien ne correspond ».
     pub connexions_lues: bool,
     pub dns_lu: bool,
-    /// Processus dont les fichiers ouverts n'ont pas pu être lus (Linux, sans root) : un enregistreur de frappe tourne
-    /// d'ordinaire en root, parmi eux.
-    pub clavier_illisibles: usize,
+    /// Une liste vide ne suffit pas si des processus sont cachés ou si X11 permet une autre lecture.
+    pub clavier_verifie: bool,
 }
 
 /// « Spyrix : logiciel vendu pour épier », avec ce qui rend un contrôle parental ou d'employeur normal.
@@ -312,7 +311,7 @@ fn memoire_espions(r: &mut Releve, ind: &Indicateurs, noms: &[String]) {
 fn relever_linux(r: &mut Releve, ind: Option<&Indicateurs>) {
     use crate::socle::processus;
     // /proc illisible : non vérifié. La boucle d'avant, vide, comptait la vérification comme faite.
-    if let Some(pids) = processus::pids() {
+    let visibles = if let Some(pids) = processus::pids() {
         for pid in pids {
             let Some(comm) = processus::nom_court(pid) else {
                 continue;
@@ -330,19 +329,20 @@ fn relever_linux(r: &mut Releve, ind: Option<&Indicateurs>) {
             }
         }
         r.verifies = r.verifies.saturating_add(1);
-        if processus::autres_comptes_caches() {
+        let caches = processus::autres_comptes_caches();
+        if caches {
             r.non_verifie(tr!(
                 "processus des autres comptes cachés (/proc monté avec hidepid)",
                 "other accounts' processes hidden (/proc mounted with hidepid)"
             ));
         }
+        !caches
     } else {
         r.non_verifie(tr!("processus illisibles (/proc)", "processes unreadable (/proc)"));
-    }
+        false
+    };
     let montages = crate::socle::lire_texte("/proc/self/mounts").unwrap_or_default();
     let (lecteurs, illisibles) = clavier::lecteurs();
-    r.verifies = r.verifies.saturating_add(1);
-    r.clavier_illisibles = illisibles;
     for l in &lecteurs {
         let claviers = l.claviers.join(", ");
         // L'exécutable est montré même pour un lecteur reconnu : un nom court emprunté se voit à côté de lui.
@@ -366,8 +366,8 @@ fn relever_linux(r: &mut Releve, ind: Option<&Indicateurs>) {
     }
     if illisibles > 0 {
         r.non_verifie(trf!(
-            "{illisibles} processus d'autres comptes non vérifiés (sudo vanguard logiciels-espions)",
-            "{illisibles} processes of other accounts not checked (sudo vanguard spyware)"
+            "Lecture du clavier incomplète pour {illisibles} processus (droits, lecture impossible ou limite atteinte)",
+            "Keyboard access not fully checked for {illisibles} processes (permissions, read error or limit reached)"
         ));
     }
     match crate::socle::lire_texte("/proc/modules") {
@@ -410,6 +410,7 @@ fn relever_linux(r: &mut Releve, ind: Option<&Indicateurs>) {
     let variable = |v: &str| std::env::var_os(v).is_some_and(|x| !x.is_empty());
     let x11 = std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "x11")
         || (variable("DISPLAY") && !variable("WAYLAND_DISPLAY"));
+    noter_clavier(r, illisibles, visibles, x11);
     if x11 {
         r.non_verifie(tr!(
             "sous X11, un programme lit les touches sans passer par /dev/input : non vérifiable",
@@ -526,22 +527,29 @@ fn rien_programmes(r: &Releve, echap_lue: bool) -> Option<(String, bool)> {
     })
 }
 
-/// La ligne « rien » de « Qui lit le clavier ? » : (texte, tout a été lu). Des processus illisibles (ceux de root,
-/// sans sudo) la rendent partielle, sans coche verte.
+/// Seule une lecture complète des processus visibles et des périphériques peut compter.
+#[cfg(target_os = "linux")]
+fn noter_clavier(r: &mut Releve, illisibles: usize, visibles: bool, x11: bool) {
+    r.clavier_verifie = illisibles == 0 && visibles && !x11;
+    if r.clavier_verifie {
+        r.verifies = r.verifies.saturating_add(1);
+    }
+}
+
 fn rien_clavier(r: &Releve) -> (&'static str, bool) {
-    if r.clavier_illisibles == 0 {
+    if r.clavier_verifie {
         (
             tr!(
-                "Aucun programme inconnu ne lit le clavier.",
-                "No unknown program reads the keyboard."
+                "Aucun lecteur inconnu détecté dans les fichiers ouverts.",
+                "No unknown keyboard reader found among open files."
             ),
             true,
         )
     } else {
         (
             tr!(
-                "Aucun programme inconnu parmi ceux lus ; ceux des autres comptes n'ont pas été vus.",
-                "No unknown program among those read; other accounts' were not seen."
+                "Aucun lecteur inconnu parmi les programmes vérifiés. Lecture partielle.",
+                "No unknown reader among the programs checked. Partial reading."
             ),
             false,
         )
@@ -977,10 +985,23 @@ mod tests {
         assert!(rien_programmes(&r, true).unwrap().1);
         let (texte, complet) = rien_programmes(&r, false).unwrap();
         assert!(!complet && texte.contains("liste de Vanguard seulement"), "{texte}");
-        // Des processus de root non lus : pas de coche verte pour le clavier.
-        assert!(rien_clavier(&r).1);
-        r.clavier_illisibles = 335;
         assert!(!rien_clavier(&r).1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn clavier_verifie_seulement_si_visible() {
+        for (illisibles, visibles, x11, complet) in [
+            (0, true, false, true),
+            (1, true, false, false),
+            (0, false, false, false),
+            (0, true, true, false),
+        ] {
+            let mut r = Releve::default();
+            noter_clavier(&mut r, illisibles, visibles, x11);
+            assert_eq!(rien_clavier(&r).1, complet);
+            assert_eq!(r.verifies, usize::from(complet));
+        }
     }
 
     #[test]
