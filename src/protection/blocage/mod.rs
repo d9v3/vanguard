@@ -1964,25 +1964,28 @@ pub fn alerte(id: &str) {
     let t = menaces::chercher(&Categorie::TOUTES, false);
     // Un fichier du temps réel que la recherche n'a pas repris (plus d'une semaine, plus de 64 Mio, au-delà de ses
     // 300 fichiers ou de sa minute) : il est rejugé ici, par sa clé.
+    let trouvee = t.menaces.iter().find(|m| alerte_designe(m, cle));
     #[cfg(target_os = "linux")]
-    let en_direct = if t.menaces.iter().any(|m| alerte_designe(m, cle)) {
-        None
+    let en_direct = if trouvee.is_some() {
+        Ok(None)
     } else {
         en_direct::menace_d_alerte(cle, &crate::machine::linux::veilleur_fichiers::dossiers())
-            .filter(|m| alerte_designe(m, cle))
     };
     #[cfg(not(target_os = "linux"))]
-    let en_direct: Option<Menace> = None;
-    let Some(m) = t.menaces.iter().find(|m| alerte_designe(m, cle)).or(en_direct.as_ref()) else {
-        afficher_aligne(
-            "  ",
+    let en_direct: Result<Option<Menace>, ()> = Ok(None);
+    let Some(m) = trouvee.or_else(|| en_direct.as_ref().ok()?.as_ref().filter(|m| alerte_designe(m, cle))) else {
+        let message = if matches!(en_direct, Ok(None)) {
             tr!(
-                "Cette menace n'est plus là (finie, déjà bloquée, ou tenue pour normale) : rien à faire.",
-                "This threat is no longer there (ended, already blocked, or held as normal): nothing to do."
-            ),
-            2,
-            "",
-        );
+                "La recherche n'a pas retrouvé cette menace.",
+                "The search did not find this threat again."
+            )
+        } else {
+            tr!(
+                "Fichier non vérifié pour cette alerte. Le second examen a échoué ou le fichier a changé.",
+                "File not verified for this alert. The second check failed or the file changed."
+            )
+        };
+        afficher_aligne("  ", message, 2, "");
         dire_non_verifie(&t.non_verifie);
         return;
     };
