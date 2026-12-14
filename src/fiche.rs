@@ -7,6 +7,7 @@
 #![cfg_attr(target_os = "linux", warn(clippy::arithmetic_side_effects, clippy::as_conversions))]
 
 use serde::Serialize;
+use std::io::IsTerminal;
 
 use crate::ui::*;
 
@@ -826,6 +827,10 @@ fn ligne(libelle: &str, valeur: &str) {
     }
 }
 
+fn series_visibles(f: &Fiche, terminal: bool) -> bool {
+    terminal && !f.series.is_empty()
+}
+
 fn afficher(f: &Fiche) {
     println!();
     cadre(
@@ -879,7 +884,7 @@ fn afficher(f: &Fiche) {
         ligne(tr!("Disque", "Disk"), &texte);
     }
 
-    if !f.series.is_empty() {
+    if series_visibles(f, std::io::stdout().is_terminal()) {
         section(tr!(
             "NUMÉROS DE SÉRIE (à l'écran seulement)",
             "SERIAL NUMBERS (on screen only)"
@@ -1097,7 +1102,11 @@ mod tests {
             return crate::essais::saute("udevadm absent");
         };
         let fichier = std::fs::read_to_string("/run/udev/data/+dmi:id").unwrap_or_default();
-        assert_eq!(barrettes_udev(&proprietes_udev(&fichier)), barrettes_udev(&r.sortie));
+        // Un diagnostic de comparaison des tuples révélerait les numéros de série.
+        assert!(
+            barrettes_udev(&proprietes_udev(&fichier)) == barrettes_udev(&r.sortie),
+            "Les barrettes lues dans le fichier udev et par udevadm diffèrent"
+        );
     }
 
     /// Le nom du cœur ARM, comme lscpu, d'après /proc/cpuinfo ou le registre MIDR ; un code inconnu ne donne rien.
@@ -1252,7 +1261,9 @@ mod tests {
         assert_eq!(f.disques[0].sorte, "SSD NVMe");
         assert_eq!(f.graphique[0].pilote, "31.0.21001.45002 (2024-03-01)");
         // Numéros d'usine écartés ; les vrais à part.
-        assert_eq!(f.series.len(), 2, "{:?}", f.series);
+        assert_eq!(f.series.len(), 2);
+        assert!(series_visibles(&f, true));
+        assert!(!series_visibles(&f, false));
         let json = serde_json::to_string(&f).unwrap();
         assert!(!json.contains("PF0ESSAI") && !json.contains("E823_8FA6"), "{json}");
     }
