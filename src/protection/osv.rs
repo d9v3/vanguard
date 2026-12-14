@@ -551,6 +551,11 @@ impl IndexNpm {
             return;
         }
         self.fiches.sort_by_key(|f| std::cmp::Reverse(f.ligne));
+        self.tronquer_triees(n, maintenant);
+    }
+
+    /// Fiches déjà rangées de la plus récente à la plus ancienne.
+    fn tronquer_triees(&mut self, n: usize, maintenant: i64) {
         let retiree = self.fiches.get(n).map(|f| f.ligne);
         self.fiches.truncate(n);
         if let Some(r) = retiree {
@@ -583,9 +588,9 @@ impl IndexNpm {
     /// (`FICHE_NPM_GROSSE`) sont d'abord repliées « toutes versions » (prudent : un nom touché crie) ; celles qui le
     /// restent partent ensuite, en échec « chassée de l'index plein » (nommées, relues) ; puis, s'il le faut, les plus
     /// anciennes, jusqu'à ce qu'il tienne.
-    fn borner_en_octets(&mut self, maintenant: i64) {
+    fn borner_en_octets(&mut self, maintenant: i64, plafond: u64) {
         let taille = |f: &FicheNpm| serde_json::to_vec(f).map_or(usize::MAX, |o| o.len().saturating_add(1));
-        let budget = usize::try_from(INDEX_OCTETS_MAX).unwrap_or(usize::MAX);
+        let budget = usize::try_from(plafond).unwrap_or(usize::MAX);
         let mut total = serde_json::to_vec(self).map_or(usize::MAX, |o| o.len());
         if total <= budget {
             return;
@@ -639,20 +644,30 @@ impl IndexNpm {
                 return;
             }
         }
-        let fiches: Vec<usize> = self.fiches.iter().map(taille).collect();
-        let des_fiches = fiches.iter().fold(0usize, |n, t| n.saturating_add(*t));
-        let reste = budget.saturating_sub(total.saturating_sub(des_fiches));
-        let mut par_ligne: Vec<(i64, usize)> = self.fiches.iter().map(|f| f.ligne).zip(fiches).collect();
-        par_ligne.sort_by_key(|(l, _)| std::cmp::Reverse(*l));
-        let mut cumul = 0usize;
-        let n = par_ligne
-            .iter()
-            .take_while(|(_, t)| {
-                cumul = cumul.saturating_add(*t);
-                cumul <= reste
-            })
-            .count();
-        self.garder_les_plus_recentes(n, maintenant);
+        // La coupe change aussi les dates, les échecs et la mention « index plein ».
+        // Recompter seulement cet en-tête après chaque coupe, sans réencoder 64 Mio.
+        let entete = |index: &mut Self| {
+            let fiches = std::mem::take(&mut index.fiches);
+            let octets = serde_json::to_vec(index).map_or(usize::MAX, |o| o.len());
+            index.fiches = fiches;
+            octets
+        };
+        self.fiches.sort_by_key(|f| std::cmp::Reverse(f.ligne));
+        let mut hors_fiches = entete(self);
+        while total > budget && !self.fiches.is_empty() {
+            let mut n = self.fiches.len();
+            for f in self.fiches.iter().rev() {
+                n = n.saturating_sub(1);
+                total = total.saturating_sub(taille(f));
+                if total <= budget {
+                    break;
+                }
+            }
+            self.tronquer_triees(n, maintenant);
+            let contenu = total.saturating_sub(hors_fiches);
+            hors_fiches = entete(self);
+            total = contenu.saturating_add(hors_fiches);
+        }
     }
 
     /// Un échec durable d'emblée pour `id` (une fiche que l'index ne peut pas garder) : nommé en réserve et relu
@@ -744,7 +759,7 @@ fn index_npm_de(lue: Result<Option<(Vec<u8>, Duration)>, crate::cache::Refus>) -
 /// Écrit l'index, scellé, sous le verrou tenu depuis sa lecture, borné d'abord en octets (`INDEX_OCTETS_MAX`) ; `Err`
 /// seulement si le disque refuse.
 fn garder_index(tenue: &crate::cache::Tenue<'_>, index: &mut IndexNpm, maintenant: i64) -> std::io::Result<()> {
-    index.borner_en_octets(maintenant);
+    index.borner_en_octets(maintenant, INDEX_OCTETS_MAX);
     let octets = serde_json::to_vec(index).map_err(std::io::Error::other)?;
     if u64::try_from(octets.len()).unwrap_or(u64::MAX) > INDEX_OCTETS_MAX {
         return Err(std::io::Error::other("index démesuré"));
@@ -1422,6 +1437,7 @@ fn source_npm(liste: (&str, &str), index: (&str, &str), r: &Rafraichi) -> Source
     let mut base = Base {
         age,
         depuis: Some(i.depuis),
+        ecartees: lignes.ecartees,
         restantes: i.a_lire(&lignes.lues).len(),
         echecs_pleins: i.en_echec.len() >= EN_ECHEC_MAX,
         illisibles: i
@@ -1495,7 +1511,15 @@ fn source_npm(liste: (&str, &str), index: (&str, &str), r: &Rafraichi) -> Source
     }
     // Une fiche non retirée sans aucun paquet de npm ne juge rien : la forme d'OSV a changé ? Comptée, jamais tue.
     let sans_paquet = i.fiches.iter().filter(|f| !f.retiree && f.touches.is_empty()).count();
-    if sans_paquet > 0 {
+    if sans_paquet == 1 {
+        base.refus.push(
+            tr!(
+                "1 fiche MAL- sans paquet de npm (forme d'OSV changée ?)",
+                "1 MAL- record without an npm package (OSV format changed?)"
+            )
+            .to_string(),
+        );
+    } else if sans_paquet > 1 {
         base.refus.push(trf!(
             "{sans_paquet} fiches MAL- sans paquet de npm (forme d'OSV changée ?)",
             "{sans_paquet} MAL- records without an npm package (OSV format changed?)"
