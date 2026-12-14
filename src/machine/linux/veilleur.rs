@@ -1551,7 +1551,7 @@ fn surveille_de_pres(
             );
             match debit.decider("surveillance-indisponible", true, maintenant()) {
                 Decision::Noter { notifier: true } => {
-                    crate::reseau::surveillance::alerter(Genre::Veilleur, titre, raison)
+                    crate::reseau::surveillance::alerter(Genre::Veilleur, titre, raison);
                 }
                 Decision::Noter { notifier: false } => tableau::noter_alerte(Genre::Veilleur, titre, raison),
                 Decision::Repete => {}

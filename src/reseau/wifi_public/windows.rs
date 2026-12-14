@@ -140,7 +140,7 @@ pub(crate) fn remettre(e: &Element) -> Option<String> {
     }
 }
 
-fn comparer<T: PartialEq>(avant: T, cible: Option<T>, lu: Option<T>) -> Relu {
+fn comparer<T: PartialEq + Copy>(avant: T, cible: Option<T>, lu: Option<T>) -> Relu {
     match lu {
         None => Relu::Inconnu,
         Some(v) if v == avant => Relu::Avant,

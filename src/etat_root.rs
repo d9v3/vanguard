@@ -955,7 +955,7 @@ mod tests {
                 let Reponse::Refuse(t) = baisse_sans_reponse(&reponse, |motif| journal.push_str(motif)) else {
                     panic!("refus attendu");
                 };
-                assert!(!journal.is_empty());
+                assert_ne!(journal, "");
                 assert_eq!(reponse, Reponse::Refuse(journal));
                 t
             };
