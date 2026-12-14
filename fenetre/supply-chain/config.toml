@@ -1005,19 +1005,19 @@ criteria = "safe-to-deploy"
 notes = "Seulement dans le Cargo.lock de vanguard-fenetre : pour un autre système (macOS, iOS, Android, le web, Redox, UEFI) ou une option éteinte, jamais compilée pour ses deux cibles, x86_64 Linux et Windows (cargo tree, lot 1b). Exemptée à ce numéro sans relecture ; à relire si elle y entre."
 
 [[exemptions.serde]]
-version = "1.0.229"
+version = "1.0.230"
 criteria = "safe-to-deploy"
-notes = "Famille serde (dtolnay) : lit les réponses JSON de `vanguard` ; ces lecteurs sont fuzzés (fenetre_donnees) et n'acceptent qu'une taille bornée. Exemptée à ce numéro au lot 1b : aucune relecture publiée chez Mozilla, Google, Bytecode Alliance, ISRG ou Zcash (imports ci-dessus) ; la relecture viendra par eux (cargo vet suggest)."
+notes = "Remplace la 1.0.229 retirée du registre. Les relectures importées ne couvrent pas encore serde 1.0.230. Exemption limitée à ce numéro, à retirer dès que la relecture est disponible."
 
 [[exemptions.serde_core]]
-version = "1.0.229"
+version = "1.0.230"
 criteria = "safe-to-deploy"
-notes = "Famille serde (dtolnay) : lit les réponses JSON de `vanguard` ; ces lecteurs sont fuzzés (fenetre_donnees) et n'acceptent qu'une taille bornée. Exemptée à ce numéro au lot 1b : aucune relecture publiée chez Mozilla, Google, Bytecode Alliance, ISRG ou Zcash (imports ci-dessus) ; la relecture viendra par eux (cargo vet suggest)."
+notes = "Remplace la 1.0.229 retirée du registre. Les relectures importées ne couvrent pas encore serde_core 1.0.230. Exemption limitée à ce numéro, à retirer dès que la relecture est disponible."
 
 [[exemptions.serde_derive]]
-version = "1.0.229"
+version = "1.0.230"
 criteria = "safe-to-deploy"
-notes = "Famille serde (dtolnay) : lit les réponses JSON de `vanguard` ; ces lecteurs sont fuzzés (fenetre_donnees) et n'acceptent qu'une taille bornée. Exemptée à ce numéro au lot 1b : aucune relecture publiée chez Mozilla, Google, Bytecode Alliance, ISRG ou Zcash (imports ci-dessus) ; la relecture viendra par eux (cargo vet suggest)."
+notes = "Remplace la 1.0.229 retirée du registre. Les relectures importées ne couvrent pas encore serde_derive 1.0.230. Exemption limitée à ce numéro, à retirer dès que la relecture est disponible."
 
 [[exemptions.serde_json]]
 version = "1.0.157"
