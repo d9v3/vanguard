@@ -1110,6 +1110,19 @@ fn remettre_l_etat_d_avant(ancien: Option<Etat>) -> bool {
     }
 }
 
+#[cfg(any(test, target_os = "linux"))]
+fn dns_apres_demande(ok: bool, relu: Option<&str>, retirer_trace: impl FnOnce()) -> Option<bool> {
+    // Même un profil strict ne suffit pas si la commande a pu être interrompue.
+    match relu {
+        Some("opportunistic") => Some(true),
+        Some("yes") if ok => {
+            retirer_trace();
+            Some(false)
+        }
+        _ => None,
+    }
+}
+
 /// Linux : après le DNS chiffré strict, un nom se résout-il encore ? Sinon, le réseau le bloque (ou un portail
 /// attend) : la personne choisit, jamais un repli silencieux.
 #[cfg(target_os = "linux")]
@@ -1141,24 +1154,32 @@ fn verifier_le_dns_chiffre(e: &Etat) {
         }
         let ok = appliquer(&[linux::nm_modifier(&uuid, &[("connection.dns-over-tls", "opportunistic")])
             .into_iter()
-            .collect()])
-            == [true];
-        if ok && linux::lecture::nm(&uuid, "connection.dns-over-tls") == Some("opportunistic") {
-            afficher_aligne(
-                "  ⚠ ",
-                tr!(
-                    "DNS chiffré passé en opportuniste : il peut retomber en clair sur ce réseau. Retour au strict depuis le menu, ou à l'extinction.",
-                    "Encrypted DNS switched to opportunistic: it can fall back to plain text on this network. Back to strict from the menu, or when turning off."
-                ),
-                4,
-                "",
-            );
-        } else {
-            trp!(
-                "  ✖ Changement refusé : le DNS chiffré reste exigé.",
-                "  ✖ Change refused: encrypted DNS stays required."
-            );
-            ecrire_etat_apres(e);
+            .collect()]) == [true];
+        let relu = linux::lecture::nm(&uuid, "connection.dns-over-tls");
+        match dns_apres_demande(ok, relu, || { ecrire_etat_apres(e); }) {
+            Some(true) => {
+                afficher_aligne(
+                    "  ⚠ ",
+                    tr!(
+                        "Profil DNS réglé sur opportuniste : il peut retomber en clair sur ce réseau. Retour au strict depuis le menu, ou à l'extinction.",
+                        "DNS profile set to opportunistic: it can fall back to plain text on this network. Back to strict from the menu, or when turning off."
+                    ),
+                    4,
+                    "",
+                );
+            }
+            Some(false) => trp!(
+                "  ✖ Changement non appliqué. Le profil DNS reste strict.",
+                "  ✖ Change not applied. The DNS profile is still strict."
+            ),
+            None if matches!(relu, Some("no" | "default")) => trp!(
+                "  ⚠ Profil DNS non strict. Le DNS peut passer en clair.",
+                "  ⚠ DNS profile not strict. DNS may travel in plain text."
+            ),
+            None => trp!(
+                "  ⚠ DNS strict non confirmé. Réessayez depuis le menu Wi-Fi public.",
+                "  ⚠ Strict DNS unconfirmed. Retry from the public Wi-Fi menu."
+            ),
         }
     } else {
         afficher_aligne(
@@ -2577,6 +2598,27 @@ mod tests {
             "put the undone setting back",
         ] {
             assert!(largeur_affichee(p) <= 33, "{p}");
+        }
+    }
+
+    #[test]
+    fn dns_incertain_garde_la_trace() {
+        for ok in [true, false] {
+            for lu in [
+                None,
+                Some("no"),
+                Some("default"),
+                Some(""),
+                Some("yes "),
+                Some("yes"),
+                Some("opportunistic"),
+            ] {
+                let mut retiree = false;
+                let resultat = dns_apres_demande(ok, lu, || retiree = true);
+                assert_eq!(retiree, ok && lu == Some("yes"));
+                assert_eq!(resultat == Some(false), retiree);
+                assert_eq!(resultat == Some(true), lu == Some("opportunistic"));
+            }
         }
     }
 
