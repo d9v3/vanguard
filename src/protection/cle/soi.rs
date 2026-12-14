@@ -132,7 +132,7 @@ pub(crate) struct Soi {
     /// L'empreinte de son image, lue au premier besoin (`image_qui_tourne`) : seulement devant un fichier candidat de
     /// la même taille.
     #[cfg(target_os = "linux")]
-    empreinte: std::sync::OnceLock<Option<String>>,
+    empreinte: std::sync::OnceLock<String>,
     #[cfg(target_os = "linux")]
     verdicts: std::sync::Mutex<Verdicts>,
 }
@@ -190,7 +190,7 @@ impl Soi {
             #[cfg(target_os = "linux")]
             image: None,
             #[cfg(target_os = "linux")]
-            empreinte: std::sync::OnceLock::from(None),
+            empreinte: std::sync::OnceLock::new(),
             #[cfg(target_os = "linux")]
             verdicts: std::sync::Mutex::default(),
         }
@@ -263,6 +263,11 @@ impl Soi {
     /// Le fichier lu est rouvert depuis `tenu` (/proc/self/fd), donc le même, jamais un chemin relu.
     #[cfg(target_os = "linux")]
     fn juger_image(&self, tenu: &std::fs::File) -> bool {
+        self.juger_image_avec(tenu, super::image_qui_tourne)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn juger_image_avec(&self, tenu: &std::fs::File, lire: impl FnOnce() -> Option<String>) -> bool {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
         let Ok(m) = tenu.metadata() else {
@@ -305,12 +310,24 @@ impl Soi {
         else {
             return false;
         };
-        let verdict = (!fenetre || super::scellee_comme_la_fenetre(&f))
-            && self
-                .empreinte
-                .get_or_init(super::image_qui_tourne)
-                .as_deref()
-                .is_some_and(|soi| crate::programmes_poses::empreinte_du_fichier(&f).is_ok_and(|lu| lu == soi));
+        let verdict = if fenetre && !super::scellee_comme_la_fenetre(&f) {
+            false
+        } else {
+            // Une lecture ratée ne prouve pas que les images diffèrent. Ne retenir ni l'échec dans la cellule
+            // ni un verdict négatif pour ce fichier. La prochaine tentative reste soumise au budget de lecture.
+            let soi = if let Some(soi) = self.empreinte.get() {
+                soi
+            } else {
+                let Some(lue) = lire() else {
+                    return false;
+                };
+                self.empreinte.get_or_init(|| lue)
+            };
+            let Ok(candidate) = crate::programmes_poses::empreinte_du_fichier(&f) else {
+                return false;
+            };
+            candidate == *soi
+        };
         self.verdicts().noter(cle, verdict, maintenant);
         verdict
     }
@@ -451,7 +468,7 @@ pub(crate) mod essais {
         });
         let soi = super::Soi::decider(Some("/memfd:vanguard (deleted)"), true, None, image);
         // Une cellule neuve : jamais déjà posée.
-        let _ = soi.empreinte.set(Some(empreinte));
+        let _ = soi.empreinte.set(empreinte);
         soi
     }
 
@@ -587,7 +604,7 @@ mod tests {
         Soi {
             chemins: vec![chemin.to_string_lossy().into_owned()],
             image: Some(Image { dev: 0, ino: 0, taille }),
-            empreinte: std::sync::OnceLock::from(empreinte),
+            empreinte: empreinte.map_or_else(std::sync::OnceLock::new, std::sync::OnceLock::from),
             verdicts: std::sync::Mutex::default(),
         }
     }
@@ -649,6 +666,30 @@ mod tests {
         // Un processus parti : pas Vanguard.
         drop(fils);
         assert!(!copie.est_moi(pid, Some(&lu)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn lecture_de_soi_reprise() {
+        let d = dossier("reprise");
+        let chemin = d.join("vanguard");
+        std::fs::write(&chemin, b"programme").unwrap();
+        let fichier = tenu(&chemin).unwrap();
+        let soi = soi_a(&chemin, 9, None);
+        assert!(!soi.juger_image_avec(&fichier, || None));
+        assert!(soi.empreinte.get().is_none());
+        assert!(soi.verdicts().connus.is_empty());
+        assert!(
+            soi.juger_image_avec(&fichier, || empreinte(&chemin)),
+            "lecture rétablie"
+        );
+        assert_eq!(soi.verdicts().lues, 2);
+        // Une nouvelle comparaison doit reprendre la seule empreinte obtenue, sans rouvrir l'image de Vanguard.
+        soi.verdicts().connus.clear();
+        assert!(soi.juger_image_avec(&fichier, || panic!("empreinte déjà lue")));
+        std::fs::write(&chemin, b"autre !!!").unwrap();
+        soi.verdicts().connus.clear();
+        assert!(!soi.juger_image_avec(&fichier, || panic!("empreinte déjà lue")));
         let _ = std::fs::remove_dir_all(&d);
     }
 
