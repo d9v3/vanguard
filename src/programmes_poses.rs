@@ -279,6 +279,14 @@ fn empreinte_texte(texte: &std::io::Result<Vec<u8>>) -> std::io::Result<String> 
 /// n'est pas recopié, et le doute l'est (`copies_douteuses`, `taches_douteuses`) : les autres tâches se diront non
 /// vérifiées, et aucune copie n'y sera crue, plutôt que « rien de noté ».
 fn changer_dans(dossier: &Path, changer: impl FnOnce(&mut Fichier) -> bool) -> std::io::Result<()> {
+    // Le verrou des sceaux protège chaque accès séparément. Deux tâches pourraient
+    // sinon repartir de la même liste et la dernière effacer la modification de l'autre.
+    const VERROU: &str = "programmes-planifies.lock";
+    if !crate::socle::ecriture_sure(dossier) {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    let _verrou = crate::socle::Verrou::prendre(dossier, VERROU, false, crate::socle::ATTENTE_ECRITURE)
+        .map_err(|e| e.erreur(VERROU))?;
     let mut f = lire_dans(dossier).unwrap_or_else(|_| Fichier {
         copies_douteuses: true,
         taches_douteuses: true,
@@ -382,7 +390,9 @@ pub(crate) fn chemin_pose(t: Tache) -> Option<String> {
 }
 
 pub(crate) fn oublier_dans(dossier: &Path, t: Tache) {
-    let _ = changer_dans(dossier, |f| f.taches.remove(t.cle()).is_some());
+    if let Err(e) = changer_dans(dossier, |f| f.taches.remove(t.cle()).is_some()) {
+        Echec::echoue("programmes_poses/oublier", e.to_string()).journaliser();
+    }
 }
 
 /// Vanguard a retiré la tâche `t`.
@@ -392,16 +402,21 @@ pub(crate) fn oublier(t: Tache) {
 
 /// `copie_posee_ici` quand `cible` est la copie de cet ordinateur (essais, et la copie gardée par `poser_copie_dans`).
 pub(crate) fn copie_posee_dans(dossier: &Path, cible: &Path, octets: &[u8]) -> Vec<Tache> {
-    copie_posee_ici(dossier, cible, octets, cible)
+    copie_posee_ici(dossier, cible, octets, cible).unwrap_or_default()
 }
 
 /// Vanguard vient de mettre `octets` à la place de `cible` (sa copie de cet ordinateur `ici`, ou un autre programme
-/// mis à jour depuis GitHub) : chaque tâche qui la lance garde un sceau juste. Rend les tâches concernées. Lève le
+/// mis à jour depuis GitHub) : chaque tâche qui la lance garde un sceau juste. Rend les tâches concernées dans Ok si enregistrées, Err sinon. Lève le
 /// doute sur les copies (`copies_douteuses`) seulement si `cible` est la copie `ici` : n'y mènent que les poses qui
 /// ont passé la garde du registre (`mise_a_jour::retour_en_arriere`, sortie prouvée par `sortie_du_doute`) et la
 /// dernière version signée reçue de GitHub ; les copies d'avant le doute, jamais crues, sont oubliées. Une pose à un
 /// autre chemin (R5-REGISTRE-1) n'a rien prouvé pour la copie : le doute reste.
-pub(crate) fn copie_posee_ici(dossier: &Path, cible: &Path, octets: &[u8], ici: &Path) -> Vec<Tache> {
+pub(crate) fn copie_posee_ici(
+    dossier: &Path,
+    cible: &Path,
+    octets: &[u8],
+    ici: &Path,
+) -> Result<Vec<Tache>, Vec<Tache>> {
     let empreinte = blake3::hash(octets).to_hex().to_string();
     let copie = Copie::Notee {
         empreinte: empreinte.clone(),
@@ -433,8 +448,9 @@ pub(crate) fn copie_posee_ici(dossier: &Path, cible: &Path, octets: &[u8], ici: 
     // R4-REGISTRE-6 : la copie n'a pas pu être notée (disque plein, dossier refusé) ; dit au journal, jamais tu.
     if let Err(e) = r {
         Echec::echoue("programmes_poses/noter", e.to_string()).journaliser();
+        return Err(touchees);
     }
-    touchees
+    Ok(touchees)
 }
 
 /// Deux chemins du même programme : sous Windows, sans « \\?\ » ni casse ; ailleurs tels quels, puis canoniques.
@@ -495,7 +511,12 @@ fn juger(
                 d.texte()
             ));
         }
-        Ok(None) => return Jugement::Premier,
+        Ok(None) => {
+            return match texte {
+                Ok(_) => Jugement::Premier,
+                Err(e) => Jugement::NonVerifie(trf!("sa tâche ne se lit pas : {e}", "its task cannot be read: {e}")),
+            };
+        }
         Ok(Some(p)) => p,
     };
     // Le chemin d'abord : même aux octets du programme qui tourne, une copie ailleurs n'est pas ce que Vanguard a
@@ -763,8 +784,18 @@ fn constat_dans(
     let j = juger(programme, &lu, pose, soi, &texte);
     let signe = (j == Jugement::Remplace).then(|| signee(programme));
     let renoter = a_renoter(&j, signe.as_ref(), ancien_texte, texte.ok());
-    if let (Some(Renoter(texte)), Ok(e)) = (renoter, &lu) {
-        let _ = retenir_dans(dossier, t, programme, e.clone(), texte);
+    if let (Some(Renoter(texte)), Ok(e)) = (renoter, &lu)
+        && let Err(erreur) = retenir_dans(dossier, t, programme, e.clone(), texte)
+    {
+        return constat_de(
+            t,
+            programme,
+            &Jugement::NonVerifie(trf!(
+                "la référence de la tâche n'a pas pu être enregistrée ({erreur})",
+                "the task reference could not be saved ({erreur})"
+            )),
+            None,
+        );
     }
     constat_de(t, programme, &j, signe.as_ref())
 }
@@ -1345,10 +1376,10 @@ mod tests {
         let (d, p, octets) = liste_en_doute("pose-ailleurs");
         let autre = d.join("autre-programme");
         std::fs::write(&autre, &octets).unwrap();
-        copie_posee_ici(&d, &autre, &octets, &p);
+        copie_posee_ici(&d, &autre, &octets, &p).unwrap();
         assert!(matches!(copie_notee_dans(&d, &p), Err(Doute::Herite)));
         assert!(matches!(copie_notee_dans(&d, &autre), Err(Doute::Herite)));
-        copie_posee_ici(&d, &p, &octets, &p);
+        copie_posee_ici(&d, &p, &octets, &p).unwrap();
         assert_eq!(
             copie_notee_dans(&d, &p).unwrap().and_then(|c| c.version),
             Some("0.99.0+1700000000".into())
@@ -1444,5 +1475,73 @@ mod tests {
         ] {
             assert_eq!(a_renoter(&j, Some(&oui), ancien(), lu()), None, "{j:?}");
         }
+    }
+
+    #[test]
+    fn premier_texte_illisible() {
+        let d = jetable("texte-absent");
+        let p = programme(&d, b"premier");
+        let t = Tache::Surveillance;
+        let c = constat_dans(
+            &d,
+            t,
+            &p,
+            &Err(std::io::Error::other("refus")),
+            None,
+            |_| unreachable!(),
+        );
+        assert!(c.is_some_and(|c| !c.verifie));
+        assert!(lire_dans(&d).unwrap().taches.is_empty());
+        assert!(constat_dans(&d, t, &p, &Ok(UNITE.to_vec()), None, |_| unreachable!()).is_none());
+        assert!(lire_dans(&d).unwrap().taches[t.cle()].texte.is_some());
+    }
+
+    #[test]
+    fn signature_sans_enregistrement() {
+        let d = jetable("refus-signe");
+        let p = programme(&d, b"avant");
+        let t = Tache::Surveillance;
+        poser(&d, t, &p);
+        programme(&d, b"apres");
+        for _ in 0..2 {
+            let c = constat_dans(&d, t, &p, &Ok(UNITE.to_vec()), None, |_| {
+                std::fs::rename(d.join(FICHIER), d.join("reserve")).unwrap();
+                std::fs::create_dir(d.join(FICHIER)).unwrap();
+                Signee::Oui("99.0.0".into())
+            })
+            .unwrap();
+            assert!(!c.verifie, "{}", c.message);
+            std::fs::remove_dir(d.join(FICHIER)).unwrap();
+            std::fs::rename(d.join("reserve"), d.join(FICHIER)).unwrap();
+        }
+    }
+
+    #[test]
+    fn copie_non_enregistree() {
+        let d = jetable("refus-copie");
+        let p = programme(&d, b"avant");
+        poser(&d, Tache::Surveillance, &p);
+        let verrou = d.join("sceaux.verrou");
+        std::fs::remove_file(&verrou).unwrap();
+        std::fs::create_dir(&verrou).unwrap();
+        assert!(copie_posee_dans(&d, &p, b"apres").is_empty());
+        assert_eq!(copie_posee_ici(&d, &p, b"apres", &p), Err(vec![Tache::Surveillance]));
+        assert_ne!(
+            lire_dans(&d).unwrap().taches[Tache::Surveillance.cle()].empreinte,
+            blake3::hash(b"apres").to_hex().as_str()
+        );
+    }
+
+    #[test]
+    fn liste_verrouillee_pendant_le_changement() {
+        let d = jetable("verrou-liste");
+        changer_dans(&d, |_| {
+            assert!(
+                crate::socle::Verrou::prendre(&d, "programmes-planifies.lock", false, std::time::Duration::ZERO)
+                    .is_err()
+            );
+            false
+        })
+        .unwrap();
     }
 }

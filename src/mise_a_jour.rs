@@ -771,7 +771,10 @@ fn installer(
     } else {
         // Posée par Vanguard : chaque tâche qui la lance garde un sceau juste (`programmes_poses`), sans quoi le bilan
         // la dirait remplacée hors de Vanguard.
-        let touchees = crate::programmes_poses::copie_posee_ici(registre, cible, octets, ici);
+        // Même si le registre a refusé l'écriture (déjà signalée au journal),
+        // la copie a changé sur disque et le veilleur doit la reprendre.
+        let touchees = crate::programmes_poses::copie_posee_ici(registre, cible, octets, ici)
+            .unwrap_or_else(|concernees| concernees);
         // Le veilleur tourne sans s'arrêter : relancé, il prend la copie posée au lieu de garder l'ancienne en mémoire,
         // que plus rien sur le disque ne reconnaît.
         // Son unité suffit à le dire : posé par une version d'avant, rien n'est encore noté pour lui.
