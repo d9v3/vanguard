@@ -999,7 +999,7 @@ pub(crate) struct EnCours {
 /// Les listes se rafraîchissent au même rythme que pour l'écran (elles ne disent à personne ce qu'on a trouvé).
 pub(crate) fn botnets_en_cours() -> Option<EnCours> {
     let connexions = connexions()?;
-    let (botnets, listes_absentes) = botnets();
+    let (botnets, mut listes_absentes) = botnets();
     let mut actuelles: BTreeSet<String> = connexions
         .iter()
         .filter_map(|c| {
@@ -1012,12 +1012,21 @@ pub(crate) fn botnets_en_cours() -> Option<EnCours> {
         })
         .collect();
     // La mémoire DNS : sans droits sous Windows ; sous Linux, seulement quand la surveillance tourne en root.
-    if let Ok(noms) = crate::protection::memoire_dns::noms() {
-        actuelles.extend(
-            noms.iter()
-                .filter_map(|n| botnets.domaine(n))
-                .map(|n| tr!("nom demandé : ", "name asked: ").to_string() + &n),
-        );
+    match crate::protection::memoire_dns::noms() {
+        Ok(cache) => {
+            listes_absentes.extend(cache.reserve().map(String::from));
+            actuelles.extend(
+                cache
+                    .noms
+                    .iter()
+                    .filter_map(|n| botnets.domaine(n))
+                    .map(|n| tr!("nom demandé : ", "name asked: ").to_string() + &n),
+            );
+        }
+        Err(raison) => listes_absentes.push(trf!(
+            "Mémoire DNS non vérifiée : {raison}",
+            "DNS cache not checked: {raison}"
+        )),
     }
     Some(EnCours {
         connexions: actuelles,
@@ -1120,13 +1129,13 @@ fn sites_trouves(noms: &[String], hotes: &std::collections::HashSet<String>) -> 
 /// l'écran « Qui parle à Internet ? » dit ce qui n'a pas pu être vérifié.
 /// Chaque alerte vient avec sa clé (`protection::normales`) : « site|nom (URLhaus) ».
 pub(crate) fn sites_dangereux_a_signaler() -> Vec<(String, String, String)> {
-    let (Ok(noms), Ok((hotes, _))) = (
+    let (Ok(cache), Ok((hotes, _))) = (
         crate::protection::memoire_dns::noms(),
         crate::protection::lien::hotes_urlhaus(),
     ) else {
         return Vec::new();
     };
-    let actuels = sites_dangereux(&noms, &hotes);
+    let actuels = sites_dangereux(&cache.noms, &hotes);
     let avant = sites_d_avant(crate::sceau::lire(crate::sceau::SITES));
     let alertes = nouvelles_alertes(&avant, &actuels)
         .into_iter()
@@ -1367,7 +1376,7 @@ struct Releve {
     /// /proc/self/mounts (Linux), pour juger les dossiers de lancement.
     montages: String,
     /// Les noms demandés récemment, ou pourquoi ils ne se lisent pas.
-    memoire_dns: Result<Vec<String>, String>,
+    memoire_dns: Result<crate::protection::memoire_dns::Cache, String>,
     /// Demandée seulement quand la mémoire DNS se lit.
     urlhaus: Option<Urlhaus>,
 }
@@ -1600,22 +1609,25 @@ fn afficher_memoire_dns(r: &Releve) -> Vec<String> {
             );
             Vec::new()
         }
-        Ok(noms) if noms.is_empty() => {
-            afficher_aligne(&format!("  {GRIS}?{RESET} "), memoire_dns_vide(), 4, GRIS);
-            Vec::new()
-        }
-        Ok(noms) => {
+        Ok(cache) => {
+            if let Some(raison) = cache.reserve() {
+                afficher_aligne(&format!("  {GRIS}?{RESET} "), raison, 4, GRIS);
+            } else if cache.noms.is_empty() {
+                afficher_aligne(&format!("  {GRIS}?{RESET} "), memoire_dns_vide(), 4, GRIS);
+            }
+            let noms = &cache.noms;
+            if noms.is_empty() {
+                return Vec::new();
+            }
             if let Some(urlhaus) = &r.urlhaus {
-                afficher_sites_dangereux(noms, urlhaus);
+                afficher_sites_dangereux(cache, urlhaus);
             }
             let trouves: Vec<String> = noms
                 .iter()
                 .filter_map(|n| botnets.domaine(n))
                 .map(|n| tr!("nom demandé : ", "name asked: ").to_string() + &n)
                 .collect();
-            if botnets.domaines.is_none() {
-                // Liste indisponible : dit plus bas, rien n'est déclaré sain.
-            } else if trouves.is_empty() {
+            if trouves.is_empty() && botnets.domaines.is_some() && !cache.incomplet {
                 trp!(
                     "  {VERT}✔{RESET} Mémoire DNS : aucun des {} noms demandés récemment n'est un serveur de commande connu.",
                     "  {VERT}✔{RESET} DNS cache: none of the {} recently asked names is a known command server.",
@@ -1633,7 +1645,8 @@ fn afficher_memoire_dns(r: &Releve) -> Vec<String> {
 
 /// La mémoire DNS comparée aux hôtes d'URLhaus : un site qui distribue des logiciels malveillants, demandé récemment.
 /// Sans la liste, c'est dit ; rien n'est déclaré sain.
-fn afficher_sites_dangereux(noms: &[String], urlhaus: &Urlhaus) {
+fn afficher_sites_dangereux(cache: &crate::protection::memoire_dns::Cache, urlhaus: &Urlhaus) {
+    let noms = &cache.noms;
     let hotes = match urlhaus {
         Ok((h, note)) => {
             if let Some(n) = note {
@@ -1653,6 +1666,9 @@ fn afficher_sites_dangereux(noms: &[String], urlhaus: &Urlhaus) {
     };
     let trouves = sites_dangereux(noms, hotes);
     if trouves.is_empty() {
+        if cache.incomplet {
+            return;
+        }
         trp!(
             "  {VERT}✔{RESET} Mémoire DNS : aucun des {} noms demandés récemment ne distribue de logiciels malveillants (URLhaus).",
             "  {VERT}✔{RESET} DNS cache: none of the {} recently asked names distributes malware (URLhaus).",

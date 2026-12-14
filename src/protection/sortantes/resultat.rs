@@ -58,21 +58,26 @@ pub(super) fn resultat(r: &Releve, a: &Analyse, debut: Debut) -> Resultat {
             "DNS cache not checked: {raison}."
         )),
         // Vide : rien n'a été comparé, ce n'est pas « aucun nom dangereux » (un autre résolveur répond peut-être).
-        Ok(noms) if noms.is_empty() => {
-            let raison = super::memoire_dns_vide();
-            constats.push(impossible_par(CAT, Raison::Introuvable, raison));
+        Ok(cache) if cache.noms.is_empty() => {
+            let (motif, raison) = match cache.reserve() {
+                Some(m) => (Raison::Illisible(m.to_string()), m),
+                None => (Raison::Introuvable, super::memoire_dns_vide()),
+            };
+            constats.push(impossible_par(CAT, motif, raison));
             non_verifies.push(raison.to_string());
         }
-        Ok(noms) => {
+        Ok(cache) => {
+            non_verifies.extend(cache.reserve().map(String::from));
+            let complet = u32::from(!cache.incomplet);
             // Liste des domaines absente : déjà dite dans `listes_absentes`, rien n'est déclaré sain.
             if r.botnets.domaines.is_some() {
-                verifies = verifies.saturating_add(1);
-                constats.extend(domaines_de_commande(r, noms));
+                verifies = verifies.saturating_add(complet);
+                constats.extend(domaines_de_commande(r, cache));
             }
             match &r.urlhaus {
                 Some(Ok((hotes, _))) => {
-                    verifies = verifies.saturating_add(1);
-                    constats.extend(sites(noms, hotes));
+                    verifies = verifies.saturating_add(complet);
+                    constats.extend(sites(cache, hotes));
                 }
                 Some(Err(raison)) => non_verifies.push(raison.clone()),
                 None => {}
@@ -165,7 +170,8 @@ fn cachees(r: &Releve, a: &Analyse, non_verifies: &mut Vec<String>) -> Vec<Const
 }
 
 /// La mémoire DNS contre les domaines des serveurs de commande (ThreatFox).
-fn domaines_de_commande(r: &Releve, noms: &[String]) -> Vec<Constat> {
+fn domaines_de_commande(r: &Releve, cache: &crate::protection::memoire_dns::Cache) -> Vec<Constat> {
+    let noms = &cache.noms;
     let mut vus = BTreeSet::new();
     let trouves: Vec<Constat> = noms
         .iter()
@@ -185,7 +191,7 @@ fn domaines_de_commande(r: &Releve, noms: &[String]) -> Vec<Constat> {
             })
         })
         .collect();
-    if !trouves.is_empty() {
+    if cache.incomplet || !trouves.is_empty() {
         return trouves;
     }
     let n = noms.len();
@@ -199,9 +205,10 @@ fn domaines_de_commande(r: &Releve, noms: &[String]) -> Vec<Constat> {
 }
 
 /// La mémoire DNS contre les hôtes d'URLhaus.
-fn sites(noms: &[String], hotes: &std::collections::HashSet<String>) -> Vec<Constat> {
+fn sites(cache: &crate::protection::memoire_dns::Cache, hotes: &std::collections::HashSet<String>) -> Vec<Constat> {
+    let noms = &cache.noms;
     let trouves = sites_trouves(noms, hotes);
-    if trouves.is_empty() {
+    if trouves.is_empty() && !cache.incomplet {
         let n = noms.len();
         return vec![ok(
             CAT,
@@ -273,7 +280,7 @@ mod tests {
         let mut r = releve(Some(Vec::new()));
         r.botnets.domaines = Some(HashMap::new());
         r.urlhaus = Some(Ok((std::collections::HashSet::new(), None)));
-        r.memoire_dns = Ok(Vec::new());
+        r.memoire_dns = Ok(crate::protection::memoire_dns::Cache::default());
         let res = resultat(&r, &analyser(&r), debut());
         assert_eq!((res.verdict(), res.couverture.verifies), ("non-verifie", 1));
         assert!(
@@ -284,9 +291,35 @@ mod tests {
             res.constats
         );
         // Un seul nom lu suffit : les deux comparaisons sont faites.
-        r.memoire_dns = Ok(vec!["exemple.org".into()]);
+        r.memoire_dns = Ok(crate::protection::memoire_dns::Cache {
+            incomplet: false,
+            noms: vec!["exemple.org".into()],
+        });
         let res = resultat(&r, &analyser(&r), debut());
         assert_eq!((res.verdict(), res.couverture.verifies), ("sain", 3));
+    }
+
+    #[test]
+    fn cache_partiel_sans_faux_vert_avec_ou_sans_alerte() {
+        let mut r = releve(Some(Vec::new()));
+        r.botnets.domaines = Some(HashMap::from([("mal.example".into(), "Essai".into())]));
+        r.urlhaus = Some(Ok((["mal.example".to_string()].into(), None)));
+        for noms in [vec![], vec!["ok.example".to_string()], vec!["mal.example".to_string()]] {
+            let alerte = noms.iter().any(|n| n == "mal.example");
+            r.memoire_dns = Ok(crate::protection::memoire_dns::Cache { noms, incomplet: true });
+            let res = resultat(&r, &analyser(&r), debut());
+            assert_eq!(res.verdict(), if alerte { "probleme" } else { "non-verifie" });
+            assert_eq!(res.couverture.verifies, 1);
+            assert_eq!(res.couverture.non_verifies.len(), 1);
+            assert_eq!(
+                res.constats.iter().filter(|c| c.etat == "probleme").count(),
+                if alerte { 2 } else { 0 }
+            );
+            assert_eq!(res.constats.iter().filter(|c| c.etat == "sain").count(), 1);
+            let montrer = || super::super::afficher_memoire_dns(&r);
+            assert_eq!(montrer().len(), usize::from(alerte));
+            assert_eq!(crate::langue::en_anglais(montrer).len(), usize::from(alerte));
+        }
     }
 
     #[test]
@@ -304,7 +337,10 @@ mod tests {
         ]));
         r.botnets.feodo.insert(serveur);
         r.botnets.domaines = Some(HashMap::from([("mal.example".to_string(), "Emotet".to_string())]));
-        r.memoire_dns = Ok(vec!["a.mal.example.".into(), "exemple.org".into()]);
+        r.memoire_dns = Ok(crate::protection::memoire_dns::Cache {
+            incomplet: false,
+            noms: vec!["a.mal.example.".into(), "exemple.org".into()],
+        });
         r.urlhaus = Some(Ok((["telechargement.example".to_string()].into(), None)));
         let a = analyser(&r);
         let res = resultat(&r, &a, debut());
