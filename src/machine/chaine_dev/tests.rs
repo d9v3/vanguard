@@ -36,6 +36,22 @@ fn recherche(fichiers: Vec<(&str, Vec<Paquet>)>) -> Recherche {
     }
 }
 
+#[test]
+fn derniere_source_nommee_apres_coupure() {
+    let mut r = recherche(vec![]);
+    r.coupee = Some(Coupure::Paquets(projets::PAQUETS_TOTAL_MAX));
+    r.partiel = Some(("exemple/requirements.txt".into(), 17));
+    let reserves = || reserves_de_la_recherche(&r, |_| true);
+    for textes in [reserves(), crate::langue::en_anglais(reserves)] {
+        assert!(
+            textes
+                .iter()
+                .any(|t| t.contains("requirements.txt") && t.contains("17"))
+        );
+    }
+    assert_eq!(reserves_de_la_recherche(&r, |_| false).len(), 1);
+}
+
 /// Une fiche `MAL-` sur `nom`, toutes versions si `versions` est vide, sinon celles-là seulement.
 fn base_mal(eco: Ecosysteme, id: &str, nom: &str, versions: &[&str]) -> Base {
     let plages = if versions.is_empty() {

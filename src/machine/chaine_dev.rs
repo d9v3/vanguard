@@ -203,6 +203,15 @@ fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<Str
             Coupure::Duree => tr!("recherche arrêtée, trop longue", "search stopped, too long").to_string(),
         });
     }
+    if let Some((source, nombre)) = &r.partiel
+        && garder(source)
+    {
+        v.push(trf!(
+            "limite atteinte dans {} (paquets non vérifiés : {nombre})",
+            "limit reached in {} (packages not checked: {nombre})",
+            chemin(source)
+        ));
+    }
     // Un dossier que la personne a nommé et que Vanguard ne trouve pas : ses projets ne sont pas jugés. Le compte ici,
     // la liste des chemins à la fin, avec les autres listes.
     if r.nommes && !r.absents.is_empty() {
