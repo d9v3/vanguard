@@ -389,6 +389,10 @@ pub(crate) fn cargo_lock(octets: &[u8]) -> Option<Lu> {
         }
         *place = Some(valeur_toml(valeur)?);
     }
+    // Une sauvegarde interrompue au milieu du dernier tableau n'est pas un inventaire complet.
+    if dans_tableau {
+        return None;
+    }
     clore(&mut lu, en_cours)?;
     vu_paquet.then(|| lu.fini())
 }
@@ -549,10 +553,11 @@ pub(crate) fn package_lock(octets: &[u8]) -> Option<Lu> {
         }
         Some(_) => return None,
         None => {
+            // Une section absente est permise. Une section illisible peut cacher tout un sous-arbre.
             // En largeur, avec une pile bornée par le nombre de paquets : aucune récursion.
             let mut pile: Vec<&serde_json::Map<String, Value>> = Vec::new();
-            if let Some(d) = racine.get("dependencies").and_then(Value::as_object) {
-                pile.push(d);
+            if let Some(d) = racine.get("dependencies") {
+                pile.push(d.as_object()?);
             }
             while let Some(deps) = pile.pop() {
                 for (nom, entree) in deps {
@@ -560,11 +565,11 @@ pub(crate) fn package_lock(octets: &[u8]) -> Option<Lu> {
                         lu.poser(None)?;
                         continue;
                     };
-                    if let Some(d) = e.get("dependencies").and_then(Value::as_object) {
+                    if let Some(d) = e.get("dependencies") {
                         if pile.len() >= PAQUETS_MAX {
                             return None;
                         }
-                        pile.push(d);
+                        pile.push(d.as_object()?);
                     }
                     let version = e.get("version").and_then(Value::as_str);
                     // v1 : un alias s'écrit « npm:vrai-nom@1.2.3 » dans `version`.
@@ -1223,6 +1228,54 @@ mod tests {
             ecosysteme: eco,
             nom: nom.into(),
             version: version.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn dernier_tableau_cargo_interrompu() {
+        let debut = r#"[[package]]
+name = "exemple"
+version = "1.0.0"
+source = "sparse+https://index.crates.io/"
+dependencies = ["#;
+        for fin in ["", "\n", "\n \"outil\",", "\n \"outil\",\n"] {
+            assert_eq!(cargo_lock(format!("{debut}{fin}").as_bytes()), None);
+        }
+        assert_eq!(
+            cargo_lock(format!("{debut}\n \"outil\",\n]").as_bytes())
+                .unwrap()
+                .paquets,
+            [p(Ecosysteme::Crates, "exemple", Some("1.0.0"))]
+        );
+    }
+
+    #[test]
+    fn dependances_npm_de_forme_inconnue() {
+        for autre in ["[]", "null", "1", "false", r#""inconnu""#] {
+            let racine = format!(r#"{{"lockfileVersion":1,"dependencies":{autre}}}"#);
+            assert_eq!(package_lock(racine.as_bytes()), None, "{autre}");
+        }
+        for fichier in [
+            br#"{"lockfileVersion":1}"#.as_slice(),
+            br#"{"lockfileVersion":1,"dependencies":{}}"#,
+        ] {
+            assert_eq!(package_lock(fichier), Some(Lu::default()));
+        }
+        // Le format récent se lit dans packages, même avec une ancienne section inutilisable.
+        let moderne = br#"{"lockfileVersion":3,"dependencies":null,"packages":{"node_modules/a":{"version":"1.0.0"}}}"#;
+        assert_eq!(
+            package_lock(moderne).unwrap().paquets,
+            [p(Ecosysteme::Npm, "a", Some("1.0.0"))]
+        );
+    }
+
+    #[test]
+    fn dependances_npm_imbriquees_de_forme_inconnue() {
+        for autre in ["[]", "null", "1", "false", r#""inconnu""#] {
+            let paquet = format!(
+                r#"{{"lockfileVersion":1,"dependencies":{{"a":{{"version":"1.0.0","dependencies":{autre}}}}}}}"#
+            );
+            assert_eq!(package_lock(paquet.as_bytes()), None, "{autre}");
         }
     }
 
