@@ -509,9 +509,9 @@ fn collecter(fonctions: Vec<Rubrique>) -> Donnees {
     };
     let botnets_en_cours = botnets
         .lines()
-        .map(str::trim)
+        .filter_map(crate::protection::sortantes::observation_visible)
+        .map(|l| crate::ui::affichable(l.trim()))
         .filter(|l| !l.is_empty())
-        .map(crate::ui::affichable)
         .collect();
     let botnets_vus = std::fs::symlink_metadata(&fichier_botnets)
         .and_then(|m| m.modified())

@@ -230,7 +230,11 @@ fn botnets(en_cours: Option<&sortantes::EnCours>) -> Vec<Constat> {
             ),
         )];
     };
-    if en_cours.connexions.is_empty() && en_cours.listes_absentes.is_empty() {
+    let demandes = en_cours.demandes.as_ref();
+    if en_cours.connexions.is_empty()
+        && demandes.is_none_or(std::collections::BTreeSet::is_empty)
+        && en_cours.listes_absentes.is_empty()
+    {
         return vec![ok(
             "Postes",
             tr!(
@@ -260,6 +264,25 @@ fn botnets(en_cours: Option<&sortantes::EnCours>) -> Vec<Constat> {
             )
         })
         .collect();
+    for nom in demandes.into_iter().flatten() {
+        constats.push(
+            alerte(
+                "Postes",
+                Niveau::Critique,
+                trf!(
+                    "Nom d'un serveur de botnet demandé par DNS : {nom}. Une connexion n'est pas confirmée.",
+                    "Botnet server name requested via DNS: {nom}. A connection is not confirmed."
+                ),
+            )
+            .manuel(
+                tr!(
+                    "Coupez Internet, puis ouvrez « Après une infection » dans Vanguard",
+                    "Cut the Internet first, then open “After an infection” in Vanguard"
+                ),
+                &[],
+            ),
+        );
+    }
     if !en_cours.listes_absentes.is_empty() {
         constats.push(non_verifie(
             "Postes",
@@ -412,11 +435,25 @@ mod tests {
     fn alerte_et_reserve_ensemble() {
         let partiel = sortantes::EnCours {
             connexions: ["outil → 192.0.2.7:443 (Emotet, ThreatFox)".to_string()].into(),
+            demandes: Some(std::collections::BTreeSet::new()),
             listes_absentes: vec!["TCP IPv6".into()],
         };
         let c = botnets(Some(&partiel));
         assert!(c.iter().any(|x| x.probleme == Some(Niveau::Critique)));
         assert!(c.iter().any(|x| !x.verifie && x.message.contains("IPv6")));
+    }
+
+    #[test]
+    fn demande_seule_sans_preuve_de_connexion() {
+        let dns = sortantes::EnCours {
+            demandes: Some(["a.mal.example (ThreatFox)".to_string()].into()),
+            connexions: std::collections::BTreeSet::new(),
+            listes_absentes: vec!["TCP IPv6".into()],
+        };
+        let c = botnets(Some(&dns));
+        assert_eq!(c.len(), 2);
+        assert!(c[0].message.contains("DNS") && c[0].probleme == Some(Niveau::Critique));
+        assert!(!c[1].verifie);
     }
 
     #[test]
@@ -427,6 +464,7 @@ mod tests {
             protocoles: vec!["LLMNR", "NetBIOS"],
         }]);
         let relie = sortantes::EnCours {
+            demandes: Some(std::collections::BTreeSet::new()),
             connexions: ["outil → 192.0.2.7:443 (Emotet, ThreatFox)".to_string()].into(),
             listes_absentes: Vec::new(),
         };
@@ -447,6 +485,7 @@ mod tests {
         // Personne aux faux noms, aucune connexion suspecte, listes lues : tout va bien.
         let calme = empoisonnement::Rapport::Teste(Vec::new());
         let propre = sortantes::EnCours {
+            demandes: Some(std::collections::BTreeSet::new()),
             connexions: std::collections::BTreeSet::new(),
             listes_absentes: Vec::new(),
         };
@@ -460,6 +499,7 @@ mod tests {
         assert!(c[0].probleme.is_none() && c[1].probleme.is_none());
         // Une liste de botnets manquante, des connexions illisibles, pas de réseau local : non vérifié.
         let partiel = sortantes::EnCours {
+            demandes: Some(std::collections::BTreeSet::new()),
             connexions: std::collections::BTreeSet::new(),
             listes_absentes: vec!["liste de Feodo Tracker pas vérifiée (pas d'Internet ?)".into()],
         };
