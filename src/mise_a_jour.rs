@@ -1568,7 +1568,7 @@ fn absente(cible: &Path) -> bool {
     std::fs::symlink_metadata(cible).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
-fn erreur_de_presence(e: std::io::Error) -> Present {
+fn erreur_de_presence(e: &std::io::Error) -> Present {
     if e.kind() == std::io::ErrorKind::NotFound {
         Present::Absent
     } else {
@@ -1578,7 +1578,7 @@ fn erreur_de_presence(e: std::io::Error) -> Present {
 
 fn lire_copie(cible: &Path, max: u64) -> Present {
     if let Err(e) = std::fs::symlink_metadata(cible) {
-        return erreur_de_presence(e);
+        return erreur_de_presence(&e);
     }
     lire_octets(cible, max).map_or_else(Present::Illisible, Present::Lu)
 }
@@ -3599,11 +3599,11 @@ mod tests {
     fn copie_inaccessible_distincte_d_une_absence() {
         use std::io::ErrorKind;
         assert!(matches!(
-            erreur_de_presence(ErrorKind::NotFound.into()),
+            erreur_de_presence(&ErrorKind::NotFound.into()),
             Present::Absent
         ));
         let refus = std::io::Error::new(ErrorKind::PermissionDenied, "refus simulé");
-        assert!(matches!(erreur_de_presence(refus), Present::Illisible(e) if e == "refus simulé"));
+        assert!(matches!(erreur_de_presence(&refus), Present::Illisible(e) if e == "refus simulé"));
         let inaccessible = Path::new("programme\0invalide");
         assert!(matches!(lire_programme(inaccessible, TAILLE_MAX), Lu::Illisible(_)));
         assert!(matches!(present(inaccessible), Present::Illisible(_)));
@@ -4395,7 +4395,9 @@ mod tests {
             assert!(e.contains("aucune copie"), "{e}");
             assert!(!e.contains("reste en place"), "{e}");
         } else {
-            assert!(cfg!(windows), "échange ni fait ni refusé");
+            #[cfg(not(windows))]
+            panic!("échange ni fait ni refusé");
+            #[cfg(windows)]
             if r.is_ok() {
                 assert_eq!(std::fs::read(&cible).unwrap(), std::fs::read(&source).unwrap());
             } else {

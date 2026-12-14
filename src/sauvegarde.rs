@@ -550,14 +550,14 @@ fn regler_les_cles(
         };
         avant.push((format!("{schema} {cle}"), ancienne.trim().to_string()));
     }
-    for (rang, (schema, cle, valeur)) in cles.iter().enumerate() {
+    for (rang, ((schema, cle, valeur), (_, ancienne))) in cles.iter().zip(&avant).enumerate() {
         if ecrire(schema, cle, valeur) {
             continue;
         }
         let mut restees = Vec::new();
         // dconf peut avoir écrit avant que la relecture échoue. Inclure la clé incertaine,
         // sauf si une nouvelle lecture confirme qu’elle a déjà sa valeur d’origine.
-        let deja_remise = lire(schema, cle).is_some_and(|v| v.trim() == avant[rang].1);
+        let deja_remise = lire(schema, cle).is_some_and(|v| v.trim() == ancienne);
         let nombre = if deja_remise { rang } else { rang.saturating_add(1) };
         for ((schema, cle, _), (nom, ancienne)) in cles.iter().zip(&avant).take(nombre).rev() {
             if !ecrire(schema, cle, ancienne) {
@@ -1712,7 +1712,7 @@ fn fichiers_limites(dossier: &Path, maximum: usize) -> Liste {
             match std::fs::symlink_metadata(e.path()) {
                 Ok(m) if m.is_dir() => a_voir.push(chemin),
                 Ok(m) if m.is_file() && m.len() > TAILLE_RELUE_MAX => {
-                    liste.bilan.gros = liste.bilan.gros.saturating_add(1)
+                    liste.bilan.gros = liste.bilan.gros.saturating_add(1);
                 }
                 Ok(m) if m.is_file() => liste.fichiers.push(chemin),
                 Err(_) => liste.bilan.erreurs = liste.bilan.erreurs.saturating_add(1),

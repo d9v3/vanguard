@@ -1033,13 +1033,6 @@ fn etat_windows() -> Option<EtatWindows> {
 fn etat_windows_natif() -> Option<EtatWindows> {
     use winreg::RegKey;
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-    let profils = machine::windows::profils_pare_feu();
-    if profils.is_empty() {
-        return None;
-    }
-    let internet = RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
-        .ok();
     // Une valeur facultative absente est normale. Une clé inaccessible ou une
     // valeur du mauvais type ne permettent pas de conclure à l'absence de proxy.
     fn facultatif<T: Default>(valeur: std::io::Result<T>) -> Option<T> {
@@ -1049,6 +1042,13 @@ fn etat_windows_natif() -> Option<EtatWindows> {
             Err(_) => None,
         }
     }
+    let profils = machine::windows::profils_pare_feu();
+    if profils.is_empty() {
+        return None;
+    }
+    let internet = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+        .ok();
     let actif = internet
         .as_ref()
         .and_then(|c| facultatif(c.get_value::<u32, _>("ProxyEnable")));
@@ -2198,7 +2198,7 @@ mod tests {
             ufw: Ufw::Inconnu,
             ..Default::default()
         });
-        assert!(r.commandes.is_empty());
+        assert_eq!(r.commandes, Vec::<String>::new());
         assert!(r.inutile.unwrap().contains("non vérifiée"));
         assert!(matches!(classer_ufw(true, None, true), Ufw::Inconnu));
         assert!(matches!(classer_ufw(true, Some("AUTRE"), true), Ufw::Inconnu));

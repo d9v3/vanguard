@@ -323,10 +323,7 @@ fn sauvegarde_dans(
             Err(e)
                 if e.kind() == std::io::ErrorKind::AlreadyExists
                     && std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file())
-                    && std::fs::read_to_string(p).is_ok_and(|lu| lu == *texte) =>
-            {
-                ()
-            }
+                    && std::fs::read_to_string(p).is_ok_and(|lu| lu == *texte) => {}
             Err(_) => return false,
         }
     }
@@ -393,8 +390,7 @@ fn reprendre_raccourci(exe: &str) -> Result<bool, ()> {
 /// .lnk ne portaient pas de marque propre. Même le nom du bon programme peut apparaître
 /// dans un raccourci personnel, que la migration et le retrait doivent conserver.
 fn raccourci_d_avant(vieux: &Path) -> bool {
-    if !vieux.extension().is_some_and(|e| e == "desktop")
-        || !std::fs::symlink_metadata(vieux).is_ok_and(|m| m.is_file())
+    if vieux.extension().is_none_or(|e| e != "desktop") || !std::fs::symlink_metadata(vieux).is_ok_and(|m| m.is_file())
     {
         return false;
     }

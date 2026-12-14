@@ -505,15 +505,15 @@ fn plugins_html(h: &mut String, gardes: &[crate::plugins::sortie::Gardes]) {
 /// La ligne d'un constat : badge, catégorie, message, marche à suivre. Un constat non vérifié
 /// porte son propre badge. Pour la machine, garder aussi le niveau indiqué.
 fn ligne_constat(h: &mut String, c: &Constat, audit: bool) {
-    let badge = if !c.verifie {
+    let badge = if c.verifie {
+        badge(c.probleme)
+    } else {
         let mut etat = badge_non_verifie();
         if !audit && c.probleme.is_some() {
             etat.push_str(&badge(c.probleme));
             etat = format!("<div>{etat}</div>");
         }
         etat
-    } else {
-        badge(c.probleme)
     };
     let _ = write!(
         h,

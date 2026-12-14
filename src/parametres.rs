@@ -1512,10 +1512,10 @@ fn changer(r: Reglage, saisie: &str) -> bool {
             (avant, apres)
         }
         Reglage::Surveillance | Reglage::Entretien => {
+            use crate::reseau::surveillance::Planifie;
             let Some(voulu) = oui_non(saisie) else {
                 return inconnue();
             };
-            use crate::reseau::surveillance::Planifie;
             let (quoi, activer): (Planifie, fn(bool) -> bool) = if r == Reglage::Surveillance {
                 (Planifie::Surveillance, crate::reseau::surveillance::activer)
             } else {

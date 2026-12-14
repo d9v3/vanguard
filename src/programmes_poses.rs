@@ -1524,7 +1524,7 @@ mod tests {
         let verrou = d.join("sceaux.verrou");
         std::fs::remove_file(&verrou).unwrap();
         std::fs::create_dir(&verrou).unwrap();
-        assert!(copie_posee_dans(&d, &p, b"apres").is_empty());
+        assert_eq!(copie_posee_dans(&d, &p, b"apres"), Vec::<Tache>::new());
         assert_eq!(copie_posee_ici(&d, &p, b"apres", &p), Err(vec![Tache::Surveillance]));
         assert_ne!(
             lire_dans(&d).unwrap().taches[Tache::Surveillance.cle()].empreinte,

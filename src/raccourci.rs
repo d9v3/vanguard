@@ -149,9 +149,7 @@ pub(crate) fn retirer(ou: &Path) -> Vec<(PathBuf, Fait)> {
         && let Ok(meta) = std::fs::symlink_metadata(&i)
     {
         // Un lien à la place de l'icône n'a pas été posé par Vanguard (il écrit un fichier) : gardé, sans le suivre.
-        let fait = if !meta.is_file() {
-            Fait::Garde
-        } else {
+        let fait = if meta.is_file() {
             match std::fs::read(&i) {
                 Err(e) => Fait::Echec(e.to_string()),
                 Ok(o) if !icone_de_vanguard(&o) => Fait::Garde,
@@ -160,6 +158,8 @@ pub(crate) fn retirer(ou: &Path) -> Vec<(PathBuf, Fait)> {
                     Err(e) => Fait::Echec(e.to_string()),
                 },
             }
+        } else {
+            Fait::Garde
         };
         faits.push((i, fait));
     }

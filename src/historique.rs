@@ -952,18 +952,18 @@ fn meme_entree(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
 /// Comparaison historique seulement. Les chiffres d'un port, d'une règle ou d'un produit
 /// font partie de son identité. Seules les versions des logiciels périmés peuvent varier.
 fn memes_cles(x: &str, y: &str) -> bool {
-    if x == y {
-        return true;
-    }
-    let (Some((a, gauche)), Some((b, droite))) = (x.split_once("|perimes:"), y.split_once("|perimes:")) else {
-        return false;
-    };
     fn produit(s: &str) -> &str {
         match s.split_once('@') {
             Some((nom, version)) if !nom.is_empty() && !version.is_empty() => nom,
             _ => s,
         }
     }
+    if x == y {
+        return true;
+    }
+    let (Some((a, gauche)), Some((b, droite))) = (x.split_once("|perimes:"), y.split_once("|perimes:")) else {
+        return false;
+    };
     a == b && gauche.split(',').map(produit).eq(droite.split(',').map(produit))
 }
 
