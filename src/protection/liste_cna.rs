@@ -152,10 +152,10 @@ mod tests {
         let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let adresse = format!("http://{}/CNAsList.json", ecoute.local_addr().unwrap());
         let fil = std::thread::spawn(move || {
-            let (mut prise, _) = ecoute.accept().unwrap();
-            prise.set_read_timeout(Some(crate::essais::LECTURE_SERVEUR)).unwrap();
-            let _ = prise.read(&mut [0u8; 4096]);
-            let _ = prise.write_all(&reponse);
+            let mut prise = crate::essais::accepter(&ecoute, crate::essais::LECTURE_SERVEUR)
+                .expect("demande de l'annuaire attendue");
+            assert!(prise.read(&mut [0u8; 4096]).unwrap() > 0);
+            prise.write_all(&reponse).unwrap();
         });
         (adresse, fil)
     }

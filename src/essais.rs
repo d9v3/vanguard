@@ -170,6 +170,33 @@ pub const RACINES_DU_PROGRAMME: [(&str, &str); 4] = [
 )]
 pub const LECTURE_SERVEUR: std::time::Duration = std::time::Duration::from_secs(30);
 
+// Si le cache répond seul, aucun client ne vient. La limite de lecture
+// de la prise ne couvre pas l'attente de cette première connexion.
+#[allow(dead_code, reason = "ce fichier sert aussi à tests/programme.rs")]
+pub fn accepter(ecoute: &std::net::TcpListener, delai: std::time::Duration) -> std::io::Result<std::net::TcpStream> {
+    use std::io::ErrorKind;
+    ecoute.set_nonblocking(true)?;
+    let debut = std::time::Instant::now();
+    loop {
+        match ecoute.accept() {
+            Ok((prise, _)) => {
+                prise.set_nonblocking(false)?;
+                prise.set_read_timeout(Some(LECTURE_SERVEUR))?;
+                prise.set_write_timeout(Some(LECTURE_SERVEUR))?;
+                return Ok(prise);
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                let reste = delai.saturating_sub(debut.elapsed());
+                if reste.is_zero() {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                std::thread::sleep(reste.min(std::time::Duration::from_millis(10)));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// `RACINES_DU_PROGRAMME` en chemins absolus : (dossier, préfixe des noms relatifs).
 #[allow(
     dead_code,
