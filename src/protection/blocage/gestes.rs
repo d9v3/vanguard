@@ -636,17 +636,15 @@ pub(crate) fn faire(m: &Menace, pret: Pret, automatique: bool) -> Result<Fait, E
     };
     match pret.faire {
         Faire::Commandes { annulation, retenir } => {
-            // Le geste, puis ce qui suit (la coupure des connexions déjà ouvertes), dans le même groupe : la coupure ne
-            // part que si la règle est posée, et son échec est une précision dite, pas l'échec de la règle.
-            let groupe: Vec<String> = pret.commandes.iter().chain(&pret.apres).cloned().collect();
-            let (reussi, lancees) = crate::machine::appliquer_sans_noter(&groupe);
+            // Une coupure refusée ne doit ni effacer la pose ni la faire recommencer.
+            let (reussi, complet, lancees) = crate::machine::appliquer_blocage(&pret.commandes, &pret.apres);
             let precise = |note: &str| lancees.iter().any(|l| l.contains(&format!("({note}")));
             let mut fait = m.quoi.clone();
-            let mut verifie = true;
-            if reussi && precise(super::ordres::note_non_coupee()) {
+            let mut verifie = complet;
+            if reussi && !complet {
                 fait += tr!(
-                    " (règle posée ; la connexion déjà ouverte n'a pas pu être coupée : voir le message ci-dessus)",
-                    " (rule added; the connection already open could not be cut: see the message above)"
+                    " (règle posée ; coupure des connexions déjà ouvertes non confirmée)",
+                    " (rule added; cutting existing connections was not confirmed)"
                 );
             }
             if reussi && let Some(port) = retenir {
