@@ -90,9 +90,14 @@ fn juger(reference: Reference, lire: impl FnOnce() -> Lecture) -> (Vec<Constat>,
     }
     let mut constats: Vec<Constat> = Vec::new();
     let changes = e
-        .modifies
+        .pertes
         .iter()
-        .map(|f| (f, tr!("modifié depuis la référence", "modified since the reference")))
+        .map(|f| (f, tr!("contenu devenu illisible", "content became unreadable")))
+        .chain(
+            e.modifies
+                .iter()
+                .map(|f| (f, tr!("modifié depuis la référence", "modified since the reference"))),
+        )
         .chain(
             e.ajoutes
                 .iter()
@@ -121,7 +126,12 @@ fn juger(reference: Reference, lire: impl FnOnce() -> Lecture) -> (Vec<Constat>,
             ),
         ));
     }
-    if !e.vide() {
+    if !e.pertes.is_empty() {
+        constats.push(alerte(CAT, Niveau::Info, tr!(
+            "Vérifiez les droits de lecture des fichiers devenus illisibles. Leur contenu ne peut plus être comparé.",
+            "Check read access to files that became unreadable. Their contents can no longer be compared."
+        )));
+    } else if !e.vide() {
         constats.push(alerte(
             CAT,
             Niveau::Info,
@@ -308,9 +318,16 @@ mod tests {
                 || (etat(&[("a", apres)]), vec![]),
                 debut(),
             );
-            assert_eq!(r.verdict(), "non-verifie");
             assert_eq!(r.couverture.verifies, 0);
-            assert_eq!(r.constats, Vec::<crate::modele::resultat::ConstatEcrit>::new());
+            if avant.starts_with("b3:") {
+                assert_eq!(r.verdict(), "probleme");
+                assert!(r.constats.iter().any(|c| c.niveau == Some(Niveau::Moyen)
+                    && c.objet.as_deref() == Some("fichier:a")
+                    && c.message.contains("illisible")));
+            } else {
+                assert_eq!(r.verdict(), "non-verifie");
+                assert_eq!(r.constats, Vec::<crate::modele::resultat::ConstatEcrit>::new());
+            }
             assert!(
                 r.couverture
                     .non_verifies
