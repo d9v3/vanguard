@@ -27,6 +27,7 @@ struct Lien {
     utilisateur: Option<String>,
     hote: String,
     port: Option<u16>,
+    port_invalide: bool,
     /// Chemin, requête et ancre.
     reste: String,
 }
@@ -238,13 +239,15 @@ fn decouper(adresse: &str) -> Option<Lien> {
         .map_or((None, autorite), |(u, h)| (Some(u.to_string()), h));
     let (hote, port) = if let Some(r) = hote_port.strip_prefix('[') {
         let (h, apres) = r.split_once(']')?;
-        (h, apres.strip_prefix(':').and_then(|p| p.parse().ok()))
+        (h, apres.strip_prefix(':'))
     } else {
         match hote_port.rsplit_once(':') {
-            Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => (h, p.parse().ok()),
+            Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => (h, Some(p)),
             _ => (hote_port, None),
         }
     };
+    // Un port non représentable ne doit pas effacer les autres indices du lien.
+    let numero = port.and_then(|p| p.parse().ok());
     let hote = hote.trim_end_matches('.').to_lowercase();
     // Un nom DNS fait au plus 253 octets : au-delà, ce n'est pas un site joignable, et l'examiner (chaque étiquette
     // pour chaque marque) coûterait des secondes par lien fabriqué pour ça.
@@ -260,7 +263,8 @@ fn decouper(adresse: &str) -> Option<Lien> {
         schema,
         utilisateur,
         hote,
-        port,
+        port: numero,
+        port_invalide: port.is_some() && numero.is_none(),
         reste: suite.to_string(),
     })
 }
@@ -632,7 +636,12 @@ fn examiner(lien: &Lien) -> Vec<Signe> {
             ),
         ));
     }
-    if let Some(p) = lien.port.filter(|p| ![80, 443].contains(p)) {
+    if lien.port_invalide {
+        signes.push(signe(
+            Niveau::Moyen,
+            tr!("Le port du lien est invalide.", "The link has an invalid port."),
+        ));
+    } else if let Some(p) = lien.port.filter(|p| ![80, 443].contains(p)) {
         signes.push(signe(
             Niveau::Info,
             trf!(
@@ -653,8 +662,8 @@ fn examiner(lien: &Lien) -> Vec<Signe> {
         signes.push(signe(
             Niveau::Moyen,
             trf!(
-                "Il télécharge un fichier .{ext} : un programme ou un installateur. Ne le lancez pas s'il ne vient pas du site officiel.",
-                "It downloads a .{ext} file: a program or an installer. Do not run it unless it comes from the official site."
+                "Le chemin se termine par l'extension .{ext} d'un programme ou d'un installateur. Vérifiez la provenance du fichier avant de le lancer.",
+                "The path ends with the .{ext} extension of a program or installer. Check the file's source before running it."
             ),
         ));
     }
@@ -689,7 +698,10 @@ fn lettres_deguisees(hote: &str) -> Option<Signe> {
         }
         lu.extend(etiquette.chars().map(|c| latine(c).unwrap_or('?')));
     }
-    Some(match marques().iter().find(|m| officiel(&lu, m)) {
+    // Un accent dans un sous-domaine ne change pas le propriétaire.
+    // Les alphabets mélangés restent un indice distinct.
+    let imitation = marques().iter().find(|m| officiel(&lu, m) && !officiel(hote, m));
+    Some(match imitation {
         Some(m) => signe(
             Niveau::Critique,
             trf!(
@@ -1101,12 +1113,16 @@ fn date_d_enregistrement(json: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 }
 
 /// Âge du domaine d'après son registre (RDAP ; rdap.org renvoie au bon registre).
-fn age(domaine: &str) -> Result<(chrono::DateTime<chrono::Utc>, i64), String> {
+fn age(domaine: &str) -> Result<Signe, String> {
     if !domaine
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
     {
-        return Err(tr!("nom non latin : âge non vérifié", "non-Latin name: age not checked").into());
+        return Err(tr!(
+            "nom de domaine non valide pour cette recherche",
+            "invalid domain name for this lookup"
+        )
+        .into());
     }
     // rdap.org renvoie vers le registre du domaine : la redirection reste en HTTPS (voir http.rs).
     let adresse = format!("https://rdap.org/domain/{domaine}");
@@ -1139,7 +1155,19 @@ fn age(domaine: &str) -> Result<(chrono::DateTime<chrono::Utc>, i64), String> {
         )
         .to_string()
     })?;
-    Ok((date, chrono::Utc::now().signed_duration_since(date).num_days()))
+    age_au(date, chrono::Utc::now())
+}
+
+fn age_au(date: chrono::DateTime<chrono::Utc>, maintenant: chrono::DateTime<chrono::Utc>) -> Result<Signe, String> {
+    // Comparer les instants avant de compter les jours entiers.
+    if date > maintenant {
+        return Err(tr!(
+            "date d'enregistrement dans le futur, âge inconnu",
+            "registration date in the future, age unknown"
+        )
+        .into());
+    }
+    Ok(signe_d_age(date, maintenant.signed_duration_since(date).num_days()))
 }
 
 /// Ce que dit l'âge d'un domaine : un site piège a souvent quelques jours.
@@ -1153,12 +1181,12 @@ fn signe_d_age(date: chrono::DateTime<chrono::Utc>, jours: i64) -> Signe {
                 "Brand-new domain: created on {quand}, {jours} day(s) ago. Trap sites rarely live more than a few weeks."
             ),
         )
-    } else if jours < 180 {
+    } else if jours < 365 {
         signe(
-            Niveau::Moyen,
+            if jours < 180 { Niveau::Moyen } else { Niveau::Info },
             trf!(
-                "Domaine récent : créé le {quand}, il y a {} mois.",
-                "Recent domain: created on {quand}, {} month(s) ago.",
+                "Domaine créé le {quand}, il y a environ {} mois.",
+                "Domain created on {quand}, about {} month(s) ago.",
                 jours / 30
             ),
         )
@@ -1168,7 +1196,7 @@ fn signe_d_age(date: chrono::DateTime<chrono::Utc>, jours: i64) -> Signe {
             trf!(
                 "Domaine créé le {quand}, il y a {} an(s) : bon signe, pas une garantie (un vieux site peut être piraté).",
                 "Domain created on {quand}, {} year(s) ago: a good sign, not a guarantee (an old site can be hacked).",
-                (jours / 365).max(1)
+                jours / 365
             ),
         )
     }
@@ -1243,15 +1271,44 @@ enum EnLigne {
     SansObjet,
 }
 
+fn question_en_ligne(lien: &Lien) -> String {
+    if adresse_ip(&lien.hote) {
+        return tr!(
+            "Vérifier aussi avec URLhaus ? Vanguard télécharge les listes publiques et les consulte ici sans transmettre l'adresse IP ni le lien.",
+            "Also check with URLhaus? Vanguard downloads the public lists and checks them locally without sending the IP address or the link."
+        ).to_string();
+    }
+    let domaine = site(lien);
+    trf!(
+        "Vérifier aussi en ligne ? Vanguard consulte le registre du domaine, URLhaus, Spamhaus et SURBL. Seul le nom {domaine} est transmis. Le site lui-même n'est pas contacté.",
+        "Also check online? Vanguard checks the domain registry, URLhaus, Spamhaus and SURBL. Only the name {domaine} is sent. The site itself is not contacted."
+    )
+}
+
+fn controles_omis(lien: &Lien, pourquoi: &str) -> String {
+    if adresse_ip(&lien.hote) {
+        format!("URLhaus ({pourquoi})")
+    } else {
+        trf!(
+            "l'âge du domaine et les listes publiques ({pourquoi})",
+            "the domain's age and the public lists ({pourquoi})"
+        )
+    }
+}
+
+fn motif_non_ascii() -> &'static str {
+    tr!(
+        "Nom non vérifié en ligne. Utilisez sa forme encodée avec « xn-- ».",
+        "Name not checked online. Use its encoded form with “xn--”."
+    )
+}
+
 /// Les vérifications en ligne, en parallèle : (âge, URLhaus, Spamhaus DBL, SURBL). Aucune n'ouvre le site.
 fn en_ligne(lien: &Lien, adresse: &str) -> Vec<Verification> {
-    // Un nom tapé en lettres non latines (« pаypal.com », avec un « а » cyrillique) : les listes et les registres ne
-    // connaissent que sa forme « xn-- ». Le demander tel quel ferait répondre « absent » sans l'avoir vraiment cherché.
+    // Une lettre accentuée peut être latine. Pour la recherche, seul
+    // l'encodage du nom compte.
     if !lien.hote.is_ascii() {
-        let raison = tr!(
-            "nom en lettres non latines, que les listes ne connaissent que sous sa forme « xn-- »",
-            "name in non-Latin letters, which the lists only know in its “xn--” form"
-        );
+        let raison = motif_non_ascii();
         return [tr!("Âge", "Age"), "URLhaus", "Spamhaus DBL", "SURBL"]
             .into_iter()
             .map(|liste| Verification::simple(liste, Inscription::Impossible(raison.into())))
@@ -1304,8 +1361,8 @@ fn en_ligne(lien: &Lien, adresse: &str) -> Vec<Verification> {
         let nom_age = tr!("Âge", "Age");
         if let Some(age) = age {
             resultats.push(match age.join() {
-                Ok(Ok((date, jours))) => Verification {
-                    signe: Some(signe_d_age(date, jours)),
+                Ok(Ok(signe)) => Verification {
+                    signe: Some(signe),
                     ..Verification::simple(nom_age, Inscription::Absent)
                 },
                 Ok(Err(raison)) => Verification::simple(nom_age, Inscription::Impossible(raison)),
@@ -1443,8 +1500,8 @@ pub(crate) fn examiner_domaine(hote: &str) -> Vec<(Niveau, String)> {
         return vec![(
             Niveau::Moyen,
             tr!(
-                "Nom de domaine impossible (plus de 253 caractères) : fabriqué, aucun serveur ne porte ce nom.",
-                "Impossible domain name (over 253 characters): made up, no server has this name."
+                "Nom de domaine de plus de 253 octets sous cette forme, impossible à vérifier.",
+                "Domain name over 253 bytes in this form, unable to verify."
             )
             .to_string(),
         )];
@@ -1593,13 +1650,13 @@ pub fn verifier(adresse: Option<&str>) {
     let mut fait_en_ligne = EnLigne::SansObjet;
     let mut verifications = Vec::new();
     let mut pas_faites = None;
-    if !lien.hote.is_empty() {
-        let domaine = site(&lien);
+    if !lien.hote.is_ascii() {
+        paragraphe(motif_non_ascii());
+        fait_en_ligne = EnLigne::Aucune;
+        pas_faites = Some(motif_non_ascii());
+    } else if !lien.hote.is_empty() {
         println!();
-        paragraphe(&trf!(
-            "Vérifier aussi en ligne ? L'âge du domaine (son registre) et trois listes publiques de sites dangereux (URLhaus, Spamhaus, SURBL). Seul le nom {domaine} sortira de l'ordinateur, jamais le lien entier ; le site lui-même n'est pas contacté.",
-            "Also check online? The domain's age (its registry) and three public lists of dangerous sites (URLhaus, Spamhaus, SURBL). Only the name {domaine} will leave the computer, never the whole link; the site itself is not contacted."
-        ));
+        paragraphe(&question_en_ligne(&lien));
         if demander(tr!("  Continuer ? [o/N] : ", "  Continue? [y/N]: ")).oui() {
             println!();
             verifications = en_ligne(&lien, &propre);
@@ -1656,6 +1713,8 @@ pub fn json(adresse: &str, internet: bool) {
     let verifications;
     let vu = if lien.hote.is_empty() {
         resultat::EnLigneVu::SansObjet
+    } else if !internet && !lien.hote.is_ascii() {
+        resultat::EnLigneVu::PasFaites(motif_non_ascii())
     } else if !internet {
         resultat::EnLigneVu::PasFaites(tr!(
             "pas demandées : relancez avec --internet",
@@ -1714,6 +1773,89 @@ mod tests {
 
     fn pire(t: &str) -> Option<Niveau> {
         niveaux(t).into_iter().max()
+    }
+
+    #[test]
+    fn suffixe_officiel_et_sous_domaine_accentue() {
+        for nom in ["café.apple.com", "xn--caf-dma.apple.com"] {
+            assert!(lettres_deguisees(nom).is_none());
+            assert_eq!(pire(&format!("https://{nom}/")), Some(Niveau::Info));
+            assert_eq!(pire(&format!("https://{nom}/essai.exe")), Some(Niveau::Moyen));
+        }
+        assert_eq!(pire("https://xn--pple-43d.com/"), Some(Niveau::Critique));
+        assert!(matches!(lettres_deguisees("cаfe.apple.com"), Some(s) if s.niveau == Niveau::Eleve));
+    }
+
+    #[test]
+    fn port_excessif_signale() {
+        assert_eq!(pire("https://xn--pple-43d.com:65536/"), Some(Niveau::Critique));
+        for hote in ["exemple.test", "[2001:db8::1]"] {
+            assert_eq!(lien(&format!("https://{hote}:65535/")).port, Some(65535));
+            for n in ["65536", "99999999999999999999999999"] {
+                let l = lien(&format!("https://{hote}:{n}/"));
+                assert!(
+                    examiner(&l)
+                        .iter()
+                        .any(|s| s.niveau == Niveau::Moyen && s.texte.contains("port"))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn enregistrement_dans_le_futur() {
+        let date = chrono::DateTime::from_timestamp(1_790_000_000, 0).unwrap();
+        for avance in [1, 172_800] {
+            let maintenant = date - chrono::Duration::seconds(avance);
+            assert!(age_au(date, maintenant).is_err());
+        }
+        assert_eq!(age_au(date, date).unwrap().niveau, Niveau::Eleve);
+    }
+
+    #[test]
+    fn duree_et_niveau_du_domaine() {
+        let date = chrono::DateTime::from_timestamp(1_790_000_000, 0).unwrap();
+        for (jours, niveau, duree) in [
+            (179, Niveau::Moyen, tr!("5 mois", "5 month(s)")),
+            (180, Niveau::Info, tr!("6 mois", "6 month(s)")),
+            (364, Niveau::Info, tr!("12 mois", "12 month(s)")),
+            (365, Niveau::Info, tr!("1 an(s)", "1 year(s)")),
+        ] {
+            let s = age_au(date, date + chrono::Duration::days(jours)).unwrap();
+            assert_eq!(s.niveau, niveau);
+            assert!(s.texte.contains(duree), "{}", s.texte);
+        }
+    }
+
+    #[test]
+    fn extension_sans_ouvrir_le_lien() {
+        let signes = examiner(&lien("https://exemple.test/outil.exe"));
+        assert!(
+            signes
+                .iter()
+                .any(|s| s.texte.contains("extension") && s.texte.contains(".exe"))
+        );
+    }
+
+    #[test]
+    fn ip_urlhaus_seule() {
+        for adresse in ["https://192.0.2.1/", "https://[2001:db8::1]/"] {
+            let l = lien(adresse);
+            for texte in [question_en_ligne(&l), controles_omis(&l, "test")] {
+                assert!(texte.contains("URLhaus"));
+                assert!(!texte.contains("âge") && !texte.contains("age") && !texte.contains("SURBL"));
+            }
+        }
+        let l = lien("https://exemple.test/");
+        assert!(question_en_ligne(&l).contains("SURBL"));
+        assert!(controles_omis(&l, "test").contains(tr!("listes publiques", "public lists")));
+    }
+
+    #[test]
+    fn accent_latin_et_encodage() {
+        let motif = motif_non_ascii();
+        assert!(motif.contains("xn--"));
+        assert!(!motif.to_ascii_lowercase().contains("latin"));
     }
 
     #[test]
@@ -1989,8 +2131,16 @@ mod tests {
     }
 
     #[test]
-    fn nom_non_latin_jamais_dit_absent() {
+    fn nom_non_ascii_jamais_dit_absent() {
         // Rien ne part sur le réseau : chaque liste dit qu'elle n'a pas pu chercher.
+        let accent = lien("https://québec.example/");
+        let reponses = en_ligne(&accent, "https://québec.example/");
+        assert_eq!(reponses.len(), 4);
+        assert!(
+            reponses
+                .iter()
+                .all(|v| matches!(&v.reponse, Inscription::Impossible(m) if m == motif_non_ascii()))
+        );
         let lien = decouper("https://pаypal.com/connexion").unwrap();
         let reponses = en_ligne(&lien, "https://pаypal.com/connexion");
         assert_eq!(reponses.len(), 4);
