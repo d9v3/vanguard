@@ -154,7 +154,7 @@ unsafe fn lire_config(service: SC_HANDLE) -> Option<Config> {
 }
 
 /// Le mot de Win32_Service pour la valeur Start du registre.
-fn mot_demarrage(start: u32) -> &'static str {
+pub(crate) fn mot_demarrage(start: u32) -> &'static str {
     match start {
         0 => "Boot",
         1 => "System",

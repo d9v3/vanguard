@@ -1484,10 +1484,7 @@ fn relever_tout_selon(lignes_run: fn() -> RunLues) -> Option<Releve> {
     let en_cours = processus_et_connexions(&mut sortie);
     let run = run_du_registre(&mut sortie, lignes_run);
     let fichiers = fichiers_poses_windows(&mut sortie);
-    let services = services_du_registre();
-    // Clé des services illisible : section vide (voir là).
-    let demarrage = run && !services.is_empty();
-    sortie.push_str(&services);
+    let demarrage = services_du_registre(&mut sortie) && run;
     lire_windows(&sortie).map(|t| Releve {
         trouvailles: sans_doublons(t),
         lu: Lu {
@@ -1510,50 +1507,80 @@ fn sur_une_ligne(v: &str) -> String {
     v.replace(['\n', '\r'], " ")
 }
 
+/// Seule une absence prévue (clé facultative ou valeur non renseignée) laisse le relevé complet.
+#[cfg(any(windows, test))]
+fn cle_lue<T>(lecture: std::io::Result<T>, facultative: bool, complet: &mut bool) -> Option<T> {
+    match lecture {
+        Ok(v) => Some(v),
+        Err(e) => {
+            *complet &= facultative && e.kind() == std::io::ErrorKind::NotFound;
+            None
+        }
+    }
+}
+
+/// Le format à séparateurs doit reproduire exactement ce qui servira à un retrait.
+#[cfg(any(windows, test))]
+fn champ_registre(lecture: std::io::Result<std::ffi::OsString>, complet: &mut bool) -> String {
+    let Some(v) = cle_lue(lecture, true, complet) else {
+        return String::new();
+    };
+    if v.to_str().is_none() || v.to_string_lossy().contains(['|', '\n', '\r', '\0']) {
+        *complet = false;
+    }
+    v.to_string_lossy().replace(['|', '\n', '\r', '\0'], " ")
+}
+
 /// Programmes et fonctionnalités (64 et 32 bits, et ceux du compte) : « INS|nom|date d'installation|date de la clé|
 /// désinstallation|désinstallation silencieuse ». La date de la clé seulement quand l'installateur n'en donne pas.
-/// `false` : aucune des clés ne s'ouvre.
+/// La première clé (machine) est requise comme dans `installes::noms`. Les deux autres peuvent ne pas exister.
 #[cfg(windows)]
 fn installes_du_registre(sortie: &mut String) -> bool {
     use std::fmt::Write;
     use winreg::RegKey;
-    let mut une_lue = false;
-    for (racine, chemin) in crate::machine::windows::installes::CLES_UNINSTALL {
-        let Ok(liste) = RegKey::predef(racine).open_subkey(chemin) else {
+    let mut complet = true;
+    for (i, (racine, chemin)) in crate::machine::windows::installes::CLES_UNINSTALL
+        .into_iter()
+        .enumerate()
+    {
+        let Some(liste) = cle_lue(RegKey::predef(racine).open_subkey(chemin), i != 0, &mut complet) else {
             continue;
         };
-        une_lue = true;
-        for nom_de_cle in liste.enum_keys().flatten() {
-            let Ok(cle) = liste.open_subkey(&nom_de_cle) else {
+        for entree in liste.enum_keys() {
+            let Some(nom_de_cle) = cle_lue(entree, false, &mut complet) else {
                 continue;
             };
-            let texte = |v: &str| sur_une_ligne(&cle.get_value::<String, _>(v).unwrap_or_default());
-            let nom = texte("DisplayName");
+            let Some(cle) = cle_lue(liste.open_subkey(&nom_de_cle), false, &mut complet) else {
+                continue;
+            };
+            let mut fidele = true;
+            let nom = champ_registre(cle.get_value("DisplayName"), &mut fidele);
+            complet &= fidele;
             if nom.trim().is_empty() {
                 continue;
             }
-            let installation = texte("InstallDate");
+            let installation = champ_registre(cle.get_value("InstallDate"), &mut complet);
             let date_de_cle = if installation.len() == 8 && installation.bytes().all(|b| b.is_ascii_digit()) {
                 String::new()
             } else {
-                cle.query_info().map_or_else(
-                    |_| String::new(),
-                    |i| {
-                        let t = i.get_last_write_time_system();
-                        format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
-                    },
-                )
+                cle_lue(cle.query_info(), false, &mut complet).map_or_else(String::new, |i| {
+                    let t = i.get_last_write_time_system();
+                    format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
+                })
             };
-            let _ = writeln!(
-                sortie,
-                "INS|{nom}|{installation}|{date_de_cle}|{}|{}",
-                texte("UninstallString"),
-                texte("QuietUninstallString")
-            );
+            let retrait = champ_registre(cle.get_value("UninstallString"), &mut fidele);
+            let silencieux = champ_registre(cle.get_value("QuietUninstallString"), &mut fidele);
+            complet &= fidele;
+            // Garder le nom, jamais une commande reconstruite à partir d'un champ altéré.
+            if fidele {
+                let _ = writeln!(sortie, "INS|{nom}|{installation}|{date_de_cle}|{retrait}|{silencieux}");
+            } else {
+                let _ = writeln!(sortie, "INS|{nom}|{installation}|{date_de_cle}||");
+            }
         }
     }
     sortie.push_str("INS_FIN\n");
-    une_lue
+    complet
 }
 
 /// Processus (« PRC|numéro|nom|chemin », le chemin quand Windows le donne et que le logiciel est reconnu ou que le
@@ -1668,34 +1695,49 @@ fn fichiers_poses_windows(sortie: &mut String) -> bool {
     lus
 }
 
-/// Les services, lus dans le registre, au format de la section SVC : « SVC|nom|nom affiché||chemin », puis SVC_FIN.
-/// Clé illisible : section vide (sans SVC_FIN), comme quand la requête WMI échouait.
+/// Un service inscrit n'est pas nécessairement lancé au démarrage. Le mode vient de Start.
 #[cfg(windows)]
-fn services_du_registre() -> String {
+fn services_du_registre(sortie: &mut String) -> bool {
+    use crate::machine::windows::gestionnaire::mot_demarrage;
     use std::fmt::Write;
     let Ok(services) =
         winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey(crate::machine::windows::CLE_SERVICES)
     else {
-        return String::new();
+        return false;
     };
-    let mut lignes = String::from("\n");
-    for nom in services.enum_keys().flatten() {
-        let Ok(service) = services.open_subkey(&nom) else {
+    let mut complet = true;
+    for entree in services.enum_keys() {
+        let Some(nom) = cle_lue(entree, false, &mut complet) else {
             continue;
         };
-        let texte = |valeur: &str| service.get_value::<String, _>(valeur).unwrap_or_default();
-        // Une barre verticale dans une valeur décalerait les champs de la ligne : remplacée.
-        let propre = |v: String| v.replace(['|', '\n', '\r'], " ");
-        let _ = writeln!(
-            lignes,
-            "SVC|{}|{}||{}",
-            propre(nom.clone()),
-            propre(texte("DisplayName")),
-            propre(texte("ImagePath"))
-        );
+        // Un nom de clé dégradé pourrait désigner un autre service.
+        if nom.contains(['|', '\r', '\n', '\0', '\u{FFFD}']) {
+            complet = false;
+            continue;
+        }
+        let mut fidele = true;
+        let (affiche, chemin, mode) = if let Some(service) = cle_lue(services.open_subkey(&nom), false, &mut complet) {
+            let affiche = champ_registre(service.get_value("DisplayName"), &mut fidele);
+            let chemin = champ_registre(service.get_value("ImagePath"), &mut fidele);
+            let mode = mot_demarrage(service.get_value("Start").unwrap_or(u32::MAX));
+            (affiche, chemin, mode)
+        } else {
+            (String::new(), String::new(), "Unknown")
+        };
+        complet &= fidele;
+        if reconnu(&nom)
+            .or_else(|| reconnu(&affiche))
+            .or_else(|| reconnu(&chemin))
+            .is_none()
+        {
+            continue;
+        }
+        let mode = if fidele { mode } else { "Unknown" };
+        complet &= mode != "Unknown";
+        let _ = writeln!(sortie, "SVC|{nom}|{affiche}|{mode}|{chemin}");
     }
-    lignes.push_str("SVC_FIN\n");
-    lignes
+    sortie.push_str("SVC_FIN\n");
+    complet
 }
 
 /// Le code produit MSI d'une ligne de désinstallation « MsiExec.exe /X{GUID} », pour une désinstallation silencieuse.
@@ -1842,7 +1884,7 @@ fn lire_windows(sortie: &str) -> Option<Vec<Trouvaille>> {
     let mut dossiers: Vec<(usize, String)> = Vec::new();
     for l in section(Some(sortie), "SVC").unwrap_or_default() {
         let champs: Vec<&str> = l.splitn(4, '|').collect();
-        let [nom, affiche, _etat, chemin] = champs[..] else {
+        let [nom, affiche, mode, chemin] = champs[..] else {
             continue;
         };
         let Some(i) = reconnu(nom).or_else(|| reconnu(affiche)).or_else(|| reconnu(chemin)) else {
@@ -1853,22 +1895,37 @@ fn lire_windows(sortie: &str) -> Option<Vec<Trouvaille>> {
             continue;
         }
         dossiers.extend(dossier_du_programme(chemin).map(|d| (i, d)));
+        let automatique = matches!(mode, "Boot" | "System" | "Auto");
+        let inconnu = !automatique && !matches!(mode, "Manual" | "Disabled");
+        let ou = match mode {
+            "Manual" => trf!("service {nom} (démarrage manuel)", "service {nom} (manual start)"),
+            "Disabled" => trf!("service {nom} (désactivé)", "service {nom} (disabled)"),
+            _ if inconnu => trf!(
+                "service {nom} (démarrage non vérifié)",
+                "service {nom} (startup not verified)"
+            ),
+            _ => trf!("service {nom}", "service {nom}"),
+        };
         t.push(Trouvaille {
             logiciel: i,
-            trace: Trace::Demarrage,
-            ou: trf!("service {nom}", "service {nom}"),
+            trace: if automatique { Trace::Demarrage } else { Trace::Installe },
+            ou,
             depuis: None,
             // Son désinstalleur retire le service ; sans désinstalleur, le service est retiré lui-même.
-            retrait: if installes.contains(&i) {
+            retrait: if inconnu || installes.contains(&i) {
                 Vec::new()
             } else {
                 vec![format!("sc.exe delete {}", ps_chaine(nom))]
             },
-            arret: vec![format!(
-                "Stop-Service -Name {} -Force -ErrorAction SilentlyContinue",
-                ps_chaine(nom)
-            )],
-            refuse: false,
+            arret: if inconnu {
+                Vec::new()
+            } else {
+                vec![format!(
+                    "Stop-Service -Name {} -Force -ErrorAction SilentlyContinue",
+                    ps_chaine(nom)
+                )]
+            },
+            refuse: inconnu,
             a_la_main: false,
         });
     }
@@ -1952,7 +2009,7 @@ fn lire_windows(sortie: &str) -> Option<Vec<Trouvaille>> {
         t.push(Trouvaille {
             logiciel: i,
             trace: Trace::Demarrage,
-            ou: trf!("clé Run : {nom}", "Run key: {nom}"),
+            ou: trf!("clé de démarrage {cle} — {nom}", "startup key {cle} — {nom}"),
             depuis: None,
             retrait: if installes.contains(&i) {
                 Vec::new()
@@ -2891,8 +2948,8 @@ mod tests {
         // L'interface d'AnyDesk n'a pas de connexion ; tv_w32 (inconnu du catalogue), rangé sous le dossier de
         // TeamViewer, en a une : TeamViewer est connecté, AnyDesk ne l'est pas.
         let sortie = "INS_FIN\n\
-                      SVC|TeamViewer|TeamViewer|Running|\"C:\\Program Files\\TeamViewer\\TeamViewer_Service.exe\"\n\
-                      SVC|RustDesk|RustDesk Service|Running|C:\\Program Files\\RustDesk\\rustdesk.exe --service\n\
+                      SVC|TeamViewer|TeamViewer|Auto|\"C:\\Program Files\\TeamViewer\\TeamViewer_Service.exe\"\n\
+                      SVC|RustDesk|RustDesk Service|Auto|C:\\Program Files\\RustDesk\\rustdesk.exe --service\n\
                       SVC_FIN\n\
                       PRC|10|AnyDesk|C:\\Program Files (x86)\\AnyDesk\\AnyDesk.exe\n\
                       PRC|20|tv_w32|C:\\Program Files\\TeamViewer\\x64\\tv_w32.exe\n\
@@ -2952,15 +3009,98 @@ mod tests {
     }
 
     #[test]
+    fn cles_absentes_et_refusees() {
+        use std::io::{ErrorKind, Result};
+        let absent = || -> Result<u32> { Err(ErrorKind::NotFound.into()) };
+        let mut complet = true;
+        assert_eq!(cle_lue(absent(), true, &mut complet), None);
+        assert!(complet);
+        assert_eq!(cle_lue(absent(), false, &mut complet), None);
+        assert!(!complet);
+        assert_eq!(cle_lue(Ok(3), false, &mut complet), Some(3));
+        assert_eq!(cle_lue(absent(), true, &mut complet), None);
+        assert!(!complet);
+        complet = true;
+        let refus = Err::<u32, _>(ErrorKind::PermissionDenied.into());
+        assert_eq!(cle_lue(refus, true, &mut complet), None);
+        assert!(!complet);
+    }
+
+    #[test]
+    fn champ_de_retrait_altere() {
+        for v in ["nom|suite", "nom\nsuite", "nom\rsuite", "nom\0suite"] {
+            let mut complet = true;
+            assert_eq!(champ_registre(Ok(v.into()), &mut complet), "nom suite");
+            assert!(!complet);
+        }
+        let mut complet = true;
+        assert_eq!(champ_registre(Ok("nom exact".into()), &mut complet), "nom exact");
+        assert!(complet);
+    }
+
+    #[test]
+    fn entrees_run_homonymes() {
+        use std::fmt::Write;
+        let mut s = String::from("INS_FIN\n");
+        for ruche in ["HKCU", "HKLM"] {
+            for cle in ["Run", "RunOnce"] {
+                writeln!(
+                    s,
+                    "RUN|{ruche}:\\Software\\Microsoft\\Windows\\CurrentVersion\\{cle}|AnyDesk|anydesk.exe"
+                )
+                .unwrap();
+            }
+        }
+        s.push_str("RUN_FIN\n");
+        let t = sans_doublons(lire_windows(&s).unwrap());
+        assert_eq!(t.len(), 4);
+        let lignes = lignes_du_retrait(&t.iter().collect::<Vec<_>>(), false);
+        assert_eq!(lignes.len(), 4);
+        for x in t {
+            assert_eq!(x.retrait.len(), 1);
+            assert!(x.ou.contains("HKCU") || x.ou.contains("HKLM"));
+        }
+    }
+
+    #[test]
+    fn service_enregistre_et_demarrage() {
+        for (mode, automatique) in [
+            ("Auto", true),
+            ("System", true),
+            ("Boot", true),
+            ("Disabled", false),
+            ("Manual", false),
+            ("Unknown", false),
+            ("", false),
+        ] {
+            let s = format!("INS_FIN\nSVC|AnyDesk|AnyDesk|{mode}|agent.exe\nSVC_FIN\n");
+            let t = lire_windows(&s).unwrap();
+            assert_eq!(t.len(), 1);
+            assert_eq!(t[0].trace == Trace::Demarrage, automatique, "{mode}");
+            let c = &juger(&t, jour("2026-10-18"))[0];
+            if matches!(mode, "Unknown" | "") {
+                assert!(t[0].refuse && t[0].arret.is_empty() && t[0].retrait.is_empty());
+            } else {
+                assert!(!t[0].refuse && !t[0].retrait.is_empty());
+            }
+            assert_eq!(
+                c.message.contains(tr!("lancé au démarrage", "started at boot")),
+                automatique,
+                "{mode}"
+            );
+        }
+    }
+
+    #[test]
     fn lecture_windows_et_commandes_sans_injection() {
         let sortie = "INS|AnyDesk|20261003||\"C:\\Program Files (x86)\\AnyDesk\\AnyDesk.exe\" --remove|\n\
                       INS|TeamViewer|||MsiExec.exe /X{0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9}|\n\
                       INS|L’outil Supremo||2026-10-10|\"C:\\Users\\alice\\L’outil\\unins000.exe\"|\"C:\\Users\\alice\\L’outil\\unins000.exe\" /SILENT\n\
                       INS|Microsoft Edge|20250101||MsiExec.exe /X{1}|\n\
                       INS_FIN\n\
-                      SVC|AnyDesk|AnyDesk Service|Running|\"C:\\Program Files (x86)\\AnyDesk\\AnyDesk.exe\" --service\n\
-                      SVC|ScreenConnect Client (abc)|ScreenConnect Client|Running|\"C:\\Program Files (x86)\\ScreenConnect Client (abc)\\ScreenConnect.ClientService.exe\"\n\
-                      SVC|Spooler|Print Spooler|Running|C:\\Windows\\System32\\spoolsv.exe\n\
+                      SVC|AnyDesk|AnyDesk Service|Auto|\"C:\\Program Files (x86)\\AnyDesk\\AnyDesk.exe\" --service\n\
+                      SVC|ScreenConnect Client (abc)|ScreenConnect Client|Auto|\"C:\\Program Files (x86)\\ScreenConnect Client (abc)\\ScreenConnect.ClientService.exe\"\n\
+                      SVC|Spooler|Print Spooler|Auto|C:\\Windows\\System32\\spoolsv.exe\n\
                       SVC_FIN\n\
                       PRC|1234|AnyDesk|C:\\Program Files (x86)\\AnyDesk\\AnyDesk.exe\n\
                       PRC|777|QuickAssist|\n\
@@ -3334,9 +3474,9 @@ mod tests {
             assert!(!jamais_retire(nom), "{nom}");
         }
         let sortie = "INS_FIN\n\
-                      SVC|TermService|Remote Desktop Services (AnyDesk)|Running|C:\\Program Files\\AnyDesk\\svchost.exe\n\
-                      SVC|sshd|OpenSSH SSH Server RustDesk|Running|C:\\Program Files\\RustDesk\\sshd.exe\n\
-                      SVC|AnyDesk|AnyDesk Service|Running|\"C:\\Program Files (x86)\\AnyDesk\\AnyDesk.exe\" --service\n\
+                      SVC|TermService|Remote Desktop Services (AnyDesk)|Auto|C:\\Program Files\\AnyDesk\\svchost.exe\n\
+                      SVC|sshd|OpenSSH SSH Server RustDesk|Auto|C:\\Program Files\\RustDesk\\sshd.exe\n\
+                      SVC|AnyDesk|AnyDesk Service|Auto|\"C:\\Program Files (x86)\\AnyDesk\\AnyDesk.exe\" --service\n\
                       SVC_FIN\n\
                       PRC|10|mstsc|C:\\Program Files\\AnyDesk\\mstsc.exe\n\
                       PRC|11|AnyDesk|C:\\Program Files\\RustDesk\\sshd.exe\n\
