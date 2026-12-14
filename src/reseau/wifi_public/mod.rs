@@ -1011,12 +1011,12 @@ fn allumer() {
             2,
             "",
         );
-        portail::ouvrir_et_attendre(None);
+        portail::ouvrir_et_attendre(portail::preparer(), None);
         reussis.extend(appliquer(
             &ensuite.iter().map(|l| l.commandes.clone()).collect::<Vec<_>>(),
         ));
     } else if plan.signaux.portail == Some(true) {
-        portail::ouvrir_et_attendre(None);
+        portail::ouvrir_et_attendre(portail::preparer(), None);
     }
     let lots: Vec<&Lot> = d_abord.into_iter().chain(ensuite).collect();
     // Relu : un élément confirmé à sa valeur d'avant n'a pas changé et sort de l'état ; un élément qui ne se relit
@@ -1557,6 +1557,10 @@ fn portail_revenu() {
             trp!("  Annulé : rien n'a changé.", "  Cancelled: nothing changed.");
             return;
         }
+        let url = portail::preparer();
+        let fin = std::time::Instant::now()
+            .checked_add(std::time::Duration::from_secs(PORTAIL_SECONDES.unsigned_abs()))
+            .unwrap_or_else(std::time::Instant::now);
         let e = relache(
             &e,
             Some(chrono::Local::now().timestamp().saturating_add(PORTAIL_SECONDES)),
@@ -1566,13 +1570,10 @@ fn portail_revenu() {
         }
         let commande = linux::nm_modifier(&uuid, &[("connection.dns-over-tls", "opportunistic")]);
         let _ = appliquer(&[commande.into_iter().collect()]);
-        let fin = std::time::Instant::now()
-            .checked_add(std::time::Duration::from_secs(PORTAIL_SECONDES.unsigned_abs()))
-            .unwrap_or_else(std::time::Instant::now);
-        if !portail::ouvrir_et_attendre(Some(fin)) {
+        if !portail::ouvrir_et_attendre(url, Some(fin)) {
             trp!(
-                "  Échéance de 10 minutes atteinte : retour au DNS chiffré strict.",
-                "  10-minute deadline reached: back to strict encrypted DNS."
+                "  Délai atteint ou attente impossible. Retour au DNS strict.",
+                "  Time expired or unable to wait. Returning to strict DNS."
             );
         }
         revenir_au_strict(e, &uuid);
@@ -1587,7 +1588,7 @@ fn portail_revenu() {
         2,
         "",
     );
-    portail::ouvrir_et_attendre(None);
+    portail::ouvrir_et_attendre(portail::preparer(), None);
 }
 
 /// Le DNS chiffré redevient strict après la page du portail (ou une échéance dépassée), relu.
@@ -2577,6 +2578,20 @@ mod tests {
         ] {
             assert!(largeur_affichee(p) <= 33, "{p}");
         }
+    }
+
+    #[test]
+    fn portail_sans_question_apres_relachement() {
+        let code = include_str!("mod.rs").split_once("fn portail_revenu()").unwrap().1;
+        let avant = code.split_once("let e = relache(").unwrap().0;
+        assert!(avant.contains("portail::preparer()"));
+        assert!(avant.contains("Instant::now()"));
+        let attente = include_str!("portail.rs")
+            .split_once("fn ouvrir_et_attendre(")
+            .unwrap()
+            .1;
+        let attente = attente.split_once("crate::selection::attendre_retour_avant").unwrap().0;
+        assert!(!attente.contains("demander("));
     }
 
     #[test]

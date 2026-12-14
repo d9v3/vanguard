@@ -1603,8 +1603,11 @@ pub fn attendre_retour(question: &str) {
 }
 
 /// La même pause, qui cesse d'attendre à `fin` : `false` si le temps est écoulé avant un appui. Hors d'un terminal,
-/// la ligne lue ne peut pas expirer.
+/// une pause limitée est refusée, car la lecture d’une ligne ne peut pas expirer.
 pub fn attendre_retour_avant(question: &str, fin: Option<std::time::Instant>) -> bool {
+    if fin.is_some_and(|f| std::time::Instant::now() >= f) {
+        return false;
+    }
     // En route vers le menu principal : la pause est passée, comme d'un appui.
     if en_route() {
         return true;
@@ -1614,16 +1617,20 @@ pub fn attendre_retour_avant(question: &str, fin: Option<std::time::Instant>) ->
     let _ = write!(sortie, "{}", question_en_lignes(question));
     let _ = sortie.flush();
     let Some(_mode) = clavier.then(ModeClavier::activer).flatten() else {
+        if fin.is_some() {
+            return false;
+        }
         demander("");
         return true;
     };
     noter_retour(false);
     loop {
         if let Some(f) = fin
-            && matches!(
-                event::poll(f.saturating_duration_since(std::time::Instant::now())),
-                Ok(false)
-            )
+            && (std::time::Instant::now() >= f
+                || !matches!(
+                    event::poll(f.saturating_duration_since(std::time::Instant::now())),
+                    Ok(true)
+                ))
         {
             let _ = sortie.write_all(b"\r\n");
             return false;
@@ -1636,6 +1643,10 @@ pub fn attendre_retour_avant(question: &str, fin: Option<std::time::Instant>) ->
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && matches!(k.code, KeyCode::Char('c' | 'd')) {
+            // Laisser l’appelant rétablir le DNS avant de quitter la pause.
+            if fin.is_some() {
+                return false;
+            }
             rendre_le_terminal();
             println!();
             crate::machine::quitter(if k.code == KeyCode::Char('c') { 130 } else { 0 });
