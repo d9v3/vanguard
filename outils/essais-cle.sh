@@ -11,9 +11,11 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 DEPOT=$PWD
-if [[ -z ${ESSAIS_CLE_DEDANS:-} ]]; then bash outils/essais-sauvegarde.sh secours preparation || exit 1; fi
-
 if [[ -z ${ESSAIS_CLE_DEDANS:-} ]]; then
+  bash outils/essais-sauvegarde.sh secours preparation || exit 1
+  bash outils/essais-inventaire-iso.sh || exit 1
+  bash outils/essais-verification-wim.sh || exit 1
+  bash outils/essais-reference-ventoy.sh || exit 1
   # La raison d'un essai sauté en première ligne : verifier.sh la montre.
   unshare -rmn true 2>/dev/null || { echo "espaces de noms d'utilisateur indisponibles"; exit 77; }
   # Le seul essai avec le vrai compte : la partie root refuse de tourner sans root (elle s'arrête avant tout le reste).
