@@ -332,13 +332,24 @@ fn purger_vieux(dossier: &std::path::Path, age: std::time::Duration) {
 /// une écriture en mode ajout de cette taille ne se mélange pas avec celle d'un autre fil.
 fn noter(fichier: &std::path::Path, nom: &str, raison: &str, ou: &std::panic::Location) {
     let ligne = format!("{nom}\t{raison}\t{}:{}\n", ou.file(), ou.line());
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(fichier) {
-        let _ = f.write_all(ligne.as_bytes());
-    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(fichier)
+        .and_then(|mut f| f.write_all(ligne.as_bytes()))
+        .expect("impossible de consigner le saut demandé par VANGUARD_TESTS_SAUTES");
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[should_panic(expected = "impossible de consigner le saut")]
+    fn un_saut_non_consigne_fait_echouer_l_essai() {
+        let dossier = super::temporaire();
+        std::fs::create_dir_all(&dossier).unwrap();
+        super::noter(&dossier, "a::d", "outil absent", std::panic::Location::caller());
+    }
+
     /// Le saut est écrit dans le fichier donné, à la suite des autres, avec le nom du test, la raison et l'endroit.
     /// (Sans passer par la variable, que verifier.sh pose pour tout le processus : la changer ici perdrait les sauts
     /// des tests qui tournent en même temps.)
