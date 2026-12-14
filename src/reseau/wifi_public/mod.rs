@@ -226,6 +226,16 @@ impl Plan {
         }
     }
 
+    /// Noter les entrées gardées ici, car le lot du pare-feu peut ensuite être vide.
+    #[cfg(any(windows, test))]
+    fn garder_entrees_distantes(&mut self, parametre: &str, session: Option<bool>) -> bool {
+        if parametre == "AllowInboundRules" && session != Some(false) {
+            self.entrees_ouvertes = true;
+            return true;
+        }
+        false
+    }
+
     /// Ajoute un lot ; un élément dont la valeur d'avant ne saurait pas être remise n'est pas changé du tout.
     fn ajouter(&mut self, commandes: Vec<Option<String>>, elements: Vec<Element>, dns: bool) {
         if let Some(e) = elements.iter().find(|e| !e.valide()) {
@@ -526,7 +536,7 @@ fn relever() -> Result<Plan, String> {
         let mut elements = Vec::new();
         let mut parametres = Vec::new();
         for (p, cible, avant) in windows::a_changer_profil(f) {
-            if p == "AllowInboundRules" && session != Some(false) {
+            if plan.garder_entrees_distantes(p, session) {
                 plan.notes.push(
                     tr!(
                         "Une session à distance est en cours (ou illisible) : les programmes autorisés gardent leurs entrées, pour ne pas la couper.",
@@ -2620,6 +2630,43 @@ mod tests {
                 assert_eq!(resultat == Some(true), lu == Some("opportunistic"));
             }
         }
+    }
+
+    #[test]
+    fn session_distante_signalee_meme_si_seul_le_dns_change() {
+        for session in [Some(true), None, Some(false)] {
+            let mut plan = Plan::new(exemple().reseau);
+            assert!(!plan.garder_entrees_distantes("Enabled", session));
+            assert!(!plan.entrees_ouvertes);
+            let garder = session != Some(false);
+            assert_eq!(plan.garder_entrees_distantes("AllowInboundRules", session), garder);
+            assert_eq!(entrees_ouvertes(plan.entrees_ouvertes, [], &[], &[]), garder);
+        }
+    }
+
+    #[test]
+    fn profil_public_session_inconnue_et_lot_dns_seul() {
+        let mut plan = Plan::new(exemple().reseau);
+        let profil = ["True".into(), "Block".into(), "True".into()];
+        for (p, _, _) in windows::a_changer_profil(&profil) {
+            assert!(plan.garder_entrees_distantes(p, None));
+        }
+        let dns = Element::Dns {
+            avant: if cfg!(windows) {
+                format!("{{{U}}}\n|")
+            } else {
+                format!("{U}\n|no||no")
+            },
+        };
+        let changes = [dns.cle()];
+        plan.ajouter(vec![Some("essai".into())], vec![dns], true);
+        assert_eq!(plan.lots.len(), 1);
+        assert!(entrees_ouvertes(
+            plan.entrees_ouvertes,
+            plan.lots.iter().flat_map(|lot| &lot.elements),
+            &changes,
+            &[],
+        ));
     }
 
     #[test]
