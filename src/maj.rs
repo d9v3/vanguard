@@ -72,8 +72,17 @@ pub fn executer() {
 fn bilan_apres(apres: &[Constat], installees: &[&str]) -> String {
     let concernes: Vec<&Constat> = apres.iter().filter(|c| installees.contains(&c.categorie)).collect();
     let restent = concernes.iter().filter(|c| c.correctif.is_some()).count();
+    // Une recherche qui ne rend aucun constat pour une catégorie installée ne la confirme pas.
+    let manquantes = installees
+        .iter()
+        .any(|categorie| !concernes.iter().any(|c| c.categorie == *categorie));
     let impossibles = concernes.iter().filter(|c| !c.verifie).count();
-    if restent > 0 {
+    if manquantes {
+        trf!(
+            "\n  ⚠ Vérification incomplète : il manque le résultat d'au moins une catégorie installée. Mises à jour encore à faire parmi les résultats reçus : {restent}.",
+            "\n  ⚠ Incomplete check: at least one installed category has no result. Updates still pending among the results received: {restent}."
+        )
+    } else if restent > 0 {
         trf!(
             "\n  ⚠ {restent} mise(s) à jour encore à faire : voir ci-dessus.",
             "\n  ⚠ {restent} update(s) still to do: see above."
@@ -126,6 +135,23 @@ mod tests {
         assert!(impossible.contains('⚠') && !impossible.contains('✔'), "{impossible}");
         assert!(bilan_apres(&[constat("Mises à jour", true, true)], &installees).contains("1 "));
         // Une autre catégorie, non installée cette fois, ne compte pas.
-        assert!(bilan_apres(&[constat("Pilotes", true, false)], &installees).contains("✔"));
+        let melange = [constat("Mises à jour", false, true), constat("Pilotes", true, false)];
+        assert!(bilan_apres(&melange, &installees).contains("✔"));
+    }
+
+    #[test]
+    fn aucune_categorie_installee_ne_peut_manquer() {
+        let installees = ["Pilotes DKMS", "Mises à jour"];
+        let partiel = [constat("Mises à jour", false, true)];
+        let autre = [constat("Noyau", false, true)];
+        for apres in [&[][..], &partiel, &autre] {
+            let bilan = bilan_apres(apres, &installees);
+            assert!(bilan.contains('⚠') && !bilan.contains('✔'), "{bilan}");
+        }
+        let complet = [
+            constat("Pilotes DKMS", false, true),
+            constat("Mises à jour", false, true),
+        ];
+        assert!(bilan_apres(&complet, &installees).contains('✔'));
     }
 }
