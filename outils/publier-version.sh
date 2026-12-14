@@ -166,6 +166,10 @@ update checks them with the author's Ed25519 signature (d9v3/vanguard-update rep
 
 # Jamais déduit d'un dépôt des versions vide : vidé par qui tient le compte GitHub (et le point sûr effacé), il ferait
 # repartir l'historique de zéro (campagne d'attaque n° 4). Tapé par l'auteur, une seule fois.
+if (( $# > 1 )) || { (( $# == 1 )) && [[ $1 != --notes && $1 != --premier ]]; }; then
+  echo "Usage : outils/publier-version.sh [--notes | --premier]" >&2
+  exit 1
+fi
 PREMIERE=
 [[ ${1:-} == --premier ]] && PREMIERE=1
 if [[ ${1:-} == --notes ]]; then
@@ -369,6 +373,7 @@ for passe in VANGUARD_PUBLIER_SANS_EMPREINTES_CI VANGUARD_PUBLIER_SANS_VM VANGUA
 done
 controle_des_sources || exit 1
 git fetch -q --tags origin
+export GH_REPO=d9v3/vanguard
 if [[ $(git rev-parse origin/master) != "$COMMIT" ]]; then
   echo "Ce commit n'est pas la tête de master sur GitHub : lancer d'abord outils/deployer.sh."
   exit 1
@@ -382,7 +387,7 @@ if ((PAGE == 2)); then
 fi
 if ((PAGE == 3)); then
   echo "✖ La page de $TAG n'est qu'un brouillon, que personne ne voit : rien de publié."
-  echo "  La regarder, la retirer (gh release delete $TAG --yes), puis relancer outils/deployer.sh."
+  echo "  Vérifier son origine et ses fichiers avant de reprendre."
   exit 1
 fi
 if ((PAGE == 0)); then
@@ -582,7 +587,7 @@ if ((CODE_CI == 2)); then
   EN_COURS=$(gh run list --workflow ci.yml --branch master --commit "$COMMIT" --limit 5 --json databaseId,status \
     -q '[.[] | select(.status != "completed")][0].databaseId // ""')
   if [[ $EN_COURS =~ ^[0-9]+$ ]]; then
-    echo "Attente de la CI de ce commit (exécution $EN_COURS, compilation reproductible : jusqu'à 40 minutes)…"
+    echo "Attente de la CI de ce commit (exécution $EN_COURS, compilation reproductible : jusqu'à 120 minutes)…"
     # Son code ne compte pas : un autre travail en échec n'empêche pas de lire les empreintes, relues ensuite.
     # Deux heures : son plus long travail en a 75 minutes au plus (ci.yml), plus l'attente d'un runner.
     attendre_execution "$EN_COURS" 7200 || true
@@ -868,7 +873,8 @@ d'ici ($POINT_SUR) : rien de publié."
     echo "  Vérifier le dépôt et le compte (gh auth status, gh repo view $DEPOT_VERSIONS), puis relancer."
     exit 1
   fi
-  echo "Dépôt public des versions absent ($DEPOT_VERSIONS, outils/depot-versions.sh) : mise à jour depuis GitHub non publiée."
+  echo "Dépôt public des versions absent ou invisible : rien de publié."
+  exit 1
 else
   # La page signée déjà en ligne sans la page du code (celle-ci ratée la fois d'avant) : vu avant de signer, car rien
   # n'est à signer une deuxième fois ; code 4, et la seule chose qui reste à faire est dite, prête à coller.
@@ -883,8 +889,7 @@ else
       ;;
     1) ;;
     3)
-      echo "✖ $TAG n'est qu'un brouillon dans $DEPOT_VERSIONS : rien n'est signé ni publié. Le regarder, le retirer \
-(gh release delete $TAG -R $DEPOT_VERSIONS --yes), puis relancer outils/deployer.sh."
+      echo "✖ $TAG n'est qu'un brouillon dans $DEPOT_VERSIONS : rien n'est signé ni publié. Vérifier son origine avant de reprendre."
       exit 1
       ;;
     *)
@@ -1008,8 +1013,63 @@ retirer_etiquette_precedente() {
   fi
   echo "Étiquette $PRECEDENTE retirée de $DEPOT_CODE (commit ${sha:0:12} ; noté dans $ETIQUETTES_RETIREES)."
 }
+# Une seule page stable avant, puis exactement cette page et la nouvelle.
+# En cas de brouillon, de reprise ou de concurrence, laisser les deux dépôts intacts.
+pages_stables() {
+  gh api "repos/$1/releases?per_page=3" | jq -ce '
+    if type == "array" and all(.[];
+      .draft == false and .prerelease == false and
+      (.id | type == "number") and (.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+$")))
+    then map({id,tag_name,updated_at,assets}) else error("pages incertaines") end'
+}
+
+page_precedente() {
+  pages_stables "$1" | jq -ce --arg tag "$PRECEDENTE" 'select(length == 1 and .[0].tag_name == $tag) | .[0]'
+}
+
+pages_conformes() {
+  local depot=$1 avant=$2 f somme pages attendus
+  local -a fichiers=(vanguard-windows-x86_64.exe vanguard-linux-x86_64 vanguard-fenetre-linux-x86_64
+    vanguard-fenetre-windows-x86_64.exe SHA256SUMS.txt)
+  if [[ $depot == "$DEPOT_CODE" ]]; then
+    for f in "$DOSSIER/"*.cdx.json; do fichiers+=("${f##*/}"); done
+  else
+    fichiers+=(derniere.txt derniere.txt.sig historique.txt historique.txt.sig)
+  fi
+  attendus=$(for f in "${fichiers[@]}"; do
+    somme=$(sha256sum <"$DOSSIER/$f") || exit 1
+    printf '%s sha256:%s\n' "$f" "${somme%% *}"
+  done) || return 1
+  pages=$(pages_stables "$depot") || return 1
+  jq -e --argjson avant "$avant" --arg tag "$TAG" --arg fichiers "$attendus" '
+    length == 2 and .[1] == $avant and .[0].tag_name == $tag and .[0].id != $avant.id and
+    (.[0].assets | map(.name + " " + .digest) | sort) == ($fichiers | split("\n") | sort)
+  ' <<<"$pages" >/dev/null || return 1
+  [[ $(gh release view -R "$depot" --json tagName -q .tagName || echo erreur) == "$TAG" ]]
+}
+
+retirer_pages_precedentes() {
+  local code versions
+  [[ -n $PUBLIEE_SIGNEE && $PRECEDENTE =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && $TAG != "$PRECEDENTE" &&
+    $(printf '%s\n' "$PRECEDENTE" "$TAG" | sort -V) == "$PRECEDENTE"$'\n'"$TAG" ]] || return 1
+  [[ -n $AVANT_CODE && -n $AVANT_VERSIONS ]] || return 1
+  code=$(jq -er '.id' <<<"$AVANT_CODE") || return 1
+  versions=$(jq -er '.id' <<<"$AVANT_VERSIONS") || return 1
+  [[ $code =~ ^[1-9][0-9]*$ && $versions =~ ^[1-9][0-9]*$ ]] || return 1
+  pages_conformes "$DEPOT_CODE" "$AVANT_CODE" && pages_conformes "$DEPOT_VERSIONS" "$AVANT_VERSIONS" || return 1
+  # Par identifiant, jamais par nom réutilisable. Les deux retraits ne sont pas atomiques.
+  gh api -X DELETE "repos/$DEPOT_VERSIONS/releases/$versions" || return 1
+  echo "Page de $PRECEDENTE retirée de $DEPOT_VERSIONS, étiquette conservée."
+  pages_conformes "$DEPOT_CODE" "$AVANT_CODE" || return 1
+  [[ $(gh release view -R "$DEPOT_VERSIONS" --json tagName -q .tagName || echo erreur) == "$TAG" ]] || return 1
+  gh api -X DELETE "repos/$DEPOT_CODE/releases/$code" || return 1
+  echo "Page de $PRECEDENTE retirée de $DEPOT_CODE."
+  retirer_etiquette_precedente || true
+}
 # La page « dernière » d'avant, relevée avant que celle-ci la remplace.
 PRECEDENTE=$(gh release view -R "$DEPOT_CODE" --json tagName -q .tagName 2>/dev/null || true)
+AVANT_CODE=$(page_precedente "$DEPOT_CODE") || AVANT_CODE=
+AVANT_VERSIONS=$(page_precedente "$DEPOT_VERSIONS") || AVANT_VERSIONS=
 # La page signée d'abord (campagne C5, n° 20) : un passe-droit n'existe dans l'historique signé que si elle est en
 # ligne. Créée après la page du code, son échec laissait une page qui disait le passe-droit sans trace signée, et une
 # relance disait « déjà publiée ». Ici, son échec arrête tout avant la page du code : une relance refait tout.
@@ -1040,19 +1100,12 @@ if [[ -n $SIGNEE ]]; then
     "$DOSSIER/vanguard-fenetre-windows-x86_64.exe" "$DOSSIER/SHA256SUMS.txt" "$DOSSIER/derniere.txt" "$DOSSIER/derniere.txt.sig" \
     "$DOSSIER/historique.txt" "$DOSSIER/historique.txt.sig" 2>"$DOSSIER/creation.txt"; then
     cat "$DOSSIER/creation.txt" >&2
-    # Une page à moitié créée (fichiers manquants) est retirée, avec son étiquette : la relance repart de rien.
-    # Seulement celle née de cet appel : absente juste avant, et gh ne dit pas qu'elle existait déjà.
+    # Une réponse perdue ne prouve pas qui a créé la page.
     RESTE=""
-    if grep -qi "already exists" "$DOSSIER/creation.txt"; then
-      RESTE="existait déjà dans $DEPOT_VERSIONS (posée ailleurs entre-temps) : rien n'y est effacé, à regarder"
-    else
-      PAGE=0
-      page_en_ligne "$TAG" -R "$DEPOT_VERSIONS" || PAGE=$?
-      # 0 ou 3 : publiée ou brouillon (gh crée un brouillon, y dépose les fichiers, puis le publie).
-      if ((PAGE == 2)) || { ((PAGE != 1)) &&
-        ! gh release delete "$TAG" -R "$DEPOT_VERSIONS" --yes --cleanup-tag >/dev/null 2>&1; }; then
-        RESTE="est peut-être encore dans $DEPOT_VERSIONS, en entier ou à moitié créée : à retirer à la main"
-      fi
+    PAGE=0
+    page_en_ligne "$TAG" -R "$DEPOT_VERSIONS" || PAGE=$?
+    if ((PAGE != 1)) || grep -qi "already exists" "$DOSSIER/creation.txt"; then
+      RESTE="est peut-être dans $DEPOT_VERSIONS : rien n'y est effacé, à vérifier"
     fi
     if [[ -n $RESTE ]]; then
       # Jamais « rien de publié » : la page est peut-être en ligne. L'historique en attente reste, pour la relance.
@@ -1062,7 +1115,7 @@ if [[ -n $SIGNEE ]]; then
 outils/publier-version.sh."
       exit 1
     fi
-    # Prouvée absente, ou retirée : cet historique n'est en ligne nulle part.
+    # Prouvée absente : cet historique n'est en ligne nulle part.
     rm -f "$POINT_SUR.en-attente" "$POINT_SUR.en-attente.sig" 2>/dev/null || true
     echo "✖ Version non publiée dans $DEPOT_VERSIONS : rien de publié, ni page du code ; relancer outils/publier-version.sh."
     exit 1
@@ -1093,35 +1146,15 @@ if ! gh release create "$TAG" --target "$COMPILE" --title "$NOM $VERSION" --note
   echo "✖ Page du code non créée (la mise à jour signée, elle, est en ligne) ; les pages d'avant restent."
   PAGE=0
   page_en_ligne "$TAG" || PAGE=$?
-  ((PAGE == 1)) || echo "  D'abord, la page ou le brouillon de $TAG resté (ou pas relu) : gh release delete $TAG --yes"
+  if ((PAGE != 1)); then
+    echo "Page ou brouillon de $TAG à vérifier avant toute reprise (DOSSIER gardé : $DOSSIER)."
+    trap - EXIT
+    exit 1
+  fi
   page_du_code_a_la_main || exit 1
   exit 4
 fi
 echo "Version $TAG publiée : $(gh release view "$TAG" --json url -q .url)"
-if [[ -n $PUBLIEE_SIGNEE ]]; then
-  anciennes=$(gh release list -R "$DEPOT_VERSIONS" --limit 500 --json tagName -q '.[].tagName') || {
-    echo "⚠ Pages d'avant pas relues dans $DEPOT_VERSIONS : aucune n'y est retirée (la version $TAG, elle, est publiée)."
-    anciennes=
-  }
-  for ancienne in $(grep -vxF -- "$TAG" <<<"$anciennes" || true); do
-    gh release delete "$ancienne" -R "$DEPOT_VERSIONS" --yes --cleanup-tag >/dev/null ||
-      echo "⚠ Page de $ancienne pas retirée de $DEPOT_VERSIONS (la version $TAG, elle, est publiée)."
-  done
-fi
-# Seule la dernière version a sa page : CHANGELOG.md garde ce que chacune a apporté. Les pages d'avant sont retirées
-# sans leur étiquette (sans --cleanup-tag) ; puis l'étiquette de la seule version qui précède, une fois tout relu
-# (retirer_etiquette_precedente) ; une plus vieille, ou une autre, reste. Rien de cela tant que la mise à jour signée
-# n'est pas en ligne : la page d'avant reste celle qu'on peut vérifier.
-if [[ -z $SIGNEE || -n $PUBLIEE_SIGNEE ]]; then
-  anciennes=$(gh release list --limit 500 --json tagName -q '.[].tagName') || {
-    echo "⚠ Pages d'avant pas relues : aucune n'est retirée (la version $TAG, elle, est publiée)."
-    anciennes=
-  }
-  for ancienne in $(grep -vxF -- "$TAG" <<<"$anciennes" || true); do
-    gh release delete "$ancienne" --yes >/dev/null && echo "Page de $ancienne retirée." ||
-      echo "⚠ Page de $ancienne pas retirée (la version $TAG, elle, est publiée)."
-  done
-  retirer_etiquette_precedente || true
-fi
+retirer_pages_precedentes || echo "⚠ Retrait des pages précédentes incomplet ou non confirmé. Vérifier les deux dépôts."
 command -v notify-send >/dev/null &&
   notify-send -a Vanguard -i vanguard "$NOM $VERSION publiée sur GitHub" "Page de la version : les deux programmes, leurs empreintes et leurs nomenclatures." || true
