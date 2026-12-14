@@ -1306,6 +1306,20 @@ fn dire_non_verifie(non_verifie: &[String]) {
     }
 }
 
+/// Une liste de propositions vide ne prouve rien sur les tentatives automatiques.
+fn bilan_vide(propositions: usize, auto: usize, lacunes: usize) -> bool {
+    propositions == 0 && auto == 0 && lacunes == 0
+}
+
+fn dire_si_vide(propositions: usize, auto: usize, lacunes: usize) {
+    if bilan_vide(propositions, auto, lacunes) {
+        trp!(
+            "  {VERT}✔{RESET} Aucune menace à bloquer.",
+            "  {VERT}✔{RESET} No threat to block."
+        );
+    }
+}
+
 /// « Chercher les menaces maintenant » : tout se propose d'un clic, même le certain (c'est toi qui as demandé).
 fn chercher_et_proposer() {
     let p = parametres();
@@ -1325,6 +1339,7 @@ fn chercher_et_proposer() {
     let t = menaces::chercher(&categories, false);
     let interactif = std::io::stdin().is_terminal();
     let ctx = Contexte::lire(t.intouchables.clone(), interactif);
+    dire_si_vide(t.menaces.len(), 0, t.non_verifie.len());
     proposer(t.menaces, &ctx, &p);
     dire_normales(t.normales);
     dire_non_verifie(&t.non_verifie);
@@ -1365,6 +1380,7 @@ pub fn au_bilan() {
     for m in &auto {
         bloquer_tout_seul(m, &ctx, &p, None, true);
     }
+    dire_si_vide(un_clic.len(), auto.len(), t.non_verifie.len());
     if interactif {
         proposer(un_clic, &ctx, &p);
     } else if !un_clic.is_empty() {
@@ -1384,11 +1400,6 @@ pub fn au_bilan() {
             ),
             2,
             GRIS,
-        );
-    } else if auto.is_empty() {
-        trp!(
-            "  {VERT}✔{RESET} Aucune menace à bloquer.",
-            "  {VERT}✔{RESET} No threat to block."
         );
     }
     dire_normales(t.normales);
@@ -1635,10 +1646,39 @@ fn signalees_lues(lu: crate::sceau::Juge) -> BTreeSet<String> {
         .map_or_default(|o| String::from_utf8_lossy(&o).lines().map(str::to_string).collect())
 }
 
+/// Seul le nombre est consigné. Les détails de détection peuvent contenir des chemins privés.
+fn surveillance_incomplete(lacunes: Option<usize>) -> Option<String> {
+    match lacunes {
+        Some(0) => None,
+        Some(n) => Some(trf!(
+            "Recherche incomplète. Vérifications manquées : {n}.",
+            "Incomplete search. Missed checks: {n}."
+        )),
+        None => Some(
+            tr!(
+                "Réglages du blocage illisibles. Recherche automatique impossible.",
+                "Blocking settings unreadable. Automatic search unavailable."
+            )
+            .to_string(),
+        ),
+    }
+}
+
+fn noter_lacunes(lacunes: Option<usize>) {
+    if let Some(texte) = surveillance_incomplete(lacunes) {
+        crate::reseau::tableau::noter_alerte(
+            Genre::Blocage,
+            tr!("Blocage non vérifié", "Blocking not verified"),
+            &texte,
+        );
+    }
+}
+
 /// Dans la surveillance horaire : le certain des catégories automatiques seulement, sans jamais rien demander ; chaque
 /// blocage, et chaque menace qui n'a pas pu l'être (une fois), est notifié.
 pub(crate) fn en_surveillance() {
     let Ok(p) = parametres::charger() else {
+        noter_lacunes(None);
         return;
     };
     // En administrateur, ou la protection en temps réel coupée (la passe s'arrête déjà avant ; ceci tient même si elle
@@ -1655,6 +1695,7 @@ pub(crate) fn en_surveillance() {
         .filter(|&c| p.effectif(c) == Mode::Automatique)
         .collect();
     let t = menaces::chercher(&categories, p.effectif(Categorie::Programmes) == Mode::Automatique);
+    noter_lacunes(Some(t.non_verifie.len()));
     let ctx = Contexte::lire(t.intouchables.clone(), false);
     let avant = signalees_lues(crate::sceau::juge(crate::sceau::BLOCAGE_SIGNALEES));
     let mut maintenant = BTreeSet::new();
@@ -1729,10 +1770,6 @@ fn montrer(m: &Menace, pret: &gestes::Pret) {
 /// confiance (ou « c'est normal ici ») et Ignorer. Ce que les garde-fous refusent reste visible, grisé, avec sa raison.
 fn proposer(menaces: Vec<Menace>, ctx: &Contexte, p: &Parametres) {
     if menaces.is_empty() {
-        trp!(
-            "  {VERT}✔{RESET} Aucune menace à bloquer.",
-            "  {VERT}✔{RESET} No threat to block."
-        );
         return;
     }
     dire_si_pare_feu_coupe();
@@ -2551,6 +2588,57 @@ pub fn annuler() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bilan_vide_requiert_une_recherche_complete() {
+        assert!(bilan_vide(0, 0, 0));
+        assert!(!bilan_vide(1, 0, 0));
+        assert!(!bilan_vide(0, 0, 1));
+    }
+
+    #[test]
+    fn bilan_vide_exclut_les_gestes_automatiques() {
+        assert!(!bilan_vide(0, 1, 0));
+    }
+
+    #[test]
+    fn surveillance_incomplete_signale_les_deux_causes() {
+        assert_eq!(surveillance_incomplete(Some(0)), None);
+        assert!(surveillance_incomplete(Some(2)).unwrap().contains('2'));
+        assert!(
+            surveillance_incomplete(None)
+                .unwrap()
+                .contains(tr!("illisibles", "unreadable"))
+        );
+    }
+
+    #[test]
+    fn surveillance_incomplete_au_journal() {
+        use crate::modele::{evenement::Genre as GenreEvenement, journal};
+        noter_lacunes(Some(0));
+        noter_lacunes(Some(2));
+        noter_lacunes(None);
+        let lu = journal::lire();
+        let alertes: Vec<_> = lu
+            .verifies()
+            .iter()
+            .filter_map(|e| match &e.quoi {
+                GenreEvenement::Alerte { titre, texte, .. }
+                    if titre == tr!("Blocage non vérifié", "Blocking not verified") =>
+                {
+                    Some(texte.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            alertes,
+            [
+                surveillance_incomplete(Some(2)).unwrap(),
+                surveillance_incomplete(None).unwrap()
+            ]
+        );
+    }
 
     /// Plusieurs processus à choisir : leurs numéros (dix au plus) et la commande pour dire lequel, l'interpréteur
     /// dit comme tel.
