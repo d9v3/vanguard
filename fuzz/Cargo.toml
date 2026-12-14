@@ -20,7 +20,7 @@ vanguard-lecteurs = { path = "../lecteurs", version = "0.0.0" }
 # Les mêmes que Vanguard (../Cargo.toml) pour les modules inclus.
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 quick-xml = { version = "0.42.0", features = ["serialize"] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 libc = "0.2.191"
 # La compression des graines de epss (gzip fabriqué) et les modules de src/ qui décompressent : la même version que
 # Cargo.lock de Vanguard.
