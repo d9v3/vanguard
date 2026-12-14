@@ -72,8 +72,8 @@ pub(crate) fn choisir(c: Contexte) -> bool {
 fn refus_du_contexte(c: Contexte) -> Option<&'static str> {
     c.injection.then(|| {
         tr!(
-            "une bibliothèque injectée dans les programmes de la session y entrerait aussi, voir l'alerte plus haut",
-            "a library injected into the session's programs would get into it too, see the alert above"
+            "une bibliothèque pourrait être injectée dans la fenêtre. Consultez l'alerte ci-dessus",
+            "a library could be injected into the window. See the warning above"
         )
     })
 }
