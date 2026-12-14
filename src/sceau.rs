@@ -550,10 +550,15 @@ fn enregistrer_registre(dossier: &Path, r: &Registre) -> std::io::Result<()> {
         format: FORMAT,
         ..r.clone()
     };
-    crate::socle::ecrire_atomique(
-        &dossier.join(REGISTRE),
-        serde_json::to_vec_pretty(&r).map_err(std::io::Error::other)?,
-    )?;
+    let octets = serde_json::to_vec_pretty(&r).map_err(std::io::Error::other)?;
+    // Garder le dernier registre lisible même si les noms échappés font dépasser la limite de lecture.
+    if octets.len() as u64 > TAILLE_MAX {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            tr!("registre des sceaux trop grand", "seal register too large"),
+        ));
+    }
+    crate::socle::ecrire_atomique(&dossier.join(REGISTRE), octets)?;
     temoigner(dossier);
     Ok(())
 }
@@ -1830,6 +1835,24 @@ mod tests {
     /// Retiré à la fin de l'essai, même fermé ou après une panique (M-1 de la relecture des restes c6).
     fn jetable(nom: &str) -> crate::essais::Jetable {
         crate::essais::Jetable::nouveau(&format!("sceau-{nom}"))
+    }
+
+    #[test]
+    fn limite_registre_conserve_la_derniere_version_lisible() {
+        let d = jetable("limite-registre");
+        let mut r = Registre {
+            format: FORMAT,
+            ..Registre::default()
+        };
+        let taille = serde_json::to_vec_pretty(&r).unwrap().len();
+        r.depuis = "x".repeat(TAILLE_MAX as usize - taille);
+        enregistrer_registre(&d, &r).unwrap();
+        let avant = std::fs::read(d.join(REGISTRE)).unwrap();
+        assert_eq!(avant.len() as u64, TAILLE_MAX);
+        assert!(registre(&d).unwrap().is_some());
+        r.depuis.push('x');
+        assert!(enregistrer_registre(&d, &r).is_err());
+        assert_eq!(std::fs::read(d.join(REGISTRE)).unwrap(), avant);
     }
 
     /// Campagne B, P-1 : Vanguard tué entre un fichier et son sceau. Les états qu'il peut laisser (registre « en
