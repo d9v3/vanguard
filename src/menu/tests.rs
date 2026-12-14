@@ -110,14 +110,25 @@ fn optimiser_refuse_seulement_eleve_depuis_un_compte_ordinaire() {
 
 #[test]
 fn venu_de_sudo_ou_d_une_session_ordinaire() {
-    assert!(venu_d_un_autre_compte(true, None));
-    assert!(venu_d_un_autre_compte(true, Some(0)));
-    // su ou sudo -i sans variables : la session reste celle du compte ordinaire.
-    assert!(venu_d_un_autre_compte(false, Some(1000)));
-    // ssh root@, console root, conteneur sans session.
-    assert!(!venu_d_un_autre_compte(false, Some(0)));
-    assert!(!venu_d_un_autre_compte(false, Some(u32::MAX)));
-    assert!(!venu_d_un_autre_compte(false, None));
+    assert_eq!(venu_d_un_autre_compte(true, None), Some(true));
+    assert_eq!(venu_d_un_autre_compte(true, Some(0)), Some(true));
+    assert_eq!(venu_d_un_autre_compte(false, Some(1000)), Some(true));
+    assert_eq!(venu_d_un_autre_compte(false, Some(0)), Some(false));
+    assert_eq!(venu_d_un_autre_compte(false, Some(u32::MAX)), None);
+    assert_eq!(venu_d_un_autre_compte(false, None), None);
+}
+
+#[test]
+fn origine_inconnue_ne_prouve_pas_une_session_root_directe() {
+    let texte = |session| avertissement_eleve(false, venu_d_un_autre_compte(false, session));
+    crate::langue::en_francais(|| {
+        assert!(texte(None).contains("inconnue"));
+        assert!(texte(Some(0)).contains("directement"));
+    });
+    crate::langue::en_anglais(|| {
+        assert!(texte(None).contains("unknown"));
+        assert!(texte(Some(0)).contains("directly"));
+    });
 }
 
 #[test]
