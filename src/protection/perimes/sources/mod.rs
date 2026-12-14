@@ -712,14 +712,53 @@ mod tests {
         let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let adresse = format!("http://{}/api/products/full", ecoute.local_addr().unwrap());
         let fil = std::thread::spawn(move || {
-            let (mut prise, _) = ecoute.accept().unwrap();
-            prise.set_read_timeout(Some(crate::essais::LECTURE_SERVEUR)).unwrap();
-            let mut recu = vec![0u8; 65_536];
-            let n = prise.read(&mut recu).unwrap_or(0);
-            let _ = prise.write_all(&reponse);
-            String::from_utf8_lossy(&recu[..n]).into_owned()
+            let mut prise = crate::essais::accepter(&ecoute, crate::essais::LECTURE_SERVEUR)
+                .expect("demande des versions attendue");
+            let recu = entetes(&mut prise).unwrap();
+            prise.write_all(&reponse).unwrap();
+            recu
         });
         (adresse, fil)
+    }
+
+    /// Une seule lecture TCP peut s'arrêter au milieu d'un en-tête. Garder le
+    /// plafond de la requête et exiger la ligne vide qui termine les en-têtes.
+    fn entetes(prise: impl Read) -> std::io::Result<String> {
+        use std::io::{BufRead, BufReader, ErrorKind};
+        let mut lecteur = BufReader::new(prise.take(65_536));
+        let mut recu = Vec::new();
+        while !recu.ends_with(b"\r\n\r\n") {
+            if lecteur.read_until(b'\n', &mut recu)? == 0 {
+                return Err(ErrorKind::UnexpectedEof.into());
+            }
+        }
+        Ok(String::from_utf8_lossy(&recu).into_owned())
+    }
+
+    #[test]
+    fn entetes_par_fragments() {
+        let recu = b"GET / HTTP/1.1\r\nUser-Agent: Vanguard\r\n\r\n";
+        for i in 1..recu.len() {
+            let (a, b) = recu.split_at(i);
+            assert_eq!(entetes(a.chain(b)).unwrap().as_bytes(), recu, "coupure {i}");
+        }
+        assert_eq!(entetes(&recu[..]).unwrap().as_bytes(), recu);
+    }
+
+    #[test]
+    fn entetes_incomplets_ou_trop_longs() {
+        assert_eq!(
+            entetes(&b"GET / HTTP/1.1\r\n"[..]).unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
+        let mut limite = vec![b'a'; 65_532];
+        limite.extend_from_slice(b"\r\n\r\n");
+        assert_eq!(entetes(limite.as_slice()).unwrap().len(), 65_536);
+        limite.insert(0, b'a');
+        assert_eq!(
+            entetes(limite.as_slice()).unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
     }
 
     fn reponse(corps: &[u8]) -> Vec<u8> {
