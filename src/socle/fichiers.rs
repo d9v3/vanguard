@@ -98,6 +98,24 @@ pub(crate) fn ecrire_atomique_date(
     contenu: &[u8],
     date: Option<std::time::SystemTime>,
 ) -> std::io::Result<()> {
+    ecrire_avec_options(chemin, contenu, date, &mut std::fs::OpenOptions::new())
+}
+
+/// Comme ecrire_atomique, avec les droits du compte seul dès la création du temporaire
+/// sous Unix. Sous Windows, le dossier local du compte fournit les droits.
+pub(crate) fn ecrire_atomique_prive(chemin: &std::path::Path, contenu: &[u8]) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    ecrire_avec_options(chemin, contenu, None, &mut options)
+}
+
+fn ecrire_avec_options(
+    chemin: &std::path::Path,
+    contenu: &[u8],
+    date: Option<std::time::SystemTime>,
+    options: &mut std::fs::OpenOptions,
+) -> std::io::Result<()> {
     use std::io::Write;
     // Un nom par écriture, pas seulement par processus : deux fils qui écrivent le même fichier en même temps se
     // volaient leur fichier temporaire, et le second renommage échouait (vu dans les tests sous Wine).
@@ -117,10 +135,9 @@ pub(crate) fn ecrire_atomique_date(
         std::process::id(),
         u64::from_le_bytes(sel)
     ));
-    let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
+    std::os::unix::fs::OpenOptionsExt::custom_flags(options, libc::O_NOFOLLOW);
     // Pas créé (un lien ou un fichier déjà là sous ce nom) : rien à retirer, ce n'est pas le nôtre.
     let mut f = options.open(&temporaire)?;
     let resultat = (|| {
