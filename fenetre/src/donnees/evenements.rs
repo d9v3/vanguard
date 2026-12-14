@@ -70,7 +70,8 @@ impl Etat {
 #[derive(Deserialize, Default, Debug)]
 #[serde(default)]
 struct QuoiBrut {
-    sorte: Texte,
+    // Les mots de protocole sont comparés tels quels. Nettoyer une chaîne pourrait la rendre valide.
+    sorte: String,
     famille: Texte,
     titre: Texte,
     texte: Texte,
@@ -81,7 +82,7 @@ struct QuoiBrut {
     de: Texte,
     vers: Texte,
     outil: Texte,
-    verdict: Texte,
+    verdict: String,
     problemes: Option<u64>,
     non_verifies: Option<u64>,
 }
@@ -92,7 +93,7 @@ struct EvenementBrut {
     id: Texte,
     quand: Texte,
     source: Texte,
-    gravite: Texte,
+    gravite: Option<String>,
     cause: Texte,
     essai: Option<bool>,
     quoi: QuoiBrut,
@@ -101,10 +102,10 @@ struct EvenementBrut {
 #[derive(Deserialize, Default, Debug)]
 #[serde(default)]
 struct Brut {
-    etat: Texte,
+    etat: Option<String>,
     raison: Texte,
     illisibles: Option<u64>,
-    evenements: Liste<EvenementBrut>,
+    evenements: Option<Liste<EvenementBrut>>,
 }
 
 /// Un événement prêt à montrer.
@@ -121,9 +122,11 @@ pub struct Evenement {
     pub lie: bool,
 }
 
-impl From<EvenementBrut> for Evenement {
-    fn from(b: EvenementBrut) -> Evenement {
+impl Evenement {
+    /// Ce qui reste affichable, et si la lecture n'est que partielle.
+    fn lire(b: EvenementBrut) -> (Evenement, bool) {
         let q = b.quoi;
+        let mut partiel = false;
         let nom = |t: &Texte, n: usize| crate::nettoyage::nom(t.as_str(), n);
         let (titre, detail) = match q.sorte.as_str() {
             "alerte" => (nom(&q.titre, 120), q.texte.0.clone()),
@@ -161,40 +164,60 @@ impl From<EvenementBrut> for Evenement {
                 )
                 .into(),
             ),
-            "examen" => (
-                crate::trf!("Examen : {}", "Check: {}", nom(&q.outil, 40)),
-                crate::trf!(
-                    "{} · {}, {} pas pu vérifier",
-                    "{} · {}, {} could not check",
-                    nom(&q.verdict, 20),
-                    crate::trn!(q.problemes.unwrap_or(0), "problème", "problèmes", "problem", "problems"),
-                    q.non_verifies.unwrap_or(0)
-                ),
-            ),
+            "examen" => {
+                let verdict = match q.verdict.as_str() {
+                    v @ ("sain" | "probleme" | "non-verifie") => v,
+                    _ => "?",
+                };
+                partiel = verdict == "?" || q.problemes.is_none() || q.non_verifies.is_none();
+                let problemes = q.problemes.map_or_else(
+                    || crate::tr!("? problèmes", "? problems").to_string(),
+                    |n| crate::trn!(n, "problème", "problèmes", "problem", "problems"),
+                );
+                let non_verifies = q.non_verifies.map_or_else(|| "?".to_string(), |n| n.to_string());
+                (
+                    crate::trf!("Examen : {}", "Check: {}", nom(&q.outil, 40)),
+                    crate::trf!(
+                        "{} · {}, {} pas pu vérifier",
+                        "{} · {}, {} could not check",
+                        verdict,
+                        problemes,
+                        non_verifies
+                    ),
+                )
+            }
             "preuve" => (crate::tr!("Preuve relevée", "Evidence recorded").into(), String::new()),
-            _ => (
-                crate::tr!("Événement d'une version plus récente", "Event from a newer version").into(),
-                nom(&q.sorte, 40),
+            "session-porte" => (
+                crate::tr!("Session de la porte MCP", "MCP gateway session").into(),
+                String::new(),
             ),
+            _ => {
+                partiel = true;
+                (
+                    crate::tr!("Événement d'une version plus récente", "Event from a newer version").into(),
+                    crate::nettoyage::nom(&q.sorte, 40),
+                )
+            }
         };
-        let gravite = match b.gravite.as_str() {
+        let gravite = match b.gravite.as_deref().unwrap_or_default() {
             "" => None,
             "Info" => Some(Gravite::Info),
             "Eleve" => Some(Gravite::Elevee),
             "Critique" => Some(Gravite::Critique),
             _ => Some(Gravite::Moyenne),
         };
-        Evenement {
+        let evenement = Evenement {
             id: nom(&b.id, 80),
             quand: nom(&b.quand, 32),
             source: nom(&b.source, 20),
             alerte: q.sorte.as_str() == "alerte",
-            sorte: nom(&q.sorte, 20),
+            sorte: crate::nettoyage::nom(&q.sorte, 20),
             titre: if titre.is_empty() { nom(&q.famille, 60) } else { titre },
             detail,
             gravite,
             lie: !b.cause.is_empty(),
-        }
+        };
+        (evenement, partiel)
     }
 }
 
@@ -237,20 +260,24 @@ impl Vue {
 
 pub fn lire(sortie: &[u8]) -> Result<Vue, String> {
     let b: Brut = super::lire(sortie)?;
-    let illisibles = b
+    // Ce champ est obligatoire dans le journal. D'autres lecteurs acceptent une liste nulle.
+    let liste = b.evenements.unwrap_or_else(super::VersListe::pas_une_liste);
+    let mut illisibles = b
         .illisibles
         .unwrap_or(0)
-        .saturating_add(u64::try_from(b.evenements.illisibles).unwrap_or(u64::MAX));
-    let mut evenements: Vec<Evenement> = b
-        .evenements
-        .elements
-        .into_iter()
-        .filter(|e| e.essai != Some(true))
-        .map(Evenement::from)
-        .collect();
-    evenements.reverse();
+        .saturating_add(u64::try_from(liste.illisibles).unwrap_or(u64::MAX));
+    let mut evenements = Vec::new();
+    for e in liste.elements.into_iter().rev().filter(|e| e.essai != Some(true)) {
+        if e.quoi.sorte.is_empty() {
+            illisibles = illisibles.saturating_add(1);
+            continue;
+        }
+        let (evenement, partiel) = Evenement::lire(e);
+        illisibles = illisibles.saturating_add(u64::from(partiel));
+        evenements.push(evenement);
+    }
     Ok(Vue {
-        etat: Etat::lire(b.etat.as_str()),
+        etat: Etat::lire(b.etat.as_deref().unwrap_or_default()),
         raison: crate::nettoyage::nom(b.raison.as_str(), 200),
         illisibles,
         evenements,
@@ -315,10 +342,89 @@ mod tests {
     }
 
     #[test]
+    fn une_liste_absente_ou_nulle_ne_donne_pas_de_coche() {
+        for s in [
+            r#"{"etat":"intact","illisibles":0}"#,
+            r#"{"etat":"intact","illisibles":0,"evenements":null}"#,
+            r#"{"etat":"intact","illisibles":0,"evenements":[{}]}"#,
+            r#"{"etat":"intact","illisibles":0,"evenements":[{"quoi":{}}]}"#,
+        ] {
+            let v = lire(s.as_bytes()).unwrap();
+            assert!(!v.sans_alerte(true).0, "{s}");
+            assert_eq!(v.illisibles, 1);
+            assert_eq!(v.evenements, []);
+        }
+    }
+
+    #[test]
+    fn une_sorte_future_ne_cache_pas_les_alertes_lisibles() {
+        let v = lire(
+            br#"{"etat":"intact","illisibles":2,"evenements":[
+            {},{"quoi":{"sorte":"alerte","titre":"Alerte"}},{"quoi":{"sorte":"demain"}}
+        ]}"#,
+        )
+        .unwrap();
+        assert_eq!(v.illisibles, 4);
+        assert_eq!(v.evenements.len(), 2);
+        assert_eq!(v.evenements[0].sorte, "demain");
+        assert_eq!(v.alertes().next().unwrap().titre, "Alerte");
+        let v = lire(br#"{"etat":"intact","illisibles":0,"evenements":[{"quoi":{"sorte":"demain"}}]}"#).unwrap();
+        assert!(!v.sans_alerte(true).0);
+        let v = lire(br#"{"etat":"intact","illisibles":0,"evenements":[{"quoi":{"sorte":"session-porte"}}]}"#).unwrap();
+        assert!(v.sans_alerte(true).0);
+    }
+
+    #[test]
+    fn les_mots_du_journal_sont_lus_avant_le_nettoyage() {
+        let v = lire(br#"{"etat":"in\u001b[2Ktact","illisibles":0,"evenements":[]}"#).unwrap();
+        assert_eq!(v.etat, Etat::Inconnu);
+        assert!(!v.sans_alerte(true).0);
+        let v = lire(
+            br#"{"etat":"intact","illisibles":0,"evenements":[
+            {"quoi":{"sorte":"examen","verdict":"sa\u001b[2Kin","problemes":0,"non_verifies":0}}
+        ]}"#,
+        )
+        .unwrap();
+        assert_eq!(v.illisibles, 1);
+        assert!(!v.evenements[0].detail.contains("sain"));
+        assert!(!v.sans_alerte(true).0);
+        let v = lire(
+            br#"{"etat":"intact","illisibles":0,"evenements":[{"quoi":{"sorte":"ve\u001b[2Krsion","vers":"1"}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(v.illisibles, 1);
+        assert!(!v.sans_alerte(true).0);
+    }
+
+    #[test]
+    fn un_compte_manquant_n_est_pas_un_zero() {
+        for anglais in [false, true] {
+            crate::langue::choisir(Some(anglais));
+            for (champs, manques, inconnus) in [
+                ("", 1, 2),
+                (r#","problemes":0"#, 1, 1),
+                (r#","non_verifies":0"#, 1, 1),
+                (r#","problemes":0,"non_verifies":0"#, 0, 0),
+            ] {
+                let json = format!(
+                    r#"{{"etat":"intact","illisibles":0,"evenements":[{{"quoi":{{"sorte":"examen","outil":"outil","verdict":"probleme"{champs}}}}}]}}"#
+                );
+                let v = lire(json.as_bytes()).unwrap();
+                let detail = &v.evenements[0].detail;
+                assert_eq!(detail.matches('?').count(), inconnus, "{detail}");
+                assert_eq!(detail.matches('0').count(), 2 - inconnus, "{detail}");
+                assert_eq!(v.illisibles, manques);
+                assert_eq!(v.sans_alerte(true).0, manques == 0);
+            }
+        }
+        crate::langue::choisir(Some(false));
+    }
+
+    #[test]
     fn lit_le_journal() {
         let v = lire(JOURNAL.as_bytes()).unwrap();
         assert_eq!(v.etat, Etat::Intact);
-        assert_eq!(v.illisibles, 1);
+        assert_eq!(v.illisibles, 2); // une ligne abîmée et une sorte inconnue
         let ids: Vec<&str> = v.evenements.iter().map(|e| e.id.as_str()).collect();
         // Du plus récent au plus ancien, sans l'essai.
         assert_eq!(ids, ["a6", "a5", "a3", "a2", "a1"]);
