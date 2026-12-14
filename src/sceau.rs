@@ -1186,6 +1186,15 @@ impl std::error::Error for RetraitEtRemise {
     }
 }
 
+// Un lien, même brisé, occupe encore le nom. Une erreur d'accès ne prouve pas une absence.
+fn present_sur_disque(chemin: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(chemin) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Retire un fichier d'état et son sceau (Vanguard l'oublie lui-même).
 pub(crate) fn effacer_dans(dossier: &Path, nom: &str) -> std::io::Result<()> {
     if !crate::socle::ecriture_sure(dossier) {
@@ -1194,8 +1203,7 @@ pub(crate) fn effacer_dans(dossier: &Path, nom: &str) -> std::io::Result<()> {
     // Ni le fichier ni des sceaux : rien à effacer ni à oublier, et pas de verrou créé pour rien sur un dossier neuf
     // (le mode Wi-Fi public, avant tout autre usage). Il témoignait alors de sceaux qui n'avaient jamais existé ; c'est
     // ce rôle revient au témoin, posé seulement après un registre (`deja_scelle`).
-    let absent = |n: &str| std::fs::symlink_metadata(dossier.join(n)).is_err();
-    if absent(nom) && absent(REGISTRE) {
+    if !present_sur_disque(&dossier.join(nom))? && !present_sur_disque(&dossier.join(REGISTRE))? {
         return Ok(());
     }
     let deja = deja_scelle(dossier);
@@ -1267,21 +1275,37 @@ pub(crate) fn oublier_absents_dans(dossier: &Path) -> std::io::Result<()> {
         return Err(dossier_d_un_autre());
     }
     // Sans sceaux, rien à oublier, et pas de verrou créé pour rien (`effacer_dans`).
-    if std::fs::symlink_metadata(dossier.join(REGISTRE)).is_err() {
+    if !present_sur_disque(&dossier.join(REGISTRE))? {
         return Ok(());
     }
     let _verrou = verrou_ecriture(dossier, REGISTRE)?;
-    let Ok(Some(mut r)) = registre(dossier) else {
+    let Some(mut r) = registre(dossier)
+        .map_err(|()| std::io::Error::other(tr!("registre des sceaux illisible", "seal register unreadable")))?
+    else {
         return Ok(());
     };
-    let present = |nom: &String| std::fs::symlink_metadata(dossier.join(nom)).is_ok();
-    let avant = (r.fichiers.len(), r.adoptes.len(), r.versions.len());
-    r.fichiers.retain(|nom, _| present(nom));
-    r.adoptes.retain(present);
-    r.repris.retain(present);
-    r.versions.retain(|nom, _| present(nom));
-    if avant == (r.fichiers.len(), r.adoptes.len(), r.versions.len()) {
+    // Une seule décision par nom et aucune écriture si un seul des chemins reste incertain.
+    let noms: BTreeSet<_> = r
+        .fichiers
+        .keys()
+        .chain(&r.adoptes)
+        .chain(&r.repris)
+        .chain(r.versions.keys())
+        .collect();
+    let mut absents = Vec::new();
+    for nom in noms {
+        if !present_sur_disque(&dossier.join(nom))? {
+            absents.push(nom.clone());
+        }
+    }
+    if absents.is_empty() {
         return Ok(());
+    }
+    for nom in absents {
+        r.fichiers.remove(&nom);
+        r.adoptes.remove(&nom);
+        r.repris.remove(&nom);
+        r.versions.remove(&nom);
     }
     enregistrer_registre(dossier, &r)
 }
@@ -1830,6 +1854,30 @@ mod tests {
     /// Retiré à la fin de l'essai, même fermé ou après une panique (M-1 de la relecture des restes c6).
     fn jetable(nom: &str) -> crate::essais::Jetable {
         crate::essais::Jetable::nouveau(&format!("sceau-{nom}"))
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn absence_incertaine_ne_confirme_pas_le_retrait() {
+        let d = jetable("absence-retrait");
+        std::fs::write(d.join("parent"), b"fichier").unwrap();
+        assert!(effacer_dans(&d, "parent/test.json").is_err());
+        assert!(!d.join(VERROU).exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn absence_incertaine_conserve_tout_le_registre() {
+        let d = jetable("absence-menage");
+        std::fs::create_dir(d.join("parent")).unwrap();
+        ecrire_dans(&d, "parent/test.json", b"abc").unwrap();
+        ecrire_dans(&d, APPRIS, b"{}").unwrap();
+        std::fs::remove_file(d.join(APPRIS)).unwrap();
+        std::fs::rename(d.join("parent"), d.join("reserve")).unwrap();
+        std::fs::write(d.join("parent"), b"fichier").unwrap();
+        let avant = std::fs::read(d.join(REGISTRE)).unwrap();
+        assert!(oublier_absents_dans(&d).is_err());
+        assert_eq!(std::fs::read(d.join(REGISTRE)).unwrap(), avant);
     }
 
     /// Campagne B, P-1 : Vanguard tué entre un fichier et son sceau. Les états qu'il peut laisser (registre « en
