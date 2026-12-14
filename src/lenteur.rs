@@ -89,6 +89,8 @@ pub struct Instantane {
     /// `Err` : pourquoi la durée du démarrage n'a pas pu être lue.
     pub demarrage: Result<Demarrage, String>,
     pub au_demarrage: Vec<AuDemarrage>,
+    /// La requête Windows a échoué, le nombre de programmes reste inconnu.
+    pub ouverture_illisible: bool,
     /// Entrées d'autostart vues mais pas lues (lien, tube, trop grosse, illisible) : pas listées, mais dites, jamais
     /// comptées comme absentes (relecture 0.94, R-5).
     pub au_demarrage_pas_lus: usize,
@@ -119,6 +121,7 @@ impl Default for Instantane {
             programmes: Vec::new(),
             demarrage: Err(tr!("durée non mesurée", "duration not measured").into()),
             au_demarrage: Vec::new(),
+            ouverture_illisible: false,
             au_demarrage_pas_lus: 0,
             au_demarrage_dossiers_pas_lus: 0,
             allume_depuis: None,
@@ -728,13 +731,16 @@ fn afficher(i: &Instantane) {
         ligne_mesure(libelle, if liste.is_empty() { rien } else { &liste });
     }
     if cfg!(target_os = "linux") {
-        let liste = liste_fonds(&i.fonds);
+        let mut liste = liste_fonds(&i.fonds);
+        if !liste.is_empty() && !i.fonds_lus {
+            liste.push_str(tr!(" (lecture partielle)", " (partial reading)"));
+        }
         let texte = match (liste.is_empty(), i.fonds_lus) {
             (false, _) => liste.as_str(),
             (true, true) => rien,
             (true, false) => tr!(
-                "non lu (groupes de contrôle illisibles)",
-                "not read (control groups unreadable)"
+                "lecture incomplète des groupes de contrôle",
+                "incomplete control group reading"
             ),
         };
         ligne_mesure(tr!("En fond", "Background"), texte);
@@ -769,6 +775,9 @@ fn afficher(i: &Instantane) {
 
 /// Ce que dit la ligne « À l'ouverture » : les programmes, et les entrées vues mais pas lues, jamais tues (R-5).
 fn a_l_ouverture(i: &Instantane) -> String {
+    if i.ouverture_illisible {
+        return tr!("liste des programmes non lue", "program list not read").into();
+    }
     let n = i.au_demarrage_pas_lus;
     let nombre = i.au_demarrage_dossiers_pas_lus;
     let entrees = (n > 0).then(|| {
@@ -1256,8 +1265,8 @@ mod systeme {
 
     /// Les services (`*.service`) sous `racine` (cgroup v2), avec leur mémoire et leur temps processeur. Le
     /// gestionnaire d'un compte (`user@…`) n'est pas un service lourd en soi : on regarde dedans. Un service n'est pas
-    /// fouillé plus bas. Borné en profondeur et en nombre de dossiers ; `None` : la racine ne se liste pas.
-    pub(super) fn services_dans(racine: &Path) -> Option<Releve> {
+    /// fouillé plus bas. Le booléen indique si la lecture est complète, même pour une liste vide.
+    pub(super) fn services_dans(racine: &Path) -> Option<(Releve, bool)> {
         const PROFONDEUR: usize = 6;
         const DOSSIERS: usize = 5000;
         let mut releve = Releve::new();
@@ -1265,7 +1274,6 @@ mod systeme {
         let mut vus = 0usize;
         // cgroup v2 seulement : la v1 n'a ni memory.current ni cpu.stat, et ne dirait jamais rien.
         crate::socle::lire_texte(racine.join("cgroup.controllers")).ok()?;
-        let mut sans_memoire = 0usize;
         let mut coupe = false;
         while let Some((dossier, profondeur)) = a_voir.pop() {
             vus = vus.saturating_add(1);
@@ -1273,10 +1281,21 @@ mod systeme {
                 coupe = true;
                 break;
             }
-            let Ok(entrees) = read_dir(&dossier) else { continue };
-            for e in entrees.flatten() {
+            let Ok(entrees) = read_dir(&dossier) else {
+                coupe = true;
+                continue;
+            };
+            for entree in entrees {
+                let Ok(e) = entree else {
+                    coupe = true;
+                    continue;
+                };
+                let Ok(genre) = e.file_type() else {
+                    coupe = true;
+                    continue;
+                };
                 // Pas de lien suivi : cgroupfs n'en a pas, un dossier d'essai pourrait.
-                if !e.file_type().is_ok_and(|t| t.is_dir()) {
+                if !genre.is_dir() {
                     continue;
                 }
                 let chemin = e.path();
@@ -1292,26 +1311,25 @@ mod systeme {
                         .ok()
                         .and_then(|t| t.trim().parse::<u64>().ok())
                     else {
-                        sans_memoire = sans_memoire.saturating_add(1);
+                        coupe = true;
                         continue;
                     };
-                    let memoire = actuelle.saturating_sub(cle(&stat, "file ").unwrap_or(0));
+                    let fichiers = cle(&stat, "file ");
+                    coupe |= fichiers.is_none();
+                    let memoire = actuelle.saturating_sub(fichiers.unwrap_or(0));
                     let temps = crate::socle::lire_texte(chemin.join("cpu.stat"))
                         .ok()
                         .and_then(|t| cle(&t, "usage_usec "));
+                    coupe |= temps.is_none();
                     releve.insert(chemin, (affichable(&nom), memoire, temps));
                 } else if profondeur < PROFONDEUR {
                     a_voir.push((chemin, profondeur.saturating_add(1)));
+                } else {
+                    coupe = true;
                 }
             }
         }
-        // Des services, et pas un seul dont la mémoire se lit (contrôleur mémoire coupé), ou la borne atteinte sans
-        // rien trouver : pas lu, pas « rien ».
-        if releve.is_empty() && (sans_memoire > 0 || coupe) {
-            None
-        } else {
-            Some(releve)
-        }
+        Some((releve, !coupe))
     }
 
     /// Les tâches de fond au-dessus d'un seuil entre deux relevés espacés de `ecart_s` secondes, la plus lourde
@@ -1404,6 +1422,7 @@ mod systeme {
                 .map(|(t, l)| (t, t.saturating_sub(l))),
             disque,
             au_demarrage: avec_poids(&programmes, au_demarrage.into_iter()),
+            ouverture_illisible: false,
             au_demarrage_pas_lus,
             au_demarrage_dossiers_pas_lus,
             programmes,
@@ -1416,8 +1435,8 @@ mod systeme {
             fonds: services_a
                 .as_ref()
                 .zip(services_b.as_ref())
-                .map_or_else(Vec::new, |(a, b)| fonds(a, b, ecart_s, fils)),
-            fonds_lus: services_a.is_some() && services_b.is_some(),
+                .map_or_else(Vec::new, |((a, _), (b, _))| fonds(a, b, ecart_s, fils)),
+            fonds_lus: matches!(services_a, Some((_, true))) && matches!(services_b, Some((_, true))),
         }
     }
 }
@@ -1433,7 +1452,7 @@ struct LectureWindows {
     processeur: Option<f64>,
     fils: usize,
     memoire: u64,
-    disponible: u64,
+    disponible: Option<u64>,
     echange: u64,
     echange_utilise: u64,
     disque: Option<f64>,
@@ -1442,7 +1461,7 @@ struct LectureWindows {
     apres_ms: Option<u64>,
     demarrage_illisible: bool,
     lents: Vec<LentWindows>,
-    au_demarrage: Vec<DemarrageWindows>,
+    au_demarrage: Option<Vec<DemarrageWindows>>,
     allume_s: Option<u64>,
     libre: u64,
     total: u64,
@@ -1511,10 +1530,17 @@ fn instantane_windows(l: LectureWindows) -> Instantane {
     Instantane {
         processeur: l.processeur.map(|p| p.clamp(0.0, 100.0)),
         fils: l.fils.max(1),
-        memoire: Some((l.memoire, l.disponible)).filter(|(t, _)| *t > 0),
+        memoire: l
+            .disponible
+            .filter(|&d| l.memoire > 0 && d <= l.memoire)
+            .map(|d| (l.memoire, d)),
         echange: Some((l.echange, l.echange_utilise)).filter(|(t, _)| *t > 0),
         disque: l.disque.map(|d| d.clamp(0.0, 100.0)),
-        au_demarrage: avec_poids(&programmes, l.au_demarrage.into_iter().map(|d| (d.nom, d.programme))),
+        ouverture_illisible: l.au_demarrage.is_none(),
+        au_demarrage: avec_poids(
+            &programmes,
+            l.au_demarrage.into_iter().flatten().map(|d| (d.nom, d.programme)),
+        ),
         au_demarrage_pas_lus: 0,
         au_demarrage_dossiers_pas_lus: 0,
         programmes,
@@ -1696,49 +1722,50 @@ mod systeme {
     }
 
     /// Les programmes lancés à l'ouverture de session (Win32_StartupCommand), sans ceux qu'on a coupés.
-    fn au_demarrage() -> Vec<DemarrageWindows> {
+    fn au_demarrage() -> Option<Vec<DemarrageWindows>> {
         let lignes = wmi::requete(
             CIMV2,
             "Win32_StartupCommand",
             "",
             &["Caption", "Command", "Location", "Name"],
-        )
-        .unwrap_or_default();
-        lignes
-            .iter()
-            .filter_map(|s| {
-                let texte = |c: &str| s[c].texte().unwrap_or_default().to_string();
-                let lieu = texte("Location").to_ascii_lowercase();
-                let sous = if lieu.contains("startup") {
-                    "StartupFolder"
-                } else if lieu.contains("wow6432node") {
-                    "Run32"
-                } else {
-                    "Run"
-                };
-                let commande = texte("Command");
-                let cle = if sous == "StartupFolder" {
-                    commande.rsplit(['\\', '/']).next().unwrap_or_default().to_string()
-                } else {
-                    texte("Name")
-                };
-                if !approuve(lieu.starts_with("hklm"), sous, &cle) {
-                    return None;
-                }
-                let c = commande.trim();
-                let programme = match c.strip_prefix('"') {
-                    Some(reste) => reste.split('"').next().unwrap_or_default(),
-                    None => c.split_whitespace().next().unwrap_or_default(),
-                };
-                let programme = std::path::Path::new(programme)
-                    .file_stem()
-                    .map_or_default(|n| n.to_string_lossy().into_owned());
-                Some(DemarrageWindows {
-                    nom: texte("Caption"),
-                    programme,
+        )?;
+        Some(
+            lignes
+                .iter()
+                .filter_map(|s| {
+                    let texte = |c: &str| s[c].texte().unwrap_or_default().to_string();
+                    let lieu = texte("Location").to_ascii_lowercase();
+                    let sous = if lieu.contains("startup") {
+                        "StartupFolder"
+                    } else if lieu.contains("wow6432node") {
+                        "Run32"
+                    } else {
+                        "Run"
+                    };
+                    let commande = texte("Command");
+                    let cle = if sous == "StartupFolder" {
+                        commande.rsplit(['\\', '/']).next().unwrap_or_default().to_string()
+                    } else {
+                        texte("Name")
+                    };
+                    if !approuve(lieu.starts_with("hklm"), sous, &cle) {
+                        return None;
+                    }
+                    let c = commande.trim();
+                    let programme = match c.strip_prefix('"') {
+                        Some(reste) => reste.split('"').next().unwrap_or_default(),
+                        None => c.split_whitespace().next().unwrap_or_default(),
+                    };
+                    let programme = std::path::Path::new(programme)
+                        .file_stem()
+                        .map_or_default(|n| n.to_string_lossy().into_owned());
+                    Some(DemarrageWindows {
+                        nom: texte("Caption"),
+                        programme,
+                    })
                 })
-            })
-            .collect()
+                .collect(),
+        )
     }
 
     /// Tout ce que lisait le script, sans PowerShell : WMI (compteurs bruts, système, fichier d'échange, programmes au
@@ -1800,7 +1827,7 @@ mod systeme {
                 .as_ref()
                 .and_then(|o| o["TotalVisibleMemorySize"].entier())
                 .map_or(0, |k| k.max(0) as u64 * 1024),
-            disponible: disponible.map_or(0, |d| d.max(0) as u64),
+            disponible: disponible.and_then(|d| u64::try_from(d).ok()),
             echange: somme("AllocatedBaseSize"),
             echange_utilise: somme("CurrentUsage"),
             disque,
@@ -1863,27 +1890,37 @@ mod systeme {
             function Approuve($ruche, $sous, $nom) {
               try { $v = (Get-ItemProperty -Path "$ruche\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\$sous" -Name $nom -ErrorAction Stop).$nom
                     return -not ($v[0] -band 1) } catch { return $true } }
-            $au = foreach ($s in Get-CimInstance Win32_StartupCommand -ErrorAction SilentlyContinue) {
+            $ouvertureLue = $true
+            try { $entrees = @(Get-CimInstance Win32_StartupCommand -ErrorAction Stop) }
+            catch { $ouvertureLue = $false; $entrees = @() }
+            $au = @(foreach ($s in $entrees) {
               $ruche = if ("$($s.Location)" -like 'HKLM*') { 'HKLM:' } else { 'HKCU:' }
               $sous = if ("$($s.Location)" -like '*Startup*') { 'StartupFolder' } elseif ("$($s.Location)" -like '*Wow6432Node*') { 'Run32' } else { 'Run' }
               $cle = if ($sous -eq 'StartupFolder') { Split-Path -Leaf "$($s.Command)" } else { "$($s.Name)" }
               if (Approuve $ruche $sous $cle) {
                 $c = "$($s.Command)".Trim()
                 $prog = if ($c.StartsWith('"')) { ($c -split '"')[1] } else { ($c -split '\s+')[0] }
-                @{ nom = "$($s.Caption)"; programme = [IO.Path]::GetFileNameWithoutExtension($prog) } } }
+                @{ nom = "$($s.Caption)"; programme = [IO.Path]::GetFileNameWithoutExtension($prog) } } })
+            if (-not $ouvertureLue) { $au = $null }
             $lecteur = [IO.DriveInfo]::new($env:SystemDrive)
             [pscustomobject]@{
-              processeur = $processeur; fils = $n; memoire = [uint64]($os.TotalVisibleMemorySize * 1024); disponible = [uint64]$memoire.AvailableBytes
+              processeur = $processeur; fils = $n; memoire = [uint64]($os.TotalVisibleMemorySize * 1024); disponible = if ($null -ne $memoire.AvailableBytes) { [uint64]$memoire.AvailableBytes }
               echange = [uint64](($echange | Measure-Object AllocatedBaseSize -Sum).Sum * 1MB)
               echange_utilise = [uint64](($echange | Measure-Object CurrentUsage -Sum).Sum * 1MB)
               disque = $disque; programmes = @($programmes)
               demarrage_ms = $demarrage; apres_ms = $apres; demarrage_illisible = $illisible; lents = @($lents)
-              au_demarrage = @($au); allume_s = [uint64]((Get-Date) - $os.LastBootUpTime).TotalSeconds
+              au_demarrage = $au; allume_s = [uint64]((Get-Date) - $os.LastBootUpTime).TotalSeconds
               libre = [uint64]$lecteur.AvailableFreeSpace; total = [uint64]$lecteur.TotalSize
             } | ConvertTo-Json -Compress -Depth 3"#;
         crate::machine::windows::ps(script)
             .and_then(|json| serde_json::from_str::<LectureWindows>(&json).ok())
-            .map_or_else(Instantane::default, instantane_windows)
+            .map_or_else(
+                || Instantane {
+                    ouverture_illisible: true,
+                    ..Instantane::default()
+                },
+                instantane_windows,
+            )
     }
 
     #[cfg(test)]
@@ -1907,7 +1944,7 @@ mod systeme {
                 assert!(
                     l.programmes
                         .iter()
-                        .all(|p| p.processeur.is_finite() && !p.nom.contains('#'))
+                        .all(|p| p.processeur.is_finite() && nom_du_processus(&p.nom) == p.nom)
                 );
             }
         }
@@ -2273,6 +2310,19 @@ mod tests {
     }
 
     #[test]
+    fn memoire_windows_inconnue() {
+        let lire = |json| instantane_windows(serde_json::from_str(json).unwrap()).memoire;
+        assert_eq!(lire(r#"{"memoire":4096}"#), None);
+        assert_eq!(lire(r#"{"memoire":4096,"disponible":0}"#), Some((4096, 0)));
+    }
+
+    #[test]
+    fn ouverture_windows_inconnue() {
+        let lire = |json| a_l_ouverture(&instantane_windows(serde_json::from_str(json).unwrap()));
+        assert_ne!(lire("{}"), lire(r#"{"au_demarrage":[]}"#));
+    }
+
+    #[test]
     fn lecture_windows() {
         let l: LectureWindows = serde_json::from_str(
             r#"{"processeur":92.5,"fils":8,"memoire":17179869184,"disponible":1073741824,"echange":4294967296,"echange_utilise":2147483648,
@@ -2595,7 +2645,8 @@ mod tests {
         service(&format!("{compte}/app.slice/cache.service"), 9 << 30, 8 << 30, 0);
         service("system.slice/calcul.service", 100 << 20, 0, 0);
         service("system.slice/petit.service", 100 << 20, 0, 0);
-        let a = systeme::services_dans(&d).unwrap();
+        let (a, complet) = systeme::services_dans(&d).unwrap();
+        assert!(complet);
         service(
             &format!("{compte}/app.slice/livraison.service"),
             16 << 30,
@@ -2604,7 +2655,8 @@ mod tests {
         );
         service("system.slice/calcul.service", 100 << 20, 0, 4_000_000);
         service("system.slice/nouveau.service", 3 << 30, 0, 0);
-        let b = systeme::services_dans(&d).unwrap();
+        let (b, complet) = systeme::services_dans(&d).unwrap();
+        assert!(complet);
         assert!(!b.values().any(|(n, ..)| n.starts_with("user@")));
         // 2 s, 8 fils : 8 s de processeur = 50 % de la machine, 4 s = 25 %.
         let f = systeme::fonds(&a, &b, 2.0, 8);
@@ -2625,7 +2677,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("system.slice/muet.service")).unwrap();
         std::fs::write(d.join("cgroup.controllers"), "cpu\n").unwrap();
-        assert!(systeme::services_dans(&d).is_none());
+        assert!(matches!(systeme::services_dans(&d), Some((_, false))));
+        let leger = d.join("leger.service");
+        std::fs::create_dir(&leger).unwrap();
+        std::fs::write(leger.join("memory.current"), "123").unwrap();
+        std::fs::write(leger.join("memory.stat"), "file 0").unwrap();
+        std::fs::write(leger.join("cpu.stat"), "usage_usec 1").unwrap();
+        let (mesures, complet) = systeme::services_dans(&d).unwrap();
+        assert!(!complet, "lecture mixte présentée comme complète");
+        assert_eq!(mesures.len(), 1);
+        assert_eq!(mesures[&leger].1, 123);
         let _ = std::fs::remove_dir_all(&d);
     }
 
