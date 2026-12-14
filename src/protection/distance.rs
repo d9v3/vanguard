@@ -94,6 +94,8 @@ enum Trace {
     Demarrage,
     /// Programme ou installateur posé dans Téléchargements, sur le Bureau ou dans un dossier temporaire.
     Fichier,
+    /// Un nom évocateur ne permet ni d'affirmer la présence du logiciel ni de retirer ce qui porte ce nom.
+    Indice,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -442,18 +444,34 @@ struct Releve {
     demarrage_non_lu: Vec<String>,
 }
 
-/// Comment s'efface ce qui a été trouvé sur le disque.
+/// Un nom seul reste visible, même s'il n'y a pas de commande qui désigne le logiciel.
 #[cfg(unix)]
-#[derive(Debug, Clone, Copy)]
-struct Effacement {
-    dossier: bool,
-    admin: bool,
+fn indice_de_nom(logiciel: usize, chemin: &std::path::Path) -> Trouvaille {
+    let nom = chemin_affichable(chemin);
+    let ou = if chemin.to_str().is_some() {
+        trf!("à vérifier sans ouvrir : {nom}", "check without opening: {nom}")
+    } else {
+        trf!(
+            "nom hors UTF-8, à vérifier sans ouvrir : {nom}",
+            "non-UTF-8 name, check without opening: {nom}"
+        )
+    };
+    Trouvaille {
+        logiciel,
+        trace: Trace::Indice,
+        ou,
+        depuis: None,
+        retrait: Vec::new(),
+        arret: Vec::new(),
+        refuse: false,
+        a_la_main: true,
+    }
 }
 
 /// Où est ce fichier, la commande qui l'efface, et s'il reste à la main : un nom hors UTF-8, rendu en texte, en
 /// désignerait un autre ; aucune commande alors, et c'est dit.
 #[cfg(unix)]
-fn ou_et_effacement(e: Effacement, chemin: &std::path::Path) -> (String, Vec<String>, bool) {
+fn ou_et_effacement(admin: bool, chemin: &std::path::Path) -> (String, Vec<String>, bool) {
     let ou = chemin_affichable(chemin);
     let Some(c) = chemin.to_str() else {
         let ou = trf!(
@@ -462,9 +480,8 @@ fn ou_et_effacement(e: Effacement, chemin: &std::path::Path) -> (String, Vec<Str
         );
         return (ou, Vec::new(), true);
     };
-    let sudo = if e.admin { "sudo " } else { "" };
-    let quoi = if e.dossier { "rm -rf" } else { "rm -f" };
-    (ou, vec![format!("{sudo}{quoi} {}", sh_chaine(c))], false)
+    let sudo = if admin { "sudo " } else { "" };
+    (ou, vec![format!("{sudo}rm -f {}", sh_chaine(c))], false)
 }
 
 /// La commande qui arrête ce qui porte ce nom court ; `None` s'il ne se donne pas tel quel à pkill, qui lit une
@@ -474,15 +491,6 @@ fn arret_par_le_nom(comm: &str) -> Option<String> {
     let simple = |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_');
     (comm.starts_with(|c: char| c.is_ascii_alphanumeric()) && comm.chars().all(simple))
         .then(|| format!("pkill -x {} || true", sh_chaine(comm)))
-}
-
-/// Un dossier lu, ou absent (rien à y trouver) ; `false` : il existe sans se lire.
-#[cfg(unix)]
-fn lisible_ou_absent(dossier: &std::path::Path) -> bool {
-    match std::fs::read_dir(dossier) {
-        Ok(_) => true,
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-    }
 }
 
 /// Pour le bilan et le parcours. Sous Linux, sans les processus, « rien trouvé » ne se conclut pas : `None`, non
@@ -507,6 +515,19 @@ fn juger(trouvailles: &[Trouvaille], aujourd_hui: NaiveDate) -> Vec<Constat> {
             continue;
         }
         let nom = logiciel.nom();
+        if siens.iter().all(|t| t.trace == Trace::Indice) {
+            let message = trf!(
+                "Un nom évoque {nom}. Le nom seul ne prouve pas la présence de ce logiciel de prise de contrôle à distance.",
+                "A name suggests {nom}. The name alone does not establish that this remote control tool is present."
+            );
+            constats.push(alerte(CAT, Niveau::Eleve, message)
+                .avec_objet(crate::modele::Objet::de("indice", logiciel.nom[0]))
+                .manuel(tr!(
+                    "Vérifiez l'origine des éléments signalés sans les ouvrir. Aucun effacement proposé sur le seul nom.",
+                    "Check the origin of the listed items without opening them. A name alone does not warrant deletion."
+                ), &[]));
+            continue;
+        }
         let connecte = siens.iter().any(|t| t.trace == Trace::EnCours { connecte: true });
         let recent = siens.iter().any(|t| {
             matches!(t.trace, Trace::Installe | Trace::Fichier)
@@ -516,7 +537,7 @@ fn juger(trouvailles: &[Trouvaille], aujourd_hui: NaiveDate) -> Vec<Constat> {
         let fichier = siens.iter().any(|t| t.trace == Trace::Fichier);
         let installe = siens.iter().any(|t| t.trace == Trace::Installe);
         let demarrage = siens.iter().any(|t| t.trace == Trace::Demarrage);
-        let niveau = if en_cours || recent || fichier {
+        let niveau = if en_cours || recent || fichier || siens.iter().any(|t| t.trace == Trace::Indice) {
             Niveau::Eleve
         } else {
             Niveau::Moyen
@@ -670,42 +691,42 @@ fn sortie_de(cmd: &str, args: &[&str], secondes: u64) -> Option<String> {
     (r.code == Some(0)).then_some(r.sortie)
 }
 
-/// Les programmes et installateurs posés à la racine de ces dossiers (Téléchargements, Bureau, temporaires) : le faux
-/// technicien fait télécharger la version portable d'AnyDesk, qui ne s'installe nulle part.
-/// `false` : un de ces dossiers existe sans se lire.
+/// Un nom seul ne distingue pas une version portable d'une note ou d'une sauvegarde. Le même parcours
+/// sert à /opt, où le nom d'un dossier n'autorise surtout pas à en effacer tout le contenu.
+#[cfg(unix)]
+fn indices_dans(t: &mut Vec<Trouvaille>, dossier: &std::path::Path, dans_opt: bool) -> bool {
+    let entrees = match std::fs::read_dir(dossier) {
+        Ok(e) => e,
+        Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
+    };
+    let mut lu = true;
+    for entree in entrees {
+        let Ok(e) = entree else {
+            lu = false;
+            continue;
+        };
+        let nom = e.file_name().to_string_lossy().into_owned();
+        let Some(i) = reconnu(&nom) else {
+            continue;
+        };
+        if dans_opt && t.iter().any(|x| x.logiciel == i && x.trace == Trace::Installe) {
+            continue;
+        }
+        match e.metadata() {
+            Ok(m) if !dans_opt && m.is_dir() && !nom.to_lowercase().ends_with(".app") => continue,
+            Err(_) => lu = false,
+            Ok(_) => {}
+        }
+        t.push(indice_de_nom(i, &e.path()));
+    }
+    lu
+}
+
 #[cfg(unix)]
 fn fichiers_poses(t: &mut Vec<Trouvaille>, dossiers: &[PathBuf]) -> bool {
-    let mut lus = true;
-    for d in dossiers {
-        lus &= lisible_ou_absent(d);
-        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
-            let nom = e.file_name().to_string_lossy().into_owned();
-            let Some(i) = reconnu(&nom) else {
-                continue;
-            };
-            let Ok(meta) = e.metadata() else {
-                continue;
-            };
-            let application = meta.is_dir() && nom.to_lowercase().ends_with(".app");
-            if meta.is_dir() && !application {
-                continue;
-            }
-            let effacement = Effacement {
-                dossier: application,
-                admin: false,
-            };
-            let (ou, retrait, a_la_main) = ou_et_effacement(effacement, &e.path());
-            t.push(Trouvaille {
-                logiciel: i,
-                trace: Trace::Fichier,
-                ou,
-                depuis: date_de(meta.modified()),
-                retrait,
-                arret: Vec::new(),
-                refuse: false,
-                a_la_main,
-            });
-        }
+    let mut lus = !dossiers.is_empty();
+    for dossier in dossiers {
+        lus &= indices_dans(t, dossier, false);
     }
     lus
 }
@@ -731,14 +752,12 @@ fn pids_dans_ss(sortie: &str) -> std::collections::BTreeSet<u32> {
 fn relever_tout() -> Option<Releve> {
     let maison = crate::socle::maison();
     let mut t = Vec::new();
-    // Flatpak, Snap et /opt ne s'y ajoutent que là où ils existent : les paquets de la distribution disent seuls si
-    // les programmes installés ont été lus.
     // Lues avant les paquets : leur retrait en dépend (`retrait_garde`).
     let en_marche = unites_en_marche();
-    let installes = paquets(&mut t, en_marche.as_deref());
+    let mut installes = paquets(&mut t, en_marche.as_deref());
     flatpaks(&mut t, &maison);
     snaps(&mut t, en_marche.as_deref());
-    dossiers_opt(&mut t);
+    installes &= dossiers_opt(&mut t, std::path::Path::new("/opt"));
     // Les deux, toujours : l'un ne se lit pas sans que l'autre soit sauté.
     let en_cours = processus(&mut t) & services_en_marche(&mut t, en_marche.as_deref());
     let demarrage_non_lu = demarrage_linux(&mut t, &maison);
@@ -1070,33 +1089,10 @@ fn liste_snaps(
     )
 }
 
-/// Installations à la main dans /opt (archive décompressée), quand aucun paquet ne les fournit.
+/// Les noms dans /opt, quand aucun paquet connu ne fournit le logiciel.
 #[cfg(target_os = "linux")]
-fn dossiers_opt(t: &mut Vec<Trouvaille>) {
-    for e in std::fs::read_dir("/opt").into_iter().flatten().flatten() {
-        let nom = e.file_name().to_string_lossy().into_owned();
-        let Some(i) = reconnu(&nom) else {
-            continue;
-        };
-        if t.iter().any(|x| x.logiciel == i && x.trace == Trace::Installe) {
-            continue;
-        }
-        let effacement = Effacement {
-            dossier: true,
-            admin: true,
-        };
-        let (ou, retrait, a_la_main) = ou_et_effacement(effacement, &e.path());
-        t.push(Trouvaille {
-            logiciel: i,
-            trace: Trace::Installe,
-            ou,
-            depuis: date_de(e.metadata().and_then(|m| m.modified())),
-            retrait,
-            arret: Vec::new(),
-            refuse: false,
-            a_la_main,
-        });
-    }
+fn dossiers_opt(t: &mut Vec<Trouvaille>, dossier: &std::path::Path) -> bool {
+    indices_dans(t, dossier, true)
 }
 
 /// Processus en cours, d'après /proc : le nom court (comm) et, quand il se lit, le programme lancé. `false` : /proc
@@ -1194,11 +1190,19 @@ fn lanceur_vide(chemin: &std::path::Path) -> bool {
 /// Les lanceurs .desktop d'un dossier d'autostart ; rend ce qui existe sans se lire (le dossier, des lanceurs).
 #[cfg(target_os = "linux")]
 fn autostart(t: &mut Vec<Trouvaille>, dossier: &std::path::Path, admin: bool) -> Vec<String> {
+    use crate::optimiser::linux::champ;
     let mut non_lus = Vec::new();
-    if !lisible_ou_absent(dossier) {
-        non_lus.push(chemin_affichable(dossier));
-    }
-    for e in std::fs::read_dir(dossier).into_iter().flatten().flatten() {
+    let entrees = match std::fs::read_dir(dossier) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return non_lus,
+        Err(_) => return vec![chemin_affichable(dossier)],
+    };
+    let mut incomplet = false;
+    for entree in entrees {
+        let Ok(e) = entree else {
+            incomplet = true;
+            continue;
+        };
         let chemin = e.path();
         if chemin.extension().is_none_or(|x| x != "desktop") {
             continue;
@@ -1209,20 +1213,32 @@ fn autostart(t: &mut Vec<Trouvaille>, dossier: &std::path::Path, admin: bool) ->
         let contenu = match crate::socle::lire_ordinaire_au_bout(&chemin, LANCEUR_MAX) {
             Ok(octets) => crate::socle::texte_des_octets(octets),
             Err(e) => {
-                if e.kind() != std::io::ErrorKind::NotFound && !lanceur_vide(&chemin) {
-                    non_lus.push(chemin_affichable(&chemin));
+                if e.kind() == std::io::ErrorKind::NotFound || lanceur_vide(&chemin) {
+                    continue;
                 }
+                non_lus.push(chemin_affichable(&chemin));
                 String::new()
             }
         };
-        let exec = contenu
-            .lines()
-            .find_map(|l| l.strip_prefix("Exec="))
-            .unwrap_or_default();
-        let Some(i) = reconnu(&nom).or_else(|| reconnu(exec)) else {
+        if champ(&contenu, "Hidden").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
+            continue;
+        }
+        let exec = champ(&contenu, "Exec").unwrap_or_default();
+        // Un nom dans un argument (par exemple un document ouvert par un éditeur) n'identifie pas le programme.
+        // raccourci : une commande composée ou un chemin avec espaces reste un indice à vérifier tant que
+        // le lecteur ne sait pas identifier tout le premier argument sans ambiguïté.
+        let mot = exec.split_whitespace().next().unwrap_or_default();
+        let programme = mot
+            .strip_prefix('"')
+            .map_or(mot, |m| m.strip_suffix('"').unwrap_or_default());
+        let base = programme.rsplit('/').next().unwrap_or_default().to_lowercase();
+        let Some(i) = LOGICIELS.iter().position(|l| l.motifs.contains(&base.as_str())) else {
+            if let Some(i) = reconnu(&nom).or_else(|| reconnu(exec)) {
+                t.push(indice_de_nom(i, &chemin));
+            }
             continue;
         };
-        let (ou, retrait, a_la_main) = ou_et_effacement(Effacement { dossier: false, admin }, &chemin);
+        let (ou, retrait, a_la_main) = ou_et_effacement(admin, &chemin);
         t.push(Trouvaille {
             logiciel: i,
             trace: Trace::Demarrage,
@@ -1233,6 +1249,9 @@ fn autostart(t: &mut Vec<Trouvaille>, dossier: &std::path::Path, admin: bool) ->
             refuse: false,
             a_la_main,
         });
+    }
+    if incomplet {
+        non_lus.push(chemin_affichable(dossier));
     }
     non_lus
 }
@@ -2018,6 +2037,7 @@ fn decrire(t: &Trouvaille, aujourd_hui: NaiveDate) -> String {
         (Trace::Demarrage, _) => trf!("lancé au démarrage : {}", "started at boot: {}", t.ou),
         (Trace::Fichier, Some(q)) => trf!("fichier déposé {q} : {}", "file dropped {q}: {}", t.ou),
         (Trace::Fichier, None) => trf!("fichier déposé : {}", "file dropped: {}", t.ou),
+        (Trace::Indice, _) => trf!("nom seul, {}", "name alone, {}", t.ou),
     }
 }
 
@@ -2057,6 +2077,7 @@ pub fn menu() {
     }
     if visibles.is_empty() && !non_lus.is_empty() {
         dire(resultat::rien_dans_ce_qui_est_lu());
+        return;
     } else if visibles.is_empty() {
         afficher_aligne(
             &format!("  {VERT}✔{RESET} "),
@@ -2075,7 +2096,7 @@ pub fn menu() {
         }
         return;
     }
-    let presents: Vec<(usize, &Logiciel)> = LOGICIELS
+    let mut presents: Vec<(usize, &Logiciel)> = LOGICIELS
         .iter()
         .enumerate()
         .filter(|&(i, _)| visibles.iter().any(|t| t.logiciel == i))
@@ -2085,6 +2106,14 @@ pub fn menu() {
         for t in visibles.iter().filter(|t| t.logiciel == i) {
             afficher_aligne("      ", &decrire(t, aujourd_hui), 6, "");
         }
+    }
+    presents.retain(|&(i, _)| visibles.iter().any(|t| t.logiciel == i && t.trace != Trace::Indice));
+    if presents.is_empty() {
+        dire(tr!(
+            "Seuls des noms correspondent. Vérifiez leur origine sans ouvrir les fichiers. Aucun retrait proposé.",
+            "Only names matched. Check their origin without opening the files. No removal proposed."
+        ));
+        return;
     }
     println!();
     dire(tr!(
@@ -2552,6 +2581,114 @@ mod tests {
         assert_eq!(t, []);
     }
 
+    // Cas sur noms seuls et parcours incomplets.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn document_homonyme_sans_effacement() {
+        let d = jetable("homonyme");
+        std::fs::write(d.join("AnyDesk-notes.txt"), b"notes").unwrap();
+        let mut t = Vec::new();
+        assert!(fichiers_poses(&mut t, std::slice::from_ref(&d)));
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].retrait, Vec::<String>::new());
+        let juges = juger(&t, jour("2026-10-24"));
+        assert_eq!(juges[0].probleme, Some(Niveau::Eleve));
+        assert!(juges[0].message.contains(tr!("nom seul", "name alone")));
+        let k = juges[0].correctif.as_ref().unwrap();
+        assert!(!k.automatique && k.commandes.is_empty());
+        t.push(trouvaille("AnyDesk", Trace::Installe, None, &["paquet"]));
+        let siens: Vec<_> = t.iter().collect();
+        assert_eq!(lignes_du_retrait(&siens, false), ["paquet"]);
+        assert_eq!(lignes_du_retrait(&siens, true), ["stop", "paquet"]);
+        assert_eq!(std::fs::read(d.join("AnyDesk-notes.txt")).unwrap(), b"notes");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dossier_homonyme_sans_effacement() {
+        let d = jetable("opt");
+        let archives = d.join("TeamViewer-archives");
+        std::fs::create_dir(&archives).unwrap();
+        std::fs::write(archives.join("notes"), b"archives").unwrap();
+        let mut t = Vec::new();
+        assert!(dossiers_opt(&mut t, &d));
+        assert!(!dossiers_opt(&mut t, &archives.join("notes")));
+        assert_eq!(t.len(), 1);
+        assert!(t[0].retrait.is_empty() && t[0].arret.is_empty());
+        let juges = juger(&t, jour("2026-10-24"));
+        assert!(juges[0].message.contains(tr!("nom seul", "name alone")));
+        assert_eq!(std::fs::read(archives.join("notes")).unwrap(), b"archives");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn masque_homonyme_conserve() {
+        let d = jetable("masque");
+        std::os::unix::fs::symlink("/dev/null", d.join("anydesk.desktop")).unwrap();
+        std::os::unix::fs::symlink(d.join("absent"), d.join("rustdesk.desktop")).unwrap();
+        std::fs::write(
+            d.join("teamviewer.desktop"),
+            b"[Desktop Entry]\nHidden=true\nExec=teamviewer\n",
+        )
+        .unwrap();
+        std::fs::write(d.join("utile.desktop"), b"[Desktop Entry]\nExec=/opt/anydesk\n").unwrap();
+        let mut t = Vec::new();
+        assert_eq!(autostart(&mut t, &d, false), Vec::<String>::new());
+        assert_eq!(t.len(), 1, "{t:?}");
+        assert_eq!(t[0].trace, Trace::Demarrage);
+        assert_eq!(t[0].retrait.len(), 1);
+        assert!(t[0].retrait[0].ends_with("utile.desktop'"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lanceur_identifie_par_le_programme() {
+        let d = jetable("programme");
+        for (nom, exec) in [
+            ("notes", "/usr/bin/editeur AnyDesk-notes.txt"),
+            ("archive", "/opt/anydesk-archives"),
+            ("anydesk", "/usr/bin/editeur"),
+            ("rustdesk", ""),
+            ("teamviewer", "env LANG=C teamviewer"),
+        ] {
+            let f = d.join(format!("{nom}.desktop"));
+            std::fs::write(&f, format!("[Desktop Entry]\nExec={exec}\n")).unwrap();
+            let mut t = Vec::new();
+            assert_eq!(autostart(&mut t, &d, false), Vec::<String>::new());
+            assert_eq!(t.len(), 1, "{nom}");
+            assert!(t[0].retrait.is_empty() && t[0].a_la_main, "{nom}");
+            std::fs::remove_file(f).unwrap();
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dossier_non_lu_au_bilan() {
+        let d = jetable("illisible");
+        let fichier = d.join("ordinaire");
+        std::fs::write(&fichier, b"x").unwrap();
+        let mut r = Releve::default();
+        r.lu = Lu {
+            installes: true,
+            en_cours: true,
+            demarrage: true,
+            fichiers: fichiers_poses(&mut r.trouvailles, &[d.join("absent"), fichier]),
+        };
+        assert!(!r.lu.fichiers);
+        assert!(
+            resultat::juger_releve(&r, jour("2026-10-24"))
+                .iter()
+                .any(|c| !c.verifie)
+        );
+        assert!(fichiers_poses(&mut r.trouvailles, &[d.join("absent")]));
+        assert!(!fichiers_poses(&mut r.trouvailles, &[]));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     /// Un lanceur au contenu ou au nom en Latin-1 est jugé quand même (son retrait, sans commande : elle désignerait un
     /// autre fichier) ; un tube ou un lanceur trop gros est dit illisible, sans attendre ; un lien mort, un dossier ou
     /// un lien vers /dev/null ne lance rien.
@@ -2591,11 +2728,9 @@ mod tests {
         let dit = serde_json::to_string(&c[0]).unwrap();
         assert!(dit.contains("à la main"), "{dit}");
         // Le nom vient du disque : toujours entre apostrophes.
-        let effacer = |dossier, admin| ou_et_effacement(Effacement { dossier, admin }, std::path::Path::new("/a;b'c"));
-        assert_eq!(effacer(false, false).1, [r"rm -f '/a;b'\''c'"]);
-        assert_eq!(effacer(true, false).1, [r"rm -rf '/a;b'\''c'"]);
-        assert_eq!(effacer(false, true).1, [r"sudo rm -f '/a;b'\''c'"]);
-        assert_eq!(effacer(true, true).1, [r"sudo rm -rf '/a;b'\''c'"]);
+        let effacer = |admin| ou_et_effacement(admin, std::path::Path::new("/a;b'c"));
+        assert_eq!(effacer(false).1, [r"rm -f '/a;b'\''c'"]);
+        assert_eq!(effacer(true).1, [r"sudo rm -f '/a;b'\''c'"]);
         std::fs::remove_file(&latin).unwrap();
         for pose in [0, 1] {
             let p = d.join("illisible.desktop");
