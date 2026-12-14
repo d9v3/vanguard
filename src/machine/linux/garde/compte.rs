@@ -936,7 +936,13 @@ mod tests {
         let moi = crate::socle::uid();
         let (depart, relatif) = super::super::listes::depart(&dossier, moi).unwrap();
         let relue = |nom: &str| super::super::listes::lire_sous(&depart, &relatif.join(nom), moi, None);
-        assert_eq!(relue(LISTE_SHA256).unwrap().1.unwrap().nombre(), 2);
+        match relue(LISTE_SHA256) {
+            Ok((_, liste)) => assert_eq!(liste.unwrap().nombre(), 2),
+            Err(e) if super::super::listes::autre_montage(&e) => {
+                return crate::essais::saute("dossier des essais sur un autre montage que le dossier personnel");
+            }
+            Err(e) => panic!("{e}"),
+        }
         assert!(relue(LISTE_MD5).unwrap().1.is_some());
         assert_eq!(std::fs::metadata(&dossier).unwrap().mode() & 0o777, 0o700);
     }
