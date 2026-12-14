@@ -32,16 +32,23 @@ const TRIVY: Externe = Externe {
 
 /// Les images d'un `image ls --format '{{.Repository}}:{{.Tag}}'`. Celles sans nom (« `<none>` », restes d'une
 /// construction) sont sautées ; un nom qui commencerait par « - » aussi, qui passerait pour une option.
-pub(crate) fn images(sortie: &str) -> Vec<String> {
-    let mut images: Vec<String> = sortie
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.contains("<none>") && !l.starts_with('-'))
-        .map(String::from)
-        .collect();
-    images.sort();
-    images.dedup();
-    images
+fn images(sortie: &str) -> (Vec<String>, usize) {
+    let mut noms = Vec::new();
+    let mut ecartees = 0usize;
+    for ligne in sortie.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if ligne.contains("<none>")
+            || ligne.starts_with('-')
+            || ligne.contains(char::is_whitespace)
+            || ligne.ends_with(':')
+        {
+            ecartees = ecartees.saturating_add(1);
+        } else {
+            noms.push(ligne.to_string());
+        }
+    }
+    noms.sort();
+    noms.dedup();
+    (noms, ecartees)
 }
 
 /// Une faille connue d'un paquet de l'image.
@@ -54,26 +61,77 @@ pub(crate) struct Faille {
     pub corrigee: bool,
 }
 
-/// Le rapport JSON de trivy ; `None` s'il ne se lit pas. Une image sans faille a des résultats sans
-/// « Vulnerabilities ».
-pub(crate) fn lire_rapport(json: &str) -> Option<Vec<Faille>> {
+/// Un rapport incomplet ne donne jamais une image saine. Conserver les alertes déjà lisibles dans ce cas.
+#[derive(Debug, Default)]
+struct Rapport {
+    failles: Vec<Faille>,
+    partiel: bool,
+}
+
+fn faille(v: &serde_json::Value) -> Option<Faille> {
+    let champ = |nom: &str| v.get(nom)?.as_str().filter(|s| !s.trim().is_empty());
+    let critique = match champ("Severity")? {
+        "CRITICAL" => true,
+        "HIGH" => false,
+        _ => return None,
+    };
+    Some(Faille {
+        id: affichable(champ("VulnerabilityID")?),
+        paquet: affichable(champ("PkgName")?),
+        critique,
+        corrigee: v
+            .get("FixedVersion")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|f| !f.is_empty()),
+    })
+}
+
+/// Trivy peut omettre Results (rapport v2 identifié) ou Vulnerabilities (cible sans faille).
+/// Un champ présent mais de mauvais type n'est jamais une liste vide.
+fn lire_rapport(json: &str) -> Option<Rapport> {
     let valeur: serde_json::Value = serde_json::from_str(json).ok()?;
-    let resultats = valeur
-        .get("Results")
-        .map_or(Some(&[][..]), |r| r.as_array().map(Vec::as_slice))?;
-    Some(
-        resultats
-            .iter()
-            .filter_map(|r| r["Vulnerabilities"].as_array())
-            .flatten()
-            .map(|v| Faille {
-                id: affichable(v["VulnerabilityID"].as_str().unwrap_or("?")),
-                paquet: affichable(v["PkgName"].as_str().unwrap_or("?")),
-                critique: v["Severity"].as_str() == Some("CRITICAL"),
-                corrigee: v["FixedVersion"].as_str().is_some_and(|f| !f.is_empty()),
-            })
-            .collect(),
-    )
+    let objet = valeur.as_object()?;
+    if objet.get("SchemaVersion").is_some_and(|v| v.as_u64() != Some(2)) {
+        return None;
+    }
+    let mut rapport = Rapport::default();
+    if objet
+        .get("ArtifactName")
+        .is_some_and(|v| v.as_str().is_none_or(|n| n.trim().is_empty()))
+    {
+        rapport.partiel = true;
+    }
+    let Some(resultats) = objet.get("Results") else {
+        return (objet.get("SchemaVersion")?.as_u64()? == 2 && !objet.get("ArtifactName")?.as_str()?.trim().is_empty())
+            .then_some(rapport);
+    };
+    for resultat in resultats.as_array()? {
+        if resultat
+            .get("Target")
+            .and_then(serde_json::Value::as_str)
+            .is_none_or(|n| n.trim().is_empty())
+        {
+            rapport.partiel = true;
+        }
+        let Some(liste) = resultat.get("Vulnerabilities") else {
+            continue;
+        };
+        let Some(liste) = liste.as_array() else {
+            rapport.partiel = true;
+            continue;
+        };
+        for valeur in liste {
+            if valeur.get("FixedVersion").is_some_and(|v| !v.is_string()) {
+                rapport.partiel = true;
+            }
+            if let Some(f) = faille(valeur) {
+                rapport.failles.push(f);
+            } else {
+                rapport.partiel = true;
+            }
+        }
+    }
+    (!rapport.partiel || !rapport.failles.is_empty()).then_some(rapport)
 }
 
 /// Les images de Docker par son API (/var/run/docker.sock), une par ligne comme la CLI les écrit ; `None` : Podman,
@@ -156,7 +214,7 @@ fn cli_des_images(_: &str, moteur: &Path) -> Command {
 
 /// `hors_ligne` (pour `--json`) : rien ne se télécharge (ni la base Java, ni les dépendances en ligne), rien ne
 /// s'écrit dans le cache de trivy, et trivy ne cherche pas sa propre mise à jour.
-fn analyser_image(trivy: &Path, source: &str, image: &str, hors_ligne: bool, secondes: u64) -> Option<Vec<Faille>> {
+fn analyser_image(trivy: &Path, source: &str, image: &str, hors_ligne: bool, secondes: u64) -> Option<Rapport> {
     let mut commande = Command::new(trivy);
     if hors_ligne {
         commande
@@ -201,7 +259,7 @@ fn base_de(trivy: &Path) -> Option<chrono::DateTime<chrono::Utc>> {
 
 /// Ce que voit l'examen de `--json`, sans rien proposer, installer ni télécharger.
 fn relever() -> resultat::Releve {
-    use resultat::Releve;
+    use resultat::{Portee, Releve};
     let Some((source, moteur)) = moteur() else {
         return Releve::SansMoteur;
     };
@@ -209,18 +267,19 @@ fn relever() -> resultat::Releve {
         return Releve::DemonDesigne(origine);
     }
     let Some(sortie) = lister(source, &moteur) else {
-        return Releve::ListeIllisible;
+        return Releve::ListeIllisible(source);
     };
-    let images = images(&sortie);
+    let (images, ecartees) = images(&sortie);
+    let portee = Portee { source, ecartees };
     if images.is_empty() {
-        return Releve::SansImage;
+        return Releve::SansImage(portee);
     }
     let total = images.len();
     let Some(trivy) = outil::trouver("trivy") else {
-        return Releve::SansTrivy { images: total };
+        return Releve::SansTrivy { portee, images: total };
     };
     let Some(base) = base_de(&trivy) else {
-        return Releve::SansBase { images: total };
+        return Releve::SansBase { portee, images: total };
     };
     let depart = std::time::Instant::now();
     let mut analysees = Vec::new();
@@ -234,6 +293,7 @@ fn relever() -> resultat::Releve {
         analysees.push((affichable(image), failles));
     }
     Releve::Analyse {
+        portee,
         images: total,
         base,
         analysees,
@@ -241,7 +301,7 @@ fn relever() -> resultat::Releve {
 }
 
 /// `vanguard conteneurs --json` : les images analysées par trivy, s'il est là avec sa base des failles. Rien n'est
-/// proposé, installé ni téléchargé ; borné à 30 images et 10 minutes.
+/// proposé, installé ni téléchargé. Après inventaire et lecture de la date de la base, au plus 30 images en 10 minutes.
 pub fn json() {
     let debut = (chrono::Utc::now(), std::time::Instant::now());
     let r = resultat::resultat(&relever(), debut);
@@ -251,7 +311,7 @@ pub fn json() {
 
 /// Menu Antivirus et protection › Failles des images Docker, et « vanguard conteneurs ».
 pub fn analyser() {
-    titre(tr!("Failles des images Docker", "Flaws in Docker images"));
+    titre(tr!("Failles des images de conteneurs", "Flaws in container images"));
     let Some((source, moteur)) = moteur() else {
         trp!(
             "  Ni Docker ni Podman sur cet ordinateur : rien à analyser.",
@@ -264,16 +324,25 @@ pub fn analyser() {
         return;
     }
     let Some(sortie) = lister(source, &moteur) else {
-        // Le plus souvent, le démon de Docker réservé à root et au groupe docker (qui vaut root : le bilan le dit).
         trp!(
-            "  ✖ Liste des images illisible : Docker est peut-être réservé à root (sudo vanguard conteneurs), ou arrêté.",
-            "  ✖ Image list unreadable: Docker may be reserved to root (sudo vanguard containers), or stopped."
+            "  ✖ Liste des images de {source} illisible. Vérifiez le moteur et les droits d'accès.",
+            "  ✖ Cannot read the {source} image list. Check the engine and access permissions."
         );
         return;
     };
-    let images = images(&sortie);
+    let (images, ecartees) = images(&sortie);
+    trp!(
+        "  Seul le moteur {source} a été examiné.",
+        "  Only the {source} engine was checked."
+    );
+    let portee = resultat::Portee { source, ecartees };
+    if ecartees > 0 {
+        println!("  ⚠ {}", portee.omissions());
+    }
     if images.is_empty() {
-        trp!("  Aucune image sur cet ordinateur.", "  No image on this computer.");
+        if ecartees == 0 {
+            trp!("  Aucune image dans {source}.", "  No images in {source}.");
+        }
         return;
     }
     let Some(trivy) = outil::trouver("trivy").or_else(|| outil::proposer(&TRIVY)) else {
@@ -298,7 +367,7 @@ pub fn analyser() {
     let mut a_mettre_a_jour = 0usize;
     for image in &images {
         let nom = affichable(image);
-        let Some(failles) = analyser_image(&trivy, source, image, false, 600) else {
+        let Some(rapport) = analyser_image(&trivy, source, image, false, 600) else {
             println!(
                 "  ⚠ {}",
                 trf!(
@@ -308,6 +377,10 @@ pub fn analyser() {
             );
             continue;
         };
+        if rapport.partiel {
+            trp!("  ⚠ Rapport incomplet pour {nom}.", "  ⚠ Incomplete report for {nom}.");
+        }
+        let failles = rapport.failles;
         if failles.is_empty() {
             println!(
                 "  {VERT}✔{RESET} {}",
@@ -356,7 +429,11 @@ mod tests {
     #[test]
     fn liste_des_images() {
         let sortie = "nginx:1.21\n<none>:<none>\nredis:7\nnginx:1.21\n--piege:x\n\n";
-        assert_eq!(images(sortie), ["nginx:1.21", "redis:7"]);
+        let (noms, ecartees) = images(sortie);
+        assert_eq!(noms, ["nginx:1.21", "redis:7"]);
+        assert_eq!(ecartees, 2);
+        assert_eq!(images("<none>:<none>\n<none>:<none>"), (Vec::new(), 2));
+        assert_eq!(images(""), (Vec::new(), 0));
     }
 
     /// La forme du rapport JSON de trivy (SchemaVersion 2), réduite à ce que Vanguard lit ; valeurs inventées.
@@ -367,14 +444,40 @@ mod tests {
                 {"VulnerabilityID":"CVE-2022-1292","PkgName":"openssl","InstalledVersion":"1.1.1n","FixedVersion":"1.1.1o","Severity":"CRITICAL"},
                 {"VulnerabilityID":"CVE-2023-0001","PkgName":"zlib","InstalledVersion":"1.2.11","FixedVersion":"","Severity":"HIGH"}]},
             {"Target":"app/package-lock.json","Class":"lang-pkgs"}]}"#;
-        let f = lire_rapport(rapport).unwrap();
+        let f = lire_rapport(rapport).unwrap().failles;
         assert_eq!(f.len(), 2);
         assert!(f[0].critique && f[0].corrigee && f[0].paquet == "openssl");
         assert!(!f[1].critique && !f[1].corrigee);
         // Image sans faille : pas de « Results », ou des résultats sans failles.
-        assert_eq!(lire_rapport(r#"{"SchemaVersion":2,"ArtifactName":"x"}"#).unwrap(), []);
-        assert_eq!(lire_rapport(r#"{"Results":[{"Target":"x"}]}"#).unwrap(), []);
+        assert_eq!(
+            lire_rapport(r#"{"SchemaVersion":2,"ArtifactName":"x"}"#)
+                .unwrap()
+                .failles,
+            []
+        );
+        assert_eq!(lire_rapport(r#"{"Results":[{"Target":"x"}]}"#).unwrap().failles, []);
         assert!(lire_rapport("").is_none() && lire_rapport(r#"{"Results":3}"#).is_none());
+    }
+
+    #[test]
+    fn rapport_invalide_sans_verdict() {
+        for json in [
+            "null",
+            "[]",
+            "{}",
+            r#"{"Results":[null]}"#,
+            r#"{"Results":[{}]}"#,
+            r#"{"SchemaVersion":3,"Results":[]}"#,
+            r#"{"ArtifactName":false,"Results":[]}"#,
+            r#"{"SchemaVersion":2}"#,
+            r#"{"Results":[{"Target":"x","Vulnerabilities":false}]}"#,
+            r#"{"Results":[{"Target":"x","Vulnerabilities":null}]}"#,
+            r#"{"Results":[{"Target":"x","Vulnerabilities":[null]}]}"#,
+            r#"{"Results":[{"Target":"x","Vulnerabilities":[{}]}]}"#,
+            r#"{"Results":[{"Target":"x"},{"Target":"y","Vulnerabilities":{}}]}"#,
+        ] {
+            assert!(lire_rapport(json).is_none(), "{json}");
+        }
     }
 
     /// Posée dans le processus relancé par l'essai V-3 : « releve » (`relever`) ou « cli » (`images_par_la_cli`).
