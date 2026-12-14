@@ -416,7 +416,18 @@ fn est_un_courriel(m: &Message, octets: &[u8]) -> bool {
 
 /// Les moteurs qui n'ont pas pu tout vérifier d'une pièce, nommés une fois parmi les manques : une analyse impossible,
 /// ou un suspect auquel une partie ou une source attendue manquait (le signe ne fait pas taire le manque).
-fn manques_des_moteurs(c: &mut Constats) {
+fn manques_des_moteurs(c: &mut Constats, nettoyage: &std::io::Result<()>) {
+    if nettoyage.is_err() {
+        // Le verdict ne montre que les quatre premiers manques. Un résidu possible doit toujours être visible.
+        c.manques.insert(
+            0,
+            tr!(
+                "le nettoyage du dossier temporaire (des copies de pièces jointes peuvent rester sur le disque)",
+                "temporary folder cleanup (attachment copies may remain on disk)"
+            )
+            .into(),
+        );
+    }
     for p in &c.pieces {
         for (moteur, e) in &p.moteurs {
             let manque = match e {
@@ -893,14 +904,14 @@ pub fn verifier(fichier: Option<&Path>) {
                     crate::protection::yara::examiner,
                     crate::protection::antivirus::examinateur(),
                 );
-                pieces::passer_aux_moteurs(dossier, &mut c.pieces, &contenus, &mut moteurs);
+                let nettoyage = pieces::passer_aux_moteurs(&dossier, &mut c.pieces, &contenus, &mut moteurs);
+                manques_des_moteurs(&mut c, &nettoyage);
             }
             Err(e) => c.manques.push(trf!(
                 "l'analyse des pièces jointes (dossier jetable impossible : {e})",
                 "the attachments scan (disposable folder impossible: {e})"
             )),
         }
-        manques_des_moteurs(&mut c);
     }
     afficher_pieces(&c);
 
@@ -1038,6 +1049,19 @@ pub(crate) fn corpus(e: &crate::modele::corpus::Entree) -> Vec<crate::machine::C
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nettoyage_dans_le_verdict() {
+        let mut c = Constats {
+            manques: vec!["autre".into(); 5],
+            ..Constats::default()
+        };
+        let motif = tr!("nettoyage", "cleanup");
+        manques_des_moteurs(&mut c, &Ok(()));
+        assert_eq!(c.manques.len(), 5);
+        manques_des_moteurs(&mut c, &Err(std::io::ErrorKind::PermissionDenied.into()));
+        assert!(verdict(c.pire(), &c.manques).contains(motif));
+    }
 
     const HAMECON: &str = "Received: from envoi.paypa1-secure.example by mx.example.net\r\n\
 Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=paypa1-secure.example; dkim=none; dmarc=none\r\n\

@@ -144,9 +144,9 @@ mod tests {
                 },
             )],
         });
-        super::super::manques_des_moteurs(&mut c);
+        super::super::manques_des_moteurs(&mut c, &Ok(()));
         assert_eq!(c.manques, ["YARA"]);
-        super::super::manques_des_moteurs(&mut c);
+        super::super::manques_des_moteurs(&mut c, &Ok(()));
         assert_eq!(c.manques, ["YARA"], "nommé une fois");
         let r = resultat(&c, None, debut);
         assert_eq!(r.pire(), Some(Niveau::Moyen));
