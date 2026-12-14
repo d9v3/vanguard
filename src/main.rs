@@ -161,23 +161,29 @@ impl Session {
             .to_string()
     }
 
+    // Le rapport, sa date et son audit décrivent la même tentative. Même un échec
+    // remplace le relevé précédent, qui peut concerner une autre cible.
+    fn retenir_releve(&mut self, resultat: Result<Rapport, String>, du_reseau_local: bool) -> Result<(), String> {
+        self.audit_reseau = None;
+        self.scan_le = None;
+        self.reseau = None;
+        self.reseau = Some(resultat?);
+        self.scan_le = du_reseau_local.then(std::time::Instant::now);
+        Ok(())
+    }
+
     async fn scanner_reseau(&mut self, cible: Option<String>, ports: &str) {
         let du_reseau_local = cible.is_none() && ports == "courants";
-        match reseau::executer(Options::defaut(cible, ports)).await {
-            Ok(r) => {
-                self.reseau = Some(r);
-                self.scan_le = du_reseau_local.then(std::time::Instant::now);
-            }
-            Err(e) => {
-                journal::erreur(crate::compte_rendu::Contexte::ScanReseau, &e);
-                eprintln!(
-                    "{}",
-                    trf!(
-                        "Scan réseau impossible : {e}. Vérifiez que l'ordinateur est relié à un réseau, puis réessayez.",
-                        "Network scan failed: {e}. Check that this computer is on a network, then try again."
-                    )
-                );
-            }
+        let resultat = reseau::executer(Options::defaut(cible, ports)).await;
+        if let Err(e) = self.retenir_releve(resultat, du_reseau_local) {
+            journal::erreur(crate::compte_rendu::Contexte::ScanReseau, &e);
+            eprintln!(
+                "{}",
+                trf!(
+                    "Scan réseau impossible : {e}. Vérifiez que l'ordinateur est relié à un réseau, puis réessayez.",
+                    "Network scan failed: {e}. Check that this computer is on a network, then try again."
+                )
+            );
         }
     }
 
@@ -199,21 +205,16 @@ impl Session {
                 ..Options::defaut(None, "courants")
             };
             crate::progression::etape(0, 1, tr!("Scan du réseau local", "Local network scan"));
-            match reseau::executer(options).await {
-                Ok(r) => {
-                    self.reseau = Some(r);
-                    self.scan_le = Some(std::time::Instant::now());
+            let resultat = reseau::executer(options).await;
+            if let Err(e) = self.retenir_releve(resultat, true) {
+                journal::erreur(crate::compte_rendu::Contexte::AuditReseau, &e);
+                let a = audit::AuditReseau::sans_reseau(&e);
+                audit::rendre(&a, json);
+                self.audit_reseau = Some(a);
+                if html {
+                    rapport::ouvrir(None, None, self.audit_reseau.as_ref());
                 }
-                Err(e) => {
-                    journal::erreur(crate::compte_rendu::Contexte::AuditReseau, &e);
-                    let a = audit::AuditReseau::sans_reseau(&e);
-                    audit::rendre(&a, json);
-                    self.audit_reseau = Some(a);
-                    if html {
-                        rapport::ouvrir(None, None, self.audit_reseau.as_ref());
-                    }
-                    return;
-                }
+                return;
             }
         }
         let Some(scan) = &self.reseau else { return };
@@ -1222,4 +1223,32 @@ async fn main() {
     machine::attendre_ouvertures();
     // Les événements remis faute de verrou du journal, écrits avant que la commande ne parte avec eux.
     modele::journal::ecrire_differes();
+}
+
+#[test]
+fn releve_de_session_remplace_meme_en_cas_dechec() {
+    let rapport = || Rapport {
+        reseau: "exemple".into(),
+        nom_reseau: None,
+        absents: Vec::new(),
+        duree_s: 0.0,
+        score_global: 80,
+        note: "essai",
+        hotes: Vec::new(),
+        upnp: None,
+        empoisonnement: None,
+        carnet_non_cru: None,
+    };
+    for local in [true, false] {
+        let mut session = Session::default();
+        session.retenir_releve(Ok(rapport()), local).unwrap();
+        assert!(session.reseau.is_some());
+        assert_eq!(session.scan_le.is_some(), local);
+        session.audit_reseau = Some(audit::AuditReseau::sans_reseau("essai"));
+        assert!(session.retenir_releve(Err("échec".into()), true).is_err());
+        assert!(session.reseau.is_none() && session.scan_le.is_none() && session.audit_reseau.is_none());
+        session.audit_reseau = Some(audit::AuditReseau::sans_reseau("essai"));
+        session.retenir_releve(Ok(rapport()), true).unwrap();
+        assert!(session.audit_reseau.is_none());
+    }
 }
