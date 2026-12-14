@@ -99,7 +99,12 @@ pub(super) fn plan(etapes: &[Etape], a: &Avant, bloquer_possible: bool) -> Vec<(
 
 /// Un geste prévu avec Bloquer peut précéder son résultat dans la suite. Aucune coche sur la seule
 /// promesse du plan, même si « Prévenir » tombe entre les deux.
-fn lie_a_bloquer(e: Etape, bloque: Option<&Result<gestes::Fait, String>>, releve: Option<ReleveBlocage>) -> Issue {
+fn lie_a_bloquer(
+    e: Etape,
+    bloque: Option<&Result<gestes::Fait, String>>,
+    releve: Option<ReleveBlocage>,
+    traite: bool,
+) -> Issue {
     let Some(fait) = bloque else {
         return Issue::Saute(tr!("en attente de Bloquer", "waiting for Block").into());
     };
@@ -111,18 +116,24 @@ fn lie_a_bloquer(e: Etape, bloque: Option<&Result<gestes::Fait, String>>, releve
         };
     }
     match fait {
-        Ok(f) if f.verifie => Issue::AvecBloquer(tr!("traité avec Bloquer", "handled by Block").into()),
+        Ok(f) if traite && f.verifie => Issue::AvecBloquer(tr!("traité avec Bloquer", "handled by Block").into()),
         _ => Issue::Echoue(tr!("coupure non confirmée", "cut not confirmed").into()),
     }
 }
 
-fn apres_blocage(e: Etape, cible: Cible, bloque: Option<&Result<gestes::Fait, String>>, raison: &str) -> Issue {
+fn apres_blocage(
+    e: Etape,
+    cible: Cible,
+    bloque: Option<&Result<gestes::Fait, String>>,
+    raison: &str,
+    traite: bool,
+) -> Issue {
     let raison = if matches!(e, Etape::Suspendre | Etape::CouperReseau)
         && matches!(cible, Cible::Programme { en_marche: true, .. })
         && let Some(resultat) = bloque
     {
         match resultat {
-            Ok(f) if f.verifie => tr!("programme terminé", "program ended"),
+            Ok(f) if traite && f.verifie => tr!("programme terminé", "program ended"),
             _ => tr!(
                 "arrêt non confirmé, geste non tenté",
                 "stop unconfirmed, action not attempted"
@@ -147,6 +158,7 @@ pub(super) fn derouler(
 ) -> Deroule {
     let releve = avant(m);
     let plan = plan(etapes, &releve, pret.is_ok());
+    let traite = pret.as_ref().is_ok_and(Pret::traite_connexions);
     let mut pret = Some(pret);
     let mut d = Deroule {
         issues: Vec::with_capacity(plan.len()),
@@ -158,8 +170,8 @@ pub(super) fn derouler(
     let mut preuve = None;
     for &(e, ref p) in &plan {
         let issue = match p {
-            Plan::SansObjet(r) => apres_blocage(e, releve.cible, d.bloque.as_ref(), r),
-            Plan::AvecBloquer(_) => lie_a_bloquer(e, d.bloque.as_ref(), preuve),
+            Plan::SansObjet(r) => apres_blocage(e, releve.cible, d.bloque.as_ref(), r, traite),
+            Plan::AvecBloquer(_) => lie_a_bloquer(e, d.bloque.as_ref(), preuve, traite),
             Plan::Faire => match e {
                 Etape::Suspendre => suspendre(m, ctx, automatique),
                 Etape::CouperConnexions => couper(m, ctx, automatique),
@@ -190,7 +202,7 @@ pub(super) fn derouler(
                     // Reprendre les seules lignes en attente, sans refaire aucun geste.
                     for ((_, planifie), (etape, ligne)) in plan.iter().zip(&mut d.issues) {
                         if matches!(planifie, Plan::AvecBloquer(_)) {
-                            *ligne = lie_a_bloquer(*etape, Some(&fait), preuve);
+                            *ligne = lie_a_bloquer(*etape, Some(&fait), preuve, traite);
                         }
                     }
                     d.bloque = Some(fait);
@@ -428,12 +440,23 @@ mod tests {
             verifie: true,
         });
         let coupe = Etape::CouperConnexions;
-        assert!(!lie_a_bloquer(coupe, None, None).ligne(coupe).contains('✔'));
+        assert!(!lie_a_bloquer(coupe, None, None, true).ligne(coupe).contains('✔'));
         for resultat in [&refus, &incertain] {
-            assert!(matches!(lie_a_bloquer(coupe, Some(resultat), None), Issue::Echoue(_)));
+            assert!(matches!(
+                lie_a_bloquer(coupe, Some(resultat), None, true),
+                Issue::Echoue(_)
+            ));
         }
-        assert!(matches!(lie_a_bloquer(coupe, Some(&fait), None), Issue::AvecBloquer(_)));
-        let preuve = |r, p| lie_a_bloquer(Etape::Preuve, Some(r), Some(p));
+        assert!(matches!(
+            lie_a_bloquer(coupe, Some(&fait), None, true),
+            Issue::AvecBloquer(_)
+        ));
+        // Une quarantaine seule ne dit rien de l'arrêt du processus.
+        assert!(matches!(
+            lie_a_bloquer(coupe, Some(&fait), None, false),
+            Issue::Echoue(_)
+        ));
+        let preuve = |r, p| lie_a_bloquer(Etape::Preuve, Some(r), Some(p), true);
         assert!(matches!(preuve(&refus, ReleveBlocage::Note), Issue::AvecBloquer(_)));
         assert!(matches!(preuve(&fait, ReleveBlocage::SansObjet), Issue::Saute(_)));
         assert!(matches!(preuve(&fait, ReleveBlocage::Incomplet), Issue::Echoue(_)));
@@ -442,9 +465,10 @@ mod tests {
             empreinte: false,
         };
         for e in [Etape::Suspendre, Etape::CouperReseau] {
-            let manque = apres_blocage(e, prog, Some(&refus), "avant");
+            let manque = apres_blocage(e, prog, Some(&refus), "avant", true);
             assert!(matches!(manque, Issue::Saute(ref t) if t.contains(tr!("non confirmé", "unconfirmed"))));
-            assert_ne!(manque, apres_blocage(e, prog, Some(&fait), "avant"));
+            assert_ne!(manque, apres_blocage(e, prog, Some(&fait), "avant", true));
+            assert_eq!(manque, apres_blocage(e, prog, Some(&fait), "avant", false));
         }
     }
 

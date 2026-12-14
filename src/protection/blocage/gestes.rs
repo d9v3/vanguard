@@ -65,6 +65,11 @@ pub(crate) struct Pret {
 }
 
 impl Pret {
+    /// Un programme peut être mis en quarantaine sans qu'un arrêt ait pu être préparé.
+    pub(super) fn traite_connexions(&self) -> bool {
+        !self.apres.is_empty() || matches!(self.faire, Faire::Programme { arret: Some(_), .. })
+    }
+
     /// Une signature illisible attend la confirmation de la personne (choix 3.1) : le menu des gestes le dit.
     pub(crate) fn confirmera(&self) -> bool {
         let a = [gardes::etape_confirmera(false), gardes::etape_confirmera(true)];
