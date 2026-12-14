@@ -8,7 +8,9 @@
 
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
-use super::{CAT, Etat, Reference, comparer, douteuse};
+#[cfg(test)]
+use super::Etat;
+use super::{CAT, Lecture, Reference, comparer, douteuse, reserves};
 use crate::machine::{Constat, alerte, impossible_par, ok};
 use crate::modele::resultat::{Couverture, Resultat, nom_pour_cle, nom_sans_piege};
 use crate::modele::{Objet, Raison};
@@ -24,10 +26,6 @@ pub(crate) const ID: &str = "PRO-INT-001";
 const FICHIERS_MONTRES: usize = 20;
 
 type Debut = (chrono::DateTime<chrono::Utc>, std::time::Instant);
-
-/// Ce qu'on lit de l'ordinateur, seulement s'il y a une référence à quoi comparer : les empreintes actuelles, et les
-/// dossiers suivis qui existent mais ne se listent pas.
-pub(super) type Lecture = (Etat, Vec<String>);
 
 /// Le résultat d'après la référence retrouvée et l'état actuel (lu par `lire`, seulement s'il y a de quoi comparer).
 pub(super) fn resultat(reference: Reference, lire: impl FnOnce() -> Lecture, debut: Debut) -> Resultat {
@@ -78,25 +76,9 @@ fn juger(reference: Reference, lire: impl FnOnce() -> Lecture) -> (Vec<Constat>,
             );
         }
     };
-    let (actuel, dossiers_illisibles) = lire();
-    let mut non_verifies = Vec::new();
-    // Comparés par leur contenu : les seuls qui comptent comme vérifiés.
-    let lus = actuel.values().filter(|h| h.starts_with("b3:")).count();
-    let par_date = actuel.len().saturating_sub(lus);
-    if par_date > 0 {
-        non_verifies.push(trf!(
-            "{} fichier(s) illisible(s) sans droits root : seules leur taille et leur date sont comparées",
-            "{} file(s) unreadable without root rights: only their size and date are compared",
-            par_date
-        ));
-    }
-    for d in &dossiers_illisibles {
-        non_verifies.push(trf!(
-            "dossier illisible sans droits root, ses fichiers ne sont pas comparés : {}",
-            "folder unreadable without root rights, its files are not compared: {}",
-            nom_sans_piege(d, 120)
-        ));
-    }
+    let (actuel, illisibles) = lire();
+    let e = comparer(&reference, &actuel, &illisibles);
+    let mut non_verifies = reserves(&e, &illisibles);
     if adoptee {
         non_verifies.push(
             tr!(
@@ -106,7 +88,6 @@ fn juger(reference: Reference, lire: impl FnOnce() -> Lecture) -> (Vec<Constat>,
             .to_string(),
         );
     }
-    let e = comparer(&reference, &actuel);
     let mut constats: Vec<Constat> = Vec::new();
     let changes = e
         .modifies
@@ -149,17 +130,17 @@ fn juger(reference: Reference, lire: impl FnOnce() -> Lecture) -> (Vec<Constat>,
                 "Normal after a system update; otherwise, worth a look. After a look, the reference is remade from the menu."
             ),
         ));
-    } else if lus > 0 {
+    } else if e.compares > 0 {
         constats.push(ok(
             CAT,
             trf!(
                 "{} fichiers critiques identiques à la référence.",
                 "{} critical files identical to the reference.",
-                actuel.len()
+                e.compares
             ),
         ));
     }
-    let verifies = u32::try_from(lus).unwrap_or(u32::MAX);
+    let verifies = u32::try_from(e.compares).unwrap_or(u32::MAX);
     (constats, Couverture { verifies, non_verifies })
 }
 
@@ -296,5 +277,46 @@ mod tests {
         let r = super::super::examiner_dans(&dossier, || (etat(&[("/etc/hosts", "b3:ff")]), vec![]), debut());
         assert_eq!(r.verdict(), "probleme");
         assert_eq!(std::fs::read(dossier.join(crate::sceau::INTEGRITE)).unwrap(), avant);
+    }
+
+    #[test]
+    fn dossier_refuse_et_ancien_enfant() {
+        let reference = etat(&[("D/a", "b3:aa"), ("D2/b", "b3:bb")]);
+        let r = resultat(
+            Reference::Valable(reference),
+            || (Etat::new(), vec!["D".into()]),
+            debut(),
+        );
+        assert_eq!(r.verdict(), "probleme");
+        assert!(!r.constats.iter().any(|c| c.message.contains("D/a")));
+        assert!(r.constats.iter().any(|c| c.message.contains("D2/b")));
+    }
+
+    #[test]
+    fn identiques_seulement_par_contenu() {
+        let e = etat(&[("a", "b3:aa"), ("b", "meta:1:1")]);
+        let r = resultat(Reference::Valable(e.clone()), || (e, vec![]), debut());
+        assert_eq!(r.couverture.verifies, 1);
+        assert!(r.constats.iter().any(|c| c.message.starts_with("1 ")));
+    }
+
+    #[test]
+    fn changement_de_methode_seul() {
+        for (avant, apres) in [("b3:aa", "meta:1:1"), ("meta:1:1", "b3:aa")] {
+            let r = resultat(
+                Reference::Valable(etat(&[("a", avant)])),
+                || (etat(&[("a", apres)]), vec![]),
+                debut(),
+            );
+            assert_eq!(r.verdict(), "non-verifie");
+            assert_eq!(r.couverture.verifies, 0);
+            assert_eq!(r.constats, Vec::<crate::modele::resultat::ConstatEcrit>::new());
+            assert!(
+                r.couverture
+                    .non_verifies
+                    .iter()
+                    .any(|m| m.contains("Méthode de lecture"))
+            );
+        }
     }
 }
