@@ -33,9 +33,36 @@ pub(crate) fn lieu_suspect(programme: &str) -> bool {
     .any(|d| bas.contains(d))
 }
 
-fn afficher(titre_appareil: &str, usages: &[Usage]) {
+/// Une lecture incomplète peut avoir trouvé des programmes. Ne jamais en déduire qu'il n'y en a aucun.
+#[derive(Debug, Default)]
+struct Lecture {
+    usages: Vec<Usage>,
+    complete: bool,
+}
+
+impl Lecture {
+    fn liste(&self) -> Option<&[Usage]> {
+        (self.complete || !self.usages.is_empty()).then_some(&self.usages)
+    }
+}
+
+#[cfg(windows)]
+fn relever() -> (Lecture, Lecture) {
+    let lire = |appareil| usages_windows(windows::consentement(false, appareil).ok());
+    (lire("webcam"), lire("microphone"))
+}
+
+#[cfg(target_os = "linux")]
+fn relever() -> (Lecture, Lecture) {
+    (linux::camera(), linux::micro())
+}
+
+fn afficher(titre_appareil: &str, lecture: &Lecture, manque: &str) {
     section(titre_appareil);
-    if usages.is_empty() {
+    let usages = &lecture.usages;
+    if !lecture.complete {
+        afficher_aligne("  ? ", manque, 4, GRIS);
+    } else if usages.is_empty() {
         trp!("  {GRIS}Aucun programme.{RESET}", "  {GRIS}No program.{RESET}");
         return;
     }
@@ -61,8 +88,8 @@ fn afficher(titre_appareil: &str, usages: &[Usage]) {
     }
     if usages.len() > 15 {
         trp!(
-            "  {GRIS}… et {} autre(s), plus anciens.{RESET}",
-            "  {GRIS}… and {} more, older.{RESET}",
+            "  {GRIS}… et {} autre(s).{RESET}",
+            "  {GRIS}… and {} more.{RESET}",
             usages.len().saturating_sub(15)
         );
     }
@@ -74,35 +101,35 @@ pub fn afficher_tout() {
         "Caméra et micro : qui s'en sert ?",
         "Camera and microphone: who uses them?"
     ));
+    #[cfg(any(windows, target_os = "linux"))]
+    let (camera, micro) = relever();
     #[cfg(windows)]
     {
-        let (camera, micro) = (windows::lire("webcam"), windows::lire("microphone"));
-        afficher(tr!("CAMÉRA", "CAMERA"), &camera);
-        afficher(tr!("MICRO", "MICROPHONE"), &micro);
-        conclure(camera.iter().chain(&micro));
+        let manque = tr!(
+            "Lecture incomplète du registre de ce compte. Usage non vérifié.",
+            "This account's registry could not be read in full. Use not verified."
+        );
+        afficher(tr!("CAMÉRA", "CAMERA"), &camera, manque);
+        afficher(tr!("MICRO", "MICROPHONE"), &micro, manque);
     }
     #[cfg(target_os = "linux")]
     {
-        let camera = linux::camera();
-        let micro = linux::micro();
-        if let Some(c) = &camera {
-            afficher(tr!("CAMÉRA, EN CE MOMENT", "CAMERA, RIGHT NOW"), c);
-        } else {
-            section(tr!("CAMÉRA, EN CE MOMENT", "CAMERA, RIGHT NOW"));
-            trp!(
-                "  {GRIS}Impossible de lire les processus (/proc) : rien n'est conclu.{RESET}",
-                "  {GRIS}Could not read the processes (/proc): nothing is concluded.{RESET}"
-            );
-        }
-        if let Some(m) = &micro {
-            afficher(tr!("MICRO, EN CE MOMENT", "MICROPHONE, RIGHT NOW"), m);
-        } else {
-            section(tr!("MICRO, EN CE MOMENT", "MICROPHONE, RIGHT NOW"));
-            trp!(
-                "  {GRIS}Impossible de lire les flux du micro (pactl absent ou serveur de son muet) : rien n'est conclu.{RESET}",
-                "  {GRIS}Could not read the microphone streams (pactl missing or sound server silent): nothing is concluded.{RESET}"
-            );
-        }
+        afficher(
+            tr!("CAMÉRA, EN CE MOMENT", "CAMERA, RIGHT NOW"),
+            &camera,
+            tr!(
+                "Lecture incomplète des processus de ce compte (/proc). Usage non vérifié.",
+                "Could not check all processes for this account (/proc). Use not verified."
+            ),
+        );
+        afficher(
+            tr!("MICRO, EN CE MOMENT", "MICROPHONE, RIGHT NOW"),
+            &micro,
+            tr!(
+                "Impossible de lire tous les flux du micro avec pactl. Usage non vérifié.",
+                "Could not read all microphone streams with pactl. Use not verified."
+            ),
+        );
         println!();
         for l in envelopper(
             tr!(
@@ -113,38 +140,24 @@ pub fn afficher_tout() {
         ) {
             println!("  {GRIS}{l}{RESET}");
         }
-        // Rien vu, alors qu'une des deux lectures a manqué : non vérifié, jamais « aucun programme ».
-        if camera.iter().chain(&micro).all(Vec::is_empty) && (camera.is_none() || micro.is_none()) {
-            println!();
-            trp!(
-                "  {GRIS}Rien vu, mais tout n'a pas pu être lu : non vérifié. Rien n'a été changé.{RESET}",
-                "  {GRIS}Nothing seen, but not everything could be read: not verified. Nothing was changed.{RESET}"
-            );
-        } else {
-            conclure(camera.iter().flatten().chain(micro.iter().flatten()));
-        }
     }
+    #[cfg(any(windows, target_os = "linux"))]
+    conclure(&camera, &micro);
 }
 
-/// `vanguard camera-micro --json` : la même lecture, en JSON (forme libre, schéma 1), pour la Console de la fenêtre.
-/// Une liste qui n'a pas pu être lue vaut `null` (non vérifié), jamais une liste vide.
+/// Une liste illisible vaut `null`. Si elle est partielle, garder les usages connus et dire le manque.
 pub fn json() {
-    #[cfg(windows)]
-    println!(
-        "{}",
-        vue_json(Some(&windows::lire("webcam")), Some(&windows::lire("microphone")), true)
-    );
-    #[cfg(target_os = "linux")]
-    println!(
-        "{}",
-        vue_json(linux::camera().as_deref(), linux::micro().as_deref(), false)
-    );
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let (camera, micro) = relever();
+        println!("{}", vue_json(&camera, &micro, cfg!(windows)));
+    }
 }
 
 /// La vue JSON : chaque programme (affichable), sa dernière fois, en cours ou non, lancé d'un lieu suspect ; puis ce
 /// qu'il faut en conclure, dans la langue de l'interface. `historique` : Windows (des dates), sinon en ce moment.
 #[cfg(any(windows, target_os = "linux", test))]
-fn vue_json(camera: Option<&[Usage]>, micro: Option<&[Usage]>, historique: bool) -> serde_json::Value {
+fn vue_json(camera: &Lecture, micro: &Lecture, historique: bool) -> serde_json::Value {
     let liste = |u: Option<&[Usage]>| {
         u.map(|l| {
             l.iter()
@@ -159,9 +172,9 @@ fn vue_json(camera: Option<&[Usage]>, micro: Option<&[Usage]>, historique: bool)
                 .collect::<Vec<_>>()
         })
     };
-    let vus: Vec<&Usage> = camera.into_iter().chain(micro).flatten().collect();
+    let vus: Vec<&Usage> = camera.usages.iter().chain(&micro.usages).collect();
     let suspects = vus.iter().filter(|u| lieu_suspect(&u.programme)).count();
-    let tout_lu = camera.is_some() && micro.is_some();
+    let tout_lu = camera.complete && micro.complete;
     let conclusion = if vus.is_empty() && !tout_lu {
         tr!(
             "Rien vu, mais tout n'a pas pu être lu : non vérifié. Rien n'a été changé.",
@@ -183,11 +196,19 @@ fn vue_json(camera: Option<&[Usage]>, micro: Option<&[Usage]>, historique: bool)
             "A program started from a temporary folder or Downloads used the camera or microphone: have the file checked first. Nothing was changed."
         )
     };
+    let conclusion = if !tout_lu && !vus.is_empty() {
+        trf!(
+            "Lecture incomplète. Certains usages restent non vérifiés. {conclusion}",
+            "Incomplete reading. Some uses remain unverified. {conclusion}"
+        )
+    } else {
+        conclusion.to_string()
+    };
     serde_json::json!({
         "schema": 1,
         "historique": historique,
-        "camera": liste(camera),
-        "micro": liste(micro),
+        "camera": liste(camera.liste()),
+        "micro": liste(micro.liste()),
         "tout_lu": tout_lu,
         "suspects": suspects,
         "conclusion": conclusion,
@@ -195,11 +216,16 @@ fn vue_json(camera: Option<&[Usage]>, micro: Option<&[Usage]>, historique: bool)
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-fn conclure<'a>(usages: impl Iterator<Item = &'a Usage>) {
-    let usages: Vec<&Usage> = usages.collect();
+fn conclure(camera: &Lecture, micro: &Lecture) {
+    let usages: Vec<&Usage> = camera.usages.iter().chain(&micro.usages).collect();
     let suspects = usages.iter().filter(|u| lieu_suspect(&u.programme)).count();
     println!();
-    if usages.is_empty() {
+    if usages.is_empty() && !(camera.complete && micro.complete) {
+        trp!(
+            "  {GRIS}Lecture incomplète. Usage non vérifié. Rien n'a été changé.{RESET}",
+            "  {GRIS}Incomplete reading. Use not verified. Nothing was changed.{RESET}"
+        );
+    } else if usages.is_empty() {
         trp!(
             "  {VERT}✔{RESET} Aucun programme ne s'en sert. Rien n'a été changé.",
             "  {VERT}✔{RESET} No program uses them. Nothing was changed."
@@ -283,6 +309,14 @@ pub(crate) struct Consentement {
     /// La même chose pour les programmes classiques (sous-clé « NonPackaged »).
     pub(crate) hors_store: Option<String>,
     pub(crate) entrees: Vec<Entree>,
+    pub(crate) incomplet: bool,
+}
+
+#[cfg(any(windows, test))]
+impl Consentement {
+    pub(crate) fn incomplet(&self) -> bool {
+        self.incomplet || self.entrees.iter().any(|e| e.usage.is_none())
+    }
 }
 
 /// Une application notée sous la capacité.
@@ -293,131 +327,217 @@ pub(crate) struct Entree {
     pub(crate) nom: String,
     /// « Allow » ou « Deny » ; les programmes classiques n'en ont souvent pas.
     pub(crate) valeur: Option<String>,
-    /// FILETIME du dernier début et de la dernière fin d'usage (0 : jamais).
-    pub(crate) debut: u64,
-    pub(crate) fin: u64,
+    /// FILETIME du début et de la fin. (0, 0) si jamais utilisé, None si illisible.
+    pub(crate) usage: Option<(u64, u64)>,
     pub(crate) hors_store: bool,
+}
+
+/// Une fin absente ou illisible ne prouve pas que le programme utilise encore l'appareil.
+#[cfg(any(windows, test))]
+fn dates(debut: std::io::Result<u64>, fin: std::io::Result<u64>) -> Option<(u64, u64)> {
+    use std::io::ErrorKind::NotFound;
+    match (debut, fin) {
+        (Ok(d), Ok(f)) if d != 0 || f == 0 => Some((d, f)),
+        (Err(d), Err(f)) if d.kind() == NotFound && f.kind() == NotFound => Some((0, 0)),
+        _ => None,
+    }
+}
+
+#[cfg(any(windows, test))]
+fn usages_windows(compte: Option<Consentement>) -> Lecture {
+    let Some(c) = compte else { return Lecture::default() };
+    let complete = !c.incomplet();
+    let entrees: Vec<_> = c
+        .entrees
+        .into_iter()
+        .filter_map(|e| {
+            let (debut, fin) = e.usage?;
+            Some((e.nom, debut, fin))
+        })
+        .collect();
+    Lecture {
+        usages: juger_windows(&entrees),
+        complete,
+    }
 }
 
 #[cfg(windows)]
 pub(crate) mod windows {
-    use super::{Consentement, Entree};
+    use super::{Consentement, Entree, dates};
     use winreg::RegKey;
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
-    /// La capacité dans le registre de ce compte (`machine` faux) ou de tout l'ordinateur ; `None` : clé absente ou
-    /// illisible. Les applications du Store, puis les autres (« NonPackaged »).
-    pub(crate) fn consentement(machine: bool, capacite: &str) -> Option<Consentement> {
-        let ruche = RegKey::predef(if machine { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER });
-        let racine = ruche
-            .open_subkey(format!(
-                r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{capacite}"
-            ))
-            .ok()?;
-        let mut c = Consentement {
-            global: racine.get_value("Value").ok(),
-            ..Consentement::default()
-        };
-        let mut lire_cle = |cle: &RegKey, hors_store: bool| {
-            for nom in cle.enum_keys().flatten() {
-                if nom == "NonPackaged" {
-                    continue;
-                }
-                if let Ok(k) = cle.open_subkey(&nom) {
-                    c.entrees.push(Entree {
-                        valeur: k.get_value("Value").ok(),
-                        debut: k.get_value("LastUsedTimeStart").unwrap_or(0),
-                        fin: k.get_value("LastUsedTimeStop").unwrap_or(0),
-                        nom,
-                        hors_store,
-                    });
-                }
+    /// Les valeurs facultatives ne sont pas toujours présentes, même sous une clé lisible.
+    fn facultatif<T>(r: std::io::Result<T>, incomplet: &mut bool) -> Option<T> {
+        match r {
+            Ok(v) => Some(v),
+            Err(e) => {
+                *incomplet |= e.kind() != std::io::ErrorKind::NotFound;
+                None
             }
-        };
-        lire_cle(&racine, false);
-        let hors_store = racine.open_subkey("NonPackaged").ok();
-        if let Some(h) = &hors_store {
-            lire_cle(h, true);
         }
-        c.hors_store = hors_store.and_then(|h| h.get_value("Value").ok());
-        Some(c)
     }
 
-    /// `webcam` ou `microphone`, pour ce compte.
-    pub(super) fn lire(appareil: &str) -> Vec<super::Usage> {
-        let entrees: Vec<(String, u64, u64)> = consentement(false, appareil)
-            .map_or_default(|c| c.entrees.into_iter().map(|e| (e.nom, e.debut, e.fin)).collect());
-        super::juger_windows(&entrees)
+    fn lire_cle(c: &mut Consentement, cle: &RegKey, hors_store: bool) {
+        for nom in cle.enum_keys() {
+            let Ok(nom) = nom else {
+                c.incomplet = true;
+                continue;
+            };
+            if !hors_store && nom == "NonPackaged" {
+                continue;
+            }
+            let Ok(k) = cle.open_subkey(&nom) else {
+                c.incomplet = true;
+                continue;
+            };
+            c.entrees.push(Entree {
+                valeur: facultatif(k.get_value("Value"), &mut c.incomplet),
+                usage: dates(k.get_value("LastUsedTimeStart"), k.get_value("LastUsedTimeStop")),
+                nom,
+                hors_store,
+            });
+        }
+    }
+
+    /// La capacité de ce compte (HKCU) ou de tout l'ordinateur (HKLM).
+    pub(crate) fn consentement(machine: bool, capacite: &str) -> std::io::Result<Consentement> {
+        let ruche = RegKey::predef(if machine { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER });
+        let racine = ruche.open_subkey(format!(
+            r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{capacite}"
+        ))?;
+        let mut c = Consentement::default();
+        c.global = facultatif(racine.get_value("Value"), &mut c.incomplet);
+        lire_cle(&mut c, &racine, false);
+        if let Some(h) = facultatif(racine.open_subkey("NonPackaged"), &mut c.incomplet) {
+            lire_cle(&mut c, &h, true);
+            c.hors_store = facultatif(h.get_value("Value"), &mut c.incomplet);
+        }
+        Ok(c)
     }
 }
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::Usage;
+    use super::{Lecture, Usage};
+    use std::io::{ErrorKind, Result};
+    use std::os::unix::fs::MetadataExt;
 
-    /// Les programmes de ce compte qui tiennent un /dev/video* ouvert ; `None` : /proc illisible (la liste vide
-    /// d'avant passait pour « personne »).
-    pub(super) fn camera() -> Option<Vec<Usage>> {
-        let mut noms: Vec<String> = Vec::new();
-        for pid in crate::socle::processus::pids()? {
-            let tient = std::fs::read_dir(format!("/proc/{pid}/fd"))
-                .into_iter()
-                .flatten()
-                .flatten()
-                .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|l| l.to_string_lossy().starts_with("/dev/video")));
-            if tient {
-                let nom = crate::socle::processus::nom_court(pid).unwrap_or_default();
-                let nom = format!("{} ({pid})", nom.trim());
-                if !noms.contains(&nom) {
-                    noms.push(nom);
-                }
+    /// Un descripteur refermé ou un processus terminé pendant la lecture n'est pas un refus.
+    pub(super) fn tient_camera(fichiers: Result<std::fs::ReadDir>) -> Result<bool> {
+        let mut erreur = None;
+        for fd in fichiers? {
+            match fd.and_then(|f| std::fs::read_link(f.path())) {
+                Ok(lien) if lien.as_os_str().as_encoded_bytes().starts_with(b"/dev/video") => return Ok(true),
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => erreur = Some(e),
             }
         }
-        Some(
-            noms.into_iter()
-                .map(|programme| Usage {
-                    programme,
-                    dernier: None,
-                    en_cours: true,
-                })
-                .collect(),
+        erreur.map_or(Ok(false), Err)
+    }
+
+    fn examiner(dossier: &std::path::Path) -> Result<bool> {
+        if dossier.metadata()?.uid() != crate::socle::euid() {
+            return Ok(false);
+        }
+        tient_camera(std::fs::read_dir(dossier.join("fd")))
+    }
+
+    pub(super) fn relever_camera(
+        pids: Option<Vec<u32>>,
+        examiner: impl Fn(u32) -> Result<bool>,
+        nom: impl Fn(u32) -> Option<String>,
+    ) -> Lecture {
+        let Some(pids) = pids else { return Lecture::default() };
+        let mut lecture = Lecture {
+            usages: Vec::new(),
+            complete: true,
+        };
+        for pid in pids {
+            match examiner(pid) {
+                Ok(true) => {
+                    let programme = nom(pid).map_or_else(|| format!("PID {pid}"), |n| format!("{} ({pid})", n.trim()));
+                    lecture.usages.push(Usage {
+                        programme,
+                        dernier: None,
+                        en_cours: true,
+                    });
+                }
+                Ok(false) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(_) => lecture.complete = false,
+            }
+        }
+        lecture
+    }
+
+    pub(super) fn camera() -> Lecture {
+        relever_camera(
+            crate::socle::processus::pids(),
+            |pid| examiner(std::path::Path::new(&format!("/proc/{pid}"))),
+            crate::socle::processus::nom_court,
         )
     }
 
-    /// Les flux d'enregistrement en cours (pactl, que PipeWire comprend aussi) ; `None` : illisible.
-    pub(super) fn micro() -> Option<Vec<Usage>> {
-        let r = crate::commande::lancer_en_anglais(
+    pub(super) fn micro() -> Lecture {
+        crate::commande::lancer_en_anglais(
             crate::commande::par_le_systeme("pactl").args(["list", "source-outputs"]),
             5,
-        )?;
-        (r.code == Some(0)).then(|| super::lire_pactl(&r.sortie))
+        )
+        .filter(|r| r.code == Some(0))
+        .map(|r| super::lire_pactl(&r.sortie))
+        .unwrap_or_default()
     }
 }
 
-/// `pactl list source-outputs` : un bloc « Source Output #N » par flux, avec application.name et
-/// application.process.binary.
+/// Un en-tête en début de ligne par flux. Un nom d'application peut lui-même contenir « Source Output # ».
 #[cfg(any(target_os = "linux", test))]
-fn lire_pactl(texte: &str) -> Vec<Usage> {
-    let valeur = |bloc: &str, cle: &str| {
-        bloc.lines().find_map(|l| {
-            let (k, v) = l.trim().split_once(" = ")?;
-            (k == cle).then(|| v.trim().trim_matches('"').to_string())
-        })
+fn lire_pactl(texte: &str) -> Lecture {
+    let mut lecture = Lecture {
+        usages: Vec::new(),
+        complete: true,
     };
-    let mut usages: Vec<Usage> = Vec::new();
-    for bloc in texte.split("Source Output #").skip(1) {
-        let nom = valeur(bloc, "application.process.binary")
-            .or_else(|| valeur(bloc, "application.name"))
-            .unwrap_or_else(|| tr!("programme inconnu", "unknown program").to_string());
-        if !usages.iter().any(|u| u.programme == nom) {
-            usages.push(Usage {
-                programme: nom,
+    let mut lignes = texte.lines().peekable();
+    while let Some(entete) = lignes.next() {
+        if entete.trim().is_empty() {
+            continue;
+        }
+        if entete
+            .strip_prefix("Source Output #")
+            .and_then(|n| n.trim_end().parse::<u32>().ok())
+            .is_none()
+        {
+            lecture.complete = false;
+            continue;
+        }
+        let mut nom = None;
+        let mut binaire = None;
+        while let Some(ligne) = lignes.next_if(|l| l.is_empty() || l.starts_with(char::is_whitespace)) {
+            let Some((cle, valeur)) = ligne.trim().split_once(" = ") else {
+                continue;
+            };
+            let valeur = valeur.trim().trim_matches('"');
+            if !valeur.is_empty() {
+                match cle {
+                    "application.process.binary" => binaire = Some(valeur),
+                    "application.name" => nom = Some(valeur),
+                    _ => {}
+                }
+            }
+        }
+        let programme = binaire
+            .or(nom)
+            .unwrap_or_else(|| tr!("programme inconnu", "unknown program"));
+        if !lecture.usages.iter().any(|u| u.programme == programme) {
+            lecture.usages.push(Usage {
+                programme: programme.to_string(),
                 dernier: None,
                 en_cours: true,
             });
         }
     }
-    usages
+    lecture
 }
 
 #[allow(
@@ -435,13 +555,24 @@ mod tests {
             dernier: None,
             en_cours: true,
         };
-        let v = super::vue_json(None, Some(&[]), false);
+        let vide = Lecture {
+            usages: vec![],
+            complete: true,
+        };
+        let v = super::vue_json(&Lecture::default(), &vide, false);
         assert!(v["camera"].is_null() && v["tout_lu"] == false);
         assert!(
             v["conclusion"].as_str().unwrap().contains("non vérifié")
                 || v["conclusion"].as_str().unwrap().contains("not verified")
         );
-        let v = super::vue_json(Some(&[u]), Some(&[]), true);
+        let v = super::vue_json(
+            &Lecture {
+                usages: vec![u],
+                complete: true,
+            },
+            &vide,
+            true,
+        );
         assert_eq!(
             (v["suspects"].as_u64(), v["camera"][0]["lieu_suspect"].as_bool()),
             (Some(1), Some(true))
@@ -449,6 +580,78 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn registre_incomplet() {
+        use std::io::ErrorKind::{NotFound, PermissionDenied};
+        let absent = usages_windows(None);
+        let v = vue_json(&absent, &absent, true);
+        assert!(v["camera"].is_null() && v["micro"].is_null() && v["tout_lu"] == false);
+        let vide = usages_windows(Some(Consentement::default()));
+        assert_eq!(vide.liste(), Some([].as_slice()));
+        assert_eq!(vue_json(&vide, &vide, true)["tout_lu"], true);
+        let partiel = usages_windows(Some(Consentement {
+            incomplet: true,
+            ..Consentement::default()
+        }));
+        assert!(partiel.liste().is_none());
+        assert_eq!(dates(Err(NotFound.into()), Err(NotFound.into())), Some((0, 0)));
+        assert_eq!(dates(Ok(42), Err(PermissionDenied.into())), None);
+        assert_eq!(dates(Err(PermissionDenied.into()), Ok(0)), None);
+        assert_eq!(dates(Ok(42), Err(NotFound.into())), None);
+        let entree = |usage| Entree {
+            nom: "Visio".into(),
+            valeur: None,
+            usage,
+            hors_store: false,
+        };
+        let compte = Consentement {
+            entrees: vec![entree(None), entree(dates(Ok(42), Ok(0)))],
+            ..Consentement::default()
+        };
+        let v = vue_json(&usages_windows(Some(compte)), &vide, true);
+        assert_eq!(v["tout_lu"], false);
+        assert_eq!(v["camera"].as_array().unwrap().len(), 1);
+        assert_eq!(v["camera"][0]["en_cours"], true);
+        assert!(
+            v["conclusion"]
+                .as_str()
+                .unwrap()
+                .contains(tr!("incomplète", "Incomplete"))
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn processus_illisible() {
+        use std::io::ErrorKind::{NotFound, PermissionDenied};
+        let examiner = |pid| match pid {
+            42 => linux::tient_camera(Err(PermissionDenied.into())),
+            43 => linux::tient_camera(Err(NotFound.into())),
+            _ => Ok(true),
+        };
+        let relever = |pids| linux::relever_camera(pids, examiner, |_| Some("Visio".into()));
+        assert!(relever(None).liste().is_none());
+        assert!(relever(Some(vec![42])).liste().is_none());
+        assert_eq!(relever(Some(vec![43])).liste(), Some([].as_slice()));
+        let partiel = relever(Some(vec![42, 44]));
+        assert!(!partiel.complete);
+        assert_eq!(partiel.liste().unwrap()[0].programme, "Visio (44)");
+        let v = vue_json(&partiel, &lire_pactl(""), false);
+        assert_eq!(v["tout_lu"], false);
+        assert_eq!(v["camera"][0]["en_cours"], true);
+    }
+
+    #[test]
+    fn flux_inconnu() {
+        assert!(lire_pactl("format inconnu").liste().is_none());
+        assert!(lire_pactl("Source Output #invalide").liste().is_none());
+        assert_eq!(lire_pactl("  \n").liste(), Some([].as_slice()));
+        let flux = lire_pactl("Source Output #4\n\tapplication.name = \"Source Output #11\"\nillisible");
+        assert!(!flux.complete);
+        assert_eq!(flux.usages.len(), 1);
+        assert_eq!(flux.usages[0].programme, "Source Output #11");
+    }
 
     #[test]
     fn historique_de_windows() {
@@ -478,13 +681,15 @@ mod tests {
                       \t\tapplication.process.binary = \"firefox\"\nSource Output #43\n\tProperties:\n\
                       \t\tapplication.name = \"Discord\"\nSource Output #44\n\tProperties:\n\
                       \t\tapplication.process.binary = \"firefox\"\n";
-        let u = lire_pactl(sortie);
+        let flux = lire_pactl(sortie);
+        assert!(flux.complete);
+        let u = flux.usages;
         assert_eq!(
             u.iter().map(|x| x.programme.as_str()).collect::<Vec<_>>(),
             ["firefox", "Discord"]
         );
         assert!(u.iter().all(|x| x.en_cours));
-        assert_eq!(lire_pactl(""), Vec::<Usage>::new());
+        assert_eq!(lire_pactl("").liste(), Some([].as_slice()));
         assert!(lieu_suspect(
             "/home/alice/Téléchargements/x".replace('/', "\\").as_str()
         ));
