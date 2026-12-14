@@ -7,6 +7,7 @@
 use serde::Deserialize;
 
 use super::Texte;
+use super::correction::present;
 use crate::commandes::ChangementCouleurs;
 use crate::couleurs::{Base, Choix, Rgb, Theme, VIFS, lire_hex, lire_vifs, verifier};
 use crate::lanceur::{Fin, Issue};
@@ -128,8 +129,8 @@ impl Lues {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct ChoixBrut {
-    base: Texte,
-    vifs: Texte,
+    base: String,
+    vifs: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -213,15 +214,22 @@ pub enum IssueCouleurs {
     Echec(String),
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
+/// La valeur d'un thème, null pour les couleurs par défaut ou le choix réglé.
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct Reglage(Option<ChoixBrut>);
+
+#[derive(Deserialize)]
 struct IssueBrute {
-    geste: Texte,
-    issue: Texte,
-    raison: Texte,
-    theme: Texte,
-    avant: Option<ChoixBrut>,
-    apres: Option<ChoixBrut>,
+    geste: String,
+    issue: String,
+    raison: String,
+    theme: Option<String>,
+    // Un refus peut omettre ces clés. Pour un succès, seul un null explicite signifie « par défaut ».
+    #[serde(default, deserialize_with = "present")]
+    avant: Option<Reglage>,
+    #[serde(default, deserialize_with = "present")]
+    apres: Option<Reglage>,
 }
 
 /// La dernière ligne d'un changement qui a fini, lue en JSON ; sinon la raison de l'échec à montrer (`None` : une
@@ -257,15 +265,15 @@ enum Dite {
 
 /// L'issue dite par Vanguard pour ce geste-là, avec son code : « fait » seulement avec le code 0, un refus ou un
 /// échec avec un code non nul (et sa raison, nettoyée) ; tout le reste est illisible.
-fn issue_dite(geste: &Texte, attendu: &str, issue: &Texte, raison: &Texte, code: Option<i32>) -> Dite {
-    if geste.as_str() != attendu {
+fn issue_dite(geste: &str, attendu: &str, issue: &str, raison: &str, code: Option<i32>) -> Dite {
+    if geste != attendu {
         return Dite::Illisible;
     }
-    let raison = crate::nettoyage::nom(raison.as_str(), 200);
-    match (issue.as_str(), code) {
-        ("fait", Some(0)) => Dite::Fait,
-        ("refuse", Some(c)) if c != 0 => Dite::Refuse(raison),
-        ("echec", Some(c)) if c != 0 => Dite::Echec(raison),
+    let texte = crate::nettoyage::nom(raison, 200);
+    match (issue, code) {
+        ("fait", Some(0)) if raison.is_empty() => Dite::Fait,
+        ("refuse", Some(c)) if c != 0 && !texte.is_empty() => Dite::Refuse(texte),
+        ("echec", Some(c)) if c != 0 && !texte.is_empty() => Dite::Echec(texte),
         _ => Dite::Illisible,
     }
 }
@@ -294,11 +302,15 @@ pub fn lire_issue(cc: ChangementCouleurs, f: &Fin) -> IssueCouleurs {
         Dite::Echec(r) => return IssueCouleurs::Echec(r),
         Dite::Illisible => return illisible(),
     }
-    let lu = |c: &Option<ChoixBrut>| match c {
+    let lu = |r: &Reglage| match &r.0 {
         None => Some(None),
         Some(c) => choix_de(c, cc.theme).map(Some),
     };
-    match (Theme::lire(b.theme.as_str()), lu(&b.avant), lu(&b.apres)) {
+    match (
+        b.theme.as_deref().and_then(Theme::lire),
+        b.avant.as_ref().and_then(lu),
+        b.apres.as_ref().and_then(lu),
+    ) {
         (Some(t), Some(avant), Some(apres)) if t == cc.theme && apres == cc.choix => {
             IssueCouleurs::Fait { avant, apres }
         }
@@ -317,14 +329,13 @@ pub enum IssueAnimations {
     Echec(String),
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
+#[derive(Deserialize)]
 struct IssueAnimationsBrute {
-    geste: Texte,
-    issue: Texte,
-    raison: Texte,
-    avant: Texte,
-    apres: Texte,
+    geste: String,
+    issue: String,
+    raison: String,
+    avant: Option<String>,
+    apres: Option<String>,
 }
 
 /// Lit l'issue d'un changement des animations, aussi strictement que celle des couleurs : « fait » seulement pour
@@ -346,7 +357,10 @@ pub fn lire_issue_animations(reduites: bool, f: &Fin) -> IssueAnimations {
         Dite::Echec(r) => return IssueAnimations::Echec(r),
         Dite::Illisible => return illisible(),
     }
-    match (animations_de(b.avant.as_str()), animations_de(b.apres.as_str())) {
+    match (
+        b.avant.as_deref().and_then(animations_de),
+        b.apres.as_deref().and_then(animations_de),
+    ) {
         (Some(avant), Some(apres)) if apres == reduites => IssueAnimations::Fait { avant },
         _ => illisible(),
     }
@@ -436,6 +450,98 @@ mod tests {
         }
     }
 
+    const DEFAUT: ChangementCouleurs = ChangementCouleurs {
+        theme: Theme::Sombre,
+        choix: None,
+    };
+    const RETOUR: &str =
+        r#"{"geste":"couleurs","issue":"fait","raison":"","theme":"sombre","avant":null,"apres":null}"#;
+    const ANIMATIONS: &str =
+        r#"{"geste":"animations","issue":"fait","raison":"","avant":"toutes","apres":"reduites","douteux":null}"#;
+
+    #[test]
+    fn avant_et_apres_sont_explicites_meme_pour_le_defaut() {
+        let braise = Choix::du_prereglage(Base::Braise, Theme::Sombre);
+        let mut retour: serde_json::Value = serde_json::from_str(RETOUR).unwrap();
+        retour["avant"] = serde_json::json!({"base":"braise", "vifs":BRAISE});
+        assert_eq!(
+            lire_issue(DEFAUT, &fin(&retour.to_string(), 0)),
+            IssueCouleurs::Fait {
+                avant: Some(braise),
+                apres: None
+            }
+        );
+        for cle in ["avant", "apres"] {
+            let mut tronque = retour.clone();
+            tronque.as_object_mut().unwrap().remove(cle);
+            assert!(
+                matches!(
+                    lire_issue(DEFAUT, &fin(&tronque.to_string(), 0)),
+                    IssueCouleurs::Echec(_)
+                ),
+                "{cle}"
+            );
+        }
+        let mut pose = retour;
+        pose["apres"] = pose["avant"].take();
+        pose.as_object_mut().unwrap().remove("avant");
+        let cc = ChangementCouleurs {
+            choix: Some(braise),
+            ..DEFAUT
+        };
+        assert!(matches!(
+            lire_issue(cc, &fin(&pose.to_string(), 0)),
+            IssueCouleurs::Echec(_)
+        ));
+    }
+
+    #[test]
+    fn les_codes_des_couleurs_ne_se_nettoient_pas() {
+        for mot in ["couleurs", "fait", "sombre", "braise", BRAISE] {
+            let retour = RETOUR.replace(
+                r#""avant":null"#,
+                &format!(r#""avant":{{"base":"braise","vifs":"{BRAISE}"}}"#),
+            );
+            let tordu = retour.replace(mot, &format!(r"\u001b[2K{mot}"));
+            assert!(
+                matches!(lire_issue(DEFAUT, &fin(&tordu, 0)), IssueCouleurs::Echec(_)),
+                "{mot}"
+            );
+        }
+    }
+
+    #[test]
+    fn les_codes_des_animations_ne_se_nettoient_pas() {
+        for mot in ["animations", "fait", "toutes", "reduites"] {
+            let tordu = ANIMATIONS.replace(mot, &format!(r"\u001b[2K{mot}"));
+            assert!(
+                matches!(lire_issue_animations(true, &fin(&tordu, 0)), IssueAnimations::Echec(_)),
+                "{mot}"
+            );
+        }
+    }
+
+    #[test]
+    fn le_succes_et_la_raison_concordent() {
+        for raison in ["refusé", r"\u001b[2K"] {
+            let contredit = |s: &str| s.replace(r#""raison":"""#, &format!(r#""raison":"{raison}""#));
+            assert!(matches!(
+                lire_issue(DEFAUT, &fin(&contredit(RETOUR), 0)),
+                IssueCouleurs::Echec(_)
+            ));
+            assert!(matches!(
+                lire_issue_animations(true, &fin(&contredit(ANIMATIONS), 0)),
+                IssueAnimations::Echec(_)
+            ));
+        }
+        let refus = |s: &str| fin(&s.replace("fait", "refuse"), 1);
+        assert!(matches!(lire_issue(DEFAUT, &refus(RETOUR)), IssueCouleurs::Echec(_)));
+        assert!(matches!(
+            lire_issue_animations(true, &refus(ANIMATIONS)),
+            IssueAnimations::Echec(_)
+        ));
+    }
+
     /// Les animations gardées se relisent strictement : deux mots, sinon rien (la fenêtre garde les siennes) ; leur
     /// issue n'est « faite » que pour ce geste, le code 0 et exactement la valeur demandée.
     #[test]
@@ -453,8 +559,7 @@ mod tests {
             lancement: crate::commandes::Lancement::Animations(true),
             ..fin(sortie, code)
         };
-        let fait =
-            r#"{"geste":"animations","issue":"fait","raison":"","avant":"toutes","apres":"reduites","douteux":null}"#;
+        let fait = ANIMATIONS;
         assert_eq!(
             lire_issue_animations(true, &fin(fait, 0)),
             IssueAnimations::Fait { avant: false }
