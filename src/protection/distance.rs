@@ -391,7 +391,7 @@ fn raisons_du_refus(siens: &[&Trouvaille]) -> Option<String> {
 fn reste_a_la_main(siens: &[&Trouvaille]) -> Option<String> {
     let autre_action = siens
         .iter()
-        .any(|t| !t.retrait.is_empty() || matches!(t.trace, Trace::EnCours { .. }));
+        .any(|t| !t.retrait.is_empty() || matches!(t.trace, Trace::EnCours(_)));
     let mut reste = Vec::new();
     for t in siens {
         if t.a_la_main {
@@ -2564,7 +2564,7 @@ fn suite_du_retrait(
             // Un arrêt confirmé ne dit rien sur la désinstallation. Les autres opérations
             // sont connues par la réussite des commandes, sans nouvel inventaire complet.
             let mut faits = Vec::new();
-            if siens.iter().any(|t| matches!(t.trace, Trace::EnCours { .. })) {
+            if siens.iter().any(|t| matches!(t.trace, Trace::EnCours(_))) {
                 faits.push(tr!("arrêt confirmé", "stop confirmed"));
             }
             for (trace, effet) in [
@@ -3190,7 +3190,7 @@ mod tests {
     fn un_arret_ne_desinstalle_pas() {
         let nom = "Assistance rapide";
         assert!(!suite_du_retrait(nom, Ok(()), Some(false), &[]).contains('✔'));
-        let processus = trouvaille(nom, Trace::EnCours { connecte: false }, None, &[]);
+        let processus = trouvaille(nom, Trace::EnCours(Connexion::NonVue), None, &[]);
         let dit = suite_du_retrait(nom, Ok(()), Some(false), &[&processus]);
         assert_eq!(
             dit,
