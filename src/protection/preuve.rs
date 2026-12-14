@@ -286,7 +286,11 @@ fn connexions_de(p: &mut Preuve, garder: impl Fn(&crate::protection::sortantes::
     let quoi = ("connexions", "connections");
     match crate::protection::sortantes::connexions_vues() {
         Some(liste) => {
+            if liste.reserve().is_some() {
+                p.impossible(quoi, ("lecture partielle", "partial reading"));
+            }
             p.connexions = liste
+                .lignes
                 .iter()
                 .filter(|c| garder(c))
                 .take(CONNEXIONS_MAX)

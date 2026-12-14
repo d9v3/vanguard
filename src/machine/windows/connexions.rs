@@ -24,25 +24,64 @@ const IPV6: u32 = 23;
 #[cfg(windows)]
 pub(crate) fn sockets() -> Option<Vec<Socket>> {
     let mut toutes = Vec::new();
-    for famille in [IPV4, IPV6] {
-        toutes.extend(lire_tcp(&table(true, famille)?, famille == IPV6));
-    }
-    for famille in [IPV4, IPV6] {
-        toutes.extend(lire_udp(&table(false, famille)?, famille == IPV6));
+    for tcp in [true, false] {
+        for famille in [IPV4, IPV6] {
+            let octets = table(tcp, famille)?;
+            let lues = if tcp {
+                lire_tcp(&octets, famille == IPV6)
+            } else {
+                lire_udp(&octets, famille == IPV6)
+            };
+            // L'inventaire doit alors passer à son lecteur de secours.
+            if !compte_exact(&octets, &lues) {
+                return None;
+            }
+            toutes.extend(lues);
+        }
     }
     Some(toutes)
 }
 
-/// Les connexions TCP établies, IPv4 puis IPv6 : le seul lecteur de GetExtendedTcpTable pour les connexions
-/// sortantes et la surveillance. `None` : aucune des deux tables ne se lit ; une seule lue suffit.
+/// Les connexions TCP établies, avec la certitude d'avoir lu les deux tables jusqu'au bout.
+pub(crate) struct ReleveTcp {
+    pub lignes: Vec<Socket>,
+    pub manquantes: Vec<&'static str>,
+}
+
+impl ReleveTcp {
+    pub(crate) fn completes(self) -> Option<Vec<Socket>> {
+        self.manquantes.is_empty().then_some(self.lignes)
+    }
+}
+
 #[cfg(windows)]
-pub(crate) fn tcp_etablies() -> Option<Vec<Socket>> {
-    let v4 = table(true, IPV4).map(|t| lire_tcp(&t, false));
-    let v6 = table(true, IPV6).map(|t| lire_tcp(&t, true));
+pub(crate) fn tcp_etablies() -> Option<ReleveTcp> {
+    etablies_lues(table(true, IPV4), table(true, IPV6))
+}
+
+/// Une famille manquante ou un compte de lignes incohérent laisse les lignes lisibles
+/// disponibles pour l'affichage, sans autoriser une décision qui exige les deux familles.
+fn etablies_lues(v4: Option<Vec<u8>>, v6: Option<Vec<u8>>) -> Option<ReleveTcp> {
     if v4.is_none() && v6.is_none() {
         return None;
     }
-    Some(etablies(v4.into_iter().chain(v6).flatten()))
+    let mut manquantes = Vec::new();
+    let mut lignes = Vec::new();
+    for (table, ipv6, nom) in [(v4, false, "TCP IPv4"), (v6, true, "TCP IPv6")] {
+        let Some(octets) = table else {
+            manquantes.push(nom);
+            continue;
+        };
+        let lues = lire_tcp(&octets, ipv6);
+        if !compte_exact(&octets, &lues) {
+            manquantes.push(nom);
+        }
+        lignes.extend(lues);
+    }
+    Some(ReleveTcp {
+        lignes: etablies(lignes.into_iter()),
+        manquantes,
+    })
 }
 
 /// Les connexions TCP à l'état établi (MIB_TCP_STATE_ESTAB).
@@ -141,6 +180,10 @@ fn ip_a(o: &[u8], d: usize, ipv6: bool) -> Option<IpAddr> {
     })
 }
 
+fn compte_exact(octets: &[u8], lues: &[Socket]) -> bool {
+    u32_a(octets, 0).and_then(|n| usize::try_from(n).ok()) == Some(lues.len())
+}
+
 /// Les lignes d'une table : un nombre, puis autant de lignes de `taille` octets qu'en tiennent les octets rendus.
 fn lignes(o: &[u8], taille: usize) -> impl Iterator<Item = &[u8]> {
     let n = u32_a(o, 0).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
@@ -224,6 +267,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn familles_du_releve() {
+        let vide = || Some(vec![0; 4]);
+        assert!(etablies_lues(None, None).is_none());
+        assert_eq!(etablies_lues(vide(), vide()).unwrap().completes(), Some(Vec::new()));
+        for absence in [None, Some(vec![]), Some(1u32.to_ne_bytes().to_vec())] {
+            let partiel = etablies_lues(absence.clone(), vide()).unwrap();
+            assert_eq!(partiel.manquantes, ["TCP IPv4"]);
+            assert!(partiel.completes().is_none());
+            assert_eq!(etablies_lues(vide(), absence).unwrap().manquantes, ["TCP IPv6"]);
+        }
+    }
+
+    #[test]
     fn tables_relues() {
         // Deux lignes TCP IPv4 annoncées, une seule rendue en entier : la seconde, coupée, est ignorée.
         let mut t = 2u32.to_ne_bytes().to_vec();
@@ -245,6 +301,9 @@ mod tests {
                 pid: 4242,
             }]
         );
+        let partiel = etablies_lues(Some(t), Some(vec![0; 4])).unwrap();
+        assert_eq!(partiel.lignes, l);
+        assert_eq!(partiel.manquantes, ["TCP IPv4"]);
         // Une ligne UDP IPv6.
         let mut u = 1u32.to_ne_bytes().to_vec();
         u.extend_from_slice(&"2001:db8::1".parse::<Ipv6Addr>().unwrap().octets());
