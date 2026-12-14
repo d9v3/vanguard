@@ -62,7 +62,7 @@ pub(crate) fn reprendre_format(valeur: &mut serde_json::Value, format: &str) {
 }
 
 /// Au lancement : si le dossier des données d'une version d'avant existe encore, tout ce qu'elle a posé passe à
-/// Vanguard, une seule fois (le dossier déplacé, la question ne se repose plus). Jamais depuis un test : les vraies
+/// Vanguard, avec reprise sur interruption. Jamais depuis un test : les vraies
 /// données de l'ordinateur de développement ne doivent pas bouger.
 pub(crate) fn au_lancement() {
     if cfg!(test) {
@@ -70,8 +70,17 @@ pub(crate) fn au_lancement() {
     }
     let nouveau = crate::socle::dossier_local();
     let vieux = nouveau.with_file_name(ancien("vanguard"));
+    migrer(&vieux, &nouveau, crate::reseau::surveillance::executable, |exe| {
+        reprendre_reglages(&nouveau, exe)
+    });
+}
+
+fn migrer(vieux: &Path, nouveau: &Path, copie: impl FnOnce() -> Option<String>, reglages: impl FnOnce(&str) -> bool) {
     // Un dossier du même nom sans rien de la version d'avant est à une autre application : jamais repris.
-    if !donnees_d_avant(&vieux) {
+    const TEMOIN: &str = "reprise-reglages.en-cours";
+    let attente = nouveau.join(TEMOIN);
+    let a_deplacer = donnees_d_avant(vieux);
+    if !a_deplacer && !std::fs::symlink_metadata(&attente).is_ok_and(|m| m.is_file()) {
         return;
     }
     eprintln!(
@@ -81,51 +90,72 @@ pub(crate) fn au_lancement() {
             "  This program is now called Vanguard: taking over the data and settings of the previous version."
         )
     );
-    if let Err(e) = deplacer_donnees(&vieux, &nouveau) {
+    // Poser le témoin avant le déplacement qui fait disparaître le déclencheur.
+    // Ne jamais écraser un fichier préexistant ni suivre un lien pour l'écrire.
+    let tenter = || -> std::io::Result<()> {
+        if a_deplacer {
+            // Sans dossier de destination, le témoin voyage avec le renommage atomique.
+            let temoin = if nouveau.try_exists()? {
+                attente.clone()
+            } else {
+                vieux.join(TEMOIN)
+            };
+            if !temoin.try_exists()? {
+                std::fs::File::create_new(&temoin)?;
+            }
+            if !std::fs::symlink_metadata(&temoin)?.is_file() {
+                return Err(std::io::ErrorKind::AlreadyExists.into());
+            }
+            deplacer_donnees(vieux, nouveau)?;
+        }
+        if !copie().as_deref().is_some_and(reglages) {
+            return Err(std::io::Error::other(tr!("réglages incomplets", "incomplete settings")));
+        }
+        std::fs::remove_file(attente)
+    };
+    if let Err(e) = tenter() {
         eprintln!(
             "{}",
-            crate::trf!(
-                "  ✖ Données non déplacées ({e}) : nouvel essai au prochain lancement.",
-                "  ✖ Data not moved ({e}): another try at the next start."
+            trf!(
+                "  ✖ Reprise incomplète ({e}). Nouvel essai au prochain lancement.",
+                "  ✖ Incomplete migration ({e}). Will retry at next start."
             )
         );
-        return;
     }
-    let surveillance = retirer_minuterie(&ancien("vanguard-surveillance"));
-    let entretien = retirer_minuterie(&ancien("vanguard-entretien"));
-    #[cfg(target_os = "linux")]
-    let sauvegarde = reprendre_sauvegarde();
-    #[cfg(not(target_os = "linux"))]
-    let sauvegarde = false;
-    let raccourci = retirer_raccourci();
-    // Le programme copié par la version d'avant pour ses minuteries (lancée depuis la clé) : remplacé ci-dessous.
-    let _ = std::fs::remove_file(nouveau.join("bin").join(format!(
-        "{}{}",
-        ancien("vanguard"),
-        std::env::consts::EXE_SUFFIX
-    )));
-    // Sans copie locale (elle a échoué et l'a dit), rien de ce qui la lancerait n'est repris.
-    let exe = crate::reseau::surveillance::executable();
+}
+
+fn reprendre_reglages(nouveau: &Path, exe: &str) -> bool {
     let mut repris = Vec::new();
-    if let Some(exe) = &exe
-        && surveillance
-        && crate::reseau::surveillance::reprendre(exe)
-    {
-        repris.push(crate::tr!("surveillance horaire", "hourly monitoring"));
-    }
-    if let Some(exe) = &exe
-        && entretien
-        && crate::entretien::reprendre(exe)
-    {
-        repris.push(crate::tr!("entretien du mois", "monthly check-up"));
-    }
-    if sauvegarde {
-        repris.push(crate::tr!("sauvegarde automatique", "automatic backup"));
-    }
-    if let (Some(exe), Some(ou)) = (&exe, raccourci)
-        && crate::raccourci::reprendre(exe, &ou)
-    {
-        repris.push(crate::tr!("raccourci", "shortcut"));
+    let mut complet = true;
+    let mut bilan = |etat: Result<bool, ()>, nom| match etat {
+        Ok(true) => repris.push(nom),
+        Ok(false) => (),
+        Err(()) => complet = false,
+    };
+    bilan(
+        reprendre_minuterie("vanguard-surveillance", || {
+            crate::reseau::surveillance::reprendre(exe) && crate::reseau::surveillance::installee()
+        }),
+        tr!("surveillance horaire", "hourly monitoring"),
+    );
+    bilan(
+        reprendre_minuterie("vanguard-entretien", || {
+            crate::entretien::reprendre(exe) && crate::entretien::active()
+        }),
+        tr!("entretien du mois", "monthly check-up"),
+    );
+    #[cfg(target_os = "linux")]
+    bilan(
+        reprendre_sauvegarde(),
+        tr!("sauvegarde automatique", "automatic backup"),
+    );
+    bilan(reprendre_raccourci(exe), tr!("raccourci", "shortcut"));
+    if complet {
+        let _ = std::fs::remove_file(nouveau.join("bin").join(format!(
+            "{}{}",
+            ancien("vanguard"),
+            std::env::consts::EXE_SUFFIX
+        )));
     }
     if !repris.is_empty() {
         eprintln!(
@@ -137,6 +167,7 @@ pub(crate) fn au_lancement() {
             )
         );
     }
+    complet
 }
 
 /// Le dossier des données change de nom. Si Vanguard en a déjà un (lancé avant la reprise), ce qui n'y est pas encore
@@ -145,7 +176,8 @@ fn deplacer_donnees(vieux: &Path, nouveau: &Path) -> std::io::Result<()> {
     if !nouveau.exists() {
         return std::fs::rename(vieux, nouveau);
     }
-    for entree in std::fs::read_dir(vieux)?.flatten() {
+    for entree in std::fs::read_dir(vieux)? {
+        let entree = entree?;
         let cible = nouveau.join(entree.file_name());
         if !cible.exists() {
             std::fs::rename(entree.path(), cible)?;
@@ -164,35 +196,54 @@ fn deplacer_donnees(vieux: &Path, nouveau: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Retire la minuterie ou la tâche planifiée d'avant, de ce nom ; dit s'il était actif (il est alors recréé
-/// sous le nouveau nom, avec le programme d'aujourd'hui).
-fn retirer_minuterie(nom: &str) -> bool {
+/// Une panne de systemd n'est pas une minuterie désactivée.
+#[cfg(target_os = "linux")]
+fn activation(timer: &str) -> Option<bool> {
+    let r = crate::commande::lancer(
+        crate::commande::par_le_systeme("systemctl").args(["--user", "is-enabled", timer]),
+        30,
+    )?;
+    match (r.code, r.sortie.trim()) {
+        (Some(0), "enabled" | "enabled-runtime") => Some(true),
+        (Some(1), "disabled") => Some(false),
+        _ => None,
+    }
+}
+
+/// Ok(false) si absente ou désactivée, Err si une nouvelle tentative est nécessaire.
+fn reprendre_minuterie(nom: &str, poser: impl FnOnce() -> bool) -> Result<bool, ()> {
+    let nom = ancien(nom);
     #[cfg(target_os = "linux")]
     {
         let dossier = dossier_systemd();
-        if !dossier.join(format!("{nom}.timer")).exists() {
-            return false;
+        let timer = format!("{nom}.timer");
+        if !dossier.join(&timer).try_exists().map_err(|_| ())? {
+            return Ok(false);
         }
-        let actif = crate::reseau::surveillance::minuterie_activee(&format!("{nom}.timer"));
-        let _ = retirer_unites(nom, &dossier);
-        actif
+        let actif = activation(&timer).ok_or(())?;
+        if actif && !poser() {
+            return Err(());
+        }
+        retirer_unites(&nom, &dossier).map_err(|_| ())?;
+        Ok(actif)
     }
     #[cfg(windows)]
     {
-        // « gardien-surveillance » → la tâche « … - surveillance du reseau » (le nom lisible de la tâche).
-        let tache = tache_windows(nom);
-        // Absente pour le planificateur : rien à retirer, sans PowerShell.
-        if crate::machine::windows::planificateur::etat(&[&tache])
-            == Some(crate::machine::windows::planificateur::EtatTache::Absente)
-        {
-            return false;
+        use crate::machine::windows::planificateur::{EtatTache, etat};
+        let tache = tache_windows(&nom);
+        let actif = match etat(&[&tache]).ok_or(())? {
+            EtatTache::Absente => return Ok(false),
+            EtatTache::Active => true,
+            EtatTache::Desactivee => false,
+        };
+        if actif && !poser() {
+            return Err(());
         }
-        let e = crate::commande::ps_texte(&tache);
-        crate::machine::windows::ps(&format!(
-            "$t = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {{ $_.TaskName -eq '{e}' }}; \
-             if ($t) {{ if ($t.State -ne 'Disabled') {{ 'actif' }}; Unregister-ScheduledTask -TaskName '{e}' -Confirm:$false }}"
-        ))
-        .is_some_and(|s| s.trim() == "actif")
+        retirer_tache(&tache).map_err(|_| ())?;
+        if etat(&[&tache]) != Some(EtatTache::Absente) {
+            return Err(());
+        }
+        Ok(actif)
     }
 }
 
@@ -216,8 +267,36 @@ fn dossier_systemd() -> PathBuf {
 /// (le même disque, le même dossier dessus : pas de nouvelle copie complète à côté de l'ancienne), et la note qui sert
 /// à l'annuler suit. Dit si elle a été reprise.
 #[cfg(target_os = "linux")]
-fn reprendre_sauvegarde() -> bool {
+fn reprendre_sauvegarde() -> Result<bool, ()> {
     let dossier = dossier_systemd();
+    if !dossier
+        .join(ancien("vanguard-sauvegarde.timer"))
+        .try_exists()
+        .map_err(|_| ())?
+        && !dossier
+            .join(ancien("vanguard-sauvegarde.service"))
+            .try_exists()
+            .map_err(|_| ())?
+    {
+        return Ok(false);
+    }
+    sauvegarde_dans(
+        &dossier,
+        crate::reseau::surveillance::reussit,
+        activation,
+        crate::sauvegarde::reprendre_note,
+    )
+    .then_some(true)
+    .ok_or(())
+}
+
+#[cfg(target_os = "linux")]
+fn sauvegarde_dans(
+    dossier: &Path,
+    systeme: impl Fn(&str, &[&str]) -> bool,
+    active: impl Fn(&str) -> Option<bool>,
+    noter: impl Fn(&str, &str),
+) -> bool {
     let [timer, service] = ["vanguard-sauvegarde.timer", "vanguard-sauvegarde.service"];
     let (vieux_timer, vieux_service) = (dossier.join(ancien(timer)), dossier.join(ancien(service)));
     let (Ok(t), Ok(s)) = (
@@ -226,19 +305,44 @@ fn reprendre_sauvegarde() -> bool {
     ) else {
         return false;
     };
-    let actif = crate::reseau::surveillance::minuterie_activee(&ancien(timer));
+    let Some(actif) = active(&ancien(timer)) else {
+        return false;
+    };
     let (t, s) = (unite_sauvegarde(&t), unite_sauvegarde(&s));
-    if std::fs::write(dossier.join(timer), &t).is_err() || std::fs::write(dossier.join(service), &s).is_err() {
+    // Une relance accepte les mêmes unités, jamais une autre sauvegarde déjà en place.
+    for (nom, texte) in [(service, &s), (timer, &t)] {
+        let p = dossier.join(nom);
+        match std::fs::File::create_new(&p) {
+            Ok(mut f) => {
+                use std::io::Write;
+                if f.write_all(texte.as_bytes()).is_err() {
+                    let _ = std::fs::remove_file(p);
+                    return false;
+                }
+            }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::AlreadyExists
+                    && std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file())
+                    && std::fs::read_to_string(p).is_ok_and(|lu| lu == *texte) =>
+            {
+                ()
+            }
+            Err(_) => return false,
+        }
+    }
+    if !systeme("systemctl", &["--user", "daemon-reload"])
+        || (actif
+            && (!systeme("systemctl", &["--user", "enable", "--now", timer])
+                || active(timer) != Some(true)
+                || !systeme("systemctl", &["--user", "is-active", timer])))
+        || !systeme("systemctl", &["--user", "disable", "--now", &ancien(timer)])
+    {
         return false;
     }
-    crate::reseau::surveillance::reussit("systemctl", &["--user", "disable", "--now", &ancien(timer)]);
-    let _ = std::fs::remove_file(&vieux_timer);
-    let _ = std::fs::remove_file(&vieux_service);
-    crate::reseau::surveillance::reussit("systemctl", &["--user", "daemon-reload"]);
-    if actif {
-        crate::reseau::surveillance::reussit("systemctl", &["--user", "enable", "--now", timer]);
+    if std::fs::remove_file(vieux_timer).is_err() || std::fs::remove_file(vieux_service).is_err() {
+        return false;
     }
-    crate::sauvegarde::reprendre_note(&t, &s);
+    noter(&t, &s);
     true
 }
 
@@ -263,20 +367,26 @@ fn unite_sauvegarde(texte: &str) -> String {
         .collect()
 }
 
-/// Le raccourci d'avant, s'il a été posé par la version d'avant : retiré ; rend l'endroit où poser le nouveau.
-fn retirer_raccourci() -> Option<PathBuf> {
-    let nouveau = crate::raccourci::chemin()?;
-    let nom = nouveau.file_name()?.to_string_lossy().to_string();
+/// Ne retirer l'ancien raccourci qu'une fois le nouveau en place.
+fn reprendre_raccourci(exe: &str) -> Result<bool, ()> {
+    let nouveau = crate::raccourci::chemin().ok_or(())?;
+    let nom = nouveau.file_name().ok_or(())?.to_string_lossy();
     let vieux = nouveau.with_file_name(ancien(&nom));
-    if !vieux.exists() || !raccourci_d_avant(&vieux) {
-        return None;
+    if !vieux.try_exists().map_err(|_| ())? || !raccourci_d_avant(&vieux) {
+        return Ok(false);
     }
-    std::fs::remove_file(&vieux).ok()?;
+    if !nouveau.try_exists().map_err(|_| ())? && !crate::raccourci::reprendre(exe, &nouveau) {
+        return Err(());
+    }
+    if !crate::raccourci::de_vanguard(&nouveau) {
+        return Err(());
+    }
+    std::fs::remove_file(&vieux).map_err(|_| ())?;
     // L'icône d'avant seulement si c'est bien la sienne : une icône du même nom venue d'ailleurs reste.
     if let Some(icone) = icone_d_avant(&nouveau) {
         let _ = std::fs::remove_file(icone);
     }
-    (!nouveau.exists()).then_some(nouveau)
+    Ok(true)
 }
 
 /// Ce raccourci a-t-il été posé par la version d'avant ? Un .desktop porte sa marque ; un .lnk, qui ne se lit pas comme
@@ -287,7 +397,8 @@ fn raccourci_d_avant(vieux: &Path) -> bool {
         return false;
     };
     if !vieux.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
-        return String::from_utf8_lossy(&octets).contains(&ancien(crate::raccourci::MARQUE));
+        let marque = ancien(crate::raccourci::MARQUE);
+        return String::from_utf8_lossy(&octets).lines().any(|l| l == marque);
     }
     let bas: Vec<u8> = octets.iter().map(u8::to_ascii_lowercase).collect();
     let cible = format!("{}.exe", ancien("vanguard"));
@@ -395,7 +506,7 @@ pub(crate) fn taches_d_avant() -> Vec<String> {
 }
 
 /// Tout ce qu'une version d'avant a laissé dans les lieux `l`, sans rien retirer, avec le chemin à montrer. Les mêmes
-/// règles que la reprise (`retirer_minuterie`, `tache_windows`, `retirer_raccourci`) : un nom exact, la marque d'avant
+/// règles que la reprise (`reprendre_minuterie`, `tache_windows`, `reprendre_raccourci`) : un nom exact, la marque d'avant
 /// pour un raccourci, l'empreinte pour une icône. Ce que la version d'avant n'a pas posé n'y est jamais.
 pub(crate) fn restes(l: &crate::desinstaller::Lieux) -> Vec<(Reste, PathBuf)> {
     let mut restes = Vec::new();
@@ -705,5 +816,56 @@ mod tests {
         deplacer_donnees(&vieux2, &nouveau2).unwrap();
         assert_eq!(std::fs::read_to_string(nouveau2.join("a")).unwrap(), "1");
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn relance_sans_copie() {
+        let d = crate::essais::temporaire().join(format!("relance-{}", std::process::id()));
+        let (a, b) = (d.join("a"), d.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::write(a.join("historique.json"), "[]").unwrap();
+        let mut appels = 0;
+        for copie in [None, Some("programme"), Some("programme"), Some("programme")] {
+            migrer(
+                &a,
+                &b,
+                || copie.map(str::to_owned),
+                |exe| {
+                    assert_eq!(exe, "programme");
+                    appels += 1;
+                    appels == 2
+                },
+            );
+        }
+        assert_eq!(appels, 2);
+        assert!(b.join("historique.json").is_file());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn activation_refusee() {
+        let d = crate::essais::temporaire().join(format!("activation-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let timer = "vanguard-sauvegarde.timer";
+        let service = "vanguard-sauvegarde.service";
+        for n in [timer, service] {
+            std::fs::write(d.join(ancien(n)), "avant").unwrap();
+        }
+        for (commande, confirmee) in [(false, false), (true, false), (true, true)] {
+            let note = std::cell::Cell::new(false);
+            let ok = sauvegarde_dans(
+                &d,
+                |_, args| !args.contains(&"enable") || commande,
+                |n| Some(n == ancien(timer) || confirmee),
+                |_, _| note.set(true),
+            );
+            assert_eq!(ok, confirmee);
+            assert_eq!(note.get(), confirmee);
+            for n in [timer, service] {
+                assert_eq!(d.join(ancien(n)).exists(), !confirmee);
+            }
+        }
+        std::fs::remove_dir_all(d).unwrap();
     }
 }
