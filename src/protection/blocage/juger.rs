@@ -22,7 +22,7 @@ pub(super) fn commande(quoi: &str, destination: bool) {
         "What blocking would refuse (nothing is done)"
     ));
     if destination {
-        juger_destination(Path::new(quoi));
+        let _ = juger_destination(Path::new(quoi));
         return;
     }
     let pid = if super::est(quoi, &["parent"]) {
@@ -136,20 +136,38 @@ fn dire_chemin_long(chemin: &str) {
     let _ = chemin;
 }
 
-fn verdict(m: &Menace, ctx: &Contexte) {
-    match gestes::preparer(m, ctx, false) {
+/// La garde de destination s'applique à Vanguard administrateur, comme dans
+/// quarantaine::destination_sure. La préparation seule ne vérifie pas le dossier.
+fn proposition(
+    etapes: Result<Vec<String>, Echec>,
+    admin: bool,
+    destination: Option<&str>,
+) -> Result<Vec<String>, Echec> {
+    let etapes = etapes?;
+    if admin && let Some(raison) = destination {
+        return Err(Echec::refuse("blocage/preparer", raison));
+    }
+    Ok(etapes)
+}
+
+fn verdict(m: &Menace, ctx: &Contexte, destination: Option<&str>) {
+    match proposition(
+        gestes::preparer(m, ctx, false).map(|pret| pret.etapes),
+        ctx.admin,
+        destination,
+    ) {
         Err(e) => afficher_aligne(
             &format!("  {}✗{RESET} ", couleur(crate::risk::Niveau::Moyen)),
             &trf!("Verdict : refusé — {e}", "Verdict: refused — {e}"),
             4,
             "",
         ),
-        Ok(pret) => {
+        Ok(etapes) => {
             trp!(
                 "  Verdict : « Bloquer » proposerait (rien n'est fait ici) :",
                 "  Verdict: “Block” would offer (nothing is done here):"
             );
-            for e in pret.etapes {
+            for e in etapes {
                 afficher_aligne("    - ", &e, 6, "");
             }
         }
@@ -200,16 +218,26 @@ fn juger_processus(pid: u32, ctx: &Contexte) {
         },
         type_alerte: None,
     };
-    verdict(&menace, ctx);
+    verdict(&menace, ctx, None);
 }
 
 fn juger_fichier(chemin: &Path, ctx: &Contexte) {
     let texte = chemin.to_string_lossy();
     trp!("  Fichier : {texte}", "  File: {texte}");
-    if !chemin.is_file() {
+    let meta = match chemin.metadata() {
+        Ok(meta) => meta,
+        Err(e) => {
+            trp!(
+                "  Impossible de vérifier le fichier ({e}).",
+                "  Could not check the file ({e})."
+            );
+            return;
+        }
+    };
+    if !meta.is_file() {
         trp!(
-            "  Ce n'est pas un fichier qui existe : rien à juger.",
-            "  This is not an existing file: nothing to judge."
+            "  Ce n'est pas un fichier ordinaire : rien à juger.",
+            "  This is not a regular file: nothing to judge."
         );
         return;
     }
@@ -223,7 +251,9 @@ fn juger_fichier(chemin: &Path, ctx: &Contexte) {
     );
     ligne_signature(&texte);
     #[cfg(windows)]
-    juger_destination(&crate::protection::quarantaine::dossier());
+    let destination = juger_destination(&crate::protection::quarantaine::dossier());
+    #[cfg(not(windows))]
+    let destination = None;
     let menace = Menace {
         categorie: Categorie::Programmes,
         certaine: false,
@@ -238,11 +268,11 @@ fn juger_fichier(chemin: &Path, ctx: &Contexte) {
         },
         type_alerte: None,
     };
-    verdict(&menace, ctx);
+    verdict(&menace, ctx, destination);
 }
 
 /// La destination de la quarantaine telle que Vanguard administrateur la jugerait (Windows).
-fn juger_destination(dossier: &Path) {
+fn juger_destination(dossier: &Path) -> Option<&'static str> {
     trp!(
         "  Destination de la quarantaine : {}",
         "  Quarantine destination: {}",
@@ -266,16 +296,34 @@ fn juger_destination(dossier: &Path) {
             ),
             raison,
         );
+        raison
     }
     #[cfg(not(windows))]
-    trp!(
-        "  Cette garde ne sert que sous Windows (Vanguard administrateur).",
-        "  This guard only applies on Windows (Vanguard as administrator)."
-    );
+    {
+        trp!(
+            "  Cette garde ne sert que sous Windows (Vanguard administrateur).",
+            "  This guard only applies on Windows (Vanguard as administrator)."
+        );
+        None
+    }
 }
 
 #[cfg(test)]
 mod essais {
+    #[test]
+    fn destination_refusee_prime_sur_la_proposition_en_administrateur() {
+        let etapes = || Ok(vec![String::from("essai")]);
+        let refus = Some("profil illisible");
+        assert!(super::proposition(etapes(), true, refus).is_err());
+        assert_eq!(super::proposition(etapes(), true, None).expect("admis"), ["essai"]);
+        assert_eq!(
+            super::proposition(etapes(), false, refus).expect("garde hors contexte"),
+            ["essai"]
+        );
+        let echec = super::Echec::refuse("blocage/preparer", "source refusée");
+        assert!(super::proposition(Err(echec), true, None).is_err());
+    }
+
     #[test]
     fn juger_ne_fait_rien() {
         let dossier = crate::essais::Jetable::nouveau("juger");
