@@ -381,29 +381,25 @@ fn reprendre_raccourci(exe: &str) -> Result<bool, ()> {
     if !crate::raccourci::de_vanguard(&nouveau) {
         return Err(());
     }
-    std::fs::remove_file(&vieux).map_err(|_| ())?;
+    retirer_reste(&Reste::Raccourci(vieux)).map_err(|_| ())?;
     // L'icône d'avant seulement si c'est bien la sienne : une icône du même nom venue d'ailleurs reste.
     if let Some(icone) = icone_d_avant(&nouveau) {
-        let _ = std::fs::remove_file(icone);
+        retirer_reste(&Reste::Icone(icone)).map_err(|_| ())?;
     }
     Ok(true)
 }
 
-/// Ce raccourci a-t-il été posé par la version d'avant ? Un .desktop porte sa marque ; un .lnk, qui ne se lit pas comme
-/// du texte, doit viser son programme (le nom s'y trouve en octets simples ou en UTF-16) : l'ancien nom est un mot
-/// courant, et un raccourci de ce nom vers un autre programme n'est pas à elle.
+/// La marque d'avant doit occuper une ligne entière d'un fichier ordinaire. Les anciens
+/// .lnk ne portaient pas de marque propre. Même le nom du bon programme peut apparaître
+/// dans un raccourci personnel, que la migration et le retrait doivent conserver.
 fn raccourci_d_avant(vieux: &Path) -> bool {
-    let Ok(octets) = std::fs::read(vieux) else {
+    if !vieux.extension().is_some_and(|e| e == "desktop")
+        || !std::fs::symlink_metadata(vieux).is_ok_and(|m| m.is_file())
+    {
         return false;
-    };
-    if !vieux.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
-        let marque = ancien(crate::raccourci::MARQUE);
-        return String::from_utf8_lossy(&octets).lines().any(|l| l == marque);
     }
-    let bas: Vec<u8> = octets.iter().map(u8::to_ascii_lowercase).collect();
-    let cible = format!("{}.exe", ancien("vanguard"));
-    let large: Vec<u8> = cible.bytes().flat_map(|o| [o, 0]).collect();
-    bas.windows(cible.len()).any(|f| f == cible.as_bytes()) || bas.windows(large.len()).any(|f| f == large.as_slice())
+    let marque = ancien(crate::raccourci::MARQUE);
+    std::fs::read_to_string(vieux).is_ok_and(|t| t.lines().any(|l| l == marque))
 }
 
 /// Ce dossier est-il celui des données de la version d'avant ? Il doit en garder un témoin (carnet, historique,
@@ -432,9 +428,12 @@ pub(crate) fn donnees_d_avant(vieux: &Path) -> bool {
 /// reconnue à son empreinte.
 fn icone_d_avant(raccourci: &Path) -> Option<PathBuf> {
     let icone = crate::raccourci::icone(raccourci)?.with_file_name(format!("{}.png", ancien("vanguard")));
-    let reconnue = std::fs::symlink_metadata(&icone).is_ok_and(|m| m.is_file())
-        && std::fs::read(&icone).is_ok_and(|o| crate::raccourci::icone_de_vanguard(&o));
-    reconnue.then_some(icone)
+    icone_reconnue(&icone).then_some(icone)
+}
+
+fn icone_reconnue(icone: &Path) -> bool {
+    std::fs::symlink_metadata(icone).is_ok_and(|m| m.is_file())
+        && std::fs::read(icone).is_ok_and(|o| crate::raccourci::icone_de_vanguard(&o))
 }
 
 /// Ce qu'une version d'avant a laissé sur cet ordinateur, retrouvé par l'ancien nom pour la désinstallation.
@@ -570,6 +569,19 @@ pub(crate) fn retirer_reste(r: &Reste) -> Result<(), String> {
     match r {
         Reste::Minuterie { nom, dossier } => retirer_unites(nom, dossier),
         Reste::Tache(nom) => retirer_tache(nom),
+        // Le fichier a pu changer entre le relevé et la confirmation du retrait.
+        // raccourci : la dernière lecture et le retrait restent distincts. Revoir si le dossier
+        // peut être modifié par un autre compte pendant le geste.
+        Reste::Raccourci(p) if !raccourci_d_avant(p) => Err(trf!(
+            "{} : ancien raccourci non reconnu, conservé",
+            "{}: previous shortcut not recognized, kept",
+            p.display()
+        )),
+        Reste::Icone(p) if !icone_reconnue(p) => Err(trf!(
+            "{} : ancienne icône non reconnue, conservée",
+            "{}: previous icon not recognized, kept",
+            p.display()
+        )),
         Reste::Raccourci(p) | Reste::Icone(p) | Reste::Programme(p) => {
             std::fs::remove_file(p).map_err(|e| e.to_string())
         }
@@ -747,20 +759,41 @@ mod tests {
             !apres.iter().any(|r| matches!(r, Reste::Raccourci(_) | Reste::Icone(_))),
             "{apres:?}"
         );
+        // Rien n'est retiré sur la foi du premier relevé si ces deux fichiers ont changé.
+        let avant = std::fs::read(&vieux).unwrap();
+        assert!(retirer_reste(&Reste::Raccourci(vieux.clone())).is_err());
+        assert_eq!(std::fs::read(&vieux).unwrap(), avant);
+        assert!(retirer_reste(&Reste::Icone(icone.clone())).is_err());
+        assert_eq!(std::fs::read(&icone).unwrap(), b"une autre icone");
+        #[cfg(unix)]
+        {
+            let autre = racine.join("autre.desktop");
+            ecrire(&autre, ancien(crate::raccourci::MARQUE).as_bytes());
+            std::fs::remove_file(&vieux).unwrap();
+            std::os::unix::fs::symlink(&autre, &vieux).unwrap();
+            assert!(!raccourci_d_avant(&vieux));
+            assert!(retirer_reste(&Reste::Raccourci(vieux.clone())).is_err());
+            std::fs::remove_file(&vieux).unwrap();
+        }
+        ecrire(&vieux, ancien(crate::raccourci::MARQUE).as_bytes());
+        retirer_reste(&Reste::Raccourci(vieux.clone())).unwrap();
+        assert!(!vieux.try_exists().unwrap());
         // Un dossier du même nom sans rien de la version d'avant : à une autre application, jamais proposé.
         std::fs::remove_file(donnees.join("historique.json")).unwrap();
         ecrire(&donnees.join("notes-d-une-autre-appli.txt"), b"x");
         assert!(!restes(&l).iter().any(|(r, _)| matches!(r, Reste::Donnees(_))));
         assert_eq!(dossier_d_un_autre(&l), Some(donnees.clone()));
-        // Un .lnk au nom d'avant : seulement s'il vise le programme d'avant (en octets simples ou en UTF-16).
+        // Un .lnk personnel peut aussi nommer le programme d'avant, même en UTF-16.
         let lnk = racine.join("Bureau").join("Gardien.lnk");
         ecrire(&lnk, b"L\0\0\0C:\\Program Files\\Autre\\autre.exe");
         assert!(!raccourci_d_avant(&lnk));
         ecrire(&lnk, b"L\0\0\0E:\\Windows\\GARDIEN.EXE");
-        assert!(raccourci_d_avant(&lnk));
+        assert!(!raccourci_d_avant(&lnk));
         let large: Vec<u8> = "C:\\x\\gardien.exe".bytes().flat_map(|o| [o, 0]).collect();
         ecrire(&lnk, &[b"L\0\0\0".as_slice(), &large].concat());
-        assert!(raccourci_d_avant(&lnk));
+        assert!(!raccourci_d_avant(&lnk));
+        assert!(retirer_reste(&Reste::Raccourci(lnk.clone())).is_err());
+        assert!(lnk.try_exists().unwrap());
         // Des tâches de Windows lues : celles d'avant seulement.
         let mut w = crate::desinstaller::Lieux::jetable(&racine.join("w"));
         w.taches = Some(
