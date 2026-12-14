@@ -676,7 +676,7 @@ ecrire() { # disque dossier
     cp -r -- "$ancienne" "$cle/" || erreur "Restauration impossible depuis $ancienne."
     echo "Base remise sur la clé : $ancienne"
   else
-    echo "Aucune base dans cette sauvegarde. Reprise d'une ancienne sauvegarde uniquement à la main."
+    echo "Aucune base retrouvée pour cette clé. Vérifier les sauvegardes antérieures sans identité."
   fi
   sync
   # Une clé neuve, que l'auteur vient d'effacer : adoptée par cet ordinateur (deployer.sh refuse un jeton inconnu).

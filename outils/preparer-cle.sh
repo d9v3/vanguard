@@ -24,7 +24,7 @@ MIO=$((1024 * 1024))
 
 source outils/sauvegarde-cle.sh
 identite=$(identite_support "$DISQUE") || { echo "Clé amovible non identifiable."; exit 1; }
-echo "Monter chaque volume avant la préparation. Seule la base de cette sauvegarde sera restaurée."
+echo "Monter chaque volume avant la préparation. Sans base sur la clé, reprise de la dernière base vérifiée de même série et taille."
 lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINTS "$DISQUE"
 read -rp "Tout le contenu de $DISQUE va être effacé. Taper EFFACER pour continuer : " reponse
 [[ $reponse == EFFACER ]] || exit 1
@@ -84,7 +84,7 @@ if [[ -n $ancienne ]]; then
   cp -r -- "$ancienne" "$CLE/"
   echo "Base remise sur la clé : $ancienne"
 else
-  echo "Aucune base dans cette sauvegarde. Reprise d'une ancienne sauvegarde uniquement à la main."
+  echo "Aucune base retrouvée pour cette clé. Vérifier les sauvegardes antérieures sans identité."
 fi
 # Une clé neuve, que l'auteur vient d'effacer : son jeton est tiré et cet ordinateur l'adopte (sans cela, deployer.sh
 # refuse un volume au jeton inconnu).
