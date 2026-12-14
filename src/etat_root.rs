@@ -338,9 +338,10 @@ fn reponse_du_code(code: Option<i32>, erreurs: &str) -> Reponse {
 fn baisse_sans_reponse(remontee: &Reponse) -> Reponse {
     let marge = AGE_ACCORD_MAX.as_secs().saturating_sub(DELAI_BAISSE);
     let issue = match remontee {
-        Reponse::Fait | Reponse::SansCanal => tr!("faite", "done").to_string(),
-        Reponse::Refuse(pourquoi) if !pourquoi.is_empty() => trf!("pas faite : {}", "not done: {}", pourquoi),
-        Reponse::Refuse(_) | Reponse::Limite => tr!("pas faite", "not done").to_string(),
+        Reponse::Fait => tr!("faite", "done"),
+        // Le motif complet se prononce sur la seconde commande seulement.
+        // Le reprendre ici ferait croire que la première n’a rien changé.
+        Reponse::Refuse(_) | Reponse::Limite | Reponse::SansCanal => tr!("non confirmée", "not confirmed"),
     };
     Reponse::Refuse(trf!(
         "Pas de réponse de root à temps : une baisse pouvait encore être écrite par root dans les {} s ; Vanguard a redemandé la remontée ensuite ({}).",
@@ -933,6 +934,22 @@ mod tests {
         assert!(accord_fort(true, || Reponse::SansCanal, |_| {}));
     }
 
+    #[test]
+    fn remontee_non_confirmee_apres_delai() {
+        for c in [Some(code::REFUS), Some(code::ECHEC), Some(126), Some(127), None] {
+            let message = || {
+                let Reponse::Refuse(t) = baisse_sans_reponse(&reponse_du_code(c, "motif")) else {
+                    panic!("refus attendu");
+                };
+                t
+            };
+            let fr = crate::langue::en_francais(message);
+            let en = crate::langue::en_anglais(message);
+            assert!(!fr.contains("rien n'a changé") && fr.contains("non confirmée"), "{fr}");
+            assert!(!en.contains("nothing changed") && en.contains("not confirmed"), "{en}");
+        }
+    }
+
     /// Les codes de pkexec et du programme root : seul 0 est « fait ».
     #[test]
     fn codes_de_sortie() {
@@ -946,8 +963,8 @@ mod tests {
         // redemandée sont dites.
         for (remontee, issue) in [
             (Reponse::Fait, "(faite)"),
-            (Reponse::Refuse("x".into()), "(pas faite : x)"),
-            (Reponse::Refuse(String::new()), "(pas faite)"),
+            (Reponse::Refuse("x".into()), "(non confirmée)"),
+            (Reponse::Refuse(String::new()), "(non confirmée)"),
         ] {
             let Reponse::Refuse(t) = baisse_sans_reponse(&remontee) else {
                 panic!("{remontee:?} : pas un refus");
