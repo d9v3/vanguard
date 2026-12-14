@@ -341,6 +341,18 @@ fn signaler_si(pid: u32, debut_attendu: u64, signal: libc::c_int) -> bool {
     r == 0
 }
 
+/// Une entrée absente de /proc peut être masquée. Seul ESRCH confirme la disparition.
+#[cfg(target_os = "linux")]
+pub(crate) fn pid_absent(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: le signal zéro vérifie seulement l’existence du numéro, sans envoyer de signal.
+    pid > 0
+        && unsafe { libc::kill(pid, 0) } == -1
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
 #[cfg(target_os = "linux")]
 fn envoyer_signal(pid: u32, signal: libc::c_int) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else {

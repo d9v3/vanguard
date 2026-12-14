@@ -355,11 +355,35 @@ fn preparer_programme(
                 demandee: (!automatique).then(|| (ctx.intouchables.clone(), ctx.os)),
             })
         }
+        (Some(pid), None) if !fin_confirmee(pid) => {
+            return Err(Echec::refuse(
+                "blocage/preparer",
+                tr!(
+                    "programme du processus illisible et fin non confirmée, rien n’est arrêté",
+                    "process executable unreadable and exit unconfirmed, nothing is stopped"
+                ),
+            ));
+        }
         _ => None,
     };
     // Un interpréteur ou un shell n'est jamais mis en quarantaine, même si on le désignait ici : seul son script.
-    let fichier = fichier.filter(|f| !super::menaces::lance_du_code(&f.to_string_lossy()));
-    let quarantaine = match fichier.filter(|c| c.is_file()) {
+    let candidat = match fichier {
+        None => Err(tr!("aucun fichier désigné", "no file specified")),
+        Some(f) if super::menaces::lance_du_code(&f.to_string_lossy()) => Err(tr!(
+            "interpréteur exclu de la quarantaine",
+            "interpreter excluded from quarantine"
+        )),
+        Some(f) => match std::fs::metadata(f) {
+            Ok(m) if m.is_file() => Ok(f),
+            Ok(_) => Err(tr!(
+                "ce chemin ne désigne pas un fichier",
+                "this path does not point to a file"
+            )),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(tr!("fichier introuvable", "file not found")),
+            Err(e) => return Err(Echec::io("blocage/preparer", &e)),
+        },
+    };
+    let quarantaine = match candidat.ok() {
         Some(c) => {
             let texte = c.to_string_lossy();
             if let Some(raison) = gardes::fichier_intouchable(&texte, ctx.os, ctx.mon_programme.as_deref()) {
@@ -371,6 +395,9 @@ fn preparer_programme(
                 gardes::Avant::Confirmera => true,
                 gardes::Avant::Rien => false,
             };
+            #[cfg(windows)]
+            peut_deplacer(c).map_err(|e| Echec::io("blocage/preparer", &e))?;
+            #[cfg(unix)]
             if !peut_deplacer(c) {
                 return Err(Echec::refuse(
                     "blocage/preparer",
@@ -403,23 +430,19 @@ fn preparer_programme(
         }
         None => None,
     };
-    if arret.is_none() && quarantaine.is_none() {
-        return Err(Echec::refuse(
-            "blocage/preparer",
-            tr!(
-                "plus rien à bloquer : le processus est fini et son fichier n'est plus là",
-                "nothing left to block: the process has ended and its file is gone"
-            ),
+    if let Err(motif) = candidat {
+        if arret.is_none() {
+            let etat = if pid.is_some() {
+                tr!("processus terminé", "process ended")
+            } else {
+                tr!("aucun processus désigné", "no process specified")
+            };
+            return Err(Echec::refuse("blocage/preparer", format!("{etat}, {motif}")));
+        }
+        etapes.push(trf!(
+            "Pas de quarantaine ({motif}). Un arrêt ne se défait pas.",
+            "No quarantine ({motif}). A stop cannot be undone."
         ));
-    }
-    if arret.is_some() && quarantaine.is_none() {
-        etapes.push(
-            tr!(
-                "Rien à mettre en quarantaine (fichier effacé, ou interpréteur, qui ne l'est jamais) : un arrêt ne se défait pas",
-                "Nothing to quarantine (file deleted, or an interpreter, which never is): a stop cannot be undone"
-            )
-            .to_string(),
-        );
     }
     Ok((
         Pret {
@@ -519,41 +542,40 @@ pub(super) fn administrateur_ou_inconnu() -> bool {
 /// ce soit : un processus arrêté dont le fichier resterait en place serait un geste à moitié fait.
 // FFI de libc : access.
 #[allow(unsafe_code)]
+#[cfg(unix)]
 fn peut_deplacer(chemin: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::MetadataExt;
-        let Some(parent) = chemin.parent() else {
-            return false;
-        };
-        let acces = |p: &Path, mode: libc::c_int| {
-            std::ffi::CString::new(p.as_os_str().as_bytes())
-                // SAFETY: `c` est une chaîne terminée par un zéro, vivante pendant l'appel ; access ne fait que la lire.
-                .is_ok_and(|c| unsafe { libc::access(c.as_ptr(), mode) } == 0)
-        };
-        let moi = crate::socle::euid();
-        let (Ok(dossier), Ok(fichier)) = (std::fs::metadata(parent), std::fs::symlink_metadata(chemin)) else {
-            return false;
-        };
-        // Dossier « collant » (/tmp) : seul le propriétaire du fichier ou du dossier peut l'en sortir.
-        let collant = dossier.mode() & 0o1000 != 0;
-        acces(parent, libc::W_OK | libc::X_OK)
-            && acces(chemin, libc::R_OK)
-            && (!collant || moi == 0 || fichier.uid() == moi || dossier.uid() == moi)
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // DELETE : le droit de renommer ou d'effacer, demandé sans rien changer, en partageant tout.
-        const SUPPRESSION: u32 = 0x0001_0000;
-        const LECTURE: u32 = 0x8000_0000;
-        std::fs::OpenOptions::new()
-            .access_mode(SUPPRESSION | LECTURE)
-            .share_mode(7)
-            .open(chemin)
-            .is_ok()
-    }
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    let Some(parent) = chemin.parent() else {
+        return false;
+    };
+    let acces = |p: &Path, mode: libc::c_int| {
+        std::ffi::CString::new(p.as_os_str().as_bytes())
+            // SAFETY: `c` est une chaîne terminée par un zéro, vivante pendant l'appel ; access ne fait que la lire.
+            .is_ok_and(|c| unsafe { libc::access(c.as_ptr(), mode) } == 0)
+    };
+    let moi = crate::socle::euid();
+    let (Ok(dossier), Ok(fichier)) = (std::fs::metadata(parent), std::fs::symlink_metadata(chemin)) else {
+        return false;
+    };
+    // Dossier « collant » (/tmp) : seul le propriétaire du fichier ou du dossier peut l'en sortir.
+    let collant = dossier.mode() & 0o1000 != 0;
+    acces(parent, libc::W_OK | libc::X_OK)
+        && acces(chemin, libc::R_OK)
+        && (!collant || moi == 0 || fichier.uid() == moi || dossier.uid() == moi)
+}
+
+#[cfg(windows)]
+fn peut_deplacer(chemin: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // DELETE : le droit de renommer ou d'effacer, demandé sans rien changer, en partageant tout.
+    const SUPPRESSION: u32 = 0x0001_0000;
+    const LECTURE: u32 = 0x8000_0000;
+    std::fs::OpenOptions::new()
+        .access_mode(SUPPRESSION | LECTURE)
+        .share_mode(7)
+        .open(chemin)
+        .map(drop)
 }
 
 /// Un geste fait : ce qui a été fait, et s'il a pu être vérifié après coup. Un port fermé par ufw dont le refus ne se
@@ -691,8 +713,8 @@ pub(crate) fn faire(m: &Menace, pret: Pret, automatique: bool) -> Result<Fait, E
                         if !attendre_la_fin(a) {
                             return echec(
                                 tr!(
-                                    "le signal d'arrêt est parti, mais le processus tourne toujours : rien d'autre n'a été fait",
-                                    "the stop signal was sent, but the process is still running: nothing else was done"
+                                    "le signal d'arrêt est parti, mais la fin du processus n’est pas confirmée : rien d'autre n'a été fait",
+                                    "the stop signal was sent, but process exit is unconfirmed: nothing else was done"
                                 ),
                                 lancees,
                                 preuve,
@@ -701,7 +723,7 @@ pub(crate) fn faire(m: &Menace, pret: Pret, automatique: bool) -> Result<Fait, E
                     }
                     // Toujours là, mais illisible ou faisant tourner un autre programme (numéro repris, ou le même
                     // processus passé à un autre programme par exec) : rien n'est arrêté, et c'est un échec dit.
-                    lu if processus_present(a.pid) => {
+                    lu if lu.is_some() || !fin_confirmee(a.pid) => {
                         let raison = if lu.is_none() {
                             tr!(
                                 "le programme du processus ne se lit plus : rien n'est arrêté à l'aveugle",
@@ -923,34 +945,44 @@ fn confirmation(a: &Arret, automatique: bool) -> super::arret::Confirmation<'_> 
     }
 }
 
-/// Attend que le processus arrêté soit bien fini (5 secondes au plus) : son fichier se libère pour la quarantaine.
-/// `false` : il fait toujours tourner son programme.
+/// Un changement de programme ou une lecture impossible ne prouve pas la fin du processus.
 fn attendre_la_fin(a: &Arret) -> bool {
-    for _ in 0..50 {
-        if !chemin_du_processus(a.pid).is_some_and(|c| meme_chemin(&c, &a.chemin)) {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    false
+    attendre_fin(
+        || fin_confirmee(a.pid),
+        || std::thread::sleep(std::time::Duration::from_millis(100)),
+    )
 }
 
-/// Un processus vivant de ce numéro existe-t-il encore (même illisible, ou d'un autre compte) ? Un zombie (fini, pas
-/// encore ramassé par son parent) n'en est plus un.
-// FFI de libc : kill (signal 0).
-#[allow(unsafe_code)]
-fn processus_present(pid: u32) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        crate::socle::lire_texte(format!("/proc/{pid}/stat"))
-            .ok()
-            .and_then(|s| crate::socle::processus::etat_du_stat(&s))
-            .is_some_and(|e| !matches!(e, 'Z' | 'X'))
+fn attendre_fin(mut fini: impl FnMut() -> bool, mut pause: impl FnMut()) -> bool {
+    for _ in 0..50 {
+        if fini() {
+            return true;
+        }
+        pause();
     }
-    #[cfg(windows)]
-    {
-        crate::machine::windows::processus::liste().iter().any(|p| p.pid == pid)
+    fini()
+}
+
+#[cfg(target_os = "linux")]
+fn fin_confirmee(pid: u32) -> bool {
+    fin_selon_stat(crate::socle::lire_texte(format!("/proc/{pid}/stat")), || {
+        crate::socle::processus::pid_absent(pid)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn fin_selon_stat(stat: std::io::Result<String>, absent: impl FnOnce() -> bool) -> bool {
+    match stat {
+        Ok(s) => matches!(crate::socle::processus::etat_du_stat(&s), Some('Z' | 'X')),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound && absent(),
     }
+}
+
+#[cfg(windows)]
+fn fin_confirmee(pid: u32) -> bool {
+    // OpenProcess : ERROR_INVALID_PARAMETER pour un numéro qui n'existe plus.
+    // Une poignée encore ouverte peut garder le numéro réservé. Dans le doute, aucune réussite.
+    pid != 0 && crate::machine::windows::processus::Tenu::ouvrir(pid).is_err_and(|e| e.raw_os_error() == Some(87))
 }
 
 fn empreinte_texte(octets: &[u8]) -> String {
@@ -1545,6 +1577,43 @@ mod tests {
             fait.quoi.contains("déjà fini") || fait.quoi.contains("already ended"),
             "{fait}"
         );
+    }
+
+    #[test]
+    fn motif_programme_attente() {
+        let mut pauses = 0;
+        assert!(!attendre_fin(|| false, || pauses += 1));
+        assert_eq!(pauses, 50);
+        let mut etats = [false, false, true].into_iter();
+        assert!(attendre_fin(|| etats.next().unwrap(), || {}));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn motif_programme_stat() {
+        use std::io::ErrorKind;
+        assert!(!fin_selon_stat(Err(ErrorKind::PermissionDenied.into()), || true));
+        assert!(!fin_selon_stat(Ok(String::new()), || true));
+        assert!(!fin_selon_stat(Ok("7 (essai) S".into()), || true));
+        assert!(fin_selon_stat(Ok("7 (essai) Z".into()), || true));
+        assert!(!fin_selon_stat(Err(ErrorKind::NotFound.into()), || false));
+        assert!(fin_selon_stat(Err(ErrorKind::NotFound.into()), || true));
+    }
+
+    #[test]
+    fn motif_programme_exclu_ou_absent() {
+        let ctx = contexte(true, false);
+        for (nom, mots) in [
+            ("bash", ["interpréteur", "interpreter"]),
+            ("absent", ["introuvable", "not found"]),
+        ] {
+            let chemin = crate::essais::temporaire().join(changements::nouvel_id()).join(nom);
+            let e = preparer_programme(None, nom, (None, Some(&chemin)), "essai", &ctx, false)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(mots.iter().any(|mot| e.contains(mot)), "{e}");
+        }
     }
 
     fn contexte(interactif: bool, admin: bool) -> Contexte {
