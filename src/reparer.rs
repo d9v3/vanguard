@@ -642,6 +642,18 @@ enum Ufw {
     Installe,
     /// Actif, et refuse les connexions entrantes.
     Protege,
+    Inconnu,
+}
+
+#[cfg(target_os = "linux")]
+fn classer_ufw(actif: bool, politique: Option<&str>, present: bool) -> Ufw {
+    match (actif, politique) {
+        (true, Some("DROP" | "REJECT")) => Ufw::Protege,
+        (true, Some("ACCEPT")) => Ufw::Installe,
+        (true, _) => Ufw::Inconnu,
+        (false, _) if present => Ufw::Installe,
+        _ => Ufw::Absent,
+    }
 }
 
 /// La zone par défaut de firewalld (`firewall-cmd --get-default-zone`), lue dans sa configuration : celle de
@@ -709,13 +721,7 @@ impl EtatPareFeu {
         let politique = std::fs::read_to_string("/etc/default/ufw")
             .ok()
             .and_then(|t| politique_ufw(&t));
-        let ufw = if ufw_actif() && politique.as_deref() != Some("ACCEPT") {
-            Ufw::Protege
-        } else if present("ufw") {
-            Ufw::Installe
-        } else {
-            Ufw::Absent
-        };
+        let ufw = classer_ufw(ufw_actif(), politique.as_deref(), present("ufw"));
         EtatPareFeu {
             firewalld,
             ufw,
@@ -763,6 +769,16 @@ fn pare_feu(e: &EtatPareFeu) -> Reparation {
         } else {
             r.inutile = Some(tr!("firewalld est actif", "firewalld is running").into());
         }
+        return r;
+    }
+    if matches!(e.ufw, Ufw::Inconnu) {
+        r.inutile = Some(
+            tr!(
+                "ufw est actif, règle par défaut des connexions entrantes non vérifiée",
+                "ufw is active, default incoming policy not verified"
+            )
+            .into(),
+        );
         return r;
     }
     if matches!(e.ufw, Ufw::Protege) {
@@ -983,12 +999,23 @@ pub fn liste() -> Vec<Reparation> {
     l
 }
 
+#[cfg(any(test, windows))]
+fn profils_actifs(profils: u32, coupes: &str) -> bool {
+    profils == 3 && coupes.is_empty()
+}
+
+#[cfg(any(test, windows))]
+fn proxy_verifie(etat: Option<bool>) -> bool {
+    etat == Some(true)
+}
+
 /// Ce que la réparation Windows doit savoir avant d'ouvrir le menu, lu dans le registre : proxy de l'utilisateur,
 /// proxy WinHTTP (services, mises à jour), profils du pare-feu.
 #[cfg(windows)]
-#[derive(Default, serde::Deserialize)]
-#[serde(default)]
+#[derive(serde::Deserialize)]
 struct EtatWindows {
+    #[serde(default)]
+    proxy_lu: bool,
     proxy: String,
     pac: String,
     winhttp: String,
@@ -1013,25 +1040,42 @@ fn etat_windows_natif() -> Option<EtatWindows> {
     let internet = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
         .ok();
+    // Une valeur facultative absente est normale. Une clé inaccessible ou une
+    // valeur du mauvais type ne permettent pas de conclure à l'absence de proxy.
+    fn facultatif<T: Default>(valeur: std::io::Result<T>) -> Option<T> {
+        match valeur {
+            Ok(v) => Some(v),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(T::default()),
+            Err(_) => None,
+        }
+    }
+    let actif = internet
+        .as_ref()
+        .and_then(|c| facultatif(c.get_value::<u32, _>("ProxyEnable")));
     let texte = |nom: &str| {
         internet
             .as_ref()
-            .and_then(|c| c.get_value::<String, _>(nom).ok())
-            .unwrap_or_default()
+            .and_then(|c| facultatif(c.get_value::<String, _>(nom)))
     };
-    let actif = internet
-        .as_ref()
-        .and_then(|c| c.get_value::<u32, _>("ProxyEnable").ok())
-        == Some(1);
+    let proxy = match actif {
+        Some(0) => Some(String::new()),
+        Some(1) => texte("ProxyServer").filter(|v| !v.is_empty()),
+        _ => None,
+    };
+    let pac = texte("AutoConfigURL");
     let winhttp = RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings\Connections")
         .ok()
-        .and_then(|c| c.get_raw_value("WinHttpSettings").ok())
-        .map_or_default(|v| proxy_winhttp(&v.bytes));
+        .and_then(|c| match c.get_raw_value("WinHttpSettings") {
+            Ok(v) if v.vtype == winreg::enums::REG_BINARY && v.bytes.len() >= 16 => Some(proxy_winhttp(&v.bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+            _ => None,
+        });
     Some(EtatWindows {
-        proxy: if actif { texte("ProxyServer") } else { String::new() },
-        pac: texte("AutoConfigURL"),
-        winhttp,
+        proxy_lu: proxy.is_some() && pac.is_some() && winhttp.is_some(),
+        proxy: proxy.unwrap_or_default(),
+        pac: pac.unwrap_or_default(),
+        winhttp: winhttp.unwrap_or_default(),
         parefeu_coupe: profils
             .iter()
             .filter(|(_, actif)| !actif)
@@ -1072,16 +1116,18 @@ fn etat_windows_powershell() -> Option<EtatWindows> {
     // et son nom suit à l'octet 16.
     let json = machine::windows::ps(
         r"$i = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
-          $w = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings\Connections' -ErrorAction SilentlyContinue).WinHttpSettings
+          $conn = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings\Connections' -ErrorAction SilentlyContinue
+          $w = $conn.WinHttpSettings
           $wp = ''
           if ($w -and $w.Length -ge 16 -and $w[8] -ne 1) { $n = [BitConverter]::ToInt32($w, 12); $wp = if ($n -gt 0 -and $w.Length -ge 16 + $n) { [Text.Encoding]::ASCII.GetString($w, 16, $n) } else { 'configuré' } }
           $profils = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue)
           [pscustomobject]@{
+            proxy_lu = ($null -ne $i -and $null -ne $conn -and ($null -eq $w -or ($w -is [byte[]] -and $w.Length -ge 16)) -and ($null -eq $i.ProxyEnable -or $i.ProxyEnable -eq 0 -or ($i.ProxyEnable -eq 1 -and $i.ProxyServer)))
             proxy = if ($i.ProxyEnable -eq 1) { [string]$i.ProxyServer } else { '' }
             pac = [string]$i.AutoConfigURL
             winhttp = $wp
             parefeu_coupe = (@($profils | Where-Object { -not $_.Enabled } | ForEach-Object { [string]$_.Name }) -join ', ')
-            profils = $profils.Count
+            profils = @($profils | Where-Object { $_.Name -in 'Domain','Private','Public' -and $null -ne $_.Enabled } | Select-Object -ExpandProperty Name -Unique).Count
           } | ConvertTo-Json -Compress",
     )?;
     lire_etat_windows(&json)
@@ -1149,6 +1195,16 @@ fn navigation(etat: Option<&EtatWindows>) -> Reparation {
             ));
         }
     }
+    let proxy_lu = proxy_verifie(etat.map(|e| e.proxy_lu));
+    if !proxy_lu {
+        constats.push(
+            tr!(
+                "réglages du proxy non vérifiés en entier",
+                "proxy settings not fully checked"
+            )
+            .to_string(),
+        );
+    }
     let mut r = navigation_detournee(
         trf!(
             "Met en commentaire les lignes du fichier hosts qui envoient un site vers une adresse d'Internet (une copie est gardée) et coupe le proxy imposé. Les listes de blocage (0.0.0.0) et les appareils du réseau local ne sont pas touchés. En entreprise, le proxy peut être voulu. Trouvé : {}.",
@@ -1164,7 +1220,7 @@ fn navigation(etat: Option<&EtatWindows>) -> Reparation {
             "the hosts file is fixed by hand (# in front of the lines found)"
         ));
     } else if r.commandes.is_empty() {
-        r.inutile = Some(rien_de_detourne(hosts_lu, etat.is_some()).into());
+        r.inutile = Some(rien_de_detourne(hosts_lu, proxy_lu).into());
     } else {
         // Par son chemin dans System32, jamais par son seul nom (`gestes::PROGRAMMES`).
         r.commandes
@@ -1187,13 +1243,13 @@ fn pare_feu(etat: Option<&EtatWindows>) -> Reparation {
         &[&crate::machine::gestes::ligne_pare_feu_actif()],
     );
     match etat {
-        Some(e) if e.profils > 0 && e.parefeu_coupe.is_empty() => {
+        Some(e) if profils_actifs(e.profils, &e.parefeu_coupe) => {
             r.inutile = Some(String::from(tr!(
                 "le pare-feu Windows est actif sur tous les profils",
                 "the Windows firewall is on for every profile"
             )));
         }
-        Some(e) if e.profils > 0 => {
+        Some(e) if !e.parefeu_coupe.is_empty() => {
             r.pourquoi += &trf!(
                 " Coupé pour : {}. Si un pare-feu tiers le remplace, ne rien faire.",
                 " Off for: {}. If a third-party firewall replaces it, do nothing.",
@@ -1976,6 +2032,21 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn profils_windows_partiels() {
+        let mut reponse = serde_json::json!({"proxy":"","pac":"","winhttp":"","profils":1,"parefeu_coupe":""});
+        let e = lire_etat_windows(&reponse.to_string()).unwrap();
+        assert!(!e.proxy_lu);
+        assert!(pare_feu(Some(&e)).inutile.is_none());
+        reponse["profils"] = 3.into();
+        reponse["proxy_lu"] = true.into();
+        let e = lire_etat_windows(&reponse.to_string()).unwrap();
+        assert!(e.proxy_lu && pare_feu(Some(&e)).inutile.is_some());
+        reponse.as_object_mut().unwrap().remove("parefeu_coupe");
+        assert!(lire_etat_windows(&reponse.to_string()).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn proxy_windows_piege() {
         let json = serde_json::json!({
             "proxy": "10.0.0.9:3128\u{1b}]52;c;eA==\u{7}",
@@ -2118,6 +2189,26 @@ mod tests {
         assert!(illisibles[0].contains("proxy-"), "{illisibles:?}");
         assert_eq!(fichiers_du_dossier(&d.join("absent")), (Vec::new(), Vec::new()));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn etats_partiels() {
+        let r = pare_feu(&EtatPareFeu {
+            ufw: Ufw::Inconnu,
+            ..Default::default()
+        });
+        assert!(r.commandes.is_empty());
+        assert!(r.inutile.unwrap().contains("non vérifiée"));
+        assert!(matches!(classer_ufw(true, None, true), Ufw::Inconnu));
+        assert!(matches!(classer_ufw(true, Some("AUTRE"), true), Ufw::Inconnu));
+        assert!(matches!(classer_ufw(true, Some("DROP"), true), Ufw::Protege));
+        assert!(matches!(classer_ufw(true, Some("ACCEPT"), true), Ufw::Installe));
+        assert!(!profils_actifs(1, ""));
+        assert!(!profils_actifs(3, "Public"));
+        assert!(profils_actifs(3, ""));
+        assert!(!proxy_verifie(Some(false)));
+        assert!(proxy_verifie(Some(true)));
     }
 
     #[cfg(target_os = "linux")]
