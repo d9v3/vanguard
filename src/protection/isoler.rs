@@ -156,22 +156,29 @@ fn present(cmd: &str) -> bool {
 pub fn isoler(fichier: &Path) {
     titre(tr!("Bac à sable", "Sandbox"));
     // Le programme à isoler porte le nom que son auteur a choisi : montré, il est rendu inoffensif.
-    let Ok(source) = fichier.canonicalize() else {
-        trp!(
-            "  ✖ Fichier introuvable : {}",
-            "  ✖ File not found: {}",
-            chemin_affichable(fichier)
-        );
-        return;
+    let source = match fichier
+        .canonicalize()
+        .and_then(|p| std::fs::metadata(&p).map(|m| (p, m)))
+    {
+        Ok((p, m)) if m.is_file() => p,
+        Ok(_) => {
+            trp!(
+                "  ✖ Ce n'est pas un fichier : {}",
+                "  ✖ Not a file: {}",
+                chemin_affichable(fichier)
+            );
+            return;
+        }
+        Err(e) => {
+            let probleme = match e.kind() {
+                std::io::ErrorKind::NotFound => tr!("Fichier introuvable", "File not found"),
+                std::io::ErrorKind::PermissionDenied => tr!("Accès refusé", "Access denied"),
+                _ => tr!("Fichier inaccessible", "File inaccessible"),
+            };
+            println!("  ✖ {probleme} : {}", chemin_affichable(fichier));
+            return;
+        }
     };
-    if !source.is_file() {
-        trp!(
-            "  ✖ Ce n'est pas un fichier : {}",
-            "  ✖ Not a file: {}",
-            chemin_affichable(&source)
-        );
-        return;
-    }
     lancer(&source);
 }
 
@@ -194,29 +201,73 @@ fn copie_jetable(source: &Path, reel: bool) -> Option<(PathBuf, PathBuf)> {
         jetable
     };
     let copie = jetable.join(nom);
-    if std::fs::copy(source, &copie).is_err() {
+    if std::fs::copy(source, &copie)
+        .and_then(|_| std::fs::set_permissions(&copie, std::fs::Permissions::from_mode(0o755)))
+        .is_err()
+    {
         trp!(
-            "  ✖ Copie impossible dans le dossier jetable.",
-            "  ✖ Could not copy into the disposable folder."
+            "  ✖ Copie exécutable impossible dans le dossier jetable.",
+            "  ✖ Could not prepare an executable copy in the disposable folder."
         );
-        let _ = std::fs::remove_dir_all(&jetable);
+        dire_le_nettoyage(&jetable);
         return None;
     }
-    let _ = std::fs::set_permissions(&copie, std::fs::Permissions::from_mode(0o755));
     Some((jetable, copie))
 }
 
-/// Ce que dit la fin du programme isolé, une fois le dossier jetable effacé.
+/// Même si la préparation échoue, annoncer toute copie restée sur le disque.
+fn nettoyage_refuse(jetable: &Path) -> String {
+    trf!(
+        "  ✖ Nettoyage non confirmé. Vérifiez le dossier jetable {}.",
+        "  ✖ Cleanup not confirmed. Check the disposable folder {}.",
+        chemin_affichable(jetable)
+    )
+}
+
 #[cfg(unix)]
-fn dire_la_fin(statut: std::io::Result<std::process::ExitStatus>) {
-    match statut {
-        Ok(s) => trp!(
-            "\n  {VERT}✔{RESET} Programme terminé (code {}). Le dossier jetable est effacé.",
-            "\n  {VERT}✔{RESET} Program finished (code {}). The disposable folder is erased.",
-            s.code().map_or_else(|| "?".to_string(), |c| c.to_string())
-        ),
-        Err(e) => trp!("  ✖ Lancement impossible : {e}", "  ✖ Could not start: {e}"),
+fn nettoyer(jetable: &Path) -> Result<(), String> {
+    std::fs::remove_dir_all(jetable).map_err(|_| nettoyage_refuse(jetable))
+}
+
+#[cfg(unix)]
+fn dire_le_nettoyage(jetable: &Path) {
+    if let Err(message) = nettoyer(jetable) {
+        println!("{message}");
     }
+}
+
+fn bilan(statut: &std::io::Result<std::process::ExitStatus>, nettoyage: Result<(), String>) -> String {
+    let fin = match statut {
+        Ok(s) if s.success() && nettoyage.is_ok() => trf!(
+            "  {VERT}✔{RESET} Le lanceur a terminé avec succès.",
+            "  {VERT}✔{RESET} The launcher finished successfully."
+        ),
+        Ok(s) if s.success() => tr!(
+            "  Le lanceur a terminé avec succès.",
+            "  The launcher finished successfully."
+        )
+        .into(),
+        Ok(s) => match s.code() {
+            Some(code) => trf!(
+                "  ✖ Le lanceur a renvoyé le code {code}.",
+                "  ✖ The launcher returned code {code}."
+            ),
+            None => tr!("  ✖ Le lanceur a été interrompu.", "  ✖ The launcher was interrupted.").into(),
+        },
+        Err(e) => trf!(
+            "  ✖ Lancement ou attente impossible. {}",
+            "  ✖ Could not start or wait. {}",
+            affichable(&e.to_string())
+        ),
+    };
+    let suite = nettoyage.err().unwrap_or_else(|| {
+        tr!(
+            "  Dossier jetable de Vanguard effacé.",
+            "  Vanguard's disposable folder was removed."
+        )
+        .into()
+    });
+    format!("{fin}\n{suite}")
 }
 
 #[cfg(target_os = "linux")]
@@ -260,11 +311,10 @@ fn lancer(source: &Path) {
             "  ✖ Neither bubblewrap nor firejail. To install bubblewrap: {}",
             crate::machine::linux::commande_installation("bubblewrap")
         );
-        let _ = std::fs::remove_dir_all(&jetable);
+        dire_le_nettoyage(&jetable);
         return;
     };
-    let _ = std::fs::remove_dir_all(&jetable);
-    dire_la_fin(statut);
+    println!("{}", bilan(&statut, nettoyer(&jetable)));
 }
 
 #[cfg(windows)]
@@ -286,21 +336,53 @@ fn lancer(source: &Path) {
         );
         return;
     };
+    trp!(
+        "  {GRIS}Windows Sandbox. Réseau coupé, dossier du programme en lecture seule.\n  Vanguard attend la fin du lanceur avant de retirer la configuration.{RESET}",
+        "  {GRIS}Windows Sandbox. Network off, program folder read-only.\n  Vanguard waits for the launcher to exit before removing its settings.{RESET}"
+    );
+    let compte_rendu = avec_configuration(&jetable, &configuration_wsb(&dossier, &nom), |wsb| {
+        crate::coulisses::Suivie::status_suivi(std::process::Command::new(&sandbox).arg(wsb))
+    });
+    println!("{compte_rendu}");
+}
+
+/// Le .wsb contient le chemin du programme sur l'hôte. La fermeture du bac ne l'efface pas.
+/// Raccourci : attendre le lanceur ne prouve pas que la session invitée a démarré. À confirmer sur chaque
+/// version de Windows si le lanceur délègue l'ouverture à un autre processus.
+#[cfg(any(windows, test))]
+fn avec_configuration(
+    jetable: &Path,
+    configuration: &str,
+    lancer: impl FnOnce(&Path) -> std::io::Result<std::process::ExitStatus>,
+) -> String {
+    use std::io::Write;
     let wsb = jetable.join("vanguard.wsb");
-    if std::fs::write(&wsb, configuration_wsb(&dossier, &nom)).is_err() {
-        trp!(
+    let mut cree = false;
+    let ecriture = std::fs::File::create_new(&wsb).and_then(|mut f| {
+        cree = true;
+        f.write_all(configuration.as_bytes())
+    });
+    // En cas de collision, ne jamais retirer le fichier d'un autre ni vider le dossier de force.
+    let retirer = || {
+        let retrait = if cree { std::fs::remove_file(&wsb) } else { Ok(()) };
+        retrait
+            .and_then(|()| std::fs::remove_dir(jetable))
+            .map_err(|_| nettoyage_refuse(jetable))
+    };
+    if ecriture.is_err() {
+        let mut refus = tr!(
             "  ✖ Configuration impossible à écrire.",
             "  ✖ Could not write the configuration."
-        );
-        return;
+        )
+        .to_string();
+        if let Err(reste) = retirer() {
+            refus.push('\n');
+            refus.push_str(&reste);
+        }
+        return refus;
     }
-    trp!(
-        "  {GRIS}Windows Sandbox s'ouvre : machine jetable, réseau coupé, dossier du programme en lecture seule.\n  Tout est effacé à la fermeture de la fenêtre.{RESET}",
-        "  {GRIS}Windows Sandbox opens: disposable machine, network off, program folder read-only.\n  Everything is erased when the window closes.{RESET}"
-    );
-    if let Err(e) = crate::coulisses::Suivie::spawn_suivi(std::process::Command::new(&sandbox).arg(&wsb)) {
-        trp!("  ✖ Lancement impossible : {e}", "  ✖ Could not start: {e}");
-    }
+    let statut = lancer(&wsb);
+    bilan(&statut, retirer())
 }
 
 #[cfg(test)]
@@ -365,5 +447,63 @@ mod tests {
         let wsb = configuration_wsb(r"C:\Users\x\Downloads", "setup.exe");
         assert!(wsb.contains("<Networking>Disable</Networking>") && wsb.contains("<ReadOnly>true</ReadOnly>"));
         assert!(wsb.contains(r"Programme\setup.exe"));
+    }
+
+    #[test]
+    fn fin_et_nettoyage_sont_distincts() {
+        let verifier = || {
+            let succes = Ok(std::process::ExitStatus::default());
+            let echec = Err(std::io::ErrorKind::PermissionDenied.into());
+            let ok = bilan(&succes, Ok(()));
+            assert!(ok.contains('✔'));
+            for statut in [&succes, &echec] {
+                let reste = bilan(statut, Err("reste témoin".into()));
+                assert!(!reste.contains('✔'));
+                assert!(reste.contains("reste témoin"));
+                assert!(!reste.contains("effacé") && !reste.contains("removed"));
+            }
+            assert!(!bilan(&echec, Ok(())).contains('✔'));
+        };
+        verifier();
+        crate::langue::en_anglais(verifier);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn code_non_nul_ou_signal() {
+        use std::os::unix::process::ExitStatusExt;
+        for brut in [7 << 8, 9] {
+            let message = bilan(&Ok(std::process::ExitStatus::from_raw(brut)), Ok(()));
+            assert!(!message.contains('✔'));
+            assert!(message.contains('✖'));
+        }
+    }
+
+    #[test]
+    fn configuration_retiree_apres_le_lanceur() {
+        for succes in [true, false] {
+            let dossier = dossier_jetable().unwrap();
+            let mut appele = false;
+            let message = avec_configuration(&dossier, "essai", |p| {
+                appele = true;
+                assert_eq!(std::fs::read_to_string(p).unwrap(), "essai");
+                if succes {
+                    Ok(std::process::ExitStatus::default())
+                } else {
+                    Err(std::io::ErrorKind::PermissionDenied.into())
+                }
+            });
+            assert!(appele);
+            assert_eq!(message.contains('✔'), succes);
+            assert!(!dossier.try_exists().unwrap());
+        }
+        let dossier = dossier_jetable().unwrap();
+        let temoin = dossier.join("vanguard.wsb");
+        std::fs::write(&temoin, "préexistant").unwrap();
+        let message = avec_configuration(&dossier, "essai", |_| panic!("aucun lancement"));
+        assert!(message.contains('✖') && !message.contains('✔'));
+        assert_eq!(std::fs::read_to_string(&temoin).unwrap(), "préexistant");
+        std::fs::remove_file(temoin).unwrap();
+        std::fs::remove_dir(dossier).unwrap();
     }
 }
