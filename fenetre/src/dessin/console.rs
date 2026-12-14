@@ -825,13 +825,21 @@ fn dessiner_bloc(
                 p.discret,
             );
             icone_etat(ui, peintre, b, pos2(x0 + X_SOURCE + 5.0, milieu));
-            let cmd = peintre.text(
-                pos2(x0 + X_SOURCE + 18.0, milieu),
-                Align2::LEFT_CENTER,
-                b.ligne_de_commande(),
+            let avis = b.avis_retraits();
+            let gauche = x0 + X_SOURCE + 18.0;
+            let fin = rangee.right() - DROITE - 28.0;
+            // Même replié, le bloc signale les retraits avant le résumé. Une commande longue lui laisse la place.
+            let reserve = if avis.is_some() { 180.0 } else { 0.0 };
+            let teinte = if b.etat == Etat::EnAttente { p.doux } else { p.accent };
+            let cmd = coupee(
+                ui,
+                &b.ligne_de_commande(),
                 mono(13.0),
-                if b.etat == Etat::EnAttente { p.doux } else { p.accent },
+                teinte,
+                fin - gauche - 16.0 - reserve,
             );
+            let x = (gauche + cmd.size().x + 16.0).max(x0 + X_TEXTE);
+            peintre.galley(pos2(gauche, milieu - cmd.size().y / 2.0), cmd, teinte);
             let (texte, couleur) = match b.etat {
                 Etat::EnAttente => (crate::tr!("en attente", "queued").to_owned(), p.discret),
                 Etat::EnCours => {
@@ -847,8 +855,11 @@ fn dessiner_bloc(
                     (format!("{d} · {}", b.resume), encre_ton(b.ton))
                 }
             };
-            let x = cmd.right().max(x0 + X_TEXTE - 16.0) + 16.0;
-            let g = coupee(ui, &texte, police(13.0), couleur, rangee.right() - DROITE - 28.0 - x);
+            let (texte, couleur) = match avis {
+                Some(avis) => (format!("{avis} · {texte}"), p.encre),
+                None => (texte, couleur),
+            };
+            let g = coupee(ui, &texte, police(13.0), couleur, fin - x);
             peintre.galley(pos2(x, milieu - g.size().y / 2.0), g, couleur);
             let droite = Rect::from_center_size(pos2(rangee.right() - DROITE - 6.0, milieu), vec2(12.0, 12.0));
             if b.etat == Etat::EnAttente {
@@ -1425,6 +1436,59 @@ fn tirer(ui: &Ui, r: Rect, montrees: usize, b: &mut Bande) {
 mod tests {
     use super::*;
     use crate::appli::Ton;
+
+    #[test]
+    fn le_retrait_reste_visible_en_cours_et_bloc_replie() {
+        use crate::commandes::{AvecValeur, Commande, Lancement};
+
+        let ctx = egui::Context::default();
+        crate::dessin::polices(&ctx);
+        let mut console = crate::console::Console::nouvelle();
+        let l = Lancement::AvecValeur(AvecValeur::nouvelle(Commande::Chercher, &"x".repeat(60)).unwrap());
+        console.commencer(l.clone());
+        for _ in 0..crate::console::MESSAGES_MAX + 2 {
+            console.recevoir("ligne");
+        }
+        for fini in [false, true] {
+            if fini {
+                console.finir(
+                    &l,
+                    crate::console::Fini {
+                        resume: "fini".into(),
+                        ton: Ton::Bon,
+                        duree: std::time::Duration::from_secs(1),
+                        echec: false,
+                        points: vec![],
+                    },
+                );
+                let numero = console.blocs().next().unwrap().numero;
+                console.basculer(numero);
+            }
+            let bloc = console.blocs().next().unwrap();
+            let mut sortie = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let r = Rect::from_min_size(egui::Pos2::ZERO, vec2(640.0, HAUTEUR_LIGNE));
+                let p = ui.painter().clone();
+                dessiner_bloc(ui, &p, Place::Tete(0), bloc, r, 360.0);
+            });
+            sortie.textures_delta.clear();
+            // Le texte intégral reste dans le travail de mise en page même si la ligne est coupée.
+            // Regarder les caractères réellement dessinés.
+            assert!(
+                sortie.shapes.iter().any(|s| {
+                    let egui::Shape::Text(t) = &s.shape else { return false };
+                    t.galley.rows.iter().any(|r| {
+                        r.row
+                            .glyphs
+                            .iter()
+                            .map(|g| g.chr)
+                            .collect::<String>()
+                            .contains("2 messages retirés")
+                    })
+                }),
+                "fini={fini}"
+            );
+        }
+    }
 
     /// Une image de la fenêtre entière.
     fn image(ctx: &egui::Context, appli: &mut Appli, t: f64, evenements: Vec<egui::Event>) -> egui::FullOutput {

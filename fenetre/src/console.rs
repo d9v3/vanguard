@@ -104,6 +104,8 @@ pub struct Bloc {
     pub total: usize,
     /// Ce que `vanguard` a dit sur sa sortie des erreurs, nettoyé (les plus récentes).
     pub messages: VecDeque<String>,
+    /// Les messages retirés de ce bloc à la borne, distincts des points non retenus.
+    retires: usize,
     /// La dernière étape lue (`progression::lire`).
     pub etape: Option<Etape>,
     /// Replié : l'en-tête seul.
@@ -135,6 +137,18 @@ impl Bloc {
         matches!(self.etat, Etat::EnAttente | Etat::EnCours)
     }
 
+    pub fn avis_retraits(&self) -> Option<String> {
+        (self.retires > 0).then(|| {
+            crate::trn!(
+                self.retires,
+                "message retiré",
+                "messages retirés",
+                "message removed",
+                "messages removed"
+            )
+        })
+    }
+
     /// Le bloc en texte, pour « Copier » : l'en-tête, puis chaque point et chaque message.
     pub fn texte(&self) -> String {
         use std::fmt::Write as _;
@@ -156,6 +170,9 @@ impl Bloc {
                 self.total - self.points.len()
             ));
         }
+        if let Some(avis) = self.avis_retraits() {
+            let _ = write!(t, "\n  ({avis})");
+        }
         for m in &self.messages {
             let _ = write!(t, "\n  {m}");
         }
@@ -167,6 +184,7 @@ impl Bloc {
         let a = |s: &str| s.to_lowercase().contains(cherche);
         a(&self.ligne_de_commande())
             || a(&self.resume)
+            || self.avis_retraits().is_some_and(|avis| a(&avis))
             || a(self.lancement.nom_affiche())
             || self.points.iter().any(|p| a(&p.sujet) || a(&p.message))
             || self.messages.iter().any(|m| a(m))
@@ -442,6 +460,7 @@ impl Console {
         } else {
             if b.messages.len() >= MESSAGES_MAX {
                 b.messages.pop_front();
+                b.retires = b.retires.saturating_add(1);
             }
             b.messages.push_back(crate::nettoyage::ligne(ligne));
         }
@@ -573,6 +592,7 @@ impl Bloc {
             points: Vec::new(),
             total: 0,
             messages: VecDeque::new(),
+            retires: 0,
             etape: None,
             replie: false,
             deplie: false,
@@ -761,6 +781,42 @@ mod tests {
         );
         assert_eq!(c.places(Filtre::Tout, "audit").len(), 1 + 4 + 1);
         assert_eq!(tetes(Filtre::Reseau, "point 3"), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn la_copie_signale_chaque_message_perdu_sans_compter_les_etapes() {
+        for anglais in [false, true] {
+            crate::langue::choisir(Some(anglais));
+            let mut c = Console::nouvelle();
+            let l: Lancement = Commande::Bilan.into();
+            c.commencer(l.clone());
+            c.recevoir("avertissement initial");
+            for _ in 1..MESSAGES_MAX {
+                c.recevoir("suite");
+            }
+            c.recevoir("@etape 1/2 Pare-feu");
+            assert!(c.en_cours().unwrap().texte().contains("avertissement initial"));
+            assert!(!c.en_cours().unwrap().texte().contains(crate::tr!("retiré", "removed")));
+            c.recevoir("nouveau");
+            let texte = c.en_cours().unwrap().texte();
+            assert!(texte.contains(crate::tr!("1 message retiré", "1 message removed")));
+            assert!(!texte.contains("avertissement initial"));
+            c.recevoir("dernier");
+            c.finir(&l, fini("fini", Ton::Bon, POINTS_MAX + 7));
+            let b = c.blocs().next().unwrap();
+            assert_eq!(b.messages.len(), MESSAGES_MAX);
+            let texte = b.texte();
+            assert!(texte.contains(crate::tr!("2 messages retirés", "2 messages removed")));
+            assert_eq!(
+                c.places(Filtre::Tout, crate::tr!("retirés", "removed")).first(),
+                Some(&Place::Tete(0))
+            );
+            assert!(texte.contains(crate::tr!("+ 7 autres", "+ 7 more")));
+            assert!(texte.ends_with("dernier"));
+            c.commencer(Commande::Protection.into());
+            assert!(!c.en_cours().unwrap().texte().contains(crate::tr!("retiré", "removed")));
+        }
+        crate::langue::choisir(Some(false));
     }
 
     /// Bornée : en entrées, en blocs, en points et en messages par bloc ; un bloc actif ne part jamais ; « effacer »
