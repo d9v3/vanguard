@@ -303,6 +303,7 @@ mod tests {
     #[test]
     fn programmes_classiques_de_windows() {
         let libre = crate::protection::camera::Consentement {
+            incomplet: false,
             global: Some("Allow".into()),
             hors_store: Some("Allow".into()),
             entrees: Vec::new(),
