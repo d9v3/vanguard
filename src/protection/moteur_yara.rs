@@ -268,7 +268,7 @@ trait Acces {
         echeance: Option<Instant>,
     ) -> Result<(), Echec>;
     fn champs_pe(&mut self) -> Option<crate::pe::ChampsYara>;
-    fn signature(&mut self, champs: &crate::pe::ChampsYara) -> bool;
+    fn signature(&mut self, champs: &crate::pe::ChampsYara) -> std::io::Result<bool>;
     fn entree_elf(&mut self) -> Option<u64>;
 }
 
@@ -311,8 +311,8 @@ impl Acces for Tampon<'_> {
         }
     }
 
-    fn signature(&mut self, champs: &crate::pe::ChampsYara) -> bool {
-        crate::pe::signature_presente(&mut std::io::Cursor::new(self.donnees), self.taille(), champs)
+    fn signature(&mut self, champs: &crate::pe::ChampsYara) -> std::io::Result<bool> {
+        crate::pe::lire_signature(&mut std::io::Cursor::new(self.donnees), self.taille(), champs)
     }
 
     fn entree_elf(&mut self) -> Option<u64> {
@@ -398,9 +398,9 @@ impl<S: Read + Seek> Acces for Flux<'_, S> {
         crate::pe::champs_yara(self, taille)
     }
 
-    fn signature(&mut self, champs: &crate::pe::ChampsYara) -> bool {
+    fn signature(&mut self, champs: &crate::pe::ChampsYara) -> std::io::Result<bool> {
         let taille = self.taille;
-        crate::pe::signature_presente(self, taille, champs)
+        crate::pe::lire_signature(self, taille, champs)
     }
 
     fn entree_elf(&mut self) -> Option<u64> {
@@ -595,7 +595,7 @@ impl<A: Acces> Contexte<'_, A> {
                     return Ok(None);
                 };
                 if self.signature.is_none() {
-                    self.signature = Some(self.acces.signature(&champs));
+                    self.signature = Some(self.acces.signature(&champs).map_err(|_| Echec::Lecture)?);
                 }
                 self.signature
             }
@@ -824,6 +824,31 @@ mod tests {
             r.analyser_flux(&mut std::io::Cursor::new(&b"MZ"[..]), 0x100, None),
             Err(Echec::Lecture)
         );
+    }
+
+    #[test]
+    fn lecture_interrompue_du_repertoire_des_signatures() {
+        let mut v = crate::pe::essais::pe(&crate::pe::essais::Fabrique::default());
+        let rep = 0x40 + 24 + 112 + 4 * 8;
+        let pos = u32::try_from(v.len()).unwrap();
+        v[rep..rep + 4].copy_from_slice(&pos.to_le_bytes());
+        v[rep + 4..rep + 8].copy_from_slice(&16u32.to_le_bytes());
+        let r = Regles::compiler(r#"import "pe" rule t { condition: pe.number_of_signatures > 0 }"#);
+        assert_eq!(r.refus(), []);
+        let taille = v.len() as u64 + 16;
+        let mut source = std::io::Cursor::new(&v);
+        let mut flux = Flux {
+            source: &mut source,
+            taille,
+            position: 0,
+            erreur: false,
+            bloc: r.bloc,
+        };
+        // La condition elle-même doit échouer, même avant le contrôle final des erreurs du flux.
+        assert_eq!(r.analyser(&mut flux, None), Err(Echec::Lecture));
+        assert_eq!(r.analyser_flux(&mut source, taille, None), Err(Echec::Lecture));
+        v.extend([0; 16]);
+        assert_eq!(r.analyser_tampon(&v, None), Ok(vec![]));
     }
 
     /// Une image PE chargée (section de code à sa RVA 0x1000, alors qu'elle est à 0x200 dans le fichier) : « at
