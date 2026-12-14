@@ -66,7 +66,12 @@ use crate::ui::*;
 
 /// Les réglages ; illisibles, ceux par défaut (un clic, rien d'automatique), et c'est dit.
 fn parametres() -> Parametres {
-    if let Some(raison) = parametres::ignores() {
+    edition().0
+}
+
+fn edition() -> (Parametres, crate::sceau::Lecture) {
+    let (lu, avant) = parametres::edition();
+    if let Ok((_, Some(raison))) = &lu {
         afficher_aligne(
             &format!("  {}⚠{RESET} ", couleur(crate::risk::Niveau::Eleve)),
             &trf!(
@@ -77,14 +82,15 @@ fn parametres() -> Parametres {
             "",
         );
     }
-    parametres::charger().unwrap_or_else(|e| {
+    let p = lu.map(|(p, _)| p).unwrap_or_else(|e| {
         trp!(
             "  {}⚠{RESET} Réglages du blocage illisibles ({e}) : un clic partout, rien d'automatique.",
             "  {}⚠{RESET} Blocking settings unreadable ({e}): one click everywhere, nothing automatic.",
             couleur(crate::risk::Niveau::Moyen)
         );
         Parametres::default()
-    })
+    });
+    (p, avant)
 }
 
 /// Les réglages, sans redire ce que `parametres` a déjà dit (fichier non cru ou illisible) : pour les tours d'un
@@ -94,26 +100,18 @@ fn parametres_tus() -> Parametres {
 }
 
 /// Enregistre les réglages. Un fichier illisible n'est pas écrasé en silence : il est d'abord mis de côté, intact.
-fn enregistrer(p: &Parametres) -> bool {
-    if parametres::charger().is_err() {
-        let f = crate::socle::dossier_local().join(parametres::BLOCAGE);
-        let copie = f.with_extension(format!(
-            "illisible-{}.json",
-            chrono::Local::now().format("%Y%m%d-%H%M%S")
-        ));
-        // Seulement un simple fichier, borné : un tube ou un lien vers /dev/zero à sa place ne se recopie pas.
-        if crate::socle::ecriture_sure(&crate::socle::dossier_local())
-            && crate::socle::lire_ordinaire(&f, 1 << 20).is_ok_and(|o| crate::socle::ecrire_atomique(&copie, o).is_ok())
-        {
-            trp!(
-                "  {GRIS}Ancien fichier illisible gardé : {}{RESET}",
-                "  {GRIS}Unreadable old file kept: {}{RESET}",
-                chemin_affichable(&copie)
-            );
+fn enregistrer(p: &Parametres, avant: &crate::sceau::Lecture) -> bool {
+    match parametres::enregistrer(p, avant) {
+        Ok(copie) => {
+            if let Some(copie) = copie {
+                trp!(
+                    "  {GRIS}Ancien fichier illisible gardé : {}{RESET}",
+                    "  {GRIS}Unreadable old file kept: {}{RESET}",
+                    chemin_affichable(&copie)
+                );
+            }
+            true
         }
-    }
-    match parametres::enregistrer(p) {
-        Ok(()) => true,
         Err(e) => {
             trp!(
                 "  ✖ Réglages du blocage non enregistrés ({e}).",
@@ -808,7 +806,7 @@ fn demander_accord() -> bool {
 
 /// Règle le mode d'une catégorie (l'accord d'abord, une fois, pour le premier « automatique »). `false` : rien changé.
 fn changer_mode(c: Categorie, m: Mode) -> bool {
-    let mut p = parametres();
+    let (mut p, avant) = edition();
     if m == Mode::Automatique && c.a_du_certain() && p.accord.is_none() {
         if !demander_accord() {
             trp!(
@@ -823,7 +821,7 @@ fn changer_mode(c: Categorie, m: Mode) -> bool {
         trp!("  ✖ {e}", "  ✖ {e}");
         return false;
     }
-    if !enregistrer(&p) {
+    if !enregistrer(&p, &avant) {
         return false;
     }
     trp!(
@@ -1071,7 +1069,7 @@ fn editer_suites() {
 fn editer_suite(t: suites::Type) {
     let mut dernier = String::from("1");
     loop {
-        let p = parametres_tus();
+        let (p, avant) = edition();
         let (etapes, choisie, abimee) = match suites::lire(&p.suites, t) {
             Ok(Some(s)) => (s, true, None),
             Ok(None) => (suites::defaut(t), false, None),
@@ -1185,7 +1183,7 @@ fn editer_suite(t: suites::Type) {
         // Une suite redevenue celle par défaut ne s'écrit pas : le défaut d'une version suivante s'appliquera.
         let nouvelle = nouvelle.filter(|s| *s != suites::defaut(t));
         p.regler_suite(t, nouvelle.as_deref());
-        if enregistrer(&p) {
+        if enregistrer(&p, &avant) {
             trp!(
                 "  {VERT}✔{RESET} {} : suite enregistrée.",
                 "  {VERT}✔{RESET} {}: suite saved.",
