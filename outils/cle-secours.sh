@@ -519,6 +519,12 @@ EOF
 
 # --- Écriture de la clé ----------------------------------------------------------------------------------------------
 
+# raccourci : ces contrôles ne verrouillent pas le périphérique. Un échange après la dernière
+# lecture reste possible tant que Ventoy ouvre la clé par son chemin.
+verifier_identite() { # disque serie octets
+  meme_cle "$1" "$2" "$3" || erreur "$1 : identité de la clé absente ou modifiée, abandon."
+}
+
 # Partie root, lancée par pkexec : Ventoy, partitions 3 et 4, formatage, lecture seule. Le disque est
 # revérifié ici (même numéro de série, même taille) : entre la question et la fenêtre de mot de passe, une autre
 # clé a pu prendre son nom.
@@ -526,8 +532,7 @@ racine() { # disque serie octets dossier windows_mio
   local disque=$1 serie=$2 octets=$3 d=$4 windows=$5
   [[ $windows =~ ^[0-9]+$ ]] || erreur "tailles de partitions incomprises."
   [[ $(lsblk -dno RM,TRAN "$disque" | tr -s ' ') == "1 usb" ]] || erreur "$disque n'est plus une clé USB."
-  [[ $(lsblk -dno SERIAL "$disque") == "$serie" && $(lsblk -bdno SIZE "$disque") == "$octets" ]] ||
-    erreur "$disque n'est plus la clé choisie."
+  verifier_identite "$disque" "$serie" "$octets"
   local tmp
   tmp=$(mktemp -d)
   # Ventoy2Disk.sh va tourner en root : l'archive est recopiée ici, hors d'atteinte du compte, et c'est cette copie
@@ -541,6 +546,7 @@ racine() { # disque serie octets dossier windows_mio
   tar -xzf "$tmp/ventoy.tar.gz" -C "$tmp"
   # Ventoy demande deux fois s'il peut tout effacer : la question a déjà été posée, en clair, avant. -L : le nom
   # VANGUARD, que Vanguard et deployer.sh cherchent (avec le témoin vanguard.cle).
+  verifier_identite "$disque" "$serie" "$octets"
   (cd "$tmp/ventoy-$VENTOY" && printf 'y\ny\n' | sh Ventoy2Disk.sh -I -g -r "$(reserve_mio "$windows")" \
     -L VANGUARD "$disque")
   udevadm settle
@@ -606,9 +612,10 @@ completer_windows() { # disque dossier
 }
 
 ecrire() { # disque dossier
-  local disque=$1 d=$2
-  [[ -b $disque && $(lsblk -dno RM,TRAN "$disque" | tr -s ' ') == "1 usb" ]] ||
+  local disque=$1 d=$2 serie
+  bloc "$disque" && [[ $(lsblk -dno RM,TRAN "$disque" | tr -s ' ') == "1 usb" ]] ||
     erreur "$disque n'est pas une clé USB amovible : abandon."
+  serie=$(lsblk -dno SERIAL "$disque") || erreur "numéro de série illisible."
   for outil in sfdisk mkfs.exfat mkfs.fat 7z gpg pkexec udisksctl; do
     command -v "$outil" >/dev/null || erreur "il manque $outil."
   done
@@ -617,7 +624,8 @@ ecrire() { # disque dossier
   verifier "$d" || erreur "toutes les images doivent être vérifiées avant d'effacer la clé."
   # Tout ce qui peut échouer se fait avant d'effacer : la place, puis le découpage de install.wim.
   local octets windows reserve vanguard
-  octets=$(lsblk -bdno SIZE "$disque")
+  octets=$(lsblk -bdno SIZE "$disque") || erreur "taille illisible."
+  verifier_identite "$disque" "$serie" "$octets"
   windows=$(windows_mio "$d")
   reserve=$(reserve_mio "$windows")
   vanguard=$((octets / MIO - 1 - VTOYEFI_MIO - reserve))
@@ -625,10 +633,12 @@ ecrire() { # disque dossier
     erreur "clé trop petite pour Vanguard et les images Linux (voir --plan) : rien n'a été effacé."
   local prep
   prep=$(preparer_windows "$d")
+  verifier_identite "$disque" "$serie" "$octets"
   plan "$disque" "$d"
   lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINTS "$disque"
   read -rp "Tout le contenu de $disque va être effacé. Taper EFFACER pour continuer : " reponse
   [[ $reponse == EFFACER ]] || exit 1
+  verifier_identite "$disque" "$serie" "$octets"
   # Sauvegarde de ce qui est monté (la base donnees/ surtout), puis démontage. Sans ISO/ (une clé de secours déjà
   # faite y garde ~15 Go d'images, qui se retéléchargent), ni la partition WIN11, qui se refait, ni la MACOS d'une
   # clé écrite avant le retrait du Mac, qui disparaît.
@@ -648,7 +658,8 @@ ecrire() { # disque dossier
     udisksctl unmount -b "$part" >/dev/null 2>&1 || true
   done < <(lsblk -lnpo NAME "$disque" | tail -n +2)
   [[ -d $sauvegarde ]] && echo "Sauvegarde : $sauvegarde"
-  pkexec --keep-cwd "$PWD/outils/cle-secours.sh" --racine "$disque" "$(lsblk -dno SERIAL "$disque")" \
+  verifier_identite "$disque" "$serie" "$octets"
+  pkexec --keep-cwd "$PWD/outils/cle-secours.sh" --racine "$disque" "$serie" \
     "$octets" "$(realpath "$d")" "$windows"
   udevadm settle
   # Le démarrage que Ventoy vient d'écrire, depuis l'archive épinglée : sa référence (controler_vtoyefi).
