@@ -38,7 +38,7 @@ pub(crate) struct Feuille {
 pub(crate) struct Classeur {
     pub chiffre: bool,
     pub feuilles: Vec<Feuille>,
-    /// Le sous-flux global ne se lit pas jusqu'à EOF.
+    /// Sous-flux global coupé ou inventaire incomplet.
     pub incomplet: bool,
 }
 
@@ -66,25 +66,22 @@ pub(crate) fn classeur(flux: &[u8]) -> Classeur {
             // EOF : la fin du sous-flux global.
             0x000A => return c,
             0x002F => c.chiffre = true,
-            0x0085 if c.feuilles.len() < FEUILLES_MAX => {
-                // lbPlyPos (4), hsState (2 bits) et inutilisé, dt, puis ShortXLUnicodeString : cch, fHighByte. Plus
-                // court, l'enregistrement ne dit pas de feuille.
-                let Some(&[_, _, _, _, etat, sorte, cch, haut]) = donnees.first_chunk::<8>() else {
+            0x0085 => {
+                if c.feuilles.len() >= FEUILLES_MAX {
+                    c.incomplet = true;
+                    continue;
+                }
+                // lbPlyPos (4), hsState (2 bits) et inutilisé, dt. Une feuille de macros reste
+                // reconnaissable même si le nom qui suit est coupé.
+                let Some((&[_, _, _, _, etat, sorte], texte)) = donnees.split_first_chunk::<6>() else {
+                    c.incomplet = true;
                     continue;
                 };
                 let masquage = etat & 0b11;
-                let n = usize::from(cch);
-                let large = haut & 1 != 0;
-                let texte = donnees.get(8..).unwrap_or_default();
-                let nom = if large {
-                    n.checked_mul(2)
-                        .and_then(|t| texte.get(..t))
-                        .map_or_default(super::lecture::utf16le)
-                } else {
-                    texte
-                        .get(..n)
-                        .map_or_default(|b| b.iter().map(|&o| char::from(o)).collect())
-                };
+                let nom = nom_feuille(texte).unwrap_or_else(|| {
+                    c.incomplet = true;
+                    String::new()
+                });
                 c.feuilles.push(Feuille { nom, masquage, sorte });
             }
             _ => {}
@@ -92,6 +89,17 @@ pub(crate) fn classeur(flux: &[u8]) -> Classeur {
     }
     c.incomplet = true;
     c
+}
+
+/// ShortXLUnicodeString : cch compte les unités UTF-16, même si chaque octet haut est omis.
+fn nom_feuille(texte: &[u8]) -> Option<String> {
+    let (&[cch, haut], nom) = texte.split_first_chunk::<2>()?;
+    let n = usize::from(cch);
+    if haut & 1 != 0 {
+        Some(super::lecture::utf16le(nom.get(..n.checked_mul(2)?)?))
+    } else {
+        Some(nom.get(..n)?.iter().map(|&o| char::from(o)).collect())
+    }
 }
 
 /// Ce que dit un `[Content_Types].xml`.
@@ -358,6 +366,50 @@ mod tests {
         assert!(classeur(&essais::classeur(true, &[])).chiffre);
         let v = essais::classeur(false, &[("Feuil1", 0, 0)]);
         assert!(classeur(&v[..v.len() - 3]).incomplet);
+    }
+
+    #[test]
+    fn inventaire_au_plafond_et_une_feuille_de_plus() {
+        for n in [FEUILLES_MAX, FEUILLES_MAX + 1] {
+            let flux = essais::classeur(false, &vec![("A", 0, 0); n]);
+            let c = classeur(&flux);
+            assert_eq!(c.feuilles.len(), FEUILLES_MAX);
+            assert_eq!(c.incomplet, n > FEUILLES_MAX);
+        }
+    }
+
+    #[test]
+    fn feuille_trop_courte_avant_une_feuille_lisible() {
+        let mut flux = vec![0x85, 0, 5, 0, 0, 0, 0, 0, 2];
+        flux.extend(essais::classeur(true, &[("Suite", 0, 0)]));
+        let c = classeur(&flux);
+        assert!(c.incomplet && c.chiffre);
+        assert_eq!(c.feuilles.len(), 1);
+        assert_eq!(c.feuilles[0].nom, "Suite");
+    }
+
+    #[test]
+    fn feuille_avec_nom_coupe_garde_sa_sorte_et_son_masquage() {
+        // Les six premiers octets suffisent à reconnaître la feuille de macros masquée.
+        for nom in [&b""[..], &[2, 0, b'A'], &[1, 1, b'A']] {
+            let mut flux = vec![0x85, 0, 6 + u8::try_from(nom.len()).unwrap(), 0, 0, 0, 0, 0, 2, 1];
+            flux.extend(nom);
+            flux.extend([0x0A, 0, 0, 0]);
+            let c = classeur(&flux);
+            assert!(c.incomplet);
+            assert_eq!(
+                c.feuilles,
+                [Feuille {
+                    nom: String::new(),
+                    sorte: 1,
+                    masquage: 2
+                }]
+            );
+        }
+        // Un nom UTF-16 complet, de longueur exprimée en unités de deux octets.
+        let c = classeur(&[0x85, 0, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0xC9, 0, 0x0A, 0, 0, 0]);
+        assert!(!c.incomplet);
+        assert_eq!(c.feuilles[0].nom, "É");
     }
 
     #[test]
