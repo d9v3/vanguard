@@ -867,8 +867,12 @@ fn reseau_entier(ui: &mut Ui, v: &scan::Vue) {
         // Dit dans « Pas pu vérifier ».
         Upnp::OutilAbsent | Upnp::OutilEnEchec | Upnp::Usurpee(_) | Upnp::NonLu => {}
     }
-    if let Empoisonnement::Teste { empoisonneurs, .. } = &v.empoisonnement {
-        if empoisonneurs.is_empty() {
+    if let Empoisonnement::Teste {
+        empoisonneurs,
+        illisibles,
+    } = &v.empoisonnement
+    {
+        if empoisonneurs.is_empty() && *illisibles == 0 {
             lignes.push((
                 crate::tr!(
                     "Faux noms : aucun appareil ne répond à un nom inventé.",
@@ -928,6 +932,7 @@ fn appareil(ui: &mut Ui, a: &scan::Appareil) {
         let (z, _) = ui.allocate_exact_size(vec2(12.0, 18.0), Sense::hover());
         let couleur = match a.gravite() {
             Some(g) if g >= crate::donnees::bilan::Gravite::Moyenne => couleur_gravite(Some(g)),
+            _ if a.illisibles > 0 => p.moyen,
             _ if a.nouveau => p.accent,
             _ => p.bon,
         };
@@ -1452,6 +1457,53 @@ mod tests {
                 assert_eq!(v.iter().filter(|c| **c).count(), 1, "{paire:?} : {lus:?}");
             }
             assert_eq!(coche(&["Vanguard"]), [true], "le jeu de couleurs en vigueur : {lus:?}");
+        }
+    }
+
+    #[test]
+    fn la_sonde_ne_dit_personne_que_si_tout_est_lu() {
+        use eframe::egui::{self, Shape};
+        for anglais in [false, true] {
+            crate::langue::choisir(Some(anglais));
+            let phrase = crate::tr!("aucun appareil ne répond", "no device answers");
+            for (liste, aucun) in [("[]", true), ("[4]", false), ("null", false)] {
+                let json = format!(r#"{{"empoisonnement":{{"Teste":{liste}}}}}"#);
+                let v = scan::lire(json.as_bytes()).unwrap();
+                let ctx = egui::Context::default();
+                super::super::polices(&ctx);
+                let mut sortie = ctx.run_ui(egui::RawInput::default(), |ui| reseau_entier(ui, &v));
+                sortie.textures_delta.clear();
+                let annonce = sortie
+                    .shapes
+                    .iter()
+                    .any(|c| matches!(&c.shape, Shape::Text(t) if t.galley.job.text.contains(phrase)));
+                assert_eq!(annonce, aucun, "{liste}");
+                assert_eq!(v.manques().len(), if aucun { 1 } else { 2 }); // UPnP absent du JSON
+            }
+        }
+        crate::langue::choisir(Some(false));
+    }
+
+    #[test]
+    fn un_port_illisible_ne_laisse_pas_un_point_vert() {
+        use eframe::egui::{self, Shape};
+        // Un point pour l'appareil, puis celui de l'avertissement si le port ne se lit pas.
+        for (port, attendus) in [(443, vec![pal().bon]), (99_999_999, vec![pal().moyen, pal().moyen])] {
+            let json = format!(r#"{{"hotes":[{{"ip":"192.0.2.8","ports":[{{"port":{port}}}]}}]}}"#);
+            let v = scan::lire(json.as_bytes()).unwrap();
+            let ctx = egui::Context::default();
+            super::super::polices(&ctx);
+            let mut sortie = ctx.run_ui(egui::RawInput::default(), |ui| appareil(ui, &v.appareils[0]));
+            sortie.textures_delta.clear();
+            let points: Vec<_> = sortie
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    Shape::Circle(point) => Some(point.fill),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(points, attendus, "{port}");
         }
     }
 
