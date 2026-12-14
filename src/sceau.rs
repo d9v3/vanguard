@@ -221,19 +221,44 @@ const TARDIFS_DOSSIERS: &[&str] = &[MANIFESTES_CLE];
 
 /// Les fichiers déjà là dans les dossiers de `TARDIFS_DOSSIERS` (« `manifestes-cle/<id>.json` »), de simples fichiers
 /// seulement.
-fn presents_tardifs(dossier: &Path, sous: &str) -> Vec<String> {
-    let Ok(lus) = std::fs::read_dir(dossier.join(sous)) else {
-        return Vec::new();
-    };
-    let mut noms: Vec<String> = lus
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| Path::new(n).extension().is_some_and(|x| x == "json"))
-        .map(|n| format!("{sous}/{n}"))
-        .collect();
+fn presents_tardifs(dossier: &Path, sous: &str) -> std::io::Result<Vec<String>> {
+    let chemin = dossier.join(sous);
+    match std::fs::symlink_metadata(&chemin) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+        Ok(m) if !m.is_dir() => return Err(std::io::ErrorKind::NotADirectory.into()),
+        Ok(_) => {}
+    }
+    let mut noms = Vec::new();
+    for entree in std::fs::read_dir(chemin)? {
+        let entree = entree?;
+        let nom = entree.file_name();
+        if Path::new(&nom).extension().is_some_and(|x| x == "json") && entree.file_type()?.is_file() {
+            let nom = nom.into_string().map_err(|_| std::io::ErrorKind::InvalidData)?;
+            noms.push(format!("{sous}/{nom}"));
+        }
+    }
     noms.sort();
-    noms
+    Ok(noms)
+}
+
+/// L'inventaire doit réussir en entier avant d'ajouter la première empreinte.
+fn references_a_adopter(dossier: &Path, r: &Registre) -> std::io::Result<BTreeMap<String, String>> {
+    let mut references = BTreeMap::new();
+    for sous in TARDIFS_DOSSIERS {
+        if r.vus.contains(*sous) {
+            continue;
+        }
+        for nom in presents_tardifs(dossier, sous)? {
+            if !r.fichiers.contains_key(&nom) {
+                let chemin = dossier.join(&nom);
+                let o = crate::socle::lire_ordinaire(&chemin, taille_max(&chemin))?;
+                let sceau = empreinte(&nom, &o);
+                references.insert(nom, sceau);
+            }
+        }
+    }
+    Ok(references)
 }
 
 const REGISTRE: &str = "sceaux.json";
@@ -263,6 +288,9 @@ struct Registre {
     /// fichier posé sans sceau est falsifié, comme les autres.
     #[serde(default)]
     vus: BTreeSet<String>,
+    /// Une référence découverte après une interruption ne prouve plus qu'elle précédait la mise à jour.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    inventaire_interrompu: bool,
     /// Les sceaux ont été refaits (effacés ou illisibles) alors que Vanguard avait déjà servi ici.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     refaits: bool,
@@ -546,13 +574,10 @@ fn enregistrer_registre(dossier: &Path, r: &Registre) -> std::io::Result<()> {
     if !crate::socle::ecriture_sure(dossier) {
         return Err(dossier_d_un_autre());
     }
-    let r = Registre {
-        format: FORMAT,
-        ..r.clone()
-    };
+    // Seul le rattrapage terminé change la forme. Un retrait peut aussi enregistrer des sceaux d'avant.
     crate::socle::ecrire_atomique(
         &dossier.join(REGISTRE),
-        serde_json::to_vec_pretty(&r).map_err(std::io::Error::other)?,
+        serde_json::to_vec_pretty(r).map_err(std::io::Error::other)?,
     )?;
     temoigner(dossier);
     Ok(())
@@ -710,12 +735,12 @@ fn ne_avant(ne: Option<std::time::SystemTime>, depuis: std::time::SystemTime) ->
 /// et ses fichiers de surveillance, mais jamais `sceaux.verrou` : sa mise à jour n'est pas des sceaux effacés (elle
 /// se disait refaite, en alerte élevée, et l'annonce des versions se taisait). Et effacer avec les sceaux
 /// l'historique et ces fichiers ne fait plus passer pour un premier usage : le témoin, lui, est resté.
-fn adopter(dossier: &Path, deja_scelle: bool) -> Registre {
+fn adopter(dossier: &Path, deja_scelle: bool) -> std::io::Result<Registre> {
     adopter_si(dossier, deja_scelle, true)
 }
 
 /// `adopter`, et seulement s'il le faut (`ecrire`), noté dans les sceaux.
-fn adopter_si(dossier: &Path, deja_scelle: bool, ecrire: bool) -> Registre {
+fn adopter_si(dossier: &Path, deja_scelle: bool, ecrire: bool) -> std::io::Result<Registre> {
     let refaits = deja_scelle;
     let mut r = Registre {
         format: FORMAT,
@@ -735,11 +760,9 @@ fn adopter_si(dossier: &Path, deja_scelle: bool, ecrire: bool) -> Registre {
             _ => {}
         }
     }
-    for nom in TARDIFS_DOSSIERS.iter().flat_map(|d| presents_tardifs(dossier, d)) {
-        if let Ok(Some(o)) = contenu(&dossier.join(&nom)) {
-            r.fichiers.insert(nom.clone(), empreinte(&nom, &o));
-            r.adoptes.insert(nom);
-        }
+    for (nom, sceau) in references_a_adopter(dossier, &r)? {
+        r.fichiers.insert(nom.clone(), sceau);
+        r.adoptes.insert(nom);
     }
     r.vus = tous_les_tardifs();
     // Un registre qui ne s'écrit pas (disque plein, quota) laisse le verrou sans sceaux ni témoin : dit au journal des
@@ -747,12 +770,12 @@ fn adopter_si(dossier: &Path, deja_scelle: bool, ecrire: bool) -> Registre {
     if ecrire && let Err(e) = enregistrer_registre(dossier, &r) {
         crate::modele::Echec::io("sceau/adopter", &e).journaliser();
     }
-    r
+    Ok(r)
 }
 
 /// Des sceaux d'une version qui ne protégeait pas encore les fichiers `TARDIFS` : celui qui est déjà là, sans sceau,
 /// est adopté tel quel (il vient de cette version), une fois pour toutes.
-fn rattraper(dossier: &Path, r: Registre) -> Registre {
+fn rattraper(dossier: &Path, r: Registre) -> std::io::Result<Registre> {
     rattraper_si(dossier, r, true)
 }
 
@@ -768,9 +791,26 @@ fn tous_les_tardifs() -> BTreeSet<String> {
 /// `rattraper`, et seulement s'il le faut (`ecrire`), noté dans les sceaux. Seuls des sceaux d'une forme d'avant
 /// (`FORMAT`) font reprendre un fichier, et seulement sur la preuve d'une vraie mise à jour (`Avant::MiseAJour`) : dans
 /// ceux de cette forme, un nom retiré des `vus` n'est pas une mise à jour.
-fn rattraper_si(dossier: &Path, mut r: Registre, ecrire: bool) -> Registre {
+fn rattraper_si(dossier: &Path, mut r: Registre, ecrire: bool) -> std::io::Result<Registre> {
     let mut change = false;
     let avant = (r.format < FORMAT).then(|| forme_d_avant(dossier, &r));
+    // Inventorier avant de changer la forme ou les noms vus. Une erreur de lecture ne vaut pas une absence.
+    let adopter = matches!(avant, Some(Avant::MiseAJour | Avant::Recule | Avant::SansJournal));
+    let references = if adopter {
+        match references_a_adopter(dossier, &r) {
+            Ok(references) => references,
+            Err(e) => {
+                if ecrire && !r.inventaire_interrompu {
+                    crate::modele::Echec::io("sceau/inventaire", &e).journaliser();
+                    r.inventaire_interrompu = true;
+                    enregistrer_registre(dossier, &r)?;
+                }
+                return Err(e);
+            }
+        }
+    } else {
+        BTreeMap::new()
+    };
     let aujourd_hui = || chrono::Local::now().format("%Y-%m-%d").to_string();
     match avant {
         None => {}
@@ -803,7 +843,6 @@ fn rattraper_si(dossier: &Path, mut r: Registre, ecrire: bool) -> Registre {
         r.format = FORMAT;
         change = true;
     }
-    let adopter = matches!(avant, Some(Avant::MiseAJour | Avant::Recule | Avant::SansJournal));
     let reprendre = avant == Some(Avant::MiseAJour);
     let adopter_tel_quel = |r: &mut Registre, nom: String| {
         if adopter
@@ -829,16 +868,24 @@ fn rattraper_si(dossier: &Path, mut r: Registre, ecrire: bool) -> Registre {
         if r.vus.contains(sous) {
             continue;
         }
-        for nom in presents_tardifs(dossier, sous) {
-            adopter_tel_quel(&mut r, nom);
-        }
         r.vus.insert(sous.to_string());
         change = true;
     }
-    if change && ecrire {
-        let _ = enregistrer_registre(dossier, &r);
+    for (nom, sceau) in references {
+        r.fichiers.insert(nom.clone(), sceau);
+        r.adoptes.insert(nom.clone());
+        if reprendre && !r.inventaire_interrompu {
+            r.repris.insert(nom);
+        }
     }
-    r
+    if change && ecrire {
+        r.inventaire_interrompu = false;
+        if let Err(e) = enregistrer_registre(dossier, &r) {
+            crate::modele::Echec::io("sceau/rattraper", &e).journaliser();
+            return Err(e);
+        }
+    }
+    Ok(r)
 }
 
 /// Ce que sont des sceaux d'une forme d'avant (`format < FORMAT`).
@@ -973,10 +1020,14 @@ pub(crate) fn lire_dans(dossier: &Path, nom: &str) -> Lecture {
             if ecrire {
                 temoigner(dossier);
             }
-            Some(rattraper_si(dossier, r, ecrire))
+            rattraper_si(dossier, r, ecrire).map(Some)
         }
-        Ok(None) => Some(adopter_si(dossier, deja, ecrire)),
-        Err(()) => None,
+        Ok(None) => adopter_si(dossier, deja, ecrire).map(Some),
+        Err(()) => Ok(None),
+    };
+    let sceaux = match sceaux {
+        Ok(s) => s,
+        Err(e) => return Lecture::Illisible(e.to_string()),
     };
     let lu = contenu(&dossier.join(nom));
     let mut sceaux = sceaux;
@@ -1096,9 +1147,13 @@ pub(crate) fn lire_sans_ecrire(dossier: &Path, nom: &str) -> Lecture {
         None
     };
     let sceaux = match registre(dossier) {
-        Ok(Some(r)) => Some(rattraper_si(dossier, r, false)),
-        Ok(None) => Some(adopter_si(dossier, deja, false)),
-        Err(()) => None,
+        Ok(Some(r)) => rattraper_si(dossier, r, false).map(Some),
+        Ok(None) => adopter_si(dossier, deja, false).map(Some),
+        Err(()) => Ok(None),
+    };
+    let sceaux = match sceaux {
+        Ok(s) => s,
+        Err(e) => return Lecture::Illisible(e.to_string()),
     };
     juger(nom, contenu(&dossier.join(nom)), sceaux.as_ref())
 }
@@ -1112,8 +1167,8 @@ pub(crate) fn ecrire_dans(dossier: &Path, nom: &str, octets: &[u8]) -> std::io::
     let deja = deja_scelle(dossier);
     let _verrou = verrou_ecriture(dossier, nom)?;
     let mut sceaux = match registre(dossier) {
-        Ok(Some(r)) => rattraper(dossier, r),
-        Ok(None) => adopter(dossier, deja),
+        Ok(Some(r)) => rattraper(dossier, r)?,
+        Ok(None) => adopter(dossier, deja)?,
         // Les autres fichiers ne peuvent plus être crus : présents, ils sont falsifiés (sans sceau) ; absents,
         // inconnus.
         Err(()) => Registre {
@@ -1252,7 +1307,7 @@ pub(crate) fn effacer_dans(dossier: &Path, nom: &str) -> std::io::Result<()> {
         // Un dossier d'avant les sceaux (un fichier d'état, pas de registre) : adopté comme à la première écriture,
         // sinon le verrou à peine créé y resterait seul, et un verrou né avant le témoin dit les sceaux refaits.
         Ok(None) => {
-            adopter(dossier, deja);
+            adopter(dossier, deja)?;
         }
         Err(()) => {}
     }
@@ -1556,7 +1611,7 @@ pub(crate) fn refaits_dans(dossier: &Path) -> bool {
 /// rattrapés (au lancement, avant toute écriture) reprennent déjà ce que la mise à jour reprendra.
 pub(crate) fn repris_dans(dossier: &Path, nom: &str) -> bool {
     match registre(dossier) {
-        Ok(Some(r)) => rattraper_si(dossier, r, false).repris.contains(nom),
+        Ok(Some(r)) => rattraper_si(dossier, r, false).is_ok_and(|r| r.repris.contains(nom)),
         _ => false,
     }
 }
@@ -2331,6 +2386,40 @@ mod tests {
         std::fs::write(d.join(NORMALES), b"{}").unwrap();
         assert!(matches!(lire_dans(&d, NORMALES), Lecture::Falsifie(Some(_))));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn inventaire_interrompu_ne_termine_pas_la_migration() {
+        let d = jetable("inventaire-interrompu");
+        sceaux_d_une_version_d_avant(&d);
+        let dir = d.join(MANIFESTES_CLE);
+        std::fs::write(&dir, b"obstacle").unwrap();
+        assert!(!forme_jugee_avant_le_journal(&d));
+        assert!(matches!(lire_dans(&d, APPRIS), Lecture::Illisible(_)));
+        assert!(ecrire_dans(&d, APPRIS, b"{}").is_err());
+        assert_eq!(registre(&d).unwrap().unwrap().format, 0);
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        let nom = format!("{MANIFESTES_CLE}/A.json");
+        std::fs::write(d.join(&nom), b"{}").unwrap();
+        assert!(matches!(lire_dans(&d, &nom), Lecture::Adopte(_)));
+        assert!(!repris_dans(&d, &nom));
+        assert!(prets_sans_reparer(&d));
+        std::fs::write(dir.join("B.json"), b"{}").unwrap();
+        assert!(matches!(
+            lire_dans(&d, &format!("{MANIFESTES_CLE}/B.json")),
+            Lecture::Falsifie(_)
+        ));
+    }
+
+    #[test]
+    fn inventaire_interrompu_au_premier_usage() {
+        let d = jetable("inventaire-premier");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(MANIFESTES_CLE), b"obstacle").unwrap();
+        assert!(matches!(lire_sans_ecrire(&d, APPRIS), Lecture::Illisible(_)));
+        assert!(ecrire_dans(&d, APPRIS, b"{}").is_err());
+        assert!(registre(&d).unwrap().is_none());
     }
 
     #[test]
