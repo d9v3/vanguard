@@ -15,7 +15,7 @@
 use std::time::Instant;
 
 use super::commun::{Cible, Comptes, NonLu, lignes};
-use super::corps::{Cadre, Corps};
+use super::corps::{Cadre, Corps, verifier_echeance};
 use super::fp::Ignorees;
 use super::hashes::{self, Empreintes, Table};
 use super::{ldb, ndb};
@@ -235,9 +235,11 @@ impl Signatures {
     /// Juge un contenu : `cadre` dit sa sorte et, pour un programme, son point d'entrée et ses sections (place et
     /// taille dans `octets`). `Err` : pas fini avant `echeance`, rien n'est conclu.
     pub(crate) fn juger(&self, octets: &[u8], cadre: &Cadre, echeance: Option<Instant>) -> Result<Verdict, Echec> {
+        verifier_echeance(echeance)?;
         let taille = u64::try_from(octets.len()).map_err(|_| Echec::Lecture)?;
         let e = Empreintes::de(octets);
         if self.blanches.chercher(&e, taille).is_some() {
+            verifier_echeance(echeance)?;
             return Ok(Verdict::Blanche);
         }
         let mut noms: Vec<String> = Vec::new();
@@ -246,9 +248,7 @@ impl Signatures {
         }
         if cadre.cible == Cible::Pe && !self.sections.est_vide() {
             for &(position, longueur) in &cadre.sections {
-                if echeance.is_some_and(|e| Instant::now() >= e) {
-                    return Err(Echec::Delai);
-                }
+                verifier_echeance(echeance)?;
                 let debut = usize::try_from(position).map_err(|_| Echec::Lecture)?;
                 let fin = debut.saturating_add(usize::try_from(longueur).map_err(|_| Echec::Lecture)?);
                 // Une section qui sort du fichier n'a pas d'empreinte sûre : sautée, comme ClamAV.
@@ -268,6 +268,7 @@ impl Signatures {
         noms.retain(|n| !self.ignorees.ignore_le_nom(n));
         noms.dedup();
         noms.truncate(NOMS_MAX);
+        verifier_echeance(echeance)?;
         Ok(Verdict::Trouvees(noms))
     }
 
@@ -412,6 +413,29 @@ mod tests {
         );
         // La taille de la ligne PUA du .hdb (9) n'est pas celle du contenu (11) : seule celle du .hdu le trouve.
         assert_eq!(trouvees(&s, b"contenu pua", Cible::Tout), ["Essai.Pua-1"]);
+    }
+
+    #[test]
+    fn echeance_sans_motif_de_corps() {
+        let mut fichiers = base_essai();
+        fichiers.push((
+            "essai.fp",
+            format!("{}:9:Blanche-1\n", hex(&Empreintes::de(b"contenu a").md5)),
+        ));
+        let s = charger(
+            Options {
+                mode: Mode::Empreintes,
+                pua: false,
+            },
+            &fichiers,
+        );
+        let cadre = Cadre::simple(Cible::Tout);
+        let passe = Some(Instant::now());
+        assert_eq!(s.juger(b"contenu a", &cadre, passe), Err(Echec::Delai));
+        assert_eq!(s.juger(b"contenu b", &cadre, passe), Err(Echec::Delai));
+        assert_eq!(s.juger(b"autre", &cadre, passe), Err(Echec::Delai));
+        assert_eq!(s.juger(b"contenu a", &cadre, None), Ok(Verdict::Blanche));
+        assert_eq!(trouvees(&s, b"contenu b", Cible::Tout), ["Essai.Sha-1"]);
     }
 
     #[test]
