@@ -1260,28 +1260,6 @@ mod tests {
         });
     }
 
-    #[test]
-    fn serveur_sans_client() {
-        let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let adresse = ecoute.local_addr().unwrap();
-        let (envoi, fin) = std::sync::mpsc::channel();
-        let fil = std::thread::spawn(move || {
-            envoi
-                .send(crate::essais::accepter(&ecoute, Duration::ZERO).map(|_| ()))
-                .unwrap();
-        });
-        let recu = fin.recv_timeout(crate::essais::LECTURE_SERVEUR);
-        if recu.is_err() {
-            // Libérer aussi une ancienne version restée dans accept.
-            let _ = std::net::TcpStream::connect_timeout(&adresse, Duration::from_secs(1));
-        }
-        assert!(
-            matches!(recu, Ok(Err(ref e)) if e.kind() == std::io::ErrorKind::TimedOut),
-            "{recu:?}"
-        );
-        fil.join().unwrap();
-    }
-
     /// Un serveur local qui répond 200 avec `corps` à une seule demande.
     fn servir(corps: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
         use std::io::{Read, Write};

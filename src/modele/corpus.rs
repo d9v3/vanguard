@@ -352,7 +352,7 @@ const FILS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("protection/distance.rs", "constats"),
             ("protection/distance/resultat.rs", "juger_releve"),
-            ("protection/distance.rs", "juger"),
+            ("protection/distance.rs", "juger_selon"),
         ],
     ),
     (
@@ -668,7 +668,7 @@ const FILS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("protection/distance.rs", "constats"),
             ("protection/distance/resultat.rs", "juger_releve"),
-            ("protection/distance.rs", "juger"),
+            ("protection/distance.rs", "juger_selon"),
         ],
     ),
     (
@@ -689,6 +689,7 @@ const FILS: &[(&str, &[(&str, &str)])] = &[
         "SUR-FIC-001",
         &[
             ("protection/integrite.rs", "changements_a_signaler"),
+            ("protection/integrite.rs", "signaler_dans"),
             ("protection/integrite.rs", "a_notifier"),
         ],
     ),
