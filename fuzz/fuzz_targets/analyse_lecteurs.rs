@@ -42,7 +42,9 @@ mod macho;
 const LIMITE: usize = 1 << 18;
 
 libfuzzer_sys::fuzz_target!(|donnees: &[u8]| {
-    let Some((&choix, octets)) = donnees.split_first() else { return };
+    let Some((&choix, octets)) = donnees.split_first() else {
+        return;
+    };
     // Les exécutables sur les derniers choix : ceux d'avant gardent leur lecteur, et le corpus appris son sens.
     if choix >= 250 {
         if let Some(e) = elf::lire(octets) {
@@ -72,7 +74,7 @@ libfuzzer_sys::fuzz_target!(|donnees: &[u8]| {
     }
     match choix % 5 {
         0 => {
-            if let Ok(c) = cfb::Cfb::lire(octets, LIMITE) {
+            if let Ok(c) = cfb::Cfb::lire(octets, LIMITE, usize::MAX) {
                 for k in 0..c.entrees.len().min(64) {
                     if let Ok(f) = c.flux(k, LIMITE) {
                         assert!(f.len() <= LIMITE);
@@ -101,7 +103,12 @@ libfuzzer_sys::fuzz_target!(|donnees: &[u8]| {
         _ => {
             if let Some(l) = lnk::lire(octets) {
                 assert!(l.fin <= octets.len());
-                let _ = (l.cible(), l.cible_approchee(), l.interpreteurs(), l.arguments_rembourres());
+                let _ = (
+                    l.cible(),
+                    l.cible_approchee(),
+                    l.interpreteurs(),
+                    l.arguments_rembourres(),
+                );
             }
         }
     }

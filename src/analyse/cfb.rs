@@ -116,8 +116,9 @@ pub(crate) struct Cfb<'a> {
 }
 
 impl<'a> Cfb<'a> {
-    /// Le fichier composé `octets`, lu dans `limite` octets de tables et de mini-flux au plus.
-    pub(crate) fn lire(octets: &'a [u8], limite: usize) -> Result<Cfb<'a>, Defaut> {
+    /// La FAT, la mini-FAT et le mini-flux conservés se partagent `limite` octets.
+    /// Le répertoire a sa propre borne en entrées, racine comprise.
+    pub(crate) fn lire(octets: &'a [u8], limite: usize, entrees_max: usize) -> Result<Cfb<'a>, Defaut> {
         if octets.get(..8) != Some(&SIGNATURE[..]) {
             return Err(Defaut::EnTete);
         }
@@ -205,6 +206,7 @@ impl<'a> Cfb<'a> {
         secteurs_fat.truncate(nombre_fat.min(secteurs_du_fichier));
         // La FAT : au plus un mot par secteur que le fichier peut contenir (le reste ne désignerait rien).
         let utiles = secteurs_du_fichier;
+        let mut reste = limite;
         for s in secteurs_fat {
             match c.secteur_brut(s) {
                 Some(d) => {
@@ -212,27 +214,29 @@ impl<'a> Cfb<'a> {
                         if c.fat.len() >= utiles {
                             break;
                         }
-                        c.fat.push(u32::from_le_bytes([mot[0], mot[1], mot[2], mot[3]]));
+                        reste = reste.checked_sub(4).ok_or(Defaut::Limite)?;
+                        c.fat.push(u32::from_le_bytes(*mot));
                     }
                 }
                 None => c.fat_incomplete = true,
             }
-            if c.fat.len() >= utiles || c.fat.len().saturating_mul(4) > limite {
+            if c.fat.len() >= utiles {
                 break;
             }
         }
         // Le répertoire.
         let chaine = Self::chaine(premier_repertoire, &c.fat, utiles).map_err(|_| Defaut::Repertoire)?;
-        for s in chaine {
+        let entrees_max = entrees_max.min(ENTREES_MAX);
+        'repertoire: for s in chaine {
             let Some(donnees) = c.secteur_brut(s) else {
                 return Err(Defaut::Repertoire);
             };
             for e in donnees.as_chunks::<128>().0 {
-                if c.entrees.len() >= ENTREES_MAX {
+                if c.entrees.len() >= entrees_max {
                     c.limite_atteinte = true;
-                    break;
+                    break 'repertoire;
                 }
-                c.entrees.push(entree(e));
+                c.entrees.push(entree(e, majeure));
             }
         }
         let racine = c
@@ -249,22 +253,19 @@ impl<'a> Cfb<'a> {
                         c.mini_illisible = true;
                         break;
                     };
-                    c.mini_fat.extend(
-                        d.as_chunks::<4>()
-                            .0
-                            .iter()
-                            .map(|m| u32::from_le_bytes([m[0], m[1], m[2], m[3]])),
-                    );
-                    if c.mini_fat.len().saturating_mul(4) > limite {
+                    let mots = d.as_chunks::<4>().0;
+                    let Some(disponible) = reste.checked_sub(std::mem::size_of_val(mots)) else {
                         c.mini_illisible = true;
                         break;
-                    }
+                    };
+                    reste = disponible;
+                    c.mini_fat.extend(mots.iter().map(|m| u32::from_le_bytes(*m)));
                 }
             }
             Err(_) => c.mini_illisible = true,
         }
-        if racine.taille > 0 {
-            match c.lire_par_fat(racine.debut, racine.taille, limite) {
+        if !c.mini_illisible && racine.taille > 0 {
+            match c.lire_par_fat(racine.debut, racine.taille, reste) {
                 Ok(m) => c.mini_flux = m,
                 Err(_) => c.mini_illisible = true,
             }
@@ -321,15 +322,10 @@ impl<'a> Cfb<'a> {
         Ok(donnees)
     }
 
-    /// Le contenu du flux de l'entrée `i`, au plus `limite` octets. Pour un fichier version 3, les 32 bits de poids
-    /// fort de la taille sont ignorés, comme le recommande la spécification.
+    /// Le contenu du flux de l'entrée `i`, au plus `limite` octets.
     pub(crate) fn flux(&self, i: usize, limite: usize) -> Result<Vec<u8>, Defaut> {
         let e = self.entrees.get(i).ok_or(Defaut::Repertoire)?;
-        let taille = if self.secteur == 512 {
-            e.taille & 0xFFFF_FFFF
-        } else {
-            e.taille
-        };
+        let taille = e.taille;
         if taille == 0 {
             return Ok(Vec::new());
         }
@@ -450,7 +446,7 @@ pub(crate) fn egaux_sans_casse(a: &str, b: &str) -> bool {
 
 /// Une entrée de 128 octets : nom UTF-16 (64 octets, longueur en octets nul compris), type, frères, enfant, CLSID,
 /// premier secteur, taille.
-fn entree(e: &[u8; 128]) -> Entree {
+fn entree(e: &[u8; 128], majeure: u16) -> Entree {
     let longueur = usize::from(u16le(e, 64).unwrap_or(0)).min(64);
     #[expect(
         clippy::indexing_slicing,
@@ -467,7 +463,12 @@ fn entree(e: &[u8; 128]) -> Entree {
         enfant: u32le(e, 76).unwrap_or(NOSTREAM),
         clsid,
         debut: u32le(e, 116).unwrap_or(ENDOFCHAIN),
-        taille: u64le(e, 120).unwrap_or(0),
+        // En version 3, les 32 bits de poids fort sont à ignorer, y compris à la racine.
+        taille: if majeure == 3 {
+            u64::from(u32le(e, 120).unwrap_or(0))
+        } else {
+            u64le(e, 120).unwrap_or(0)
+        },
     }
 }
 
@@ -662,6 +663,51 @@ mod tests {
     }
 
     #[test]
+    fn tables_et_mini_flux_partagent_la_meme_borne() {
+        let f = fichier(&[("Petit", Some(&[7; 512]))]);
+        // Un mot de FAT par secteur du fichier, une mini-FAT et un mini-flux de 512 octets chacun.
+        let fat = f.len() / 512 * 4;
+        let exact = fat + 512 + 512;
+        for limite in [0, fat - 1, fat, 512, fat + 511, fat + 512, exact - 1, exact] {
+            match Cfb::lire(&f, limite, ENTREES_MAX) {
+                Ok(c) => {
+                    let total = 4 * (c.fat.len() + c.mini_fat.len()) + c.mini_flux.len();
+                    assert!(total <= limite, "{total} > {limite}");
+                    assert_eq!(c.mini_illisible, limite < exact);
+                    if limite == exact {
+                        assert_eq!(c.flux(1, 512).unwrap(), [7; 512]);
+                    }
+                }
+                Err(e) => assert!(limite < fat && e == Defaut::Limite, "{limite} : {e}"),
+            }
+        }
+    }
+
+    #[test]
+    fn la_racine_aussi_a_une_taille_sur_32_bits_en_version_3() {
+        let mut f = fichier(&[("Petit", Some(b"abc"))]);
+        // Le répertoire est juste après l'en-tête et la FAT du fabricant.
+        for debut in [1024, 1024 + 128] {
+            f[debut + 124..debut + 128].copy_from_slice(&1u32.to_le_bytes());
+        }
+        let c = Cfb::lire(&f, 1 << 16, ENTREES_MAX).unwrap();
+        assert!(!c.mini_illisible);
+        assert_eq!((c.entrees[0].taille, c.entrees[1].taille), (64, 3));
+        assert_eq!(c.flux(1, 3).unwrap(), b"abc");
+        let racine = f[1024..1152].try_into().unwrap();
+        assert_eq!(entree(racine, 4).taille, (1u64 << 32) + 64);
+    }
+
+    #[test]
+    fn les_gros_flux_restent_lisibles_sans_mini_fat() {
+        let f = fichier(&[("Petit", Some(b"abc")), ("Gros", Some(&[8; 4096]))]);
+        let c = Cfb::lire(&f, f.len() / 512 * 4, ENTREES_MAX).unwrap();
+        assert!(c.mini_illisible);
+        assert!(c.flux(1, 3).is_err());
+        assert_eq!(c.flux(2, 4096).unwrap(), [8; 4096]);
+    }
+
+    #[test]
     fn arbre_et_flux() {
         let gros = vec![b'g'; 5000];
         let f = fichier(&[
@@ -671,7 +717,7 @@ mod tests {
             ("Macros/VBA/Module1", Some(&gros)),
             ("WordDocument", Some(b"\xec\xa5")),
         ]);
-        let c = Cfb::lire(&f, 1 << 20).unwrap();
+        let c = Cfb::lire(&f, 1 << 20, ENTREES_MAX).unwrap();
         assert_eq!(
             chemins(&c),
             [
@@ -694,38 +740,41 @@ mod tests {
     #[test]
     fn boucles_orphelines_et_coupures() {
         let f = fichier(&[("A", Some(b"un")), ("B", Some(b"deux")), ("C", Some(&[7u8; 4500]))]);
-        assert!(Cfb::lire(&f, 1 << 20).is_ok());
+        assert!(Cfb::lire(&f, 1 << 20, ENTREES_MAX).is_ok());
         // Le frère droit de C désigne A : une boucle dans l'arbre, vue et arrêtée.
         let mut boucle = f.clone();
         let repertoire = 512 * 2; // en-tête, FAT (secteur 0), puis le répertoire (secteur 1)
         let c_entree = repertoire + 3 * 128;
         boucle[c_entree + 72..c_entree + 76].copy_from_slice(&1u32.to_le_bytes());
-        let c = Cfb::lire(&boucle, 1 << 20).unwrap();
+        let c = Cfb::lire(&boucle, 1 << 20, ENTREES_MAX).unwrap();
         assert!(c.arbre_boucle);
         assert_eq!(c.places.len(), 3);
         // B n'est plus désigné par A : B et C (atteint par B) deviennent orphelines.
         let mut orphelin = f.clone();
         let a_entree = repertoire + 128;
         orphelin[a_entree + 72..a_entree + 76].copy_from_slice(&u32::MAX.to_le_bytes());
-        let c = Cfb::lire(&orphelin, 1 << 20).unwrap();
+        let c = Cfb::lire(&orphelin, 1 << 20, ENTREES_MAX).unwrap();
         assert_eq!(c.orphelines, [2, 3]);
         // La FAT qui boucle sur elle-même pour le gros flux C.
-        let c_ok = Cfb::lire(&f, 1 << 20).unwrap();
+        let c_ok = Cfb::lire(&f, 1 << 20, ENTREES_MAX).unwrap();
         let debut = c_ok.entrees[3].debut as usize;
         let mut fat_boucle = f.clone();
         fat_boucle[512 + 4 * debut..512 + 4 * debut + 4].copy_from_slice(&u32::try_from(debut).unwrap().to_le_bytes());
-        let c = Cfb::lire(&fat_boucle, 1 << 20).unwrap();
+        let c = Cfb::lire(&fat_boucle, 1 << 20, ENTREES_MAX).unwrap();
         assert_eq!(c.flux(3, 1 << 20), Err(Defaut::Chaine));
         // Coupé : le gros flux ne se lit plus en entier.
         let coupe = &f[..f.len() - 600];
-        if let Ok(c) = Cfb::lire(coupe, 1 << 20) {
+        if let Ok(c) = Cfb::lire(coupe, 1 << 20, ENTREES_MAX) {
             assert!(c.flux(3, 1 << 20).is_err());
         }
         // En-têtes refusés.
         let mut version = f.clone();
         version[26] = 5;
-        assert_eq!(Cfb::lire(&version, 1 << 20).err(), Some(Defaut::EnTete));
-        assert_eq!(Cfb::lire(b"pas un cfb", 1 << 20).err(), Some(Defaut::EnTete));
+        assert_eq!(Cfb::lire(&version, 1 << 20, ENTREES_MAX).err(), Some(Defaut::EnTete));
+        assert_eq!(
+            Cfb::lire(b"pas un cfb", 1 << 20, ENTREES_MAX).err(),
+            Some(Defaut::EnTete)
+        );
     }
 
     proptest::proptest! {
@@ -736,7 +785,8 @@ mod tests {
             let n = f.len();
             f[i % n] = x;
             f[j % n] = y;
-            if let Ok(c) = Cfb::lire(&f, 1 << 16) {
+            if let Ok(c) = Cfb::lire(&f, 1 << 16, ENTREES_MAX) {
+                proptest::prop_assert!(4 * (c.fat.len() + c.mini_fat.len()) + c.mini_flux.len() <= 1 << 16);
                 for k in 0..c.entrees.len() {
                     if let Ok(d) = c.flux(k, 1 << 16) {
                         proptest::prop_assert!(d.len() <= 1 << 16);

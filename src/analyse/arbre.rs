@@ -1025,9 +1025,22 @@ impl Etat<'_> {
 
     fn cfb(&mut self, i: usize, octets: &[u8]) {
         let limite = self.bornes.taille_partie;
-        let Ok(ole) = cfb::Cfb::lire(octets, limite) else {
-            self.manque(i, Raison::Illisible("fichier composé"));
+        if self.bornes.entrees == 0 {
+            self.manque(i, Raison::EntreesLimitees);
             return;
+        }
+        let ole = match cfb::Cfb::lire(octets, limite, self.bornes.entrees) {
+            Ok(ole) => ole,
+            Err(e) => {
+                self.manque(
+                    i,
+                    match e {
+                        cfb::Defaut::Limite => Raison::TropGros,
+                        _ => Raison::Illisible("fichier composé"),
+                    },
+                );
+                return;
+            }
         };
         if ole.arbre_boucle {
             self.fait(i, Fait::ArbreOleBoucle);
