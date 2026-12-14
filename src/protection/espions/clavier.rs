@@ -86,23 +86,23 @@ const MODULES_ESPIONS: &[&str] = &["keysniffer"];
 
 /// Un bit d'un masque de capacités de /sys (« 120013 », « 4057ff febeffdfffefffff fffffffffffffffe ») : des mots
 /// hexadécimaux de 64 bits, le poids fort d'abord.
-fn bits(masque: &str) -> impl Fn(usize) -> bool + '_ {
+fn bits(masque: &str) -> Option<impl Fn(usize) -> bool> {
     let mots: Vec<u64> = masque
         .split_whitespace()
         .rev()
-        .map(|m| u64::from_str_radix(m, 16).unwrap_or(0))
-        .collect();
-    move |n| mots.get(n / 64).is_some_and(|m| m >> (n % 64) & 1 == 1)
+        .map(|m| u64::from_str_radix(m, 16))
+        .collect::<Result<_, _>>()
+        .ok()?;
+    (!mots.is_empty()).then_some(move |n: usize| mots.get(n / 64).is_some_and(|m| m >> (n % 64) & 1 == 1))
 }
 
 /// Un clavier, d'après ses capacités : des touches (EV_KEY), et toutes les lettres et l'espace. Une souris (boutons
 /// seulement) ou un bouton d'alimentation n'en est pas un.
-pub(super) fn est_clavier(ev: &str, key: &str) -> bool {
+fn est_clavier(ev: &str, key: &str) -> Option<bool> {
     const EV_KEY: usize = 1;
     // KEY_Q…KEY_P, KEY_A…KEY_L, KEY_Z…KEY_M, KEY_SPACE (linux/input-event-codes.h).
     let touches = (16..=25).chain(30..=38).chain(44..=50).chain([57]);
-    let a = bits(key);
-    bits(ev)(EV_KEY) && touches.into_iter().all(a)
+    Some(bits(ev)?(EV_KEY) && touches.into_iter().all(bits(key)?))
 }
 
 /// « event12 » pour un lien vers /dev/input/event12 ; rien pour un autre fichier ou une prise (« `socket:[1]` »).
@@ -211,8 +211,7 @@ pub(super) fn module_espion(modules: &str) -> Option<&'static str> {
         .find(|m| modules.lines().any(|l| l.split_whitespace().next() == Some(*m)))
 }
 
-/// Le compte est dans le groupe `input` : le numéro du groupe (ligne « input:x:N: » de /etc/group) parmi ceux du
-/// processus (ligne « Groups: » de /proc/self/status).
+/// Le groupe effectif (deuxième valeur de Gid) peut manquer parmi les groupes supplémentaires.
 pub(super) fn dans_le_groupe_input(group: &str, status: &str) -> bool {
     let Some(gid) = group.lines().find_map(|l| {
         let mut champs = l.split(':');
@@ -220,10 +219,66 @@ pub(super) fn dans_le_groupe_input(group: &str, status: &str) -> bool {
     }) else {
         return false;
     };
-    status
-        .lines()
-        .find_map(|l| l.strip_prefix("Groups:"))
-        .is_some_and(|g| g.split_whitespace().any(|n| n == gid))
+    status.lines().any(|l| {
+        l.strip_prefix("Groups:")
+            .is_some_and(|g| g.split_whitespace().any(|n| n == gid))
+            || l.strip_prefix("Gid:")
+                .is_some_and(|g| g.split_whitespace().nth(1) == Some(gid))
+    })
+}
+
+/// (Nom du clavier, examen complet). Un nom manquant ne doit pas cacher un clavier reconnu.
+#[cfg(target_os = "linux")]
+fn peripherique(ev: &str, lire: impl Fn(&str) -> std::io::Result<String>) -> (Option<String>, bool) {
+    let clavier = lire("capabilities/ev").ok().and_then(|masque| {
+        let touches = lire("capabilities/key").ok();
+        est_clavier(&masque, touches.as_deref().unwrap_or_default())
+    });
+    match clavier {
+        None => (None, false),
+        Some(false) => (None, true),
+        Some(true) => match lire("name") {
+            Ok(nom) if !nom.trim().is_empty() => (Some(crate::ui::affichable(nom.trim())), true),
+            _ => (Some(ev.to_string()), false),
+        },
+    }
+}
+
+/// Un seul doute par processus. La première entrée au-delà de la limite suffit à établir la coupure.
+#[cfg(target_os = "linux")]
+fn claviers_ouverts(
+    fichiers: impl Iterator<Item = std::io::Result<std::path::PathBuf>>,
+    limite: usize,
+    lire_lien: impl Fn(std::path::PathBuf) -> std::io::Result<std::path::PathBuf>,
+    mut clavier: impl FnMut(&str) -> (Option<String>, bool),
+) -> (Vec<String>, bool) {
+    let mut claviers = Vec::new();
+    let mut complet = true;
+    for (i, fichier) in fichiers.enumerate() {
+        if i >= limite {
+            complet = false;
+            break;
+        }
+        let Ok(fichier) = fichier else {
+            complet = false;
+            continue;
+        };
+        match lire_lien(fichier) {
+            // Un descripteur fermé entre-temps n'est pas une erreur de parcours.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => complet = false,
+            Ok(l) => {
+                if let Some(ev) = evenement(&l.to_string_lossy()) {
+                    let (nom, lu) = clavier(ev);
+                    complet &= lu;
+                    claviers.extend(nom);
+                }
+            }
+        }
+    }
+    claviers.sort();
+    claviers.dedup();
+    (claviers, complet)
 }
 
 /// Les programmes qui tiennent un clavier, et le nombre de processus dont les fichiers ouverts n'ont pas pu être lus
@@ -236,14 +291,12 @@ pub(super) fn lecteurs() -> (Vec<Lecteur>, usize) {
     const FICHIERS_MAX: usize = 4096;
     let soi = std::process::id();
     // Chaque périphérique n'est jugé qu'une fois : (clavier ?, nom).
-    let mut vus: HashMap<String, Option<String>> = HashMap::new();
-    let mut clavier = |ev: &str| -> Option<String> {
+    let mut vus = HashMap::new();
+    let mut clavier = |ev: &str| {
         vus.entry(ev.to_string())
             .or_insert_with(|| {
                 let dossier = format!("/sys/class/input/{ev}/device");
-                let lire = |f: &str| std::fs::read_to_string(format!("{dossier}/{f}")).unwrap_or_default();
-                est_clavier(&lire("capabilities/ev"), &lire("capabilities/key"))
-                    .then(|| crate::ui::affichable(lire("name").trim()))
+                peripherique(ev, |f| std::fs::read_to_string(format!("{dossier}/{f}")))
             })
             .clone()
     };
@@ -270,17 +323,14 @@ pub(super) fn lecteurs() -> (Vec<Lecteur>, usize) {
                 continue;
             }
         };
-        let mut claviers: Vec<String> = fd
-            .flatten()
-            .take(FICHIERS_MAX)
-            .filter_map(|e| std::fs::read_link(e.path()).ok())
-            .filter_map(|l| clavier(evenement(&l.to_string_lossy())?))
-            .collect();
+        let fichiers = fd.map(|e| e.map(|e| e.path()));
+        let (claviers, complet) = claviers_ouverts(fichiers, FICHIERS_MAX, std::fs::read_link, &mut clavier);
+        if !complet {
+            illisibles = illisibles.saturating_add(1);
+        }
         if claviers.is_empty() {
             continue;
         }
-        claviers.sort();
-        claviers.dedup();
         lecteurs.push(Lecteur {
             pid,
             programme: crate::socle::processus::nom_court(pid).map_or_default(|n| crate::ui::affichable(&n)),
@@ -301,14 +351,75 @@ mod tests {
     use super::*;
 
     #[test]
+    fn groupe_effectif_input() {
+        let groupe = "input:x:994:alice\n";
+        assert!(dans_le_groupe_input(groupe, "Gid:\t42 994 42 42\nGroups:\t10 998\n"));
+        assert!(!dans_le_groupe_input(groupe, "Gid:\t994 42 994 42\nGroups:\t10\n"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lecture_incomplete_et_clavier_reconnu() {
+        use std::io::ErrorKind::PermissionDenied;
+        let ev = "event3";
+        let connu = |_: &str| (Some("clavier".to_string()), true);
+        let lien = || Ok("/dev/input/event3".into());
+        let erreur = || Err(PermissionDenied.into());
+        let lire = |f: &str| match f {
+            "capabilities/ev" => Ok("3".into()),
+            "capabilities/key" => Ok("fffffffffffffffe".into()),
+            _ => Err(PermissionDenied.into()),
+        };
+        assert_eq!(peripherique(ev, lire), (Some(ev.into()), false));
+        assert_eq!(peripherique(ev, |_| Err(PermissionDenied.into())), (None, false));
+        assert_eq!(
+            peripherique(ev, |f| if f.ends_with("key") {
+                Err(PermissionDenied.into())
+            } else {
+                lire(f)
+            }),
+            (None, false)
+        );
+        let (vus, complet) = claviers_ouverts([erreur(), lien(), erreur(), lien()].into_iter(), 4, Ok, connu);
+        assert_eq!(vus, ["clavier"]);
+        assert!(!complet);
+        assert!(!claviers_ouverts([lien()].into_iter(), 1, Ok, |_| (None, false)).1);
+        assert!(claviers_ouverts([lien(), lien()].into_iter(), 2, Ok, connu).1);
+        let appels = std::cell::Cell::new(0);
+        let lire_lien = |p| {
+            appels.set(appels.get() + 1);
+            Ok(p)
+        };
+        assert!(!claviers_ouverts([lien(), lien()].into_iter(), 1, lire_lien, connu).1);
+        assert_eq!(appels.get(), 1);
+        assert!(
+            claviers_ouverts(
+                [lien()].into_iter(),
+                1,
+                |_| Err(std::io::ErrorKind::NotFound.into()),
+                connu
+            )
+            .1
+        );
+        assert!(!claviers_ouverts([lien()].into_iter(), 1, |_| Err(PermissionDenied.into()), connu).1);
+    }
+
+    #[test]
     fn claviers_reconnus_par_leurs_capacites() {
         // Relevées sur un vrai ordinateur : un clavier, la souris G600 (boutons seulement), un bouton d'alimentation.
-        assert!(est_clavier("120013", "4057ff febeffdfffefffff fffffffffffffffe"));
-        assert!(!est_clavier("17", "ffff0000 0 0 0 0"));
-        assert!(!est_clavier("3", ""));
-        assert!(!est_clavier("120013", "1"));
+        assert_eq!(
+            est_clavier("120013", "4057ff febeffdfffefffff fffffffffffffffe"),
+            Some(true)
+        );
+        assert_eq!(est_clavier("17", "ffff0000 0 0 0 0"), Some(false));
+        assert_eq!(est_clavier("3", ""), None);
+        assert_eq!(est_clavier("illisible", "1"), None);
+        assert_eq!(est_clavier("120013", "1"), Some(false));
         // Des touches sans EV_KEY : pas un clavier.
-        assert!(!est_clavier("4", "4057ff febeffdfffefffff fffffffffffffffe"));
+        assert_eq!(
+            est_clavier("4", "4057ff febeffdfffefffff fffffffffffffffe"),
+            Some(false)
+        );
         assert_eq!(evenement("/dev/input/event12"), Some("event12"));
         assert_eq!(evenement("/dev/input/mice"), None);
         assert_eq!(evenement("/dev/input/event"), None);
