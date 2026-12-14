@@ -46,8 +46,10 @@ pub(crate) struct Etat {
     total: usize,
     /// Celles qu'aucune relecture n'a encore retrouvées octet pour octet.
     jamais: usize,
-    /// Parmi elles, celles qui n'ont pas d'empreinte à retrouver : rien ne peut les relire.
+    /// Parmi elles, celles dont l'empreinte reste à retrouver, par exemple dans le cache.
     sans_empreinte: usize,
+    /// Hors de ISO/, il n'y a pas de rotation pour relire les gros fichiers.
+    hors_iso: usize,
     /// L'âge, en jours, de la plus ancienne des dernières relectures.
     plus_ancienne: Option<i64>,
     /// Les images qui ne se sont pas lues à leur dernière relecture.
@@ -64,14 +66,19 @@ impl Etat {
         self.differentes >= USEE || self.ratees >= USEE
     }
 
-    /// Une phrase par chose à dire ; aucune quand la clé n'a pas d'image jugée à la taille.
+    /// Une taille identique ne dit rien des octets jamais relus.
+    pub(super) fn complet(&self) -> bool {
+        self.jamais == 0 && self.hors_iso == 0 && self.illisibles.is_empty() && self.recopies.is_empty() && !self.usee()
+    }
+
+    /// Les limites de la comparaison et les incidents de la clé.
     pub(crate) fn lignes(&self) -> Vec<String> {
         let mut lignes = Vec::new();
         if self.total > 0 {
             let sans = if self.sans_empreinte > 0 {
                 trf!(
-                    " (dont {} sans empreinte connue, que rien ne peut relire)",
-                    " ({} of them without a known checksum, which nothing can re-read)",
+                    " (dont {} sans empreinte connue pour le moment)",
+                    " ({} of them with no known checksum yet)",
                     self.sans_empreinte
                 )
             } else {
@@ -90,6 +97,13 @@ impl Etat {
                     self.total
                 ),
             });
+        }
+        if self.hors_iso > 0 {
+            lignes.push(trf!(
+                "Hors du dossier ISO, {} fichier(s) comparé(s) par la taille seulement. Leur contenu reste à vérifier.",
+                "Outside the ISO folder, {} file(s) compared by size alone. Their contents remain unchecked.",
+                self.hors_iso
+            ));
         }
         if !self.illisibles.is_empty() {
             lignes.push(trf!(
@@ -140,7 +154,7 @@ impl Etat {
                 ),
                 &[],
             )
-        } else if self.illisibles.is_empty() && self.recopies.is_empty() {
+        } else if self.complet() {
             ok(cat, message)
         } else {
             impossible(cat, &message)
@@ -155,11 +169,6 @@ fn noms(chemins: &[String]) -> String {
         .map(|c| crate::ui::affichable(c.strip_prefix("ISO/").unwrap_or(c)))
         .collect();
     crate::ui::resume(&noms, 5, ", ")
-}
-
-/// Une image jugée à la taille : dans ISO/, sans empreinte BLAKE3 (trop grosse pour le bilan).
-fn a_la_taille(e: &Entree) -> bool {
-    e.chemin.starts_with("ISO/") && e.blake3.is_none()
 }
 
 /// La dernière relecture tentée, réussie ou non : la rotation prend la plus ancienne (`None` d'abord).
@@ -177,7 +186,11 @@ fn jour(date: &str) -> Option<NaiveDate> {
 pub(super) fn etat(m: &Manifeste, aujourdhui: NaiveDate) -> Etat {
     let mut etat = Etat::default();
     // Une référence d'avant les images ne les compare pas : rien à en dire.
-    for e in m.fichiers.iter().filter(|e| m.images && a_la_taille(e)) {
+    for e in m.fichiers.iter().filter(|e| m.images && e.blake3.is_none()) {
+        if !e.chemin.starts_with("ISO/") {
+            etat.hors_iso = etat.hors_iso.saturating_add(1);
+            continue;
+        }
         etat.total = etat.total.saturating_add(1);
         let age = e
             .relue
