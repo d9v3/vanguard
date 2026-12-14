@@ -8,6 +8,7 @@
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
+use super::Relu;
 use super::etat::{Element, PARAMETRES_PROFIL, guid_valide};
 
 /// La lecture, sans droits d'administrateur : la carte Wi-Fi active, son profil réseau, le profil Public du
@@ -139,9 +140,31 @@ pub(crate) fn remettre(e: &Element) -> Option<String> {
     }
 }
 
+fn comparer<T: PartialEq>(avant: T, cible: Option<T>, lu: Option<T>) -> Relu {
+    match lu {
+        None => Relu::Inconnu,
+        Some(v) if v == avant => Relu::Avant,
+        Some(v) => match cible {
+            Some(c) if c == v => Relu::Cible,
+            Some(_) => Relu::Autre,
+            // Le DNS visé n’est pas dans les anciens états scellés. Ne pas le deviner.
+            None => Relu::Inconnu,
+        },
+    }
+}
+
+fn cible_profil(parametre: &str) -> Option<&'static str> {
+    match parametre {
+        "Enabled" => Some("True"),
+        "DefaultInboundAction" => Some("Block"),
+        "AllowInboundRules" => Some("False"),
+        _ => None,
+    }
+}
+
 #[cfg(windows)]
 pub(crate) mod lecture {
-    use super::super::etat::Element;
+    use super::{Element, Relu, cible_profil, comparer};
 
     fn dword(cle: &str, valeur: &str) -> Option<u32> {
         winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
@@ -177,14 +200,16 @@ pub(crate) mod lecture {
     /// NetbiosOptions de la carte ; absent vaut 0 (selon DHCP).
     pub(crate) fn netbios(carte: &str) -> Option<u32> {
         let cle = format!(r"SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces\Tcpip_{carte}");
-        winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+        let k = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
             .open_subkey(&cle)
             .ok()?;
-        Some(dword(&cle, "NetbiosOptions").unwrap_or(0))
+        match k.get_value("NetbiosOptions") {
+            Ok(v) => Some(v),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
+            Err(_) => None,
+        }
     }
 
-    /// L'élément est-il à sa valeur d'avant ? `None` : illisible. `pare_feu` : la lecture du profil Public, faite une
-    /// fois pour tous.
     /// La catégorie en usage, par INetworkListManager ; `None` si Windows ne connaît pas ce réseau en ce moment.
     fn categorie_en_usage(guid: &str) -> Option<&'static str> {
         let g = crate::machine::gestes::GuidReseau::lire(guid)?;
@@ -198,20 +223,31 @@ pub(crate) mod lecture {
     /// `en_direct` : la catégorie se relit en usage seulement (juste après l'allumage, le réseau est connecté : le
     /// registre seul dirait pris ce que Windows n'applique pas). Sinon, en usage si Windows connaît le réseau, et
     /// dans le registre pour un réseau qui n'est plus là (remis pour sa prochaine connexion).
-    pub(crate) fn a_l_avant(e: &Element, pare_feu: Option<&[String; 3]>, en_direct: bool) -> Option<bool> {
+    pub(in crate::reseau::wifi_public) fn resultat(
+        e: &Element,
+        pare_feu: Option<&[String; 3]>,
+        en_direct: bool,
+    ) -> Relu {
         match e {
-            Element::Categorie { guid, avant } => match categorie_en_usage(guid) {
-                Some(c) => Some(c == avant),
-                None if en_direct => None,
-                None => categorie(guid).map(|c| c == avant),
-            },
-            Element::ProfilPublic { parametre, avant } => {
-                let i = super::PARAMETRES_PROFIL.iter().position(|(p, _)| p == parametre)?;
-                pare_feu.and_then(|f| f.get(i)).map(|v| *v == *avant)
+            Element::Categorie { guid, avant } => {
+                let lu = categorie_en_usage(guid).or_else(|| if en_direct { None } else { categorie(guid) });
+                comparer(avant.as_str(), Some("Public"), lu)
             }
-            Element::NetBios { carte, avant } => netbios(carte).map(|v| v == *avant),
-            Element::Dns { avant } => crate::optimiser::dns_relu(avant).map(|v| v == *avant),
-            _ => None,
+            Element::ProfilPublic { parametre, avant } => {
+                let lu = super::PARAMETRES_PROFIL
+                    .iter()
+                    .position(|(p, _)| p == parametre)
+                    .and_then(|i| pare_feu?.get(i))
+                    .map(String::as_str);
+                comparer(avant.as_str(), cible_profil(parametre), lu)
+            }
+            Element::NetBios { carte, avant } => comparer(*avant, Some(2), netbios(carte)),
+            Element::Dns { avant, cible } => comparer(
+                avant.as_str(),
+                cible.as_deref(),
+                crate::optimiser::dns_relu(avant).as_deref(),
+            ),
+            _ => Relu::Inconnu,
         }
     }
 }
@@ -222,6 +258,36 @@ mod tests {
     use crate::machine::gestes;
 
     const G: &str = "{0B8C2F4E-1A2B-4C3D-9E8F-001122334455}";
+
+    #[test]
+    fn cible_seule_confirmee_et_autre_valeur_a_annuler() {
+        use super::super::{Pris, juger};
+        let autre = comparer(0, Some(2), Some(1));
+        assert_eq!(autre.a_l_avant(), Some(false));
+        for ok in [false, true] {
+            assert_eq!(juger(autre, ok, true), Pris::Autre);
+        }
+        assert_eq!(comparer(0, Some(2), Some(0)), Relu::Avant);
+        assert_eq!(comparer(0, Some(2), Some(2)), Relu::Cible);
+        assert_eq!(comparer(0, Some(2), None), Relu::Inconnu);
+        assert_eq!(
+            comparer("Private", Some("Public"), Some("DomainAuthenticated")),
+            Relu::Autre
+        );
+        assert_eq!(
+            comparer("Allow", cible_profil("DefaultInboundAction"), Some("NotConfigured")),
+            Relu::Autre
+        );
+        for (p, cible, avant) in a_changer_profil(&["False".into(), "Allow".into(), "True".into()]) {
+            assert_eq!(comparer(avant.as_str(), cible_profil(p), Some(cible)), Relu::Cible);
+        }
+        let dns = "carte\n192.0.2.1|";
+        let cible = "carte\n192.0.2.2|";
+        assert_eq!(comparer(dns, Some(cible), Some("carte\n192.0.2.3|")), Relu::Autre);
+        assert_eq!(comparer(dns, Some(cible), Some(cible)), Relu::Cible);
+        assert_eq!(comparer(dns, None, Some(cible)), Relu::Inconnu);
+        assert_eq!(comparer(dns, None, Some(dns)), Relu::Avant);
+    }
 
     #[test]
     fn lecture_de_powershell() {

@@ -159,7 +159,7 @@ fn decrire(e: &Element) -> String {
                 "Encrypted DNS required on this network (DNS-over-TLS; before: {avant})"
             ),
         },
-        Element::Dns { avant } => trf!(
+        Element::Dns { avant, .. } => trf!(
             "DNS : Bouclier canadien « Protégé » (avant : {})",
             "DNS: Canadian Shield “Protected” (before: {})",
             serveurs_lisibles(avant)
@@ -338,7 +338,10 @@ fn plan_dns(plan: &mut Plan, chiffre: bool, dot: impl FnOnce() -> Option<(String
             let mut elements = Vec::new();
             if avant != cible {
                 commandes.push(crate::optimiser::dns_commande(&cible));
-                elements.push(Element::Dns { avant });
+                elements.push(Element::Dns {
+                    avant,
+                    cible: Some(cible),
+                });
             }
             if let Some((c, e)) = dot() {
                 commandes.push(Some(c));
@@ -626,13 +629,36 @@ impl Relecture {
         }
     }
 
-    /// L'élément est-il à sa valeur d'avant ? `None` : ne se relit pas.
-    #[allow(clippy::unused_self)]
-    fn a_l_avant(&self, e: &Element) -> Option<bool> {
+    fn resultat(&self, e: &Element) -> Relu {
         #[cfg(target_os = "linux")]
-        return linux::lecture::a_l_avant(e, self.meme_demarrage);
+        {
+            match linux::lecture::a_l_avant(e, self.meme_demarrage) {
+                Some(true) => Relu::Avant,
+                Some(false) => Relu::Cible,
+                None => Relu::Inconnu,
+            }
+        }
         #[cfg(windows)]
-        return windows::lecture::a_l_avant(e, self.pare_feu.as_ref(), self.en_direct);
+        windows::lecture::resultat(e, self.pare_feu.as_ref(), self.en_direct)
+    }
+
+    fn a_l_avant(&self, e: &Element) -> Option<bool> {
+        self.resultat(e).a_l_avant()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Relu {
+    Avant,
+    Cible,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Autre,
+    Inconnu,
+}
+
+impl Relu {
+    fn a_l_avant(self) -> Option<bool> {
+        (self != Self::Inconnu).then_some(self == Self::Avant)
     }
 }
 
@@ -641,7 +667,7 @@ fn commande_remise(e: &Element) -> Option<String> {
     if !e.valide() || e.jamais_remis() {
         return None;
     }
-    if let Element::Dns { avant } = e {
+    if let Element::Dns { avant, .. } = e {
         return crate::optimiser::dns_commande(avant);
     }
     #[cfg(target_os = "linux")]
@@ -793,16 +819,17 @@ fn entrees_ouvertes<'a>(
     deja: bool,
     elements: impl IntoIterator<Item = &'a Element>,
     changes: &[String],
-    non_relus: &[String],
+    non_confirmes: &[String],
 ) -> bool {
     deja || elements
         .into_iter()
-        .any(|x| ferme_les_entrees(x) && (!changes.contains(&x.cle()) || non_relus.contains(&x.cle())))
+        .any(|x| ferme_les_entrees(x) && (!changes.contains(&x.cle()) || non_confirmes.contains(&x.cle())))
 }
 
 /// Comment un élément est jugé après sa commande, d'après sa relecture et la réussite de son lot.
 #[derive(Debug, PartialEq, Eq)]
 enum Pris {
+    Autre,
     Oui,
     Non,
     /// Gardé dans l'état pour pouvoir l'éteindre, mais pas relu : rien ne dit qu'il a pris.
@@ -812,12 +839,13 @@ enum Pris {
 /// Relu, il se juge sur sa valeur. Pas relu : sous Windows, il reste dans l'état (l'éteindre ne fera que remettre
 /// l'avant) mais n'est pas vérifié, même si sa commande a réussi ; ailleurs, il se juge sur sa commande (la table
 /// nft, qui ne se relit pas sans droits, est relue par la commande qui la pose).
-fn juger(relu: Option<bool>, ok: bool, windows: bool) -> Pris {
+fn juger(relu: Relu, ok: bool, windows: bool) -> Pris {
     match relu {
-        Some(false) => Pris::Oui,
-        None if windows => Pris::NonVerifie,
-        None if ok => Pris::Oui,
-        Some(true) | None => Pris::Non,
+        Relu::Cible => Pris::Oui,
+        Relu::Inconnu if windows => Pris::NonVerifie,
+        Relu::Inconnu if ok => Pris::Oui,
+        Relu::Avant | Relu::Inconnu => Pris::Non,
+        Relu::Autre => Pris::Autre,
     }
 }
 
@@ -1033,19 +1061,28 @@ fn allumer() {
     // pas se juge sur sa commande, sauf sous Windows, où il reste sans être dit pris (voir `juger`).
     let r = Relecture::apres_allumage(&e);
     let mut changes = Vec::new();
-    let mut non_relus = Vec::new();
+    let mut non_confirmes = Vec::new();
     println!();
     for (lot, ok) in lots.iter().zip(reussis.iter().chain(std::iter::repeat(&false))) {
         for x in &lot.elements {
-            match juger(r.a_l_avant(x), *ok, cfg!(windows)) {
+            match juger(r.resultat(x), *ok, cfg!(windows)) {
                 Pris::Oui => {
                     println!("  {VERT}✔{RESET} {}", decrire(x));
                     changes.push(x.cle());
                 }
+                Pris::Autre => {
+                    trp!(
+                        "  ✖ {} : autre valeur, cible non atteinte",
+                        "  ✖ {}: different value, target not reached",
+                        decrire(x)
+                    );
+                    changes.push(x.cle());
+                    non_confirmes.push(x.cle());
+                }
                 Pris::NonVerifie => {
                     trp!("  ? {} : non vérifié", "  ? {}: not verified", decrire(x));
                     changes.push(x.cle());
-                    non_relus.push(x.cle());
+                    non_confirmes.push(x.cle());
                 }
                 Pris::Non => trp!(
                     "  ✖ {} : pas changé, voir le message ci-dessus",
@@ -1061,7 +1098,7 @@ fn allumer() {
         plan.entrees_ouvertes,
         lots.iter().flat_map(|l| &l.elements),
         &changes,
-        &non_relus,
+        &non_confirmes,
     );
     e.elements.retain(|x| {
         anciens.iter().any(|a| a.cle() == x.cle()) || !nouveaux.contains(&x.cle()) || changes.contains(&x.cle())
@@ -1103,6 +1140,11 @@ fn allumer() {
             ),
             4,
             "",
+        );
+    } else if cfg!(windows) && (!non_confirmes.is_empty() || changes.len() != nouveaux.len()) {
+        trp!(
+            "  ⚠ Mode Wi-Fi public incomplet ou non vérifié.",
+            "  ⚠ Public Wi-Fi mode incomplete or unverified."
         );
     } else {
         trp!(
@@ -1656,7 +1698,7 @@ fn profil_supprime(x: &Element) -> bool {
     #[cfg(target_os = "linux")]
     return match x {
         Element::Nm { uuid, .. } => linux::lecture::profil_absent(uuid),
-        Element::Dns { avant } => avant
+        Element::Dns { avant, .. } => avant
             .split_once('\n')
             .is_some_and(|(u, _)| linux::lecture::profil_absent(u)),
         _ => false,
@@ -1756,10 +1798,20 @@ fn menu() {
         Lu::Fiable(e) => {
             let nom = affichable(&e.reseau.nom);
             // Relu une fois : l'en-tête et chaque ligne s'en servent.
+            let r = Relecture::maintenant(e);
+            let valeurs: Vec<_> = e.elements.iter().map(|x| r.resultat(x)).collect();
             let defaits: Vec<bool> = e
                 .elements
                 .iter()
-                .map(|x| e.etape == Etape::Allume && element_defait(x, &defait_element))
+                .zip(&valeurs)
+                .map(|(x, v)| {
+                    e.etape == Etape::Allume
+                        && (if cfg!(windows) {
+                            matches!(v, Relu::Avant | Relu::Autre)
+                        } else {
+                            element_defait(x, &defait_element)
+                        })
+                })
                 .collect();
             let defait = defaits.iter().any(|d| *d);
             let entete = match e.etape {
@@ -1770,6 +1822,10 @@ fn menu() {
                 Etape::Allume if defait => trf!(
                     "  ⚠ Allumé sur « {nom} », mais un réglage a été défait ailleurs.",
                     "  ⚠ On for “{nom}”, but a setting was undone elsewhere."
+                ),
+                Etape::Allume if cfg!(windows) && valeurs.contains(&Relu::Inconnu) => trf!(
+                    "  ⚠ Allumé sur « {nom} », certains réglages ne sont pas vérifiés.",
+                    "  ⚠ On for “{nom}”, some settings are unverified."
                 ),
                 Etape::Allume => trf!(
                     "  {VERT}●{RESET} Allumé depuis le {} sur « {nom} ».",
@@ -1800,15 +1856,16 @@ fn menu() {
                     "  ⚠ Incoming connections are not closed by the mode."
                 )));
             }
-            let r = Relecture::maintenant(e);
-            for (x, defait_ici) in e.elements.iter().zip(&defaits) {
-                let relu = r.a_l_avant(x);
+            for ((x, defait_ici), valeur) in e.elements.iter().zip(&defaits).zip(valeurs) {
+                let relu = valeur.a_l_avant();
                 let ou = if e.etape == Etape::Portail
                     && uuid_dot(e).is_some()
                     && matches!(x, Element::Nm { propriete, .. } if propriete == "connection.dns-over-tls")
                 {
                     tr!("relâché : opportuniste", "relaxed: opportunistic").to_string()
-                } else if *defait_ici && relu != Some(true) {
+                } else if cfg!(windows) && valeur == Relu::Inconnu {
+                    tr!("non vérifié", "not verified").to_string()
+                } else if (*defait_ici && relu != Some(true)) || valeur == Relu::Autre {
                     // Ni l'avant ni la valeur du mode : une autre, posée ailleurs.
                     tr!("changé ailleurs", "changed elsewhere").to_string()
                 } else {
@@ -2176,6 +2233,7 @@ mod tests {
                 avant: "default".into(),
             },
             Element::Dns {
+                cible: None,
                 avant: format!("{U}\n|no||no"),
             },
         ])
@@ -2474,7 +2532,10 @@ mod tests {
         assert!(ferme_les_entrees(&Element::NftTable {
             interface: "wlan0".into()
         }));
-        assert!(!ferme_les_entrees(&Element::Dns { avant: String::new() }));
+        assert!(!ferme_les_entrees(&Element::Dns {
+            avant: String::new(),
+            cible: None
+        }));
     }
 
     /// Windows : la catégorie Public ferme les entrées (le profil Public du pare-feu ne s'applique pas à un réseau
@@ -2501,12 +2562,12 @@ mod tests {
         assert!(entrees_ouvertes(true, &tous, &les_deux, &[]));
         // Sous Windows, un élément pas relu n'est jamais dit pris, même si sa commande a réussi ; ailleurs, sa
         // commande le juge.
-        assert_eq!(juger(None, false, true), Pris::NonVerifie);
-        assert_eq!(juger(None, true, true), Pris::NonVerifie);
-        assert_eq!(juger(None, true, false), Pris::Oui);
-        assert_eq!(juger(None, false, false), Pris::Non);
-        assert_eq!(juger(Some(false), false, true), Pris::Oui);
-        assert_eq!(juger(Some(true), true, false), Pris::Non);
+        assert_eq!(juger(Relu::Inconnu, false, true), Pris::NonVerifie);
+        assert_eq!(juger(Relu::Inconnu, true, true), Pris::NonVerifie);
+        assert_eq!(juger(Relu::Inconnu, true, false), Pris::Oui);
+        assert_eq!(juger(Relu::Inconnu, false, false), Pris::Non);
+        assert_eq!(juger(Relu::Cible, false, true), Pris::Oui);
+        assert_eq!(juger(Relu::Avant, true, false), Pris::Non);
     }
 
     /// Un réglage défait hors de Vanguard (le compte modifie le profil NetworkManager sans mot de passe) : seul un
@@ -2576,6 +2637,7 @@ mod tests {
     #[test]
     fn descriptions_dans_les_deux_langues_et_sans_valeur_brute() {
         let d = decrire(&Element::Dns {
+            cible: None,
             avant: format!("{U}\n149.112.121.20#protected.canadianshield.cira.ca|yes|2620:10a:80bb::20|yes"),
         });
         assert!(
