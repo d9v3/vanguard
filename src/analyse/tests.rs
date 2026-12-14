@@ -20,6 +20,31 @@ fn types(a: &Analyse) -> Vec<(String, Type)> {
     a.parties.iter().map(|p| (p.chemin.clone(), p.type_)).collect()
 }
 
+/// Chaque partie lue, une seule fois, avec son type, ses faits et ses manques définitifs, après ses enfants.
+fn avec_visites(octets: &[u8], nom: &str, bornes: &Bornes) -> Analyse {
+    fn comparer(a: &Analyse, i: usize, visites: &mut std::slice::Iter<'_, Partie>) {
+        for enfant in a.enfants(i) {
+            comparer(a, enfant, visites);
+        }
+        let p = &a.parties[i];
+        if p.sha256.is_some() {
+            assert_eq!(visites.next(), Some(p), "partie {i}");
+        }
+    }
+    let mut vues = Vec::new();
+    let a = analyser(octets, nom, bornes, &mut |p, o| {
+        assert_eq!(p.sha256, Some(super::arbre::essai_sha256(o)));
+        assert_eq!(p.taille, o.len() as u64);
+        vues.push(p.clone());
+    });
+    let mut visites = vues.iter();
+    if !a.parties.is_empty() {
+        comparer(&a, 0, &mut visites);
+    }
+    assert_eq!(visites.next(), None);
+    a
+}
+
 /// Un PE minimal (le fabricant du lecteur commun) dont la section est écrivable et exécutable, suivi de `ajout`.
 fn pe_wx(ajout: &[u8]) -> Vec<u8> {
     let mut v = crate::pe::essais::pe(&crate::pe::essais::Fabrique::default());
@@ -34,11 +59,7 @@ fn pe_wx(ajout: &[u8]) -> Vec<u8> {
 fn pe_avec_overlay_qui_contient_un_zip() {
     let zip = zip_de(&[("lisezmoi.txt", 8, &eicar())]);
     let v = pe_wx(&zip);
-    let mut vus = Vec::new();
-    let a = analyser(&v, "photo.jpg", &Bornes::default(), &mut |p, o| {
-        vus.push((p.chemin.clone(), o.len()));
-        assert_eq!(p.sha256, Some(super::arbre::essai_sha256(o)));
-    });
+    let a = avec_visites(&v, "photo.jpg", &Bornes::default());
     assert_eq!(
         types(&a),
         [
@@ -62,9 +83,31 @@ fn pe_avec_overlay_qui_contient_un_zip() {
     assert_eq!(a.parties[2].taille, eicar().len() as u64);
     assert!(a.entierement_lue(), "{:?}", a.manques().collect::<Vec<_>>());
     assert_eq!(a.chemin_complet(2), "photo.jpg › #overlay@1024 › lisezmoi.txt");
-    // Chaque partie lue visitée une fois, après ses enfants.
-    assert_eq!(vus.len(), 3);
-    assert_eq!(vus.last().unwrap().0, "photo.jpg");
+}
+
+#[test]
+fn les_imports_pe_incomplets_empechent_un_bilan_complet() {
+    let mut v = pe_wx(&[]);
+    assert!(analyse(&v, "x.exe").entierement_lue());
+    // Dans le PE32+ du fabricant, le deuxième répertoire indique les imports.
+    let imports = 0x40 + 24 + 112 + 8;
+    v[imports..imports + 4].copy_from_slice(&0x3000u32.to_le_bytes());
+    v[imports + 4..imports + 8].copy_from_slice(&20u32.to_le_bytes());
+    let a = avec_visites(&v, "x.exe", &Bornes::default());
+    assert!(a.parties[0].faits.contains(&Fait::ImportsIncomplets));
+    assert!(!a.entierement_lue());
+    assert_eq!(a.parties[0].manques, [Raison::Illisible("table des imports PE")]);
+}
+
+#[test]
+fn les_sections_elf_illisibles_empechent_un_bilan_complet() {
+    let mut v = elf::essais::elf64(5, false, 0, &[]);
+    assert!(analyse(&v, "x").entierement_lue());
+    v[58..60].copy_from_slice(&63u16.to_le_bytes());
+    let a = avec_visites(&v, "x", &Bornes::default());
+    assert!(a.parties[0].faits.contains(&Fait::SectionsIllisibles));
+    assert!(!a.entierement_lue());
+    assert_eq!(a.parties[0].manques, [Raison::Illisible("table des sections ELF")]);
 }
 
 #[test]
@@ -155,10 +198,15 @@ fn entrees_zip_cachees() {
     ]);
     let local = z.windows(5).position(|f| f == b"a.EXE").unwrap();
     z[local] = b'b';
-    let a = analyse(&z, "a.zip");
+    let a = avec_visites(&z, "a.zip", &Bornes::default());
     assert!(a.parties[1].faits.contains(&Fait::NomEnDouble));
     assert!(a.parties[2].faits.contains(&Fait::NomLocalDifferent("b.EXE".into())));
     assert!(a.parties[3].faits.contains(&Fait::Nom(nom::FaitNom::CheminSortant)));
+    // Même contenu et même empreinte, deux chemins. Le nombre de visites ne suffit pas à les reconnaître.
+    let z = zip_de(&[("un.txt", 0, b"x"), ("deux.txt", 0, b"x")]);
+    let a = avec_visites(&z, "deux.zip", &Bornes::default());
+    assert_eq!(a.parties[1].sha256, a.parties[2].sha256);
+    assert_ne!(a.parties[1].chemin, a.parties[2].chemin);
 }
 
 #[test]
@@ -258,7 +306,7 @@ fn document_vba(racine: &str, source: &str, avec_word: bool) -> Vec<u8> {
 fn macros_vba_d_un_document_97_et_d_un_docx() {
     let source = "Attribute VB_Name = \"Module1\"\r\nSub AutoOpen()\r\n  Shell \"calc\"\r\nEnd Sub\r\n";
     let doc = document_vba("Macros", source, true);
-    let a = analyse(&doc, "facture.doc");
+    let a = avec_visites(&doc, "facture.doc", &Bornes::default());
     assert_eq!(a.parties[0].type_, Type::DocWord);
     assert!(a.parties[0].faits.contains(&Fait::MacrosVba(1)));
     assert!(a.parties[0].faits.contains(&Fait::ModuleVba("Module1".into())));
@@ -273,6 +321,18 @@ fn macros_vba_d_un_document_97_et_d_un_docx() {
     // Le p-code (qu'Office exécute) n'est pas décodé : seul manque, dit.
     let seul_pcode = |a: &Analyse| a.manques().all(|(_, r)| *r == Raison::PcodeNonLu) && !a.entierement_lue();
     assert!(seul_pcode(&a), "{:?}", a.manques().collect::<Vec<_>>());
+    // Une source refusée à la profondeur maximale laisse son manque sur le flux visité.
+    let bornes = Bornes {
+        profondeur: 1,
+        ..Bornes::default()
+    };
+    let limitee = avec_visites(&doc, "facture.doc", &bornes);
+    assert!(
+        limitee
+            .parties
+            .iter()
+            .any(|p| p.origine == Origine::FluxOle && p.manques.contains(&Raison::Profondeur))
+    );
     // Le même projet dans un docx (vbaProject.bin), avec un modèle chargé depuis l'extérieur.
     let bin = document_vba("", source, false);
     let types = br#"<?xml version="1.0"?><Types><Override PartName="/word/vbaProject.bin" ContentType="application/vnd.ms-office.vbaProject"/></Types>"#;
@@ -282,7 +342,7 @@ fn macros_vba_d_un_document_97_et_d_un_docx() {
         ("word/vbaProject.bin", 8, &bin),
         ("word/_rels/settings.xml.rels", 8, rels),
     ]);
-    let a = analyse(&docx, "facture.docm");
+    let a = avec_visites(&docx, "facture.docm", &Bornes::default());
     assert_eq!(a.parties[0].type_, Type::Ooxml);
     assert!(
         a.parties[0]
@@ -330,6 +390,50 @@ fn documents_chiffres_et_xlm() {
     assert_eq!(a.parties[0].manques, [Raison::MacrosXlmNonDecodees]);
     let chiffre = cfb::essais::fichier(&[("Workbook", Some(&office::essais::classeur(true, &[])))]);
     assert!(analyse(&chiffre, "a.xls").parties[0].manques.contains(&Raison::Chiffre));
+}
+
+#[test]
+fn les_flux_connus_sont_qualifies_avant_la_visite() {
+    let doc = cfb::essais::fichier(&[("WordDocument", Some(&[0; 32])), ("Autre", Some(&[0; 32]))]);
+    let a = avec_visites(&doc, "document.doc", &Bornes::default());
+    assert_eq!(a.parties[1].type_, Type::FluxOle);
+    assert_eq!(a.parties[1].manques, []);
+    assert_eq!(a.parties[2].type_, Type::Inconnu);
+    assert_eq!(a.parties[2].manques, [Raison::FormatInconnu]);
+}
+
+#[test]
+fn le_texte_utf16_tient_dans_le_budget_cumule() {
+    let octets = [0xff, 0xfe, 0xe9, 0];
+    for produits in 0..=2 {
+        let bornes = Bornes {
+            produits,
+            ..Bornes::default()
+        };
+        let a = avec_visites(&octets, "lettre.txt", &bornes);
+        if produits < 2 {
+            assert_eq!(a.produits, 0, "borne {produits}");
+            assert_eq!(a.parties.len(), 1);
+            assert_eq!(a.parties[0].manques, [Raison::Production]);
+        } else {
+            assert_eq!(a.produits, 2);
+            assert_eq!(a.parties[1].taille, 2);
+            assert!(a.entierement_lue());
+        }
+    }
+}
+
+#[test]
+fn le_texte_utf16_garde_la_raison_de_l_arret() {
+    let zip = zip_de(&[("lettre.txt", 8, &[0xff, 0xfe, 0xe9, 0])]);
+    let bornes = Bornes {
+        seuil_taux: 0,
+        taux: 0,
+        ..Bornes::default()
+    };
+    let a = avec_visites(&zip, "lettre.zip", &bornes);
+    assert_eq!(a.produits, 4);
+    assert_eq!(a.parties[1].manques, [Raison::TauxDeCompression]);
 }
 
 #[test]
@@ -1016,11 +1120,9 @@ proptest::proptest! {
             let n = base.len();
             base[i % n] ^= x;
         }
-        let mut visites = 0usize;
-        let a = analyser(&base, "f", &bornes, &mut |_, _| visites += 1);
+        let a = avec_visites(&base, "f", &bornes);
         proptest::prop_assert!(a.parties.len() <= bornes.parties);
-        proptest::prop_assert!(a.produits <= bornes.produits + bornes.texte as u64);
-        proptest::prop_assert!(visites <= a.parties.len());
+        proptest::prop_assert!(a.produits <= bornes.produits);
         for (k, p) in a.parties.iter().enumerate() {
             proptest::prop_assert!(p.parent.is_none_or(|q| q < k));
             proptest::prop_assert!(p.profondeur <= bornes.profondeur);

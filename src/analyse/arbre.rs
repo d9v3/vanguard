@@ -81,8 +81,8 @@ pub(crate) fn analyser(octets: &[u8], nom: &str, bornes: &Bornes, visiteur: &mut
             Vec::new(),
             vec![Raison::TropGros],
         );
-    } else {
-        e.partie(octets, None, nom.to_string(), Origine::Fichier, Vec::new(), Vec::new());
+    } else if let Some(i) = e.partie(octets, None, nom.to_string(), Origine::Fichier, Vec::new(), Vec::new()) {
+        e.visiter(i, octets);
     }
     Analyse {
         parties: e.parties,
@@ -289,6 +289,7 @@ impl Etat<'_> {
     }
 
     /// La partie `octets`, puis ses enfants. Rend son numéro (`None` : pas analysée, une borne l'a dit au parent).
+    /// L'appelant complète les faits du conteneur avant d'appeler `visiter`, tant qu'il a les octets.
     fn partie(
         &mut self,
         octets: &[u8],
@@ -299,6 +300,10 @@ impl Etat<'_> {
         manques: Vec<Raison>,
     ) -> Option<usize> {
         if let Some(p) = parent {
+            if self.trop_profond(p) {
+                self.manque(p, Raison::Profondeur);
+                return None;
+            }
             if self.parties.len() >= self.bornes.parties {
                 self.manque(p, Raison::TropDeParties);
                 return None;
@@ -344,13 +349,16 @@ impl Etat<'_> {
             self.lire(i, octets, type_);
             self.ancetres.pop();
         }
-        if let Some(p) = self.parties.get(i) {
-            (self.visiteur)(p, octets);
-        }
         Some(i)
     }
 
-    /// Un enfant de `i` : refusé à la profondeur maximale (dit sur `i`).
+    fn visiter(&mut self, i: usize, octets: &[u8]) {
+        if let Some(p) = self.parties.get(i) {
+            (self.visiteur)(p, octets);
+        }
+    }
+
+    /// Un enfant dont le conteneur n'a rien à préciser après la lecture.
     fn enfant(
         &mut self,
         i: usize,
@@ -359,12 +367,10 @@ impl Etat<'_> {
         origine: Origine,
         faits: Vec<Fait>,
         manques: Vec<Raison>,
-    ) -> Option<usize> {
-        if self.trop_profond(i) {
-            self.manque(i, Raison::Profondeur);
-            return None;
+    ) {
+        if let Some(j) = self.partie(octets, Some(i), chemin, origine, faits, manques) {
+            self.visiter(j, octets);
         }
-        self.partie(octets, Some(i), chemin, origine, faits, manques)
     }
 
     /// Un enfant de `i` dépasserait la profondeur maximale (un numéro inconnu est refusé de même).
@@ -518,6 +524,7 @@ impl Etat<'_> {
         }
         if s.imports_incomplets {
             self.fait(i, Fait::ImportsIncomplets);
+            self.manque(i, Raison::Illisible("table des imports PE"));
         }
         if let Some(r) = s.apres_certificats.clone() {
             self.fait(i, Fait::DonneesApresSignature(longueur(&r)));
@@ -564,6 +571,7 @@ impl Etat<'_> {
         }
         if e.sections_illisibles {
             self.fait(i, Fait::SectionsIllisibles);
+            self.manque(i, Raison::Illisible("table des sections ELF"));
         }
         if e.segments_illisibles {
             self.manque(i, Raison::Illisible("table des segments ELF"));
@@ -1227,7 +1235,14 @@ impl Etat<'_> {
             let nom_flux = entree.nom.clone();
             self.faits_du_flux(i, &nom_flux, &donnees);
             let connu = vba || FLUX_CONNUS.iter().any(|n| cfb::egaux_sans_casse(n, &nom_flux));
-            let Some(j) = self.enfant(i, &donnees, chemin_affiche.clone(), origine, Vec::new(), Vec::new()) else {
+            let Some(j) = self.partie(
+                &donnees,
+                Some(i),
+                chemin_affiche.clone(),
+                origine,
+                Vec::new(),
+                Vec::new(),
+            ) else {
                 continue;
             };
             if connu {
@@ -1236,6 +1251,7 @@ impl Etat<'_> {
             for (nom_module, decalage) in modules.get(&k).cloned().unwrap_or_default() {
                 self.source_vba(j, &donnees, &nom_module, decalage, &chemin_affiche);
             }
+            self.visiter(j, &donnees);
         }
     }
 
@@ -1313,9 +1329,9 @@ impl Etat<'_> {
                 self.fait(parent, f.clone());
             }
         }
-        if let Some(k) = self.enfant(
-            j,
+        if let Some(k) = self.partie(
             source.as_bytes(),
+            Some(j),
             format!("{chemin}#source"),
             Origine::SourceVba,
             faits,
@@ -1326,6 +1342,7 @@ impl Etat<'_> {
                 p.type_ = Type::SourceVba;
                 p.manques.retain(|r| *r != Raison::FormatInconnu);
             }
+            self.visiter(k, source.as_bytes());
         }
     }
 
@@ -1402,9 +1419,16 @@ impl Etat<'_> {
         // L'UTF-16 décodé : ce que liront les motifs écrits en ASCII.
         if t.encodage.utf16() {
             let manques = if t.tronque { vec![Raison::TropGros] } else { Vec::new() };
-            if self.budget().is_err() {
-                self.manque(i, Raison::Production);
-                return;
+            match self.budget() {
+                Ok(limite) if t.contenu.len() > limite => {
+                    self.manque(i, self.raison_de_limite(limite));
+                    return;
+                }
+                Err(r) => {
+                    self.manque(i, r);
+                    return;
+                }
+                Ok(_) => {}
             }
             self.produit(t.contenu.len());
             self.enfant(
