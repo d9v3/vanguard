@@ -230,27 +230,20 @@ fn botnets(en_cours: Option<&sortantes::EnCours>) -> Vec<Constat> {
             ),
         )];
     };
-    if en_cours.connexions.is_empty() {
-        if en_cours.listes_absentes.is_empty() {
-            return vec![ok(
-                "Postes",
-                tr!(
-                    "Aucun programme de cet ordinateur ne parle à un serveur de commande de botnet connu (Feodo Tracker, ThreatFox).",
-                    "No program on this computer talks to a known botnet command server (Feodo Tracker, ThreatFox)."
-                ),
-            )];
-        }
-        return vec![non_verifie(
+    let demandes = en_cours.demandes.as_ref();
+    if en_cours.connexions.is_empty()
+        && demandes.is_none_or(std::collections::BTreeSet::is_empty)
+        && en_cours.listes_absentes.is_empty()
+    {
+        return vec![ok(
             "Postes",
-            "COM-PST-003",
-            trf!(
-                "Programmes reliés à un botnet pas entièrement vérifiés : {}.",
-                "Programs connected to a botnet not fully checked: {}.",
-                en_cours.listes_absentes.join(" ; ")
+            tr!(
+                "Aucun programme de cet ordinateur ne parle à un serveur de commande de botnet connu (Feodo Tracker, ThreatFox).",
+                "No program on this computer talks to a known botnet command server (Feodo Tracker, ThreatFox)."
             ),
         )];
     }
-    en_cours
+    let mut constats: Vec<_> = en_cours
         .connexions
         .iter()
         .map(|c| {
@@ -270,7 +263,38 @@ fn botnets(en_cours: Option<&sortantes::EnCours>) -> Vec<Constat> {
                 &[],
             )
         })
-        .collect()
+        .collect();
+    for nom in demandes.into_iter().flatten() {
+        constats.push(
+            alerte(
+                "Postes",
+                Niveau::Critique,
+                trf!(
+                    "Nom d'un serveur de botnet demandé par DNS : {nom}. Une connexion n'est pas confirmée.",
+                    "Botnet server name requested via DNS: {nom}. A connection is not confirmed."
+                ),
+            )
+            .manuel(
+                tr!(
+                    "Coupez Internet, puis ouvrez « Après une infection » dans Vanguard",
+                    "Cut the Internet first, then open “After an infection” in Vanguard"
+                ),
+                &[],
+            ),
+        );
+    }
+    if !en_cours.listes_absentes.is_empty() {
+        constats.push(non_verifie(
+            "Postes",
+            "COM-PST-003",
+            trf!(
+                "Programmes reliés à un botnet pas entièrement vérifiés : {}.",
+                "Programs connected to a botnet not fully checked: {}.",
+                en_cours.listes_absentes.join(" ; ")
+            ),
+        ));
+    }
+    constats
 }
 
 /// La liste noire de l'adresse publique : quatre services verraient l'adresse, Vanguard ne la cherche qu'avec un
@@ -408,6 +432,19 @@ mod tests {
     }
 
     #[test]
+    fn demande_seule_sans_preuve_de_connexion() {
+        let dns = sortantes::EnCours {
+            demandes: Some(["a.mal.example (ThreatFox)".to_string()].into()),
+            connexions: std::collections::BTreeSet::new(),
+            listes_absentes: vec!["TCP IPv6".into()],
+        };
+        let c = botnets(Some(&dns));
+        assert_eq!(c.len(), 2);
+        assert!(c[0].message.contains("DNS") && c[0].probleme == Some(Niveau::Critique));
+        assert!(!c[1].verifie);
+    }
+
+    #[test]
     fn un_poste_qui_rayonne() {
         let hotes = salon();
         let teste = empoisonnement::Rapport::Teste(vec![empoisonnement::Empoisonneur {
@@ -415,6 +452,7 @@ mod tests {
             protocoles: vec!["LLMNR", "NetBIOS"],
         }]);
         let relie = sortantes::EnCours {
+            demandes: Some(std::collections::BTreeSet::new()),
             connexions: ["outil → 192.0.2.7:443 (Emotet, ThreatFox)".to_string()].into(),
             listes_absentes: Vec::new(),
         };
@@ -435,6 +473,7 @@ mod tests {
         // Personne aux faux noms, aucune connexion suspecte, listes lues : tout va bien.
         let calme = empoisonnement::Rapport::Teste(Vec::new());
         let propre = sortantes::EnCours {
+            demandes: Some(std::collections::BTreeSet::new()),
             connexions: std::collections::BTreeSet::new(),
             listes_absentes: Vec::new(),
         };
@@ -448,6 +487,7 @@ mod tests {
         assert!(c[0].probleme.is_none() && c[1].probleme.is_none());
         // Une liste de botnets manquante, des connexions illisibles, pas de réseau local : non vérifié.
         let partiel = sortantes::EnCours {
+            demandes: Some(std::collections::BTreeSet::new()),
             connexions: std::collections::BTreeSet::new(),
             listes_absentes: vec!["liste de Feodo Tracker pas vérifiée (pas d'Internet ?)".into()],
         };

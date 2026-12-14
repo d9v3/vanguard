@@ -986,41 +986,53 @@ pub(crate) fn fichier_botnets() -> PathBuf {
     crate::socle::dossier_local().join(crate::sceau::BOTNETS)
 }
 
-/// Ce que cet ordinateur envoie en ce moment vers un serveur de commande connu, en lecture seule (rien d'écrit) :
-/// pour l'audit du réseau et la surveillance. `None` : les connexions ne se lisent pas.
+/// Deux observations distinctes. Une demande de nom n'établit pas qu'un programme a joint le serveur.
 pub(crate) struct EnCours {
-    /// « programme → serveur (famille, liste) », et les noms demandés qui sont ceux d'un serveur de commande.
     pub connexions: BTreeSet<String>,
-    /// Les listes qui n'ont pas pu être vérifiées (hors ligne, téléchargement raté) : rien n'est conclu pour elles.
+    /// Aucun relevé DNS exploitable : ne pas oublier les noms déjà signalés.
+    pub demandes: Option<BTreeSet<String>>,
     pub listes_absentes: Vec<String>,
 }
 
-/// Les programmes qui parlent à un serveur de commande connu, d'après les connexions du moment et la mémoire DNS.
-/// Les listes se rafraîchissent au même rythme que pour l'écran (elles ne disent à personne ce qu'on a trouvé).
+/// L'audit et la surveillance gardent les observations d'une source si l'autre tombe en panne.
 pub(crate) fn botnets_en_cours() -> Option<EnCours> {
-    let connexions = connexions()?;
-    let (botnets, listes_absentes) = botnets();
-    let mut actuelles: BTreeSet<String> = connexions
+    let connexions = connexions();
+    let noms = crate::protection::memoire_dns::noms();
+    if connexions.is_none() && noms.is_err() {
+        return None;
+    }
+    let (botnets, mut listes_absentes) = botnets();
+    if connexions.is_none() {
+        listes_absentes.push(tr!("connexions illisibles", "connections unreadable").to_string());
+    }
+    let actuelles = connexions
         .iter()
+        .flatten()
         .filter_map(|c| {
             let serveur = botnets.serveur(c)?;
-            let programme = c
-                .programme
-                .clone()
-                .unwrap_or_else(|| tr!("programme d'un autre compte", "another account's program").to_string());
+            let programme = c.programme.as_deref().map_or_else(
+                || tr!("programme d'un autre compte", "another account's program").to_string(),
+                affichable,
+            );
             Some(format!("{programme} → {serveur}"))
         })
         .collect();
-    // La mémoire DNS : sans droits sous Windows ; sous Linux, seulement quand la surveillance tourne en root.
-    if let Ok(noms) = crate::protection::memoire_dns::noms() {
-        actuelles.extend(
-            noms.iter()
-                .filter_map(|n| botnets.domaine(n))
-                .map(|n| tr!("nom demandé : ", "name asked: ").to_string() + &n),
-        );
-    }
+    let demandes = match noms {
+        Ok(noms) => botnets
+            .domaines
+            .as_ref()
+            .map(|_| noms.iter().filter_map(|n| botnets.domaine(n)).collect()),
+        Err(raison) => {
+            listes_absentes.push(trf!(
+                "Mémoire DNS non vérifiée : {raison}",
+                "DNS cache not checked: {raison}"
+            ));
+            None
+        }
+    };
     Some(EnCours {
         connexions: actuelles,
+        demandes,
         listes_absentes,
     })
 }
@@ -1055,37 +1067,66 @@ pub(crate) fn connexions_botnets() -> Option<(Vec<VersBotnet>, Vec<String>)> {
     Some((liste, absentes))
 }
 
-/// Pour la surveillance horaire : les programmes qui parlent à un serveur de commande connu, en (titre, texte) de
-/// notification. Sans les listes, rien n'est dit ici : l'écran dit, lui, ce qui n'a pas pu être vérifié. Une
-/// connexion déjà signalée à la passe d'avant ne l'est pas deux fois.
-/// Chaque alerte vient avec sa clé (`protection::normales`) : « botnet|programme → serveur ».
+/// Pour la surveillance horaire : ne pas confondre une demande DNS avec une connexion.
+/// Le préfixe contient une tabulation, impossible dans un nom de programme passé par affichable.
+const DNS: &str = "DNS\t";
+const DNS_NON_RELU: &str = "DNS?\t";
+
+/// Le tableau ne doit jamais dater d'aujourd'hui un nom seulement gardé pour éviter les doublons.
+pub(crate) fn observation_visible(ligne: &str) -> Option<String> {
+    if ligne.starts_with(DNS_NON_RELU) {
+        return None;
+    }
+    Some(match ligne.strip_prefix(DNS) {
+        Some(nom) => trf!("nom demandé : {nom}", "name asked: {nom}"),
+        None => ligne.to_string(),
+    })
+}
+
+type AvisBotnet = (String, String, String);
+
+/// Seul le fichier intact sert à éviter les doublons. Les anciennes lignes sans marque gardent
+/// leur sens à l'écran. Un ancien nom DNS pourra être annoncé une fois au changement de format.
+fn alertes_botnets(en_cours: EnCours, avant: &str) -> (Vec<AvisBotnet>, String) {
+    let mut actuelles = en_cours.connexions;
+    let precedentes: BTreeSet<_> = avant
+        .lines()
+        .filter_map(|l| l.strip_prefix(DNS).or_else(|| l.strip_prefix(DNS_NON_RELU)))
+        .collect();
+    let mut alertes: Vec<_> = nouvelles_alertes(avant, &actuelles).into_iter().map(|a| (
+        format!("botnet|{a}"),
+        tr!("Vanguard : programme relié à un botnet", "Vanguard: program connected to a botnet").to_string(),
+        trf!(
+            "{a} : un serveur de commande connu. Ouvrez « Après une infection » dans Vanguard : coupez Internet d'abord.",
+            "{a}: a known command server. Open “After an infection” in Vanguard: cut the Internet first."
+        ),
+    )).collect();
+    if let Some(demandes) = en_cours.demandes {
+        for nom in demandes {
+            actuelles.insert(format!("{DNS}{nom}"));
+            if !precedentes.contains(nom.as_str()) {
+                alertes.push((
+                    format!("botnet|dns|{nom}"),
+                    tr!("Vanguard : demande DNS pour un serveur de botnet", "Vanguard: DNS request for a botnet server").to_string(),
+                    trf!(
+                        "Cet ordinateur a demandé le nom {nom}. Cela ne confirme pas une connexion. Coupez Internet, puis ouvrez « Après une infection » dans Vanguard.",
+                        "This computer requested the name {nom}. This does not confirm a connection. Cut the Internet first, then open “After an infection” in Vanguard."
+                    ),
+                ));
+            }
+        }
+    } else {
+        actuelles.extend(precedentes.into_iter().map(|n| format!("{DNS_NON_RELU}{n}")));
+    }
+    (alertes, actuelles.into_iter().collect::<Vec<_>>().join("\n"))
+}
+
 pub(crate) fn botnets_a_signaler() -> Vec<(String, String, String)> {
     let Some(en_cours) = botnets_en_cours() else {
         return Vec::new();
     };
-    let actuelles = en_cours.connexions;
-    let avant = deja_signalees();
-    let alertes = nouvelles_alertes(&avant, &actuelles)
-        .into_iter()
-        .map(|a| {
-            (
-                format!("botnet|{a}"),
-                tr!(
-                    "Vanguard : programme relié à un botnet",
-                    "Vanguard: program connected to a botnet"
-                )
-                .to_string(),
-                trf!(
-                    "{a} : un serveur de commande connu. Ouvrez « Après une infection » dans Vanguard : coupez Internet d'abord.",
-                    "{a}: a known command server. Open “After an infection” in Vanguard: cut the Internet first."
-                ),
-            )
-        })
-        .collect();
-    let _ = crate::sceau::ecrire(
-        crate::sceau::BOTNETS,
-        actuelles.into_iter().collect::<Vec<_>>().join("\n"),
-    );
+    let (alertes, etat) = alertes_botnets(en_cours, &deja_signalees());
+    let _ = crate::sceau::ecrire(crate::sceau::BOTNETS, etat);
     alertes
 }
 
@@ -2255,6 +2296,34 @@ mod tests {
         assert_eq!(botnets.domaine("doute.example"), None);
         // Liste indisponible : rien n'est accusé ni dédouané ici.
         assert_eq!(Botnets::default().domaine("mal.example"), None);
+    }
+
+    #[test]
+    fn demande_dns_distincte_et_relecture() {
+        let nom = "a.mal.example (ThreatFox)";
+        let passe = |demandes| EnCours {
+            connexions: BTreeSet::new(),
+            demandes,
+            listes_absentes: Vec::new(),
+        };
+        let dns = || passe(Some([nom.to_string()].into()));
+        let (avis, etat) = alertes_botnets(dns(), "");
+        assert_eq!(avis.len(), 1);
+        assert!(avis[0].1.contains("DNS") && !avis[0].1.contains("program"));
+        assert!(avis[0].0.starts_with("botnet|dns|") && avis[0].2.contains(nom));
+        assert!(observation_visible(&etat).unwrap().contains(nom));
+        let (avis, perdu) = alertes_botnets(passe(None), &etat);
+        assert!(avis.is_empty() && observation_visible(&perdu).is_none());
+        assert_eq!(alertes_botnets(dns(), &perdu).0, Vec::<AvisBotnet>::new());
+        let (_, vide) = alertes_botnets(passe(Some(BTreeSet::new())), &perdu);
+        assert_eq!(vide, "");
+        let mut deux = dns();
+        deux.connexions
+            .insert("nom demandé : outil → 192.0.2.7 (Feodo Tracker)".into());
+        let (avis, etat) = alertes_botnets(deux, &vide);
+        assert_eq!(avis.len(), 2);
+        assert!(avis[0].1.contains("program") && avis[1].1.contains("DNS"));
+        assert_eq!(etat.lines().filter_map(observation_visible).count(), 2);
     }
 
     #[test]
