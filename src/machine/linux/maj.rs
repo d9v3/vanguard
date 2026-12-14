@@ -2202,7 +2202,7 @@ mod tests {
             b'0',
         );
         fichier(&mut tar, "zorglub-1.0-1/files", b"%FILES%\nusr/\n", b'0');
-        fichier(&mut tar, "PaxHeader/x", b"30 path=python-3to2-1.1.1-1/desc\n", b'x');
+        fichier(&mut tar, "PaxHeader/x", b"33 path=python-3to2-1.1.1-1/desc\n", b'x');
         fichier(
             &mut tar,
             "python-3to2-1.1.1-1/desc",
