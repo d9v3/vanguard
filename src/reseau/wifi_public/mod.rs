@@ -712,8 +712,8 @@ fn baisse_remise(commande: Option<&str>) -> bool {
 }
 
 /// Les éléments qui restent dans l'état après une remise : retiré seulement s'il est relu à sa valeur d'avant, ou
-/// s'il n'y a rien à remettre (pare-feu laissé allumé). `relu` : la relecture ; `None` (ne se relit pas sans droits,
-/// la table nft) se juge sur la commande elle-même, qui relit en administrateur — jamais sous Windows, où la
+/// s'il n'y a rien à remettre (pare-feu laissé allumé). Un élément non relu,
+/// sauf la table nft, reste à remettre. Seule la table est relue en administrateur — jamais sous Windows, où la
 /// réussite viendrait d'un fichier du compte.
 fn restants(remises: &[(&Element, Option<String>)], relus: &[Option<bool>], reussis: &[bool]) -> Vec<Element> {
     remises
@@ -723,7 +723,7 @@ fn restants(remises: &[(&Element, Option<String>)], relus: &[Option<bool>], reus
         .filter(|(((e, commande), relu), reussi)| {
             let revenu = match relu {
                 Some(r) => *r,
-                None => commande.is_some() && **reussi && !cfg!(windows),
+                None => matches!(e, Element::NftTable { .. }) && commande.is_some() && **reussi && !cfg!(windows),
             };
             !(e.jamais_remis() || revenu)
         })
@@ -2380,8 +2380,8 @@ mod tests {
         assert_eq!(envois(&[]), Vec::<Vec<usize>>::new());
     }
 
-    /// Tout relu à sa valeur d'avant : plus rien dans l'état, il est effacé. Ce qui ne se relit pas se juge sur sa
-    /// commande en administrateur ; un élément pas revenu reste, pour réessayer.
+    /// Tout relu à sa valeur d'avant : plus rien dans l'état, il est effacé. Seule la table est relue par la
+    /// commande en administrateur. Un élément pas revenu reste, pour réessayer.
     #[test]
     fn etat_vide_quand_tout_est_revenu() {
         let e = exemple();
@@ -2397,6 +2397,10 @@ mod tests {
             avant: "False".into(),
         };
         assert_eq!(restants(&[(&coupe, None)], &[Some(false)], &[false]), vec![]);
+        // Un succès de commande ne prouve pas le retour du DNS ni du profil NetworkManager.
+        for x in [&e.elements[2], &e.elements[3]] {
+            assert_eq!(restants(&[(x, Some("c".into()))], &[None], &[true]), vec![x.clone()]);
+        }
         // La table nft ne se relit pas sans droits : elle se juge sur sa commande en administrateur, qui la relit.
         // Sous Windows, rien ne se juge sur une commande (sa réussite viendrait d'un fichier du compte) : ce qui ne
         // se relit pas reste.
