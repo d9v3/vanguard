@@ -12,7 +12,7 @@
 
 use std::path::PathBuf;
 
-use super::gestes::{self, Contexte, Pret};
+use super::gestes::{self, Contexte, Pret, ReleveBlocage};
 use super::menaces::{Geste, Menace};
 use super::suites::{Cible, Etape, Plan, Type, planifier};
 use super::{coupure, ordres, surveiller, suspension};
@@ -114,6 +114,54 @@ pub(super) fn plan(etapes: &[Etape], a: &Avant, bloquer_possible: bool) -> Vec<(
     planifier(etapes, a.cible, cfg!(target_os = "linux"), bloquer_possible)
 }
 
+/// Un geste prévu avec Bloquer peut précéder son résultat dans la suite. Aucune coche sur la seule
+/// promesse du plan, même si « Prévenir » tombe entre les deux.
+fn lie_a_bloquer(
+    e: Etape,
+    bloque: Option<&Result<gestes::Fait, String>>,
+    releve: Option<ReleveBlocage>,
+    traite: bool,
+) -> Issue {
+    let Some(fait) = bloque else {
+        return Issue::Saute(tr!("en attente de Bloquer", "waiting for Block").into());
+    };
+    if e == Etape::Preuve {
+        return match releve {
+            Some(ReleveBlocage::Note) => Issue::AvecBloquer(tr!("relevée et notée", "collected and recorded").into()),
+            Some(ReleveBlocage::SansObjet) => Issue::Saute(tr!("rien à relever", "nothing to record").into()),
+            _ => Issue::Echoue(tr!("relevé incomplet ou non noté", "collection incomplete or not recorded").into()),
+        };
+    }
+    match fait {
+        Ok(f) if traite && f.verifie => Issue::AvecBloquer(tr!("traité avec Bloquer", "handled by Block").into()),
+        _ => Issue::Echoue(tr!("coupure non confirmée", "cut not confirmed").into()),
+    }
+}
+
+fn apres_blocage(
+    e: Etape,
+    cible: Cible,
+    bloque: Option<&Result<gestes::Fait, String>>,
+    raison: &str,
+    traite: bool,
+) -> Issue {
+    let raison = if matches!(e, Etape::Suspendre | Etape::CouperReseau)
+        && matches!(cible, Cible::Programme { en_marche: true, .. })
+        && let Some(resultat) = bloque
+    {
+        match resultat {
+            Ok(f) if traite && f.verifie => tr!("programme terminé", "program ended"),
+            _ => tr!(
+                "arrêt non confirmé, geste non tenté",
+                "stop unconfirmed, action not attempted"
+            ),
+        }
+    } else {
+        raison
+    };
+    Issue::Saute(raison.into())
+}
+
 /// Déroule la suite, dans son ordre. `pret` : le geste Bloquer préparé (et rejugé) avant le premier geste, ou
 /// pourquoi il ne se fera pas ; `automatique` : sans clic (protection active), les gardes sont alors plus strictes ;
 /// `prevenir` : le geste Prévenir (notification et tableau de bord), avec ce qui a été fait jusque-là.
@@ -127,6 +175,7 @@ pub(super) fn derouler(
 ) -> Deroule {
     let releve = avant(m);
     let plan = plan(etapes, &releve, pret.is_ok());
+    let traite = pret.as_ref().is_ok_and(Pret::traite_connexions);
     let mut pret = Some(pret);
     let mut d = Deroule {
         issues: Vec::with_capacity(plan.len()),
@@ -135,10 +184,11 @@ pub(super) fn derouler(
     };
     // `gestes::faire` note son propre geste au journal : la suite ne le redit pas seule (`a_noter`).
     let mut faire_appele = false;
-    for (e, p) in plan {
+    let mut preuve = None;
+    for &(e, ref p) in &plan {
         let issue = match p {
-            Plan::SansObjet(r) => Issue::Saute(r.to_string()),
-            Plan::AvecBloquer(r) => Issue::AvecBloquer(r.to_string()),
+            Plan::SansObjet(r) => apres_blocage(e, releve.cible, d.bloque.as_ref(), r, traite),
+            Plan::AvecBloquer(_) => lie_a_bloquer(e, d.bloque.as_ref(), preuve, traite),
             Plan::Faire => match e {
                 Etape::Suspendre => suspendre(m, ctx, automatique),
                 Etape::CouperConnexions => couper(m, ctx, automatique),
@@ -151,7 +201,9 @@ pub(super) fn derouler(
                                 super::montrer(m, &p);
                             }
                             faire_appele = true;
-                            gestes::faire(m, p, automatique).map_err(|e| e.to_string())
+                            let (resultat, etat) = gestes::faire_avec_releve(m, p, automatique);
+                            preuve = Some(etat);
+                            resultat.map_err(|e| e.to_string())
                         }
                         Some(Err(e)) => Err(e.to_string()),
                         None => Err(tr!("déjà fait plus haut", "already done above").to_string()),
@@ -159,6 +211,12 @@ pub(super) fn derouler(
                     let issue = issue_blocage(&fait);
                     if fait.is_ok() {
                         arrete_apres_suspension(m, &mut d);
+                    }
+                    // Reprendre les seules lignes en attente, sans refaire aucun geste.
+                    for ((_, planifie), (etape, ligne)) in plan.iter().zip(&mut d.issues) {
+                        if matches!(planifie, Plan::AvecBloquer(_)) {
+                            *ligne = lie_a_bloquer(*etape, Some(&fait), preuve, traite);
+                        }
                     }
                     d.bloque = Some(fait);
                     issue
@@ -399,6 +457,50 @@ mod tests {
             assert!(a_noter(&suite, true));
             assert_eq!(suite_reussie(&suite), verifie);
             assert_eq!(ligne.starts_with('✔'), verifie);
+        }
+    }
+
+    #[test]
+    fn bilan_des_gestes_lies() {
+        let refus = Err("échec fictif".into());
+        let incertain = Ok(gestes::Fait {
+            quoi: "pose".into(),
+            verifie: false,
+        });
+        let fait = Ok(gestes::Fait {
+            quoi: "pose".into(),
+            verifie: true,
+        });
+        let coupe = Etape::CouperConnexions;
+        assert!(!lie_a_bloquer(coupe, None, None, true).ligne(coupe).contains('✔'));
+        for resultat in [&refus, &incertain] {
+            assert!(matches!(
+                lie_a_bloquer(coupe, Some(resultat), None, true),
+                Issue::Echoue(_)
+            ));
+        }
+        assert!(matches!(
+            lie_a_bloquer(coupe, Some(&fait), None, true),
+            Issue::AvecBloquer(_)
+        ));
+        // Une quarantaine seule ne dit rien de l'arrêt du processus.
+        assert!(matches!(
+            lie_a_bloquer(coupe, Some(&fait), None, false),
+            Issue::Echoue(_)
+        ));
+        let preuve = |r, p| lie_a_bloquer(Etape::Preuve, Some(r), Some(p), true);
+        assert!(matches!(preuve(&refus, ReleveBlocage::Note), Issue::AvecBloquer(_)));
+        assert!(matches!(preuve(&fait, ReleveBlocage::SansObjet), Issue::Saute(_)));
+        assert!(matches!(preuve(&fait, ReleveBlocage::Incomplet), Issue::Echoue(_)));
+        let prog = Cible::Programme {
+            en_marche: true,
+            empreinte: false,
+        };
+        for e in [Etape::Suspendre, Etape::CouperReseau] {
+            let manque = apres_blocage(e, prog, Some(&refus), "avant", true);
+            assert!(matches!(manque, Issue::Saute(ref t) if t.contains(tr!("non confirmé", "unconfirmed"))));
+            assert_ne!(manque, apres_blocage(e, prog, Some(&fait), "avant", true));
+            assert_eq!(manque, apres_blocage(e, prog, Some(&fait), "avant", false));
         }
     }
 
