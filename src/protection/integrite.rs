@@ -242,7 +242,8 @@ fn douteuse(pourquoi: &str) -> Constat {
     }
 }
 
-/// Différences avec la référence : (modifiés, ajoutés, supprimés).
+/// Une perte d'accès est un écart en soi, sans prouver une modification du contenu.
+/// Le retour à une lecture complète est signalé, mais ne prouve pas non plus une modification.
 #[derive(Debug, Default, PartialEq)]
 struct Ecarts {
     modifies: Vec<String>,
@@ -250,12 +251,13 @@ struct Ecarts {
     supprimes: Vec<String>,
     compares: usize,
     par_date: usize,
-    transitions: usize,
+    pertes: Vec<String>,
+    retours: Vec<String>,
 }
 
 impl Ecarts {
     fn vide(&self) -> bool {
-        self.modifies.is_empty() && self.ajoutes.is_empty() && self.supprimes.is_empty()
+        self.modifies.is_empty() && self.ajoutes.is_empty() && self.supprimes.is_empty() && self.pertes.is_empty()
     }
 
     fn total(&self) -> usize {
@@ -263,6 +265,7 @@ impl Ecarts {
             .len()
             .saturating_add(self.ajoutes.len())
             .saturating_add(self.supprimes.len())
+            .saturating_add(self.pertes.len())
     }
 }
 
@@ -278,7 +281,11 @@ fn comparer(reference: &Etat, actuel: &Etat, illisibles: &[String]) -> Ecarts {
             continue;
         };
         if contenu != r.starts_with("b3:") {
-            e.transitions = e.transitions.saturating_add(1);
+            if contenu {
+                e.retours.push(f.clone());
+            } else {
+                e.pertes.push(f.clone());
+            }
             continue;
         }
         if contenu {
@@ -306,11 +313,12 @@ fn reserves(e: &Ecarts, illisibles: &[String]) -> Vec<String> {
             e.par_date
         ));
     }
-    if e.transitions > 0 {
+    let transitions = e.pertes.len().saturating_add(e.retours.len());
+    if transitions > 0 {
         manques.push(trf!(
             "Méthode de lecture changée pour {} fichier(s). Contenu non comparable.",
             "Reading method changed for {} file(s). Content cannot be compared.",
-            e.transitions
+            transitions
         ));
     }
     for p in illisibles {
@@ -403,8 +411,9 @@ fn juger(total: usize, e: &Ecarts) -> Constat {
         };
     }
     let exemples: Vec<String> = e
-        .modifies
+        .pertes
         .iter()
+        .chain(&e.modifies)
         .chain(&e.ajoutes)
         .chain(&e.supprimes)
         .map(|f| affichable(f))
@@ -412,12 +421,21 @@ fn juger(total: usize, e: &Ecarts) -> Constat {
     Constat {
         categorie: CAT,
         probleme: Some(Niveau::Moyen),
-        message: trf!(
-            "{} fichier(s) critique(s) changé(s) depuis la référence : {}. Normal après une mise à jour ; sinon, à examiner (« vanguard integrite »).",
-            "{} critical file(s) changed since the reference: {}. Normal after an update; otherwise, worth a look (“vanguard integrity”).",
-            e.total(),
-            resume(&exemples, 3, ", ")
-        ),
+        message: if e.pertes.is_empty() {
+            trf!(
+                "{} fichier(s) critique(s) changé(s) depuis la référence : {}. Normal après une mise à jour ; sinon, à examiner (« vanguard integrite »).",
+                "{} critical file(s) changed since the reference: {}. Normal after an update; otherwise, worth a look (“vanguard integrity”).",
+                e.total(),
+                resume(&exemples, 3, ", ")
+            )
+        } else {
+            trf!(
+                "{} fichier(s) critique(s) modifié(s) ou devenu(s) illisible(s) depuis la référence : {}. Vérifiez les accès avec « vanguard integrite ».",
+                "{} critical file(s) changed or became unreadable since the reference: {}. Check access with “vanguard integrity”.",
+                e.total(),
+                resume(&exemples, 3, ", ")
+            )
+        },
         correctif: None,
         verifie: true,
         regle: "",
@@ -427,7 +445,8 @@ fn juger(total: usize, e: &Ecarts) -> Constat {
 }
 
 /// Les changements déjà notifiés : chaque fichier avec l'état où il a été signalé (son empreinte, ou « - » s'il
-/// manquait). Retenir le seul chemin laissait un fichier déjà signalé une fois se faire rechanger (un ~/.bashrc
+/// manquait, ou une indication de perte ou de changement de lecture). Retenir le seul chemin
+/// laissait un fichier déjà signalé une fois se faire rechanger (un ~/.bashrc
 /// réécrit après un premier changement légitime) sans plus rien notifier. Une liste changée hors de Vanguard (un
 /// programme qui y écrit d'avance le fichier qu'il vient de changer), adoptée sans sceau d'avant, abîmée ou
 /// illisible ne vaut rien : tout est redit. La forme d'avant (une liste de chemins, sans état) est lue une fois sans
@@ -452,19 +471,33 @@ fn etat_signale(actuel: &Etat, f: &str) -> String {
 }
 
 /// Les changements à notifier : ceux pas encore signalés, ou signalés dans un autre état (rechangés depuis).
-fn a_notifier(e: &Ecarts, actuel: &Etat, signales: &BTreeMap<String, Option<String>>) -> (Vec<String>, Etat) {
-    let tous: Etat = e
+fn a_notifier(
+    e: &Ecarts,
+    actuel: &Etat,
+    illisibles: &[String],
+    signales: &BTreeMap<String, Option<String>>,
+) -> (Vec<String>, Etat) {
+    let mut tous: Etat = e
         .modifies
         .iter()
         .chain(&e.ajoutes)
         .chain(&e.supprimes)
         .map(|f| (f.clone(), etat_signale(actuel, f)))
         .collect();
+    // Une perte de lecture ne doit jamais se confondre avec une suppression ni avec
+    // une modification déjà signalée sous la même empreinte.
+    for f in e.pertes.iter().chain(&e.retours) {
+        tous.insert(f.clone(), format!("methode:{}", etat_signale(actuel, f)));
+    }
+    for f in illisibles {
+        tous.insert(f.clone(), "illisible".into());
+    }
     let nouveaux = tous
         .iter()
         .filter(|(f, h)| match signales.get(*f) {
             None => true,
-            Some(None) => false,
+            // L'ancien format ne signalait ni les transitions ni les erreurs de lecture.
+            Some(None) => *h == "illisible" || h.starts_with("methode:"),
             Some(Some(avant)) => avant != *h,
         })
         .map(|(f, _)| f.clone())
@@ -479,19 +512,38 @@ pub fn changements_a_signaler() -> Option<String> {
     let (Reference::Valable(reference) | Reference::Adoptee(reference)) = reference() else {
         return None;
     };
-    let (actuel, illisibles) = etat_actuel();
-    let e = comparer(&reference, &actuel, &illisibles);
-    let signales = deja_signales(crate::sceau::lire(crate::sceau::INTEGRITE_SIGNALE));
-    let (nouveaux, tous) = a_notifier(&e, &actuel, &signales);
+    signaler_dans(&crate::socle::dossier_local(), &reference, etat_actuel())
+}
+
+fn signaler_dans(dossier: &Path, reference: &Etat, (actuel, illisibles): Lecture) -> Option<String> {
+    let e = comparer(reference, &actuel, &illisibles);
+    let signales = deja_signales(crate::sceau::lire_dans(dossier, crate::sceau::INTEGRITE_SIGNALE));
+    let (nouveaux, tous) = a_notifier(&e, &actuel, &illisibles, &signales);
     if let Ok(t) = serde_json::to_string(&tous) {
-        let _ = crate::sceau::ecrire(crate::sceau::INTEGRITE_SIGNALE, t);
+        let _ = crate::sceau::ecrire_dans(dossier, crate::sceau::INTEGRITE_SIGNALE, t.as_bytes());
     }
-    let nouveaux: Vec<String> = nouveaux.iter().map(|f| affichable(f)).collect();
+    let nouveaux: Vec<String> = nouveaux
+        .iter()
+        .map(|f| {
+            let nom = affichable(f);
+            match tous.get(f).map(String::as_str) {
+                Some("illisible") => trf!("{nom} (lecture incomplète)", "{nom} (incomplete read)"),
+                Some(h) if h.starts_with("methode:meta:") => {
+                    trf!("{nom} (contenu illisible)", "{nom} (content unreadable)")
+                }
+                Some(h) if h.starts_with("methode:") => {
+                    trf!("{nom} (lecture rétablie)", "{nom} (read access restored)")
+                }
+                _ => nom,
+            }
+        })
+        .collect();
     (!nouveaux.is_empty()).then(|| resume(&nouveaux, 3, ", "))
 }
 
 fn afficher(e: &Ecarts) {
     for (liste, marque, libelle) in [
+        (&e.pertes, couleur(Niveau::Moyen), tr!("illisible", "unreadable")),
         (&e.modifies, couleur(Niveau::Eleve), tr!("modifié", "modified")),
         (&e.ajoutes, couleur(Niveau::Moyen), tr!("ajouté", "added")),
         (&e.supprimes, couleur(Niveau::Moyen), tr!("supprimé", "removed")),
@@ -784,7 +836,7 @@ pub(crate) fn corpus_signaler(e: &crate::modele::corpus::Entree) -> Vec<Constat>
         .iter()
         .map(|c| (c[0].to_string(), Some(c[1].to_string())))
         .collect();
-    let (fichiers, _) = a_notifier(&comparer(&reference, &actuel, &[]), &actuel, &signales);
+    let (fichiers, _) = a_notifier(&comparer(&reference, &actuel, &[]), &actuel, &[], &signales);
     if fichiers.is_empty() {
         return vec![crate::machine::ok(CAT, "rien à signaler")];
     }
@@ -929,19 +981,108 @@ mod tests {
         let reference: Etat = [(bashrc.clone(), "b3:00".to_string())].into();
         let premier: Etat = [(bashrc.clone(), "b3:aa".to_string())].into();
         let e = comparer(&reference, &premier, &[]);
-        let (nouveaux, retenus) = a_notifier(&e, &premier, &BTreeMap::new());
+        let (nouveaux, retenus) = a_notifier(&e, &premier, &[], &BTreeMap::new());
         assert_eq!(nouveaux, vec![bashrc.clone()]);
         let signales: BTreeMap<String, Option<String>> = retenus.into_iter().map(|(f, h)| (f, Some(h))).collect();
-        assert_eq!(a_notifier(&e, &premier, &signales).0, Vec::<String>::new());
+        assert_eq!(a_notifier(&e, &premier, &[], &signales).0, Vec::<String>::new());
         let second: Etat = [(bashrc.clone(), "b3:bb".to_string())].into();
         let e = comparer(&reference, &second, &[]);
-        assert_eq!(a_notifier(&e, &second, &signales).0, vec![bashrc.clone()]);
+        assert_eq!(a_notifier(&e, &second, &[], &signales).0, vec![bashrc.clone()]);
         // Supprimé ensuite : un autre état, redit aussi.
         let e = comparer(&reference, &Etat::new(), &[]);
-        assert_eq!(a_notifier(&e, &Etat::new(), &signales).0, vec![bashrc.clone()]);
+        assert_eq!(a_notifier(&e, &Etat::new(), &[], &signales).0, vec![bashrc.clone()]);
         // La forme d'avant (sans état) ne renotifie pas à la mise à jour ; la passe la réécrit avec les états.
         let ancienne: BTreeMap<String, Option<String>> = [(bashrc, None)].into();
-        assert_eq!(a_notifier(&e, &Etat::new(), &ancienne).0, Vec::<String>::new());
+        assert_eq!(a_notifier(&e, &Etat::new(), &[], &ancienne).0, Vec::<String>::new());
+    }
+
+    #[test]
+    fn contenu_devenu_illisible_alerte_sans_pretendre_le_comparer() {
+        let avant = [("service".into(), "b3:aa".into())].into();
+        let apres = [("service".into(), "meta:12:1".into())].into();
+        let c = constat_de(Reference::Valable(avant), || (apres, vec![]));
+        assert_eq!(c.probleme, Some(Niveau::Moyen), "{}", c.message);
+        assert!(
+            c.message.contains("service") && c.message.contains("illisible"),
+            "{}",
+            c.message
+        );
+        assert!(!c.message.contains("identiques"));
+    }
+
+    #[test]
+    fn suivi_de_chaque_transition_et_chaque_lecture_refusee() {
+        let suivi = crate::essais::Jetable::nouveau("integrite-suivi");
+        let avant: Etat = [("service".into(), "b3:aa".into())].into();
+        let meta: Etat = [("service".into(), "meta:12:1".into())].into();
+        let passe = |etat: &Etat, trous: &[&str]| {
+            signaler_dans(
+                &suivi,
+                &avant,
+                (etat.clone(), trous.iter().map(|p| (*p).to_string()).collect()),
+            )
+        };
+        let ancienne = [(String::from("service"), None)].into();
+        let e = comparer(&avant, &meta, &[]);
+        assert_eq!(a_notifier(&e, &meta, &[], &ancienne).0, ["service"]);
+        assert!(passe(&meta, &[]).expect("perte de lecture").contains("service"));
+        assert_eq!(passe(&meta, &[]), None);
+        assert!(passe(&meta, &["dossier"]).unwrap().contains("dossier"));
+        assert_eq!(passe(&meta, &["dossier"]), None);
+        let autre = passe(&meta, &["dossier", "deux"]).unwrap();
+        assert!(autre.contains("deux") && !autre.contains("dossier") && !autre.contains("service"));
+        // Un chemin illisible, sa suppression et sa réapparition sont des états différents.
+        assert!(passe(&Etat::new(), &["service"]).is_some());
+        assert_eq!(passe(&Etat::new(), &["service"]), None);
+        assert!(passe(&Etat::new(), &[]).is_some());
+        assert_eq!(passe(&Etat::new(), &[]), None);
+        assert_eq!(passe(&avant, &[]), None);
+        assert!(passe(&meta, &[]).is_some());
+        // Même l'autre sens du changement de méthode est signalé, sans alerte de perte au bilan.
+        assert!(signaler_dans(&suivi, &meta, (avant.clone(), vec![])).is_some());
+        assert_eq!(signaler_dans(&suivi, &meta, (avant.clone(), vec![])), None);
+        // Même état, même JSON après décodage, mais le sceau n'est plus valable.
+        let fichier = suivi.join(crate::sceau::INTEGRITE_SIGNALE);
+        let mut octets = std::fs::read(&fichier).unwrap();
+        octets.push(b' ');
+        std::fs::write(&fichier, octets).unwrap();
+        assert!(signaler_dans(&suivi, &meta, (avant, vec![])).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn suivi_des_acces_perdus() {
+        use std::os::unix::fs::PermissionsExt;
+        let suivi = crate::essais::Jetable::nouveau("integrite-suivi-acces");
+        let racine = crate::essais::Jetable::nouveau("integrite-cibles");
+        let dossier = racine.join("services");
+        std::fs::create_dir(&dossier).unwrap();
+        let fichier = dossier.join("exemple.service");
+        std::fs::write(&fichier, b"avant").unwrap();
+        let cibles = [dossier.clone()];
+        let (avant, erreurs) = relever(&cibles);
+        assert!(erreurs.is_empty() && avant.len() == 1);
+        let passe = || signaler_dans(&suivi, &avant, relever(&cibles));
+        std::fs::set_permissions(&dossier, std::fs::Permissions::from_mode(0o300)).unwrap();
+        if std::fs::read_dir(&dossier).is_ok() {
+            return crate::essais::saute("le compte peut lire un dossier sans droit de lecture");
+        }
+        assert_eq!(relever(&cibles).1, [dossier.display().to_string()]);
+        let message = passe().expect("perte de lecture du dossier");
+        assert!(
+            message.contains("services") && !message.contains("exemple.service"),
+            "{message}"
+        );
+        assert_eq!(passe(), None);
+        std::fs::set_permissions(&dossier, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(passe(), None);
+        std::fs::set_permissions(&fichier, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&fichier).is_ok() {
+            return crate::essais::saute("le compte peut lire un fichier sans droit de lecture");
+        }
+        assert!(relever(&cibles).0.values().any(|h| h.starts_with("meta:")));
+        assert!(passe().expect("perte du contenu").contains("exemple.service"));
+        assert_eq!(passe(), None);
     }
 
     #[test]
