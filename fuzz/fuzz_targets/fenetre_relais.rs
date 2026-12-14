@@ -87,11 +87,11 @@ fn relais(mut flux: &[u8]) {
                 // Les couleurs : `couleurs --theme <mot> (--base <mot> --vifs <5 × 6 hex> | --defaut) --json`.
                 Lancement::Couleurs(_) => {
                     let a = lancement.arguments();
-                    assert!(a.len() == 5 || a.len() == 7, "{a:?}");
+                    assert!(a.len() == 5 || a.len() == 8, "{a:?}");
                     assert_eq!((a[0].as_str(), a[1].as_str()), ("couleurs", "--theme"), "{a:?}");
                     assert!(couleurs::Theme::lire(&a[2]).is_some(), "{a:?}");
                     assert_eq!(a[a.len() - 1], "--json");
-                    if a.len() == 7 {
+                    if a.len() == 8 {
                         assert_eq!((a[3].as_str(), a[5].as_str()), ("--base", "--vifs"), "{a:?}");
                         assert!(couleurs::Base::lire(&a[4]).is_some(), "{a:?}");
                         assert!(couleurs::lire_vifs(&a[6]).is_some(), "{a:?}");
