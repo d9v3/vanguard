@@ -908,8 +908,12 @@ pub fn demander(question: &str) -> String {
     // Fin de l'entrée (Ctrl-D, terminal fermé, entrée redirigée) : on quitte. Le menu reposait sinon la question
     // sans fin, en effaçant l'écran à toute vitesse (un cœur du processeur à 100 %). Vu en test. Avec 1 si un refus a
     // déjà été dit (`refus_dit`).
-    reponse(question)
-        .unwrap_or_else(|| crate::machine::quitter(i32::from(REFUS_DIT.load(std::sync::atomic::Ordering::Relaxed))))
+    reponse_obligatoire(reponse(question), REFUS_DIT.load(std::sync::atomic::Ordering::Relaxed))
+        .unwrap_or_else(|code| crate::machine::quitter(code))
+}
+
+fn reponse_obligatoire(lue: std::io::Result<Option<String>>, refus: bool) -> Result<String, i32> {
+    lue.map_err(|_| 1)?.ok_or(i32::from(refus))
 }
 
 /// Comme `demander`, mais la fin de l'entrée donne la réponse vide, celle par défaut d'une question « [o/N] », au lieu
@@ -923,21 +927,33 @@ pub fn demander_ou_defaut(question: &str) -> String {
         println!("{}", question_en_lignes(question));
         return String::new();
     }
-    reponse(question).unwrap_or_default()
+    reponse(question).ok().flatten().unwrap_or_default()
 }
 
 /// La question posée, puis la ligne lue sans espaces autour ; `None` à la fin de l'entrée.
-fn reponse(question: &str) -> Option<String> {
+fn reponse(question: &str) -> std::io::Result<Option<String>> {
     use std::io::Write;
     print!("{}", question_en_lignes(question));
     let _ = std::io::stdout().flush();
-    let mut s = String::new();
-    if matches!(std::io::stdin().read_line(&mut s), Ok(0) | Err(_)) {
-        println!();
-        return None;
+    let lue = lire_reponse(std::io::stdin().lock());
+    match &lue {
+        Ok(Some(_)) => noter_retour(false),
+        Ok(None) => println!(),
+        Err(_) => {
+            println!();
+            tre!("Réponse illisible.", "Could not read the answer.");
+            refus_dit();
+        }
     }
-    noter_retour(false);
-    Some(s.trim().to_string())
+    lue
+}
+
+fn lire_reponse(mut entree: impl std::io::BufRead) -> std::io::Result<Option<String>> {
+    let mut s = String::new();
+    match entree.read_line(&mut s)? {
+        0 => Ok(None),
+        _ => Ok(Some(s.trim().to_string())),
+    }
 }
 
 #[cfg(test)]
@@ -1007,6 +1023,16 @@ pub(crate) fn textes_trop_larges(source: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn erreur_de_lecture_et_fin_de_flux_ont_des_codes_distincts() {
+        let sortie = |octets: &[u8], refus: bool| reponse_obligatoire(lire_reponse(octets), refus);
+        assert_eq!(sortie(b"", false), Err(0));
+        assert_eq!(sortie(b"", true), Err(1));
+        assert_eq!(sortie(b" o \n", false), Ok("o".to_string()));
+        assert_eq!(sortie(b"\n", false), Ok(String::new()));
+        assert_eq!(sortie(b"o\xff\n", false), Err(1));
+    }
 
     /// Un texte venu d'ailleurs (message d'un constat, chemin, nom) ne pilote pas le terminal par `afficher_aligne` ;
     /// le texte normal et les couleurs de Vanguard restent tels quels.
