@@ -573,20 +573,21 @@ impl Botnets {
     }
 }
 
+/// La date et les adresses doivent voir le même en-tête.
+fn lignes_feodo(texte: &str) -> impl Iterator<Item = &str> {
+    texte.lines().map(str::trim).filter(|l| !l.is_empty())
+}
+
 /// La liste de Feodo Tracker : une adresse IP par ligne, lignes « # » de commentaire. `None` pour tout autre texte :
 /// la page d'un portail Wi-Fi (hôtel, gare) arrive à la place de la liste sans erreur, et ne doit pas passer pour une
 /// liste vide, donc vérifiée. Fonction pure, testée sur un texte inventé (le conteneur ne peut pas joindre abuse.ch).
 fn analyser_feodo(texte: &str) -> Option<BTreeSet<IpAddr>> {
-    let lignes: Vec<&str> = texte.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let mut lignes = lignes_feodo(texte);
     // abuse.ch ouvre toujours ses listes par un en-tête en commentaire.
-    if !lignes.first()?.starts_with('#') {
+    if !lignes.next()?.starts_with('#') {
         return None;
     }
-    lignes
-        .into_iter()
-        .filter(|l| !l.starts_with('#'))
-        .map(|l| l.parse().ok())
-        .collect()
+    lignes.filter(|l| !l.starts_with('#')).map(|l| l.parse().ok()).collect()
 }
 
 /// Au-delà, Feodo Tracker ne compte plus comme à jour : abuse.ch l'a laissée figée le 4 mars 2026, à une adresse.
@@ -621,7 +622,7 @@ fn analyser_feodo_datee(texte: &str) -> Option<(BTreeSet<IpAddr>, Option<chrono:
 /// Le « Last updated » de l'en-tête d'une liste d'abuse.ch, s'il a plus de `FEODO_FIGEE_JOURS` à `aujourd_hui`. Sans
 /// date lisible, rien n'est conclu : la liste sert comme avant.
 fn figee_depuis(texte: &str, aujourd_hui: chrono::NaiveDate) -> Option<chrono::NaiveDate> {
-    let date = texte.lines().take_while(|l| l.starts_with('#')).find_map(|l| {
+    let date = lignes_feodo(texte).take_while(|l| l.starts_with('#')).find_map(|l| {
         let apres = l.split_once("Last updated:")?.1.trim();
         chrono::NaiveDate::parse_from_str(apres.get(..10)?, "%Y-%m-%d").ok()
     })?;
@@ -797,8 +798,11 @@ fn analyser_threatfox_api(texte: &str) -> Option<HashMap<(IpAddr, u16), String>>
         _ => return None,
     }
     for ioc in reponse.get("data")?.as_array()? {
-        if ioc["ioc_type"] != "ip:port" {
-            continue;
+        // Un type absent ou vide ne permet pas de décider si cette entrée nous concerne.
+        match ioc["ioc_type"].as_str()? {
+            "ip:port" => {}
+            genre if genre.is_empty() || genre.trim() != genre => return None,
+            _ => continue,
         }
         garder_threatfox(
             &mut serveurs,
@@ -2400,6 +2404,40 @@ mod tests {
         // Plus de la moitié des lignes illisibles : le format a changé, pas vérifiée.
         let abime = "\"ioc_type\",\"ioc_value\",\"threat_type\",\"malware_printable\",\"confidence_level\"\n\"ip:port\"\n\"ip:port\"\n";
         assert!(analyser_threatfox(abime).is_none());
+    }
+
+    #[test]
+    fn type_threatfox_indispensable() {
+        let reponse = |entree| analyser_threatfox_api(&format!(r#"{{"query_status":"ok","data":[{entree}]}}"#));
+        for invalide in [
+            "null",
+            "{}",
+            r#"{"ioc_type":4}"#,
+            r#"{"ioc_type":""}"#,
+            r#"{"ioc_type":"  "}"#,
+            r#"{"ioc_type":" ip:port "}"#,
+        ] {
+            assert!(reponse(invalide).is_none(), "{invalide}");
+        }
+        let autre = r#"{"ioc_type":"domain","ioc":"exemple.invalid"}"#;
+        assert_eq!(reponse(autre), Some(HashMap::new()));
+        assert!(reponse(&format!("{autre},{{}}")).is_none());
+        assert_eq!(
+            analyser_threatfox_api(r#"{"query_status":"no_result"}"#),
+            Some(HashMap::new())
+        );
+    }
+
+    #[test]
+    fn feodo_date_apres_lignes_vides() {
+        let jour = |m| chrono::NaiveDate::from_ymd_opt(2026, m, 1).unwrap();
+        let date = " \n # Feodo Tracker\n\n  # Last updated: 2026-01-01\n192.0.2.4";
+        assert_eq!(analyser_feodo(date).unwrap().len(), 1);
+        assert_eq!(figee_depuis(date, jour(3)), Some(jour(1)));
+        assert_eq!(
+            figee_depuis("# Feodo\n192.0.2.4\n# Last updated: 2026-01-01", jour(3)),
+            None
+        );
     }
 
     #[test]
