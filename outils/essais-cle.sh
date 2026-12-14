@@ -11,8 +11,11 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 DEPOT=$PWD
-
 if [[ -z ${ESSAIS_CLE_DEDANS:-} ]]; then
+  bash outils/essais-sauvegarde.sh secours preparation || exit 1
+  bash outils/essais-inventaire-iso.sh || exit 1
+  bash outils/essais-verification-wim.sh || exit 1
+  bash outils/essais-reference-ventoy.sh || exit 1
   # La raison d'un essai sauté en première ligne : verifier.sh la montre.
   unshare -rmn true 2>/dev/null || { echo "espaces de noms d'utilisateur indisponibles"; exit 77; }
   # Le seul essai avec le vrai compte : la partie root refuse de tourner sans root (elle s'arrête avant tout le reste).
@@ -171,6 +174,7 @@ D=/dev/sdz
 bloc() { [[ $1 == "$D" || $1 == "${D}1" || $1 == "${D}2" ]]; }
 lsblk() {
   case "$*" in
+    "-o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINTS $D") echo "clé simulée" ;;
     "-dno TYPE $D") echo disk ;;
     "-dno RM,TRAN $D") echo "1 usb" ;;
     "-dno SERIAL $D") cat "$BANC/disque/serie" 2>/dev/null ;;
@@ -448,6 +452,27 @@ compte() { # commande… dans cle-secours.sh, la fausse clé /dev/sdz branchée 
 }
 export VANGUARD_VTOYEFI=$BANC/vtoyefi
 RACINE=$VANGUARD_RACINE
+
+# Même chemin, même taille, autre clé entre le plan et la confirmation. Aucun accès au vrai disque.
+echanger_au_plan() {
+  local outil
+  for outil in mkfs.exfat mkfs.fat 7z gpg udisksctl wimlib-imagex verifier place_vanguard preparer_windows; do
+    eval "$outil() { :; }"
+  done
+  windows_mio() { echo 8000; }
+  taille_mio() { echo 7000; }
+  fichier_windows() { echo fictif.iso; }
+  findmnt() { echo lecture >>"$BANC/acces-plan"; }
+  udisksctl() { echo action >>"$BANC/acces-plan"; }
+  plan() { echo SERIE-B >"$BANC/disque/serie"; }
+  ecrire /dev/sdz "$BANC" <<<EFFACER
+}
+cle_simulee 1.1.10
+compte echanger_au_plan
+code=$?
+voir "clé remplacée pendant le plan : arrêt avant la sauvegarde" \
+  eval '((code == 1)) && dit "$BANC/sortie" "identité de la clé" && [[ ! -s $BANC/pkexec.log && ! -s $BANC/acces-plan ]]' ||
+  montrer "$BANC/sortie"
 
 echo "Proposition de Ventoy et --ventoy-maj :"
 cle_simulee 1.1.10

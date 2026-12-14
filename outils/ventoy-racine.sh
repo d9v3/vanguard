@@ -94,7 +94,11 @@ cle_ventoy() { # disque
 # Toujours la même clé : même numéro de série, même taille. Retirée, elle ne répond plus ; un autre disque qui a pris
 # son nom n'a pas son numéro de série. Sans numéro de série, rien ne la distinguerait : refusé.
 meme_cle() { # disque serie octets
-  [[ -n $2 && $(lsblk -dno SERIAL "$1" 2>/dev/null) == "$2" && $(lsblk -bdno SIZE "$1" 2>/dev/null) == "$3" ]]
+  local identifiant taille
+  [[ $2 =~ [^[:space:]] && $2 != *$'\n'* && $3 =~ ^[1-9][0-9]*$ ]] || return 1
+  identifiant=$(lsblk -dno SERIAL "$1" 2>/dev/null) || return 1
+  taille=$(lsblk -bdno SIZE "$1" 2>/dev/null) || return 1
+  [[ $identifiant == "$2" && $taille == "$3" ]]
 }
 
 # Version de Ventoy sur la clé, lue par le Ventoy de l'archive vérifiée : Ventoy2Disk.sh -l lit VTOYEFI sans la monter
