@@ -72,6 +72,19 @@ pub(crate) struct Texte {
 /// Ce qu'on regarde pour décider si c'est du texte et deviner son langage.
 const ECHANTILLON: usize = 64 << 10;
 
+/// La limite porte sur les octets UTF-8 produits. Un caractère peut prendre
+/// plus de place qu'à l'entrée, et on ne veut pas allouer tout le surplus.
+fn decoder(caracteres: impl Iterator<Item = char>, limite: usize) -> (String, bool) {
+    let mut texte = String::new();
+    for c in caracteres {
+        if c.len_utf8() > limite.saturating_sub(texte.len()) {
+            return (texte, true);
+        }
+        texte.push(c);
+    }
+    (texte, false)
+}
+
 /// `octets` lus comme du texte, au plus `limite` octets décodés. `None` : ce n'est pas du texte (octets nuls,
 /// caractères de contrôle, UTF-8 invalide au-delà d'une page de code sur un octet plausible).
 pub(crate) fn lire(octets: &[u8], limite: usize) -> Option<Texte> {
@@ -99,9 +112,7 @@ pub(crate) fn lire(octets: &[u8], limite: usize) -> Option<Texte> {
     let (texte, tronque, encodage) = match encodage {
         Encodage::Utf16Le { .. } | Encodage::Utf16Be { .. } => {
             let gros = matches!(encodage, Encodage::Utf16Be { .. });
-            // Au plus `limite` unités (l'octet impair de la fin, sans paire, n'en est pas une).
-            let toutes = corps.as_chunks::<2>().0;
-            let paires = toutes.get(..limite).unwrap_or(toutes);
+            let (paires, reste) = corps.as_chunks::<2>();
             let unites = paires.iter().map(|&p| {
                 if gros {
                     u16::from_be_bytes(p)
@@ -109,15 +120,9 @@ pub(crate) fn lire(octets: &[u8], limite: usize) -> Option<Texte> {
                     u16::from_le_bytes(p)
                 }
             });
-            let texte: String = char::decode_utf16(unites)
-                .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-                .collect();
-            let mut texte = texte;
-            let coupe = texte.len() > limite;
-            if coupe {
-                texte.truncate(texte.floor_char_boundary(limite));
-            }
-            (texte, coupe || paires.len() < toutes.len(), encodage)
+            let caracteres = char::decode_utf16(unites).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER));
+            let (texte, coupe) = decoder(caracteres, limite);
+            (texte, coupe || !reste.is_empty(), encodage)
         }
         _ => {
             let tranche = corps.get(..limite).unwrap_or(corps);
@@ -130,15 +135,15 @@ pub(crate) fn lire(octets: &[u8], limite: usize) -> Option<Texte> {
                     true,
                     encodage,
                 ),
-                Err(_) => (
-                    tranche.iter().map(|&o| char::from(o)).collect(),
-                    n < corps.len(),
-                    if encodage == Encodage::Utf8 {
+                Err(_) => {
+                    let (texte, coupe) = decoder(corps.iter().copied().map(char::from), limite);
+                    let encodage = if encodage == Encodage::Utf8 {
                         Encodage::UnOctet
                     } else {
                         encodage
-                    },
-                ),
+                    };
+                    (texte, coupe, encodage)
+                }
             }
         }
     };
@@ -368,6 +373,36 @@ mod tests {
     }
 
     #[test]
+    fn le_plafond_vise_les_octets_decodes() {
+        for (limite, attendu, tronque) in [(3, "caf", true), (4, "caf", true), (5, "café", false)] {
+            let t = lire(b"caf\xe9", limite).unwrap();
+            assert_eq!((t.contenu.as_str(), t.tronque), (attendu, tronque), "{limite}");
+        }
+        // Ne pas sauter un caractère trop large pour prendre le suivant.
+        let t = lire(b"\xe9\xe9x", 3).unwrap();
+        assert_eq!(t.contenu, "é");
+        assert!(t.tronque);
+        let octets = utf16le("a🌲b", true);
+        for (limite, attendu) in [(4, "a"), (5, "a🌲"), (6, "a🌲b")] {
+            let t = lire(&octets, limite).unwrap();
+            assert_eq!(t.contenu, attendu);
+            assert_eq!(t.tronque, limite < 6);
+        }
+    }
+
+    #[test]
+    fn un_octet_utf16_isole_signale_la_coupure() {
+        for mut v in [utf16le("A", true), vec![0xfe, 0xff, 0, b'A'], utf16le("ABCD", false)] {
+            let entier = lire(&v, 10).unwrap();
+            assert!(!entier.tronque);
+            v.push(1);
+            let t = lire(&v, 10).unwrap();
+            assert_eq!(t.contenu, entier.contenu);
+            assert!(t.tronque, "{v:?}");
+        }
+    }
+
+    #[test]
     fn langages_et_bornes() {
         let cas: &[(&str, Langage)] = &[
             ("#!/bin/sh\necho x\n", Langage::Shell),
@@ -414,7 +449,7 @@ mod tests {
         #[test]
         fn jamais_de_plantage(octets in proptest::collection::vec(proptest::num::u8::ANY, 0..3000), limite in 0usize..4000) {
             if let Some(t) = lire(&octets, limite) {
-                proptest::prop_assert!(t.contenu.len() <= limite.max(4) * 3);
+                proptest::prop_assert!(t.contenu.len() <= limite);
             }
         }
     }
