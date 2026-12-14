@@ -1413,7 +1413,7 @@ fn bloquer_tout_seul(
     {
         afficher_aligne(
             &format!("  {}⚠{RESET} ", couleur(crate::risk::Niveau::Moyen)),
-            &capitaliser(d),
+            &capitale(d),
             4,
             "",
         );
@@ -1514,7 +1514,14 @@ fn prevenir_tout_seul(
         None => {}
     }
     alerter_blocage_avec(m, titre, &texte, notifier);
-    enchainer::Issue::Fait(tr!("notification et tableau de bord", "notification and dashboard").to_string())
+    enchainer::Issue::Fait(
+        if notifier {
+            tr!("notification et tableau de bord", "notification and dashboard")
+        } else {
+            tr!("tableau de bord", "dashboard")
+        }
+        .to_string(),
+    )
 }
 
 /// Le titre et le texte de l'alerte d'une suite : ce que Bloquer a fait (ou pourquoi pas), ce que la suite a fait
@@ -1554,15 +1561,23 @@ fn alerte_de_la_suite(m: &Menace, d: &enchainer::Deroule, dit: Option<&str>) -> 
     // Chaque geste se défait à part : le blocage par « annuler », la suspension par « reprendre », la coupure du
     // réseau par « rendre-reseau ».
     if suspendu || coupe {
-        let mut defaire = vec!["vanguard blocage annuler"];
-        let mut undo = vec!["vanguard blocking undo"];
+        let cible = match &m.geste {
+            menaces::Geste::Programme { pid: Some(pid), .. } if *pid > 0 => pid.to_string(),
+            _ => tr!("(tous les programmes)", "(all programs)").to_string(),
+        };
+        let mut defaire = Vec::new();
+        let mut undo = Vec::new();
+        if matches!(d.bloque, Some(Ok(_))) {
+            defaire.push("vanguard blocage annuler".to_string());
+            undo.push("vanguard blocking undo".to_string());
+        }
         if suspendu {
-            defaire.push("vanguard blocage reprendre");
-            undo.push("vanguard blocking resume");
+            defaire.push(format!("vanguard blocage reprendre {cible}"));
+            undo.push(format!("vanguard blocking resume {cible}"));
         }
         if coupe {
-            defaire.push("vanguard blocage rendre-reseau");
-            undo.push("vanguard blocking restore-network");
+            defaire.push(format!("vanguard blocage rendre-reseau {cible}"));
+            undo.push(format!("vanguard blocking restore-network {cible}"));
         }
         let (defaire, undo) = (defaire.join(", "), undo.join(", "));
         texte += &trf!(
@@ -1586,12 +1601,6 @@ fn dire_les_autres_gestes(d: &enchainer::Deroule) {
         }
         afficher_aligne("    ", &affichable(&i.ligne(*e)), 4, GRIS);
     }
-}
-
-/// La première lettre en capitale (une raison écrite pour suivre « : »).
-fn capitaliser(t: &str) -> String {
-    let mut c = t.chars();
-    c.next().map_or_default(|p| p.to_uppercase().chain(c).collect())
 }
 
 /// L'alerte d'un blocage fait tout seul, ou manqué. Une menace certaine n'est jamais tue (`menaces::chercher`) :
@@ -2103,7 +2112,7 @@ fn toute_la_suite(
     if let Some(d) = &retenue.dit {
         afficher_aligne(
             &format!("  {}⚠{RESET} ", couleur(crate::risk::Niveau::Moyen)),
-            &capitaliser(d),
+            &capitale(d),
             4,
             "",
         );
@@ -2550,6 +2559,41 @@ pub fn annuler() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn portee_des_commandes() {
+        let message = |pid| {
+            let m = Menace {
+                categorie: Categorie::Programmes,
+                certaine: false,
+                type_alerte: None,
+                quoi: "essai".into(),
+                cle: "essai".into(),
+                geste: menaces::Geste::Programme {
+                    pid,
+                    nom: "essai".into(),
+                    chemin: None,
+                    fichier: None,
+                    detection: "x".into(),
+                },
+            };
+            let d = enchainer::Deroule {
+                issues: vec![(suites::Etape::CouperReseau, enchainer::Issue::Fait("essai".into()))],
+                bloque: None,
+                a_reprendre: true,
+            };
+            alerte_de_la_suite(&m, &d, None).1
+        };
+        let cible = message(Some(421));
+        assert_eq!(cible.matches(" 421").count(), 2, "{cible}");
+        assert!(!cible.contains("vanguard blocage annuler") && !cible.contains("vanguard blocking undo"));
+        for pid in [None, Some(0)] {
+            let global = message(pid);
+            assert!(
+                global.contains("tous les programmes") || global.contains("all programs"),
+                "{global}"
+            );
+        }
+    }
     use super::*;
 
     /// Plusieurs processus à choisir : leurs numéros (dix au plus) et la commande pour dire lequel, l'interpréteur
