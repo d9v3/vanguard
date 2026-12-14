@@ -265,11 +265,18 @@ impl Signatures {
                 noms.push(n.to_string());
             }
         }
-        noms.retain(|n| !self.ignorees.ignore_le_nom(n));
-        noms.dedup();
-        noms.truncate(NOMS_MAX);
+        // Une même signature peut revenir après une autre. Garder les premiers noms distincts dans leur ordre.
+        let mut distincts = Vec::new();
+        for nom in noms {
+            if !self.ignorees.ignore_le_nom(&nom) && !distincts.contains(&nom) {
+                distincts.push(nom);
+                if distincts.len() == NOMS_MAX {
+                    break;
+                }
+            }
+        }
         verifier_echeance(echeance)?;
-        Ok(Verdict::Trouvees(noms))
+        Ok(Verdict::Trouvees(distincts))
     }
 
     /// Le nom de la signature d'un fichier entier par son seul SHA-256 (ce que le garde et le veilleur connaissent
@@ -312,15 +319,17 @@ impl Signatures {
     /// `liste_sha256` (`hashes::ListeSha256` la relit) : le garde des lancements (Défense L3) cherche
     /// l'enregistrement exact d'un fichier, sans rien analyser. Un MD5 « toute taille » (`*`) n'y est pas.
     pub(crate) fn liste_md5_taille(&self) -> Vec<u8> {
-        let blanches = self.blanches.md5_et_tailles();
         let mut v: Vec<[u8; 32]> = self
             .fichiers
             .md5_et_tailles()
             .into_iter()
-            .filter(|e| blanches.binary_search(e).is_err())
             .filter_map(|(md5, taille)| {
+                let taille = taille?;
+                if self.blanches.contient_md5(md5, taille) {
+                    return None;
+                }
                 let mut e = [0u8; 32];
-                e.get_mut(..8)?.copy_from_slice(&u64::from(taille?).to_be_bytes());
+                e.get_mut(..8)?.copy_from_slice(&u64::from(taille).to_be_bytes());
                 e.get_mut(8..24)?.copy_from_slice(&md5);
                 Some(e)
             })
@@ -449,6 +458,7 @@ mod tests {
         );
         assert_eq!(s.nombre(), 2);
         assert_eq!(s.comptes.non_lues.get(&NonLu::Mode), Some(&2));
+        assert_eq!(s.comptes.manquees(), 2);
         assert_eq!(trouvees(&s, b"x marque-essai x", Cible::Tout), [] as [String; 0]);
         let b = Empreintes::de(b"contenu b");
         assert_eq!(s.par_sha256(&b.sha256), Some("Essai.Sha-1"));
@@ -515,6 +525,59 @@ mod tests {
         e[..8].copy_from_slice(&9u64.to_be_bytes());
         e[8..24].copy_from_slice(&a.md5);
         assert!(!md5.contient(&e));
+    }
+
+    #[test]
+    fn exceptions_md5_du_garde_comme_en_lecture_directe() {
+        let a = Empreintes::de(b"contenu a");
+        let b = Empreintes::de(b"contenu b");
+        let s = charger(
+            COMPLETE,
+            &[
+                (
+                    "essai.hdb",
+                    format!(
+                        "{}:9:A\n{}:10:A2\n{}:9:B\n{}:10:B2\n",
+                        hex(&a.md5),
+                        hex(&a.md5),
+                        hex(&b.md5),
+                        hex(&b.md5)
+                    ),
+                ),
+                (
+                    "essai.fp",
+                    format!(
+                        "{}:8:Exacte\n{}:*:Toutes:73\n{}:10:ExacteB\n",
+                        hex(&a.md5),
+                        hex(&a.md5),
+                        hex(&b.md5)
+                    ),
+                ),
+            ],
+        );
+        let liste = hashes::ListeSha256::lire(s.liste_md5_taille()).unwrap();
+        for (e, taille, attendu) in [(&a, 9u64, false), (&a, 10, false), (&b, 9, true), (&b, 10, false)] {
+            assert_eq!(s.par_empreintes(e, taille).is_some(), attendu);
+            let mut entree = [0; 32];
+            entree[..8].copy_from_slice(&taille.to_be_bytes());
+            entree[8..24].copy_from_slice(&e.md5);
+            assert_eq!(liste.contient(&entree), attendu);
+        }
+        assert_eq!(liste.nombre(), 1);
+    }
+
+    #[test]
+    fn noms_distincts_avant_la_limite() {
+        use std::fmt::Write;
+        let mut lignes = String::new();
+        for nom in ["A", "B", "A", "C", "D", "E", "F", "G", "H", "I"] {
+            writeln!(lignes, "{nom}:0:*:{}", hex(b"marque-essai")).unwrap();
+        }
+        let s = charger(COMPLETE, &[("essai.ndb", lignes)]);
+        assert_eq!(
+            trouvees(&s, b"marque-essai", Cible::Tout),
+            ["A", "B", "C", "D", "E", "F", "G", "H"]
+        );
     }
 
     #[test]
