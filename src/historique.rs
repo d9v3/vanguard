@@ -1,4 +1,4 @@
-//! Historique des bilans complets : ce qui a changé depuis le dernier (notes, problèmes nouveaux ou réglés) et la
+//! Historique des bilans complets : ce qui a changé depuis le dernier (notes, problèmes nouveaux ou absents) et la
 //! courbe des notes dans le rapport HTML. Gardé sur cet ordinateur : ce détail ne voyage pas avec la clé, seul un
 //! résumé y va (« Mes ordinateurs », `ordinateurs`).
 //!
@@ -969,7 +969,7 @@ fn meme_probleme(a: (&str, Option<&str>), b: (&str, Option<&str>)) -> bool {
     }
 }
 
-/// (nouveaux, réglés) entre deux bilans.
+/// (nouveaux, absents) entre deux bilans.
 fn differences<'a>(avant: &'a Bilan, apres: &'a Bilan) -> (Vec<&'a str>, Vec<&'a str>) {
     let lus = |b: &'a Bilan| -> Vec<(&'a str, Option<&'a str>)> {
         b.problemes
@@ -1033,7 +1033,7 @@ fn changements(avant: &Bilan, apres: &Bilan) -> (String, Vec<String>) {
             apres.note_audit(),
         ));
     }
-    let (nouveaux, regles) = differences(avant, apres);
+    let (nouveaux, absents) = differences(avant, apres);
     let traduire = |p: &str| {
         let p = affichable(p);
         match p.split_once(" : ") {
@@ -1041,10 +1041,12 @@ fn changements(avant: &Bilan, apres: &Bilan) -> (String, Vec<String>) {
             None => p,
         }
     };
-    for p in regles.iter().take(8) {
+    // Une note peut subsister malgré un contrôle impossible. Le bilan ne conserve pas
+    // de preuve positive par objet permettant de déclarer ce problème réglé.
+    for p in absents.iter().take(8) {
         lignes.push(trf!(
-            "  {VERT}✔ réglé{RESET}   {}",
-            "  {VERT}✔ fixed{RESET}   {}",
+            "  Résolution à confirmer (absent du bilan) : {}",
+            "  Resolution unconfirmed (absent from this check): {}",
             traduire(p)
         ));
     }
@@ -1056,10 +1058,10 @@ fn changements(avant: &Bilan, apres: &Bilan) -> (String, Vec<String>) {
             traduire(p)
         ));
     }
-    if nouveaux.is_empty() && regles.is_empty() {
+    if nouveaux.is_empty() && absents.is_empty() {
         lignes.push(trf!(
-            "  {GRIS}Aucun problème nouveau ni réglé.{RESET}",
-            "  {GRIS}No new or fixed problem.{RESET}"
+            "  {GRIS}Même liste de problèmes signalés.{RESET}",
+            "  {GRIS}Same list of reported problems.{RESET}"
         ));
     }
     (titre_, lignes)
@@ -1182,6 +1184,20 @@ fn esc_court(date: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn absence_sans_preuve_de_resolution() {
+        let avant = b(70, &["Pare-feu : inactif."]);
+        for machine in [None, Some(90)] {
+            let apres = Bilan { machine, ..b(90, &[]) };
+            let lignes = changements(&avant, &apres).1;
+            let ligne = lignes.iter().find(|l| l.contains("inactif")).unwrap();
+            assert!(
+                !ligne.contains('✔') && !ligne.contains("réglé") && !ligne.contains("fixed"),
+                "{ligne}"
+            );
+        }
+    }
+
     fn b(machine: u32, problemes: &[&str]) -> Bilan {
         Bilan {
             date: "2026-10-17 12:00".into(),
@@ -1194,7 +1210,7 @@ mod tests {
     }
 
     #[test]
-    fn problemes_nouveaux_et_regles() {
+    fn problemes_nouveaux_et_absents() {
         let avant = b(
             80,
             &["Mises à jour : 3 mises à jour en attente.", "Pare-feu : inactif."],
@@ -1203,9 +1219,9 @@ mod tests {
             90,
             &["Mises à jour : 5 mises à jour en attente.", "DNS : réponses inventées."],
         );
-        let (nouveaux, regles) = differences(&avant, &apres);
+        let (nouveaux, absents) = differences(&avant, &apres);
         assert_eq!(nouveaux, ["DNS : réponses inventées."]);
-        assert_eq!(regles, ["Pare-feu : inactif."]);
+        assert_eq!(absents, ["Pare-feu : inactif."]);
     }
 
     /// Un historique tronqué n'est pas remplacé en silence par le seul nouveau bilan : il est mis de côté.
@@ -1542,7 +1558,7 @@ mod tests {
     const PIEGES: &str = "\u{1b}[2K\u{1b}[3A\r\u{1b}]52;c;QQ==\u{7}\u{9b}2J\u{202e}\u{2066}";
 
     /// Passe 6, H6-2 et R6-1 : en administrateur chez un compte, le bilan précédent lu dans l'historique du compte
-    /// (contrôlé par lui) passe par `affichable` avant d'être montré : sa date au titre, ses problèmes réglés, la date
+    /// (contrôlé par lui) passe par `affichable` avant d'être montré : sa date au titre, ses problèmes absents, la date
     /// de la chaîne rompue et la raison d'un historique illisible (serde_json cite le fichier). Au niveau de
     /// l'appelant : ce que `main` obtient d'`enregistrer` et montre par `afficher_changements`.
     #[cfg(unix)]
