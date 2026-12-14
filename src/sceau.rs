@@ -1642,7 +1642,7 @@ fn juger_adoptes(adoptes: &[&str], depuis: &str) -> Option<Constat> {
     )
 }
 
-/// Réécrit, scellé, un fichier accepté tel quel lors d'une mise à jour (`sans_risque` : ce que son lecteur croit de
+/// Confirme le sceau d’un fichier accepté tel quel lors d'une mise à jour (`sans_risque` : ce que son lecteur croit de
 /// toute façon) : sans cela, chaque version d'avant mise à jour garderait l'alerte « accepté tel quel » jusqu'à ce
 /// qu'on change un réglage. Seulement ce qu'une mise à jour connue a repris (`repris_dans`) : accepté au premier usage
 /// ou après des sceaux refaits, rien n'est rescellé, l'alerte reste.
@@ -1654,8 +1654,23 @@ fn resceller_si_dans(dossier: &Path, nom: &str, sans_risque: impl Fn(&[u8]) -> b
     if let Lecture::Adopte(o) = lire_dans(dossier, nom)
         && repris_dans(dossier, nom)
         && sans_risque(&o)
+        && crate::socle::ecriture_sure(dossier)
+        && let Ok(_verrou) = verrou_ecriture(dossier, nom)
+        && let Ok(Some(mut r)) = registre(dossier)
+        && r.format == FORMAT
+        && r.repris.contains(nom)
+        && !r.en_attente.contains_key(nom)
+        && juger(nom, contenu(&dossier.join(nom)), Some(&r)) == Lecture::Adopte(o)
     {
-        let _ = ecrire_dans(dossier, nom, &o);
+        // Le lecteur a pu prendre du temps. Sous le verrou, seul le contenu jugé et toujours adopté
+        // peut être confirmé. Son empreinte est déjà la bonne, le fichier ne se réécrit jamais.
+        r.adoptes.remove(nom);
+        r.repris.remove(nom);
+        r.versions
+            .insert(nom.to_string(), crate::modele::inventaire::schema(nom));
+        if let Err(e) = enregistrer_registre(dossier, &r) {
+            crate::modele::Echec::io("sceau/resceller", &e).journaliser();
+        }
     }
 }
 
@@ -2575,6 +2590,31 @@ mod tests {
         let c = juger_constat(&r.falsifies, r.illisibles, false).unwrap();
         assert!(c.probleme.is_some());
         assert!(!c.verifie && c.message.contains(REGISTRE));
+    }
+
+    #[test]
+    fn rescellement_ne_masque_pas_un_changement_externe() {
+        let d = jetable("rescellement-externe");
+        sceaux_d_une_version_d_avant(&d);
+        std::fs::write(d.join(TEMPS_REEL), b"avant").unwrap();
+        resceller_si_dans(&d, TEMPS_REEL, |_| {
+            std::fs::write(d.join(TEMPS_REEL), b"autre").unwrap();
+            true
+        });
+        assert_eq!(lire_dans(&d, TEMPS_REEL), Lecture::Falsifie(Some(b"autre".to_vec())));
+        assert!(registre(&d).unwrap().unwrap().adoptes.contains(TEMPS_REEL));
+    }
+
+    #[test]
+    fn rescellement_preserve_une_ecriture_concurrente() {
+        let d = jetable("rescellement-concurrent");
+        sceaux_d_une_version_d_avant(&d);
+        std::fs::write(d.join(TEMPS_REEL), b"avant").unwrap();
+        resceller_si_dans(&d, TEMPS_REEL, |_| {
+            ecrire_dans(&d, TEMPS_REEL, b"apres").unwrap();
+            true
+        });
+        assert_eq!(lire_dans(&d, TEMPS_REEL), Lecture::Intact(b"apres".to_vec()));
     }
 
     #[test]
