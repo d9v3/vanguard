@@ -51,7 +51,9 @@ pub mod abuse_ch {
         }
     }
 
-    pub(crate) struct Liste;
+    pub(crate) struct Liste {
+        pub(crate) manque: Option<Echec>,
+    }
 
     impl Liste {
         pub(crate) fn resultat(self, _avec_cle: bool) -> Result<(Vec<u8>, Duration), Echec> {
@@ -65,6 +67,8 @@ pub mod abuse_ch {
         _fraiche: Duration,
         _valide: fn(&[u8]) -> bool,
     ) -> Liste {
-        Liste
+        Liste {
+            manque: Some(Echec::SansReponse),
+        }
     }
 }
