@@ -112,7 +112,10 @@ fn sujets(v: &Vue) -> Vec<(String, Vec<Rang>)> {
 /// Ce qu'un sujet demande, en mots : ce qui est à corriger, ce qui n'a pas pu être vérifié, sinon que tout va.
 fn mot_du_sujet(rangs: &[Rang]) -> String {
     let compte = |r: Rang| rangs.iter().filter(|&&e| e == r).count();
-    let (corriger, non_verifies) = (compte(Rang::Corriger), compte(Rang::NonVerifie));
+    demandes(compte(Rang::Corriger), compte(Rang::NonVerifie))
+}
+
+fn demandes(corriger: usize, non_verifies: usize) -> String {
     let mut mots = Vec::new();
     if corriger > 0 {
         mots.push(crate::trf!("{} à corriger", "{} to fix", corriger));
@@ -195,25 +198,14 @@ fn dernier_bilan(appli: &Appli, ui: &mut Ui) {
     }
     if tous.len() > montres {
         let reste = tous.len() - montres;
-        let a_voir = tous
-            .iter()
-            .skip(montres)
-            .filter(|(_, r)| r.contains(&Rang::Corriger))
-            .count();
-        let mot = if a_voir > 0 {
-            crate::trf!(
-                "+ {} autres sujets, dont {} à corriger : tout est dans le Bilan.",
-                "+ {} more topics, {} of them to fix: everything is in the Check.",
-                reste,
-                a_voir
-            )
-        } else {
-            crate::trf!(
-                "+ {} autres sujets, sans rien à corriger : tout est dans le Bilan.",
-                "+ {} more topics, with nothing to fix: everything is in the Check.",
-                reste
-            )
-        };
+        // Un sujet compte au plus une fois par besoin, même s'il a plusieurs constats du même rang.
+        let compte = |rang| tous.iter().skip(montres).filter(|(_, r)| r.contains(&rang)).count();
+        let mot = crate::trf!(
+            "+ {} autres sujets · {} · Voir le Bilan",
+            "+ {} more topics · {} · See Check",
+            reste,
+            demandes(compte(Rang::Corriger), compte(Rang::NonVerifie))
+        );
         let y = zone.top() + SUJET * n_f32(montres) + SUJET / 2.0;
         let g = coupe(ui, &mot, police(12.0), p.discret, zone.width());
         ui.painter()
@@ -312,6 +304,73 @@ fn dernieres_alertes(appli: &Appli, ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use eframe::egui;
+
+    /// Quatre sujets à corriger occupent les lignes visibles. Les suivants vont au résumé.
+    fn resume_peint(autres: &[(&str, &str)]) -> String {
+        let mut constats: Vec<_> = (0..4)
+            .map(|i| {
+                serde_json::json!({
+                    "categorie": format!("Sujet {i}"), "etat":"probleme", "verifie":true, "probleme":"Moyen"
+                })
+            })
+            .collect();
+        for &(categorie, etat) in autres {
+            constats.push(serde_json::json!({
+                "categorie":categorie, "etat":etat, "verifie":etat != "non-verifie",
+                "probleme":(etat == "probleme").then_some("Moyen")
+            }));
+        }
+        let json = serde_json::json!({"constats":constats});
+        let mut appli = super::Appli::pour_captures();
+        appli.poser(super::Commande::Bilan, json.to_string().as_bytes());
+        let ctx = egui::Context::default();
+        super::super::polices(&ctx);
+        let entree = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 320.0))),
+            ..Default::default()
+        };
+        let mut sortie = ctx.run_ui(entree, |ui| super::dernier_bilan(&appli, ui));
+        sortie.textures_delta.clear();
+        sortie
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("+ ") => {
+                    assert!(!t.galley.elided, "résumé coupé");
+                    Some(t.galley.text().to_owned())
+                }
+                _ => None,
+            })
+            .expect("ligne des autres sujets")
+    }
+
+    #[test]
+    fn les_sujets_non_verifies_restent_dans_le_resume() {
+        for anglais in [false, true] {
+            crate::langue::choisir(Some(anglais));
+            let mot = resume_peint(&[("A", "non-verifie"), ("B", "non-verifie")]);
+            assert!(mot.contains(crate::tr!("2 pas vérifiés", "2 not verified")), "{mot}");
+            assert!(!mot.contains(crate::tr!("rien à corriger", "nothing to fix")));
+            let sain = resume_peint(&[("A", "sain"), ("B", "sain")]);
+            assert!(sain.contains(crate::tr!("rien à corriger", "nothing to fix")), "{sain}");
+        }
+        crate::langue::choisir(Some(false));
+    }
+
+    #[test]
+    fn le_resume_compte_les_sujets_et_non_les_constats() {
+        let mot = resume_peint(&[
+            ("A", "probleme"),
+            ("A", "probleme"),
+            ("A", "non-verifie"),
+            ("B", "non-verifie"),
+            ("B", "non-verifie"),
+            ("C", "sain"),
+        ]);
+        assert!(mot.starts_with("+ 3 "), "{mot}");
+        assert!(mot.contains("1 à corriger"), "{mot}");
+        assert!(mot.contains("2 pas vérifiés"), "{mot}");
+    }
 
     /// Les textes peints par toute la fenêtre à cette taille.
     fn textes(taille: egui::Vec2) -> Vec<String> {
