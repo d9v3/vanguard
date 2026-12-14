@@ -239,6 +239,7 @@ pub(crate) fn etat_court_et_allure() -> (&'static str, crate::protection::Allure
     court_de(
         parametres::charger(),
         crate::protection::temps_reel::coupure().is_some(),
+        gestes::administrateur_ou_inconnu(),
     )
 }
 
@@ -246,16 +247,39 @@ pub(crate) fn etat_court_et_allure() -> (&'static str, crate::protection::Allure
 /// rien toute seule. Le texte seul, pour les essais.
 #[cfg(test)]
 fn etat_court_de(lu: Result<Parametres, crate::modele::Echec>, coupee: bool) -> &'static str {
-    court_de(lu, coupee).0
+    court_de(lu, coupee, false).0
+}
+
+#[derive(PartialEq, Eq)]
+enum Pause {
+    TempsReel,
+    Droits,
+}
+
+/// Le menu et le résumé décrivent les mêmes freins que pour_agir, sans retirer l'accord enregistré.
+fn pause(p: &Parametres, coupee: bool, admin: bool) -> Option<Pause> {
+    if !p.actif() {
+        None
+    } else if coupee {
+        Some(Pause::TempsReel)
+    } else if admin {
+        Some(Pause::Droits)
+    } else {
+        None
+    }
 }
 
 /// Le texte et l'allure dans le même `match`. En pause ou réglages illisibles : dégradé. « Un clic » est le réglage
 /// par défaut : chaque menace trouvée propose « Bloquer », la protection fait ce qui est prévu, allumée.
-fn court_de(lu: Result<Parametres, crate::modele::Echec>, coupee: bool) -> (&'static str, super::Allure) {
+fn court_de(lu: Result<Parametres, crate::modele::Echec>, coupee: bool, admin: bool) -> (&'static str, super::Allure) {
     use crate::protection::Allure;
     match lu {
-        Ok(p) if p.actif() && coupee => (
+        Ok(p) if pause(&p, coupee, admin) == Some(Pause::TempsReel) => (
             tr!("en pause (temps réel coupé)", "paused (real-time off)"),
+            Allure::Degrade,
+        ),
+        Ok(p) if pause(&p, coupee, admin) == Some(Pause::Droits) => (
+            tr!("un clic (auto indisponible)", "one click (auto unavailable)"),
             Allure::Degrade,
         ),
         Ok(p) if p.actif() => (tr!("protection active", "active protection"), Allure::Allume),
@@ -287,11 +311,12 @@ pub(crate) fn etats_possibles() -> Vec<(&'static str, crate::protection::Allure)
         ))
     };
     vec![
-        court_de(Ok(actif.clone()), true),
-        court_de(Ok(actif), false),
-        court_de(Ok(rien), true),
-        court_de(Ok(Parametres::default()), true),
-        court_de(illisible(), false),
+        court_de(Ok(actif.clone()), true, false),
+        court_de(Ok(actif.clone()), false, true),
+        court_de(Ok(actif), false, false),
+        court_de(Ok(rien), true, false),
+        court_de(Ok(Parametres::default()), true, false),
+        court_de(illisible(), false, false),
     ]
 }
 
@@ -854,6 +879,33 @@ fn changer_mode(c: Categorie, m: Mode) -> bool {
     true
 }
 
+fn ligne_protection(p: &Parametres, coupee: bool, admin: bool) -> String {
+    let raison = pause(p, coupee, admin);
+    if raison == Some(Pause::TempsReel) {
+        trf!(
+            "  {}Protection en temps réel coupée{RESET} {GRIS}: rien ne se bloque tout seul.{RESET}",
+            "  {}Real-time protection off{RESET}{GRIS}: nothing is blocked by itself.{RESET}",
+            couleur(crate::risk::Niveau::Moyen)
+        )
+    } else if raison == Some(Pause::Droits) {
+        trf!(
+            "  {}Droits élevés ou inconnus{RESET} {GRIS}: rien ne se bloque sans votre clic.{RESET}",
+            "  {}Elevated or unknown privileges{RESET}{GRIS}: nothing is blocked without your click.{RESET}",
+            couleur(crate::risk::Niveau::Moyen)
+        )
+    } else if p.actif() {
+        trf!(
+            "  {VERT}Protection active{RESET} {GRIS}: le certain est bloqué tout seul.{RESET}",
+            "  {VERT}Active protection{RESET}{GRIS}: what is certain is blocked by itself.{RESET}"
+        )
+    } else {
+        trf!(
+            "  {GRIS}Rien n'est bloqué sans votre clic. Une catégorie se règle :{RESET}",
+            "  {GRIS}Nothing is blocked without your click. Set a category:{RESET}"
+        )
+    }
+}
+
 /// Le menu Antivirus et protection › Blocage des menaces.
 pub fn menu() {
     let mut dernier = String::from("1");
@@ -862,23 +914,11 @@ pub fn menu() {
         let mut lignes = vec![
             Ligne::Texte(String::new()),
             Ligne::Texte(ligne_titre(tr!("Blocage des menaces", "Threat blocking"))),
-            Ligne::Texte(if p.actif() && crate::protection::temps_reel::coupure().is_some() {
-                trf!(
-                    "  {}Protection en temps réel coupée{RESET} {GRIS}: rien ne se bloque tout seul.{RESET}",
-                    "  {}Real-time protection off{RESET}{GRIS}: nothing is blocked by itself.{RESET}",
-                    couleur(crate::risk::Niveau::Moyen)
-                )
-            } else if p.actif() {
-                trf!(
-                    "  {VERT}Protection active{RESET} {GRIS}: le certain est bloqué tout seul.{RESET}",
-                    "  {VERT}Active protection{RESET}{GRIS}: what is certain is blocked by itself.{RESET}"
-                )
-            } else {
-                trf!(
-                    "  {GRIS}Rien n'est bloqué sans votre clic. Une catégorie se règle :{RESET}",
-                    "  {GRIS}Nothing is blocked without your click. Set a category:{RESET}"
-                )
-            }),
+            Ligne::Texte(ligne_protection(
+                &p,
+                crate::protection::temps_reel::coupure().is_some(),
+                gestes::administrateur_ou_inconnu(),
+            )),
             Ligne::Texte(String::new()),
         ];
         for (i, c) in Categorie::TOUTES.iter().enumerate() {
@@ -2626,6 +2666,26 @@ mod tests {
         let admin = pour_agir(p, true);
         assert_eq!(decider(&admin, Categorie::AgentsIa, true), Decision::Rien);
         assert_eq!(categories_actives(&admin).len(), 3);
+    }
+
+    #[test]
+    fn disponibilite_du_blocage() {
+        let mut p = Parametres {
+            accord: Some("x".into()),
+            ..Parametres::default()
+        };
+        p.regler(Categorie::Programmes, Mode::Automatique).unwrap();
+        assert!(ligne_protection(&p, false, false).contains(tr!("Protection active", "Active protection")));
+        assert!(!ligne_protection(&p, false, true).contains(tr!("Protection active", "Active protection")));
+        assert_eq!(
+            court_de(Ok(p.clone()), false, true).1,
+            crate::protection::Allure::Degrade
+        );
+        assert_eq!(
+            court_de(Ok(p.clone()), false, false).1,
+            crate::protection::Allure::Allume
+        );
+        assert_eq!(ligne_protection(&p, true, true), ligne_protection(&p, true, false));
     }
 
     /// La ligne du menu : la protection active en pause quand le temps réel est coupé, pas « protection active ».
