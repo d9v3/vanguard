@@ -279,6 +279,34 @@ fn recopie_ne_vise_que_des_images() {
     assert_eq!(comparer_avec(&cle.racine, &cle.m(), GROS).disparus, ["Linux/vanguard"]);
 }
 
+/// Une comparaison de taille peut réussir sans que le contenu ait jamais été confirmé.
+#[test]
+fn taille_seule_sans_relecture_ne_confirme_pas_le_contenu() {
+    let cle = Cle::neuve("taille-seule", &["a.iso"]);
+    let mut m = cle.m();
+    let jour = NaiveDate::from_ymd_opt(2026, 3, 11).unwrap();
+    let image = m.fichiers.iter_mut().find(|e| e.chemin == "ISO/a.iso").unwrap();
+    image.relue = Some("2026-03-10 12:00".into());
+    let juger = |m: &Manifeste| etat(m, jour).constat("x", String::new());
+    let complet = juger(&m);
+    assert!(complet.verifie && complet.probleme.is_none());
+    for (date, empreinte) in [
+        (None, Some(SHA)),
+        (Some("2026-03-12 00:00"), Some(SHA)),
+        (Some("illisible"), Some(SHA)),
+        (Some("2026-03-10 12:00"), None),
+    ] {
+        let image = m.fichiers.iter_mut().find(|e| e.chemin == "ISO/a.iso").unwrap();
+        image.relue = date.map(String::from);
+        image.sha256 = empreinte.map(String::from);
+        let c = juger(&m);
+        assert!(!c.verifie && c.probleme == Some(Niveau::Info), "{date:?}");
+    }
+    let ecart = comparer_avec(&cle.racine, &m, GROS);
+    assert!(ecart.vide() && !ecart.etat.complet());
+    assert!(comparer_avant_deploiement(&cle.racine, &m, false, GROS).is_ok());
+}
+
 /// La phrase : combien d'images, la plus ancienne relecture, celles jamais relues, jamais un âge inventé.
 #[test]
 fn phrase_des_images() {

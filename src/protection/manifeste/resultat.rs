@@ -116,6 +116,12 @@ pub(crate) fn resultat(m: &Moi, debut: Debut) -> Resultat {
                 ),
             ));
         }
+        Some(Comparaison::Incomparable) => {
+            // Le risque demeure élevé. Signaler le manque sans affirmer que les octets ont changé.
+            let message = super::comparaison_impossible();
+            manques.push(message.to_string());
+            constats.push(alerte(CAT, Niveau::Eleve, message));
+        }
         Some(Comparaison::Differe(date)) => constats.push(alerte(
             CAT,
             Niveau::Eleve,
@@ -238,6 +244,19 @@ mod tests {
         m.manifeste = Some(Comparaison::Differe("2026-01-02".into()));
         let r = resultat(&m, debut());
         assert_eq!((r.verdict(), r.pire()), ("probleme", Some(Niveau::Eleve)));
+        m.manifeste = Some(Comparaison::Incomparable);
+        let non_compare = resultat(&m, debut());
+        assert_eq!(non_compare.couverture.verifies, 0);
+        assert_eq!(non_compare.pire(), Some(Niveau::Eleve));
+        assert!(
+            non_compare
+                .couverture
+                .non_verifies
+                .iter()
+                .any(|x| x == super::super::comparaison_impossible())
+        );
+        let texte = crate::modele::resultat::json(&non_compare);
+        assert!(!texte.contains("DIFFÈRE") && !texte.contains("DIFFERS") && !texte.contains("deployer.sh"));
         m.manifeste = Some(Comparaison::HorsDeChezLeProprietaire);
         assert_eq!(resultat(&m, debut()).couverture.verifies, 0);
         let json = crate::modele::resultat::json(&resultat(&m, debut())).to_lowercase();
