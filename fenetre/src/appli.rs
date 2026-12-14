@@ -2203,13 +2203,16 @@ mod tests {
         assert_eq!(ton(&Contenu::Libre(libre::Vue::default())), Ton::Normal);
         let releve = |etat: &str| {
             Contenu::Changements(
-                changements::lire(format!(r#"{{"schema":1,"releve":"{etat}","total":0}}"#).as_bytes()).unwrap(),
+                changements::lire(format!(r#"{{"schema":1,"releve":"{etat}","total":0,"changements":[]}}"#).as_bytes())
+                    .unwrap(),
             )
         };
         assert_eq!(ton(&releve("intact")), Ton::Normal);
         assert_eq!(ton(&releve("absent")), Ton::Normal);
         assert_eq!(ton(&releve("efface")), Ton::Attention);
         assert_eq!(ton(&releve("change-hors-de-vanguard")), Ton::Attention);
+        let sans_liste = changements::lire(br#"{"schema":1,"releve":"intact","total":0}"#).unwrap();
+        assert_eq!(ton(&Contenu::Changements(sans_liste)), Ton::Attention);
 
         let a = |json: &str| ton(&Contenu::Appareils(appareils::lire(json.as_bytes()).unwrap()));
         let teste = r#""upnp": "Absent", "empoisonnement": {"Teste": []}"#;
