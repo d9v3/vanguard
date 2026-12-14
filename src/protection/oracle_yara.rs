@@ -5,7 +5,7 @@
 //!   chaînes (jokers, sauts et choix tirés au hasard, graine fixe), avec l'en-tête PE ou ELF qu'elle demande, la
 //!   chaîne de `at pe.entry_point` au point d'entrée, une signature Authenticode fabriquée (noms inventés) quand elle en
 //!   exige une. Chaque règle doit y être trouvée par YARA-X (sinon le corpus ne prouve rien), et les deux moteurs
-//!   doivent donner la même liste, en mémoire comme en flux lu par petits blocs (chaînes à cheval sur deux blocs).
+//!   doivent donner la même liste sur tampon et, pour les règles allégées, sur un flux par blocs de taille tirée au sort.
 //! - Fichiers sains de ce PC (exécutables, bibliothèques) : mêmes résultats, aucune détection attendue ; et les champs
 //!   des modules (pe.entry_point, pe.is_pe, elf.entry_point) comparés un à un, comme pe.number_of_signatures > 0.
 //! - Au hasard (proptest) : motifs hexadécimaux et données tirés dans un petit alphabet, `$a` et `$a at k` pour
@@ -326,7 +326,8 @@ fn sans_non(e: &Expr) -> bool {
 }
 
 /// Le corpus fabriqué : chaque règle trouvée par YARA-X dans ses propres données, et les deux moteurs d'accord, sur
-/// le tampon comme sur le flux lu par blocs de 7, 64 et 4096 octets, avec les règles d'origine comme allégées.
+/// le tampon avec les règles d'origine et allégées. En flux, les règles allégées sont essayées par blocs
+/// de 7, 64 ou 4096 octets (une taille tirée pour chaque donnée, graine fixe).
 #[test]
 fn corpus_fabrique_sans_ecart() {
     let oracle = yara_x_regles(ORIGINE);
@@ -424,6 +425,51 @@ fn fichiers_du_pc(dossiers: &[PathBuf], max: usize, taille_max: u64, garder: imp
     trouves
 }
 
+/// Un fichier peut disparaître entre sa sélection et sa lecture. Sans comparaison, l'essai est sauté.
+fn comparer_fichiers(
+    liste: &[PathBuf],
+    mut chercher_ecart: impl FnMut(&[u8]) -> Option<String>,
+) -> Option<(usize, Vec<String>)> {
+    let mut ecarts = Vec::new();
+    let mut compares = 0;
+    for f in liste {
+        let Ok(d) = std::fs::read(f) else { continue };
+        compares += 1;
+        if let Some(e) = chercher_ecart(&d) {
+            ecarts.push(format!("{} : {e}", f.display()));
+        }
+    }
+    let retenus = liste.len();
+    let illisibles = retenus - compares;
+    eprintln!("{retenus} fichiers sélectionnés, {illisibles} illisibles, {compares} comparés");
+    (compares != 0).then_some((compares, ecarts))
+}
+
+#[test]
+fn dossier_vide_sans_comparaison() {
+    let dossier = crate::protection::isoler::dossier_jetable().unwrap();
+    let liste = fichiers_du_pc(std::slice::from_ref(&dossier), 5, 64, |_| true);
+    std::fs::remove_dir(dossier).unwrap();
+    assert_eq!(comparer_fichiers(&liste, |_| panic!()), None);
+}
+
+#[test]
+fn compter_uniquement_les_comparaisons_faites() {
+    let dossier = crate::protection::isoler::dossier_jetable().unwrap();
+    let un = dossier.join("un");
+    let deux = dossier.join("deux");
+    std::fs::write(&un, b"a").unwrap();
+    std::fs::write(&deux, b"b").unwrap();
+    let liste = fichiers_du_pc(std::slice::from_ref(&dossier), 5, 64, |_| true);
+    std::fs::remove_file(&un).unwrap();
+    let partiel = comparer_fichiers(&liste, |d| (d == b"b").then(|| "écart".to_string()));
+    std::fs::remove_file(&deux).unwrap();
+    std::fs::remove_dir(dossier).unwrap();
+    assert_eq!(liste.len(), 2);
+    assert_eq!(partiel, Some((1, vec![format!("{} : écart", deux.display())])));
+    assert_eq!(comparer_fichiers(&liste, |_| panic!()), None);
+}
+
 fn dossiers_du_pc() -> Vec<PathBuf> {
     let maison = std::env::var_os("HOME").map_or_default(PathBuf::from);
     [
@@ -458,16 +504,13 @@ fn fichiers_sains_du_pc_sans_ecart() {
     });
     let oracle = yara_x_regles(ALLEGEES);
     let moteur = Regles::compiler(ALLEGEES);
-    let mut ecarts = Vec::new();
-    for f in &liste {
-        let Ok(d) = std::fs::read(f) else { continue };
-        let attendu = par_yara_x(&oracle, &d);
-        let obtenu = par_vanguard_flux(&moteur, &d);
-        if attendu != obtenu || !obtenu.is_empty() {
-            ecarts.push(format!("{} : YARA-X {attendu:?}, Vanguard {obtenu:?}", f.display()));
-        }
-    }
-    eprintln!("{} fichiers sains comparés", liste.len());
+    let Some((_, ecarts)) = comparer_fichiers(&liste, |d| {
+        let attendu = par_yara_x(&oracle, d);
+        let obtenu = par_vanguard_flux(&moteur, d);
+        (attendu != obtenu || !obtenu.is_empty()).then(|| format!("YARA-X {attendu:?}, Vanguard {obtenu:?}"))
+    }) else {
+        return crate::essais::saute("aucun exécutable lisible à comparer aux règles de YARA-X");
+    };
     assert!(ecarts.is_empty(), "{}", ecarts.join("\n"));
 }
 
@@ -515,24 +558,21 @@ fn champs_des_modules_sur_les_fichiers_du_pc() {
     let liste = fichiers_du_pc(&dossiers, max, 64 << 20, |p| {
         commence_par(p, b"MZ") || commence_par(p, b"\x7fELF")
     });
-    let mut ecarts = Vec::new();
     let mut signes = 0;
-    for f in &liste {
-        let Ok(d) = std::fs::read(f) else { continue };
-        let ecart = if d.starts_with(b"MZ") {
-            let signe = yara_x::mods::invoke::<yara_x::mods::PE>(&d).is_some_and(|p| p.number_of_signatures() > 0);
+    let Some((compares, ecarts)) = comparer_fichiers(&liste, |d| {
+        if d.starts_with(b"MZ") {
+            let signe = yara_x::mods::invoke::<yara_x::mods::PE>(d).is_some_and(|p| p.number_of_signatures() > 0);
             signes += usize::from(signe);
-            let vu = crate::pe::champs_yara(&mut std::io::Cursor::new(&d[..]), d.len() as u64)
-                .is_some_and(|c| crate::pe::signature_presente(&mut std::io::Cursor::new(&d[..]), d.len() as u64, &c));
-            comparer_pe(&d).or_else(|| (signe != vu).then(|| format!("signature {signe} / {vu}")))
+            let vu = crate::pe::champs_yara(&mut std::io::Cursor::new(d), d.len() as u64)
+                .is_some_and(|c| crate::pe::signature_presente(&mut std::io::Cursor::new(d), d.len() as u64, &c));
+            comparer_pe(d).or_else(|| (signe != vu).then(|| format!("signature {signe} / {vu}")))
         } else {
-            comparer_elf(&d)
-        };
-        if let Some(e) = ecart {
-            ecarts.push(format!("{} : {e}", f.display()));
+            comparer_elf(d)
         }
-    }
-    eprintln!("{} fichiers comparés, dont {signes} PE signés", liste.len());
+    }) else {
+        return crate::essais::saute("aucun exécutable lisible à comparer aux modules de YARA-X");
+    };
+    eprintln!("{signes} PE signés sur {compares} fichiers comparés");
     assert!(ecarts.is_empty(), "{}", ecarts.join("\n"));
 }
 
