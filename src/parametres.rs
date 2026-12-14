@@ -324,13 +324,19 @@ fn modifier_dans(chemin: &Path, change: impl FnOnce(&mut Fichier) -> bool) -> st
     if lu.is_err() {
         let copie = chemin.with_extension(format!(
             "illisible-{}.json",
-            chrono::Local::now().format("%Y%m%d-%H%M%S")
+            chrono::Local::now().format("%Y%m%d-%H%M%S-%f")
         ));
         // Seulement un simple fichier, borné : un tube ou un lien vers /dev/zero à sa place ne se recopie pas.
-        if let Ok(o) = crate::socle::lire_ordinaire(chemin, TAILLE_MAX)
-            && chemin.parent().is_some_and(crate::socle::ecriture_sure)
-        {
-            let _ = crate::socle::ecrire_atomique(&copie, o);
+        let original = crate::socle::lire_ordinaire(chemin, TAILLE_MAX)?;
+        if !chemin.parent().is_some_and(crate::socle::ecriture_sure) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        if copie.try_exists()? {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
+        }
+        crate::socle::ecrire_atomique(&copie, &original)?;
+        if crate::socle::lire_ordinaire(&copie, TAILLE_MAX)? != original {
+            return Err(std::io::ErrorKind::InvalidData.into());
         }
     }
     enregistrer_dans(&f, chemin)
@@ -1203,6 +1209,10 @@ fn regler_temps_reel(voulu: Option<crate::protection::temps_reel::Duree>) -> boo
     true
 }
 
+fn lire_mode(chemin: &Path) -> Result<crate::discret::Mode, crate::modele::Echec> {
+    Ok(crate::discret::Mode::lu(charger_de(chemin)?.performance.as_deref()))
+}
+
 /// Le mode discret réglé dans `chemin`. « Toujours discret » est une baisse de protection, réglée comme la coupure
 /// de la protection en temps réel : refusée en administrateur (le réglage est celui du compte, lu par la passe
 /// horaire sans droits), puis seulement après `accord` (refusé : rien ne change) et sa note au journal (`noter`,
@@ -1226,8 +1236,7 @@ fn performance_dans(
             ),
         ));
     }
-    let lire = || Mode::lu(charger_de(chemin).ok().and_then(|f| f.performance).as_deref());
-    let avant = lire();
+    let avant = lire_mode(chemin)?;
     let baisse = voulu == Mode::ToujoursDiscret && avant != Mode::ToujoursDiscret;
     if baisse && !accord() {
         return Ok((avant, avant));
@@ -1264,7 +1273,7 @@ fn performance_dans(
     if let Some(raison) = refus {
         return Err(crate::modele::Echec::refuse("parametres/performance", raison));
     }
-    Ok((relu, lire()))
+    Ok((relu, lire_mode(chemin)?))
 }
 
 /// `vanguard parametres performance <mode>` : « Toujours discret » après la liste de ce qui change et un accord ;
@@ -1418,6 +1427,49 @@ fn est_retirer(mot: &str) -> bool {
     )
 }
 
+fn etat_minuterie(quoi: crate::reseau::surveillance::Planifie) -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        let nom = quoi.noms().0;
+        let minuterie = format!("{nom}.timer");
+        // Raccourci : la lecture native peut sauter un dossier inaccessible. Confirmer aussi un arrêt
+        // auprès de systemd tant que cette lecture ne distingue pas toutes les erreurs.
+        if crate::machine::linux::natif::unite_activee(&minuterie, true) == Some(true) {
+            return Some(true);
+        }
+        let r = crate::commande::lancer(
+            crate::commande::par_le_systeme("systemctl").args(["--user", "is-enabled", &minuterie]),
+            5,
+        )?;
+        match (r.code, r.sortie.trim()) {
+            (Some(0), "enabled" | "enabled-runtime") => Some(true),
+            (Some(1), "disabled" | "masked" | "masked-runtime") => Some(false),
+            (Some(4), "" | "not-found") => {
+                use crate::reseau::surveillance::{Lecture, lire_planifie};
+                matches!(lire_planifie(quoi), Lecture::Absente).then_some(false)
+            }
+            _ => None,
+        }
+    }
+    #[cfg(windows)]
+    {
+        use crate::machine::windows::planificateur::{EtatTache, etat};
+        etat(&[quoi.noms().1]).map(|e| e == EtatTache::Active)
+    }
+}
+
+fn minuterie(
+    voulu: bool,
+    active: impl Fn() -> Option<bool>,
+    activer: impl FnOnce(bool) -> bool,
+) -> Option<(String, String)> {
+    let avant = active()?;
+    if avant != voulu && (!activer(voulu) || active()? != voulu) {
+        return None;
+    }
+    Some((mot_oui_non(avant).to_string(), mot_oui_non(voulu).to_string()))
+}
+
 /// Change un réglage : la valeur d'avant et la nouvelle sont montrées, avec de quoi revenir. `false` : rien changé.
 fn changer(r: Reglage, saisie: &str) -> bool {
     let inconnue = || {
@@ -1463,19 +1515,17 @@ fn changer(r: Reglage, saisie: &str) -> bool {
             let Some(voulu) = oui_non(saisie) else {
                 return inconnue();
             };
-            let actif = if r == Reglage::Surveillance {
-                crate::reseau::surveillance::active()
+            use crate::reseau::surveillance::Planifie;
+            let (quoi, activer): (Planifie, fn(bool) -> bool) = if r == Reglage::Surveillance {
+                (Planifie::Surveillance, crate::reseau::surveillance::activer)
             } else {
-                crate::entretien::active()
+                (Planifie::Entretien, crate::entretien::activer)
             };
-            if actif != voulu {
-                if r == Reglage::Surveillance {
-                    let _ = crate::reseau::surveillance::activer(voulu);
-                } else {
-                    let _ = crate::entretien::activer(voulu);
-                }
-            }
-            (mot_oui_non(actif).to_string(), mot_oui_non(voulu).to_string())
+            let Some(etats) = minuterie(voulu, || etat_minuterie(quoi), activer) else {
+                trp!("  ✖ État demandé non confirmé.", "  ✖ Requested state not confirmed.");
+                return false;
+            };
+            etats
         }
         Reglage::Restrictions => {
             let Some(actives) = oui_non(saisie) else {
@@ -1558,8 +1608,8 @@ fn afficher() {
         Ok((_, Some(douteux))) => afficher_aligne(
             &format!("  {}⚠{RESET} ", couleur(crate::risk::Niveau::Eleve)),
             &trf!(
-                "parametres.json {} : le travail sans Internet, l'autodiagnostic, les versions des logiciels et le second avis ClamAV qu'il coupait restent en marche, le mode « Toujours discret » qu'il réglait revient à Automatique, et un accord qu'il donnait (paquets de l'AUR, partage avec l'auteur) ne vaut pas. Réglez-les de nouveau ici s'ils sont bien de vous.",
-                "parametres.json {}: offline work, the self-test, software versions and the ClamAV second opinion it turned off stay on, the “Always quiet” mode it set goes back to Automatic, and a consent it gave (AUR packages, sharing with the author) does not count. Set them again here if they really are yours.",
+                "parametres.json {} : ce fichier ne force plus le travail sans Internet. L'autodiagnostic, les versions des logiciels et le second avis ClamAV qu'il coupait restent en marche, le mode « Toujours discret » qu'il réglait revient à Automatique, et un accord qu'il donnait (paquets de l'AUR, partage avec l'auteur) ne vaut pas. Réglez-les de nouveau ici s'ils sont bien de vous.",
+                "parametres.json {}: this file no longer forces offline mode. The self-test, software versions and the ClamAV second opinion it turned off stay on, the “Always quiet” mode it set goes back to Automatic, and a consent it gave (AUR packages, sharing with the author) does not count. Set them again here if they really are yours.",
                 douteux.texte()
             ),
             4,
@@ -1868,6 +1918,64 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d.join("parametres.json")
+    }
+
+    #[test]
+    fn minuterie_refusee_ou_inchangee() {
+        for voulu in [true, false] {
+            for resultat in [true, false] {
+                assert!(minuterie(voulu, || Some(!voulu), |_| resultat).is_none());
+            }
+            assert!(minuterie(voulu, || None, |_| panic!("état inconnu")).is_none());
+            let lecture = std::cell::Cell::new(Some(!voulu));
+            assert!(minuterie(voulu, || lecture.take(), |_| true).is_none());
+            let etat = std::cell::Cell::new(!voulu);
+            assert!(
+                minuterie(
+                    voulu,
+                    || Some(etat.get()),
+                    |v| {
+                        etat.set(v);
+                        true
+                    }
+                )
+                .is_some()
+            );
+        }
+    }
+
+    #[test]
+    fn relecture_du_mode_en_panne() {
+        let f = jetable("relecture");
+        enregistrer_dans(&Fichier::default(), &f).unwrap();
+        assert_eq!(lire_mode(&f).unwrap(), crate::discret::Mode::Automatique);
+        std::fs::write(&f, "{").unwrap();
+        assert!(lire_mode(&f).is_err());
+        std::fs::remove_dir_all(f.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn original_garde_si_copie_impossible() {
+        let f = jetable("copie");
+        let original = vec![b'x'; usize::try_from(TAILLE_MAX).unwrap() + 1];
+        std::fs::write(&f, &original).unwrap();
+        assert!(modifier_dans(&f, |_| true).is_err());
+        assert_eq!(std::fs::read(&f).unwrap(), original);
+        std::fs::write(&f, "{").unwrap();
+        modifier_dans(&f, |_| true).unwrap();
+        let copies: Vec<_> = std::fs::read_dir(f.parent().unwrap())
+            .unwrap()
+            .map(|d| d.unwrap().path())
+            .filter(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("parametres.illisible-")
+            })
+            .collect();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(std::fs::read(copies.first().unwrap()).unwrap(), b"{");
+        std::fs::remove_dir_all(f.parent().unwrap()).unwrap();
     }
 
     #[test]
