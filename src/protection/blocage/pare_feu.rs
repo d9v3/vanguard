@@ -224,48 +224,79 @@ pub(crate) mod ancien {
 
 /// La destination d'une règle d'ufw (« 11434/tcp », « 8000:9000/tcp », « 80,443/tcp », « Anywhere ») vise-t-elle ce
 /// port TCP ?
-fn vise_le_port(destination: &str, port: u16) -> bool {
-    let d = destination.trim_end_matches(" (v6)").trim();
-    if d.eq_ignore_ascii_case("anywhere") {
-        return true;
+/// Une forme inconnue peut autoriser le port, mais ne prouve jamais un refus.
+fn vise_le_port(destination: &str, port: u16) -> Option<bool> {
+    if destination == "Anywhere" {
+        return Some(true);
     }
-    let (ports, proto) = d.split_once('/').unwrap_or((d, "tcp"));
-    if !proto.eq_ignore_ascii_case("tcp") {
-        return false;
+    let (ports, proto) = destination.split_once('/').unwrap_or((destination, "tcp"));
+    match proto {
+        "udp" => return Some(false),
+        "tcp" => {}
+        _ => return None,
     }
-    ports.split(',').any(|p| match p.split_once(':') {
-        Some((a, b)) => a.parse::<u16>().is_ok_and(|a| a <= port) && b.parse::<u16>().is_ok_and(|b| port <= b),
-        None => p.parse::<u16>() == Ok(port),
-    })
+    let mut vise = false;
+    for p in ports.split(',') {
+        vise |= match p.split_once(':') {
+            Some((a, b)) => (a.parse::<u16>().ok()?..=b.parse::<u16>().ok()?).contains(&port),
+            None => p.parse::<u16>().ok()? == port,
+        };
+    }
+    Some(vise)
 }
 
-/// D'après `ufw status`, ce port TCP est-il refusé en entrée avant toute autorisation, en IPv4 comme en IPv6 ? Les
-/// règles se lisent dans l'ordre où ufw les applique ; la première qui vise le port décide.
+/// Un refus général doit être prouvé pour chaque famille. Le silence sur IPv6 ne prouve pas sa désactivation.
 pub(crate) fn refuse_en_premier(status: &str, port: u16) -> bool {
-    let mut decision: [Option<bool>; 2] = [None, None];
-    let actions = ["ALLOW", "DENY", "REJECT", "LIMIT"];
+    if status.lines().next().map(str::trim) != Some("Status: active") {
+        return false;
+    }
+    let mut refus = [false; 2];
     for l in status.lines().skip_while(|l| !l.trim_start().starts_with("--")).skip(1) {
-        let mots: Vec<&str> = l.split_whitespace().collect();
-        let Some(i) = mots.iter().position(|m| actions.contains(m)) else {
+        let ligne = l.split_once('#').map_or(l, |(regle, _)| regle).trim();
+        if ligne.is_empty() {
             continue;
+        }
+        let mots: Vec<_> = ligne.split_whitespace().collect();
+        let Some(i) = mots
+            .iter()
+            .position(|m| matches!(*m, "ALLOW" | "DENY" | "REJECT" | "LIMIT"))
+        else {
+            return false;
         };
-        // `i` vient de `position` : l'action y est toujours.
         let Some((avant, &[action, ref suite @ ..])) = mots.split_at_checked(i) else {
-            continue;
+            return false;
         };
-        // « ALLOW OUT » : une règle de sortie ne dit rien de l'entrée.
         if suite.first() == Some(&"OUT") {
             continue;
         }
-        let destination = avant.join(" ");
-        if !vise_le_port(&destination, port) {
+        let source = suite.strip_prefix(&["IN"]).unwrap_or(suite);
+        let v6 = avant.last() == Some(&"(v6)");
+        let destination = avant.strip_suffix(&["(v6)"]).unwrap_or(avant);
+        let vise = match destination {
+            [d] => vise_le_port(d, port),
+            _ => None,
+        };
+        if vise == Some(false) {
             continue;
         }
-        let [v4, v6] = &mut decision;
-        let famille = if l.contains("(v6)") { v6 } else { v4 };
-        famille.get_or_insert(matches!(action, "DENY" | "REJECT"));
+        if vise.is_none() && !matches!(action, "DENY" | "REJECT") {
+            return false;
+        }
+        let [v4, v6_actif] = &mut refus;
+        let famille = if v6 { v6_actif } else { v4 };
+        if *famille {
+            continue;
+        }
+        if !matches!(action, "DENY" | "REJECT") {
+            return false;
+        }
+        // Un refus limité laisse les autres sources à juger par les règles suivantes.
+        *famille = vise == Some(true) && matches!((v6, source), (false, ["Anywhere"]) | (true, ["Anywhere", "(v6)"]));
+        if refus == [true, true] {
+            return true;
+        }
     }
-    decision[0] == Some(true) && decision[1] != Some(false)
+    false
 }
 
 /// ufw refuse-t-il ce port avant toute autorisation, sur cet ordinateur ? Lu par `ufw status` (root, ou sudo sans
@@ -332,8 +363,8 @@ pub(crate) fn detecter() -> Result<PareFeu, crate::modele::Echec> {
 /// La phrase d'une règle posée, à montrer avant l'accord.
 pub(crate) fn decrire_sortante(pf: PareFeu, ip: IpAddr) -> String {
     trf!(
-        "Règle sortante dans {} : plus rien ne part vers {}",
-        "Outbound rule in {}: nothing goes to {} any more",
+        "Règle sortante dans {} : bloquer les nouvelles connexions vers {}",
+        "Outbound rule in {}: block new connections to {}",
         pf.nom(),
         ip.to_canonical()
     )
@@ -418,6 +449,38 @@ mod tests {
         assert!(port_nft.retirer[0].starts_with("sudo nft delete element inet vanguard 'ports' '{ 7860 }'"));
     }
 
+    #[test]
+    fn refus_d_ufw_limite() {
+        let statut = "Status: active\nTo Action From\n-- ------ ----\n443/tcp DENY IN 192.0.2.1\n443/tcp (v6) DENY IN Anywhere (v6)\n";
+        assert!(!refuse_en_premier(statut, 443));
+        let general = format!("{statut}443/tcp REJECT Anywhere # essai (v6)\n");
+        assert!(refuse_en_premier(&general, 443));
+        assert!(!refuse_en_premier(&general.replace("REJECT", "ALLOW"), 443));
+        assert!(!refuse_en_premier(
+            &general.replace("Anywhere (v6)", "2001:db8::1"),
+            443
+        ));
+    }
+
+    #[test]
+    fn refus_d_ufw_portee_inconnue() {
+        let statut = "Status: active\nTo Action From\n-- ------ ----\n443/tcp DENY IN Anywhere\n443/tcp (v6) DENY IN Anywhere (v6)\n";
+        assert!(refuse_en_premier(statut, 443));
+        assert!(!refuse_en_premier(&statut.replace("443/tcp (v6)", "443/tcp"), 443));
+        assert!(refuse_en_premier(&statut.replace("443/tcp", "440:445/tcp"), 443));
+        assert!(refuse_en_premier(&statut.replace("443/tcp", "80,443/tcp"), 443));
+        assert!(!refuse_en_premier(&statut.replace("443/tcp", "443/udp"), 443));
+        assert!(!refuse_en_premier(&statut.replace("active", "inactive"), 443));
+        for ligne in [
+            "443/tcp on eth0 ALLOW IN Anywhere",
+            "profil ALLOW IN Anywhere",
+            "443/tcp LIMIT IN Anywhere",
+        ] {
+            let avant = statut.replace("----\n443", &format!("----\n{ligne}\n443"));
+            assert!(!refuse_en_premier(&avant, 443), "{ligne}");
+        }
+    }
+
     /// Défaut de la relecture : un refus ajouté après une autorisation du même port ne ferme rien. Le port n'est dit
     /// fermé que si ufw le refuse avant toute autorisation.
     #[test]
@@ -444,7 +507,9 @@ mod tests {
         let autres = format!(
             "{entete}Anywhere                   ALLOW OUT   Anywhere on wg0\n80,443/tcp                 ALLOW IN    Anywhere\n11434/tcp                  DENY IN     Anywhere\n"
         );
-        assert!(refuse_en_premier(&autres, 11434));
+        assert!(!refuse_en_premier(&autres, 11434));
+        let deux = format!("{autres}11434/tcp (v6) DENY IN Anywhere (v6)\n");
+        assert!(refuse_en_premier(&deux, 11434));
         assert!(!refuse_en_premier(entete, 11434));
         assert!(!refuse_en_premier("Status: inactive\n", 11434));
     }
