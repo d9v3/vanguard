@@ -178,6 +178,8 @@ pub(crate) struct Recherche {
     pub cargo_home_manquant: Option<PathBuf>,
     /// Chaque fichier lu (ou le registre de Cargo), et ce qu'il a donné.
     pub fichiers: Vec<(PathBuf, Lu)>,
+    /// Dernière source lue en partie et nombre de paquets laissés hors du plafond global.
+    pub partiel: Option<(PathBuf, usize)>,
     pub non_lus: Vec<(PathBuf, NonLu)>,
     /// Dossiers laissés parce qu'ils sont plus profonds que `PROFONDEUR_MAX`.
     pub trop_profonds: usize,
@@ -292,9 +294,33 @@ impl Parcours {
         }
     }
 
+    /// Un dossier vide ne passe jamais par le compteur d'entrées.
+    /// raccourci : une ouverture déjà lancée peut dépasser le délai, à isoler si elle bloque.
+    fn interrompu(&mut self) -> bool {
+        if Instant::now() >= self.echeance {
+            self.r.coupee.get_or_insert(Coupure::Duree);
+        }
+        self.r.coupee.is_some()
+    }
+
+    /// Le registre dédoublonné et les fichiers se partagent le même plafond.
+    fn garder(&mut self, chemin: PathBuf, mut lu: Lu) {
+        let solde = PAQUETS_TOTAL_MAX.saturating_sub(self.paquets);
+        if lu.paquets.len() > solde {
+            self.r.partiel = Some((chemin.clone(), lu.paquets.len().saturating_sub(solde)));
+            self.r.coupee.get_or_insert(Coupure::Paquets(PAQUETS_TOTAL_MAX));
+            if solde == 0 {
+                return;
+            }
+            lu.paquets.truncate(solde);
+        }
+        self.paquets = self.paquets.saturating_add(lu.paquets.len());
+        self.r.fichiers.push((chemin, lu));
+    }
+
     /// Une entrée de plus : `false` si une borne est atteinte (elle est alors notée).
     fn compter(&mut self) -> bool {
-        if self.r.coupee.is_some() {
+        if self.interrompu() {
             return false;
         }
         self.entrees = self.entrees.saturating_add(1);
@@ -309,8 +335,6 @@ impl Parcours {
             >= FICHIERS_MAX
         {
             self.r.coupee = Some(Coupure::Fichiers);
-        } else if Instant::now() > self.echeance {
-            self.r.coupee = Some(Coupure::Duree);
         }
         self.r.coupee.is_none()
     }
@@ -336,10 +360,8 @@ impl Parcours {
             Ok(octets) => match lire(&octets) {
                 Some(lu) => {
                     let renvois = lu.renvois.clone();
-                    self.paquets = self.paquets.saturating_add(lu.paquets.len());
-                    self.r.fichiers.push((chemin.clone(), lu));
-                    if self.paquets > PAQUETS_TOTAL_MAX {
-                        self.r.coupee.get_or_insert(Coupure::Paquets(PAQUETS_TOTAL_MAX));
+                    self.garder(chemin.clone(), lu);
+                    if self.r.coupee.is_some() {
                         return;
                     }
                     self.suivre_renvois(&chemin, &renvois, profondeur);
@@ -361,6 +383,9 @@ impl Parcours {
     /// rendus non lus, nommés.
     fn suivre_renvois(&mut self, fichier: &Path, renvois: &[String], profondeur: usize) {
         for r in renvois {
+            if self.interrompu() {
+                return;
+            }
             match self.cible_de_renvoi(fichier, r) {
                 Some(cible) if profondeur < RENVOIS_PROFONDEUR_MAX && self.compter() => {
                     self.lire_fichier_a(cible, Sorte::Requirements, profondeur.saturating_add(1));
@@ -423,6 +448,9 @@ impl Parcours {
         racine.clone_into(&mut self.racine);
         let mut a_voir = std::collections::VecDeque::from([(racine.to_path_buf(), 0usize)]);
         while let Some((dossier, profondeur)) = a_voir.pop_front() {
+            if self.interrompu() {
+                return;
+            }
             let lecture = match std::fs::read_dir(&dossier) {
                 Ok(l) => l,
                 Err(e) => {
@@ -622,12 +650,15 @@ impl Parcours {
     /// Le registre de Cargo : les noms de `cache/<index>/*.crate` et de `src/<index>/<paquet>`, rien d'autre, pour
     /// les index de crates.io seulement (`INDEX_CRATES_IO`) ; chaque entrée comptée comme celles des dossiers.
     fn registre(&mut self, registre: &Path) {
-        if !self.dossier_du_registre(registre) {
+        if self.interrompu() || !self.dossier_du_registre(registre) {
             return;
         }
         let mut lu = Lu::default();
         let mut vu = false;
         'sous: for sous in ["cache", "src"] {
+            if self.interrompu() {
+                break;
+            }
             let sous = registre.join(sous);
             if !self.dossier_du_registre(&sous) {
                 continue;
@@ -708,11 +739,7 @@ impl Parcours {
         if vu {
             lu.paquets.sort();
             lu.paquets.dedup();
-            self.paquets = self.paquets.saturating_add(lu.paquets.len());
-            self.r.fichiers.push((registre.to_path_buf(), lu));
-            if self.paquets > PAQUETS_TOTAL_MAX {
-                self.r.coupee.get_or_insert(Coupure::Paquets(PAQUETS_TOTAL_MAX));
-            }
+            self.garder(registre.to_path_buf(), lu);
         }
     }
 }
@@ -736,6 +763,9 @@ pub(crate) fn extensions_avant(maison: &Path, echeance: Option<Instant>) -> Rech
         return p.r;
     }
     for (_, dossier) in EDITEURS {
+        if p.interrompu() {
+            break;
+        }
         let editeur = maison.join(dossier);
         // `~/.vscode` lié ailleurs (un gestionnaire de fichiers de configuration) : non suivi, nommé.
         if std::fs::symlink_metadata(&editeur).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -761,6 +791,9 @@ pub(crate) fn chercher_avant(
         return p.r;
     }
     for d in dossiers {
+        if p.interrompu() {
+            return p.r;
+        }
         p.chercher_sous(d);
     }
     if let Some(r) = registre {
@@ -1196,6 +1229,50 @@ mod tests {
         )));
     }
 
+    #[test]
+    fn solde_des_paquets_fichier_et_registre() {
+        let j = Jetable::nouveau("osv-solde-paquets");
+        let fichier = j.join("requirements.txt");
+        ecrire(&fichier, "alpha==1\nbeta==2\n");
+        ecrire(&j.join("cache/index.crates.io-0000/alpha-1.0.0.crate"), "");
+        ecrire(&j.join("cache/index.crates.io-0000/beta-1.0.0.crate"), "");
+        for registre in [true, false] {
+            for solde in [1, 2, 0] {
+                let mut p = Parcours::nouveau(Instant::now().checked_add(DUREE_MAX));
+                p.paquets = PAQUETS_TOTAL_MAX - solde;
+                if registre {
+                    p.registre(&j);
+                } else {
+                    p.lire_fichier(fichier.clone(), Sorte::Requirements);
+                }
+                assert_eq!(p.paquets, PAQUETS_TOTAL_MAX);
+                let source = if registre { j.to_path_buf() } else { fichier.clone() };
+                assert_eq!(p.r.partiel, (solde < 2).then_some((source, 2 - solde)));
+                let retenus: Vec<_> = p.r.fichiers.iter().flat_map(|(_, l)| &l.paquets).collect();
+                assert_eq!(retenus.len(), solde);
+                if solde > 0 {
+                    assert_eq!(retenus[0].nom, "alpha");
+                }
+                assert_eq!(p.r.coupee, (solde < 2).then_some(Coupure::Paquets(PAQUETS_TOTAL_MAX)));
+            }
+        }
+    }
+
+    #[test]
+    fn delai_avant_un_dossier_vide() {
+        let j = Jetable::nouveau("osv-delai-vide");
+        let passe = Instant::now().checked_sub(Duration::from_secs(1));
+        let r = chercher_avant(&[j.to_path_buf()], &[], None, passe);
+        assert_eq!(r.coupee, Some(Coupure::Duree));
+        assert_eq!(r.dossiers, Vec::<PathBuf>::new());
+        assert_eq!(chercher_avant(&[], &[], Some(&j), passe).coupee, Some(Coupure::Duree));
+        assert_eq!(
+            chercher_avant(&[], &[], Some(&j.join("absent")), passe).coupee,
+            Some(Coupure::Duree)
+        );
+        assert_eq!(extensions_avant(&j, passe).coupee, Some(Coupure::Duree));
+    }
+
     /// Les paquets gardés en tout sont bornés : un dépôt aux verrous démesurés arrête la recherche, et c'est dit.
     #[test]
     fn paquets_bornes_en_tout() {
@@ -1212,6 +1289,10 @@ mod tests {
         let r = chercher(&[j.to_path_buf()], &[], None);
         assert_eq!(r.coupee, Some(Coupure::Paquets(PAQUETS_TOTAL_MAX)));
         assert!(r.fichiers.len() < n);
+        assert_eq!(
+            r.fichiers.iter().map(|(_, lu)| lu.paquets.len()).sum::<usize>(),
+            PAQUETS_TOTAL_MAX
+        );
     }
 
     const MANIFESTE: &str = r#"{"publisher":"editeur-invente","name":"ext-inventee","version":"1.0.0"}"#;
