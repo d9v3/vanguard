@@ -194,6 +194,13 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
+    // Le chemin doit passer la première garde pour éprouver réellement la lecture de l'empreinte.
+    const PROGRAMME: &str = if cfg!(windows) {
+        r"C:\Outils\vanguard.exe"
+    } else {
+        "/opt/v/vanguard"
+    };
+
     fn lire(a: &[&str]) -> Result<Options, String> {
         options(a.iter().map(std::ffi::OsString::from))
     }
@@ -222,21 +229,23 @@ mod tests {
         assert!(lire(&["audit"]).is_err());
         assert!(lire(&["--commande", "x"]).is_err());
         // Le programme à lancer : un chemin absolu, une seule fois, avec son empreinte.
+        #[cfg(windows)]
+        assert!(lire(&["--vanguard", "/opt/v/vanguard", "--empreinte-vanguard", EMPREINTE]).is_err());
         assert_eq!(
-            lire(&["--vanguard", "/opt/v/vanguard", "--empreinte-vanguard", EMPREINTE])
+            lire(&["--vanguard", PROGRAMME, "--empreinte-vanguard", EMPREINTE])
                 .unwrap()
                 .vanguard
                 .as_deref(),
-            Some(std::path::Path::new("/opt/v/vanguard"))
+            Some(std::path::Path::new(PROGRAMME))
         );
         assert!(lire(&["--vanguard", "--empreinte-vanguard", EMPREINTE]).is_err());
         assert!(lire(&["--vanguard", "vanguard", "--empreinte-vanguard", EMPREINTE]).is_err());
         assert!(
             lire(&[
                 "--vanguard",
-                "/a/vanguard",
+                PROGRAMME,
                 "--vanguard",
-                "/b/vanguard",
+                PROGRAMME,
                 "--empreinte-vanguard",
                 EMPREINTE
             ])
@@ -252,19 +261,19 @@ mod tests {
     /// sa seule foi.
     #[test]
     fn l_empreinte_de_vanguard_va_avec_son_chemin() {
-        let o = lire(&["--vanguard", "/opt/v/vanguard", "--empreinte-vanguard", EMPREINTE]).unwrap();
+        let o = lire(&["--vanguard", PROGRAMME, "--empreinte-vanguard", EMPREINTE]).unwrap();
         let mut attendue = [0u8; 32];
         for (i, o) in attendue.iter_mut().enumerate() {
             *o = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef][i % 8];
         }
         assert_eq!(o.empreinte, Some(attendue));
         // Absente.
-        assert!(lire(&["--vanguard", "/opt/v/vanguard"]).is_err(), "sans empreinte");
-        assert!(lire(&["--vanguard", "/opt/v/vanguard", "--empreinte-vanguard"]).is_err());
+        assert!(lire(&["--vanguard", PROGRAMME]).is_err(), "sans empreinte");
+        assert!(lire(&["--vanguard", PROGRAMME, "--empreinte-vanguard"]).is_err());
         // Seule.
         assert!(lire(&["--empreinte-vanguard", EMPREINTE]).is_err(), "sans --vanguard");
         // Mal formée : trop courte, trop longue, en majuscules, un signe qui n'est pas un chiffre, vide.
-        let v = |e: &str| lire(&["--vanguard", "/opt/v/vanguard", "--empreinte-vanguard", e]);
+        let v = |e: &str| lire(&["--vanguard", PROGRAMME, "--empreinte-vanguard", e]);
         assert!(v(&EMPREINTE[..62]).is_err());
         assert!(v(&format!("{EMPREINTE}00")).is_err());
         assert!(v(&EMPREINTE.to_uppercase()).is_err());
@@ -275,7 +284,7 @@ mod tests {
         assert!(
             lire(&[
                 "--vanguard",
-                "/opt/v/vanguard",
+                PROGRAMME,
                 "--empreinte-vanguard",
                 EMPREINTE,
                 "--empreinte-vanguard",
