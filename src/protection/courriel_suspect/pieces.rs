@@ -6,7 +6,7 @@
 
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::Signe;
 use super::corps::Svg;
@@ -240,8 +240,8 @@ pub(crate) fn juger(nom: &str, type_declare: &str, contenu: &[u8]) -> (Vec<Signe
         signes.push((
             Niveau::Eleve,
             trf!(
-                "{qui} : image SVG qui contient du script ; ouverte, elle s'exécute dans le navigateur.",
-                "{qui}: SVG image containing script; once opened, it runs in the browser."
+                "{qui} : cette image SVG peut contenir du code actif. Ne l'ouvrez pas dans un navigateur.",
+                "{qui}: this SVG image may contain active code. Do not open it in a browser."
             ),
         ));
     } else if jugee == Some(Some(Svg::Declarations)) {
@@ -580,8 +580,8 @@ fn regarder_le_zip(contenu: &[u8], montre: &str, signes: &mut Vec<Signe>, manque
         signes.push((
             pire,
             trf!(
-                "{montre} contient un programme ou un raccourci : {}.",
-                "{montre} contains a program or a shortcut: {}.",
+                "{montre} contient au moins un fichier à risque (programme possible ou nom suspect). Fichiers concernés : {}.",
+                "{montre} contains at least one risky file (possible program or suspicious name). Files involved: {}.",
                 crate::ui::resume(&dangereux, 3, ", ")
             ),
         ));
@@ -634,12 +634,14 @@ fn signes_pdf(o: &[u8], montre: &str) -> Vec<Signe> {
     signes
 }
 
-/// Le dossier jetable des pièces, effacé quand il sort de portée, même sur erreur ou panique.
-struct Jetable(PathBuf);
+/// Secours en cas de panique ou d'échec du nettoyage explicite. Ne plus toucher au nom une fois libéré.
+struct Jetable<'a>(Option<&'a Path>);
 
-impl Drop for Jetable {
+impl Drop for Jetable<'_> {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if let Some(dossier) = self.0 {
+            let _ = std::fs::remove_dir_all(dossier);
+        }
     }
 }
 
@@ -665,16 +667,29 @@ fn ecrire(chemin: &Path, contenu: &[u8]) -> std::io::Result<()> {
 }
 
 /// Passe les pièces (au plus `MOTEURS_MAX`) à `examiner`, chacune écrite dans le dossier jetable `dossier` (créé par
-/// l'appelant, effacé ici). `examiner` rend le verdict de chaque moteur ; les tests le remplacent par un faux.
+/// l'appelant, effacé ici). Une erreur signifie que la suppression des copies n'a pas pu être confirmée.
 pub(crate) fn passer_aux_moteurs(
-    dossier: PathBuf,
+    dossier: &Path,
     pieces: &mut [Piece],
     contenus: &[&[u8]],
     examiner: &mut dyn FnMut(&Path) -> Vec<(String, Examen)>,
-) {
-    let jetable = Jetable(dossier);
+) -> std::io::Result<()> {
+    analyser_copies(dossier, pieces, contenus, examiner, Path::try_exists, |d| {
+        std::fs::remove_dir_all(d)
+    })
+}
+
+fn analyser_copies(
+    dossier: &Path,
+    pieces: &mut [Piece],
+    contenus: &[&[u8]],
+    examiner: &mut dyn FnMut(&Path) -> Vec<(String, Examen)>,
+    etat: impl Fn(&Path) -> std::io::Result<bool>,
+    nettoyer: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut jetable = Jetable(Some(dossier));
     for (rang, (piece, contenu)) in pieces.iter_mut().zip(contenus).enumerate().take(MOTEURS_MAX) {
-        let chemin = jetable.0.join(nom_disque(rang, &piece.nom));
+        let chemin = dossier.join(nom_disque(rang, &piece.nom));
         if let Err(e) = ecrire(&chemin, contenu) {
             piece.moteurs.push((
                 tr!("Écriture", "Writing").into(),
@@ -685,17 +700,34 @@ pub(crate) fn passer_aux_moteurs(
             ));
             continue;
         }
-        // L'antivirus du système (Defender) retire à la volée ce qu'il reconnaît : la pièce a disparu, c'est un verdict.
-        if !chemin.exists() {
+        // La disparition peut venir de l'antivirus, mais seule sa réponse fait foi. Une erreur de statut
+        // ne prouve même pas que la copie a disparu. Dans les deux cas, ne rien ouvrir et signaler le manque.
+        let incident = match etat(&chemin) {
+            Ok(true) => None,
+            Ok(false) => Some(tr!(
+                "La copie a disparu avant l'analyse. Cause inconnue.",
+                "The copy disappeared before the scan. The cause is unknown."
+            )),
+            Err(_) => Some(tr!(
+                "Le statut de la copie est inaccessible avant l'analyse.",
+                "The copy's status could not be checked before the scan."
+            )),
+        };
+        if let Some(raison) = incident {
+            piece.signes.push((Niveau::Moyen, raison.into()));
             piece.moteurs.push((
-                tr!("Antivirus", "Antivirus").into(),
-                Examen::Trouve(vec![tr!("retiré dès l'écriture", "removed as soon as written").into()]),
+                tr!("Analyse de la pièce jointe", "Attachment scan").into(),
+                Examen::Impossible(tr!("copie indisponible", "copy unavailable").into()),
             ));
             continue;
         }
         piece.moteurs = examiner(&chemin);
+        // Retirer la copie dès que possible. Si elle est encore verrouillée, le nettoyage final la reprend.
         let _ = std::fs::remove_file(&chemin);
     }
+    nettoyer(dossier)?;
+    jetable.0 = None;
+    Ok(())
 }
 
 /// Les vrais moteurs : celui de Vanguard (`yara::examiner` → `moteur::examiner`), puis l'antivirus. Un antivirus absent ou coupé n'est demandé qu'une fois : sa
@@ -848,7 +880,15 @@ mod tests {
             let z = zip(&[("lisez-moi.txt", b"x", false), (nom, b"y", false)]);
             let (s, _) = juger("documents.zip", "application/zip", &z);
             assert_eq!(pire(&s), Some(niveau), "{nom:?} : {s:?}");
-            assert!(s.iter().any(|(_, t)| t.contains("contient")), "{nom:?} : {s:?}");
+            assert!(
+                s.iter()
+                    .any(|(n, t)| *n == niveau && t.contains(tr!("nom suspect", "suspicious name"))),
+                "{nom:?} : {s:?}"
+            );
+            assert!(
+                !s.iter()
+                    .any(|(_, t)| t.contains(tr!("contient un programme", "contains a program")))
+            );
             // Le nom montré, lui, est désamorcé.
             assert!(
                 s.iter()
@@ -908,6 +948,10 @@ mod tests {
     #[test]
     fn repertoire_central_leurre() {
         let z = zip(&[("lisez-moi.txt", b"x", false), ("scan.js", b"y", false)]);
+        let (temoin, manques) = juger("documents.zip", "application/zip", &z);
+        let motif = tr!("précédée", "preceded");
+        assert_eq!(manques, Vec::<String>::new());
+        assert!(!temoin.iter().any(|(_, t)| t.contains(motif)));
         let fin = z.len() - 22;
         // Position du répertoire déplacée vers l'avant : les positions écrites ne désignent plus l'archive.
         let mut o = z.clone();
@@ -915,8 +959,8 @@ mod tests {
         o[fin + 16..fin + 20].copy_from_slice(&(debut - 10).to_le_bytes());
         let (s, manques) = juger("documents.zip", "application/zip", &o);
         assert!(
-            s.iter().any(|(n, _)| *n == Niveau::Moyen) || !manques.is_empty(),
-            "position : {s:?}"
+            s.iter().any(|(n, t)| *n == Niveau::Moyen && t.contains(motif)) && !manques.is_empty(),
+            "position : {s:?} {manques:?}"
         );
         // Position au-delà : le répertoire ne se lit pas où il est dit.
         let mut o = z.clone();
@@ -1197,9 +1241,12 @@ mod tests {
     fn svg_script_dans_un_cdata() {
         let image =
             "<svg xmlns=\"http://www.w3.org/2000/svg\"><text><![CDATA[<script>alert(1)</script>]]></text></svg>";
-        assert_eq!(
-            pire(&juger("", "image/svg+xml", image.as_bytes()).0),
-            Some(Niveau::Eleve)
+        let (signes, _) = juger("", "image/svg+xml", image.as_bytes());
+        assert_eq!(pire(&signes), Some(Niveau::Eleve));
+        assert!(
+            signes
+                .iter()
+                .any(|(_, t)| t.contains(tr!("peut contenir", "may contain")))
         );
     }
 
@@ -1380,6 +1427,88 @@ mod tests {
     }
 
     #[test]
+    fn copie_disparue_ou_statut_refuse() {
+        for absente in [true, false] {
+            let dossier = crate::protection::isoler::dossier_jetable().unwrap();
+            let mut pieces = [piece("a.txt"), piece("b.txt")];
+            let mut appels = Vec::new();
+            let etat = |chemin: &Path| {
+                if chemin.ends_with("piece-01.txt") {
+                    if !absente {
+                        return Err(std::io::ErrorKind::PermissionDenied.into());
+                    }
+                    std::fs::remove_file(chemin).unwrap();
+                }
+                chemin.try_exists()
+            };
+            analyser_copies(
+                &dossier,
+                &mut pieces,
+                &[b"a", b"b"],
+                &mut |chemin| {
+                    appels.push(std::fs::read(chemin).unwrap());
+                    vec![("Moteur".into(), Examen::Sain)]
+                },
+                etat,
+                |d| std::fs::remove_dir_all(d),
+            )
+            .unwrap();
+            assert_eq!(appels, [b"b"]);
+            assert!(matches!(pieces[0].moteurs.as_slice(), [(_, Examen::Impossible(_))]));
+            let motif = if absente {
+                tr!("disparu", "disappeared")
+            } else {
+                tr!("statut", "status")
+            };
+            assert!(
+                pieces[0]
+                    .signes
+                    .iter()
+                    .any(|(n, t)| *n == Niveau::Moyen && t.contains(motif))
+            );
+            assert!(matches!(pieces[1].moteurs.as_slice(), [(_, Examen::Sain)]));
+            let mut c = super::super::Constats {
+                pieces: pieces.into(),
+                ..super::super::Constats::default()
+            };
+            super::super::manques_des_moteurs(&mut c, &Ok(()));
+            assert_eq!(c.pire(), Some(Niveau::Moyen));
+            assert_eq!(c.manques, [tr!("Analyse de la pièce jointe", "Attachment scan")]);
+            assert!(!dossier.try_exists().unwrap());
+        }
+    }
+
+    #[test]
+    fn nettoyage_non_confirme() {
+        let dossier = crate::protection::isoler::dossier_jetable().unwrap();
+        let mut pieces = [piece("a.txt")];
+        let resultat = analyser_copies(
+            &dossier,
+            &mut pieces,
+            &[b"a"],
+            &mut |chemin| {
+                // Un résidu dans le dossier rend le nettoyage de secours observable.
+                std::fs::write(chemin.with_extension("reste"), b"reste").unwrap();
+                vec![("Moteur".into(), Examen::Impossible("indisponible".into()))]
+            },
+            Path::try_exists,
+            |_| Err(std::io::ErrorKind::PermissionDenied.into()),
+        );
+        assert_eq!(resultat.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(!dossier.try_exists().unwrap());
+    }
+
+    #[test]
+    fn ecriture_refusee_nettoyee() {
+        let dossier = crate::protection::isoler::dossier_jetable().unwrap();
+        std::fs::write(dossier.join("piece-01.txt"), b"avant").unwrap();
+        let mut pieces = [piece("a.txt")];
+        passer_aux_moteurs(&dossier, &mut pieces, &[b"a"], &mut |_| panic!("aucun appel")).unwrap();
+        assert!(matches!(pieces[0].moteurs.as_slice(), [(_, Examen::Impossible(_))]));
+        assert!(!dossier.try_exists().unwrap());
+    }
+
+    #[test]
     fn pieces_ecrites_a_l_abri() {
         let dossier = crate::protection::isoler::dossier_jetable().unwrap();
         let garde = dossier.clone();
@@ -1395,7 +1524,7 @@ mod tests {
             }
             vec![("YARA".to_string(), Examen::Sain)]
         };
-        passer_aux_moteurs(dossier.clone(), &mut pieces, &[b"x", b"y", b"%PDF"], &mut faux);
+        passer_aux_moteurs(&dossier, &mut pieces, &[b"x", b"y", b"%PDF"], &mut faux).unwrap();
         // Jamais le nom de l'expéditeur : seule son extension, réduite à des lettres et des chiffres, est gardée.
         assert_eq!(vus[0].file_name().unwrap(), "piece-01.bashrc");
         assert_eq!(vus[1].file_name().unwrap(), "piece-02.bin");
