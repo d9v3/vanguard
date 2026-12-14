@@ -454,9 +454,13 @@ fn relever_ecran() -> (Releve, Option<Duration>) {
     if let Some(ind) = &ind {
         match crate::protection::sortantes::connexions_vues() {
             Some(c) => {
-                r.verifies = r.verifies.saturating_add(1);
-                r.connexions_lues = true;
-                connexions_espions(&mut r, ind, &c);
+                if let Some(raison) = c.reserve() {
+                    r.non_verifie(raison);
+                } else {
+                    r.verifies = r.verifies.saturating_add(1);
+                    r.connexions_lues = true;
+                }
+                connexions_espions(&mut r, ind, &c.lignes);
             }
             None => r.non_verifie(tr!("connexions illisibles", "connections unreadable")),
         }

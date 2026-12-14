@@ -36,18 +36,22 @@ pub(super) fn resultat(r: &Releve, a: &Analyse, debut: Debut) -> Resultat {
                 "this computer's connections cannot be read"
             ),
         )),
-        Some(connexions) if connexions.is_empty() => {
-            verifies = verifies.saturating_add(1);
-            constats.push(ok(
-                CAT,
-                crate::tr!(
-                    "Aucune connexion vers Internet en ce moment.",
-                    "No connection to the Internet right now."
-                ),
-            ));
-        }
-        Some(_) => {
-            verifies = verifies.saturating_add(1);
+        Some(tables) => {
+            if let Some(raison) = tables.reserve() {
+                non_verifies.push(raison);
+            } else {
+                verifies = verifies.saturating_add(1);
+                if tables.lignes.is_empty() {
+                    constats.push(ok(
+                        CAT,
+                        crate::tr!(
+                            "Aucune connexion vers Internet en ce moment.",
+                            "No connection to the Internet right now."
+                        ),
+                    ));
+                }
+            }
+            // Une table manquante ne dédouane jamais les lignes d'une autre.
             constats.extend(programmes(a, &mut non_verifies));
             constats.extend(cachees(r, a, &mut non_verifies));
         }
@@ -70,7 +74,10 @@ pub(super) fn resultat(r: &Releve, a: &Analyse, debut: Debut) -> Resultat {
                 constats.extend(domaines_de_commande(r, noms));
             }
             match &r.urlhaus {
-                Some(Ok((hotes, _))) => {
+                Some(Ok((hotes, note))) => {
+                    if let Some(n) = note {
+                        non_verifies.push(crate::trf!("liste d'URLhaus : {n}", "URLhaus list: {n}"));
+                    }
                     verifies = verifies.saturating_add(1);
                     constats.extend(sites(noms, hotes));
                 }
@@ -83,7 +90,7 @@ pub(super) fn resultat(r: &Releve, a: &Analyse, debut: Debut) -> Resultat {
 }
 
 /// Un constat par programme : une alerte quand l'écran le marque à regarder de près (sa gravité, ses signes), sinon
-/// un « rien de suspect » ; sans son chemin, il n'est pas jugé et compte parmi les non vérifiés.
+/// un « rien de suspect » ; le chemin manquant est dit à part, même en cas d'alerte.
 fn programmes(a: &Analyse, non_verifies: &mut Vec<String>) -> Vec<Constat> {
     let mut constats = Vec::new();
     let mut sans_chemin = 0usize;
@@ -91,6 +98,9 @@ fn programmes(a: &Analyse, non_verifies: &mut Vec<String>) -> Vec<Constat> {
         let nom = &p.nom;
         let serveurs = &p.serveurs;
         let objet = Objet::de("programme", nom);
+        if p.chemin.is_none() {
+            sans_chemin = sans_chemin.saturating_add(1);
+        }
         if let Some(niveau) = p.pire {
             let signes: Vec<&str> = p
                 .signes
@@ -107,9 +117,7 @@ fn programmes(a: &Analyse, non_verifies: &mut Vec<String>) -> Vec<Constat> {
                 )
                 .avec_objet(objet),
             );
-        } else if p.chemin.is_none() {
-            sans_chemin = sans_chemin.saturating_add(1);
-        } else {
+        } else if p.chemin.is_some() {
             let n = p.connexions;
             constats.push(
                 ok(
@@ -125,8 +133,8 @@ fn programmes(a: &Analyse, non_verifies: &mut Vec<String>) -> Vec<Constat> {
     }
     if sans_chemin > 0 {
         non_verifies.push(crate::trf!(
-            "{sans_chemin} programme(s) dont le chemin est invisible sans droits d'administrateur : pas jugés",
-            "{sans_chemin} program(s) whose path is invisible without administrator rights: not judged"
+            "{sans_chemin} programme(s) dont le chemin n'a pas pu être vérifié",
+            "{sans_chemin} program(s) whose path could not be checked"
         ));
     }
     constats
@@ -247,7 +255,10 @@ mod tests {
         Releve {
             botnets: Botnets::default(),
             listes_absentes: Vec::new(),
-            connexions,
+            connexions: connexions.map(|lignes| super::super::Tables {
+                lignes,
+                manquantes: Vec::new(),
+            }),
             noms: HashMap::new(),
             montages: String::new(),
             memoire_dns: Err("réservé à root".into()),
@@ -287,6 +298,62 @@ mod tests {
         r.memoire_dns = Ok(vec!["exemple.org".into()]);
         let res = resultat(&r, &analyser(&r), debut());
         assert_eq!((res.verdict(), res.couverture.verifies), ("sain", 3));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn table_refusee_meme_apres_filtrage() {
+        let tables = super::super::connexions_linux(|p| match p {
+            "/proc/net/tcp6" => Err(std::io::ErrorKind::PermissionDenied.into()),
+            "/proc/net/tcp" => Ok("sl local_address rem_address st\n0: x 0100007F:01BB 01 0 0 0 0 0 42".into()),
+            _ => Ok("sl local_address rem_address st".into()),
+        })
+        .unwrap();
+        assert_eq!(tables.lignes.len(), 1);
+        let mut r = releve(None);
+        r.connexions = Some(super::super::vers_internet(tables));
+        r.botnets.domaines = Some(HashMap::new());
+        r.memoire_dns = Ok(vec!["exemple.org".into()]);
+        r.urlhaus = Some(Ok((std::collections::HashSet::new(), None)));
+        let res = resultat(&r, &analyser(&r), debut());
+        assert_eq!((res.verdict(), res.couverture.verifies), ("non-verifie", 2));
+        assert_eq!(res.constats.len(), 2);
+        assert!(res.couverture.non_verifies.iter().any(|n| n.contains("TCP IPv6")));
+        let serveur = "192.0.2.18".parse().unwrap();
+        r.botnets.feodo.insert(serveur);
+        r.connexions
+            .as_mut()
+            .unwrap()
+            .lignes
+            .push(Connexion::vers(serveur, 443));
+        let res = resultat(&r, &analyser(&r), debut());
+        assert_eq!((res.verdict(), res.couverture.verifies), ("probleme", 2));
+        assert!(res.couverture.non_verifies.iter().any(|n| n.contains("TCP IPv6")));
+    }
+
+    #[test]
+    fn chemin_invisible_meme_en_alerte() {
+        let serveur = "192.0.2.18".parse().unwrap();
+        let mut r = releve(Some(vec![Connexion {
+            programme: Some("exemple".into()),
+            ..Connexion::vers(serveur, 443)
+        }]));
+        r.botnets.feodo.insert(serveur);
+        r.memoire_dns = Ok(vec!["exemple.org".into()]);
+        let res = resultat(&r, &analyser(&r), debut());
+        assert_eq!(res.verdict(), "probleme");
+        assert_eq!(res.couverture.non_verifies.len(), 1);
+        assert!(res.couverture.non_verifies[0].contains("chemin"));
+    }
+
+    #[test]
+    fn age_urlhaus_au_rapport() {
+        let mut r = releve(Some(Vec::new()));
+        r.memoire_dns = Ok(vec!["exemple.org".into()]);
+        r.urlhaus = Some(Ok((std::collections::HashSet::new(), Some("âge incertain".into()))));
+        let res = resultat(&r, &analyser(&r), debut());
+        assert_eq!(res.verdict(), "non-verifie");
+        assert!(res.couverture.non_verifies.iter().any(|n| n.contains("âge incertain")));
     }
 
     #[test]
