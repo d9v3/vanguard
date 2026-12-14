@@ -12,6 +12,8 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 DEPOT=$PWD
 bash outils/essais-inventaire-iso.sh || exit 1
+bash outils/essais-verification-wim.sh || exit 1
+bash outils/essais-reference-ventoy.sh || exit 1
 
 if [[ -z ${ESSAIS_CLE_DEDANS:-} ]]; then
   # La raison d'un essai sauté en première ligne : verifier.sh la montre.

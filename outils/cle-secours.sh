@@ -181,6 +181,13 @@ a_install_wim() { # inventaire déjà contrôlé
   [[ $'\n'$1$'\n' == *$'\tsources/install.wim\n'* || $'\n'$1$'\n' == *$'/sources/install.wim\n'* ]]
 }
 
+# Les métadonnées du premier morceau ne garantissent pas la lecture des autres.
+verifier_morceaux() {
+  [[ -f $1/install.swm ]] || return 1
+  mkdir -p -- "$ETAT" || return 1
+  wimlib-imagex verify "$1/install.swm" --ref="$1/install*.swm" >>"$ETAT/wimlib.log" 2>&1
+}
+
 # Partition WIN11 comparée à l'image : chaque fichier (sauf install.wim) présent à la même taille, les morceaux .swm
 # à la taille préparée et lisibles par wimlib, le démarrage UEFI là, et rien au-delà de 4 Go (limite de FAT32).
 verifier_windows() { # point_de_montage image dossier_des_morceaux (facultatif)
@@ -227,8 +234,9 @@ verifier_windows() { # point_de_montage image dossier_des_morceaux (facultatif)
         echo "  ✖ WIN11 : les morceaux de install.wim ne sont pas ceux préparés"
         faux=1
       elif ! command -v wimlib-imagex >/dev/null; then
-        echo "  · WIN11 : ${#morceaux[@]} morceau(x) de install.wim ; wimlib absent, leur contenu n'est pas relu"
-      elif wimlib-imagex info "$win/sources/install.swm" >/dev/null 2>&1; then
+        echo "  ✖ WIN11 : wimlib absent, contenu des morceaux non vérifié"
+        faux=1
+      elif verifier_morceaux "$win/sources"; then
         echo "  ✔ WIN11 : install.wim en ${#morceaux[@]} morceau(x), lisible par wimlib"
       else
         echo "  ✖ WIN11 : wimlib ne relit pas sources/install.swm"
@@ -419,9 +427,16 @@ preparer_windows() { # dossier
   prep=$d/windows-${attendue:0:16}
   local inventaire
   inventaire=$(inventaire_windows "$iso") || erreur "inventaire de l’image de Windows impossible."
-  # Déjà prêt, sauf si l'image a un install.wim dont les morceaux manquent (préparation d'avant le correctif de
-  # a_install_wim, qui concluait à tort qu'il n'y en avait pas).
+  if a_install_wim "$inventaire" && ! command -v wimlib-imagex >/dev/null; then
+    erreur "wimlib absent, morceaux non vérifiés. Installer wimlib puis relancer."
+  fi
+  # Ancien cache marqué prêt sans aucun morceau : refaire le découpage.
+  # Un jeu de morceaux présent mais illisible reste disponible pour diagnostic.
   if [[ -f $prep/pret ]] && { ! a_install_wim "$inventaire" || compgen -G "$prep/install*.swm" >/dev/null; }; then
+    if a_install_wim "$inventaire"; then
+      verifier_morceaux "$prep" ||
+        erreur "morceaux de install.wim illisibles dans $prep (journal : $ETAT/wimlib.log). Écartez ce dossier puis relancez la préparation."
+    fi
     echo "$prep"
     return
   fi
@@ -430,15 +445,22 @@ preparer_windows() { # dossier
   trop=$(awk -F'\t' -v max="$FAT32_MAX" '$1 > max && $2 !~ /(^|\/)install\.wim$/ {print $2}' <<<"$inventaire") || erreur "tailles de l’image illisibles."
   [[ -z $trop ]] || erreur "l'image de Windows a un fichier de 4 Go ou plus, autre que install.wim : $trop
   (une image faite par l'outil de création de média a install.esd : prendre l'ISO de la page de Microsoft)."
-  rm -rf "$prep"
-  mkdir -p "$prep"
+  if [[ -e $prep ]]; then
+    [[ -d $prep && ! -L $prep ]] || erreur "cache Windows inattendu."
+    local ancien
+    ancien=$(mktemp -d "$d/windows-ancien.XXXXXXXX") || erreur "cache impossible à écarter."
+    mv -T -- "$prep" "$ancien/cache" || erreur "cache impossible à écarter."
+    echo "Ancien cache conservé dans $ancien/cache." >&2
+  fi
+  mkdir -- "$prep" || erreur "création du cache impossible."
   if a_install_wim "$inventaire"; then
     echo "Windows : install.wim découpé en morceaux de $MORCEAU_MIO Mio (quelques minutes)…" >&2
     7z e -y -o"$prep" "$iso" 'sources/install.wim' >/dev/null
     [[ -f $prep/install.wim ]] || erreur "install.wim ne s'extrait pas de l'image de Windows."
-    wimlib-imagex split "$prep/install.wim" "$prep/install.swm" "$MORCEAU_MIO" >&2
+    mkdir -p -- "$ETAT" || erreur "journal de wimlib inaccessible."
+    wimlib-imagex split "$prep/install.wim" "$prep/install.swm" "$MORCEAU_MIO" >>"$ETAT/wimlib.log" 2>&1 || erreur "découpage impossible (journal : $ETAT/wimlib.log)."
     rm -f "$prep/install.wim"
-    wimlib-imagex verify "$prep/install.swm" --ref="$prep/install*.swm" >&2 ||
+    verifier_morceaux "$prep" ||
       erreur "les morceaux de install.wim ne se relisent pas."
   fi
   touch "$prep/pret"
@@ -617,7 +639,9 @@ completer_windows() { # disque dossier
 }
 
 ecrire() { # disque dossier
-  local disque=$1 d=$2
+  local disque=$1 d=$2 ref_initiale
+  ref_initiale=$(reference_vtoyefi "$disque")
+  [[ -n $ref_initiale ]] || erreur "numéro de série absent ou inutilisable, aucun effacement."
   [[ -b $disque && $(lsblk -dno RM,TRAN "$disque" | tr -s ' ') == "1 usb" ]] ||
     erreur "$disque n'est pas une clé USB amovible : abandon."
   for outil in sfdisk mkfs.exfat mkfs.fat 7z gpg pkexec udisksctl; do
@@ -640,6 +664,7 @@ ecrire() { # disque dossier
   lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINTS "$disque"
   read -rp "Tout le contenu de $disque va être effacé. Taper EFFACER pour continuer : " reponse
   [[ $reponse == EFFACER ]] || exit 1
+  [[ $(reference_vtoyefi "$disque") == "$ref_initiale" ]] || erreur "numéro de série modifié."
   # Sauvegarde de ce qui est monté (la base donnees/ surtout), puis démontage. Sans ISO/ (une clé de secours déjà
   # faite y garde ~15 Go d'images, qui se retéléchargent), ni la partition WIN11, qui se refait, ni la MACOS d'une
   # clé écrite avant le retrait du Mac, qui disparaît.
@@ -659,13 +684,15 @@ ecrire() { # disque dossier
     udisksctl unmount -b "$part" >/dev/null 2>&1 || true
   done < <(lsblk -lnpo NAME "$disque" | tail -n +2)
   [[ -d $sauvegarde ]] && echo "Sauvegarde : $sauvegarde"
+  [[ $(reference_vtoyefi "$disque") == "$ref_initiale" ]] || erreur "numéro de série modifié."
   pkexec --keep-cwd "$PWD/outils/cle-secours.sh" --racine "$disque" "$(lsblk -dno SERIAL "$disque")" \
     "$octets" "$(realpath "$d")" "$windows"
   udevadm settle
   # Le démarrage que Ventoy vient d'écrire, depuis l'archive épinglée : sa référence (controler_vtoyefi).
-  local version_vt empreinte_vt
+  local version_vt empreinte_vt reference_ok=1
   read -r version_vt empreinte_vt <<<"$(vtoyefi_de "$disque")"
-  noter_vtoyefi "$disque" "$version_vt" "$empreinte_vt"
+  # La clé est déjà effacée. Finir de remettre les fichiers avant de signaler l’échec à l’appelant.
+  noter_vtoyefi "$disque" "$version_vt" "$empreinte_vt" || reference_ok=0
   local cle journal win
   cle=$(monter "$(partition "$disque" 1)") || erreur "partition VANGUARD impossible à monter."
   journal=$(monter "$(partition "$disque" 3)") || erreur "partition VANGUARDLOG impossible à monter."
@@ -700,6 +727,7 @@ ecrire() { # disque dossier
   fi
   sync
   # Une clé neuve, que l'auteur vient d'effacer : adoptée par cet ordinateur (deployer.sh refuse un jeton inconnu).
+  ((reference_ok)) || erreur "fichiers remis, référence VTOYEFI non confirmée. Clé non adoptée."
   outils/deployer.sh --accepter-cle "$cle"
   lsblk -o NAME,SIZE,FSTYPE,LABEL,PARTLABEL,MOUNTPOINTS "$disque"
 }
@@ -829,28 +857,56 @@ REFERENCES_VTOYEFI=$ETAT/vtoyefi
 SANS_VTOYEFI="SANS_VTOYEFI"
 reference_vtoyefi() { # disque : le chemin de sa référence, ou rien (numéro de série illisible)
   local serie
-  serie=$(lsblk -dno SERIAL "$1" 2>/dev/null | tr -cd 'A-Za-z0-9._-' || true)
-  [[ -n $serie ]] && echo "$REFERENCES_VTOYEFI/$serie"
+  serie=$(lsblk -dno SERIAL "$1" 2>/dev/null) || return 0
+  [[ $serie =~ ^[A-Za-z0-9._-]+$ && $serie != . && $serie != .. ]] && echo "$REFERENCES_VTOYEFI/$serie"
   return 0
 }
-noter_vtoyefi() { # disque version empreinte
+ecrire_reference() { # chemin contenu
+  local ref=$1 valeur=$2 tmp
+  mkdir -p "$REFERENCES_VTOYEFI" || return 1
+  tmp=$(mktemp "$REFERENCES_VTOYEFI/.reference.XXXXXXXX") || return 1
+  if printf '%s\n' "$valeur" >"$tmp" && printf '%s\n' "$valeur" | cmp -s - "$tmp" &&
+    mv -fT -- "$tmp" "$ref" && printf '%s\n' "$valeur" | cmp -s - "$ref"; then
+    return 0
+  fi
+  rm -f -- "$tmp"
+  return 1
+}
+noter_vtoyefi() { # disque version empreinte [référence déjà déterminée]
   local ref
-  ref=$(reference_vtoyefi "$1")
-  [[ -n $ref && -n $3 && $3 != illisible && $3 != absente && $3 != renommee ]] || return 0
-  mkdir -p "$REFERENCES_VTOYEFI" && printf '%s %s\n' "$2" "$3" >"$ref"
+  if (($# == 4)); then ref=$4; else ref=$(reference_vtoyefi "$1"); fi
+  if [[ -z $ref || -z $3 || $3 == illisible || $3 == absente || $3 == renommee ]]; then
+    echo "✖ Démarrage VTOYEFI : référence non enregistrée (série ou empreinte indisponible)." >&2
+    return 1
+  fi
+  ecrire_reference "$ref" "$2 $3" || {
+    echo "✖ Démarrage VTOYEFI : enregistrement de la référence non confirmé." >&2
+    return 1
+  }
 }
 controler_vtoyefi() { # disque version empreinte : 1 si elle a changé ou ne se lit plus (dit)
   local ref
   ref=$(reference_vtoyefi "$1")
   if [[ -z $ref ]]; then
-    echo "· Démarrage de la clé (VTOYEFI) : pas comparé (numéro de série de la clé illisible)."
-    return 0
+    echo "✖ Démarrage VTOYEFI : numéro de série absent ou inutilisable."
+    return 1
+  fi
+  if [[ -L $ref || ( -e $ref && ( ! -f $ref || ! -s $ref ) ) ]]; then
+    local conseil="Après vérification indépendante de la clé, lancer outils/cle-secours.sh --accepter-vtoyefi seulement si cet état est voulu."
+    if [[ -L $ref || ! -f $ref ]]; then conseil="Vérifier le chemin de référence et restaurer le fichier régulier depuis une sauvegarde fiable."; fi
+    echo "✖ Démarrage VTOYEFI : référence existante inutilisable. $conseil"
+    avertir "Clé VANGUARD : référence inutilisable" "$conseil"
+    return 1
   fi
   if [[ ($3 == illisible || $3 == absente || $3 == renommee) && ! -s $ref ]]; then
     echo "· Démarrage de la clé (VTOYEFI) : pas comparé (partition absente, renommée ou illisible, aucune référence ici)."
     return 0
   fi
-  if [[ $(cat "$ref") == "$SANS_VTOYEFI" ]]; then
+  local valeur=""
+  if [[ -s $ref ]]; then
+    valeur=$(cat "$ref") || { echo "✖ Démarrage VTOYEFI : référence illisible."; return 1; }
+  fi
+  if [[ $valeur == "$SANS_VTOYEFI" ]]; then
     if [[ $3 == absente ]]; then
       echo "· Démarrage de la clé (VTOYEFI) : pas de deuxième partition, comme accepté ici."
       return 0
@@ -889,12 +945,12 @@ dernière relève ici : rien ne dit qu'elle est intacte. Ne démarrez aucun ordi
 compris pourquoi."
     return 1
   fi
-  if [[ ! -s $ref ]]; then
-    noter_vtoyefi "$@"
+  if [[ ! -e $ref ]]; then
+    noter_vtoyefi "$@" "$ref" || return 1
     echo "· Démarrage de la clé (VTOYEFI) : première relève ici, prise pour référence (Ventoy $2)."
     return 0
   fi
-  if [[ $(cat "$ref") == "$2 $3" ]]; then
+  if [[ $valeur == "$2 $3" ]]; then
     echo "✔ Démarrage de la clé (VTOYEFI) identique à sa référence."
     return 0
   fi
@@ -919,13 +975,13 @@ si le contenu est voulu), ou refaites la clé."
   # Plus de deuxième partition : plus de démarrage à comparer. Retenu (pas effacé) : une VTOYEFI qui revient alerte
   # au lieu d'être prise pour une première relève.
   if [[ $empreinte == absente && -n $ref ]]; then
-    [[ -s $ref ]] || erreur "VTOYEFI introuvable sur la clé, et aucune référence ici : rien à faire."
-    mkdir -p "$REFERENCES_VTOYEFI" && printf '%s\n' "$SANS_VTOYEFI" >"$ref"
+    [[ -f $ref && ! -L $ref ]] || erreur "VTOYEFI introuvable sur la clé, et aucune référence ici : rien à faire."
+    ecrire_reference "$ref" "$SANS_VTOYEFI" || erreur "référence de démarrage non confirmée."
     echo "✔ Plus de partition VTOYEFI sur la clé : c'est retenu ici. Si une VTOYEFI y revient, elle sera signalée."
     return 0
   fi
   [[ $empreinte != illisible && $empreinte != absente && -n $ref ]] || erreur "VTOYEFI illisible : rien n'est noté."
-  noter_vtoyefi "$disque" "$version" "$empreinte"
+  noter_vtoyefi "$disque" "$version" "$empreinte" "$ref" || return 1
   echo "✔ Démarrage de la clé (VTOYEFI, Ventoy $version) pris pour référence."
 }
 
@@ -1132,7 +1188,12 @@ ventoy_maj() { # disque serie octets (facultatifs : la clé branchée, relevée 
   echo "Ventoy lu sur la clé après la mise à jour : ${apres:-pas lu}." | tee -a "$journal"
   if ((code == 0)) && [[ $apres == "$VENTOY" ]]; then
     # Ce que la partie root vient d'écrire, depuis l'archive épinglée : la nouvelle référence du démarrage.
-    noter_vtoyefi "$disque" "$apres" "$empreinte_apres"
+    if ! noter_vtoyefi "$disque" "$apres" "$empreinte_apres"; then
+      local conseil="Vérifier les droits et la place disponible dans $REFERENCES_VTOYEFI. Après contrôle indépendant du démarrage, lancer outils/cle-secours.sh --accepter-vtoyefi si le changement est voulu."
+      echo "✖ Ventoy mis à jour, référence non confirmée. $conseil" | tee -a "$journal" >&2
+      avertir "Clé VANGUARD : référence non confirmée" "$conseil"
+      return 1
+    fi
     echo "✔ Ventoy $VENTOY sur la clé ; rien n'a été effacé." | tee -a "$journal"
     avertir "Clé VANGUARD : Ventoy $VENTOY installé" "Rien n'a été effacé. Journal : $journal"
     return 0
