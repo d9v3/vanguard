@@ -341,8 +341,9 @@ version = "0.7.0"
 criteria = "safe-to-run"
 
 [[exemptions.ecdsa]]
-version = "0.17.0"
+version = "0.17.1"
 criteria = "safe-to-run"
+notes = "Dépendance des essais YARA. Corrige RUSTSEC-2026-0675 et remplace la 0.17.0 retirée. En attente de relecture importée pour cette version."
 
 [[exemptions.ed25519]]
 version = "3.0.0"
@@ -357,8 +358,9 @@ version = "1.19.0"
 criteria = "safe-to-run"
 
 [[exemptions.elliptic-curve]]
-version = "0.14.1"
+version = "0.14.3"
 criteria = "safe-to-run"
+notes = "Les essais YARA passent à ecdsa 0.17.1 pour RUSTSEC-2026-0675. Il lui faut au moins elliptic-curve 0.14.2. En attente de relecture importée pour la 0.14.3."
 
 [[exemptions.equivalent]]
 version = "1.0.3"
@@ -1005,16 +1007,19 @@ version = "2.17.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.serde]]
-version = "1.0.229"
+version = "1.0.230"
 criteria = "safe-to-deploy"
+notes = "Remplace la 1.0.229 retirée du registre. Les relectures importées ne couvrent pas encore serde 1.0.230. Exemption limitée à ce numéro, à retirer dès que la relecture est disponible."
 
 [[exemptions.serde_core]]
-version = "1.0.229"
+version = "1.0.230"
 criteria = "safe-to-deploy"
+notes = "Remplace la 1.0.229 retirée du registre. Les relectures importées ne couvrent pas encore serde_core 1.0.230. Exemption limitée à ce numéro, à retirer dès que la relecture est disponible."
 
 [[exemptions.serde_derive]]
-version = "1.0.229"
+version = "1.0.230"
 criteria = "safe-to-deploy"
+notes = "Remplace la 1.0.229 retirée du registre. Les relectures importées ne couvrent pas encore serde_derive 1.0.230. Exemption limitée à ce numéro, à retirer dès que la relecture est disponible."
 
 [[exemptions.serde_json]]
 version = "1.0.157"
