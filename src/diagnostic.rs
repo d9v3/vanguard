@@ -182,7 +182,7 @@ mod systeme {
     /// (format ou droits que la lecture native ne prend pas). `None` : le journal du système ne se lit pas.
     fn sources_des_erreurs() -> Option<Vec<String>> {
         if let Some(entrees) = crate::machine::linux::journal_systemd::erreurs_du_demarrage() {
-            return Some(entrees.iter().filter_map(source_entree).collect());
+            return Some(entrees.iter().map(source_entree).collect());
         }
         let j = journal_systeme_lisible()
             .then(|| sortie("journalctl", &["-b", "-p", "err", "-q", "--no-pager", "-o", "short"]))
@@ -192,21 +192,33 @@ mod systeme {
 
     /// Le nom qu'affiche journalctl pour une entrée : celui que le programme s'est donné (SYSLOG_IDENTIFIER), sinon
     /// celui du processus ; lu prêt à montrer, comme `source_journal`.
-    pub(super) fn source_entree(e: &crate::machine::linux::journal_systemd::Entree) -> Option<String> {
-        let nom = e.champ("SYSLOG_IDENTIFIER").or_else(|| e.champ("_COMM"))?;
-        Some(affichable(nom.trim())).filter(|s| !s.is_empty())
+    pub(super) fn source_entree(e: &crate::machine::linux::journal_systemd::Entree) -> String {
+        // L'entrée est déjà une erreur. Un nom absent ne doit pas la faire disparaître du bilan.
+        let nom = ["SYSLOG_IDENTIFIER", "_COMM"]
+            .into_iter()
+            .filter_map(|champ| e.champ(champ))
+            .map(str::trim)
+            .find(|nom| !nom.is_empty())
+            .unwrap_or("?");
+        affichable(nom)
     }
 
     /// Source d'une ligne du journal (« Oct 17 15:29:32 portable `NetworkManager[1334]`: … » → « NetworkManager »). Une
     /// ligne en retrait continue l'entrée d'avant (la pile d'un programme planté) : elle n'en est pas une autre. Tout
     /// programme choisit le nom sous lequel il écrit au journal : lu prêt à montrer.
     pub(super) fn source_journal(l: &str) -> Option<String> {
-        if l.starts_with(char::is_whitespace) {
+        if l.is_empty() || l.starts_with(char::is_whitespace) {
             return None;
         }
-        let apres_hote = l.splitn(5, ' ').nth(4)?;
-        let source = apres_hote.split(':').next()?;
-        Some(affichable(source.split('[').next()?.trim())).filter(|s| !s.is_empty())
+        let nom = l
+            .splitn(5, ' ')
+            .nth(4)
+            .unwrap_or_default()
+            .split([':', '['])
+            .next()
+            .unwrap_or_default()
+            .trim();
+        Some(affichable(if nom.is_empty() { "?" } else { nom }))
     }
 
     /// Le nom d'une carte graphique comme le donnait `lspci -mm` : le fabricant, puis la puce. Les deux viennent de
@@ -235,7 +247,13 @@ mod systeme {
     /// Programmes plantés d'après `coredumpctl list` : le nom du programme, à la fin du chemin de la colonne EXE. Ce
     /// chemin peut contenir des espaces (« …/common/Hollow Knight/hollow_knight ») : il va du premier mot qui
     /// commence par « / » jusqu'à la colonne SIZE, la dernière quand l'en-tête l'annonce (systemd 248 et plus).
+    #[cfg(test)]
     pub(super) fn programmes_coredumpctl(texte: &str) -> Vec<String> {
+        plantages_coredumpctl(texte).into_iter().map(|(nom, _)| nom).collect()
+    }
+
+    /// Lire le programme et le numéro sur la même ligne, même quand EXE vaut « n/a ».
+    pub(super) fn plantages_coredumpctl(texte: &str) -> Vec<(String, Option<u32>)> {
         let taille_en_fin = texte
             .lines()
             .find(|l| l.split_whitespace().next() == Some("TIME"))
@@ -243,26 +261,21 @@ mod systeme {
         texte
             .lines()
             .filter_map(|l| {
-                let exe = l[(l.find(" /")?).saturating_add(1)..].trim_end();
+                // Après l'heure vient le fuseau, en un mot, puis le numéro.
+                let mut mots = l.split_whitespace().skip_while(|m| m.matches(':').count() != 2).skip(2);
+                let pid = mots.next().and_then(|p| p.parse().ok());
+                let Some(debut) = l.find(" /") else {
+                    // UID, GID, signal, état du vidage, puis EXE.
+                    return (mots.nth(4) == Some("n/a")).then(|| ("?".to_string(), pid));
+                };
+                let exe = l[debut.saturating_add(1)..].trim_end();
                 let exe = match exe.rsplit_once(char::is_whitespace) {
                     Some((chemin, _)) if taille_en_fin => chemin.trim_end(),
                     _ => exe,
                 };
-                Some(affichable(exe.rsplit('/').next().unwrap_or(exe)))
+                Some((affichable(exe.rsplit('/').next().unwrap_or(exe)), pid))
             })
             .collect()
-    }
-
-    /// Les plantages d'après `coredumpctl list` : (programme, numéro du processus). Le numéro suit l'heure et
-    /// le fuseau (« Tue 2026-10-20 21:11:28 EDT 9543 … »). Sans numéro lisible, le plantage compte quand même.
-    pub(super) fn plantages_coredumpctl(texte: &str) -> Vec<(String, Option<u32>)> {
-        let noms = programmes_coredumpctl(texte);
-        let pids = texte.lines().filter(|l| l.contains(" /")).map(|l| {
-            // Après l'heure vient le fuseau, en un mot, puis le numéro.
-            let mut mots = l.split_whitespace().skip_while(|m| m.matches(':').count() != 2).skip(2);
-            mots.next().and_then(|m| m.parse().ok())
-        });
-        noms.into_iter().zip(pids).collect()
     }
 
     /// Où systemd-coredump range les vidages de mémoire des programmes plantés.
@@ -1175,13 +1188,18 @@ mod tests {
                 .collect(),
         };
         let piege = entree(&[("SYSLOG_IDENTIFIER", "\x1b]52;c;eA==\x07x"), ("_COMM", "kworker")]);
-        assert_eq!(systeme::source_entree(&piege).as_deref(), Some("�]52;c;eA==�x"));
+        assert_eq!(systeme::source_entree(&piege), "�]52;c;eA==�x");
+        assert_eq!(systeme::source_entree(&entree(&[("_COMM", "pipewire")])), "pipewire");
+        assert_eq!(systeme::source_entree(&entree(&[("_COMM", "  ")])), "?");
+        assert_eq!(systeme::source_entree(&entree(&[])), "?");
         assert_eq!(
-            systeme::source_entree(&entree(&[("_COMM", "pipewire")])).as_deref(),
-            Some("pipewire")
+            systeme::source_journal("Oct 17 14:42:05 portable : erreur").as_deref(),
+            Some("?")
         );
-        assert_eq!(systeme::source_entree(&entree(&[("_COMM", "  ")])), None);
-        assert_eq!(systeme::source_entree(&entree(&[])), None);
+        assert_eq!(
+            systeme::source_entree(&entree(&[("SYSLOG_IDENTIFIER", " "), ("_COMM", "essai")])),
+            "essai"
+        );
         let carte = crate::fiche::CartePci {
             fabricant: "Faux\x1b[2K".into(),
             puce: "Carte\u{2066}".into(),
@@ -1254,7 +1272,13 @@ mod tests {
         }
         assert_eq!(
             systeme::programmes_coredumpctl(&liste),
-            ["firefox", "hollow_knight", "jeu"]
+            ["firefox", "hollow_knight", "jeu", "?"]
+        );
+        let seul = systeme::plantages_coredumpctl(lignes[3]);
+        assert_eq!(seul, [("?".to_string(), Some(4243))]);
+        assert_eq!(
+            systeme::plantages_reunis(Some(vec![]), Some(seul)),
+            Some(vec!["?".to_string()])
         );
         let sans_taille = "TIME                            PID   UID   GID SIG COREFILE  EXE\n\
                            Sat 2021-05-01 10:00:00 UTC    1234  1000  1000  11 present   /opt/Mon Jeu/jeu\n";
