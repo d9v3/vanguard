@@ -1057,7 +1057,16 @@ pages_conformes() {
 }
 
 retirer_pages_precedentes() {
-  local code versions
+  local code versions depot
+  if [[ -n ${PREMIERE:-} && -z $PRECEDENTE && -n $PUBLIEE_SIGNEE ]]; then
+    # --premier seul ne prouve rien. Une page unique et courante dans chaque dépôt, ou avertir.
+    for depot in "$DEPOT_CODE" "$DEPOT_VERSIONS"; do
+      pages_stables "$depot" | jq -e --arg tag "$TAG" 'map(.tag_name) == [$tag]' >/dev/null || return 1
+      [[ $(gh release view -R "$depot" --json tagName -q .tagName || echo erreur) == "$TAG" ]] || return 1
+    done
+    echo "Première publication confirmée, aucune ancienne page à retirer."
+    return 0
+  fi
   [[ -n $PUBLIEE_SIGNEE && $PRECEDENTE =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && $TAG != "$PRECEDENTE" &&
     $(printf '%s\n' "$PRECEDENTE" "$TAG" | sort -V) == "$PRECEDENTE"$'\n'"$TAG" ]] || return 1
   [[ -n $AVANT_CODE && -n $AVANT_VERSIONS ]] || return 1
@@ -1167,6 +1176,6 @@ if ! gh release create "$TAG" --target "$COMPILE" --title "$NOM $VERSION" --note
   exit 4
 fi
 echo "Version $TAG publiée : $(gh release view "$TAG" --json url -q .url)"
-retirer_pages_precedentes || echo "⚠ Retrait des pages précédentes incomplet ou non confirmé. Vérifier les deux dépôts."
+retirer_pages_precedentes || echo "⚠ Retrait des pages précédentes incomplet ou non confirmé. Vérifier les deux dépôts avant la prochaine version. Plusieurs pages stables bloquent le retrait automatique."
 command -v notify-send >/dev/null &&
   notify-send -a Vanguard -i vanguard "$NOM $VERSION publiée sur GitHub" "Page de la version : les deux programmes, leurs empreintes et leurs nomenclatures." || true

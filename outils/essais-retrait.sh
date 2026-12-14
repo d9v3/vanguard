@@ -14,7 +14,12 @@ retirer_etiquette_precedente() { echo etiquette >>"$banc/actions"; }
 gh() {
   echo "$*" >>"$banc/appels"
   case "$1 $2" in
-    'release view') echo "$TAG" ;;
+    'release view')
+      if [[ -e $banc/autre || ( -e $banc/apres && -s $banc/actions && $4 == "$DEPOT_VERSIONS" ) ]]; then
+        echo v9.0.0
+      else
+        echo "$TAG"
+      fi ;;
     'api -X') echo "$3 $4" >>"$banc/actions"
       if [[ -e $banc/changement ]]; then echo '[]' >"$banc/code"; fi ;;
     'api repos/x/code/'*) cat "$banc/code" ;;
@@ -52,6 +57,22 @@ for depot in code versions; do
   done
   cp "$banc/$depot.apres" "$banc/$depot"
 done
+touch "$banc/autre"
+if retirer_pages_precedentes || [[ -s $banc/actions ]]; then echo "Dernière page différente ignorée"; exit 1; fi
+rm "$banc/autre"
+touch "$banc/apres"
+if retirer_pages_precedentes; then echo "Changement de dernière page ignoré"; exit 1; fi
+[[ $(cat "$banc/actions") == 'DELETE repos/x/versions/releases/22' ]]
+rm "$banc/apres"
+: >"$banc/actions"
+(
+  export PREMIERE=1 PRECEDENTE="" AVANT_CODE="" AVANT_VERSIONS=""
+  if retirer_pages_precedentes; then echo "Anciennes pages ignorées"; exit 1; fi
+  for depot in code versions; do jq '.[0:1]' "$banc/$depot.apres" >"$banc/$depot"; done
+  retirer_pages_precedentes || { echo "Première publication traitée comme une erreur"; exit 1; }
+  [[ ! -s $banc/actions ]]
+)
+for depot in code versions; do cp "$banc/$depot.apres" "$banc/$depot"; done
 touch "$banc/changement"
 if retirer_pages_precedentes; then echo "Recontrôle ignoré"; exit 1; fi
 [[ $(cat "$banc/actions") == 'DELETE repos/x/versions/releases/22' ]]
@@ -64,4 +85,4 @@ for depot in code versions; do
 done
 retirer_pages_precedentes || { echo "Retrait bloqué par les compteurs ou l’ordre"; exit 1; }
 diff -u <(printf '%s\n' 'DELETE repos/x/versions/releases/22' 'DELETE repos/x/code/releases/11' etiquette) "$banc/actions"
-echo "16 refus, recontrôle et retrait ciblé vérifiés"
+echo "18 refus, première publication, recontrôle et retrait ciblé vérifiés"
