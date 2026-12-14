@@ -220,6 +220,7 @@ pub(crate) const INVENTAIRE: &[FichierEtat] = &[
     // Les programmes suspendus (rappelés au bilan, resuspendus si ce compte en a les droits) et ceux sous surveillance
     // rapprochée (lus par le veilleur) : forgées, elles faisaient rappeler un autre programme, ou taire celui qu'on surveille.
     scelle(sceau::SUSPENDUS, "protection::blocage::suspension"),
+    local(sceau::VERROU_SUSPENDUS, "protection::blocage::suspension"),
     // Les programmes coupés du réseau (rappelés au bilan) : forgée, elle taisait un programme coupé.
     scelle(sceau::COUPURES, "protection::blocage::coupure"),
     scelle(sceau::SURVEILLES, "protection::blocage::surveiller"),
@@ -738,6 +739,7 @@ mod tests {
         ("appareils.verrou", "verrou, sans contenu"),
         ("appareils.lock", "verrou, sans contenu"),
         ("alertes.verrou", "verrou, sans contenu"),
+        (sceau::VERROU_SUSPENDUS, "verrou, sans contenu"),
         ("reglages.verrou", "verrou, sans contenu"),
         ("reglages.lock", "verrou, sans contenu"),
         (

@@ -57,35 +57,49 @@ pub(crate) struct Suspendu {
 struct Liste {
     #[serde(default)]
     suspendus: Vec<Suspendu>,
+    /// Inscrits avant le geste, retirés une fois son résultat enregistré. Ni reprise de groupe
+    /// ni nouvelle suspension automatique en cas d'interruption.
+    /// raccourci : une version plus ancienne ignore ces entrées et peut les perdre à sa prochaine
+    /// écriture, à revoir si plusieurs versions doivent partager le suivi.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    en_attente: Vec<Suspendu>,
 }
 
 /// Une liste qui ne compte pas : pourquoi, et ce qu'elle dit (sans foi : une liste changée hors de Vanguard ne fait
 /// jamais rien suspendre ni reprendre d'elle-même ; elle sert à nommer ses numéros).
 struct Refus {
-    raison: &'static str,
+    alteree: bool,
     dit: Vec<Suspendu>,
+}
+
+impl Refus {
+    fn raison(&self) -> &'static str {
+        if self.alteree { falsifiee() } else { illisible() }
+    }
 }
 
 /// La liste ; changée hors de Vanguard (ou acceptée sans sceau, ce fichier étant né avec eux) ou illisible : le refus.
 fn charger() -> Result<Liste, Refus> {
     use crate::sceau::Lecture;
-    let dit = |o: &[u8]| serde_json::from_slice::<Liste>(o).map_or_default(|l| l.suspendus);
+    let dit = |o: &[u8]| {
+        serde_json::from_slice::<Liste>(o).map_or_default(|l| l.suspendus.into_iter().chain(l.en_attente).collect())
+    };
     match crate::sceau::lire(crate::sceau::SUSPENDUS) {
         Lecture::Absent | Lecture::Inconnu => Ok(Liste::default()),
         Lecture::Intact(o) => serde_json::from_slice(&o).map_err(|_| Refus {
-            raison: illisible(),
+            alteree: false,
             dit: Vec::new(),
         }),
         Lecture::Adopte(o) | Lecture::Falsifie(Some(o)) => Err(Refus {
-            raison: falsifiee(),
+            alteree: true,
             dit: dit(&o),
         }),
         Lecture::Falsifie(None) => Err(Refus {
-            raison: falsifiee(),
+            alteree: true,
             dit: Vec::new(),
         }),
         Lecture::Illisible(_) => Err(Refus {
-            raison: illisible(),
+            alteree: false,
             dit: Vec::new(),
         }),
     }
@@ -103,6 +117,30 @@ fn illisible() -> &'static str {
         "la liste des programmes suspendus ne se lit plus",
         "the list of suspended programs can no longer be read"
     )
+}
+
+/// Le verrou des sceaux ne couvre qu'une écriture. Tenir celui de la liste depuis la lecture
+/// jusqu'au résultat empêche un bilan concurrent de rétablir une ancienne suspension.
+fn tenir() -> Result<crate::socle::Verrou, Echec> {
+    let dossier = crate::socle::dossier_local();
+    if !crate::socle::ecriture_sure(&dossier) {
+        return Err(Echec::ecriture(OU, &crate::sceau::dossier_d_un_autre()));
+    }
+    crate::socle::Verrou::prendre(
+        &dossier,
+        crate::sceau::VERROU_SUSPENDUS,
+        false,
+        crate::socle::ATTENTE_ECRITURE,
+    )
+    .map_err(|e| {
+        Echec::refuse(
+            OU,
+            trf!(
+                "liste des suspensions indisponible : {e}",
+                "suspension list unavailable: {e}"
+            ),
+        )
+    })
 }
 
 fn enregistrer(l: &Liste) -> std::io::Result<()> {
@@ -462,16 +500,8 @@ pub(crate) fn suspendre(
     if let Some(raison) = ordres::juger(&o, &juge) {
         return Err(Echec::refuse(OU, raison));
     }
-    // La liste pleine : la suspension est refusée plutôt que d'oublier en silence le plus ancien suspendu.
-    if charger().is_ok_and(|l| pleine(&l, pid)) {
-        return Err(Echec::refuse(
-            OU,
-            trf!(
-                "déjà {SUSPENDUS_MAX} programmes suspendus par Vanguard : reprenez-en un d'abord (vanguard blocage reprendre <PID>)",
-                "already {SUSPENDUS_MAX} programs suspended by Vanguard: resume one first (vanguard blocking resume <PID>)"
-            ),
-        ));
-    }
+    let _verrou = tenir()?;
+    let l = pour_suspension()?;
     let lu = lire(pid, chemin, avant);
     if lu == Lu::Gele {
         return Err(deja_gele(pid));
@@ -479,25 +509,59 @@ pub(crate) fn suspendre(
     // Repris en partie par un tiers (Windows) : seulement ses fils qui tournent, jamais un NtSuspendProcess empilé sur
     // les fils qui portent déjà une suspension (`comptes`). L'assistant élevé en décide de même de son côté.
     let premiere = lu != Lu::EnPartie;
-    let resultat = if lu != Lu::Illisible && sans_droits_de_plus(pid) {
-        suspendre_ici(pid, chemin, avant, premiere)
-    } else {
-        par_l_assistant(&o).and_then(|()| depart_apres_l_assistant(pid, chemin, avant))
-    };
-    crate::modele::journal::noter(evenement(source, &o, resultat.is_ok(), cle));
-    let d = resultat?;
-    retenir(Suspendu {
+    let s = Suspendu {
         pid,
-        depart: d,
+        depart: avant,
         chemin: chemin.to_string(),
         quoi: quoi.to_string(),
         le: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
-    })
+    };
+    let resultat = suspendre_avec(l, s, enregistrer, || {
+        if lu != Lu::Illisible && sans_droits_de_plus(pid) {
+            suspendre_ici(pid, chemin, avant, premiere)
+        } else {
+            par_l_assistant(&o).and_then(|()| depart_apres_l_assistant(pid, chemin, avant))
+        }
+    });
+    crate::modele::journal::noter(evenement(source, &o, resultat.is_ok(), cle));
+    resultat
+}
+
+/// Même si le programme s'arrête entre le geste et sa note, une reprise ciblée reste possible.
+/// Une réponse perdue ne prouve pas que le processus tourne encore : garder alors la demande.
+fn suspendre_avec(
+    mut l: Liste,
+    mut s: Suspendu,
+    mut ecrire: impl FnMut(&Liste) -> std::io::Result<()>,
+    agir: impl FnOnce() -> Result<Option<u64>, Echec>,
+) -> Result<(), Echec> {
+    let pid = s.pid;
+    if pleine(&l, pid) {
+        return Err(Echec::refuse(
+            OU,
+            trf!(
+                "déjà {SUSPENDUS_MAX} programmes suivis : reprenez-en un d'abord (vanguard blocage reprendre <PID>)",
+                "already tracking {SUSPENDUS_MAX} programs: resume one first (vanguard blocking resume <PID>)"
+            ),
+        ));
+    }
+    l.suspendus.retain(|x| x.pid != pid);
+    l.en_attente.retain(|x| x.pid != pid);
+    l.en_attente.push(s.clone());
+    ecrire(&l).map_err(|e| Echec::ecriture(OU, &e))?;
+    s.depart = agir()?;
+    l.en_attente.retain(|x| x.pid != pid);
+    l.suspendus.push(s);
+    ecrire(&l).map_err(|e| Echec::echoue(OU, trf!(
+        "processus {pid} suspendu, résultat non enregistré ({e}) : vérifiez-le avant « vanguard blocage reprendre {pid} »",
+        "process {pid} suspended, result not saved ({e}): check it before “vanguard blocking resume {pid}”"
+    )))
 }
 
 /// La liste n'a plus de place pour `pid` : `SUSPENDUS_MAX` programmes, et pas lui (un même numéro remplace l'ancien).
 fn pleine(l: &Liste, pid: u32) -> bool {
-    l.suspendus.len() >= SUSPENDUS_MAX && l.suspendus.iter().all(|s| s.pid != pid)
+    l.suspendus.len().saturating_add(l.en_attente.len()) >= SUSPENDUS_MAX
+        && l.suspendus.iter().chain(&l.en_attente).all(|s| s.pid != pid)
 }
 
 /// Le refus d'un programme déjà gelé (par Vanguard ou un autre) : une seconde suspension Windows ajouterait une
@@ -550,6 +614,7 @@ fn evenement(
 /// oubliée tout de suite (le bilan le ferait en silence) pour que « reprendre » ne soit plus conseillé d'un processus
 /// mort. Une liste qui ne compte pas n'est pas touchée. Vrai si l'entrée est oubliée.
 pub(crate) fn oublier_s_il_est_fini(pid: u32) -> bool {
+    let Ok(_verrou) = tenir() else { return false };
     let Ok(mut l) = charger() else {
         return false;
     };
@@ -564,22 +629,6 @@ fn retirer_fini(l: &mut Liste, pid: u32, lu: impl Fn(&Suspendu) -> Lu) -> bool {
     l.suspendus.len() != avant
 }
 
-/// Ajoute un suspendu à la liste (le même numéro remplacé). Une liste changée hors de Vanguard ne compte pas : elle
-/// est remplacée par une liste neuve, et c'est dit, avec les numéros qu'elle nommait.
-fn retenir(s: Suspendu) -> Result<(), Echec> {
-    let mut l = match charger() {
-        Ok(l) => l,
-        Err(r) => {
-            dire_liste_remplacee(&r);
-            Liste::default()
-        }
-    };
-    // Jamais tronquée : `suspendre` refuse avant d'agir quand elle est pleine (`SUSPENDUS_MAX`).
-    l.suspendus.retain(|x| x.pid != s.pid);
-    l.suspendus.push(s);
-    enregistrer(&l).map_err(|e| Echec::ecriture(OU, &e))
-}
-
 /// Les numéros qu'une liste nomme, pour les dire (« 4242, 4243 »), au plus dix.
 fn numeros(l: &[Suspendu]) -> String {
     let mut n: Vec<String> = l.iter().take(10).map(|s| s.pid.to_string()).collect();
@@ -587,6 +636,19 @@ fn numeros(l: &[Suspendu]) -> String {
         n.push("…".into());
     }
     n.join(", ")
+}
+
+/// Comme auparavant, aucune entrée d'une liste altérée ne commande un geste et elle ne peut
+/// bloquer les suspensions. Une erreur de lecture, elle, ne justifie pas d'écraser la liste.
+fn pour_suspension() -> Result<Liste, Echec> {
+    match charger() {
+        Ok(l) => Ok(l),
+        Err(r) if r.alteree => {
+            dire_liste_remplacee(&r);
+            Ok(Liste::default())
+        }
+        Err(r) => Err(Echec::refuse(OU, r.raison())),
+    }
 }
 
 fn dire_liste_remplacee(r: &Refus) {
@@ -602,9 +664,9 @@ fn dire_liste_remplacee(r: &Refus) {
     afficher_aligne(
         &format!("  {}⚠{RESET} ", couleur(crate::risk::Niveau::Eleve)),
         &trf!(
-            "{} : elle ne compte plus, une liste neuve la remplace.{nommes}",
-            "{}: it no longer counts, a new list replaces it.{nommes}",
-            capitale(r.raison)
+            "{} : elle ne compte plus, le suivi repart de zéro.{nommes}",
+            "{}: it no longer counts, tracking starts over.{nommes}",
+            capitale(r.raison())
         ),
         4,
         "",
@@ -620,7 +682,7 @@ fn capitale(s: &str) -> String {
 /// La liste se lit-elle (pas changée hors de Vanguard) ? Sinon, pourquoi.
 #[cfg(test)]
 fn lisible() -> Result<(), &'static str> {
-    charger().map(|_| ()).map_err(|r| r.raison)
+    charger().map(|_| ()).map_err(|r| r.raison())
 }
 
 #[cfg(test)]
@@ -642,8 +704,29 @@ pub(crate) enum Reprise {
     DejaFini,
     /// Il tournait déjà (un autre programme l'avait repris).
     DejaRepris,
+    /// Même départ sous un autre nom : ne pas perdre la possibilité de réexaminer la suspension.
+    #[cfg(target_os = "linux")]
+    Change,
     /// Ce numéro est maintenant un autre processus, ou un autre programme : rien n'est touché.
     Autre,
+}
+
+fn autre_a_la_reprise(s: &Suspendu) -> Reprise {
+    #[cfg(target_os = "linux")]
+    if change_de_programme(s).is_some() {
+        return Reprise::Change;
+    }
+    #[cfg(windows)]
+    let _ = s;
+    Reprise::Autre
+}
+
+fn a_conserver(r: &Result<Reprise, Echec>) -> bool {
+    #[cfg(target_os = "linux")]
+    if matches!(r, Ok(Reprise::Change)) {
+        return true;
+    }
+    r.is_err()
 }
 
 /// L'ordre de reprise d'un suspendu : son numéro, son programme et son départ (l'assistant élevé n'agit que sur ce
@@ -667,7 +750,7 @@ fn reprendre_ceux(liste: &[Suspendu]) -> Vec<Result<Reprise, Echec>> {
         let lu = lire(s.pid, &s.chemin, s.depart);
         issues.push(match lu {
             Lu::Fini => Some(Ok(Reprise::DejaFini)),
-            Lu::Autre => Some(Ok(Reprise::Autre)),
+            Lu::Autre => Some(Ok(autre_a_la_reprise(s))),
             Lu::Tourne => Some(Ok(Reprise::DejaRepris)),
             Lu::Gele | Lu::EnPartie if sans_droits_de_plus(s.pid) => {
                 let r = reprendre_ici(s.pid, &s.chemin, s.depart);
@@ -713,13 +796,15 @@ fn relire_apres_reprise(s: &Suspendu) -> Reprise {
         Lu::Gele => Reprise::TenuAilleurs,
         Lu::Illisible => Reprise::NonRelu,
         Lu::Fini => Reprise::DejaFini,
-        Lu::Autre => Reprise::Autre,
+        Lu::Autre => autre_a_la_reprise(s),
     }
 }
 
 /// Ce que `reprendre` a fait : la liste ne comptait pas (pourquoi, et les numéros qu'elle nommait), puis chaque
 /// programme visé et son issue.
+#[derive(Default)]
 pub(crate) struct Reprises {
+    pub(crate) avertissement: Option<String>,
     pub(crate) liste_refusee: Option<(&'static str, String)>,
     pub(crate) faits: Vec<(Suspendu, Result<Reprise, Echec>)>,
 }
@@ -729,40 +814,89 @@ pub(crate) struct Reprises {
 ///
 /// Liste changée hors de Vanguard : elle ne vaut rien, mais reprendre ne relâche aucune défense. Un `pid` donné à la
 /// main est relu ici, et repris seulement s'il se relit d'ici et qu'il est gelé (`reprendre_hors_liste`) ; sans
-/// `pid`, rien n'est repris sur la foi de la liste, ses numéros sont dits, et une liste neuve la remplace.
+/// `pid`, rien n'est repris sur la foi de la liste, ses numéros sont dits, et le suivi repart de zéro.
 pub(crate) fn reprendre(pid: Option<u32>) -> Reprises {
-    let mut l = match charger() {
+    let _verrou = match tenir() {
+        Ok(v) => v,
+        Err(e) => return sans_reprise(&e),
+    };
+    let l = match charger() {
         Ok(l) => l,
+        Err(r) if !r.alteree => return sans_reprise(&Echec::refuse(OU, r.raison())),
         Err(r) => {
             let nommes = numeros(&r.dit);
             let faits = if let Some(p) = pid {
                 reprendre_hors_liste(p).into_iter().collect()
             } else {
-                let _ = enregistrer(&Liste::default());
+                if let Err(e) = enregistrer(&Liste::default()) {
+                    return sans_reprise(&Echec::ecriture(OU, &e));
+                }
                 Vec::new()
             };
             return Reprises {
-                liste_refusee: Some((r.raison, nommes)),
+                liste_refusee: Some((r.raison(), nommes)),
                 faits,
+                avertissement: None,
             };
         }
     };
-    let (vises, gardes): (Vec<Suspendu>, Vec<Suspendu>) =
-        l.suspendus.drain(..).partition(|s| pid.is_none_or(|p| p == s.pid));
+    reprendre_avec(l, pid, enregistrer, reprendre_ceux)
+}
+
+fn sans_reprise(e: &Echec) -> Reprises {
+    Reprises {
+        avertissement: Some(trf!("Aucune reprise tentée : {e}", "No resume attempted: {e}")),
+        ..Reprises::default()
+    }
+}
+
+/// L'intention est scellée avant le premier geste. Si la dernière écriture échoue, le bilan ne
+/// resuspend pas le processus et une reprise globale ne répète pas un geste incertain.
+fn reprendre_avec(
+    mut l: Liste,
+    pid: Option<u32>,
+    mut ecrire: impl FnMut(&Liste) -> std::io::Result<()>,
+    agir: impl FnOnce(&[Suspendu]) -> Vec<Result<Reprise, Echec>>,
+) -> Reprises {
+    let mut bilan = Reprises::default();
+    let (mut vises, gardes): (Vec<_>, Vec<_>) = l.suspendus.into_iter().partition(|s| pid.is_none_or(|p| p == s.pid));
     l.suspendus = gardes;
-    let issues = reprendre_ceux(&vises);
-    let mut faits = Vec::new();
-    for (s, r) in vises.into_iter().zip(issues) {
-        if r.is_err() {
+    let confirmes = vises.len();
+    if let Some(p) = pid {
+        vises.extend(l.en_attente.iter().filter(|s| s.pid == p).cloned());
+    } else if !l.en_attente.is_empty() {
+        let noms = numeros(&l.en_attente);
+        bilan.avertissement = Some(trf!(
+            "Suivi interrompu pour les PID {noms}. Vérifiez chacun avant « vanguard blocage reprendre <PID> ».",
+            "Tracking interrupted for PIDs {noms}. Check each before “vanguard blocking resume <PID>”."
+        ));
+    }
+    if vises.is_empty() {
+        return bilan;
+    }
+    l.en_attente.extend(vises.iter().take(confirmes).cloned());
+    if let Err(e) = ecrire(&l) {
+        return sans_reprise(&Echec::ecriture(OU, &e));
+    }
+    let mut issues = agir(&vises).into_iter();
+    for (i, s) in vises.into_iter().enumerate() {
+        let r = issues.next().unwrap_or_else(|| Err(refus_de_l_assistant(&[])));
+        if !a_conserver(&r) {
+            l.en_attente.retain(|x| x.pid != s.pid);
+        } else if i < confirmes {
+            l.en_attente.retain(|x| x.pid != s.pid);
             l.suspendus.push(s.clone());
         }
-        faits.push((s, r));
+        bilan.faits.push((s, r));
     }
-    let _ = enregistrer(&l);
-    Reprises {
-        liste_refusee: None,
-        faits,
+    if let Err(e) = ecrire(&l) {
+        let cause = Echec::ecriture(OU, &e);
+        bilan.avertissement = Some(trf!(
+            "Résultats de reprise non enregistrés ({cause}). Vérifiez les PID avant toute nouvelle tentative.",
+            "Resume results not saved ({cause}). Check the PIDs before trying again."
+        ));
     }
+    bilan
 }
 
 /// La reprise d'un `pid` donné à la main quand la liste ne compte pas : rien de la liste n'est cru. Son programme et
@@ -810,6 +944,8 @@ fn reprendre_hors_liste(pid: u32) -> Option<(Suspendu, Result<Reprise, Echec>)> 
 /// Ce que le bilan constate d'un programme suspendu.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Constat {
+    /// Une écriture de fin a manqué. Seule une reprise explicitement ciblée peut suivre.
+    EnAttente,
     /// Toujours suspendu.
     Suspendu,
     /// Un tiers l'avait repris : resuspendu.
@@ -855,11 +991,18 @@ pub(crate) fn constat(lu: Lu, resuspendu: impl FnOnce() -> bool) -> Option<Const
 fn change_de_programme(s: &Suspendu) -> Option<Constat> {
     use crate::socle::processus;
     let attendu = s.depart?;
-    let stat = crate::socle::lire_texte(format!("/proc/{}/stat", s.pid)).ok()?;
-    if processus::debut_du_stat(&stat) != Some(attendu) {
+    let stat = match crate::socle::lire_texte(format!("/proc/{}/stat", s.pid)) {
+        Ok(stat) => stat,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) => return None,
+        Err(_) => return Some(Constat::Illisible),
+    };
+    let (Some(depart), Some(etat)) = (processus::debut_du_stat(&stat), processus::etat_du_stat(&stat)) else {
+        return Some(Constat::Illisible);
+    };
+    if depart != attendu {
         return None;
     }
-    match processus::etat_du_stat(&stat)? {
+    match etat {
         'Z' | 'X' => None,
         'T' | 't' => Some(Constat::Change),
         _ => Some(Constat::Repris),
@@ -883,8 +1026,29 @@ fn relire(s: &Suspendu) -> Option<Constat> {
 /// Au bilan : chaque suspendu relu, resuspendu s'il a été repris (par ce compte, et seulement le même processus :
 /// son départ connu), oublié s'il est fini ; ce qui est constaté. `Err` : la liste ne compte pas (pourquoi, et les
 /// numéros qu'elle nommait).
-fn verifier() -> Result<Vec<(Suspendu, Constat)>, (&'static str, String)> {
-    let mut l = charger().map_err(|r| (r.raison, numeros(&r.dit)))?;
+fn verifier(_verrou: &crate::socle::Verrou) -> Result<Vec<(Suspendu, Constat)>, Refus> {
+    let mut l = charger()?;
+    let avant = l.suspendus.len().saturating_add(l.en_attente.len());
+    let constats = actualiser(&mut l, relire, |s| {
+        lire(s.pid, &s.chemin, s.depart) == Lu::Fini || s.depart.zip(depart_de(s.pid)).is_some_and(|(a, b)| a != b)
+    });
+    if avant != l.suspendus.len().saturating_add(l.en_attente.len())
+        && let Err(e) = enregistrer(&l)
+    {
+        let cause = Echec::ecriture(OU, &e);
+        trp!(
+            "  ⚠ Liste des suspensions non mise à jour : {cause}.",
+            "  ⚠ Suspension list not updated: {cause}."
+        );
+    }
+    Ok(constats)
+}
+
+fn actualiser(
+    l: &mut Liste,
+    relire: impl Fn(&Suspendu) -> Option<Constat>,
+    fini: impl Fn(&Suspendu) -> bool,
+) -> Vec<(Suspendu, Constat)> {
     let mut restent = Vec::new();
     let mut constats = Vec::new();
     for s in l.suspendus.drain(..) {
@@ -896,16 +1060,44 @@ fn verifier() -> Result<Vec<(Suspendu, Constat)>, (&'static str, String)> {
         }
     }
     l.suspendus = restent;
-    let _ = enregistrer(&l);
-    Ok(constats)
+    // Aucune action sur une intention, même si le programme tourne. Un départ différent
+    // ou un processus terminé permet seulement de libérer la place.
+    l.en_attente.retain(|s| {
+        if fini(s) {
+            return false;
+        }
+        constats.push((s.clone(), Constat::EnAttente));
+        true
+    });
+    constats
 }
 
 /// Au bilan : rappelle ce qui reste suspendu, ce qu'un tiers a repris, ce qui ne se relit pas ; et une liste changée
 /// hors de Vanguard.
 pub(crate) fn rappeler() {
-    let constats = match verifier() {
+    let verrou = match tenir() {
+        Ok(v) => v,
+        Err(e) => {
+            trp!(
+                "  ⚠ Suspensions non vérifiées : {e}.",
+                "  ⚠ Suspensions not checked: {e}."
+            );
+            return;
+        }
+    };
+    let bilan = verifier(&verrou);
+    drop(verrou);
+    let constats = match bilan {
         Ok(c) => c,
-        Err((raison, nommes)) => {
+        Err(r) if !r.alteree => {
+            trp!(
+                "  ⚠ Liste des suspensions illisible. Vérifiez les droits du dossier de données avant de réessayer.",
+                "  ⚠ Cannot read the suspension list. Check data folder permissions before trying again."
+            );
+            return;
+        }
+        Err(r) => {
+            let (raison, nommes) = (r.raison(), numeros(&r.dit));
             crate::ui::section(tr!("PROGRAMMES SUSPENDUS", "SUSPENDED PROGRAMS"));
             let nommes = if nommes.is_empty() {
                 String::new()
@@ -935,6 +1127,13 @@ pub(crate) fn rappeler() {
     for (s, c) in &constats {
         let eleve = couleur(crate::risk::Niveau::Eleve);
         let (signe, etat) = match c {
+            Constat::EnAttente => (
+                format!("{eleve}⚠{RESET}"),
+                tr!(
+                    "suivi interrompu, état non confirmé : vérifiez le programme avant « vanguard blocage reprendre <PID> »",
+                    "tracking interrupted, state not confirmed: check the program before “vanguard blocking resume <PID>”"
+                ),
+            ),
             Constat::Suspendu => (format!("{GRIS}‖{RESET}"), tr!("toujours suspendu", "still suspended")),
             Constat::Resuspendu => (
                 format!("{eleve}‖{RESET}"),
@@ -985,7 +1184,10 @@ pub(crate) fn rappeler() {
             "",
         );
     }
-    if let Some((s, _)) = constats.iter().find(|(_, c)| c.garde()) {
+    if let Some((s, _)) = constats
+        .iter()
+        .find(|(_, c)| matches!(c, Constat::Suspendu | Constat::Resuspendu | Constat::Illisible))
+    {
         afficher_aligne(
             "    ",
             &trf!(
@@ -1048,6 +1250,9 @@ mod tests {
         assert_eq!(change_de_programme(&s(depart)), Some(Constat::Change));
         assert_eq!(relire(&s(depart)), Some(Constat::Change));
         assert!(Constat::Change.garde() && Constat::Repris.garde());
+        let reprise = reprendre_ceux(&[s(depart)]);
+        assert!(matches!(reprise.as_slice(), [Ok(Reprise::Change)]));
+        assert!(a_conserver(&reprise[0]));
     }
 
     /// Fini : oublié ; autre programme : dit, puis oublié ; suspendu : rappelé ; illisible d'ici : gardé et dit, jamais
@@ -1097,6 +1302,137 @@ mod tests {
         assert!(!comptes::reste_suspendu(1, true) && !comptes::reste_suspendu(0, false));
     }
 
+    fn fictif(pid: u32) -> Suspendu {
+        Suspendu {
+            pid,
+            depart: Some(7),
+            chemin: "/essai".into(),
+            quoi: "essai".into(),
+            le: "2026-01-01".into(),
+        }
+    }
+
+    #[test]
+    fn suivi_suspension_avant_tout_geste() {
+        let l = || Liste {
+            suspendus: vec![fictif(42)],
+            ..Liste::default()
+        };
+        let refus = |_: &Liste| Err(std::io::ErrorKind::PermissionDenied.into());
+        let r = reprendre_avec(l(), Some(42), refus, |_| panic!("reprise avant la note"));
+        assert!(r.avertissement.is_some() && r.faits.is_empty());
+        let r = suspendre_avec(l(), fictif(43), refus, || panic!("gel avant la note"));
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn suivi_suspension_apres_reprise() {
+        let l = Liste {
+            suspendus: vec![fictif(42), fictif(43)],
+            ..Liste::default()
+        };
+        let mut disque = None;
+        let r = reprendre_avec(
+            l,
+            Some(42),
+            |etat| {
+                if disque.is_some() {
+                    return Err(std::io::ErrorKind::PermissionDenied.into());
+                }
+                disque = Some(serde_json::to_vec(etat).unwrap());
+                Ok(())
+            },
+            |vises| {
+                assert_eq!(vises, [fictif(42)]);
+                vec![Ok(Reprise::Faite)]
+            },
+        );
+        assert!(r.avertissement.is_some());
+        assert!(matches!(r.faits.as_slice(), [(_, Ok(Reprise::Faite))]));
+        let mut l: Liste = serde_json::from_slice(&disque.unwrap()).unwrap();
+        let c = actualiser(
+            &mut l,
+            |s| {
+                assert_eq!(s.pid, 43, "ne jamais resuspendre le programme repris");
+                Some(Constat::Suspendu)
+            },
+            |_| false,
+        );
+        assert_eq!(c, [(fictif(43), Constat::Suspendu), (fictif(42), Constat::EnAttente)]);
+        let r = reprendre_avec(
+            l,
+            None,
+            |_| Ok(()),
+            |vises| {
+                assert_eq!(vises, [fictif(43)], "aucune reprise en double");
+                vec![Ok(Reprise::Faite)]
+            },
+        );
+        assert!(r.avertissement.is_some());
+    }
+
+    #[test]
+    fn suivi_suspension_apres_gel() {
+        let mut disque = None;
+        let r = suspendre_avec(
+            Liste::default(),
+            fictif(42),
+            |etat| {
+                if disque.is_some() {
+                    return Err(std::io::ErrorKind::PermissionDenied.into());
+                }
+                disque = Some(serde_json::to_vec(etat).unwrap());
+                Ok(())
+            },
+            || Ok(Some(7)),
+        );
+        assert!(r.unwrap_err().to_string().contains("42"));
+        let l: Liste = serde_json::from_slice(&disque.unwrap()).unwrap();
+        assert_eq!(l.en_attente, [fictif(42)]);
+        assert!(l.suspendus.is_empty());
+        let mut fin = None;
+        let r = reprendre_avec(
+            l,
+            Some(42),
+            |etat| {
+                fin = Some(serde_json::to_vec(etat).unwrap());
+                Ok(())
+            },
+            |vises| {
+                assert_eq!(vises, [fictif(42)]);
+                vec![Ok(Reprise::Faite)]
+            },
+        );
+        assert!(r.avertissement.is_none() && r.faits.len() == 1);
+        assert_eq!(
+            serde_json::from_slice::<Liste>(&fin.unwrap()).unwrap(),
+            Liste::default()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn suivi_suspension_renommee() {
+        assert!(a_conserver(&Ok(Reprise::Change)));
+        assert!(!a_conserver(&Ok(Reprise::Autre)));
+        let l = Liste {
+            suspendus: vec![fictif(42)],
+            ..Liste::default()
+        };
+        let mut dernier = Vec::new();
+        let r = reprendre_avec(
+            l,
+            None,
+            |etat| {
+                dernier = etat.suspendus.clone();
+                Ok(())
+            },
+            |_| vec![Ok(Reprise::Change)],
+        );
+        assert!(r.avertissement.is_none());
+        assert_eq!(dernier, [fictif(42)]);
+    }
+
     /// La liste se relit telle qu'écrite (dossier jetable des essais) ; un même numéro remplace l'ancien. Changée hors
     /// de Vanguard : elle ne compte plus, c'est dit (avec ses numéros), reprendre tout ne reprend rien sur sa foi et la
     /// remet à neuf, et retenir repart d'une liste neuve. Un seul essai : la liste est un fichier partagé.
@@ -1109,6 +1445,23 @@ mod tests {
             quoi: quoi.into(),
             le: "2026-11-07 10:00".into(),
         };
+        let verrou = tenir().unwrap();
+        assert_eq!(
+            crate::socle::Verrou::prendre(
+                &crate::socle::dossier_local(),
+                crate::sceau::VERROU_SUSPENDUS,
+                false,
+                std::time::Duration::ZERO,
+            )
+            .err(),
+            Some(crate::socle::SansVerrou::Occupe),
+            "deux écritures de la liste en même temps"
+        );
+        drop(verrou);
+        let retenir = |s| {
+            let l = pour_suspension()?;
+            suspendre_avec(l, s, enregistrer, || Ok(Some(7)))
+        };
         retenir(s(4242, "a")).unwrap();
         retenir(s(4243, "b")).unwrap();
         retenir(s(4242, "c")).unwrap();
@@ -1120,6 +1473,7 @@ mod tests {
         let fichier = crate::socle::dossier_local().join(crate::sceau::SUSPENDUS);
         let changee = Liste {
             suspendus: vec![s(4244, "d")],
+            ..Liste::default()
         };
         std::fs::write(&fichier, serde_json::to_string(&changee).unwrap()).unwrap();
         assert!(lisible().is_err());
@@ -1135,6 +1489,7 @@ mod tests {
         let moi = std::process::id();
         let forgee = Liste {
             suspendus: vec![s(moi, "f")],
+            ..Liste::default()
         };
         std::fs::write(&fichier, serde_json::to_string(&forgee).unwrap()).unwrap();
         let r = reprendre(Some(moi));
@@ -1145,7 +1500,7 @@ mod tests {
         assert!(matches!(fait, Ok(Reprise::DejaRepris)), "{:?}", fait.as_ref().err());
 
         std::fs::write(&fichier, serde_json::to_string(&changee).unwrap()).unwrap();
-        assert!(verifier().is_err(), "le bilan dit la liste changée");
+        assert!(verifier(&tenir().unwrap()).is_err(), "le bilan dit la liste changée");
         retenir(s(4245, "e")).unwrap();
         assert_eq!(suspendus(), vec![s(4245, "e")]);
         retenir(s(4245, "e")).unwrap();
@@ -1171,6 +1526,9 @@ mod tests {
         l.suspendus.push(s(64));
         assert!(pleine(&l, 1000));
         assert!(!pleine(&l, 64));
+        l.en_attente.push(l.suspendus.pop().unwrap());
+        assert!(pleine(&l, 1000));
+        assert!(!pleine(&l, 64));
     }
 
     /// Après Suspendre puis Bloquer : seule l'entrée du processus arrêté (relu fini) est oubliée ; un processus
@@ -1186,6 +1544,7 @@ mod tests {
         };
         let mut l = Liste {
             suspendus: vec![s(10), s(11)],
+            ..Liste::default()
         };
         assert!(!retirer_fini(&mut l, 10, |_| Lu::Gele));
         assert!(!retirer_fini(&mut l, 10, |_| Lu::Autre));
