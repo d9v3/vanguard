@@ -101,6 +101,7 @@ pub(super) fn ouvrir_et_attendre(url: Option<String>, fin: Option<std::time::Ins
         return false;
     }
     if let Some(url) = url {
+        trp!("  {}Page ouverte.{}", "  {}Page opened.{}", GRIS, RESET);
         crate::machine::ouvrir(&url);
     }
     crate::selection::attendre_retour_avant(

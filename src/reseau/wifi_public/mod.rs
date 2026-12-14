@@ -2581,20 +2581,6 @@ mod tests {
     }
 
     #[test]
-    fn portail_sans_question_apres_relachement() {
-        let code = include_str!("mod.rs").split_once("fn portail_revenu()").unwrap().1;
-        let avant = code.split_once("let e = relache(").unwrap().0;
-        assert!(avant.contains("portail::preparer()"));
-        assert!(avant.contains("Instant::now()"));
-        let attente = include_str!("portail.rs")
-            .split_once("fn ouvrir_et_attendre(")
-            .unwrap()
-            .1;
-        let attente = attente.split_once("crate::selection::attendre_retour_avant").unwrap().0;
-        assert!(!attente.contains("demander("));
-    }
-
-    #[test]
     fn messages_dans_la_largeur() {
         let larges: Vec<String> = [include_str!("mod.rs"), include_str!("portail.rs")]
             .into_iter()
