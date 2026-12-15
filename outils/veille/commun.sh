@@ -86,11 +86,13 @@ prendre_verrou() {
   exit 0
 }
 
-# Pourquoi la passe doit être reportée (un jeu, la VM réservée) ; rien : elle peut tourner.
+# Le verrou de la veille protège ses fichiers. Celui du poste sérialise les compilations
+# avec les autres projets, y compris pendant un jeu. Ne jamais compiler directement en cas de refus.
+COMPIL_VERROU=$HOME/.local/bin/compil-verrou
+
+# Une réservation de la VM reste prioritaire, que le jeu soit ouvert ou non.
 raison_de_reporter() {
-  if command -v gamemoded >/dev/null && gamemoded -s 2>/dev/null | grep -q 'is active'; then
-    echo "jeu en cours (gamemode)"
-  elif [[ -e $VM_RESERVEE ]]; then
+  if [[ -e $VM_RESERVEE ]]; then
     echo "VM réservée ($VM_RESERVEE)"
   fi
 }
@@ -211,7 +213,9 @@ bac_a_sable() {
     shift
   done
   shift
-  bwrap "${args[@]}" --unshare-all --die-with-parent --new-session \
+  # Le verrou reste à l'extérieur du bac, qui n'a pas accès au bus de la session. L'attente
+  # compte dans la borne de vérification. Le délai intérieur s'applique aussi au code testé.
+  timeout --kill-after=60 90m "$COMPIL_VERROU" bwrap "${args[@]}" --unshare-all --die-with-parent --new-session \
     --unsetenv DBUS_SESSION_BUS_ADDRESS --unsetenv SSH_AUTH_SOCK --unsetenv GPG_AGENT_INFO \
     --unsetenv WAYLAND_DISPLAY --unsetenv DISPLAY --unsetenv XDG_RUNTIME_DIR \
     --setenv VANGUARD_HORS_LIGNE 1 --chdir "$cwd" "$@"
@@ -224,16 +228,18 @@ AJOUTS_CLAUDE=()
 # $4 sortie JSON, $5 réglages ; les outils permis suivent « -- ». Un seul passage, borné en tours et en durée.
 lancer_claude() {
   local arbre=$1 role=$2 entree=$3 sortie=$4 reglages=$5 tours outils
+  local -a verrou=()
   shift 5
   [[ ${1:-} == -- ]] && shift
   case $role in
-    correction) tours=$TOURS_CORRECTION; outils="Read,Edit,Write,Glob,Grep,Bash" ;;
+    # Seul le rôle de correction peut lancer une compilation.
+    correction) verrou=("$COMPIL_VERROU"); tours=$TOURS_CORRECTION; outils="Read,Edit,Write,Glob,Grep,Bash" ;;
     relecture) tours=$TOURS_RELECTURE; outils="Read,Glob,Grep,Bash" ;;
     hebdo) tours=$TOURS_HEBDO; outils="Read,Glob,Grep,Bash" ;;
   esac
   (
     cd "$arbre" || exit 1
-    timeout --kill-after=60 "$DUREE_IA" "$CLAUDE" -p "$(<"$entree")" \
+    timeout --kill-after=60 "$DUREE_IA" "${verrou[@]}" "$CLAUDE" -p "$(<"$entree")" \
       --append-system-prompt "$(<"$ICI/consignes-$role.md")" \
       --model "$MODELE" --safe-mode --restricted --strict-mcp-config --no-session-persistence \
       --settings "$reglages" "${AJOUTS_CLAUDE[@]}" \
