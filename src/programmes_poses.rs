@@ -391,7 +391,9 @@ pub(crate) fn chemin_pose(t: Tache) -> Option<String> {
 
 pub(crate) fn oublier_dans(dossier: &Path, t: Tache) {
     if let Err(e) = changer_dans(dossier, |f| f.taches.remove(t.cle()).is_some()) {
-        Echec::echoue("programmes_poses/oublier", e.to_string()).journaliser();
+        // Le retrait aussi est une écriture du registre. Le détail local précise le geste.
+        let geste = tr!("retrait de la tâche", "task removal");
+        Echec::echoue("programmes_poses/noter", format!("{geste} : {e}")).journaliser();
     }
 }
 

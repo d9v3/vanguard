@@ -402,7 +402,14 @@ mod tests {
     fn raccourci_marque_sur_bureau_fictif() {
         let p = crate::socle::dossier_local().join("bureau-fictif/Vanguard.lnk");
         let _ = std::fs::remove_file(&p);
-        poser(r"C:\Essais\vanguard.exe", &p).unwrap();
+        // Wine fournit parfois un powershell.exe factice. Même là, exiger le refus et l'absence de fichier.
+        let exe = r"C:\Essais\vanguard.exe";
+        if crate::commande::sous_wine() && crate::machine::windows::ps("'temoin'").is_none() {
+            assert!(poser(exe, &p).is_err());
+            assert!(!p.try_exists().unwrap());
+            return crate::essais::saute("création du raccourci sans PowerShell fonctionnel sous Wine");
+        }
+        poser(exe, &p).unwrap();
         assert!(de_vanguard(&p));
         assert_eq!(retirer(&p), [(p.clone(), Fait::Retire)]);
     }
