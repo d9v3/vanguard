@@ -42,9 +42,9 @@ enum Liste {
     Propre(Empreintes),
 }
 
-/// Le verdict d'un programme lancé, et son empreinte (`None` : illisible).
+/// Un verdict en cache exige une empreinte, même si elle ne figure pas dans la liste.
 #[cfg(target_os = "linux")]
-type JugeLance = (Option<Certitude>, Option<[u8; 32]>);
+type JugeLance = (Option<Certitude>, [u8; 32]);
 
 /// Les empreintes connues, et ce qui a déjà été haché : un même programme, lancé mille fois, ne l'est qu'une fois
 /// tant qu'il ne change pas (taille et date gardées avec).
@@ -60,11 +60,11 @@ pub(crate) struct Fichiers {
     /// Les programmes lancés déjà jugés, par leur inode (`juger_tenu_avec_empreinte`) : appareil, inode, taille, date de
     /// modification et de changement (en secondes et nanosecondes). Un fichier réécrit change de date de changement,
     /// même remise à l'ancienne date de modification : il est rehaché.
-    /// Avec le verdict, l'empreinte (`None` : illisible) : la surveillance rapprochée et la confiance accordée à un
+    /// Avec le verdict, l'empreinte obtenue : la surveillance rapprochée et la confiance accordée à un
     /// certain s'y reconnaissent (`juger_tenu_avec_empreinte`).
     #[cfg(target_os = "linux")]
     lances: HashMap<[i64; 7], JugeLance>,
-    /// Les fichiers qu'on n'a pas pu hacher à temps : non vérifiés, jamais comptés sains.
+    /// Les tentatives sans empreinte, y compris plusieurs refus pour un même fichier.
     non_haches: usize,
 }
 
@@ -108,14 +108,31 @@ impl Fichiers {
         }
     }
 
-    /// Combien de fichiers n'ont pas pu être hachés à temps depuis la dernière fois : le compte repart à zéro.
+    /// Combien de hachages ont manqué depuis la dernière fois. Le compte repart à zéro.
     pub(crate) fn prendre_non_haches(&mut self) -> usize {
         std::mem::take(&mut self.non_haches)
     }
 
-    /// Fait `travail` (un hachage) dans un fil à lui, sans l'attendre plus que le délai. `Err` : pas haché (délai
-    /// dépassé, ou un hachage d'avant toujours pris) ; `Ok(None)` : illisible.
-    fn hacher(&mut self, travail: impl FnOnce() -> Option<Hache> + Send + 'static) -> Result<Option<Hache>, ()> {
+    fn non_hache(&mut self) {
+        self.non_haches = self.non_haches.saturating_add(1);
+    }
+
+    /// Seuls les fichiers ordinaires sont visés. Une taille excessive ou une erreur
+    /// de lecture des métadonnées doit rester visible dans le bilan.
+    fn admissible(&mut self, lu: std::io::Result<std::fs::Metadata>) -> Option<std::fs::Metadata> {
+        match lu {
+            Ok(m) if !m.is_file() => None,
+            Ok(m) if m.len() <= self.taille_max => Some(m),
+            _ => {
+                self.non_hache();
+                None
+            }
+        }
+    }
+
+    /// Une lecture refusée, un délai dépassé ou un fil indisponible ne donnent
+    /// aucun verdict à conserver. Seule une empreinte permet de conclure.
+    fn hacher(&mut self, travail: impl FnOnce() -> Option<Hache> + Send + 'static) -> Result<Hache, ()> {
         if let Some(r) = &self.en_cours {
             match r.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => return Err(()),
@@ -129,9 +146,14 @@ impl Fichiers {
                 let _ = envoi.send(travail());
             })
             .map_err(|_| ())?;
-        reception.recv_timeout(self.delai).map_err(|_| {
-            self.en_cours = Some(reception);
-        })
+        match reception.recv_timeout(self.delai) {
+            Ok(Some(h)) => Ok(h),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.en_cours = Some(reception);
+                Err(())
+            }
+            Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => Err(()),
+        }
     }
 
     /// L'empreinte de ce fichier est-elle connue ? Seulement un vrai fichier, pas trop gros, haché à temps (sinon
@@ -140,12 +162,9 @@ impl Fichiers {
         if self.liste.is_none() {
             return false;
         }
-        let Ok(m) = std::fs::metadata(chemin) else {
+        let Some(m) = self.admissible(std::fs::metadata(chemin)) else {
             return false;
         };
-        if !m.is_file() || m.len() > self.taille_max {
-            return false;
-        }
         let cle = (chemin.to_string(), m.len(), m.modified().ok());
         if let Some(&connu) = self.deja.get(&cle) {
             return connu;
@@ -157,10 +176,10 @@ impl Fichiers {
                 essai: false,
             })
         }) else {
-            self.non_haches = self.non_haches.saturating_add(1);
+            self.non_hache();
             return false;
         };
-        let connu = h.is_some_and(|h| self.contient(&h.empreinte));
+        let connu = self.contient(&h.empreinte);
         if self.deja.len() >= RETENUS_MAX {
             self.deja.clear();
         }
@@ -188,12 +207,9 @@ impl Fichiers {
         tenu: &crate::socle::processus::Tenu,
     ) -> (Option<Certitude>, Option<[u8; 32]>) {
         use std::os::unix::fs::MetadataExt;
-        let Ok(m) = tenu.exe().metadata() else {
+        let Some(m) = self.admissible(tenu.exe().metadata()) else {
             return (None, None);
         };
-        if !m.is_file() || m.len() > self.taille_max {
-            return (None, None);
-        }
         let cle = [
             i64::try_from(m.dev()).unwrap_or(-1),
             i64::try_from(m.ino()).unwrap_or(-1),
@@ -203,32 +219,30 @@ impl Fichiers {
             m.ctime(),
             m.ctime_nsec(),
         ];
-        if let Some(&c) = self.lances.get(&cle) {
-            return c;
+        if let Some(&(certitude, empreinte)) = self.lances.get(&cle) {
+            return (certitude, Some(empreinte));
         }
         // Un double du descripteur, à lui seul : le fil peut survivre au délai et au `Tenu`, et ne doit jamais lire
         // un numéro de descripteur fermé puis repris par autre chose.
         let Ok(exe) = tenu.exe().try_clone() else {
+            self.non_hache();
             return (None, None);
         };
         let taille_max = self.taille_max;
         let Ok(h) = self.hacher(move || hacher_lance(&exe, taille_max)) else {
-            self.non_haches = self.non_haches.saturating_add(1);
+            self.non_hache();
             return (None, None);
         };
-        let certitude = h.as_ref().and_then(|h| {
-            if self.contient(&h.empreinte) {
-                Some(Certitude::Empreinte)
-            } else {
-                h.essai.then_some(Certitude::Essai)
-            }
-        });
-        let verdict = (certitude, h.map(|h| h.empreinte));
+        let certitude = if self.contient(&h.empreinte) {
+            Some(Certitude::Empreinte)
+        } else {
+            h.essai.then_some(Certitude::Essai)
+        };
         if self.lances.len() >= RETENUS_MAX {
             self.lances.clear();
         }
-        self.lances.insert(cle, verdict);
-        verdict
+        self.lances.insert(cle, (certitude, h.empreinte));
+        (certitude, Some(h.empreinte))
     }
 
     /// Le verdict seul (essais).
@@ -468,6 +482,94 @@ pub(crate) fn juger_programme(p: &EnMarche, os: Os, connu: &mut impl FnMut(&str)
 pub(crate) mod tests {
     use super::*;
 
+    #[test]
+    fn lecture_refusee_ressayee_sans_changement() {
+        let d = crate::essais::Jetable::nouveau("sources-refus");
+        let f = d.join("outil");
+        std::fs::write(&f, b"programme invente").unwrap();
+        let chemin = f.to_str().unwrap();
+        let mut fichiers = Fichiers::pour_essai(vec![empreintes::sha256(&f).unwrap()]);
+        fichiers.hacheur = |_| None;
+        assert!(!fichiers.connu(chemin));
+        assert!(fichiers.deja.is_empty(), "un refus ne fournit aucun verdict");
+        assert_eq!(fichiers.prendre_non_haches(), 1);
+        assert!(fichiers.en_cours.is_none());
+        fichiers.hacheur = hacher_ordinaire;
+        assert!(fichiers.connu(chemin), "même chemin, taille et date");
+        fichiers.hacheur = |_| None;
+        assert!(fichiers.connu(chemin), "l'empreinte obtenue est mémorisée");
+        assert_eq!(fichiers.prendre_non_haches(), 0);
+
+        let mut inconnus = Fichiers::pour_essai(Vec::new());
+        assert!(!inconnus.connu(chemin));
+        inconnus.hacheur = |_| None;
+        assert!(!inconnus.connu(chemin));
+        assert_eq!(inconnus.prendre_non_haches(), 0, "vraie absence dans la liste");
+    }
+
+    #[test]
+    fn lecture_impossible_ou_hors_limite_comptee() {
+        let d = crate::essais::Jetable::nouveau("sources-limite");
+        let f = d.join("outil");
+        let chemin = f.to_str().unwrap();
+        let mut fichiers = Fichiers::pour_essai(Vec::new());
+        assert!(!fichiers.connu(chemin));
+        assert_eq!(fichiers.prendre_non_haches(), 1);
+        std::fs::write(&f, b"abc").unwrap();
+        fichiers.taille_max = 2;
+        assert!(!fichiers.connu(chemin));
+        assert_eq!(fichiers.prendre_non_haches(), 1);
+        assert!(fichiers.deja.is_empty());
+        assert!(!fichiers.connu(d.to_str().unwrap()));
+        assert_eq!(fichiers.prendre_non_haches(), 0, "un dossier ne se hache pas");
+        fichiers.taille_max = 3;
+        assert!(!fichiers.connu(chemin));
+        assert_eq!(fichiers.prendre_non_haches(), 0);
+        assert_eq!(fichiers.deja.len(), 1);
+        let mut sans_liste = Fichiers::de(None);
+        assert!(!sans_liste.connu(chemin));
+        assert_eq!(sans_liste.prendre_non_haches(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn inode_illisible_sans_verdict_en_cache() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::essais::Jetable::nouveau("sources-inode-refus");
+        let Some(f) = programme_jetable(&d, "outil", b"empreinte inventee") else {
+            return crate::essais::saute("sleep absent");
+        };
+        let h = empreintes::sha256(&f).unwrap();
+        let mut fichiers = Fichiers::pour_essai(vec![h]);
+        let mut enfant = lancer_jetable(&f);
+        let tenu = tenir_quand_lance(enfant.id(), &f);
+        enfant.kill().unwrap();
+        enfant.wait().unwrap();
+        let tenu = tenu.expect("inode du programme");
+        let permissions = |mode| std::fs::set_permissions(&f, std::fs::Permissions::from_mode(mode)).unwrap();
+        permissions(0o000);
+        if std::fs::File::open(&f).is_ok() {
+            permissions(0o700);
+            return crate::essais::saute("ce compte lit un fichier sans droits");
+        }
+        let un = fichiers.juger_tenu_avec_empreinte(&tenu);
+        let deux = fichiers.juger_tenu_avec_empreinte(&tenu);
+        permissions(0o700);
+        assert_eq!((un, deux), ((None, None), (None, None)));
+        assert!(fichiers.lances.is_empty());
+        assert_eq!(fichiers.prendre_non_haches(), 2);
+        fichiers.taille_max = 1;
+        assert_eq!(fichiers.juger_tenu_avec_empreinte(&tenu), (None, None));
+        assert_eq!(fichiers.prendre_non_haches(), 1);
+        fichiers.taille_max = TAILLE_MAX_VEILLEUR;
+        assert_eq!(
+            fichiers.juger_tenu_avec_empreinte(&tenu),
+            (Some(Certitude::Empreinte), Some(h))
+        );
+        assert_eq!(fichiers.lances.len(), 1);
+        assert_eq!(fichiers.prendre_non_haches(), 0);
+    }
+
     /// Un fichier connu l'est pour toutes les sources ; changé (autre taille), il est rehaché, pas cru d'avance.
     #[test]
     fn un_fichier_connu_est_rehache_s_il_change() {
@@ -607,12 +709,12 @@ pub(crate) mod tests {
         // d'Ubuntu depuis 25.10) choisit quoi faire d'après le nom sous lequel il est lancé, et sortirait aussitôt
         // sous un autre nom ; l'essai qui doit le garder en vie le verrait parti.
         let dossier = d.join(nom);
-        std::fs::create_dir_all(&dossier).ok()?;
+        std::fs::create_dir_all(&dossier).unwrap();
         let f = dossier.join("sleep");
-        let mut octets = std::fs::read(source).ok()?;
+        let mut octets = std::fs::read(source).unwrap();
         octets.extend_from_slice(en_plus);
-        std::fs::write(&f, octets).ok()?;
-        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o700)).ok()?;
+        std::fs::write(&f, octets).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o700)).unwrap();
         Some(f)
     }
 
@@ -649,13 +751,18 @@ pub(crate) mod tests {
 
     /// Lance `f` (qui dort), le tient, et le juge ; l'enfant est toujours tué et attendu.
     #[cfg(target_os = "linux")]
-    fn juger_lance_de(fichiers: &mut Fichiers, f: &Path, apres: impl FnOnce()) -> Option<Certitude> {
+    fn juger_lance_de(
+        fichiers: &mut Fichiers,
+        f: &Path,
+        apres: impl FnOnce() -> std::io::Result<()>,
+    ) -> Option<Certitude> {
         let mut enfant = lancer_jetable(f);
         let tenu = tenir_quand_lance(enfant.id(), f);
-        apres();
+        let preparation = apres();
         let r = tenu.as_ref().and_then(|t| fichiers.juger_tenu(t));
         let _ = enfant.kill();
-        let _ = enfant.wait();
+        enfant.wait().unwrap();
+        preparation.unwrap();
         assert!(tenu.is_some(), "le programme lancé ne se tient pas");
         r
     }
@@ -677,19 +784,29 @@ pub(crate) mod tests {
         let sain = programme_jetable(&d, "sain", b"rien").unwrap();
         let h = empreintes::sha256(&connu).unwrap();
         let mut fichiers = Fichiers::pour_essai(vec![h]);
-        assert_eq!(juger_lance_de(&mut fichiers, &connu, || {}), Some(Certitude::Empreinte));
-        assert_eq!(juger_lance_de(&mut fichiers, &marque, || {}), Some(Certitude::Essai));
-        assert_eq!(juger_lance_de(&mut fichiers, &sain, || {}), None);
+        assert_eq!(
+            juger_lance_de(&mut fichiers, &connu, || Ok(())),
+            Some(Certitude::Empreinte)
+        );
+        assert_eq!(
+            juger_lance_de(&mut fichiers, &marque, || Ok(())),
+            Some(Certitude::Essai)
+        );
+        assert_eq!(juger_lance_de(&mut fichiers, &sain, || Ok(())), None);
         // Sans liste : la marque d'essai reste certaine, l'empreinte ne se juge plus.
         let mut sans_liste = Fichiers::de(None);
-        assert_eq!(juger_lance_de(&mut sans_liste, &marque, || {}), Some(Certitude::Essai));
-        assert_eq!(juger_lance_de(&mut sans_liste, &connu, || {}), None);
+        assert_eq!(
+            juger_lance_de(&mut sans_liste, &marque, || Ok(())),
+            Some(Certitude::Essai)
+        );
+        assert_eq!(juger_lance_de(&mut sans_liste, &connu, || Ok(())), None);
 
         // Un programme sain lancé, puis un fichier connu mis à son chemin : il reste sain.
         let lance_sain = programme_jetable(&d, "lance-sain", b"autre chose").unwrap();
         let remplace = || {
-            let _ = std::fs::remove_file(&lance_sain);
-            let _ = std::fs::copy(&connu, &lance_sain);
+            std::fs::remove_file(&lance_sain)?;
+            std::fs::copy(&connu, &lance_sain)?;
+            Ok(())
         };
         let mut fichiers = Fichiers::pour_essai(vec![h]);
         assert_eq!(juger_lance_de(&mut fichiers, &lance_sain, remplace), None);
@@ -701,13 +818,15 @@ pub(crate) mod tests {
         let lance_connu = programme_jetable(&d, "lance-connu", b"empreinte inventee").unwrap();
         let mut fichiers = Fichiers::pour_essai(vec![h]);
         let efface = || {
-            let _ = std::fs::remove_file(&lance_connu);
-            let _ = std::fs::copy(&sain, &lance_connu);
+            std::fs::remove_file(&lance_connu)?;
+            std::fs::copy(&sain, &lance_connu)?;
+            Ok(())
         };
         assert_eq!(
             juger_lance_de(&mut fichiers, &lance_connu, efface),
             Some(Certitude::Empreinte)
         );
+        assert_eq!(std::fs::read(&lance_connu).unwrap(), std::fs::read(&sain).unwrap());
         let _ = std::fs::remove_dir_all(&d);
     }
 
