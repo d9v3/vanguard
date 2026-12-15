@@ -5555,14 +5555,15 @@ fn juger_etat(
             // La veille voulue mais absente vaut une alerte moyenne, même si son démarrage a échoué.
             // En pause, sans fins de prises, avec des pertes ou des listes manquantes : une partie n'est pas vérifiée.
             // Le signe n'est donc pas vert (la note ne change pas), comme pour la protection en temps réel coupée.
-            if rancon_doute || e.non_haches > 0 {
+            // Absente sans doute : un fait, que les empreintes manquées ne ramènent pas à un doute à 0 point.
+            if rancon_manque && !rancon_doute {
+                alerte(CAT, Niveau::Moyen, texte)
+            } else if rancon_doute || e.non_haches > 0 {
                 let niveau = if rancon_manque { Niveau::Moyen } else { Niveau::Info };
                 Constat {
                     verifie: false,
                     ..alerte(CAT, niveau, texte)
                 }
-            } else if rancon_manque {
-                alerte(CAT, Niveau::Moyen, texte)
             } else if e.en_pause || e.sans_prises.is_some() || e.perdus > 0 || e.listes.is_some() {
                 alerte(CAT, Niveau::Info, texte)
             } else {
@@ -9501,6 +9502,24 @@ mod tests {
             "{}",
             c.message
         );
+    }
+
+    /// Une veille voulue mais absente est un fait : une empreinte manquée, qu'un programme du compte provoque à volonté,
+    /// n'en fait pas un doute à 0 point. Son démarrage raté reste non vérifié.
+    #[test]
+    fn veille_absente_reste_un_fait_malgre_une_empreinte_manquee() {
+        use voulues::Verdict as V;
+        let mut e = etat_vivant();
+        e.non_haches = 1;
+        let lire = |e: &Etat, rancon: &V| juger_etat(&V::Voulue, Some(true), Some(e), true, Some(true), None, rancon);
+        for rancon in [V::Voulue, V::CoupeeHors(None)] {
+            let c = lire(&e, &rancon);
+            assert!(c.verifie, "{}", c.message);
+            assert_eq!(c.probleme, Some(Niveau::Moyen), "{}", c.message);
+        }
+        e.rancon_sans = Some("essai".into());
+        let c = lire(&e, &V::Voulue);
+        assert!(!c.verifie && c.probleme == Some(Niveau::Moyen), "{}", c.message);
     }
 
     /// Le veilleur voulu un jour, sa marque effacée avec son unité : coupé hors de Vanguard, jamais « comme par
