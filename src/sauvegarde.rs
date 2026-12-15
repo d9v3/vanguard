@@ -950,8 +950,15 @@ fn choisir_disque() -> Option<crate::copier::Disque> {
 /// Les unités de Vanguard sont des fichiers texte ordinaires de quelques lignes.
 #[cfg(target_os = "linux")]
 pub(crate) fn lire_unite(chemin: &Path) -> std::io::Result<String> {
-    String::from_utf8(crate::socle::lire_ordinaire(chemin, 1024 * 1024)?)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    // La migration distingue les refus durables des délais de lecture,
+    // y compris à l'ouverture. Garder les erreurs du système et la borne.
+    let (mut fichier, info) = crate::socle::ouvrir_ordinaire(chemin, 1024 * 1024)?;
+    let mut octets = Vec::new();
+    crate::socle::parcourir_ordinaire(&mut fichier, info.len(), |morceau| {
+        octets.extend_from_slice(morceau);
+        Ok(())
+    })?;
+    String::from_utf8(octets).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
 /// Réserver les deux noms sans écraser une installation existante, même sans note.
