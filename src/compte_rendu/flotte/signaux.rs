@@ -170,8 +170,26 @@ fn compte(a: &Agregat, k: &str) -> [u64; 3] {
     a.stats.get(k).copied().unwrap_or([0; 3])
 }
 
-fn den_de(a: &Agregat, den: Option<&str>) -> u64 {
-    den.map_or(a.sources, |k| compte(a, k)[0])
+impl Taux {
+    /// Un état ancien peut avoir compté séparément les sources avec et sans comparaison.
+    /// Ne jamais afficher un taux impossible ni s'en servir comme référence.
+    fn dans(&self, a: &Agregat) -> Option<([u64; 3], u64)> {
+        let num = compte(a, &self.num);
+        let den = self.den.as_deref().map_or(a.sources, |k| compte(a, k)[0]);
+        (den > 0 && num[0] <= den && den <= a.sources).then_some((num, den))
+    }
+
+    fn eligible(&self, stats: &BTreeMap<String, u64>) -> bool {
+        self.den.as_ref().is_none_or(|k| stats.get(k).is_some_and(|n| *n > 0))
+    }
+
+    fn installations<'a>(&self, voix: &'a BTreeMap<String, VoixP1>) -> BTreeSet<&'a str> {
+        voix.values()
+            .flat_map(|v| &v.installations)
+            .filter(|(_, stats)| self.eligible(stats))
+            .map(|(id, _)| id.as_str())
+            .collect()
+    }
 }
 
 /// Assez de sources et de réseaux pour faire un signal.
@@ -346,8 +364,8 @@ fn taux_regression(a: &Agregat) -> Vec<Taux> {
     v
 }
 
-/// Un taux refait sur les installations gardées (P1) : une source compte au numérateur si une de ses installations
-/// gardées a la clé, au dénominateur si une l'a (ou, sans clé, si elle en a une). Toujours une voix par source.
+/// Une installation gardée doit avoir participé à la mesure pour compter au numérateur.
+/// Une seule voix par source, même si plusieurs installations y ont participé.
 fn sous_taux(voix: Option<&BTreeMap<String, VoixP1>>, garde: &dyn Fn(&str) -> bool, t: &Taux) -> ([u64; 3], u64) {
     let Some(voix) = voix else {
         return ([0; 3], 0);
@@ -356,20 +374,17 @@ fn sous_taux(voix: Option<&BTreeMap<String, VoixP1>>, garde: &dyn Fn(&str) -> bo
     let mut larges = BTreeSet::new();
     let mut den = 0u64;
     for v in voix.values() {
-        let gardees: Vec<&BTreeMap<String, u64>> = v
+        let mut gardees = v
             .installations
             .iter()
-            .filter(|(i, _)| garde(i))
+            .filter(|(i, s)| garde(i) && t.eligible(s))
             .map(|(_, s)| s)
-            .collect();
-        if gardees.is_empty() {
+            .peekable();
+        if gardees.peek().is_none() {
             continue;
         }
-        let a = |k: &str| gardees.iter().any(|s| s.get(k).is_some_and(|n| *n > 0));
-        if t.den.as_deref().is_none_or(a) {
-            den = den.saturating_add(1);
-        }
-        if a(&t.num) {
+        den = den.saturating_add(1);
+        if gardees.any(|s| s.get(&t.num).is_some_and(|n| *n > 0)) {
             num = num.saturating_add(1);
             larges.extend(v.larges.iter().map(String::as_str));
         }
@@ -381,18 +396,19 @@ fn sous_taux(voix: Option<&BTreeMap<String, VoixP1>>, garde: &dyn Fn(&str) -> bo
 /// au dénominateur, pris d'abord avant `premier` (le premier jour de la version courante). Des lots forgés de la
 /// version d'avant, envoyés après la sortie de la nouvelle pour gonfler son taux, ne peuvent ainsi pas cacher une
 /// régression tant qu'un jour d'avant la sortie est gardé ; sans lui, le dernier jour, faute de mieux.
-fn jour_avant<'a>(
-    jours: &'a BTreeMap<super::Jour, JourFlotte>,
+fn jour_avant(
+    jours: &BTreeMap<super::Jour, JourFlotte>,
     d: NaiveDate,
     premier: Option<NaiveDate>,
     famille: &str,
     t: &Taux,
-) -> Option<(NaiveDate, &'a Agregat)> {
+) -> Option<(NaiveDate, [u64; 2])> {
     let dernier = |borne: NaiveDate| {
         jours.iter().rev().find_map(|(j, jf)| {
             let x = date(j)?;
             let a = jf.familles.get(famille)?;
-            (x <= borne && den_de(a, t.den.as_deref()) >= AVANT_MIN).then_some((x, a))
+            let (num, den) = t.dans(a)?;
+            (x <= borne && den >= AVANT_MIN).then_some((x, [num[0], den]))
         })
     };
     premier
@@ -401,11 +417,13 @@ fn jour_avant<'a>(
         .or_else(|| dernier(d))
 }
 
-/// Les versions plus anciennes que `v`, dans l'ordre des numéros (pas celui du texte : « 0.89.10 » vient après
-/// « 0.89.9 »).
+/// Les versions de numéro inférieur à `v` déjà vues au jour du rapport. Une version
+/// présente seulement demain ne doit pas prendre la place de la référence.
 fn versions_avant<'a>(an: &'a Analyse, v: &Version) -> impl Iterator<Item = (&'a Version, &'a super::EtatVersion)> {
     let cle = super::version_cle(v);
-    an.etats.iter().filter(move |(x, _)| super::version_cle(x) < cle)
+    an.etats.iter().filter(move |(x, e)| {
+        super::version_cle(x) < cle && e.jours.keys().any(|j| date(j).is_some_and(|d| d <= an.aujourdhui))
+    })
 }
 
 /// Le 90e centile des paliers `regle|ID|p90_ms|bN` des sources : le premier palier où 90 % des sources sont passées.
@@ -463,10 +481,6 @@ impl Contexte<'_> {
             .get(i)
             .is_some_and(|m| m.values().any(|x| *x <= limite))
     }
-
-    fn vue_sur(&self, i: &str, v: &Version) -> bool {
-        self.an.p1.histoire.get(i).is_some_and(|m| m.contains_key(v))
-    }
 }
 
 /// La régression d'une famille : le taux d'au moins une mesure double depuis la version d'avant.
@@ -476,21 +490,22 @@ fn regression(cx: &Contexte<'_>, famille: &str, a: &Agregat, sortie: &mut Vec<Ca
     };
     let premier = cx.an.etats.get(cx.version).and_then(|e| e.jours.keys().find_map(date));
     for t in taux_regression(a) {
-        let num = compte(a, &t.num);
-        let den = den_de(a, t.den.as_deref());
-        let Some((d_avant, aa)) = jour_avant(&etat_avant.jours, cx.d, premier, famille, &t) else {
+        let Some((num, den)) = t.dans(a) else { continue };
+        let Some((d_avant, [num_p, den_p])) = jour_avant(&etat_avant.jours, cx.d, premier, famille, &t) else {
             continue;
         };
-        let num_p = compte(aa, &t.num)[0];
-        let den_p = den_de(aa, t.den.as_deref());
         let global = assez(num) && double(num[0], den, num_p, den_p);
         // P1 : les mêmes installations, vues sur les deux versions ; une population qui change (nouvelles
         // installations, saines ou non) ne peut ni créer ni cacher la régression de celles qui étaient déjà là.
         let meme = jour_de(d_avant).and_then(|ja| {
             let vn = cx.voix_p1(cx.version, cx.jour_cle, famille)?;
             let vp = cx.voix_p1(avant, &ja, famille)?;
-            let (sn, dn) = sous_taux(Some(vn), &|i| cx.vue_sur(i, avant), &t);
-            let (sp, dp) = sous_taux(Some(vp), &|i| cx.vue_sur(i, cx.version), &t);
+            // Intersection des installations éligibles dans cette famille aux deux dates choisies.
+            let precedent = t.installations(vp);
+            let courant = t.installations(vn);
+            let communes = |i: &str| precedent.contains(i) && courant.contains(i);
+            let (sn, dn) = sous_taux(Some(vn), &communes, &t);
+            let (sp, dp) = sous_taux(Some(vp), &communes, &t);
             (dn >= AVANT_MIN && dp >= AVANT_MIN).then(|| assez(sn) && double(sn[0], dn, sp[0], dp))
         });
         if global || meme == Some(true) {
@@ -558,8 +573,7 @@ fn faux_positif(cx: &Contexte<'_>, famille: &str, a: &Agregat, sortie: &mut Vec<
             ),
         ];
         for (t, p, q, avec_taux) in tests {
-            let num = compte(a, &t.num);
-            let den = den_de(a, t.den.as_deref());
+            let Some((num, den)) = t.dans(a) else { continue };
             let tient = |num: [u64; 3], den: u64| assez(num) && (!avec_taux || au_dela(num[0], den, p, q));
             if !tient(num, den) {
                 continue;
@@ -588,8 +602,7 @@ fn couverture(cx: &Contexte<'_>, famille: &str, a: &Agregat, sortie: &mut Vec<Ca
             num: format!("regle|{id}|non_verifies"),
             den: Some(format!("regle|{id}|vue")),
         };
-        let num = compte(a, &t.num);
-        let den = den_de(a, t.den.as_deref());
+        let Some((num, den)) = t.dans(a) else { continue };
         if assez(num) && au_dela(num[0], den, 1, 5) {
             let mut c = Candidat::nouveau(Sorte::Couverture, famille, &t, cx.version, cx.d, num, den);
             c.raison = raison_dominante(a, &id);
@@ -665,8 +678,7 @@ fn toute_la_flotte(cx: &Contexte<'_>, a: &Agregat, sortie: &mut Vec<Candidat>) {
         ));
     }
     for (sorte, t, p, q) in essais {
-        let num = compte(a, &t.num);
-        let den = den_de(a, t.den.as_deref());
+        let Some((num, den)) = t.dans(a) else { continue };
         if assez(num) && au_dela(num[0], den, p, q) {
             sortie.push(Candidat::nouveau(sorte, "toutes", &t, cx.version, cx.d, num, den));
         }
@@ -683,8 +695,7 @@ fn lenteur(cx: &Contexte<'_>, groupe: &str, a: &Agregat, sortie: &mut Vec<Candid
             num: format!("regle|{id}|frole"),
             den: Some(format!("regle|{id}|vue")),
         };
-        let num = compte(a, &t.num);
-        let den = den_de(a, t.den.as_deref());
+        let Some((num, den)) = t.dans(a) else { continue };
         if assez(num) && au_dela(num[0], den, 1, 20) {
             let mut c = Candidat::nouveau(
                 Sorte::Lenteur,
@@ -709,7 +720,9 @@ fn erreur_nouvelle(cx: &Contexte<'_>, a: &Agregat, sortie: &mut Vec<Candidat>) {
     }
     let deja: BTreeSet<&str> = avant
         .iter()
-        .flat_map(|e| e.jours.values())
+        .flat_map(|e| &e.jours)
+        .filter(|(j, _)| date(j).is_some_and(|d| d <= cx.an.aujourdhui))
+        .map(|(_, j)| j)
         .flat_map(|j| j.tous.stats.keys())
         .filter_map(|k| {
             let m: Vec<&str> = k.split('|').collect();
@@ -724,7 +737,11 @@ fn erreur_nouvelle(cx: &Contexte<'_>, a: &Agregat, sortie: &mut Vec<Candidat>) {
         let ["gabarit", gabarit, genre, contexte] = morceaux.as_slice() else {
             continue;
         };
-        if deja.contains(gabarit) || nombres[0] < NOUVELLE_SOURCES_MIN || nombres[1] < LARGES_MIN {
+        if deja.contains(gabarit)
+            || nombres[0] < NOUVELLE_SOURCES_MIN
+            || nombres[0] > a.sources
+            || nombres[1] < LARGES_MIN
+        {
             continue;
         }
         let t = Taux {
@@ -749,15 +766,21 @@ fn erreur_nouvelle(cx: &Contexte<'_>, a: &Agregat, sortie: &mut Vec<Candidat>) {
     }
 }
 
+/// La relève accepte demain pour tenir compte d'un décalage d'horloge. Les signaux et le résumé
+/// attendent ce jour pour l'inclure.
+fn semaine(aujourdhui: NaiveDate) -> std::ops::RangeInclusive<NaiveDate> {
+    moins(aujourdhui, SIGNAL_JOURS.saturating_sub(1))..=aujourdhui
+}
+
 /// Tous les signaux de la semaine, fondus par clé : la plus haute version, puis le jour le plus récent ; `jours` dit
 /// combien de jours le signal a tenu.
 fn evaluer(an: &Analyse) -> Vec<(Candidat, u64)> {
-    let debut = moins(an.aujourdhui, SIGNAL_JOURS.saturating_sub(1));
+    let periode = semaine(an.aujourdhui);
     let mut tous: Vec<Candidat> = Vec::new();
     for (version, etat) in &an.etats {
         for (jour_cle, jf) in &etat.jours {
             let Some(d) = date(jour_cle) else { continue };
-            if d < debut {
+            if !periode.contains(&d) {
                 continue;
             }
             let cx = Contexte {
@@ -1232,13 +1255,14 @@ struct Fichier<'a> {
 }
 
 fn resume(an: &Analyse, comptes: &Comptes) -> Resume {
+    let periode = semaine(an.aujourdhui);
     let mut versions = Vec::new();
     for (v, e) in &an.etats {
         let Some((j, jf)) = e
             .jours
             .iter()
             .rev()
-            .find(|(j, _)| date(j).is_some_and(|d| d <= an.aujourdhui))
+            .find(|(j, _)| date(j).is_some_and(|d| periode.contains(&d)))
         else {
             continue;
         };
