@@ -1068,42 +1068,52 @@ fn convertie(id: &str, a: &crate::gaming::NoteDAvant) -> Option<Vec<(Geste, Opti
 /// est marquée dans reglages.json, scellé, même sans jeux.json : Vanguard n'écrit plus ce fichier, et un jeux.json
 /// posé ensuite par un autre programme ne doit pas devenir une note scellée, remise en administrateur.
 pub(super) fn reprendre_jeux(h: &mut Historique, dossier: &Path) {
+    // Une lecture ou une copie impossible ne vaut pas une absence. Ne sceller
+    // aucune reprise et surtout ne pas retirer le fichier dans ce cas.
+    let Ok(notes) = crate::gaming::notes_d_avant(dossier) else {
+        return;
+    };
     if h.jeux_repris {
-        // Ce qui n'a pas pu se reprendre reste dans jeux.json sans rien dire de plus ; une note qui se reprendrait
-        // n'y était pas à la reprise : elle vient d'ailleurs.
-        let revenue = crate::gaming::notes_d_avant(dossier)
-            .is_some_and(|n| n.reglages.iter().any(|(id, a)| convertie(id, a).is_some()));
-        if revenue {
+        if notes.is_some_and(|n| n.reglages.iter().any(|(id, a)| convertie(id, a).is_some())) {
             tre!(
-                "Attention : jeux.json a des notes de réglages pour jouer apparues après leur reprise : Vanguard n'écrit plus ce fichier. Elles ne sont ni reprises ni remises.",
-                "Warning: jeux.json has gaming setting notes that appeared after they were taken over: Vanguard no longer writes this file. They are neither taken over nor put back."
+                "Des notes de réglages pour jouer restent dans jeux.json après la reprise. Vanguard ne les reprend plus et ne les remet pas.",
+                "Some gaming notes remain in jeux.json after migration. Vanguard will neither import nor restore them."
             );
         }
         return;
     }
-    let anciennes = crate::gaming::notes_d_avant(dossier).unwrap_or_default();
+    // Ne montrer les notes reprises et leur marque qu'après l'écriture scellée.
+    let mut apres = Historique {
+        reglages: h.reglages.clone(),
+        jeux_repris: true,
+        protections: h.protections.clone(),
+    };
     let mut reste = crate::gaming::NotesDAvant::default();
-    for (id, a) in anciennes.reglages {
-        match convertie(&id, &a) {
-            Some(l) => {
-                h.reglages.entry(format!("{JEUX}{id}")).or_insert_with(|| Avant {
-                    // Venus de jeux.json, jamais scellé : sans séquence d'échappement qui cacherait les lignes
-                    // suivantes à l'écran.
-                    date: crate::ui::affichable(&a.date),
-                    valeurs: l.iter().map(|(_, v)| v.clone()).collect(),
-                    titre: Some(crate::ui::affichable(&a.titre)),
-                    gestes: l.into_iter().map(|(g, _)| g.0).collect(),
-                    identites: std::collections::BTreeMap::default(),
-                });
-            }
-            None => {
-                reste.reglages.insert(id, a);
-            }
+    let present = notes.is_some();
+    for (id, a) in notes.unwrap_or_default().reglages {
+        if let Some(l) = convertie(&id, &a)
+            && let std::collections::btree_map::Entry::Vacant(place) = apres.reglages.entry(format!("{JEUX}{id}"))
+        {
+            place.insert(Avant {
+                // Un titre venu de jeux.json ne doit pas cacher les lignes suivantes à l'écran.
+                date: crate::ui::affichable(&a.date),
+                valeurs: l.iter().map(|(_, v)| v.clone()).collect(),
+                titre: Some(crate::ui::affichable(&a.titre)),
+                gestes: l.into_iter().map(|(g, _)| g.0).collect(),
+                identites: std::collections::BTreeMap::default(),
+            });
+        } else {
+            // Une note déjà scellée sous le même nom a priorité. L'ancienne
+            // n'a pas été reprise et doit rester récupérable.
+            reste.reglages.insert(id, a);
         }
     }
     // Les notes reprises ne quittent jeux.json qu'une fois enregistrées, scellées, dans reglages.json, avec la marque.
-    h.jeux_repris = true;
-    if !sauver_dans(h, dossier) {
+    if !sauver_dans(&apres, dossier) {
+        return;
+    }
+    *h = apres;
+    if !present {
         return;
     }
     if !reste.reglages.is_empty() {
@@ -1907,6 +1917,87 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&copie).unwrap(), contenu);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(target_os = "linux")]
+    const ANCIEN_JEU: &str = r#"{"reglages":{"max_map_count":{"titre":"Jeu","date":"2026-10-20 21:00","valeurs":[["vm.max_map_count","65530"]]}}}"#;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reprise_jeux_attend_ecriture_scellee() {
+        let d = crate::essais::Jetable::nouveau("jeux-interrompu");
+        let chemin = d.join("jeux.json");
+        std::fs::write(&chemin, ANCIEN_JEU).unwrap();
+        let mut h = Historique::default();
+        crate::sceau::coupe_a_pour("ecrire:avant-fichier", crate::sceau::REGLAGES, || {
+            reprendre_jeux(&mut h, &d);
+        });
+        assert_eq!(std::fs::read(&chemin).unwrap(), ANCIEN_JEU.as_bytes());
+        assert!(!h.jeux_repris && h.reglages.is_empty());
+        reprendre_jeux(&mut h, &d);
+        assert!(h.jeux_repris && h.reglages.contains_key("jeux:max_map_count"));
+        assert!(!chemin.exists());
+        assert_eq!(charger_dans(&d).reglages, h.reglages);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reprise_jeux_illisible_puis_lisible() {
+        let d = crate::essais::Jetable::nouveau("jeux-illisible");
+        let chemin = d.join("jeux.json");
+        std::fs::write(&chemin, b"\xff").unwrap();
+        let h = charger_dans(&d);
+        assert_eq!(std::fs::read(&chemin).unwrap(), b"\xff");
+        assert!(!h.jeux_repris && h.reglages.is_empty());
+        std::fs::write(&chemin, ANCIEN_JEU).unwrap();
+        let relu = charger_dans(&d);
+        assert!(relu.jeux_repris && relu.reglages.contains_key("jeux:max_map_count"));
+        assert!(!chemin.exists());
+        assert_eq!(charger_dans(&d).reglages, relu.reglages);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reprise_jeux_sans_droit_de_copie() {
+        use std::os::unix::fs::PermissionsExt;
+        if crate::socle::euid() == 0 {
+            return crate::essais::saute("root peut écrire dans un dossier sans droit d’écriture");
+        }
+        let d = crate::essais::Jetable::nouveau("jeux-copie");
+        let chemin = d.join("jeux.json");
+        std::fs::write(&chemin, "{").unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert_eq!(
+            std::fs::write(d.join("temoin"), "x").unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert!(crate::gaming::notes_d_avant(&d).is_err());
+        let mut h = Historique::default();
+        reprendre_jeux(&mut h, &d);
+        assert_eq!(std::fs::read(&chemin).unwrap(), b"{");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        assert!(!h.jeux_repris);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reprise_jeux_conserve_deux_notes_du_meme_nom() {
+        let d = crate::essais::Jetable::nouveau("jeux-collision");
+        let chemin = d.join("jeux.json");
+        std::fs::write(&chemin, ANCIEN_JEU).unwrap();
+        let mut h = historique(vec![note(
+            "jeux:max_map_count",
+            "2026-11-01",
+            &["sysctl|vm/max_map_count"],
+            &[Some("70000")],
+        )]);
+        let courante = h.reglages.clone();
+        reprendre_jeux(&mut h, &d);
+        assert!(h.jeux_repris);
+        assert_eq!(h.reglages, courante);
+        assert!(chemin.is_file());
+        let anciennes: crate::gaming::NotesDAvant = serde_json::from_slice(&std::fs::read(&chemin).unwrap()).unwrap();
+        assert_eq!(anciennes, serde_json::from_str(ANCIEN_JEU).unwrap());
     }
 
     /// Les notes de Gaming d'avant (jeux.json) sont reprises une fois dans reglages.json, scellé, sans en perdre :

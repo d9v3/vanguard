@@ -39,8 +39,8 @@ pub(crate) use annulation::Avant as NoteDAvant;
 /// Les notes de Gaming d'avant (jeux.json), à reprendre dans reglages.json.
 pub(crate) use annulation::Notes as NotesDAvant;
 
-/// Les notes de Gaming d'avant de ce dossier ; `None` sans jeux.json.
-pub(crate) fn notes_d_avant(dossier: &std::path::Path) -> Option<NotesDAvant> {
+/// Les notes de Gaming d'avant. Une erreur laisse la reprise en attente.
+pub(crate) fn notes_d_avant(dossier: &std::path::Path) -> Result<Option<NotesDAvant>, ()> {
     annulation::lire(dossier)
 }
 
