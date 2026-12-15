@@ -23,17 +23,39 @@ pub(crate) fn pids() -> Option<Vec<u32>> {
 /// nom n'est fait que de chiffres. « self » et « thread-self » ne sont pas des processus de plus.
 #[cfg(target_os = "linux")]
 pub(crate) fn pids_dans(proc: &Path) -> Option<Vec<u32>> {
-    let mut pids: Vec<u32> = std::fs::read_dir(proc)
-        .ok()?
-        .flatten()
-        .filter_map(|e| {
-            let nom = e.file_name();
-            let nom = nom.to_str()?;
-            nom.bytes().all(|o| o.is_ascii_digit()).then(|| nom.parse().ok())?
-        })
-        .collect();
+    pids_avec_reserve(proc).map(|(pids, _)| pids)
+}
+
+/// Même liste, en distinguant les entrées non lues d'un répertoire entièrement parcouru.
+#[cfg(target_os = "linux")]
+pub(crate) fn pids_avec_reserve(proc: &Path) -> Option<(Vec<u32>, bool)> {
+    Some(pids_lus(
+        std::fs::read_dir(proc).ok()?.map(|e| e.map(|e| e.file_name())),
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn pids_lus(entrees: impl Iterator<Item = std::io::Result<std::ffi::OsString>>) -> (Vec<u32>, bool) {
+    let mut pids = Vec::new();
+    let mut partiel = false;
+    for entree in entrees {
+        let Ok(nom) = entree else {
+            partiel = true;
+            continue;
+        };
+        let Some(nom) = nom
+            .to_str()
+            .filter(|n| !n.is_empty() && n.bytes().all(|o| o.is_ascii_digit()))
+        else {
+            continue;
+        };
+        match nom.parse::<u32>() {
+            Ok(pid) => pids.push(pid),
+            Err(_) => partiel = true,
+        }
+    }
     pids.sort_unstable();
-    Some(pids)
+    (pids, partiel)
 }
 
 /// Le nom court du processus (`/proc/<pid>/comm` : 15 octets au plus, choisi par le programme lui-même, donc à rendre
@@ -233,11 +255,19 @@ pub(crate) fn enfants_d_avant() -> Option<&'static [u32]> {
 /// ce n'est pas au veilleur, sans droits, de l'arrêter.
 #[cfg(target_os = "linux")]
 pub(crate) fn tout_au_compte(status: &str, uid: u32) -> bool {
-    let Some(ligne) = status.lines().find_map(|l| l.strip_prefix("Uid:")) else {
-        return false;
-    };
-    let comptes: Vec<&str> = ligne.split_whitespace().collect();
-    comptes.len() == 4 && comptes.iter().all(|c| c.parse::<u32>().ok() == Some(uid))
+    appartenance_au_compte(status, uid) == Some(true)
+}
+
+/// Un relevé absent ou incomplet n'est pas la preuve d'un autre compte.
+#[cfg(target_os = "linux")]
+pub(crate) fn appartenance_au_compte(status: &str, uid: u32) -> Option<bool> {
+    let ligne = status.lines().find_map(|l| l.strip_prefix("Uid:"))?;
+    let mut comptes = ligne.split_whitespace();
+    let mut meme = true;
+    for _ in 0..4 {
+        meme &= comptes.next()?.parse::<u32>().ok()? == uid;
+    }
+    comptes.next().is_none().then_some(meme)
 }
 
 /// Un programme lancé, tenu par son inode : le lien `/proc/<pid>/exe` ouvert en O_PATH désigne le fichier que le noyau
@@ -605,6 +635,20 @@ mod tests {
         // Un nom avec parenthèses et espaces : on lit après la dernière « ) ».
         assert_eq!(etat_du_stat("123 (a b) c) T 1 1"), Some('T'));
         assert_eq!(etat_du_stat("sans parenthese"), None);
+    }
+
+    #[test]
+    fn pids_et_erreurs_de_lecture() {
+        let entrees = [Ok("45".into()), Err(std::io::Error::other("lecture")), Ok("12".into())];
+        assert_eq!(pids_lus(entrees.into_iter()), (vec![12, 45], true));
+        assert_eq!(
+            pids_lus([Ok("self".into()), Ok("23".into())].into_iter()),
+            (vec![23], false)
+        );
+        assert_eq!(pids_lus([Ok("99999999999999999".into())].into_iter()), (vec![], true));
+        assert_eq!(appartenance_au_compte("Uid: 0 1200 x 0", 1200), None);
+        assert_eq!(appartenance_au_compte("Uid: 0 1200 0 0", 1200), Some(false));
+        assert_eq!(appartenance_au_compte("Uid: 1200 1200 1200 1200 1200", 1200), None);
     }
 
     #[test]
