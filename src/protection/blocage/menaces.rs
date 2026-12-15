@@ -773,13 +773,13 @@ fn demarrage(empreintes: Option<&'static Empreintes>, os: Os, t: &mut Trouvees) 
     pilotes(t);
 }
 
-/// Les fichiers qu'on n'a pas pu hacher à temps : dits non vérifiés, jamais comptés sains.
+/// Plusieurs demandes sans résultat peuvent concerner le même fichier, même avant le calcul.
 fn non_haches(fichiers: &mut Fichiers, t: &mut Trouvees) {
     let n = fichiers.prendre_non_haches();
     if n > 0 {
         t.non_verifie.push(trf!(
-            "{n} fichier(s) non haché(s) à temps (un fichier qui ne répond pas) : empreinte non vérifiée",
-            "{n} file(s) not hashed in time (a file that does not respond): fingerprint not checked"
+            "{n} demande(s) d’empreinte sans résultat. Empreinte non vérifiée.",
+            "{n} fingerprint request(s) returned no result. Fingerprint not checked."
         ));
     }
 }
@@ -1009,6 +1009,34 @@ fn retirer_normales(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hachages_sans_resultat_dits_une_fois() {
+        crate::langue::en_francais(verifier_demandes);
+        crate::langue::en_anglais(verifier_demandes);
+    }
+
+    fn verifier_demandes() {
+        let d = crate::essais::Jetable::nouveau("menaces-empreinte");
+        let absent = d.join("absent");
+        let mut fichiers = Fichiers::pour_essai(Vec::new());
+        let mut t = Trouvees::default();
+        for _ in 0..2 {
+            assert!(!connu_par(&mut fichiers, absent.to_str().unwrap()));
+        }
+        non_haches(&mut fichiers, &mut t);
+        non_haches(&mut fichiers, &mut t);
+        assert_eq!(t.non_verifie.len(), 1);
+        let message = &t.non_verifie[0];
+        assert!(
+            message.contains(tr!(
+                "2 demande(s) d’empreinte sans résultat",
+                "2 fingerprint request(s) returned no result"
+            )) && message.contains(tr!("non vérifiée", "not checked")),
+            "{message}"
+        );
+        assert!(t.menaces.is_empty());
+    }
 
     #[test]
     fn plafond_garde_les_plus_recents_et_compte_le_reste() {

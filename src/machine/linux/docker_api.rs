@@ -239,27 +239,31 @@ pub(crate) fn conteneurs_sur(prise: &Path) -> Result<Vec<(String, Vec<String>)>,
         .collect())
 }
 
-/// Les images étiquetées (« dépôt:étiquette »), comme `docker image ls --format {{.Repository}}:{{.Tag}}` sans
-/// les « `<none>` ».
+/// Une ligne par étiquette, comme la CLI. Conserver une ligne par image sans étiquette pour que le bilan
+/// puisse les compter. Le tri et le dédoublonnage des noms utilisables se font dans `conteneurs::images`.
 pub(crate) fn images_sur(prise: &Path) -> Result<Vec<String>, Echec> {
     let prefixe = version(prise)?;
     let liste = get_json(prise, &format!("{prefixe}/images/json"))?;
-    let mut images: Vec<String> = liste
-        .as_array()
-        .ok_or_else(|| Echec::echoue("docker", "liste attendue"))?
-        .iter()
-        .flat_map(|i| {
-            i.get("RepoTags")
-                .and_then(serde_json::Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-        })
-        .filter_map(|t| t.as_str().map(String::from))
-        .filter(|t| !t.contains("<none>"))
-        .collect();
-    images.sort();
-    images.dedup();
-    Ok(images)
+    etiquettes(&liste).ok_or_else(|| Echec::echoue("docker", "liste des images illisible"))
+}
+
+fn etiquettes(liste: &serde_json::Value) -> Option<Vec<String>> {
+    let mut images = Vec::new();
+    for image in liste.as_array()? {
+        let champ = image.get("RepoTags")?;
+        if champ.is_null() || champ.as_array()?.is_empty() {
+            images.push("<none>:<none>".to_string());
+            continue;
+        }
+        for valeur in champ.as_array()? {
+            let nom = valeur.as_str()?;
+            if nom.trim().is_empty() || nom.contains(['\r', '\n']) {
+                return None;
+            }
+            images.push(nom.to_string());
+        }
+    }
+    Some(images)
 }
 
 /// Pour les essais de `docker` et de `protection::conteneurs` : un faux démon du compte, et le contexte de la maison
@@ -375,6 +379,21 @@ mod tests {
     use super::super::http_unix::essais::faux_demon;
     use super::*;
 
+    #[test]
+    fn etiquettes_sans_perte() {
+        use serde_json::json;
+        assert_eq!(etiquettes(&json!([{"RepoTags":[]}])).unwrap(), ["<none>:<none>"]);
+        for valeur in [
+            json!([null]),
+            json!([{}]),
+            json!([{"RepoTags":false}]),
+            json!([{"RepoTags":[null]}]),
+            json!([{"RepoTags":["a:1\nb:2"]}]),
+        ] {
+            assert!(etiquettes(&valeur).is_none());
+        }
+    }
+
     /// Un tube nommé à la place de config.json : la lecture ne se fige pas, et le démon n'est pas dit « par défaut ».
     #[test]
     fn config_en_tube_ne_fige_pas() {
@@ -419,7 +438,10 @@ mod tests {
                 ("fedcba987654".to_string(), vec!["5353/udp".to_string()])
             ]
         );
-        assert_eq!(images_sur(&prise).unwrap(), ["nginx:1.27", "nginx:latest"]);
+        assert_eq!(
+            images_sur(&prise).unwrap(),
+            ["nginx:1.27", "nginx:latest", "<none>:<none>", "<none>:<none>"]
+        );
         let demandes = fil.join().unwrap();
         assert!(
             demandes[1].starts_with("GET /v1.47/containers/json "),

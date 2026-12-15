@@ -786,13 +786,19 @@ const TAMPON_SIGNATURE: usize = BLOC + OID_SIGNED_DATA.len();
 /// identifiant dans ce répertoire, si bien qu'une règle qui exige une signature trouve au moins tout ce que trouve
 /// YARA-X (et, en plus, un fichier dont la signature est abîmée). Sur les PE de ce PC, les deux disent la même chose
 /// (test de l'oracle).
-pub fn signature_presente<R: Read + Seek>(source: &mut R, taille: u64, champs: &ChampsYara) -> bool {
+///
+/// # Errors
+/// Toute erreur de positionnement ou de lecture est renvoyée à l'appelant.
+pub fn lire_signature<R: Read + Seek>(source: &mut R, taille: u64, champs: &ChampsYara) -> std::io::Result<bool> {
     let Some((debut, longueur)) = champs.securite else {
-        return false;
+        return Ok(false);
     };
     let fin = debut.saturating_add(longueur).min(taille);
-    if debut >= fin || source.seek(SeekFrom::Start(debut)).is_err() {
-        return false;
+    if debut >= fin {
+        return Ok(false);
+    }
+    if source.seek(SeekFrom::Start(debut))? != debut {
+        return Err(std::io::ErrorKind::InvalidData.into());
     }
     // Par blocs, chacun gardant la fin du précédent : un identifiant à cheval est vu.
     let mut tampon = vec![0u8; TAMPON_SIGNATURE];
@@ -802,33 +808,27 @@ pub fn signature_presente<R: Read + Seek>(source: &mut R, taille: u64, champs: &
         let voulu = usize::try_from(reste).unwrap_or(usize::MAX).min(BLOC);
         // `garde` (moins que l'identifiant) plus un bloc tiennent dans le tampon : une zone hors de lui, défaut
         // d'ici, se lit comme une lecture ratée.
-        let Some((plein, zone)) = garde
-            .checked_add(voulu)
-            .and_then(|plein| Some((plein, tampon.get_mut(garde..plein)?)))
-        else {
-            return false;
-        };
-        if source.read_exact(zone).is_err() {
-            return false;
-        }
-        if tampon
-            .get(..plein)
-            .is_some_and(|t| t.windows(OID_SIGNED_DATA.len()).any(|w| w == OID_SIGNED_DATA))
-        {
-            return true;
+        let plein = garde.checked_add(voulu).ok_or(std::io::ErrorKind::InvalidData)?;
+        let bloc = tampon.get_mut(..plein).ok_or(std::io::ErrorKind::InvalidData)?;
+        source.read_exact(bloc.get_mut(garde..).ok_or(std::io::ErrorKind::InvalidData)?)?;
+        if bloc.windows(OID_SIGNED_DATA.len()).any(|w| w == OID_SIGNED_DATA) {
+            return Ok(true);
         }
         // Les `GARDE` derniers octets lus (tous, s'il y en a moins) passent en tête du tampon.
         let debut_garde = plein.saturating_sub(GARDE);
         tampon.copy_within(debut_garde..plein, 0);
         garde = plein.abs_diff(debut_garde);
         // `voulu` est au plus ce qui reste avant `fin` : la position ne la dépasse pas.
-        let Some(suivante) = u64::try_from(voulu).ok().and_then(|v| position.checked_add(v)) else {
-            return false;
-        };
-        position = suivante;
+        position = u64::try_from(voulu)
+            .ok()
+            .and_then(|v| position.checked_add(v))
+            .ok_or(std::io::ErrorKind::InvalidData)?;
     }
-    false
+    Ok(false)
 }
+
+#[cfg(feature = "essais")]
+pub use essais::signature_presente;
 
 // --- Structure entière d'un PE, pour l'analyse des fichiers (`analyse/`) ---
 //
@@ -866,7 +866,8 @@ pub struct SectionPe {
     pub taille_brute: u32,
     pub caracteristiques: u32,
     /// Entropie de Shannon des données brutes, en millièmes de bit par octet (0 à 8 000).
-    pub entropie: u16,
+    /// `None` si la limite de calcul est atteinte.
+    pub entropie: Option<u16>,
 }
 
 impl SectionPe {
@@ -1014,7 +1015,11 @@ fn chaine_rva(octets: &[u8], sections: &[Section], taille_entetes: u32, rva: u32
     let reste = octets.get(debut..)?;
     let reste = reste.get(..NOM_MAX).unwrap_or(reste);
     let fin = reste.iter().position(|&o| o == 0)?;
-    Some(String::from_utf8_lossy(reste.get(..fin)?).into_owned())
+    let nom = reste.get(..fin)?;
+    if nom.is_empty() || !nom.is_ascii() {
+        return None;
+    }
+    Some(std::str::from_utf8(nom).ok()?.to_owned())
 }
 
 /// La structure du PE `octets` (le fichier entier). `None` : pas un PE, ou des en-têtes refusés par `entetes`.
@@ -1041,8 +1046,8 @@ pub fn structure(octets: &[u8]) -> Option<StructurePe> {
         return None;
     }
     let mut sections = Vec::with_capacity(e.sections.len());
-    // L'entropie se calcule une fois par plage, et sur deux fois le fichier au plus : 96 sections qui couvrent
-    // chacune tout le fichier ne coûtent pas 96 lectures (au-delà, l'entropie reste à 0, non calculée).
+    // Une mesure par plage, sur deux fois la taille du fichier plus 1 Mio au plus.
+    // Même à budget épuisé, une plage déjà mesurée conserve sa valeur.
     let mut deja: Vec<((u32, u32), u16)> = Vec::new();
     let mut budget = octets.len().saturating_mul(2).saturating_add(1 << 20);
     for (s, entree) in e.sections.iter().zip(table) {
@@ -1052,8 +1057,7 @@ pub fn structure(octets: &[u8]) -> Option<StructurePe> {
         let brut = usize::try_from(s.position)
             .ok()
             .zip(usize::try_from(s.taille_brute).ok())
-            .and_then(|(debut, n)| octets.get(debut..)?.get(..n))
-            .unwrap_or(&[]);
+            .and_then(|(debut, n)| octets.get(debut..)?.get(..n))?;
         sections.push(SectionPe {
             nom,
             adresse: s.adresse,
@@ -1067,14 +1071,14 @@ pub fn structure(octets: &[u8]) -> Option<StructurePe> {
                     .map(|&(_, h)| h),
                 budget.checked_sub(brut.len()),
             ) {
-                (Some(h), _) => h,
+                (Some(h), _) => Some(h),
                 (None, Some(reste)) => {
                     budget = reste;
                     let h = entropie(brut);
                     deja.push(((s.position, s.taille_brute), h));
-                    h
+                    Some(h)
                 }
-                (None, None) => 0,
+                (None, None) => None,
             },
         });
     }
@@ -1093,24 +1097,15 @@ pub fn structure(octets: &[u8]) -> Option<StructurePe> {
     };
     // Certificats : position et taille dans le fichier.
     let (mut authenticode, mut certificats, mut apres_certificats) = (Authenticode::Absente, None, None);
-    if let Some((position_cert, taille_cert)) = repertoire(REPERTOIRE_CERTIFICATS).filter(|&(_, t)| t > 0) {
+    if let Some((position_cert, taille_cert)) = repertoire(REPERTOIRE_CERTIFICATS) {
         let fin = fin32(position_cert, taille_cert);
         if fin > taille || taille_cert < 8 {
             authenticode = Authenticode::Illisible;
         } else {
             certificats = Some(u64::from(position_cert)..fin);
             // `fin` est dans le fichier : la table aussi.
-            let table_cert = usize::try_from(position_cert)
-                .ok()
-                .and_then(|d| octets.get(d..))
-                .unwrap_or_default();
-            let revision = mot16_a(table_cert, 4);
-            let sorte = mot16_a(table_cert, 6);
-            authenticode = if revision == Some(0x0200) && sorte == Some(0x0002) {
-                Authenticode::Presente
-            } else {
-                Authenticode::Illisible
-            };
+            let table_cert = octets.get(usize::try_from(position_cert).ok()?..usize::try_from(fin).ok()?)?;
+            authenticode = Authenticode::Illisible;
             // Les entrées WIN_CERTIFICATE à la suite, chacune arrondie à 8 octets ; ce qui reste au-delà de la
             // dernière n'est pas un certificat.
             let mut i = 0u64;
@@ -1123,8 +1118,12 @@ pub fn structure(octets: &[u8]) -> Option<StructurePe> {
                 else {
                     break;
                 };
-                if longueur < 8 || i.checked_add(longueur).is_none_or(|f| f > u64::from(taille_cert)) {
+                // Huit octets d'en-tête seuls ne portent aucun certificat.
+                if longueur <= 8 || i.checked_add(longueur).is_none_or(|f| f > u64::from(taille_cert)) {
                     break;
+                }
+                if i == 0 && mot16_a(table_cert, 4) == Some(0x0200) && mot16_a(table_cert, 6) == Some(0x0002) {
+                    authenticode = Authenticode::Presente;
                 }
                 let Some(suivant) = longueur.checked_next_multiple_of(8).and_then(|l| i.checked_add(l)) else {
                     break;
@@ -1194,6 +1193,7 @@ fn imports(
 ) -> (Vec<ImportPe>, bool) {
     let mut dlls = Vec::new();
     let mut fonctions_lues = 0usize;
+    let mut nom_illisible = false;
     let largeur: u32 = if pe32_plus { 8 } else { 4 };
     for n in 0..=DLL_MAX {
         let Some(descripteur) = rva
@@ -1210,7 +1210,7 @@ fn imports(
             return (dlls, true);
         };
         if d.iter().all(|&o| o == 0) {
-            return (dlls, false);
+            return (dlls, nom_illisible);
         }
         if n == DLL_MAX {
             return (dlls, true);
@@ -1225,9 +1225,6 @@ fn imports(
         let mut fonctions = Vec::new();
         let mut complete = false;
         for k in 0u32.. {
-            if fonctions_lues >= FONCTIONS_MAX {
-                break;
-            }
             let Some(p) = k
                 .checked_mul(largeur)
                 .and_then(|d| table.checked_add(d))
@@ -1246,6 +1243,10 @@ fn imports(
                 complete = true;
                 break;
             }
+            // Le terminateur ne compte pas pour une fonction.
+            if fonctions_lues >= FONCTIONS_MAX {
+                break;
+            }
             // Compteur borné par FONCTIONS_MAX (contrôlé plus haut) : saturer n'arrive jamais.
             fonctions_lues = fonctions_lues.saturating_add(1);
             if par_numero {
@@ -1256,7 +1257,11 @@ fn imports(
                     .ok()
                     .and_then(|r| r.checked_add(2))
                     .and_then(|r| chaine_rva(octets, sections, taille_entetes, r));
-                fonctions.push(nom.unwrap_or_default());
+                if let Some(nom) = nom {
+                    fonctions.push(nom);
+                } else {
+                    nom_illisible = true;
+                }
             }
         }
         dlls.push(ImportPe { dll, fonctions });
@@ -1281,6 +1286,12 @@ fn imports(
 #[cfg(any(test, feature = "essais"))]
 pub mod essais {
     //! Un PE minimal fabriqué en Rust, pour les tests d'ici et de l'inventaire : aucun .exe tiers dans le dépôt.
+
+    /// L'oracle compare des tampons entiers. Toute erreur de lecture fait échouer la comparaison.
+    pub fn signature_presente(source: &mut std::io::Cursor<&[u8]>, taille: u64, champs: &super::ChampsYara) -> bool {
+        assert_eq!(taille, source.get_ref().len() as u64);
+        super::lire_signature(source, taille, champs).unwrap()
+    }
 
     /// Chaque échec se dit dans les deux langues ; l'ouverture dit la sorte d'erreur, jamais le chemin.
     #[test]
@@ -1428,6 +1439,20 @@ pub mod essais {
     /// commence le Load Config — (taille écrite dans la structure, taille annoncée par le répertoire n° 10,
     /// DependentLoadFlags), absent si `None` — et une section « .rsrc » (RVA 0x2000, à 0x400) dont l'arbre a un seul
     /// manifeste (RT_MANIFEST, au `numero` donné, langue 0x409), sans ressources si `None`. Durci comme vanguard.exe :
+    /// Cinq sections de même contenu, dont une au-delà du budget d'entropie et une plage déjà mesurée.
+    pub fn pe_sections_chevauchantes() -> Vec<u8> {
+        let mut v = pe(&Fabrique::default());
+        v.resize((1 << 20) + 0x400, 0);
+        v[0x46..0x48].copy_from_slice(&5u16.to_le_bytes());
+        // Cinq plages constantes, dont la dernière reprend la première à budget épuisé.
+        for (n, debut) in [0x400u32, 0x3ff, 0x3fe, 0x3fd, 0x400].into_iter().enumerate() {
+            let s = 0x40 + 24 + 240 + n * 40;
+            v[s + 16..s + 20].copy_from_slice(&(1u32 << 20).to_le_bytes());
+            v[s + 20..s + 24].copy_from_slice(&debut.to_le_bytes());
+        }
+        v
+    }
+
     /// DllCharacteristics 0x0160 (ASLR à haute entropie, DEP), un bloc de relocalisations (répertoire n° 5, à RVA
     /// 0x1180 dans .rdata) ; `sans_protection` les retire un à un.
     pub fn gardes_d_essai(load_config: Option<(u32, u32, u16)>, manifeste: Option<&[u8]>, numero: u32) -> Vec<u8> {
@@ -1535,6 +1560,96 @@ mod tests {
 
     fn lu(octets: &[u8]) -> Option<InfoPe> {
         lire(&mut Cursor::new(octets), octets.len() as u64)
+    }
+
+    /// Une DLL, ses noms de fonctions ou numéros, puis les deux terminateurs dans les en-têtes.
+    fn imports_d_essai(valeurs: &[u32]) -> (Vec<ImportPe>, bool) {
+        let mut v = vec![0u8; 64];
+        v[0..4].copy_from_slice(&64u32.to_le_bytes());
+        v[12..16].copy_from_slice(&40u32.to_le_bytes());
+        v[40..45].copy_from_slice(b"x.dll");
+        v[50..54].copy_from_slice(b"Lire");
+        v[58] = 0xff;
+        v[60..62].copy_from_slice("é".as_bytes());
+        v.extend(valeurs.iter().flat_map(|x| x.to_le_bytes()));
+        v.extend(0u32.to_le_bytes());
+        imports(&v, &[], u32::try_from(v.len()).unwrap(), 0, false)
+    }
+
+    #[test]
+    fn un_nom_d_import_illisible_reste_signale() {
+        let (dlls, incomplets) = imports_d_essai(&[0x4000, 48, 0x8000_0003]);
+        assert!(incomplets);
+        assert_eq!(dlls[0].fonctions, ["Lire", "#3"]);
+        // Nom vide, octet invalide, puis UTF-8 valide mais hors ASCII.
+        for adresse in [54, 56, 58] {
+            let (dlls, incomplets) = imports_d_essai(&[adresse, 48]);
+            assert!(incomplets);
+            assert_eq!(dlls[0].fonctions, ["Lire"]);
+        }
+        let (dlls, incomplets) = imports_d_essai(&[48]);
+        assert!(!incomplets);
+        assert_eq!(dlls[0].fonctions, ["Lire"]);
+    }
+
+    #[test]
+    fn la_fin_des_imports_peut_suivre_la_derniere_fonction_admise() {
+        for n in [FONCTIONS_MAX - 1, FONCTIONS_MAX, FONCTIONS_MAX + 1] {
+            let (dlls, incomplets) = imports_d_essai(&vec![0x8000_0001; n]);
+            assert_eq!(incomplets, n > FONCTIONS_MAX, "{n}");
+            assert_eq!(dlls[0].fonctions.len(), n.min(FONCTIONS_MAX));
+        }
+    }
+
+    #[test]
+    fn le_premier_certificat_doit_tenir_dans_sa_table() {
+        let mut v = pe(&Fabrique::default());
+        let pos = v.len();
+        let rep = 0x40 + 24 + 112 + 4 * 8;
+        v[rep..rep + 4].copy_from_slice(&u32::try_from(pos).unwrap().to_le_bytes());
+        assert_eq!(structure(&v).unwrap().authenticode, Authenticode::Illisible);
+        v[rep + 4..rep + 8].copy_from_slice(&16u32.to_le_bytes());
+        v.extend([0; 24]);
+        v[pos + 4..pos + 8].copy_from_slice(&[0, 2, 2, 0]);
+        for n in [0u32, 7, 8, 17, u32::MAX, 16] {
+            v[pos..pos + 4].copy_from_slice(&n.to_le_bytes());
+            let s = structure(&v).unwrap();
+            let attendu = if n == 16 {
+                Authenticode::Presente
+            } else {
+                Authenticode::Illisible
+            };
+            assert_eq!(s.authenticode, attendu, "{n}");
+            assert_eq!(s.overlay.len(), 1);
+            assert_eq!(s.overlay[0], pos as u64 + 16..pos as u64 + 24);
+        }
+    }
+
+    #[test]
+    fn une_entropie_non_mesuree_n_est_pas_zero() {
+        let v = essais::pe_sections_chevauchantes();
+        let s = structure(&v).unwrap();
+        let mesures: Vec<_> = s.sections.iter().map(|x| x.entropie).collect();
+        assert_eq!(mesures, [Some(0), Some(0), Some(0), None, Some(0)]);
+    }
+
+    #[test]
+    fn la_lecture_de_signature_distingue_erreur_et_absence() {
+        let champs = ChampsYara {
+            securite: Some((0, 16)),
+            ..ChampsYara::default()
+        };
+        assert!(!lire_signature(&mut Cursor::new([0; 16]), 16, &champs).unwrap());
+        let erreur = lire_signature(&mut Cursor::new([0; 15]), 16, &champs).unwrap_err();
+        assert_eq!(erreur.kind(), std::io::ErrorKind::UnexpectedEof);
+        let mut donnees = vec![0; BLOC - 3];
+        donnees.extend(OID_SIGNED_DATA);
+        let taille = donnees.len() as u64;
+        let champs = ChampsYara {
+            securite: Some((0, taille)),
+            ..ChampsYara::default()
+        };
+        assert!(lire_signature(&mut Cursor::new(&donnees), taille, &champs).unwrap());
     }
 
     #[test]

@@ -25,7 +25,7 @@ use crate::protection::motifs::{Echec, Element, Motif, Recherche, Refus};
 /// Les bornes essayées pour un saut sans fin (`*`, `{n-}`), de la plus large à la plus étroite : la première que le
 /// moteur de motifs accepte (longueur et coût bornés) est gardée.
 const OUVERTS: [u32; 3] = [32 << 10, 4 << 10, 512];
-/// Les positions essayées entre deux lectures de l'horloge, pour un décalage à étendue.
+/// Nombre de positions ou de signatures entre deux lectures de l'horloge.
 const POSITIONS_ENTRE_DELAIS: usize = 1 << 12;
 
 /// Ce qu'on sait d'une partie hors de ses octets.
@@ -182,6 +182,21 @@ fn place(d: &Decalage, cadre: &Cadre, longueur: u64) -> Option<(u64, u64)> {
     (debut < longueur).then_some((debut, etendue))
 }
 
+/// La sélection et la conclusion prennent aussi du temps, même sans motif à examiner.
+pub(super) fn verifier_echeance(echeance: Option<Instant>) -> Result<(), Echec> {
+    if echeance.is_some_and(|e| Instant::now() >= e) {
+        return Err(Echec::Delai);
+    }
+    Ok(())
+}
+
+fn verifier_par_tranche(k: usize, echeance: Option<Instant>) -> Result<(), Echec> {
+    if k.is_multiple_of(POSITIONS_ENTRE_DELAIS) {
+        verifier_echeance(echeance)?;
+    }
+    Ok(())
+}
+
 /// Le motif commence-t-il à l'une des places permises par `d` ?
 fn ancre_ici(m: &Motif, donnees: &[u8], d: &Decalage, cadre: &Cadre, echeance: Option<Instant>) -> Result<bool, Echec> {
     let longueur = u64::try_from(donnees.len()).map_err(|_| Echec::Lecture)?;
@@ -195,9 +210,7 @@ fn ancre_ici(m: &Motif, donnees: &[u8], d: &Decalage, cadre: &Cadre, echeance: O
         usize::try_from(fin).map_err(|_| Echec::Lecture)?,
     );
     for (k, p) in (debut..=fin).enumerate() {
-        if k % POSITIONS_ENTRE_DELAIS == 0 && echeance.is_some_and(|e| Instant::now() >= e) {
-            return Err(Echec::Delai);
-        }
+        verifier_par_tranche(k, echeance)?;
         let Some(ici) = donnees.get(p..p.saturating_add(fenetre).min(donnees.len())) else {
             break;
         };
@@ -379,6 +392,7 @@ impl Corps {
 
     /// Les signatures (leur numéro, pour `nom`) présentes dans `donnees`, une partie de sorte et de structure `cadre`.
     pub(crate) fn examiner(&self, donnees: &[u8], cadre: &Cadre, echeance: Option<Instant>) -> Result<Vec<u32>, Echec> {
+        verifier_echeance(echeance)?;
         if self.sigs.is_empty() {
             return Ok(Vec::new());
         }
@@ -402,6 +416,7 @@ impl Corps {
         // Premier temps : les signatures que les atomes n'écartent pas.
         let mut candidates: Vec<(u32, &Sig)> = Vec::new();
         for (k, sig) in self.sigs.iter().enumerate() {
+            verifier_par_tranche(k, echeance)?;
             if !conditions_remplies(&sig.conditions, cadre, longueur) {
                 continue;
             }
@@ -421,7 +436,8 @@ impl Corps {
         // sont toutes ensemble, une recherche par vue ; les ancrées, chacune à sa place.
         let mut presentes: HashMap<u32, bool> = HashMap::new();
         let mut flottants: [Vec<(u32, Motif)>; 2] = [Vec::new(), Vec::new()];
-        for (_, sig) in &candidates {
+        for (i, (_, sig)) in candidates.iter().enumerate() {
+            verifier_par_tranche(i, echeance)?;
             let (sous, _) = self.parts(sig).ok_or(Echec::Lecture)?;
             for (i, s) in (sig.sous..).zip(sous) {
                 if presentes.contains_key(&i) {
@@ -461,7 +477,8 @@ impl Corps {
             }
         }
         let mut trouvees = Vec::new();
-        for (k, sig) in candidates {
+        for (i, (k, sig)) in candidates.into_iter().enumerate() {
+            verifier_par_tranche(i, echeance)?;
             let (sous, ops) = self.parts(sig).ok_or(Echec::Lecture)?;
             // Une approchée dont l'atome est là mais que la recherche bornée n'a pas confirmée peut se trouver plus
             // loin que sa borne : inconnue, jamais absente (sous une négation, « absente » ferait un faux positif).
@@ -479,6 +496,7 @@ impl Corps {
                 trouvees.push(k);
             }
         }
+        verifier_echeance(echeance)?;
         Ok(trouvees)
     }
 
@@ -736,6 +754,22 @@ mod tests {
             }
             taille *= 4;
         }
+    }
+
+    #[test]
+    fn echeance_entre_deux_tranches() {
+        let passe = Some(Instant::now());
+        assert_eq!(verifier_par_tranche(0, passe), Err(Echec::Delai));
+        assert_eq!(verifier_par_tranche(POSITIONS_ENTRE_DELAIS, passe), Err(Echec::Delai));
+        assert_eq!(verifier_par_tranche(POSITIONS_ENTRE_DELAIS, None), Ok(()));
+    }
+
+    #[test]
+    fn echeance_sans_candidature() {
+        let c = corps(&[], &[]);
+        let cadre = Cadre::simple(Cible::Tout);
+        assert_eq!(c.examiner(b"texte", &cadre, Some(Instant::now())), Err(Echec::Delai));
+        assert_eq!(c.examiner(b"texte", &cadre, None), Ok(Vec::new()));
     }
 
     #[test]

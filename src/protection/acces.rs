@@ -118,6 +118,13 @@ impl Bilan {
         }
     }
 
+    /// Les remarques générales apparaissent après les sections. Signaler le manque dès la permission touchée.
+    fn liste_incomplete(&self, p: Permission) -> bool {
+        self.remarques
+            .iter()
+            .any(|r| r.permission.is_none() && r.touchees.contains(&p) && (!r.verifie || r.hors_liste))
+    }
+
     fn non_verifies(&self) -> usize {
         self.remarques.iter().filter(|r| !r.verifie).count()
     }
@@ -149,7 +156,12 @@ fn afficher_permission(bilan: &Bilan, p: Permission) {
     section(p.titre());
     let acces: Vec<&Acces> = bilan.acces.iter().filter(|a| a.permission == p).collect();
     let remarques: Vec<&Remarque> = bilan.remarques.iter().filter(|r| r.permission == Some(p)).collect();
-    if acces.is_empty() && remarques.is_empty() {
+    if bilan.liste_incomplete(p) {
+        trp!(
+            "  {GRIS}Liste incomplète. D'autres applications peuvent avoir accès.{RESET}",
+            "  {GRIS}Incomplete list. Other apps may have access.{RESET}"
+        );
+    } else if acces.is_empty() && remarques.is_empty() {
         trp!("  {GRIS}Aucune application.{RESET}", "  {GRIS}No app.{RESET}");
         return;
     }
@@ -303,6 +315,16 @@ fn juger_windows(p: Permission, compte: Option<&Consentement>, machine: Option<&
         );
         return false;
     };
+    if compte.incomplet() || machine.is_some_and(Consentement::incomplet) {
+        b.remarque(
+            Some(p),
+            false,
+            tr!(
+                "certaines autorisations ou dates d'usage sont illisibles dans le registre.",
+                "some permissions or usage times cannot be read from the registry."
+            ),
+        );
+    }
     let compte_coupe = est(&compte.global, "Deny");
     let bureau_coupe = compte_coupe || est(&compte.hors_store, "Deny");
     if compte_coupe {
@@ -334,11 +356,12 @@ fn juger_windows(p: Permission, compte: Option<&Consentement>, machine: Option<&
         if !vus.insert(e.nom.to_lowercase()) {
             continue;
         }
+        let (debut, fin) = e.usage.unwrap_or_default();
         let a_acces = if e.hors_store {
             !bureau_coupe && !est(&e.valeur, "Deny")
         } else {
             // Sans valeur, une application du Store qui s'en est déjà servie l'avait.
-            !compte_coupe && (est(&e.valeur, "Allow") || (e.valeur.is_none() && e.debut != 0))
+            !compte_coupe && (est(&e.valeur, "Allow") || (e.valeur.is_none() && debut != 0))
         };
         if !a_acces {
             continue;
@@ -353,9 +376,15 @@ fn juger_windows(p: Permission, compte: Option<&Consentement>, machine: Option<&
             let nom = e.nom.rsplit_once('_').map_or(e.nom.as_str(), |(n, _)| n);
             (nom.to_string(), tr!("application du Store", "Store app"))
         };
-        let dernier = e.debut.max(e.fin);
+        let dernier = debut.max(fin);
         let quand = super::camera::date_filetime(dernier).map_or_else(
-            || tr!("aucun usage noté", "no use recorded").to_string(),
+            || {
+                if e.usage.is_none() {
+                    tr!("usage non vérifié", "use not verified").to_string()
+                } else {
+                    tr!("aucun usage noté", "no use recorded").to_string()
+                }
+            },
             |d| trf!("dernier usage {d}", "last used {d}"),
         );
         trouves.push((
@@ -365,7 +394,7 @@ fn juger_windows(p: Permission, compte: Option<&Consentement>, machine: Option<&
                 application,
                 source: source.to_string(),
                 quand: Some(quand),
-                en_cours: e.debut != 0 && e.fin == 0,
+                en_cours: debut != 0 && fin == 0,
             },
         ));
     }
@@ -390,8 +419,22 @@ mod windows {
     pub(super) fn lire(b: &mut Bilan) {
         let mut libres = Vec::new();
         for p in PERMISSIONS {
-            let compte = consentement(false, capacite(p));
-            let machine = consentement(true, capacite(p));
+            let compte = consentement(false, capacite(p)).ok();
+            let machine = match consentement(true, capacite(p)) {
+                Ok(m) => Some(m),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => {
+                    b.remarque(
+                        Some(p),
+                        false,
+                        tr!(
+                            "les réglages de l'ordinateur sont illisibles dans le registre.",
+                            "the computer's settings cannot be read from the registry."
+                        ),
+                    );
+                    None
+                }
+            };
             if juger_windows(p, compte.as_ref(), machine.as_ref(), b) {
                 libres.push(p);
             }
@@ -898,10 +941,41 @@ mod tests {
         Entree {
             nom: nom.into(),
             valeur: valeur.map(Into::into),
-            debut,
-            fin,
+            usage: Some((debut, fin)),
             hors_store,
         }
+    }
+
+    #[test]
+    fn liste_incomplete_par_permission() {
+        let mut b = Bilan::default();
+        b.remarque(None, true, "information générale");
+        b.hors_liste(&[Permission::Camera], "programmes classiques");
+        b.remarque_sur(&[Permission::Micro], false, "portail illisible");
+        assert!(b.liste_incomplete(Permission::Camera));
+        assert!(b.liste_incomplete(Permission::Micro));
+        assert!(!b.liste_incomplete(Permission::Contacts));
+        assert!(!b.liste_incomplete(Permission::Position));
+    }
+
+    #[test]
+    fn registre_de_windows_partiel() {
+        let compte = Consentement {
+            entrees: vec![Entree {
+                usage: None,
+                ..entree("Visio", Some("Allow"), 0, 0, false)
+            }],
+            ..Consentement::default()
+        };
+        let mut b = Bilan::default();
+        juger_windows(Permission::Camera, Some(&compte), None, &mut b);
+        assert_eq!(b.non_verifies(), 1);
+        assert_eq!(noms(&b, Permission::Camera), ["Visio"]);
+        assert!(!b.acces[0].en_cours);
+        assert_eq!(
+            b.acces[0].quand.as_deref(),
+            Some(tr!("usage non vérifié", "use not verified"))
+        );
     }
 
     #[test]
@@ -910,6 +984,7 @@ mod tests {
         let t = (1_792_285_200 + 11_644_473_600) * 10_000_000_u64;
         let h = 3600 * 10_000_000_u64;
         let compte = Consentement {
+            incomplet: false,
             global: Some("Allow".into()),
             hors_store: Some("Allow".into()),
             entrees: vec![
@@ -921,6 +996,7 @@ mod tests {
         };
         // L'ordinateur ajoute une application déjà vue (ignorée) et une autre.
         let machine = Consentement {
+            incomplet: false,
             global: Some("Allow".into()),
             hors_store: None,
             entrees: vec![

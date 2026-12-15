@@ -62,7 +62,7 @@ pub(crate) enum Refus {
     Inaccessible(PathBuf),
     /// Plus que `TOTAL_MAX` octets, ou plus de `FICHIERS_MAX` fichiers.
     TropGrosse,
-    /// Aucun fichier de signatures lisible, avec les bases écartées (nom, raison) s'il y en a.
+    /// Aucune signature applicable à ce mode, avec les bases écartées (nom, raison) s'il y en a.
     Vide(Vec<(String, String)>),
 }
 
@@ -95,8 +95,8 @@ impl std::fmt::Display for Refus {
             Refus::TropGrosse => f.write_str(tr!("base ClamAV trop grosse", "ClamAV database too large")),
             Refus::Vide(ecartes) => {
                 f.write_str(tr!(
-                    "base ClamAV sans signatures lisibles",
-                    "ClamAV database without readable signatures"
+                    "base ClamAV sans signature utilisable dans ce mode",
+                    "ClamAV database with no usable signatures in this mode"
                 ))?;
                 for (k, (nom, raison)) in ecartes.iter().enumerate() {
                     write!(f, "{}{nom} ({raison})", if k == 0 { " : " } else { " ; " })?;
@@ -652,9 +652,6 @@ pub(crate) fn charger_dans(dossier: &Path, options: Options, regles: &Regles) ->
         memoire.prendre(octets.len())?;
         a_part.push((nom.clone(), octets));
     }
-    if cvds.is_empty() && a_part.is_empty() {
-        return Err(Refus::Vide(ecartes));
-    }
     // Les ignorées de tous les fichiers d'abord : celles de daily valent pour main.
     let mut chargement = Chargement::nouveau(options);
     let tous = || {
@@ -669,6 +666,11 @@ pub(crate) fn charger_dans(dossier: &Path, options: Options, regles: &Regles) ->
         chargement.ajouter(nom, contenu);
     }
     let mut signatures = chargement.finir();
+    // Un fichier reconnu peut être vide ou ne contenir que des exceptions, des lignes
+    // illisibles ou des signatures exclues de ce mode. Compter après la construction des index.
+    if signatures.nombre() == 0 {
+        return Err(Refus::Vide(ecartes));
+    }
     for (_, c) in &cvds {
         signatures.comptes.hors_liste = signatures.comptes.hors_liste.saturating_add(c.hors_liste);
     }
@@ -965,8 +967,11 @@ pub(crate) mod essais {
         charger_dans(dossier, options, &regles(dossier)).unwrap()
     }
 
+    /// Des règles d'essai : les fichiers sont à nous, le compte qui lit est inventé, sans groupe ; les propriétaires
+    /// admis sont ceux des parents du dossier (root, ou un compte inconnu dans l'espace de noms de verifier.sh) et le
+    /// nôtre ; rien n'est écrivable par lui.
     #[cfg(unix)]
-    fn regles(dossier: &Path) -> Regles {
+    pub(super) fn regles(dossier: &Path) -> Regles {
         use std::os::unix::fs::MetadataExt;
         let mut proprietaires = vec![crate::socle::uid()];
         for parent in std::fs::canonicalize(dossier).unwrap().ancestors() {
@@ -981,7 +986,7 @@ pub(crate) mod essais {
     }
 
     #[cfg(windows)]
-    fn regles(_: &Path) -> Regles {
+    pub(super) fn regles(_: &Path) -> Regles {
         Regles { ecrivable: |_| false }
     }
 }
@@ -993,6 +998,7 @@ pub(crate) mod essais {
 )]
 #[cfg(test)]
 mod tests {
+    use super::essais::regles;
     use super::*;
     use crate::protection::clamav::commun::hex;
     use crate::protection::clamav::cvd::essais::base as cvd_de;
@@ -1009,29 +1015,6 @@ mod tests {
         mode: Mode::Complete,
         pua: false,
     };
-
-    /// Des règles d'essai : les fichiers sont à nous, le compte qui lit est inventé, sans groupe ; les propriétaires
-    /// admis sont ceux des parents du dossier (root, ou un compte inconnu dans l'espace de noms de verifier.sh) et le
-    /// nôtre ; rien n'est écrivable par lui.
-    #[cfg(unix)]
-    fn regles(dossier: &Path) -> Regles {
-        use std::os::unix::fs::MetadataExt;
-        let mut proprietaires = vec![crate::socle::uid()];
-        for parent in std::fs::canonicalize(dossier).unwrap().ancestors() {
-            proprietaires.push(std::fs::symlink_metadata(parent).unwrap().uid());
-        }
-        Regles {
-            proprietaires,
-            comptes: vec![u32::MAX - 7],
-            groupes: Vec::new(),
-            ecrivable: |_| false,
-        }
-    }
-
-    #[cfg(windows)]
-    fn regles(_: &Path) -> Regles {
-        Regles { ecrivable: |_| false }
-    }
 
     /// Une base miniature : main.cvd (gzip) et daily.cld (tar seul, plus récent que le daily.cvd laissé à côté),
     /// un fichier à part, une base abîmée, et ce que freshclam laisse sans signatures.
@@ -1360,6 +1343,72 @@ mod tests {
         non_fiable(&r);
         std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(charger_dans(&b, COMPLETE, &r).is_ok());
+    }
+
+    #[test]
+    fn base_sans_signatures_applicables() {
+        let jet = crate::essais::Jetable::nouveau("clamav-sans-signatures");
+        let b = jet.join("base");
+        std::fs::create_dir(&b).unwrap();
+        let r = regles(&b);
+        // Une archive lisible avec une liste vide ne donne aucune couverture. Le seul
+        // membre ordinaire a une signature valide, mais la liste ne la désigne pas.
+        let mut archive = cvd::essais::en_tete(1);
+        let ligne = format!("{}:7:Essai.Seule-1\n", hex(&Empreintes::de(b"exemple").sha256));
+        archive.extend(cvd::essais::tar(&[("main.info", b""), ("main.hsb", ligne.as_bytes())]));
+        let cvd = cvd::lire(archive.clone()).unwrap();
+        assert_eq!(cvd.hors_liste, 1);
+        assert_eq!(cvd.membres().count(), 0);
+        std::fs::write(b.join("main.cvd"), archive).unwrap();
+        assert_eq!(charger_dans(&b, COMPLETE, &r).err(), Some(Refus::Vide(Vec::new())));
+        std::fs::remove_file(b.join("main.cvd")).unwrap();
+        for contenu in ["", "ligne illisible\n"] {
+            std::fs::write(b.join("local.hsb"), contenu).unwrap();
+            assert_eq!(charger_dans(&b, COMPLETE, &r).err(), Some(Refus::Vide(Vec::new())));
+        }
+        std::fs::write(b.join("local.ign2"), "Essai.Ignoree-1\n").unwrap();
+        std::fs::write(
+            b.join("local.hsb"),
+            format!("{}:7:Essai.Ignoree-1\n", hex(&Empreintes::de(b"exemple").sha256)),
+        )
+        .unwrap();
+        assert_eq!(charger_dans(&b, COMPLETE, &r).err(), Some(Refus::Vide(Vec::new())));
+        // Une signature de corps suffit à la demande, pas au mode empreintes du veilleur.
+        std::fs::write(
+            b.join("local.ndb"),
+            format!("Essai.Corps-1:0:*:{}\n", hex(b"marque-corps")),
+        )
+        .unwrap();
+        assert_eq!(charger_dans(&b, COMPLETE, &r).unwrap().signatures.nombre(), 1);
+        let leger = Options {
+            mode: Mode::Empreintes,
+            pua: false,
+        };
+        assert_eq!(charger_dans(&b, leger, &r).err(), Some(Refus::Vide(Vec::new())));
+    }
+
+    #[test]
+    fn base_recente_illisible_sans_repli() {
+        let jet = crate::essais::Jetable::nouveau("clamav-sans-repli");
+        let b = jet.join("base");
+        std::fs::create_dir(&b).unwrap();
+        let r = regles(&b);
+        let ligne = format!("{}:7:Essai.Local-1\n", hex(&Empreintes::de(b"exemple").sha256));
+        let version = |v| cvd_de("daily", v, &[("daily.hsb", ligne.as_bytes())], true);
+        std::fs::write(b.join("daily.cvd"), version(1)).unwrap();
+        assert_eq!(charger_dans(&b, COMPLETE, &r).unwrap().signatures.nombre(), 1);
+        let mut recente = version(2);
+        let n = recente.len();
+        recente[n - 6] ^= 0xff;
+        std::fs::write(b.join("daily.cld"), recente).unwrap();
+        let ecartes = vec![("daily.cld".to_string(), raison_cvd(&cvd::Erreur::Compression))];
+        assert_eq!(charger_dans(&b, COMPLETE, &r).err(), Some(Refus::Vide(ecartes.clone())));
+        // Une autre source valide demeure disponible, sans cacher la famille écartée.
+        std::fs::write(b.join("local.hsb"), ligne).unwrap();
+        let base = charger_dans(&b, COMPLETE, &r).unwrap();
+        assert_eq!(base.ecartes, ecartes);
+        assert_eq!(base.sources, Vec::<Source>::new());
+        assert_eq!(base.signatures.nombre(), 1);
     }
 
     /// Vide, absente, illisible : jamais une base vide prise pour une base saine.

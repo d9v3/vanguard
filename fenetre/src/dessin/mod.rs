@@ -938,14 +938,9 @@ mod tests {
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap();
-        let texte = String::from_utf8_lossy(&sortie.stdout).into_owned() + &String::from_utf8_lossy(&sortie.stderr);
-        if let Some(raison) = texte
-            .lines()
-            .find_map(|l| l.split_once("BUREAU-SAUTÉ ").map(|(_, r)| r))
-        {
-            return crate::essais::sauter(raison);
+        if let Err(raison) = crate::bac_a_sable::bilan_du_fils(&sortie, "BUREAU") {
+            crate::essais::sauter(&raison);
         }
-        assert!(sortie.status.success() && texte.contains("BUREAU-OK"), "{texte}");
     }
 
     #[cfg(target_os = "linux")]
@@ -977,7 +972,7 @@ mod tests {
         }
         assert!(crate::bac_a_sable::sans_nouveaux_droits());
         if let Err(e) = crate::bac_a_sable::poser() {
-            println!("BUREAU-SAUTÉ Landlock absent ({e})");
+            crate::bac_a_sable::pose_en_echec("BUREAU", &e);
             return;
         }
         let mut constructeur = winit::event_loop::EventLoop::builder();

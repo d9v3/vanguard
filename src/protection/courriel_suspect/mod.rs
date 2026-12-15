@@ -31,7 +31,8 @@ use pieces::Piece;
 /// Ce qu'on a vu, et sa gravité (comme `telechargement::nature`).
 pub(crate) type Signe = (Niveau, String);
 
-/// Liens lus au plus dans tout le courriel, et sites examinés.
+/// Liens lus au plus dans tout le courriel et sites détaillés. Une adresse de base par partie HTML s'ajoute
+/// aux liens pour que la présence d'une base ne masque pas le dernier lien permis.
 const LIENS_MAX: usize = 1_000;
 const SITES_MAX: usize = 50;
 /// Domaines vérifiés en ligne au plus : chacun interroge quatre services.
@@ -144,6 +145,13 @@ fn anomalies(m: &Message) -> (Vec<Signe>, Vec<String>) {
                     ),
                 )
             }
+            Anomalie::ParametreIncomplet => (
+                Niveau::Moyen,
+                tr!(
+                    "Paramètre MIME incomplet ou ambigu. Le nom ou le type d'une pièce jointe peut différer.",
+                    "Incomplete or ambiguous MIME parameter. An attachment name or type may differ."
+                ).to_string(),
+            ),
             Anomalie::Base64Abime => (
                 Niveau::Info,
                 tr!(
@@ -166,16 +174,35 @@ fn anomalies(m: &Message) -> (Vec<Signe>, Vec<String>) {
             signes.push((niveau, texte));
         }
     }
+    if m.anomalies.contains(&Anomalie::Base64Abime) {
+        manques.push(tr!("le contenu en base64 abîmé", "damaged base64 content").into());
+    }
     if m.incomplet {
         manques.push(
             tr!(
-                "une partie du courriel (trop gros ou trop imbriqué)",
-                "part of the email (too big or too nested)"
+                "la lecture complète des parties MIME du courriel",
+                "the complete reading of the email's MIME parts"
             )
             .to_string(),
         );
     }
     (signes, manques)
+}
+
+/// Les liens restent recherchés dans le texte disponible, même quand sa lecture est incertaine.
+fn lire_texte(octets: &[u8], jeu: Option<&str>, manques: &mut Vec<String>) -> String {
+    let (texte, fidele) = mime::texte(octets, jeu);
+    if !fidele {
+        let manque = tr!(
+            "le texte et ses liens (encodage inconnu ou caractères invalides)",
+            "the text and its links (unknown encoding or invalid characters)"
+        )
+        .to_string();
+        if !manques.contains(&manque) {
+            manques.push(manque);
+        }
+    }
+    texte
 }
 
 /// Tout l'examen qui se fait sur l'ordinateur, sans rien envoyer ni lancer : expéditeur, authentification, forme,
@@ -194,12 +221,31 @@ fn examiner(m: &Message) -> (Constats, Vec<&[u8]>) {
     c.manques.extend(manques);
 
     let mut liens: Vec<LienTrouve> = Vec::new();
+    let mut reste = LIENS_MAX;
+    let mut liens_omis = false;
+    let mut html_coupe = false;
     let mut images_distantes = 0usize;
     let mut images = 0usize;
     let mut texte_visible = 0usize;
     let mut contenus = Vec::new();
     for p in &m.parties {
-        let reste = LIENS_MAX.saturating_sub(liens.len());
+        // Même bilan pour le corps et les pages jointes. Seul le corps compte pour la détection des images.
+        let mut lire_page = |texte: &str, source: Source, ou: &str| {
+            let h = corps::lire_html(texte, reste, &source);
+            c.html.extend(corps::signes_html(&h, ou));
+            if let Some(cible) = h.base {
+                liens.push(LienTrouve {
+                    cible,
+                    affiche: None,
+                    source,
+                });
+            }
+            reste = reste.saturating_sub(h.liens.len());
+            liens_omis |= h.liens_omis;
+            html_coupe |= h.coupe;
+            liens.extend(h.liens);
+            (h.images, h.texte_visible, h.images_distantes)
+        };
         if est_piece(p) {
             let nom = p.nom.clone().unwrap_or_default();
             let (signes, manques) = pieces::juger(&nom, &p.type_mime, &p.contenu);
@@ -218,22 +264,15 @@ fn examiner(m: &Message) -> (Constats, Vec<&[u8]>) {
                 // vaut plus pour ce texte-là.
                 let lu = if svg { pieces::texte_svg(&p.contenu) } else { None };
                 let texte = match &lu {
-                    Some(t) => mime::texte(t, None).0,
-                    None => mime::texte(&p.contenu, p.jeu.as_deref()).0,
+                    Some(t) => lire_texte(t, None, &mut c.manques),
+                    None => lire_texte(&p.contenu, p.jeu.as_deref(), &mut c.manques),
                 };
-                let h = corps::lire_html(&texte, reste, &source);
                 let ou = trf!(
                     "dans la pièce jointe {}",
                     "in the attachment {}",
                     couper(&affichable(&nom_montre), 40)
                 );
-                c.html.extend(corps::signes_html(&h, &ou));
-                liens.extend(h.base.iter().map(|b| LienTrouve {
-                    cible: b.clone(),
-                    affiche: None,
-                    source: source.clone(),
-                }));
-                liens.extend(h.liens);
+                lire_page(&texte, source, &ou);
             }
             c.pieces.push(Piece {
                 nom,
@@ -250,17 +289,7 @@ fn examiner(m: &Message) -> (Constats, Vec<&[u8]>) {
             images = images.saturating_add(1);
             continue;
         }
-        let (texte, jeu_connu) = mime::texte(&p.contenu, p.jeu.as_deref());
-        if !jeu_connu {
-            c.structure.push((
-                Niveau::Info,
-                trf!(
-                    "Jeu de caractères {} lu au mieux : le texte peut être mal lu (les liens, eux, sont trouvés).",
-                    "Character set {} read as well as possible: the text may be misread (links are still found).",
-                    affichable(p.jeu.as_deref().unwrap_or(""))
-                ),
-            ));
-        }
+        let texte = lire_texte(&p.contenu, p.jeu.as_deref(), &mut c.manques);
         let source = if p.dans_piece_jointe {
             Source::Transfere
         } else {
@@ -272,28 +301,30 @@ fn examiner(m: &Message) -> (Constats, Vec<&[u8]>) {
             } else {
                 Source::Html
             };
-            let h = corps::lire_html(&texte, reste, &source);
             let ou = if p.dans_piece_jointe {
                 tr!("dans le courriel joint", "in the attached email")
             } else {
                 tr!("dans le courriel", "inside the email")
             };
-            c.html.extend(corps::signes_html(&h, ou));
-            liens.extend(h.base.iter().map(|b| LienTrouve {
-                cible: b.clone(),
-                affiche: None,
-                source: source.clone(),
-            }));
-            images = images.saturating_add(h.images);
-            texte_visible = texte_visible.saturating_add(h.texte_visible);
-            images_distantes = images_distantes.saturating_add(h.images_distantes);
-            liens.extend(h.liens);
+            let (nombre, caracteres, distantes) = lire_page(&texte, source, ou);
+            images = images.saturating_add(nombre);
+            texte_visible = texte_visible.saturating_add(caracteres);
+            images_distantes = images_distantes.saturating_add(distantes);
         } else {
-            texte_visible = texte_visible.saturating_add(texte.chars().filter(|c| !c.is_whitespace()).count());
-            liens.extend(corps::liens_texte(&texte, reste, &source));
+            texte_visible = texte_visible.saturating_add(corps::texte_visible(&texte));
+            // Une adresse de plus suffit pour distinguer la limite exacte d'une perte.
+            let mut trouves = corps::liens_texte(&texte, reste.saturating_add(1), &source);
+            liens_omis |= trouves.len() > reste;
+            trouves.truncate(reste);
+            reste = reste.saturating_sub(trouves.len());
+            liens.extend(trouves);
         }
     }
-    if liens.len() >= LIENS_MAX {
+    if html_coupe {
+        c.manques
+            .push(tr!("la fin du contenu HTML trop long", "the end of oversized HTML content").into());
+    }
+    if liens_omis {
         c.manques.push(trf!(
             "les liens au-delà des {LIENS_MAX} premiers",
             "links beyond the first {LIENS_MAX}"
@@ -301,11 +332,11 @@ fn examiner(m: &Message) -> (Constats, Vec<&[u8]>) {
     }
     c.liens = corps::examiner_liens(&liens, SITES_MAX);
     c.manques.append(&mut c.liens.manques);
-    if c.liens.non_examines > 0 {
+    if c.liens.sites_omis > 0 {
         c.manques.push(trf!(
-            "{} sites au-delà des {SITES_MAX} premiers",
-            "{} sites beyond the first {SITES_MAX}",
-            c.liens.non_examines
+            "le détail de {} site(s) au-delà des {SITES_MAX} premiers",
+            "details for {} site(s) beyond the first {SITES_MAX}",
+            c.liens.sites_omis
         ));
     }
     if images_distantes > 0 {
@@ -416,7 +447,18 @@ fn est_un_courriel(m: &Message, octets: &[u8]) -> bool {
 
 /// Les moteurs qui n'ont pas pu tout vérifier d'une pièce, nommés une fois parmi les manques : une analyse impossible,
 /// ou un suspect auquel une partie ou une source attendue manquait (le signe ne fait pas taire le manque).
-fn manques_des_moteurs(c: &mut Constats) {
+fn manques_des_moteurs(c: &mut Constats, nettoyage: &std::io::Result<()>) {
+    if nettoyage.is_err() {
+        // Le verdict ne montre que les quatre premiers manques. Un résidu possible doit toujours être visible.
+        c.manques.insert(
+            0,
+            tr!(
+                "le nettoyage du dossier temporaire (des copies de pièces jointes peuvent rester sur le disque)",
+                "temporary folder cleanup (attachment copies may remain on disk)"
+            )
+            .into(),
+        );
+    }
     for p in &c.pieces {
         for (moteur, e) in &p.moteurs {
             let manque = match e {
@@ -626,15 +668,18 @@ fn afficher_liens(c: &Constats) {
     section(tr!("Liens", "Links"));
     let e = &c.liens;
     if e.examines == 0 {
-        paragraphe(tr!("Aucun lien vers un site.", "No link to a site."));
+        paragraphe(tr!(
+            "Aucun lien vers un site reconnu.",
+            "No link to a site was identified."
+        ));
     } else {
         println!(
             "  {GRIS}{}{RESET}",
             trf!(
-                "{} lien(s) vers {} site(s), examinés sans être ouverts.",
-                "{} link(s) to {} site(s), checked without being opened.",
+                "{} lien(s) lus sans les ouvrir, {} site(s) détaillé(s).",
+                "{} link(s) read without opening them, {} site(s) detailed.",
                 e.examines,
-                e.par_site.len().saturating_add(e.non_examines)
+                e.par_site.len()
             )
         );
     }
@@ -874,8 +919,8 @@ pub fn verifier(fichier: Option<&Path>) {
     }
     lignes(&c.expediteur);
     section(tr!(
-        "Authentification (écrite par votre fournisseur)",
-        "Authentication (written by your provider)"
+        "Authentification (résultats dans les en-têtes)",
+        "Authentication (results in the headers)"
     ));
     lignes(&c.authentification);
     if !c.structure.is_empty() {
@@ -893,14 +938,14 @@ pub fn verifier(fichier: Option<&Path>) {
                     crate::protection::yara::examiner,
                     crate::protection::antivirus::examinateur(),
                 );
-                pieces::passer_aux_moteurs(dossier, &mut c.pieces, &contenus, &mut moteurs);
+                let nettoyage = pieces::passer_aux_moteurs(&dossier, &mut c.pieces, &contenus, &mut moteurs);
+                manques_des_moteurs(&mut c, &nettoyage);
             }
             Err(e) => c.manques.push(trf!(
                 "l'analyse des pièces jointes (dossier jetable impossible : {e})",
                 "the attachments scan (disposable folder impossible: {e})"
             )),
         }
-        manques_des_moteurs(&mut c);
     }
     afficher_pieces(&c);
 
@@ -1038,6 +1083,116 @@ pub(crate) fn corpus(e: &crate::modele::corpus::Entree) -> Vec<crate::machine::C
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pertes_mime_au_verdict() {
+        for (octets, motif) in [
+            (&b"Content-Type: multipart/mixed\n\nabc"[..], "MIME"),
+            (b"Content-Disposition: attachment; filename*1=b\n\nabc", "MIME"),
+            (b"Content-Type: text/plain; charset=utf-8\n\na\xff", "texte"),
+            (b"Content-Type: text/html; charset=koi8-r\n\nabc", "texte"),
+            (b"Content-Type: text/html; name=a.html\n\na\xff", "texte"),
+            (b"Content-Transfer-Encoding: base64\n\nYQ!!", "base64"),
+        ] {
+            let (c, _) = examiner(&mime::lire(octets));
+            let motif = if motif == "texte" { tr!("texte", "text") } else { motif };
+            assert!(
+                c.manques.iter().any(|s| s.contains(motif)),
+                "{octets:?} {:?}",
+                c.manques
+            );
+            assert!(verdict(c.pire(), &c.manques).contains(motif));
+        }
+        let (c, _) = examiner(&mime::lire(b"Content-Type: text/plain; charset=utf-8\n\nabc"));
+        assert!(!c.manques.iter().any(|s| s.contains("MIME") || s.contains("text")));
+    }
+
+    #[test]
+    fn liens_omis_au_verdict() {
+        let lien = "<a href='mailto:a@example.org'>a</a>";
+        for n in [LIENS_MAX - 1, LIENS_MAX, LIENS_MAX + 1] {
+            for (entete, texte) in [
+                ("text/html", lien.repeat(n)),
+                ("text/html; name=a.html", lien.repeat(n)),
+                ("text/plain", "https://x.example/ ".repeat(n)),
+            ] {
+                let brut = format!("Content-Type: {entete}\n\n{texte}");
+                let (c, _) = examiner(&mime::lire(brut.as_bytes()));
+                let manque = c.manques.iter().any(|s| s.contains(&LIENS_MAX.to_string()));
+                assert_eq!(manque, n > LIENS_MAX, "{n} {entete} {:?}", c.manques);
+                assert!(!c.html.iter().any(|(_, t)| t.contains("HTML")));
+            }
+        }
+    }
+
+    #[test]
+    fn html_tronque_au_verdict() {
+        let texte = " ".repeat(corps::HTML_MAX);
+        for entete in ["text/html", "text/html; name=a.html"] {
+            for fin in ["", "x"] {
+                let brut = format!("Content-Type: {entete}\n\n{texte}{fin}");
+                let (c, _) = examiner(&mime::lire(brut.as_bytes()));
+                assert_eq!(c.manques.iter().any(|s| s.contains("HTML")), !fin.is_empty());
+                assert!(!c.manques.iter().any(|s| s.contains(&LIENS_MAX.to_string())));
+            }
+        }
+    }
+
+    #[test]
+    fn image_avec_texte_court() {
+        for n in [39, 40] {
+            let brut = format!("Content-Type: text/html\n\n<img src='cid:x'>&nbsp;{}", "é".repeat(n));
+            let (c, _) = examiner(&mime::lire(brut.as_bytes()));
+            assert_eq!(c.manques.iter().any(|s| s.contains("QR")), n < 40);
+        }
+    }
+
+    #[test]
+    fn risque_hors_des_sites_detailles() {
+        use std::fmt::Write;
+        let mut brut = String::from("Content-Type: text/html\n\n");
+        for i in 0..SITES_MAX {
+            write!(brut, "<a href='https://site{i}.example/'>lien</a>").unwrap();
+        }
+        let ordinaire = "<a href='https://autre.example/f.exe'>lien</a>";
+        brut.push_str(ordinaire);
+        brut.push_str("<a href='javascript:exemple'>a</a><a href='javascript:exemple'>b</a>");
+        brut.push_str(ordinaire);
+        let (c, _) = examiner(&mime::lire(brut.as_bytes()));
+        assert_eq!(c.liens.par_site.len(), SITES_MAX);
+        assert_eq!(c.pire(), Some(Niveau::Critique));
+        assert!(c.manques.iter().any(|s| s.contains("2 site")));
+    }
+
+    #[test]
+    fn quota_partage_avec_les_pieces() {
+        let page = "<a href='mailto:a@example.org'>a</a>".repeat(LIENS_MAX - 1);
+        let debut = format!(
+            "Content-Type: multipart/mixed; boundary=m\n\n--m\nContent-Type: text/html; name=a.html\n\n<base href='https://base.example/'>{page}\n--m\n\nhttps://x.example/"
+        );
+        for fin in ["", " https://y.example/"] {
+            let brut = format!("{debut}{fin}\n--m--\n");
+            let (c, _) = examiner(&mime::lire(brut.as_bytes()));
+            assert_eq!(c.liens.examines, 2);
+            assert_eq!(
+                c.manques.iter().any(|s| s.contains(&LIENS_MAX.to_string())),
+                !fin.is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn nettoyage_dans_le_verdict() {
+        let mut c = Constats {
+            manques: vec!["autre".into(); 5],
+            ..Constats::default()
+        };
+        let motif = tr!("nettoyage", "cleanup");
+        manques_des_moteurs(&mut c, &Ok(()));
+        assert_eq!(c.manques.len(), 5);
+        manques_des_moteurs(&mut c, &Err(std::io::ErrorKind::PermissionDenied.into()));
+        assert!(verdict(c.pire(), &c.manques).contains(motif));
+    }
 
     const HAMECON: &str = "Received: from envoi.paypa1-secure.example by mx.example.net\r\n\
 Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=paypa1-secure.example; dkim=none; dmarc=none\r\n\
@@ -1305,6 +1460,6 @@ Reply-To: r@autre example.org\r\n\r\nbonjour";
         let c = "From: alice@example.com\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:qr\">";
         let (c, _) = examiner(&mime::lire(c.as_bytes()));
         assert!(c.html.iter().any(|(_, t)| t.contains("code QR")));
-        assert_ne!(c.manques, Vec::<String>::new());
+        assert!(c.manques.iter().any(|s| s.contains("QR")));
     }
 }

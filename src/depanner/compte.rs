@@ -2,11 +2,11 @@
 //! page officielle du service (jamais par un lien reçu), puis, dans l'ordre : mot de passe neuf, validation en deux
 //! étapes, sessions et applications déconnectées, ce que l'intrus laisse derrière lui (transfert du courriel,
 //! bénéficiaires, messages aux contacts). Vanguard vérifie ensuite que cet ordinateur n'est pas la cause (voleur de mots
-//! de passe, extension, prise de contrôle) et propose les recherches de fuites. Rien n'est changé sans accord.
+//! de passe, extension, prise de contrôle) et indique où vérifier les fuites. Rien n'est changé sans accord.
 
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
-use super::{a_savoir, bilan, conseil, ecran, proposer_outil, question};
+use super::{a_savoir, bilan, conseil, ecran, question};
 use crate::ui::*;
 
 /// Le compte piraté.
@@ -96,6 +96,13 @@ pub(super) fn etapes(sorte: Sorte, acces: bool) -> Vec<&'static str> {
     e
 }
 
+pub(super) fn conseil_fuites() -> &'static str {
+    tr!(
+        "Ne saisissez aucun mot de passe ici. Pour vérifier si votre adresse de courriel ou un ancien mot de passe figure dans une fuite connue, utilisez Vanguard sur un autre appareil de confiance.",
+        "Do not enter any passwords here. To check whether your email address or an old password appears in a known breach, use Vanguard on another trusted device."
+    )
+}
+
 pub(super) fn compte() {
     let Some(sorte) = question(
         tr!("Quel compte a été piraté ?", "Which account was hacked?"),
@@ -126,8 +133,8 @@ pub(super) fn compte() {
     afficher_aligne(
         "  ",
         tr!(
-            "Depuis un appareil sûr : votre téléphone, ou cet ordinateur si la vérification plus bas ne trouve rien.",
-            "From a safe device: your phone, or this computer if the check below finds nothing."
+            "Suivez ces étapes depuis un autre appareil de confiance, par exemple votre téléphone.",
+            "Follow these steps on another trusted device, such as your phone."
         ),
         2,
         GRIS,
@@ -141,23 +148,10 @@ pub(super) fn compte() {
     ));
     bilan(CATEGORIES);
     conseil(tr!(
-        "Un voleur de mots de passe lancé au démarrage, une extension qui lit les pages ou une prise de contrôle suffit : si une ligne ci-dessus est rouge, réglez-la avant de changer les mots de passe d'ici (Après une infection, dans ce menu).",
-        "A password stealer started at boot, an extension that reads pages or a remote control is enough: if a line above is red, fix it before changing passwords from here (After an infection, in this menu)."
+        "Si une ligne ci-dessus est rouge, consultez « Après une infection » dans ce menu. Même si le bilan ne signale rien, il ne peut pas exclure un vol de mot de passe.",
+        "If a line above is red, see “After an infection” in this menu. Even if the checks find nothing, they cannot rule out password theft."
     ));
-    proposer_outil(
-        tr!(
-            "\n  Chercher votre adresse de courriel dans les fuites connues ? [o/N] : ",
-            "\n  Look up your email address in the known leaks? [y/N]: "
-        ),
-        crate::protection::fuites::verifier_courriel,
-    );
-    proposer_outil(
-        tr!(
-            "\n  Vérifier si un mot de passe est dans les fuites connues ? [o/N] : ",
-            "\n  Check whether a password is in the known leaks? [y/N]: "
-        ),
-        crate::protection::fuites::verifier,
-    );
+    conseil(conseil_fuites());
     a_savoir(&[tr!(
         "Le piratage commence souvent par un faux message (« votre compte va être fermé ») : avant de cliquer, collez le lien dans « Ce lien est-il dangereux ? » (menu Arnaques et vie privée).",
         "Hacking often starts with a fake message (“your account will be closed”): before clicking, paste the link into “Is this link dangerous?” (Scams and privacy menu)."
@@ -172,6 +166,12 @@ pub(super) fn compte() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recherche_sur_un_autre_appareil() {
+        assert!(conseil_fuites().contains("aucun mot de passe ici"));
+        assert!(conseil_fuites().contains("autre appareil de confiance"));
+    }
 
     #[test]
     fn reprendre_la_main_d_abord() {

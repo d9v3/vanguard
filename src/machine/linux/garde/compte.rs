@@ -937,13 +937,12 @@ mod tests {
         let (depart, relatif) = super::super::listes::depart(&dossier, moi).unwrap();
         let relue = |nom: &str| super::super::listes::lire_sous(&depart, &relatif.join(nom), moi, None);
         match relue(LISTE_SHA256) {
-            Ok((_, l)) => assert_eq!(l.unwrap().nombre(), 2),
-            // EXDEV : un parent au compte est sur un autre système de fichiers (le garde refuse de le traverser).
-            Err(e) if e.contains("os error 38") || e.contains("non local") || e.contains("os error 18") => {
-                return crate::essais::saute(
-                    "openat2 absent, ou dossier des essais sur un système de fichiers non local ou monté sous \
-                     un parent au compte (sous-volume : EXDEV)",
-                );
+            Ok((_, liste)) => assert_eq!(liste.unwrap().nombre(), 2),
+            Err(e) if super::super::listes::autre_montage(&e) => {
+                return crate::essais::saute("dossier des essais sur un autre montage que le dossier personnel");
+            }
+            Err(e) if e.contains("os error 38") || e.contains("non local") => {
+                return crate::essais::saute("openat2 absent, ou système de fichiers non local");
             }
             Err(e) => panic!("{e}"),
         }

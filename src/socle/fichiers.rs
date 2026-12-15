@@ -98,6 +98,39 @@ pub(crate) fn ecrire_atomique_date(
     contenu: &[u8],
     date: Option<std::time::SystemTime>,
 ) -> std::io::Result<()> {
+    ecrire_controle(chemin, contenu, date, None, |_, _| Ok(()))
+}
+
+/// Comme ecrire_atomique, avec les droits du compte seul dès la création du temporaire
+/// sous Unix. Sous Windows, le dossier local du compte fournit les droits.
+pub(crate) fn ecrire_atomique_prive(chemin: &std::path::Path, contenu: &[u8]) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    ecrire_avec_options(chemin, contenu, None, None, |_, _| Ok(()), &mut options)
+}
+
+/// Le temporaire privé est prêt avant le dernier contrôle, y compris à chaque nouvel essai Windows.
+/// raccourci : un éditeur indépendant peut encore écrire entre la lecture et le renommage.
+/// Utiliser un échange conditionnel si les systèmes le permettent un jour.
+pub(crate) fn ecrire_controle(
+    chemin: &std::path::Path,
+    contenu: &[u8],
+    date: Option<std::time::SystemTime>,
+    attendu: Option<&[u8]>,
+    droits: fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    ecrire_avec_options(chemin, contenu, date, attendu, droits, &mut std::fs::OpenOptions::new())
+}
+
+fn ecrire_avec_options(
+    chemin: &std::path::Path,
+    contenu: &[u8],
+    date: Option<std::time::SystemTime>,
+    attendu: Option<&[u8]>,
+    droits: fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+    options: &mut std::fs::OpenOptions,
+) -> std::io::Result<()> {
     use std::io::Write;
     // Un nom par écriture, pas seulement par processus : deux fils qui écrivent le même fichier en même temps se
     // volaient leur fichier temporaire, et le second renommage échouait (vu dans les tests sous Wine).
@@ -117,19 +150,23 @@ pub(crate) fn ecrire_atomique_date(
         std::process::id(),
         u64::from_le_bytes(sel)
     ));
-    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    if attendu.is_some() {
+        std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
+    }
     options.write(true).create_new(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
+    std::os::unix::fs::OpenOptionsExt::custom_flags(options, libc::O_NOFOLLOW);
     // Pas créé (un lien ou un fichier déjà là sous ce nom) : rien à retirer, ce n'est pas le nôtre.
     let mut f = options.open(&temporaire)?;
     let resultat = (|| {
+        droits(chemin, &temporaire)?;
         f.write_all(contenu)?;
         if let Some(date) = date {
             f.set_modified(date)?;
         }
         f.sync_all()?;
-        remplacer(&temporaire, chemin)
+        remplacer(&temporaire, chemin, attendu)
     })();
     if resultat.is_err() {
         let _ = std::fs::remove_file(&temporaire);
@@ -397,9 +434,17 @@ pub(crate) fn ecriture_sure_pour(euid: libc::uid_t, dossier: &std::path::Path) -
 /// Renomme `de` à la place de `vers`. Sous Windows, le remplacement échoue tant qu'un autre programme tient `vers`
 /// ouvert : Defender qui analyse le fichier qu'on vient d'écrire, un autre fil qui le lit. Quelques essais
 /// rapprochés (une demi-seconde au plus) plutôt qu'une écriture perdue.
-fn remplacer(de: &std::path::Path, vers: &std::path::Path) -> std::io::Result<()> {
+fn remplacer(de: &std::path::Path, vers: &std::path::Path, attendu: Option<&[u8]>) -> std::io::Result<()> {
     let mut essais = 0usize;
     loop {
+        if let Some(avant) = attendu
+            && lire_ordinaire(vers, u64::try_from(avant.len()).unwrap_or(u64::MAX))? != avant
+        {
+            return Err(std::io::Error::other(crate::tr!(
+                "le fichier a changé avant son remplacement",
+                "the file changed before replacement"
+            )));
+        }
         match std::fs::rename(de, vers) {
             Err(_) if cfg!(windows) && essais < 10 => {
                 essais = essais.saturating_add(1);
@@ -548,7 +593,36 @@ pub(crate) fn verrou_remplace(dossier: &std::path::Path, nom: impl AsRef<std::pa
         .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
+thread_local! {
+    static LIMITE_VERROUS: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
 impl Verrou {
+    /// Le délai local d'une opération ne mesure pas la disponibilité du dossier pour les autres.
+    pub(crate) fn attente_bornee() -> bool {
+        LIMITE_VERROUS.get().is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn echeance_pour_essai() -> Option<std::time::Instant> {
+        LIMITE_VERROUS.get()
+    }
+
+    /// Partage une échéance entre les prises de ce fil, sans allonger une attente ni
+    /// modifier les règles de prise. Même à échéance, chaque verrou est essayé une fois.
+    pub(crate) fn borner_attente<T>(fin: std::time::Instant, faire: impl FnOnce() -> T) -> T {
+        struct Retablir(Option<std::time::Instant>);
+        impl Drop for Retablir {
+            fn drop(&mut self) {
+                LIMITE_VERROUS.set(self.0);
+            }
+        }
+        let avant = LIMITE_VERROUS.get();
+        let _retablir = Retablir(avant);
+        LIMITE_VERROUS.set(Some(avant.map_or(fin, |a| a.min(fin))));
+        faire()
+    }
+
     /// Le verrou exclusif `nom` (« evenements.verrou ») dans `dossier`, attendu au plus `ATTENTE_ECRITURE`. `None` :
     /// pas tenu, et l'appelant n'écrit pas. Voir `prendre_compatible`.
     pub(crate) fn prendre_nomme(dossier: &std::path::Path, nom: &str) -> Option<Verrou> {
@@ -702,13 +776,14 @@ impl Verrou {
 }
 
 /// L'attente d'un verrou tenu ailleurs : aucune pour l'aperçu d'une correction (un seul essai), qui lit sans verrou
-/// plutôt que de faire attendre la fenêtre une dizaine de secondes ; `attente` sinon, et aussi sans lecture seule
-/// posée (l'écriture, elle, y est déjà refusée).
+/// plutôt que de faire attendre la fenêtre. Sinon, au plus ce qui reste du délai de ce fil.
 fn attente_permise(attente: std::time::Duration) -> std::time::Duration {
     if lecture_seule().is_some_and(|l| (l.sans_attente)()) {
         std::time::Duration::ZERO
     } else {
-        attente
+        LIMITE_VERROUS.get().map_or(attente, |fin| {
+            attente.min(fin.saturating_duration_since(std::time::Instant::now()))
+        })
     }
 }
 
@@ -952,6 +1027,38 @@ mod tests {
         std::fs::set_permissions(&dossier, std::fs::Permissions::from_mode(0o755)).unwrap();
         proteger_dossier_local();
         assert_eq!(std::fs::metadata(&dossier).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+
+    #[test]
+    fn attente_bornee_sur_ce_fil_seulement() {
+        use std::time::{Duration, Instant};
+        let long = Duration::from_secs(5);
+        let dossier = crate::essais::temporaire().join("attente-bornee");
+        let nom = "essai.verrou";
+        let fin = Instant::now();
+        Verrou::borner_attente(fin, || {
+            let garde = Verrou::prendre(&dossier, nom, false, long).unwrap();
+            Verrou::borner_attente(fin + long, || {
+                assert_eq!(attente_permise(long), Duration::ZERO);
+                assert_eq!(
+                    Verrou::prendre(&dossier, nom, false, long).err(),
+                    Some(SansVerrou::Occupe)
+                );
+            });
+            assert_eq!(attente_permise(long), Duration::ZERO);
+            drop(garde);
+            assert!(Verrou::prendre(&dossier, nom, false, long).is_ok());
+            std::thread::scope(|portee| {
+                let autre = crate::socle::fil::dans(portee, "autre-attente", || attente_permise(long)).unwrap();
+                assert_eq!(autre.join().unwrap(), long);
+            });
+        });
+        assert!(fin.elapsed() < Duration::from_secs(2));
+        assert_eq!(attente_permise(long), long);
+        Verrou::borner_attente(fin + long, || {
+            let court = Duration::from_millis(30);
+            assert_eq!(attente_permise(court), court);
+        });
     }
 
     #[test]
@@ -1252,6 +1359,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn en_root_seulement_un_dossier_de_root() {
+        use std::os::unix::fs::MetadataExt;
+        use std::path::Path;
+
         let d = crate::essais::Jetable::nouveau("sur");
         if crate::socle::uid() == 0 {
             return crate::essais::saute("lancé en root : un dossier à soi est à root");
@@ -1259,8 +1369,19 @@ mod tests {
         assert!(ecriture_sure_pour(1000, &d));
         assert!(!ecriture_sure_pour(0, &d));
         assert!(!ecriture_sure_pour(0, &d.join("pas-encore/vanguard")));
-        assert!(ecriture_sure_pour(0, std::path::Path::new("/")));
         std::fs::remove_dir_all(&d).unwrap();
+
+        // Dans un espace de noms, même / peut appartenir au compte ou à un UID non représenté.
+        // Vérifier aussi le refus dans ce cas, puis chercher un vrai témoin positif.
+        for racine in [Path::new("/"), Path::new("/usr")] {
+            let meta = std::fs::symlink_metadata(racine).unwrap();
+            if meta.is_dir() && meta.uid() == 0 {
+                assert!(ecriture_sure_pour(0, racine));
+                return;
+            }
+            assert!(!ecriture_sure_pour(0, racine));
+        }
+        crate::essais::saute("aucun dossier à root parmi / et /usr pour vérifier le cas autorisé");
     }
 
     /// Un dossier (ancien) ou un tube posé à la place d'un verrou : jamais une boucle sans fin ni une attente à

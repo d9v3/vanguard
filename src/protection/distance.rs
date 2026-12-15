@@ -29,7 +29,7 @@ use crate::ui::*;
 mod resultat;
 
 const CAT: &str = "Accès à distance";
-/// Installé ou téléchargé depuis moins longtemps que ça : le scénario du faux technicien, qui agit tout de suite.
+/// Installé ou modifié depuis moins longtemps que ça : le scénario du faux technicien, qui agit tout de suite.
 const RECENT_JOURS: i64 = 30;
 
 /// Un logiciel de prise de contrôle à distance.
@@ -83,17 +83,26 @@ const LOGICIELS: &[Logiciel] = &[
     Logiciel { nom: ["xrdp", "xrdp"], motifs: &["xrdp"], integre: false },
 ];
 
+/// Une connexion vue suffit. Pour conclure à son absence, il faut pouvoir vérifier chaque trace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Connexion {
+    Ouverte,
+    Inconnue,
+    NonVue,
+}
+
 /// Comment un logiciel a été trouvé.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Trace {
     /// Installé : Programmes et fonctionnalités, gestionnaire de paquets.
     Installe,
-    /// En cours d'exécution ; `connecte` : avec une connexion réseau ouverte en ce moment.
-    EnCours { connecte: bool },
+    EnCours(Connexion),
     /// Lancé au démarrage : service, clé Run, autostart, LaunchAgent.
     Demarrage,
     /// Programme ou installateur posé dans Téléchargements, sur le Bureau ou dans un dossier temporaire.
     Fichier,
+    /// Un nom évocateur ne permet ni d'affirmer la présence du logiciel ni de retirer ce qui porte ce nom.
+    Indice,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,7 +112,7 @@ struct Trouvaille {
     trace: Trace,
     /// Où : « Programmes et fonctionnalités : AnyDesk », « paquet anydesk », « service AnyDesk », un chemin…
     ou: String,
-    /// Date d'installation ou du fichier, quand elle est connue.
+    /// Date d'installation ou de modification du fichier, quand elle est connue.
     depuis: Option<NaiveDate>,
     /// Commandes qui le retirent, sans l'arrêter (vides : à faire soi-même).
     retrait: Vec<String>,
@@ -193,12 +202,35 @@ enum Fermeture {
     Refus(String),
 }
 
-/// La fermeture d'un outil en cours (`connecte` : un de ses processus a une connexion ouverte en ce moment) selon la
-/// garde de session (`garde` : `None` quand les connexions de cet ordinateur se lisent et qu'aucune session à
-/// distance n'y est ouverte, sinon la raison). Jamais de question qui pourrait couper la session de la personne qui
-/// aide : connecté, c'est refusé, quoi qu'en dise la garde.
-fn fermeture(nom: &str, connecte: bool, garde: Option<&str>) -> Fermeture {
-    if connecte {
+fn connexion<'a>(traces: impl Iterator<Item = &'a Trouvaille>) -> Option<Connexion> {
+    let mut vue = None;
+    for t in traces {
+        if let Trace::EnCours(c) = t.trace {
+            match c {
+                Connexion::Ouverte => return Some(c),
+                Connexion::Inconnue => vue = Some(c),
+                Connexion::NonVue => {
+                    vue.get_or_insert(c);
+                }
+            }
+        }
+    }
+    vue
+}
+
+fn non_verifie() -> &'static str {
+    tr!(
+        "Processus ou connexions non vérifiées. Vanguard ne ferme ni ne retire ce programme. Refaites la vérification.",
+        "Processes or connections not verified. Vanguard will not close or remove this program. Check again."
+    )
+}
+
+/// La garde de session de la machine ne remplace jamais la vérification du logiciel.
+fn fermeture(nom: &str, etat: Connexion, garde: Option<&str>) -> Fermeture {
+    if etat == Connexion::Inconnue {
+        return Fermeture::Refus(format!("{nom} — {}", non_verifie()));
+    }
+    if etat == Connexion::Ouverte {
         return Fermeture::Refus(trf!(
             "{nom} a une connexion ouverte en ce moment : une session à distance est peut-être en cours par lui. Vanguard ne le ferme pas et ne le retire pas. Si vous n'avez rien demandé, débranchez Internet (câble, Wi-Fi), puis revenez ici.",
             "{nom} has a connection open right now: a remote session may be in progress through it. Vanguard does not close or remove it. If you did not ask for anything, unplug the Internet (cable, Wi-Fi), then come back here."
@@ -210,6 +242,32 @@ fn fermeture(nom: &str, connecte: bool, garde: Option<&str>) -> Fermeture {
             "{nom} is running and {raison}: Vanguard does not close or remove it, a session could go through it."
         )),
         None => Fermeture::Question,
+    }
+}
+
+/// Même un outil arrêté au premier relevé a pu démarrer depuis la question.
+fn refus_avant_retrait(
+    i: usize,
+    nom: &str,
+    accord_arret: bool,
+    r: Option<&Releve>,
+    garde: Option<&str>,
+) -> Option<String> {
+    let Some(r) = r.filter(|r| r.lu.en_cours) else {
+        return Some(format!("{nom} — {}", non_verifie()));
+    };
+    let etat = match connexion(r.trouvailles.iter().filter(|t| t.logiciel == i)) {
+        Some(c) => c,
+        None if accord_arret => Connexion::Inconnue,
+        None => return None,
+    };
+    match fermeture(nom, etat, garde) {
+        Fermeture::Refus(raison) => Some(raison),
+        Fermeture::Question if !accord_arret => Some(trf!(
+            "{nom} a démarré depuis la vérification. Vanguard le garde.",
+            "{nom} has started since the check. Vanguard keeps it."
+        )),
+        Fermeture::Question => None,
     }
 }
 
@@ -245,10 +303,11 @@ fn second_accord(nom: &str, console: bool, demander: impl FnOnce(&str) -> String
 }
 
 /// Les logiciels du relevé qui ont un processus connecté en ce moment.
+#[cfg(test)]
 fn connectes_du_releve(trouvailles: &[Trouvaille]) -> Vec<usize> {
     trouvailles
         .iter()
-        .filter(|t| t.trace == Trace::EnCours { connecte: true })
+        .filter(|t| t.trace == Trace::EnCours(Connexion::Ouverte))
         .map(|t| t.logiciel)
         .collect()
 }
@@ -257,7 +316,7 @@ fn aujourd_hui() -> NaiveDate {
     chrono::Local::now().date_naive()
 }
 
-/// La date d'un fichier (modification ou création), si le système la donne.
+/// La date de modification d'un fichier, si le système la donne.
 #[cfg(unix)]
 fn date_de(temps: std::io::Result<std::time::SystemTime>) -> Option<NaiveDate> {
     temps
@@ -327,9 +386,24 @@ fn raisons_du_refus(siens: &[&Trouvaille]) -> Option<String> {
     (!raisons.is_empty()).then(|| raisons.join(tr!(" ; ", "; ")))
 }
 
-/// Ce qu'aucune commande ne retire (`a_la_main`, la raison dans `ou`), joint ; `None` s'il n'y en a pas.
+/// Ce qui reste à faire, y compris une installation sans désinstalleur utilisable quand une autre
+/// commande du même logiciel a réussi. Une installation refusée reste couverte par le refus.
 fn reste_a_la_main(siens: &[&Trouvaille]) -> Option<String> {
-    let reste: Vec<&str> = siens.iter().filter(|t| t.a_la_main).map(|t| t.ou.as_str()).collect();
+    let autre_action = siens
+        .iter()
+        .any(|t| !t.retrait.is_empty() || matches!(t.trace, Trace::EnCours(_)));
+    let mut reste = Vec::new();
+    for t in siens {
+        if t.a_la_main {
+            reste.push(t.ou.clone());
+        } else if t.trace == Trace::Installe && t.retrait.is_empty() && !t.refuse && autre_action {
+            reste.push(trf!(
+                "vérifier l’installation sans commande de désinstallation ({})",
+                "check the installation with no uninstall command ({})",
+                t.ou
+            ));
+        }
+    }
     (!reste.is_empty()).then(|| reste.join(tr!(" ; ", "; ")))
 }
 
@@ -371,23 +445,24 @@ fn issue_du_retrait(issue: crate::machine::IssueMelee) -> Result<(), Option<Stri
     }
 }
 
-/// Ce que les gestes faits ont déjà changé : le service arrêté, retiré du démarrage, ou les deux ; `None` sans aucun
-/// geste sur un service parmi elles.
+/// Les effets communs à tous les services concernés. Si les effets diffèrent ou si aucun service
+/// n'est reconnu, garder le décompte des étapes réussies.
 #[cfg(not(windows))]
 fn deja_fait(commandes: &[String]) -> Option<&'static str> {
     use crate::machine::gestes_unix::{ActionUnite, GesteUnix, analyser};
-    let mut noms: Vec<String> = Vec::new();
-    let (mut arrete, mut retire) = (false, false);
+    let mut services = std::collections::BTreeMap::new();
     for g in commandes.iter().filter_map(|c| analyser(c)) {
         if let GesteUnix::Designee(a, nom) = g {
-            arrete |= matches!(a, ActionUnite::Arreter | ActionUnite::Desactiver);
-            retire |= matches!(a, ActionUnite::DesactiverSansArreter | ActionUnite::Desactiver);
-            if !noms.iter().any(|n| n == nom.as_str()) {
-                noms.push(nom.as_str().to_string());
-            }
+            let (arrete, retire) = services.entry(nom.as_str().to_string()).or_insert((false, false));
+            *arrete |= matches!(a, ActionUnite::Arreter | ActionUnite::Desactiver);
+            *retire |= matches!(a, ActionUnite::DesactiverSansArreter | ActionUnite::Desactiver);
         }
     }
-    let plusieurs = noms.len() > 1;
+    let &(arrete, retire) = services.values().next()?;
+    if services.values().any(|effets| *effets != (arrete, retire)) {
+        return None;
+    }
+    let plusieurs = services.len() > 1;
     Some(match (arrete, retire, plusieurs) {
         (true, true, false) => tr!(
             "son service est arrêté et ne démarrera plus",
@@ -442,18 +517,34 @@ struct Releve {
     demarrage_non_lu: Vec<String>,
 }
 
-/// Comment s'efface ce qui a été trouvé sur le disque.
+/// Un nom seul reste visible, même s'il n'y a pas de commande qui désigne le logiciel.
 #[cfg(unix)]
-#[derive(Debug, Clone, Copy)]
-struct Effacement {
-    dossier: bool,
-    admin: bool,
+fn indice_de_nom(logiciel: usize, chemin: &std::path::Path) -> Trouvaille {
+    let nom = chemin_affichable(chemin);
+    let ou = if chemin.to_str().is_some() {
+        trf!("à vérifier sans ouvrir : {nom}", "check without opening: {nom}")
+    } else {
+        trf!(
+            "nom hors UTF-8, à vérifier sans ouvrir : {nom}",
+            "non-UTF-8 name, check without opening: {nom}"
+        )
+    };
+    Trouvaille {
+        logiciel,
+        trace: Trace::Indice,
+        ou,
+        depuis: None,
+        retrait: Vec::new(),
+        arret: Vec::new(),
+        refuse: false,
+        a_la_main: true,
+    }
 }
 
 /// Où est ce fichier, la commande qui l'efface, et s'il reste à la main : un nom hors UTF-8, rendu en texte, en
 /// désignerait un autre ; aucune commande alors, et c'est dit.
 #[cfg(unix)]
-fn ou_et_effacement(e: Effacement, chemin: &std::path::Path) -> (String, Vec<String>, bool) {
+fn ou_et_effacement(admin: bool, chemin: &std::path::Path) -> (String, Vec<String>, bool) {
     let ou = chemin_affichable(chemin);
     let Some(c) = chemin.to_str() else {
         let ou = trf!(
@@ -462,9 +553,8 @@ fn ou_et_effacement(e: Effacement, chemin: &std::path::Path) -> (String, Vec<Str
         );
         return (ou, Vec::new(), true);
     };
-    let sudo = if e.admin { "sudo " } else { "" };
-    let quoi = if e.dossier { "rm -rf" } else { "rm -f" };
-    (ou, vec![format!("{sudo}{quoi} {}", sh_chaine(c))], false)
+    let sudo = if admin { "sudo " } else { "" };
+    (ou, vec![format!("{sudo}rm -f {}", sh_chaine(c))], false)
 }
 
 /// La commande qui arrête ce qui porte ce nom court ; `None` s'il ne se donne pas tel quel à pkill, qui lit une
@@ -474,15 +564,6 @@ fn arret_par_le_nom(comm: &str) -> Option<String> {
     let simple = |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_');
     (comm.starts_with(|c: char| c.is_ascii_alphanumeric()) && comm.chars().all(simple))
         .then(|| format!("pkill -x {} || true", sh_chaine(comm)))
-}
-
-/// Un dossier lu, ou absent (rien à y trouver) ; `false` : il existe sans se lire.
-#[cfg(unix)]
-fn lisible_ou_absent(dossier: &std::path::Path) -> bool {
-    match std::fs::read_dir(dossier) {
-        Ok(_) => true,
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-    }
 }
 
 /// Pour le bilan et le parcours. Sous Linux, sans les processus, « rien trouvé » ne se conclut pas : `None`, non
@@ -495,19 +576,38 @@ fn pour_le_bilan(r: Option<Releve>) -> Option<Releve> {
 
 /// Les constats du bilan : un par logiciel trouvé, ou un seul « rien trouvé ». Un logiciel fourni avec le système
 /// (Assistance rapide) ne compte que s'il est ouvert.
+#[cfg(test)]
 fn juger(trouvailles: &[Trouvaille], aujourd_hui: NaiveDate) -> Vec<Constat> {
+    juger_selon(trouvailles, aujourd_hui, true)
+}
+
+fn juger_selon(trouvailles: &[Trouvaille], aujourd_hui: NaiveDate, processus_lus: bool) -> Vec<Constat> {
     let mut constats = Vec::new();
     for (i, logiciel) in LOGICIELS.iter().enumerate() {
         let siens: Vec<&Trouvaille> = trouvailles.iter().filter(|t| t.logiciel == i).collect();
         if siens.is_empty() {
             continue;
         }
-        let en_cours = siens.iter().any(|t| matches!(t.trace, Trace::EnCours { .. }));
+        let etat = connexion(siens.iter().copied());
+        let en_cours = etat.is_some();
         if logiciel.integre && !en_cours {
             continue;
         }
         let nom = logiciel.nom();
-        let connecte = siens.iter().any(|t| t.trace == Trace::EnCours { connecte: true });
+        if siens.iter().all(|t| t.trace == Trace::Indice) {
+            let message = trf!(
+                "Un nom évoque {nom}. Le nom seul ne prouve pas la présence de ce logiciel de prise de contrôle à distance.",
+                "A name suggests {nom}. The name alone does not establish that this remote control tool is present."
+            );
+            constats.push(alerte(CAT, Niveau::Eleve, message)
+                .avec_objet(crate::modele::Objet::de("indice", logiciel.nom[0]))
+                .manuel(tr!(
+                    "Vérifiez l'origine des éléments signalés sans les ouvrir. Aucun effacement proposé sur le seul nom.",
+                    "Check the origin of the listed items without opening them. A name alone does not warrant deletion."
+                ), &[]));
+            continue;
+        }
+        let connecte = etat == Some(Connexion::Ouverte);
         let recent = siens.iter().any(|t| {
             matches!(t.trace, Trace::Installe | Trace::Fichier)
                 && t.depuis
@@ -516,7 +616,7 @@ fn juger(trouvailles: &[Trouvaille], aujourd_hui: NaiveDate) -> Vec<Constat> {
         let fichier = siens.iter().any(|t| t.trace == Trace::Fichier);
         let installe = siens.iter().any(|t| t.trace == Trace::Installe);
         let demarrage = siens.iter().any(|t| t.trace == Trace::Demarrage);
-        let niveau = if en_cours || recent || fichier {
+        let niveau = if en_cours || recent || fichier || siens.iter().any(|t| t.trace == Trace::Indice) {
             Niveau::Eleve
         } else {
             Niveau::Moyen
@@ -534,8 +634,8 @@ fn juger(trouvailles: &[Trouvaille], aujourd_hui: NaiveDate) -> Vec<Constat> {
         }
         if recent {
             etats.push(tr!(
-                "installé ou téléchargé depuis moins d'un mois",
-                "installed or downloaded less than a month ago"
+                "installation ou modification du fichier depuis moins d'un mois",
+                "installation or file modification less than a month ago"
             ));
         } else if installe {
             etats.push(tr!("installé", "installed"));
@@ -573,6 +673,8 @@ fn juger(trouvailles: &[Trouvaille], aujourd_hui: NaiveDate) -> Vec<Constat> {
                 ),
                 &[],
             )
+        } else if !processus_lus || etat == Some(Connexion::Inconnue) {
+            constat.manuel(non_verifie(), &[])
         } else if en_cours {
             // Pas connecté au relevé : la fermeture se propose dans le parcours, qui relit les connexions et la garde
             // de session juste avant, et pose sa question (« non » par défaut) ; jamais depuis une liste de
@@ -670,42 +772,42 @@ fn sortie_de(cmd: &str, args: &[&str], secondes: u64) -> Option<String> {
     (r.code == Some(0)).then_some(r.sortie)
 }
 
-/// Les programmes et installateurs posés à la racine de ces dossiers (Téléchargements, Bureau, temporaires) : le faux
-/// technicien fait télécharger la version portable d'AnyDesk, qui ne s'installe nulle part.
-/// `false` : un de ces dossiers existe sans se lire.
+/// Un nom seul ne distingue pas une version portable d'une note ou d'une sauvegarde. Le même parcours
+/// sert à /opt, où le nom d'un dossier n'autorise surtout pas à en effacer tout le contenu.
+#[cfg(unix)]
+fn indices_dans(t: &mut Vec<Trouvaille>, dossier: &std::path::Path, dans_opt: bool) -> bool {
+    let entrees = match std::fs::read_dir(dossier) {
+        Ok(e) => e,
+        Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
+    };
+    let mut lu = true;
+    for entree in entrees {
+        let Ok(e) = entree else {
+            lu = false;
+            continue;
+        };
+        let nom = e.file_name().to_string_lossy().into_owned();
+        let Some(i) = reconnu(&nom) else {
+            continue;
+        };
+        if dans_opt && t.iter().any(|x| x.logiciel == i && x.trace == Trace::Installe) {
+            continue;
+        }
+        match e.metadata() {
+            Ok(m) if !dans_opt && m.is_dir() && !nom.to_lowercase().ends_with(".app") => continue,
+            Err(_) => lu = false,
+            Ok(_) => {}
+        }
+        t.push(indice_de_nom(i, &e.path()));
+    }
+    lu
+}
+
 #[cfg(unix)]
 fn fichiers_poses(t: &mut Vec<Trouvaille>, dossiers: &[PathBuf]) -> bool {
-    let mut lus = true;
-    for d in dossiers {
-        lus &= lisible_ou_absent(d);
-        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
-            let nom = e.file_name().to_string_lossy().into_owned();
-            let Some(i) = reconnu(&nom) else {
-                continue;
-            };
-            let Ok(meta) = e.metadata() else {
-                continue;
-            };
-            let application = meta.is_dir() && nom.to_lowercase().ends_with(".app");
-            if meta.is_dir() && !application {
-                continue;
-            }
-            let effacement = Effacement {
-                dossier: application,
-                admin: false,
-            };
-            let (ou, retrait, a_la_main) = ou_et_effacement(effacement, &e.path());
-            t.push(Trouvaille {
-                logiciel: i,
-                trace: Trace::Fichier,
-                ou,
-                depuis: date_de(meta.modified()),
-                retrait,
-                arret: Vec::new(),
-                refuse: false,
-                a_la_main,
-            });
-        }
+    let mut lus = !dossiers.is_empty();
+    for dossier in dossiers {
+        lus &= indices_dans(t, dossier, false);
     }
     lus
 }
@@ -713,16 +815,38 @@ fn fichiers_poses(t: &mut Vec<Trouvaille>, dossiers: &[PathBuf]) -> bool {
 /// Numéros des processus qui ont une connexion TCP établie hors de la machine, d'après `ss` (« pid=1234 » dans la
 /// dernière colonne). Une connexion locale (127.0.0.1, ::1) ne compte pas.
 #[cfg(any(target_os = "linux", test))]
-fn pids_dans_ss(sortie: &str) -> std::collections::BTreeSet<u32> {
-    sortie
+fn pids_dans_ss(sortie: &str) -> (std::collections::BTreeSet<u32>, bool) {
+    let mut pids = std::collections::BTreeSet::new();
+    let mut complet = true;
+    for l in sortie
         .lines()
-        .filter(|l| !l.contains(" 127.0.0.1:") && !l.contains(" [::1]:"))
-        .flat_map(|l| {
-            l.split("pid=")
-                .skip(1)
-                .filter_map(|m| m.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok())
-        })
-        .collect()
+        .filter(|l| !l.trim().is_empty() && !l.contains(" 127.0.0.1:") && !l.contains(" [::1]:"))
+    {
+        // ss peut montrer une connexion sans avoir le droit d'en donner le propriétaire.
+        let mut vu = false;
+        for champ in l.split("pid=").skip(1) {
+            if let Some(pid) = champ
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .and_then(|n| n.parse::<u32>().ok())
+            {
+                pids.insert(pid);
+                vu = true;
+            } else {
+                complet = false;
+            }
+        }
+        complet &= vu;
+    }
+    (pids, complet)
+}
+
+fn etat_du_pid(connectes: Option<&std::collections::BTreeSet<u32>>, pid: Option<u32>) -> Connexion {
+    match connectes.zip(pid) {
+        Some((liste, p)) if liste.contains(&p) => Connexion::Ouverte,
+        Some(_) => Connexion::NonVue,
+        None => Connexion::Inconnue,
+    }
 }
 
 // Même signature que sous Windows, où la lecture peut échouer.
@@ -731,14 +855,21 @@ fn pids_dans_ss(sortie: &str) -> std::collections::BTreeSet<u32> {
 fn relever_tout() -> Option<Releve> {
     let maison = crate::socle::maison();
     let mut t = Vec::new();
-    // Flatpak, Snap et /opt ne s'y ajoutent que là où ils existent : les paquets de la distribution disent seuls si
-    // les programmes installés ont été lus.
     // Lues avant les paquets : leur retrait en dépend (`retrait_garde`).
     let en_marche = unites_en_marche();
-    let installes = paquets(&mut t, en_marche.as_deref());
-    flatpaks(&mut t, &maison);
-    snaps(&mut t, en_marche.as_deref());
-    dossiers_opt(&mut t);
+    let mut installes = paquets(&mut t, en_marche.as_deref());
+    // Une source en échec ne doit ni masquer les suivantes ni passer pour une liste vide.
+    let flatpak = if crate::machine::linux::natif::present("flatpak") {
+        crate::machine::linux::paquets::releve_flatpak()
+    } else {
+        (Vec::new(), true)
+    };
+    let snap = liste_snaps(
+        crate::machine::linux::natif::present("snap"),
+        crate::machine::linux::natif::snaps,
+    );
+    installes &= complement(&mut t, &maison, en_marche.as_deref(), flatpak, snap);
+    installes &= dossiers_opt(&mut t, std::path::Path::new("/opt"));
     // Les deux, toujours : l'un ne se lit pas sans que l'autre soit sauté.
     let en_cours = processus(&mut t) & services_en_marche(&mut t, en_marche.as_deref());
     let demarrage_non_lu = demarrage_linux(&mut t, &maison);
@@ -893,7 +1024,7 @@ fn services_en_marche(t: &mut Vec<Trouvaille>, en_marche: Option<&[String]>) -> 
         };
         t.push(Trouvaille {
             logiciel: i,
-            trace: Trace::EnCours { connecte: false },
+            trace: Trace::EnCours(Connexion::Inconnue),
             ou,
             depuis: None,
             retrait: Vec::new(),
@@ -987,13 +1118,14 @@ fn paquets(t: &mut Vec<Trouvaille>, en_marche: Option<&[String]>) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn flatpaks(t: &mut Vec<Trouvaille>, maison: &std::path::Path) {
-    // Lues dans les dossiers de Flatpak ; sa commande en secours, quand d'autres installations sont réglées.
-    // Sans le programme flatpak, `applications_flatpak` ne rend rien (voir là).
-    let Some(liste) = crate::machine::linux::paquets::applications_flatpak() else {
-        return;
-    };
-    for id in liste.iter().map(String::as_str) {
+fn complement(
+    t: &mut Vec<Trouvaille>,
+    maison: &std::path::Path,
+    en_marche: Option<&[String]>,
+    (flatpak, complet): (Vec<String>, bool),
+    snap: Option<Vec<String>>,
+) -> bool {
+    for id in &flatpak {
         let Some(i) = reconnu(id) else {
             continue;
         };
@@ -1014,16 +1146,8 @@ fn flatpaks(t: &mut Vec<Trouvaille>, maison: &std::path::Path) {
             a_la_main: false,
         });
     }
-}
-
-#[cfg(target_os = "linux")]
-fn snaps(t: &mut Vec<Trouvaille>, en_marche: Option<&[String]>) {
-    // Les fichiers de snapd disent les snaps installés ; `snap list` en secours, quand ils ne se lisent pas.
-    let natif = crate::machine::linux::natif::snaps;
-    let Some(liste) = liste_snaps(crate::machine::linux::natif::present("snap"), natif) else {
-        return;
-    };
-    for nom in liste.iter().map(String::as_str) {
+    let Some(liste) = snap else { return false };
+    for nom in &liste {
         let Some(i) = reconnu(nom) else {
             continue;
         };
@@ -1044,6 +1168,7 @@ fn snaps(t: &mut Vec<Trouvaille>, en_marche: Option<&[String]>) {
             arret: Vec::new(),
         });
     }
+    complet
 }
 
 /// Les noms des snaps installés. Sans le programme snap, rien : les fichiers restés dans /var/lib/snapd après
@@ -1055,58 +1180,51 @@ fn liste_snaps(
     lire: impl FnOnce() -> Option<Vec<crate::machine::linux::natif::Snap>>,
 ) -> Option<Vec<String>> {
     if !snap_present {
-        return None;
+        return Some(Vec::new());
     }
     if let Some(snaps) = lire() {
         return Some(snaps.into_iter().map(|s| s.nom).collect());
     }
-    let sortie = sortie_de("snap", &["list"], 60)?;
-    Some(
-        sortie
-            .lines()
-            .skip(1)
-            .filter_map(|l| Some(l.split_whitespace().next()?.to_string()))
-            .collect(),
-    )
+    noms_de_snap(&sortie_de("snap", &["list"], 60)?)
 }
 
-/// Installations à la main dans /opt (archive décompressée), quand aucun paquet ne les fournit.
+/// La commande est lancée en anglais. Ne pas perdre le premier nom si la sortie a été coupée.
 #[cfg(target_os = "linux")]
-fn dossiers_opt(t: &mut Vec<Trouvaille>) {
-    for e in std::fs::read_dir("/opt").into_iter().flatten().flatten() {
-        let nom = e.file_name().to_string_lossy().into_owned();
-        let Some(i) = reconnu(&nom) else {
-            continue;
-        };
-        if t.iter().any(|x| x.logiciel == i && x.trace == Trace::Installe) {
-            continue;
-        }
-        let effacement = Effacement {
-            dossier: true,
-            admin: true,
-        };
-        let (ou, retrait, a_la_main) = ou_et_effacement(effacement, &e.path());
-        t.push(Trouvaille {
-            logiciel: i,
-            trace: Trace::Installe,
-            ou,
-            depuis: date_de(e.metadata().and_then(|m| m.modified())),
-            retrait,
-            arret: Vec::new(),
-            refuse: false,
-            a_la_main,
-        });
+fn noms_de_snap(sortie: &str) -> Option<Vec<String>> {
+    let mut lignes = sortie.lines().filter(|l| !l.trim().is_empty());
+    let Some(entete) = lignes.next() else {
+        return Some(Vec::new());
+    };
+    if entete.split_whitespace().next() != Some("Name") {
+        return None;
     }
+    lignes
+        .map(|l| {
+            let mut champs = l.split_whitespace();
+            let nom = champs.next()?;
+            champs.next()?;
+            Some(nom.to_string())
+        })
+        .collect()
 }
 
-/// Processus en cours, d'après /proc : le nom court (comm) et, quand il se lit, le programme lancé. `false` : /proc
+/// Les noms dans /opt, quand aucun paquet connu ne fournit le logiciel.
+#[cfg(target_os = "linux")]
+fn dossiers_opt(t: &mut Vec<Trouvaille>, dossier: &std::path::Path) -> bool {
+    indices_dans(t, dossier, true)
+}
+
+/// Processus en cours, d'après /proc : le nom court (comm) et, quand il se lit, le programme lancé. `false` : connexions inconnues ou /proc
 /// ne se lit pas (la liste vide d'avant passait pour « rien en cours »).
 #[cfg(target_os = "linux")]
 fn processus(t: &mut Vec<Trouvaille>) -> bool {
     // Lu dans /proc par le module des connexions sortantes ; ss en secours, quand /proc/net ne se lit pas.
-    let connectes = crate::protection::sortantes::processus_connectes()
-        .or_else(|| sortie_de("ss", &["-tnpH", "state", "established"], 15).map(|s| pids_dans_ss(&s)))
-        .unwrap_or_default();
+    let connectes = crate::protection::sortantes::processus_connectes().or_else(|| {
+        sortie_de("ss", &["-tnpH", "state", "established"], 15).and_then(|s| {
+            let (pids, complet) = pids_dans_ss(&s);
+            complet.then_some(pids)
+        })
+    });
     let Some(pids) = crate::socle::processus::pids() else {
         return false;
     };
@@ -1133,9 +1251,7 @@ fn processus(t: &mut Vec<Trouvaille>) -> bool {
         }
         t.push(Trouvaille {
             logiciel: i,
-            trace: Trace::EnCours {
-                connecte: connectes.contains(&pid),
-            },
+            trace: Trace::EnCours(etat_du_pid(connectes.as_ref(), Some(pid))),
             ou,
             depuis: None,
             retrait: Vec::new(),
@@ -1144,7 +1260,7 @@ fn processus(t: &mut Vec<Trouvaille>) -> bool {
             refuse: false,
         });
     }
-    true
+    connectes.is_some()
 }
 
 /// Arrêter une unité, ou ne plus la lancer au démarrage. Du système : le geste de l'assistant élevé, par le bus
@@ -1194,11 +1310,19 @@ fn lanceur_vide(chemin: &std::path::Path) -> bool {
 /// Les lanceurs .desktop d'un dossier d'autostart ; rend ce qui existe sans se lire (le dossier, des lanceurs).
 #[cfg(target_os = "linux")]
 fn autostart(t: &mut Vec<Trouvaille>, dossier: &std::path::Path, admin: bool) -> Vec<String> {
+    use crate::optimiser::linux::champ;
     let mut non_lus = Vec::new();
-    if !lisible_ou_absent(dossier) {
-        non_lus.push(chemin_affichable(dossier));
-    }
-    for e in std::fs::read_dir(dossier).into_iter().flatten().flatten() {
+    let entrees = match std::fs::read_dir(dossier) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return non_lus,
+        Err(_) => return vec![chemin_affichable(dossier)],
+    };
+    let mut incomplet = false;
+    for entree in entrees {
+        let Ok(e) = entree else {
+            incomplet = true;
+            continue;
+        };
         let chemin = e.path();
         if chemin.extension().is_none_or(|x| x != "desktop") {
             continue;
@@ -1209,20 +1333,32 @@ fn autostart(t: &mut Vec<Trouvaille>, dossier: &std::path::Path, admin: bool) ->
         let contenu = match crate::socle::lire_ordinaire_au_bout(&chemin, LANCEUR_MAX) {
             Ok(octets) => crate::socle::texte_des_octets(octets),
             Err(e) => {
-                if e.kind() != std::io::ErrorKind::NotFound && !lanceur_vide(&chemin) {
-                    non_lus.push(chemin_affichable(&chemin));
+                if e.kind() == std::io::ErrorKind::NotFound || lanceur_vide(&chemin) {
+                    continue;
                 }
+                non_lus.push(chemin_affichable(&chemin));
                 String::new()
             }
         };
-        let exec = contenu
-            .lines()
-            .find_map(|l| l.strip_prefix("Exec="))
-            .unwrap_or_default();
-        let Some(i) = reconnu(&nom).or_else(|| reconnu(exec)) else {
+        if champ(&contenu, "Hidden").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
+            continue;
+        }
+        let exec = champ(&contenu, "Exec").unwrap_or_default();
+        // Un nom dans un argument (par exemple un document ouvert par un éditeur) n'identifie pas le programme.
+        // raccourci : une commande composée ou un chemin avec espaces reste un indice à vérifier tant que
+        // le lecteur ne sait pas identifier tout le premier argument sans ambiguïté.
+        let mot = exec.split_whitespace().next().unwrap_or_default();
+        let programme = mot
+            .strip_prefix('"')
+            .map_or(mot, |m| m.strip_suffix('"').unwrap_or_default());
+        let base = programme.rsplit('/').next().unwrap_or_default().to_lowercase();
+        let Some(i) = LOGICIELS.iter().position(|l| l.motifs.contains(&base.as_str())) else {
+            if let Some(i) = reconnu(&nom).or_else(|| reconnu(exec)) {
+                t.push(indice_de_nom(i, &chemin));
+            }
             continue;
         };
-        let (ou, retrait, a_la_main) = ou_et_effacement(Effacement { dossier: false, admin }, &chemin);
+        let (ou, retrait, a_la_main) = ou_et_effacement(admin, &chemin);
         t.push(Trouvaille {
             logiciel: i,
             trace: Trace::Demarrage,
@@ -1233,6 +1369,9 @@ fn autostart(t: &mut Vec<Trouvaille>, dossier: &std::path::Path, admin: bool) ->
             refuse: false,
             a_la_main,
         });
+    }
+    if incomplet {
+        non_lus.push(chemin_affichable(dossier));
     }
     non_lus
 }
@@ -1277,38 +1416,43 @@ fn demarrage_linux(t: &mut Vec<Trouvaille>, maison: &std::path::Path) -> Vec<Str
                 .filter_map(|l| Some(l.split_whitespace().next()?.to_string()))
                 .collect()
         };
-        for unite in liste.iter().map(String::as_str) {
-            let Some(i) = reconnu(unite) else {
-                continue;
-            };
-            // Sans geste admis, rien n'est proposé pour ce service, et la raison est dite là où il est montré.
-            let (ou, retrait, arret) = match (
-                action_sur_unite(prefixe, utilisateur, ActionUnite::DesactiverSansArreter, unite),
-                action_sur_unite(prefixe, utilisateur, ActionUnite::Arreter, unite),
-            ) {
-                (Ok(retrait), Ok(arret)) => (trf!("service {unite}", "service {unite}"), vec![retrait], vec![arret]),
-                (Err((fr, en)), _) | (_, Err((fr, en))) => (
-                    trf!(
-                        "service {unite} (Vanguard n'y touche pas : {fr})",
-                        "service {unite} (Vanguard leaves it alone: {en})"
-                    ),
-                    Vec::new(),
-                    Vec::new(),
-                ),
-            };
-            t.push(Trouvaille {
-                logiciel: i,
-                trace: Trace::Demarrage,
-                ou,
-                depuis: None,
-                retrait,
-                arret,
-                refuse: false,
-                a_la_main: false,
-            });
-        }
+        t.extend(
+            liste
+                .iter()
+                .filter_map(|unite| service_au_demarrage(unite, prefixe, utilisateur)),
+        );
     }
     non_lus
+}
+
+#[cfg(target_os = "linux")]
+fn service_au_demarrage(unite: &str, prefixe: &str, utilisateur: bool) -> Option<Trouvaille> {
+    let i = reconnu(unite)?;
+    // Sans geste admis, rien n'est proposé pour ce service, et la raison est dite là où il est montré.
+    let (ou, retrait, arret) = match (
+        action_sur_unite(prefixe, utilisateur, ActionUnite::DesactiverSansArreter, unite),
+        action_sur_unite(prefixe, utilisateur, ActionUnite::Arreter, unite),
+    ) {
+        (Ok(retrait), Ok(arret)) => (trf!("service {unite}", "service {unite}"), vec![retrait], vec![arret]),
+        (Err((fr, en)), _) | (_, Err((fr, en))) => (
+            trf!(
+                "service {unite} (Vanguard n'y touche pas : {fr})",
+                "service {unite} (Vanguard leaves it alone: {en})"
+            ),
+            Vec::new(),
+            Vec::new(),
+        ),
+    };
+    Some(Trouvaille {
+        logiciel: i,
+        trace: Trace::Demarrage,
+        ou,
+        depuis: None,
+        a_la_main: retrait.is_empty(),
+        retrait,
+        arret,
+        refuse: false,
+    })
 }
 
 /// Les unités activées, comme `systemctl [--user] list-unit-files --state=enabled`, lues dans les liens que
@@ -1380,19 +1524,28 @@ fn unites_activees(maison: &std::path::Path, utilisateur: bool) -> Option<Vec<St
 /// instance) ? Un lien d'activation resté après le retrait de son unité ne démarre rien, et systemctl ne la liste
 /// pas : sur Ubuntu 24.04, apport a cessé de fournir apport.service en laissant son lien dans multi-user.target.wants.
 #[cfg(target_os = "linux")]
-fn unite_existe(nom: &str, recherche: &[PathBuf]) -> bool {
+fn unite_existe(nom: &str, recherche: &[PathBuf]) -> Option<bool> {
     let modele = nom
         .split_once('@')
         .and_then(|(debut, reste)| Some(format!("{debut}@.{}", reste.rsplit_once('.')?.1)));
-    recherche
-        .iter()
-        .any(|d| d.join(nom).exists() || modele.as_ref().is_some_and(|m| d.join(m).exists()))
+    for d in recherche {
+        if d.join(nom).try_exists().ok()? {
+            return Some(true);
+        }
+        if let Some(m) = &modele
+            && d.join(m).try_exists().ok()?
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 /// Une unité est activée par un lien à son nom dans un dossier « *.wants », « *.requires » ou « *.upholds », ou
 /// par un alias (lien d'un autre nom vers son fichier, « display-manager.service » vers le gestionnaire de
 /// connexion). Masquée (lien vers /dev/null dans `masques`), elle ne démarre plus : elle ne compte pas ; absente de
 /// tous les dossiers de `recherche` non plus (`unite_existe`).
+/// Toute erreur de parcours rend la liste incertaine. Renvoyer `None` pour donner la main à systemctl.
 #[cfg(target_os = "linux")]
 fn unites_activees_dans(dossiers: &[PathBuf], masques: &[PathBuf], recherche: &[PathBuf]) -> Option<Vec<String>> {
     let null = std::path::Path::new("/dev/null");
@@ -1403,30 +1556,48 @@ fn unites_activees_dans(dossiers: &[PathBuf], masques: &[PathBuf], recherche: &[
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => return None,
         };
-        for e in entrees.flatten() {
-            let nom = e.file_name().to_string_lossy().into_owned();
+        for e in entrees {
+            let e = e.ok()?;
+            let nom = e.file_name().into_string().ok()?;
             if [".wants", ".requires", ".upholds"].iter().any(|s| nom.ends_with(s)) {
-                for l in std::fs::read_dir(e.path()).into_iter().flatten().flatten() {
-                    let lien = l.file_name().to_string_lossy().into_owned();
+                for l in std::fs::read_dir(e.path()).ok()? {
+                    let l = l.ok()?;
+                    let lien = l.file_name().into_string().ok()?;
                     activees.insert(nom_active(&lien, &l.path()));
                 }
-            } else if let Ok(cible) = std::fs::read_link(e.path())
-                && cible != null
-                && let Some(vrai) = cible.file_name().map(|n| n.to_string_lossy().into_owned())
-                && vrai != nom
-                && nom.contains('.')
-            {
-                activees.insert(vrai);
+            } else if nom.contains('.') && e.file_type().ok()?.is_symlink() {
+                let cible = std::fs::read_link(e.path()).ok()?;
+                if cible != null
+                    && let Some(vrai) = cible.file_name()
+                {
+                    let vrai = vrai.to_str()?;
+                    if vrai != nom {
+                        activees.insert(vrai.to_string());
+                    }
+                }
             }
         }
     }
-    activees.retain(|u| {
-        !masques
-            .iter()
-            .any(|m| std::fs::read_link(m.join(u)).is_ok_and(|c| c == null))
-            && unite_existe(u, recherche)
-    });
-    Some(activees.into_iter().collect())
+    let mut visibles = Vec::new();
+    'unite: for u in activees {
+        for m in masques {
+            match std::fs::read_link(m.join(&u)) {
+                Ok(cible) if cible == null => continue 'unite,
+                Ok(_) => {}
+                // Aucun masque si le chemin manque ou désigne un fichier ordinaire.
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput
+                    ) => {}
+                Err(_) => return None,
+            }
+        }
+        if unite_existe(&u, recherche)? {
+            visibles.push(u);
+        }
+    }
+    Some(visibles)
 }
 
 /// Le nom sous lequel systemctl range un lien d'activation. Une instance d'un modèle (« modele@instance »
@@ -1484,10 +1655,7 @@ fn relever_tout_selon(lignes_run: fn() -> RunLues) -> Option<Releve> {
     let en_cours = processus_et_connexions(&mut sortie);
     let run = run_du_registre(&mut sortie, lignes_run);
     let fichiers = fichiers_poses_windows(&mut sortie);
-    let services = services_du_registre();
-    // Clé des services illisible : section vide (voir là).
-    let demarrage = run && !services.is_empty();
-    sortie.push_str(&services);
+    let demarrage = services_du_registre(&mut sortie) && run;
     lire_windows(&sortie).map(|t| Releve {
         trouvailles: sans_doublons(t),
         lu: Lu {
@@ -1510,62 +1678,92 @@ fn sur_une_ligne(v: &str) -> String {
     v.replace(['\n', '\r'], " ")
 }
 
+/// Seule une absence prévue (clé facultative ou valeur non renseignée) laisse le relevé complet.
+#[cfg(any(windows, test))]
+fn cle_lue<T>(lecture: std::io::Result<T>, facultative: bool, complet: &mut bool) -> Option<T> {
+    match lecture {
+        Ok(v) => Some(v),
+        Err(e) => {
+            *complet &= facultative && e.kind() == std::io::ErrorKind::NotFound;
+            None
+        }
+    }
+}
+
+/// Le format à séparateurs doit reproduire exactement ce qui servira à un retrait.
+#[cfg(any(windows, test))]
+fn champ_registre(lecture: std::io::Result<std::ffi::OsString>, complet: &mut bool) -> String {
+    let Some(v) = cle_lue(lecture, true, complet) else {
+        return String::new();
+    };
+    if v.to_str().is_none() || v.to_string_lossy().contains(['|', '\n', '\r', '\0']) {
+        *complet = false;
+    }
+    v.to_string_lossy().replace(['|', '\n', '\r', '\0'], " ")
+}
+
 /// Programmes et fonctionnalités (64 et 32 bits, et ceux du compte) : « INS|nom|date d'installation|date de la clé|
 /// désinstallation|désinstallation silencieuse ». La date de la clé seulement quand l'installateur n'en donne pas.
-/// `false` : aucune des clés ne s'ouvre.
+/// La première clé (machine) est requise comme dans `installes::noms`. Les deux autres peuvent ne pas exister.
 #[cfg(windows)]
 fn installes_du_registre(sortie: &mut String) -> bool {
     use std::fmt::Write;
     use winreg::RegKey;
-    let mut une_lue = false;
-    for (racine, chemin) in crate::machine::windows::installes::CLES_UNINSTALL {
-        let Ok(liste) = RegKey::predef(racine).open_subkey(chemin) else {
+    let mut complet = true;
+    for (i, (racine, chemin)) in crate::machine::windows::installes::CLES_UNINSTALL
+        .into_iter()
+        .enumerate()
+    {
+        let Some(liste) = cle_lue(RegKey::predef(racine).open_subkey(chemin), i != 0, &mut complet) else {
             continue;
         };
-        une_lue = true;
-        for nom_de_cle in liste.enum_keys().flatten() {
-            let Ok(cle) = liste.open_subkey(&nom_de_cle) else {
+        for entree in liste.enum_keys() {
+            let Some(nom_de_cle) = cle_lue(entree, false, &mut complet) else {
                 continue;
             };
-            let texte = |v: &str| sur_une_ligne(&cle.get_value::<String, _>(v).unwrap_or_default());
-            let nom = texte("DisplayName");
+            let Some(cle) = cle_lue(liste.open_subkey(&nom_de_cle), false, &mut complet) else {
+                continue;
+            };
+            let mut fidele = true;
+            let nom = champ_registre(cle.get_value("DisplayName"), &mut fidele);
+            complet &= fidele;
             if nom.trim().is_empty() {
                 continue;
             }
-            let installation = texte("InstallDate");
+            let installation = champ_registre(cle.get_value("InstallDate"), &mut complet);
             let date_de_cle = if installation.len() == 8 && installation.bytes().all(|b| b.is_ascii_digit()) {
                 String::new()
             } else {
-                cle.query_info().map_or_else(
-                    |_| String::new(),
-                    |i| {
-                        let t = i.get_last_write_time_system();
-                        format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
-                    },
-                )
+                cle_lue(cle.query_info(), false, &mut complet).map_or_else(String::new, |i| {
+                    let t = i.get_last_write_time_system();
+                    format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
+                })
             };
-            let _ = writeln!(
-                sortie,
-                "INS|{nom}|{installation}|{date_de_cle}|{}|{}",
-                texte("UninstallString"),
-                texte("QuietUninstallString")
-            );
+            let retrait = champ_registre(cle.get_value("UninstallString"), &mut fidele);
+            let silencieux = champ_registre(cle.get_value("QuietUninstallString"), &mut fidele);
+            complet &= fidele;
+            // Garder le nom, jamais une commande reconstruite à partir d'un champ altéré.
+            if fidele {
+                let _ = writeln!(sortie, "INS|{nom}|{installation}|{date_de_cle}|{retrait}|{silencieux}");
+            } else {
+                let _ = writeln!(sortie, "INS|{nom}|{installation}|{date_de_cle}||");
+            }
         }
     }
     sortie.push_str("INS_FIN\n");
-    une_lue
+    complet
 }
 
 /// Processus (« PRC|numéro|nom|chemin », le chemin quand Windows le donne et que le logiciel est reconnu ou que le
 /// processus est connecté) et ceux qui parlent à une autre machine
-/// (« CNX|numéro »), lus par les fonctions de Windows. `false` : Windows n'a rendu aucun processus (refus).
+/// (« CNX|numéro »), lus par les fonctions de Windows. `false` : liste des processus ou connexions indisponibles.
 #[cfg(windows)]
 fn processus_et_connexions(sortie: &mut String) -> bool {
     use crate::machine::windows::processus;
     use std::fmt::Write;
     let liste = processus::liste();
-    let lus = !liste.is_empty();
     let connectes = crate::protection::sortantes::processus_connectes();
+    let lus = !liste.is_empty() && connectes.is_some();
     for p in liste {
         // Le nom (celui du fichier du programme) suffit à reconnaître un logiciel : le chemin, qui coûte une ouverture
         // du processus, seulement pour ceux-là, au lieu des deux ou trois cents d'un Windows. Et pour ceux qui parlent
@@ -1615,25 +1813,39 @@ fn dossiers_nommes(candidats: impl IntoIterator<Item = Option<std::path::PathBuf
 
 /// Les programmes, installateurs et archives posés dans Téléchargements, sur le Bureau, dans le dossier temporaire et
 /// dans les programmes du compte, sous-dossiers compris (un niveau) : « FIC|chemin|date ». `false` : un de ces
-/// dossiers existe sans se lire, ou aucun n'a pu être nommé (service, environnement vidé) : rien n'a été lu.
+/// dossiers n'a pas pu être nommé ou lu en entier. Un dossier facultatif absent ne compte pas comme un refus.
 #[cfg(windows)]
 fn fichiers_poses_windows(sortie: &mut String) -> bool {
-    use std::fmt::Write;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     let profil = std::env::var_os("USERPROFILE").map(PathBuf::from);
     // Le Bureau peut être ailleurs (OneDrive) : son vrai chemin est dans le registre.
     let bureau = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
         .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders")
-        .and_then(|k| k.get_value::<String, _>("Desktop"))
+        .and_then(|k| k.get_value::<std::ffi::OsString, _>("Desktop"));
+    let bureau_lu = !bureau.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound);
+    let bureau = bureau
         .ok()
         .map(PathBuf::from)
         .or_else(|| profil.as_ref().map(|p| p.join("Desktop")));
-    let dossiers = dossiers_nommes([
+    let candidats = [
         profil.as_ref().map(|p| p.join("Downloads")),
         bureau,
         std::env::var_os("TEMP").map(PathBuf::from),
         std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Programs")),
-    ]);
+    ];
+    let attendus = candidats.len();
+    let dossiers = dossiers_nommes(candidats);
+    relever_fichiers_windows(sortie, &dossiers, |p| std::fs::read_dir(p)) && bureau_lu && dossiers.len() == attendus
+}
+
+#[cfg(any(windows, test))]
+fn relever_fichiers_windows(
+    sortie: &mut String,
+    dossiers: &[std::path::PathBuf],
+    mut lire: impl FnMut(&std::path::Path) -> std::io::Result<std::fs::ReadDir>,
+) -> bool {
+    use std::fmt::Write;
+    use std::path::Path;
     let a_garder = |c: &Path| {
         c.extension()
             .and_then(|e| e.to_str())
@@ -1641,25 +1853,43 @@ fn fichiers_poses_windows(sortie: &mut String) -> bool {
     };
     let mut lus = !dossiers.is_empty();
     for dossier in dossiers {
-        if let Err(e) = std::fs::read_dir(&dossier) {
-            lus &= e.kind() == std::io::ErrorKind::NotFound;
-        }
-        let mut a_lire = vec![(dossier, 0)];
-        while let Some((d, niveau)) = a_lire.pop() {
-            for entree in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+        let mut a_lire = vec![(dossier.clone(), true)];
+        while let Some((d, racine)) = a_lire.pop() {
+            let entrees = match lire(&d) {
+                Ok(liste) => liste,
+                // Un sous-dossier a déjà été vu. S'il disparaît, on ne sait pas ce qu'il contenait.
+                Err(e) => {
+                    lus &= racine && e.kind() == std::io::ErrorKind::NotFound;
+                    continue;
+                }
+            };
+            for entree in entrees {
+                let Ok(entree) = entree else {
+                    lus = false;
+                    continue;
+                };
                 let Ok(type_) = entree.file_type() else {
+                    lus = false;
                     continue;
                 };
                 let chemin = entree.path();
-                if type_.is_dir() && niveau == 0 {
-                    a_lire.push((chemin, 1));
+                if type_.is_dir() && racine {
+                    a_lire.push((chemin, false));
                 } else if type_.is_file() && a_garder(&chemin) {
-                    let date = entree.metadata().and_then(|m| m.modified()).map_or_default(|t| {
+                    // Le lecteur de FIC prépare un retrait par chemin exact. Ne jamais y mettre une approximation.
+                    let Some(nom) = chemin.to_str().filter(|n| !n.contains(['|', '\n', '\r'])) else {
+                        lus = false;
+                        continue;
+                    };
+                    let date = if let Ok(t) = entree.metadata().and_then(|m| m.modified()) {
                         chrono::DateTime::<chrono::Local>::from(t)
                             .format("%Y-%m-%d")
                             .to_string()
-                    });
-                    let _ = writeln!(sortie, "FIC|{}|{date}", sur_une_ligne(&chemin.to_string_lossy()));
+                    } else {
+                        lus = false;
+                        String::new()
+                    };
+                    let _ = writeln!(sortie, "FIC|{nom}|{date}");
                 }
             }
         }
@@ -1668,34 +1898,49 @@ fn fichiers_poses_windows(sortie: &mut String) -> bool {
     lus
 }
 
-/// Les services, lus dans le registre, au format de la section SVC : « SVC|nom|nom affiché||chemin », puis SVC_FIN.
-/// Clé illisible : section vide (sans SVC_FIN), comme quand la requête WMI échouait.
+/// Un service inscrit n'est pas nécessairement lancé au démarrage. Le mode vient de Start.
 #[cfg(windows)]
-fn services_du_registre() -> String {
+fn services_du_registre(sortie: &mut String) -> bool {
+    use crate::machine::windows::gestionnaire::mot_demarrage;
     use std::fmt::Write;
     let Ok(services) =
         winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey(crate::machine::windows::CLE_SERVICES)
     else {
-        return String::new();
+        return false;
     };
-    let mut lignes = String::from("\n");
-    for nom in services.enum_keys().flatten() {
-        let Ok(service) = services.open_subkey(&nom) else {
+    let mut complet = true;
+    for entree in services.enum_keys() {
+        let Some(nom) = cle_lue(entree, false, &mut complet) else {
             continue;
         };
-        let texte = |valeur: &str| service.get_value::<String, _>(valeur).unwrap_or_default();
-        // Une barre verticale dans une valeur décalerait les champs de la ligne : remplacée.
-        let propre = |v: String| v.replace(['|', '\n', '\r'], " ");
-        let _ = writeln!(
-            lignes,
-            "SVC|{}|{}||{}",
-            propre(nom.clone()),
-            propre(texte("DisplayName")),
-            propre(texte("ImagePath"))
-        );
+        // Un nom de clé dégradé pourrait désigner un autre service.
+        if nom.contains(['|', '\r', '\n', '\0', '\u{FFFD}']) {
+            complet = false;
+            continue;
+        }
+        let mut fidele = true;
+        let (affiche, chemin, mode) = if let Some(service) = cle_lue(services.open_subkey(&nom), false, &mut complet) {
+            let affiche = champ_registre(service.get_value("DisplayName"), &mut fidele);
+            let chemin = champ_registre(service.get_value("ImagePath"), &mut fidele);
+            let mode = mot_demarrage(service.get_value("Start").unwrap_or(u32::MAX));
+            (affiche, chemin, mode)
+        } else {
+            (String::new(), String::new(), "Unknown")
+        };
+        complet &= fidele;
+        if reconnu(&nom)
+            .or_else(|| reconnu(&affiche))
+            .or_else(|| reconnu(&chemin))
+            .is_none()
+        {
+            continue;
+        }
+        let mode = if fidele { mode } else { "Unknown" };
+        complet &= mode != "Unknown";
+        let _ = writeln!(sortie, "SVC|{nom}|{affiche}|{mode}|{chemin}");
     }
-    lignes.push_str("SVC_FIN\n");
-    lignes
+    sortie.push_str("SVC_FIN\n");
+    complet
 }
 
 /// Le code produit MSI d'une ligne de désinstallation « MsiExec.exe /X{GUID} », pour une désinstallation silencieuse.
@@ -1777,7 +2022,7 @@ pub(crate) fn retrait_propose(ligne: &str) -> bool {
     let Some(r) = relever_tout_selon(crate::machine::windows::persistance::lignes_run_systeme) else {
         return false;
     };
-    propose_par(&juger(&r.trouvailles, aujourd_hui()), ligne)
+    r.lu.en_cours && propose_par(&juger_selon(&r.trouvailles, aujourd_hui(), true), ligne)
 }
 
 /// Un des constats corrige-t-il par exactement `ligne` ?
@@ -1842,7 +2087,7 @@ fn lire_windows(sortie: &str) -> Option<Vec<Trouvaille>> {
     let mut dossiers: Vec<(usize, String)> = Vec::new();
     for l in section(Some(sortie), "SVC").unwrap_or_default() {
         let champs: Vec<&str> = l.splitn(4, '|').collect();
-        let [nom, affiche, _etat, chemin] = champs[..] else {
+        let [nom, affiche, mode, chemin] = champs[..] else {
             continue;
         };
         let Some(i) = reconnu(nom).or_else(|| reconnu(affiche)).or_else(|| reconnu(chemin)) else {
@@ -1853,39 +2098,56 @@ fn lire_windows(sortie: &str) -> Option<Vec<Trouvaille>> {
             continue;
         }
         dossiers.extend(dossier_du_programme(chemin).map(|d| (i, d)));
+        let automatique = matches!(mode, "Boot" | "System" | "Auto");
+        let inconnu = !automatique && !matches!(mode, "Manual" | "Disabled");
+        let ou = match mode {
+            "Manual" => trf!("service {nom} (démarrage manuel)", "service {nom} (manual start)"),
+            "Disabled" => trf!("service {nom} (désactivé)", "service {nom} (disabled)"),
+            _ if inconnu => trf!(
+                "service {nom} (démarrage non vérifié)",
+                "service {nom} (startup not verified)"
+            ),
+            _ => trf!("service {nom}", "service {nom}"),
+        };
         t.push(Trouvaille {
             logiciel: i,
-            trace: Trace::Demarrage,
-            ou: trf!("service {nom}", "service {nom}"),
+            trace: if automatique { Trace::Demarrage } else { Trace::Installe },
+            ou,
             depuis: None,
             // Son désinstalleur retire le service ; sans désinstalleur, le service est retiré lui-même.
-            retrait: if installes.contains(&i) {
+            retrait: if inconnu || installes.contains(&i) {
                 Vec::new()
             } else {
                 vec![format!("sc.exe delete {}", ps_chaine(nom))]
             },
-            arret: vec![format!(
-                "Stop-Service -Name {} -Force -ErrorAction SilentlyContinue",
-                ps_chaine(nom)
-            )],
-            refuse: false,
+            arret: if inconnu {
+                Vec::new()
+            } else {
+                vec![format!(
+                    "Stop-Service -Name {} -Force -ErrorAction SilentlyContinue",
+                    ps_chaine(nom)
+                )]
+            },
+            refuse: inconnu,
             a_la_main: false,
         });
     }
-    let connectes: std::collections::BTreeSet<u32> = section(Some(sortie), "CNX")
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|l| l.trim().parse().ok())
-        .collect();
+    let connectes = section(Some(sortie), "CNX").and_then(|lignes| {
+        lignes
+            .iter()
+            .map(|l| l.trim().parse::<u32>().ok())
+            .collect::<Option<_>>()
+    });
     let mut inconnus_connectes: Vec<(&str, &str)> = Vec::new();
     for l in section(Some(sortie), "PRC").unwrap_or_default() {
         let champs: Vec<&str> = l.splitn(3, '|').collect();
         let [pid, nom, chemin] = champs[..] else {
             continue;
         };
+        let etat = etat_du_pid(connectes.as_ref(), pid.trim().parse().ok());
         let fichier = chemin.rsplit(['\\', '/']).next().unwrap_or(chemin);
         let Some(i) = reconnu(nom).or_else(|| reconnu(fichier)) else {
-            if pid.trim().parse::<u32>().is_ok_and(|p| connectes.contains(&p)) {
+            if etat == Connexion::Ouverte {
                 inconnus_connectes.push((nom, chemin));
             }
             continue;
@@ -1894,7 +2156,7 @@ fn lire_windows(sortie: &str) -> Option<Vec<Trouvaille>> {
         // session qu'il tient.
         if jamais_retire(nom) || jamais_retire(fichier) {
             // Connecté depuis le dossier d'un outil, il peut tenir la session de cet outil.
-            if pid.trim().parse::<u32>().is_ok_and(|p| connectes.contains(&p)) {
+            if etat == Connexion::Ouverte {
                 inconnus_connectes.push((nom, chemin));
             }
             continue;
@@ -1902,9 +2164,7 @@ fn lire_windows(sortie: &str) -> Option<Vec<Trouvaille>> {
         dossiers.extend(dossier_du_programme(chemin).map(|d| (i, d)));
         t.push(Trouvaille {
             logiciel: i,
-            trace: Trace::EnCours {
-                connecte: pid.trim().parse::<u32>().is_ok_and(|p| connectes.contains(&p)),
-            },
+            trace: Trace::EnCours(etat),
             ou: affichable(if chemin.is_empty() { nom } else { chemin }),
             depuis: None,
             retrait: Vec::new(),
@@ -1931,7 +2191,7 @@ fn lire_windows(sortie: &str) -> Option<Vec<Trouvaille>> {
             vus.push(i);
             t.push(Trouvaille {
                 logiciel: i,
-                trace: Trace::EnCours { connecte: true },
+                trace: Trace::EnCours(Connexion::Ouverte),
                 ou: affichable(if chemin.is_empty() { nom } else { chemin }),
                 depuis: None,
                 retrait: Vec::new(),
@@ -1952,7 +2212,7 @@ fn lire_windows(sortie: &str) -> Option<Vec<Trouvaille>> {
         t.push(Trouvaille {
             logiciel: i,
             trace: Trace::Demarrage,
-            ou: trf!("clé Run : {nom}", "Run key: {nom}"),
+            ou: trf!("clé de démarrage {cle} — {nom}", "startup key {cle} — {nom}"),
             depuis: None,
             retrait: if installes.contains(&i) {
                 Vec::new()
@@ -2009,15 +2269,21 @@ fn decrire(t: &Trouvaille, aujourd_hui: NaiveDate) -> String {
     match (t.trace, date) {
         (Trace::Installe, Some(q)) => trf!("installé {q} : {}", "installed {q}: {}", t.ou),
         (Trace::Installe, None) => trf!("installé : {}", "installed: {}", t.ou),
-        (Trace::EnCours { connecte: true }, _) => trf!(
+        (Trace::EnCours(Connexion::Ouverte), _) => trf!(
             "en cours d'exécution, avec une connexion ouverte en ce moment : {}",
             "running, with a connection open right now: {}",
             t.ou
         ),
-        (Trace::EnCours { connecte: false }, _) => trf!("en cours d'exécution : {}", "running: {}", t.ou),
+        (Trace::EnCours(Connexion::Inconnue), _) => trf!(
+            "en cours, connexions non vérifiées — {}",
+            "running, connections not verified — {}",
+            t.ou
+        ),
+        (Trace::EnCours(Connexion::NonVue), _) => trf!("en cours d'exécution : {}", "running: {}", t.ou),
         (Trace::Demarrage, _) => trf!("lancé au démarrage : {}", "started at boot: {}", t.ou),
-        (Trace::Fichier, Some(q)) => trf!("fichier déposé {q} : {}", "file dropped {q}: {}", t.ou),
+        (Trace::Fichier, Some(q)) => trf!("fichier modifié {q} : {}", "file modified {q}: {}", t.ou),
         (Trace::Fichier, None) => trf!("fichier déposé : {}", "file dropped: {}", t.ou),
+        (Trace::Indice, _) => trf!("nom seul, {}", "name alone, {}", t.ou),
     }
 }
 
@@ -2046,17 +2312,19 @@ pub fn menu() {
         return;
     };
     let non_lus = resultat::non_lus(&releve);
+    let processus_lus = releve.lu.en_cours;
     let trouvailles = releve.trouvailles;
     let visibles: Vec<&Trouvaille> = trouvailles
         .iter()
         // Un rang hors de la liste (jamais : il vient d'elle) reste visible plutôt que d'être tu.
-        .filter(|t| LOGICIELS.get(t.logiciel).is_none_or(|l| !l.integre) || matches!(t.trace, Trace::EnCours { .. }))
+        .filter(|t| LOGICIELS.get(t.logiciel).is_none_or(|l| !l.integre) || matches!(t.trace, Trace::EnCours(_)))
         .collect();
     for texte in &non_lus {
         trp!("  ✖ Non vérifié : {texte}.", "  ✖ Not checked: {texte}.");
     }
     if visibles.is_empty() && !non_lus.is_empty() {
         dire(resultat::rien_dans_ce_qui_est_lu());
+        return;
     } else if visibles.is_empty() {
         afficher_aligne(
             &format!("  {VERT}✔{RESET} "),
@@ -2075,7 +2343,7 @@ pub fn menu() {
         }
         return;
     }
-    let presents: Vec<(usize, &Logiciel)> = LOGICIELS
+    let mut presents: Vec<(usize, &Logiciel)> = LOGICIELS
         .iter()
         .enumerate()
         .filter(|&(i, _)| visibles.iter().any(|t| t.logiciel == i))
@@ -2085,6 +2353,14 @@ pub fn menu() {
         for t in visibles.iter().filter(|t| t.logiciel == i) {
             afficher_aligne("      ", &decrire(t, aujourd_hui), 6, "");
         }
+    }
+    presents.retain(|&(i, _)| visibles.iter().any(|t| t.logiciel == i && t.trace != Trace::Indice));
+    if presents.is_empty() {
+        dire(tr!(
+            "Seuls des noms correspondent. Vérifiez leur origine sans ouvrir les fichiers. Aucun retrait proposé.",
+            "Only names matched. Check their origin without opening the files. No removal proposed."
+        ));
+        return;
     }
     println!();
     dire(tr!(
@@ -2120,6 +2396,10 @@ pub fn menu() {
         "Si c'est vous qui l'utilisez (pour aider quelqu'un, ou vous faire aider par une personne de confiance), gardez-le : répondez non.",
         "If you use it yourself (to help someone, or to be helped by someone you trust), keep it: answer no."
     ));
+    if !processus_lus {
+        dire(non_verifie());
+        return;
+    }
     if !demander(tr!(
         "\n  Retirer ces programmes ? [o/N] : ",
         "\n  Remove these programs? [y/N]: "
@@ -2131,15 +2411,15 @@ pub fn menu() {
     }
     let mut correctifs: Vec<Vec<String>> = Vec::new();
     let mut noms: Vec<(usize, &str)> = Vec::new();
-    // Les outils en cours dont la fermeture est acceptée, et la place de leur correctif.
-    let mut fermes: Vec<(usize, &str, usize)> = Vec::new();
+    // Les outils en cours dont la fermeture a été acceptée.
+    let mut fermes = Vec::new();
     for &(i, logiciel) in &presents {
         let nom = logiciel.nom();
         let siens: Vec<&Trouvaille> = visibles.iter().copied().filter(|t| t.logiciel == i).collect();
-        let en_cours = siens.iter().any(|t| matches!(t.trace, Trace::EnCours { .. }));
-        if en_cours {
-            let connecte = siens.iter().any(|t| t.trace == Trace::EnCours { connecte: true });
-            if let Fermeture::Refus(raison) = fermeture(nom, connecte, garde_de_session()) {
+        let etat = connexion(siens.iter().copied());
+        let en_cours = etat.is_some();
+        if let Some(c) = etat {
+            if let Fermeture::Refus(raison) = fermeture(nom, c, garde_de_session()) {
                 println!();
                 dire(&raison);
                 trp!("  {nom} : gardé.", "  {nom}: kept.");
@@ -2191,7 +2471,7 @@ pub fn menu() {
             continue;
         }
         if en_cours {
-            fermes.push((i, nom, correctifs.len()));
+            fermes.push(i);
         }
         correctifs.push(commandes);
         noms.push((i, nom));
@@ -2201,39 +2481,27 @@ pub fn menu() {
     }
     // Relu juste avant de fermer : un outil connecté depuis la question, ou une session ouverte entre-temps, n'est
     // ni fermé ni retiré (rien ne rejuge une commande de fermeture une fois partie).
-    if !fermes.is_empty() {
-        // Des processus qui ne se relisent pas : leur état n'est pas su, refusé comme une session.
-        let maintenant = relever_tout()
-            .filter(|r| r.lu.en_cours)
-            .map(|r| connectes_du_releve(&r.trouvailles));
-        let garde = garde_de_session();
-        let mut gardes_ici = Vec::new();
-        // De la dernière place à la première : retirer l'une ne déplace pas celles qui restent à voir.
-        for &(i, nom, place) in fermes.iter().rev() {
-            let connecte = maintenant.as_ref().is_some_and(|c| c.contains(&i));
-            let garde = garde.or_else(|| {
-                maintenant
-                    .is_none()
-                    .then_some(tr!("son état ne se relit pas", "its state cannot be read again"))
-            });
-            if let Fermeture::Refus(raison) = fermeture(nom, connecte, garde) {
-                gardes_ici.push(raison);
-                correctifs.remove(place);
-                noms.remove(place);
-            }
-        }
-        for raison in gardes_ici.iter().rev() {
+    let maintenant = relever_tout();
+    let garde = garde_de_session();
+    for place in (0..noms.len()).rev() {
+        let Some(&(i, nom)) = noms.get(place) else {
+            return; // Aucun retrait si on ne peut plus identifier le logiciel.
+        };
+        if let Some(raison) = refus_avant_retrait(i, nom, fermes.contains(&i), maintenant.as_ref(), garde) {
             println!();
-            dire(raison);
+            dire(&raison);
+            correctifs.remove(place);
+            noms.remove(place);
+            fermes.retain(|&f| f != i);
         }
-        if correctifs.is_empty() {
-            return;
-        }
+    }
+    if correctifs.is_empty() {
+        return;
     }
     println!();
     let reussites = retirer_les_programmes(&correctifs);
     // Une commande d'arrêt « réussit » aussi quand elle n'a rien trouvé à arrêter : relu, jamais cru.
-    let a_fermer: Vec<usize> = fermes.iter().map(|f| f.0).collect();
+    let a_fermer = fermes;
     let en_marche = if a_fermer.is_empty() {
         Some(std::collections::BTreeSet::new())
     } else {
@@ -2246,10 +2514,7 @@ pub fn menu() {
         } else {
             Some(false)
         };
-        println!(
-            "{}",
-            suite_du_retrait(nom, issue, tourne, reste_a_la_main(&siens).as_deref())
-        );
+        println!("{}", suite_du_retrait(nom, issue, tourne, &siens));
     }
     dire(tr!(
         "Ensuite : changez vos mots de passe importants depuis un autre appareil, et refaites un bilan complet (menu principal, 1).",
@@ -2269,7 +2534,7 @@ fn encore_en_marche(logiciels: &[usize]) -> Option<std::collections::BTreeSet<us
         restent = r
             .trouvailles
             .iter()
-            .filter(|t| matches!(t.trace, Trace::EnCours { .. }) && logiciels.contains(&t.logiciel))
+            .filter(|t| matches!(t.trace, Trace::EnCours(_)) && logiciels.contains(&t.logiciel))
             .map(|t| t.logiciel)
             .collect();
         if restent.is_empty() {
@@ -2281,7 +2546,13 @@ fn encore_en_marche(logiciels: &[usize]) -> Option<std::collections::BTreeSet<us
 
 /// Ce qui se dit d'un retrait : la coche seulement quand tout est fait, qu'il ne tourne plus (`tourne`, `None` s'il ne
 /// se relit pas) et que rien ne reste à la main.
-fn suite_du_retrait(nom: &str, issue: Result<(), Option<String>>, tourne: Option<bool>, reste: Option<&str>) -> String {
+fn suite_du_retrait(
+    nom: &str,
+    issue: Result<(), Option<String>>,
+    tourne: Option<bool>,
+    siens: &[&Trouvaille],
+) -> String {
+    let reste = reste_a_la_main(siens);
     let mut dit = match issue {
         Ok(()) if tourne == Some(true) => trf!(
             "  ✖ {nom} : les étapes du retrait sont faites, mais il tourne encore : redémarrez l'ordinateur, puis refaites cette vérification.",
@@ -2291,8 +2562,42 @@ fn suite_du_retrait(nom: &str, issue: Result<(), Option<String>>, tourne: Option
             "  ✖ {nom} : les étapes du retrait sont faites, mais son arrêt ne se vérifie pas : redémarrez l'ordinateur, puis refaites cette vérification.",
             "  ✖ {nom}: the removal steps are done, but whether it stopped cannot be checked: restart the computer, then run this check again."
         ),
-        Ok(()) if reste.is_some() => trf!("  ⚠ {nom} : retiré en partie.", "  ⚠ {nom}: partly removed."),
-        Ok(()) => trf!("  {VERT}✔{RESET} {nom} retiré.", "  {VERT}✔{RESET} {nom} removed."),
+        Ok(()) => {
+            // Un arrêt confirmé ne dit rien sur la désinstallation. Les autres opérations
+            // sont connues par la réussite des commandes, sans nouvel inventaire complet.
+            let mut faits = Vec::new();
+            if siens.iter().any(|t| matches!(t.trace, Trace::EnCours(_))) {
+                faits.push(tr!("arrêt confirmé", "stop confirmed"));
+            }
+            for (trace, effet) in [
+                (
+                    Trace::Demarrage,
+                    tr!("retrait du démarrage effectué", "startup entry removed"),
+                ),
+                (
+                    Trace::Fichier,
+                    tr!("suppression de fichier effectuée", "file deletion completed"),
+                ),
+                (
+                    Trace::Installe,
+                    tr!("commande de désinstallation exécutée", "uninstall command completed"),
+                ),
+            ] {
+                if siens.iter().any(|t| t.trace == trace && !t.retrait.is_empty()) {
+                    faits.push(effet);
+                }
+            }
+            if faits.is_empty() {
+                trf!("  ⚠ {nom}, effet non vérifié.", "  ⚠ {nom}, effect not verified.")
+            } else {
+                let marque = if reste.is_some() {
+                    "⚠".to_string()
+                } else {
+                    format!("{VERT}✔{RESET}")
+                };
+                format!("  {marque} {nom}, {}.", faits.join(", "))
+            }
+        }
         Err(None) => trf!(
             "  ✖ {nom} : le retrait a échoué (voir au-dessus).",
             "  ✖ {nom}: removal failed (see above)."
@@ -2352,6 +2657,79 @@ mod tests {
         assert_eq!(aucun, Vec::<PathBuf>::new());
         let absolu = std::env::temp_dir();
         assert_eq!(dossiers_nommes([None, Some(absolu.clone())]), [absolu]);
+    }
+
+    #[test]
+    fn sous_dossier_windows_non_lu() {
+        let d = jetable("windows-lecture");
+        let refuse = d.join("prive");
+        let disparu = d.join("disparu");
+        std::fs::create_dir(&refuse).unwrap();
+        std::fs::create_dir(&disparu).unwrap();
+        std::fs::create_dir_all(d.join("ok/profond")).unwrap();
+        for nom in ["ok/anydesk.EXE", "ok/profond/anydesk.msi", "ok/rustdesk.txt"] {
+            std::fs::write(d.join(nom), "").unwrap();
+        }
+        for erreur in [std::io::ErrorKind::PermissionDenied, std::io::ErrorKind::NotFound] {
+            let mut sortie = String::from("INS_FIN\n");
+            let mut visites = Vec::new();
+            let lu = relever_fichiers_windows(&mut sortie, std::slice::from_ref(&d), |p| {
+                visites.push(p.to_path_buf());
+                if p == refuse || p == disparu {
+                    Err(erreur.into())
+                } else {
+                    std::fs::read_dir(p)
+                }
+            });
+            assert!(!lu);
+            assert_eq!(visites.len(), 4);
+            let t = lire_windows(&sortie).unwrap();
+            assert_eq!(t.len(), 1, "{sortie}");
+            assert_eq!(t[0].logiciel, indice("AnyDesk"));
+            assert!(decrire(&t[0], jour("2026-10-18")).contains(tr!("fichier modifié", "file modified")));
+            let r = Releve {
+                lu: Lu {
+                    installes: true,
+                    en_cours: true,
+                    demarrage: true,
+                    fichiers: lu,
+                },
+                trouvailles: t,
+                ..Releve::default()
+            };
+            assert_eq!(resultat::non_lus(&r).len(), 1);
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn racines_windows_facultatives() {
+        let d = jetable("windows-racines");
+        let mut s = String::new();
+        assert!(!relever_fichiers_windows(&mut s, &[], |_| panic!("aucun chemin")));
+        assert!(relever_fichiers_windows(&mut s, &[d.join("absent")], |p| {
+            std::fs::read_dir(p)
+        }));
+        assert!(!relever_fichiers_windows(&mut s, &[d.join("prive")], |_| Err(
+            std::io::ErrorKind::PermissionDenied.into()
+        )));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chemin_windows_non_reproductible() {
+        use std::os::unix::ffi::OsStrExt;
+        let d = jetable("windows-chemin");
+        for nom in [b"anydesk\xff.exe".as_slice(), b"anydesk\n.exe", b"anydesk|autre.exe"] {
+            std::fs::write(d.join(std::ffi::OsStr::from_bytes(nom)), "").unwrap();
+        }
+        let mut sortie = String::from("INS_FIN\n");
+        assert!(!relever_fichiers_windows(&mut sortie, std::slice::from_ref(&d), |p| {
+            std::fs::read_dir(p)
+        }));
+        assert_eq!(lire_windows(&sortie).unwrap(), []);
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     /// Lot U3 : une unité du système devient le geste désigné de l'assistant (jamais une commande sudo) ; un nom
@@ -2436,7 +2814,42 @@ mod tests {
             ligne(ActionUnite::DesactiverSansArreter, "rustdesk.service"),
         ];
         let deux = deja_fait(&deux).unwrap();
-        assert!(deux.starts_with("ses ") || deux.starts_with("its services"));
+        assert_eq!(
+            deux,
+            tr!("ses services ne démarreront plus", "its services will not start again")
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn effets_distincts_par_service() {
+        use crate::machine::IssueMelee;
+        use crate::machine::gestes_unix::{ActionUnite, designee};
+        let ligne = |a, n: &str| designee(a, n).unwrap().ligne();
+        let mut faites = vec![
+            ligne(ActionUnite::DesactiverSansArreter, "xrdp.service"),
+            ligne(ActionUnite::Arreter, "xrdp-sesman.service"),
+        ];
+        assert_eq!(deja_fait(&faites), None);
+        faites.push(ligne(ActionUnite::Arreter, "xrdp.service"));
+        let issue = IssueMelee::EnPartie {
+            faites: faites.clone(),
+            pas_faites: vec!["désinstallation".to_string()],
+        };
+        assert_eq!(
+            issue_du_retrait(issue),
+            Err(Some(
+                tr!("3 étape(s) sur 4 faite(s)", "3 step(s) out of 4 done").to_string()
+            ))
+        );
+        faites.push(ligne(ActionUnite::DesactiverSansArreter, "xrdp-sesman.service"));
+        assert_eq!(
+            deja_fait(&faites),
+            Some(tr!(
+                "ses services sont arrêtés et ne démarreront plus",
+                "its services are stopped and will not start again"
+            ))
+        );
     }
 
     fn indice(nom: &str) -> usize {
@@ -2541,7 +2954,7 @@ mod tests {
         assert_eq!(t.len(), 2);
         assert!(
             t.iter()
-                .all(|x| x.logiciel == xrdp && x.trace == Trace::EnCours { connecte: false })
+                .all(|x| x.logiciel == xrdp && x.trace == Trace::EnCours(Connexion::Inconnue))
         );
         assert_eq!(t[0].arret, [arreter("xrdp.service")]);
         let mut t = Vec::new();
@@ -2550,6 +2963,114 @@ mod tests {
         let mut t = Vec::new();
         assert!(!services_en_marche(&mut t, None));
         assert_eq!(t, []);
+    }
+
+    // Cas sur noms seuls et parcours incomplets.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn document_homonyme_sans_effacement() {
+        let d = jetable("homonyme");
+        std::fs::write(d.join("AnyDesk-notes.txt"), b"notes").unwrap();
+        let mut t = Vec::new();
+        assert!(fichiers_poses(&mut t, std::slice::from_ref(&d)));
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].retrait, Vec::<String>::new());
+        let juges = juger(&t, jour("2026-10-24"));
+        assert_eq!(juges[0].probleme, Some(Niveau::Eleve));
+        assert!(juges[0].message.contains(tr!("nom seul", "name alone")));
+        let k = juges[0].correctif.as_ref().unwrap();
+        assert!(!k.automatique && k.commandes.is_empty());
+        t.push(trouvaille("AnyDesk", Trace::Installe, None, &["paquet"]));
+        let siens: Vec<_> = t.iter().collect();
+        assert_eq!(lignes_du_retrait(&siens, false), ["paquet"]);
+        assert_eq!(lignes_du_retrait(&siens, true), ["stop", "paquet"]);
+        assert_eq!(std::fs::read(d.join("AnyDesk-notes.txt")).unwrap(), b"notes");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dossier_homonyme_sans_effacement() {
+        let d = jetable("opt");
+        let archives = d.join("TeamViewer-archives");
+        std::fs::create_dir(&archives).unwrap();
+        std::fs::write(archives.join("notes"), b"archives").unwrap();
+        let mut t = Vec::new();
+        assert!(dossiers_opt(&mut t, &d));
+        assert!(!dossiers_opt(&mut t, &archives.join("notes")));
+        assert_eq!(t.len(), 1);
+        assert!(t[0].retrait.is_empty() && t[0].arret.is_empty());
+        let juges = juger(&t, jour("2026-10-24"));
+        assert!(juges[0].message.contains(tr!("nom seul", "name alone")));
+        assert_eq!(std::fs::read(archives.join("notes")).unwrap(), b"archives");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn masque_homonyme_conserve() {
+        let d = jetable("masque");
+        std::os::unix::fs::symlink("/dev/null", d.join("anydesk.desktop")).unwrap();
+        std::os::unix::fs::symlink(d.join("absent"), d.join("rustdesk.desktop")).unwrap();
+        std::fs::write(
+            d.join("teamviewer.desktop"),
+            b"[Desktop Entry]\nHidden=true\nExec=teamviewer\n",
+        )
+        .unwrap();
+        std::fs::write(d.join("utile.desktop"), b"[Desktop Entry]\nExec=/opt/anydesk\n").unwrap();
+        let mut t = Vec::new();
+        assert_eq!(autostart(&mut t, &d, false), Vec::<String>::new());
+        assert_eq!(t.len(), 1, "{t:?}");
+        assert_eq!(t[0].trace, Trace::Demarrage);
+        assert_eq!(t[0].retrait.len(), 1);
+        assert!(t[0].retrait[0].ends_with("utile.desktop'"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lanceur_identifie_par_le_programme() {
+        let d = jetable("programme");
+        for (nom, exec) in [
+            ("notes", "/usr/bin/editeur AnyDesk-notes.txt"),
+            ("archive", "/opt/anydesk-archives"),
+            ("anydesk", "/usr/bin/editeur"),
+            ("rustdesk", ""),
+            ("teamviewer", "env LANG=C teamviewer"),
+        ] {
+            let f = d.join(format!("{nom}.desktop"));
+            std::fs::write(&f, format!("[Desktop Entry]\nExec={exec}\n")).unwrap();
+            let mut t = Vec::new();
+            assert_eq!(autostart(&mut t, &d, false), Vec::<String>::new());
+            assert_eq!(t.len(), 1, "{nom}");
+            assert!(t[0].retrait.is_empty() && t[0].a_la_main, "{nom}");
+            std::fs::remove_file(f).unwrap();
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dossier_non_lu_au_bilan() {
+        let d = jetable("illisible");
+        let fichier = d.join("ordinaire");
+        std::fs::write(&fichier, b"x").unwrap();
+        let mut r = Releve::default();
+        r.lu = Lu {
+            installes: true,
+            en_cours: true,
+            demarrage: true,
+            fichiers: fichiers_poses(&mut r.trouvailles, &[d.join("absent"), fichier]),
+        };
+        assert!(!r.lu.fichiers);
+        assert!(
+            resultat::juger_releve(&r, jour("2026-10-24"))
+                .iter()
+                .any(|c| !c.verifie)
+        );
+        assert!(fichiers_poses(&mut r.trouvailles, &[d.join("absent")]));
+        assert!(!fichiers_poses(&mut r.trouvailles, &[]));
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     /// Un lanceur au contenu ou au nom en Latin-1 est jugé quand même (son retrait, sans commande : elle désignerait un
@@ -2591,11 +3112,9 @@ mod tests {
         let dit = serde_json::to_string(&c[0]).unwrap();
         assert!(dit.contains("à la main"), "{dit}");
         // Le nom vient du disque : toujours entre apostrophes.
-        let effacer = |dossier, admin| ou_et_effacement(Effacement { dossier, admin }, std::path::Path::new("/a;b'c"));
-        assert_eq!(effacer(false, false).1, [r"rm -f '/a;b'\''c'"]);
-        assert_eq!(effacer(true, false).1, [r"rm -rf '/a;b'\''c'"]);
-        assert_eq!(effacer(false, true).1, [r"sudo rm -f '/a;b'\''c'"]);
-        assert_eq!(effacer(true, true).1, [r"sudo rm -rf '/a;b'\''c'"]);
+        let effacer = |admin| ou_et_effacement(admin, std::path::Path::new("/a;b'c"));
+        assert_eq!(effacer(false).1, [r"rm -f '/a;b'\''c'"]);
+        assert_eq!(effacer(true).1, [r"sudo rm -f '/a;b'\''c'"]);
         std::fs::remove_file(&latin).unwrap();
         for pose in [0, 1] {
             let p = d.join("illisible.desktop");
@@ -2644,7 +3163,17 @@ mod tests {
     /// sans rien arrêter.
     #[test]
     fn retire_seulement_quand_il_ne_tourne_plus() {
-        assert!(suite_du_retrait("AnyDesk", Ok(()), Some(false), None).contains('✔'));
+        let mut paquet = trouvaille("AnyDesk", Trace::Installe, None, &["paquet"]);
+        paquet.ou = "/opt/x".to_string();
+        let dit = suite_du_retrait("AnyDesk", Ok(()), Some(false), &[&paquet]);
+        assert!(
+            dit.contains('✔')
+                && dit.contains(tr!(
+                    "commande de désinstallation exécutée",
+                    "uninstall command completed"
+                )),
+            "{dit}"
+        );
         for (issue, tourne, reste) in [
             (Ok(()), Some(true), None),
             (Ok(()), None, None),
@@ -2652,10 +3181,44 @@ mod tests {
             (Err(None), Some(false), None),
             (Err(Some("arrêté".to_string())), Some(false), Some("/opt/x")),
         ] {
-            let dit = suite_du_retrait("AnyDesk", issue, tourne, reste);
+            paquet.a_la_main = reste.is_some();
+            let dit = suite_du_retrait("AnyDesk", issue, tourne, &[&paquet]);
             assert!(!dit.contains('✔'), "{dit}");
             assert_eq!(dit.contains("/opt/x"), reste.is_some(), "{dit}");
         }
+    }
+
+    #[test]
+    fn un_arret_ne_desinstalle_pas() {
+        let nom = "Assistance rapide";
+        assert!(!suite_du_retrait(nom, Ok(()), Some(false), &[]).contains('✔'));
+        let processus = trouvaille(nom, Trace::EnCours(Connexion::NonVue), None, &[]);
+        let dit = suite_du_retrait(nom, Ok(()), Some(false), &[&processus]);
+        assert_eq!(
+            dit,
+            trf!(
+                "  {VERT}✔{RESET} {nom}, arrêt confirmé.",
+                "  {VERT}✔{RESET} {nom}, stop confirmed."
+            )
+        );
+    }
+
+    #[test]
+    fn le_retrait_distingue_fichier_et_demarrage() {
+        let nom = "AnyDesk";
+        let demarrage = trouvaille(nom, Trace::Demarrage, None, &["désactiver"]);
+        let fichier = trouvaille(nom, Trace::Fichier, None, &["supprimer"]);
+        let dire = |siens: &[&Trouvaille]| suite_du_retrait(nom, Ok(()), Some(false), siens);
+        let lancement = tr!("retrait du démarrage effectué", "startup entry removed");
+        let suppression = tr!("suppression de fichier effectuée", "file deletion completed");
+        assert_eq!(dire(&[&demarrage]), format!("  {VERT}✔{RESET} {nom}, {lancement}."));
+        assert_eq!(dire(&[&fichier]), format!("  {VERT}✔{RESET} {nom}, {suppression}."));
+        let deux = dire(&[&demarrage, &fichier]);
+        assert!(deux.contains(lancement) && deux.contains(suppression), "{deux}");
+        let sans_commande = trouvaille(nom, Trace::Installe, None, &[]);
+        assert_eq!(reste_a_la_main(&[&sans_commande]), None);
+        let dit = dire(&[&sans_commande, &demarrage]);
+        assert!(!dit.contains('✔') && dit.contains(&sans_commande.ou), "{dit}");
     }
 
     /// L'ordre du retrait : le retrait du démarrage d'abord (fait même si l'arrêt est refusé), puis l'arrêt accepté,
@@ -2676,9 +3239,9 @@ mod tests {
         let mut demarrage = trouvaille("xrdp", Trace::Demarrage, None, &[]);
         demarrage.retrait = vec![retirer.clone()];
         demarrage.arret = vec![arreter.clone()];
-        let mut service = trouvaille("xrdp", Trace::EnCours { connecte: false }, None, &[]);
+        let mut service = trouvaille("xrdp", Trace::EnCours(Connexion::NonVue), None, &[]);
         service.arret = vec![arreter.clone()];
-        let mut processus = trouvaille("xrdp", Trace::EnCours { connecte: true }, None, &[]);
+        let mut processus = trouvaille("xrdp", Trace::EnCours(Connexion::Ouverte), None, &[]);
         processus.arret = vec!["pkill -x xrdp || true".to_string()];
         let siens = [&paquet, &demarrage, &service, &processus];
         assert_eq!(
@@ -2734,7 +3297,7 @@ mod tests {
         // Ouvert, il compte : quelqu'un est peut-être à l'autre bout.
         let ouvert = [trouvaille(
             "Assistance rapide",
-            Trace::EnCours { connecte: true },
+            Trace::EnCours(Connexion::Ouverte),
             None,
             &[],
         )];
@@ -2755,7 +3318,7 @@ mod tests {
             &juger(&ferme, aujourd_hui),
             "vanguard:run-retirer run 4200"
         ));
-        for trace in [Trace::EnCours { connecte: false }, Trace::EnCours { connecte: true }] {
+        for trace in [Trace::EnCours(Connexion::NonVue), Trace::EnCours(Connexion::Ouverte)] {
             let ouvert = [
                 trouvaille("AnyDesk", Trace::Demarrage, None, &[ligne]),
                 trouvaille("AnyDesk", trace, None, &[]),
@@ -2793,7 +3356,7 @@ mod tests {
 
         let en_cours = [
             trouvaille("RustDesk", Trace::Installe, Some(jour("2024-01-01")), &["x"]),
-            trouvaille("RustDesk", Trace::EnCours { connecte: false }, None, &[]),
+            trouvaille("RustDesk", Trace::EnCours(Connexion::NonVue), None, &[]),
         ];
         let c = &juger(&en_cours, aujourd_hui)[0];
         assert_eq!(c.probleme, Some(Niveau::Eleve));
@@ -2891,8 +3454,8 @@ mod tests {
         // L'interface d'AnyDesk n'a pas de connexion ; tv_w32 (inconnu du catalogue), rangé sous le dossier de
         // TeamViewer, en a une : TeamViewer est connecté, AnyDesk ne l'est pas.
         let sortie = "INS_FIN\n\
-                      SVC|TeamViewer|TeamViewer|Running|\"C:\\Program Files\\TeamViewer\\TeamViewer_Service.exe\"\n\
-                      SVC|RustDesk|RustDesk Service|Running|C:\\Program Files\\RustDesk\\rustdesk.exe --service\n\
+                      SVC|TeamViewer|TeamViewer|Auto|\"C:\\Program Files\\TeamViewer\\TeamViewer_Service.exe\"\n\
+                      SVC|RustDesk|RustDesk Service|Auto|C:\\Program Files\\RustDesk\\rustdesk.exe --service\n\
                       SVC_FIN\n\
                       PRC|10|AnyDesk|C:\\Program Files (x86)\\AnyDesk\\AnyDesk.exe\n\
                       PRC|20|tv_w32|C:\\Program Files\\TeamViewer\\x64\\tv_w32.exe\n\
@@ -2952,15 +3515,98 @@ mod tests {
     }
 
     #[test]
+    fn cles_absentes_et_refusees() {
+        use std::io::{ErrorKind, Result};
+        let absent = || -> Result<u32> { Err(ErrorKind::NotFound.into()) };
+        let mut complet = true;
+        assert_eq!(cle_lue(absent(), true, &mut complet), None);
+        assert!(complet);
+        assert_eq!(cle_lue(absent(), false, &mut complet), None);
+        assert!(!complet);
+        assert_eq!(cle_lue(Ok(3), false, &mut complet), Some(3));
+        assert_eq!(cle_lue(absent(), true, &mut complet), None);
+        assert!(!complet);
+        complet = true;
+        let refus = Err::<u32, _>(ErrorKind::PermissionDenied.into());
+        assert_eq!(cle_lue(refus, true, &mut complet), None);
+        assert!(!complet);
+    }
+
+    #[test]
+    fn champ_de_retrait_altere() {
+        for v in ["nom|suite", "nom\nsuite", "nom\rsuite", "nom\0suite"] {
+            let mut complet = true;
+            assert_eq!(champ_registre(Ok(v.into()), &mut complet), "nom suite");
+            assert!(!complet);
+        }
+        let mut complet = true;
+        assert_eq!(champ_registre(Ok("nom exact".into()), &mut complet), "nom exact");
+        assert!(complet);
+    }
+
+    #[test]
+    fn entrees_run_homonymes() {
+        use std::fmt::Write;
+        let mut s = String::from("INS_FIN\n");
+        for ruche in ["HKCU", "HKLM"] {
+            for cle in ["Run", "RunOnce"] {
+                writeln!(
+                    s,
+                    "RUN|{ruche}:\\Software\\Microsoft\\Windows\\CurrentVersion\\{cle}|AnyDesk|anydesk.exe"
+                )
+                .unwrap();
+            }
+        }
+        s.push_str("RUN_FIN\n");
+        let t = sans_doublons(lire_windows(&s).unwrap());
+        assert_eq!(t.len(), 4);
+        let lignes = lignes_du_retrait(&t.iter().collect::<Vec<_>>(), false);
+        assert_eq!(lignes.len(), 4);
+        for x in t {
+            assert_eq!(x.retrait.len(), 1);
+            assert!(x.ou.contains("HKCU") || x.ou.contains("HKLM"));
+        }
+    }
+
+    #[test]
+    fn service_enregistre_et_demarrage() {
+        for (mode, automatique) in [
+            ("Auto", true),
+            ("System", true),
+            ("Boot", true),
+            ("Disabled", false),
+            ("Manual", false),
+            ("Unknown", false),
+            ("", false),
+        ] {
+            let s = format!("INS_FIN\nSVC|AnyDesk|AnyDesk|{mode}|agent.exe\nSVC_FIN\n");
+            let t = lire_windows(&s).unwrap();
+            assert_eq!(t.len(), 1);
+            assert_eq!(t[0].trace == Trace::Demarrage, automatique, "{mode}");
+            let c = &juger(&t, jour("2026-10-18"))[0];
+            if matches!(mode, "Unknown" | "") {
+                assert!(t[0].refuse && t[0].arret.is_empty() && t[0].retrait.is_empty());
+            } else {
+                assert!(!t[0].refuse && !t[0].retrait.is_empty());
+            }
+            assert_eq!(
+                c.message.contains(tr!("lancé au démarrage", "started at boot")),
+                automatique,
+                "{mode}"
+            );
+        }
+    }
+
+    #[test]
     fn lecture_windows_et_commandes_sans_injection() {
         let sortie = "INS|AnyDesk|20261003||\"C:\\Program Files (x86)\\AnyDesk\\AnyDesk.exe\" --remove|\n\
                       INS|TeamViewer|||MsiExec.exe /X{0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9}|\n\
                       INS|L’outil Supremo||2026-10-10|\"C:\\Users\\alice\\L’outil\\unins000.exe\"|\"C:\\Users\\alice\\L’outil\\unins000.exe\" /SILENT\n\
                       INS|Microsoft Edge|20250101||MsiExec.exe /X{1}|\n\
                       INS_FIN\n\
-                      SVC|AnyDesk|AnyDesk Service|Running|\"C:\\Program Files (x86)\\AnyDesk\\AnyDesk.exe\" --service\n\
-                      SVC|ScreenConnect Client (abc)|ScreenConnect Client|Running|\"C:\\Program Files (x86)\\ScreenConnect Client (abc)\\ScreenConnect.ClientService.exe\"\n\
-                      SVC|Spooler|Print Spooler|Running|C:\\Windows\\System32\\spoolsv.exe\n\
+                      SVC|AnyDesk|AnyDesk Service|Auto|\"C:\\Program Files (x86)\\AnyDesk\\AnyDesk.exe\" --service\n\
+                      SVC|ScreenConnect Client (abc)|ScreenConnect Client|Auto|\"C:\\Program Files (x86)\\ScreenConnect Client (abc)\\ScreenConnect.ClientService.exe\"\n\
+                      SVC|Spooler|Print Spooler|Auto|C:\\Windows\\System32\\spoolsv.exe\n\
                       SVC_FIN\n\
                       PRC|1234|AnyDesk|C:\\Program Files (x86)\\AnyDesk\\AnyDesk.exe\n\
                       PRC|777|QuickAssist|\n\
@@ -3005,12 +3651,12 @@ mod tests {
             ["sc.exe delete 'ScreenConnect Client (abc)'"]
         );
         assert_eq!(
-            de("AnyDesk", Trace::EnCours { connecte: true }).arret,
+            de("AnyDesk", Trace::EnCours(Connexion::Ouverte)).arret,
             ["Stop-Process -Name 'AnyDesk' -Force -ErrorAction SilentlyContinue"]
         );
         assert!(
             t.iter()
-                .any(|x| x.logiciel == indice("Assistance rapide") && x.trace == Trace::EnCours { connecte: false })
+                .any(|x| x.logiciel == indice("Assistance rapide") && x.trace == Trace::EnCours(Connexion::NonVue))
         );
         // Sous la clé Run du compte : un geste du compte, fait par Vanguard non élevé dans le HKCU de la personne.
         assert_eq!(
@@ -3058,8 +3704,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
-    fn jetable(nom: &str) -> PathBuf {
+    fn jetable(nom: &str) -> std::path::PathBuf {
         let d = crate::essais::temporaire().join(format!("vanguard-distance-{nom}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -3071,6 +3716,80 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn instance(modele: &str, nom: &str, suffixe: &str) -> String {
         format!("{modele}@{nom}.{suffixe}")
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn service_sans_geste_reste_a_verifier() {
+        let modele = instance("anydesk", "", "service");
+        let sans = service_au_demarrage(&modele, "", false).unwrap();
+        let admis = service_au_demarrage("anydesk.service", "", false).unwrap();
+        assert!(sans.retrait.is_empty() && sans.arret.is_empty());
+        assert!(!admis.retrait.is_empty() && !admis.arret.is_empty());
+        assert_eq!(reste_a_la_main(&[&admis, &sans]), Some(sans.ou.clone()));
+        assert_eq!(reste_a_la_main(&[&admis]), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sous_dossier_illisible_demande_le_secours() {
+        let d = jetable("incomplet");
+        let ici = std::slice::from_ref(&d);
+        let actifs = d.join("normal.target.wants");
+        std::fs::create_dir(&actifs).unwrap();
+        let nom = "anydesk.service";
+        std::fs::write(d.join(nom), "[Unit]").unwrap();
+        std::os::unix::fs::symlink(d.join(nom), actifs.join(nom)).unwrap();
+        assert_eq!(unites_activees_dans(ici, ici, ici), Some(vec![nom.to_string()]));
+        for suffixe in ["wants", "requires", "upholds"] {
+            // Un fichier en lieu de dossier échoue aussi avec les droits d'administrateur.
+            let obstacle = d.join(format!("incomplet.target.{suffixe}"));
+            std::fs::write(&obstacle, "").unwrap();
+            assert_eq!(unites_activees_dans(ici, ici, ici), None, "{suffixe}");
+            std::fs::remove_file(obstacle).unwrap();
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn erreur_de_recherche_ne_vaut_pas_absence() {
+        let d = jetable("recherche");
+        let ici = std::slice::from_ref(&d);
+        let nom = "anydesk.service";
+        let lien = d.join("alias.service");
+        std::os::unix::fs::symlink(d.join(nom), &lien).unwrap();
+        assert_eq!(unites_activees_dans(ici, &[], ici), Some(Vec::new()));
+        std::os::unix::fs::symlink(nom, d.join(nom)).unwrap();
+        assert_eq!(unites_activees_dans(ici, &[], ici), None);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn erreur_de_masque_demande_le_secours() {
+        let d = jetable("masque");
+        let ici = std::slice::from_ref(&d);
+        let nom = "anydesk.service";
+        std::fs::write(d.join(nom), "[Unit]").unwrap();
+        std::os::unix::fs::symlink(nom, d.join("alias.service")).unwrap();
+        let masques = [d.join(nom)];
+        assert_eq!(unites_activees_dans(ici, &masques, ici), None);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lien_non_utf8_sans_nom_invente() {
+        use std::os::unix::ffi::OsStrExt;
+        let d = jetable("octets");
+        let ici = std::slice::from_ref(&d);
+        let nom = std::ffi::OsStr::from_bytes(b"anydesk-\xff.service");
+        let actifs = d.join("normal.target.wants");
+        std::fs::create_dir(&actifs).unwrap();
+        std::os::unix::fs::symlink(d.join(nom), actifs.join(nom)).unwrap();
+        assert_eq!(unites_activees_dans(ici, ici, ici), None);
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[cfg(target_os = "linux")]
@@ -3093,11 +3812,12 @@ mod tests {
             "[Install]\nDefaultInstance=tty1\nWantedBy=getty.target\n",
         )
         .unwrap();
-        for u in ["anydesk.service", "sddm.service", "vieux.service", "cache.service"] {
+        for u in ["anydesk.service", "vieux.service", "cache.service"] {
             std::fs::write(usr.join(u), "[Unit]\n").unwrap();
             symlink(usr.join(u), etc.join("multi-user.target.wants").join(u)).unwrap();
         }
-        // Alias : le gestionnaire de connexion compte pour activé.
+        // Seul cet alias active le gestionnaire de connexion.
+        std::fs::write(usr.join("sddm.service"), "[Unit]\n").unwrap();
         symlink(usr.join("sddm.service"), etc.join("display-manager.service")).unwrap();
         // L'instance par défaut range le modèle ; une autre garde son nom.
         symlink(
@@ -3116,7 +3836,8 @@ mod tests {
         symlink("/dev/null", etc.join("vieux.service")).unwrap();
         symlink("/dev/null", run.join("cache.service")).unwrap();
         // Lien d'une unité posée ailleurs (systemctl link) : « linked », pas activée.
-        symlink(usr.join("anydesk.service"), etc.join("anydesk.service")).unwrap();
+        std::fs::write(usr.join("lie.service"), "[Unit]\n").unwrap();
+        symlink(usr.join("lie.service"), etc.join("lie.service")).unwrap();
         // Le lien resté après le retrait de son unité (apport.service sur Ubuntu 24.04) : rien ne démarre, systemctl
         // ne la liste pas.
         symlink(
@@ -3162,6 +3883,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn autres_paquets_et_couverture() {
+        for (lu, liste, attendu) in [
+            (false, Some(vec!["rustdesk".to_string()]), 2),
+            (true, None, 1),
+            (true, Some(Vec::new()), 1),
+        ] {
+            let complet = lu && liste.is_some();
+            let mut r = Releve::default();
+            let apps = (vec!["com.anydesk.Anydesk".to_string()], lu);
+            let dossier = crate::essais::temporaire();
+            r.lu.installes = complement(&mut r.trouvailles, &dossier, Some(&[]), apps, liste);
+            assert_eq!(r.lu.installes, complet);
+            assert_eq!(r.trouvailles.len(), attendu);
+            assert_eq!(resultat::non_lus(&r).len(), if complet { 3 } else { 4 });
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sortie_snap_incomplete() {
+        assert_eq!(noms_de_snap("anydesk 2.0"), None);
+        assert_eq!(noms_de_snap("Name Version\nanydesk"), None);
+        assert_eq!(noms_de_snap(""), Some(Vec::new()));
+        assert_eq!(
+            noms_de_snap("Name Version Rev\nanydesk 2.0 12"),
+            Some(vec!["anydesk".into()])
+        );
+    }
+
     /// Sans le programme snap, les fichiers restés dans /var/lib/snapd ne donnent aucun snap.
     #[cfg(target_os = "linux")]
     #[test]
@@ -3174,7 +3926,7 @@ mod tests {
                 revisions: vec!["12".into()],
             }])
         };
-        assert_eq!(liste_snaps(false, restes), None);
+        assert_eq!(liste_snaps(false, || panic!("snap absent")), Some(Vec::new()));
         assert_eq!(liste_snaps(true, restes), Some(vec!["anydesk".to_string()]));
     }
 
@@ -3225,7 +3977,11 @@ mod tests {
             let (Some(avant), Some(apres)) = (avant, apres) else {
                 return crate::essais::saute("processus connectés illisibles");
             };
-            if pids_dans_ss(&ss).iter().all(|p| avant.contains(p) || apres.contains(p)) {
+            if pids_dans_ss(&ss)
+                .0
+                .iter()
+                .all(|p| avant.contains(p) || apres.contains(p))
+            {
                 return;
             }
         }
@@ -3238,7 +3994,7 @@ mod tests {
                       0 0 127.0.0.1:6000 127.0.0.1:51000 users:((\"x11vnc\",pid=99,fd=3))\n\
                       0 0 [::1]:5900 [::1]:51001 users:((\"vino\",pid=98,fd=3))\n\
                       0 0 10.0.0.2:40000 10.0.0.9:5938 users:((\"TeamViewer\",pid=55,fd=4),(\"TeamViewer\",pid=56,fd=4))\n";
-        let pids: Vec<u32> = pids_dans_ss(sortie).into_iter().collect();
+        let pids: Vec<u32> = pids_dans_ss(sortie).0.into_iter().collect();
         assert_eq!(pids, [55, 56, 1234]);
     }
 
@@ -3255,7 +4011,7 @@ mod tests {
         let t = trouvaille("AnyDesk", Trace::Fichier, Some(jour("2026-10-15")), &[]);
         assert_eq!(
             decrire(&t, aujourd_hui),
-            "fichier déposé le 2026-10-15 (il y a 3 jours) : ici AnyDesk"
+            "fichier modifié le 2026-10-15 (il y a 3 jours) : ici AnyDesk"
         );
         let deux = sans_doublons(vec![
             t.clone(),
@@ -3269,27 +4025,129 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn service_sans_etat_de_connexion() {
+        let mut t = Vec::new();
+        assert!(services_en_marche(&mut t, Some(&["xrdp.service".into()])));
+        let c = &juger(&t, jour("2026-10-18"))[0];
+        let k = c.correctif.as_ref().unwrap();
+        assert!(k.action.contains(tr!("non vérifiées", "not verified")), "{}", k.action);
+        assert_eq!(k.commandes, [] as [String; 0]);
+    }
+
+    #[test]
+    fn connexions_windows_non_lues() {
+        for fin in ["", "CNX|41\n", "CNX|illisible\nCNX_FIN\n"] {
+            let t = lire_windows(&format!("INS_FIN\nPRC|41|AnyDesk|\nPRC_FIN\n{fin}")).unwrap();
+            let c = &juger(&t, jour("2026-10-18"))[0];
+            let k = c.correctif.as_ref().unwrap();
+            assert!(k.action.contains(tr!("non vérifiées", "not verified")), "{}", k.action);
+            assert_eq!(k.commandes, [] as [String; 0]);
+        }
+    }
+
+    #[test]
+    fn connexions_windows_lues() {
+        for (lignes, texte) in [
+            ("", tr!("sans connexion", "no connection")),
+            ("CNX|41\n", tr!("ne coupe pas", "does not cut")),
+        ] {
+            let t = lire_windows(&format!("INS_FIN\nPRC|41|AnyDesk|\nPRC_FIN\n{lignes}CNX_FIN\n")).unwrap();
+            let c = &juger(&t, jour("2026-10-18"))[0];
+            let k = c.correctif.as_ref().unwrap();
+            assert!(k.action.contains(texte), "{}", k.action);
+        }
+    }
+
+    #[test]
+    fn refus_a_la_derniere_lecture() {
+        let i = indice("AnyDesk");
+        let mut r = Releve::default();
+        let refus = |accord, r: Option<&Releve>| refus_avant_retrait(i, "AnyDesk", accord, r, None).is_some();
+        assert!(refus(true, None));
+        assert!(refus(false, Some(&r)));
+        r.lu.en_cours = true;
+        assert!(!refus(false, Some(&r)));
+        assert!(refus(true, Some(&r)));
+        let trace = |c| trouvaille("AnyDesk", Trace::EnCours(c), None, &[]);
+        r.trouvailles.push(trace(Connexion::NonVue));
+        assert!(!refus(true, Some(&r)));
+        assert!(refus(false, Some(&r)));
+        assert!(refus_avant_retrait(i, "AnyDesk", true, Some(&r), Some("session")).is_some());
+        r.trouvailles.push(trace(Connexion::Inconnue));
+        assert!(refus(true, Some(&r)));
+        r.trouvailles.reverse();
+        assert!(refus(true, Some(&r)));
+        r.trouvailles.push(trace(Connexion::Ouverte));
+        assert_eq!(connexion(r.trouvailles.iter()), Some(Connexion::Ouverte));
+        assert!(refus(true, Some(&r)));
+    }
+
+    #[test]
+    fn connexion_inconnue_au_bilan() {
+        let t = trouvaille("AnyDesk", Trace::Installe, None, &["commande"]);
+        let mut r = Releve {
+            trouvailles: vec![t],
+            lu: Lu {
+                installes: true,
+                demarrage: true,
+                fichiers: true,
+                en_cours: false,
+            },
+            ..Releve::default()
+        };
+        let bilan = |r: &Releve| resultat::juger_releve(r, jour("2026-10-18"));
+        assert!(!propose_par(&bilan(&r), "commande"));
+        assert_eq!(resultat::non_lus(&r).len(), 1);
+        r.lu.en_cours = true;
+        assert!(propose_par(&bilan(&r), "commande"));
+        r.trouvailles
+            .push(trouvaille("AnyDesk", Trace::EnCours(Connexion::Inconnue), None, &[]));
+        assert!(!propose_par(&bilan(&r), "commande"));
+        assert_eq!(resultat::non_lus(&r).len(), 1);
+        assert!(decrire(&r.trouvailles[1], jour("2026-10-18")).contains(tr!("non vérifiées", "not verified")));
+    }
+
+    #[test]
+    fn ss_sans_proprietaire_incomplet() {
+        assert!(pids_dans_ss("").1);
+        assert!(!pids_dans_ss("0 0 192.0.2.2:12 192.0.2.3:80").1);
+        assert!(!pids_dans_ss("0 0 192.0.2.2:12 192.0.2.3:80 pid=31,pid=?").1);
+        assert!(pids_dans_ss("0 0 192.0.2.2:12 192.0.2.3:80 pid=31").1);
+        assert_eq!(etat_du_pid(None, Some(41)), Connexion::Inconnue);
+        assert_eq!(
+            etat_du_pid(Some(&std::collections::BTreeSet::new()), None),
+            Connexion::Inconnue
+        );
+    }
+
     /// Défense D6d : un outil connecté est refusé sans question, quoi qu'en dise la garde de session ; pas connecté,
     /// la question n'est posée que si les connexions se lisent et qu'aucune session à distance n'est ouverte.
     #[test]
     fn outil_connecte_refuse_sans_question_et_garde_de_session() {
-        let Fermeture::Refus(raison) = fermeture("AnyDesk", true, None) else {
+        let Fermeture::Refus(raison) = fermeture("AnyDesk", Connexion::Ouverte, None) else {
             panic!("connecté : jamais de question");
         };
         assert!(
             raison.contains("AnyDesk") && raison.contains("ne le ferme pas"),
             "{raison}"
         );
-        assert!(matches!(fermeture("AnyDesk", true, Some("x")), Fermeture::Refus(_)));
-        let Fermeture::Refus(raison) = fermeture("AnyDesk", false, Some("une session à distance est ouverte")) else {
+        assert!(matches!(
+            fermeture("AnyDesk", Connexion::Ouverte, Some("x")),
+            Fermeture::Refus(_)
+        ));
+        let Fermeture::Refus(raison) =
+            fermeture("AnyDesk", Connexion::NonVue, Some("une session à distance est ouverte"))
+        else {
             panic!("une session ouverte : jamais de question");
         };
         assert!(raison.contains("une session à distance est ouverte"), "{raison}");
-        assert_eq!(fermeture("AnyDesk", false, None), Fermeture::Question);
+        assert_eq!(fermeture("AnyDesk", Connexion::NonVue, None), Fermeture::Question);
         // Le relevé d'avant la fermeture : seuls les connectés y comptent.
         let releve = [
-            trouvaille("AnyDesk", Trace::EnCours { connecte: true }, None, &[]),
-            trouvaille("RustDesk", Trace::EnCours { connecte: false }, None, &[]),
+            trouvaille("AnyDesk", Trace::EnCours(Connexion::Ouverte), None, &[]),
+            trouvaille("RustDesk", Trace::EnCours(Connexion::NonVue), None, &[]),
             trouvaille("TeamViewer", Trace::Installe, None, &[]),
         ];
         assert_eq!(connectes_du_releve(&releve), [indice("AnyDesk")]);
@@ -3303,7 +4161,16 @@ mod tests {
         for (connecte, attendu) in [(true, "ne coupe pas"), (false, "sans connexion ouverte")] {
             let t = [
                 trouvaille("AnyDesk", Trace::Installe, None, &["x"]),
-                trouvaille("AnyDesk", Trace::EnCours { connecte }, None, &[]),
+                trouvaille(
+                    "AnyDesk",
+                    Trace::EnCours(if connecte {
+                        Connexion::Ouverte
+                    } else {
+                        Connexion::NonVue
+                    }),
+                    None,
+                    &[],
+                ),
             ];
             let k = juger(&t, aujourd_hui)[0].correctif.clone().unwrap();
             assert!(!k.automatique && k.commandes.is_empty(), "{}", k.action);
@@ -3334,9 +4201,9 @@ mod tests {
             assert!(!jamais_retire(nom), "{nom}");
         }
         let sortie = "INS_FIN\n\
-                      SVC|TermService|Remote Desktop Services (AnyDesk)|Running|C:\\Program Files\\AnyDesk\\svchost.exe\n\
-                      SVC|sshd|OpenSSH SSH Server RustDesk|Running|C:\\Program Files\\RustDesk\\sshd.exe\n\
-                      SVC|AnyDesk|AnyDesk Service|Running|\"C:\\Program Files (x86)\\AnyDesk\\AnyDesk.exe\" --service\n\
+                      SVC|TermService|Remote Desktop Services (AnyDesk)|Auto|C:\\Program Files\\AnyDesk\\svchost.exe\n\
+                      SVC|sshd|OpenSSH SSH Server RustDesk|Auto|C:\\Program Files\\RustDesk\\sshd.exe\n\
+                      SVC|AnyDesk|AnyDesk Service|Auto|\"C:\\Program Files (x86)\\AnyDesk\\AnyDesk.exe\" --service\n\
                       SVC_FIN\n\
                       PRC|10|mstsc|C:\\Program Files\\AnyDesk\\mstsc.exe\n\
                       PRC|11|AnyDesk|C:\\Program Files\\RustDesk\\sshd.exe\n\
@@ -3361,7 +4228,7 @@ mod tests {
                 .any(|x| x.trace == Trace::Demarrage && x.ou.contains("AnyDesk"))
         );
         assert_eq!(
-            t.iter().filter(|x| matches!(x.trace, Trace::EnCours { .. })).count(),
+            t.iter().filter(|x| matches!(x.trace, Trace::EnCours(_))).count(),
             1,
             "{t:#?}"
         );
@@ -3372,7 +4239,7 @@ mod tests {
     fn cles_sans_langue() {
         let t = [
             trouvaille("AnyDesk", Trace::Installe, Some(jour("2026-10-03")), &["x"]),
-            trouvaille("Assistance rapide", Trace::EnCours { connecte: true }, None, &[]),
+            trouvaille("Assistance rapide", Trace::EnCours(Connexion::Ouverte), None, &[]),
         ];
         let cles = crate::machine::controler_regle("COM-DIS-001", || juger(&t, jour("2026-10-18")));
         assert_eq!(

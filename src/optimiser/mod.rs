@@ -223,21 +223,28 @@ pub(crate) fn tenir_les_notes_sans_attendre(dossier: &std::path::Path) -> Option
     Some(NotesTenues(Some(v)))
 }
 
-/// Met de côté, intact, un fichier de valeurs d'avant qu'on ne relit pas : jamais écrasé en silence. Une copie par
-/// contenu (son nom vient de l'empreinte) : le fichier est relu à chaque menu, et une copie datée à chaque lecture
-/// remplissait le dossier. Rend la copie la première fois dans ce processus, pour ne la dire qu'une fois ; `None`
-/// ensuite.
-fn mettre_de_cote(chemin: &std::path::Path, genre: &str) -> Option<std::path::PathBuf> {
+/// Conserver les octets que le sceau vient de juger. Une copie existante doit
+/// être identique, même si cette session l'a déjà annoncée au menu.
+fn mettre_de_cote(chemin: &std::path::Path, genre: &str, octets: &[u8]) -> std::io::Result<Option<std::path::PathBuf>> {
+    use std::io::Write;
     static DITES: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> =
         std::sync::Mutex::new(std::collections::BTreeSet::new());
-    let octets = std::fs::read(chemin).unwrap_or_default();
-    let empreinte = blake3::hash(&octets).to_hex();
+    let empreinte = blake3::hash(octets).to_hex();
     let copie = chemin.with_extension(format!("{genre}-{}.json", &empreinte[..16]));
-    if !copie.exists() {
-        let _ = std::fs::write(&copie, &octets);
+    match std::fs::File::create_new(&copie) {
+        Ok(mut fichier) => {
+            fichier.write_all(octets)?;
+            fichier.sync_all()?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let max = u64::try_from(octets.len()).map_err(std::io::Error::other)?;
+    if crate::socle::lire_ordinaire(&copie, max)? != octets {
+        return Err(std::io::ErrorKind::InvalidData.into());
     }
     let mut dites = DITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    dites.insert(copie.clone()).then_some(copie)
+    Ok(dites.insert(copie.clone()).then_some(copie))
 }
 
 /// L'historique du dossier `dossier`, d'après son sceau (`sceau::REGLAGES`) : ses valeurs sont remises en
@@ -255,12 +262,16 @@ fn charger_dans(dossier: &std::path::Path) -> Historique {
     // Jamais par-dessus un fichier adopté non plus : l'enregistrement de la reprise le rescellerait, et il perdrait
     // la marque que le bilan dit (COM-ETA-001). Les notes des corrections devenues des protections partent aussi
     // (`retirer_protections`) : en mémoire seulement dans un fichier adopté.
+    // Le menu peut lire pendant une correction, mais seul le détenteur du verrou
+    // peut enregistrer une migration issue de cette lecture.
+    let verrou = tenir_les_notes_sans_attendre(dossier);
     match lire_dans(dossier) {
         Some((mut h, adopte)) => {
-            if !adopte {
+            let ecrire = !adopte && verrou.is_some();
+            if ecrire {
                 annulables::reprendre_jeux(&mut h, dossier);
             }
-            annulables::retirer_protections(&mut h, dossier, !adopte);
+            annulables::retirer_protections(&mut h, dossier, ecrire);
             h
         }
         None => Historique::default(),
@@ -329,61 +340,94 @@ fn retenir_protection_dans(id: &str, dossier: &std::path::Path) {
 /// L'historique tel que lu, et s'il est adopté (accepté tel quel, sans que Vanguard l'ait écrit) ; `None` s'il ne
 /// vaut rien (falsifié, illisible : c'est dit).
 fn lire_dans(dossier: &std::path::Path) -> Option<(Historique, bool)> {
+    historique_lu(dossier, crate::sceau::lire_dans(dossier, crate::sceau::REGLAGES))
+        .ok()
+        .flatten()
+}
+
+/// Ok(None) : rien à remettre, les données écartées sont conservées.
+/// Err : l'original reste la seule copie sûre, interdiction de le remplacer.
+fn historique_lu(dossier: &std::path::Path, lecture: crate::sceau::Lecture) -> Result<Option<(Historique, bool)>, ()> {
     use crate::sceau::Lecture;
     let chemin = dossier.join(crate::sceau::REGLAGES);
-    let (octets, adopte) = match crate::sceau::lire_dans(dossier, crate::sceau::REGLAGES) {
-        // Disparu (Inconnu) : rien à remettre, et rien de faux non plus ; la disparition est dite par les sceaux.
-        Lecture::Absent | Lecture::Inconnu => return Some((Historique::default(), false)),
+    let ecarter = |genre, octets: &[u8], raison: &str| {
+        match mettre_de_cote(&chemin, genre, octets) {
+            Ok(Some(copie)) => tre!(
+                "Attention : {raison}. Aucune valeur remise. Copie gardée : {}",
+                "Warning: {raison}. No values restored. Copy kept: {}",
+                annulables::chemin_montre(&copie.to_string_lossy())
+            ),
+            Ok(None) => {}
+            Err(e) => {
+                tre!(
+                    "Attention : {raison}. Copie non vérifiée ({e}). L'original est conservé.",
+                    "Warning: {raison}. Copy unverified ({e}). The original is kept."
+                );
+                return Err(());
+            }
+        }
+        Ok(None)
+    };
+    let (octets, adopte) = match lecture {
+        Lecture::Absent | Lecture::Inconnu => return Ok(Some((Historique::default(), false))),
         Lecture::Intact(o) => (o, false),
         Lecture::Adopte(o) if crate::sceau::repris_dans(dossier, crate::sceau::REGLAGES) => (o, true),
-        Lecture::Adopte(_) => {
-            if let Some(copie) = mettre_de_cote(&chemin, "adopte") {
-                tre!(
-                    "Attention : valeurs d'avant des réglages acceptées sans sceau d'avant : aucune n'est remise. Copie gardée : {}",
-                    "Warning: previous setting values accepted without an earlier seal: none is restored. Copy kept: {}",
-                    annulables::chemin_montre(&copie.to_string_lossy())
-                );
-            }
-            return None;
+        Lecture::Adopte(o) => {
+            return ecarter(
+                "adopte",
+                &o,
+                tr!(
+                    "valeurs d'avant des réglages acceptées sans sceau d'avant",
+                    "previous setting values accepted without an earlier seal"
+                ),
+            );
         }
-        Lecture::Falsifie(_) => {
-            if let Some(copie) = mettre_de_cote(&chemin, "falsifie") {
-                tre!(
-                    "Attention : valeurs d'avant des réglages changées hors de Vanguard : aucune n'est remise. Copie gardée : {}",
-                    "Warning: previous setting values changed outside Vanguard: none is restored. Copy kept: {}",
-                    annulables::chemin_montre(&copie.to_string_lossy())
-                );
-            }
-            return None;
+        Lecture::Falsifie(Some(o)) => {
+            return ecarter(
+                "falsifie",
+                &o,
+                tr!(
+                    "valeurs d'avant des réglages changées hors de Vanguard",
+                    "previous setting values changed outside Vanguard"
+                ),
+            );
+        }
+        Lecture::Falsifie(None) => {
+            tre!(
+                "Attention : l'historique des réglages a disparu. Aucune valeur remise.",
+                "Warning: settings history has disappeared. No values restored."
+            );
+            return Ok(None);
         }
         Lecture::Illisible(e) => {
             tre!(
                 "Attention : valeurs d'avant des réglages illisibles ({e}).",
                 "Warning: previous setting values unreadable ({e})."
             );
-            return None;
+            return Err(());
         }
     };
-    let texte = String::from_utf8_lossy(&octets);
-    match serde_json::from_str::<Historique>(texte.trim_start_matches('\u{feff}')) {
-        Ok(h) => Some((h, adopte)),
-        Err(e) => {
-            // Jamais écraser des valeurs d'avant qu'on ne sait pas relire : le fichier est mis de côté, intact.
-            if let Some(copie) = mettre_de_cote(&chemin, "illisible") {
-                tre!(
-                    "Attention : valeurs d'avant des réglages illisibles ({e}). Copie gardée : {}",
-                    "Warning: previous setting values unreadable ({e}). Copy kept: {}",
-                    annulables::chemin_montre(&copie.to_string_lossy())
-                );
-            }
-            None
-        }
+    match serde_json::from_slice::<Historique>(octets.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&octets)) {
+        Ok(h) => Ok(Some((h, adopte))),
+        Err(e) => ecarter(
+            "illisible",
+            &octets,
+            &trf!(
+                "valeurs d'avant des réglages illisibles ({e})",
+                "previous setting values unreadable ({e})"
+            ),
+        ),
     }
 }
 
 /// Écrit l'historique d'un bloc, scellé (fichier temporaire, puis renommé) : une coupure ou un Ctrl-C laissent
 /// l'ancien ou le nouveau, jamais un fichier tronqué qui, relu vide, ferait perdre toutes les valeurs d'avant.
 fn sauver_dans(h: &Historique, dossier: &std::path::Path) -> bool {
+    // Une copie a pu échouer ou être remplacée depuis le menu. Rejuger les
+    // octets présents juste avant de les remplacer, même avec un historique vide.
+    if historique_lu(dossier, crate::sceau::lire_sans_ecrire(dossier, crate::sceau::REGLAGES)).is_err() {
+        return false;
+    }
     let ecrit = serde_json::to_string_pretty(h)
         .map_err(std::io::Error::other)
         .and_then(|texte| crate::sceau::ecrire_dans(dossier, crate::sceau::REGLAGES, texte.as_bytes()));
@@ -402,7 +446,7 @@ fn sauver_dans(h: &Historique, dossier: &std::path::Path) -> bool {
 /// écrites dans le code, qui reviennent.
 fn note_admise<'a>(r: &Reglage, h: &'a Historique) -> Option<&'a Avant> {
     let a = h.reglages.get(r.id.as_ref())?;
-    (a.valeurs.len() <= r.changements.len()
+    (a.valeurs.len() == r.changements.len()
         && r.changements
             .iter()
             .zip(&a.valeurs)
@@ -461,6 +505,32 @@ fn valeurs_d_avant(r: &Reglage, h: &Historique) -> Vec<Valeur> {
         .collect()
 }
 
+/// Une lecture échouée ne prouve jamais qu'une valeur a été retirée.
+fn valeur_confirmee(c: &systeme::Changement, attendue: &Valeur) -> bool {
+    if attendue.is_some() {
+        return c.lire() == *attendue;
+    }
+    #[cfg(target_os = "linux")]
+    match c {
+        systeme::Changement::Fichier { chemin, .. } => {
+            return std::fs::symlink_metadata(chemin).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        }
+        systeme::Changement::Option { fichier, cle, .. } => {
+            return std::fs::read_to_string(fichier).is_ok_and(|texte| {
+                !texte
+                    .lines()
+                    .any(|l| l.trim().strip_prefix(cle).is_some_and(|reste| reste.starts_with('=')))
+            });
+        }
+        systeme::Changement::Module { nom } => {
+            return matches!(std::path::Path::new("/sys/module").join(nom).try_exists(), Ok(false));
+        }
+        systeme::Changement::Pose { .. } | systeme::Changement::Defense { .. } => {}
+        _ => return false,
+    }
+    c.relever() == Some(None)
+}
+
 /// Les valeurs à remettre pour annuler `r` sont-elles relues en place ?
 fn remis_en_place(r: &Reglage, h: &Historique, couverts: &[&str]) -> bool {
     let gestes = h.reglages.get(r.id.as_ref()).map_or(&[][..], |a| a.gestes.as_slice());
@@ -468,7 +538,7 @@ fn remis_en_place(r: &Reglage, h: &Historique, couverts: &[&str]) -> bool {
         .iter()
         .zip(valeurs_d_avant(r, h))
         .enumerate()
-        .all(|(j, (c, v))| c.lire() == v || gestes.get(j).is_some_and(|g| couverts.contains(&g.as_str())))
+        .all(|(j, (c, v))| valeur_confirmee(c, &v) || gestes.get(j).is_some_and(|g| couverts.contains(&g.as_str())))
 }
 
 /// Applique et annule, d'un seul passage (un point de restauration, une demande administrateur), puis met
@@ -488,23 +558,49 @@ fn executer_avec(
     dossier: &std::path::Path,
 ) -> (Vec<bool>, Vec<bool>, Vec<bool>) {
     let date = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+    let existantes: std::collections::BTreeSet<_> = a_faire
+        .iter()
+        .filter(|r| note_admise(r, h).is_some())
+        .map(|r| r.id.as_ref())
+        .collect();
     // Valeurs d'avant notées avant de toucher à quoi que ce soit : la plus ancienne reste, pour revenir à l'état
     // d'origine même après plusieurs passages.
+    let mut nouvelles = Vec::new();
     for r in a_faire {
         // Une protection n'a pas de note : elle ne se défait pas, seule sa marque est retenue une fois posée.
-        if systeme::reglage_protege(&r.id) {
+        if systeme::reglage_protege(&r.id) || note_admise(r, h).is_some() {
             continue;
         }
-        // Une note refusée (forme inattendue) ne garde pas sa place : celle de maintenant la remplace.
-        if note_admise(r, h).is_none() {
-            h.reglages.remove(r.id.as_ref());
-        }
-        h.reglages.entry(r.id.to_string()).or_insert_with(|| Avant {
-            date: date.clone(),
-            valeurs: r.changements.iter().map(systeme::Changement::lire_pour_noter).collect(),
-            ..Avant::default()
-        });
+        #[cfg(windows)]
+        let Some(valeurs) = r
+            .changements
+            .iter()
+            .map(systeme::Changement::relever)
+            .collect::<Option<Vec<_>>>()
+        else {
+            tre!(
+                "Valeur d'avant illisible ou impossible à remettre. Aucun réglage appliqué.",
+                "Previous value unreadable or impossible to restore. No settings applied."
+            );
+            return (
+                vec![false; a_faire.len()],
+                vec![false; a_annuler.len()],
+                vec![false; en_plus.len()],
+            );
+        };
+        #[cfg(not(windows))]
+        let valeurs = r.changements.iter().map(systeme::Changement::lire_pour_noter).collect();
+        nouvelles.push((
+            r.id.to_string(),
+            Avant {
+                date: date.clone(),
+                valeurs,
+                ..Avant::default()
+            },
+        ));
     }
+    // Une lecture refusée en fin de liste ne laisse aucune note du début.
+    h.reglages.extend(nouvelles);
     // Jamais une protection défaite, même demandée : seule une valeur notée se remet, et une protection n'en a pas.
     // Elle compte comme non remise, à sa place dans ce que l'appelant a demandé.
     let demandes = a_annuler;
@@ -531,15 +627,21 @@ fn executer_avec(
     }
     let (resultats, plus) = systeme::ecrire_avec(&groupes, en_plus);
     let (faits, annules) = resultats.split_at(a_faire.len().min(resultats.len()));
-    // Échec sans aucun changement : la note n'a pas lieu d'être (en partie fait, elle reste pour pouvoir annuler).
+    // Conserver les anciennes notes même si cette nouvelle tentative a échoué.
+    // Une note neuve ne part que si on a relu toutes les valeurs d'origine.
+    let mut retirees = BTreeMap::new();
     for (r, ok) in a_faire.iter().zip(faits) {
         let pose = *ok || etat(r) != Etat::AFaire;
         if systeme::reglage_protege(&r.id) {
             if pose {
                 h.protections.insert(r.id.to_string());
             }
-        } else if !pose {
-            h.reglages.remove(r.id.as_ref());
+        } else if !pose
+            && !existantes.contains(r.id.as_ref())
+            && remis_en_place(r, h, &[])
+            && let Some(note) = h.reglages.remove(r.id.as_ref())
+        {
+            retirees.insert(r.id.to_string(), note);
         }
     }
     // Annulé = les valeurs d'avant relues en place, pas seulement des commandes sans erreur : une valeur qu'aucune
@@ -562,9 +664,14 @@ fn executer_avec(
         }
     }
     for (r, _) in a_annuler.iter().zip(&remis).filter(|(_, remis)| **remis) {
-        h.reglages.remove(r.id.as_ref());
+        if let Some(note) = h.reglages.remove(r.id.as_ref()) {
+            retirees.insert(r.id.to_string(), note);
+        }
     }
-    sauver_dans(h, dossier);
+    if !sauver_dans(h, dossier) {
+        h.reglages.extend(retirees);
+        return (vec![false; a_faire.len()], vec![false; demandes.len()], plus);
+    }
     let mut remis = remis.into_iter();
     let remis = demandes
         .iter()
@@ -629,9 +736,84 @@ fn a_changer(a_faire: &[&Reglage], a_annuler: &[&Reglage], h: &Historique) -> Ve
     lignes
 }
 
+/// Tant que la vérification du nouvel état n'a pas abouti, le réglage ne s'applique pas.
+enum RefusAccord {
+    Verrou,
+    Reglages,
+    DnsReserve,
+    Apercu,
+    Connexion,
+    LectureDns(String),
+}
+
+impl RefusAccord {
+    fn message(&self) -> &str {
+        match self {
+            Self::Verrou => tr!(
+                "Verrou des réglages indisponible. Réessayez.",
+                "Settings lock unavailable. Try again."
+            ),
+            Self::Reglages => tr!(
+                "Les réglages ont changé depuis l'aperçu. Vérifiez-les de nouveau.",
+                "Settings changed after the preview. Review them again."
+            ),
+            Self::DnsReserve => tr!(
+                "Le DNS est réservé ou une autre connexion est déjà notée. Vérifiez les réglages réseau.",
+                "DNS is reserved or a different connection is already recorded. Check the network settings."
+            ),
+            Self::Apercu => tr!(
+                "L'aperçu n'est plus à jour. Vérifiez les changements de nouveau.",
+                "The preview is out of date. Review the changes again."
+            ),
+            Self::Connexion => tr!(
+                "La connexion ou le DNS proposé a changé. Reprenez la mesure.",
+                "The connection or the proposed DNS changed. Measure again."
+            ),
+            Self::LectureDns(raison) => raison,
+        }
+    }
+}
+
+/// Les notes qui ont servi à l'aperçu doivent encore être les mêmes sous
+/// verrou. Une autre connexion ne doit jamais prendre la place de la première.
+fn relire_avant_execution(
+    dossier: &std::path::Path,
+    apercu: &Historique,
+    a_faire: &[&Reglage],
+    a_annuler: &[&Reglage],
+) -> Result<(NotesTenues, Historique), RefusAccord> {
+    let notes = tenir_les_notes(dossier).ok_or(RefusAccord::Verrou)?;
+    let h = charger_dans(dossier);
+    for r in a_faire.iter().chain(a_annuler) {
+        let id = r.id.as_ref();
+        if apercu.reglages.get(id) != h.reglages.get(id) {
+            return Err(RefusAccord::Reglages);
+        }
+        if id == DNS
+            && (crate::reseau::wifi_public::tient_le_dns()
+                || (h.reglages.contains_key(DNS) && note_admise(r, &h).is_none()))
+        {
+            return Err(RefusAccord::DnsReserve);
+        }
+    }
+    Ok((notes, h))
+}
+
 /// Montre ce qui va changer, demande l'accord, applique, puis relit l'état de chaque réglage.
 fn confirmer_et_executer(a_faire: &[&Reglage], a_annuler: &[&Reglage]) {
-    for l in a_changer(a_faire, a_annuler, &charger()) {
+    if let Err(e) = apres_accord(a_faire, a_annuler, || Ok(())) {
+        afficher_aligne("  ✖ ", e.message(), 4, "");
+    }
+}
+
+fn apres_accord(
+    a_faire: &[&Reglage],
+    a_annuler: &[&Reglage],
+    verifier: impl FnOnce() -> Result<(), RefusAccord>,
+) -> Result<bool, RefusAccord> {
+    let apercu = charger();
+    let montre = a_changer(a_faire, a_annuler, &apercu);
+    for l in &montre {
         println!("{l}");
     }
     if !demander(tr!(
@@ -641,13 +823,13 @@ fn confirmer_et_executer(a_faire: &[&Reglage], a_annuler: &[&Reglage]) {
     .oui()
     {
         trp!("  Annulé.", "  Cancelled.");
-        return;
+        return Ok(false);
     }
-    // Tenu de la relecture des notes (après la question, qui peut attendre longtemps) jusqu'à leur dernière écriture.
-    let Some(_notes) = tenir_les_notes(&crate::reseau::dossier_local()) else {
-        return;
-    };
-    let mut h = charger();
+    let (_notes, mut h) = relire_avant_execution(&crate::reseau::dossier_local(), &apercu, a_faire, a_annuler)?;
+    if a_changer(a_faire, a_annuler, &h) != montre {
+        return Err(RefusAccord::Apercu);
+    }
+    verifier()?;
     // Ce que chaque changement doit valoir une fois fait, lu avant : la note d'un réglage annulé disparaît avec lui.
     // Une protection ne se défait jamais (`executer_avec`) : rien à comparer, elle n'est jamais dite « en partie ».
     let voulues: Vec<Option<Vec<Valeur>>> = a_faire
@@ -664,8 +846,13 @@ fn confirmer_et_executer(a_faire: &[&Reglage], a_annuler: &[&Reglage]) {
     let deja: Vec<Option<Vec<bool>>> = reglages
         .zip(&voulues)
         .map(|(r, v)| {
-            v.as_ref()
-                .map(|v| r.changements.iter().zip(v).map(|(c, v)| c.lire() == *v).collect())
+            v.as_ref().map(|v| {
+                r.changements
+                    .iter()
+                    .zip(v)
+                    .map(|(c, v)| valeur_confirmee(c, v))
+                    .collect()
+            })
         })
         .collect();
     let (faits, annules) = executer(a_faire, a_annuler, &mut h);
@@ -683,7 +870,7 @@ fn confirmer_et_executer(a_faire: &[&Reglage], a_annuler: &[&Reglage]) {
                 .zip(deja.unwrap_or_default().into_iter().chain(std::iter::repeat(false)))
                 .map(|((c, v), avant)| Relu {
                     avant,
-                    apres: c.lire() == v,
+                    apres: valeur_confirmee(c, &v),
                     texte: crate::ui::affichable(&c.decrire(v.as_deref())),
                 })
                 .collect::<Vec<_>>()
@@ -711,6 +898,7 @@ fn confirmer_et_executer(a_faire: &[&Reglage], a_annuler: &[&Reglage]) {
     }
     let touches: Vec<&Reglage> = a_faire.iter().chain(a_annuler).copied().collect();
     systeme::apres(&touches);
+    Ok(faits.iter().chain(&annules).all(|ok| *ok))
 }
 
 /// Un changement d'un réglage relu : à ce qu'il devait valoir avant de lancer, après, et sa description.
@@ -786,9 +974,16 @@ fn entete(categorie: Categorie) -> Vec<String> {
 /// qu'il protège d'office. `None` s'il ne bloque pas.
 #[cfg(windows)]
 pub fn dossiers_controles() -> Option<Vec<String>> {
-    let e = defender::etat();
-    (e.actif && e.valeur(defender::Pref::DossiersControles).as_deref() == Some("mp:1"))
-        .then(|| e.dossiers_ajoutes().to_vec())
+    dossiers_selon(&defender::etat())
+}
+
+#[cfg(windows)]
+fn dossiers_selon(e: &defender::Etat) -> Option<Vec<String>> {
+    (e.lu
+        && e.actif
+        && e.temps_reel == Some(true)
+        && e.valeur(defender::Pref::DossiersControles).as_deref() == Some("mp:1"))
+    .then(|| e.dossiers_ajoutes().to_vec())
 }
 
 /// Les protections de Defender : l'écran des Options de défense (plan §3.1), qui dit lui-même un Defender passif ou
@@ -980,8 +1175,19 @@ pub fn appliquer_dns(serveurs4: &[&str], serveurs6: &[&str]) -> Result<(), Strin
         );
         return Ok(());
     }
-    confirmer_et_executer(&[&r], &[]);
-    Ok(())
+    let fait = apres_accord(&[&r], &[], || {
+        let maintenant = systeme::dns_principal(serveurs4, serveurs6).map_err(RefusAccord::LectureDns)?;
+        if r.changements.first().is_none_or(|c| c.cible() != maintenant.cible()) {
+            return Err(RefusAccord::Connexion);
+        }
+        Ok(())
+    })
+    .map_err(|e| e.message().to_string())?;
+    if fait && etat(&r) == Etat::Fait {
+        Ok(())
+    } else {
+        Err(tr!("Changement de DNS non confirmé.", "DNS change unconfirmed.").into())
+    }
 }
 
 /// Le DNS protecteur du mode Wi-Fi public (`reseau::wifi_public`), par le même changement que « DNS le plus
@@ -1283,6 +1489,211 @@ mod tests {
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().starts_with(debut))
             .count()
+    }
+
+    #[test]
+    fn note_dns_apparue_entre_apercu_et_accord() {
+        let d = dossier_jetable("dns-simultane");
+        #[cfg(target_os = "linux")]
+        let autre = "0b8c2f4e-1a2b-4c3d-9e8f-001122334455\n|no||no";
+        #[cfg(windows)]
+        let autre = "{0B8C2F4E-1A2B-4C3D-9E8F-001122334455}\n|";
+        let r = reglage_dns(systeme::Changement::dns_note(&autre.replace("4455", "4466")).unwrap());
+        let apercu = charger_dans(&d);
+        assert!(relire_avant_execution(&d, &apercu, &[&r], &[]).is_ok());
+        let mut premier = charger_dans(&d);
+        premier.reglages.insert(
+            DNS.into(),
+            Avant {
+                valeurs: vec![Some(autre.into())],
+                ..Avant::default()
+            },
+        );
+        assert!(sauver_dans(&premier, &d));
+        assert!(matches!(
+            relire_avant_execution(&d, &apercu, &[&r], &[]),
+            Err(RefusAccord::Reglages)
+        ));
+        assert!(matches!(
+            relire_avant_execution(&d, &premier, &[&r], &[]),
+            Err(RefusAccord::DnsReserve)
+        ));
+        assert_eq!(lire_dans(&d).unwrap().0.reglages, premier.reglages);
+    }
+
+    #[test]
+    fn sauvegarde_bloquee_sans_copie_fidele() {
+        let d = dossier_jetable("copie-occupee");
+        let tronque = b"{\"reglages\":";
+        crate::sceau::ecrire_dans(&d, crate::sceau::REGLAGES, tronque).unwrap();
+        let chemin = d.join(crate::sceau::REGLAGES);
+        let empreinte = blake3::hash(tronque).to_hex();
+        let copie = chemin.with_extension(format!("illisible-{}.json", &empreinte[..16]));
+        std::fs::create_dir(&copie).unwrap();
+        let h = charger_dans(&d);
+        assert!(!sauver_dans(&h, &d));
+        assert_eq!(std::fs::read(&chemin).unwrap(), tronque);
+        std::fs::remove_dir(&copie).unwrap();
+        std::fs::write(&copie, b"autre").unwrap();
+        assert!(!sauver_dans(&charger_dans(&d), &d));
+        assert_eq!(std::fs::read(&copie).unwrap(), b"autre");
+        assert_eq!(std::fs::read(&chemin).unwrap(), tronque);
+        std::fs::remove_file(&copie).unwrap();
+        let h = charger_dans(&d);
+        assert_eq!(std::fs::read(&copie).unwrap(), tronque);
+        std::fs::write(&copie, b"remplacee").unwrap();
+        assert!(!sauver_dans(&h, &d));
+        std::fs::write(&copie, tronque).unwrap();
+        assert!(sauver_dans(&charger_dans(&d), &d));
+    }
+
+    #[test]
+    fn historique_supprime_sans_copie_vide() {
+        let d = dossier_jetable("disparu");
+        assert!(sauver_dans(&Historique::default(), &d));
+        std::fs::remove_file(d.join(crate::sceau::REGLAGES)).unwrap();
+        assert!(lire_dans(&d).is_none());
+        assert_eq!(copies(&d, "reglages.falsifie-"), 0);
+    }
+
+    #[test]
+    fn menu_ne_migre_pas_sous_le_verrou_d_un_autre() {
+        let d = dossier_jetable("migration");
+        assert!(sauver_dans(&Historique::default(), &d));
+        let verrou = tenir_les_notes(&d).unwrap();
+        let chemin = d.to_path_buf();
+        std::thread::spawn(move || charger_dans(&chemin)).join().unwrap();
+        assert!(!lire_dans(&d).unwrap().0.jeux_repris);
+        drop(verrou);
+        assert!(charger_dans(&d).jeux_repris);
+        assert!(lire_dans(&d).unwrap().0.jeux_repris);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reglage_essai(changements: Vec<systeme::Changement>) -> Reglage {
+        Reglage {
+            id: "essai".into(),
+            categorie: Categorie::Confort,
+            titre: "Essai".into(),
+            effet: "",
+            prudence: None,
+            recommande: false,
+            changements,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn notes_vides_ou_trop_courtes_refusees_en_entier() {
+        let option = || systeme::Changement::Option {
+            fichier: "/etc/essai",
+            cle: "MODE",
+            cible: "0",
+            defaut: "1",
+        };
+        let r = reglage_essai(vec![option(), option()]);
+        for valeurs in [vec![], vec![Some("2".to_string())]] {
+            let mut h = Historique::default();
+            h.reglages.insert(
+                "essai".into(),
+                Avant {
+                    valeurs,
+                    ..Avant::default()
+                },
+            );
+            assert!(note_admise(&r, &h).is_none());
+            assert_eq!(valeurs_d_avant(&r, &h), [Some("1".into()), Some("1".into())]);
+            assert!(a_changer(&[], &[&r], &h).iter().any(|l| l.contains("note refusée")));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn aucun_retour_confirme_sur_lecture_impossible() {
+        let d = dossier_jetable("absence");
+        let chemin = &*d.join("option").to_string_lossy().into_owned().leak();
+        let option = reglage_essai(vec![systeme::Changement::Option {
+            fichier: chemin,
+            cle: "MODE",
+            cible: "0",
+            defaut: "1",
+        }]);
+        let fichier = reglage_essai(vec![systeme::Changement::Fichier {
+            chemin,
+            contenu: "mode",
+            apres: "",
+        }]);
+        let mut h = Historique::default();
+        h.reglages.insert(
+            "essai".into(),
+            Avant {
+                valeurs: vec![None],
+                ..Avant::default()
+            },
+        );
+        assert!(remis_en_place(&fichier, &h, &[]));
+        std::fs::write(chemin, [0xff]).unwrap();
+        assert!(!remis_en_place(&option, &h, &[]));
+        assert!(!remis_en_place(&fichier, &h, &[]));
+        std::fs::write(chemin, "AUTRE=1\n").unwrap();
+        assert!(remis_en_place(&option, &h, &[]));
+        assert!(!remis_en_place(&fichier, &h, &[]));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn correction_locale(d: &std::path::Path) -> (Reglage, Historique) {
+        use std::os::unix::fs::PermissionsExt;
+        let chemin = d.join("alice");
+        std::fs::write(&chemin, "exemple").unwrap();
+        std::fs::set_permissions(&chemin, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let identite = Some(droits::lire_identifie(&chemin).unwrap().1);
+        let r = reglage_essai(vec![systeme::Changement::Droits { chemin, identite }]);
+        let mut h = Historique::default();
+        h.reglages.insert(
+            "essai".into(),
+            Avant {
+                date: "origine".into(),
+                valeurs: vec![Some("0640".into())],
+                ..Avant::default()
+            },
+        );
+        assert!(sauver_dans(&h, d));
+        (r, h)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nouvel_echec_ne_perd_pas_la_note_d_origine() {
+        let d = dossier_jetable("nouvel-echec");
+        let (r, mut h) = correction_locale(&d);
+        let origine = h.reglages.clone();
+        // Un changement de droits ne sait que remettre, sa cible « ? » n'est pas applicable.
+        let (faits, _, _) = executer_avec(&[&r], &[], &mut h, &[], &d);
+        assert_eq!(faits, [false]);
+        assert_eq!(lire_dans(&d).unwrap().0.reglages, origine);
+        assert_eq!(h.reglages, origine);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn remise_sans_sauvegarde_ne_confirme_pas_le_retrait() {
+        let d = dossier_jetable("retrait-echec");
+        let (r, mut h) = correction_locale(&d);
+        let origine = h.reglages.clone();
+        let (_, remis, _) = executer_avec(&[], &[&r], &mut h, &[], &d.join("alice"));
+        assert_eq!(droits::lire(&d.join("alice")).unwrap(), 0o640);
+        assert_eq!(remis, [false]);
+        assert_eq!(h.reglages, origine);
+        assert_eq!(lire_dans(&d).unwrap().0.reglages, origine);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dossiers_sans_temps_reel_non_proteges() {
+        for (etat, actif) in [("False", false), ("True", true)] {
+            let e = defender::lire_sortie(&format!("mode|Normal\nav|True\ncfa|1\nrtp|{etat}\nprotege|Essai"));
+            assert_eq!(dossiers_selon(&e).is_some(), actif);
+        }
     }
 
     /// Un historique tronqué (coupure pendant l'écriture) n'est pas pris pour vide puis écrasé : il est mis de côté.

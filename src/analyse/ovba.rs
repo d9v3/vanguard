@@ -25,7 +25,7 @@ pub(crate) enum Defaut {
     EnTete,
     /// Une copie qui désigne avant le début du morceau, ou un morceau qui donnerait plus de 4 096 octets.
     Copie,
-    /// Un jeton ou un morceau brut coupé par la fin des données.
+    /// Un jeton ou un morceau coupé par la fin des données.
     Tronque,
     /// La borne de l'appelant atteinte.
     Limite,
@@ -87,8 +87,9 @@ fn boucle(c: &[u8], limite: usize, sortie: &mut Vec<u8>) -> Result<(), Defaut> {
         }
         let compresse = en_tete & 0x8000 != 0;
         let debut_sortie = sortie.len();
-        // Le morceau, coupé par la fin des données.
-        let fin = debut_morceau.saturating_add(taille).min(c.len());
+        // Lire le préfixe disponible même si le morceau annoncé dépasse le flux.
+        let fin_annoncee = debut_morceau.checked_add(taille).ok_or(Defaut::Tronque)?;
+        let fin = fin_annoncee.min(c.len());
         // Après l'en-tête, qui vient d'être lu.
         pos = debut_morceau.checked_add(2).ok_or(Defaut::EnTete)?;
         if !compresse {
@@ -163,6 +164,10 @@ fn boucle(c: &[u8], limite: usize, sortie: &mut Vec<u8>) -> Result<(), Defaut> {
             if donne(sortie, debut_sortie) > MORCEAU {
                 return Err(Defaut::Copie);
             }
+        }
+        // Une coupure entre deux jetons complets ne se voit pas pendant leur lecture.
+        if fin < fin_annoncee {
+            return Err(Defaut::Tronque);
         }
         pos = fin;
     }
@@ -259,6 +264,14 @@ mod tests {
             (lu.defaut, lu.contenu.as_slice()),
             (None, &b"abcdefghijklmnopqrstuv."[..])
         );
+        // Une coupure entre deux littéraux laisse des jetons entiers mais un morceau incomplet.
+        for fin in (3..sans_copie.len()).rev() {
+            let coupe = decompresser(&sans_copie[..fin], 1 << 16);
+            assert_eq!(coupe.defaut, Some(Defaut::Tronque), "fin {fin}");
+            assert!(lu.contenu.starts_with(&coupe.contenu));
+        }
+        let sans_point = decompresser(&sans_copie[..sans_copie.len() - 1], 1 << 16);
+        assert_eq!(sans_point.contenu, b"abcdefghijklmnopqrstuv");
         let normal = [
             0x01, 0x2F, 0xB0, 0x00, 0x23, 0x61, 0x61, 0x61, 0x62, 0x63, 0x64, 0x65, 0x82, 0x66, 0x00, 0x70, 0x61, 0x67,
             0x68, 0x69, 0x6A, 0x01, 0x38, 0x08, 0x61, 0x6B, 0x6C, 0x00, 0x20, 0x6D, 0x6E, 0x6F, 0x70, 0x06, 0x71, 0x02,

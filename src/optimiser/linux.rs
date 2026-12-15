@@ -367,7 +367,7 @@ fn resume_entree(texte: &str) -> String {
 }
 
 /// La valeur d'une clé du groupe [Desktop Entry] d'un fichier .desktop.
-fn champ<'a>(texte: &'a str, cle: &str) -> Option<&'a str> {
+pub(crate) fn champ<'a>(texte: &'a str, cle: &str) -> Option<&'a str> {
     let mut dans_entree = false;
     for l in texte.lines() {
         let l = l.trim();

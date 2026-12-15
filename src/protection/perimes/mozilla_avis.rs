@@ -5,7 +5,7 @@
 //!
 //! Deux formats, lus sans bibliothèque YAML : les `.yml` (depuis 2017) et l'en-tête des `.md` (avant). Seuls
 //! comptent `fixed_in` (une liste, par avis et non par CVE) et les CVE : clés de `advisories` dans un `.yml`, cherchées
-//! dans le texte d'un `.md`. Une même CVE est souvent dans plusieurs avis (Firefox, Thunderbird) : les correctifs se
+//! dans le corps d'un `.md`. Une même CVE est souvent dans plusieurs avis (Firefox, Thunderbird) : les correctifs se
 //! réunissent. Seuls « Firefox N » et « Firefox ESR N » comptent ; « Firefox OS », « Firefox for iOS », Thunderbird,
 //! jamais.
 //!
@@ -127,7 +127,7 @@ fn ajouter_cve(cves: &mut Vec<String>, cve: &str) {
 
 /// Les lignes d'un en-tête YAML qui comptent : clés de premier niveau ; éléments `- …` de `fixed_in`, à n'importe
 /// quel retrait ; dans `advisories`, les clés à deux espaces de la forme `CVE-…:`. Tout le reste est ignoré.
-fn lire_entete(lignes: &[&str], avis: &mut Avis) {
+fn lire_entete(lignes: &[&str], avis: &mut Avis, format: Format) {
     let mut cle = "";
     for ligne in lignes {
         if ligne.len() > LIGNE_MAX {
@@ -152,7 +152,7 @@ fn lire_entete(lignes: &[&str], avis: &mut Avis) {
                     }
                 }
             }
-            "advisories" => {
+            "advisories" if format == Format::Yml => {
                 if let Some(reste) = ligne.strip_prefix("  ")
                     && !reste.starts_with(' ')
                     && let Some(cve) = reste.trim_end().strip_suffix(':')
@@ -199,7 +199,7 @@ pub(crate) fn avis(nom: &str, octets: &[u8]) -> Option<Avis> {
     }
     let mut a = Avis::default();
     match format(nom)? {
-        Format::Yml => lire_entete(&lignes, &mut a),
+        Format::Yml => lire_entete(&lignes, &mut a, Format::Yml),
         Format::Md => {
             // L'en-tête entre deux lignes « --- », puis le corps où les CVE sont citées.
             if lignes.first().map(|l| l.trim_end()) != Some("---") {
@@ -210,8 +210,13 @@ pub(crate) fn avis(nom: &str, octets: &[u8]) -> Option<Avis> {
                 .skip(1)
                 .position(|l| l.trim_end() == "---")?
                 .checked_add(1)?;
-            lire_entete(lignes.get(1..fin)?, &mut a);
-            cves_du_texte(texte, &mut a.cves);
+            lire_entete(lignes.get(1..fin)?, &mut a, Format::Md);
+            for ligne in lignes.get(fin.checked_add(1)?..)? {
+                cves_du_texte(ligne, &mut a.cves);
+                if a.cves.len() == CVE_PAR_AVIS {
+                    break;
+                }
+            }
         }
     }
     let utile = !a.cves.is_empty() && (!a.firefox.is_empty() || !a.esr.is_empty());
@@ -255,8 +260,7 @@ pub(crate) enum BrancheFx {
     Release,
     /// ESR de ce majeur.
     Esr(u32),
-    /// Pas sue (ni `channel-prefs.js`, ni la liste des ESR de Mozilla) : antérieure seulement si elle l'est pour
-    /// les deux.
+    /// Sans canal ni liste des ESR de Mozilla, il faut l'accord des deux branches pour conclure.
     Inconnue,
 }
 
@@ -287,8 +291,9 @@ fn jugement_esr(c: &Correctifs, v: Version, majeur: u32) -> Jugement {
             Jugement::Corrigee
         };
     }
-    // Corrigée dans un Firefox dont le majeur ne dépasse pas celui de la branche : la branche est née corrigée.
-    if c.firefox.iter().any(|z| z.majeur() <= majeur) {
+    // Un correctif antérieur à la naissance de la branche est acquis. Pour le même
+    // majeur, un correctif de la version courante ne prouve rien sur le canal ESR.
+    if c.firefox.iter().any(|z| z.majeur() < majeur) {
         return Jugement::Corrigee;
     }
     Jugement::Inconnu
@@ -304,7 +309,7 @@ pub(crate) fn juger(index: &Index, cve: &str, v: Version, branche: BrancheFx) ->
         BrancheFx::Esr(m) => jugement_esr(c, v, m),
         BrancheFx::Inconnue => match (jugement_release(c, v), jugement_esr(c, v, v.majeur())) {
             (Jugement::Anterieure(z), Jugement::Anterieure(_)) => Jugement::Anterieure(z),
-            (Jugement::Corrigee, _) | (_, Jugement::Corrigee) => Jugement::Corrigee,
+            (Jugement::Corrigee, Jugement::Corrigee) => Jugement::Corrigee,
             _ => Jugement::Inconnu,
         },
     }
@@ -412,13 +417,56 @@ XCVE-2015-1111.</p>
             juger(&index, cve, v("115.16.0"), Inconnue),
             Jugement::Anterieure(v("131.0.2"))
         );
-        assert_eq!(juger(&index, cve, v("115.17"), Inconnue), Jugement::Corrigee);
+        // Sans canal ni liste, la branche courante et ESR doivent donner la même réponse.
+        assert_eq!(juger(&index, cve, v("115.17"), Esr(115)), Jugement::Corrigee);
+        assert_eq!(
+            juger(&index, cve, v("115.17"), Release),
+            Jugement::Anterieure(v("131.0.2"))
+        );
+        assert_eq!(juger(&index, cve, v("115.17"), Inconnue), Jugement::Inconnu);
+        assert_eq!(juger(&index, cve, v("140.1"), Inconnue), Jugement::Corrigee);
         assert_eq!(juger(&index, cve, v("102.1"), Inconnue), Jugement::Inconnu);
         assert_eq!(juger(&index, "CVE-2000-0001", v("1.0"), Release), Jugement::Inconnu);
         // Corrigée seulement en ESR : rien à dire d'une version release.
         let mut seule = Index::default();
         seule.ajouter(&avis("d.yml", YML.replace("- Firefox 131.0.2\n", "").as_bytes()).unwrap());
         assert_eq!(juger(&seule, cve, v("100.0"), Release), Jugement::Inconnu);
+    }
+
+    #[test]
+    fn esr_du_meme_majeur_sans_avis_propre() {
+        use BrancheFx::*;
+        let cve = "CVE-2099-9680";
+        let mut index = Index::default();
+        index.ajouter(&avis("a.yml", YML.as_bytes()).unwrap());
+        assert_eq!(juger(&index, cve, v("131.0"), Esr(131)), Jugement::Inconnu);
+        assert_eq!(juger(&index, cve, v("131.0.2"), Esr(131)), Jugement::Inconnu);
+        assert_eq!(juger(&index, cve, v("131.0.2"), Inconnue), Jugement::Inconnu);
+        assert_eq!(juger(&index, cve, v("132.0"), Esr(132)), Jugement::Corrigee);
+    }
+
+    #[test]
+    fn correctif_esr_seul_et_branche_indeterminee() {
+        use BrancheFx::*;
+        let cve = "CVE-2099-9680";
+        let mut index = Index::default();
+        let sans_release = YML.replace("- Firefox 131.0.2\n", "");
+        index.ajouter(&avis("seul.yml", sans_release.as_bytes()).unwrap());
+        assert_eq!(juger(&index, cve, v("115.17"), Esr(115)), Jugement::Corrigee);
+        assert_eq!(juger(&index, cve, v("115.17"), Inconnue), Jugement::Inconnu);
+    }
+
+    #[test]
+    fn markdown_seul_le_corps_nomme_les_failles() {
+        let entete = "---\n# CVE-2099-1234\nfixed_in:\n  - Firefox 51.0\nadvisories:\n  CVE-2099-1235:\n---\n";
+        for fin in ["\n", "\r\n"] {
+            let debut = entete.replace('\n', fin);
+            assert_eq!(avis("test.md", debut.as_bytes()), None);
+            let texte = format!("{debut}CVE-2099-1236{fin}CVE-2099-1237");
+            let a = avis("test.md", texte.as_bytes()).unwrap();
+            assert_eq!(a.cves, ["CVE-2099-1236", "CVE-2099-1237"]);
+            assert_eq!(a.firefox, [v("51.0")]);
+        }
     }
 
     /// Une archive hostile : 10 000 avis, la même CVE, 64 versions différentes chacun. La fusion reste linéaire et

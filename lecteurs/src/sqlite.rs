@@ -220,8 +220,10 @@ pub fn compter_lignes(octets: &[u8], table: &str) -> Option<usize> {
     if db.reserve >= db.page {
         return None;
     }
-    let racine = db.racine_de(table, 1, 0, &mut std::collections::HashSet::new())?;
-    db.compter(racine, 0, &mut std::collections::HashSet::new())
+    // Une page déjà lue dans le catalogue ne peut pas appartenir aussi à la table.
+    let mut vues = std::collections::HashSet::new();
+    let racine = db.racine_de(table, 1, 0, &mut vues)?;
+    db.compter(racine, 0, &mut vues)
 }
 
 // ───────────────────────────── Lire des colonnes ─────────────────────────────
@@ -285,14 +287,16 @@ mod colonnes {
     }
 
     /// Les valeurs d'un enregistrement : un en-tête (sa taille, puis le type de série de chaque colonne), puis les
-    /// colonnes à la suite. `None` : type inconnu (10, 11) ou enregistrement plus court que son en-tête.
-    fn valeurs(charge: &[u8]) -> Option<Vec<Valeur>> {
+    /// colonnes à la suite. `None` : budget épuisé, type inconnu (10, 11) ou en-tête tronqué.
+    fn valeurs(charge: &[u8], restantes: &mut usize) -> Option<Vec<Valeur>> {
         let (taille_entete, l) = varint(charge)?;
         let taille_entete = usize::try_from(taille_entete).ok()?;
         let entete = charge.get(..taille_entete)?;
         let mut types = Vec::new();
         let mut i = l;
         while i < taille_entete {
+            // Refuser la ligne avant de construire ses valeurs, même si toutes sont nulles.
+            *restantes = restantes.checked_sub(1)?;
             let (t, n) = varint(entete.get(i..)?)?;
             types.push(t);
             i = i.checked_add(n)?;
@@ -418,7 +422,7 @@ mod colonnes {
         /// Toutes les lignes de l'arbre d'une table, à partir de sa page racine : (rowid, valeurs). Une page déjà vue, un
         /// arbre de plus de 20 niveaux, plus de `LIGNES_MAX` lignes, plus d'octets de charge que `budget` ou plus de
         /// valeurs que `valeurs_max` : refusé (`None`), comme dans `compter`.
-        fn parcourir(
+        pub(super) fn parcourir(
             &self,
             racine: u32,
             profondeur: usize,
@@ -444,8 +448,7 @@ mod colonnes {
                         // le fichier vient de cellules ou de pages de débordement partagées, donc d'un fichier
                         // fabriqué (des Go recopiés, puis un arrêt net faute de mémoire).
                         *budget = budget.checked_sub(charge.len())?;
-                        let v = valeurs(&charge)?;
-                        *valeurs_max = valeurs_max.checked_sub(v.len())?;
+                        let v = valeurs(&charge, valeurs_max)?;
                         lignes.push((rowid, v));
                     }
                 }
@@ -471,15 +474,10 @@ mod colonnes {
             return None;
         }
         // sqlite_master (page 1) : type, name, tbl_name, rootpage, sql.
+        // Comme pour le comptage, garder les pages du catalogue parmi les pages déjà vues.
+        let mut vues = HashSet::new();
         let mut master = Vec::new();
-        db.parcourir(
-            1,
-            0,
-            &mut HashSet::new(),
-            &mut octets.len(),
-            &mut { VALEURS_MAX },
-            &mut master,
-        )?;
+        db.parcourir(1, 0, &mut vues, &mut octets.len(), &mut { VALEURS_MAX }, &mut master)?;
         let (racine, sql) = master.iter().find_map(|(_, v)| match v.as_slice() {
             [
                 Valeur::Texte(genre),
@@ -491,10 +489,6 @@ mod colonnes {
             ] if genre == "table" && nom.eq_ignore_ascii_case(table) => Some((u32::try_from(*r).ok()?, sql.clone())),
             _ => None,
         })?;
-        // La page 1 est celle de sqlite_master : une table qui y renvoie ferait relire le même arbre.
-        if racine < 2 {
-            return None;
-        }
         drop(master);
         let schema = colonnes_de(&sql)?;
         let places: Vec<Option<(usize, bool)>> = colonnes
@@ -511,7 +505,7 @@ mod colonnes {
         db.parcourir(
             racine,
             0,
-            &mut HashSet::new(),
+            &mut vues,
             &mut octets.len(),
             &mut { VALEURS_MAX },
             &mut brutes,
@@ -789,8 +783,44 @@ mod tests {
             lignes(&base_a_nuls(2, 2), "access", &["service"]).map(|l| l.len()),
             Some(2)
         );
-        // Une table qui renvoie à la page 1 ferait relire sqlite_master comme si c'était elle : refusé.
-        assert!(lignes(&base_a_nuls(1, 2), "access", &["service"]).is_none());
+    }
+
+    #[test]
+    fn catalogue_jamais_compte_comme_table() {
+        for racine in [0, 1] {
+            let base = base_a_nuls(racine, 2);
+            assert_eq!(lignes(&base, "access", &["service"]), None);
+            assert_eq!(compter_lignes(&base, "access"), None);
+        }
+        let mut base = base_a_nuls(2, 2);
+        assert_eq!(compter_lignes(&base, "access"), Some(2));
+        // Même refus si le renvoi au catalogue passe par la dernière branche de l'arbre.
+        base[65_536 + 8..65_536 + 12].copy_from_slice(&1u32.to_be_bytes());
+        assert_eq!(compter_lignes(&base, "access"), None);
+        assert_eq!(lignes(&base, "access", &["service"]), None);
+    }
+
+    #[test]
+    fn budget_debite_des_les_types_de_la_seconde_ligne() {
+        let base = base_a_nuls(2, 2);
+        let db = Sqlite::ouvrir(&base).unwrap();
+        // Deux lignes de 64 997 valeurs nulles. Il reste assez d'octets dans les deux cas.
+        for manque in [0, 1] {
+            let mut reste = 2 * 64_997 - manque;
+            let mut lignes = Vec::new();
+            let resultat = db.parcourir(
+                2,
+                0,
+                &mut std::collections::HashSet::new(),
+                &mut base.len(),
+                &mut reste,
+                &mut lignes,
+            );
+            assert_eq!(resultat.is_some(), manque == 0);
+            assert_eq!(lignes.len(), 2 - manque);
+            // Un débit en bloc après décodage laisserait 64 996 places en cas de refus.
+            assert_eq!(reste, 0);
+        }
     }
 
     #[test]

@@ -89,6 +89,10 @@ struct Tete {
     ancre: String,
     #[serde(default)]
     clos: BTreeMap<String, Clos>,
+    /// Avant d'enlever un préfixe de mois clos, sceller chaque mois à retirer et l'ancre qui
+    /// lui succède. Un arrêt au milieu ne permet de reprendre que les retraits annoncés, dans l'ordre.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    elagage: Vec<(String, String)>,
     /// Ce qu'une écriture va ajouter, scellé AVANT l'ajout : un arrêt entre l'ajout et la tête qui le suit laisse une
     /// fin que seule cette annonce couvre. Sans elle, une fin en plus de la tête n'est pas de Vanguard : un programme
     /// du compte qui ajoutait ses lignes sans toucher la tête les voyait reprises comme les nôtres à l'écriture
@@ -246,18 +250,22 @@ fn nom_de_segment(nom: &str) -> Option<&str> {
 }
 
 /// Les segments présents, du plus ancien au plus récent : (mois, chemin).
-fn segments(rep: &Path) -> Vec<(String, PathBuf)> {
-    let mut s: Vec<(String, PathBuf)> = std::fs::read_dir(rep)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let nom = e.file_name().to_string_lossy().into_owned();
-            Some((nom_de_segment(&nom)?.to_string(), e.path()))
-        })
-        .collect();
+fn segments(rep: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
+    match std::fs::symlink_metadata(rep) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+        Ok(m) if m.is_dir() && !crate::machine::vidage::est_lien(&m) => {}
+        Ok(_) => return Err(std::io::ErrorKind::NotADirectory.into()),
+    }
+    let mut s = Vec::new();
+    for entree in std::fs::read_dir(rep)? {
+        let e = entree?;
+        if let Some(mois) = nom_de_segment(&e.file_name().to_string_lossy()) {
+            s.push((mois.to_string(), e.path()));
+        }
+    }
     s.sort();
-    s
+    Ok(s)
 }
 
 /// Les segments lus, les mois écartés, les mois posés après le plafond.
@@ -430,8 +438,8 @@ const SCEAUX_D_AVANT: &str = "sceaux d'avant pas encore réécrits / earlier sea
 
 const TETE_FALSIFIEE: &str = "tête changée hors de Vanguard / head changed outside Vanguard";
 
-/// Ajoute un segment à la fin d'un fichier, sans suivre de lien, réservé à son compte.
-fn ajouter(chemin: &Path, octets: &[u8]) -> std::io::Result<()> {
+/// Ouvre un fichier pour ajout, sans suivre de lien, réservé à son compte.
+fn ouvrir_ajout(chemin: &Path) -> std::io::Result<std::fs::File> {
     let mut o = std::fs::OpenOptions::new();
     o.create(true).append(true);
     // Ni lien suivi, ni tube attendu : un tube posé à la place du compte des perdus figeait open() sans lecteur.
@@ -440,10 +448,25 @@ fn ajouter(chemin: &Path, octets: &[u8]) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let mut f = o.open(chemin)?;
-    if !f.metadata()?.file_type().is_file() {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        o.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+        if chemin.file_name().is_some_and(|nom| nom == PERDUS) {
+            // FILE_SHARE_READ | FILE_SHARE_WRITE : le compteur ouvert ne peut être renommé.
+            o.share_mode(0x3);
+        }
+    }
+    let f = o.open(chemin)?;
+    let m = f.metadata()?;
+    if !m.is_file() || crate::machine::vidage::est_lien(&m) {
         return Err(std::io::Error::other("pas un simple fichier / not a plain file"));
     }
+    Ok(f)
+}
+
+fn ajouter(chemin: &Path, octets: &[u8]) -> std::io::Result<()> {
+    let mut f = ouvrir_ajout(chemin)?;
     // Un seul write : deux écrivains ne s'entrelacent pas, même une version d'avant qui écrivait sans le verrou.
     f.write_all(octets)?;
     f.sync_data()
@@ -473,6 +496,7 @@ type Autre = fn(&Path, &[PathBuf], u8);
 #[cfg(test)]
 thread_local! {
     static ARRET_APRES_AJOUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ARRET_APRES_ELAGAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     // Un autre processus qui perd des événements pendant l'écriture : juste après la lecture des comptes (1), puis
     // juste avant leur effacement (2).
     static PENDANT_LES_PERDUS: std::cell::Cell<Option<Autre>> = const { std::cell::Cell::new(None) };
@@ -522,7 +546,7 @@ fn ecrire_dans(
         }
         _ => mois_de(maintenant),
     };
-    let presents: Vec<(String, PathBuf)> = segments(&rep).into_iter().filter(|(m, _)| *m <= plafond).collect();
+    let presents: Vec<(String, PathBuf)> = segments(&rep)?.into_iter().filter(|(m, _)| *m <= plafond).collect();
     let (dernier, octets) = match presents.last() {
         Some((m, chemin)) => (Some(m.clone()), crate::socle::lire_ordinaire(chemin, SEGMENT_MAX)?),
         None => (None, Vec::new()),
@@ -538,7 +562,7 @@ fn ecrire_dans(
     let (mut tete, rupture) = juger_la_tete(lue, &presents, dernier.as_deref(), &reelles, fin_reelle.as_deref());
 
     let mut a_ecrire = evenements_a_ecrire(rupture, &tete, evs);
-    // Le compte pris à part avant d'être lu : un processus qui en perd d'autres pendant cette écriture (sans verrou)
+    // Le compte pris à part avant d'être lu : un processus qui en perd d'autres pendant cette écriture
     // les ajoute à un nouveau compte, que l'effacement qui suit ne touche pas.
     let pris = prendre_perdus(dossier);
     let perdus = compter_perdus(&pris);
@@ -591,7 +615,7 @@ fn ecrire_dans(
     // Le mois en cours n'est jamais élagué : sans cette borne, un segment au-delà de ce que la lecture accepte ne
     // se relirait plus, et tout le mois (ses alertes comprises) disparaîtrait des lectures. Le refus, lui, va au
     // journal des erreurs par `noter`.
-    let deja = if n_courant == 0 {
+    let deja = if clos_ici.is_some() {
         0
     } else {
         u64::try_from(octets.len()).unwrap_or(u64::MAX)
@@ -619,14 +643,7 @@ fn ecrire_dans(
     // ici (il l'avait ouvert juste avant) n'est pas perdu : remis au compte suivant. Avant la seconde tête : une
     // erreur sur elle (`ApresAjout`) n'est jamais remise, rien de ce qui est écrit ici ne se redit.
     if let Some(n) = perdus {
-        let apres = compter_perdus(&pris).unwrap_or(n);
-        #[cfg(test)]
-        if let Some(autre) = PENDANT_LES_PERDUS.with(std::cell::Cell::get) {
-            autre(dossier, &pris, 2);
-        }
-        for f in &pris {
-            let _ = std::fs::remove_file(f);
-        }
+        let apres = solder_perdus(&pris);
         if apres > n {
             noter_perdus(dossier, usize::try_from(apres.saturating_sub(n)).unwrap_or(usize::MAX));
         }
@@ -650,7 +667,12 @@ fn ecrire_dans(
     tete.segment.clone_from(&mois);
     tete.lignes = n_courant;
     tete.derniere = precedent;
-    garder(&rep, &mois, &maintenant.format("%Y-%m").to_string(), &mut tete);
+    garder(dossier, &mois, &maintenant.format("%Y-%m").to_string(), &mut tete)
+        .map_err(|e| std::io::Error::other(ApresAjout(e)))?;
+    #[cfg(test)]
+    if ARRET_APRES_ELAGAGE.with(std::cell::Cell::get) {
+        return Ok(());
+    }
     // L'ajout est fait : un échec ici (les sceaux tenus ailleurs) laisse la fin annoncée, reprise sans rupture à
     // l'écriture suivante. Jamais rendu comme un verrou occupé : rien de ce qui est écrit ne doit être remis.
     crate::sceau::ecrire_dans(
@@ -672,7 +694,12 @@ fn juger_la_tete(
 ) -> (Tete, Option<(String, String)>) {
     let mut rupture = None;
     let mut tete = match lue {
-        TeteLue::Lue(mut t, _) => {
+        TeteLue::Lue(mut t, adoptee) => {
+            if adoptee {
+                t.elagage.clear();
+            } else {
+                reprendre_elagage(&mut t, presents);
+            }
             // Ce qui est là est jugé avant d'écrire : seule la fin de la tête, ou celle qu'elle annonçait, est de
             // Vanguard. Toute autre (des lignes ajoutées sans toucher la tête, une fin retirée) est une rupture
             // notée, et la tête repart du disque sans rien adopter en silence.
@@ -786,8 +813,8 @@ fn evenements_a_ecrire(rupture: Option<(String, String)>, tete: &Tete, evs: Vec<
 }
 
 /// Les événements perdus faute d'avoir pu les écrire (le verrou du journal ou des sceaux tenu ailleurs jusqu'à la fin
-/// du processus, des différés abandonnés au-delà de `DIFFERES_MAX`) : comptés à part, sans verrou ni sceau (ce qui les
-/// a perdus les refuserait aussi), puis dits dans la chaîne, comme une rupture, à la prochaine écriture. Sans cela,
+/// du processus, des différés abandonnés au-delà de `DIFFERES_MAX`) : comptés à part, sans sceau, avec un verrou
+/// indépendant du journal, puis dits dans la chaîne, comme une rupture, à la prochaine écriture. Sans cela,
 /// une fois le verrou rendu, plus rien ne disait qu'il manquait des événements. Un processus tué, lui, perd ses
 /// différés sans rien compter.
 pub(crate) const PERDUS: &str = "evenements.perdus";
@@ -800,6 +827,36 @@ const PERDUS_ATTENDU: &str = "événements notés / events noted";
 /// ne se lit plus (`compter_perdus`) : la rupture dit « des » événements perdus, sans nombre faux.
 const PERDUS_MAX: u64 = 1 << 20;
 
+/// Le verrou du journal peut déjà être occupé. Sur Unix, le compteur lui-même reste verrouillé
+/// partagé jusqu'à la fin de l'ajout. Si la prise a gagné entre l'ouverture et le verrou, rouvrir
+/// le nom courant. Sur Windows, l'ouverture interdit déjà le renommage pendant l'écriture.
+fn ouvrir_compte(chemin: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(not(unix))]
+    return ouvrir_ajout(chemin);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        for _ in 0..10 {
+            let f = ouvrir_ajout(chemin)?;
+            match f.try_lock_shared() {
+                Ok(()) => {
+                    let ouvert = f.metadata()?;
+                    match std::fs::symlink_metadata(chemin) {
+                        Ok(nom) if (nom.dev(), nom.ino()) == (ouvert.dev(), ouvert.ino()) => return Ok(f),
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                        _ => {}
+                    }
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {}
+                Err(std::fs::TryLockError::Error(e)) => return Err(e),
+            }
+            drop(f);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        Err(std::io::ErrorKind::WouldBlock.into())
+    }
+}
+
 /// Compte `n` événements perdus, à dire à la prochaine écriture (`PERDUS`).
 fn noter_perdus(dossier: &Path, n: usize) {
     if n == 0
@@ -811,7 +868,14 @@ fn noter_perdus(dossier: &Path, n: usize) {
         return;
     }
     let ligne = format!("{} {n}\n", chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ"));
-    if let Err(e) = ajouter(&dossier.join(PERDUS), ligne.as_bytes()) {
+    let ecrit = ouvrir_compte(&dossier.join(PERDUS)).and_then(|mut f| {
+        if f.metadata()?.len() < PERDUS_MAX {
+            f.write_all(ligne.as_bytes())?;
+            f.sync_data()?;
+        }
+        Ok(())
+    });
+    if let Err(e) = ecrit {
         super::Echec::io("evenements/perdus", &e).journaliser();
     }
 }
@@ -833,15 +897,55 @@ fn perdus_pris(dossier: &Path) -> Vec<PathBuf> {
 
 /// Sous le verrou du journal : le compte en cours renommé à un nom à soi, puis tous les comptes pris (ceux d'une
 /// écriture arrêtée en route compris). Les lire et les effacer ensuite ne touche plus un compte que d'autres
-/// continuent d'écrire, sans verrou : avant, ce qui y était ajouté entre la lecture et l'effacement se perdait.
+/// continuent d'écrire. S'il est en service, il attend la prochaine prise, sans bloquer le journal.
 fn prendre_perdus(dossier: &Path) -> Vec<PathBuf> {
     let a_soi = dossier.join(format!(
         "{PERDUS}.{}-{}",
         std::process::id(),
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
     ));
-    let _ = std::fs::rename(dossier.join(PERDUS), a_soi);
+    if let Ok(_libre) = crate::socle::Verrou::sonder(dossier, PERDUS, std::time::Duration::ZERO) {
+        let _ = std::fs::rename(dossier.join(PERDUS), a_soi);
+    }
     perdus_pris(dossier)
+}
+
+fn pertes_lues(octets: &[u8]) -> u64 {
+    String::from_utf8_lossy(octets)
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+        .fold(0u64, u64::saturating_add)
+}
+
+/// Les nouvelles écritures passent par `ouvrir_compte`. Une ancienne version peut encore avoir
+/// la poignée du fichier renommé : garder la nôtre pour lire jusqu'au bout après le retrait du nom.
+/// raccourci : la lecture finale ne peut pas rattraper une écriture encore plus tardive par une
+/// ancienne version. Retirer cette précaution quand toutes les versions prennent le verrou.
+fn solder_perdus(pris: &[PathBuf]) -> u64 {
+    use std::io::Read as _;
+    let mut total = 0u64;
+    for chemin in pris {
+        let Ok((f, _)) = crate::socle::ouvrir_ordinaire(chemin, PERDUS_MAX - 1) else {
+            // Le compte plein ou illisible a déjà été rapporté sans nombre.
+            let _ = std::fs::remove_file(chemin);
+            continue;
+        };
+        let mut entree = f.take(PERDUS_MAX);
+        let mut octets = Vec::new();
+        if entree.read_to_end(&mut octets).is_err() {
+            continue;
+        }
+        #[cfg(test)]
+        if let Some(autre) = PENDANT_LES_PERDUS.with(std::cell::Cell::get)
+            && let Some(dossier) = chemin.parent()
+        {
+            autre(dossier, pris, 2);
+        }
+        if std::fs::remove_file(chemin).is_ok() && entree.read_to_end(&mut octets).is_ok() {
+            total = total.saturating_add(pertes_lues(&octets));
+        }
+    }
+    total
 }
 
 /// Le total de ces comptes (`None` : aucun). Là mais illisible : 0, « des ».
@@ -849,10 +953,7 @@ fn compter_perdus(fichiers: &[PathBuf]) -> Option<u64> {
     let mut total = None;
     for f in fichiers {
         let n = match crate::socle::lire_ordinaire(f, PERDUS_MAX - 1) {
-            Ok(o) => String::from_utf8_lossy(&o)
-                .lines()
-                .filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
-                .fold(0u64, u64::saturating_add),
+            Ok(o) => pertes_lues(&o),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => 0,
         };
@@ -914,16 +1015,28 @@ fn apres_ajout(e: &std::io::Error) -> bool {
     matches!(e.get_ref(), Some(i) if i.is::<ApresAjout>())
 }
 
+/// Un retrait manquant en dehors du préfixe annoncé reste à juger par `relire`. La tête ne fournit
+/// aucun chemin à effacer. Même un plan en attente n'autorise pas à passer un mois encore présent.
+fn reprendre_elagage(tete: &mut Tete, presents: &[(String, PathBuf)]) {
+    for (mois, ancre) in std::mem::take(&mut tete.elagage) {
+        if tete.clos.keys().next() != Some(&mois) || presents.iter().any(|(m, _)| m == &mois) {
+            break;
+        }
+        tete.clos.remove(&mois);
+        tete.ancre = ancre;
+    }
+}
+
 /// Retire les mois de plus de 13 mois, puis les plus vieux tant que le tout dépasse 20 Mo (jamais le mois en cours),
 /// et retient l'ancre du plus ancien gardé. `courant` : le mois de l'horloge, jamais après `mois`.
-fn garder(rep: &Path, mois: &str, courant: &str, tete: &mut Tete) {
+fn garder(dossier: &Path, mois: &str, courant: &str, tete: &mut Tete) -> std::io::Result<()> {
     // Les mois posés après celui qu'on écrit ne sont ni comptés ni retirés : un faux de 40 Mo au nom de 2099 ferait
     // sinon partir tous les vrais mois d'avant, pour la limite de taille.
-    let mut presents: Vec<(String, PathBuf, u64)> = segments(rep)
+    let presents: Vec<(String, PathBuf, u64)> = segments(&dossier.join(DOSSIER))?
         .into_iter()
         .filter(|(m, _)| m.as_str() <= mois)
         .map(|(m, c)| {
-            let t = std::fs::metadata(&c).map_or(0, |x| x.len());
+            let t = std::fs::symlink_metadata(&c).map_or(0, |x| x.len());
             (m, c, t)
         })
         .collect();
@@ -939,27 +1052,32 @@ fn garder(rep: &Path, mois: &str, courant: &str, tete: &mut Tete) {
         .filter(|s| s.as_str() < mois)
         .unwrap_or_else(|| mois.to_string());
     let limite = plus_ancien_garde(repere.as_str().min(courant));
-    let mut total: u64 = presents.iter().map(|p| p.2).sum();
-    let mut retire = false;
-    while let Some((m, c, t)) = presents.first().cloned() {
-        if m == mois || (m >= limite && total <= OCTETS_GARDES) {
+    let mut total = presents.iter().map(|p| p.2).fold(0u64, u64::saturating_add);
+    for ((m, chemin, taille), (attendu, clos)) in presents.iter().zip(&tete.clos) {
+        if m != attendu || m == mois || (m >= &limite && total <= OCTETS_GARDES) {
             break;
         }
-        if std::fs::remove_file(&c).is_err() {
+        // L'ancre vient de la fin vérifiée du mois retiré, jamais d'une ligne modifiée du suivant.
+        let octets = crate::socle::lire_ordinaire(chemin, SEGMENT_MAX)?;
+        if empreinte_segment(&octets) != clos.empreinte {
             break;
         }
+        let Some(fin) = lignes(&octets).last().map(|l| empreinte_ligne(l)) else {
+            break;
+        };
+        tete.elagage.push((m.clone(), fin));
+        total = total.saturating_sub(*taille);
+    }
+    if tete.elagage.is_empty() {
+        return Ok(());
+    }
+    crate::sceau::ecrire_dans(dossier, TETE, &serde_json::to_vec(tete).map_err(std::io::Error::other)?)?;
+    for ((_, chemin, _), (m, ancre)) in presents.iter().zip(std::mem::take(&mut tete.elagage)) {
+        std::fs::remove_file(chemin)?;
         tete.clos.remove(&m);
-        total = total.saturating_sub(t);
-        presents.remove(0);
-        retire = true;
+        tete.ancre = ancre;
     }
-    if retire {
-        tete.ancre = presents
-            .first()
-            .and_then(|(_, c, _)| crate::socle::lire_ordinaire(c, SEGMENT_MAX).ok())
-            .and_then(|o| lignes(&o).first().and_then(|l| precedent_de(l)))
-            .unwrap_or_default();
-    }
+    Ok(())
 }
 
 /// Relit le journal de `dossier` et juge sa chaîne, sa tête et ses mois clos.
@@ -1041,7 +1159,17 @@ fn lire_borne(dossier: &Path, bornes: Bornes) -> Lu {
 }
 
 fn lire_borne_par(dossier: &Path, bornes: Bornes, facon: Facon) -> Lu {
-    let presents = segments(&dossier.join(DOSSIER));
+    let presents = match segments(&dossier.join(DOSSIER)) {
+        Ok(s) => s,
+        Err(e) => {
+            return Lu {
+                lecture: Lecture::Incomplet(format!("{DOSSIER} : {e}")),
+                evenements: Vec::new(),
+                illisibles: 0,
+                verifies_des: 0,
+            };
+        }
+    };
     let lue = tete_lue(dossier, facon);
     let tete_crue = matches!(lue, TeteLue::Lue(_, false));
     let (mut lecture, tete) = match lue {
@@ -1057,6 +1185,13 @@ fn lire_borne_par(dossier: &Path, bornes: Bornes, facon: Facon) -> Lu {
         TeteLue::Falsifiee => (Lecture::Falsifie(TETE_FALSIFIEE.into()), None),
         TeteLue::Douteuse(r) => (Lecture::Incomplet(r), None),
         TeteLue::Lue(t, true) => (Lecture::Adopte, Some(t)),
+        TeteLue::Lue(mut t, false) if !t.elagage.is_empty() => {
+            reprendre_elagage(&mut t, &presents);
+            (
+                Lecture::Incomplet("élagage interrompu / pruning interrupted".into()),
+                Some(t),
+            )
+        }
         TeteLue::Lue(t, false) => (Lecture::Intact, Some(t)),
     };
     // Avec une tête crue, rien ne s'écrit après son mois : ce qui y est posé n'est pas de Vanguard.
@@ -1134,7 +1269,7 @@ fn relire(
     let mut precedente: Option<String> = tete.filter(|_| ecartes.is_empty()).map(|t| t.ancre.clone());
     let dernier = presents.len().saturating_sub(1);
     if let Some(t) = tete {
-        for m in t.clos.keys() {
+        for m in t.clos.keys().chain((t.lignes > 0).then_some(&t.segment)) {
             if !presents.iter().any(|(p, _)| p == m) && !ecartes.contains(m) {
                 lecture = lecture.pire(Lecture::Falsifie(format!("{m} : mois retiré / month removed")));
             }
@@ -1234,15 +1369,25 @@ fn lire_sans_juger_borne(dossier: &Path, bornes: Bornes) -> (Vec<Evenement>, Vec
     let mut evenements = std::collections::VecDeque::new();
     let mut laisses = 0;
     let mut manques = Vec::new();
-    let (lus, ecartes, posterieurs) = segments_bornes(segments(&dossier.join(DOSSIER)), bornes, &plafond_brut(dossier));
+    let presents = match segments(&dossier.join(DOSSIER)) {
+        Ok(s) => s,
+        Err(e) => return (Vec::new(), vec![format!("{DOSSIER} : {e}")]),
+    };
+    let (lus, ecartes, posterieurs) = segments_bornes(presents, bornes, &plafond_brut(dossier));
     for (mois, chemin) in lus {
         match crate::socle::lire_ordinaire(&chemin, SEGMENT_MAX) {
             Ok(o) => {
-                for e in lignes(&o)
-                    .into_iter()
-                    .filter_map(|l| serde_json::from_slice::<Evenement>(l).ok())
-                {
-                    garder_recent(&mut evenements, e, bornes.evenements, &mut laisses);
+                let mut rejetees = 0usize;
+                for l in lignes(&o) {
+                    match serde_json::from_slice::<Evenement>(l) {
+                        Ok(e) => garder_recent(&mut evenements, e, bornes.evenements, &mut laisses),
+                        Err(_) => rejetees = rejetees.saturating_add(1),
+                    }
+                }
+                if rejetees > 0 {
+                    manques.push(format!(
+                        "{DOSSIER}/{mois}.jsonl : {rejetees} ligne(s) illisible(s) / unreadable line(s)"
+                    ));
                 }
             }
             Err(e) => manques.push(format!("{DOSSIER}/{mois}.jsonl : {e}")),
@@ -1266,7 +1411,9 @@ pub(crate) fn tenir_pour_copie(dossier: &Path) -> Option<crate::socle::Verrou> {
 /// tels quels.
 pub(crate) fn fichiers(dossier: &Path) -> Vec<String> {
     // Bornés comme la lecture : les traces n'en recopient pas plus qu'elles n'en liraient.
-    let mut f: Vec<String> = segments_bornes(segments(&dossier.join(DOSSIER)), BORNES, &plafond_brut(dossier))
+    // La liste ne rend que des noms. Les erreurs de parcours sont dites dans les manques de `lire_sans_juger`.
+    let presents = segments(&dossier.join(DOSSIER)).unwrap_or_default();
+    let mut f: Vec<String> = segments_bornes(presents, BORNES, &plafond_brut(dossier))
         .0
         .into_iter()
         .map(|(mois, _)| format!("{DOSSIER}/{mois}.jsonl"))
@@ -1311,14 +1458,19 @@ pub(crate) enum NotePorte {
     Retenue,
 }
 
-/// Les notes et les alertes de la porte de l'heure qui précède `maintenant`, d'après les dernières lignes du segment.
+/// Les notes et les alertes de la porte de l'heure qui précède `maintenant`, de part et d'autre d'une rotation.
 /// Une ligne datée après `maintenant` (horloge reculée) compte aussi : le frein se trompe vers moins de notes.
-fn porte_de_l_heure(reelles: &[&[u8]], maintenant: chrono::DateTime<chrono::Utc>) -> (usize, usize) {
+fn porte_de_l_heure(reelles: &[&[u8]], precedent: &[u8], maintenant: chrono::DateTime<chrono::Utc>) -> (usize, usize) {
     let depuis = maintenant
         .checked_sub_signed(chrono::Duration::hours(1))
         .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC);
     let (mut notes, mut alertes) = (0usize, 0usize);
-    for l in reelles.iter().rev().take(PORTE_LIGNES_RELUES) {
+    // Même budget de lignes au total. Une note différée ne fournit pas de borne sur les suivantes.
+    let avant = precedent
+        .strip_suffix(b"\n")
+        .unwrap_or(precedent)
+        .rsplit(|o| *o == b'\n');
+    for l in reelles.iter().rev().copied().chain(avant).take(PORTE_LIGNES_RELUES) {
         let Ok(e) = serde_json::from_slice::<Evenement>(l) else {
             continue;
         };
@@ -1326,7 +1478,7 @@ fn porte_de_l_heure(reelles: &[&[u8]], maintenant: chrono::DateTime<chrono::Utc>
             continue;
         };
         if quand.with_timezone(&chrono::Utc) < depuis {
-            break;
+            continue;
         }
         if e.source != Source::PorteMcp {
             continue;
@@ -1483,12 +1635,16 @@ fn ecrire_pour_la_porte(
     let TeteLue::Lue(mut tete, false) = tete_lue(dossier, Facon::SansEcrire) else {
         return Err(pas_pour_la_porte("tête pas intacte / head not intact"));
     };
-    if tete.version != env!("CARGO_PKG_VERSION") || tete.sceaux != crate::sceau::FORMAT || tete.annonce.is_some() {
+    if tete.version != env!("CARGO_PKG_VERSION")
+        || tete.sceaux != crate::sceau::FORMAT
+        || tete.annonce.is_some()
+        || !tete.elagage.is_empty()
+    {
         return Err(pas_pour_la_porte("tête d'une autre version / head of another version"));
     }
     let courant = mois_de(maintenant);
     let plafond = tete.segment.clone().max(courant.clone());
-    let presents: Vec<(String, PathBuf)> = segments(&rep).into_iter().filter(|(m, _)| *m <= plafond).collect();
+    let presents: Vec<(String, PathBuf)> = segments(&rep)?.into_iter().filter(|(m, _)| *m <= plafond).collect();
     let (dernier, octets) = match presents.last() {
         // La réserve : un segment plus gros que `PORTE_SEGMENT_MAX` ne se lit pas ici, rien n'est écrit.
         Some((m, chemin)) => (
@@ -1505,7 +1661,28 @@ fn ecrire_pour_la_porte(
         ));
     }
     let alerte = matches!(ev.quoi, Genre::Alerte { .. });
-    let (notes, alertes) = porte_de_l_heure(&reelles, maintenant);
+    // Après la rotation, l'heure glissante peut encore commencer dans le segment clos. Ne
+    // jamais présumer un compte à zéro quand celui-ci manque ou a changé depuis sa clôture.
+    let debut = maintenant
+        .checked_sub_signed(chrono::Duration::hours(1))
+        .map_or_default(mois_de);
+    let precedent = if let Some((mois, clos)) = tete.clos.last_key_value()
+        && *mois >= debut
+        && reelles.len() < PORTE_LIGNES_RELUES
+    {
+        let (_, chemin) = presents
+            .iter()
+            .find(|(m, _)| m == mois)
+            .ok_or_else(|| pas_pour_la_porte("mois clos absent / closed month missing"))?;
+        let avant = crate::socle::lire_ordinaire(chemin, PORTE_SEGMENT_MAX)?;
+        if empreinte_segment(&avant) != clos.empreinte {
+            return Err(pas_pour_la_porte("mois clos changé / closed month changed"));
+        }
+        avant
+    } else {
+        Vec::new()
+    };
+    let (notes, alertes) = porte_de_l_heure(&reelles, &precedent, maintenant);
     if (alerte && alertes >= PORTE_ALERTES_PAR_HEURE) || (!alerte && notes >= PORTE_NOTES_PAR_HEURE) {
         retenir_pour_la_porte(dossier, alerte);
         return Ok(NotePorte::Retenue);
@@ -1945,9 +2122,7 @@ pub(crate) fn noter_version() {
 }
 
 /// Le plus récent événement de moins de `fenetre` qui répond à `filtre` : la cause d'un geste (l'alerte qui parle
-/// du même objet), l'Action d'une alerte de blocage. Seulement le mois en cours et le précédent, jamais un mois
-/// d'après celui de l'horloge ni un événement daté après maintenant : un segment posé au nom de 2099 reliait sinon un
-/// geste à une fausse cause, et la vraie n'était plus trouvée.
+/// du même objet), l'Action d'une alerte de blocage. Ce lien indicatif n'autorise jamais à taire une alerte.
 pub(crate) fn dernier(filtre: impl Fn(&Evenement) -> bool, fenetre: chrono::Duration) -> Option<String> {
     dernier_dans(&dossier_du_journal(), filtre, fenetre, chrono::Utc::now())
 }
@@ -1963,7 +2138,48 @@ fn dernier_dans(
     fenetre: chrono::Duration,
     maintenant: chrono::DateTime<chrono::Utc>,
 ) -> Option<String> {
-    dernier_evenement_dans(dossier, filtre, fenetre, maintenant).map(|e| e.id)
+    let lu = lire_sans_ecrire_dans(dossier);
+    if !matches!(lu.lecture, Lecture::Falsifie(_)) {
+        return plus_recent(lu.verifies(), filtre, fenetre, maintenant).map(|e| e.id.clone());
+    }
+    drop(lu);
+    // Des mois ou lignes ajoutés après la fin scellée ne doivent pas masquer la vraie cause.
+    // Seulement pour ce lien indicatif, remonter le dernier mois depuis l'empreinte de la tête.
+    // Ni une ligne ajoutée, ni une ligne au-delà d'un maillon rompu ne peuvent devenir la cause.
+    let TeteLue::Lue(t, false) = tete_lue(dossier, Facon::SansEcrire) else {
+        return None;
+    };
+    if t.segment > mois_de(maintenant) {
+        return None;
+    }
+    let (_, chemin) = segments(&dossier.join(DOSSIER))
+        .ok()?
+        .into_iter()
+        .find(|(m, _)| *m == t.segment)?;
+    let octets = crate::socle::lire_ordinaire(&chemin, SEGMENT_MAX).ok()?;
+    let ls = lignes(&octets);
+    let mut attendue = t.derniere;
+    let retenir = date_retenue(filtre, fenetre, maintenant);
+    let mut meilleur = None;
+    for ligne in ls.get(..usize::try_from(t.lignes).ok()?)?.iter().rev() {
+        if empreinte_ligne(ligne) != attendue {
+            break;
+        }
+        let Ok(e) = serde_json::from_slice::<Evenement>(ligne) else {
+            break;
+        };
+        if matches!(e.quoi, Genre::Rupture { .. }) && !de_perdus(&e) {
+            break;
+        }
+        attendue.clone_from(&e.precedent);
+        // À date égale on a déjà vu l'écriture la plus récente, en remontant.
+        if let Some(q) = retenir(&e)
+            && meilleur.as_ref().is_none_or(|(date, _)| q > *date)
+        {
+            meilleur = Some((q, e.id));
+        }
+    }
+    meilleur.map(|(_, id)| id)
 }
 
 fn dernier_evenement_dans(
@@ -1972,27 +2188,43 @@ fn dernier_evenement_dans(
     fenetre: chrono::Duration,
     maintenant: chrono::DateTime<chrono::Utc>,
 ) -> Option<Evenement> {
+    // Cette recherche sert à ne pas réécrire un événement. Aucune ligne indicative ne suffit.
+    let lu = lire_sans_ecrire_dans(dossier);
+    plus_recent(lu.verifies(), filtre, fenetre, maintenant).cloned()
+}
+
+fn plus_recent(
+    evenements: &[Evenement],
+    filtre: impl Fn(&Evenement) -> bool,
+    fenetre: chrono::Duration,
+    maintenant: chrono::DateTime<chrono::Utc>,
+) -> Option<&Evenement> {
+    // Un différé ancien peut suivre une ligne récente. À date égale, garder la dernière écrite.
+    let retenir = date_retenue(filtre, fenetre, maintenant);
+    evenements
+        .iter()
+        .filter_map(|e| retenir(e).map(|q| (q, e)))
+        .max_by_key(|(q, _)| *q)
+        .map(|(_, e)| e)
+}
+
+fn date_retenue(
+    filtre: impl Fn(&Evenement) -> bool,
+    fenetre: chrono::Duration,
+    maintenant: chrono::DateTime<chrono::Utc>,
+) -> impl Fn(&Evenement) -> Option<chrono::DateTime<chrono::Utc>> {
     let limite = maintenant
         .checked_sub_signed(fenetre)
-        .map_or_default(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string());
-    let apres = maintenant.format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let plafond = mois_de(maintenant);
-    let presents = segments(&dossier.join(DOSSIER));
-    presents
-        .iter()
-        .rev()
-        .filter(|(mois, _)| *mois <= plafond)
-        .take(2)
-        .find_map(|(_, chemin)| {
-            let o = crate::socle::lire_ordinaire(chemin, SEGMENT_MAX).ok()?;
-            lignes(&o)
-                .into_iter()
-                .rev()
-                .filter_map(|l| serde_json::from_slice::<Evenement>(l).ok())
-                .filter(|e| e.quand <= apres)
-                .take_while(|e| e.quand >= limite)
-                .find(|e| !e.essai && filtre(e))
-        })
+        .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC);
+    move |e| {
+        if e.essai {
+            return None;
+        }
+        let q = chrono::DateTime::parse_from_rfc3339(&e.quand)
+            .ok()?
+            .with_timezone(&chrono::Utc);
+        (q >= limite && q <= maintenant && filtre(e)).then_some(q)
+    }
 }
 
 /// Le fil d'un incident : l'événement `id`, ce qui l'a causé en remontant, et ce qu'il a causé, dans l'ordre du
@@ -2094,6 +2326,248 @@ mod tests {
 
     fn segment(d: &Path, mois: &str) -> PathBuf {
         d.join(DOSSIER).join(format!("{mois}.jsonl"))
+    }
+
+    #[test]
+    fn le_retrait_du_seul_mois_se_voit_meme_sans_mois_clos() {
+        let d = dossier("seul-mois");
+        remplir(&d, 1, "2026-10-01T11:00:00Z");
+        std::fs::remove_file(segment(&d, "2026-10")).unwrap();
+        for lu in [lire_dans(&d), lire_sans_ecrire_dans(&d)] {
+            assert!(matches!(lu.lecture, Lecture::Falsifie(_)), "{:?}", lu.lecture);
+            assert_eq!(lu.verifies(), []);
+        }
+        std::fs::remove_dir(d.join(DOSSIER)).unwrap();
+        assert!(matches!(lire_dans(&d).lecture, Lecture::Falsifie(_)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn un_parcours_impossible_ne_vaut_pas_un_journal_vide() {
+        let d = dossier("parcours");
+        assert_eq!(lire_sans_ecrire_dans(&d).lecture, Lecture::Vide);
+        std::fs::write(d.join(DOSSIER), b"pas un dossier").unwrap();
+        assert!(matches!(lire_sans_ecrire_dans(&d).lecture, Lecture::Incomplet(_)));
+        let (lus, manques) = lire_sans_juger(&d);
+        assert_eq!(lus, []);
+        assert_eq!(manques.len(), 1);
+        assert!(manques[0].contains(DOSSIER));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn les_traces_comptent_les_lignes_rejetees_entre_deux_bonnes() {
+        let d = dossier("traces-lignes");
+        std::fs::create_dir(d.join(DOSSIER)).unwrap();
+        let q = "2026-10-23T10:00:00Z";
+        let ligne = serde_json::to_string(&alerte(4, q)).unwrap();
+        std::fs::write(segment(&d, "2026-10"), format!("{ligne}\n{{\nvaleur-privee\n{ligne}\n")).unwrap();
+        let (lus, manques) = lire_sans_juger(&d);
+        assert_eq!(lus.len(), 2);
+        assert_eq!(manques.len(), 1);
+        assert!(manques[0].contains("2026-10") && manques[0].contains("2 ligne"));
+        assert!(!manques[0].contains("valeur-privee"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn la_recherche_de_doublons_ecarte_les_lignes_non_verifiees() {
+        let d = dossier("deduplication");
+        let q = "2026-10-23T10:00:00Z";
+        remplir(&d, 1, q);
+        let mut brute = serde_json::to_vec(&alerte(8, q)).unwrap();
+        brute.push(b'\n');
+        ajouter(&segment(&d, "2026-10"), &brute).unwrap();
+        assert_eq!(lire_sans_ecrire_dans(&d).verifies(), []);
+        let cible = |e: &Evenement| e.cle.as_deref() == Some("port|8");
+        assert!(dernier_evenement_dans(&d, cible, chrono::Duration::minutes(1), le(q)).is_none());
+        assert!(dernier_dans(&d, cible, chrono::Duration::minutes(1), le(q)).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn une_note_differee_n_arrete_pas_la_recherche() {
+        let d = dossier("dernier-differe");
+        let q = "2026-10-23T10:00:00Z";
+        let id = noter_dans(&d, alerte(3, q), le(q)).unwrap();
+        noter_dans(&d, alerte(9, "2026-10-23T00:01:00Z"), le(q)).unwrap();
+        let cible = |e: &Evenement| e.cle.as_deref() == Some("port|3");
+        let heure = chrono::Duration::hours(1);
+        let trouve = dernier_evenement_dans(&d, cible, heure, le(q));
+        assert_eq!(trouve.map(|e| e.id), Some(id.clone()));
+        assert_eq!(dernier_dans(&d, cible, heure, le(q)), Some(id));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn une_note_differee_de_meme_cle_ne_supplante_pas_la_plus_recente() {
+        let d = dossier("derniere-date");
+        let q = "2026-10-23T10:00:00Z";
+        let heure = chrono::Duration::hours(1);
+        let cible = |e: &Evenement| e.cle.as_deref() == Some("port|3");
+        assert!(dernier_dans(&d, cible, heure, le(q)).is_none());
+        assert!(dernier_evenement_dans(&d, cible, heure, le(q)).is_none());
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+        noter_dans(&d, alerte(3, q), le(q)).unwrap();
+        let id = noter_dans(&d, alerte(3, q), le(q)).unwrap();
+        noter_dans(&d, alerte(3, "2026-10-23T09:55:00Z"), le(q)).unwrap();
+        let trouve = dernier_evenement_dans(&d, cible, heure, le(q));
+        assert_eq!(trouve.map(|e| e.id), Some(id.clone()));
+        assert_eq!(dernier_dans(&d, cible, heure, le(q)), Some(id.clone()));
+        ajouter(&segment(&d, "2026-10"), b"illisible\n").unwrap();
+        assert!(dernier_evenement_dans(&d, cible, heure, le(q)).is_none());
+        assert_eq!(dernier_dans(&d, cible, heure, le(q)), Some(id));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn le_mois_neuf_ne_paie_pas_les_octets_du_precedent() {
+        let d = dossier("plein-rotation");
+        let avant = "2026-09-30T23:59:00Z";
+        let apres = "2026-10-01T00:01:00Z";
+        let mut gros = alerte(1, avant);
+        if let Genre::Alerte { texte, .. } = &mut gros.quoi {
+            *texte = "x".repeat(usize::try_from(SEGMENT_MAX).unwrap() - 4096);
+        }
+        noter_dans(&d, gros, le(avant)).unwrap();
+        let mut nouveau = alerte(2, apres);
+        if let Genre::Alerte { texte, .. } = &mut nouveau.quoi {
+            *texte = "y".repeat(8192);
+        }
+        let id = noter_dans(&d, nouveau, le(apres)).unwrap();
+        let lu = lire_dans(&d);
+        assert_eq!(lu.lecture, Lecture::Intact);
+        assert_eq!(lu.verifies().last().map(|e| &e.id), Some(&id));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn elagage_interrompu_sans_fausse_falsification() {
+        let d = dossier("elagage-interrompu");
+        remplir(&d, 1, "2025-01-01T00:00:00Z");
+        remplir(&d, 1, "2026-01-01T00:00:00Z");
+        let q = "2026-02-01T00:00:00Z";
+        ARRET_APRES_ELAGAGE.with(|a| a.set(true));
+        let r = noter_dans(&d, alerte(7, q), le(q));
+        ARRET_APRES_ELAGAGE.with(|a| a.set(false));
+        let id = r.unwrap();
+        assert!(!segment(&d, "2025-01").exists());
+        let lu = lire_sans_ecrire_dans(&d);
+        assert!(matches!(lu.lecture, Lecture::Incomplet(_)), "{:?}", lu.lecture);
+        assert_eq!(lu.verifies().last().map(|e| &e.id), Some(&id));
+        remplir(&d, 1, q);
+        assert_eq!(lire_dans(&d).lecture, Lecture::Intact);
+        std::fs::remove_file(segment(&d, "2026-01")).unwrap();
+        assert!(matches!(lire_dans(&d).lecture, Lecture::Falsifie(_)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn un_elagage_annonce_ne_couvre_que_le_debut_effectivement_retire() {
+        let mut t = Tete::default();
+        for mois in ["2025-01", "2025-02", "2025-03"] {
+            t.clos.insert(
+                mois.into(),
+                Clos {
+                    lignes: 1,
+                    empreinte: mois.into(),
+                },
+            );
+            t.elagage.push((mois.into(), format!("fin-{mois}")));
+        }
+        reprendre_elagage(&mut t, &[("2025-02".into(), PathBuf::new())]);
+        assert_eq!(t.ancre, "fin-2025-01");
+        assert_eq!(
+            t.clos.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["2025-02", "2025-03"]
+        );
+        assert_eq!(t.elagage, Vec::<(String, String)>::new());
+    }
+
+    #[test]
+    fn un_compteur_en_service_attend_la_prochaine_prise() {
+        let d = dossier("pertes-verrou");
+        noter_perdus(&d, 2);
+        let mut ecrivain = ouvrir_compte(&d.join(PERDUS)).unwrap();
+        assert_eq!(prendre_perdus(&d), Vec::<PathBuf>::new());
+        ecrivain.write_all(b"2026-10-23T10:00:01Z 7\n").unwrap();
+        drop(ecrivain);
+        let pris = prendre_perdus(&d);
+        assert_eq!(compter_perdus(&pris), Some(9));
+        assert_eq!(solder_perdus(&pris), 9);
+        assert_eq!(perdus_dans(&d), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn une_poignee_deja_ouverte_ecrit_encore_apres_le_second_compte() {
+        thread_local! {
+            static ANCIEN: std::cell::RefCell<Option<std::fs::File>> = const { std::cell::RefCell::new(None) };
+        }
+        let d = dossier("pertes-tardives");
+        let q = "2026-10-23T10:00:00Z";
+        noter_perdus(&d, 2);
+        let f = std::fs::OpenOptions::new().append(true).open(d.join(PERDUS)).unwrap();
+        ANCIEN.with(|a| a.replace(Some(f)));
+        PENDANT_LES_PERDUS.with(|p| {
+            p.set(Some(|_, _, moment| {
+                if moment == 2 {
+                    let mut f = ANCIEN.with(|a| a.take().unwrap());
+                    f.write_all(b"2026-10-23T10:00:01Z 7\n").unwrap();
+                    f.sync_data().unwrap();
+                }
+            }));
+        });
+        let ecrit = noter_dans(&d, alerte(1, q), le(q));
+        PENDANT_LES_PERDUS.with(|p| p.set(None));
+        ecrit.unwrap();
+        assert_eq!(perdus_dans(&d), Some(7));
+        noter_dans(&d, alerte(2, q), le(q)).unwrap();
+        assert_eq!(perdus_dans(&d), None);
+        let dits: Vec<_> = lire_dans(&d)
+            .evenements
+            .into_iter()
+            .filter(de_perdus)
+            .filter_map(|e| match e.quoi {
+                Genre::Rupture { trouve, .. } => Some(trouve),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dits, [texte_perdus(2), texte_perdus(7)]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn la_porte_compte_aussi_la_fin_du_mois_precedent() {
+        let d = dossier("porte-rotation");
+        let a = "2026-09-30T23:49:00Z";
+        let b = "2026-10-01T00:07:00Z";
+        remplir(&d, 1, a);
+        assert_eq!(porte(&d, alerte_porte(a), a).unwrap(), NotePorte::Ecrite);
+        for _ in 0..PORTE_NOTES_PAR_HEURE {
+            assert_eq!(porte(&d, session_porte("ouverte", a), a).unwrap(), NotePorte::Ecrite);
+        }
+        remplir(&d, 1, b);
+        assert_eq!(porte(&d, alerte_porte(b), b).unwrap(), NotePorte::Retenue);
+        assert_eq!(porte(&d, session_porte("ouverte", b), b).unwrap(), NotePorte::Retenue);
+        let fin = "2026-10-01T00:50:00Z";
+        assert_eq!(
+            porte(&d, session_porte("ouverte", fin), fin).unwrap(),
+            NotePorte::Ecrite
+        );
+        assert_eq!(lire_dans(&d).lecture, Lecture::Intact);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn une_ligne_differee_ne_remet_pas_a_zero_le_compte_de_la_porte() {
+        let d = dossier("porte-differee");
+        let q = "2026-10-23T10:00:00Z";
+        remplir(&d, 1, q);
+        assert_eq!(porte(&d, alerte_porte(q), q).unwrap(), NotePorte::Ecrite);
+        noter_dans(&d, alerte(8, "2026-10-23T08:00:00Z"), le(q)).unwrap();
+        assert_eq!(porte(&d, alerte_porte(q), q).unwrap(), NotePorte::Retenue);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// F4 (relecture du delta, bloquante) : des sceaux d'une 0.86 ou d'une 0.87 qui n'avait rien noté au journal. Le
@@ -2241,7 +2715,11 @@ mod tests {
         remplir(&d, 2, "2025-12-15T10:00:00Z");
         remplir(&d, 2, "2026-10-01T10:00:00Z");
         remplir(&d, 1, "2030-01-15T10:00:00Z");
-        let mois: Vec<String> = segments(&d.join(DOSSIER)).into_iter().map(|(m, _)| m).collect();
+        let mois: Vec<String> = segments(&d.join(DOSSIER))
+            .unwrap()
+            .into_iter()
+            .map(|(m, _)| m)
+            .collect();
         assert_eq!(mois, ["2025-12", "2026-10", "2030-01"]);
         let lu = lire_dans(&d);
         assert_eq!(lu.lecture, Lecture::Intact, "{lu:?}");
@@ -3079,6 +3557,7 @@ mod tests {
 
     fn lignes_du_journal(d: &Path) -> usize {
         segments(&d.join(DOSSIER))
+            .unwrap()
             .iter()
             .map(|(_, c)| lignes(&std::fs::read(c).unwrap()).len())
             .sum()

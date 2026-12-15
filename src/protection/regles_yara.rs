@@ -150,7 +150,7 @@ pub(crate) enum Expr {
     ChaineA(usize, Entier),
     Ensemble(Quantite, Vec<usize>),
     Comparer(Entier, Comparaison, Entier),
-    /// pe.number_of_signatures > 0 (voir `pe::signature_presente`) : seule forme admise de ce champ.
+    /// pe.number_of_signatures > 0 (voir `pe::lire_signature`) : seule forme admise de ce champ.
     SignaturePresente,
 }
 
@@ -818,7 +818,7 @@ impl Lecteur<'_> {
         let (Valeur::Entier(g), Valeur::Entier(d)) = (gauche, droite) else {
             return Err(Raison::Inconnue("comparaison d'une condition".into()));
         };
-        // pe.number_of_signatures n'est admis que pour dire « au moins une » (voir pe::signature_presente).
+        // pe.number_of_signatures n'est admis que pour dire « au moins une » (voir pe::lire_signature).
         let signatures = |e: &Entier| *e == SIGNATURES;
         if signatures(&g) || signatures(&d) {
             return match (g, op, d) {

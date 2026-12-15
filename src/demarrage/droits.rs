@@ -46,7 +46,9 @@ pub(crate) fn root_hors_de_l_espace(uid_map: &str) -> Option<bool> {
 /// sans UAC ni pour le compte Administrateur intégré, qui n'ont pas de jeton ordinaire. Ailleurs : venu de sudo, run0,
 /// pkexec ou doas, ou d'une session ouverte par un autre compte (`venu_d_un_autre_compte`) ; pas « ssh root@ » ni un
 /// conteneur où root est le seul compte.
-fn droits_demandables() -> bool {
+// Sous Unix, sans indice et sans identifiant de session lisible, on ne connaît pas l’origine.
+#[cfg_attr(windows, allow(clippy::unnecessary_wraps, reason = "même signature que sous Unix"))]
+fn droits_demandables() -> Option<bool> {
     #[cfg(unix)]
     {
         let variables = ["SUDO_UID", "PKEXEC_UID", "DOAS_USER"]
@@ -59,23 +61,26 @@ fn droits_demandables() -> bool {
     }
     #[cfg(windows)]
     {
-        machine::windows::processus::type_d_elevation() != Some(1)
+        Some(machine::windows::processus::type_d_elevation() != Some(1))
     }
 }
 
 /// `variables` : SUDO_UID, PKEXEC_UID ou DOAS_USER présentes (run0 pose aussi SUDO_UID) ; `session` : le compte qui a
 /// ouvert la session (/proc/self/loginuid, Linux ; 4294967295 : aucun).
 #[cfg(any(unix, test))]
-pub(crate) fn venu_d_un_autre_compte(variables: bool, session: Option<u32>) -> bool {
-    variables || session.is_some_and(|u| u != 0 && u != u32::MAX)
+pub(crate) fn venu_d_un_autre_compte(variables: bool, session: Option<u32>) -> Option<bool> {
+    if variables {
+        return Some(true);
+    }
+    session.filter(|&u| u != u32::MAX).map(|u| u != 0)
 }
 
 /// Les outils d'Optimiser installent, effacent, changent des réglages ou lisent ce que le réseau leur envoie : rien
 /// de cela n'a à tourner avec tous les droits dans le processus, chaque geste d'administrateur est demandé à part.
 /// Refusés quand Vanguard est déjà élevé depuis un compte ordinaire (`droits_demandables`) ; là où ce compte n'existe
 /// pas (root seul, Windows sans UAC), le refus ne protégerait rien : l'outil tourne, avec l'avertissement.
-pub(crate) fn optimiser_refuse(eleve: bool, demandables: bool) -> bool {
-    eleve && demandables
+pub(crate) fn optimiser_refuse(eleve: bool, demandables: Option<bool>) -> bool {
+    eleve && demandables == Some(true)
 }
 
 fn texte_refus_optimiser() -> &'static str {
@@ -137,22 +142,30 @@ pub(crate) fn avertir_si_eleve() {
     if !processus_eleve() {
         return;
     }
-    avertir(match (cfg!(windows), droits_demandables()) {
-        (true, true) => tr!(
+    avertir(avertissement_eleve(cfg!(windows), droits_demandables()));
+}
+
+pub(crate) fn avertissement_eleve(windows: bool, origine: Option<bool>) -> &'static str {
+    match (windows, origine) {
+        (true, Some(true) | None) => tr!(
             "Vanguard tourne en administrateur : il n'en a pas besoin, chaque correction demande l'autorisation de Windows au moment voulu. Les outils d'Optimiser refuseront : relancez-le normalement pour eux.",
             "Vanguard is running as administrator: it does not need it, each fix asks for Windows' permission when needed. The Optimize tools will refuse: start it again normally for them."
         ),
-        (true, false) => tr!(
+        (true, Some(false)) => tr!(
             "Vanguard tourne en administrateur sans contrôle de compte (UAC coupé, ou compte Administrateur intégré) : il continue ainsi, mais une sortie piégée aurait ici tous les droits. Mieux vaut un compte ordinaire, avec l'UAC.",
             "Vanguard is running as administrator without account control (UAC off, or the built-in Administrator account): it carries on this way, but a booby-trapped output would have full administrator rights here. An ordinary account, with UAC, is better."
         ),
-        (false, true) => tr!(
+        (false, Some(true)) => tr!(
             "Vanguard tourne en root (sudo) : il n'en a pas besoin, chaque correction demande le mot de passe au moment voulu (même sans session graphique), et une sortie piégée aurait ici tous les droits. Relancez-le sans sudo ; les outils d'Optimiser refuseront sinon.",
             "Vanguard is running as root (sudo): it does not need it, each fix asks for the password when needed (even without a graphical session), and a booby-trapped output would have full administrator rights here. Start it again without sudo; otherwise the Optimize tools will refuse."
         ),
-        (false, false) => tr!(
+        (false, None) => tr!(
+            "Vanguard tourne en root. L'origine de la session est inconnue. Les outils d'Optimiser restent actifs en root. Une sortie piégée aurait tous les droits. Si possible, relancez Vanguard avec un compte ordinaire.",
+            "Vanguard is running as root. The session origin is unknown. The Optimize tools still run as root. A booby-trapped output would have full privileges. If possible, restart Vanguard from an ordinary account."
+        ),
+        (false, Some(false)) => tr!(
             "Vanguard tourne en root, ouvert directement par ce compte (pas depuis un compte ordinaire) : il continue ainsi, mais une sortie piégée aurait ici tous les droits.",
             "Vanguard is running as root, opened directly by that account (not from an ordinary account): it carries on this way, but a booby-trapped output would have full administrator rights here."
         ),
-    });
+    }
 }

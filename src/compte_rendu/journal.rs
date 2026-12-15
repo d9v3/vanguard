@@ -179,7 +179,7 @@ pub(crate) fn lire(octets: &[u8]) -> Lecture {
             continue;
         }
         if let Some(b) = courante.as_mut() {
-            b.ligne(ligne);
+            b.ligne(brute, ligne);
         }
     }
     if let Some(b) = courante.take() {
@@ -223,11 +223,17 @@ impl Brouillon {
         }
     }
 
-    fn ligne(&mut self, ligne: Option<&str>) {
-        let Some(ligne) = ligne else {
-            // Trop longue ou pas de l'UTF-8 : une ligne de champs ne l'est jamais ; un détail peut l'être.
+    fn ligne(&mut self, brute: &[u8], ligne: Option<&str>) {
+        // Reconnaître la marque avant de décoder les champs, même sans libellé. Une ligne
+        // marquée illisible ou trop longue ne justifie jamais de reprendre le détail libre.
+        if brute.starts_with("§".as_bytes()) {
+            match (&self.champs, ligne.and_then(Champs::de_ligne)) {
+                (None, Some(c)) => self.champs = Some(c),
+                _ => self.douteuse = true,
+            }
             return;
-        };
+        }
+        let Some(ligne) = ligne else { return };
         if !self.libelle_lu {
             self.libelle_lu = true;
             if let Some(l) = ligne.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
@@ -235,13 +241,6 @@ impl Brouillon {
                 if let Some(id) = l.strip_prefix("autotest ") {
                     self.regle_ancienne = Regle::new(id);
                 }
-            }
-            return;
-        }
-        if ligne.starts_with(MARQUE) || ligne.starts_with('§') {
-            match (&self.champs, Champs::de_ligne(ligne)) {
-                (None, Some(c)) => self.champs = Some(c),
-                _ => self.douteuse = true,
             }
             return;
         }
@@ -361,6 +360,41 @@ mod tests {
             champs,
             detail,
         )
+    }
+
+    #[test]
+    fn suivi_champs_illisibles_sans_repli_sur_le_detail() {
+        let champs = champs_exemple();
+        let texte = ecrite(&champs, "src/autre.rs:1:1");
+        let (debut, _) = texte.split_once(MARQUE).unwrap();
+        for fin in [vec![0xff], vec![b'a'; LIGNE_MAX]] {
+            let mut octets = debut.as_bytes().to_vec();
+            octets.extend(MARQUE.as_bytes());
+            octets.extend(fin);
+            octets.extend(b"\n\n");
+            octets.extend(texte.as_bytes());
+            let l = lire(&octets);
+            assert_eq!((l.entrees.len(), l.refusees), (1, 1));
+            assert!(!l.entrees[0].ancienne);
+            assert_eq!(l.entrees[0].lieu, champs.lieu);
+        }
+        // Des octets illisibles en retrait restent un détail sans incidence.
+        let mut entree = debut.as_bytes().to_vec();
+        entree.extend("  § ".as_bytes());
+        entree.extend(b"\xff\n");
+        entree.extend(champs.ligne().as_bytes());
+        assert_eq!(lire(&entree), lire(texte.as_bytes()));
+    }
+
+    #[test]
+    fn suivi_champs_directement_sous_entete() {
+        let c = champs_exemple();
+        let texte = ecrite(&c, "détail");
+        let entete = texte.lines().next().unwrap();
+        let direct = format!("{entete}\n{}\n\n", c.ligne());
+        assert_eq!(lire(direct.as_bytes()), lire(texte.as_bytes()));
+        let incorrect = format!("{entete}\n{MARQUE}invalide\n\n");
+        assert_eq!(lire(incorrect.as_bytes()).refusees, 1);
     }
 
     /// Une entrée écrite se relit avec ses champs, et rien de son détail.

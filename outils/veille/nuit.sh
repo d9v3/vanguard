@@ -106,7 +106,8 @@ etape_bornee() { # nom journal secondes-au-plus commande…
   reste=$(restant)
   ((reste >= 60)) || { sauter "$nom" "plus le temps avant la limite de la nuit"; return 77; }
   ((reste < borne)) && borne=$reste
-  etape "$nom" "$log" timeout --kill-after=60 "$borne" "$@"
+  # Toutes les étapes longues peuvent compiler. L'attente du verrou fait partie de leur durée.
+  etape "$nom" "$log" timeout --kill-after=60 "$borne" "$COMPIL_VERROU" "$@"
 }
 
 # Arrêtée par systemd (TimeoutStartSec, systemctl --user stop) : l'auteur le sait quand même. Un Ctrl-C n'atteint pas une
@@ -120,7 +121,7 @@ interrompue() {
 }
 trap interrompue TERM INT
 
-# ── Report : un jeu ou la VM réservée. Une nuit reportée n'est pas une nuit verte : dès la deuxième de suite, notifiée
+# ── Report : la VM est réservée. Une nuit reportée n'est pas une nuit verte : dès la deuxième de suite, notifiée
 # (et rappelée à 08 h 30 par a-lire). ──
 REPORT=$(raison_de_reporter)
 if [[ -n $REPORT ]]; then
@@ -203,7 +204,7 @@ if [[ -n $ARBRE_OK ]]; then
   # l'autotest a rendu 0 ou 2 : l'alerte « lenteur ». ──
   autotest_de_nuit() {
     local code
-    borner 900 cargo run -q -- autotest --json >"$TRAVAIL/autotest.json"
+    borner 900 "$COMPIL_VERROU" cargo run -q -- autotest --json >"$TRAVAIL/autotest.json"
     code=$?
     if ((code == 2)); then
       echo "autotest : rien de fautif, en partie non vérifié (voir autotest.json)"
@@ -222,7 +223,7 @@ if [[ -n $ARBRE_OK ]]; then
     sauter journal "src/compte_rendu/triage.rs absent de $BASE"
   else
     journal_de_nuit() {
-      borner 900 cargo run -q -- compte-rendu journal --cet-ordinateur "$RETOURS/journal-cet-ordinateur.txt" \
+      borner 900 "$COMPIL_VERROU" cargo run -q -- compte-rendu journal --cet-ordinateur "$RETOURS/journal-cet-ordinateur.txt" \
         --cle "$RETOURS/journal-cle.txt" --etat "$ETAT/causes.json" --traitees "$ETAT/alertes-traitees.txt" \
         --sortie "$TRAVAIL/journal-file.json" >"$TRAVAIL/journal-comptes.txt"
     }
@@ -255,7 +256,7 @@ if [[ -n $ARBRE_OK ]]; then
   else
     flotte_de_nuit() {
       borner 300 "$ICI/references-flotte.sh" "$ARBRE" "$TRAVAIL/references" || return 1
-      borner 900 cargo run -q --locked ${SANS_RESEAU:+--offline} --features reception -- compte-rendu flotte --dossier "$RETOURS/envois" --references "$TRAVAIL/references" \
+      borner 900 "$COMPIL_VERROU" cargo run -q --locked ${SANS_RESEAU:+--offline} --features reception -- compte-rendu flotte --dossier "$RETOURS/envois" --references "$TRAVAIL/references" \
         --etat "$ETAT/flotte" --aujourdhui "$JOUR" --signaux "$TRAVAIL/flotte-signaux.json" \
         --tickets "$RETOURS/tickets" --noms "$ICI/noms-connus.txt" --arbre "$ARBRE" >"$TRAVAIL/flotte-comptes.txt"
     }
@@ -319,7 +320,7 @@ if [[ -n $ARBRE_OK ]]; then
         ${AVANT_OSV_PYPI:+VANGUARD_CANARIS_AVANT_OSV_PYPI="$AVANT_OSV_PYPI"} \
         ${AVANT_OSV_VSCODE:+VANGUARD_CANARIS_AVANT_OSV_VSCODE="$AVANT_OSV_VSCODE"} \
         ${AVANT_OSV_NPM:+VANGUARD_CANARIS_AVANT_OSV_NPM="$AVANT_OSV_NPM"} \
-        cargo test -q ${CANARI_OPTIMISE:+--release} --bin vanguard "canaris::$2" -- --ignored --exact
+        "$COMPIL_VERROU" cargo test -q ${CANARI_OPTIMISE:+--release} --bin vanguard "canaris::$2" -- --ignored --exact
     }
     # La dernière copie acceptée d'une nuit d'avant (kev.json, arch.json, epss.csv.gz, CNAsList.json, osv-*) : la copie
     # gardée face à laquelle la garde du programme juge celle du jour. D'abord derniere-<nom>, gardée hors des dossiers
@@ -388,7 +389,7 @@ if [[ -n $ARBRE_OK ]]; then
       # Les essais existants, plus exigeants (seuils : ≥ 140 entrées d'Échap, > 1000 avis MFSA…), sur ces copies.
       etape canaris-essais "$TRAVAIL/canaris-essais.log" borner 900 env \
         VANGUARD_ESSAI_PERIMES="$CANARIS" \
-        VANGUARD_ESSAI_ECHAP="$CANARIS/ioc.yaml" cargo test -q --bin vanguard -- \
+        VANGUARD_ESSAI_ECHAP="$CANARIS/ioc.yaml" "$COMPIL_VERROU" cargo test -q --bin vanguard -- \
         vraies_copies_si_presentes vraie_copie_si_presente vrai_fichier_d_echap
     fi
     # Sept jours de copies gardés (les fichiers derniere-<nom>, hors des dossiers, restent).
@@ -548,7 +549,7 @@ if [[ -n $ARBRE_OK ]]; then
         reste=$(restant)
         ((reste >= 300)) || { journal "cmin : plus le temps à partir de $c (corpus gardés tels quels)"; break; }
         # Compilées dans le target/ de l'arbre.
-        (cd "$ARBRE" && timeout --kill-after=60 "$reste" cargo +nightly fuzz cmin --fuzz-dir fuzz \
+        (cd "$ARBRE" && timeout --kill-after=60 "$reste" "$COMPIL_VERROU" cargo +nightly fuzz cmin --fuzz-dir fuzz \
           --target-dir "$ARBRE/target/fuzz" "$c" "$FUZZ/corpus/$c") \
           >>"$TRAVAIL/fuzz-cmin.log" 2>&1 || journal "cmin $c : échec (corpus gardé tel quel)"
       done

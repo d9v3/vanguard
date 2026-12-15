@@ -220,6 +220,7 @@ pub(crate) const INVENTAIRE: &[FichierEtat] = &[
     // Les programmes suspendus (rappelés au bilan, resuspendus si ce compte en a les droits) et ceux sous surveillance
     // rapprochée (lus par le veilleur) : forgées, elles faisaient rappeler un autre programme, ou taire celui qu'on surveille.
     scelle(sceau::SUSPENDUS, "protection::blocage::suspension"),
+    local(sceau::VERROU_SUSPENDUS, "protection::blocage::suspension"),
     // Les programmes coupés du réseau (rappelés au bilan) : forgée, elle taisait un programme coupé.
     scelle(sceau::COUPURES, "protection::blocage::coupure"),
     scelle(sceau::SURVEILLES, "protection::blocage::surveiller"),
@@ -738,6 +739,7 @@ mod tests {
         ("appareils.verrou", "verrou, sans contenu"),
         ("appareils.lock", "verrou, sans contenu"),
         ("alertes.verrou", "verrou, sans contenu"),
+        (sceau::VERROU_SUSPENDUS, "verrou, sans contenu"),
         ("reglages.verrou", "verrou, sans contenu"),
         ("reglages.lock", "verrou, sans contenu"),
         (
@@ -899,12 +901,6 @@ mod tests {
             "date du fichier seulement, qui rend au plus la preuve « non concluante » ; le contenu se lit par le sceau",
         ),
         (
-            "autotest/reglage.rs",
-            "autotest/reglage.json",
-            1,
-            "nom montré quand l'écriture échoue ; le fichier se lit et s'écrit par le sceau",
-        ),
-        (
             "changements.rs",
             "changements.jsonl",
             2,
@@ -991,10 +987,23 @@ mod tests {
         ),
         (
             "parametres/partage.rs",
+            "amelioration/materiel.json",
+            1,
+            "effacement_verifie ne regarde que la présence du relevé matériel par symlink_metadata, sans lire son contenu",
+        ),
+        (
+            "parametres/partage.rs",
+            "amelioration/suivi.json",
+            1,
+            "effacement_verifie ne regarde que la présence du suivi par symlink_metadata, sans lire son contenu",
+        ),
+        (
+            "parametres/partage.rs",
             "parametres.json",
-            3,
-            "chemin passé à charger_juge (accord et refus relus sur le disque) et à ecrire_choix_dans (par modifier_dans), \
-             qui en tirent dossier et nom pour le sceau",
+            6,
+            "accord_dans, refuse_dans, oui_attendu, etat_court_dans et non_confirme passent par charger_juge, puis \
+             juger et sceau::lire_sans_ecrire. enregistrer_choix_dans passe le chemin à ecrire_choix_dans, qui \
+             appelle modifier_dans pour relire le choix sous son sceau et enregistrer le changement par sceau::ecrire_dans",
         ),
         (
             "passage.rs",
@@ -1027,16 +1036,10 @@ mod tests {
             "celui des extensions : relu et écrit par le sceau sous plugins/reglages.json, ou mis de côté (renommé)",
         ),
         (
-            "protection/blocage/mod.rs",
-            "blocage.json",
-            1,
-            "mis de côté quand il ne se lit pas : jamais lu pour juger",
-        ),
-        (
             "protection/blocage/parametres.rs",
             "blocage.json",
-            3,
-            "chemin passé au lecteur, qui en tire dossier et nom pour le sceau",
+            1,
+            "construction du chemin dans fichier(), lecture et écriture par le sceau",
         ),
         (
             "protection/cles_connues.rs",

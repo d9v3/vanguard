@@ -139,6 +139,7 @@ pub(crate) const SURVEILLANCE_PASSE: &str = "surveillance-passe.txt";
 /// ou resuspendre un autre programme (la reprise relit toujours le programme du processus) ; changée, elle ne compte
 /// plus, et le bilan le dit.
 pub(crate) const SUSPENDUS: &str = "blocage-suspendus.json";
+pub(crate) const VERROU_SUSPENDUS: &str = "blocage-suspendus.verrou";
 /// Les programmes dont Vanguard a coupé le réseau (`protection::blocage::coupure`) : forgée, le bilan aurait tu un
 /// programme coupé, ou fait rendre le réseau à un autre (le retour relit toujours le processus) ; changée, elle ne
 /// compte plus, et le bilan le dit.
@@ -221,19 +222,44 @@ const TARDIFS_DOSSIERS: &[&str] = &[MANIFESTES_CLE];
 
 /// Les fichiers déjà là dans les dossiers de `TARDIFS_DOSSIERS` (« `manifestes-cle/<id>.json` »), de simples fichiers
 /// seulement.
-fn presents_tardifs(dossier: &Path, sous: &str) -> Vec<String> {
-    let Ok(lus) = std::fs::read_dir(dossier.join(sous)) else {
-        return Vec::new();
-    };
-    let mut noms: Vec<String> = lus
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| Path::new(n).extension().is_some_and(|x| x == "json"))
-        .map(|n| format!("{sous}/{n}"))
-        .collect();
+fn presents_tardifs(dossier: &Path, sous: &str) -> std::io::Result<Vec<String>> {
+    let chemin = dossier.join(sous);
+    match std::fs::symlink_metadata(&chemin) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+        Ok(m) if !m.is_dir() => return Err(std::io::ErrorKind::NotADirectory.into()),
+        Ok(_) => {}
+    }
+    let mut noms = Vec::new();
+    for entree in std::fs::read_dir(chemin)? {
+        let entree = entree?;
+        let nom = entree.file_name();
+        if Path::new(&nom).extension().is_some_and(|x| x == "json") && entree.file_type()?.is_file() {
+            let nom = nom.into_string().map_err(|_| std::io::ErrorKind::InvalidData)?;
+            noms.push(format!("{sous}/{nom}"));
+        }
+    }
     noms.sort();
-    noms
+    Ok(noms)
+}
+
+/// L'inventaire doit réussir en entier avant d'ajouter la première empreinte.
+fn references_a_adopter(dossier: &Path, r: &Registre) -> std::io::Result<BTreeMap<String, String>> {
+    let mut references = BTreeMap::new();
+    for sous in TARDIFS_DOSSIERS {
+        if r.vus.contains(*sous) {
+            continue;
+        }
+        for nom in presents_tardifs(dossier, sous)? {
+            if !r.fichiers.contains_key(&nom) {
+                let chemin = dossier.join(&nom);
+                let o = crate::socle::lire_ordinaire(&chemin, taille_max(&chemin))?;
+                let sceau = empreinte(&nom, &o);
+                references.insert(nom, sceau);
+            }
+        }
+    }
+    Ok(references)
 }
 
 const REGISTRE: &str = "sceaux.json";
@@ -263,6 +289,9 @@ struct Registre {
     /// fichier posé sans sceau est falsifié, comme les autres.
     #[serde(default)]
     vus: BTreeSet<String>,
+    /// Une référence découverte après une interruption ne prouve plus qu'elle précédait la mise à jour.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    inventaire_interrompu: bool,
     /// Les sceaux ont été refaits (effacés ou illisibles) alors que Vanguard avait déjà servi ici.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     refaits: bool,
@@ -381,6 +410,9 @@ fn prendre_verrou(
         Ok(_) => {
             tenus().remove(dossier);
         }
+        // Une échéance locale (gel, trace) écourte volontairement l'attente.
+        // Ce refus ne doit pas écourter les prochaines prises de tout le processus.
+        Err(crate::socle::SansVerrou::Occupe) if crate::socle::Verrou::attente_bornee() => {}
         Err(crate::socle::SansVerrou::Occupe) => {
             let reste = reste.map_or(ATTENTE_APRES_REFUS, |r| r.saturating_sub(debut.elapsed()));
             tenus().insert(dossier.to_path_buf(), reste);
@@ -440,6 +472,10 @@ fn constat_verrou(dossier: &Path) -> Option<Constat> {
             .filter(|n| *n != crate::socle::nom_systeme(crate::historique::VERROU))
             .filter(|n| crate::socle::verrou_remplace(dossier, n)),
     );
+    // Les suspensions ne prennent que leur verrou du système.
+    if crate::socle::verrou_remplace(dossier, VERROU_SUSPENDUS) {
+        remplaces.push(VERROU_SUSPENDUS.to_string());
+    }
     let copies = crate::cache::verrous_remplaces(dossier);
     let des_copies = !copies.is_empty();
     remplaces.extend(copies);
@@ -471,6 +507,9 @@ fn constat_verrou(dossier: &Path) -> Option<Constat> {
                     "les changements de réglages (rien ne change sans ce verrou)",
                     "setting changes (nothing changes without this lock)"
                 ));
+            }
+            if remplaces.iter().any(|n| n == VERROU_SUSPENDUS) {
+                bases.push(tr!("le suivi des suspensions", "suspension tracking"));
             }
             if des_copies {
                 bases.push(tr!(
@@ -525,11 +564,17 @@ fn constat_verrou(dossier: &Path) -> Option<Constat> {
 /// processus élevé) partagé, sans rien créer. Sans verrou, rien n'est noté, et la lecture juge quand même : un
 /// verrou qui ne s'ouvre pas n'est tenu par aucun écrivain, et tenu au-delà de l'attente, c'est un Vanguard figé ;
 /// dire « pas jugé » laisserait sinon n'importe quel programme qui le garde faire taire les falsifications.
-fn verrou_lecture(dossier: &Path, ecrire: bool) -> (Option<crate::socle::Verrou>, bool) {
+/// Une lecture à échéance courte laisse passer le rédacteur. Elle ne tranche
+/// pas sur les données en cours d'écriture et garde la raison du refus.
+fn verrou_lecture(
+    dossier: &Path,
+    ecrire: bool,
+) -> Result<(Option<crate::socle::Verrou>, bool), crate::socle::SansVerrou> {
     let ecrire = ecrire && crate::socle::ecriture_sure(dossier);
     match prendre_verrou(dossier, !ecrire, crate::socle::ATTENTE_LECTURE) {
-        Ok(v) => (Some(v), ecrire),
-        Err(_) => (None, false),
+        Ok(v) => Ok((Some(v), ecrire)),
+        Err(e) if crate::socle::Verrou::attente_bornee() => Err(e),
+        Err(_) => Ok((None, false)),
     }
 }
 
@@ -546,14 +591,16 @@ fn enregistrer_registre(dossier: &Path, r: &Registre) -> std::io::Result<()> {
     if !crate::socle::ecriture_sure(dossier) {
         return Err(dossier_d_un_autre());
     }
-    let r = Registre {
-        format: FORMAT,
-        ..r.clone()
-    };
-    crate::socle::ecrire_atomique(
-        &dossier.join(REGISTRE),
-        serde_json::to_vec_pretty(&r).map_err(std::io::Error::other)?,
-    )?;
+    // Seul le rattrapage terminé change la forme. Un retrait peut aussi enregistrer des sceaux d'avant.
+    let octets = serde_json::to_vec_pretty(r).map_err(std::io::Error::other)?;
+    // Garder le dernier registre lisible même si les noms échappés font dépasser la limite de lecture.
+    if !u64::try_from(octets.len()).is_ok_and(|taille| taille <= TAILLE_MAX) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            tr!("registre des sceaux trop grand", "seal register too large"),
+        ));
+    }
+    crate::socle::ecrire_atomique(&dossier.join(REGISTRE), octets)?;
     temoigner(dossier);
     Ok(())
 }
@@ -710,12 +757,12 @@ fn ne_avant(ne: Option<std::time::SystemTime>, depuis: std::time::SystemTime) ->
 /// et ses fichiers de surveillance, mais jamais `sceaux.verrou` : sa mise à jour n'est pas des sceaux effacés (elle
 /// se disait refaite, en alerte élevée, et l'annonce des versions se taisait). Et effacer avec les sceaux
 /// l'historique et ces fichiers ne fait plus passer pour un premier usage : le témoin, lui, est resté.
-fn adopter(dossier: &Path, deja_scelle: bool) -> Registre {
+fn adopter(dossier: &Path, deja_scelle: bool) -> std::io::Result<Registre> {
     adopter_si(dossier, deja_scelle, true)
 }
 
 /// `adopter`, et seulement s'il le faut (`ecrire`), noté dans les sceaux.
-fn adopter_si(dossier: &Path, deja_scelle: bool, ecrire: bool) -> Registre {
+fn adopter_si(dossier: &Path, deja_scelle: bool, ecrire: bool) -> std::io::Result<Registre> {
     let refaits = deja_scelle;
     let mut r = Registre {
         format: FORMAT,
@@ -735,11 +782,9 @@ fn adopter_si(dossier: &Path, deja_scelle: bool, ecrire: bool) -> Registre {
             _ => {}
         }
     }
-    for nom in TARDIFS_DOSSIERS.iter().flat_map(|d| presents_tardifs(dossier, d)) {
-        if let Ok(Some(o)) = contenu(&dossier.join(&nom)) {
-            r.fichiers.insert(nom.clone(), empreinte(&nom, &o));
-            r.adoptes.insert(nom);
-        }
+    for (nom, sceau) in references_a_adopter(dossier, &r)? {
+        r.fichiers.insert(nom.clone(), sceau);
+        r.adoptes.insert(nom);
     }
     r.vus = tous_les_tardifs();
     // Un registre qui ne s'écrit pas (disque plein, quota) laisse le verrou sans sceaux ni témoin : dit au journal des
@@ -747,12 +792,12 @@ fn adopter_si(dossier: &Path, deja_scelle: bool, ecrire: bool) -> Registre {
     if ecrire && let Err(e) = enregistrer_registre(dossier, &r) {
         crate::modele::Echec::io("sceau/adopter", &e).journaliser();
     }
-    r
+    Ok(r)
 }
 
 /// Des sceaux d'une version qui ne protégeait pas encore les fichiers `TARDIFS` : celui qui est déjà là, sans sceau,
 /// est adopté tel quel (il vient de cette version), une fois pour toutes.
-fn rattraper(dossier: &Path, r: Registre) -> Registre {
+fn rattraper(dossier: &Path, r: Registre) -> std::io::Result<Registre> {
     rattraper_si(dossier, r, true)
 }
 
@@ -768,9 +813,26 @@ fn tous_les_tardifs() -> BTreeSet<String> {
 /// `rattraper`, et seulement s'il le faut (`ecrire`), noté dans les sceaux. Seuls des sceaux d'une forme d'avant
 /// (`FORMAT`) font reprendre un fichier, et seulement sur la preuve d'une vraie mise à jour (`Avant::MiseAJour`) : dans
 /// ceux de cette forme, un nom retiré des `vus` n'est pas une mise à jour.
-fn rattraper_si(dossier: &Path, mut r: Registre, ecrire: bool) -> Registre {
+fn rattraper_si(dossier: &Path, mut r: Registre, ecrire: bool) -> std::io::Result<Registre> {
     let mut change = false;
     let avant = (r.format < FORMAT).then(|| forme_d_avant(dossier, &r));
+    // Inventorier avant de changer la forme ou les noms vus. Une erreur de lecture ne vaut pas une absence.
+    let doit_adopter = matches!(avant, Some(Avant::MiseAJour | Avant::Recule | Avant::SansJournal));
+    let references = if doit_adopter {
+        match references_a_adopter(dossier, &r) {
+            Ok(references) => references,
+            Err(e) => {
+                if ecrire && !r.inventaire_interrompu {
+                    crate::modele::Echec::io("sceau/adopter", &e).journaliser();
+                    r.inventaire_interrompu = true;
+                    enregistrer_registre(dossier, &r)?;
+                }
+                return Err(e);
+            }
+        }
+    } else {
+        BTreeMap::new()
+    };
     let aujourd_hui = || chrono::Local::now().format("%Y-%m-%d").to_string();
     match avant {
         None => {}
@@ -803,10 +865,9 @@ fn rattraper_si(dossier: &Path, mut r: Registre, ecrire: bool) -> Registre {
         r.format = FORMAT;
         change = true;
     }
-    let adopter = matches!(avant, Some(Avant::MiseAJour | Avant::Recule | Avant::SansJournal));
     let reprendre = avant == Some(Avant::MiseAJour);
     let adopter_tel_quel = |r: &mut Registre, nom: String| {
-        if adopter
+        if doit_adopter
             && !r.fichiers.contains_key(&nom)
             && let Ok(Some(o)) = contenu(&dossier.join(&nom))
         {
@@ -829,16 +890,24 @@ fn rattraper_si(dossier: &Path, mut r: Registre, ecrire: bool) -> Registre {
         if r.vus.contains(sous) {
             continue;
         }
-        for nom in presents_tardifs(dossier, sous) {
-            adopter_tel_quel(&mut r, nom);
-        }
         r.vus.insert(sous.to_string());
         change = true;
     }
-    if change && ecrire {
-        let _ = enregistrer_registre(dossier, &r);
+    for (nom, sceau) in references {
+        r.fichiers.insert(nom.clone(), sceau);
+        r.adoptes.insert(nom.clone());
+        if reprendre && !r.inventaire_interrompu {
+            r.repris.insert(nom);
+        }
     }
-    r
+    if change && ecrire {
+        r.inventaire_interrompu = false;
+        if let Err(e) = enregistrer_registre(dossier, &r) {
+            crate::modele::Echec::io("sceau/ecrire", &e).journaliser();
+            return Err(e);
+        }
+    }
+    Ok(r)
 }
 
 /// Ce que sont des sceaux d'une forme d'avant (`format < FORMAT`).
@@ -926,7 +995,9 @@ pub(crate) fn forme_jugee_avant_le_journal(dossier: &Path) -> bool {
     if !d_avant() || !crate::socle::ecriture_sure(dossier) {
         return true;
     }
-    let (_verrou, ecrire) = verrou_lecture(dossier, true);
+    let Ok((_verrou, ecrire)) = verrou_lecture(dossier, true) else {
+        return false;
+    };
     if ecrire && let Ok(Some(r)) = registre(dossier) {
         let _ = rattraper_si(dossier, r, true);
     }
@@ -1009,23 +1080,37 @@ fn illisible_prouve(chemin: &Path) -> bool {
 /// `lire_dans`, et si les sceaux attendaient ce fichier (`attendu`).
 pub(crate) fn lire_dans_attendu(dossier: &Path, nom: &str) -> (Lecture, bool) {
     let deja = deja_scelle(dossier);
-    let (_verrou, ecrire) = verrou_lecture(dossier, true);
+    let (_verrou, ecrire) = match verrou_lecture(dossier, true) {
+        Ok(prise) => prise,
+        Err(e) => return Lecture::Illisible(e.to_string()),
+    };
     let sceaux = match registre(dossier) {
         Ok(Some(r)) => {
             // Des sceaux d'une version d'avant le témoin : il se pose dès la première lecture qui peut écrire.
             if ecrire {
                 temoigner(dossier);
             }
-            Some(rattraper_si(dossier, r, ecrire))
+            rattraper_si(dossier, r, ecrire).map(Some)
         }
-        Ok(None) => Some(adopter_si(dossier, deja, ecrire)),
-        Err(()) => None,
+        Ok(None) => adopter_si(dossier, deja, ecrire).map(Some),
+        Err(()) => Ok(None),
+    };
+    let sceaux = match sceaux {
+        Ok(s) => s,
+        Err(e) => return Lecture::Illisible(e.to_string()),
     };
     let chemin = dossier.join(nom);
     let lu = contenu_attendu(&chemin, attendu(nom, sceaux.as_ref()));
     let mut sceaux = sceaux;
-    if ecrire && let Some(r) = sceaux.as_mut() {
-        resoudre_attente(dossier, r, nom, &lu);
+    if ecrire
+        && let Some(r) = sceaux.as_mut()
+        && let Ok(contenu) = &lu
+        && r.en_attente.contains_key(nom)
+    {
+        resoudre_attente(r, nom, contenu.as_deref());
+        if let Err(e) = enregistrer_registre(dossier, r) {
+            crate::modele::Echec::io("sceau/ecrire", &e).journaliser();
+        }
     }
     let prouve = attendu(nom, sceaux.as_ref()) && (lu.is_ok() || illisible_prouve(&chemin));
     (juger(nom, lu, sceaux.as_ref()), prouve)
@@ -1052,10 +1137,7 @@ fn contenu_attendu(chemin: &Path, attendu: bool) -> Result<Option<Vec<u8>>, Stri
 /// Une écriture de `nom` restée en attente (Vanguard tué entre le fichier et son sceau) se tranche à la lecture qui
 /// peut écrire : le fichier a pris le contenu attendu (ou a été retiré comme attendu), son sceau devient celui-là ;
 /// sinon l'écriture n'a pas eu lieu, l'attente est oubliée et l'ancien sceau juge. Illisible : rien n'est tranché.
-fn resoudre_attente(dossier: &Path, r: &mut Registre, nom: &str, lu: &Result<Option<Vec<u8>>, String>) {
-    let Ok(lu) = lu else {
-        return;
-    };
+fn resoudre_attente(r: &mut Registre, nom: &str, lu: Option<&[u8]>) {
     let Some(attendu) = r.en_attente.remove(nom) else {
         return;
     };
@@ -1077,7 +1159,6 @@ fn resoudre_attente(dossier: &Path, r: &mut Registre, nom: &str, lu: &Result<Opt
         }
         _ => {}
     }
-    let _ = enregistrer_registre(dossier, r);
 }
 
 /// Essais seulement (binaire de débogage) : `VANGUARD_ESSAI_ARRET=sceau:<nom>` fige l'écriture de `nom` entre le
@@ -1159,14 +1240,21 @@ pub(crate) fn lire_sans_ecrire_attendu(dossier: &Path, nom: &str) -> (Lecture, b
     // peut-être : attendu aussi.
     let existe = std::fs::symlink_metadata(dossier.join(VERROU)).is_ok();
     let _verrou = if deja || existe {
-        verrou_lecture(dossier, false).0
+        match verrou_lecture(dossier, false) {
+            Ok((v, _)) => v,
+            Err(e) => return Lecture::Illisible(e.to_string()),
+        }
     } else {
         None
     };
     let sceaux = match registre(dossier) {
-        Ok(Some(r)) => Some(rattraper_si(dossier, r, false)),
-        Ok(None) => Some(adopter_si(dossier, deja, false)),
-        Err(()) => None,
+        Ok(Some(r)) => rattraper_si(dossier, r, false).map(Some),
+        Ok(None) => adopter_si(dossier, deja, false).map(Some),
+        Err(()) => Ok(None),
+    };
+    let sceaux = match sceaux {
+        Ok(s) => s,
+        Err(e) => return Lecture::Illisible(e.to_string()),
     };
     let chemin = dossier.join(nom);
     let attendu = attendu(nom, sceaux.as_ref());
@@ -1178,14 +1266,25 @@ pub(crate) fn lire_sans_ecrire_attendu(dossier: &Path, nom: &str) -> (Lecture, b
 /// Écrit un fichier d'état de `dossier` (d'un coup) et son sceau. Des sceaux illisibles repartent de celui-ci : les
 /// autres fichiers restent falsifiés jusqu'à ce que Vanguard les réécrive.
 pub(crate) fn ecrire_dans(dossier: &Path, nom: &str, octets: &[u8]) -> std::io::Result<()> {
+    ecrire_si_inchange(dossier, nom, octets, None)
+}
+
+/// Compare sous le même verrou que la pose. Raccourci : protège entre écrivains Vanguard,
+/// pas contre un processus ignorant le verrou qui remplace le fichier après ce contrôle.
+pub(crate) fn ecrire_si_inchange(
+    dossier: &Path,
+    nom: &str,
+    octets: &[u8],
+    avant: Option<&Lecture>,
+) -> std::io::Result<()> {
     if !crate::socle::ecriture_sure(dossier) {
         return Err(dossier_d_un_autre());
     }
     let deja = deja_scelle(dossier);
     let _verrou = verrou_ecriture(dossier, nom)?;
     let mut sceaux = match registre(dossier) {
-        Ok(Some(r)) => rattraper(dossier, r),
-        Ok(None) => adopter(dossier, deja),
+        Ok(Some(r)) => rattraper(dossier, r)?,
+        Ok(None) => adopter(dossier, deja)?,
         // Les autres fichiers ne peuvent plus être crus : présents, ils sont falsifiés (sans sceau) ; absents,
         // inconnus.
         Err(()) => Registre {
@@ -1197,6 +1296,21 @@ pub(crate) fn ecrire_dans(dossier: &Path, nom: &str, octets: &[u8]) -> std::io::
             ..Registre::default()
         },
     };
+    // Sous le même verrou, préserver le contenu déjà posé avant de remplacer son attente.
+    // La résolution et la nouvelle attente sont enregistrées ensemble, avant de toucher au fichier.
+    if sceaux.en_attente.contains_key(nom) {
+        let lu = contenu(&dossier.join(nom)).map_err(std::io::Error::other)?;
+        resoudre_attente(&mut sceaux, nom, lu.as_deref());
+    }
+    if let Some(attendu) = avant
+        && (matches!(attendu, Lecture::Illisible(_))
+            || &juger(nom, contenu(&dossier.join(nom)), Some(&sceaux)) != attendu)
+    {
+        return Err(std::io::Error::other(tr!(
+            "fichier modifié ou illisible, relisez les réglages",
+            "file changed or unreadable, reload settings"
+        )));
+    }
     // En deux temps : l'empreinte du nouveau contenu est notée « en attente » avant que le fichier change, puis
     // devient son sceau. Tué entre les deux, le fichier ancien ou nouveau est reconnu (`juger`), jamais dit falsifié :
     // un carnet mis de côté à tort perdait l'annulation d'un changement déjà fini.
@@ -1258,6 +1372,15 @@ impl std::error::Error for RetraitEtRemise {
     }
 }
 
+// Un lien, même brisé, occupe encore le nom. Une erreur d'accès ne prouve pas une absence.
+fn present_sur_disque(chemin: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(chemin) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Retire un fichier d'état et son sceau (Vanguard l'oublie lui-même).
 pub(crate) fn effacer_dans(dossier: &Path, nom: &str) -> std::io::Result<()> {
     if !crate::socle::ecriture_sure(dossier) {
@@ -1266,8 +1389,7 @@ pub(crate) fn effacer_dans(dossier: &Path, nom: &str) -> std::io::Result<()> {
     // Ni le fichier ni des sceaux : rien à effacer ni à oublier, et pas de verrou créé pour rien sur un dossier neuf
     // (le mode Wi-Fi public, avant tout autre usage). Il témoignait alors de sceaux qui n'avaient jamais existé ; c'est
     // ce rôle revient au témoin, posé seulement après un registre (`deja_scelle`).
-    let absent = |n: &str| std::fs::symlink_metadata(dossier.join(n)).is_err();
-    if absent(nom) && absent(REGISTRE) {
+    if !present_sur_disque(&dossier.join(nom))? && !present_sur_disque(&dossier.join(REGISTRE))? {
         return Ok(());
     }
     let deja = deja_scelle(dossier);
@@ -1324,7 +1446,7 @@ pub(crate) fn effacer_dans(dossier: &Path, nom: &str) -> std::io::Result<()> {
         // Un dossier d'avant les sceaux (un fichier d'état, pas de registre) : adopté comme à la première écriture,
         // sinon le verrou à peine créé y resterait seul, et un verrou né avant le témoin dit les sceaux refaits.
         Ok(None) => {
-            adopter(dossier, deja);
+            adopter(dossier, deja)?;
         }
         Err(()) => {}
     }
@@ -1339,21 +1461,37 @@ pub(crate) fn oublier_absents_dans(dossier: &Path) -> std::io::Result<()> {
         return Err(dossier_d_un_autre());
     }
     // Sans sceaux, rien à oublier, et pas de verrou créé pour rien (`effacer_dans`).
-    if std::fs::symlink_metadata(dossier.join(REGISTRE)).is_err() {
+    if !present_sur_disque(&dossier.join(REGISTRE))? {
         return Ok(());
     }
     let _verrou = verrou_ecriture(dossier, REGISTRE)?;
-    let Ok(Some(mut r)) = registre(dossier) else {
+    let Some(mut r) = registre(dossier)
+        .map_err(|()| std::io::Error::other(tr!("registre des sceaux illisible", "seal register unreadable")))?
+    else {
         return Ok(());
     };
-    let present = |nom: &String| std::fs::symlink_metadata(dossier.join(nom)).is_ok();
-    let avant = (r.fichiers.len(), r.adoptes.len(), r.versions.len());
-    r.fichiers.retain(|nom, _| present(nom));
-    r.adoptes.retain(present);
-    r.repris.retain(present);
-    r.versions.retain(|nom, _| present(nom));
-    if avant == (r.fichiers.len(), r.adoptes.len(), r.versions.len()) {
+    // Une seule décision par nom et aucune écriture si un seul des chemins reste incertain.
+    let noms: BTreeSet<_> = r
+        .fichiers
+        .keys()
+        .chain(&r.adoptes)
+        .chain(&r.repris)
+        .chain(r.versions.keys())
+        .collect();
+    let mut absents = Vec::new();
+    for nom in noms {
+        if !present_sur_disque(&dossier.join(nom))? {
+            absents.push(nom.clone());
+        }
+    }
+    if absents.is_empty() {
         return Ok(());
+    }
+    for nom in absents {
+        r.fichiers.remove(&nom);
+        r.adoptes.remove(&nom);
+        r.repris.remove(&nom);
+        r.versions.remove(&nom);
     }
     enregistrer_registre(dossier, &r)
 }
@@ -1381,6 +1519,8 @@ struct Releve {
     falsifies: Vec<&'static str>,
     /// Les sceaux eux-mêmes ne se lisent plus.
     illisibles: bool,
+    /// Une erreur de lecture ne prouve pas que le contenu a changé.
+    non_lus: Vec<&'static str>,
     /// Acceptés tels quels au premier usage, pas réécrits depuis.
     adoptes: Vec<&'static str>,
     /// Le jour de ce premier usage.
@@ -1402,6 +1542,7 @@ fn falsifies_dans(dossier: &Path) -> Releve {
         match lire_dans(dossier, nom) {
             Lecture::Falsifie(_) => r.falsifies.push(nom),
             Lecture::Adopte(_) => r.adoptes.push(nom),
+            Lecture::Illisible(_) => r.non_lus.push(nom),
             _ => {}
         }
     }
@@ -1523,11 +1664,35 @@ fn juger_refaits(adoptes: &[&str], depuis: &str, aujourd_hui: chrono::NaiveDate)
 /// La catégorie du constat.
 pub(crate) const CAT: &str = "État de Vanguard";
 
+fn juger_non_lus(non_lus: &[&str]) -> Option<Constat> {
+    if non_lus.is_empty() {
+        return None;
+    }
+    let liste = non_lus.join(", ");
+    Some(crate::machine::impossible_par(
+        CAT,
+        crate::modele::Raison::Illisible(liste.clone()),
+        trf!(
+            "Vanguard n’a pas pu vérifier ces fichiers d’état à cause d’une erreur de lecture : {liste}.",
+            "Vanguard could not verify these state files because of a read error: {liste}."
+        ),
+    ))
+}
+
 /// Le constat d'après les fichiers falsifiés ; `copie_ancienne` : la copie de cet ordinateur (celle que lancent la
 /// surveillance et l'entretien) est plus ancienne que ce programme, et elle écrit encore ces fichiers sans sceau.
 fn juger_constat(falsifies: &[&str], illisibles: bool, copie_ancienne: bool) -> Option<Constat> {
     if falsifies.is_empty() {
-        return None;
+        return illisibles.then(|| {
+            crate::machine::impossible_par(
+                CAT,
+                crate::modele::Raison::Illisible(REGISTRE.to_string()),
+                tr!(
+                    "Vanguard ne peut pas lire sceaux.json. Il ne peut pas vérifier l’intégrité de son état.",
+                    "Vanguard cannot read sceaux.json. It cannot verify the integrity of its state."
+                ),
+            )
+        });
     }
     let liste = falsifies.join(", ");
     let mut message = if illisibles {
@@ -1594,7 +1759,7 @@ fn juger_adoptes(adoptes: &[&str], depuis: &str) -> Option<Constat> {
     )
 }
 
-/// Réécrit, scellé, un fichier accepté tel quel lors d'une mise à jour (`sans_risque` : ce que son lecteur croit de
+/// Confirme le sceau d’un fichier accepté tel quel lors d'une mise à jour (`sans_risque` : ce que son lecteur croit de
 /// toute façon) : sans cela, chaque version d'avant mise à jour garderait l'alerte « accepté tel quel » jusqu'à ce
 /// qu'on change un réglage. Seulement ce qu'une mise à jour connue a repris (`repris_dans`) : accepté au premier usage
 /// ou après des sceaux refaits, rien n'est rescellé, l'alerte reste.
@@ -1606,8 +1771,23 @@ fn resceller_si_dans(dossier: &Path, nom: &str, sans_risque: impl Fn(&[u8]) -> b
     if let Lecture::Adopte(o) = lire_dans(dossier, nom)
         && repris_dans(dossier, nom)
         && sans_risque(&o)
+        && crate::socle::ecriture_sure(dossier)
+        && let Ok(_verrou) = verrou_ecriture(dossier, nom)
+        && let Ok(Some(mut r)) = registre(dossier)
+        && r.format == FORMAT
+        && r.repris.contains(nom)
+        && !r.en_attente.contains_key(nom)
+        && juger(nom, contenu(&dossier.join(nom)), Some(&r)) == Lecture::Adopte(o)
     {
-        let _ = ecrire_dans(dossier, nom, &o);
+        // Le lecteur a pu prendre du temps. Sous le verrou, seul le contenu jugé et toujours adopté
+        // peut être confirmé. Son empreinte est déjà la bonne, le fichier ne se réécrit jamais.
+        r.adoptes.remove(nom);
+        r.repris.remove(nom);
+        r.versions
+            .insert(nom.to_string(), crate::modele::inventaire::schema(nom));
+        if let Err(e) = enregistrer_registre(dossier, &r) {
+            crate::modele::Echec::io("sceau/ecrire", &e).journaliser();
+        }
     }
 }
 
@@ -1628,7 +1808,7 @@ pub(crate) fn refaits_dans(dossier: &Path) -> bool {
 /// rattrapés (au lancement, avant toute écriture) reprennent déjà ce que la mise à jour reprendra.
 pub(crate) fn repris_dans(dossier: &Path, nom: &str) -> bool {
     match registre(dossier) {
-        Ok(Some(r)) => rattraper_si(dossier, r, false).repris.contains(nom),
+        Ok(Some(r)) => rattraper_si(dossier, r, false).is_ok_and(|r| r.repris.contains(nom)),
         _ => false,
     }
 }
@@ -1749,13 +1929,12 @@ pub(crate) fn constat() -> Vec<Constat> {
     } else {
         juger_adoptes(&r.adoptes, &r.depuis).into_iter().collect()
     };
-    if !r.falsifies.is_empty() {
-        constats.extend(juger_constat(
-            &r.falsifies,
-            r.illisibles,
-            crate::mise_a_jour::copie_plus_ancienne(),
-        ));
-    }
+    constats.extend(juger_constat(
+        &r.falsifies,
+        r.illisibles,
+        !r.falsifies.is_empty() && crate::mise_a_jour::copie_plus_ancienne(),
+    ));
+    constats.extend(juger_non_lus(&r.non_lus));
     if extensions {
         constats.extend(crate::plugins::constat_sceaux(extensions_falsifiees));
     }
@@ -1972,6 +2151,69 @@ mod tests {
         crate::essais::Jetable::nouveau(&format!("sceau-{nom}"))
     }
 
+    #[test]
+    fn limite_registre_conserve_la_derniere_version_lisible() {
+        let d = jetable("limite-registre");
+        let mut r = Registre {
+            format: FORMAT,
+            ..Registre::default()
+        };
+        let taille = serde_json::to_vec_pretty(&r).unwrap().len();
+        r.depuis = "x".repeat(usize::try_from(TAILLE_MAX).unwrap() - taille);
+        enregistrer_registre(&d, &r).unwrap();
+        let avant = std::fs::read(d.join(REGISTRE)).unwrap();
+        assert_eq!(u64::try_from(avant.len()).unwrap(), TAILLE_MAX);
+        assert!(registre(&d).unwrap().is_some());
+        r.depuis.push('x');
+        assert!(enregistrer_registre(&d, &r).is_err());
+        assert_eq!(std::fs::read(d.join(REGISTRE)).unwrap(), avant);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn absence_incertaine_ne_confirme_pas_le_retrait() {
+        let d = jetable("absence-retrait");
+        std::fs::write(d.join("parent"), b"fichier").unwrap();
+        assert!(effacer_dans(&d, "parent/test.json").is_err());
+        assert!(!d.join(VERROU).exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn absence_incertaine_conserve_tout_le_registre() {
+        let d = jetable("absence-menage");
+        std::fs::create_dir(d.join("parent")).unwrap();
+        ecrire_dans(&d, "parent/test.json", b"abc").unwrap();
+        ecrire_dans(&d, APPRIS, b"{}").unwrap();
+        std::fs::remove_file(d.join(APPRIS)).unwrap();
+        std::fs::rename(d.join("parent"), d.join("reserve")).unwrap();
+        std::fs::write(d.join("parent"), b"fichier").unwrap();
+        let avant = std::fs::read(d.join(REGISTRE)).unwrap();
+        assert!(oublier_absents_dans(&d).is_err());
+        assert_eq!(std::fs::read(d.join(REGISTRE)).unwrap(), avant);
+    }
+
+    #[test]
+    fn attente_precedente_survit_a_une_seconde_coupure() {
+        let d = jetable("double-coupure");
+        ecrire_dans(&d, APPRIS, b"A").unwrap();
+        assert!(coupe_a("ecrire:avant-fichier", || ecrire_dans(&d, APPRIS, b"B")).is_err());
+        std::fs::write(d.join(APPRIS), b"B").unwrap();
+        assert!(coupe_a("ecrire:avant-fichier", || ecrire_dans(&d, APPRIS, b"C")).is_err());
+        assert_eq!(lire_sans_ecrire(&d, APPRIS), Lecture::Intact(b"B".to_vec()));
+        assert_eq!(lire_dans(&d, APPRIS), Lecture::Intact(b"B".to_vec()));
+    }
+
+    #[test]
+    fn attente_illisible_ne_se_remplace_pas() {
+        let d = jetable("attente-illisible");
+        assert!(coupe_a("ecrire:avant-fichier", || ecrire_dans(&d, APPRIS, b"B")).is_err());
+        std::fs::create_dir(d.join(APPRIS)).unwrap();
+        let avant = std::fs::read(d.join(REGISTRE)).unwrap();
+        assert!(ecrire_dans(&d, APPRIS, b"C").is_err());
+        assert_eq!(std::fs::read(d.join(REGISTRE)).unwrap(), avant);
+    }
+
     /// Campagne B, P-1 : Vanguard tué entre un fichier et son sceau. Les états qu'il peut laisser (registre « en
     /// attente » et fichier ancien, nouveau ou retiré) sont reconnus, jamais dits falsifiés ; la lecture qui peut
     /// écrire tranche l'attente. Un contenu qui n'est ni l'ancien ni l'attendu reste falsifié.
@@ -2144,6 +2386,7 @@ mod tests {
             ("reglages.verrou", "changements de réglages", "setting changes"),
             ("reglages.lock", "changements de réglages", "setting changes"),
             ("historique.verrou", "historique des bilans", "check history"),
+            (VERROU_SUSPENDUS, "suivi des suspensions", "suspension tracking"),
         ] {
             std::fs::create_dir(d.join(verrou)).unwrap();
             let c = constat_verrou(&d).unwrap();
@@ -2471,6 +2714,93 @@ mod tests {
         std::fs::write(d.join(NORMALES), b"{}").unwrap();
         assert!(matches!(lire_dans(&d, NORMALES), Lecture::Falsifie(Some(_))));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn inventaire_interrompu_ne_termine_pas_la_migration() {
+        let d = jetable("inventaire-interrompu");
+        sceaux_d_une_version_d_avant(&d);
+        let dir = d.join(MANIFESTES_CLE);
+        std::fs::write(&dir, b"obstacle").unwrap();
+        assert!(!forme_jugee_avant_le_journal(&d));
+        assert!(matches!(lire_dans(&d, APPRIS), Lecture::Illisible(_)));
+        assert!(ecrire_dans(&d, APPRIS, b"{}").is_err());
+        assert_eq!(registre(&d).unwrap().unwrap().format, 0);
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        let nom = format!("{MANIFESTES_CLE}/A.json");
+        std::fs::write(d.join(&nom), b"{}").unwrap();
+        assert!(matches!(lire_dans(&d, &nom), Lecture::Adopte(_)));
+        assert!(!repris_dans(&d, &nom));
+        assert!(prets_sans_reparer(&d));
+        std::fs::write(dir.join("B.json"), b"{}").unwrap();
+        assert!(matches!(
+            lire_dans(&d, &format!("{MANIFESTES_CLE}/B.json")),
+            Lecture::Falsifie(_)
+        ));
+    }
+
+    #[test]
+    fn inventaire_interrompu_au_premier_usage() {
+        let d = jetable("inventaire-premier");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(MANIFESTES_CLE), b"obstacle").unwrap();
+        assert!(matches!(lire_sans_ecrire(&d, APPRIS), Lecture::Illisible(_)));
+        assert!(ecrire_dans(&d, APPRIS, b"{}").is_err());
+        assert!(registre(&d).unwrap().is_none());
+    }
+
+    #[test]
+    fn bilan_separe_erreur_de_lecture_et_falsification() {
+        let d = jetable("bilan-fichiers");
+        ecrire_dans(&d, APPRIS, b"{}").unwrap();
+        ecrire_dans(&d, BOTNETS, b"{}").unwrap();
+        std::fs::remove_file(d.join(APPRIS)).unwrap();
+        std::fs::create_dir(d.join(APPRIS)).unwrap();
+        std::fs::write(d.join(BOTNETS), b"autre").unwrap();
+        let r = falsifies_dans(&d);
+        assert_eq!(r.non_lus, [APPRIS]);
+        let c = juger_non_lus(&r.non_lus).unwrap();
+        assert!(!c.verifie && c.message.contains(APPRIS) && !c.message.contains(BOTNETS));
+        assert_eq!(r.falsifies, [BOTNETS]);
+        assert!(!r.illisibles);
+    }
+
+    #[test]
+    fn bilan_registre_illisible_sans_fichier() {
+        let d = jetable("bilan-registre");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(REGISTRE), b"{").unwrap();
+        let r = falsifies_dans(&d);
+        assert_eq!(r.falsifies, Vec::<&str>::new());
+        let c = juger_constat(&r.falsifies, r.illisibles, false).unwrap();
+        assert!(c.probleme.is_some());
+        assert!(!c.verifie && c.message.contains(REGISTRE));
+    }
+
+    #[test]
+    fn rescellement_ne_masque_pas_un_changement_externe() {
+        let d = jetable("rescellement-externe");
+        sceaux_d_une_version_d_avant(&d);
+        std::fs::write(d.join(TEMPS_REEL), b"avant").unwrap();
+        resceller_si_dans(&d, TEMPS_REEL, |_| {
+            std::fs::write(d.join(TEMPS_REEL), b"autre").unwrap();
+            true
+        });
+        assert_eq!(lire_dans(&d, TEMPS_REEL), Lecture::Falsifie(Some(b"autre".to_vec())));
+        assert!(registre(&d).unwrap().unwrap().adoptes.contains(TEMPS_REEL));
+    }
+
+    #[test]
+    fn rescellement_preserve_une_ecriture_concurrente() {
+        let d = jetable("rescellement-concurrent");
+        sceaux_d_une_version_d_avant(&d);
+        std::fs::write(d.join(TEMPS_REEL), b"avant").unwrap();
+        resceller_si_dans(&d, TEMPS_REEL, |_| {
+            ecrire_dans(&d, TEMPS_REEL, b"apres").unwrap();
+            true
+        });
+        assert_eq!(lire_dans(&d, TEMPS_REEL), Lecture::Intact(b"apres".to_vec()));
     }
 
     #[test]
@@ -3085,6 +3415,40 @@ mod tests {
         let lu = registre(&d).unwrap().unwrap();
         assert!(lu.ancienne.is_none() && lu.sans_journal.is_none());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn attente_breve_sans_alerte() {
+        use crate::socle::Verrou;
+        use std::time::{Duration, Instant};
+        let d = jetable("attente-locale");
+        ecrire_dans(&d, APPRIS, b"{}").unwrap();
+        let v = Verrou::prendre(&d, VERROU, false, Duration::ZERO).unwrap();
+        for ms in [30, 0] {
+            Verrou::borner_attente(Instant::now() + Duration::from_millis(ms), || {
+                assert!(ecrire_dans(&d, APPRIS, b"{\"x\":1}").is_err());
+            });
+            assert!(!verrou_tenu_dans(&d) && constat_verrou(&d).is_none());
+        }
+        drop(v);
+        assert_eq!(std::fs::read(d.join(APPRIS)).unwrap(), b"{}");
+        ecrire_dans(&d, APPRIS, b"{\"x\":1}").unwrap();
+    }
+
+    #[test]
+    fn attente_breve_sans_jugement() {
+        use crate::socle::Verrou;
+        use std::time::{Duration, Instant};
+        let d = jetable("lecture-locale");
+        ecrire_dans(&d, APPRIS, b"{}").unwrap();
+        let v = Verrou::prendre(&d, VERROU, false, Duration::ZERO).unwrap();
+        Verrou::borner_attente(Instant::now(), || {
+            assert!(matches!(lire_dans(&d, APPRIS), Lecture::Illisible(_)));
+            assert!(matches!(lire_sans_ecrire(&d, APPRIS), Lecture::Illisible(_)));
+        });
+        assert!(!verrou_tenu_dans(&d));
+        drop(v);
+        assert!(matches!(lire_dans(&d, APPRIS), Lecture::Intact(_)));
     }
 
     /// F4 (E-M2) : le verrou des sceaux gardé par un autre programme ne fait plus attendre chaque écriture toute

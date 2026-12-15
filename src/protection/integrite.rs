@@ -18,6 +18,7 @@ use crate::risk::Niveau;
 use crate::ui::*;
 
 mod resultat;
+use resultat::Lecture;
 #[cfg(test)]
 pub(crate) use resultat::corpus as corpus_examen;
 
@@ -181,47 +182,79 @@ const LIMINE_INTROUVABLE: &str = "limine.conf";
 /// même fichier vu sous deux noms (même périphérique, même inode : une partition vfat, qui ne tient pas compte de la casse)
 /// n'est compté qu'une fois. Dans un dossier suivi, chaque nom compte : le nom y porte le sens (un service de PAM, une
 /// unité, une commande du PATH), et un nom ajouté vers un contenu déjà suivi est un ajout.
-fn fichiers(cibles: &[PathBuf]) -> Vec<PathBuf> {
+fn relever(cibles: &[PathBuf]) -> Lecture {
     #[cfg(target_os = "linux")]
     let candidats = limine_conf_candidats();
     #[cfg(windows)]
     let candidats: Vec<PathBuf> = Vec::new();
-    fichiers_selon(cibles, |c| candidats.iter().any(|k| k == c))
+    relever_selon(cibles, |c| candidats.iter().any(|k| k == c))
 }
 
-/// `fichiers`, le même fichier sous deux noms compté une fois seulement parmi les cibles que `dedoublonner` désigne
+/// `relever`, le même fichier sous deux noms compté une fois seulement parmi les cibles que `dedoublonner` désigne
 /// (les emplacements de limine.conf) : toute autre cible fichier garde son nom (~/.profile lien vers ~/.bashrc : les
 /// deux suivis).
-fn fichiers_selon(cibles: &[PathBuf], dedoublonner: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
-    let mut liste = Vec::new();
+fn relever_selon(cibles: &[PathBuf], dedoublonner: impl Fn(&Path) -> bool) -> Lecture {
+    let mut lecture = Lecture::default();
     let mut vus = std::collections::HashSet::new();
-    let mut garder = |p: PathBuf, liste: &mut Vec<PathBuf>| {
-        if identite(&p).is_none_or(|id| vus.insert(id)) {
-            liste.push(p);
-        }
-    };
     for c in cibles {
         if c.is_dir() {
-            // Le genre de l'entrée vient du dossier lui-même (sans suivre les liens) : un dossier lisible sans droit de
-            // passage donne encore ses noms, que `empreinte` ne pourra pas peser (dit par `dossiers_illisibles`).
-            let mut contenu: Vec<PathBuf> = std::fs::read_dir(c)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
-                .map(|e| e.path())
-                .collect();
-            contenu.sort();
-            liste.extend(contenu);
-        } else if std::fs::symlink_metadata(c).is_ok() {
-            if dedoublonner(c) {
-                garder(c.clone(), &mut liste);
-            } else {
-                liste.push(c.clone());
+            match std::fs::read_dir(c) {
+                Ok(entrees) => relever_dossier(c, entrees.map(|e| e.map(|e| e.path())), &mut lecture),
+                Err(_) => lecture.1.push(sans_perte(c.as_os_str())),
+            }
+            continue;
+        }
+        match std::fs::symlink_metadata(c) {
+            Ok(_) => {
+                if !dedoublonner(c) || identite(c).is_none_or(|id| vus.insert(id)) {
+                    relever_fichier(c, &mut lecture);
+                }
+            }
+            // Une cible facultative absente est normale, une entrée déjà vue qui disparaît ne l'est pas.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(_) => {
+                let ferme = dossier_ferme_au_dessus(c)
+                    .as_deref()
+                    .map_or_else(|| sans_perte(c.as_os_str()), |d| sans_perte(d.as_os_str()));
+                lecture.1.push(ferme);
             }
         }
     }
-    liste
+    lecture.1.sort();
+    lecture.1.dedup();
+    lecture
+}
+
+/// Un parcours, même en cas d'erreur au milieu du dossier. Les entrées déjà pesées restent comparables.
+fn relever_dossier(dossier: &Path, entrees: impl Iterator<Item = std::io::Result<PathBuf>>, lecture: &mut Lecture) {
+    for entree in entrees {
+        let Ok(p) = entree else {
+            lecture.1.push(sans_perte(dossier.as_os_str()));
+            continue;
+        };
+        match std::fs::symlink_metadata(&p) {
+            Ok(m) if !m.is_dir() => relever_fichier(&p, lecture),
+            Ok(_) => {}
+            Err(_) => lecture.1.push(sans_perte(p.as_os_str())),
+        }
+    }
+}
+
+fn relever_fichier(p: &Path, (etat, illisibles): &mut Lecture) {
+    let nom = sans_perte(p.as_os_str());
+    if let Some(h) = empreinte(p) {
+        // Un lien cassé a encore une cible écrite à comparer, mais ne prouve aucune lecture de son contenu.
+        if h.starts_with("lien:") && std::fs::metadata(p).is_err() {
+            illisibles.push(nom.clone());
+        }
+        etat.insert(nom, h);
+    } else {
+        illisibles.push(nom);
+    }
 }
 
 /// Le périphérique et l'inode d'un fichier ordinaire (liens suivis), pour ne pas le compter deux fois. Sous Windows,
@@ -450,17 +483,20 @@ fn lu_en_entier(empreinte: &str) -> bool {
 
 type Etat = BTreeMap<String, String>;
 
-fn etat_actuel() -> Etat {
-    etat_de(&cibles())
+fn etat_actuel() -> Lecture {
+    let (etat, erreurs) = relever(&cibles());
+    #[cfg(target_os = "linux")]
+    if limine_introuvable(limine_installe(), &limine_conf_candidats()) {
+        let mut erreurs = erreurs;
+        erreurs.push(LIMINE_INTROUVABLE.to_string());
+        return (etat, erreurs);
+    }
+    (etat, erreurs)
 }
 
-/// L'état de ces cibles : chaque fichier et son empreinte ; ce qui ne se pèse pas du tout (un nom vu dans un dossier
-/// sans droit de passage) n'y est pas, et `dossiers_illisibles` le dit.
+#[cfg(all(test, target_os = "linux"))]
 fn etat_de(cibles: &[PathBuf]) -> Etat {
-    fichiers(cibles)
-        .into_iter()
-        .filter_map(|f| Some((sans_perte(f.as_os_str()), empreinte(&f)?)))
-        .collect()
+    relever(cibles).0
 }
 
 /// La référence des empreintes, telle que Vanguard la retrouve.
@@ -546,6 +582,20 @@ fn avec_les_cibles(etat: &Etat, cibles: &[PathBuf]) -> Etat {
     r
 }
 
+/// Ne jamais perdre une empreinte connue à cause d'un refus de lecture, même avec --accepter.
+/// Les fichiers déjà suivis par leurs métadonnées peuvent le rester.
+fn peut_enregistrer(reference: &Reference, (etat, illisibles): &Lecture) -> bool {
+    if etat.is_empty() || !illisibles.is_empty() {
+        return false;
+    }
+    match reference {
+        Reference::Valable(avant) | Reference::Adoptee(avant) => !etat
+            .iter()
+            .any(|(nom, h)| !h.starts_with("b3:") && avant.get(nom).is_some_and(|a| a.starts_with("b3:"))),
+        Reference::Absente | Reference::Douteuse(..) => true,
+    }
+}
+
 fn enregistrer(etat: &Etat) -> bool {
     serde_json::to_string_pretty(&avec_les_cibles(etat, &cibles()))
         .is_ok_and(|t| crate::sceau::ecrire(crate::sceau::INTEGRITE, t).is_ok())
@@ -595,10 +645,16 @@ fn douteuse(pourquoi: &str, falsifiee: bool) -> Constat {
     }
 }
 
-/// Différences avec la référence : (modifiés, ajoutés, supprimés), et parmi les ajoutés, ceux qu'elle ne suivait pas
+/// Différences avec la référence (modifications, ajouts, suppressions, pertes de lecture). Parmi les ajouts, ceux qu'elle ne suivait pas
 /// encore (`nouvellement_suivi`), avec la façon de le dire.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Ecarts {
+    /// Contenus effectivement comparés, hors ajouts et changements de méthode.
+    compares: usize,
+    /// Un chemin connu illisible est un écart, sans preuve de suppression.
+    pertes: Vec<String>,
+    /// Un accès retrouvé ne permet pas de comparer le contenu à la taille et la date d'avant.
+    retours: Vec<String>,
     modifies: Vec<String>,
     ajoutes: Vec<String>,
     supprimes: Vec<String>,
@@ -609,7 +665,7 @@ struct Ecarts {
 
 impl Ecarts {
     fn vide(&self) -> bool {
-        self.modifies.is_empty() && self.ajoutes.is_empty() && self.supprimes.is_empty()
+        self.modifies.is_empty() && self.ajoutes.is_empty() && self.supprimes.is_empty() && self.pertes.is_empty()
     }
 
     fn total(&self) -> usize {
@@ -617,24 +673,55 @@ impl Ecarts {
             .len()
             .saturating_add(self.ajoutes.len())
             .saturating_add(self.supprimes.len())
+            .saturating_add(self.pertes.len())
     }
 }
 
+#[cfg(test)]
 fn comparer(reference: &Etat, actuel: &Etat) -> Ecarts {
+    comparer_lecture(reference, actuel, &[])
+}
+
+fn comparer_lecture(reference: &Etat, actuel: &Etat, illisibles: &[String]) -> Ecarts {
     let mut e = Ecarts {
         reference_d_avant: !reference.contains_key(CLE_CIBLES),
         ..Ecarts::default()
     };
     for (f, h) in actuel {
-        match reference.get(f) {
-            None => e.ajoutes.push(f.clone()),
-            Some(r) if !meme_empreinte(r, h, e.reference_d_avant) => e.modifies.push(f.clone()),
-            Some(_) => {}
+        if f == CLE_CIBLES {
+            continue;
+        }
+        let Some(r) = reference.get(f) else {
+            e.ajoutes.push(f.clone());
+            continue;
+        };
+        if r.starts_with("b3:") && !h.starts_with("b3:") {
+            e.pertes.push(f.clone());
+            continue;
+        }
+        if h.starts_with("b3:") && r.starts_with("meta:") && !r.starts_with("meta:lien:") {
+            e.retours.push(f.clone());
+            continue;
+        }
+        if h.starts_with("b3:") && r.starts_with("b3:") {
+            e.compares = e.compares.saturating_add(1);
+        }
+        if !meme_empreinte(r, h, e.reference_d_avant) {
+            e.modifies.push(f.clone());
         }
     }
+    // Comparer les composantes décodées, même pour un nom hors UTF-8. D ne masque jamais D2.
+    let dessous = |f: &str, p: &str| p != LIMINE_INTROUVABLE && chemin_de(f).starts_with(chemin_de(p));
+    for p in illisibles {
+        if reference.keys().any(|f| f != CLE_CIBLES && dessous(f, p)) {
+            e.pertes.push(p.clone());
+        }
+    }
+    e.pertes.sort_unstable();
+    e.pertes.dedup();
     e.supprimes = reference
         .keys()
-        .filter(|f| *f != CLE_CIBLES && !actuel.contains_key(*f))
+        .filter(|f| *f != CLE_CIBLES && !actuel.contains_key(*f) && !illisibles.iter().any(|p| dessous(f, p)))
         .cloned()
         .collect();
     e.nouveaux_suivis = e
@@ -649,6 +736,38 @@ fn comparer(reference: &Etat, actuel: &Etat) -> Ecarts {
         .cloned()
         .collect();
     e
+}
+
+/// Une lecture impossible n'est pas un passage du contenu aux métadonnées.
+fn changement_de_methode(e: &Ecarts, illisibles: &[String]) -> Option<String> {
+    let transitions = e
+        .pertes
+        .iter()
+        .filter(|p| !illisibles.contains(p))
+        .count()
+        .saturating_add(e.retours.len());
+    (transitions > 0).then(|| {
+        trf!(
+            "Méthode de lecture changée pour {} fichier(s). Contenu non comparable.",
+            "Reading method changed for {} file(s). Content cannot be compared.",
+            transitions
+        )
+    })
+}
+
+fn reserves(e: &Ecarts, illisibles: &[String]) -> Vec<String> {
+    let mut manques: Vec<_> = changement_de_methode(e, illisibles).into_iter().collect();
+    for p in illisibles.iter().filter(|p| *p != LIMINE_INTROUVABLE) {
+        manques.push(trf!(
+            "Lecture incomplète, suppression non vérifiée pour {}.",
+            "Incomplete read, removal not verified for {}.",
+            affichable(p)
+        ));
+    }
+    if e.compares == 0 && e.vide() && manques.is_empty() {
+        manques.push(tr!("Aucun contenu à comparer.", "No file content to compare.").into());
+    }
+    manques
 }
 
 /// Une empreinte qu'une référence d'avant la 0.109 ne pouvait pas avoir : la 0.108 ne gardait que les fichiers
@@ -680,19 +799,10 @@ fn avec_les_nouveaux_suivis(e: &Ecarts, mut expliques: Expliques) -> Expliques {
 /// Les constats du bilan : la comparaison, et ce qui n'a pas pu être lu (`partie_non_lue`), dit à part en non
 /// vérifié, jamais compté parmi les fichiers « identiques à la référence ».
 pub fn constats() -> Vec<Constat> {
-    let cibles = cibles();
-    constats_de(
-        reference(),
-        etat_actuel,
-        &dossiers_illisibles(&cibles),
-        expliquer,
-        refus_ici,
-    )
+    constats_lus(reference(), etat_actuel, expliquer, refus_ici)
 }
 
-/// `constats`, d'après la référence retrouvée, l'état actuel (lu seulement s'il y a de quoi comparer), les dossiers
-/// suivis qui ne se listent pas, ce qui explique les changements (`expliquer`) et pourquoi ce qui n'est pas lu ne
-/// l'est pas (`refus`, comme `refus_ici`).
+#[cfg(test)]
 fn constats_de(
     reference: Reference,
     actuel: impl FnOnce() -> Etat,
@@ -700,31 +810,54 @@ fn constats_de(
     expliquer: impl FnOnce(&Ecarts, &Etat) -> Expliques,
     refus: impl Fn(&str, bool) -> Refus,
 ) -> Vec<Constat> {
-    let adoptee = matches!(reference, Reference::Adoptee(_));
-    // Gardée seulement pour une référence d'avant la 0.109 (rare) : ses liens pas encore comparés (`liens_d_avant`).
-    let d_avant = match &reference {
-        Reference::Valable(r) | Reference::Adoptee(r) if !r.contains_key(CLE_CIBLES) => Some(r.clone()),
-        _ => None,
+    constats_lus(reference, || (actuel(), dossiers_non_lus.to_vec()), expliquer, refus)
+}
+
+fn constats_lus(
+    reference: Reference,
+    lire: impl FnOnce() -> Lecture,
+    expliquer: impl FnOnce(&Ecarts, &Etat) -> Expliques,
+    refus: impl Fn(&str, bool) -> Refus,
+) -> Vec<Constat> {
+    let (reference, adoptee) = match reference {
+        Reference::Valable(r) => (r, false),
+        Reference::Adoptee(r) => (r, true),
+        Reference::Douteuse(pourquoi, falsifiee) => return vec![douteuse(&pourquoi, falsifiee)],
+        Reference::Absente => {
+            return vec![crate::machine::impossible_par(
+                CAT,
+                crate::modele::Raison::Introuvable,
+                tr!(
+                    "Pas encore de référence pour les fichiers critiques : « vanguard integrite » la crée.",
+                    "No reference yet for critical files: “vanguard integrity” creates it."
+                ),
+            )];
+        }
     };
-    let mut lu = None;
-    let mut c = constat_explique(
-        reference,
-        || {
-            let e = actuel();
-            lu = Some(e.clone());
-            e
-        },
-        expliquer,
-    );
-    let lus = lu.as_ref().map_or(0, fichiers_lus);
-    let (dossiers, limine) = separer_limine(dossiers_non_lus);
-    // Limine introuvable n'est pas une affaire de droits : dit à part, sa cause vraie, même sous root.
-    let limine = (limine && lu.is_some())
+    let (actuel, illisibles) = lire();
+    let e = comparer_lecture(&reference, &actuel, &illisibles);
+    let lus = e.compares;
+    let pourquoi = if e.vide() {
+        Expliques::new()
+    } else {
+        avec_les_nouveaux_suivis(&e, expliquer(&e, &actuel))
+    };
+    let mut c = if e.vide() && lus == 0 {
+        crate::machine::impossible_par(
+            CAT,
+            crate::modele::Raison::NonPrecisee,
+            tr!(
+                "Aucun contenu comparable à la référence.",
+                "No content comparable to the reference."
+            ),
+        )
+    } else {
+        juger_explique(lus, &e, &pourquoi)
+    };
+    let (dossiers, limine) = separer_limine(&illisibles);
+    let limine = limine
         .then(|| crate::machine::impossible_par(CAT, crate::modele::Raison::Introuvable, phrase_limine_introuvable()));
-    let liens = match (&d_avant, &lu) {
-        (Some(r), Some(e)) => liens_d_avant(r, e),
-        _ => 0,
-    };
+    let liens = liens_d_avant(&reference, &actuel);
     let liens = (liens > 0).then(|| {
         crate::machine::impossible_par(
             CAT,
@@ -732,11 +865,8 @@ fn constats_de(
             phrase_liens_d_avant(liens) + ".",
         )
     });
-    let non_lus = lu.map_or_default(|e| partie_non_lue_selon(&e, &dossiers, refus));
-    if non_lus.est_vide() {
-        return std::iter::once(c).chain(liens).chain(limine).collect();
-    }
-    if c.probleme.is_none() {
+    let non_lus = partie_non_lue_selon(&actuel, &dossiers_fermes(&dossiers), refus);
+    if !non_lus.est_vide() && lus > 0 && e.vide() {
         c.message = if non_lus.droits.is_empty() {
             trf!(
                 "{lus} fichiers critiques lus par Vanguard identiques à la référence ; ceux qu'il n'a pas pu lire en entier ne sont pas vérifiés (dit à part).",
@@ -748,10 +878,17 @@ fn constats_de(
                 "{lus} critical files read by Vanguard identical to the reference; those it cannot read without administrator rights are not checked (stated separately)."
             )
         };
-        // L'avis d'une référence prise sans sceau d'avant reste dit : la phrase du compte change, pas lui.
-        if adoptee {
-            c.message += avis_adoptee();
-        }
+    }
+    if adoptee {
+        c.message += avis_adoptee();
+    }
+    if let Some(methode) = changement_de_methode(&e, &illisibles) {
+        c.message.push(' ');
+        c.message += &methode;
+    }
+    if e.vide() && (adoptee || !e.retours.is_empty()) {
+        c.verifie = false;
+        c.precision = crate::modele::Precision::NonVerifie(crate::modele::Raison::NonPrecisee);
     }
     // Chaque partie avec sa vraie cause : « sans droits d'administrateur » seulement pour ce que les droits refusent.
     let droits = (!non_lus.droits.is_empty())
@@ -871,24 +1008,25 @@ fn phrase_non_lue_selon(non_lus: &[String], linux: bool) -> String {
 
 /// « N fichiers identiques à la référence », à « vanguard integrite » : seulement ceux lus en entier quand une partie
 /// n'a pas pu l'être (`partie_non_lue`, dite juste après).
-fn identiques(actuel: &Etat, non_lus: &NonLus) -> String {
+fn identiques(compares: usize, non_lus: &NonLus) -> String {
     if non_lus.est_vide() {
         trf!(
             "{} fichiers identiques à la référence.",
             "{} files identical to the reference.",
-            actuel.len()
+            compares
         )
     } else {
         trf!(
             "{} fichiers lus identiques à la référence.",
             "{} files read identical to the reference.",
-            fichiers_lus(actuel)
+            compares
         )
     }
 }
 
 /// Les fichiers lus en entier (`lu_en_entier`), sans ceux suivis par leur taille et leur date (`meta:`) ni les
 /// fichiers spéciaux.
+#[cfg(all(test, target_os = "linux"))]
 fn fichiers_lus(actuel: &Etat) -> usize {
     actuel.values().filter(|h| lu_en_entier(h)).count()
 }
@@ -966,7 +1104,7 @@ fn refus_ici(chemin: &str, dossier: bool) -> Refus {
 
 /// `partie_non_lue_selon`, les causes revues sur cet ordinateur (`refus_ici`).
 fn partie_non_lue(actuel: &Etat, dossiers_non_lus: &[String]) -> NonLus {
-    partie_non_lue_selon(actuel, dossiers_non_lus, refus_ici)
+    partie_non_lue_selon(actuel, &dossiers_fermes(dossiers_non_lus), refus_ici)
 }
 
 /// Ce que Vanguard ne peut pas comparer en entier : un dossier suivi qui ne se liste pas (/etc/sudoers.d sans droits
@@ -1053,44 +1191,13 @@ fn sans_explication(_: &Ecarts, _: &Etat) -> Expliques {
 
 /// Le constat d'après la référence retrouvée ; l'état actuel n'est lu que s'il y a de quoi comparer, et les
 /// changements ne sont expliqués (`expliquer`) que s'il y en a.
+#[cfg(test)]
 fn constat_explique(
     reference: Reference,
     actuel: impl FnOnce() -> Etat,
     expliquer: impl FnOnce(&Ecarts, &Etat) -> Expliques,
 ) -> Constat {
-    let (reference, adoptee) = match reference {
-        Reference::Valable(r) => (r, false),
-        Reference::Adoptee(r) => (r, true),
-        Reference::Douteuse(pourquoi, falsifiee) => return douteuse(&pourquoi, falsifiee),
-        Reference::Absente => {
-            return Constat {
-                categorie: CAT,
-                probleme: Some(Niveau::Info),
-                message: tr!(
-                    "Pas encore de référence pour les fichiers critiques : « vanguard integrite » la crée.",
-                    "No reference yet for critical files: “vanguard integrity” creates it."
-                )
-                .into(),
-                correctif: None,
-                verifie: true,
-                regle: "",
-                objet: crate::modele::Objet::NonMigre,
-                precision: crate::modele::Precision::Aucune,
-            };
-        }
-    };
-    let actuel = actuel();
-    let e = comparer(&reference, &actuel);
-    let pourquoi = if e.vide() {
-        Expliques::new()
-    } else {
-        avec_les_nouveaux_suivis(&e, expliquer(&e, &actuel))
-    };
-    let mut c = juger_explique(fichiers_de_reference(&reference), &e, &pourquoi);
-    if adoptee {
-        c.message += avis_adoptee();
-    }
-    c
+    constats_lus(reference, || (actuel(), Vec::new()), expliquer, tout_refuse).remove(0)
 }
 
 /// Catégorie du constat.
@@ -1141,6 +1248,28 @@ fn juger(total: usize, e: &Ecarts) -> Constat {
 /// n'alarme pas comme une attaque. Il reste moyen, à examiner : l'explication se fie à la base du gestionnaire de
 /// paquets, que root peut réécrire, et un paquet que root installe exprès s'explique aussi (il est nommé).
 fn juger_explique(total: usize, e: &Ecarts, expliques: &Expliques) -> Constat {
+    if !e.pertes.is_empty() {
+        let eleve = matches!(ensemble(e, expliques), Ensemble::Eleve);
+        let mut noms: Vec<_> = e
+            .pertes
+            .iter()
+            .chain(&e.modifies)
+            .chain(&e.ajoutes)
+            .chain(&e.supprimes)
+            .collect();
+        noms.sort_by_key(|f| !sensible(f));
+        let exemples: Vec<_> = noms.into_iter().map(|f| affichable(f)).collect();
+        return crate::machine::alerte(
+            CAT,
+            if eleve { Niveau::Eleve } else { Niveau::Moyen },
+            trf!(
+                "Lecture incomplète. {} chemin(s) critique(s) modifié(s) ou devenu(s) illisible(s), dont {}. Vérifiez les accès avec « vanguard integrite ».",
+                "Incomplete read. {} critical path(s) changed or became unreadable, including {}. Check access with “vanguard integrity”.",
+                e.total(),
+                resume(&exemples, 3, ", ")
+            ),
+        );
+    }
     if e.vide() {
         return Constat {
             categorie: CAT,
@@ -1271,53 +1400,105 @@ fn etat_signale(actuel: &Etat, f: &str) -> String {
 }
 
 /// Les changements à notifier : ceux pas encore signalés, ou signalés dans un autre état (rechangés depuis).
-fn a_notifier(e: &Ecarts, actuel: &Etat, signales: &BTreeMap<String, Option<String>>) -> (Vec<String>, Etat) {
-    let tous: Etat = e
+fn a_notifier(
+    e: &Ecarts,
+    actuel: &Etat,
+    illisibles: &[String],
+    signales: &BTreeMap<String, Option<String>>,
+) -> (Vec<String>, Etat) {
+    let mut tous: Etat = e
         .modifies
         .iter()
         .chain(&e.ajoutes)
         .chain(&e.supprimes)
         .map(|f| (f.clone(), etat_signale(actuel, f)))
         .collect();
-    let nouveaux = tous
+    // Une perte de lecture ne doit jamais se confondre avec une suppression ni avec
+    // une modification déjà signalée sous la même empreinte.
+    for f in e.pertes.iter().chain(&e.retours) {
+        tous.insert(f.clone(), format!("methode:{}", etat_signale(actuel, f)));
+    }
+    for f in illisibles {
+        tous.insert(f.clone(), "illisible".into());
+    }
+    let mut nouveaux: Vec<_> = tous
         .iter()
         .filter(|(f, h)| match signales.get(*f) {
             None => true,
-            Some(None) => false,
+            // L'ancien format ne signalait ni les transitions ni les erreurs de lecture.
+            Some(None) => *h == "illisible" || h.starts_with("methode:"),
             Some(Some(avant)) => avant != *h,
         })
         .map(|(f, _)| f.clone())
         .collect();
+    // Le résumé ne montre que trois noms, puis retient tous les états. Citer en premier
+    // les pertes connues et ensuite les autres lectures incomplètes, avant les ajouts.
+    nouveaux.sort_by_key(|f| {
+        if e.pertes.binary_search(f).is_ok() {
+            0
+        } else if tous.get(f).is_some_and(|h| h == "illisible") {
+            1
+        } else {
+            2
+        }
+    });
     (nouveaux, tous)
 }
 
-/// Changements pas encore signalés par la surveillance horaire (pour ne prévenir qu'une fois par changement) : le
-/// titre de la notification et son texte (`a_dire`).
+/// Changements pas encore signalés par la surveillance horaire (pour ne prévenir qu'une fois par changement).
 pub fn changements_a_signaler() -> Option<(String, String)> {
     // Une référence douteuse ne sert pas à juger : le bilan la signale (COM-INT-001), et les sceaux qui la disent
     // changée hors de Vanguard, la surveillance (COM-ETA-001).
     let (Reference::Valable(reference) | Reference::Adoptee(reference)) = reference() else {
         return None;
     };
-    let actuel = etat_actuel();
-    let e = comparer(&reference, &actuel);
-    let signales = deja_signales(crate::sceau::lire(crate::sceau::INTEGRITE_SIGNALE));
-    let (nouveaux, tous) = a_notifier(&e, &actuel, &signales);
+    signaler_dans(&crate::socle::dossier_local(), &reference, etat_actuel())
+}
+
+fn signaler_dans(dossier: &Path, reference: &Etat, (actuel, illisibles): Lecture) -> Option<(String, String)> {
+    let e = comparer_lecture(reference, &actuel, &illisibles);
+    let signales = deja_signales(crate::sceau::lire_dans(dossier, crate::sceau::INTEGRITE_SIGNALE));
+    let (nouveaux, tous) = a_notifier(&e, &actuel, &illisibles, &signales);
     if let Ok(t) = serde_json::to_string(&tous) {
-        let _ = crate::sceau::ecrire(crate::sceau::INTEGRITE_SIGNALE, t);
+        let _ = crate::sceau::ecrire_dans(dossier, crate::sceau::INTEGRITE_SIGNALE, t.as_bytes());
     }
-    a_dire(nouveaux, &e)
+    a_dire_selon(nouveaux, &e, &tous)
+}
+
+#[cfg(test)]
+fn a_dire(nouveaux: Vec<String>, e: &Ecarts) -> Option<(String, String)> {
+    a_dire_selon(nouveaux, e, &Etat::new())
 }
 
 /// Le titre et le texte de la notification horaire. Les vrais changements d'abord, ce qui donne root ou fait lancer du
 /// code par root en tête (tri stable) ; puis, à part, les fichiers nouvellement suivis (`Ecarts::nouveaux_suivis`) :
 /// jamais comparés, ils ne sont pas annoncés « modifiés » et ne font pas passer un vrai changement de sudoers dans
 /// « et N autres ». Le titre le dit quand il y en a.
-fn a_dire(nouveaux: Vec<String>, e: &Ecarts) -> Option<(String, String)> {
+fn a_dire_selon(nouveaux: Vec<String>, e: &Ecarts, tous: &Etat) -> Option<(String, String)> {
+    let partiel = nouveaux.iter().any(|f| {
+        tous.get(f)
+            .is_some_and(|h| h == "illisible" || h.starts_with("methode:"))
+    });
     let (mut vrais, suivis): (Vec<String>, Vec<String>) =
         nouveaux.into_iter().partition(|f| !e.nouveaux_suivis.contains(f));
     vrais.sort_by_key(|f| !sensible(f));
-    let montres = |l: &[String]| -> Vec<String> { l.iter().map(|f| affichable(f)).collect() };
+    let montres = |l: &[String]| -> Vec<String> {
+        l.iter()
+            .map(|f| {
+                let nom = affichable(f);
+                match tous.get(f).map(String::as_str) {
+                    Some("illisible") => trf!("{nom} (lecture incomplète)", "{nom} (incomplete read)"),
+                    Some(h) if h.starts_with("methode:") && e.pertes.contains(f) => {
+                        trf!("{nom} (contenu illisible)", "{nom} (content unreadable)")
+                    }
+                    Some(h) if h.starts_with("methode:") => {
+                        trf!("{nom} (lecture rétablie)", "{nom} (read access restored)")
+                    }
+                    _ => nom,
+                }
+            })
+            .collect()
+    };
     let mut parties = Vec::new();
     if !vrais.is_empty() {
         parties.push(resume(&montres(&vrais), 3, ", "));
@@ -1339,7 +1520,12 @@ fn a_dire(nouveaux: Vec<String>, e: &Ecarts) -> Option<(String, String)> {
             )
         });
     }
-    let titre = if suivis.is_empty() {
+    let titre = if partiel {
+        tr!(
+            "Vanguard : lecture des fichiers critiques à vérifier",
+            "Vanguard: check critical file access"
+        )
+    } else if suivis.is_empty() {
         tr!(
             "Vanguard : fichiers critiques modifiés",
             "Vanguard: critical files changed"
@@ -1374,6 +1560,7 @@ fn afficher(e: &Ecarts, expliques: &Expliques) {
 fn changements_montres(e: &Ecarts, expliques: &Expliques) -> Vec<(Niveau, &'static str, String, Option<String>)> {
     let mut lignes = Vec::new();
     for (liste, libelle) in [
+        (&e.pertes, tr!("illisible", "unreadable")),
         (&e.modifies, tr!("modifié", "modified")),
         (&e.ajoutes, tr!("ajouté", "added")),
         (&e.supprimes, tr!("supprimé", "removed")),
@@ -1562,7 +1749,7 @@ enum Ensemble {
 
 /// `Ensemble` d'après les écarts et leurs explications (`avec_les_nouveaux_suivis` compris).
 fn ensemble(e: &Ecarts, expliques: &Expliques) -> Ensemble {
-    let changes = || e.modifies.iter().chain(&e.ajoutes).chain(&e.supprimes);
+    let changes = || e.modifies.iter().chain(&e.ajoutes).chain(&e.supprimes).chain(&e.pertes);
     if changes().any(|f| niveau_du_changement(f, expliques) == Niveau::Eleve) {
         Ensemble::Eleve
     } else if changes().any(|f| !e.nouveaux_suivis.contains(f) && !est_explique(expliques, f)) {
@@ -1918,31 +2105,58 @@ pub(crate) fn io_uring_coupe(t: &str) -> bool {
 /// « vanguard integrite » : crée la référence au premier passage, puis compare.
 pub fn verifier(accepter: bool) {
     titre(tr!("Intégrité des fichiers critiques", "Critical file integrity"));
-    let actuel = etat_actuel();
-    let reference = reference();
+    verifier_releve(accepter, etat_actuel(), reference(), enregistrer);
+}
+
+fn verifier_releve(accepter: bool, lecture: Lecture, reference: Reference, ecrire: impl FnOnce(&Etat) -> bool) {
+    let enregistrable = peut_enregistrer(&reference, &lecture);
+    let (actuel, illisibles) = lecture;
     let adoptee = matches!(reference, Reference::Adoptee(_));
+    let (dossiers, limine) = separer_limine(&illisibles);
+    let non_lus = partie_non_lue(&actuel, &dossiers);
+    if !enregistrable && (accepter || matches!(reference, Reference::Absente)) {
+        trp!(
+            "  ✖ Lecture incomplète ou vide. Aucune référence créée ni remplacée.",
+            "  ✖ Incomplete or empty read. No reference created or replaced."
+        );
+        dire_le_non_lu(&non_lus, limine);
+        return;
+    }
     match reference {
         Reference::Douteuse(pourquoi, _) if !accepter => trp!(
-            "  ✖ La référence ne peut pas servir : rien n'est comparé ni remplacé.\n    {GRIS}{}{RESET}\n  {DISCRET}Après examen, « vanguard integrite --accepter » prend l'état\n  actuel comme référence.{RESET}",
-            "  ✖ The reference cannot be used: nothing is compared or replaced.\n    {GRIS}{}{RESET}\n  {DISCRET}After a look, “vanguard integrity --accept” takes the current\n  state as the reference.{RESET}",
+            "  ✖ La référence ne peut pas servir. Rien n'est comparé ni remplacé.\n    {GRIS}{}{RESET}",
+            "  ✖ The reference cannot be used. Nothing is compared or replaced.\n    {GRIS}{}{RESET}",
             affichable(&pourquoi)
         ),
         Reference::Valable(r) | Reference::Adoptee(r) if !accepter => {
-            let e = comparer(&r, &actuel);
-            // La partie non lue dite comme au bilan : jamais « N fichiers identiques » en comptant ce qui n'a pas pu
-            // être lu en entier (`partie_non_lue`).
-            let (dossiers, limine) = separer_limine(&dossiers_illisibles(&cibles()));
-            let non_lus = partie_non_lue(&actuel, &dossiers);
-            if e.vide() {
-                println!("  {VERT}✔{RESET} {}", identiques(&actuel, &non_lus));
-            } else {
+            let e = comparer_lecture(&r, &actuel, &illisibles);
+            let liens = liens_d_avant(&r, &actuel);
+            let manques = reserves(&e, &illisibles);
+            for manque in &manques {
+                afficher_aligne("  ✖ ", manque, 4, "");
+            }
+            if e.vide() && e.compares > 0 {
+                let complet = !adoptee && !limine && liens == 0 && non_lus.est_vide() && manques.is_empty();
+                let signe = if complet {
+                    format!("{VERT}✔{RESET}")
+                } else {
+                    "·".to_string()
+                };
+                println!("  {signe} {}", identiques(e.compares, &non_lus));
+            } else if !e.vide() {
                 let expliques = avec_les_nouveaux_suivis(&e, expliquer(&e, &actuel));
                 afficher(&e, &expliques);
                 println!();
-                afficher_aligne("  ", &phrase_de_fin(&e, &expliques), 2, DISCRET);
+                if enregistrable {
+                    afficher_aligne("  ", &phrase_de_fin(&e, &expliques), 2, DISCRET);
+                } else {
+                    trp!(
+                        "  ✖ Lecture incomplète. Vérifiez les accès avant de refaire la référence.",
+                        "  ✖ Incomplete read. Check access before remaking the reference."
+                    );
+                }
             }
             dire_le_non_lu(&non_lus, limine);
-            let liens = liens_d_avant(&r, &actuel);
             if liens > 0 {
                 let signe = format!("  {}⚠{RESET} ", couleur(Niveau::Moyen));
                 afficher_aligne(&signe, &(phrase_liens_d_avant(liens) + "."), 4, "");
@@ -1951,23 +2165,19 @@ pub fn verifier(accepter: bool) {
             // ainsi blanchie.
             if adoptee {
                 trp!(
-                    "  {DISCRET}Référence acceptée telle quelle au passage à cette version, sans sceau\n  d'avant : après examen, « vanguard integrite --accepter » en refait une.{RESET}",
-                    "  {DISCRET}Reference accepted as it was when moving to this version, without an\n  earlier seal: after a look, “vanguard integrity --accept” makes a new one.{RESET}"
+                    "  {DISCRET}Référence reprise sans sceau antérieur. Son origine reste à vérifier.{RESET}",
+                    "  {DISCRET}Reference adopted without a previous seal. Its origin remains unverified.{RESET}"
                 );
             }
         }
         _ => {
-            // Au moment d'accepter, ce qui n'entre pas en entier dans la référence est dit comme à la comparaison : un
-            // dossier non listé (/etc/sudoers.d sans droits root, /boot fermé), un fichier suivi par sa taille et sa
-            // date, Limine introuvable.
-            if enregistrer(&actuel) {
+            if ecrire(&actuel) {
                 trp!(
-                    "  {VERT}✔{RESET} Référence enregistrée : {} fichiers critiques.",
-                    "  {VERT}✔{RESET} Reference saved: {} critical files.",
+                    "  Référence enregistrée pour {} fichiers critiques.",
+                    "  Reference saved for {} critical files.",
                     actuel.len()
                 );
-                let (dossiers, limine) = separer_limine(&dossiers_illisibles(&cibles()));
-                dire_le_non_lu(&partie_non_lue(&actuel, &dossiers), limine);
+                dire_le_non_lu(&non_lus, limine);
             } else {
                 trp!(
                     "  ✖ Référence impossible à enregistrer.",
@@ -1978,46 +2188,21 @@ pub fn verifier(accepter: bool) {
     }
 }
 
-/// Les dossiers suivis qui existent mais ne se listent pas (/etc/sudoers.d sans droits root), et ceux qui cachent un
-/// fichier suivi (/boot réservé à root, au-dessus de limine.conf : `dossier_ferme_au_dessus`), chacun une fois :
-/// `fichiers` saute ce qu'ils contiennent, qui n'est donc pas comparé, et c'est dit au lieu d'être compté sain. Sous
-/// Linux, Limine installé sans configuration trouvée ni dossier fermé qui l'explique y ajoute `LIMINE_INTROUVABLE`.
-fn dossiers_illisibles(cibles: &[PathBuf]) -> Vec<String> {
-    let mut fermes: Vec<String> = Vec::new();
-    for c in cibles {
-        let ferme = if c.is_dir() {
-            dossier_non_lu(c).then(|| c.clone())
-        } else {
-            dossier_ferme_au_dessus(c)
-        };
-        // Sans perte (`sans_perte`) : `refus_ici` relit ce dossier par `chemin_de` ; `display()` aurait visé un autre
-        // chemin pour un nom hors UTF-8 (cause dite « non listé » au lieu de « sans droits »).
-        if let Some(d) = ferme.map(|d| sans_perte(d.as_os_str()))
-            && !fermes.contains(&d)
-        {
-            fermes.push(d);
-        }
-    }
-    #[cfg(target_os = "linux")]
-    if limine_introuvable(limine_installe(), &limine_conf_candidats()) {
-        fermes.push(LIMINE_INTROUVABLE.to_string());
-    }
+/// Regrouper les noms qu'un même dossier sans droit de passage empêche d'examiner, pour l'affichage seul.
+/// La comparaison garde toujours le nom exact de chaque entrée manquée.
+fn dossiers_fermes(illisibles: &[String]) -> Vec<String> {
+    let mut fermes: Vec<_> = illisibles
+        .iter()
+        .map(|p| dossier_ferme_au_dessus(&chemin_de(p)).map_or_else(|| p.clone(), |d| sans_perte(d.as_os_str())))
+        .collect();
+    fermes.sort();
+    fermes.dedup();
     fermes
 }
 
-/// Un dossier suivi qui ne se lit pas en entier : il ne se liste pas, ou l'une de ses entrées ne se laisse pas
-/// examiner pour une autre raison que sa disparition (un dossier lisible sans droit de passage, r sans x : ses noms se
-/// listent, aucun ne se pèse ; une erreur de lecture du disque). Ce qu'il contient n'est alors jamais compté sain.
-fn dossier_non_lu(d: &Path) -> bool {
-    let Ok(entrees) = std::fs::read_dir(d) else {
-        return true;
-    };
-    entrees.into_iter().any(|e| match e {
-        Err(_) => true,
-        Ok(e) => e
-            .metadata()
-            .is_err_and(|err| err.kind() != std::io::ErrorKind::NotFound),
-    })
+#[cfg(all(test, target_os = "linux"))]
+fn dossiers_illisibles(cibles: &[PathBuf]) -> Vec<String> {
+    dossiers_fermes(&relever(cibles).1)
 }
 
 /// Limine est installé, et aucun des `candidats` n'est là ni caché par un dossier fermé (déjà dit à part).
@@ -2051,6 +2236,9 @@ fn dossier_ferme_au_dessus(cible: &Path) -> Option<PathBuf> {
 
 /// Comment dire une entrée de `dossiers_illisibles`, au bilan et à « vanguard integrite ».
 fn libelle_non_lu(d: &str) -> String {
+    if std::fs::symlink_metadata(chemin_de(d)).is_ok_and(|m| !m.is_dir()) {
+        return trf!("{} (entrée non lue)", "{} (unread entry)", affichable(d));
+    }
     trf!("{} (dossier non listé)", "{} (folder not listed)", affichable(d))
 }
 
@@ -2072,16 +2260,34 @@ fn examiner_dans(
 /// demandé ; sans référence, aucune n'est créée (elle se pose depuis le menu, où c'est montré).
 pub fn json() {
     let debut = (chrono::Utc::now(), std::time::Instant::now());
-    let r = examiner_dans(
-        &crate::socle::dossier_local(),
-        || {
-            let cibles = cibles();
-            (etat_actuel(), dossiers_illisibles(&cibles))
-        },
-        debut,
-    );
+    let r = examiner_dans(&crate::socle::dossier_local(), etat_actuel, debut);
     crate::modele::resultat::verser(&r);
     println!("{}", crate::modele::resultat::json(&r));
+}
+
+fn annonce_suivi(suivis: usize, demandes: usize, fichiers: usize) -> String {
+    if suivis == 0 {
+        tr!(
+            "  ✖ Surveillance impossible. Aucun dossier suivi.",
+            "  ✖ Cannot start monitoring. No folders watched."
+        )
+        .into()
+    } else if suivis < demandes {
+        trf!(
+            "  ✖ Suivi partiel. {suivis} sur {demandes}. Ctrl-C pour arrêter.",
+            "  ✖ Partial monitoring. {suivis} of {demandes}. Ctrl-C to stop."
+        )
+    } else {
+        trf!(
+            "  {VERT}●{RESET} {suivis} dossiers surveillés, {fichiers} fichiers de référence. Ctrl-C pour arrêter.",
+            "  {VERT}●{RESET} {suivis} folders watched, {fichiers} reference files. Ctrl-C to stop."
+        )
+    }
+}
+
+/// Une erreur ou un débordement laisse un trou que le prochain événement ne répare pas.
+fn evenement_fiable(e: notify::Result<notify::Event>) -> Option<notify::Event> {
+    e.ok().filter(|e| !e.need_rescan())
 }
 
 /// « vanguard integrite --temps-reel » : surveille les fichiers critiques en direct jusqu'à Ctrl-C.
@@ -2115,50 +2321,76 @@ pub fn temps_reel() {
         return;
     };
     // On surveille les dossiers qui contiennent les cibles : un fichier remplacé (nouvelle copie) reste suivi.
-    let mut dossiers: Vec<PathBuf> = cibles()
-        .iter()
-        .map(|c| {
-            if c.is_dir() {
-                c.clone()
-            } else {
-                c.parent().map_or_default(Path::to_path_buf)
+    let cibles = cibles();
+    let mut dossiers = Vec::new();
+    let mut inconnus = 0usize;
+    for c in &cibles {
+        let dossier = match std::fs::metadata(c) {
+            Ok(m) if m.is_dir() => c.as_path(),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                inconnus = inconnus.saturating_add(1);
+                continue;
             }
-        })
-        .filter(|d| d.is_dir())
-        .collect();
+            _ => c.parent().unwrap_or(c),
+        };
+        dossiers.push(dossier.to_path_buf());
+    }
     dossiers.sort();
     dossiers.dedup();
     let suivis = dossiers
         .iter()
         .filter(|d| veilleur.watch(d, RecursiveMode::NonRecursive).is_ok())
         .count();
-    trp!(
-        "  {VERT}●{RESET} {} dossiers surveillés, {} fichiers de référence. Ctrl-C pour arrêter.\n",
-        "  {VERT}●{RESET} {} folders watched, {} reference files. Ctrl-C to stop.\n",
-        suivis,
-        fichiers_de_reference(&reference)
+    println!(
+        "{}",
+        annonce_suivi(
+            suivis,
+            dossiers.len().saturating_add(inconnus),
+            fichiers_de_reference(&reference)
+        )
     );
-    let cibles = cibles();
-    let concerne = |p: &Path| cibles.iter().any(|c| p == c || p.parent() == Some(c.as_path()));
-    // Comparé comme au bilan (`meme_empreinte`).
+    if suivis == 0 {
+        return;
+    }
     let d_avant = !reference.contains_key(CLE_CIBLES);
+    let concerne = |p: &Path| cibles.iter().any(|c| p == c || p.parent() == Some(c.as_path()));
     // Dernier état signalé par fichier : lire un fichier pour calculer son empreinte produit lui-même un
     // événement ; sans ce garde-fou, la surveillance se relançait sans fin (vu en test : 1 500 alertes en 4 s).
     let mut signale: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
-    for evenement in reception.into_iter().flatten() {
+    for evenement in reception {
+        let Some(evenement) = evenement_fiable(evenement) else {
+            break;
+        };
         // Seules les vraies modifications comptent : création, écriture, renommage, suppression.
         if matches!(evenement.kind, notify::EventKind::Access(_) | notify::EventKind::Other) {
             continue;
         }
         for p in evenement.paths.iter().filter(|p| concerne(p)) {
             let cle = sans_perte(p.as_os_str());
-            let maintenant = empreinte(p);
+            let lecture = match std::fs::symlink_metadata(p) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
+                Ok(m) if !m.is_dir() => empreinte(p).map(Some),
+                _ => None,
+            };
+            let Some(maintenant) = lecture else {
+                trp!("  ✖ Non vérifié : {}", "  ✖ Not checked: {}", affichable(&cle));
+                continue;
+            };
             if signale.get(&cle) == Some(&maintenant) {
                 continue;
             }
             let deja_vu = signale.insert(cle.clone(), maintenant.clone()).flatten().is_some();
             let etat = match (reference.get(&cle), &maintenant) {
+                (Some(r), Some(h)) if r.starts_with("b3:") != h.starts_with("b3:") => {
+                    trp!(
+                        "  ✖ Contenu non comparable : {}",
+                        "  ✖ Content cannot be compared: {}",
+                        affichable(&cle)
+                    );
+                    continue;
+                }
                 (Some(r), Some(h)) if meme_empreinte(r, h, d_avant) => continue,
+                (Some(_), Some(h)) if h.starts_with("meta:") => tr!("taille ou date modifiée", "size or date changed"),
                 (Some(_), Some(_)) => tr!("modifié", "modified"),
                 (None, Some(_)) if deja_vu => tr!("modifié", "modified"),
                 (None, Some(_)) => tr!("ajouté", "added"),
@@ -2178,6 +2410,10 @@ pub fn temps_reel() {
             );
         }
     }
+    trp!(
+        "  ✖ Surveillance interrompue. Des changements ont pu passer inaperçus.\n    Relancez « vanguard integrite » puis la surveillance.",
+        "  ✖ Monitoring stopped. Some changes may have been missed.\n    Run “vanguard integrity” again, then restart monitoring."
+    );
 }
 
 /// COM-INT-001 au corpus de détection : `reference|fichier|empreinte` (la référence scellée) et
@@ -2236,9 +2472,9 @@ pub(crate) fn corpus_signaler(e: &crate::modele::corpus::Entree) -> Vec<Constat>
         .map(|c| (c[0].to_string(), Some(c[1].to_string())))
         .collect();
     let ecarts = comparer(&reference, &actuel);
-    let (fichiers, _) = a_notifier(&ecarts, &actuel, &signales);
-    // Le titre et le texte de la vraie notification (`a_dire`).
-    match a_dire(fichiers, &ecarts) {
+    let (fichiers, tous) = a_notifier(&ecarts, &actuel, &[], &signales);
+    // Le titre et le texte de la vraie notification (`a_dire_selon`).
+    match a_dire_selon(fichiers, &ecarts, &tous) {
         Some((titre, texte)) => vec![crate::modele::corpus::notification(&titre, &texte)],
         None => vec![crate::machine::ok(CAT, "rien à signaler")],
     }
@@ -2456,7 +2692,7 @@ mod tests {
         let lu = crate::sceau::Lecture::Adopte(serde_json::to_vec(&etat).unwrap());
         assert!(matches!(reference_lue(lu, false, || false), Reference::Douteuse(..)));
         let c = constat_de(Reference::Adoptee(etat.clone()), || etat.clone());
-        assert_eq!((c.probleme, c.verifie), (None, true), "{}", c.message);
+        assert_eq!((c.probleme, c.verifie), (None, false), "{}", c.message);
         assert!(
             c.message.contains("identiques") || c.message.contains("identical"),
             "{}",
@@ -2499,19 +2735,19 @@ mod tests {
         let reference: Etat = [(bashrc.clone(), "b3:00".to_string())].into();
         let premier: Etat = [(bashrc.clone(), "b3:aa".to_string())].into();
         let e = comparer(&reference, &premier);
-        let (nouveaux, retenus) = a_notifier(&e, &premier, &BTreeMap::new());
+        let (nouveaux, retenus) = a_notifier(&e, &premier, &[], &BTreeMap::new());
         assert_eq!(nouveaux, vec![bashrc.clone()]);
         let signales: BTreeMap<String, Option<String>> = retenus.into_iter().map(|(f, h)| (f, Some(h))).collect();
-        assert_eq!(a_notifier(&e, &premier, &signales).0, Vec::<String>::new());
+        assert_eq!(a_notifier(&e, &premier, &[], &signales).0, Vec::<String>::new());
         let second: Etat = [(bashrc.clone(), "b3:bb".to_string())].into();
         let e = comparer(&reference, &second);
-        assert_eq!(a_notifier(&e, &second, &signales).0, vec![bashrc.clone()]);
+        assert_eq!(a_notifier(&e, &second, &[], &signales).0, vec![bashrc.clone()]);
         // Supprimé ensuite : un autre état, redit aussi.
         let e = comparer(&reference, &Etat::new());
-        assert_eq!(a_notifier(&e, &Etat::new(), &signales).0, vec![bashrc.clone()]);
+        assert_eq!(a_notifier(&e, &Etat::new(), &[], &signales).0, vec![bashrc.clone()]);
         // La forme d'avant (sans état) ne renotifie pas à la mise à jour ; la passe la réécrit avec les états.
         let ancienne: BTreeMap<String, Option<String>> = [(bashrc, None)].into();
-        assert_eq!(a_notifier(&e, &Etat::new(), &ancienne).0, Vec::<String>::new());
+        assert_eq!(a_notifier(&e, &Etat::new(), &[], &ancienne).0, Vec::<String>::new());
     }
 
     /// Note NOTE-1, passe 2 : sans droits root, /etc/sudoers.d ne se liste pas et /etc/sudoers n'a qu'une empreinte
@@ -2546,7 +2782,7 @@ mod tests {
         // La commande dit la même chose : jamais « 3 fichiers identiques » quand une partie n'est pas lue.
         let non_lus_cmd = partie_non_lue_selon(&etat, &non_lus, tout_refuse);
         assert_eq!(
-            identiques(&etat, &non_lus_cmd),
+            identiques(comparer(&etat, &etat).compares, &non_lus_cmd),
             "1 fichiers lus identiques à la référence."
         );
         assert!(phrase_non_lue(&non_lus_cmd.droits).contains("/etc/sudoers.d (dossier non listé)"));
@@ -2586,7 +2822,10 @@ mod tests {
         assert_eq!(c.len(), 2, "{:?}", c.iter().map(|c| &c.message).collect::<Vec<_>>());
         assert!(c[1].message.contains("/etc/shadow (taille"), "{}", c[1].message);
         assert_eq!(
-            identiques(&ombre, &partie_non_lue_selon(&ombre, &[], tout_refuse)),
+            identiques(
+                comparer(&ombre, &ombre).compares,
+                &partie_non_lue_selon(&ombre, &[], tout_refuse)
+            ),
             "1 fichiers lus identiques à la référence."
         );
         // Une référence adoptée (sans sceau d'avant) garde son avis quand une partie n'est pas lue.
@@ -2610,7 +2849,7 @@ mod tests {
         assert_eq!(c.len(), 1);
         assert!(c[0].message.contains("identiques"), "{}", c[0].message);
         assert_eq!(
-            identiques(&lisible, &NonLus::default()),
+            identiques(comparer(&lisible, &lisible).compares, &NonLus::default()),
             "1 fichiers identiques à la référence."
         );
         // Sans référence, rien n'est comparé : rien de plus à dire.
@@ -2962,7 +3201,7 @@ mod tests {
         ];
         assert_eq!(dossiers_illisibles(&cibles), [ferme.display().to_string()]);
         // Rien dans l'état actuel : ces fichiers ne sont ni lus ni comptés.
-        assert_eq!(fichiers(&cibles), [] as [PathBuf; 0]);
+        assert!(relever(&cibles).0.is_empty());
         // Limine installé : sa configuration cachée par le dossier fermé est déjà dite ; trouvée, rien à dire ; nulle
         // part (partition de démarrage non montée), dite à part, jamais tue. Pas installé : rien n'est attendu.
         assert!(!limine_introuvable(true, &cibles));
@@ -3082,9 +3321,10 @@ mod tests {
         // Seuls les candidats de limine.conf (des cibles qui ne sont pas des dossiers : deux noms d'une partition vfat
         // qui ne tient pas compte de la casse) se comptent une fois.
         let candidats = [suivi.join("a.hook"), suivi.join("b.hook"), suivi.join("vers-a.hook")];
-        assert_eq!(fichiers_selon(&candidats, |_| true), [suivi.join("a.hook")]);
+        let noms = |lecture: Lecture| lecture.0.keys().map(|k| chemin_de(k)).collect::<Vec<_>>();
+        assert_eq!(noms(relever_selon(&candidats, |_| true)), [suivi.join("a.hook")]);
         // Passe 4 (P3-liens-05) : une autre cible fichier (~/.profile lien vers ~/.bashrc) garde chaque nom.
-        assert_eq!(fichiers(&candidats), candidats);
+        assert_eq!(noms(relever(&candidats)), candidats);
         assert_eq!(h("masque.hook").as_deref(), Some("lien:/dev/null"));
         assert_eq!(
             h("casse.hook"),
@@ -4474,5 +4714,275 @@ mod tests {
         // BLAKE3 de « abc ».
         assert_eq!(h, "b3:6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85");
         let _ = std::fs::remove_file(&f);
+    }
+
+    fn constat_releve(reference: Reference, lire: impl FnOnce() -> Lecture) -> Constat {
+        constats_lus(reference, lire, sans_explication, tout_refuse).remove(0)
+    }
+
+    fn message_dans(dossier: &Path, reference: &Etat, lecture: Lecture) -> Option<String> {
+        signaler_dans(dossier, reference, lecture).map(|(_, texte)| texte)
+    }
+
+    #[test]
+    fn lecture_partielle_et_changement_sensible() {
+        let reference: Etat = [
+            (CLE_CIBLES.into(), "/etc/sudoers\nD\nD2".into()),
+            ("/etc/sudoers".into(), "b3:a".into()),
+            ("D/absent".into(), "b3:b".into()),
+            ("D2/retire".into(), "b3:c".into()),
+        ]
+        .into();
+        let lecture: Lecture = ([("/etc/sudoers".into(), "b3:z".into())].into(), vec!["D".into()]);
+        let e = comparer_lecture(&reference, &lecture.0, &lecture.1);
+        assert_eq!(e.pertes, ["D"]);
+        assert_eq!(e.supprimes, ["D2/retire"]);
+        assert_eq!(e.modifies, ["/etc/sudoers"]);
+        assert_eq!(e.compares, 1);
+        let c = constat_releve(Reference::Valable(reference), || lecture);
+        let niveau = if cfg!(target_os = "linux") {
+            Niveau::Eleve
+        } else {
+            Niveau::Moyen
+        };
+        assert_eq!((c.probleme, c.verifie), (Some(niveau), true));
+        assert!(c.message.contains("/etc/sudoers"));
+    }
+
+    #[test]
+    fn contenu_devenu_illisible_alerte_sans_pretendre_le_comparer() {
+        let avant = [("service".into(), "b3:aa".into())].into();
+        let apres = [("service".into(), "meta:12:1".into())].into();
+        let c = constat_releve(Reference::Valable(avant), || (apres, vec![]));
+        assert_eq!(c.probleme, Some(Niveau::Moyen), "{}", c.message);
+        assert!(
+            c.message.contains("service") && c.message.contains("illisible"),
+            "{}",
+            c.message
+        );
+        assert!(!c.message.contains("identiques"));
+    }
+
+    #[test]
+    fn perte_de_lecture_d_un_chemin_suivi() {
+        let avant: Etat = [
+            ("D/a".into(), "b3:aa".into()),
+            ("D/b".into(), "meta:1:1".into()),
+            ("D2/c".into(), "b3:cc".into()),
+        ]
+        .into();
+        let actuel: Etat = [("D2/c".into(), "b3:cc".into())].into();
+        let trous = vec!["D".into(), "inconnu".into()];
+        let e = comparer_lecture(&avant, &actuel, &trous);
+        assert_eq!(e.pertes, ["D"]);
+        assert_eq!(e.compares, 1);
+        assert_eq!(e.supprimes, Vec::<String>::new());
+        assert_eq!(reserves(&e, &trous).len(), 2, "aucun changement de méthode");
+        let c = constat_releve(Reference::Valable(avant.clone()), || (actuel, trous));
+        assert_eq!(c.probleme, Some(Niveau::Moyen));
+        let e = comparer_lecture(&avant, &avant, &["D/ab".into(), "D2/c/suite".into()]);
+        assert!(e.vide());
+        let autre: Etat = [("D2/c".into(), "b3:cc".into())].into();
+        assert!(comparer_lecture(&autre, &autre, &["D".into()]).vide());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn perte_de_lecture_d_un_lien_casse() {
+        let racine = crate::essais::Jetable::nouveau("integrite-lien");
+        let dossier = racine.join("d");
+        std::fs::create_dir(&dossier).unwrap();
+        let cible = racine.join("cible");
+        std::fs::write(&cible, b"avant").unwrap();
+        let lien = dossier.join("lien");
+        std::os::unix::fs::symlink(&cible, &lien).unwrap();
+        let cibles = [dossier];
+        let (avant, erreurs) = relever(&cibles);
+        assert!(erreurs.is_empty() && avant.len() == 1);
+        std::fs::remove_file(cible).unwrap();
+        let (apres, trous) = relever(&cibles);
+        assert_eq!(trous, [lien.display().to_string()]);
+        let e = comparer_lecture(&avant, &apres, &trous);
+        assert_eq!(e.pertes, trous);
+        assert_eq!(e.supprimes, Vec::<String>::new());
+        assert!(!peut_enregistrer(&Reference::Valable(avant), &(apres, trous)));
+    }
+
+    #[test]
+    fn les_pertes_precedent_les_autres_changements() {
+        let suivi = crate::essais::Jetable::nouveau("integrite-priorites");
+        let avant: Etat = [("z-service".into(), "b3:ff".into()), ("y/cle".into(), "b3:cc".into())].into();
+        let actuel: Etat = ["a", "b", "c", "z-service"]
+            .into_iter()
+            .map(|nom| {
+                (
+                    nom.to_string(),
+                    if nom == "z-service" { "meta:12:1" } else { "b3:aa" }.into(),
+                )
+            })
+            .collect();
+        let passe = || message_dans(&suivi, &avant, (actuel.clone(), vec!["y".into(), "x-nouveau".into()]));
+        let message = passe().expect("nouveaux écarts");
+        assert!(
+            message.starts_with("y (") && message.contains("z-service (") && message.contains("x-nouveau ("),
+            "{message}"
+        );
+        assert_eq!(passe(), None);
+    }
+
+    #[test]
+    fn suivi_de_chaque_transition_et_chaque_lecture_refusee() {
+        let suivi = crate::essais::Jetable::nouveau("integrite-suivi");
+        let avant: Etat = [("service".into(), "b3:aa".into())].into();
+        let meta: Etat = [("service".into(), "meta:12:1".into())].into();
+        let passe = |etat: &Etat, trous: &[&str]| {
+            message_dans(
+                &suivi,
+                &avant,
+                (etat.clone(), trous.iter().map(|p| (*p).to_string()).collect()),
+            )
+        };
+        let ancienne = [(String::from("service"), None)].into();
+        let e = comparer_lecture(&avant, &meta, &[]);
+        assert_eq!(a_notifier(&e, &meta, &[], &ancienne).0, ["service"]);
+        assert!(passe(&meta, &[]).expect("perte de lecture").contains("service"));
+        assert_eq!(passe(&meta, &[]), None);
+        assert!(passe(&meta, &["dossier"]).unwrap().contains("dossier"));
+        assert_eq!(passe(&meta, &["dossier"]), None);
+        let autre = passe(&meta, &["dossier", "deux"]).unwrap();
+        assert!(autre.contains("deux") && !autre.contains("dossier") && !autre.contains("service"));
+        // Un chemin illisible, sa suppression et sa réapparition sont des états différents.
+        assert!(passe(&Etat::new(), &["service"]).is_some());
+        assert_eq!(passe(&Etat::new(), &["service"]), None);
+        assert!(passe(&Etat::new(), &[]).is_some());
+        assert_eq!(passe(&Etat::new(), &[]), None);
+        assert_eq!(passe(&avant, &[]), None);
+        assert!(passe(&meta, &[]).is_some());
+        // Même l'autre sens du changement de méthode est signalé, sans alerte de perte au bilan.
+        assert!(message_dans(&suivi, &meta, (avant.clone(), vec![])).is_some());
+        assert_eq!(message_dans(&suivi, &meta, (avant.clone(), vec![])), None);
+        // Même état, même JSON après décodage, mais le sceau n'est plus valable.
+        let fichier = suivi.join(crate::sceau::INTEGRITE_SIGNALE);
+        let mut octets = std::fs::read(&fichier).unwrap();
+        octets.push(b' ');
+        std::fs::write(&fichier, octets).unwrap();
+        assert!(message_dans(&suivi, &meta, (avant, vec![])).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn suivi_des_acces_perdus() {
+        use std::os::unix::fs::PermissionsExt;
+        let suivi = crate::essais::Jetable::nouveau("integrite-suivi-acces");
+        let racine = crate::essais::Jetable::nouveau("integrite-cibles");
+        let dossier = racine.join("services");
+        std::fs::create_dir(&dossier).unwrap();
+        let fichier = dossier.join("exemple.service");
+        std::fs::write(&fichier, b"avant").unwrap();
+        let cibles = [dossier.clone()];
+        let (avant, erreurs) = relever(&cibles);
+        assert!(erreurs.is_empty() && avant.len() == 1);
+        let passe = || message_dans(&suivi, &avant, relever(&cibles));
+        std::fs::set_permissions(&dossier, std::fs::Permissions::from_mode(0o300)).unwrap();
+        if std::fs::read_dir(&dossier).is_ok() {
+            return crate::essais::saute("le compte peut lire un dossier sans droit de lecture");
+        }
+        assert_eq!(relever(&cibles).1, [dossier.display().to_string()]);
+        let c = constat_releve(Reference::Valable(avant.clone()), || relever(&cibles));
+        assert_eq!(c.probleme, Some(Niveau::Moyen), "{}", c.message);
+        let message = passe().expect("perte de lecture du dossier");
+        assert!(
+            message.contains("services") && !message.contains("exemple.service"),
+            "{message}"
+        );
+        assert_eq!(passe(), None);
+        std::fs::set_permissions(&dossier, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(passe(), None);
+        std::fs::set_permissions(&fichier, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&fichier).is_ok() {
+            return crate::essais::saute("le compte peut lire un fichier sans droit de lecture");
+        }
+        assert!(relever(&cibles).0.values().any(|h| h.starts_with("meta:")));
+        assert!(passe().expect("perte du contenu").contains("exemple.service"));
+        assert_eq!(passe(), None);
+    }
+
+    #[test]
+    fn bilan_sans_reference() {
+        let c = constat_releve(Reference::Absente, || panic!("aucune lecture"));
+        assert!(!c.verifie);
+    }
+
+    #[test]
+    fn bilan_sans_contenu() {
+        let e: Etat = [("a".into(), "meta:1:2".into())].into();
+        let c = constat_releve(Reference::Valable(e.clone()), || (e, vec![]));
+        assert!(!c.verifie);
+        assert!(!c.message.contains("identiques"));
+    }
+
+    #[test]
+    fn erreur_apres_une_entree_conserve_la_reference() {
+        let dossier = crate::essais::Jetable::nouveau("integrite-partielle");
+        let p = dossier.join("a");
+        let q = dossier.join("b");
+        std::fs::write(&p, b"abc").unwrap();
+        std::fs::write(&q, b"abc").unwrap();
+        let (avant, erreurs) = relever(&[dossier.to_path_buf()]);
+        assert_eq!(erreurs, Vec::<String>::new());
+        assert_eq!(avant.len(), 2);
+        std::fs::write(&p, b"def").unwrap();
+        let mut lecture = Lecture::default();
+        relever_dossier(
+            &dossier,
+            [Ok(p.clone()), Err(std::io::ErrorKind::PermissionDenied.into())].into_iter(),
+            &mut lecture,
+        );
+        let e = comparer_lecture(&avant, &lecture.0, &lecture.1);
+        assert_eq!(e.modifies, [p.display().to_string()]);
+        assert_eq!(e.pertes, [dossier.display().to_string()]);
+        assert_eq!(e.supprimes, Vec::<String>::new());
+        assert!(!peut_enregistrer(&Reference::Valable(avant.clone()), &lecture));
+        assert!(!peut_enregistrer(&Reference::Absente, &lecture));
+        verifier_releve(true, lecture.clone(), Reference::Valable(avant.clone()), |_| {
+            panic!("ne rien remplacer")
+        });
+        verifier_releve(false, lecture.clone(), Reference::Absente, |_| panic!("ne rien créer"));
+        let c = constat_releve(Reference::Valable(avant), || lecture);
+        assert_eq!(c.probleme, Some(Niveau::Moyen));
+        assert!(c.message.contains("incomplète"));
+    }
+
+    #[test]
+    fn empreinte_connue_conservee() {
+        let avant: Etat = [("a".into(), "b3:aa".into())].into();
+        let meta: Etat = [("a".into(), "meta:1:1".into())].into();
+        let reference = Reference::Valable(avant.clone());
+        assert!(!peut_enregistrer(&reference, &(meta.clone(), vec![])));
+        assert!(!peut_enregistrer(&reference, &Lecture::default()));
+        assert!(peut_enregistrer(&reference, &(avant, vec![])));
+        assert!(peut_enregistrer(&Reference::Absente, &(meta.clone(), vec![])));
+        let mut appel = false;
+        verifier_releve(false, (meta, vec![]), Reference::Absente, |_| {
+            appel = true;
+            true
+        });
+        assert!(appel);
+    }
+
+    #[test]
+    fn abonnements_et_interruption() {
+        let verifier = || {
+            assert!(annonce_suivi(0, 0, 3).contains('✖'));
+            assert!(annonce_suivi(0, 2, 3).contains('✖'));
+            assert!(annonce_suivi(1, 2, 3).contains('✖'));
+            assert!(annonce_suivi(2, 2, 3).contains('●'));
+        };
+        verifier();
+        crate::langue::en_anglais(verifier);
+        let e = notify::Event::new(notify::EventKind::Any);
+        assert!(evenement_fiable(Ok(e.clone())).is_some());
+        assert!(evenement_fiable(Ok(e.set_flag(notify::event::Flag::Rescan))).is_none());
+        assert!(evenement_fiable(Err(notify::Error::generic("essai"))).is_none());
     }
 }

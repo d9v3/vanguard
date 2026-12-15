@@ -20,7 +20,7 @@ pub use correction::oublier as oublier_la_feuille;
 
 /// Constats montrés au plus dans une carte de côté ; le reste est compté.
 const COTE_MAX: usize = 6;
-/// Constats à corriger montrés au plus (une carte chacun).
+/// Constats à corriger par page (une carte chacun).
 const CORRIGER_MAX: usize = 60;
 /// Lignes d'un inventaire sain montrées d'emblée ; le reste se déplie.
 const LISTE_MAX: usize = 40;
@@ -454,6 +454,25 @@ fn legende(ui: &mut Ui, v: &Vue, part: f32) {
     });
 }
 
+/// Navigation en haut et en bas de la liste. La dernière carte reste accessible sans tout dessiner d'un coup.
+fn navigation(ui: &mut Ui, page: usize, pages: usize) -> Option<usize> {
+    if pages <= 1 {
+        return None;
+    }
+    let mut demande = None;
+    ui.horizontal_wrapped(|ui| {
+        if super::petit(ui, crate::tr!("Précédente", "Previous"), page > 0).clicked() {
+            demande = page.checked_sub(1);
+        }
+        ui.label(texte(&format!("{} / {pages}", page + 1), 13.0, pal().doux));
+        if super::petit(ui, crate::tr!("Suivante", "Next"), page + 1 < pages).clicked() {
+            demande = Some(page + 1);
+        }
+    });
+    ui.add_space(12.0);
+    demande
+}
+
 /// Le détail : à corriger (une carte chacun), ce qui va bien (une puce par sujet), et sur le côté ce qui n'a pas pu
 /// être vérifié et ce qui est bon à savoir.
 /// Les constats d'un bilan ou d'un outil. `offre` : seul l'écran du bilan offre « Voir la correction » ; le jeton
@@ -470,26 +489,52 @@ pub fn constats(ui: &mut Ui, v: &Vue, offre: bool) -> Option<Empreinte> {
             ui.set_width(largeur);
             let a_corriger = v.de_rang(Rang::Corriger);
             titre_section(ui, crate::tr!("À corriger", "To fix"), Some(a_corriger.len()));
+            let pages = a_corriger.len().div_ceil(CORRIGER_MAX);
+            // Une nouvelle liste, même aussi longue, repart de la plus grave. Seuls le repère et la page
+            // sont en mémoire, et le repère n'est calculé qu'après le premier changement de page.
+            let id = ui.make_persistent_id(("page-corrections", offre, &v.outil));
+            let repere = || {
+                a_corriger.iter().fold(id.with(&v.systeme), |r, c| {
+                    r.with((
+                        &c.categorie,
+                        &c.regle,
+                        &c.objet,
+                        &c.message,
+                        &c.action,
+                        c.gravite.map(Gravite::nom),
+                        c.correction,
+                    ))
+                })
+            };
+            let page = ui
+                .ctx()
+                .data(|d| d.get_temp::<(egui::Id, usize)>(id))
+                .filter(|(liste, _)| *liste == repere())
+                .map_or(0, |(_, page)| page)
+                .min(pages.saturating_sub(1));
+            let debut = ui.next_widget_position();
+            let haut = navigation(ui, page, pages);
             premiere_carte.set(Some(ui.cursor().top()));
-            for c in a_corriger.iter().take(CORRIGER_MAX) {
+            for c in a_corriger.iter().skip(page * CORRIGER_MAX).take(CORRIGER_MAX) {
                 if carte_constat(ui, c, offre) {
                     clic.set(c.correction);
                 }
                 ui.add_space(12.0);
             }
-            if a_corriger.len() > CORRIGER_MAX {
-                ui.label(texte(
-                    &format!(
-                        "{} {}",
-                        crate::tr!("et", "and"),
-                        autres(a_corriger.len() - CORRIGER_MAX)
-                    ),
-                    13.0,
-                    p.discret,
-                ));
+            let bas = navigation(ui, page, pages);
+            if let Some(page) = haut.or(bas) {
+                let liste = repere();
+                ui.ctx().data_mut(|d| d.insert_temp(id, (liste, page)));
+                ui.scroll_to_rect(Rect::from_min_size(debut, vec2(1.0, 1.0)), Some(Align::TOP));
+                ui.ctx().request_repaint();
             }
             if a_corriger.is_empty() {
-                ui.label(texte(crate::tr!("Rien à corriger.", "Nothing to fix."), 14.0, p.doux));
+                let message = if v.compte(Rang::NonVerifie) > 0 || v.constats.is_empty() || v.note_retenue {
+                    crate::tr!("Vérification incomplète.", "Check incomplete.")
+                } else {
+                    crate::tr!("Rien à corriger.", "Nothing to fix.")
+                };
+                ui.label(texte(message, 14.0, p.doux));
             }
             ui.add_space(20.0);
             let sains = v.sains_par_categorie();
@@ -726,7 +771,145 @@ fn liste_cote(ui: &mut Ui, titre: &str, lignes: &[(String, String)], col: Color3
 
 #[cfg(test)]
 mod tests {
+    use super::{Empreinte, Vue};
     use eframe::egui::{self, Rect, Shape, epaint, pos2, vec2};
+
+    fn bilan_de(n: usize) -> Vue {
+        let entrees = (1..=n)
+            .map(|i| format!(r#"{{"etat":"probleme","probleme":"Moyen","message":"Carte {i}"}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut v = crate::donnees::bilan::lire(format!(r#"{{"constats":[{entrees}]}}"#).as_bytes()).unwrap();
+        v.constats.last_mut().unwrap().correction = Some(Empreinte::depuis_octets([42; 16]));
+        v
+    }
+
+    struct Image {
+        textes: Vec<(String, egui::Pos2)>,
+        choix: Option<Empreinte>,
+    }
+
+    impl Image {
+        fn position(&self, texte: &str) -> Option<egui::Pos2> {
+            self.textes.iter().find(|(t, _)| t == texte).map(|(_, p)| *p)
+        }
+
+        fn cartes(&self) -> Vec<&str> {
+            self.textes
+                .iter()
+                .map(|(t, _)| t.as_str())
+                .filter(|t| t.starts_with("Carte "))
+                .collect()
+        }
+    }
+
+    fn image(ctx: &egui::Context, v: &Vue, offre: bool, events: Vec<egui::Event>) -> Image {
+        let entree = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(640.0, 18000.0))),
+            events,
+            ..Default::default()
+        };
+        let mut choix = None;
+        let mut sortie = ctx.run_ui(entree, |ui| choix = super::constats(ui, v, offre));
+        sortie.textures_delta.clear();
+        let textes = sortie
+            .shapes
+            .iter()
+            .filter_map(|c| {
+                let Shape::Text(t) = &c.shape else { return None };
+                let r = t.galley.rect.translate(t.pos.to_vec2());
+                c.clip_rect
+                    .contains_rect(r)
+                    .then(|| (t.galley.text().to_owned(), r.center()))
+            })
+            .collect();
+        Image { textes, choix }
+    }
+
+    fn cliquer(ctx: &egui::Context, v: &Vue, offre: bool, texte: &str) -> Option<Empreinte> {
+        let vue = image(ctx, v, offre, vec![]);
+        // Les deux commandes du haut et du bas doivent fonctionner.
+        let pos = if offre {
+            vue.position(texte)
+        } else {
+            vue.textes.iter().rev().find(|(t, _)| t == texte).map(|(_, p)| *p)
+        }
+        .unwrap_or_else(|| panic!("bouton absent : {texte}"));
+        image(ctx, v, offre, vec![egui::Event::PointerMoved(pos)]);
+        let clic = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        image(ctx, v, offre, vec![clic(true)]);
+        image(ctx, v, offre, vec![clic(false)]).choix
+    }
+
+    #[test]
+    fn la_soixante_et_unieme_carte_offre_sa_propre_correction() {
+        let ctx = egui::Context::default();
+        super::super::polices(&ctx);
+        let v = bilan_de(61);
+        let debut = image(&ctx, &v, true, vec![]);
+        assert_eq!(debut.cartes().len(), 60);
+        assert_eq!(debut.position("Voir la correction"), None);
+        assert!(debut.position("Suivante").is_some(), "aucun accès à la carte 61");
+        assert_eq!(cliquer(&ctx, &v, true, "Suivante"), None);
+        assert_eq!(image(&ctx, &v, true, vec![]).cartes(), ["Carte 61"]);
+        assert_eq!(
+            cliquer(&ctx, &v, true, "Voir la correction"),
+            Some(Empreinte::depuis_octets([42; 16]))
+        );
+        assert_eq!(cliquer(&ctx, &v, true, "Précédente"), None);
+        assert_eq!(image(&ctx, &v, true, vec![]).cartes(), debut.cartes());
+    }
+
+    #[test]
+    fn un_outil_reste_borne_et_sans_bouton_de_correction() {
+        crate::langue::choisir(Some(true));
+        let ctx = egui::Context::default();
+        super::super::polices(&ctx);
+        let v = bilan_de(121);
+        assert!(image(&ctx, &v, false, vec![]).position("Next").is_some());
+        assert_eq!(cliquer(&ctx, &v, false, "Next"), None);
+        let milieu = image(&ctx, &v, false, vec![]);
+        assert_eq!(milieu.cartes().len(), 60);
+        assert_eq!(milieu.cartes()[0], "Carte 61");
+        assert_eq!(milieu.cartes()[59], "Carte 120");
+        assert_eq!(cliquer(&ctx, &v, false, "Next"), None);
+        let fin = image(&ctx, &v, false, vec![]);
+        assert_eq!(fin.cartes(), ["Carte 121"]);
+        assert_eq!(fin.position("See the fix"), None);
+        let mut autre = bilan_de(121);
+        autre.constats[0].message = "Urgence".into();
+        assert!(image(&ctx, &autre, false, vec![]).position("Urgence").is_some());
+        let court = image(&ctx, &bilan_de(60), false, vec![]);
+        assert_eq!(court.cartes().len(), 60);
+        assert_eq!(court.position("Next"), None);
+        crate::langue::choisir(Some(false));
+    }
+
+    #[test]
+    fn un_constat_illisible_interdit_de_conclure_que_tout_va_bien() {
+        let ctx = egui::Context::default();
+        super::super::polices(&ctx);
+        let lire = |s: &str| crate::donnees::bilan::lire(s.as_bytes()).unwrap();
+        let sain = lire(r#"{"constats":[{"etat":"sain"}]}"#);
+        assert!(image(&ctx, &sain, false, vec![]).position("Rien à corriger.").is_some());
+        for v in [
+            lire(r#"{"constats":[false]}"#),
+            lire(r#"{"constats":[{"etat":"non-verifie"}]}"#),
+            lire(r#"{"constats":[{"etat":"sain"}],"couverture":{"non_verifies":["disque"]}}"#),
+            lire(r#"{"constats":[{"etat":"sain"}],"score":100,"fiable":false}"#),
+            lire(r#"{"constats":[]}"#),
+        ] {
+            assert!(v.compte(super::Rang::NonVerifie) > 0 || v.note_retenue || v.constats.is_empty());
+            let reserve = image(&ctx, &v, false, vec![]);
+            assert_eq!(reserve.position("Rien à corriger."), None);
+            assert!(reserve.position("Vérification incomplète.").is_some());
+        }
+    }
 
     /// Le bord droit le plus loin de ce qui est peint (textes, cadres, coches), formes groupées comprises. L'ombre
     /// floue d'une carte déborde d'elle par nature : elle ne compte pas.

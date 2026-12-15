@@ -238,6 +238,15 @@ fn reserves_de_la_recherche(r: &Recherche, garder: fn(&Path) -> bool) -> Vec<Str
             Coupure::Duree => tr!("recherche arrêtée, trop longue", "search stopped, too long").to_string(),
         });
     }
+    if let Some((source, nombre)) = &r.partiel
+        && garder(source)
+    {
+        v.push(trf!(
+            "limite atteinte dans {} (paquets non vérifiés : {nombre})",
+            "limit reached in {} (packages not checked: {nombre})",
+            chemin(source)
+        ));
+    }
     // Un dossier que la personne a nommé et que Vanguard ne trouve pas : ses projets ne sont pas jugés. Le compte ici,
     // la liste des chemins à la fin, avec les autres listes.
     if r.nommes && !r.absents.is_empty() {
@@ -598,11 +607,18 @@ pub(crate) fn juger_selon(r: &Recherche, sujet: Sujet, source: &mut dyn FnMut(Ec
             ));
         }
         if base.ecartees > 0 {
-            reserves.push(trf!(
-                "{nom_eco} : {} fiches illisibles",
-                "{nom_eco}: {} unreadable records",
-                base.ecartees
-            ));
+            reserves.push(match (eco, base.ecartees) {
+                (Ecosysteme::Npm, 1) => trf!(
+                    "{nom_eco} : 1 ligne illisible dans la liste des fiches",
+                    "{nom_eco}: 1 unreadable line in the record list"
+                ),
+                (Ecosysteme::Npm, n) => trf!(
+                    "{nom_eco} : {n} lignes illisibles dans la liste des fiches",
+                    "{nom_eco}: {n} unreadable lines in the record list"
+                ),
+                (_, 1) => trf!("{nom_eco} : 1 fiche illisible", "{nom_eco}: 1 unreadable record"),
+                (_, n) => trf!("{nom_eco} : {n} fiches illisibles", "{nom_eco}: {n} unreadable records"),
+            });
         }
         if base.restantes > 0 {
             reserves.push(if base.restantes <= osv::FICHES_PAR_BILAN {

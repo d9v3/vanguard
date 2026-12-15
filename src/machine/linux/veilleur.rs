@@ -726,7 +726,7 @@ impl Table {
 pub(crate) enum Refus {
     /// Le connecteur n'existe pas ici (EPROTONOSUPPORT) : noyau sans CONFIG_PROC_EVENTS, ou espace réseau à part.
     Absent,
-    /// Le noyau refuse sans droits (EPERM).
+    /// Le noyau refuse cet accès sans droits.
     Interdit,
     /// Aucun accusé de notre abonnement en 2 secondes, sans débordement : le noyau ne nous a pas pris.
     SansAccuse,
@@ -756,8 +756,8 @@ impl Refus {
             )
             .to_string(),
             Refus::Interdit => tr!(
-                "Le noyau refuse l'abonnement au connecteur de processus sans droits (EPERM) : rien n'est installé ; Vanguard ne le demandera pas en root.",
-                "The kernel refuses the process connector subscription without rights (EPERM): nothing is installed; Vanguard will not ask for it as root."
+                "Le noyau refuse l'abonnement au connecteur de processus sans droits : rien n'est installé ; Vanguard ne le demandera pas en root.",
+                "The kernel refuses the process connector subscription without rights: nothing is installed; Vanguard will not ask for it as root."
             )
             .to_string(),
             Refus::SansAccuse => tr!(
@@ -955,22 +955,78 @@ fn recevoir(prise: &Prise, tampon: &mut [u8]) -> Recu {
 
 /// Attend qu'une des prises ait quelque chose à lire, `ms` millisecondes au plus ; rend, pour chacune, si elle a de
 /// quoi lire (ou une erreur, un débordement par exemple, que recv dira).
-fn attendre(prises: &[&Prise], ms: i32) -> Vec<bool> {
+fn attendre(prises: &[&Prise], ms: i32) -> Result<Vec<bool>, i32> {
+    let debut = Instant::now();
+    attendre_par(
+        prises.iter().map(|p| p.0),
+        ms,
+        || debut.elapsed(),
+        arret_demande,
+        |attentes, delai| {
+            let nombre = libc::nfds_t::try_from(attentes.len()).map_err(|_| libc::EOVERFLOW)?;
+            // SAFETY: poll lit et écrit les `nombre` structures de la tranche, vivante pendant l'appel.
+            let r = unsafe { libc::poll(attentes.as_mut_ptr(), nombre, delai) };
+            resultat_attente(r, errno)
+        },
+    )
+}
+
+fn resultat_attente(r: i32, cause: impl FnOnce() -> i32) -> Result<i32, i32> {
+    if r < 0 { Err(cause()) } else { Ok(r) }
+}
+
+/// Une interruption n'allonge pas l'attente. Un ordre d'arrêt rend aussitôt la main à la boucle.
+fn attendre_par(
+    prises: impl IntoIterator<Item = i32>,
+    ms: i32,
+    mut ecoule: impl FnMut() -> Duration,
+    arret: impl Fn() -> bool,
+    mut interroger: impl FnMut(&mut [libc::pollfd], i32) -> Result<i32, i32>,
+) -> Result<Vec<bool>, i32> {
     let mut attentes: Vec<libc::pollfd> = prises
-        .iter()
-        .map(|p| libc::pollfd {
-            fd: p.0,
+        .into_iter()
+        .map(|fd| libc::pollfd {
+            fd,
             events: libc::POLLIN,
             revents: 0,
         })
         .collect();
-    let nombre = libc::nfds_t::try_from(attentes.len()).unwrap_or(0);
-    // SAFETY: poll lit et écrit `nombre` structures du vecteur, à nous et vivant pendant l'appel.
-    let r = unsafe { libc::poll(attentes.as_mut_ptr(), nombre, ms) };
-    attentes
-        .iter()
-        .map(|a| r > 0 && a.revents & (libc::POLLIN | libc::POLLERR) != 0)
-        .collect()
+    let mut reste = ms;
+    loop {
+        match interroger(&mut attentes, reste) {
+            Err(libc::EINTR) => {
+                if arret() {
+                    return Ok(vec![false; attentes.len()]);
+                }
+                let passe = i32::try_from(ecoule().as_millis()).unwrap_or(i32::MAX);
+                reste = ms.saturating_sub(passe);
+                if reste <= 0 {
+                    return Ok(vec![false; attentes.len()]);
+                }
+                for p in &mut attentes {
+                    p.revents = 0;
+                }
+            }
+            Err(e) => return Err(e),
+            Ok(0) => return Ok(vec![false; attentes.len()]),
+            Ok(_) => {
+                return attentes
+                    .iter()
+                    .map(|p| {
+                        if p.revents & libc::POLLNVAL != 0 {
+                            Err(libc::EBADF)
+                        } else if p.revents & libc::POLLIN != 0 {
+                            Ok(true)
+                        } else if p.revents & libc::POLLHUP != 0 {
+                            Err(libc::EPIPE)
+                        } else {
+                            Ok(p.revents & libc::POLLERR != 0)
+                        }
+                    })
+                    .collect();
+            }
+        }
+    }
 }
 
 /// Demandé par SIGTERM (systemctl stop) ou SIGINT : le service finit son tour, se désabonne et sort.
@@ -1073,7 +1129,7 @@ fn ouvrir_connecteur() -> Result<Abonnement, Refus> {
         && !arret_demande()
     {
         let ms = i32::try_from(reste.as_millis()).unwrap_or(100).clamp(1, 100);
-        if attendre(&[&abonnement.0], ms).first() != Some(&true) {
+        if attendre(&[&abonnement.0], ms).map_err(Refus::Erreur)?.first() != Some(&true) {
             continue;
         }
         while Instant::now() < limite && !arret_demande() {
@@ -1300,7 +1356,7 @@ impl Veilleur {
         let pretes = match &self.prises {
             Ok(p) => attendre(&[&self.connecteur.0, p], ms),
             Err(_) => attendre(&[&self.connecteur.0], ms),
-        };
+        }?;
         let mut vus = Vec::new();
         a_tour_de_role(&pretes, MESSAGES_PAR_TOUR, DUREE_DE_TOUR, &arret_demande, |i| {
             if i == 0 {
@@ -1590,14 +1646,37 @@ fn juger_lance_avec(l: &Lance, fichiers: &mut crate::protection::sources::Fichie
 /// Un programme que la personne a demandé de surveiller de plus près (`blocage::surveiller`, 7 jours) : une alerte
 /// quand il se lance (au plus une par heure : `cle_du_debit`), notifiée avec `vanguard alerte <id>`, reconnue par son
 /// chemin ou par l'empreinte de l'inode lancé. Rien n'est arrêté.
-fn surveille_de_pres(l: &Lance, fichiers: &mut crate::protection::sources::Fichiers) -> Option<Alerte> {
+fn surveille_de_pres(
+    etat: &mut Etat,
+    debit: &mut Debit,
+    l: &Lance,
+    fichiers: &mut crate::protection::sources::Fichiers,
+) -> Option<Alerte> {
     if l.de_vanguard {
         return None;
     }
     let Lecture::Complet(p) = &l.lecture else { return None };
-    // L'empreinte est déjà dans le cache de `juger_tenu_avec_empreinte` : rien n'est haché deux fois.
+    // Seules les lectures réussies sont en cache. Une erreur peut être passagère.
     let empreinte = l.tenu.as_ref().and_then(|t| fichiers.juger_tenu_avec_empreinte(t).1);
-    let s = crate::protection::blocage::surveiller::designe_par(p.chemin.as_deref(), empreinte.as_ref())?;
+    let s = match crate::protection::blocage::surveiller::designe_par(p.chemin.as_deref(), empreinte.as_ref()) {
+        Ok(s) => s?,
+        Err(raison) => {
+            // Un défaut de protection ne peut pas être déclaré normal. Garder l’alerte du lancement.
+            let titre = tr!(
+                "Vanguard : surveillance rapprochée indisponible",
+                "Vanguard: close watch unavailable"
+            );
+            match debit.decider("surveillance-indisponible", true, maintenant()) {
+                Decision::Noter { notifier: true } => {
+                    crate::reseau::surveillance::alerter(Genre::Veilleur, titre, raison);
+                }
+                Decision::Noter { notifier: false } => tableau::noter_alerte(Genre::Veilleur, titre, raison),
+                Decision::Repete => {}
+                Decision::Taire => etat.tus = etat.tus.saturating_add(1),
+            }
+            return None;
+        }
+    };
     // Sans chemin, le nom que s'est donné le programme : montré sans guillemet ni parenthèse à lui (9e passe).
     let montre = p.chemin.clone().unwrap_or_else(|| chasse::nom_montre(&p.nom));
     let (cle, titre, texte) = crate::protection::blocage::surveiller::alerte(&s, l.pid, &montre);
@@ -2098,39 +2177,73 @@ fn arret_permis_en_essai(chemin: &str) -> bool {
     !chemin.contains("/../") && c.is_absolute() && c.starts_with(dossier)
 }
 
-/// Les processus du compte qui tournent l'inode `inode` : les autres copies en marche du programme jugé. Un `daemon()`
-/// (fork, le parent sort, setsid, fork) quitte la lignée, dont le parent est mort, mais garde le même programme tant
-/// qu'il ne lance rien d'autre : il est gelé avec elle. Un `/proc/<pid>/exe` d'un autre compte ne s'ouvre pas.
-fn copies_en_marche(inode: (u64, u64)) -> Vec<reponse::Membre> {
+/// Les copies du même inode visibles dans le compte. Un programme d'un autre compte n'est pas
+/// candidat. Une entrée manquante ou illisible laisse le relevé partiel, sans perdre ses voisins.
+fn copies_dans(proc: &std::path::Path, inode: (u64, u64), uid: u32) -> (Vec<reponse::Membre>, bool) {
     use std::os::unix::fs::MetadataExt;
-    let uid = crate::socle::uid();
-    crate::socle::processus::pids()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|pid| std::fs::metadata(format!("/proc/{pid}/exe")).is_ok_and(|m| (m.dev(), m.ino()) == inode))
-        .filter(|pid| {
-            crate::socle::lire_texte(format!("/proc/{pid}/status"))
-                .is_ok_and(|s| crate::socle::processus::tout_au_compte(&s, uid))
-        })
-        .map(|pid| {
-            (
-                pid,
-                crate::socle::processus::nom_court(pid).unwrap_or_default(),
-                crate::socle::processus::programme(pid),
-            )
-        })
-        .collect()
+    let Some((pids, mut partiel)) = crate::socle::processus::pids_avec_reserve(proc) else {
+        return (Vec::new(), true);
+    };
+    let mut copies = Vec::new();
+    for pid in pids {
+        let dossier = proc.join(pid.to_string());
+        let exe = dossier.join("exe");
+        let meta = std::fs::metadata(&exe);
+        if meta.as_ref().is_ok_and(|m| (m.dev(), m.ino()) != inode) {
+            continue;
+        }
+        let compte = crate::socle::lire_texte(dossier.join("status"))
+            .ok()
+            .and_then(|s| crate::socle::processus::appartenance_au_compte(&s, uid));
+        if compte == Some(false) {
+            continue;
+        }
+        if pid == 0 || compte.is_none() || meta.is_err() {
+            partiel = true;
+            continue;
+        }
+        let (Ok(nom), Ok(chemin)) = (crate::socle::lire_texte(dossier.join("comm")), std::fs::read_link(exe)) else {
+            partiel = true;
+            continue;
+        };
+        let nom = nom.trim_end_matches('\n');
+        if nom.is_empty() {
+            partiel = true;
+            continue;
+        }
+        copies.push((pid, nom.to_string(), Some(chemin)));
+    }
+    (copies, partiel)
+}
+
+/// Les passes de recherche ne prouvent pas que toutes les copies ont pu être arrêtées.
+fn signaler_copies(mut issue: reponse::Issue, partiel: bool) -> reponse::Issue {
+    if partiel {
+        let message = match &mut issue {
+            reponse::Issue::Arrete(quoi) | reponse::Issue::Refuse(quoi) | reponse::Issue::Gele { raison: quoi, .. } => {
+                quoi
+            }
+        };
+        message.push_str(tr!(
+            ". Recherche des autres copies incomplète",
+            ". Search for other copies incomplete"
+        ));
+    }
+    issue
 }
 
 /// La lignée à geler du programme `racine` : lui, ce qu'il a lancé (`veille::lignee_de`), et les autres copies en
-/// marche de l'inode lancé `inode` (`copies_en_marche`). Un enfant qui a lancé un autre programme puis quitté la
+/// marche de l'inode lancé `inode` (`copies_dans`). Un enfant qui a lancé un autre programme puis quitté la
 /// lignée n'y est pas : ce n'est plus le programme jugé.
-fn lignee_a_geler(racine: u32, inode: Option<(u64, u64)>) -> Vec<reponse::Membre> {
+fn lignee_a_geler(racine: u32, inode: (u64, u64), partiel: &std::cell::Cell<bool>) -> Vec<reponse::Membre> {
     let mut lignee = veille::lignee_de(racine);
-    if let Some(inode) = inode {
-        let deja: HashSet<u32> = lignee.iter().map(|m| m.0).collect();
-        lignee.extend(copies_en_marche(inode).into_iter().filter(|m| !deja.contains(&m.0)));
+    let (copies, incomplet) = copies_dans(std::path::Path::new("/proc"), inode, crate::socle::uid());
+    // Le même relevé peut être demandé à plusieurs passes. Un succès ultérieur ne lève pas la réserve.
+    if incomplet {
+        partiel.set(true);
     }
+    let deja: HashSet<u32> = lignee.iter().map(|m| m.0).collect();
+    lignee.extend(copies.into_iter().filter(|m| !deja.contains(&m.0)));
     #[cfg(test)]
     let lignee: Vec<reponse::Membre> = lignee
         .into_iter()
@@ -2185,7 +2298,9 @@ fn arreter_certain(
         debut: Some(tenu.debut),
         inode: Some(inode),
     };
-    reponse::geler_et_arreter(&cible, || lignee_a_geler(tenu.pid, Some(inode)))
+    let partiel = std::cell::Cell::new(false);
+    let issue = reponse::geler_et_arreter(&cible, || lignee_a_geler(tenu.pid, inode, &partiel));
+    signaler_copies(issue, partiel.get())
 }
 
 /// Ce que dit l'alerte d'un programme certain qui n'est pas arrêté, selon pourquoi.
@@ -2278,8 +2393,8 @@ fn repondre_certain(
                     "Vanguard: known malware stopped"
                 );
                 trf!(
-                    "« {nom_aff} » (PID {}) : {raison}. Le veilleur l'a gelé avec ce qu'il avait lancé et ses autres copies en marche, a relevé la preuve, puis l'a arrêté ({}). La quarantaine s'annule dans « Ce que Vanguard a changé ».",
-                    "“{nom_aff}” (PID {}): {raison}. The watcher froze it with what it had started and its other running copies, recorded the evidence, then stopped it ({}). The quarantine can be undone in “What Vanguard changed”.",
+                    "« {nom_aff} » (PID {}) : {raison}. Le veilleur a gelé ce programme, relevé la preuve, puis l'a arrêté ({}). Seules les copies repérées et autorisées peuvent être arrêtées. La quarantaine s'annule dans « Ce que Vanguard a changé ».",
+                    "“{nom_aff}” (PID {}): {raison}. The watcher froze this program, recorded the evidence, then stopped it ({}). Only identified and eligible copies can be stopped. The quarantine can be undone in “What Vanguard changed”.",
                     l.pid,
                     crate::ui::affichable(&quoi)
                 )
@@ -2424,6 +2539,18 @@ impl Debit {
             self.tues = self.tues.saturating_add(1);
             return Decision::Taire;
         }
+        // Une alerte tue n'a livré que son compte au résumé. Elle reste admissible dès la
+        // prochaine place au journal et ne chasse pas une alerte réellement notée.
+        if self.deja.len() >= DEJA_MAX && !self.deja.contains_key(cle) {
+            self.deja
+                .retain(|_, &mut quand| maintenant.saturating_sub(quand) < REDIRE_APRES);
+            if self.deja.len() >= DEJA_MAX
+                && let Some(plus_vieille) = self.deja.iter().min_by_key(|(_, q)| **q).map(|(c, _)| c.clone())
+            {
+                self.deja.remove(&plus_vieille);
+            }
+        }
+        self.deja.insert(cle.to_string(), maintenant);
         self.journal.push_back(maintenant);
         self.notifications
             .retain(|&q| maintenant.saturating_sub(q) < TRANCHE_NOTIFICATIONS);
@@ -2543,7 +2670,7 @@ pub(crate) struct Etat {
     pub noms_seuls: u64,
     pub partis: u64,
     pub non_lus: u64,
-    /// Les programmes qu'on n'a pas pu hacher à temps (un fichier qui ne répond pas) : non vérifiés.
+    /// Demandes d’empreinte sans résultat. Plusieurs peuvent concerner le même programme.
     pub non_haches: u64,
     pub prises: u64,
     pub perdus: u64,
@@ -2574,7 +2701,7 @@ pub(crate) struct Etat {
     pub rancon_perdus: u64,
     /// Les PID restés gelés par le veilleur (un tiers peut les reprendre : la surveillance horaire le dit).
     pub pids_geles: Vec<u32>,
-    /// Pourquoi la veille des fichiers ne tourne pas, alors qu'elle est voulue (notify indisponible, aucun dossier).
+    /// Pourquoi la veille voulue est inactive ou seulement partielle (inscription refusée, erreur de lecture).
     pub rancon_sans: Option<String>,
     /// La dernière lignée jugée normale et reprise, le temps de la fenêtre (`LigneeTue`) : en mémoire seulement.
     #[serde(skip)]
@@ -3135,18 +3262,14 @@ fn construire_veille(etat: &mut Etat) -> Option<veille::Veille> {
     }
     let reglages = Reglages::charger();
     let mut dossiers = crate::protection::pieges::dossiers_a_veiller();
-    for d in &reglages.dossiers_en_plus {
-        let p = PathBuf::from(d);
-        if p.is_dir() {
-            dossiers.push(p);
-        }
-    }
+    // Garder les dossiers demandés qui manquent. L'inscription signale ce qu'elle ne peut pas suivre.
+    dossiers.extend(reglages.dossiers_en_plus.iter().map(PathBuf::from));
     dossiers.sort();
     dossiers.dedup();
     let pieges: HashSet<PathBuf> = crate::protection::pieges::chemins_poses().into_iter().collect();
     if let Some(v) = veille::Veille::demarrer(&dossiers, pieges) {
         etat.rancon_actif = true;
-        etat.rancon_sans = None;
+        etat.rancon_sans = v.reserve();
         Some(v)
     } else {
         etat.rancon_actif = false;
@@ -3166,6 +3289,7 @@ fn construire_veille(etat: &mut Etat) -> Option<veille::Veille> {
 fn tour_rancon(v: &mut veille::Veille, etat: &mut Etat, debit: &mut Debit) {
     v.absorber();
     etat.rancon_changements = v.changements_vus;
+    etat.rancon_sans = v.reserve();
     etat.rancon_perdus = etat.rancon_perdus.saturating_add(v.prendre_perdus());
     let maintenant_i = Instant::now();
     let (s, reecrits) = v.signaux(maintenant_i);
@@ -3962,8 +4086,8 @@ fn traiter(
                     return;
                 }
                 // Surveillé de près : son alerte passe avant celle des signes (elle dit pourquoi on la reçoit).
-                Some(Juge::Alerte(a)) => surveille_de_pres(&l, fichiers).or(Some(a)),
-                None => surveille_de_pres(&l, fichiers),
+                Some(Juge::Alerte(a)) => surveille_de_pres(etat, debit, &l, fichiers).or(Some(a)),
+                None => surveille_de_pres(etat, debit, &l, fichiers),
             }
         }
     };
@@ -4583,8 +4707,8 @@ fn suite_si_actif(arret: &voulues::Souvenir) -> SuiteActif {
 /// accord à part de celui du veilleur, donné quand le veilleur n'arrêtait rien (critique C11 de la conception).
 fn texte_accord_arret() -> &'static str {
     tr!(
-        "Le veilleur peut arrêter tout seul un programme de votre compte au moment où il se lance, s'il est certain : son empreinte est celle d'un logiciel malveillant connu (MalwareBazaar, les 48 dernières heures), ou il porte la marque d'essai EICAR (pour vérifier que l'arrêt marche). Il le gèle avec ce qu'il a lancé et ses autres copies en marche, relève la preuve, puis l'arrête et met son fichier en quarantaine (« Ce que Vanguard a changé » l'annule). Seulement avec la protection active (Programmes en automatique), et seulement un fichier de votre compte posé dans vos dossiers (dossier personnel, dossiers temporaires). Jamais un programme du système, un programme installé (/opt, Flatpak, Steam, AppImage), un processus critique, Vanguard, ni un accès à distance pendant une session : une alerte seulement. Un programme d'un autre compte, setuid, ou qui se rend illisible n'est pas lu du tout : le bilan et « Bloquer » le voient. Un enfant qui a lancé un autre programme et quitté sa lignée lui échappe. Un programme malveillant de votre compte peut éteindre le veilleur : ce n'est pas un rempart, vos mises à jour et votre sauvegarde restent la vraie protection.",
-        "The watcher can stop a program of your account by itself as it starts, if it is certain: its fingerprint is that of known malware (MalwareBazaar, the last 48 hours), or it carries the EICAR test mark (to check that stopping works). It freezes it with what it started and its other running copies, records the evidence, then stops it and quarantines its file (“What Vanguard changed” undoes it). Only with active protection (Programs on automatic), and only a file of your account placed in your folders (home folder, temporary folders). Never a system program, an installed program (/opt, Flatpak, Steam, AppImage), a critical process, Vanguard, or remote access during a session: an alert only. A program of another account, setuid, or that makes itself unreadable is not read at all: the scan and “Block” see it. A child that started another program and left its lineage escapes it. A malicious program in your account can switch the watcher off: it is not a wall, your updates and your backup remain the real protection."
+        "Le veilleur peut arrêter tout seul un programme de votre compte au moment où il se lance, s'il est certain : son empreinte est celle d'un logiciel malveillant connu (MalwareBazaar, les 48 dernières heures), ou il porte la marque d'essai EICAR (pour vérifier que l'arrêt marche). Il tente de le geler avec sa lignée et les autres copies repérées, relève la preuve, puis l'arrête et met son fichier en quarantaine (« Ce que Vanguard a changé » l'annule). Seulement avec la protection active (Programmes en automatique), et seulement un fichier de votre compte posé dans vos dossiers (dossier personnel, dossiers temporaires). Jamais un programme du système, un programme installé (/opt, Flatpak, Steam, AppImage), un processus critique, Vanguard, ni un accès à distance pendant une session : une alerte seulement. Un programme d'un autre compte, setuid, ou qui se rend illisible n'est pas lu du tout : le bilan et « Bloquer » le voient. Un enfant qui a lancé un autre programme et quitté sa lignée lui échappe. Un programme malveillant de votre compte peut éteindre le veilleur : ce n'est pas un rempart, vos mises à jour et votre sauvegarde restent la vraie protection.",
+        "The watcher can stop a program of your account by itself as it starts, if it is certain: its fingerprint is that of known malware (MalwareBazaar, the last 48 hours), or it carries the EICAR test mark (to check that stopping works). It tries to freeze it along with its descendants and other identified copies, records the evidence, then stops it and quarantines its file (“What Vanguard changed” undoes it). Only with active protection (Programs on automatic), and only a file of your account placed in your folders (home folder, temporary folders). Never a system program, an installed program (/opt, Flatpak, Steam, AppImage), a critical process, Vanguard, or remote access during a session: an alert only. A program of another account, setuid, or that makes itself unreadable is not read at all: the scan and “Block” see it. A child that started another program and left its lineage escapes it. A malicious program in your account can switch the watcher off: it is not a wall, your updates and your backup remain the real protection."
     )
 }
 
@@ -4835,6 +4959,43 @@ fn commande_isolement(sous_etat: Option<&str>) {
     }
 }
 
+/// Ce que le veilleur a effectivement démarré, et si une partie reste non vérifiée.
+fn etat_des_dossiers(e: &Etat) -> (String, bool) {
+    if !e.rancon_actif {
+        let raison = e.rancon_sans.as_deref().unwrap_or_else(|| {
+            tr!(
+                "démarrage de la surveillance non confirmé",
+                "file monitoring startup not confirmed"
+            )
+        });
+        return (
+            trf!(
+                "Veille anti-rançongiciel voulue mais inactive : {raison}.",
+                "Ransomware watch wanted but inactive: {raison}."
+            ),
+            true,
+        );
+    }
+    let mut phrase = trf!(
+        "Veille anti-rançongiciel allumée : {} changement(s) de fichiers vu(s), {} rafale(s), {} rançongiciel(s) arrêté(s).",
+        "Ransomware watch on: {} file change(s) seen, {} burst(s), {} ransomware stopped.",
+        e.rancon_changements,
+        e.rancon_rafales,
+        e.rancon_gels
+    );
+    if let Some(r) = &e.rancon_sans {
+        phrase += &trf!(" Surveillance partielle : {r}.", " Partial monitoring: {r}.");
+    }
+    if e.rancon_perdus > 0 {
+        phrase += &trf!(
+            " {} changement(s) de fichiers perdu(s), non vérifié(s).",
+            " {} file change(s) lost and not checked.",
+            e.rancon_perdus
+        );
+    }
+    (phrase, e.rancon_sans.is_some() || e.rancon_perdus > 0)
+}
+
 /// `vanguard veilleur rancongiciel [on|off]`.
 fn commande_rancon(sous_etat: Option<&str>) {
     titre(tr!("Veilleur : rançongiciels", "Watcher: ransomware"));
@@ -4871,13 +5032,7 @@ fn commande_rancon(sous_etat: Option<&str>) {
                 )
                 .to_string()
             } else if let Some(e) = etat.filter(|e| vivant_d_apres(e, maintenant())) {
-                trf!(
-                    "Surveillance des fichiers : allumée. {} changement(s) vu(s), {} rafale(s), {} rançongiciel(s) arrêté(s).",
-                    "File watching: on. {} change(s) seen, {} burst(s), {} ransomware stopped.",
-                    e.rancon_changements,
-                    e.rancon_rafales,
-                    e.rancon_gels
-                )
+                etat_des_dossiers(&e).0
             } else {
                 tr!(
                     "Surveillance des fichiers : voulue, mais le veilleur n'est pas vu en marche.",
@@ -4957,9 +5112,12 @@ pub(crate) fn etats_possibles() -> Vec<(&'static str, crate::protection::Allure)
 
 /// Le temps réel des fichiers en une phrase, pour l'écran de l'antivirus : l'état écrit par le veilleur s'il tourne,
 /// sinon pourquoi rien n'est surveillé. Des fichiers lus, rien de lancé.
-pub(crate) fn phrase_des_fichiers() -> String {
+pub(crate) fn etat_des_fichiers() -> (bool, String) {
     let (etat, doute) = lire_etat_dans(&crate::socle::dossier_local());
-    let mut phrase = match (doute, etat.filter(|e| vivant_d_apres(e, maintenant()))) {
+    let etat = etat.filter(|e| vivant_d_apres(e, maintenant()));
+    let pause = crate::protection::temps_reel::coupure();
+    let verifie = doute.is_none() && pause.is_none() && etat.as_ref().is_some_and(|e| fichiers_suivis(&e.fichiers));
+    let mut phrase = match (doute, etat) {
         (Some(d), _) => trf!(
             "Temps réel des fichiers : non vérifié, {d}.",
             "Real-time file scanning: not verified, {d}."
@@ -4976,7 +5134,7 @@ pub(crate) fn phrase_des_fichiers() -> String {
         )
         .to_string(),
     };
-    if let Some(c) = crate::protection::temps_reel::coupure() {
+    if let Some(c) = pause {
         phrase.push(' ');
         phrase.push_str(&trf!(
             "Temps réel en pause {} : rien n'est examiné.",
@@ -4984,7 +5142,18 @@ pub(crate) fn phrase_des_fichiers() -> String {
             crate::protection::temps_reel::echeance(&c)
         ));
     }
-    phrase
+    (verifie, phrase)
+}
+
+fn fichiers_suivis(f: &fichiers::Releve) -> bool {
+    f.actif
+        && f.coupure.is_none()
+        && f.sans.is_none()
+        && !f.dossiers.is_empty()
+        && f.refuses.is_empty()
+        && f.perdus.is_empty()
+        && !f.incomplet()
+        && f.non_verifies == 0
 }
 
 /// La précision de la ligne du menu : des fichiers lus, rien de lancé.
@@ -5296,8 +5465,8 @@ fn juger_etat(
             };
             if e.non_haches > 0 {
                 ajouter(trf!(
-                    "{} programme(s) non haché(s) à temps (un fichier qui ne répond pas) : leur empreinte n'est pas vérifiée.",
-                    "{} program(s) not hashed in time (a file that does not respond): their fingerprint is not checked.",
+                    "{} demande(s) d’empreinte sans résultat. Empreinte non vérifiée.",
+                    "{} fingerprint request(s) returned no result. Fingerprint not checked.",
                     e.non_haches
                 ));
             }
@@ -5357,14 +5526,13 @@ fn juger_etat(
             ajouter(e.fichiers.phrase());
             // La veille anti-rançongiciel : son état, ses rafales, les rançongiciels arrêtés.
             if e.rancon_actif {
-                ajouter(trf!(
-                    "Veille anti-rançongiciel allumée : {} changement(s) de fichiers vu(s), {} rafale(s), {} rançongiciel(s) arrêté(s).",
-                    "Ransomware watch on: {} file change(s) seen, {} burst(s), {} ransomware stopped.",
-                    e.rancon_changements,
-                    e.rancon_rafales,
-                    e.rancon_gels
-                ));
+                let (phrase, doute) = etat_des_dossiers(e);
+                rancon_doute = doute;
+                ajouter(phrase);
             } else if let Some(r) = &e.rancon_sans {
+                // La veille n'a pas démarré : elle manque et les fichiers ne sont pas vérifiés.
+                rancon_manque = true;
+                rancon_doute = true;
                 ajouter(trf!(
                     "Veille anti-rançongiciel voulue mais inactive : {r}.",
                     "Ransomware watch wanted but inactive: {r}."
@@ -5395,15 +5563,17 @@ fn juger_etat(
                     e.pids_geles.len()
                 ));
             }
+            // La veille voulue mais absente vaut une alerte moyenne, même si son démarrage a échoué.
             // En pause, sans fins de prises, avec des pertes ou des listes manquantes : une partie n'est pas vérifiée.
             // Le signe n'est donc pas vert (la note ne change pas), comme pour la protection en temps réel coupée.
-            if rancon_manque {
-                alerte(CAT, Niveau::Moyen, texte)
-            } else if rancon_doute {
+            if rancon_doute || e.non_haches > 0 {
+                let niveau = if rancon_manque { Niveau::Moyen } else { Niveau::Info };
                 Constat {
                     verifie: false,
-                    ..alerte(CAT, Niveau::Info, texte)
+                    ..alerte(CAT, niveau, texte)
                 }
+            } else if rancon_manque {
+                alerte(CAT, Niveau::Moyen, texte)
             } else if e.en_pause || e.sans_prises.is_some() || e.perdus > 0 || e.listes.is_some() {
                 alerte(CAT, Niveau::Info, texte)
             } else {
@@ -5454,6 +5624,23 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn suivi_des_fichiers_incomplet() {
+        let mut f = fichiers::Releve::default();
+        assert!(!fichiers_suivis(&f));
+        f.dossiers.push("essai".into());
+        f.actif = true;
+        assert!(fichiers_suivis(&f));
+        f.refuses.push("autre".into());
+        assert!(!fichiers_suivis(&f));
+        f.refuses.clear();
+        f.a_reprendre = 1;
+        assert!(!fichiers_suivis(&f));
+        f.a_reprendre = 0;
+        f.non_verifies = 1;
+        assert!(!fichiers_suivis(&f));
+    }
 
     /// Décidé : l'allumage dit en une ligne, dans les deux langues, que le veilleur surveille aussi les fichiers des
     /// dossiers à risque ; l'explication au-dessus les nomme.
@@ -7427,6 +7614,122 @@ mod tests {
         assert_eq!(gele, Some(false), "rien n'est gelé pour un numéro repris");
     }
 
+    #[test]
+    fn copies_distinguent_processus_absent_et_liste_illisible() {
+        let d = crate::essais::temporaire().join(format!("copies-liste-{}", std::process::id()));
+        let (copies, partiel) = copies_dans(&d, (1, 2), 1200);
+        assert!(partiel && copies.is_empty());
+        std::fs::create_dir(&d).unwrap();
+        assert_eq!(copies_dans(&d, (1, 2), 1200), (Vec::new(), false));
+        std::fs::remove_dir(&d).unwrap();
+    }
+
+    #[test]
+    fn copies_gardent_les_voisines_et_signalent_les_trous() {
+        use std::os::unix::fs::MetadataExt;
+        let d = crate::essais::temporaire().join(format!("copies-voisines-{}", std::process::id()));
+        std::fs::create_dir(&d).unwrap();
+        let exe = d.join("programme");
+        std::fs::write(&exe, b"fictif").unwrap();
+        let m = std::fs::metadata(&exe).unwrap();
+        let inode = (m.dev(), m.ino());
+        let status = "Uid:\t1200 1200 1200 1200\n";
+        for n in ["45", "47", "49"] {
+            let p = d.join(n);
+            std::fs::create_dir(&p).unwrap();
+            std::fs::write(p.join("comm"), "exemple\n").unwrap();
+            std::fs::write(p.join("status"), status).unwrap();
+            std::os::unix::fs::symlink(&exe, p.join("exe")).unwrap();
+        }
+        // Une copie d'un autre compte est exclue. Le refus normal de son lien n'est pas une lacune.
+        std::fs::write(d.join("49/status"), "Uid: 1300 1300 1300 1300\n").unwrap();
+        std::fs::remove_file(d.join("49/exe")).unwrap();
+        let deux = vec![
+            (45, "exemple".into(), Some(exe.clone())),
+            (47, "exemple".into(), Some(exe.clone())),
+        ];
+        assert_eq!(copies_dans(&d, inode, 1200), (deux.clone(), false));
+        let une = vec![deux[0].clone()];
+        std::fs::remove_file(d.join("47/status")).unwrap();
+        assert_eq!(copies_dans(&d, inode, 1200), (une.clone(), true));
+        std::fs::write(d.join("47/status"), "Uid: 1200 1200\n").unwrap();
+        assert_eq!(copies_dans(&d, inode, 1200), (une.clone(), true));
+        std::fs::write(d.join("47/status"), "Uid: 1200 0 0 0\n").unwrap();
+        assert_eq!(copies_dans(&d, inode, 1200), (une.clone(), false));
+        std::fs::write(d.join("47/status"), status).unwrap();
+        std::fs::remove_file(d.join("47/exe")).unwrap();
+        assert_eq!(copies_dans(&d, inode, 1200), (une.clone(), true));
+        let autre = d.join("autre");
+        std::fs::write(&autre, b"fictif").unwrap();
+        std::os::unix::fs::symlink(autre, d.join("47/exe")).unwrap();
+        assert_eq!(copies_dans(&d, inode, 1200), (une, false));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn copies_nom_illisible_ne_vaut_pas_couverture_complete() {
+        use std::os::unix::fs::MetadataExt;
+        let d = crate::essais::temporaire().join(format!("copies-nom-{}", std::process::id()));
+        std::fs::create_dir(&d).unwrap();
+        let p = d.join("55");
+        std::fs::create_dir(&p).unwrap();
+        let exe = d.join("programme");
+        std::fs::write(&exe, b"fictif").unwrap();
+        std::os::unix::fs::symlink(&exe, p.join("exe")).unwrap();
+        std::fs::write(p.join("status"), "Uid: 1200 1200 1200 1200").unwrap();
+        let m = std::fs::metadata(&exe).unwrap();
+        let (copies, partiel) = copies_dans(&d, (m.dev(), m.ino()), 1200);
+        assert!(partiel && copies.is_empty());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn copies_numero_nul_ou_nom_vide_exclus() {
+        use std::os::unix::fs::MetadataExt;
+        let d = crate::essais::temporaire().join(format!("copies-invalides-{}", std::process::id()));
+        std::fs::create_dir(&d).unwrap();
+        let exe = d.join("programme");
+        std::fs::write(&exe, b"fictif").unwrap();
+        for (pid, nom) in [("0", "exemple"), ("37", "\n")] {
+            let p = d.join(pid);
+            std::fs::create_dir(&p).unwrap();
+            std::os::unix::fs::symlink(&exe, p.join("exe")).unwrap();
+            std::fs::write(p.join("status"), "Uid: 1200 1200 1200 1200").unwrap();
+            std::fs::write(p.join("comm"), nom).unwrap();
+        }
+        let m = std::fs::metadata(&exe).unwrap();
+        let (copies, partiel) = copies_dans(&d, (m.dev(), m.ino()), 1200);
+        assert!(partiel && copies.is_empty());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn copies_reserve_sur_le_resultat_sans_changer_le_geste() {
+        use reponse::Issue;
+        let mot = tr!("incomplète", "incomplete");
+        let Issue::Arrete(texte) = signaler_copies(Issue::Arrete("preuve".into()), false) else {
+            unreachable!()
+        };
+        assert_eq!(texte, "preuve");
+        let Issue::Arrete(texte) = signaler_copies(Issue::Arrete("preuve".into()), true) else {
+            unreachable!()
+        };
+        assert!(texte.contains("preuve") && texte.contains(mot));
+        let Issue::Refuse(texte) = signaler_copies(Issue::Refuse("refus".into()), true) else {
+            unreachable!()
+        };
+        assert!(texte.contains("refus") && texte.contains(mot));
+        let issue = Issue::Gele {
+            raison: "garde".into(),
+            geles: vec![41, 45],
+        };
+        let Issue::Gele { raison, geles } = signaler_copies(issue, true) else {
+            unreachable!()
+        };
+        assert!(raison.contains("garde") && raison.contains(mot));
+        assert_eq!(geles, [41, 45]);
+    }
+
     /// Les processus qui tournent l'inode `inode` (appareil, numéro), quel que soit leur parent.
     fn qui_tourne(inode: (u64, u64)) -> Vec<u32> {
         use std::os::unix::fs::MetadataExt;
@@ -7647,7 +7950,9 @@ mod tests {
             return crate::essais::saute("session à distance ouverte : rien n'est arrêté sous elle");
         }
         let hors_lignee = !veille::lignee_de(racine).iter().any(|m| m.0 == copie);
-        let dans_le_gel = lignee_a_geler(racine, Some(inode)).iter().any(|m| m.0 == copie);
+        let dans_le_gel = lignee_a_geler(racine, inode, &std::cell::Cell::new(false))
+            .iter()
+            .any(|m| m.0 == copie);
         let renomme = f.with_file_name("essai-renomme-ailleurs");
         std::fs::rename(&f, &renomme).unwrap();
         let issue = arreter_certain(&tenu, &nom, &chemin, Certitude::Essai);
@@ -8180,54 +8485,73 @@ mod tests {
         }
     }
 
-    /// Un vrai processus à un seul fil qui a un enfant : `sh` lance `sleep` puis se remplace par un autre `sleep`.
-    /// Rend le parent et l'enfant, tués tous deux à la fin. Un processus d'essai à fils courts (celui-ci, sous la
-    /// suite en parallèle) se lit trop souvent « illisible » pour un essai sûr.
-    struct ParentEtEnfant {
-        parent: std::process::Child,
-        enfant: u32,
-    }
+    /// Le parent et son enfant attendent la fin de la même entrée. La fermeture
+    /// réveille les deux même si l'enfant n'a pas pu être identifié. Le parent
+    /// récolte l'enfant, puis le garde récolte le parent, sans signal par numéro.
+    struct ParentEssai(std::process::Child);
 
-    impl Drop for ParentEtEnfant {
+    impl Drop for ParentEssai {
         fn drop(&mut self) {
-            if let Ok(e) = libc::pid_t::try_from(self.enfant) {
-                // SAFETY: un signal à un numéro lu chez notre enfant encore là (pas récolté, donc son enfant pas
-                // rattaché ailleurs à ce moment) ; un entier, aucun pointeur.
-                unsafe {
-                    libc::kill(e, libc::SIGKILL);
-                }
-            }
-            let _ = self.parent.kill();
-            let _ = self.parent.wait();
+            drop(self.0.stdin.take());
+            let _ = self.0.wait();
         }
     }
 
-    fn parent_et_enfant() -> Option<ParentEtEnfant> {
+    fn attendre_enfant(
+        mut lire: impl FnMut() -> Option<Vec<u32>>,
+        mut pause: impl FnMut(),
+    ) -> Option<std::num::NonZeroU32> {
+        for _ in 0..200 {
+            if let Some(&[e]) = lire().as_deref()
+                && let Some(pid) = std::num::NonZeroU32::new(e)
+            {
+                return Some(pid);
+            }
+            pause();
+        }
+        None
+    }
+
+    fn parent_et_enfant() -> Option<(ParentEssai, std::num::NonZeroU32)> {
+        // Le shell donne normalement /dev/null à une commande en arrière-plan.
+        // Le descripteur 3 lui transmet explicitement le même tube que le parent.
         let parent = std::process::Command::new("sh")
-            .args(["-c", "sleep 60 & exec sleep 61"])
+            .args(["-c", "exec 3<&0; read -r fin <&3 & read -r fin; wait"])
+            .stdin(std::process::Stdio::piped())
             .spawn()
             .ok()?;
         let pid = parent.id();
-        let mut pe = ParentEtEnfant { parent, enfant: 0 };
-        for _ in 0..200 {
-            let fait = crate::socle::lire_texte(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "sleep");
-            if fait && let Some(&[e]) = crate::socle::processus::enfants(pid).as_deref() {
-                pe.enfant = e;
-                return Some(pe);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        let garde = ParentEssai(parent);
+        let enfant = attendre_enfant(
+            || crate::socle::processus::enfants(pid),
+            || std::thread::sleep(std::time::Duration::from_millis(10)),
+        )?;
+        Some((garde, enfant))
+    }
+
+    #[test]
+    fn enfant_unique_ou_delai() {
+        for lu in [None, Some(Vec::new()), Some(vec![0]), Some(vec![11, 12])] {
+            let mut pauses = 0;
+            let enfant = attendre_enfant(|| lu.clone(), || pauses += 1);
+            assert_eq!(enfant, None);
+            assert_eq!(pauses, 200);
         }
-        None
+        let mut reponses = [None, Some(vec![0]), Some(vec![17])].into_iter();
+        let mut pauses = 0;
+        let enfant = attendre_enfant(|| reponses.next().unwrap(), || pauses += 1);
+        assert_eq!(enfant.unwrap().get(), 17);
+        assert_eq!(pauses, 2);
     }
 
     /// Le vrai noyau à l'ouverture : une racine dont un enfant manque à la table est un porteur par
     /// `processus::enfants`.
     #[test]
     fn porteur_a_l_ouverture_par_le_noyau() {
-        let Some(pe) = parent_et_enfant() else {
-            return crate::essais::saute("sh, sleep ou /proc/<pid>/task/*/children manquent ici");
+        let Some((pe, _)) = parent_et_enfant() else {
+            return crate::essais::saute("sh ou /proc/<pid>/task/*/children manquent ici");
         };
-        let racine = pe.parent.id();
+        let racine = pe.0.id();
         let tous = |_: u32| true;
         let mut t = Table::default();
         t.inserer(1, None, "systemd", false, &tous);
@@ -8283,11 +8607,11 @@ mod tests {
         let debut_parti = crate::socle::processus::debut(pid);
         let _ = parti.wait();
         assert!(!toujours_vanguard(pid, debut_parti.or(Some(1))));
-        // Un autre processus vivant : d'une autre image (sleep), non ; de la même (une copie de ce processus), oui.
-        let Some(autre) = parent_et_enfant() else {
-            return crate::essais::saute("sh ou sleep manquent ici");
+        // Un autre processus vivant : d'une autre image (sh), non ; de la même (une copie de ce processus), oui.
+        let Some((autre, _)) = parent_et_enfant() else {
+            return crate::essais::saute("sh ou /proc/<pid>/task/*/children manquent ici");
         };
-        let pid = autre.parent.id();
+        let pid = autre.0.id();
         assert!(!toujours_vanguard(pid, crate::socle::processus::debut(pid)));
         let Some(copie) = Copie::lancer() else {
             return crate::essais::saute("fork refusé ici");
@@ -8630,12 +8954,12 @@ mod tests {
     /// Le vrai noyau : les enfants lus au lancement sont ceux de `processus::enfants`, avec le programme tenu.
     #[test]
     fn lire_un_lancement_lit_les_enfants() {
-        let Some(pe) = parent_et_enfant() else {
-            return crate::essais::saute("sh, sleep ou /proc/<pid>/task/*/children manquent ici");
+        let Some((pe, enfant)) = parent_et_enfant() else {
+            return crate::essais::saute("sh ou /proc/<pid>/task/*/children manquent ici");
         };
-        let lu = lire_un_lancement(pe.parent.id());
-        assert_eq!(lu.enfants, Some(vec![pe.enfant]));
-        assert!(lu.tenu.is_some_and(|t| t.pid == pe.parent.id()));
+        let lu = lire_un_lancement(pe.0.id());
+        assert_eq!(lu.enfants, Some(vec![enfant.get()]));
+        assert!(lu.tenu.is_some_and(|t| t.pid == pe.0.id()));
     }
 
     /// Le vrai noyau : un clone avec CLONE_PARENT donne au nouveau processus le parent de celui qui clone, et
@@ -8789,6 +9113,101 @@ mod tests {
     }
 
     #[test]
+    fn attente_en_erreur_ne_vaut_pas_delai() {
+        let interroger = |erreur| attendre_par([12, 13], 40, || Duration::ZERO, || false, |_, _| Err(erreur));
+        assert_eq!(interroger(libc::EIO), Err(libc::EIO));
+        assert_eq!(interroger(libc::ENOMEM), Err(libc::ENOMEM));
+        let refus = interroger(libc::EACCES).map_err(Refus::Erreur).unwrap_err();
+        assert_eq!(refus.sortie(), 1);
+        assert_ne!(refus, Refus::SansAccuse);
+    }
+
+    #[test]
+    fn attente_interrompue_garde_le_delai_restant() {
+        let mut temps = [27, 65].into_iter();
+        let mut demandes = Vec::new();
+        let resultat = attendre_par(
+            [82, 83],
+            100,
+            || Duration::from_millis(temps.next().unwrap()),
+            || false,
+            |prises, ms| {
+                demandes.push(ms);
+                assert!(prises.iter().all(|p| p.revents == 0));
+                if demandes.len() < 3 {
+                    prises[0].revents = libc::POLLIN;
+                    return Err(libc::EINTR);
+                }
+                assert_eq!(prises[1].fd, 83);
+                prises[1].revents = libc::POLLIN;
+                Ok(1)
+            },
+        );
+        assert_eq!(demandes, [100, 73, 35]);
+        assert_eq!(resultat, Ok(vec![false, true]));
+    }
+
+    #[test]
+    fn attente_delai_nul_arret_et_evenements() {
+        for (ms, arret, ecoule) in [(0, false, 0), (40, true, 0), (40, false, 40), (40, false, 70)] {
+            let mut appels = 0;
+            assert_eq!(
+                attendre_par(
+                    [43],
+                    ms,
+                    || Duration::from_millis(ecoule),
+                    || arret,
+                    |_, _| {
+                        appels += 1;
+                        assert_eq!(appels, 1);
+                        Err(libc::EINTR)
+                    }
+                ),
+                Ok(vec![false])
+            );
+        }
+        let pret = |evenement, nombre| {
+            attendre_par(
+                [42],
+                0,
+                || Duration::ZERO,
+                || false,
+                |p, ms| {
+                    assert_eq!(ms, 0);
+                    p[0].revents = evenement;
+                    Ok(nombre)
+                },
+            )
+        };
+        assert_eq!(pret(0, 0), Ok(vec![false]));
+        assert_eq!(pret(libc::POLLIN, 1), Ok(vec![true]));
+        assert_eq!(pret(libc::POLLERR, 1), Ok(vec![true]));
+        assert_eq!(pret(libc::POLLIN | libc::POLLHUP, 1), Ok(vec![true]));
+        assert_eq!(pret(libc::POLLNVAL, 1), Err(libc::EBADF));
+        assert_eq!(pret(libc::POLLHUP, 1), Err(libc::EPIPE));
+        assert_eq!(pret(libc::POLLHUP | libc::POLLERR, 1), Err(libc::EPIPE));
+    }
+
+    #[test]
+    fn attente_sur_une_vraie_paire_locale() {
+        use std::io::Write;
+        use std::os::fd::IntoRawFd;
+        use std::os::unix::net::UnixStream;
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let prise = Prise(a.into_raw_fd());
+        assert_eq!(attendre(&[&prise], 0), Ok(vec![false]));
+        b.write_all(b"x").unwrap();
+        assert_eq!(attendre(&[&prise], 100), Ok(vec![true]));
+    }
+
+    #[test]
+    fn attente_retour_negatif_lit_la_cause() {
+        assert_eq!(resultat_attente(-1, || libc::EIO), Err(libc::EIO));
+        assert_eq!(resultat_attente(0, || panic!("pas d'erreur")), Ok(0));
+        assert_eq!(resultat_attente(1, || panic!("pas d'erreur")), Ok(1));
+    }
+
+    #[test]
     fn refus_passagers_relances() {
         assert_eq!(resultat_de_l_accuse(0), Ok(()));
         assert_eq!(resultat_de_l_accuse(1), Err(Refus::Interdit));
@@ -8900,6 +9319,53 @@ mod tests {
     }
 
     #[test]
+    fn quota_heure_ne_compte_pas_un_detail_tu_comme_note() {
+        let mut d = Debit::default();
+        for i in 0..JOURNAL_PAR_HEURE {
+            assert!(matches!(d.decider(&format!("h{i}"), false, 0), Decision::Noter { .. }));
+        }
+        assert_eq!(d.decider("urgence", true, 1), Decision::Taire);
+        assert_eq!(d.resume(1), Some(1));
+        assert_eq!(d.decider("h0", true, 3599), Decision::Repete);
+        assert_eq!(d.decider("urgence", true, 3599), Decision::Taire);
+        assert_eq!(d.decider("urgence", true, 3600), Decision::Noter { notifier: true });
+        assert_eq!(d.decider("urgence", true, 3601), Decision::Repete);
+        assert_eq!(d.resume(3601), Some(1));
+    }
+
+    #[test]
+    fn quota_jour_relache_le_detail_au_premier_creneau() {
+        let mut d = Debit::default();
+        for i in 0..JOURNAL_PAR_JOUR {
+            let heure = if i < JOURNAL_PAR_HEURE { 0 } else { 3600 };
+            assert_eq!(
+                d.decider(&format!("j{i}"), false, heure),
+                Decision::Noter { notifier: false }
+            );
+        }
+        assert_eq!(d.decider("apres", false, 86_399), Decision::Taire);
+        assert_eq!(d.decider("apres", false, 86_400), Decision::Noter { notifier: false });
+        assert_eq!(d.decider("apres", true, 86_401), Decision::Repete);
+    }
+
+    #[test]
+    fn quota_rafale_preserve_les_alertes_notees() {
+        let mut d = Debit::default();
+        for i in 0..JOURNAL_PAR_HEURE {
+            assert!(matches!(
+                d.decider(&format!("initiale{i}"), false, 0),
+                Decision::Noter { .. }
+            ));
+        }
+        for i in 0..(DEJA_MAX + 10) {
+            assert_eq!(d.decider(&format!("rafale{i}"), true, 12), Decision::Taire);
+        }
+        assert_eq!(d.deja.len(), JOURNAL_PAR_HEURE);
+        assert_eq!(d.decider("initiale0", true, 3601), Decision::Repete);
+        assert_eq!(d.decider("rafale0", true, 3601), Decision::Noter { notifier: true });
+    }
+
+    #[test]
     fn debit_borne() {
         let mut d = Debit::default();
         let t0 = 1_800_000_000;
@@ -8959,6 +9425,33 @@ mod tests {
         assert!(d.deja.len() <= DEJA_MAX);
     }
 
+    #[test]
+    fn surveillance_partielle_non_verifiee() {
+        use voulues::Verdict as V;
+        for (reserve, perdus, repere) in [
+            (Some("incident fictif".to_string()), 0, "incident fictif"),
+            (None, 29, "29"),
+        ] {
+            let e = Etat {
+                rancon_actif: true,
+                rancon_sans: reserve,
+                rancon_perdus: perdus,
+                ..etat_vivant()
+            };
+            let c = juger_etat(&V::Voulue, Some(true), Some(&e), true, Some(true), None, &V::Voulue);
+            assert!(!c.verifie && c.message.contains(repere), "{}", c.message);
+            let (phrase, doute) = etat_des_dossiers(&e);
+            assert!(doute && phrase.contains(repere), "{phrase}");
+        }
+        let e = Etat {
+            rancon_sans: Some("incident fictif".into()),
+            ..etat_vivant()
+        };
+        let (phrase, doute) = etat_des_dossiers(&e);
+        assert!(doute && phrase.contains("incident fictif"), "{phrase}");
+        assert!(etat_des_dossiers(&etat_vivant()).1);
+    }
+
     fn etat_vivant() -> Etat {
         Etat {
             pid: 42,
@@ -8994,6 +9487,31 @@ mod tests {
             None,
             &voulues::Verdict::PasVoulue(None),
         )
+    }
+
+    #[test]
+    fn empreinte_manquante_au_bilan_du_veilleur() {
+        crate::langue::en_francais(verifier_demandes);
+        crate::langue::en_anglais(verifier_demandes);
+    }
+
+    fn verifier_demandes() {
+        let mut e = etat_vivant();
+        let lire = |e: &Etat| juger_bool(true, Some(true), Some(e), true, Some(true));
+        let c = lire(&e);
+        assert!(c.verifie && c.probleme.is_none(), "{}", c.message);
+        e.non_haches = 3;
+        let c = lire(&e);
+        assert!(!c.verifie, "{}", c.message);
+        assert_eq!(c.probleme, Some(Niveau::Info));
+        assert!(
+            c.message.contains(tr!(
+                "3 demande(s) d’empreinte sans résultat",
+                "3 fingerprint request(s) returned no result"
+            )),
+            "{}",
+            c.message
+        );
     }
 
     /// Le veilleur voulu un jour, sa marque effacée avec son unité : coupé hors de Vanguard, jamais « comme par
@@ -9056,6 +9574,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
+    #[test]
+    fn veille_rancon_indisponible_jamais_verte() {
+        use voulues::Verdict as V;
+        let e = Etat {
+            rancon_sans: Some("inotify indisponible".into()),
+            ..etat_vivant()
+        };
+        let c = juger_etat(&V::Voulue, Some(true), Some(&e), true, Some(true), None, &V::Voulue);
+        assert_eq!(c.probleme, Some(Niveau::Moyen), "{}", c.message);
+        assert!(!c.verifie, "{}", c.message);
+        assert!(c.message.contains("inotify indisponible"), "{}", c.message);
+    }
+
     /// La veille anti-rançongiciel voulue et notée, mais absente du veilleur (sa note effacée avant un redémarrage) :
     /// dite, jamais tue ; l'état douteux : pas de signe vert.
     #[test]
@@ -9072,6 +9603,7 @@ mod tests {
             &V::CoupeeHors(Some("2026-10-01".into())),
         );
         assert_eq!(c.probleme, Some(Niveau::Moyen), "{}", c.message);
+        assert!(c.verifie, "{}", c.message);
         let c = juger_etat(
             &V::Voulue,
             Some(true),

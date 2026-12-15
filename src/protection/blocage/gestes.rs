@@ -65,6 +65,11 @@ pub(crate) struct Pret {
 }
 
 impl Pret {
+    /// Un programme peut être mis en quarantaine sans qu'un arrêt ait pu être préparé.
+    pub(super) fn traite_connexions(&self) -> bool {
+        !self.apres.is_empty() || matches!(self.faire, Faire::Programme { arret: Some(_), .. })
+    }
+
     /// Une signature illisible attend la confirmation de la personne (choix 3.1) : le menu des gestes le dit.
     pub(crate) fn confirmera(&self) -> bool {
         let a = [gardes::etape_confirmera(false), gardes::etape_confirmera(true)];
@@ -92,6 +97,7 @@ enum Faire {
     },
     Permissions {
         fichier: PathBuf,
+        avant: String,
         nouveau: String,
     },
 }
@@ -238,7 +244,7 @@ pub(crate) fn preparer(m: &Menace, ctx: &Contexte, automatique: bool) -> Result<
             (pret, true)
         }
         Geste::Permissions { fichier, outil } => {
-            let texte = std::fs::read_to_string(fichier).map_err(|e| Echec::io(OU, &e))?;
+            let texte = crate::socle::lire_texte_ordinaire(fichier, 16 << 20).map_err(|e| Echec::io(OU, &e))?;
             let nouveau = sans_contournement(&texte).ok_or_else(|| {
                 Echec::refuse(
                     OU,
@@ -265,6 +271,7 @@ pub(crate) fn preparer(m: &Menace, ctx: &Contexte, automatique: bool) -> Result<
                 apres: Vec::new(),
                 faire: Faire::Permissions {
                     fichier: fichier.clone(),
+                    avant: texte,
                     nouveau,
                 },
             };
@@ -355,11 +362,35 @@ fn preparer_programme(
                 demandee: (!automatique).then(|| (ctx.intouchables.clone(), ctx.os)),
             })
         }
+        (Some(pid), None) if !fin_confirmee(pid) => {
+            return Err(Echec::refuse(
+                "blocage/preparer",
+                tr!(
+                    "programme du processus illisible et fin non confirmée, rien n’est arrêté",
+                    "process executable unreadable and exit unconfirmed, nothing is stopped"
+                ),
+            ));
+        }
         _ => None,
     };
     // Un interpréteur ou un shell n'est jamais mis en quarantaine, même si on le désignait ici : seul son script.
-    let fichier = fichier.filter(|f| !super::menaces::lance_du_code(&f.to_string_lossy()));
-    let quarantaine = match fichier.filter(|c| c.is_file()) {
+    let candidat = match fichier {
+        None => Err(tr!("aucun fichier désigné", "no file specified")),
+        Some(f) if super::menaces::lance_du_code(&f.to_string_lossy()) => Err(tr!(
+            "interpréteur exclu de la quarantaine",
+            "interpreter excluded from quarantine"
+        )),
+        Some(f) => match std::fs::metadata(f) {
+            Ok(m) if m.is_file() => Ok(f),
+            Ok(_) => Err(tr!(
+                "ce chemin ne désigne pas un fichier",
+                "this path does not point to a file"
+            )),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(tr!("fichier introuvable", "file not found")),
+            Err(e) => return Err(Echec::io("blocage/preparer", &e)),
+        },
+    };
+    let quarantaine = match candidat.ok() {
         Some(c) => {
             let texte = c.to_string_lossy();
             if let Some(raison) = gardes::fichier_intouchable(&texte, ctx.os, ctx.mon_programme.as_deref()) {
@@ -371,6 +402,9 @@ fn preparer_programme(
                 gardes::Avant::Confirmera => true,
                 gardes::Avant::Rien => false,
             };
+            #[cfg(windows)]
+            peut_deplacer(c).map_err(|e| Echec::io("blocage/preparer", &e))?;
+            #[cfg(unix)]
             if !peut_deplacer(c) {
                 return Err(Echec::refuse(
                     "blocage/preparer",
@@ -403,23 +437,19 @@ fn preparer_programme(
         }
         None => None,
     };
-    if arret.is_none() && quarantaine.is_none() {
-        return Err(Echec::refuse(
-            "blocage/preparer",
-            tr!(
-                "plus rien à bloquer : le processus est fini et son fichier n'est plus là",
-                "nothing left to block: the process has ended and its file is gone"
-            ),
+    if let Err(motif) = candidat {
+        if arret.is_none() {
+            let etat = if pid.is_some() {
+                tr!("processus terminé", "process ended")
+            } else {
+                tr!("aucun processus désigné", "no process specified")
+            };
+            return Err(Echec::refuse("blocage/preparer", format!("{etat}, {motif}")));
+        }
+        etapes.push(trf!(
+            "Pas de quarantaine ({motif}). Un arrêt ne se défait pas.",
+            "No quarantine ({motif}). A stop cannot be undone."
         ));
-    }
-    if arret.is_some() && quarantaine.is_none() {
-        etapes.push(
-            tr!(
-                "Rien à mettre en quarantaine (fichier effacé, ou interpréteur, qui ne l'est jamais) : un arrêt ne se défait pas",
-                "Nothing to quarantine (file deleted, or an interpreter, which never is): a stop cannot be undone"
-            )
-            .to_string(),
-        );
     }
     Ok((
         Pret {
@@ -519,41 +549,40 @@ pub(super) fn administrateur_ou_inconnu() -> bool {
 /// ce soit : un processus arrêté dont le fichier resterait en place serait un geste à moitié fait.
 // FFI de libc : access.
 #[allow(unsafe_code)]
+#[cfg(unix)]
 fn peut_deplacer(chemin: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::MetadataExt;
-        let Some(parent) = chemin.parent() else {
-            return false;
-        };
-        let acces = |p: &Path, mode: libc::c_int| {
-            std::ffi::CString::new(p.as_os_str().as_bytes())
-                // SAFETY: `c` est une chaîne terminée par un zéro, vivante pendant l'appel ; access ne fait que la lire.
-                .is_ok_and(|c| unsafe { libc::access(c.as_ptr(), mode) } == 0)
-        };
-        let moi = crate::socle::euid();
-        let (Ok(dossier), Ok(fichier)) = (std::fs::metadata(parent), std::fs::symlink_metadata(chemin)) else {
-            return false;
-        };
-        // Dossier « collant » (/tmp) : seul le propriétaire du fichier ou du dossier peut l'en sortir.
-        let collant = dossier.mode() & 0o1000 != 0;
-        acces(parent, libc::W_OK | libc::X_OK)
-            && acces(chemin, libc::R_OK)
-            && (!collant || moi == 0 || fichier.uid() == moi || dossier.uid() == moi)
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // DELETE : le droit de renommer ou d'effacer, demandé sans rien changer, en partageant tout.
-        const SUPPRESSION: u32 = 0x0001_0000;
-        const LECTURE: u32 = 0x8000_0000;
-        std::fs::OpenOptions::new()
-            .access_mode(SUPPRESSION | LECTURE)
-            .share_mode(7)
-            .open(chemin)
-            .is_ok()
-    }
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    let Some(parent) = chemin.parent() else {
+        return false;
+    };
+    let acces = |p: &Path, mode: libc::c_int| {
+        std::ffi::CString::new(p.as_os_str().as_bytes())
+            // SAFETY: `c` est une chaîne terminée par un zéro, vivante pendant l'appel ; access ne fait que la lire.
+            .is_ok_and(|c| unsafe { libc::access(c.as_ptr(), mode) } == 0)
+    };
+    let moi = crate::socle::euid();
+    let (Ok(dossier), Ok(fichier)) = (std::fs::metadata(parent), std::fs::symlink_metadata(chemin)) else {
+        return false;
+    };
+    // Dossier « collant » (/tmp) : seul le propriétaire du fichier ou du dossier peut l'en sortir.
+    let collant = dossier.mode() & 0o1000 != 0;
+    acces(parent, libc::W_OK | libc::X_OK)
+        && acces(chemin, libc::R_OK)
+        && (!collant || moi == 0 || fichier.uid() == moi || dossier.uid() == moi)
+}
+
+#[cfg(windows)]
+fn peut_deplacer(chemin: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // DELETE : le droit de renommer ou d'effacer, demandé sans rien changer, en partageant tout.
+    const SUPPRESSION: u32 = 0x0001_0000;
+    const LECTURE: u32 = 0x8000_0000;
+    std::fs::OpenOptions::new()
+        .access_mode(SUPPRESSION | LECTURE)
+        .share_mode(7)
+        .open(chemin)
+        .map(drop)
 }
 
 /// Un geste fait : ce qui a été fait, et s'il a pu être vérifié après coup. Un port fermé par ufw dont le refus ne se
@@ -590,7 +619,18 @@ fn port_ferme_verifie(en_premier: Option<bool>) -> Result<(), &'static str> {
 /// Fait le geste préparé, puis le note avec de quoi l'annuler. `Ok` : ce qui a été fait (vérifié ou non) ; `Err` : ce
 /// qui a échoué (noté aussi).
 pub(crate) fn faire(m: &Menace, pret: Pret, automatique: bool) -> Result<Fait, Echec> {
-    const OU: &str = "blocage/faire";
+    faire_avec_releve(m, pret, automatique).0
+}
+
+/// Une preuve peut avoir été recueillie même si le blocage échoue ensuite.
+#[derive(Clone, Copy)]
+pub(super) enum ReleveBlocage {
+    SansObjet,
+    Incomplet,
+    Note,
+}
+
+pub(super) fn faire_avec_releve(m: &Menace, pret: Pret, automatique: bool) -> (Result<Fait, Echec>, ReleveBlocage) {
     // La preuve d'abord, avant tout geste : ce que l'arrêt et la quarantaine vont effacer. Ce qui ne se lit pas y
     // est dit « impossible », et le geste se fait quand même (défensif d'abord).
     let preuve = preuve::relever(
@@ -598,6 +638,16 @@ pub(crate) fn faire(m: &Menace, pret: Pret, automatique: bool) -> Result<Fait, E
         &m.cle,
         crate::modele::evenement::Source::Blocage,
     );
+    let releve = match preuve.preuve() {
+        None => ReleveBlocage::SansObjet,
+        Some(p) if p.impossible.is_empty() && preuve.evenement().is_some() => ReleveBlocage::Note,
+        Some(_) => ReleveBlocage::Incomplet,
+    };
+    (faire_apres_releve(m, pret, automatique, preuve), releve)
+}
+
+fn faire_apres_releve(m: &Menace, pret: Pret, automatique: bool, preuve: preuve::PreuveFaite) -> Result<Fait, Echec> {
+    const OU: &str = "blocage/faire";
     let note = |annulation: Option<Annulation>| Blocage {
         id: changements::nouvel_id(),
         cle: m.cle.clone(),
@@ -612,17 +662,15 @@ pub(crate) fn faire(m: &Menace, pret: Pret, automatique: bool) -> Result<Fait, E
     };
     match pret.faire {
         Faire::Commandes { annulation, retenir } => {
-            // Le geste, puis ce qui suit (la coupure des connexions déjà ouvertes), dans le même groupe : la coupure ne
-            // part que si la règle est posée, et son échec est une précision dite, pas l'échec de la règle.
-            let groupe: Vec<String> = pret.commandes.iter().chain(&pret.apres).cloned().collect();
-            let (reussi, lancees) = crate::machine::appliquer_sans_noter(&groupe);
+            // Une coupure refusée ne doit ni effacer la pose ni la faire recommencer.
+            let (reussi, complet, lancees) = crate::machine::appliquer_blocage(&pret.commandes, &pret.apres);
             let precise = |note: &str| lancees.iter().any(|l| l.contains(&format!("({note}")));
             let mut fait = m.quoi.clone();
-            let mut verifie = true;
-            if reussi && precise(super::ordres::note_non_coupee()) {
+            let mut verifie = complet;
+            if reussi && !complet {
                 fait += tr!(
-                    " (règle posée ; la connexion déjà ouverte n'a pas pu être coupée : voir le message ci-dessus)",
-                    " (rule added; the connection already open could not be cut: see the message above)"
+                    " (règle posée ; coupure des connexions déjà ouvertes non confirmée)",
+                    " (rule added; cutting existing connections was not confirmed)"
                 );
             }
             if reussi && let Some(port) = retenir {
@@ -648,7 +696,7 @@ pub(crate) fn faire(m: &Menace, pret: Pret, automatique: bool) -> Result<Fait, E
             if !verifie {
                 b.quoi.clone_from(&fait);
             }
-            changements::noter_blocage(lancees, reussi, b, preuve);
+            changements::noter_resultat_blocage(lancees, reussi, verifie, b, preuve);
             if reussi {
                 Ok(Fait { quoi: fait, verifie })
             } else {
@@ -691,8 +739,8 @@ pub(crate) fn faire(m: &Menace, pret: Pret, automatique: bool) -> Result<Fait, E
                         if !attendre_la_fin(a) {
                             return echec(
                                 tr!(
-                                    "le signal d'arrêt est parti, mais le processus tourne toujours : rien d'autre n'a été fait",
-                                    "the stop signal was sent, but the process is still running: nothing else was done"
+                                    "le signal d'arrêt est parti, mais la fin du processus n’est pas confirmée : rien d'autre n'a été fait",
+                                    "the stop signal was sent, but process exit is unconfirmed: nothing else was done"
                                 ),
                                 lancees,
                                 preuve,
@@ -701,7 +749,7 @@ pub(crate) fn faire(m: &Menace, pret: Pret, automatique: bool) -> Result<Fait, E
                     }
                     // Toujours là, mais illisible ou faisant tourner un autre programme (numéro repris, ou le même
                     // processus passé à un autre programme par exec) : rien n'est arrêté, et c'est un échec dit.
-                    lu if processus_present(a.pid) => {
+                    lu if lu.is_some() || !fin_confirmee(a.pid) => {
                         let raison = if lu.is_none() {
                             tr!(
                                 "le programme du processus ne se lit plus : rien n'est arrêté à l'aveugle",
@@ -785,7 +833,11 @@ pub(crate) fn faire(m: &Menace, pret: Pret, automatique: bool) -> Result<Fait, E
                 ),
             )),
         },
-        Faire::Permissions { fichier, nouveau } => {
+        Faire::Permissions {
+            fichier,
+            avant,
+            nouveau,
+        } => {
             let copie = crate::socle::dossier_local()
                 .join("blocage")
                 .join("copies")
@@ -794,11 +846,42 @@ pub(crate) fn faire(m: &Menace, pret: Pret, automatique: bool) -> Result<Fait, E
                     changements::nouvel_id(),
                     fichier.file_name().map_or_default(|n| n.to_string_lossy())
                 ));
-            let ecrit = copie
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::copy(&fichier, &copie))
-                .and_then(|_| std::fs::write(&fichier, &nouveau));
+            let attendue = preuve
+                .preuve()
+                .and_then(|p| p.fichier.as_ref())
+                .and_then(|f| f.sha256.as_deref());
+            let ecrit = (|| {
+                use std::io::Write;
+                if attendue != Some(empreinte_texte(avant.as_bytes()).as_str()) {
+                    return Err(std::io::Error::other(tr!(
+                        "réglages modifiés ou empreinte indisponible, recommencez",
+                        "settings changed or fingerprint unavailable, try again"
+                    )));
+                }
+                if let Some(d) = copie.parent() {
+                    std::fs::create_dir_all(d)?;
+                }
+                let mut options = std::fs::OpenOptions::new();
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+                let mut sauvegarde = options.create_new(true).write(true).open(&copie)?;
+                sauvegarde.write_all(avant.as_bytes())?;
+                sauvegarde.sync_all()?;
+                drop(sauvegarde);
+                if crate::socle::lire_ordinaire(&copie, 16 << 20)? != avant.as_bytes() {
+                    return Err(std::io::Error::other(tr!(
+                        "copie différente de l’original",
+                        "copy differs from original"
+                    )));
+                }
+                crate::socle::ecrire_controle(
+                    &fichier,
+                    nouveau.as_bytes(),
+                    None,
+                    Some(avant.as_bytes()),
+                    droits_reglages,
+                )
+            })();
             let lancees = vec![
                 format!("copie : {} → {}", fichier.display(), copie.display()),
                 format!("defaultMode : bypassPermissions → default ({})", fichier.display()),
@@ -923,34 +1006,44 @@ fn confirmation(a: &Arret, automatique: bool) -> super::arret::Confirmation<'_> 
     }
 }
 
-/// Attend que le processus arrêté soit bien fini (5 secondes au plus) : son fichier se libère pour la quarantaine.
-/// `false` : il fait toujours tourner son programme.
+/// Un changement de programme ou une lecture impossible ne prouve pas la fin du processus.
 fn attendre_la_fin(a: &Arret) -> bool {
-    for _ in 0..50 {
-        if !chemin_du_processus(a.pid).is_some_and(|c| meme_chemin(&c, &a.chemin)) {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    false
+    attendre_fin(
+        || fin_confirmee(a.pid),
+        || std::thread::sleep(std::time::Duration::from_millis(100)),
+    )
 }
 
-/// Un processus vivant de ce numéro existe-t-il encore (même illisible, ou d'un autre compte) ? Un zombie (fini, pas
-/// encore ramassé par son parent) n'en est plus un.
-// FFI de libc : kill (signal 0).
-#[allow(unsafe_code)]
-fn processus_present(pid: u32) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        crate::socle::lire_texte(format!("/proc/{pid}/stat"))
-            .ok()
-            .and_then(|s| crate::socle::processus::etat_du_stat(&s))
-            .is_some_and(|e| !matches!(e, 'Z' | 'X'))
+fn attendre_fin(mut fini: impl FnMut() -> bool, mut pause: impl FnMut()) -> bool {
+    for _ in 0..50 {
+        if fini() {
+            return true;
+        }
+        pause();
     }
-    #[cfg(windows)]
-    {
-        crate::machine::windows::processus::liste().iter().any(|p| p.pid == pid)
+    fini()
+}
+
+#[cfg(target_os = "linux")]
+fn fin_confirmee(pid: u32) -> bool {
+    fin_selon_stat(crate::socle::lire_texte(format!("/proc/{pid}/stat")), || {
+        crate::socle::processus::pid_absent(pid)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn fin_selon_stat(stat: std::io::Result<String>, absent: impl FnOnce() -> bool) -> bool {
+    match stat {
+        Ok(s) => matches!(crate::socle::processus::etat_du_stat(&s), Some('Z' | 'X')),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound && absent(),
     }
+}
+
+#[cfg(windows)]
+fn fin_confirmee(pid: u32) -> bool {
+    // OpenProcess : ERROR_INVALID_PARAMETER pour un numéro qui n'existe plus.
+    // Une poignée encore ouverte peut garder le numéro réservé. Dans le doute, aucune réussite.
+    pid != 0 && crate::machine::windows::processus::Tenu::ouvrir(pid).is_err_and(|e| e.raw_os_error() == Some(87))
 }
 
 fn empreinte_texte(octets: &[u8]) -> String {
@@ -1005,7 +1098,12 @@ pub(crate) fn defaire(b: &Blocage) -> Result<String, Echec> {
             copie,
             empreinte,
         } => {
-            let r = remettre_copie(Path::new(fichier), Path::new(copie), empreinte);
+            let originale = b
+                .preuve
+                .as_ref()
+                .and_then(|p| p.fichier.as_ref())
+                .and_then(|f| f.sha256.as_deref());
+            let r = remettre_copie(Path::new(fichier), Path::new(copie), empreinte, originale);
             changements::noter(&[vec![format!("copie remise : {copie} → {fichier}")]], &[r.is_ok()]);
             r
         }
@@ -1132,9 +1230,42 @@ pub(crate) fn inverse_reconnue(commandes: &[String], port: Option<&str>) -> Opti
     None
 }
 
+/// Avant de verser les réglages dans le temporaire, refuser de changer de propriétaire,
+/// de séparer des liens physiques Unix ou de remplacer des droits Windows personnalisés.
+fn droits_reglages(fichier: &Path, temporaire: &Path) -> std::io::Result<()> {
+    let cible = std::fs::symlink_metadata(fichier)?;
+    #[cfg(unix)]
+    let compatibles = {
+        use std::os::unix::fs::MetadataExt;
+        cible.uid() == std::fs::symlink_metadata(temporaire)?.uid()
+            && cible.nlink() == 1
+            && cible.mode() & 0o600 == 0o600
+    };
+    #[cfg(windows)]
+    let compatibles = {
+        use crate::machine::windows::securite::proprietaire_et_droits;
+        proprietaire_et_droits(fichier).is_some_and(|d| Some(d) == proprietaire_et_droits(temporaire))
+    };
+    if !cible.is_file() || cible.permissions().readonly() || !compatibles {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            tr!(
+                "remplacement refusé pour préserver les droits ou les liens du fichier",
+                "replacement refused to preserve file permissions or links"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Remet la copie d'avant, seulement si le fichier est encore celui que Vanguard a écrit : sinon une modification
 /// faite depuis serait perdue.
-pub(crate) fn remettre_copie(fichier: &Path, copie: &Path, empreinte: &str) -> Result<(), Echec> {
+pub(crate) fn remettre_copie(
+    fichier: &Path,
+    copie: &Path,
+    empreinte: &str,
+    originale: Option<&str>,
+) -> Result<(), Echec> {
     const OU: &str = "blocage/remettre-copie";
     if !copie_admise(fichier, copie) {
         return Err(Echec::refuse(OU, refus_de_copie(fichier, copie)));
@@ -1151,7 +1282,18 @@ pub(crate) fn remettre_copie(fichier: &Path, copie: &Path, empreinte: &str) -> R
         ));
     }
     let avant = crate::socle::lire_ordinaire(copie, 16 << 20).map_err(|e| Echec::io(OU, &e))?;
-    std::fs::write(fichier, avant).map_err(|e| Echec::ecriture(OU, &e))
+    // Même pour les anciennes notes : seule la preuve scellée du contenu initial fait foi.
+    if originale != Some(empreinte_texte(&avant).as_str()) {
+        return Err(Echec::refuse(
+            OU,
+            tr!(
+                "empreinte d'origine absente ou copie modifiée, vérifiez la copie à la main",
+                "missing original fingerprint or modified copy, check the copy manually"
+            ),
+        ));
+    }
+    crate::socle::ecrire_controle(fichier, &avant, None, Some(&actuel), droits_reglages)
+        .map_err(|e| Echec::ecriture(OU, &e))
 }
 
 /// La note de copie a la forme que `Faire::Permissions` écrit : la copie, un fichier ordinaire (pas un lien), dans
@@ -1351,13 +1493,15 @@ mod tests {
         let ecrit = "{\"permissions\": {\"defaultMode\": \"default\"}}";
         std::fs::write(&fichier, ecrit).unwrap();
         let empreinte = empreinte_texte(ecrit.as_bytes());
+        let originale = empreinte_texte(&std::fs::read(&copie).unwrap());
+        assert!(remettre_copie(&fichier, &copie, &empreinte, None).is_err());
         // Changé depuis : refusé, rien n'est écrasé.
         std::fs::write(&fichier, "{\"permissions\": {}}").unwrap();
-        assert!(remettre_copie(&fichier, &copie, &empreinte).is_err());
+        assert!(remettre_copie(&fichier, &copie, &empreinte, Some(&originale)).is_err());
         assert_eq!(std::fs::read_to_string(&fichier).unwrap(), "{\"permissions\": {}}");
         // Tel que Vanguard l'a écrit : la copie revient.
         std::fs::write(&fichier, ecrit).unwrap();
-        remettre_copie(&fichier, &copie, &empreinte).unwrap();
+        remettre_copie(&fichier, &copie, &empreinte, Some(&originale)).unwrap();
         assert!(std::fs::read_to_string(&fichier).unwrap().contains("bypassPermissions"));
         let _ = std::fs::remove_dir_all(&d);
         let _ = std::fs::remove_file(&copie);
@@ -1381,7 +1525,7 @@ mod tests {
         let empreinte = empreinte_texte(&std::fs::read(&hosts).unwrap());
         // Cible qui n'est pas un settings.json de .claude.
         assert!(!copie_admise(&hosts, &piege));
-        let e = remettre_copie(&hosts, &piege, &empreinte).unwrap_err();
+        let e = remettre_copie(&hosts, &piege, &empreinte, Some(&empreinte)).unwrap_err();
         assert_eq!(e.code(), "refuse");
         let e = e.to_string();
         assert!(e.contains("main") || e.contains("hand"), "{e}");
@@ -1392,7 +1536,7 @@ mod tests {
         let ailleurs = d.join("c0ffee-settings.json");
         std::fs::write(&ailleurs, "{\"permissions\": {\"defaultMode\": \"bypassPermissions\"}}").unwrap();
         let empreinte = empreinte_texte(b"{}");
-        assert!(remettre_copie(&settings, &ailleurs, &empreinte).is_err());
+        assert!(remettre_copie(&settings, &ailleurs, &empreinte, Some(&empreinte)).is_err());
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{}");
         // Copie en lien vers un fichier choisi : refusée aussi.
         #[cfg(unix)]
@@ -1545,6 +1689,115 @@ mod tests {
             fait.quoi.contains("déjà fini") || fait.quoi.contains("already ended"),
             "{fait}"
         );
+    }
+
+    #[test]
+    fn reglages_changes_avant_renommage() {
+        let d = crate::essais::temporaire().join(changements::nouvel_id());
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("settings.json");
+        std::fs::write(&f, b"nouveau").unwrap();
+        assert!(crate::socle::ecrire_controle(&f, b"{}", None, Some(b"ancien!"), droits_reglages).is_err());
+        assert_eq!(std::fs::read(&f).unwrap(), b"nouveau");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            let lien = d.join("autre");
+            std::fs::hard_link(&f, &lien).unwrap();
+            assert!(crate::socle::ecrire_controle(&f, b"{}", None, Some(b"nouveau"), droits_reglages).is_err());
+            assert_eq!(std::fs::read(&f).unwrap(), b"nouveau");
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn reglages_modifies_apres_preparation() {
+        essai_reglages(true);
+    }
+
+    #[test]
+    fn reglages_copie_alteree() {
+        essai_reglages(false);
+    }
+
+    fn essai_reglages(intercale: bool) {
+        let d = crate::essais::temporaire()
+            .join(changements::nouvel_id())
+            .join(".claude");
+        std::fs::create_dir_all(&d).unwrap();
+        let fichier = d.join("settings.json");
+        let original = r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#;
+        std::fs::write(&fichier, original).unwrap();
+        let m = Menace {
+            cle: changements::nouvel_id(),
+            ..menace(Geste::Permissions {
+                fichier: fichier.clone(),
+                outil: "essai".into(),
+            })
+        };
+        let pret = preparer(&m, &contexte(true, false), false).unwrap();
+        if intercale {
+            std::fs::write(&fichier, "{}").unwrap();
+            assert!(faire(&m, pret, false).is_err());
+            assert_eq!(std::fs::read(&fichier).unwrap(), b"{}");
+        } else {
+            faire(&m, pret, false).unwrap();
+            let (_, ok, b) = changements::blocages()
+                .into_iter()
+                .find(|(_, _, b)| b.cle == m.cle)
+                .unwrap();
+            assert!(ok);
+            let Some(Annulation::Copie { copie, .. }) = &b.annulation else {
+                panic!()
+            };
+            let actuel = std::fs::read(&fichier).unwrap();
+            assert_eq!(std::fs::read(copie).unwrap(), original.as_bytes());
+            std::fs::write(copie, "{}").unwrap();
+            assert_eq!(defaire(&b).unwrap_err().code(), "refuse");
+            assert_eq!(std::fs::read(&fichier).unwrap(), actuel);
+            std::fs::write(copie, original).unwrap();
+            defaire(&b).unwrap();
+            assert_eq!(std::fs::read(&fichier).unwrap(), original.as_bytes());
+            std::fs::remove_file(copie).unwrap();
+        }
+        std::fs::remove_dir_all(d.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn motif_programme_attente() {
+        let mut pauses = 0;
+        assert!(!attendre_fin(|| false, || pauses += 1));
+        assert_eq!(pauses, 50);
+        let mut etats = [false, false, true].into_iter();
+        assert!(attendre_fin(|| etats.next().unwrap(), || {}));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn motif_programme_stat() {
+        use std::io::ErrorKind;
+        assert!(!fin_selon_stat(Err(ErrorKind::PermissionDenied.into()), || true));
+        assert!(!fin_selon_stat(Ok(String::new()), || true));
+        assert!(!fin_selon_stat(Ok("7 (essai) S".into()), || true));
+        assert!(fin_selon_stat(Ok("7 (essai) Z".into()), || true));
+        assert!(!fin_selon_stat(Err(ErrorKind::NotFound.into()), || false));
+        assert!(fin_selon_stat(Err(ErrorKind::NotFound.into()), || true));
+    }
+
+    #[test]
+    fn motif_programme_exclu_ou_absent() {
+        let ctx = contexte(true, false);
+        for (nom, mots) in [
+            ("bash", ["interpréteur", "interpreter"]),
+            ("absent", ["introuvable", "not found"]),
+        ] {
+            let chemin = crate::essais::temporaire().join(changements::nouvel_id()).join(nom);
+            let e = preparer_programme(None, nom, (None, Some(&chemin)), "essai", &ctx, false)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(mots.iter().any(|mot| e.contains(mot)), "{e}");
+        }
     }
 
     fn contexte(interactif: bool, admin: bool) -> Contexte {

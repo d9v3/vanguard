@@ -84,8 +84,8 @@ fn avis_variable(source: &str, valeur: &str, niveau: Niveau) -> Avis {
         )
     } else {
         trf!(
-            "{source} = {valeur} : une bibliothèque qui ne vient pas d'un paquet du système est injectée dans tous les programmes de cette session, Vanguard compris. Mes résultats peuvent être faussés. Cherchez qui pose cela (.bashrc, .profile, /etc/environment, /etc/ld.so.preload), ou relancez depuis une session propre.",
-            "{source} = {valeur}: a library that does not come from a system package is injected into every program of this session, Vanguard included. My results may be tampered with. Find what sets it (.bashrc, .profile, /etc/environment, /etc/ld.so.preload), or restart from a clean session."
+            "{source} = {valeur} : une bibliothèque est indiquée pour cette session. Son emplacement est modifiable ou son origine système n'a pas pu être confirmée. Mes résultats peuvent être faussés. Cherchez qui pose cela (.bashrc, .profile, /etc/environment, /etc/ld.so.preload), ou relancez depuis une session propre.",
+            "{source} = {valeur}: a library is listed for this session. Its location is writable or its system origin could not be confirmed. My results may be tampered with. Find what sets it (.bashrc, .profile, /etc/environment, /etc/ld.so.preload), or restart from a clean session."
         )
     };
     Avis { niveau, texte }
@@ -187,34 +187,71 @@ fn avis_preload(lu: std::io::Result<(Vec<u8>, bool)>, du_systeme: &dyn Fn(&str) 
     avis
 }
 
-/// Windows : AppInit_DLLs, chargées par le système dans chaque programme qui affiche une fenêtre (Vanguard, lancé dans
-/// une console, en est). Vide sur un Windows normal ; les antivirus sérieux n'en ont plus besoin.
+/// Les deux vues du registre comptent, même si la première ne se lit pas.
 #[cfg(windows)]
 fn avis() -> Vec<Avis> {
     use winreg::RegKey;
     use winreg::enums::HKEY_LOCAL_MACHINE;
-    let mut liste = Vec::new();
-    for cle in [
+    avis_windows(|cle| {
+        let k = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(cle)?;
+        Ok((k.get_value("LoadAppInit_DLLs"), k.get_value("AppInit_DLLs")))
+    })
+}
+
+#[cfg(any(windows, test))]
+type LectureAppInit = std::io::Result<(std::io::Result<u32>, std::io::Result<std::ffi::OsString>)>;
+
+#[cfg(any(windows, test))]
+fn avis_windows(lire: impl Fn(&str) -> LectureAppInit) -> Vec<Avis> {
+    [
         r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows",
         r"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Windows",
-    ] {
-        let Ok(k) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(cle) else {
-            continue;
-        };
-        let charge: u32 = k.get_value("LoadAppInit_DLLs").unwrap_or(0);
-        let dlls: String = k.get_value("AppInit_DLLs").unwrap_or_default();
-        if charge == 1 && !dlls.trim().is_empty() {
-            liste.push(Avis {
-                niveau: Niveau::Eleve,
-                texte: trf!(
-                    "AppInit_DLLs = {} : Windows charge ces DLL dans chaque programme, Vanguard compris. Mes résultats peuvent être faussés. Un Windows sain n'en a aucune : regardez quel programme les a posées (clé {cle}).",
-                    "AppInit_DLLs = {}: Windows loads these DLLs into every program, Vanguard included. My results may be tampered with. A healthy Windows has none: look at which program set them (key {cle}).",
-                    affichable(dlls.trim())
-                ),
-            });
-        }
-    }
-    liste
+    ]
+    .into_iter()
+    .filter_map(|cle| avis_appinit(cle, lire(cle)))
+    .collect()
+}
+
+/// L'absence d'un réglage est normale. Une lecture refusée ou une valeur incompréhensible
+/// garde la console ouverte, comme une lecture incomplète de ld.so.preload sous Linux.
+#[cfg(any(windows, test))]
+fn avis_appinit(cle: &str, lecture: LectureAppInit) -> Option<Avis> {
+    use std::io::ErrorKind;
+    let non_verifie = || {
+        Some(Avis {
+            niveau: Niveau::Moyen,
+            texte: trf!(
+                "AppInit_DLLs non vérifié. Vanguard ne peut pas lire ou interpréter les réglages de chargement des DLL dans la clé {cle}.",
+                "AppInit_DLLs not verified. Vanguard cannot read or interpret the DLL loading settings in key {cle}."
+            ),
+        })
+    };
+    let (charge, dlls) = match lecture {
+        Ok(lu) => lu,
+        Err(e) if e.kind() == ErrorKind::NotFound => return None,
+        Err(_) => return non_verifie(),
+    };
+    let charge = match charge {
+        Ok(v @ (0 | 1)) => v,
+        Err(e) if e.kind() == ErrorKind::NotFound => 0,
+        _ => return non_verifie(),
+    };
+    let dlls = match dlls {
+        Ok(v) => v,
+        Err(e) if e.kind() == ErrorKind::NotFound => return None,
+        Err(_) => return non_verifie(),
+    };
+    let Some(noms) = dlls.to_str().filter(|v| !v.contains('\0')) else {
+        return non_verifie();
+    };
+    (charge == 1 && !noms.trim().is_empty()).then(|| Avis {
+        niveau: Niveau::Eleve,
+        texte: trf!(
+            "AppInit_DLLs = {}. Windows est configuré pour charger ces DLL dans les programmes qui affichent une fenêtre. Mes résultats peuvent être faussés. Vérifiez quel programme a fait ce réglage dans la clé {cle}.",
+            "AppInit_DLLs = {}. Windows is configured to load these DLLs into programs that display a window. My results may be affected. Check which program changed the setting in key {cle}.",
+            affichable(noms.trim())
+        ),
+    })
 }
 
 /// Les avis, lus une fois : l'affichage du démarrage et le choix de la fenêtre (`injection_alertee`) disent la même
@@ -224,7 +261,7 @@ fn avis_lus() -> &'static [Avis] {
     AVIS.get_or_init(avis)
 }
 
-/// Une bibliothèque injectée est signalée en alerte (pas une simple information) : la fenêtre de Vanguard, qui
+/// Une bibliothèque suspecte ou une lecture incomplète déclenche une alerte. La fenêtre de Vanguard, qui
 /// charge les bibliothèques du système, ne s'ouvre pas (`demarrage::lancer_fenetre`).
 pub(crate) fn injection_alertee() -> bool {
     avis_lus().iter().any(|a| a.niveau != Niveau::Info)
@@ -251,6 +288,66 @@ pub fn afficher() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appinit_incomplete() {
+        let avis = avis_windows(|cle| {
+            if cle.contains("Wow6432Node") {
+                Ok((Ok(1), Ok("exemple.dll".into())))
+            } else {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            }
+        });
+        assert_eq!(avis.len(), 2);
+        assert_eq!(avis[0].niveau, Niveau::Moyen);
+        assert_eq!(avis[1].niveau, Niveau::Eleve);
+        assert!(avis[1].texte.contains("Wow6432Node"));
+        assert!(avis[1].texte.contains("exemple.dll"));
+        let a = avis_appinit("test", Ok((Ok(1), Ok("a\0b".into())))).unwrap();
+        assert_eq!(a.niveau, Niveau::Moyen);
+    }
+
+    #[test]
+    fn appinit_inaccessible() {
+        use std::io::ErrorKind::{InvalidData, PermissionDenied};
+        for lecture in [
+            Err(PermissionDenied.into()),
+            Ok((Err(PermissionDenied.into()), Ok("exemple.dll".into()))),
+            Ok((Ok(1), Err(InvalidData.into()))),
+            Ok((Ok(2), Ok("exemple.dll".into()))),
+        ] {
+            let a = avis_appinit("test", lecture).expect("lecture non vérifiée");
+            assert_eq!(a.niveau, Niveau::Moyen);
+            assert!(a.texte.contains(tr!("non vérifié", "not verified")));
+            assert!(a.texte.contains("test"));
+        }
+    }
+
+    #[test]
+    fn appinit_absente_ou_connue() {
+        use std::io::ErrorKind::NotFound;
+        for lecture in [
+            Err(NotFound.into()),
+            Ok((Err(NotFound.into()), Ok("exemple.dll".into()))),
+            Ok((Ok(1), Err(NotFound.into()))),
+            Ok((Ok(0), Ok("exemple.dll".into()))),
+            Ok((Ok(1), Ok("   ".into()))),
+        ] {
+            assert!(avis_appinit("test", lecture).is_none());
+        }
+        let a = avis_appinit("test", Ok((Ok(1), Ok("exemple.dll".into())))).unwrap();
+        assert_eq!(a.niveau, Niveau::Eleve);
+        assert!(a.texte.contains("exemple.dll"));
+    }
+
+    #[test]
+    fn origine_non_confirmee() {
+        let chemin = "/home/alice/exemple.so";
+        let niveau = juger_lib(chemin, &|_| true);
+        assert_eq!(niveau, Niveau::Eleve);
+        let a = avis_variable("LD_PRELOAD", chemin, niveau);
+        assert!(a.texte.contains(tr!("modifiable", "writable")), "{}", a.texte);
+    }
 
     #[test]
     fn bibliotheque_du_systeme_ou_pas() {

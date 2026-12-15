@@ -44,8 +44,7 @@ pub(crate) fn nom_asr(id: &str) -> &'static str {
 /// Ce que Defender applique, tel que Get-MpPreference le dit.
 #[derive(Default, Debug, PartialEq)]
 pub struct Etat {
-    /// Defender a répondu (WMI ou PowerShell) : sans réponse, `actif` faux ne veut rien dire, et le bilan le dit non
-    /// vérifié au lieu de le croire coupé.
+    /// Le statut est cohérent et les préférences annoncées sont lisibles. Sinon `actif` faux ne veut rien dire.
     pub lu: bool,
     /// Defender est l'antivirus actif (ni coupé, ni en mode passif derrière un autre antivirus).
     pub actif: bool,
@@ -53,54 +52,56 @@ pub struct Etat {
     /// même réglé. `None` : pas dit (valeur vide), le jugement ne s'en sert pas.
     pub temps_reel: Option<bool>,
     /// « cfa », « np », « pua », ou l'identifiant d'une règle ASR → sa valeur.
-    valeurs: HashMap<String, u32>,
+    valeurs: HashMap<String, Option<u32>>,
     /// Dossiers ajoutés à ceux que l'accès contrôlé protège d'office ; illisibles (réservés aux administrateurs sur
     /// certains Windows) : aucun.
     ajoutes: Vec<String>,
 }
 
 const SCRIPT: &str = "$s = Get-MpComputerStatus; $p = Get-MpPreference; \
+    function NombreDefender($v) { if ($v -is [enum]) { [int]$v } else { $v } }; \
     \"mode|$($s.AMRunningMode)\"; \"av|$($s.AntivirusEnabled)\"; \
     \"rtp|$($s.RealTimeProtectionEnabled)\"; \
-    \"cfa|$([int]$p.EnableControlledFolderAccess)\"; \"np|$([int]$p.EnableNetworkProtection)\"; \
-    \"pua|$([int]$p.PUAProtection)\"; \
+    \"cfa|$(NombreDefender $p.EnableControlledFolderAccess)\"; \"np|$(NombreDefender $p.EnableNetworkProtection)\"; \
+    \"pua|$(NombreDefender $p.PUAProtection)\"; \
     $ids = @($p.AttackSurfaceReductionRules_Ids); $act = @($p.AttackSurfaceReductionRules_Actions); \
-    for ($i = 0; $i -lt $ids.Count; $i++) { if ($ids[$i]) { \"asr|$($ids[$i])|$([int]$act[$i])\" } }; \
+    for ($i = 0; $i -lt $ids.Count; $i++) { if ($ids[$i]) { \"asr|$($ids[$i])|$(NombreDefender $act[$i])\" } }; \
     foreach ($d in @($p.ControlledFolderAccessProtectedFolders)) { if ($d) { \"protege|$d\" } }";
+
+fn booleen_lu(texte: &str) -> Option<bool> {
+    match texte.trim() {
+        t if t.eq_ignore_ascii_case("true") => Some(true),
+        t if t.eq_ignore_ascii_case("false") => Some(false),
+        _ => None,
+    }
+}
 
 /// La sortie de `SCRIPT`, une valeur par ligne.
 pub fn lire_sortie(texte: &str) -> Etat {
+    use crate::options_defense::ModeDefender;
     let mut e = Etat::default();
-    let (mut mode, mut antivirus) = (String::new(), false);
+    let (mut mode, mut antivirus, mut reel) = (None, None, None);
+    let mut doute = false;
+    let mut preference_illisible = false;
+    // Une action absente, mal formée ou en double n'est jamais la valeur explicite zéro.
+    let mut preference = |cle: &str, n: &str| {
+        e.valeurs
+            .entry(cle.to_ascii_lowercase())
+            .and_modify(|v| *v = None)
+            .or_insert_with(|| n.trim().parse().ok());
+    };
     for ligne in texte.lines() {
         let mut champs = ligne.trim().splitn(3, '|');
         match (champs.next(), champs.next(), champs.next()) {
-            (Some("mode"), Some(m), _) => {
-                mode = m.trim().to_string();
-                e.lu = true;
+            (Some("mode"), Some(m), None) => doute |= mode.replace(m.trim()).is_some(),
+            (Some("av"), Some(a), None) => doute |= antivirus.replace(a).is_some(),
+            (Some("rtp"), Some(r), None) => doute |= reel.replace(r).is_some(),
+            (Some(cle @ ("cfa" | "np" | "pua")), Some(n), None) => preference(cle, n),
+            (Some("asr"), Some(id), Some(n)) if id.trim().len() == 36 => {
+                preference(id.trim(), n);
             }
-            (Some("av"), Some(a), _) => {
-                antivirus = a.trim().eq_ignore_ascii_case("true");
-                e.lu = true;
-            }
-            (Some("rtp"), Some(r), _) => {
-                let r = r.trim();
-                if r.eq_ignore_ascii_case("true") {
-                    e.temps_reel = Some(true);
-                } else if r.eq_ignore_ascii_case("false") {
-                    e.temps_reel = Some(false);
-                }
-            }
-            (Some(cle @ ("cfa" | "np" | "pua")), Some(n), _) => {
-                if let Ok(n) = n.trim().parse() {
-                    e.valeurs.insert(cle.to_string(), n);
-                }
-            }
-            (Some("asr"), Some(id), Some(n)) => {
-                if let Ok(n) = n.trim().parse() {
-                    e.valeurs.insert(id.trim().to_lowercase(), n);
-                }
-            }
+            (Some("mode" | "av" | "rtp"), _, _) => doute = true,
+            (Some("cfa" | "np" | "pua" | "asr"), _, _) => preference_illisible = true,
             // « N/A: Must be an administrator to view… » : la liste n'est pas lisible ici.
             (Some("protege"), Some(chemin), _) if !chemin.starts_with("N/A") => {
                 e.ajoutes.push(chemin.trim().to_string());
@@ -108,8 +109,21 @@ pub fn lire_sortie(texte: &str) -> Etat {
             _ => {}
         }
     }
-    // AMRunningMode manque sur les Windows 10 d'avant 2004 : l'antivirus allumé suffit alors.
-    e.actif = mode == "Normal" || (mode.is_empty() && antivirus);
+    e.temps_reel = reel.and_then(booleen_lu);
+    let Some(av) = antivirus.and_then(booleen_lu).filter(|_| !doute) else {
+        return e;
+    };
+    // Sur les anciens Windows le mode peut manquer. Quand il est fourni, le lire
+    // indépendamment de l'antivirus pour repérer un mode actif contredit par av.
+    let secours = mode.is_none_or(str::is_empty).then_some(av);
+    match ModeDefender::depuis(mode, secours) {
+        ModeDefender::Actif => {
+            e.lu = av && !preference_illisible && e.valeurs.values().all(Option::is_some);
+            e.actif = e.lu;
+        }
+        ModeDefender::Passif | ModeDefender::BlocageEdr | ModeDefender::Coupe => e.lu = true,
+        ModeDefender::Illisible => {}
+    }
     e
 }
 
@@ -117,9 +131,8 @@ pub fn lire_sortie(texte: &str) -> Etat {
 /// des deux ne répond pas, comme le script qui s'arrête à la première erreur.
 #[cfg(windows)]
 fn sortie_wmi() -> Option<String> {
-    use crate::machine::windows::wmi::{self, Valeur};
+    use crate::machine::windows::wmi;
     const DEFENDER: &str = r"root\Microsoft\Windows\Defender";
-    static NUL: Valeur = Valeur::Nul;
     let s = wmi::requete(
         DEFENDER,
         "MSFT_MpComputerStatus",
@@ -143,11 +156,17 @@ fn sortie_wmi() -> Option<String> {
     )?
     .into_iter()
     .next()?;
+    Some(lignes_wmi(&s, &p))
+}
+
+fn lignes_wmi(s: &crate::machine::windows::wmi::Ligne, p: &crate::machine::windows::wmi::Ligne) -> String {
+    use crate::machine::windows::wmi::Valeur;
+    static NUL: Valeur = Valeur::Nul;
     // Un champ que la ligne n'a pas se lit comme un champ que cette version de Windows n'a pas (wmi::Ligne) : nul.
     let s = |nom: &str| s.get(nom).unwrap_or(&NUL);
     let p = |nom: &str| p.get(nom).unwrap_or(&NUL);
-    // Comme `[int]$null` : une valeur absente vaut 0 ; un booléen comme PowerShell l'écrit.
-    let entier = |v: &Valeur| v.entier().unwrap_or(0);
+    // Même distinction que dans le script entre un champ vide et un zéro mesuré.
+    let entier = |v: &Valeur| v.entier().map_or_default(|n| n.to_string());
     let booleen = |v: &Valeur| match v {
         Valeur::Booleen(true) => "True",
         Valeur::Booleen(false) => "False",
@@ -164,7 +183,7 @@ fn sortie_wmi() -> Option<String> {
     let actions = p("AttackSurfaceReductionRules_Actions").liste();
     for (i, id) in p("AttackSurfaceReductionRules_Ids").liste().iter().enumerate() {
         if let Some(id) = id.texte().filter(|id| !id.is_empty()) {
-            lignes.push(format!("asr|{id}|{}", actions.get(i).map_or(0, entier)));
+            lignes.push(format!("asr|{id}|{}", actions.get(i).map_or_default(entier)));
         }
     }
     for d in p("ControlledFolderAccessProtectedFolders").liste() {
@@ -172,12 +191,12 @@ fn sortie_wmi() -> Option<String> {
             lignes.push(format!("protege|{d}"));
         }
     }
-    Some(lignes.join("\n"))
+    lignes.join("\n")
 }
 
 static ETAT: Mutex<Option<Arc<Etat>>> = Mutex::new(None);
 
-/// L'état de Defender, lu une fois puis gardé jusqu'à la prochaine écriture. PowerShell muet : Defender inactif.
+/// L'état de Defender, gardé jusqu'à la prochaine écriture. Deux sources muettes donnent un état inconnu.
 pub fn etat() -> Arc<Etat> {
     let mut garde = ETAT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     garde
@@ -223,9 +242,13 @@ pub(crate) fn pref_de(cle: &str) -> Option<Pref> {
 }
 
 impl Etat {
-    /// La valeur d'une préférence (« mp:1 ») ; `None` pour une règle ASR jamais réglée.
+    /// La valeur d'une préférence (« mp:1 »). `None` pour une valeur absente ou illisible.
     pub fn valeur(&self, pref: Pref) -> Option<String> {
-        self.valeurs.get(cle(pref)).map(|n| format!("mp:{n}"))
+        self.valeurs
+            .get(cle(pref))
+            .copied()
+            .flatten()
+            .map(|n| format!("mp:{n}"))
     }
 
     pub fn dossiers_ajoutes(&self) -> &[String] {
@@ -273,7 +296,10 @@ pub fn decrire(pref: Pref, v: Option<&str>) -> String {
         Pref::Asr(id) => trf!("règle « {} »", "rule “{}”", nom_asr(id)),
     };
     let mode = match nombre(v) {
-        None => tr!("non réglée", "not configured").to_string(),
+        None if matches!(pref, Pref::Asr(_)) => {
+            tr!("non réglée ou non vérifiée", "not configured or not verified").to_string()
+        }
+        None => tr!("non vérifiée", "not verified").to_string(),
         Some(0) => tr!("coupée", "off").to_string(),
         Some(1) => tr!("bloque", "blocks").to_string(),
         Some(2) => tr!("audit (signale sans bloquer)", "audit (reports, does not block)").to_string(),
@@ -286,6 +312,80 @@ pub fn decrire(pref: Pref, v: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_etat_vide_ou_contradictoire_reste_inconnu() {
+        for texte in [
+            "mode|\nav|\n",
+            "mode|Normal\nav|False\n",
+            "mode|Normal\nav|\n",
+            "mode|Normal\nav|inconnu\n",
+            "mode|inattendu\nav|True\n",
+            "mode|Normal\nav|False\nav|True\n",
+            "mode|Passive Mode\nmode|Normal\nav|True\n",
+        ] {
+            let e = lire_sortie(texte);
+            assert!(!e.lu && !e.actif, "{texte:?} donne {e:?}");
+        }
+        let inactif = lire_sortie("mode|\nav|False\n");
+        assert!(inactif.lu && !inactif.actif);
+        let ancien = lire_sortie("av|True\n");
+        assert!(ancien.lu && ancien.actif);
+    }
+
+    #[test]
+    fn wmi_ne_transforme_pas_une_valeur_manquante_en_zero() {
+        use crate::machine::windows::wmi::{Ligne, Valeur};
+        let s = Ligne::from([
+            ("AMRunningMode".into(), Valeur::Texte("Normal".into())),
+            ("AntivirusEnabled".into(), Valeur::Booleen(true)),
+        ]);
+        let p = Ligne::from([
+            ("EnableNetworkProtection".into(), Valeur::Entier(0)),
+            ("PUAProtection".into(), Valeur::Nul),
+        ]);
+        let e = lire_sortie(&lignes_wmi(&s, &p));
+        assert_eq!(e.valeur(Pref::Pua), None);
+        assert_eq!(e.valeur(Pref::DossiersControles), None);
+        assert_eq!(e.valeur(Pref::ProtectionReseau).as_deref(), Some("mp:0"));
+        assert!(!e.lu);
+    }
+
+    #[test]
+    fn wmi_ne_decale_pas_les_actions_asr_et_ne_complete_pas_la_liste() {
+        use crate::machine::windows::wmi::{Ligne, Valeur};
+        let s = Ligne::from([("AntivirusEnabled".into(), Valeur::Booleen(true))]);
+        let p = Ligne::from([
+            ("EnableControlledFolderAccess".into(), Valeur::Entier(1)),
+            ("EnableNetworkProtection".into(), Valeur::Entier(1)),
+            ("PUAProtection".into(), Valeur::Entier(1)),
+            (
+                "AttackSurfaceReductionRules_Ids".into(),
+                Valeur::Liste(ASR_BASE.iter().map(|&id| Valeur::Texte(id.to_owned())).collect()),
+            ),
+            (
+                "AttackSurfaceReductionRules_Actions".into(),
+                Valeur::Liste(vec![Valeur::Nul, Valeur::Entier(0)]),
+            ),
+        ]);
+        let e = lire_sortie(&lignes_wmi(&s, &p));
+        assert_eq!(e.valeur(Pref::Asr(ASR_BASE[2])), None);
+        assert_eq!(e.valeur(Pref::Asr(ASR_BASE[0])), None);
+        assert_eq!(e.valeur(Pref::Asr(ASR_BASE[1])).as_deref(), Some("mp:0"));
+        assert!(!e.lu);
+    }
+
+    #[test]
+    fn une_preference_illisible_ne_s_affiche_pas_comme_coupee() {
+        for v in [None, Some("mp:inconnu")] {
+            assert!(decrire(Pref::ProtectionReseau, v).contains("non vérifiée"));
+            assert!(crate::langue::en_anglais(|| decrire(Pref::ProtectionReseau, v)).contains("not verified"));
+        }
+        assert!(decrire(Pref::ProtectionReseau, Some("mp:0")).contains("coupée"));
+        let e = lire_sortie("mode|Normal\nav|True\nnp|0\nnp|1\n");
+        assert!(!e.lu && !e.actif);
+        assert_eq!(e.valeur(Pref::ProtectionReseau), None);
+    }
 
     #[test]
     fn sortie_lue() {
@@ -307,6 +407,43 @@ mod tests {
         assert_eq!(e.valeur(Pref::Asr(ASR_BASE[1])).as_deref(), Some("mp:1"));
         assert_eq!(e.valeur(Pref::Asr(ASR_BASE[0])), None);
         assert_eq!(e.dossiers_ajoutes(), ["D:\\Photos"]);
+    }
+
+    #[test]
+    fn bilan_modes_inactifs() {
+        for mode in ["Not running", "SxS Passive Mode", "EDR Block Mode", "Passive Mode"] {
+            for av in ["True", "False"] {
+                let etat = format!("mode|{mode}\nav|{av}\n");
+                for preference in ["", "np|\n", "asr|d4f940ab-401b-4efc-aadc-ad5f3c50688a|\n", "asr|\n"] {
+                    let e = lire_sortie(&format!("{etat}{preference}"));
+                    assert!(e.lu && !e.actif, "{mode} {av} {preference}");
+                    assert_eq!(e.valeur(Pref::ProtectionReseau), None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bilan_modes_incertains() {
+        for champs in [
+            "mode|Mode inventé\nav|True\n",
+            "mode|Normal\nav|False\n",
+            "mode|Normal\nav|True\nnp|\n",
+            "mode|Normal\nav|True\nasr|\n",
+            "mode|Normal\nav|True\nasr|d4f940ab-401b-4efc-aadc-ad5f3c50688a|\n",
+            "mode|Normal\nmode|Passive Mode\nav|True\n",
+            "mode|Normal\nav|True\nav|True\n",
+            "mode|Not running\nav|True|False\n",
+            "mode|EDR Block Mode\nav|inconnu\n",
+            "mode|Passive Mode\nav|\n",
+            "mode|SxS Passive Mode|autre\nav|True\n",
+        ] {
+            let e = lire_sortie(champs);
+            assert!(!e.lu && !e.actif, "{champs}");
+            assert_eq!(e.valeur(Pref::ProtectionReseau), None);
+        }
+        let e = lire_sortie("mode|\nav|False\nnp|\n");
+        assert!(e.lu && !e.actif);
     }
 
     #[test]

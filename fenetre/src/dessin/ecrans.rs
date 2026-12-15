@@ -616,15 +616,27 @@ fn changements_liste(appli: &mut Appli, ui: &mut Ui, v: &changements::Vue) {
     let mut voir = None;
     carte(ui, 20, |ui| {
         ui.set_width(ui.available_width());
-        if v.lignes.is_empty() {
-            ui.label(texte(
-                crate::tr!(
-                    "Vanguard n'a encore rien changé.",
-                    "Vanguard has not changed anything yet."
-                ),
-                14.0,
-                p.doux,
-            ));
+        if v.lignes.is_empty() && v.illisibles == 0 && v.plus_anciens == Some(0) {
+            if v.releve_sain() && v.total == Some(0) {
+                ui.label(texte(
+                    crate::tr!(
+                        "Vanguard n'a encore rien changé.",
+                        "Vanguard has not changed anything yet."
+                    ),
+                    14.0,
+                    p.doux,
+                ));
+            } else {
+                signale(
+                    ui,
+                    p.jaune,
+                    crate::tr!(
+                        "Aucun changement lisible dans le relevé.",
+                        "No readable changes in the record."
+                    ),
+                    14.0,
+                );
+            }
         }
         for (i, l) in v.lignes.iter().enumerate() {
             if i > 0 {
@@ -637,7 +649,7 @@ fn changements_liste(appli: &mut Appli, ui: &mut Ui, v: &changements::Vue) {
                     Etat::Annulable | Etat::EnPlace | Etat::Fait => p.bon,
                     _ => p.discret,
                 };
-                ui.label(RichText::new(l.etat.nom()).font(moyenne(12.0)).color(couleur));
+                signale(ui, couleur, l.etat.nom(), 12.0);
             });
             ui.label(texte(&l.texte, 14.0, p.encre));
             if l.douteuse {
@@ -670,17 +682,28 @@ fn changements_liste(appli: &mut Appli, ui: &mut Ui, v: &changements::Vue) {
                 13.0,
             );
         }
-        if v.plus_anciens > 0 {
+        if let Some(n @ 1..) = v.plus_anciens {
             ui.add_space(10.0);
             ui.label(texte(
                 &crate::trf!(
                     "Et {} plus anciens, dans « vanguard changements » au terminal.",
                     "And {} older ones, in “vanguard changes” in the terminal.",
-                    v.plus_anciens
+                    n
                 ),
                 13.0,
                 p.discret,
             ));
+        } else if v.plus_anciens.is_none() {
+            ui.add_space(10.0);
+            signale(
+                ui,
+                p.jaune,
+                crate::tr!(
+                    "Nombre de changements plus anciens illisible.",
+                    "Unreadable count of older changes."
+                ),
+                13.0,
+            );
         }
     });
     if let Some(j) = voir {
@@ -867,8 +890,12 @@ fn reseau_entier(ui: &mut Ui, v: &scan::Vue) {
         // Dit dans « Pas pu vérifier ».
         Upnp::OutilAbsent | Upnp::OutilEnEchec | Upnp::Usurpee(_) | Upnp::NonLu => {}
     }
-    if let Empoisonnement::Teste { empoisonneurs, .. } = &v.empoisonnement {
-        if empoisonneurs.is_empty() {
+    if let Empoisonnement::Teste {
+        empoisonneurs,
+        illisibles,
+    } = &v.empoisonnement
+    {
+        if empoisonneurs.is_empty() && *illisibles == 0 {
             lignes.push((
                 crate::tr!(
                     "Faux noms : aucun appareil ne répond à un nom inventé.",
@@ -928,6 +955,7 @@ fn appareil(ui: &mut Ui, a: &scan::Appareil) {
         let (z, _) = ui.allocate_exact_size(vec2(12.0, 18.0), Sense::hover());
         let couleur = match a.gravite() {
             Some(g) if g >= crate::donnees::bilan::Gravite::Moyenne => couleur_gravite(Some(g)),
+            _ if a.illisibles > 0 => p.moyen,
             _ if a.nouveau => p.accent,
             _ => p.bon,
         };
@@ -1410,6 +1438,136 @@ fn guide(appli: &mut Appli, ui: &mut Ui) {
 mod tests {
     use super::*;
 
+    fn peindre_changements(json: &str, sombre: bool) -> Vec<(String, Color32)> {
+        use crate::couleurs::{Base, Choix, Jeu, Theme, Vif};
+        use eframe::egui::{self, Shape};
+        let v = changements::lire(json.as_bytes()).unwrap();
+        let ctx = egui::Context::default();
+        super::super::polices(&ctx);
+        let theme = Theme::depuis_sombre(sombre);
+        let mut choix = Choix::du_prereglage(Base::Vanguard, theme);
+        let fond = Jeu::de(theme, None).neutres.surface;
+        choix.poser(Vif::Bon, fond);
+        choix.poser(Vif::Jaune, fond);
+        let p = super::super::palette_de(&Jeu::de(theme, Some(&choix)), sombre);
+        super::super::appliquer_palette(&ctx, p, sombre);
+        assert_eq!((p.bon, p.jaune), (p.surface, p.surface));
+        let mut appli = Appli::pour_captures();
+        let mut sortie = ctx.run_ui(egui::RawInput::default(), |ui| changements_liste(&mut appli, ui, &v));
+        sortie.textures_delta.clear();
+        sortie
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                Shape::Text(t) => Some((t.galley.job.text.clone(), t.galley.job.sections.first()?.format.color)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn compte_des_anciens_illisible_signale() {
+        for anglais in [false, true] {
+            crate::langue::choisir(Some(anglais));
+            let rien = crate::tr!(
+                "Vanguard n'a encore rien changé.",
+                "Vanguard has not changed anything yet."
+            );
+            let alerte = crate::tr!(
+                "Nombre de changements plus anciens illisible.",
+                "Unreadable count of older changes."
+            );
+            for compte in [
+                "null",
+                "false",
+                "-1",
+                "1.5",
+                r#""""#,
+                r#""inconnu""#,
+                "[]",
+                "{}",
+                "18446744073709551616",
+            ] {
+                let json = format!(r#"{{"releve":"intact","total":0,"plus_anciens":{compte},"changements":[]}}"#);
+                let textes = peindre_changements(&json, true);
+                assert!(!textes.iter().any(|(t, _)| t == rien), "{json} : {textes:?}");
+                assert!(textes.iter().any(|(t, _)| t == alerte), "{json} : {textes:?}");
+            }
+            for json in [
+                r#"{"releve":"intact","total":0,"changements":[]}"#,
+                r#"{"releve":"intact","total":0,"plus_anciens":0,"changements":[]}"#,
+                r#"{"releve":"intact","total":0,"plus_anciens":"0","changements":[]}"#,
+            ] {
+                let textes = peindre_changements(json, true);
+                assert!(textes.iter().any(|(t, _)| t == rien), "{json} : {textes:?}");
+                assert!(!textes.iter().any(|(t, _)| t == alerte), "{json} : {textes:?}");
+            }
+            let anciens = peindre_changements(
+                r#"{"releve":"intact","total":3,"plus_anciens":3,"changements":[]}"#,
+                true,
+            );
+            assert!(
+                anciens
+                    .iter()
+                    .any(|(t, _)| t.contains(crate::tr!("3 plus anciens", "3 older ones")))
+            );
+            assert!(!anciens.iter().any(|(t, _)| t == rien || t == alerte));
+        }
+        crate::langue::choisir(Some(false));
+    }
+
+    #[test]
+    fn le_releve_illisible_ne_se_dit_pas_vide() {
+        for anglais in [false, true] {
+            crate::langue::choisir(Some(anglais));
+            let phrase = crate::tr!(
+                "Vanguard n'a encore rien changé.",
+                "Vanguard has not changed anything yet."
+            );
+            for (json, vide) in [
+                (r#"{"releve":"intact","total":0,"changements":[]}"#, true),
+                (r#"{"releve":"absent","total":0,"changements":[]}"#, true),
+                (r#"{"releve":"intact","total":1,"changements":[7]}"#, false),
+                (r#"{"releve":"intact","total":0,"changements":[7]}"#, false),
+                (r#"{"releve":"intact","total":1,"changements":[]}"#, false),
+                (r#"{"releve":"intact","total":0,"changements":null}"#, false),
+                (r#"{"releve":"intact","total":0}"#, false),
+                (r#"{"releve":"intact","changements":[]}"#, false),
+                (r#"{"releve":"in\u001b[2Ktact","total":0,"changements":[]}"#, false),
+            ] {
+                let textes = peindre_changements(json, true);
+                assert_eq!(textes.iter().any(|(t, _)| t == phrase), vide, "{json} : {textes:?}");
+            }
+        }
+        crate::langue::choisir(Some(false));
+    }
+
+    #[test]
+    fn la_ligne_douteuse_ne_dessine_pas_le_bouton_de_remise() {
+        let texte = crate::tr!("Remettre comme avant", "Restore as before");
+        for (origine, offert) in [(None, true), (Some("hors-vanguard"), false)] {
+            let json = serde_json::json!({"releve":"intact","total":1,"changements":[
+                {"etat":"annulable","origine":origine,"geste":{"sorte":"voir-annulation","jeton":"00112233445566778899aabbccddeeff"}}
+            ]});
+            let textes = peindre_changements(&json.to_string(), true);
+            assert_eq!(textes.iter().any(|(t, _)| t == texte), offert, "{textes:?}");
+        }
+    }
+
+    #[test]
+    fn les_etats_du_releve_sont_ecrits_a_l_encre() {
+        for sombre in [true, false] {
+            let textes = peindre_changements(
+                r#"{"releve":"intact","total":2,"changements":[{"etat":"annulable"},{"etat":"echoue"}]}"#,
+                sombre,
+            );
+            for etat in [Etat::Annulable, Etat::Echoue] {
+                let couleur = textes.iter().find(|(t, _)| t == etat.nom()).map(|(_, c)| *c);
+                assert_eq!(couleur, Some(pal().encre), "{textes:?}");
+            }
+        }
+    }
+
     /// G2, dans la vraie page : le thème en vigueur est le choix coché, l'autre ne l'est pas ; chaque choix à deux
     /// options (Thème, Langue, Animations) en a exactement un de coché, et le jeu de couleurs en vigueur aussi. Les
     /// noms dans les deux langues : d'autres essais changent la langue de tout le programme.
@@ -1452,6 +1610,53 @@ mod tests {
                 assert_eq!(v.iter().filter(|c| **c).count(), 1, "{paire:?} : {lus:?}");
             }
             assert_eq!(coche(&["Vanguard"]), [true], "le jeu de couleurs en vigueur : {lus:?}");
+        }
+    }
+
+    #[test]
+    fn la_sonde_ne_dit_personne_que_si_tout_est_lu() {
+        use eframe::egui::{self, Shape};
+        for anglais in [false, true] {
+            crate::langue::choisir(Some(anglais));
+            let phrase = crate::tr!("aucun appareil ne répond", "no device answers");
+            for (liste, aucun) in [("[]", true), ("[4]", false), ("null", false)] {
+                let json = format!(r#"{{"empoisonnement":{{"Teste":{liste}}}}}"#);
+                let v = scan::lire(json.as_bytes()).unwrap();
+                let ctx = egui::Context::default();
+                super::super::polices(&ctx);
+                let mut sortie = ctx.run_ui(egui::RawInput::default(), |ui| reseau_entier(ui, &v));
+                sortie.textures_delta.clear();
+                let annonce = sortie
+                    .shapes
+                    .iter()
+                    .any(|c| matches!(&c.shape, Shape::Text(t) if t.galley.job.text.contains(phrase)));
+                assert_eq!(annonce, aucun, "{liste}");
+                assert_eq!(v.manques().len(), if aucun { 1 } else { 2 }); // UPnP absent du JSON
+            }
+        }
+        crate::langue::choisir(Some(false));
+    }
+
+    #[test]
+    fn un_port_illisible_ne_laisse_pas_un_point_vert() {
+        use eframe::egui::{self, Shape};
+        // Un point pour l'appareil, puis celui de l'avertissement si le port ne se lit pas.
+        for (port, attendus) in [(443, vec![pal().bon]), (99_999_999, vec![pal().moyen, pal().moyen])] {
+            let json = format!(r#"{{"hotes":[{{"ip":"192.0.2.8","ports":[{{"port":{port}}}]}}]}}"#);
+            let v = scan::lire(json.as_bytes()).unwrap();
+            let ctx = egui::Context::default();
+            super::super::polices(&ctx);
+            let mut sortie = ctx.run_ui(egui::RawInput::default(), |ui| appareil(ui, &v.appareils[0]));
+            sortie.textures_delta.clear();
+            let points: Vec<_> = sortie
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    Shape::Circle(point) => Some(point.fill),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(points, attendus, "{port}");
         }
     }
 

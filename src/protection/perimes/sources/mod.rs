@@ -712,14 +712,53 @@ mod tests {
         let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let adresse = format!("http://{}/api/products/full", ecoute.local_addr().unwrap());
         let fil = std::thread::spawn(move || {
-            let (mut prise, _) = ecoute.accept().unwrap();
-            prise.set_read_timeout(Some(crate::essais::LECTURE_SERVEUR)).unwrap();
-            let mut recu = vec![0u8; 65_536];
-            let n = prise.read(&mut recu).unwrap_or(0);
-            let _ = prise.write_all(&reponse);
-            String::from_utf8_lossy(&recu[..n]).into_owned()
+            let mut prise = crate::essais::accepter(&ecoute, crate::essais::LECTURE_SERVEUR)
+                .expect("demande des versions attendue");
+            let recu = entetes(&mut prise).unwrap();
+            prise.write_all(&reponse).unwrap();
+            recu
         });
         (adresse, fil)
+    }
+
+    /// Une seule lecture TCP peut s'arrêter au milieu d'un en-tête. Garder le
+    /// plafond de la requête et exiger la ligne vide qui termine les en-têtes.
+    fn entetes(prise: impl Read) -> std::io::Result<String> {
+        use std::io::{BufRead, BufReader, ErrorKind};
+        let mut lecteur = BufReader::new(prise.take(65_536));
+        let mut recu = Vec::new();
+        while !recu.ends_with(b"\r\n\r\n") {
+            if lecteur.read_until(b'\n', &mut recu)? == 0 {
+                return Err(ErrorKind::UnexpectedEof.into());
+            }
+        }
+        Ok(String::from_utf8_lossy(&recu).into_owned())
+    }
+
+    #[test]
+    fn entetes_par_fragments() {
+        let recu = b"GET / HTTP/1.1\r\nUser-Agent: Vanguard\r\n\r\n";
+        for i in 1..recu.len() {
+            let (a, b) = recu.split_at(i);
+            assert_eq!(entetes(a.chain(b)).unwrap().as_bytes(), recu, "coupure {i}");
+        }
+        assert_eq!(entetes(&recu[..]).unwrap().as_bytes(), recu);
+    }
+
+    #[test]
+    fn entetes_incomplets_ou_trop_longs() {
+        assert_eq!(
+            entetes(&b"GET / HTTP/1.1\r\n"[..]).unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
+        let mut limite = vec![b'a'; 65_532];
+        limite.extend_from_slice(b"\r\n\r\n");
+        assert_eq!(entetes(limite.as_slice()).unwrap().len(), 65_536);
+        limite.insert(0, b'a');
+        assert_eq!(
+            entetes(limite.as_slice()).unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
     }
 
     fn reponse(corps: &[u8]) -> Vec<u8> {
@@ -835,14 +874,16 @@ mod tests {
     /// ne chasse pas la bonne copie, et c'est dit.
     #[test]
     fn gzip_garde_et_portail_refuse() {
+        let complet = eol::completer(EOL);
+        let eol = complet.as_slice();
         let dossier = crate::socle::dossier_local().join(SOUS_DOSSIER);
         let _ = std::fs::remove_file(dossier.join(ESSAI.id));
-        let (adresse, fil) = serveur(reponse(&gzip(EOL)));
+        let (adresse, fil) = serveur(reponse(&gzip(eol)));
         let copie = obtenir(&ESSAI, &adresse, &Mode::Telecharger).unwrap();
         let recu = fil.join().unwrap().to_lowercase();
         assert!(recu.contains("accept-encoding: gzip"), "{recu}");
         assert!(recu.contains("user-agent: vanguard\r\n"), "{recu}");
-        assert_eq!(copie.octets, EOL);
+        assert_eq!(copie.octets, eol);
         assert!(copie.manque.is_none());
         assert!(crate::archives::gzip::est_gzip(
             &std::fs::read(dossier.join(ESSAI.id)).unwrap()
@@ -852,12 +893,22 @@ mod tests {
         let vieillir = |jours: u64| {
             crate::cache::vieillir_pour_essai((SOUS_DOSSIER, ESSAI.id), Duration::from_hours(24 * jours));
         };
+        // Un total plausible et un tableau vide ne doivent pas évincer la bonne copie.
+        vieillir(2);
+        let invalide = br#"{"total":485,"result":[]}"#;
+        let (adresse, fil) = serveur(reponse(&gzip(invalide)));
+        let copie = obtenir(&ESSAI, &adresse, &Mode::Telecharger).unwrap();
+        fil.join().unwrap();
+        assert!(copie.manque.is_some(), "le catalogue incomplet a remplacé la copie");
+        assert_eq!(copie.octets, eol);
+        let gardee = obtenir(&ESSAI, &adresse, &Mode::CopieSeule("coupé".into())).unwrap();
+        assert_eq!(gardee.octets, eol);
         vieillir(2);
         // Une page de portail Wi-Fi : la copie d'avant sert, le manque est dit.
         let (adresse, fil) = serveur(reponse(b"<html>Connexion requise</html>"));
         let copie = obtenir(&ESSAI, &adresse, &Mode::Telecharger).unwrap();
         fil.join().unwrap();
-        assert_eq!(copie.octets, EOL);
+        assert_eq!(copie.octets, eol);
         assert!(
             copie
                 .manque
@@ -865,18 +916,18 @@ mod tests {
         );
         // Un gzip coupé ou abîmé non plus.
         vieillir(2);
-        let mut abime = gzip(EOL);
+        let mut abime = gzip(eol);
         let n = abime.len();
         abime[n - 6] ^= 0xff;
         let (adresse, fil) = serveur(reponse(&abime));
         let copie = obtenir(&ESSAI, &adresse, &Mode::Telecharger).unwrap();
         fil.join().unwrap();
-        assert_eq!(copie.octets, EOL);
+        assert_eq!(copie.octets, eol);
         assert!(copie.manque.is_some());
         // Sans téléchargement : la copie seule, et pourquoi elle n'est pas rafraîchie quand elle est vieille.
         vieillir(0);
         let copie = obtenir(&ESSAI, &adresse, &Mode::CopieSeule("coupé".into())).unwrap();
-        assert_eq!((copie.octets.as_slice(), copie.manque), (EOL, None));
+        assert_eq!((copie.octets.as_slice(), copie.manque), (eol, None));
         vieillir(2);
         let copie = obtenir(&ESSAI, &adresse, &Mode::CopieSeule("coupé".into())).unwrap();
         assert_eq!(copie.manque.as_deref(), Some("coupé"));

@@ -492,7 +492,16 @@ fn agir(jeton: &str, accord: &str) -> Issue {
         // restée ne remet plus rien ; dans l'autre ordre, une ligne sans note se dirait « fait », à défaire à la main.
         crate::changements::marquer_defaite(&id);
         super::appliquer::arret_d_essai("annuler-avant-oubli");
-        crate::optimiser::annulables::oublier(std::slice::from_ref(&id));
+        if !crate::optimiser::annulables::oublier(std::slice::from_ref(&id)) {
+            crate::autotest::cache::oublier();
+            return Issue::Echec(
+                tr!(
+                    "droits remis, retrait de la note non confirmé",
+                    "permissions restored, note removal unconfirmed"
+                )
+                .into(),
+            );
+        }
     } else {
         crate::changements::finir_annulation(&id);
     }

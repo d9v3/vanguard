@@ -9,7 +9,7 @@
 
 use chrono::{DateTime, Utc};
 
-use super::Faille;
+use super::{Faille, Rapport};
 use crate::machine::{Constat, alerte, impossible_par, ok, sans_objet};
 use crate::modele::resultat::{Couverture, Resultat};
 use crate::modele::{Absence, Objet, Raison};
@@ -29,6 +29,23 @@ const IDS_MAX: usize = 5;
 
 type Debut = (DateTime<Utc>, std::time::Instant);
 
+/// Seul le premier moteur disponible est consulté. Les références écartées ne sont pas des images saines.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Portee {
+    pub source: &'static str,
+    pub ecartees: usize,
+}
+
+impl Portee {
+    pub(super) fn omissions(self) -> String {
+        let Self { source, ecartees } = self;
+        trf!(
+            "{source} — {ecartees} référence(s) sans étiquette ou inutilisables, non analysées",
+            "{source} — {ecartees} untagged or unusable reference(s) not scanned"
+        )
+    }
+}
+
 /// Ce que `super::relever` a pu voir, étape par étape.
 #[derive(Debug)]
 pub(super) enum Releve {
@@ -36,33 +53,39 @@ pub(super) enum Releve {
     /// Le démon que la CLI de la personne lirait est désigné par cette origine (DOCKER_HOST…, ou le config.json de la
     /// maison) : ses images ne sont pas lues (`super::demon_designe`).
     DemonDesigne(&'static str),
-    ListeIllisible,
-    SansImage,
+    ListeIllisible(&'static str),
+    SansImage(Portee),
     SansTrivy {
+        portee: Portee,
         images: usize,
     },
     SansBase {
+        portee: Portee,
         images: usize,
     },
     /// Ce trivy ne connaît pas `--skip-version-check` et `--disable-telemetry` (`super::trivy_propre_possible`) : pas
     /// lancé, il enverrait sa requête de version et de télémétrie.
     TrivyAncien {
+        portee: Portee,
         images: usize,
     },
     /// trivy n'a pas répondu à son aide (pas lancé, délai dépassé, échec) : rien n'est analysé.
     TrivyPasLance {
+        portee: Portee,
         images: usize,
     },
     /// Le dossier vide d'où trivy est lancé n'a pas pu être créé : pas lancé.
     SansDossierNeutre {
+        portee: Portee,
         images: usize,
     },
     Analyse {
+        portee: Portee,
         images: usize,
         /// La date de la base des failles de trivy.
         base: DateTime<Utc>,
         /// Les images analysées, dans l'ordre (nom affichable ; `None` : trivy a échoué ou n'a pas eu le temps).
-        analysees: Vec<(String, Option<Vec<Faille>>)>,
+        analysees: Vec<(String, Option<Rapport>)>,
     },
 }
 
@@ -136,48 +159,61 @@ fn juger(r: &Releve, maintenant: DateTime<Utc>) -> (Vec<Constat>, Couverture) {
             let c = impossible_par(CAT, Raison::Echoue(pourquoi.clone()), demon_non_lu(origine));
             manque(c, pourquoi, &mut constats, &mut non_verifies);
         }
-        Releve::ListeIllisible => {
-            let raison = tr!(
-                "liste des images illisible : Docker est peut-être réservé à root et au groupe docker, ou arrêté",
-                "image list unreadable: Docker may be reserved to root and the docker group, or stopped"
+        Releve::ListeIllisible(source) => {
+            let raison = trf!(
+                "liste des images de {source} illisible",
+                "could not read the {source} image list"
             );
             let c = impossible_par(
                 CAT,
-                Raison::Echoue(raison.into()),
+                Raison::Echoue(raison.clone()),
                 trf!("Non vérifié : {raison}.", "Not checked: {raison}."),
             );
-            manque(c, raison.into(), &mut constats, &mut non_verifies);
+            manque(c, raison, &mut constats, &mut non_verifies);
         }
-        Releve::SansImage => {
-            constats.push(sans_objet(
-                CAT,
-                Absence::Inactif,
-                tr!("Aucune image sur cet ordinateur.", "No image on this computer."),
-            ));
-            verifies = 1;
+        Releve::SansImage(portee) => {
+            let source = portee.source;
+            if portee.ecartees == 0 {
+                constats.push(sans_objet(
+                    CAT,
+                    Absence::Inactif,
+                    trf!(
+                        "Aucune image dans {source}. Seul ce moteur a été examiné.",
+                        "No images in {source}. Only this engine was checked."
+                    ),
+                ));
+                verifies = 1;
+            } else {
+                let raison = portee.omissions();
+                let c = impossible_par(CAT, Raison::Echoue(raison.clone()), format!("{raison}."));
+                manque(c, raison, &mut constats, &mut non_verifies);
+            }
         }
-        Releve::SansTrivy { images } => {
+        Releve::SansTrivy { portee, images } => {
+            let source = portee.source;
             let pourquoi = trf!(
-                "{} : trivy (libre, licence Apache 2.0) n'est pas installé ; « vanguard conteneurs » propose de l'installer",
-                "{}: trivy (open source, Apache 2.0 license) is not installed; “vanguard containers” offers to install it",
+                "{source} — {} : trivy (libre, licence Apache 2.0) n'est pas installé ; « vanguard conteneurs » propose de l'installer",
+                "{source} — {}: trivy (open source, Apache 2.0 license) is not installed; “vanguard containers” offers to install it",
                 non_analysees(*images)
             );
             let c = impossible_par(CAT, Raison::Absente("trivy".into()), format!("{pourquoi}."));
             manque(c, pourquoi, &mut constats, &mut non_verifies);
         }
-        Releve::SansBase { images } => {
+        Releve::SansBase { portee, images } => {
+            let source = portee.source;
             let pourquoi = trf!(
-                "{} : la base des failles de trivy est absente ou illisible ; « vanguard conteneurs » la télécharge",
-                "{}: trivy's flaw database is missing or unreadable; “vanguard containers” downloads it",
+                "{source} — {} : la base des failles de trivy est absente ou illisible ; « vanguard conteneurs » la télécharge",
+                "{source} — {}: trivy's flaw database is missing or unreadable; “vanguard containers” downloads it",
                 non_analysees(*images)
             );
             let c = impossible_par(CAT, Raison::Echoue(pourquoi.clone()), format!("{pourquoi}."));
             manque(c, pourquoi, &mut constats, &mut non_verifies);
         }
-        Releve::TrivyAncien { images } => {
+        Releve::TrivyAncien { portee, images } => {
+            let source = portee.source;
             let pourquoi = trf!(
-                "{} : trivy trop ancien, pas lancé (il enverrait un identifiant de cet ordinateur)",
-                "{}: trivy too old, not run (it would send an identifier of this computer)",
+                "{source} — {} : trivy trop ancien, pas lancé (il enverrait un identifiant de cet ordinateur)",
+                "{source} — {}: trivy too old, not run (it would send an identifier of this computer)",
                 non_analysees(*images)
             );
             let c = impossible_par(
@@ -187,10 +223,11 @@ fn juger(r: &Releve, maintenant: DateTime<Utc>) -> (Vec<Constat>, Couverture) {
             );
             manque(c, pourquoi, &mut constats, &mut non_verifies);
         }
-        Releve::TrivyPasLance { images } => {
+        Releve::TrivyPasLance { portee, images } => {
+            let source = portee.source;
             let pourquoi = trf!(
-                "{} : trivy n'a pas pu être lancé",
-                "{}: trivy could not be run",
+                "{source} — {} : trivy n'a pas pu être lancé",
+                "{source} — {}: trivy could not be run",
                 non_analysees(*images)
             );
             let c = impossible_par(
@@ -200,30 +237,41 @@ fn juger(r: &Releve, maintenant: DateTime<Utc>) -> (Vec<Constat>, Couverture) {
             );
             manque(c, pourquoi, &mut constats, &mut non_verifies);
         }
-        Releve::SansDossierNeutre { images } => {
+        Releve::SansDossierNeutre { portee, images } => {
+            let source = portee.source;
             let pourquoi = trf!(
-                "{} : le dossier de travail de trivy n'a pas pu être créé",
-                "{}: trivy's working folder could not be created",
+                "{source} — {} : le dossier de travail de trivy n'a pas pu être créé",
+                "{source} — {}: trivy's working folder could not be created",
                 non_analysees(*images)
             );
             let c = impossible_par(CAT, Raison::Echoue(pourquoi.clone()), format!("{pourquoi}."));
             manque(c, pourquoi, &mut constats, &mut non_verifies);
         }
         Releve::Analyse {
+            portee,
             images,
             base,
             analysees,
         } => {
-            let jours = maintenant.signed_duration_since(*base).num_days();
-            if jours > BASE_JOURS_MAX {
+            let age = maintenant.signed_duration_since(*base);
+            if age < chrono::Duration::zero() {
+                non_verifies.push(
+                    tr!(
+                        "la date de la base de trivy est dans le futur",
+                        "trivy's database is dated in the future"
+                    )
+                    .to_string(),
+                );
+            } else if age > chrono::Duration::days(BASE_JOURS_MAX) {
                 non_verifies.push(trf!(
-                    "les failles des {jours} derniers jours : la base de trivy n'est pas à jour (« vanguard conteneurs » la met à jour)",
-                    "flaws of the last {jours} days: trivy's database is not up to date (“vanguard containers” updates it)"
+                    "la base de trivy date de plus de {BASE_JOURS_MAX} jours, les failles récentes peuvent manquer",
+                    "trivy's database is over {BASE_JOURS_MAX} days old, recent flaws may be missing"
                 ));
             }
-            for (nom, failles) in analysees {
+            for (nom, rapport) in analysees {
                 let objet = Objet::de("image", nom);
-                let Some(failles) = failles else {
+                let nom = format!("{} — {nom}", portee.source);
+                let Some(rapport) = rapport else {
                     let pourquoi = trf!(
                         "{nom} : pas pu être analysée, rien n'est conclu pour elle",
                         "{nom}: could not be scanned, nothing is concluded for it"
@@ -232,20 +280,35 @@ fn juger(r: &Releve, maintenant: DateTime<Utc>) -> (Vec<Constat>, Couverture) {
                     manque(c.avec_objet(objet), pourquoi, &mut constats, &mut non_verifies);
                     continue;
                 };
-                verifies = verifies.saturating_add(1);
-                constats.push(image(nom, failles).avec_objet(objet));
+                if rapport.partiel {
+                    non_verifies.push(trf!("rapport incomplet pour {nom}", "incomplete report for {nom}"));
+                } else {
+                    verifies = verifies.saturating_add(1);
+                }
+                constats.push(image(&nom, &rapport.failles).avec_objet(objet));
             }
             let restantes = images.saturating_sub(analysees.len());
             if restantes > 0 {
                 non_verifies.push(trf!(
-                    "{} : au plus {} images et {} minutes par examen",
-                    "{}: at most {} images and {} minutes per scan",
+                    "{} — {}. Au plus {} images et {} minutes après l'inventaire et la lecture de la base",
+                    "{} — {}. At most {} images and {} minutes after listing images and checking the database",
+                    portee.source,
                     non_analysees(restantes),
                     super::IMAGES_MAX,
                     super::BUDGET_S / 60
                 ));
             }
         }
+    }
+    if let Releve::Analyse { portee, .. }
+    | Releve::SansBase { portee, .. }
+    | Releve::TrivyAncien { portee, .. }
+    | Releve::TrivyPasLance { portee, .. }
+    | Releve::SansDossierNeutre { portee, .. }
+    | Releve::SansTrivy { portee, .. } = r
+        && portee.ecartees > 0
+    {
+        non_verifies.push(portee.omissions());
     }
     (constats, Couverture { verifies, non_verifies })
 }
@@ -296,6 +359,18 @@ fn image(nom: &str, failles: &[Faille]) -> Constat {
 mod tests {
     use super::*;
 
+    const DOCKER: Portee = Portee {
+        source: "docker",
+        ecartees: 0,
+    };
+
+    fn rapport(failles: Vec<Faille>) -> Rapport {
+        Rapport {
+            failles,
+            partiel: false,
+        }
+    }
+
     fn maintenant() -> DateTime<Utc> {
         date_de_la_base(r#"{"VulnerabilityDB":{"UpdatedAt":"2030-01-10T06:00:00.123456789Z"}}"#).unwrap()
     }
@@ -330,17 +405,36 @@ mod tests {
         for r in [
             Releve::SansMoteur,
             Releve::DemonDesigne("DOCKER_HOST"),
-            Releve::ListeIllisible,
-            Releve::SansTrivy { images: 3 },
-            Releve::SansBase { images: 1 },
-            Releve::TrivyAncien { images: 2 },
-            Releve::TrivyPasLance { images: 2 },
-            Releve::SansDossierNeutre { images: 1 },
+            Releve::ListeIllisible("docker"),
+            Releve::SansTrivy {
+                portee: DOCKER,
+                images: 3,
+            },
+            Releve::SansBase {
+                portee: DOCKER,
+                images: 1,
+            },
+            Releve::TrivyAncien {
+                portee: DOCKER,
+                images: 2,
+            },
+            Releve::TrivyPasLance {
+                portee: DOCKER,
+                images: 2,
+            },
+            Releve::SansDossierNeutre {
+                portee: DOCKER,
+                images: 1,
+            },
         ] {
             assert_eq!(verdict(&r), "non-verifie", "{r:?}");
         }
-        assert_eq!(verdict(&Releve::SansImage), "sain");
-        let c = ecrit(&Releve::SansTrivy { images: 2 }).constats;
+        assert_eq!(verdict(&Releve::SansImage(DOCKER)), "sain");
+        let c = ecrit(&Releve::SansTrivy {
+            portee: DOCKER,
+            images: 2,
+        })
+        .constats;
         assert_eq!(c[0].raison.as_deref(), Some("absente"));
         // Le démon désigné : nommé, jamais vérifié.
         let r = ecrit(&Releve::DemonDesigne("~/.docker/config.json"));
@@ -353,12 +447,13 @@ mod tests {
     fn images_jugees() {
         let critiques: Vec<Faille> = (0..8).map(|n| faille(n, true)).chain([faille(9, false)]).collect();
         let r = Releve::Analyse {
+            portee: DOCKER,
             images: 6,
             base: maintenant(),
             analysees: vec![
-                ("a:1".into(), Some(critiques)),
-                ("b:1".into(), Some(vec![faille(1, false)])),
-                ("c:1".into(), Some(Vec::new())),
+                ("a:1".into(), Some(rapport(critiques))),
+                ("b:1".into(), Some(rapport(vec![faille(1, false)]))),
+                ("c:1".into(), Some(Rapport::default())),
                 ("d:1".into(), None),
             ],
         };
@@ -378,20 +473,111 @@ mod tests {
         assert_eq!(verdict(&r), "probleme");
     }
 
+    #[test]
+    fn base_hors_delai_exact() {
+        let analyser = |base| {
+            verdict(&Releve::Analyse {
+                portee: DOCKER,
+                images: 1,
+                base,
+                analysees: vec![("a:1".into(), Some(Rapport::default()))],
+            })
+        };
+        let limite = maintenant() - chrono::Duration::days(BASE_JOURS_MAX);
+        assert_eq!(analyser(limite), "sain");
+        assert_eq!(analyser(limite - chrono::Duration::seconds(1)), "non-verifie");
+    }
+
+    #[test]
+    fn base_dans_le_futur() {
+        assert_eq!(
+            verdict(&Releve::Analyse {
+                portee: DOCKER,
+                images: 1,
+                base: maintenant() + chrono::Duration::seconds(1),
+                analysees: vec![("a:1".into(), Some(Rapport::default()))],
+            }),
+            "non-verifie"
+        );
+    }
+
+    #[test]
+    fn couverture_de_la_liste_et_du_rapport() {
+        let (noms, ecartees) = super::super::images("<none>:<none>\n<none>:<none>\n--inutilisable:1");
+        assert_eq!((noms, ecartees), (Vec::new(), 3));
+        let ecartees = Portee {
+            source: "podman",
+            ecartees,
+        };
+        for releve in [
+            Releve::TrivyAncien {
+                portee: ecartees,
+                images: 1,
+            },
+            Releve::TrivyPasLance {
+                portee: ecartees,
+                images: 1,
+            },
+            Releve::SansDossierNeutre {
+                portee: ecartees,
+                images: 1,
+            },
+        ] {
+            let r = ecrit(&releve);
+            assert_eq!(r.verdict(), "non-verifie");
+            assert_eq!(r.couverture.verifies, 0);
+            assert_eq!(r.couverture.non_verifies.len(), 2);
+            assert!(r.couverture.non_verifies[0].contains("podman"));
+            assert_eq!(r.couverture.non_verifies[1], ecartees.omissions());
+        }
+        let r = ecrit(&Releve::SansImage(ecartees));
+        assert_eq!(r.verdict(), "non-verifie");
+        assert_eq!(r.couverture.verifies, 0);
+        assert!(r.couverture.non_verifies[0].contains("podman") && r.couverture.non_verifies[0].contains('3'));
+
+        let lire = |portee, texte| {
+            ecrit(&Releve::Analyse {
+                portee,
+                images: 1,
+                base: maintenant(),
+                analysees: vec![("a:1".into(), super::super::lire_rapport(texte))],
+            })
+        };
+        let r = lire(ecartees, r#"{"Results":[{"Target":"a"}]}"#);
+        assert_eq!(r.verdict(), "non-verifie");
+        assert_eq!(r.couverture.verifies, 1);
+        assert!(r.couverture.non_verifies[0].contains("podman"));
+        let r = lire(DOCKER, r#"{"Results":[{"Target":"a","Vulnerabilities":false}]}"#);
+        assert_eq!(r.verdict(), "non-verifie");
+        assert_eq!(r.couverture.verifies, 0);
+        // Un résultat illisible ne fait pas oublier les alertes lisibles.
+        let r = lire(
+            DOCKER,
+            r#"{"Results":[null,{"Target":"a","Vulnerabilities":[
+            {"VulnerabilityID":"CVE-2030-0001","PkgName":"paquet","Severity":"CRITICAL"}]}]}"#,
+        );
+        assert_eq!(r.verdict(), "probleme");
+        assert_eq!(r.couverture.verifies, 0);
+        assert_eq!(r.couverture.non_verifies.len(), 1);
+        assert_eq!(r.constats[0].niveau, Some(Niveau::Eleve));
+    }
+
     /// Une base de plus d'une semaine : ce qui est sain y est dit non vérifié.
     #[test]
     fn base_trop_vieille() {
         let base = maintenant() - chrono::Duration::days(BASE_JOURS_MAX + 1);
         let r = Releve::Analyse {
+            portee: DOCKER,
             images: 1,
             base,
-            analysees: vec![("a:1".into(), Some(Vec::new()))],
+            analysees: vec![("a:1".into(), Some(Rapport::default()))],
         };
         assert_eq!(verdict(&r), "non-verifie");
         let r = Releve::Analyse {
+            portee: DOCKER,
             images: 1,
             base: maintenant(),
-            analysees: vec![("a:1".into(), Some(Vec::new()))],
+            analysees: vec![("a:1".into(), Some(Rapport::default()))],
         };
         assert_eq!(verdict(&r), "sain");
     }

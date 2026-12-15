@@ -1434,7 +1434,8 @@ mod tests {
     #[test]
     fn l_apercu_de_la_cle_ne_revient_pas_en_arriere() {
         let (d, f, ancien) = cle_prete("cle-retour");
-        crate::programmes_poses::copie_posee_dans(&f.registre, &f.copie, &programme("0.96.0+1795000000", "notee"));
+        crate::programmes_poses::copie_posee_dans(&f.registre, &f.copie, &programme("0.96.0+1795000000", "notee"))
+            .unwrap();
         match plan(&f, Pour::Voir) {
             Err(Refus::NonVerifie(e)) => assert!(e.contains("0.96.0"), "{e}"),
             autre => panic!("{:?}", autre.map(|p| p.apercu)),
@@ -1448,7 +1449,7 @@ mod tests {
     #[test]
     fn l_apercu_de_la_cle_devant_une_liste_en_doute_renvoie_au_terminal() {
         let (d, f, ancien) = cle_prete("cle-doute");
-        crate::programmes_poses::copie_posee_dans(&f.registre, &f.copie, &ancien);
+        crate::programmes_poses::copie_posee_dans(&f.registre, &f.copie, &ancien).unwrap();
         std::fs::remove_file(f.registre.join(crate::programmes_poses::FICHIER)).unwrap();
         let accord = format!("sha256:{}", "0".repeat(64));
         for essai in [plan(&f, Pour::Voir).err(), plan(&f, Pour::Appliquer).err()] {
@@ -1509,7 +1510,7 @@ mod tests {
         let d = dossier("sans-copie-doute");
         let f = Faux::nouveau(&d);
         assert!(matches!(plan(&f, Pour::Voir), Err(Refus::Rien)));
-        crate::programmes_poses::copie_posee_dans(&f.registre, &f.copie, b"posee");
+        crate::programmes_poses::copie_posee_dans(&f.registre, &f.copie, b"posee").unwrap();
         std::fs::remove_file(f.registre.join(crate::programmes_poses::FICHIER)).unwrap();
         match plan(&f, Pour::Voir) {
             Err(Refus::NonVerifie(e)) => {
@@ -1530,7 +1531,7 @@ mod tests {
         std::fs::create_dir_all(f.copie.parent().unwrap()).unwrap();
         let ancien = programme("0.94.0+1780000000", "copie");
         std::fs::write(&f.copie, &ancien).unwrap();
-        crate::programmes_poses::copie_posee_dans(&f.registre, &f.copie, &ancien);
+        crate::programmes_poses::copie_posee_dans(&f.registre, &f.copie, &ancien).unwrap();
         std::fs::remove_file(f.registre.join(crate::programmes_poses::FICHIER)).unwrap();
         f.cibles = vec![f.copie.clone()];
         let publie = programme("0.95.0+1790000000", "publie");

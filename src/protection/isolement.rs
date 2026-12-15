@@ -231,13 +231,40 @@ pub(crate) fn tunnels() -> Option<Vec<String>> {
 
 /// Les serveurs gardés : ceux que rend `resoudre` pour l'isolement voulu (R4) ; aucun, sans même les résoudre, pour
 /// celui d'un rançongiciel (R5) : rien ne sort vers un hébergeur partagé pendant qu'un programme chiffre les fichiers.
-pub(crate) fn serveurs_gardes(serveurs: bool, resoudre: impl FnOnce() -> Vec<IpAddr>) -> Vec<IpAddr> {
-    if serveurs { resoudre() } else { Vec::new() }
+pub(crate) fn serveurs_gardes<T: Default>(serveurs: bool, resoudre: impl FnOnce() -> T) -> T {
+    if serveurs { resoudre() } else { T::default() }
+}
+
+/// Seules les adresses effectivement lues seront permises. L'absence d'exception
+/// ne prouve pas que le relevé a réussi, ni que le résolveur est local.
+#[derive(Default)]
+struct Releve {
+    adresses: Vec<IpAddr>,
+    incomplet: bool,
+}
+
+fn borner(adresses: impl IntoIterator<Item = IpAddr>, max: usize, perte: bool) -> Releve {
+    let mut adresses = trier(adresses);
+    let incomplet = perte || adresses.len() > max;
+    adresses.truncate(max);
+    Releve { adresses, incomplet }
+}
+
+fn serveurs_lus(reponses: impl IntoIterator<Item = Vec<IpAddr>>) -> Releve {
+    let mut toutes = Vec::new();
+    let mut lus = 0usize;
+    for adresses in reponses {
+        if adresses.iter().any(|ip| gardable(*ip).is_some()) {
+            lus = lus.saturating_add(1);
+        }
+        toutes.extend(adresses);
+    }
+    borner(toutes, SERVEURS_MAX, lus != HOTES_DE_VANGUARD.len())
 }
 
 /// Les adresses des serveurs de Vanguard, résolues maintenant (`SERVEURS_MAX` au plus) : un nom qui ne se résout pas
 /// dans le délai est laissé (il n'est alors pas gardé).
-pub(crate) fn resoudre_serveurs() -> Vec<IpAddr> {
+fn resoudre_serveurs() -> Releve {
     use std::net::ToSocketAddrs;
     let (envoi, reception) = std::sync::mpsc::channel();
     for hote in HOTES_DE_VANGUARD {
@@ -251,28 +278,38 @@ pub(crate) fn resoudre_serveurs() -> Vec<IpAddr> {
     }
     drop(envoi);
     let fin = std::time::Instant::now().checked_add(RESOLUTION);
-    let mut toutes = Vec::new();
-    for _ in HOTES_DE_VANGUARD {
+    serveurs_lus(std::iter::from_fn(|| {
         let reste = fin.map_or(std::time::Duration::ZERO, |f| {
             f.saturating_duration_since(std::time::Instant::now())
         });
-        match reception.recv_timeout(reste) {
-            Ok(a) => toutes.extend(a),
-            Err(_) => break,
-        }
-    }
-    let mut v = trier(toutes);
-    v.truncate(SERVEURS_MAX);
-    v
+        reception.recv_timeout(reste).ok()
+    }))
 }
 
-/// Les serveurs DNS en place (`DNS_MAX` au plus), sans la boucle locale (déjà permise).
-pub(crate) fn dns_en_place() -> Vec<IpAddr> {
-    let mut v = trier(
-        crate::machine::dns::actuel().map_or_default(|a| a.serveurs.into_iter().map(|(ip, _)| ip).collect::<Vec<_>>()),
-    );
-    v.truncate(DNS_MAX);
-    v
+fn dns_lus(lecture: Option<Vec<(IpAddr, bool)>>) -> Releve {
+    // raccourci : actuel() ne dit pas si un serveur amont du résolveur local
+    // lui a échappé. Relayer cette réserve quand la source la fournira.
+    let perte = lecture.is_none();
+    borner(lecture.into_iter().flatten().map(|(ip, _)| ip), DNS_MAX, perte)
+}
+
+fn preciser(mut resultat: Resultat, dns_incomplet: bool, serveurs_incomplets: bool) -> Resultat {
+    if resultat.reussi && (dns_incomplet || serveurs_incomplets) {
+        let note = resultat.note.get_or_insert_default();
+        if dns_incomplet {
+            note.push_str(tr!(
+                " (relevé DNS incomplet, certains noms pourraient ne pas fonctionner)",
+                " (incomplete DNS information, some names may not resolve)"
+            ));
+        }
+        if serveurs_incomplets {
+            note.push_str(tr!(
+                " (résolution incomplète des serveurs de Vanguard, certaines mises à jour pourraient échouer)",
+                " (incomplete resolution of Vanguard servers, some updates may fail)"
+            ));
+        }
+    }
+    resultat
 }
 
 /// Une liste d'adresses écrite « a,b,c » (vide : « - »).
@@ -837,8 +874,11 @@ impl Avant {
 
     /// Relu dans une description : `None` si la marque n'y est pas exactement.
     pub(crate) fn lire(description: &str) -> Option<Avant> {
-        let reste = &description[description.find("avant:")?.checked_add(6)?..];
-        let mot = reste.split_whitespace().next()?;
+        let mut marques = description.split_whitespace().filter_map(|m| m.strip_prefix("avant:"));
+        let mot = marques.next()?;
+        if marques.next().is_some() {
+            return None;
+        }
         let bit = |c: &str| match c {
             "1" => Some(true),
             "0" => Some(false),
@@ -878,21 +918,28 @@ pub(crate) fn isoler_ici(garder: &[SessionGardee], serveurs: bool) -> Resultat {
     if let Some(raison) = juger(garder, sessions.as_ref(), tunnels().as_deref()) {
         return Resultat::echec(raison);
     }
+    let hotes = serveurs_gardes(serveurs, resoudre_serveurs);
+    let dns = dns_lus(crate::machine::dns::actuel().map(|a| a.serveurs));
     let permis = Permis {
         garder: trier_sessions(garder.iter().copied()),
-        serveurs: serveurs_gardes(serveurs, resoudre_serveurs),
-        dns: dns_en_place(),
+        serveurs: hotes.adresses,
+        dns: dns.adresses,
     };
+    let resultat = poser(&permis);
+    preciser(resultat, dns.incomplet, hotes.incomplet)
+}
+
+fn poser(permis: &Permis) -> Resultat {
     #[cfg(target_os = "linux")]
     {
-        crate::machine::linux::isolement::isoler(&permis)
+        crate::machine::linux::isolement::isoler(permis)
     }
     #[cfg(windows)]
     {
         // Les sessions gardées (au moins celles en cours, relues et jugées) : « bloquer toutes les connexions
         // entrantes » n'est posé que sans aucune.
         let n = permis.garder.len();
-        crate::machine::windows::isolement::isoler(&permis, n)
+        crate::machine::windows::isolement::isoler(permis, n)
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
@@ -948,8 +995,8 @@ pub(crate) fn banniere() -> Option<String> {
                 .to_string()
         });
     Some(trf!(
-        "Cet ordinateur est isolé du réseau par Vanguard{quand} : seuls la connexion gardée de la session à distance (aucune nouvelle), le DNS et, si vous l'avez isolé vous-même, les serveurs de Vanguard en HTTPS passent (aucun après un rançongiciel). Pour le lever : « vanguard blocage annuler ».",
-        "This computer is isolated from the network by Vanguard{quand}: only the kept connection of the remote session (no new one), DNS and, if you isolated it yourself, Vanguard's servers over HTTPS get through (none after a ransomware). To lift it: “vanguard blocking undo”."
+        "Vanguard a relevé un isolement du réseau{quand}. Les exceptions DNS et HTTPS dépendent des adresses retenues. L'isolement automatique ne garde aucun serveur de Vanguard. Aucune nouvelle session à distance n'est prévue. Pour lever l'isolement, utilisez « vanguard blocage annuler ».",
+        "Vanguard detected network isolation{quand}. DNS and HTTPS exceptions depend on the addresses kept. Automatic isolation keeps no Vanguard servers. No new remote sessions are expected. To lift isolation, use “vanguard blocking undo”."
     ))
 }
 
@@ -973,21 +1020,20 @@ fn reponse(ligne: &str, notes: &[String]) -> String {
         )
 }
 
-/// Ce qui est dit avant de demander l'accord d'isoler : ce qui passe, et ce que coûte l'isolement (il tient après un
-/// redémarrage, la connexion gardée est figée, un état perdu ne garde plus rien), puis la sortie de secours.
+/// Ce qui est dit avant de demander l'accord d'isoler : ce qui passe, et ce que coûte l'isolement (durée selon le système, la connexion gardée est figée, un état perdu ne garde plus rien), puis la sortie de secours.
 pub(crate) fn avant_l_accord() -> [&'static str; 4] {
     [
         tr!(
-            "Tout le reste est coupé, en entrée et en sortie : navigateur, partages, autres ordinateurs du réseau. Restent la boucle locale, DHCP, le DNS en place (port 53) et les serveurs de Vanguard en HTTPS (mises à jour, listes de menaces ; ces adresses sont souvent partagées avec d'autres sites par leur hébergeur).",
-            "Everything else is cut, in and out: browser, shares, other computers on the network. What remains: loopback, DHCP, the current DNS (port 53) and Vanguard's servers over HTTPS (updates, threat lists; their host often shares these addresses with other sites)."
+            "Le navigateur, les partages et les autres ordinateurs du réseau sont bloqués en entrée et en sortie. La boucle locale et DHCP restent permis. Seules les adresses retenues à la pose sont permises pour le DNS (port 53) et les serveurs de Vanguard en HTTPS (mises à jour et listes de menaces). Une adresse partagée peut aussi donner accès à d'autres sites.",
+            "The browser, shares and other computers on the network are blocked in both directions. Loopback and DHCP remain allowed. Only addresses retained at setup are allowed for DNS (port 53) and Vanguard servers over HTTPS (updates and threat lists). A shared address may also give access to other sites."
         ),
         tr!(
             "Seules les sessions à distance entrantes reconnues sont gardées (SSH, Bureau à distance, RustDesk, AnyDesk, TeamViewer et d'autres outils connus) : une prise en main hors de cette liste (mosh, outils tiers) sera coupée. Les connexions sortantes de cet ordinateur vers d'autres machines (SSH, Bureau à distance, VPN) seront coupées elles aussi.",
             "Only recognized incoming remote sessions are kept (SSH, Remote Desktop, RustDesk, AnyDesk, TeamViewer and other known tools): remote control outside this list (mosh, third-party tools) will be cut. Outgoing connections from this computer to other machines (SSH, Remote Desktop, VPN) will be cut as well."
         ),
         tr!(
-            "L'isolement tient après un redémarrage. Chaque session gardée l'est par sa connexion exacte d'aujourd'hui, figée : si elle se coupe, ou après un redémarrage, elle ne peut pas revenir (une nouvelle connexion, même depuis la même adresse, est refusée) ; une session dont l'adresse change (adresse dynamique) est refusée elle aussi. Sous Linux, si l'état noté de l'isolement est perdu ou abîmé, le redémarrage isole sans plus aucune exception, session comprise.",
-            "The isolation holds after a restart. Each kept session is kept by its exact connection of today, frozen: if it drops, or after a restart, it cannot come back (a new connection, even from the same address, is refused); a session whose address changes (dynamic address) is refused as well. On Linux, if the recorded isolation state is lost or damaged, the restart isolates with no exception at all, session included."
+            "Sous Linux, l'isolement est temporaire jusqu'au redémarrage si systemd manque ou si la pose du service échoue. Vérifiez le résultat. Si le service démarre avec un état absent ou abîmé, il ne garde aucune exception de session, de DNS ou de serveur. Sous Windows, les règles restent après le redémarrage. Chaque connexion gardée est figée. Si elle tombe ou si son adresse change, elle ne peut pas revenir, même depuis la même adresse.",
+            "On Linux, isolation is temporary until restart if systemd is unavailable or the service cannot be set up. Check the result. If the service starts with a missing or damaged record, it keeps no session, DNS or server exceptions. Windows rules persist after restart. Each kept connection is fixed. If it drops or its address changes, it cannot reconnect, even from the same address."
         ),
         tr!(
             "Pour le lever : « vanguard blocage annuler ». Sortie de secours, depuis la console de l'ordinateur (écran et clavier) ou la clé de secours : « vanguard blocage lever-isolement » ; sous Linux, en dernier recours, en root : « nft delete table inet vanguard_isolement » puis « systemctl disable vanguard-isolement.service » ; sous Windows : les règles « Vanguard : isolement » du Pare-feu Windows (wf.msc).",
@@ -1045,21 +1091,23 @@ pub(crate) fn sans_nouveaux_droits(status: &str) -> bool {
         .is_none_or(|v| v.trim() != "0")
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn recours_manuel() -> &'static str {
+    tr!(
+        "Le veilleur ne peut pas demander les droits d'administrateur. L'isolement automatique ne garde aucun serveur de Vanguard. La commande manuelle « vanguard blocage isoler » permet le HTTPS vers leurs adresses, parfois partagées avec d'autres sites.",
+        "The watcher cannot request administrator rights. Automatic isolation keeps no Vanguard servers. The manual command “vanguard blocking isolate” allows HTTPS to their addresses, which other sites may share."
+    )
+}
+
 /// Isole sans question (la réponse au rançongiciel, R5) : l'ordre est jugé ici (les sessions en cours gardées, refusé
 /// si l'une ne se reconnaît pas), puis demandé à l'élévation, montrée par le système (la fenêtre de mot de passe) ;
 /// l'élevé le rejuge. Un processus qui ne peut pas gagner de droits (le service durci du veilleur) ne demande rien :
-/// c'est dit, avec la commande qui le fait. `Ok` : la précision de l'élevé ; `Err` : pourquoi ce n'est pas fait.
+/// la différence avec la commande manuelle est dite. `Ok` : la précision de l'élevé ; `Err` : pourquoi ce n'est pas fait.
 #[cfg(target_os = "linux")]
 pub(crate) fn isoler_sans_question(cle: Option<&str>) -> Result<String, Echec> {
     let status = crate::socle::lire_texte("/proc/self/status").unwrap_or_default();
     if sans_nouveaux_droits(&status) {
-        return Err(Echec::refuse(
-            OU,
-            tr!(
-                "le veilleur tourne sans pouvoir demander les droits d'administrateur (service durci) : « vanguard blocage isoler » le fait",
-                "the watcher runs without being able to ask for administrator rights (hardened service): “vanguard blocking isolate” does it"
-            ),
-        ));
+        return Err(Echec::refuse(OU, recours_manuel()));
     }
     // R5 : aucun serveur de Vanguard gardé (choix de l'auteur), l'élevé n'en résout même pas.
     let o = ordre_maintenant(false)?;
@@ -1221,7 +1269,101 @@ mod tests {
         );
     }
 
-    /// M4 : avant l'accord, la personne apprend que l'isolement tient après un redémarrage, que la connexion gardée
+    #[test]
+    fn lecture_dns_impossible_ou_locale() {
+        let local = dns_lus(Some(vec![(ip("127.0.0.1"), false), (ip("::1"), false)]));
+        assert!(local.adresses.is_empty() && !local.incomplet);
+        let absent = dns_lus(None);
+        assert!(absent.incomplet && absent.adresses.is_empty());
+    }
+
+    #[test]
+    fn limite_dns_apres_tri() {
+        let mut liste = (1..=8)
+            .map(|n| (IpAddr::from([192, 0, 2, n]), false))
+            .collect::<Vec<_>>();
+        liste.push((ip("::ffff:192.0.2.1"), true));
+        assert!(!dns_lus(Some(liste.clone())).incomplet);
+        liste.push((ip("192.0.2.9"), false));
+        let r = dns_lus(Some(liste));
+        assert!(r.incomplet);
+        assert_eq!(r.adresses.len(), DNS_MAX);
+        assert_eq!(r.adresses[0], ip("192.0.2.1"));
+    }
+
+    #[test]
+    fn resolution_partielle_des_hotes() {
+        let a = ip("192.0.2.1");
+        let mut reponses = vec![vec![a]; HOTES_DE_VANGUARD.len()];
+        assert!(!serveurs_lus(reponses.clone()).incomplet);
+        reponses[0].clear();
+        let r = serveurs_lus(reponses.clone());
+        assert_eq!(r.adresses, [a]);
+        assert!(r.incomplet);
+        reponses[0].push(ip("127.0.0.1"));
+        assert!(serveurs_lus(reponses.clone()).incomplet);
+        reponses.remove(0);
+        assert!(serveurs_lus(reponses).incomplet);
+    }
+
+    #[test]
+    fn limite_des_hotes() {
+        let mut v = vec![vec![ip("192.0.2.1")]; HOTES_DE_VANGUARD.len()];
+        v[0] = (1..=65).map(|n| IpAddr::from([192, 0, 2, n])).collect();
+        let r = serveurs_lus(v);
+        assert_eq!(r.adresses.len(), SERVEURS_MAX);
+        assert!(r.incomplet);
+    }
+
+    #[test]
+    fn persistance_conditionnelle() {
+        let texte = avant_l_accord().join(" ");
+        assert!(texte.contains("systemd"));
+        assert!(texte.contains(tr!("temporaire", "temporary")));
+        assert!(texte.contains(tr!("adresses", "addresses")));
+    }
+
+    #[test]
+    fn recours_du_veilleur() {
+        let texte = recours_manuel();
+        for terme in [
+            tr!("vanguard blocage isoler", "vanguard blocking isolate"),
+            "HTTPS",
+            tr!(
+                "automatique ne garde aucun serveur",
+                "Automatic isolation keeps no Vanguard servers"
+            ),
+        ] {
+            assert!(texte.contains(terme), "{terme}");
+        }
+    }
+
+    #[test]
+    fn marque_des_profils_entiere() {
+        let marque = Avant([(true, false), (true, true), (false, false)]).texte();
+        assert!(Avant::lire(&format!("aupar{marque}")).is_none());
+        assert!(Avant::lire(&marque.replace("avant:", "avant: ")).is_none());
+        assert!(Avant::lire(&format!("{marque} {marque}")).is_none());
+    }
+
+    #[test]
+    fn les_reserves_suivent_la_pose() {
+        let direct = Resultat::ok_note("fait");
+        let automatique: Releve = serveurs_gardes(false, || panic!("aucune résolution"));
+        assert_eq!(preciser(direct.clone(), false, automatique.incomplet), direct);
+        for (dns, hotes) in [(true, false), (false, true), (true, true)] {
+            let r = preciser(direct.clone(), dns, hotes);
+            assert!(r.reussi);
+            let note = r.note.unwrap();
+            assert!(note.starts_with("fait"));
+            assert_eq!(note.contains("DNS"), dns);
+            assert_eq!(note.contains("Vanguard"), hotes);
+        }
+        let echec = Resultat::echec("refus");
+        assert_eq!(preciser(echec.clone(), true, true), echec);
+    }
+
+    /// M4 : avant l'accord, la personne apprend la durée de l'isolement, que la connexion gardée
     /// est figée, qu'un état abîmé ne garde plus rien, et la sortie de secours.
     #[test]
     fn le_cout_est_dit_avant_l_accord() {
@@ -1573,7 +1715,7 @@ mod tests {
             serveurs in proptest::collection::vec(adresse(), 0..4),
             dns in proptest::collection::vec(adresse(), 0..3),
             dhcp in proptest::collection::vec(adresse(), 0..3),
-            vers in 0usize..6,
+            vers in any::<proptest::sample::Index>(),
             autre in adresse(),
             protocole in prop_oneof![
                 Just(ProtocoleWindows::Tcp),
@@ -1597,7 +1739,8 @@ mod tests {
             }
             // Un paquet vers une adresse connue (session, serveur, DNS, DHCP) ou au hasard.
             let connues: Vec<IpAddr> = garder.iter().map(|g| g.distante).chain(serveurs).chain(dns).chain(dhcp.clone()).collect();
-            let distante = connues.get(vers).copied().unwrap_or(autre);
+            // Une case de plus pour viser aussi une adresse hors liste.
+            let distante = connues.get(vers.index(connues.len().saturating_add(1))).copied().unwrap_or(autre);
             let (mut local, mut distant) = ports;
             if exact && let Some(g) = garder.iter().find(|g| g.distante == distante.to_canonical()) {
                 (local, distant) = (g.port_local, g.port_distant);

@@ -237,8 +237,8 @@ fn comparer_cle(racine: &Path, reprise: bool) -> i32 {
             println!(
                 "{}",
                 trf!(
-                    "✔ Clé identique à sa référence ({n} fichiers vérifiés).",
-                    "✔ Key identical to its reference ({n} files checked)."
+                    "Aucun écart détecté sur les {n} fichiers comparés à la référence de la clé.",
+                    "No differences detected in the {n} files compared against the key reference."
                 )
             );
             // Ce qui n'a pas été vu des images se dit avec le résultat, jamais compté comme vérifié.

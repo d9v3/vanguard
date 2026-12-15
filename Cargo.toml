@@ -148,13 +148,14 @@ overflow-checks = true
 [profile.dev.package."*"]
 debug = "line-tables-only"
 
-# Les programmes de test eux aussi : avec les informations complètes de Vanguard lui-même, celui de Windows pesait
-# 520 Mo le 23 oct. 2026, à 97 % de TAILLE_MAX, et ce test aurait échoué sous Wine et dans la VM au premier module de
-# plus. Le 11 déc. 2026, celui de Linux (--features reception) a passé la borne avec ses seuls numéros de ligne
-# (537 Mo) : Vanguard n'en a plus aucune dans les tests (413 Mo). Un échec garde son fichier et sa ligne (le message
-# de panique ne vient pas des informations de débogage) ; seule une trace complète perd les lignes de Vanguard.
-# `cargo run` et le programme de mise au point gardent tout pour le débogueur (profil dev).
+# Le programme des essais Linux avec réception dépassait les 512 Mio que le lecteur de mise à jour accepte.
+# Retirer les numéros de ligne dans les essais laisse une marge pour les prochains modules. Le programme lancé
+# par `cargo run` garde ses informations de débogage.
 [profile.test]
+debug = false
+
+# Les dépendances héritent autrement du réglage par paquet de profile.dev ci-dessus.
+[profile.test.package."*"]
 debug = false
 
 # SHA-256 optimisé même en développement : sans cela, les empreintes des traces (programmes en marche, fichiers récents)

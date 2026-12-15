@@ -12,6 +12,10 @@ use crate::essais::Jetable;
 
 const LNX: &str = "LNX-MAJ-001";
 
+fn evaluer(an: &Analyse) -> Vec<(Candidat, u64)> {
+    evaluer_et_compter(an).0
+}
+
 // --- Des agrégats inventés ---------------------------------------------------------------------------------------
 
 /// Un agrégat : `sources` en tout, et pour chaque clé `(clé, sources, réseaux /16)`.
@@ -244,6 +248,26 @@ fn couverture_au_dela_de_vingt_pour_cent_avec_la_raison_dominante() {
 }
 
 #[test]
+fn aucune_source_ne_fournit_le_denominateur_d_une_autre() {
+    let k = "cache:toutes:LNX-MAJ-001:ecarts";
+    let resultat = |sources, comparees| {
+        a(
+            &une(
+                &[
+                    ("cache|LNX-MAJ-001|comparees", comparees, 3),
+                    ("cache|LNX-MAJ-001|ecarts", 5, 3),
+                ],
+                sources,
+            ),
+            k,
+        )
+    };
+    assert!(resultat(6, 5));
+    assert!(!resultat(6, 1), "cinq sources sur une");
+    assert!(!resultat(6, 7), "sept sources sur une flotte de six");
+}
+
+#[test]
 fn fragile_cache_et_outil_sur_toute_la_flotte() {
     let c = |ech: u64, rev: u64, ecarts: u64, aband: u64, lances: u64| {
         une(
@@ -307,6 +331,107 @@ fn lenteur_par_classe_au_dela_de_cinq_pour_cent_avec_le_centile() {
 }
 
 #[test]
+fn demain_ne_change_pas_la_version_de_reference() {
+    let an = analyse(vec![
+        (
+            "0.89.0",
+            vec![("2026-10-30", jour_arch(&ag(10, &[("taux|plantage", 1, 1)])))],
+        ),
+        ("0.89.1", vec![("2026-11-03", jour_arch(&ag(10, &[])))]),
+        ("0.89.2", vec![(T, jour_arch(&ag(10, &[("taux|plantage", 5, 3)])))]),
+    ]);
+    assert!(a(&cles(&an), "regression:arch:plantage:taux"));
+}
+
+#[test]
+fn le_gabarit_de_demain_ne_cache_pas_une_erreur_nouvelle() {
+    let g = "0123456789abcdef";
+    let cle = format!("gabarit|{g}|echec|wmi");
+    let k = format!("erreur-nouvelle:toutes:{g}:echec.wmi");
+    let avec = jour_arch(&ag(10, &[(cle.as_str(), 3, 3)]));
+    let an = analyse(vec![
+        (
+            "0.89.0",
+            vec![("2026-10-30", jour_arch(&ag(10, &[]))), ("2026-11-03", avec.clone())],
+        ),
+        ("0.89.1", vec![(T, avec)]),
+    ]);
+    assert!(a(&cles(&an), &k));
+}
+
+fn mesures_ecartees(an: &Analyse) -> (u64, usize) {
+    let d = Jetable::nouveau("resume-flotte");
+    let chemin = d.join("signaux.json");
+    let sortie = Sortie {
+        signaux: &chemin,
+        tickets: None,
+        noms: None,
+        arbre: None,
+    };
+    let signaux = produire(an, &sortie, &mut Comptes::default()).unwrap();
+    let lu: serde_json::Value = serde_json::from_slice(&std::fs::read(&chemin).unwrap()).unwrap();
+    let n = lu["resume"]["mesures_incoherentes"]
+        .as_u64()
+        .expect("compte des mesures écartées");
+    (n, signaux.len())
+}
+
+#[test]
+fn resume_proportions_impossibles() {
+    let gabarit = "gabarit|0123456789abcdef|echec|wmi";
+    let vue = "regle|LNX-MAJ-001|vue";
+    let manque = "regle|LNX-MAJ-001|non_verifies";
+    let bilan = |stats: &[(&str, u64, u64)]| {
+        mesures_ecartees(&analyse(vec![
+            ("0.89.0", vec![("2026-10-20", jour_arch(&ag(10, &[])))]),
+            ("0.89.1", vec![("2026-11-01", jour_arch(&ag(10, stats)))]),
+        ]))
+    };
+    assert_eq!(bilan(&[]), (0, 0));
+    assert_eq!(bilan(&[(vue, 0, 0)]), (0, 0));
+    assert_eq!(bilan(&[(gabarit, 11, 3)]), (1, 0));
+    assert_eq!(bilan(&[(gabarit, 10, 3)]), (0, 1));
+    // La régression et la couverture lisent le même taux pour cette famille.
+    assert_eq!(bilan(&[(vue, 5, 3), (manque, 6, 3)]), (1, 0));
+    assert_eq!(bilan(&[(vue, 5, 3), (manque, 6, 3), (gabarit, 11, 3)]), (2, 0));
+    assert_eq!(bilan(&[(vue, 5, 3), (manque, 6, 3), (gabarit, 10, 3)]), (1, 1));
+}
+
+#[test]
+fn resume_reference_incoherente() {
+    let avant = jour_arch(&ag(10, &[("taux|cause", 11, 3)]));
+    let apres = jour_arch(&ag(10, &[("taux|cause", 8, 3)]));
+    // Deux jours comparés au même ancien état. Aucun taux n'est tiré de cet état.
+    let an = analyse(vec![
+        ("0.89.0", vec![("2026-10-20", avant)]),
+        ("0.89.1", vec![("2026-10-31", apres.clone()), ("2026-11-01", apres)]),
+    ]);
+    assert_eq!(mesures_ecartees(&an), (1, 0));
+}
+
+#[test]
+fn resume_denominateur_incoherent() {
+    let a = ag(
+        10,
+        &[
+            ("regle|LNX-MAJ-001|vue", 11, 3),
+            ("regle|LNX-MAJ-001|non_verifies", 9, 3),
+        ],
+    );
+    let mut jour = jour_arch(&a);
+    jour.groupes.clear();
+    let an = analyse(vec![
+        ("0.89.0", vec![("2026-10-20", jour_arch(&ag(10, &[])))]),
+        ("0.89.1", vec![("2026-11-01", jour.clone()), ("2026-11-02", jour)]),
+    ]);
+    assert_eq!(
+        mesures_ecartees(&an),
+        (2, 0),
+        "un dénominateur par jour, même s'il sert à plusieurs mesures"
+    );
+}
+
+#[test]
 fn erreur_nouvelle_jamais_vue_avant_trois_sources_trois_reseaux() {
     let g = "0123456789abcdef";
     let cle = format!("gabarit|{g}|echec|wmi");
@@ -321,6 +446,7 @@ fn erreur_nouvelle_jamais_vue_avant_trois_sources_trois_reseaux() {
         ]))
     };
     assert!(a(&c(3, 3, &[]), &k));
+    assert!(!a(&c(11, 3, &[]), &k), "onze sources sur dix");
     assert!(!a(&c(2, 2, &[]), &k));
     assert!(!a(&c(3, 2, &[]), &k));
     let deja = format!("gabarit|{g}|plantage|autotest");
@@ -352,6 +478,49 @@ fn seule_la_semaine_compte_et_les_jours_se_fondent() {
     // Le 26 octobre est hors de la semaine (27 octobre – 2 novembre).
     assert_eq!(*jours, 2);
     assert_eq!(c.jour, j("2026-11-01"));
+}
+
+#[test]
+fn une_semaine_ne_prend_jamais_demain() {
+    let st = &[("regle|LNX-MAJ-001|vue", 10, 4), ("regle|LNX-MAJ-001|problemes", 9, 4)];
+    let jours = [
+        "2026-10-26",
+        "2026-10-27",
+        "2026-10-28",
+        "2026-10-29",
+        "2026-10-30",
+        "2026-10-31",
+        "2026-11-01",
+        T,
+        "2026-11-03",
+    ];
+    let an = analyse(vec![(
+        "0.89.1",
+        jours.into_iter().map(|d| (d, jour_arch(&ag(10, st)))).collect(),
+    )]);
+    let (signal, n) = evaluer(&an)
+        .into_iter()
+        .find(|(c, _)| c.cle() == "faux-positif:arch:LNX-MAJ-001:problemes")
+        .unwrap();
+    assert_eq!(n, 7);
+    assert_eq!(signal.jour, j(T));
+}
+
+#[test]
+fn le_resume_et_les_signaux_partagent_les_deux_bornes() {
+    let jf = jour_arch(&ag(10, &[]));
+    let an = analyse(vec![
+        ("0.88.0", vec![("2026-10-26", jf.clone())]),
+        ("0.89.0", vec![("2026-10-27", jf.clone()), ("2026-11-03", jf.clone())]),
+        ("0.89.1", vec![("2026-11-03", jf)]),
+    ]);
+    let r = resume(&an, &Comptes::default(), 0);
+    let vus: Vec<_> = r
+        .versions
+        .iter()
+        .map(|v| (v.version.as_str(), v.jour.as_str()))
+        .collect();
+    assert_eq!(vus, [("0.89.0", "2026-10-27")]);
 }
 
 // --- P1 : mêmes installations, installations anciennes -----------------------------------------------------------
@@ -399,6 +568,63 @@ fn faux_positif_demande_des_installations_anciennes() {
     let e = evaluer(&an);
     let s = e.iter().find(|(c, _)| c.cle() == k).expect("faux positif");
     assert_eq!(s.0.anciennes, Some(true));
+}
+
+#[test]
+fn un_sous_taux_ne_compte_que_les_installations_eligibles() {
+    let abandon = "outil|bilan|menu|abandonnes";
+    let lance = "outil|bilan|menu|lances";
+    let t = Taux {
+        sujet: "outil".into(),
+        mesure: "abandon",
+        regle: None,
+        num: abandon.into(),
+        den: Some(lance.into()),
+    };
+    let a = &[(abandon, 1)][..];
+    let l = &[(lance, 1)][..];
+    let mut voix = voix_p1(&[(1, "a", a), (2, "b", l), (3, "c", &[(abandon, 1), (lance, 1)])]);
+    // Même source que b, mais une autre installation sans lancement.
+    voix.get_mut(&src(2))
+        .unwrap()
+        .ajouter("large2", "d", &[(abandon.into(), 1)].into());
+    assert_eq!(voix[&src(1)].installations["a"][abandon], 1);
+    assert_eq!(voix[&src(2)].installations["b"][lance], 1);
+    let (num, den) = sous_taux(Some(&voix), &|_| true, &t);
+    assert_eq!((num, den), ([1, 1, 0], 2));
+}
+
+#[test]
+fn voir_les_deux_versions_ailleurs_ne_rend_pas_les_installations_communes() {
+    let avant = "2026-10-31";
+    let actuel = "2026-11-01";
+    let mut an = analyse(vec![
+        ("0.89.0", vec![(avant, jour_arch(&ag(10, &[("taux|plantage", 2, 2)])))]),
+        ("0.89.1", vec![(actuel, jour_arch(&ag(20, &[("taux|plantage", 5, 3)])))]),
+    ]);
+    // Le taux global ne double pas. Seules des installations communes sur ces deux journées
+    // pourraient suffire, avec 5/10 contre 2/10. Les deux ensembles sont ici disjoints.
+    for (version, jour, autre, decalage, n) in [("0.89.0", avant, "0.89.1", 0, 2), ("0.89.1", actuel, "0.89.0", 10, 5)]
+    {
+        let ids: Vec<_> = (0..10).map(|i| src(decalage + i)).collect();
+        let mut voix = Vec::new();
+        for (i, id) in ids.iter().enumerate() {
+            an.p1.noter(id, &v(version), j(jour));
+            an.p1.noter(id, &v(autre), j("2026-10-29"));
+            let st = if i < n { &[("taux|plantage", 1)][..] } else { &[][..] };
+            voix.push((u64::try_from(i).unwrap(), id.as_str(), st));
+        }
+        an.p1.voix.insert((v(version), jk(jour), "arch".into()), voix_p1(&voix));
+        // Les identifiants de l'autre famille ou d'un autre jour ne comptent pas.
+        an.p1
+            .voix
+            .insert((v(autre), jk("2026-10-29"), "arch".into()), voix_p1(&voix));
+        let hors_famille = if jour == avant { actuel } else { avant };
+        an.p1
+            .voix
+            .insert((v(autre), jk(hors_famille), "autre".into()), voix_p1(&voix));
+    }
+    assert!(!a(&cles(&an), "regression:arch:plantage:taux"));
 }
 
 #[test]
@@ -774,10 +1000,10 @@ fn une_arrivee_soudaine_se_dit_dans_le_resume() {
     }
     jours.push(("2026-11-01", jour_arch(&ag(40, &[]))));
     let an = analyse(vec![("0.89.1", jours)]);
-    let r = resume(&an, &Comptes::default());
+    let r = resume(&an, &Comptes::default(), 0);
     assert!(r.versions[0].arrivee_soudaine);
     let an = analyse(vec![("0.89.1", vec![("2026-11-01", jour_arch(&ag(5, &[])))])]);
-    assert!(!resume(&an, &Comptes::default()).versions[0].arrivee_soudaine);
+    assert!(!resume(&an, &Comptes::default(), 0).versions[0].arrivee_soudaine);
 }
 
 // --- Les corrections de la relecture -----------------------------------------------------------------------------

@@ -156,8 +156,8 @@ pub(super) fn juger_avec(etat: Option<&Etat>, notes: &[String], choix: &[(IdChoi
             CAT,
             Raison::Illisible("Get-MpPreference".into()),
             tr!(
-                "Impossible de vérifier les protections de Defender (règles ASR, protection réseau, PUA) : Defender n'a pas répondu.",
-                "Could not check Defender's protections (ASR rules, network protection, PUA): Defender did not answer."
+                "Impossible de vérifier les protections de Defender (règles ASR, protection réseau, PUA). La réponse manque, est incomplète ou se contredit.",
+                "Could not check Defender's protections (ASR rules, network protection, PUA). The response is missing, incomplete or inconsistent."
             ),
         )];
     };
@@ -322,6 +322,20 @@ mod tests {
         let c = juger(Some(&lu("mode|Passive Mode\nav|True\n")), &["defender_reseau".into()]);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].etat(), EtatConstat::SansObjet(Absence::Logiciel));
+    }
+
+    #[test]
+    fn des_blocages_regles_ne_compensent_pas_un_etat_incertain() {
+        for champs in [
+            "mode|\nav|\n",
+            "mode|Normal\nav|False\n",
+            "mode|Normal\nav|True\nasr|d4f940ab-401b-4efc-aadc-ad5f3c50688a|\n",
+        ] {
+            let e = lu(&format!("{champs}rtp|True\ncfa|0\nnp|1\npua|1\n{BASE}"));
+            let c = juger(Some(&e), &[]);
+            assert_eq!(c.len(), 1);
+            assert!(matches!(c[0].etat(), EtatConstat::NonVerifie(_)), "{champs:?}");
+        }
     }
 
     #[test]

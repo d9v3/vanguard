@@ -43,7 +43,7 @@ use std::path::{Path, PathBuf};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
-use crate::machine::{Constat, alerte, impossible, ok};
+use crate::machine::{Constat, alerte, impossible};
 use crate::modele::Echec;
 use crate::risk::Niveau;
 use crate::ui::*;
@@ -124,6 +124,7 @@ struct Manifeste {
 /// Ce qui a changé sur la clé depuis le manifeste.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Ecart {
+    /// Fichiers comparés sans écart détecté. La portée de la comparaison dépend de `etat` et de `images`.
     pub verifies: usize,
     pub nouveaux: Vec<String>,
     pub modifies: Vec<String>,
@@ -223,23 +224,12 @@ fn douteuse(reference: &Path) -> Option<Douteuse> {
     let ancienne = contenu
         .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o).ok())
         .and_then(|v| v.get("version_vanguard")?.as_str().map(str::to_string))
-        .filter(|v| plus_ancienne(v, env!("CARGO_PKG_VERSION")));
+        .filter(|v| crate::mise_a_jour::plus_ancienne_que(v, env!("CARGO_PKG_VERSION")));
     Some(Douteuse {
         raison,
         ancienne,
         prouvee,
     })
-}
-
-/// `a` est-elle une version plus ancienne que `b` (« 0.87.0 » avant « 0.88.0 ») ?
-fn plus_ancienne(a: &str, b: &str) -> bool {
-    let nombres = |v: &str| -> Vec<u64> {
-        v.split(['.', '+', '-'])
-            .take(3)
-            .filter_map(|n| n.parse().ok())
-            .collect()
-    };
-    nombres(a) < nombres(b)
 }
 
 /// L'identifiant du système de fichiers de la clé (UUID que le formatage lui donne, « 1A2B-3C4D » en exFAT), d'après
@@ -697,6 +687,19 @@ fn relever(racine: &Path, fichiers: Vec<(String, u64)>, gros: u64) -> Vec<Entree
         .collect()
 }
 
+fn verifier_empreintes(fichiers: &[Entree], gros: u64) -> Result<(), String> {
+    // Un petit fichier dont l'empreinte ne se prend pas (remplacé entre-temps par un lien ou un tube, illisible) ne
+    // part pas dans la référence sans elle : il y serait ensuite jugé sur sa seule taille.
+    if let Some(e) = fichiers.iter().find(|e| e.taille < gros && e.blake3.is_none()) {
+        return Err(trf!(
+            "{} : empreinte impossible (pas un simple fichier, ou illisible)",
+            "{}: fingerprint impossible (not a plain file, or unreadable)",
+            affichable(&e.chemin)
+        ));
+    }
+    Ok(())
+}
+
 /// `garder_differentes` faux (`--forcer`, l'auteur accepte la clé telle qu'elle est) : une image notée différente
 /// n'est plus suivie par son empreinte d'avant (sa taille seulement, jusqu'à ce qu'images-cle.sh la repose ou la
 /// relise) ; sinon elle resterait « modifiée » pour toujours, et la clé refusée.
@@ -716,15 +719,7 @@ fn ecrire_dans(racine: &Path, reference: &Path, gros: u64, garder_differentes: b
         ));
     }
     let mut fichiers = relever(racine, releve.fichiers, gros);
-    // Un petit fichier dont l'empreinte ne se prend pas (remplacé entre-temps par un lien ou un tube, illisible) ne
-    // part pas dans la référence sans elle : il y serait ensuite jugé sur sa seule taille.
-    if let Some(e) = fichiers.iter().find(|e| e.taille < gros && e.blake3.is_none()) {
-        return Err(trf!(
-            "{} : empreinte impossible (pas un simple fichier, ou illisible)",
-            "{}: fingerprint impossible (not a plain file, or unreadable)",
-            e.chemin
-        ));
-    }
+    verifier_empreintes(&fichiers, gros)?;
     let mut incidents = Vec::new();
     if let Ok(avant) = lire(reference) {
         garder_empreintes(&mut fichiers, &avant.fichiers);
@@ -845,6 +840,7 @@ fn rafraichir_images_dans(
         })
         .collect::<Vec<_>>();
     m.fichiers.extend(en_attente);
+    verifier_empreintes(&m.fichiers, gros).map_err(std::io::Error::other)?;
     m.fichiers.sort_by(|a, b| a.chemin.cmp(&b.chemin));
     m.date = maintenant();
     enregistrer(reference, &m)?;
@@ -922,17 +918,22 @@ fn comparer_avec(racine: &Path, manifeste: &Manifeste, gros: u64) -> Ecart {
         match manifeste.fichiers.iter().find(|e| e.chemin == *chemin) {
             None => ecart.nouveaux.push(chemin.clone()),
             Some(attendu) => {
-                let pareil = !attendu.differente
-                    && attendu.taille == *taille
-                    && match &attendu.blake3 {
-                        Some(h) if *taille < gros => empreinte(&racine.join(chemin)).as_deref() == Some(h.as_str()),
-                        _ => true,
-                    };
-                if pareil {
-                    ecart.verifies = ecart.verifies.saturating_add(1);
-                } else {
+                if attendu.differente || attendu.taille != *taille {
                     ecart.modifies.push(chemin.clone());
+                    continue;
                 }
+                if *taille < gros {
+                    // Un ancien rafraîchissement pouvait enregistrer un menu sans empreinte.
+                    let Some((avant, lu)) = attendu.blake3.as_ref().zip(empreinte(&racine.join(chemin))) else {
+                        ecart.illisibles.push(chemin.clone());
+                        continue;
+                    };
+                    if *avant != lu {
+                        ecart.modifies.push(chemin.clone());
+                        continue;
+                    }
+                }
+                ecart.verifies = ecart.verifies.saturating_add(1);
             }
         }
     }
@@ -951,7 +952,8 @@ fn comparer_avec(racine: &Path, manifeste: &Manifeste, gros: u64) -> Ecart {
             }
         }
     }
-    ecart.illisibles = illisibles;
+    ecart.illisibles.extend(illisibles);
+    ecart.illisibles.sort();
     ecart
 }
 
@@ -965,7 +967,7 @@ pub fn comparer(racine: &Path) -> Result<Ecart, String> {
 /// Avant que le déploiement n'écrive quoi que ce soit sur la clé `racine` (`vanguard deploiement comparer-cle`) :
 /// elle doit être exactement sa référence (`reprise`, après un déploiement arrêté en route : ce que le déploiement pose
 /// lui-même et qui diffère est retiré de la clé, `retirer_le_suspens`, si rien d'autre ne diffère). `Ok` : le nombre de
-/// fichiers vérifiés, et ce qui n'a pas été vu des images. Sinon le code de sortie et ce qu'il faut dire : 2, la clé a
+/// fichiers comparés, et les limites du contrôle. Sinon le code de sortie et ce qu'il faut dire : 2, la clé a
 /// changé (l'écart) ; 3, pas de référence pour elle ici.
 pub(crate) fn avant_deploiement(racine: &Path, reprise: bool) -> Result<(usize, images::Etat), (i32, String)> {
     let base = crate::socle::dossier_local();
@@ -1160,6 +1162,22 @@ fn resume_ecart(ecart: &Ecart) -> String {
     resume(&tous, 5, ", ")
 }
 
+fn resume_sans_changement(ecart: &Ecart) -> String {
+    if ecart.images {
+        trf!(
+            "Clé VANGUARD, aucun écart détecté sur {} fichiers comparés. La vérification inclut le menu Ventoy et exclut les données.",
+            "VANGUARD key, no differences detected in {} files compared. The check includes the Ventoy menu and excludes data.",
+            ecart.verifies
+        )
+    } else {
+        trf!(
+            "Clé VANGUARD, aucun écart détecté sur {} fichiers comparés. Cette ancienne référence exclut les données, les images ISO et le menu Ventoy. Redéployez la clé pour inclure les images et le menu.",
+            "VANGUARD key, no differences detected in {} files compared. This older reference excludes data, ISO images and the Ventoy menu. Redeploy the key to include images and the menu.",
+            ecart.verifies
+        )
+    }
+}
+
 /// Au bilan, chez le propriétaire (la référence existe) avec la clé branchée.
 pub fn constat() -> Option<Constat> {
     let cle = crate::reseau::cle_usb()?;
@@ -1179,22 +1197,8 @@ pub fn constat() -> Option<Constat> {
     }
     Some(match comparer(&cle) {
         Err(e) => impossible(CAT, &trf!("manifeste de la clé illisible : {e}", "key manifest unreadable: {e}")),
-        Ok(ecart) if ecart.vide() && ecart.images => {
-            let sans_changement = trf!(
-                "La clé VANGUARD n'a pas changé depuis son écriture ({} fichiers vérifiés, menu Ventoy compris ; données mises à part).",
-                "The VANGUARD key has not changed since it was written ({} files checked, Ventoy menu included; data aside).",
-                ecart.verifies
-            );
-            ecart.etat.constat(CAT, sans_changement)
-        }
-        Ok(ecart) if ecart.vide() => ok(
-            CAT,
-            trf!(
-                "La clé VANGUARD n'a pas changé depuis son écriture ({} fichiers vérifiés ; données, images ISO et menu Ventoy mis à part : redéployez-la pour qu'ils le soient).",
-                "The VANGUARD key has not changed since it was written ({} files checked; data, ISO images and Ventoy menu aside: redeploy it so they are).",
-                ecart.verifies
-            ),
-        ),
+        Ok(ecart) if ecart.vide() && ecart.images => ecart.etat.constat(CAT, resume_sans_changement(&ecart)),
+        Ok(ecart) if ecart.vide() => impossible(CAT, &resume_sans_changement(&ecart)),
         Ok(ecart) if ecart.seulement_illisibles() => impossible(
             CAT,
             &trf!(
@@ -1366,6 +1370,8 @@ pub(crate) enum Comparaison {
     HorsDeChezLeProprietaire,
     /// Le programme est celui du manifeste écrit à cette date.
     Identique(String),
+    /// La référence ou la lecture du programme ne fournit pas d'empreinte.
+    Incomparable,
     /// Il en diffère : ce n'est pas le programme posé sur la clé.
     Differe(String),
     /// Le manifeste ne le nomme pas.
@@ -1389,12 +1395,26 @@ pub(crate) fn comparer_au_manifeste(exe: &Path) -> Option<Comparaison> {
         // chez lui », c'est une clé à redéployer avant de s'en servir.
         Err(()) if a_des_references(&base) => Comparaison::SansSaReference,
         Err(()) => Comparaison::HorsDeChezLeProprietaire,
-        Ok(m) => match m.fichiers.iter().find(|e| e.chemin == relatif) {
-            Some(e) if e.blake3.is_some() && e.blake3 == empreinte(exe) => Comparaison::Identique(m.date),
-            Some(_) => Comparaison::Differe(m.date),
-            None => Comparaison::Absent,
-        },
+        Ok(m) => comparer_programme(exe, &relatif, m),
     })
+}
+
+fn comparer_programme(exe: &Path, relatif: &str, m: Manifeste) -> Comparaison {
+    let Some(e) = m.fichiers.iter().find(|e| e.chemin == relatif) else {
+        return Comparaison::Absent;
+    };
+    match (&e.blake3, empreinte(exe)) {
+        (Some(a), Some(b)) if *a == b => Comparaison::Identique(m.date),
+        (Some(_), Some(_)) => Comparaison::Differe(m.date),
+        _ => Comparaison::Incomparable,
+    }
+}
+
+fn comparaison_impossible() -> &'static str {
+    tr!(
+        "Comparaison impossible. L’empreinte manque dans le manifeste de la clé ou le programme ne peut pas être lu en entier. Ne l’utilisez pas avant de l’avoir vérifié.",
+        "Cannot compare. The key manifest lacks a checksum or the program could not be read in full. Do not use it until you have verified it."
+    )
 }
 
 /// « vanguard verifier-moi » : version, date, empreinte SHA-256, et le manifeste sur la clé du propriétaire ; après
@@ -1476,6 +1496,7 @@ pub fn verifier_moi(autre: Option<&Path>) {
             "  {VERT}✔{RESET} Identical to the key manifest written on {}.",
             date
         ),
+        Some(Comparaison::Incomparable) => println!("  ⚠ {}", comparaison_impossible()),
         Some(Comparaison::Differe(date)) => trp!(
             "  ✖ DIFFÈRE du manifeste écrit le {} : ce n'est pas le programme posé sur la clé. Réécrivez la clé (outils/deployer.sh) avant de vous en servir.",
             "  ✖ DIFFERS from the manifest written on {}: this is not the program put on the key. Rewrite the key (outils/deployer.sh) before using it.",
@@ -1710,11 +1731,12 @@ pub fn commande(ecrire_dossier: Option<&Path>, forcer: bool, accepter: bool, ima
             "  ✖ No readable reference on this computer ({e}): the manifest is written at deployment, on the owner's computer."
         ),
         Ok(ecart) if ecart.vide() => {
-            trp!(
-                "  {VERT}✔{RESET} La clé n'a pas changé depuis son écriture ({} fichiers vérifiés).",
-                "  {VERT}✔{RESET} The key has not changed since it was written ({} files checked).",
-                ecart.verifies
-            );
+            let resume = resume_sans_changement(&ecart);
+            if ecart.images && ecart.etat.complet() {
+                println!("  {VERT}✔{RESET} {resume}");
+            } else {
+                println!("  ⚠ {resume}");
+            }
             for ligne in ecart.etat.lignes() {
                 println!("  · {ligne}");
             }
@@ -1731,8 +1753,8 @@ pub fn commande(ecrire_dossier: Option<&Path>, forcer: bool, accepter: bool, ima
                 }
             }
             trp!(
-                "  {} fichiers inchangés. Regardez ces fichiers avant de vous en servir ; voulus : outils/deployer.sh --accepter-cle.",
-                "  {} files unchanged. Look at these files before using it; intended: outils/deployer.sh --accepter-cle.",
+                "  {} fichiers comparés sans écart détecté. Vérifiez les écarts avant usage. Si vous les avez voulus, utilisez outils/deployer.sh --accepter-cle.",
+                "  {} files compared with no differences detected. Check the differences before use. If you intended them, use outils/deployer.sh --accepter-cle.",
                 ecart.verifies
             );
         }
@@ -1927,6 +1949,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(&racine);
     }
 
+    /// Les noms et tailles se lisent encore quand le contenu est interdit. Ne pas remplacer
+    /// l'ancienne référence par une comparaison limitée à la taille.
+    #[cfg(unix)]
+    #[test]
+    fn rafraichissement_refuse_sans_empreinte() {
+        use std::os::unix::fs::PermissionsExt;
+        for chemin in ["ventoy/ventoy.json", "ISO/petite.iso"] {
+            let racine = crate::essais::Jetable::nouveau("actualisation");
+            let base = crate::essais::Jetable::nouveau("actualisation-ref");
+            let reference = base.join("ref.json");
+            let fichier = racine.join(chemin);
+            std::fs::create_dir_all(fichier.parent().unwrap()).unwrap();
+            std::fs::write(&fichier, b"avant").unwrap();
+            ecrire_dans(&racine, &reference, 10, true).unwrap();
+            let avant = std::fs::read(&reference).unwrap();
+            std::fs::write(&fichier, b"apres").unwrap();
+            std::fs::set_permissions(&fichier, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let acces = std::fs::File::open(&fichier);
+            if acces.is_ok() {
+                return crate::essais::saute("le compte peut lire un fichier sans droit de lecture");
+            }
+            assert_eq!(acces.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+            assert_eq!(parcourir(&racine, true).fichiers, [(chemin.to_string(), 5)]);
+            let ecart = comparer_avec(&racine, &lire(&reference).unwrap(), 10);
+            assert!(ecart.seulement_illisibles() && ecart.verifies == 0);
+            assert_eq!(ecart.illisibles, [chemin]);
+            let nouvelles = [("petite.iso".to_string(), None)];
+            let resultat = rafraichir_images_dans(&racine, &reference, &nouvelles, 10);
+            std::fs::set_permissions(&fichier, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(resultat.unwrap_err().to_string().contains(chemin));
+            assert_eq!(std::fs::read(&reference).unwrap(), avant);
+            assert_eq!(
+                comparer_avec(&racine, &lire(&reference).unwrap(), 10).modifies,
+                [chemin]
+            );
+            rafraichir_images_dans(&racine, &reference, &nouvelles, 10).unwrap();
+            assert!(comparer_avec(&racine, &lire(&reference).unwrap(), 10).vide());
+        }
+    }
+
+    #[test]
+    fn ancienne_reference_sans_empreinte_ne_verifie_pas_le_menu() {
+        let racine = crate::essais::Jetable::nouveau("ancienne-empreinte");
+        let base = crate::essais::Jetable::nouveau("ancienne-empreinte-ref");
+        let reference = base.join("ref.json");
+        let menu = "ventoy/ventoy.json";
+        std::fs::create_dir_all(racine.join("ventoy")).unwrap();
+        std::fs::write(racine.join(menu), b"avant").unwrap();
+        ecrire_dans(&racine, &reference, 10, true).unwrap();
+        let mut m = lire(&reference).unwrap();
+        m.fichiers[0].blake3 = None;
+        std::fs::write(racine.join(menu), b"apres").unwrap();
+        let ecart = comparer_avec(&racine, &m, 10);
+        assert_eq!(ecart.verifies, 0);
+        assert!(ecart.seulement_illisibles());
+        assert_eq!(ecart.illisibles, [menu]);
+        assert!(comparer_avant_deploiement(&racine, &m, true, 10).is_err());
+        assert_eq!(std::fs::read(racine.join(menu)).unwrap(), b"apres");
+    }
+
     #[test]
     fn menu_ventoy_et_images_dans_le_manifeste() {
         let racine = dossier_jetable("ventoy");
@@ -2082,6 +2164,8 @@ mod tests {
         let ecart = comparer_avec(&racine, &m, 10);
         assert!(ecart.vide() && ecart.images, "{ecart:?}");
         assert_eq!(ecart.verifies, 4);
+        assert!(!ecart.etat.constat("x", String::new()).verifie);
+        assert!(ecart.etat.lignes().iter().any(|s| s.contains("ISO") && s.contains('1')));
 
         // La clé revient : un autorun planté, le programme remplacé (même taille), le guide disparu, les données
         // changées (normal), une image plantée, le gros fichier changé à taille égale (pas vu : dit dans la doc).
@@ -2458,7 +2542,19 @@ mod tests {
         // elle ne défait jamais le fait prouvé par le sceau (élevé et vérifié).
         assert!(c.message.contains("0.80.0"), "{}", c.message);
         assert_eq!((c.probleme, c.verifie), (Some(Niveau::Eleve), true), "{}", c.message);
-        assert!(plus_ancienne("0.87.0", "0.88.0") && !plus_ancienne("0.88.0", "0.88.0"));
+        assert!(
+            crate::mise_a_jour::plus_ancienne_que("0.87.0", "0.88.0")
+                && !crate::mise_a_jour::plus_ancienne_que("0.88.0", "0.88.0")
+        );
+        for version in ["inconnue", "0.8", "0..1", "0.1.0.2", "0.3.a", "0.2.0+texte"] {
+            v["version_vanguard"] = version.into();
+            std::fs::write(&reference, serde_json::to_vec(&v).unwrap()).unwrap();
+            let d = douteuse(&reference).unwrap();
+            assert!(d.ancienne.is_none(), "{version}");
+            let c = reference_douteuse(&d);
+            // La version n'est pas crue, mais le remplacement de la référence est prouvé.
+            assert!(d.prouvee && c.verifie && c.probleme == Some(Niveau::Eleve), "{version}");
+        }
         let _ = std::fs::remove_dir_all(&racine);
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -2509,6 +2605,41 @@ mod tests {
         assert!(!c.verifie, "{}", c.message);
         let _ = std::fs::remove_dir_all(&base);
         let _ = std::fs::remove_dir_all(&racine);
+    }
+
+    #[test]
+    fn comparaison_du_programme_exige_deux_empreintes() {
+        let racine = crate::essais::Jetable::nouveau("programme-cle");
+        let base = crate::essais::Jetable::nouveau("programme-ref");
+        let fichier = racine.join("programme");
+        let reference = base.join("ref.json");
+        std::fs::write(&fichier, b"avant").unwrap();
+        ecrire_dans(&racine, &reference, GROS, true).unwrap();
+        let manifeste = || lire(&reference).unwrap();
+        let comparer = |m| comparer_programme(&fichier, "programme", m);
+        assert!(matches!(comparer(manifeste()), Comparaison::Identique(_)));
+        let mut incomplet = manifeste();
+        incomplet.fichiers[0].blake3 = None;
+        assert_eq!(comparer(incomplet), Comparaison::Incomparable);
+        std::fs::write(&fichier, b"apres").unwrap();
+        assert!(matches!(comparer(manifeste()), Comparaison::Differe(_)));
+        std::fs::remove_file(&fichier).unwrap();
+        assert_eq!(comparer(manifeste()), Comparaison::Incomparable);
+        assert_eq!(comparer_programme(&fichier, "autre", manifeste()), Comparaison::Absent);
+    }
+
+    #[test]
+    fn portee_des_deux_references() {
+        for images in [false, true] {
+            let ecart = Ecart {
+                images,
+                verifies: 17,
+                ..Ecart::default()
+            };
+            let dit = resume_sans_changement(&ecart);
+            assert_eq!(dit.contains("ISO"), !images);
+            assert!(dit.contains("17") && dit.contains("Ventoy"));
+        }
     }
 
     #[test]

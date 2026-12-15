@@ -248,6 +248,8 @@ pub(crate) enum Raison {
     Methode(u16),
     /// Plus grand que la borne d'un fichier ou d'une partie : le reste n'est pas lu.
     TropGros,
+    /// Le lecteur a atteint la limite du calcul de l'entropie des sections PE.
+    LimiteEntropiePe,
     Profondeur,
     TropDeParties,
     /// Les octets produits en tout ont atteint leur borne.

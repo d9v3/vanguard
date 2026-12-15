@@ -290,6 +290,13 @@ fn catalogue_et_age(coupure: Option<&str>) -> Result<Lu, Indisponible<Echec>> {
     catalogue_par(demande(), LIEU, FRAICHE, coupure, crate::cache::maintenant_signe())
 }
 
+fn manque(meme_hors_ligne: bool, phrase: String) -> Indisponible<Echec> {
+    Indisponible {
+        raison: Echec::echoue(LECTURE, phrase),
+        meme_hors_ligne,
+    }
+}
+
 /// `catalogue_et_age`, la demande, le lieu de la copie, l'âge où elle se redemande et l'heure donnés (les essais : un
 /// serveur local, un dossier jetable, une copie redemandée à chaque passe).
 fn catalogue_par(
@@ -300,11 +307,6 @@ fn catalogue_par(
     maintenant: i64,
 ) -> Result<Lu, Indisponible<Echec>> {
     use crate::protection::abuse_ch::Echec as Liste;
-    // Pas de copie, ou une copie seulement vieille : le réseau coupé l'explique. Le reste, non (`Indisponible`).
-    let manque = |meme_hors_ligne: bool, phrase: String| Indisponible {
-        raison: Echec::echoue(LECTURE, phrase),
-        meme_hors_ligne,
-    };
     let ((octets, age), refus) = match coupure {
         None => {
             let liste = crate::cache::liste_gardee(demande, lieu, fraiche, |o| analyser(o).is_some(), &GARDE);
@@ -337,21 +339,32 @@ fn catalogue_par(
             }
         },
     };
+    lire_copie(&octets, age, refus, maintenant)
+}
+
+fn lire_copie(
+    octets: &[u8],
+    age: Duration,
+    refus: Option<Invraisemblance>,
+    maintenant: i64,
+) -> Result<Lu, Indisponible<Echec>> {
+    // Le réseau coupé peut expliquer une copie périmée, jamais le refus
+    // d'une nouvelle liste. Le bilan d'Arch se fie à cette distinction.
+    let indisponible = |autre_cause: bool, raison: String| {
+        let Some(i) = refus else {
+            return manque(autre_cause, raison);
+        };
+        manque(true, trf!("{raison} ({})", "{raison} ({})", i.texte()))
+    };
     if age > TROP_VIEILLE {
         let vieille = tr!(
             "copie de plus d'un mois, rafraîchissement impossible",
             "copy more than a month old, could not refresh it"
         );
-        return Err(manque(
-            false,
-            match refus {
-                Some(i) => trf!("{vieille} ({})", "{vieille} ({})", i.texte()),
-                None => vieille.to_string(),
-            },
-        ));
+        return Err(indisponible(false, vieille.to_string()));
     }
     // L'âge de la liste chez la CISA ; une date au-delà de la marge d'horloge ne vaut rien (`None`, dit).
-    let age_source = date_de(&octets)
+    let age_source = date_de(octets)
         .filter(|d| *d <= crate::cache::limite_du_futur(maintenant))
         .map(|d| Duration::from_secs(u64::try_from(maintenant.saturating_sub(d)).unwrap_or(0)));
     // Une liste que la CISA n'a pas republiée depuis plus d'un mois, même copiée hier : comme une copie d'un mois.
@@ -360,7 +373,7 @@ fn catalogue_par(
     if let Some(a) = age_source.filter(|a| *a > TROP_VIEILLE) {
         let a_la_prise = a.saturating_sub(age);
         let figee = a_la_prise > SOURCE_FIGEE;
-        return Err(manque(
+        return Err(indisponible(
             figee,
             if figee {
                 figee_a_la_prise(a_la_prise)
@@ -373,7 +386,7 @@ fn catalogue_par(
             },
         ));
     }
-    analyser(&octets)
+    analyser(octets)
         .map(|failles| Lu {
             failles,
             age,
@@ -381,7 +394,7 @@ fn catalogue_par(
             refus,
         })
         .ok_or_else(|| {
-            manque(
+            indisponible(
                 true,
                 tr!(
                     "catalogue illisible (page d'un portail Wi-Fi ?)",
@@ -474,14 +487,13 @@ fn cve_de(e: &serde_json::Value) -> Option<String> {
     super::epss::cve_stricte(e["cveID"].as_str()?)
 }
 
-/// `dateReleased` (horodatage ISO 8601) en secondes depuis 1970 : la date à laquelle la CISA a publié la liste.
+/// Garder le jour civil de la publication pour comparer les dates d'ajout.
+fn publication(v: &serde_json::Value) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    chrono::DateTime::parse_from_rfc3339(v.get("dateReleased")?.as_str()?.trim()).ok()
+}
+
 fn date_de(octets: &[u8]) -> Option<i64> {
-    let v: serde_json::Value = serde_json::from_slice(octets).ok()?;
-    Some(
-        chrono::DateTime::parse_from_rfc3339(v.get("dateReleased")?.as_str()?.trim())
-            .ok()?
-            .timestamp(),
-    )
+    Some(publication(&serde_json::from_slice(octets).ok()?)?.timestamp())
 }
 
 /// La mesure du catalogue pour sa garde (`GARDE`) : `dateReleased` en secondes (`date_de`), et le nombre de CVE
@@ -490,11 +502,17 @@ fn date_de(octets: &[u8]) -> Option<i64> {
 /// une liste amputée), n'est pas crue.
 pub(crate) fn mesurer(octets: &[u8]) -> Option<Mesure> {
     let v: serde_json::Value = serde_json::from_slice(octets).ok()?;
-    let date = date_de(octets)?;
-    let cves = entrees(&v)?
-        .iter()
-        .map(cve_de)
-        .collect::<Option<std::collections::HashSet<String>>>()?;
+    let date = publication(&v)?.timestamp();
+    let mut cves = std::collections::HashMap::new();
+    for e in entrees(&v)? {
+        // Un doublon exact ne compte qu'une fois. Deux versions différentes
+        // de la même fiche ne doivent pas être départagées par leur ordre.
+        if let Some(avant) = cves.insert(cve_de(e)?, e)
+            && avant != e
+        {
+            return None;
+        }
+    }
     let distinctes = u64::try_from(cves.len()).ok()?;
     (v.get("count")?.as_u64()? == distinctes).then_some(Mesure {
         date,
@@ -508,14 +526,19 @@ pub(crate) fn analyser(octets: &[u8]) -> Option<Vec<Exploitee>> {
     let v: serde_json::Value = serde_json::from_slice(octets).ok()?;
     let texte =
         |e: &serde_json::Value, champ: &str| crate::ui::affichable(e[champ].as_str().unwrap_or_default().trim());
+    let publiee = publication(&v).map(|d| d.date_naive());
+    let mut vues = std::collections::HashSet::new();
     let liste: Vec<Exploitee> = entrees(&v)?
         .iter()
+        .filter(|e| vues.insert(*e))
         .filter_map(|e| {
             Some(Exploitee {
                 cve: cve_de(e)?,
                 ajoutee: e["dateAdded"]
                     .as_str()
-                    .and_then(|d| NaiveDate::parse_from_str(d.get(..10)?, "%Y-%m-%d").ok()),
+                    .filter(|d| d.len() == 10)
+                    .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+                    .filter(|d| publiee.is_none_or(|p| *d <= p)),
                 editeur: texte(e, "vendorProject"),
                 produit: texte(e, "product"),
                 nom: texte(e, "vulnerabilityName"),
@@ -526,24 +549,65 @@ pub(crate) fn analyser(octets: &[u8]) -> Option<Vec<Exploitee>> {
     (!liste.is_empty()).then_some(liste)
 }
 
-/// Les failles ajoutées au catalogue depuis `depuis`, les plus récentes d'abord ; celles de `ici` (les CVE des
-/// logiciels de cet ordinateur, quand on les connaît) en tête.
-fn recentes<'a>(
+struct Ajouts<'a> {
+    /// Les ajouts récents et les correspondances locales impossibles à dater.
+    liste: Vec<&'a Exploitee>,
+    recents: usize,
+    reserve: Option<String>,
+}
+
+impl Exploitee {
+    fn jour(&self, aujourd_hui: NaiveDate) -> Option<NaiveDate> {
+        self.ajoutee.filter(|d| *d <= aujourd_hui)
+    }
+
+    fn date_affichee(&self, aujourd_hui: NaiveDate) -> String {
+        self.jour(aujourd_hui).map_or_else(
+            || tr!("date d'ajout inconnue", "date added unknown").to_string(),
+            |d| d.to_string(),
+        )
+    }
+}
+
+/// Une date inconnue empêche de situer l'ajout dans la période. Une faille
+/// reconnue sur cet ordinateur reste critique même sans cette date.
+fn ajouts<'a>(
     catalogue: &'a [Exploitee],
     depuis: NaiveDate,
+    aujourd_hui: NaiveDate,
     ici: &std::collections::HashSet<String>,
-) -> Vec<&'a Exploitee> {
-    let mut v: Vec<&Exploitee> = catalogue
-        .iter()
-        .filter(|e| e.ajoutee.is_some_and(|d| d >= depuis))
-        .collect();
-    v.sort_by(|a, b| {
+) -> Ajouts<'a> {
+    let mut liste = Vec::new();
+    let mut inconnues = 0usize;
+    let mut recents = 0usize;
+    for e in catalogue {
+        match e.jour(aujourd_hui) {
+            Some(d) if d < depuis => continue,
+            Some(_) => recents = recents.saturating_add(1),
+            None => {
+                inconnues = inconnues.saturating_add(1);
+                if !ici.contains(&e.cve) {
+                    continue;
+                }
+            }
+        }
+        liste.push(e);
+    }
+    liste.sort_by(|a, b| {
         ici.contains(&b.cve)
             .cmp(&ici.contains(&a.cve))
-            .then(b.ajoutee.cmp(&a.ajoutee))
+            .then_with(|| b.jour(aujourd_hui).cmp(&a.jour(aujourd_hui)))
             .then(a.cve.cmp(&b.cve))
     });
-    v
+    let reserve = (inconnues > 0).then(|| trf!(
+        "La date d'ajout manque ou est incohérente pour {inconnues} fiche(s). Le total de la période est incertain",
+        "The date added is missing or inconsistent for {inconnues} record(s). The total for this period is uncertain"
+    ));
+    Ajouts {
+        liste,
+        recents,
+        reserve,
+    }
 }
 
 /// Les notes EPSS de l'écran, chacune une phrase finie (jamais « ?. ») : les failles d'ici probables hors catalogue,
@@ -576,7 +640,8 @@ pub fn ecran(jours: u32) {
             return;
         }
     };
-    let depuis = depuis(chrono::Local::now().date_naive(), jours);
+    let aujourd_hui = chrono::Local::now().date_naive();
+    let depuis = depuis(aujourd_hui, jours);
     let lu_ici = cves_ici();
     let vide = std::collections::HashSet::new();
     // Les CVE d'ici, avec ce qui les nuance : jamais une liste sans ✖ qui laisserait croire « rien ne touche ».
@@ -585,16 +650,20 @@ pub fn ecran(jours: u32) {
         Err(raison) if cfg!(target_os = "linux") => (None, vec![raison.to_string()]),
         Err(_) => (None, Vec::new()),
     };
-    let liste = recentes(&lu.failles, depuis, ici.as_ref().unwrap_or(&vide));
+    let Ajouts {
+        liste,
+        recents,
+        reserve,
+    } = ajouts(&lu.failles, depuis, aujourd_hui, ici.as_ref().unwrap_or(&vide));
     println!();
     trp!(
         "  {GRAS}Failles exploitées ajoutées au catalogue de la CISA ces {jours} derniers jours : {}{RESET}",
         "  {GRAS}Exploited flaws added to CISA's catalog in the last {jours} days: {}{RESET}",
-        liste.len()
+        recents
     );
     // Jamais un compte muet : une copie pas rafraîchie, la liste reçue refusée (rejouée, amputée ?) ou une liste
     // figée chez la CISA se disent avant la liste, comme dans le résultat (`reserves`).
-    for note in reserves(&lu) {
+    for note in reserves(&lu).into_iter().chain(reserve) {
         afficher_aligne("  ", &format!("⚠ {note}."), 2, couleur(crate::risk::Niveau::Moyen));
     }
     for note in &notes_ici {
@@ -614,7 +683,7 @@ pub fn ecran(jours: u32) {
     }
     println!();
     for e in &liste {
-        let date = e.ajoutee.map_or_else(String::new, |d| d.to_string());
+        let date = e.date_affichee(aujourd_hui);
         let touche = ici.as_ref().is_some_and(|i| i.contains(&e.cve));
         let marque = if touche {
             format!("{}✖{RESET} ", couleur(crate::risk::Niveau::Critique))
@@ -658,6 +727,59 @@ pub fn ecran(jours: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn periode_et_alertes_non_datees() {
+        let corps = br#"{"vulnerabilities":[
+            {"cveID":"CVE-2026-0001","dateAdded":"2026-11-03"},
+            {"cveID":"CVE-2026-0002","dateAdded":"2026-11-02"},
+            {"cveID":"CVE-2026-0003","dateAdded":"2026-11-11"},
+            {"cveID":"CVE-2026-0004"},
+            {"cveID":"CVE-2026-0005","dateAdded":"2026-11-10"}]}"#;
+        let cat = analyser(corps).unwrap();
+        let jour = NaiveDate::from_ymd_opt(2026, 11, 10).unwrap();
+        let ici = ["CVE-2026-0003".to_string()].into();
+        let choix = ajouts(&cat, depuis(jour, 7), jour, &ici);
+        assert_eq!(choix.recents, 2);
+        assert_eq!(choix.liste.len(), 3);
+        assert_eq!(choix.liste[0].cve, "CVE-2026-0003");
+        assert_eq!(
+            choix.liste[0].date_affichee(jour),
+            tr!("date d'ajout inconnue", "date added unknown")
+        );
+        assert_eq!(choix.liste[1].date_affichee(jour), "2026-11-10");
+        assert_eq!(choix.liste[2].date_affichee(jour), "2026-11-03");
+        assert!(choix.reserve.unwrap().contains(" 2 "));
+    }
+
+    #[test]
+    fn dates_apres_publication_ou_mal_formees() {
+        let corps = br#"{"dateReleased":"2026-11-10T08:30:00Z","vulnerabilities":[
+            {"cveID":"CVE-2026-0001","dateAdded":"2026-11-10"},
+            {"cveID":"CVE-2026-0002","dateAdded":"2026-11-11"},
+            {"cveID":"CVE-2026-0003","dateAdded":"2026-11-10x"}]}"#;
+        let lues = analyser(corps).unwrap();
+        assert_eq!(lues.len(), 3);
+        assert_eq!(lues[0].ajoutee, NaiveDate::from_ymd_opt(2026, 11, 10));
+        assert_eq!(lues[1].ajoutee, None);
+        assert_eq!(lues[2].ajoutee, None);
+    }
+
+    #[test]
+    fn doublons_dans_le_total() {
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&catalogue_invente(1000, Some(1000), Some(DATE))).unwrap();
+        let doublon = v["vulnerabilities"][0].clone();
+        v["vulnerabilities"].as_array_mut().unwrap().push(doublon);
+        let octets = serde_json::to_vec(&v).unwrap();
+        assert_eq!(mesurer(&octets).unwrap().entrees, 1000);
+        let liste = analyser(&octets).unwrap();
+        assert_eq!(liste.len(), 1000);
+        // Deux fiches contradictoires pour la même CVE ne doivent pas
+        // remplacer le catalogue gardé.
+        v["vulnerabilities"][1000]["dateAdded"] = "2026-02-03".into();
+        assert!(mesurer(&serde_json::to_vec(&v).unwrap()).is_none());
+    }
 
     #[test]
     fn catalogue_lu() {
@@ -706,7 +828,7 @@ mod tests {
     /// Un catalogue inventé de `n` entrées, avec son `count` et sa `dateReleased` quand on les donne.
     fn catalogue_invente(n: u64, count: Option<u64>, date: Option<&str>) -> Vec<u8> {
         let failles: Vec<serde_json::Value> = (0..n)
-            .map(|i| serde_json::json!({"cveID": format!("CVE-2099-{:05}", i), "dateAdded": "2099-01-02"}))
+            .map(|i| serde_json::json!({"cveID": format!("CVE-2099-{:05}", i), "dateAdded": "2026-01-02"}))
             .collect();
         let mut v = serde_json::json!({"title": "Catalogue d'essai", "vulnerabilities": failles});
         if let Some(c) = count {
@@ -774,22 +896,10 @@ mod tests {
     /// refusé et la copie d'avant sert ; un catalogue au `count` faux aussi.
     #[test]
     fn catalogue_rejoue_refuse() {
-        use std::io::{Read, Write};
         let lieu = ("essai-kev-garde", "kev.json");
         let _ = std::fs::remove_dir_all(crate::socle::dossier_local().join(lieu.0));
         let recu = |corps: Vec<u8>| {
-            let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let adresse = format!("http://{}/kev.json", ecoute.local_addr().unwrap());
-            let fil = std::thread::spawn(move || {
-                let (mut prise, _) = ecoute.accept().unwrap();
-                prise.set_read_timeout(Some(crate::essais::LECTURE_SERVEUR)).unwrap();
-                let _ = prise.read(&mut [0u8; 4096]);
-                let tete = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    corps.len()
-                );
-                let _ = prise.write_all(&[tete.as_bytes(), &corps].concat());
-            });
+            let (adresse, fil) = servir(corps);
             // Un refus n'est pas redemandé avant 15 minutes : la note oubliée, chaque réponse est bien demandée.
             crate::cache::oublier_redemande_pour_essai(lieu);
             let l = crate::cache::liste_gardee(
@@ -878,12 +988,17 @@ mod tests {
         let depuis = NaiveDate::parse_from_str("2026-10-15", "%Y-%m-%d").unwrap();
         let ordre = |ici: &[&str]| -> Vec<String> {
             let ici: std::collections::HashSet<String> = ici.iter().map(|s| (*s).to_string()).collect();
-            recentes(&cat, depuis, &ici).iter().map(|e| e.cve.clone()).collect()
+            let jour = NaiveDate::from_ymd_opt(2026, 10, 20).unwrap();
+            let choix = ajouts(&cat, depuis, jour, &ici);
+            assert_eq!(choix.recents, 2);
+            assert!(choix.reserve.is_some());
+            choix.liste.iter().map(|e| e.cve.clone()).collect()
         };
         // Trop vieille ou sans date : hors de la liste ; la plus récente d'abord.
         assert_eq!(ordre(&[]), ["CVE-2", "CVE-3"]);
         // Celle qui touche cet ordinateur passe en tête.
         assert_eq!(ordre(&["CVE-3"]), ["CVE-3", "CVE-2"]);
+        assert_eq!(ordre(&["CVE-4"]), ["CVE-4", "CVE-2", "CVE-3"]);
     }
 
     /// Relecture de FM-1 : seule une CVE de la forme `CVE-AAAA-NNNN+`, en chiffres ASCII, compte ; une seule entrée
@@ -1088,6 +1203,38 @@ mod tests {
             .map_err(Indisponible::en_phrase)
     }
 
+    fn copie_expiree(copie: u64, publication: u64, refus: Option<Invraisemblance>) -> Indisponible {
+        let date = chrono::DateTime::parse_from_rfc3339(DATE).unwrap().timestamp();
+        let octets = catalogue_invente(1, Some(1), Some(DATE));
+        let maintenant = date + i64::try_from(publication * 86_400).unwrap();
+        let Err(e) = lire_copie(&octets, Duration::from_hours(24 * copie), refus, maintenant) else {
+            panic!("catalogue périmé accepté");
+        };
+        e.en_phrase()
+    }
+
+    #[test]
+    fn refus_avec_copie_expiree() {
+        let refus = Invraisemblance::SousPlancher;
+        let e = copie_expiree(31, 32, Some(refus));
+        assert!(e.meme_hors_ligne);
+        assert!(e.raison.contains(&refus.texte()));
+        assert!(e.raison.contains(tr!("copie de plus", "copy more than")));
+        assert!(!copie_expiree(31, 32, None).meme_hors_ligne);
+    }
+
+    #[test]
+    fn refus_avec_publication_expiree() {
+        let refus = Invraisemblance::DateFuture;
+        for (copie, figee) in [(29, false), (2, true)] {
+            let e = copie_expiree(copie, 31, Some(refus));
+            assert!(e.meme_hors_ligne);
+            assert!(e.raison.contains(&refus.texte()));
+            assert_eq!(e.raison.contains(tr!("figée", "frozen")), figee);
+            assert_eq!(copie_expiree(copie, 31, None).meme_hors_ligne, figee);
+        }
+    }
+
     /// Bloqué contre la copie gardée (recul, liste amputée) : la note dit depuis quand aucune liste n'est acceptée,
     /// que la copie gardée est peut-être la fausse, et dans combien de jours une liste neuve sera reprise.
     #[test]
@@ -1119,14 +1266,14 @@ mod tests {
         let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let adresse = format!("http://{}/kev.json", ecoute.local_addr().unwrap());
         let fil = std::thread::spawn(move || {
-            let (mut prise, _) = ecoute.accept().unwrap();
-            prise.set_read_timeout(Some(crate::essais::LECTURE_SERVEUR)).unwrap();
-            let _ = prise.read(&mut [0u8; 4096]);
+            let mut prise = crate::essais::accepter(&ecoute, crate::essais::LECTURE_SERVEUR)
+                .expect("demande du catalogue attendue");
+            assert!(prise.read(&mut [0u8; 4096]).unwrap() > 0);
             let tete = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 corps.len()
             );
-            let _ = prise.write_all(&[tete.as_bytes(), &corps].concat());
+            prise.write_all(&[tete.as_bytes(), &corps].concat()).unwrap();
         });
         (adresse, fil)
     }
@@ -1156,7 +1303,7 @@ mod tests {
             fil.join().unwrap();
             lu
         };
-        // Les failles inventées sont ajoutées en 2099 : jugé le 31 décembre 2099 sur 7 jours, rien d'ajouté.
+        // Les failles inventées sont ajoutées en 2026 : jugé le 31 décembre 2099 sur 7 jours, rien d'ajouté.
         let juge = |lu| {
             resultat::resultat(
                 lu,

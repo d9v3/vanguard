@@ -66,7 +66,12 @@ use crate::ui::*;
 
 /// Les réglages ; illisibles, ceux par défaut (un clic, rien d'automatique), et c'est dit.
 fn parametres() -> Parametres {
-    if let Some(raison) = parametres::ignores() {
+    edition().0
+}
+
+fn edition() -> (Parametres, crate::sceau::Lecture) {
+    let (lu, avant) = parametres::edition();
+    if let Ok((_, Some(raison))) = &lu {
         afficher_aligne(
             &format!("  {}⚠{RESET} ", couleur(crate::risk::Niveau::Eleve)),
             &trf!(
@@ -77,14 +82,18 @@ fn parametres() -> Parametres {
             "",
         );
     }
-    parametres::charger().unwrap_or_else(|e| {
-        trp!(
-            "  {}⚠{RESET} Réglages du blocage illisibles ({e}) : un clic partout, rien d'automatique.",
-            "  {}⚠{RESET} Blocking settings unreadable ({e}): one click everywhere, nothing automatic.",
-            couleur(crate::risk::Niveau::Moyen)
-        );
-        Parametres::default()
-    })
+    let p = lu.map_or_else(
+        |e| {
+            trp!(
+                "  {}⚠{RESET} Réglages du blocage illisibles ({e}) : un clic partout, rien d'automatique.",
+                "  {}⚠{RESET} Blocking settings unreadable ({e}): one click everywhere, nothing automatic.",
+                couleur(crate::risk::Niveau::Moyen)
+            );
+            Parametres::default()
+        },
+        |(p, _)| p,
+    );
+    (p, avant)
 }
 
 /// Les réglages, sans redire ce que `parametres` a déjà dit (fichier non cru ou illisible) : pour les tours d'un
@@ -94,26 +103,18 @@ fn parametres_tus() -> Parametres {
 }
 
 /// Enregistre les réglages. Un fichier illisible n'est pas écrasé en silence : il est d'abord mis de côté, intact.
-fn enregistrer(p: &Parametres) -> bool {
-    if parametres::charger().is_err() {
-        let f = crate::socle::dossier_local().join(parametres::BLOCAGE);
-        let copie = f.with_extension(format!(
-            "illisible-{}.json",
-            chrono::Local::now().format("%Y%m%d-%H%M%S")
-        ));
-        // Seulement un simple fichier, borné : un tube ou un lien vers /dev/zero à sa place ne se recopie pas.
-        if crate::socle::ecriture_sure(&crate::socle::dossier_local())
-            && crate::socle::lire_ordinaire(&f, 1 << 20).is_ok_and(|o| crate::socle::ecrire_atomique(&copie, o).is_ok())
-        {
-            trp!(
-                "  {GRIS}Ancien fichier illisible gardé : {}{RESET}",
-                "  {GRIS}Unreadable old file kept: {}{RESET}",
-                chemin_affichable(&copie)
-            );
+fn enregistrer(p: &Parametres, avant: &crate::sceau::Lecture) -> bool {
+    match parametres::enregistrer(p, avant) {
+        Ok(copie) => {
+            if let Some(copie) = copie {
+                trp!(
+                    "  {GRIS}Ancien fichier illisible gardé : {}{RESET}",
+                    "  {GRIS}Unreadable old file kept: {}{RESET}",
+                    chemin_affichable(&copie)
+                );
+            }
+            true
         }
-    }
-    match parametres::enregistrer(p) {
-        Ok(()) => true,
         Err(e) => {
             trp!(
                 "  ✖ Réglages du blocage non enregistrés ({e}).",
@@ -241,6 +242,7 @@ pub(crate) fn etat_court_et_allure() -> (&'static str, crate::protection::Allure
     court_de(
         parametres::charger(),
         crate::protection::temps_reel::coupure().is_some(),
+        gestes::administrateur_ou_inconnu(),
     )
 }
 
@@ -248,16 +250,39 @@ pub(crate) fn etat_court_et_allure() -> (&'static str, crate::protection::Allure
 /// rien toute seule. Le texte seul, pour les essais.
 #[cfg(test)]
 fn etat_court_de(lu: Result<Parametres, crate::modele::Echec>, coupee: bool) -> &'static str {
-    court_de(lu, coupee).0
+    court_de(lu, coupee, false).0
+}
+
+#[derive(PartialEq, Eq)]
+enum Pause {
+    TempsReel,
+    Droits,
+}
+
+/// Le menu et le résumé décrivent les mêmes freins que pour_agir, sans retirer l'accord enregistré.
+fn pause(p: &Parametres, coupee: bool, admin: bool) -> Option<Pause> {
+    if !p.actif() {
+        None
+    } else if coupee {
+        Some(Pause::TempsReel)
+    } else if admin {
+        Some(Pause::Droits)
+    } else {
+        None
+    }
 }
 
 /// Le texte et l'allure dans le même `match`. En pause ou réglages illisibles : dégradé. « Un clic » est le réglage
 /// par défaut : chaque menace trouvée propose « Bloquer », la protection fait ce qui est prévu, allumée.
-fn court_de(lu: Result<Parametres, crate::modele::Echec>, coupee: bool) -> (&'static str, super::Allure) {
+fn court_de(lu: Result<Parametres, crate::modele::Echec>, coupee: bool, admin: bool) -> (&'static str, super::Allure) {
     use crate::protection::Allure;
     match lu {
-        Ok(p) if p.actif() && coupee => (
+        Ok(p) if pause(&p, coupee, admin) == Some(Pause::TempsReel) => (
             tr!("en pause (temps réel coupé)", "paused (real-time off)"),
+            Allure::Degrade,
+        ),
+        Ok(p) if pause(&p, coupee, admin) == Some(Pause::Droits) => (
+            tr!("un clic (auto indisponible)", "one click (auto unavailable)"),
             Allure::Degrade,
         ),
         Ok(p) if p.actif() => (tr!("protection active", "active protection"), Allure::Allume),
@@ -289,11 +314,12 @@ pub(crate) fn etats_possibles() -> Vec<(&'static str, crate::protection::Allure)
         ))
     };
     vec![
-        court_de(Ok(actif.clone()), true),
-        court_de(Ok(actif), false),
-        court_de(Ok(rien), true),
-        court_de(Ok(Parametres::default()), true),
-        court_de(illisible(), false),
+        court_de(Ok(actif.clone()), true, false),
+        court_de(Ok(actif.clone()), false, true),
+        court_de(Ok(actif), false, false),
+        court_de(Ok(rien), true, false),
+        court_de(Ok(Parametres::default()), true, false),
+        court_de(illisible(), false, false),
     ]
 }
 
@@ -400,8 +426,14 @@ fn suspendre_par_pid(mot: &str) {
         None,
         &intouchables,
         crate::modele::evenement::Source::Utilisateur,
+        true,
     ) {
-        Ok(()) => trp!("  {VERT}✔{RESET} Suspendu.", "  {VERT}✔{RESET} Suspended."),
+        Ok(suspension::Gel::NonConfirme(message)) => afficher_aligne("  ⚠ ", &affichable(&message), 4, ""),
+        Ok(suspension::Gel::Fini(message)) => afficher_aligne("  – ", &affichable(&message), 4, ""),
+        Ok(suspension::Gel::SuiviAvecReserve(message) | suspension::Gel::SansSuivi { message, .. }) => {
+            afficher_aligne(&format!("  {VERT}✔{RESET} ⚠ "), &affichable(&message), 6, "");
+        }
+        Ok(suspension::Gel::Suivi) => trp!("  {VERT}✔{RESET} Suspendu.", "  {VERT}✔{RESET} Suspended."),
         Err(e) => trp!("  ✖ {e}", "  ✖ {e}"),
     }
 }
@@ -590,6 +622,12 @@ fn rendre_le_reseau(pid: Option<u32>) {
 fn reprendre_les_suspendus(pid: Option<u32>) {
     use suspension::Reprise;
     let r = suspension::reprendre(pid);
+    if let Some(texte) = &r.avertissement {
+        afficher_aligne("  ⚠ ", &affichable(texte), 4, "");
+        if r.faits.is_empty() {
+            return;
+        }
+    }
     if let Some((raison, nommes)) = &r.liste_refusee {
         let nommes = if nommes.is_empty() {
             String::new()
@@ -663,6 +701,11 @@ fn reprendre_les_suspendus(pid: Option<u32>) {
             Ok(Reprise::DejaRepris) => trp!(
                 "  {GRIS}·{RESET} Il tournait déjà (un autre programme l'avait repris) : {quoi}.",
                 "  {GRIS}·{RESET} It was already running (another program had resumed it): {quoi}."
+            ),
+            #[cfg(target_os = "linux")]
+            Ok(Reprise::Change) => trp!(
+                "  {eleve}⚠{RESET} Programme changé ou identité incertaine : {quoi}. Reprise non confirmée, entrée conservée.",
+                "  {eleve}⚠{RESET} Program changed or identity uncertain: {quoi}. Resume unconfirmed, entry kept."
             ),
             Ok(Reprise::Autre) => trp!(
                 "  {GRIS}·{RESET} Ce numéro est maintenant un autre programme : rien n'est touché ({quoi}).",
@@ -808,7 +851,7 @@ fn demander_accord() -> bool {
 
 /// Règle le mode d'une catégorie (l'accord d'abord, une fois, pour le premier « automatique »). `false` : rien changé.
 fn changer_mode(c: Categorie, m: Mode) -> bool {
-    let mut p = parametres();
+    let (mut p, avant) = edition();
     if m == Mode::Automatique && c.a_du_certain() && p.accord.is_none() {
         if !demander_accord() {
             trp!(
@@ -823,7 +866,7 @@ fn changer_mode(c: Categorie, m: Mode) -> bool {
         trp!("  ✖ {e}", "  ✖ {e}");
         return false;
     }
-    if !enregistrer(&p) {
+    if !enregistrer(&p, &avant) {
         return false;
     }
     trp!(
@@ -856,6 +899,33 @@ fn changer_mode(c: Categorie, m: Mode) -> bool {
     true
 }
 
+fn ligne_protection(p: &Parametres, coupee: bool, admin: bool) -> String {
+    let raison = pause(p, coupee, admin);
+    if raison == Some(Pause::TempsReel) {
+        trf!(
+            "  {}Protection en temps réel coupée{RESET} {GRIS}: rien ne se bloque tout seul.{RESET}",
+            "  {}Real-time protection off{RESET}{GRIS}: nothing is blocked by itself.{RESET}",
+            couleur(crate::risk::Niveau::Moyen)
+        )
+    } else if raison == Some(Pause::Droits) {
+        trf!(
+            "  {}Droits élevés ou inconnus{RESET} {GRIS}: rien ne se bloque sans votre clic.{RESET}",
+            "  {}Elevated or unknown privileges{RESET}{GRIS}: nothing is blocked without your click.{RESET}",
+            couleur(crate::risk::Niveau::Moyen)
+        )
+    } else if p.actif() {
+        trf!(
+            "  {VERT}Protection active{RESET} {GRIS}: le certain est bloqué tout seul.{RESET}",
+            "  {VERT}Active protection{RESET}{GRIS}: what is certain is blocked by itself.{RESET}"
+        )
+    } else {
+        trf!(
+            "  {GRIS}Rien n'est bloqué sans votre clic. Une catégorie se règle :{RESET}",
+            "  {GRIS}Nothing is blocked without your click. Set a category:{RESET}"
+        )
+    }
+}
+
 /// Le menu Antivirus et protection › Blocage des menaces.
 pub fn menu() {
     let mut dernier = String::from("1");
@@ -864,23 +934,11 @@ pub fn menu() {
         let mut lignes = vec![
             Ligne::Texte(String::new()),
             Ligne::Texte(ligne_titre(tr!("Blocage des menaces", "Threat blocking"))),
-            Ligne::Texte(if p.actif() && crate::protection::temps_reel::coupure().is_some() {
-                trf!(
-                    "  {}Protection en temps réel coupée{RESET} {GRIS}: rien ne se bloque tout seul.{RESET}",
-                    "  {}Real-time protection off{RESET}{GRIS}: nothing is blocked by itself.{RESET}",
-                    couleur(crate::risk::Niveau::Moyen)
-                )
-            } else if p.actif() {
-                trf!(
-                    "  {VERT}Protection active{RESET} {GRIS}: le certain est bloqué tout seul.{RESET}",
-                    "  {VERT}Active protection{RESET}{GRIS}: what is certain is blocked by itself.{RESET}"
-                )
-            } else {
-                trf!(
-                    "  {GRIS}Rien n'est bloqué sans votre clic. Une catégorie se règle :{RESET}",
-                    "  {GRIS}Nothing is blocked without your click. Set a category:{RESET}"
-                )
-            }),
+            Ligne::Texte(ligne_protection(
+                &p,
+                crate::protection::temps_reel::coupure().is_some(),
+                gestes::administrateur_ou_inconnu(),
+            )),
             Ligne::Texte(String::new()),
         ];
         for (i, c) in Categorie::TOUTES.iter().enumerate() {
@@ -1071,7 +1129,7 @@ fn editer_suites() {
 fn editer_suite(t: suites::Type) {
     let mut dernier = String::from("1");
     loop {
-        let p = parametres_tus();
+        let (p, avant) = edition();
         let (etapes, choisie, abimee) = match suites::lire(&p.suites, t) {
             Ok(Some(s)) => (s, true, None),
             Ok(None) => (suites::defaut(t), false, None),
@@ -1185,7 +1243,7 @@ fn editer_suite(t: suites::Type) {
         // Une suite redevenue celle par défaut ne s'écrit pas : le défaut d'une version suivante s'appliquera.
         let nouvelle = nouvelle.filter(|s| *s != suites::defaut(t));
         p.regler_suite(t, nouvelle.as_deref());
-        if enregistrer(&p) {
+        if enregistrer(&p, &avant) {
             trp!(
                 "  {VERT}✔{RESET} {} : suite enregistrée.",
                 "  {VERT}✔{RESET} {}: suite saved.",
@@ -1306,6 +1364,20 @@ fn dire_non_verifie(non_verifie: &[String]) {
     }
 }
 
+/// Une liste de propositions vide ne prouve rien sur les tentatives automatiques.
+fn bilan_vide(propositions: usize, auto: usize, lacunes: usize) -> bool {
+    propositions == 0 && auto == 0 && lacunes == 0
+}
+
+fn dire_si_vide(propositions: usize, auto: usize, lacunes: usize) {
+    if bilan_vide(propositions, auto, lacunes) {
+        trp!(
+            "  {VERT}✔{RESET} Aucune menace à bloquer.",
+            "  {VERT}✔{RESET} No threat to block."
+        );
+    }
+}
+
 /// « Chercher les menaces maintenant » : tout se propose d'un clic, même le certain (c'est toi qui as demandé).
 fn chercher_et_proposer() {
     let p = parametres();
@@ -1325,6 +1397,7 @@ fn chercher_et_proposer() {
     let t = menaces::chercher(&categories, false);
     let interactif = std::io::stdin().is_terminal();
     let ctx = Contexte::lire(t.intouchables.clone(), interactif);
+    dire_si_vide(t.menaces.len(), 0, t.non_verifie.len());
     proposer(t.menaces, &ctx, &p);
     dire_normales(t.normales);
     dire_non_verifie(&t.non_verifie);
@@ -1365,6 +1438,7 @@ pub fn au_bilan() {
     for m in &auto {
         bloquer_tout_seul(m, &ctx, &p, None, true);
     }
+    dire_si_vide(un_clic.len(), auto.len(), t.non_verifie.len());
     if interactif {
         proposer(un_clic, &ctx, &p);
     } else if !un_clic.is_empty() {
@@ -1384,11 +1458,6 @@ pub fn au_bilan() {
             ),
             2,
             GRIS,
-        );
-    } else if auto.is_empty() {
-        trp!(
-            "  {VERT}✔{RESET} Aucune menace à bloquer.",
-            "  {VERT}✔{RESET} No threat to block."
         );
     }
     dire_normales(t.normales);
@@ -1413,7 +1482,7 @@ fn bloquer_tout_seul(
     {
         afficher_aligne(
             &format!("  {}⚠{RESET} ", couleur(crate::risk::Niveau::Moyen)),
-            &capitaliser(d),
+            &capitale(d),
             4,
             "",
         );
@@ -1441,7 +1510,7 @@ fn bloquer_tout_seul(
     if ctx.interactif {
         dire_les_autres_gestes(&d);
     }
-    matches!(d.bloque, Some(Ok(_)))
+    matches!(d.bloque, Some(Ok(f)) if f.verifie)
 }
 
 /// Note la menace comme signalée (Bloquer refusé d'avance) et dit si elle l'était déjà au passage d'avant : la suite
@@ -1514,7 +1583,14 @@ fn prevenir_tout_seul(
         None => {}
     }
     alerter_blocage_avec(m, titre, &texte, notifier);
-    enchainer::Issue::Fait(tr!("notification et tableau de bord", "notification and dashboard").to_string())
+    enchainer::Issue::Fait(
+        if notifier {
+            tr!("notification et tableau de bord", "notification and dashboard")
+        } else {
+            tr!("tableau de bord", "dashboard")
+        }
+        .to_string(),
+    )
 }
 
 /// Le titre et le texte de l'alerte d'une suite : ce que Bloquer a fait (ou pourquoi pas), ce que la suite a fait
@@ -1540,7 +1616,12 @@ fn alerte_de_la_suite(m: &Menace, d: &enchainer::Deroule, dit: Option<&str>) -> 
         .filter(|(e, i)| *e != suites::Etape::Bloquer && !matches!(i, enchainer::Issue::AvecBloquer(_)))
         .map(|(e, i)| i.ligne(*e))
         .collect();
-    let suspendu = d.a_reprendre;
+    // En cas de réserve, la ligne de la suspension explique déjà comment tenter la reprise.
+    let suspendu = d.a_reprendre
+        && !d
+            .issues
+            .iter()
+            .any(|(e, i)| *e == suites::Etape::Suspendre && matches!(i, enchainer::Issue::FaitAvecReserve(_)));
     let coupe = d
         .issues
         .iter()
@@ -1554,15 +1635,23 @@ fn alerte_de_la_suite(m: &Menace, d: &enchainer::Deroule, dit: Option<&str>) -> 
     // Chaque geste se défait à part : le blocage par « annuler », la suspension par « reprendre », la coupure du
     // réseau par « rendre-reseau ».
     if suspendu || coupe {
-        let mut defaire = vec!["vanguard blocage annuler"];
-        let mut undo = vec!["vanguard blocking undo"];
+        let cible = match &m.geste {
+            menaces::Geste::Programme { pid: Some(pid), .. } if *pid > 0 => pid.to_string(),
+            _ => tr!("(tous les programmes)", "(all programs)").to_string(),
+        };
+        let mut defaire = Vec::new();
+        let mut undo = Vec::new();
+        if matches!(d.bloque, Some(Ok(_))) {
+            defaire.push("vanguard blocage annuler".to_string());
+            undo.push("vanguard blocking undo".to_string());
+        }
         if suspendu {
-            defaire.push("vanguard blocage reprendre");
-            undo.push("vanguard blocking resume");
+            defaire.push(format!("vanguard blocage reprendre {cible}"));
+            undo.push(format!("vanguard blocking resume {cible}"));
         }
         if coupe {
-            defaire.push("vanguard blocage rendre-reseau");
-            undo.push("vanguard blocking restore-network");
+            defaire.push(format!("vanguard blocage rendre-reseau {cible}"));
+            undo.push(format!("vanguard blocking restore-network {cible}"));
         }
         let (defaire, undo) = (defaire.join(", "), undo.join(", "));
         texte += &trf!(
@@ -1586,12 +1675,6 @@ fn dire_les_autres_gestes(d: &enchainer::Deroule) {
         }
         afficher_aligne("    ", &affichable(&i.ligne(*e)), 4, GRIS);
     }
-}
-
-/// La première lettre en capitale (une raison écrite pour suivre « : »).
-fn capitaliser(t: &str) -> String {
-    let mut c = t.chars();
-    c.next().map_or_default(|p| p.to_uppercase().chain(c).collect())
 }
 
 /// L'alerte d'un blocage fait tout seul, ou manqué. Une menace certaine n'est jamais tue (`menaces::chercher`) :
@@ -1635,10 +1718,39 @@ fn signalees_lues(lu: crate::sceau::Juge) -> BTreeSet<String> {
         .map_or_default(|o| String::from_utf8_lossy(&o).lines().map(str::to_string).collect())
 }
 
+/// Seul le nombre est consigné. Les détails de détection peuvent contenir des chemins privés.
+fn surveillance_incomplete(lacunes: Option<usize>) -> Option<String> {
+    match lacunes {
+        Some(0) => None,
+        Some(n) => Some(trf!(
+            "Recherche incomplète. Vérifications manquées : {n}.",
+            "Incomplete search. Missed checks: {n}."
+        )),
+        None => Some(
+            tr!(
+                "Réglages du blocage illisibles. Recherche automatique impossible.",
+                "Blocking settings unreadable. Automatic search unavailable."
+            )
+            .to_string(),
+        ),
+    }
+}
+
+fn noter_lacunes(lacunes: Option<usize>) {
+    if let Some(texte) = surveillance_incomplete(lacunes) {
+        crate::reseau::tableau::noter_alerte(
+            Genre::Blocage,
+            tr!("Blocage non vérifié", "Blocking not verified"),
+            &texte,
+        );
+    }
+}
+
 /// Dans la surveillance horaire : le certain des catégories automatiques seulement, sans jamais rien demander ; chaque
 /// blocage, et chaque menace qui n'a pas pu l'être (une fois), est notifié.
 pub(crate) fn en_surveillance() {
     let Ok(p) = parametres::charger() else {
+        noter_lacunes(None);
         return;
     };
     // En administrateur, ou la protection en temps réel coupée (la passe s'arrête déjà avant ; ceci tient même si elle
@@ -1655,6 +1767,7 @@ pub(crate) fn en_surveillance() {
         .filter(|&c| p.effectif(c) == Mode::Automatique)
         .collect();
     let t = menaces::chercher(&categories, p.effectif(Categorie::Programmes) == Mode::Automatique);
+    noter_lacunes(Some(t.non_verifie.len()));
     let ctx = Contexte::lire(t.intouchables.clone(), false);
     let avant = signalees_lues(crate::sceau::juge(crate::sceau::BLOCAGE_SIGNALEES));
     let mut maintenant = BTreeSet::new();
@@ -1729,15 +1842,24 @@ fn montrer(m: &Menace, pret: &gestes::Pret) {
 /// confiance (ou « c'est normal ici ») et Ignorer. Ce que les garde-fous refusent reste visible, grisé, avec sa raison.
 fn proposer(menaces: Vec<Menace>, ctx: &Contexte, p: &Parametres) {
     if menaces.is_empty() {
-        trp!(
-            "  {VERT}✔{RESET} Aucune menace à bloquer.",
-            "  {VERT}✔{RESET} No threat to block."
-        );
         return;
     }
     dire_si_pare_feu_coupe();
     let mut restantes = menaces;
+    // raccourci : rappels pour ce menu seulement. Le registre garde la pose pour l'annulation.
+    let mut rappels = Vec::new();
     loop {
+        for quoi in &rappels {
+            afficher_aligne(
+                "  ⚠ ",
+                &trf!(
+                    "Règle posée, à vérifier : {quoi}. Pour la retirer : vanguard blocage annuler.",
+                    "Rule added, verification pending: {quoi}. To remove it: vanguard blocking undo."
+                ),
+                4,
+                "",
+            );
+        }
         if restantes.is_empty() {
             return;
         }
@@ -1780,9 +1902,7 @@ fn proposer(menaces: Vec<Menace>, ctx: &Contexte, p: &Parametres) {
             return;
         };
         let m = restantes.remove(i);
-        if !agir(&m, ctx, p) {
-            restantes.insert(i, m);
-        }
+        agir(&m, ctx, p).classer(i, m, &mut restantes, &mut rappels);
     }
 }
 
@@ -1885,25 +2005,28 @@ pub fn alerte(id: &str) {
     let t = menaces::chercher(&Categorie::TOUTES, false);
     // Un fichier du temps réel que la recherche n'a pas repris (plus d'une semaine, plus de 64 Mio, au-delà de ses
     // 300 fichiers ou de sa minute) : il est rejugé ici, par sa clé.
+    let trouvee = t.menaces.iter().find(|m| alerte_designe(m, cle));
     #[cfg(target_os = "linux")]
-    let en_direct = if t.menaces.iter().any(|m| alerte_designe(m, cle)) {
-        None
+    let en_direct = if trouvee.is_some() {
+        Ok(None)
     } else {
         en_direct::menace_d_alerte(cle, &crate::machine::linux::veilleur_fichiers::dossiers())
-            .filter(|m| alerte_designe(m, cle))
     };
     #[cfg(not(target_os = "linux"))]
-    let en_direct: Option<Menace> = None;
-    let Some(m) = t.menaces.iter().find(|m| alerte_designe(m, cle)).or(en_direct.as_ref()) else {
-        afficher_aligne(
-            "  ",
+    let en_direct: Result<Option<Menace>, ()> = Ok(None);
+    let Some(m) = trouvee.or_else(|| en_direct.as_ref().ok()?.as_ref().filter(|m| alerte_designe(m, cle))) else {
+        let message = if matches!(en_direct, Ok(None)) {
             tr!(
-                "Cette menace n'est plus là (finie, déjà bloquée, ou tenue pour normale) : rien à faire.",
-                "This threat is no longer there (ended, already blocked, or held as normal): nothing to do."
-            ),
-            2,
-            "",
-        );
+                "La recherche n'a pas retrouvé cette menace.",
+                "The search did not find this threat again."
+            )
+        } else {
+            tr!(
+                "Fichier non vérifié pour cette alerte. Le second examen a échoué ou le fichier a changé.",
+                "File not verified for this alert. The second check failed or the file changed."
+            )
+        };
+        afficher_aligne("  ", message, 2, "");
         dire_non_verifie(&t.non_verifie);
         return;
     };
@@ -1991,10 +2114,34 @@ fn faits_de(m: &Menace, ctx: &Contexte, pret: &Result<gestes::Pret, crate::model
     }
 }
 
-/// Le menu des gestes d'une menace, puis le geste choisi. `true` : la menace est traitée (bloquée, surveillée, tenue
-/// pour normale ou ignorée) et quitte la liste ; `false` : elle y reste (rien fait, refusé, ou suspendue : Bloquer
-/// reste à faire).
-fn agir(m: &Menace, ctx: &Contexte, p: &Parametres) -> bool {
+/// Le rappel d'une règle déjà posée ne doit jamais proposer de la poser à nouveau.
+#[derive(Debug, PartialEq, Eq)]
+enum Suivi {
+    AProposer,
+    AVerifier,
+    Traite,
+}
+
+impl Suivi {
+    fn selon_geste(traite: bool) -> Self {
+        if traite { Self::Traite } else { Self::AProposer }
+    }
+
+    fn pose(f: &gestes::Fait) -> Self {
+        if f.verifie { Self::Traite } else { Self::AVerifier }
+    }
+
+    fn classer(self, i: usize, m: Menace, restantes: &mut Vec<Menace>, rappels: &mut Vec<String>) {
+        match self {
+            Self::AProposer => restantes.insert(i, m),
+            Self::AVerifier => rappels.push(affichable(&m.quoi)),
+            Self::Traite => {}
+        }
+    }
+}
+
+/// Le menu des gestes d'une menace, puis le geste choisi.
+fn agir(m: &Menace, ctx: &Contexte, p: &Parametres) -> Suivi {
     let pret = gestes::preparer(m, ctx, false);
     let gestes_menu = choix::gestes(&faits_de(m, ctx, &pret));
     let mut lignes = vec![
@@ -2054,7 +2201,7 @@ fn agir(m: &Menace, ctx: &Contexte, p: &Parametres) -> bool {
         "1",
         tr!("revenir", "back"),
     ) else {
-        return false;
+        return Suivi::AProposer;
     };
     let reponse = reponse.trim();
     let reponse = if reponse.is_empty() { "1" } else { reponse };
@@ -2065,14 +2212,14 @@ fn agir(m: &Menace, ctx: &Contexte, p: &Parametres) -> bool {
         return toute_la_suite(m, ctx, t, &r, pret);
     }
     let Some((_, c, etat)) = permis.into_iter().find(|(t, _, _)| t == reponse) else {
-        return false;
+        return Suivi::AProposer;
     };
     if let choix::Etat::Confirmer(raison) = &etat {
         afficher_aligne("  ", &affichable(raison), 2, GRIS);
     }
-    match c {
+    let traite = match c {
         choix::Choix::Bloquer => match pret {
-            Ok(p) => bloquer(m, p),
+            Ok(p) => return bloquer(m, p),
             Err(e) => {
                 trp!("  ✖ {e}", "  ✖ {e}");
                 false
@@ -2090,25 +2237,24 @@ fn agir(m: &Menace, ctx: &Contexte, p: &Parametres) -> bool {
             );
             true
         }
-    }
+    };
+    Suivi::selon_geste(traite)
 }
 
-/// Toute la suite d'un type, proposée : chaque geste montré, fait ou sauté (avec pourquoi), le détail du blocage,
-/// puis une seule question pour toute la suite. `true` : la menace est traitée (bloquée, ou mise sous surveillance
-/// sans blocage dans la suite) ; une suspension seule la laisse dans la liste, Bloquer reste à faire.
+/// Une surveillance réussie ne confirme pas le blocage de la suite.
 fn toute_la_suite(
     m: &Menace,
     ctx: &Contexte,
     t: suites::Type,
     retenue: &suites::Retenue,
     pret: Result<gestes::Pret, crate::modele::Echec>,
-) -> bool {
+) -> Suivi {
     println!();
     afficher_aligne("  ", &trf!("Suite « {} »", "“{}” suite", t.titre()), 2, GRAS);
     if let Some(d) = &retenue.dit {
         afficher_aligne(
             &format!("  {}⚠{RESET} ", couleur(crate::risk::Niveau::Moyen)),
-            &capitaliser(d),
+            &capitale(d),
             4,
             "",
         );
@@ -2171,7 +2317,7 @@ fn toute_la_suite(
     .oui()
     {
         trp!("  Rien n'a été fait.", "  Nothing was done.");
-        return false;
+        return Suivi::AProposer;
     }
     let d = enchainer::derouler(m, &retenue.etapes, ctx, false, pret, &mut |d| {
         let (titre, texte) = alerte_de_la_suite(m, d, retenue.dit.as_deref());
@@ -2180,27 +2326,39 @@ fn toute_la_suite(
     });
     for (e, i) in &d.issues {
         let marque = match i {
-            enchainer::Issue::Fait(_) | enchainer::Issue::AvecBloquer(_) => format!("  {VERT}✔{RESET} "),
+            enchainer::Issue::Fait(_) | enchainer::Issue::FaitAvecReserve(_) | enchainer::Issue::AvecBloquer(_) => {
+                format!("  {VERT}✔{RESET} ")
+            }
+            enchainer::Issue::NonVerifie(_) => format!("  {}⚠{RESET} ", couleur(crate::risk::Niveau::Moyen)),
             enchainer::Issue::Saute(_) => format!("  {GRIS}–{RESET} "),
             enchainer::Issue::Echoue(_) => format!("  {}✖{RESET} ", couleur(crate::risk::Niveau::Eleve)),
         };
         afficher_aligne(&marque, &affichable(&i.phrase(*e)), 4, "");
     }
-    matches!(d.bloque, Some(Ok(_)))
-        || (d.bloque.is_none()
-            && d.issues
+    suivi_de_suite(&d)
+}
+
+fn suivi_de_suite(d: &enchainer::Deroule) -> Suivi {
+    match &d.bloque {
+        Some(Ok(f)) => Suivi::pose(f),
+        Some(Err(_)) => Suivi::AProposer,
+        None => Suivi::selon_geste(
+            d.issues
                 .iter()
-                .any(|(e, i)| *e == suites::Etape::Surveiller && matches!(i, enchainer::Issue::Fait(_))))
+                .any(|(e, i)| *e == suites::Etape::Surveiller && matches!(i, enchainer::Issue::Fait(_))),
+        ),
+    }
 }
 
 /// Bloquer : le geste montré, puis fait après accord.
-fn bloquer(m: &Menace, pret: gestes::Pret) -> bool {
+fn bloquer(m: &Menace, pret: gestes::Pret) -> Suivi {
     montrer(m, &pret);
     if !demander(tr!("\n  Bloquer ? [o/N] : ", "\n  Block? [y/N]: ")).oui() {
         trp!("  Rien n'a été fait.", "  Nothing was done.");
-        return false;
+        return Suivi::AProposer;
     }
-    match gestes::faire(m, pret, false) {
+    let resultat = gestes::faire(m, pret, false);
+    match &resultat {
         Ok(f) if f.verifie => trp!(
             "  {VERT}✔{RESET} Bloqué. Pour annuler : vanguard blocage annuler.",
             "  {VERT}✔{RESET} Blocked. To undo: vanguard blocking undo."
@@ -2216,10 +2374,9 @@ fn bloquer(m: &Menace, pret: gestes::Pret) -> bool {
         ),
         Err(e) => {
             trp!("  ✖ {e}", "  ✖ {e}");
-            return false;
         }
     }
-    true
+    resultat.as_ref().map_or(Suivi::AProposer, Suivi::pose)
 }
 
 /// Suspendre : montré, confirmé, puis fait sous les gardes du gel (rejugées juste avant). La menace reste dans la
@@ -2246,8 +2403,14 @@ fn suspendre_la_menace(m: &Menace) -> bool {
         Some(&m.cle_normale()),
         &intouchables,
         crate::modele::evenement::Source::Utilisateur,
+        true,
     ) {
-        Ok(()) => trp!(
+        Ok(suspension::Gel::NonConfirme(message)) => afficher_aligne("  ⚠ ", &affichable(&message), 4, ""),
+        Ok(suspension::Gel::Fini(message)) => afficher_aligne("  – ", &affichable(&message), 4, ""),
+        Ok(suspension::Gel::SuiviAvecReserve(message) | suspension::Gel::SansSuivi { message, .. }) => {
+            afficher_aligne(&format!("  {VERT}✔{RESET} ⚠ "), &affichable(&message), 6, "");
+        }
+        Ok(suspension::Gel::Suivi) => trp!(
             "  {VERT}✔{RESET} Suspendu. Pour le reprendre : vanguard blocage reprendre {pid} ; pour l'arrêter : Bloquer.",
             "  {VERT}✔{RESET} Suspended. To resume it: vanguard blocking resume {pid}; to stop it: Block."
         ),
@@ -2539,6 +2702,7 @@ pub fn annuler() {
         afficher_aligne("  ", &affichable(&b.quoi), 2, GRAS);
         if let Some(refus) = crate::changements::refus_d_origine(b) {
             afficher_aligne("    → ", &refus, 6, "");
+            continue;
         } else if let Some(a) = &b.annulation {
             afficher_aligne("    → ", &decrire_annulation(a), 6, "");
         }
@@ -2555,7 +2719,138 @@ pub fn annuler() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn portee_des_commandes() {
+        let message = |pid| {
+            let m = Menace {
+                categorie: Categorie::Programmes,
+                certaine: false,
+                type_alerte: None,
+                quoi: "essai".into(),
+                cle: "essai".into(),
+                geste: menaces::Geste::Programme {
+                    pid,
+                    nom: "essai".into(),
+                    chemin: None,
+                    fichier: None,
+                    detection: "x".into(),
+                },
+            };
+            let d = enchainer::Deroule {
+                issues: vec![(suites::Etape::CouperReseau, enchainer::Issue::Fait("essai".into()))],
+                bloque: None,
+                a_reprendre: true,
+            };
+            alerte_de_la_suite(&m, &d, None).1
+        };
+        let cible = message(Some(421));
+        assert_eq!(cible.matches(" 421").count(), 2, "{cible}");
+        assert!(!cible.contains("vanguard blocage annuler") && !cible.contains("vanguard blocking undo"));
+        for pid in [None, Some(0)] {
+            let global = message(pid);
+            assert!(
+                global.contains("tous les programmes") || global.contains("all programs"),
+                "{global}"
+            );
+        }
+    }
+    #[test]
+    fn suivi_de_pose() {
+        let m = Menace {
+            categorie: Categorie::Programmes,
+            certaine: false,
+            type_alerte: None,
+            quoi: "essai".into(),
+            cle: "essai".into(),
+            geste: menaces::Geste::Programme {
+                pid: None,
+                nom: "essai".into(),
+                chemin: None,
+                fichier: None,
+                detection: "x".into(),
+            },
+        };
+
+        let mut d = enchainer::Deroule {
+            issues: vec![(suites::Etape::Surveiller, enchainer::Issue::Fait("essai".into()))],
+            bloque: None,
+            a_reprendre: false,
+        };
+        assert_eq!(suivi_de_suite(&d), Suivi::Traite);
+        d.bloque = Some(Err("refus".into()));
+        assert_eq!(suivi_de_suite(&d), Suivi::AProposer);
+        let mut restantes = Vec::new();
+        let mut rappels = Vec::new();
+        suivi_de_suite(&d).classer(0, m.clone(), &mut restantes, &mut rappels);
+        assert_eq!(restantes.len(), 1);
+        assert_eq!(rappels, Vec::<String>::new());
+        for verifie in [true, false] {
+            let f = gestes::Fait {
+                quoi: "essai".into(),
+                verifie,
+            };
+            let individuel = Suivi::pose(&f);
+            d.bloque = Some(Ok(f));
+            assert_eq!(suivi_de_suite(&d), individuel);
+            individuel.classer(0, m.clone(), &mut restantes, &mut rappels);
+            assert_eq!(restantes.len(), 1);
+            assert_eq!(rappels.len(), usize::from(!verifie));
+        }
+        assert_eq!(rappels, ["essai"]);
+    }
+
     use super::*;
+
+    #[test]
+    fn bilan_vide_requiert_une_recherche_complete() {
+        assert!(bilan_vide(0, 0, 0));
+        assert!(!bilan_vide(1, 0, 0));
+        assert!(!bilan_vide(0, 0, 1));
+    }
+
+    #[test]
+    fn bilan_vide_exclut_les_gestes_automatiques() {
+        assert!(!bilan_vide(0, 1, 0));
+    }
+
+    #[test]
+    fn surveillance_incomplete_signale_les_deux_causes() {
+        assert_eq!(surveillance_incomplete(Some(0)), None);
+        assert!(surveillance_incomplete(Some(2)).unwrap().contains('2'));
+        assert!(
+            surveillance_incomplete(None)
+                .unwrap()
+                .contains(tr!("illisibles", "unreadable"))
+        );
+    }
+
+    #[test]
+    fn surveillance_incomplete_au_journal() {
+        use crate::modele::{evenement::Genre as GenreEvenement, journal};
+        noter_lacunes(Some(0));
+        noter_lacunes(Some(2));
+        noter_lacunes(None);
+        let lu = journal::lire();
+        let alertes: Vec<_> = lu
+            .verifies()
+            .iter()
+            .filter_map(|e| match &e.quoi {
+                GenreEvenement::Alerte { titre, texte, .. }
+                    if titre == tr!("Blocage non vérifié", "Blocking not verified") =>
+                {
+                    Some(texte.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            alertes,
+            [
+                surveillance_incomplete(Some(2)).unwrap(),
+                surveillance_incomplete(None).unwrap()
+            ]
+        );
+    }
 
     /// Plusieurs processus à choisir : leurs numéros (dix au plus) et la commande pour dire lequel, l'interpréteur
     /// dit comme tel.
@@ -2632,6 +2927,26 @@ mod tests {
         let admin = pour_agir(p, true);
         assert_eq!(decider(&admin, Categorie::AgentsIa, true), Decision::Rien);
         assert_eq!(categories_actives(&admin).len(), 3);
+    }
+
+    #[test]
+    fn disponibilite_du_blocage() {
+        let mut p = Parametres {
+            accord: Some("x".into()),
+            ..Parametres::default()
+        };
+        p.regler(Categorie::Programmes, Mode::Automatique).unwrap();
+        assert!(ligne_protection(&p, false, false).contains(tr!("Protection active", "Active protection")));
+        assert!(!ligne_protection(&p, false, true).contains(tr!("Protection active", "Active protection")));
+        assert_eq!(
+            court_de(Ok(p.clone()), false, true).1,
+            crate::protection::Allure::Degrade
+        );
+        assert_eq!(
+            court_de(Ok(p.clone()), false, false).1,
+            crate::protection::Allure::Allume
+        );
+        assert_eq!(ligne_protection(&p, true, true), ligne_protection(&p, true, false));
     }
 
     /// La ligne du menu : la protection active en pause quand le temps réel est coupé, pas « protection active ».

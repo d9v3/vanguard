@@ -224,11 +224,17 @@ fn navigation_detournee(pourquoi: String, commandes: Vec<String>) -> Reparation 
 /// « Navigation détournée » sous Linux : un point de restauration si le fichier hosts change, « rien à
 /// faire » sans commande.
 #[cfg(unix)]
-fn finir_navigation(pourquoi: String, commandes: Vec<String>, hosts: bool, hosts_lu: bool) -> Reparation {
+fn finir_navigation(
+    pourquoi: String,
+    commandes: Vec<String>,
+    hosts: bool,
+    hosts_lu: bool,
+    proxy_lu: bool,
+) -> Reparation {
     let mut r = navigation_detournee(pourquoi, commandes);
     r.restauration = hosts;
     if r.commandes.is_empty() {
-        r.inutile = Some(rien_de_detourne(hosts_lu, true).into());
+        r.inutile = Some(rien_de_detourne(hosts_lu, proxy_lu).into());
     }
     r
 }
@@ -281,9 +287,10 @@ const TROUVER_PROXY: &str = "grep -insE '^[^#]*(https?|all|ftp)_proxy='";
 #[cfg(target_os = "linux")]
 fn variables_proxy(lire: impl Fn(&str) -> Option<String>) -> Vec<String> {
     ["http_proxy", "https_proxy", "all_proxy", "ftp_proxy"]
-        .iter()
+        .into_iter()
+        .flat_map(|v| [v.to_owned(), v.to_uppercase()])
         .filter_map(|v| {
-            let valeur = lire(v).or_else(|| lire(&v.to_uppercase()))?;
+            let valeur = lire(&v)?;
             (!valeur.is_empty()).then(|| format!("{v}={}", affichable(&valeur)))
         })
         .collect()
@@ -334,9 +341,10 @@ fn navigation() -> Reparation {
     }
     // Lignes de proxy des fichiers de démarrage du système : mises en commentaire par un geste de Vanguard (tous ou
     // aucun) ; celles du dossier personnel restent à la main, plus bas.
-    let (gestes, a_la_main) = match gestes_proxy(lire_fichiers_proxy()) {
-        Ok(g) => (g, Vec::new()),
-        Err(f) => (Vec::new(), f),
+    let (gestes, a_la_main, mut proxy_lu) = match gestes_proxy(lire_fichiers_proxy()) {
+        Ok(g) => (g, Vec::new(), true),
+        Err(RefusProxy::Manuel(f)) => (Vec::new(), f, true),
+        Err(RefusProxy::Incomplet) => (Vec::new(), Vec::new(), false),
     };
     if !a_la_main.is_empty() {
         let fichiers: Vec<String> = a_la_main.iter().map(|f| crate::ui::affichable(f)).collect();
@@ -365,7 +373,18 @@ fn navigation() -> Reparation {
                 lignes.len()
             ));
             commandes.extend(lignes);
+        } else {
+            proxy_lu = false;
         }
+    }
+    if !proxy_lu {
+        constats.push(
+            tr!(
+                "vérification du proxy incomplète, fichiers de démarrage laissés intacts",
+                "incomplete proxy check, startup files left untouched"
+            )
+            .to_string(),
+        );
     }
     if !variables.is_empty() {
         // Définies dans un fichier de démarrage : on montre où, c'est à retirer à la main (peut être voulu).
@@ -387,6 +406,7 @@ fn navigation() -> Reparation {
         commandes,
         !detournees.is_empty() || !gestes.is_empty(),
         hosts_lu,
+        proxy_lu,
     )
 }
 
@@ -483,21 +503,28 @@ fn sans_proxy(contenu: &[u8]) -> bool {
         .any(|l| crate::machine::defense_eleve::ligne_de_proxy(String::from_utf8_lossy(l).as_bytes()))
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+enum RefusProxy {
+    Incomplet,
+    Manuel(Vec<String>),
+}
+
 /// Un geste pour chaque ligne de proxy de ces fichiers, tous ou aucun : un fichier qui ne se lit pas, une ligne de
 /// proxy qui n'est pas du texte ou qu'un geste ne peut pas désigner, et tout reste à la main (jamais une correction
-/// qui n'en retirerait qu'une partie). `Err` : les fichiers dont la règle du retrait (`linux::proxy_refuse`, celle que
+/// qui n'en retirerait qu'une partie). `Manuel` : les fichiers dont la règle du retrait (`linux::proxy_refuse`, celle que
 /// le fils root rejoue) refuse une ligne ; aucun geste, et c'est dit (ronde 10 du lot 096, N10-1).
 #[cfg(target_os = "linux")]
 fn gestes_proxy(
     fichiers: Vec<(String, Option<Vec<u8>>)>,
-) -> Result<Vec<crate::machine::gestes_unix::Defense>, Vec<String>> {
+) -> Result<Vec<crate::machine::gestes_unix::Defense>, RefusProxy> {
     use crate::machine::defense_eleve::ligne_de_proxy;
     let mut vus: Vec<(String, String)> = Vec::new();
     let mut refuses: Vec<String> = Vec::new();
     for (fichier, contenu) in fichiers {
         let Some(contenu) = contenu else {
             // Illisible : peut-être un réglage du proxy qu'on ne voit pas ; un lien d'un dossier .d aussi.
-            return Ok(Vec::new());
+            return Err(RefusProxy::Incomplet);
         };
         let analyse = crate::machine::linux::AnalyseDeRetrait::de(&fichier, &contenu);
         for ligne in contenu.split(|o| *o == b'\n') {
@@ -506,7 +533,7 @@ fn gestes_proxy(
                 continue;
             }
             if std::str::from_utf8(ligne).is_err() {
-                return Ok(Vec::new());
+                return Err(RefusProxy::Incomplet);
             }
             let numeros: Vec<usize> = contenu
                 .split(|o| *o == b'\n')
@@ -527,11 +554,14 @@ fn gestes_proxy(
         }
     }
     if !refuses.is_empty() {
-        return Err(refuses);
+        return Err(RefusProxy::Manuel(refuses));
     }
-    Ok(crate::machine::defense::tous(vus, |(f, l)| {
-        crate::machine::defense::commenter_proxy(&f, &l)
-    }))
+    let attendus = vus.len();
+    let gestes = crate::machine::defense::tous(vus, |(f, l)| crate::machine::defense::commenter_proxy(&f, &l));
+    if gestes.len() != attendus {
+        return Err(RefusProxy::Incomplet);
+    }
+    Ok(gestes)
 }
 
 /// ClamAV absent : rien à mettre à jour, et rien à proposer (AV5 : ClamAV est un second avis facultatif, le moteur de
@@ -612,6 +642,18 @@ enum Ufw {
     Installe,
     /// Actif, et refuse les connexions entrantes.
     Protege,
+    Inconnu,
+}
+
+#[cfg(target_os = "linux")]
+fn classer_ufw(actif: bool, politique: Option<&str>, present: bool) -> Ufw {
+    match (actif, politique) {
+        (true, Some("DROP" | "REJECT")) => Ufw::Protege,
+        (true, Some("ACCEPT")) => Ufw::Installe,
+        (true, _) => Ufw::Inconnu,
+        (false, _) if present => Ufw::Installe,
+        _ => Ufw::Absent,
+    }
 }
 
 /// La zone par défaut de firewalld (`firewall-cmd --get-default-zone`), lue dans sa configuration : celle de
@@ -679,13 +721,7 @@ impl EtatPareFeu {
         let politique = std::fs::read_to_string("/etc/default/ufw")
             .ok()
             .and_then(|t| politique_ufw(&t));
-        let ufw = if ufw_actif() && politique.as_deref() != Some("ACCEPT") {
-            Ufw::Protege
-        } else if present("ufw") {
-            Ufw::Installe
-        } else {
-            Ufw::Absent
-        };
+        let ufw = classer_ufw(ufw_actif(), politique.as_deref(), present("ufw"));
         EtatPareFeu {
             firewalld,
             ufw,
@@ -733,6 +769,16 @@ fn pare_feu(e: &EtatPareFeu) -> Reparation {
         } else {
             r.inutile = Some(tr!("firewalld est actif", "firewalld is running").into());
         }
+        return r;
+    }
+    if matches!(e.ufw, Ufw::Inconnu) {
+        r.inutile = Some(
+            tr!(
+                "ufw est actif, règle par défaut des connexions entrantes non vérifiée",
+                "ufw is active, default incoming policy not verified"
+            )
+            .into(),
+        );
         return r;
     }
     if matches!(e.ufw, Ufw::Protege) {
@@ -953,12 +999,23 @@ pub fn liste() -> Vec<Reparation> {
     l
 }
 
+#[cfg(any(test, windows))]
+fn profils_actifs(profils: u32, coupes: &str) -> bool {
+    profils == 3 && coupes.is_empty()
+}
+
+#[cfg(any(test, windows))]
+fn proxy_verifie(etat: Option<bool>) -> bool {
+    etat == Some(true)
+}
+
 /// Ce que la réparation Windows doit savoir avant d'ouvrir le menu, lu dans le registre : proxy de l'utilisateur,
 /// proxy WinHTTP (services, mises à jour), profils du pare-feu.
 #[cfg(windows)]
-#[derive(Default, serde::Deserialize)]
-#[serde(default)]
+#[derive(serde::Deserialize)]
 struct EtatWindows {
+    #[serde(default)]
+    proxy_lu: bool,
     proxy: String,
     pac: String,
     winhttp: String,
@@ -976,6 +1033,15 @@ fn etat_windows() -> Option<EtatWindows> {
 fn etat_windows_natif() -> Option<EtatWindows> {
     use winreg::RegKey;
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    // Une valeur facultative absente est normale. Une clé inaccessible ou une
+    // valeur du mauvais type ne permettent pas de conclure à l'absence de proxy.
+    fn facultatif<T: Default>(valeur: std::io::Result<T>) -> Option<T> {
+        match valeur {
+            Ok(v) => Some(v),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(T::default()),
+            Err(_) => None,
+        }
+    }
     let profils = machine::windows::profils_pare_feu();
     if profils.is_empty() {
         return None;
@@ -983,25 +1049,33 @@ fn etat_windows_natif() -> Option<EtatWindows> {
     let internet = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
         .ok();
+    let actif = internet
+        .as_ref()
+        .and_then(|c| facultatif(c.get_value::<u32, _>("ProxyEnable")));
     let texte = |nom: &str| {
         internet
             .as_ref()
-            .and_then(|c| c.get_value::<String, _>(nom).ok())
-            .unwrap_or_default()
+            .and_then(|c| facultatif(c.get_value::<String, _>(nom)))
     };
-    let actif = internet
-        .as_ref()
-        .and_then(|c| c.get_value::<u32, _>("ProxyEnable").ok())
-        == Some(1);
+    let proxy = match actif {
+        Some(0) => Some(String::new()),
+        Some(1) => texte("ProxyServer").filter(|v| !v.is_empty()),
+        _ => None,
+    };
+    let pac = texte("AutoConfigURL");
     let winhttp = RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings\Connections")
         .ok()
-        .and_then(|c| c.get_raw_value("WinHttpSettings").ok())
-        .map_or_default(|v| proxy_winhttp(&v.bytes));
+        .and_then(|c| match c.get_raw_value("WinHttpSettings") {
+            Ok(v) if v.vtype == winreg::enums::REG_BINARY && v.bytes.len() >= 16 => Some(proxy_winhttp(&v.bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+            _ => None,
+        });
     Some(EtatWindows {
-        proxy: if actif { texte("ProxyServer") } else { String::new() },
-        pac: texte("AutoConfigURL"),
-        winhttp,
+        proxy_lu: proxy.is_some() && pac.is_some() && winhttp.is_some(),
+        proxy: proxy.unwrap_or_default(),
+        pac: pac.unwrap_or_default(),
+        winhttp: winhttp.unwrap_or_default(),
         parefeu_coupe: profils
             .iter()
             .filter(|(_, actif)| !actif)
@@ -1042,16 +1116,18 @@ fn etat_windows_powershell() -> Option<EtatWindows> {
     // et son nom suit à l'octet 16.
     let json = machine::windows::ps(
         r"$i = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
-          $w = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings\Connections' -ErrorAction SilentlyContinue).WinHttpSettings
+          $conn = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings\Connections' -ErrorAction SilentlyContinue
+          $w = $conn.WinHttpSettings
           $wp = ''
           if ($w -and $w.Length -ge 16 -and $w[8] -ne 1) { $n = [BitConverter]::ToInt32($w, 12); $wp = if ($n -gt 0 -and $w.Length -ge 16 + $n) { [Text.Encoding]::ASCII.GetString($w, 16, $n) } else { 'configuré' } }
           $profils = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue)
           [pscustomobject]@{
+            proxy_lu = ($null -ne $i -and $null -ne $conn -and ($null -eq $w -or ($w -is [byte[]] -and $w.Length -ge 16)) -and ($null -eq $i.ProxyEnable -or $i.ProxyEnable -eq 0 -or ($i.ProxyEnable -eq 1 -and $i.ProxyServer)))
             proxy = if ($i.ProxyEnable -eq 1) { [string]$i.ProxyServer } else { '' }
             pac = [string]$i.AutoConfigURL
             winhttp = $wp
             parefeu_coupe = (@($profils | Where-Object { -not $_.Enabled } | ForEach-Object { [string]$_.Name }) -join ', ')
-            profils = $profils.Count
+            profils = @($profils | Where-Object { $_.Name -in 'Domain','Private','Public' -and $null -ne $_.Enabled } | Select-Object -ExpandProperty Name -Unique).Count
           } | ConvertTo-Json -Compress",
     )?;
     lire_etat_windows(&json)
@@ -1119,6 +1195,16 @@ fn navigation(etat: Option<&EtatWindows>) -> Reparation {
             ));
         }
     }
+    let proxy_lu = proxy_verifie(etat.map(|e| e.proxy_lu));
+    if !proxy_lu {
+        constats.push(
+            tr!(
+                "réglages du proxy non vérifiés en entier",
+                "proxy settings not fully checked"
+            )
+            .to_string(),
+        );
+    }
     let mut r = navigation_detournee(
         trf!(
             "Met en commentaire les lignes du fichier hosts qui envoient un site vers une adresse d'Internet (une copie est gardée) et coupe le proxy imposé. Les listes de blocage (0.0.0.0) et les appareils du réseau local ne sont pas touchés. En entreprise, le proxy peut être voulu. Trouvé : {}.",
@@ -1134,7 +1220,7 @@ fn navigation(etat: Option<&EtatWindows>) -> Reparation {
             "the hosts file is fixed by hand (# in front of the lines found)"
         ));
     } else if r.commandes.is_empty() {
-        r.inutile = Some(rien_de_detourne(hosts_lu, etat.is_some()).into());
+        r.inutile = Some(rien_de_detourne(hosts_lu, proxy_lu).into());
     } else {
         // Par son chemin dans System32, jamais par son seul nom (`gestes::PROGRAMMES`).
         r.commandes
@@ -1157,13 +1243,13 @@ fn pare_feu(etat: Option<&EtatWindows>) -> Reparation {
         &[&crate::machine::gestes::ligne_pare_feu_actif()],
     );
     match etat {
-        Some(e) if e.profils > 0 && e.parefeu_coupe.is_empty() => {
+        Some(e) if profils_actifs(e.profils, &e.parefeu_coupe) => {
             r.inutile = Some(String::from(tr!(
                 "le pare-feu Windows est actif sur tous les profils",
                 "the Windows firewall is on for every profile"
             )));
         }
-        Some(e) if e.profils > 0 => {
+        Some(e) if !e.parefeu_coupe.is_empty() => {
             r.pourquoi += &trf!(
                 " Coupé pour : {}. Si un pare-feu tiers le remplace, ne rien faire.",
                 " Off for: {}. If a third-party firewall replaces it, do nothing.",
@@ -1727,7 +1813,7 @@ mod tests {
         let v = variables_proxy(|n| {
             (n == "HTTPS_PROXY").then(|| "http://10.0.0.9:3128\x1b]52;c;eA==\x07\u{202e}".to_string())
         });
-        assert_eq!(v, ["https_proxy=http://10.0.0.9:3128�]52;c;eA==��"]);
+        assert_eq!(v, ["HTTPS_PROXY=http://10.0.0.9:3128�]52;c;eA==��"]);
     }
 
     /// Les lignes de proxy des fichiers du système deviennent des gestes, tous ou aucun. Ronde 10 du lot 096 (N10-1) :
@@ -1768,16 +1854,16 @@ mod tests {
         let proxy = f("/etc/environment", b"HTTP_PROXY=http://10.0.0.9:3128\n");
         assert_eq!(
             gestes_proxy(vec![proxy.clone(), ("/etc/profile.d/x.sh".into(), None)]),
-            Ok(Vec::<Defense>::new())
+            Err(RefusProxy::Incomplet)
         );
         assert_eq!(
             gestes_proxy(vec![proxy.clone(), f("/etc/profile", b"http_proxy=\xff\n")]),
-            Ok(Vec::<Defense>::new())
+            Err(RefusProxy::Incomplet)
         );
         // Un fichier que le geste ne prend pas (csh) : rien d'automatique non plus.
         assert_eq!(
             gestes_proxy(vec![proxy.clone(), f("/etc/profile.d/x.csh", b"HTTP_PROXY=y\n")]),
-            Ok(Vec::<Defense>::new())
+            Err(RefusProxy::Incomplet)
         );
         // Refusés par la règle du retrait, le fichier nommé : minuscules, ligne en double, fichier qui n'est pas fait
         // d'affectations simples, guillemet ouvert (la relecture), heredoc.
@@ -1799,7 +1885,7 @@ mod tests {
         ] {
             assert_eq!(
                 gestes_proxy(vec![proxy.clone(), f(fichier, contenu)]),
-                Err(vec![fichier.to_string()]),
+                Err(RefusProxy::Manuel(vec![fichier.to_string()])),
                 "{fichier} {:?}",
                 String::from_utf8_lossy(contenu)
             );
@@ -1818,7 +1904,7 @@ mod tests {
             gestes_proxy(trop[1..].to_vec()).map(|g| g.len()),
             Ok(crate::machine::defense::GESTES_MAX)
         );
-        assert_eq!(gestes_proxy(trop), Ok(Vec::<Defense>::new()));
+        assert_eq!(gestes_proxy(trop), Err(RefusProxy::Incomplet));
     }
 
     /// Proxy et script de proxy viennent du registre, que tout programme de la session peut écrire.
@@ -1942,6 +2028,21 @@ mod tests {
             essayees += 1;
         }
         assert!(essayees >= 4);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn profils_windows_partiels() {
+        let mut reponse = serde_json::json!({"proxy":"","pac":"","winhttp":"","profils":1,"parefeu_coupe":""});
+        let e = lire_etat_windows(&reponse.to_string()).unwrap();
+        assert!(!e.proxy_lu);
+        assert!(pare_feu(Some(&e)).inutile.is_none());
+        reponse["profils"] = 3.into();
+        reponse["proxy_lu"] = true.into();
+        let e = lire_etat_windows(&reponse.to_string()).unwrap();
+        assert!(e.proxy_lu && pare_feu(Some(&e)).inutile.is_some());
+        reponse.as_object_mut().unwrap().remove("parefeu_coupe");
+        assert!(lire_etat_windows(&reponse.to_string()).is_none());
     }
 
     #[cfg(windows)]
@@ -2088,5 +2189,48 @@ mod tests {
         assert!(illisibles[0].contains("proxy-"), "{illisibles:?}");
         assert_eq!(fichiers_du_dossier(&d.join("absent")), (Vec::new(), Vec::new()));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn etats_partiels() {
+        let r = pare_feu(&EtatPareFeu {
+            ufw: Ufw::Inconnu,
+            ..Default::default()
+        });
+        assert_eq!(r.commandes, Vec::<String>::new());
+        assert!(r.inutile.unwrap().contains("non vérifiée"));
+        assert!(matches!(classer_ufw(true, None, true), Ufw::Inconnu));
+        assert!(matches!(classer_ufw(true, Some("AUTRE"), true), Ufw::Inconnu));
+        assert!(matches!(classer_ufw(true, Some("DROP"), true), Ufw::Protege));
+        assert!(matches!(classer_ufw(true, Some("ACCEPT"), true), Ufw::Installe));
+        assert!(!profils_actifs(1, ""));
+        assert!(!profils_actifs(3, "Public"));
+        assert!(profils_actifs(3, ""));
+        assert!(!proxy_verifie(Some(false)));
+        assert!(proxy_verifie(Some(true)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn proxy_incomplet_et_casses_distinctes() {
+        assert!(
+            gestes_proxy(vec![
+                ("/etc/environment".into(), Some(b"HTTPS_PROXY=x".to_vec())),
+                ("/etc/profile".into(), None)
+            ])
+            .is_err()
+        );
+        let r = finir_navigation(String::new(), Vec::new(), false, true, false);
+        assert_eq!(r.inutile.as_deref(), Some(rien_de_detourne(true, false)));
+        let vars = variables_proxy(|n| match n {
+            "http_proxy" => Some(String::new()),
+            "HTTP_PROXY" | "HTTPS_PROXY" | "https_proxy" => Some("exemple".into()),
+            _ => None,
+        });
+        assert_eq!(
+            vars,
+            ["HTTP_PROXY=exemple", "https_proxy=exemple", "HTTPS_PROXY=exemple"]
+        );
     }
 }

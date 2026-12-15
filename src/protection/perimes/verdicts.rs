@@ -250,22 +250,22 @@ fn edge_de_sa_plateforme<'a>(i: &Installe, systeme: Systeme, stables: &'a [EdgeS
 
 /// Edge, faille par faille : chaque CVE de `exploitees` (catalogue de la CISA) dont le correctif, la plus ancienne
 /// version Stable de sa plateforme que Microsoft dit la corriger, est plus récent que `v`. Le texte qui en est
-/// tiré dit « antérieure au correctif », jamais « touchée » : on ne sait pas quand la faille est apparue. `Err` :
-/// pourquoi ce n'est pas jugé (liste des CVE absente) ; la raison est vide quand le verdict de version dit déjà
-/// tout (source absente, canal incertain).
+/// tiré dit « antérieure au correctif », jamais « touchée » : on ne sait pas quand la faille est apparue. Les
+/// correctifs connus et la réserve pour une liste absente peuvent coexister. Le verdict de version signale déjà
+/// une source absente ou un canal incertain.
 pub(crate) fn failles_edge(
     i: &Installe,
     v: Version,
     f: &Faits,
     exploitees: &dyn Fn(&str) -> bool,
-) -> Result<Vec<(String, Version)>, String> {
+) -> (Vec<(String, Version)>, Option<String>) {
     // Sans la source, le verdict de version le dit déjà.
     let Ok(lu) = &f.edge else {
-        return Err(String::new());
+        return (Vec::new(), None);
     };
     let stables = edge_de_sa_plateforme(i, f.systeme, &lu.valeur);
     if stables.is_empty() || !edge_stable_sur(i) {
-        return Err(String::new());
+        return (Vec::new(), None);
     }
     // Le correctif d'une CVE est la plus ancienne version qui la cite : listée aussi par une version déjà installée
     // ou plus ancienne, elle est corrigée chez lui.
@@ -285,15 +285,15 @@ pub(crate) fn failles_edge(
         }
     }
     let mut failles: Vec<(String, Version)> = correctifs.into_iter().filter(|(_, z)| *z > v).collect();
-    if failles.is_empty() && sans_liste {
-        return Err(tr!(
+    let manque = sans_liste.then(|| {
+        tr!(
             "liste des failles corrigées absente de la source de Microsoft",
             "list of fixed flaws missing from Microsoft's source"
         )
-        .to_string());
-    }
+        .to_string()
+    });
     failles.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-    Ok(failles)
+    (failles, manque)
 }
 
 /// Comparé à une seule version publiée.
@@ -403,14 +403,22 @@ fn edge(i: &Installe, v: Version, f: &Faits) -> Verdict {
         return a_jour(derniere, "Microsoft", lu.age);
     }
     let ecart = derniere.majeur().saturating_sub(v.majeur());
-    let recente = stable
-        .publiee
-        .is_none_or(|p| f.maintenant.signed_duration_since(p) < EDGE_DEPLOIEMENT);
-    if recente && ecart <= 1 {
-        return Verdict::EnCours(trf!(
-            "déploiement de la {derniere} en cours",
-            "rollout of {derniere} in progress"
-        ));
+    if ecart <= 1 {
+        let Some(publiee) = stable.publiee else {
+            return sans_source("Microsoft", tr!("date de publication absente", "release date missing"));
+        };
+        if publiee > f.maintenant {
+            return sans_source(
+                "Microsoft",
+                tr!("date de publication future", "release date in the future"),
+            );
+        }
+        if f.maintenant.signed_duration_since(publiee) < EDGE_DEPLOIEMENT {
+            return Verdict::EnCours(trf!(
+                "déploiement de la {derniere} en cours",
+                "rollout of {derniere} in progress"
+            ));
+        }
     }
     Verdict::Depassee {
         derniere,
@@ -578,15 +586,22 @@ fn office(i: &Installe, v: Version, f: &Faits) -> Verdict {
         .map(|x| x.version)
         .filter(|x| *x < canal.derniere)
         .max();
-    let en_cours = derniere
-        .and_then(|d| d.disponible)
-        .is_some_and(|d| aujourd_hui.signed_duration_since(d) < OFFICE_DEPLOIEMENT);
-    if en_cours && precedente.is_some_and(|p| v >= p) {
-        return Verdict::EnCours(trf!(
-            "déploiement de la {} en cours",
-            "rollout of {} in progress",
-            canal.derniere
-        ));
+    if precedente.is_some_and(|p| v >= p)
+        && let Some(disponible) = derniere.and_then(|d| d.disponible)
+    {
+        if disponible > aujourd_hui {
+            return sans_source(
+                "Microsoft",
+                tr!("date de publication future", "release date in the future"),
+            );
+        }
+        if aujourd_hui.signed_duration_since(disponible) < OFFICE_DEPLOIEMENT {
+            return Verdict::EnCours(trf!(
+                "déploiement de la {} en cours",
+                "rollout of {} in progress",
+                canal.derniere
+            ));
+        }
     }
     depassee(canal.derniere)
 }
@@ -649,14 +664,34 @@ fn java(d: Distribution, v: Version, f: &Faits) -> Verdict {
     let Some(derniere) = derniere else {
         return sans_source(SOURCE, tr!("dernière version illisible", "unreadable latest version"));
     };
-    simple(
+    if derniere.majeur() != v.majeur() {
+        return sans_source(
+            SOURCE,
+            &trf!(
+                "version {derniere} incompatible avec la branche {nom}",
+                "version {derniere} does not belong to branch {nom}"
+            ),
+        );
+    }
+    // Un retard reste démontré. Atteindre la dernière version ne prouve pas
+    // que la branche reçoit encore des correctifs.
+    match simple(
         v.tronquee(3),
         Ok(Lu {
             valeur: derniere,
             age: lu.age,
         }),
         SOURCE,
-    )
+    ) {
+        Verdict::AJour { .. } if branche.finie.is_none() => sans_source(
+            SOURCE,
+            &trf!(
+                "dernière version {derniere} atteinte, maintenance de la branche {nom} inconnue",
+                "latest version {derniere} reached, maintenance status of branch {nom} unknown"
+            ),
+        ),
+        verdict => verdict,
+    }
 }
 
 #[allow(
@@ -958,6 +993,90 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn version_java_de_la_bonne_branche() {
+        let i = installe(
+            Produit::Java(Distribution::Temurin),
+            "21.0.1",
+            Branche::Release,
+            Plateforme::X64,
+        );
+        for version in ["17.0.2+2", "22.0.1+3"] {
+            let mut f = faits(Systeme::Windows);
+            f.eol.as_mut().unwrap().valeur[0].branches[0].derniere = Some(version.into());
+            let verdict = juger(&i, &f);
+            assert!(matches!(verdict, Verdict::NonVerifie(_)), "{verdict:?}");
+            assert!(raison(&verdict).contains("21") && raison(&verdict).contains("endoflife.date"));
+        }
+    }
+
+    #[test]
+    fn version_java_connue_maintenance_inconnue() {
+        let mut f = faits(Systeme::Windows);
+        f.eol.as_mut().unwrap().valeur[0].branches[0].finie = None;
+        let comparer = |version| {
+            let i = installe(
+                Produit::Java(Distribution::Temurin),
+                version,
+                Branche::Release,
+                Plateforme::X64,
+            );
+            juger(&i, &f)
+        };
+        assert!(est_depassee(&comparer("21.0.12")));
+        for version in ["21.0.13", "21.0.14"] {
+            let verdict = comparer(version);
+            assert!(matches!(verdict, Verdict::NonVerifie(_)), "{verdict:?}");
+            assert!(raison(&verdict).contains("21.0.13") && raison(&verdict).contains("maintenance"));
+        }
+    }
+
+    #[test]
+    fn deploiement_edge_exige_une_date_recente() {
+        let comparer = |age: Option<i64>| {
+            let mut f = faits(Systeme::Windows);
+            f.edge.as_mut().unwrap().valeur[0].publiee = age.map(|s| f.maintenant - chrono::TimeDelta::seconds(s));
+            juger(
+                &installe(Produit::Edge, "155.0.4283.61", Branche::Release, Plateforme::X64),
+                &f,
+            )
+        };
+        for age in [None, Some(-1)] {
+            let verdict = comparer(age);
+            assert!(matches!(verdict, Verdict::NonVerifie(_)), "{verdict:?}");
+            assert!(raison(&verdict).contains("Microsoft"));
+        }
+        for age in [0, 259_199] {
+            assert!(matches!(comparer(Some(age)), Verdict::EnCours(_)));
+        }
+        assert!(est_depassee(&comparer(Some(259_200))));
+    }
+
+    #[test]
+    fn deploiement_office_exige_une_date_recente() {
+        let comparer = |age| {
+            let mut f = faits(Systeme::Windows);
+            f.office.as_mut().unwrap().valeur[0].versions[0].disponible =
+                Some(f.maintenant.date() - chrono::TimeDelta::days(age));
+            juger(
+                &installe(
+                    Produit::Office,
+                    "16.0.20430.20182",
+                    Branche::Canal("Current".into()),
+                    Plateforme::X64,
+                ),
+                &f,
+            )
+        };
+        let verdict = comparer(-1);
+        assert!(matches!(verdict, Verdict::NonVerifie(_)), "{verdict:?}");
+        assert!(raison(&verdict).contains("Microsoft"));
+        for age in [0, 6] {
+            assert!(matches!(comparer(age), Verdict::EnCours(_)));
+        }
+        assert!(est_depassee(&comparer(7)));
+    }
+
+    #[test]
     fn adobe_brave_java() {
         let win = faits(Systeme::Windows);
         let acro = |ver: &str, b: Branche| juger(&installe(Produit::Reader, ver, b, Plateforme::X64), &win);
@@ -1064,52 +1183,51 @@ pub(crate) mod tests {
         };
         assert_eq!(
             fe("155.0.4283.10", Branche::Inconnue, Plateforme::X64, &f),
-            Ok(vec![
-                ("CVE-2099-0001".into(), v("155.0.4283.61")),
-                ("CVE-2099-0003".into(), v("155.0.4283.61")),
-                ("CVE-2099-0002".into(), v("156.0.4314.42")),
-            ])
+            (
+                vec![
+                    ("CVE-2099-0001".into(), v("155.0.4283.61")),
+                    ("CVE-2099-0003".into(), v("155.0.4283.61")),
+                    ("CVE-2099-0002".into(), v("156.0.4314.42")),
+                ],
+                None
+            )
         );
         assert_eq!(
             fe("155.0.4283.61", Branche::Canal("stable".into()), Plateforme::X64, &f),
-            Ok(vec![("CVE-2099-0002".into(), v("156.0.4314.42"))])
+            (vec![("CVE-2099-0002".into(), v("156.0.4314.42"))], None)
         );
-        assert_eq!(fe("156.0.4314.42", Branche::Inconnue, Plateforme::X64, &f), Ok(vec![]));
+        assert_eq!(
+            fe("156.0.4314.42", Branche::Inconnue, Plateforme::X64, &f),
+            (vec![], None)
+        );
         // Une autre architecture a sa propre liste ; inconnue, toutes celles du système.
         assert_eq!(
             fe("155.0.1.0", Branche::Inconnue, Plateforme::Arm64, &f),
-            Ok(vec![("CVE-2099-0004".into(), v("155.0.4283.61"))])
+            (vec![("CVE-2099-0004".into(), v("155.0.4283.61"))], None)
         );
-        assert_eq!(
-            fe("155.0.1.0", Branche::Inconnue, Plateforme::Inconnue, &f).map(|l| l.len()),
-            Ok(4)
-        );
+        let (failles, reserve) = fe("155.0.1.0", Branche::Inconnue, Plateforme::Inconnue, &f);
+        assert_eq!(failles.len(), 4);
+        assert_eq!(reserve, None);
         // Extended Stable, ou un autre canal réglé : rien de jugé, sans autre raison que le verdict.
         assert_eq!(
             fe("150.0.1.2", Branche::Canal("extended".into()), Plateforme::X64, &f),
-            Err(String::new())
+            (vec![], None)
         );
         assert_eq!(
             fe("150.0.1.2", Branche::Canal("beta".into()), Plateforme::X64, &f),
-            Err(String::new())
+            (vec![], None)
         );
-        assert_eq!(
-            fe("150.0.1.2", Branche::Inconnue, Plateforme::X86, &f),
-            Err(String::new())
-        );
-        // Une version plus récente sans liste : dit, si rien d'autre n'est trouvé.
+        assert_eq!(fe("150.0.1.2", Branche::Inconnue, Plateforme::X86, &f), (vec![], None));
+        // Une version plus récente sans liste : dit même si d'autres correctifs sont connus.
         if let Ok(lu) = &mut f.edge {
             lu.valeur[0].correctifs[1].cves = None;
         }
-        assert_eq!(
-            fe("155.0.4283.10", Branche::Inconnue, Plateforme::X64, &f).map(|l| l.len()),
-            Ok(2)
-        );
-        assert!(
-            fe("155.0.4283.61", Branche::Inconnue, Plateforme::X64, &f)
-                .unwrap_err()
-                .contains("Microsoft")
-        );
+        let (failles, reserve) = fe("155.0.4283.10", Branche::Inconnue, Plateforme::X64, &f);
+        assert_eq!(failles.len(), 2);
+        assert!(reserve.is_some_and(|r| r.contains("Microsoft")));
+        let (failles, reserve) = fe("155.0.4283.61", Branche::Inconnue, Plateforme::X64, &f);
+        assert_eq!(failles, Vec::<(String, Version)>::new());
+        assert!(reserve.is_some_and(|r| r.contains("Microsoft")));
         // La liste de la seule version plus récente a changé de forme (objets au lieu de textes) : rien n'est jugé
         // faille par faille, et c'est dit, jamais pris pour « aucune faille ».
         let json = br#"[{"Product": "Stable", "Releases": [
@@ -1119,11 +1237,34 @@ pub(crate) mod tests {
              "CVEs": [{"id": "CVE-2099-0002"}]}]}]"#;
         let mut g = faits(Systeme::Windows);
         g.edge = lu(editeurs::edge(json).unwrap());
-        assert!(
-            fe("155.0.4283.61", Branche::Inconnue, Plateforme::X64, &g)
-                .unwrap_err()
-                .contains("Microsoft")
-        );
+        let (failles, reserve) = fe("155.0.4283.61", Branche::Inconnue, Plateforme::X64, &g);
+        assert_eq!(failles, Vec::<(String, Version)>::new());
+        assert!(reserve.is_some_and(|r| r.contains("Microsoft")));
+    }
+
+    #[test]
+    fn esr_illisible_ne_prouve_pas_la_fin_de_sa_branche() {
+        use crate::protection::perimes::sources::{Copie, SOURCES};
+        let source = SOURCES.iter().find(|s| s.id == "mozilla").unwrap();
+        let i = installe(Produit::Firefox, "115.43.1esr", Branche::Esr, Plateforme::X64);
+        let juger_liste = |valeur: &str| {
+            let json = format!(
+                r#"{{"LATEST_FIREFOX_VERSION":"158.0.1","FIREFOX_ESR":"153.5.1esr","FIREFOX_ESR115":{valeur}}}"#
+            );
+            let copie = Copie {
+                octets: json.into_bytes(),
+                age: Duration::from_hours(1),
+                manque: None,
+            };
+            let releve = Releve {
+                sources: vec![(source, Ok(copie))],
+            };
+            let f = Faits::de(&releve, Systeme::Windows, faits(Systeme::Windows).maintenant);
+            juger(&i, &f)
+        };
+        assert!(est_a_jour(&juger_liste(r#""115.43.1esr""#)));
+        assert!(est_depassee(&juger_liste(r#""115.43.2esr""#)));
+        assert!(matches!(juger_liste("115"), Verdict::NonVerifie(_)));
     }
 
     /// Les faits d'un relevé : chaque copie lue par son lecteur, la raison d'une source manquante gardée.

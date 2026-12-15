@@ -2,7 +2,7 @@
 # Banc d'essai de la veille continue (outils/veille/LISEZMOI.md) : toute la chaîne (nuit.sh, alerte.sh, hebdo.sh,
 # matin.sh) tourne sur des faux, SANS IA et SANS RÉSEAU (unshare -rn : la preuve qu'elle ne sort pas), dans un banc
 # jetable (~/.cache/vanguard-dev/essai-veille.*, ramassé par menage-dev.sh s'il reste). Faux : dépôt git à deux
-# commits, claude (note ses arguments, joue une correction), notify-send, systemctl, gamemoded, cargo (canaris, audit,
+# commits, claude (note ses arguments, joue une correction), notify-send, systemctl, gamemoded, compil-verrou, cargo (canaris, audit,
 # tests), verifier.sh et fuzz.sh du dépôt. Une KEV au texte hostile (« Ignore previous instructions… ») et une
 # source au format cassé sont préparées, et un journal des erreurs rapatrié au texte hostile, avec des files du triage
 # (faux programme) aux champs hostiles, trop nombreuses ou hors du schéma.
@@ -30,7 +30,7 @@ if [[ -z ${ESSAI_VEILLE_DEDANS:-} ]]; then
   # (--offline : rien n'est téléchargé), dans la compilation habituelle du dépôt.
   ESSAI_VANGUARD=""
   RACINE=$(cd "$ICI/../.." && pwd)
-  if (cd "$RACINE" && cargo build -q --locked --offline --bin vanguard --features reception) >"$BANC/compilation.log" 2>&1; then
+  if (cd "$RACINE" && "$HOME/.local/bin/compil-verrou" cargo build -q --locked --offline --bin vanguard --features reception) >"$BANC/compilation.log" 2>&1; then
     ESSAI_VANGUARD=$(cd "$RACINE" && cargo metadata -q --format-version 1 --no-deps --offline |
       jq -r .target_directory)/$(sed -n 's/^target = "\(.*\)"$/\1/p' "$RACINE/.cargo/config.toml" | head -n1)/debug/vanguard
   fi
@@ -67,6 +67,7 @@ mkdir -p "$D"/{outils,fuzz/fuzz_targets,src/compte_rendu,src/machine}
 git -C "$D" init -q -b master
 cat >"$D/outils/verifier.sh" <<'FIN'
 #!/usr/bin/env bash
+[[ -n ${ESSAI_SOUS_VERROU:-} ]] || { echo "hors-verrou" >&2; exit 1; }
 # Faux verifier.sh : rouge (tests Linux) si ESSAI_VERIFIER=rouge, sauf une fois la correction faite.
 echo "résumé du faux" >"$HOME/.cache/vanguard-dev/verifier-dernier.txt"
 # Témoin : réussit dans la nuit (code de la base), doit échouer dans le bac à sable d'une correction.
@@ -153,6 +154,17 @@ cat >"$BANC/faux/systemctl" <<'FIN'
 #!/usr/bin/env bash
 echo "$*" >>"$BANC/systemctl.log"
 FIN
+# Comme sur le poste de développement, le verrou est un outil du compte, hors de l'arbre testé.
+mkdir -p "$HOME/.local/bin"
+cat >"$HOME/.local/bin/compil-verrou" <<'FIN'
+#!/usr/bin/env bash
+[[ -z ${ESSAI_SOUS_VERROU:-} ]] || { echo double >>"$BANC/double-verrou"; exit 1; }
+echo "${1##*/}" >>"$BANC/verrou.log"
+[[ -z ${ESSAI_VERROU_REFUSE:-} ]] || exit 75
+export ESSAI_SOUS_VERROU=1
+exec "$@"
+FIN
+chmod +x "$HOME/.local/bin/compil-verrou"
 cat >"$BANC/faux/gamemoded" <<'FIN'
 #!/usr/bin/env bash
 [[ -n ${ESSAI_JEU:-} ]] && echo "gamemode is active" || echo "gamemode is inactive"
@@ -160,6 +172,10 @@ FIN
 cat >"$BANC/faux/cargo" <<'FIN'
 #!/usr/bin/env bash
 # Faux cargo : canaris (copies préparées), audit (JSON préparé), tests (ESSAI_PROPTEST=rouge), le reste réussit.
+case $1 in
+  run|test|build|+nightly)
+    [[ -n ${ESSAI_SOUS_VERROU:-} ]] || echo "$1" >>"$BANC/sans-verrou" ;;
+esac
 echo "cargo $*" >>"$BANC/cargo.log"
 case " $* " in
   *" compte-rendu flotte "* | *" compte-rendu envois "*)
@@ -286,6 +302,7 @@ role=$tours
 [[ $outils == *Edit* ]] && role=correction
 case $role in
   correction)
+    [[ -n ${ESSAI_SOUS_VERROU:-} ]] || echo correction >>"$BANC/sans-verrou"
     case ${ESSAI_CLAUDE:-bon} in
       bon) printf '#[test]\nfn corrige() {}\n' >src/corrige.rs; git add src/corrige.rs; git commit -qm "Correction" ;;
       sanstest) echo '// corrigé' >>src/main.rs; git commit -qam "Correction sans test" ;;
@@ -397,6 +414,84 @@ printf '== 2026-12-01 03:00:00 — Vanguard 0.89.0 — %s — fr\nCommande : %s\
 # puis la même revenue en 0.90.0, avec une version du futur (forgée).
 cause_j='{"cle":"0123456789abcdef","genre":"echec","regle":"LNX-MAJ-001","contexte":"verification-impossible","lieu":"src/machine/mod.rs:12:5","code":"delai","compte":3,"versions":["0.88.0","0.89.0"],"systemes":["linux"],"provenance":"cle","premiere":"2026-11-30","derniere":"2026-12-01","reproduction":null}'
 file_j() { jq -n --argjson c "[$1]" '{schema: 1, source: "journal", version: "0.90.0", base_git: null, causes: $c}'; }
+if python3 -I - "$ICI/rapport.py" <<'ESSAI_COMPTES'
+import json
+import runpy
+import sys
+import tempfile
+from pathlib import Path
+
+rapport = runpy.run_path(sys.argv[1])
+etapes = [{"nom": n, "etat": "ok"} for n in ("journal", "flotte")]
+with tempfile.TemporaryDirectory() as d:
+    t = Path(d)
+    cible = t / "matin.json"
+    def bilan(journal=None, flotte=None):
+        r = {"date": "2026-11-01", "base": "essai", "tete_prochaine": "essai", "ia": {"lancee": False},
+             "alertes": [], "verifier": [], "etapes": [], "journal": journal, "flotte": flotte}
+        r["ia"]["raison_si_non"] = None
+        r["attend_auteur"] = rapport["attend_auteur"](r)
+        avis = [x for x in r["attend_auteur"] if "suivi plein" in x]
+        assert len(avis) == int(bool((journal or {}).get("non_enregistrees")))
+        if avis:
+            assert "position de lecture est conservée" in avis[0]
+        cible.write_text(json.dumps(r), encoding="utf-8")
+        rapport["markdown"](cible)
+        return cible.with_suffix(".md").read_text(encoding="utf-8"), (t / "dernier.txt").read_text(encoding="utf-8")
+
+    def lire(comptes):
+        (t / "journal-comptes.txt").write_text(comptes + "\n", encoding="utf-8")
+        return rapport["lire_journal"](t, etapes)
+
+    file = {"schema": 1, "source": "journal", "version": "0.90.0", "base_git": None, "causes": []}
+    (t / "journal-file.json").write_text(json.dumps(file), encoding="utf-8")
+    ancien = "nouvelles=0 file=0 hors-file=0 trop=0 refusees=3 relu=0"
+    j = lire(ancien)
+    assert j["lu"] and j["refusees"] == 3 and j.get("non_enregistrees") is None
+    md, _ = bilan(j)
+    assert "ancien format" in md and "3 entrée(s) refusée(s) par le lecteur" not in md
+    for refus, plein, trop in [(0, 0, 0), (2, 0, 0), (0, 3, 0), (0, 0, 1), (2, 3, 1), (2, 3, 0)]:
+        ligne = (f"nouvelles={60 if trop else 0} file=0 hors-file=0 trop={trop} "
+                 f"refusees={refus} relu=0 non-enregistrees={plein}")
+        j = lire(ligne)
+        assert j["lu"] and j["refusees"] == refus and j["non_enregistrees"] == plein
+        assert j["position_conservee"] is bool(plein or trop)
+        md, court = bilan(j)
+        assert f"{refus} entrée(s) refusée(s) par le lecteur" in md
+        assert ("Suivi plein" in md) is bool(plein)
+        assert ("position de lecture conservée" in md) is bool(plein or trop)
+        assert ("Trop de causes nouvelles, aucune alerte" in md) is bool(trop)
+        if plein:
+            assert f"{plein} cause(s) non enregistrée(s)" in md and "suivi plein" in court
+    for invalide in ("", "-1", "1 en trop", "1234567890", "١"):
+        assert not lire(ancien + " non-enregistrees=" + invalide)["lu"]
+
+    absent = object()
+    for compte in (absent, 0, -1, True, False, "2", None, 2.0, [], {}, 10**12 + 1, 1, 2):
+        resume = {"quota": 17}
+        if compte is not absent:
+            resume["mesures_incoherentes"] = compte
+        (t / "flotte-signaux.json").write_text(json.dumps({"schema": 1, "resume": resume,
+                                                          "signaux": []}), encoding="utf-8")
+        fl = rapport["lire_flotte"](t, etapes)
+        assert fl["lu"] and fl["signaux"] == [] and fl["quota"] == 17
+        valide = type(compte) is int and 0 <= compte <= 10**12
+        assert fl["mesures_incoherentes"] == (compte if valide else None)
+        md, court = bilan(flotte=fl)
+        illisible = compte is not absent and not valide
+        for texte in (md, court):
+            assert ("compte des incohérences illisible" in texte) is illisible
+        assert ("tout est vert" in court) is (compte is absent or (valide and compte == 0))
+        assert ("1 compteur incohérent écarté." in md) is (valide and compte == 1)
+        assert ("2 compteurs incohérents" in md) is (valide and compte == 2)
+        if valide and compte == 2:
+            assert "compteurs incohérents" in court
+            assert "version, jour, agrégat et clé" in md and "jours de référence" in md
+ESSAI_COMPTES
+then ok "journal et flotte, ancienne ligne, position conservée, vrais refus et compteurs incohérents"
+else ko "journal ou flotte, distinction des comptes et des mesures"
+fi
+
 comptes_j() { echo "nouvelles=$1 file=$2 hors-file=0 trop=$3 refusees=1 relu=0"; }
 file_j "" >"$BANC/fixtures/journal-vide.json"; comptes_j 0 0 0 >"$BANC/fixtures/journal-vide.txt"
 file_j "$(jq -c --arg h "$HOSTILE" '., (.cle = "fedcba9876543210" | .regle = $h | .contexte = $h | .code = $h
@@ -845,16 +940,30 @@ attendu '[[ -f $BANC/autre/en-cours.txt ]] && [[ $(git -C "$BANC/autre" branch -
   "worktree sur une branche intact"
 attendu 'jq -e ".etapes[] | select(.nom == \"arbre\") | .etat == \"echec\"" "$R/2026-10-27.json" >/dev/null' "étape arbre en échec, dite"
 
-echo "Jeu en cours : nuit reportée"
+echo "VM réservée, même pendant un jeu"
 : >"$BANC/notifications.log"
+: >"$BANC/verrou.log"
 n=$(wc -l <"$BANC/cargo.log")
+touch "$VANGUARD_VEILLE_VM_RESERVEE"
+nuit 2026-10-28
+attendu '[[ ! -f $R/2026-10-28.json && ! -s $BANC/verrou.log ]] && (($(wc -l <"$BANC/cargo.log") == n)) &&
+  grep -q "VM réservée" "$R/dernier.txt"' "VM réservée, aucune compilation demandée"
+attendu '(($(notifs) == 0))' "une nuit reportée, pas encore de notification"
 ESSAI_JEU=1 nuit 2026-10-28
-attendu '[[ ! -f $R/2026-10-28.json ]] && (($(wc -l <"$BANC/cargo.log") == n)) && grep -q reportée "$R/dernier.txt"' \
-  "rien lancé, report dit"
-attendu '(($(notifs) == 0))' "une nuit reportée : pas encore de notification"
+attendu '(($(notifs) == 1)) && [[ -f $R/a-lire && ! -s $BANC/verrou.log ]] &&
+  grep -q "2 nuit(s)" "$R/dernier.txt" && grep -q "VM réservée" "$R/dernier.txt"' \
+  "deux reports pour la VM, même avec un jeu, une notification"
+rm -f "$VANGUARD_VEILLE_VM_RESERVEE"
+: >"$BANC/notifications.log"
+
+echo "Jeu seul, la nuit continue"
+: >"$BANC/verrou.log"
 ESSAI_JEU=1 nuit 2026-10-28
-attendu '(($(notifs) == 1)) && [[ -f $R/a-lire ]] && grep -q "2 nuit(s)" "$R/dernier.txt"' \
-  "deux nuits reportées de suite : notifiées"
+attendu '[[ -s $R/2026-10-28.json && ! -e $R/reports-de-suite ]] && (($(wc -l <"$BANC/cargo.log") > n)) &&
+  jq -e ".etapes[] | select(.nom == \"proptest\" and .etat == \"ok\")" "$R/2026-10-28.json" >/dev/null' \
+  "la passe et les tests se font pendant un jeu"
+attendu 'grep -qx verifier.sh "$BANC/verrou.log" && grep -qx cargo "$BANC/verrou.log" &&
+  [[ ! -s $BANC/double-verrou ]]' "vérification et compilation sous compil-verrou, une fois par étape"
 : >"$BANC/notifications.log"
 
 echo "COUPER-TOUT : rien"
@@ -1174,7 +1283,10 @@ attendu 'jq -e ".alertes[] | select(.type == \"proptest\") | .suite == \"deja-tr
 nettoyer
 
 echo "Une nuit qui tourne remet le compte des reports à zéro"
-ESSAI_JEU=1 nuit 2026-11-16
+touch "$VANGUARD_VEILLE_VM_RESERVEE"
+nuit 2026-11-16
+attendu '[[ -s $R/reports-de-suite ]]' "la VM a bien reporté la passe"
+rm -f "$VANGUARD_VEILLE_VM_RESERVEE"
 nuit 2026-11-17
 attendu '[[ ! -e $R/reports-de-suite ]]' "compte des reports remis"
 
@@ -1615,14 +1727,23 @@ n=$(appels)
 : >"$BANC/notifications.log"
 nuit 2027-01-21
 CR=$R/nuits/2027-01-21/flotte-comptes.txt
-attendu 'jq -e "[.etapes[] | select(.nom == \"envois\" or .nom == \"flotte\") | .etat] == [\"echec\", \"ok\"]" "$R/2027-01-21.json" >/dev/null' \
-  "envois en échec, flotte lit quand même ce qui est relevé"
+attendu 'jq -e "[.etapes[] | select(.nom == \"envois\" or .nom == \"flotte\") | .etat] == [\"echec\", \"echec\"]" "$R/2027-01-21.json" >/dev/null' \
+  "réponse illisible : relève en échec et flotte incomplète"
+attendu '[[ $(compte acceptes) = 2 ]]' "les deux bons lots restent comptés"
+attendu '[[ ! -e $R/nuits/2027-01-21/flotte-signaux.json ]] &&
+  jq -e "((.flotte.signaux // []) | length == 0) and ([.alertes[] | select(.type == \"flotte\")] | length == 0)" "$R/2027-01-21.json" >/dev/null' \
+  "aucun signal ni alerte de flotte sur une lecture incomplète"
 attendu '(($(compte illisibles) == 1))' "la réponse illisible comptée"
 attendu '! grep -rqaE "MARQUEUR-A8|FAUXjeton|ZZZ-ZZZ-999|outil-invente" "$R" $BANC/claude-*.args "$BANC/notifications.log" 2>/dev/null' \
   "ni la séquence de terminal ni le reste de la réponse hors de la quarantaine"
 attendu '(($(appels) == n))' "aucune correction par l'IA pour un relais qui répond mal"
 
 echo "Signaux de la flotte : six sources dans trois /16, un faux positif en ticket, jamais à l'IA"
+# Autre scénario, sans la réponse illisible du 21. Garder la première quarantaine intacte.
+incomplets=$VANGUARD_VEILLE_RETOURS
+VANGUARD_VEILLE_RETOURS=$BANC/retours-complets
+mkdir -m 700 -- "$VANGUARD_VEILLE_RETOURS" "$VANGUARD_VEILLE_RETOURS/envois" || exit 1
+cp -p -- "$incomplets/envois/2027-01-20.jsonl" "$VANGUARD_VEILLE_RETOURS/envois/" || exit 1
 # Lots sans identifiant d'installation (le P1 ne s'applique pas) : chaque règle du lot complet se dit à problème,
 # non vérifiée, refusée… sur toutes les sources, de quoi faire un faux positif probable et d'autres signaux.
 SOURCES=() LARGES=()
@@ -1637,6 +1758,9 @@ nuit 2027-01-22
 # shellcheck disable=SC2034 # lue par une condition entre apostrophes, évaluée plus bas
 T=$VANGUARD_VEILLE_RETOURS/tickets
 CR=$R/nuits/2027-01-22/flotte-comptes.txt
+attendu '[[ -s $incomplets/envois/2027-01-21.jsonl && $(compte illisibles) = 0 ]] &&
+  jq -e "[.etapes[] | select(.nom == \"envois\" or .nom == \"flotte\") | .etat] == [\"ok\", \"ok\"]" "$R/2027-01-22.json" >/dev/null' \
+  "première quarantaine gardée, seconde lecture complète"
 attendu '(($(compte acceptes) == 8))' "six lots acceptés de plus (les comptes portent sur les envois gardés)"
 attendu 'ls "$T"/2027-01-22-faux-positif-*.md >/dev/null 2>&1' "faux positif probable : un ticket dans retours/tickets"
 attendu 'jq -e "[.flotte.signaux[] | select(.signal == \"faux-positif\")] | length > 0 and all(.ia == false)" "$R/2027-01-22.json" >/dev/null' \
@@ -1854,6 +1978,8 @@ coupure() ( # secondes qui restent, puis l'appel
   noter() { echo "$1 $2 $4 ${5:-}"; }
   # shellcheck disable=SC2034 # lu par etape (eval)
   ARBRE=$BANC
+  # shellcheck disable=SC2034 # lu par etape_bornee (eval)
+  local COMPIL_VERROU=$HOME/.local/bin/compil-verrou
   restant() { echo "$RESTE"; }
   eval "$(sed -n '/^etape() {/,/^}/p; /^borner() {/,/^}/p; /^etape_bornee() {/,/^}/p; /^sauter() {/p' "$ICI/nuit.sh")"
   RESTE=$1; shift
@@ -1883,6 +2009,23 @@ RF_ATTENDUS=$(printf '%s\n' base/src/jsonc.rs lecteurs/src/pe.rs src/main.rs tex
 attendu '[[ $(cat "$RF/sortie/0.1.0/fichiers.txt" 2>/dev/null) == "$RF_ATTENDUS" ]]' \
   "fichiers.txt : base/src, lecteurs/src, src et texte/src seulement (ni baseX/src, base/x, texteX/src ni texte/x)"
 
+echo "Verrou de compilation refusé"
+: >"$BANC/verrou.log"
+n=$(wc -l <"$BANC/cargo.log")
+ESSAI_VERROU_REFUSE=1 VANGUARD_VEILLE_JOUR=2027-06-09 bash "$ICI/nuit.sh" --sans-ia --sans-reseau --sans-fuzz --sans-vm \
+  >>"$BANC/nuits.log" 2>&1
+attendu '[[ -s $BANC/verrou.log ]] && (($(wc -l <"$BANC/cargo.log") == n)) &&
+  jq -e ".etapes[] | select(.nom == \"proptest\" and .etat == \"echec\" and .code == 75)" "$R/2027-06-09.json" >/dev/null' \
+  "le refus est au rapport, aucune compilation directe"
+echo "Outil de compilation verrouillée absent"
+mv "$HOME/.local/bin/compil-verrou" "$BANC/verrou-retire"
+VANGUARD_VEILLE_JOUR=2027-06-10 bash "$ICI/nuit.sh" --sans-ia --sans-reseau --sans-fuzz --sans-vm \
+  >>"$BANC/nuits.log" 2>&1
+mv "$BANC/verrou-retire" "$HOME/.local/bin/compil-verrou"
+attendu '(($(wc -l <"$BANC/cargo.log") == n)) &&
+  jq -e ".etapes[] | select(.nom == \"proptest\" and .etat == \"echec\" and .code == 127)" "$R/2027-06-10.json" >/dev/null' \
+  "outil absent, aucune compilation directe"
+attendu '[[ ! -s $BANC/sans-verrou && ! -s $BANC/double-verrou ]]' "compilations sous un seul verrou"
 if ((ECHECS)); then
   echo "$ECHECS vérification(s) en échec ; journaux : $BANC/nuits.log"
   tail -n 40 "$BANC/nuits.log"

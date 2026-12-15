@@ -27,12 +27,16 @@ struct Etat {
     directx9: bool,
     netfx3: bool,
     gpu: Vec<Carte>,
-    portable: bool,
+    #[serde(skip)]
+    portable: Option<bool>,
     windows11: bool,
-    mode_jeu: Option<u32>,
+    #[serde(skip)]
+    mode_jeu: Interrupteur,
     hags: Option<u32>,
-    dvr: Option<u32>,
-    capture: Option<u32>,
+    #[serde(skip)]
+    dvr: Interrupteur,
+    #[serde(skip)]
+    capture: Interrupteur,
     /// Valeurs de « Améliorer la précision du pointeur » ; `None` : absente.
     souris: Option<String>,
     seuil1: Option<String>,
@@ -49,9 +53,57 @@ struct Carte {
     date: String,
 }
 
+#[derive(Clone, Copy, Default)]
+enum Interrupteur {
+    Absent,
+    Lu(bool),
+    Refuse,
+    #[default]
+    Illisible,
+}
+
+fn interrupteur(lecture: std::io::Result<u32>) -> Interrupteur {
+    match lecture {
+        Ok(n @ 0..=1) => Interrupteur::Lu(n == 1),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Interrupteur::Absent,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Interrupteur::Refuse,
+        _ => Interrupteur::Illisible,
+    }
+}
+
+impl Interrupteur {
+    fn etat(self, par_defaut: bool) -> Result<bool, &'static str> {
+        match self {
+            Self::Lu(v) => Ok(v),
+            Self::Absent => Ok(par_defaut),
+            Self::Refuse => Err(tr!("Lecture du registre refusée.", "Registry access denied.")),
+            Self::Illisible => Err(tr!(
+                "Valeur du registre illisible ou inattendue.",
+                "Unreadable or unexpected registry value."
+            )),
+        }
+    }
+}
+
+/// Même en cas de recours à PowerShell, lire ces valeurs directement. Son JSON ne distinguait pas
+/// l'absence d'une valeur du refus de la lire, et une sonde en échec d'un PC sans batterie.
+fn lire_etat() -> Option<Etat> {
+    let mut e = lire_base()?;
+    let compte = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+    let lire = |cle: &str, nom: &str| interrupteur(compte.open_subkey(cle).and_then(|k| k.get_value(nom)));
+    e.mode_jeu = lire(r"Software\Microsoft\GameBar", "AutoGameModeEnabled");
+    e.dvr = lire(r"System\GameConfigStore", "GameDVR_Enabled");
+    e.capture = lire(
+        r"Software\Microsoft\Windows\CurrentVersion\GameDVR",
+        "AppCaptureEnabled",
+    );
+    e.portable = batterie();
+    Some(e)
+}
+
 /// L'état lu dans le registre, SetupAPI et le système de fichiers, sans PowerShell ; PowerShell seulement si la clé
 /// des programmes de la machine ne s'ouvre pas.
-fn lire_etat() -> Option<Etat> {
+fn lire_base() -> Option<Etat> {
     use machine::windows::{installes, peripheriques};
     use winreg::RegKey;
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
@@ -96,19 +148,11 @@ fn lire_etat() -> Option<Etat> {
         directx9: systeme.join(r"System32\d3dx9_43.dll").is_file() && systeme.join(r"SysWOW64\d3dx9_43.dll").is_file(),
         netfx3: dword(&machine, r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.5", "Install") == Some(1),
         gpu,
-        portable: batterie(),
         windows11: build >= 22000,
-        mode_jeu: dword(&compte, r"Software\Microsoft\GameBar", "AutoGameModeEnabled"),
         hags: dword(
             &machine,
             r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers",
             "HwSchMode",
-        ),
-        dvr: dword(&compte, r"System\GameConfigStore", "GameDVR_Enabled"),
-        capture: dword(
-            &compte,
-            r"Software\Microsoft\Windows\CurrentVersion\GameDVR",
-            "AppCaptureEnabled",
         ),
         souris: texte(&compte, r"Control Panel\Mouse", "MouseSpeed"),
         seuil1: texte(&compte, r"Control Panel\Mouse", "MouseThreshold1"),
@@ -121,6 +165,7 @@ fn lire_etat() -> Option<Etat> {
         alimentation: crate::commande::lancer(crate::commande::systeme("powercfg").arg("/getactivescheme"), 15)
             .filter(|r| r.code == Some(0))
             .map_or_default(|r| r.sortie.trim().to_string()),
+        ..Etat::default()
     })
 }
 
@@ -132,11 +177,10 @@ fn carte_ignoree(nom: &str) -> bool {
         .any(|m| nom.contains(m))
 }
 
-/// Une batterie dans la machine (Win32_Battery) : GetSystemPowerStatus dit « aucune batterie » (128) ou « inconnu »
-/// (255) sinon.
+/// Seule une sonde réussie avec le drapeau 128 confirme l'absence de batterie.
 // FFI de kernel32 : GetSystemPowerStatus.
 #[allow(unsafe_code)]
-fn batterie() -> bool {
+fn batterie() -> Option<bool> {
     #[repr(C)]
     #[derive(Default)]
     struct Alimentation {
@@ -155,7 +199,12 @@ fn batterie() -> bool {
     }
     let mut etat = Alimentation::default();
     // SAFETY: la structure a la forme de SYSTEM_POWER_STATUS (4 octets puis deux u32) et vit pendant l'appel.
-    (unsafe { GetSystemPowerStatus(&raw mut etat) }) != 0 && !matches!(etat.drapeaux, 128 | 255)
+    let succes = unsafe { GetSystemPowerStatus(&raw mut etat) } != 0;
+    presence_batterie(succes, etat.drapeaux)
+}
+
+fn presence_batterie(succes: bool, drapeaux: u8) -> Option<bool> {
+    (succes && drapeaux != 255).then_some(drapeaux != 128)
 }
 
 /// `winget` : même indice que `installes::winget_present` (le PATH), pas le winget lancé en administrateur.
@@ -172,13 +221,9 @@ fn lire_par_powershell() -> Option<Etat> {
             directx9 = (Test-Path "$env:SystemRoot\System32\d3dx9_43.dll") -and (Test-Path "$env:SystemRoot\SysWOW64\d3dx9_43.dll")
             netfx3 = (Lire 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.5' Install) -eq 1
             gpu = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'Basic|Remote|Virtual|Parsec|Meta' } | ForEach-Object { [pscustomobject]@{ nom = [string]$_.Name; version = [string]$_.DriverVersion; date = if ($_.DriverDate) { $_.DriverDate.ToString('yyyy-MM-dd') } else { '' } } })
-            portable = [bool](Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue)
             windows11 = [Environment]::OSVersion.Version.Build -ge 22000
-            mode_jeu = Lire 'HKCU:\Software\Microsoft\GameBar' AutoGameModeEnabled
             hags = Lire 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' HwSchMode
             fenetres = Lire 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences' DirectXUserGlobalSettings
-            dvr = Lire 'HKCU:\System\GameConfigStore' GameDVR_Enabled
-            capture = Lire 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR' AppCaptureEnabled
             souris = Lire 'HKCU:\Control Panel\Mouse' MouseSpeed
             seuil1 = Lire 'HKCU:\Control Panel\Mouse' MouseThreshold1
             seuil2 = Lire 'HKCU:\Control Panel\Mouse' MouseThreshold2
@@ -448,22 +493,46 @@ fn compte(ids: &[&str]) -> Vec<String> {
     ids.iter().filter_map(|id| machine::gestes::ligne_compte(id)).collect()
 }
 
+/// Une case déconseillée peut se cocher à la main. Sans lecture fiable, ne préparer ni commande
+/// ni note, même si un autre réglage du groupe peut être appliqué.
+fn reglage_du_compte(
+    id: &'static str,
+    titre: &str,
+    pourquoi: &str,
+    fait: Result<bool, &'static str>,
+    commandes: &[&str],
+) -> Element {
+    match fait {
+        Ok(v) => element(titre, pourquoi, Some(v), compte(commandes)).annulable(id, gestes(id)),
+        Err(raison) => {
+            let mut el = element(titre, raison, None, vec![]);
+            el.deconseille = Some(tr!("Aucun changement proposé.", "No change offered."));
+            el
+        }
+    }
+}
+
 /// Réglages de Windows pour jouer. Ceux du compte sont des gestes du compte, faits par Vanguard non élevé dans le
 /// HKCU de la personne (la fenêtre administrateur peut s'ouvrir sous un autre compte) ; HAGS, sous HKLM, est une
 /// correction de la table (`gaming-hags`), faite par le processus élevé.
 fn reglages(e: &Etat) -> Vec<Element> {
     let perf = machine::windows::compte::PERFORMANCES;
+    // Le Mode Jeu est activé par défaut. Pour la capture, il faut DVR à zéro et la capture à zéro ou absente.
+    let capture_coupee = e
+        .dvr
+        .etat(true)
+        .and_then(|dvr| e.capture.etat(false).map(|capture| !dvr && !capture));
     let mut l = vec![
-        element(
+        reglage_du_compte(
+            "mode_jeu",
             tr!("Mode Jeu activé", "Game Mode on"),
             tr!(
                 "Windows donne la priorité au jeu et repousse les mises à jour et notifications pendant la partie.",
                 "Windows gives priority to the game and holds back updates and notifications while you play."
             ),
-            Some(e.mode_jeu != Some(0)),
-            compte(&["jeux-mode"]),
-        )
-        .annulable("mode_jeu", gestes("mode_jeu")),
+            e.mode_jeu.etat(true),
+            &["jeux-mode"],
+        ),
         element(
             tr!(
                 "Planification GPU matérielle (HAGS)",
@@ -477,16 +546,16 @@ fn reglages(e: &Etat) -> Vec<Element> {
             vec![machine::windows::corrections::id("gaming-hags")],
         )
         .annulable("hags", gestes("hags")),
-        element(
+        reglage_du_compte(
+            "capture",
             tr!("Capture Xbox en arrière-plan coupée", "Xbox background recording off"),
             tr!(
                 "La capture de jeu de la Xbox Game Bar consomme un peu de carte graphique et de disque. La Game Bar (Win+G) reste disponible.",
                 "Xbox Game Bar game capture uses a bit of graphics card and disk. The Game Bar (Win+G) stays available."
             ),
-            Some(e.dvr == Some(0) && e.capture != Some(1)),
-            compte(&["jeux-dvr", "jeux-capture"]),
-        )
-        .annulable("capture", gestes("capture")),
+            capture_coupee,
+            &["jeux-dvr", "jeux-capture"],
+        ),
         element(
             tr!("Accélération de la souris coupée", "Mouse acceleration off"),
             tr!(
@@ -520,12 +589,14 @@ fn reglages(e: &Etat) -> Vec<Element> {
         vec![machine::gestes::ligne_alimentation()],
     )
     .annulable("alimentation", gestes("alimentation"));
-    if e.portable {
-        alimentation.deconseille = Some(tr!(
+    alimentation.deconseille = match e.portable {
+        Some(false) => None,
+        Some(true) => Some(tr!(
             "PC portable : la batterie fondrait et il chaufferait",
             "Laptop: the battery would drain and it would heat up"
-        ));
-    }
+        )),
+        None => Some(tr!("Présence de batterie inconnue.", "Battery status unknown.")),
+    };
     l.push(alimentation);
     l
 }
@@ -586,9 +657,111 @@ mod tests {
                 "Microsoft Windows Desktop Runtime - 8.0.11 (x64)".into(),
             ],
             souris: Some("1".into()),
-            portable: true,
+            portable: Some(true),
+            mode_jeu: Interrupteur::Absent,
+            dvr: Interrupteur::Absent,
+            capture: Interrupteur::Absent,
             windows11: true,
             ..Etat::default()
+        }
+    }
+
+    #[test]
+    fn mode_jeu_absent_ou_illisible() {
+        let mut e = etat_vide();
+        let refus = interrupteur(Err(std::io::ErrorKind::PermissionDenied.into()));
+        assert!(matches!(refus, Interrupteur::Refuse));
+        for (lecture, fait) in [
+            (Err(std::io::ErrorKind::NotFound.into()), Some(true)),
+            (Ok(0), Some(false)),
+            (Ok(1), Some(true)),
+            (Err(std::io::ErrorKind::PermissionDenied.into()), None),
+            (Err(std::io::ErrorKind::InvalidData.into()), None),
+            (Ok(2), None),
+        ] {
+            e.mode_jeu = interrupteur(lecture);
+            let l = reglages(&e);
+            let case = super::super::case(&l[0]);
+            assert_eq!(l[0].fait, fait);
+            assert_eq!(case.fixe, fait == Some(true));
+            assert_eq!(case.recommandee, fait == Some(false));
+            assert_eq!(case.detail.contains('⚠'), fait.is_none());
+            super::super::tests::tient_dans_la_liste(&l);
+        }
+    }
+
+    #[test]
+    fn les_deux_valeurs_de_capture_doivent_etre_lisibles() {
+        let mut e = etat_vide();
+        for (dvr, capture, fait) in [
+            (Err(std::io::ErrorKind::NotFound.into()), Ok(0), Some(false)),
+            (Ok(0), Err(std::io::ErrorKind::NotFound.into()), Some(true)),
+            (Ok(0), Ok(0), Some(true)),
+            (Ok(0), Ok(1), Some(false)),
+            (Ok(1), Ok(0), Some(false)),
+            (Ok(0), Err(std::io::ErrorKind::PermissionDenied.into()), None),
+            (Err(std::io::ErrorKind::InvalidData.into()), Ok(0), None),
+            (Ok(0), Ok(2), None),
+        ] {
+            e.dvr = interrupteur(dvr);
+            e.capture = interrupteur(capture);
+            let l = reglages(&e);
+            let case = super::super::case(&l[2]);
+            assert_eq!(l[2].fait, fait);
+            assert_eq!(case.fixe, fait == Some(true));
+            assert_eq!(case.recommandee, fait == Some(false));
+            assert_eq!(case.detail.contains('⚠'), fait.is_none());
+            super::super::tests::tient_dans_la_liste(&l);
+        }
+    }
+
+    #[test]
+    fn registre_illisible_sans_commande_ni_note_meme_a_la_main() {
+        let mut e = etat_vide();
+        e.mode_jeu = interrupteur(Err(std::io::ErrorKind::PermissionDenied.into()));
+        e.dvr = interrupteur(Ok(0));
+        e.capture = interrupteur(Err(std::io::ErrorKind::InvalidData.into()));
+        let l = reglages(&e);
+        for el in [&l[0], &l[2]] {
+            assert!(el.commandes.is_empty(), "{}", el.titre);
+            assert!(el.annulable.is_none(), "{}", el.titre);
+        }
+        assert!(!l[1].commandes.is_empty() && l[1].annulable.is_some());
+    }
+
+    #[test]
+    fn performances_seulement_sans_batterie_confirmee() {
+        let mut e = etat_vide();
+        e.alimentation = "381b4222-f694-41f0-9685-ff5bb260df2e".into();
+        for (succes, drapeaux, presence) in [
+            (true, 128, Some(false)),
+            (true, 1, Some(true)),
+            (true, 0, Some(true)),
+            (false, 128, None),
+            (true, 255, None),
+        ] {
+            e.portable = presence_batterie(succes, drapeaux);
+            assert_eq!(e.portable, presence);
+            let l = reglages(&e);
+            let plan = l.last().unwrap();
+            assert_eq!(plan.fait, Some(false));
+            assert_eq!(
+                super::super::case(plan).recommandee,
+                presence == Some(false),
+                "{succes} {drapeaux}"
+            );
+            super::super::tests::tient_dans_la_liste(&l);
+        }
+    }
+
+    #[test]
+    fn le_secours_ne_peut_pas_confirmer_une_lecture_manquante() {
+        let e: Etat = serde_json::from_str(r#"{"portable":false,"dvr":0,"mode_jeu":1,"capture":null}"#).unwrap();
+        assert_eq!(e.portable, None);
+        let l = reglages(&e);
+        for el in [&l[0], &l[2], l.last().unwrap()] {
+            assert_eq!(el.fait, None);
+            assert!(!super::super::case(el).recommandee);
         }
     }
 

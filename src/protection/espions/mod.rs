@@ -77,6 +77,15 @@ pub(super) struct Trouvaille {
     pub objet: String,
 }
 
+/// Seule une liste complète permet d'annoncer qu'aucun indicateur ne correspond.
+#[derive(Debug, Default, PartialEq, Eq)]
+enum LectureEchap {
+    #[default]
+    Absente,
+    Partielle,
+    Complete,
+}
+
 /// Tout ce que le relevé a vu.
 #[derive(Debug, Default)]
 pub(super) struct Releve {
@@ -96,27 +105,27 @@ pub(super) struct Releve {
     /// verte ne dit « rien ne correspond ».
     pub connexions_lues: bool,
     pub dns_lu: bool,
-    /// Processus dont les fichiers ouverts n'ont pas pu être lus (Linux, sans root) : un enregistreur de frappe tourne
-    /// d'ordinaire en root, parmi eux.
-    pub clavier_illisibles: usize,
+    echap: LectureEchap,
+    /// Une liste vide ne suffit pas si des processus sont cachés ou si X11 permet une autre lecture.
+    pub clavier_verifie: bool,
 }
 
-/// « Spyrix : logiciel vendu pour épier », avec ce qui rend un contrôle parental ou d'employeur normal.
+/// Un nom peut être emprunté. Il ne prouve ni l'identité d'un logiciel ni son utilisation.
 pub(super) fn texte_genre(s: &connus::Surveillance) -> String {
     match s.genre {
         connus::Genre::Espion => trf!(
-            "{} : logiciel vendu pour épier",
-            "{}: software sold to spy on people",
+            "{} : nom associé à un logiciel vendu pour épier",
+            "{}: name associated with software sold to spy on people",
             s.nom
         ),
         connus::Genre::Parental => trf!(
-            "{} : contrôle parental, normal s'il a été installé exprès (ordinateur d'un enfant) ; sinon, quelqu'un vous surveille",
-            "{}: parental control, normal if installed on purpose (a child's computer); otherwise, someone is watching you",
+            "{} : nom associé à un contrôle parental. Vérifiez si son installation était prévue.",
+            "{}: name associated with parental controls. Check whether the installation was intended.",
             s.nom
         ),
         connus::Genre::Employeur => trf!(
-            "{} : surveillance des employés, normale sur un ordinateur de travail ; sinon, quelqu'un vous surveille",
-            "{}: employee monitoring, normal on a work computer; otherwise, someone is watching you",
+            "{} : nom associé à la surveillance des employés. Vérifiez si son installation était prévue.",
+            "{}: name associated with employee monitoring. Check whether the installation was intended.",
             s.nom
         ),
     }
@@ -125,8 +134,8 @@ pub(super) fn texte_genre(s: &connus::Surveillance) -> String {
 /// Un logiciel espion nommé par la liste d'Échap.
 pub(super) fn texte_echap(entree: &str) -> String {
     trf!(
-        "{entree} : logiciel espion de la liste d'Échap",
-        "{entree}: spyware on Échap's list"
+        "{entree} : nom associé à un logiciel espion de la liste d'Échap",
+        "{entree}: name associated with spyware on Échap's list"
     )
 }
 
@@ -212,6 +221,11 @@ pub(super) fn juger(r: &Releve) -> (Option<Niveau>, String) {
             "Worth a look: nothing certain, but check these."
         )
         .to_string(),
+        None if r.verifies == 0 => tr!(
+            "Impossible de vérifier la présence de logiciels espions.",
+            "Could not check for spyware."
+        )
+        .to_string(),
         None => trf!(
             "Aucun signe parmi ce qui a été vérifié ({} point(s) non vérifié(s)).",
             "No sign among what was checked ({} item(s) not checked).",
@@ -219,6 +233,14 @@ pub(super) fn juger(r: &Releve) -> (Option<Niveau>, String) {
         ),
     };
     (pire, texte)
+}
+
+fn style_verdict(r: &Releve, pire: Option<Niveau>) -> &'static str {
+    match pire {
+        Some(n) => couleur(n.max(Niveau::Moyen)),
+        None if r.verifies > 0 && r.non_verifies.is_empty() => VERT,
+        None => GRIS,
+    }
 }
 
 /// Le programme d'une connexion est-il un navigateur ?
@@ -276,7 +298,7 @@ fn connexions_espions(r: &mut Releve, ind: &Indicateurs, connexions: &[Connexion
     }
 }
 
-/// Les noms demandés récemment (mémoire DNS) qui sont sur la liste : la connexion peut être fermée, le nom reste.
+/// Les noms demandés récemment (mémoire DNS) qui sont sur la liste : une demande peut précéder une connexion ou rester sans suite.
 fn memoire_espions(r: &mut Releve, ind: &Indicateurs, noms: &[String]) {
     for n in noms {
         let Some((entree, genre)) = ind.nom(n) else {
@@ -284,12 +306,12 @@ fn memoire_espions(r: &mut Releve, ind: &Indicateurs, noms: &[String]) {
         };
         let quoi = match genre {
             Genre::Serveur => trf!(
-                "cet ordinateur a contacté un serveur de {entree} (logiciel espion)",
-                "this computer contacted a server of {entree} (spyware)"
+                "demande DNS pour un serveur de {entree} (logiciel espion). La connexion reste à confirmer.",
+                "DNS request for a server associated with {entree} (spyware). A connection is unconfirmed."
             ),
             Genre::Site => trf!(
-                "site de vente ou tableau de bord de {entree} consulté : quelqu'un a pu s'en servir pour surveiller un téléphone depuis cet ordinateur, ou pour l'installer",
-                "sales site or dashboard of {entree} visited: someone may have used it to watch a phone from this computer, or to install it"
+                "demande DNS pour le site de vente ou le tableau de bord de {entree}. La visite reste à confirmer.",
+                "DNS request for the sales site or dashboard of {entree}. A visit is unconfirmed."
             ),
         };
         let objet = match genre {
@@ -312,7 +334,7 @@ fn memoire_espions(r: &mut Releve, ind: &Indicateurs, noms: &[String]) {
 fn relever_linux(r: &mut Releve, ind: Option<&Indicateurs>) {
     use crate::socle::processus;
     // /proc illisible : non vérifié. La boucle d'avant, vide, comptait la vérification comme faite.
-    if let Some(pids) = processus::pids() {
+    let visibles = if let Some(pids) = processus::pids() {
         for pid in pids {
             let Some(comm) = processus::nom_court(pid) else {
                 continue;
@@ -330,19 +352,20 @@ fn relever_linux(r: &mut Releve, ind: Option<&Indicateurs>) {
             }
         }
         r.verifies = r.verifies.saturating_add(1);
-        if processus::autres_comptes_caches() {
+        let caches = processus::autres_comptes_caches();
+        if caches {
             r.non_verifie(tr!(
                 "processus des autres comptes cachés (/proc monté avec hidepid)",
                 "other accounts' processes hidden (/proc mounted with hidepid)"
             ));
         }
+        !caches
     } else {
         r.non_verifie(tr!("processus illisibles (/proc)", "processes unreadable (/proc)"));
-    }
+        false
+    };
     let montages = crate::socle::lire_texte("/proc/self/mounts").unwrap_or_default();
     let (lecteurs, illisibles) = clavier::lecteurs();
-    r.verifies = r.verifies.saturating_add(1);
-    r.clavier_illisibles = illisibles;
     for l in &lecteurs {
         let claviers = l.claviers.join(", ");
         // L'exécutable est montré même pour un lecteur reconnu : un nom court emprunté se voit à côté de lui.
@@ -366,8 +389,8 @@ fn relever_linux(r: &mut Releve, ind: Option<&Indicateurs>) {
     }
     if illisibles > 0 {
         r.non_verifie(trf!(
-            "{illisibles} processus d'autres comptes non vérifiés (sudo vanguard logiciels-espions)",
-            "{illisibles} processes of other accounts not checked (sudo vanguard spyware)"
+            "Lecture du clavier incomplète pour {illisibles} processus (droits, lecture impossible ou limite atteinte)",
+            "Keyboard access not fully checked for {illisibles} processes (permissions, read error or limit reached)"
         ));
     }
     match crate::socle::lire_texte("/proc/modules") {
@@ -410,6 +433,7 @@ fn relever_linux(r: &mut Releve, ind: Option<&Indicateurs>) {
     let variable = |v: &str| std::env::var_os(v).is_some_and(|x| !x.is_empty());
     let x11 = std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "x11")
         || (variable("DISPLAY") && !variable("WAYLAND_DISPLAY"));
+    noter_clavier(r, illisibles, visibles, x11);
     if x11 {
         r.non_verifie(tr!(
             "sous X11, un programme lit les touches sans passer par /dev/input : non vérifiable",
@@ -436,13 +460,36 @@ fn age_montre(age: Duration) -> String {
     }
 }
 
+fn comparer_dns(r: &mut Releve, ind: &Indicateurs, cache: &crate::protection::memoire_dns::Cache) {
+    if let Some(raison) = cache.reserve() {
+        r.non_verifie(raison);
+    } else if cache.noms.is_empty() {
+        r.non_verifie(tr!(
+            "Mémoire DNS vide, aucun nom comparé.",
+            "DNS cache empty, no names compared."
+        ));
+    } else {
+        r.verifies = r.verifies.saturating_add(1);
+        r.dns_lu = true;
+    }
+    memoire_espions(r, ind, &cache.noms);
+}
+
 /// Le relevé de l'écran : la liste d'Échap (téléchargée si besoin), les connexions et la mémoire DNS, puis le système.
 /// Rend aussi l'âge de la copie d'Échap quand elle a servi.
 fn relever_ecran() -> (Releve, Option<Duration>) {
     let mut r = Releve::default();
     let echap = echap::indicateurs(true, echap::AGE_ECRAN);
     let (ind, age) = match echap {
-        Ok((ind, age)) => (Some(ind), Some(age)),
+        Ok((ind, age)) => {
+            if let Some(raison) = ind.reserve() {
+                r.echap = LectureEchap::Partielle;
+                r.non_verifie(raison);
+            } else {
+                r.echap = LectureEchap::Complete;
+            }
+            (Some(ind), Some(age))
+        }
         Err(raison) => {
             r.non_verifie(trf!(
                 "liste d'Échap non vérifiée : {raison}",
@@ -454,18 +501,18 @@ fn relever_ecran() -> (Releve, Option<Duration>) {
     if let Some(ind) = &ind {
         match crate::protection::sortantes::connexions_vues() {
             Some(c) => {
-                r.verifies = r.verifies.saturating_add(1);
-                r.connexions_lues = true;
-                connexions_espions(&mut r, ind, &c);
+                if let Some(raison) = c.reserve() {
+                    r.non_verifie(raison);
+                } else {
+                    r.verifies = r.verifies.saturating_add(1);
+                    r.connexions_lues = true;
+                }
+                connexions_espions(&mut r, ind, &c.lignes);
             }
             None => r.non_verifie(tr!("connexions illisibles", "connections unreadable")),
         }
         match crate::protection::memoire_dns::noms() {
-            Ok(noms) => {
-                r.verifies = r.verifies.saturating_add(1);
-                r.dns_lu = true;
-                memoire_espions(&mut r, ind, &noms);
-            }
+            Ok(cache) => comparer_dns(&mut r, ind, &cache),
             Err(raison) => r.non_verifie(trf!(
                 "mémoire DNS non vérifiée : {raison}",
                 "DNS cache not checked: {raison}"
@@ -477,17 +524,20 @@ fn relever_ecran() -> (Releve, Option<Duration>) {
 }
 
 /// La ligne « rien ne correspond » des serveurs et sites : seulement pour ce qui a vraiment été comparé à la liste.
-fn rien_indicateurs(r: &Releve, echap_lue: bool) -> Option<&'static str> {
-    match (echap_lue, r.connexions_lues, r.dns_lu) {
-        (true, true, true) => Some(tr!(
+fn rien_indicateurs(r: &Releve) -> Option<&'static str> {
+    if r.echap != LectureEchap::Complete {
+        return None;
+    }
+    match (r.connexions_lues, r.dns_lu) {
+        (true, true) => Some(tr!(
             "Aucune connexion ni aucun nom demandé ne correspond à la liste.",
             "No connection or name asked matches the list."
         )),
-        (true, true, false) => Some(tr!(
+        (true, false) => Some(tr!(
             "Aucune connexion en cours ne correspond à la liste.",
             "No current connection matches the list."
         )),
-        (true, false, true) => Some(tr!(
+        (false, true) => Some(tr!(
             "Aucun nom demandé ne correspond à la liste.",
             "No name asked matches the list."
         )),
@@ -497,11 +547,11 @@ fn rien_indicateurs(r: &Releve, echap_lue: bool) -> Option<&'static str> {
 
 /// La ligne « rien » des logiciels de surveillance : (texte, coche verte). Sans la liste d'Échap, les noms n'ont été
 /// comparés qu'aux logiciels que Vanguard connaît lui-même : une information, pas une coche.
-fn rien_programmes(r: &Releve, echap_lue: bool) -> Option<(String, bool)> {
-    if r.programmes_vus == 0 {
+fn rien_programmes(r: &Releve) -> Option<(String, bool)> {
+    if r.programmes_vus == 0 || r.echap == LectureEchap::Partielle {
         return None;
     }
-    Some(if echap_lue {
+    Some(if r.echap == LectureEchap::Complete {
         (
             trf!(
                 "Aucun logiciel de surveillance connu parmi {} noms vérifiés.",
@@ -522,22 +572,29 @@ fn rien_programmes(r: &Releve, echap_lue: bool) -> Option<(String, bool)> {
     })
 }
 
-/// La ligne « rien » de « Qui lit le clavier ? » : (texte, tout a été lu). Des processus illisibles (ceux de root,
-/// sans sudo) la rendent partielle, sans coche verte.
+/// Seule une lecture complète des processus visibles et des périphériques peut compter.
+#[cfg(target_os = "linux")]
+fn noter_clavier(r: &mut Releve, illisibles: usize, visibles: bool, x11: bool) {
+    r.clavier_verifie = illisibles == 0 && visibles && !x11;
+    if r.clavier_verifie {
+        r.verifies = r.verifies.saturating_add(1);
+    }
+}
+
 fn rien_clavier(r: &Releve) -> (&'static str, bool) {
-    if r.clavier_illisibles == 0 {
+    if r.clavier_verifie {
         (
             tr!(
-                "Aucun programme inconnu ne lit le clavier.",
-                "No unknown program reads the keyboard."
+                "Aucun lecteur inconnu détecté dans les fichiers ouverts.",
+                "No unknown keyboard reader found among open files."
             ),
             true,
         )
     } else {
         (
             tr!(
-                "Aucun programme inconnu parmi ceux lus ; ceux des autres comptes n'ont pas été vus.",
-                "No unknown program among those read; other accounts' were not seen."
+                "Aucun lecteur inconnu parmi les programmes vérifiés. Lecture partielle.",
+                "No unknown reader among the programs checked. Partial reading."
             ),
             false,
         )
@@ -598,14 +655,13 @@ fn ecran() -> Option<Niveau> {
     let debut = (chrono::Utc::now(), std::time::Instant::now());
     let (r, age) = relever_ecran();
     crate::modele::resultat::verser(&resultat::resultat(&r, debut));
-    let echap_lue = age.is_some();
     afficher_section(
         &r,
         Section::Indicateurs,
         tr!("Serveurs et sites connus (Échap)", "Known servers and sites (Échap)"),
-        rien_indicateurs(&r, echap_lue).map(|t| (t, true)),
+        rien_indicateurs(&r).map(|t| (t, true)),
     );
-    let programmes_rien = rien_programmes(&r, echap_lue);
+    let programmes_rien = rien_programmes(&r);
     afficher_section(
         &r,
         Section::Programmes,
@@ -652,7 +708,7 @@ fn ecran() -> Option<Niveau> {
     }
     let (pire, verdict) = juger(&r);
     println!();
-    let style = pire.map_or(VERT, |n| couleur(n.max(Niveau::Moyen)));
+    let style = style_verdict(&r, pire);
     afficher_aligne(&format!("  {style}{GRAS}"), &verdict, 2, "");
     if pire.is_some() {
         afficher_aligne(
@@ -718,7 +774,11 @@ fn constats_avec(ind: Result<&Indicateurs, &String>, systeme: fn(&mut Releve, Op
         )),
     }
     systeme(&mut r, ind.ok());
-    constats_de(&r)
+    let mut constats = constats_de(&r);
+    if let Some(raison) = ind.ok().and_then(Indicateurs::reserve) {
+        constats.push(impossible(CAT, &raison));
+    }
+    constats
 }
 
 /// Les constats d'un relevé : un par trouvaille ; sinon « aucun signe » avec les points non vérifiés ; sinon, rien
@@ -827,10 +887,15 @@ mod tests {
         let mut r = Releve::default();
         let (pire, texte) = juger(&r);
         assert_eq!(pire, None);
-        assert!(texte.contains("0 point(s) non vérifié(s)"), "{texte}");
+        assert!(texte.starts_with("Impossible"), "{texte}");
+        assert_eq!(style_verdict(&r, pire), GRIS);
+        r.verifies = 1;
+        assert!(juger(&r).1.contains("0 point(s) non vérifié(s)"));
+        assert_eq!(style_verdict(&r, None), VERT);
         r.non_verifie("liste d'Échap non vérifiée : hors ligne");
         r.non_verifie("liste d'Échap non vérifiée : hors ligne");
         assert!(juger(&r).1.contains("(1 point(s) non vérifié(s))"));
+        assert_eq!(style_verdict(&r, None), GRIS);
         assert!(!juger(&r).1.to_lowercase().contains("aucun logiciel espion"));
         r.signe(
             Section::Programmes,
@@ -841,6 +906,7 @@ mod tests {
         );
         assert_eq!(juger(&r).0, Some(Niveau::Moyen));
         assert!(juger(&r).1.starts_with("À regarder"));
+        assert_eq!(style_verdict(&r, juger(&r).0), couleur(Niveau::Moyen));
         r.signe(
             Section::Programmes,
             Niveau::Eleve,
@@ -854,6 +920,29 @@ mod tests {
             juger(&r),
             (Some(Niveau::Eleve), "Signes sérieux d'un logiciel espion.".into())
         );
+    }
+
+    #[test]
+    fn alerte_dns_meme_sur_lecture_partielle() {
+        let mut r = Releve {
+            echap: LectureEchap::Complete,
+            ..Releve::default()
+        };
+        let cache = crate::protection::memoire_dns::Cache {
+            noms: vec!["www.vendeur.example".into()],
+            incomplet: true,
+        };
+        comparer_dns(&mut r, &indicateurs(), &cache);
+        assert_eq!(r.trouvailles.len(), 1);
+        assert_eq!((r.dns_lu, r.verifies, r.non_verifies.len()), (false, 0, 1));
+        assert_eq!(rien_indicateurs(&r), None);
+        let mut vide = Releve::default();
+        comparer_dns(
+            &mut vide,
+            &indicateurs(),
+            &crate::protection::memoire_dns::Cache::default(),
+        );
+        assert_eq!((vide.dns_lu, vide.verifies, vide.non_verifies.len()), (false, 0, 1));
     }
 
     #[test]
@@ -891,6 +980,12 @@ mod tests {
             ],
         );
         assert_eq!(dns.trouvailles.len(), 2);
+        assert!(
+            dns.trouvailles
+                .iter()
+                .all(|t| t.quoi.contains("demande DNS") && t.quoi.contains("reste à confirmer"))
+        );
+        assert!(!t.quoi.contains("demande DNS"));
         assert!(dns.trouvailles.iter().all(|t| t.niveau == Niveau::Moyen));
     }
 
@@ -913,6 +1008,7 @@ mod tests {
         assert_eq!(niveaux[0].0, Niveau::Eleve);
         assert!(niveaux[1].1.starts_with("TheTruthSpy"), "{niveaux:?}");
         assert_eq!(niveaux[2].0, Niveau::Moyen);
+        assert!(niveaux.iter().all(|(_, t)| t.contains("nom associé")));
         assert_eq!(r.programmes_vus, 8);
         // Le bilan : une alerte par trouvaille.
         let c = constats_de(&r);
@@ -950,33 +1046,65 @@ mod tests {
     }
 
     #[test]
+    fn pas_de_coche_si_echap_partielle() {
+        let r = Releve {
+            echap: LectureEchap::Partielle,
+            programmes_vus: 3,
+            connexions_lues: true,
+            dns_lu: true,
+            ..Releve::default()
+        };
+        assert!(rien_indicateurs(&r).is_none());
+        assert!(rien_programmes(&r).is_none());
+    }
+
+    #[test]
     fn rien_seulement_pour_ce_qui_a_ete_lu() {
-        let mut r = Releve::default();
+        let mut r = Releve {
+            echap: LectureEchap::Complete,
+            ..Releve::default()
+        };
         // Liste lue, mais ni connexions ni mémoire DNS (Linux sans root) : aucune ligne verte.
-        assert_eq!(rien_indicateurs(&r, true), None);
+        assert_eq!(rien_indicateurs(&r), None);
         r.dns_lu = true;
         assert_eq!(
-            rien_indicateurs(&r, true),
+            rien_indicateurs(&r),
             Some("Aucun nom demandé ne correspond à la liste.")
         );
         r.connexions_lues = true;
-        assert!(rien_indicateurs(&r, true).unwrap().starts_with("Aucune connexion ni"));
+        assert!(rien_indicateurs(&r).unwrap().starts_with("Aucune connexion ni"));
         r.dns_lu = false;
         assert_eq!(
-            rien_indicateurs(&r, true),
+            rien_indicateurs(&r),
             Some("Aucune connexion en cours ne correspond à la liste.")
         );
-        assert_eq!(rien_indicateurs(&r, false), None);
+        r.echap = LectureEchap::Absente;
+        assert_eq!(rien_indicateurs(&r), None);
+        r.echap = LectureEchap::Complete;
         // Sans la liste d'Échap, les noms ne sont comparés qu'à ceux de Vanguard : pas de coche verte.
-        assert_eq!(rien_programmes(&r, true), None);
+        assert_eq!(rien_programmes(&r), None);
         r.programmes_vus = 120;
-        assert!(rien_programmes(&r, true).unwrap().1);
-        let (texte, complet) = rien_programmes(&r, false).unwrap();
+        assert!(rien_programmes(&r).unwrap().1);
+        r.echap = LectureEchap::Absente;
+        let (texte, complet) = rien_programmes(&r).unwrap();
         assert!(!complet && texte.contains("liste de Vanguard seulement"), "{texte}");
-        // Des processus de root non lus : pas de coche verte pour le clavier.
-        assert!(rien_clavier(&r).1);
-        r.clavier_illisibles = 335;
         assert!(!rien_clavier(&r).1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn clavier_verifie_seulement_si_visible() {
+        for (illisibles, visibles, x11, complet) in [
+            (0, true, false, true),
+            (1, true, false, false),
+            (0, false, false, false),
+            (0, true, true, false),
+        ] {
+            let mut r = Releve::default();
+            noter_clavier(&mut r, illisibles, visibles, x11);
+            assert_eq!(rien_clavier(&r).1, complet);
+            assert_eq!(r.verifies, usize::from(complet));
+        }
     }
 
     #[test]

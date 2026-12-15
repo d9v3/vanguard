@@ -55,13 +55,20 @@ pub(crate) enum Langage {
     Texte,
 }
 
+/// Le reste du texte manque à cause de la borne ou d'une unité UTF-16 incomplète.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Coupure {
+    Limite,
+    UniteIncomplete,
+}
+
 /// Ce que dit un texte.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Texte {
     pub encodage: Encodage,
-    /// Le texte décodé, au plus la limite donnée (`tronque` sinon).
+    /// Le texte décodé, au plus la limite donnée.
     pub contenu: String,
-    pub tronque: bool,
+    pub coupure: Option<Coupure>,
     pub langage: Langage,
     /// L'interpréteur d'une ligne « #! ».
     pub interpreteur: Option<String>,
@@ -71,6 +78,19 @@ pub(crate) struct Texte {
 
 /// Ce qu'on regarde pour décider si c'est du texte et deviner son langage.
 const ECHANTILLON: usize = 64 << 10;
+
+/// La limite porte sur les octets UTF-8 produits. Un caractère peut prendre
+/// plus de place qu'à l'entrée, et on ne veut pas allouer tout le surplus.
+fn decoder(caracteres: impl Iterator<Item = char>, limite: usize) -> (String, bool) {
+    let mut texte = String::new();
+    for c in caracteres {
+        if c.len_utf8() > limite.saturating_sub(texte.len()) {
+            return (texte, true);
+        }
+        texte.push(c);
+    }
+    (texte, false)
+}
 
 /// `octets` lus comme du texte, au plus `limite` octets décodés. `None` : ce n'est pas du texte (octets nuls,
 /// caractères de contrôle, UTF-8 invalide au-delà d'une page de code sur un octet plausible).
@@ -96,12 +116,10 @@ pub(crate) fn lire(octets: &[u8], limite: usize) -> Option<Texte> {
     if corps.is_empty() && encodage == Encodage::Utf8 {
         return None;
     }
-    let (texte, tronque, encodage) = match encodage {
+    let (texte, coupure, encodage) = match encodage {
         Encodage::Utf16Le { .. } | Encodage::Utf16Be { .. } => {
             let gros = matches!(encodage, Encodage::Utf16Be { .. });
-            // Au plus `limite` unités (l'octet impair de la fin, sans paire, n'en est pas une).
-            let toutes = corps.as_chunks::<2>().0;
-            let paires = toutes.get(..limite).unwrap_or(toutes);
+            let (paires, reste) = corps.as_chunks::<2>();
             let unites = paires.iter().map(|&p| {
                 if gros {
                     u16::from_be_bytes(p)
@@ -109,36 +127,37 @@ pub(crate) fn lire(octets: &[u8], limite: usize) -> Option<Texte> {
                     u16::from_le_bytes(p)
                 }
             });
-            let texte: String = char::decode_utf16(unites)
-                .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-                .collect();
-            let mut texte = texte;
-            let coupe = texte.len() > limite;
-            if coupe {
-                texte.truncate(texte.floor_char_boundary(limite));
-            }
-            (texte, coupe || paires.len() < toutes.len(), encodage)
+            let caracteres = char::decode_utf16(unites).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER));
+            let (texte, coupe) = decoder(caracteres, limite);
+            let coupure = if coupe {
+                Some(Coupure::Limite)
+            } else if !reste.is_empty() {
+                Some(Coupure::UniteIncomplete)
+            } else {
+                None
+            };
+            (texte, coupure, encodage)
         }
         _ => {
             let tranche = corps.get(..limite).unwrap_or(corps);
             let n = tranche.len();
             match std::str::from_utf8(tranche) {
-                Ok(t) => (t.to_string(), n < corps.len(), encodage),
+                Ok(t) => (t.to_string(), (n < corps.len()).then_some(Coupure::Limite), encodage),
                 // Un caractère coupé par la limite seulement : de l'UTF-8 quand même.
                 Err(e) if e.error_len().is_none() && n < corps.len() => (
                     String::from_utf8_lossy(tranche.get(..e.valid_up_to()).unwrap_or(tranche)).into_owned(),
-                    true,
+                    Some(Coupure::Limite),
                     encodage,
                 ),
-                Err(_) => (
-                    tranche.iter().map(|&o| char::from(o)).collect(),
-                    n < corps.len(),
-                    if encodage == Encodage::Utf8 {
+                Err(_) => {
+                    let (texte, coupe) = decoder(corps.iter().copied().map(char::from), limite);
+                    let encodage = if encodage == Encodage::Utf8 {
                         Encodage::UnOctet
                     } else {
                         encodage
-                    },
-                ),
+                    };
+                    (texte, coupe.then_some(Coupure::Limite), encodage)
+                }
             }
         }
     };
@@ -151,7 +170,7 @@ pub(crate) fn lire(octets: &[u8], limite: usize) -> Option<Texte> {
     Some(Texte {
         encodage,
         contenu: texte,
-        tronque,
+        coupure,
         langage,
         interpreteur,
         lignes,
@@ -347,7 +366,7 @@ mod tests {
                 (t.encodage, t.langage, t.contenu.as_str()),
                 (encodage, Langage::PowerShell, ps)
             );
-            assert!(!t.tronque);
+            assert!(t.coupure.is_none());
         }
         // UTF-16 gros-boutiste avec marque.
         let mut be = vec![0xFE, 0xFF];
@@ -365,6 +384,40 @@ mod tests {
         assert!(lire(b"MZ\x90\x00\x03\x00\x00\x00", 1 << 20).is_none());
         assert!(lire(&[1, 2, 3, 4, 5, 6, 7, 8, 9], 1 << 20).is_none());
         assert!(lire(b"", 1 << 20).is_none());
+    }
+
+    #[test]
+    fn le_plafond_vise_les_octets_decodes() {
+        for (limite, attendu, tronque) in [(3, "caf", true), (4, "caf", true), (5, "café", false)] {
+            let t = lire(b"caf\xe9", limite).unwrap();
+            assert_eq!(
+                (t.contenu.as_str(), t.coupure),
+                (attendu, tronque.then_some(Coupure::Limite)),
+                "{limite}"
+            );
+        }
+        // Ne pas sauter un caractère trop large pour prendre le suivant.
+        let t = lire(b"\xe9\xe9x", 3).unwrap();
+        assert_eq!(t.contenu, "é");
+        assert_eq!(t.coupure, Some(Coupure::Limite));
+        let octets = utf16le("a🌲b", true);
+        for (limite, attendu) in [(4, "a"), (5, "a🌲"), (6, "a🌲b")] {
+            let t = lire(&octets, limite).unwrap();
+            assert_eq!(t.contenu, attendu);
+            assert_eq!(t.coupure, (limite < 6).then_some(Coupure::Limite));
+        }
+    }
+
+    #[test]
+    fn un_octet_utf16_isole_signale_la_coupure() {
+        for mut v in [utf16le("A", true), vec![0xfe, 0xff, 0, b'A'], utf16le("ABCD", false)] {
+            let entier = lire(&v, 10).unwrap();
+            assert!(entier.coupure.is_none());
+            v.push(1);
+            let t = lire(&v, 10).unwrap();
+            assert_eq!(t.contenu, entier.contenu);
+            assert_eq!(t.coupure, Some(Coupure::UniteIncomplete), "{v:?}");
+        }
     }
 
     #[test]
@@ -401,9 +454,9 @@ mod tests {
         );
         // La limite : coupé, et dit ; un caractère coupé par la limite ne fait pas passer l'UTF-8 pour autre chose.
         let t = lire("éééé".as_bytes(), 3).unwrap();
-        assert!(t.tronque && t.encodage == Encodage::Utf8 && t.contenu == "é");
+        assert!(t.coupure == Some(Coupure::Limite) && t.encodage == Encodage::Utf8 && t.contenu == "é");
         let t = lire(&utf16le("abcdef", true), 2).unwrap();
-        assert!(t.tronque && t.contenu == "ab");
+        assert!(t.coupure == Some(Coupure::Limite) && t.contenu == "ab");
         let long = format!("{}\nfin\n", "x".repeat(5000));
         let t = lire(long.as_bytes(), 1 << 20).unwrap();
         assert_eq!((t.lignes, t.plus_longue_ligne), (2, 5000));
@@ -414,7 +467,7 @@ mod tests {
         #[test]
         fn jamais_de_plantage(octets in proptest::collection::vec(proptest::num::u8::ANY, 0..3000), limite in 0usize..4000) {
             if let Some(t) = lire(&octets, limite) {
-                proptest::prop_assert!(t.contenu.len() <= limite.max(4) * 3);
+                proptest::prop_assert!(t.contenu.len() <= limite);
             }
         }
     }

@@ -186,7 +186,7 @@ pub(crate) enum Lu {
     /// Pas encore de fichier : le réglage est en marche, rien n'est monté.
     Absent,
     Cru(Etat),
-    /// Falsifié, adopté, illisible (`sceau`) : les délais du code, et rien n'y est réécrit tout seul.
+    /// Falsifié, adopté, illisible ou incompatible : les délais du code, et aucune réécriture automatique.
     Douteux,
 }
 
@@ -254,13 +254,11 @@ impl Etat {
             bon
         });
         self.rallongees.retain(|r, _| super::cache::en_cache(r).is_some());
-        let gardees = &self.gardees;
+        // Une durée remise à la main empêche les ajustements futurs. Seule l'annulation de la
+        // coupure elle-même permet de reprendre un résultat qui n'était plus jugé fiable.
         let mut coupees = BTreeSet::new();
         self.coupures.retain(|c| {
-            super::cache::en_cache(&c.regle).is_some()
-                && date(&c.quand).is_some()
-                && !gardees.contains(&c.regle)
-                && coupees.insert(c.regle.clone())
+            super::cache::en_cache(&c.regle).is_some() && date(&c.quand).is_some() && coupees.insert(c.regle.clone())
         });
         self.sans_relance.retain(|r| id_valide(r));
         while self.sans_relance.len() > SUIVIES_MAX {
@@ -318,18 +316,22 @@ impl Etat {
     }
 }
 
-/// Le contenu du fichier, serré dans ses bornes ; illisible ou trop gros : l'état d'origine.
-pub(crate) fn lire_de(octets: &[u8]) -> Etat {
+/// Un sceau valide ne garantit pas que cette version comprend le document. Seule l'absence du
+/// fichier permet de présumer l'agent en marche. La version zéro inclut les anciens fichiers sans `v`.
+fn lire_de(octets: &[u8]) -> Option<Etat> {
     if octets.len() > TAILLE_MAX {
-        return Etat::default();
+        return None;
     }
-    serde_json::from_slice::<Etat>(octets).map_or_else(|_| Etat::default(), Etat::borne)
+    serde_json::from_slice::<Etat>(octets)
+        .ok()
+        .filter(|e| e.v <= 1)
+        .map(Etat::borne)
 }
 
 pub(crate) fn lire_dans(dossier: &Path) -> Lu {
     match crate::sceau::juge_dans(dossier, REGLAGE) {
         crate::sceau::Juge::Absent => Lu::Absent,
-        crate::sceau::Juge::Cru(o) => Lu::Cru(lire_de(&o)),
+        crate::sceau::Juge::Cru(o) => lire_de(&o).map_or(Lu::Douteux, Lu::Cru),
         _ => Lu::Douteux,
     }
 }
@@ -348,7 +350,7 @@ pub(crate) fn en_marche_dans(dossier: &Path) -> Option<bool> {
 pub(crate) fn en_marche_sans_ecrire_dans(dossier: &Path) -> Option<bool> {
     match crate::sceau::juge_sans_ecrire_dans(dossier, REGLAGE) {
         crate::sceau::Juge::Absent => Some(true),
-        crate::sceau::Juge::Cru(o) => Some(!lire_de(&o).coupe),
+        crate::sceau::Juge::Cru(o) => lire_de(&o).map(|e| !e.coupe),
         _ => None,
     }
 }
@@ -559,11 +561,33 @@ fn regler_cache(
     aujourd_hui: chrono::NaiveDate,
     mesures: &BTreeMap<String, super::mesures::Cache>,
 ) -> PourLaCache {
+    regler_cache_selon(e, aujourd_hui, mesures, || chrono::Utc::now().timestamp())
+}
+
+fn regler_cache_selon(
+    e: &mut Etat,
+    aujourd_hui: chrono::NaiveDate,
+    mesures: &BTreeMap<String, super::mesures::Cache>,
+    maintenant: impl FnOnce() -> i64,
+) -> PourLaCache {
     let mut pour = PourLaCache::default();
-    let debut_coupe = aujourd_hui
+    // La quinzaine suit les jours locaux du bilan, même au changement d'heure. Après un recul
+    // d'horloge, aucune comparaison postérieure au jugement ne compte, même celle du même jour.
+    let Some(debut_coupe) = aujourd_hui
         .checked_sub_signed(chrono::Duration::days(COUPE_JOURS.saturating_sub(1)))
         .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .map_or(i64::MIN, |d| d.and_utc().timestamp());
+        .and_then(|d| d.and_local_timezone(chrono::Local).earliest())
+    else {
+        return pour;
+    };
+    let Some(fin) = aujourd_hui
+        .and_hms_opt(23, 59, 59)
+        .and_then(|d| d.and_local_timezone(chrono::Local).latest())
+    else {
+        return pour;
+    };
+    let debut_coupe = debut_coupe.timestamp();
+    let fin = fin.timestamp().min(maintenant());
     for t in super::cache::TABLE {
         if e.gardees.contains(t.regle) || e.coupures.iter().any(|c| c.regle == t.regle) {
             continue;
@@ -574,7 +598,7 @@ fn regler_cache(
         let quinzaine: Vec<bool> = m
             .recentes
             .iter()
-            .filter(|(q, _)| *q >= debut_coupe)
+            .filter(|(q, _)| *q >= debut_coupe && *q <= fin)
             .map(|(_, x)| *x)
             .collect();
         let ecarts_quinzaine = quinzaine.iter().filter(|x| **x).count();
@@ -592,7 +616,12 @@ fn regler_cache(
             .as_ref()
             .map_or(i64::MIN, |r| r.depuis_s)
             .max(e.rallongees.get(t.regle).copied().unwrap_or(i64::MIN));
-        let jugees: Vec<(i64, bool)> = m.recentes.iter().copied().filter(|(q, _)| *q > depuis).collect();
+        let jugees: Vec<(i64, bool)> = m
+            .recentes
+            .iter()
+            .copied()
+            .filter(|(q, _)| *q > depuis && *q <= fin)
+            .collect();
         let ecarts = jugees.iter().filter(|(_, x)| *x).count();
         let dernier = jugees.iter().map(|(q, _)| *q).max().unwrap_or(depuis);
         let actuelle = deja.as_ref().map_or(t.duree_min, |r| r.apres_min);
@@ -797,7 +826,7 @@ fn pour_changer(dossier: &Path) -> Etat {
 }
 
 /// Met le réglage en marche ou le coupe ; les changements restent, appliqués seulement en marche. La cache est vidée
-/// d'abord : rien de ce qu'elle gardait ne revient après le geste (et s'il échoue, rien n'a changé).
+/// d'abord. Son vidage peut donc réussir même si l'écriture suivante échoue.
 fn mettre_en_marche_dans(dossier: &Path, en_marche: bool) -> std::io::Result<()> {
     let _geste = crate::agent::geste_dans(dossier)?;
     let mut e = pour_changer(dossier);
@@ -882,16 +911,43 @@ fn annuler_relance_dans(dossier: &Path, regle: &str) -> std::io::Result<bool> {
 /// Vanguard (`agent`) remis à zéro, et le réglage coupé jusqu'à ce qu'on le remette en marche.
 fn tout_remettre_dans(dossier: &Path) -> std::io::Result<()> {
     let geste = crate::agent::geste_dans(dossier)?;
-    super::cache::oublier_dans(dossier, true)?;
-    crate::agent::tout_remettre_dans(dossier, chrono::Utc::now().timestamp(), &geste)?;
-    ecrire_dans(
-        dossier,
-        &Etat {
-            coupe: true,
-            ..Etat::default()
+    let interruption = |etape: &'static str| {
+        move |e: std::io::Error| {
+            std::io::Error::new(
+                e.kind(),
+                trf!(
+                    "{etape} ({e}). Reprenez « tout remettre ».",
+                    "{etape} ({e}). Try “reset all” again."
+                ),
+            )
         }
-        .borne(),
-    )
+    };
+    super::cache::oublier_dans(dossier, true).map_err(interruption(tr!(
+        "Vidage de la cache non confirmé. Réglage et agent non réinitialisés",
+        "Cache clearing unconfirmed. Tuning and agent not reset"
+    )))?;
+    // Une remise de l'agent peut s'arrêter entre deux missions. Le couper d'abord sous le même
+    // verrou, puis repartir du début au prochain geste, y compris si seul le journal a échoué.
+    let coupe = Etat {
+        coupe: true,
+        ..Etat::default()
+    }
+    .borne();
+    let reglage = interruption(tr!(
+        "Cache vidée. Arrêt du réglage non confirmé. Agent non réinitialisé",
+        "Cache cleared. Tuning shutdown unconfirmed. Agent not reset"
+    ));
+    ecrire_dans(dossier, &coupe).map_err(reglage)?;
+    if en_marche_sans_ecrire_dans(dossier) != Some(false) {
+        return Err(reglage(std::io::Error::other(tr!(
+            "relecture incertaine",
+            "inconclusive readback"
+        ))));
+    }
+    crate::agent::tout_remettre_dans(dossier, chrono::Utc::now().timestamp(), &geste).map_err(interruption(tr!(
+        "Cache vidée et réglage coupé. Remise de l'agent incomplète",
+        "Cache cleared and tuning off. Agent reset incomplete"
+    )))
 }
 
 /// L'ordre de départ : les positions de `ids` (une par vérification, `None` pour une vérification sans règle du
@@ -923,20 +979,16 @@ pub(crate) fn permutation_ou_rangs(depart: Vec<usize>, n: usize) -> Vec<usize> {
 
 /// La valeur montrée dans Paramètres.
 pub(crate) fn etat_court() -> String {
-    match lire_dans(&crate::socle::dossier_local()) {
+    etat_court_de(&lire_dans(&crate::socle::dossier_local()))
+}
+
+fn etat_court_de(lu: &Lu) -> String {
+    match lu {
         Lu::Absent => tr!("oui", "yes").to_string(),
         Lu::Cru(e) if e.coupe => tr!("non", "no").to_string(),
-        Lu::Cru(e) if nombre_de_changements(&e) == 0 => tr!("oui", "yes").to_string(),
-        Lu::Cru(e) => trf!(
-            "oui ({} changement(s))",
-            "yes ({} change(s))",
-            nombre_de_changements(&e)
-        ),
-        Lu::Douteux => tr!(
-            "oui (fichier douteux : délais d'origine)",
-            "yes (doubtful file: original time limits)"
-        )
-        .to_string(),
+        Lu::Cru(e) if nombre_de_changements(e) == 0 => tr!("oui", "yes").to_string(),
+        Lu::Cru(e) => trf!("oui ({} changement(s))", "yes ({} change(s))", nombre_de_changements(e)),
+        Lu::Douteux => tr!("indéterminé (réglage suspendu)", "unknown (tuning suspended)").to_string(),
     }
 }
 
@@ -1008,12 +1060,12 @@ enum Changement {
     Relance(Relance),
 }
 
+fn texte_echec(e: &std::io::Error) -> String {
+    trf!("Opération inachevée. {e}", "Operation incomplete. {e}")
+}
+
 fn dire_echec(e: &std::io::Error) {
-    trp!(
-        "  ✖ Rien n'a changé : {} ne s'écrit pas ({e}).",
-        "  ✖ Nothing changed: {} cannot be written ({e}).",
-        REGLAGE
-    );
+    afficher_aligne("  ✖ ", &texte_echec(e), 4, "");
 }
 
 fn dire_en_marche(en_marche: bool) {
@@ -1115,8 +1167,8 @@ fn dire_annule(regle: &str, quoi: Annuler, depuis_min: Option<u16>) -> bool {
             Ok(Some(remise)) => {
                 fait = true;
                 trp!(
-                    "  {VERT}✔{RESET} {regle} : résultat repris de nouveau jusqu'à {remise} min, comme avant ce raccourci, et ce ne sera plus raccourci.",
-                    "  {VERT}✔{RESET} {regle}: result reused again for up to {remise} min, as before this shortening, and it will not be shortened again."
+                    "  {VERT}✔{RESET} {regle} : durée rétablie à {remise} min. Une éventuelle coupure reste en vigueur.",
+                    "  {VERT}✔{RESET} {regle}: duration restored to {remise} min. Any existing cut stays in effect."
                 );
             }
             Ok(None) => {}
@@ -1179,7 +1231,8 @@ fn afficher() -> Vec<Changement> {
     afficher_aligne("  ", explication(), 2, GRIS);
     println!();
     let lu = lire_dans(&crate::socle::dossier_local());
-    trp!("  En marche : {}", "  On: {}", etat_court());
+    trp!("  En marche : {}", "  On: {}", etat_court_de(&lu));
+    let douteux = matches!(lu, Lu::Douteux);
     let changements: Vec<Changement> = match lu {
         Lu::Cru(e) => e
             .montees
@@ -1191,7 +1244,7 @@ fn afficher() -> Vec<Changement> {
             .collect(),
         Lu::Absent | Lu::Douteux => Vec::new(),
     };
-    if changements.is_empty() {
+    if changements.is_empty() && !douteux {
         trp!(
             "  Aucun changement : chaque règle a les valeurs du code.",
             "  No change: every rule has the code's values."
@@ -1332,17 +1385,34 @@ mod tests {
         assert_eq!(permutation_ou_rangs(vec![0, 1, 3], 3), vec![0, 1, 2]);
     }
 
-    /// Le module ne nomme rien de la détection : ni niveau de risque, ni module de règles ou de protection.
+    fn code_de_reglage(source: &str) -> String {
+        let (avant, essais) = source
+            .split_once("\n#[cfg(test)]\nmod tests {")
+            .expect("module d'essais");
+        let (_, apres) = essais.split_once("\n}").expect("fin du module d'essais");
+        avant
+            .lines()
+            .chain(apres.lines())
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect()
+    }
+
+    #[test]
+    fn une_methode_d_essai_ne_masque_pas_le_code_suivant() {
+        let risque = "impl Etat {\n    #[cfg(test)]\n    fn aide() {}\n}\nfn fin() { risk::lire(); }\n#[cfg(test)]\nmod tests {\n    fn essai() { test_seul(); }\n}\nfn apres() { protection::lire(); }\n";
+        let code = code_de_reglage(risque);
+        assert!(code.contains("risk::lire()"));
+        assert!(code.contains("protection::lire()"));
+        assert!(!code.contains("test_seul"));
+    }
+
+    /// Le module ne nomme rien de la détection, y compris après la méthode d'essai de l'état.
     #[test]
     fn reglage_ne_touche_pas_la_detection() {
-        let source = include_str!("reglage.rs");
-        let code: String = source
-            .split("#[cfg(test)]")
-            .next()
-            .unwrap_or(source)
-            .lines()
-            .filter(|l| !l.trim_start().starts_with("//"))
-            .collect();
+        let code = code_de_reglage(include_str!("reglage.rs"));
+        for temoin in ["fn regler_cache(", "fn tout_remettre_dans(", "fn menu("] {
+            assert!(code.contains(temoin), "la garde ne voit pas {temoin}");
+        }
         for interdit in [
             "risk",
             "Niveau",
@@ -1438,6 +1508,156 @@ mod tests {
         d
     }
 
+    #[test]
+    fn un_fichier_scelle_incompatible_ne_redemarre_pas_l_agent() {
+        let d = dossier_d_essai("incompatible");
+        assert_eq!(en_marche_dans(&d), Some(true));
+        for o in [
+            &br#"{"v":1,"coupe":true,"inconnu":1}"#[..],
+            br#"{"v":2,"coupe":false}"#,
+            br#"{"coupe":"non"}"#,
+            b"{",
+        ] {
+            crate::sceau::ecrire_dans(&d, REGLAGE, o).unwrap();
+            assert_eq!(
+                crate::sceau::juge_sans_ecrire_dans(&d, REGLAGE).cru().as_deref(),
+                Some(o)
+            );
+            assert_eq!(en_marche_dans(&d), None);
+            assert_eq!(en_marche_sans_ecrire_dans(&d), None);
+            assert_eq!(lire_dans(&d), Lu::Douteux);
+            assert!(lire_dans(&d).pour_le_cache().is_none());
+            assert!(
+                prevoir_dans(
+                    &d,
+                    j("2026-11-10"),
+                    &super::super::mesures::Mesures::default(),
+                    &du_code
+                )
+                .is_none()
+            );
+            ajuster_dans(&d, j("2026-11-10"), &super::super::mesures::Mesures::default(), du_code);
+            assert_eq!(std::fs::read(d.join(REGLAGE)).unwrap(), o);
+        }
+        ecrire_dans(
+            &d,
+            &Etat {
+                coupe: true,
+                ..Etat::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(en_marche_dans(&d), Some(false));
+        assert_eq!(en_marche_sans_ecrire_dans(&d), Some(false));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn menu_sans_feu_vert_sur_un_etat_douteux() {
+        assert_eq!(etat_court_de(&Lu::Absent), "oui");
+        assert!(etat_court_de(&Lu::Douteux).contains("indéterminé"));
+    }
+
+    #[test]
+    fn seules_les_versions_comprises_sont_lues_dans_les_bornes() {
+        for contenu in [
+            r#"{"coupe":true}"#,
+            r#"{"v":0,"coupe":true}"#,
+            r#"{"v":1,"coupe":true}"#,
+        ] {
+            assert!(lire_de(contenu.as_bytes()).unwrap().coupe);
+        }
+        assert_eq!(lire_de(br#"{"v":2,"coupe":false}"#), None);
+        assert_eq!(lire_de(br#"{"v":1,"coupe":true,"autre":1}"#), None);
+        let mut trop = br#"{"v":1,"coupe":true}"#.to_vec();
+        trop.resize(TAILLE_MAX, b' ');
+        assert!(lire_de(&trop).unwrap().coupe);
+        trop.push(b' ');
+        assert_eq!(lire_de(&trop), None);
+    }
+
+    #[test]
+    fn une_coupure_existante_survit_au_blocage_des_ajustements() {
+        let regle = "LNX-MAJ-001";
+        let e = Etat {
+            gardees: BTreeSet::from([regle.to_owned()]),
+            coupures: vec![Coupure {
+                quand: "2026-11-10".to_owned(),
+                regle: regle.to_owned(),
+                comparees: 50,
+                ecarts: 2,
+            }],
+            ..Etat::default()
+        }
+        .borne();
+        assert_eq!(e.pour_le_cache().unwrap().get(regle), Some(&0));
+    }
+
+    #[test]
+    fn un_echec_du_vidage_ne_lance_pas_la_remise() {
+        let d = dossier_d_essai("remise-cache");
+        ecrire_dans(&d, &Etat::default()).unwrap();
+        let obstacle = d.join(super::super::cache::CACHE);
+        std::fs::create_dir_all(&obstacle).unwrap();
+        std::fs::write(obstacle.join("intact"), b"temoin").unwrap();
+        let texte = texte_echec(&tout_remettre_dans(&d).unwrap_err());
+        assert!(
+            texte.contains("cache") && texte.contains("Reprenez") && !texte.contains("Cache vidée"),
+            "{texte}"
+        );
+        assert_eq!(en_marche_sans_ecrire_dans(&d), Some(true));
+        assert!(!d.join(crate::agent::journal::JOURNAL).exists());
+        assert_eq!(std::fs::read(obstacle.join("intact")).unwrap(), b"temoin");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn une_remise_interrompue_dit_les_etapes_faites_et_se_reprend() {
+        let d = dossier_d_essai("remise-reglage");
+        let obstacle = d.join(REGLAGE);
+        std::fs::create_dir_all(&obstacle).unwrap();
+        std::fs::write(obstacle.join("intact"), b"temoin").unwrap();
+        let erreur = tout_remettre_dans(&d).unwrap_err();
+        let texte = texte_echec(&erreur);
+        assert!(super::super::cache::oubliee_dans(&d));
+        assert!(
+            texte.contains("Cache vidée") && texte.contains("réglage") && texte.contains("Reprenez"),
+            "{texte}"
+        );
+        assert!(!d.join(crate::agent::journal::JOURNAL).exists());
+        assert_eq!(std::fs::read(obstacle.join("intact")).unwrap(), b"temoin");
+        std::fs::remove_dir_all(obstacle).unwrap();
+        tout_remettre_dans(&d).unwrap();
+        assert_eq!(en_marche_dans(&d), Some(false));
+        assert!(d.join(crate::agent::journal::JOURNAL).is_file());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn une_remise_partielle_de_l_agent_laisse_le_reglage_coupe() {
+        let d = dossier_d_essai("remise-agent");
+        ecrire_dans(&d, &Etat::default()).unwrap();
+        let obstacle = d.join(crate::agent::journal::JOURNAL);
+        std::fs::create_dir_all(&obstacle).unwrap();
+        let erreur = tout_remettre_dans(&d).unwrap_err();
+        assert!(super::super::cache::oubliee_dans(&d));
+        assert_eq!(en_marche_sans_ecrire_dans(&d), Some(false));
+        let texte = texte_echec(&erreur);
+        assert!(
+            texte.contains("réglage coupé") && texte.contains("agent") && texte.contains("Reprenez"),
+            "{texte}"
+        );
+        std::fs::remove_dir(obstacle).unwrap();
+        tout_remettre_dans(&d).unwrap();
+        assert_eq!(en_marche_dans(&d), Some(false));
+        assert!(
+            crate::sceau::juge_sans_ecrire_dans(&d, crate::agent::journal::JOURNAL)
+                .cru()
+                .is_some()
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// Annuler une montée rend le délai du code et ne la refait jamais ; couper rend les délais du code sans rien
     /// oublier ; « tout remettre » vide tout et coupe.
     #[test]
@@ -1530,6 +1750,76 @@ mod tests {
                 ..Default::default()
             },
         )])
+    }
+
+    fn midi_local(jour: chrono::NaiveDate) -> i64 {
+        jour.and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .single()
+            .unwrap()
+            .timestamp()
+    }
+
+    #[test]
+    fn une_coupure_et_un_raccourci_s_annulent_separement_dans_les_deux_ordres() {
+        let regle = "LNX-MAJ-001";
+        let jour = j("2026-11-10");
+        let origine = super::super::cache::en_cache(regle).unwrap().duree_min;
+        let debut = midi_local(jour);
+        // Les 50 mesures appartiennent au jour jugé et précèdent toutes le jugement.
+        let jugement = || debut + 60;
+        let points = comparaisons(&(0..50).map(|i| (debut + i, i < 2)).collect::<Vec<_>>());
+        for duree_d_abord in [true, false] {
+            let d = dossier_d_essai("coupure-duree");
+            let mut e = Etat::default();
+            let _ = regler_cache_selon(&mut e, jour, &comparaisons(&[(debut, true)]), jugement);
+            assert_eq!(e.raccourcies.len(), 1);
+            let precedent = e.raccourcies[0].apres_min;
+            let pour = regler_cache_selon(&mut e, jour, &points, jugement);
+            e.coupures.extend(pour.coupures);
+            assert_eq!(nombre_de_changements(&e), 2);
+            ecrire_dans(&d, &e).unwrap();
+            assert_eq!(lire_dans(&d).pour_le_cache().unwrap()[regle], 0);
+            if duree_d_abord {
+                assert_eq!(annuler_duree_dans(&d, regle, Some(origine)).unwrap(), Some(origine));
+                assert_eq!(lire_dans(&d).pour_le_cache().unwrap().get(regle), Some(&0));
+                assert!(annuler_coupure_dans(&d, regle).unwrap());
+            } else {
+                assert!(annuler_coupure_dans(&d, regle).unwrap());
+                assert_eq!(lire_dans(&d).pour_le_cache().unwrap()[regle], precedent);
+                assert_eq!(annuler_duree_dans(&d, regle, None).unwrap(), Some(origine));
+            }
+            let Lu::Cru(mut e) = lire_dans(&d) else {
+                panic!("réglage illisible")
+            };
+            assert!(e.gardees.contains(regle));
+            assert_eq!(
+                regler_cache_selon(&mut e, jour, &points, jugement),
+                PourLaCache::default()
+            );
+            assert_eq!(nombre_de_changements(&e), 0);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn les_mesures_du_futur_ne_coupent_ni_ne_raccourcissent_la_cache() {
+        let jour = j("2026-11-10");
+        let midi = midi_local(jour);
+        let apres = midi_local(j("2026-11-12"));
+        // Plus tard le même jour, puis après le jour jugé, même si l’horloge a avancé depuis.
+        for (futur, jugement) in [(midi + 1, midi), (apres, apres + 60)] {
+            let points = comparaisons(&(0..50).map(|i| (futur + i, i < 2)).collect::<Vec<_>>());
+            let mut e = Etat::default();
+            assert_eq!(
+                regler_cache_selon(&mut e, jour, &points, || jugement),
+                PourLaCache::default()
+            );
+            let _ = regler_cache_selon(&mut e, jour, &comparaisons(&[(futur, true)]), || jugement);
+            assert_eq!(e, Etat::default());
+            assert_eq!(nombre_de_changements(&e), 0);
+        }
     }
 
     /// Dès un écart parmi les vérifications à neuf (R2) : la durée de la cache descend d'un pas de 15 minutes, jamais
@@ -1867,8 +2157,12 @@ mod tests {
             }))
             .unwrap();
             let toutes: Vec<_> = [Os::Linux, Os::Windows, Os::Tous].into_iter().flat_map(regles).collect();
+            prop_assert!(lire_de(&json).is_some());
             for contenu in [octets, json] {
-                let e = lire_de(&contenu);
+                let Some(e) = lire_de(&contenu) else {
+                    prop_assert!(!serde_json::from_slice::<Etat>(&contenu).is_ok_and(|e| e.v <= 1));
+                    continue;
+                };
                 prop_assert!(e.montees.len() <= MONTEES_MAX);
                 prop_assert!(e.frolent_depuis.len() <= SUIVIES_MAX && e.refusees.len() <= SUIVIES_MAX);
                 prop_assert!(e.dans_ses_bornes());

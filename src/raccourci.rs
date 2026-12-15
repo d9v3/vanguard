@@ -45,11 +45,27 @@ pub(crate) fn icone(ou: &Path) -> Option<PathBuf> {
     Some(ou.parent()?.parent()?.join("icons/hicolor/128x128/apps/vanguard.png"))
 }
 
-/// Ce fichier est-il un raccourci posé par Vanguard ? Sous Windows, un .lnk ne se lit pas comme du texte : celui de
-/// ce nom a été posé par Vanguard. Ailleurs, il porte la marque.
+/// Les anciens .lnk portaient seulement la description « Vanguard ». Impossible de les
+/// distinguer d'un raccourci personnel, donc on les garde.
 pub(crate) fn de_vanguard(p: &Path) -> bool {
-    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
-        || std::fs::read_to_string(p).is_ok_and(|t| t.contains(MARQUE))
+    if !std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+        #[cfg(windows)]
+        {
+            let Some(chemin) = p.to_str() else { return false };
+            let script = format!(
+                "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{}'); if ($s.Description -ceq 'Vanguard [{MARQUE}]' -and !$s.Arguments -and $s.TargetPath) {{ 'ok' }}",
+                crate::commande::ps_texte(chemin)
+            );
+            return crate::machine::windows::ps(&script).is_some_and(|s| s.trim() == "ok");
+        }
+        #[cfg(not(windows))]
+        return false;
+    }
+    p.extension().is_some_and(|e| e == "desktop")
+        && std::fs::read_to_string(p).is_ok_and(|t| t.lines().any(|l| l == MARQUE))
 }
 
 /// Où va le raccourci sur ce système.
@@ -120,6 +136,9 @@ pub(crate) enum Fait {
 pub(crate) fn retirer(ou: &Path) -> Vec<(PathBuf, Fait)> {
     let mut faits = Vec::new();
     if std::fs::symlink_metadata(ou).is_ok() {
+        if !de_vanguard(ou) {
+            return vec![(ou.to_owned(), Fait::Garde)];
+        }
         let fait = match std::fs::remove_file(ou) {
             Ok(()) => Fait::Retire,
             Err(e) => Fait::Echec(e.to_string()),
@@ -130,10 +149,14 @@ pub(crate) fn retirer(ou: &Path) -> Vec<(PathBuf, Fait)> {
         && let Ok(meta) = std::fs::symlink_metadata(&i)
     {
         // Un lien à la place de l'icône n'a pas été posé par Vanguard (il écrit un fichier) : gardé, sans le suivre.
-        let fait = if meta.is_file() && std::fs::read(&i).is_ok_and(|o| icone_de_vanguard(&o)) {
-            match std::fs::remove_file(&i) {
-                Ok(()) => Fait::Retire,
+        let fait = if meta.is_file() {
+            match std::fs::read(&i) {
                 Err(e) => Fait::Echec(e.to_string()),
+                Ok(o) if !icone_de_vanguard(&o) => Fait::Garde,
+                Ok(_) => match std::fs::remove_file(&i) {
+                    Ok(()) => Fait::Retire,
+                    Err(e) => Fait::Echec(e.to_string()),
+                },
             }
         } else {
             Fait::Garde
@@ -174,6 +197,12 @@ fn dire_retrait(faits: &[(PathBuf, Fait)], ou: &Path) {
         }
         _ => {}
     }
+    if let Some(Fait::Garde) = raccourci {
+        trp!(
+            "  Raccourci gardé, origine incertaine.",
+            "  Shortcut kept, origin uncertain."
+        );
+    }
     if let Some(Fait::Echec(e)) = raccourci {
         trp!("  ✖ Raccourci non retiré : {e}", "  ✖ Shortcut not removed: {e}");
     }
@@ -194,12 +223,18 @@ fn dire_retrait(faits: &[(PathBuf, Fait)], ou: &Path) {
 }
 
 fn poser(exe: &str, ou: &Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(ou).is_ok() {
+        return Err(tr!("emplacement déjà occupé", "location already taken").into());
+    }
     if let Some(parent) = ou.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     #[cfg(target_os = "linux")]
     {
-        std::fs::write(ou, bureau_linux(exe)).map_err(|e| e.to_string())?;
+        use std::io::Write;
+        std::fs::File::create_new(ou)
+            .and_then(|mut f| f.write_all(bureau_linux(exe).as_bytes()))
+            .map_err(|e| e.to_string())?;
         if let Some(icone) = icone(ou) {
             let _ = std::fs::create_dir_all(icone.parent().unwrap_or(&icone));
             if !icone.exists() {
@@ -213,7 +248,7 @@ fn poser(exe: &str, ou: &Path) -> Result<(), String> {
         let e = crate::commande::ps_texte;
         let script = format!(
             "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath = '{}'; $s.IconLocation = '{},0'; \
-             $s.Description = 'Vanguard'; $s.Save()",
+             $s.Description = 'Vanguard [{MARQUE}]'; $s.Save()",
             e(&ou.display().to_string()),
             e(exe),
             e(exe)
@@ -239,11 +274,11 @@ pub fn commande(voulu: Option<bool>) {
         return;
     };
     let montre = chemin_affichable(&ou);
-    let present = ou.exists();
+    let present = std::fs::symlink_metadata(&ou).is_ok();
     if present && !a_nous {
         trp!(
-            "  {VERT}✔{RESET} Un raccourci vers Vanguard existe déjà ({montre}) : il n'a pas été posé par Vanguard, il reste tel quel.",
-            "  {VERT}✔{RESET} A shortcut to Vanguard already exists ({montre}): it was not placed by Vanguard, it stays as it is."
+            "  Raccourci gardé ({montre}), origine incertaine.",
+            "  Shortcut kept ({montre}), origin uncertain."
         );
         return;
     }
@@ -344,5 +379,38 @@ mod tests {
         std::fs::write(&ou, "[Desktop Entry]\nName=Vanguard\nExec=vanguard\n").unwrap();
         assert!(!de_vanguard(&ou));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn homonymes_conserves() {
+        let d = crate::socle::dossier_local().join("homonymes");
+        std::fs::create_dir_all(&d).unwrap();
+        for (nom, contenu) in [
+            ("Vanguard.lnk", "personnel"),
+            ("Vanguard.desktop", "Comment=X-Vanguard-Raccourci=1"),
+        ] {
+            let p = d.join(nom);
+            std::fs::write(&p, contenu).unwrap();
+            assert!(!de_vanguard(&p));
+            assert_eq!(retirer(&p), [(p.clone(), Fait::Garde)]);
+            assert_eq!(std::fs::read_to_string(p).unwrap(), contenu);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn raccourci_marque_sur_bureau_fictif() {
+        let p = crate::socle::dossier_local().join("bureau-fictif/Vanguard.lnk");
+        let _ = std::fs::remove_file(&p);
+        // Wine fournit parfois un powershell.exe factice. Même là, exiger le refus et l'absence de fichier.
+        let exe = r"C:\Essais\vanguard.exe";
+        if crate::commande::sous_wine() && crate::machine::windows::ps("'temoin'").is_none() {
+            assert!(poser(exe, &p).is_err());
+            assert!(!p.try_exists().unwrap());
+            return crate::essais::saute("création du raccourci sans PowerShell fonctionnel sous Wine");
+        }
+        poser(exe, &p).unwrap();
+        assert!(de_vanguard(&p));
+        assert_eq!(retirer(&p), [(p.clone(), Fait::Retire)]);
     }
 }

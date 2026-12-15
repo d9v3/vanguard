@@ -621,12 +621,6 @@ fn signature_avant_arret(actuel: &str, demande: bool) -> Option<String> {
     }
 }
 
-/// La précision d'une coupure qui n'a pas pu se faire : la règle tient, la connexion déjà ouverte non. Elle ne fait
-/// pas échouer le geste (la règle est posée), elle est dite.
-pub(crate) fn note_non_coupee() -> &'static str {
-    tr!("connexion déjà ouverte non coupée", "connection already open not cut")
-}
-
 /// La précision d'un port fermé par ufw : la règle est-elle relue avant toute autorisation (`ufw status`, lu par
 /// celui qui agit, en root) ? `None` : l'état d'ufw ne s'est pas lu. La règle posée reste une réussite de l'ordre (elle
 /// est là, et notée pour s'annuler) ; sans cette relecture, la précision le dit « non vérifié », et le geste
@@ -811,12 +805,63 @@ mod linux {
         match r {
             Ok(Retrait::Retire) => Resultat::ok(),
             Ok(Retrait::SansTable) => Resultat::ok_note(tr!(
-                "plus de table de Vanguard (l'ordinateur a redémarré) : rien à retirer",
-                "no Vanguard table any more (the computer restarted): nothing to remove"
+                "table de Vanguard absente : rien à retirer",
+                "Vanguard table absent: nothing to remove"
             )),
             Ok(Retrait::DejaAbsent) => Resultat::ok_note(tr!("déjà retirée", "already removed")),
             Err(e) => Resultat::echec(e.to_string()),
         }
+    }
+
+    fn resultat_coupure(resultat: Result<crate::machine::linux::couper::Coupure, crate::modele::Echec>) -> Resultat {
+        match resultat {
+            Ok(c) if c.coupees > 0 => Resultat::ok_note(trf!(
+                "{} connexion(s) déjà ouverte(s) coupée(s)",
+                "{} connection(s) already open cut",
+                c.coupees
+            )),
+            Ok(_) => Resultat::ok(),
+            Err(e) => Resultat::echec(trf!(
+                "coupure des connexions déjà ouvertes non confirmée : {e}",
+                "cutting existing connections was not confirmed: {e}"
+            )),
+        }
+    }
+
+    #[test]
+    fn bilan_coupure_par_le_fil() {
+        use super::{executer_en_groupes, ligne_reponse, lire_reponse};
+        let verifier = || {
+            let mut annonces = Vec::new();
+            let groupes = executer_en_groupes(
+                &[vec!["pose", "coupure"], vec!["coupure"]],
+                ToString::to_string,
+                |s| {
+                    if *s == "pose" {
+                        Resultat::ok()
+                    } else {
+                        resultat_coupure(Err(crate::modele::Echec::refuse("essai", "refus fictif")))
+                    }
+                },
+                &mut |s| annonces.push(s.to_string()),
+            );
+            assert!(groupes[0][0].reussi);
+            for r in [&groupes[0][1], &groupes[1][0]] {
+                let lu = lire_reponse(&ligne_reponse(r));
+                assert!(!lu.reussi && lu.raison.contains("refus fictif"), "{lu:?}");
+            }
+            assert_eq!(annonces.iter().filter(|a| a.contains("OK")).count(), 1);
+            let ok = |coupees| {
+                resultat_coupure(Ok(crate::machine::linux::couper::Coupure {
+                    coupees,
+                    deja_fermees: 0,
+                }))
+            };
+            assert_eq!(ok(0), Resultat::ok());
+            assert!(ok(2).reussi && ok(2).note.unwrap().contains('2'));
+        };
+        verifier();
+        crate::langue::en_anglais(verifier);
     }
 
     pub(super) fn faire(o: &Ordre) -> Resultat {
@@ -858,15 +903,7 @@ mod linux {
                 Resultat::ok_note(super::note_ufw(en_premier))
             }
             Ordre::RouvrirPort { port, .. } => lancer_ufw(&["delete".into(), "deny".into(), format!("{port}/tcp")]),
-            Ordre::CouperConnexions { ip } => match crate::machine::linux::couper::couper_vers(*ip) {
-                Ok(c) if c.coupees > 0 => Resultat::ok_note(trf!(
-                    "{} connexion(s) déjà ouverte(s) coupée(s)",
-                    "{} connection(s) already open cut",
-                    c.coupees
-                )),
-                Ok(_) => Resultat::ok(),
-                Err(e) => Resultat::ok_note(format!("{} : {e}", super::note_non_coupee())),
-            },
+            Ordre::CouperConnexions { ip } => resultat_coupure(crate::machine::linux::couper::couper_vers(*ip)),
             Ordre::ArreterProcessus { .. }
             | Ordre::SuspendreProcessus { .. }
             | Ordre::ReprendreProcessus { .. }

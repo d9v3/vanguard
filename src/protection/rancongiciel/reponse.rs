@@ -193,12 +193,14 @@ fn repondre(cible: &Cible, lignee: impl Fn() -> Vec<Membre>, isoler: Option<Isol
     (issue, isolement)
 }
 
+type AttenteIsolement = std::sync::mpsc::Receiver<Result<String, Echec>>;
+
 /// Le gel, l'isolement lancé (si `isoler`), puis l'arrêt : l'issue, et de quoi attendre l'isolement s'il a été lancé.
 fn geler_puis_arreter(
     cible: &Cible,
     lignee: impl Fn() -> Vec<Membre>,
     isoler: Option<Isoler>,
-) -> (Issue, Option<std::sync::mpsc::Receiver<Result<String, Echec>>>) {
+) -> (Issue, Option<AttenteIsolement>) {
     match geler_lignee(cible, lignee) {
         Ok(gel) => arreter_gel(cible, gel, isoler),
         Err(raison) => (Issue::Refuse(raison), None),
@@ -276,6 +278,30 @@ fn refuser_et_reprendre(raison: String, geles: HashMap<u32, Option<u64>>, deja: 
     }
 }
 
+/// Un refus de suspension de la racine arrête la réponse avant toute action sur la lignée.
+fn geler_racine(
+    cible: &Cible,
+    geler: impl FnOnce(u32) -> bool,
+    geler_si: impl FnOnce(u32, u64) -> bool,
+) -> Result<(), String> {
+    let accepte = match cible.debut {
+        Some(debut) => geler_si(cible.racine, debut),
+        None => geler(cible.racine),
+    };
+    if !accepte {
+        return Err(tr!(
+            "le système n'a pas confirmé la suspension du programme",
+            "the system did not confirm that the program was suspended"
+        )
+        .to_string());
+    }
+    Ok(())
+}
+
+fn hors_session(pid: u32, racine: u32, sessions: Option<&blocage::gardes::Sessions>) -> bool {
+    blocage::gardes::lignee_de_session_sous(pid, racine, sessions).is_none()
+}
+
 /// Gèle la lignée de `cible` (la racine d'abord, puis `lignee()` relue à chaque passe), sans rien arrêter : la clé du
 /// choix « normal » se calcule ensuite, lignée figée (`veilleur::repondre_quasi_certain`). `Err` : rien n'est gelé,
 /// pourquoi.
@@ -303,38 +329,13 @@ pub(crate) fn geler_lignee(cible: &Cible, lignee: impl Fn() -> Vec<Membre>) -> R
     if processus::est_gele(cible.racine) == Some(true) {
         deja.insert(cible.racine);
     }
-    match cible.debut {
-        #[cfg(target_os = "linux")]
-        Some(debut) => {
-            if !processus::geler_si(cible.racine, debut) {
-                return Err(tr!(
-                    "le processus jugé n'est plus là (parti, ou son numéro repris par un autre) : rien n'est gelé",
-                    "the judged process is gone (exited, or its number reused by another): nothing is frozen"
-                )
-                .to_string());
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        Some(_) => {
-            return Err(tr!(
-                "le départ d'un processus ne se vérifie pas ici : rien n'est gelé",
-                "a process start cannot be checked here: nothing is frozen"
-            )
-            .to_string());
-        }
-        None => {
-            processus::geler(cible.racine);
-        }
-    }
+    geler_racine(cible, processus::geler, processus::geler_si)?;
     geles.insert(cible.racine, processus::debut(cible.racine));
 
     // Un membre pris dans la lignée (le même groupe de processus) sans descendre de la racine, sous un hôte de session
     // à distance (SSH, xrdp), n'est ni gelé ni tué : ce serait figer ou couper cette session (défense D6a, relecture).
     // Lu jusqu'à la racine seulement : ce qu'elle a lancé est à elle, et elle passe elle-même par le blocage.
     let sessions = blocage::gardes::sessions_a_distance();
-    let hors_session = |pid: u32, sessions: Option<&blocage::gardes::Sessions>| {
-        blocage::gardes::lignee_de_session_sous(pid, cible.racine, sessions).is_none()
-    };
 
     // Passes : liste + gel, jusqu'à deux passes de suite sans nouveau membre (au plus cinq).
     let mut sans_nouveau = 0usize;
@@ -348,7 +349,7 @@ pub(crate) fn geler_lignee(cible: &Cible, lignee: impl Fn() -> Vec<Membre>) -> R
             // Un zombie (fini, pas encore récolté) n'exécute plus rien : pas gelé. Gelé, il passerait pour un membre
             // disparu pendant le gel, et la lignée ne serait jamais normale (`veilleur::lignee_normale`).
             if blocage::processus_gelable(pid, &nom, c.as_deref(), &intouchables).is_none()
-                && hors_session(pid, sessions.as_ref())
+                && hors_session(pid, cible.racine, sessions.as_ref())
                 && !processus::est_zombie(pid)
             {
                 if processus::est_gele(pid) == Some(true) {
@@ -376,21 +377,18 @@ pub(crate) fn geler_lignee(cible: &Cible, lignee: impl Fn() -> Vec<Membre>) -> R
 
 /// La suite d'un gel (`geler_lignee`) : regel de ce qu'un tiers a repris, l'isolement lancé (si `isoler`), puis l'arrêt
 /// et la quarantaine de la racine ; l'issue, et de quoi attendre l'isolement s'il a été lancé.
-fn arreter_gel(
-    cible: &Cible,
-    gel: Gel,
-    isoler: Option<Isoler>,
-) -> (Issue, Option<std::sync::mpsc::Receiver<Result<String, Echec>>>) {
-    let Gel {
-        intouchables,
-        geles,
-        deja,
-    } = gel;
-    let hors_session = |pid: u32, sessions: Option<&blocage::gardes::Sessions>| {
-        blocage::gardes::lignee_de_session_sous(pid, cible.racine, sessions).is_none()
-    };
+fn arreter_gel(cible: &Cible, gel: Gel, isoler: Option<Isoler>) -> (Issue, Option<AttenteIsolement>) {
+    apres_les_gardes(
+        verifier_gel(cible, gel),
+        || isoler.map(lancer_isolement),
+        |gel| arreter_lignee(cible, gel),
+    )
+}
+
+/// Le veilleur a pu relire le choix « normal » entre le gel et l'arrêt. Recontrôler la racine avant l'isolement.
+fn verifier_gel(cible: &Cible, gel: Gel) -> Result<Gel, Issue> {
     // Un tiers a pu envoyer SIGCONT : regeler ce qui n'est plus « T », s'il est encore ce processus-là.
-    for (&pid, &debut) in &geles {
+    for (&pid, &debut) in &gel.geles {
         if processus::est_gele(pid) == Some(false)
             && let Some(debut) = debut
         {
@@ -405,19 +403,40 @@ fn arreter_gel(
         && processus::debut(cible.racine) != Some(debut)
     {
         // La racine n'est plus celle qui a été jugée : sous son numéro tourne un autre processus, jamais signalé.
-        let mut reste = geles;
+        let mut reste = gel.geles;
         reste.remove(&cible.racine);
         let raison = tr!(
             "le processus jugé n'est plus là (son numéro repris par un autre) : rien n'est arrêté, sa lignée est reprise",
             "the judged process is gone (its number reused by another): nothing is stopped, its lineage is resumed"
         );
-        return (refuser_et_reprendre(raison.to_string(), reste, &deja), None);
+        return Err(refuser_et_reprendre(raison.to_string(), reste, &gel.deja));
     }
 
+    Ok(gel)
+}
+
+fn apres_les_gardes(
+    controle: Result<Gel, Issue>,
+    isoler: impl FnOnce() -> Option<AttenteIsolement>,
+    arreter: impl FnOnce(Gel) -> Issue,
+) -> (Issue, Option<AttenteIsolement>) {
+    let gel = match controle {
+        Ok(gel) => gel,
+        Err(issue) => return (issue, None),
+    };
     // Défense R5 : la lignée gelée et encore celle qui a été jugée, l'ordinateur est isolé du réseau AVANT l'arrêt
     // (il coupe l'exfiltration et la propagation pendant l'arrêt), dans son propre fil : sa fenêtre de mot de passe
     // ne retarde pas l'arrêt. Seulement si l'appelant l'a demandé (protection active + accord, `isolement_demande`).
-    let isolement = isoler.map(lancer_isolement);
+    let isolement = isoler();
+    (arreter(gel), isolement)
+}
+
+fn arreter_lignee(cible: &Cible, gel: Gel) -> Issue {
+    let Gel {
+        intouchables,
+        geles,
+        deja,
+    } = gel;
 
     // Arrêt + quarantaine de la racine, sous les garde-fous du blocage (preuve relevée avant).
     let fait = match (cible.debut, cible.inode) {
@@ -433,7 +452,7 @@ fn arreter_gel(
         )
         .map_err(|e| Fin::Garde(String::from(e))),
     };
-    let issue = match fait {
+    match fait {
         Ok(quoi) => {
             // La racine arrêtée, tuer le reste de la lignée gelée (le chiffrement était déjà figé).
             // Seulement ce qui est encore gelé, et encore le processus gelé (son départ) : un numéro libéré
@@ -444,7 +463,7 @@ fn arreter_gel(
             for (&pid, &debut) in &geles {
                 if pid != cible.racine
                     && processus::est_gele(pid) == Some(true)
-                    && hors_session(pid, sessions.as_ref())
+                    && hors_session(pid, cible.racine, sessions.as_ref())
                     && let Some(debut) = debut
                 {
                     processus::tuer_si(pid, debut);
@@ -459,8 +478,7 @@ fn arreter_gel(
             Issue::Gele { raison, geles: v }
         }
         Err(Fin::Autre(raison)) => refuser_et_reprendre(raison, geles, &deja),
-    };
-    (issue, isolement)
+    }
 }
 
 /// Pourquoi l'arrêt n'a pas eu lieu.
@@ -810,8 +828,87 @@ mod tests {
         );
     }
 
-    /// La réponse, dans l'ordre où elle agit, est la suite par défaut du rançongiciel, et celle-ci tient le plancher
-    /// du certain : changer l'une sans l'autre fait échouer l'essai.
+    /// Aucun signal ni arrêt réel. Les opérations simulées enregistrent leur ordre et peuvent refuser.
+    #[test]
+    fn refus_et_ordre_de_la_reponse() {
+        use super::{Cible, Gel, Issue, apres_les_gardes, geler_racine};
+        use std::cell::RefCell;
+
+        for debut in [None, Some(77)] {
+            let cible = Cible {
+                racine: 101,
+                nom: "essai".into(),
+                chemin: None,
+                fichier: None,
+                detection: String::new(),
+                cle: String::new(),
+                debut,
+                inode: None,
+            };
+            let premier = if debut.is_some() { "gel vérifié" } else { "gel" };
+            for (accepte, meme_programme) in [(false, true), (true, false), (true, true)] {
+                let trace = RefCell::new(Vec::new());
+                let noter = |geste| trace.borrow_mut().push(geste);
+                let controle = geler_racine(
+                    &cible,
+                    |pid| {
+                        assert_eq!(pid, 101);
+                        noter("gel");
+                        accepte
+                    },
+                    |pid, depuis| {
+                        assert_eq!((pid, depuis), (101, 77));
+                        noter("gel vérifié");
+                        accepte
+                    },
+                )
+                .map_err(Issue::Refuse)
+                .and_then(|()| {
+                    noter("lignée");
+                    if meme_programme {
+                        Ok(Gel {
+                            intouchables: std::collections::HashSet::new(),
+                            geles: std::collections::HashMap::from([(101, debut)]),
+                            deja: std::collections::HashSet::new(),
+                        })
+                    } else {
+                        Err(Issue::Refuse("programme changé".into()))
+                    }
+                });
+                let (issue, isolement) = apres_les_gardes(
+                    controle,
+                    || {
+                        noter("isolement demandé");
+                        Some(std::sync::mpsc::channel().1)
+                    },
+                    |gel| {
+                        noter("arrêt");
+                        assert_eq!(gel.geles.get(&101), Some(&debut));
+                        Issue::Gele {
+                            raison: "arrêt refusé".into(),
+                            geles: vec![101],
+                        }
+                    },
+                );
+                let trace = trace.into_inner();
+                if accepte && meme_programme {
+                    assert_eq!(trace, [premier, "lignée", "isolement demandé", "arrêt"]);
+                    assert!(isolement.is_some());
+                    assert!(matches!(issue, Issue::Gele { geles, .. } if geles == [101]));
+                } else {
+                    if accepte {
+                        assert_eq!(trace, [premier, "lignée"]);
+                    } else {
+                        assert_eq!(trace, [premier]);
+                    }
+                    assert!(isolement.is_none());
+                    assert!(matches!(issue, Issue::Refuse(_)));
+                }
+            }
+        }
+    }
+
+    /// Le plan par défaut garde ses étapes et respecte le plancher. L'ordre effectif est vérifié séparément.
     #[test]
     fn la_reponse_est_la_suite_par_defaut() {
         use Etape::*;

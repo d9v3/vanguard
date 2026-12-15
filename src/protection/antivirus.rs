@@ -313,13 +313,21 @@ impl PlaceDuMoteur {
 /// l'antivirus.
 #[cfg(windows)]
 pub(crate) fn place_actuelle() -> PlaceDuMoteur {
+    place_et_temps_reel().0
+}
+
+/// Le rang pour les analyses à la demande et la confirmation du temps réel de Defender sont deux faits distincts.
+/// Même en mode passif, Defender passe en premier à la demande.
+#[cfg(windows)]
+pub(crate) fn place_et_temps_reel() -> (PlaceDuMoteur, bool) {
     let (mode, temps_reel) = crate::machine::windows::defense_etat::defender_en_marche();
     let par_choix = crate::machine::choix_avant::note_de(
         &crate::machine::choix_avant::notes(),
         crate::machine::gestes::IdChoix::Defender(crate::machine::gestes::ReglageDefender::TempsReel),
     )
     .is_some();
-    place_du_moteur(mode, temps_reel, par_choix)
+    let actif = mode == crate::options_defense::ModeDefender::Actif && temps_reel == Some(true);
+    (place_du_moteur(mode, temps_reel, par_choix), actif)
 }
 
 /// P19 : Defender allumé (ou passif derrière un autre antivirus) → second avis ; temps réel coupé par le choix noté

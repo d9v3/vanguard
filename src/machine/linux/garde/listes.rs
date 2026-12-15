@@ -476,9 +476,22 @@ pub(crate) fn lire_sous(
     clippy::as_conversions,
     reason = "essais : y déborder fait échouer l'essai"
 )]
+// raccourci : lire_sous rend une chaîne. Tester le code EXDEV directement si son erreur devient typée.
+#[cfg(test)]
+pub(super) fn autre_montage(erreur: &str) -> bool {
+    erreur.ends_with("(os error 18)")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn erreur_autre_montage() {
+        assert!(autre_montage("dossier: Cross-device link (os error 18)"));
+        assert!(!autre_montage("dossier (os error 18): Permission denied (os error 13)"));
+        assert!(!autre_montage("dossier: erreur (os error 180)"));
+    }
 
     /// Relit une liste par son chemin complet (`depart` puis `lire_sous`).
     fn lire(chemin: &Path, compte: u32) -> Result<ListeSha256, String> {
@@ -546,10 +559,12 @@ mod tests {
         std::fs::write(&bonne, [[1u8; 32], [2u8; 32]].concat()).unwrap();
         match lire(&bonne, moi) {
             Ok(l) => assert_eq!(l.nombre(), 2),
-            Err(e) if e.contains("os error 38") || e.contains("non local") || e.contains("os error 18") => {
+            Err(e) if autre_montage(&e) => {
+                return crate::essais::saute("dossier des essais sur un autre montage que le dossier personnel");
+            }
+            Err(e) if e.contains("os error 38") || e.contains("non local") => {
                 return crate::essais::saute(
-                    "openat2 absent, ou dossier des essais sur un système de fichiers non local ou monté sous \
-                     un parent au compte (sous-volume : EXDEV)",
+                    "openat2 absent, ou dossier des essais sur un système de fichiers non local",
                 );
             }
             Err(e) => panic!("{e}"),
@@ -614,10 +629,11 @@ mod tests {
         };
         let sig = match lire_sous(&depart_, &relatif.join("l.bin"), moi, None) {
             Ok((sig, _)) => sig,
-            Err(e) if e.contains("os error 38") || e.contains("non local") || e.contains("os error 18") => {
-                return crate::essais::saute(
-                    "openat2 absent, ou système de fichiers non local ou monté sous un parent au compte (EXDEV)",
-                );
+            Err(e) if autre_montage(&e) => {
+                return crate::essais::saute("dossier des essais sur un autre montage que le dossier personnel");
+            }
+            Err(e) if e.contains("os error 38") || e.contains("non local") => {
+                return crate::essais::saute("openat2 absent, ou système de fichiers non local");
             }
             Err(e) => panic!("{e}"),
         };

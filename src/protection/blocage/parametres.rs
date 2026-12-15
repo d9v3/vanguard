@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::modele::{Echec, Raison};
+use crate::sceau::Lecture;
 
 use crate::{tr, trf};
 
@@ -261,17 +262,30 @@ pub(crate) fn ignores() -> Option<&'static str> {
 /// est rendue pour être dite. Un programme du compte qui y désactivait ses propres catégories ne coupait sinon le
 /// blocage choisi par la personne qu'en silence.
 fn charger_de(chemin: &Path) -> Result<(Parametres, Option<&'static str>), Echec> {
-    use crate::sceau::Lecture;
+    decoder(chemin, &lecture(chemin))
+}
+
+fn lecture(chemin: &Path) -> Lecture {
+    crate::sceau::lire_dans(chemin.parent().unwrap_or_else(|| Path::new(".")), BLOCAGE)
+}
+
+type ReglagesLus = Result<(Parametres, Option<&'static str>), Echec>;
+pub(super) fn edition() -> (ReglagesLus, Lecture) {
+    let f = fichier();
+    let avant = lecture(&f);
+    (decoder(&f, &avant), avant)
+}
+
+fn decoder(chemin: &Path, lu: &Lecture) -> Result<(Parametres, Option<&'static str>), Echec> {
     const OU: &str = "blocage/reglages";
     let dossier = chemin.parent().unwrap_or_else(|| Path::new("."));
-    let nom = chemin.file_name().and_then(|n| n.to_str()).unwrap_or(BLOCAGE);
-    let (octets, douteux) = match crate::sceau::lire_dans(dossier, nom) {
+    let (octets, douteux) = match lu {
         Lecture::Absent | Lecture::Inconnu | Lecture::Falsifie(None) => return Ok((Parametres::default(), None)),
-        Lecture::Illisible(e) => return Err(Echec::new(OU, Raison::Illisible(e))),
+        Lecture::Illisible(e) => return Err(Echec::new(OU, Raison::Illisible(e.clone()))),
         Lecture::Intact(o) => (o, None),
         // Repris d'une version d'avant à la mise à jour : le choix de la personne, gardé. Après des sceaux refaits :
         // rien ne prouve qui l'a écrit.
-        Lecture::Adopte(o) if crate::sceau::repris_dans(dossier, nom) => (o, None),
+        Lecture::Adopte(o) if crate::sceau::repris_dans(dossier, BLOCAGE) => (o, None),
         Lecture::Adopte(o) => (
             o,
             Some(tr!(
@@ -281,7 +295,7 @@ fn charger_de(chemin: &Path) -> Result<(Parametres, Option<&'static str>), Echec
         ),
         Lecture::Falsifie(Some(o)) => (o, Some(tr!("changé hors de Vanguard", "changed outside Vanguard"))),
     };
-    let texte = String::from_utf8(octets).map_err(|e| Echec::new(OU, Raison::Illisible(e.to_string())))?;
+    let texte = std::str::from_utf8(octets).map_err(|e| Echec::new(OU, Raison::Illisible(e.to_string())))?;
     let mut p: Parametres = serde_json::from_str(texte.trim_start_matches('\u{feff}'))
         .map_err(|e| Echec::new(OU, Raison::Illisible(e.to_string())))?;
     let Some(raison) = douteux else {
@@ -308,15 +322,62 @@ pub(crate) fn resceller_d_avant() {
     crate::sceau::resceller_si(BLOCAGE, |o| serde_json::from_slice::<Parametres>(o).is_ok());
 }
 
-pub(crate) fn enregistrer(p: &Parametres) -> std::io::Result<()> {
-    enregistrer_dans(p, &fichier())
+pub(super) fn enregistrer(p: &Parametres, avant: &Lecture) -> std::io::Result<Option<PathBuf>> {
+    modifier(p, &fichier(), avant)
 }
 
+#[cfg(test)]
 fn enregistrer_dans(p: &Parametres, chemin: &Path) -> std::io::Result<()> {
     let texte = serde_json::to_string_pretty(p).map_err(std::io::Error::other)?;
     let dossier = chemin.parent().unwrap_or_else(|| Path::new("."));
     let nom = chemin.file_name().and_then(|n| n.to_str()).unwrap_or(BLOCAGE);
     crate::sceau::ecrire_dans(dossier, nom, texte.as_bytes())
+}
+
+fn modifier(p: &Parametres, chemin: &Path, avant: &Lecture) -> std::io::Result<Option<PathBuf>> {
+    let dossier = chemin.parent().unwrap_or_else(|| Path::new("."));
+    let texte = serde_json::to_vec_pretty(p).map_err(std::io::Error::other)?;
+    let copie = if decoder(chemin, avant).is_err() {
+        if !crate::socle::ecriture_sure(dossier) {
+            return Err(crate::sceau::dossier_d_un_autre());
+        }
+        let original = match avant {
+            Lecture::Intact(o) | Lecture::Adopte(o) | Lecture::Falsifie(Some(o)) if o.len() <= 1 << 20 => o,
+            _ => {
+                return Err(std::io::Error::other(tr!(
+                    "copie de secours impossible",
+                    "cannot make a backup"
+                )));
+            }
+        };
+        let copie = chemin.with_extension(format!(
+            "illisible-{}.json",
+            chrono::Local::now().format("%Y%m%d-%H%M%S-%f")
+        ));
+        garder(&copie, original)?;
+        Some(copie)
+    } else {
+        None
+    };
+    crate::sceau::ecrire_si_inchange(dossier, BLOCAGE, &texte, Some(avant))?;
+    Ok(copie)
+}
+
+fn garder(copie: &Path, original: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut f = options.write(true).create_new(true).open(copie)?;
+    f.write_all(original)?;
+    f.sync_all()?;
+    if crate::socle::lire_ordinaire(copie, 1 << 20)? != original {
+        return Err(std::io::Error::other(tr!(
+            "copie de secours différente",
+            "backup differs"
+        )));
+    }
+    Ok(())
 }
 
 #[allow(
@@ -327,6 +388,67 @@ fn enregistrer_dans(p: &Parametres, chemin: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edition_concurrente_refuse_la_seconde_ecriture() {
+        let d = crate::socle::dossier_local().join("essai-edition-blocage");
+        let f = d.join(BLOCAGE);
+        let p = Parametres::default();
+        enregistrer_dans(&p, &f).unwrap();
+        let avant = crate::sceau::lire_dans(&d, BLOCAGE);
+        let mut autre = p.clone();
+        autre.connexions = Mode::Desactive;
+        modifier(&autre, &f, &avant).unwrap();
+        assert!(modifier(&p, &f, &avant).is_err());
+        assert_eq!(charger_de(&f).unwrap().0, autre);
+    }
+
+    #[test]
+    fn edition_refuse_si_le_sceau_change_a_contenu_egal() {
+        let d = crate::socle::dossier_local().join("essai-edition-sceau");
+        let f = d.join(BLOCAGE);
+        let p = Parametres::default();
+        enregistrer_dans(&p, &f).unwrap();
+        let avant = lecture(&f);
+        crate::sceau::ecrire_dans(&d, BLOCAGE, b"{}").unwrap();
+        std::fs::write(&f, serde_json::to_vec_pretty(&p).unwrap()).unwrap();
+        assert!(modifier(&p, &f, &avant).is_err());
+        assert!(matches!(lecture(&f), Lecture::Falsifie(Some(_))));
+    }
+
+    #[test]
+    fn edition_ne_remplace_pas_une_sauvegarde() {
+        let d = crate::socle::dossier_local().join("essai-edition-copie");
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("copie");
+        std::fs::write(&f, b"ancienne").unwrap();
+        assert!(garder(&f, b"nouvelle").is_err());
+        assert_eq!(std::fs::read(f).unwrap(), b"ancienne");
+    }
+
+    #[test]
+    fn edition_garde_le_json_invalide() {
+        let d = crate::socle::dossier_local().join("essai-edition-invalide");
+        let f = d.join(BLOCAGE);
+        crate::sceau::ecrire_dans(&d, BLOCAGE, b"{").unwrap();
+        let avant = crate::sceau::lire_dans(&d, BLOCAGE);
+        let copie = modifier(&Parametres::default(), &f, &avant)
+            .unwrap()
+            .expect("copie manquante");
+        assert_eq!(std::fs::read(copie).unwrap(), b"{");
+        assert!(charger_de(&f).is_ok());
+    }
+
+    #[test]
+    fn edition_refuse_sans_copie() {
+        let d = crate::socle::dossier_local().join("essai-edition-borne");
+        let f = d.join(BLOCAGE);
+        let gros = vec![b'!'; (1 << 20) + 1];
+        crate::sceau::ecrire_dans(&d, BLOCAGE, &gros).unwrap();
+        let avant = crate::sceau::lire_dans(&d, BLOCAGE);
+        assert!(modifier(&Parametres::default(), &f, &avant).is_err());
+        assert_eq!(std::fs::read(f).unwrap(), gros);
+    }
 
     #[test]
     fn par_defaut_un_clic_partout() {

@@ -97,12 +97,12 @@ enum UpnpBrut {
 #[serde(default)]
 struct EmpoisonneurBrut {
     ip: Texte,
-    protocoles: Liste<Texte>,
+    protocoles: Liste<String>,
 }
 
 #[derive(Deserialize, Debug)]
 enum EmpoisonnementBrut {
-    Teste(Liste<EmpoisonneurBrut>),
+    Teste(Option<Liste<EmpoisonneurBrut>>),
     SansReseauLocal,
 }
 
@@ -226,8 +226,12 @@ pub struct Vue {
     pub carnet_non_cru: String,
 }
 
-fn port(n: Option<u64>) -> Option<u16> {
-    n.and_then(|n| u16::try_from(n).ok())
+fn port(n: Option<u64>, illisibles: &mut usize) -> Option<u16> {
+    let numero = n.and_then(|n| u16::try_from(n).ok());
+    if numero.is_none() {
+        *illisibles = illisibles.saturating_add(1);
+    }
+    numero
 }
 
 fn nom(t: &Texte, max: usize) -> String {
@@ -243,6 +247,7 @@ impl From<HoteBrut> for Appareil {
             .map(|t| nom(t, 60))
             .collect::<Vec<_>>()
             .join(" · ");
+        let mut illisibles = b.ports.illisibles.saturating_add(b.alertes.illisibles);
         Appareil {
             titre: if titre.is_empty() { ip.clone() } else { titre },
             ip,
@@ -250,13 +255,12 @@ impl From<HoteBrut> for Appareil {
             role: nom(&b.role, 30),
             nouveau: b.nouvelle == Some(true),
             premier_vu: nom(&b.premier_vu, 32),
-            illisibles: b.ports.illisibles.saturating_add(b.alertes.illisibles),
             ports: b
                 .ports
                 .elements
                 .into_iter()
                 .map(|p| Port {
-                    numero: port(p.port),
+                    numero: port(p.port, &mut illisibles),
                     service: nom(&p.service, 40),
                     gravite: Gravite::lire(p.niveau.as_str()),
                     nouveau: p.nouveau == Some(true),
@@ -264,6 +268,7 @@ impl From<HoteBrut> for Appareil {
                     programme: nom(&p.programme, 60),
                 })
                 .collect(),
+            illisibles,
             alertes: b
                 .alertes
                 .elements
@@ -283,27 +288,30 @@ fn lire_upnp(brut: Option<&RawValue>) -> Upnp {
         UpnpBrut::OutilAbsent => Upnp::OutilAbsent,
         UpnpBrut::OutilEnEchec => Upnp::OutilEnEchec,
         UpnpBrut::Usurpee(ips) => Upnp::Usurpee(ips.elements.len().saturating_add(ips.illisibles)),
-        UpnpBrut::Actif(l) => Upnp::Actif {
-            illisibles: l.redirections.illisibles,
-            redirections: l
-                .redirections
-                .elements
-                .into_iter()
-                .map(|r| Redirection {
-                    protocole: nom(&r.protocole, 10),
-                    port_public: port(r.port_public),
-                    appareil: nom(&r.appareil, 40),
-                    port_appareil: port(r.port_appareil),
-                    description: nom(&r.description, 80),
-                    hote_distant: nom(&r.hote_distant, 60),
-                    active: r.active != Some(false),
-                })
-                .collect(),
-            // Absent : pas prouvé lu.
-            lues: l.lues == Some(true),
-            tronquees: l.tronquees == Some(true),
-            ailleurs: l.ailleurs.elements.len().saturating_add(l.ailleurs.illisibles),
-        },
+        UpnpBrut::Actif(l) => {
+            let mut illisibles = l.redirections.illisibles;
+            Upnp::Actif {
+                redirections: l
+                    .redirections
+                    .elements
+                    .into_iter()
+                    .map(|r| Redirection {
+                        protocole: nom(&r.protocole, 10),
+                        port_public: port(r.port_public, &mut illisibles),
+                        appareil: nom(&r.appareil, 40),
+                        port_appareil: port(r.port_appareil, &mut illisibles),
+                        description: nom(&r.description, 80),
+                        hote_distant: nom(&r.hote_distant, 60),
+                        active: r.active != Some(false),
+                    })
+                    .collect(),
+                illisibles,
+                // Absent : pas prouvé lu.
+                lues: l.lues == Some(true),
+                tronquees: l.tronquees == Some(true),
+                ailleurs: l.ailleurs.elements.len().saturating_add(l.ailleurs.illisibles),
+            }
+        }
     }
 }
 
@@ -313,17 +321,39 @@ fn lire_empoisonnement(brut: Option<&RawValue>) -> Empoisonnement {
     };
     match e {
         EmpoisonnementBrut::SansReseauLocal => Empoisonnement::SansReseauLocal,
-        EmpoisonnementBrut::Teste(l) => Empoisonnement::Teste {
-            illisibles: l.illisibles,
-            empoisonneurs: l
-                .elements
-                .into_iter()
-                .map(|e| {
-                    let protocoles: Vec<String> = e.protocoles.elements.iter().map(|p| nom(p, 20)).collect();
-                    (nom(&e.ip, 40), protocoles.join(", "))
-                })
-                .collect(),
-        },
+        EmpoisonnementBrut::Teste(None) => Empoisonnement::NonLu,
+        EmpoisonnementBrut::Teste(Some(l)) => {
+            let mut illisibles = l.illisibles;
+            let mut empoisonneurs = Vec::new();
+            for e in l.elements {
+                let ip = nom(&e.ip, 40);
+                if ip.is_empty() {
+                    illisibles = illisibles.saturating_add(1);
+                    continue;
+                }
+                let mut manques = e.protocoles.illisibles;
+                let mut protocoles = Vec::new();
+                for p in e.protocoles.elements {
+                    let p = crate::nettoyage::nom(&p, 20);
+                    if p.is_empty() {
+                        manques = manques.saturating_add(1);
+                    } else {
+                        protocoles.push(p);
+                    }
+                }
+                // Garder la réponse, même si aucun de ses protocoles n'est lisible.
+                if protocoles.is_empty() {
+                    manques = manques.max(1);
+                    protocoles.push("?".to_string());
+                }
+                illisibles = illisibles.saturating_add(manques);
+                empoisonneurs.push((ip, protocoles.join(", ")));
+            }
+            Empoisonnement::Teste {
+                empoisonneurs,
+                illisibles,
+            }
+        }
     }
 }
 
@@ -607,6 +637,64 @@ mod tests {
     }
 
     #[test]
+    fn les_ports_hors_plage_sont_comptes_a_part() {
+        for (port, attendu) in [
+            ("65535", Some(65535)),
+            ("65536", None),
+            ("99999999", None),
+            ("null", None),
+        ] {
+            let json = format!(
+                r#"{{"hotes":[{{"ip":"192.0.2.8","ports":[{{"port":{port}}}]}}],"upnp":"Absent","empoisonnement":{{"Teste":[]}}}}"#
+            );
+            let v = lire(json.as_bytes()).unwrap();
+            let a = &v.appareils[0];
+            assert_eq!(a.ports[0].numero, attendu);
+            assert_eq!(a.illisibles, usize::from(attendu.is_none()), "{port}");
+            assert_eq!(v.manques().len(), a.illisibles);
+        }
+    }
+
+    #[test]
+    fn les_deux_ports_de_chaque_redirection_sont_controles() {
+        for (public, local, illisibles) in [(65535, 22, 0), (65536, 22, 1), (22, 65536, 1), (65536, 65536, 2)] {
+            let json = format!(
+                r#"{{"upnp":{{"Actif":{{"lues":true,"redirections":[{{"port_public":{public},"port_appareil":{local}}}]}}}},"empoisonnement":{{"Teste":[]}}}}"#
+            );
+            let v = lire(json.as_bytes()).unwrap();
+            let Upnp::Actif { illisibles: compte, .. } = &v.upnp else {
+                panic!("redirection perdue")
+            };
+            assert_eq!(*compte, illisibles);
+            assert_eq!(v.redirections_actives(), 1);
+            assert_eq!(v.manques().len(), usize::from(illisibles > 0));
+        }
+    }
+
+    #[test]
+    fn la_sonde_garde_les_protocoles_lisibles_et_compte_les_autres() {
+        for liste in [r#"["LLMNR",4]"#, r#""LLMNR""#, "null", "[]"] {
+            let json = format!(
+                r#"{{"upnp":"Absent","empoisonnement":{{"Teste":[{{"ip":"192.0.2.4","protocoles":{liste}}}]}}}}"#
+            );
+            let v = lire(json.as_bytes()).unwrap();
+            let Empoisonnement::Teste {
+                empoisonneurs,
+                illisibles,
+            } = &v.empoisonnement
+            else {
+                panic!("réponse perdue")
+            };
+            assert_eq!(*illisibles, 1, "{liste}");
+            assert_eq!(v.manques().len(), 1);
+            assert_eq!(empoisonneurs[0].0, "192.0.2.4");
+            if liste.starts_with("[\"") {
+                assert_eq!(empoisonneurs[0].1, "LLMNR");
+            }
+        }
+    }
+
+    #[test]
     fn un_scan_abime_ne_fait_pas_tomber_la_fenetre() {
         assert!(lire(b"").is_err());
         assert!(lire(b"[]").is_err());
@@ -620,8 +708,8 @@ mod tests {
         let a = &v.appareils[0];
         assert_eq!(a.ip, "5");
         assert_eq!(a.ports[0].numero, None);
-        // Le port illisible et l'alerte à un seul élément : comptés, jamais sains.
-        assert_eq!(a.illisibles, 2);
+        // Un numéro hors plage, un port illisible et l'alerte à un seul élément.
+        assert_eq!(a.illisibles, 3);
         assert_eq!(a.gravite(), Some(Gravite::Critique));
         // L'appareil illisible et la liste d'absents qui n'en est pas une.
         assert_eq!(v.illisibles, 2);

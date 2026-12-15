@@ -123,8 +123,8 @@ fn resume(permis: &Permis) -> String {
     }
     if permis.dns.is_empty() {
         t.push_str(tr!(
-            " ; aucun DNS hors de la boucle locale : les noms ne se résoudront plus",
-            "; no DNS outside loopback: names will no longer resolve"
+            " ; aucun DNS externe gardé, la résolution des noms peut échouer",
+            "; no external DNS kept, name resolution may fail"
         ));
     }
     t

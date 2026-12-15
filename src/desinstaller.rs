@@ -579,8 +579,8 @@ fn raccourci(l: &Lieux, p: &Path, r: &mut Recensement) {
     } else if present {
         // Le même nom, sans la marque : posé par quelqu'un d'autre, qui peut aussi se servir de l'icône.
         r.pas_a_lui.push(trf!(
-            "Un raccourci au nom de Vanguard ({}) n'a pas été posé par Vanguard : il reste, avec son icône.",
-            "A shortcut named Vanguard ({}) was not placed by Vanguard: it stays, with its icon.",
+            "Un raccourci au nom de Vanguard ({}) est d'origine incertaine. Il reste avec son icône.",
+            "A shortcut named Vanguard ({}) has uncertain origin. It stays with its icon.",
             chemin_affichable(p)
         ));
     } else if let Some(i) = &icone {
@@ -1461,6 +1461,15 @@ fn retirer_pieges(e: &Element) -> Result<String, Echec> {
 /// Le raccourci et son icône ; une icône qui n'est pas celle de Vanguard reste, et c'est dit.
 fn retirer_raccourci(e: &Element, p: &Path) -> Result<String, Echec> {
     let faits = crate::raccourci::retirer(p);
+    if faits.iter().any(|(f, x)| f == p && *x == crate::raccourci::Fait::Garde) {
+        return Err(Echec::Echoue(
+            tr!(
+                "Raccourci gardé, origine incertaine.",
+                "Shortcut kept, origin uncertain."
+            )
+            .into(),
+        ));
+    }
     let echecs: Vec<String> = faits
         .iter()
         .filter_map(|(f, x)| match x {
@@ -1605,16 +1614,25 @@ fn retirer_dossier(e: &Element, d: &Path, x: &Execution) -> Result<String, Echec
     let restes = effacer_dossier(d, x.en_marche, &fichiers, x.cle);
     // Les sceaux gardés oublient ce qui est parti avec le dossier : effacé par la désinstallation, pas hors de
     // Vanguard.
-    if !gardes.is_empty() {
-        let _ = crate::sceau::oublier_absents_dans(d);
-    }
+    let mut erreurs = Vec::new();
     if let Some((p, raison)) = restes.first() {
-        return Err(Echec::Echoue(trf!(
+        erreurs.push(trf!(
             "{} élément(s) non effacé(s), dont {} ({raison})",
             "{} item(s) not erased, including {} ({raison})",
             restes.len(),
             chemin_affichable(p)
-        )));
+        ));
+    }
+    if !gardes.is_empty()
+        && let Err(erreur) = crate::sceau::oublier_absents_dans(d)
+    {
+        erreurs.push(trf!(
+            "Mise à jour des sceaux non confirmée ({erreur})",
+            "Seal update not confirmed ({erreur})"
+        ));
+    }
+    if !erreurs.is_empty() {
+        return Err(Echec::Echoue(erreurs.join("\n")));
     }
     // La copie en marche n'est promise effacée que si son lanceur vit encore pour le faire ; sinon, son chemin exact.
     let note_copie = copie
@@ -2694,6 +2712,11 @@ mod tests {
         assert!(exe.is_file() && voulue.is_file());
         assert!(!l.donnees.join("appareils.json").exists() && !l.donnees.join("quarantaine").exists());
         assert!(fait.contains("gardé") || fait.contains("kept"), "{fait}");
+        // Un nettoyage impossible ne doit pas annoncer que les sceaux gardés sont à jour.
+        std::fs::write(l.donnees.join("sceaux.json"), b"{").unwrap();
+        assert!(
+            matches!(retirer(&rec.elements[i], &mut x), Err(Echec::Echoue(message)) if message.contains("sceaux") || message.contains("Seal update"))
+        );
         // Sans rien de gardé : tout part, et le dossier est vérifié absent.
         x.gardes.clear();
         assert!(retirer(&rec.elements[i], &mut x).is_ok());
@@ -2973,13 +2996,14 @@ mod tests {
             panic!("{:?}", rec.elements[0]);
         };
         assert_eq!(f.len(), 2, "{f:?}");
-        // Un raccourci .lnk ne se lit pas : il vise la copie de bin/, qui reste s'il est gardé.
+        // Le nom seul ne prouve ni son origine ni sa cible.
         let lnk = r.join("Bureau/Vanguard.lnk");
         ecrire(&lnk, b"L\0\0\0binaire");
-        l.raccourci = Some(lnk);
+        l.raccourci = Some(lnk.clone());
         let rec = recenser(&l);
-        let e = rec.elements.iter().find(|e| e.genre == Genre::Raccourci).unwrap();
-        assert_eq!(e.lance, Some(l.donnees.join("bin").join(crate::mise_a_jour::NOM)));
+        assert!(!rec.elements.iter().any(|e| e.genre == Genre::Raccourci));
+        assert!(rec.pas_a_lui.iter().any(|s| s.contains("Vanguard.lnk")));
+        assert!(lnk.exists());
         let _ = std::fs::remove_dir_all(r);
     }
 

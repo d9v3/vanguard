@@ -222,12 +222,27 @@ pub(crate) fn chemin_de_cle(cle: &str) -> Option<PathBuf> {
 /// `vanguard alerte <id>` sur l'alerte d'un fichier du temps réel hors de Téléchargements (que `menaces::chercher` ne
 /// rejuge pas) : le fichier que nomme sa clé, rejugé maintenant par le moteur, seulement s'il est l'enfant direct
 /// d'un des dossiers surveillés (`dossiers` : chemin et nom à montrer).
-pub(super) fn menace_d_alerte(cle: &str, dossiers: &[(PathBuf, String)]) -> Option<Menace> {
-    let chemin = chemin_de_cle(cle)?;
-    let (_, ou) = dossiers.iter().find(|(d, _)| chemin.parent() == Some(d.as_path()))?;
+pub(super) fn menace_d_alerte(cle: &str, dossiers: &[(PathBuf, String)]) -> Result<Option<Menace>, ()> {
+    let Some(chemin) = chemin_de_cle(cle) else {
+        return Ok(None);
+    };
+    let (_, ou) = dossiers
+        .iter()
+        .find(|(d, _)| chemin.parent() == Some(d.as_path()))
+        .ok_or(())?;
     let sources = moteur::sources(moteur::Usage::EnContinu);
-    let r = moteur::examiner(&chemin, &sources, DELAI).ok()?;
-    menaces::menace_du_fichier(chemin, &r, ou)
+    let resultat = moteur::examiner(&chemin, &sources, DELAI);
+    second_examen(chemin, ou, resultat)
+}
+
+/// Une lecture incomplète ne prouve pas que le fichier est sain.
+fn second_examen(chemin: PathBuf, ou: &str, resultat: Result<Resultat, ()>) -> Result<Option<Menace>, ()> {
+    let r = resultat?;
+    let menace = menaces::menace_du_fichier(chemin, &r, ou);
+    if menace.is_none() && matches!(r.verdict(), Verdict::NonVerifie(_)) {
+        return Err(());
+    }
+    Ok(menace)
 }
 
 #[allow(
@@ -237,6 +252,26 @@ pub(super) fn menace_d_alerte(cle: &str, dossiers: &[(PathBuf, String)]) -> Opti
 )]
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn second_examen_hors_perimetre() {
+        assert!(matches!(menace_d_alerte("autre", &[]), Ok(None)));
+        let cle = format!("blocage|sha256:{}|fichier:/essai", "a".repeat(64));
+        assert!(menace_d_alerte(&cle, &[]).is_err());
+    }
+
+    #[test]
+    fn second_examen_interrompu() {
+        assert!(second_examen("essai".into(), "ici", Err(())).is_err());
+    }
+
+    #[test]
+    fn second_examen_incomplet() {
+        let mut r = Resultat::default();
+        assert!(matches!(second_examen("essai".into(), "ici", Ok(r.clone())), Ok(None)));
+        r.non_verifie.push("archive".into());
+        assert!(second_examen("essai".into(), "ici", Ok(r)).is_err());
+    }
+
     use super::*;
     use crate::protection::heuristiques::Heuristique;
     use crate::protection::moteur::Source;

@@ -95,10 +95,7 @@ pub(super) fn resultat(lien: &Lien, signes: &[Signe], en_ligne: &EnLigneVu, debu
                 verifies = verifies.saturating_add(1);
             }
         }
-        EnLigneVu::PasFaites(pourquoi) => non_verifies.push(crate::trf!(
-            "l'âge du domaine et les listes publiques ({pourquoi})",
-            "the domain's age and the public lists ({pourquoi})"
-        )),
+        EnLigneVu::PasFaites(pourquoi) => non_verifies.push(super::controles_omis(lien, pourquoi)),
         EnLigneVu::SansObjet => {}
     }
     let constats: Vec<Constat> = constats.into_iter().map(|c| c.avec_objet(quoi.clone())).collect();
@@ -162,6 +159,12 @@ mod tests {
             signes.iter().any(|(_, t)| t.contains("identifiants retirés")),
             "{signes:?}"
         );
+    }
+
+    #[test]
+    fn ip_sans_controle_en_ligne() {
+        let r = examen("https://[2001:db8::1]/", &EnLigneVu::PasFaites("test"));
+        assert_eq!(r.couverture.non_verifies, ["URLhaus (test)"]);
     }
 
     #[test]

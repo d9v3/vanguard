@@ -60,7 +60,18 @@ impl Juge {
         !self.touche() && matches!(self.verdict, Verdict::AJour { .. })
     }
 
-    pub(super) fn non_verifie(&self) -> bool {
+    pub(super) fn version_non_verifiee(&self) -> Option<String> {
+        let r = self.verdict.raison_non_verifiee()?;
+        Some(if self.touche() {
+            format!("{} ({r})", nomme(&self.installe))
+        } else {
+            ligne(self)
+        })
+    }
+
+    /// Une alerte d'âge ou de faille tient déjà lieu de constat. La comparaison de
+    /// version reste alors à signaler dans la couverture si elle n'a pas pu se faire.
+    fn a_signaler_a_part(&self) -> bool {
         !self.touche() && self.vieux.is_none() && self.verdict.raison_non_verifiee().is_some()
     }
 }
@@ -86,6 +97,28 @@ fn navigateur(produit: Produit) -> bool {
     )
 }
 
+fn manque_kev(r: &str) -> String {
+    trf!("catalogue de la CISA : {r}", "CISA catalog: {r}")
+}
+
+/// Un catalogue absent concerne le relevé entier. Les avis manquants restent
+/// propres à chaque installation, même à jour ou déjà visée par une alerte.
+pub(super) fn reserves_failles(b: &Bilan) -> Vec<String> {
+    if let Err(r) = &b.kev {
+        return vec![manque_kev(r)];
+    }
+    b.juges
+        .iter()
+        .filter_map(|j| {
+            j.failles_non_jugees
+                .as_ref()
+                .map(|r| format!("{} ({r})", nomme(&j.installe)))
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 /// Les failles exploitées de Firefox (catalogue de la CISA) jugées une à une contre sa version et sa branche.
 fn failles_firefox(
     i: &Installe,
@@ -97,12 +130,7 @@ fn failles_firefox(
     };
     let kev = match kev {
         Ok(k) => &k.failles,
-        Err(r) => {
-            return (
-                Vec::new(),
-                Some(trf!("catalogue de la CISA : {r}", "CISA catalog: {r}")),
-            );
-        }
+        Err(r) => return (Vec::new(), Some(manque_kev(r))),
     };
     let index = match &faits.avis {
         Ok(lu) => &lu.valeur,
@@ -147,19 +175,10 @@ fn failles_edge(
     };
     let kev = match kev {
         Ok(k) => &k.failles,
-        Err(r) => {
-            return (
-                Vec::new(),
-                Some(trf!("catalogue de la CISA : {r}", "CISA catalog: {r}")),
-            );
-        }
+        Err(r) => return (Vec::new(), Some(manque_kev(r))),
     };
     let exploitees: std::collections::HashSet<&str> = kev.iter().map(|e| e.cve.as_str()).collect();
-    match verdicts::failles_edge(i, v, faits, &|c| exploitees.contains(c)) {
-        Ok(failles) => (failles, None),
-        Err(r) if r.is_empty() => (Vec::new(), None),
-        Err(r) => (Vec::new(), Some(r)),
-    }
+    verdicts::failles_edge(i, v, faits, &|c| exploitees.contains(c))
 }
 
 /// Chaque logiciel de l'inventaire jugé ; `age_fichier` donne l'âge du fichier d'un navigateur, en jours.
@@ -275,6 +294,9 @@ fn ligne(j: &Juge) -> String {
         {
             let autres: Vec<&str> = autres.iter().map(|(c, _)| c.as_str()).collect();
             t += &trf!(" Et aussi : {}.", " Also: {}.", resume(&autres, 4, ", "));
+        }
+        if let Some(raison) = j.verdict.raison_non_verifiee() {
+            t += &trf!(" Version non comparée : {raison}.", " Version not compared: {raison}.");
         }
         return t;
     }
@@ -426,11 +448,11 @@ fn reserves_kev(b: &Bilan) -> String {
     }
 }
 
-/// Les raisons de tout ce qui n'a pas été vérifié : logiciels non jugés, comptes et dossiers non lus.
-pub(super) fn non_verifies(b: &Bilan) -> Vec<String> {
+/// Les raisons à présenter à part, en plus des alertes.
+fn non_verifies(b: &Bilan) -> Vec<String> {
     b.juges
         .iter()
-        .filter(|j| j.non_verifie())
+        .filter(|j| j.a_signaler_a_part())
         .map(ligne)
         .chain(b.non_lus.iter().map(NonLu::texte))
         .collect()
@@ -561,7 +583,7 @@ pub(crate) fn constats_de(b: &Bilan) -> Vec<Constat> {
         ));
     }
     let raisons = non_verifies(b);
-    if !alertes && b.juges.is_empty() {
+    if !alertes && b.juges.is_empty() && b.non_lus.is_empty() {
         constats.push(ok(CAT, aucun()));
     }
     if !raisons.is_empty() {
@@ -572,7 +594,7 @@ pub(crate) fn constats_de(b: &Bilan) -> Vec<Constat> {
         let seulement_en_cours = b.non_lus.is_empty()
             && b.juges
                 .iter()
-                .filter(|j| j.non_verifie())
+                .filter(|j| j.a_signaler_a_part())
                 .all(|j| matches!(j.verdict, Verdict::EnCours(_)));
         constats.push(if seulement_en_cours {
             impossible_par(
@@ -641,25 +663,11 @@ fn corps(b: &Bilan) {
     {
         afficher_aligne(&format!("  {}⚠{RESET} ", couleur(Niveau::Moyen)), &ligne(j), 4, "");
         lieu(&j.installe);
-        if j.depasse() {
-            let kev = match &b.kev {
-                Ok(c) => ligne_kev(j.installe.produit, &c.failles),
-                Err(r) => Some(trf!(
-                    "Failles exploitées (catalogue de la CISA) pas vérifiées : {r}.",
-                    "Exploited flaws (CISA catalog) not checked: {r}."
-                )),
-            };
-            if let Some(t) = kev {
-                afficher_aligne("      ", &t, 6, GRIS);
-            }
-        }
-        if let Some(r) = &j.failles_non_jugees {
-            afficher_aligne(
-                "      ",
-                &trf!("Failles une à une : {r}.", "Flaw by flaw: {r}."),
-                6,
-                GRIS,
-            );
+        if j.depasse()
+            && let Ok(c) = &b.kev
+            && let Some(t) = ligne_kev(j.installe.produit, &c.failles)
+        {
+            afficher_aligne("      ", &t, 6, GRIS);
         }
     }
     let a_jour: Vec<String> = b.juges.iter().filter(|j| j.a_jour()).map(ligne).collect();
@@ -671,8 +679,16 @@ fn corps(b: &Bilan) {
             "",
         );
     }
-    if b.juges.is_empty() {
+    if b.juges.is_empty() && b.non_lus.is_empty() {
         afficher_aligne(&format!("  {VERT}✔{RESET} "), aucun(), 4, "");
+    }
+    for r in reserves_failles(b) {
+        afficher_aligne(
+            &format!("  {GRIS}?{RESET} "),
+            &trf!("Failles non vérifiées : {r}", "Flaws not checked: {r}"),
+            4,
+            GRIS,
+        );
     }
     let raisons = non_verifies(b);
     if !raisons.is_empty() {
@@ -948,10 +964,16 @@ mod tests {
         use crate::protection::perimes::sources::editeurs::CorrectifEdge;
         let mut f = faits_avec_avis();
         if let Ok(lu) = &mut f.edge {
-            lu.valeur[0].correctifs = vec![CorrectifEdge {
-                version: Version::lire("156.0.4314.42").unwrap(),
-                cves: Some(vec!["CVE-2099-0001".into(), "CVE-2026-87491".into()]),
-            }];
+            lu.valeur[0].correctifs = vec![
+                CorrectifEdge {
+                    version: Version::lire("156.0.4314.42").unwrap(),
+                    cves: Some(vec!["CVE-2099-0001".into(), "CVE-2026-87491".into()]),
+                },
+                CorrectifEdge {
+                    version: Version::lire("155.0.4283.61").unwrap(),
+                    cves: None,
+                },
+            ];
         }
         let kev = Ok(catalogue());
         let jugés = juger_tout(
@@ -969,6 +991,13 @@ mod tests {
             jugés[0].failles,
             [("CVE-2026-87491".to_string(), Version::lire("156.0.4314.42").unwrap())]
         );
+        assert!(
+            jugés[0]
+                .failles_non_jugees
+                .as_deref()
+                .is_some_and(|t| t.contains("Microsoft"))
+        );
+        assert!(jugés[3].failles_non_jugees.is_none());
         assert!(jugés[1].failles.is_empty() && jugés[1].failles_non_jugees.is_none());
         assert!(jugés[3].failles.is_empty() && jugés[3].a_jour());
         let t = ligne(&jugés[0]);
@@ -984,6 +1013,13 @@ mod tests {
             manques: vec![],
             epss: vec![],
         };
+        assert!(
+            resultat_du(&b)
+                .couverture
+                .non_verifies
+                .iter()
+                .any(|r| r.contains("Edge") && r.contains("Microsoft"))
+        );
         let c = constats_de(&b);
         let critiques: Vec<&Constat> = c.iter().filter(|c| c.probleme == Some(Niveau::Critique)).collect();
         assert_eq!(
@@ -1021,6 +1057,112 @@ mod tests {
             manques: vec!["pas d'Internet ?".into()],
             epss: vec![],
         }
+    }
+
+    fn resultat_du(b: &Bilan) -> crate::modele::resultat::Resultat {
+        super::super::resultat::resultat(b, (chrono::Utc::now(), std::time::Instant::now()))
+    }
+
+    #[test]
+    fn alerte_age_sans_comparaison() {
+        let b = bilan(
+            vec![installe(Produit::Edge, "150.0.1.2", Branche::Canal("extended".into()))],
+            vec![],
+            &|_| Some(90),
+        );
+        let r = resultat_du(&b);
+        assert_eq!(r.constats.len(), 1);
+        assert_eq!(r.verdict(), "probleme");
+        assert_eq!(r.couverture.verifies, 0);
+        assert!(r.couverture.non_verifies.iter().any(|t| t.contains("Extended")));
+    }
+
+    #[test]
+    fn avis_manquants_sur_version_a_jour() {
+        let mut b = bilan(vec![], vec![], &|_| None);
+        b.juges = juger_tout(
+            vec![installe(Produit::Firefox, "158.0.1", Branche::Release)],
+            &faits(Systeme::Windows),
+            &b.kev,
+            &|_| None,
+        );
+        assert!(b.juges[0].a_jour());
+        assert_eq!(reserves_failles(&b).len(), 1);
+        ecran(&b);
+        let r = resultat_du(&b);
+        assert_eq!(r.couverture.verifies, 1);
+        assert_eq!(r.verdict(), "non-verifie");
+        assert!(
+            r.couverture
+                .non_verifies
+                .iter()
+                .any(|t| t.contains("Firefox") && t.contains("Mozilla"))
+        );
+    }
+
+    #[test]
+    fn alerte_et_avis_manquants() {
+        let mut b = bilan(
+            vec![installe(Produit::Firefox, "131.0.1", Branche::Release)],
+            vec![],
+            &|_| None,
+        );
+        ecran(&b);
+        let r = resultat_du(&b);
+        assert_eq!(r.verdict(), "probleme");
+        assert!(
+            r.couverture
+                .non_verifies
+                .iter()
+                .any(|t| t.contains("2 faille") && t.contains("Mozilla"))
+        );
+        b.juges[0].verdict = Verdict::NonVerifie("version inconnue".into());
+        ecran(&b);
+        assert!(ligne(&b.juges[0]).contains("version inconnue"));
+        let r = resultat_du(&b);
+        assert_eq!(r.couverture.verifies, 0);
+        assert!(r.couverture.non_verifies.iter().any(|t| t.contains("version inconnue")));
+        assert_eq!(r.constats.len(), 1);
+        assert_eq!(r.constats[0].niveau, Some(Niveau::Critique));
+    }
+
+    #[test]
+    fn catalogue_non_lu_dit_une_fois() {
+        let verifier = || {
+            let mut b = bilan(vec![], vec![], &|_| None);
+            b.kev = Err("indisponible".to_string());
+            b.juges = juger_tout(
+                vec![
+                    installe(Produit::Firefox, "158.0.1", Branche::Release),
+                    installe(Produit::Edge, "156.0.4314.42", Branche::Inconnue),
+                ],
+                &faits_avec_avis(),
+                &b.kev,
+                &|_| None,
+            );
+            ecran(&b);
+            let r = resultat_du(&b);
+            assert_eq!(r.couverture.verifies, 2);
+            assert_eq!(r.verdict(), "non-verifie");
+            assert_eq!(
+                r.couverture
+                    .non_verifies
+                    .iter()
+                    .filter(|t| t.contains("indisponible"))
+                    .count(),
+                1
+            );
+            b.juges.clear();
+            assert!(
+                resultat_du(&b)
+                    .couverture
+                    .non_verifies
+                    .iter()
+                    .any(|t| t.contains("indisponible"))
+            );
+        };
+        verifier();
+        crate::langue::en_anglais(verifier);
     }
 
     /// Campagne FM, run 1, point 6 : les réserves du catalogue de la CISA (copie vieille, liste refusée ou figée) sont
@@ -1117,11 +1259,14 @@ mod tests {
         let c = constats_de(&b);
         assert_eq!(c.len(), 1, "{:?}", c.iter().map(|c| &c.message).collect::<Vec<_>>());
         assert!(c[0].categorie == "Navigateur" && c[0].message.contains("90"));
-        // Rien de suivi : « ok » qui le dit, avec sa limite ; comptes non lus en plus : « impossible » aussi.
+        // Un inventaire vide ne vaut « aucun » que si tous les emplacements ont pu être lus.
         let c = constats_de(&bilan(vec![], vec![], &|_| None));
         assert!(c.len() == 1 && c[0].message.contains("portable"));
-        let c = constats_de(&bilan(vec![], vec![NonLu::Comptes(1)], &|_| None));
-        assert_eq!(c.len(), 2);
+        let incomplet = bilan(vec![], vec![NonLu::Comptes(1)], &|_| None);
+        let c = constats_de(&incomplet);
+        assert_eq!(c.len(), 1);
+        assert!(!c[0].verifie && c[0].message.contains("compte") && !c[0].message.contains("Aucun"));
+        ecran(&incomplet);
         // Seulement des non vérifiés : jamais « ok ».
         let c = constats_de(&bilan(
             vec![installe(Produit::Office, "16.0.1.2", Branche::Inconnue)],
@@ -1151,7 +1296,7 @@ mod tests {
         );
         assert!(c[0].message.contains("16.0.9"), "{}", c[0].message);
         assert_eq!(non_verifies(&b).len(), 1);
-        assert!(!b.juges[0].a_jour() && b.juges[0].non_verifie());
+        assert!(!b.juges[0].a_jour() && b.juges[0].a_signaler_a_part());
         // Un autre logiciel non vérifié pour une autre raison : un seul constat, raison non précisée.
         let mut b = bilan(vec![office(), office()], vec![], &|_| None);
         b.juges[0].verdict = en_cours();

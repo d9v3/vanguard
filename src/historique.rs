@@ -1,4 +1,4 @@
-//! Historique des bilans complets : ce qui a changé depuis le dernier (notes, problèmes nouveaux ou réglés) et la
+//! Historique des bilans complets : ce qui a changé depuis le dernier (notes, problèmes nouveaux ou absents) et la
 //! courbe des notes dans le rapport HTML. Gardé sur cet ordinateur : ce détail ne voyage pas avec la clé, seul un
 //! résumé y va (« Mes ordinateurs », `ordinateurs`).
 //!
@@ -91,6 +91,10 @@ pub struct Bilan {
     /// cette fois, n'est pas dit « réglé » (`changements`).
     #[serde(skip)]
     pub non_verifies: Vec<(String, String)>,
+    /// Preuve positive du bilan courant uniquement. Une règle qui a tourné ne prouve pas
+    /// que chaque objet du bilan précédent a été revu. Le registre seul ne suffit donc pas.
+    #[serde(skip)]
+    pub objets_sains: std::collections::BTreeSet<String>,
 }
 
 /// La version du calcul de la note : 1 avant 0.109 (toute pénalité comptait, non vérifiés compris, sans plafond) ;
@@ -608,6 +612,13 @@ fn bilan(audit: Option<&Audit>, reseau: Option<&Rapport>, audit_reseau: Option<&
                 })
                 .collect()
         }),
+        objets_sains: audit.map_or_default(|a| {
+            a.constats
+                .iter()
+                .filter(|c| c.etat() == crate::modele::Etat::Sain)
+                .filter_map(|c| c.cle().map(|k| k.to_string()))
+                .collect()
+        }),
         non_verifies: audit.map_or_default(|a| {
             a.constats
                 .iter()
@@ -1024,45 +1035,61 @@ fn meme_entree(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
     }
 }
 
-/// Un problème sans ses nombres (« 3 mises à jour » et « 4 mises à jour » sont le même problème).
-fn cle(probleme: &str) -> String {
-    probleme
-        .chars()
-        .map(|c| if c.is_ascii_digit() { '#' } else { c })
-        .collect()
+/// Comparaison historique seulement. Les chiffres d'un port, d'une règle ou d'un produit
+/// font partie de son identité. Seules les versions des logiciels périmés peuvent varier.
+fn memes_cles(x: &str, y: &str) -> bool {
+    fn produit(s: &str) -> &str {
+        match s.split_once('@') {
+            Some((nom, version)) if !nom.is_empty() && !version.is_empty() => nom,
+            _ => s,
+        }
+    }
+    if x == y {
+        return true;
+    }
+    let (Some((a, gauche)), Some((b, droite))) = (x.split_once("|perimes:"), y.split_once("|perimes:")) else {
+        return false;
+    };
+    a == b && gauche.split(',').map(produit).eq(droite.split(',').map(produit))
 }
 
-/// Deux problèmes sont-ils le même ? Par leur clé quand les deux en ont une crue (changer de langue ou de tournure ne
-/// fait rien), sinon par leur texte, l'une comme l'autre sans ses nombres : un bilan d'avant les clés se compare
-/// encore au suivant, sans faire de tout un « nouveau » ; un logiciel dont la version change sans être à jour
-/// (« perimes:chrome@150.0.1.2 » puis « @150.0.1.9 ») reste le même problème, pas un « réglé » suivi d'un
-/// « nouveau ». L'apprentissage, lui, garde la clé exacte : déclarer normale une version ne tait pas la suivante.
-///
-/// raccourci : les chiffres du NOM tombent aussi, pas seulement ceux de la version : deux bibliothèques qui ne
-/// diffèrent que par un chiffre (« paquet:sha2@0.9.1 », « paquet:sha3@0.8.2 ») sont le même problème ici, le passage
-/// de l'une à l'autre n'est dit ni « réglé » ni « nouveau » (le bilan liste toujours la faille ; la surveillance
-/// horaire compare les clés exactement). À corriger en ne masquant que la partie après le dernier « @ ».
+/// Anciens bilans sans clé : ignorer uniquement un compteur de mises à jour reconnu.
+fn compteur(texte: &str) -> Option<(&str, &str)> {
+    let (categorie, message) = texte.split_once(" : ")?;
+    let (nombre, suite) = message.split_once(' ')?;
+    if nombre.is_empty() || !nombre.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    matches!(
+        suite.trim_end_matches('.'),
+        "mises à jour en attente" | "pending updates" | "mise(s) à jour en attente" | "update(s) pending"
+    )
+    .then_some((categorie, suite))
+}
+
+/// Même objet si les deux clés sont couvertes par leur empreinte. Sans clé, le texte doit
+/// correspondre, sauf pour les compteurs de mises à jour reconnus par `compteur`.
 fn meme_probleme(a: (&str, Option<&str>), b: (&str, Option<&str>)) -> bool {
     match (a.1, b.1) {
-        (Some(x), Some(y)) => cle(x) == cle(y),
-        _ => cle(a.0) == cle(b.0),
+        (Some(x), Some(y)) => memes_cles(x, y),
+        _ => a.0 == b.0 || compteur(a.0).is_some_and(|c| Some(c) == compteur(b.0)),
     }
 }
 
 /// Un problème d'un bilan : son texte (« catégorie : message ») et sa clé crue, s'il en a une.
 type ProblemeLu<'a> = (&'a str, Option<&'a str>);
 
-/// (nouveaux, réglés) entre deux bilans, en texte.
+/// (nouveaux, absents) entre deux bilans, en texte.
 #[cfg(test)]
 fn differences<'a>(avant: &'a Bilan, apres: &'a Bilan) -> (Vec<&'a str>, Vec<&'a str>) {
-    let (nouveaux, regles) = differences_avec_cles(avant, apres);
+    let (nouveaux, absents) = differences_avec_cles(avant, apres);
     (
         nouveaux.into_iter().map(|p| p.0).collect(),
-        regles.into_iter().map(|p| p.0).collect(),
+        absents.into_iter().map(|p| p.0).collect(),
     )
 }
 
-/// (nouveaux, réglés) entre deux bilans, chacun avec sa propre clé : deux problèmes au même texte ne partagent pas
+/// (nouveaux, absents) entre deux bilans, chacun avec sa propre clé : deux problèmes au même texte ne partagent pas
 /// celle du premier.
 fn differences_avec_cles<'a>(avant: &'a Bilan, apres: &'a Bilan) -> (Vec<ProblemeLu<'a>>, Vec<ProblemeLu<'a>>) {
     let lus = |b: &'a Bilan| -> Vec<ProblemeLu<'a>> {
@@ -1194,7 +1221,7 @@ fn changements(avant: &Bilan, apres: &Bilan) -> (String, Vec<String>) {
             apres.note_audit(),
         ));
     }
-    let (nouveaux, regles) = differences_avec_cles(avant, apres);
+    let (nouveaux, absents) = differences_avec_cles(avant, apres);
     let traduire = |p: &str| {
         let p = affichable(p);
         match p.split_once(" : ") {
@@ -1202,7 +1229,7 @@ fn changements(avant: &Bilan, apres: &Bilan) -> (String, Vec<String>) {
             None => p,
         }
     };
-    // « Réglé » seulement quand le problème n'est plus là du tout : encore là en information (déclaré normal, ou
+    // « Réglé » seulement avec une preuve positive sur le même objet. Encore là en information (déclaré normal, ou
     // reclassé par Vanguard), il n'est pas corrigé. Chaque problème garde sa propre clé.
     let encore_la = |p: &ProblemeLu<'_>| {
         apres
@@ -1223,8 +1250,8 @@ fn changements(avant: &Bilan, apres: &Bilan) -> (String, Vec<String>) {
             .iter()
             .any(|(c, _)| c == categorie_de(p.0) || c == "Audit"),
     };
-    let (en_info, regles): (Vec<ProblemeLu<'_>>, Vec<ProblemeLu<'_>>) = regles.into_iter().partition(encore_la);
-    let (non_revus, regles): (Vec<ProblemeLu<'_>>, Vec<ProblemeLu<'_>>) = regles.into_iter().partition(pas_verifie);
+    let (en_info, absents): (Vec<ProblemeLu<'_>>, Vec<ProblemeLu<'_>>) = absents.into_iter().partition(encore_la);
+    let (non_revus, absents): (Vec<ProblemeLu<'_>>, Vec<ProblemeLu<'_>>) = absents.into_iter().partition(pas_verifie);
     // Premier bilan d'un nouveau calcul : des textes ont changé avec la version. Un problème d'avant sans clé dont la
     // catégorie a encore un constat aujourd'hui (problème ou information), et un nouveau de la même catégorie, ne
     // sont ni « réglés » ni « nouveaux » à coup sûr : dits « reformulés », la ligne « calcul changé » dit pourquoi.
@@ -1232,12 +1259,12 @@ fn changements(avant: &Bilan, apres: &Bilan) -> (String, Vec<String>) {
     // ne pouvait pas porter (dite « reformulée », pas « nouvelle », une fois, au premier bilan du nouveau calcul) ; et
     // sans note d'avant, la ligne « calcul changé » (`calcul_change`) ne sort pas. À borner (pas plus de nouveaux
     // reclassés que de reformulés d'avant) si un prochain changement de calcul reformule encore des textes.
-    let (reformules, regles, nouveaux) = if avant.calcul < CALCUL {
+    let (reformules, absents, nouveaux) = if avant.calcul < CALCUL {
         let encore = |cat: &str| {
             apres.problemes.iter().any(|q| categorie_de(q) == cat)
                 || apres.en_information.iter().any(|(q, _)| categorie_de(q) == cat)
         };
-        let (reformules, regles): (Vec<ProblemeLu<'_>>, Vec<ProblemeLu<'_>>) = regles
+        let (reformules, absents): (Vec<ProblemeLu<'_>>, Vec<ProblemeLu<'_>>) = absents
             .into_iter()
             .partition(|p| p.1.is_none() && encore(categorie_de(p.0)));
         let cats: Vec<&str> = reformules.iter().map(|p| categorie_de(p.0)).collect();
@@ -1245,16 +1272,26 @@ fn changements(avant: &Bilan, apres: &Bilan) -> (String, Vec<String>) {
             nouveaux.into_iter().partition(|q| cats.contains(&categorie_de(q.0)));
         let mut reformules = reformules;
         reformules.extend(nouveaux_reformules);
-        (reformules, regles, nouveaux)
+        (reformules, absents, nouveaux)
     } else {
-        (Vec::new(), regles, nouveaux)
+        (Vec::new(), absents, nouveaux)
     };
-    for p in regles.iter().take(8) {
-        lignes.push(trf!(
-            "  {VERT}✔ réglé{RESET}   {}",
-            "  {VERT}✔ fixed{RESET}   {}",
-            traduire(p.0)
-        ));
+    for p in absents.iter().take(8) {
+        // L'absence d'une alerte, même dans un bilan noté, ne prouve pas sa résolution.
+        // Exiger la clé exacte, même pour les versions que `memes_cles` regroupe.
+        lignes.push(if p.1.is_some_and(|cle| apres.objets_sains.contains(cle)) {
+            trf!(
+                "  {VERT}✔ réglé{RESET}   {}",
+                "  {VERT}✔ fixed{RESET}   {}",
+                traduire(p.0)
+            )
+        } else {
+            trf!(
+                "  Résolution à confirmer (absent du bilan) : {}",
+                "  Resolution unconfirmed (absent from this check): {}",
+                traduire(p.0)
+            )
+        });
     }
     for p in non_revus.iter().take(8) {
         lignes.push(trf!(
@@ -1288,10 +1325,11 @@ fn changements(avant: &Bilan, apres: &Bilan) -> (String, Vec<String>) {
             traduire(p.0)
         ));
     }
-    if nouveaux.is_empty() && regles.is_empty() && en_info.is_empty() && non_revus.is_empty() && reformules.is_empty() {
+    if nouveaux.is_empty() && absents.is_empty() && en_info.is_empty() && non_revus.is_empty() && reformules.is_empty()
+    {
         lignes.push(trf!(
-            "  {GRIS}Aucun problème nouveau ni réglé.{RESET}",
-            "  {GRIS}No new or fixed problem.{RESET}"
+            "  {GRIS}Même liste de problèmes signalés.{RESET}",
+            "  {GRIS}Same list of reported problems.{RESET}"
         ));
     }
     (titre_, lignes)
@@ -1537,14 +1575,17 @@ mod tests {
     /// une bibliothèque seulement « plus maintenue »), il est dit pas corrigé.
     #[test]
     fn regle_seulement_s_il_n_est_plus_la() {
-        let avant = b(
+        let mut avant = b(
             80,
             &[
                 "Ports en écoute : 8080 ouvert",
                 "Chaîne de développement : vieille bibliothèque",
             ],
         );
+        avant.cles = vec![None, Some("COM-CHN-002|paquet:ancien".into())];
+        avant.empreinte_v2 = Some(empreinte_v2_de(&avant));
         let mut apres = b(90, &[]);
+        apres.objets_sains.insert("COM-CHN-002|paquet:ancien".into());
         apres.en_information = vec![("Ports en écoute : 8080 ouvert".into(), None)];
         let (_, lignes) = changements(&avant, &apres);
         let lignes: Vec<String> = lignes.iter().map(|l| sans_couleurs(l)).collect();
@@ -1637,6 +1678,12 @@ mod tests {
         avant_cle.empreinte_v2 = Some(empreinte_v2_de(&avant_cle));
         let mut autre = b(95, &[]);
         autre.non_verifies = vec![("Pare-feu".into(), "LNX-PFE-002".into())];
+        assert!(
+            lignes_de(&avant_cle, &autre)
+                .iter()
+                .any(|l| l.contains("Résolution à confirmer"))
+        );
+        autre.objets_sains.insert("LNX-PFE-001|pare-feu".into());
         assert!(lignes_de(&avant_cle, &autre).iter().any(|l| l.contains("✔ réglé")));
         autre.non_verifies = vec![("Pare-feu".into(), "LNX-PFE-001".into())];
         let l = lignes_de(&avant_cle, &autre);
@@ -1650,6 +1697,7 @@ mod tests {
         ];
         deux.empreinte_v2 = Some(empreinte_v2_de(&deux));
         let mut apres = b(95, &[]);
+        apres.objets_sains.insert("LNX-JRN-001|journal:a".into());
         apres.en_information = vec![("Logs : erased".into(), Some("LNX-JRN-001|journal:b".into()))];
         let l = lignes_de(&deux, &apres);
         assert_eq!(l.iter().filter(|l| l.contains("✔ réglé")).count(), 1, "{l:?}");
@@ -1677,13 +1725,19 @@ mod tests {
         );
         let mut avant = avant;
         avant.calcul = CALCUL;
+        let l = changements(&avant, &apres).1;
+        assert!(l.iter().any(|l| l.contains("Résolution à confirmer")) && !l.iter().any(|l| l.contains("✔ réglé")));
+        avant.cles = vec![Some("COM-CHN-002|paquet:ancien".into())];
+        avant.empreinte_v2 = Some(empreinte_v2_de(&avant));
+        let mut apres = apres;
+        apres.objets_sains.insert("COM-CHN-002|paquet:ancien".into());
         let l: Vec<String> = changements(&avant, &apres).1.iter().map(|l| sans_couleurs(l)).collect();
         assert!(
             l.iter().any(|l| l.contains("✔ réglé")) && l.iter().any(|l| l.contains("nouveau")),
             "{l:?}"
         );
         // Note NOTE-1, passe 4 (verite-09) : un problème d'avant AVEC clé n'est jamais « reformulé » (sa clé le suit
-        // d'une version à l'autre) : disparu, il est réglé ; le résumé d'avant sans clé et le nouveau, qui en porte
+        // d'une version à l'autre) : revu sain, il est réglé ; le résumé d'avant sans clé et le nouveau, qui en porte
         // une, restent reformulés (le comportement voulu en 0.109).
         let mut avant = b(
             80,
@@ -1694,7 +1748,9 @@ mod tests {
         );
         avant.cles = vec![None, Some("COM-CHN-002|paquet:lib-inventee@1.0.0".into())];
         avant.empreinte_v2 = Some(empreinte_v2_de(&avant));
-        let mut apres = apres;
+        apres
+            .objets_sains
+            .insert("COM-CHN-002|paquet:lib-inventee@1.0.0".into());
         apres.cles = vec![Some("COM-CHN-002|reste:bibliotheques".into())];
         apres.empreinte_v2 = Some(empreinte_v2_de(&apres));
         let l: Vec<String> = changements(&avant, &apres).1.iter().map(|l| sans_couleurs(l)).collect();
@@ -1716,6 +1772,61 @@ mod tests {
         assert_eq!(premier_du_nouveau_calcul(&[de(0), de(0)]), None);
     }
 
+    #[test]
+    fn absence_sans_preuve_de_resolution() {
+        let avant = b(70, &["Pare-feu : inactif."]);
+        for machine in [None, Some(90)] {
+            let apres = Bilan { machine, ..b(90, &[]) };
+            let lignes = changements(&avant, &apres).1;
+            let ligne = lignes.iter().find(|l| l.contains("inactif")).unwrap();
+            assert!(
+                !ligne.contains('✔') && !ligne.contains("réglé") && !ligne.contains("fixed"),
+                "{ligne}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolution_exige_un_constat_sain_du_meme_objet() {
+        let mut avant = b(70, &["Ports : ouvert"]);
+        avant.cles = vec![Some("LNX-RES-001|port:8080/tcp".into())];
+        avant.empreinte_v2 = Some(empreinte_v2_de(&avant));
+        for (port, verifie, resolu) in [(8080, true, true), (8081, true, false), (8080, false, false)] {
+            let audit = Audit {
+                systeme: "Linux",
+                score: 90,
+                rendus_normal: crate::machine::RendusNormal::default(),
+                constats: vec![crate::machine::Constat {
+                    regle: "LNX-RES-001",
+                    objet: crate::modele::Objet::port(port, "tcp", None),
+                    verifie,
+                    ..crate::machine::ok("Ports", "fermé")
+                }],
+            };
+            let apres = bilan(Some(&audit), None, None);
+            let lignes = changements(&avant, &apres).1;
+            assert_eq!(lignes.iter().any(|l| l.contains("✔ réglé")), resolu, "{lignes:?}");
+            assert!(serde_json::to_value(&apres).unwrap().get("objets_sains").is_none());
+        }
+    }
+
+    #[test]
+    fn identifiants_et_compteurs() {
+        assert!(!meme_probleme(
+            ("a", Some("LNX-RES-001|port:8080/tcp")),
+            ("a", Some("LNX-RES-001|port:8081/tcp"))
+        ));
+        assert!(!meme_probleme(("Ports : 8080/tcp", None), ("Ports : 8081/tcp", None)));
+        assert!(meme_probleme(
+            ("Mises à jour : 9 mises à jour en attente.", None),
+            ("Mises à jour : 10 mises à jour en attente.", None)
+        ));
+        assert!(!meme_probleme(
+            ("a", Some("WIN-MAJ-002|perimes:outil2@1")),
+            ("a", Some("WIN-MAJ-002|perimes:outil3@1"))
+        ));
+    }
+
     fn b(machine: u32, problemes: &[&str]) -> Bilan {
         Bilan {
             date: "2026-10-17 12:00".into(),
@@ -1728,7 +1839,7 @@ mod tests {
     }
 
     #[test]
-    fn problemes_nouveaux_et_regles() {
+    fn problemes_nouveaux_et_absents() {
         let avant = b(
             80,
             &["Mises à jour : 3 mises à jour en attente.", "Pare-feu : inactif."],
@@ -1737,9 +1848,9 @@ mod tests {
             90,
             &["Mises à jour : 5 mises à jour en attente.", "DNS : réponses inventées."],
         );
-        let (nouveaux, regles) = differences(&avant, &apres);
+        let (nouveaux, absents) = differences(&avant, &apres);
         assert_eq!(nouveaux, ["DNS : réponses inventées."]);
-        assert_eq!(regles, ["Pare-feu : inactif."]);
+        assert_eq!(absents, ["Pare-feu : inactif."]);
     }
 
     /// Un historique tronqué n'est pas remplacé en silence par le seul nouveau bilan : il est mis de côté.
@@ -2075,7 +2186,7 @@ mod tests {
     const PIEGES: &str = "\u{1b}[2K\u{1b}[3A\r\u{1b}]52;c;QQ==\u{7}\u{9b}2J\u{202e}\u{2066}";
 
     /// Passe 6, H6-2 et R6-1 : en administrateur chez un compte, le bilan précédent lu dans l'historique du compte
-    /// (contrôlé par lui) passe par `affichable` avant d'être montré : sa date au titre, ses problèmes réglés, la date
+    /// (contrôlé par lui) passe par `affichable` avant d'être montré : sa date au titre, ses problèmes absents, la date
     /// de la chaîne rompue et la raison d'un historique illisible (serde_json cite le fichier). Au niveau de
     /// l'appelant : ce que `main` obtient d'`enregistrer` et montre par `afficher_changements`.
     #[cfg(unix)]
@@ -2683,8 +2794,11 @@ mod tests {
         let tous = deux_bilans_a_cles();
         assert_eq!(differences(&tous[0], &tous[1]), (vec![], vec![]));
         assert!(meme_probleme(
-            ("a : 3 x", None),
-            ("a : 4 x", Some("LNX-RES-001|port:22/tcp"))
+            ("Mises à jour : 3 mises à jour en attente.", None),
+            (
+                "Mises à jour : 4 mises à jour en attente.",
+                Some("LNX-MAJ-001|maj:systeme")
+            )
         ));
         assert!(!meme_probleme(
             ("Ports en écoute : 22/tcp", Some("LNX-RES-001|port:22/tcp")),

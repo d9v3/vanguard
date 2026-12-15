@@ -92,25 +92,48 @@ pub(crate) fn adresse_proc(hex: &str) -> Option<IpAddr> {
 /// hexadécimal, dans l'ordre humain. → (distante, port, inode de la prise).
 #[cfg(any(target_os = "linux", test))]
 fn lire_proc_net(texte: &str) -> Vec<(IpAddr, u16, u64)> {
-    texte
-        .lines()
-        .skip(1)
-        .filter_map(|l| {
-            let champs: Vec<&str> = l.split_whitespace().collect();
-            if champs.get(3)? != &"01" {
-                return None;
-            }
-            let (adresse, port) = champs.get(2)?.split_once(':')?;
+    table_proc_net(texte).0
+}
+
+/// Une ligne tronquée ne doit faire perdre ni les lignes lisibles ni la réserve.
+#[cfg(any(target_os = "linux", test))]
+fn table_proc_net(texte: &str) -> (Vec<(IpAddr, u16, u64)>, bool) {
+    let mut lignes = texte.lines();
+    let mut complet = lignes
+        .next()
+        .is_some_and(|l| l.split_whitespace().any(|c| c == "local_address"));
+    let mut lues = Vec::new();
+    for ligne in lignes {
+        let mut champs = ligne.split_whitespace();
+        let distante = champs.nth(2);
+        let Some(etat) = champs
+            .next()
+            .filter(|e| e.len() == 2 && e.bytes().all(|b| b.is_ascii_hexdigit()))
+        else {
+            complet = false;
+            continue;
+        };
+        if etat != "01" {
+            continue;
+        }
+        let mut prise = || {
+            let (adresse, port) = distante?.split_once(':')?;
             if port.len() != 4 || !port.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return None;
             }
             Some((
                 adresse_proc(adresse)?,
                 u16::from_str_radix(port, 16).ok()?,
-                champs.get(9)?.parse().ok()?,
+                champs.nth(5)?.parse().ok()?,
             ))
-        })
-        .collect()
+        };
+        if let Some(p) = prise() {
+            lues.push(p);
+        } else {
+            complet = false;
+        }
+    }
+    (lues, complet)
 }
 
 /// Le programme de chaque prise réseau : `/proc/<pid>/fd/*` pointe vers « `socket:[inode]` ». Sans droits root, seuls
@@ -139,17 +162,65 @@ pub(crate) fn proprietaires() -> HashMap<u64, u32> {
     liste
 }
 
+/// Garder les tables manquantes avec les lignes, même si le filtrage retire la dernière.
+pub(crate) struct Tables<T> {
+    pub lignes: Vec<T>,
+    manquantes: Vec<&'static str>,
+}
+
+impl<T> Tables<T> {
+    pub(crate) fn reserve(&self) -> Option<String> {
+        (!self.manquantes.is_empty()).then(|| {
+            trf!(
+                "Connexions non vérifiées en entier. Tables illisibles ou incomplètes : {}.",
+                "Connections not fully checked. Unreadable or incomplete tables: {}.",
+                self.manquantes.join(", ")
+            )
+        })
+    }
+
+    fn transformer<U>(self, f: impl FnMut(T) -> U) -> Tables<U> {
+        Tables {
+            lignes: self.lignes.into_iter().map(f).collect(),
+            manquantes: self.manquantes,
+        }
+    }
+}
+
 /// Lu dans /proc, sans lancer ss : rien à installer, et rien qu'un programme posé plus tôt dans le PATH puisse remplacer.
 /// `None` : aucun fichier de /proc/net lisible.
 #[cfg(target_os = "linux")]
-fn connexions() -> Option<Vec<Connexion>> {
+fn connexions() -> Option<Tables<Connexion>> {
+    connexions_linux(|chemin| crate::socle::lire_texte(chemin))
+}
+
+#[cfg(target_os = "linux")]
+fn connexions_linux(lire: impl Fn(&str) -> std::io::Result<String>) -> Option<Tables<Connexion>> {
+    use std::io::ErrorKind::NotFound;
     let mut lues = Vec::new();
+    let mut manquantes = Vec::new();
     let mut lisible = false;
-    for (fichier, udp) in [("tcp", false), ("tcp6", false), ("udp", true), ("udp6", true)] {
-        // tcp6 et udp6 manquent quand IPv6 est coupé : ce n'est pas une panne.
-        if let Ok(texte) = crate::socle::lire_texte(format!("/proc/net/{fichier}")) {
-            lisible = true;
-            lues.extend(lire_proc_net(&texte).into_iter().map(|(d, p, i)| (d, p, i, udp)));
+    for (fichier, udp, nom) in [
+        ("tcp", false, "TCP IPv4"),
+        ("tcp6", false, "TCP IPv6"),
+        ("udp", true, "UDP IPv4"),
+        ("udp6", true, "UDP IPv6"),
+    ] {
+        match lire(&format!("/proc/net/{fichier}")) {
+            Ok(texte) if !texte.trim().is_empty() => {
+                lisible = true;
+                let (prises, complet) = table_proc_net(&texte);
+                if !complet {
+                    manquantes.push(nom);
+                }
+                lues.extend(prises.into_iter().map(|(d, p, i)| (d, p, i, udp)));
+            }
+            // Une permission refusée ne prouve jamais que le noyau a désactivé IPv6.
+            Err(e)
+                if fichier.ends_with('6')
+                    && e.kind() == NotFound
+                    && lire("/proc/net/if_inet6").is_err_and(|err| err.kind() == NotFound) => {}
+            _ => manquantes.push(nom),
         }
     }
     if !lisible {
@@ -160,8 +231,10 @@ fn connexions() -> Option<Vec<Connexion>> {
     } else {
         proprietaires()
     };
-    Some(
-        lues.into_iter()
+    Some(Tables {
+        manquantes,
+        lignes: lues
+            .into_iter()
             .map(|(distante, port, inode, udp)| {
                 let pid = proprietaires.get(&inode).copied();
                 Connexion {
@@ -176,31 +249,44 @@ fn connexions() -> Option<Vec<Connexion>> {
                 }
             })
             .collect(),
-    )
+    })
+}
+
+/// Pour décider d'une fermeture, une seule table TCP lisible ne suffit pas.
+/// Si IPv6 est coupé, tcp6 et la liste des interfaces IPv6 sont toutes deux absentes.
+#[cfg(target_os = "linux")]
+fn prises_distantes(lire: impl Fn(&str) -> std::io::Result<String>) -> Option<std::collections::HashSet<u64>> {
+    use std::io::ErrorKind::NotFound;
+    let mut prises = std::collections::HashSet::new();
+    for fichier in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let texte = match lire(fichier) {
+            Ok(t) if !t.trim().is_empty() => t,
+            Err(e)
+                if fichier.ends_with("tcp6")
+                    && e.kind() == NotFound
+                    && lire("/proc/net/if_inet6").is_err_and(|err| err.kind() == NotFound) =>
+            {
+                continue;
+            }
+            _ => return None,
+        };
+        prises.extend(
+            lire_proc_net(&texte)
+                .into_iter()
+                .filter(|(ip, _, _)| !ip.to_canonical().is_loopback())
+                .map(|(_, _, inode)| inode),
+        );
+    }
+    Some(prises)
 }
 
 /// Les processus qui ont une connexion TCP établie vers une autre machine (ni 127.0.0.1 ni ::1, IPv4 dans IPv6
 /// comprise), lus dans /proc sans lancer ss : pour « Mon ordinateur est-il contrôlé ? ». Chaque processus qui tient la
 /// prise compte, comme ss les montre tous (un programme et l'enfant qui l'a reçue). Sans droits root, seuls ceux de
-/// ce compte se voient, comme avec ss. `None` : ni /proc/net/tcp ni tcp6 lisible.
+/// ce compte se voient, comme avec ss. `None` : relevé indisponible ou table manquante, essayer ss.
 #[cfg(target_os = "linux")]
 pub(crate) fn processus_connectes() -> Option<BTreeSet<u32>> {
-    let mut prises = std::collections::HashSet::new();
-    let mut lisible = false;
-    for fichier in ["tcp", "tcp6"] {
-        if let Ok(texte) = crate::socle::lire_texte(format!("/proc/net/{fichier}")) {
-            lisible = true;
-            prises.extend(
-                lire_proc_net(&texte)
-                    .into_iter()
-                    .filter(|(ip, _, _)| !ip.to_canonical().is_loopback())
-                    .map(|(_, _, inode)| inode),
-            );
-        }
-    }
-    if !lisible {
-        return None;
-    }
+    let prises = prises_distantes(|chemin| crate::socle::lire_texte(chemin))?;
     let mut pids = BTreeSet::new();
     if prises.is_empty() {
         return Some(pids);
@@ -225,12 +311,13 @@ pub(crate) fn processus_connectes() -> Option<BTreeSet<u32>> {
     Some(pids)
 }
 
-/// Les processus qui ont une connexion TCP établie vers une autre machine (ni 127.0.0.1 ni ::1), lus par Windows sans
-/// PowerShell : pour « Mon ordinateur est-il contrôlé ? ». `None` : aucune des deux tables lisible.
+/// Les processus qui ont une connexion TCP établie vers une autre machine, lus par Windows sans
+/// PowerShell. Une table manquante ou tronquée ne permet pas de conclure avant une fermeture.
 #[cfg(windows)]
 pub(crate) fn processus_connectes() -> Option<std::collections::BTreeSet<u32>> {
+    let connexions = crate::machine::windows::connexions::tcp_etablies()?.completes()?;
     Some(
-        crate::machine::windows::connexions::tcp_etablies()?
+        connexions
             .into_iter()
             .filter(|s| s.distante.is_some_and(|(ip, _)| !ip.is_loopback()))
             .map(|s| s.pid)
@@ -248,21 +335,28 @@ pub(crate) fn table_tcp(famille: u32) -> Option<Vec<u8>> {
 /// Lu par les fonctions de Windows, sans PowerShell : rien à lancer, et quelques millisecondes au lieu de secondes.
 /// `None` : aucune des deux tables lisible.
 #[cfg(windows)]
-fn connexions() -> Option<Vec<Connexion>> {
-    let lues: Vec<(IpAddr, u16, u32)> = crate::machine::windows::connexions::tcp_etablies()?
+fn connexions() -> Option<Tables<Connexion>> {
+    let crate::machine::windows::connexions::ReleveTcp { lignes, manquantes } =
+        crate::machine::windows::connexions::tcp_etablies()?;
+    let lues: Vec<(IpAddr, u16, u32)> = lignes
         .into_iter()
         .filter_map(|s| s.distante.map(|(ip, port)| (ip, port, s.pid)))
         .collect();
     if lues.is_empty() {
-        return Some(Vec::new());
+        return Some(Tables {
+            lignes: Vec::new(),
+            manquantes,
+        });
     }
     let noms: HashMap<u32, String> = crate::machine::windows::processus::liste()
         .into_iter()
         .map(|p| (p.pid, p.nom))
         .collect();
     let mut chemins: HashMap<u32, Option<String>> = HashMap::new();
-    Some(
-        lues.into_iter()
+    Some(Tables {
+        manquantes,
+        lignes: lues
+            .into_iter()
             .map(|(distante, port, pid)| Connexion {
                 pid: Some(pid),
                 programme: noms.get(&pid).filter(|n| !n.is_empty()).cloned(),
@@ -273,7 +367,7 @@ fn connexions() -> Option<Vec<Connexion>> {
                 ..Connexion::vers(distante, port)
             })
             .collect(),
-    )
+    })
 }
 
 /// Une connexion établie, telle que « Logiciels espions » la compare aux serveurs connus.
@@ -288,18 +382,15 @@ pub(crate) struct ConnexionVue {
 }
 
 /// Les connexions en cours, lues par Vanguard lui-même (Linux : /proc ; Windows : les fonctions de Windows).
-pub(crate) fn connexions_vues() -> Option<Vec<ConnexionVue>> {
-    connexions().map(|liste| {
-        liste
-            .into_iter()
-            .map(|c| ConnexionVue {
-                pid: c.pid,
-                programme: c.programme,
-                chemin: c.chemin,
-                distante: c.distante,
-                port: c.port,
-            })
-            .collect()
+pub(crate) fn connexions_vues() -> Option<Tables<ConnexionVue>> {
+    connexions().map(|tables| {
+        tables.transformer(|c| ConnexionVue {
+            pid: c.pid,
+            programme: c.programme,
+            chemin: c.chemin,
+            distante: c.distante,
+            port: c.port,
+        })
     })
 }
 
@@ -482,20 +573,21 @@ impl Botnets {
     }
 }
 
+/// La date et les adresses doivent voir le même en-tête.
+fn lignes_feodo(texte: &str) -> impl Iterator<Item = &str> {
+    texte.lines().map(str::trim).filter(|l| !l.is_empty())
+}
+
 /// La liste de Feodo Tracker : une adresse IP par ligne, lignes « # » de commentaire. `None` pour tout autre texte :
 /// la page d'un portail Wi-Fi (hôtel, gare) arrive à la place de la liste sans erreur, et ne doit pas passer pour une
 /// liste vide, donc vérifiée. Fonction pure, testée sur un texte inventé (le conteneur ne peut pas joindre abuse.ch).
 fn analyser_feodo(texte: &str) -> Option<BTreeSet<IpAddr>> {
-    let lignes: Vec<&str> = texte.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let mut lignes = lignes_feodo(texte);
     // abuse.ch ouvre toujours ses listes par un en-tête en commentaire.
-    if !lignes.first()?.starts_with('#') {
+    if !lignes.next()?.starts_with('#') {
         return None;
     }
-    lignes
-        .into_iter()
-        .filter(|l| !l.starts_with('#'))
-        .map(|l| l.parse().ok())
-        .collect()
+    lignes.filter(|l| !l.starts_with('#')).map(|l| l.parse().ok()).collect()
 }
 
 /// Au-delà, Feodo Tracker ne compte plus comme à jour : abuse.ch l'a laissée figée le 4 mars 2026, à une adresse.
@@ -530,7 +622,7 @@ fn analyser_feodo_datee(texte: &str) -> Option<(BTreeSet<IpAddr>, Option<chrono:
 /// Le « Last updated » de l'en-tête d'une liste d'abuse.ch, s'il a plus de `FEODO_FIGEE_JOURS` à `aujourd_hui`. Sans
 /// date lisible, rien n'est conclu : la liste sert comme avant.
 fn figee_depuis(texte: &str, aujourd_hui: chrono::NaiveDate) -> Option<chrono::NaiveDate> {
-    let date = texte.lines().take_while(|l| l.starts_with('#')).find_map(|l| {
+    let date = lignes_feodo(texte).take_while(|l| l.starts_with('#')).find_map(|l| {
         let apres = l.split_once("Last updated:")?.1.trim();
         chrono::NaiveDate::parse_from_str(apres.get(..10)?, "%Y-%m-%d").ok()
     })?;
@@ -706,8 +798,11 @@ fn analyser_threatfox_api(texte: &str) -> Option<HashMap<(IpAddr, u16), String>>
         _ => return None,
     }
     for ioc in reponse.get("data")?.as_array()? {
-        if ioc["ioc_type"] != "ip:port" {
-            continue;
+        // Un type absent ou vide ne permet pas de décider si cette entrée nous concerne.
+        match ioc["ioc_type"].as_str()? {
+            "ip:port" => {}
+            genre if genre.is_empty() || genre.trim() != genre => return None,
+            _ => continue,
         }
         garder_threatfox(
             &mut serveurs,
@@ -986,41 +1081,63 @@ pub(crate) fn fichier_botnets() -> PathBuf {
     crate::socle::dossier_local().join(crate::sceau::BOTNETS)
 }
 
-/// Ce que cet ordinateur envoie en ce moment vers un serveur de commande connu, en lecture seule (rien d'écrit) :
-/// pour l'audit du réseau et la surveillance. `None` : les connexions ne se lisent pas.
+/// Deux observations distinctes. Une demande de nom n'établit pas qu'un programme a joint le serveur.
 pub(crate) struct EnCours {
-    /// « programme → serveur (famille, liste) », et les noms demandés qui sont ceux d'un serveur de commande.
     pub connexions: BTreeSet<String>,
-    /// Les listes qui n'ont pas pu être vérifiées (hors ligne, téléchargement raté) : rien n'est conclu pour elles.
+    /// Aucun relevé DNS exploitable : ne pas oublier les noms déjà signalés.
+    pub demandes: Option<BTreeSet<String>>,
+    /// Les listes ou les tables qui n'ont pas pu être vérifiées : rien n'est conclu pour elles.
     pub listes_absentes: Vec<String>,
 }
 
-/// Les programmes qui parlent à un serveur de commande connu, d'après les connexions du moment et la mémoire DNS.
-/// Les listes se rafraîchissent au même rythme que pour l'écran (elles ne disent à personne ce qu'on a trouvé).
+/// L'audit et la surveillance gardent les observations d'une source si l'autre tombe en panne.
 pub(crate) fn botnets_en_cours() -> Option<EnCours> {
-    let connexions = connexions()?;
-    let (botnets, listes_absentes) = botnets();
-    let mut actuelles: BTreeSet<String> = connexions
+    let connexions = connexions();
+    let noms = crate::protection::memoire_dns::noms();
+    if connexions.is_none() && noms.is_err() {
+        return None;
+    }
+    let (botnets, mut listes_absentes) = botnets();
+    if let Some(tables) = &connexions {
+        listes_absentes.extend(tables.reserve());
+    } else {
+        listes_absentes.push(tr!("connexions illisibles", "connections unreadable").to_string());
+    }
+    let actuelles = connexions
         .iter()
+        .flat_map(|tables| &tables.lignes)
         .filter_map(|c| {
             let serveur = botnets.serveur(c)?;
-            let programme = c
-                .programme
-                .clone()
-                .unwrap_or_else(|| tr!("programme d'un autre compte", "another account's program").to_string());
+            let programme = c.programme.as_deref().map_or_else(
+                || tr!("programme d'un autre compte", "another account's program").to_string(),
+                affichable,
+            );
             Some(format!("{programme} → {serveur}"))
         })
         .collect();
-    // La mémoire DNS : sans droits sous Windows ; sous Linux, seulement quand la surveillance tourne en root.
-    if let Ok(noms) = crate::protection::memoire_dns::noms() {
-        actuelles.extend(
-            noms.iter()
-                .filter_map(|n| botnets.domaine(n))
-                .map(|n| tr!("nom demandé : ", "name asked: ").to_string() + &n),
-        );
-    }
+    let demandes = match noms {
+        Ok(cache) => {
+            listes_absentes.extend(cache.reserve().map(String::from));
+            if cache.incomplet && cache.noms.is_empty() {
+                None
+            } else {
+                botnets
+                    .domaines
+                    .as_ref()
+                    .map(|_| cache.noms.iter().filter_map(|n| botnets.domaine(n)).collect())
+            }
+        }
+        Err(raison) => {
+            listes_absentes.push(trf!(
+                "Mémoire DNS non vérifiée : {raison}",
+                "DNS cache not checked: {raison}"
+            ));
+            None
+        }
+    };
     Some(EnCours {
         connexions: actuelles,
+        demandes,
         listes_absentes,
     })
 }
@@ -1040,8 +1157,10 @@ pub(crate) struct VersBotnet {
 /// pas pu être vérifiées. `None` : les connexions ne se lisent pas.
 pub(crate) fn connexions_botnets() -> Option<(Vec<VersBotnet>, Vec<String>)> {
     let connexions = connexions()?;
-    let (botnets, absentes) = botnets();
+    let (botnets, mut absentes) = botnets();
+    absentes.extend(connexions.reserve());
     let liste = connexions
+        .lignes
         .iter()
         .filter_map(|c| {
             Some(VersBotnet {
@@ -1055,37 +1174,66 @@ pub(crate) fn connexions_botnets() -> Option<(Vec<VersBotnet>, Vec<String>)> {
     Some((liste, absentes))
 }
 
-/// Pour la surveillance horaire : les programmes qui parlent à un serveur de commande connu, en (titre, texte) de
-/// notification. Sans les listes, rien n'est dit ici : l'écran dit, lui, ce qui n'a pas pu être vérifié. Une
-/// connexion déjà signalée à la passe d'avant ne l'est pas deux fois.
-/// Chaque alerte vient avec sa clé (`protection::normales`) : « botnet|programme → serveur ».
+/// Pour la surveillance horaire : ne pas confondre une demande DNS avec une connexion.
+/// Le préfixe contient une tabulation, impossible dans un nom de programme passé par affichable.
+const DNS: &str = "DNS\t";
+const DNS_NON_RELU: &str = "DNS?\t";
+
+/// Le tableau ne doit jamais dater d'aujourd'hui un nom seulement gardé pour éviter les doublons.
+pub(crate) fn observation_visible(ligne: &str) -> Option<String> {
+    if ligne.starts_with(DNS_NON_RELU) {
+        return None;
+    }
+    Some(match ligne.strip_prefix(DNS) {
+        Some(nom) => trf!("nom demandé : {nom}", "name asked: {nom}"),
+        None => ligne.to_string(),
+    })
+}
+
+type AvisBotnet = (String, String, String);
+
+/// Seul le fichier intact sert à éviter les doublons. Les anciennes lignes sans marque gardent
+/// leur sens à l'écran. Un ancien nom DNS pourra être annoncé une fois au changement de format.
+fn alertes_botnets(en_cours: EnCours, avant: &str) -> (Vec<AvisBotnet>, String) {
+    let mut actuelles = en_cours.connexions;
+    let precedentes: BTreeSet<_> = avant
+        .lines()
+        .filter_map(|l| l.strip_prefix(DNS).or_else(|| l.strip_prefix(DNS_NON_RELU)))
+        .collect();
+    let mut alertes: Vec<_> = nouvelles_alertes(avant, &actuelles).into_iter().map(|a| (
+        format!("botnet|{a}"),
+        tr!("Vanguard : programme relié à un botnet", "Vanguard: program connected to a botnet").to_string(),
+        trf!(
+            "{a} : un serveur de commande connu. Ouvrez « Après une infection » dans Vanguard : coupez Internet d'abord.",
+            "{a}: a known command server. Open “After an infection” in Vanguard: cut the Internet first."
+        ),
+    )).collect();
+    if let Some(demandes) = en_cours.demandes {
+        for nom in demandes {
+            actuelles.insert(format!("{DNS}{nom}"));
+            if !precedentes.contains(nom.as_str()) {
+                alertes.push((
+                    format!("botnet|dns|{nom}"),
+                    tr!("Vanguard : demande DNS pour un serveur de botnet", "Vanguard: DNS request for a botnet server").to_string(),
+                    trf!(
+                        "Cet ordinateur a demandé le nom {nom}. Cela ne confirme pas une connexion. Coupez Internet, puis ouvrez « Après une infection » dans Vanguard.",
+                        "This computer requested the name {nom}. This does not confirm a connection. Cut the Internet first, then open “After an infection” in Vanguard."
+                    ),
+                ));
+            }
+        }
+    } else {
+        actuelles.extend(precedentes.into_iter().map(|n| format!("{DNS_NON_RELU}{n}")));
+    }
+    (alertes, actuelles.into_iter().collect::<Vec<_>>().join("\n"))
+}
+
 pub(crate) fn botnets_a_signaler() -> Vec<(String, String, String)> {
     let Some(en_cours) = botnets_en_cours() else {
         return Vec::new();
     };
-    let actuelles = en_cours.connexions;
-    let avant = deja_signalees();
-    let alertes = nouvelles_alertes(&avant, &actuelles)
-        .into_iter()
-        .map(|a| {
-            (
-                format!("botnet|{a}"),
-                tr!(
-                    "Vanguard : programme relié à un botnet",
-                    "Vanguard: program connected to a botnet"
-                )
-                .to_string(),
-                trf!(
-                    "{a} : un serveur de commande connu. Ouvrez « Après une infection » dans Vanguard : coupez Internet d'abord.",
-                    "{a}: a known command server. Open “After an infection” in Vanguard: cut the Internet first."
-                ),
-            )
-        })
-        .collect();
-    let _ = crate::sceau::ecrire(
-        crate::sceau::BOTNETS,
-        actuelles.into_iter().collect::<Vec<_>>().join("\n"),
-    );
+    let (alertes, etat) = alertes_botnets(en_cours, &deja_signalees());
+    let _ = crate::sceau::ecrire(crate::sceau::BOTNETS, etat);
     alertes
 }
 
@@ -1120,13 +1268,13 @@ fn sites_trouves(noms: &[String], hotes: &std::collections::HashSet<String>) -> 
 /// l'écran « Qui parle à Internet ? » dit ce qui n'a pas pu être vérifié.
 /// Chaque alerte vient avec sa clé (`protection::normales`) : « site|nom (URLhaus) ».
 pub(crate) fn sites_dangereux_a_signaler() -> Vec<(String, String, String)> {
-    let (Ok(noms), Ok((hotes, _))) = (
+    let (Ok(cache), Ok((hotes, _))) = (
         crate::protection::memoire_dns::noms(),
         crate::protection::lien::hotes_urlhaus(),
     ) else {
         return Vec::new();
     };
-    let actuels = sites_dangereux(&noms, &hotes);
+    let actuels = sites_dangereux(&cache.noms, &hotes);
     let avant = sites_d_avant(crate::sceau::lire(crate::sceau::SITES));
     let alertes = nouvelles_alertes(&avant, &actuels)
         .into_iter()
@@ -1362,14 +1510,19 @@ struct Releve {
     /// Les listes qui n'ont pas pu être vérifiées : rien n'est conclu pour elles.
     listes_absentes: Vec<String>,
     /// Les connexions vers Internet ; `None` : elles ne se lisent pas.
-    connexions: Option<Vec<Connexion>>,
+    connexions: Option<Tables<Connexion>>,
     noms: HashMap<IpAddr, String>,
     /// /proc/self/mounts (Linux), pour juger les dossiers de lancement.
     montages: String,
     /// Les noms demandés récemment, ou pourquoi ils ne se lisent pas.
-    memoire_dns: Result<Vec<String>, String>,
+    memoire_dns: Result<crate::protection::memoire_dns::Cache, String>,
     /// Demandée seulement quand la mémoire DNS se lit.
     urlhaus: Option<Urlhaus>,
+}
+
+fn vers_internet(mut tables: Tables<Connexion>) -> Tables<Connexion> {
+    tables.lignes.retain(|c| sur_internet(c.distante));
+    tables
 }
 
 /// Le relevé. `annoncer_noms` est appelé avant de demander les noms des serveurs (l'écran dit d'attendre), avec leur
@@ -1378,13 +1531,8 @@ fn relever(annoncer_noms: impl FnOnce(usize)) -> Releve {
     // Les listes des serveurs de botnets, une fois pour tout l'écran. Une liste indisponible : on le dira, et rien ne
     // sera dédouané pour autant.
     let (botnets, listes_absentes) = botnets();
-    let connexions = connexions().map(|toutes| {
-        toutes
-            .into_iter()
-            .filter(|c| sur_internet(c.distante))
-            .collect::<Vec<_>>()
-    });
-    let adresses: BTreeSet<IpAddr> = connexions.iter().flatten().map(|c| c.distante).collect();
+    let connexions = connexions().map(vers_internet);
+    let adresses: BTreeSet<IpAddr> = connexions.iter().flat_map(|t| &t.lignes).map(|c| c.distante).collect();
     let noms = if adresses.is_empty() {
         HashMap::new()
     } else {
@@ -1422,7 +1570,7 @@ struct Analyse<'a> {
 }
 
 fn analyser(r: &Releve) -> Analyse<'_> {
-    let connexions: &[Connexion] = r.connexions.as_deref().unwrap_or_default();
+    let connexions: &[Connexion] = r.connexions.as_ref().map_or(&[], |t| &t.lignes);
     let vers_botnets: BTreeSet<String> = connexions.iter().filter_map(|c| r.botnets.serveur(c)).collect();
 
     // Regroupées par programme ; celles des autres comptes à part.
@@ -1514,7 +1662,7 @@ fn serveurs(connexions: &[(&Connexion, Option<&String>)]) -> String {
     for (c, nom) in connexions {
         let montre = match nom {
             Some(n) => qui(n),
-            None => format!("{}:{}", c.distante, c.port),
+            None => SocketAddr::new(c.distante, c.port).to_string(),
         };
         if vus.insert(montre.clone()) {
             liste.push(montre);
@@ -1600,22 +1748,25 @@ fn afficher_memoire_dns(r: &Releve) -> Vec<String> {
             );
             Vec::new()
         }
-        Ok(noms) if noms.is_empty() => {
-            afficher_aligne(&format!("  {GRIS}?{RESET} "), memoire_dns_vide(), 4, GRIS);
-            Vec::new()
-        }
-        Ok(noms) => {
+        Ok(cache) => {
+            if let Some(raison) = cache.reserve() {
+                afficher_aligne(&format!("  {GRIS}?{RESET} "), raison, 4, GRIS);
+            } else if cache.noms.is_empty() {
+                afficher_aligne(&format!("  {GRIS}?{RESET} "), memoire_dns_vide(), 4, GRIS);
+            }
+            let noms = &cache.noms;
+            if noms.is_empty() {
+                return Vec::new();
+            }
             if let Some(urlhaus) = &r.urlhaus {
-                afficher_sites_dangereux(noms, urlhaus);
+                afficher_sites_dangereux(cache, urlhaus);
             }
             let trouves: Vec<String> = noms
                 .iter()
                 .filter_map(|n| botnets.domaine(n))
                 .map(|n| tr!("nom demandé : ", "name asked: ").to_string() + &n)
                 .collect();
-            if botnets.domaines.is_none() {
-                // Liste indisponible : dit plus bas, rien n'est déclaré sain.
-            } else if trouves.is_empty() {
+            if trouves.is_empty() && botnets.domaines.is_some() && !cache.incomplet {
                 trp!(
                     "  {VERT}✔{RESET} Mémoire DNS : aucun des {} noms demandés récemment n'est un serveur de commande connu.",
                     "  {VERT}✔{RESET} DNS cache: none of the {} recently asked names is a known command server.",
@@ -1633,7 +1784,8 @@ fn afficher_memoire_dns(r: &Releve) -> Vec<String> {
 
 /// La mémoire DNS comparée aux hôtes d'URLhaus : un site qui distribue des logiciels malveillants, demandé récemment.
 /// Sans la liste, c'est dit ; rien n'est déclaré sain.
-fn afficher_sites_dangereux(noms: &[String], urlhaus: &Urlhaus) {
+fn afficher_sites_dangereux(cache: &crate::protection::memoire_dns::Cache, urlhaus: &Urlhaus) {
+    let noms = &cache.noms;
     let hotes = match urlhaus {
         Ok((h, note)) => {
             if let Some(n) = note {
@@ -1653,6 +1805,9 @@ fn afficher_sites_dangereux(noms: &[String], urlhaus: &Urlhaus) {
     };
     let trouves = sites_dangereux(noms, hotes);
     if trouves.is_empty() {
+        if cache.incomplet {
+            return;
+        }
         trp!(
             "  {VERT}✔{RESET} Mémoire DNS : aucun des {} noms demandés récemment ne distribue de logiciels malveillants (URLhaus).",
             "  {VERT}✔{RESET} DNS cache: none of the {} recently asked names distributes malware (URLhaus).",
@@ -1674,14 +1829,20 @@ fn afficher_sites_dangereux(noms: &[String], urlhaus: &Urlhaus) {
 
 /// Les connexions, programme par programme. Rend les serveurs de commande trouvés.
 fn afficher_connexions(r: &Releve, a: &Analyse) -> BTreeSet<String> {
-    let Some(connexions) = &r.connexions else {
+    let Some(tables) = &r.connexions else {
         trp!(
             "  ✖ Impossible de lire les connexions de cet ordinateur.",
             "  ✖ Could not read this computer's connections."
         );
         return BTreeSet::new();
     };
-    if connexions.is_empty() {
+    let connexions = &tables.lignes;
+    if let Some(raison) = tables.reserve() {
+        afficher_aligne(&format!("  {GRIS}?{RESET} "), &raison, 4, GRIS);
+        if connexions.is_empty() {
+            return BTreeSet::new();
+        }
+    } else if connexions.is_empty() {
         trp!(
             "  {VERT}✔{RESET} Aucune connexion vers Internet en ce moment.",
             "  {VERT}✔{RESET} No connection to the Internet right now."
@@ -1891,6 +2052,113 @@ mod tests {
         assert!(connexions().is_some());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn familles_tcp_avant_fermeture() {
+        use std::io::ErrorKind::{NotFound, PermissionDenied};
+        let v4 = "/proc/net/tcp";
+        let v6 = "/proc/net/tcp6";
+        let vide = || Ok("en-tête".to_string());
+        for fichier in [v4, v6] {
+            assert!(
+                prises_distantes(|f| if f == fichier {
+                    Err(PermissionDenied.into())
+                } else {
+                    vide()
+                })
+                .is_none()
+            );
+            assert!(prises_distantes(|f| if f == fichier { Err(NotFound.into()) } else { vide() }).is_none());
+            assert!(prises_distantes(|f| if f == fichier { Ok(String::new()) } else { vide() }).is_none());
+        }
+        assert!(prises_distantes(|f| if f == v4 { vide() } else { Err(PermissionDenied.into()) }).is_none());
+        assert!(prises_distantes(|f| if f == v6 { vide() } else { Err(NotFound.into()) }).is_none());
+        // Une lecture refusée n'est jamais la preuve qu'IPv6 est désactivé.
+        for (table, interfaces) in [(PermissionDenied, NotFound), (NotFound, PermissionDenied)] {
+            let lues = prises_distantes(|f| {
+                if f == v4 {
+                    vide()
+                } else if f == v6 {
+                    Err(table.into())
+                } else {
+                    Err(interfaces.into())
+                }
+            });
+            assert!(lues.is_none());
+        }
+        let sans_ipv6 = prises_distantes(|f| {
+            if f == v4 {
+                Ok("en-tête\n0: x 016433C6:01BB 01 0 0 0 0 0 42".to_string())
+            } else {
+                Err(NotFound.into())
+            }
+        });
+        assert_eq!(sans_ipv6, Some([42].into()));
+        assert_eq!(prises_distantes(|_| vide()), Some(std::collections::HashSet::new()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tables_partielles() {
+        use std::io::ErrorKind::{NotFound, PermissionDenied};
+        let vide = || Ok("sl local_address rem_address st".to_string());
+        assert!(connexions_linux(|_| Err(PermissionDenied.into())).is_none());
+        for (f, nom) in [
+            ("tcp", "TCP IPv4"),
+            ("tcp6", "TCP IPv6"),
+            ("udp", "UDP IPv4"),
+            ("udp6", "UDP IPv6"),
+        ] {
+            let t = connexions_linux(|p| {
+                if p.ends_with(f) {
+                    Err(PermissionDenied.into())
+                } else {
+                    vide()
+                }
+            })
+            .unwrap();
+            assert_eq!(t.manquantes, [nom]);
+        }
+        let v4 = connexions_linux(|p| if p.ends_with('6') { Err(NotFound.into()) } else { vide() }).unwrap();
+        // Sans IPv6, les tables IPv4 restent obligatoires.
+        let tcp_absent = connexions_linux(|p| {
+            if p.ends_with("udp") {
+                vide()
+            } else {
+                Err(NotFound.into())
+            }
+        })
+        .unwrap();
+        assert_eq!(tcp_absent.manquantes, ["TCP IPv4"]);
+        assert!(connexions_linux(|_| Ok(String::new())).is_none());
+        assert!(v4.reserve().is_none());
+        for panne in [PermissionDenied, NotFound] {
+            let t = connexions_linux(|p| {
+                if p.ends_with("tcp6") {
+                    Err(panne.into())
+                } else if p.ends_with("if_inet6") {
+                    Err(if panne == NotFound { PermissionDenied } else { NotFound }.into())
+                } else {
+                    vide()
+                }
+            })
+            .unwrap();
+            assert_eq!(t.manquantes, ["TCP IPv6"]);
+        }
+        let t = connexions_linux(|p| if p.ends_with("udp6") { Ok(String::new()) } else { vide() }).unwrap();
+        assert_eq!(t.manquantes, ["UDP IPv6"]);
+        let t = connexions_linux(|p| {
+            if p.ends_with("tcp") {
+                Ok("sl local_address rem_address st\n0: x 0100007F:01BB 01 0 0 0 0 0 42\n1: x xxxx 01".into())
+            } else {
+                vide()
+            }
+        })
+        .unwrap();
+        assert_eq!(t.lignes.len(), 1);
+        assert_eq!(t.manquantes, ["TCP IPv4"]);
+    }
+
     #[test]
     fn proc_net_linux() {
         // Lignes à la forme de /proc/net, adresses écrites comme la machine les range (ici, celle qui fait les tests :
@@ -1912,6 +2180,12 @@ mod tests {
             lire_proc_net("en-tête\n 0: 0100007F:0035 +100007F:01BB 01 0 0 0 0 0 1\n 1: x\n"),
             Vec::new()
         );
+    }
+
+    #[test]
+    fn adresse_ipv6_sans_nom() {
+        let c = Connexion::vers(ip("2001:db8::1"), 443);
+        assert_eq!(serveurs(&[(&c, None)]), "[2001:db8::1]:443");
     }
 
     #[test]
@@ -2189,6 +2463,40 @@ mod tests {
     }
 
     #[test]
+    fn type_threatfox_indispensable() {
+        let reponse = |entree| analyser_threatfox_api(&format!(r#"{{"query_status":"ok","data":[{entree}]}}"#));
+        for invalide in [
+            "null",
+            "{}",
+            r#"{"ioc_type":4}"#,
+            r#"{"ioc_type":""}"#,
+            r#"{"ioc_type":"  "}"#,
+            r#"{"ioc_type":" ip:port "}"#,
+        ] {
+            assert!(reponse(invalide).is_none(), "{invalide}");
+        }
+        let autre = r#"{"ioc_type":"domain","ioc":"exemple.invalid"}"#;
+        assert_eq!(reponse(autre), Some(HashMap::new()));
+        assert!(reponse(&format!("{autre},{{}}")).is_none());
+        assert_eq!(
+            analyser_threatfox_api(r#"{"query_status":"no_result"}"#),
+            Some(HashMap::new())
+        );
+    }
+
+    #[test]
+    fn feodo_date_apres_lignes_vides() {
+        let jour = |m| chrono::NaiveDate::from_ymd_opt(2026, m, 1).unwrap();
+        let date = " \n # Feodo Tracker\n\n  # Last updated: 2026-01-01\n192.0.2.4";
+        assert_eq!(analyser_feodo(date).unwrap().len(), 1);
+        assert_eq!(figee_depuis(date, jour(3)), Some(jour(1)));
+        assert_eq!(
+            figee_depuis("# Feodo\n192.0.2.4\n# Last updated: 2026-01-01", jour(3)),
+            None
+        );
+    }
+
+    #[test]
     fn reponse_de_l_api_threatfox_decodee() {
         // Réponse inventée, à la forme de celle de l'API : les autres genres (domaines, liens) sont sautés.
         let texte = r#"{"query_status": "ok", "data": [
@@ -2255,6 +2563,34 @@ mod tests {
         assert_eq!(botnets.domaine("doute.example"), None);
         // Liste indisponible : rien n'est accusé ni dédouané ici.
         assert_eq!(Botnets::default().domaine("mal.example"), None);
+    }
+
+    #[test]
+    fn demande_dns_distincte_et_relecture() {
+        let nom = "a.mal.example (ThreatFox)";
+        let passe = |demandes| EnCours {
+            connexions: BTreeSet::new(),
+            demandes,
+            listes_absentes: Vec::new(),
+        };
+        let dns = || passe(Some([nom.to_string()].into()));
+        let (avis, etat) = alertes_botnets(dns(), "");
+        assert_eq!(avis.len(), 1);
+        assert!(avis[0].1.contains("DNS") && !avis[0].1.contains("program"));
+        assert!(avis[0].0.starts_with("botnet|dns|") && avis[0].2.contains(nom));
+        assert!(observation_visible(&etat).unwrap().contains(nom));
+        let (avis, perdu) = alertes_botnets(passe(None), &etat);
+        assert!(avis.is_empty() && observation_visible(&perdu).is_none());
+        assert_eq!(alertes_botnets(dns(), &perdu).0, Vec::<AvisBotnet>::new());
+        let (_, vide) = alertes_botnets(passe(Some(BTreeSet::new())), &perdu);
+        assert_eq!(vide, "");
+        let mut deux = dns();
+        deux.connexions
+            .insert("nom demandé : outil → 192.0.2.7 (Feodo Tracker)".into());
+        let (avis, etat) = alertes_botnets(deux, &vide);
+        assert_eq!(avis.len(), 2);
+        assert!(avis[0].1.contains("program") && avis[1].1.contains("DNS"));
+        assert_eq!(etat.lines().filter_map(observation_visible).count(), 2);
     }
 
     #[test]

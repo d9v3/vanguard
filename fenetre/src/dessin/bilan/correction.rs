@@ -30,7 +30,7 @@ use crate::dessin::{
     RAYON_CARTE, ajouter_signe_par_signe, bouton, mono, moyenne, ombre, pal, police, signale, signale_avec,
     signe_par_signe, texte,
 };
-use crate::donnees::changements::{Annulation, IssueChange};
+use crate::donnees::changements::{Annulation, IssueChange, Relu};
 use crate::donnees::correction::{Apercu, Droits, Lecture};
 use crate::donnees::mise_a_jour::{MiseAJour, Origine, Vue};
 
@@ -421,12 +421,12 @@ fn corps(ui: &mut Ui, f: &FeuilleCorrection, memoire: &mut Memoire) {
                     Famille::Annulation => crate::tr!("Vanguard remet comme avant…", "Vanguard is restoring…"),
                     // Sous Windows, la nouvelle copie n'est pas lancée pour essai (`mise_a_jour::essayer`).
                     Famille::MiseAJour if cfg!(windows) => crate::tr!(
-                        "Vanguard revérifie, télécharge s'il le faut, puis pose et relit chaque programme…",
-                        "Vanguard checks again, downloads if needed, then places and reads back each program…"
+                        "Vanguard revérifie, télécharge au besoin, puis relit et compare chaque programme…",
+                        "Vanguard checks again, downloads if needed, then reads back and compares each program…"
                     ),
                     Famille::MiseAJour => crate::tr!(
-                        "Vanguard revérifie, télécharge s'il le faut, puis pose et essaie chaque programme…",
-                        "Vanguard checks again, downloads if needed, then places and tries each program…"
+                        "Vanguard revérifie, télécharge au besoin, puis relit, compare et essaie chaque programme…",
+                        "Vanguard checks again, downloads if needed, then reads back, compares and tries each program…"
                     ),
                 },
                 14.0,
@@ -464,40 +464,36 @@ fn corps(ui: &mut Ui, f: &FeuilleCorrection, memoire: &mut Memoire) {
     }
 }
 
-/// L'issue d'un geste : « Fait. » et ce que Vanguard a relu, ou l'échec, ou l'issue inconnue (jamais « rien n'a été
+/// L'issue d'un geste : le résultat relu, l'échec ou l'issue inconnue (jamais « rien n'a été
 /// fait », que seul un refus dit, et un refus montre un nouvel aperçu).
 fn recu(ui: &mut Ui, famille: Famille, issue: &IssueChange) {
     let p = pal();
     match issue {
         IssueChange::Fait { relu, .. } => {
-            ui.label(
-                RichText::new(crate::tr!("Fait.", "Done."))
-                    .font(moyenne(22.0))
-                    .color(p.bon),
-            );
+            let titre = match relu {
+                Relu::EncoreSignale => crate::tr!("Problème toujours signalé.", "Problem still reported."),
+                Relu::PasRevenu => crate::tr!("Remise incomplète.", "Incomplete restore."),
+                Relu::Corrige | Relu::Revenu | Relu::MisAJour => crate::tr!("Fait.", "Done."),
+            };
+            let couleur = if relu.bon() { p.bon } else { p.jaune };
+            signale_avec(ui, couleur, 22.0, |ui| {
+                ui.label(RichText::new(titre).font(moyenne(22.0)).color(p.encre));
+            });
             ui.add_space(6.0);
-            let (t, couleur) = match relu {
-                crate::donnees::changements::Relu::Corrige => (
-                    crate::tr!("Vanguard a relu : corrigé.", "Vanguard read it again: fixed."),
-                    p.bon,
+            let t = match relu {
+                Relu::Corrige => crate::tr!("Vanguard a relu : corrigé.", "Vanguard read it again: fixed."),
+                Relu::EncoreSignale => crate::tr!(
+                    "Vanguard a relu : encore signalé.",
+                    "Vanguard read it again: still reported."
                 ),
-                crate::donnees::changements::Relu::EncoreSignale => (
-                    crate::tr!(
-                        "Vanguard a relu : encore signalé.",
-                        "Vanguard read it again: still reported."
-                    ),
-                    p.jaune,
+                Relu::Revenu => crate::tr!(
+                    "Vanguard a relu : revenu comme avant.",
+                    "Vanguard read it again: back as before."
                 ),
-                crate::donnees::changements::Relu::Revenu => (
-                    crate::tr!(
-                        "Vanguard a relu : revenu comme avant.",
-                        "Vanguard read it again: back as before."
-                    ),
-                    p.bon,
-                ),
-                crate::donnees::changements::Relu::MisAJour => (
-                    // Sous Windows, la nouvelle copie n'est pas lancée pour essai (`mise_a_jour::essayer`).
-                    // La fenêtre ne relance que le `vanguard` qui l'a ouverte : la nouvelle version, une fois rouverte.
+                Relu::MisAJour =>
+                // Sous Windows, la nouvelle copie n'est pas lancée pour essai (`mise_a_jour::essayer`).
+                // La fenêtre ne relance que le `vanguard` qui l'a ouverte : la nouvelle version, une fois rouverte.
+                {
                     if cfg!(windows) {
                         crate::tr!(
                             "Vanguard a relu et comparé chaque programme posé : à jour. Fermez la fenêtre et relancez Vanguard pour la nouvelle version.",
@@ -508,18 +504,14 @@ fn recu(ui: &mut Ui, famille: Famille, issue: &IssueChange) {
                             "Vanguard a relu, comparé et essayé chaque programme posé : à jour. Fermez la fenêtre et relancez Vanguard pour la nouvelle version.",
                             "Vanguard read back, compared and tried each program placed: up to date. Close the window and start Vanguard again for the new version."
                         )
-                    },
-                    p.bon,
-                ),
-                crate::donnees::changements::Relu::PasRevenu => (
-                    crate::tr!(
-                        "Vanguard a relu : pas revenu comme avant partout. Voyez « Ce que Vanguard a changé ».",
-                        "Vanguard read it again: not back as before everywhere. See “What Vanguard changed”."
-                    ),
-                    p.jaune,
+                    }
+                }
+                Relu::PasRevenu => crate::tr!(
+                    "Vanguard a relu : pas revenu comme avant partout. Voyez « Ce que Vanguard a changé ».",
+                    "Vanguard read it again: not back as before everywhere. See “What Vanguard changed”."
                 ),
             };
-            signale(ui, couleur, t, 14.0);
+            ui.label(texte(t, 14.0, p.encre));
             if famille == Famille::Correction {
                 ui.add_space(6.0);
                 ui.label(texte(
@@ -707,10 +699,17 @@ fn apercu_mise_a_jour(ui: &mut Ui, a: &MiseAJour, memoire: &mut Memoire) {
     signale(
         ui,
         p.bon,
-        crate::tr!(
-            "Avec les droits de votre compte. Vanguard revérifie tout au moment d'installer, écrit à côté, relit, compare et essaie, puis remplace d'un coup ; sinon, l'ancien reste en place. Jamais une version plus ancienne.",
-            "With your account's rights. Vanguard checks everything again when installing, writes alongside, reads back, compares and tries, then replaces at once; otherwise, the old one stays in place. Never an older version."
-        ),
+        if cfg!(windows) {
+            crate::tr!(
+                "Avec les droits de votre compte, Vanguard revérifie tout, écrit la copie à côté, la relit et la compare avant de remplacer le programme. Si une vérification échoue, l'ancien reste en place. Jamais une version plus ancienne.",
+                "With your account's rights, Vanguard checks again, writes the copy alongside, reads it back and compares it before replacing the program. If a check fails, the old one stays in place. Never an older version."
+            )
+        } else {
+            crate::tr!(
+                "Avec les droits de votre compte, Vanguard revérifie tout, écrit la copie à côté, la relit, la compare et l'essaie avant de remplacer le programme. Si une vérification échoue, l'ancien reste en place. Jamais une version plus ancienne.",
+                "With your account's rights, Vanguard checks again, writes the copy alongside, reads it back, compares it and tries it before replacing the program. If a check fails, the old one stays in place. Never an older version."
+            )
+        },
         13.0,
     );
 }
@@ -923,6 +922,109 @@ mod tests {
     use crate::commandes::Accord;
     use crate::donnees::bilan::Gravite;
     use crate::donnees::correction::Avant;
+
+    #[test]
+    fn le_titre_du_recu_tient_compte_du_resultat_relu() {
+        let ctx = egui::Context::default();
+        crate::dessin::polices(&ctx);
+        let jeton = Empreinte::lire(&"ab".repeat(16)).unwrap();
+        for anglais in [false, true] {
+            crate::langue::choisir(Some(anglais));
+            for (famille, relu, titre) in [
+                (
+                    Famille::Correction,
+                    Relu::EncoreSignale,
+                    crate::tr!("Problème toujours signalé.", "Problem still reported."),
+                ),
+                (
+                    Famille::Annulation,
+                    Relu::PasRevenu,
+                    crate::tr!("Remise incomplète.", "Incomplete restore."),
+                ),
+                (Famille::Correction, Relu::Corrige, crate::tr!("Fait.", "Done.")),
+                (Famille::Annulation, Relu::Revenu, crate::tr!("Fait.", "Done.")),
+                (Famille::MiseAJour, Relu::MisAJour, crate::tr!("Fait.", "Done.")),
+            ] {
+                let issue = IssueChange::Fait {
+                    relu,
+                    annulation: (famille == Famille::Correction).then_some(jeton),
+                };
+                let mut image = ctx.run_ui(egui::RawInput::default(), |ui| recu(ui, famille, &issue));
+                image.textures_delta.clear();
+                let tete = image
+                    .shapes
+                    .iter()
+                    .find_map(|c| match &c.shape {
+                        Shape::Text(t) => Some(&t.galley),
+                        _ => None,
+                    })
+                    .unwrap();
+                assert_eq!(tete.text(), titre, "{relu:?}");
+                assert_eq!(tete.job.sections[0].format.color, pal().encre, "{relu:?}");
+                let point = image.shapes.iter().find_map(|c| match &c.shape {
+                    Shape::Circle(p) => Some(p.fill),
+                    _ => None,
+                });
+                assert_eq!(
+                    point,
+                    Some(if relu.bon() { pal().bon } else { pal().jaune }),
+                    "{relu:?}"
+                );
+            }
+        }
+        crate::langue::choisir(Some(false));
+    }
+
+    #[test]
+    fn chaque_etape_annonce_les_verifications_du_systeme() {
+        let ctx = egui::Context::default();
+        crate::dessin::polices(&ctx);
+        let a = MiseAJour {
+            origine: Origine::Cle,
+            visee: "0.12.0".into(),
+            sha256: "cd".repeat(32),
+            taille: 100,
+            cibles: vec![crate::donnees::mise_a_jour::Cible {
+                chemin: "~/outils/vanguard".into(),
+                version: "0.11.0".into(),
+            }],
+            accord: Accord::lire(&"ab".repeat(32)).unwrap(),
+            retouche: false,
+            coupe: false,
+        };
+        let jeton = Empreinte::lire(&"ab".repeat(16)).unwrap();
+        let envoi = FeuilleCorrection::essai(Famille::MiseAJour, jeton, EtatFeuille::Envoi);
+        let fin = IssueChange::Fait {
+            relu: Relu::MisAJour,
+            annulation: None,
+        };
+        for anglais in [false, true] {
+            crate::langue::choisir(Some(anglais));
+            let mut memoire = Memoire::default();
+            let apercu = textes_peints(&ctx, |ui| apercu_mise_a_jour(ui, &a, &mut memoire));
+            let promesse = crate::tr!(
+                "Si une vérification échoue, l'ancien reste en place.",
+                "If a check fails, the old one stays in place."
+            );
+            assert!(apercu.iter().any(|g| g.text().contains(promesse)), "{promesse}");
+            for (peints, essai) in [
+                (apercu, crate::tr!("essaie", "tries")),
+                (
+                    textes_peints(&ctx, |ui| corps(ui, &envoi, &mut memoire)),
+                    crate::tr!("essaie", "tries"),
+                ),
+                (
+                    textes_peints(&ctx, |ui| recu(ui, Famille::MiseAJour, &fin)),
+                    crate::tr!("essayé", "tried"),
+                ),
+            ] {
+                let texte = peints.iter().map(|g| g.text()).collect::<Vec<_>>().join(" ");
+                assert_eq!(texte.contains(essai), !cfg!(windows), "{texte}");
+                assert!(texte.contains("compar"), "{texte}");
+            }
+        }
+        crate::langue::choisir(Some(false));
+    }
 
     /// Un aperçu inventé (maison « alice ») dont chaque texte de Vanguard contient des suites que les polices lient.
     fn exemple(annulable: bool) -> Apercu {

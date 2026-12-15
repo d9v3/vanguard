@@ -63,9 +63,8 @@ pub(crate) fn adresse() -> Option<String> {
     return Some("http://www.msftconnecttest.com/redirect".to_string());
 }
 
-/// Ouvre la page de connexion (après accord), puis attend que la personne s'y soit connectée, jusqu'à `fin` au plus :
-/// `false` si l'échéance est passée avant.
-pub(crate) fn ouvrir_et_attendre(fin: Option<std::time::Instant>) -> bool {
+/// Obtenir l’accord avant tout relâchement du DNS et garder exactement l’adresse montrée.
+pub(super) fn preparer() -> Option<String> {
     match adresse() {
         Some(url) => {
             // L'adresse est montrée avant l'accord : sous Linux, elle vient de la configuration de NetworkManager.
@@ -81,8 +80,7 @@ pub(crate) fn ouvrir_et_attendre(fin: Option<std::time::Instant>) -> bool {
             ))
             .oui()
             {
-                trp!("  {}Page ouverte.{}", "  {}Page opened.{}", GRIS, RESET);
-                crate::machine::ouvrir(&url);
+                return Some(url);
             }
         }
         None => afficher_aligne(
@@ -94,6 +92,17 @@ pub(crate) fn ouvrir_et_attendre(fin: Option<std::time::Instant>) -> bool {
             2,
             "",
         ),
+    }
+    None
+}
+
+pub(super) fn ouvrir_et_attendre(url: Option<String>, fin: Option<std::time::Instant>) -> bool {
+    if fin.is_some_and(|f| std::time::Instant::now() >= f) {
+        return false;
+    }
+    if let Some(url) = url {
+        trp!("  {}Page ouverte.{}", "  {}Page opened.{}", GRIS, RESET);
+        crate::machine::ouvrir(&url);
     }
     crate::selection::attendre_retour_avant(
         tr!(

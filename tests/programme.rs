@@ -3869,7 +3869,7 @@ fn verifier_fichier_absent_ou_dossier() {
 fn verifier_fichier_verdicts() {
     // Wine calcule les empreintes par Windows, qu'il n'a pas : sous Wine, tout serait « impossible à calculer ».
     if sous_wine() {
-        return;
+        return essais::saute("le calcul des empreintes de Windows manque sous Wine");
     }
     let dossier = maison_jetable();
     let notes = dossier.join("notes.txt");
@@ -3882,7 +3882,16 @@ fn verifier_fichier_verdicts() {
         // verdict suit (`verifier_fichier_sans_clamav_ni_reponse`).
         let maison = maison_jetable();
         let programme = Path::new(env!("CARGO_BIN_EXE_vanguard"));
-        let s = vanguard_au_plus(programme, &maison, langue, &args, "", DELAI_BASES_CLAMAV, &[]);
+        // Comme dans l’essai JSON, une maison neuve hors ligne laisse une source non vérifiée.
+        let s = vanguard_au_plus(
+            programme,
+            &maison,
+            langue,
+            &args,
+            "",
+            DELAI_BASES_CLAMAV,
+            &[("VANGUARD_HORS_LIGNE", "1")],
+        );
         assert_eq!(s.code, Some(0), "{}", s.erreurs);
         // Les phrases longues sont coupées en lignes à l'écran : remises bout à bout.
         sans_couleurs(&s.texte).split_whitespace().collect::<Vec<_>>().join(" ")
@@ -3912,8 +3921,14 @@ fn verifier_fichier_verdicts() {
     // MD5 : il prouve que le fichier n'est pas abîmé, pas que personne ne l'a remplacé ; le verdict n'est pas « conforme ».
     let t = verifier("fr", &notes, Some("94baaad4d1347ec6e15ae35c88ee8bc8"));
     assert!(t.contains("MD5 se falsifie"), "{t}");
+    assert!(t.contains("L'empreinte MD5 (collée) correspond"), "{t}");
+    assert!(t.contains("MalwareBazaar"), "{t}");
     assert!(
-        t.contains("l'empreinte n'a pas prouvé que c'est le fichier publié"),
+        t.contains("Vérification incomplète. Aucune détection dans les éléments examinés."),
+        "{t}"
+    );
+    assert!(
+        !t.contains("empreinte conforme") && !t.contains("c'est bien le fichier publié"),
         "{t}"
     );
     // Un texte qui n'est pas une empreinte est dit, et rien n'est conclu de lui.
@@ -6762,7 +6777,9 @@ fn mise_a_jour_refusee_si_la_cle_a_change_depuis_le_lancement() {
     // R4-REGISTRE-5 : ce refus rend un code non nul (il rendait 0).
     assert_ne!(s.code, Some(0), "{t}\n{}", s.erreurs);
     assert!(
-        t.contains("Copie non mise à jour, l'ancienne reste en place")
+        // Le titre commun ne promet pas une restauration. On vérifie la copie elle-même plus bas.
+        t.contains("Échec de la mise à jour de la copie")
+            && !t.contains("l'ancienne reste en place")
             && t.contains("le programme de la clé a changé : ce n'est plus celui qui tourne"),
         "{t}"
     );
@@ -7760,8 +7777,19 @@ fn partage_non_efface_oui_date_falsifie_ignore() {
     );
     // « Oui » note le jour de l'accord.
     let s = vanguard_dans(programme, &maison, "fr", &["parametres", "partage", "oui"], "", 60);
-    assert!(s.texte.contains("Partage avec l'auteur : oui"), "{}", s.texte);
+    assert_eq!(s.code, Some(0), "{}{}", s.texte, s.erreurs);
     let parametres = std::fs::read_to_string(dossier.join("parametres.json")).unwrap();
+    let choix: serde_json::Value = serde_json::from_str(&parametres).unwrap();
+    let le = choix["partage_le"].as_str().expect("jour de l’accord");
+    let jour = chrono::NaiveDate::parse_from_str(le, "%Y-%m-%d").unwrap();
+    // Comparer au fichier, sans relire l’horloge qui peut déjà avoir franchi minuit.
+    assert_eq!(le, jour.to_string());
+    assert!(
+        s.texte
+            .contains(&format!("Partage accepté le {le}. Aucun relevé antérieur ne part.")),
+        "{}",
+        s.texte
+    );
     assert!(
         parametres.contains("\"partage\": \"oui\"") && parametres.contains("partage_le"),
         "{parametres}"

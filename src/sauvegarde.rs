@@ -50,6 +50,7 @@ pub enum MiseEnPlace {
 }
 
 #[derive(Serialize, Deserialize, Default, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 struct Notes {
     #[serde(default)]
     mise_en_place: Option<MiseEnPlace>,
@@ -64,17 +65,18 @@ fn dossier_notes() -> PathBuf {
 }
 
 /// La note de `dossier` ; `Err` si elle ne peut pas être crue (changée, effacée ou acceptée telle quelle hors de
-/// Vanguard) : rien ne s'annule ni ne se dit en place d'après elle. Illisible ou abîmée : aucune note.
-fn charger_dans(dossier: &Path) -> Result<Notes, crate::sceau::Doute> {
+/// Vanguard) : rien ne s'annule ni ne se dit en place d'après elle. Seule une absence certaine permet une nouvelle pose.
+fn charger_dans(dossier: &Path) -> Result<Notes, &'static str> {
     juger_notes(crate::sceau::juge_dans(dossier, NOTES))
 }
 
-fn juger_notes(lu: crate::sceau::Juge) -> Result<Notes, crate::sceau::Doute> {
+fn juger_notes(lu: crate::sceau::Juge) -> Result<Notes, &'static str> {
     use crate::sceau::Juge;
     match lu {
-        Juge::Cru(o) => Ok(serde_json::from_slice(&o).unwrap_or_default()),
-        Juge::Douteux(d, _) => Err(d),
-        Juge::Absent | Juge::Illisible(_) => Ok(Notes::default()),
+        Juge::Cru(o) => serde_json::from_slice(&o).map_err(|_| tr!("format de note invalide", "invalid note format")),
+        Juge::Douteux(d, _) => Err(d.texte()),
+        Juge::Illisible(_) => Err(tr!("lecture impossible", "read failed")),
+        Juge::Absent => Ok(Notes::default()),
     }
 }
 
@@ -85,11 +87,11 @@ fn charger_de(dossier: &Path) -> Notes {
 }
 
 /// Ce qui se dit quand la note ne peut pas être crue : rien n'est annulé d'après elle.
-fn note_douteuse(d: crate::sceau::Doute) -> String {
+fn note_douteuse(d: &str) -> String {
     trf!(
         "La note de ce que Vanguard a mis en place (sauvegarde.json) ne peut pas être crue ({}) : rien n'est annulé ni vérifié d'après elle. Si une sauvegarde automatique ne vous sert plus, retirez-la avec l'outil du système (Déjà Dup, minuterie de systemd).",
         "The note of what Vanguard set up (sauvegarde.json) cannot be trusted ({}): nothing is undone or checked from it. If an automatic backup is no longer useful to you, remove it with the system's tool (Déjà Dup, systemd timer).",
-        d.texte()
+        d
     )
 }
 
@@ -112,9 +114,21 @@ fn noter(m: &MiseEnPlace) {
 /// Les unités reprises sous le nouveau nom (`passage`) : leurs empreintes changent, la note suit pour que
 /// « Annuler » les retire encore.
 #[cfg(target_os = "linux")]
-pub(crate) fn reprendre_note(timer: &str, service: &str) {
-    let Ok(mut notes) = charger_dans(&dossier_notes()) else {
-        return;
+pub(crate) fn reprendre_note(timer: &str, service: &str) -> bool {
+    reprendre_note_dans(&dossier_notes(), timer, service)
+}
+
+#[cfg(target_os = "linux")]
+fn reprendre_note_dans(dossier: &Path, timer: &str, service: &str) -> bool {
+    use crate::sceau::Juge;
+    // Seule l'absence certaine autorise à poursuivre sans note d'annulation.
+    let mut notes: Notes = match crate::sceau::juge_dans(dossier, NOTES) {
+        Juge::Absent => return true,
+        Juge::Cru(o) => match serde_json::from_slice(&o) {
+            Ok(n) => n,
+            Err(_) => return false,
+        },
+        Juge::Douteux(..) | Juge::Illisible(_) => return false,
     };
     if let Some(MiseEnPlace::Systemd {
         empreinte_timer,
@@ -124,8 +138,9 @@ pub(crate) fn reprendre_note(timer: &str, service: &str) {
     {
         *empreinte_timer = empreinte(timer);
         *empreinte_service = empreinte(service);
-        let _ = ecrire_dans(&dossier_notes(), &notes);
+        return ecrire_dans(dossier, &notes).is_ok();
     }
+    true
 }
 
 /// La note de `dossier`, scellée.
@@ -133,7 +148,7 @@ fn ecrire_dans(dossier: &Path, notes: &Notes) -> std::io::Result<()> {
     crate::sceau::ecrire_dans(
         dossier,
         NOTES,
-        serde_json::to_string_pretty(notes).unwrap_or_default().as_bytes(),
+        &serde_json::to_vec_pretty(notes).map_err(std::io::Error::other)?,
     )
 }
 
@@ -513,8 +528,8 @@ fn regler_gsettings(schema: &str, cle: &str, valeur: &str) -> bool {
 enum ReglageEchoue {
     /// La valeur d'avant de cette clé (« schéma clé ») ne se lit pas : rien n'est écrit.
     Illisible(String),
-    /// L'écriture de `cle` a échoué ; les clés écrites avant elle sont remises comme avant, sauf `restees`, que la
-    /// remise n'a pas pu écrire non plus : celles-là restent changées, et le message le dit.
+    /// L'écriture de `cle` a échoué ; les clés tentées sont remises comme avant, sauf `restees`, que la
+    /// remise n'a pas pu écrire non plus : leur état reste incertain, et le message le dit.
     Ecriture { cle: String, restees: Vec<String> },
 }
 
@@ -535,12 +550,16 @@ fn regler_les_cles(
         };
         avant.push((format!("{schema} {cle}"), ancienne.trim().to_string()));
     }
-    for (rang, (schema, cle, valeur)) in cles.iter().enumerate() {
+    for (rang, ((schema, cle, valeur), (_, ancienne))) in cles.iter().zip(&avant).enumerate() {
         if ecrire(schema, cle, valeur) {
             continue;
         }
         let mut restees = Vec::new();
-        for ((schema, cle, _), (nom, ancienne)) in cles.iter().zip(&avant).take(rang).rev() {
+        // dconf peut avoir écrit avant que la relecture échoue. Inclure la clé incertaine,
+        // sauf si une nouvelle lecture confirme qu’elle a déjà sa valeur d’origine.
+        let deja_remise = lire(schema, cle).is_some_and(|v| v.trim() == ancienne);
+        let nombre = if deja_remise { rang } else { rang.saturating_add(1) };
+        for ((schema, cle, _), (nom, ancienne)) in cles.iter().zip(&avant).take(nombre).rev() {
             if !ecrire(schema, cle, ancienne) {
                 restees.push(nom.clone());
             }
@@ -622,10 +641,10 @@ pub(crate) fn cible_historique(xml: &str) -> Option<String> {
 /// Âge en jours d'une date FILETIME (centaines de nanosecondes depuis 1601) par rapport à maintenant (secondes
 /// Unix).
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn age_filetime_jours(filetime: u64, maintenant_unix: u64) -> u64 {
+pub(crate) fn age_filetime_jours(filetime: u64, maintenant_unix: u64) -> Option<u64> {
     const ECART_1601_1970: u64 = 11_644_473_600;
-    let secondes = (filetime / 10_000_000).saturating_sub(ECART_1601_1970);
-    maintenant_unix.saturating_sub(secondes) / 86_400
+    let secondes = (filetime / 10_000_000).checked_sub(ECART_1601_1970)?;
+    Some(maintenant_unix.checked_sub(secondes)? / 86_400)
 }
 
 /// Le constat « Sauvegardes » de Windows : l'Historique des fichiers configuré, et jusqu'à quand il a protégé.
@@ -662,8 +681,12 @@ fn historique_des_fichiers() -> Constat {
     };
     let maintenant = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    match protege.map(|p| age_filetime_jours(p, maintenant)) {
+        .ok()
+        .map(|d| d.as_secs());
+    match protege
+        .zip(maintenant)
+        .and_then(|(p, maintenant)| age_filetime_jours(p, maintenant))
+    {
         Some(jours) if jours > 7 => alerte(
             "Sauvegardes",
             Niveau::Moyen,
@@ -679,11 +702,11 @@ fn historique_des_fichiers() -> Constat {
                 "File History to “{cible}”, last backup {jours} day(s) ago."
             ),
         ),
-        None => ok(
+        None => crate::machine::impossible(
             "Sauvegardes",
-            trf!(
-                "Historique des fichiers configuré vers « {cible} » (pas encore de passage noté).",
-                "File History set up to “{cible}” (no run recorded yet)."
+            &trf!(
+                "Historique des fichiers configuré vers « {cible} » mais la date de la dernière sauvegarde est absente, illisible ou incohérente.",
+                "File History set up to “{cible}” but the last backup date is missing, unreadable or inconsistent."
             ),
         ),
     }
@@ -713,8 +736,20 @@ fn rsync_disparu() -> Option<Constat> {
     let Some(MiseEnPlace::Systemd { .. }) = notes.mise_en_place else {
         return None;
     };
-    let texte = std::fs::read_to_string(dossier_unites().join(SERVICE)).ok()?;
-    let rsync = rsync_de_l_unite(&texte)?;
+    verifier_service(&dossier_unites().join(SERVICE))
+}
+
+#[cfg(target_os = "linux")]
+fn verifier_service(chemin: &Path) -> Option<Constat> {
+    let Some(rsync) = lire_unite(chemin).ok().as_deref().and_then(rsync_de_l_unite) else {
+        return Some(crate::machine::impossible(
+            "Sauvegardes",
+            tr!(
+                "Impossible de lire ou de reconnaître la commande du service de sauvegarde.",
+                "Could not read or recognize the backup service command."
+            ),
+        ));
+    };
     juger_rsync(&rsync, rsync.is_file())
 }
 
@@ -782,7 +817,7 @@ pub(crate) fn mise_en_place_de(donnees: &Path) -> Option<MiseEnPlace> {
 pub(crate) fn annuler_sans_question(m: &MiseEnPlace) -> (bool, Vec<PathBuf>) {
     let (ok, gardees) = annuler_mise_en_place(m);
     if ok && gardees.is_empty() {
-        let _ = ecrire_dans(&dossier_notes(), &Notes::default());
+        return (ecrire_dans(&dossier_notes(), &Notes::default()).is_ok(), gardees);
     }
     (ok, gardees)
 }
@@ -912,6 +947,47 @@ fn choisir_disque() -> Option<crate::copier::Disque> {
     liste.into_iter().nth(i)
 }
 
+/// Les unités de Vanguard sont des fichiers texte ordinaires de quelques lignes.
+#[cfg(target_os = "linux")]
+pub(crate) fn lire_unite(chemin: &Path) -> std::io::Result<String> {
+    // La migration distingue les refus durables des délais de lecture,
+    // y compris à l'ouverture. Garder les erreurs du système et la borne.
+    let (mut fichier, info) = crate::socle::ouvrir_ordinaire(chemin, 1024 * 1024)?;
+    let mut octets = Vec::new();
+    crate::socle::parcourir_ordinaire(&mut fichier, info.len(), |morceau| {
+        octets.extend_from_slice(morceau);
+        Ok(())
+    })?;
+    String::from_utf8(octets).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+/// Réserver les deux noms sans écraser une installation existante, même sans note.
+#[cfg(target_os = "linux")]
+fn poser_unites(dossier: &Path, service: &str, timer: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+    let mut crees = Vec::new();
+    let resultat = (|| {
+        for (nom, texte) in [(SERVICE, service), (TIMER, timer)] {
+            let chemin = dossier.join(nom);
+            let mut fichier = std::fs::File::create_new(&chemin)?;
+            crees.push((chemin, fichier.metadata()?));
+            fichier.write_all(texte.as_bytes())?;
+            fichier.sync_all()?;
+        }
+        Ok(())
+    })();
+    if resultat.is_err() {
+        for (chemin, avant) in crees.into_iter().rev() {
+            let actuel = std::fs::symlink_metadata(&chemin)?;
+            if (avant.dev(), avant.ino()) == (actuel.dev(), actuel.ino()) {
+                std::fs::remove_file(chemin)?;
+            }
+        }
+    }
+    resultat
+}
+
 /// Linux : met en place la minuterie rsync ou Déjà Dup vers le disque choisi.
 #[cfg(target_os = "linux")]
 fn mettre_en_place() -> Option<MiseEnPlace> {
@@ -1025,8 +1101,8 @@ fn mettre_en_place() -> Option<MiseEnPlace> {
             Err(ReglageEchoue::Ecriture { cle, restees }) => {
                 let restees = restees.join(", ");
                 mauvais(&trf!(
-                    "gsettings set {cle} a échoué, et ces réglages déjà faits n'ont pas pu être remis comme avant : {restees}. Remettez-les dans Déjà Dup (Préférences).",
-                    "gsettings set {cle} failed, and these settings already made could not be put back as before: {restees}. Set them back in Déjà Dup (Preferences)."
+                    "gsettings set {cle} a échoué. Vérifiez les valeurs de {restees} dans les préférences de Déjà Dup. Leur rétablissement reste incertain.",
+                    "gsettings set {cle} failed. Check {restees} in Déjà Dup preferences. Restoring their previous values could not be confirmed."
                 ));
                 return None;
             }
@@ -1111,8 +1187,7 @@ fn mettre_en_place() -> Option<MiseEnPlace> {
     let poser = || -> std::io::Result<()> {
         std::fs::create_dir_all(&destination)?;
         std::fs::create_dir_all(&dossier)?;
-        std::fs::write(dossier.join(SERVICE), &service)?;
-        std::fs::write(dossier.join(TIMER), &timer)
+        poser_unites(&dossier, &service, &timer)
     };
     if let Err(e) = poser() {
         mauvais(&trf!(
@@ -1247,9 +1322,10 @@ fn annuler_mise_en_place(m: &MiseEnPlace) -> (bool, Vec<PathBuf>) {
                 let mut gardees = Vec::new();
                 for (nom, attendu) in [(TIMER, empreinte_timer), (SERVICE, empreinte_service)] {
                     let chemin = dossier.join(nom);
-                    match std::fs::read_to_string(&chemin) {
+                    match lire_unite(&chemin) {
                         Ok(t) if &empreinte(&t) == attendu => {
                             if std::fs::remove_file(&chemin).is_err() {
+                                gardees.push(chemin);
                                 ok = false;
                             }
                         }
@@ -1261,10 +1337,17 @@ fn annuler_mise_en_place(m: &MiseEnPlace) -> (bool, Vec<PathBuf>) {
                             ));
                             gardees.push(chemin);
                         }
-                        Err(_) => {}
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::NotFound
+                                && std::fs::symlink_metadata(&chemin)
+                                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {}
+                        Err(_) => {
+                            ok = false;
+                            gardees.push(chemin);
+                        }
                     }
                 }
-                let _ = crate::machine::linux::dbus::actions::utilisateur(
+                ok &= crate::machine::linux::dbus::actions::utilisateur(
                     crate::machine::linux::dbus::actions::Geste::Recharger,
                     "",
                 );
@@ -1343,7 +1426,13 @@ pub fn annuler() {
                 .join(", ")
         ));
     } else if ok {
-        let _ = ecrire_dans(&chemin, &Notes::default());
+        if ecrire_dans(&chemin, &Notes::default()).is_err() {
+            mauvais(tr!(
+                "Retrait effectué, mais la mise à jour de la note n’a pas pu être confirmée.",
+                "Removed, but the note update could not be confirmed."
+            ));
+            return;
+        }
         bon(tr!(
             "Retiré. Les fichiers sauvegardés restent sur le disque externe.",
             "Removed. The backed-up files stay on the external disk."
@@ -1399,7 +1488,7 @@ pub fn menu() {
         Err(d) => {
             println!();
             mauvais(&note_douteuse(d));
-            Notes::default()
+            return;
         }
     };
     println!();
@@ -1408,7 +1497,7 @@ pub fn menu() {
             info(&decrire(m));
             #[cfg(target_os = "linux")]
             if matches!(m, MiseEnPlace::Systemd { .. }) {
-                let service = std::fs::read_to_string(dossier_unites().join(SERVICE));
+                let service = lire_unite(&dossier_unites().join(SERVICE));
                 if service.as_ref().is_ok_and(|s| !verifie_le_disque(s)) {
                     mauvais(tr!(
                         "Cette sauvegarde reconnaît son disque à son seul nom : un autre disque du même nom recevrait la copie de vos dossiers. Annulez-la, puis remettez-la en place : Vanguard vérifie maintenant l'identité du disque à chaque passage.",
@@ -1468,13 +1557,9 @@ pub fn menu() {
     };
     match choix.trim() {
         "1" if notes.mise_en_place.is_none() => {
-            if let Some(m) = mettre_en_place()
-                && let Err(e) = ecrire_dans(&chemin, &Notes { mise_en_place: Some(m) })
-            {
-                mauvais(&trf!(
-                    "La note de ce qui a été mis en place n'a pas pu être écrite ({e}) : l'annulation devra se faire à la main.",
-                    "The note of what was set up could not be written ({e}): undoing will have to be done by hand."
-                ));
+            // La pose systemd a déjà noté les unités avant la question du premier passage.
+            if let Some(m @ MiseEnPlace::DejaDup { .. }) = mettre_en_place() {
+                noter(&m);
             }
         }
         "2" if notes.mise_en_place.is_some() => annuler(),
@@ -1487,7 +1572,7 @@ pub fn menu() {
 /// Fichiers relus au plus dans la sauvegarde : répartis sur toute la liste, assez pour qu'un disque qui perd des
 /// données se voie, assez peu pour finir en quelques secondes même sur un disque lent.
 const A_RELIRE: usize = 20;
-/// Au-delà, la liste de la sauvegarde s'arrête : l'échantillon reste réparti sur ce qui a été lu.
+/// Au-delà de ce nombre d’entrées (dossiers compris), le parcours s’arrête : l'échantillon reste réparti sur ce qui a été lu.
 const LISTE_MAX: usize = 200_000;
 /// Un fichier plus gros n'entre pas dans l'échantillon : relu deux fois (copie puis original), une image de
 /// machine virtuelle de 40 Go prendrait une heure sur une clé lente, et « quelques secondes » ne tiendrait plus.
@@ -1497,7 +1582,29 @@ const TAILLE_RELUE_MAX: u64 = 1 << 30;
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Liste {
     fichiers: Vec<PathBuf>,
+    bilan: Parcours,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Parcours {
     gros: usize,
+    erreurs: usize,
+    limite: bool,
+    candidats: usize,
+}
+
+impl Parcours {
+    fn incomplet(&self) -> bool {
+        self.erreurs != 0 || self.limite
+    }
+    fn message(&self, n: usize) -> String {
+        trf!(
+            "Échantillon de {n} fichier(s) sur {} admissibles trouvés. Erreurs de parcours : {}. Fichiers manquants non recherchés.",
+            "Sample of {n} file(s) from {} eligible files found. Traversal errors: {}. Missing copies were not checked.",
+            self.candidats,
+            self.erreurs
+        )
+    }
 }
 
 /// Un fichier de la sauvegarde comparé à son original.
@@ -1509,7 +1616,25 @@ enum Comparaison {
     /// Différent alors que l'original n'a pas changé : la sauvegarde est abîmée.
     Different,
     SansOriginal,
+    OriginalIllisible,
     Illisible,
+}
+
+impl Comparaison {
+    fn probleme(self) -> Option<&'static str> {
+        match self {
+            Self::Different => Some(tr!(
+                "contenu différent de l'original",
+                "content differs from the original"
+            )),
+            Self::Illisible => Some(tr!(
+                "illisible sur le disque de sauvegarde",
+                "unreadable on the backup disk"
+            )),
+            Self::OriginalIllisible => Some(tr!("original illisible", "unreadable original")),
+            _ => None,
+        }
+    }
 }
 
 /// La copie relue sur le disque (cache contourné, comme « Vérifier une copie ») puis comparée à l'original. rsync garde
@@ -1521,8 +1646,10 @@ fn comparer(copie: &Path, original: &Path) -> Comparaison {
     let Ok(relue) = crate::copier::empreinte_relue(copie) else {
         return Comparaison::Illisible;
     };
-    let Ok(attendue) = empreinte_originale(original) else {
-        return Comparaison::SansOriginal;
+    let attendue = match empreinte_originale(original) {
+        Ok(h) => h,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Comparaison::SansOriginal,
+        Err(_) => return Comparaison::OriginalIllisible,
     };
     if relue == attendue {
         return Comparaison::Identique;
@@ -1562,26 +1689,41 @@ fn empreinte_originale(original: &Path) -> std::io::Result<blake3::Hash> {
 /// Les fichiers ordinaires de la sauvegarde, en chemins relatifs et triés, sans suivre les liens. La borne arrête
 /// tout le parcours (pas seulement le dossier en cours) : sinon chaque dossier restant serait encore ouvert.
 fn fichiers_de(dossier: &Path) -> Liste {
+    fichiers_limites(dossier, LISTE_MAX)
+}
+
+fn fichiers_limites(dossier: &Path, maximum: usize) -> Liste {
     let mut liste = Liste::default();
     let mut a_voir = vec![PathBuf::new()];
+    let mut restant = maximum;
     'tout: while let Some(relatif) = a_voir.pop() {
-        for e in std::fs::read_dir(dossier.join(&relatif))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
+        let Ok(entrees) = std::fs::read_dir(dossier.join(&relatif)) else {
+            liste.bilan.erreurs = liste.bilan.erreurs.saturating_add(1);
+            continue;
+        };
+        for entree in entrees {
+            let Some(n) = restant.checked_sub(1) else {
+                liste.bilan.limite = true;
+                break 'tout;
+            };
+            restant = n;
+            let Ok(e) = entree else {
+                liste.bilan.erreurs = liste.bilan.erreurs.saturating_add(1);
+                continue;
+            };
             let chemin = relatif.join(e.file_name());
             match std::fs::symlink_metadata(e.path()) {
                 Ok(m) if m.is_dir() => a_voir.push(chemin),
-                Ok(m) if m.is_file() && m.len() > TAILLE_RELUE_MAX => liste.gros = liste.gros.saturating_add(1),
+                Ok(m) if m.is_file() && m.len() > TAILLE_RELUE_MAX => {
+                    liste.bilan.gros = liste.bilan.gros.saturating_add(1);
+                }
                 Ok(m) if m.is_file() => liste.fichiers.push(chemin),
-                _ => {}
-            }
-            if liste.fichiers.len() >= LISTE_MAX {
-                break 'tout;
+                Err(_) => liste.bilan.erreurs = liste.bilan.erreurs.saturating_add(1),
+                Ok(_) => {}
             }
         }
     }
+    liste.bilan.candidats = liste.fichiers.len();
     liste.fichiers.sort();
     liste
 }
@@ -1598,9 +1740,9 @@ fn original_de(relatif: &Path, sources: &[(String, PathBuf)]) -> Option<PathBuf>
 
 /// La sauvegarde rsync de `destination` (un dossier par dossier sauvegardé : Documents, Images…) relue par
 /// échantillon et comparée aux originaux, `sources` = (nom du dossier sur la sauvegarde, dossier d'origine) : chaque
-/// fichier relu, avec son verdict, et le nombre de gros fichiers laissés de côté. Un dossier de la sauvegarde qui
+/// fichier relu, avec son verdict, et le bilan du parcours. Un dossier de la sauvegarde qui
 /// ne correspond plus à aucune source reste sans original : rien n'est conclu sur lui.
-fn relire_sauvegarde(destination: &Path, sources: &[(String, PathBuf)]) -> (Vec<(PathBuf, Comparaison)>, usize) {
+fn relire_sauvegarde(destination: &Path, sources: &[(String, PathBuf)]) -> (Vec<(PathBuf, Comparaison)>, Parcours) {
     let liste = fichiers_de(destination);
     let relus = crate::copier::echantillon(&liste.fichiers, A_RELIRE)
         .into_iter()
@@ -1612,7 +1754,7 @@ fn relire_sauvegarde(destination: &Path, sources: &[(String, PathBuf)]) -> (Vec<
             (relatif.clone(), verdict)
         })
         .collect();
-    (relus, liste.gros)
+    (relus, liste.bilan)
 }
 
 /// Les dossiers sauvegardés par Vanguard (Documents, Images…), nommés comme rsync les pose sur la sauvegarde.
@@ -1670,13 +1812,18 @@ pub fn verifier_sauvegarde() {
         ));
         return;
     }
-    let (relus, gros) = relire_sauvegarde(&destination, &sources_actuelles());
-    if relus.is_empty() && gros == 0 {
+    let (relus, parcours) = relire_sauvegarde(&destination, &sources_actuelles());
+    let gros = parcours.gros;
+    if relus.is_empty() && gros == 0 && !parcours.incomplet() {
         mauvais(tr!(
             "La sauvegarde est vide : rsync n'y a encore rien copié (disque branché à midi ?). Rien n'a été vérifié.",
             "The backup is empty: rsync has not copied anything yet (disk plugged in at noon?). Nothing was checked."
         ));
         return;
+    }
+    info(&parcours.message(relus.len()));
+    if parcours.limite {
+        mauvais(tr!("Limite du parcours atteinte.", "Traversal limit reached."));
     }
     let compte = |c: Comparaison| relus.iter().filter(|(_, v)| *v == c).count();
     let (identiques, modifies, differents, sans, illisibles) = (
@@ -1710,17 +1857,9 @@ pub fn verifier_sauvegarde() {
             "{gros} large file(s) (over 1 GiB) not read back: too long to compare."
         ));
     }
-    for (relatif, verdict) in relus
-        .iter()
-        .filter(|(_, v)| matches!(v, Comparaison::Different | Comparaison::Illisible))
-    {
-        let pourquoi = if *verdict == Comparaison::Different {
-            tr!(
-                "différent de l'original, qui n'a pas changé",
-                "different from the original, which has not changed"
-            )
-        } else {
-            tr!("illisible sur le disque de sauvegarde", "unreadable on the backup disk")
+    for (relatif, verdict) in &relus {
+        let Some(pourquoi) = verdict.probleme() else {
+            continue;
         };
         mauvais(&format!("{} : {pourquoi}", chemin_affichable(relatif)));
     }
@@ -1730,10 +1869,12 @@ pub fn verifier_sauvegarde() {
             "La sauvegarde est abîmée : le disque perd peut-être des données. Vérifiez-le (Données et sauvegardes › Vérifier une clé USB ou un disque) et refaites une sauvegarde complète sur un autre disque.",
             "The backup is damaged: the disk may be losing data. Check it (Data and backups › Check a USB drive or a disk) and make a full backup to another disk."
         ));
+    } else if parcours.incomplet() || compte(Comparaison::OriginalIllisible) > 0 {
+        mauvais(texte_incomplet());
     } else if identiques > 0 {
         bon(tr!(
-            "La sauvegarde se relit : un fichier perdu s'y retrouverait. Rien n'a été écrit ni effacé.",
-            "The backup reads back: a lost file would be found there. Nothing was written or deleted."
+            "Des copies de l’échantillon correspondent aux originaux. Une restauration complète reste à vérifier.",
+            "Sampled copies match their originals. A full restore remains unverified."
         ));
     } else {
         info(tr!(
@@ -1779,8 +1920,24 @@ pub fn verifier_sauvegarde_json() -> i32 {
     0
 }
 
+fn texte_incomplet() -> &'static str {
+    tr!(
+        "Vérification incomplète. Certains fichiers ou dossiers n’ont pas pu être vérifiés.",
+        "Incomplete check. Some files or folders could not be checked."
+    )
+}
+
 /// La relecture de la sauvegarde rsync en `destination`, en JSON : les comptes, les fichiers abîmés et le verdict.
 fn vue_relecture_json(destination: &Path, date: &str) -> serde_json::Value {
+    vue_avec_lecture(destination, date, || {
+        relire_sauvegarde(destination, &sources_actuelles())
+    })
+}
+fn vue_avec_lecture(
+    destination: &Path,
+    date: &str,
+    lecture: impl FnOnce() -> (Vec<(PathBuf, Comparaison)>, Parcours),
+) -> serde_json::Value {
     let base = |etat: &str, conclusion: &str| {
         serde_json::json!({
             "schema": 1,
@@ -1800,8 +1957,9 @@ fn vue_relecture_json(destination: &Path, date: &str) -> serde_json::Value {
             ),
         );
     }
-    let (relus, gros) = relire_sauvegarde(destination, &sources_actuelles());
-    if relus.is_empty() && gros == 0 {
+    let (relus, parcours) = lecture();
+    let gros = parcours.gros;
+    if relus.is_empty() && gros == 0 && !parcours.incomplet() {
         return base(
             "vide",
             tr!(
@@ -1818,16 +1976,9 @@ fn vue_relecture_json(destination: &Path, date: &str) -> serde_json::Value {
     );
     let problemes: Vec<serde_json::Value> = relus
         .iter()
-        .filter(|(_, v)| matches!(v, Comparaison::Different | Comparaison::Illisible))
-        .map(|(relatif, verdict)| {
-            serde_json::json!({
-                "fichier": chemin_affichable(relatif),
-                "verdict": if *verdict == Comparaison::Different {
-                    tr!("différent de l'original, qui n'a pas changé", "different from the original, which has not changed")
-                } else {
-                    tr!("illisible sur le disque de sauvegarde", "unreadable on the backup disk")
-                },
-            })
+        .filter_map(|(relatif, verdict)| {
+            let pourquoi = verdict.probleme()?;
+            Some(serde_json::json!({ "fichier": chemin_affichable(relatif), "verdict": pourquoi }))
         })
         .collect();
     let (etat, conclusion) = if differents.saturating_add(illisibles) > 0 {
@@ -1838,12 +1989,14 @@ fn vue_relecture_json(destination: &Path, date: &str) -> serde_json::Value {
                 "The backup is damaged: the disk may be losing data. Check it and make a full backup to another disk."
             ),
         )
+    } else if parcours.incomplet() || compte(Comparaison::OriginalIllisible) > 0 {
+        ("rien_conclu", texte_incomplet())
     } else if identiques > 0 {
         (
             "se_relit",
             tr!(
-                "La sauvegarde se relit : un fichier perdu s'y retrouverait. Rien n'a été écrit ni effacé.",
-                "The backup reads back: a lost file would be found there. Nothing was written or deleted."
+                "Des copies de l’échantillon correspondent aux originaux. Une restauration complète reste à vérifier.",
+                "Sampled copies match their originals. A full restore remains unverified."
             ),
         )
     } else {
@@ -1860,11 +2013,17 @@ fn vue_relecture_json(destination: &Path, date: &str) -> serde_json::Value {
         o.insert(
             "relus".into(),
             serde_json::json!({
+                "echantillon": relus.len(),
+                "candidats": parcours.candidats,
+                "erreurs_parcours": parcours.erreurs,
+                "limite_atteinte": parcours.limite,
+                "copies_manquantes_recherchees": false,
                 "identiques": identiques,
                 "modifies_depuis": compte(Comparaison::ModifieDepuis),
                 "differents": differents,
                 "sans_original": compte(Comparaison::SansOriginal),
                 "illisibles": illisibles,
+                "originaux_illisibles": compte(Comparaison::OriginalIllisible),
                 "gros_non_relus": gros,
             }),
         );
@@ -1880,6 +2039,96 @@ fn vue_relecture_json(destination: &Path, date: &str) -> serde_json::Value {
 )]
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn minuterie_existante_preservee() {
+        let dossier = crate::essais::temporaire().join(format!("vg-pose-{}", std::process::id()));
+        std::fs::create_dir(&dossier).unwrap();
+        let timer = dossier.join(TIMER);
+        std::fs::write(&timer, "avant").unwrap();
+        assert!(poser_unites(&dossier, "nouveau", "apres").is_err());
+        assert_eq!(std::fs::read_to_string(&timer).unwrap(), "avant");
+        assert!(!dossier.join(SERVICE).try_exists().unwrap());
+        let service = dossier.join(SERVICE);
+        assert_eq!(lire_unite(&service).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        std::os::unix::fs::symlink(&timer, &service).unwrap();
+        assert_eq!(
+            lire_unite(&service).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        std::fs::remove_file(service).unwrap();
+        std::fs::remove_file(timer).unwrap();
+        std::fs::remove_dir(dossier).unwrap();
+    }
+    #[test]
+    fn note_inexploitable_bloque_la_pose() {
+        use crate::sceau::Juge;
+        assert!(juger_notes(Juge::Absent).is_ok());
+        assert!(juger_notes(Juge::Illisible(String::new())).is_err());
+        assert!(juger_notes(Juge::Cru(b"{".to_vec())).is_err());
+        assert!(juger_notes(Juge::Cru(br#"{"inconnu":true}"#.to_vec())).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn service_lie_non_verifie() {
+        let d = crate::essais::temporaire().join("service-lien");
+        std::fs::create_dir_all(&d).unwrap();
+        let service = d.join(SERVICE);
+        let autre = d.join("autre");
+        let programme = d.join("programme");
+        std::fs::write(&programme, "fictif").unwrap();
+        std::fs::write(
+            &autre,
+            format!("ExecStart=\"/usr/bin/env\" -i \"{}\" -a\n", programme.display()),
+        )
+        .unwrap();
+        assert!(verifier_service(&autre).is_none());
+        std::os::unix::fs::symlink(&autre, &service).unwrap();
+        assert!(verifier_service(&service).is_some_and(|c| !c.verifie));
+        assert_eq!(std::fs::read_to_string(programme).unwrap(), "fictif");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn service_inexploitable_signale() {
+        let dossier = crate::essais::temporaire().join(format!("vg-service-{}", std::process::id()));
+        std::fs::create_dir(&dossier).unwrap();
+        let service = dossier.join(SERVICE);
+        assert!(verifier_service(&service).is_some());
+        std::fs::write(&service, "[Service]").unwrap();
+        assert!(verifier_service(&service).is_some());
+        std::fs::remove_file(service).unwrap();
+        std::fs::remove_dir(dossier).unwrap();
+    }
+    #[test]
+    fn date_future_non_verifiee() {
+        let demain = (11_644_473_600u64 + 86400) * 10_000_000;
+        assert_eq!(age_filetime_jours(demain, 0), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn changement_non_confirme_remis() {
+        use std::cell::RefCell;
+        let valeur = RefCell::new(String::from("avant"));
+        let resultat = regler_les_cles(
+            &[("schema", "cle", "apres".to_string())],
+            |_, _| Some(valeur.borrow().clone()),
+            |_, _, v| {
+                *valeur.borrow_mut() = v.to_string();
+                v == "avant"
+            },
+        );
+        assert_eq!(valeur.into_inner(), "avant");
+        assert_eq!(
+            resultat,
+            Err(ReglageEchoue::Ecriture {
+                cle: "schema cle".to_string(),
+                restees: vec![]
+            })
+        );
+    }
     /// V-3 (relecture 0.95) : « env -i » vide l'environnement de rsync et de findmnt, pas celui d'env lui-même, que
     /// le chargeur lit (LD_*, GLIBC_TUNABLES). Le texte ne promet pas « sans aucune variable », et dit ce que le
     /// bilan ne voit pas : ce qu'un programme pose au gestionnaire en cours de session.
@@ -1971,6 +2220,60 @@ mod tests {
         );
     }
 
+    #[test]
+    fn parcours_partiel_ne_confirme_pas_la_sauvegarde() {
+        for (verdict, etat) in [
+            (Comparaison::Illisible, "abimee"),
+            (Comparaison::OriginalIllisible, "rien_conclu"),
+        ] {
+            let vue = vue_avec_lecture(Path::new("."), "2026-01-01", || {
+                (
+                    vec![
+                        (PathBuf::from("a"), Comparaison::Identique),
+                        (PathBuf::from("b"), verdict),
+                    ],
+                    Parcours {
+                        candidats: 2,
+                        ..Parcours::default()
+                    },
+                )
+            });
+            assert_eq!(vue["etat"], etat);
+        }
+        for (erreurs, limite, etat) in [
+            (1, false, "rien_conclu"),
+            (0, true, "rien_conclu"),
+            (0, false, "se_relit"),
+        ] {
+            let vue = vue_avec_lecture(Path::new("."), "2026-01-01", || {
+                (
+                    vec![(PathBuf::from("a"), Comparaison::Identique)],
+                    Parcours {
+                        candidats: 1,
+                        gros: 0,
+                        erreurs,
+                        limite,
+                    },
+                )
+            });
+            assert_eq!(vue["etat"], etat);
+            assert_eq!(vue["relus"]["echantillon"], 1);
+            assert_eq!(vue["relus"]["limite_atteinte"], limite);
+            assert_eq!(vue["relus"]["erreurs_parcours"], erreurs);
+        }
+    }
+    #[test]
+    fn original_illisible_distinct_de_absent() {
+        let base = crate::essais::temporaire().join(format!("vg-original-{}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        let copie = base.join("copie");
+        std::fs::write(&copie, b"test").unwrap();
+        let verdict = comparer(&copie, &base);
+        std::fs::remove_file(copie).unwrap();
+        std::fs::remove_dir(base).unwrap();
+        assert_eq!(verdict, Comparaison::OriginalIllisible);
+    }
+
     /// Une sauvegarde rsync jouée dans un dossier jetable : copie identique, original modifié depuis (plus récent),
     /// copie abîmée (même heure, ou réécrite après la sauvegarde), fichier sans original.
     #[test]
@@ -2006,8 +2309,8 @@ mod tests {
         ecrire(&sauvegarde, "ancien.txt", "chiffré par un rançongiciel", 86_400);
         // Les Documents peuvent être hors du dossier personnel : la source est nommée, pas devinée.
         let sources = vec![("Documents".to_string(), maison.join("Documents"))];
-        let (mut relus, gros) = relire_sauvegarde(&sauvegarde, &sources);
-        assert_eq!(gros, 0);
+        let (mut relus, parcours) = relire_sauvegarde(&sauvegarde, &sources);
+        assert_eq!(parcours.gros, 0);
         relus.sort_by(|a, b| a.0.cmp(&b.0));
         let attendu = [
             ("ancien.txt", Comparaison::Different),
@@ -2032,7 +2335,7 @@ mod tests {
     }
 
     /// Un original qui n'est plus un fichier ordinaire (tube nommé, lien vers /dev/zero) n'est pas lu : il
-    /// bloquerait ou lirait sans fin. Il est « sans original », jamais « abîmé ».
+    /// bloquerait ou lirait sans fin. Il est illisible, sans conclure à une copie abîmée.
     #[cfg(unix)]
     #[test]
     fn original_qui_n_est_plus_un_fichier() {
@@ -2051,7 +2354,7 @@ mod tests {
         let (relus, _) = relire_sauvegarde(&sauvegarde, &sources);
         assert!(depart.elapsed() < std::time::Duration::from_secs(3));
         assert_eq!(relus.len(), 2);
-        assert!(relus.iter().all(|(_, v)| *v == Comparaison::SansOriginal));
+        assert!(relus.iter().all(|(_, v)| *v == Comparaison::OriginalIllisible));
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -2071,8 +2374,11 @@ mod tests {
         gros.set_len(TAILLE_RELUE_MAX + 1).unwrap();
         drop(gros);
         let liste = fichiers_de(&base);
+        assert!(!liste.bilan.incomplet());
+        assert!(fichiers_limites(&base, 2).bilan.limite);
+        assert_eq!(fichiers_de(&base.join("absent")).bilan.erreurs, 1);
         assert_eq!(liste.fichiers.len(), 9);
-        assert_eq!(liste.gros, 1);
+        assert_eq!(liste.bilan.gros, 1);
         assert!(!liste.fichiers.iter().any(|f| f.ends_with("gros.img")));
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -2449,6 +2755,43 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reprise_note_refusee() {
+        let d = crate::essais::temporaire().join(format!("reprise-note-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(reprendre_note_dans(&d, "t", "s"));
+        crate::sceau::ecrire_dans(&d, NOTES, b"{").unwrap();
+        assert!(!reprendre_note_dans(&d, "t", "s"));
+        let mut notes = Notes {
+            mise_en_place: Some(MiseEnPlace::Systemd {
+                date: "2026-01-01".into(),
+                destination: "/exemple".into(),
+                empreinte_timer: empreinte("avant"),
+                empreinte_service: empreinte("avant"),
+            }),
+        };
+        ecrire_dans(&d, &notes).unwrap();
+        let verrou = d.join("sceaux.verrou");
+        std::fs::remove_file(&verrou).unwrap();
+        std::fs::create_dir(&verrou).unwrap();
+        assert!(!reprendre_note_dans(&d, "t", "s"));
+        std::fs::remove_dir(&verrou).unwrap();
+        assert_eq!(charger_de(&d), notes);
+        assert!(reprendre_note_dans(&d, "t", "s"));
+        if let Some(MiseEnPlace::Systemd {
+            empreinte_timer,
+            empreinte_service,
+            ..
+        }) = &mut notes.mise_en_place
+        {
+            *empreinte_timer = empreinte("t");
+            *empreinte_service = empreinte("s");
+        }
+        assert_eq!(charger_de(&d), notes);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     #[test]
     fn notes_ecrites_et_relues() {
         let f = crate::essais::temporaire().join(format!("vanguard-sauvegarde-{}", std::process::id()));
@@ -2517,9 +2860,9 @@ mod tests {
             }),
         };
         std::fs::write(f.join(NOTES), serde_json::to_vec(&forgee).unwrap()).unwrap();
-        assert_eq!(charger_dans(&f), Err(crate::sceau::Doute::HorsVanguard));
+        assert_eq!(charger_dans(&f), Err(crate::sceau::Doute::HorsVanguard.texte()));
         assert_eq!(mise_en_place_de(&f), None);
-        assert!(note_douteuse(crate::sceau::Doute::HorsVanguard).contains("sauvegarde.json"));
+        assert!(note_douteuse(crate::sceau::Doute::HorsVanguard.texte()).contains("sauvegarde.json"));
         // Relecture S2c (Opus 5) : la désinstallation le dit, avec quoi faire.
         assert!(note_douteuse_de(&f).is_some_and(|t| t.contains("sauvegarde.json")));
         // Effacée hors de Vanguard : pas crue non plus (rien n'est dit « en place » d'après elle).
@@ -2539,9 +2882,9 @@ mod tests {
         // 2026-10-18 00:00 UTC en FILETIME, vu trois jours plus tard.
         let unix_2026_10_18: u64 = 1_792_281_600;
         let filetime = (unix_2026_10_18 + 11_644_473_600) * 10_000_000;
-        assert_eq!(age_filetime_jours(filetime, unix_2026_10_18 + 3 * 86_400), 3);
-        assert_eq!(age_filetime_jours(filetime, unix_2026_10_18), 0);
-        assert_eq!(age_filetime_jours(0, unix_2026_10_18), unix_2026_10_18 / 86_400);
+        assert_eq!(age_filetime_jours(filetime, unix_2026_10_18 + 3 * 86_400), Some(3));
+        assert_eq!(age_filetime_jours(filetime, unix_2026_10_18), Some(0));
+        assert_eq!(age_filetime_jours(0, unix_2026_10_18), None);
     }
 
     /// La minuterie rsync de Vanguard qui lance un rsync parti : dit, avec la correction ; rsync là, rien à dire.

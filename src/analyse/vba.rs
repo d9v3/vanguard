@@ -45,7 +45,7 @@ pub(crate) struct Projet {
     /// Le nombre de modules annoncé par PROJECTMODULES.
     pub annonces: Option<u16>,
     pub modules: Vec<Module>,
-    /// Le flux ne se lit pas jusqu'à son terminateur (coupé, enregistrement qui déborde).
+    /// Flux coupé ou module sans terminateur ou sans décalage lisible.
     pub incomplet: bool,
 }
 
@@ -55,6 +55,8 @@ pub(crate) fn lire_dir(dir: &[u8]) -> Projet {
     // Les enregistrements, consommés par le début : identifiant (16 bits), taille (32 bits), puis les données.
     let mut reste = dir;
     let mut module: Option<Module> = None;
+    // Zéro est un décalage valide. Le garder en secours ne prouve pas que le champ a été lu.
+    let mut decalage_lu = false;
     for _ in 0..ENREGISTREMENTS_MAX {
         let Some((&id, suite)) = reste.split_first_chunk::<2>() else {
             p.incomplet = true;
@@ -79,10 +81,16 @@ pub(crate) fn lire_dir(dir: &[u8]) -> Projet {
             0x0003 => p.code_page = u16le(donnees, 0),
             0x0004 => p.nom = Some(latin1_ou_utf8(donnees)),
             0x000F => p.annonces = u16le(donnees, 0),
-            0x0019 => {
+            0x0019 | 0x0010 => {
+                // Nouveau module ou fin du projet avant le terminateur du module courant.
                 if let Some(m) = module.take() {
+                    p.incomplet = true;
                     pousser(&mut p, m);
                 }
+                if id == 0x0010 {
+                    return p;
+                }
+                decalage_lu = false;
                 module = Some(Module {
                     nom: latin1_ou_utf8(donnees),
                     ..Module::default()
@@ -107,8 +115,13 @@ pub(crate) fn lire_dir(dir: &[u8]) -> Projet {
                 }
             }
             0x0031 => {
-                if let (Some(m), Some(d)) = (module.as_mut(), u32le(donnees, 0)) {
-                    m.decalage = d;
+                if let Some(m) = module.as_mut() {
+                    if let Some(d) = u32le(donnees, 0) {
+                        m.decalage = d;
+                        decalage_lu = true;
+                    } else {
+                        p.incomplet = true;
+                    }
                 }
             }
             0x0021 | 0x0022 => {
@@ -118,14 +131,9 @@ pub(crate) fn lire_dir(dir: &[u8]) -> Projet {
             }
             0x002B => {
                 if let Some(m) = module.take() {
+                    p.incomplet |= !decalage_lu;
                     pousser(&mut p, m);
                 }
-            }
-            0x0010 => {
-                if let Some(m) = module.take() {
-                    pousser(&mut p, m);
-                }
-                return p;
             }
             _ => {}
         }
@@ -273,7 +281,7 @@ pub(crate) mod essais {
     //! Un flux « dir » fabriqué ici (décompressé), avec les enregistrements obligatoires dans l'ordre de la
     //! spécification.
 
-    fn enregistrement(v: &mut Vec<u8>, id: u16, donnees: &[u8]) {
+    pub(super) fn enregistrement(v: &mut Vec<u8>, id: u16, donnees: &[u8]) {
         v.extend(id.to_le_bytes());
         v.extend(u32::try_from(donnees.len()).unwrap().to_le_bytes());
         v.extend(donnees);
@@ -363,6 +371,49 @@ mod tests {
         faux[2..6].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(lire_dir(&faux).incomplet);
         assert!(lire_dir(b"").incomplet);
+    }
+
+    #[test]
+    fn module_sans_terminateur_garde_et_signale() {
+        use super::essais::enregistrement;
+        for autre in [false, true] {
+            let mut d = Vec::new();
+            enregistrement(&mut d, 0x0019, b"Un");
+            enregistrement(&mut d, 0x0031, &7u32.to_le_bytes());
+            if autre {
+                enregistrement(&mut d, 0x0019, b"Deux");
+                enregistrement(&mut d, 0x0031, &0u32.to_le_bytes());
+                enregistrement(&mut d, 0x002B, b"");
+            }
+            enregistrement(&mut d, 0x0010, b"");
+            let p = lire_dir(&d);
+            assert!(p.incomplet, "{p:?}");
+            assert_eq!(p.modules.len(), 1 + usize::from(autre));
+            assert_eq!(p.modules[0].nom, "Un");
+            assert_eq!(p.modules[0].decalage, 7);
+        }
+    }
+
+    #[test]
+    fn decalage_du_module_absent_court_ou_nul() {
+        use super::essais::enregistrement;
+        for taille in [None, Some(3), Some(4)] {
+            let mut d = Vec::new();
+            enregistrement(&mut d, 0x0019, b"Un");
+            enregistrement(&mut d, 0x0031, &7u32.to_le_bytes());
+            enregistrement(&mut d, 0x002B, b"");
+            enregistrement(&mut d, 0x0019, b"Deux");
+            if let Some(n) = taille {
+                enregistrement(&mut d, 0x0031, &[0; 4][..n]);
+            }
+            enregistrement(&mut d, 0x002B, b"");
+            enregistrement(&mut d, 0x0010, b"");
+            let p = lire_dir(&d);
+            assert_eq!(p.incomplet, taille != Some(4), "{taille:?}");
+            assert_eq!(p.modules.len(), 2);
+            assert_eq!(p.modules[1].nom, "Deux");
+            assert_eq!(p.modules[1].decalage, 0);
+        }
     }
 
     #[test]

@@ -100,6 +100,7 @@ pub(crate) enum Anomalie {
     FrontiereRepetee,
     EncodageInconnu(String),
     Base64Abime,
+    ParametreIncomplet,
     /// Un en-tête qui ne devrait être là qu'une fois (son nom).
     EnteteEnDouble(String),
     SansCorps,
@@ -123,6 +124,7 @@ impl std::fmt::Display for Anomalie {
                 f.write_str("frontière MIME reprise d'une partie parente / MIME boundary reused from a parent part")
             }
             Self::EncodageInconnu(e) => write!(f, "encodage inconnu / unknown encoding: {e}"),
+            Self::ParametreIncomplet => f.write_str("paramètre MIME incomplet / incomplete MIME parameter"),
             Self::Base64Abime => f.write_str("base64 abîmé / damaged base64"),
             Self::EnteteEnDouble(n) => write!(f, "en-tête en double / duplicate header: {n}"),
             Self::SansCorps => f.write_str("sans corps / no body"),
@@ -138,12 +140,22 @@ pub(crate) struct Message {
     pub entetes: Vec<Entete>,
     pub parties: Vec<Partie>,
     pub anomalies: Vec<Anomalie>,
-    /// Une borne atteinte : tout n'a pas été lu.
+    /// Lecture partielle ou incertaine (borne, découpage, décodage).
     pub incomplet: bool,
 }
 
 impl Message {
     fn noter(&mut self, a: Anomalie) {
+        // La lecture de secours garde les indices visibles, sans garantir les parties ou les noms reconstruits.
+        self.incomplet |= matches!(
+            a,
+            Anomalie::FrontiereAbsente
+                | Anomalie::FrontiereTropLongue
+                | Anomalie::FrontiereNonFermee
+                | Anomalie::FrontiereRepetee
+                | Anomalie::ParametreIncomplet
+                | Anomalie::Base64Abime
+        );
         if !self.anomalies.contains(&a) {
             self.anomalies.push(a);
         }
@@ -220,8 +232,13 @@ pub(crate) fn lire_borne(octets: &[u8], b: &Bornes) -> Message {
             continue;
         };
         let defaut = if t.digest { "message/rfc822" } else { "text/plain" };
-        let (type_mime, params) = valeur(&entetes, "content-type")
-            .map_or_else(|| (defaut.to_string(), Vec::new()), |e| parametres(&e.texte(), b));
+        let (type_mime, params, perte) = valeur(&entetes, "content-type").map_or_else(
+            || (defaut.to_string(), Vec::new(), false),
+            |e| parametres(&e.texte(), b),
+        );
+        if perte {
+            m.noter(Anomalie::ParametreIncomplet);
+        }
         let type_mime = if type_mime.contains('/') {
             type_mime
         } else {
@@ -388,7 +405,10 @@ fn pousser_feuille(
         return;
     }
     let (disposition, params_disposition) = valeur(entetes, "content-disposition").map_or((None, Vec::new()), |e| {
-        let (valeur_lue, params_lus) = parametres(&e.texte(), b);
+        let (valeur_lue, params_lus, perte) = parametres(&e.texte(), b);
+        if perte {
+            m.noter(Anomalie::ParametreIncomplet);
+        }
         (Some(valeur_lue).filter(|v| !v.is_empty()), params_lus)
     });
     let chercher = |liste: &[(String, String)], nom: &str| liste.iter().find(|(n, _)| n == nom).map(|(_, v)| v.clone());
@@ -712,12 +732,16 @@ const WINDOWS_1252: [char; 32] = [
     '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{fffd}', 'ž', 'Ÿ',
 ];
 
-/// Un texte dans son jeu de caractères : UTF-8, ASCII, Latin-1, Latin-9 et Windows-1252 sont lus exactement ; les autres
-/// au mieux (`false` : le texte peut être mal lu ; les liens, en ASCII, se trouvent quand même).
+/// Texte et fidélité de la lecture. Même un encodage connu peut avoir des octets invalides.
 pub(crate) fn texte(octets: &[u8], jeu: Option<&str>) -> (String, bool) {
     let jeu = jeu.map(|j| j.trim().trim_matches('"').to_ascii_lowercase());
     match jeu.as_deref() {
-        None | Some("utf-8" | "utf8" | "us-ascii" | "ascii") => (String::from_utf8_lossy(octets).into_owned(), true),
+        None | Some("utf-8" | "utf8") => {
+            let lu = String::from_utf8_lossy(octets);
+            let fidele = matches!(lu, Cow::Borrowed(_));
+            (lu.into_owned(), fidele)
+        }
+        Some("us-ascii" | "ascii") => (String::from_utf8_lossy(octets).into_owned(), octets.is_ascii()),
         Some("iso-8859-1" | "iso8859-1" | "latin1" | "latin-1" | "l1") => {
             (octets.iter().map(|&o| char::from(o)).collect(), true)
         }
@@ -738,8 +762,8 @@ pub(crate) fn texte(octets: &[u8], jeu: Option<&str>) -> (String, bool) {
                 .collect(),
             true,
         ),
-        Some("windows-1252" | "cp1252" | "x-cp1252") => (
-            octets
+        Some("windows-1252" | "cp1252" | "x-cp1252") => {
+            let lu: String = octets
                 .iter()
                 .map(|&o| match o {
                     0x80..=0x9f => usize::from(o)
@@ -749,9 +773,10 @@ pub(crate) fn texte(octets: &[u8], jeu: Option<&str>) -> (String, bool) {
                         .unwrap_or(char::REPLACEMENT_CHARACTER),
                     _ => char::from(o),
                 })
-                .collect(),
-            true,
-        ),
+                .collect();
+            let fidele = !lu.contains(char::REPLACEMENT_CHARACTER);
+            (lu, fidele)
+        }
         Some(_) => (String::from_utf8_lossy(octets).into_owned(), false),
     }
 }
@@ -930,7 +955,8 @@ fn pourcents(v: &str) -> Vec<u8> {
 
 /// La valeur principale d'un en-tête structuré (« text/html », « attachment ») en minuscules, et ses paramètres (noms
 /// en minuscules), guillemets retirés, morceaux de la RFC 2231 (« filename*0*=… ») recollés et décodés.
-pub(crate) fn parametres(brut: &str, b: &Bornes) -> (String, Vec<(String, String)>) {
+/// Le dernier champ signale une perte. Garder les fragments disponibles pour repérer aussi une extension risquée.
+pub(crate) fn parametres(brut: &str, b: &Bornes) -> (String, Vec<(String, String)>, bool) {
     let mut morceaux = morceaux_params(brut).into_iter();
     let principal = morceaux
         .next()
@@ -943,6 +969,7 @@ pub(crate) fn parametres(brut: &str, b: &Bornes) -> (String, Vec<(String, String
     let mut simples: Vec<(String, String)> = Vec::new();
     // Paramètres découpés : nom de base → (rang, encodé ?, valeur).
     let mut decoupes: Vec<(String, Vec<Morceau>)> = Vec::new();
+    let mut perte = morceaux.len() > b.parametres;
     for m in morceaux.take(b.parametres) {
         let Some((nom, v)) = m.split_once('=') else {
             continue;
@@ -955,7 +982,11 @@ pub(crate) fn parametres(brut: &str, b: &Bornes) -> (String, Vec<(String, String
         };
         let (base, rang) = match base.rsplit_once('*') {
             Some((n, r)) if !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit()) => {
-                (n.to_string(), r.parse::<usize>().ok())
+                let Ok(rang) = r.parse::<usize>() else {
+                    perte = true;
+                    continue;
+                };
+                (n.to_string(), Some(rang))
             }
             _ => (base, None),
         };
@@ -965,6 +996,7 @@ pub(crate) fn parametres(brut: &str, b: &Bornes) -> (String, Vec<(String, String
         }
         let rang = rang.unwrap_or(0);
         if rang >= b.parametres {
+            perte = true;
             continue;
         }
         match decoupes.iter_mut().find(|(n, _)| *n == base) {
@@ -976,7 +1008,8 @@ pub(crate) fn parametres(brut: &str, b: &Bornes) -> (String, Vec<(String, String
         l.sort_by_key(|(r, _, _)| *r);
         let mut jeu: Option<String> = None;
         let mut octets = Vec::new();
-        for (i, (_, etendu, v)) in l.iter().enumerate() {
+        for (i, (rang, etendu, v)) in l.iter().enumerate() {
+            perte |= *rang != i;
             if *etendu {
                 let v = if i == 0 {
                     // « jeu'langue'valeur ».
@@ -998,14 +1031,72 @@ pub(crate) fn parametres(brut: &str, b: &Bornes) -> (String, Vec<(String, String
         }
         // La forme RFC 2231 l'emporte sur une forme simple du même nom.
         simples.retain(|(n, _)| *n != base);
-        simples.push((base, texte(&octets, jeu.as_deref()).0));
+        let (valeur, fidele) = texte(&octets, jeu.as_deref());
+        perte |= !fidele;
+        simples.push((base, valeur));
     }
-    (principal, simples)
+    (principal, simples, perte)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decodage_fidele() {
+        for jeu in [None, Some("utf-8"), Some("ascii")] {
+            assert_eq!(texte(b"a\xff", jeu), ("a�".into(), false));
+            assert!(texte(b"abc", jeu).1);
+        }
+        assert!(texte("�".as_bytes(), Some("UTF8")).1);
+        assert!(!texte("é".as_bytes(), Some("us-ascii")).1);
+        assert!(!texte(&[0x81], Some("cp1252")).1);
+        assert!(texte(&[0x80], Some("windows-1252")).1);
+    }
+
+    #[test]
+    fn parametre_lacunaire() {
+        let piece = |nom| lire(format!("Content-Disposition: attachment; {nom}\n\nabc").as_bytes());
+        for nom in [
+            "filename*0=a; filename*2=.exe",
+            "filename*1=.txt",
+            "filename*0=a; filename*0=b",
+            "filename*0=a; filename*50=b",
+            "filename*999999999999999999999999*=b",
+            "filename*=utf-8''a%FF",
+        ] {
+            assert!(piece(nom).incomplet, "{nom}");
+        }
+        // Même incertain, le nom reste un indice pour la détection.
+        let m = piece("filename=a.txt; filename*0=a; filename*2=.exe");
+        assert!(m.incomplet);
+        assert_eq!(m.parties[0].nom.as_deref(), Some("a.exe"));
+        let m = piece("filename=a.txt; filename*1=.pdf; filename*0*=utf-8''caf%C3%A9");
+        assert!(!m.incomplet);
+        assert_eq!(m.parties[0].nom.as_deref(), Some("café.pdf"));
+    }
+
+    #[test]
+    fn borne_parametres() {
+        let b = Bornes {
+            parametres: 1,
+            ..BORNES
+        };
+        assert!(!lire_borne(b"Content-Type: text/plain; name=a\n\nabc", &b).incomplet);
+        assert!(lire_borne(b"Content-Type: text/plain; name=a; name=b\n\nabc", &b).incomplet);
+        assert!(lire_borne(b"Content-Type: text/plain; name*2=b\n\nabc", &b).incomplet);
+    }
+
+    #[test]
+    fn decoupage_incomplet() {
+        let b = Bornes { frontiere: 1, ..BORNES };
+        let m = lire_borne(b"Content-Type: multipart/mixed; boundary=ab\n\n--ab\n\nabc\n--ab--", &b);
+        assert!(m.incomplet);
+        assert!(m.parties[0].contenu.starts_with(b"--ab"));
+        assert!(lire(b"Content-Type: multipart/mixed\n\nabc").incomplet);
+        assert!(lire(b"Content-Type: multipart/mixed; boundary=a\n\n--a\n\nabc").incomplet);
+        assert!(!lire_borne(b"Content-Type: multipart/mixed; boundary=a\n\n--a\n\nabc\n--a--", &b).incomplet);
+    }
 
     /// Chaque anomalie se dit dans les deux langues, le nom porté dedans, sans dépendre de l'interface.
     #[test]
@@ -1022,6 +1113,7 @@ mod tests {
             Anomalie::FrontiereRepetee,
             Anomalie::EncodageInconnu("x-uuencode".into()),
             Anomalie::Base64Abime,
+            Anomalie::ParametreIncomplet,
             Anomalie::EnteteEnDouble("content-type".into()),
             Anomalie::SansCorps,
         ] {
@@ -1112,12 +1204,12 @@ PGEgaHJlZj0iaHR0cHM6Ly9leGFtcGxlLmNvbSI+eDwvYT4=\r\n--b1--\r\nepilogue";
     #[test]
     fn parametres_rfc2231() {
         let b = &BORNES;
-        let (t, p) = parametres("attachment; filename*=UTF-8''facture%E2%80%AEfdp.exe", b);
+        let (t, p, _) = parametres("attachment; filename*=UTF-8''facture%E2%80%AEfdp.exe", b);
         assert_eq!(t, "attachment");
         assert_eq!(p, [("filename".to_string(), "facture\u{202e}fdp.exe".to_string())]);
-        let (_, p) = parametres("attachment; filename*0*=utf-8''r%C3%A9; filename*1=\"sum;é.pdf\"", b);
+        let (_, p, _) = parametres("attachment; filename*0*=utf-8''r%C3%A9; filename*1=\"sum;é.pdf\"", b);
         assert_eq!(p[0].1, "résum;é.pdf");
-        let (t, p) = parametres("Text/HTML; charset=\"ISO-8859-1\"; name=\"a \\\"b\\\".html\"", b);
+        let (t, p, _) = parametres("Text/HTML; charset=\"ISO-8859-1\"; name=\"a \\\"b\\\".html\"", b);
         assert_eq!(t, "text/html");
         assert_eq!(p[0], ("charset".into(), "ISO-8859-1".into()));
         assert_eq!(p[1].1, "a \"b\".html");

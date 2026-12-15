@@ -80,6 +80,11 @@ pub(crate) fn raison(r: &Raison) -> String {
         Raison::Illisible(quoi) => trf!("structure illisible ({quoi})", "unreadable structure ({quoi})"),
         Raison::Methode(m) => trf!("méthode de compression {m} non lue", "compression method {m} not read"),
         Raison::TropGros => tr!("trop gros", "too large").into(),
+        Raison::LimiteEntropiePe => tr!(
+            "limite de calcul de l'entropie des sections PE atteinte",
+            "PE section entropy calculation limit reached"
+        )
+        .into(),
         Raison::Profondeur => tr!("trop d'archives imbriquées", "too many nested archives").into(),
         Raison::TropDeParties => tr!("trop de parties", "too many parts").into(),
         Raison::Production => tr!("trop d'octets décompressés", "too many decompressed bytes").into(),
@@ -520,13 +525,8 @@ fn clamav_et_manques(mode: Mode) -> (Option<&'static Base>, Vec<String>) {
                 })
                 .collect(),
         ),
-        Err(raison) => (
-            None,
-            vec![trf!(
-                "{raison} : empreintes, YARA et heuristiques seulement",
-                "{raison}: fingerprints, YARA and heuristics only"
-            )],
-        ),
+        // Les autres sources ont leur propre bilan et peuvent aussi manquer.
+        Err(raison) => (None, vec![raison.to_string()]),
     }
 }
 
@@ -535,15 +535,22 @@ fn clamav_et_manques(mode: Mode) -> (Option<&'static Base>, Vec<String>) {
 /// dossiers se calculent une fois par minute (`Lieux`), pas à chaque fichier : une analyse complète en juge des
 /// centaines de milliers, et le dossier des téléchargements se lit dans un fichier ou le registre.
 fn lieu_de(chemin: &Path) -> Lieu {
-    type Garde = std::sync::Mutex<Option<(Instant, std::sync::Arc<Lieux>)>>;
-    static LIEUX: Garde = std::sync::Mutex::new(None);
+    static LIEUX: CacheLieux = std::sync::Mutex::new(None);
+    avec_lieux(&LIEUX, |l| l.de(chemin))
+}
+
+type CacheLieux = std::sync::Mutex<Option<(Instant, std::sync::Arc<Lieux>)>>;
+
+fn avec_lieux(cache: &CacheLieux, juger: impl FnOnce(&Lieux) -> Lieu) -> Lieu {
     let frais = |g: &Option<(Instant, std::sync::Arc<Lieux>)>| match g {
         Some((quand, l)) if quand.elapsed() < Duration::from_secs(60) => Some(std::sync::Arc::clone(l)),
         _ => None,
     };
-    let verrou = || LIEUX.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(l) = frais(&verrou()) {
-        return l.de(chemin);
+    let verrou = || cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // La garde temporaire d'un « if let » vivrait jusque dans le jugement du chemin.
+    let en_cache = frais(&verrou());
+    if let Some(l) = en_cache {
+        return juger(&l);
     }
     // Calculé hors du verrou : un dossier sur un partage réseau muet ne fait attendre que ce fil, pas tous.
     let l = std::sync::Arc::new(Lieux::nouveaux(
@@ -552,7 +559,7 @@ fn lieu_de(chemin: &Path) -> Lieu {
         &crate::socle::maison_du_compte(),
     ));
     *verrou() = Some((Instant::now(), std::sync::Arc::clone(&l)));
-    l.de(chemin)
+    juger(&l)
 }
 
 /// Les dossiers temporaires du compte : celui du processus (`temp_dir`, qui lit TMP sous Windows, TMPDIR ailleurs),
@@ -984,6 +991,32 @@ mod tests {
     use super::*;
     use crate::protection::heuristiques::corpus;
 
+    #[test]
+    fn cache_libre_pendant_le_jugement_du_chemin() {
+        let lieux = std::sync::Arc::new(Lieux {
+            telechargements: vec![],
+            temporaires: vec![],
+            maisons: vec![],
+        });
+        let cache = CacheLieux::new(Some((Instant::now(), lieux.clone())));
+        let lieu = avec_lieux(&cache, |l| {
+            assert!(std::ptr::eq(l, lieux.as_ref()));
+            assert!(cache.try_lock().is_ok(), "verrou gardé pendant le jugement");
+            Lieu::Ordinaire
+        });
+        assert_eq!(lieu, Lieu::Ordinaire);
+    }
+
+    #[test]
+    fn la_reserve_clamav_ne_promet_aucune_autre_source() {
+        for mode in [Mode::Complete, Mode::Empreintes] {
+            let Err(raison) = base_clamav(mode) else { panic!() };
+            let (base, reserves) = clamav_et_manques(mode);
+            assert!(base.is_none());
+            assert_eq!(reserves, [raison]);
+        }
+    }
+
     fn essai() -> Regles {
         let r = Regles::compiler(
             r##"rule Programme { strings: $a = "#!/bin/sh" $b = "vanguard-essai-moteur" condition: $a at 0 and $b }
@@ -1255,7 +1288,15 @@ mod tests {
                     "{nom} : {:?}",
                     r.indices
                 );
-                if nom != "rapport.doc" {
+                if nom == "rapport.doc" {
+                    let motif = raison(&Raison::PcodeNonLu);
+                    assert!(
+                        matches!(r.verdict(), Verdict::NonVerifie(raisons)
+                        if raisons.iter().any(|m| m.ends_with(&motif))),
+                        "{:?}",
+                        r.verdict()
+                    );
+                } else {
                     assert_eq!(r.verdict(), Verdict::Sain, "{nom}");
                 }
             }
@@ -1649,6 +1690,7 @@ mod tests {
             Raison::Illisible("en-tête"),
             Raison::Methode(14),
             Raison::TropGros,
+            Raison::LimiteEntropiePe,
             Raison::Profondeur,
             Raison::TropDeParties,
             Raison::Production,

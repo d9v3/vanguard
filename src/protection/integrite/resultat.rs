@@ -8,7 +8,7 @@
 
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
-use super::{CAT, Ecarts, Etat, Expliques, Reference, comparer, douteuse, niveau_du_changement};
+use super::{CAT, Ecarts, Etat, Expliques, Reference, comparer_lecture, douteuse, niveau_du_changement};
 use crate::machine::{Constat, alerte, impossible_par, ok};
 use crate::modele::resultat::{Couverture, Resultat, nom_pour_cle, nom_sans_piege};
 use crate::modele::{Objet, Raison};
@@ -103,7 +103,9 @@ fn juger_selon(
     let (actuel, dossiers_illisibles) = lire();
     let mut non_verifies = Vec::new();
     // Comparés par leur contenu : les seuls qui comptent comme vérifiés.
-    let lus = actuel.values().filter(|h| super::lu_en_entier(h)).count();
+    let e = comparer_lecture(&reference, &actuel, &dossiers_illisibles);
+    let lus = e.compares;
+    non_verifies.extend(super::changement_de_methode(&e, &dossiers_illisibles));
     let speciaux = actuel.values().filter(|h| h.starts_with("special:")).count();
     // Un lien dont la cible ne s'examine pas : seule sa cible écrite est comparée, ni taille ni date.
     let liens = actuel.values().filter(|h| h.starts_with("meta:lien:")).count();
@@ -155,6 +157,14 @@ fn juger_selon(
             );
             continue;
         }
+        if actuel.contains_key(d) || std::fs::symlink_metadata(super::chemin_de(d)).is_ok_and(|m| !m.is_dir()) {
+            non_verifies.push(trf!(
+                "entrée non lue en entier, contenu non vérifié pour {}",
+                "entry not read in full, content unverified for {}",
+                nom_sans_piege(d, 120)
+            ));
+            continue;
+        }
         // La cause revue une fois par dossier, comme au bilan (`super::partie_non_lue_selon`).
         non_verifies.push(match refus(d, true) {
             super::Refus::Droits | super::Refus::NonExaminable => trf!(
@@ -188,7 +198,9 @@ fn juger_selon(
             .to_string(),
         );
     }
-    let e = comparer(&reference, &actuel);
+    if lus == 0 && e.vide() && non_verifies.is_empty() {
+        non_verifies.push(tr!("Aucun contenu à comparer.", "No file content to compare.").into());
+    }
     let raisons = if e.vide() {
         Expliques::new()
     } else {
@@ -196,9 +208,14 @@ fn juger_selon(
     };
     let mut constats: Vec<Constat> = Vec::new();
     let changes = e
-        .modifies
+        .pertes
         .iter()
-        .map(|f| (f, tr!("modifié depuis la référence", "modified since the reference")))
+        .map(|f| (f, tr!("contenu devenu illisible", "content became unreadable")))
+        .chain(
+            e.modifies
+                .iter()
+                .map(|f| (f, tr!("modifié depuis la référence", "modified since the reference"))),
+        )
         .chain(
             e.ajoutes
                 .iter()
@@ -244,7 +261,12 @@ fn juger_selon(
             ),
         ));
     }
-    if !e.vide() {
+    if !e.pertes.is_empty() {
+        constats.push(alerte(CAT, Niveau::Info, tr!(
+            "Vérifiez les droits des fichiers ou dossiers devenus illisibles. Leur contenu ne peut plus être comparé.",
+            "Check access to files or folders that became unreadable. Their contents can no longer be compared."
+        )));
+    } else if !e.vide() {
         // La phrase d'ensemble, du même cas que le bilan et « vanguard integrite » (`super::ensemble`).
         let dont = super::dont_nouvellement_suivis(&e)
             .map_or_default(|d| trf!("{} changement(s), {d}", "{} change(s), {d}", e.total()));
@@ -273,9 +295,7 @@ fn juger_selon(
             }
         };
         constats.push(alerte(CAT, Niveau::Info, message));
-    } else if lus > 0
-        && (!par_date.is_empty() || speciaux > 0 || liens > 0 || liens_d_avant > 0 || !dossiers_illisibles.is_empty())
-    {
+    } else if lus > 0 && !non_verifies.is_empty() {
         // Une partie n'est pas lue en entier (dite dans la couverture) : seuls les fichiers lus sont comptés, comme au
         // bilan et à la commande.
         constats.push(ok(
@@ -291,7 +311,7 @@ fn juger_selon(
             trf!(
                 "{} fichiers critiques identiques à la référence.",
                 "{} critical files identical to the reference.",
-                actuel.len()
+                lus
             ),
         ));
     }
@@ -547,5 +567,124 @@ mod tests {
         let r = super::super::examiner_dans(&dossier, || (etat(&[("/etc/hosts", "b3:ff")]), vec![]), debut());
         assert_eq!(r.verdict(), "probleme");
         assert_eq!(std::fs::read(dossier.join(crate::sceau::INTEGRITE)).unwrap(), avant);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dossier_suivi_sans_lecture_ou_sans_traversee() {
+        use std::os::unix::fs::PermissionsExt;
+        let racine = crate::essais::Jetable::nouveau("integrite-droits-dossier");
+        let d = racine.join("d");
+        std::fs::create_dir(&d).unwrap();
+        let f = d.join("service");
+        std::fs::write(&f, b"avant").unwrap();
+        let lire = || super::super::relever(std::slice::from_ref(&d));
+        let (avant, erreurs) = lire();
+        assert!(erreurs.is_empty() && avant.len() == 1);
+        for (mode, attendu) in [(0o000, &d), (0o600, &f)] {
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(mode)).unwrap();
+            let lecture = lire();
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+            if lecture.1.is_empty() && lecture.0 == avant {
+                return crate::essais::saute("le compte lit même sans les droits du dossier");
+            }
+            assert_eq!(lecture.1, [attendu.display().to_string()]);
+            let r = resultat(
+                Reference::Valable(avant.clone()),
+                || lecture,
+                super::super::sans_explication,
+                debut(),
+            );
+            assert_eq!(r.verdict(), "probleme");
+            assert_eq!(r.couverture.verifies, 0);
+            assert_eq!(r.couverture.non_verifies.len(), 1);
+            assert!(r.constats.iter().any(|c| c.niveau == Some(Niveau::Moyen)
+                && c.message.contains(&attendu.display().to_string())
+                && c.message.contains(tr!("illisible", "unreadable"))));
+        }
+    }
+
+    #[test]
+    fn illisible_avec_et_sans_reference_du_chemin() {
+        for nom in ["D", "D/a"] {
+            let r = resultat(
+                Reference::Valable(etat(&[("D/a", "b3:aa")])),
+                || (Etat::new(), vec![nom.into()]),
+                super::super::sans_explication,
+                debut(),
+            );
+            assert_eq!(r.verdict(), "probleme");
+            assert_eq!(r.couverture.verifies, 0);
+            assert_eq!(r.couverture.non_verifies.len(), 1);
+            let alertes: Vec<_> = r.constats.iter().filter(|c| c.niveau == Some(Niveau::Moyen)).collect();
+            assert_eq!(alertes.len(), 1);
+            assert!(alertes[0].message.contains(nom) && alertes[0].message.contains(tr!("illisible", "unreadable")));
+            assert_eq!(alertes[0].objet, Some(format!("fichier:{nom}")));
+        }
+        let e = etat(&[("D2/a", "b3:aa")]);
+        let r = resultat(
+            Reference::Valable(e.clone()),
+            || (e, vec!["D".into()]),
+            super::super::sans_explication,
+            debut(),
+        );
+        assert_eq!(r.verdict(), "non-verifie");
+        assert_eq!(r.couverture.verifies, 1);
+        assert!(!r.constats.iter().any(|c| c.niveau == Some(Niveau::Moyen)));
+    }
+
+    #[test]
+    fn dossier_refuse_et_ancien_enfant() {
+        let reference = etat(&[("D/a", "b3:aa"), ("D2/b", "b3:bb")]);
+        let r = resultat(
+            Reference::Valable(reference),
+            || (Etat::new(), vec!["D".into()]),
+            super::super::sans_explication,
+            debut(),
+        );
+        assert_eq!(r.verdict(), "probleme");
+        assert!(!r.constats.iter().any(|c| c.message.contains("D/a")));
+        assert!(r.constats.iter().any(|c| c.message.contains("D2/b")));
+    }
+
+    #[test]
+    fn identiques_seulement_par_contenu() {
+        let e = etat(&[("a", "b3:aa"), ("b", "meta:1:1")]);
+        let r = resultat(
+            Reference::Valable(e.clone()),
+            || (e, vec![]),
+            super::super::sans_explication,
+            debut(),
+        );
+        assert_eq!(r.couverture.verifies, 1);
+        assert!(r.constats.iter().any(|c| c.message.starts_with("1 ")));
+    }
+
+    #[test]
+    fn changement_de_methode_seul() {
+        for (avant, apres) in [("b3:aa", "meta:1:1"), ("meta:1:1", "b3:aa")] {
+            let r = resultat(
+                Reference::Valable(etat(&[("a", avant)])),
+                || (etat(&[("a", apres)]), vec![]),
+                super::super::sans_explication,
+                debut(),
+            );
+            assert_eq!(r.couverture.verifies, 0);
+            if avant.starts_with("b3:") {
+                assert_eq!(r.verdict(), "probleme");
+                assert!(r.constats.iter().any(|c| c.niveau == Some(Niveau::Moyen)
+                    && c.objet.as_deref() == Some("fichier:a")
+                    && c.message.contains("illisible")));
+            } else {
+                assert_eq!(r.verdict(), "non-verifie");
+                assert_eq!(r.constats, Vec::<crate::modele::resultat::ConstatEcrit>::new());
+            }
+            assert!(
+                r.couverture
+                    .non_verifies
+                    .iter()
+                    .any(|m| m.contains("Méthode de lecture"))
+            );
+        }
     }
 }

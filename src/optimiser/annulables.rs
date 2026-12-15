@@ -436,57 +436,69 @@ fn apres_application_dans(issues: &[(String, bool)], dossier: &Path) {
 /// Après une pose refusée (`machine::appliquer`) : la note `id` ne garde que les valeurs de `gestes`, celles que
 /// Vanguard a posées sans pouvoir les remettre ; sans aucune, elle part. Une annulation ne naît que de ce que Vanguard a
 /// réellement posé : elle ne « remet » jamais une valeur qu'un autre a changée (campagne B, P-2).
-pub(crate) fn garder_seulement(id: &str, gestes: &[String]) {
-    garder_seulement_dans(id, gestes, &crate::reseau::dossier_local());
+pub(crate) fn garder_seulement(id: &str, gestes: &[String]) -> bool {
+    garder_seulement_dans(id, gestes, &crate::reseau::dossier_local())
 }
 
-fn garder_seulement_dans(id: &str, gestes: &[String], dossier: &Path) {
+/// Relire le fichier scellé sous le même verrou. Une écriture dont le résultat
+/// ne se vérifie pas ne permet pas d'annoncer que la note a été retirée.
+fn retrait_enregistre(h: &Historique, dossier: &Path) -> bool {
+    sauver_dans(h, dossier)
+        && super::lire_dans(dossier).is_some_and(|(relu, adopte)| !adopte && relu.reglages == h.reglages)
+}
+
+fn garder_seulement_dans(id: &str, gestes: &[String], dossier: &Path) -> bool {
     let Some(_notes) = tenir_les_notes(dossier) else {
-        return;
+        return false;
     };
-    let mut h = charger_dans(dossier);
+    let Some((mut h, _)) = super::lire_dans(dossier) else {
+        return false;
+    };
     let Some(a) = h.reglages.get_mut(id) else {
-        return;
+        return gestes.is_empty();
     };
-    if a.gestes.len() == a.valeurs.len() {
-        let (g, v): (Vec<String>, Vec<Valeur>) = std::mem::take(&mut a.gestes)
-            .into_iter()
-            .zip(std::mem::take(&mut a.valeurs))
-            .filter(|(g, _)| gestes.contains(g))
-            .unzip();
-        a.gestes = g;
-        a.valeurs = v;
-        a.identites.retain(|g, _| gestes.contains(g));
-    } else {
-        // Une forme inattendue : rien n'y est gardé à moitié.
-        a.valeurs.clear();
+    if a.gestes.len() != a.valeurs.len() || !gestes.iter().all(|g| a.gestes.contains(g)) {
+        return false;
     }
+    let (g, v) = std::mem::take(&mut a.gestes)
+        .into_iter()
+        .zip(std::mem::take(&mut a.valeurs))
+        .filter(|(g, _)| gestes.contains(g))
+        .unzip();
+    a.gestes = g;
+    a.valeurs = v;
+    a.identites.retain(|g, _| gestes.contains(g));
     if a.valeurs.is_empty() {
         h.reglages.remove(id);
     }
-    sauver_dans(&h, dossier);
+    retrait_enregistre(&h, dossier)
 }
 
 /// Oublie ces notes sans rien défaire : la correction est faite, mais l'enfant l'a dite non annulable (le dernier
 /// élévateur retiré) ; « Tout remettre » ne doit plus la proposer.
 #[cfg(not(windows))]
-pub(crate) fn oublier(ids: &[String]) {
-    if !ids.is_empty() {
-        oublier_dans(ids, &crate::reseau::dossier_local());
+pub(crate) fn oublier(ids: &[String]) -> bool {
+    let ok = ids.is_empty() || oublier_dans(ids, &crate::reseau::dossier_local());
+    if !ok {
+        tre!(
+            "Attention : retrait des notes non confirmé. Des changements peuvent encore apparaître dans « Tout remettre ».",
+            "Warning: note removal unconfirmed. Changes may still appear in “Put everything back”."
+        );
     }
+    ok
 }
 
 #[cfg(any(not(windows), test))]
-fn oublier_dans(ids: &[String], dossier: &Path) {
+fn oublier_dans(ids: &[String], dossier: &Path) -> bool {
     let Some(_notes) = tenir_les_notes(dossier) else {
-        return;
+        return false;
     };
-    let mut h = charger_dans(dossier);
+    let Some((mut h, _)) = super::lire_dans(dossier) else {
+        return false;
+    };
     let avant = h.reglages.len();
     h.reglages.retain(|id, _| !ids.contains(id));
-    if h.reglages.len() != avant {
-        sauver_dans(&h, dossier);
-    }
+    h.reglages.len() == avant || retrait_enregistre(&h, dossier)
 }
 
 /// Une note hors du catalogue (correction du bilan, réglage pour jouer) : rebâtie d'après ses gestes.
@@ -737,7 +749,7 @@ pub(crate) enum Issue {
     PasRevenu(Vec<String>),
     /// Pas tenté : pourquoi.
     Refuse(String),
-    /// Plus de note (déjà annulé) : rien à faire.
+    /// Aucune note dans un historique lisible. Rien à faire.
     Absent,
 }
 
@@ -781,7 +793,17 @@ pub(super) fn defaire_dans(
         let issues = ids.iter().map(|id| (id.clone(), Issue::Refuse(refus.into()))).collect();
         return (issues, vec![false; en_plus.len()]);
     };
-    let mut h = charger_dans(dossier);
+    // On annule uniquement des notes déjà enregistrées. Une migration du menu n'est
+    // pas une preuve de ce qui avait été confirmé.
+    let Some((mut h, _)) = super::lire_dans(dossier) else {
+        let refus = tr!(
+            "historique des réglages indisponible ou non vérifié",
+            "settings history unavailable or unverified"
+        );
+        let issues = ids.iter().map(|id| (id.clone(), Issue::Refuse(refus.into()))).collect();
+        return (issues, vec![false; en_plus.len()]);
+    };
+    retirer_protections(&mut h, dossier, false);
     let tous = notes_rebaties(&h);
     let au_demarrage = super::demarrage::ListeDuJour::new();
     let mut issues: Vec<(String, Option<Issue>)> = Vec::with_capacity(ids.len());
@@ -790,6 +812,21 @@ pub(super) fn defaire_dans(
     for id in ids {
         if !h.reglages.contains_key(id) {
             issues.push((id.clone(), Some(Issue::Absent)));
+            continue;
+        }
+        // Depuis l'aperçu, une autre session a pu noter une correction de la même cible.
+        // « Tout remettre » traite déjà les plus récentes en premier, sauf en cas de refus.
+        if plus_recente_sur_le_meme(&h, id, &|autre| !choisis.iter().any(|r| r.id == autre)).is_some() {
+            issues.push((
+                id.clone(),
+                Some(Issue::Refuse(
+                    tr!(
+                        "une note plus récente touche la même cible. Revoyez les changements et annulez-la d'abord",
+                        "a newer note affects the same item. Review the changes and undo it first"
+                    )
+                    .into(),
+                )),
+            ));
             continue;
         }
         let refus = |fr: &str, en: &str| Some(Issue::Refuse(if crate::langue::anglais() { en } else { fr }.into()));
@@ -1068,42 +1105,52 @@ fn convertie(id: &str, a: &crate::gaming::NoteDAvant) -> Option<Vec<(Geste, Opti
 /// est marquée dans reglages.json, scellé, même sans jeux.json : Vanguard n'écrit plus ce fichier, et un jeux.json
 /// posé ensuite par un autre programme ne doit pas devenir une note scellée, remise en administrateur.
 pub(super) fn reprendre_jeux(h: &mut Historique, dossier: &Path) {
+    // Une lecture ou une copie impossible ne vaut pas une absence. Ne sceller
+    // aucune reprise et surtout ne pas retirer le fichier dans ce cas.
+    let Ok(notes) = crate::gaming::notes_d_avant(dossier) else {
+        return;
+    };
     if h.jeux_repris {
-        // Ce qui n'a pas pu se reprendre reste dans jeux.json sans rien dire de plus ; une note qui se reprendrait
-        // n'y était pas à la reprise : elle vient d'ailleurs.
-        let revenue = crate::gaming::notes_d_avant(dossier)
-            .is_some_and(|n| n.reglages.iter().any(|(id, a)| convertie(id, a).is_some()));
-        if revenue {
+        if notes.is_some_and(|n| n.reglages.iter().any(|(id, a)| convertie(id, a).is_some())) {
             tre!(
-                "Attention : jeux.json a des notes de réglages pour jouer apparues après leur reprise : Vanguard n'écrit plus ce fichier. Elles ne sont ni reprises ni remises.",
-                "Warning: jeux.json has gaming setting notes that appeared after they were taken over: Vanguard no longer writes this file. They are neither taken over nor put back."
+                "Des notes de réglages pour jouer restent dans jeux.json après la reprise. Vanguard ne les reprend plus et ne les remet pas.",
+                "Some gaming notes remain in jeux.json after migration. Vanguard will neither import nor restore them."
             );
         }
         return;
     }
-    let anciennes = crate::gaming::notes_d_avant(dossier).unwrap_or_default();
+    // Ne montrer les notes reprises et leur marque qu'après l'écriture scellée.
+    let mut apres = Historique {
+        reglages: h.reglages.clone(),
+        jeux_repris: true,
+        protections: h.protections.clone(),
+    };
     let mut reste = crate::gaming::NotesDAvant::default();
-    for (id, a) in anciennes.reglages {
-        match convertie(&id, &a) {
-            Some(l) => {
-                h.reglages.entry(format!("{JEUX}{id}")).or_insert_with(|| Avant {
-                    // Venus de jeux.json, jamais scellé : sans séquence d'échappement qui cacherait les lignes
-                    // suivantes à l'écran.
-                    date: crate::ui::affichable(&a.date),
-                    valeurs: l.iter().map(|(_, v)| v.clone()).collect(),
-                    titre: Some(crate::ui::affichable(&a.titre)),
-                    gestes: l.into_iter().map(|(g, _)| g.0).collect(),
-                    identites: std::collections::BTreeMap::default(),
-                });
-            }
-            None => {
-                reste.reglages.insert(id, a);
-            }
+    let present = notes.is_some();
+    for (id, a) in notes.unwrap_or_default().reglages {
+        if let Some(l) = convertie(&id, &a)
+            && let std::collections::btree_map::Entry::Vacant(place) = apres.reglages.entry(format!("{JEUX}{id}"))
+        {
+            place.insert(Avant {
+                // Un titre venu de jeux.json ne doit pas cacher les lignes suivantes à l'écran.
+                date: crate::ui::affichable(&a.date),
+                valeurs: l.iter().map(|(_, v)| v.clone()).collect(),
+                titre: Some(crate::ui::affichable(&a.titre)),
+                gestes: l.into_iter().map(|(g, _)| g.0).collect(),
+                identites: std::collections::BTreeMap::default(),
+            });
+        } else {
+            // Une note déjà scellée sous le même nom a priorité. L'ancienne
+            // n'a pas été reprise et doit rester récupérable.
+            reste.reglages.insert(id, a);
         }
     }
     // Les notes reprises ne quittent jeux.json qu'une fois enregistrées, scellées, dans reglages.json, avec la marque.
-    h.jeux_repris = true;
-    if !sauver_dans(h, dossier) {
+    if !sauver_dans(&apres, dossier) {
+        return;
+    }
+    *h = apres;
+    if !present {
         return;
     }
     if !reste.reglages.is_empty() {
@@ -1273,6 +1320,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dossier);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nouvelle_note_pendant_la_question_impose_un_nouvel_apercu() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::essais::Jetable::nouveau("deux-sessions");
+        let f = d.join("exemple");
+        std::fs::write(&f, "alice").unwrap();
+        let changer = |mode| std::fs::set_permissions(&f, std::fs::Permissions::from_mode(mode)).unwrap();
+        let gestes = [Geste::droits(&f).unwrap()];
+        changer(0o644);
+        let a = relever("bilan:a".into(), "Premier réglage", &gestes).unwrap();
+        assert!(noter_dans(&[&a], &d));
+        changer(0o640);
+        let apercu = charger_dans(&d);
+        assert_eq!(plus_recente_sur_le_meme(&apercu, &a.id, &|_| true), None);
+        let b = relever("bilan:b".into(), "Deuxième réglage", &gestes).unwrap();
+        assert!(noter_dans(&[&b], &d));
+        changer(0o600);
+        let (issues, _) = defaire_dans(std::slice::from_ref(&a.id), &[], false, &d);
+        assert!(matches!(&issues[..], [(_, Issue::Refuse(_))]), "{issues:?}");
+        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(charger_dans(&d).reglages.len(), 2);
+        let (issues, _) = defaire_dans(&[b.id.clone(), a.id.clone()], &[], false, &d);
+        assert_eq!(issues, [(b.id, Issue::Revenu), (a.id, Issue::Revenu)]);
+        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o644);
+    }
+
+    #[test]
+    fn verrou_indisponible_aucun_retrait_confirme() {
+        let d = crate::essais::Jetable::nouveau("notes-verrou");
+        let a = note("bilan:a", "2026-11-11", &["ntp"], &[Some("yes")]);
+        assert!(sauver_dans(&historique(vec![a]), &d));
+        std::fs::create_dir(d.join(super::super::VERROU_NOTES)).unwrap();
+        assert!(!garder_seulement_dans("bilan:a", &[], &d));
+        assert!(!oublier_dans(&["bilan:a".into()], &d));
+        assert!(super::super::lire_dans(&d).unwrap().0.reglages.contains_key("bilan:a"));
+    }
+
+    #[test]
+    fn oubli_refuse_si_l_historique_ne_se_lit_pas() {
+        let d = crate::essais::Jetable::nouveau("notes-illisibles");
+        std::fs::create_dir(d.join(crate::sceau::REGLAGES)).unwrap();
+        assert!(!oublier_dans(&["bilan:a".into()], &d));
+        assert!(!garder_seulement_dans("bilan:a", &[], &d));
+        assert!(d.join(crate::sceau::REGLAGES).is_dir());
+    }
+
+    #[test]
+    fn ecriture_des_notes_refusee_aucun_retrait_confirme() {
+        let d = crate::essais::Jetable::nouveau("notes-sauvegarde");
+        let a = note("bilan:a", "2026-11-11", &["ntp", "module|ntsync"], &[Some("yes"), None]);
+        let h = historique(vec![a]);
+        assert!(sauver_dans(&h, &d));
+        let verrou = d.join("sceaux.verrou");
+        std::fs::remove_file(&verrou).unwrap();
+        std::fs::create_dir(&verrou).unwrap();
+        let garder = garder_seulement_dans("bilan:a", &["ntp".into()], &d);
+        let oublier = oublier_dans(&["bilan:a".into()], &d);
+        assert_eq!(super::super::lire_dans(&d).unwrap().0.reglages, h.reglages);
+        assert_eq!((garder, oublier), (false, false));
+    }
+
     /// Une note oubliée (geste dit non annulable par l'enfant) quitte l'historique scellé ; les autres restent.
     #[test]
     fn oublier_ne_retire_que_les_notes_nommees() {
@@ -1285,7 +1394,7 @@ mod tests {
         );
         let b = note("bilan:b", "2026-11-06", &["droits|/home/alice/.netrc"], &[Some("0644")]);
         assert!(sauver_dans(&historique(vec![a, b.clone()]), &d));
-        oublier_dans(&["bilan:a".to_string(), "bilan:absente".to_string()], &d);
+        assert!(oublier_dans(&["bilan:a".to_string(), "bilan:absente".to_string()], &d));
         let relu = charger_dans(&d);
         assert!(!relu.reglages.contains_key("bilan:a"));
         assert_eq!(relu.reglages.get("bilan:b"), Some(&b.1));
@@ -1322,13 +1431,13 @@ mod tests {
         let a = note("bilan:a", "2026-11-11", &[netrc, cle], &[Some("0644"), Some("0640")]);
         let b = note("bilan:b", "2026-11-11", &[netrc], &[Some("0644")]);
         assert!(sauver_dans(&historique(vec![a, b.clone()]), &d));
-        garder_seulement_dans("bilan:a", &[cle.to_string()], &d);
+        assert!(garder_seulement_dans("bilan:a", &[cle.to_string()], &d));
         let relu = charger_dans(&d);
         let gardee = relu.reglages.get("bilan:a").expect("note partie");
         assert_eq!(gardee.gestes, [cle.to_string()]);
         assert_eq!(gardee.valeurs.len(), 1);
         assert_eq!(relu.reglages.get("bilan:b"), Some(&b.1));
-        garder_seulement_dans("bilan:a", &[], &d);
+        assert!(garder_seulement_dans("bilan:a", &[], &d));
         let relu = charger_dans(&d);
         assert!(!relu.reglages.contains_key("bilan:a"));
         assert_eq!(relu.reglages.get("bilan:b"), Some(&b.1));
@@ -1615,7 +1724,7 @@ mod tests {
             .replace("0600", "0666");
         std::fs::write(d.join(crate::sceau::REGLAGES), texte).unwrap();
         let (issues, _) = defaire_dans(std::slice::from_ref(&r.id), &[], false, &d);
-        assert_eq!(issues, [(r.id.clone(), Issue::Absent)]);
+        assert!(matches!(&issues[..], [(_, Issue::Refuse(_))]), "{issues:?}");
         assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o7777, 0o600);
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -1660,7 +1769,7 @@ mod tests {
             crate::sceau::Lecture::Adopte(_)
         ));
         let (issues, _) = defaire_dans(&["bilan:1".into()], &[], false, &d);
-        assert_eq!(issues, [("bilan:1".to_string(), Issue::Absent)]);
+        assert!(matches!(&issues[..], [(_, Issue::Refuse(_))]), "{issues:?}");
         assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o7777, 0o600);
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -1690,7 +1799,8 @@ mod tests {
     fn historique_sans_sceaux_ni_rejoue_ni_recopie() {
         let d = dossier("sans-sceaux-085");
         let h = historique(vec![note("telemetrie", "2025-06-01 10:00", &[], &[Some("1")])]);
-        std::fs::write(d.join(crate::sceau::REGLAGES), serde_json::to_string(&h).unwrap()).unwrap();
+        let octets = serde_json::to_vec(&h).unwrap();
+        std::fs::write(d.join(crate::sceau::REGLAGES), &octets).unwrap();
         assert!(!d.join("sceaux.json").exists());
         let copies = || {
             std::fs::read_dir(&d)
@@ -1705,7 +1815,11 @@ mod tests {
         assert!(charger_dans(&d).reglages.is_empty());
         assert_eq!(copies(), 1);
         // Déjà dite dans ce processus : plus un mot.
-        assert!(super::super::mettre_de_cote(&d.join(crate::sceau::REGLAGES), "adopte").is_none());
+        assert!(
+            super::super::mettre_de_cote(&d.join(crate::sceau::REGLAGES), "adopte", &octets)
+                .unwrap()
+                .is_none()
+        );
         // Un autre contenu a sa propre copie (falsifié : le premier contenu est désormais celui du sceau).
         std::fs::write(d.join(crate::sceau::REGLAGES), "{}").unwrap();
         assert!(charger_dans(&d).reglages.is_empty());
@@ -1907,6 +2021,87 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&copie).unwrap(), contenu);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(target_os = "linux")]
+    const ANCIEN_JEU: &str = r#"{"reglages":{"max_map_count":{"titre":"Jeu","date":"2026-10-20 21:00","valeurs":[["vm.max_map_count","65530"]]}}}"#;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reprise_jeux_attend_ecriture_scellee() {
+        let d = crate::essais::Jetable::nouveau("jeux-interrompu");
+        let chemin = d.join("jeux.json");
+        std::fs::write(&chemin, ANCIEN_JEU).unwrap();
+        let mut h = Historique::default();
+        crate::sceau::coupe_a_pour("ecrire:avant-fichier", crate::sceau::REGLAGES, || {
+            reprendre_jeux(&mut h, &d);
+        });
+        assert_eq!(std::fs::read(&chemin).unwrap(), ANCIEN_JEU.as_bytes());
+        assert!(!h.jeux_repris && h.reglages.is_empty());
+        reprendre_jeux(&mut h, &d);
+        assert!(h.jeux_repris && h.reglages.contains_key("jeux:max_map_count"));
+        assert!(!chemin.exists());
+        assert_eq!(charger_dans(&d).reglages, h.reglages);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reprise_jeux_illisible_puis_lisible() {
+        let d = crate::essais::Jetable::nouveau("jeux-illisible");
+        let chemin = d.join("jeux.json");
+        std::fs::write(&chemin, b"\xff").unwrap();
+        let h = charger_dans(&d);
+        assert_eq!(std::fs::read(&chemin).unwrap(), b"\xff");
+        assert!(!h.jeux_repris && h.reglages.is_empty());
+        std::fs::write(&chemin, ANCIEN_JEU).unwrap();
+        let relu = charger_dans(&d);
+        assert!(relu.jeux_repris && relu.reglages.contains_key("jeux:max_map_count"));
+        assert!(!chemin.exists());
+        assert_eq!(charger_dans(&d).reglages, relu.reglages);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reprise_jeux_sans_droit_de_copie() {
+        use std::os::unix::fs::PermissionsExt;
+        if crate::socle::euid() == 0 {
+            return crate::essais::saute("root peut écrire dans un dossier sans droit d’écriture");
+        }
+        let d = crate::essais::Jetable::nouveau("jeux-copie");
+        let chemin = d.join("jeux.json");
+        std::fs::write(&chemin, "{").unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert_eq!(
+            std::fs::write(d.join("temoin"), "x").unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert!(crate::gaming::notes_d_avant(&d).is_err());
+        let mut h = Historique::default();
+        reprendre_jeux(&mut h, &d);
+        assert_eq!(std::fs::read(&chemin).unwrap(), b"{");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        assert!(!h.jeux_repris);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reprise_jeux_conserve_deux_notes_du_meme_nom() {
+        let d = crate::essais::Jetable::nouveau("jeux-collision");
+        let chemin = d.join("jeux.json");
+        std::fs::write(&chemin, ANCIEN_JEU).unwrap();
+        let mut h = historique(vec![note(
+            "jeux:max_map_count",
+            "2026-11-01",
+            &["sysctl|vm/max_map_count"],
+            &[Some("70000")],
+        )]);
+        let courante = h.reglages.clone();
+        reprendre_jeux(&mut h, &d);
+        assert!(h.jeux_repris);
+        assert_eq!(h.reglages, courante);
+        assert!(chemin.is_file());
+        let anciennes: crate::gaming::NotesDAvant = serde_json::from_slice(&std::fs::read(&chemin).unwrap()).unwrap();
+        assert_eq!(anciennes, serde_json::from_str(ANCIEN_JEU).unwrap());
     }
 
     /// Les notes de Gaming d'avant (jeux.json) sont reprises une fois dans reglages.json, scellé, sans en perdre :

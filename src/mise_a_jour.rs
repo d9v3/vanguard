@@ -201,12 +201,10 @@ fn lire_octets(chemin: &Path, max: u64) -> Result<Vec<u8>, String> {
 }
 
 fn lire_programme(chemin: &Path, max: u64) -> Lu {
-    if std::fs::symlink_metadata(chemin).is_err() {
-        return Lu::Absent;
-    }
-    match lire_octets(chemin, max) {
-        Err(e) => Lu::Illisible(e),
-        Ok(octets) => version_gravee(&octets).map_or(Lu::Ancien, Lu::Version),
+    match lire_copie(chemin, max) {
+        Present::Absent => Lu::Absent,
+        Present::Illisible(e) => Lu::Illisible(e),
+        Present::Lu(octets) => version_gravee(&octets).map_or(Lu::Ancien, Lu::Version),
     }
 }
 
@@ -292,12 +290,13 @@ impl Memoire {
     fn lire(&self, empreinte: Empreinte, calcul: impl FnOnce() -> Etat) -> Etat {
         let mut garde = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((e, etat)) = garde.as_ref()
+            && empreinte.is_some()
             && *e == empreinte
         {
             return etat.clone();
         }
         let etat = calcul();
-        *garde = Some((empreinte, etat.clone()));
+        *garde = (!matches!(etat, Etat::Illisible(_))).then(|| (empreinte, etat.clone()));
         etat
     }
 }
@@ -423,7 +422,8 @@ fn cibles_github() -> Vec<PathBuf> {
     }
     let copie = copie_de_cet_ordinateur();
     let mut cibles = Vec::new();
-    if std::fs::symlink_metadata(&copie).is_ok() {
+    // Une erreur d’accès doit atteindre le jugement des cibles.
+    if !absente(&copie) {
         cibles.push(copie.clone());
     }
     if let Some(exe) = programme() {
@@ -771,7 +771,10 @@ fn installer(
     } else {
         // Posée par Vanguard : chaque tâche qui la lance garde un sceau juste (`programmes_poses`), sans quoi le bilan
         // la dirait remplacée hors de Vanguard.
-        let touchees = crate::programmes_poses::copie_posee_ici(registre, cible, octets, ici);
+        // Même si le registre a refusé l'écriture (déjà signalée au journal),
+        // la copie a changé sur disque et le veilleur doit la reprendre.
+        let touchees = crate::programmes_poses::copie_posee_ici(registre, cible, octets, ici)
+            .unwrap_or_else(|concernees| concernees);
         // Le veilleur tourne sans s'arrêter : relancé, il prend la copie posée au lieu de garder l'ancienne en mémoire,
         // que plus rien sur le disque ne reconnaît.
         // Son unité suffit à le dire : posé par une version d'avant, rien n'est encore noté pour lui.
@@ -886,8 +889,8 @@ fn nom_occupe(chemin: &Path) -> String {
 /// l'abri d'abord (« retirez-le » seul ferait perdre cette copie).
 fn nom_garde(chemin: &Path) -> String {
     trf!(
-        "{} existe déjà et n'est pas la copie en place (peut-être l'ancienne copie, gardée après une mise à jour ratée) : Vanguard ne l'efface pas ; mettez-le à l'abri ou retirez-le, puis relancez la mise à jour",
-        "{} already exists and is not the copy in place (perhaps the old copy, kept after a failed update): Vanguard does not delete it; move it somewhere safe or remove it, then run the update again",
+        "{} existe déjà et n'est pas la copie en place (peut-être l'ancienne copie, gardée après une mise à jour ratée) : Vanguard ne l'efface pas ; copiez-le à l'abri, vérifiez la copie puis retirez l’original pour libérer ce nom avant de relancer la mise à jour",
+        "{} already exists and is not the copy in place (perhaps the old copy, kept after a failed update): Vanguard does not delete it; copy it somewhere safe, verify the copy and free up this name before running the update again",
         affichable(&chemin.display().to_string())
     )
 }
@@ -1380,8 +1383,8 @@ impl Precedente {
                         // La mise à jour suivante refuse tant que ce nom est pris (V-1) : à mettre à l'abri avant.
                         Err(e) if tenue.est(&self.de_cote) => {
                             return trf!(
-                                "l'ancienne copie n'est pas remise ({e}), elle est gardée sous {} : copiez-la ailleurs avant de refaire la mise à jour, qui refuse tant qu'elle y est ; {}",
-                                "the old copy is not put back ({e}), it is kept as {}: copy it elsewhere before redoing the update, which refuses while it is there; {}",
+                                "l'ancienne copie n'est pas remise ({e}), elle est gardée sous {} : copiez-la à l'abri, vérifiez la copie puis libérez ce nom avant de refaire la mise à jour ; {}",
+                                "the old copy is not put back ({e}), it is kept as {}: copy it somewhere safe, verify the copy and free up this name before redoing the update; {}",
                                 affichable(&self.de_cote.display().to_string()),
                                 ni_l_une_ni_l_autre()
                             );
@@ -1558,10 +1561,26 @@ enum Present {
 }
 
 fn present(cible: &Path) -> Present {
-    if std::fs::symlink_metadata(cible).is_err() {
-        return Present::Absent;
+    lire_copie(cible, TAILLE_MAX)
+}
+
+fn absente(cible: &Path) -> bool {
+    std::fs::symlink_metadata(cible).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn erreur_de_presence(e: &std::io::Error) -> Present {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        Present::Absent
+    } else {
+        Present::Illisible(e.to_string())
     }
-    lire_octets(cible, TAILLE_MAX).map_or_else(Present::Illisible, Present::Lu)
+}
+
+fn lire_copie(cible: &Path, max: u64) -> Present {
+    if let Err(e) = std::fs::symlink_metadata(cible) {
+        return erreur_de_presence(&e);
+    }
+    lire_octets(cible, max).map_or_else(Present::Illisible, Present::Lu)
 }
 
 /// R3-C1 : Vanguard a noté à `cible` une copie plus récente que `ici` (sa version notée avec son empreinte), et le
@@ -1767,8 +1786,12 @@ fn poser_copie_dans(
     // Gardée : ses octets, lus une fois, notés comme posés par Vanguard, avec leur version (la tâche posée ensuite les
     // reconnaît, et une pose plus ancienne saura qu'une copie plus récente était là).
     let garder = |la: &[u8]| {
-        crate::programmes_poses::copie_posee_dans(registre, cible, la);
-        Ok(None)
+        crate::programmes_poses::copie_posee_dans(registre, cible, la)
+            .map(|_| None)
+            .map_err(|_| tr!(
+                "Copie locale conservée, mais sa référence n’a pas pu être enregistrée. Vérifiez le registre des programmes avant de réessayer.",
+                "The local copy was kept, but its reference could not be saved. Check the program registry before trying again."
+            ).to_string())
     };
     // D'abord : une copie plus récente notée n'est plus là telle quelle. Même les octets du programme qui tourne ne
     // sont pas gardés à sa place : ce serait bénir un retour en arrière déjà fait sur le disque.
@@ -1778,7 +1801,7 @@ fn poser_copie_dans(
     }
     if let Present::Lu(la) = &la {
         if la == &octets {
-            crate::programmes_poses::copie_posee_dans(registre, cible, la);
+            garder(la)?;
             // La même copie : sa fenêtre seule, si elle manque ou diffère. Un échec n'arrête pas la copie, que la
             // surveillance lance : sans sa fenêtre, le raccourci ouvre le menu.
             let Some((f, chemin)) = &fenetre else {
@@ -2088,10 +2111,38 @@ pub(super) fn juger_cibles(
     if let Some(d) = doute
         && !cibles.iter().any(|c| meme_fichier(c, copie))
     {
-        doutes.push(doute_sans_copie(d));
+        doutes.push(if absente(copie) {
+            doute_sans_copie(d)
+        } else {
+            doute_de_la_liste(d)
+        });
     }
     for c in cibles {
-        if let Lu::Version(v) = lire_programme(&c, TAILLE_MAX) {
+        let lu = lire_programme(&c, TAILLE_MAX);
+        let ancienne = match lu {
+            Lu::Ancien => true,
+            Lu::Version(v) => v < publiee,
+            Lu::Absent | Lu::Illisible(_) => {
+                if let Some(d) = doute
+                    && meme_fichier(&c, copie)
+                {
+                    doutes.push(doute_de_la_liste(d));
+                }
+                let raison = if let Lu::Illisible(e) = lu {
+                    e
+                } else {
+                    tr!("fichier disparu", "file disappeared").to_string()
+                };
+                doutes.push(trf!(
+                    "  Non vérifié : {} ({})",
+                    "  Not verified: {} ({})",
+                    chemin_affichable(&c),
+                    affichable(&raison)
+                ));
+                continue;
+            }
+        };
+        if let Lu::Version(v) = lu {
             if v > publiee
                 && meme_fichier(&c, copie)
                 && let Err(pourquoi) = reconnue(&c)
@@ -2113,7 +2164,7 @@ pub(super) fn juger_cibles(
         if meme_fichier(&c, copie)
             && let Some(d) = doute
         {
-            if !plus_ancien(&c, publiee) {
+            if !ancienne {
                 doutes.push(trf!(
                     "  Non vérifié : la liste des copies posées par Vanguard {} ; rien ne dit\n  qu'une copie plus récente n'y était pas notée. La copie d'ici n'est pas plus ancienne que\n  la dernière version signée ({}) : rien n'est remplacé, et la liste reste en doute.\n  Reposez-la depuis une clé à la dernière version signée.",
                     "  Not checked: the list of copies set up by Vanguard {}; nothing shows\n  that a newer copy was not noted in it. The copy here is not older than the latest\n  signed version ({}): nothing is replaced, and the list stays in doubt.\n  Set it up again from a key at the latest signed version.",
@@ -2131,7 +2182,7 @@ pub(super) fn juger_cibles(
             a_remplacer.push(c);
             continue;
         }
-        if !plus_ancien(&c, publiee) {
+        if !ancienne {
             continue;
         }
         if let Some(refus) = retour_en_arriere(registre, &c, publiee, &present(&c), || Ok(())) {
@@ -2428,10 +2479,6 @@ fn depuis_github_vers(cibles: Vec<PathBuf>, doute: Option<crate::voulues::Doute>
     } else {
         Vec::new()
     };
-    if a_remplacer.is_empty() && seules.is_empty() && mises_de_cote.is_empty() {
-        dire_a_jour(publiee.version, &ici, maintenant(), !doutes.is_empty());
-        return doutes.is_empty();
-    }
     // Les copies laissées de côté (ILLISIBLE-1) : dites avec leurs chemins, jamais touchées ; les autres suivent.
     if !mises_de_cote.is_empty() {
         crate::ui::refus_dit();
@@ -2445,12 +2492,15 @@ fn depuis_github_vers(cibles: Vec<PathBuf>, doute: Option<crate::voulues::Doute>
     }
     // Jamais de coche verte juste après un « non vérifié » (A-REFUS-2) : le verdict le dit avec les doutes.
     let a_regler = !mises_de_cote.is_empty() || !doutes.is_empty();
-    if a_remplacer.is_empty() && seules.is_empty() {
-        dire_a_jour(publiee.version, &ici, maintenant(), true);
-        return false;
-    }
+    let mut sans_refus = !a_regler;
     if a_remplacer.is_empty() {
-        dire_a_jour(publiee.version, &ici, maintenant(), a_regler);
+        sans_refus = dire_a_jour(publiee.version, &ici, maintenant(), a_regler);
+        if seules.is_empty() {
+            return sans_refus;
+        }
+        if !sans_refus {
+            crate::ui::refus_dit();
+        }
     } else {
         trp!(
             "  Vanguard {} est publié, signé par son auteur (signature vérifiée).\n  Il remplacerait :",
@@ -2499,7 +2549,7 @@ fn depuis_github_vers(cibles: Vec<PathBuf>, doute: Option<crate::voulues::Doute>
         )
     };
     if !demander(question).oui() {
-        return doutes.is_empty() && mises_de_cote.is_empty();
+        return sans_refus;
     }
     // Rien à remplacer, seulement des fenêtres seules : le programme n'est pas téléchargé.
     let octets = if a_remplacer.is_empty() {
@@ -2523,7 +2573,6 @@ fn depuis_github_vers(cibles: Vec<PathBuf>, doute: Option<crate::voulues::Doute>
         recue = Some(f.clone());
         Ok(f)
     };
-    let mut sans_refus = doutes.is_empty() && mises_de_cote.is_empty();
     for (c, vue) in a_remplacer.iter().zip(&vues) {
         match sa_fenetre::installer_avec_sa_fenetre(
             &octets,
@@ -2550,12 +2599,7 @@ fn depuis_github_vers(cibles: Vec<PathBuf>, doute: Option<crate::voulues::Doute>
             }
             Err(e) => {
                 sans_refus = false;
-                trp!(
-                    "  ✖ {} n'est pas remplacé, l'ancien reste en place :\n    {}",
-                    "  ✖ {} is not replaced, the old one stays in place:\n    {}",
-                    affichable(&c.display().to_string()),
-                    affichable(&e.to_string())
-                );
+                println!("{}", echec_mise_a_jour(Some(c), &e.to_string()));
             }
         }
     }
@@ -2578,6 +2622,19 @@ fn depuis_github_vers(cibles: Vec<PathBuf>, doute: Option<crate::voulues::Doute>
         }
     }
     sans_refus
+}
+
+// Seul le diagnostic de la remise sait ce qui reste réellement sur le disque.
+fn echec_mise_a_jour(cible: Option<&Path>, detail: &str) -> String {
+    let titre = match cible {
+        Some(c) => trf!(
+            "Échec de la mise à jour de {}",
+            "Update failed for {}",
+            affichable(&c.display().to_string())
+        ),
+        None => tr!("Échec de la mise à jour de la copie", "Copy update failed").to_string(),
+    };
+    trf!("  ✖ {titre} :\n    {}", "  ✖ {titre}:\n    {}", affichable(detail))
 }
 
 /// Les secondes depuis 1970 (0 si l'horloge est avant 1970). Une horloge en retard sur la date de la dernière
@@ -2621,8 +2678,9 @@ fn verdict(publiee: Version, ici: &[Version], maintenant: u64, doutes: bool) -> 
 /// « Rien de plus récent », seulement si la dernière version signée est assez récente pour être crue la dernière
 /// et que rien d'ici n'est plus récent qu'elle : un vieux manifeste remis en place sur GitHub gèlerait sinon les
 /// mises à jour derrière une coche verte.
-fn dire_a_jour(publiee: Version, ici: &[Version], maintenant: u64, doutes: bool) {
-    match verdict(publiee, ici, maintenant, doutes) {
+fn dire_a_jour(publiee: Version, ici: &[Version], maintenant: u64, doutes: bool) -> bool {
+    let bilan = verdict(publiee, ici, maintenant, doutes);
+    match &bilan {
         Verdict::Doutes => trp!(
             "  Non vérifié : rien n'est remplacé depuis GitHub (dernière version : {}),\n  mais ce qui est dit ci-dessus reste à régler.",
             "  Not checked: nothing is replaced from GitHub (latest version: {}),\n  but what is said above still needs fixing.",
@@ -2642,13 +2700,14 @@ fn dire_a_jour(publiee: Version, ici: &[Version], maintenant: u64, doutes: bool)
         }
         Verdict::PlusRecenteIci(v) => {
             trp!(
-                "  Non vérifié : Vanguard {} tourne ici, plus récent que la dernière\n  version signée sur GitHub ({}) : un ancien manifeste a pu être\n  remis en place.",
-                "  Not verified: Vanguard {} runs here, newer than the latest signed\n  version on GitHub ({}): an old manifest may have been put back.",
-                ecrire(v),
+                "  Non vérifié : Vanguard {} est présent ici, plus récent que la dernière\n  version signée sur GitHub ({}) : un ancien manifeste a pu être\n  remis en place.",
+                "  Not verified: Vanguard {} is present here, newer than the latest signed\n  version on GitHub ({}): an old manifest may have been put back.",
+                ecrire(*v),
                 ecrire(publiee)
             );
         }
     }
+    bilan == Verdict::AJour
 }
 
 /// La fenêtre à côté de `cible` telle que `proposer` la dit avant la question : posée si c'est bien celle du programme
@@ -2729,11 +2788,7 @@ fn proposer(source: &Path, cible: &Path, copie: Option<Version>, cle: Version) -
             }
         }
         Err(e) => {
-            trp!(
-                "  ✖ Copie non mise à jour, l'ancienne reste en place :\n    {}",
-                "  ✖ Copy not updated, the old one stays in place:\n    {}",
-                affichable(&e)
-            );
+            println!("{}", echec_mise_a_jour(None, &e));
             false
         }
     }
@@ -2915,7 +2970,7 @@ mod tests {
         let (source, cible) = (racine.join("source"), racine.join("bin").join(NOM));
         assert_ne!(cible, copie_de_cet_ordinateur());
         faux_programme(&cible, Some("0.80.0+1"));
-        copie_posee_dans(&registre, &cible, &std::fs::read(&cible).unwrap());
+        copie_posee_dans(&registre, &cible, &std::fs::read(&cible).unwrap()).unwrap();
         std::fs::remove_file(registre.join(FICHIER)).unwrap();
         assert!(
             copie_notee_dans(&registre, &cible).is_err(),
@@ -2950,7 +3005,7 @@ mod tests {
         let registre = inconnue();
         let (source, cible) = (racine.join("source"), racine.join("bin").join(NOM));
         faux_programme(&cible, Some("0.80.0+1"));
-        copie_posee_dans(&registre, &cible, &std::fs::read(&cible).unwrap());
+        copie_posee_dans(&registre, &cible, &std::fs::read(&cible).unwrap()).unwrap();
         std::fs::remove_file(registre.join(FICHIER)).unwrap();
         assert!(
             copie_notee_dans(&registre, &cible).is_err(),
@@ -3056,6 +3111,10 @@ mod tests {
             panic!("46 jours : périmée");
         };
         assert!(dit.contains("46"), "{dit}");
+        assert!(dire_a_jour(v, &[], v.3 + 45 * jour, false));
+        assert!(!dire_a_jour(v, &[], v.3 + 46 * jour, false));
+        assert!(!dire_a_jour((0, 85, 0, 0), &[], v.3, false));
+        assert!(!dire_a_jour(v, &[], v.3, true));
         assert!(matches!(verdict((0, 85, 0, 0), &[], v.3, false), Verdict::Perimee(_)));
         // Horloge revenue en 2020 : l'âge est inconnu, jamais « à jour ».
         assert!(matches!(verdict(v, &[], 1_577_836_800, false), Verdict::Perimee(_)));
@@ -3069,6 +3128,7 @@ mod tests {
         let v = (0, 85, 0, 1_792_540_000);
         let ici = (0, 86, 0, 1_792_600_000);
         assert_eq!(verdict(v, &[ici, v], v.3, false), Verdict::PlusRecenteIci(ici));
+        assert!(!dire_a_jour(v, &[ici, v], v.3, false));
         // Même numéro : à jour, même si la compilation d'ici est plus récente (développement).
         assert_eq!(verdict(v, &[(0, 85, 0, 1_792_700_000)], v.3, false), Verdict::AJour);
         assert_eq!(verdict(v, &[(0, 84, 2, 1)], v.3, false), Verdict::AJour);
@@ -3108,7 +3168,7 @@ mod tests {
         let registre = inconnue();
         faux_programme(&cible, Some("0.90.0+7"));
         let posee = std::fs::read(&cible).unwrap();
-        crate::programmes_poses::copie_posee_dans(&registre, &cible, &posee);
+        crate::programmes_poses::copie_posee_dans(&registre, &cible, &posee).unwrap();
         assert_eq!(
             crate::programmes_poses::copie_notee_dans(&registre, &cible)
                 .unwrap()
@@ -3233,7 +3293,7 @@ mod tests {
         for falsifier in falsifications {
             let _ = std::fs::remove_dir_all(&registre);
             faux_programme(&cible, Some("0.90.0+7"));
-            crate::programmes_poses::copie_posee_dans(&registre, &cible, &std::fs::read(&cible).unwrap());
+            crate::programmes_poses::copie_posee_dans(&registre, &cible, &std::fs::read(&cible).unwrap()).unwrap();
             std::fs::remove_file(&cible).unwrap();
             falsifier(&liste);
             for (derniere, dit) in [(None, "hors ligne (essai)"), (Some((0, 81, 0, 9)), "0.81.0")] {
@@ -3329,7 +3389,7 @@ mod tests {
         let copie = racine.join("bin").join(NOM);
         let registre = inconnue();
         faux_programme(&copie, Some("0.90.0+7"));
-        crate::programmes_poses::copie_posee_dans(&registre, &copie, &std::fs::read(&copie).unwrap());
+        crate::programmes_poses::copie_posee_dans(&registre, &copie, &std::fs::read(&copie).unwrap()).unwrap();
         std::fs::write(&copie, b"abime").unwrap();
         std::fs::remove_file(registre.join(crate::programmes_poses::FICHIER)).unwrap();
         let (_, a_remplacer, doutes) = juger_cibles(vec![copie.clone()], (0, 95, 0, 0), &copie, &registre, |_| Ok(()));
@@ -3370,7 +3430,7 @@ mod tests {
         let copie = racine.join("bin").join(NOM);
         let registre = inconnue();
         faux_programme(&copie, Some("0.95.0+7"));
-        crate::programmes_poses::copie_posee_dans(&registre, &copie, &std::fs::read(&copie).unwrap());
+        crate::programmes_poses::copie_posee_dans(&registre, &copie, &std::fs::read(&copie).unwrap()).unwrap();
         std::fs::remove_file(registre.join(crate::programmes_poses::FICHIER)).unwrap();
         let publiee = (0, 95, 0, 0);
         let (_, a_remplacer, doutes) = juger_cibles(vec![copie.clone()], publiee, &copie, &registre, |_| Ok(()));
@@ -3378,13 +3438,12 @@ mod tests {
         assert!(doutes.len() == 1 && doutes[0].contains("0.95.0"), "{doutes:?}");
         let autre = racine.join("ailleurs").join(NOM);
         faux_programme(&autre, Some("0.80.0+1"));
+        let (_, _, doutes) = juger_cibles(vec![autre.clone()], publiee, &copie, &registre, |_| Ok(()));
+        assert!(doutes.iter().any(|d| d.contains("liste des copies")), "{doutes:?}");
+        assert!(!doutes.iter().any(|d| d.contains("n'est pas là")), "{doutes:?}");
+        std::fs::remove_file(&copie).unwrap();
         let (_, _, doutes) = juger_cibles(vec![autre], publiee, &copie, &registre, |_| Ok(()));
-        assert!(
-            doutes
-                .iter()
-                .any(|d| d == &doute_sans_copie(crate::voulues::Doute::HorsVanguard)),
-            "{doutes:?}"
-        );
+        assert!(doutes.iter().any(|d| d.contains("n'est pas là")), "{doutes:?}");
         let _ = std::fs::remove_dir_all(&registre);
         let _ = std::fs::remove_dir_all(&racine);
     }
@@ -3471,7 +3530,7 @@ mod tests {
         // Notée en 0.90.0, puis abîmée : la version publiée 0.85.0 ne la remplace pas.
         let registre = inconnue();
         faux_programme(&copie, Some("0.90.0+7"));
-        crate::programmes_poses::copie_posee_dans(&registre, &copie, &std::fs::read(&copie).unwrap());
+        crate::programmes_poses::copie_posee_dans(&registre, &copie, &std::fs::read(&copie).unwrap()).unwrap();
         std::fs::write(&copie, b"abime").unwrap();
         let (_, remplacer, doutes) = juger_cibles(vec![copie.clone()], publiee, &copie, &registre, pas_reconnue);
         assert!(
@@ -3525,6 +3584,42 @@ mod tests {
             |v| avec_entete("prog ", &format!("{v}; fin")),
         );
         std::fs::write(chemin, contenu).unwrap();
+    }
+
+    #[test]
+    fn remise_inconnue_sans_promesse() {
+        for cible in [None, Some(Path::new("programme"))] {
+            let fr = echec_mise_a_jour(cible, "remise impossible");
+            let en = crate::langue::en_anglais(|| echec_mise_a_jour(cible, "restore failed"));
+            assert!(
+                fr.contains("remise impossible") && !fr.contains("reste en place"),
+                "{fr}"
+            );
+            assert!(en.contains("restore failed") && !en.contains("stays in place"), "{en}");
+        }
+    }
+
+    #[test]
+    fn copie_inaccessible_distincte_d_une_absence() {
+        use std::io::ErrorKind;
+        assert!(matches!(
+            erreur_de_presence(&ErrorKind::NotFound.into()),
+            Present::Absent
+        ));
+        let refus = std::io::Error::new(ErrorKind::PermissionDenied, "refus simulé");
+        assert!(matches!(erreur_de_presence(&refus), Present::Illisible(e) if e == "refus simulé"));
+        let inaccessible = Path::new("programme\0invalide");
+        assert!(matches!(lire_programme(inaccessible, TAILLE_MAX), Lu::Illisible(_)));
+        assert!(matches!(present(inaccessible), Present::Illisible(_)));
+        assert!(!absente(inaccessible));
+        let (_, remplacer, doutes) = juger_cibles(
+            vec![inaccessible.to_owned()],
+            (0, 85, 0, 0),
+            inaccessible,
+            &inconnue(),
+            |_| Ok(()),
+        );
+        assert!(remplacer.is_empty() && !doutes.is_empty());
     }
 
     #[test]
@@ -3618,6 +3713,10 @@ mod tests {
             Etat::Rien
         );
         assert_eq!(memoire.lire(None, || Etat::PasDepuisLaCle), Etat::PasDepuisLaCle);
+        assert_eq!(memoire.lire(None, || Etat::Rien), Etat::Rien);
+        let erreur = Etat::Illisible("refus".into());
+        assert_eq!(memoire.lire(premiere, || erreur.clone()), erreur);
+        assert_eq!(memoire.lire(premiere, || Etat::Rien), Etat::Rien);
     }
 
     #[test]
@@ -3911,6 +4010,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(&racine);
     }
 
+    #[test]
+    fn copie_identique_sans_registre() {
+        copie_gardee_sans_registre(false, IncidentRegistre::Invalide);
+    }
+
+    #[test]
+    fn copie_recente_sans_registre() {
+        copie_gardee_sans_registre(true, IncidentRegistre::Invalide);
+    }
+
+    #[test]
+    fn copie_identique_avec_registre_occupe() {
+        copie_gardee_sans_registre(false, IncidentRegistre::Occupe);
+    }
+
+    #[test]
+    fn copie_recente_avec_registre_occupe() {
+        copie_gardee_sans_registre(true, IncidentRegistre::Occupe);
+    }
+
+    #[derive(Clone, Copy)]
+    enum IncidentRegistre {
+        Invalide,
+        Occupe,
+    }
+
+    fn copie_gardee_sans_registre(recente: bool, incident: IncidentRegistre) {
+        let d = inconnue();
+        let source = d.join("cle").join(NOM);
+        let cible = d.join("bin").join(NOM);
+        faux_programme(&source, Some("0.80.0+5"));
+        faux_programme(&cible, Some(if recente { "9.0.0+1" } else { "0.80.0+5" }));
+        let avant = std::fs::read(&cible).unwrap();
+        let soi = soi_de(&source);
+        let registre = d.join("registre");
+        let poser = || poser_copie_dans(&source, &cible, soi.as_deref(), &registre, |_| Ok(true), ESSAI_INTERDIT);
+        let nom = "programmes-planifies.lock";
+        std::fs::create_dir_all(&registre).unwrap();
+        let e = match incident {
+            IncidentRegistre::Invalide => {
+                std::fs::create_dir(registre.join(nom)).unwrap();
+                poser().unwrap_err()
+            }
+            IncidentRegistre::Occupe => {
+                let verrou =
+                    crate::socle::Verrou::prendre(&registre, nom, false, crate::socle::ATTENTE_ECRITURE).unwrap();
+                std::thread::scope(|portee| {
+                    let (fin, attendre) = std::sync::mpsc::channel();
+                    let autre = crate::socle::fil::dans(portee, "copie-registre", move || {
+                        // Éviter de retenir l’essai si la copie attend un jour le long délai d’écriture.
+                        let recu = attendre.recv_timeout(std::time::Duration::from_secs(3));
+                        drop(verrou);
+                        recu
+                    })
+                    .unwrap();
+                    let erreur = poser().unwrap_err();
+                    fin.send(()).unwrap();
+                    autre.join().unwrap().unwrap();
+                    erreur
+                })
+            }
+        };
+        assert!(e.contains(tr!("enregistr", "sav")), "{e}");
+        let empreinte = blake3::hash(&avant).to_hex();
+        assert!(!crate::programmes_poses::copie_connue_dans(
+            &registre,
+            &cible,
+            empreinte.as_str()
+        ));
+        assert_eq!(std::fs::read(&cible).unwrap(), avant);
+        if matches!(incident, IncidentRegistre::Invalide) {
+            std::fs::remove_dir(registre.join(nom)).unwrap();
+        }
+        poser().unwrap();
+        assert!(crate::programmes_poses::copie_connue_dans(
+            &registre,
+            &cible,
+            empreinte.as_str()
+        ));
+        assert_eq!(std::fs::read(cible).unwrap(), avant);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     /// BASSE (relecture adverse, R1-N1) : un fichier mis dans bin/ par un autre programme du compte, à une version
     /// gravée plus haute, était gardé sans comparaison, puis lancé par les tâches et scellé comme Vanguard. Il n'est
     /// plus gardé que si Vanguard l'y a posé lui-même (noté dans son registre) ; sinon il n'est ni gardé ni remplacé
@@ -3961,7 +4143,7 @@ mod tests {
         faux_programme(&cible, Some("9.0.0+1"));
         let la = std::fs::read(&cible).unwrap();
         let registre = inconnue();
-        crate::programmes_poses::copie_posee_dans(&registre, &cible, &la);
+        crate::programmes_poses::copie_posee_dans(&registre, &cible, &la).unwrap();
         poser_copie_dans(&source, &cible, soi.as_deref(), &registre, HORS_HISTORIQUE, SANS_ESSAI).unwrap();
         assert_eq!(std::fs::read(&cible).unwrap(), la);
         // Les octets du programme qui tourne déjà là : gardés, et notés comme posés par Vanguard.
@@ -4094,7 +4276,7 @@ mod tests {
         // revenir en arrière).
         faux_programme(&cible, Some("0.81.0+1"));
         let connue = inconnue();
-        crate::programmes_poses::copie_posee_dans(&connue, &cible, &std::fs::read(&cible).unwrap());
+        crate::programmes_poses::copie_posee_dans(&connue, &cible, &std::fs::read(&cible).unwrap()).unwrap();
         poser_copie_dans(
             &source,
             &cible,
@@ -4296,9 +4478,18 @@ mod tests {
         );
         if REECRITE.load(std::sync::atomic::Ordering::SeqCst) {
             let e = r.expect_err("échangée par son nom, et dite faite");
-            assert!(std::fs::symlink_metadata(&cible).is_err(), "le faux reste posé : {e}");
+            assert!(absente(&cible), "le faux reste posé : {e}");
             assert!(e.contains("aucune copie"), "{e}");
             assert!(!e.contains("reste en place"), "{e}");
+        } else {
+            #[cfg(not(windows))]
+            panic!("échange ni fait ni refusé");
+            #[cfg(windows)]
+            if r.is_ok() {
+                assert_eq!(std::fs::read(&cible).unwrap(), std::fs::read(&source).unwrap());
+            } else {
+                assert!(absente(&cible), "{r:?}");
+            }
         }
         *ECHANGE.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(&racine);
@@ -4410,6 +4601,7 @@ mod tests {
         assert!(dit.contains("ne la lancez pas"), "{dit}");
         // La mise à jour suivante réutilise ce nom : le message dit de mettre la copie gardée à l'abri avant.
         assert!(dit.contains("avant de refaire la mise à jour"), "{dit}");
+        assert!(dit.contains("vérifiez") && dit.contains("libérez"), "{dit}");
         assert!(
             !dit.contains("remise en place") && !dit.contains("reste en place"),
             "{dit}"
@@ -4427,6 +4619,7 @@ mod tests {
             precedente.remettre(&cible)
         });
         assert!(dit.contains("before redoing the update"), "{dit}");
+        assert!(dit.contains("verify") && dit.contains("free up"), "{dit}");
         assert!(!dit.contains(" : "), "{dit}");
         assert!(de_cote.is_file(), "{dit}");
         let _ = std::fs::remove_dir_all(&racine);
@@ -4516,9 +4709,27 @@ mod tests {
         .unwrap_err();
         assert!(en.contains("somewhere safe") && !en.contains(" : "), "{en}");
         assert_eq!(gardee(), ancienne, "{en}");
+        // Suivre le conseil de reprise sans perdre la sauvegarde ni la cible distincte.
+        let abri = racine.join("sauvegarde");
+        std::fs::copy(&de_cote, &abri).unwrap();
+        assert_eq!(std::fs::read(&abri).ok(), ancienne);
+        std::fs::remove_file(&de_cote).unwrap();
+        remplacer(
+            &source,
+            &cible,
+            (0, 80, 0, 0),
+            soi_de(&source).as_deref(),
+            TAILLE_MAX,
+            &inconnue(),
+            SANS_ESSAI,
+            &dite(&source, &cible),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&abri).ok(), ancienne);
+        assert_eq!(std::fs::read(&cible).unwrap(), std::fs::read(&source).unwrap());
+        faux_programme(&cible, Some("0.79.5"));
         // Un second nom de la copie en place (mise à jour interrompue avant le renommage) : effacé, la mise à jour se
         // fait.
-        std::fs::remove_file(&de_cote).unwrap();
         std::fs::hard_link(&cible, &de_cote).unwrap();
         remplacer(
             &source,
@@ -4731,7 +4942,7 @@ mod tests {
             );
             if perdu || renomme {
                 // Rien d'étranger réécrit ni renommé à sa place (R-5) : la copie posée y est encore.
-                assert_ne!(std::fs::read(&cible).ok(), Some(etranger.clone()), "{cas} : {dit}");
+                assert_eq!(std::fs::read(&cible).unwrap(), grave("0.80.0"), "{cas} : {dit}");
             }
             if (renomme || bloquee) && !perdu {
                 // R-5 : laissée sous son nom de côté, avec le geste à faire avant la mise à jour suivante.
@@ -4829,17 +5040,19 @@ mod tests {
                 );
                 // R-5, N-3 : jamais posé à la cible par Vanguard (sans renommage, la cible est le lien d'origine, que
                 // l'autre programme a changé : dit, ci-dessus) ; N-2 : jamais gardé sous un nom de remise.
-                if renomme || bloquee {
-                    assert_ne!(lance, Some(etranger.clone()), "{cas} : {dit}");
+                if bloquee {
+                    assert_eq!(std::fs::read(cible.join("dedans")).unwrap(), grave("0.80.0"));
+                } else if renomme {
+                    assert_eq!(lance, Some(grave("0.80.0")), "{cas} : {dit}");
                 }
                 let remises: Vec<_> = std::fs::read_dir(racine.join("bin"))
                     .unwrap()
-                    .flatten()
+                    .map(Result::unwrap)
                     .filter(|e| e.file_name().to_string_lossy().starts_with(&format!("{NOM}.remise-")))
                     .map(|e| e.path())
                     .collect();
                 assert!(
-                    remises.iter().all(|r| std::fs::read(r).ok() != Some(etranger.clone())),
+                    remises.iter().all(|r| std::fs::read(r).unwrap() != etranger),
                     "{cas} : {remises:?} ; {dit}"
                 );
                 if renomme && !perdu {
@@ -4993,12 +5206,14 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn l_essai_lance_ce_qui_a_ete_ecrit() {
+        static VUE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         fn regarde(chemin: &Path, _: Version) -> Result<(), String> {
             let provisoire = dossier_de_l_echange().join(format!("{NOM}.nouveau"));
             std::fs::remove_file(&provisoire).unwrap();
             std::fs::write(&provisoire, b"autre").unwrap();
-            let lu = std::fs::read(chemin).map_err(|e| e.to_string())?;
+            let lu = std::fs::read(chemin).unwrap();
             if version_gravee(&lu) == Some((0, 80, 0, 0)) {
+                VUE.store(true, std::sync::atomic::Ordering::SeqCst);
                 Ok(())
             } else {
                 Err(format!("l'essai voit autre chose : {}", chemin.display()))
@@ -5024,7 +5239,8 @@ mod tests {
         );
         // L'essai a vu la bonne copie ; la mise en place, elle, a pris le nom échangé : échec dit.
         let e = r.unwrap_err();
-        assert!(!e.contains("l'essai voit autre chose"), "{e}");
+        assert!(VUE.load(std::sync::atomic::Ordering::SeqCst), "{e}");
+        assert!(e.contains("la copie posée n'est pas celle"), "{e}");
         *ECHANGE.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(&racine);
     }

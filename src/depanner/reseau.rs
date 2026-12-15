@@ -337,7 +337,8 @@ pub(super) fn internet() {
     }
     section(tr!("CE QUE ÇA VEUT DIRE", "WHAT IT MEANS"));
     let tous = qui == 0;
-    match panne(&e) {
+    let diagnostic = panne(&e);
+    match diagnostic {
         Panne::PasConnecte => {
             Etat::Info.dire(tr!(
                 "Cet ordinateur n'est pas sur le réseau : rebranchez le câble, ou rallumez le Wi-Fi (touche ou bouton « avion ») et choisissez votre réseau.",
@@ -410,11 +411,8 @@ pub(super) fn internet() {
             ));
         }
     }
-    if depuis == 1 {
-        conseil(tr!(
-            "Depuis un nouveau programme : un VPN, un antivirus ou un « optimiseur » coupe parfois Internet. Le désactiver un moment dit si c'est lui.",
-            "Since a new program: a VPN, an antivirus or an “optimizer” sometimes cuts the Internet. Turning it off for a moment tells whether it is the culprit."
-        ));
+    if let Some(texte) = conseil_installation(depuis, diagnostic) {
+        conseil(texte);
     }
     if depuis == 2 {
         conseil(tr!(
@@ -422,6 +420,16 @@ pub(super) fn internet() {
             "Drops at times: on Wi-Fi, the “Wi-Fi keeps dropping” path looks at the signal; the connection test measures losses."
         ));
     }
+}
+
+fn conseil_installation(depuis: usize, diagnostic: Panne) -> Option<&'static str> {
+    if depuis != 1 || diagnostic == Panne::Aucune {
+        return None;
+    }
+    Some(tr!(
+        "Après une installation, gardez les protections actives. Consultez le journal du programme et comparez les événements à l'heure de la panne.",
+        "After an installation, keep protections enabled. Check the program log and compare event times with the time of the outage."
+    ))
 }
 
 /// Internet lent, depuis le parcours « L'ordinateur est lent » : la connexion marche-t-elle, puis où mesurer.
@@ -798,6 +806,15 @@ mod tests {
             internet,
             noms,
         }
+    }
+
+    #[test]
+    fn installation_recente_sans_baisse_de_protection() {
+        let texte = conseil_installation(1, Panne::Noms).unwrap();
+        assert!(texte.contains("journal") && texte.contains("gardez") && !texte.contains("désactiver"));
+        assert_eq!(conseil_installation(1, Panne::Aucune), None);
+        assert_eq!(conseil_installation(0, Panne::Noms), None);
+        assert_eq!(conseil_installation(2, Panne::InternetCoupe), None);
     }
 
     #[test]

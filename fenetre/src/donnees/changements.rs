@@ -95,8 +95,9 @@ pub struct Ligne {
 pub struct Vue {
     /// Comment le relevé s'est relu (« intact », « absent », « efface »…), nettoyé.
     pub releve: String,
-    pub total: usize,
-    pub plus_anciens: usize,
+    pub total: Option<usize>,
+    /// Zéro si le champ facultatif manque. Une valeur présente mais illisible reste inconnue.
+    pub plus_anciens: Option<usize>,
     pub lignes: Vec<Ligne>,
     pub illisibles: usize,
 }
@@ -115,11 +116,18 @@ impl Vue {
     pub fn resume(&self) -> String {
         let n = self.lignes.len();
         let mut s = crate::trf!(
-            "{} montrés sur {}",
-            "{} shown of {}",
+            "{} {} sur {}",
+            "{} {} of {}",
             crate::trn!(n, "changement", "changements", "change", "changes"),
-            self.total
+            crate::tra!(n, "montré", "montrés", "shown", "shown"),
+            self.total.map_or_else(|| "?".to_string(), |n| n.to_string())
         );
+        if self.plus_anciens.is_none() {
+            s.push_str(crate::tr!(
+                " · nombre de changements plus anciens illisible",
+                " · unreadable count of older changes"
+            ));
+        }
         if !self.releve_sain() {
             s.push_str(&crate::trf!(
                 " · relevé : {}",
@@ -134,10 +142,15 @@ impl Vue {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Brut {
-    releve: Texte,
-    total: Texte,
+    releve: Option<String>,
+    total: Option<usize>,
+    #[serde(default = "aucun_ancien")]
     plus_anciens: Texte,
-    changements: Liste<LigneBrute>,
+    changements: Option<Liste<LigneBrute>>,
+}
+
+fn aucun_ancien() -> Texte {
+    Texte("0".into())
 }
 
 /// Une ligne, lue en partie (la preuve et le nombre de commandes ne sont pas montrés). Son geste, s'il y en a un, est
@@ -148,14 +161,14 @@ struct LigneBrute {
     date: Texte,
     texte: Texte,
     genre: Texte,
-    etat: Texte,
-    origine: Texte,
+    etat: String,
+    origine: Option<String>,
     geste: Option<GesteOffert>,
 }
 
 pub fn lire(sortie: &[u8]) -> Result<Vue, String> {
     let b: Brut = super::lire(sortie)?;
-    let nombre = |t: &Texte| t.as_str().parse::<usize>().unwrap_or(0);
+    let changements = b.changements.unwrap_or_else(super::VersListe::pas_une_liste);
     let jeton = |l: &LigneBrute| {
         l.geste
             .as_ref()
@@ -165,28 +178,37 @@ pub fn lire(sortie: &[u8]) -> Result<Vue, String> {
     };
     // Un jeton offert deux fois n'est offert pour aucune ligne (le relais le refuserait aussi).
     let mut vus = std::collections::HashMap::<Empreinte, usize>::new();
-    for j in b.changements.elements.iter().filter_map(jeton) {
+    for j in changements.elements.iter().filter_map(jeton) {
         *vus.entry(j).or_default() += 1;
     }
-    let lignes = b
-        .changements
+    let lignes = changements
         .elements
         .iter()
-        .map(|l| Ligne {
-            date: crate::nettoyage::nom(l.date.as_str(), 40),
-            texte: crate::nettoyage::nom(l.texte.as_str(), crate::nettoyage::LIGNE_MAX),
-            blocage: l.genre.as_str() == "blocage",
-            etat: Etat::lire(l.etat.as_str()),
-            douteuse: !l.origine.is_empty(),
-            annulation: jeton(l).filter(|j| vus.get(j) == Some(&1)),
+        .map(|l| {
+            // Comme le producteur, vérifier l'origine et le code exact avant d'offrir une remise.
+            // Une ligne douteuse compte quand même dans la recherche des jetons en double.
+            let etat = Etat::lire(&l.etat);
+            let douteuse = l.origine.is_some();
+            let annulation = jeton(l)
+                .filter(|j| !douteuse && matches!(etat, Etat::Annulable | Etat::Interrompue) && vus.get(j) == Some(&1));
+            Ligne {
+                date: crate::nettoyage::nom(l.date.as_str(), 40),
+                texte: crate::nettoyage::nom(l.texte.as_str(), crate::nettoyage::LIGNE_MAX),
+                blocage: l.genre.as_str() == "blocage",
+                etat,
+                douteuse,
+                annulation,
+            }
         })
         .collect();
+    let releve = b.releve.unwrap_or_default();
+    let propre = crate::nettoyage::nom(&releve, 40);
     Ok(Vue {
-        releve: crate::nettoyage::nom(b.releve.as_str(), 40),
-        total: nombre(&b.total),
-        plus_anciens: nombre(&b.plus_anciens),
+        releve: if releve == propre { propre } else { "?".into() },
+        total: b.total,
+        plus_anciens: b.plus_anciens.as_str().parse().ok(),
         lignes,
-        illisibles: b.changements.illisibles,
+        illisibles: changements.illisibles,
     })
 }
 
@@ -439,10 +461,6 @@ struct IssueBrute {
 /// annulation ; « refuse » avec le code 1 ou 2 et sa raison ; « echec » avec le code 1 et sa raison. Toute autre forme
 /// est illisible.
 pub fn lire_issue(famille: Famille, code: Option<i32>, sortie: &[u8]) -> IssueChange {
-    // La mise à jour a sa propre forme (`donnees::mise_a_jour`).
-    if famille == Famille::MiseAJour {
-        return super::mise_a_jour::lire_issue(code, sortie);
-    }
     let illisible = |r: &str| IssueChange::Illisible(r.to_string());
     let Some(ligne) = derniere_ligne(sortie) else {
         return illisible(crate::tr!("Vanguard n'a rien répondu", "Vanguard gave no answer"));
@@ -660,6 +678,46 @@ mod tests {
         v["nouveau"] = serde_json::json!(1);
         assert!(matches!(issue(a, 0, &v), IssueChange::Illisible(_)));
         assert!(matches!(lire_issue(a, Some(0), b"  \n"), IssueChange::Illisible(_)));
+    }
+
+    #[test]
+    fn une_origine_douteuse_retire_meme_un_geste_unique() {
+        for origine in ["hors-vanguard", "avant-le-sceau", "\u{1b}[2K", ""] {
+            let sortie = serde_json::json!({
+                "releve":"intact", "total":1, "changements":[
+                    {"etat":"annulable", "origine":origine, "geste":{"sorte":"voir-annulation","jeton":JETON}}
+                ]
+            });
+            let v = lire(sortie.to_string().as_bytes()).unwrap();
+            assert!(v.lignes[0].douteuse);
+            assert_eq!(v.lignes[0].annulation, None);
+            assert!(!v.offre(jeton()));
+        }
+        let geste = serde_json::json!({"sorte":"voir-annulation","jeton":JETON});
+        let sortie = serde_json::json!({"releve":"intact", "total":2, "changements":[
+            {"etat":"annulable", "origine":"avant-le-sceau", "geste":geste},
+            {"etat":"annulable", "origine":null, "geste":geste}
+        ]});
+        let v = lire(sortie.to_string().as_bytes()).unwrap();
+        assert!(!v.offre(jeton()));
+    }
+
+    #[test]
+    fn un_geste_de_remise_exige_un_etat_admis() {
+        for (etat, attendu) in [
+            ("annulable", true),
+            ("interrompue", true),
+            ("fait", false),
+            ("annu\u{1b}[2Klable", false),
+        ] {
+            let sortie = serde_json::json!({
+                "releve":"intact", "total":1, "changements":[
+                    {"etat":etat, "origine":null, "geste":{"sorte":"voir-annulation","jeton":JETON}}
+                ]
+            });
+            let v = lire(sortie.to_string().as_bytes()).unwrap();
+            assert_eq!(v.offre(jeton()), attendu, "{etat}");
+        }
     }
 
     #[test]

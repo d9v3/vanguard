@@ -14,11 +14,11 @@ const CAT: &str = "Antivirus";
 /// Ce que l'écran a relevé, en phrases prêtes à montrer.
 #[derive(Default, Debug)]
 pub(super) struct Etat {
-    /// Chaque base (MalwareBazaar, ClamAV, YARA) : `true` quand elle est là, lisible, entière et à jour.
+    /// Contrôle réussi ou non pour chaque source (âge, en-têtes ou chargement selon la base).
     pub bases: Vec<(bool, String)>,
-    /// Le moteur, ce qu'il ne lit pas, les choix, le temps réel : dits, sans changer le verdict.
+    /// Le moteur, ce qu'il ne lit pas, les choix et le temps réel confirmé.
     pub notes: Vec<String>,
-    /// Ce qui manque hors des bases (Windows : Defender coupé sans choix noté, ou illisible).
+    /// Protection en temps réel arrêtée, incomplète ou non vérifiée, même si elle est coupée par choix.
     pub manques: Vec<String>,
 }
 

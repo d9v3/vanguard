@@ -171,36 +171,54 @@ fn retirer_marque_dans(dossier: &Path) -> std::io::Result<()> {
 /// retirée ensuite (jusque-là, le refus tient). Un « oui » qui lève la marque prend le jour d'aujourd'hui, même si le
 /// fichier en gardait un plus ancien : rien de relevé avant ne part. Rend la première erreur.
 ///
-/// Sans verrou, un « oui » et un « non » donnés en même temps (deux Vanguard ouverts) pourraient finir en « non » dans
-/// le fichier sans marque, que la 0.89.0 oublierait : le « non » repose donc la marque après le fichier, et le « oui »
-/// relit le fichier après l'avoir retirée. Quel que soit l'ordre, l'un des deux voit l'autre.
-fn enregistrer_choix_dans(dossier: &Path, choix: Choix, aujourd_hui: NaiveDate) -> std::io::Result<()> {
+/// Après l'écriture sous le verrou des paramètres, le reprendre pour encadrer le retrait de la marque.
+/// Une autre version a pu réécrire le fichier entre les deux. Relire le choix exact avant et après le
+/// retrait, y compris sa phase et sa date. Une marque présente reste prioritaire jusqu'au retrait.
+fn enregistrer_choix_dans(dossier: &Path, choix: Choix, aujourd_hui: NaiveDate) -> std::io::Result<NaiveDate> {
     let chemin = dossier.join(PARAMETRES);
     match choix {
         Choix::Non => {
             let marque = poser_marque_dans(dossier, aujourd_hui);
             let fichier = ecrire_choix_dans(&chemin, choix, aujourd_hui);
             let encore = poser_marque_dans(dossier, aujourd_hui);
-            marque.and(fichier).and(encore)
+            marque.and(fichier).and_then(|le| encore.map(|()| le))
         }
         Choix::Oui => {
-            ecrire_choix_garde(&chemin, choix, aujourd_hui, !marque_dans(dossier))?;
-            retirer_marque_dans(dossier)?;
-            garder_un_non_arrive(dossier, aujourd_hui)
+            let le = ecrire_choix_dans(&chemin, choix, aujourd_hui)?;
+            let confirmer = || {
+                let _tenu = super::tenir(&chemin)?;
+                if !oui_attendu(dossier, le) {
+                    return Err(std::io::Error::other(tr!("accord modifié", "consent changed")));
+                }
+                retirer_marque_dans(dossier)?;
+                garder_un_non_arrive(dossier, le)?;
+                Ok(le)
+            };
+            let resultat = confirmer();
+            if resultat.is_err() {
+                poser_marque_dans(dossier, aujourd_hui)?;
+            }
+            resultat
         }
     }
 }
 
-/// Après un « oui » qui a retiré la marque : si le fichier ne dit plus « oui » (un « non » écrit entre-temps, ou un
-/// doute), la marque revient et le « oui » n'est pas pris.
-fn garder_un_non_arrive(dossier: &Path, aujourd_hui: NaiveDate) -> std::io::Result<()> {
-    if !refuse_dans(dossier) {
+fn oui_attendu(dossier: &Path, le: NaiveDate) -> bool {
+    matches!(charger_juge(&dossier.join(PARAMETRES)), Ok((f, None))
+        if f.partage == Some(Choix::Oui)
+            && f.partage_phase == Some(PHASE.numero())
+            && date(f.partage_le.as_deref()) == Some(le))
+}
+
+/// Un fichier sans réponse, même avec un avis de phase 1, ne confirme pas un « oui ».
+fn garder_un_non_arrive(dossier: &Path, le: NaiveDate) -> std::io::Result<()> {
+    if !marque_dans(dossier) && oui_attendu(dossier, le) {
         return Ok(());
     }
-    poser_marque_dans(dossier, aujourd_hui)?;
+    poser_marque_dans(dossier, le)?;
     Err(std::io::Error::other(tr!(
-        "un « non » donné en même temps l'emporte",
-        "a “no” given at the same time wins"
+        "l'accord n'a pas pu être confirmé",
+        "consent could not be confirmed"
     )))
 }
 
@@ -226,25 +244,23 @@ fn reponse_en_mots(saisie: &str) -> Option<Reponse> {
 }
 
 /// Enregistre `choix` du jour `aujourd_hui`. Un « oui » déjà là, de cette phase, garde son jour.
-fn ecrire_choix_dans(chemin: &Path, choix: Choix, aujourd_hui: NaiveDate) -> std::io::Result<()> {
-    ecrire_choix_garde(chemin, choix, aujourd_hui, true)
-}
-
-/// `ecrire_choix_dans` ; sans `garder`, le jour est celui d'aujourd'hui même si le même choix était déjà là.
-fn ecrire_choix_garde(chemin: &Path, choix: Choix, aujourd_hui: NaiveDate, garder: bool) -> std::io::Result<()> {
+fn ecrire_choix_dans(chemin: &Path, choix: Choix, aujourd_hui: NaiveDate) -> std::io::Result<NaiveDate> {
+    let mut le = aujourd_hui;
     modifier_dans(chemin, |f| {
-        let deja = garder
+        if (choix == Choix::Non || !chemin.parent().is_some_and(marque_dans))
             && f.partage == Some(choix)
             && f.partage_phase == Some(PHASE.numero())
-            && date(f.partage_le.as_deref()).is_some_and(|d| d <= aujourd_hui);
-        if deja {
+            && let Some(ancien) = date(f.partage_le.as_deref()).filter(|&d| d <= aujourd_hui)
+        {
+            le = ancien;
             return false;
         }
         f.partage = Some(choix);
         f.partage_le = Some(jour(aujourd_hui));
         f.partage_phase = Some(PHASE.numero());
         true
-    })
+    })?;
+    Ok(le)
 }
 
 /// L'avis montré (phase 1), noté une fois.
@@ -275,15 +291,21 @@ static COUPE_ICI: AtomicBool = AtomicBool::new(false);
 pub(crate) fn etat_court() -> String {
     let chemin = fichier();
     let dossier = chemin.parent().unwrap_or_else(|| Path::new("."));
-    let mut texte = match charger_juge(&chemin) {
+    etat_court_dans(dossier, aujourd_hui())
+}
+
+fn etat_court_dans(dossier: &Path, date_du_jour: NaiveDate) -> String {
+    let mut texte = match charger_juge(&dossier.join(PARAMETRES)) {
         _ if marque_dans(dossier) => tr!("non", "no").to_string(),
         Ok(_) if disparu(dossier) => tr!("fichier effacé : rien ne part", "file erased: nothing is sent").to_string(),
         Err(_) => tr!("illisible : rien ne part", "unreadable: nothing is sent").to_string(),
         Ok((f, _)) => match (f.partage, PHASE) {
             (Some(Choix::Non), _) => tr!("non", "no").to_string(),
-            (Some(Choix::Oui), _) if accord_de(&f, PHASE, aujourd_hui()).is_some() => tr!("oui", "yes").to_string(),
+            (Some(Choix::Oui), _) if accord_de(&f, PHASE, date_du_jour).is_some() => tr!("oui", "yes").to_string(),
             (Some(Choix::Oui), _) => tr!("oui, pas encore valable", "yes, not valid yet").to_string(),
-            (None, Phase::Un) if f.avis_partage.is_some() => tr!("oui (avis montré)", "yes (notice shown)").to_string(),
+            (None, Phase::Un) if accord_de(&f, PHASE, date_du_jour).is_some() => {
+                tr!("oui (avis montré)", "yes (notice shown)").to_string()
+            }
             (None, _) => tr!("pas répondu", "no answer").to_string(),
         },
     };
@@ -383,16 +405,9 @@ fn en_retrait(octets: &[u8]) -> Vec<String> {
 pub(crate) fn voir() {
     crate::ui::titre(tr!("Ce qui serait envoyé", "What would be sent"));
     dire_relais_absent();
-    if refuse_dans(&crate::socle::dossier_local()) {
-        afficher_aligne(
-            "  ",
-            tr!(
-                "Partage coupé : rien n'est gardé pour l'envoi. Les bilans, les réglages et les mesures de l'autodiagnostic restent sur cet ordinateur, à vous.",
-                "Sharing off: nothing is kept for sending. Scans, settings and self-test measurements stay on this computer, yours."
-            ),
-            2,
-            "",
-        );
+    let dossier = crate::socle::dossier_local();
+    if refuse_dans(&dossier) {
+        afficher_aligne("  ", texte_refus(&dossier), 2, "");
         return;
     }
     let a = crate::envoi::apercu();
@@ -445,21 +460,24 @@ pub(crate) fn voir() {
 
 fn dire_oui() -> bool {
     let dossier = crate::socle::dossier_local();
-    if let Err(e) = enregistrer_choix_dans(&dossier, Choix::Oui, aujourd_hui()) {
-        // Le fichier a pu prendre le « oui » sans que la marque parte : le refus tient, il faut le dire tel quel.
-        if refuse_dans(&dossier) {
-            trp!(
-                "  ✖ « Oui » pas pris ({e}) : le « non » tient, rien n'est relevé ni envoyé.",
-                "  ✖ “Yes” not taken ({e}): the “no” holds, nothing is recorded or sent."
-            );
-        } else {
-            trp!("  ✖ Non enregistré ({e}).", "  ✖ Not saved ({e}).");
+    let le = match enregistrer_choix_dans(&dossier, Choix::Oui, aujourd_hui()) {
+        Ok(le) => jour(le),
+        Err(e) => {
+            // Le fichier a pu prendre le « oui » sans que la marque parte : le refus tient, il faut le dire tel quel.
+            if refuse_dans(&dossier) {
+                trp!(
+                    "  ✖ « Oui » pas pris ({e}) : le « non » tient, rien n'est relevé ni envoyé.",
+                    "  ✖ “Yes” not taken ({e}): the “no” holds, nothing is recorded or sent."
+                );
+            } else {
+                trp!("  ✖ Non enregistré ({e}).", "  ✖ Not saved ({e}).");
+            }
+            return false;
         }
-        return false;
-    }
+    };
     trp!(
-        "  ✔ Partage avec l'auteur : oui. Rien de relevé avant ce jour ne part.",
-        "  ✔ Sharing with the author: yes. Nothing recorded before today is sent."
+        "  ✔ Partage accepté le {le}. Aucun relevé antérieur ne part.",
+        "  ✔ Sharing accepted on {le}. No earlier records are sent."
     );
     if COUPE_ICI.load(Ordering::SeqCst) {
         trp!(
@@ -477,9 +495,71 @@ fn dire_oui() -> bool {
     true
 }
 
-/// « Non » : enregistré d'abord (les autres Vanguard le lisent avant leur prochaine écriture), puis l'envoi de ce
-/// processus arrêté et sa file vidée, puis le relevé arrêté et effacé, le verrou de l'agent tenu : aucun tour ne
-/// réécrit un jour pendant l'effacement. Jamais appelé des essais : il arrêterait tout le processus d'essai.
+/// Vérifie uniquement la présence des fichiers et si les dossiers réservés sont vides. Un lien ou une
+/// erreur empêche de conclure. Aucun contenu n'est lu et aucun nom de fichier n'est montré.
+fn effacement_verifie(dossier: &Path) -> std::io::Result<bool> {
+    use crate::amelioration::{JOURS, MATERIEL, SUIVI};
+    use crate::envoi::{ETAT, FILE};
+    let absent = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    for nom in ["", "envoi", "amelioration", FILE, JOURS] {
+        let chemin = if nom.is_empty() {
+            dossier.to_path_buf()
+        } else {
+            dossier.join(nom)
+        };
+        match std::fs::symlink_metadata(&chemin) {
+            Err(e) if absent(&e) => continue,
+            Err(e) => return Err(e),
+            Ok(m) if !m.is_dir() || crate::machine::vidage::est_lien(&m) => {
+                return Err(std::io::ErrorKind::NotADirectory.into());
+            }
+            Ok(_) => {}
+        }
+        if matches!(nom, FILE | JOURS) && std::fs::read_dir(chemin)?.next().transpose()?.is_some() {
+            return Ok(false);
+        }
+    }
+    for nom in [ETAT, SUIVI, MATERIEL] {
+        match std::fs::symlink_metadata(dossier.join(nom)) {
+            Err(e) if absent(&e) => {}
+            Err(e) => return Err(e),
+            Ok(_) => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+/// Un doute suspend le partage, mais seule une marque constatée ou un refus lu confirme le choix.
+fn non_confirme(dossier: &Path) -> bool {
+    std::fs::symlink_metadata(dossier.join(MARQUE_NON)).is_ok()
+        || charger_juge(&dossier.join(PARAMETRES)).is_ok_and(|(f, _)| f.partage == Some(Choix::Non))
+}
+
+fn texte_refus(dossier: &Path) -> &'static str {
+    if !non_confirme(dossier) {
+        return tr!(
+            "Partage suspendu. Impossible de confirmer le choix ou l’effacement. Refaites « non ».",
+            "Sharing is suspended. Could not confirm the choice or erasure. Choose “no” again."
+        );
+    }
+    match effacement_verifie(dossier) {
+        Ok(true) => tr!(
+            "Partage coupé. Aucun reste du relevé ou de la file d’envoi trouvé. Les bilans et les réglages restent sur cet ordinateur.",
+            "Sharing is off. No remaining records or queued files found. Scans and settings stay on this computer."
+        ),
+        Ok(false) => tr!(
+            "Partage coupé. Effacement incomplet. Des fichiers restent sur cet ordinateur. Refaites « non ».",
+            "Sharing is off. Erasure is incomplete. Files remain on this computer. Choose “no” again."
+        ),
+        Err(_) => tr!(
+            "Partage coupé. Impossible de vérifier l’effacement. Refaites « non ».",
+            "Sharing is off. Could not verify erasure. Choose “no” again."
+        ),
+    }
+}
+
+/// « Non » : enregistré d'abord, puis arrêt de l'envoi et du relevé. Les essais appellent `resultat_non`
+/// directement, sans arrêter les autres essais du processus.
 fn dire_non() -> bool {
     let dossier = crate::socle::dossier_local();
     let enregistre = enregistrer_choix_dans(&dossier, Choix::Non, aujourd_hui());
@@ -489,13 +569,37 @@ fn dire_non() -> bool {
     let releve = crate::amelioration::arreter_et_effacer();
     let tour_en_cours = geste.is_err();
     drop(geste);
-    match &enregistre {
-        Ok(()) => trp!(
+    resultat_non(
+        &dossier,
+        enregistre,
+        envoi,
+        releve,
+        tour_en_cours,
+        crate::amelioration::pourquoi_pas_efface(),
+    )
+}
+
+fn resultat_non(
+    dossier: &Path,
+    enregistre: std::io::Result<NaiveDate>,
+    envoi: std::io::Result<()>,
+    releve: std::io::Result<()>,
+    tour_en_cours: bool,
+    sans_effacement: Option<&str>,
+) -> bool {
+    let confirme = non_confirme(dossier);
+    let pris = enregistre.is_ok() && confirme;
+    match enregistre {
+        Ok(_) if confirme => trp!(
             "  ✔ Partage avec l'auteur : non. Plus rien n'est relevé ni envoyé.",
             "  ✔ Sharing with the author: no. Nothing is recorded or sent anymore."
         ),
+        Ok(_) => trp!(
+            "  ⚠ Refus non confirmé. Vérifiez le choix de partage.",
+            "  ⚠ Refusal not confirmed. Check the sharing setting."
+        ),
         // La marque ou le fichier tient : le « non » reste, mais pas aussi sûrement.
-        Err(e) if refuse_dans(&dossier) => {
+        Err(e) if confirme => {
             trp!(
                 "  ✔ Partage avec l'auteur : non. Plus rien n'est relevé ni envoyé.",
                 "  ✔ Sharing with the author: no. Nothing is recorded or sent anymore."
@@ -510,34 +614,32 @@ fn dire_non() -> bool {
             "  ✖ Not saved ({e}): stopped for this run only."
         ),
     }
-    if let Some(raison) = crate::amelioration::pourquoi_pas_efface() {
+    if let Some(raison) = sans_effacement {
         trp!(
             "  ⚠ Rien d'effacé ici : {raison}.",
             "  ⚠ Nothing erased here: {raison}."
         );
-    } else if let Some(e) = envoi.err().or(releve.err()) {
+        return false;
+    }
+    if let Some(e) = envoi.err().or(releve.err()) {
         trp!(
             "  ⚠ Pas tout effacé ({e}) : refaites « non » dans un moment.",
             "  ⚠ Not everything erased ({e}): say “no” again in a moment."
         );
-    } else {
-        afficher_aligne(
-            "  ",
-            tr!(
-                "Effacés : le relevé (amelioration/), la file de l'envoi (envoi/) et l'identifiant d'installation.",
-                "Erased: the record (amelioration/), the sending queue (envoi/) and the installation identifier."
-            ),
-            2,
-            "",
-        );
-        if tour_en_cours {
-            trp!(
-                "  Un tour de l'Agent était en cours : refaites « non » s'il reste.",
-                "  An Agent round was running: say “no” again if anything is left."
-            );
-        }
+        return false;
     }
-    enregistre.is_ok()
+    if tour_en_cours || !matches!(effacement_verifie(dossier), Ok(true)) {
+        trp!(
+            "  ⚠ Effacement non confirmé. Refaites « non » dans un moment.",
+            "  ⚠ Erasure could not be confirmed. Choose “no” again in a moment."
+        );
+        return false;
+    }
+    trp!(
+        "  Relevé, file d’envoi et identifiant d’installation effacés.",
+        "  Records, sending queue and installation ID erased."
+    );
+    pris
 }
 
 /// `vanguard parametres partage <valeur>`.
@@ -1046,8 +1148,137 @@ mod tests {
         let _ = std::fs::remove_dir_all(&ailleurs);
     }
 
-    /// Un « oui » et un « non » en même temps : le « oui » a écrit le fichier, le « non » l'a récrit, puis le « oui »
-    /// retire la marque. En relisant, il la repose et n'est pas pris ; sans « non » arrivé, rien ne change.
+    #[test]
+    fn un_non_garde_ne_prouve_pas_l_effacement() {
+        let dossier = jetable("effacement-incomplet");
+        let choix = enregistrer_choix_dans(&dossier, Choix::Non, d(8));
+        assert!(choix.is_ok());
+        // Un vrai refus de remove_file, sans tenir le fichier d'un autre processus.
+        let chemin = dossier.join(crate::envoi::ETAT);
+        std::fs::create_dir_all(&chemin).unwrap();
+        std::fs::write(chemin.join("reste"), b"factice").unwrap();
+        let envoi = crate::envoi::vider_dans(&dossier);
+        assert!(envoi.is_err());
+        assert!(!resultat_non(&dossier, choix, envoi, Ok(()), false, None));
+        assert!(refuse_dans(&dossier));
+        assert!(texte_refus(&dossier).contains("incomplet"));
+        assert!(!texte_refus(&dossier).contains("factice"));
+        let _ = std::fs::remove_dir_all(&dossier);
+    }
+
+    #[test]
+    fn un_choix_remplace_pendant_l_effacement_ne_confirme_pas_non() {
+        let dossier = jetable("non-remplace");
+        let non = enregistrer_choix_dans(&dossier, Choix::Non, d(8));
+        assert!(non.is_ok());
+        enregistrer_choix_dans(&dossier, Choix::Oui, d(9)).unwrap();
+        assert!(!resultat_non(&dossier, non, Ok(()), Ok(()), false, None));
+        assert_eq!(accord_dans(&dossier, d(9)), Some(d(9)));
+        let _ = std::fs::remove_dir_all(&dossier);
+    }
+
+    #[test]
+    fn voir_refus_verifie_les_restes_sans_les_montrer() {
+        let dossier = jetable("voir-residus");
+        enregistrer_choix_dans(&dossier, Choix::Non, d(8)).unwrap();
+        for nom in [
+            "envoi/etat.json",
+            "envoi/file/2026-11-02.json",
+            "amelioration/jours/2026-11-03.json",
+            "amelioration/suivi.json",
+            "amelioration/materiel.json",
+        ] {
+            let fichier = dossier.join(nom);
+            std::fs::create_dir_all(fichier.parent().unwrap()).unwrap();
+            std::fs::write(&fichier, b"contenu-factice").unwrap();
+            let texte = texte_refus(&dossier);
+            assert!(texte.contains("incomplet"), "{nom} : {texte}");
+            assert!(!texte.contains("contenu-factice") && !texte.contains(nom));
+            std::fs::remove_file(fichier).unwrap();
+        }
+        assert!(texte_refus(&dossier).contains("Aucun reste"));
+        let _ = std::fs::remove_dir_all(&dossier);
+    }
+
+    #[test]
+    fn une_ancienne_version_ne_peut_pas_faire_confirmer_un_oui_absent() {
+        let dossier = jetable("ancien-sans-oui");
+        for ancien in [
+            &br#"{"langue":"fr"}"#[..],
+            br#"{"avis_partage":"2026-11-09"}"#,
+            br#"{"partage_le":"2026-11-09","partage_phase":1}"#,
+            br#"{"partage":"oui","partage_le":"2026-11-09","partage_phase":2}"#,
+            br#"{"partage":"oui","partage_le":"2026-11-08","partage_phase":1}"#,
+        ] {
+            enregistrer_choix_dans(&dossier, Choix::Non, d(8)).unwrap();
+            ecrire_choix_dans(&dossier.join(PARAMETRES), Choix::Oui, d(9)).unwrap();
+            crate::sceau::ecrire_dans(&dossier, PARAMETRES, ancien).unwrap();
+            retirer_marque_dans(&dossier).unwrap();
+            assert!(garder_un_non_arrive(&dossier, d(9)).is_err());
+            assert!(marque_dans(&dossier));
+            assert_eq!(accord_dans(&dossier, d(10)), None);
+        }
+        let _ = std::fs::remove_dir_all(&dossier);
+    }
+
+    #[test]
+    fn un_avis_dans_le_futur_ne_donne_pas_oui_dans_le_menu() {
+        let dossier = jetable("avis-futur");
+        noter_avis_dans(&dossier.join(PARAMETRES), d(10)).unwrap();
+        assert_eq!(accord_dans(&dossier, d(9)), None);
+        assert!(!etat_court_dans(&dossier, d(9)).starts_with("oui"));
+        assert!(etat_court_dans(&dossier, d(10)).starts_with("oui"));
+        let _ = std::fs::remove_dir_all(&dossier);
+    }
+
+    #[test]
+    fn la_date_confirmee_est_celle_du_choix_et_non_de_la_relecture() {
+        let dossier = jetable("date-confirmee");
+        assert_eq!(enregistrer_choix_dans(&dossier, Choix::Oui, d(2)).unwrap(), d(2));
+        assert_eq!(enregistrer_choix_dans(&dossier, Choix::Oui, d(3)).unwrap(), d(2));
+        enregistrer_choix_dans(&dossier, Choix::Non, d(4)).unwrap();
+        assert_eq!(enregistrer_choix_dans(&dossier, Choix::Oui, d(5)).unwrap(), d(5));
+        assert_eq!(accord_dans(&dossier, d(6)), Some(d(5)));
+        let _ = std::fs::remove_dir_all(&dossier);
+    }
+
+    #[test]
+    fn un_effacement_non_verifie_ne_donne_jamais_un_succes() {
+        let dossier = jetable("effacement-incertain");
+        enregistrer_choix_dans(&dossier, Choix::Non, d(8)).unwrap();
+        let resultat = |tour, raison| resultat_non(&dossier, Ok(d(8)), Ok(()), Ok(()), tour, raison);
+        assert!(resultat(false, None));
+        assert!(!resultat(true, None));
+        assert!(!resultat(false, Some("indisponible")));
+        let erreur = || Err(std::io::ErrorKind::PermissionDenied.into());
+        assert!(!resultat_non(&dossier, Ok(d(8)), erreur(), Ok(()), false, None));
+        assert!(!resultat_non(&dossier, Ok(d(8)), Ok(()), erreur(), false, None));
+        std::fs::write(dossier.join("envoi"), b"obstacle").unwrap();
+        assert!(!resultat(false, None));
+        assert!(texte_refus(&dossier).contains("Impossible de vérifier"));
+        std::fs::remove_file(dossier.join("envoi")).unwrap();
+        std::fs::remove_file(dossier.join(MARQUE_NON)).unwrap();
+        std::fs::write(dossier.join(PARAMETRES), b"{").unwrap();
+        assert!(refuse_dans(&dossier));
+        assert!(texte_refus(&dossier).contains("suspendu"));
+        let _ = std::fs::remove_dir_all(&dossier);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn voir_ne_suit_pas_un_lien_meme_vers_un_dossier_vide() {
+        let dossier = jetable("voir-lien");
+        enregistrer_choix_dans(&dossier, Choix::Non, d(8)).unwrap();
+        let autre = dossier.join("autre");
+        std::fs::create_dir(&autre).unwrap();
+        std::os::unix::fs::symlink(&autre, dossier.join("amelioration")).unwrap();
+        assert!(effacement_verifie(&dossier).is_err());
+        assert!(texte_refus(&dossier).contains("Impossible de vérifier"));
+        let _ = std::fs::remove_dir_all(&dossier);
+    }
+
+    /// Un « oui » et un « non » en même temps. Si le « non » a réécrit le fichier, le « oui »
+    /// ne peut pas le confirmer et rétablit la marque de refus.
     #[test]
     fn oui_et_non_en_meme_temps() {
         let dossier = jetable("en-meme-temps");

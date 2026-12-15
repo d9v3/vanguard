@@ -88,6 +88,9 @@ struct Regles {
     plantees: Vec<&'static str>,
     hors_delai: Vec<&'static str>,
     muettes: Vec<&'static str>,
+    /// Prévues, mais sans le moindre constat, même pas un constat « muette ».
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    omises: Vec<&'static str>,
     /// Des « non vérifié » sans raison typée (règles pas encore migrées) : dit, pas une faute.
     sans_raison_typee: usize,
     invariants: Vec<Invariant>,
@@ -120,8 +123,11 @@ struct CroiseeEcrite {
 /// La preuve de « rien changé ».
 #[derive(Serialize, Debug, Default)]
 struct Preuve {
-    /// « rien-change », « change », « non-concluante » (la surveillance a tourné pendant l'essai), « bornee » (trop
-    /// gros pour tout lire), « non-prise » (l'hebdomadaire : la surveillance écrit légitimement pendant sa passe).
+    /// Une modification avérée peut coexister avec une comparaison incomplète ailleurs.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    incomplete: bool,
+    /// « rien-change », « change », « non-concluante » (surveillance possible), « bornee »
+    /// (absence, erreur ou limite de lecture), « non-prise » (l'hebdomadaire).
     verdict: &'static str,
     /// Les fichiers changés, par leur nom de l'inventaire (« autre » pour un nom hors inventaire : il pourrait venir
     /// de l'extérieur).
@@ -204,7 +210,9 @@ fn juger_regles(constats: &[Constat], durees: &[(&'static str, Duration)], saute
                 .clone()
                 .any(|c| matches!(c.etat(), Etat::NonVerifie(ref y) if y == x))
         };
-        if raison(&Raison::Panique) {
+        if siens.clone().next().is_none() {
+            r.omises.push(regle.id);
+        } else if raison(&Raison::Panique) {
             r.plantees.push(regle.id);
         } else if raison(&Raison::Delai) {
             r.hors_delai.push(regle.id);
@@ -328,6 +336,20 @@ fn nom_inventorie(relatif: &str) -> String {
         .map_or_else(|| "autre".to_string(), |f| f.nom.to_string())
 }
 
+fn comparer_dossiers(
+    avant: &[lecture_seule::Empreinte],
+    apres: &[lecture_seule::Empreinte],
+) -> (Vec<(String, lecture_seule::Changement)>, bool) {
+    let ecarts = avant
+        .iter()
+        .zip(apres)
+        .flat_map(|(a, b)| lecture_seule::ecarts(a, b))
+        .collect();
+    let bornee =
+        avant.is_empty() || avant.len() != apres.len() || avant.iter().chain(apres).any(|e| e.bornee || e.absent);
+    (ecarts, bornee)
+}
+
 /// Juge la preuve : rien changé, changé, ou non concluante quand la surveillance a pu tourner pendant l'essai.
 fn juger_preuve(
     ecarts: &[(String, lecture_seule::Changement)],
@@ -355,6 +377,7 @@ fn juger_preuve(
     fichiers.sort();
     fichiers.dedup();
     Preuve {
+        incomplete: bornee,
         verdict,
         fichiers,
         nombre: ecarts.len(),
@@ -369,11 +392,11 @@ fn code_de(r: &Rapport) -> (i32, &'static str) {
         || r.preuve.verdict == "change";
     let manque = !r.regles.hors_delai.is_empty()
         || !r.regles.muettes.is_empty()
+        || !r.regles.omises.is_empty()
         || r.croisees.iter().any(|c| c.verdict == "saute")
         || r.croisees.is_empty()
         || matches!(r.preuve.verdict, "non-concluante" | "bornee")
-        // Moins de 5 semaines de mesures : la section le dit « non vérifié », le verdict ne peut pas dire « sain ».
-        || r.mesures.verdict == "pas-assez";
+        || r.mesures.incomplet();
     if faute {
         (1, "ecart")
     } else if manque {
@@ -416,13 +439,14 @@ fn rapport(
 
 fn texte_regles(r: &Regles) -> String {
     trf!(
-        "{} règles essayées : {} ont répondu, {} plantée(s), {} hors délai, {} sans réponse.",
-        "{} rules tried: {} answered, {} crashed, {} timed out, {} returned nothing.",
+        "{} règles prévues. {} ont répondu, {} ont planté, {} hors délai, {} sans réponse, {} sans constat.",
+        "{} rules expected. {} answered, {} crashed, {} timed out, {} returned nothing, {} had no result.",
         r.essayees,
         r.ont_repondu,
         r.plantees.len(),
         r.hors_delai.len(),
-        r.muettes.len()
+        r.muettes.len(),
+        r.omises.len()
     )
 }
 
@@ -454,25 +478,25 @@ fn texte_croisee(c: &Croisee, r: &Comparaison) -> String {
 }
 
 fn texte_preuve(p: &Preuve) -> String {
-    match p.verdict {
+    let mut texte = match p.verdict {
         "rien-change" => tr!(
-            "Rien n'a changé dans le dossier de Vanguard pendant l'essai (vérifié par empreintes).",
-            "Nothing changed in Vanguard's folder during the test (checked by fingerprints)."
+            "Les empreintes des fichiers comparés sont identiques avant et après l'essai.",
+            "The fingerprints of the files compared match before and after the test."
         )
         .to_string(),
         "change" => trf!(
-            "Attention : pendant l'essai, {} a changé. L'autotest ne devait rien écrire : c'est un défaut de Vanguard, noté.",
-            "Warning: during the test, {} changed. The self-test must not write anything: this is a Vanguard bug, logged.",
+            "Changement détecté pendant l'essai dans {}. L'origine du changement reste inconnue.",
+            "A change was detected during the test in {}. Its origin is unknown.",
             p.fichiers.join(", ")
         ),
         "non-concluante" => tr!(
-            "Preuve non concluante : la surveillance horaire a tourné pendant l'essai et écrit dans le même dossier. Relancez l'autotest plus tard pour la preuve.",
-            "Inconclusive proof: the hourly monitoring ran during the test and wrote to the same folder. Run the self-test again later for the proof."
+            "Un changement a été détecté. La surveillance a pu fonctionner en même temps. Son rôle reste inconnu. Relancez l'autotest plus tard.",
+            "A change was detected. Monitoring may have run at the same time. Its role is unknown. Run the self-test again later."
         )
         .to_string(),
         "bornee" => tr!(
-            "Preuve incomplète : le dossier de Vanguard est trop gros pour être lu en entier ; rien de changé dans ce qui a été lu.",
-            "Incomplete proof: Vanguard's folder is too big to be read in full; nothing changed in what was read."
+            "Comparaison incomplète. Un dossier manque, une lecture a échoué ou une limite a été atteinte. L'absence de changement reste non vérifiée.",
+            "Incomplete comparison. A folder is missing, a read failed or a limit was reached. The absence of changes could not be verified."
         )
         .to_string(),
         _ => tr!(
@@ -480,7 +504,14 @@ fn texte_preuve(p: &Preuve) -> String {
             "No fingerprints for the weekly self-test: the monitoring writes during its pass."
         )
         .to_string(),
+    };
+    if p.incomplete && p.verdict != "bornee" {
+        texte.push_str(tr!(
+            " La comparaison reste incomplète pour certains chemins.",
+            " The comparison remains incomplete for some paths."
+        ));
     }
+    texte
 }
 
 /// Le constat de chaque partie, pour le résultat gardé (`examens/AUT-VAN-001.json`) : textes sans valeur lue.
@@ -494,11 +525,18 @@ fn constats_du_rapport(r: &Rapport, croisees: &[(&'static Croisee, Comparaison)]
         impossible_par(CAT, Raison::Delai, regles)
     } else if !r.regles.muettes.is_empty() {
         impossible_par(CAT, Raison::Muette, regles)
+    } else if !r.regles.omises.is_empty() {
+        impossible_par(CAT, Raison::Introuvable, regles)
     } else {
         ok(CAT, regles)
     };
     c.regle = OUTIL;
     v.push(c);
+    if croisees.is_empty() {
+        let mut c = impossible_par(CAT, Raison::Introuvable, sans_lecture_croisee());
+        c.regle = OUTIL;
+        v.push(c);
+    }
     for (croisee, x) in croisees {
         let texte = texte_croisee(croisee, &sans_valeurs(x));
         let mut c = match x {
@@ -519,6 +557,11 @@ fn constats_du_rapport(r: &Rapport, croisees: &[(&'static Croisee, Comparaison)]
     };
     c.regle = OUTIL;
     v.push(c);
+    if r.mesures.incomplet() {
+        let mut c = impossible_par(CAT, Raison::Introuvable, texte_mesures(&r.mesures));
+        c.regle = OUTIL;
+        v.push(c);
+    }
     v
 }
 
@@ -655,6 +698,9 @@ pub(crate) fn compte_rendu(r: &Rapport) -> crate::compte_rendu::CompteRendu {
     for id in &r.regles.muettes {
         ajouter(Genre::Muette, id, Some(Raison::Muette.code()), 1);
     }
+    for id in &r.regles.omises {
+        ajouter(Genre::Impossible, id, Some(Raison::Introuvable.code()), 1);
+    }
     for i in &r.regles.invariants {
         ajouter(Genre::Invariant, &i.regle, Some(i.genre), 1);
     }
@@ -670,13 +716,12 @@ pub(crate) fn compte_rendu(r: &Rapport) -> crate::compte_rendu::CompteRendu {
     cr
 }
 
-/// Écrit le résultat : `examens/AUT-VAN-001.json` (scellé, un événement d'essai au journal), la date du dernier
-/// autotest et ses lectures contredites (scellées), puis le journal des erreurs.
-fn ecrire(
+/// Le verdict conservé doit garder les mêmes réserves que le code de sortie.
+fn resultat_de(
     r: &Rapport,
     croisees: &[(&'static Croisee, Comparaison)],
     debut: (chrono::DateTime<chrono::Utc>, std::time::Instant),
-) {
+) -> crate::modele::resultat::Resultat {
     use crate::modele::resultat::{Couverture, Resultat};
     let constats = constats_du_rapport(r, croisees);
     let non_verifies: Vec<String> = constats
@@ -685,7 +730,7 @@ fn ecrire(
         .map(|c| format!("{} : {}", c.regle, c.message))
         .collect();
     let verifies = constats.iter().filter(|c| c.verifie).count();
-    let resultat = Resultat::nouveau(
+    Resultat::nouveau(
         OUTIL,
         debut,
         &constats,
@@ -693,7 +738,16 @@ fn ecrire(
             verifies: u32::try_from(verifies).unwrap_or(u32::MAX),
             non_verifies,
         },
-    );
+    )
+}
+
+/// Écrit le résultat scellé, la date du dernier autotest et ses lectures contredites, puis le journal des erreurs.
+fn ecrire(
+    r: &Rapport,
+    croisees: &[(&'static Croisee, Comparaison)],
+    debut: (chrono::DateTime<chrono::Utc>, std::time::Instant),
+) {
+    let resultat = resultat_de(r, croisees, debut);
     let dernier = Dernier {
         quand: r.debut.clone(),
         verdict: r.verdict.to_string(),
@@ -755,8 +809,7 @@ fn date(quand: &str) -> Option<chrono::DateTime<chrono::Utc>> {
         .map(|d| d.with_timezone(&chrono::Utc))
 }
 
-/// Les constats sains des règles dont la lecture a été contredite au dernier autotest (depuis moins de 30 jours) le
-/// disent ; leurs problèmes, non (une alerte ne devient pas moins sûre), et la note ne change pas.
+/// Un constat sain contredit depuis au plus 30 jours devient non vérifié. La gravité des alertes reste intacte.
 pub(crate) fn annoter(constats: &mut [Constat]) {
     let Some(d) = dernier() else { return };
     annoter_selon(constats, &d, chrono::Utc::now());
@@ -770,17 +823,20 @@ fn annoter_selon(constats: &mut [Constat], d: &Dernier, maintenant: chrono::Date
         .iter()
         .filter_map(|x| {
             let q = date(if x.quand.is_empty() { &d.quand } else { &x.quand })?;
-            (maintenant.signed_duration_since(q) <= chrono::Duration::days(CONTREDITE_JOURS))
+            (q <= maintenant && maintenant.signed_duration_since(q) <= chrono::Duration::days(CONTREDITE_JOURS))
                 .then(|| (x, q.with_timezone(&chrono::Local).format("%d/%m").to_string()))
         })
         .collect();
     for c in constats.iter_mut().filter(|c| c.etat() == Etat::Sain) {
         if let Some((x, jour)) = vivantes.iter().find(|(x, _)| x.regles.iter().any(|r| r == c.regle)) {
-            c.message += &trf!(
-                " (Lecture contredite par {} le {jour} : non vérifié à 100 %.)",
-                " (Reading contradicted by {} on {jour}: not fully verified.)",
+            let raison = trf!(
+                "Lecture contredite par {} le {jour}. Résultat non vérifié.",
+                "Reading contradicted by {} on {jour}. Result not verified.",
                 crate::ui::affichable(&x.outil)
             );
+            c.message = format!("{} ({raison})", c.message);
+            c.verifie = false;
+            c.precision = crate::modele::Precision::NonVerifie(Raison::Echoue(raison));
         }
     }
 }
@@ -871,14 +927,14 @@ fn icone(bon: bool, manque: bool) -> String {
 /// Ce que les règles ont rendu : la ligne du compte, puis les plantées, hors délai, muettes, les invariants non
 /// tenus et les « non vérifié » sans raison typée.
 fn afficher_regles(reg: &Regles) {
-    let bon =
-        reg.plantees.is_empty() && reg.invariants.is_empty() && reg.hors_delai.is_empty() && reg.muettes.is_empty();
     let manque = reg.plantees.is_empty() && reg.invariants.is_empty();
+    let bon = manque && reg.hors_delai.is_empty() && reg.muettes.is_empty() && reg.omises.is_empty();
     afficher_aligne(&format!("  {} ", icone(bon, manque)), &texte_regles(reg), 4, "");
     for (liste, fr, en) in [
         (&reg.plantees, "plantées", "crashed"),
         (&reg.hors_delai, "hors délai", "timed out"),
         (&reg.muettes, "sans réponse", "returned nothing"),
+        (&reg.omises, "sans constat", "no result"),
     ] {
         if !liste.is_empty() {
             afficher_aligne(
@@ -920,14 +976,17 @@ fn afficher_regles(reg: &Regles) {
     }
 }
 
+fn sans_lecture_croisee() -> &'static str {
+    tr!(
+        "Aucune lecture croisée ici : non vérifié.",
+        "No cross-check here: not checked."
+    )
+}
+
 /// Une ligne par lecture croisée ; aucune, c'est dit non vérifié. Avec `detail`, les valeurs d'un écart en dessous.
 fn afficher_croisees(croisees: &[(&'static Croisee, Comparaison)], detail: bool) {
     if croisees.is_empty() {
-        let texte = tr!(
-            "Aucune lecture croisée ici : non vérifié.",
-            "No cross-check here: not checked."
-        );
-        afficher_aligne(&format!("  {} ", icone(false, true)), texte, 4, "");
+        afficher_aligne(&format!("  {} ", icone(false, true)), sans_lecture_croisee(), 4, "");
     }
     for (c, x) in croisees {
         let (bon, manque) = match x {
@@ -987,29 +1046,33 @@ fn afficher_ecarts(x: &Comparaison) {
     }
 }
 
+fn texte_mesures(m: &mesures::Verdict) -> String {
+    if m.incomplet() {
+        trf!(
+            "Pas assez de mesures pour tout vérifier. {} jour(s) mesuré(s), {} règle(s) comparée(s), {} sans comparaison. Il faut 35 jours et des données sur les deux périodes.",
+            "Not enough timings for a full check. {} day(s) measured, {} rule(s) compared, {} without a comparison. This requires 35 days and data for both periods.",
+            m.jours,
+            m.comparees,
+            m.non_comparees
+        )
+    } else {
+        trf!(
+            "Aucune des {} règles comparées ne dépasse le seuil de ralentissement.",
+            "None of the {} rules compared exceeds the slowdown threshold.",
+            m.comparees
+        )
+    }
+}
+
 /// Le verdict des mesures, puis les règles lentes et celles qui frôlent leur délai.
 fn afficher_mesures(m: &mesures::Verdict) {
-    match m.verdict {
-        "pas-assez" => afficher_aligne(
-            &format!("  {} ", icone(false, true)),
-            &trf!(
-                "Pas assez de mesures pour juger une régression ({} jour(s), il en faut 35) : non vérifié.",
-                "Not enough timings to judge a slowdown ({} day(s), 35 needed): not checked.",
-                m.jours
-            ),
+    if m.incomplet() || m.verdict == "sans-regression" {
+        afficher_aligne(
+            &format!("  {} ", icone(!m.incomplet(), m.incomplet())),
+            &texte_mesures(m),
             4,
             "",
-        ),
-        "sans-regression" => afficher_aligne(
-            &format!("  {} ", icone(true, false)),
-            tr!(
-                "Aucune règle n'a ralenti cette semaine.",
-                "No rule slowed down this week."
-            ),
-            4,
-            "",
-        ),
-        _ => {}
+        );
     }
     for l in &m.lentes {
         afficher_aligne(
@@ -1047,8 +1110,8 @@ fn verdict_final(code: i32) -> String {
         0 => format!(
             "{VERT}{}{RESET}",
             tr!(
-                "Tout ce qui pouvait être vérifié l'a été, sans écart.",
-                "Everything that could be checked was, with no gap."
+                "Aucun écart détecté dans les vérifications effectuées.",
+                "No discrepancy detected in the checks performed."
             )
         ),
         1 => format!(
@@ -1126,12 +1189,7 @@ pub(crate) fn executer(o: &Options) -> i32 {
     let croisees = croiser();
     let apres: Vec<lecture_seule::Empreinte> = dossiers.iter().map(|d| lecture_seule::empreinte_dossier(d)).collect();
     let passe_apres = passe();
-    let ecarts: Vec<(String, lecture_seule::Changement)> = avant
-        .iter()
-        .zip(&apres)
-        .flat_map(|(a, b)| lecture_seule::ecarts(a, b))
-        .collect();
-    let bornee = avant.iter().chain(&apres).any(|e| e.bornee);
+    let (ecarts, bornee) = comparer_dossiers(&avant, &apres);
     let preuve = juger_preuve(&ecarts, bornee, &passe_avant, &passe_apres, debut_systeme);
     let r = rapport(
         debut,
@@ -1229,6 +1287,7 @@ fn hebdomadaire(constats: &[Constat]) {
     let debut = (chrono::Utc::now(), std::time::Instant::now());
     let croisees = croiser();
     let preuve = Preuve {
+        incomplete: false,
         verdict: "non-prise",
         fichiers: Vec::new(),
         nombre: 0,
@@ -1291,10 +1350,42 @@ mod tests {
         let r = juger_regles(&constats, &[(a, Duration::from_millis(12))], &[]);
         assert_eq!(r.plantees, vec![a]);
         assert_eq!(r.hors_delai, vec![b]);
-        assert_eq!(r.ont_repondu, regles.len() - 2);
+        assert_eq!(r.ont_repondu, 1);
         let genres: Vec<&str> = r.invariants.iter().map(|i| i.genre).collect();
         assert_eq!(genres, ["message-vide", "sans-regle", "etat-incoherent"]);
         assert_eq!(r.durees_ms[a], 12);
+    }
+
+    #[test]
+    fn un_dossier_absent_ne_prouve_pas_que_rien_n_a_change() {
+        let absent = lecture_seule::Empreinte {
+            absent: true,
+            ..Default::default()
+        };
+        let vide = lecture_seule::Empreinte::default();
+        for apres in [&absent, &vide] {
+            let (ecarts, bornee) = comparer_dossiers(std::slice::from_ref(&absent), std::slice::from_ref(apres));
+            let calme = (None, None);
+            let p = juger_preuve(&ecarts, bornee, &calme, &calme, std::time::SystemTime::now());
+            assert_eq!(p.verdict, "bornee");
+        }
+    }
+
+    #[test]
+    fn les_omissions_se_distinguent_du_silence_et_du_hors_ligne() {
+        let regles = crate::machine::regles::regles(crate::machine::regles::Os::actuel());
+        let (a, b, c) = (regles[0].id, regles[1].id, regles[2].id);
+        let autres: Vec<_> = regles.iter().skip(2).map(|r| r.id).collect();
+        let r = juger_regles(
+            &[constat(a, impossible_par("Audit", Raison::Muette, "silence"))],
+            &[],
+            &autres,
+        );
+        assert_eq!(r.essayees, 2);
+        assert_eq!(r.muettes, [a]);
+        assert!(r.hors_ligne.contains(&c));
+        assert_eq!(r.ont_repondu, 0);
+        assert_eq!(serde_json::to_value(&r).unwrap()["omises"], serde_json::json!([b]));
     }
 
     /// Changé hors surveillance : « change » ; avec une passe de la surveillance pendant l'essai : « non concluante »,
@@ -1325,6 +1416,12 @@ mod tests {
             "non-concluante"
         );
         assert_eq!(juger_preuve(&[], true, &calme, &calme, maintenant).verdict, "bornee");
+        let partielle = juger_preuve(&ecart, true, &calme, &calme, maintenant);
+        assert_eq!(partielle.verdict, "change");
+        assert!(partielle.incomplete && texte_preuve(&partielle).contains("incomplète"));
+        assert_eq!(serde_json::to_value(&partielle).unwrap()["incomplete"], true);
+        assert!(!texte_preuve(&p).contains("défaut de Vanguard"));
+        assert!(!texte_preuve(&juger_preuve(&ecart, false, &calme, &nouvelle, maintenant)).contains("a tourné"));
         // Un nom hors inventaire ne sort pas tel quel.
         let p = juger_preuve(
             &[("alice-laptop.txt".to_string(), lecture_seule::Changement::Ajoute)],
@@ -1385,6 +1482,7 @@ mod tests {
             Regles::default(),
             &croisees,
             Preuve {
+                incomplete: false,
                 verdict: "rien-change",
                 fichiers: Vec::new(),
                 nombre: 0,
@@ -1444,6 +1542,7 @@ mod tests {
             regles,
             &croisees,
             Preuve {
+                incomplete: false,
                 verdict: "change",
                 fichiers: vec!["parametres.json".into()],
                 nombre: 2,
@@ -1508,6 +1607,7 @@ mod tests {
         let c = croisee_d_essai();
         let debut = (chrono::Utc::now(), std::time::Instant::now());
         let preuve = || Preuve {
+            incomplete: false,
             verdict: "rien-change",
             fichiers: Vec::new(),
             nombre: 0,
@@ -1517,6 +1617,8 @@ mod tests {
             r.mesures = mesures::Verdict {
                 verdict: "sans-regression",
                 jours: 35,
+                comparees: 1,
+                non_comparees: 0,
                 lentes: Vec::new(),
                 frolent_le_delai: Vec::new(),
             };
@@ -1531,6 +1633,7 @@ mod tests {
             r(
                 Comparaison::Pareil { n: 3 },
                 Preuve {
+                    incomplete: false,
                     verdict: "non-concluante",
                     fichiers: Vec::new(),
                     nombre: 0,
@@ -1542,6 +1645,7 @@ mod tests {
             r(
                 Comparaison::Pareil { n: 3 },
                 Preuve {
+                    incomplete: false,
                     verdict: "change",
                     fichiers: vec!["x".into()],
                     nombre: 1,
@@ -1549,11 +1653,9 @@ mod tests {
             ),
             1
         );
-        assert_eq!(
-            code_de(&assez(rapport(debut, false, Regles::default(), &[], preuve()))).0,
-            2,
-            "aucune lecture : non vérifié"
-        );
+        let sans_lecture = assez(rapport(debut, false, Regles::default(), &[], preuve()));
+        assert_eq!(code_de(&sans_lecture).0, 2, "aucune lecture : non vérifié");
+        assert_eq!(resultat_de(&sans_lecture, &[], debut).verdict(), "non-verifie");
         let mut court = assez(rapport(
             debut,
             false,
@@ -1567,6 +1669,21 @@ mod tests {
             (2, "non-verifie"),
             "pas assez de mesures : non vérifié"
         );
+        let constats = constats_du_rapport(&court, &[(c, Comparaison::Pareil { n: 3 })]);
+        assert!(
+            constats
+                .iter()
+                .any(|c| matches!(c.etat(), Etat::NonVerifie(_)) && c.message.contains("mesures"))
+        );
+        let pareil = [(c, Comparaison::Pareil { n: 3 })];
+        assert_eq!(resultat_de(&court, &pareil, debut).verdict(), "non-verifie");
+        court.mesures.verdict = "sans-regression";
+        assert!(texte_mesures(&court.mesures).contains("seuil"));
+        assert_eq!(resultat_de(&court, &pareil, debut).verdict(), "sain");
+        court.regles.omises.push("LNX-MAJ-006");
+        assert_eq!(code_de(&court), (2, "non-verifie"));
+        assert_eq!(resultat_de(&court, &pareil, debut).verdict(), "non-verifie");
+        assert!(compte_rendu(&court).json().contains("LNX-MAJ-006"));
     }
 
     /// L'hebdomadaire : pas avant 7 jours ; une date absente, illisible ou dans le futur le relance.
@@ -1637,11 +1754,33 @@ mod tests {
         ];
         annoter_selon(&mut constats, &d, date("2026-10-23T10:00:00Z").unwrap());
         assert!(constats[0].message.contains("pacman -Qmq"), "{}", constats[0].message);
+        assert!(matches!(constats[0].etat(), Etat::NonVerifie(_)) && constats[0].coherent());
+        assert_eq!(constats[0].probleme, None);
+        assert!(matches!(constats[1].etat(), Etat::Probleme { niveau: Niveau::Moyen }));
+        assert_eq!(constats[2].etat(), Etat::Sain);
         assert_eq!(constats[1].message, "Paquet pas à jour.");
         assert_eq!(constats[2].message, "Actif.");
         let mut vieux = vec![constat("LNX-MAJ-006", ok("Mises à jour", "Aucun."))];
         annoter_selon(&mut vieux, &d, date("2026-12-23T10:00:00Z").unwrap());
         assert_eq!(vieux[0].message, "Aucun.");
+    }
+
+    #[test]
+    fn une_contradiction_du_futur_n_est_pas_recente() {
+        let d = Dernier {
+            quand: "2026-10-20T10:00:00Z".into(),
+            verdict: "ecart".into(),
+            contredites: vec![Contredite {
+                croisee: "AUT-LNX-003".into(),
+                outil: "outil".into(),
+                regles: vec!["LNX-MAJ-006".into()],
+                quand: "2026-10-22T10:00:00Z".into(),
+            }],
+        };
+        let mut v = [constat("LNX-MAJ-006", ok("Audit", "Aucun."))];
+        annoter_selon(&mut v, &d, date("2026-10-21T10:00:00Z").unwrap());
+        assert_eq!(v[0].message, "Aucun.");
+        assert_eq!(v[0].etat(), Etat::Sain);
     }
 
     /// Une lecture sautée ne tranche rien : la contradiction de l'essai A reste, à sa date, jusqu'à un « pareil ».

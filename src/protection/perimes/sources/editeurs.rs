@@ -28,14 +28,16 @@ pub(crate) fn firefox(octets: &[u8]) -> Option<Firefox> {
     let mut release = None;
     let mut esr = Vec::new();
     for (cle, valeur) in champs {
-        let Some(valeur) = valeur.bon() else { continue };
         if cle == "LATEST_FIREFOX_VERSION" {
-            release = Some(version::firefox(&valeur)?);
+            release = Some(version::firefox(&valeur.bon()?)?);
         } else if let Some(suite) = cle.strip_prefix("FIREFOX_ESR")
             && (suite.is_empty() || suite == "_NEXT" || suite.bytes().all(|o| o.is_ascii_digit()))
-            && !valeur.trim().is_empty()
         {
-            esr.push(version::firefox(&valeur)?);
+            // Seuls les champs étrangers peuvent changer de type sans invalider la liste.
+            let valeur = valeur.bon()?;
+            if !valeur.trim().is_empty() {
+                esr.push(version::firefox(&valeur)?);
+            }
         }
     }
     esr.sort_unstable_by(|a, b| b.cmp(a));
@@ -382,6 +384,22 @@ mod tests {
         assert_eq!(firefox(FIREFOX.replace("153.5.1esr", "153.5.1-esr").as_bytes()), None);
         assert_eq!(firefox(b"<html>Portail</html>"), None);
         assert_eq!(firefox(b"{}"), None);
+    }
+
+    #[test]
+    fn type_esr_connu_obligatoire() {
+        for cle in ["FIREFOX_ESR", "FIREFOX_ESR115", "FIREFOX_ESR_NEXT"] {
+            for autre in ["115", "null", "true", "[]", "{}"] {
+                let mut json: serde_json::Value = serde_json::from_str(FIREFOX).unwrap();
+                json[cle] = serde_json::from_str(autre).unwrap();
+                assert_eq!(firefox(&serde_json::to_vec(&json).unwrap()), None, "{cle} = {autre}");
+            }
+        }
+        let champs_libres = FIREFOX.replace(
+            "\"FIREFOX_AURORA\": \"\"",
+            r#""FIREFOX_ESR_DATE": [], "AUTRE": {"version": 115}"#,
+        );
+        assert_eq!(firefox(champs_libres.as_bytes()), firefox(FIREFOX.as_bytes()));
     }
 
     fn versionhistory(plateforme: &str, canal: &str, sorties: &[(&str, f64)]) -> String {

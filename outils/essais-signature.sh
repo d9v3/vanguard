@@ -792,11 +792,12 @@ GH
     /^  if ! gh release create "\$TAG" -R "\$DEPOT_VERSIONS"/ { v = NR } c && !x && /^  exit 4$/ { x = NR }
     v && !y && /^    exit 1$/ { y = NR }
     /^  page_en_ligne "\$TAG" -R "\$DEPOT_VERSIONS"/ { g = NR } g && !z && /^    exit 1$/ { z = NR }
-    /^if \[\[ -z \$SIGNEE \|\| -n \$PUBLIEE_SIGNEE \]\]; then$/ { s = NR } s && /gh release delete "\$ancienne" --yes/ { d = NR }
-    d && /^  retirer_etiquette_precedente \|\| true$/ { r = NR } s && !f && /^fi$/ { f = NR }
-    END { exit !(p && g && v && c && p < g && g < z && z < v && v < y && y < c && x > c && s > x && d > s && r > d && f > r) }' "$DEPOT/outils/publier-version.sh" &&
-    ok "publier-version.sh relève la page d'avant, crée la page signée (déjà là ou échec : arrêt) avant celle du code, et retire l'étiquette d'avant après" ||
-    ko "publier-version.sh : relevé ou retrait de l'étiquette d'avant hors de leur place"
+    /^AVANT_CODE=/ { ac = NR } /^AVANT_VERSIONS=/ { av = NR }
+    /^retirer_pages_precedentes [|]/ { r = NR }
+    END { exit !(p && g && v && c && p < ac && ac < av && av < g && g < z && z < v && v < y && y < c && x > c && r > x) }' "$DEPOT/outils/publier-version.sh" &&
+    ok "publier : instantanés avant création et retrait après les deux succès" ||
+    ko "publier : relevé ou retrait hors de sa place"
+  bash "$DEPOT/outils/essais-retrait.sh" && ok "retrait ciblé sur doublures" || ko "retrait non ciblé"
 else
   echo "  (sauté : jq absent, pas de faux gh pour l'étiquette d'avant)"
 fi
@@ -2150,8 +2151,7 @@ r=$(controle 0 VANGUARD_PUBLIER_SANS_CONTROLE_SOURCES=1)
 [[ $(tail -n 1 <<<"$r") == "code=0 droits=sans-controle-sources-codeabsent-degradationsinconnu-non-verifieesinconnu" ]] &&
   ok "publier : contrôle absent + passe-droit : « absent » porté par le passe-droit" ||
   ko "publier : contrôle absent mal porté ($r)"
-# La création de la page signée, jugée telle quelle face à un faux gh : rien n'est effacé que la page née de cet appel
-# (absente juste avant, et gh ne dit pas qu'elle existait), et le point sûr est gardé avant la page du code.
+# Une erreur de création ne donne aucun droit sur une page apparue entre-temps.
 { cat "$DEPOT/outils/github-commun.sh"
   echo 'SIGNEE=1 PASSE_DROITS=() GARDER_DOSSIER=""'
   grep -m1 '^trap .*GARDER_DOSSIER' "$DEPOT/outils/publier-version.sh"
@@ -2210,17 +2210,17 @@ r2=$(page_signee la-brouillon brouillon)
   ok "publier : page signée (ou brouillon) apparue pendant la signature : rien créé, rien effacé" ||
   ko "publier : page signée apparue pendant la signature mal traitée ($r / $r2)"
 r=$(CREATION="HTTP 502" page_signee brouillon absente brouillon)
-[[ $r == *"rien de publié"*"create delete " && $r != *"à la main"* ]] && sans_suite "$r" &&
-  ok "publier : brouillon laissé par une création ratée : retiré, rien de publié" ||
-  ko "publier : brouillon d'une création ratée pas retiré ($r)"
+[[ $r == *"rien n'y est effacé"*"create " && $r != *delete* && -f $T/page-brouillon/dossier/historique.txt ]] && sans_suite "$r" &&
+  ok "publier : création ambiguë (brouillon), aucun retrait" ||
+  ko "publier : création ambiguë (brouillon) mal traitée ($r)"
 r=$(CREATION="a release with the same tag name already exists: v0.0.0" page_signee existait absente la)
 [[ $r == *"rien n'y est effacé"*"create " && $r != *delete* ]] && sans_suite "$r" &&
   ok "publier : page posée ailleurs entre-temps (« already exists ») : jamais effacée" ||
   ko "publier : page née ailleurs effacée ($r)"
 r=$(CREATION="HTTP 502" page_signee moitie absente la)
-[[ $r == *"rien de publié"*"create delete " && $r != *"à la main"* ]] && sans_suite "$r" &&
-  ok "publier : page à moitié créée par cet appel : retirée, rien de publié" ||
-  ko "publier : page à moitié créée pas retirée ($r)"
+[[ $r == *"rien n'y est effacé"*"create " && $r != *delete* && -f $T/page-moitie/dossier/historique.txt ]] && sans_suite "$r" &&
+  ok "publier : création ambiguë (moitie), aucun retrait" ||
+  ko "publier : création ambiguë (moitie) mal traitée ($r)"
 r=$(CREATION="HTTP 502" page_signee partie absente absente)
 [[ $r == *"rien de publié"*"create " && $r != *delete* && $r != *"à la main"* &&
   -z $(ls -A "$T/page-partie/point") && ! -e $T/page-partie/dossier ]] &&
@@ -2228,7 +2228,7 @@ r=$(CREATION="HTTP 502" page_signee partie absente absente)
   ko "publier : création ratée sans page laissée mal traitée ($r, $(ls -A "$T/page-partie/point"))"
 r=$(CREATION="HTTP 502" RETRAIT="HTTP 502" page_signee reste absente la)
 r2=$(CREATION="HTTP 502" page_signee muette absente panne)
-[[ $r == *"à retirer à la main"* && $r2 == *"à retirer à la main"* && $r2 != *delete* ]] &&
+[[ $r == *"à vérifier"* && $r2 == *"à vérifier"* && $r$r2 != *delete* ]] &&
   ok "publier : page à moitié créée restée (retrait refusé, GitHub muet) : dite" ||
   ko "publier : page à moitié créée restée sans être dite ($r / $r2)"
 r3=$(CREATION="already exists" page_signee existait2 absente la)
@@ -2428,15 +2428,20 @@ awk '/^  page_en_ligne "\$TAG" -R "\$DEPOT_VERSIONS" \|\| PAGE=\$\?$/ && !v { v 
 # La fin : la page du code ratée après la mise à jour signée (code 4, commande), sans elle (code 1, relancer) ; les
 # pages d'avant pas relues : dites, la publication tient.
 { cat "$DEPOT/outils/github-commun.sh"
-  echo 'retirer_etiquette_precedente() { echo etiquette; }'
+  echo 'retirer_pages_precedentes() { return 1; }'
   awk '/^page_du_code_a_la_main\(\) \{/,/^\}/' "$DEPOT/outils/publier-version.sh"
   awk '/^if ! gh release create "\$TAG" --target/ { p = 1 } /^command -v notify-send/ { p = 0 } p' \
     "$DEPOT/outils/publier-version.sh"; } >"$T/fin-publication.sh"
 r=$(fin "$T/fin-publication.sh" SIGNEE=1 PUBLIEE_SIGNEE=1 CREATION=HTTP VUE=true EMPREINTE="$EMP" LISTE=v0.0.0)
-[[ $r == *"elle, est en ligne"*"gh release delete v0.0.0 --yes"*"gh release create v0.0.0 "*"code 4 dossier gardé notes" &&
-  $r != *"publiée :"* && $r != *"delete v"[1-9]* ]] &&
-  ok "publier : page du code ratée, mise à jour signée en ligne : code 4, brouillon resté dit, commande donnée" ||
-  ko "publier : page du code ratée mal traitée ($r)"
+[[ $r == *"elle, est en ligne"*"Discard draft"*"gh release create"*"code 4 dossier gardé"* &&
+  $r != *delete* ]] &&
+  ok "publier : brouillon signalé, reprise manuelle après contrôle" ||
+  ko "publier : brouillon incertain mal traité ($r)"
+r=$(fin "$T/fin-publication.sh" SIGNEE=1 PUBLIEE_SIGNEE=1 CREATION=HTTP VUE=true EMPREINTE= LISTE=)
+[[ $r == *"brouillon"*"n'a pas été lue"*"code 1 dossier gardé"* &&
+  $r != *"Discard draft"* && $r != *"gh release create"* && $r != *delete* ]] &&
+  ok "publier : brouillon et empreinte illisible, fichiers gardés" ||
+  ko "publier : brouillon sans preuve mal traité ($r)"
 r=$(fin "$T/fin-publication.sh" SIGNEE=1 PUBLIEE_SIGNEE=1 CREATION=HTTP VUE=absente EMPREINTE= LISTE=)
 r2=$(fin "$T/fin-publication.sh" SIGNEE=1 PUBLIEE_SIGNEE=1 CREATION=HTTP VUE=absente EMPREINTE=sha256:autre LISTE=)
 [[ $r == *"n'a pas été lue"*"code 1 "* && $r2 == *"avancer la version"*"code 1 "* &&
@@ -2448,12 +2453,8 @@ r=$(fin "$T/fin-publication.sh" SIGNEE= PUBLIEE_SIGNEE= CREATION=HTTP VUE=absent
   ok "publier : page du code ratée, rien d'en ligne : code 1, relancer" ||
   ko "publier : page du code ratée sans rien d'en ligne mal traitée ($r)"
 r=$(fin "$T/fin-publication.sh" SIGNEE=1 PUBLIEE_SIGNEE=1 VUE=false LISTE=panne)
-[[ $r == *"Version v0.0.0 publiée"*"Pages d'avant pas relues dans x/y"*"Pages d'avant pas relues : aucune"*"code 0 "* &&
-  $r != *delete* ]] && ok "publier : pages d'avant pas relues : dites, la version est publiée" ||
-  ko "publier : pages d'avant pas relues mal dites ($r)"
-r=$(fin "$T/fin-publication.sh" SIGNEE=1 PUBLIEE_SIGNEE=1 VUE=false "LISTE=v0.0.0 v0.0.9")
-[[ $r == *"Page de v0.0.9 retirée"*"code 0 "* && $r != *"delete v0.0.0"* ]] &&
-  ok "publier : pages d'avant retirées, jamais celle de cette version" || ko "publier : ménage des pages raté ($r)"
+[[ $r == *"Version v0.0.0 publiée"*"Retrait des pages précédentes incomplet"*"code 0 "* &&
+  $r != *delete* ]] && ok "publier : retrait incertain signalé" || ko "publier : retrait incertain mal dit ($r)"
 # Le dépôt public des versions absent (gh repo view le dit) avec un passe-droit : rien de publié (n°21).
 { cat "$DEPOT/outils/github-commun.sh"
   awk '/^DEPOT_VU=0$/,/^else$/' "$DEPOT/outils/publier-version.sh" | sed '$d'; echo "fi"; } >"$T/depot-versions.sh"
@@ -2470,8 +2471,8 @@ for panne in gh-reseau gh-compte gh-autre; do
     ko "publier : dépôt des versions dit absent sur une panne ($panne : $r)"
 done
 [[ $(depot_versions sans-vm) == *"rien de publié." && $(CI_ESSAI=$CI_SHA depot_versions) == *"rien de publié." &&
-  $(depot_versions) == suite ]] &&
-  ok "publier : dépôt des versions absent avec passe-droit ou CI d'après : rien de publié (sans : on continue)" ||
+  $(depot_versions) == *"rien de publié." ]] &&
+  ok "publier : dépôt des versions absent avec passe-droit ou CI d'après : rien de publié (même sans historique)" ||
   ko "publier : passe-droit publié sans historique signé ($(depot_versions sans-vm))"
 # Absent alors qu'une version a déjà été signée d'ici (point sûr, même un lien mort) : il a disparu, rien de publié.
 echo h >"$T/point-la" && ln -s "$T/nulle-part" "$T/point-lien"

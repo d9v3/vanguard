@@ -44,7 +44,9 @@ pub(crate) struct Html {
     pub images: usize,
     /// Caractères de texte visibles (hors balises et espaces) : un courriel fait d'une seule image se voit.
     pub texte_visible: usize,
-    /// Une borne atteinte : des liens n'ont pas été lus.
+    /// Au moins un lien de plus que le nombre permis.
+    pub liens_omis: bool,
+    /// Une partie du HTML n'a pas été lue, même si elle ne contient aucun lien.
     pub coupe: bool,
 }
 
@@ -226,9 +228,12 @@ pub(crate) fn lire_html(html: &str, max_liens: usize, source: &Source) -> Html {
     while let Some(ici) = h.get(i..).filter(|ici| !ici.is_empty()) {
         if !ici.starts_with(b"<") {
             let (morceau, fin) = prendre(h, i, |c| c != b'<');
-            r.texte_visible = r
-                .texte_visible
-                .saturating_add(morceau.iter().filter(|c| !c.is_ascii_whitespace()).count());
+            // Même unité qu'en texte brut, après décodage des espaces et des lettres.
+            let mut visible = String::from_utf8_lossy(morceau);
+            if visible.contains('&') {
+                visible = std::borrow::Cow::Owned(entites(&visible));
+            }
+            r.texte_visible = r.texte_visible.saturating_add(texte_visible(&visible));
             if let Some((_, texte)) = &mut ouvert
                 && texte.len() < AFFICHE_MAX
             {
@@ -330,9 +335,6 @@ pub(crate) fn lire_html(html: &str, max_liens: usize, source: &Source) -> Html {
         }
     }
     fermer(&mut ouvert, &mut r);
-    if r.liens.len() >= max_liens {
-        r.coupe = true;
-    }
     r
 }
 
@@ -804,7 +806,7 @@ fn derouler(
 
 fn pousser(r: &mut Html, cible: String, affiche: Option<String>, source: &Source, max: usize) {
     if r.liens.len() >= max {
-        r.coupe = true;
+        r.liens_omis = true;
         return;
     }
     r.liens.push(LienTrouve {
@@ -812,6 +814,10 @@ fn pousser(r: &mut Html, cible: String, affiche: Option<String>, source: &Source
         affiche: affiche.filter(|a| !a.is_empty()),
         source: source.clone(),
     });
+}
+
+pub(crate) fn texte_visible(texte: &str) -> usize {
+    texte.chars().filter(|c| !c.is_whitespace()).count()
 }
 
 /// Le texte montré par un lien : balises retirées, entités décodées, espaces resserrés.
@@ -987,10 +993,10 @@ pub(crate) fn liens_texte(texte: &str, max: usize, source: &Source) -> Vec<LienT
 pub(crate) struct ExamenLiens {
     /// Par site : le site, un lien d'exemple, d'où il vient, ses signes.
     pub par_site: Vec<(String, String, Source, Vec<Signe>)>,
-    /// Liens dont le texte montre une autre adresse.
+    /// Alertes communes, dont les liens trompeurs et le risque le plus grave hors des sites détaillés.
     pub trompeurs: Vec<Signe>,
-    /// Sites au-delà de la borne, pas examinés.
-    pub non_examines: usize,
+    /// Sites dont les détails ne sont pas retenus. Leur signe le plus grave reste au bilan.
+    pub sites_omis: usize,
     /// Liens examinés.
     pub examines: usize,
     /// Ce qui n'a pas pu être vérifié (adresse illisible, vraie destination cachée par un filtre).
@@ -1153,6 +1159,7 @@ pub(crate) fn examiner_liens(liens: &[LienTrouve], max_sites: usize) -> ExamenLi
     let mut trompeurs_vus: Vec<String> = Vec::new();
     // Les sites au-delà de la borne, comptés une fois chacun.
     let mut hors_borne = std::collections::HashSet::new();
+    let mut pire_omis: Option<Signe> = None;
     let mut illisibles = 0usize;
     let mut passerelles: Vec<String> = Vec::new();
     // Un lien qu'on ne sait pas lire ne passe pas pour rien : son texte montre une adresse, ou son adresse est écrite
@@ -1217,7 +1224,13 @@ pub(crate) fn examiner_liens(liens: &[LienTrouve], max_sites: usize) -> ExamenLi
             r.par_site.push((cle, cible.clone(), l.source.clone(), signes));
         } else {
             hors_borne.insert(cle);
-            r.non_examines = hors_borne.len();
+            r.sites_omis = hors_borne.len();
+            // Borner le détail par site ne doit pas faire disparaître une alerte du verdict.
+            for signe in signes {
+                if signe.0 > Niveau::Info && pire_omis.as_ref().is_none_or(|p| signe.0 > p.0) {
+                    pire_omis = Some(signe);
+                }
+            }
         }
         // Le texte montré : caractères invisibles retirés avant de comparer (« pay​pal.com » coupé par U+200B reste
         // « paypal.com »).
@@ -1283,6 +1296,15 @@ pub(crate) fn examiner_liens(liens: &[LienTrouve], max_sites: usize) -> ExamenLi
             ));
         }
     }
+    if let Some((niveau, texte)) = pire_omis {
+        r.trompeurs.push((
+            niveau,
+            trf!(
+                "Alerte sur un lien sans détail par site. {texte}",
+                "Warning for a link without site details. {texte}"
+            ),
+        ));
+    }
     if illisibles > 0 {
         r.manques.push(trf!(
             "{illisibles} lien(s) à l'adresse illisible",
@@ -1337,8 +1359,8 @@ pub(crate) fn signes_html(h: &Html, ou: &str) -> Vec<Signe> {
         signes.push((
             Niveau::Info,
             tr!(
-                "HTML très long : seuls ses premiers liens ont été lus.",
-                "Very long HTML: only its first links were read."
+                "Le HTML dépasse la limite de lecture. Seul le début a été examiné.",
+                "The HTML exceeds the reading limit. Only the beginning was checked."
             )
             .to_string(),
         ));
@@ -1718,11 +1740,29 @@ mod tests {
     }
 
     #[test]
+    fn limite_exacte_html() {
+        let lien = "<a href='https://x.example/'>x</a>";
+        for n in 0..=2 {
+            let h = lire_html(&lien.repeat(n), 1, &Source::Html);
+            assert_eq!(h.liens.len(), n.min(1));
+            assert_eq!(h.liens_omis, n > 1);
+            assert!(!h.coupe);
+            assert_eq!(signes_html(&h, ""), Vec::new());
+        }
+        assert!(!lire_html("aucun", 0, &Source::Html).liens_omis);
+    }
+
+    #[test]
+    fn lettres_visibles_html() {
+        assert_eq!(html("été&nbsp; &#xE9;").texte_visible, 4);
+    }
+
+    #[test]
     fn borne_des_liens() {
         let beaucoup = "<a href='https://x.example/'>x</a>".repeat(10_000);
         let h = html(&beaucoup);
         assert_eq!(h.liens.len(), 1_000);
-        assert!(h.coupe);
+        assert!(h.liens_omis);
         let liens: Vec<LienTrouve> = (0..100)
             .map(|i| LienTrouve {
                 cible: format!("https://site{i}.example/"),
@@ -1731,7 +1771,7 @@ mod tests {
             })
             .collect();
         let e = examiner_liens(&liens, 50);
-        assert_eq!((e.par_site.len(), e.non_examines), (50, 50));
+        assert_eq!((e.par_site.len(), e.sites_omis), (50, 50));
     }
 
     #[test]

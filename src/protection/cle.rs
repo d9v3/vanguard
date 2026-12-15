@@ -202,10 +202,7 @@ fn nom_exact_de_copie(exe: &Path) -> bool {
     let Some(nom) = exe.parent().and_then(Path::file_name).and_then(std::ffi::OsStr::to_str) else {
         return false;
     };
-    let chiffres = |t: &str| !t.is_empty() && t.bytes().all(|o| o.is_ascii_digit());
-    nom.strip_prefix("vanguard-")
-        .and_then(|r| r.split_once('-'))
-        .is_some_and(|(pid, nanos)| chiffres(pid) && chiffres(nanos))
+    lanceur_de(nom).is_some()
 }
 
 /// Ce que vaut `VANGUARD_ORIGINE` (`designee`) : le chemin cru, ou `None` (le programme qui tourne compte), et l'écart
@@ -590,15 +587,22 @@ pub fn se_detacher_de_la_cle() {
         );
         return;
     };
-    match lancer_une_copie(
-        &exe,
-        &soi,
-        &base,
-        std::env::args_os().skip(1).collect(),
-        &exe,
-        attendre_sans_bruit,
-    ) {
-        Ok(code) => {
+    match lancer_une_copie(&exe, &soi, &base, std::env::args_os().skip(1).collect(), &exe, |fils| {
+        attendre_sans_bruit();
+        fils.wait()
+    }) {
+        Ok(FinCopie::Inconnue(e)) => {
+            trp!(
+                "  ⚠ Fin de la copie inconnue. Arrêt pour éviter un double lancement.",
+                "  ⚠ Copy may still be running. Stopping to avoid a second launch."
+            );
+            crate::journal::erreur(
+                crate::compte_rendu::Contexte::ProtectionCle,
+                &format!("fin de la copie inconnue : {e}"),
+            );
+            std::process::exit(1)
+        }
+        Ok(FinCopie::Code(code)) => {
             // Après une désinstallation, il ne reste que ces dossiers vides : ils partent aussi. Jamais rien de plein.
             let _ = std::fs::remove_dir(&base);
             let _ = std::fs::remove_dir(crate::socle::dossier_local());
@@ -746,7 +750,8 @@ fn est_ma_copie(copie: &Path) -> bool {
     let Some(dossier) = copie.parent() else {
         return false;
     };
-    est_une_copie(copie)
+    nom_exact_de_copie(copie)
+        && est_une_copie(copie)
         && dossier.file_name().is_some_and(|n| {
             n.to_string_lossy()
                 .starts_with(&format!("vanguard-{}-", std::process::id()))
@@ -941,10 +946,18 @@ fn copie_verifiee(exe: &Path, base: &Path, nom: &str, soi: &str) -> Result<PathB
     Ok(copie)
 }
 
+/// Une fois la copie lancée, une attente impossible ne doit jamais faire repartir le parent depuis la clé.
+#[cfg(windows)]
+#[derive(Debug, PartialEq, Eq)]
+enum FinCopie {
+    Code(i32),
+    Inconnue(Echec),
+}
+
 /// Copie `source` dans `base`, tient le fichier de la copie ouvert en lecture seule partagée (ni écriture, ni
 /// renommage, ni effacement du fichier jusqu'à la fin du fils ; les dossiers du chemin, eux, ne sont pas tenus : c'est
 /// pourquoi elle n'est jamais faite en administrateur, voir `depart`), vérifie qu'elle a les octets `soi` du programme
-/// qui tourne, la lance avec `args` et `VANGUARD_ORIGINE=origine` dans la même console, appelle `avant_d_attendre`,
+/// qui tourne, la lance avec `args` et `VANGUARD_ORIGINE=origine` dans la même console, appelle `attendre`,
 /// attend sa fin, l'efface et rend son code de sortie. Un échec avant le lancement efface la copie et dit pourquoi.
 #[cfg(windows)]
 fn lancer_une_copie(
@@ -953,8 +966,8 @@ fn lancer_une_copie(
     base: &Path,
     args: Vec<std::ffi::OsString>,
     origine: &Path,
-    avant_d_attendre: impl FnOnce(),
-) -> Result<i32, Echec> {
+    attendre: impl FnOnce(&mut std::process::Child) -> std::io::Result<std::process::ExitStatus>,
+) -> Result<FinCopie, Echec> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     // Avant et après la création : une jonction posée d'avance sur `vanguard\` ou `copies\` (le compte les possède)
@@ -999,7 +1012,10 @@ fn lancer_une_copie(
     // entre-temps), elle est arrêtée et Vanguard reste sur la clé, en le disant.
     if let Err(ecart) = crate::machine::windows::eleve::image_du_fils_est(fils.as_raw_handle(), &verrou) {
         let _ = fils.kill();
-        let _ = fils.wait();
+        if let Err(e) = fils.wait() {
+            suivi.fin(crate::coulisses::Issue::Lancee);
+            return Ok(FinCopie::Inconnue(Echec::io(OU_COPIE, &e)));
+        }
         drop(suivi);
         drop(verrou);
         return refus(Echec::refuse(OU_COPIE, raison_du_fils_arrete(&ecart)));
@@ -1009,16 +1025,21 @@ fn lancer_une_copie(
     if let Ok(mut en_cours) = COPIE_EN_COURS.lock() {
         *en_cours = Some((copie.clone(), Some(verrou)));
     }
-    // Après le lancement : ce que pose `avant_d_attendre` (mode d'erreur) ne doit pas passer au fils.
-    avant_d_attendre();
-    let statut = fils.wait();
-    if let Ok(s) = &statut {
-        suivi.fin(crate::coulisses::Issue::Code(s.code()));
+    // Le mode d'erreur du parent est posé après le lancement pour ne pas passer au fils.
+    let statut = attendre(&mut fils);
+    match &statut {
+        Ok(s) => suivi.fin(crate::coulisses::Issue::Code(s.code())),
+        Err(_) => suivi.fin(crate::coulisses::Issue::Lancee),
     }
     drop(suivi);
     if let Ok(mut en_cours) = COPIE_EN_COURS.lock() {
         en_cours.take();
     }
+    let statut = match statut {
+        Ok(s) => s,
+        // Le nettoyage du prochain démarrage retrouvera la copie.
+        Err(e) => return Ok(FinCopie::Inconnue(Echec::io(OU_COPIE, &e))),
+    };
     // L'image du fils peut rester projetée un court instant après sa fin.
     for _ in 0..20 {
         if std::fs::remove_file(&copie).is_ok() || std::fs::symlink_metadata(&copie).is_err() {
@@ -1027,8 +1048,7 @@ fn lancer_une_copie(
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     effacer_copie(&copie);
-    let statut = statut.map_err(|e| Echec::echoue(OU_COPIE, e.to_string()))?;
-    Ok(statut.code().unwrap_or(1))
+    Ok(FinCopie::Code(statut.code().unwrap_or(1)))
 }
 
 /// La copie lancée par ce processus et le verrou de son fichier, le temps de l'attendre.
@@ -1088,20 +1108,28 @@ fn attendre_sans_bruit() {
     unsafe { SetConsoleCtrlHandler(Some(ignorer), 1) };
 }
 
-/// Efface les copies d'avant (`<base>/vanguard-*/<NOM_COPIE>` et leur dossier) dont le lanceur ne tourne plus : clé
+/// Efface les copies d'avant (`<base>/vanguard-<pid>-<nanos>/<NOM_COPIE>` et leur dossier) dont le lanceur ne tourne plus : clé
 /// retirée, fenêtre fermée de force, programme tué avant de s'effacer. Jamais un lien ni une jonction, jamais hors de
 /// `base`, jamais le dossier d'un autre compte (Unix), jamais celui d'un processus encore là (il a pu créer son dossier
 /// sans encore tenir sa copie) ; un programme en marche ne s'efface pas : sauté.
 fn effacer_les_copies_orphelines(base: &Path) {
+    #[cfg(windows)]
+    if base_sans_point_d_analyse(base).is_err() {
+        return;
+    }
     let Ok(entrees) = std::fs::read_dir(base) else {
         return;
     };
     for entree in entrees.flatten() {
-        let nom = entree.file_name().to_string_lossy().into_owned();
-        if !nom.starts_with("vanguard-") {
+        // Un préfixe ou un numéro illisible ne prouvent jamais qu'une copie est orpheline.
+        let Some((pid, nanos)) = entree.file_name().to_str().and_then(lanceur_de) else {
+            continue;
+        };
+        let dossier = entree.path();
+        #[cfg(windows)]
+        if base_sans_point_d_analyse(&dossier).is_err() {
             continue;
         }
-        let dossier = base.join(&nom);
         let Ok(meta) = std::fs::symlink_metadata(&dossier) else {
             continue;
         };
@@ -1109,64 +1137,72 @@ fn effacer_les_copies_orphelines(base: &Path) {
             continue;
         }
         #[cfg(unix)]
-        if std::os::unix::fs::MetadataExt::uid(&meta) != crate::socle::euid() {
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.uid() != crate::socle::euid() || meta.mode() & 0o777 != 0o700 {
+                continue;
+            }
+        }
+        if lanceur_vivant(pid, nanos) != Some(false) {
             continue;
         }
-        if lanceur_vivant(&nom) {
-            continue;
-        }
+        // Raccourci : le nom et le dossier privé ne prouvent pas l'origine des octets. Ajouter un témoin si
+        // une autre application reprend exactement ce nom de copie dans les mêmes dossiers temporaires.
         let copie = dossier.join(NOM_COPIE);
-        if std::fs::symlink_metadata(&copie).is_ok_and(|m| m.is_symlink()) {
-            continue;
+        match std::fs::symlink_metadata(&copie) {
+            Ok(m) if m.is_file() => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let _ = std::fs::remove_dir(&dossier);
+                continue;
+            }
+            _ => continue,
         }
         effacer_copie(&copie);
     }
 }
 
 /// Le numéro du processus qui a créé la copie `vanguard-<pid>-<nanos>` et l'heure de création (ns depuis 1970).
-fn lanceur_de(nom: &str) -> (Option<u32>, Option<u128>) {
-    let mut parts = nom.strip_prefix("vanguard-").unwrap_or_default().split('-');
-    (
-        parts.next().and_then(|p| p.parse().ok()),
-        parts.next().and_then(|n| n.parse().ok()),
-    )
+fn lanceur_de(nom: &str) -> Option<(u32, u128)> {
+    let (pid, nanos) = nom.strip_prefix("vanguard-")?.split_once('-')?;
+    let pid = pid.parse::<u32>().ok()?;
+    let nanos = nanos.parse::<u128>().ok()?;
+    // La forme produite par nom_de_copie, sans signe, zéros en tête ni suffixe.
+    (pid != 0 && nom == format!("vanguard-{pid}-{nanos}")).then_some((pid, nanos))
 }
 
-/// Le lanceur du dossier de copie `nom` tourne-t-il encore ? Ce processus-ci, oui. Un nom sans numéro n'est pas de
-/// Vanguard : non.
-fn lanceur_vivant(nom: &str) -> bool {
-    let (pid, nanos) = lanceur_de(nom);
-    let Some(pid) = pid else {
-        return false;
-    };
+/// Le lanceur identifié par le nom de la copie tourne-t-il encore ? Dans le doute, garder la copie.
+fn lanceur_vivant(pid: u32, nanos: u128) -> Option<bool> {
     if pid == std::process::id() {
-        return true;
+        return Some(true);
     }
     #[cfg(unix)]
     {
         // Un numéro repris par un autre programme garde la copie jusqu'à la fin de la session (/run/user est vidé) :
         // jamais celle d'un lancement en cours.
         let _ = nanos;
-        Path::new("/proc").join(pid.to_string()).exists()
+        Path::new("/proc").join(pid.to_string()).try_exists().ok()
     }
     #[cfg(windows)]
     {
-        crate::machine::windows::processus::creation(pid).is_some_and(|c| cree_avant(c, nanos))
+        // ERROR_INVALID_PARAMETER, comme dans processus::etat_si. Un accès refusé ne prouve pas la fin.
+        const AUCUN: i32 = 87;
+        match crate::machine::windows::processus::Tenu::ouvrir(pid) {
+            Ok(tenu) => tenu.creation().map(|c| cree_avant(c, nanos)),
+            Err(e) if e.raw_os_error() == Some(AUCUN) => Some(false),
+            Err(_) => None,
+        }
     }
 }
 
 /// Windows : un processus créé à `creation` (FILETIME, centaines de ns depuis 1601) peut-il avoir créé une copie à
 /// `nanos` (ns depuis 1970) ? Non s'il est né après (le numéro a été repris : la copie est orpheline). Deux secondes
-/// de marge pour les horloges ; sans heure lisible dans le nom, on le croit vivant.
+/// de marge pour les horloges.
 #[cfg(windows)]
-fn cree_avant(creation: u64, nanos: Option<u128>) -> bool {
+fn cree_avant(creation: u64, nanos: u128) -> bool {
     /// 1601 → 1970, en centaines de nanosecondes.
     const DECALAGE: u64 = 116_444_736_000_000_000;
-    let Some(nanos) = nanos else {
-        return true;
-    };
     let creation_ns = u128::from(creation.saturating_sub(DECALAGE)) * 100;
-    creation_ns <= nanos + 2_000_000_000
+    creation_ns <= nanos.saturating_add(2_000_000_000)
 }
 
 /// Windows : le lanceur de la copie `copie` (le premier processus, qui l'efface à sa fin) tourne-t-il encore ?
@@ -1175,7 +1211,10 @@ pub(crate) fn lanceur_de_la_copie_vivant(copie: &Path) -> bool {
     copie
         .parent()
         .and_then(Path::file_name)
-        .is_some_and(|n| lanceur_vivant(&n.to_string_lossy()))
+        .and_then(std::ffi::OsStr::to_str)
+        .and_then(lanceur_de)
+        .and_then(|(pid, nanos)| lanceur_vivant(pid, nanos))
+        == Some(true)
 }
 
 #[cfg(test)]
@@ -1447,8 +1486,9 @@ mod tests {
     #[test]
     fn seule_la_copie_temporaire_s_efface() {
         let base = bases_des_copies().remove(0);
-        let dossier = base.join(format!("vanguard-{}-essai", std::process::id()));
-        std::fs::create_dir_all(&dossier).unwrap();
+        let dossier = base.join(nom_de_copie());
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir(&dossier).unwrap();
         let copie = dossier.join(NOM_COPIE);
         std::fs::write(&copie, "").unwrap();
         assert!(est_une_copie(&copie));
@@ -1460,11 +1500,17 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dossier, std::fs::Permissions::from_mode(0o755)).unwrap();
             assert!(!est_ma_copie(&copie), "dossier 0755 pris pour le sien");
             std::fs::set_permissions(&dossier, std::fs::Permissions::from_mode(0o700)).unwrap();
             assert!(est_ma_copie(&copie));
-            let autre = base.join("vanguard-1-essai");
-            std::fs::create_dir_all(&autre).unwrap();
+            let etranger = base.join(format!("vanguard-{}-essai", std::process::id()));
+            std::fs::create_dir(&etranger).unwrap();
+            std::fs::set_permissions(&etranger, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(!est_ma_copie(&etranger.join(NOM_COPIE)));
+            std::fs::remove_dir(etranger).unwrap();
+            let autre = base.join(format!("vanguard-{}-1", std::process::id().saturating_add(1)));
+            std::fs::create_dir(&autre).unwrap();
             std::fs::set_permissions(&autre, std::fs::Permissions::from_mode(0o700)).unwrap();
             std::fs::write(autre.join(NOM_COPIE), "").unwrap();
             assert!(est_une_copie(&autre.join(NOM_COPIE)) && !est_ma_copie(&autre.join(NOM_COPIE)));
@@ -1500,11 +1546,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[test]
+    fn noms_etrangers_conserves() {
+        let base = crate::essais::temporaire().join(crate::essais::nom_unique("noms"));
+        std::fs::create_dir_all(&base).unwrap();
+        let noms = [
+            "vanguard-archives",
+            "vanguard-x-1",
+            "vanguard-4294967296-1",
+            "vanguard-4294967295-",
+            "vanguard-4294967295-2-bis",
+            "vanguard-4294967295-9999999999999999999999999999999999999999",
+            "vanguard-4294967295-03",
+            "vanguard-0-4",
+        ];
+        for nom in noms {
+            let dossier = base.join(nom);
+            std::fs::create_dir(&dossier).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&dossier, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            std::fs::write(dossier.join(NOM_COPIE), "à garder").unwrap();
+        }
+        effacer_les_copies_orphelines(&base);
+        for nom in noms {
+            assert_eq!(
+                std::fs::read_to_string(base.join(nom).join(NOM_COPIE)).ok().as_deref(),
+                Some("à garder"),
+                "{nom}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// Unix : les copies d'un lancement tué avant de s'effacer partent au lancement suivant ; pas celle d'un
     /// processus vivant (ici le nôtre), ni un lien, ni ce qui n'est pas `vanguard-*`, ni un autre fichier du dossier.
     #[cfg(unix)]
     #[test]
     fn copies_orphelines_effacees_sous_unix() {
+        use std::os::unix::fs::PermissionsExt;
         let base = crate::essais::temporaire().join(format!("vanguard-orph-unix-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let poser = |chemin: &Path| {
@@ -1520,11 +1602,20 @@ mod tests {
         }
         poser(&avec_autre.join(NOM_COPIE));
         poser(&avec_autre.join("autre.txt"));
+        let ouvert = base.join("vanguard-4294967292-6");
+        poser(&ouvert.join(NOM_COPIE));
+        std::fs::set_permissions(&ouvert, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for d in [morte.parent().unwrap(), la_mienne.parent().unwrap(), &avec_autre] {
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let cible = base.join("ailleurs");
         poser(&cible.join(NOM_COPIE));
+        std::fs::set_permissions(&cible, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::os::unix::fs::symlink(&cible, base.join("vanguard-4294967293-5")).unwrap();
         effacer_les_copies_orphelines(&base);
         assert!(!morte.parent().unwrap().exists());
+        assert!(ouvert.join(NOM_COPIE).exists());
+        assert!(!avec_autre.join(NOM_COPIE).exists());
         assert!(la_mienne.exists() && autre_nom.exists() && cible.join(NOM_COPIE).exists());
         assert!(avec_autre.join("autre.txt").exists());
         let _ = std::fs::remove_dir_all(&base);
@@ -1535,11 +1626,10 @@ mod tests {
     fn lanceur_lu_dans_le_nom() {
         assert_eq!(
             lanceur_de("vanguard-42-1700000000000000000"),
-            (Some(42), Some(1_700_000_000_000_000_000))
+            Some((42, 1_700_000_000_000_000_000))
         );
-        assert_eq!(lanceur_de("vanguard-x-1"), (None, Some(1)));
-        assert!(lanceur_vivant(&format!("vanguard-{}-1", std::process::id())));
-        assert!(!lanceur_vivant("vanguard-x-1"));
+        assert_eq!(lanceur_de("vanguard-x-1"), None);
+        assert_eq!(lanceur_vivant(std::process::id(), 1), Some(true));
     }
 
     /// Une fausse clé (témoin `vanguard.cle`, programme dans Linux/ ou Windows/), au témoin `temoin`.
@@ -1670,13 +1760,13 @@ mod tests {
         // 2023-11-14 22:13:20 UTC en FILETIME, et la même heure en ns depuis 1970.
         let creation = 116_444_736_000_000_000 + 17_000_000_000_000_000;
         let nanos = 1_700_000_000_000_000_000u128;
-        assert!(cree_avant(creation, Some(nanos)));
-        assert!(cree_avant(creation, Some(nanos - 1_000_000_000)), "marge des horloges");
+        assert!(cree_avant(creation, nanos));
+        assert!(cree_avant(creation, nanos - 1_000_000_000), "marge des horloges");
         assert!(
-            !cree_avant(creation, Some(nanos - 60_000_000_000)),
+            !cree_avant(creation, nanos - 60_000_000_000),
             "né une minute après la copie"
         );
-        assert!(cree_avant(creation, None));
+        assert!(cree_avant(creation, u128::MAX));
     }
 
     /// Windows : la copie est créée dans copies/, vérifiée, lancée avec les arguments et VANGUARD_ORIGINE ; son code
@@ -1699,9 +1789,12 @@ mod tests {
             &base,
             vec!["/c".into(), "if defined VANGUARD_ORIGINE (exit 7) else (exit 3)".into()],
             Path::new(r"C:\origine"),
-            || appele = true,
+            |fils| {
+                appele = true;
+                fils.wait()
+            },
         );
-        assert_eq!(code, Ok(7));
+        assert_eq!(code, Ok(FinCopie::Code(7)));
         assert!(appele);
         assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0, "copie laissée");
         let refus = lancer_une_copie(
@@ -1710,10 +1803,25 @@ mod tests {
             &base,
             vec!["/c".into(), "exit 7".into()],
             &source,
-            || panic!("attente d'une copie refusée"),
+            |_| panic!("attente d'une copie refusée"),
         );
         assert!(refus.is_err());
         assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0, "copie refusée laissée");
+        let inconnue = lancer_une_copie(
+            &source,
+            &soi,
+            &base,
+            vec!["/c".into(), "exit 7".into()],
+            &source,
+            |fils| {
+                // Récupérer le fils de l'essai, mais faire échouer l'attente du point de vue du lanceur.
+                assert_eq!(fils.wait().unwrap().code(), Some(7));
+                Err(std::io::Error::other("attente interrompue"))
+            },
+        );
+        assert!(matches!(inconnue, Ok(FinCopie::Inconnue(_))));
+        let dossier = std::fs::read_dir(&base).unwrap().next().unwrap().unwrap().path();
+        assert!(dossier.join(NOM_COPIE).is_file());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1748,7 +1856,7 @@ mod tests {
             &base,
             vec!["/c".into(), "exit 7".into()],
             &source,
-            || panic!("copie lancée par une base en lien"),
+            |_| panic!("copie lancée par une base en lien"),
         );
         let vu = format!("{r:?}");
         assert!(
@@ -1792,7 +1900,7 @@ mod tests {
             &local.join("copies"),
             vec!["/c".into(), "exit 7".into()],
             &source,
-            || panic!("copie lancée sous un dossier local en lien"),
+            |_| panic!("copie lancée sous un dossier local en lien"),
         );
         let vu = format!("{r:?}");
         let laisse = std::fs::read_dir(&cible).unwrap().count();
@@ -1859,15 +1967,15 @@ mod tests {
             std::fs::create_dir_all(chemin.parent().unwrap()).unwrap();
             std::fs::write(chemin, "programme").unwrap();
         };
-        // Numéros de processus qui ne tournent pas : pas un nombre, ou au-delà de ce que Windows donne.
-        let orpheline = base.join("vanguard-x-1").join(NOM_COPIE);
+        // Un nom étranger doit rester. Les copies ont un numéro au-delà de ce que Windows donne.
+        let etrangere = base.join("vanguard-x-1").join(NOM_COPIE);
         let orpheline_2 = base.join("vanguard-4294967295-2").join(NOM_COPIE);
         let la_mienne = base.join(format!("vanguard-{}-3", std::process::id())).join(NOM_COPIE);
-        let tenue = base.join("vanguard-y-4").join(NOM_COPIE);
-        let avec_autre = base.join("vanguard-z-5");
+        let tenue = base.join("vanguard-4294967294-4").join(NOM_COPIE);
+        let avec_autre = base.join("vanguard-4294967293-5");
         let autre_nom = base.join("autre-6").join(NOM_COPIE);
         let a_cote = racine.join("vanguard-7").join(NOM_COPIE);
-        for f in [&orpheline, &orpheline_2, &la_mienne, &tenue, &autre_nom, &a_cote] {
+        for f in [&etrangere, &orpheline_2, &la_mienne, &tenue, &autre_nom, &a_cote] {
             poser(f);
         }
         poser(&avec_autre.join(NOM_COPIE));
@@ -1879,7 +1987,8 @@ mod tests {
             .open(&tenue)
             .unwrap();
         effacer_les_copies_orphelines(&base);
-        assert!(!orpheline.parent().unwrap().exists());
+        assert!(etrangere.exists());
+        assert!(!avec_autre.join(NOM_COPIE).exists());
         assert!(!orpheline_2.parent().unwrap().exists());
         assert!(la_mienne.exists() && tenue.exists() && autre_nom.exists() && a_cote.exists());
         assert!(

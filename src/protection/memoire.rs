@@ -700,6 +700,8 @@ fn decider(taille: u64, a_lire: u64, lu_processus: u64, lu_total: u64, ecoule: D
         Decision::Sauter
     } else if lu_processus.saturating_add(a_lire) > PAR_PROCESSUS_MAX {
         Decision::ProcessusPlein
+    } else if lu_total.saturating_add(a_lire) > TOTAL_MAX {
+        Decision::Arret
     } else {
         Decision::Lire
     }
@@ -741,6 +743,31 @@ impl Drop for Tampon {
     fn drop(&mut self) {
         crate::socle::effacer(&mut self.0);
     }
+}
+
+/// Un bloc chargé commençant par « MZ » se juge comme fichier, puis comme image chargée.
+/// Les deux partagent la même échéance. Une passe en échec laisse le bloc incomplet, sans
+/// perdre les correspondances de l'autre.
+fn juger_bloc(
+    chargee: bool,
+    mut analyser: impl FnMut(bool) -> Result<Vec<usize>, crate::protection::motifs::Echec>,
+) -> (Vec<usize>, bool) {
+    let mut trouves = Vec::new();
+    let mut incomplet = false;
+    for image in [false, true] {
+        if image && !chargee {
+            break;
+        }
+        match crate::journal::rattraper(std::panic::AssertUnwindSafe(|| analyser(image))) {
+            Ok(Ok(rangs)) => trouves.extend(rangs),
+            _ => incomplet = true,
+        }
+    }
+    if chargee {
+        trouves.sort_unstable();
+        trouves.dedup();
+    }
+    (trouves, incomplet)
 }
 
 /// Lit les blocs par `lire`, région par région, chacune à sa place dans le début de `tampon` (jamais agrandi : un
@@ -824,22 +851,18 @@ fn analyser_regions(
                     lecture.sautees = lecture.sautees.saturating_add(1);
                     continue;
                 };
-                match crate::journal::rattraper(std::panic::AssertUnwindSafe(|| {
-                    let tel_quel = regles.analyser_tampon(zone, Some(echeance))?;
-                    // Une allocation qui commence par « MZ » peut garder un PE chargé (sections à leur RVA) ou tel
-                    // que sur le disque (un tampon de téléchargeur) : les deux lectures de pe.entry_point sont faites.
-                    if !(bloc.chargee && zone.starts_with(b"MZ")) {
-                        return Ok::<_, crate::protection::motifs::Echec>(tel_quel);
+                let (trouvees, incomplet) = juger_bloc(bloc.chargee && zone.starts_with(b"MZ"), |image| {
+                    if image {
+                        regles.analyser_image(zone, Some(echeance))
+                    } else {
+                        regles.analyser_tampon(zone, Some(echeance))
                     }
-                    let mut toutes = regles.analyser_image(zone, Some(echeance))?;
-                    toutes.extend(tel_quel.into_iter().filter(|k| !toutes.contains(k)).collect::<Vec<_>>());
-                    toutes.sort_unstable();
-                    Ok(toutes)
-                })) {
-                    Ok(Ok(trouvees)) => lecture
-                        .trouves
-                        .extend(trouvees.into_iter().map(|k| (regles.nom(k).to_string(), bloc.region()))),
-                    _ => lecture.sautees = lecture.sautees.saturating_add(1),
+                });
+                lecture
+                    .trouves
+                    .extend(trouvees.into_iter().map(|k| (regles.nom(k).to_string(), bloc.region())));
+                if incomplet {
+                    lecture.sautees = lecture.sautees.saturating_add(1);
                 }
             }
         }
@@ -1030,7 +1053,7 @@ struct Masque {
     chemin: String,
 }
 
-/// Le bilan de l'analyse : combien de processus lus, non lus (droits), exclus par choix, lus en partie (et lesquels),
+/// Le bilan de l'analyse : combien de processus lus, non lus (refus, arrêt ou tri incertain), exclus par choix, lus en partie (et lesquels),
 /// les régions trop grosses, les images non jugées, morcelées ou du système non lues, si une borne a tout arrêté, les
 /// règles que le moteur a refusées (non vérifiées), les correspondances et les masquages.
 #[derive(Debug, Default, PartialEq)]
@@ -1053,6 +1076,22 @@ struct Bilan {
     arrete: bool,
     trouves: Vec<Trouve>,
     masques: Vec<Masque>,
+}
+
+impl Bilan {
+    fn compter(&mut self, nom: &str, lecture: &Lecture, releve: &Releve) {
+        self.lus = self.lus.saturating_add(1);
+        self.trop_grosses = self.trop_grosses.saturating_add(lecture.trop_grosses);
+        self.images_non_verifiees = self.images_non_verifiees.saturating_add(releve.images_non_verifiees);
+        self.images_laissees = self.images_laissees.saturating_add(releve.images_laissees);
+        self.images_morcelees = self.images_morcelees.saturating_add(releve.images_morcelees);
+        if lecture.incomplete() || releve.images_non_verifiees > 0 || releve.images_morcelees > 0 {
+            self.incomplets = self.incomplets.saturating_add(1);
+            if self.noms_incomplets.len() < NOMS_MAX {
+                self.noms_incomplets.push(nom.to_string());
+            }
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -1144,19 +1183,7 @@ fn parcourir(regles: &Regles, bavard: bool) -> Bilan {
                     (lu_total, debut),
                 );
                 lu_total = lu_total.saturating_add(lecture.octets);
-                bilan.lus = bilan.lus.saturating_add(1);
-                bilan.trop_grosses = bilan.trop_grosses.saturating_add(lecture.trop_grosses);
-                bilan.images_non_verifiees = bilan.images_non_verifiees.saturating_add(releve.images_non_verifiees);
-                bilan.images_laissees = bilan.images_laissees.saturating_add(releve.images_laissees);
-                bilan.images_morcelees = bilan.images_morcelees.saturating_add(releve.images_morcelees);
-                if lecture.incomplete() {
-                    bilan.incomplets = bilan.incomplets.saturating_add(1);
-                }
-                if (lecture.incomplete() || releve.images_non_verifiees > 0 || releve.images_morcelees > 0)
-                    && bilan.noms_incomplets.len() < NOMS_MAX
-                {
-                    bilan.noms_incomplets.push(p.nom.clone());
-                }
+                bilan.compter(&p.nom, &lecture, &releve);
                 bilan
                     .trouves
                     .extend(lecture.trouves.into_iter().map(|(regle, region)| Trouve {
@@ -1222,21 +1249,12 @@ fn remarques(bilan: &Bilan, regles: &Regles) -> Vec<Remarque> {
         }));
     }
     if bilan.non_lus > 0 {
-        // Déjà en administrateur, conseiller de relancer en administrateur serait faux : sous Windows, les processus des
-        // services restent fermés sans le privilège de débogage, que Vanguard refuse exprès de prendre.
-        t.push(Remarque::Manque(if crate::traces::privilegie() {
-            trf!(
-                "{} processus n'ont pas pu être lus, même en administrateur : le système les ferme à qui n'a pas le privilège de débogage, que Vanguard ne prend pas exprès. Rien n'est conclu pour eux.",
-                "{} processes could not be read, even as administrator: the system closes them to anyone without the debug privilege, which Vanguard deliberately does not take. Nothing is concluded for them.",
-                bilan.non_lus
-            )
-        } else {
-            trf!(
-                "{} processus n'ont pas pu être lus (droits insuffisants : relancez en administrateur ou root) : rien n'est conclu pour eux.",
-                "{} processes could not be read (insufficient rights: run again as administrator or root): nothing is concluded for them.",
-                bilan.non_lus
-            )
-        }));
+        // Un arrêt sur une borne compte aussi les processus jamais ouverts. On ignore leurs droits.
+        t.push(Remarque::Manque(trf!(
+            "Processus non lus : {}. Rien n'est conclu pour eux.",
+            "Processes not read: {}. Nothing is concluded for them.",
+            bilan.non_lus
+        )));
     }
     let mut noms = bilan
         .noms_incomplets
@@ -1244,16 +1262,14 @@ fn remarques(bilan: &Bilan, regles: &Regles) -> Vec<Remarque> {
         .map(|n| affichable(n))
         .collect::<Vec<_>>()
         .join(", ");
-    if bilan.noms_incomplets.len() >= NOMS_MAX {
+    if bilan.incomplets > bilan.noms_incomplets.len() {
         noms.push('…');
     }
     if bilan.incomplets > 0 {
         t.push(Remarque::Manque(trf!(
-            "{} processus lus en partie ({noms}) : régions de plus de {} Mio, au-delà de {} Mio par processus, ou disparues entre-temps, en tout ou en partie.",
-            "{} processes partly read ({noms}): regions over {} MiB, beyond {} MiB per process, or gone in the meantime, wholly or in part.",
-            bilan.incomplets,
-            TAILLE_REGION_MAX >> 20,
-            PAR_PROCESSUS_MAX >> 20
+            "Processus vérifiés en partie : {} ({noms}). Certaines régions ou images n'ont pas pu être examinées en entier.",
+            "Partly checked processes: {} ({noms}). Some regions or images could not be fully examined.",
+            bilan.incomplets
         )));
     }
     if bilan.trop_grosses > 0 {
@@ -1287,8 +1303,8 @@ fn remarques(bilan: &Bilan, regles: &Regles) -> Vec<Remarque> {
     }
     if bilan.arrete {
         t.push(Remarque::Manque(trf!(
-            "Arrêt sur une borne ({} minutes ou {} Gio lus) : le reste n'a pas été lu.",
-            "Stopped at a limit ({} minutes or {} GiB read): the rest was not read.",
+            "Arrêt sur une limite de {} minutes ou de {} Gio : le reste n'a pas été lu.",
+            "Stopped at the limit of {} minutes or {} GiB: the rest was not read.",
             DUREE_MAX.as_secs() / 60,
             TOTAL_MAX >> 30
         )));
@@ -1395,6 +1411,7 @@ pub fn analyser() {
 fn releve(bilan: &Bilan, regles: &Regles) -> resultat::Releve {
     let mut r = resultat::Releve {
         lus: bilan.lus,
+        incomplets: bilan.incomplets,
         ..resultat::Releve::default()
     };
     for m in &bilan.masques {
@@ -2244,6 +2261,99 @@ mod tests {
             libc::munmap(donnees, PAGE);
         }
         let _ = std::fs::remove_dir_all(&dossier);
+    }
+
+    #[test]
+    fn dernier_bloc_dans_le_solde() {
+        let reste = TOTAL_MAX - 4096;
+        assert_eq!(decider(8192, 4096, 0, reste, Duration::ZERO), Decision::Lire);
+        assert_eq!(decider(4097, 4097, 0, reste, Duration::ZERO), Decision::Arret);
+        let lecture = analyser_regions(
+            &regles(""),
+            &[Bloc::seule(Region { debut: 0, taille: 8192 }, false)],
+            &mut [0; 8192],
+            |_, _| panic!("lecture hors budget"),
+            reste,
+            Instant::now(),
+        );
+        assert!(lecture.arret && lecture.sautees == 1 && lecture.octets == 0);
+    }
+
+    #[test]
+    fn une_passe_en_echec_garde_les_alertes() {
+        use crate::protection::motifs::Echec;
+        for echec_image in [true, false] {
+            let (trouves, incomplet) = juger_bloc(true, |image| {
+                if image == echec_image {
+                    Err(Echec::Lecture)
+                } else {
+                    Ok(vec![4])
+                }
+            });
+            assert_eq!(trouves, [4]);
+            assert!(incomplet);
+        }
+        assert_eq!(juger_bloc(true, |_| Err(Echec::Delai)), (vec![], true));
+        assert_eq!(
+            juger_bloc(true, |image| Ok(if image { vec![1, 3] } else { vec![2, 3] })),
+            (vec![1, 2, 3], false)
+        );
+        assert_eq!(
+            juger_bloc(false, |image| {
+                assert!(!image);
+                Ok(vec![7])
+            }),
+            (vec![7], false)
+        );
+    }
+
+    #[test]
+    fn arret_sans_presumer_un_refus_de_droits() {
+        let bilan = Bilan {
+            non_lus: 2,
+            arrete: true,
+            ..Bilan::default()
+        };
+        let regles = regles("");
+        let verifier = || {
+            let motifs = releve(&bilan, &regles).manques;
+            assert_eq!(motifs.len(), 2);
+            assert!(motifs[0].contains('2'));
+            for mot in ["root", "administrat", "débogage", "debug"] {
+                assert!(!motifs[0].contains(mot), "{motifs:?}");
+            }
+            assert!(remarques(&bilan, &regles).contains(&Remarque::Manque(motifs[0].clone())));
+            afficher(&bilan, &regles);
+        };
+        verifier();
+        crate::langue::en_anglais(verifier);
+    }
+
+    #[test]
+    fn couverture_et_noms_des_lectures_partielles() {
+        let mut b = Bilan::default();
+        let mut images = Releve {
+            images_non_verifiees: 1,
+            ..Releve::default()
+        };
+        b.compter("alpha", &Lecture::default(), &images);
+        images.images_non_verifiees = 0;
+        images.images_morcelees = 1;
+        b.compter("beta", &Lecture::default(), &images);
+        b.compter(
+            "gamma",
+            &Lecture {
+                sautees: 1,
+                ..Lecture::default()
+            },
+            &Releve::default(),
+        );
+        b.compter("delta", &Lecture::default(), &Releve::default());
+        assert_eq!(b.noms_incomplets, ["alpha", "beta", "gamma"]);
+        assert_eq!((b.incomplets, b.lus), (3, 4));
+        let r = resultat::resultat(&releve(&b, &regles("")), (chrono::Utc::now(), Instant::now()));
+        assert_eq!(r.verdict(), "non-verifie");
+        assert_eq!(r.couverture.verifies, 1);
     }
 
     #[test]

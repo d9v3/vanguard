@@ -39,8 +39,8 @@ pub(crate) use annulation::Avant as NoteDAvant;
 /// Les notes de Gaming d'avant (jeux.json), à reprendre dans reglages.json.
 pub(crate) use annulation::Notes as NotesDAvant;
 
-/// Les notes de Gaming d'avant de ce dossier ; `None` sans jeux.json.
-pub(crate) fn notes_d_avant(dossier: &std::path::Path) -> Option<NotesDAvant> {
+/// Les notes de Gaming d'avant. Une erreur laisse la reprise en attente.
+pub(crate) fn notes_d_avant(dossier: &std::path::Path) -> Result<Option<NotesDAvant>, ()> {
     annulation::lire(dossier)
 }
 
@@ -85,9 +85,9 @@ fn etat_lisible(el: &Element) -> &'static str {
     }
 }
 
-/// Ce que R coche : ce qui reste à faire, sans le déconseillé ni les pages de fabricants (à ouvrir soi-même).
+/// R ne recommande que ce qui reste à faire de façon certaine. Le reste se choisit à la main.
 fn a_faire(el: &Element) -> bool {
-    el.fait != Some(true) && el.deconseille.is_none() && el.lien.is_none()
+    el.fait == Some(false) && el.deconseille.is_none() && el.lien.is_none()
 }
 
 fn case(el: &Element) -> Case {
@@ -135,43 +135,31 @@ fn presentation(el: &Element) -> Vec<String> {
     lignes
 }
 
-/// Liste à cocher (R : tout ce qui reste à faire), puis chaque choix montré, confirmé et lancé. `restauration` : ce
-/// qui change le système, avec un point de restauration d'abord.
-pub(crate) fn proposer(nom: &str, liste: &[Element], restauration: bool) {
-    let entete = vec![
-        String::new(),
-        ligne_titre(nom),
-        trf!(
-            "  {GRIS}Cochez ce que vous voulez faire ; [✔] = déjà fait.{RESET}",
-            "  {GRIS}Check what you want to do; [✔] = already done.{RESET}"
-        ),
-        String::new(),
-    ];
-    let cases: Vec<Case> = liste.iter().map(case).collect();
-    let Some(voulu) = cocher(&entete, &cases) else {
-        return;
-    };
+/// Un réglage ne rejoint les commandes à confirmer que si toutes ses valeurs d'avant ont été relevées.
+fn preparer(liste: &[Element], voulu: &[bool]) -> (Vec<String>, Vec<crate::optimiser::annulables::Releve>) {
     let mut commandes = Vec::new();
     let mut a_noter = Vec::new();
-    for (el, _) in liste.iter().zip(&voulu).filter(|(el, v)| **v && el.fait != Some(true)) {
+    for (el, _) in liste.iter().zip(voulu).filter(|(el, v)| **v && el.fait != Some(true)) {
         for l in presentation(el) {
             println!("{l}");
         }
-        // Relevé avant de demander : ce qui ne pourra pas se remettre est dit avant d'être lancé.
         if let Some((id, gestes)) = &el.annulable {
             let id = format!("{}{id}", crate::optimiser::annulables::JEUX);
             match crate::optimiser::annulables::relever(id, &el.titre, gestes) {
                 Ok(r) => a_noter.push(r),
-                Err(e) => afficher_aligne(
-                    "  ⚠ ",
-                    &trf!(
-                        "Ne pourra pas se remettre comme avant : {}.",
-                        "Cannot be put back as before: {}.",
-                        e.texte()
-                    ),
-                    4,
-                    "",
-                ),
+                Err(e) => {
+                    afficher_aligne(
+                        "  ⚠ ",
+                        &trf!(
+                            "Réglage écarté, impossible de l'annuler : {}.",
+                            "Setting skipped because it cannot be undone: {}.",
+                            e.texte()
+                        ),
+                        4,
+                        "",
+                    );
+                    continue;
+                }
             }
         }
         if let Some(lien) = el.lien {
@@ -186,6 +174,26 @@ pub(crate) fn proposer(nom: &str, liste: &[Element], restauration: bool) {
         }
         commandes.extend(el.commandes.iter().cloned());
     }
+    (commandes, a_noter)
+}
+
+/// Les pages choisies s'ouvrent à la validation de la liste. La confirmation porte sur les commandes restantes,
+/// avec un point de restauration si `restauration` est demandé.
+pub(crate) fn proposer(nom: &str, liste: &[Element], restauration: bool) {
+    let entete = vec![
+        String::new(),
+        ligne_titre(nom),
+        trf!(
+            "  {GRIS}Cochez ce que vous voulez faire ; [✔] = déjà fait.{RESET}",
+            "  {GRIS}Check what you want to do; [✔] = already done.{RESET}"
+        ),
+        String::new(),
+    ];
+    let cases: Vec<Case> = liste.iter().map(case).collect();
+    let Some(voulu) = cocher(&entete, &cases) else {
+        return;
+    };
+    let (mut commandes, a_noter) = preparer(liste, &voulu);
     if commandes.is_empty() {
         return;
     }
@@ -330,6 +338,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn sans_releve_rien_a_confirmer() {
+        let seul = element("A", "a", Some(false), vec!["x".into(), "y".into()]).annulable("a", vec![]);
+        let (commandes, notes) = preparer(&[seul], &[true]);
+        assert!(commandes.is_empty(), "{commandes:?}");
+        assert!(notes.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn choix_mixte_seuls_les_reglages_releves_restent() {
+        use crate::optimiser::Geste;
+        let dossier = crate::essais::Jetable::nouveau("choix-jeux");
+        let fichier = dossier.join("present");
+        std::fs::write(&fichier, "").unwrap();
+        let lisible = Geste::droits(&fichier).unwrap();
+        let illisible = Geste::droits(&dossier.join("absent")).unwrap();
+        let liste = [
+            element("A", "a", Some(false), vec!["x".into(), "y".into()])
+                .annulable("a", vec![lisible.clone(), illisible]),
+            element("B", "b", Some(false), vec!["z".into()]).annulable("b", vec![lisible]),
+            element("C", "c", Some(false), vec!["paquet".into()]),
+            element("D", "d", Some(true), vec!["fait".into()]),
+            element("E", "e", Some(false), vec!["non choisi".into()]),
+        ];
+        let (commandes, notes) = preparer(&liste, &[true, true, true, true, false]);
+        assert_eq!(commandes, ["z", "paquet"]);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].id, "jeux:b");
+    }
+
+    #[test]
     fn ce_que_r_coche() {
         let a_faire_ici = element("A", "a", Some(false), vec!["x".into()]);
         let fait = element("B", "b", Some(true), vec!["x".into()]);
@@ -337,12 +376,13 @@ pub(crate) mod tests {
         deconseille.deconseille = Some("portable");
         let mut lien = element("D", "d", None, vec![]);
         lien.lien = Some("https://exemple.invalid");
-        let cases: Vec<Case> = [&a_faire_ici, &fait, &deconseille, &lien].map(case).into();
+        let inconnu = element("E", "e", None, vec!["x".into()]);
+        let cases: Vec<Case> = [&a_faire_ici, &fait, &deconseille, &lien, &inconnu].map(case).into();
         assert_eq!(
             cases.iter().map(|c| c.recommandee).collect::<Vec<_>>(),
-            [true, false, false, false]
+            [true, false, false, false, false]
         );
-        assert!(cases[1].fixe && !cases[0].fixe);
+        assert!(cases[1].fixe && !cases[0].fixe && !cases[4].fixe);
         // La raison d'un déconseillé va dans l'explication, pas dans la colonne d'état.
         assert!(cases[2].detail.contains("⚠ portable") && !cases[2].precision.contains("portable"));
     }

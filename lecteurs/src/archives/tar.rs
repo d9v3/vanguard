@@ -173,16 +173,16 @@ fn octal(champ: &[u8]) -> Option<usize> {
     usize::from_str_radix(texte, 8).ok()
 }
 
-/// Un en-tête pax (« longueur clé=valeur\n », un par ligne) : le nom (`path`) et la taille (`size`) de l'entrée
-/// suivante. Lu ligne à ligne, sans se fier à la longueur écrite devant : une valeur qui contiendrait un retour à la
-/// ligne donnerait au pire un nom étrange, jamais une lecture hors de l'en-tête. `None` : une taille illisible.
-fn pax(contenu: &[u8]) -> Option<(Option<String>, Option<usize>)> {
+/// Un en-tête pax (« longueur clé=valeur\n »). La longueur en octets inclut les chiffres et le saut de
+/// ligne final. La valeur peut elle-même contenir des sauts de ligne, y compris dans un nom de fichier.
+fn pax(mut contenu: &[u8]) -> Option<(Option<String>, Option<usize>)> {
     let (mut nom, mut taille) = (None, None);
-    for ligne in contenu.split(|&o| o == b'\n') {
-        // Ce qui suit la longueur et son espace.
-        let Some(enregistrement) = ligne.splitn(2, |&o| o == b' ').nth(1) else {
-            continue;
-        };
+    while !contenu.is_empty() {
+        let chiffres = contenu.iter().position(|o| !o.is_ascii_digit())?;
+        let longueur = std::str::from_utf8(contenu.get(..chiffres)?).ok()?.parse().ok()?;
+        let (champ, reste) = contenu.split_at_checked(longueur)?;
+        let enregistrement = champ.get(chiffres..)?.strip_prefix(b" ")?.strip_suffix(b"\n")?;
+        contenu = reste;
         if let Some(valeur) = enregistrement.strip_prefix(b"path=") {
             nom = Some(String::from_utf8_lossy(valeur).into_owned());
         } else if let Some(valeur) = enregistrement.strip_prefix(b"size=") {
@@ -244,11 +244,12 @@ mod tests {
             b'0',
         );
         let long = format!("depot-main/announce/2026/{}.yml", "x".repeat(120));
+        // Trois chiffres, « path= », un espace et le saut de ligne.
         entree(
             &mut tar,
             "PaxHeader/long",
             "",
-            format!("130 path={long}\n").as_bytes(),
+            format!("{} path={long}\n", long.len() + 10).as_bytes(),
             b'x',
         );
         entree(&mut tar, "tronque", "", b"pax\n", b'0');
@@ -343,6 +344,45 @@ mod tests {
         let peu = Bornes { entrees: 4, ..BORNES };
         assert_eq!(fichiers(&plein, &peu, |_| false), None);
         assert!(fichiers(&plein, &Bornes { entrees: 6, ..peu }, |_| false).is_some());
+    }
+
+    #[test]
+    fn pax_garde_les_retours_de_ligne_dans_la_valeur() {
+        let mut tar = Vec::new();
+        // Le nom contient des caractères multioctets et ce qui ressemble à un autre champ.
+        let champs = "15 comment=a\nb\n24 path=été\n10 size=1\n";
+        entree(&mut tar, "PaxHeader/a", "", champs.as_bytes(), b'x');
+        entree(&mut tar, "court", "", b"abc", b'0');
+        tar.extend([0u8; 1024]);
+        let lus = fichiers(&tar, &BORNES, |n| n == "été\n10 size=1").unwrap();
+        assert_eq!(lus.fichiers, [("été\n10 size=1".to_owned(), b"abc".to_vec())]);
+        // Seul le vrai champ suivant doit changer la taille.
+        assert_eq!(pax(b"10 path=a\n10 size=2\n"), Some((Some("a".to_owned()), Some(2))));
+    }
+
+    #[test]
+    fn pax_incoherent_refuse_avant_le_filtre() {
+        for champ in [
+            "0 path=a\n",
+            "2 path=a\n",
+            "+9 path=a\n",
+            "10 path=a",
+            "11 path=a\n",
+            "10 path=ab",
+            "10 path=a\nreste",
+            "9999999999999999999999 path=a\n",
+        ] {
+            let mut tar = Vec::new();
+            entree(&mut tar, "PaxHeader/a", "", champ.as_bytes(), b'x');
+            entree(&mut tar, "court", "", b"abc", b'0');
+            tar.extend([0u8; 1024]);
+            let mut visites = 0;
+            let fin = parcourir(&tar, BORNES.entrees, |_| {
+                visites += 1;
+                std::ops::ControlFlow::Continue(())
+            });
+            assert_eq!((fin, visites), (FinTar::Illisible, 0), "{champ:?}");
+        }
     }
 
     /// La taille d'un en-tête pax l'emporte sur celle de l'en-tête ustar (celle des fichiers de plus de 8 Go).

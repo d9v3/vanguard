@@ -5,7 +5,7 @@
 
 use chrono::NaiveDate;
 
-use super::{CAT, Releve, juger};
+use super::{CAT, Releve, juger_selon};
 use crate::machine::{Constat, impossible, ok};
 use crate::modele::resultat::{Couverture, Resultat};
 
@@ -37,10 +37,14 @@ fn couverture(r: &Releve) -> Couverture {
         ),
         (r.lu.demarrage, demarrage.as_str()),
         (
-            r.lu.en_cours,
+            r.lu.en_cours
+                && !r
+                    .trouvailles
+                    .iter()
+                    .any(|t| t.trace == super::Trace::EnCours(super::Connexion::Inconnue)),
             crate::tr!(
-                "programmes en cours : leur liste ne se lit pas",
-                "running programs: their list cannot be read"
+                "programmes en cours ou connexions non vérifiées",
+                "running programs or connections not verified"
             ),
         ),
         (
@@ -95,7 +99,7 @@ pub(super) fn rien_dans_ce_qui_est_lu() -> &'static str {
 /// Ce qui n'a pas été lu est toujours un constat « non vérifié » à part, trouvaille ou non : dans la seule phrase d'un
 /// constat vert, le bilan le compterait vérifié.
 pub(super) fn juger_releve(r: &Releve, aujourd_hui: NaiveDate) -> Vec<Constat> {
-    let mut constats = juger(&r.trouvailles, aujourd_hui);
+    let mut constats = juger_selon(&r.trouvailles, aujourd_hui, r.lu.en_cours);
     let non_lus = non_lus(r);
     if non_lus.is_empty() {
         return constats;

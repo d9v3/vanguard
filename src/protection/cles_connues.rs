@@ -55,6 +55,10 @@ pub(crate) enum Refus {
     ProtectionRetiree,
     /// Le carnet n'est plus celui que Vanguard a écrit en dernier ici.
     CarnetModifie,
+    /// Impossible de vérifier le carnet ou la présence de son enveloppe.
+    CarnetIllisible,
+    /// La référence locale ne se lit pas ou n'est pas digne de confiance.
+    RegistreIllisible,
 }
 
 // Le texte déjà montré par l'interface (`texte`), pour qu'une erreur standard dise la même chose.
@@ -72,6 +76,14 @@ impl Refus {
             Refus::ProtectionRetiree => tr!(
                 "la protection du carnet de la clé a été retirée hors de Vanguard (enveloppe absente)",
                 "the key record's protection was removed outside Vanguard (envelope missing)"
+            ),
+            Refus::CarnetIllisible => tr!(
+                "le carnet de la clé ou son enveloppe ne peut pas être vérifié",
+                "the key record or its envelope could not be checked"
+            ),
+            Refus::RegistreIllisible => tr!(
+                "la liste des clés connues ne peut pas être vérifiée",
+                "the list of known keys could not be checked"
             ),
             Refus::CarnetModifie => tr!(
                 "le carnet de la clé a été modifié hors de Vanguard",
@@ -110,57 +122,65 @@ fn verrou() -> std::sync::MutexGuard<'static, ()> {
     VERROU.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// `lire_dans`, sous le verrou.
-fn lire_verrouille(base: &Path) -> BTreeMap<String, CleConnue> {
+/// Une simple consultation ne déplace plus le fichier. La mise de côté se fait avant son remplacement, avec
+/// les octets exacts de la lecture que le sceau devra retrouver sous verrou.
+fn lire_verrouille(base: &Path) -> Result<BTreeMap<String, CleConnue>, Refus> {
     let _garde = verrou();
-    lire_dans(base)
+    cles_lues(base, &crate::sceau::lire_dans(base, FICHIER))
 }
 
-/// Relu sous son sceau : changé hors de Vanguard (un jeton inscrit d'avance ferait d'une clé piégée une clé
-/// connue), effacé ou illisible, aucune clé n'y est connue (tout est redit, rien n'est lu ni écrit sur un volume) et
-/// le bilan le dit ; la personne qui relance depuis sa clé la fait reconnaître de nouveau. Un fichier qui ne se lit
-/// pas, ou changé, est mis de côté, jamais écrasé en silence : il nommait les clés de la personne.
-fn lire_dans(base: &Path) -> BTreeMap<String, CleConnue> {
+fn cles_lues(base: &Path, lecture: &crate::sceau::Lecture) -> Result<BTreeMap<String, CleConnue>, Refus> {
     use crate::sceau::Lecture;
-    let fichier = chemin(base);
-    let octets = match crate::sceau::lire_dans(base, FICHIER) {
-        Lecture::Intact(o) => Some(o),
-        Lecture::Adopte(o) if crate::sceau::repris_dans(base, FICHIER) => Some(o),
-        Lecture::Adopte(_) | Lecture::Falsifie(Some(_)) => None,
-        Lecture::Absent | Lecture::Inconnu | Lecture::Falsifie(None) | Lecture::Illisible(_) => {
-            return BTreeMap::new();
-        }
+    let octets = match lecture {
+        Lecture::Intact(o) => o,
+        Lecture::Adopte(o) if crate::sceau::repris_dans(base, FICHIER) => o,
+        Lecture::Absent => return Ok(BTreeMap::new()),
+        _ => return Err(Refus::RegistreIllisible),
     };
-    let lu = octets
-        .and_then(|o| serde_json::from_str::<Fichier>(String::from_utf8_lossy(&o).trim_start_matches('\u{feff}')).ok());
-    match lu {
-        Some(f) if f.format == FORMAT => f.cles,
-        _ => {
-            let copie = fichier.with_extension(format!(
-                "illisible-{}.json",
-                chrono::Local::now().format("%Y%m%d-%H%M%S")
-            ));
-            // Jamais en administrateur dans le dossier d'un compte (`socle::ecriture_sure`).
-            if crate::socle::ecriture_sure(base) {
-                let _ = std::fs::rename(&fichier, &copie);
-            }
-            BTreeMap::new()
-        }
+    let texte = std::str::from_utf8(octets).map_err(|_| Refus::RegistreIllisible)?;
+    let f =
+        serde_json::from_str::<Fichier>(texte.trim_start_matches('\u{feff}')).map_err(|_| Refus::RegistreIllisible)?;
+    if f.format != FORMAT {
+        return Err(Refus::RegistreIllisible);
     }
+    Ok(f.cles)
 }
 
-fn ecrire_dans(base: &Path, cles: &BTreeMap<String, CleConnue>) -> std::io::Result<()> {
+/// Ne jamais écraser une autre sauvegarde, même dans la même seconde. En cas d'échec l'original reste en place.
+fn sauvegarder(copie: &Path, octets: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut f = options.write(true).create_new(true).open(copie)?;
+    f.write_all(octets)?;
+    f.sync_all()?;
+    drop(f);
+    if crate::socle::lire_ordinaire(copie, u64::try_from(octets.len()).map_err(std::io::Error::other)?)? != octets {
+        return Err(std::io::Error::other(tr!(
+            "copie de secours différente",
+            "backup differs"
+        )));
+    }
+    Ok(())
+}
+
+fn ecrire_dans(base: &Path, cles: BTreeMap<String, CleConnue>, avant: &crate::sceau::Lecture) -> std::io::Result<()> {
     let f = Fichier {
         format: FORMAT.into(),
-        cles: cles.clone(),
+        cles,
     };
-    let texte = serde_json::to_string_pretty(&f).map_err(std::io::Error::other)?;
-    crate::sceau::ecrire_dans(base, FICHIER, texte.as_bytes())
+    let texte = serde_json::to_vec_pretty(&f).map_err(std::io::Error::other)?;
+    crate::sceau::ecrire_si_inchange(base, FICHIER, &texte, Some(avant))
 }
 
 /// Les jetons que cet ordinateur reconnaît.
 pub(crate) fn jetons() -> BTreeSet<String> {
-    lire_verrouille(&crate::socle::dossier_local()).into_keys().collect()
+    // Sans liste fiable, aucun volume n'est reconnu.
+    lire_verrouille(&crate::socle::dossier_local())
+        .unwrap_or_default()
+        .into_keys()
+        .collect()
 }
 
 /// Parmi `volumes` (ceux qui portent le témoin), la clé connue : deux clés connues branchées, la première dans l'ordre
@@ -203,34 +223,96 @@ fn premiere_parmi_lus(mut lus: Vec<(Option<String>, PathBuf)>, jetons: &BTreeSet
 /// Au-delà, ce n'est pas un carnet des appareils.
 const CARNET_MAX: u64 = 256 << 20;
 
-/// L'empreinte du carnet que Vanguard lirait : le chiffré quand l'enveloppe est là, sinon le clair.
-fn empreinte_du_carnet(donnees: &Path) -> Option<String> {
-    let fichier = if crate::chiffrement::protegee(donnees) {
+/// Une enveloppe inaccessible ou remplacée par un lien n'autorise pas à prendre le carnet en clair.
+fn protection(donnees: &Path) -> Result<bool, Refus> {
+    match std::fs::symlink_metadata(donnees.join(crate::chiffrement::ENVELOPPE)) {
+        Ok(m) if m.is_file() => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        _ => Err(Refus::CarnetIllisible),
+    }
+}
+
+/// Seule une absence à l'ouverture vaut « pas de carnet ». Un fichier illisible, tronqué ou trop gros est refusé.
+fn empreinte_du_carnet(donnees: &Path, protege: bool) -> Result<Option<String>, Refus> {
+    let fichier = if protege {
         crate::chiffrement::CARNET_CHIFFRE
     } else {
         "appareils.json"
     };
-    // Un simple fichier, borné : un tube ou un lien vers /dev/zero posé sur la clé ne fige ni ne remplit rien.
-    let octets = crate::socle::lire_ordinaire(&donnees.join(fichier), CARNET_MAX).ok()?;
-    Some(blake3::hash(&octets).to_hex().to_string())
+    let (mut f, meta) = match crate::socle::ouvrir_ordinaire(&donnees.join(fichier), CARNET_MAX) {
+        Ok(lu) => lu,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(Refus::CarnetIllisible),
+    };
+    let mut h = blake3::Hasher::new();
+    crate::socle::parcourir_ordinaire(&mut f, meta.len(), |bloc| {
+        h.update(bloc);
+        Ok(())
+    })
+    .map_err(|_| Refus::CarnetIllisible)?;
+    Ok(Some(h.finalize().to_hex().to_string()))
 }
 
-/// Note dans `base` l'état actuel du carnet de la clé `racine` : reconnue si elle ne l'était pas, empreinte et
-/// protection telles qu'elles sont. Rien sans jeton (clé pas encore redéployée : rien à reconnaître).
 fn noter_dans(base: &Path, racine: &Path) -> bool {
+    inscrire(base, racine, true, sauvegarder)
+}
+
+/// Le lancement seul ne remplace jamais une référence existante. Une autre instance qui écrit entre la lecture
+/// et la pose fait refuser cette inscription par le sceau, sans perdre celle de l'autre.
+fn inscrire(
+    base: &Path,
+    racine: &Path,
+    remplacer: bool,
+    sauver: impl FnOnce(&Path, &[u8]) -> std::io::Result<()>,
+) -> bool {
+    use crate::sceau::Lecture;
     let _garde = verrou();
     let Some(jeton) = jeton_de(racine) else {
         return false;
     };
+    let avant = crate::sceau::lire_dans(base, FICHIER);
+    let lues = cles_lues(base, &avant);
+    if !remplacer && lues.as_ref().is_ok_and(|cles| cles.contains_key(&jeton)) {
+        return true;
+    }
     let donnees = racine.join("donnees");
-    let mut cles = lire_dans(base);
+    let Ok(protege) = protection(&donnees) else {
+        return false;
+    };
+    let Ok(carnet) = empreinte_du_carnet(&donnees, protege) else {
+        return false;
+    };
+    if !crate::socle::ecriture_sure(base) {
+        return false;
+    }
+    let mut cles = if let Ok(cles) = lues {
+        cles
+    } else {
+        match &avant {
+            Lecture::Illisible(_) => return false,
+            Lecture::Intact(o) | Lecture::Adopte(o) | Lecture::Falsifie(Some(o)) => {
+                let date = chrono::Local::now().format("%Y%m%d-%H%M%S-%f");
+                let copie = chemin(base).with_extension(format!("illisible-{date}.json"));
+                if sauver(&copie, o).is_err() {
+                    return false;
+                }
+            }
+            Lecture::Absent | Lecture::Inconnu | Lecture::Falsifie(None) => {}
+        }
+        BTreeMap::new()
+    };
+    // Raccourci : le verrou du registre ne couvre pas le support amovible. Recontrôler son identité et son
+    // mode juste avant la pose. Un changement ultérieur du carnet sera détecté à la prochaine comparaison.
+    if jeton_de(racine).as_ref() != Some(&jeton) || protection(&donnees) != Ok(protege) {
+        return false;
+    }
     let entree = cles.entry(jeton).or_insert_with(|| CleConnue {
         depuis: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
         ..CleConnue::default()
     });
-    entree.carnet = empreinte_du_carnet(&donnees);
-    entree.protege = crate::chiffrement::protegee(&donnees);
-    ecrire_dans(base, &cles).is_ok()
+    entree.carnet = carnet;
+    entree.protege = protege;
+    ecrire_dans(base, cles, &avant).is_ok()
 }
 
 /// La clé que Vanguard vient d'écrire ou que la personne vient de brancher et de lancer : son état est la référence.
@@ -241,11 +323,7 @@ pub(crate) fn noter(racine: &Path) -> bool {
 /// Une clé déjà connue garde sa référence ; une nouvelle entre avec son état du moment (la confiance d'aujourd'hui :
 /// la personne l'a branchée et lancée, ou la déploie).
 fn reconnaitre_dans(base: &Path, racine: &Path) -> bool {
-    match jeton_de(racine) {
-        Some(j) if lire_verrouille(base).contains_key(&j) => true,
-        Some(_) => noter_dans(base, racine),
-        None => false,
-    }
+    inscrire(base, racine, false, sauvegarder)
 }
 
 /// Au lancement : la clé d'où tourne le programme entre dans les clés connues. Avant toute lecture du carnet et
@@ -262,14 +340,18 @@ pub fn reconnaitre_la_cle_du_programme() {
 /// Le carnet de la clé `racine` peut-il être lu et réécrit ? `modifiable` : la clé s'écrit ici, l'empreinte compte.
 fn verdict_dans(base: &Path, racine: &Path, modifiable: bool) -> Result<(), Refus> {
     // Sans jeton (clé d'avant le jeton, lancée depuis elle) ou pas encore notée : rien à comparer.
-    let Some(connue) = jeton_de(racine).and_then(|j| lire_verrouille(base).remove(&j)) else {
+    let Some(jeton) = jeton_de(racine) else {
+        return Ok(());
+    };
+    let Some(connue) = lire_verrouille(base)?.remove(&jeton) else {
         return Ok(());
     };
     let donnees = racine.join("donnees");
-    if connue.protege && !crate::chiffrement::protegee(&donnees) {
+    let protege = protection(&donnees)?;
+    if connue.protege && !protege {
         return Err(Refus::ProtectionRetiree);
     }
-    if modifiable && connue.carnet != empreinte_du_carnet(&donnees) {
+    if modifiable && connue.carnet != empreinte_du_carnet(&donnees, protege)? {
         return Err(Refus::CarnetModifie);
     }
     Ok(())
@@ -299,8 +381,8 @@ pub(crate) fn accepter() {
         );
     } else {
         trp!(
-            "  ✖ Clés connues non enregistrées sur cet ordinateur.",
-            "  ✖ Known keys not saved on this computer."
+            "  ✖ Carnet non accepté. Vérifiez la clé et le registre local, puis réessayez.",
+            "  ✖ Record not accepted. Check the key and the local registry, then retry."
         );
     }
 }
@@ -319,19 +401,36 @@ pub fn constats() -> Vec<Constat> {
             Err(refus) => vec![constat_refus(refus)],
         },
         None if crate::reseau::cle_en_double() => vec![constat_en_double()],
-        None if crate::reseau::volume_inconnu() => vec![constat_inconnue(
-            crate::protection::manifeste::a_des_references(&crate::socle::dossier_local()),
-        )],
+        None if crate::reseau::volume_inconnu() => {
+            let base = crate::socle::dossier_local();
+            if let Err(refus) = lire_verrouille(&base) {
+                return vec![constat_refus(refus)];
+            }
+            vec![constat_inconnue(crate::protection::manifeste::a_des_references(&base))]
+        }
         None => Vec::new(),
     }
 }
 
 fn constat_refus(refus: Refus) -> Constat {
     let pourquoi = refus.texte();
-    // L'objet : le refus lui-même, sans langue ; accepter un carnet modifié ne tait pas une protection retirée.
+    // Une lecture manquée ne prouve pas une modification et ne se résout pas en acceptant l'inconnu.
     let objet = match refus {
         Refus::ProtectionRetiree => "protection-retiree",
         Refus::CarnetModifie => "carnet-modifie",
+        Refus::CarnetIllisible | Refus::RegistreIllisible => {
+            return Constat {
+                verifie: false,
+                ..alerte(
+                    CAT,
+                    Niveau::Moyen,
+                    trf!(
+                        "Clé VANGUARD, {pourquoi}. Carnet inutilisé. Vérifiez les fichiers et leurs droits avant de réessayer.",
+                        "VANGUARD key, {pourquoi}. Record unused. Check the files and permissions before trying again."
+                    ),
+                )
+            };
+        }
     };
     alerte(
         CAT,
@@ -351,11 +450,8 @@ fn constat_refus(refus: Refus) -> Constat {
     )
 }
 
-/// Deux volumes au jeton d'une même clé connue : une copie de la clé, l'original ou non, dont rien ne dit laquelle est
-/// la vraie (campagne d'attaque n° 4, C-B2) ; aucune n'est lue ni écrite, et rien n'a été comparé.
-/// Raccourci : non vérifié, donc sans point retiré (`audit::score`), alors que la copie est un fait ; rien ne dit
-/// encore si c'est la personne qui l'a faite (sauvegarde) ou un autre. À rendre vérifié (moyen) quand le carnet de
-/// la clé saura noter les copies faites par Vanguard (lot « Clés »).
+/// Deux volumes portent le même jeton. Rien ne prouve qu'ils ont le même identifiant de volume.
+/// Aucun carnet n'est lu ou modifié. Ce constat non vérifié ne retire aucun point à la note.
 fn constat_en_double() -> Constat {
     Constat {
         verifie: false,
@@ -363,8 +459,8 @@ fn constat_en_double() -> Constat {
             CAT,
             Niveau::Moyen,
             tr!(
-                "Deux volumes branchés portent le jeton de la même clé VANGUARD : l'un est une copie de l'autre (identifiant de volume compris). Rien n'est lu ni écrit sur aucun, rien n'a été comparé.",
-                "Two plugged-in volumes carry the token of the same VANGUARD key: one is a copy of the other (volume identifier included). Nothing is read from or written to either, nothing was compared."
+                "Deux volumes branchés portent le même jeton VANGUARD. Impossible de les distinguer. Aucun carnet n'est lu ou modifié.",
+                "Two connected volumes have the same VANGUARD token. They cannot be told apart. Neither record is read or changed."
             ),
         )
         .manuel(
@@ -447,6 +543,7 @@ mod tests {
     #[test]
     fn cle_en_double() {
         let c = constat_en_double();
+        assert!(!c.message.contains("identifiant de volume") && !c.message.contains("volume identifier"));
         assert_eq!((c.probleme, c.verifie), (Some(Niveau::Moyen), false));
         let action = |c: &Constat| c.correctif.as_ref().map_or_default(|k| k.action.clone());
         let a = action(&c);
@@ -486,7 +583,7 @@ mod tests {
                 s.spawn(move || assert!(noter_dans(base, c)));
             }
         });
-        assert_eq!(lire_dans(&base).len(), 8);
+        assert_eq!(lire_verrouille(&base).unwrap().len(), 8);
         for c in cles.iter().chain([&base]) {
             let _ = std::fs::remove_dir_all(c);
         }
@@ -541,9 +638,7 @@ mod tests {
             1,
         );
         std::fs::write(chemin(&base), texte).unwrap();
-        let cles = lire_verrouille(&base);
-        assert!(!cles.contains_key(JETON_B), "{cles:?}");
-        assert!(cles.is_empty());
+        assert_eq!(lire_verrouille(&base), Err(Refus::RegistreIllisible));
         // Le même jeton inscrit, puis sceaux.json effacé (son témoin resté) : accepté tel quel, jamais cru.
         assert!(reconnaitre_dans(&base, &a));
         let texte = std::fs::read_to_string(chemin(&base)).unwrap().replacen(
@@ -553,7 +648,7 @@ mod tests {
         );
         std::fs::write(chemin(&base), texte).unwrap();
         std::fs::remove_file(base.join("sceaux.json")).unwrap();
-        assert!(!lire_verrouille(&base).contains_key(JETON_B));
+        assert_eq!(lire_verrouille(&base), Err(Refus::RegistreIllisible));
         for d in [base, a] {
             let _ = std::fs::remove_dir_all(d);
         }
@@ -568,7 +663,7 @@ mod tests {
         assert!(!reconnaitre_dans(&base, &sans));
         assert!(reconnaitre_dans(&base, &a));
         assert!(reconnaitre_dans(&base, &b));
-        let cles = lire_dans(&base);
+        let cles = lire_verrouille(&base).unwrap();
         assert_eq!(cles.len(), 2);
         assert!(cles[JETON_A].carnet.is_none() && !cles[JETON_A].protege);
         let jetons: BTreeSet<String> = cles.keys().cloned().collect();
@@ -597,14 +692,29 @@ mod tests {
         );
         // Un fichier qui n'est pas le nôtre est mis de côté, pas écrasé.
         std::fs::write(chemin(&base), "{\"format\":\"autre\"}").unwrap();
-        assert!(lire_dans(&base).is_empty());
-        assert!(!chemin(&base).exists());
-        assert!(
-            std::fs::read_dir(&base)
-                .unwrap()
-                .flatten()
-                .any(|e| { e.file_name().to_string_lossy().starts_with("cles-connues.illisible-") })
-        );
+        assert_eq!(lire_verrouille(&base), Err(Refus::RegistreIllisible));
+        let original = std::fs::read(chemin(&base)).unwrap();
+        let mut tente = false;
+        assert!(!inscrire(&base, &a, true, |_, octets| {
+            tente = true;
+            assert_eq!(octets, original);
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        }));
+        assert!(tente);
+        assert_eq!(std::fs::read(chemin(&base)).unwrap(), original);
+        // Une autre clé prend le même chemin pendant la sauvegarde.
+        assert!(!inscrire(&base, &a, true, |_, octets| {
+            sauvegarder(&base.join("copie-interrompue.json"), octets)?;
+            std::fs::write(a.join(JETON), JETON_B)
+        }));
+        assert_eq!(jeton_de(&a).as_deref(), Some(JETON_B));
+        assert_eq!(std::fs::read(chemin(&base)).unwrap(), original);
+        std::fs::write(a.join(JETON), JETON_A).unwrap();
+        assert!(noter_dans(&base, &a));
+        assert!(std::fs::read_dir(&base).unwrap().flatten().any(|e| {
+            e.file_name().to_string_lossy().starts_with("cles-connues.illisible-")
+                && std::fs::read(e.path()).unwrap() == original
+        }));
         for d in [base, sans, a, b] {
             let _ = std::fs::remove_dir_all(d);
         }
@@ -641,6 +751,102 @@ mod tests {
     }
 
     #[test]
+    fn carnet_illisible_jamais_accepte() {
+        let base = jetable("lecture");
+        let cle = fausse_cle("lecture-cle", Some(JETON_A));
+        let carnet = cle.join("donnees/appareils.json");
+        std::fs::write(&carnet, b"contenu initial").unwrap();
+        assert!(noter_dans(&base, &cle));
+        let avant = std::fs::read(chemin(&base)).unwrap();
+        std::fs::remove_file(&carnet).unwrap();
+        std::fs::create_dir(&carnet).unwrap();
+        assert!(!noter_dans(&base, &cle), "carnet illisible accepté");
+        assert_eq!(std::fs::read(chemin(&base)).unwrap(), avant);
+        assert_eq!(verdict_dans(&base, &cle, true), Err(Refus::CarnetIllisible));
+        std::fs::remove_dir(&carnet).unwrap();
+        assert!(noter_dans(&base, &cle), "absence réelle");
+        std::fs::create_dir(&carnet).unwrap();
+        assert_eq!(verdict_dans(&base, &cle, true), Err(Refus::CarnetIllisible));
+        for d in [base, cle] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn signal_de_protection_invalide() {
+        let base = jetable("signal");
+        let cle = fausse_cle("signal-cle", Some(JETON_A));
+        let donnees = cle.join("donnees");
+        std::fs::create_dir(donnees.join(crate::chiffrement::ENVELOPPE)).unwrap();
+        assert!(!noter_dans(&base, &cle), "fausse enveloppe acceptée");
+        assert!(!chemin(&base).exists());
+        std::fs::remove_dir(donnees.join(crate::chiffrement::ENVELOPPE)).unwrap();
+        std::fs::write(donnees.join(crate::chiffrement::ENVELOPPE), b"enveloppe fictive").unwrap();
+        std::fs::create_dir(donnees.join(crate::chiffrement::CARNET_CHIFFRE)).unwrap();
+        assert!(!noter_dans(&base, &cle), "chiffré illisible accepté");
+        assert!(!chemin(&base).exists());
+        let chiffre = donnees.join(crate::chiffrement::CARNET_CHIFFRE);
+        std::fs::remove_dir(&chiffre).unwrap();
+        std::fs::write(&chiffre, b"chiffre fictif").unwrap();
+        assert!(noter_dans(&base, &cle));
+        std::fs::write(&chiffre, b"chiffre change").unwrap();
+        assert_eq!(verdict_dans(&base, &cle, true), Err(Refus::CarnetModifie));
+        std::fs::remove_file(donnees.join(crate::chiffrement::ENVELOPPE)).unwrap();
+        assert_eq!(verdict_dans(&base, &cle, false), Err(Refus::ProtectionRetiree));
+        for d in [base, cle] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn inscription_concurrente_preservee() {
+        let base = jetable("concurrente");
+        let a = fausse_cle("premiere", Some(JETON_A));
+        let b = fausse_cle("seconde", Some(JETON_B));
+        assert!(noter_dans(&base, &a));
+        let avant = crate::sceau::lire_dans(&base, FICHIER);
+        let lues = cles_lues(&base, &avant).unwrap();
+        assert!(noter_dans(&base, &b));
+        assert!(ecrire_dans(&base, lues, &avant).is_err());
+        assert!(lire_verrouille(&base).unwrap().contains_key(JETON_B));
+        for d in [base, a, b] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn sauvegarde_sans_ecrasement() {
+        let base = jetable("copie");
+        let copie = base.join("secours.json");
+        sauvegarder(&copie, b"original").unwrap();
+        assert!(sauvegarder(&copie, b"autre").is_err());
+        assert_eq!(std::fs::read(&copie).unwrap(), b"original");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn registre_illisible_preserve() {
+        let base = jetable("registre");
+        let cle = fausse_cle("registre-cle", Some(JETON_A));
+        std::fs::create_dir(chemin(&base)).unwrap();
+        assert!(!noter_dans(&base, &cle));
+        assert_eq!(verdict_dans(&base, &cle, true), Err(Refus::RegistreIllisible));
+        assert!(chemin(&base).is_dir());
+        for d in [base, cle] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn doute_sans_acceptation_proposee() {
+        for refus in [Refus::CarnetIllisible, Refus::RegistreIllisible] {
+            let c = constat_refus(refus);
+            assert!(!c.verifie && c.correctif.is_none());
+            assert!(c.message.contains(&refus.texte()));
+        }
+    }
+
+    #[test]
     fn enveloppe_retiree() {
         let base = jetable("enveloppe");
         let cle = fausse_cle("protegee", Some(JETON_A));
@@ -655,7 +861,7 @@ mod tests {
         )
         .unwrap();
         assert!(noter_dans(&base, &cle));
-        assert!(lire_dans(&base)[JETON_A].protege);
+        assert!(lire_verrouille(&base).unwrap()[JETON_A].protege);
         assert_eq!(verdict_dans(&base, &cle, true), Ok(()));
         // Clé revenue sans enveloppe, avec un carnet en clair : refusée même en lecture seule.
         std::fs::remove_file(donnees.join(crate::chiffrement::ENVELOPPE)).unwrap();
