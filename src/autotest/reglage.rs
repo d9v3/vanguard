@@ -561,6 +561,15 @@ fn regler_cache(
     aujourd_hui: chrono::NaiveDate,
     mesures: &BTreeMap<String, super::mesures::Cache>,
 ) -> PourLaCache {
+    regler_cache_selon(e, aujourd_hui, mesures, || chrono::Utc::now().timestamp())
+}
+
+fn regler_cache_selon(
+    e: &mut Etat,
+    aujourd_hui: chrono::NaiveDate,
+    mesures: &BTreeMap<String, super::mesures::Cache>,
+    maintenant: impl FnOnce() -> i64,
+) -> PourLaCache {
     let mut pour = PourLaCache::default();
     // La quinzaine suit les jours locaux du bilan, même au changement d'heure. Après un recul
     // d'horloge, aucune comparaison postérieure au jugement ne compte, même celle du même jour.
@@ -578,7 +587,7 @@ fn regler_cache(
         return pour;
     };
     let debut_coupe = debut_coupe.timestamp();
-    let fin = fin.timestamp().min(chrono::Utc::now().timestamp());
+    let fin = fin.timestamp().min(maintenant());
     for t in super::cache::TABLE {
         if e.gardees.contains(t.regle) || e.coupures.iter().any(|c| c.regle == t.regle) {
             continue;
@@ -1743,19 +1752,31 @@ mod tests {
         )])
     }
 
+    fn midi_local(jour: chrono::NaiveDate) -> i64 {
+        jour.and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .single()
+            .unwrap()
+            .timestamp()
+    }
+
     #[test]
     fn une_coupure_et_un_raccourci_s_annulent_separement_dans_les_deux_ordres() {
         let regle = "LNX-MAJ-001";
         let jour = j("2026-11-10");
         let origine = super::super::cache::en_cache(regle).unwrap().duree_min;
-        let debut = jour.and_hms_opt(12, 0, 0).unwrap().and_utc().timestamp();
+        let debut = midi_local(jour);
+        // Les 50 mesures appartiennent au jour jugé et précèdent toutes le jugement.
+        let jugement = || debut + 60;
         let points = comparaisons(&(0..50).map(|i| (debut + i, i < 2)).collect::<Vec<_>>());
         for duree_d_abord in [true, false] {
             let d = dossier_d_essai("coupure-duree");
             let mut e = Etat::default();
-            assert!(raccourcir_etat(&mut e, jour, &comparaisons(&[(debut, true)])));
+            let _ = regler_cache_selon(&mut e, jour, &comparaisons(&[(debut, true)]), jugement);
+            assert_eq!(e.raccourcies.len(), 1);
             let precedent = e.raccourcies[0].apres_min;
-            let pour = regler_cache(&mut e, jour, &points);
+            let pour = regler_cache_selon(&mut e, jour, &points, jugement);
             e.coupures.extend(pour.coupures);
             assert_eq!(nombre_de_changements(&e), 2);
             ecrire_dans(&d, &e).unwrap();
@@ -1773,7 +1794,10 @@ mod tests {
                 panic!("réglage illisible")
             };
             assert!(e.gardees.contains(regle));
-            assert_eq!(regler_cache(&mut e, jour, &points), PourLaCache::default());
+            assert_eq!(
+                regler_cache_selon(&mut e, jour, &points, jugement),
+                PourLaCache::default()
+            );
             assert_eq!(nombre_de_changements(&e), 0);
             let _ = std::fs::remove_dir_all(&d);
         }
@@ -1782,12 +1806,20 @@ mod tests {
     #[test]
     fn les_mesures_du_futur_ne_coupent_ni_ne_raccourcissent_la_cache() {
         let jour = j("2026-11-10");
-        let futur = j("2026-11-12").and_hms_opt(12, 0, 0).unwrap().and_utc().timestamp();
-        let points = comparaisons(&(0..50).map(|i| (futur + i, i < 2)).collect::<Vec<_>>());
-        let mut e = Etat::default();
-        assert_eq!(regler_cache(&mut e, jour, &points), PourLaCache::default());
-        assert!(!raccourcir_etat(&mut e, jour, &comparaisons(&[(futur, true)])));
-        assert_eq!(nombre_de_changements(&e), 0);
+        let midi = midi_local(jour);
+        let apres = midi_local(j("2026-11-12"));
+        // Plus tard le même jour, puis après le jour jugé, même si l’horloge a avancé depuis.
+        for (futur, jugement) in [(midi + 1, midi), (apres, apres + 60)] {
+            let points = comparaisons(&(0..50).map(|i| (futur + i, i < 2)).collect::<Vec<_>>());
+            let mut e = Etat::default();
+            assert_eq!(
+                regler_cache_selon(&mut e, jour, &points, || jugement),
+                PourLaCache::default()
+            );
+            let _ = regler_cache_selon(&mut e, jour, &comparaisons(&[(futur, true)]), || jugement);
+            assert_eq!(e, Etat::default());
+            assert_eq!(nombre_de_changements(&e), 0);
+        }
     }
 
     /// Dès un écart parmi les vérifications à neuf (R2) : la durée de la cache descend d'un pas de 15 minutes, jamais
