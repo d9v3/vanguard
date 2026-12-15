@@ -4013,7 +4013,7 @@ dependencies = [
 
 [[package]]
 name = "vanguard"
-version = "0.108.1"
+version = "0.109.0"
 dependencies = [
  "argon2",
  "blake3",

@@ -9,12 +9,13 @@ other in their day's paragraph. Only the latest version has its download page an
 Each version's commit carries its number at the end of its title: `git log --oneline -F --grep '(v0.62.0)'`, for
 example, finds it, to rebuild it if needed.
 
-## 0.109 (in preparation)
+## December 15, 2026: version 0.109.0
 
-- **AI agents: an agent started with an “allow everything” flag is seen, in the check and, on Linux with the watcher
-  on (off by default), as it starts.** Claude Code (`--dangerously-skip-permissions`), Gemini CLI (`--yolo`), Codex
-  CLI (`--yolo`, `--sandbox danger-full-access`…), Grok Build (`--always-approve`), cursor-agent and OpenCode
-  (`--auto`, `--yolo`), by their known flags, recognized by their command line and program (Omarchy and mise relays,
+- **AI agents running without confirmation.** Vanguard raises an alert when a package installer starts an agent
+  with a known option to skip approval. The security check looks for these options in running programs. On Linux,
+  the optional watcher also checks at launch. The rule recognizes Claude Code
+  (`--dangerously-skip-permissions`), Gemini CLI (`--yolo`), Codex CLI (`--yolo`, `--sandbox danger-full-access`…), Grok Build (`--always-approve`), cursor-agent and OpenCode
+  (`--auto`, `--yolo`) by their command line and executable (Omarchy and mise relays,
   `node …/gemini.js`, `bun run` included). An alert when a package installer (npm, pip, cargo, mise…) is higher up in
   the lineage, even when npm rewrites its title: this is the shape of the s1ngularity attack, a booby-trapped package
   having the agent search the computer; information otherwise (no installer seen in the lineage). The arguments of a
@@ -39,16 +40,17 @@ example, finds it, to rebuild it if needed.
   check, beyond 256 running agents, those with a flag are counted as Medium, their lineage not followed. On Windows:
   the judgment is tried under Wine; reading the running programs has not yet seen any agent (neither under Wine nor on
   a real Windows); without WMI, an agent or an installer started by node, bun or python is not recognized.
-- **`vanguard agents --tables` shows the table of recognized agents**: programs, flags, variables that move their
+- **Recognized agents.** Run `vanguard agents --tables` to see the recognition criteria without exposing your
+  computer's settings. The table lists programs, flags, variables that move their
   folder or API address (or choose their permissions), settings files on Linux and Windows, installers. The table
   COM-AGT-007 reads (check and watcher), to read over: no rule names an agent, except the COM-AGT-002 settings list,
   which will join it later, and a test fails if one does (rules of src/machine and src/protection). The table is
   shown as is: nothing from the computer is shown in it, nothing is changed.
-- **The check says when Vanguard was started from an AI agent**: that agent runs it, like the terminal, and will not
-  be stopped by this Vanguard.
-- **A grade that tells the truth: one calculation, code projects apart, and what raises it without fixing anything
-  stated under it.** The computer's check, the code projects grade and the network audit follow the same calculation
-  (`audit::score`): a check that could not be done no longer takes any points (it did in the computer's check) and is
+- **Who started the check.** The check tells you if an AI agent launched Vanguard. As with the terminal running
+  it, this instance of Vanguard will leave that agent running.
+- **A separate grade for code projects.** The report explains points restored by marking a finding as normal
+  and identifies missing grades. The computer, code projects and network audit all use the same calculation
+  (`audit::score`). A check that could not be done no longer takes any points (it did in the computer's check) and is
   never counted as safe: “N not checked”, including those carrying a doubt, under the grade (a “not checked” badge
   in the reports), and from a third up, no grade. What Vanguard PROVES stays a checked problem that keeps its
   points: the decoy file list or the critical file reference changed outside Vanguard, or expected by its seal and
@@ -103,10 +105,10 @@ example, finds it, to rebuild it if needed.
   total); when a rule did not run, every vanished problem without a key is “not checked this time”;
   “Since the last check” takes two libraries whose names differ only by a digit (sha2, sha3) for the same problem,
   and on the first check of the new calculation, a new problem in a reworded category is called “reworded”.
-- **Terminal: colors only in a terminal, and NO_COLOR honored.** Through a pipe, into a file or a log, Vanguard's
-  output no longer carries color codes; NO_COLOR set and not empty (no-color.org) removes them from a terminal too,
-  keeping bold. On Windows, a console that does not understand these codes no longer receives them.
-- **Ransomware declared normal: the choice now only covers the exact program, and its whole lineage.** A file-watch
+- **Terminal colors.** Vanguard omits color codes from files, logs and output piped to another command.
+  In a terminal, setting `NO_COLOR` to a nonempty value turns off colors and keeps bold text. On Windows, a console that does not understand these codes no longer receives them.
+- **Ransomware watcher exceptions.** On Linux the watcher checks the exact program and its process tree before
+  honoring an exception. A file-watch
   alert (almost certain) declared normal targeted the path of the running program: for a script, the interpreter's
   (python3, bash, node…), so a Python encryption tool declared normal silenced every Python ransomware for 90 days; a
   program deleted then replaced at the same path inherited the choice, and an unreadable program gave a `pid:N` key that
@@ -179,7 +181,8 @@ example, finds it, to rebuild it if needed.
   a script (doubtful only) and credential use in the Windows logs keep a path key: declared normal for an interpreter,
   they go quiet for all its scripts (the alert, and for blocking the offer to block; never a certain one or a critical
   one).
-- **Flaws in Docker images: trivy now only talks to its flaw databases (Java included).** Vanguard only turned off the
+- **Image and Git project scans.** Vanguard disables Trivy telemetry and checks Gitleaks on a sample project before
+  scanning your projects with it. Previously, Vanguard only turned off the
   version check, and only with `--json`: trivy still sent check.trivy.dev, for each image scanned, an identifier derived
   from the computer's name and MAC address (it takes `--skip-version-check` AND `--disable-telemetry`). Every scan and
   every database download now gets both, without any `TRIVY_*` variable from the account, from an empty folder of
@@ -208,8 +211,8 @@ example, finds it, to rebuild it if needed.
   runs sudo, which has no real rights there, cannot read /etc/sudoers and left an error in the system log on every
   check-up (“unable to open /etc/sudoers”); the finding says it is unverified (“isolated namespace”), never healthy.
   The offline test suite of verifier.sh left 128 such lines per run.
-- **Critical file integrity (Linux): what root runs by itself is tracked, and a change made by an update is
-  explained.** Tracked too: /etc/sysctl.d, /etc/modprobe.d, /etc/udev/rules.d, pacman hooks (/etc/pacman.d/hooks,
+- **File integrity on Linux.** The check tracks more files run as root and distinguishes newly tracked files
+  from observed changes. Coverage now includes /etc/sysctl.d, /etc/modprobe.d, /etc/udev/rules.d, pacman hooks (/etc/pacman.d/hooks,
   /usr/share/libalpm/hooks), NetworkManager scripts (dispatcher.d and its subfolders), the Limine configuration
   (limine.conf under EFI/limine, EFI/BOOT, boot/limine, boot, limine or at the root of /boot, /efi and /boot/efi; a
   Limine EFI program placed in another folder of EFI/ is not tracked; /etc/default/limine and the limine-entry-tool
@@ -248,7 +251,8 @@ example, finds it, to rebuild it if needed.
   masked unit, a link to /dev/null; a broken link or one to a folder; a special file) is said “newly tracked since
   0.109”, never “added since the reference”, except in what grants rights (sudoers, PAM), which 0.108 already
   tracked: such an addition there stays “added”, high.
-- **Kernel (Linux): two more settings in the hardening, and io_uring offered.** `dev.tty.ldisc_autoload` (a program
+- **Linux kernel settings.** Vanguard offers two more hardening options and explains how to restrict io_uring
+  if you choose to do so. `dev.tty.ldisc_autoload` (a program
   can no longer make the kernel load old terminal modules; rare: a serial line tool run without root then needs its
   module already loaded) and `net.ipv4.conf.all/default.accept_source_route` (source routing) join the offered
   hardening, fixed like the others in /etc/sysctl.d/99-vanguard.conf. New rule LNX-NOY-009: io_uring open to all is
@@ -276,6 +280,8 @@ example, finds it, to rebuild it if needed.
   at 0 or below (the kernel keeps -1, which filters nothing), and the magic keys (`kernel.sysrq`, a bit mask) as soon
   as they allow everything (1, or a negative) or a function outside the safe value 176 (sync, remount read-only,
   reboot).
+- **Dependency updates.** Vanguard now uses Serde 1.0.230 and ecdsa 0.17.1 after the previous versions were yanked.
+  The lockfile also pins elliptic-curve 0.14.3.
 
 ## December 7, 2026: version 0.108.1
 

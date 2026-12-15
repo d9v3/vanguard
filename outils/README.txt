@@ -97,7 +97,8 @@ Search: in any menu, type a word (wifi, disk, dns…): only the lines containing
 highlighted one, Esc clears it. In the main menu, it also finds each tool of the submenus (“6.1.3”: group 6,
 1st line, 3rd choice, which can also be typed as is) and each page of the guide. “/” searches all of Vanguard.
   ── SECURITY CHECK ──
-  1  Full security check: computer and network, with what changed since the previous check
+  1  Full security check: computer, network and changes since the last check.
+     Flaws in your projects' Rust libraries get their own grade. The check identifies any missing grades.
   2  Fix the problems found (each fix is shown, then confirmed)
   3  Detailed report in the browser, with the grade history
   ── CYBER DEFENSE ──
@@ -105,11 +106,13 @@ highlighted one, Esc clears it. In the main menu, it also finds each tool of the
        4.1 Security audit · 4.2 System updates (system, programs, drivers, firmware)
        4.3 Latest exploited flaws: those CISA just added to its catalog (vanguard latest-flaws)
        4.4 Critical file integrity (accounts, sudo, SSH, startup; live: vanguard integrity --live)
+         On Linux the check also tracks udev rules and pacman hooks. “Newly tracked” means a file has never
+         been compared with the reference.
        4.5 Monthly maintenance: one notification a month (grade, updates, space to free, new problems)
        4.6 Computer specs (model, processor, memory, graphics card, disks; serial numbers on screen)
        4.7 Report to leave behind: a simple page for the person you helped, put on their Desktop
-       4.8 For developers › Secrets in git projects: passwords and keys forgotten in the history (and gitleaks, if
-         present) · Flaws in Docker images: known serious or critical flaws (trivy, if present)
+       4.8 For developers › Secrets in git projects: passwords and keys forgotten in the history (with Gitleaks if
+         its test succeeds) · Flaws in Docker images, or Podman (Trivy with telemetry disabled)
        4.9 Outdated software (Windows): browsers, Office, Acrobat, Java, 7-Zip… and their exploited flaws
          (read-only; vanguard outdated-software)
        4.10 Defense options (4.9 on Linux): on Windows, each Defender option, exclusions, ASR rules, firewall per
@@ -275,7 +278,8 @@ algorithms; on Windows, the OpenSSH server and keys without a passphrase), guess
 after a burst of failures), Wi-Fi (and fake access points copying its name), programs started at boot, suspicious
 running programs, Windows backdoors and hidden doors (LSA packages, print monitors…), Defender protections turned
 off, vulnerable drivers, rootkit signs on Linux, Windows event
-logs, spyware, overly permissive AI agents, DNS, added root certificates, browser extensions, known malicious
+logs, spyware, overly permissive AI agents (including launch options, see vanguard agents --tables),
+DNS, added root certificates, browser extensions, known malicious
 packages and Rust library flaws in projects, malicious code editor extensions (OSV data), Bluetooth, clock,
 end of support, forgotten accounts, browser passwords, sensitive files, backups, disk and battery health,
 post-quantum key exchange (SSH, browsers, WireGuard; read-only). On Windows and Linux, the most serious findings

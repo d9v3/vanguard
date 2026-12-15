@@ -423,6 +423,9 @@ the watcher's hardened service cannot ask for by itself yet: the alert then says
 malicious program in the account can switch it off: a backup remains the real protection. Stated limit: a write
 through a hard link placed outside these folders escapes the live watch (decoys are still checked hourly).
 
+When you mark an alert as normal, the watcher checks the program and its descendants before applying your choice.
+For example, allowing a backup script leaves alerts for other Python scripts in place.
+
 **Windows' hidden doors and kernel drivers** — the DLLs Windows loads by itself, often with system rights: LSA
 packages (a password filter receives every new password in clear text), AppCertDlls, print monitors, time providers,
 the Winsock catalog. And kernel drivers stored where nothing installed puts one, or known to be vulnerable (the
@@ -496,6 +499,8 @@ sshguard or CrowdSec already blocks the addresses that keep trying.
   names the file without explaining it). Without administrator rights, /etc/sudoers.d cannot be listed, /etc/sudoers
   is tracked by size and date only, and a boot partition reserved for root hides limine.conf: the check says so apart,
   not checked, never “identical”. A reference changed outside Vanguard, or made unreadable, is high too.
+  “Newly tracked” means the reference does not yet allow a comparison for that file. The label stays until you
+  review the changes and accept a new reference.
 - Who talks to the Internet?: each program's current connections, with the server's name; a program started from a
   temporary folder or Downloads, a remote access tool's port, a server without a name or a known botnet command
   server (Feodo Tracker and ThreatFox lists, abuse.ch; ThreatFox's with the free abuse.ch key) are flagged.
@@ -551,8 +556,9 @@ check reports a record left in clear.
 
 **Secrets in git projects** — Vanguard reads the history of the git projects in the home folder: a password, API
 key or token written once stays there, even when deleted later. Its own rules recognize keys by their shape (AWS,
-GitHub, GitLab, Google, Stripe, Slack…), private keys, passwords in an address or written in the code; gitleaks, when
-installed, adds its own. No secret is shown or kept.
+GitHub, GitLab, Google, Stripe, Slack…), private keys and passwords in an address or in code. If Gitleaks is installed,
+Vanguard first checks that it detects a fake secret in a sample project. If the test fails, Vanguard tells you and
+uses only its own rules on your projects. No secret is shown or kept.
 
 **Camera and microphone: who uses them?** — on Windows, each program that used the camera or the microphone, and the
 last time (a program started from a temporary folder or Downloads is flagged); on Linux, what holds them right now.
@@ -956,7 +962,7 @@ Almost every command also accepts `--json`; its full list of options: `vanguard 
 | `vanguard maintenance [on\|off]` | monthly check-up; without an argument: what it would say now |
 | `vanguard specs [--json]` | computer specs; `--json` without the serial numbers |
 | `vanguard handout` | report to leave behind: a simple page for the person you helped |
-| `vanguard secrets [--json]` | secrets forgotten in the history of git projects (and gitleaks, if installed; read-only) |
+| `vanguard secrets [--json]` | secrets forgotten in the history of git projects (with Gitleaks if it passes the test, read-only) |
 | `vanguard containers [--json]` | known flaws in Docker or Podman images (trivy, if installed; read-only) |
 | `vanguard outdated-software` | outdated software (Windows): browsers, Office, Acrobat, Java, 7-Zip, PuTTY, Slack compared with their latest version; exploited flaws (read-only) |
 | `vanguard defense-options [--json] [--choose ID VALUE] [--turn-back-on ID]` | defense options. Windows: each Defender option (real-time, cloud, PUA, controlled folder access…), exclusions, ASR rules, firewall per profile and its rules, policies (GPO, Intune) that enforce a value, third-party antivirus, managed PC. Linux: the firewall (`--choose pare-feu-ufw coupe`, or firewalld, nftables; `allume`). Lowering shown, then confirmed by a typed yes, its previous value noted; `--turn-back-on` restores it; Windows only: `--exclude KIND TEXT`, `--allow PROGRAM`, `--note ID` (“It was me”), `--put-back WORD`; `--json` without paths or names |

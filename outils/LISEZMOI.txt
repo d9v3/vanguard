@@ -103,7 +103,8 @@ Entrée ouvre celle en surbrillance, Échap efface. « / » cherche dans tout Va
 Au menu principal, elle trouve aussi chaque outil des sous-menus (« 6.1.3 » : groupe 6, 1re ligne,
 3e choix, aussi tapable tel quel) et chaque page du guide.
   ── BILAN DE SÉCURITÉ ──
-  1  Bilan de sécurité complet : ordinateur, réseau, avec ce qui a changé depuis le bilan précédent
+  1  Bilan de sécurité complet : ordinateur, réseau et changements depuis le dernier bilan.
+     Les failles des bibliothèques Rust de vos projets ont leur propre note. Le bilan indique toute note manquante.
   2  Corriger les problèmes trouvés (chaque correction est montrée, puis confirmée)
   3  Rapport détaillé dans le navigateur, avec la courbe des notes
   ── CYBERDÉFENSE ──
@@ -111,11 +112,13 @@ Au menu principal, elle trouve aussi chaque outil des sous-menus (« 6.1.3 » : 
        4.1 Audit de sécurité · 4.2 Mises à jour du système (système, programmes, pilotes, firmware)
        4.3 Dernières failles exploitées : celles que la CISA vient d'ajouter à son catalogue (vanguard dernieres-failles)
        4.4 Intégrité des fichiers critiques (comptes, sudo, SSH, démarrage ; en direct : vanguard integrite --temps-reel)
+         Sous Linux, le bilan suit aussi les règles udev et les crochets de pacman. « Nouvellement suivi » indique
+         qu'un fichier n'a encore jamais été comparé à la référence.
        4.5 Entretien du mois : une notification par mois (note, mises à jour, place à libérer, problèmes nouveaux)
        4.6 Fiche de l'ordinateur (modèle, processeur, mémoire, carte graphique, disques ; numéros de série à l'écran)
        4.7 Rapport à laisser : une page simple pour la personne dépannée, posée sur son Bureau
        4.8 Pour les développeurs › Secrets dans les projets git : mots de passe et clés oubliés dans l'historique
-         (et gitleaks, s'il est là) · Failles des images Docker : failles connues, graves ou critiques (trivy)
+         (avec Gitleaks si son essai réussit) · Failles des images Docker ou Podman (Trivy sans télémétrie)
        4.9 Logiciels pas à jour (Windows) : navigateurs, Office, Acrobat, Java, 7-Zip… et leurs failles
          exploitées (lecture seule ; vanguard logiciels-perimes)
        4.10 Options de défense (4.9 sous Linux) : sous Windows, chaque option de Defender, exclusions, règles ASR,
@@ -285,7 +288,8 @@ connexion ratées, ses algorithmes cassés ; sous Windows, le serveur OpenSSH et
 de passe deviné (connexion réussie après une rafale d'échecs), Wi-Fi (et faux point d'accès qui copie son nom),
 programmes lancés au démarrage, programmes en marche suspects, portes dérobées et portes cachées de Windows
 (paquets de LSA, moniteurs d'impression…), protections de Defender coupées, pilotes vulnérables, signes de rootkit
-sous Linux, journaux d'événements de Windows, logiciels espions, agents d'IA trop permissifs, DNS, certificats racine
+sous Linux, journaux d'événements de Windows, logiciels espions, agents d'IA trop permissifs (lancements compris,
+voir vanguard agents --tables), DNS, certificats racine
 ajoutés, extensions de navigateur, paquets malveillants connus et failles des bibliothèques Rust dans les
 projets, extensions malveillantes des éditeurs de code (données d'OSV), Bluetooth, heure,
 fin de support, comptes oubliés, mots de passe du navigateur, fichiers sensibles, sauvegardes, santé des disques

@@ -9,12 +9,13 @@ jour est permise ; elles se suivent dans le paragraphe de leur journée. Seule l
 téléchargement et garde son étiquette dans le dépôt. Le commit de chaque version porte son numéro à la fin de son
 titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pour la recompiler au besoin.
 
-## 0.109 (en préparation)
+## 15 décembre 2026 : version 0.109.0
 
-- **Agents d'IA : un agent lancé avec un drapeau « tout permettre » est vu, au bilan et, sous Linux avec le veilleur
-  allumé (coupé par défaut), à son lancement.** Claude Code (`--dangerously-skip-permissions`), Gemini CLI (`--yolo`),
-  Codex CLI (`--yolo`, `--sandbox danger-full-access`…), Grok Build (`--always-approve`), cursor-agent et OpenCode
-  (`--auto`, `--yolo`), par leurs drapeaux connus, reconnus par leur ligne de commande et leur programme (relais
+- **Lancements d'agents d'IA sans confirmation.** Un agent qui demande à tout faire sans confirmation déclenche une
+  alerte si un installeur de paquets l'a lancé. Le bilan cherche les options connues des agents en cours d'exécution.
+  Sous Linux, le veilleur les vérifie aussi au lancement si vous l'avez activé. La règle reconnaît Claude Code
+  (`--dangerously-skip-permissions`), Gemini CLI (`--yolo`), Codex CLI (`--yolo`, `--sandbox danger-full-access`…), Grok Build (`--always-approve`), cursor-agent et OpenCode
+  (`--auto`, `--yolo`) grâce à leur ligne de commande et à leur programme (relais
   d'Omarchy et de mise, `node …/gemini.js`, `bun run` compris). Une alerte si un installeur de paquets (npm, pip,
   cargo, mise…) est plus haut dans la lignée, même quand npm réécrit son titre : c'est la forme de l'attaque
   s1ngularity, un paquet piégé qui fait fouiller l'ordinateur par l'agent ; une information sinon (aucun installeur vu
@@ -40,16 +41,18 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   agents en marche, ceux qui ont un drapeau sont comptés en Moyen, leur lignée non remontée. Sous Windows : le
   jugement est essayé sous Wine ; la lecture des programmes en marche n'a encore vu aucun agent (ni sous Wine, ni sur
   un vrai Windows) ; sans WMI, un agent ou un installeur lancé par node, bun ou python n'est pas reconnu.
-- **`vanguard agents --tables` montre la table des agents reconnus** : programmes, drapeaux, variables qui déplacent
-  leur dossier ou leur adresse d'API (ou choisissent leurs permissions), fichiers de réglages sous Linux et Windows,
-  installeurs. La table que lit COM-AGT-007 (bilan et veilleur), à relire : aucune règle ne nomme un agent, sauf la
+- **Liste des agents reconnus.** La commande `vanguard agents --tables` affiche les critères de reconnaissance sans
+  révéler les réglages de votre ordinateur. Elle indique les programmes, les drapeaux, les variables qui déplacent
+  leur dossier ou leur adresse d'API (ou choisissent leurs permissions), les fichiers de réglages sous Linux et
+  Windows et les installeurs. La table que lit COM-AGT-007 (bilan et veilleur), à relire : aucune règle ne nomme un agent, sauf la
   liste de réglages de COM-AGT-002, qui la rejoindra plus tard, et un essai échoue si l'une le fait (règles de
   src/machine et src/protection). La table s'affiche telle quelle : rien de l'ordinateur n'y est montré, rien n'est
   changé.
-- **Le bilan dit quand Vanguard a été lancé depuis un agent d'IA** : cet agent le fait tourner, comme le terminal,
-  et ne sera pas arrêté par ce Vanguard-là.
-- **Une note qui dit vrai : un seul calcul, les projets de code à part, et ce qui la fait monter sans rien corriger
-  dit sous elle.** Bilan de la machine, note des projets et audit du réseau suivent le même calcul (`audit::score`) :
+- **Origine du bilan.** Le bilan indique si un agent d'IA a lancé Vanguard. Comme le terminal qui le fait tourner,
+  cet agent ne sera pas arrêté par cette instance de Vanguard.
+- **Une note distincte pour les projets de code.** Le bilan explique les points récupérés quand vous déclarez
+  un constat normal et indique quand une note manque. Le bilan de la machine, les projets et l'audit du réseau
+  suivent le même calcul (`audit::score`). Désormais,
   une vérification qui n'a pas pu se faire ne retire plus aucun point (elle en retirait au bilan de la machine) et
   n'est jamais comptée saine : « N non vérifié(s) », dont ceux qui portent un doute, sous la note (badge « non
   vérifié » dans les rapports), et dès un tiers, pas de note. Ce que Vanguard PROUVE reste un problème vérifié qui
@@ -107,10 +110,10 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   cette fois » ; « Depuis le dernier bilan » prend pour le même problème deux bibliothèques dont le nom ne diffère
   que par un chiffre (sha2, sha3), et au premier bilan du nouveau calcul, un nouveau problème d'une catégorie
   reformulée est dit « reformulé ».
-- **Terminal : les couleurs seulement dans un terminal, et NO_COLOR respecté.** Par un tube, dans un fichier ou un
-  journal, la sortie de Vanguard n'a plus de codes de couleur ; NO_COLOR posé et non vide (no-color.org) les retire
-  aussi d'un terminal, en gardant le gras. Sous Windows, une console qui ne comprend pas ces codes ne les reçoit plus.
-- **Rançongiciel déclaré normal : le choix ne vaut plus que pour le programme exact, et pour toute sa lignée.** Une
+- **Couleurs du terminal.** Les codes de couleur disparaissent des fichiers, des journaux et des sorties envoyées
+  à une autre commande. Dans le terminal, une valeur non vide de `NO_COLOR` retire les couleurs et garde le gras. Sous Windows, une console qui ne comprend pas ces codes ne les reçoit plus.
+- **Exceptions du veilleur anti-rançongiciel.** Sous Linux, le veilleur vérifie le programme exact et sa lignée
+  avant de respecter une exception. Une
   alerte de la veille des fichiers (quasi certain) déclarée normale visait le chemin du programme qui tourne : pour un
   script, celui de l'interpréteur (python3, bash, node…), si bien qu'un outil de chiffrement en Python déclaré normal
   taisait 90 jours tout rançongiciel en Python ; un programme effacé puis remplacé au même chemin héritait du choix, et
@@ -184,7 +187,8 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   script (douteux seulement) et l'usage d'identifiants des journaux de Windows gardent une clé de chemin : déclarés
   normaux pour un interpréteur, ils se taisent pour tous ses scripts (l'alerte, et pour le blocage la proposition de
   bloquer ; jamais un certain ni une critique).
-- **Failles des images Docker : trivy ne parle plus qu'à ses bases des failles (Java comprise).** Vanguard ne coupait
+- **Analyse des images et des projets Git.** Vanguard désactive la télémétrie de Trivy et vérifie Gitleaks sur un
+  projet témoin avant de lui confier vos projets. Auparavant, Vanguard ne coupait
   que la vérification de version, et seulement en `--json` : trivy envoyait quand même à check.trivy.dev, à chaque image
   analysée, un identifiant tiré du nom et de l'adresse MAC de l'ordinateur (il faut `--skip-version-check` ET
   `--disable-telemetry`). Chaque analyse et chaque téléchargement de base les reçoit maintenant, sans aucune variable
@@ -214,8 +218,8 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   Vanguard ne lance plus sudo, qui n'y a aucun droit réel, ne lit pas /etc/sudoers et laissait à chaque bilan une
   erreur dans le journal du système (« unable to open /etc/sudoers ») ; le constat le dit non vérifié (« espace de
   noms isolé »), jamais sain. La suite d'essais sans réseau de verifier.sh y laissait 128 lignes par passage.
-- **Intégrité des fichiers critiques (Linux) : ce que root lance de lui-même est suivi, et un changement fait par une
-  mise à jour s'explique.** Suivis en plus : /etc/sysctl.d, /etc/modprobe.d, /etc/udev/rules.d, les crochets de pacman
+- **Intégrité des fichiers sous Linux.** Le bilan suit davantage de fichiers exécutés avec les droits de root
+  et distingue les fichiers nouvellement suivis des changements observés. La liste s'étend à /etc/sysctl.d, /etc/modprobe.d, /etc/udev/rules.d, les crochets de pacman
   (/etc/pacman.d/hooks, /usr/share/libalpm/hooks), les scripts de NetworkManager (dispatcher.d et ses sous-dossiers),
   la configuration de Limine (limine.conf sous EFI/limine, EFI/BOOT, boot/limine, boot, limine ou à la racine de
   /boot, /efi et /boot/efi ; un programme EFI de Limine placé dans un autre dossier de EFI/ n'est pas suivi ;
@@ -257,7 +261,8 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   /dev/null ; un lien cassé ou vers un dossier ; un fichier spécial) est dit « nouvellement suivi depuis la 0.109 »,
   jamais « ajouté depuis la référence », sauf dans ce qui donne des droits (sudoers, PAM), que la 0.108 suivait
   déjà : un tel ajout y reste « ajouté », élevé.
-- **Noyau (Linux) : deux réglages de plus dans le durcissement, et io_uring proposé.** `dev.tty.ldisc_autoload` (un
+- **Réglages du noyau Linux.** Vanguard propose deux réglages de plus et explique comment limiter io_uring en
+  laissant ce choix à la personne. `dev.tty.ldisc_autoload` (un
   programme ne fait plus charger de vieux modules de terminal ; rare : un outil de ligne série lancé sans root doit
   alors avoir son module déjà chargé) et `net.ipv4.conf.all/default.accept_source_route` (routage par la source)
   rejoignent le durcissement proposé, corrigés comme les autres dans /etc/sysctl.d/99-vanguard.conf. Nouvelle règle
@@ -286,6 +291,8 @@ titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pou
   Le filtre d'origine (`rp_filter` de `default`) est faible à 0 ou en dessous (le noyau garde -1, qui ne filtre rien),
   et les touches magiques (`kernel.sysrq`, un masque de bits) dès qu'elles permettent tout (1, ou un négatif) ou une
   fonction hors de la valeur sûre 176 (synchroniser, remonter en lecture seule, redémarrer).
+- **Mise à jour des dépendances.** Serde passe à 1.0.230 et ecdsa à 0.17.1 après le retrait des versions précédentes.
+  Le fichier de verrouillage retient aussi elliptic-curve 0.14.3.
 
 ## 7 décembre 2026 : version 0.108.1
 

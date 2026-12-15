@@ -449,6 +449,9 @@ durci du veilleur ne peut pas encore demander seul : l'alerte dit alors que rien
 peut l'éteindre : la sauvegarde reste la vraie protection. Limite dite : une écriture par un lien physique placé hors
 de ces dossiers échappe à la veille en direct (les pièges restent vérifiés chaque heure).
 
+Si vous déclarez une alerte normale, le veilleur vérifie le programme et sa descendance avant d'appliquer votre
+choix. Par exemple, autoriser un script de sauvegarde ne fait pas taire les alertes des autres scripts Python.
+
 **Portes cachées de Windows et pilotes du noyau** — les DLL que Windows charge lui-même, souvent avec les droits du
 système : paquets de LSA (un filtre de mot de passe reçoit chaque nouveau mot de passe en clair), AppCertDlls,
 moniteurs d'impression, fournisseurs de temps, catalogue Winsock. Et les pilotes du noyau : rangés là où rien
@@ -525,6 +528,8 @@ fail2ban, sshguard ou CrowdSec bloque déjà les adresses qui insistent.
   l'expliquer). Sans droits d'administrateur, /etc/sudoers.d ne se liste pas, /etc/sudoers n'est suivi que par sa
   taille et sa date, et une partition de démarrage réservée à root cache limine.conf : le bilan le dit à part, non
   vérifié, jamais « identique ». Une référence changée hors de Vanguard, ou rendue illisible, est élevée aussi.
+  La mention « nouvellement suivi » indique que la référence ne permet pas encore de comparer le fichier. Elle
+  reste visible jusqu'à l'acceptation d'une nouvelle référence après vérification des changements.
 - Qui parle à Internet ? : les connexions en cours de chaque programme, avec le nom du serveur ; un programme lancé
   depuis un dossier temporaire ou les Téléchargements, un port de logiciel d'accès à distance, un serveur sans nom ou
   un serveur de commande de botnet connu (listes de Feodo Tracker et de ThreatFox, abuse.ch ; celles de ThreatFox
@@ -585,7 +590,9 @@ proposée avant ; le bilan signale un carnet resté en clair.
 **Secrets dans les projets git** — Vanguard relit l'historique des projets git du dossier personnel : un mot de passe,
 une clé d'API ou un jeton écrit un jour y reste, même effacé ensuite. Ses propres règles reconnaissent les clés à leur
 forme (AWS, GitHub, GitLab, Google, Stripe, Slack…), les clés privées, les mots de passe dans une adresse ou écrits
-dans le code ; gitleaks, s'il est installé, ajoute les siennes. Aucun secret n'est affiché ni gardé.
+dans le code. Si Gitleaks est installé, Vanguard vérifie d'abord qu'il détecte un faux secret dans un projet
+témoin. Si ce test échoue, le bilan le signale et seules les règles de Vanguard s'appliquent à vos projets.
+Aucun secret n'est affiché ni gardé.
 
 **Caméra et micro : qui s'en sert ?** — sous Windows, chaque programme qui a utilisé la caméra ou le micro, et la
 dernière fois (un programme lancé depuis un dossier temporaire ou Téléchargements est signalé) ; sous Linux, ce qui
@@ -1014,7 +1021,7 @@ Presque toutes les commandes acceptent aussi `--json` ; la liste complète des o
 | `vanguard entretien [on\|off]` | entretien du mois ; sans argument : ce qu'il dirait maintenant |
 | `vanguard fiche-ordinateur [--json]` | fiche de l'ordinateur ; `--json` sans les numéros de série |
 | `vanguard rapport-a-laisser` | rapport à laisser : une page simple pour la personne dépannée |
-| `vanguard secrets [--json]` | secrets oubliés dans l'historique des projets git (et gitleaks, s'il est installé ; lecture seule) |
+| `vanguard secrets [--json]` | secrets oubliés dans l'historique des projets git (avec Gitleaks si son essai réussit, en lecture seule) |
 | `vanguard conteneurs [--json]` | failles connues des images Docker ou Podman (trivy, s'il est installé ; lecture seule) |
 | `vanguard logiciels-perimes` | logiciels pas à jour (Windows) : navigateurs, Office, Acrobat, Java, 7-Zip, PuTTY, Slack comparés à leur dernière version ; failles exploitées (lecture seule) |
 | `vanguard options-defense [--json] [--choisir ID VALEUR] [--rallumer ID]` | options de défense. Windows : chaque option de Defender (temps réel, cloud, PUA, accès contrôlé aux dossiers…), exclusions, règles ASR, pare-feu par profil et ses règles, stratégies (GPO, Intune) qui imposent une valeur, antivirus tiers, PC géré. Linux : le pare-feu (`--choisir pare-feu-ufw coupe`, ou firewalld, nftables ; `allume`). Une baisse montrée, puis confirmée par un oui tapé, sa valeur d'avant notée ; `--rallumer` la remet ; Windows seulement : `--exclure GENRE TEXTE`, `--permettre PROGRAMME`, `--noter ID` (« C'est moi »), `--remettre MOT` ; `--json` sans chemin ni nom |
