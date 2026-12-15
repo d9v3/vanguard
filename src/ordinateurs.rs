@@ -59,12 +59,18 @@ fn fichier() -> Option<PathBuf> {
     crate::journal::partition_de_la_cle().map(|p| p.join(FICHIER))
 }
 
-/// Un tableau illisible (écrit à moitié, clé arrachée) repart de zéro : il ne contient rien qu'un bilan ne refasse.
-fn lire(chemin: &Path) -> Tableau {
-    crate::socle::lire_texte_ordinaire(chemin, 16 << 20)
-        .ok()
-        .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok())
-        .unwrap_or_default()
+/// Seule l'absence du fichier permet de commencer un tableau. Une nouvelle visite
+/// ne peut reconstituer ni les surnoms choisis ni les autres ordinateurs.
+fn lire(chemin: &Path) -> Result<Tableau, &'static str> {
+    let illisible = tr!(
+        "Tableau illisible. Le fichier est conservé sans modification.",
+        "Cannot read the table. The file has been left unchanged."
+    );
+    match crate::socle::lire_texte_ordinaire(chemin, 16 << 20) {
+        Ok(t) => serde_json::from_str(t.trim_start_matches('\u{feff}')).map_err(|_| illisible),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Tableau::default()),
+        Err(_) => Err(illisible),
+    }
 }
 
 fn ecrire(t: &Tableau, chemin: &Path) -> std::io::Result<()> {
@@ -102,7 +108,13 @@ fn propre(t: &str) -> String {
 
 /// Note la visite de cet ordinateur dans `chemin`. Le surnom d'une entrée existante (peut-être renommée) est gardé.
 fn noter_dans(chemin: &Path, empreinte: &str, systeme: &str, modele: &str, audit: &Audit, reseau: Option<&Rapport>) {
-    let mut t = lire(chemin);
+    let mut t = match lire(chemin) {
+        Ok(t) => t,
+        Err(motif) => {
+            crate::journal::erreur(crate::compte_rendu::Contexte::MesOrdinateurs, motif);
+            return;
+        }
+    };
     let (systeme, modele) = (propre(systeme), propre(modele));
     let surnom = t
         .ordinateurs
@@ -220,6 +232,7 @@ fn triees(t: &Tableau) -> Vec<(&String, &Ordinateur)> {
 fn ligne(o: &Ordinateur, aujourd_hui: chrono::NaiveDate, ici: bool) -> String {
     let note = o.note_machine.map_or("–", crate::risk::note);
     let problemes = match o.problemes.len() {
+        0 if o.note_machine.is_none() => tr!("non vérifié", "not verified").to_string(),
         0 => tr!("aucun problème", "no problem").to_string(),
         n => trf!("{n} problème(s)", "{n} problem(s)"),
     };
@@ -257,7 +270,9 @@ fn detail(o: &Ordinateur) -> Vec<String> {
             o.version
         ),
     ];
-    if o.problemes.is_empty() {
+    if o.note_machine.is_none() {
+        l.push(tr!("Bilan de la machine non vérifié.", "Machine check not verified.").to_string());
+    } else if o.problemes.is_empty() {
         l.push(tr!("Aucun problème restant.", "No problem left.").to_string());
     }
     for p in &o.problemes {
@@ -276,17 +291,20 @@ fn detail(o: &Ordinateur) -> Vec<String> {
 /// fenêtre ; ni menu, ni question, rien n'est écrit. L'empreinte de chaque machine n'est pas montrée (elle ne sert
 /// qu'à retrouver l'entrée) : « ici » dit seulement laquelle est cet ordinateur.
 pub fn json() {
-    println!(
-        "{}",
-        vue_json(
-            fichier().map(|c| lire(&c)).as_ref(),
-            crate::machine::empreinte_machine().as_deref()
-        )
-    );
+    let tableau = fichier().map(|c| lire(&c)).transpose();
+    println!("{}", vue_json(tableau, crate::machine::empreinte_machine().as_deref()));
 }
 
 /// Le tableau en JSON ; `None` : aucune clé VANGUARD branchée.
-fn vue_json(tableau: Option<&Tableau>, ici: Option<&str>) -> serde_json::Value {
+fn vue_json(tableau: Result<Option<Tableau>, &str>, ici: Option<&str>) -> serde_json::Value {
+    let tableau = match tableau {
+        Ok(t) => t,
+        Err(motif) => {
+            return serde_json::json!({
+                "schema": 1, "cle": true, "ordinateurs": [], "a_savoir": [motif],
+            });
+        }
+    };
     let Some(t) = tableau else {
         return serde_json::json!({
             "schema": 1,
@@ -299,7 +317,7 @@ fn vue_json(tableau: Option<&Tableau>, ici: Option<&str>) -> serde_json::Value {
         });
     };
     let aujourd_hui = chrono::Local::now().date_naive();
-    let ordinateurs: Vec<serde_json::Value> = triees(t)
+    let ordinateurs: Vec<serde_json::Value> = triees(&t)
         .into_iter()
         .map(|(empreinte, o)| {
             let problemes: Vec<serde_json::Value> = o
@@ -359,7 +377,13 @@ pub fn menu() {
     };
     let ici = crate::machine::empreinte_machine();
     loop {
-        let mut t = lire(&chemin);
+        let mut t = match lire(&chemin) {
+            Ok(t) => t,
+            Err(motif) => {
+                afficher_aligne("  ", motif, 2, "");
+                return;
+            }
+        };
         if t.ordinateurs.is_empty() {
             afficher_aligne(
                 "  ",
@@ -521,7 +545,7 @@ mod tests {
         ] {
             assert!(!texte.contains(interdit), "{interdit} dans {texte}");
         }
-        let t = lire(&chemin);
+        let t = lire(&chemin).unwrap();
         let o = &t.ordinateurs["e1"];
         assert_eq!(o.surnom, "Arch Linux · LENOVO 21AH");
         assert_eq!(o.note_machine, Some(72));
@@ -534,20 +558,58 @@ mod tests {
         let d = dossier("visites");
         let chemin = d.join(FICHIER);
         noter_dans(&chemin, "e1", "Windows 11 Pro 24H2", "Dell XPS 13", &audit(), None);
-        let mut t = lire(&chemin);
+        let mut t = lire(&chemin).unwrap();
         t.ordinateurs.get_mut("e1").unwrap().surnom = "portable de maman".into();
         ecrire(&t, &chemin).unwrap();
         noter_dans(&chemin, "e1", "Windows 11 Pro 25H2", "Dell XPS 13", &audit(), None);
         noter_dans(&chemin, "e2", "Fedora Linux 43", "", &audit(), None);
-        let t = lire(&chemin);
+        let t = lire(&chemin).unwrap();
         assert_eq!(t.ordinateurs.len(), 2);
         assert_eq!(t.ordinateurs["e1"].surnom, "portable de maman");
         assert_eq!(t.ordinateurs["e1"].systeme, "Windows 11 Pro 25H2");
         assert_eq!(t.ordinateurs["e2"].surnom, "Fedora Linux 43");
-        // Un tableau illisible repart de zéro au lieu de bloquer.
-        std::fs::write(&chemin, "{ pas du json").unwrap();
-        assert_eq!(lire(&chemin), Tableau::default());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn visite_preserve_un_tableau_illisible() {
+        let d = dossier("illisible");
+        let chemin = d.join(FICHIER);
+        for octets in [b"{ pas du json".as_slice(), b"", &[0xff]] {
+            std::fs::write(&chemin, octets).unwrap();
+            noter_dans(&chemin, "e1", "Linux", "", &audit(), None);
+            assert_eq!(std::fs::read(&chemin).unwrap(), octets);
+            let motif = lire(&chemin).unwrap_err();
+            let vue = vue_json(Err(motif), None);
+            assert_eq!(vue["cle"], true);
+            assert_eq!(vue["a_savoir"][0], motif);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn sans_note_le_bilan_reste_inconnu() {
+        let mut o = Ordinateur {
+            surnom: "Essai".into(),
+            systeme: String::new(),
+            modele: String::new(),
+            vu_le: "2026-06-01 12:00".into(),
+            note_machine: None,
+            note_reseau: Some(100),
+            version: String::new(),
+            problemes: vec![],
+        };
+        let jour = chrono::NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
+        crate::langue::en_francais(|| {
+            assert!(ligne(&o, jour, false).contains("non vérifié"));
+            assert!(detail(&o).iter().any(|t| t.contains("non vérifié")));
+        });
+        crate::langue::en_anglais(|| {
+            assert!(ligne(&o, jour, false).contains("not verified"));
+            assert!(detail(&o).iter().any(|t| t.contains("not verified")));
+            o.note_machine = Some(100);
+            assert!(detail(&o).iter().any(|t| t.contains("No problem left")));
+        });
     }
 
     #[test]
@@ -627,14 +689,14 @@ mod tests {
         let mut t = Tableau::default();
         t.ordinateurs.insert("aaaa1111".into(), o.clone());
         t.ordinateurs.insert("bbbb2222".into(), o);
-        let v = vue_json(Some(&t), Some("bbbb2222"));
+        let v = vue_json(Ok(Some(t)), Some("bbbb2222"));
         let texte = v.to_string();
         assert!(!texte.contains("aaaa1111") && !texte.contains("bbbb2222"), "{texte}");
         let liste = v["ordinateurs"].as_array().unwrap();
         assert_eq!(liste.len(), 2);
         assert_eq!(liste.iter().filter(|o| o["ici"] == true).count(), 1);
         assert!(liste.iter().all(|o| o["pas_revu_depuis_90_jours"] == true));
-        let sans = vue_json(None, None);
+        let sans = vue_json(Ok(None), None);
         assert_eq!(sans["cle"], false);
         assert_eq!(sans["ordinateurs"], serde_json::json!([]));
     }

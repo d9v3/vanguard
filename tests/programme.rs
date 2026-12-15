@@ -6708,7 +6708,9 @@ fn mise_a_jour_refusee_si_la_cle_a_change_depuis_le_lancement() {
     // R4-REGISTRE-5 : ce refus rend un code non nul (il rendait 0).
     assert_ne!(s.code, Some(0), "{t}\n{}", s.erreurs);
     assert!(
-        t.contains("Copie non mise à jour, l'ancienne reste en place")
+        // Le titre commun ne promet pas une restauration. On vérifie la copie elle-même plus bas.
+        t.contains("Échec de la mise à jour de la copie")
+            && !t.contains("l'ancienne reste en place")
             && t.contains("le programme de la clé a changé : ce n'est plus celui qui tourne"),
         "{t}"
     );

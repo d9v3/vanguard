@@ -1,4 +1,4 @@
-//! Historique des bilans complets : ce qui a changé depuis le dernier (notes, problèmes nouveaux ou réglés) et la
+//! Historique des bilans complets : ce qui a changé depuis le dernier (notes, problèmes nouveaux ou absents) et la
 //! courbe des notes dans le rapport HTML. Gardé sur cet ordinateur : ce détail ne voyage pas avec la clé, seul un
 //! résumé y va (« Mes ordinateurs », `ordinateurs`).
 //!
@@ -949,27 +949,46 @@ fn meme_entree(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
     }
 }
 
-/// Un problème sans ses nombres (« 3 mises à jour » et « 4 mises à jour » sont le même problème).
-fn cle(probleme: &str) -> String {
-    probleme
-        .chars()
-        .map(|c| if c.is_ascii_digit() { '#' } else { c })
-        .collect()
+/// Comparaison historique seulement. Les chiffres d'un port, d'une règle ou d'un produit
+/// font partie de son identité. Seules les versions des logiciels périmés peuvent varier.
+fn memes_cles(x: &str, y: &str) -> bool {
+    fn produit(s: &str) -> &str {
+        match s.split_once('@') {
+            Some((nom, version)) if !nom.is_empty() && !version.is_empty() => nom,
+            _ => s,
+        }
+    }
+    if x == y {
+        return true;
+    }
+    let (Some((a, gauche)), Some((b, droite))) = (x.split_once("|perimes:"), y.split_once("|perimes:")) else {
+        return false;
+    };
+    a == b && gauche.split(',').map(produit).eq(droite.split(',').map(produit))
 }
 
-/// Deux problèmes sont-ils le même ? Par leur clé quand les deux en ont une crue (changer de langue ou de tournure ne
-/// fait rien), sinon par leur texte, l'une comme l'autre sans ses nombres : un bilan d'avant les clés se compare
-/// encore au suivant, sans faire de tout un « nouveau » ; un logiciel dont la version change sans être à jour
-/// (« perimes:chrome@150.0.1.2 » puis « @150.0.1.9 ») reste le même problème, pas un « réglé » suivi d'un
-/// « nouveau ». L'apprentissage, lui, garde la clé exacte : déclarer normale une version ne tait pas la suivante.
+/// Anciens bilans sans clé : ignorer uniquement un compteur de mises à jour reconnu.
+fn compteur(texte: &str) -> Option<(&str, &str)> {
+    let (categorie, message) = texte.split_once(" : ")?;
+    let (nombre, suite) = message.split_once(' ')?;
+    if nombre.is_empty() || !nombre.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    matches!(
+        suite.trim_end_matches('.'),
+        "mises à jour en attente" | "pending updates" | "mise(s) à jour en attente" | "update(s) pending"
+    )
+    .then_some((categorie, suite))
+}
+
 fn meme_probleme(a: (&str, Option<&str>), b: (&str, Option<&str>)) -> bool {
     match (a.1, b.1) {
-        (Some(x), Some(y)) => cle(x) == cle(y),
-        _ => cle(a.0) == cle(b.0),
+        (Some(x), Some(y)) => memes_cles(x, y),
+        _ => a.0 == b.0 || compteur(a.0).is_some_and(|c| Some(c) == compteur(b.0)),
     }
 }
 
-/// (nouveaux, réglés) entre deux bilans.
+/// (nouveaux, absents) entre deux bilans.
 fn differences<'a>(avant: &'a Bilan, apres: &'a Bilan) -> (Vec<&'a str>, Vec<&'a str>) {
     let lus = |b: &'a Bilan| -> Vec<(&'a str, Option<&'a str>)> {
         b.problemes
@@ -1033,7 +1052,7 @@ fn changements(avant: &Bilan, apres: &Bilan) -> (String, Vec<String>) {
             apres.note_audit(),
         ));
     }
-    let (nouveaux, regles) = differences(avant, apres);
+    let (nouveaux, absents) = differences(avant, apres);
     let traduire = |p: &str| {
         let p = affichable(p);
         match p.split_once(" : ") {
@@ -1041,10 +1060,12 @@ fn changements(avant: &Bilan, apres: &Bilan) -> (String, Vec<String>) {
             None => p,
         }
     };
-    for p in regles.iter().take(8) {
+    // Une note peut subsister malgré un contrôle impossible. Le bilan ne conserve pas
+    // de preuve positive par objet permettant de déclarer ce problème réglé.
+    for p in absents.iter().take(8) {
         lignes.push(trf!(
-            "  {VERT}✔ réglé{RESET}   {}",
-            "  {VERT}✔ fixed{RESET}   {}",
+            "  Résolution à confirmer (absent du bilan) : {}",
+            "  Resolution unconfirmed (absent from this check): {}",
             traduire(p)
         ));
     }
@@ -1056,10 +1077,10 @@ fn changements(avant: &Bilan, apres: &Bilan) -> (String, Vec<String>) {
             traduire(p)
         ));
     }
-    if nouveaux.is_empty() && regles.is_empty() {
+    if nouveaux.is_empty() && absents.is_empty() {
         lignes.push(trf!(
-            "  {GRIS}Aucun problème nouveau ni réglé.{RESET}",
-            "  {GRIS}No new or fixed problem.{RESET}"
+            "  {GRIS}Même liste de problèmes signalés.{RESET}",
+            "  {GRIS}Same list of reported problems.{RESET}"
         ));
     }
     (titre_, lignes)
@@ -1182,6 +1203,37 @@ fn esc_court(date: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn absence_sans_preuve_de_resolution() {
+        let avant = b(70, &["Pare-feu : inactif."]);
+        for machine in [None, Some(90)] {
+            let apres = Bilan { machine, ..b(90, &[]) };
+            let lignes = changements(&avant, &apres).1;
+            let ligne = lignes.iter().find(|l| l.contains("inactif")).unwrap();
+            assert!(
+                !ligne.contains('✔') && !ligne.contains("réglé") && !ligne.contains("fixed"),
+                "{ligne}"
+            );
+        }
+    }
+
+    #[test]
+    fn identifiants_et_compteurs() {
+        assert!(!meme_probleme(
+            ("a", Some("LNX-RES-001|port:8080/tcp")),
+            ("a", Some("LNX-RES-001|port:8081/tcp"))
+        ));
+        assert!(!meme_probleme(("Ports : 8080/tcp", None), ("Ports : 8081/tcp", None)));
+        assert!(meme_probleme(
+            ("Mises à jour : 9 mises à jour en attente.", None),
+            ("Mises à jour : 10 mises à jour en attente.", None)
+        ));
+        assert!(!meme_probleme(
+            ("a", Some("WIN-MAJ-002|perimes:outil2@1")),
+            ("a", Some("WIN-MAJ-002|perimes:outil3@1"))
+        ));
+    }
+
     fn b(machine: u32, problemes: &[&str]) -> Bilan {
         Bilan {
             date: "2026-10-17 12:00".into(),
@@ -1194,7 +1246,7 @@ mod tests {
     }
 
     #[test]
-    fn problemes_nouveaux_et_regles() {
+    fn problemes_nouveaux_et_absents() {
         let avant = b(
             80,
             &["Mises à jour : 3 mises à jour en attente.", "Pare-feu : inactif."],
@@ -1203,9 +1255,9 @@ mod tests {
             90,
             &["Mises à jour : 5 mises à jour en attente.", "DNS : réponses inventées."],
         );
-        let (nouveaux, regles) = differences(&avant, &apres);
+        let (nouveaux, absents) = differences(&avant, &apres);
         assert_eq!(nouveaux, ["DNS : réponses inventées."]);
-        assert_eq!(regles, ["Pare-feu : inactif."]);
+        assert_eq!(absents, ["Pare-feu : inactif."]);
     }
 
     /// Un historique tronqué n'est pas remplacé en silence par le seul nouveau bilan : il est mis de côté.
@@ -1542,7 +1594,7 @@ mod tests {
     const PIEGES: &str = "\u{1b}[2K\u{1b}[3A\r\u{1b}]52;c;QQ==\u{7}\u{9b}2J\u{202e}\u{2066}";
 
     /// Passe 6, H6-2 et R6-1 : en administrateur chez un compte, le bilan précédent lu dans l'historique du compte
-    /// (contrôlé par lui) passe par `affichable` avant d'être montré : sa date au titre, ses problèmes réglés, la date
+    /// (contrôlé par lui) passe par `affichable` avant d'être montré : sa date au titre, ses problèmes absents, la date
     /// de la chaîne rompue et la raison d'un historique illisible (serde_json cite le fichier). Au niveau de
     /// l'appelant : ce que `main` obtient d'`enregistrer` et montre par `afficher_changements`.
     #[cfg(unix)]
@@ -2150,8 +2202,11 @@ mod tests {
         let tous = deux_bilans_a_cles();
         assert_eq!(differences(&tous[0], &tous[1]), (vec![], vec![]));
         assert!(meme_probleme(
-            ("a : 3 x", None),
-            ("a : 4 x", Some("LNX-RES-001|port:22/tcp"))
+            ("Mises à jour : 3 mises à jour en attente.", None),
+            (
+                "Mises à jour : 4 mises à jour en attente.",
+                Some("LNX-MAJ-001|maj:systeme")
+            )
         ));
         assert!(!meme_probleme(
             ("Ports en écoute : 22/tcp", Some("LNX-RES-001|port:22/tcp")),

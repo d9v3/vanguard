@@ -213,6 +213,29 @@ fn audit_markdown(m: &mut String, a: &AuditReseau) {
     }
 }
 
+fn avertissement_upnp(l: &crate::audit::igd::Lecture) -> Option<&'static str> {
+    if l.tronquees {
+        Some(tr!(
+            "Liste UPnP incomplète (tronquée).",
+            "Incomplete UPnP list (truncated)."
+        ))
+    } else if !l.lues {
+        Some(tr!(
+            "Liste UPnP incomplète (lecture impossible).",
+            "Incomplete UPnP list (read failed)."
+        ))
+    } else {
+        None
+    }
+}
+
+fn conseil_upnp() -> &'static str {
+    tr!(
+        "Une redirection active peut rendre un appareil joignable depuis Internet. Si vous n'en avez pas besoin, coupez UPnP dans le routeur.",
+        "An active forwarding rule can expose a device to the Internet. If you do not need it, turn UPnP off in the router."
+    )
+}
+
 /// Les redirections UPnP de la box et l'empoisonneur de noms, en Markdown, à la suite des appareils du scan.
 fn complements_scan_markdown(m: &mut String, r: &Rapport) {
     use crate::reseau::{empoisonnement, upnp};
@@ -245,7 +268,7 @@ fn complements_scan_markdown(m: &mut String, r: &Rapport) {
                     liste_ips(ips)
                 );
             }
-            upnp::Etat::Actif(l) if l.lues && l.redirections.is_empty() => {
+            upnp::Etat::Actif(l) if avertissement_upnp(l).is_none() && l.redirections.is_empty() => {
                 let _ = trwln!(
                     m,
                     "UPnP actif sur le routeur, aucun port ouvert pour l'instant. À couper dans le routeur si aucun appareil n'en a besoin.",
@@ -253,6 +276,9 @@ fn complements_scan_markdown(m: &mut String, r: &Rapport) {
                 );
             }
             upnp::Etat::Actif(l) => {
+                if let Some(avis) = avertissement_upnp(l) {
+                    let _ = writeln!(m, "{avis}");
+                }
                 for d in &l.redirections {
                     let _ = writeln!(
                         m,
@@ -261,15 +287,15 @@ fn complements_scan_markdown(m: &mut String, r: &Rapport) {
                         d.protocole.to_lowercase(),
                         d.appareil,
                         d.port_appareil,
-                        upnp::niveau(d).libelle(),
+                        if d.active {
+                            upnp::niveau(d).libelle()
+                        } else {
+                            "inactive"
+                        },
                         d.description
                     );
                 }
-                let _ = trwln!(
-                    m,
-                    "\nChaque ligne rend un appareil joignable depuis Internet. Si vous n'en avez pas besoin, coupez UPnP dans le routeur.",
-                    "\nEach line makes a device reachable from the Internet. If you do not need it, turn UPnP off in the router."
-                );
+                let _ = writeln!(m, "\n{}", conseil_upnp());
             }
         }
     }
@@ -332,10 +358,19 @@ pub fn markdown(audit: Option<&Audit>, reseau: Option<&Rapport>, audit_reseau: O
         let mut constats: Vec<_> = a.constats.iter().collect();
         constats.sort_by_key(|c| std::cmp::Reverse(c.probleme));
         for c in constats {
-            let etiquette = c.probleme.map_or("OK", Niveau::libelle);
+            let etiquette = match (c.verifie, c.probleme) {
+                (true, niveau) => format!("[{}]", niveau.map_or("OK", Niveau::libelle)),
+                (false, niveau) => {
+                    let mut texte = tr!("[NON VÉRIFIÉ]", "[NOT CHECKED]").to_string();
+                    if let Some(n) = niveau {
+                        let _ = write!(texte, " [{}]", n.libelle());
+                    }
+                    texte
+                }
+            };
             let _ = writeln!(
                 m,
-                "- [{etiquette}] **{}** : {}",
+                "- {etiquette} **{}** : {}",
                 crate::langue::categorie(c.categorie),
                 c.message
             );
@@ -467,13 +502,18 @@ fn plugins_html(h: &mut String, gardes: &[crate::plugins::sortie::Gardes]) {
     }
 }
 
-/// La ligne d'un constat : badge, catégorie, message, marche à suivre. Dans l'audit du réseau, un constat non vérifié
-/// porte son propre badge (jamais « OK », jamais une simple information).
+/// La ligne d'un constat : badge, catégorie, message, marche à suivre. Un constat non vérifié
+/// porte son propre badge. Pour la machine, garder aussi le niveau indiqué.
 fn ligne_constat(h: &mut String, c: &Constat, audit: bool) {
-    let badge = if audit && !c.verifie {
-        badge_non_verifie()
-    } else {
+    let badge = if c.verifie {
         badge(c.probleme)
+    } else {
+        let mut etat = badge_non_verifie();
+        if !audit && c.probleme.is_some() {
+            etat.push_str(&badge(c.probleme));
+            etat = format!("<div>{etat}</div>");
+        }
+        etat
     };
     let _ = write!(
         h,
@@ -637,11 +677,14 @@ fn complements_scan_html(h: &mut String, r: &Rapport) {
                     ))
                 );
             }
-            upnp::Etat::Actif(l) if l.lues && l.redirections.is_empty() => h.push_str(tr!(
+            upnp::Etat::Actif(l) if avertissement_upnp(l).is_none() && l.redirections.is_empty() => h.push_str(tr!(
                 "<div class=meta>UPnP actif sur le routeur, aucun port ouvert pour l'instant. À couper dans le routeur si aucun appareil n'en a besoin.</div>",
                 "<div class=meta>UPnP on at the router, no port open for now. Turn it off in the router if no device needs it.</div>"
             )),
             upnp::Etat::Actif(l) => {
+                if let Some(avis) = avertissement_upnp(l) {
+                    let _ = write!(h, "<div class=meta>{avis}</div>");
+                }
                 h.push_str("<table>");
                 for d in &l.redirections {
                     let _ = write!(
@@ -652,13 +695,10 @@ fn complements_scan_html(h: &mut String, r: &Rapport) {
                         esc(&d.appareil),
                         d.port_appareil,
                         esc(&d.description),
-                        badge(Some(upnp::niveau(d)))
+                        if d.active { badge(Some(upnp::niveau(d))) } else { "inactive".to_string() }
                     );
                 }
-                h.push_str(tr!(
-                    "</table><div class=meta>Chaque ligne rend un appareil joignable depuis Internet. Si vous n'en avez pas besoin, coupez UPnP dans le routeur.</div>",
-                    "</table><div class=meta>Each line makes a device reachable from the Internet. If you do not need it, turn UPnP off in the router.</div>"
-                ));
+                let _ = write!(h, "</table><div class=meta>{}</div>", conseil_upnp());
             }
         }
         h.push_str("</div>");
@@ -1343,6 +1383,27 @@ mod tests {
     }
 
     #[test]
+    fn machine_incomplete() {
+        let c = crate::machine::impossible("Pare-feu", "essai");
+        let mut audit = Audit {
+            systeme: "Linux",
+            score: 0,
+            constats: vec![c],
+        };
+        for niveau in [None, Some(Niveau::Info), Some(Niveau::Eleve)] {
+            audit.constats[0].probleme = niveau;
+            let m = markdown(Some(&audit), None, None);
+            let h = html(Some(&audit), None, None);
+            assert!(!m.contains("[OK] **Pare-feu**"));
+            assert!(!h.contains("class=\"badge ok\">OK"));
+            for texte in [m, h] {
+                assert!(texte.contains("NON VÉRIFIÉ"));
+                assert_eq!(texte.contains("ÉLEVÉ"), niveau == Some(Niveau::Eleve));
+            }
+        }
+    }
+
+    #[test]
     fn rapport_texte() {
         use crate::machine::{Audit, Constat};
         let audit = Audit {
@@ -1508,7 +1569,7 @@ mod tests {
             note: None,
             duree_s: 1.0,
         };
-        let r = Rapport {
+        let mut r = Rapport {
             carnet_non_cru: None,
             reseau: "10.0.0.0/24".into(),
             nom_reseau: Some("Salon".into()),
@@ -1580,6 +1641,29 @@ mod tests {
         );
         assert!(m.contains("### Empoisonneur de noms") && m.contains("[ÉLEVÉ] 10.0.0.66"));
         assert!(m.contains("6 vérification(s) impossible(s)"));
+        for (lues, tronquees, vide) in [
+            (true, true, false),
+            (false, false, false),
+            (false, false, true),
+            (true, true, true),
+        ] {
+            let Some(upnp::Etat::Actif(l)) = &mut r.upnp else {
+                unreachable!()
+            };
+            l.lues = lues;
+            l.tronquees = tronquees;
+            if vide {
+                l.redirections.clear();
+            } else {
+                l.redirections[0].active = false;
+            }
+            for texte in [markdown(None, Some(&r), None), html(None, Some(&r), None)] {
+                assert!(texte.contains("Liste UPnP incomplète"));
+                assert!(!texte.contains("aucun port ouvert"));
+                assert_eq!(texte.contains("inactive"), !vide);
+                assert!(!texte.contains("Chaque ligne rend"));
+            }
+        }
         // Sans réseau local : la section le dit, sans aucune carte notée.
         let sans = AuditReseau::sans_reseau("hors ligne");
         let page = html(None, None, Some(&sans));
