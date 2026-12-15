@@ -553,6 +553,90 @@ fn valeur(l: &Lot) -> Value {
 }
 
 #[test]
+fn activite_avec_noms_obligatoires() {
+    let mut l = minimal();
+    l.activite.bilans_manuels = ct(1);
+    l.activite.passes_horaires = ct(1);
+    l.activite.surveillance = false;
+    assert_eq!(lire(&l.ecrire()), Ok(l.clone()));
+    let mut v = valeur(&l);
+    v["activite"] = json!([1, 1, false, false, false]);
+    assert!(!js().valide(&v));
+    assert_eq!(lire(&octets(&v)), Err(Refus::HorsSchema));
+}
+
+#[test]
+fn chaque_objet_refuse_ses_valeurs_sans_noms() {
+    // Le lot complet écrit chaque champ. Remplacer un seul objet à la fois, en gardant
+    // exactement l'ordre de déclaration, les valeurs et tous les autres objets.
+    let l = complet();
+    let base = valeur(&l);
+    assert_eq!(lire(&octets(&base)), Ok(l));
+    let ordre = structures();
+    let mut acceptes = Vec::new();
+    for (chemin, type_lu) in [
+        ("", "Lot"),
+        ("/plateforme", "Plateforme"),
+        ("/materiel", "Materiel"),
+        ("/activite", "Activite"),
+        ("/causes/0", "CauseEnvoyee"),
+        ("/regles/0", "RegleEnvoyee"),
+        ("/regles/0/raisons/0", "RaisonNombre"),
+        ("/objets/0", "ObjetEnvoye"),
+        ("/textes/0", "TexteLu"),
+        ("/corrections/0", "Correction"),
+        ("/corrections/0/codes/0", "RaisonNombre"),
+        ("/choix/0", "Choix"),
+        ("/outils/0", "OutilEnvoye"),
+        ("/cache/0", "CacheRegle"),
+        ("/reglages/0", "Reglage"),
+        ("/retires", "Retires"),
+    ] {
+        let objet = base.pointer(chemin).unwrap().as_object().unwrap();
+        let champs = &ordre[type_lu].1;
+        assert_eq!(champs.len(), objet.len(), "{chemin}");
+        let valeurs = champs.iter().map(|c| objet[&c.nom].clone()).collect();
+        let mut m = base.clone();
+        *m.pointer_mut(chemin).unwrap() = Value::Array(valeurs);
+        assert!(!js().valide(&m), "{chemin}");
+        if lire(&octets(&m)).is_ok() {
+            acceptes.push(type_lu);
+        }
+    }
+    assert_eq!(acceptes, Vec::<&str>::new());
+}
+
+#[test]
+fn doublons_imbriques_et_suite_refuses() {
+    let original = String::from_utf8(complet().ecrire()).unwrap();
+    for (avant, apres) in [
+        (r#""activite":{"#, r#""activite":{"cle":false,"#),
+        (r#""raisons":[{"#, r#""raisons":[{"n":1,"#),
+        (r#""retires":{"#, r#""retires":{"cache":4,"#),
+    ] {
+        let double = original.replacen(avant, apres, 1);
+        assert_ne!(double, original);
+        // Une lecture par Value aurait déjà perdu le doublon et donnerait un lot valable.
+        assert_eq!(serde_json::from_str::<Value>(&double).unwrap(), valeur(&complet()));
+        assert_eq!(lire(double.as_bytes()), Err(Refus::HorsSchema));
+    }
+    assert_eq!(lire(format!("{original} {{}}").as_bytes()), Err(Refus::HorsSchema));
+}
+
+#[test]
+fn seuil_du_p90_sans_autre_signal() {
+    let mut r = complet().regles.entrees()[0].clone();
+    r.hors_delai = ct(0);
+    r.non_verifies = ct(0);
+    r.raisons = Liste::default();
+    r.delai_s = nb(30);
+    r.p90_ms = ct(14_999);
+    assert!(!r.notable());
+    r.p90_ms = ct(15_000);
+    assert!(r.notable());
+}
+
+#[test]
 fn relu_tel_quel() {
     for l in [minimal(), complet()] {
         let o = l.ecrire();
@@ -1302,9 +1386,9 @@ struct Champ {
     attributs: String,
 }
 
-/// Les structures à champs nommés de la source (avant les essais), avec les attributs de chaque structure.
+/// Les structures à champs nommés de la source, avec les attributs de chaque structure.
 fn structures() -> BTreeMap<String, (String, Vec<Champ>)> {
-    let lignes: Vec<&str> = SOURCE.lines().take_while(|l| !l.starts_with("#[cfg(test)]")).collect();
+    let lignes: Vec<&str> = SOURCE.lines().collect();
     let mut r = BTreeMap::new();
     for (i, l) in lignes.iter().enumerate() {
         let tete = l
@@ -1452,8 +1536,13 @@ fn memes_champs_memes_types_memes_bornes() {
             );
             // Une seule écriture : chaque facultatif absent n'est pas écrit, et son null ou son vide est refusé.
             if c.genre.starts_with("Option<") {
+                let lecteur = if c.genre == "Option<Materiel>" {
+                    "materiel_present"
+                } else {
+                    "present"
+                };
                 assert!(
-                    c.attributs.contains("deserialize_with = \"present\""),
+                    c.attributs.contains(&format!("deserialize_with = \"{lecteur}\"")),
                     "{nom}.{} lirait null",
                     c.nom
                 );
@@ -1893,11 +1982,9 @@ fn arrondis() {
 
 /// Les lignes de code de la source, avant les essais, sans les commentaires.
 fn code() -> Vec<&'static str> {
-    SOURCE
-        .lines()
-        .take_while(|l| !l.starts_with("#[cfg(test)]"))
-        .filter(|l| !l.trim_start().starts_with("//"))
-        .collect()
+    // Les essais sont dans un autre fichier. Un attribut de test isolé ne doit pas
+    // soustraire le reste de ce module aux gardes.
+    SOURCE.lines().filter(|l| !l.trim_start().starts_with("//")).collect()
 }
 
 /// Les segments de nom de champ qui diraient ce qui ne doit pas sortir.
@@ -1963,6 +2050,7 @@ fn source_sans_texte_libre() {
         "Nombre<const MAX: u32>(u32);",
         "Liste<T, const MAX: usize>(Vec<T>);",
         "Visiteur<T, const MAX: usize>(PhantomData<T>);",
+        "Objet<T>(PhantomData<T>);",
         "$nom(String);",
         "MemoireGo(u32);",
     ]

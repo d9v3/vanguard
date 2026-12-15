@@ -222,7 +222,7 @@ impl<'de, T: Deserialize<'de> + Entree, const MAX: usize> Visitor<'de> for Visit
     fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Liste<T, MAX>, A::Error> {
         let mut v = Vec::new();
         let mut clefs = BTreeSet::new();
-        while let Some(t) = a.next_element::<T>()? {
+        while let Some(t) = a.next_element_seed(Objet::<T>(PhantomData))? {
             if v.len() >= MAX {
                 return Err(A::Error::custom("tableau trop long"));
             }
@@ -236,6 +236,39 @@ impl<'de, T: Deserialize<'de> + Entree, const MAX: usize> Visitor<'de> for Visit
         }
         Ok(Liste(v))
     }
+}
+
+/// Serde accepte aussi les champs d'une structure dans un tableau, par position. Le schéma
+/// demande un objet nommé. Transmettre les paires directement au lecteur dérivé pour qu'il
+/// voie encore les clés répétées et qu'il applique toutes les bornes pendant la lecture.
+struct Objet<T>(PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>> Visitor<'de> for Objet<T> {
+    type Value = T;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("un objet à champs nommés")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, a: A) -> Result<T, A::Error> {
+        T::deserialize(serde::de::value::MapAccessDeserializer::new(a))
+    }
+}
+
+impl<'de, T: Deserialize<'de>> serde::de::DeserializeSeed<'de> for Objet<T> {
+    type Value = T;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<T, D::Error> {
+        d.deserialize_map(self)
+    }
+}
+
+fn objet<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    d.deserialize_map(Objet(PhantomData))
+}
+
+fn materiel_present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Materiel>, D::Error> {
+    objet(d).map(Some)
 }
 
 /// Un facultatif écrit est lu comme sa valeur : `null` est refusé (un absent ne s'écrit pas).
@@ -381,7 +414,7 @@ impl<'de> Deserialize<'de> for Schema {
     }
 }
 
-/// La mémoire en Go, arrondie à une puissance de 2 (plan, §1) : 12 Go et 16 Go se confondent, c'est voulu.
+/// La mémoire en Go, arrondie à une puissance de 2 (plan, §1). On garde 8 Go pour 12 Go et 16 Go pour 16 Go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct MemoireGo(u32);
 
@@ -602,10 +635,16 @@ pub(crate) struct Lot {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub(crate) installation: Option<IdInstallation>,
     pub(crate) anciennete: Anciennete,
+    #[serde(deserialize_with = "objet")]
     pub(crate) plateforme: Plateforme,
     /// Une fois par semaine.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "materiel_present"
+    )]
     pub(crate) materiel: Option<Materiel>,
+    #[serde(deserialize_with = "objet")]
     pub(crate) activite: Activite,
     #[serde(default, skip_serializing_if = "Liste::est_vide")]
     pub(crate) causes: Liste<CauseEnvoyee, CAUSES_MAX>,
@@ -973,7 +1012,7 @@ impl Retires {
 
 /// `retires` écrit sans rien dedans (`{}`) n'a qu'une écriture permise : l'absence.
 fn retires_ecrits<'de, D: Deserializer<'de>>(d: D) -> Result<Retires, D::Error> {
-    let r = Retires::deserialize(d)?;
+    let r: Retires = objet(d)?;
     if r.est_vide() {
         Err(D::Error::custom("retires vide écrit"))
     } else {
@@ -1138,7 +1177,10 @@ pub(crate) fn lire(octets: &[u8]) -> Result<Lot, Refus> {
     if octets.len() > LOT_MAX {
         return Err(Refus::TropGros);
     }
-    serde_json::from_slice(octets).map_err(|_| Refus::HorsSchema)
+    let mut lecteur = serde_json::Deserializer::from_slice(octets);
+    let lot = objet(&mut lecteur).map_err(|_| Refus::HorsSchema)?;
+    lecteur.end().map_err(|_| Refus::HorsSchema)?;
+    Ok(lot)
 }
 
 #[allow(dead_code)]
