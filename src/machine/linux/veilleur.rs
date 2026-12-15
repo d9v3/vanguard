@@ -1534,7 +1534,7 @@ fn surveille_de_pres(l: &Lance, fichiers: &mut crate::protection::sources::Fichi
         return None;
     }
     let Lecture::Complet(p) = &l.lecture else { return None };
-    // L'empreinte est déjà dans le cache de `juger_tenu_avec_empreinte` : rien n'est haché deux fois.
+    // Seules les lectures réussies sont en cache. Une erreur peut être passagère.
     let empreinte = l.tenu.as_ref().and_then(|t| fichiers.juger_tenu_avec_empreinte(t).1);
     let s = crate::protection::blocage::surveiller::designe_par(p.chemin.as_deref(), empreinte.as_ref())?;
     // Sans chemin, le nom que s'est donné le programme : montré sans guillemet ni parenthèse à lui (9e passe).
@@ -2152,7 +2152,7 @@ pub(crate) struct Etat {
     pub noms_seuls: u64,
     pub partis: u64,
     pub non_lus: u64,
-    /// Les programmes qu'on n'a pas pu hacher à temps (un fichier qui ne répond pas) : non vérifiés.
+    /// Tentatives de hachage sans résultat. Plusieurs peuvent concerner le même programme.
     pub non_haches: u64,
     pub prises: u64,
     pub perdus: u64,
@@ -4278,8 +4278,8 @@ fn juger_etat(
             };
             if e.non_haches > 0 {
                 ajouter(trf!(
-                    "{} programme(s) non haché(s) à temps (un fichier qui ne répond pas) : leur empreinte n'est pas vérifiée.",
-                    "{} program(s) not hashed in time (a file that does not respond): their fingerprint is not checked.",
+                    "{} tentative(s) de hachage sans résultat. Empreinte non vérifiée.",
+                    "{} hashing attempt(s) returned no result. Fingerprint not checked.",
                     e.non_haches
                 ));
             }
@@ -4379,13 +4379,14 @@ fn juger_etat(
             }
             // En pause, sans fins de prises, avec des pertes ou des listes manquantes : une partie n'est pas vérifiée.
             // Le signe n'est donc pas vert (la note ne change pas), comme pour la protection en temps réel coupée.
-            if rancon_manque {
-                alerte(CAT, Niveau::Moyen, texte)
-            } else if rancon_doute {
+            if rancon_doute || e.non_haches > 0 {
+                let niveau = if rancon_manque { Niveau::Moyen } else { Niveau::Info };
                 Constat {
                     verifie: false,
-                    ..alerte(CAT, Niveau::Info, texte)
+                    ..alerte(CAT, niveau, texte)
                 }
+            } else if rancon_manque {
+                alerte(CAT, Niveau::Moyen, texte)
             } else if e.en_pause || e.sans_prises.is_some() || e.perdus > 0 || e.listes.is_some() {
                 alerte(CAT, Niveau::Info, texte)
             } else {
@@ -6459,6 +6460,24 @@ mod tests {
             None,
             &voulues::Verdict::PasVoulue(None),
         )
+    }
+
+    #[test]
+    fn empreinte_manquante_au_bilan_du_veilleur() {
+        let mut e = etat_vivant();
+        let lire = |e: &Etat| juger_bool(true, Some(true), Some(e), true, Some(true));
+        let c = lire(&e);
+        assert!(c.verifie && c.probleme.is_none(), "{}", c.message);
+        e.non_haches = 3;
+        let c = lire(&e);
+        assert!(!c.verifie, "{}", c.message);
+        assert_eq!(c.probleme, Some(Niveau::Info));
+        assert!(
+            c.message
+                .contains(tr!("3 tentative(s) de hachage", "3 hashing attempt(s)")),
+            "{}",
+            c.message
+        );
     }
 
     /// Le veilleur voulu un jour, sa marque effacée avec son unité : coupé hors de Vanguard, jamais « comme par
