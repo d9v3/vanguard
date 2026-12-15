@@ -44,6 +44,35 @@ pub(crate) const CAUSES_MAX: usize = 1000;
 /// Au plus autant de versions distinctes par cause.
 pub(crate) const VERSIONS_MAX: usize = 50;
 
+/// Le schéma exige des noms de champs. Serde sait aussi lire une structure par position
+/// dans un tableau. Garder toutes les paires de l'objet, même les doublons à refuser.
+struct Nomme<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Nomme<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Objet<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Objet<T> {
+            type Value = Nomme<T>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("un objet à champs nommés")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, a: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(a)).map(Nomme)
+            }
+        }
+
+        d.deserialize_map(Objet(std::marker::PhantomData))
+    }
+}
+
+fn causes_nommees<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Cause>, D::Error> {
+    let causes = Vec::<Nomme<Cause>>::deserialize(d)?;
+    Ok(causes.into_iter().map(|Nomme(c)| c).collect())
+}
+
 /// Un compte rendu.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -53,7 +82,10 @@ pub(crate) struct CompteRendu {
     /// La version de Vanguard qui l'a écrit.
     pub version: Version,
     /// Le commit d'où vient le programme, quand il est connu (la veille le pose).
+    /// Les champs dont la valeur peut être nulle restent obligatoires dans le schéma.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub base_git: Option<Sha>,
+    #[serde(deserialize_with = "causes_nommees")]
     pub causes: Vec<Cause>,
 }
 
@@ -65,9 +97,13 @@ pub(crate) struct Cause {
     /// d'une version, d'un ordinateur et d'une nuit à l'autre.
     pub cle: Cle,
     pub genre: Genre,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub regle: Option<Regle>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub contexte: Option<Contexte>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub lieu: Option<Lieu>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub code: Option<Code>,
     /// Combien de fois elle a été vue.
     pub compte: u32,
@@ -79,6 +115,7 @@ pub(crate) struct Cause {
     pub provenance: Provenance,
     pub premiere: Jour,
     pub derniere: Jour,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub reproduction: Option<Reproduction>,
 }
 
@@ -135,12 +172,11 @@ impl Cause {
     /// Ajoute une autre vue de la même cause : compte, versions, familles et dates.
     pub(crate) fn fusionner(&mut self, autre: Cause) {
         self.compte = self.compte.saturating_add(autre.compte);
-        for v in autre.versions {
-            if !self.versions.contains(&v) {
-                self.versions.push(v);
-            }
-        }
+        // Le motif admet des zéros en tête. Deux écritures du même numéro ne
+        // comptent qu'une fois, comme à la relecture du suivi.
+        self.versions.extend(autre.versions);
         self.versions.sort_by_key(version_cle);
+        self.versions.dedup_by_key(|v| version_cle(v));
         if self.versions.len() > VERSIONS_MAX {
             // Les plus récentes comptent : une cause qui revient dans une version récente.
             self.versions.drain(..self.versions.len().saturating_sub(VERSIONS_MAX));
@@ -194,7 +230,7 @@ impl CompteRendu {
     /// Lit un compte rendu JSON : champs inconnus refusés, chaque champ par son motif, et les bornes du format.
     pub(crate) fn lire(json: &[u8]) -> Result<CompteRendu, Echec> {
         // Le message de serde n'est pas repris : il citerait un nom de champ venu du fichier.
-        let c: CompteRendu = serde_json::from_slice(json).map_err(|e| {
+        let Nomme(c): Nomme<CompteRendu> = serde_json::from_slice(json).map_err(|e| {
             refus(trf!(
                 "compte rendu refusé : champ inconnu, hors motif ou JSON invalide (ligne {}, colonne {})",
                 "report refused: unknown field, field out of pattern or invalid JSON (line {}, column {})",
@@ -226,11 +262,15 @@ impl CompteRendu {
             )));
         }
         for cause in &c.causes {
+            // Le suivi reprend ce contrôle avant de noter une cause au nombre de versions
+            // et de systèmes. Même ordre strict qu'à l'écriture dans `Cause::fusionner`.
             let bornes = cause.compte >= 1
                 && !cause.versions.is_empty()
                 && cause.versions.len() <= VERSIONS_MAX
+                && cause.versions.is_sorted_by(|a, b| version_cle(a) < version_cle(b))
                 && !cause.systemes.is_empty()
                 && cause.systemes.len() <= Famille::TOUS.len()
+                && cause.systemes.is_sorted_by(|a, b| a < b)
                 && cause.premiere <= cause.derniere;
             let cle = cle_de(
                 cause.genre,
@@ -482,35 +522,102 @@ fn flotte_lancee(
             etat_max: flotte::ETAT_MAX,
         };
         let (mut c, analyse) = flotte::executer_analyse(&demande)?;
-        // Les signaux après l'état écrit : un échec ici ne perd pas la nuit d'agrégation. Sans analyse (état
-        // retenu), aucun fichier de signaux : la veille le voit absent, rien n'est tiré de voix incomplètes.
-        if let (Some(s), Some(an)) = (sortie, &analyse) {
+        // Une ligne illisible suffit pour rendre la flotte incomplète, même avec des lots valides.
+        // La commande de simple comptage `envois` reste indépendante du calcul des signaux.
+        let incomplet = etat.is_some() && (c.etat_retenu || c.illisibles > 0);
+        if !incomplet && let (Some(s), Some(an)) = (sortie, &analyse) {
             flotte::signaux::produire(an, s, &mut c)?;
         }
-        Ok(c)
+        Ok((c, incomplet))
     });
     match fait {
-        Ok(c) => {
+        Ok((c, incomplet)) => {
             println!("{}", c.ligne());
             eprintln!("{}", flotte::phrase(&c));
-            if c.etat_retenu {
-                eprintln!(
-                    "{}",
-                    trf!(
-                        "{} fichier(s) de relève écarté(s) (lien, tube, trop gros ou illisible) : état gardé tel quel.",
-                        "{} relay file(s) set aside (link, pipe, too big or unreadable): state kept as it was.",
-                        c.fichiers_ignores
-                    )
-                );
-                return 1;
+            if !incomplet {
+                return 0;
             }
-            0
+            if c.etat_retenu {
+                eprintln!("{}", tr!("État précédent conservé.", "Previous state preserved."));
+            }
+            eprintln!(
+                "{}",
+                trf!(
+                    "Flotte incomplète. {} fichier(s) écarté(s), {} ligne(s) et {} état(s) illisibles. Aucun signal à utiliser.",
+                    "Incomplete fleet. {} file(s) skipped, {} unreadable line(s) and {} unreadable state file(s). Do not use any signals.",
+                    c.fichiers_ignores,
+                    c.illisibles,
+                    c.etats_illisibles
+                )
+            );
         }
-        Err(e) => {
-            eprintln!("{e}");
-            1
-        }
+        Err(e) => eprintln!("{e}"),
     }
+    if let Some(s) = sortie
+        && let Err(e) = ecarter_anciens_signaux(s.signaux)
+    {
+        eprintln!(
+            "{}",
+            trf!(
+                "Impossible d'écarter la sortie précédente. Ne l'utilisez pas. ({e})",
+                "Could not set aside the previous output. Do not use it. ({e})"
+            )
+        );
+    }
+    1
+}
+
+/// Un appel direct peut réutiliser le chemin de la veille. Après échec, ne déplacer qu'une
+/// sortie de flotte reconnue, sans suivre de lien ni remplacer une sauvegarde existante.
+/// Raccourci : un seul écrivain par chemin de sortie. Si la veille en lance plusieurs
+/// au même endroit, verrouiller la commande entière, de la lecture au déplacement.
+#[cfg(feature = "reception")]
+fn ecarter_anciens_signaux(chemin: &std::path::Path) -> std::io::Result<()> {
+    use serde::de::IgnoredAny;
+    use std::io::ErrorKind;
+
+    // Seule la forme du fichier de sortie nous intéresse. Passer par Value ferait
+    // disparaître une clé répétée et pourrait faire déplacer un fichier ambigu.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Resume {
+        #[serde(rename = "versions")]
+        _versions: Vec<IgnoredAny>,
+        #[serde(rename = "quota")]
+        _quota: u64,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Sortie {
+        schema: u8,
+        #[serde(rename = "jour")]
+        _jour: Jour,
+        #[serde(rename = "resume")]
+        _resume: Nomme<Resume>,
+        #[serde(rename = "signaux")]
+        _signaux: Vec<IgnoredAny>,
+    }
+
+    let octets = match crate::socle::lire_ordinaire(chemin, LECTURE_MAX) {
+        Ok(o) => o,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let Nomme(sortie): Nomme<Sortie> = serde_json::from_slice(&octets).map_err(|_| ErrorKind::InvalidData)?;
+    if sortie.schema != 1 {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let instant = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let ancien = chemin.with_added_extension(format!("{instant}.precedent"));
+    // Réserver un nom neuf puis déplacer le rapport d'un coup. Pas de suppression séparée
+    // qui pourrait enlever un autre fichier arrivé entre la sauvegarde et le retrait.
+    drop(std::fs::File::create_new(&ancien)?);
+    let deplacement = std::fs::rename(chemin, &ancien);
+    if deplacement.is_err() {
+        let _ = std::fs::remove_file(ancien);
+    }
+    deplacement
 }
 
 /// Un fichier lu en entier, borné.
