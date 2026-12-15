@@ -1565,6 +1565,42 @@ mod tests {
     }
 
     #[test]
+    fn md5_juste_ne_confirme_pas_le_fichier_publie() {
+        let d = crate::essais::Jetable::nouveau("verdict-md5");
+        let f = d.join("notes.txt");
+        std::fs::write(&f, b"bonjour\n").unwrap();
+        let mut ouvert = Ouvert::ouvrir(&f).unwrap();
+        let mut v = Verification {
+            muet: true,
+            ..Default::default()
+        };
+        let attendue = (Algo::Md5, "94baaad4d1347ec6e15ae35c88ee8bc8".into(), "essai".into());
+        verifier_l_empreinte(&mut ouvert, Some(&attendue), &mut v);
+        assert_eq!(v.releve.verifies, 1);
+        assert!(!v.releve.conforme);
+        assert_eq!(v.releve.manques, Vec::<String>::new());
+        let (texte, ton) = verdict_de(&v);
+        assert_eq!(ton, VERT);
+        assert!(
+            texte.contains(tr!(
+                "l'empreinte n'a pas prouvé que c'est le fichier publié",
+                "the checksum did not prove it is the published file"
+            )),
+            "{texte}"
+        );
+        juger("Vanguard", &Examen::SainSousReserve(vec!["essai".into()]), &mut v);
+        let (texte, ton) = verdict_de(&v);
+        assert_eq!(ton, couleur(Niveau::Moyen));
+        assert_eq!(
+            texte,
+            tr!(
+                "Vérification incomplète. Aucune détection dans les éléments examinés.",
+                "Incomplete check. No detection in the items examined."
+            )
+        );
+    }
+
+    #[test]
     fn signe_moyen_reste_visible_avec_empreinte_conforme() {
         let mut v = Verification {
             muet: true,

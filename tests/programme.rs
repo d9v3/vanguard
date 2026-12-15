@@ -3815,7 +3815,7 @@ fn verifier_fichier_absent_ou_dossier() {
 fn verifier_fichier_verdicts() {
     // Wine calcule les empreintes par Windows, qu'il n'a pas : sous Wine, tout serait « impossible à calculer ».
     if sous_wine() {
-        return;
+        return essais::saute("le calcul des empreintes de Windows manque sous Wine");
     }
     let dossier = maison_jetable();
     let notes = dossier.join("notes.txt");
@@ -3828,7 +3828,16 @@ fn verifier_fichier_verdicts() {
         // verdict suit (`verifier_fichier_sans_clamav_ni_reponse`).
         let maison = maison_jetable();
         let programme = Path::new(env!("CARGO_BIN_EXE_vanguard"));
-        let s = vanguard_au_plus(programme, &maison, langue, &args, "", DELAI_BASES_CLAMAV, &[]);
+        // Comme dans l’essai JSON, une maison neuve hors ligne laisse une source non vérifiée.
+        let s = vanguard_au_plus(
+            programme,
+            &maison,
+            langue,
+            &args,
+            "",
+            DELAI_BASES_CLAMAV,
+            &[("VANGUARD_HORS_LIGNE", "1")],
+        );
         assert_eq!(s.code, Some(0), "{}", s.erreurs);
         // Les phrases longues sont coupées en lignes à l'écran : remises bout à bout.
         sans_couleurs(&s.texte).split_whitespace().collect::<Vec<_>>().join(" ")
@@ -3858,8 +3867,14 @@ fn verifier_fichier_verdicts() {
     // MD5 : il prouve que le fichier n'est pas abîmé, pas que personne ne l'a remplacé ; le verdict n'est pas « conforme ».
     let t = verifier("fr", &notes, Some("94baaad4d1347ec6e15ae35c88ee8bc8"));
     assert!(t.contains("MD5 se falsifie"), "{t}");
+    assert!(t.contains("L'empreinte MD5 (collée) correspond"), "{t}");
+    assert!(t.contains("MalwareBazaar"), "{t}");
     assert!(
-        t.contains("l'empreinte n'a pas prouvé que c'est le fichier publié"),
+        t.contains("Vérification incomplète. Aucune détection dans les éléments examinés."),
+        "{t}"
+    );
+    assert!(
+        !t.contains("empreinte conforme") && !t.contains("c'est bien le fichier publié"),
         "{t}"
     );
     // Un texte qui n'est pas une empreinte est dit, et rien n'est conclu de lui.
