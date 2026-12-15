@@ -819,10 +819,15 @@ fn fichiers_poses(t: &mut Vec<Trouvaille>, dossiers: &[PathBuf]) -> bool {
 fn pids_dans_ss(sortie: &str) -> (std::collections::BTreeSet<u32>, bool) {
     let mut pids = std::collections::BTreeSet::new();
     let mut complet = true;
-    for l in sortie
-        .lines()
-        .filter(|l| !l.trim().is_empty() && !l.contains(" 127.0.0.1:") && !l.contains(" [::1]:"))
-    {
+    for l in sortie.lines().filter(|l| !l.trim().is_empty()) {
+        // Avec « state established », les deux files précèdent les adresses. Le nom du programme est libre.
+        if l.split_whitespace().skip(2).take(2).any(|champ| {
+            champ
+                .parse::<std::net::SocketAddr>()
+                .is_ok_and(|a| a.ip().to_canonical().is_loopback())
+        }) {
+            continue;
+        }
         // ss peut montrer une connexion sans avoir le droit d'en donner le propriétaire.
         let mut vu = false;
         for champ in l.split("pid=").skip(1) {
@@ -3998,6 +4003,17 @@ mod tests {
                       0 0 10.0.0.2:40000 10.0.0.9:5938 users:((\"TeamViewer\",pid=55,fd=4),(\"TeamViewer\",pid=56,fd=4))\n";
         let pids: Vec<u32> = pids_dans_ss(sortie).0.into_iter().collect();
         assert_eq!(pids, [55, 56, 1234]);
+    }
+
+    #[test]
+    fn ss_juge_la_boucle_sur_les_adresses_seules() {
+        let sortie = "0 0 192.0.2.2:12 192.0.2.3:80 users:((\"x 127.0.0.1:1\",pid=31,fd=3))\n\
+                      0 0 [2001:db8::1]:12 [2001:db8::2]:80 users:((\"x [::1]:1\",pid=32,fd=4))\n\
+                      0 0 [::ffff:127.0.0.1]:12 [::ffff:192.0.2.3]:80 pid=33\n\
+                      0 0 [::ffff:192.0.2.2]:12 [::ffff:127.0.0.1]:80\n";
+        let (pids, complet) = pids_dans_ss(sortie);
+        assert_eq!(pids, std::collections::BTreeSet::from([31, 32]));
+        assert!(complet);
     }
 
     #[test]
