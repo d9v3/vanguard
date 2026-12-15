@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 use std::time::Instant;
 
@@ -19,6 +19,7 @@ use super::contenu;
 use super::fenetre::{self, Changement, Fenetre, Sorte};
 use super::noms;
 use super::score::{self, Copies, Signaux};
+use crate::{tr, trf};
 
 /// Au plus tant de fichiers échantillonnés par jugement : borne le coût (plan : ~200/s).
 const ECHANTILLONS_MAX: usize = 200;
@@ -42,23 +43,36 @@ pub(crate) fn signaux_de(
     piege: impl Fn(&Path) -> bool,
     mut format_perdu: impl FnMut(&Path, &str) -> bool,
 ) -> (Signaux, Vec<PathBuf>) {
-    // Le dernier état par chemin : un fichier écrit puis renommé compte une fois.
-    let mut par_chemin: HashMap<&Path, &Sorte> = HashMap::new();
+    // Le dernier événement utile et le premier nom du document sont distincts. Une écriture après
+    // renommage garde l'extension d'origine. Après suppression, le même chemin peut servir à un autre fichier.
+    let mut par_chemin: HashMap<&Path, (&Sorte, &Path)> = HashMap::new();
     for v in changements {
-        par_chemin.insert(&v.chemin, &v.sorte);
+        let chemin = v.chemin.as_path();
+        match &v.sorte {
+            Sorte::Cree => {
+                par_chemin.insert(chemin, (&v.sorte, chemin));
+            }
+            Sorte::Supprime => {
+                par_chemin.remove(chemin);
+            }
+            Sorte::Ecrit => {
+                let (dernier, _) = par_chemin.entry(chemin).or_insert((&v.sorte, chemin));
+                // CREATE puis CLOSE_WRITE est une copie neuve.
+                if !matches!(dernier, Sorte::Cree) {
+                    *dernier = &v.sorte;
+                }
+            }
+            Sorte::Renomme { ancien } => {
+                // Un renommage peut remplacer un document existant, même depuis un fichier temporaire neuf.
+                let origine = par_chemin
+                    .remove(ancien.as_path())
+                    .map_or(ancien.as_path(), |(_, origine)| origine);
+                par_chemin.insert(chemin, (&v.sorte, origine));
+            }
+        }
     }
-    // Créés dans la fenêtre : écrits ensuite, ils ne sont pas des fichiers EXISTANTS réécrits. Un `git clone`, un
-    // `tar x` ou une copie donnent CREATE puis CLOSE_WRITE ; les compter dans R1 criait à chaque copie de 10 MP3. Un
-    // chiffreur qui écrit une copie neuve puis efface l'original n'est plus compté dans R1 : R3, R4 et R6 le voient.
-    let cree: HashSet<&Path> = changements
-        .iter()
-        .filter(|v| v.sorte == Sorte::Cree)
-        .map(|v| v.chemin.as_path())
-        .collect();
-    // R6 sur la liste BRUTE, pas sur le dernier état : une écriture qui suit un renommage écrase l'entrée du nouveau
-    // nom, et un piège renommé ne porte plus que son ancien nom. Un piège effacé n'est pas un signe : « pieges
-    // --retirer » et la désinstallation les effacent pendant que la veille tourne ; un rançongiciel qui copie puis
-    // efface reste vu sur la copie écrite (R1, R2).
+    // R6 sur les événements bruts. L'ancien nom du piège reste significatif même après un autre renommage.
+    // Le retrait des pièges et la désinstallation peuvent les effacer pendant que la veille tourne.
     let piege_touche = changements.iter().any(|v| match &v.sorte {
         Sorte::Ecrit => piege(&v.chemin),
         Sorte::Renomme { ancien } => piege(ancien) || piege(&v.chemin),
@@ -66,48 +80,33 @@ pub(crate) fn signaux_de(
     });
 
     let mut reecrits: Vec<PathBuf> = Vec::new();
-    let mut dossiers: HashSet<PathBuf> = HashSet::new();
     let mut extensions_ajoutees: HashMap<String, u32> = HashMap::new();
     let mut nom_au_hasard = false;
     let mut extension_inconnue = false;
     // Notes de rançon : un même nom de note, dans combien de dossiers distincts.
     let mut notes: HashMap<String, HashSet<PathBuf>> = HashMap::new();
 
-    for (chemin, sorte) in &par_chemin {
-        if let Some(d) = chemin.parent() {
-            dossiers.insert(d.to_path_buf());
-        }
+    for (&chemin, &(sorte, origine)) in &par_chemin {
         let nom = chemin.file_name().and_then(|n| n.to_str()).unwrap_or("");
         match sorte {
-            // Une vraie note arrive en CREATE puis CLOSE_WRITE : son dernier état est « écrit ». Elle se reconnaît
-            // donc à son nom dans les deux cas, et ne compte pas comme un fichier réécrit (elle ferait baisser la part
-            // de format perdu).
+            // Une note créée puis écrite se compte séparément des documents réécrits.
             Sorte::Cree | Sorte::Ecrit if noms::note_de_rancon(nom) => {
                 if let Some(d) = chemin.parent() {
                     notes.entry(nom.to_string()).or_default().insert(d.to_path_buf());
                 }
             }
-            Sorte::Ecrit => {
-                if cree.contains(chemin) {
-                    continue;
-                }
-                reecrits.push((*chemin).to_path_buf());
-                if !noms::extension_connue(nom) {
-                    extension_inconnue = true;
-                }
-                if noms::nom_au_hasard(nom) {
-                    nom_au_hasard = true;
-                }
-            }
-            Sorte::Renomme { ancien } => {
-                reecrits.push((*chemin).to_path_buf());
-                let ancien_nom = ancien.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            Sorte::Ecrit | Sorte::Renomme { .. } => {
+                reecrits.push(chemin.to_path_buf());
+                let ancien_nom = origine.file_name().and_then(|n| n.to_str()).unwrap_or("");
                 if let Some(ext) = noms::extension_ajoutee(ancien_nom, nom) {
                     let fois = extensions_ajoutees.entry(ext).or_default();
                     *fois = fois.saturating_add(1);
                 }
                 if !noms::extension_connue(nom) {
                     extension_inconnue = true;
+                }
+                if matches!(sorte, Sorte::Ecrit) && noms::nom_au_hasard(nom) {
+                    nom_au_hasard = true;
                 }
             }
             Sorte::Cree | Sorte::Supprime => {}
@@ -118,12 +117,9 @@ pub(crate) fn signaux_de(
     // actuelle pour un fichier écrit en place.
     let mut format_perdu_n = 0u32;
     for chemin in reecrits.iter().take(ECHANTILLONS_MAX) {
-        let sorte = par_chemin.get(chemin.as_path());
-        let extension = match sorte {
-            Some(Sorte::Renomme { ancien }) => ancien.extension().and_then(|e| e.to_str()).unwrap_or("").to_string(),
-            _ => chemin.extension().and_then(|e| e.to_str()).unwrap_or("").to_string(),
-        };
-        if format_perdu(chemin, &extension) {
+        let origine = par_chemin.get(chemin.as_path()).map_or(chemin.as_path(), |&(_, p)| p);
+        let extension = origine.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if format_perdu(chemin, extension) {
             format_perdu_n = format_perdu_n.saturating_add(1);
         }
     }
@@ -144,6 +140,8 @@ pub(crate) fn signaux_de(
     let note_de_rancon = notes.values().any(|d| compte(d.len()) >= score::NOTE_DOSSIERS_MIN);
     let ext_ajoutee = extensions_ajoutees.values().any(|&n| n >= score::EXT_AJOUTEE_MIN);
 
+    // La dispersion de la rafale porte sur les seuls documents réécrits, comme le taux de format perdu.
+    let dossiers: HashSet<_> = reecrits.iter().filter_map(|p| p.parent()).collect();
     let signaux = Signaux {
         reecrits: compte(reecrits.len()),
         format_perdu: format_perdu_n,
@@ -174,6 +172,7 @@ const CANAL_MAX: usize = fenetre::CHANGEMENTS_MAX;
 struct Borne {
     envoi: SyncSender<Message>,
     perdus: Arc<AtomicU64>,
+    erreur: Arc<AtomicBool>,
 }
 
 impl Borne {
@@ -186,9 +185,14 @@ impl Borne {
 
 impl notify::EventHandler for Borne {
     fn handle_event(&mut self, evenement: notify::Result<notify::Event>) {
-        let Ok(evenement) = evenement else { return };
+        let Ok(evenement) = evenement else {
+            // La perte de couverture doit rester visible même si le canal est plein ou la veille en pause.
+            self.erreur.store(true, Ordering::Relaxed);
+            return;
+        };
         if evenement.flag() == Some(notify::event::Flag::Rescan) {
             // Débordement de la file du noyau : des changements perdus, signe de rafale.
+            self.erreur.store(true, Ordering::Relaxed);
             self.envoyer(Message::Deborde);
             return;
         }
@@ -198,12 +202,48 @@ impl notify::EventHandler for Borne {
     }
 }
 
+/// Chaque inscription récursive réussie couvre ses descendants. Une inscription simple n'en couvre aucun.
+/// Rend le nombre de dossiers dont la couverture demandée manque, ou `None` si rien n'écoute.
+fn inscrire<'a>(
+    dossiers: &'a [PathBuf],
+    pieges: impl IntoIterator<Item = &'a PathBuf>,
+    mut suivre: impl FnMut(&Path, RecursiveMode) -> bool,
+) -> Option<usize> {
+    let mut recursifs = Vec::new();
+    let mut refuses = HashSet::new();
+    for d in dossiers {
+        if suivre(d, RecursiveMode::Recursive) {
+            recursifs.push(d);
+        } else {
+            refuses.insert(d.as_path());
+        }
+    }
+    let mut actif = !recursifs.is_empty();
+    let mut directs = HashSet::new();
+    for p in pieges {
+        if let Some(d) = p.parent()
+            && !recursifs.iter().any(|w| d.starts_with(w))
+            && directs.insert(d)
+        {
+            if suivre(d, RecursiveMode::NonRecursive) {
+                actif = true;
+            } else {
+                refuses.insert(d);
+            }
+        }
+    }
+    actif.then_some(refuses.len())
+}
+
 /// La veille en marche : le canal de `notify`, la fenêtre, les pièges, et le cumul lent (L1).
 pub(crate) struct Veille {
     _watcher: RecommendedWatcher,
     recepteur: Receiver<Message>,
     /// Les messages jetés faute de place dans le canal, comptés par le fil de `notify`.
     perdus_canal: Arc<AtomicU64>,
+    /// Inscriptions refusées et incident depuis le démarrage. Ne pas consigner les chemins personnels.
+    non_suivis: usize,
+    erreur: Arc<AtomicBool>,
     fenetre: Fenetre,
     pieges: HashSet<PathBuf>,
     /// Les fichiers DISTINCTS au format perdu vus sur 30 min (L1), et le début de cette fenêtre lente. Un compte
@@ -233,36 +273,25 @@ impl Veille {
     pub(crate) fn demarrer(dossiers: &[PathBuf], pieges: HashSet<PathBuf>) -> Option<Veille> {
         let (envoi, recepteur) = std::sync::mpsc::sync_channel(CANAL_MAX);
         let perdus_canal = Arc::new(AtomicU64::new(0));
+        let erreur = Arc::new(AtomicBool::new(false));
         let borne = Borne {
             envoi,
+            erreur: Arc::clone(&erreur),
             perdus: Arc::clone(&perdus_canal),
         };
         // Jamais suivre un lien : un lien vers « / » dans Documents ferait surveiller tout le disque (Critique C7).
         let config = Config::default().with_follow_symlinks(false);
         let mut watcher = RecommendedWatcher::new(borne, config).ok()?;
-        let mut poses = Vec::new();
-        for d in dossiers {
-            if watcher.watch(d, RecursiveMode::Recursive).is_ok() {
-                poses.push(d.clone());
-            }
-        }
-        // Les dossiers des pièges, s'ils ne sont pas déjà couverts.
-        for p in &pieges {
-            if let Some(d) = p.parent()
-                && !poses.iter().any(|w| d.starts_with(w))
-                && watcher.watch(d, RecursiveMode::NonRecursive).is_ok()
-            {
-                poses.push(d.to_path_buf());
-            }
-        }
-        if poses.is_empty() {
-            return None;
-        }
+        let non_suivis = inscrire(dossiers, &pieges, |d, mode| {
+            d.is_dir() && watcher.watch(d, mode).is_ok()
+        })?;
         let maintenant = Instant::now();
         Some(Veille {
             _watcher: watcher,
             recepteur,
             perdus_canal,
+            non_suivis,
+            erreur,
             fenetre: Fenetre::nouvelle(),
             pieges,
             lent: (maintenant, HashSet::new()),
@@ -272,6 +301,28 @@ impl Veille {
             illisibles_connus: illisibles_du_compte(),
             changements_vus: 0,
         })
+    }
+
+    /// Même en marche, la veille peut manquer des dossiers ou des changements.
+    pub(crate) fn reserve(&self) -> Option<String> {
+        let mut raisons = Vec::new();
+        if self.non_suivis > 0 {
+            raisons.push(trf!(
+                "{} dossier(s) sans la surveillance demandée",
+                "{} folder(s) without the requested monitoring",
+                self.non_suivis
+            ));
+        }
+        if self.erreur.load(Ordering::Relaxed) {
+            raisons.push(
+                tr!(
+                    "incident de surveillance depuis le démarrage",
+                    "watch error since startup"
+                )
+                .to_string(),
+            );
+        }
+        (!raisons.is_empty()).then(|| raisons.join(", "))
     }
 
     /// Les débordements de la file de surveillance accumulés (remis à zéro).
@@ -298,7 +349,11 @@ impl Veille {
                     n = n.saturating_add(1);
                 }
                 Ok(Message::Deborde) => self.deborde = Some(Instant::now()),
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.erreur.store(true, Ordering::Relaxed);
+                    break;
+                }
             }
         }
         let jetes = self.perdus_canal.swap(0, Ordering::Relaxed);
@@ -658,6 +713,89 @@ mod tests {
     }
 
     #[test]
+    fn renommer_ne_double_pas_le_document() {
+        let renomme = |ancien: &str, nouveau: &str| vu(nouveau, Sorte::Renomme { ancien: ancien.into() });
+        let changements = [
+            vu("a/rapport.pdf", Sorte::Ecrit),
+            vu("b/note.tmp", Sorte::Ecrit), // événement To avant Both
+            renomme("a/rapport.pdf", "b/note.tmp"),
+            vu("b/note.tmp", Sorte::Ecrit),
+            renomme("b/note.tmp", "c/fin.docx"),
+            vu("c/fin.docx", Sorte::Ecrit),
+        ];
+        for (n, attendu) in [
+            (3, "b/note.tmp"),
+            (4, "b/note.tmp"),
+            (5, "c/fin.docx"),
+            (6, "c/fin.docx"),
+        ] {
+            let mut vus = Vec::new();
+            let (s, chemins) = signaux_de(
+                &changements[..n],
+                |p| p == Path::new("a/rapport.pdf"),
+                |p, ext| {
+                    vus.push((p.to_path_buf(), ext.to_string()));
+                    true
+                },
+            );
+            assert_eq!(chemins, [PathBuf::from(attendu)]);
+            assert_eq!(vus, [(PathBuf::from(attendu), "pdf".into())]);
+            assert_eq!((s.reecrits, s.format_perdu, s.dossiers), (1, 1, 1));
+            assert!(s.piege_touche);
+        }
+    }
+
+    #[test]
+    fn provenance_apres_une_ecriture_et_un_nom_reutilise() {
+        let changements = [
+            vu(
+                "b/final.tmp",
+                Sorte::Renomme {
+                    ancien: "a/ancien.pdf".into(),
+                },
+            ),
+            vu("b/final.tmp", Sorte::Ecrit),
+            vu("a/ancien.pdf", Sorte::Cree),
+            vu("a/ancien.pdf", Sorte::Ecrit),
+        ];
+        let (s, chemins) = signaux_de(&changements, |_| false, |_, ext| ext == "pdf");
+        assert_eq!(chemins, [PathBuf::from("b/final.tmp")]);
+        assert_eq!((s.format_perdu, s.dossiers), (1, 1));
+        let (s, chemins) = signaux_de(
+            &[
+                vu("a/x.pdf", Sorte::Cree),
+                vu("a/x.pdf", Sorte::Supprime),
+                vu("a/x.pdf", Sorte::Ecrit),
+            ],
+            |_| false,
+            |_, ext| ext == "pdf",
+        );
+        assert_eq!(chemins, [PathBuf::from("a/x.pdf")]);
+        assert_eq!(s.format_perdu, 1);
+    }
+
+    #[test]
+    fn dispersion_des_seules_reecritures() {
+        let mut changements: Vec<_> = (0..24).map(|i| vu(&format!("a/f{i}.pdf"), Sorte::Ecrit)).collect();
+        for d in ["b", "c", "d"] {
+            changements.push(vu(&format!("{d}/photo.png"), Sorte::Cree));
+            changements.push(vu(&format!("{d}/photo.png"), Sorte::Ecrit));
+            changements.push(vu(&format!("{d}/ancien"), Sorte::Supprime));
+            changements.push(vu(&format!("{d}/HOW_TO_DECRYPT.txt"), Sorte::Cree));
+        }
+        let juger = |vus: &[Vu]| signaux_de(vus, |p| p == Path::new("a/f0.pdf"), |_, _| true).0;
+        let s = juger(&changements);
+        assert_eq!((s.dossiers, s.reecrits), (1, 24));
+        assert!(s.note_de_rancon && s.piege_touche);
+        assert_eq!(score::juger(&s, true), score::Verdict::Grave);
+        changements.push(vu("b/existant.pdf", Sorte::Ecrit));
+        changements.push(vu("c/existant.pdf", Sorte::Ecrit));
+        let s = juger(&changements);
+        assert_eq!((s.dossiers, s.reecrits), (3, 26));
+        assert_eq!(score::juger(&s, true), score::Verdict::QuasiCertain);
+    }
+
+    #[test]
     fn rafale_chiffree_comptee() {
         let mut changements = Vec::new();
         for i in 0..25 {
@@ -745,21 +883,29 @@ mod tests {
             fh.write_all(&octets).unwrap();
             fh.flush().unwrap();
         }
-        // Les événements arrivent de façon asynchrone : on absorbe jusqu'à voir la rafale, 5 s au plus.
-        let mut verdict = score::Verdict::Calme;
+        // Attendre les événements eux-mêmes. Un mauvais verdict une fois les fichiers vus est un échec.
+        let mut recus = HashSet::new();
         for _ in 0..50 {
             v.absorber();
-            let (s, _) = v.signaux(std::time::Instant::now());
-            verdict = score::juger(&s, false);
-            if verdict >= score::Verdict::Grave {
+            recus.extend(
+                v.vus(Instant::now())
+                    .into_iter()
+                    .filter(|c| c.sorte == Sorte::Ecrit)
+                    .map(|c| c.chemin),
+            );
+            if fichiers.iter().all(|f| recus.contains(f)) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
+        let (s, _) = v.signaux(Instant::now());
         let _ = std::fs::remove_dir_all(&base);
-        if verdict < score::Verdict::Grave {
-            return crate::essais::saute("inotify n'a pas rendu la rafale à temps (machine chargée)");
+        assert_eq!(v.reserve(), None);
+        if !fichiers.iter().all(|f| recus.contains(f)) {
+            return crate::essais::saute("inotify n'a pas rendu toutes les écritures à temps");
         }
+        assert_eq!(s.reecrits, 24);
+        let verdict = score::juger(&s, false);
         assert!(verdict >= score::Verdict::Grave, "verdict {verdict:?}");
     }
 
@@ -793,7 +939,7 @@ mod tests {
                 "/home/alice/Documents/!Vanguard.txt.locked",
                 Sorte::Renomme { ancien: piege.clone() },
             ),
-            // L'écriture qui suit écrase l'entrée « renommé » du nouveau nom.
+            // L'écriture qui suit doit conserver le premier nom.
             vu("/home/alice/Documents/!Vanguard.txt.locked", Sorte::Ecrit),
         ];
         let (s, _) = signaux_de(&changements, |c| c == piege, |_, _| true);
@@ -944,6 +1090,88 @@ mod tests {
     }
 
     #[test]
+    fn inscriptions_directes_et_recursives() {
+        let mut pieges = [
+            PathBuf::from("a/piege"),
+            PathBuf::from("a/b/piege"),
+            PathBuf::from("a/autre"),
+        ];
+        for _ in 0..2 {
+            let mut poses = Vec::new();
+            let refus = inscrire(&[], &pieges, |d, mode| {
+                assert_eq!(mode, RecursiveMode::NonRecursive);
+                poses.push(d.to_path_buf());
+                d == Path::new("a")
+            });
+            poses.sort();
+            assert_eq!(poses, [PathBuf::from("a"), PathBuf::from("a/b")]);
+            assert_eq!(refus, Some(1));
+            assert_eq!(
+                inscrire(&["a".into()], &pieges, |_, mode| {
+                    assert_eq!(mode, RecursiveMode::Recursive);
+                    true
+                }),
+                Some(0)
+            );
+            // Un piège suivi directement ne rétablit pas la couverture récursive refusée.
+            assert_eq!(
+                inscrire(&["a".into()], &pieges, |_, mode| mode == RecursiveMode::NonRecursive),
+                Some(1)
+            );
+            assert_eq!(inscrire(&["a".into()], &pieges, |_, _| false), None);
+            pieges.swap(0, 1);
+        }
+    }
+
+    #[test]
+    fn erreurs_de_veille_visibles_meme_en_pause() {
+        use notify::EventHandler;
+        let Some((mut v, base)) = veille_jetable("erreurs") else {
+            return crate::essais::saute("notify indisponible ici");
+        };
+        assert_eq!(v.reserve(), None);
+        let (envoi, recepteur) = std::sync::mpsc::sync_channel(1);
+        let mut borne = Borne {
+            envoi,
+            erreur: Arc::clone(&v.erreur),
+            perdus: Arc::clone(&v.perdus_canal),
+        };
+        v.recepteur = recepteur;
+        borne.envoyer(Message::Deborde);
+        borne.handle_event(Err(notify::Error::path_not_found()));
+        v.jeter();
+        assert!(v.reserve().is_some());
+        v.erreur.store(false, Ordering::Relaxed);
+        borne.handle_event(Ok(
+            notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)
+        ));
+        v.absorber();
+        assert!(v.reserve().is_some() && v.deborde.is_some());
+        v.erreur.store(false, Ordering::Relaxed);
+        drop(borne);
+        v.absorber();
+        assert!(v.reserve().is_some());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn dossier_manquant_ne_cache_pas_celui_qu_on_suit() {
+        let base = crate::essais::temporaire().join(format!("vanguard-veille-partielle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let bon = base.join("accessible");
+        let absent = base.join("absent");
+        std::fs::create_dir_all(&bon).unwrap();
+        let Some(v) = Veille::demarrer(&[bon, absent], HashSet::new()) else {
+            std::fs::remove_dir_all(base).unwrap();
+            return crate::essais::saute("notify indisponible ici");
+        };
+        assert_eq!(v.non_suivis, 1);
+        let raison = v.reserve().unwrap();
+        assert!(raison.contains('1') && !raison.contains("absent"), "{raison}");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn en_pause_le_canal_est_jete() {
         let Some((mut v, base)) = veille_jetable("pause") else {
             return crate::essais::saute("notify indisponible ici");
@@ -953,6 +1181,7 @@ mod tests {
         let perdus = Arc::new(AtomicU64::new(0));
         let borne = Borne {
             envoi,
+            erreur: Arc::clone(&v.erreur),
             perdus: Arc::clone(&perdus),
         };
         for i in 0..CANAL_MAX + 10 {

@@ -2183,7 +2183,7 @@ pub(crate) struct Etat {
     pub rancon_perdus: u64,
     /// Les PID restés gelés par le veilleur (un tiers peut les reprendre : la surveillance horaire le dit).
     pub pids_geles: Vec<u32>,
-    /// Pourquoi la veille des fichiers ne tourne pas, alors qu'elle est voulue (notify indisponible, aucun dossier).
+    /// Pourquoi la veille voulue est inactive ou seulement partielle (inscription refusée, erreur de lecture).
     pub rancon_sans: Option<String>,
     // ── Temps réel des fichiers (fanotify, dossiers où arrivent les menaces) ──
     pub fichiers: fichiers::Releve,
@@ -2741,18 +2741,14 @@ fn construire_veille(etat: &mut Etat) -> Option<veille::Veille> {
     }
     let reglages = Reglages::charger();
     let mut dossiers = crate::protection::pieges::dossiers_a_veiller();
-    for d in &reglages.dossiers_en_plus {
-        let p = PathBuf::from(d);
-        if p.is_dir() {
-            dossiers.push(p);
-        }
-    }
+    // Garder les dossiers demandés qui manquent. L'inscription signale ce qu'elle ne peut pas suivre.
+    dossiers.extend(reglages.dossiers_en_plus.iter().map(PathBuf::from));
     dossiers.sort();
     dossiers.dedup();
     let pieges: HashSet<PathBuf> = crate::protection::pieges::chemins_poses().into_iter().collect();
     if let Some(v) = veille::Veille::demarrer(&dossiers, pieges) {
         etat.rancon_actif = true;
-        etat.rancon_sans = None;
+        etat.rancon_sans = v.reserve();
         Some(v)
     } else {
         etat.rancon_actif = false;
@@ -2772,6 +2768,7 @@ fn construire_veille(etat: &mut Etat) -> Option<veille::Veille> {
 fn tour_rancon(v: &mut veille::Veille, etat: &mut Etat, debit: &mut Debit) {
     v.absorber();
     etat.rancon_changements = v.changements_vus;
+    etat.rancon_sans = v.reserve();
     etat.rancon_perdus = etat.rancon_perdus.saturating_add(v.prendre_perdus());
     let maintenant_i = Instant::now();
     let (s, reecrits) = v.signaux(maintenant_i);
@@ -3842,6 +3839,43 @@ fn commande_isolement(sous_etat: Option<&str>) {
     }
 }
 
+/// Ce que le veilleur a effectivement démarré, et si une partie reste non vérifiée.
+fn etat_des_dossiers(e: &Etat) -> (String, bool) {
+    if !e.rancon_actif {
+        let raison = e.rancon_sans.as_deref().unwrap_or_else(|| {
+            tr!(
+                "démarrage de la surveillance non confirmé",
+                "file monitoring startup not confirmed"
+            )
+        });
+        return (
+            trf!(
+                "Veille anti-rançongiciel voulue mais inactive : {raison}.",
+                "Ransomware watch wanted but inactive: {raison}."
+            ),
+            true,
+        );
+    }
+    let mut phrase = trf!(
+        "Veille anti-rançongiciel allumée : {} changement(s) de fichiers vu(s), {} rafale(s), {} rançongiciel(s) arrêté(s).",
+        "Ransomware watch on: {} file change(s) seen, {} burst(s), {} ransomware stopped.",
+        e.rancon_changements,
+        e.rancon_rafales,
+        e.rancon_gels
+    );
+    if let Some(r) = &e.rancon_sans {
+        phrase += &trf!(" Surveillance partielle : {r}.", " Partial monitoring: {r}.");
+    }
+    if e.rancon_perdus > 0 {
+        phrase += &trf!(
+            " {} changement(s) de fichiers perdu(s), non vérifié(s).",
+            " {} file change(s) lost and not checked.",
+            e.rancon_perdus
+        );
+    }
+    (phrase, e.rancon_sans.is_some() || e.rancon_perdus > 0)
+}
+
 /// `vanguard veilleur rancongiciel [on|off]`.
 fn commande_rancon(sous_etat: Option<&str>) {
     titre(tr!("Veilleur : rançongiciels", "Watcher: ransomware"));
@@ -3878,13 +3912,7 @@ fn commande_rancon(sous_etat: Option<&str>) {
                 )
                 .to_string()
             } else if let Some(e) = etat.filter(|e| vivant_d_apres(e, maintenant())) {
-                trf!(
-                    "Surveillance des fichiers : allumée. {} changement(s) vu(s), {} rafale(s), {} rançongiciel(s) arrêté(s).",
-                    "File watching: on. {} change(s) seen, {} burst(s), {} ransomware stopped.",
-                    e.rancon_changements,
-                    e.rancon_rafales,
-                    e.rancon_gels
-                )
+                etat_des_dossiers(&e).0
             } else {
                 tr!(
                     "Surveillance des fichiers : voulue, mais le veilleur n'est pas vu en marche.",
@@ -4339,13 +4367,9 @@ fn juger_etat(
             ajouter(e.fichiers.phrase());
             // La veille anti-rançongiciel : son état, ses rafales, les rançongiciels arrêtés.
             if e.rancon_actif {
-                ajouter(trf!(
-                    "Veille anti-rançongiciel allumée : {} changement(s) de fichiers vu(s), {} rafale(s), {} rançongiciel(s) arrêté(s).",
-                    "Ransomware watch on: {} file change(s) seen, {} burst(s), {} ransomware stopped.",
-                    e.rancon_changements,
-                    e.rancon_rafales,
-                    e.rancon_gels
-                ));
+                let (phrase, doute) = etat_des_dossiers(e);
+                rancon_doute = doute;
+                ajouter(phrase);
             } else if let Some(r) = &e.rancon_sans {
                 ajouter(trf!(
                     "Veille anti-rançongiciel voulue mais inactive : {r}.",
@@ -6422,6 +6446,33 @@ mod tests {
             let _ = d.decider(&format!("k{i}"), false, h2 + 1);
         }
         assert!(d.deja.len() <= DEJA_MAX);
+    }
+
+    #[test]
+    fn surveillance_partielle_non_verifiee() {
+        use voulues::Verdict as V;
+        for (reserve, perdus, repere) in [
+            (Some("incident fictif".to_string()), 0, "incident fictif"),
+            (None, 29, "29"),
+        ] {
+            let e = Etat {
+                rancon_actif: true,
+                rancon_sans: reserve,
+                rancon_perdus: perdus,
+                ..etat_vivant()
+            };
+            let c = juger_etat(&V::Voulue, Some(true), Some(&e), true, Some(true), None, &V::Voulue);
+            assert!(!c.verifie && c.message.contains(repere), "{}", c.message);
+            let (phrase, doute) = etat_des_dossiers(&e);
+            assert!(doute && phrase.contains(repere), "{phrase}");
+        }
+        let e = Etat {
+            rancon_sans: Some("incident fictif".into()),
+            ..etat_vivant()
+        };
+        let (phrase, doute) = etat_des_dossiers(&e);
+        assert!(doute && phrase.contains("incident fictif"), "{phrase}");
+        assert!(etat_des_dossiers(&etat_vivant()).1);
     }
 
     fn etat_vivant() -> Etat {
