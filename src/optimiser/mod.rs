@@ -736,6 +736,44 @@ fn a_changer(a_faire: &[&Reglage], a_annuler: &[&Reglage], h: &Historique) -> Ve
     lignes
 }
 
+/// Tant que la vérification du nouvel état n'a pas abouti, le réglage ne s'applique pas.
+enum RefusAccord {
+    Verrou,
+    Reglages,
+    DnsReserve,
+    Apercu,
+    Connexion,
+    LectureDns(String),
+}
+
+impl RefusAccord {
+    fn message(&self) -> &str {
+        match self {
+            Self::Verrou => tr!(
+                "Verrou des réglages indisponible. Réessayez.",
+                "Settings lock unavailable. Try again."
+            ),
+            Self::Reglages => tr!(
+                "Les réglages ont changé depuis l'aperçu. Vérifiez-les de nouveau.",
+                "Settings changed after the preview. Review them again."
+            ),
+            Self::DnsReserve => tr!(
+                "Le DNS est réservé ou une autre connexion est déjà notée. Vérifiez les réglages réseau.",
+                "DNS is reserved or a different connection is already recorded. Check the network settings."
+            ),
+            Self::Apercu => tr!(
+                "L'aperçu n'est plus à jour. Vérifiez les changements de nouveau.",
+                "The preview is out of date. Review the changes again."
+            ),
+            Self::Connexion => tr!(
+                "La connexion ou le DNS proposé a changé. Reprenez la mesure.",
+                "The connection or the proposed DNS changed. Measure again."
+            ),
+            Self::LectureDns(raison) => raison,
+        }
+    }
+}
+
 /// Les notes qui ont servi à l'aperçu doivent encore être les mêmes sous
 /// verrou. Une autre connexion ne doit jamais prendre la place de la première.
 fn relire_avant_execution(
@@ -743,33 +781,19 @@ fn relire_avant_execution(
     apercu: &Historique,
     a_faire: &[&Reglage],
     a_annuler: &[&Reglage],
-) -> Result<(NotesTenues, Historique), String> {
-    let notes = tenir_les_notes(dossier).ok_or_else(|| {
-        tr!(
-            "Verrou des réglages indisponible. Réessayez.",
-            "Settings lock unavailable. Try again."
-        )
-        .to_string()
-    })?;
+) -> Result<(NotesTenues, Historique), RefusAccord> {
+    let notes = tenir_les_notes(dossier).ok_or(RefusAccord::Verrou)?;
     let h = charger_dans(dossier);
     for r in a_faire.iter().chain(a_annuler) {
         let id = r.id.as_ref();
         if apercu.reglages.get(id) != h.reglages.get(id) {
-            return Err(tr!(
-                "Les réglages ont changé depuis l'aperçu. Vérifiez-les de nouveau.",
-                "Settings changed after the preview. Review them again."
-            )
-            .into());
+            return Err(RefusAccord::Reglages);
         }
         if id == DNS
             && (crate::reseau::wifi_public::tient_le_dns()
                 || (h.reglages.contains_key(DNS) && note_admise(r, &h).is_none()))
         {
-            return Err(tr!(
-                "Le DNS est réservé ou une autre connexion est déjà notée. Vérifiez les réglages réseau.",
-                "DNS is reserved or a different connection is already recorded. Check the network settings."
-            )
-            .into());
+            return Err(RefusAccord::DnsReserve);
         }
     }
     Ok((notes, h))
@@ -778,15 +802,15 @@ fn relire_avant_execution(
 /// Montre ce qui va changer, demande l'accord, applique, puis relit l'état de chaque réglage.
 fn confirmer_et_executer(a_faire: &[&Reglage], a_annuler: &[&Reglage]) {
     if let Err(e) = apres_accord(a_faire, a_annuler, || Ok(())) {
-        afficher_aligne("  ✖ ", &e, 4, "");
+        afficher_aligne("  ✖ ", e.message(), 4, "");
     }
 }
 
 fn apres_accord(
     a_faire: &[&Reglage],
     a_annuler: &[&Reglage],
-    verifier: impl FnOnce() -> Result<(), String>,
-) -> Result<bool, String> {
+    verifier: impl FnOnce() -> Result<(), RefusAccord>,
+) -> Result<bool, RefusAccord> {
     let apercu = charger();
     let montre = a_changer(a_faire, a_annuler, &apercu);
     for l in &montre {
@@ -803,11 +827,7 @@ fn apres_accord(
     }
     let (_notes, mut h) = relire_avant_execution(&crate::reseau::dossier_local(), &apercu, a_faire, a_annuler)?;
     if a_changer(a_faire, a_annuler, &h) != montre {
-        return Err(tr!(
-            "L'aperçu n'est plus à jour. Vérifiez les changements de nouveau.",
-            "The preview is out of date. Review the changes again."
-        )
-        .into());
+        return Err(RefusAccord::Apercu);
     }
     verifier()?;
     // Ce que chaque changement doit valoir une fois fait, lu avant : la note d'un réglage annulé disparaît avec lui.
@@ -1156,16 +1176,13 @@ pub fn appliquer_dns(serveurs4: &[&str], serveurs6: &[&str]) -> Result<(), Strin
         return Ok(());
     }
     let fait = apres_accord(&[&r], &[], || {
-        let maintenant = systeme::dns_principal(serveurs4, serveurs6)?;
+        let maintenant = systeme::dns_principal(serveurs4, serveurs6).map_err(RefusAccord::LectureDns)?;
         if r.changements.first().is_none_or(|c| c.cible() != maintenant.cible()) {
-            return Err(tr!(
-                "La connexion ou le DNS proposé a changé. Reprenez la mesure.",
-                "The connection or the proposed DNS changed. Measure again."
-            )
-            .into());
+            return Err(RefusAccord::Connexion);
         }
         Ok(())
-    })?;
+    })
+    .map_err(|e| e.message().to_string())?;
     if fait && etat(&r) == Etat::Fait {
         Ok(())
     } else {
@@ -1493,8 +1510,14 @@ mod tests {
             },
         );
         assert!(sauver_dans(&premier, &d));
-        assert!(relire_avant_execution(&d, &apercu, &[&r], &[]).is_err());
-        assert!(relire_avant_execution(&d, &premier, &[&r], &[]).is_err());
+        assert!(matches!(
+            relire_avant_execution(&d, &apercu, &[&r], &[]),
+            Err(RefusAccord::Reglages)
+        ));
+        assert!(matches!(
+            relire_avant_execution(&d, &premier, &[&r], &[]),
+            Err(RefusAccord::DnsReserve)
+        ));
         assert_eq!(lire_dans(&d).unwrap().0.reglages, premier.reglages);
     }
 

@@ -695,7 +695,7 @@ def score_cause(c):
 
 
 COMPTES_JOURNAL = re.compile(r"(?a:nouvelles=(\d{1,6}) file=(\d{1,3}) hors-file=(\d{1,6}) trop=([01]) refusees=(\d{1,9}) "
-                             r"relu=([01]))")
+                             r"relu=([01])(?: non-enregistrees=(\d{1,9}))?)")
 
 
 def lieu_connu(arbre, lieu, versions):
@@ -734,10 +734,14 @@ def lire_journal(t, etapes, arbre=""):
     if m is None or cr is None or cr["source"] != "journal":
         return {"lu": False, "raison": "comptes illisibles" if m is None else f"file refusée ({raison or 'source'})",
                 "trop": False, "file": []}
-    nouvelles, file, hors, trop, refusees, relu = (int(x) for x in m.groups())
+    nouvelles, file, hors, trop, refusees, relu = (int(x) for x in m.groups()[:6])
+    # Les anciens comptes réunissaient les refus de lecture et les causes sans place.
+    non_enregistrees = int(m[7]) if m[7] is not None else None
+    conservee = True if trop else (None if non_enregistrees is None else non_enregistrees > 0)
     for c in cr["causes"]:
         c["lieu"] = lieu_connu(arbre, c["lieu"], c["versions"])
     return {"lu": True, "nouvelles": nouvelles, "file_comptee": file, "hors_file": hors, "trop": bool(trop),
+            "non_enregistrees": non_enregistrees, "position_conservee": conservee,
             "refusees": refusees, "relu": bool(relu), "file": [] if trop else cr["causes"]}
 
 
@@ -912,12 +916,13 @@ def lire_flotte(t, etapes):
     comptes = lire_comptes_flotte(t / "flotte-comptes.txt")
     f = lire_json(t / "flotte-signaux.json", {})
     connus = noms_connus()
-    signaux, versions, quota = [], [], None
+    signaux, versions, quota, incoherentes = [], [], None, None
     if isinstance(f, dict) and f.get("schema") == 1:
         brut = f.get("signaux") if isinstance(f.get("signaux"), list) else []
         signaux = [s for s in (signal_flotte(x, connus) for x in brut[:FLOTTE_SIGNAUX_MAX]) if s is not None]
         resume_f = f.get("resume") if isinstance(f.get("resume"), dict) else {}
         quota = entier(resume_f.get("quota"))
+        incoherentes = entier(resume_f.get("mesures_incoherentes"))
         for v in (resume_f.get("versions") if isinstance(resume_f.get("versions"), list) else [])[:20]:
             if not isinstance(v, dict):
                 continue
@@ -928,7 +933,7 @@ def lire_flotte(t, etapes):
                 versions.append(vv)
     refus = sum(n for k, n in comptes.items() if k.startswith("refus-") or k in ("relais-refus", "quarantaine"))
     return {"lu": True, "etat": "ok", "signaux": signaux, "versions": versions, "comptes": comptes,
-            "quota": quota, "refus": refus}
+            "quota": quota, "refus": refus, "mesures_incoherentes": incoherentes}
 
 
 def lire_lenteur(veille):
@@ -1135,6 +1140,9 @@ def attend_auteur(r):
         attend.append(f"journal des erreurs : {j['nouvelles']} causes nouvelles en une nuit, aucune alerte ; le regarder "
                       "soi-même (retours/journal-*.txt), la file ne reprend qu'une fois ces fichiers archivés "
                       "(LISEZMOI.md, « Journal des erreurs »)")
+    if j.get("non_enregistrees"):
+        attend.append("journal des erreurs, suivi plein. La position de lecture est conservée. "
+                      "Examiner les causes en attente pour libérer de la place.")
     if r.get("copie_a_jour") == "non":
         attend.append("outils/veille/ a changé dans la base depuis l'installation : réinstaller la veille "
                       "(outils/veille/installer.sh)")
@@ -1216,6 +1224,10 @@ def resume(r):
         morceaux.append("journal des erreurs illisible")
     elif j.get("trop"):
         morceaux.append(f"journal : {j['nouvelles']} causes nouvelles, à regarder")
+    if j.get("non_enregistrees"):
+        morceaux.append("journal, suivi plein et position conservée")
+    if (r.get("flotte") or {}).get("mesures_incoherentes"):
+        morceaux.append("flotte, mesures incohérentes écartées")
     ci = r.get("ci")
     if ci_refusee(r):
         morceaux.append("CI de nuit : réponse de GitHub refusée")
@@ -1434,9 +1446,17 @@ def markdown(chemin_json, kev_humain=None):
     j = r.get("journal")
     if j and j["lu"]:
         md += ["", "### Journal des erreurs", ""]
-        md.append(f"- {j['nouvelles']} cause(s) nouvelle(s), {j['file_comptee']} en file, {j['hors_file']} hors file ; "
-                  f"{j['refusees']} entrée(s) refusée(s) par le lecteur" + (" ; fichier relu en entier" if j["relu"] else "")
-                  + (" ; **trop de causes nouvelles : aucune alerte**" if j["trop"] else ""))
+        plein = j.get("non_enregistrees")
+        lecture = (f"{j['refusees']} refus ou causes non enregistrées (ancien format, détail indisponible)"
+                   if plein is None else f"{j['refusees']} entrée(s) refusée(s) par le lecteur")
+        md.append(f"- {j['nouvelles']} cause(s) nouvelle(s), {j['file_comptee']} en file, {j['hors_file']} hors file. "
+                  + lecture + (" (fichier relu en entier)" if j["relu"] else "") + ".")
+        if j["trop"]:
+            md.append("- **Trop de causes nouvelles, aucune alerte.**")
+        if plein:
+            md.append(f"- **Suivi plein.** {plein} cause(s) non enregistrée(s) faute de place.")
+        if j.get("position_conservee") or j["trop"]:
+            md.append("- Journal, position de lecture conservée pour la prochaine passe.")
         for c in j["file"]:
             md.append(f"- `{c['cle']}` {c['genre']} {c['regle'] or c['contexte'] or '—'} {c['lieu'] or ''} "
                       f"({c['compte']} fois, {', '.join(map(str, c['versions']))} ; {', '.join(map(str, c['systemes']))} ; "
@@ -1470,6 +1490,8 @@ def markdown(chemin_json, kev_humain=None):
                              else ""))
             md.append(f"- Lots acceptés : {co.get('acceptes', '?')} ; refusés : {fl['refus']} ; illisibles : "
                       f"{co.get('illisibles', '?')} ; quota du relais : {fl['quota'] if fl['quota'] is not None else '?'}.")
+            if fl.get("mesures_incoherentes"):
+                md.append(f"- {fl['mesures_incoherentes']} mesure(s) incohérente(s) écartée(s) du calcul des proportions.")
             md.append(f"- Signaux : {len(fl['signaux'])} ; tickets écrits : {co.get('tickets', 0)}.")
             # Les cinq qui pèsent le plus (le plus de sources) ; tout est déjà en liste blanche, refiltré quand même.
             for x in sorted(fl["signaux"], key=lambda x: (-x["sources"], x["cle"]))[:5]:

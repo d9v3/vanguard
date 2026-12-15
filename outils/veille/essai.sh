@@ -414,6 +414,68 @@ printf '== 2026-12-01 03:00:00 — Vanguard 0.89.0 — %s — fr\nCommande : %s\
 # puis la même revenue en 0.90.0, avec une version du futur (forgée).
 cause_j='{"cle":"0123456789abcdef","genre":"echec","regle":"LNX-MAJ-001","contexte":"verification-impossible","lieu":"src/machine/mod.rs:12:5","code":"delai","compte":3,"versions":["0.88.0","0.89.0"],"systemes":["linux"],"provenance":"cle","premiere":"2026-11-30","derniere":"2026-12-01","reproduction":null}'
 file_j() { jq -n --argjson c "[$1]" '{schema: 1, source: "journal", version: "0.90.0", base_git: null, causes: $c}'; }
+if python3 -I - "$ICI/rapport.py" <<'ESSAI_COMPTES'
+import json
+import runpy
+import sys
+import tempfile
+from pathlib import Path
+
+rapport = runpy.run_path(sys.argv[1])
+etapes = [{"nom": n, "etat": "ok"} for n in ("journal", "flotte")]
+with tempfile.TemporaryDirectory() as d:
+    t = Path(d)
+    cible = t / "matin.json"
+    def bilan(journal=None, flotte=None):
+        r = {"date": "2026-11-01", "base": "essai", "tete_prochaine": "essai", "ia": {"lancee": False},
+             "attend_auteur": [], "alertes": [], "verifier": [], "etapes": [], "journal": journal, "flotte": flotte}
+        cible.write_text(json.dumps(r), encoding="utf-8")
+        rapport["markdown"](cible)
+        return cible.with_suffix(".md").read_text(encoding="utf-8"), (t / "dernier.txt").read_text(encoding="utf-8")
+
+    def lire(comptes):
+        (t / "journal-comptes.txt").write_text(comptes + "\n", encoding="utf-8")
+        return rapport["lire_journal"](t, etapes)
+
+    file = {"schema": 1, "source": "journal", "version": "0.90.0", "base_git": None, "causes": []}
+    (t / "journal-file.json").write_text(json.dumps(file), encoding="utf-8")
+    ancien = "nouvelles=0 file=0 hors-file=0 trop=0 refusees=3 relu=0"
+    j = lire(ancien)
+    assert j["lu"] and j["refusees"] == 3 and j.get("non_enregistrees") is None
+    md, _ = bilan(j)
+    assert "ancien format" in md and "3 entrée(s) refusée(s) par le lecteur" not in md
+    for refus, plein, trop in [(0, 0, 0), (2, 0, 0), (0, 3, 0), (0, 0, 1), (2, 3, 1), (2, 3, 0)]:
+        ligne = (f"nouvelles={60 if trop else 0} file=0 hors-file=0 trop={trop} "
+                 f"refusees={refus} relu=0 non-enregistrees={plein}")
+        j = lire(ligne)
+        assert j["lu"] and j["refusees"] == refus and j["non_enregistrees"] == plein
+        assert j["position_conservee"] is bool(plein or trop)
+        md, court = bilan(j)
+        assert f"{refus} entrée(s) refusée(s) par le lecteur" in md
+        assert ("Suivi plein" in md) is bool(plein)
+        assert ("position de lecture conservée" in md) is bool(plein or trop)
+        assert ("Trop de causes nouvelles, aucune alerte" in md) is bool(trop)
+        if plein:
+            assert f"{plein} cause(s) non enregistrée(s)" in md and "suivi plein" in court
+    for invalide in ("", "-1", "1 en trop", "1234567890", "١"):
+        assert not lire(ancien + " non-enregistrees=" + invalide)["lu"]
+
+    for compte in (None, 0, 2, -1, True, "2"):
+        resume = {} if compte is None else {"mesures_incoherentes": compte}
+        (t / "flotte-signaux.json").write_text(json.dumps({"schema": 1, "resume": resume,
+                                                        "signaux": []}), encoding="utf-8")
+        fl = rapport["lire_flotte"](t, etapes)
+        assert fl["lu"] and fl["signaux"] == []
+        assert fl["mesures_incoherentes"] == (compte if type(compte) is int and compte >= 0 else None)
+        md, court = bilan(flotte=fl)
+        assert ("2 mesure(s) incohérente(s)" in md) is (compte == 2)
+        if compte == 2:
+            assert "incohérente" in court and "tout est vert" not in court
+ESSAI_COMPTES
+then ok "journal et flotte, ancienne ligne, position conservée, vrais refus et mesures incohérentes"
+else ko "journal ou flotte, distinction des comptes et des mesures"
+fi
+
 comptes_j() { echo "nouvelles=$1 file=$2 hors-file=0 trop=$3 refusees=1 relu=0"; }
 file_j "" >"$BANC/fixtures/journal-vide.json"; comptes_j 0 0 0 >"$BANC/fixtures/journal-vide.txt"
 file_j "$(jq -c --arg h "$HOSTILE" '., (.cle = "fedcba9876543210" | .regle = $h | .contexte = $h | .code = $h

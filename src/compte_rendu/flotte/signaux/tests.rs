@@ -12,6 +12,10 @@ use crate::essais::Jetable;
 
 const LNX: &str = "LNX-MAJ-001";
 
+fn evaluer(an: &Analyse) -> Vec<(Candidat, u64)> {
+    evaluer_et_compter(an).0
+}
+
 // --- Des agrégats inventés ---------------------------------------------------------------------------------------
 
 /// Un agrégat : `sources` en tout, et pour chaque clé `(clé, sources, réseaux /16)`.
@@ -355,6 +359,78 @@ fn le_gabarit_de_demain_ne_cache_pas_une_erreur_nouvelle() {
     assert!(a(&cles(&an), &k));
 }
 
+fn mesures_ecartees(an: &Analyse) -> (u64, usize) {
+    let d = Jetable::nouveau("resume-flotte");
+    let chemin = d.join("signaux.json");
+    let sortie = Sortie {
+        signaux: &chemin,
+        tickets: None,
+        noms: None,
+        arbre: None,
+    };
+    let signaux = produire(an, &sortie, &mut Comptes::default()).unwrap();
+    let lu: serde_json::Value = serde_json::from_slice(&std::fs::read(&chemin).unwrap()).unwrap();
+    let n = lu["resume"]["mesures_incoherentes"]
+        .as_u64()
+        .expect("compte des mesures écartées");
+    (n, signaux.len())
+}
+
+#[test]
+fn resume_proportions_impossibles() {
+    let gabarit = "gabarit|0123456789abcdef|echec|wmi";
+    let vue = "regle|LNX-MAJ-001|vue";
+    let manque = "regle|LNX-MAJ-001|non_verifies";
+    let bilan = |stats: &[(&str, u64, u64)]| {
+        mesures_ecartees(&analyse(vec![
+            ("0.89.0", vec![("2026-10-20", jour_arch(&ag(10, &[])))]),
+            ("0.89.1", vec![("2026-11-01", jour_arch(&ag(10, stats)))]),
+        ]))
+    };
+    assert_eq!(bilan(&[]), (0, 0));
+    assert_eq!(bilan(&[(vue, 0, 0)]), (0, 0));
+    assert_eq!(bilan(&[(gabarit, 11, 3)]), (1, 0));
+    assert_eq!(bilan(&[(gabarit, 10, 3)]), (0, 1));
+    // La régression et la couverture lisent le même taux pour cette famille.
+    assert_eq!(bilan(&[(vue, 5, 3), (manque, 6, 3)]), (1, 0));
+    assert_eq!(bilan(&[(vue, 5, 3), (manque, 6, 3), (gabarit, 11, 3)]), (2, 0));
+    assert_eq!(bilan(&[(vue, 5, 3), (manque, 6, 3), (gabarit, 10, 3)]), (1, 1));
+}
+
+#[test]
+fn resume_reference_incoherente() {
+    let avant = jour_arch(&ag(10, &[("taux|cause", 11, 3)]));
+    let apres = jour_arch(&ag(10, &[("taux|cause", 8, 3)]));
+    // Deux jours comparés au même ancien état. Aucun taux n'est tiré de cet état.
+    let an = analyse(vec![
+        ("0.89.0", vec![("2026-10-20", avant)]),
+        ("0.89.1", vec![("2026-10-31", apres.clone()), ("2026-11-01", apres)]),
+    ]);
+    assert_eq!(mesures_ecartees(&an), (1, 0));
+}
+
+#[test]
+fn resume_denominateur_incoherent() {
+    let a = ag(
+        10,
+        &[
+            ("regle|LNX-MAJ-001|vue", 11, 3),
+            ("regle|LNX-MAJ-001|non_verifies", 9, 3),
+        ],
+    );
+    let mut jour = jour_arch(&a);
+    jour.groupes.clear();
+    let an = analyse(vec![
+        ("0.89.0", vec![("2026-10-20", jour_arch(&ag(10, &[])))]),
+        ("0.89.1", vec![("2026-11-01", jour.clone()), ("2026-11-02", jour)]),
+    ]);
+    assert_eq!(
+        mesures_ecartees(&an),
+        (2, 0),
+        "un dénominateur par jour, même s'il sert à plusieurs mesures"
+    );
+}
+
 #[test]
 fn erreur_nouvelle_jamais_vue_avant_trois_sources_trois_reseaux() {
     let g = "0123456789abcdef";
@@ -438,7 +514,7 @@ fn le_resume_et_les_signaux_partagent_les_deux_bornes() {
         ("0.89.0", vec![("2026-10-27", jf.clone()), ("2026-11-03", jf.clone())]),
         ("0.89.1", vec![("2026-11-03", jf)]),
     ]);
-    let r = resume(&an, &Comptes::default());
+    let r = resume(&an, &Comptes::default(), 0);
     let vus: Vec<_> = r
         .versions
         .iter()
@@ -924,10 +1000,10 @@ fn une_arrivee_soudaine_se_dit_dans_le_resume() {
     }
     jours.push(("2026-11-01", jour_arch(&ag(40, &[]))));
     let an = analyse(vec![("0.89.1", jours)]);
-    let r = resume(&an, &Comptes::default());
+    let r = resume(&an, &Comptes::default(), 0);
     assert!(r.versions[0].arrivee_soudaine);
     let an = analyse(vec![("0.89.1", vec![("2026-11-01", jour_arch(&ag(5, &[])))])]);
-    assert!(!resume(&an, &Comptes::default()).versions[0].arrivee_soudaine);
+    assert!(!resume(&an, &Comptes::default(), 0).versions[0].arrivee_soudaine);
 }
 
 // --- Les corrections de la relecture -----------------------------------------------------------------------------

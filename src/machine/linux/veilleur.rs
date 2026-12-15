@@ -2269,7 +2269,7 @@ pub(crate) struct Etat {
     pub noms_seuls: u64,
     pub partis: u64,
     pub non_lus: u64,
-    /// Tentatives de hachage sans résultat. Plusieurs peuvent concerner le même programme.
+    /// Demandes d’empreinte sans résultat. Plusieurs peuvent concerner le même programme.
     pub non_haches: u64,
     pub prises: u64,
     pub perdus: u64,
@@ -4437,8 +4437,8 @@ fn juger_etat(
             };
             if e.non_haches > 0 {
                 ajouter(trf!(
-                    "{} tentative(s) de hachage sans résultat. Empreinte non vérifiée.",
-                    "{} hashing attempt(s) returned no result. Fingerprint not checked.",
+                    "{} demande(s) d’empreinte sans résultat. Empreinte non vérifiée.",
+                    "{} fingerprint request(s) returned no result. Fingerprint not checked.",
                     e.non_haches
                 ));
             }
@@ -6946,6 +6946,11 @@ mod tests {
 
     #[test]
     fn empreinte_manquante_au_bilan_du_veilleur() {
+        crate::langue::en_francais(verifier_demandes);
+        crate::langue::en_anglais(verifier_demandes);
+    }
+
+    fn verifier_demandes() {
         let mut e = etat_vivant();
         let lire = |e: &Etat| juger_bool(true, Some(true), Some(e), true, Some(true));
         let c = lire(&e);
@@ -6955,8 +6960,10 @@ mod tests {
         assert!(!c.verifie, "{}", c.message);
         assert_eq!(c.probleme, Some(Niveau::Info));
         assert!(
-            c.message
-                .contains(tr!("3 tentative(s) de hachage", "3 hashing attempt(s)")),
+            c.message.contains(tr!(
+                "3 demande(s) d’empreinte sans résultat",
+                "3 fingerprint request(s) returned no result"
+            )),
             "{}",
             c.message
         );

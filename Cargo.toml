@@ -148,11 +148,15 @@ overflow-checks = true
 [profile.dev.package."*"]
 debug = "line-tables-only"
 
-# Les programmes de test eux aussi : avec les informations complètes de Vanguard lui-même, celui de Windows pesait
-# 520 Mo le 23 oct. 2026, à 97 % de TAILLE_MAX, et ce test aurait échoué sous Wine et dans la VM au premier module de
-# plus. `cargo run` et le programme de mise au point gardent tout pour le débogueur (profil dev).
+# Le programme des essais Linux avec réception dépassait les 512 Mio que le lecteur de mise à jour accepte.
+# Retirer les numéros de ligne dans les essais laisse une marge pour les prochains modules. Le programme lancé
+# par `cargo run` garde ses informations de débogage.
 [profile.test]
-debug = "line-tables-only"
+debug = false
+
+# Les dépendances héritent autrement du réglage par paquet de profile.dev ci-dessus.
+[profile.test.package."*"]
+debug = false
 
 # SHA-256 optimisé même en développement : sans cela, les empreintes des traces (programmes en marche, fichiers récents)
 # prenaient plus d'une minute dans `cargo run` et dans les tests, contre quelques secondes une fois optimisé.

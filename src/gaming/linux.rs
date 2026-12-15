@@ -169,9 +169,9 @@ fn multilib(conf: Option<&str>, omarchy: bool) -> Element {
     // N ne joint que la ligne suivante. Revérifier les deux lignes ensemble au moment d'écrire :
     // même si le fichier a changé depuis la lecture, aucune autre section ne peut être décommentée.
     let paire = r"^#[[:blank:]]*\[multilib\]\n#[[:blank:]]*Include = /etc/pacman\.d/mirrorlist$";
-    let activer = format!(
-        r"sudo sed -i '{ligne}{{N;s|{paire}|[multilib]\nInclude = /etc/pacman.d/mirrorlist|;}}' /etc/pacman.conf && grep -Fxq '[multilib]' /etc/pacman.conf"
-    );
+    let script = format!(r"{ligne}{{N;s|{paire}|[multilib]\nInclude = /etc/pacman.d/mirrorlist|;}}");
+    let argument = crate::commande::sh_chaine(&script);
+    let activer = format!(r"sudo sed -i {argument} /etc/pacman.conf && grep -Fxq '[multilib]' /etc/pacman.conf");
     element(
         titre,
         tr!(
