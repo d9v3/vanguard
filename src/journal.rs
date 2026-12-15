@@ -1176,6 +1176,7 @@ static COMMANDE: OnceLock<String> = OnceLock::new();
 /// de champs vient après le détail : la signature des tickets (`outils/journal-vers-github.py`) prend le libellé et la
 /// première ligne du détail, et ne change pas.
 pub(crate) fn noter(champs: &Champs, detail: &str) {
+    static PREVENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let _dedans = Dedans::poser();
     // Sous la lecture seule (l'essai de l'autotest, l'aperçu d'une correction, qui promet que rien n'a changé) :
     // rien n'est noté. Le fichier est ouvert en ajout, hors de `socle::ecrire_atomique`, que l'interrupteur retient.
@@ -1211,22 +1212,14 @@ pub(crate) fn noter(champs: &Champs, detail: &str) {
     // La clé retirée en cours de route : son journal ne s'écrit plus ; l'entrée va dans le dossier de cet ordinateur,
     // et c'est dit une fois (sinon les erreurs causées par le retrait se perdraient sans un mot).
     let local = essai.is_none().then(crate::socle::dossier_local);
-    let attendre = !matches!(champs.genre, Genre::Plantage | Genre::Rattrapee);
-    let ecrit = ecrire_avec_repli(dossier, local.as_deref(), &entree, attendre);
-    if ecrit == Ecrit::Nulle && attendre {
-        static PREVENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !PREVENU.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            // Ne pas relancer le journal pour son propre refus, ni recopier le détail de l'erreur.
-            let _ = writeln!(
-                std::io::stderr(),
-                "{}",
-                crate::tr!(
-                    "  ⚠ Une entrée du journal des erreurs n’a pas pu être enregistrée. Le journal est incomplet.",
-                    "  ⚠ An error log entry could not be saved. The log is incomplete."
-                )
-            );
-        }
-    }
+    let ecrit = ecrire_et_prevenir(
+        dossier,
+        local.as_deref(),
+        &entree,
+        champs.genre,
+        &PREVENU,
+        std::io::stderr(),
+    );
     if ecrit == Ecrit::Repli {
         static DIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !DIT.swap(true, std::sync::atomic::Ordering::Relaxed)
@@ -1294,6 +1287,32 @@ enum Ecrit {
     Ici,
     Repli,
     Nulle,
+}
+
+/// Un journal de secours reste un succès. Une perte ordinaire est signalée
+/// une seule fois, sans recopier l'entrée ni rappeler le journal.
+fn ecrire_et_prevenir(
+    dossier: &std::path::Path,
+    local: Option<&std::path::Path>,
+    entree: &str,
+    genre: Genre,
+    prevenu: &std::sync::atomic::AtomicBool,
+    mut sortie: impl Write,
+) -> Ecrit {
+    let attendre = !matches!(genre, Genre::Plantage | Genre::Rattrapee);
+    let ecrit = ecrire_avec_repli(dossier, local, entree, attendre);
+    if ecrit == Ecrit::Nulle && attendre && !prevenu.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        // Ne pas relancer le journal pour son propre refus, ni recopier le détail de l'erreur.
+        let _ = writeln!(
+            sortie,
+            "{}",
+            crate::tr!(
+                "  ⚠ Une entrée du journal des erreurs n’a pas pu être enregistrée. Le journal est incomplet.",
+                "  ⚠ An error log entry could not be saved. The log is incomplete."
+            )
+        );
+    }
+    ecrit
 }
 
 /// Ajoute `entree` au journal de `dossier`, sinon (écriture impossible) à celui de `local` s'il est un autre dossier.
@@ -1497,6 +1516,37 @@ fn lieu_de(l: &std::panic::Location<'_>) -> Option<Lieu> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn journal_perte_signalee_une_fois() {
+        let d = crate::essais::temporaire().join("journal-perte");
+        let cle = d.join("retiree");
+        let local = d.join("ici");
+        std::fs::create_dir_all(&local).unwrap();
+        let prevenu = std::sync::atomic::AtomicBool::new(false);
+        let mut avis = Vec::new();
+        let ecrire = |genre, repli, sortie: &mut Vec<u8>| {
+            ecrire_et_prevenir(&cle, repli, "detail-fictif-prive\n", genre, &prevenu, sortie)
+        };
+        for genre in [Genre::Plantage, Genre::Rattrapee] {
+            assert_eq!(ecrire(genre, None, &mut avis), Ecrit::Nulle);
+        }
+        assert_eq!(ecrire(Genre::Erreur, Some(&local), &mut avis), Ecrit::Repli);
+        assert_eq!(
+            std::fs::read_to_string(local.join(FICHIER)).unwrap(),
+            "detail-fictif-prive\n"
+        );
+        assert_eq!(avis, b"");
+        assert_eq!(ecrire(Genre::Erreur, None, &mut avis), Ecrit::Nulle);
+        let texte = std::str::from_utf8(&avis).unwrap();
+        assert_eq!(texte.lines().count(), 1);
+        assert!(texte.contains(crate::tr!("Le journal est incomplet.", "The log is incomplete.")));
+        assert!(!texte.contains("detail-fictif-prive"));
+        avis.clear();
+        assert_eq!(ecrire(Genre::Erreur, None, &mut avis), Ecrit::Nulle);
+        assert_eq!(avis, b"");
+        std::fs::remove_dir_all(d).unwrap();
+    }
 
     #[test]
     fn journal_occupe_et_repli() {
