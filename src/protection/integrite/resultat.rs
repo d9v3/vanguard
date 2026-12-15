@@ -266,7 +266,8 @@ fn juger_selon(
             "Vérifiez les droits des fichiers ou dossiers devenus illisibles. Leur contenu ne peut plus être comparé.",
             "Check access to files or folders that became unreadable. Their contents can no longer be compared."
         )));
-    } else if !e.vide() {
+    }
+    if !e.vide() {
         // La phrase d'ensemble, du même cas que le bilan et « vanguard integrite » (`super::ensemble`).
         let dont = super::dont_nouvellement_suivis(&e)
             .map_or_default(|d| trf!("{} changement(s), {d}", "{} change(s), {d}", e.total()));
@@ -645,6 +646,16 @@ mod tests {
         assert_eq!(r.verdict(), "probleme");
         assert!(!r.constats.iter().any(|c| c.message.contains("D/a")));
         assert!(r.constats.iter().any(|c| c.message.contains("D2/b")));
+        let avis = |debut: &str| {
+            r.constats
+                .iter()
+                .any(|c| c.niveau == Some(Niveau::Info) && c.message.starts_with(debut))
+        };
+        assert!(avis(tr!("Vérifiez les droits", "Check access")));
+        assert!(avis(tr!(
+            "Les changements sans explication",
+            "The changes with no explanation"
+        )));
     }
 
     #[test]
