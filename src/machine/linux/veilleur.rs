@@ -2069,16 +2069,6 @@ impl Debit {
         {
             return Decision::Repete;
         }
-        if self.deja.len() >= DEJA_MAX && !self.deja.contains_key(cle) {
-            self.deja
-                .retain(|_, &mut quand| maintenant.saturating_sub(quand) < REDIRE_APRES);
-            if self.deja.len() >= DEJA_MAX
-                && let Some(plus_vieille) = self.deja.iter().min_by_key(|(_, q)| **q).map(|(c, _)| c.clone())
-            {
-                self.deja.remove(&plus_vieille);
-            }
-        }
-        self.deja.insert(cle.to_string(), maintenant);
         self.journal.retain(|&q| maintenant.saturating_sub(q) < 24 * 3600);
         let derniere_heure = self
             .journal
@@ -2089,6 +2079,18 @@ impl Debit {
             self.tues = self.tues.saturating_add(1);
             return Decision::Taire;
         }
+        // Une alerte tue n'a livré que son compte au résumé. Elle reste admissible dès la
+        // prochaine place au journal et ne chasse pas une alerte réellement notée.
+        if self.deja.len() >= DEJA_MAX && !self.deja.contains_key(cle) {
+            self.deja
+                .retain(|_, &mut quand| maintenant.saturating_sub(quand) < REDIRE_APRES);
+            if self.deja.len() >= DEJA_MAX
+                && let Some(plus_vieille) = self.deja.iter().min_by_key(|(_, q)| **q).map(|(c, _)| c.clone())
+            {
+                self.deja.remove(&plus_vieille);
+            }
+        }
+        self.deja.insert(cle.to_string(), maintenant);
         self.journal.push_back(maintenant);
         self.notifications
             .retain(|&q| maintenant.saturating_sub(q) < TRANCHE_NOTIFICATIONS);
@@ -6445,6 +6447,53 @@ mod tests {
         // Compteurs remis à zéro (temps réel redémarré) : le compte repart de là, sans soustraction qui déborde.
         assert_eq!(h.tour(&releve(2, 0, 0, 0), t0 + 11_000), None);
         assert_eq!(h.tour(&releve(7, 0, 0, 0), t0 + 14_400), Some(5));
+    }
+
+    #[test]
+    fn quota_heure_ne_compte_pas_un_detail_tu_comme_note() {
+        let mut d = Debit::default();
+        for i in 0..JOURNAL_PAR_HEURE {
+            assert!(matches!(d.decider(&format!("h{i}"), false, 0), Decision::Noter { .. }));
+        }
+        assert_eq!(d.decider("urgence", true, 1), Decision::Taire);
+        assert_eq!(d.resume(1), Some(1));
+        assert_eq!(d.decider("h0", true, 3599), Decision::Repete);
+        assert_eq!(d.decider("urgence", true, 3599), Decision::Taire);
+        assert_eq!(d.decider("urgence", true, 3600), Decision::Noter { notifier: true });
+        assert_eq!(d.decider("urgence", true, 3601), Decision::Repete);
+        assert_eq!(d.resume(3601), Some(1));
+    }
+
+    #[test]
+    fn quota_jour_relache_le_detail_au_premier_creneau() {
+        let mut d = Debit::default();
+        for i in 0..JOURNAL_PAR_JOUR {
+            let heure = if i < JOURNAL_PAR_HEURE { 0 } else { 3600 };
+            assert_eq!(
+                d.decider(&format!("j{i}"), false, heure),
+                Decision::Noter { notifier: false }
+            );
+        }
+        assert_eq!(d.decider("apres", false, 86_399), Decision::Taire);
+        assert_eq!(d.decider("apres", false, 86_400), Decision::Noter { notifier: false });
+        assert_eq!(d.decider("apres", true, 86_401), Decision::Repete);
+    }
+
+    #[test]
+    fn quota_rafale_preserve_les_alertes_notees() {
+        let mut d = Debit::default();
+        for i in 0..JOURNAL_PAR_HEURE {
+            assert!(matches!(
+                d.decider(&format!("initiale{i}"), false, 0),
+                Decision::Noter { .. }
+            ));
+        }
+        for i in 0..(DEJA_MAX + 10) {
+            assert_eq!(d.decider(&format!("rafale{i}"), true, 12), Decision::Taire);
+        }
+        assert_eq!(d.deja.len(), JOURNAL_PAR_HEURE);
+        assert_eq!(d.decider("initiale0", true, 3601), Decision::Repete);
+        assert_eq!(d.decider("rafale0", true, 3601), Decision::Noter { notifier: true });
     }
 
     #[test]
