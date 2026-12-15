@@ -78,13 +78,14 @@ impl Triage {
     /// La ligne de comptes lue par la veille : des nombres seulement.
     pub(crate) fn ligne(&self) -> String {
         format!(
-            "nouvelles={} file={} hors-file={} trop={} refusees={} relu={}",
+            "nouvelles={} file={} hors-file={} trop={} refusees={} relu={} non-enregistrees={}",
             self.nouvelles,
             self.file.len(),
             self.hors_file,
             u8::from(self.trop),
             self.refusees,
-            u8::from(self.relu)
+            u8::from(self.relu),
+            self.non_enregistrees
         )
     }
 }
@@ -399,7 +400,7 @@ pub(crate) fn executer(d: &Demande<'_>) -> Result<Triage, Echec> {
                 .saturating_add(s.causes.len().saturating_sub(super::CAUSES_MAX));
         }
     }
-    t.refusees = refusees.saturating_add(t.non_enregistrees);
+    t.refusees = refusees;
     t.relu = relu;
     let cr = CompteRendu {
         causes: t.file.clone(),
@@ -810,7 +811,8 @@ mod tests {
         let t = b.nuit();
         let [c] = t.file.as_slice() else { panic!("{t:?}") };
         assert_eq!(c.versions, vec![Version::new("0.87.1").unwrap()]);
-        assert_eq!(t.refusees, 1);
+        assert_eq!((t.refusees, t.non_enregistrees), (1, 0));
+        assert!(t.ligne().ends_with("refusees=1 relu=0 non-enregistrees=0"));
     }
 
     /// Plus de 50 causes nouvelles : aucune file, et l'état n'avance pas.
@@ -825,6 +827,7 @@ mod tests {
         for _ in 0..2 {
             let t = b.nuit();
             assert!(t.trop && t.file.is_empty() && t.nouvelles == 60, "{t:?}");
+            assert!(t.ligne().ends_with("trop=1 refusees=0 relu=0 non-enregistrees=0"));
             let ecrit = CompteRendu::lire(&std::fs::read(&b.sortie).unwrap()).unwrap();
             assert_eq!(ecrit.causes.len(), 0);
         }
@@ -896,7 +899,14 @@ mod tests {
         assert_eq!(causes.len(), 1000);
         Banc::ajouter(&b.ici, &entree("0.87.1", "Arch Linux 6.17", &plantage()));
         let t = b.nuit();
-        assert_eq!((t.refusees, t.nouvelles), (1, 1));
+        assert_eq!((t.refusees, t.non_enregistrees, t.nouvelles), (0, 1, 1));
+        assert!(t.ligne().ends_with("refusees=0 relu=0 non-enregistrees=1"));
+        assert_eq!(std::fs::read(&b.etat).unwrap(), plein);
+        // Un vrai refus arrive en plus, sans faire avancer la position.
+        Banc::ajouter(&b.ici, &entree("999.999.999", "Arch Linux 6.17", &wmi()));
+        let t = b.nuit();
+        assert_eq!((t.refusees, t.non_enregistrees, t.nouvelles), (1, 1, 1));
+        assert!(t.ligne().ends_with("refusees=1 relu=0 non-enregistrees=1"));
         assert!(
             std::fs::read(&b.etat).unwrap() == plein,
             "le curseur aurait perdu une cause"
@@ -904,14 +914,16 @@ mod tests {
         // Dès qu'une place se libère, la même suite est traitée et le suivi avance une seule fois.
         std::fs::write(&b.traitees, signature(&causes[0])).unwrap();
         let t = b.nuit();
-        assert_eq!((t.refusees, t.nouvelles), (0, 1));
+        assert_eq!((t.refusees, t.non_enregistrees, t.nouvelles), (1, 0, 1));
+        assert!(t.ligne().ends_with("refusees=1 relu=0 non-enregistrees=0"));
         let suivi = lire_etat(&std::fs::read(&b.etat).unwrap())
             .unwrap()
             .cet_ordinateur
             .unwrap();
         assert_eq!(suivi.position, std::fs::metadata(&b.ici).unwrap().len());
         assert!(suivi.causes.iter().any(|c| c.genre == Genre::Plantage && c.compte == 1));
-        assert_eq!(b.nuit().nouvelles, 0);
+        let suite = b.nuit();
+        assert_eq!((suite.refusees, suite.non_enregistrees, suite.nouvelles), (0, 0, 0));
     }
 
     /// Un état forgé ou illisible : tout est relu, rien n'est doublé ; un journal qui est un lien est refusé.

@@ -763,13 +763,13 @@ fn demarrage(empreintes: Option<&'static Empreintes>, os: Os, t: &mut Trouvees) 
     pilotes(t);
 }
 
-/// Un même fichier peut avoir fait l'objet de plusieurs tentatives sans résultat.
+/// Plusieurs demandes sans résultat peuvent concerner le même fichier, même avant le calcul.
 fn non_haches(fichiers: &mut Fichiers, t: &mut Trouvees) {
     let n = fichiers.prendre_non_haches();
     if n > 0 {
         t.non_verifie.push(trf!(
-            "{n} tentative(s) de hachage sans résultat. Empreinte non vérifiée.",
-            "{n} hashing attempt(s) returned no result. Fingerprint not checked."
+            "{n} demande(s) d’empreinte sans résultat. Empreinte non vérifiée.",
+            "{n} fingerprint request(s) returned no result. Fingerprint not checked."
         ));
     }
 }
@@ -1002,6 +1002,11 @@ mod tests {
 
     #[test]
     fn hachages_sans_resultat_dits_une_fois() {
+        crate::langue::en_francais(verifier_demandes);
+        crate::langue::en_anglais(verifier_demandes);
+    }
+
+    fn verifier_demandes() {
         let d = crate::essais::Jetable::nouveau("menaces-empreinte");
         let absent = d.join("absent");
         let mut fichiers = Fichiers::pour_essai(Vec::new());
@@ -1014,7 +1019,10 @@ mod tests {
         assert_eq!(t.non_verifie.len(), 1);
         let message = &t.non_verifie[0];
         assert!(
-            message.starts_with("2 ") && message.contains(tr!("non vérifiée", "not checked")),
+            message.contains(tr!(
+                "2 demande(s) d’empreinte sans résultat",
+                "2 fingerprint request(s) returned no result"
+            )) && message.contains(tr!("non vérifiée", "not checked")),
             "{message}"
         );
         assert!(t.menaces.is_empty());
