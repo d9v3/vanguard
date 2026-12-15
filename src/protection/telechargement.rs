@@ -994,7 +994,7 @@ fn juger(moteur: &'static str, examen: &Examen, v: &mut Verification) {
 }
 
 /// Le texte et la couleur du verdict sont décidés ensemble.
-fn verdict_de(v: &Verification) -> (String, &'static str) {
+fn verdict_de(v: &Verification) -> (String, Style) {
     let Verification {
         pire, detecte, releve, ..
     } = v;

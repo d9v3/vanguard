@@ -235,7 +235,7 @@ pub(super) fn juger(r: &Releve) -> (Option<Niveau>, String) {
     (pire, texte)
 }
 
-fn style_verdict(r: &Releve, pire: Option<Niveau>) -> &'static str {
+fn style_verdict(r: &Releve, pire: Option<Niveau>) -> Style {
     match pire {
         Some(n) => couleur(n.max(Niveau::Moyen)),
         None if r.verifies > 0 && r.non_verifies.is_empty() => VERT,

@@ -6543,7 +6543,7 @@ mod tests {
     }
 
     /// Attend (2 s au plus) que `pid` ait un descendant qui tourne un autre programme que lui.
-    fn attendre_enfant(pid: u32) {
+    fn attendre_autre_programme(pid: u32) {
         let lui = crate::socle::processus::programme(pid);
         for _ in 0..200 {
             if veille::lignee_de(pid)
@@ -6577,7 +6577,7 @@ mod tests {
         let script = d.join("voulu.sh");
         std::fs::write(&script, format!("{} 30 &\nwait\n", sleep.display())).unwrap();
         let racine = tourne(sh, &[&script]);
-        attendre_enfant(racine.0.id());
+        attendre_autre_programme(racine.0.id());
         let cle = cle_rancon(racine.0.id());
         declarer_rancon(&cle);
         assert!(crate::protection::normales::est_normale(&cle), "{cle}");
@@ -6611,7 +6611,7 @@ mod tests {
         std::fs::write(&script, format!("{} 30 &\nwait\n", sleep.display())).unwrap();
         let racine = tourne(sh, &[&script]);
         let pid = racine.0.id();
-        attendre_enfant(pid);
+        attendre_autre_programme(pid);
         declarer_rancon(&cle_rancon(pid));
         let cle = format!(
             "veilleur|rancongiciel|{}",
@@ -6954,7 +6954,7 @@ mod tests {
         std::fs::write(&script, format!("{} 30 &\nwait\n", sleep.display())).unwrap();
         let racine = tourne(sh, &[&script]);
         let pid = racine.0.id();
-        attendre_enfant(pid);
+        attendre_autre_programme(pid);
         let maintenant = Instant::now();
         let cle = cle_rancon(pid);
         declarer_rancon(&cle);

@@ -1483,7 +1483,7 @@ fn signaler_dans(dossier: &Path, reference: &Etat, (actuel, illisibles): Lecture
     a_dire_selon(nouveaux, &e, &tous)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 fn a_dire(nouveaux: Vec<String>, e: &Ecarts) -> Option<(String, String)> {
     a_dire_selon(nouveaux, e, &Etat::new())
 }
@@ -1493,7 +1493,7 @@ fn a_dire(nouveaux: Vec<String>, e: &Ecarts) -> Option<(String, String)> {
 /// jamais comparés, ils ne sont pas annoncés « modifiés » et ne font pas passer un vrai changement de sudoers dans
 /// « et N autres ». Le titre le dit quand il y en a.
 fn a_dire_selon(nouveaux: Vec<String>, e: &Ecarts, tous: &Etat) -> Option<(String, String)> {
-    let partiel = nouveaux.iter().any(|f| {
+    let lecture_a_verifier = nouveaux.iter().any(|f| {
         tous.get(f)
             .is_some_and(|h| h == "illisible" || h.starts_with("methode:"))
     });
@@ -1538,7 +1538,7 @@ fn a_dire_selon(nouveaux: Vec<String>, e: &Ecarts, tous: &Etat) -> Option<(Strin
             )
         });
     }
-    let titre = if partiel {
+    let titre = if lecture_a_verifier {
         tr!(
             "Vanguard : lecture des fichiers critiques à vérifier",
             "Vanguard: check critical file access"
@@ -4805,7 +4805,7 @@ mod tests {
             let meta: Etat = [("service".into(), h.into())].into();
             let perte = comparer(&contenu, &meta);
             assert_eq!(perte.pertes, ["service"]);
-            assert!(perte.modifies.is_empty());
+            assert_eq!(perte.modifies, Vec::<String>::new());
             assert_eq!(en_direct(Some("b3:aa"), Some(h), false, false), EnDirect::NonComparable);
             let retour = comparer(&meta, &contenu);
             let direct = en_direct(Some(h), Some("b3:aa"), false, false);
@@ -4815,7 +4815,7 @@ mod tests {
                 assert_eq!(direct, EnDirect::NonComparable);
             } else {
                 assert_eq!(retour.modifies, ["service"]);
-                assert!(retour.retours.is_empty());
+                assert_eq!(retour.retours, Vec::<String>::new());
                 assert_eq!(direct, EnDirect::Notifier(tr!("modifié", "modified")));
             }
             assert!(!peut_enregistrer(&Reference::Valable(contenu.clone()), &(meta, vec![])));
@@ -4903,7 +4903,7 @@ mod tests {
         assert!(erreurs.is_empty() && avant.len() == 1);
         std::fs::remove_file(&cible).unwrap();
         let (apres, trous) = relever(&cibles);
-        assert!(trous.is_empty());
+        assert_eq!(trous, Vec::<String>::new());
         let nom = lien.display().to_string();
         assert_eq!(apres[&nom], format!("lien:{}", cible.display()));
         let e = comparer_lecture(&avant, &apres, &trous);

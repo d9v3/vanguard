@@ -1077,12 +1077,13 @@ fn illisible_prouve(chemin: &Path) -> bool {
     }
 }
 
-/// `lire_dans`, et si les sceaux attendaient ce fichier (`attendu`).
+/// `lire_dans`, et si les sceaux attendaient ce fichier (`attendu`). Sans verrou ni sceaux à jour, rien n'est prouvé :
+/// illisible, dit comme un doute.
 pub(crate) fn lire_dans_attendu(dossier: &Path, nom: &str) -> (Lecture, bool) {
     let deja = deja_scelle(dossier);
     let (_verrou, ecrire) = match verrou_lecture(dossier, true) {
         Ok(prise) => prise,
-        Err(e) => return Lecture::Illisible(e.to_string()),
+        Err(e) => return (Lecture::Illisible(e.to_string()), false),
     };
     let sceaux = match registre(dossier) {
         Ok(Some(r)) => {
@@ -1097,7 +1098,7 @@ pub(crate) fn lire_dans_attendu(dossier: &Path, nom: &str) -> (Lecture, bool) {
     };
     let sceaux = match sceaux {
         Ok(s) => s,
-        Err(e) => return Lecture::Illisible(e.to_string()),
+        Err(e) => return (Lecture::Illisible(e.to_string()), false),
     };
     let chemin = dossier.join(nom);
     let lu = contenu_attendu(&chemin, attendu(nom, sceaux.as_ref()));
@@ -1242,7 +1243,7 @@ pub(crate) fn lire_sans_ecrire_attendu(dossier: &Path, nom: &str) -> (Lecture, b
     let _verrou = if deja || existe {
         match verrou_lecture(dossier, false) {
             Ok((v, _)) => v,
-            Err(e) => return Lecture::Illisible(e.to_string()),
+            Err(e) => return (Lecture::Illisible(e.to_string()), false),
         }
     } else {
         None
@@ -1254,7 +1255,7 @@ pub(crate) fn lire_sans_ecrire_attendu(dossier: &Path, nom: &str) -> (Lecture, b
     };
     let sceaux = match sceaux {
         Ok(s) => s,
-        Err(e) => return Lecture::Illisible(e.to_string()),
+        Err(e) => return (Lecture::Illisible(e.to_string()), false),
     };
     let chemin = dossier.join(nom);
     let attendu = attendu(nom, sceaux.as_ref());
