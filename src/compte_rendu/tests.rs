@@ -266,6 +266,125 @@ fn fusion() {
     assert_eq!(c.provenance, Provenance::CetOrdinateur);
 }
 
+#[test]
+fn les_champs_obligatoires_peuvent_etre_nuls_mais_pas_absents() {
+    let mut cr = CompteRendu::nouveau(Source::Journal);
+    cr.ajouter(Cause::nouvelle(
+        Genre::Plantage,
+        None,
+        None,
+        None,
+        None,
+        v("0.89.1"),
+        Famille::Linux,
+        Provenance::Cle,
+        j("2026-11-01"),
+    ));
+    let complet = serde_json::to_value(&cr).unwrap();
+    let lire = |v: &serde_json::Value| CompteRendu::lire(&serde_json::to_vec(v).unwrap());
+    assert_eq!(lire(&complet).unwrap(), cr);
+    // Une cause avec ses champs nuls au départ : sa clé reste juste après chaque omission.
+    let mut acceptes = Vec::new();
+    for nom in ["base_git", "regle", "contexte", "lieu", "code", "reproduction"] {
+        let mut incomplet = complet.clone();
+        let objet = if nom == "base_git" {
+            &mut incomplet
+        } else {
+            &mut incomplet["causes"][0]
+        };
+        assert_eq!(
+            objet.as_object_mut().unwrap().remove(nom),
+            Some(serde_json::Value::Null)
+        );
+        if lire(&incomplet).is_ok() {
+            acceptes.push(nom);
+        }
+    }
+    assert_eq!(acceptes, Vec::<&str>::new());
+}
+
+#[test]
+fn rapport_et_causes_exigent_des_champs_nommes() {
+    let rapport = exemple();
+    let bon = serde_json::to_value(&rapport).unwrap();
+    let lire = |v: &serde_json::Value| CompteRendu::lire(&serde_json::to_vec(v).unwrap());
+    assert_eq!(lire(&bon).unwrap(), rapport);
+    let schema: serde_json::Value = serde_json::from_str(SCHEMA_VEILLE).unwrap();
+    let mut acceptes = Vec::new();
+    for (chemin, type_lu) in [("", &schema), ("/causes/0", &schema["$defs"]["cause"])] {
+        let objet = bon.pointer(chemin).unwrap().as_object().unwrap();
+        let cles = type_lu["required"].as_array().unwrap();
+        assert_eq!(cles.len(), objet.len());
+        let valeurs = cles.iter().map(|k| objet[k.as_str().unwrap()].clone()).collect();
+        let mut tableau = bon.clone();
+        *tableau.pointer_mut(chemin).unwrap() = serde_json::Value::Array(valeurs);
+        if lire(&tableau).is_ok() {
+            acceptes.push(chemin);
+        }
+    }
+    assert!(acceptes.is_empty(), "{acceptes:?}");
+}
+
+#[test]
+fn rapport_refuse_les_cles_repetees_et_le_contenu_apres() {
+    let rapport = exemple();
+    let bon = serde_json::to_string(&rapport).unwrap();
+    for champ in ["schema", "compte"] {
+        let cle = format!(r#""{champ}":1"#);
+        let double = bon.replacen(&cle, &format!("{cle},{cle}"), 1);
+        assert_ne!(double, bon);
+        assert!(CompteRendu::lire(double.as_bytes()).is_err());
+    }
+    assert!(CompteRendu::lire(format!("{bon} {{}}").as_bytes()).is_err());
+}
+
+#[test]
+fn une_version_avec_des_zeros_ne_compte_qu_une_fois() {
+    let mut c = exemple();
+    let mut autre = c.causes[0].clone();
+    autre.versions = vec![v("0.089.01")];
+    c.ajouter(autre);
+    assert_eq!(c.causes[0].compte, 2);
+    assert_eq!(c.causes[0].versions, [v("0.89.1")]);
+    assert_eq!(CompteRendu::lire(c.json().as_bytes()).unwrap(), c);
+}
+
+#[test]
+fn des_versions_uniques_en_ordre_numerique() {
+    let mut c = exemple();
+    c.causes[0].versions = vec![v("0.9.0"), v("0.10.0")];
+    assert_eq!(CompteRendu::lire(c.json().as_bytes()).unwrap(), c);
+    c.causes[0].versions.reverse();
+    assert!(CompteRendu::lire(c.json().as_bytes()).is_err());
+    c.causes[0].versions = vec![v("0.10.0"), v("0.10.0")];
+    assert!(CompteRendu::lire(c.json().as_bytes()).is_err());
+}
+
+#[test]
+fn des_familles_uniques_dans_l_ordre_du_programme() {
+    let mut c = exemple();
+    c.causes[0].systemes = vec![Famille::Windows, Famille::Linux];
+    assert_eq!(CompteRendu::lire(c.json().as_bytes()).unwrap(), c);
+    c.causes[0].systemes.reverse();
+    assert!(CompteRendu::lire(c.json().as_bytes()).is_err());
+    c.causes[0].systemes = vec![Famille::Linux, Famille::Linux];
+    assert!(CompteRendu::lire(c.json().as_bytes()).is_err());
+}
+
+#[test]
+fn le_suivi_ne_gagne_pas_de_points_en_repetant_une_version() {
+    let c = exemple().causes.remove(0);
+    let mut etat = serde_json::json!({
+        "schema": 1,
+        "cet_ordinateur": null,
+        "cle": { "position": 1, "debut_octets": 1, "debut": c.cle, "causes": [c] }
+    });
+    let relire = |v: &serde_json::Value| triage::lire_etat(&serde_json::to_vec(v).unwrap());
+    assert!(relire(&etat).is_some());
+    etat["cle"]["causes"][0]["versions"] = serde_json::json!(["0.89.1", "0.89.1"]);
+    assert!(relire(&etat).is_none());
+}
+
 /// La lecture refuse un champ inconnu, un champ hors motif, une clé qui ne suit pas les champs, un autre schéma ;
 /// le message ne reprend jamais ce qui vient du fichier.
 #[test]
@@ -290,6 +409,91 @@ fn lecture_refuse() {
         let err = CompteRendu::lire(e.as_bytes()).expect_err(&format!("essai {i} accepté"));
         assert!(!err.to_string().contains("Ignore"), "{err}");
     }
+}
+
+#[cfg(feature = "reception")]
+#[test]
+fn une_sortie_ambigue_reste_a_sa_place() {
+    let d = crate::essais::Jetable::nouveau("sortie-ambigue");
+    let chemin = d.join("sortie.json");
+    let bon = r#"{"schema":1,"jour":"2026-11-02","resume":{"versions":[],"quota":0},"signaux":[]}"#;
+    for (avant, apres) in [
+        (r#""schema":1"#, r#""schema":2,"schema":1"#),
+        (r#""quota":0"#, r#""quota":1,"quota":0"#),
+        (r#"{"versions":[],"quota":0}"#, "[[],0]"),
+        (r#""signaux":[]"#, r#""signaux":[],"autre":0"#),
+    ] {
+        let ambigu = bon.replace(avant, apres);
+        assert_ne!(ambigu, bon);
+        std::fs::write(&chemin, &ambigu).unwrap();
+        assert!(ecarter_anciens_signaux(&chemin).is_err());
+        assert_eq!(std::fs::read(&chemin).unwrap(), ambigu.as_bytes());
+    }
+    std::fs::write(&chemin, bon).unwrap();
+    ecarter_anciens_signaux(&chemin).unwrap();
+    assert!(!chemin.exists());
+}
+
+#[cfg(feature = "reception")]
+fn ancienne_sortie(ligne_illisible: bool) {
+    let d = crate::essais::Jetable::nouveau("ancienne-sortie");
+    let dossier = d.join("envois");
+    let etat = d.join("etat");
+    let refs = d.join("references");
+    let arbre = refs.join("0.89.1");
+    let signaux = d.join("signaux.json");
+    std::fs::create_dir_all(&arbre).unwrap();
+    std::fs::create_dir_all(&dossier).unwrap();
+    std::fs::write(refs.join("versions.tsv"), "0.89.1\t2026-10-20\n").unwrap();
+    std::fs::write(arbre.join("regles.txt"), "LNX-MAJ-001\n").unwrap();
+    std::fs::write(arbre.join("outils.txt"), "bilan\n").unwrap();
+    std::fs::write(arbre.join("fichiers.txt"), "src/main.rs\n").unwrap();
+    let sortie = flotte::signaux::Sortie {
+        signaux: &signaux,
+        tickets: None,
+        noms: None,
+        arbre: None,
+    };
+    let nuit = |jour| flotte_lancee(&dossier, &refs, Some(&etat), Some(jour), Some(&sortie));
+    let fichier = dossier.join("2026-11-02.jsonl");
+    assert_eq!(nuit("2026-11-01"), 0);
+    let precedent = std::fs::read(&signaux).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&precedent).unwrap()["jour"],
+        "2026-11-01"
+    );
+    if ligne_illisible {
+        std::fs::write(&fichier, b"{\n").unwrap();
+    } else {
+        std::fs::create_dir(&fichier).unwrap();
+    }
+    assert_eq!(nuit("2026-11-02"), 1);
+    assert!(
+        !signaux.exists(),
+        "les signaux de la veille sont restés à la place de ceux du jour"
+    );
+    assert!(
+        std::fs::read_dir(&d).unwrap().any(|e| {
+            let p = e.unwrap().path();
+            p.is_file() && std::fs::read(p).unwrap() == precedent
+        }),
+        "l'ancien rapport doit rester récupérable"
+    );
+    std::fs::write(&signaux, b"autre fichier").unwrap();
+    assert_eq!(nuit("2026-11-02"), 1);
+    assert_eq!(std::fs::read(&signaux).unwrap(), b"autre fichier");
+}
+
+#[cfg(feature = "reception")]
+#[test]
+fn une_ligne_illisible_fait_echouer_la_flotte() {
+    ancienne_sortie(true);
+}
+
+#[cfg(feature = "reception")]
+#[test]
+fn un_etat_retenu_ne_laisse_pas_les_signaux_de_la_veille() {
+    ancienne_sortie(false);
 }
 
 /// Le Markdown se dérive du JSON relu, un tableau par cause, sans caractère que le Markdown interprète hors des
