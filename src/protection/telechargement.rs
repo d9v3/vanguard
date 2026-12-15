@@ -64,50 +64,69 @@ const DOCUMENTS: &[&str] = &[
     "gif", "bmp", "webp", "heic", "mp3", "mp4", "avi", "mkv", "mov", "wav",
 ];
 
-/// Une empreinte collée : la première suite de chiffres hexadécimaux d'une longueur connue, en ignorant un préfixe
-/// (« sha256: ») ou un nom de fichier (« 3a5f…  vanguard.iso »), ou une empreinte coupée en groupes.
-fn lire_empreinte(saisie: &str) -> Option<(Algo, String)> {
-    let trouvee = saisie
-        .split(|c: char| c.is_whitespace() || matches!(c, ':' | '=' | '*' | '(' | ')' | ',' | ';'))
-        .filter(|j| j.chars().all(|c| c.is_ascii_hexdigit()))
-        .find_map(|j| Algo::par_longueur(j.len()).map(|a| (a, j.to_ascii_lowercase())));
-    if trouvee.is_some() {
-        return trouvee;
-    }
-    let colle: String = saisie.chars().filter(|c| !c.is_whitespace()).collect();
-    if colle.chars().all(|c| c.is_ascii_hexdigit()) {
-        Algo::par_longueur(colle.len()).map(|a| (a, colle.to_ascii_lowercase()))
-    } else {
-        None
-    }
+fn empreinte_hex(champ: &str) -> Option<(Algo, String)> {
+    let algo = Algo::par_longueur(champ.len())?;
+    champ
+        .bytes()
+        .all(|c| c.is_ascii_hexdigit())
+        .then(|| (algo, champ.to_ascii_lowercase()))
 }
 
-/// L'empreinte d'un fichier dans une liste d'empreintes : lignes « empreinte  nom », « empreinte *nom »,
-/// « SHA256 (nom) = empreinte », ou une empreinte seule si `seule_permise` (fichier « `<nom>.sha256` » d'un seul
-/// fichier ; dans une liste commune, une empreinte sans nom peut être celle de n'importe quel fichier du dossier).
+/// Une empreinte groupée peut contenir deux moitiés longues comme des MD5.
+/// Les deux espaces d'une liste d'empreintes séparent plutôt le nom du fichier.
+fn lire_empreinte(saisie: &str) -> Option<(Algo, String)> {
+    let saisie = saisie.trim();
+    if saisie.contains(' ')
+        && !saisie.contains("  ")
+        // Au maximum 128 chiffres avec un espace entre chacun.
+        && saisie.len() <= 255
+        && let Some(complete) = empreinte_hex(&saisie.replace(' ', ""))
+    {
+        return Some(complete);
+    }
+    saisie
+        .split(|c: char| c.is_whitespace() || matches!(c, ':' | '=' | '*' | '(' | ')' | ',' | ';'))
+        .find_map(empreinte_hex)
+        .or_else(|| empreinte_hex(&saisie.chars().filter(|c| !c.is_whitespace()).collect::<String>()))
+}
+
+/// Une ligne des outils GNU ou BSD. Le nom peut lui-même contenir des espaces,
+/// des parenthèses ou une suite de 64 chiffres hexadécimaux.
+fn entree_liste(ligne: &str) -> Option<(&str, (Algo, String))> {
+    let (champ, suite) = ligne.split_once([' ', '\t'])?;
+    if let Some(empreinte) = empreinte_hex(champ) {
+        let nom = suite.strip_prefix([' ', '*']).unwrap_or(suite);
+        return Some((nom, empreinte));
+    }
+    let (nom, empreinte) = suite.strip_prefix('(')?.rsplit_once(") = ")?;
+    let (algo, valeur) = empreinte_hex(empreinte.trim())?;
+    champ
+        .replace('-', "")
+        .eq_ignore_ascii_case(&algo.nom().replace('-', ""))
+        .then_some((nom, (algo, valeur)))
+}
+
+/// Une empreinte isolée est admise seulement à côté d'un fichier unique, jamais
+/// dans une liste commune. Un chemin doit finir par le nom en entier.
 fn chercher_dans_liste(texte: &str, nom: &str, seule_permise: bool) -> Option<(Algo, String)> {
-    let lignes: Vec<&str> = texte
+    let mut lignes = texte
         .lines()
-        .map(str::trim)
+        .map(str::trim_start)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .collect();
-    // Un nom peut contenir des espaces (« mon outil.zip ») : il est aussi cherché en fin de ligne, en entier.
-    let mentionne = |l: &str| {
-        l.split_whitespace()
-            .map(|j| j.trim_start_matches('*').trim_matches(['(', ')']))
-            .any(|j| j == nom || j.ends_with(&format!("/{nom}")))
-            || [" ", "*", "/"]
-                .iter()
-                .any(|avant| l.ends_with(&format!("{avant}{nom}")))
-            || l.contains(&format!("({nom})"))
-    };
-    if let Some(l) = lignes.iter().find(|l| mentionne(l)) {
-        return lire_empreinte(l);
+        .peekable();
+    let premiere = lignes.next()?;
+    if seule_permise
+        && lignes.peek().is_none()
+        && let Some(seule) = empreinte_hex(premiere.trim_end())
+    {
+        return Some(seule);
     }
-    match lignes[..] {
-        [seule] if seule_permise && !seule.contains(char::is_whitespace) => lire_empreinte(seule),
-        _ => None,
-    }
+    std::iter::once(premiere)
+        .chain(lignes)
+        .filter_map(entree_liste)
+        .find_map(|(chemin, empreinte)| {
+            (chemin == nom || chemin.rsplit_once('/').is_some_and(|(_, fin)| fin == nom)).then_some(empreinte)
+        })
 }
 
 /// L'empreinte publiée à côté du fichier, s'il y en a une : (sorte, empreinte, fichier où elle a été lue).
@@ -189,15 +208,12 @@ impl Ouvert {
     }
 
     /// Les premiers octets (au plus `n`), lus depuis le début.
-    fn debut(&mut self, n: usize) -> Vec<u8> {
+    fn debut(&mut self, n: usize) -> std::io::Result<Vec<u8>> {
         use std::io::{Read, Seek};
-        let mut octets = Vec::new();
-        if self.f.rewind().is_ok() {
-            let _ = (&mut self.f)
-                .take(u64::try_from(n).unwrap_or(0))
-                .read_to_end(&mut octets);
-        }
-        octets
+        self.f.rewind()?;
+        let mut octets = vec![0; n.min(usize::try_from(self.taille).unwrap_or(usize::MAX))];
+        self.f.read_exact(&mut octets)?;
+        Ok(octets)
     }
 
     /// Tout le fichier, depuis le début, par morceaux passés à `chaque`, borné à la taille annoncée.
@@ -623,6 +639,11 @@ impl Verification {
         }
     }
 
+    /// Une seule étape par examen effectué, quel que soit le nombre de réserves.
+    fn terminee(&mut self) {
+        self.releve.verifies = self.releve.verifies.saturating_add(1);
+    }
+
     /// Un signe : dit, relevé pour le résultat, et compté dans le pire s'il dépasse l'information.
     fn signe(&mut self, niveau: Niveau, texte: String) {
         self.dire(Some(niveau), &texte);
@@ -868,6 +889,7 @@ fn verifier_l_empreinte(ouvert: &mut Ouvert, attendue: Option<&(Algo, String, St
                     ),
                 );
             }
+            Err(_) if *algo == Algo::Sha256 => return,
             Err(e) => {
                 let texte = trf!(
                     "{} impossible à calculer : {e}",
@@ -876,8 +898,12 @@ fn verifier_l_empreinte(ouvert: &mut Ouvert, attendue: Option<&(Algo, String, St
                 );
                 v.dire(Some(Niveau::Moyen), &texte);
                 v.manque(tr!("l'empreinte", "the checksum"), texte);
+                return;
             }
         },
+    }
+    if sha256.is_ok() {
+        v.terminee();
     }
 }
 
@@ -887,9 +913,20 @@ fn verifier_le_nom(ouvert: &mut Ouvert, nom: &str, v: &mut Verification) {
         section(tr!("Nom et contenu", "Name and content"));
     }
     // Les premiers octets (au plus 4), lus dans le fichier déjà ouvert et vérifié.
-    let lu = ouvert.debut(4);
-    let signes = nature(nom, &lu);
-    if signes.is_empty() {
+    let debut = ouvert.debut(4);
+    match &debut {
+        Ok(_) => v.terminee(),
+        Err(e) => {
+            let texte = trf!(
+                "Début du fichier illisible ({e}).",
+                "Cannot read the beginning of the file ({e})."
+            );
+            v.dire(Some(Niveau::Moyen), &texte);
+            v.manque(tr!("le contenu", "the content"), texte);
+        }
+    }
+    let signes = nature(nom, debut.as_deref().unwrap_or_default());
+    if debut.is_ok() && signes.is_empty() {
         v.dire(
             None,
             tr!(
@@ -950,21 +987,18 @@ fn juger(moteur: &'static str, examen: &Examen, v: &mut Verification) {
         Examen::Impossible(raison) => {
             v.dire(niveau, &texte);
             v.manque(moteur, trf!("{moteur} : {raison}", "{moteur}: {raison}"));
+            return;
         }
     }
+    v.terminee();
 }
 
-/// Le verdict, en couleur, et ce qui n'a pas pu être vérifié.
-fn montrer_le_verdict(v: &Verification) {
+/// Le texte et la couleur du verdict sont décidés ensemble.
+fn verdict_de(v: &Verification) -> (String, &'static str) {
     let Verification {
-        pire,
-        incomplet,
-        detecte,
-        releve,
-        ..
+        pire, detecte, releve, ..
     } = v;
     let (pire, conforme, detecte) = (*pire, releve.conforme, *detecte);
-    println!();
     let verdict = if detecte {
         tr!(
             "Ne l'ouvrez pas : il contient un logiciel malveillant connu. Supprimez-le (ou laissez-le en quarantaine) et videz la corbeille.",
@@ -975,6 +1009,18 @@ fn montrer_le_verdict(v: &Verification) {
         tr!(
             "Ne l'ouvrez pas : ce fichier n'est pas ce qu'il prétend être, ou il a été modifié. Retéléchargez-le depuis le site officiel.",
             "Do not open it: this file is not what it claims to be, or it was modified. Download it again from the official site."
+        )
+        .to_string()
+    } else if pire == Some(Niveau::Moyen) {
+        tr!(
+            "Un signe suspect a été relevé. Vérifiez la provenance du fichier avant de l'ouvrir.",
+            "A suspicious sign was found. Check the source of the file before opening it."
+        )
+        .to_string()
+    } else if !releve.manques.is_empty() {
+        tr!(
+            "Vérification incomplète. Aucune détection dans les éléments examinés.",
+            "Incomplete check. No detection in the items examined."
         )
         .to_string()
     } else {
@@ -998,14 +1044,22 @@ fn montrer_le_verdict(v: &Verification) {
         t
     };
     let couleur_verdict = match pire {
-        Some(n) if n >= Niveau::Eleve => couleur(n),
-        _ if !incomplet.is_empty() => couleur(Niveau::Moyen),
+        Some(n) if n >= Niveau::Moyen => couleur(n),
+        _ if !releve.manques.is_empty() => couleur(Niveau::Moyen),
         _ => VERT,
     };
+    (verdict, couleur_verdict)
+}
+
+/// Le verdict, en couleur, et ce qui n'a pas pu être vérifié.
+fn montrer_le_verdict(v: &Verification) {
+    let Verification { incomplet, detecte, .. } = v;
+    let (verdict, couleur_verdict) = verdict_de(v);
+    println!();
     for l in envelopper(&verdict, LARGEUR - 2) {
         println!("  {couleur_verdict}{l}{RESET}");
     }
-    if !incomplet.is_empty() && !detecte {
+    if !incomplet.is_empty() && !*detecte {
         let quoi = resume(incomplet, 3, ", ");
         for l in envelopper(
             &trf!(
@@ -1033,7 +1087,10 @@ pub(crate) fn dossier_telechargements() -> Option<PathBuf> {
             ["Téléchargements", "Downloads"]
                 .iter()
                 .map(|n| maison.join(n))
-                .find(|d| d.is_dir())
+                .find(|d| match d.metadata() {
+                    Ok(m) => m.is_dir(),
+                    Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+                })
         })
     }
     #[cfg(windows)]
@@ -1170,43 +1227,80 @@ fn depuis_lu(lu: crate::sceau::Juge, maintenant: u64) -> Option<u64> {
 /// Pour la surveillance horaire : les programmes et fichiers déguisés arrivés dans Téléchargements depuis le passage
 /// précédent, à notifier. Rien n'est bloqué, déplacé ni ouvert ; le premier passage note seulement l'heure.
 pub fn nouveaux_a_signaler() -> Vec<(String, String)> {
-    let Some(dossier) = dossier_telechargements().filter(|d| d.is_dir()) else {
+    let Some(dossier) = dossier_telechargements() else {
         return Vec::new();
     };
+    if matches!(dossier.try_exists(), Ok(false)) {
+        return Vec::new();
+    }
     let maintenant = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let avant = depuis_lu(crate::sceau::juge(crate::sceau::TELECHARGEMENTS), maintenant);
-    let notes = avant.map_or_else(Vec::new, |depuis| {
-        let fichiers: Vec<(String, u64, Vec<u8>)> = std::fs::read_dir(&dossier)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                let meta = std::fs::symlink_metadata(e.path())
-                    .ok()
-                    .filter(std::fs::Metadata::is_file)?;
-                let arrivee = arrivee(&meta);
-                if arrivee <= depuis {
-                    return Some((e.file_name().to_string_lossy().into_owned(), arrivee, Vec::new()));
-                }
-                let mut debut = [0u8; 4];
-                let lus = std::fs::File::open(e.path())
-                    .and_then(|mut f| std::io::Read::read(&mut f, &mut debut))
-                    .unwrap_or(0);
-                Some((
-                    e.file_name().to_string_lossy().into_owned(),
-                    arrivee,
-                    debut.iter().take(lus).copied().collect(),
-                ))
-            })
-            .collect();
-        a_signaler(&fichiers, depuis)
-    });
-    if let Ok(texte) = serde_json::to_string(&EtatSurveillance { depuis: maintenant }) {
-        let _ = crate::sceau::ecrire(crate::sceau::TELECHARGEMENTS, texte);
+    nouveaux_dans(&dossier, &crate::socle::dossier_local(), maintenant)
+}
+
+fn nouveaux_dans(dossier: &Path, suivi: &Path, maintenant: u64) -> Vec<(String, String)> {
+    let avant = depuis_lu(
+        crate::sceau::juge_dans(suivi, crate::sceau::TELECHARGEMENTS),
+        maintenant,
+    );
+    let Ok(entrees) = std::fs::read_dir(dossier) else {
+        return vec![passage_incomplet()];
+    };
+    let mut fichiers = Vec::new();
+    let mut complet = true;
+    for entree in entrees {
+        let Ok(e) = entree else {
+            complet = false;
+            continue;
+        };
+        let Some(depuis) = avant else { continue };
+        let nom = e.file_name().to_string_lossy().into_owned();
+        if nom.starts_with('.') || en_cours(&nom) {
+            continue;
+        }
+        let chemin = e.path();
+        let Ok(meta) = std::fs::symlink_metadata(&chemin) else {
+            complet = false;
+            continue;
+        };
+        let quand = arrivee(&meta);
+        if !meta.is_file() || quand <= depuis {
+            continue;
+        }
+        // Même quand le début manque, le nom peut révéler un programme.
+        let debut = Ouvert::ouvrir(&chemin)
+            .and_then(|mut f| f.debut(4))
+            .unwrap_or_else(|_| {
+                complet = false;
+                Vec::new()
+            });
+        fichiers.push((nom, quand, debut));
+    }
+    let mut notes = avant.map_or_else(Vec::new, |depuis| a_signaler(&fichiers, depuis));
+    // En cas de refus, le prochain passage doit revoir les mêmes arrivées.
+    if !complet
+        || !serde_json::to_vec(&EtatSurveillance { depuis: maintenant })
+            .is_ok_and(|texte| crate::sceau::ecrire_dans(suivi, crate::sceau::TELECHARGEMENTS, &texte).is_ok())
+    {
+        notes.push(passage_incomplet());
     }
     notes
+}
+
+fn passage_incomplet() -> (String, String) {
+    (
+        tr!(
+            "Vanguard : suivi des téléchargements incomplet",
+            "Vanguard: incomplete download monitoring"
+        )
+        .to_string(),
+        tr!(
+            "Lecture du dossier ou enregistrement de la date incomplet. Vérifiez les téléchargements récents.",
+            "The folder could not be fully read or the date could not be saved. Check recent downloads."
+        )
+        .to_string(),
+    )
 }
 
 /// L'empreinte d'un fichier en hexadécimal minuscule, lu par morceaux : une image disque de plusieurs gigaoctets ne
@@ -1389,6 +1483,7 @@ mod tests {
     fn empreintes_comme_les_outils() {
         let f = crate::essais::temporaire().join(format!("vanguard-empreinte-outils-{}", std::process::id()));
         std::fs::write(&f, b"Vanguard\n\x00\xff".repeat(5000)).unwrap();
+        let mut absents = Vec::new();
         for (outil, algo) in [
             ("md5sum", Algo::Md5),
             ("sha1sum", Algo::Sha1),
@@ -1398,15 +1493,290 @@ mod tests {
             let Some(r) =
                 crate::commande::lancer(std::process::Command::new(outil).arg(&f), 30).filter(|r| r.code == Some(0))
             else {
+                absents.push(outil);
                 continue;
             };
             let dite = r.sortie.split_whitespace().next().unwrap_or_default().to_string();
             assert_eq!(lue(&f, algo).unwrap(), dite, "{outil}");
         }
         let _ = std::fs::remove_file(&f);
+        if !absents.is_empty() {
+            crate::essais::saute(&format!("comparaison indisponible avec {}", absents.join(", ")));
+        }
     }
 
     const SHA: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+
+    #[test]
+    fn noms_entiers_dans_la_liste() {
+        let autre = "0".repeat(64);
+        for liste in [
+            format!("{autre}  mon outil.zip\n{SHA}  outil.zip"),
+            format!("{autre} *mon outil.zip\n{SHA} *outil.zip"),
+            format!("SHA256 (mon outil.zip) = {autre}\nSHA256 (outil.zip) = {SHA}"),
+            format!("{autre}  outil.zip .sig\n{SHA}  ./dossier/outil.zip"),
+            format!("{autre}  outil.zip \n{SHA}  outil.zip"),
+            format!("{autre}  (outil.zip)\n{SHA}  outil.zip"),
+        ] {
+            assert_eq!(
+                chercher_dans_liste(&liste, "outil.zip", false),
+                Some((Algo::Sha256, SHA.into())),
+                "{liste:?}"
+            );
+        }
+        assert_eq!(
+            chercher_dans_liste(&format!("{autre}  mon outil.zip"), "outil.zip", true),
+            None
+        );
+        let nom = format!("dossier/{autre}/mon outil.zip");
+        assert_eq!(
+            chercher_dans_liste(&format!("SHA256 ({nom}) = {SHA}"), "mon outil.zip", false),
+            Some((Algo::Sha256, SHA.into()))
+        );
+        assert_eq!(
+            chercher_dans_liste(&format!("SHA256 ({autre}) = {SHA}"), &autre, false),
+            Some((Algo::Sha256, SHA.into()))
+        );
+        assert_eq!(
+            chercher_dans_liste(&format!("{SHA}  # outil.zip"), "# outil.zip", false),
+            Some((Algo::Sha256, SHA.into()))
+        );
+        assert_eq!(
+            chercher_dans_liste(&format!("{SHA}  *outil.zip"), "*outil.zip", false),
+            Some((Algo::Sha256, SHA.into()))
+        );
+    }
+
+    #[test]
+    fn empreinte_collee_en_deux_moities() {
+        let (gauche, droite) = SHA.split_at(32);
+        assert_eq!(
+            lire_empreinte(&format!("{gauche} {droite}")),
+            Some((Algo::Sha256, SHA.into()))
+        );
+        assert_eq!(
+            lire_empreinte(&format!("{SHA} {SHA}")),
+            Some((Algo::Sha512, SHA.repeat(2)))
+        );
+        assert_eq!(
+            lire_empreinte(&format!("{SHA}  {SHA}")),
+            Some((Algo::Sha256, SHA.into()))
+        );
+    }
+
+    #[test]
+    fn signe_moyen_reste_visible_avec_empreinte_conforme() {
+        let mut v = Verification {
+            muet: true,
+            ..Default::default()
+        };
+        v.releve.conforme = true;
+        v.terminee();
+        let (texte, ton) = verdict_de(&v);
+        assert_eq!(ton, VERT);
+        assert!(texte.contains(tr!("Rien de suspect", "Nothing suspicious")));
+        juger(
+            "Vanguard",
+            &Examen::Suspect {
+                signes: vec!["essai".into()],
+                manques: vec![],
+                reserves: vec![],
+            },
+            &mut v,
+        );
+        assert_eq!(v.pire, Some(Niveau::Moyen));
+        assert!(!v.detecte && v.incomplet.is_empty());
+        let (texte, ton) = verdict_de(&v);
+        assert_eq!(ton, couleur(Niveau::Moyen));
+        assert!(texte.contains(tr!("signe suspect", "suspicious sign")), "{texte}");
+        assert!(!texte.contains(tr!("Rien de suspect", "Nothing suspicious")));
+        assert!(!texte.contains(tr!("logiciel malveillant connu", "known malware")));
+        v.signe(Niveau::Eleve, "autre".into());
+        assert_eq!(verdict_de(&v).1, couleur(Niveau::Eleve));
+        juger("Vanguard", &Examen::Trouve(vec!["essai".into()]), &mut v);
+        let (texte, ton) = verdict_de(&v);
+        assert_eq!(ton, couleur(Niveau::Critique));
+        assert!(texte.contains(tr!("logiciel malveillant connu", "known malware")));
+    }
+
+    #[test]
+    fn debut_illisible_ou_raccourci() {
+        let d = crate::essais::Jetable::nouveau("verification-debut");
+        let f = d.join("note.txt");
+        std::fs::write(&f, b"test").unwrap();
+        let mut ouvert = Ouvert::ouvrir(&f).unwrap();
+        std::fs::write(&f, b"").unwrap();
+        let mut refuse = Ouvert {
+            f: std::fs::OpenOptions::new().write(true).open(&f).unwrap(),
+            taille: 4,
+            chemin: None,
+        };
+        for o in [&mut refuse, &mut ouvert] {
+            let mut v = Verification {
+                muet: true,
+                ..Default::default()
+            };
+            verifier_le_nom(o, "note.txt", &mut v);
+            assert_eq!(v.incomplet.len(), 1);
+            assert_eq!(v.releve.manques.len(), 1);
+            let r = resultat::resultat(&v.releve, (chrono::Utc::now(), std::time::Instant::now()));
+            assert_eq!(r.couverture.verifies, 0);
+            assert_eq!(r.verdict(), "non-verifie");
+            assert_eq!(verdict_de(&v).1, couleur(Niveau::Moyen));
+            let mut v = Verification {
+                muet: true,
+                ..Default::default()
+            };
+            verifier_le_nom(o, "note.pdf.exe", &mut v);
+            assert!(v.pire.is_some() && !v.releve.manques.is_empty());
+        }
+        let mut v = Verification {
+            muet: true,
+            ..Default::default()
+        };
+        verifier_l_empreinte(&mut refuse, Some(&(Algo::Sha256, SHA.into(), "essai".into())), &mut v);
+        assert_eq!(v.releve.manques.len(), 1, "SHA-256 n'a été tenté qu'une fois");
+        assert_eq!(
+            resultat::resultat(&v.releve, (chrono::Utc::now(), std::time::Instant::now()))
+                .couverture
+                .verifies,
+            0
+        );
+        assert!(!v.releve.conforme);
+        let mut vide = Ouvert::ouvrir(&f).unwrap();
+        let mut v = Verification {
+            muet: true,
+            ..Default::default()
+        };
+        verifier_le_nom(&mut vide, "note.txt", &mut v);
+        assert_eq!(v.releve.manques, Vec::<String>::new());
+        assert_eq!(
+            resultat::resultat(&v.releve, (chrono::Utc::now(), std::time::Instant::now()))
+                .couverture
+                .verifies,
+            1
+        );
+    }
+
+    #[test]
+    fn etapes_effectuees_et_reserves_distinctes() {
+        let d = crate::essais::Jetable::nouveau("verification-couverture");
+        let f = d.join("note.txt");
+        std::fs::write(&f, b"test").unwrap();
+        let mut ouvert = Ouvert::ouvrir(&f).unwrap();
+        let mut v = Verification {
+            muet: true,
+            ..Default::default()
+        };
+        let compte = |v: &Verification| {
+            resultat::resultat(&v.releve, (chrono::Utc::now(), std::time::Instant::now()))
+                .couverture
+                .verifies
+        };
+        assert_eq!(compte(&v), 0);
+        verifier_l_empreinte(&mut ouvert, Some(&(Algo::Sha256, SHA.into(), "essai".into())), &mut v);
+        assert!(v.releve.conforme);
+        assert_eq!(compte(&v), 1);
+        verifier_le_nom(&mut ouvert, "note.txt", &mut v);
+        assert_eq!(compte(&v), 2);
+        juger(
+            "Vanguard",
+            &Examen::SainSousReserve(vec!["une".into(), "deux".into()]),
+            &mut v,
+        );
+        assert_eq!(compte(&v), 3);
+        assert_eq!(verdict_de(&v).1, couleur(Niveau::Moyen));
+        sans_antivirus_du_systeme(&mut v);
+        let r = resultat::resultat(&v.releve, (chrono::Utc::now(), std::time::Instant::now()));
+        assert_eq!(r.couverture.verifies, 3);
+        assert_eq!(r.couverture.non_verifies.len(), 3);
+        assert_eq!(r.verdict(), "non-verifie");
+        juger("autre", &Examen::Impossible("refus".into()), &mut v);
+        assert_eq!(compte(&v), 3);
+        juger("autre", &Examen::Sain, &mut v);
+        assert_eq!(compte(&v), 4);
+    }
+
+    #[test]
+    fn passage_interrompu_puis_repris() {
+        let racine = crate::essais::Jetable::nouveau("telechargements-reprise");
+        let suivi = crate::essais::Jetable::nouveau("telechargements-date");
+        let dossier = racine.join("arrivees");
+        std::fs::create_dir(&dossier).unwrap();
+        let f = dossier.join("outil.exe");
+        std::fs::write(&f, b"essai").unwrap();
+        let quand = arrivee(&std::fs::metadata(&f).unwrap());
+        let avant = quand.saturating_sub(1);
+        let apres = quand.saturating_add(3);
+        let lire = || depuis_lu(crate::sceau::juge_dans(&suivi, crate::sceau::TELECHARGEMENTS), u64::MAX);
+        assert!(
+            nouveaux_dans(&dossier, &suivi, avant).is_empty(),
+            "premier passage muet"
+        );
+        assert_eq!(lire(), Some(avant));
+        let deplace = racine.join("deplace");
+        std::fs::rename(&dossier, &deplace).unwrap();
+        std::fs::write(&dossier, b"pas un dossier").unwrap();
+        let notes = nouveaux_dans(&dossier, &suivi, apres);
+        assert_eq!(lire(), Some(avant), "un refus ne doit pas avancer la date");
+        assert!(
+            notes
+                .iter()
+                .any(|(titre, _)| titre.contains(tr!("incompl", "incomplete"))),
+            "{notes:?}"
+        );
+        std::fs::remove_file(&dossier).unwrap();
+        std::fs::rename(&deplace, &dossier).unwrap();
+        let notes = nouveaux_dans(&dossier, &suivi, apres);
+        assert!(notes.iter().any(|(_, t)| t.contains("outil.exe")), "{notes:?}");
+        assert_eq!(lire(), Some(apres));
+        assert_eq!(nouveaux_dans(&dossier, &suivi, apres), Vec::<(String, String)>::new());
+    }
+
+    #[test]
+    fn refus_de_la_premiere_date_visible() {
+        let racine = crate::essais::Jetable::nouveau("telechargements-date-refusee");
+        let vide = racine.join("arrivees");
+        let refuse = racine.join("pas-un-dossier");
+        std::fs::create_dir(&vide).unwrap();
+        std::fs::write(&refuse, b"essai").unwrap();
+        let notes = nouveaux_dans(&vide, &refuse, 4);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].0.contains(tr!("incompl", "incomplete")), "{notes:?}");
+        let suivi = racine.join("suivi");
+        std::fs::create_dir(&suivi).unwrap();
+        assert_eq!(nouveaux_dans(&refuse, &suivi, 5), notes);
+        assert!(matches!(
+            crate::sceau::juge_dans(&suivi, crate::sceau::TELECHARGEMENTS),
+            crate::sceau::Juge::Absent
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn telechargement_refuse_en_cours_de_passage() {
+        use std::os::unix::fs::PermissionsExt;
+        let dossier = crate::essais::Jetable::nouveau("telechargements-refus");
+        let suivi = crate::essais::Jetable::nouveau("telechargements-reference");
+        assert_eq!(nouveaux_dans(&dossier, &suivi, 1), Vec::<(String, String)>::new());
+        let f = dossier.join("note.txt");
+        std::fs::write(&f, b"essai").unwrap();
+        std::fs::write(dossier.join("outil.exe"), b"essai").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&f).is_ok() {
+            return crate::essais::saute("le compte lit un fichier sans droits");
+        }
+        let notes = nouveaux_dans(&dossier, &suivi, 3);
+        assert!(notes.iter().any(|(_, t)| t.contains("outil.exe")), "{notes:?}");
+        assert!(
+            notes
+                .iter()
+                .any(|(titre, _)| titre.contains(tr!("incompl", "incomplete"))),
+            "{notes:?}"
+        );
+        let lu = crate::sceau::juge_dans(&suivi, crate::sceau::TELECHARGEMENTS);
+        assert_eq!(depuis_lu(lu, 4), Some(1));
+    }
 
     #[test]
     fn empreintes_collees() {
@@ -1545,7 +1915,7 @@ mod tests {
         std::fs::remove_file(&fichier).unwrap();
         std::os::unix::fs::symlink(&ailleurs, &fichier).unwrap();
         assert_eq!(calculer_ouvert(&mut ouvert, Algo::Sha256).as_deref(), Ok(SHA));
-        assert_eq!(ouvert.debut(4), b"test");
+        assert_eq!(ouvert.debut(4).unwrap(), b"test");
         // Grossi entre l'ouverture et le calcul : pas d'empreinte.
         let grossi = d.join("grossi.zip");
         std::fs::write(&grossi, b"test").unwrap();

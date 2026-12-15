@@ -642,6 +642,7 @@ const FILS: &[(&str, &[(&str, &str)])] = &[
         "SUR-TEL-001",
         &[
             ("protection/telechargement.rs", "nouveaux_a_signaler"),
+            ("protection/telechargement.rs", "nouveaux_dans"),
             ("protection/telechargement.rs", "a_signaler"),
         ],
     ),
