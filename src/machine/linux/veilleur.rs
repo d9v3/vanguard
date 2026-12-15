@@ -2541,16 +2541,7 @@ impl Debit {
         }
         // Une alerte tue n'a livré que son compte au résumé. Elle reste admissible dès la
         // prochaine place au journal et ne chasse pas une alerte réellement notée.
-        if self.deja.len() >= DEJA_MAX && !self.deja.contains_key(cle) {
-            self.deja
-                .retain(|_, &mut quand| maintenant.saturating_sub(quand) < REDIRE_APRES);
-            if self.deja.len() >= DEJA_MAX
-                && let Some(plus_vieille) = self.deja.iter().min_by_key(|(_, q)| **q).map(|(c, _)| c.clone())
-            {
-                self.deja.remove(&plus_vieille);
-            }
-        }
-        self.deja.insert(cle.to_string(), maintenant);
+        self.retenir(cle, maintenant);
         self.journal.push_back(maintenant);
         self.notifications
             .retain(|&q| maintenant.saturating_sub(q) < TRANCHE_NOTIFICATIONS);
@@ -2565,22 +2556,21 @@ impl Debit {
     /// par le plafond du journal ni par celui des notifications, qu'un programme du compte remplirait d'abord.
     fn decider_rancon(&mut self, cle: &str, maintenant: i64) -> Decision {
         if self.repete(cle, maintenant) {
-            Decision::Repete
-        } else {
-            Decision::Noter { notifier: true }
+            return Decision::Repete;
         }
+        self.retenir(cle, maintenant);
+        Decision::Noter { notifier: true }
     }
 
-    /// La clé a-t-elle été dite il y a moins de 6 heures ? Sinon elle est retenue maintenant (au plus `DEJA_MAX`, la
-    /// plus vieille chassée).
-    fn repete(&mut self, cle: &str, maintenant: i64) -> bool {
-        if self
-            .deja
+    /// La clé a-t-elle été dite il y a moins de 6 heures ?
+    fn repete(&self, cle: &str, maintenant: i64) -> bool {
+        self.deja
             .get(cle)
             .is_some_and(|&quand| maintenant.saturating_sub(quand) < REDIRE_APRES && quand <= maintenant)
-        {
-            return true;
-        }
+    }
+
+    /// La clé vient d'être dite (au plus `DEJA_MAX` retenues, la plus vieille chassée) : jamais pour une alerte tue.
+    fn retenir(&mut self, cle: &str, maintenant: i64) {
         if self.deja.len() >= DEJA_MAX && !self.deja.contains_key(cle) {
             self.deja
                 .retain(|_, &mut quand| maintenant.saturating_sub(quand) < REDIRE_APRES);
@@ -2591,7 +2581,6 @@ impl Debit {
             }
         }
         self.deja.insert(cle.to_string(), maintenant);
-        false
     }
 
     /// Le nombre d'alertes tues à dire maintenant, au plus une fois par heure.
