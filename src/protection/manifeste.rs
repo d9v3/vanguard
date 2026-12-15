@@ -687,14 +687,17 @@ fn relever(racine: &Path, fichiers: Vec<(String, u64)>, gros: u64) -> Vec<Entree
         .collect()
 }
 
-fn verifier_empreintes(fichiers: &[Entree], gros: u64) -> Result<(), String> {
+fn verifier_empreintes(fichiers: &[Entree], gros: u64) -> Result<(), Echec> {
     // Un petit fichier dont l'empreinte ne se prend pas (remplacé entre-temps par un lien ou un tube, illisible) ne
     // part pas dans la référence sans elle : il y serait ensuite jugé sur sa seule taille.
     if let Some(e) = fichiers.iter().find(|e| e.taille < gros && e.blake3.is_none()) {
-        return Err(trf!(
-            "{} : empreinte impossible (pas un simple fichier, ou illisible)",
-            "{}: fingerprint impossible (not a plain file, or unreadable)",
-            affichable(&e.chemin)
+        return Err(Echec::refuse(
+            "manifeste/relire",
+            trf!(
+                "{} : empreinte impossible (pas un simple fichier, ou illisible)",
+                "{}: fingerprint impossible (not a plain file, or unreadable)",
+                affichable(&e.chemin)
+            ),
         ));
     }
     Ok(())

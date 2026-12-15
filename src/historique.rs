@@ -1788,7 +1788,7 @@ mod tests {
 
     #[test]
     fn resolution_exige_un_constat_sain_du_meme_objet() {
-        let mut avant = b(70, &["Ports : ouvert"]);
+        let mut avant = b(70, &["Ports en écoute : ouvert"]);
         avant.cles = vec![Some("LNX-RES-001|port:8080/tcp".into())];
         avant.empreinte_v2 = Some(empreinte_v2_de(&avant));
         for (port, verifie, resolu) in [(8080, true, true), (8081, true, false), (8080, false, false)] {
@@ -1800,7 +1800,7 @@ mod tests {
                     regle: "LNX-RES-001",
                     objet: crate::modele::Objet::port(port, "tcp", None),
                     verifie,
-                    ..crate::machine::ok("Ports", "fermé")
+                    ..crate::machine::ok("Ports en écoute", "fermé")
                 }],
             };
             let apres = bilan(Some(&audit), None, None);

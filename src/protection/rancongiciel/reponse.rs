@@ -203,7 +203,7 @@ fn geler_puis_arreter(
 ) -> (Issue, Option<AttenteIsolement>) {
     match geler_lignee(cible, lignee) {
         Ok(gel) => arreter_gel(cible, gel, isoler),
-        Err(raison) => (Issue::Refuse(raison), None),
+        Err(raison) => (Issue::Refuse(raison.into()), None),
     }
 }
 
@@ -284,17 +284,19 @@ fn geler_racine_puis_lignee(
     geler: impl FnOnce(u32) -> bool,
     geler_si: impl FnOnce(u32, u64) -> bool,
     lignee: impl FnOnce() -> Gel,
-) -> Result<Gel, String> {
+) -> Result<Gel, Echec> {
     let accepte = match cible.debut {
         Some(debut) => geler_si(cible.racine, debut),
         None => geler(cible.racine),
     };
     if !accepte {
-        return Err(tr!(
-            "le système n'a pas confirmé la suspension du programme",
-            "the system did not confirm that the program was suspended"
-        )
-        .to_string());
+        return Err(Echec::echoue(
+            "blocage/preparer",
+            tr!(
+                "le système n'a pas confirmé la suspension du programme",
+                "the system did not confirm that the program was suspended"
+            ),
+        ));
     }
     Ok(lignee())
 }
@@ -306,21 +308,23 @@ fn hors_session(pid: u32, racine: u32, sessions: Option<&blocage::gardes::Sessio
 /// Gèle la lignée de `cible` (la racine d'abord, puis `lignee()` relue à chaque passe), sans rien arrêter : la clé du
 /// choix « normal » se calcule ensuite, lignée figée (`veilleur::repondre_quasi_certain`). `Err` : rien n'est gelé,
 /// pourquoi.
-pub(crate) fn geler_lignee(cible: &Cible, lignee: impl Fn() -> Vec<Membre>) -> Result<Gel, String> {
+pub(crate) fn geler_lignee(cible: &Cible, lignee: impl Fn() -> Vec<Membre>) -> Result<Gel, Echec> {
     // Les mêmes intouchables que le blocage (Vanguard, ce qu'il a lancé, ce qui le fait tourner) : un ensemble vide
     // laissait geler puis tuer le terminal ou la session d'où Vanguard tourne, s'ils tombaient dans la lignée.
     let Some((_, intouchables)) = crate::machine::chasse::en_marche() else {
-        return Err(tr!(
-            "la liste des programmes en marche ne se lit pas : rien n'est gelé à l'aveugle",
-            "the list of running programs cannot be read: nothing is frozen blindly"
-        )
-        .to_string());
+        return Err(Echec::refuse(
+            "blocage/preparer",
+            tr!(
+                "la liste des programmes en marche ne se lit pas : rien n'est gelé à l'aveugle",
+                "the list of running programs cannot be read: nothing is frozen blindly"
+            ),
+        ));
     };
     let chemin_racine = cible.chemin.as_ref().map(|c| c.to_string_lossy().into_owned());
     // La racine doit pouvoir être gelée : sinon rien (alerte seulement).
     if let Some(raison) = blocage::processus_gelable(cible.racine, &cible.nom, chemin_racine.as_deref(), &intouchables)
     {
-        return Err(raison.to_string());
+        return Err(Echec::refuse("blocage/preparer", raison));
     }
 
     let mut deja: HashSet<u32> = HashSet::new();
@@ -881,7 +885,7 @@ mod tests {
                         }
                     },
                 )
-                .map_err(Issue::Refuse)
+                .map_err(|e| Issue::Refuse(e.into()))
                 .and_then(|gel| {
                     if meme_programme {
                         Ok(gel)

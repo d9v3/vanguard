@@ -3830,7 +3830,7 @@ fn repondre_quasi_certain(
                 etat.pids_geles.dedup();
                 noter_repris(groupe, &non_repris, debit);
             }
-            Err(raison) => noter_non_gele(groupe, &raison, debit),
+            Err(raison) => noter_non_gele(groupe, &raison.to_string(), debit),
         },
     ) else {
         // Une horloge au bout de sa plage (impossible) : rien n'est retenu, la lignée sera rejugée.
