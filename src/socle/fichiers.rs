@@ -603,6 +603,11 @@ impl Verrou {
         LIMITE_VERROUS.get().is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn echeance_pour_essai() -> Option<std::time::Instant> {
+        LIMITE_VERROUS.get()
+    }
+
     /// Partage une échéance entre les prises de ce fil, sans allonger une attente ni
     /// modifier les règles de prise. Même à échéance, chaque verrou est essayé une fois.
     pub(crate) fn borner_attente<T>(fin: std::time::Instant, faire: impl FnOnce() -> T) -> T {
