@@ -741,11 +741,7 @@ fn rsync_disparu() -> Option<Constat> {
 
 #[cfg(target_os = "linux")]
 fn verifier_service(chemin: &Path) -> Option<Constat> {
-    let Some(rsync) = std::fs::read_to_string(chemin)
-        .ok()
-        .as_deref()
-        .and_then(rsync_de_l_unite)
-    else {
+    let Some(rsync) = lire_unite(chemin).ok().as_deref().and_then(rsync_de_l_unite) else {
         return Some(crate::machine::impossible(
             "Sauvegardes",
             tr!(
@@ -953,7 +949,7 @@ fn choisir_disque() -> Option<crate::copier::Disque> {
 
 /// Les unités de Vanguard sont des fichiers texte ordinaires de quelques lignes.
 #[cfg(target_os = "linux")]
-fn lire_unite(chemin: &Path) -> std::io::Result<String> {
+pub(crate) fn lire_unite(chemin: &Path) -> std::io::Result<String> {
     String::from_utf8(crate::socle::lire_ordinaire(chemin, 1024 * 1024)?)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
@@ -2066,6 +2062,26 @@ mod tests {
         assert!(juger_notes(Juge::Cru(br#"{"inconnu":true}"#.to_vec())).is_err());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn service_lie_non_verifie() {
+        let d = crate::essais::temporaire().join("service-lien");
+        std::fs::create_dir_all(&d).unwrap();
+        let service = d.join(SERVICE);
+        let autre = d.join("autre");
+        let programme = d.join("programme");
+        std::fs::write(&programme, "fictif").unwrap();
+        std::fs::write(
+            &autre,
+            format!("ExecStart=\"/usr/bin/env\" -i \"{}\" -a\n", programme.display()),
+        )
+        .unwrap();
+        assert!(verifier_service(&autre).is_none());
+        std::os::unix::fs::symlink(&autre, &service).unwrap();
+        assert!(verifier_service(&service).is_some_and(|c| !c.verifie));
+        assert_eq!(std::fs::read_to_string(programme).unwrap(), "fictif");
+        std::fs::remove_dir_all(d).unwrap();
+    }
     #[cfg(target_os = "linux")]
     #[test]
     fn service_inexploitable_signale() {
