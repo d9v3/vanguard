@@ -275,18 +275,25 @@ fn empreinte_texte(texte: &std::io::Result<Vec<u8>>) -> std::io::Result<String> 
     }
 }
 
+/// Le bilan peut différer une mise à jour de la référence. Un refus du verrou
+/// est signalé comme non vérifié. La pose elle-même garde son délai normal.
+const ATTENTE_BILAN: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// Réécrit l'état. Un état qui ne pouvait pas être cru n'est jamais rescellé à neuf (R4-REGISTRE-1) : ce qu'il disait
 /// n'est pas recopié, et le doute l'est (`copies_douteuses`, `taches_douteuses`) : les autres tâches se diront non
 /// vérifiées, et aucune copie n'y sera crue, plutôt que « rien de noté ».
-fn changer_dans(dossier: &Path, changer: impl FnOnce(&mut Fichier) -> bool) -> std::io::Result<()> {
+fn changer_dans(
+    dossier: &Path,
+    attente: std::time::Duration,
+    changer: impl FnOnce(&mut Fichier) -> bool,
+) -> std::io::Result<()> {
     // Le verrou des sceaux protège chaque accès séparément. Deux tâches pourraient
     // sinon repartir de la même liste et la dernière effacer la modification de l'autre.
     const VERROU: &str = "programmes-planifies.lock";
     if !crate::socle::ecriture_sure(dossier) {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
-    let _verrou = crate::socle::Verrou::prendre(dossier, VERROU, false, crate::socle::ATTENTE_ECRITURE)
-        .map_err(|e| e.erreur(VERROU))?;
+    let _verrou = crate::socle::Verrou::prendre(dossier, VERROU, false, attente).map_err(|e| e.erreur(VERROU))?;
     let mut f = lire_dans(dossier).unwrap_or_else(|_| Fichier {
         copies_douteuses: true,
         taches_douteuses: true,
@@ -301,6 +308,7 @@ fn changer_dans(dossier: &Path, changer: impl FnOnce(&mut Fichier) -> bool) -> s
 
 fn retenir_dans(
     dossier: &Path,
+    attente: std::time::Duration,
     t: Tache,
     chemin: &Path,
     empreinte: String,
@@ -311,7 +319,7 @@ fn retenir_dans(
         empreinte,
         texte,
     };
-    changer_dans(dossier, |f| {
+    changer_dans(dossier, attente, |f| {
         f.taches.insert(t.cle().to_string(), pose.clone()) != Some(pose)
     })
 }
@@ -369,6 +377,7 @@ pub(crate) fn noter_dans(dossier: &Path, t: Tache, chemin: &Path, texte: &std::i
     let r = empreinte_de(chemin).map_err(std::io::Error::other).and_then(|lu| {
         retenir_dans(
             dossier,
+            crate::socle::ATTENTE_ECRITURE,
             t,
             chemin,
             a_sceller(chemin, lu, soi(), image.as_deref(), &copie, poses.as_ref()),
@@ -390,7 +399,9 @@ pub(crate) fn chemin_pose(t: Tache) -> Option<String> {
 }
 
 pub(crate) fn oublier_dans(dossier: &Path, t: Tache) {
-    if let Err(e) = changer_dans(dossier, |f| f.taches.remove(t.cle()).is_some()) {
+    if let Err(e) = changer_dans(dossier, crate::socle::ATTENTE_ECRITURE, |f| {
+        f.taches.remove(t.cle()).is_some()
+    }) {
         // Le retrait aussi est une écriture du registre. Le détail local précise le geste.
         let geste = tr!("retrait de la tâche", "task removal");
         Echec::echoue("programmes_poses/noter", format!("{geste} : {e}")).journaliser();
@@ -403,8 +414,8 @@ pub(crate) fn oublier(t: Tache) {
 }
 
 /// `copie_posee_ici` quand `cible` est la copie de cet ordinateur (essais, et la copie gardée par `poser_copie_dans`).
-pub(crate) fn copie_posee_dans(dossier: &Path, cible: &Path, octets: &[u8]) -> Vec<Tache> {
-    copie_posee_ici(dossier, cible, octets, cible).unwrap_or_default()
+pub(crate) fn copie_posee_dans(dossier: &Path, cible: &Path, octets: &[u8]) -> Result<Vec<Tache>, Vec<Tache>> {
+    noter_copie(dossier, cible, octets, cible, ATTENTE_BILAN)
 }
 
 /// Vanguard vient de mettre `octets` à la place de `cible` (sa copie de cet ordinateur `ici`, ou un autre programme
@@ -419,13 +430,23 @@ pub(crate) fn copie_posee_ici(
     octets: &[u8],
     ici: &Path,
 ) -> Result<Vec<Tache>, Vec<Tache>> {
+    noter_copie(dossier, cible, octets, ici, crate::socle::ATTENTE_ECRITURE)
+}
+
+fn noter_copie(
+    dossier: &Path,
+    cible: &Path,
+    octets: &[u8],
+    ici: &Path,
+    attente: std::time::Duration,
+) -> Result<Vec<Tache>, Vec<Tache>> {
     let empreinte = blake3::hash(octets).to_hex().to_string();
     let copie = Copie::Notee {
         empreinte: empreinte.clone(),
         version: crate::mise_a_jour::version_notee(octets),
     };
     let mut touchees = Vec::new();
-    let r = changer_dans(dossier, |f| {
+    let r = changer_dans(dossier, attente, |f| {
         let levee = meme_chemin(cible, ici) && std::mem::take(&mut f.copies_douteuses);
         if levee {
             f.copies.clear();
@@ -787,7 +808,7 @@ fn constat_dans(
     let signe = (j == Jugement::Remplace).then(|| signee(programme));
     let renoter = a_renoter(&j, signe.as_ref(), ancien_texte, texte.ok());
     if let (Some(Renoter(texte)), Ok(e)) = (renoter, &lu)
-        && let Err(erreur) = retenir_dans(dossier, t, programme, e.clone(), texte)
+        && let Err(erreur) = retenir_dans(dossier, ATTENTE_BILAN, t, programme, e.clone(), texte)
     {
         return constat_de(
             t,
@@ -871,7 +892,15 @@ mod tests {
 
     /// Pose la tâche `t` comme `noter` (sans `soi` : les essais ne sont pas Vanguard).
     fn poser(d: &Path, t: Tache, p: &Path) {
-        retenir_dans(d, t, p, empreinte_de(p).unwrap(), texte(UNITE).ok()).unwrap();
+        retenir_dans(
+            d,
+            crate::socle::ATTENTE_ECRITURE,
+            t,
+            p,
+            empreinte_de(p).unwrap(),
+            texte(UNITE).ok(),
+        )
+        .unwrap();
     }
 
     fn juger_dans(d: &Path, t: Tache, p: &Path, soi: Option<&str>, unite: &[u8]) -> Jugement {
@@ -1212,7 +1241,15 @@ mod tests {
         // Au bilan, la marque n'est ni saine ni « remplacée » : non vérifiée, sauf pour le programme qui tourne.
         let d = jetable("non-verifie");
         let prog = programme(&d, b"vanguard 9");
-        retenir_dans(&d, Tache::Surveillance, &prog, NON_VERIFIE.into(), texte(UNITE).ok()).unwrap();
+        retenir_dans(
+            &d,
+            crate::socle::ATTENTE_ECRITURE,
+            Tache::Surveillance,
+            &prog,
+            NON_VERIFIE.into(),
+            texte(UNITE).ok(),
+        )
+        .unwrap();
         assert!(matches!(
             juger_dans(&d, Tache::Surveillance, &prog, None, UNITE),
             Jugement::NonVerifie(_)
@@ -1230,7 +1267,7 @@ mod tests {
     fn copie_posee_notee_sans_tache() {
         let d = jetable("copie-notee");
         let p = programme(&d, b"vanguard 3");
-        assert_eq!(copie_posee_dans(&d, &p, b"vanguard 3"), Vec::<Tache>::new());
+        assert_eq!(copie_posee_dans(&d, &p, b"vanguard 3").unwrap(), Vec::<Tache>::new());
         let f = lire_dans(&d).unwrap();
         assert!(f.connue(&p, &blake3::hash(b"vanguard 3").to_hex()));
         assert!(!f.connue(&p, &blake3::hash(b"autre").to_hex()));
@@ -1246,7 +1283,7 @@ mod tests {
         let octets = crate::mise_a_jour::grave("0.91.2+1700000000");
         let p = programme(&d, &octets);
         let empreinte = blake3::hash(&octets).to_hex().to_string();
-        changer_dans(&d, |f| {
+        changer_dans(&d, crate::socle::ATTENTE_ECRITURE, |f| {
             f.copies
                 .insert(p.display().to_string(), Copie::EmpreinteSeule(empreinte.clone()));
             true
@@ -1262,7 +1299,7 @@ mod tests {
             })
         );
         assert!(copie_connue_dans(&d, &p, &empreinte));
-        copie_posee_dans(&d, &p, &octets);
+        copie_posee_dans(&d, &p, &octets).unwrap();
         assert_eq!(
             copie_notee_dans(&d, &p).unwrap(),
             Some(CopieNotee {
@@ -1295,10 +1332,13 @@ mod tests {
         poser(&d, Tache::Surveillance, &p);
         poser(&d, Tache::Veilleur, &ailleurs);
         std::fs::write(&p, b"vanguard 2").unwrap();
-        assert_eq!(copie_posee_dans(&d, &p, b"vanguard 2"), vec![Tache::Surveillance]);
+        assert_eq!(
+            copie_posee_dans(&d, &p, b"vanguard 2").unwrap(),
+            vec![Tache::Surveillance]
+        );
         assert_eq!(juger_dans(&d, Tache::Surveillance, &p, None, UNITE), Jugement::Sain);
         assert_eq!(juger_dans(&d, Tache::Veilleur, &ailleurs, None, UNITE), Jugement::Sain);
-        assert_eq!(copie_posee_dans(&d, &p, b"vanguard 2"), Vec::<Tache>::new());
+        assert_eq!(copie_posee_dans(&d, &p, b"vanguard 2").unwrap(), Vec::<Tache>::new());
         oublier_dans(&d, Tache::Surveillance);
         assert_eq!(juger_dans(&d, Tache::Surveillance, &p, None, UNITE), Jugement::Premier);
         let _ = std::fs::remove_dir_all(&d);
@@ -1313,7 +1353,7 @@ mod tests {
         let d = jetable("douteuse");
         let octets = crate::mise_a_jour::grave("0.99.0+1700000000");
         let p = programme(&d, &octets);
-        copie_posee_dans(&d, &p, &octets);
+        copie_posee_dans(&d, &p, &octets).unwrap();
         poser(&d, Tache::Veilleur, &p);
         assert!(copie_notee_dans(&d, &p).unwrap().is_some());
         std::fs::remove_file(d.join(FICHIER)).unwrap();
@@ -1333,7 +1373,7 @@ mod tests {
         assert!(matches!(copie_notee_dans(&d, &p), Err(Doute::Herite)));
         // Une entrée glissée dans la liste en doute (inventée : une autre copie notée 0.99.1) n'y survit pas.
         let autre = d.join("autre-copie");
-        changer_dans(&d, |f| {
+        changer_dans(&d, crate::socle::ATTENTE_ECRITURE, |f| {
             f.copies.insert(
                 autre.display().to_string(),
                 Copie::Notee {
@@ -1345,7 +1385,7 @@ mod tests {
         })
         .unwrap();
         // Levé par une copie posée après la garde : notée de nouveau, les autres tâches restent non vérifiées.
-        copie_posee_dans(&d, &p, &octets);
+        copie_posee_dans(&d, &p, &octets).unwrap();
         assert!(matches!(copie_notee_dans(&d, &autre), Ok(None)));
         assert_eq!(
             copie_notee_dans(&d, &p).unwrap().and_then(|c| c.version),
@@ -1363,7 +1403,7 @@ mod tests {
         let d = jetable(nom);
         let octets = crate::mise_a_jour::grave("0.99.0+1700000000");
         let p = programme(&d, &octets);
-        copie_posee_dans(&d, &p, &octets);
+        copie_posee_dans(&d, &p, &octets).unwrap();
         poser(&d, Tache::Surveillance, &p);
         std::fs::remove_file(d.join(FICHIER)).unwrap();
         poser(&d, Tache::Surveillance, &p);
@@ -1434,7 +1474,7 @@ mod tests {
         let d = jetable("bilan-temoin");
         let octets = crate::mise_a_jour::grave("0.99.0+1700000000");
         let p = programme(&d, &octets);
-        copie_posee_dans(&d, &p, &octets);
+        copie_posee_dans(&d, &p, &octets).unwrap();
         poser(&d, Tache::Surveillance, &p);
         std::fs::write(&p, crate::mise_a_jour::grave("99.0.0+1800000000")).unwrap();
         let c = constat_dans(&d, Tache::Surveillance, &p, &unite, None, |q| {
@@ -1526,7 +1566,7 @@ mod tests {
         let verrou = d.join("sceaux.verrou");
         std::fs::remove_file(&verrou).unwrap();
         std::fs::create_dir(&verrou).unwrap();
-        assert_eq!(copie_posee_dans(&d, &p, b"apres"), Vec::<Tache>::new());
+        assert_eq!(copie_posee_dans(&d, &p, b"apres"), Err(vec![Tache::Surveillance]));
         assert_eq!(copie_posee_ici(&d, &p, b"apres", &p), Err(vec![Tache::Surveillance]));
         assert_ne!(
             lire_dans(&d).unwrap().taches[Tache::Surveillance.cle()].empreinte,
@@ -1535,9 +1575,42 @@ mod tests {
     }
 
     #[test]
+    fn bilan_avec_registre_occupe() {
+        use std::time::Duration;
+        let d = jetable("registre-occupe");
+        let p = programme(&d, b"essai");
+        let tache = Tache::Surveillance;
+        let juger = || {
+            constat_dans(&d, tache, &p, &Ok(UNITE.to_vec()), None, |_| {
+                panic!("historique inattendu")
+            })
+        };
+        let verrou = crate::socle::Verrou::prendre(&d, "programmes-planifies.lock", false, Duration::ZERO).unwrap();
+        let constat = std::thread::scope(|portee| {
+            let (fin, attendre) = std::sync::mpsc::channel();
+            let autre = crate::socle::fil::dans(portee, "registre-occupe", move || {
+                let _ = attendre.recv_timeout(Duration::from_secs(3));
+                drop(verrou);
+            })
+            .unwrap();
+            let constat = juger();
+            let _ = fin.send(());
+            autre.join().unwrap();
+            constat
+        });
+        assert!(
+            constat.is_some_and(|constat| !constat.verifie && constat.message.contains(tr!("enregistrée", "saved")))
+        );
+        assert_eq!(juger_dans(&d, tache, &p, None, UNITE), Jugement::Premier);
+        assert!(juger().is_none());
+        assert_eq!(juger_dans(&d, tache, &p, None, UNITE), Jugement::Sain);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn liste_verrouillee_pendant_le_changement() {
         let d = jetable("verrou-liste");
-        changer_dans(&d, |_| {
+        changer_dans(&d, crate::socle::ATTENTE_ECRITURE, |_| {
             assert!(
                 crate::socle::Verrou::prendre(&d, "programmes-planifies.lock", false, std::time::Duration::ZERO)
                     .is_err()
