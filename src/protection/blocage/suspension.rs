@@ -27,6 +27,7 @@
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -121,23 +122,12 @@ fn illisible() -> &'static str {
 
 /// Le verrou des sceaux ne couvre qu'une écriture. Tenir celui de la liste depuis la lecture
 /// jusqu'au résultat empêche un bilan concurrent de rétablir une ancienne suspension.
-fn tenir() -> Result<crate::socle::Verrou, Echec> {
+fn tenir(attente: Duration) -> Result<crate::socle::Verrou, Echec> {
     let dossier = crate::socle::dossier_local();
     if !crate::socle::ecriture_sure(&dossier) {
         return Err(Echec::ecriture(OU, &crate::sceau::dossier_d_un_autre()));
     }
-    crate::socle::Verrou::prendre(
-        &dossier,
-        crate::sceau::VERROU_SUSPENDUS,
-        false,
-        // L'essai de concurrence tient lui-même le verrou jusqu'au retour du geste.
-        if cfg!(test) {
-            std::time::Duration::ZERO
-        } else {
-            crate::socle::ATTENTE_ECRITURE
-        },
-    )
-    .map_err(|e| {
+    crate::socle::Verrou::prendre(&dossier, crate::sceau::VERROU_SUSPENDUS, false, attente).map_err(|e| {
         Echec::refuse(
             OU,
             trf!(
@@ -481,18 +471,45 @@ fn refus_de_l_assistant(notes: &[String]) -> Echec {
     )
 }
 
+/// Seul un refus ou l'échec du geste rend une erreur. Un gel sans suivi reste visible.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Gel {
+    Suivi,
+    SansSuivi(String),
+}
+
 /// Suspend le programme d'une menace : garde-fous rejugés (avec les processus que Vanguard protège, `intouchables`,
 /// comme au menu), geste sans course, puis noté (liste scellée et journal). `cle` : la clé de la menace, au journal ;
 /// `source` : qui l'a voulu (la personne, ou la protection active quand une suite le fait toute seule), au journal
 /// aussi : une suspension faite sans personne n'y est jamais dite demandée par la personne.
-pub(crate) fn suspendre(
+pub(super) fn suspendre(
     pid: u32,
     chemin: &str,
     quoi: &str,
     cle: Option<&str>,
     intouchables: &HashSet<u32>,
     source: crate::modele::evenement::Source,
-) -> Result<(), Echec> {
+) -> Result<Gel, Echec> {
+    suspendre_dans(
+        pid,
+        chemin,
+        quoi,
+        cle,
+        intouchables,
+        source,
+        crate::socle::ATTENTE_ECRITURE,
+    )
+}
+
+fn suspendre_dans(
+    pid: u32,
+    chemin: &str,
+    quoi: &str,
+    cle: Option<&str>,
+    intouchables: &HashSet<u32>,
+    source: crate::modele::evenement::Source,
+    attente: Duration,
+) -> Result<Gel, Echec> {
     // Lu avant l'ordre, et porté par lui : le processus que l'ordre vise, et pas un autre venu après sur ce numéro
     // (l'assistant élevé n'agit que sur ce départ-là).
     let avant = depart_de(pid);
@@ -505,17 +522,6 @@ pub(crate) fn suspendre(
     if let Some(raison) = ordres::juger(&o, &juge) {
         return Err(Echec::refuse(OU, raison));
     }
-    // Le suivi ne décide pas du gel. En cas de concurrence, ne jamais lire ni écrire
-    // la liste sans le verrou. S'il est acquis, le garder jusqu'au résultat du geste.
-    let verrou = tenir();
-    let suivi = verrou.as_ref().map_err(Clone::clone).and_then(|_| pour_suspension());
-    let lu = lire(pid, chemin, avant);
-    if lu == Lu::Gele {
-        return Err(deja_gele(pid));
-    }
-    // Repris en partie par un tiers (Windows) : seulement ses fils qui tournent, jamais un NtSuspendProcess empilé sur
-    // les fils qui portent déjà une suspension (`comptes`). L'assistant élevé en décide de même de son côté.
-    let premiere = lu != Lu::EnPartie;
     let s = Suspendu {
         pid,
         depart: avant,
@@ -523,55 +529,140 @@ pub(crate) fn suspendre(
         quoi: quoi.to_string(),
         le: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
     };
-    let resultat = suspendre_avec(suivi, s, enregistrer, || {
+    let resultat = geler_et_suivre(s, attente, |initial| {
+        // Une autre suspension peut avoir abouti pendant la note préalable.
+        let lu = lire(pid, chemin, avant);
+        if lu == Lu::Gele {
+            return Err(deja_gele(pid));
+        }
+        // Repris en partie par un tiers (Windows) : seulement ses fils qui tournent, jamais un NtSuspendProcess empilé sur
+        // les fils qui portent déjà une suspension (`comptes`). L'assistant élevé en décide de même de son côté.
+        let premiere = initial != Lu::EnPartie && lu != Lu::EnPartie;
         if lu != Lu::Illisible && sans_droits_de_plus(pid) {
             suspendre_ici(pid, chemin, avant, premiere)
         } else {
             par_l_assistant(&o).and_then(|()| depart_apres_l_assistant(pid, chemin, avant))
         }
     });
-    crate::modele::journal::noter(evenement(source, &o, resultat.is_ok(), cle));
+    crate::modele::journal::noter(evenement_du_gel(source, &o, &resultat, cle));
     resultat
 }
 
-/// Noter d'abord la demande pour permettre une reprise ciblée en cas de réponse perdue.
-/// Un échec du suivi ne doit pas empêcher une défense déjà autorisée. À l'inverse,
-/// reprendre exige toujours le suivi avant d'agir.
-fn suspendre_avec(
-    suivi: Result<Liste, Echec>,
+/// Le verrou de la liste ne retarde jamais la défense. S'il est pris, attendre seulement
+/// après le geste, puis relire la liste et l'identité sous le verrou avant d'y écrire.
+fn geler_et_suivre(
     mut s: Suspendu,
-    mut ecrire: impl FnMut(&Liste) -> std::io::Result<()>,
-    agir: impl FnOnce() -> Result<Option<u64>, Echec>,
-) -> Result<(), Echec> {
+    attente: Duration,
+    agir: impl FnOnce(Lu) -> Result<Option<u64>, Echec>,
+) -> Result<Gel, Echec> {
+    let verrou = tenir(Duration::ZERO);
     let pid = s.pid;
-    if suivi.as_ref().is_ok_and(|l| pleine(l, pid)) {
-        return Err(Echec::refuse(
-            OU,
-            trf!(
-                "déjà {SUSPENDUS_MAX} programmes suivis : reprenez-en un d'abord (vanguard blocage reprendre <PID>)",
-                "already tracking {SUSPENDUS_MAX} programs: resume one first (vanguard blocking resume <PID>)"
-            ),
-        ));
+    let lu = lire(pid, &s.chemin, s.depart);
+    if lu == Lu::Gele {
+        return Err(deja_gele(pid));
     }
-    let attente = suivi.and_then(|mut l| {
-        l.suspendus.retain(|x| x.pid != pid);
-        l.en_attente.retain(|x| x.pid != pid);
-        l.en_attente.push(s.clone());
-        ecrire(&l).map_err(|e| Echec::ecriture(OU, &e))?;
-        Ok(l)
+    if let Ok(_verrou) = verrou {
+        return suspendre_avec(pour_suspension, s, enregistrer, || agir(lu));
+    }
+    s.depart = agir(lu)?;
+    let suivi = tenir(attente).and_then(|_verrou| {
+        let mut l = pour_suspension()?;
+        if s.depart.is_none() || lire(pid, &s.chemin, s.depart) != Lu::Gele {
+            return Err(Echec::refuse(
+                OU,
+                tr!(
+                    "identité ou suspension non confirmée après l'attente",
+                    "identity or suspension not confirmed after waiting"
+                ),
+            ));
+        }
+        reserver(&mut l, pid)?;
+        l.suspendus.push(s);
+        enregistrer(&l).map_err(|e| Echec::ecriture(OU, &e))
     });
-    s.depart = agir()?;
-    // Sans intention enregistrée, aucune écriture tardive ni reprise à l'aveugle.
-    let mut l = attente.map_err(|e| Echec::echoue(OU, trf!(
-        "processus {pid} suspendu, suivi non enregistré ({e}). Vérifiez son identité avant « vanguard blocage reprendre {pid} ». Sans suivi, cette commande peut rester sans effet.",
-        "process {pid} suspended, tracking not saved ({e}). Check its identity before “vanguard blocking resume {pid}”. Without tracking, this command may have no effect."
-    )))?;
+    Ok(issue_du_gel(pid, suivi))
+}
+
+/// Une liste pleine interdit l'ajout, sans empêcher le geste ni oublier le plus ancien.
+fn reserver(l: &mut Liste, pid: u32) -> Result<(), Echec> {
+    if pleine(l, pid) {
+        return Err(Echec::refuse(OU, tr!("liste pleine", "list full")));
+    }
+    l.suspendus.retain(|x| x.pid != pid);
     l.en_attente.retain(|x| x.pid != pid);
-    l.suspendus.push(s);
-    ecrire(&l).map_err(|e| Echec::echoue(OU, trf!(
-        "processus {pid} suspendu, résultat non enregistré ({e}) : vérifiez-le avant « vanguard blocage reprendre {pid} »",
-        "process {pid} suspended, result not saved ({e}): check it before “vanguard blocking resume {pid}”"
-    )))
+    Ok(())
+}
+
+/// Tenter la note préalable pour permettre une reprise ciblée si la réponse se perd.
+/// Ni une lecture lente ni le verrou des sceaux ne doivent retarder le gel. Le fil
+/// ne touche qu'au suivi. Même en cas de dépassement, le rejoindre sous le verrou
+/// de la liste avant de noter le résultat. Un refus du geste reste toujours un refus.
+fn suspendre_avec(
+    suivi: impl FnOnce() -> Result<Liste, Echec> + Send,
+    mut s: Suspendu,
+    mut ecrire: impl FnMut(&Liste) -> std::io::Result<()> + Send,
+    agir: impl FnOnce() -> Result<Option<u64>, Echec>,
+) -> Result<Gel, Echec> {
+    let pid = s.pid;
+    let (depart, demande) = std::thread::scope(|portee| {
+        let (fin, pret) = std::sync::mpsc::channel::<()>();
+        let fil = crate::socle::fil::dans(portee, "suivi-suspension", || {
+            // La fermeture du canal réveille le geste, succès ou non.
+            let _fin = fin;
+            let mut l = suivi()?;
+            reserver(&mut l, pid)?;
+            l.en_attente.push(s.clone());
+            ecrire(&l).map_err(|e| Echec::ecriture(OU, &e))?;
+            Ok(l)
+        });
+        let _ = pret.recv_timeout(Duration::from_millis(200));
+        let depart = agir();
+        let demande = fil.map_err(|e| Echec::ecriture(OU, &e)).and_then(|f| {
+            f.join().unwrap_or_else(|_| {
+                Err(Echec::echoue(
+                    OU,
+                    tr!("suivi de la suspension interrompu", "suspension tracking interrupted"),
+                ))
+            })
+        });
+        (depart, demande)
+    });
+    s.depart = depart?;
+    let suivi = demande.and_then(|mut l| {
+        l.en_attente.retain(|x| x.pid != pid);
+        l.suspendus.push(s);
+        ecrire(&l).map_err(|e| Echec::ecriture(OU, &e))
+    });
+    Ok(issue_du_gel(pid, suivi))
+}
+
+/// Le geste a réussi. Une réserve sur sa trace ne doit pas le transformer en échec.
+fn issue_du_gel(pid: u32, suivi: Result<(), Echec>) -> Gel {
+    match suivi {
+        Ok(()) => Gel::Suivi,
+        Err(e) => Gel::SansSuivi(trf!(
+            "processus {pid} suspendu, suivi non enregistré ({e}). Vérifiez son identité avant « vanguard blocage reprendre {pid} ». Sans suivi, cette commande peut rester sans effet.",
+            "process {pid} suspended, tracking not saved ({e}). Check its identity before “vanguard blocking resume {pid}”. Without tracking, this command may have no effect."
+        )),
+    }
+}
+
+fn evenement_du_gel(
+    source: crate::modele::evenement::Source,
+    o: &Ordre,
+    resultat: &Result<Gel, Echec>,
+    cle: Option<&str>,
+) -> crate::modele::evenement::Evenement {
+    if matches!(resultat, Ok(Gel::SansSuivi(_))) {
+        let texte = trf!(
+            "Gel effectué, suivi non enregistré. {}",
+            "Suspended, tracking not saved. {}",
+            o.texte()
+        );
+        crate::modele::evenement::Evenement::action(source, &texte, true, &[o.ligne()]).cle(cle)
+    } else {
+        evenement(source, o, resultat.is_ok(), cle)
+    }
 }
 
 /// La liste n'a plus de place pour `pid` : `SUSPENDUS_MAX` programmes, et pas lui (un même numéro remplace l'ancien).
@@ -630,7 +721,9 @@ fn evenement(
 /// oubliée tout de suite (le bilan le ferait en silence) pour que « reprendre » ne soit plus conseillé d'un processus
 /// mort. Une liste qui ne compte pas n'est pas touchée. Vrai si l'entrée est oubliée.
 pub(crate) fn oublier_s_il_est_fini(pid: u32) -> bool {
-    let Ok(_verrou) = tenir() else { return false };
+    let Ok(_verrou) = tenir(crate::socle::ATTENTE_ECRITURE) else {
+        return false;
+    };
     let Ok(mut l) = charger() else {
         return false;
     };
@@ -832,7 +925,11 @@ pub(crate) struct Reprises {
 /// main est relu ici, et repris seulement s'il se relit d'ici et qu'il est gelé (`reprendre_hors_liste`) ; sans
 /// `pid`, rien n'est repris sur la foi de la liste, ses numéros sont dits, et le suivi repart de zéro.
 pub(crate) fn reprendre(pid: Option<u32>) -> Reprises {
-    let _verrou = match tenir() {
+    reprendre_dans(pid, crate::socle::ATTENTE_ECRITURE)
+}
+
+fn reprendre_dans(pid: Option<u32>, attente: Duration) -> Reprises {
+    let _verrou = match tenir(attente) {
         Ok(v) => v,
         Err(e) => return sans_reprise(&e),
     };
@@ -1091,7 +1188,7 @@ fn actualiser(
 /// Au bilan : rappelle ce qui reste suspendu, ce qu'un tiers a repris, ce qui ne se relit pas ; et une liste changée
 /// hors de Vanguard.
 pub(crate) fn rappeler() {
-    let verrou = match tenir() {
+    let verrou = match tenir(crate::socle::ATTENTE_ECRITURE) {
         Ok(v) => v,
         Err(e) => {
             trp!(
@@ -1329,6 +1426,52 @@ mod tests {
     }
 
     #[test]
+    fn lecture_lente_ne_repousse_pas_le_gel() {
+        let (signal, geste) = std::sync::mpsc::channel();
+        let mut etats = Vec::new();
+        let debut = std::time::Instant::now();
+        let r = suspendre_avec(
+            move || {
+                geste
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("la lecture a bloqué le gel");
+                Ok(Liste::default())
+            },
+            fictif(42),
+            |l| {
+                etats.push((l.en_attente.clone(), l.suspendus.clone()));
+                Ok(())
+            },
+            || {
+                let delai = debut.elapsed();
+                signal.send(()).unwrap();
+                assert!(delai < Duration::from_secs(1), "{delai:?}");
+                Ok(Some(7))
+            },
+        );
+        assert_eq!(r.unwrap(), Gel::Suivi);
+        assert_eq!(etats, [(vec![fictif(42)], vec![]), (vec![], vec![fictif(42)])]);
+    }
+
+    #[test]
+    fn refus_du_fil_ne_refuse_pas_le_gel() {
+        let mut fait = false;
+        let r = crate::socle::fil::refuser_les_fils(|| {
+            suspendre_avec(
+                || panic!("pas de lecture"),
+                fictif(42),
+                |_| panic!("pas d'écriture"),
+                || {
+                    fait = true;
+                    Ok(Some(7))
+                },
+            )
+        });
+        assert!(fait);
+        assert!(matches!(r, Ok(Gel::SansSuivi(_))));
+    }
+
+    #[test]
     fn suivi_refuse_bloque_la_reprise_pas_le_gel() {
         let l = || Liste {
             suspendus: vec![fictif(42)],
@@ -1340,7 +1483,7 @@ mod tests {
         let mut gele = false;
         let mut ecritures = 0;
         let r = suspendre_avec(
-            Ok(l()),
+            || Ok(l()),
             fictif(43),
             |liste| {
                 ecritures += 1;
@@ -1353,13 +1496,17 @@ mod tests {
         );
         assert_eq!(ecritures, 1);
         assert!(gele, "un refus de la première écriture ne doit pas empêcher le gel");
-        let message = r.unwrap_err().to_string();
+        assert!(r.is_ok(), "geste fait, mais annoncé échoué : {r:?}");
+        let Gel::SansSuivi(message) = r.unwrap() else {
+            panic!("première écriture refusée")
+        };
         assert!(
-            message.contains("suspendu") && message.contains("vanguard blocage reprendre 43"),
+            message.contains(tr!("suspendu", "suspended"))
+                && message.contains(tr!("vanguard blocage reprendre 43", "vanguard blocking resume 43")),
             "{message}"
         );
 
-        let r = suspendre_avec(Ok(l()), fictif(43), refus, || Err(refuse_par_le_systeme(43)));
+        let r = suspendre_avec(|| Ok(l()), fictif(43), refus, || Err(refuse_par_le_systeme(43)));
         assert_eq!(r.unwrap_err().to_string(), refuse_par_le_systeme(43).to_string());
     }
 
@@ -1413,7 +1560,7 @@ mod tests {
     fn suivi_suspension_apres_gel() {
         let mut disque = None;
         let r = suspendre_avec(
-            Ok(Liste::default()),
+            || Ok(Liste::default()),
             fictif(42),
             |etat| {
                 if disque.is_some() {
@@ -1424,7 +1571,7 @@ mod tests {
             },
             || Ok(Some(7)),
         );
-        assert!(r.unwrap_err().to_string().contains("42"));
+        assert!(matches!(r, Ok(Gel::SansSuivi(ref m)) if m.contains("42")), "{r:?}");
         let l: Liste = serde_json::from_slice(&disque.unwrap()).unwrap();
         assert_eq!(l.en_attente, [fictif(42)]);
         assert_eq!(l.suspendus, Vec::<Suspendu>::new());
@@ -1471,6 +1618,52 @@ mod tests {
         assert_eq!(dernier, [fictif(42)]);
     }
 
+    /// Le début du gel doit précéder la libération du verrou. Le geste porte sur
+    /// notre seul enfant. Le même appel doit ensuite le retrouver dans le suivi.
+    #[cfg(target_os = "linux")]
+    fn gel_avant_liberation(nom: &str) {
+        let enfant = crate::essais::AuNomHorsUtf8::lancer();
+        let pid = enfant.pid();
+        let chemin = super::super::gestes::chemin_du_processus(pid).unwrap();
+        let depart = depart_de(pid).unwrap();
+        assert_eq!(lire(pid, &chemin, Some(depart)), Lu::Tourne);
+        let s = Suspendu {
+            chemin: chemin.clone(),
+            depart: Some(depart),
+            ..fictif(pid)
+        };
+        let verrou = crate::socle::Verrou::prendre(&crate::socle::dossier_local(), nom, false, Duration::ZERO).unwrap();
+        let r = std::thread::scope(|portee| {
+            let (gel, signal) = std::sync::mpsc::channel();
+            let liberation = crate::socle::fil::dans(portee, "liberer-suivi", move || {
+                signal.recv_timeout(Duration::from_secs(5)).unwrap();
+                // L'essai sans attente après le geste serait insuffisant.
+                std::thread::sleep(Duration::from_millis(80));
+                drop(verrou);
+            })
+            .unwrap();
+            let debut = std::time::Instant::now();
+            let r = geler_et_suivre(s.clone(), Duration::from_secs(2), |lu| {
+                let delai = debut.elapsed();
+                assert_eq!(lu, Lu::Tourne);
+                let r = suspendre_ici(pid, &chemin, Some(depart), true);
+                let gele = lire(pid, &chemin, Some(depart));
+                gel.send(()).unwrap();
+                assert!(delai < Duration::from_secs(1), "{nom} a retardé le gel de {delai:?}");
+                assert_eq!(gele, Lu::Gele);
+                r
+            });
+            liberation.join().unwrap();
+            r
+        });
+        assert_eq!(r.unwrap(), Gel::Suivi);
+        assert!(suspendus().contains(&s), "suivi perdu après libération de {nom}");
+        let bilan = reprendre(Some(pid));
+        assert!(bilan.avertissement.is_none());
+        assert!(matches!(bilan.faits.as_slice(), [(_, Ok(Reprise::Faite))]));
+        assert_eq!(suspendus(), Vec::<Suspendu>::new());
+    }
+
     /// Exerce le vrai gel sur notre seul enfant, nettoyé même si une assertion échoue.
     #[cfg(target_os = "linux")]
     fn gel_sans_suivi() {
@@ -1479,24 +1672,31 @@ mod tests {
         let chemin = super::super::gestes::chemin_du_processus(pid).unwrap();
         assert!(sans_droits_de_plus(pid));
         let geler = |proteges: &HashSet<u32>| {
-            suspendre(
+            suspendre_dans(
                 pid,
                 &chemin,
                 "essai",
                 None,
                 proteges,
                 crate::modele::evenement::Source::Utilisateur,
+                Duration::ZERO,
             )
         };
         assert!(geler(&HashSet::from([pid])).is_err());
         assert_eq!(crate::socle::processus::est_gele(pid), Some(false));
-        let message = geler(&HashSet::new()).unwrap_err().to_string();
+        let Gel::SansSuivi(message) = geler(&HashSet::new()).unwrap() else {
+            panic!("suivi annoncé à tort")
+        };
         assert_eq!(crate::socle::processus::est_gele(pid), Some(true), "{message}");
         assert!(
-            message.contains("suspendu") && message.contains(&format!("vanguard blocage reprendre {pid}")),
+            message.contains(tr!("suspendu", "suspended"))
+                && message.contains(&trf!(
+                    "vanguard blocage reprendre {pid}",
+                    "vanguard blocking resume {pid}"
+                )),
             "{message}"
         );
-        let r = reprendre(Some(pid));
+        let r = reprendre_dans(Some(pid), Duration::ZERO);
         assert!(r.avertissement.is_some() && r.faits.is_empty(), "reprise sans suivi");
         assert_eq!(crate::socle::processus::est_gele(pid), Some(true));
     }
@@ -1513,7 +1713,7 @@ mod tests {
             quoi: quoi.into(),
             le: "2026-11-07 10:00".into(),
         };
-        let verrou = tenir().unwrap();
+        let verrou = tenir(crate::socle::ATTENTE_ECRITURE).unwrap();
         assert_eq!(
             crate::socle::Verrou::prendre(
                 &crate::socle::dossier_local(),
@@ -1536,7 +1736,7 @@ mod tests {
             gel_sans_suivi();
             std::fs::remove_dir(&fichier).unwrap();
         }
-        let retenir = |s| suspendre_avec(pour_suspension(), s, enregistrer, || Ok(Some(7)));
+        let retenir = |s| suspendre_avec(pour_suspension, s, enregistrer, || Ok(Some(7)));
         retenir(s(4242, "a")).unwrap();
         retenir(s(4243, "b")).unwrap();
         retenir(s(4242, "c")).unwrap();
@@ -1575,15 +1775,23 @@ mod tests {
         assert!(matches!(fait, Ok(Reprise::DejaRepris)), "{:?}", fait.as_ref().err());
 
         std::fs::write(&fichier, serde_json::to_string(&changee).unwrap()).unwrap();
-        assert!(verifier(&tenir().unwrap()).is_err(), "le bilan dit la liste changée");
+        assert!(
+            verifier(&tenir(crate::socle::ATTENTE_ECRITURE).unwrap()).is_err(),
+            "le bilan dit la liste changée"
+        );
         retenir(s(4245, "e")).unwrap();
         assert_eq!(suspendus(), vec![s(4245, "e")]);
         retenir(s(4245, "e")).unwrap();
-        let _ = enregistrer(&Liste::default());
+        enregistrer(&Liste::default()).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            gel_avant_liberation(crate::sceau::VERROU_SUSPENDUS);
+            gel_avant_liberation("sceaux.verrou");
+        }
     }
 
-    /// Pleine : 64 programmes, et une suspension de plus refusée (jamais le plus ancien oublié en silence) ; un même
-    /// numéro, lui, remplace l'ancien.
+    /// Une 65e suspension reste possible sans écraser une autre entrée. Un même numéro
+    /// remplace toujours l'ancien, y compris une demande en attente.
     #[test]
     fn liste_pleine() {
         let s = |pid| Suspendu {
@@ -1604,14 +1812,20 @@ mod tests {
         l.en_attente.push(l.suspendus.pop().unwrap());
         assert!(pleine(&l, 1000));
         assert!(!pleine(&l, 64));
+        let mut gele = false;
+        let r = suspendre_avec(
+            || Ok(l),
+            fictif(1000),
+            |_| panic!("liste pleine"),
+            || {
+                gele = true;
+                Ok(Some(7))
+            },
+        );
+        assert!(gele, "une liste pleine ne doit pas interdire le gel");
         assert!(
-            suspendre_avec(
-                Ok(l),
-                fictif(1000),
-                |_| panic!("liste pleine"),
-                || panic!("gel en trop")
-            )
-            .is_err()
+            matches!(r, Ok(Gel::SansSuivi(ref m)) if m.contains(tr!("liste pleine","list full")) && m.contains("1000")),
+            "{r:?}"
         );
     }
 
@@ -1643,7 +1857,7 @@ mod tests {
     /// personne » ; celle d'un menu, sous la personne.
     #[test]
     fn suspension_notee_avec_sa_source() {
-        use crate::modele::evenement::Source;
+        use crate::modele::evenement::{Genre, Source};
         let o = Ordre::SuspendreProcessus {
             pid: 4242,
             chemin: "/home/alice/.local/bin/x".into(),
@@ -1653,6 +1867,16 @@ mod tests {
         assert!(matches!(e.source, Source::Blocage));
         let e = evenement(Source::Utilisateur, &o, true, None);
         assert!(matches!(e.source, Source::Utilisateur));
+        let gel = Ok(Gel::SansSuivi("essai".into()));
+        let e = evenement_du_gel(Source::Blocage, &o, &gel, Some("cle-essai"));
+        assert!(matches!(e.source, Source::Blocage));
+        assert_eq!(e.cle.as_deref(), Some("cle-essai"));
+        assert!(e.resume().contains(tr!("suivi non enregistré", "tracking not saved")));
+        assert!(matches!(e.quoi, Genre::Action{reussi:true,commandes,..} if commandes == [o.ligne()]));
+        let e = evenement_du_gel(Source::Utilisateur, &o, &Err(refuse_par_le_systeme(4242)), None);
+        assert!(matches!(e.quoi, Genre::Action { reussi: false, .. }));
+        let e = evenement_du_gel(Source::Utilisateur, &o, &Ok(Gel::Suivi), None);
+        assert_eq!(e.resume(), o.texte());
     }
 
     /// Windows, sans le droit de suspendre : un autre programme, une autre heure de création ou un autre nom dans la

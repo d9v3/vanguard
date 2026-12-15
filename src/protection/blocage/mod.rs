@@ -427,7 +427,10 @@ fn suspendre_par_pid(mot: &str) {
         &intouchables,
         crate::modele::evenement::Source::Utilisateur,
     ) {
-        Ok(()) => trp!("  {VERT}✔{RESET} Suspendu.", "  {VERT}✔{RESET} Suspended."),
+        Ok(suspension::Gel::SansSuivi(message)) => {
+            afficher_aligne(&format!("  {VERT}✔{RESET} ⚠ "), &affichable(&message), 6, "");
+        }
+        Ok(suspension::Gel::Suivi) => trp!("  {VERT}✔{RESET} Suspendu.", "  {VERT}✔{RESET} Suspended."),
         Err(e) => trp!("  ✖ {e}", "  ✖ {e}"),
     }
 }
@@ -2310,7 +2313,9 @@ fn toute_la_suite(
     });
     for (e, i) in &d.issues {
         let marque = match i {
-            enchainer::Issue::Fait(_) | enchainer::Issue::AvecBloquer(_) => format!("  {VERT}✔{RESET} "),
+            enchainer::Issue::Fait(_) | enchainer::Issue::FaitAvecReserve(_) | enchainer::Issue::AvecBloquer(_) => {
+                format!("  {VERT}✔{RESET} ")
+            }
             enchainer::Issue::NonVerifie(_) => format!("  {}⚠{RESET} ", couleur(crate::risk::Niveau::Moyen)),
             enchainer::Issue::Saute(_) => format!("  {GRIS}–{RESET} "),
             enchainer::Issue::Echoue(_) => format!("  {}✖{RESET} ", couleur(crate::risk::Niveau::Eleve)),
@@ -2386,7 +2391,10 @@ fn suspendre_la_menace(m: &Menace) -> bool {
         &intouchables,
         crate::modele::evenement::Source::Utilisateur,
     ) {
-        Ok(()) => trp!(
+        Ok(suspension::Gel::SansSuivi(message)) => {
+            afficher_aligne(&format!("  {VERT}✔{RESET} ⚠ "), &affichable(&message), 6, "");
+        }
+        Ok(suspension::Gel::Suivi) => trp!(
             "  {VERT}✔{RESET} Suspendu. Pour le reprendre : vanguard blocage reprendre {pid} ; pour l'arrêter : Bloquer.",
             "  {VERT}✔{RESET} Suspended. To resume it: vanguard blocking resume {pid}; to stop it: Block."
         ),

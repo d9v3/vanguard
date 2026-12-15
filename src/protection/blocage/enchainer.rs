@@ -23,6 +23,8 @@ use crate::{tr, trf};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Issue {
     Fait(String),
+    /// Geste effectué, mais son suivi ne permet pas de promettre une reprise.
+    FaitAvecReserve(String),
     /// Posé, donc annulable, mais sans preuve de son effet.
     NonVerifie(String),
     /// Fait par le geste Bloquer de la même suite (la preuve juste avant lui, les connexions avec lui).
@@ -37,7 +39,7 @@ impl Issue {
     /// La ligne montrée et notée : le geste, puis ce qu'il est devenu.
     pub(super) fn ligne(&self, e: Etape) -> String {
         let marque = match self {
-            Issue::Fait(_) | Issue::AvecBloquer(_) => "✔",
+            Issue::Fait(_) | Issue::FaitAvecReserve(_) | Issue::AvecBloquer(_) => "✔",
             Issue::NonVerifie(_) => "⚠",
             Issue::Saute(_) => "–",
             Issue::Echoue(_) => "✖",
@@ -47,7 +49,12 @@ impl Issue {
 
     /// Le geste et ce qu'il est devenu, sans la marque.
     pub(super) fn phrase(&self, e: Etape) -> String {
-        let (Issue::Fait(t) | Issue::NonVerifie(t) | Issue::AvecBloquer(t) | Issue::Saute(t) | Issue::Echoue(t)) = self;
+        let (Issue::Fait(t)
+        | Issue::FaitAvecReserve(t)
+        | Issue::NonVerifie(t)
+        | Issue::AvecBloquer(t)
+        | Issue::Saute(t)
+        | Issue::Echoue(t)) = self;
         trf!("{} : {t}", "{}: {t}", e.texte())
     }
 }
@@ -326,15 +333,21 @@ fn suspendre(m: &Menace, ctx: &Contexte, automatique: bool) -> Issue {
     } else {
         crate::modele::evenement::Source::Utilisateur
     };
-    match suspension::suspendre(
+    let resultat = suspension::suspendre(
         *pid,
         &chemin,
         &m.quoi,
         Some(&m.cle_normale()),
         &ctx.intouchables,
         source,
-    ) {
-        Ok(()) => Issue::Fait(trf!(
+    );
+    issue_du_gel(*pid, resultat)
+}
+
+fn issue_du_gel(pid: u32, resultat: Result<suspension::Gel, Echec>) -> Issue {
+    match resultat {
+        Ok(suspension::Gel::SansSuivi(message)) => Issue::FaitAvecReserve(format!("⚠ {message}")),
+        Ok(suspension::Gel::Suivi) => Issue::Fait(trf!(
             "« vanguard blocage reprendre {pid} » le reprend",
             "“vanguard blocking resume {pid}” resumes it"
         )),
@@ -440,6 +453,20 @@ fn couper(m: &Menace, ctx: &Contexte, automatique: bool) -> Issue {
 mod tests {
     use super::*;
     use crate::protection::blocage::parametres::Categorie;
+
+    #[test]
+    fn gel_non_note_reste_un_geste_fait_avec_reserve() {
+        let i = issue_du_gel(42, Ok(suspension::Gel::SansSuivi("suivi incomplet".into())));
+        let ligne = i.ligne(Etape::Suspendre);
+        assert!(ligne.starts_with('✔') && ligne.contains("⚠ suivi incomplet"), "{ligne}");
+        assert!(matches!(i, Issue::FaitAvecReserve(_)));
+        assert!(suite_reussie(&[(Etape::Suspendre, i)]));
+        assert!(matches!(issue_du_gel(42, Ok(suspension::Gel::Suivi)), Issue::Fait(_)));
+        assert!(matches!(
+            issue_du_gel(42, Err(suspension::deja_gele(42))),
+            Issue::Echoue(_)
+        ));
+    }
 
     #[test]
     fn bilan_blocage_incertain() {
