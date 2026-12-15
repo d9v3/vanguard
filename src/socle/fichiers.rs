@@ -598,6 +598,11 @@ thread_local! {
 }
 
 impl Verrou {
+    /// Le délai local d'une opération ne mesure pas la disponibilité du dossier pour les autres.
+    pub(crate) fn attente_bornee() -> bool {
+        LIMITE_VERROUS.get().is_some()
+    }
+
     /// Partage une échéance entre les prises de ce fil, sans allonger une attente ni
     /// modifier les règles de prise. Même à échéance, chaque verrou est essayé une fois.
     pub(crate) fn borner_attente<T>(fin: std::time::Instant, faire: impl FnOnce() -> T) -> T {

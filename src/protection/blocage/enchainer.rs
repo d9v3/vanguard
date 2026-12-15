@@ -23,7 +23,7 @@ use crate::{tr, trf};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Issue {
     Fait(String),
-    /// Geste effectué, mais son suivi ne permet pas de promettre une reprise.
+    /// Geste effectué avec une réserve sur la relecture du chemin ou le suivi.
     FaitAvecReserve(String),
     /// Posé, donc annulable, mais sans preuve de son effet.
     NonVerifie(String),
@@ -291,8 +291,8 @@ fn marquer_arrete(d: &mut Deroule, fait: &Result<gestes::Fait, String>, fini: im
                 }
                 Issue::FaitAvecReserve(t) => {
                     *t = tr!(
-                        "⚠ gelé sans suivi, puis arrêté par Bloquer",
-                        "⚠ frozen without tracking, then stopped by Block"
+                        "⚠ gelé avec réserve, puis arrêté par Bloquer",
+                        "⚠ frozen with a caveat, then stopped by Block"
                     )
                     .to_string();
                 }
@@ -376,7 +376,9 @@ fn issue_du_gel(pid: u32, resultat: Result<suspension::Gel, Echec>) -> Issue {
     match resultat {
         Ok(suspension::Gel::NonConfirme(message)) => Issue::NonVerifie(message),
         Ok(suspension::Gel::Fini(message)) => Issue::Saute(message),
-        Ok(suspension::Gel::SansSuivi(message)) => Issue::FaitAvecReserve(format!("⚠ {message}")),
+        Ok(suspension::Gel::SuiviAvecReserve(message) | suspension::Gel::SansSuivi(message)) => {
+            Issue::FaitAvecReserve(format!("⚠ {message}"))
+        }
         Ok(suspension::Gel::Suivi) => Issue::Fait(trf!(
             "« vanguard blocage reprendre {pid} » le reprend",
             "“vanguard blocking resume {pid}” resumes it"
