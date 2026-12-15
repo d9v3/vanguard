@@ -638,8 +638,8 @@ fn evenement_de_la_tentative(
     use crate::modele::evenement::Evenement;
     let tentative = if retente? {
         trf!(
-            "Processus {pid} resuspendu pendant le suivi.",
-            "Process {pid} suspended again during tracking."
+            "La seconde tentative de suspension du processus {pid} a réussi.",
+            "The second attempt to suspend process {pid} succeeded."
         )
     } else {
         trf!(
@@ -701,12 +701,12 @@ fn confirmer_lecture(s: &Suspendu, lu: Lu) -> Result<Relecture, Gel> {
             Ok(Relecture::CheminIllisible)
         }
         Lu::Fini => Err(Gel::Fini(trf!(
-            "Le processus {pid} est terminé.",
-            "Process {pid} has ended."
+            "Le processus {pid} est terminé d’après la dernière lecture.",
+            "Process {pid} has ended according to the last check."
         ))),
         _ => Err(Gel::NonConfirme(trf!(
-            "Suspension du processus {pid} non confirmée. Vérifiez son état.",
-            "Suspension of process {pid} not confirmed. Check its status."
+            "Suspension du processus {pid} non confirmée à la dernière lecture. Vérifiez son état.",
+            "Suspension of process {pid} not confirmed at the last check. Check its status."
         ))),
     }
 }
@@ -1621,6 +1621,11 @@ mod tests {
 
     #[test]
     fn gel_journal_des_tentatives() {
+        crate::langue::en_francais(verifier_journal_des_tentatives);
+        crate::langue::en_anglais(verifier_journal_des_tentatives);
+    }
+
+    fn verifier_journal_des_tentatives() {
         use crate::modele::evenement::{Genre, Source};
         let s = fictif(42);
         let o = Ordre::SuspendreProcessus {
@@ -1653,17 +1658,22 @@ mod tests {
                 assert!(e.resume().contains("42"), "{}", e.resume());
             }
             let texte = tentative.resume();
-            assert!(
-                texte.contains(tr!("resuspendu pendant le suivi", "suspended again during tracking")),
-                "{texte}"
-            );
-            assert!(texte.contains(fin), "{texte}");
+            let essai = texte
+                .find(tr!(
+                    "La seconde tentative de suspension du processus 42 a réussi.",
+                    "The second attempt to suspend process 42 succeeded."
+                ))
+                .unwrap();
+            let lecture = tr!("dernière lecture", "last check");
+            assert!(essai < texte.find(lecture).unwrap(), "{texte}");
+            assert!(essai < texte.find(fin).unwrap(), "{texte}");
             assert!(matches!(tentative.quoi, Genre::Alerte { .. }));
             assert_eq!(tentative.gravite, Some(crate::risk::Niveau::Info));
             if confirme {
                 assert_eq!(issue.resume(), o.texte());
             } else {
                 assert!(issue.resume().contains(fin), "{}", issue.resume());
+                assert!(issue.resume().contains(lecture), "{}", issue.resume());
             }
             assert!(
                 matches!(issue.quoi, Genre::Action{reussi,commandes,..} if reussi==confirme && commandes==[o.ligne()])
@@ -1673,6 +1683,61 @@ mod tests {
         assert!(refus.resume().contains(tr!("tentative a échoué", "attempt failed")));
         assert!(refus.resume().contains("incertain"));
         assert!(matches!(refus.quoi, Genre::Alerte { .. }));
+
+        verifier_journal_du_suivi(&s, &o, cle);
+    }
+
+    fn verifier_journal_du_suivi(s: &Suspendu, o: &Ordre, cle: Option<&str>) {
+        use crate::modele::evenement::{Genre, Source};
+        let source = Source::Blocage;
+        let journal = |tentative, r: &Result<Gel, Echec>| evenement_de_la_tentative(source, s.pid, cle, tentative, r);
+        // Le résultat de la tentative ne décide ni de la dernière observation
+        // ni de l'enregistrement du suivi. Simuler aussi une erreur d'écriture.
+        for enregistre in [true, false] {
+            let resultat = Ok(terminer_suivi(
+                s,
+                Ok(Liste::default()),
+                |_| {
+                    if enregistre {
+                        Ok(())
+                    } else {
+                        Err(std::io::ErrorKind::PermissionDenied.into())
+                    }
+                },
+                |_| Ok(Relecture::CheminIllisible),
+            ));
+            assert_eq!(matches!(&resultat, Ok(Gel::SuiviAvecReserve(_))), enregistre);
+            assert_ne!(matches!(&resultat, Ok(Gel::SansSuivi(_))), enregistre);
+            let issue = evenement_du_gel(source, o, &resultat, cle);
+            let texte = issue.resume();
+            let suivi = tr!("suivi enregistré", "tracking saved");
+            let sans = tr!("suivi non enregistré", "tracking not saved");
+            assert_eq!(texte.contains(suivi), enregistre, "{texte}");
+            assert_ne!(texte.contains(sans), enregistre, "{texte}");
+            if enregistre {
+                assert!(texte.contains(tr!("non relu", "could not be read")), "{texte}");
+            }
+            assert_eq!(issue.cle.as_deref(), cle);
+            assert_eq!(issue.source, source);
+            assert!(matches!(issue.quoi, Genre::Action{reussi: true,commandes,..} if commandes==[o.ligne()]));
+            for reussie in [false, true] {
+                let tentative = journal(Some(reussie), &resultat).unwrap();
+                let detail = tentative.resume();
+                assert!(
+                    detail.contains(tr!(
+                        "Suspension confirmée à la dernière lecture.",
+                        "Suspension confirmed at the last check."
+                    )),
+                    "{detail}"
+                );
+                assert_eq!(detail.contains(tr!("a réussi", "succeeded")), reussie, "{detail}");
+                assert_ne!(detail.contains(tr!("a échoué", "failed")), reussie, "{detail}");
+                assert!(!detail.contains(suivi) && !detail.contains(sans), "{detail}");
+                assert_eq!(tentative.cle.as_deref(), cle);
+                assert_eq!(tentative.source, source);
+                assert!(matches!(tentative.quoi, Genre::Alerte { .. }));
+            }
+        }
     }
 
     #[test]
@@ -1907,9 +1972,9 @@ mod tests {
     // Les tests d'un même processus partagent le dossier des sceaux. Une écriture
     // concurrente peut occuper le verrou avant même que la mesure ne commence.
     #[cfg(target_os = "linux")]
-    fn verrou_de_preparation(
+    fn verrou_de_preparation<E: std::fmt::Debug>(
         nom: &str,
-        prendre: impl FnOnce(Duration) -> Result<crate::socle::Verrou, crate::socle::SansVerrou>,
+        prendre: impl FnOnce(Duration) -> Result<crate::socle::Verrou, E>,
     ) -> crate::socle::Verrou {
         prendre(crate::socle::ATTENTE_ECRITURE).unwrap_or_else(|e| panic!("préparation de {nom} : {e:?}"))
     }
@@ -2027,7 +2092,7 @@ mod tests {
             depart: Some(depart),
             ..fictif(pid)
         };
-        let verrou = tenir(crate::socle::ATTENTE_ECRITURE).unwrap();
+        let verrou = verrou_de_preparation(crate::sceau::VERROU_SUSPENDUS, tenir);
         let (r, garde) = std::thread::scope(|portee| {
             let (gel, signal) = std::sync::mpsc::channel();
             let suite = crate::socle::fil::dans(portee, "suite-du-gel", move || {
@@ -2074,13 +2139,16 @@ mod tests {
         } else {
             assert!(garde.is_some());
             assert_eq!(lire(pid, &chemin, Some(depart)), Lu::Gele, "{r:?}");
-            assert!(
-                crate::modele::journal::lire()
-                    .evenements
-                    .iter()
-                    .any(|e| e.resume().contains(tr!("resuspendu", "suspended again"))
-                        && e.resume().contains(&pid.to_string()))
-            );
+            assert!(crate::modele::journal::lire().evenements.iter().any(|e| {
+                let message = e.resume();
+                message.contains(&trf!(
+                    "La seconde tentative de suspension du processus {pid} a réussi.",
+                    "The second attempt to suspend process {pid} succeeded."
+                )) && message.contains(tr!(
+                    "Suspension confirmée à la dernière lecture.",
+                    "Suspension confirmed at the last check."
+                ))
+            }));
             assert_eq!(r, Gel::Suivi);
             assert!(suspendus().contains(&s));
             assert!(matches!(
@@ -2192,7 +2260,7 @@ mod tests {
             mon_programme: None,
             examine: None,
         };
-        let _verrou = tenir(crate::socle::ATTENTE_ECRITURE).unwrap();
+        let _verrou = verrou_de_preparation(crate::sceau::VERROU_SUSPENDUS, tenir);
         let debut = std::time::Instant::now();
         let mut suite_vue = false;
         let d = derouler(

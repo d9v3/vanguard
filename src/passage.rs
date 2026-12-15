@@ -1452,22 +1452,52 @@ mod tests {
     #[test]
     fn reprise_conflit_pendant_nettoyage() {
         use std::io::ErrorKind;
+        use std::os::unix::fs::MetadataExt;
         let dossier = crate::essais::Jetable::nouveau("conflit-nettoyage");
-        let service = dossier.join("nouveau.service");
-        let minuterie = dossier.join("nouveau.timer");
+        let service = dossier.join("vanguard-sauvegarde.service");
+        let minuterie = dossier.join("vanguard-sauvegarde.timer");
+        let temoin = dossier.join("reprise-reglages.en-cours");
+        let anciennes = [
+            (ancien("vanguard-sauvegarde.service"), "service"),
+            (ancien("vanguard-sauvegarde.timer"), "minuterie"),
+        ]
+        .map(|(nom, texte)| {
+            let p = dossier.join(nom);
+            std::fs::write(&p, texte).unwrap();
+            let f = std::fs::File::open(&p).unwrap();
+            (p, texte, f)
+        });
+        let verifier_bilan = |resultat: Result<(), Suite>| {
+            assert!(matches!(resultat, Err(Suite::Conserver(_))));
+            std::fs::File::create_new(&temoin).unwrap();
+            migrer(
+                &dossier.join("avant"),
+                &dossier,
+                || Some("programme".into()),
+                |_| bilan_reglages(&dossier, [(resultat.map(|()| true), "essai")]),
+            );
+            assert!(!temoin.try_exists().unwrap());
+            for (p, texte, f) in &anciennes {
+                assert_eq!(std::fs::symlink_metadata(p).unwrap().ino(), f.metadata().unwrap().ino());
+                assert_eq!(std::fs::read_to_string(p).unwrap(), *texte);
+            }
+            assert_eq!(std::fs::read_to_string(&service).unwrap(), "service");
+            assert_eq!(std::fs::read_to_string(&minuterie).unwrap(), "personnelle");
+        };
         std::fs::write(&minuterie, "personnelle").unwrap();
-        let resultat = copier_paire(&service, "service", &minuterie, "minuterie", |_| {
+        let mut relu = false;
+        let resultat = copier_paire(&service, "service", &minuterie, "minuterie", |p| {
+            assert_eq!(p, service);
+            relu = true;
             Err(ErrorKind::TimedOut.into())
         });
-        assert!(matches!(resultat, Err(Suite::Conserver(_))));
-        assert_eq!(std::fs::read_to_string(&service).unwrap(), "service");
+        assert!(relu);
+        verifier_bilan(resultat);
         // À la relance, un service déjà présent n'est plus à retirer.
         let resultat = copier_paire(&service, "service", &minuterie, "minuterie", |_| {
-            panic!("nettoyage dossier'une unité préexistante")
+            panic!("nettoyage d'une unité préexistante")
         });
-        assert!(matches!(resultat, Err(Suite::Conserver(_))));
-        assert_eq!(std::fs::read_to_string(&service).unwrap(), "service");
-        assert_eq!(std::fs::read_to_string(&minuterie).unwrap(), "personnelle");
+        verifier_bilan(resultat);
 
         for (cas, erreur) in [
             ("remplacement", ErrorKind::TimedOut),
@@ -1487,10 +1517,11 @@ mod tests {
                     Err(erreur.into())
                 },
             );
-            let Err(Suite::Conserver(raison)) = resultat else {
+            let Err(Suite::Conserver(raison)) = &resultat else {
                 panic!("conflit non conservé")
             };
             assert!(raison.contains(tr!("Retour incomplet", "Rollback incomplete")));
+            verifier_bilan(resultat);
             assert_eq!(std::fs::read_to_string(destination).unwrap(), "service");
         }
     }
