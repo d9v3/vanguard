@@ -15,14 +15,13 @@ pub(crate) const ID: &str = "PRO-TEL-001";
 
 const CAT: &str = "Fichiers suspects";
 
-/// Les étapes de la vérification : empreinte, nom et contenu, moteur de Vanguard, antivirus du système.
-const ETAPES: u32 = 4;
-
 pub(super) type Debut = (chrono::DateTime<chrono::Utc>, std::time::Instant);
 
 /// Ce qu'une vérification a relevé, sans l'écran.
 #[derive(Default, Debug)]
 pub(super) struct Releve {
+    /// Étapes effectuées parmi empreinte, nom et contenu, moteur et antivirus du système.
+    pub verifies: u32,
     /// Les signes plus graves qu'une information, tels qu'écrits à l'écran.
     pub signes: Vec<(Niveau, String)>,
     /// Ce qui n'a pas pu être vérifié, une phrase par manque.
@@ -61,7 +60,7 @@ pub(super) fn resultat(r: &Releve, debut: Debut) -> Resultat {
         debut,
         &constats,
         Couverture {
-            verifies: ETAPES,
+            verifies: r.verifies,
             non_verifies: r.manques.iter().map(|m| sans_piege(m, false)).collect(),
         },
     )
@@ -89,7 +88,11 @@ mod tests {
     /// une information ne compte pas ; un signe : « probleme » ; un refus : « non-verifie ».
     #[test]
     fn signes_et_manques() {
-        let mut r = Releve::default();
+        assert_eq!(resultat(&Releve::default(), debut()).verdict(), "non-verifie");
+        let mut r = Releve {
+            verifies: 4,
+            ..Default::default()
+        };
         assert_eq!(resultat(&r, debut()).verdict(), "sain");
         r.manques.push("ClamAV : base absente".into());
         assert_eq!(resultat(&r, debut()).verdict(), "non-verifie");
@@ -110,7 +113,7 @@ mod tests {
         let r = Releve {
             signes: vec![(Niveau::Eleve, "facture\u{202e}fdp.exe\nsuite".into())],
             manques: vec!["lue dans x\u{1b}]52;c;y\u{7}".into()],
-            conforme: false,
+            ..Default::default()
         };
         let json = crate::modele::resultat::json(&resultat(&r, debut()));
         assert!(
