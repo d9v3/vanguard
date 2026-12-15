@@ -426,7 +426,10 @@ fn suspendre_par_pid(mot: &str) {
         None,
         &intouchables,
         crate::modele::evenement::Source::Utilisateur,
+        true,
     ) {
+        Ok(suspension::Gel::NonConfirme(message)) => afficher_aligne("  ⚠ ", &affichable(&message), 4, ""),
+        Ok(suspension::Gel::Fini(message)) => afficher_aligne("  – ", &affichable(&message), 4, ""),
         Ok(suspension::Gel::SansSuivi(message)) => {
             afficher_aligne(&format!("  {VERT}✔{RESET} ⚠ "), &affichable(&message), 6, "");
         }
@@ -1613,7 +1616,12 @@ fn alerte_de_la_suite(m: &Menace, d: &enchainer::Deroule, dit: Option<&str>) -> 
         .filter(|(e, i)| *e != suites::Etape::Bloquer && !matches!(i, enchainer::Issue::AvecBloquer(_)))
         .map(|(e, i)| i.ligne(*e))
         .collect();
-    let suspendu = d.a_reprendre;
+    // Sans note, la ligne de la suspension explique déjà les limites de la reprise.
+    let suspendu = d.a_reprendre
+        && !d
+            .issues
+            .iter()
+            .any(|(e, i)| *e == suites::Etape::Suspendre && matches!(i, enchainer::Issue::FaitAvecReserve(_)));
     let coupe = d
         .issues
         .iter()
@@ -2390,7 +2398,10 @@ fn suspendre_la_menace(m: &Menace) -> bool {
         Some(&m.cle_normale()),
         &intouchables,
         crate::modele::evenement::Source::Utilisateur,
+        true,
     ) {
+        Ok(suspension::Gel::NonConfirme(message)) => afficher_aligne("  ⚠ ", &affichable(&message), 4, ""),
+        Ok(suspension::Gel::Fini(message)) => afficher_aligne("  – ", &affichable(&message), 4, ""),
         Ok(suspension::Gel::SansSuivi(message)) => {
             afficher_aligne(&format!("  {VERT}✔{RESET} ⚠ "), &affichable(&message), 6, "");
         }

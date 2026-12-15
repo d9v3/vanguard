@@ -471,11 +471,26 @@ fn refus_de_l_assistant(notes: &[String]) -> Echec {
     )
 }
 
-/// Seul un refus ou l'échec du geste rend une erreur. Un gel sans suivi reste visible.
+/// Résultat du gel une fois le suivi tenté. Une écriture refusée et une suspension
+/// non confirmée ne disent pas la même chose sur l'état du processus.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Gel {
     Suivi,
     SansSuivi(String),
+    NonConfirme(String),
+    Fini(String),
+}
+
+const ATTENTE_SUIVI: Duration = Duration::from_secs(2);
+
+/// L'écran et le journal signalent le geste avant l'attente du suivi. L'événement
+/// provisoire ne porte pas d'ordre. Seule l'issue finale enregistre sa réussite.
+fn noter_gel(ev: crate::modele::evenement::Evenement) {
+    let debut = std::time::Instant::now();
+    let limite = debut.checked_add(Duration::from_millis(150)).unwrap_or(debut);
+    crate::socle::Verrou::borner_attente(limite, || {
+        crate::modele::journal::noter(ev);
+    });
 }
 
 /// Suspend le programme d'une menace : garde-fous rejugés (avec les processus que Vanguard protège, `intouchables`,
@@ -489,16 +504,13 @@ pub(super) fn suspendre(
     cle: Option<&str>,
     intouchables: &HashSet<u32>,
     source: crate::modele::evenement::Source,
+    interactif: bool,
 ) -> Result<Gel, Echec> {
-    suspendre_dans(
-        pid,
-        chemin,
-        quoi,
-        cle,
-        intouchables,
-        source,
-        crate::socle::ATTENTE_ECRITURE,
-    )
+    suspendre_dans(pid, chemin, quoi, cle, intouchables, source, |message| {
+        if interactif {
+            afficher_aligne("  ", message, 2, "");
+        }
+    })
 }
 
 fn suspendre_dans(
@@ -508,7 +520,7 @@ fn suspendre_dans(
     cle: Option<&str>,
     intouchables: &HashSet<u32>,
     source: crate::modele::evenement::Source,
-    attente: Duration,
+    montrer: impl FnOnce(&str),
 ) -> Result<Gel, Echec> {
     // Lu avant l'ordre, et porté par lui : le processus que l'ordre vise, et pas un autre venu après sur ce numéro
     // (l'assistant élevé n'agit que sur ce départ-là).
@@ -529,7 +541,7 @@ fn suspendre_dans(
         quoi: quoi.to_string(),
         le: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
     };
-    let resultat = geler_et_suivre(s, attente, |initial| {
+    let resultat = geler_et_suivre(s, ATTENTE_SUIVI, |initial| {
         // Une autre suspension peut avoir abouti pendant la note préalable.
         let lu = lire(pid, chemin, avant);
         if lu == Lu::Gele {
@@ -537,14 +549,23 @@ fn suspendre_dans(
         }
         // Repris en partie par un tiers (Windows) : seulement ses fils qui tournent, jamais un NtSuspendProcess empilé sur
         // les fils qui portent déjà une suspension (`comptes`). L'assistant élevé en décide de même de son côté.
+        // raccourci : sous Windows, deux premières demandes simultanées peuvent encore
+        // cumuler le gel. À revoir avec la synchronisation entre instances sur ce système.
         let premiere = initial != Lu::EnPartie && lu != Lu::EnPartie;
-        if lu != Lu::Illisible && sans_droits_de_plus(pid) {
+        let depart = if lu != Lu::Illisible && sans_droits_de_plus(pid) {
             suspendre_ici(pid, chemin, avant, premiere)
         } else {
             par_l_assistant(&o).and_then(|()| depart_apres_l_assistant(pid, chemin, avant))
-        }
+        }?;
+        let message = trf!(
+            "Processus {pid} gelé, suivi en cours.",
+            "Process {pid} suspended, tracking in progress."
+        );
+        noter_gel(crate::modele::evenement::Evenement::action(source, &message, true, &[]).cle(cle));
+        montrer(&message);
+        Ok(depart)
     });
-    crate::modele::journal::noter(evenement_du_gel(source, &o, &resultat, cle));
+    noter_gel(evenement_du_gel(source, &o, &resultat, cle));
     resultat
 }
 
@@ -561,26 +582,81 @@ fn geler_et_suivre(
     if lu == Lu::Gele {
         return Err(deja_gele(pid));
     }
+    let mut retente = false;
+    let confirmer = |s: &Suspendu| confirmer_gel(s, &mut retente);
+    let fin = || {
+        let debut = std::time::Instant::now();
+        debut.checked_add(attente).unwrap_or(debut)
+    };
     if let Ok(_verrou) = verrou {
-        return suspendre_avec(pour_suspension, s, enregistrer, || agir(lu));
+        // La lecture préalable peut déjà attendre le verrou des sceaux. Le fil
+        // et l'écriture finale partagent la même échéance, chacun sur son fil.
+        let limite = fin();
+        return suspendre_avec(
+            || crate::socle::Verrou::borner_attente(limite, pour_suspension),
+            s,
+            |l| crate::socle::Verrou::borner_attente(limite, || enregistrer(l)),
+            || agir(lu),
+            confirmer,
+        );
     }
     s.depart = agir(lu)?;
-    let suivi = tenir(attente).and_then(|_verrou| {
-        let mut l = pour_suspension()?;
-        if s.depart.is_none() || lire(pid, &s.chemin, s.depart) != Lu::Gele {
-            return Err(Echec::refuse(
-                OU,
-                tr!(
-                    "identité ou suspension non confirmée après l'attente",
-                    "identity or suspension not confirmed after waiting"
-                ),
-            ));
-        }
-        reserver(&mut l, pid)?;
-        l.suspendus.push(s);
-        enregistrer(&l).map_err(|e| Echec::ecriture(OU, &e))
+    Ok(crate::socle::Verrou::borner_attente(fin(), || {
+        let verrou = tenir(attente);
+        let demande = match &verrou {
+            Ok(_) => pour_suspension(),
+            Err(e) => Err(e.clone()),
+        };
+        terminer_suivi(&s, demande, enregistrer, confirmer)
+    }))
+}
+
+/// Une reprise peut survenir pendant l'attente ou l'écriture. Retenter une seule fois
+/// pour le même départ et le même programme, sans élévation. Le résultat vient de la
+/// relecture, même si la seconde demande a été acceptée par le système.
+fn confirmer_gel(s: &Suspendu, retente: &mut bool) -> Result<(), Gel> {
+    let pid = s.pid;
+    let mut lu = lire(pid, &s.chemin, s.depart);
+    if matches!(lu, Lu::Tourne | Lu::EnPartie) && !*retente && s.depart.is_some() && sans_droits_de_plus(pid) {
+        *retente = true;
+        // suspendre_ici revérifie aussi le chemin et le départ. Sous Windows, seule
+        // une partie encore en marche peut être suspendue à nouveau.
+        let _ = suspendre_ici(pid, &s.chemin, s.depart, false);
+        lu = lire(pid, &s.chemin, s.depart);
+    }
+    match lu {
+        Lu::Gele if s.depart.is_some() => Ok(()),
+        Lu::Fini => Err(Gel::Fini(trf!(
+            "Le processus {pid} est terminé.",
+            "Process {pid} has ended."
+        ))),
+        _ => Err(Gel::NonConfirme(trf!(
+            "Suspension du processus {pid} non confirmée. Vérifiez son état.",
+            "Suspension of process {pid} not confirmed. Check its status."
+        ))),
+    }
+}
+
+/// Une suspension non confirmée ne devient pas une simple erreur de suivi.
+/// Le contrôle précède la pose et suit aussi une écriture lente ou refusée.
+fn terminer_suivi(
+    s: &Suspendu,
+    demande: Result<Liste, Echec>,
+    mut ecrire: impl FnMut(&Liste) -> std::io::Result<()>,
+    mut confirmer: impl FnMut(&Suspendu) -> Result<(), Gel>,
+) -> Gel {
+    if let Err(etat) = confirmer(s) {
+        return etat;
+    }
+    let suivi = demande.and_then(|mut l| {
+        reserver(&mut l, s.pid)?;
+        l.suspendus.push(s.clone());
+        ecrire(&l).map_err(|e| Echec::ecriture(OU, &e))
     });
-    Ok(issue_du_gel(pid, suivi))
+    match confirmer(s) {
+        Ok(()) => issue_du_gel(s.pid, suivi),
+        Err(etat) => etat,
+    }
 }
 
 /// Une liste pleine interdit l'ajout, sans empêcher le geste ni oublier le plus ancien.
@@ -602,6 +678,7 @@ fn suspendre_avec(
     mut s: Suspendu,
     mut ecrire: impl FnMut(&Liste) -> std::io::Result<()> + Send,
     agir: impl FnOnce() -> Result<Option<u64>, Echec>,
+    confirmer: impl FnMut(&Suspendu) -> Result<(), Gel>,
 ) -> Result<Gel, Echec> {
     let pid = s.pid;
     let (depart, demande) = std::thread::scope(|portee| {
@@ -628,12 +705,7 @@ fn suspendre_avec(
         (depart, demande)
     });
     s.depart = depart?;
-    let suivi = demande.and_then(|mut l| {
-        l.en_attente.retain(|x| x.pid != pid);
-        l.suspendus.push(s);
-        ecrire(&l).map_err(|e| Echec::ecriture(OU, &e))
-    });
-    Ok(issue_du_gel(pid, suivi))
+    Ok(terminer_suivi(&s, demande, ecrire, confirmer))
 }
 
 /// Le geste a réussi. Une réserve sur sa trace ne doit pas le transformer en échec.
@@ -653,7 +725,9 @@ fn evenement_du_gel(
     resultat: &Result<Gel, Echec>,
     cle: Option<&str>,
 ) -> crate::modele::evenement::Evenement {
-    if matches!(resultat, Ok(Gel::SansSuivi(_))) {
+    if let Ok(Gel::NonConfirme(message) | Gel::Fini(message)) = resultat {
+        crate::modele::evenement::Evenement::action(source, message, false, &[o.ligne()]).cle(cle)
+    } else if matches!(resultat, Ok(Gel::SansSuivi(_))) {
         let texte = trf!(
             "Gel effectué, suivi non enregistré. {}",
             "Suspended, tracking not saved. {}",
@@ -1448,6 +1522,7 @@ mod tests {
                 assert!(delai < Duration::from_secs(1), "{delai:?}");
                 Ok(Some(7))
             },
+            |_| Ok(()),
         );
         assert_eq!(r.unwrap(), Gel::Suivi);
         assert_eq!(etats, [(vec![fictif(42)], vec![]), (vec![], vec![fictif(42)])]);
@@ -1465,6 +1540,7 @@ mod tests {
                     fait = true;
                     Ok(Some(7))
                 },
+                |_| Ok(()),
             )
         });
         assert!(fait);
@@ -1493,6 +1569,7 @@ mod tests {
                 gele = true;
                 Ok(Some(7))
             },
+            |_| Ok(()),
         );
         assert_eq!(ecritures, 1);
         assert!(gele, "un refus de la première écriture ne doit pas empêcher le gel");
@@ -1506,7 +1583,13 @@ mod tests {
             "{message}"
         );
 
-        let r = suspendre_avec(|| Ok(l()), fictif(43), refus, || Err(refuse_par_le_systeme(43)));
+        let r = suspendre_avec(
+            || Ok(l()),
+            fictif(43),
+            refus,
+            || Err(refuse_par_le_systeme(43)),
+            |_| Ok(()),
+        );
         assert_eq!(r.unwrap_err().to_string(), refuse_par_le_systeme(43).to_string());
     }
 
@@ -1570,6 +1653,7 @@ mod tests {
                 Ok(())
             },
             || Ok(Some(7)),
+            |_| Ok(()),
         );
         assert!(matches!(r, Ok(Gel::SansSuivi(ref m)) if m.contains("42")), "{r:?}");
         let l: Liste = serde_json::from_slice(&disque.unwrap()).unwrap();
@@ -1664,6 +1748,185 @@ mod tests {
         assert_eq!(suspendus(), Vec::<Suspendu>::new());
     }
 
+    #[cfg(target_os = "linux")]
+    fn gel_pendant_le_suivi(fini: bool) {
+        use crate::socle::processus;
+        let enfant = crate::essais::AuNomHorsUtf8::lancer();
+        let pid = enfant.pid();
+        let chemin = super::super::gestes::chemin_du_processus(pid).unwrap();
+        let depart = depart_de(pid).unwrap();
+        let s = Suspendu {
+            chemin: chemin.clone(),
+            depart: Some(depart),
+            ..fictif(pid)
+        };
+        let verrou = tenir(Duration::ZERO).unwrap();
+        let (r, garde) = std::thread::scope(|portee| {
+            let (gel, signal) = std::sync::mpsc::channel();
+            let suite = crate::socle::fil::dans(portee, "suite-du-gel", move || {
+                signal.recv_timeout(Duration::from_secs(5)).unwrap();
+                std::thread::sleep(Duration::from_millis(80));
+                let garder = if fini {
+                    drop(enfant);
+                    None
+                } else {
+                    // L'enfant est le nôtre. Son identité a été lue avant le gel.
+                    assert!(processus::reprendre_si(pid, depart));
+                    for _ in 0..100 {
+                        if processus::est_gele(pid) == Some(false) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    assert_eq!(processus::est_gele(pid), Some(false));
+                    Some(enfant)
+                };
+                drop(verrou);
+                garder
+            })
+            .unwrap();
+            let r = geler_et_suivre(s.clone(), Duration::from_secs(2), |lu| {
+                assert_eq!(lu, Lu::Tourne);
+                let r = suspendre_ici(pid, &chemin, Some(depart), true);
+                assert_eq!(lire(pid, &chemin, Some(depart)), Lu::Gele);
+                gel.send(()).unwrap();
+                r
+            });
+            (r.unwrap(), suite.join().unwrap())
+        });
+        if fini {
+            assert_eq!(lire(pid, &chemin, Some(depart)), Lu::Fini);
+            assert!(!matches!(r, Gel::Suivi | Gel::SansSuivi(_)), "{r:?}");
+            assert!(!suspendus().contains(&s));
+        } else {
+            assert!(garde.is_some());
+            assert_eq!(lire(pid, &chemin, Some(depart)), Lu::Gele, "{r:?}");
+            assert_eq!(r, Gel::Suivi);
+            assert!(suspendus().contains(&s));
+            assert!(matches!(
+                reprendre(Some(pid)).faits.as_slice(),
+                [(_, Ok(Reprise::Faite))]
+            ));
+            assert_eq!(suspendus(), Vec::<Suspendu>::new());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn gel_en_cours_avec_verrou_tenu(nom: &str) {
+        use crate::modele::evenement::Source;
+        let enfant = crate::essais::AuNomHorsUtf8::lancer();
+        let pid = enfant.pid();
+        let chemin = super::super::gestes::chemin_du_processus(pid).unwrap();
+        let verrou = crate::socle::Verrou::prendre(&crate::socle::dossier_local(), nom, false, Duration::ZERO).unwrap();
+        let debut = std::time::Instant::now();
+        let cle_essai = format!("programme:gel-en-cours-{pid}");
+        let cle = Some(cle_essai.as_str());
+        let mut affiche = false;
+        let r = suspendre_dans(
+            pid,
+            &chemin,
+            "essai",
+            cle,
+            &HashSet::new(),
+            Source::Blocage,
+            |message| {
+                assert!(
+                    debut.elapsed() < Duration::from_secs(1),
+                    "le suivi retarde la première trace"
+                );
+                assert!(message.contains(tr!("suivi en cours", "tracking in progress")));
+                assert!(
+                    crate::modele::journal::lire()
+                        .evenements
+                        .iter()
+                        .any(|e| e.cle.as_deref() == cle && e.resume() == message)
+                );
+                affiche = true;
+            },
+        )
+        .unwrap();
+        assert!(affiche);
+        let delai = debut.elapsed();
+        assert!(delai < Duration::from_secs(4), "{delai:?}");
+        assert!(matches!(r, Gel::SansSuivi(_)), "{r:?}");
+        let journal = crate::modele::journal::lire();
+        assert!(
+            journal
+                .evenements
+                .iter()
+                .any(|e| e.cle.as_deref() == cle && e.resume().contains(tr!("suivi en cours", "tracking in progress")))
+        );
+        assert_eq!(crate::socle::processus::est_gele(pid), Some(true));
+        drop(verrou);
+    }
+
+    /// Le verrou reste pris jusqu'après Prévenir. Un refus préparé fait passer par
+    /// l'étape Bloquer sans exécuter le geste. Le seul processus gelé est notre enfant.
+    #[cfg(target_os = "linux")]
+    fn suite_avec_verrou_tenu() {
+        use super::super::{
+            enchainer::{Issue, derouler},
+            gestes::{Contexte, chemin_du_processus},
+            menaces::{Geste, Menace},
+            parametres::Categorie,
+            suites::Etape,
+        };
+        use crate::protection::cle::soi::essais::Lance;
+        use crate::protection::sources::tests::{lancer_jetable, programme_jetable, tenir_quand_lance};
+        // Un programme dans /usr/bin serait sauté à juste titre par la suite automatique.
+        let programme = programme_jetable(&crate::essais::temporaire(), "suite-blocage", &[]).unwrap();
+        let enfant = Lance(lancer_jetable(&programme));
+        let pid = enfant.0.id();
+        let _tenu = tenir_quand_lance(pid, &programme).unwrap();
+        let chemin = chemin_du_processus(pid).unwrap();
+        assert_eq!(role(pid, &chemin), None);
+        assert!(sans_droits_de_plus(pid));
+        let m = Menace {
+            categorie: Categorie::Programmes,
+            certaine: true,
+            type_alerte: None,
+            quoi: "essai".into(),
+            cle: format!("programme:gel-suite-{pid}"),
+            geste: Geste::Programme {
+                pid: Some(pid),
+                nom: "essai".into(),
+                chemin: Some(chemin.into()),
+                fichier: None,
+                detection: "essai".into(),
+            },
+        };
+        let ctx = Contexte {
+            os: crate::machine::regles::Os::actuel(),
+            intouchables: HashSet::new(),
+            sessions: None,
+            pare_feu: Err(Echec::refuse("essai", "inutilisé")),
+            admin: false,
+            interactif: false,
+            mon_programme: None,
+            examine: None,
+        };
+        let _verrou = tenir(Duration::ZERO).unwrap();
+        let debut = std::time::Instant::now();
+        let mut suite_vue = false;
+        let d = derouler(
+            &m,
+            &[Etape::Suspendre, Etape::Bloquer, Etape::Prevenir],
+            &ctx,
+            true,
+            Err(Echec::refuse("essai", "refus préparé")),
+            &mut |d| {
+                let delai = debut.elapsed();
+                assert!(delai < Duration::from_secs(4), "{delai:?}");
+                assert!(matches!(&d.bloque,Some(Err(r)) if r.contains("refus préparé")));
+                suite_vue = true;
+                Issue::Fait("essai".into())
+            },
+        );
+        assert!(suite_vue && d.a_reprendre, "{:?}", d.issues);
+        assert!(matches!(&d.issues[0].1, Issue::FaitAvecReserve(_)));
+        assert_eq!(crate::socle::processus::est_gele(pid), Some(true));
+    }
+
     /// Exerce le vrai gel sur notre seul enfant, nettoyé même si une assertion échoue.
     #[cfg(target_os = "linux")]
     fn gel_sans_suivi() {
@@ -1679,7 +1942,7 @@ mod tests {
                 None,
                 proteges,
                 crate::modele::evenement::Source::Utilisateur,
-                Duration::ZERO,
+                |_| {},
             )
         };
         assert!(geler(&HashSet::from([pid])).is_err());
@@ -1736,7 +1999,7 @@ mod tests {
             gel_sans_suivi();
             std::fs::remove_dir(&fichier).unwrap();
         }
-        let retenir = |s| suspendre_avec(pour_suspension, s, enregistrer, || Ok(Some(7)));
+        let retenir = |s| suspendre_avec(pour_suspension, s, enregistrer, || Ok(Some(7)), |_| Ok(()));
         retenir(s(4242, "a")).unwrap();
         retenir(s(4243, "b")).unwrap();
         retenir(s(4242, "c")).unwrap();
@@ -1787,6 +2050,11 @@ mod tests {
         {
             gel_avant_liberation(crate::sceau::VERROU_SUSPENDUS);
             gel_avant_liberation("sceaux.verrou");
+            suite_avec_verrou_tenu();
+            gel_pendant_le_suivi(false);
+            gel_pendant_le_suivi(true);
+            gel_en_cours_avec_verrou_tenu(crate::sceau::VERROU_SUSPENDUS);
+            gel_en_cours_avec_verrou_tenu("sceaux.verrou");
         }
     }
 
@@ -1821,6 +2089,7 @@ mod tests {
                 gele = true;
                 Ok(Some(7))
             },
+            |_| Ok(()),
         );
         assert!(gele, "une liste pleine ne doit pas interdire le gel");
         assert!(
@@ -1875,6 +2144,11 @@ mod tests {
         assert!(matches!(e.quoi, Genre::Action{reussi:true,commandes,..} if commandes == [o.ligne()]));
         let e = evenement_du_gel(Source::Utilisateur, &o, &Err(refuse_par_le_systeme(4242)), None);
         assert!(matches!(e.quoi, Genre::Action { reussi: false, .. }));
+        for etat in [Gel::NonConfirme("incertain".into()), Gel::Fini("terminé".into())] {
+            let e = evenement_du_gel(Source::Blocage, &o, &Ok(etat), Some("cle-essai"));
+            assert!(matches!(e.quoi,Genre::Action{reussi:false,commandes,..} if commandes==[o.ligne()]));
+            assert_eq!(e.cle.as_deref(), Some("cle-essai"));
+        }
         let e = evenement_du_gel(Source::Utilisateur, &o, &Ok(Gel::Suivi), None);
         assert_eq!(e.resume(), o.texte());
     }

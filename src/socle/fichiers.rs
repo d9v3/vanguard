@@ -593,7 +593,26 @@ pub(crate) fn verrou_remplace(dossier: &std::path::Path, nom: impl AsRef<std::pa
         .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
+thread_local! {
+    static LIMITE_VERROUS: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
 impl Verrou {
+    /// Partage une échéance entre les prises de ce fil, sans allonger une attente ni
+    /// modifier les règles de prise. Même à échéance, chaque verrou est essayé une fois.
+    pub(crate) fn borner_attente<T>(fin: std::time::Instant, faire: impl FnOnce() -> T) -> T {
+        struct Retablir(Option<std::time::Instant>);
+        impl Drop for Retablir {
+            fn drop(&mut self) {
+                LIMITE_VERROUS.set(self.0);
+            }
+        }
+        let avant = LIMITE_VERROUS.get();
+        let _retablir = Retablir(avant);
+        LIMITE_VERROUS.set(Some(avant.map_or(fin, |a| a.min(fin))));
+        faire()
+    }
+
     /// Le verrou exclusif `nom` (« evenements.verrou ») dans `dossier`, attendu au plus `ATTENTE_ECRITURE`. `None` :
     /// pas tenu, et l'appelant n'écrit pas. Voir `prendre_compatible`.
     pub(crate) fn prendre_nomme(dossier: &std::path::Path, nom: &str) -> Option<Verrou> {
@@ -747,13 +766,14 @@ impl Verrou {
 }
 
 /// L'attente d'un verrou tenu ailleurs : aucune pour l'aperçu d'une correction (un seul essai), qui lit sans verrou
-/// plutôt que de faire attendre la fenêtre une dizaine de secondes ; `attente` sinon, et aussi sans lecture seule
-/// posée (l'écriture, elle, y est déjà refusée).
+/// plutôt que de faire attendre la fenêtre. Sinon, au plus ce qui reste du délai de ce fil.
 fn attente_permise(attente: std::time::Duration) -> std::time::Duration {
     if lecture_seule().is_some_and(|l| (l.sans_attente)()) {
         std::time::Duration::ZERO
     } else {
-        attente
+        LIMITE_VERROUS.get().map_or(attente, |fin| {
+            attente.min(fin.saturating_duration_since(std::time::Instant::now()))
+        })
     }
 }
 
@@ -997,6 +1017,38 @@ mod tests {
         std::fs::set_permissions(&dossier, std::fs::Permissions::from_mode(0o755)).unwrap();
         proteger_dossier_local();
         assert_eq!(std::fs::metadata(&dossier).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+
+    #[test]
+    fn attente_bornee_sur_ce_fil_seulement() {
+        use std::time::{Duration, Instant};
+        let long = Duration::from_secs(5);
+        let dossier = crate::essais::temporaire().join("attente-bornee");
+        let nom = "essai.verrou";
+        let fin = Instant::now();
+        Verrou::borner_attente(fin, || {
+            let garde = Verrou::prendre(&dossier, nom, false, long).unwrap();
+            Verrou::borner_attente(fin + long, || {
+                assert_eq!(attente_permise(long), Duration::ZERO);
+                assert_eq!(
+                    Verrou::prendre(&dossier, nom, false, long).err(),
+                    Some(SansVerrou::Occupe)
+                );
+            });
+            assert_eq!(attente_permise(long), Duration::ZERO);
+            drop(garde);
+            assert!(Verrou::prendre(&dossier, nom, false, long).is_ok());
+            std::thread::scope(|portee| {
+                let autre = crate::socle::fil::dans(portee, "autre-attente", || attente_permise(long)).unwrap();
+                assert_eq!(autre.join().unwrap(), long);
+            });
+        });
+        assert!(fin.elapsed() < Duration::from_secs(2));
+        assert_eq!(attente_permise(long), long);
+        Verrou::borner_attente(fin + long, || {
+            let court = Duration::from_millis(30);
+            assert_eq!(attente_permise(court), court);
+        });
     }
 
     #[test]
