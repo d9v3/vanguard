@@ -178,49 +178,107 @@ fn l_auteur_est_verifie_par_sa_signature() {
     assert!(lire_manifeste(&d).is_err());
 }
 
+fn exemple_du_guide(debut: &str) -> String {
+    let guide = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/extensions/LISEZMOI.md")).unwrap();
+    guide
+        .split_once(debut)
+        .and_then(|(_, suite)| suite.split_once("```"))
+        .expect("exemple absent d'extensions/LISEZMOI.md")
+        .0
+        .to_owned()
+}
+
+#[test]
+fn le_manifeste_du_guide_se_lit_sans_cle() {
+    let exemple = exemple_du_guide("```toml\n");
+    assert_eq!(manifeste::lire(&exemple).unwrap().cle_auteur, None);
+}
+
+#[cfg(unix)]
+fn recette(dossier: &Path, cle: &Path) -> std::process::Output {
+    std::process::Command::new("bash")
+        .arg("-c")
+        .arg(exemple_du_guide("# signer-plugin\n"))
+        .env("CLE_AUTEUR", cle)
+        .current_dir(dossier)
+        .output()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn la_recette_refuse_la_cle_dans_le_plugin_avant_de_signer() {
+    let j = Jetable::nouveau();
+    ecrire_source(&j, 5, SCRIPT);
+    let d = j.source();
+    let dedans = d.join("marqueur");
+    let ailleurs = j.0.join("marqueur");
+    let double = j.0.join("double");
+    let lien = j.0.join("lien");
+    std::fs::write(&dedans, b"factice").unwrap();
+    std::fs::write(&ailleurs, b"autre marqueur").unwrap();
+    std::fs::hard_link(&dedans, &double).unwrap();
+    std::os::unix::fs::symlink(&dedans, &lien).unwrap();
+    for chemin in [Path::new("../marqueur"), &dedans, &lien, &double] {
+        let r = recette(&d, chemin);
+        assert_eq!(
+            r.status.code(),
+            Some(2),
+            "{chemin:?} {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+        assert!(!d.join(SIGNATURE).exists());
+    }
+    // Le chemin est permis, mais OpenSSL refuse le marqueur. Aucun fichier vide ne doit rester.
+    let r = recette(&d, &ailleurs);
+    assert!(!r.status.success());
+    assert!(!d.join(SIGNATURE).exists());
+}
+
 /// La recette donnée aux auteurs dans extensions/LISEZMOI.md (sha256sum, sort, openssl) signe ce que Vanguard
 /// vérifie : la même empreinte de l'arbre, le même message. Sans ces outils (Wine), rien à essayer.
 #[cfg(unix)]
 #[test]
 fn la_recette_d_openssl_signe_ce_que_vanguard_verifie() {
     let present = std::process::Command::new("sh")
-        .args(["-c", "command -v openssl && command -v sha256sum && command -v od"])
+        .args([
+            "-c",
+            "command -v bash && command -v openssl && command -v sha256sum && command -v od",
+        ])
         .output()
         .is_ok_and(|r| r.status.success());
     if !present {
-        return crate::essais::saute("openssl ou sha256sum absents");
+        return crate::essais::saute("bash, openssl, sha256sum ou od absent");
     }
     let j = Jetable::nouveau();
     ecrire_source(&j, 5, SCRIPT);
     let d = j.source();
-    let cle = j.0.join("auteur.pem");
+    let cle = j.0.join("clé d'essai.pem");
     let lancer = |script: &str| {
         let r = std::process::Command::new("sh")
             .arg("-c")
             .arg(script)
+            .env("CLE_AUTEUR", &cle)
             .current_dir(&d)
             .output()
             .unwrap();
         assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
         String::from_utf8(r.stdout).unwrap()
     };
-    lancer(&format!("openssl genpkey -algorithm ed25519 -out '{}'", cle.display()));
-    let publique = lancer(&format!(
-        "openssl pkey -in '{}' -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \\n'",
-        cle.display()
-    ));
+    lancer(r#"umask 077 && openssl genpkey -algorithm ed25519 -out "$CLE_AUTEUR""#);
+    let publique =
+        lancer(r#"openssl pkey -in "$CLE_AUTEUR" -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n'"#);
     let texte = std::fs::read_to_string(d.join(MANIFESTE)).unwrap();
     std::fs::write(d.join(MANIFESTE), format!("cle_auteur = \"{publique}\"\n{texte}")).unwrap();
     // La recette, telle qu'extensions/LISEZMOI.md la donne.
-    let lisezmoi = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/extensions/LISEZMOI.md")).unwrap();
-    let recette = lisezmoi
-        .split("```sh\n# signer-plugin\n")
-        .nth(1)
-        .and_then(|r| r.split("```").next())
-        .expect("recette de signature absente d'extensions/LISEZMOI.md");
-    lancer(&recette.replace("auteur.pem", &cle.display().to_string()));
+    let r = recette(&d, &cle);
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
     let (m, _) = lire_manifeste(&d).unwrap();
     let f = arbre(&d, None, false).unwrap();
+    assert!(auteur_verifie(&m, &d, &f).unwrap().is_some());
+    assert_eq!(recette(&d, &cle).status.code(), Some(2), "ancienne signature");
+    std::fs::remove_file(&cle).unwrap();
+    assert_eq!(arbre(&d, None, false).unwrap(), f);
     assert!(auteur_verifie(&m, &d, &f).unwrap().is_some());
 }
 
