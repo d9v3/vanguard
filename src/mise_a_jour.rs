@@ -1786,8 +1786,12 @@ fn poser_copie_dans(
     // Gardée : ses octets, lus une fois, notés comme posés par Vanguard, avec leur version (la tâche posée ensuite les
     // reconnaît, et une pose plus ancienne saura qu'une copie plus récente était là).
     let garder = |la: &[u8]| {
-        crate::programmes_poses::copie_posee_dans(registre, cible, la);
-        Ok(None)
+        crate::programmes_poses::copie_posee_dans(registre, cible, la)
+            .map(|_| None)
+            .map_err(|_| tr!(
+                "Copie locale conservée, mais sa référence n’a pas pu être enregistrée. Vérifiez le registre des programmes avant de réessayer.",
+                "The local copy was kept, but its reference could not be saved. Check the program registry before trying again."
+            ).to_string())
     };
     // D'abord : une copie plus récente notée n'est plus là telle quelle. Même les octets du programme qui tourne ne
     // sont pas gardés à sa place : ce serait bénir un retour en arrière déjà fait sur le disque.
@@ -1797,7 +1801,7 @@ fn poser_copie_dans(
     }
     if let Present::Lu(la) = &la {
         if la == &octets {
-            crate::programmes_poses::copie_posee_dans(registre, cible, la);
+            garder(la)?;
             // La même copie : sa fenêtre seule, si elle manque ou diffère. Un échec n'arrête pas la copie, que la
             // surveillance lance : sans sa fenêtre, le raccourci ouvre le menu.
             let Some((f, chemin)) = &fenetre else {
@@ -2966,7 +2970,7 @@ mod tests {
         let (source, cible) = (racine.join("source"), racine.join("bin").join(NOM));
         assert_ne!(cible, copie_de_cet_ordinateur());
         faux_programme(&cible, Some("0.80.0+1"));
-        copie_posee_dans(&registre, &cible, &std::fs::read(&cible).unwrap());
+        copie_posee_dans(&registre, &cible, &std::fs::read(&cible).unwrap()).unwrap();
         std::fs::remove_file(registre.join(FICHIER)).unwrap();
         assert!(
             copie_notee_dans(&registre, &cible).is_err(),
@@ -3001,7 +3005,7 @@ mod tests {
         let registre = inconnue();
         let (source, cible) = (racine.join("source"), racine.join("bin").join(NOM));
         faux_programme(&cible, Some("0.80.0+1"));
-        copie_posee_dans(&registre, &cible, &std::fs::read(&cible).unwrap());
+        copie_posee_dans(&registre, &cible, &std::fs::read(&cible).unwrap()).unwrap();
         std::fs::remove_file(registre.join(FICHIER)).unwrap();
         assert!(
             copie_notee_dans(&registre, &cible).is_err(),
@@ -3164,7 +3168,7 @@ mod tests {
         let registre = inconnue();
         faux_programme(&cible, Some("0.90.0+7"));
         let posee = std::fs::read(&cible).unwrap();
-        crate::programmes_poses::copie_posee_dans(&registre, &cible, &posee);
+        crate::programmes_poses::copie_posee_dans(&registre, &cible, &posee).unwrap();
         assert_eq!(
             crate::programmes_poses::copie_notee_dans(&registre, &cible)
                 .unwrap()
@@ -3289,7 +3293,7 @@ mod tests {
         for falsifier in falsifications {
             let _ = std::fs::remove_dir_all(&registre);
             faux_programme(&cible, Some("0.90.0+7"));
-            crate::programmes_poses::copie_posee_dans(&registre, &cible, &std::fs::read(&cible).unwrap());
+            crate::programmes_poses::copie_posee_dans(&registre, &cible, &std::fs::read(&cible).unwrap()).unwrap();
             std::fs::remove_file(&cible).unwrap();
             falsifier(&liste);
             for (derniere, dit) in [(None, "hors ligne (essai)"), (Some((0, 81, 0, 9)), "0.81.0")] {
@@ -3385,7 +3389,7 @@ mod tests {
         let copie = racine.join("bin").join(NOM);
         let registre = inconnue();
         faux_programme(&copie, Some("0.90.0+7"));
-        crate::programmes_poses::copie_posee_dans(&registre, &copie, &std::fs::read(&copie).unwrap());
+        crate::programmes_poses::copie_posee_dans(&registre, &copie, &std::fs::read(&copie).unwrap()).unwrap();
         std::fs::write(&copie, b"abime").unwrap();
         std::fs::remove_file(registre.join(crate::programmes_poses::FICHIER)).unwrap();
         let (_, a_remplacer, doutes) = juger_cibles(vec![copie.clone()], (0, 95, 0, 0), &copie, &registre, |_| Ok(()));
@@ -3426,7 +3430,7 @@ mod tests {
         let copie = racine.join("bin").join(NOM);
         let registre = inconnue();
         faux_programme(&copie, Some("0.95.0+7"));
-        crate::programmes_poses::copie_posee_dans(&registre, &copie, &std::fs::read(&copie).unwrap());
+        crate::programmes_poses::copie_posee_dans(&registre, &copie, &std::fs::read(&copie).unwrap()).unwrap();
         std::fs::remove_file(registre.join(crate::programmes_poses::FICHIER)).unwrap();
         let publiee = (0, 95, 0, 0);
         let (_, a_remplacer, doutes) = juger_cibles(vec![copie.clone()], publiee, &copie, &registre, |_| Ok(()));
@@ -3526,7 +3530,7 @@ mod tests {
         // Notée en 0.90.0, puis abîmée : la version publiée 0.85.0 ne la remplace pas.
         let registre = inconnue();
         faux_programme(&copie, Some("0.90.0+7"));
-        crate::programmes_poses::copie_posee_dans(&registre, &copie, &std::fs::read(&copie).unwrap());
+        crate::programmes_poses::copie_posee_dans(&registre, &copie, &std::fs::read(&copie).unwrap()).unwrap();
         std::fs::write(&copie, b"abime").unwrap();
         let (_, remplacer, doutes) = juger_cibles(vec![copie.clone()], publiee, &copie, &registre, pas_reconnue);
         assert!(
@@ -4006,6 +4010,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&racine);
     }
 
+    #[test]
+    fn copie_identique_sans_registre() {
+        copie_gardee_sans_registre(false);
+    }
+
+    #[test]
+    fn copie_recente_sans_registre() {
+        copie_gardee_sans_registre(true);
+    }
+
+    fn copie_gardee_sans_registre(recente: bool) {
+        let d = inconnue();
+        let source = d.join("cle").join(NOM);
+        let cible = d.join("bin").join(NOM);
+        faux_programme(&source, Some("0.80.0+5"));
+        faux_programme(&cible, Some(if recente { "9.0.0+1" } else { "0.80.0+5" }));
+        let avant = std::fs::read(&cible).unwrap();
+        let soi = soi_de(&source);
+        let registre = d.join("registre");
+        let verrou = registre.join("programmes-planifies.lock");
+        std::fs::create_dir_all(&verrou).unwrap();
+        let poser = || poser_copie_dans(&source, &cible, soi.as_deref(), &registre, |_| Ok(true), ESSAI_INTERDIT);
+        let e = poser().unwrap_err();
+        assert!(e.contains(tr!("enregistr", "sav")), "{e}");
+        let empreinte = blake3::hash(&avant).to_hex();
+        assert!(!crate::programmes_poses::copie_connue_dans(
+            &registre,
+            &cible,
+            empreinte.as_str()
+        ));
+        assert_eq!(std::fs::read(&cible).unwrap(), avant);
+        std::fs::remove_dir(verrou).unwrap();
+        poser().unwrap();
+        assert!(crate::programmes_poses::copie_connue_dans(
+            &registre,
+            &cible,
+            empreinte.as_str()
+        ));
+        assert_eq!(std::fs::read(cible).unwrap(), avant);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     /// BASSE (relecture adverse, R1-N1) : un fichier mis dans bin/ par un autre programme du compte, à une version
     /// gravée plus haute, était gardé sans comparaison, puis lancé par les tâches et scellé comme Vanguard. Il n'est
     /// plus gardé que si Vanguard l'y a posé lui-même (noté dans son registre) ; sinon il n'est ni gardé ni remplacé
@@ -4056,7 +4102,7 @@ mod tests {
         faux_programme(&cible, Some("9.0.0+1"));
         let la = std::fs::read(&cible).unwrap();
         let registre = inconnue();
-        crate::programmes_poses::copie_posee_dans(&registre, &cible, &la);
+        crate::programmes_poses::copie_posee_dans(&registre, &cible, &la).unwrap();
         poser_copie_dans(&source, &cible, soi.as_deref(), &registre, HORS_HISTORIQUE, SANS_ESSAI).unwrap();
         assert_eq!(std::fs::read(&cible).unwrap(), la);
         // Les octets du programme qui tourne déjà là : gardés, et notés comme posés par Vanguard.
@@ -4189,7 +4235,7 @@ mod tests {
         // revenir en arrière).
         faux_programme(&cible, Some("0.81.0+1"));
         let connue = inconnue();
-        crate::programmes_poses::copie_posee_dans(&connue, &cible, &std::fs::read(&cible).unwrap());
+        crate::programmes_poses::copie_posee_dans(&connue, &cible, &std::fs::read(&cible).unwrap()).unwrap();
         poser_copie_dans(
             &source,
             &cible,

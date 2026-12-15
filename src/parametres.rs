@@ -327,7 +327,12 @@ fn modifier_dans(chemin: &Path, change: impl FnOnce(&mut Fichier) -> bool) -> st
             chrono::Local::now().format("%Y%m%d-%H%M%S-%f")
         ));
         // Seulement un simple fichier, borné : un tube ou un lien vers /dev/zero à sa place ne se recopie pas.
-        let original = crate::socle::lire_ordinaire(chemin, TAILLE_MAX)?;
+        let original = crate::socle::lire_ordinaire(chemin, TAILLE_MAX).map_err(|e| {
+            std::io::Error::new(e.kind(), trf!(
+                "Impossible de sauvegarder parametres.json ({e}). Vérifiez le fichier, puis renommez-le pour le conserver avant de réessayer. Les réglages absents reprendront leurs valeurs par défaut.",
+                "Could not back up parametres.json ({e}). Check the file, then rename it to keep it before trying again. Missing settings will return to their defaults."
+            ))
+        })?;
         if !chemin.parent().is_some_and(crate::socle::ecriture_sure) {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
@@ -1952,6 +1957,47 @@ mod tests {
         std::fs::write(&f, "{").unwrap();
         assert!(lire_mode(&f).is_err());
         std::fs::remove_dir_all(f.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn reglages_non_ordinaires_signales() {
+        let p = jetable("reglages-bloques");
+        std::fs::create_dir(&p).unwrap();
+        std::fs::write(p.join("temoin"), "intact").unwrap();
+        let e = modifier_dans(&p, |_| true).unwrap_err();
+        let dit = e.to_string();
+        assert!(
+            dit.contains("parametres.json") && dit.contains(tr!("renommez", "rename")),
+            "{dit}"
+        );
+        assert_eq!(std::fs::read_to_string(p.join("temoin")).unwrap(), "intact");
+        assert!(modifier_dans(&p, |_| false).is_ok());
+        let autre = p.with_file_name("copie");
+        std::fs::rename(&p, &autre).unwrap();
+        modifier_dans(&p, |_| true).unwrap();
+        assert!(charger_de(&p).is_ok());
+        assert_eq!(std::fs::read_to_string(autre.join("temoin")).unwrap(), "intact");
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reglages_lien_et_tube_conserves() {
+        use std::os::unix::fs::FileTypeExt;
+        let p = jetable("reglages-lien");
+        let autre = p.with_file_name("autre");
+        std::fs::write(&autre, "intact").unwrap();
+        std::os::unix::fs::symlink(&autre, &p).unwrap();
+        let e = modifier_dans(&p, |_| true).unwrap_err();
+        assert!(e.to_string().contains("parametres.json"), "{e}");
+        assert!(p.is_symlink());
+        assert_eq!(std::fs::read_to_string(&autre).unwrap(), "intact");
+        std::fs::remove_file(&p).unwrap();
+        crate::essais::tube_nomme(&p).unwrap();
+        let e = modifier_dans(&p, |_| true).unwrap_err();
+        assert!(e.to_string().contains("parametres.json"), "{e}");
+        assert!(std::fs::symlink_metadata(&p).unwrap().file_type().is_fifo());
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
 
     #[test]

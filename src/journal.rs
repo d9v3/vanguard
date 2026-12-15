@@ -1176,6 +1176,7 @@ static COMMANDE: OnceLock<String> = OnceLock::new();
 /// de champs vient après le détail : la signature des tickets (`outils/journal-vers-github.py`) prend le libellé et la
 /// première ligne du détail, et ne change pas.
 pub(crate) fn noter(champs: &Champs, detail: &str) {
+    static PREVENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let _dedans = Dedans::poser();
     // Sous la lecture seule (l'essai de l'autotest, l'aperçu d'une correction, qui promet que rien n'a changé) :
     // rien n'est noté. Le fichier est ouvert en ajout, hors de `socle::ecrire_atomique`, que l'interrupteur retient.
@@ -1211,7 +1212,15 @@ pub(crate) fn noter(champs: &Champs, detail: &str) {
     // La clé retirée en cours de route : son journal ne s'écrit plus ; l'entrée va dans le dossier de cet ordinateur,
     // et c'est dit une fois (sinon les erreurs causées par le retrait se perdraient sans un mot).
     let local = essai.is_none().then(crate::socle::dossier_local);
-    if ecrire_avec_repli(dossier, local.as_deref(), &entree) == Ecrit::Repli {
+    let ecrit = ecrire_et_prevenir(
+        dossier,
+        local.as_deref(),
+        &entree,
+        champs.genre,
+        &PREVENU,
+        std::io::stderr(),
+    );
+    if ecrit == Ecrit::Repli {
         static DIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !DIT.swap(true, std::sync::atomic::Ordering::Relaxed)
             && let Some(local) = &local
@@ -1280,15 +1289,46 @@ enum Ecrit {
     Nulle,
 }
 
+/// Un journal de secours reste un succès. Une perte ordinaire est signalée
+/// une seule fois, sans recopier l'entrée ni rappeler le journal.
+fn ecrire_et_prevenir(
+    dossier: &std::path::Path,
+    local: Option<&std::path::Path>,
+    entree: &str,
+    genre: Genre,
+    prevenu: &std::sync::atomic::AtomicBool,
+    mut sortie: impl Write,
+) -> Ecrit {
+    let attendre = !matches!(genre, Genre::Plantage | Genre::Rattrapee);
+    let ecrit = ecrire_avec_repli(dossier, local, entree, attendre);
+    if ecrit == Ecrit::Nulle && attendre && !prevenu.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        // Ne pas relancer le journal pour son propre refus, ni recopier le détail de l'erreur.
+        let _ = writeln!(
+            sortie,
+            "{}",
+            crate::tr!(
+                "  ⚠ Une entrée du journal des erreurs n’a pas pu être enregistrée. Le journal est incomplet.",
+                "  ⚠ An error log entry could not be saved. The log is incomplete."
+            )
+        );
+    }
+    ecrit
+}
+
 /// Ajoute `entree` au journal de `dossier`, sinon (écriture impossible) à celui de `local` s'il est un autre dossier.
-fn ecrire_avec_repli(dossier: &std::path::Path, local: Option<&std::path::Path>, entree: &str) -> Ecrit {
-    match ajouter(&dossier.join(FICHIER), entree) {
+fn ecrire_avec_repli(
+    dossier: &std::path::Path,
+    local: Option<&std::path::Path>,
+    entree: &str,
+    attendre: bool,
+) -> Ecrit {
+    match ajouter(&dossier.join(FICHIER), entree, attendre) {
         Ok(true) => return Ecrit::Ici,
         Ok(false) => return Ecrit::Nulle,
         Err(_) => {}
     }
     match local {
-        Some(l) if l != dossier && matches!(ajouter(&l.join(FICHIER), entree), Ok(true)) => Ecrit::Repli,
+        Some(l) if l != dossier && matches!(ajouter(&l.join(FICHIER), entree, attendre), Ok(true)) => Ecrit::Repli,
         _ => Ecrit::Nulle,
     }
 }
@@ -1296,7 +1336,7 @@ fn ecrire_avec_repli(dossier: &std::path::Path, local: Option<&std::path::Path>,
 /// Ajoute `entree` au fichier `chemin`. Le fichier lui-même : jamais la cible d'un lien, jamais un tube (ouvert en
 /// écriture, il attendait un lecteur pour toujours, et chaque erreur notée figeait Vanguard), jamais au-delà de
 /// `TAILLE_MAX` ; un fichier spécial est ignoré (Ok(false)), un journal plein permet le repli local.
-fn ajouter(chemin: &std::path::Path, entree: &str) -> std::io::Result<bool> {
+fn ajouter(chemin: &std::path::Path, entree: &str, attendre: bool) -> std::io::Result<bool> {
     if std::fs::symlink_metadata(chemin).is_ok_and(|m| !m.file_type().is_file()) {
         return Ok(false);
     }
@@ -1311,8 +1351,20 @@ fn ajouter(chemin: &std::path::Path, entree: &str) -> std::io::Result<bool> {
     if !f.metadata()?.file_type().is_file() {
         return Ok(false);
     }
-    // Ne jamais attendre un autre rédacteur dans le crochet de panique.
-    f.try_lock()?;
+    // Le crochet de panique ne fait qu'un essai. Sinon, laisser finir une ligne
+    // en cours. Même avec O_APPEND, le contrôle du plafond et l'ajout doivent
+    // rester sous le même verrou pour que deux rédacteurs ne franchissent pas la limite.
+    let mut reprises = if attendre { 4_u8 } else { 0 };
+    loop {
+        match f.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if reprises > 0 => {
+                reprises = reprises.saturating_sub(1);
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
     let taille = f.metadata()?.len();
     if taille.saturating_add(u64::try_from(entree.len()).unwrap_or(u64::MAX)) > TAILLE_MAX {
         return Err(std::io::ErrorKind::FileTooLarge.into());
@@ -1466,26 +1518,101 @@ mod tests {
     use super::*;
 
     #[test]
+    fn journal_perte_signalee_une_fois() {
+        let d = crate::essais::temporaire().join("journal-perte");
+        let cle = d.join("retiree");
+        let local = d.join("ici");
+        std::fs::create_dir_all(&local).unwrap();
+        let prevenu = std::sync::atomic::AtomicBool::new(false);
+        let mut avis = Vec::new();
+        let ecrire = |genre, repli, sortie: &mut Vec<u8>| {
+            ecrire_et_prevenir(&cle, repli, "detail-fictif-prive\n", genre, &prevenu, sortie)
+        };
+        for genre in [Genre::Plantage, Genre::Rattrapee] {
+            assert_eq!(ecrire(genre, None, &mut avis), Ecrit::Nulle);
+        }
+        assert_eq!(ecrire(Genre::Erreur, Some(&local), &mut avis), Ecrit::Repli);
+        assert_eq!(
+            std::fs::read_to_string(local.join(FICHIER)).unwrap(),
+            "detail-fictif-prive\n"
+        );
+        assert_eq!(avis, b"");
+        assert_eq!(ecrire(Genre::Erreur, None, &mut avis), Ecrit::Nulle);
+        let texte = std::str::from_utf8(&avis).unwrap();
+        assert_eq!(texte.lines().count(), 1);
+        assert!(texte.contains(crate::tr!("Le journal est incomplet.", "The log is incomplete.")));
+        assert!(!texte.contains("detail-fictif-prive"));
+        avis.clear();
+        assert_eq!(ecrire(Genre::Erreur, None, &mut avis), Ecrit::Nulle);
+        assert_eq!(avis, b"");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn journal_occupe_et_repli() {
+        let d = crate::essais::temporaire().join("journal-occupe");
+        let local = d.join("ici");
+        std::fs::create_dir_all(&local).unwrap();
+        let p = d.join(FICHIER);
+        let f = std::fs::File::create(&p).unwrap();
+        f.lock().unwrap();
+        assert_eq!(ecrire_avec_repli(&d, None, "perdue\n", true), Ecrit::Nulle);
+        assert_eq!(ecrire_avec_repli(&d, Some(&d), "perdue\n", true), Ecrit::Nulle);
+        assert_eq!(ecrire_avec_repli(&d, Some(&local), "locale\n", true), Ecrit::Repli);
+        assert_eq!(ecrire_avec_repli(&d, None, "interrompue\n", false), Ecrit::Nulle);
+        drop(f);
+        assert_eq!(std::fs::metadata(p).unwrap().len(), 0);
+        assert_eq!(std::fs::read_to_string(local.join(FICHIER)).unwrap(), "locale\n");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn journal_ecriture_en_cours() {
+        let d = crate::essais::temporaire().join("journal-ecriture-en-cours");
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join(FICHIER);
+        let mut f = std::fs::File::create(&p).unwrap();
+        f.lock().unwrap();
+        f.write_all(b"premiere\n").unwrap();
+        let r = std::thread::scope(|portee| {
+            let (signal, pret) = std::sync::mpsc::channel();
+            let autre = crate::socle::fil::dans(portee, "liberer-journal", move || {
+                pret.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(15));
+                drop(f);
+            })
+            .unwrap();
+            signal.send(()).unwrap();
+            let r = ecrire_avec_repli(&d, None, "seconde\n", true);
+            autre.join().unwrap();
+            r
+        });
+        assert_eq!(r, Ecrit::Ici);
+        assert_eq!(std::fs::read_to_string(p).unwrap(), "premiere\nseconde\n");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn plafond_du_journal() {
         let d = crate::essais::temporaire().join(format!("vanguard-plafond-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let chemin = d.join(FICHIER);
         let f = std::fs::File::create(&chemin).unwrap();
         f.set_len(TAILLE_MAX - 2).unwrap();
-        assert_eq!(ecrire_avec_repli(&d, None, "é"), Ecrit::Ici);
+        assert_eq!(ecrire_avec_repli(&d, None, "é", true), Ecrit::Ici);
         for taille in [TAILLE_MAX, TAILLE_MAX + 1, TAILLE_MAX - 1] {
             f.set_len(taille).unwrap();
-            assert_eq!(ecrire_avec_repli(&d, None, "é"), Ecrit::Nulle);
+            assert_eq!(ecrire_avec_repli(&d, None, "é", true), Ecrit::Nulle);
             assert_eq!(f.metadata().unwrap().len(), taille);
         }
         let local = d.join("local");
         std::fs::create_dir(&local).unwrap();
-        assert_eq!(ecrire_avec_repli(&d, Some(&local), "é"), Ecrit::Repli);
+        assert_eq!(ecrire_avec_repli(&d, Some(&local), "é", true), Ecrit::Repli);
         assert_eq!(std::fs::read_to_string(local.join(FICHIER)).unwrap(), "é");
         drop(f);
         std::fs::remove_file(&chemin).unwrap();
         std::fs::create_dir(&chemin).unwrap();
-        assert_eq!(ecrire_avec_repli(&d, Some(&local), "non"), Ecrit::Nulle);
+        assert_eq!(ecrire_avec_repli(&d, Some(&local), "non", true), Ecrit::Nulle);
         assert_eq!(std::fs::read_to_string(local.join(FICHIER)).unwrap(), "é");
         std::fs::remove_dir_all(d).unwrap();
     }
@@ -1536,12 +1663,12 @@ mod tests {
         let (cle, local) = (d.join("cle"), d.join("local"));
         std::fs::create_dir_all(&cle).unwrap();
         std::fs::create_dir_all(&local).unwrap();
-        assert_eq!(ecrire_avec_repli(&cle, Some(&local), "une\n"), Ecrit::Ici);
+        assert_eq!(ecrire_avec_repli(&cle, Some(&local), "une\n", true), Ecrit::Ici);
         std::fs::remove_dir_all(&cle).unwrap();
-        assert_eq!(ecrire_avec_repli(&cle, Some(&local), "deux\n"), Ecrit::Repli);
+        assert_eq!(ecrire_avec_repli(&cle, Some(&local), "deux\n", true), Ecrit::Repli);
         assert_eq!(std::fs::read_to_string(local.join(FICHIER)).unwrap(), "deux\n");
-        assert_eq!(ecrire_avec_repli(&cle, None, "trois\n"), Ecrit::Nulle);
-        assert_eq!(ecrire_avec_repli(&local, Some(&local), "quatre\n"), Ecrit::Ici);
+        assert_eq!(ecrire_avec_repli(&cle, None, "trois\n", true), Ecrit::Nulle);
+        assert_eq!(ecrire_avec_repli(&local, Some(&local), "quatre\n", true), Ecrit::Ici);
         let _ = std::fs::remove_dir_all(&d);
     }
 
