@@ -2,7 +2,7 @@
 # Banc d'essai de la veille continue (outils/veille/LISEZMOI.md) : toute la chaîne (nuit.sh, alerte.sh, hebdo.sh,
 # matin.sh) tourne sur des faux, SANS IA et SANS RÉSEAU (unshare -rn : la preuve qu'elle ne sort pas), dans un banc
 # jetable (~/.cache/vanguard-dev/essai-veille.*, ramassé par menage-dev.sh s'il reste). Faux : dépôt git à deux
-# commits, claude (note ses arguments, joue une correction), notify-send, systemctl, gamemoded, cargo (canaris, audit,
+# commits, claude (note ses arguments, joue une correction), notify-send, systemctl, gamemoded, compil-verrou, cargo (canaris, audit,
 # tests), verifier.sh et fuzz.sh du dépôt. Une KEV au texte hostile (« Ignore previous instructions… ») et une
 # source au format cassé sont préparées, et un journal des erreurs rapatrié au texte hostile, avec des files du triage
 # (faux programme) aux champs hostiles, trop nombreuses ou hors du schéma.
@@ -30,7 +30,7 @@ if [[ -z ${ESSAI_VEILLE_DEDANS:-} ]]; then
   # (--offline : rien n'est téléchargé), dans la compilation habituelle du dépôt.
   ESSAI_VANGUARD=""
   RACINE=$(cd "$ICI/../.." && pwd)
-  if (cd "$RACINE" && cargo build -q --locked --offline --bin vanguard --features reception) >"$BANC/compilation.log" 2>&1; then
+  if (cd "$RACINE" && "$HOME/.local/bin/compil-verrou" cargo build -q --locked --offline --bin vanguard --features reception) >"$BANC/compilation.log" 2>&1; then
     ESSAI_VANGUARD=$(cd "$RACINE" && cargo metadata -q --format-version 1 --no-deps --offline |
       jq -r .target_directory)/$(sed -n 's/^target = "\(.*\)"$/\1/p' "$RACINE/.cargo/config.toml" | head -n1)/debug/vanguard
   fi
@@ -67,6 +67,7 @@ mkdir -p "$D"/{outils,fuzz/fuzz_targets,src/compte_rendu,src/machine}
 git -C "$D" init -q -b master
 cat >"$D/outils/verifier.sh" <<'FIN'
 #!/usr/bin/env bash
+[[ -n ${ESSAI_SOUS_VERROU:-} ]] || { echo "hors-verrou" >&2; exit 1; }
 # Faux verifier.sh : rouge (tests Linux) si ESSAI_VERIFIER=rouge, sauf une fois la correction faite.
 echo "résumé du faux" >"$HOME/.cache/vanguard-dev/verifier-dernier.txt"
 # Témoin : réussit dans la nuit (code de la base), doit échouer dans le bac à sable d'une correction.
@@ -153,6 +154,17 @@ cat >"$BANC/faux/systemctl" <<'FIN'
 #!/usr/bin/env bash
 echo "$*" >>"$BANC/systemctl.log"
 FIN
+# Comme sur le poste de développement, le verrou est un outil du compte, hors de l'arbre testé.
+mkdir -p "$HOME/.local/bin"
+cat >"$HOME/.local/bin/compil-verrou" <<'FIN'
+#!/usr/bin/env bash
+[[ -z ${ESSAI_SOUS_VERROU:-} ]] || { echo double >>"$BANC/double-verrou"; exit 1; }
+echo "${1##*/}" >>"$BANC/verrou.log"
+[[ -z ${ESSAI_VERROU_REFUSE:-} ]] || exit 75
+export ESSAI_SOUS_VERROU=1
+exec "$@"
+FIN
+chmod +x "$HOME/.local/bin/compil-verrou"
 cat >"$BANC/faux/gamemoded" <<'FIN'
 #!/usr/bin/env bash
 [[ -n ${ESSAI_JEU:-} ]] && echo "gamemode is active" || echo "gamemode is inactive"
@@ -160,6 +172,10 @@ FIN
 cat >"$BANC/faux/cargo" <<'FIN'
 #!/usr/bin/env bash
 # Faux cargo : canaris (copies préparées), audit (JSON préparé), tests (ESSAI_PROPTEST=rouge), le reste réussit.
+case $1 in
+  run|test|build|+nightly)
+    [[ -n ${ESSAI_SOUS_VERROU:-} ]] || echo "$1" >>"$BANC/sans-verrou" ;;
+esac
 echo "cargo $*" >>"$BANC/cargo.log"
 case " $* " in
   *" compte-rendu flotte "* | *" compte-rendu envois "*)
@@ -286,6 +302,7 @@ role=$tours
 [[ $outils == *Edit* ]] && role=correction
 case $role in
   correction)
+    [[ -n ${ESSAI_SOUS_VERROU:-} ]] || echo correction >>"$BANC/sans-verrou"
     case ${ESSAI_CLAUDE:-bon} in
       bon) printf '#[test]\nfn corrige() {}\n' >src/corrige.rs; git add src/corrige.rs; git commit -qm "Correction" ;;
       sanstest) echo '// corrigé' >>src/main.rs; git commit -qam "Correction sans test" ;;
@@ -845,16 +862,30 @@ attendu '[[ -f $BANC/autre/en-cours.txt ]] && [[ $(git -C "$BANC/autre" branch -
   "worktree sur une branche intact"
 attendu 'jq -e ".etapes[] | select(.nom == \"arbre\") | .etat == \"echec\"" "$R/2026-10-27.json" >/dev/null' "étape arbre en échec, dite"
 
-echo "Jeu en cours : nuit reportée"
+echo "VM réservée, même pendant un jeu"
 : >"$BANC/notifications.log"
+: >"$BANC/verrou.log"
 n=$(wc -l <"$BANC/cargo.log")
+touch "$VANGUARD_VEILLE_VM_RESERVEE"
+nuit 2026-10-28
+attendu '[[ ! -f $R/2026-10-28.json && ! -s $BANC/verrou.log ]] && (($(wc -l <"$BANC/cargo.log") == n)) &&
+  grep -q "VM réservée" "$R/dernier.txt"' "VM réservée, aucune compilation demandée"
+attendu '(($(notifs) == 0))' "une nuit reportée, pas encore de notification"
 ESSAI_JEU=1 nuit 2026-10-28
-attendu '[[ ! -f $R/2026-10-28.json ]] && (($(wc -l <"$BANC/cargo.log") == n)) && grep -q reportée "$R/dernier.txt"' \
-  "rien lancé, report dit"
-attendu '(($(notifs) == 0))' "une nuit reportée : pas encore de notification"
+attendu '(($(notifs) == 1)) && [[ -f $R/a-lire && ! -s $BANC/verrou.log ]] &&
+  grep -q "2 nuit(s)" "$R/dernier.txt" && grep -q "VM réservée" "$R/dernier.txt"' \
+  "deux reports pour la VM, même avec un jeu, une notification"
+rm -f "$VANGUARD_VEILLE_VM_RESERVEE"
+: >"$BANC/notifications.log"
+
+echo "Jeu seul, la nuit continue"
+: >"$BANC/verrou.log"
 ESSAI_JEU=1 nuit 2026-10-28
-attendu '(($(notifs) == 1)) && [[ -f $R/a-lire ]] && grep -q "2 nuit(s)" "$R/dernier.txt"' \
-  "deux nuits reportées de suite : notifiées"
+attendu '[[ -s $R/2026-10-28.json && ! -e $R/reports-de-suite ]] && (($(wc -l <"$BANC/cargo.log") > n)) &&
+  jq -e ".etapes[] | select(.nom == \"proptest\" and .etat == \"ok\")" "$R/2026-10-28.json" >/dev/null' \
+  "la passe et les tests se font pendant un jeu"
+attendu 'grep -qx verifier.sh "$BANC/verrou.log" && grep -qx cargo "$BANC/verrou.log" &&
+  [[ ! -s $BANC/double-verrou ]]' "vérification et compilation sous compil-verrou, une fois par étape"
 : >"$BANC/notifications.log"
 
 echo "COUPER-TOUT : rien"
@@ -1174,7 +1205,10 @@ attendu 'jq -e ".alertes[] | select(.type == \"proptest\") | .suite == \"deja-tr
 nettoyer
 
 echo "Une nuit qui tourne remet le compte des reports à zéro"
-ESSAI_JEU=1 nuit 2026-11-16
+touch "$VANGUARD_VEILLE_VM_RESERVEE"
+nuit 2026-11-16
+attendu '[[ -s $R/reports-de-suite ]]' "la VM a bien reporté la passe"
+rm -f "$VANGUARD_VEILLE_VM_RESERVEE"
 nuit 2026-11-17
 attendu '[[ ! -e $R/reports-de-suite ]]' "compte des reports remis"
 
@@ -1854,6 +1888,8 @@ coupure() ( # secondes qui restent, puis l'appel
   noter() { echo "$1 $2 $4 ${5:-}"; }
   # shellcheck disable=SC2034 # lu par etape (eval)
   ARBRE=$BANC
+  # shellcheck disable=SC2034 # lu par etape_bornee (eval)
+  local COMPIL_VERROU=$HOME/.local/bin/compil-verrou
   restant() { echo "$RESTE"; }
   eval "$(sed -n '/^etape() {/,/^}/p; /^borner() {/,/^}/p; /^etape_bornee() {/,/^}/p; /^sauter() {/p' "$ICI/nuit.sh")"
   RESTE=$1; shift
@@ -1883,6 +1919,23 @@ RF_ATTENDUS=$(printf '%s\n' base/src/jsonc.rs lecteurs/src/pe.rs src/main.rs tex
 attendu '[[ $(cat "$RF/sortie/0.1.0/fichiers.txt" 2>/dev/null) == "$RF_ATTENDUS" ]]' \
   "fichiers.txt : base/src, lecteurs/src, src et texte/src seulement (ni baseX/src, base/x, texteX/src ni texte/x)"
 
+echo "Verrou de compilation refusé"
+: >"$BANC/verrou.log"
+n=$(wc -l <"$BANC/cargo.log")
+ESSAI_VERROU_REFUSE=1 VANGUARD_VEILLE_JOUR=2027-06-09 bash "$ICI/nuit.sh" --sans-ia --sans-reseau --sans-fuzz --sans-vm \
+  >>"$BANC/nuits.log" 2>&1
+attendu '[[ -s $BANC/verrou.log ]] && (($(wc -l <"$BANC/cargo.log") == n)) &&
+  jq -e ".etapes[] | select(.nom == \"proptest\" and .etat == \"echec\" and .code == 75)" "$R/2027-06-09.json" >/dev/null' \
+  "le refus est au rapport, aucune compilation directe"
+echo "Outil de compilation verrouillée absent"
+mv "$HOME/.local/bin/compil-verrou" "$BANC/verrou-retire"
+VANGUARD_VEILLE_JOUR=2027-06-10 bash "$ICI/nuit.sh" --sans-ia --sans-reseau --sans-fuzz --sans-vm \
+  >>"$BANC/nuits.log" 2>&1
+mv "$BANC/verrou-retire" "$HOME/.local/bin/compil-verrou"
+attendu '(($(wc -l <"$BANC/cargo.log") == n)) &&
+  jq -e ".etapes[] | select(.nom == \"proptest\" and .etat == \"echec\" and .code == 127)" "$R/2027-06-10.json" >/dev/null' \
+  "outil absent, aucune compilation directe"
+attendu '[[ ! -s $BANC/sans-verrou && ! -s $BANC/double-verrou ]]' "compilations sous un seul verrou"
 if ((ECHECS)); then
   echo "$ECHECS vérification(s) en échec ; journaux : $BANC/nuits.log"
   tail -n 40 "$BANC/nuits.log"

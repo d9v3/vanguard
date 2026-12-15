@@ -15,8 +15,15 @@ et ne publie jamais rien.
 | Relecture hebdomadaire (`hebdo.sh`) | vendredi à 05 h 30 | oui, lecture seule ; puis les bibliothèques en retard (`outils/retards.py`), sans IA | ≤ 90 min |
 | Rappel (`matin.sh`) | 08 h 30, si la notification de la nuit n'a pas été vue | non | secondes |
 
-Un jeu en cours (`gamemoded -s`) ou la VM réservée (`.test-en-cours.txt`) reporte la passe, et c'est dit. La nuit
-manquée (ordinateur éteint) n'est pas rattrapée en journée (`Persistent=false`, à confirmer).
+La veille continue pendant un jeu. Une réservation de la VM (`.test-en-cours.txt`) reporte la passe.
+Le rapport en indique la raison. Une nuit manquée quand l’ordinateur est éteint n’est pas rattrapée
+en journée (`Persistent=false` dans `systemd/vanguard-veille-nuit.timer`).
+
+Les étapes qui compilent utilisent `~/.local/bin/compil-verrou` sur le poste de développement.
+Cet outil attend que la mémoire soit disponible et laisse passer une seule compilation à la fois,
+avec une priorité faible (`nice 19`, `ionice idle`). L’attente compte dans la durée de l’étape.
+Si le verrou est absent ou refusé, la compilation ne démarre pas. Le même verrou encadre la correction
+qui peut compiler et la vérification de sa proposition, à l’extérieur du bac à sable.
 
 ## La nuit, sans IA
 
@@ -210,7 +217,7 @@ suivante. Un fichier remplacé ou tronqué est relu en entier, sans doublon.
 Une alerte `lenteur:<règle ou bilan>:<tête de la première nuit lente>` quand la médiane des 3 dernières nuits dépasse
 1,5 fois celle des 21 d'avant et 10 s pour le bilan entier (pour une règle : 3 fois et 5 s, les seuils de
 `src/autotest/mesures.rs`), et que les deux dernières nuits sont lentes chacune : une nuit lente seule ne dit rien.
-Ne comptent que les nuits où l'autotest a rendu 0 ou 2 ; une nuit reportée (jeu, VM) n'a pas d'autotest. Moins de 24
+Ne comptent que les nuits où l'autotest a rendu 0 ou 2 ; une nuit reportée pour la VM n'a pas d'autotest. Moins de 24
 nuits mesurées : « pas assez », jamais « sans régression ». Les durées viennent de la compilation de la nuit, en mode
 debug : elles ne valent que comparées entre elles. L'IA reçoit la plage `tête_rapide..tête_lente` pour chercher le
 commit fautif, les médianes et les trois dernières nuits (des nombres et des SHA), avec `--max-turns 40` ; test non
