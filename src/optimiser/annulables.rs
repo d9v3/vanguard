@@ -1690,7 +1690,8 @@ mod tests {
     fn historique_sans_sceaux_ni_rejoue_ni_recopie() {
         let d = dossier("sans-sceaux-085");
         let h = historique(vec![note("telemetrie", "2025-06-01 10:00", &[], &[Some("1")])]);
-        std::fs::write(d.join(crate::sceau::REGLAGES), serde_json::to_string(&h).unwrap()).unwrap();
+        let octets = serde_json::to_vec(&h).unwrap();
+        std::fs::write(d.join(crate::sceau::REGLAGES), &octets).unwrap();
         assert!(!d.join("sceaux.json").exists());
         let copies = || {
             std::fs::read_dir(&d)
@@ -1705,7 +1706,11 @@ mod tests {
         assert!(charger_dans(&d).reglages.is_empty());
         assert_eq!(copies(), 1);
         // Déjà dite dans ce processus : plus un mot.
-        assert!(super::super::mettre_de_cote(&d.join(crate::sceau::REGLAGES), "adopte").is_none());
+        assert!(
+            super::super::mettre_de_cote(&d.join(crate::sceau::REGLAGES), "adopte", &octets)
+                .unwrap()
+                .is_none()
+        );
         // Un autre contenu a sa propre copie (falsifié : le premier contenu est désormais celui du sceau).
         std::fs::write(d.join(crate::sceau::REGLAGES), "{}").unwrap();
         assert!(charger_dans(&d).reglages.is_empty());
