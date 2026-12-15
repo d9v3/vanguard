@@ -135,8 +135,7 @@ pub struct FeuilleCorrection {
     /// lisiez ».
     pub avis: Option<String>,
     /// L'accord du geste refusé : un nouvel aperçu à l'accord différent dit que ça a changé pendant la lecture.
-    /// Pour une mise à jour, garder aussi les cibles acceptées jusqu'au reçu.
-    envoye: Option<(Accord, Vec<mise_a_jour::Cible>)>,
+    envoye: Option<Accord>,
 }
 
 impl FeuilleCorrection {
@@ -239,6 +238,9 @@ pub struct Appli {
     reveil: Reveil,
     /// Le changement proposé, en attente d'« Accepter » ou d'« Annuler ».
     confirmation: Option<Proposition>,
+    /// Les cibles acceptées appartiennent au geste en cours. Sa feuille peut être fermée
+    /// ou remplacée avant que la console n'en reçoive le résultat.
+    mise_a_jour_envoyee: Option<(Geste, Vec<mise_a_jour::Cible>)>,
     /// Les couleurs réglées, relues de `vanguard couleurs --json` (rien lu encore : celles de Vanguard).
     couleurs: Lues,
     /// Les couleurs en cours de choix pour un thème, pas encore proposées (l'écran Vanguard les montre seul).
@@ -503,6 +505,7 @@ impl Appli {
             dernier_sondage: Instant::now(),
             reveil,
             confirmation: None,
+            mise_a_jour_envoyee: None,
             couleurs: Lues::default(),
             brouillon: None,
             revenir: None,
@@ -1101,21 +1104,19 @@ impl Appli {
             // rien n'est lancé. Sinon, seuls le jeton de la feuille et l'accord de l'aperçu partent ; la feuille
             // passe à `Envoi`, un second clic n'a plus rien à accepter.
             Some(Proposition::Correction(mut f)) => {
-                let accord = f.acceptable(Instant::now());
-                if let Some(accord) = accord {
-                    let cibles = match &mut f.etat {
-                        EtatFeuille::MiseAJour(mise_a_jour::Vue::Proposee(m)) => std::mem::take(&mut m.cibles),
-                        _ => Vec::new(),
-                    };
-                    f.etat = EtatFeuille::Envoi;
-                    f.avis = None;
-                    f.envoye = Some((accord, cibles));
+                let Some(accord) = f.acceptable(Instant::now()) else {
+                    self.confirmation = Some(Proposition::Correction(f));
+                    return;
+                };
+                let g = Geste::changer(f.famille, f.jeton, accord);
+                if let EtatFeuille::MiseAJour(mise_a_jour::Vue::Proposee(m)) = &mut f.etat {
+                    self.mise_a_jour_envoyee = Some((g, std::mem::take(&mut m.cibles)));
                 }
-                let g = Geste::changer(f.famille, f.jeton, accord.unwrap_or(Accord::NUL));
+                f.etat = EtatFeuille::Envoi;
+                f.avis = None;
+                f.envoye = Some(accord);
                 self.confirmation = Some(Proposition::Correction(f));
-                if accord.is_some() {
-                    self.lancer(Lancement::Geste(g));
-                }
+                self.lancer(Lancement::Geste(g));
             }
             None => {}
         }
@@ -1453,7 +1454,7 @@ impl Appli {
         {
             feuille.etat = etat;
             feuille.montre = lue.then(Instant::now);
-            if let Some((envoye, _)) = feuille.envoye.take()
+            if let Some(envoye) = feuille.envoye.take()
                 && accord.is_some_and(|a| a != envoye)
             {
                 feuille.avis = Some(
@@ -1473,16 +1474,16 @@ impl Appli {
     /// relus (ils montrent l'état réel). Seul un refus de Vanguard dit « rien n'a été fait ».
     fn finir_geste_qui_change(&mut self, g: Geste, f: &Fin) {
         let famille = g.sorte.famille();
-        let feuille = self.feuille_correction().filter(|feuille| {
-            feuille.famille == famille && feuille.jeton == g.jeton && feuille.etat == EtatFeuille::Envoi
+        let sienne = self.feuille_correction().is_some_and(|feuille| {
+            feuille.famille == famille
+                && feuille.jeton == g.jeton
+                && feuille.etat == EtatFeuille::Envoi
+                && feuille.envoye == Some(g.accord)
         });
-        let sienne = feuille.is_some();
+        let envoi = self.mise_a_jour_envoyee.take_if(|(envoye, _)| *envoye == g);
         let issue = match &f.issue {
             Issue::Terminee if famille == Famille::MiseAJour => {
-                let cibles = feuille
-                    .and_then(|f| f.envoye.as_ref())
-                    .filter(|(accord, _)| *accord == g.accord)
-                    .map_or(&[][..], |(_, cibles)| cibles.as_slice());
+                let cibles = envoi.as_ref().map_or(&[][..], |(_, cibles)| cibles.as_slice());
                 mise_a_jour::lire_issue(f.code, &f.sortie, cibles)
             }
             Issue::Terminee => changements::lire_issue(famille, f.code, &f.sortie),
@@ -2141,6 +2142,7 @@ fn ton(contenu: &Contenu) -> Ton {
         // interrompue, douteuse ou illisible : jamais lu comme un historique ordinaire. Sinon, neutre.
         Contenu::Changements(v)
             if !v.releve_sain()
+                || v.plus_anciens.is_none()
                 || v.illisibles > 0
                 || v.lignes
                     .iter()
@@ -2155,6 +2157,21 @@ fn ton(contenu: &Contenu) -> Ton {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compte_des_anciens_dans_la_console() {
+        for anglais in [false, true] {
+            crate::langue::choisir(Some(anglais));
+            let v = changements::lire(br#"{"releve":"intact","total":0,"plus_anciens":"illisible","changements":[]}"#)
+                .unwrap();
+            assert_eq!(ton(&Contenu::Changements(v.clone())), Ton::Attention);
+            assert!(v.resume().contains(crate::tr!(
+                "nombre de changements plus anciens illisible",
+                "unreadable count of older changes"
+            )));
+        }
+        crate::langue::choisir(Some(false));
+    }
 
     #[test]
     fn rien_d_eteint_d_alerte_ni_de_non_verifie_ne_passe_pour_sain() {
@@ -3135,6 +3152,104 @@ exit 0
             None
         );
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // Aucun programme lancé. La feuille passe par accepter et annuler, puis le reçu fictif repasse
+    // par le traitement des fins et la console de la fenêtre.
+    fn recu_apres_fermeture(partiel: bool, autre: bool, inattendu: bool) {
+        let mut a = appli();
+        let accord = Accord::lire(&"ab".repeat(32)).unwrap();
+        let famille = Famille::MiseAJour;
+        let jeton = Empreinte::MISE_A_JOUR;
+        let programme = "~/exemple/programme";
+        let fenetre = "~/exemple/fenetre";
+        let m = mise_a_jour::MiseAJour {
+            origine: mise_a_jour::Origine::Cle,
+            visee: "0.12.0".into(),
+            sha256: "cd".repeat(32),
+            taille: 100,
+            cibles: [programme, fenetre]
+                .into_iter()
+                .map(|chemin| mise_a_jour::Cible {
+                    chemin: chemin.into(),
+                    version: "0.11.0".into(),
+                })
+                .collect(),
+            accord,
+            retouche: false,
+            coupe: false,
+        };
+        let vue = EtatFeuille::MiseAJour(mise_a_jour::Vue::Proposee(Box::new(m)));
+        a.confirmation = Some(Proposition::Correction(FeuilleCorrection::essai(famille, jeton, vue)));
+        a.vieillir_apercu();
+        a.accepter();
+        assert_eq!(a.feuille_correction().unwrap().etat, EtatFeuille::Envoi);
+        let lancement = Lancement::Geste(Geste::changer(famille, jeton, accord));
+        a.console.commencer(lancement.clone());
+        a.annuler();
+        assert!(a.feuille_correction().is_none());
+        let nouvelle = autre.then(|| FeuilleCorrection::nouvelle(famille, jeton));
+        a.confirmation = nouvelle.clone().map(Proposition::Correction);
+        let chemin = if inattendu { "~/exemple/autre" } else { fenetre };
+        let (code, raison, issue, detail) = if partiel {
+            (1, "remplacement partiel", "echec", "copie indisponible")
+        } else {
+            (0, "", "fait", "")
+        };
+        let sortie = serde_json::json!({"geste":"mettre-a-jour","issue":"fait","raison":raison,"cibles":[
+            {"chemin":chemin,"issue":issue,"raison":detail},{"chemin":programme,"issue":"fait","raison":""}
+        ]});
+        a.finir(&Fin {
+            lancement: lancement.clone(),
+            code: Some(code),
+            sortie: sortie.to_string().into_bytes(),
+            issue: Issue::Terminee,
+            duree: Duration::ZERO,
+        });
+        assert_eq!(a.feuille_correction(), nouvelle.as_ref());
+        let bloc = a.console.blocs().find(|b| b.lancement == lancement).unwrap();
+        let texte = &bloc.resume;
+        if inattendu {
+            assert_eq!(bloc.etat, console::Etat::Echec);
+            assert!(
+                texte.contains(crate::tr!("Issue inconnue", "Unknown outcome")),
+                "{texte}"
+            );
+        } else if partiel {
+            assert_eq!(bloc.etat, console::Etat::Echec);
+            assert!(
+                texte.contains("fenetre") && texte.contains(detail) && texte.contains(raison),
+                "{texte}"
+            );
+        } else {
+            assert_eq!(bloc.etat, console::Etat::Fini, "{texte}");
+            assert_eq!(bloc.ton, Ton::Bon);
+            assert!(
+                texte.contains(crate::tr!("relancez Vanguard", "start Vanguard again")),
+                "{texte}"
+            );
+        }
+    }
+
+    #[test]
+    fn feuille_fermee_mise_a_jour_reussie() {
+        for autre in [false, true] {
+            recu_apres_fermeture(false, autre, false);
+        }
+    }
+
+    #[test]
+    fn feuille_fermee_mise_a_jour_partielle() {
+        for autre in [false, true] {
+            recu_apres_fermeture(true, autre, false);
+        }
+    }
+
+    #[test]
+    fn feuille_fermee_mise_a_jour_contradictoire() {
+        for partiel in [false, true] {
+            recu_apres_fermeture(partiel, true, true);
+        }
     }
 
     /// « Mettre à jour Vanguard », de bout en bout avec un faux `vanguard` : la carte ouvre la feuille et ne lance

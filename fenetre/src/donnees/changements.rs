@@ -96,7 +96,8 @@ pub struct Vue {
     /// Comment le relevé s'est relu (« intact », « absent », « efface »…), nettoyé.
     pub releve: String,
     pub total: Option<usize>,
-    pub plus_anciens: usize,
+    /// Zéro si le champ facultatif manque. Une valeur présente mais illisible reste inconnue.
+    pub plus_anciens: Option<usize>,
     pub lignes: Vec<Ligne>,
     pub illisibles: usize,
 }
@@ -121,6 +122,12 @@ impl Vue {
             crate::tra!(n, "montré", "montrés", "shown", "shown"),
             self.total.map_or_else(|| "?".to_string(), |n| n.to_string())
         );
+        if self.plus_anciens.is_none() {
+            s.push_str(crate::tr!(
+                " · nombre de changements plus anciens illisible",
+                " · unreadable count of older changes"
+            ));
+        }
         if !self.releve_sain() {
             s.push_str(&crate::trf!(
                 " · relevé : {}",
@@ -137,8 +144,13 @@ impl Vue {
 struct Brut {
     releve: Option<String>,
     total: Option<usize>,
+    #[serde(default = "aucun_ancien")]
     plus_anciens: Texte,
     changements: Option<Liste<LigneBrute>>,
+}
+
+fn aucun_ancien() -> Texte {
+    Texte("0".into())
 }
 
 /// Une ligne, lue en partie (la preuve et le nombre de commandes ne sont pas montrés). Son geste, s'il y en a un, est
@@ -194,7 +206,7 @@ pub fn lire(sortie: &[u8]) -> Result<Vue, String> {
     Ok(Vue {
         releve: if releve == propre { propre } else { "?".into() },
         total: b.total,
-        plus_anciens: b.plus_anciens.as_str().parse().unwrap_or(0),
+        plus_anciens: b.plus_anciens.as_str().parse().ok(),
         lignes,
         illisibles: changements.illisibles,
     })

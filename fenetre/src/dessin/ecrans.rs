@@ -616,7 +616,7 @@ fn changements_liste(appli: &mut Appli, ui: &mut Ui, v: &changements::Vue) {
     let mut voir = None;
     carte(ui, 20, |ui| {
         ui.set_width(ui.available_width());
-        if v.lignes.is_empty() && v.illisibles == 0 && v.plus_anciens == 0 {
+        if v.lignes.is_empty() && v.illisibles == 0 && v.plus_anciens == Some(0) {
             if v.releve_sain() && v.total == Some(0) {
                 ui.label(texte(
                     crate::tr!(
@@ -682,17 +682,28 @@ fn changements_liste(appli: &mut Appli, ui: &mut Ui, v: &changements::Vue) {
                 13.0,
             );
         }
-        if v.plus_anciens > 0 {
+        if let Some(n @ 1..) = v.plus_anciens {
             ui.add_space(10.0);
             ui.label(texte(
                 &crate::trf!(
                     "Et {} plus anciens, dans « vanguard changements » au terminal.",
                     "And {} older ones, in “vanguard changes” in the terminal.",
-                    v.plus_anciens
+                    n
                 ),
                 13.0,
                 p.discret,
             ));
+        } else if v.plus_anciens.is_none() {
+            ui.add_space(10.0);
+            signale(
+                ui,
+                p.jaune,
+                crate::tr!(
+                    "Nombre de changements plus anciens illisible.",
+                    "Unreadable count of older changes."
+                ),
+                13.0,
+            );
         }
     });
     if let Some(j) = voir {
@@ -1452,6 +1463,57 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn compte_des_anciens_illisible_signale() {
+        for anglais in [false, true] {
+            crate::langue::choisir(Some(anglais));
+            let rien = crate::tr!(
+                "Vanguard n'a encore rien changé.",
+                "Vanguard has not changed anything yet."
+            );
+            let alerte = crate::tr!(
+                "Nombre de changements plus anciens illisible.",
+                "Unreadable count of older changes."
+            );
+            for compte in [
+                "null",
+                "false",
+                "-1",
+                "1.5",
+                r#""""#,
+                r#""inconnu""#,
+                "[]",
+                "{}",
+                "18446744073709551616",
+            ] {
+                let json = format!(r#"{{"releve":"intact","total":0,"plus_anciens":{compte},"changements":[]}}"#);
+                let textes = peindre_changements(&json, true);
+                assert!(!textes.iter().any(|(t, _)| t == rien), "{json} : {textes:?}");
+                assert!(textes.iter().any(|(t, _)| t == alerte), "{json} : {textes:?}");
+            }
+            for json in [
+                r#"{"releve":"intact","total":0,"changements":[]}"#,
+                r#"{"releve":"intact","total":0,"plus_anciens":0,"changements":[]}"#,
+                r#"{"releve":"intact","total":0,"plus_anciens":"0","changements":[]}"#,
+            ] {
+                let textes = peindre_changements(json, true);
+                assert!(textes.iter().any(|(t, _)| t == rien), "{json} : {textes:?}");
+                assert!(!textes.iter().any(|(t, _)| t == alerte), "{json} : {textes:?}");
+            }
+            let anciens = peindre_changements(
+                r#"{"releve":"intact","total":3,"plus_anciens":3,"changements":[]}"#,
+                true,
+            );
+            assert!(
+                anciens
+                    .iter()
+                    .any(|(t, _)| t.contains(crate::tr!("3 plus anciens", "3 older ones")))
+            );
+            assert!(!anciens.iter().any(|(t, _)| t == rien || t == alerte));
+        }
+        crate::langue::choisir(Some(false));
     }
 
     #[test]

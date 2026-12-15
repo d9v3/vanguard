@@ -701,12 +701,12 @@ fn apercu_mise_a_jour(ui: &mut Ui, a: &MiseAJour, memoire: &mut Memoire) {
         p.bon,
         if cfg!(windows) {
             crate::tr!(
-                "Avec les droits de votre compte, Vanguard revérifie tout, écrit la copie à côté, la relit et la compare avant de remplacer le programme. En cas d'échec, l'ancien reste en place. Jamais une version plus ancienne.",
+                "Avec les droits de votre compte, Vanguard revérifie tout, écrit la copie à côté, la relit et la compare avant de remplacer le programme. Si une vérification échoue, l'ancien reste en place. Jamais une version plus ancienne.",
                 "With your account's rights, Vanguard checks again, writes the copy alongside, reads it back and compares it before replacing the program. If a check fails, the old one stays in place. Never an older version."
             )
         } else {
             crate::tr!(
-                "Avec les droits de votre compte, Vanguard revérifie tout, écrit la copie à côté, la relit, la compare et l'essaie avant de remplacer le programme. En cas d'échec, l'ancien reste en place. Jamais une version plus ancienne.",
+                "Avec les droits de votre compte, Vanguard revérifie tout, écrit la copie à côté, la relit, la compare et l'essaie avant de remplacer le programme. Si une vérification échoue, l'ancien reste en place. Jamais une version plus ancienne.",
                 "With your account's rights, Vanguard checks again, writes the copy alongside, reads it back, compares it and tries it before replacing the program. If a check fails, the old one stays in place. Never an older version."
             )
         },
@@ -1001,11 +1001,14 @@ mod tests {
         for anglais in [false, true] {
             crate::langue::choisir(Some(anglais));
             let mut memoire = Memoire::default();
+            let apercu = textes_peints(&ctx, |ui| apercu_mise_a_jour(ui, &a, &mut memoire));
+            let promesse = crate::tr!(
+                "Si une vérification échoue, l'ancien reste en place.",
+                "If a check fails, the old one stays in place."
+            );
+            assert!(apercu.iter().any(|g| g.text().contains(promesse)), "{promesse}");
             for (peints, essai) in [
-                (
-                    textes_peints(&ctx, |ui| apercu_mise_a_jour(ui, &a, &mut memoire)),
-                    crate::tr!("essaie", "tries"),
-                ),
+                (apercu, crate::tr!("essaie", "tries")),
                 (
                     textes_peints(&ctx, |ui| corps(ui, &envoi, &mut memoire)),
                     crate::tr!("essaie", "tries"),
