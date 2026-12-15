@@ -376,7 +376,7 @@ fn issue_du_gel(pid: u32, resultat: Result<suspension::Gel, Echec>) -> Issue {
     match resultat {
         Ok(suspension::Gel::NonConfirme(message)) => Issue::NonVerifie(message),
         Ok(suspension::Gel::Fini(message)) => Issue::Saute(message),
-        Ok(suspension::Gel::SuiviAvecReserve(message) | suspension::Gel::SansSuivi(message)) => {
+        Ok(suspension::Gel::SuiviAvecReserve(message) | suspension::Gel::SansSuivi { message, .. }) => {
             Issue::FaitAvecReserve(format!("⚠ {message}"))
         }
         Ok(suspension::Gel::Suivi) => Issue::Fait(trf!(
@@ -497,7 +497,13 @@ mod tests {
         ajouter_issue(
             &mut d,
             etape,
-            issue_du_gel(42, Ok(suspension::Gel::SansSuivi("réserve".into()))),
+            issue_du_gel(
+                42,
+                Ok(suspension::Gel::SansSuivi {
+                    message: "réserve".into(),
+                    reserve: None,
+                }),
+            ),
         );
         assert!(d.a_reprendre);
         assert!(matches!(d.issues[0].1, Issue::FaitAvecReserve(_)));
@@ -546,7 +552,13 @@ mod tests {
 
     #[test]
     fn gel_non_note_reste_un_geste_fait_avec_reserve() {
-        let i = issue_du_gel(42, Ok(suspension::Gel::SansSuivi("suivi incomplet".into())));
+        let i = issue_du_gel(
+            42,
+            Ok(suspension::Gel::SansSuivi {
+                message: "suivi incomplet".into(),
+                reserve: None,
+            }),
+        );
         let ligne = i.ligne(Etape::Suspendre);
         assert!(ligne.starts_with('✔') && ligne.contains("⚠ suivi incomplet"), "{ligne}");
         assert!(matches!(i, Issue::FaitAvecReserve(_)));

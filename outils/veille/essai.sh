@@ -428,7 +428,13 @@ with tempfile.TemporaryDirectory() as d:
     cible = t / "matin.json"
     def bilan(journal=None, flotte=None):
         r = {"date": "2026-11-01", "base": "essai", "tete_prochaine": "essai", "ia": {"lancee": False},
-             "attend_auteur": [], "alertes": [], "verifier": [], "etapes": [], "journal": journal, "flotte": flotte}
+             "alertes": [], "verifier": [], "etapes": [], "journal": journal, "flotte": flotte}
+        r["ia"]["raison_si_non"] = None
+        r["attend_auteur"] = rapport["attend_auteur"](r)
+        avis = [x for x in r["attend_auteur"] if "suivi plein" in x]
+        assert len(avis) == int(bool((journal or {}).get("non_enregistrees")))
+        if avis:
+            assert "position de lecture est conservée" in avis[0]
         cible.write_text(json.dumps(r), encoding="utf-8")
         rapport["markdown"](cible)
         return cible.with_suffix(".md").read_text(encoding="utf-8"), (t / "dernier.txt").read_text(encoding="utf-8")
@@ -460,19 +466,29 @@ with tempfile.TemporaryDirectory() as d:
     for invalide in ("", "-1", "1 en trop", "1234567890", "١"):
         assert not lire(ancien + " non-enregistrees=" + invalide)["lu"]
 
-    for compte in (None, 0, 2, -1, True, "2"):
-        resume = {} if compte is None else {"mesures_incoherentes": compte}
+    absent = object()
+    for compte in (absent, 0, -1, True, False, "2", None, 2.0, [], {}, 10**12 + 1, 1, 2):
+        resume = {"quota": 17}
+        if compte is not absent:
+            resume["mesures_incoherentes"] = compte
         (t / "flotte-signaux.json").write_text(json.dumps({"schema": 1, "resume": resume,
-                                                        "signaux": []}), encoding="utf-8")
+                                                          "signaux": []}), encoding="utf-8")
         fl = rapport["lire_flotte"](t, etapes)
-        assert fl["lu"] and fl["signaux"] == []
-        assert fl["mesures_incoherentes"] == (compte if type(compte) is int and compte >= 0 else None)
+        assert fl["lu"] and fl["signaux"] == [] and fl["quota"] == 17
+        valide = type(compte) is int and 0 <= compte <= 10**12
+        assert fl["mesures_incoherentes"] == (compte if valide else None)
         md, court = bilan(flotte=fl)
-        assert ("2 mesure(s) incohérente(s)" in md) is (compte == 2)
-        if compte == 2:
-            assert "incohérente" in court and "tout est vert" not in court
+        illisible = compte is not absent and not valide
+        for texte in (md, court):
+            assert ("compte des incohérences illisible" in texte) is illisible
+        assert ("tout est vert" in court) is (compte is absent or (valide and compte == 0))
+        assert ("1 compteur incohérent écarté." in md) is (valide and compte == 1)
+        assert ("2 compteurs incohérents" in md) is (valide and compte == 2)
+        if valide and compte == 2:
+            assert "compteurs incohérents" in court
+            assert "version, jour, agrégat et clé" in md and "jours de référence" in md
 ESSAI_COMPTES
-then ok "journal et flotte, ancienne ligne, position conservée, vrais refus et mesures incohérentes"
+then ok "journal et flotte, ancienne ligne, position conservée, vrais refus et compteurs incohérents"
 else ko "journal ou flotte, distinction des comptes et des mesures"
 fi
 

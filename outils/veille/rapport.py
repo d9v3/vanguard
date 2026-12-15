@@ -917,12 +917,15 @@ def lire_flotte(t, etapes):
     f = lire_json(t / "flotte-signaux.json", {})
     connus = noms_connus()
     signaux, versions, quota, incoherentes = [], [], None, None
+    compte_illisible = False
     if isinstance(f, dict) and f.get("schema") == 1:
         brut = f.get("signaux") if isinstance(f.get("signaux"), list) else []
         signaux = [s for s in (signal_flotte(x, connus) for x in brut[:FLOTTE_SIGNAUX_MAX]) if s is not None]
         resume_f = f.get("resume") if isinstance(f.get("resume"), dict) else {}
         quota = entier(resume_f.get("quota"))
         incoherentes = entier(resume_f.get("mesures_incoherentes"))
+        # Les anciens bilans ne portaient pas ce compte. Une clé présente avec null est une lecture manquée.
+        compte_illisible = "mesures_incoherentes" in resume_f and incoherentes is None
         for v in (resume_f.get("versions") if isinstance(resume_f.get("versions"), list) else [])[:20]:
             if not isinstance(v, dict):
                 continue
@@ -933,7 +936,8 @@ def lire_flotte(t, etapes):
                 versions.append(vv)
     refus = sum(n for k, n in comptes.items() if k.startswith("refus-") or k in ("relais-refus", "quarantaine"))
     return {"lu": True, "etat": "ok", "signaux": signaux, "versions": versions, "comptes": comptes,
-            "quota": quota, "refus": refus, "mesures_incoherentes": incoherentes}
+            "quota": quota, "refus": refus, "mesures_incoherentes": incoherentes,
+            "compte_incoherences_illisible": compte_illisible}
 
 
 def lire_lenteur(veille):
@@ -1226,8 +1230,11 @@ def resume(r):
         morceaux.append(f"journal : {j['nouvelles']} causes nouvelles, à regarder")
     if j.get("non_enregistrees"):
         morceaux.append("journal, suivi plein et position conservée")
-    if (r.get("flotte") or {}).get("mesures_incoherentes"):
-        morceaux.append("flotte, mesures incohérentes écartées")
+    fl = r.get("flotte") or {}
+    if fl.get("compte_incoherences_illisible"):
+        morceaux.append("flotte, compte des incohérences illisible")
+    elif fl.get("mesures_incoherentes"):
+        morceaux.append("flotte, compteurs incohérents écartés")
     ci = r.get("ci")
     if ci_refusee(r):
         morceaux.append("CI de nuit : réponse de GitHub refusée")
@@ -1490,8 +1497,13 @@ def markdown(chemin_json, kev_humain=None):
                              else ""))
             md.append(f"- Lots acceptés : {co.get('acceptes', '?')} ; refusés : {fl['refus']} ; illisibles : "
                       f"{co.get('illisibles', '?')} ; quota du relais : {fl['quota'] if fl['quota'] is not None else '?'}.")
-            if fl.get("mesures_incoherentes"):
-                md.append(f"- {fl['mesures_incoherentes']} mesure(s) incohérente(s) écartée(s) du calcul des proportions.")
+            if fl.get("compte_incoherences_illisible"):
+                md.append("- Flotte, compte des incohérences illisible.")
+            elif fl.get("mesures_incoherentes"):
+                n = fl["mesures_incoherentes"]
+                libelle = "compteur incohérent écarté" if n == 1 else "compteurs incohérents écartés"
+                md.append(f"- {n} {libelle}. Le décompte se fait par version, jour, agrégat et clé. "
+                          "Il inclut les jours de référence et les gabarits d’erreur.")
             md.append(f"- Signaux : {len(fl['signaux'])} ; tickets écrits : {co.get('tickets', 0)}.")
             # Les cinq qui pèsent le plus (le plus de sources) ; tout est déjà en liste blanche, refiltré quand même.
             for x in sorted(fl["signaux"], key=lambda x: (-x["sources"], x["cle"]))[:5]:

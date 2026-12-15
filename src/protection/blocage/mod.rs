@@ -430,7 +430,7 @@ fn suspendre_par_pid(mot: &str) {
     ) {
         Ok(suspension::Gel::NonConfirme(message)) => afficher_aligne("  ⚠ ", &affichable(&message), 4, ""),
         Ok(suspension::Gel::Fini(message)) => afficher_aligne("  – ", &affichable(&message), 4, ""),
-        Ok(suspension::Gel::SuiviAvecReserve(message) | suspension::Gel::SansSuivi(message)) => {
+        Ok(suspension::Gel::SuiviAvecReserve(message) | suspension::Gel::SansSuivi { message, .. }) => {
             afficher_aligne(&format!("  {VERT}✔{RESET} ⚠ "), &affichable(&message), 6, "");
         }
         Ok(suspension::Gel::Suivi) => trp!("  {VERT}✔{RESET} Suspendu.", "  {VERT}✔{RESET} Suspended."),
@@ -2402,7 +2402,7 @@ fn suspendre_la_menace(m: &Menace) -> bool {
     ) {
         Ok(suspension::Gel::NonConfirme(message)) => afficher_aligne("  ⚠ ", &affichable(&message), 4, ""),
         Ok(suspension::Gel::Fini(message)) => afficher_aligne("  – ", &affichable(&message), 4, ""),
-        Ok(suspension::Gel::SuiviAvecReserve(message) | suspension::Gel::SansSuivi(message)) => {
+        Ok(suspension::Gel::SuiviAvecReserve(message) | suspension::Gel::SansSuivi { message, .. }) => {
             afficher_aligne(&format!("  {VERT}✔{RESET} ⚠ "), &affichable(&message), 6, "");
         }
         Ok(suspension::Gel::Suivi) => trp!(

@@ -585,6 +585,9 @@ fn ecarter_anciens_signaux(chemin: &std::path::Path) -> std::io::Result<()> {
         _versions: Vec<IgnoredAny>,
         #[serde(rename = "quota")]
         _quota: u64,
+        // Avant l’ajout du compteur, la clé manquait. Si elle est présente, même null doit être refusé.
+        #[serde(default, rename = "mesures_incoherentes")]
+        _mesures_incoherentes: u64,
     }
 
     #[derive(Deserialize)]

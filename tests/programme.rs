@@ -7708,8 +7708,19 @@ fn partage_non_efface_oui_date_falsifie_ignore() {
     );
     // « Oui » note le jour de l'accord.
     let s = vanguard_dans(programme, &maison, "fr", &["parametres", "partage", "oui"], "", 60);
-    assert!(s.texte.contains("Partage avec l'auteur : oui"), "{}", s.texte);
+    assert_eq!(s.code, Some(0), "{}{}", s.texte, s.erreurs);
     let parametres = std::fs::read_to_string(dossier.join("parametres.json")).unwrap();
+    let choix: serde_json::Value = serde_json::from_str(&parametres).unwrap();
+    let le = choix["partage_le"].as_str().expect("jour de l’accord");
+    let jour = chrono::NaiveDate::parse_from_str(le, "%Y-%m-%d").unwrap();
+    // Comparer au fichier, sans relire l’horloge qui peut déjà avoir franchi minuit.
+    assert_eq!(le, jour.to_string());
+    assert!(
+        s.texte
+            .contains(&format!("Partage accepté le {le}. Aucun relevé antérieur ne part.")),
+        "{}",
+        s.texte
+    );
     assert!(
         parametres.contains("\"partage\": \"oui\"") && parametres.contains("partage_le"),
         "{parametres}"

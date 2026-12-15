@@ -477,7 +477,11 @@ fn refus_de_l_assistant(notes: &[String]) -> Echec {
 pub(super) enum Gel {
     Suivi,
     SuiviAvecReserve(String),
-    SansSuivi(String),
+    // Le journal ne reprend que la réserve fixe, jamais le détail de l’erreur du suivi.
+    SansSuivi {
+        message: String,
+        reserve: Option<&'static str>,
+    },
     NonConfirme(String),
     Fini(String),
 }
@@ -649,7 +653,7 @@ fn evenement_de_la_tentative(
     };
     let issue = match resultat.as_ref().ok()? {
         Gel::NonConfirme(m) | Gel::Fini(m) => m.as_str(),
-        Gel::Suivi | Gel::SuiviAvecReserve(_) | Gel::SansSuivi(_) => tr!(
+        Gel::Suivi | Gel::SuiviAvecReserve(_) | Gel::SansSuivi { .. } => tr!(
             "Suspension confirmée à la dernière lecture.",
             "Suspension confirmed at the last check."
         ),
@@ -730,26 +734,26 @@ fn terminer_suivi(
         Err(etat) => return etat,
     };
     let pid = s.pid;
-    let reserve = tr!(
+    let reserve = (relecture == Relecture::CheminIllisible).then_some(tr!(
         "Chemin du programme non relu d'ici.",
         "Program path could not be read again from here."
-    );
-    match suivi {
-        Ok(()) if relecture == Relecture::CheminIllisible => Gel::SuiviAvecReserve(trf!(
+    ));
+    match (suivi, reserve) {
+        (Ok(()), Some(reserve)) => Gel::SuiviAvecReserve(trf!(
             "Processus {pid} suspendu, suivi enregistré. {reserve} Pour le reprendre, utilisez « vanguard blocage reprendre {pid} ».",
             "Process {pid} suspended, tracking saved. {reserve} To resume it, use “vanguard blocking resume {pid}”."
         )),
-        Ok(()) => Gel::Suivi,
-        Err(e) => {
+        (Ok(()), None) => Gel::Suivi,
+        (Err(e), reserve) => {
             let mut message = trf!(
                 "processus {pid} suspendu, suivi non enregistré ({e}). Vérifiez son identité avant « vanguard blocage reprendre {pid} ». Sans suivi, cette commande peut rester sans effet.",
                 "process {pid} suspended, tracking not saved ({e}). Check its identity before “vanguard blocking resume {pid}”. Without tracking, this command may have no effect."
             );
-            if relecture == Relecture::CheminIllisible {
+            if let Some(mention) = reserve {
                 message.push(' ');
-                message.push_str(reserve);
+                message.push_str(mention);
             }
-            Gel::SansSuivi(message)
+            Gel::SansSuivi { message, reserve }
         }
     }
 }
@@ -774,12 +778,16 @@ fn evenement_du_gel(
         crate::modele::evenement::Evenement::action(source, message, false, &[o.ligne()]).cle(cle)
     } else if let Ok(Gel::SuiviAvecReserve(message)) = resultat {
         crate::modele::evenement::Evenement::action(source, message, true, &[o.ligne()]).cle(cle)
-    } else if matches!(resultat, Ok(Gel::SansSuivi(_))) {
-        let texte = trf!(
+    } else if let Ok(Gel::SansSuivi { reserve, .. }) = resultat {
+        let mut texte = trf!(
             "Gel effectué, suivi non enregistré. {}",
             "Suspended, tracking not saved. {}",
             o.texte()
         );
+        if let Some(mention) = reserve {
+            texte.push(' ');
+            texte.push_str(mention);
+        }
         crate::modele::evenement::Evenement::action(source, &texte, true, &[o.ligne()]).cle(cle)
     } else {
         evenement(source, o, resultat.is_ok(), cle)
@@ -1693,7 +1701,27 @@ mod tests {
         let journal = |tentative, r: &Result<Gel, Echec>| evenement_de_la_tentative(source, s.pid, cle, tentative, r);
         // Le résultat de la tentative ne décide ni de la dernière observation
         // ni de l'enregistrement du suivi. Simuler aussi une erreur d'écriture.
+        let mut premiere = true;
+        let relu = Ok(terminer_suivi(
+            s,
+            Ok(Liste::default()),
+            |_| Err(std::io::ErrorKind::PermissionDenied.into()),
+            |_| {
+                Ok(if std::mem::take(&mut premiere) {
+                    Relecture::CheminIllisible
+                } else {
+                    Relecture::Complete
+                })
+            },
+        ));
+        let texte = evenement_du_gel(source, o, &relu, cle).resume();
+        assert!(
+            texte.contains(tr!("suivi non enregistré", "tracking not saved")),
+            "{texte}"
+        );
+        assert!(!texte.contains(tr!("non relu", "could not be read")), "{texte}");
         for enregistre in [true, false] {
+            let mut premiere = true;
             let resultat = Ok(terminer_suivi(
                 s,
                 Ok(Liste::default()),
@@ -1704,19 +1732,31 @@ mod tests {
                         Err(std::io::ErrorKind::PermissionDenied.into())
                     }
                 },
-                |_| Ok(Relecture::CheminIllisible),
+                |_| {
+                    Ok(if std::mem::take(&mut premiere) {
+                        Relecture::Complete
+                    } else {
+                        Relecture::CheminIllisible
+                    })
+                },
             ));
             assert_eq!(matches!(&resultat, Ok(Gel::SuiviAvecReserve(_))), enregistre);
-            assert_ne!(matches!(&resultat, Ok(Gel::SansSuivi(_))), enregistre);
+            assert_ne!(matches!(&resultat, Ok(Gel::SansSuivi { .. })), enregistre);
             let issue = evenement_du_gel(source, o, &resultat, cle);
             let texte = issue.resume();
             let suivi = tr!("suivi enregistré", "tracking saved");
             let sans = tr!("suivi non enregistré", "tracking not saved");
             assert_eq!(texte.contains(suivi), enregistre, "{texte}");
             assert_ne!(texte.contains(sans), enregistre, "{texte}");
-            if enregistre {
-                assert!(texte.contains(tr!("non relu", "could not be read")), "{texte}");
-            }
+            assert_eq!(
+                texte.matches(tr!("non relu", "could not be read")).count(),
+                1,
+                "{texte}"
+            );
+            assert!(
+                !texte.contains(tr!("Vérifiez son identité", "Check its identity")),
+                "{texte}"
+            );
             assert_eq!(issue.cle.as_deref(), cle);
             assert_eq!(issue.source, source);
             assert!(matches!(issue.quoi, Genre::Action{reussi: true,commandes,..} if commandes==[o.ligne()]));
@@ -1806,7 +1846,7 @@ mod tests {
         assert_eq!(ecritures, 1);
         assert!(gele, "un refus de la première écriture ne doit pas empêcher le gel");
         assert!(r.is_ok(), "geste fait, mais annoncé échoué : {r:?}");
-        let Gel::SansSuivi(message) = r.unwrap() else {
+        let Gel::SansSuivi { message, .. } = r.unwrap() else {
             panic!("première écriture refusée")
         };
         assert!(
@@ -2134,7 +2174,7 @@ mod tests {
         });
         if fini {
             assert_eq!(lire(pid, &chemin, Some(depart)), Lu::Fini);
-            assert!(!matches!(r, Gel::Suivi | Gel::SansSuivi(_)), "{r:?}");
+            assert!(!matches!(r, Gel::Suivi | Gel::SansSuivi { .. }), "{r:?}");
             assert!(!suspendus().contains(&s));
         } else {
             assert!(garde.is_some());
@@ -2196,7 +2236,7 @@ mod tests {
         assert!(affiche);
         let delai = debut.elapsed();
         assert!(delai < Duration::from_secs(4), "{delai:?}");
-        assert!(matches!(r, Gel::SansSuivi(_)), "{r:?}");
+        assert!(matches!(r, Gel::SansSuivi { .. }), "{r:?}");
         let journal = crate::modele::journal::lire();
         assert!(
             journal
@@ -2313,7 +2353,7 @@ mod tests {
         };
         assert!(geler(&HashSet::from([pid])).is_err());
         assert_eq!(crate::socle::processus::est_gele(pid), Some(false));
-        let Gel::SansSuivi(message) = geler(&HashSet::new()).unwrap() else {
+        let Gel::SansSuivi { message, .. } = geler(&HashSet::new()).unwrap() else {
             panic!("suivi annoncé à tort")
         };
         assert_eq!(crate::socle::processus::est_gele(pid), Some(true), "{message}");
@@ -2468,7 +2508,7 @@ mod tests {
         );
         assert!(gele, "une liste pleine ne doit pas interdire le gel");
         assert!(
-            matches!(r, Ok(Gel::SansSuivi(ref m)) if m.contains(tr!("liste pleine","list full")) && m.contains("1000")),
+            matches!(r, Ok(Gel::SansSuivi{message: ref m,..}) if m.contains(tr!("liste pleine","list full")) && m.contains("1000")),
             "{r:?}"
         );
     }
@@ -2511,11 +2551,16 @@ mod tests {
         assert!(matches!(e.source, Source::Blocage));
         let e = evenement(Source::Utilisateur, &o, true, None);
         assert!(matches!(e.source, Source::Utilisateur));
-        let gel = Ok(Gel::SansSuivi("essai".into()));
+        let gel = Ok(Gel::SansSuivi {
+            message: "detail-fictif-hors-journal".into(),
+            reserve: None,
+        });
         let e = evenement_du_gel(Source::Blocage, &o, &gel, Some("cle-essai"));
         assert!(matches!(e.source, Source::Blocage));
         assert_eq!(e.cle.as_deref(), Some("cle-essai"));
         assert!(e.resume().contains(tr!("suivi non enregistré", "tracking not saved")));
+        assert!(!e.resume().contains("detail-fictif-hors-journal"));
+        assert!(!e.resume().contains(tr!("non relu", "could not be read")));
         assert!(matches!(e.quoi, Genre::Action{reussi:true,commandes,..} if commandes == [o.ligne()]));
         let e = evenement_du_gel(Source::Utilisateur, &o, &Err(refuse_par_le_systeme(4242)), None);
         assert!(matches!(e.quoi, Genre::Action { reussi: false, .. }));

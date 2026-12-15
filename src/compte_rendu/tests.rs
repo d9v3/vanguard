@@ -432,6 +432,58 @@ fn une_sortie_ambigue_reste_a_sa_place() {
     std::fs::write(&chemin, bon).unwrap();
     ecarter_anciens_signaux(&chemin).unwrap();
     assert!(!chemin.exists());
+    verifier_sortie_ecartee(&d, bon.as_bytes());
+}
+
+#[cfg(feature = "reception")]
+fn verifier_sortie_ecartee(d: &std::path::Path, attendu: &[u8]) {
+    let fichiers: Vec<_> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(fichiers.len(), 1);
+    let p = &fichiers[0];
+    assert_eq!(p.extension().and_then(|s| s.to_str()), Some("precedent"));
+    assert_eq!(std::fs::read(p).unwrap(), attendu);
+}
+
+#[cfg(feature = "reception")]
+#[test]
+fn compte_fourni_dans_la_sortie_precedente() {
+    // Le texte brut permet de présenter deux fois la même clé, ce que Value effacerait.
+    let rapport = |valeur: &str| {
+        format!(
+            r#"{{"schema":1,"jour":"2026-11-02","resume":{{"versions":[],"quota":7,"mesures_incoherentes":{valeur}}},"signaux":[]}}"#
+        )
+    };
+    for valeur in [
+        "null",
+        "true",
+        "false",
+        "-1",
+        "2.0",
+        r#""2""#,
+        "[]",
+        "{}",
+        "18446744073709551616",
+        r#"1,"mesures_incoherentes":2"#,
+        r#"2,"inconnu":0"#,
+    ] {
+        let d = crate::essais::Jetable::nouveau("compte-illisible");
+        let chemin = d.join("sortie.json");
+        let ambigu = rapport(valeur);
+        std::fs::write(&chemin, &ambigu).unwrap();
+        let erreur = ecarter_anciens_signaux(&chemin).unwrap_err();
+        assert_eq!(erreur.kind(), std::io::ErrorKind::InvalidData, "{valeur}");
+        assert_eq!(std::fs::read(&chemin).unwrap(), ambigu.as_bytes());
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+    }
+    for valeur in ["0", "2", "18446744073709551615"] {
+        let d = crate::essais::Jetable::nouveau("compte-lisible");
+        let chemin = d.join("sortie.json");
+        let bon = rapport(valeur);
+        std::fs::write(&chemin, &bon).unwrap();
+        ecarter_anciens_signaux(&chemin).unwrap();
+        assert!(!chemin.exists());
+        verifier_sortie_ecartee(&d, bon.as_bytes());
+    }
 }
 
 #[cfg(feature = "reception")]
