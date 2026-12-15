@@ -581,11 +581,12 @@ fn suspendre_dans(
 fn suspendre_avec(
     mut s: Suspendu,
     attente: Duration,
+    maintenant: impl FnOnce() -> std::time::Instant,
     agir: impl FnOnce() -> Result<Option<u64>, Echec>,
     suivre: impl FnOnce(&Suspendu) -> Gel,
 ) -> Result<Gel, Echec> {
     s.depart = agir()?;
-    let debut = std::time::Instant::now();
+    let debut = maintenant();
     let fin = debut.checked_add(attente).unwrap_or(debut);
     Ok(crate::socle::Verrou::borner_attente(fin, || suivre(&s)))
 }
@@ -608,6 +609,7 @@ fn geler_et_suivre(
     let resultat = suspendre_avec(
         s,
         attente,
+        std::time::Instant::now,
         || agir(lu),
         |s| {
             let verrou = tenir(attente);
@@ -618,14 +620,50 @@ fn geler_et_suivre(
             terminer_suivi(s, demande, enregistrer, |s| confirmer_gel(s, &mut retente))
         },
     );
-    if retente == Some(true) {
-        let texte = trf!(
-            "Processus {pid} repris par un tiers pendant le suivi, resuspendu.",
-            "Process {pid} resumed by another party during tracking, suspended again."
-        );
-        noter_gel(crate::modele::evenement::Evenement::action(source, &texte, true, &[]).cle(cle));
+    if let Some(e) = evenement_de_la_tentative(source, pid, cle, retente, &resultat) {
+        noter_gel(e);
     }
     resultat
+}
+
+/// La seconde tentative décrit un instant, sans attribuer la reprise à qui que ce soit.
+/// Seule la note finale porte l'ordre et son statut de réussite.
+fn evenement_de_la_tentative(
+    source: crate::modele::evenement::Source,
+    pid: u32,
+    cle: Option<&str>,
+    retente: Option<bool>,
+    resultat: &Result<Gel, Echec>,
+) -> Option<crate::modele::evenement::Evenement> {
+    use crate::modele::evenement::Evenement;
+    let tentative = if retente? {
+        trf!(
+            "Processus {pid} resuspendu pendant le suivi.",
+            "Process {pid} suspended again during tracking."
+        )
+    } else {
+        trf!(
+            "Processus {pid} détecté en activité. La seconde tentative a échoué.",
+            "Activity detected for process {pid}. The second attempt failed."
+        )
+    };
+    let issue = match resultat.as_ref().ok()? {
+        Gel::NonConfirme(m) | Gel::Fini(m) => m.as_str(),
+        Gel::Suivi | Gel::SuiviAvecReserve(_) | Gel::SansSuivi(_) => tr!(
+            "Suspension confirmée à la dernière lecture.",
+            "Suspension confirmed at the last check."
+        ),
+    };
+    Some(
+        Evenement::alerte(
+            source,
+            "blocage",
+            tr!("Nouvelle tentative de suspension", "Another suspension attempt"),
+            &format!("{tentative} {issue}"),
+        )
+        .gravite(crate::risk::Niveau::Info)
+        .cle(cle),
+    )
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1582,30 +1620,91 @@ mod tests {
     }
 
     #[test]
+    fn gel_journal_des_tentatives() {
+        use crate::modele::evenement::{Genre, Source};
+        let s = fictif(42);
+        let o = Ordre::SuspendreProcessus {
+            pid: s.pid,
+            chemin: s.chemin.clone(),
+            depart: s.depart,
+        };
+        let cle = Some("cle-essai");
+        let source = Source::Blocage;
+        let journal = |tentative, r: &Result<Gel, Echec>| evenement_de_la_tentative(source, s.pid, cle, tentative, r);
+        assert!(journal(None, &Ok(Gel::Suivi)).is_none());
+        for (lu, confirme, fin) in [
+            (Lu::Gele, true, tr!("Suspension confirmée", "Suspension confirmed")),
+            (Lu::Tourne, false, tr!("non confirmée", "not confirmed")),
+            (Lu::Fini, false, tr!("est terminé", "has ended")),
+        ] {
+            let mut lectures = [Lu::Gele, lu].into_iter();
+            let resultat = Ok(terminer_suivi(
+                &s,
+                Ok(Liste::default()),
+                |_| Ok(()),
+                |s| confirmer_lecture(s, lectures.next().unwrap()),
+            ));
+            assert_eq!(lectures.len(), 0);
+            let tentative = journal(Some(true), &resultat).unwrap();
+            let issue = evenement_du_gel(source, &o, &resultat, cle);
+            for e in [&tentative, &issue] {
+                assert_eq!(e.cle.as_deref(), cle);
+                assert_eq!(e.source, source);
+                assert!(e.resume().contains("42"), "{}", e.resume());
+            }
+            let texte = tentative.resume();
+            assert!(
+                texte.contains(tr!("resuspendu pendant le suivi", "suspended again during tracking")),
+                "{texte}"
+            );
+            assert!(texte.contains(fin), "{texte}");
+            assert!(matches!(tentative.quoi, Genre::Alerte { .. }));
+            assert_eq!(tentative.gravite, Some(crate::risk::Niveau::Info));
+            if confirme {
+                assert_eq!(issue.resume(), o.texte());
+            } else {
+                assert!(issue.resume().contains(fin), "{}", issue.resume());
+            }
+            assert!(
+                matches!(issue.quoi, Genre::Action{reussi,commandes,..} if reussi==confirme && commandes==[o.ligne()])
+            );
+        }
+        let refus = journal(Some(false), &Ok(Gel::NonConfirme("incertain".into()))).unwrap();
+        assert!(refus.resume().contains(tr!("tentative a échoué", "attempt failed")));
+        assert!(refus.resume().contains("incertain"));
+        assert!(matches!(refus.quoi, Genre::Alerte { .. }));
+    }
+
+    #[test]
     fn lecture_lente_ne_repousse_pas_le_gel() {
+        use crate::socle::Verrou;
         use std::cell::Cell;
-        let geste = Cell::new(false);
-        // Même si le geste dépasse le budget, le suivi démarre ensuite avec son délai.
+        use std::time::Instant;
+        // Avancer l'horloge pendant le geste, sans dormir. Une limite déjà expirée
+        // serait aussi une limite présente, mais ne laisserait plus de temps au suivi.
+        let debut = Instant::now();
+        let horloge = Cell::new(debut);
+        let apres = debut.checked_add(Duration::from_secs(30)).unwrap();
         let attente = Duration::from_millis(80);
         let r = crate::socle::fil::refuser_les_fils(|| {
             suspendre_avec(
                 fictif(42),
                 attente,
+                || horloge.get(),
                 || {
-                    std::thread::sleep(Duration::from_millis(100));
-                    geste.set(true);
+                    horloge.set(apres);
                     Ok(Some(8))
                 },
                 |s| {
-                    assert!(geste.get());
+                    assert_eq!(horloge.get(), apres);
                     assert_eq!(s.depart, Some(8));
-                    assert!(crate::socle::Verrou::attente_bornee());
+                    assert_eq!(Verrou::echeance_pour_essai(), apres.checked_add(attente));
                     Gel::Suivi
                 },
             )
         });
         assert_eq!(r.unwrap(), Gel::Suivi);
-        assert!(!crate::socle::Verrou::attente_bornee());
+        assert_eq!(Verrou::echeance_pour_essai(), None);
     }
 
     #[test]
@@ -1622,6 +1721,7 @@ mod tests {
         let r = suspendre_avec(
             fictif(43),
             ATTENTE_SUIVI,
+            std::time::Instant::now,
             || {
                 gele = true;
                 Ok(Some(7))
@@ -1653,6 +1753,7 @@ mod tests {
         let r = suspendre_avec(
             fictif(43),
             ATTENTE_SUIVI,
+            std::time::Instant::now,
             || Err(refuse_par_le_systeme(43)),
             |_| panic!("aucun suivi si le geste est refusé"),
         );
@@ -1703,6 +1804,44 @@ mod tests {
             },
         );
         assert!(r.avertissement.is_some());
+    }
+
+    #[test]
+    fn suivi_suspension_reprise_ciblee_en_attente() {
+        use std::cell::Cell;
+        let ancienne = Liste {
+            suspendus: vec![fictif(43)],
+            en_attente: vec![fictif(42), fictif(44)],
+        };
+        let lu = serde_json::from_slice(&serde_json::to_vec(&ancienne).unwrap()).unwrap();
+        let mut notes = Vec::new();
+        let agi = Cell::new(false);
+        let bilan = reprendre_avec(
+            lu,
+            Some(42),
+            |etat| {
+                notes.push((agi.get(), serde_json::to_vec(etat).unwrap()));
+                Ok(())
+            },
+            |vises| {
+                assert_eq!(vises, [fictif(42)]);
+                agi.set(true);
+                vec![Ok(Reprise::Faite)]
+            },
+        );
+        assert!(bilan.avertissement.is_none());
+        assert!(matches!(bilan.faits.as_slice(),[(s,Ok(Reprise::Faite))] if *s==fictif(42)));
+        let reste = Liste {
+            suspendus: vec![fictif(43)],
+            en_attente: vec![fictif(44)],
+        };
+        assert_eq!(
+            notes,
+            [
+                (false, serde_json::to_vec(&ancienne).unwrap()),
+                (true, serde_json::to_vec(&reste).unwrap()),
+            ]
+        );
     }
 
     #[test]
@@ -1765,6 +1904,65 @@ mod tests {
         assert_eq!(dernier, [fictif(42)]);
     }
 
+    // Les tests d'un même processus partagent le dossier des sceaux. Une écriture
+    // concurrente peut occuper le verrou avant même que la mesure ne commence.
+    #[cfg(target_os = "linux")]
+    fn verrou_de_preparation(
+        nom: &str,
+        prendre: impl FnOnce(Duration) -> Result<crate::socle::Verrou, crate::socle::SansVerrou>,
+    ) -> crate::socle::Verrou {
+        prendre(crate::socle::ATTENTE_ECRITURE).unwrap_or_else(|e| panic!("préparation de {nom} : {e:?}"))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn verrou_avant_mesure(nom: &str) -> crate::socle::Verrou {
+        let dossier = crate::socle::dossier_local();
+        verrou_de_preparation(nom, |attente| {
+            crate::socle::Verrou::prendre(&dossier, nom, false, attente)
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn preparation_d_un_verrou(nom: &str) {
+        use crate::socle::{ATTENTE_ECRITURE, SansVerrou, Verrou};
+        let d = crate::essais::Jetable::nouveau("verrous-suivi");
+
+        let prendre = |attente| Verrou::prendre(&d, nom, false, attente);
+        let occupe = prendre(ATTENTE_ECRITURE).unwrap();
+        std::thread::scope(|portee| {
+            // Le détenteur ne libère qu'après un vrai refus. Pas de course
+            // entre un délai arbitraire et le démarrage de l'autre fil.
+            let (liberer, signal) = std::sync::mpsc::channel();
+            let autre = crate::socle::fil::dans(portee, "detenteur", move || {
+                signal.recv_timeout(ATTENTE_ECRITURE).unwrap();
+                drop(occupe);
+            })
+            .unwrap();
+            let _verrou = verrou_de_preparation(nom, |attente| {
+                let refus = prendre(Duration::ZERO);
+                liberer.send(()).unwrap();
+                assert!(matches!(refus, Err(SansVerrou::Occupe)), "{nom}");
+                assert_eq!(attente, ATTENTE_ECRITURE);
+                prendre(attente)
+            });
+            autre.join().unwrap();
+            assert_eq!(prendre(Duration::ZERO).err(), Some(SansVerrou::Occupe), "{nom}");
+        });
+        assert!(prendre(Duration::ZERO).is_ok(), "{nom}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn preparation_du_verrou_des_sceaux() {
+        preparation_d_un_verrou("sceaux.verrou");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn preparation_du_verrou_des_suspensions() {
+        preparation_d_un_verrou(crate::sceau::VERROU_SUSPENDUS);
+    }
+
     /// Le début du gel doit précéder la libération du verrou. Le geste porte sur
     /// notre seul enfant. Le même appel doit ensuite le retrouver dans le suivi.
     #[cfg(target_os = "linux")]
@@ -1779,7 +1977,7 @@ mod tests {
             depart: Some(depart),
             ..fictif(pid)
         };
-        let verrou = crate::socle::Verrou::prendre(&crate::socle::dossier_local(), nom, false, Duration::ZERO).unwrap();
+        let verrou = verrou_avant_mesure(nom);
         let r = std::thread::scope(|portee| {
             let (gel, signal) = std::sync::mpsc::channel();
             let liberation = crate::socle::fil::dans(portee, "liberer-suivi", move || {
@@ -1829,7 +2027,7 @@ mod tests {
             depart: Some(depart),
             ..fictif(pid)
         };
-        let verrou = tenir(Duration::ZERO).unwrap();
+        let verrou = tenir(crate::socle::ATTENTE_ECRITURE).unwrap();
         let (r, garde) = std::thread::scope(|portee| {
             let (gel, signal) = std::sync::mpsc::channel();
             let suite = crate::socle::fil::dans(portee, "suite-du-gel", move || {
@@ -1899,7 +2097,7 @@ mod tests {
         let enfant = crate::essais::AuNomHorsUtf8::lancer();
         let pid = enfant.pid();
         let chemin = super::super::gestes::chemin_du_processus(pid).unwrap();
-        let verrou = crate::socle::Verrou::prendre(&crate::socle::dossier_local(), nom, false, Duration::ZERO).unwrap();
+        let verrou = verrou_avant_mesure(nom);
         let debut = std::time::Instant::now();
         let cle_essai = format!("programme:gel-en-cours-{pid}");
         let cle = Some(cle_essai.as_str());
@@ -1994,7 +2192,7 @@ mod tests {
             mon_programme: None,
             examine: None,
         };
-        let _verrou = tenir(Duration::ZERO).unwrap();
+        let _verrou = tenir(crate::socle::ATTENTE_ECRITURE).unwrap();
         let debut = std::time::Instant::now();
         let mut suite_vue = false;
         let d = derouler(
@@ -2103,6 +2301,7 @@ mod tests {
             suspendre_avec(
                 s,
                 ATTENTE_SUIVI,
+                std::time::Instant::now,
                 || Ok(Some(7)),
                 |s| terminer_suivi(s, pour_suspension(), enregistrer, |_| Ok(Relecture::Complete)),
             )
@@ -2192,6 +2391,7 @@ mod tests {
         let r = suspendre_avec(
             fictif(1000),
             ATTENTE_SUIVI,
+            std::time::Instant::now,
             || {
                 gele = true;
                 Ok(Some(7))
