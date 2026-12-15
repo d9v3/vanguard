@@ -497,6 +497,15 @@ fn verrou<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Une trame peut avoir été écrite en partie. Fermer les deux sens réveille aussi le lecteur
+/// bloqué sur l'autre copie de la prise. Aucune réponse suivante ne doit compléter cette trame.
+fn transmettre(sortie: &Mutex<UnixStream>, trame: &[u8]) -> std::io::Result<()> {
+    let mut flux = verrou(sortie);
+    ecrire_trame(&mut *flux, trame).inspect_err(|_| {
+        let _ = flux.shutdown(std::net::Shutdown::Both);
+    })
+}
+
 /// Le côté relais : lit les demandes jusqu'à la fermeture (ou une demande hors protocole), lance chaque commande
 /// avec la surveillance de `lanceur` et renvoie ses lignes puis sa fin. À la fin, arrête les lectures, laisse finir
 /// un changement, et attend tout.
@@ -513,12 +522,14 @@ fn servir_pour(
     let Ok(sortie) = flux.try_clone() else {
         return;
     };
-    let _ = sortie.set_write_timeout(Some(ECRITURE_DELAI));
+    if sortie.set_write_timeout(Some(ECRITURE_DELAI)).is_err() {
+        return;
+    }
     let sortie = Arc::new(Mutex::new(sortie));
     let envoyer = {
         let sortie = Arc::clone(&sortie);
         Arc::new(move |t: &[u8]| {
-            let _ = ecrire_trame(&mut *verrou(&sortie), t);
+            let _ = transmettre(&sortie, t);
         })
     };
     let trouver = Arc::new(trouver);
@@ -769,27 +780,36 @@ impl Client {
     fn demarrer(flux: UnixStream, relais: Option<i32>) -> Client {
         let attente: Arc<Mutex<HashMap<u32, Attente>>> = Arc::default();
         let mort = Arc::new(AtomicBool::new(false));
-        let lecteur = flux.try_clone().and_then(|mut entree| {
-            let (attente, mort) = (Arc::clone(&attente), Arc::clone(&mort));
-            std::thread::Builder::new()
-                .name("vanguard-relais".into())
-                .spawn(move || {
-                    lire_reponses(&mut entree, &attente);
-                    let restes: Vec<Attente> = {
-                        let mut a = verrou(&attente);
-                        mort.store(true, Ordering::Relaxed);
-                        a.drain().map(|(_, x)| x).collect()
-                    };
-                    for a in restes {
-                        rendre_fin(&a, None, Issue::Impossible(relais_parti()), Duration::ZERO, Vec::new());
-                    }
-                    if let Some(pid) = relais {
-                        systeme::recolter(pid);
-                    }
-                })
-        });
+        let lecteur = flux
+            .set_write_timeout(Some(ECRITURE_DELAI))
+            .and_then(|()| flux.try_clone())
+            .and_then(|mut entree| {
+                let (attente, mort) = (Arc::clone(&attente), Arc::clone(&mort));
+                std::thread::Builder::new()
+                    .name("vanguard-relais".into())
+                    .spawn(move || {
+                        lire_reponses(&mut entree, &attente);
+                        // Le relais doit savoir que les demandes sont finies avant qu'on l'attende.
+                        let _ = entree.shutdown(std::net::Shutdown::Both);
+                        let restes: Vec<Attente> = {
+                            let mut a = verrou(&attente);
+                            mort.store(true, Ordering::Relaxed);
+                            a.drain().map(|(_, x)| x).collect()
+                        };
+                        for a in restes {
+                            rendre_fin(&a, None, Issue::Impossible(relais_parti()), Duration::ZERO, Vec::new());
+                        }
+                        if let Some(pid) = relais {
+                            systeme::recolter(pid);
+                        }
+                    })
+            });
         if lecteur.is_err() {
             mort.store(true, Ordering::Relaxed);
+            let _ = flux.shutdown(std::net::Shutdown::Both);
+            if let Some(pid) = relais {
+                systeme::recolter(pid);
+            }
         }
         Client {
             sortie: Mutex::new(flux),
@@ -822,7 +842,7 @@ impl Client {
                 lancement: lancement.clone(),
                 anglais,
             };
-            ecrire_trame(&mut *verrou(&self.sortie), &d.coder())
+            transmettre(&self.sortie, &d.coder())
                 .err()
                 .and_then(|_| verrou(&self.attente).remove(&id))
         });
@@ -839,7 +859,7 @@ impl Client {
     }
 
     pub fn arreter(&self, id: u32) {
-        let _ = ecrire_trame(&mut *verrou(&self.sortie), &Demande::Arreter { id }.coder());
+        let _ = transmettre(&self.sortie, &Demande::Arreter { id }.coder());
     }
 }
 
@@ -990,6 +1010,91 @@ mod tests {
     use super::*;
     use crate::commandes::{Changement, Commande, Empreinte, Geste, Sorte, SorteGeste};
     use std::time::Instant;
+
+    #[test]
+    fn une_ecriture_expiree_reveille_le_lecteur() {
+        use std::io::{ErrorKind, Write};
+        let (mut entree, _fenetre_en_pause) = UnixStream::pair().unwrap();
+        let sortie = Mutex::new(entree.try_clone().unwrap());
+        entree.set_nonblocking(true).unwrap();
+        let bloc = vec![0; 16 * 1024];
+        while let Ok(n) = entree.write(&bloc) {
+            assert_ne!(n, 0);
+        }
+        entree.set_nonblocking(false).unwrap();
+        entree.set_write_timeout(Some(Duration::from_millis(80))).unwrap();
+        entree.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let erreur = transmettre(&sortie, &bloc).unwrap_err();
+        assert!(matches!(erreur.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut));
+        assert!(matches!(lire_trame(&mut entree, DEMANDE_MAX), Ok(None)));
+    }
+
+    #[test]
+    fn une_fin_impossible_a_envoyer_ferme_le_relais() {
+        let (mut fenetre, relais) = UnixStream::pair().unwrap();
+        let (parti, fin) = mpsc::channel();
+        let serveur = std::thread::spawn(move || {
+            servir(relais, || Err("témoin".into()));
+            parti.send(()).unwrap();
+        });
+        // Le côté écriture est ouvert. Seule la réponse du relais rencontre le refus du système.
+        fenetre.shutdown(std::net::Shutdown::Read).unwrap();
+        let demande = Demande::Lancer {
+            id: 1,
+            lancement: Commande::Bilan.into(),
+            anglais: false,
+        };
+        ecrire_trame(&mut fenetre, &demande.coder()).unwrap();
+        let quitte = fin.recv_timeout(Duration::from_secs(3));
+        drop(fenetre);
+        serveur.join().unwrap();
+        quitte.expect("le relais attendait encore une autre demande");
+    }
+
+    #[test]
+    fn une_reponse_illisible_ferme_aussi_le_sens_des_demandes() {
+        let (fenetre, mut relais) = UnixStream::pair().unwrap();
+        relais.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let c = Client::demarrer(fenetre, None);
+        let rien: Reveil = Arc::new(|| {});
+        let t = c.lancer(Commande::Bilan.into(), false, &rien);
+        assert!(lire_trame(&mut relais, DEMANDE_MAX).unwrap().is_some());
+        ecrire_trame(&mut relais, &[255]).unwrap();
+        assert!(matches!(attendre_fin(&t).issue, Issue::Impossible(_)));
+        assert!(
+            matches!(lire_trame(&mut relais, DEMANDE_MAX), Ok(None)),
+            "le relais attend encore"
+        );
+        assert!(matches!(
+            attendre_fin(&c.lancer(Commande::Protection.into(), false, &rien)).issue,
+            Issue::Impossible(_)
+        ));
+    }
+
+    #[test]
+    fn une_demande_refusee_par_la_prise_termine_aussi_la_premiere_attente() {
+        for arret in [true, false] {
+            let (fenetre, mut relais) = UnixStream::pair().unwrap();
+            relais.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let c = Client::demarrer(fenetre, None);
+            let (dit, avis) = mpsc::channel();
+            let reveil: Reveil = Arc::new(move || dit.send(()).unwrap());
+            let t = c.lancer(Commande::Bilan.into(), false, &reveil);
+            assert!(lire_trame(&mut relais, DEMANDE_MAX).unwrap().is_some());
+            relais.shutdown(std::net::Shutdown::Read).unwrap();
+            if arret {
+                c.arreter(1);
+            } else {
+                let rien: Reveil = Arc::new(|| {});
+                let autre = c.lancer(Commande::Protection.into(), false, &rien);
+                assert!(matches!(attendre_fin(&autre).issue, Issue::Impossible(_)));
+            }
+            avis.recv_timeout(Duration::from_secs(3))
+                .expect("première attente oubliée");
+            assert!(matches!(attendre_fin(&t).issue, Issue::Impossible(_)));
+            assert!(verrou(&c.attente).is_empty());
+        }
+    }
 
     /// Le relais en fil, et une fenêtre qui lui parle : une commande inconnue de lui (pas de `vanguard` voisin) finit
     /// « impossible », un arrêt d'une tâche inconnue ne fait rien, et une demande hors protocole le ferme : les tâches
@@ -2326,15 +2431,14 @@ esac
             essai.env(ESSAI_X11, &x11);
         }
         let sortie = essai.output().unwrap();
-        let texte = String::from_utf8_lossy(&sortie.stdout).into_owned() + &String::from_utf8_lossy(&sortie.stderr);
         drop(ecoute);
         let _ = std::fs::remove_file(&x11);
         let ecrit = std::fs::read(d.join("ecrit"));
         let _ = std::fs::remove_dir_all(&d);
-        if let Some(raison) = texte.lines().find_map(|l| l.split_once("BAC-SAUTÉ ").map(|(_, r)| r)) {
-            return crate::essais::sauter(raison);
-        }
-        assert!(sortie.status.success() && texte.contains("BAC-OK"), "{texte}");
+        let texte = match crate::bac_a_sable::bilan_du_fils(&sortie, "BAC") {
+            Ok(t) => t,
+            Err(r) => return crate::essais::sauter(&r),
+        };
         // Ce que le relais a lancé a écrit, lui (relu d'ici : la fenêtre, restreinte, ne lit pas ce dossier).
         assert_eq!(ecrit.unwrap(), b"ecrit\n");
         if let Some(raison) = texte.lines().find_map(|l| l.split_once("X11-SAUTÉ ").map(|(_, r)| r)) {
@@ -2355,7 +2459,7 @@ esac
                 abi
             }
             Err(e) => {
-                println!("BAC-SAUTÉ Landlock absent ({e})");
+                crate::bac_a_sable::pose_en_echec("BAC", &e);
                 return;
             }
         };

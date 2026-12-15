@@ -377,13 +377,26 @@ pub fn restreindre() -> Bac {
             raison: crate::tr!("no_new_privs refusé", "no_new_privs refused").into(),
             nnp: false,
         },
-        Err(raison) => Bac::Absent { raison, nnp },
+        Err(ErreurPose::Indisponible(raison) | ErreurPose::Echec(raison)) => Bac::Absent { raison, nnp },
+    }
+}
+
+/// Seule l'interrogation de la version peut établir l'absence de Landlock.
+#[derive(Debug)]
+pub enum ErreurPose {
+    Indisponible(String),
+    Echec(String),
+}
+
+impl From<String> for ErreurPose {
+    fn from(raison: String) -> Self {
+        Self::Echec(raison)
     }
 }
 
 /// Landlock sur le fil appelant (et ce qu'il crée ensuite) : la version, ce que ce noyau ne restreint pas, et si le
 /// dossier personnel reste lisible.
-pub fn poser() -> Result<(u32, Vec<&'static str>, bool), String> {
+pub fn poser() -> Result<(u32, Vec<&'static str>, bool), ErreurPose> {
     let abi = version()?;
     let m = Milieu::lire();
     let (fs, net, scope, manques) = gere(abi, m.bureau() == Bureau::Wayland);
@@ -445,7 +458,7 @@ pub fn sans_nouveaux_droits() -> bool {
 /// La version de Landlock de ce noyau, ou pourquoi il n'y en a pas.
 // raison : FFI de landlock_create_ruleset (appel système, sans enveloppe dans libc ni std).
 #[allow(unsafe_code)]
-fn version() -> Result<u32, String> {
+fn version() -> Result<u32, ErreurPose> {
     // SAFETY: avec LANDLOCK_CREATE_RULESET_VERSION, l'appel ne lit ni attributs (pointeur nul, taille 0) ni rien
     // d'autre : il rend la version, ou une erreur.
     let r = unsafe {
@@ -456,19 +469,29 @@ fn version() -> Result<u32, String> {
             VERSION,
         )
     };
-    if r >= 1 {
-        return u32::try_from(r).map_err(|e| e.to_string());
+    if r < 0 {
+        return Err(refus_version(&std::io::Error::last_os_error()));
     }
-    let e = std::io::Error::last_os_error();
-    Err(match e.raw_os_error() {
-        Some(libc::ENOSYS) => crate::tr!("noyau sans Landlock", "kernel without Landlock").into(),
-        Some(libc::EOPNOTSUPP) => crate::tr!(
-            "Landlock désactivé au démarrage du noyau",
-            "Landlock disabled at kernel boot"
-        )
-        .into(),
-        _ => crate::nettoyage::nom(&e.to_string(), 100),
-    })
+    u32::try_from(r)
+        .ok()
+        .filter(|n| *n != 0)
+        .ok_or_else(|| ErreurPose::Echec(crate::tr!("version de Landlock invalide", "invalid Landlock version").into()))
+}
+
+fn refus_version(e: &std::io::Error) -> ErreurPose {
+    match e.raw_os_error() {
+        Some(libc::ENOSYS) => {
+            ErreurPose::Indisponible(crate::tr!("noyau sans Landlock", "kernel without Landlock").into())
+        }
+        Some(libc::EOPNOTSUPP) => ErreurPose::Indisponible(
+            crate::tr!(
+                "Landlock désactivé au démarrage du noyau",
+                "Landlock disabled at kernel boot"
+            )
+            .into(),
+        ),
+        _ => ErreurPose::Echec(crate::nettoyage::nom(&e.to_string(), 100)),
+    }
 }
 
 // raison : FFI de landlock_create_ruleset (appel système, sans enveloppe dans libc ni std).
@@ -532,8 +555,65 @@ fn appliquer(jeu: &OwnedFd) -> Result<(), String> {
 }
 
 #[cfg(test)]
+pub fn pose_en_echec(nom: &str, e: &ErreurPose) {
+    match e {
+        ErreurPose::Indisponible(r) => println!("{nom}-SAUTÉ Landlock absent ({r})"),
+        ErreurPose::Echec(r) => panic!("{nom} : pose du bac refusée ({r})"),
+    }
+}
+
+#[cfg(test)]
+pub fn bilan_du_fils(sortie: &std::process::Output, nom: &str) -> Result<String, String> {
+    let texte = String::from_utf8_lossy(&sortie.stdout).into_owned() + &String::from_utf8_lossy(&sortie.stderr);
+    assert!(sortie.status.success(), "{texte}");
+    let saut = format!("{nom}-SAUTÉ ");
+    if let Some(r) = texte.lines().find_map(|l| l.split_once(&saut).map(|(_, r)| r)) {
+        return Err(r.to_string());
+    }
+    assert!(texte.contains(&format!("{nom}-OK")), "{texte}");
+    Ok(texte)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_fils_en_echec_ne_peut_pas_annoncer_un_saut() {
+        for nom in ["BAC", "BUREAU"] {
+            let lancer = |code| {
+                std::process::Command::new("/bin/sh")
+                    .args(["-c", &format!("echo '{nom}-SAUTÉ témoin'; exit {code}")])
+                    .output()
+                    .unwrap()
+            };
+            assert_eq!(bilan_du_fils(&lancer(0), nom), Err("témoin".into()));
+            let echec = lancer(1);
+            assert!(
+                std::panic::catch_unwind(|| bilan_du_fils(&echec, nom)).is_err(),
+                "{nom}"
+            );
+        }
+    }
+
+    #[test]
+    fn une_erreur_de_configuration_ne_signifie_pas_landlock_absent() {
+        for code in [libc::ENOSYS, libc::EOPNOTSUPP, libc::EPERM, libc::EINVAL] {
+            let e = refus_version(&std::io::Error::from_raw_os_error(code));
+            assert_eq!(
+                matches!(e, ErreurPose::Indisponible(_)),
+                matches!(code, libc::ENOSYS | libc::EOPNOTSUPP)
+            );
+        }
+        match version() {
+            Ok(_) => {}
+            Err(ErreurPose::Indisponible(r)) => return crate::essais::sauter(&r),
+            Err(ErreurPose::Echec(r)) => panic!("{r}"),
+        }
+        // Landlock répond mais refuse un jeu de règles vide. Aucun bac n'est appliqué à ce fil.
+        let e = ErreurPose::from(nouveau_jeu(0, 0, 0).unwrap_err());
+        assert!(std::panic::catch_unwind(|| pose_en_echec("BAC", &e)).is_err());
+    }
 
     #[test]
     fn ce_que_chaque_version_sait_restreindre() {
