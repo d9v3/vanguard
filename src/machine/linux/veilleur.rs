@@ -1745,39 +1745,73 @@ fn arret_permis_en_essai(chemin: &str) -> bool {
     !chemin.contains("/../") && c.is_absolute() && c.starts_with(dossier)
 }
 
-/// Les processus du compte qui tournent l'inode `inode` : les autres copies en marche du programme jugé. Un `daemon()`
-/// (fork, le parent sort, setsid, fork) quitte la lignée, dont le parent est mort, mais garde le même programme tant
-/// qu'il ne lance rien d'autre : il est gelé avec elle. Un `/proc/<pid>/exe` d'un autre compte ne s'ouvre pas.
-fn copies_en_marche(inode: (u64, u64)) -> Vec<reponse::Membre> {
+/// Les copies du même inode visibles dans le compte. Un programme d'un autre compte n'est pas
+/// candidat. Une entrée manquante ou illisible laisse le relevé partiel, sans perdre ses voisins.
+fn copies_dans(proc: &std::path::Path, inode: (u64, u64), uid: u32) -> (Vec<reponse::Membre>, bool) {
     use std::os::unix::fs::MetadataExt;
-    let uid = crate::socle::uid();
-    crate::socle::processus::pids()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|pid| std::fs::metadata(format!("/proc/{pid}/exe")).is_ok_and(|m| (m.dev(), m.ino()) == inode))
-        .filter(|pid| {
-            crate::socle::lire_texte(format!("/proc/{pid}/status"))
-                .is_ok_and(|s| crate::socle::processus::tout_au_compte(&s, uid))
-        })
-        .map(|pid| {
-            (
-                pid,
-                crate::socle::processus::nom_court(pid).unwrap_or_default(),
-                crate::socle::processus::programme(pid),
-            )
-        })
-        .collect()
+    let Some((pids, mut partiel)) = crate::socle::processus::pids_avec_reserve(proc) else {
+        return (Vec::new(), true);
+    };
+    let mut copies = Vec::new();
+    for pid in pids {
+        let dossier = proc.join(pid.to_string());
+        let exe = dossier.join("exe");
+        let meta = std::fs::metadata(&exe);
+        if meta.as_ref().is_ok_and(|m| (m.dev(), m.ino()) != inode) {
+            continue;
+        }
+        let compte = crate::socle::lire_texte(dossier.join("status"))
+            .ok()
+            .and_then(|s| crate::socle::processus::appartenance_au_compte(&s, uid));
+        if compte == Some(false) {
+            continue;
+        }
+        if pid == 0 || compte.is_none() || meta.is_err() {
+            partiel = true;
+            continue;
+        }
+        let (Ok(nom), Ok(chemin)) = (crate::socle::lire_texte(dossier.join("comm")), std::fs::read_link(exe)) else {
+            partiel = true;
+            continue;
+        };
+        let nom = nom.trim_end_matches('\n');
+        if nom.is_empty() {
+            partiel = true;
+            continue;
+        }
+        copies.push((pid, nom.to_string(), Some(chemin)));
+    }
+    (copies, partiel)
+}
+
+/// Les passes de recherche ne prouvent pas que toutes les copies ont pu être arrêtées.
+fn signaler_copies(mut issue: reponse::Issue, partiel: bool) -> reponse::Issue {
+    if partiel {
+        let message = match &mut issue {
+            reponse::Issue::Arrete(quoi) | reponse::Issue::Refuse(quoi) | reponse::Issue::Gele { raison: quoi, .. } => {
+                quoi
+            }
+        };
+        message.push_str(tr!(
+            ". Recherche des autres copies incomplète",
+            ". Search for other copies incomplete"
+        ));
+    }
+    issue
 }
 
 /// La lignée à geler du programme `racine` : lui, ce qu'il a lancé (`veille::lignee_de`), et les autres copies en
-/// marche de l'inode lancé `inode` (`copies_en_marche`). Un enfant qui a lancé un autre programme puis quitté la
+/// marche de l'inode lancé `inode` (`copies_dans`). Un enfant qui a lancé un autre programme puis quitté la
 /// lignée n'y est pas : ce n'est plus le programme jugé.
-fn lignee_a_geler(racine: u32, inode: Option<(u64, u64)>) -> Vec<reponse::Membre> {
+fn lignee_a_geler(racine: u32, inode: (u64, u64), partiel: &std::cell::Cell<bool>) -> Vec<reponse::Membre> {
     let mut lignee = veille::lignee_de(racine);
-    if let Some(inode) = inode {
-        let deja: HashSet<u32> = lignee.iter().map(|m| m.0).collect();
-        lignee.extend(copies_en_marche(inode).into_iter().filter(|m| !deja.contains(&m.0)));
+    let (copies, incomplet) = copies_dans(std::path::Path::new("/proc"), inode, crate::socle::uid());
+    // Le même relevé peut être demandé à plusieurs passes. Un succès ultérieur ne lève pas la réserve.
+    if incomplet {
+        partiel.set(true);
     }
+    let deja: HashSet<u32> = lignee.iter().map(|m| m.0).collect();
+    lignee.extend(copies.into_iter().filter(|m| !deja.contains(&m.0)));
     #[cfg(test)]
     let lignee: Vec<reponse::Membre> = lignee
         .into_iter()
@@ -1832,7 +1866,9 @@ fn arreter_certain(
         debut: Some(tenu.debut),
         inode: Some(inode),
     };
-    reponse::geler_et_arreter(&cible, || lignee_a_geler(tenu.pid, Some(inode)))
+    let partiel = std::cell::Cell::new(false);
+    let issue = reponse::geler_et_arreter(&cible, || lignee_a_geler(tenu.pid, inode, &partiel));
+    signaler_copies(issue, partiel.get())
 }
 
 /// Ce que dit l'alerte d'un programme certain qui n'est pas arrêté, selon pourquoi.
@@ -1906,8 +1942,8 @@ fn repondre_certain(l: &Lance, c: crate::protection::sources::Certitude, etat: &
                     "Vanguard: known malware stopped"
                 );
                 trf!(
-                    "« {nom_aff} » (PID {}) : {raison}. Le veilleur l'a gelé avec ce qu'il avait lancé et ses autres copies en marche, a relevé la preuve, puis l'a arrêté ({}). La quarantaine s'annule dans « Ce que Vanguard a changé ».",
-                    "“{nom_aff}” (PID {}): {raison}. The watcher froze it with what it had started and its other running copies, recorded the evidence, then stopped it ({}). The quarantine can be undone in “What Vanguard changed”.",
+                    "« {nom_aff} » (PID {}) : {raison}. Le veilleur a gelé ce programme, relevé la preuve, puis l'a arrêté ({}). Seules les copies repérées et autorisées peuvent être arrêtées. La quarantaine s'annule dans « Ce que Vanguard a changé ».",
+                    "“{nom_aff}” (PID {}): {raison}. The watcher froze this program, recorded the evidence, then stopped it ({}). Only identified and eligible copies can be stopped. The quarantine can be undone in “What Vanguard changed”.",
                     l.pid,
                     crate::ui::affichable(&quoi)
                 )
@@ -3590,8 +3626,8 @@ fn suite_si_actif(arret: &voulues::Souvenir) -> SuiteActif {
 /// accord à part de celui du veilleur, donné quand le veilleur n'arrêtait rien (critique C11 de la conception).
 fn texte_accord_arret() -> &'static str {
     tr!(
-        "Le veilleur peut arrêter tout seul un programme de votre compte au moment où il se lance, s'il est certain : son empreinte est celle d'un logiciel malveillant connu (MalwareBazaar, les 48 dernières heures), ou il porte la marque d'essai EICAR (pour vérifier que l'arrêt marche). Il le gèle avec ce qu'il a lancé et ses autres copies en marche, relève la preuve, puis l'arrête et met son fichier en quarantaine (« Ce que Vanguard a changé » l'annule). Seulement avec la protection active (Programmes en automatique), et seulement un fichier de votre compte posé dans vos dossiers (dossier personnel, dossiers temporaires). Jamais un programme du système, un programme installé (/opt, Flatpak, Steam, AppImage), un processus critique, Vanguard, ni un accès à distance pendant une session : une alerte seulement. Un programme d'un autre compte, setuid, ou qui se rend illisible n'est pas lu du tout : le bilan et « Bloquer » le voient. Un enfant qui a lancé un autre programme et quitté sa lignée lui échappe. Un programme malveillant de votre compte peut éteindre le veilleur : ce n'est pas un rempart, vos mises à jour et votre sauvegarde restent la vraie protection.",
-        "The watcher can stop a program of your account by itself as it starts, if it is certain: its fingerprint is that of known malware (MalwareBazaar, the last 48 hours), or it carries the EICAR test mark (to check that stopping works). It freezes it with what it started and its other running copies, records the evidence, then stops it and quarantines its file (“What Vanguard changed” undoes it). Only with active protection (Programs on automatic), and only a file of your account placed in your folders (home folder, temporary folders). Never a system program, an installed program (/opt, Flatpak, Steam, AppImage), a critical process, Vanguard, or remote access during a session: an alert only. A program of another account, setuid, or that makes itself unreadable is not read at all: the scan and “Block” see it. A child that started another program and left its lineage escapes it. A malicious program in your account can switch the watcher off: it is not a wall, your updates and your backup remain the real protection."
+        "Le veilleur peut arrêter tout seul un programme de votre compte au moment où il se lance, s'il est certain : son empreinte est celle d'un logiciel malveillant connu (MalwareBazaar, les 48 dernières heures), ou il porte la marque d'essai EICAR (pour vérifier que l'arrêt marche). Il tente de le geler avec sa lignée et les autres copies repérées, relève la preuve, puis l'arrête et met son fichier en quarantaine (« Ce que Vanguard a changé » l'annule). Seulement avec la protection active (Programmes en automatique), et seulement un fichier de votre compte posé dans vos dossiers (dossier personnel, dossiers temporaires). Jamais un programme du système, un programme installé (/opt, Flatpak, Steam, AppImage), un processus critique, Vanguard, ni un accès à distance pendant une session : une alerte seulement. Un programme d'un autre compte, setuid, ou qui se rend illisible n'est pas lu du tout : le bilan et « Bloquer » le voient. Un enfant qui a lancé un autre programme et quitté sa lignée lui échappe. Un programme malveillant de votre compte peut éteindre le veilleur : ce n'est pas un rempart, vos mises à jour et votre sauvegarde restent la vraie protection.",
+        "The watcher can stop a program of your account by itself as it starts, if it is certain: its fingerprint is that of known malware (MalwareBazaar, the last 48 hours), or it carries the EICAR test mark (to check that stopping works). It tries to freeze it along with its descendants and other identified copies, records the evidence, then stops it and quarantines its file (“What Vanguard changed” undoes it). Only with active protection (Programs on automatic), and only a file of your account placed in your folders (home folder, temporary folders). Never a system program, an installed program (/opt, Flatpak, Steam, AppImage), a critical process, Vanguard, or remote access during a session: an alert only. A program of another account, setuid, or that makes itself unreadable is not read at all: the scan and “Block” see it. A child that started another program and left its lineage escapes it. A malicious program in your account can switch the watcher off: it is not a wall, your updates and your backup remain the real protection."
     )
 }
 
@@ -4897,6 +4933,122 @@ mod tests {
         assert_eq!(gele, Some(false), "rien n'est gelé pour un numéro repris");
     }
 
+    #[test]
+    fn copies_distinguent_processus_absent_et_liste_illisible() {
+        let d = crate::essais::temporaire().join(format!("copies-liste-{}", std::process::id()));
+        let (copies, partiel) = copies_dans(&d, (1, 2), 1200);
+        assert!(partiel && copies.is_empty());
+        std::fs::create_dir(&d).unwrap();
+        assert_eq!(copies_dans(&d, (1, 2), 1200), (Vec::new(), false));
+        std::fs::remove_dir(&d).unwrap();
+    }
+
+    #[test]
+    fn copies_gardent_les_voisines_et_signalent_les_trous() {
+        use std::os::unix::fs::MetadataExt;
+        let d = crate::essais::temporaire().join(format!("copies-voisines-{}", std::process::id()));
+        std::fs::create_dir(&d).unwrap();
+        let exe = d.join("programme");
+        std::fs::write(&exe, b"fictif").unwrap();
+        let m = std::fs::metadata(&exe).unwrap();
+        let inode = (m.dev(), m.ino());
+        let status = "Uid:\t1200 1200 1200 1200\n";
+        for n in ["45", "47", "49"] {
+            let p = d.join(n);
+            std::fs::create_dir(&p).unwrap();
+            std::fs::write(p.join("comm"), "exemple\n").unwrap();
+            std::fs::write(p.join("status"), status).unwrap();
+            std::os::unix::fs::symlink(&exe, p.join("exe")).unwrap();
+        }
+        // Une copie d'un autre compte est exclue. Le refus normal de son lien n'est pas une lacune.
+        std::fs::write(d.join("49/status"), "Uid: 1300 1300 1300 1300\n").unwrap();
+        std::fs::remove_file(d.join("49/exe")).unwrap();
+        let deux = vec![
+            (45, "exemple".into(), Some(exe.clone())),
+            (47, "exemple".into(), Some(exe.clone())),
+        ];
+        assert_eq!(copies_dans(&d, inode, 1200), (deux.clone(), false));
+        let une = vec![deux[0].clone()];
+        std::fs::remove_file(d.join("47/status")).unwrap();
+        assert_eq!(copies_dans(&d, inode, 1200), (une.clone(), true));
+        std::fs::write(d.join("47/status"), "Uid: 1200 1200\n").unwrap();
+        assert_eq!(copies_dans(&d, inode, 1200), (une.clone(), true));
+        std::fs::write(d.join("47/status"), "Uid: 1200 0 0 0\n").unwrap();
+        assert_eq!(copies_dans(&d, inode, 1200), (une.clone(), false));
+        std::fs::write(d.join("47/status"), status).unwrap();
+        std::fs::remove_file(d.join("47/exe")).unwrap();
+        assert_eq!(copies_dans(&d, inode, 1200), (une.clone(), true));
+        let autre = d.join("autre");
+        std::fs::write(&autre, b"fictif").unwrap();
+        std::os::unix::fs::symlink(autre, d.join("47/exe")).unwrap();
+        assert_eq!(copies_dans(&d, inode, 1200), (une, false));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn copies_nom_illisible_ne_vaut_pas_couverture_complete() {
+        use std::os::unix::fs::MetadataExt;
+        let d = crate::essais::temporaire().join(format!("copies-nom-{}", std::process::id()));
+        std::fs::create_dir(&d).unwrap();
+        let p = d.join("55");
+        std::fs::create_dir(&p).unwrap();
+        let exe = d.join("programme");
+        std::fs::write(&exe, b"fictif").unwrap();
+        std::os::unix::fs::symlink(&exe, p.join("exe")).unwrap();
+        std::fs::write(p.join("status"), "Uid: 1200 1200 1200 1200").unwrap();
+        let m = std::fs::metadata(&exe).unwrap();
+        let (copies, partiel) = copies_dans(&d, (m.dev(), m.ino()), 1200);
+        assert!(partiel && copies.is_empty());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn copies_numero_nul_ou_nom_vide_exclus() {
+        use std::os::unix::fs::MetadataExt;
+        let d = crate::essais::temporaire().join(format!("copies-invalides-{}", std::process::id()));
+        std::fs::create_dir(&d).unwrap();
+        let exe = d.join("programme");
+        std::fs::write(&exe, b"fictif").unwrap();
+        for (pid, nom) in [("0", "exemple"), ("37", "\n")] {
+            let p = d.join(pid);
+            std::fs::create_dir(&p).unwrap();
+            std::os::unix::fs::symlink(&exe, p.join("exe")).unwrap();
+            std::fs::write(p.join("status"), "Uid: 1200 1200 1200 1200").unwrap();
+            std::fs::write(p.join("comm"), nom).unwrap();
+        }
+        let m = std::fs::metadata(&exe).unwrap();
+        let (copies, partiel) = copies_dans(&d, (m.dev(), m.ino()), 1200);
+        assert!(partiel && copies.is_empty());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn copies_reserve_sur_le_resultat_sans_changer_le_geste() {
+        use reponse::Issue;
+        let mot = tr!("incomplète", "incomplete");
+        let Issue::Arrete(texte) = signaler_copies(Issue::Arrete("preuve".into()), false) else {
+            unreachable!()
+        };
+        assert_eq!(texte, "preuve");
+        let Issue::Arrete(texte) = signaler_copies(Issue::Arrete("preuve".into()), true) else {
+            unreachable!()
+        };
+        assert!(texte.contains("preuve") && texte.contains(mot));
+        let Issue::Refuse(texte) = signaler_copies(Issue::Refuse("refus".into()), true) else {
+            unreachable!()
+        };
+        assert!(texte.contains("refus") && texte.contains(mot));
+        let issue = Issue::Gele {
+            raison: "garde".into(),
+            geles: vec![41, 45],
+        };
+        let Issue::Gele { raison, geles } = signaler_copies(issue, true) else {
+            unreachable!()
+        };
+        assert!(raison.contains("garde") && raison.contains(mot));
+        assert_eq!(geles, [41, 45]);
+    }
+
     /// Les processus qui tournent l'inode `inode` (appareil, numéro), quel que soit leur parent.
     fn qui_tourne(inode: (u64, u64)) -> Vec<u32> {
         use std::os::unix::fs::MetadataExt;
@@ -5114,7 +5266,9 @@ mod tests {
             return crate::essais::saute("session à distance ouverte : rien n'est arrêté sous elle");
         }
         let hors_lignee = !veille::lignee_de(racine).iter().any(|m| m.0 == copie);
-        let dans_le_gel = lignee_a_geler(racine, Some(inode)).iter().any(|m| m.0 == copie);
+        let dans_le_gel = lignee_a_geler(racine, inode, &std::cell::Cell::new(false))
+            .iter()
+            .any(|m| m.0 == copie);
         let renomme = f.with_file_name("essai-renomme-ailleurs");
         std::fs::rename(&f, &renomme).unwrap();
         let issue = arreter_certain(&tenu, &nom, &chemin, Certitude::Essai);
