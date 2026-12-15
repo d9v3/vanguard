@@ -128,8 +128,8 @@ fn juger(reference: Reference, lire: impl FnOnce() -> Lecture) -> (Vec<Constat>,
     }
     if !e.pertes.is_empty() {
         constats.push(alerte(CAT, Niveau::Info, tr!(
-            "Vérifiez les droits de lecture des fichiers devenus illisibles. Leur contenu ne peut plus être comparé.",
-            "Check read access to files that became unreadable. Their contents can no longer be compared."
+            "Vérifiez les droits des fichiers ou dossiers devenus illisibles. Leur contenu ne peut plus être comparé.",
+            "Check access to files or folders that became unreadable. Their contents can no longer be compared."
         )));
     } else if !e.vide() {
         constats.push(alerte(
@@ -287,6 +287,59 @@ mod tests {
         let r = super::super::examiner_dans(&dossier, || (etat(&[("/etc/hosts", "b3:ff")]), vec![]), debut());
         assert_eq!(r.verdict(), "probleme");
         assert_eq!(std::fs::read(dossier.join(crate::sceau::INTEGRITE)).unwrap(), avant);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dossier_suivi_sans_lecture_ou_sans_traversee() {
+        use std::os::unix::fs::PermissionsExt;
+        let racine = crate::essais::Jetable::nouveau("integrite-droits-dossier");
+        let d = racine.join("d");
+        std::fs::create_dir(&d).unwrap();
+        let f = d.join("service");
+        std::fs::write(&f, b"avant").unwrap();
+        let lire = || super::super::relever(std::slice::from_ref(&d));
+        let (avant, erreurs) = lire();
+        assert!(erreurs.is_empty() && avant.len() == 1);
+        for (mode, attendu) in [(0o000, &d), (0o600, &f)] {
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(mode)).unwrap();
+            let lecture = lire();
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+            if lecture.1.is_empty() && lecture.0 == avant {
+                return crate::essais::saute("le compte lit même sans les droits du dossier");
+            }
+            assert_eq!(lecture.1, [attendu.display().to_string()]);
+            let r = resultat(Reference::Valable(avant.clone()), || lecture, debut());
+            assert_eq!(r.verdict(), "probleme");
+            assert_eq!(r.couverture.verifies, 0);
+            assert_eq!(r.couverture.non_verifies.len(), 1);
+            assert!(r.constats.iter().any(|c| c.niveau == Some(Niveau::Moyen)
+                && c.message.contains(&attendu.display().to_string())
+                && c.message.contains(tr!("illisible", "unreadable"))));
+        }
+    }
+
+    #[test]
+    fn illisible_avec_et_sans_reference_du_chemin() {
+        for nom in ["D", "D/a"] {
+            let r = resultat(
+                Reference::Valable(etat(&[("D/a", "b3:aa")])),
+                || (Etat::new(), vec![nom.into()]),
+                debut(),
+            );
+            assert_eq!(r.verdict(), "probleme");
+            assert_eq!(r.couverture.verifies, 0);
+            assert_eq!(r.couverture.non_verifies.len(), 1);
+            let alertes: Vec<_> = r.constats.iter().filter(|c| c.niveau == Some(Niveau::Moyen)).collect();
+            assert_eq!(alertes.len(), 1);
+            assert!(alertes[0].message.contains(nom) && alertes[0].message.contains(tr!("illisible", "unreadable")));
+            assert_eq!(alertes[0].objet, Some(format!("fichier:{nom}")));
+        }
+        let e = etat(&[("D2/a", "b3:aa")]);
+        let r = resultat(Reference::Valable(e.clone()), || (e, vec!["D".into()]), debut());
+        assert_eq!(r.verdict(), "non-verifie");
+        assert_eq!(r.couverture.verifies, 1);
+        assert!(!r.constats.iter().any(|c| c.niveau == Some(Niveau::Moyen)));
     }
 
     #[test]

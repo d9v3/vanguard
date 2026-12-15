@@ -410,6 +410,9 @@ fn prendre_verrou(
         Ok(_) => {
             tenus().remove(dossier);
         }
+        // Une échéance locale (gel, trace) écourte volontairement l'attente.
+        // Ce refus ne doit pas écourter les prochaines prises de tout le processus.
+        Err(crate::socle::SansVerrou::Occupe) if crate::socle::Verrou::attente_bornee() => {}
         Err(crate::socle::SansVerrou::Occupe) => {
             let reste = reste.map_or(ATTENTE_APRES_REFUS, |r| r.saturating_sub(debut.elapsed()));
             tenus().insert(dossier.to_path_buf(), reste);
@@ -561,11 +564,17 @@ fn constat_verrou(dossier: &Path) -> Option<Constat> {
 /// processus élevé) partagé, sans rien créer. Sans verrou, rien n'est noté, et la lecture juge quand même : un
 /// verrou qui ne s'ouvre pas n'est tenu par aucun écrivain, et tenu au-delà de l'attente, c'est un Vanguard figé ;
 /// dire « pas jugé » laisserait sinon n'importe quel programme qui le garde faire taire les falsifications.
-fn verrou_lecture(dossier: &Path, ecrire: bool) -> (Option<crate::socle::Verrou>, bool) {
+/// Une lecture à échéance courte laisse passer le rédacteur. Elle ne tranche
+/// pas sur les données en cours d'écriture et garde la raison du refus.
+fn verrou_lecture(
+    dossier: &Path,
+    ecrire: bool,
+) -> Result<(Option<crate::socle::Verrou>, bool), crate::socle::SansVerrou> {
     let ecrire = ecrire && crate::socle::ecriture_sure(dossier);
     match prendre_verrou(dossier, !ecrire, crate::socle::ATTENTE_LECTURE) {
-        Ok(v) => (Some(v), ecrire),
-        Err(_) => (None, false),
+        Ok(v) => Ok((Some(v), ecrire)),
+        Err(e) if crate::socle::Verrou::attente_bornee() => Err(e),
+        Err(_) => Ok((None, false)),
     }
 }
 
@@ -986,7 +995,9 @@ pub(crate) fn forme_jugee_avant_le_journal(dossier: &Path) -> bool {
     if !d_avant() || !crate::socle::ecriture_sure(dossier) {
         return true;
     }
-    let (_verrou, ecrire) = verrou_lecture(dossier, true);
+    let Ok((_verrou, ecrire)) = verrou_lecture(dossier, true) else {
+        return false;
+    };
     if ecrire && let Ok(Some(r)) = registre(dossier) {
         let _ = rattraper_si(dossier, r, true);
     }
@@ -1026,7 +1037,10 @@ fn juger(nom: &str, lu: Result<Option<Vec<u8>>, String>, sceaux: Option<&Registr
 /// Un fichier d'état de `dossier`, jugé d'après ses sceaux.
 pub(crate) fn lire_dans(dossier: &Path, nom: &str) -> Lecture {
     let deja = deja_scelle(dossier);
-    let (_verrou, ecrire) = verrou_lecture(dossier, true);
+    let (_verrou, ecrire) = match verrou_lecture(dossier, true) {
+        Ok(prise) => prise,
+        Err(e) => return Lecture::Illisible(e.to_string()),
+    };
     let sceaux = match registre(dossier) {
         Ok(Some(r)) => {
             // Des sceaux d'une version d'avant le témoin : il se pose dès la première lecture qui peut écrire.
@@ -1158,7 +1172,10 @@ pub(crate) fn lire_sans_ecrire(dossier: &Path, nom: &str) -> Lecture {
     // peut-être : attendu aussi.
     let existe = std::fs::symlink_metadata(dossier.join(VERROU)).is_ok();
     let _verrou = if deja || existe {
-        verrou_lecture(dossier, false).0
+        match verrou_lecture(dossier, false) {
+            Ok((v, _)) => v,
+            Err(e) => return Lecture::Illisible(e.to_string()),
+        }
     } else {
         None
     };
@@ -3258,6 +3275,40 @@ mod tests {
         let lu = registre(&d).unwrap().unwrap();
         assert!(lu.ancienne.is_none() && lu.sans_journal.is_none());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn attente_breve_sans_alerte() {
+        use crate::socle::Verrou;
+        use std::time::{Duration, Instant};
+        let d = jetable("attente-locale");
+        ecrire_dans(&d, APPRIS, b"{}").unwrap();
+        let v = Verrou::prendre(&d, VERROU, false, Duration::ZERO).unwrap();
+        for ms in [30, 0] {
+            Verrou::borner_attente(Instant::now() + Duration::from_millis(ms), || {
+                assert!(ecrire_dans(&d, APPRIS, b"{\"x\":1}").is_err());
+            });
+            assert!(!verrou_tenu_dans(&d) && constat_verrou(&d).is_none());
+        }
+        drop(v);
+        assert_eq!(std::fs::read(d.join(APPRIS)).unwrap(), b"{}");
+        ecrire_dans(&d, APPRIS, b"{\"x\":1}").unwrap();
+    }
+
+    #[test]
+    fn attente_breve_sans_jugement() {
+        use crate::socle::Verrou;
+        use std::time::{Duration, Instant};
+        let d = jetable("lecture-locale");
+        ecrire_dans(&d, APPRIS, b"{}").unwrap();
+        let v = Verrou::prendre(&d, VERROU, false, Duration::ZERO).unwrap();
+        Verrou::borner_attente(Instant::now(), || {
+            assert!(matches!(lire_dans(&d, APPRIS), Lecture::Illisible(_)));
+            assert!(matches!(lire_sans_ecrire(&d, APPRIS), Lecture::Illisible(_)));
+        });
+        assert!(!verrou_tenu_dans(&d));
+        drop(v);
+        assert!(matches!(lire_dans(&d, APPRIS), Lecture::Intact(_)));
     }
 
     /// F4 (E-M2) : le verrou des sceaux gardé par un autre programme ne fait plus attendre chaque écriture toute

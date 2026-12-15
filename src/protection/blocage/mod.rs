@@ -426,8 +426,14 @@ fn suspendre_par_pid(mot: &str) {
         None,
         &intouchables,
         crate::modele::evenement::Source::Utilisateur,
+        true,
     ) {
-        Ok(()) => trp!("  {VERT}✔{RESET} Suspendu.", "  {VERT}✔{RESET} Suspended."),
+        Ok(suspension::Gel::NonConfirme(message)) => afficher_aligne("  ⚠ ", &affichable(&message), 4, ""),
+        Ok(suspension::Gel::Fini(message)) => afficher_aligne("  – ", &affichable(&message), 4, ""),
+        Ok(suspension::Gel::SuiviAvecReserve(message) | suspension::Gel::SansSuivi(message)) => {
+            afficher_aligne(&format!("  {VERT}✔{RESET} ⚠ "), &affichable(&message), 6, "");
+        }
+        Ok(suspension::Gel::Suivi) => trp!("  {VERT}✔{RESET} Suspendu.", "  {VERT}✔{RESET} Suspended."),
         Err(e) => trp!("  ✖ {e}", "  ✖ {e}"),
     }
 }
@@ -1610,7 +1616,12 @@ fn alerte_de_la_suite(m: &Menace, d: &enchainer::Deroule, dit: Option<&str>) -> 
         .filter(|(e, i)| *e != suites::Etape::Bloquer && !matches!(i, enchainer::Issue::AvecBloquer(_)))
         .map(|(e, i)| i.ligne(*e))
         .collect();
-    let suspendu = d.a_reprendre;
+    // En cas de réserve, la ligne de la suspension explique déjà comment tenter la reprise.
+    let suspendu = d.a_reprendre
+        && !d
+            .issues
+            .iter()
+            .any(|(e, i)| *e == suites::Etape::Suspendre && matches!(i, enchainer::Issue::FaitAvecReserve(_)));
     let coupe = d
         .issues
         .iter()
@@ -2310,7 +2321,9 @@ fn toute_la_suite(
     });
     for (e, i) in &d.issues {
         let marque = match i {
-            enchainer::Issue::Fait(_) | enchainer::Issue::AvecBloquer(_) => format!("  {VERT}✔{RESET} "),
+            enchainer::Issue::Fait(_) | enchainer::Issue::FaitAvecReserve(_) | enchainer::Issue::AvecBloquer(_) => {
+                format!("  {VERT}✔{RESET} ")
+            }
             enchainer::Issue::NonVerifie(_) => format!("  {}⚠{RESET} ", couleur(crate::risk::Niveau::Moyen)),
             enchainer::Issue::Saute(_) => format!("  {GRIS}–{RESET} "),
             enchainer::Issue::Echoue(_) => format!("  {}✖{RESET} ", couleur(crate::risk::Niveau::Eleve)),
@@ -2385,8 +2398,14 @@ fn suspendre_la_menace(m: &Menace) -> bool {
         Some(&m.cle_normale()),
         &intouchables,
         crate::modele::evenement::Source::Utilisateur,
+        true,
     ) {
-        Ok(()) => trp!(
+        Ok(suspension::Gel::NonConfirme(message)) => afficher_aligne("  ⚠ ", &affichable(&message), 4, ""),
+        Ok(suspension::Gel::Fini(message)) => afficher_aligne("  – ", &affichable(&message), 4, ""),
+        Ok(suspension::Gel::SuiviAvecReserve(message) | suspension::Gel::SansSuivi(message)) => {
+            afficher_aligne(&format!("  {VERT}✔{RESET} ⚠ "), &affichable(&message), 6, "");
+        }
+        Ok(suspension::Gel::Suivi) => trp!(
             "  {VERT}✔{RESET} Suspendu. Pour le reprendre : vanguard blocage reprendre {pid} ; pour l'arrêter : Bloquer.",
             "  {VERT}✔{RESET} Suspended. To resume it: vanguard blocking resume {pid}; to stop it: Block."
         ),

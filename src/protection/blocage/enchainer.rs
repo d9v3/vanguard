@@ -23,6 +23,8 @@ use crate::{tr, trf};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Issue {
     Fait(String),
+    /// Geste effectué avec une réserve sur la relecture du chemin ou le suivi.
+    FaitAvecReserve(String),
     /// Posé, donc annulable, mais sans preuve de son effet.
     NonVerifie(String),
     /// Fait par le geste Bloquer de la même suite (la preuve juste avant lui, les connexions avec lui).
@@ -37,7 +39,7 @@ impl Issue {
     /// La ligne montrée et notée : le geste, puis ce qu'il est devenu.
     pub(super) fn ligne(&self, e: Etape) -> String {
         let marque = match self {
-            Issue::Fait(_) | Issue::AvecBloquer(_) => "✔",
+            Issue::Fait(_) | Issue::FaitAvecReserve(_) | Issue::AvecBloquer(_) => "✔",
             Issue::NonVerifie(_) => "⚠",
             Issue::Saute(_) => "–",
             Issue::Echoue(_) => "✖",
@@ -47,7 +49,12 @@ impl Issue {
 
     /// Le geste et ce qu'il est devenu, sans la marque.
     pub(super) fn phrase(&self, e: Etape) -> String {
-        let (Issue::Fait(t) | Issue::NonVerifie(t) | Issue::AvecBloquer(t) | Issue::Saute(t) | Issue::Echoue(t)) = self;
+        let (Issue::Fait(t)
+        | Issue::FaitAvecReserve(t)
+        | Issue::NonVerifie(t)
+        | Issue::AvecBloquer(t)
+        | Issue::Saute(t)
+        | Issue::Echoue(t)) = self;
         trf!("{} : {t}", "{}: {t}", e.texte())
     }
 }
@@ -72,7 +79,7 @@ pub(super) struct Deroule {
     /// Le geste Bloquer : ce qui a été fait (vérifié ou non), ou pourquoi pas ; `None` : pas encore, ou pas dans la
     /// suite.
     pub(super) bloque: Option<Result<gestes::Fait, String>>,
-    /// Suspendu par la suite et toujours là (« reprendre » le relance) : faux si Bloquer l'a arrêté ensuite.
+    /// Suspendu par la suite et toujours là, même sans note de reprise.
     pub(super) a_reprendre: bool,
 }
 
@@ -209,9 +216,7 @@ pub(super) fn derouler(
                         None => Err(tr!("déjà fait plus haut", "already done above").to_string()),
                     };
                     let issue = issue_blocage(&fait);
-                    if fait.is_ok() {
-                        arrete_apres_suspension(m, &mut d);
-                    }
+                    arrete_apres_suspension(m, &mut d, &fait);
                     // Reprendre les seules lignes en attente, sans refaire aucun geste.
                     for ((_, planifie), (etape, ligne)) in plan.iter().zip(&mut d.issues) {
                         if matches!(planifie, Plan::AvecBloquer(_)) {
@@ -240,10 +245,7 @@ pub(super) fn derouler(
                 Etape::CouperReseau => couper_reseau(m, ctx, automatique),
             },
         };
-        if e == Etape::Suspendre && matches!(issue, Issue::Fait(_)) {
-            d.a_reprendre = true;
-        }
-        d.issues.push((e, issue));
+        ajouter_issue(&mut d, e, issue);
     }
     if a_noter(&d.issues, faire_appele) {
         noter(m, automatique, &d);
@@ -251,22 +253,54 @@ pub(super) fn derouler(
     d
 }
 
-/// Bloquer a arrêté le processus que la suite venait de suspendre : son entrée de suspension est oubliée, et
-/// « reprendre » n'est plus conseillé (il n'y a plus rien à relancer). Encore là (l'arrêt pas encore constaté) :
-/// rien ne change, le bilan l'oubliera.
-fn arrete_apres_suspension(m: &Menace, d: &mut Deroule) {
-    let Geste::Programme { pid: Some(pid), .. } = &m.geste else {
+fn ajouter_issue(d: &mut Deroule, e: Etape, issue: Issue) {
+    if e == Etape::Suspendre && matches!(issue, Issue::Fait(_) | Issue::FaitAvecReserve(_)) {
+        d.a_reprendre = true;
+    }
+    d.issues.push((e, issue));
+}
+
+/// La disparition du processus se constate même si aucune note n'a pu être écrite.
+/// Le bilan peut nettoyer la liste plus tard si elle est encore occupée.
+fn arrete_apres_suspension(m: &Menace, d: &mut Deroule, fait: &Result<gestes::Fait, String>) {
+    let Geste::Programme {
+        pid: Some(pid),
+        chemin: Some(chemin),
+        ..
+    } = &m.geste
+    else {
         return;
     };
-    if !d.a_reprendre || !suspension::oublier_s_il_est_fini(*pid) {
-        return;
+    if marquer_arrete(d, fait, || {
+        suspension::lire(*pid, &chemin.to_string_lossy(), None) == suspension::Lu::Fini
+    }) {
+        crate::socle::Verrou::borner_attente(std::time::Instant::now(), || suspension::oublier_s_il_est_fini(*pid));
+    }
+}
+
+fn marquer_arrete(d: &mut Deroule, fait: &Result<gestes::Fait, String>, fini: impl FnOnce() -> bool) -> bool {
+    if !d.a_reprendre || !fait.as_ref().is_ok_and(|f| f.verifie) || !fini() {
+        return false;
     }
     d.a_reprendre = false;
     for (e, i) in &mut d.issues {
-        if *e == Etape::Suspendre && matches!(i, Issue::Fait(_)) {
-            *i = Issue::Fait(tr!("gelé, puis arrêté par Bloquer", "frozen, then stopped by Block").to_string());
+        if *e == Etape::Suspendre {
+            match i {
+                Issue::Fait(t) => {
+                    *t = tr!("gelé, puis arrêté par Bloquer", "frozen, then stopped by Block").to_string();
+                }
+                Issue::FaitAvecReserve(t) => {
+                    *t = tr!(
+                        "⚠ gelé avec réserve, puis arrêté par Bloquer",
+                        "⚠ frozen with a caveat, then stopped by Block"
+                    )
+                    .to_string();
+                }
+                _ => {}
+            }
         }
     }
+    true
 }
 
 /// La suite se note-t-elle au journal ? Pas quand elle ne dirait que le geste Bloquer, déjà noté par
@@ -326,15 +360,26 @@ fn suspendre(m: &Menace, ctx: &Contexte, automatique: bool) -> Issue {
     } else {
         crate::modele::evenement::Source::Utilisateur
     };
-    match suspension::suspendre(
+    let resultat = suspension::suspendre(
         *pid,
         &chemin,
         &m.quoi,
         Some(&m.cle_normale()),
         &ctx.intouchables,
         source,
-    ) {
-        Ok(()) => Issue::Fait(trf!(
+        ctx.interactif,
+    );
+    issue_du_gel(*pid, resultat)
+}
+
+fn issue_du_gel(pid: u32, resultat: Result<suspension::Gel, Echec>) -> Issue {
+    match resultat {
+        Ok(suspension::Gel::NonConfirme(message)) => Issue::NonVerifie(message),
+        Ok(suspension::Gel::Fini(message)) => Issue::Saute(message),
+        Ok(suspension::Gel::SuiviAvecReserve(message) | suspension::Gel::SansSuivi(message)) => {
+            Issue::FaitAvecReserve(format!("⚠ {message}"))
+        }
+        Ok(suspension::Gel::Suivi) => Issue::Fait(trf!(
             "« vanguard blocage reprendre {pid} » le reprend",
             "“vanguard blocking resume {pid}” resumes it"
         )),
@@ -440,6 +485,78 @@ fn couper(m: &Menace, ctx: &Contexte, automatique: bool) -> Issue {
 mod tests {
     use super::*;
     use crate::protection::blocage::parametres::Categorie;
+
+    #[test]
+    fn bilan_apres_gel_sans_suivi() {
+        let mut d = Deroule {
+            issues: Vec::new(),
+            bloque: None,
+            a_reprendre: false,
+        };
+        let etape = Etape::Suspendre;
+        ajouter_issue(
+            &mut d,
+            etape,
+            issue_du_gel(42, Ok(suspension::Gel::SansSuivi("réserve".into()))),
+        );
+        assert!(d.a_reprendre);
+        assert!(matches!(d.issues[0].1, Issue::FaitAvecReserve(_)));
+        let bloque = Ok(gestes::Fait {
+            quoi: "terminé".into(),
+            verifie: true,
+        });
+        assert!(matches!(issue_blocage(&bloque), Issue::Fait(_)));
+        let doute = Ok(gestes::Fait {
+            quoi: "incertain".into(),
+            verifie: false,
+        });
+        assert!(!marquer_arrete(&mut d, &doute, || panic!("arrêt non vérifié")));
+        assert!(!marquer_arrete(&mut d, &bloque, || false));
+        assert!(d.a_reprendre);
+        assert!(marquer_arrete(&mut d, &bloque, || true));
+        assert!(matches!(d.issues[0].1, Issue::FaitAvecReserve(_)));
+        assert!(!d.a_reprendre);
+        assert!(
+            d.issues[0]
+                .1
+                .ligne(etape)
+                .contains(tr!("arrêté par Bloquer", "stopped by Block"))
+        );
+    }
+
+    #[test]
+    fn gel_non_confirme_sans_succes() {
+        let i = issue_du_gel(42, Ok(suspension::Gel::NonConfirme("non confirmé".into())));
+        assert!(matches!(i, Issue::NonVerifie(_)));
+        assert!(i.ligne(Etape::Suspendre).starts_with('⚠'));
+        let mut d = Deroule {
+            issues: Vec::new(),
+            bloque: None,
+            a_reprendre: false,
+        };
+        ajouter_issue(&mut d, Etape::Suspendre, i);
+        assert!(!suite_reussie(&d.issues));
+        assert!(!d.a_reprendre);
+        let i = issue_du_gel(42, Ok(suspension::Gel::Fini("terminé".into())));
+        assert!(matches!(i, Issue::Saute(_)));
+        assert!(i.ligne(Etape::Suspendre).contains("terminé"));
+        ajouter_issue(&mut d, Etape::Suspendre, i);
+        assert!(!d.a_reprendre);
+    }
+
+    #[test]
+    fn gel_non_note_reste_un_geste_fait_avec_reserve() {
+        let i = issue_du_gel(42, Ok(suspension::Gel::SansSuivi("suivi incomplet".into())));
+        let ligne = i.ligne(Etape::Suspendre);
+        assert!(ligne.starts_with('✔') && ligne.contains("⚠ suivi incomplet"), "{ligne}");
+        assert!(matches!(i, Issue::FaitAvecReserve(_)));
+        assert!(suite_reussie(&[(Etape::Suspendre, i)]));
+        assert!(matches!(issue_du_gel(42, Ok(suspension::Gel::Suivi)), Issue::Fait(_)));
+        assert!(matches!(
+            issue_du_gel(42, Err(suspension::deja_gele(42))),
+            Issue::Echoue(_)
+        ));
+    }
 
     #[test]
     fn bilan_blocage_incertain() {
