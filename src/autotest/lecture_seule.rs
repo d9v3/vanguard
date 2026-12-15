@@ -265,93 +265,136 @@ const HORS_COMPARAISON: &[&str] = &[
     "tldr",
 ];
 
-fn hors_comparaison(relatif: &str) -> bool {
-    let premier = relatif.split('/').next().unwrap_or_default();
-    HORS_COMPARAISON
-        .iter()
-        .any(|h| relatif == *h || premier == *h || relatif.starts_with(&format!("{h}/")))
-        || relatif.ends_with(".verrou")
-        || std::path::Path::new(relatif).extension().is_some_and(|e| e == "lock")
-        || relatif.contains(".tmp-")
+fn hors_comparaison(relatif: &Path) -> bool {
+    HORS_COMPARAISON.iter().any(|h| relatif.starts_with(h))
+        || relatif.extension().is_some_and(|e| e == "lock")
+        || relatif.to_string_lossy().ends_with(".verrou")
+        || relatif.to_string_lossy().contains(".tmp-")
 }
 
-/// L'empreinte d'un dossier : chaque fichier (chemin relatif → empreinte BLAKE3 de sa taille et de son contenu).
+/// Garder les chemins natifs jusqu'au rendu. Sous Unix, `a\b` et `a/b` sont deux chemins distincts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Empreinte {
-    pub fichiers: BTreeMap<String, String>,
-    /// L'empreinte n'a pas tout lu (trop de fichiers, trop d'octets) : la preuve n'est pas complète.
+    pub fichiers: BTreeMap<std::path::PathBuf, String>,
+    /// Noms ou sous-dossiers dont la présence n'a pas pu être vérifiée. Le chemin vide couvre tout.
+    pub(super) manques: std::collections::BTreeSet<std::path::PathBuf>,
+    /// Au moins une lecture a échoué ou a atteint une borne. Une égalité ne prouve alors rien.
     pub bornee: bool,
-    /// Le dossier n'existe pas (jamais rien écrit ici).
+    /// La racine est réellement absente. Un accès refusé donne `bornee`.
     pub absent: bool,
 }
 
-/// L'empreinte de `dossier`. Les liens symboliques ne sont jamais suivis (leur cible compte comme leur contenu) ; un
-/// tube nommé ou un périphérique n'est jamais ouvert (son genre compte seul).
+impl Empreinte {
+    fn manque(&mut self, chemin: &Path) {
+        self.bornee = true;
+        self.manques.insert(chemin.to_path_buf());
+    }
+
+    fn absence_certaine(&self, chemin: &Path) -> bool {
+        !self.fichiers.contains_key(chemin) && !chemin.ancestors().any(|p| self.manques.contains(p))
+    }
+}
+
+/// Un lien ou une jonction ne se parcourt pas. Un fichier spécial compte seulement par son genre.
 pub(crate) fn empreinte_dossier(dossier: &Path) -> Empreinte {
-    let mut e = Empreinte {
-        absent: std::fs::symlink_metadata(dossier).is_err(),
-        ..Empreinte::default()
-    };
-    let mut octets = 0u64;
+    use crate::machine::vidage::est_lien;
+    let mut e = Empreinte::default();
+    match std::fs::symlink_metadata(dossier) {
+        Ok(m) if m.is_dir() && !est_lien(&m) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            e.absent = true;
+            return e;
+        }
+        _ => {
+            e.manque(Path::new(""));
+            return e;
+        }
+    }
+    let mut restants = OCTETS_MAX;
+    let mut entrees_restantes = FICHIERS_MAX;
     let mut a_voir = vec![dossier.to_path_buf()];
     while let Some(d) = a_voir.pop() {
-        let Ok(entrees) = std::fs::read_dir(&d) else { continue };
-        for entree in entrees.flatten() {
-            let chemin = entree.path();
-            let Ok(relatif) = chemin.strip_prefix(dossier) else {
+        let ici = d.strip_prefix(dossier).unwrap_or(Path::new(""));
+        let Ok(entrees) = std::fs::read_dir(&d) else {
+            e.manque(ici);
+            continue;
+        };
+        for entree in entrees {
+            if entrees_restantes == 0 {
+                e.manque(Path::new(""));
+                return e;
+            }
+            entrees_restantes = entrees_restantes.saturating_sub(1);
+            let Ok(entree) = entree else {
+                e.manque(ici);
                 continue;
             };
-            let relatif = relatif.to_string_lossy().replace('\\', "/");
-            if hors_comparaison(&relatif) {
+            let chemin = entree.path();
+            let Ok(relatif) = chemin.strip_prefix(dossier) else {
+                e.manque(ici);
+                continue;
+            };
+            if hors_comparaison(relatif) {
                 continue;
             }
             let Ok(m) = std::fs::symlink_metadata(&chemin) else {
+                e.manque(relatif);
                 continue;
             };
-            if m.is_dir() {
+            let valeur = if est_lien(&m) {
+                std::fs::read_link(&chemin).and_then(|c| {
+                    c.to_str()
+                        .map(|t| format!("lien:{t}"))
+                        .ok_or_else(|| std::io::ErrorKind::InvalidData.into())
+                })
+            } else if m.is_dir() {
                 a_voir.push(chemin);
                 continue;
-            }
-            if e.fichiers.len() >= FICHIERS_MAX || octets >= OCTETS_MAX {
-                e.bornee = true;
-                return e;
-            }
-            let valeur = if m.file_type().is_symlink() {
-                format!(
-                    "lien:{}",
-                    std::fs::read_link(&chemin).map_or_default(|c| c.to_string_lossy().into_owned())
-                )
             } else if m.is_file() {
-                octets = octets.saturating_add(m.len().min(OCTETS_PAR_FICHIER));
-                hacher(&chemin, m.len())
+                let lus = m.len().min(OCTETS_PAR_FICHIER);
+                if lus > restants {
+                    e.manque(Path::new(""));
+                    return e;
+                }
+                e.bornee |= lus != m.len();
+                restants = restants.saturating_sub(lus);
+                hacher(&chemin, m.len(), lus)
             } else {
-                "special".to_string()
+                Ok("special".into())
             };
-            e.fichiers.insert(relatif, valeur);
+            match valeur {
+                Ok(v) => {
+                    e.fichiers.insert(relatif.to_path_buf(), v);
+                }
+                Err(_) => e.manque(relatif),
+            }
         }
     }
     e
 }
 
-/// L'empreinte d'un simple fichier : sa taille, puis ses `OCTETS_PAR_FICHIER` premiers octets. Ouvert sans suivre de
-/// lien ni attendre (un tube posé entre le regard et l'ouverture ne fige rien).
-fn hacher(chemin: &Path, taille: u64) -> String {
+/// Un préfixe borné ne vaut jamais une lecture complète, même à taille constante.
+fn hacher(chemin: &Path, taille: u64, limite: u64) -> std::io::Result<String> {
     use std::io::Read;
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let (mut f, m) = crate::socle::ouvrir_ordinaire(chemin, taille)?;
+    if m.len() != taille {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
     let mut h = blake3::Hasher::new_derive_key("vanguard autotest empreinte 1");
     h.update(&taille.to_le_bytes());
-    match options.open(chemin) {
-        Ok(f) => {
-            if h.update_reader(f.take(OCTETS_PAR_FICHIER)).is_err() {
-                return "illisible".into();
-            }
+    if limite == taille {
+        crate::socle::parcourir_ordinaire(&mut f, taille, |morceau| {
+            h.update(morceau);
+            Ok(())
+        })?;
+    } else {
+        let mut debut = f.take(limite);
+        h.update_reader(&mut debut)?;
+        if debut.limit() != 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
         }
-        Err(_) => return "illisible".into(),
     }
-    h.finalize().to_hex().to_string()
+    Ok(h.finalize().to_hex().to_string())
 }
 
 /// Ce qui a changé d'une empreinte à l'autre.
@@ -374,17 +417,20 @@ impl Changement {
 
 /// Les fichiers ajoutés, changés ou retirés entre `avant` et `apres`, dans l'ordre des chemins.
 pub(crate) fn ecarts(avant: &Empreinte, apres: &Empreinte) -> Vec<(String, Changement)> {
+    // Ne traduire les séparateurs qu'après la comparaison. Un chemin omis par une lecture
+    // incomplète ne prouve pas qu'un fichier a été créé ou effacé.
+    let rendu = |p: &Path| p.iter().map(|c| c.to_string_lossy()).collect::<Vec<_>>().join("/");
     let mut tous = Vec::new();
     for (nom, e) in &apres.fichiers {
         match avant.fichiers.get(nom) {
-            None => tous.push((nom.clone(), Changement::Ajoute)),
-            Some(a) if a != e => tous.push((nom.clone(), Changement::Change)),
-            Some(_) => {}
+            None if avant.absence_certaine(nom) => tous.push((rendu(nom), Changement::Ajoute)),
+            Some(a) if a != e => tous.push((rendu(nom), Changement::Change)),
+            _ => {}
         }
     }
     for nom in avant.fichiers.keys() {
-        if !apres.fichiers.contains_key(nom) {
-            tous.push((nom.clone(), Changement::Retire));
+        if apres.absence_certaine(nom) {
+            tous.push((rendu(nom), Changement::Retire));
         }
     }
     tous.sort();
@@ -462,22 +508,28 @@ mod tests {
         let d = jetable("delai");
         poser();
         let heritage = heritage();
-        let (va, attends) = std::sync::mpsc::channel::<()>();
+        let (va, attends) = std::sync::mpsc::sync_channel::<()>(0);
+        let (fini, resultat) = std::sync::mpsc::sync_channel(0);
         let cible = d.join("bluetooth.json");
         let fil = {
             let cible = cible.clone();
             std::thread::spawn(move || {
                 heritage.poser_ici();
-                let _ = attends.recv();
-                crate::socle::ecrire_atomique(&cible, b"[\"appris\"]").is_err()
+                for _ in 0..2 {
+                    attends.recv().unwrap();
+                    fini.send(crate::socle::ecrire_atomique(&cible, b"[\"appris\"]").is_err())
+                        .unwrap();
+                }
             })
         };
         // Le résultat de l'autotest s'écrit (exempté dans ce fil) pendant que la règle écrit.
         ecrire_resultat(|| {
             va.send(()).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(resultat.recv().unwrap(), "écriture pendant l'exemption");
         });
-        assert!(fil.join().unwrap(), "la règle a pu écrire");
+        va.send(()).unwrap();
+        assert!(resultat.recv().unwrap(), "écriture après l'exemption");
+        fil.join().unwrap();
         assert!(!cible.exists());
         relever_pour_le_test();
         let _ = std::fs::remove_dir_all(&d);
@@ -514,7 +566,12 @@ mod tests {
         {
             std::os::unix::fs::symlink("/dev/zero", d.join("lien")).unwrap();
             let e = empreinte_dossier(&d);
-            assert_eq!(e.fichiers.get("lien").map(String::as_str), Some("lien:/dev/zero"));
+            assert_eq!(
+                e.fichiers.get(Path::new("lien")).map(String::as_str),
+                Some("lien:/dev/zero")
+            );
+            let racine = empreinte_dossier(&d.join("lien"));
+            assert!(racine.bornee && !racine.absent);
         }
         assert!(!apres.bornee && !apres.absent);
         assert!(empreinte_dossier(&d.join("absent")).absent);
@@ -525,197 +582,287 @@ mod tests {
     /// toutes hors du bilan. Une règle qui écrirait à côté de l'interrupteur se voit ici, pas seulement aux empreintes.
     #[test]
     fn aucune_ecriture_directe_dans_les_regles() {
-        const EXCEPTIONS: &[(&str, usize, &str)] = &[
+        type Emplacements = &'static [(&'static str, usize)];
+        // Par fonction et par appel. Les deux replis rename/copy de Windows comptent chacun
+        // deux appels sur une ligne. Les déclarations de fonctions ne sont pas des appels.
+        const EXCEPTIONS: &[(&str, Emplacements, &str)] = &[
             (
                 "machine/vidage.rs",
-                3,
+                &[("mettre_de_cote", 1), ("vider", 2)],
                 "actes du processus élevé de Windows (vider un dossier de Windows, mettre un cache de côté) : des fichiers retirés ou renommés, un dossier retiré, pas un fichier de Vanguard à écrire",
             ),
             (
                 "machine/linux/corpus.rs",
-                1,
+                &[("persistance", 1)],
                 "module de tests (cfg(test)) : pose l'arborescence fabriquée d'un cas du corpus dans un dossier jetable",
             ),
             (
                 "machine/linux/http_unix.rs",
-                1,
+                &[("faux_demon", 1)],
                 "module d'essais (cfg(test)) : retire la prise Unix d'un faux démon laissée par un ancien processus",
             ),
             (
                 "machine/windows/mod.rs",
-                3,
+                &[("ecrire_script", 2), ("resultats_du_script", 1)],
                 "script de correction en administrateur, hors bilan",
             ),
             (
                 "machine/windows/reseau_ecriture.rs",
-                6,
+                &[("ecrire_hosts", 4), ("ecrire_temporaire", 1), ("remplacer", 2)],
                 "processus élevé : le hosts (temporaire neuf du dossier etc, puis ReplaceFileW ; créé sans écraser s'il manquait ; la copie d'avant remise si l'échange échoue à mi-chemin), hors bilan",
             ),
             (
                 "machine/windows/ssh_ecriture.rs",
-                4,
+                &[("ecrire_temporaire", 2), ("effacer_temporaire", 1), ("remplacer", 2)],
                 "processus élevé : sshd_config (nouvelle version créée sans écraser dans le dossier de sshd réservé aux administrateurs, éprouvée par sshd -t, puis ReplaceFileW qui garde l'ancienne en copie ; le temporaire retiré s'il échoue ; l'ancienne remise si l'échange échoue à mi-chemin), hors bilan",
             ),
             (
                 "machine/windows/eleve.rs",
-                2,
+                &[("appliquer", 1), ("ouvrir_le_canal", 1)],
                 "processus élevé d'une correction, hors bilan",
             ),
             (
                 "machine/windows/quarantaine.rs",
-                3,
+                &[("deposer", 2), ("retirer", 1)],
                 "processus élevé : copie d'une racine ou d'un fichier du Démarrage commun retiré, créée sans écraser (create_new) dans un dossier réservé aux administrateurs, retirée si l'écriture échoue ou une fois remise à sa place, hors bilan",
             ),
             (
                 "machine/windows/demarrage_ecriture.rs",
-                4,
+                &[("deposer", 2), ("remettre_copie", 1), ("retirer_copie", 1)],
                 "Démarrage commun (processus élevé) ou de la personne (Vanguard non élevé, son compte) : remise d'un fichier depuis sa copie de quarantaine vérifiée, créé sans écraser (create_new) dans un dossier relu (ni lien ni jonction) ; copie déposée sans écraser (create_new, jamais à travers un lien) dans la quarantaine vérifiée, retirée si l'écriture échoue ; la plus ancienne copie retirée après une question non annulable (« non » par défaut), hors bilan",
             ),
             (
                 "machine/windows/une_fenetre.rs",
-                1,
+                &[("ouvrir", 1)],
                 "tube nommé de la fenêtre déjà ouverte, ouvert en lecture et écriture pour un octet « montre-toi » : rien n'est écrit sur le disque",
             ),
             (
                 "machine/assistant.rs",
-                1,
+                &[("question_au_terminal", 1)],
                 "terminal de la personne (/dev/tty) ouvert pour demander l'accord d'un geste : rien n'est écrit sur le disque",
             ),
             (
                 "machine/defense_eleve.rs",
-                11,
+                &[
+                    ("changer", 1),
+                    ("creer", 3),
+                    ("deplacer", 1),
+                    ("ecrire", 4),
+                    ("note_retirer", 1),
+                    ("retirer", 1),
+                ],
                 "enfant élevé de Défense (Linux) : fichier créé sans écraser ni suivre de lien (create_new, O_NOFOLLOW), avec son propriétaire et ses droits, écrit jusqu'au disque, dans un dossier de root fermé aux autres comptes ; remplacé par un voisin renommé seulement si le fichier n'a pas changé depuis la question ; un lien dur pour déplacer (rien n'est remplacé) ; la note d'avant retirée une fois le geste défait ; jamais sous les essais, hors bilan",
             ),
             (
                 "machine/linux/garde/poser.rs",
-                15,
+                &[
+                    ("copier_soi", 1),
+                    ("dossier_root", 1),
+                    ("ecrire_reglages", 1),
+                    ("ecrire_root", 1),
+                    ("ecrire_root_pour", 5),
+                    ("mettre_a_jour", 1),
+                    ("poser", 1),
+                    ("retirer", 2),
+                ],
                 "assistant root du garde (Linux) : son programme, son unité et ses réglages, chacun dans un temporaire créé sans écraser ni suivre de lien, ses droits (et le groupe du compte pour l'état tenu) posés sur le fichier ouvert, écrit jusqu'au disque puis renommé, dans un dossier de root fermé en écriture aux autres comptes ; le dossier d'état créé à la pose, ses droits posés explicitement (0755, quel que soit le masque) ; le temporaire retiré si l'écriture échoue ; les fichiers du garde retirés à son retrait ; jamais sous les essais, hors bilan",
             ),
             (
                 "machine/linux/isolement.rs",
-                7,
+                &[
+                    ("desactiver_unite", 1),
+                    ("isoler", 1),
+                    ("jusqu_au_redemarrage", 2),
+                    ("persister", 2),
+                    ("retirer_fichiers", 1),
+                ],
                 "isolement du réseau (root, Linux) : retrait de ses propres fichiers dans des dossiers de root (état durable d'une persistance à moitié faite, état de /run remplacé par l'état durable, lien d'activation laissé par systemctl, unité et programme à la levée) ; les écritures passent par l'assistant root du garde (garde/poser.rs), jamais sous les essais, hors bilan",
             ),
             (
                 "machine/linux/garde/tenir.rs",
-                6,
+                &[("effacer_restes", 1), ("noter", 3), ("tenir", 2)],
                 "programme root de l'état tenu par root (Linux, lancé par pkexec) : son verrou (0600, sans suivre de lien), ses journaux ouverts en ajout sans suivre de lien (0600 ; celui des baisses à part, jamais tourné par les autres ordres) et la rotation de l'autre par renommage, les restes temporaires d'une écriture interrompue retirés sous le verrou, dans /var/lib/vanguard/etat, dossier de root fermé aux autres comptes ; l'état lui-même passe par l'écriture du garde (garde/poser.rs) ; jamais sous les essais, hors bilan",
             ),
             (
                 "machine/linux/garde/sortie.rs",
-                2,
+                &[("ajouter", 2)],
                 "garde des lancements (root) : son journal d'événements, ouvert en ajout sans suivre de lien dans /run/vanguard/garde, et sa rotation par renommage, hors bilan",
             ),
             (
                 "machine/linux/veilleur.rs",
-                8,
+                &[
+                    ("allumer", 2),
+                    ("couper_rancon", 1),
+                    ("marquer", 1),
+                    ("oublier_le_choix", 2),
+                    ("retirer_dossier_cree", 1),
+                    ("retirer_sans_question", 1),
+                ],
                 "veilleur : son état et le « chiffrement voulu » de l'anti-rançongiciel, hors bilan",
             ),
             (
                 "machine/defense_eleve/programme.rs",
-                1,
+                &[("creer_dossier_reel", 1)],
                 "enfant élevé de Défense (Linux) : les droits d'un dossier de root qu'il vient de créer, posés explicitement (le masque de création les aurait réduits), puis revérifiés ; jamais sous les essais, hors bilan",
             ),
             (
                 "machine/linux/garde/listes.rs",
-                2,
+                &[("ecrire_croissance", 1), ("ecrire_union", 1)],
                 "listes du garde (root) : les droits 0600 de son union d'empreintes et de sa croissance, posés après leur écriture atomique (socle::ecrire_atomique) ; hors bilan",
             ),
             (
                 "machine/linux/garde/politique.rs",
-                1,
+                &[("poser_dans", 1)],
                 "actions polkit du garde (root) : leur fichier posé par l'écriture du garde (garde/poser.rs), à sa pose et à sa remise ; hors bilan",
             ),
             (
                 "machine/linux/maj.rs",
-                1,
+                &[("drop", 1)],
                 "mise à jour (Linux) : sa copie privée de la base des paquets retirée à la fin, sans suivre le lien vers la vraie base ; hors bilan",
             ),
-        ];
-        const ECRITURES: &[&str] = &[
-            "fs::write(",
-            "File::create(",
-            ".write(true)",
-            ".append(true)",
-            "fs::rename(",
-            "fs::remove_file(",
-            "fs::copy(",
-            // Un dossier retiré, des droits changés, ou l'écriture root du garde (`garde::poser`) : des écritures
-            // aussi, que la liste ne voyait pas.
-            "remove_dir_all(",
-            "set_permissions(",
-            "ecrire_root(",
-            "ecrire_root_pour(",
         ];
         let racine = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut a_voir = vec![racine.join("machine")];
         let mut trouves = std::collections::BTreeMap::new();
         while let Some(d) = a_voir.pop() {
-            for e in std::fs::read_dir(&d).unwrap().flatten() {
-                let p = e.path();
+            for e in std::fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
                 if p.is_dir() {
                     a_voir.push(p);
                     continue;
                 }
                 let texte = std::fs::read_to_string(&p).unwrap();
-                // Les essais commencent au premier bloc `mod … {` sous `#[cfg(test)]`, privé ou `pub(crate)` ; un
-                // `mod x;` déclaré là n'arrête pas la lecture, sinon tout le reste du fichier s'y cacherait.
-                let debut = texte.match_indices("#[cfg(test)]\n").map(|(i, _)| i).find(|&i| {
-                    let ligne = texte[i..].lines().nth(1).unwrap_or("");
-                    (ligne.starts_with("mod ") || ligne.starts_with("pub(crate) mod ")) && ligne.ends_with('{')
-                });
-                let code = debut.map_or(texte.as_str(), |t| &texte[..t]);
-                let n = code
-                    .lines()
-                    .filter(|l| !l.trim_start().starts_with("//") && ECRITURES.iter().any(|x| l.contains(x)))
-                    .count();
-                if n > 0 {
+                let n = ecritures_directes(&texte);
+                if !n.is_empty() {
                     let nom = p.strip_prefix(&racine).unwrap().to_string_lossy().replace('\\', "/");
                     trouves.insert(nom, n);
                 }
             }
         }
-        // Le compte exact, comme SUDO_RESTANTS : une écriture retirée ne laisse pas sa place libre à une autre, ailleurs
-        // dans le fichier ; une exception qui ne vise plus rien sort de la liste.
-        for (nom, n) in &trouves {
-            let permis = EXCEPTIONS.iter().find(|(f, _, _)| f == nom).map_or(0, |e| e.1);
-            assert!(
-                *n <= permis,
-                "{nom} : {n} écriture(s) directe(s), {permis} permise(s) : passer par socle::ecrire_atomique ou sceau"
-            );
-            assert_eq!(
-                *n, permis,
-                "{nom} : {n} écriture(s) directe(s), la liste en permet {permis} : baisse-la"
-            );
-        }
-        for (nom, _, _) in EXCEPTIONS {
-            assert!(
-                trouves.contains_key(*nom),
-                "{nom} : plus aucune écriture directe, retire son exception"
-            );
-        }
-        assert!(!trouves.is_empty(), "la lecture des sources ne trouve plus rien");
+        let permis: BTreeMap<_, BTreeMap<_, _>> = EXCEPTIONS
+            .iter()
+            .map(|(nom, lieux, _)| {
+                (
+                    (*nom).to_string(),
+                    lieux.iter().map(|(f, n)| ((*f).to_string(), *n)).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            trouves, permis,
+            "écriture directe déplacée, ajoutée ou retirée dans une règle"
+        );
     }
 
-    /// Le code d'un fichier sans ses modules d'essais : `#[cfg(test)]` puis `mod … {` jusqu'à la première `}` en
-    /// colonne 0 (rustfmt n'en met une qu'à la fin d'un élément de premier niveau). Le code qui suit un module
-    /// d'essais est lu comme le reste ; un module déclaré ailleurs (`mod essais;`) ne retire que sa ligne.
-    fn hors_essais(texte: &str) -> String {
-        const DEBUT: &str = "#[cfg(test)]\nmod ";
-        let mut code = String::new();
-        let mut reste = texte;
-        while let Some(t) = reste.find(DEBUT) {
-            let (avant, apres) = reste.split_at(t);
-            code.push_str(avant);
-            let module = apres.strip_prefix("#[cfg(test)]\n").unwrap_or(apres);
-            let (ligne, suite) = module.split_once('\n').unwrap_or((module, ""));
-            reste = if ligne.trim_end().ends_with(';') {
-                suite
-            } else {
-                module.split_once("\n}").map_or("", |(_, s)| s)
-            };
+    /// Les opérations par fonction. Les jetons de Rust gardent les appels après une coupure de ligne,
+    /// dans une fermeture ou dans une macro, et écartent les commentaires et les chaînes.
+    fn ecritures_directes(texte: &str) -> BTreeMap<String, usize> {
+        use proc_macro2::{Delimiter, TokenStream, TokenTree};
+
+        fn parcourir(flux: TokenStream, fonction: &str, vues: &mut BTreeMap<String, usize>) {
+            use TokenTree::{Group, Ident, Punct};
+            let jetons: Vec<_> = flux.into_iter().collect();
+            let mut suivante = None;
+            for (i, jeton) in jetons.iter().enumerate() {
+                let avant = &jetons[..i];
+                match jeton {
+                    Ident(nom) if matches!(avant, [.., Ident(m)] if m == "fn") => suivante = Some(nom.to_string()),
+                    Punct(p) if p.as_char() == ';' => suivante = None,
+                    Group(g) if g.delimiter() == Delimiter::Brace => {
+                        let nom = suivante.take();
+                        parcourir(g.stream(), nom.as_deref().unwrap_or(fonction), vues);
+                    }
+                    Group(g) => {
+                        let ecrit = match avant {
+                            [.., Ident(m), Ident(_)] if m == "fn" => false,
+                            [.., Ident(n)]
+                                if matches!(
+                                    n.to_string().as_str(),
+                                    "remove_dir_all" | "set_permissions" | "ecrire_root" | "ecrire_root_pour"
+                                ) =>
+                            {
+                                true
+                            }
+                            [.., Ident(classe), Punct(a), Punct(b), Ident(n)]
+                                if a.as_char() == ':' && b.as_char() == ':' =>
+                            {
+                                matches!(
+                                    (classe.to_string().as_str(), n.to_string().as_str()),
+                                    ("fs", "write" | "rename" | "remove_file" | "copy") | ("File", "create")
+                                )
+                            }
+                            [.., Punct(p), Ident(n)] if p.as_char() == '.' && (n == "write" || n == "append") => {
+                                let mut args = g.stream().into_iter();
+                                matches!(args.next(), Some(Ident(v)) if v == "true")
+                                    && args.next().is_none_or(|t| matches!(t, Punct(p) if p.as_char() == ','))
+                                    && args.next().is_none()
+                            }
+                            _ => false,
+                        };
+                        if g.delimiter() == Delimiter::Parenthesis && ecrit {
+                            *vues.entry(fonction.to_string()).or_default() += 1;
+                        }
+                        parcourir(g.stream(), fonction, vues);
+                    }
+                    _ => {}
+                }
+            }
         }
-        code.push_str(reste);
+        let mut vues = BTreeMap::new();
+        parcourir(hors_essais(texte).parse().unwrap(), "hors fonction", &mut vues);
+        vues
+    }
+
+    #[test]
+    fn les_ecritures_apres_les_essais_sont_comptees() {
+        let cas = "fn a() {}\n#[cfg(test)]\npub(crate) mod essais {\n    fn b() { fs::write(p, v); }\n}\nfn c() { fs::write(p, v); }\n";
+        let ici = BTreeMap::from([("c".to_string(), 1)]);
+        assert_eq!(ecritures_directes(cas), ici);
+        assert_eq!(ecritures_directes(&cas.replace("pub(crate) ", "")), ici);
+        assert_ne!(ecritures_directes(&cas.replace("fn c()", "fn autre()")), ici);
+        assert_eq!(ecritures_directes("fn c() { appel!(fs::write \n(p, v)); }"), ici);
+        assert_eq!(ecritures_directes("fn c() { options.write(true,); }"), ici);
+        assert_eq!(ecritures_directes("fn c() { fichiers::remove_dir_all(p); }"), ici);
+        assert_eq!(ecritures_directes("fn c() { fichiers::set_permissions(p, d); }"), ici);
+        assert_eq!(
+            ecritures_directes("fn c() { fs::write(p, v); File::create(p); }")["c"],
+            2
+        );
+        assert!(ecritures_directes("fn c() { let _ = \"fs::write(\"; /* File::create(p) */ }").is_empty());
+    }
+
+    /// Garde le code placé après chaque module d'essais, même public ou déclaré dans un autre fichier.
+    /// Une accolade seule dans une chaîne multiligne ne termine pas un module de Rust.
+    fn hors_essais(texte: &str) -> String {
+        let mut code = String::new();
+        let mut lignes = texte.lines().peekable();
+        while let Some(ligne) = lignes.next() {
+            if ligne.trim() == "#[cfg(test)]"
+                && let Some(debut) = lignes.peek()
+                && ["mod ", "pub(crate) mod ", "pub mod "]
+                    .iter()
+                    .any(|p| debut.trim_start().starts_with(p))
+            {
+                let declaration = lignes.next().unwrap();
+                let retrait = declaration.len() - declaration.trim_start().len();
+                let mut module = declaration.to_string();
+                if !declaration.trim_end().ends_with(';') && !declaration.trim_end().ends_with('}') {
+                    loop {
+                        let l = lignes.next().expect("module d'essais inachevé");
+                        module.push('\n');
+                        module.push_str(l);
+                        if l.get(retrait..).is_some_and(|s| s.trim_end() == "}")
+                            && module.parse::<proc_macro2::TokenStream>().is_ok()
+                        {
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+            code.push_str(ligne);
+            code.push('\n');
+        }
         code
     }
 
@@ -730,6 +877,8 @@ mod tests {
         for x in ["fn b()", "mod autres", "fn f()"] {
             assert!(!code.contains(x), "{x} : {code:?}");
         }
+        let public = texte.replace("mod ", "pub(crate) mod ");
+        assert_eq!(hors_essais(&public), code);
     }
 
     /// Garde structurelle des baisses : une ligne de choix exact (qui peut baisser une protection de Defender ou un
@@ -896,8 +1045,8 @@ mod tests {
         let mut lus = 0;
         let mut vus = std::collections::BTreeSet::new();
         while let Some((d, depart, prefixe)) = a_voir.pop() {
-            for e in std::fs::read_dir(&d).unwrap().flatten() {
-                let p = e.path();
+            for e in std::fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
                 if p.is_dir() {
                     a_voir.push((p, depart.clone(), prefixe));
                     continue;
@@ -997,7 +1146,92 @@ mod tests {
         let debut = std::time::Instant::now();
         let e = empreinte_dossier(&d);
         assert_eq!(e.fichiers.len(), 1);
+        assert!(e.bornee);
         assert!(debut.elapsed() < std::time::Duration::from_secs(20));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn une_fin_non_lue_ne_prouve_pas_l_egalite() {
+        use std::io::{Seek, SeekFrom, Write};
+        let d = jetable("fin");
+        let mut f = std::fs::File::create(d.join("fin.bin")).unwrap();
+        f.set_len(65 << 20).unwrap();
+        let avant = empreinte_dossier(&d);
+        f.seek(SeekFrom::End(-1)).unwrap();
+        f.write_all(b"x").unwrap();
+        let apres = empreinte_dossier(&d);
+        assert!(avant.bornee && apres.bornee);
+        assert_eq!(ecarts(&avant, &apres), []);
+        // Une fin de fichier inconnue ne masque pas une écriture certaine à côté.
+        std::fs::write(d.join("ajout"), b"x").unwrap();
+        let ajout = empreinte_dossier(&d);
+        assert_eq!(ecarts(&apres, &ajout), [("ajout".to_string(), Changement::Ajoute)]);
+        assert_eq!(ecarts(&ajout, &apres), [("ajout".to_string(), Changement::Retire)]);
+        drop(f);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn une_racine_inaccessible_ou_absente_n_est_pas_un_dossier_vide() {
+        let d = jetable("racine");
+        let p = d.join("dossier");
+        assert!(empreinte_dossier(&p).absent);
+        std::fs::write(&p, b"obstacle").unwrap();
+        let e = empreinte_dossier(&p);
+        assert!(!e.absent && e.bornee);
+        #[cfg(unix)]
+        {
+            let e = empreinte_dossier(&p.join("dessous"));
+            assert!(!e.absent && e.bornee);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deux_refus_de_lecture_ne_valent_pas_deux_lectures_identiques() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = jetable("illisible");
+        let p = d.join("fichier");
+        std::fs::write(&p, b"prive").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let refus = std::fs::File::open(&p).is_err();
+        let a = empreinte_dossier(&d);
+        let b = empreinte_dossier(&d);
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        if !refus {
+            let _ = std::fs::remove_dir_all(&d);
+            return crate::essais::saute("le compte peut lire même sans droit de lecture");
+        }
+        assert!(a.bornee && b.bornee);
+        assert_eq!(ecarts(&a, &b), []);
+        let lu = empreinte_dossier(&d);
+        assert!(!lu.bornee && lu.fichiers.len() == 1);
+        assert!(ecarts(&a, &lu).is_empty() && ecarts(&lu, &a).is_empty());
+        std::fs::write(d.join("autre"), b"autre").unwrap();
+        assert_eq!(
+            ecarts(&a, &empreinte_dossier(&d)),
+            [("autre".to_string(), Changement::Ajoute)]
+        );
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let racine = empreinte_dossier(&d);
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(racine.bornee && !racine.absent);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn les_chemins_unix_distincts_ne_s_ecrasent_pas() {
+        let d = jetable("chemins");
+        std::fs::create_dir(d.join("a")).unwrap();
+        std::fs::write(d.join("a/b"), b"1").unwrap();
+        std::fs::write(d.join(r"a\b"), b"2").unwrap();
+        let a = empreinte_dossier(&d);
+        assert_eq!(a.fichiers.len(), 2);
+        std::fs::write(d.join(r"a\b"), b"3").unwrap();
+        assert_eq!(ecarts(&a, &empreinte_dossier(&d)).len(), 1);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

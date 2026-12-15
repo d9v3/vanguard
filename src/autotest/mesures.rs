@@ -83,7 +83,7 @@ pub(crate) struct Cache {
     /// La somme des âges des résultats repris (s) : l'âge moyen est `age_total_s / repris`.
     #[serde(default)]
     pub age_total_s: u64,
-    /// Le temps gagné (ms) : pour chaque reprise, la médiane de la semaine de la règle.
+    /// Estimation en ms, par somme des médianes. Les règles peuvent tourner en parallèle.
     #[serde(default)]
     pub gagne_ms: u64,
     /// Vérifications à neuf juste après une reprise, et celles dont l'état différait du résultat repris.
@@ -91,7 +91,7 @@ pub(crate) struct Cache {
     pub comparees: u32,
     #[serde(default)]
     pub ecarts: u32,
-    /// Les dernières comparaisons : (date du passage en secondes depuis 1970, écart), 16 au plus.
+    /// Les dernières comparaisons (date du passage en secondes depuis 1970, écart), RECENTES_MAX au plus.
     #[serde(default)]
     pub recentes: Vec<(i64, bool)>,
 }
@@ -103,13 +103,9 @@ impl Cache {
     }
 }
 
-fn mediane(v: &mut [u64]) -> u64 {
-    if v.is_empty() {
-        return 0;
-    }
+fn mediane(v: &mut [u64]) -> Option<u64> {
     v.sort_unstable();
-    let Some(&milieu) = v.get(v.len() / 2) else { return 0 };
-    milieu
+    v.get(v.len() / 2).copied()
 }
 
 fn resumer(durees: &[u64]) -> Resume {
@@ -118,7 +114,7 @@ fn resumer(durees: &[u64]) -> Resume {
         n: u32::try_from(v.len()).unwrap_or(u32::MAX),
         min: v.iter().copied().min().unwrap_or(0),
         max: v.iter().copied().max().unwrap_or(0),
-        med: mediane(&mut v),
+        med: mediane(&mut v).unwrap_or(0),
     }
 }
 
@@ -156,9 +152,14 @@ impl Mesures {
         let texte = jour.format("%Y-%m-%d").to_string();
         if self.jour != texte {
             if !self.jour.is_empty() && !self.en_cours.is_empty() {
-                let clos: BTreeMap<String, Resume> =
-                    self.en_cours.iter().map(|(r, d)| (r.clone(), resumer(d))).collect();
-                self.jours.insert(self.jour.clone(), clos);
+                let clos = self.jours.entry(self.jour.clone()).or_default();
+                for (r, d) in &self.en_cours {
+                    // Si l'horloge a reculé, garder le premier résumé clos. Les durées d'origine
+                    // ne sont plus là pour recalculer une médiane commune.
+                    if !d.is_empty() {
+                        clos.entry(r.clone()).or_insert_with(|| resumer(d));
+                    }
+                }
             }
             self.en_cours.clear();
             self.jour = texte;
@@ -182,12 +183,12 @@ impl Mesures {
             let Some(jour) = jour_avant(aujourd_hui, ecart) else {
                 continue;
             };
-            if jour == self.jour {
-                if let Some(d) = self.en_cours.get(regle) {
-                    v.push(resumer(d).med);
-                }
-            } else if let Some(r) = self.jours.get(&jour).and_then(|j| j.get(regle)) {
+            if let Some(r) = self.jours.get(&jour).and_then(|j| j.get(regle)).filter(|r| r.n > 0) {
                 v.push(r.med);
+            } else if jour == self.jour
+                && let Some(d) = self.en_cours.get(regle).filter(|d| !d.is_empty())
+            {
+                v.push(resumer(d).med);
             }
         }
         v
@@ -214,7 +215,7 @@ impl Mesures {
         for ev in evenements {
             match ev {
                 Evenement::Repris { regle, age_s } => {
-                    let gagne = mediane(&mut self.medianes(regle, jour, 0, 6));
+                    let gagne = mediane(&mut self.medianes(regle, jour, 0, 6)).unwrap_or(0);
                     let c = self.cache.entry((*regle).to_string()).or_default();
                     c.repris = c.repris.saturating_add(1);
                     c.age_total_s = c.age_total_s.saturating_add(*age_s);
@@ -238,9 +239,15 @@ impl Mesures {
         self.v = 1;
     }
 
-    /// Les jours où quelque chose a été mesuré.
-    fn jours_mesures(&self) -> usize {
-        self.jours.len().saturating_add(usize::from(!self.en_cours.is_empty()))
+    /// Les dates distinctes réellement mesurées, dans la fenêtre de conservation, sans jour futur.
+    fn jours_mesures(&self, aujourd_hui: chrono::NaiveDate) -> usize {
+        (0..JOURS_GARDES)
+            .filter_map(|i| jour_avant(aujourd_hui, i))
+            .filter(|j| {
+                (*j == self.jour && self.en_cours.values().any(|d| !d.is_empty()))
+                    || self.jours.get(j).is_some_and(|r| r.values().any(|d| d.n > 0))
+            })
+            .count()
     }
 }
 
@@ -299,12 +306,19 @@ pub(crate) struct Frole {
 #[allow(clippy::struct_field_names)] // « verdict » : le nom du champ dans le JSON, comme ailleurs
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Verdict {
-    /// « pas-assez » (moins de 5 semaines : non vérifié, jamais « aucune régression »), « sans-regression »,
-    /// « regressions ».
+    /// « pas-assez » si l'historique ou une période manque, « sans-regression » ou « regressions ».
     pub verdict: &'static str,
     pub jours: usize,
+    pub comparees: usize,
+    pub non_comparees: usize,
     pub lentes: Vec<Lente>,
     pub frolent_le_delai: Vec<Frole>,
+}
+
+impl Verdict {
+    pub(super) fn incomplet(&self) -> bool {
+        self.verdict == "pas-assez" || self.non_comparees > 0
+    }
 }
 
 /// Juge les mesures : régressions (médiane de la semaine > 3 × celle des 4 semaines d'avant, et > 5 s), règles au-delà
@@ -317,7 +331,9 @@ pub(crate) fn juger(m: &Mesures, aujourd_hui: chrono::NaiveDate, delai: impl Fn(
         .collect();
     let mut lentes = Vec::new();
     let mut frolent = Vec::new();
-    let assez = m.jours_mesures() >= JOURS_MIN;
+    let jours = m.jours_mesures(aujourd_hui);
+    let mut comparees = 0usize;
+    let mut non_comparees = 0usize;
     for r in regles {
         let max = m.max_semaine(r, aujourd_hui);
         let delai_ms = u64::try_from(delai(r).as_millis()).unwrap_or(u64::MAX);
@@ -328,15 +344,16 @@ pub(crate) fn juger(m: &Mesures, aujourd_hui: chrono::NaiveDate, delai: impl Fn(
                 delai_ms,
             });
         }
-        if !assez {
-            continue;
-        }
         let semaine = mediane(&mut m.medianes(r, aujourd_hui, 0, 6));
-        let avant = m.medianes(r, aujourd_hui, 7, 34);
-        if avant.is_empty() {
+        let avant = mediane(&mut m.medianes(r, aujourd_hui, 7, 34));
+        if semaine.is_none() && avant.is_none() {
             continue;
         }
-        let avant = mediane(&mut avant.clone());
+        let (true, Some(semaine), Some(avant)) = (jours >= JOURS_MIN, semaine, avant) else {
+            non_comparees = non_comparees.saturating_add(1);
+            continue;
+        };
+        comparees = comparees.saturating_add(1);
         if semaine > SEUIL_MS && semaine > avant.saturating_mul(FACTEUR) {
             lentes.push(Lente {
                 regle: r.clone(),
@@ -347,14 +364,16 @@ pub(crate) fn juger(m: &Mesures, aujourd_hui: chrono::NaiveDate, delai: impl Fn(
     }
     let verdict = if !lentes.is_empty() {
         "regressions"
-    } else if assez {
+    } else if comparees > 0 && non_comparees == 0 {
         "sans-regression"
     } else {
         "pas-assez"
     };
     Verdict {
         verdict,
-        jours: m.jours_mesures(),
+        jours,
+        comparees,
+        non_comparees,
         lentes,
         frolent_le_delai: frolent,
     }
@@ -415,7 +434,7 @@ pub(crate) fn medianes_de_la_semaine(m: &Mesures, aujourd_hui: chrono::NaiveDate
         .into_iter()
         .filter_map(|r| {
             let mut v = m.medianes(r, aujourd_hui, 0, 6);
-            (!v.is_empty()).then(|| (r.clone(), mediane(&mut v)))
+            mediane(&mut v).map(|d| (r.clone(), d))
         })
         .collect()
 }
@@ -481,6 +500,65 @@ mod tests {
         assert_eq!(m.jour, "2026-10-23");
     }
 
+    /// Des règles différentes ne se comparent pas entre elles. Une vraie durée de zéro, elle, compte.
+    #[test]
+    fn il_faut_deux_periodes_pour_la_meme_regle() {
+        let auj = jour("2026-10-23");
+        let mut m = Mesures::default();
+        let verdict = |m: &Mesures| juger(m, auj, |_| Duration::from_secs(30)).verdict;
+        for ecart in (7..45).rev() {
+            m.ajouter(&[("COM-FIC-001", Duration::ZERO)], auj - chrono::Duration::days(ecart));
+        }
+        m.ajouter(&[("COM-LOG-001", Duration::ZERO)], auj);
+        assert_eq!(verdict(&m), "pas-assez");
+        m.ajouter(&[("COM-FIC-001", Duration::from_secs(8))], auj);
+        assert_eq!(verdict(&m), "regressions");
+        let v = juger(&m, auj, |_| Duration::from_secs(30));
+        assert!(v.incomplet());
+        assert_eq!((v.lentes.len(), v.comparees, v.non_comparees), (1, 1, 1));
+    }
+
+    #[test]
+    fn une_hausse_sous_le_seuil_et_une_absence_ne_sont_pas_confondues() {
+        let auj = jour("2026-10-23");
+        let mut m = Mesures::default();
+        for ecart in (0..35).rev() {
+            let ms = if ecart < 7 { 800 } else { 400 };
+            m.ajouter(
+                &[("COM-FIC-001", Duration::from_millis(ms))],
+                auj - chrono::Duration::days(ecart),
+            );
+        }
+        let jugement = |m: &Mesures| juger(m, auj, |_| Duration::from_secs(60));
+        let v = jugement(&m);
+        assert_eq!((v.verdict, v.comparees, v.non_comparees), ("sans-regression", 1, 0));
+        m.ajouter(&[("COM-LOG-001", Duration::ZERO)], auj);
+        let v = jugement(&m);
+        assert_eq!((v.verdict, v.comparees, v.non_comparees), ("pas-assez", 1, 1));
+        m.en_cours.insert("COM-LOG-001".into(), Vec::new());
+        assert_eq!(jugement(&m).verdict, "sans-regression");
+        assert_eq!(mediane(&mut []), None);
+        assert_eq!(mediane(&mut [0]), Some(0));
+    }
+
+    #[test]
+    fn le_futur_et_le_retour_sur_un_jour_ne_completent_pas_la_semaine() {
+        let auj = jour("2026-10-23");
+        let mut m = Mesures::default();
+        let temps = [("COM-FIC-001", Duration::from_secs(2))];
+        for ecart in (0..34).rev() {
+            m.ajouter(&temps, auj - chrono::Duration::days(ecart));
+        }
+        m.ajouter(&temps, auj + chrono::Duration::days(1));
+        let v = juger(&m, auj, |_| Duration::from_secs(60));
+        assert_eq!((v.jours, v.verdict), (34, "pas-assez"));
+        m.ajouter(&[("COM-FIC-001", Duration::from_secs(70))], auj);
+        let v = juger(&m, auj, |_| Duration::from_secs(60));
+        assert_eq!((v.jours, v.verdict), (34, "pas-assez"));
+        m.ajouter(&temps, auj + chrono::Duration::days(1));
+        assert_eq!(m.jours["2026-10-23"]["COM-FIC-001"].med, 2_000);
+    }
+
     /// Avant 5 semaines : « pas assez », jamais « sans régression ». Ensuite : 3 × et plus de 5 s, seulement.
     #[test]
     fn seuils_de_regression_et_de_delai() {
@@ -496,7 +574,8 @@ mod tests {
                 auj - chrono::Duration::days(ecart),
             );
         }
-        assert_eq!(juger(&m, auj, delai).verdict, "sans-regression");
+        // Trente-huit jours, mais aucune mesure de la semaine.
+        assert_eq!(juger(&m, auj, delai).verdict, "pas-assez");
         let mut courte = Mesures::default();
         courte.ajouter(&[("COM-FIC-001", Duration::from_secs(2))], auj);
         assert_eq!(juger(&courte, auj, delai).verdict, "pas-assez");
@@ -595,7 +674,7 @@ mod tests {
     }
 
     /// La cache se mesure : reprises, vérifications à neuf, âge moyen, temps gagné (médiane de la semaine), écarts ;
-    /// seules les règles de sa table, 16 comparaisons récentes au plus, des nombres seulement.
+    /// seules les règles de sa table, RECENTES_MAX comparaisons récentes au plus, des nombres seulement.
     #[test]
     fn la_cache_se_mesure() {
         use super::super::cache::Evenement;
