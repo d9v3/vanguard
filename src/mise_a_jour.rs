@@ -4012,15 +4012,31 @@ mod tests {
 
     #[test]
     fn copie_identique_sans_registre() {
-        copie_gardee_sans_registre(false);
+        copie_gardee_sans_registre(false, IncidentRegistre::Invalide);
     }
 
     #[test]
     fn copie_recente_sans_registre() {
-        copie_gardee_sans_registre(true);
+        copie_gardee_sans_registre(true, IncidentRegistre::Invalide);
     }
 
-    fn copie_gardee_sans_registre(recente: bool) {
+    #[test]
+    fn copie_identique_avec_registre_occupe() {
+        copie_gardee_sans_registre(false, IncidentRegistre::Occupe);
+    }
+
+    #[test]
+    fn copie_recente_avec_registre_occupe() {
+        copie_gardee_sans_registre(true, IncidentRegistre::Occupe);
+    }
+
+    #[derive(Clone, Copy)]
+    enum IncidentRegistre {
+        Invalide,
+        Occupe,
+    }
+
+    fn copie_gardee_sans_registre(recente: bool, incident: IncidentRegistre) {
         let d = inconnue();
         let source = d.join("cle").join(NOM);
         let cible = d.join("bin").join(NOM);
@@ -4029,10 +4045,33 @@ mod tests {
         let avant = std::fs::read(&cible).unwrap();
         let soi = soi_de(&source);
         let registre = d.join("registre");
-        let verrou = registre.join("programmes-planifies.lock");
-        std::fs::create_dir_all(&verrou).unwrap();
         let poser = || poser_copie_dans(&source, &cible, soi.as_deref(), &registre, |_| Ok(true), ESSAI_INTERDIT);
-        let e = poser().unwrap_err();
+        let nom = "programmes-planifies.lock";
+        std::fs::create_dir_all(&registre).unwrap();
+        let e = match incident {
+            IncidentRegistre::Invalide => {
+                std::fs::create_dir(registre.join(nom)).unwrap();
+                poser().unwrap_err()
+            }
+            IncidentRegistre::Occupe => {
+                let verrou =
+                    crate::socle::Verrou::prendre(&registre, nom, false, crate::socle::ATTENTE_ECRITURE).unwrap();
+                std::thread::scope(|portee| {
+                    let (fin, attendre) = std::sync::mpsc::channel();
+                    let autre = crate::socle::fil::dans(portee, "copie-registre", move || {
+                        // Éviter de retenir l’essai si la copie attend un jour le long délai d’écriture.
+                        let recu = attendre.recv_timeout(std::time::Duration::from_secs(3));
+                        drop(verrou);
+                        recu
+                    })
+                    .unwrap();
+                    let erreur = poser().unwrap_err();
+                    fin.send(()).unwrap();
+                    autre.join().unwrap().unwrap();
+                    erreur
+                })
+            }
+        };
         assert!(e.contains(tr!("enregistr", "sav")), "{e}");
         let empreinte = blake3::hash(&avant).to_hex();
         assert!(!crate::programmes_poses::copie_connue_dans(
@@ -4041,7 +4080,9 @@ mod tests {
             empreinte.as_str()
         ));
         assert_eq!(std::fs::read(&cible).unwrap(), avant);
-        std::fs::remove_dir(verrou).unwrap();
+        if matches!(incident, IncidentRegistre::Invalide) {
+            std::fs::remove_dir(registre.join(nom)).unwrap();
+        }
         poser().unwrap();
         assert!(crate::programmes_poses::copie_connue_dans(
             &registre,

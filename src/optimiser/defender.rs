@@ -78,9 +78,11 @@ fn booleen_lu(texte: &str) -> Option<bool> {
 
 /// La sortie de `SCRIPT`, une valeur par ligne.
 pub fn lire_sortie(texte: &str) -> Etat {
+    use crate::options_defense::ModeDefender;
     let mut e = Etat::default();
     let (mut mode, mut antivirus, mut reel) = (None, None, None);
     let mut doute = false;
+    let mut preference_illisible = false;
     // Une action absente, mal formée ou en double n'est jamais la valeur explicite zéro.
     let mut preference = |cle: &str, n: &str| {
         e.valeurs
@@ -98,7 +100,8 @@ pub fn lire_sortie(texte: &str) -> Etat {
             (Some("asr"), Some(id), Some(n)) if id.trim().len() == 36 => {
                 preference(id.trim(), n);
             }
-            (Some("mode" | "av" | "rtp" | "cfa" | "np" | "pua" | "asr"), _, _) => doute = true,
+            (Some("mode" | "av" | "rtp"), _, _) => doute = true,
+            (Some("cfa" | "np" | "pua" | "asr"), _, _) => preference_illisible = true,
             // « N/A: Must be an administrator to view… » : la liste n'est pas lisible ici.
             (Some("protege"), Some(chemin), _) if !chemin.starts_with("N/A") => {
                 e.ajoutes.push(chemin.trim().to_string());
@@ -107,15 +110,20 @@ pub fn lire_sortie(texte: &str) -> Etat {
         }
     }
     e.temps_reel = reel.and_then(booleen_lu);
-    // AMRunningMode peut manquer sur un ancien Windows. Une valeur présente mais inconnue ne vaut pas absence.
-    let actif = match (mode.unwrap_or_default(), antivirus.and_then(booleen_lu)) {
-        ("", av) => av,
-        ("Normal", Some(true)) => Some(true),
-        ("Passive Mode", Some(_)) => Some(false),
-        _ => None,
+    let Some(av) = antivirus.and_then(booleen_lu).filter(|_| !doute) else {
+        return e;
     };
-    e.lu = !doute && actif.is_some() && e.valeurs.values().all(Option::is_some);
-    e.actif = e.lu && actif == Some(true);
+    // Sur les anciens Windows le mode peut manquer. Quand il est fourni, le lire
+    // indépendamment de l'antivirus pour repérer un mode actif contredit par av.
+    let secours = mode.is_none_or(str::is_empty).then_some(av);
+    match ModeDefender::depuis(mode, secours) {
+        ModeDefender::Actif => {
+            e.lu = av && !preference_illisible && e.valeurs.values().all(Option::is_some);
+            e.actif = e.lu;
+        }
+        ModeDefender::Passif | ModeDefender::BlocageEdr | ModeDefender::Coupe => e.lu = true,
+        ModeDefender::Illisible => {}
+    }
     e
 }
 
@@ -399,6 +407,43 @@ mod tests {
         assert_eq!(e.valeur(Pref::Asr(ASR_BASE[1])).as_deref(), Some("mp:1"));
         assert_eq!(e.valeur(Pref::Asr(ASR_BASE[0])), None);
         assert_eq!(e.dossiers_ajoutes(), ["D:\\Photos"]);
+    }
+
+    #[test]
+    fn bilan_modes_inactifs() {
+        for mode in ["Not running", "SxS Passive Mode", "EDR Block Mode", "Passive Mode"] {
+            for av in ["True", "False"] {
+                let etat = format!("mode|{mode}\nav|{av}\n");
+                for preference in ["", "np|\n", "asr|d4f940ab-401b-4efc-aadc-ad5f3c50688a|\n", "asr|\n"] {
+                    let e = lire_sortie(&format!("{etat}{preference}"));
+                    assert!(e.lu && !e.actif, "{mode} {av} {preference}");
+                    assert_eq!(e.valeur(Pref::ProtectionReseau), None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bilan_modes_incertains() {
+        for champs in [
+            "mode|Mode inventé\nav|True\n",
+            "mode|Normal\nav|False\n",
+            "mode|Normal\nav|True\nnp|\n",
+            "mode|Normal\nav|True\nasr|\n",
+            "mode|Normal\nav|True\nasr|d4f940ab-401b-4efc-aadc-ad5f3c50688a|\n",
+            "mode|Normal\nmode|Passive Mode\nav|True\n",
+            "mode|Normal\nav|True\nav|True\n",
+            "mode|Not running\nav|True|False\n",
+            "mode|EDR Block Mode\nav|inconnu\n",
+            "mode|Passive Mode\nav|\n",
+            "mode|SxS Passive Mode|autre\nav|True\n",
+        ] {
+            let e = lire_sortie(champs);
+            assert!(!e.lu && !e.actif, "{champs}");
+            assert_eq!(e.valeur(Pref::ProtectionReseau), None);
+        }
+        let e = lire_sortie("mode|\nav|False\nnp|\n");
+        assert!(e.lu && !e.actif);
     }
 
     #[test]

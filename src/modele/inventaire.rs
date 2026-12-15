@@ -901,12 +901,6 @@ mod tests {
             "date du fichier seulement, qui rend au plus la preuve « non concluante » ; le contenu se lit par le sceau",
         ),
         (
-            "autotest/reglage.rs",
-            "autotest/reglage.json",
-            1,
-            "nom montré quand l'écriture échoue ; le fichier se lit et s'écrit par le sceau",
-        ),
-        (
             "changements.rs",
             "changements.jsonl",
             2,
@@ -993,10 +987,23 @@ mod tests {
         ),
         (
             "parametres/partage.rs",
+            "amelioration/materiel.json",
+            1,
+            "effacement_verifie ne regarde que la présence du relevé matériel par symlink_metadata, sans lire son contenu",
+        ),
+        (
+            "parametres/partage.rs",
+            "amelioration/suivi.json",
+            1,
+            "effacement_verifie ne regarde que la présence du suivi par symlink_metadata, sans lire son contenu",
+        ),
+        (
+            "parametres/partage.rs",
             "parametres.json",
-            3,
-            "chemin passé à charger_juge (accord et refus relus sur le disque) et à ecrire_choix_dans (par modifier_dans), \
-             qui en tirent dossier et nom pour le sceau",
+            6,
+            "accord_dans, refuse_dans, oui_attendu, etat_court_dans et non_confirme passent par charger_juge, puis \
+             juger et sceau::lire_sans_ecrire. enregistrer_choix_dans passe le chemin à ecrire_choix_dans, qui \
+             appelle modifier_dans pour relire le choix sous son sceau et enregistrer le changement par sceau::ecrire_dans",
         ),
         (
             "passage.rs",
