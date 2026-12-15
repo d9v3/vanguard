@@ -221,7 +221,8 @@ pub(crate) fn echantillons(chemin: &Path) -> Result<Vec<Vec<u8>>, Echec> {
 }
 
 /// Les échantillons d'un lecteur déjà ouvert, de sa taille connue : testable sans fichier réel. Un fichier qui tient
-/// en un échantillon n'en rend qu'un ; un fichier moyen rend début, milieu et fin, sans recouvrement.
+/// en un échantillon n'en rend qu'un. Sinon, le début et la fin sont indispensables, même s'ils se recouvrent.
+/// Le milieu s'ajoute seulement s'il tient entre les deux.
 fn echantillons_de<L: Read + Seek>(lecteur: &mut L, taille: u64) -> std::io::Result<Vec<Vec<u8>>> {
     let bloc = u64::try_from(TAILLE_ECHANTILLON).unwrap_or(u64::MAX);
     if taille <= bloc {
@@ -229,25 +230,16 @@ fn echantillons_de<L: Read + Seek>(lecteur: &mut L, taille: u64) -> std::io::Res
         lecteur.take(bloc).read_to_end(&mut v)?;
         return Ok(if v.is_empty() { Vec::new() } else { vec![v] });
     }
-    // Trois positions : 0, le milieu, et la fin (sans dépasser). Réduites et dédupliquées pour les fichiers juste au-
-    // dessus d'un bloc.
     let fin = taille.saturating_sub(bloc);
-    let milieu = (taille / 2).saturating_sub(bloc / 2);
-    let mut positions = [0u64, milieu, fin];
-    positions.sort_unstable();
+    let milieu = (taille >= bloc.saturating_mul(3)).then_some((taille / 2).saturating_sub(bloc / 2));
     let mut sortie = Vec::with_capacity(NB_ECHANTILLONS);
-    let mut derniere: Option<u64> = None;
-    for &pos in &positions {
-        if derniere.is_some_and(|d| pos < d.saturating_add(bloc)) {
-            continue;
-        }
+    for pos in [Some(0), milieu, Some(fin)].into_iter().flatten() {
         lecteur.seek(SeekFrom::Start(pos))?;
         let mut v = vec![0u8; TAILLE_ECHANTILLON];
         let lu = lire_plein(lecteur, &mut v)?;
         v.truncate(lu);
         if !v.is_empty() {
             sortie.push(v);
-            derniere = Some(pos);
         }
     }
     Ok(sortie)
@@ -410,6 +402,51 @@ mod tests {
             }
         }
         s
+    }
+
+    #[test]
+    fn fin_reelle_des_archives_moyennes() {
+        use crate::archives::zip::essais::archive_controlee;
+        let archive = |contenu: &[u8]| archive_controlee(&[("note.txt", 0, contenu)]);
+        let entetes = archive(b"").len();
+        for taille in [6000, 4096, 4097, 4200, 8191, 8192, 8193, 12287, 12288, 12289] {
+            let mut zip = archive(&vec![b'a'; taille - entetes]);
+            assert_eq!(zip.len(), taille);
+            let lire = |z: &[u8]| echantillons_de(&mut Cursor::new(z), z.len() as u64).unwrap();
+            let e = lire(&zip);
+            assert!(!format_perdu("zip", &e), "archive intacte de {taille} octets");
+            assert!(!format_perdu("docx", &e));
+            assert_eq!(e.last().unwrap(), &zip[taille - TAILLE_ECHANTILLON..]);
+            // Même en-tête, mais cette fois la fin du répertoire central manque vraiment.
+            zip[taille - 22..].fill(0);
+            assert!(format_perdu("zip", &lire(&zip)), "fin effacée à {taille} octets");
+        }
+    }
+
+    #[test]
+    fn echantillons_aux_frontieres_des_blocs() {
+        let bloc = TAILLE_ECHANTILLON;
+        for (taille, nombre) in [
+            (bloc - 1, 1),
+            (bloc, 1),
+            (bloc + 1, 2),
+            (2 * bloc - 1, 2),
+            (2 * bloc, 2),
+            (3 * bloc - 1, 2),
+            (3 * bloc, 3),
+            (3 * bloc + 1, 3),
+            (5 * bloc + 7, 3),
+        ] {
+            let contenu: Vec<_> = (0u8..=250).cycle().take(taille).collect();
+            let e = echantillons_de(&mut Cursor::new(&contenu), taille as u64).unwrap();
+            assert_eq!(e.len(), nombre, "{taille} octets");
+            assert_eq!(e[0], contenu[..bloc.min(taille)]);
+            assert_eq!(e[nombre - 1], contenu[taille.saturating_sub(bloc)..]);
+            if nombre == 3 {
+                let debut = taille / 2 - bloc / 2;
+                assert_eq!(e[1], contenu[debut..debut + bloc]);
+            }
+        }
     }
 
     #[test]
