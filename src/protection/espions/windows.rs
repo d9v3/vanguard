@@ -55,8 +55,11 @@ fn services_lus(
             r.programme(&nom, ou, false, ind);
             continue;
         };
-        let mut complet = service.debut.is_ok();
-        let demarre = service.debut.is_ok_and(|d| d <= 2);
+        // Sans valeur Start, la clé n'est pas un service démarrable. Son nom reste à comparer.
+        let (demarre, mut complet) = match service.debut {
+            Ok(d) => (d <= 2, true),
+            Err(e) => (false, e.kind() == std::io::ErrorKind::NotFound),
+        };
         let affiche = texte_facultatif(service.affiche, &mut complet);
         let image = texte_facultatif(service.image, &mut complet);
         lu |= complet;
@@ -254,6 +257,26 @@ mod tests {
         });
         assert_eq!(r.verifies, 1);
         assert_eq!(r.non_verifies, Vec::<String>::new());
+    }
+
+    #[test]
+    fn start_absent_ou_illisible() {
+        use std::io::ErrorKind::{InvalidData, NotFound, PermissionDenied};
+        for erreur in [NotFound, PermissionDenied, InvalidData] {
+            let mut r = Releve::default();
+            services_lus(&mut r, None, std::iter::once(Ok("rvlkl".into())), |_| {
+                Ok(Service {
+                    affiche: Err(NotFound.into()),
+                    image: Err(NotFound.into()),
+                    debut: Err(erreur.into()),
+                })
+            });
+            assert_eq!(r.programmes_vus, 1);
+            assert_eq!(r.trouvailles.len(), 1);
+            assert_eq!(r.trouvailles[0].niveau, crate::risk::Niveau::Moyen);
+            assert_eq!(r.verifies, usize::from(erreur == NotFound));
+            assert_eq!(r.non_verifies.len(), usize::from(erreur != NotFound));
+        }
     }
 
     #[test]
