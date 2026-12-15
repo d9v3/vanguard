@@ -171,9 +171,8 @@ fn limine_installe() -> bool {
     Path::new("/usr/share/limine").is_dir()
 }
 
-/// Ce qui tient la place d'un dossier non lu quand Limine est installé mais que sa configuration n'est à aucun
-/// emplacement connu, sans dossier fermé qui l'expliquerait (partition de démarrage non montée) : dit non vérifié
-/// (`libelle_non_lu`), jamais tu.
+/// Avis à part quand la configuration de Limine manque aux emplacements connus, sans dossier fermé qui
+/// l'expliquerait (partition de démarrage non montée). Ce nom ne désigne aucun chemin illisible.
 const LIMINE_INTROUVABLE: &str = "limine.conf";
 
 /// Ce qui est derrière les cibles (dossiers développés d'un niveau, sans leurs sous-dossiers), dans l'ordre : fichiers
@@ -247,10 +246,6 @@ fn relever_dossier(dossier: &Path, entrees: impl Iterator<Item = std::io::Result
 fn relever_fichier(p: &Path, (etat, illisibles): &mut Lecture) {
     let nom = sans_perte(p.as_os_str());
     if let Some(h) = empreinte(p) {
-        // Un lien cassé a encore une cible écrite à comparer, mais ne prouve aucune lecture de son contenu.
-        if h.starts_with("lien:") && std::fs::metadata(p).is_err() {
-            illisibles.push(nom.clone());
-        }
         etat.insert(nom, h);
     } else {
         illisibles.push(nom);
@@ -598,13 +593,16 @@ fn avec_les_cibles(etat: &Etat, cibles: &[PathBuf]) -> Etat {
 /// Ne jamais perdre une empreinte connue à cause d'un refus de lecture, même avec --accepter.
 /// Les fichiers déjà suivis par leurs métadonnées peuvent le rester.
 fn peut_enregistrer(reference: &Reference, (etat, illisibles): &Lecture) -> bool {
-    if etat.is_empty() || !illisibles.is_empty() {
+    if etat.is_empty() {
         return false;
     }
     match reference {
-        Reference::Valable(avant) | Reference::Adoptee(avant) => !etat
-            .iter()
-            .any(|(nom, h)| avant.get(nom).is_some_and(|a| lecture_perdue(a, h))),
+        Reference::Valable(avant) | Reference::Adoptee(avant) => {
+            !illisibles.iter().any(|p| couvre_une_entree(avant, p))
+                && !etat
+                    .iter()
+                    .any(|(nom, h)| avant.get(nom).is_some_and(|a| lecture_perdue(a, h)))
+        }
         Reference::Absente | Reference::Douteuse(..) => true,
     }
 }
@@ -695,6 +693,15 @@ fn comparer(reference: &Etat, actuel: &Etat) -> Ecarts {
     comparer_lecture(reference, actuel, &[])
 }
 
+/// Comparer les composantes décodées, même pour un nom hors UTF-8. D ne masque jamais D2.
+fn dessous(f: &str, p: &str) -> bool {
+    p != LIMINE_INTROUVABLE && chemin_de(f).starts_with(chemin_de(p))
+}
+
+fn couvre_une_entree(reference: &Etat, p: &str) -> bool {
+    reference.keys().any(|f| f != CLE_CIBLES && dessous(f, p))
+}
+
 fn comparer_lecture(reference: &Etat, actuel: &Etat, illisibles: &[String]) -> Ecarts {
     let mut e = Ecarts {
         reference_d_avant: !reference.contains_key(CLE_CIBLES),
@@ -723,10 +730,8 @@ fn comparer_lecture(reference: &Etat, actuel: &Etat, illisibles: &[String]) -> E
             e.modifies.push(f.clone());
         }
     }
-    // Comparer les composantes décodées, même pour un nom hors UTF-8. D ne masque jamais D2.
-    let dessous = |f: &str, p: &str| p != LIMINE_INTROUVABLE && chemin_de(f).starts_with(chemin_de(p));
     for p in illisibles {
-        if reference.keys().any(|f| f != CLE_CIBLES && dessous(f, p)) {
+        if couvre_une_entree(reference, p) {
             e.pertes.push(p.clone());
         }
     }
@@ -1431,7 +1436,7 @@ fn a_notifier(
     for f in e.pertes.iter().chain(&e.retours) {
         tous.insert(f.clone(), format!("methode:{}", etat_signale(actuel, f)));
     }
-    for f in illisibles {
+    for f in illisibles.iter().filter(|f| *f != LIMINE_INTROUVABLE) {
         tous.insert(f.clone(), "illisible".into());
     }
     let mut nouveaux: Vec<_> = tous
@@ -2118,10 +2123,16 @@ pub(crate) fn io_uring_coupe(t: &str) -> bool {
 /// « vanguard integrite » : crée la référence au premier passage, puis compare.
 pub fn verifier(accepter: bool) {
     titre(tr!("Intégrité des fichiers critiques", "Critical file integrity"));
-    verifier_releve(accepter, etat_actuel(), reference(), enregistrer);
+    verifier_releve(accepter, etat_actuel(), reference(), enregistrer, dire_le_non_lu);
 }
 
-fn verifier_releve(accepter: bool, lecture: Lecture, reference: Reference, ecrire: impl FnOnce(&Etat) -> bool) {
+fn verifier_releve(
+    accepter: bool,
+    lecture: Lecture,
+    reference: Reference,
+    ecrire: impl FnOnce(&Etat) -> bool,
+    signaler: impl FnOnce(&NonLus, bool),
+) {
     let enregistrable = peut_enregistrer(&reference, &lecture);
     let (actuel, illisibles) = lecture;
     let adoptee = matches!(reference, Reference::Adoptee(_));
@@ -2132,7 +2143,7 @@ fn verifier_releve(accepter: bool, lecture: Lecture, reference: Reference, ecrir
             "  ✖ Lecture incomplète ou vide. Aucune référence créée ni remplacée.",
             "  ✖ Incomplete or empty read. No reference created or replaced."
         );
-        dire_le_non_lu(&non_lus, limine);
+        signaler(&non_lus, limine);
         return;
     }
     match reference {
@@ -2169,7 +2180,7 @@ fn verifier_releve(accepter: bool, lecture: Lecture, reference: Reference, ecrir
                     );
                 }
             }
-            dire_le_non_lu(&non_lus, limine);
+            signaler(&non_lus, limine);
             if liens > 0 {
                 let signe = format!("  {}⚠{RESET} ", couleur(Niveau::Moyen));
                 afficher_aligne(&signe, &(phrase_liens_d_avant(liens) + "."), 4, "");
@@ -2190,7 +2201,7 @@ fn verifier_releve(accepter: bool, lecture: Lecture, reference: Reference, ecrir
                     "  Reference saved for {} critical files.",
                     actuel.len()
                 );
-                dire_le_non_lu(&non_lus, limine);
+                signaler(&non_lus, limine);
             } else {
                 trp!(
                     "  ✖ Référence impossible à enregistrer.",
@@ -4890,13 +4901,26 @@ mod tests {
         let cibles = [dossier];
         let (avant, erreurs) = relever(&cibles);
         assert!(erreurs.is_empty() && avant.len() == 1);
-        std::fs::remove_file(cible).unwrap();
+        std::fs::remove_file(&cible).unwrap();
         let (apres, trous) = relever(&cibles);
-        assert_eq!(trous, [lien.display().to_string()]);
+        assert!(trous.is_empty());
+        let nom = lien.display().to_string();
+        assert_eq!(apres[&nom], format!("lien:{}", cible.display()));
         let e = comparer_lecture(&avant, &apres, &trous);
         assert_eq!(e.pertes, trous);
+        assert_eq!(e.modifies, [nom.as_str()]);
         assert_eq!(e.supprimes, Vec::<String>::new());
-        assert!(!peut_enregistrer(&Reference::Valable(avant), &(apres, trous)));
+        let reference = Reference::Valable(avant);
+        let lecture = (apres, trous);
+        assert!(peut_enregistrer(&Reference::Absente, &lecture));
+        assert!(peut_enregistrer(&reference, &lecture));
+
+        // En boucle, la cible ne peut pas être examinée. Cette fois, la lecture est perdue.
+        std::os::unix::fs::symlink(&lien, &cible).unwrap();
+        let lecture = relever(&cibles);
+        assert_eq!(lecture.0[&nom], format!("meta:lien:{}", cible.display()));
+        assert!(!peut_enregistrer(&reference, &lecture));
+        assert!(!partie_non_lue(&lecture.0, &[]).est_vide());
     }
 
     #[test]
@@ -5013,6 +5037,78 @@ mod tests {
     }
 
     #[test]
+    fn dossier_ferme_sans_entree_de_reference() {
+        let etat: Etat = [("D2/service".into(), "b3:aa".into())].into();
+        let reference = avec_les_cibles(&etat, &[PathBuf::from("D"), PathBuf::from("D2")]);
+        let lecture = (etat, vec!["D".to_string()]);
+        for (accepter, r) in [
+            (false, Reference::Absente),
+            (true, Reference::Valable(reference.clone())),
+            (true, Reference::Adoptee(reference)),
+            (true, Reference::Douteuse("abîmée".into(), false)),
+        ] {
+            assert!(!peut_enregistrer(&r, &Lecture::default()));
+            let mut ecrit = false;
+            let mut dit = false;
+            verifier_releve(
+                accepter,
+                lecture.clone(),
+                r,
+                |lu| {
+                    assert_eq!(lu, &lecture.0);
+                    ecrit = true;
+                    true
+                },
+                |non_lus, limine| {
+                    assert!(!limine);
+                    assert!(
+                        non_lus
+                            .droits
+                            .iter()
+                            .chain(&non_lus.autres)
+                            .any(|d| d.starts_with("D ("))
+                    );
+                    dit = true;
+                },
+            );
+            assert!(ecrit && dit);
+        }
+        verifier_releve(
+            false,
+            lecture,
+            Reference::Douteuse("abîmée".into(), false),
+            |_| panic!("aucun accord"),
+            dire_le_non_lu,
+        );
+    }
+
+    #[test]
+    fn limine_reste_un_avis_sans_notification_de_fichier() {
+        let avant: Etat = [("service".into(), "b3:aa".into())].into();
+        let avis = vec![LIMINE_INTROUVABLE.to_string()];
+        let e = comparer_lecture(&avant, &avant, &avis);
+        assert!(e.vide() && reserves(&e, &avis).is_empty());
+        let (nouveaux, tous) = a_notifier(&e, &avant, &avis, &BTreeMap::new());
+        assert!(nouveaux.is_empty() && tous.is_empty());
+        let mut ecrit = false;
+        let mut dit = false;
+        verifier_releve(
+            true,
+            (avant.clone(), avis),
+            Reference::Valable(avant),
+            |_| {
+                ecrit = true;
+                true
+            },
+            |non_lus, limine| {
+                assert!(non_lus.est_vide());
+                dit = limine;
+            },
+        );
+        assert!(ecrit && dit);
+    }
+
+    #[test]
     fn erreur_apres_une_entree_conserve_la_reference() {
         let dossier = crate::essais::Jetable::nouveau("integrite-partielle");
         let p = dossier.join("a");
@@ -5034,11 +5130,27 @@ mod tests {
         assert_eq!(e.pertes, [dossier.display().to_string()]);
         assert_eq!(e.supprimes, Vec::<String>::new());
         assert!(!peut_enregistrer(&Reference::Valable(avant.clone()), &lecture));
-        assert!(!peut_enregistrer(&Reference::Absente, &lecture));
-        verifier_releve(true, lecture.clone(), Reference::Valable(avant.clone()), |_| {
-            panic!("ne rien remplacer")
-        });
-        verifier_releve(false, lecture.clone(), Reference::Absente, |_| panic!("ne rien créer"));
+        assert!(peut_enregistrer(&Reference::Absente, &lecture));
+        verifier_releve(
+            true,
+            lecture.clone(),
+            Reference::Valable(avant.clone()),
+            |_| panic!("ne rien remplacer"),
+            dire_le_non_lu,
+        );
+        let mut creee = false;
+        verifier_releve(
+            false,
+            lecture.clone(),
+            Reference::Absente,
+            |lu| {
+                assert_eq!(lu, &lecture.0);
+                creee = true;
+                true
+            },
+            dire_le_non_lu,
+        );
+        assert!(creee);
         let c = constat_releve(Reference::Valable(avant), || lecture);
         assert_eq!(c.probleme, Some(Niveau::Moyen));
         assert!(c.message.contains("incomplète"));
@@ -5054,10 +5166,16 @@ mod tests {
         assert!(peut_enregistrer(&reference, &(avant, vec![])));
         assert!(peut_enregistrer(&Reference::Absente, &(meta.clone(), vec![])));
         let mut appel = false;
-        verifier_releve(false, (meta, vec![]), Reference::Absente, |_| {
-            appel = true;
-            true
-        });
+        verifier_releve(
+            false,
+            (meta, vec![]),
+            Reference::Absente,
+            |_| {
+                appel = true;
+                true
+            },
+            dire_le_non_lu,
+        );
         assert!(appel);
     }
 
