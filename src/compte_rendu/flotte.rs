@@ -789,10 +789,39 @@ impl Voix {
             self.stats.pop_last();
         }
     }
+
+    /// Vérifier après la réunion des lots de la source et la limite de clés, tant qu'on sait
+    /// encore qui a déclaré quoi. Un écart sans comparaison ne peut emprunter celle d'une autre
+    /// voix. Les dénominateurs sont ceux des taux de `signaux`.
+    fn mesure_comptee(&self, cle: &str) -> bool {
+        let Some((genre, reste)) = cle.split_once('|') else {
+            return true;
+        };
+        let vue = |k: String| self.stats.get(&k).is_some_and(|n| *n > 0);
+        if genre == "instable" {
+            return vue(format!("regle|{reste}|vue"));
+        }
+        let Some((id, mesure)) = reste.rsplit_once('|') else {
+            return true;
+        };
+        let den = match (genre, mesure) {
+            ("regle", "non_verifies" | "hors_delai" | "frole") => "vue",
+            ("choix", "normales") => return vue(format!("regle|{id}|problemes")),
+            ("correction", "refusees") => "proposees",
+            ("correction", "echouees") => "appliquees",
+            ("correction", "revenues") => "reussies",
+            ("cache", "ecarts") => "comparees",
+            ("outil", "abandonnes") => "lances",
+            _ => return true,
+        };
+        vue(format!("{genre}|{id}|{den}"))
+    }
 }
 
 /// Les comptes d'un jour ou d'un groupe : sources distinctes, réseaux larges distincts, lots, installations
 /// distinctes, et pour chaque clé `[sources, réseaux larges, somme des maximums par source]`.
+/// Les maximums sont indépendants. Deux installations de la même source peuvent signaler l'une
+/// un résultat sain et l'autre un problème. Leur somme n'est donc pas le nombre d'observations.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Agregat {
@@ -818,6 +847,9 @@ impl Agregat {
             installations.extend(v.installations.iter().map(String::as_str));
             lots = lots.saturating_add(v.lots);
             for (k, n) in &v.stats {
+                if !v.mesure_comptee(k) {
+                    continue;
+                }
                 let e = par_cle.entry(k).or_default();
                 e.0 = e.0.saturating_add(1);
                 e.1.extend(v.larges.iter().map(String::as_str));
@@ -936,8 +968,8 @@ pub(crate) struct Comptes {
     /// Clés ou jours retirés pour tenir dans `ETAT_MAX`.
     pub(crate) elagues: u64,
     pub(crate) etats_illisibles: u64,
-    /// Un fichier de la fenêtre écarté : l'état n'est pas récrit cette nuit (il perdrait les jours de ce fichier, pour
-    /// de bon s'ils se figeaient avant qu'il redevienne lisible) ; la commande échoue pour que l'auteur le sache.
+    /// Relève incomplète ou état inaccessible : toute la nuit attend. Recalculer sur une partie
+    /// des voix ferait perdre des jours et pourrait créer ou masquer un signal.
     pub(crate) etat_retenu: bool,
     pub(crate) rejets: BTreeMap<Rejet, u64>,
     /// Les signaux tirés des états (A9) et les tickets écrits cette nuit ; 0 sans `--signaux`.
@@ -1002,7 +1034,8 @@ pub(crate) struct Demande<'a> {
     /// `veille/etat/flotte` ; sans lui (`envois`), rien n'est écrit.
     pub(crate) etat: Option<&'a Path>,
     pub(crate) aujourdhui: NaiveDate,
-    /// La borne de l'état d'une version (`ETAT_MAX` ; plus petite dans les essais).
+    /// La borne d'écriture d'une version. Les essais la réduisent pour provoquer l'élagage
+    /// d'un état existant, qui se relit toujours dans la limite de `ETAT_MAX`.
     pub(crate) etat_max: usize,
 }
 
@@ -1252,11 +1285,8 @@ impl Lecture<'_> {
     /// Les fichiers de la fenêtre, triés par jour.
     fn fichiers(&mut self) -> Result<BTreeMap<NaiveDate, PathBuf>, Echec> {
         let mut f = BTreeMap::new();
-        let lus = match std::fs::read_dir(self.d.dossier) {
-            Ok(l) => l,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(f),
-            Err(e) => return Err(Echec::io(LIRE, &e)),
-        };
+        // Une relève vide ne peut être constatée qu'après avoir ouvert et parcouru son dossier.
+        let lus = std::fs::read_dir(self.d.dossier).map_err(|e| Echec::io(LIRE, &e))?;
         let t = self.d.aujourdhui;
         for entree in lus {
             let entree = entree.map_err(|e| Echec::io(LIRE, &e))?;
@@ -1593,6 +1623,26 @@ fn version_du_fichier(nom: &std::ffi::OsStr) -> Option<Version> {
     nom.to_str()?.strip_suffix(".json").and_then(Version::new)
 }
 
+/// Un état vu dans le dossier. Un format lu et refusé reste écarté. Si le fichier disparaît
+/// ou si sa lecture échoue, on ne sait pas ce qu'il contenait : aucune réécriture cette nuit.
+fn etat_precedent<T>(
+    chemin: &Path,
+    max: u64,
+    lire: impl FnOnce(&[u8]) -> Option<T>,
+    comptes: &mut Comptes,
+) -> Option<T> {
+    let etat = if let Ok(Some(octets)) = lire_borne(chemin, max) {
+        lire(&octets)
+    } else {
+        comptes.etat_retenu = true;
+        None
+    };
+    if etat.is_none() {
+        comptes.etats_illisibles = comptes.etats_illisibles.saturating_add(1);
+    }
+    etat
+}
+
 /// Une nuit : lit la relève de la fenêtre et, avec un dossier d'état, écrit l'état de chaque version récente (les
 /// essais ; la commande passe par `executer_analyse`).
 #[cfg(test)]
@@ -1623,7 +1673,7 @@ pub(crate) fn executer_analyse(d: &Demande<'_>) -> Result<(Comptes, Option<Analy
     let Some(dossier) = d.etat else {
         return Ok((lu.comptes, None));
     };
-    if lu.comptes.fichiers_ignores > 0 {
+    if lu.comptes.fichiers_ignores > 0 || lu.comptes.illisibles > 0 {
         lu.comptes.etat_retenu = true;
         return Ok((lu.comptes, None));
     }
@@ -1631,35 +1681,39 @@ pub(crate) fn executer_analyse(d: &Demande<'_>) -> Result<(Comptes, Option<Analy
     std::fs::create_dir_all(dossier).map_err(|e| Echec::ecriture(LIRE, &e))?;
     let t = d.aujourdhui;
     let fige = |j: &Jour| date(j).is_some_and(|x| x < moins(t, FENETRE));
-    // Les versions à écrire : celles de la nuit et celles d'un état déjà là ; un état d'une mineure sortie part.
-    let mut versions: BTreeSet<Version> = neufs.keys().cloned().collect();
+    // Lire aussi le résumé avant le premier retrait ou remplacement, quel que soit l'ordre du dossier.
+    let mut versions: BTreeMap<_, _> = neufs.keys().cloned().map(|v| (v, None)).collect();
+    let mut sorties = Vec::new();
+    let mut resume = None;
     for entree in std::fs::read_dir(dossier).map_err(|e| Echec::io(LIRE, &e))? {
         let entree = entree.map_err(|e| Echec::io(LIRE, &e))?;
+        if entree.file_name() == "releve.json" {
+            resume = etat_precedent(&entree.path(), RELEVE_MAX, EtatReleve::lire, &mut lu.comptes);
+            continue;
+        }
         let Some(v) = version_du_fichier(&entree.file_name()) else {
             continue;
         };
         if d.references.recentes.contains(&mineure(&v)) {
-            versions.insert(v);
+            let ancien = etat_precedent(
+                &entree.path(),
+                u64::try_from(ETAT_MAX).unwrap_or(u64::MAX),
+                |o| EtatVersion::lire(o, &v),
+                &mut lu.comptes,
+            );
+            versions.insert(v, ancien);
         } else {
-            std::fs::remove_file(entree.path()).map_err(|e| Echec::ecriture(LIRE, &e))?;
+            sorties.push(entree.path());
         }
     }
-    for v in versions {
+    if lu.comptes.etat_retenu {
+        return Ok((lu.comptes, None));
+    }
+    for chemin in sorties {
+        std::fs::remove_file(chemin).map_err(|e| Echec::ecriture(LIRE, &e))?;
+    }
+    for (v, ancien) in versions {
         let chemin = dossier.join(format!("{}.json", v.as_str()));
-        let ancien = match lire_borne(&chemin, u64::try_from(d.etat_max).unwrap_or(u64::MAX)) {
-            Ok(Some(octets)) => {
-                let relu = EtatVersion::lire(&octets, &v);
-                if relu.is_none() {
-                    lu.comptes.etats_illisibles = lu.comptes.etats_illisibles.saturating_add(1);
-                }
-                relu
-            }
-            Ok(None) => None,
-            Err(_) => {
-                lu.comptes.etats_illisibles = lu.comptes.etats_illisibles.saturating_add(1);
-                None
-            }
-        };
         let mut jours: BTreeMap<Jour, JourFlotte> =
             ancien.map_or_default(|e| e.jours.into_iter().filter(|(j, _)| fige(j)).collect());
         if let Some(n) = neufs.get(&v) {
@@ -1683,7 +1737,7 @@ pub(crate) fn executer_analyse(d: &Demande<'_>) -> Result<(Comptes, Option<Analy
         ecrire(&chemin, &json(&etat)?)?;
         lu.comptes.versions = lu.comptes.versions.saturating_add(1);
     }
-    ecrire_releve(dossier, t, lu.releve, &mut lu.comptes)?;
+    ecrire_releve(dossier, t, lu.releve, resume)?;
     lu.p1.histoire_des_voix();
     let analyse = Analyse {
         aujourdhui: t,
@@ -1700,20 +1754,9 @@ fn ecrire_releve(
     dossier: &Path,
     t: NaiveDate,
     neufs: BTreeMap<Jour, ReleveJour>,
-    comptes: &mut Comptes,
+    ancien: Option<EtatReleve>,
 ) -> Result<(), Echec> {
     let chemin = dossier.join("releve.json");
-    let ancien = match lire_borne(&chemin, RELEVE_MAX) {
-        Ok(Some(o)) => EtatReleve::lire(&o).or_else(|| {
-            comptes.etats_illisibles = comptes.etats_illisibles.saturating_add(1);
-            None
-        }),
-        Ok(None) => None,
-        Err(_) => {
-            comptes.etats_illisibles = comptes.etats_illisibles.saturating_add(1);
-            None
-        }
-    };
     let mut fichiers: BTreeMap<Jour, ReleveJour> = ancien
         .map_or_default(|e| e.fichiers)
         .into_iter()
