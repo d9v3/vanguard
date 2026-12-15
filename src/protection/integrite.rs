@@ -435,8 +435,7 @@ fn sans_la_cible(empreinte: &str) -> &str {
 /// `liens_d_avant`) : « --accepter » le prend tel quel (cette référence ne disait pas ce qui était un lien) ; à retirer
 /// quand plus aucune référence d'avant la 0.109 ne sert.
 fn meme_empreinte(reference: &str, actuelle: &str, reference_d_avant: bool) -> bool {
-    let contenu =
-        reference.starts_with("b3:") || (reference.starts_with("meta:") && !reference.starts_with("meta:lien:"));
+    let contenu = reference.starts_with("b3:") || taille_et_date(reference);
     reference == actuelle
         || (reference_d_avant
             && contenu
@@ -479,6 +478,20 @@ fn genre_special(m: &std::fs::Metadata) -> &'static str {
 /// fichier ordinaire. Le reste (taille et date, fichier spécial) n'est pas lu en entier.
 fn lu_en_entier(empreinte: &str) -> bool {
     empreinte.starts_with("b3:") || empreinte.starts_with("lien:")
+}
+
+fn taille_et_date(h: &str) -> bool {
+    h.starts_with("meta:") && !h.starts_with("meta:lien:")
+}
+
+/// Un lien ou un fichier spécial a une forme observable, même sans contenu à hacher.
+fn lecture_perdue(avant: &str, apres: &str) -> bool {
+    avant.starts_with("b3:") && apres.starts_with("meta:")
+}
+
+/// Pour « meta:lien: », la cible écrite faisait déjà partie de la référence.
+fn lecture_retablie(avant: &str, apres: &str) -> bool {
+    taille_et_date(avant) && apres.starts_with("b3:")
 }
 
 type Etat = BTreeMap<String, String>;
@@ -591,7 +604,7 @@ fn peut_enregistrer(reference: &Reference, (etat, illisibles): &Lecture) -> bool
     match reference {
         Reference::Valable(avant) | Reference::Adoptee(avant) => !etat
             .iter()
-            .any(|(nom, h)| !h.starts_with("b3:") && avant.get(nom).is_some_and(|a| a.starts_with("b3:"))),
+            .any(|(nom, h)| avant.get(nom).is_some_and(|a| lecture_perdue(a, h))),
         Reference::Absente | Reference::Douteuse(..) => true,
     }
 }
@@ -695,11 +708,11 @@ fn comparer_lecture(reference: &Etat, actuel: &Etat, illisibles: &[String]) -> E
             e.ajoutes.push(f.clone());
             continue;
         };
-        if r.starts_with("b3:") && !h.starts_with("b3:") {
+        if lecture_perdue(r, h) {
             e.pertes.push(f.clone());
             continue;
         }
-        if h.starts_with("b3:") && r.starts_with("meta:") && !r.starts_with("meta:lien:") {
+        if lecture_retablie(r, h) {
             e.retours.push(f.clone());
             continue;
         }
@@ -2290,6 +2303,27 @@ fn evenement_fiable(e: notify::Result<notify::Event>) -> Option<notify::Event> {
     e.ok().filter(|e| !e.need_rescan())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum EnDirect {
+    Ignorer,
+    NonComparable,
+    Notifier(&'static str),
+}
+
+fn en_direct(reference: Option<&str>, actuel: Option<&str>, d_avant: bool, deja_vu: bool) -> EnDirect {
+    match (reference, actuel) {
+        (Some(r), Some(h)) if lecture_perdue(r, h) || lecture_retablie(r, h) => EnDirect::NonComparable,
+        (Some(r), Some(h)) if meme_empreinte(r, h, d_avant) => EnDirect::Ignorer,
+        (Some(_), Some(h)) if taille_et_date(h) => {
+            EnDirect::Notifier(tr!("taille ou date modifiée", "size or date changed"))
+        }
+        (None, Some(_)) if !deja_vu => EnDirect::Notifier(tr!("ajouté", "added")),
+        (_, Some(_)) => EnDirect::Notifier(tr!("modifié", "modified")),
+        (Some(_), None) => EnDirect::Notifier(tr!("supprimé", "removed")),
+        (None, None) => EnDirect::Ignorer,
+    }
+}
+
 /// « vanguard integrite --temps-reel » : surveille les fichiers critiques en direct jusqu'à Ctrl-C.
 pub fn temps_reel() {
     use notify::{RecursiveMode, Watcher};
@@ -2380,8 +2414,13 @@ pub fn temps_reel() {
                 continue;
             }
             let deja_vu = signale.insert(cle.clone(), maintenant.clone()).flatten().is_some();
-            let etat = match (reference.get(&cle), &maintenant) {
-                (Some(r), Some(h)) if r.starts_with("b3:") != h.starts_with("b3:") => {
+            let etat = match en_direct(
+                reference.get(&cle).map(String::as_str),
+                maintenant.as_deref(),
+                d_avant,
+                deja_vu,
+            ) {
+                EnDirect::NonComparable => {
                     trp!(
                         "  ✖ Contenu non comparable : {}",
                         "  ✖ Content cannot be compared: {}",
@@ -2389,13 +2428,8 @@ pub fn temps_reel() {
                     );
                     continue;
                 }
-                (Some(r), Some(h)) if meme_empreinte(r, h, d_avant) => continue,
-                (Some(_), Some(h)) if h.starts_with("meta:") => tr!("taille ou date modifiée", "size or date changed"),
-                (Some(_), Some(_)) => tr!("modifié", "modified"),
-                (None, Some(_)) if deja_vu => tr!("modifié", "modified"),
-                (None, Some(_)) => tr!("ajouté", "added"),
-                (Some(_), None) => tr!("supprimé", "removed"),
-                (None, None) => continue,
+                EnDirect::Ignorer => continue,
+                EnDirect::Notifier(etat) => etat,
             };
             let heure = chrono::Local::now().format("%H:%M:%S");
             let montre = affichable(&cle);
@@ -4722,6 +4756,63 @@ mod tests {
 
     fn message_dans(dossier: &Path, reference: &Etat, lecture: Lecture) -> Option<String> {
         signaler_dans(dossier, reference, lecture).map(|(_, texte)| texte)
+    }
+
+    #[test]
+    fn changement_de_forme_compare_et_notifie() {
+        for forme in ["lien:/dev/null", "special:tube"] {
+            for (avant, apres) in [("b3:aa", forme), (forme, "b3:aa")] {
+                let reference: Etat = [("service".into(), avant.into())].into();
+                let actuel: Etat = [("service".into(), apres.into())].into();
+                let e = comparer(&reference, &actuel);
+                assert_eq!(e.modifies, ["service"], "{avant} → {apres}");
+                assert!(e.pertes.is_empty() && e.retours.is_empty() && reserves(&e, &[]).is_empty());
+                let (nouveaux, tous) = a_notifier(&e, &actuel, &[], &BTreeMap::new());
+                assert_eq!(tous, actuel);
+                let (titre, texte) = a_dire_selon(nouveaux, &e, &tous).unwrap();
+                assert_eq!(
+                    titre,
+                    tr!(
+                        "Vanguard : fichiers critiques modifiés",
+                        "Vanguard: critical files changed"
+                    )
+                );
+                assert_eq!(texte, "service");
+                assert_eq!(
+                    en_direct(Some(avant), Some(apres), false, false),
+                    EnDirect::Notifier(tr!("modifié", "modified"))
+                );
+                assert!(peut_enregistrer(&Reference::Valable(reference), &(actuel, vec![])));
+            }
+        }
+    }
+
+    #[test]
+    fn lecture_perdue_et_retour_selon_la_cible() {
+        let contenu: Etat = [("service".into(), "b3:aa".into())].into();
+        for h in ["meta:12:1", "meta:lien:/cible"] {
+            let meta: Etat = [("service".into(), h.into())].into();
+            let perte = comparer(&contenu, &meta);
+            assert_eq!(perte.pertes, ["service"]);
+            assert!(perte.modifies.is_empty());
+            assert_eq!(en_direct(Some("b3:aa"), Some(h), false, false), EnDirect::NonComparable);
+            let retour = comparer(&meta, &contenu);
+            let direct = en_direct(Some(h), Some("b3:aa"), false, false);
+            if h == "meta:12:1" {
+                assert_eq!(retour.retours, ["service"]);
+                assert!(retour.vide());
+                assert_eq!(direct, EnDirect::NonComparable);
+            } else {
+                assert_eq!(retour.modifies, ["service"]);
+                assert!(retour.retours.is_empty());
+                assert_eq!(direct, EnDirect::Notifier(tr!("modifié", "modified")));
+            }
+            assert!(!peut_enregistrer(&Reference::Valable(contenu.clone()), &(meta, vec![])));
+        }
+        assert_eq!(
+            en_direct(Some("meta:lien:/a"), Some("meta:lien:/b"), false, false),
+            EnDirect::Notifier(tr!("modifié", "modified"))
+        );
     }
 
     #[test]

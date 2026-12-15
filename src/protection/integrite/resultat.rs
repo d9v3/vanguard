@@ -111,7 +111,7 @@ fn juger_selon(
     let liens = actuel.values().filter(|h| h.starts_with("meta:lien:")).count();
     let par_date: Vec<&String> = actuel
         .iter()
-        .filter(|(_, h)| !super::lu_en_entier(h) && !h.starts_with("special:") && !h.starts_with("meta:lien:"))
+        .filter(|(_, h)| super::taille_et_date(h))
         .map(|(f, _)| f)
         .collect();
     // « sans droits root » seulement pour ce que les droits refusent (`super::refus_ici`), jamais sous root.
