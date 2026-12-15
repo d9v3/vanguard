@@ -410,6 +410,13 @@ fn chaque_refus_est_compte_et_rien_d_hostile_n_est_ecrit() {
     assert_eq!(c.illisibles, illisibles.len() as u64);
     assert_eq!(c.relais_refus, 5);
     assert_eq!(c.lots, tous.len() as u64);
+    assert!(c.etat_retenu && !b.etat.exists());
+    // Une relève complète avec tous les lots hostiles permet de vérifier ce qui s'écrit.
+    b.poser(T, &lignes[..1]);
+    let complet = b.nuit();
+    assert!(!complet.etat_retenu);
+    assert_eq!((complet.illisibles, complet.acceptes), (0, c.acceptes));
+    assert_eq!(complet.rejets, c.rejets);
     let ecrit_tout = b.tout_ecrit();
     let faux = ["gh", "p_", "FAUXjetonInventePourLesEssais0123"].concat();
     for marque in [
@@ -449,6 +456,179 @@ fn envois_n_ecrit_rien() {
     let c = b.nuit_max(&refs(), false, ETAT_MAX);
     assert_eq!((c.acceptes, c.votes, c.versions), (1, 1, 0));
     assert!(!b.etat.exists());
+}
+
+#[test]
+fn les_maximums_de_deux_installations_ne_forment_pas_une_partition() {
+    let mut v = Voix::default();
+    for (installation, mesure) in [("a", "sains"), ("b", "problemes")] {
+        v.ajouter(
+            &large(),
+            Some(installation),
+            &[
+                ("regle|R|vue".into(), 1),
+                ("regle|R|n".into(), 1),
+                (format!("regle|R|{mesure}"), 1),
+            ]
+            .into(),
+        );
+    }
+    let a = Agregat::de(&[(r1(), v)].into());
+    assert_eq!((a.sources, a.installations), (1, 2));
+    for cle in ["n", "sains", "problemes"] {
+        assert_eq!(a.stats[&format!("regle|R|{cle}")], [1, 1, 1]);
+    }
+}
+
+#[test]
+fn un_numerateur_sans_denominateur_dans_la_meme_voix_ne_fait_pas_un_taux() {
+    for (num, den) in [
+        ("cache|R|ecarts", "cache|R|comparees"),
+        ("regle|R|non_verifies", "regle|R|vue"),
+        ("regle|R|hors_delai", "regle|R|vue"),
+        ("regle|R|frole", "regle|R|vue"),
+        ("instable|R", "regle|R|vue"),
+        ("choix|R|normales", "regle|R|problemes"),
+        ("correction|R|refusees", "correction|R|proposees"),
+        ("correction|R|echouees", "correction|R|appliquees"),
+        ("correction|R|revenues", "correction|R|reussies"),
+        ("outil|bilan|menu|abandonnes", "outil|bilan|menu|lances"),
+    ] {
+        let mut voix = BTreeMap::<String, Voix>::new();
+        for i in 0..5 {
+            voix.entry(src(i))
+                .or_default()
+                .ajouter(&src(i), None, &[(num.into(), 1)].into());
+        }
+        voix.entry(src(5))
+            .or_default()
+            .ajouter(&src(5), None, &[(den.into(), 1)].into());
+        let a = Agregat::de(&voix);
+        assert_eq!(a.stats[den][0], 1);
+        assert!(!a.stats.contains_key(num), "{num} sans {den}");
+        // Un autre lot de la même voix peut apporter le dénominateur. Une seule voix compte.
+        voix.entry(src(0))
+            .or_default()
+            .ajouter(&src(0), None, &[(den.into(), 1)].into());
+        let a = Agregat::de(&voix);
+        assert_eq!(a.stats[num], [1, 1, 1]);
+        assert_eq!(a.stats[den], [2, 2, 2]);
+    }
+}
+
+#[test]
+fn une_releve_absente_ne_vaut_pas_une_releve_vide() {
+    let b = premiere_nuit();
+    let avant = etats(&b);
+    let autre = b.envois.with_extension("pause");
+    std::fs::rename(&b.envois, &autre).unwrap();
+    let r = seconde_nuit(&b);
+    assert!(r.is_err(), "le dossier de relève manque");
+    assert_eq!(etats(&b), avant);
+    // Un dossier effectivement parcouru et vide permet le recalcul normal.
+    std::fs::create_dir(&b.envois).unwrap();
+    let (c, analyse) = seconde_nuit(&b).unwrap();
+    assert!(!c.etat_retenu && analyse.is_some());
+    assert!(!b.etat.join("0.89.1.json").exists());
+}
+
+fn premiere_nuit() -> Banc {
+    let b = Banc::new();
+    let hier = "2026-11-01";
+    b.poser(hier, &[reponse(&[(hier, r1(), large(), ecrit(&complet()))], "[]")]);
+    let c = executer(&Demande {
+        dossier: &b.envois,
+        references: &refs(),
+        etat: Some(&b.etat),
+        aujourdhui: j(hier),
+        etat_max: ETAT_MAX,
+    })
+    .unwrap();
+    assert_eq!((c.votes, c.versions), (1, 1));
+    assert_eq!(etats(&b).len(), 2);
+    b
+}
+
+fn etats(b: &Banc) -> BTreeMap<std::ffi::OsString, Vec<u8>> {
+    std::fs::read_dir(&b.etat)
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            (e.file_name(), std::fs::read(e.path()).unwrap())
+        })
+        .collect()
+}
+
+fn seconde_nuit(b: &Banc) -> Result<(Comptes, Option<Analyse>), Echec> {
+    executer_analyse(&Demande {
+        dossier: &b.envois,
+        references: &refs(),
+        etat: Some(&b.etat),
+        aujourdhui: j(T),
+        etat_max: ETAT_MAX,
+    })
+}
+
+#[test]
+fn une_seule_ligne_illisible_garde_la_nuit_precedente() {
+    let b = premiere_nuit();
+    let avant = etats(&b);
+    let valide = std::fs::read(b.envois.join("2026-11-01.jsonl")).unwrap();
+    b.poser("2026-11-01", &["{".into()]);
+    for seconde in [false, true] {
+        if seconde {
+            b.poser(T, &[reponse(&[(T, r1(), large(), ecrit(&complet()))], "[]")]);
+        }
+        let (c, analyse) = seconde_nuit(&b).unwrap();
+        assert_eq!((c.illisibles, c.versions, c.votes), (1, 0, u64::from(seconde)));
+        assert!(c.etat_retenu && analyse.is_none());
+        assert_eq!(etats(&b), avant);
+    }
+    std::fs::write(b.envois.join("2026-11-01.jsonl"), valide).unwrap();
+    let (c, analyse) = seconde_nuit(&b).unwrap();
+    assert!(!c.etat_retenu && analyse.is_some());
+    assert_eq!((c.votes, c.versions), (2, 1));
+    assert_eq!(b.etat("0.89.1").jours.len(), 2);
+}
+
+fn lecture_impossible(nom: &str, taille: usize) {
+    let b = premiere_nuit();
+    let mut etat = b.etat("0.89.1");
+    let fige = Jour::new("2026-09-01").unwrap();
+    let jour = etat.jours[&Jour::new("2026-11-01").unwrap()].clone();
+    etat.jours.insert(fige.clone(), jour.clone());
+    std::fs::write(b.etat.join("0.89.1.json"), json(&etat).unwrap()).unwrap();
+    let chemin = b.etat.join(nom);
+    // Le JSON reste valide, la limite de lecture est franchie sans bloquer une réécriture.
+    let valide = std::fs::read(&chemin).unwrap();
+    let mut etendu = valide.clone();
+    etendu.resize(taille.saturating_add(1), b' ');
+    std::fs::write(&chemin, &etendu).unwrap();
+    assert!(lire_borne(&chemin, u64::try_from(taille).unwrap()).is_err());
+    // Même la sortie d'une ancienne version doit attendre la lecture des états de la nuit.
+    std::fs::write(b.etat.join("0.86.0.json"), b"sortie").unwrap();
+    b.poser(T, &[reponse(&[(T, r1(), large(), ecrit(&complet()))], "[]")]);
+    let avant = etats(&b);
+    let (c, analyse) = seconde_nuit(&b).unwrap();
+    assert_eq!((c.etats_illisibles, c.versions), (1, 0));
+    assert!(c.etat_retenu && analyse.is_none());
+    assert!(etats(&b) == avant, "un fichier a été retiré ou réécrit");
+    std::fs::write(&chemin, valide).unwrap();
+    let (c, analyse) = seconde_nuit(&b).unwrap();
+    assert!(!c.etat_retenu && analyse.is_some());
+    assert_eq!((c.votes, c.versions), (2, 1));
+    assert!(!b.etat.join("0.86.0.json").exists());
+    assert_eq!(b.etat("0.89.1").jours[&fige], jour);
+}
+
+#[test]
+fn un_etat_de_version_inaccessible_empeche_toute_reecriture() {
+    lecture_impossible("0.89.1.json", ETAT_MAX);
+}
+
+#[test]
+fn un_resume_inaccessible_empeche_toute_reecriture() {
+    lecture_impossible("releve.json", usize::try_from(RELEVE_MAX).unwrap());
 }
 
 #[test]
@@ -616,6 +796,7 @@ fn etat_borne_et_elague() {
     assert_eq!((entier.acceptes, entier.elagues), (36, 0), "{entier:?}");
     let max = 6000;
     let c = b.nuit_max(&refs(), true, max);
+    assert_eq!((c.etats_illisibles, c.versions), (0, 1));
     assert!(c.elagues > 0, "{c:?}");
     let taille = std::fs::metadata(b.etat.join("0.89.1.json")).unwrap().len();
     assert!(taille <= max as u64, "{taille}");
@@ -693,7 +874,8 @@ fn nuit_de(fichiers: &[(&str, Vec<String>)]) -> (Vec<u8>, Comptes) {
         b.poser(jour, lignes);
     }
     let c = b.nuit();
-    let etat = std::fs::read(b.etat.join("0.89.1.json")).unwrap_or_default();
+    assert!(c.votes > 0, "une relève non vide doit donner au moins une voix");
+    let etat = std::fs::read(b.etat.join("0.89.1.json")).unwrap();
     (etat, c)
 }
 
