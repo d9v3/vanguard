@@ -490,21 +490,42 @@ fn executer_avec(
     let date = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
     // Valeurs d'avant notées avant de toucher à quoi que ce soit : la plus ancienne reste, pour revenir à l'état
     // d'origine même après plusieurs passages.
+    let mut nouvelles = Vec::new();
     for r in a_faire {
         // Une protection n'a pas de note : elle ne se défait pas, seule sa marque est retenue une fois posée.
-        if systeme::reglage_protege(&r.id) {
+        if systeme::reglage_protege(&r.id) || note_admise(r, h).is_some() {
             continue;
         }
-        // Une note refusée (forme inattendue) ne garde pas sa place : celle de maintenant la remplace.
-        if note_admise(r, h).is_none() {
-            h.reglages.remove(r.id.as_ref());
-        }
-        h.reglages.entry(r.id.to_string()).or_insert_with(|| Avant {
-            date: date.clone(),
-            valeurs: r.changements.iter().map(systeme::Changement::lire_pour_noter).collect(),
-            ..Avant::default()
-        });
+        #[cfg(windows)]
+        let Some(valeurs) = r
+            .changements
+            .iter()
+            .map(systeme::Changement::relever)
+            .collect::<Option<Vec<_>>>()
+        else {
+            tre!(
+                "Valeur d'avant illisible ou impossible à remettre. Aucun réglage appliqué.",
+                "Previous value unreadable or impossible to restore. No settings applied."
+            );
+            return (
+                vec![false; a_faire.len()],
+                vec![false; a_annuler.len()],
+                vec![false; en_plus.len()],
+            );
+        };
+        #[cfg(not(windows))]
+        let valeurs = r.changements.iter().map(systeme::Changement::lire_pour_noter).collect();
+        nouvelles.push((
+            r.id.to_string(),
+            Avant {
+                date: date.clone(),
+                valeurs,
+                ..Avant::default()
+            },
+        ));
     }
+    // Une lecture refusée en fin de liste ne laisse aucune note du début.
+    h.reglages.extend(nouvelles);
     // Jamais une protection défaite, même demandée : seule une valeur notée se remet, et une protection n'en a pas.
     // Elle compte comme non remise, à sa place dans ce que l'appelant a demandé.
     let demandes = a_annuler;

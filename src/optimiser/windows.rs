@@ -3,6 +3,7 @@
 //! la fenêtre administrateur s'ouvre sous un autre compte ; le reste (HKLM, stratégies, services) passe par une seule
 //! fenêtre administrateur, après un point de restauration.
 
+use std::fmt::Write;
 use std::process::Command;
 
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, REG_BINARY};
@@ -48,7 +49,7 @@ pub enum Changement {
         cible: Val,
         defaut: Option<Val>,
     },
-    /// Clé du compte créée avec une valeur par défaut vide (présente = fait) ; `retirer`, la clé enlevée pour annuler.
+    /// Menu classique. La note distingue le parent, la sous-clé et la valeur par défaut absents.
     Cle {
         chemin: &'static str,
         retirer: &'static str,
@@ -203,14 +204,145 @@ fn ruche(machine: bool) -> RegKey {
     RegKey::predef(if machine { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER })
 }
 
-fn lire_valeur(racine: Racine, chemin: &str, nom: &str) -> Valeur {
-    let cle = ruche(racine == Racine::Hklm)
-        .open_subkey_with_flags(chemin, KEY_READ)
-        .ok()?;
-    if let Ok(d) = cle.get_value::<u32, _>(nom) {
-        return Some(format!("dword:{d}"));
+/// Seule une absence constatée permet d'utiliser la valeur par défaut.
+fn ou_absent<T>(lecture: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    match lecture {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
-    cle.get_value::<String, _>(nom).ok().map(|t| format!("sz:{t}"))
+}
+
+fn brute(machine: bool, chemin: &str, nom: &str) -> std::io::Result<RegValue<'static>> {
+    ruche(machine)
+        .open_subkey_with_flags(chemin, KEY_QUERY_VALUE)?
+        .get_raw_value(nom)
+}
+
+/// Un réglage ne sait remettre que REG_DWORD et REG_SZ, à l'octet près.
+fn lire_valeur(racine: Racine, chemin: &str, nom: &str) -> std::io::Result<Valeur> {
+    use winreg::types::{FromRegValue, ToRegValue};
+    let Some(v) = ou_absent(brute(racine == Racine::Hklm, chemin, nom))? else {
+        return Ok(None);
+    };
+    match v.vtype {
+        winreg::enums::REG_DWORD => Ok(Some(format!("dword:{}", u32::from_reg_value(&v)?))),
+        winreg::enums::REG_SZ => {
+            let t = String::from_reg_value(&v)?;
+            if t.to_reg_value() == v {
+                return Ok(Some(format!("sz:{t}")));
+            }
+            Err(std::io::ErrorKind::InvalidData.into())
+        }
+        _ => Err(std::io::ErrorKind::InvalidData.into()),
+    }
+}
+
+/// Vide dans la note signifie « absent ». Ne jamais convertir un autre type en REG_BINARY.
+fn approbation(lecture: std::io::Result<RegValue<'_>>) -> std::io::Result<String> {
+    match ou_absent(lecture)? {
+        None => Ok(String::new()),
+        Some(v) if v.vtype == REG_BINARY && (1..=32).contains(&v.bytes.len()) => Ok(hex(&v.bytes)),
+        Some(_) => Err(std::io::ErrorKind::InvalidData.into()),
+    }
+}
+
+fn lancement(machine: bool, liste: &str, nom: &str) -> std::io::Result<String> {
+    approbation(brute(machine, &format!(r"{APPROUVES}\{liste}"), nom))
+}
+
+fn entree_lue<T>(lecture: std::io::Result<T>, chemin: &str, manques: &mut Vec<String>) -> Option<T> {
+    match lecture {
+        Ok(v) => Some(v),
+        Err(e) => {
+            manques.push(trf!(
+                "entrée illisible dans {chemin} ({e})",
+                "unreadable entry in {chemin} ({e})"
+            ));
+            None
+        }
+    }
+}
+
+/// La clé IPv6 peut manquer. Sur la carte IPv4, seule la valeur peut manquer.
+fn serveurs_dns(carte: &str, pile: &str) -> Option<String> {
+    let chemin = format!(r"SYSTEM\CurrentControlSet\Services\{pile}\Parameters\Interfaces\{carte}");
+    let Some(cle) = ou_absent(ruche(true).open_subkey_with_flags(chemin, KEY_QUERY_VALUE)).ok()? else {
+        return (pile == "Tcpip6").then(String::new);
+    };
+    dns_lu(cle.get_raw_value("NameServer"))
+}
+
+fn dns_lu(lecture: std::io::Result<RegValue<'_>>) -> Option<String> {
+    use winreg::types::FromRegValue;
+    match ou_absent(lecture).ok()? {
+        None => Some(String::new()),
+        Some(v) if v.vtype == winreg::enums::REG_SZ => Some(liste_dns(&String::from_reg_value(&v).ok()?)),
+        Some(_) => None,
+    }
+}
+
+/// La note dit quelles clés existaient déjà. Un autre contenu que la chaîne vide
+/// de Vanguard ne peut ni être écrasé, ni être retiré au retour.
+fn etat_menu(chemin: &str, parent: &str) -> Option<&'static str> {
+    use winreg::types::ToRegValue;
+    let hkcu = ruche(false);
+    let Some(cle) = ou_absent(hkcu.open_subkey(chemin)).ok()? else {
+        return Some(if ou_absent(hkcu.open_subkey(parent)).ok()?.is_some() {
+            "sans-cle"
+        } else {
+            "sans-parent"
+        });
+    };
+    match ou_absent(cle.get_raw_value("")).ok()? {
+        None => Some("sans-valeur"),
+        Some(v) => (v == "".to_reg_value()).then_some("cle"),
+    }
+}
+
+fn retirer_si_vide(hkcu: &RegKey, chemin: &str) -> std::io::Result<()> {
+    if let Some(cle) = ou_absent(hkcu.open_subkey(chemin))? {
+        let info = cle.query_info()?;
+        if info.values == 0 && info.sub_keys == 0 {
+            // Jamais récursif, même si une autre sous-clé apparaît après le contrôle.
+            ou_absent(hkcu.delete_subkey(chemin))?;
+        }
+    }
+    Ok(())
+}
+
+fn ecrire_menu(chemin: &str, parent: &str, voulu: Option<&str>) -> bool {
+    use winreg::types::ToRegValue;
+    let hkcu = ruche(false);
+    let Some(actuel) = etat_menu(chemin, parent) else {
+        return false;
+    };
+    match voulu {
+        Some("cle") => {
+            actuel == "cle"
+                || hkcu.create_subkey(chemin).is_ok_and(|(k, _)| {
+                    ou_absent(k.get_raw_value("")).is_ok_and(|v| v.is_none()) && k.set_value("", &"").is_ok()
+                })
+        }
+        Some(avant @ ("sans-parent" | "sans-cle" | "sans-valeur")) => {
+            if actuel != "cle" {
+                return true;
+            }
+            // Même clé pour la dernière lecture et le retrait. Raccourci : le registre
+            // ne compare pas et ne retire pas en un seul appel. Revoir si l'API le permet.
+            let Ok(cle) = hkcu.open_subkey_with_flags(chemin, KEY_SET_VALUE | KEY_QUERY_VALUE) else {
+                return false;
+            };
+            if !cle.get_raw_value("").is_ok_and(|v| v == "".to_reg_value()) || cle.delete_value("").is_err() {
+                return false;
+            }
+            drop(cle);
+            (avant == "sans-valeur" || retirer_si_vide(&hkcu, chemin).is_ok())
+                && (avant != "sans-parent" || retirer_si_vide(&hkcu, parent).is_ok())
+        }
+        // Une ancienne note sans provenance ne prouve pas que la valeur appartient à Vanguard.
+        _ => false,
+    }
 }
 
 /// Valeur codée (« dword:0 », « sz:texte ») : le nombre ou le texte.
@@ -237,8 +369,11 @@ fn demarrage(n: u32) -> Option<&'static str> {
 
 /// Retire une valeur du compte. Déjà absente : rien à faire, c'est réussi.
 fn retirer_valeur(hkcu: &RegKey, chemin: &str, nom: &str) -> bool {
-    hkcu.open_subkey_with_flags(chemin, KEY_SET_VALUE | KEY_QUERY_VALUE)
-        .map_or(true, |k| k.delete_value(nom).is_ok() || k.get_raw_value(nom).is_err())
+    ou_absent(
+        hkcu.open_subkey_with_flags(chemin, KEY_SET_VALUE)
+            .and_then(|k| k.delete_value(nom)),
+    )
+    .is_ok()
 }
 
 fn chemin_lisible(racine: Racine, chemin: &str) -> String {
@@ -246,67 +381,39 @@ fn chemin_lisible(racine: Racine, chemin: &str) -> String {
 }
 
 impl Changement {
-    /// La valeur d'avant que note une correction : sous Windows, toujours relue (`lire`).
-    pub fn lire_pour_noter(&self) -> Valeur {
-        self.lire()
+    pub fn lire(&self) -> Valeur {
+        self.relever().flatten()
     }
 
-    pub fn lire(&self) -> Valeur {
-        match self {
+    /// None : lecture impossible ou type qu'on ne saurait remettre. Some(None) :
+    /// valeur du registre réellement absente, à retirer pour annuler.
+    pub fn relever(&self) -> Option<Valeur> {
+        let v = match self {
             Changement::Registre {
                 racine, chemin, nom, ..
-            } => lire_valeur(*racine, chemin, nom),
-            Changement::Cle { chemin, .. } => RegKey::predef(HKEY_CURRENT_USER)
-                .open_subkey_with_flags(chemin, KEY_READ)
-                .ok()
-                .map(|_| "cle".to_string()),
-            Changement::Service { nom, .. } => lire_valeur(
-                Racine::Hklm,
-                &format!(r"SYSTEM\CurrentControlSet\Services\{nom}"),
-                "Start",
-            )
-            .map(|v| v.replace("dword:", "start:")),
-            Changement::Dns { carte, .. } => {
-                let serveurs = |pile: &str| {
-                    let cle = RegKey::predef(HKEY_LOCAL_MACHINE)
-                        .open_subkey_with_flags(
-                            format!(r"SYSTEM\CurrentControlSet\Services\{pile}\Parameters\Interfaces\{carte}"),
-                            KEY_READ,
-                        )
-                        .ok()?;
-                    Some(liste_dns(&cle.get_value::<String, _>("NameServer").unwrap_or_default()))
-                };
-                // Une carte sans IPv6 peut ne pas avoir de clé IPv6 : aucun serveur.
-                Some(format!(
-                    "{carte}\n{}|{}",
-                    serveurs("Tcpip")?,
-                    serveurs("Tcpip6").unwrap_or_default()
-                ))
+            } => lire_valeur(*racine, chemin, nom).ok()?,
+            Changement::Cle { chemin, retirer } => Some(etat_menu(chemin, retirer)?.to_string()),
+            Changement::Service { nom, .. } => {
+                let start = lire_valeur(
+                    Racine::Hklm,
+                    &format!(r"SYSTEM\CurrentControlSet\Services\{nom}"),
+                    "Start",
+                )
+                .ok()??;
+                Some(format!("start:{}", start.strip_prefix("dword:")?))
             }
+            Changement::Dns { carte, .. } => Some(format!(
+                "{carte}\n{}|{}",
+                serveurs_dns(carte, "Tcpip")?,
+                serveurs_dns(carte, "Tcpip6")?
+            )),
             Changement::Demarrage {
                 machine, liste, nom, ..
-            } => {
-                // Clé ou valeur absente : le programme est activé, comme Windows le compte.
-                let valeur = ruche(*machine)
-                    .open_subkey_with_flags(format!(r"{APPROUVES}\{liste}"), KEY_READ)
-                    .ok()
-                    .and_then(|k| k.get_raw_value(nom).ok());
-                Some(valeur.map_or_else(String::new, |v| hex(&v.bytes)))
-            }
-            Changement::Defender { pref, .. } => defender::etat().valeur(*pref),
-            Changement::Alimentation => alimentation_lue(),
-        }
-    }
-
-    /// La valeur d'avant, relevée avant une correction ou un réglage pour jouer : `None` si elle ne se lit pas. Un
-    /// service ou un mode d'alimentation se lit toujours ; une valeur du registre absente est une valeur (retirée
-    /// pour annuler).
-    pub fn relever(&self) -> Option<Valeur> {
-        let v = self.lire();
-        match self {
-            Changement::Service { .. } | Changement::Alimentation if v.is_none() => None,
-            _ => Some(v),
-        }
+            } => Some(lancement(*machine, liste, nom).ok()?),
+            Changement::Defender { pref, .. } => return Some(defender::etat().valeur(*pref)),
+            Changement::Alimentation => Some(alimentation_lue()?),
+        };
+        self.valeur_admise(v.as_deref()).then_some(v)
     }
 
     /// Le changement que désigne un geste noté (`annulables::Geste`), s'il vise une cible de la liste fermée : un
@@ -435,12 +542,9 @@ impl Changement {
         })
     }
 
-    /// L'entrée de démarrage visée se lit-elle aujourd'hui ? Sous Windows, oui : remettre ne réécrit que sa valeur
-    /// de StartupApproved (quelques octets), jamais l'entrée elle-même (le D-1 de Linux, une entrée trop grosse
-    /// écrasée, n'a pas d'équivalent).
-    #[allow(clippy::unused_self)] // même signature que sous Linux, où l'entrée compte
+    /// Ne pas remettre une valeur de démarrage par-dessus un état illisible.
     pub fn entree_lisible(&self) -> bool {
-        true
+        !matches!(self, Changement::Demarrage { .. }) || self.relever().is_some()
     }
 
     /// Vanguard peut-il écrire l'entrée visée ? Sous Windows, oui : le jugement des dossiers est celui de Linux
@@ -489,11 +593,12 @@ impl Changement {
                 }
                 _ => false,
             },
-            Changement::Cle { .. } => v.is_none_or(|v| v == "cle"),
-            Changement::Service { .. } => v.is_none_or(|v| {
+            Changement::Cle { .. } => matches!(v, Some("cle" | "sans-parent" | "sans-cle" | "sans-valeur")),
+            Changement::Service { .. } => v.is_some_and(|v| {
                 v.strip_prefix("start:")
                     .and_then(|n| n.parse::<u32>().ok())
-                    .is_some_and(|n| n <= 4)
+                    .and_then(demarrage)
+                    .is_some()
             }),
             Changement::Dns { carte, .. } => v.is_some_and(|v| {
                 v.split_once('\n').is_some_and(|(id, reste)| {
@@ -558,9 +663,17 @@ impl Changement {
                     None => trf!("{ou} : retirée", "{ou}: removed"),
                 }
             }
-            Changement::Cle { chemin, retirer } => match v {
-                Some(_) => trf!("HKCU\\{chemin} : créée", "HKCU\\{chemin}: created"),
-                None => trf!("HKCU\\{retirer} : retirée", "HKCU\\{retirer}: removed"),
+            Changement::Cle { chemin, .. } => match v {
+                Some("cle") => trf!(
+                    "HKCU\\{chemin} : valeur vide créée",
+                    "HKCU\\{chemin}: empty value created"
+                ),
+                Some(_) => trf!("HKCU\\{chemin} : valeur retirée", "HKCU\\{chemin}: value removed"),
+                None => tr!(
+                    "Ancienne note sans origine vérifiable, retrait refusé.",
+                    "Earlier note with no verifiable origin, removal refused."
+                )
+                .to_string(),
             },
             Changement::Service { nom, .. } => {
                 let mode = v
@@ -610,7 +723,7 @@ impl Changement {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         match self {
             Changement::Registre { chemin, nom, .. } => match v.and_then(decoder) {
-                None => retirer_valeur(&hkcu, chemin, nom),
+                None => v.is_none() && retirer_valeur(&hkcu, chemin, nom),
                 Some(lue) => {
                     let Ok((k, _)) = hkcu.create_subkey(chemin) else {
                         return false;
@@ -621,12 +734,7 @@ impl Changement {
                     }
                 }
             },
-            Changement::Cle { chemin, retirer } => match v {
-                Some(_) => hkcu
-                    .create_subkey(chemin)
-                    .is_ok_and(|(k, _)| k.set_value("", &String::new()).is_ok()),
-                None => hkcu.delete_subkey_all(retirer).is_ok() || hkcu.open_subkey(retirer).is_err(),
-            },
+            Changement::Cle { chemin, retirer } => ecrire_menu(chemin, retirer, v),
             // Les octets d'avant remis tels quels ; vide : la valeur retirée (le programme se lance).
             Changement::Demarrage {
                 machine: false,
@@ -788,17 +896,6 @@ pub fn releve_demarrage() -> (Vec<Programme>, Vec<String>, bool) {
     const RUN32: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run";
     // Une seule heure pour tout l'écran : la valeur écrite pour désactiver, comme le Gestionnaire des tâches.
     let desactivee = valeur_desactivee(std::time::SystemTime::now());
-    // Les états notés par Windows, nom en minuscules (le registre ne distingue pas la casse) → octets.
-    let etats = |machine: bool, liste: &str| -> std::collections::HashMap<String, String> {
-        ruche(machine)
-            .open_subkey_with_flags(format!(r"{APPROUVES}\{liste}"), KEY_READ)
-            .map_or_default(|k| {
-                k.enum_values()
-                    .flatten()
-                    .map(|(n, v)| (n.to_lowercase(), hex(&v.bytes)))
-                    .collect()
-            })
-    };
     let mut l = Vec::new();
     let mut manques = Vec::new();
     let mut lu = false;
@@ -821,11 +918,24 @@ pub fn releve_demarrage() -> (Vec<Programme>, Vec<String>, bool) {
             }
         };
         lu = true;
-        let notes = etats(machine, liste);
-        for (nom, valeur) in cle.enum_values().flatten() {
+        for entree in cle.enum_values() {
+            let Some((nom, valeur)) = entree_lue(entree, chemin, &mut manques) else {
+                continue;
+            };
+            let Some(etat) = entree_lue(lancement(machine, liste, &nom), liste, &mut manques) else {
+                continue;
+            };
+            let mut commande = String::new();
+            if write!(commande, "{valeur}").is_err() {
+                manques.push(trf!(
+                    "commande illisible dans {chemin}",
+                    "unreadable command in {chemin}"
+                ));
+                continue;
+            }
             l.push(Programme {
-                actif: !notes.get(&nom.to_lowercase()).is_some_and(|h| desactive_windows(h)),
-                commande: valeur.to_string(),
+                actif: !desactive_windows(&etat),
+                commande,
                 machine,
                 bureau: false,
                 changement: Changement::Demarrage {
@@ -851,7 +961,6 @@ pub fn releve_demarrage() -> (Vec<Programme>, Vec<String>, bool) {
             ));
             continue;
         };
-        let notes = etats(machine, "StartupFolder");
         let chemin = std::path::PathBuf::from(base).join(dossier);
         let entrees = match std::fs::read_dir(&chemin) {
             Ok(e) => e,
@@ -870,15 +979,27 @@ pub fn releve_demarrage() -> (Vec<Programme>, Vec<String>, bool) {
             }
         };
         lu = true;
-        for f in entrees.flatten() {
+        for entree in entrees {
+            let Some(f) = entree_lue(entree, dossier, &mut manques) else {
+                continue;
+            };
             let fichier = f.file_name().to_string_lossy().into_owned();
-            if fichier.eq_ignore_ascii_case("desktop.ini") || !f.path().is_file() {
+            if fichier.eq_ignore_ascii_case("desktop.ini")
+                || !entree_lue(f.path().metadata(), dossier, &mut manques).is_some_and(|m| m.is_file())
+            {
                 continue;
             }
+            let Some(etat) = entree_lue(
+                lancement(machine, "StartupFolder", &fichier),
+                "StartupFolder",
+                &mut manques,
+            ) else {
+                continue;
+            };
             l.push(Programme {
                 nom: Changement::nom_demarrage(&fichier),
                 commande: f.path().display().to_string(),
-                actif: !notes.get(&fichier.to_lowercase()).is_some_and(|h| desactive_windows(h)),
+                actif: !desactive_windows(&etat),
                 machine,
                 bureau: false,
                 changement: Changement::Demarrage {
@@ -908,6 +1029,19 @@ pub fn ecrire_avec(lots: &[Vec<(&Changement, Valeur)>], en_plus: &[Vec<String>])
     let mut resultats = vec![true; lots.len()];
     let mut admin: Vec<(usize, Vec<String>)> = Vec::new();
     for (i, lot) in lots.iter().enumerate() {
+        if lot
+            .iter()
+            .any(|(c, _)| !matches!(c, Changement::Defender { .. }) && c.relever().is_none())
+        {
+            tre!(
+                "Réglage illisible ou impossible à remettre. Changement refusé.",
+                "Setting unreadable or impossible to restore. Change refused."
+            );
+            if let Some(r) = resultats.get_mut(i) {
+                *r = false;
+            }
+            continue;
+        }
         // Un changement sans commande (valeur notée hors des formes permises, service hors de la table) : le lot
         // n'est pas fait, et il le dit, au lieu d'être compté fait sans que rien ne parte.
         let commandes: Option<Vec<String>> = lot
@@ -1039,6 +1173,8 @@ fn build() -> u32 {
         r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
         "CurrentBuildNumber",
     )
+    .ok()
+    .flatten()
     .and_then(|v| v.strip_prefix("sz:")?.parse().ok())
     .unwrap_or(0)
 }
@@ -1663,31 +1799,197 @@ mod tests {
         );
     }
 
+    // Ne jamais emprunter la clé d’une autre suite ou d’un essai interrompu.
+    fn avec_cle(essai: impl FnOnce(&'static str, &RegKey)) {
+        let hkcu = ruche(false);
+        let chemin = format!(
+            r"Software\VanguardEssai-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let chemin: &'static str = Box::leak(chemin.into_boxed_str());
+        let cle = creer_pour_essai(chemin).expect("clé neuve propre à cet essai");
+        essai(chemin, &cle);
+        drop(cle);
+        hkcu.delete_subkey_all(chemin).unwrap();
+    }
+
+    #[test]
+    fn registre_menu_preserve_les_voisins_et_les_cles_existantes() {
+        avec_cle(|racine, cle| {
+            let parent = &*format!(r"{racine}\Menu").leak();
+            let chemin = &*format!(r"{parent}\InprocServer32").leak();
+            let menu = Changement::Cle {
+                chemin,
+                retirer: parent,
+            };
+            for deja_la in [false, true] {
+                if deja_la {
+                    cle.create_subkey(r"Menu\Voisin")
+                        .unwrap()
+                        .0
+                        .set_value("nom", &"avant")
+                        .unwrap();
+                }
+                let avant = menu.relever().unwrap();
+                assert!(menu.ecrire_ici(menu.cible().as_deref()));
+                cle.create_subkey(r"Menu\Ajout")
+                    .unwrap()
+                    .0
+                    .set_value("nom", &"apres")
+                    .unwrap();
+                assert!(menu.ecrire_ici(avant.as_deref()));
+                assert_eq!(
+                    cle.open_subkey(r"Menu\Ajout")
+                        .and_then(|k| k.get_value::<String, _>("nom"))
+                        .ok()
+                        .as_deref(),
+                    Some("apres")
+                );
+                assert!(cle.open_subkey(r"Menu\InprocServer32").is_err());
+                if deja_la {
+                    assert!(cle.open_subkey(r"Menu\Voisin").is_ok());
+                }
+                cle.delete_subkey_all("Menu").unwrap();
+            }
+            let avant = menu.relever().unwrap();
+            assert!(menu.ecrire_ici(Some("cle")));
+            assert!(menu.ecrire_ici(avant.as_deref()));
+            assert!(cle.open_subkey("Menu").is_err());
+            let sous_cle = cle.create_subkey(r"Menu\InprocServer32").unwrap().0;
+            let avant = menu.relever().unwrap();
+            assert!(menu.ecrire_ici(Some("cle")));
+            assert!(menu.ecrire_ici(avant.as_deref()));
+            assert!(cle.open_subkey(r"Menu\InprocServer32").is_ok());
+            assert_eq!(
+                sous_cle.get_raw_value("").unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
+        });
+    }
+
+    #[test]
+    fn registre_menu_ne_touche_pas_une_valeur_remplacee() {
+        avec_cle(|racine, cle| {
+            let parent = &*format!(r"{racine}\Menu").leak();
+            let chemin = &*format!(r"{parent}\InprocServer32").leak();
+            let menu = Changement::Cle {
+                chemin,
+                retirer: parent,
+            };
+            let avant = menu.relever().unwrap();
+            assert!(menu.ecrire_ici(Some("cle")));
+            let feuille = cle
+                .open_subkey_with_flags(r"Menu\InprocServer32", KEY_SET_VALUE | KEY_QUERY_VALUE)
+                .unwrap();
+            feuille.set_value("", &"autre").unwrap();
+            assert!(!menu.ecrire_ici(avant.as_deref()));
+            assert!(!menu.ecrire_ici(Some("cle")));
+            assert_eq!(feuille.get_value::<String, _>("").unwrap(), "autre");
+        });
+    }
+
+    #[test]
+    fn registre_valeur_non_restaurable_sans_note_ni_ecriture() {
+        avec_cle(|chemin, cle| {
+            let c = reg(Racine::Hkcu, chemin, "Choix", Val::Dword(7), None);
+            assert_eq!(c.relever(), Some(None));
+            cle.set_value("Choix", &123_u64).unwrap();
+            let r = Reglage {
+                id: "essai".into(),
+                categorie: Categorie::Confort,
+                titre: "Essai".into(),
+                effet: "",
+                prudence: None,
+                recommande: false,
+                changements: vec![c],
+            };
+            let d = crate::essais::Jetable::nouveau("registre-illisible");
+            let mut h = super::super::Historique::default();
+            let (faits, _, _) = super::super::executer_avec(&[&r], &[], &mut h, &[], &d);
+            assert_eq!(faits, [false]);
+            assert_eq!(cle.get_value::<u64, _>("Choix").unwrap(), 123);
+            assert!(h.reglages.is_empty());
+            assert!(!d.join(crate::sceau::REGLAGES).exists());
+            assert_eq!(r.changements[0].relever(), None);
+            cle.set_value("Choix", &"sept").unwrap();
+            assert_eq!(r.changements[0].relever(), None);
+        });
+    }
+
+    #[test]
+    fn registre_refus_distinct_de_l_absence() {
+        use std::io::ErrorKind::{NotFound, PermissionDenied};
+        assert_eq!(ou_absent::<()>(Err(NotFound.into())).unwrap(), None);
+        assert!(ou_absent::<()>(Err(PermissionDenied.into())).is_err_and(|e| e.kind() == PermissionDenied));
+        assert!(approbation(Err(PermissionDenied.into())).is_err());
+        assert_eq!(dns_lu(Err(PermissionDenied.into())), None);
+        assert_eq!(dns_lu(Err(NotFound.into())).as_deref(), Some(""));
+        assert_eq!(approbation(Err(NotFound.into())).unwrap(), "");
+    }
+
+    #[test]
+    fn registre_demarrage_type_inattendu_jamais_converti_en_binaire() {
+        use winreg::types::ToRegValue;
+        assert!(approbation(Ok(3_u32.to_reg_value())).is_err());
+        assert_eq!(dns_lu(Ok(0_u32.to_reg_value())), None);
+        assert_eq!(
+            dns_lu(Ok("192.0.2.1 192.0.2.2".to_reg_value())).as_deref(),
+            Some("192.0.2.1,192.0.2.2")
+        );
+        let brut = |o: Vec<u8>| RegValue {
+            bytes: o.into(),
+            vtype: REG_BINARY,
+        };
+        assert_eq!(approbation(Ok(brut(vec![3, 0]))).unwrap(), "0300");
+        assert!(approbation(Ok(brut(vec![]))).is_err());
+        assert!(approbation(Ok(brut(vec![0; 33]))).is_err());
+    }
+
+    #[test]
+    fn registre_enumeration_partielle_signalee() {
+        let mut manques = Vec::new();
+        let entrees = [Ok("a"), Err(std::io::ErrorKind::PermissionDenied.into()), Ok("b")];
+        let noms: Vec<_> = entrees
+            .into_iter()
+            .filter_map(|r| entree_lue(r, "Run", &mut manques))
+            .collect();
+        assert_eq!(noms, ["a", "b"]);
+        assert_eq!(manques.len(), 1);
+        assert!(manques[0].contains("Run"));
+    }
+
+    #[test]
+    fn registre_essai_ne_reutilise_pas_la_cle_d_un_autre() {
+        avec_cle(|chemin, cle| {
+            cle.set_value("Texte", &"garder").unwrap();
+            assert!(creer_pour_essai(chemin).is_none());
+            assert_eq!(cle.get_value::<String, _>("Texte").unwrap(), "garder");
+        });
+    }
+
+    fn creer_pour_essai(chemin: &str) -> Option<RegKey> {
+        let (cle, creation) = ruche(false).create_subkey(chemin).ok()?;
+        (creation == winreg::enums::REG_CREATED_NEW_KEY).then_some(cle)
+    }
+
     #[test]
     fn ecrire_puis_remettre_dans_le_compte() {
-        // Une clé jetable du compte : écrite, relue, puis remise à son état d'avant (absente).
-        let c = reg(
-            Racine::Hkcu,
-            r"Software\VanguardTest\Optimiser",
-            "Essai",
-            Val::Dword(7),
-            None,
-        );
-        assert_eq!(c.lire(), None);
-        assert!(c.ecrire_ici(c.cible().as_deref()));
-        assert_eq!(c.lire().as_deref(), Some("dword:7"));
-        assert!(c.ecrire_ici(None));
-        assert_eq!(c.lire(), None);
-        let texte = reg(
-            Racine::Hkcu,
-            r"Software\VanguardTest\Optimiser",
-            "Texte",
-            Val::Texte("506"),
-            None,
-        );
-        assert!(texte.ecrire_ici(texte.cible().as_deref()));
-        assert_eq!(texte.lire().as_deref(), Some("sz:506"));
-        let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(r"Software\VanguardTest");
+        avec_cle(|chemin, _| {
+            let c = reg(Racine::Hkcu, chemin, "Essai", Val::Dword(7), None);
+            assert_eq!(c.lire(), None);
+            assert!(c.ecrire_ici(c.cible().as_deref()));
+            assert_eq!(c.lire().as_deref(), Some("dword:7"));
+            assert!(c.ecrire_ici(None));
+            assert_eq!(c.lire(), None);
+            let texte = reg(Racine::Hkcu, chemin, "Texte", Val::Texte("506"), None);
+            assert_eq!(texte.relever(), Some(None));
+            assert!(texte.ecrire_ici(texte.cible().as_deref()));
+            assert_eq!(texte.lire().as_deref(), Some("sz:506"));
+        });
     }
 
     #[test]
@@ -1788,7 +2090,10 @@ mod tests {
             cible: 4,
             defaut: 2,
         };
-        assert!(service.valeur_admise(Some("start:3")) && !service.valeur_admise(Some("start:9")));
+        assert!(service.valeur_admise(Some("start:3")));
+        for v in [None, Some("start:0"), Some("start:1"), Some("start:9")] {
+            assert!(!service.valeur_admise(v));
+        }
         let carte = "{0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9}";
         let dns = Changement::Dns {
             carte: carte.into(),
