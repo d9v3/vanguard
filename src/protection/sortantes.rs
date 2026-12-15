@@ -90,7 +90,7 @@ pub(crate) fn adresse_proc(hex: &str) -> Option<IpAddr> {
 /// Les connexions établies d'un fichier de /proc/net (tcp, tcp6, udp, udp6) : « sl locale distante état … uid délai
 /// inode ». État 01 : établie (pour UDP, une prise reliée à un seul serveur, comme ss la montre). Le port est écrit en
 /// hexadécimal, dans l'ordre humain. → (distante, port, inode de la prise).
-#[cfg(any(target_os = "linux", test))]
+#[cfg(test)]
 fn lire_proc_net(texte: &str) -> Vec<(IpAddr, u16, u64)> {
     table_proc_net(texte).0
 }
@@ -270,8 +270,12 @@ fn prises_distantes(lire: impl Fn(&str) -> std::io::Result<String>) -> Option<st
             }
             _ => return None,
         };
+        let (lignes, complet) = table_proc_net(&texte);
+        if !complet {
+            return None;
+        }
         prises.extend(
-            lire_proc_net(&texte)
+            lignes
                 .into_iter()
                 .filter(|(ip, _, _)| !ip.to_canonical().is_loopback())
                 .map(|(_, _, inode)| inode),
@@ -2123,7 +2127,9 @@ mod tests {
         use std::io::ErrorKind::{NotFound, PermissionDenied};
         let v4 = "/proc/net/tcp";
         let v6 = "/proc/net/tcp6";
-        let vide = || Ok("en-tête".to_string());
+        let entete = "sl local_address rem_address st";
+        let vide = || Ok(entete.to_string());
+        let prise = format!("{entete}\n0: 0100007F:CAFE 016433C6:01BB 01 0 0 0 0 0 42");
         for fichier in [v4, v6] {
             assert!(
                 prises_distantes(|f| if f == fichier {
@@ -2135,6 +2141,13 @@ mod tests {
             );
             assert!(prises_distantes(|f| if f == fichier { Err(NotFound.into()) } else { vide() }).is_none());
             assert!(prises_distantes(|f| if f == fichier { Ok(String::new()) } else { vide() }).is_none());
+            for texte in [
+                "en-tête".to_string(),
+                format!("{entete}\n0: x"),
+                format!("{prise}\n1: x xxxx 01"),
+            ] {
+                assert!(prises_distantes(|f| if f == fichier { Ok(texte.clone()) } else { vide() }).is_none());
+            }
         }
         assert!(prises_distantes(|f| if f == v4 { vide() } else { Err(PermissionDenied.into()) }).is_none());
         assert!(prises_distantes(|f| if f == v6 { vide() } else { Err(NotFound.into()) }).is_none());
@@ -2153,7 +2166,7 @@ mod tests {
         }
         let sans_ipv6 = prises_distantes(|f| {
             if f == v4 {
-                Ok("en-tête\n0: x 016433C6:01BB 01 0 0 0 0 0 42".to_string())
+                Ok(prise.clone())
             } else {
                 Err(NotFound.into())
             }
