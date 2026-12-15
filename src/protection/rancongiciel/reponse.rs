@@ -279,11 +279,12 @@ fn refuser_et_reprendre(raison: String, geles: HashMap<u32, Option<u64>>, deja: 
 }
 
 /// Un refus de suspension de la racine arrête la réponse avant toute action sur la lignée.
-fn geler_racine(
+fn geler_racine_puis_lignee(
     cible: &Cible,
     geler: impl FnOnce(u32) -> bool,
     geler_si: impl FnOnce(u32, u64) -> bool,
-) -> Result<(), String> {
+    lignee: impl FnOnce() -> Gel,
+) -> Result<Gel, String> {
     let accepte = match cible.debut {
         Some(debut) => geler_si(cible.racine, debut),
         None => geler(cible.racine),
@@ -295,7 +296,7 @@ fn geler_racine(
         )
         .to_string());
     }
-    Ok(())
+    Ok(lignee())
 }
 
 fn hors_session(pid: u32, racine: u32, sessions: Option<&blocage::gardes::Sessions>) -> bool {
@@ -322,14 +323,24 @@ pub(crate) fn geler_lignee(cible: &Cible, lignee: impl Fn() -> Vec<Membre>) -> R
         return Err(raison.to_string());
     }
 
-    // Chaque membre gelé avec son départ, lu une fois gelé : regelé ou tué plus tard par un pidfd seulement s'il est
-    // encore ce processus-là (un numéro libéré puis repris, même gelé par Ctrl-Z, n'est jamais touché).
-    let mut geles: HashMap<u32, Option<u64>> = HashMap::new();
     let mut deja: HashSet<u32> = HashSet::new();
     if processus::est_gele(cible.racine) == Some(true) {
         deja.insert(cible.racine);
     }
-    geler_racine(cible, processus::geler, processus::geler_si)?;
+    geler_racine_puis_lignee(cible, processus::geler, processus::geler_si, || {
+        completer_gel(cible, lignee, intouchables, deja)
+    })
+}
+
+fn completer_gel(
+    cible: &Cible,
+    lignee: impl Fn() -> Vec<Membre>,
+    intouchables: HashSet<u32>,
+    mut deja: HashSet<u32>,
+) -> Gel {
+    // Chaque membre gelé avec son départ, lu une fois gelé : regelé ou tué plus tard par un pidfd seulement s'il est
+    // encore ce processus-là (un numéro libéré puis repris, même gelé par Ctrl-Z, n'est jamais touché).
+    let mut geles: HashMap<u32, Option<u64>> = HashMap::new();
     geles.insert(cible.racine, processus::debut(cible.racine));
 
     // Un membre pris dans la lignée (le même groupe de processus) sans descendre de la racine, sous un hôte de session
@@ -368,11 +379,11 @@ pub(crate) fn geler_lignee(cible: &Cible, lignee: impl Fn() -> Vec<Membre>) -> R
         }
     }
 
-    Ok(Gel {
+    Gel {
         intouchables,
         geles,
         deja,
-    })
+    }
 }
 
 /// La suite d'un gel (`geler_lignee`) : regel de ce qu'un tiers a repris, l'isolement lancé (si `isoler`), puis l'arrêt
@@ -831,7 +842,7 @@ mod tests {
     /// Aucun signal ni arrêt réel. Les opérations simulées enregistrent leur ordre et peuvent refuser.
     #[test]
     fn refus_et_ordre_de_la_reponse() {
-        use super::{Cible, Gel, Issue, apres_les_gardes, geler_racine};
+        use super::{Cible, Gel, Issue, apres_les_gardes, geler_racine_puis_lignee};
         use std::cell::RefCell;
 
         for debut in [None, Some(77)] {
@@ -849,7 +860,7 @@ mod tests {
             for (accepte, meme_programme) in [(false, true), (true, false), (true, true)] {
                 let trace = RefCell::new(Vec::new());
                 let noter = |geste| trace.borrow_mut().push(geste);
-                let controle = geler_racine(
+                let controle = geler_racine_puis_lignee(
                     &cible,
                     |pid| {
                         assert_eq!(pid, 101);
@@ -861,16 +872,19 @@ mod tests {
                         noter("gel vérifié");
                         accepte
                     },
-                )
-                .map_err(Issue::Refuse)
-                .and_then(|()| {
-                    noter("lignée");
-                    if meme_programme {
-                        Ok(Gel {
+                    || {
+                        noter("lignée");
+                        Gel {
                             intouchables: std::collections::HashSet::new(),
                             geles: std::collections::HashMap::from([(101, debut)]),
                             deja: std::collections::HashSet::new(),
-                        })
+                        }
+                    },
+                )
+                .map_err(Issue::Refuse)
+                .and_then(|gel| {
+                    if meme_programme {
+                        Ok(gel)
                     } else {
                         Err(Issue::Refuse("programme changé".into()))
                     }
