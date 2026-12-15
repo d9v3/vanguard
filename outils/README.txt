@@ -99,6 +99,8 @@ highlighted one, Esc clears it. In the main menu, it also finds each tool of the
   ── SECURITY CHECK ──
   1  Full security check: computer, network and changes since the last check.
      Flaws in your projects' Rust libraries get their own grade. The check identifies any missing grades.
+     “Fixed” means Vanguard checked the same item again and found it healthy. If an alert disappears
+     without that evidence, the fix still needs confirmation.
   2  Fix the problems found (each fix is shown, then confirmed)
   3  Detailed report in the browser, with the grade history
   ── CYBER DEFENSE ──
@@ -108,19 +110,23 @@ highlighted one, Esc clears it. In the main menu, it also finds each tool of the
        4.4 Critical file integrity (accounts, sudo, SSH, startup; live: vanguard integrity --live)
          On Linux the check also tracks udev rules and pacman hooks. “Newly tracked” means a file has never
          been compared with the reference.
+         Vanguard can save a partial first reference. It tells you what remains unchecked. If a folder
+         becomes inaccessible, Vanguard does not report its files as deleted. If live monitoring stops
+         unexpectedly, run vanguard integrity again before restarting it.
        4.5 Monthly maintenance: one notification a month (grade, updates, space to free, new problems)
        4.6 Computer specs (model, processor, memory, graphics card, disks; serial numbers on screen)
        4.7 Report to leave behind: a simple page for the person you helped, put on their Desktop
        4.8 For developers › Secrets in git projects: passwords and keys forgotten in the history (with Gitleaks if
-         its test succeeds) · Flaws in Docker images, or Podman (Trivy with telemetry disabled)
+         its test succeeds) · Flaws in Docker images or Podman images (Trivy with telemetry disabled)
+         Vanguard keeps any findings it can read from a partial report. The image still needs a full check.
        4.9 Outdated software (Windows): browsers, Office, Acrobat, Java, 7-Zip… and their exploited flaws
          (read-only; vanguard outdated-software)
        4.10 Defense options (4.9 on Linux): on Windows, each Defender option, exclusions, ASR rules, firewall per
          profile and its rules, what a policy enforces; on Linux, the firewall (ufw, firewalld, nftables); lowering
          shown then confirmed, “Turn back on” (vanguard defense-options)
   5  Network and Internet ›
-       5.1 Devices on the network › Network scan (and unmask a password thief like Responder) · All ports of one
-         device (deep scan; vanguard devices)
+       5.1 Devices on the network › Network scan (and unmask a password thief like Responder) ·
+         All ports of one device (deep scan, vanguard devices)
        5.2 Network audit: six grades (Internet exposure, Wi-Fi, device separation, DNS and certificates, connected
          devices, computers), attacking nothing; also done by the full check (vanguard network-audit)
        5.3 Name a device ("HP printer")
@@ -142,10 +148,13 @@ highlighted one, Esc clears it. In the main menu, it also finds each tool of the
          and real-time file scanning
        6.2 Spyware: is someone watching me? Known servers and sites, programs reading the keyboard, monitoring
          permissions (read-only; vanguard spyware)
+         On Windows, Vanguard checks service names even when the startup type is missing.
+         If Windows denies access to the setting, the check remains incomplete.
        6.3 Who talks to the Internet? Each program's connections, with the server's name, and known botnet
          servers (Feodo Tracker, ThreatFox); read-only
        6.4 Process memory: the YARA rules in the memory of running programs (fileless malware), on demand;
          the memory of LSASS and protected processes is never read (vanguard memory)
+         Vanguard tells you how many programs it could check only in part.
        6.5 Ransomware decoy files: decoys in your folders; ransomware touching them triggers the alert
        6.6 Check a downloaded file: checksum compared with the site's, name and content, YARA, antivirus
        6.7 Sandbox: run an unknown program with no network, away from your files
@@ -154,7 +163,9 @@ highlighted one, Esc clears it. In the main menu, it also finds each tool of the
        7.1 Is this link dangerous? Checked without opening it; its age and public lists, after your consent
        7.2 Is this email a scam? A saved email (.eml) examined without opening anything: sender, links, attachments
          (vanguard suspicious-email)
-       7.3 Is my computer being controlled? Remote control tools (tech-support scam), removed after your consent
+       7.3 Is my computer being controlled? Vanguard looks for remote control software.
+         Removal requires your consent. If Vanguard cannot verify a program's connections or finds an
+         open remote connection, it refuses to close or remove the program.
        7.4 Passwords: have they leaked? (only 5 characters of their fingerprint are sent)
        7.5 Browser passwords: counted and their protection described, never read; each browser's own check
        7.6 Email address: has it leaked? (sent to the search service, after your consent)
@@ -173,6 +184,7 @@ highlighted one, Esc clears it. In the main menu, it also finds each tool of the
          dated folder with their fingerprints, and the incident timeline (CHRONOLOGIE.txt): everything dated,
          in time order (read-only, nothing is sent; vanguard troubleshoot evidence)
        8.6 Event log: alerts, blocks and incidents, linked (vanguard events)
+         Vanguard distinguishes an inaccessible log from an empty one and counts unreadable lines.
        8.7 What Vanguard changed: each fix run here, dated, successful or not; those marked "undoable" can be
          undone there one by one, then the previous state is read back
        8.8 Put everything back: undoes Optimize settings, check fixes, Gaming, blocks and public Wi-Fi mode;
@@ -183,13 +195,15 @@ highlighted one, Esc clears it. In the main menu, it also finds each tool of the
          password, attack service or scheduled task, suspicious processes, PowerShell, Defender…) on this
          Windows' logs; on Linux, on a folder of .evtx it asks for (winevt\Logs of a disk mounted
          from the drive). The alerts in time order (read-only; vanguard windows-logs)
-       8.11 Watcher (Linux): programs started and connections closed seen as they happen, off by default
-         (vanguard watcher on); with active protection and your consent, known malware placed in your
-         folders is stopped when it starts (vanguard watcher known on); and, on request, personal folders watched live against ransomware: an alert
-         within seconds, freeze then stop of an almost-certain case only with active protection
-         (vanguard watcher ransomware on). With it, real-time file scanning: each file written to Downloads,
-         the Desktop, ~/.local/bin or ~/.config/autostart scanned as soon as it is written, without privileges
-         (certain: undoable quarantine; known family: one click; suspect: alert)
+       8.11 Watcher: launches, connections, files (Linux, off by default, vanguard watcher on)
+         It checks programs when they start and connections when they close. With active protection and
+         your consent, it stops known malware in your folders at launch (vanguard watcher known on).
+         On request, it watches your folders for ransomware (vanguard watcher ransomware on).
+         Only a near-certain case with active protection can trigger an automatic stop.
+         If Linux refuses to suspend the suspected program, the watcher warns you and leaves the programs running.
+         Real-time scanning checks files as soon as they are written to Downloads, the Desktop, ~/.local/bin
+         or ~/.config/autostart, without administrator rights. Depending on the result, Vanguard quarantines
+         the file (you can undo this), offers to quarantine it or warns you.
   ── ALSO INCLUDED ──
   9  Data and backups ›
        9.1 Copy my files to an external disk (checked copy, nothing deleted, resumes after an interruption)
@@ -207,11 +221,13 @@ highlighted one, Esc clears it. In the main menu, it also finds each tool of the
        vanguard guide windows --summary. 10.9 Vanguard commands: every command, sorted like the menu,
        with its place in the menu; each page ends with its path and command ("Path: 10.6.7.2 · vanguard
        guide 6.7.2"). 10.10 By topic: the programs of all systems by subject (network, disks, security…).
- 11  Step-by-step troubleshooting › two or three questions, then Vanguard checks and suggests the right repair:
+ 11  Step-by-step troubleshooting › Answer two or three questions. Vanguard runs checks and suggests a repair.
        11.1 no Internet · 11.2 Wi-Fi dropping · 11.3 slow computer · 11.4 no sound · 11.5 printer · 11.6 disk full ·
        11.7 after an infection · 11.8 new computer · 11.9 computer leaving (sale, gift) · 11.10 hacked account ·
        11.11 collect the evidence · 11.12 a relative's computer (three questions, a summary in plain words, the
-       page to leave; vanguard troubleshoot relative). From the command line: vanguard troubleshoot sound
+       page to leave, vanguard troubleshoot relative).
+       The summary tells you if there is too little information or if a requested network scan did not run.
+       Troubleshoot step by step from the command line with vanguard troubleshoot sound for audio problems.
        11.13 Repair a known problem (Internet, hijacked browsing, firewall, disk full, stuck updates…)
        11.14 Hardware diagnostics (hardware, recent crashes and errors, text copy on the key)
  12  Optimize and install ›
@@ -260,6 +276,8 @@ highlighted one, Esc clears it. In the main menu, it also finds each tool of the
        13.7 Protect the key's data: device record encrypted by a passphrase, asked only elsewhere
        13.8 Export or import settings (nicknames, network history)
        13.9 Shortcut on this computer: Vanguard copied here and started with one click
+         When migrating an older installation, Vanguard keeps your file if it already has the name
+         intended for the new shortcut.
        13.10 Extensions › your own programs, outside Vanguard's code: plugins (a folder with plugin.toml, added
          from a folder or a .zip archive), lab scripts dropped as they are, and the restrictions switch. Each one
          is scanned (YARA, MalwareBazaar) and approved by its fingerprints before it runs, never by itself as

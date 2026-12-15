@@ -119,9 +119,13 @@ could be, there is no grade, and this is said; a malicious package stays in the 
 lowest grade, and there is none as soon as an expected grade is missing: the missing grade is named. Under the
 computer's grade and the projects' (in the terminal as in the HTML and Markdown reports), the check says how many
 points come from your “this is normal for me” choices (nothing is fixed); after “Since the last check” (full
-check), what the rules added to Vanguard since then take, and once, that the calculation changed. “Fixed” only when
-the problem is gone and its check could be done this time: still there as information (declared normal, or
-reclassified), it is “as info”; its check failed, “not checked this time”.
+check), what the rules added to Vanguard since then take, and once, that the calculation changed.
+
+**Since the last check** — “fixed” means Vanguard checked the same item again and found it healthy.
+If the alert disappeared without that evidence, you may see “Resolution unconfirmed” or “not checked this time”.
+An issue marked as normal or reclassified may still appear as information. A change in the number of pending
+updates alone does not create a new issue. In HTML and Markdown reports, potentially serious issues keep
+the “not checked” label alongside their severity.
 
 - Firewall, open ports (TCP and UDP), updates and known vulnerabilities, disk encryption, Secure Boot, screen lock,
   accounts (and their lockout after wrong passwords, minimum length: Linux, Windows), automatic proxy discovery
@@ -302,7 +306,7 @@ undone with `vanguard blocking undo`. **The event log** (`vanguard events`) link
 quarantines and fixes, their undoing, alerts declared normal and version changes, on this computer only: append-only,
 each line carries the fingerprint of the previous one and the head is sealed; a removed, changed or added line shows,
 and a broken chain is reported by the check. `--incident <id>` follows an incident's thread, from the alert to the
-undo.
+undo. Vanguard distinguishes an inaccessible log from an empty one and counts unreadable lines.
 
 **Defense options** (`vanguard defense-options`, tool 4.10 on Windows, 4.9 on Linux) — what defends the computer, on one screen, each option
 read with what enforces it and adjustable from here. On Windows: Microsoft Defender's settings (real-time, cloud,
@@ -336,7 +340,8 @@ called “not undoable” before the question.
   service path put in quotes; debugger hidden on a program removed; sticky keys restored by `sfc /scanfile`; OpenSSH
   (key permissions, sshd_config); certificate roots added outside Windows removed; hidden startup entries (Run,
   tasks, Startup folder, WMI subscriptions) removed or disabled, the real Defender recognized by its location and
-  signature, never by its name alone; a remote control tool running but not connected removed (connected: refused).
+  signature, never by its name alone. Vanguard refuses to remove a remote control tool if a remote connection
+  is open or its connections remain unverified.
 - Linux: hidden or forgotten account locked (never deleted), account removed from a sensitive group (docker,
   administrator group), sudo that asks nothing hardened (checked by visudo), suspicious setuid bit or capabilities
   removed, system folder given back to root, service added by hand disabled, suspicious startup line removed, SSH
@@ -415,9 +420,11 @@ default) — personal folders (Documents, Pictures, Desktop, Music, Videos, Down
 administrator rights. An encryption burst (dozens of files rewritten in seconds, content no longer matching its
 format, a ransom note, a decoy file touched, backup copies erased) raises an alert within seconds, instead of
 waiting for the hourly decoy check, and “Block” is offered at the next check. With active protection and an almost-certain case (a decoy touched and
-a burst attributed without ambiguity to one program), the program and its descendants are frozen, the evidence is
-recorded, then they are stopped and quarantined, with the blocking safeguards; otherwise, Vanguard only alerts. With
-one more consent (`vanguard watcher isolation on`), the computer is also isolated from the network between the freeze
+a burst clearly linked to one program), Vanguard asks Linux to suspend that program first. If the request fails,
+the watcher warns you and leaves the programs running. Otherwise, it also tries to suspend the programs started
+by the first one. It collects evidence before stopping and quarantining the suspect program if the blocking
+safeguards allow it. Without active protection or when in doubt, the watcher only raises an alert. With
+your separate approval (`vanguard watcher isolation on`), the computer is also isolated from the network between the freeze
 and the stop, as by `vanguard blocking isolate` (the current remote session kept); it needs administrator rights, which
 the watcher's hardened service cannot ask for by itself yet: the alert then says nothing is isolated. A
 malicious program in the account can switch it off: a backup remains the real protection. Stated limit: a write
@@ -431,9 +438,10 @@ packages (a password filter receives every new password in clear text), AppCertD
 the Winsock catalog. And kernel drivers stored where nothing installed puts one, or known to be vulnerable (the
 LOLDrivers list): being signed, they are used to disarm the antivirus.
 
-**Program memory** (`vanguard memory`, on demand) — the YARA rules applied to the memory of running programs:
-"fileless" malware lives nowhere else. LSASS and protected processes: their memory is never read; nothing read is
-kept, and what could not be read is said.
+**Program memory** (`vanguard memory`, on demand) — Vanguard applies YARA rules to the memory of running
+programs to look for fileless malware. It tells you how many programs it could check only in part and keeps
+the alerts from checks that succeeded. It never reads the memory of LSASS or protected processes.
+It discards the memory it reads.
 
 **AI agents** — a local AI server (Ollama, LM Studio, ComfyUI) open to the whole network without a password, an agent
 set to do everything without asking, an MCP server started without a pinned version, reached without encryption or
@@ -466,10 +474,12 @@ one, at most 1,000 new ones per check, the rest at the next checks): a package w
 is not covered, whether still published or removed from npm; the date is stated in the result.
 
 **Recognized open source tools, when installed** — Vanguard runs them and explains what they find, without
-changing anything; when missing, it offers to install them with the system's tool. trivy tells the known serious or
-critical flaws in Docker or Podman images: an image does not update by itself; it is run without the version request
-or telemetry, and without the account's settings (`TRIVY_*`, `.trivyignore`). And when someone fails SSH logins, the check tells whether fail2ban,
-sshguard or CrowdSec already blocks the addresses that keep trying.
+changing anything. If a tool is missing, Vanguard offers to install it using your system's package manager.
+Trivy checks Docker or Podman images for known high or critical vulnerabilities. Vanguard names the engine it
+checked and counts skipped image references, including untagged ones. If the report is incomplete, Vanguard keeps
+the findings it could read. The image does not count as fully scanned. Vanguard runs Trivy without
+version checks, telemetry or the account's settings (`TRIVY_*`, `.trivyignore`). After failed SSH logins,
+the check tells you whether fail2ban, sshguard or CrowdSec already blocks repeated attempts from the same address.
 
 - What hides: programs started at boot, scheduled tasks, library preloading, modified privileged programs. On
   Windows, the classic backdoors: a debugger set on a sign-in screen accessibility program (IFEO, SilentProcessExit),
@@ -501,6 +511,15 @@ sshguard or CrowdSec already blocks the addresses that keep trying.
   not checked, never “identical”. A reference changed outside Vanguard, or made unreadable, is high too.
   “Newly tracked” means the reference does not yet allow a comparison for that file. The label stays until you
   review the changes and accept a new reference.
+  If a broken link or a special file replaces a regular file, Vanguard reports the change. If a folder becomes
+  inaccessible, its files remain unchecked. Vanguard does not report them as deleted. The JSON output keeps the
+  summary of changes even when it also asks you to check access permissions.
+
+  On its first run, `vanguard integrity` can save a partial reference if it has at least one entry.
+  Vanguard tells you what it could not check. If a read error hides a tracked file or prevents Vanguard from
+  recalculating its fingerprint, `--accept` leaves the reference in place. For live monitoring,
+  `vanguard integrity --live` tells you how many folders it is watching. If monitoring stops unexpectedly,
+  run `vanguard integrity` again before restarting it.
 - Who talks to the Internet?: each program's current connections, with the server's name; a program started from a
   temporary folder or Downloads, a remote access tool's port, a server without a name or a known botnet command
   server (Feodo Tracker and ThreatFox lists, abuse.ch; ThreatFox's with the free abuse.ch key) are flagged.
@@ -526,9 +545,12 @@ sshguard or CrowdSec already blocks the addresses that keep trying.
 
 - Is my computer being controlled?: the tech-support scam (“your computer is infected”) gets a remote control tool
   installed. Vanguard looks for AnyDesk, TeamViewer, RustDesk, Quick Assist, Splashtop, UltraViewer… installed (and
-  since when), started at boot, running or simply sitting in Downloads; it explains what to do (cut the Internet, tell
-  the bank, change passwords) and removes them after your consent. A running program is never cut without a second,
-  explicit consent: the person helping may be connected through it. In the check too (“Remote access”).
+  since when), started at boot, running or simply sitting in Downloads. It explains what to do and offers to
+  remove them with your consent. If a program has an open remote connection or Vanguard cannot verify its connections,
+  Vanguard refuses to close or remove it. The person helping you may be using it. On Linux, Vanguard checks
+  another source if the connection list is incomplete. It identifies local connections by their addresses.
+  Before stopping a running program, it asks for separate confirmation. The check also lists these
+  tools under “Remote access”.
 - Is this link dangerous?: a link you received, checked without ever opening it (disguised letters, misleading
   subdomain, imitated brand, link shortener, raw IP address); after your consent, the domain's age and three public
   lists of dangerous sites (URLhaus with the abuse.ch key, Spamhaus, SURBL). Only the domain name leaves the computer.
@@ -547,6 +569,8 @@ close: connections and names asked towards known spyware servers and sites (list
 are called normal if installed on purpose), programs reading the keyboard (Linux). Read-only: nothing is removed,
 since whoever planted it could notice; the screen says to keep screenshots and ask for help first. What could not be
 checked is counted, and the verdict is never “no spyware”.
+On Windows, Vanguard checks service names even when the startup type is missing. If Windows denies access
+to that setting or the value is unreadable, the check remains incomplete.
 
 **Protect the key's data** — the key's device record (names, MAC addresses, nicknames) encrypted by a passphrase
 (XChaCha20-Poly1305, passphrase derived by Argon2id), against a lost or lent key. On the owner's computer, nothing
@@ -621,6 +645,8 @@ computer** (`vanguard troubleshoot relative`): three questions (who uses it, why
 network may be looked at, only with their consent), the check, then a summary in everyday words, ordered by the
 answers: what is left to do first, what is fine next. The tools that match the reason (slowness, antivirus, fake
 technician), the fixes one by one, and the page to leave behind, with tips chosen for the person.
+The summary tells you if there is too little information to assess the computer or if Vanguard could not
+scan the network as requested.
 
 **Report to leave behind** — a simple page for the person you just helped: their grade, what is left to do from the most
 to the least serious, what is fine and three habits; put on their Desktop, to read or print.
@@ -813,6 +839,8 @@ table travels on the key's VANGUARDLOG partition, without computer name, account
 goes to GitHub.
 
 **Shortcut on this computer** — Vanguard copied here and started with one click.
+When migrating an older installation, Vanguard keeps its old shortcut until the new one is in place.
+If one of your files already has the intended name, Vanguard keeps both files.
 
 **Remove Vanguard from this computer** — everything it placed there (monitoring, monthly check-up, automatic backup,
 watcher, decoy files, shortcut and icon, program copy, leftovers of an earlier version) is found, shown with what will

@@ -105,6 +105,8 @@ Au menu principal, elle trouve aussi chaque outil des sous-menus (« 6.1.3 » : 
   ── BILAN DE SÉCURITÉ ──
   1  Bilan de sécurité complet : ordinateur, réseau et changements depuis le dernier bilan.
      Les failles des bibliothèques Rust de vos projets ont leur propre note. Le bilan indique toute note manquante.
+     « Réglé » veut dire que Vanguard a revérifié le même élément et l'a trouvé sain. Si une alerte
+     disparaît sans cette preuve, sa résolution reste à confirmer.
   2  Corriger les problèmes trouvés (chaque correction est montrée, puis confirmée)
   3  Rapport détaillé dans le navigateur, avec la courbe des notes
   ── CYBERDÉFENSE ──
@@ -114,11 +116,15 @@ Au menu principal, elle trouve aussi chaque outil des sous-menus (« 6.1.3 » : 
        4.4 Intégrité des fichiers critiques (comptes, sudo, SSH, démarrage ; en direct : vanguard integrite --temps-reel)
          Sous Linux, le bilan suit aussi les règles udev et les crochets de pacman. « Nouvellement suivi » indique
          qu'un fichier n'a encore jamais été comparé à la référence.
+         Vanguard peut enregistrer une première référence partielle. Il indique ce qui reste à vérifier.
+         Si un dossier devient inaccessible, ses fichiers ne sont pas déclarés supprimés. Si le suivi en
+         direct s'interrompt, relancez vanguard integrite avant de reprendre la surveillance.
        4.5 Entretien du mois : une notification par mois (note, mises à jour, place à libérer, problèmes nouveaux)
        4.6 Fiche de l'ordinateur (modèle, processeur, mémoire, carte graphique, disques ; numéros de série à l'écran)
        4.7 Rapport à laisser : une page simple pour la personne dépannée, posée sur son Bureau
        4.8 Pour les développeurs › Secrets dans les projets git : mots de passe et clés oubliés dans l'historique
          (avec Gitleaks si son essai réussit) · Failles des images Docker ou Podman (Trivy sans télémétrie)
+         Vanguard garde les alertes qu'il a pu lire dans un rapport incomplet. L'image reste à vérifier.
        4.9 Logiciels pas à jour (Windows) : navigateurs, Office, Acrobat, Java, 7-Zip… et leurs failles
          exploitées (lecture seule ; vanguard logiciels-perimes)
        4.10 Options de défense (4.9 sous Linux) : sous Windows, chaque option de Defender, exclusions, règles ASR,
@@ -148,10 +154,13 @@ Au menu principal, elle trouve aussi chaque outil des sous-menus (« 6.1.3 » : 
          et leur date, ce qui n'est pas lu, le second avis, les PUA et le temps réel des fichiers
        6.2 Logiciels espions : en ai-je un ? Serveurs et sites connus, programmes qui lisent le clavier, autorisations
          de surveillance (lecture seule ; vanguard logiciels-espions)
+         Sous Windows, Vanguard vérifie le nom des services même sans mode de démarrage défini.
+         Si Windows refuse l'accès au réglage, la vérification reste incomplète.
        6.3 Qui parle à Internet ? Les connexions de chaque programme, avec le nom du serveur, et les serveurs de
          botnets connus (Feodo Tracker, ThreatFox) ; lecture seule
        6.4 Mémoire des processus : les règles YARA dans la mémoire des programmes qui tournent (malware sans
          fichier), à la demande ; la mémoire de LSASS et des processus protégés n'est jamais lue (vanguard memoire)
+         Vanguard indique combien de programmes il n'a pu examiner qu'en partie.
        6.5 Fichiers-pièges anti-rançongiciel : des leurres dans les dossiers personnels ; un rançongiciel qui les
          touche déclenche l'alerte
        6.6 Vérifier un fichier téléchargé : empreinte comparée à celle du site, nom et contenu, YARA, antivirus
@@ -161,8 +170,9 @@ Au menu principal, elle trouve aussi chaque outil des sous-menus (« 6.1.3 » : 
        7.1 Ce lien est-il dangereux ? Examiné sans l'ouvrir ; son âge et des listes publiques, après accord
        7.2 Ce courriel est-il une arnaque ? Un courriel enregistré (.eml) examiné sans rien ouvrir : expéditeur,
          liens, pièces jointes (vanguard courriel-suspect)
-       7.3 Mon ordinateur est-il contrôlé ? Logiciels de prise de contrôle à distance (faux technicien), retirés
-         après accord
+       7.3 Mon ordinateur est-il contrôlé ? Vanguard cherche les logiciels de prise de contrôle à distance.
+         Le retrait demande votre accord. Si les connexions du logiciel restent non vérifiées ou si une
+         connexion à distance est ouverte, Vanguard refuse de le fermer ou de le retirer.
        7.4 Mots de passe : ont-ils fuité ? (seuls 5 caractères de leur empreinte sont envoyés)
        7.5 Mots de passe des navigateurs : comptés et leur protection décrite, jamais lus ; la vérification de chacun
        7.6 Courriel : a-t-il fuité ? (l'adresse est envoyée au service de recherche, après accord)
@@ -181,6 +191,7 @@ Au menu principal, elle trouve aussi chaque outil des sous-menus (« 6.1.3 » : 
          dans un dossier daté avec leurs empreintes, et la chronologie de l'incident (CHRONOLOGIE.txt) : tout ce
          qui est daté, dans l'ordre du temps (lecture seule, rien n'est envoyé ; vanguard depanner traces)
        8.6 Journal des évènements : alertes, blocages et incidents, reliés (vanguard evenements)
+         Vanguard distingue un journal inaccessible d'un journal vide et compte les lignes illisibles.
        8.7 Ce que Vanguard a changé : chaque correction lancée ici, datée, réussie ou non ; celles marquées
          « annulable » s'y annulent une par une, puis l'état d'avant est relu
        8.8 Tout remettre comme avant : défait les réglages d'Optimiser, les corrections du bilan, Jeux vidéo, les
@@ -191,13 +202,16 @@ Au menu principal, elle trouve aussi chaque outil des sous-menus (« 6.1.3 » : 
          mot de passe deviné, service ou tâche planifiée d'attaque, processus suspects, PowerShell, Defender…)
          sur les journaux de ce Windows ; sous Linux, sur un dossier de .evtx demandé (winevt\Logs d'un
          disque monté depuis la clé). Les alertes dans l'ordre du temps (lecture seule ; vanguard journaux-windows)
-       8.11 Veilleur (Linux) : programmes lancés et connexions fermées vus sur le moment, coupé par défaut
-         (vanguard veilleur on) ; avec la protection active et votre accord, arrêt à son lancement d'un malware
-         connu posé dans vos dossiers (vanguard veilleur connus on) ; et, sur demande, les dossiers personnels surveillés en direct contre les
-         rançongiciels : alerte en quelques secondes, gel puis arrêt d'un cas quasi certain seulement avec la
-         protection active (vanguard veilleur rancongiciel on). Avec lui, le temps réel des fichiers : chaque
-         fichier écrit dans Téléchargements, le Bureau, ~/.local/bin ou ~/.config/autostart examiné dès son
-         écriture, sans droits (certain : quarantaine annulable ; famille connue : un clic ; suspect : alerte)
+       8.11 Veilleur : lancements, connexions, fichiers (Linux, coupé par défaut, vanguard veilleur on)
+         Il examine les lancements de programmes et les connexions à leur fermeture. Avec la protection active
+         et votre accord, il arrête dès son lancement un logiciel malveillant connu placé dans vos dossiers
+         (vanguard veilleur connus on).
+         Sur demande, il surveille vos dossiers contre les rançongiciels (vanguard veilleur rancongiciel on).
+         Seul un cas quasi certain avec la protection active peut entraîner un arrêt automatique.
+         Si Linux refuse de suspendre le programme suspect, le veilleur vous avertit et n'arrête rien.
+         L'analyse en temps réel examine les fichiers dès leur écriture dans Téléchargements, sur le Bureau,
+         dans ~/.local/bin ou dans ~/.config/autostart, sans droits d'administrateur. Selon le résultat,
+         Vanguard met le fichier en quarantaine (annulable), propose de le faire ou vous avertit.
   ── EN PLUS ──
   9  Données et sauvegardes ›
        9.1 Copier mes fichiers vers un disque externe (copie vérifiée, rien d'effacé, reprise après interruption)
@@ -221,6 +235,7 @@ Au menu principal, elle trouve aussi chaque outil des sous-menus (« 6.1.3 » : 
        11.6 disque plein · 11.7 après une infection · 11.8 nouvel ordinateur · 11.9 ordinateur qui part (vente,
        don) · 11.10 compte piraté · 11.11 collecter les traces · 11.12 ordinateur d'un proche (trois questions, un
        résumé en mots simples, la page à laisser ; vanguard depanner proche).
+       Le résumé indique si les résultats sont insuffisants ou si l'examen demandé du réseau n'a pas eu lieu.
        En ligne de commande : vanguard depanner son
        11.13 Réparer une panne connue (Internet, navigation détournée, pare-feu, disque plein, mises à jour bloquées…)
        11.14 Diagnostic du matériel (matériel, plantages et erreurs récents, copie texte sur la clé)
@@ -270,6 +285,8 @@ Au menu principal, elle trouve aussi chaque outil des sous-menus (« 6.1.3 » : 
        13.7 Protéger les données de la clé : carnet des appareils chiffré par une phrase, demandée ailleurs seulement
        13.8 Exporter ou importer les réglages (surnoms, historique des réseaux)
        13.9 Raccourci sur cet ordinateur : Vanguard copié ici et lancé d'un clic
+         Si un de vos fichiers porte déjà le nom du nouveau raccourci, Vanguard le conserve lors du passage
+         d'une ancienne installation à la nouvelle.
        13.10 Extensions › des programmes personnels, hors du code de Vanguard : plugins (un dossier avec
          plugin.toml, ajouté depuis un dossier ou une archive .zip), scripts du labo posés tels quels, et
          l'interrupteur des restrictions. Chacun est analysé (YARA, MalwareBazaar) et approuvé par ses empreintes

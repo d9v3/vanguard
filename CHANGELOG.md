@@ -9,6 +9,47 @@ jour est permise ; elles se suivent dans le paragraphe de leur journée. Seule l
 téléchargement et garde son étiquette dans le dépôt. Le commit de chaque version porte son numéro à la fin de son
 titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pour la recompiler au besoin.
 
+## 15 décembre 2026 : version 0.110.0
+
+- **Depuis le dernier bilan.** Vanguard indique « réglé » seulement après avoir revérifié le même élément et
+  confirmé qu’il est sain. Si une alerte disparaît sans cette preuve, la résolution reste à confirmer. Un
+  changement du nombre de mises à jour en attente ne crée pas à lui seul un nouveau problème.
+- **Fichiers critiques.** Vanguard signale la modification si un lien cassé ou un fichier spécial remplace un
+  fichier ordinaire. Si un dossier devient inaccessible, Vanguard indique ce qu’il n’a pas pu vérifier. Il ne
+  signale pas de suppression pour les fichiers qu’il ne peut plus voir. Le rapport JSON conserve le résumé des
+  changements même quand il faut aussi vérifier les droits d’accès.
+- **Première vérification des fichiers.** Vanguard peut créer une première référence partielle et vous indique ce
+  qu’il n’a pas pu vérifier. Il précise quand il compare seulement la taille et la date. Si une erreur de lecture
+  masque un fichier suivi ou empêche de recalculer son empreinte, Vanguard garde la référence existante, même
+  avec `--accepter`.
+- **Surveillance en direct.** Vanguard indique combien de dossiers il a pu surveiller. Si le système signale une
+  perte d’événements, Vanguard interrompt le suivi. Il vous invite à vérifier les fichiers critiques avant de
+  relancer la surveillance.
+- **Accès à distance sous Linux.** Vanguard refuse de fermer ou de retirer un logiciel de contrôle à distance si
+  ses connexions restent non vérifiées. Si la liste des connexions est incomplète, Vanguard essaie une autre
+  source. Il reconnaît les connexions locales d’après les adresses de connexion, même si le nom du logiciel
+  contient une adresse.
+- **Rançongiciels sous Linux.** Si Linux refuse de suspendre le programme suspect, le veilleur vous avertit qu’il
+  n’a rien arrêté. Il laisse alors fonctionner les autres programmes lancés par le programme suspect.
+- **Services Windows.** Un service sans mode de démarrage défini ne rend plus à lui seul la recherche de
+  logiciels espions incomplète. Vanguard vérifie quand même son nom. Si Windows refuse l’accès au réglage ou si
+  la valeur est illisible, Vanguard signale que la vérification est incomplète.
+- **Images Docker et Podman.** Vous voyez quel moteur Vanguard a consulté et combien de références il a écartées,
+  notamment celles sans étiquette. Si Trivy fournit un rapport incomplet, Vanguard garde les alertes qu’il a pu
+  lire. L’image ne compte pas parmi les analyses complètes.
+- **Dépannage d’un proche.** Le résumé vous avertit quand les résultats ne suffisent pas pour juger de l’état de
+  l’ordinateur. Il indique aussi si l’examen demandé du réseau n’a pas eu lieu. Dans les rapports HTML et
+  Markdown, un doute important garde son niveau de gravité à côté de la mention « non vérifié ».
+- **Analyse de la mémoire.** Vanguard indique combien de programmes il n’a pu examiner qu’en partie. Si l’une des
+  deux vérifications d’un même bloc de mémoire échoue, les alertes de l’autre restent visibles.
+- **Journal des événements.** Vanguard distingue un journal inaccessible d’un journal vide. Il compte aussi les
+  lignes illisibles entre deux entrées lisibles.
+- **Raccourcis personnels.** Vanguard préserve vos raccourcis personnels quand vous passez d’une ancienne
+  installation à la nouvelle. Il attend que son nouveau raccourci soit en place avant de retirer l’ancien. Si
+  votre fichier porte déjà le nom prévu, Vanguard conserve les deux fichiers.
+- **Suivi d’un parc d’ordinateurs.** Le résumé indique combien de mesures incohérentes ont été écartées du
+  calcul. Les anciens résumés qui ne donnent pas ce nombre restent lisibles.
+
 ## 15 décembre 2026 : version 0.109.0
 
 - **Lancements d'agents d'IA sans confirmation.** Un agent qui demande à tout faire sans confirmation déclenche une

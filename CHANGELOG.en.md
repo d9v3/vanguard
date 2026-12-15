@@ -9,6 +9,44 @@ other in their day's paragraph. Only the latest version has its download page an
 Each version's commit carries its number at the end of its title: `git log --oneline -F --grep '(v0.62.0)'`, for
 example, finds it, to rebuild it if needed.
 
+## December 15, 2026: version 0.110.0
+
+- **Since the last check.** Vanguard marks an issue as fixed only after checking the same item again and finding
+  it healthy. If an alert disappears without that evidence, the fix still needs confirmation. A change in the
+  number of pending updates alone does not create a new issue.
+- **Critical files.** Vanguard reports a change if a broken link or a special file replaces a regular file. If a
+  folder becomes inaccessible, Vanguard tells you what it could not check. It does not report missing files in
+  that folder as deleted. The JSON report keeps the summary of changes even when it also asks you to check access
+  permissions.
+- **First file check.** Vanguard can save an initial reference from a partial scan and tells you what it could
+  not check. It indicates when it compares only file sizes and dates. If a read error would remove a tracked file
+  or its fingerprint from the reference, Vanguard keeps the existing reference, even with `--accept`.
+- **Live monitoring.** Vanguard reports how many folders it could monitor. If the system reports missed events,
+  Vanguard stops monitoring and asks you to check the critical files before restarting it.
+- **Remote access on Linux.** Vanguard refuses to close or remove a remote control program if its connections
+  remain unverified. If the connection list is incomplete, Vanguard tries another source. It uses the connection
+  addresses to identify local traffic, even if the program’s name contains an address.
+- **Ransomware on Linux.** If Linux refuses to suspend the suspect program, the watcher alerts you that nothing
+  was stopped automatically. It leaves any programs launched by the suspect program alone.
+- **Windows services.** A missing startup type alone no longer makes the spyware check incomplete. Vanguard still
+  checks the service name. If Windows denies access to the setting or the value is unreadable, Vanguard reports
+  an incomplete check.
+- **Docker and Podman images.** You can see which engine Vanguard checked and how many image references it
+  skipped, including untagged ones. If Trivy returns a partial report, Vanguard keeps the findings it could read.
+  The image does not count as fully scanned.
+- **Helping a relative.** The summary warns you when there is too little information to assess the computer. It
+  also tells you if a requested network scan did not run. HTML and Markdown reports show the severity of a
+  potentially serious issue alongside the “not checked” label.
+- **Memory scans.** Vanguard reports how many programs it could check only in part. If one of two checks on the
+  same block of memory fails, alerts from the other check stay visible.
+- **Event log.** Vanguard distinguishes an inaccessible log from an empty one. It also counts unreadable lines
+  between readable entries.
+- **Personal shortcuts.** Vanguard preserves your personal shortcuts when migrating an older installation. It
+  removes its old shortcut only after the new one is in place. If one of your files already has the intended
+  name, Vanguard keeps both files.
+- **Fleet monitoring.** The summary shows how many inconsistent measurements were excluded from calculations.
+  Older summaries that lack this count remain readable.
+
 ## December 15, 2026: version 0.109.0
 
 - **AI agents running without confirmation.** Vanguard raises an alert when a package installer starts an agent

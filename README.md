@@ -122,9 +122,13 @@ la plus basse des notes, et aucune dès qu'une note attendue manque : la note qu
 la machine et celle des
 projets (au terminal comme dans les rapports HTML et Markdown), le bilan dit combien de points viennent de vos choix
 « c'est normal chez moi » (rien n'est corrigé) ; après « Depuis le dernier bilan » (bilan complet), ce que retirent
-les règles ajoutées à Vanguard depuis, et une fois, que le calcul a changé. « Réglé » seulement quand le problème
-n'est plus là et que sa vérification a pu se faire cette fois : encore là en information (déclaré normal, ou
-reclassé), c'est « en info » ; sa vérification ratée, « pas vérifié cette fois ».
+les règles ajoutées à Vanguard depuis, et une fois, que le calcul a changé.
+
+**Depuis le dernier bilan** — « réglé » signifie que Vanguard a revérifié le même élément et l'a trouvé sain.
+Si l'alerte a disparu sans cette preuve, vous voyez « Résolution à confirmer » ou « pas vérifié cette fois ».
+Un problème déclaré normal ou reclassé peut rester « en info ». Si seul le nombre de mises à jour en attente
+change, vous ne voyez pas un nouveau problème. Dans les rapports HTML et Markdown, la mention « non vérifié »
+reste visible à côté du niveau de gravité d'un doute important.
 
 - Pare-feu, ports ouverts (TCP et UDP), mises à jour et failles connues, chiffrement du disque, Secure Boot,
   verrouillage de l'écran, comptes (et leur blocage après des mots de passe faux, longueur minimale : Linux, Windows),
@@ -320,6 +324,7 @@ l'antivirus et de YARA passe par la même voie, annulable par `vanguard blocage 
 les alertes déclarées normales et les passages de version, sur cet ordinateur seulement : écrit en ajout seul, chaque
 ligne porte l'empreinte de la précédente et la tête est scellée ; une ligne retirée, changée ou ajoutée se voit, et
 une chaîne rompue est dite au bilan. `--incident <id>` suit le fil d'un incident, de l'alerte à l'annulation.
+Vanguard distingue un journal inaccessible d'un journal vide et compte les lignes illisibles.
 
 **Options de défense** (`vanguard options-defense`, outil 4.10 sous Windows, 4.9 sous Linux) — ce qui défend l'ordinateur, en un écran, chaque
 option lue avec ce qui l'impose et réglable d'ici. Sous Windows : les réglages de Microsoft Defender (temps réel,
@@ -355,7 +360,8 @@ s'annulera pas est dit « non annulable » avant la question.
   débogueur caché sur un programme retiré ; touches rémanentes remises par `sfc /scanfile` ; OpenSSH (droits des
   clés, sshd_config) ; racines de certificat ajoutées hors de Windows retirées ; lancements cachés (Run, tâches,
   dossier Démarrage, abonnements WMI) retirés ou désactivés, le vrai Defender reconnu à sa place et à sa signature,
-  jamais à son seul nom ; un outil de prise de contrôle lancé mais pas connecté retiré (connecté : refusé).
+  jamais à son seul nom. Si une connexion à distance est ouverte ou si les connexions restent non vérifiées,
+  Vanguard refuse de retirer le logiciel de contrôle à distance.
 - Linux : compte caché ou oublié verrouillé (jamais supprimé), compte retiré d'un groupe sensible (docker, groupe
   administrateur), sudo qui ne demande rien durci (validé par visudo), bit setuid ou capacités suspects retirés,
   dossier du système rendu à root, service ajouté à la main désactivé, ligne de démarrage suspecte retirée, serveur
@@ -441,8 +447,10 @@ direct, sans droits d'administrateur. Une rafale de chiffrement (des dizaines de
 secondes, un contenu qui ne ressemble plus à son format, une note de rançon, un fichier-piège touché, des copies de
 secours effacées) donne une alerte en quelques secondes, au lieu d'attendre la vérification horaire des pièges, et
 « Bloquer » est proposé au bilan suivant. Avec la protection active et un cas quasi certain (piège touché et rafale attribuée sans ambiguïté à un
-programme), le programme et sa descendance sont gelés, la preuve est relevée, puis ils sont arrêtés et mis en
-quarantaine, sous les garde-fous du blocage ; sinon, Vanguard alerte seulement. Avec un accord de plus
+programme), Vanguard demande à Linux de suspendre ce programme en premier. Si la demande échoue, le veilleur
+vous avertit et n'arrête rien. Sinon, il tente aussi de suspendre les programmes lancés par le premier.
+Il recueille les preuves avant l'arrêt et la mise en quarantaine du programme suspect, si les règles de blocage
+le permettent. Sans protection active ou en cas de doute, il se limite à une alerte. Avec un accord de plus
 (`vanguard veilleur isolement on`), l'ordinateur est aussi isolé du réseau entre le gel et l'arrêt, comme par
 `vanguard blocage isoler` (session à distance en cours gardée) ; il faut les droits d'administrateur, que le service
 durci du veilleur ne peut pas encore demander seul : l'alerte dit alors que rien n'est isolé. Un programme malveillant du compte
@@ -458,8 +466,9 @@ moniteurs d'impression, fournisseurs de temps, catalogue Winsock. Et les pilotes
 d'installé n'en pose, ou connus pour être vulnérables (liste LOLDrivers) : signés, ils servent à désarmer l'antivirus.
 
 **Mémoire des programmes** (`vanguard memoire`, à la demande) — les règles YARA appliquées à la mémoire des programmes
-qui tournent : un logiciel malveillant « sans fichier » ne vit que là. LSASS et processus protégés : leur mémoire
-n'est jamais lue ; rien de la mémoire lue n'est gardé, et ce qui n'a pas pu être lu est dit.
+qui tournent. Un logiciel malveillant « sans fichier » peut se trouver en mémoire. Vanguard indique combien
+de programmes il n'a pu examiner qu'en partie et garde les alertes des vérifications qui ont réussi.
+Il ne lit jamais la mémoire de LSASS ni celle des processus protégés. Il ne conserve pas la mémoire lue.
 
 **Agents d'IA** — un serveur d'IA local (Ollama, LM Studio, ComfyUI) ouvert à tout le réseau sans mot de passe, un
 agent réglé pour tout faire sans demander, un serveur MCP lancé sans version fixée, joint sans chiffrement ou avec
@@ -492,10 +501,12 @@ fiches lues une à une, 1 000 nouvelles au plus par bilan, le reste aux bilans s
 pas changé depuis plus longtemps n'est pas couvert, qu'il soit encore publié ou non ; la date est dite dans le résultat.
 
 **Outils libres reconnus, s'ils sont installés** — Vanguard les lance et explique ce qu'ils trouvent, sans rien
-modifier ; absents, il propose de les installer par l'outil du système. trivy dit les failles connues, graves ou
-critiques, des images Docker ou Podman : une image ne se met pas à jour toute seule ; il est lancé sans requête de
-version ni télémétrie, et sans les réglages du compte (`TRIVY_*`, `.trivyignore`). Et quand quelqu'un rate des connexions SSH, le bilan dit si
-fail2ban, sshguard ou CrowdSec bloque déjà les adresses qui insistent.
+modifier. S'ils manquent, il propose de les installer avec l'outil du système. Trivy recherche les failles graves
+ou critiques connues dans les images Docker ou Podman. Vanguard indique le moteur consulté et le nombre de
+références écartées, par exemple celles sans étiquette. Si le rapport est incomplet, Vanguard garde les alertes
+qu'il a pu lire. L'image ne compte pas parmi les analyses complètes. Vanguard lance Trivy sans requête de version,
+sans télémétrie et sans les réglages du compte (`TRIVY_*`, `.trivyignore`). En cas d'échecs de connexion SSH,
+le bilan dit si fail2ban, sshguard ou CrowdSec bloque déjà les adresses qui insistent.
 
 - Ce qui se cache : programmes lancés au démarrage, tâches planifiées, préchargement de bibliothèques, programmes
   privilégiés modifiés. Sous Windows, les portes dérobées classiques : un débogueur posé sur un programme
@@ -530,6 +541,15 @@ fail2ban, sshguard ou CrowdSec bloque déjà les adresses qui insistent.
   vérifié, jamais « identique ». Une référence changée hors de Vanguard, ou rendue illisible, est élevée aussi.
   La mention « nouvellement suivi » indique que la référence ne permet pas encore de comparer le fichier. Elle
   reste visible jusqu'à l'acceptation d'une nouvelle référence après vérification des changements.
+  Si un lien cassé ou un fichier spécial remplace un fichier ordinaire, Vanguard signale la modification.
+  Si un dossier devient inaccessible, ses fichiers restent non vérifiés. Vanguard ne les déclare pas supprimés.
+  Le résultat JSON garde le résumé des changements même quand il faut aussi vérifier les droits d'accès.
+
+  Au premier passage, `vanguard integrite` peut enregistrer une référence partielle si le relevé contient
+  au moins une entrée. Vanguard indique ce qu'il n'a pas pu vérifier. Si une erreur de lecture empêche de
+  retrouver un fichier déjà suivi ou de recalculer son empreinte, `--accepter` ne remplace pas la référence.
+  En direct, `vanguard integrite --temps-reel` indique combien de dossiers sont surveillés. Si le suivi
+  s'interrompt, relancez `vanguard integrite` avant de reprendre la surveillance.
 - Qui parle à Internet ? : les connexions en cours de chaque programme, avec le nom du serveur ; un programme lancé
   depuis un dossier temporaire ou les Téléchargements, un port de logiciel d'accès à distance, un serveur sans nom ou
   un serveur de commande de botnet connu (listes de Feodo Tracker et de ThreatFox, abuse.ch ; celles de ThreatFox
@@ -558,9 +578,11 @@ fail2ban, sshguard ou CrowdSec bloque déjà les adresses qui insistent.
 - Mon ordinateur est-il contrôlé ? : l'arnaque au faux technicien (« votre ordinateur est infecté ») fait installer un
   logiciel de prise de contrôle à distance. Vanguard cherche AnyDesk, TeamViewer, RustDesk, Assistance rapide,
   Splashtop, UltraViewer… installés (et depuis quand), lancés au démarrage, en cours d'exécution ou simplement posés
-  dans Téléchargements ; il explique quoi faire (couper Internet, prévenir la banque, changer les mots de passe) et
-  les retire après accord. Un programme en cours n'est jamais coupé sans un second accord exprès : la personne qui
-  aide peut être connectée par lui. Au bilan aussi (« Accès à distance »).
+  dans Téléchargements. Il explique quoi faire et propose le retrait avec votre accord. Si le programme a une
+  connexion à distance ouverte ou si ses connexions restent non vérifiées, Vanguard refuse de le fermer
+  ou de le retirer. La personne qui vous aide pourrait en avoir besoin. Sous Linux, Vanguard essaie une autre
+  source si la liste des connexions est incomplète. Il reconnaît les connexions locales d'après leurs adresses.
+  Avant d'arrêter un programme, il demande un second accord. Le bilan présente aussi ces logiciels sous « Accès à distance ».
 - Ce lien est-il dangereux ? : un lien reçu examiné sans jamais l'ouvrir (lettres déguisées, sous-domaine trompeur,
   marque imitée, raccourcisseur, adresse IP brute) ; après accord, l'âge du domaine et trois listes publiques de
   sites dangereux (URLhaus avec la clé abuse.ch, Spamhaus, SURBL). Seul le nom du domaine sort de l'ordinateur.
@@ -580,6 +602,8 @@ en marche (le contrôle parental et la surveillance d'employés sont dits normau
 programmes qui lisent le clavier (Linux). Lecture seule : rien n'est retiré, car celui qui l'a posé pourrait le voir ;
 l'écran dit de garder des captures et de demander de l'aide d'abord. Ce qui n'a pas pu être vérifié est compté, et le
 verdict n'est jamais « aucun logiciel espion ».
+Sous Windows, Vanguard vérifie le nom des services même si leur mode de démarrage n'est pas défini.
+Si Windows refuse l'accès au réglage ou si la valeur est illisible, la vérification reste incomplète.
 
 **Protéger les données de la clé** — le carnet des appareils de la clé (noms, adresses MAC, surnoms) chiffré par une
 phrase (XChaCha20-Poly1305, phrase dérivée par Argon2id), contre une clé perdue ou prêtée. Sur l'ordinateur du
@@ -659,7 +683,8 @@ Et l'**ordinateur d'un proche** (`vanguard depanner proche`) : trois questions (
 si son réseau peut être regardé, avec son accord seulement), le bilan, puis un résumé en mots de tous les jours, mis
 en ordre selon les réponses : ce qui reste à faire d'abord, ce qui va bien ensuite. Les outils qui répondent à la
 raison (lenteur, antivirus, faux technicien), les corrections une à une, et la page à laisser, avec des conseils
-choisis pour la personne.
+choisis pour la personne. Le résumé précise si les résultats ne suffisent pas pour se prononcer sur l'ordinateur
+ou si Vanguard n'a pas pu examiner le réseau comme demandé.
 
 **Rapport à laisser** — une page simple pour la personne qu'on vient de dépanner : sa note, ce qu'il lui reste à
 faire du plus grave au moins grave, ce qui va bien et trois habitudes ; posée sur son Bureau, à lire ou imprimer.
@@ -863,6 +888,8 @@ date du dernier bilan. Le tableau voyage sur la partition VANGUARDLOG de la clé
 ni nom de Wi-Fi ; il ne part jamais sur GitHub.
 
 **Raccourci sur cet ordinateur** — Vanguard copié ici et lancé d'un clic.
+Lors du passage d'une ancienne installation à Vanguard, l'ancien raccourci reste en place jusqu'à ce que le
+nouveau soit prêt. Si un de vos fichiers porte déjà le nom prévu, Vanguard conserve les deux fichiers.
 
 **Retirer Vanguard de cet ordinateur** — tout ce qu'il y a posé (surveillance, entretien, sauvegarde automatique,
 veilleur, fichiers-pièges, raccourci et icône, copie du programme, restes d'une version d'avant) est retrouvé, montré
