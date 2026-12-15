@@ -5940,54 +5940,73 @@ mod tests {
         }
     }
 
-    /// Un vrai processus à un seul fil qui a un enfant : `sh` lance `sleep` puis se remplace par un autre `sleep`.
-    /// Rend le parent et l'enfant, tués tous deux à la fin. Un processus d'essai à fils courts (celui-ci, sous la
-    /// suite en parallèle) se lit trop souvent « illisible » pour un essai sûr.
-    struct ParentEtEnfant {
-        parent: std::process::Child,
-        enfant: u32,
-    }
+    /// Le parent et son enfant attendent la fin de la même entrée. La fermeture
+    /// réveille les deux même si l'enfant n'a pas pu être identifié. Le parent
+    /// récolte l'enfant, puis le garde récolte le parent, sans signal par numéro.
+    struct ParentEssai(std::process::Child);
 
-    impl Drop for ParentEtEnfant {
+    impl Drop for ParentEssai {
         fn drop(&mut self) {
-            if let Ok(e) = libc::pid_t::try_from(self.enfant) {
-                // SAFETY: un signal à un numéro lu chez notre enfant encore là (pas récolté, donc son enfant pas
-                // rattaché ailleurs à ce moment) ; un entier, aucun pointeur.
-                unsafe {
-                    libc::kill(e, libc::SIGKILL);
-                }
-            }
-            let _ = self.parent.kill();
-            let _ = self.parent.wait();
+            drop(self.0.stdin.take());
+            let _ = self.0.wait();
         }
     }
 
-    fn parent_et_enfant() -> Option<ParentEtEnfant> {
+    fn attendre_enfant(
+        mut lire: impl FnMut() -> Option<Vec<u32>>,
+        mut pause: impl FnMut(),
+    ) -> Option<std::num::NonZeroU32> {
+        for _ in 0..200 {
+            if let Some(&[e]) = lire().as_deref()
+                && let Some(pid) = std::num::NonZeroU32::new(e)
+            {
+                return Some(pid);
+            }
+            pause();
+        }
+        None
+    }
+
+    fn parent_et_enfant() -> Option<(ParentEssai, std::num::NonZeroU32)> {
+        // Le shell donne normalement /dev/null à une commande en arrière-plan.
+        // Le descripteur 3 lui transmet explicitement le même tube que le parent.
         let parent = std::process::Command::new("sh")
-            .args(["-c", "sleep 60 & exec sleep 61"])
+            .args(["-c", "exec 3<&0; read -r fin <&3 & read -r fin; wait"])
+            .stdin(std::process::Stdio::piped())
             .spawn()
             .ok()?;
         let pid = parent.id();
-        let mut pe = ParentEtEnfant { parent, enfant: 0 };
-        for _ in 0..200 {
-            let fait = crate::socle::lire_texte(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "sleep");
-            if fait && let Some(&[e]) = crate::socle::processus::enfants(pid).as_deref() {
-                pe.enfant = e;
-                return Some(pe);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        let garde = ParentEssai(parent);
+        let enfant = attendre_enfant(
+            || crate::socle::processus::enfants(pid),
+            || std::thread::sleep(std::time::Duration::from_millis(10)),
+        )?;
+        Some((garde, enfant))
+    }
+
+    #[test]
+    fn enfant_unique_ou_delai() {
+        for lu in [None, Some(Vec::new()), Some(vec![0]), Some(vec![11, 12])] {
+            let mut pauses = 0;
+            let enfant = attendre_enfant(|| lu.clone(), || pauses += 1);
+            assert_eq!(enfant, None);
+            assert_eq!(pauses, 200);
         }
-        None
+        let mut reponses = [None, Some(vec![0]), Some(vec![17])].into_iter();
+        let mut pauses = 0;
+        let enfant = attendre_enfant(|| reponses.next().unwrap(), || pauses += 1);
+        assert_eq!(enfant.unwrap().get(), 17);
+        assert_eq!(pauses, 2);
     }
 
     /// Le vrai noyau à l'ouverture : une racine dont un enfant manque à la table est un porteur par
     /// `processus::enfants`.
     #[test]
     fn porteur_a_l_ouverture_par_le_noyau() {
-        let Some(pe) = parent_et_enfant() else {
-            return crate::essais::saute("sh, sleep ou /proc/<pid>/task/*/children manquent ici");
+        let Some((pe, _)) = parent_et_enfant() else {
+            return crate::essais::saute("sh ou /proc/<pid>/task/*/children manquent ici");
         };
-        let racine = pe.parent.id();
+        let racine = pe.0.id();
         let tous = |_: u32| true;
         let mut t = Table::default();
         t.inserer(1, None, "systemd", false, &tous);
@@ -6043,11 +6062,11 @@ mod tests {
         let debut_parti = crate::socle::processus::debut(pid);
         let _ = parti.wait();
         assert!(!toujours_vanguard(pid, debut_parti.or(Some(1))));
-        // Un autre processus vivant : d'une autre image (sleep), non ; de la même (une copie de ce processus), oui.
-        let Some(autre) = parent_et_enfant() else {
-            return crate::essais::saute("sh ou sleep manquent ici");
+        // Un autre processus vivant : d'une autre image (sh), non ; de la même (une copie de ce processus), oui.
+        let Some((autre, _)) = parent_et_enfant() else {
+            return crate::essais::saute("sh ou /proc/<pid>/task/*/children manquent ici");
         };
-        let pid = autre.parent.id();
+        let pid = autre.0.id();
         assert!(!toujours_vanguard(pid, crate::socle::processus::debut(pid)));
         let Some(copie) = Copie::lancer() else {
             return crate::essais::saute("fork refusé ici");
@@ -6390,12 +6409,12 @@ mod tests {
     /// Le vrai noyau : les enfants lus au lancement sont ceux de `processus::enfants`, avec le programme tenu.
     #[test]
     fn lire_un_lancement_lit_les_enfants() {
-        let Some(pe) = parent_et_enfant() else {
-            return crate::essais::saute("sh, sleep ou /proc/<pid>/task/*/children manquent ici");
+        let Some((pe, enfant)) = parent_et_enfant() else {
+            return crate::essais::saute("sh ou /proc/<pid>/task/*/children manquent ici");
         };
-        let lu = lire_un_lancement(pe.parent.id());
-        assert_eq!(lu.enfants, Some(vec![pe.enfant]));
-        assert!(lu.tenu.is_some_and(|t| t.pid == pe.parent.id()));
+        let lu = lire_un_lancement(pe.0.id());
+        assert_eq!(lu.enfants, Some(vec![enfant.get()]));
+        assert!(lu.tenu.is_some_and(|t| t.pid == pe.0.id()));
     }
 
     /// Le vrai noyau : un clone avec CLONE_PARENT donne au nouveau processus le parent de celui qui clone, et
